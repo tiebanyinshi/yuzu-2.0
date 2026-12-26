@@ -8,11 +8,13 @@
 //          福田店整改（2026-11-26）：撤房（FT-09）作废的钟、补单（FT-19）补录的钟与它们的登记单不算用过（钟单记 room_neutral）。
 // 「维修」：房态行上记着。  「已预订」：今天有订这间房、还没到店的预约（派对房等按房间订；技师预约、客房预约不订具体房间）。
 
+import type { FastifyRequest } from 'fastify';
 import { isLobbyBusinessType, isPartyHostType, roomStatusOf, type RegistrationKind, type RoomEventKind, type RoomMaintenance, type RoomStatus } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
 import type { PriceTier } from '@shared/catalog';
 import type { CallType } from '@shared/technicians';
 import type { Db, Tx } from '../db';
+import type { Actor, Deps, OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 
@@ -378,4 +380,10 @@ export async function logRoomEvent(tx: Tx, e: { spaceId: number; kind: RoomEvent
     VALUES (${e.spaceId}, ${e.kind}, ${e.registrationId ?? null}, ${tx.json((e.detail ?? {}) as never)}, ${e.staffId}, ${e.at})
     RETURNING id`;
   return Number(row!.id);
+}
+
+/** 房态中心登记各批接口时共用的（room-center.ts 给）：看板，和对一间房做的动作——核对房间在本店，做完回看板 */
+export interface RoomRouteKit {
+  board: (req: { actor: Actor }) => Promise<unknown>;
+  onRoom: (run: (deps: Deps, spaceId: number, raw: unknown, ctx: OpContext) => Promise<unknown>) => (req: FastifyRequest) => Promise<unknown>;
 }

@@ -19,8 +19,8 @@ export function dayKey(value: string | Date = new Date()) {
         day: '2-digit',
       }).format(d);
 }
-export function localTime(value?: string) {
-  const d = value ? new Date(value) : new Date();
+/** 一个时刻按门店时区写成输入框认的「YYYY-MM-DDTHH:MM」（seconds 带上秒）；时刻不对的是空 */
+export function wallText(d: Date, seconds = false) {
   if (Number.isNaN(d.getTime())) return '';
   const p = Object.fromEntries(
     new Intl.DateTimeFormat('en-GB', {
@@ -30,12 +30,16 @@ export function localTime(value?: string) {
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
+      second: '2-digit',
       hourCycle: 'h23',
     })
       .formatToParts(d)
       .map((x) => [x.type, x.value]),
   );
-  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}${seconds ? `:${p.second}` : ''}`;
+}
+export function localTime(value?: string) {
+  return wallText(value ? new Date(value) : new Date());
 }
 /** 输入框里门店时区的「YYYY-MM-DDTHH:MM」→ ISO 时刻（不写死 +08:00，docs/CONVENTIONS.md 第 7 节） */
 export function iso(value: string) {
@@ -114,6 +118,20 @@ export function Empty({
     </div>
   );
 }
+/** Tab 只在弹窗里转：到最后一个再按回到第一个，反过来也一样 */
+export function keepTabInside(e: KeyboardEvent, box: HTMLElement | null) {
+  if (e.key !== 'Tab') return;
+  const list = [...(box?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]') || [])];
+  const first = list[0],
+    last = list.at(-1);
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last?.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first?.focus();
+  }
+}
 export function Dialog({ title, subtitle, children, onClose, wide = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   const ref = useRef<HTMLElement>(null);
   const closeRef = useRef(onClose);
@@ -129,18 +147,7 @@ export function Dialog({ title, subtitle, children, onClose, wide = false }: { t
         e.preventDefault();
         closeRef.current();
       }
-      if (e.key === 'Tab') {
-        const list = [...(el?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]') || [])];
-        const f = list[0],
-          l = list.at(-1);
-        if (e.shiftKey && document.activeElement === f) {
-          e.preventDefault();
-          l?.focus();
-        } else if (!e.shiftKey && document.activeElement === l) {
-          e.preventDefault();
-          f?.focus();
-        }
-      }
+      keepTabInside(e, el);
     };
     document.addEventListener('keydown', handler);
     return () => {

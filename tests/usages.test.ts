@@ -13,6 +13,8 @@ import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { buildDailyRecon } from '../src/server/ops/recon';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
+import { importSpaces, spaceFields } from './room-kit';
 
 let ctx: TestContext;
 let manager: string; // 客户经理：没有客房权限
@@ -33,29 +35,9 @@ const spaceOf = async (code: string) => (await ledger()).spaces.find((s) => s.co
 const sid: Record<string, number> = {};
 const editSpace = async (code: string, patch: Record<string, unknown>) => {
   const s = await spaceOf(code);
-  return api(ctx.app, ctx.owner, 'PUT', `/api/admin/spaces/${s.id}`, {
-    floorId: s.floorId,
-    zoneId: s.zoneId,
-    businessType: s.businessType,
-    capacity: s.capacity,
-    areaCentiM2: s.areaCentiM2,
-    displayName: s.displayName,
-    nameEn: s.nameEn,
-    sellable: s.sellable,
-    sourceLabel: s.sourceLabel,
-    note: s.note,
-    active: s.active,
-    version: s.version,
-    ...patch,
-  });
+  return api(ctx.app, ctx.owner, 'PUT', `/api/admin/spaces/${s.id}`, spaceFields(s, patch));
 };
-const enter = async () => {
-  tagNo += 1;
-  const code = `U${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, tagCode: code };
-};
+const enter = () => checkinTag(ctx, seqTag('U', ++tagNo));
 const open = (body: Record<string, unknown>, cookie = ctx.clerk, clientKey = randomUUID()) => api(ctx.app, cookie, 'POST', '/api/usages', { clientKey, guests: 4, ...body });
 const end = (id: number, cookie = ctx.clerk, clientKey = randomUUID()) => api(ctx.app, cookie, 'POST', `/api/usages/${id}/end`, { clientKey });
 const cancel = (id: number, reason: string, cookie = ctx.clerk, clientKey = randomUUID()) => api(ctx.app, cookie, 'POST', `/api/usages/${id}/cancel`, { clientKey, reason });
@@ -87,13 +69,7 @@ beforeAll(async () => {
   ctx = await setup();
   await createStaff(ctx.sql, { username: 'am', displayName: '客户经理', role: 'account_manager', password: PASSWORD, mustChangePassword: false });
   manager = await login(ctx.app, 'am');
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
+  await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV });
   expect((await editSpace('X204', { sellable: false })).status).toBe(200);
   for (const s of (await ledger()).spaces) sid[s.code] = s.id;
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'U', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);

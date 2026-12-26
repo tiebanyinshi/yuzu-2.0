@@ -43,7 +43,7 @@ export function OrderDrawer({ target, onClose, onOpen }: { target: OrderTarget |
   return (
     <Sheet open onClose={onClose} label={isCheckout ? '结账单明细' : '退款单明细'} width="w-[min(680px,100vw)]">
       <header className="flex items-start gap-3 border-b border-line bg-card px-5 py-4">
-        <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-full', isCheckout ? 'bg-lake-soft text-lake' : 'bg-ember-soft text-ember')}>
+        <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-full', isCheckout ? 'bg-lake-soft text-lake' : 'bg-ember-soft text-ember-deep')}>
           {isCheckout ? <ReceiptText className="size-5" /> : <Undo2 className="size-5" />}
         </span>
         <div className="min-w-0 flex-1">
@@ -88,7 +88,7 @@ function CheckoutBody({ d, onOpen }: { d: CheckoutOrderDetail; onOpen: (t: Order
   const refunded = doc.refunds.filter((r) => r.status === 'completed').reduce((s, r) => s + r.amount, 0);
   return (
     <CheckoutReceipt
-      detail={doc}
+      detail={{ ...doc, invoice: d.invoice }}
       showLines={d.source === 'lines'}
       footer={
         <>

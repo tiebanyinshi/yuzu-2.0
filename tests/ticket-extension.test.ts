@@ -11,16 +11,17 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { minutesText, quantityText, TICKET_EXTENSION_DEFAULT_ROWS, ticketExtensionFor, type Benefit, type BenefitCatalog, type MemberBenefits } from '../src/shared/benefits';
+import { minutesText, quantityText, TICKET_EXTENSION_DEFAULT_ROWS, ticketExtensionFor, type Benefit, type MemberBenefits } from '../src/shared/benefits';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import { shiftDate } from '../src/shared/labels';
-import type { MemberGradeInfo, MembershipRules } from '../src/shared/membership';
 import type { Actor } from '../src/server/lib/context';
 import { benefitChecks } from '../src/server/modules/benefits';
 import { checkout } from '../src/server/modules/frontdesk/checkout';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, setup, type TestContext } from './helpers';
+import { checkoutPreview } from './desk-kit';
+import { benefitKit } from './benefit-kit';
 
 const H = 3_600_000;
 const MIN = 60_000;
@@ -31,8 +32,7 @@ let deps: { sql: TestContext['sql']; config: TestContext['config'] };
 let settledWithExtension: number;
 
 const yuan = (n: number) => Math.round(n * 100);
-const catalog = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/benefits')).body as BenefitCatalog;
-const byCode = async (code: string) => (await catalog()).items.find((b) => b.code === code)!;
+const { byCode, setStatus, rules, gradeOf } = benefitKit(() => ctx);
 const editRaw = async (code: string, patch: Partial<Benefit>) => {
   const b = await byCode(code);
   const { id, version, name, category, startGrade, startTier, period, quantity, tierQuantities, templateId, events, festivalDates, discountTarget, weekdays, monthDays, content, conditions } = b;
@@ -61,12 +61,6 @@ const edit = async (code: string, patch: Partial<Benefit>) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as Benefit;
 };
-const setStatus = async (code: string, status: 'published' | 'paused') => {
-  const b = await byCode(code);
-  return api(ctx.app, ctx.owner, 'POST', `/api/benefits/${b.id}/status`, { expectedVersion: b.version, status });
-};
-const rules = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/membership/rules')).body as MembershipRules;
-const gradeOf = async (memberId: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/grade`)).body as MemberGradeInfo;
 let phoneNo = 0;
 /** 新会员（没有余额，L0）；给了档阶就按「手动调整会员档阶」调到那一档 */
 const member = async (name: string, state?: { grade: number; tier: number }) => {
@@ -95,11 +89,7 @@ const enter = async (memberId: number | null, stayMs: number) => {
   const r = await checkin(deps, { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male', memberId }] }, { actor: clerk, at: new Date(Date.now() - stayMs) });
   return { visitId: r.visits[0]!.id, tagCode };
 };
-const preview = async (visitIds: number[]) => {
-  const r = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as CheckoutPreview;
-};
+const preview = (visitIds: number[]) => checkoutPreview(ctx, visitIds);
 const pay = (visitIds: number[], total: number) => checkout(deps, { clientKey: randomUUID(), visitIds, expectedTotal: total, payments: [{ method: 'cash', amount: total }] }, { actor: clerk });
 const visitOf = async (visitId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}`)).body as VisitDetail;
 const allChecksOk = async () => {

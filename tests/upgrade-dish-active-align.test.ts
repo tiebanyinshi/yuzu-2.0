@@ -4,21 +4,13 @@
 //   · 草稿里同名键、还在用的一起停用；在卖的菜、删掉的菜、已经停用的条目不动；名字里有空格的照代码的名称键对得上；
 // 拦的是：升级以后员工下架的菜在下一次切换生效时自己又上架了，或在卖的菜的价目表那一项被停用。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
 import { priceNameKey, type PriceSheet } from '../src/shared/price-catalog';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '949_dish_active_align.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 949 · 菜品管理里已下架的菜，价目表那一项跟着停用', () => {
   it('生效中与草稿里同名的停用、记留痕；在卖的、删掉的、已停用的不动', async () => {

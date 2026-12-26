@@ -9,9 +9,11 @@
 //   · 名称搜索：中文名、英文名、菜品管理里的名称都认，不分大小写；空格隔开的几个词都要有。
 //     菜品理顺第 2 批（店主 2026-12-13 LS11）：拼音首字母（酸菜鱼 → scy）、商品库的 SKU 编码也认；每项带小图、出品口。
 //   · 卡停用了的（「菜品图文」页签取消以后没处开回来）按菜品管理的那道菜列，选它时门店系统把卡开回来。
+//   · 英文不齐的（MU14）照样列，但不能选（MU13、MU44）：灰着写「缺英文：去补」；已经排在这份菜单页上的照旧能挪（MU29 不撤下）。
 
 import { emenuLayoutInfo, type EmenuAdmin, type EmenuItemOption, type EmenuPageAdmin } from './emenu';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from './dining-meals';
+import { dishEnglishGaps } from './dish-media-sheet';
 import { cropsWithoutDish } from './emenu-crops';
 import { pinyinInitials } from './pinyin-initials';
 
@@ -35,6 +37,8 @@ export interface EmenuPoolEntry {
   imageUrl: string | null;
   /** 出品口 · 编码（列表第二行） */
   detail: string;
+  /** 英文还缺哪几项（MU14）：有卡的看平板上显示的那一份（几个规格合一张卡的也只看它），没有卡的看菜品管理那一行 */
+  englishGaps: string[];
 }
 
 /** 名称的拼音首字母也放进去：「酸菜鱼」搜 scy */
@@ -105,6 +109,7 @@ export function emenuDishPool(data: Pick<EmenuAdmin, 'dishes' | 'items'>, menuPe
       ),
       imageUrl: first?.imageUrl ?? null,
       detail: detailOf(first?.stationName ?? '', d.specs.length === 1 ? (first?.code ?? '') : `${d.specs.length} 个规格`),
+      englishGaps: dishEnglishGaps({ nameEn: d.nameEn, tagline: d.tagline, taglineEn: d.taglineEn, intro: d.description, introEn: d.descriptionEn, attrs: d.attrs, attrsEn: d.attrsEn }),
     });
   };
   for (const item of data.items) {
@@ -126,6 +131,7 @@ export function emenuDishPool(data: Pick<EmenuAdmin, 'dishes' | 'items'>, menuPe
       haystack: haystackOf([item.name], [item.code]),
       imageUrl: item.imageUrl,
       detail: detailOf(item.stationName, item.code),
+      englishGaps: item.englishGaps ?? [],
     });
   }
   // 能点的规格都在菜品管理的上架名单里（同一个条件）；万一没对上（两次读之间刚上架）也列在最后，不漏
@@ -138,6 +144,13 @@ export function searchDishPool(pool: readonly EmenuPoolEntry[], q: string, scope
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return pool.filter((e) => (scope === 'all' || e.inPeriod) && words.every((w) => e.haystack.includes(w)));
 }
+
+/**
+ * 这道菜现在不能放进版面的原因（MU13、MU44）：英文不齐、又还没排在这份菜单的任何一页上；能放为 null。
+ * placed 是每张卡排在哪几页（门店系统里存着的）：已经在页上的后来缺了英文，不撤下（MU29），照旧能挪位置
+ */
+export const poolBlocked = (e: Pick<EmenuPoolEntry, 'kind' | 'id' | 'englishGaps'>, placed: ReadonlyMap<number, readonly string[]>): string | null =>
+  e.englishGaps.length === 0 || (e.kind === 'dish' && (placed.get(e.id)?.length ?? 0) > 0) ? null : `缺${e.englishGaps.join('、')}`;
 
 /** 一页里第 slot 个位置换成 dishId（null 为空着）：末尾空着的去掉；原来那道菜的图片裁切不要了（店主 2026-12-11） */
 export function withDishAt(page: EmenuPageAdmin, slot: number, dishId: number | null): EmenuPageAdmin {

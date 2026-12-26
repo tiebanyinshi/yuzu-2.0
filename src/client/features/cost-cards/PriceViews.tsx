@@ -29,6 +29,7 @@ import { failText, useCc, writeOp } from './cc-context';
 import { LineChart } from './cc-chart';
 import { BoardPill, ConfirmModal, Ic, Modal, useHost, yuan } from './cc-kit';
 import { autoFocusOn } from '../../lib/keysMode';
+import { ValueOptions } from '../inventory/formParts';
 
 type PricesQuery = { data?: CostPriceChange[]; isPending: boolean; isError: boolean; isFetching: boolean; refetch: () => unknown };
 
@@ -328,11 +329,7 @@ function AddItemModal({ defaultBoard }: { defaultBoard: CostBoard }) {
         <div className="field">
           <label htmlFor="cc-f-board">所属板块</label>
           <select id="cc-f-board" value={f.board} onChange={(e) => set({ board: e.target.value as CostBoard })}>
-            {COST_BOARDS.map((b) => (
-              <option key={b} value={b}>
-                {COST_BOARD_LABELS[b]}
-              </option>
-            ))}
+            <ValueOptions values={COST_BOARDS} labels={COST_BOARD_LABELS} />
           </select>
         </div>
         <div className="field">

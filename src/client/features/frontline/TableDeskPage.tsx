@@ -22,7 +22,7 @@
  * 看小票、合并结账、用券、¥0 结账、低消补足和每桌的服务费 / 房费 / 低消说明、「桌台账单」、待办数；横幅「去处理」带 ?resume=
  * 的五类（开台、结账、改状态、并台、返台）都在右下「结果待确认」里处理（结账、转挂账、返台在 tableDeskPay.ts，F8 在 tableDeskMore.ts）。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import type { CheckoutDetail } from '@shared/checkout';
@@ -39,7 +39,7 @@ import { sendRush } from './rushOps';
 import { useLivePoll } from '../../lib/livePoll';
 import { memberByCode } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatDateTime, isTypingTarget } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
@@ -51,10 +51,13 @@ import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { useShiftReady } from '../shift/ShiftGate';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
-import { useAsk } from './deskKit';
+import { useDigitPick } from './deskDigitPick';
+import { useDeskKeys } from './deskKeys';
+import { DeskInput, pressKey, typeIntoInput, useAsk } from './deskKit';
+import { useRedraw, useWaitingWatch } from './deskPendingFlow';
+import { PendingBox, PendingReopen, RulesBox } from './deskSideParts';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
-import { createDigitHold } from './roomDeskModel';
 import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
 import { usePinPrompt } from './deskMember';
 import { billTile, matchesHint, pendingOnPage, PARKED_KEY, resumeHintOf, resumeTarget, sameTableBills, sessionTableName, type BillPick, type ParkedBill, type ResumeHint } from './tableDeskBills';
@@ -88,8 +91,8 @@ import {
   type Tile,
   type TileState,
 } from './tableDeskModel';
-import { DetailBox, Legend, RecentBox, RulesBox, Soon, TableTile, WatchBox, ZoneHead, type DetailLine, type Recent, type WatchItem } from './tableDeskSide';
-import { autoFocusField, autoFocusOn } from '../../lib/keysMode';
+import { DetailBox, Legend, RecentBox, Soon, TABLE_RULES, TableTile, WatchBox, ZoneHead, type DetailLine, type Recent, type WatchItem } from './tableDeskSide';
+import { autoFocusField } from '../../lib/keysMode';
 
 /** 底部一排键（照 demo 的键位） */
 const KEYS = [
@@ -281,24 +284,15 @@ export function TableDeskPage() {
     pick: (f) => (f.type === 'table_return' ? f.session : null),
   });
   const [pendHidden, setPendHidden] = useState(false);
-  /** 提交以前先把操作编号挂到要动的那张桌（或那次开台）上：等页面按新的对象重画一次，再用那一次的 submit（照休闲娱乐） */
+  /** 提交以前先把操作编号挂到要动的那张桌（或那次开台）上：等页面按新的对象重画一次，再用那一次的 submit（deskPendingFlow 的 useRedraw） */
   const live = useRef({ openOp, stateOp, mergeOp, payOp, returnOp, focus });
   live.current = { openOp, stateOp, mergeOp, payOp, returnOp, focus };
-  const waiters = useRef<{ ok: () => boolean; done: () => void }[]>([]);
-  useEffect(() => {
-    waiters.current = waiters.current.filter((w) => {
-      if (!w.ok()) return true;
-      w.done();
-      return false;
-    });
-  });
+  const redraw = useRedraw();
   const focusOn = (tableId: number | null, sessionId: number | null) =>
-    new Promise<void>((done) => {
-      const ok = () => live.current.focus.tableId === tableId && live.current.focus.sessionId === sessionId;
-      if (ok()) return done();
-      waiters.current.push({ ok, done });
-      setFocus({ tableId, sessionId });
-    });
+    redraw.until(
+      () => live.current.focus.tableId === tableId && live.current.focus.sessionId === sessionId,
+      () => setFocus({ tableId, sessionId }),
+    );
   const tag = (id: number) => [`桌 ${tables.find((t) => t.id === id)?.name ?? id}`];
   const tagOfSession = (sid: number) => [`桌 ${sessionTableName(tables, parked, sid) ?? sid}`];
   const submitOpen = async (tableId: number, body: Record<string, unknown>, summary: string) => {
@@ -361,23 +355,14 @@ export function TableDeskPage() {
     }
   }, [openOp.state, stateOp.state, mergeOp.state, payOp.state, returnOp.state]); // eslint-disable-line react-hooks/exhaustive-deps
   // 出现一笔没收到结果的：「刚刚」写一句、右下打开处理；处理完了（作废的不会回调）也写一句
-  const lastWait = useRef<string | null>(null);
-  const resolvedKey = useRef<string | null>(null);
-  useEffect(() => {
-    const key = waiting?.key ?? null;
-    const prev = lastWait.current;
-    lastWait.current = key;
-    if (key && key !== prev) {
+  const resolvedKey = useWaitingWatch(waiting, {
+    shown: (w) => {
       setPendHidden(false);
-      say(`结果待确认：${waiting!.tagCodes.join('、')} ${waiting!.summary}`, '网络断了，没收到结果。查回、按原内容重提、确认作废，都在右下', waiting!.tableId ?? null, 'warn');
-    } else if (!key && prev) {
-      refresh();
-      const timer = window.setTimeout(() => {
-        if (resolvedKey.current !== prev) say('那一笔待确认处理完了：确认作废，没有生效', '可以重新操作', null, 'warn');
-      }, 800);
-      return () => window.clearTimeout(timer);
-    }
-  }, [waiting?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+      say(`结果待确认：${w.tagCodes.join('、')} ${w.summary}`, '网络断了，没收到结果。查回、按原内容重提、确认作废，都在右下', w.tableId ?? null, 'warn');
+    },
+    gone: refresh,
+    voided: () => say('那一笔待确认处理完了：确认作废，没有生效', '可以重新操作', null, 'warn'),
+  });
   const resolved = (title: string) => {
     resolvedKey.current = waiting?.key ?? null;
     refresh();
@@ -892,19 +877,8 @@ export function TableDeskPage() {
   // ── 认刷卡（共用部件 deskCard.ts，需求方 2026-12-01）：键盘式读卡器光标在不在输入框里都认，本机设备服务报的读卡也收 ──
   //   平时滴卡 = 敲了这个牌号回车（找它当主牌的那桌）；开台问「感应主牌」时填进去（要有在店的客人）；
   //   这一次开台已经用了的主牌再刷只提示「本次已刷」；问人数、桌号、原因时不读，只提示一句
-  const digitHold = useRef(createDigitHold()).current;
-  const digitHeld = useRef<string | null>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [digitHold]);
-  useEffect(() => {
-    digitHeld.current = null;
-    digitHold.cancel();
-  }, [kit.ask, digitHold]);
+  /** 就地问一句有选项时按的单个数字先等一下再选：读卡器打卡号的头几个字不能把选项按下去（deskDigitPick.ts） */
+  const digits = useDigitPick(kit, inputRef, sa);
   const onReader = (m: CardMessage) => toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
   useDeskCardSwipe<{ text: string; askText: string }>({
     // 要扫别的码的那一问（会员码）不认，扫码盒打的字照常进框
@@ -917,8 +891,7 @@ export function TableDeskPage() {
     check: (f) => (askingTag.current ? mainTagProblem(f) : null),
     snapshot: () => ({ text, askText: kit.text }),
     restore: (x) => {
-      digitHold.cancel();
-      digitHeld.current = null;
+      digits.forget();
       setText(x.text);
       if (kit.ask && kit.text !== x.askText && !(sa.digitOptions()?.length && /^[1-9]$/.test(x.askText))) kit.onInput(x.askText);
     },
@@ -938,88 +911,20 @@ export function TableDeskPage() {
     },
     onMessage: onReader,
   });
-  /** 问一句的输入框：有选项时敲了单个数字先等一下（卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
-  const onAskInput = (v: string) => {
-    const held = digitHeld.current;
-    digitHeld.current = null;
-    digitHold.cancel();
-    const value = held !== null && v !== '' ? held + v : v;
-    const opts = sa.digitOptions();
-    if (opts?.length && !kit.text && /^[1-9]$/.test(value) && opts[Number(value) - 1]) {
-      digitHeld.current = value;
-      return digitHold.defer(() => {
-        digitHeld.current = null;
-        sa.pickDigit(value);
-      });
-    }
-    kit.onInput(value);
-  };
-  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (digitHold.pending() && e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      return digitHold.flush();
-    }
-    if (e.key === 'Escape') {
-      digitHeld.current = null;
-      digitHold.cancel();
-    }
-    if (sa.onKey(e.key)) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    void kit.onInputKey(e);
-  };
 
   // 全页按键（照 demo）：直接敲字就进输入框；Enter 开台 / 加菜；F2–F9、Del；↑↓ 选菜、←→ 选桌、Tab 换区；Esc 一层层退
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask) return no('先回答右下的问题，或按 Esc 返回');
-        const act: Record<string, () => unknown> = { F2: fire, F3: rush, F4: serve, F5: people, F6: move, F7: merge, F8: more, F9: clear };
-        const f = act[e.key];
-        if (!f) return no(`${e.key} 在这一页没有用`, '回车 开台 / 加菜、F2 起菜、F3 催菜、F4 划菜、Del 退菜、F5 人数备注、F6 转台、F7 并台、F8 更多、F9 清台');
-        // 有一笔结果待确认：先提示、重新打开那一块（选中空桌、没选桌也一样）
-        if (blocked()) return;
-        return void f();
-      }
-      // 光标不在输入框、先压着一个数字：又来了字就连成一串进输入框；人按了回车，先把那一下选了
-      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
-        if (e.key.length === 1 && plain) {
-          e.preventDefault();
-          const v = digitHeld.current + e.key;
-          digitHeld.current = null;
-          digitHold.cancel();
-          inputRef.current?.focus();
-          return kit.onInput(v);
-        }
-        if (e.key === 'Enter' && digitHold.pending()) {
-          e.preventDefault();
-          return digitHold.flush();
-        }
-        digitHeld.current = null;
-        digitHold.cancel();
-      }
-      const opt = kit.ask && e.target !== inputRef.current && plain && /^[1-9]$/.test(e.key) ? sa.digitOptions()?.[Number(e.key) - 1] : undefined;
-      if (opt) {
-        e.preventDefault();
-        digitHeld.current = e.key;
-        return digitHold.defer(() => {
-          digitHeld.current = null;
-          kit.done(opt.value);
-        });
-      }
-      if (kit.ask && e.target !== inputRef.current && sa.onKey(e.key)) {
-        e.preventDefault();
-        return;
-      }
-      if (kit.onWindowKey(e)) return;
-      if (!plain) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+  useDeskKeys(kit, inputRef, {
+    digits,
+    fkey: (key) => {
+      if (kit.ask) return no('先回答右下的问题，或按 Esc 返回');
+      const act: Record<string, () => unknown> = { F2: fire, F3: rush, F4: serve, F5: people, F6: move, F7: merge, F8: more, F9: clear };
+      const f = act[key];
+      if (!f) return no(`${key} 在这一页没有用`, '回车 开台 / 加菜、F2 起菜、F3 催菜、F4 划菜、Del 退菜、F5 人数备注、F6 转台、F7 并台、F8 更多、F9 清台');
+      // 有一笔结果待确认：先提示、重新打开那一块（选中空桌、没选桌也一样）
+      if (blocked()) return;
+      return void f();
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         void enter();
@@ -1053,17 +958,8 @@ export function TableDeskPage() {
         const i = visible.findIndex((t) => t.id === selId);
         const j = i < 0 ? 0 : (i + (e.key === 'ArrowRight' ? 1 : visible.length - 1)) % visible.length;
         choose(visible[j]!.id);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 40));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 40);
+    },
   });
   useEffect(() => {
     if (sel) document.querySelector(`[data-testid="tables-tile-${CSS.escape(sel.name)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -1358,39 +1254,30 @@ export function TableDeskPage() {
               if (t) locate(t);
             }}
           />
-          <RulesBox />
+          <RulesBox testId="tables-rules" rules={TABLE_RULES} />
         </aside>
       </main>
 
       {/* 底部：左输入框 + 一排键，右「就地问一句」与「结果待确认」 */}
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="tables-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="tables-input-label">
-              {kit.ask ? (kit.ask.options?.length || sa.strict?.options.length ? '选择' : '回答右下') : '桌台'}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return onAskInput(e.target.value);
-                setText(e.target.value.slice(0, 40));
-              }}
-              onKeyDown={onAskKey}
-              placeholder={placeholder}
-              aria-label={kit.ask ? kit.ask.title : '桌号或手牌号'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="tables-input"
-            />
-          </div>
+          <DeskInput
+            id="tables"
+            kit={kit}
+            keys={digits}
+            inputRef={inputRef}
+            label={kit.ask ? (kit.ask.options?.length || sa.strict?.options.length ? '选择' : '回答右下') : '桌台'}
+            text={text}
+            onText={(v) => setText(v.slice(0, 40))}
+            placeholder={placeholder}
+            name="桌号或手牌号"
+          />
           <div className="mt-2 hidden flex-wrap items-center gap-1 md:flex" data-testid="tables-keys">
             {KEYS.map((k) => (
               <button
                 key={k.key}
                 type="button"
-                onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
+                onClick={() => pressKey(k.key)}
                 className="tap relative flex h-8 items-center gap-1 rounded-full border border-line bg-card px-2 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
               >
                 <Kbd>{'label' in k ? k.label : k.key}</Kbd> {k.key === 'Enter' ? (sel?.session ? '加菜' : '开台') : k.key === 'F8' && sel?.session ? '结账 / 更多' : k.name}
@@ -1401,27 +1288,18 @@ export function TableDeskPage() {
         <div className="w-full min-w-0 lg:w-[400px]" data-testid="tables-ask">
           <TableAskPanel kit={kit} sa={sa} />
           {!kit.ask && waiting && !pendHidden && (
-            <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="tables-pending">
-              <p className="text-[14px] font-bold">
-                结果待确认 · {waiting.tagCodes.join('、')} {waiting.summary}
-              </p>
-              <p className="mb-2 text-[12.5px] text-ink-2">网络断了，没收到结果。原编号已存在本机；这一步处理完之前不能做别的写操作。按 Esc 先收起。</p>
+            <PendingBox testId="tables-pending" what={`${waiting.tagCodes.join('、')} ${waiting.summary}`} note="这一步处理完之前不能做别的写操作。按 Esc 先收起。">
               {wt === 'table_open' && <PendingPanel op={openOp} onResolved={(d) => resolved(`${d.tableName} 那一笔核对过了：已经开台（${d.sessionNo}）`)} />}
               {wt === 'table_state' && <PendingPanel op={stateOp} onResolved={() => resolved(`${waiting.tagCodes.join('、')} 那一笔核对过了：${waiting.summary}已经生效`)} />}
               {wt === 'table_merge' && <PendingPanel op={mergeOp} onResolved={() => resolved(`${waiting.tagCodes.join('、')} 那一笔核对过了：${waiting.summary}已经生效`)} />}
               {wt === 'table_checkout' && <PendingPanel op={payOp} onResolved={(d) => resolved(`那一笔结账核对过了：已经结清 ${formatYuan(d.totalAmount)}（${d.checkoutNo}）`)} />}
               {wt === 'table_return' && <PendingPanel op={returnOp} onResolved={(d) => resolved(`那一笔返台核对过了：${d.tableName} 已经回到用餐中（${d.sessionNo}）`)} />}
-            </div>
+            </PendingBox>
           )}
           {!kit.ask && waiting && pendHidden && (
-            <button
-              type="button"
-              onClick={() => setPendHidden(false)}
-              className="tap relative w-full rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-3.5 py-2 text-left text-[13px] font-semibold"
-              data-testid="tables-pending-reopen"
-            >
+            <PendingReopen testId="tables-pending-reopen" onClick={() => setPendHidden(false)}>
               还有一笔结果待确认（{waiting.tagCodes.join('、')}），点这里处理
-            </button>
+            </PendingReopen>
           )}
         </div>
       </footer>

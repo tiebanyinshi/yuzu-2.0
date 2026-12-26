@@ -14,6 +14,7 @@ import { access, link, mkdir, open, readdir, readFile, rename, rmdir, stat, stat
 import { dirname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { AppError } from './errors';
+import { sha256File, syncDir } from './files';
 
 /** 安全域（第 2.1 节）：一个安全域一个目录前缀，域与域之间不去重、不互读（B4） */
 export const BLOB_DOMAINS = ['training', 'training-staging', 'oa', 'payroll', 'erp', 'govflow', 'design', 'media'] as const;
@@ -128,12 +129,6 @@ function mapFsError(error: unknown): unknown {
   return code && FS_UNAVAILABLE.has(code) ? blobUnavailable(code.toLowerCase()) : error;
 }
 
-async function hashFile(path: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
-
 async function* asChunks(body: Buffer | AsyncIterable<Buffer | Uint8Array>): AsyncGenerator<Buffer> {
   if (Buffer.isBuffer(body)) {
     if (body.length) yield body;
@@ -166,13 +161,6 @@ export class FsBlobStore implements BlobStore {
   quarantinePathOf(key: string): string {
     const { domain, sha256 } = parseBlobKey(key);
     return join(this.dir, QUARANTINE_DIR, domain, sha256.slice(0, 2), sha256);
-  }
-
-  private async syncDir(dir: string): Promise<void> {
-    const d = await open(dir, 'r').catch(() => null);
-    if (!d) return;
-    await d.sync().catch(() => undefined);
-    await d.close().catch(() => undefined);
   }
 
   async health(): Promise<BlobHealth> {
@@ -216,7 +204,7 @@ export class FsBlobStore implements BlobStore {
       throw mapFsError(error);
     }
     if (!st.isFile() || (size != null && st.size !== size)) return 'corrupt';
-    return (await hashFile(path)) === sha256 ? 'ok' : 'corrupt';
+    return (await sha256File(path)) === sha256 ? 'ok' : 'corrupt';
   }
 
   async put(domain: BlobDomain, sha256: string, body: Buffer | AsyncIterable<Buffer | Uint8Array>, size: number) {
@@ -233,7 +221,7 @@ export class FsBlobStore implements BlobStore {
       try {
         await mkdir(dirname(final), { recursive: true });
         await link(quarantined, final);
-        await this.syncDir(dirname(final));
+        await syncDir(dirname(final));
         if ((await this.intact(final, sha256, size)) === 'ok') return { key, existed: true };
       } catch (error) {
         if ((error as { code?: string }).code === 'EEXIST' && (await this.intact(final, sha256, size)) === 'ok') {
@@ -335,8 +323,8 @@ export class FsBlobStore implements BlobStore {
       try {
         await mkdir(dirname(dst), { recursive: true });
         await rename(src, dst);
-        await this.syncDir(dirname(dst));
-        await this.syncDir(dirname(src));
+        await syncDir(dirname(dst));
+        await syncDir(dirname(src));
         await rmdir(dirname(src)).catch(() => undefined);
         return 'moved';
       } catch (error) {
@@ -363,8 +351,8 @@ export class FsBlobStore implements BlobStore {
     try {
       await mkdir(dirname(dst), { recursive: true });
       await rename(src, dst);
-      await this.syncDir(dirname(dst));
-      await this.syncDir(dirname(src));
+      await syncDir(dirname(dst));
+      await syncDir(dirname(src));
       await rmdir(dirname(src)).catch(() => undefined);
     } catch (error) {
       throw mapFsError(error);
@@ -378,7 +366,7 @@ export class FsBlobStore implements BlobStore {
     const qPath = this.quarantinePathOf(key);
     try {
       await unlink(qPath);
-      await this.syncDir(dirname(qPath));
+      await syncDir(dirname(qPath));
       await rmdir(dirname(qPath)).catch(() => undefined);
       return true;
     } catch (error) {

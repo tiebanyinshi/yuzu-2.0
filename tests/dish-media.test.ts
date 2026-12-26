@@ -12,6 +12,7 @@ import type { DishesBoard, DishMediaMoved } from '../src/shared/dishes';
 import type { EmenuAdmin, EmenuMenu } from '../src/shared/emenu';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
@@ -37,8 +38,7 @@ beforeAll(async () => {
     ['白灼菜心', 2800],
     ['陈皮普洱', 6800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '午餐', price });
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '午餐', price });
   }
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '厨房' });
   stationId = st.body.stations.find((s: { name: string }) => s.name === '厨房').id;
@@ -183,8 +183,7 @@ describe('升级搬数据（迁移 929，LS10）', () => {
     const move = file.slice(file.indexOf('-- 搬数据'), file.indexOf('DO $$'));
     const made: Record<string, number> = {};
     for (const name of ['椒盐虾', '红烧肉（大份）', '红烧肉（小份）']) {
-      const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '午餐', price: 5800 });
-      made[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+      made[name] = await addItem(ctx, { name, category: '午餐', price: 5800 });
     }
     await mapItems(
       ctx,

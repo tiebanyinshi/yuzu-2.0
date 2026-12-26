@@ -1,7 +1,6 @@
 // 附件存到库外（QM14 S1，docs/BLOB_OFFLOAD.md 第 4.4 节）：对象存储这一层（不连数据库）。local 后端的卷防护、sim 后端的故障注入、
 // 写的顺序（临时文件 → 改名 → 读回核对）、读整份不给半截内容。全部用合成数据、写在临时目录里。
 
-import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, readdir, rm, stat, truncate, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { AppError } from '../src/server/lib/errors';
 import { BLOB_VOLUME_MARKER, blobKey, FsBlobStore, openLocalBlobStore, parseBlobKey, type VolumeProbe } from '../src/server/lib/blob-store';
+import { sha256Hex as sha } from './blob-kit';
 
 const dirs: string[] = [];
 afterAll(async () => {
@@ -29,7 +29,6 @@ function bytes(n: number, seed = 1): Buffer {
   }
   return b;
 }
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 async function readAll(s: AsyncIterable<unknown>): Promise<Buffer> {
   const parts: Buffer[] = [];
   for await (const c of s) parts.push(c as Buffer);

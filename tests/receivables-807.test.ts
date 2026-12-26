@@ -13,7 +13,7 @@ import { isCashLike } from '../src/shared/checkout';
 import { checkout, voidCheckout, type CheckoutInputData } from '../src/server/modules/frontdesk/checkout';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { receivableChecks } from '../src/server/modules/receivables';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errorOf } from './helpers';
 
 let ctx: TestContext;
 let manager: Actor; // 值班经理（有「挂账」）
@@ -35,14 +35,6 @@ const totalOf = async (visitId: number) => {
 };
 const pay = (actor: Actor, visitIds: number[], expectedTotal: number, payments: CheckoutInputData['payments']) =>
   checkout(deps, { clientKey: randomUUID(), visitIds, expectedTotal, payments }, { actor, at: new Date() });
-const errorOf = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    return e as { code: string; message: string; status: number };
-  }
-  throw new Error('应该被拒绝');
-};
 const detail = async () => (await api(ctx.app, ctx.owner, 'GET', `/api/erp/receivables/accounts/${accountId}`)).body;
 const collect = (body: Record<string, unknown>, cookie = ctx.owner) =>
   api(ctx.app, cookie, 'POST', '/api/erp/receivables/collections', { clientKey: randomUUID(), accountId, collectedOn: today, method: 'bank_transfer', ...body });

@@ -8,21 +8,14 @@ import { test } from './steps';
 import type { ApprovalTemplate } from '../src/shared/oa-approval';
 import type { MyPayslipDetail, MyPayslipItem, PayrollAuditPage, PayrollBatchDetail, PayrollBatchSummary, PayslipTemplate } from '../src/shared/oa-payroll';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code, hireStaff } from './helpers';
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string; name: string };
 const emp: Record<string, Emp> = {};
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 let std: PayslipTemplate;
 
-const hire = async (username: string, position: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: `员工${username}`, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const id = (r.body as { id: number }).id;
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE id = ${id}`;
-  return { id, cookie: await login(ctx.app, username), name: `员工${username}` };
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position, `员工${username}`);
 const hr = () => emp.hr!.cookie;
 const newBatch = async (title: string, who = hr(), month = '2026-11') => {
   const r = await api<PayrollBatchSummary>(ctx.app, who, 'POST', '/api/oa/payroll/batches', { month, title, templateId: std.id });

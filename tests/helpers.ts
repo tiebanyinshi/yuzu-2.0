@@ -4,14 +4,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FastifyInstance } from 'fastify';
+import { afterAll, expect } from 'vitest';
 import { buildApp } from '../src/server/app';
 import { loadConfig, type AppConfig } from '../src/server/config';
 import { createSql, type Sql } from '../src/server/db';
 import type { IntegrationsConfig } from '../src/server/integrations/config';
 import { migrate, NO_TRANSACTION_MARK, splitSimpleStatements } from '../src/server/migrate';
+import { waitForDeviceJobs } from '../src/server/modules/devices';
 import { PASSWORD, seedStore, storeIds } from './store-fixture';
 import { demoSeedWindow } from '../src/server/ops/demo-time';
 import { splitSlotKey } from '../src/shared/dining';
+import type { AttendanceSetup } from '../src/shared/oa';
+import { DEFAULT_STORE_ID } from '../src/shared/stores';
 
 import { dropPublicSchema, recreateFromTemplate, resetPublicSchema, restoreOldSchema, testDbUrl } from './test-db';
 
@@ -49,7 +53,9 @@ export async function legacySwitchesOff(sql: Sql): Promise<void> {
     ('auto_replenish', ${sql.json({ enabled: false })}),
     -- 提需核库（8.1.10，CK12）：开着时选了物料、总仓有货的需求单先进「待核库」、核完才能审核；之前的用例按提交即待审核编写，
     -- 这里关上，核库的行为由 tests/stock-check.test.ts 打开了验证
-    ('purchase_rules', ${sql.json({ stockCheckEnabled: false })}),
+    -- 部门资产 E 线（DA6、DA7）：先提交先留货、常规物资免审批默认开；之前的用例按「提交即待审核、总仓结存谁都能领」编写，
+    -- 这里关上，新行为由 tests/request-holds.test.ts、tests/request-route.test.ts 打开了验证
+    ('purchase_rules', ${sql.json({ stockCheckEnabled: false, stockHoldEnabled: false, approvalFreeDays: 0 })}),
     -- 发牌前风控（8.1.15，docs/FRONTDESK_RISK_V8115.md）：开着时发牌会把会员当天待到店的预约顺带标成「已到店」，
     -- 之前的预约用例是发牌以后再点到店；这里关上，风控的行为由 tests/frontdesk-risk.test.ts 打开了验证
     ('frontdesk_risk_rules', ${sql.json(off)}),
@@ -111,6 +117,133 @@ export async function api<T = any>(app: FastifyInstance, cookie: string | null, 
   return { status: res.statusCode, body: body as T };
 }
 
+/** 等接口回来，状态码不对就失败（写出返回内容），对的给出 body */
+export async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 200): Promise<T> {
+  const r = await res;
+  expect(r.status, JSON.stringify(r.body)).toBe(status);
+  return r.body as T;
+}
+
+/** 接口报错的错误码；没报错的为 undefined */
+export const errCode = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
+
+/** 该拒绝的操作：给出抛出来的错误；没拒绝就失败 */
+export async function errorOf(p: Promise<unknown>) {
+  try {
+    await p;
+  } catch (e) {
+    return e as { code: string; status: number; message: string };
+  }
+  throw new Error('应该拒绝');
+}
+
+/** 自检逐条都过；没过的写明是哪一条、差在哪 */
+export function expectAllOk(checks: readonly { ok: boolean; label: string; detail: string }[]) {
+  for (const c of checks) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
+}
+
+/** 库存、采购的数量存千分之一 */
+export const milli = (n: number) => Math.round(n * 1000);
+
+/** 建一个员工账号（不用改初始密码）并登录 */
+export async function hireStaff(ctx: TestContext, username: string, position: string, displayName = username) {
+  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName, position, password: PASSWORD });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
+  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username), name: displayName };
+}
+
+/** 建一个部门，返回编号 */
+export async function addDepartment(ctx: TestContext, name: string, cookie = ctx.owner): Promise<number> {
+  await api(ctx.app, cookie, 'POST', '/api/inventory/departments', { name });
+  return ((await api(ctx.app, cookie, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
+}
+
+/** 建考勤设置的一样（班次、考勤组……），返回保存以后的整份设置 */
+export const addAttendance = (ctx: TestContext, path: string, body: object) =>
+  ok<AttendanceSetup>(api(ctx.app, ctx.owner, 'POST', `/api/oa/attendance/${path}`, { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, ...body }), 201);
+
+/** 店主排班（草稿），成没成由用例自己核对；cells 是「谁、哪天、哪几班」 */
+export const postSchedule = (ctx: TestContext, groupId: number, cells: readonly object[]) =>
+  api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule', { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, groupId, cells });
+
+/** 店主发布这几天的排班 */
+export const publishSchedule = (ctx: TestContext, groupId: number, from: string, to = from) =>
+  ok(api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule/publish', { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, groupId, from, to }));
+
+/** 店主切到这家店做一步，做完切回一号店 */
+export async function withOwnerInStore<T>(ctx: TestContext, storeId: number, fn: () => Promise<T>): Promise<T> {
+  expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId })).status).toBe(200);
+  try {
+    return await fn();
+  } finally {
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: 1 })).status).toBe(200);
+  }
+}
+
+/** 等后台的打印、贴纸任务都发完 */
+export async function settleDeviceJobs() {
+  await waitForDeviceJobs();
+  await new Promise((r) => setTimeout(r, 50));
+}
+
+/** 等到库里有 n 个会话在等锁（并发用例：确认对手已经排上了再放行） */
+export async function waitForLockWaiters(sql: Sql, n: number) {
+  for (let i = 0; i < 150; i++) {
+    const [row] = await sql<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+    if (row!.n >= n) return;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  throw new Error(`等待 ${n} 个锁等待者超时`);
+}
+
+/** 另开一个事务执行 statement 并一直占着它拿到的锁；返回的函数回滚、放锁 */
+export async function holdLock(sql: Sql, statement: (tx: Sql) => Promise<unknown>) {
+  const conn = await sql.reserve();
+  await conn.unsafe('BEGIN');
+  await statement(conn as unknown as Sql);
+  return async () => {
+    await conn.unsafe('ROLLBACK');
+    conn.release();
+  };
+}
+
+/** 升级用例直接连测试库（不起应用）：连接这个文件自己用，跑完关上 */
+export function upgradeSql(): Sql {
+  const sql = createSql(TEST_DB, { max: 4 });
+  afterAll(async () => {
+    await sql.end({ timeout: 5 });
+  });
+  return sql;
+}
+
+/** 跑一段自带事务的 SQL 脚本：要单独一条连接，出错时回滚再抛 */
+export async function runSqlScript(sql: Sql, text: string): Promise<void> {
+  const conn = await sql.reserve();
+  try {
+    await conn.unsafe(text);
+  } catch (e) {
+    await conn.unsafe('ROLLBACK');
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+/** 跑一个回滚脚本 docs/rollback/<name>.down.sql */
+export const runRollback = async (sql: Sql, name: string) => runSqlScript(sql, await readFile(new URL(`../docs/rollback/${name}.down.sql`, import.meta.url), 'utf8'));
+
+/** 岗位配置日志最后一条的编号；positionLogsSince 从它往后看 */
+export const lastPositionLogId = async (sql: Sql) => (await sql<{ id: number }[]>`SELECT coalesce(max(id), 0)::int AS id FROM position_config_log`)[0]!.id;
+
+/** 某条以后的岗位配置日志里改建议权限的：哪个岗位、加了哪几项、去掉哪几项、备注 */
+export const positionLogsSince = async (sql: Sql, id: number) =>
+  (
+    await sql<{ positionKey: string; detail: { added: string[]; removed: string[]; note: string } }[]>`
+      SELECT position_key, detail FROM position_config_log WHERE id > ${id} AND action = 'suggestions' ORDER BY id`
+  ).map((r) => ({ key: r.positionKey, added: r.detail.added, removed: r.detail.removed, note: r.detail.note }));
+
 /**
  * 报销不再「门槛以内登记即确认」（8.2.12，《业财法审批与 WCP 需求变更》B1）：以前会自动确认的小额报销（≤ ¥2,000、没超预算），
  * 登记后由 approver（别人，不能是登记人）审批通过，测别的功能的用例照旧拿到已确认的报销
@@ -167,6 +300,14 @@ export function consumeBody(memberId: number, amount: number, extra: Record<stri
     expectedSplit: { principal: amount, bonus: 0 },
     ...extra,
   };
+}
+
+/** 锁批要有一张真的退储值申请单（迁移 1133 的外键）：直接建一张，返回编号 */
+export async function refundRequestFor(ctx: TestContext, memberId: number): Promise<number> {
+  const [r] = await ctx.sql<{ id: number }[]>`
+    INSERT INTO wallet_refund_requests (request_no, member_id, mode, reason_name, amount, plan, policy, needs, route, requested_by, requested_at, business_date)
+    VALUES (${`TSQ${randomUUID()}`}, ${memberId}, 'latest', '搬家', 1, '{}', '{}', '[]', 'original', ${ctx.ownerId}, now(), current_date) RETURNING id`;
+  return Number(r!.id);
 }
 
 export async function balanceOf(ctx: TestContext, memberId: number) {
@@ -838,7 +979,49 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1084_dept_items_validate.sql',
   '1085_request_line_stops.sql',
   '1086_request_line_stops_validate.sql',
+  '1087_guest_massage_devices.sql',
+  '1088_guest_massage_devices_validate.sql',
   '1089_desk_conflict_daily.sql',
+  '1094_device_config_op.sql',
+  '1095_device_config_op_validate.sql',
+  '1096_usage_guests_comment.sql',
+  '1097_dept_assets_base.sql',
+  '1098_dept_assets_base_validate.sql',
+  '1099_dept_assets_category_perms.sql',
+  '1100_dept_assets_category_perms_validate.sql',
+  '1101_dept_cost.sql',
+  '1102_dept_cost_validate.sql',
+  '1104_dept_place_ops.sql',
+  '1105_dept_place_ops_validate.sql',
+  '1106_asset_scrap_requests.sql',
+  '1107_asset_scrap_requests_validate.sql',
+  '1108_dept_counts.sql',
+  '1109_dept_counts_validate.sql',
+  '1110_dept_count_assets.sql',
+  '1111_dept_count_assets_validate.sql',
+  '1112_receipt_price.sql',
+  '1113_receipt_price_validate.sql',
+  '1114_dept_inbound.sql',
+  '1115_dept_inbound_validate.sql',
+  '1117_request_holds.sql',
+  '1118_request_holds_validate.sql',
+  '1119_request_create_positions.sql',
+  '1120_dept_minimums.sql',
+  '1121_dept_minimums_validate.sql',
+  '1127_wallet_lots.sql',
+  '1128_wallet_lots_validate.sql',
+  '1129_lot_refunds.sql',
+  '1130_lot_refunds_validate.sql',
+  '1131_wallet_refund_requests.sql',
+  '1132_wallet_refund_requests_validate.sql',
+  '1133_wallet_lots_hold.sql',
+  '1134_wallet_lots_hold_validate.sql',
+  '1137_team_leave_tenders.sql',
+  '1138_team_leave_tenders_validate.sql',
+  '1139_team_leave_discount.sql',
+  '1140_team_leave_discount_validate.sql',
+  '1141_team_leave_wallet_carry.sql',
+  '1142_team_leave_wallet_carry_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

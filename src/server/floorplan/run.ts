@@ -2,32 +2,14 @@
 // 打包后（dist/server/index.js、cli.js）用同目录的 floorplan-worker.js；开发与测试直接用 tsx 跑源码。
 
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { workerCommand, workerEnv } from '../lib/worker-process';
 import type { WorkerOutput } from './worker';
 
 export type { WorkerOutput } from './worker';
 
 /** 转换进程的 JS 堆上限（MB）；LibreDWG 的 WebAssembly 内存另算（编码图约 1 GB） */
 const WORKER_HEAP_MB = 3072;
-
-export function workerCommand(): { file: string; execArgv: string[] } {
-  const dir = dirname(fileURLToPath(import.meta.url));
-  const built = join(dir, 'floorplan-worker.js');
-  if (existsSync(built)) return { file: built, execArgv: [] };
-  return { file: join(dir, 'worker.ts'), execArgv: ['--import', 'tsx'] };
-}
-
-/** 转换进程只拿到运行需要的环境变量（不带数据库地址等配置） */
-function workerEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TZ', 'NODE_ENV', 'SYSTEMROOT']) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
-  }
-  return env;
-}
 
 export interface RunningConversion {
   done: Promise<WorkerOutput>;
@@ -37,7 +19,7 @@ export interface RunningConversion {
 
 /** 起一个转换进程：读 input，结果写到 output；超过 timeoutMs 强制停掉。opts.pdfScale：PDF 的图纸比例 1:N 的 N（图上认不出比例时用） */
 export function startConversion(input: string, output: string, timeoutMs: number, opts: { pdfScale?: number } = {}): RunningConversion {
-  const { file, execArgv } = workerCommand();
+  const { file, execArgv } = workerCommand(import.meta.url, 'floorplan-worker.js');
   const extra = opts.pdfScale === undefined ? [] : [String(opts.pdfScale)];
   const child = spawn(process.execPath, [...execArgv, `--max-old-space-size=${WORKER_HEAP_MB}`, file, input, output, ...extra], {
     stdio: ['ignore', 'ignore', 'pipe'],

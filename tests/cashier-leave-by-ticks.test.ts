@@ -7,10 +7,10 @@
 //   · CX79：主手牌结账时没勾还在店的、已离场没勾的，提示写清；同行的人带 master / teamLeft。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { CheckoutPreview } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
-import { leaveRouteOf, type GroupBookingDetail, type GroupPackage, type GroupPackageOptions, type TeamLeavePlan, type TeamSplit } from '@shared/group-reception';
-import { api, setup, type TestContext } from './helpers';
+import { leaveRouteOf, type GroupPackage, type GroupPackageOptions, type TeamLeavePlan } from '@shared/group-reception';
+import { api, setup, type TestContext, errCode as code, waitForLockWaiters as lockWaiters } from './helpers';
+import { checkoutPreview, arriveTeam, teamSplit, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -19,19 +19,8 @@ let scrub = 0;
 let foot = 0;
 let ticket = { id: 0, price: 0 };
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const message = (r: { body: unknown }) => (r.body as { error?: { message: string } }).error?.message ?? '';
-const team = async (body: object, codes: string[]) => {
-  const b = await api<GroupBookingDetail>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', { clientKey: randomUUID(), businessDate: today, leaderName: '负责人', ...body });
-  expect(b.status, JSON.stringify(b.body)).toBe(200);
-  const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: codes.map((tagCode) => ({ tagCode, zone: 'male' })),
-    groupBookingId: b.body.id,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return Object.fromEntries(r.body.visits.map((v) => [v.tagCode, v.id])) as Record<string, number>;
-};
+const team = async (body: object, codes: string[]) => (await arriveTeam(ctx, { businessDate: today, ...body }, codes)).visits;
 const pkg = async (body: Record<string, unknown>) => {
   const r = await api<GroupPackage[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', { defaultPayMode: 'partial_self', ...body });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -39,18 +28,9 @@ const pkg = async (body: Record<string, unknown>) => {
 };
 const PRICE: Record<string, number> = {};
 const post = async (visitId: number, itemId: number) => {
-  const r = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, {
-    clientKey: randomUUID(),
-    lines: [{ itemId, quantity: 1 }],
-    expectedTotal: PRICE[itemId],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId, quantity: 1 }], PRICE[itemId]!);
 };
-const split = async (visitId: number) => {
-  const r = await api<{ split: TeamSplit | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body.split!;
-};
+const split = async (visitId: number) => (await teamSplit(ctx, visitId))!;
 const plan = async (ids: number[]) => {
   const r = await api<{ plan: TeamLeavePlan | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/team-leave-plan?ids=${ids.join(',')}`);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -68,11 +48,7 @@ const leaveTogether = (p: TeamLeavePlan, extra: Record<string, unknown> = {}, ke
     ...extra,
   });
 };
-const preview = async (ids: number[]) => {
-  const r = await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body;
-};
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 const checkoutOnly = async (ids: number[]) => {
   const p = await preview(ids);
   const due = p.totalAmount - (p.lineDiscountAmount ?? 0);
@@ -103,8 +79,7 @@ beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 199, width: 3, zone: 'male' })).status).toBe(200);
   const item = async (name: string, category: string, price: number) => {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    const id = r.body.items.find((i: { name: string }) => i.name === name).id as number;
+    const id = await addItem(ctx, { name, category, price });
     PRICE[id] = price;
     return id;
   };
@@ -339,15 +314,7 @@ describe('TD8 套餐团几张团员一起离场', () => {
 });
 
 /** 等到有 n 个会话在等锁（同 tests/shift-boundary.test.ts） */
-async function waitForLockWaiters(n: number) {
-  for (let i = 0; i < 100; i++) {
-    const [row] = await ctx.sql<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-    if (row!.n >= n) return;
-    await new Promise((r) => setTimeout(r, 30));
-  }
-  throw new Error(`等待 ${n} 个锁等待者超时`);
-}
+const waitForLockWaiters = (n: number) => lockWaiters(ctx.sql, n);
 
 describe('R04 几张一起离场先锁班次', () => {
   it('交班先拿到班次（还没提交）时到达的几张一起离场：交班提交后整笔拒绝（SHIFT_CLOSED），没收钱、没离场；开新班后原样重提只记一次', async () => {

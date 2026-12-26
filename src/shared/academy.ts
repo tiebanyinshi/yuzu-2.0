@@ -58,24 +58,28 @@ export interface AcademyLessonSummary {
   fileId: number | null;
 }
 
-export interface AcademyCourseSummary {
+/** 课程、学习路径列表共同的部分 */
+interface AcademySummaryBase {
   id: number;
   code: string | null;
   title: string;
   summary: string;
-  category: AcademyCategory;
-  departmentKey: string | null;
-  deptOnly: boolean;
   cover: AcademyCover;
   status: AcademyStatus;
   sort: number;
+  doneCount: number;
+  credits: number;
+  version: number;
+}
+
+export interface AcademyCourseSummary extends AcademySummaryBase {
+  category: AcademyCategory;
+  departmentKey: string | null;
+  deptOnly: boolean;
   /** 上架的课时数、我完成的数 */
   lessonCount: number;
-  doneCount: number;
   minutes: number;
-  credits: number;
   rating: { avg: number; count: number } | null;
-  version: number;
 }
 
 export interface AcademyCourseDetail extends AcademyCourseSummary {
@@ -102,20 +106,10 @@ export interface AcademyLessonView {
   practical: { items: string[]; lessonVersion: number; signoffs: AcademySignoff[] } | null;
 }
 
-export interface AcademyPathSummary {
-  id: number;
-  code: string | null;
-  title: string;
-  summary: string;
-  cover: AcademyCover;
-  status: AcademyStatus;
-  sort: number;
-  credits: number;
+export interface AcademyPathSummary extends AcademySummaryBase {
   validMonths: number | null;
   /** 阶段（课程）数、我完成的数 */
   courseCount: number;
-  doneCount: number;
-  version: number;
 }
 
 export interface AcademyPathDetail extends AcademyPathSummary {

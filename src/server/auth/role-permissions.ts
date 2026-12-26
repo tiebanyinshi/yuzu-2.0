@@ -6,6 +6,7 @@
 import { ALL_PERMISSIONS, EDITABLE_ROLES, LOCKED_PERMISSIONS, permissionsOf, type Duty, type Permission, type PermissionOverrides, type Role, type RoleOverrides } from '@shared/permissions';
 import { POSITION_KEYS, hasAllPermissions, isPositionKey, type PermissionAdjust, type PositionKey, type PositionOverrides } from '@shared/positions';
 import type { Db } from '../db';
+import { settingRow } from '../lib/store-settings';
 
 const known = (list: unknown) => (Array.isArray(list) ? list.filter((p): p is Permission => ALL_PERMISSIONS.includes(p as Permission)) : []);
 
@@ -75,7 +76,7 @@ export const positionFrom = (value: unknown): PositionKey | null => (isPositionK
 /** 按后台调整后的权限，供 can() 判断（授权人、会话都用它） */
 export async function subjectOf(db: Db, staff: { role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown }) {
   const duties = staff.duties ?? [];
-  const [f] = await db<{ value: unknown }[]>`SELECT value FROM settings WHERE key = 'finance_hides_marketing_cost'`;
+  const f = await settingRow<unknown>(db, 'finance_hides_marketing_cost');
   const position = positionFrom(staff.position);
   return {
     role: staff.role,

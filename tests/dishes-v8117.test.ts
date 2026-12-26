@@ -9,44 +9,23 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { slotKey, type DiningLedger, type DiningMenu, type DiningReceipt, type KitchenItem } from '../src/shared/dining';
-import { methodsCellText, type DishRow, type DishesBoard } from '../src/shared/dishes';
+import { methodsCellText, type DishRow } from '../src/shared/dishes';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
+import { dishKit } from './dish-kit';
 
 let ctx: TestContext;
 let today: string;
 let tagNo = 0;
 const station: Record<string, number> = {};
 
-const board = async () => {
-  const r = await api(ctx.app, ctx.owner, 'GET', '/api/dining/dishes');
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as DishesBoard;
-};
-const dishOf = async (name: string) => {
-  const d = (await board()).dishes.find((x) => x.name === name);
-  if (!d) throw new Error(`菜品表里没有「${name}」`);
-  return d;
-};
-const fieldsOf = (d: DishRow) => ({
-  name: d.name,
-  category: d.category,
-  slot: slotKey(d),
-  stationId: d.stationId,
-  imageId: d.imageId,
-  methods: d.methods,
-  addons: d.addons.map((a) => a.itemId),
-  combo: d.combo.map((c) => ({ itemId: c.itemId, quantity: c.quantity })),
-});
-const create = (body: Record<string, unknown>) => api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', { clientKey: randomUUID(), ...body });
+const { board, dishOf, fieldsOf, create } = dishKit(() => ctx);
 const update = (d: DishRow, patch: Record<string, unknown>) => api(ctx.app, ctx.owner, 'PUT', `/api/dining/dishes/${d.id}`, { clientKey: randomUUID(), rev: d.rev, ...fieldsOf(d), ...patch });
 const menu = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/menu')).body as DiningMenu;
 const enter = async () => {
-  tagNo += 1;
-  const code = `N${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('N', ++tagNo));
+  return { id: v.id, code: v.tagCode };
 };
 type OrderLine = { itemId: number; quantity: number; note?: string; tier?: string; methods?: string[]; addonOf?: number };
 // 菜品 SKU 表第 2 批（SM17）起只刷手牌的餐厅的菜要选桌：这里的手牌单都送到客房（记在手牌上，与以前一样）
@@ -237,8 +216,7 @@ test('BW6 做法分组、加价、必选：点单', async ({ step }) => {
     expect(deskTwo.status).toBe(422);
     expect(deskTwo.body.error.code).toBe('DISH_METHOD_GROUP');
     // 不进厨房的项目不能带做法
-    const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '浴巾', category: '用品', price: 1000 });
-    const towel = item.body.items.find((i: { name: string }) => i.name === '浴巾').id as number;
+    const towel = await addItem(ctx, { name: '浴巾', category: '用品', price: 1000 });
     const bad = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/charges`, {
       clientKey: randomUUID(),
       lines: [{ itemId: towel, quantity: 1, methods: ['微辣'] }],

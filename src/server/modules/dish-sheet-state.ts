@@ -7,7 +7,7 @@ import { DINING_OUTLET_KEYS, diningOutletsOf, dishSlotOf, stationOutletByName, t
 import { MEAL_PERIOD_KEYS, type MealPeriod, type MealPeriodKey } from '@shared/dining-meals';
 import type { DishWindow } from '@shared/dining-v8139';
 import { DISH_SHEET_ROOMS, DISH_SHEET_STATIONS } from '@shared/dish-sheet';
-import { keptDishPrice, type DishMethodGroup, type DishMethodOption } from '@shared/dishes';
+import { isDraftPrice, keptDishPrice, type DishMethodGroup, type DishMethodOption } from '@shared/dishes';
 import { defaultRooms, defaultZoneAllowed, type DishLocation } from '@shared/dish-locations';
 import type { Db } from '../db';
 import { currentStoreId } from '../lib/store-context';
@@ -17,6 +17,7 @@ import { loadDishDrafts } from './dish-drafts';
 import { loadDishLocations } from './dish-locations';
 import { printStationsOf } from './dish-print-stations';
 import type { MethodSet } from './dishes';
+import { pricesColumn } from './pricing';
 import { skuCodesOf } from './product-sku-codes';
 
 export interface StationNow {
@@ -122,7 +123,7 @@ export async function loadSheetState(db: Db): Promise<SheetState> {
   >`
     SELECT i.id, i.name, i.category, i.active, i.station_id, s.name AS station_name, i.dining_outlet, i.dining_group, i.sale_periods, i.dish_sort,
            i.updated_at, (extract(epoch FROM i.updated_at) * 1000000)::bigint::text AS rev,
-           coalesce((SELECT jsonb_agg(jsonb_build_object('tier', p.tier, 'price', p.price)) FROM service_item_prices p WHERE p.item_id = i.id), '[]'::jsonb) AS prices,
+           ${pricesColumn(db, { base: true })} AS prices,
            i.dish_deleted_at IS NOT NULL AS deleted
     FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id
     WHERE NOT i.technician_required AND i.dish_purged_at IS NULL
@@ -196,8 +197,10 @@ export async function loadSheetState(db: Db): Promise<SheetState> {
     const locZoneIds = loc?.zones ? locZones.filter((z) => loc.zones!.includes(z.id)).map((z) => z.id) : locZones.filter((z) => defaultZoneAllowed(slot.outlet, z.buffet)).map((z) => z.id);
     const rooms = loc?.rooms ?? defaultRooms(slot.outlet, roomsZone);
     const zoneIds = locZoneIds.filter((z) => activeIds.has(z));
-    // 3d（SM11）：一道菜一个售价；升级 918 以后只有一档
+    // 3d（SM11）：一道菜一个售价；升级 918 以后只有一档。没有价格行的（老库里直接写进来的）照默认价，与菜品管理、点单、收银同一个取法（pricing.ts）
     const price = keptDishPrice(r.prices) ?? 0;
+    // 导入时没写价的草稿先记 1 分（SM47）：照写 0.01（点单真的会按它收，写成空的反而看不出来），「说明」页点名
+    if (drafts.get(id)?.includes('价格') && isDraftPrice(r.prices)) notes.push('还没定价：导入时先记了 0.01 元；要定价把售价这一格改成真的价，不改这一格上传后照旧');
     const coList = co.get(id) ?? [];
     if (coList.length > DISH_SHEET_STATIONS.length - 1)
       notes.push(

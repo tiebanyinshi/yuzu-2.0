@@ -3,7 +3,8 @@
 //   · 金额：只按这位会员本人手牌账单上的适用明细（客房房费 / 门票 / 整张账单）算，省下的 = 合计 − 合计 × 付几成 ÷ 100，四舍五入到分；
 //   · 一单一种：几位会员、几项折扣里自动用省得最多的一种；与券抵扣、「优惠 / 免单」二选一；没选券、优惠时必须带上（M45）；
 //   · 结账前核对按推算到当天的档阶（只读）；结账事务里在会员一行锁住、到期没处理的处理完以后按此刻的明细重新算，
-//     与员工确认的不一致时拒绝（MEMBER_DISCOUNT_CHANGED），收款明细记一笔「会员折扣」（会员、权益与版本、折扣、适用明细）。
+//     与员工确认的不一致时拒绝（MEMBER_DISCOUNT_CHANGED），收款明细记一笔「会员折扣」（会员、权益与版本、折扣、适用明细）；
+//   · 团员结账离场（店主 2026-12-25 CX104，leaveMemberDiscount）：算法一样，只打他本人自己付的那几行；最后一起结账时这几行不再打第二次。
 // 会员折扣是优惠、不是收款：部门营业额快照只按适用明细分摊（与券抵扣同一个函数），退款单不能退，反结账随结账单作废。
 
 import {
@@ -23,6 +24,7 @@ import {
 } from '@shared/benefits';
 import type { MemberDiscountOption } from '@shared/checkout';
 import type { CouponLine } from '@shared/coupons';
+import type { LeaveMemberDiscount } from '@shared/leave-discount';
 import { formatYuan } from '@shared/money';
 import { gradeLabel, type Tier } from '@shared/membership';
 import type { Db, Tx } from '../db';
@@ -30,6 +32,7 @@ import { conflict, unprocessable } from '../lib/errors';
 import { couponLines } from './coupon-checkout';
 import { loadMembershipRules, projectedGrade, settleMemberDue } from './membership';
 import { benefitState } from './member-trials';
+import { leavePaidLineIds } from './team-leave-discounts';
 
 interface DiscountDef {
   id: number;
@@ -146,10 +149,12 @@ const publicOption = ({ lineIds: _l, sortOrder: _s, ...o }: MemberDiscountOption
 /**
  * 会员折扣能打的明细（8.0.20，会员联动房价 JX8「不叠加」）：账单上的有效明细里去掉**用了会员房价的入住单的房费**——
  * 入住时已经按会员价算过，结账不再打一次会员折扣（券不受影响，券用的是 couponLines）。房间价格表 5e-3c 起按价格表入住的客房（入住单带快照）
- * 也不打会员折扣（JG7「客房不参与会员价活动」，Codex #788）。只读，不加锁。
+ * 也不打会员折扣（JG7「客房不参与会员价活动」，Codex #788）。团员结账离场时他自己已经付清的明细（CX104，折没折到都算；没有离场记录的
+ * 照旧）也不打：再打就是团员付了原价、便宜了主手牌。只读，不加锁。
  */
 async function discountableLines(db: Db, billIds: number[]): Promise<CouponLine[]> {
-  const lines = await couponLines(db, billIds);
+  const paid = await leavePaidLineIds(db, billIds, false);
+  const lines = (await couponLines(db, billIds)).filter((l) => !paid.has(Number(l.id)));
   const rooms = lines.filter((l) => l.category === '客房').map((l) => Number(l.id));
   if (rooms.length === 0) return lines;
   const priced = await db<{ lineId: number }[]>`
@@ -177,6 +182,51 @@ export async function bestRoomDiscountRate(db: Db, grade: number, tier: number |
   return best;
 }
 
+/** 这位会员此刻享的档阶（只读，推算到当天，含临时身份）；冻结的、并走的为 null */
+async function projectedState(db: Db, memberId: number, date: string) {
+  const [m] = await db<{ status: string }[]>`SELECT status FROM members WHERE id = ${memberId}`;
+  if (m?.status !== 'active') return null;
+  const own = await projectedGrade(db, memberId, date);
+  return own ? benefitState(db, memberId, own, date) : null;
+}
+
+/**
+ * 团员结账离场（店主 2026-12-25 CX104，只读）：这位会员团员自己付的那几行里省得最多的一种会员折扣，没有能打的为 null。
+ * own 是「明细编号 → 他自己付多少」（只自付一部分的按自付的那部分打）；ticket 是门票里他自己付的（line 为 null = 这张门票不能打：手工打过折、
+ * 减过按摩礼遇、团购券或团队套餐抵了）。同行优惠不算（没带同行客人，挑不出明细）：打的是他本人的（CX105 ⑥）。算法与普通结账一样，档阶按推算到当天的、不锁会员：
+ * 算一次、照它收、照它存，收完再核对一次（team-leave.ts）
+ */
+export async function leaveMemberDiscount(
+  db: Db,
+  v: { billId: number; memberId: number; memberName: string; tagCode: string; own: ReadonlyMap<number, number>; ticket: { cents: number; line: CouponLine | null } },
+  date: string,
+): Promise<LeaveMemberDiscount | null> {
+  const defs = await publishedDiscounts(db);
+  if (defs.length === 0 || (v.own.size === 0 && v.ticket.cents <= 0)) return null;
+  const s = await projectedState(db, v.memberId, date);
+  if (!s) return null;
+  const rules = await loadMembershipRules(db);
+  const mine = (await discountableLines(db, [v.billId])).flatMap((l) => (v.own.has(Number(l.id)) ? [{ ...l, amount: Math.min(l.amount, v.own.get(Number(l.id))!) }] : []));
+  const lines = [...mine, ...(v.ticket.line && v.ticket.cents > 0 ? [{ ...v.ticket.line, amount: v.ticket.cents }] : [])];
+  const [best] = discountOptions(defs, [{ memberId: v.memberId, memberName: v.memberName, tagCode: v.tagCode, grade: s.grade, tier: s.tier, lines }], date, (g, t) =>
+    gradeLabel(rules, g, t as Tier | null),
+  );
+  if (!best) return null;
+  const hit = new Set(best.lineIds);
+  return {
+    memberId: best.memberId,
+    benefitId: best.benefitId,
+    version: best.version,
+    rate: best.rate,
+    base: best.base,
+    amount: best.amount,
+    label: `${best.name}（${best.stateLabel} ${rateText(best.rate)}）`.slice(0, 64),
+    lines: [...v.own].map(([lineId, amount]) => ({ lineId, amount, hit: hit.has(lineId) })),
+    ticketCents: v.ticket.cents,
+    ticketHit: !!v.ticket.line && hit.has(Number(v.ticket.line.id)),
+  };
+}
+
 /**
  * 结账前核对（只读）：visits 是这张结账单里有会员的客人，companions 是不是会员的客人（同行优惠打他们的明细）；
  * ticket 是这位客人按此刻算出的门票（还没挂到账单，用负数编号）
@@ -193,11 +243,8 @@ export async function memberDiscountPreview(
   const rules = await loadMembershipRules(db);
   const guests: DiscountGuest[] = [];
   for (const v of visits) {
-    const [m] = await db<{ status: string }[]>`SELECT status FROM members WHERE id = ${v.memberId}`;
-    if (m?.status !== 'active') continue;
-    const own = await projectedGrade(db, v.memberId, date);
-    if (!own) continue;
-    const s = await benefitState(db, v.memberId, own, date);
+    const s = await projectedState(db, v.memberId, date);
+    if (!s) continue;
     guests.push({
       memberId: v.memberId,
       memberName: v.memberName,

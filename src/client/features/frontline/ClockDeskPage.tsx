@@ -48,7 +48,8 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { useTechHolds } from './techHolds';
-import { AskPanel, useAsk } from './deskKit';
+import { useDeskKeys } from './deskKeys';
+import { AskPanel, DeskInput, KeyChip, typeIntoInput, useAsk } from './deskKit';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { ClockPendingTable, dispatchBooking, dispatchPending } from './ClockDeskPending';
 import { AnnouncerTip, ClockLogTable, ServingBoard, WaitingTable } from './ClockDeskBoard';
@@ -82,7 +83,7 @@ import {
   type BookingCarry,
   type Refusal,
 } from './clockDeskModel';
-import { ClockCallsTable, useCallLog } from './ClockDeskCalls';
+import { callsText, ClockCallsTable, useCallLog } from './ClockDeskCalls';
 import { SeatOrderAlerts } from './SeatOrderAlerts';
 import { ClockStartOverdueAlerts } from './ClockStartOverdueAlerts';
 import { ClockDeskKanban, type BoardAlert } from './ClockDeskKanban';
@@ -91,7 +92,7 @@ import { inKind, laneOf } from '@shared/clockroom-board';
 import { RollDesk, useRollDesk } from './ClockDeskRoll';
 import { useCatalog } from '../../lib/queries';
 import { clockroomKey, useClockroom } from './roomQueries';
-import { autoFocusField, autoFocusOn } from '../../lib/keysMode';
+import { autoFocusField } from '../../lib/keysMode';
 
 type State = Exclude<TechFilter, 'all'>;
 type TabKey = 'board' | 'roll' | 'techs' | 'serving' | 'waiting' | 'pending' | 'log' | 'calls';
@@ -805,46 +806,48 @@ export function ClockDeskPage() {
   };
   const turnTab = (delta: number) => setTab((cur) => TABS[(TABS.findIndex((x) => x.key === cur) + delta + TABS.length) % TABS.length]!.key);
 
+  const undoLast = () => {
+    const last = events.find((x) => x.undoable);
+    if (!last) return no('今天没有能撤销的调排位', '只能撤销今天的调排位、排到队尾，而且调完以后这几位的排位没再动过');
+    if (armed !== `undo-${last.id}`) {
+      setArmed(`undo-${last.id}`);
+      return no(`撤销：${last.techNo ? `${last.techNo} 号 ` : ''}${last.text}`, '再按一次 Ctrl+Z 确认，Esc 不撤');
+    }
+    setArmed(null);
+    void undo(last);
+  };
+
   // 全页按键（照 demo）：直接敲字筛技师；Enter 列出能做的事；↑ ↓ 选人；Tab 换页签；Esc 一层层退；F 键做动作
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask) return toast({ tone: 'info', title: '先完成右边这一步，或按 Esc 返回' });
-        const k = KEYS.find((x) => x.key === e.key);
-        if (!k) return no('这个键在钟房没有用', KEYS.map((x) => `${x.key} ${x.name}`).join('　'));
-        if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
-        if (e.key === 'F9') return void runPending();
-        if (e.key === 'F5' && tab === 'waiting') return void callWaiting();
-        if (e.key === 'F8') {
-          if (tab !== 'techs' && tab !== 'board') setTab('board');
-          if (!sel) return no('先选中一位技师', '敲工号、名字，或点一张卡片');
-          return lookup(sel);
-        }
-        if (tab !== 'techs' && tab !== 'board')
-          return no(TAB_KEYS_HINT[tab] ?? (roll.mode ? '点到：↑ ↓ 选人，← → 改，Shift + ← → 换左右栏，回车两次确认' : '叫号记录只看不改'), '技师的事先按 Tab 回到「技师牌」');
-        if (e.key === 'F12') return tab === 'board' ? no('看板上点顶上的工种页签筛', '要按状态筛、按项目筛，按 Tab 到「技师牌」') : void pickFilter();
-        if (e.key !== 'F10') setArmed(null);
-        if (!sel) return no('先选中一位技师', '↑ ↓ 选，或敲工号、名字');
-        const a = ACTS.find((x) => x.key === e.key);
-        return a ? act(a, sel) : undefined;
+  useDeskKeys(kit, inputRef, {
+    fkey: (key) => {
+      if (kit.ask) return toast({ tone: 'info', title: '先完成右边这一步，或按 Esc 返回' });
+      const k = KEYS.find((x) => x.key === key);
+      if (!k) return no('这个键在钟房没有用', KEYS.map((x) => `${x.key} ${x.name}`).join('　'));
+      if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
+      if (key === 'F9') return void runPending();
+      if (key === 'F5' && tab === 'waiting') return void callWaiting();
+      if (key === 'F8') {
+        if (tab !== 'techs' && tab !== 'board') setTab('board');
+        if (!sel) return no('先选中一位技师', '敲工号、名字，或点一张卡片');
+        return lookup(sel);
       }
-      if (kit.onWindowKey(e)) return;
-      // Ctrl+Z（技师 12.02）：撤销最近一次能撤销的调排位，再按一次确认；输入框里有字时照旧是输入框的撤销
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !kit.ask && !text && !(isTypingTarget(e.target) && e.target !== inputRef.current)) {
-        e.preventDefault();
-        const last = events.find((x) => x.undoable);
-        if (!last) return no('今天没有能撤销的调排位', '只能撤销今天的调排位、排到队尾，而且调完以后这几位的排位没再动过');
-        if (armed !== `undo-${last.id}`) {
-          setArmed(`undo-${last.id}`);
-          return no(`撤销：${last.techNo ? `${last.techNo} 号 ` : ''}${last.text}`, '再按一次 Ctrl+Z 确认，Esc 不撤');
-        }
-        setArmed(null);
-        return void undo(last);
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+      if (tab !== 'techs' && tab !== 'board')
+        return no(TAB_KEYS_HINT[tab] ?? (roll.mode ? '点到：↑ ↓ 选人，← → 改，Shift + ← → 换左右栏，回车两次确认' : '叫号记录只看不改'), '技师的事先按 Tab 回到「技师牌」');
+      if (key === 'F12') return tab === 'board' ? no('看板上点顶上的工种页签筛', '要按状态筛、按项目筛，按 Tab 到「技师牌」') : void pickFilter();
+      if (key !== 'F10') setArmed(null);
+      if (!sel) return no('先选中一位技师', '↑ ↓ 选，或敲工号、名字');
+      const a = ACTS.find((x) => x.key === key);
+      return a ? act(a, sel) : undefined;
+    },
+    // Ctrl+Z（技师 12.02）：撤销最近一次能撤销的调排位，再按一次确认；输入框里有字时照旧是输入框的撤销
+    first: (e) => {
+      if (kit.onWindowKey(e)) return true; // 问句开着先归它
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z' || kit.ask || text || (isTypingTarget(e.target) && e.target !== inputRef.current)) return false;
+      e.preventDefault();
+      undoLast();
+      return true;
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         void enter();
@@ -874,18 +877,8 @@ export function ClockDeskPage() {
         const i = shown.findIndex((t) => t.id === sel?.id);
         const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
         if (next) setSelId(next.id);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setArmed(null);
-        setText((x) => (x + e.key).slice(0, 30));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 30, () => setArmed(null));
+    },
   });
   useEffect(() => {
     document.querySelector(`[data-testid="${tab === 'board' ? 'board-card' : 'tech'}-${sel?.id ?? 0}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -1274,12 +1267,13 @@ export function ClockDeskPage() {
                 )}
                 {sel.offAfterSession && <li className="font-semibold text-ink">整班下班时还在钟上：下钟以后自动下牌</li>}
                 {sel.overtime && <li className="font-semibold text-yuzu-deep">今天加班：整班下班时留在牌上</li>}
-                {callStat.get(sel.id) && (
-                  <li>
-                    今天叫号 {callStat.get(sel.id)!.calls} 次，超时 {callStat.get(sel.id)!.late} 次
-                    {callStat.get(sel.id)!.avgMinutes !== null ? `，平均 ${callStat.get(sel.id)!.avgMinutes} 分钟到房` : ''}
-                  </li>
-                )}
+                {/*
+                  叫号记录比看板晚到：这一行一直占着、到了只换字（手机宽度下一句要两行，也先占两行）。原来到了才多出一行，
+                  下面一排按钮跟着往下移，手快点空（Issue #976，与房态页 #975 同一类）
+                */}
+                <li className="max-sm:min-h-[2lh]" data-testid="clock-detail-calls">
+                  {callsText(callLog, callStat.get(sel.id))}
+                </li>
                 {can('technician.phone') && (
                   <li data-testid="clock-phone">
                     电话：
@@ -1385,62 +1379,43 @@ export function ClockDeskPage() {
       {/* 底部：左输入框 + F 键，右「就地问一句」 */}
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="clock-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="clock-input-label">
-              {kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : tab === 'techs' || tab === 'board' ? '技师' : tabNow.name}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return kit.onInput(e.target.value);
-                setArmed(null);
-                setText(e.target.value.slice(0, 30));
-              }}
-              onKeyDown={(e) => void kit.onInputKey(e)}
-              placeholder={
-                kit.ask
-                  ? (kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车')
-                  : tab === 'board'
-                    ? '敲工号、名字、首字母找技师；点卡片选中，用右边的按钮或 F 键，回车列出能做的事；qb = 全部上牌'
-                    : tab === 'techs'
-                      ? '敲工号、名字、首字母、工种、状态找技师（空格隔开是叠加）；回车列出能做的事；qb = 全部上牌'
-                      : tab === 'pending'
-                        ? '↑ ↓ 选一条待派的钟，回车或 F9 补派；按 Tab 回到技师牌'
-                        : tab === 'serving'
-                          ? '↑ ↓ 选一个钟，回车看这位技师；按 Tab 换页签'
-                          : tab === 'waiting'
-                            ? '↑ ↓ 选一个钟，回车或 F5 重叫（准备中的回车是确认到岗）；按 Tab 换页签'
-                            : tab === 'log'
-                              ? '敲工号、名字或字筛钟房日志；Esc 清掉'
-                              : tab === 'roll'
-                                ? '敲工号、名字筛两栏；↑ ↓ 选人，← → 改，Shift + ← → 换栏，回车两次确认'
-                                : '叫号记录只看不改；按 Tab 换页签'
-              }
-              aria-label={kit.ask ? kit.ask.title : '找技师'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="clock-input"
-            />
-          </div>
+          <DeskInput
+            id="clock"
+            kit={kit}
+            inputRef={inputRef}
+            label={kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : tab === 'techs' || tab === 'board' ? '技师' : tabNow.name}
+            text={text}
+            onText={(v) => {
+              setArmed(null);
+              setText(v.slice(0, 30));
+            }}
+            placeholder={
+              kit.ask
+                ? (kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车')
+                : tab === 'board'
+                  ? '敲工号、名字、首字母找技师；点卡片选中，用右边的按钮或 F 键，回车列出能做的事；qb = 全部上牌'
+                  : tab === 'techs'
+                    ? '敲工号、名字、首字母、工种、状态找技师（空格隔开是叠加）；回车列出能做的事；qb = 全部上牌'
+                    : tab === 'pending'
+                      ? '↑ ↓ 选一条待派的钟，回车或 F9 补派；按 Tab 回到技师牌'
+                      : tab === 'serving'
+                        ? '↑ ↓ 选一个钟，回车看这位技师；按 Tab 换页签'
+                        : tab === 'waiting'
+                          ? '↑ ↓ 选一个钟，回车或 F5 重叫（准备中的回车是确认到岗）；按 Tab 换页签'
+                          : tab === 'log'
+                            ? '敲工号、名字或字筛钟房日志；Esc 清掉'
+                            : tab === 'roll'
+                              ? '敲工号、名字筛两栏；↑ ↓ 选人，← → 改，Shift + ← → 换栏，回车两次确认'
+                              : '叫号记录只看不改；按 Tab 换页签'
+            }
+            name="找技师"
+          />
           <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="clock-fkeys">
             {KEYS.map((k) => (
-              <button
-                key={k.key}
-                type="button"
-                onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
-                className={cn(
-                  'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-                  k.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
-                )}
-                title={k.st === 'wait' ? '暂未开放' : undefined}
-              >
-                <Kbd>{k.key}</Kbd> {k.name}
-              </button>
+              <KeyChip key={k.key} k={k} tone={k.st === 'ok' ? 'text-ink-2' : 'text-ink-4'} title={k.st === 'wait' ? '暂未开放' : undefined} />
             ))}
-            <button
-              type="button"
+            <KeyChip
+              k={{ key: 'qb', name: '全部上牌' }}
               onClick={() => {
                 // 鼠标点和键盘一样（S2 流程测试 #10）：点一下 = 输 qb 回车（先说清上谁、跳过谁），再点一下或回车才上；原来只往输入框里填 qb
                 setTab('techs');
@@ -1448,11 +1423,8 @@ export function ClockDeskPage() {
                 autoFocusField(inputRef.current);
                 void signInAll();
               }}
-              className="flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
               data-testid="clock-all-on"
-            >
-              <Kbd>qb</Kbd> 全部上牌
-            </button>
+            />
           </div>
         </div>
         <div className="w-full min-w-0 lg:w-[420px]" data-testid="clock-ask">

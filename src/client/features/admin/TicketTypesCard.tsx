@@ -6,7 +6,6 @@
 // 店主 2026-12-10（WQ1、WQ13，docs/PLAY_PASS.md）：时长加「6 小时 + 畅玩券」（没有纯 6 小时票，一定参与按实际定票种）；含餐的两句提示写明没勾的照价收。
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
 import { isPassTicket, ticketFace, ticketPriceText, ticketWindowText, type TicketType } from '@shared/checkout';
 import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS, type MealPeriodKey } from '@shared/dining-meals';
 import type { DiningAdmin } from '@shared/dining';
@@ -21,16 +20,14 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
 import { rulesPresetPlan, type PresetStep } from './ticketRulesPreset';
+import { AddButton, DialogActions } from './formParts';
+import { useSaving } from './useSaving';
+import { timeInputMinute } from './listOps';
+import { minuteText } from '../../lib/rooms';
 
 /** 含餐自助（店主 2026-12-10，docs/PENDING_DECISIONS.md ZS4、WQ13）：「含几餐」留着，只看是不是 0；没勾的餐段照价收 */
 const MEALS_HINT = '0 = 不含餐，吃了都照价收。不是 0 = 含下面勾的那几段：早餐、午餐、夜宵吃几顿都含，晚餐每张票含一顿；没勾的照价收';
 const PERIODS_HINT = '勾上的才含，没勾的吃了照价收。一个都不勾 = 四餐都含';
-
-const toTime = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-const fromTime = (v: string) => {
-  const [h, m] = v.split(':').map(Number);
-  return Number.isInteger(h) && Number.isInteger(m) ? h! * 60 + m! : NaN;
-};
 
 export function TicketTypesCard() {
   const types = useTicketTypes(true);
@@ -50,9 +47,7 @@ export function TicketTypesCard() {
                 按 2026-12-05 新规则设置
               </Button>
             )}
-            <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
-              新增票种
-            </Button>
+            <AddButton label="新增票种" onClick={() => setEditing('new')} />
           </span>
         }
       >
@@ -159,8 +154,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
   });
   const [wStart, setWStart] = useState(t?.windowStart ?? 21 * 60);
   const [wEnd, setWEnd] = useState(t?.windowEnd ?? 11 * 60);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const windowed = kind === 'window';
   const six = kind === '6';
   const autoPick = six || autoPickRaw;
@@ -197,10 +191,8 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
           ? '夜间时段的开始和结束要填好，且不能是同一时间'
           : null));
   const togglePeriod = (k: MealPeriodKey) => setPeriods((ps) => (ps.includes(k) ? ps.filter((x) => x !== k) : MEAL_PERIOD_KEYS.filter((x) => x === k || ps.includes(x))));
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const mealsOne = Math.min(9, Number(meals) || 0);
       // 12 / 24 小时票只给一个价、一个含几餐（服务端照 ticketTiers 存两档）；夜间票两档一样；两档的照旧
       const prices =
@@ -227,12 +219,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
       void qc.invalidateQueries({ queryKey: ['frontdesk', 'ticket-types'] });
       toast({ tone: 'success', title: `已保存票种「${body.name}」`, body: '改价只影响之后选定这一票种的客人' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const kinds: Kind[] = legacy ? ['6', '12', '24', 'window', 'legacy'] : ['6', '12', '24', 'window'];
   return (
     <Dialog
@@ -241,16 +228,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
       title={t ? `修改票种「${t.name}」` : '新增票种'}
       description="已在店的客人按接待时留存的票价结账，改价不影响他们"
       width="max-w-2xl"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!!problem} loading={busy} onClick={() => void save()} data-testid="ticket-type-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} disabled={!!problem} testId="ticket-type-save" />}
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="名称" className="sm:col-span-2">
@@ -316,9 +294,9 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
         {windowed && (
           <Field label="夜间时段" className="sm:col-span-2">
             <div className="flex flex-wrap items-center gap-2" data-testid="ticket-window">
-              <Input type="time" value={Number.isNaN(wStart) ? '' : toTime(wStart)} onChange={(e) => setWStart(fromTime(e.target.value))} className="num h-9 w-28" aria-label="时段票开始" />
+              <Input type="time" value={Number.isNaN(wStart) ? '' : minuteText(wStart)} onChange={(e) => setWStart(timeInputMinute(e.target.value))} className="num h-9 w-28" aria-label="时段票开始" />
               <span className="text-ink-3">–</span>
-              <Input type="time" value={Number.isNaN(wEnd) ? '' : toTime(wEnd)} onChange={(e) => setWEnd(fromTime(e.target.value))} className="num h-9 w-28" aria-label="时段票结束" />
+              <Input type="time" value={Number.isNaN(wEnd) ? '' : minuteText(wEnd)} onChange={(e) => setWEnd(timeInputMinute(e.target.value))} className="num h-9 w-28" aria-label="时段票结束" />
               {!Number.isNaN(wStart) && !Number.isNaN(wEnd) && wStart !== wEnd && <span className="text-[12.5px] text-ink-3">{ticketWindowText({ start: wStart, end: wEnd })}</span>}
             </div>
           </Field>

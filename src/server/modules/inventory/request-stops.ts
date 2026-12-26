@@ -11,23 +11,25 @@ import { z } from 'zod';
 import { can } from '@shared/permissions';
 import { formatQty } from '@shared/quantity';
 import type { RequestStatus } from '@shared/requests';
-import type { RequestStop, RequestStopLine, RequestStopPlan, RequestStops, RequestStopStage, RequestStopStatus } from '@shared/request-stops';
+import type { RequestStop, RequestStopLine, RequestStopPlan, RequestStops, RequestStopStage } from '@shared/request-stops';
 import { readSnapshot, type Db, type Tx } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { permissionHolders } from '../../auth/holders';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { findErpOp, saveErpOp } from '../../lib/erp-op';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
+import { replyOnce } from '../../lib/replies';
 import { notify } from '../oa';
 import { stopFigures } from '../request-reissue';
 import { isHeadOf, myContext, visible } from '../requests';
 import { sourcingHolds } from './common';
 import { closePoLocked, lockPo } from './purchasing';
+import { settleRequestHolds } from './holds';
 
 // ───────────────────────── 谁能做 ─────────────────────────
 
@@ -39,9 +41,10 @@ interface Head {
   departmentName: string;
   requesterId: number;
   deptHeadId: number | null;
+  reviewRoute: string;
 }
 const HEAD = (db: Db) => db`
-  SELECT r.id, r.doc_no, r.status, r.department_id, d.name AS department_name, r.requester_id, r.dept_head_id
+  SELECT r.id, r.doc_no, r.status, r.department_id, d.name AS department_name, r.requester_id, r.dept_head_id, r.review_route
   FROM purchase_requests r JOIN departments d ON d.id = r.department_id`;
 
 interface Ability {
@@ -60,7 +63,12 @@ async function abilityOf(db: Db, actor: Actor, r: Head): Promise<Ability | null>
   const buyer = can(actor, 'purchase.manage') || can(actor, 'inventory.approve');
   if (!visible(me, actor, r) && !buyer) return null;
   const head = isHeadOf(me, actor, r);
-  return { request: r.requesterId === actor.id || head || me.canReview || buyer, head, unordered: head || me.canReview, ordered: buyer };
+  return {
+    request: r.requesterId === actor.id || head || me.canReview || buyer,
+    head, // 不用审批的申购没有人确认过，提单人自己也能直接终止（DA71）
+    unordered: head || me.canReview || (r.reviewRoute === 'auto' && r.requesterId === actor.id),
+    ordered: buyer,
+  };
 }
 
 // ───────────────────────── 现在终止会怎样 ─────────────────────────
@@ -184,42 +192,14 @@ async function outcomes(db: Db, requestId: number): Promise<Map<number, Outcome>
   return out;
 }
 
-interface StopRow {
-  id: number;
-  requestId: number;
-  lineId: number;
-  status: RequestStopStatus;
-  reason: string;
-  stage: RequestStopStage | null;
-  qtyMilli: number | null;
-  baseMilli: number | null;
-  requestedBy: number;
-  requestedByName: string;
-  requestedAt: string;
-  decidedByName: string | null;
-  decidedAt: string | null;
-  decideNote: string;
-}
+type StopRow = Omit<RequestStop, 'requestedBy'> & { requestId: number; requestedBy: number; requestedByName: string };
 const stopRows = (db: Db, requestId: number) => db<StopRow[]>`
   SELECT st.id, st.request_id, st.request_line_id AS line_id, st.status, st.reason, st.stage, st.qty_milli, st.base_milli, st.requested_by, rq.display_name AS requested_by_name,
          st.requested_at, dc.display_name AS decided_by_name, st.decided_at, st.decide_note
   FROM request_line_stops st JOIN staff rq ON rq.id = st.requested_by LEFT JOIN staff dc ON dc.id = st.decided_by
   WHERE st.request_id = ${requestId} ORDER BY st.id DESC`;
 
-const toStop = (s: StopRow): RequestStop => ({
-  id: Number(s.id),
-  lineId: Number(s.lineId),
-  status: s.status,
-  reason: s.reason,
-  stage: s.stage,
-  qtyMilli: s.qtyMilli === null ? null : Number(s.qtyMilli),
-  baseMilli: s.baseMilli === null ? null : Number(s.baseMilli),
-  requestedBy: { id: Number(s.requestedBy), name: s.requestedByName },
-  requestedAt: s.requestedAt,
-  decidedByName: s.decidedByName,
-  decidedAt: s.decidedAt,
-  decideNote: s.decideNote,
-});
+const toStop = ({ requestId: _r, requestedBy, requestedByName, ...s }: StopRow): RequestStop => ({ ...s, requestedBy: { id: requestedBy, name: requestedByName } });
 
 export async function getRequestStops(db: Db, actor: Actor, requestId: number): Promise<RequestStops> {
   const [r] = await db<Head[]>`${HEAD(db)} WHERE r.id = ${requestId}`;
@@ -381,9 +361,8 @@ export async function createRequestStops(deps: Deps, requestId: number, raw: unk
   const { clientKey: key, ...input } = parse(CreateInput, raw);
   const lineIds = [...new Set(input.lineIds)].sort((a, b) => a - b);
   const op = { key, type: 'request_stop', requestHash: hashRequest({ op: 'request_stop_create', requestId, reason: input.reason, lineIds }), staffId: actor.id } as const;
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const done = await findErpOp(tx, op);
+  return withTx(deps.sql, async (tx) => {
+    const done = await claimOp(tx, op);
     if (done !== null) return { id: done, replayed: true };
     const { r, pos } = await lockAll(tx, requestId);
     const me = r ? await abilityOf(tx, actor, r) : null;
@@ -408,6 +387,8 @@ export async function createRequestStops(deps: Deps, requestId: number, raw: unk
         direct += 1;
       } else waiting[o.stage === 'unordered' && !o.row.sourcingNo ? 'unordered' : 'ordered'].push(lineText(o, Number(o.row.qtyMilli)));
     }
+    // 终止了的不再留货，放出来先补给后面排队的
+    if (direct > 0) await settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
     const ask = async (people: number[], what: string[]) =>
       notify(
         tx,
@@ -453,9 +434,8 @@ export async function actRequestStops(deps: Deps, requestId: number, raw: unknow
   const { clientKey: key, ...input } = parse(ActInput, raw);
   if (new Set(input.items.map((i) => i.stopId)).size !== input.items.length) throw badRequest('同一条终止申请只能出现一次');
   const op = { key, type: 'request_stop', requestHash: hashRequest({ op: 'request_stop_act', requestId, ...input }), staffId: actor.id } as const;
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const done = await findErpOp(tx, op);
+  return withTx(deps.sql, async (tx) => {
+    const done = await claimOp(tx, op);
     if (done !== null) return { id: done, replayed: true };
     const { r, pos } = await lockAll(tx, requestId);
     const me = r ? await abilityOf(tx, actor, r) : null;
@@ -489,6 +469,7 @@ export async function actRequestStops(deps: Deps, requestId: number, raw: unknow
         if (!now.plan) throw conflict('STOP_BLOCKED', `「${now.row.name}」${now.blocked}`);
         await apply(tx, Number(s.id), now, items.get(Number(s.id))!.keepExtra, input.note, s.reason, r, pos, actor);
       }
+      await settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
     } else {
       for (const { s } of picked) {
         await tx`
@@ -538,8 +519,7 @@ export function registerRequestStopRoutes(app: FastifyInstance, deps: Deps) {
   };
   app.get('/api/erp/requests/:id/stops', { preHandler: anyone }, async (req) => readSnapshot(sql, (tx) => getRequestStops(tx, req.actor, idOf(req))));
   app.post('/api/erp/requests/:id/stops', { preHandler: anyone }, async (req, reply) => {
-    const r = await createRequestStops(deps, idOf(req), req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
+    const r = replyOnce(reply, await createRequestStops(deps, idOf(req), req.body, req.actor, req.ip));
     return { stops: await afterWrite(req.actor, r.id), replayed: r.replayed };
   });
   app.post('/api/erp/requests/:id/stops/act', { preHandler: anyone }, async (req) => {

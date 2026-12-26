@@ -31,10 +31,11 @@ import { fitsDecimals } from '@shared/quantity';
 import { guardAny } from '../auth/guard';
 import type { Db, Tx } from '../db';
 import type { Actor, Deps } from '../lib/context';
-import { writeAudit } from '../lib/audit';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
+import { takenAs } from '../lib/taken';
 import { parse } from '../lib/validate';
 import { businessDate } from './frontdesk/index';
 import { listWarehouses, moveCostCents } from './inventory/index';
@@ -234,15 +235,17 @@ export async function voidWaste(deps: Deps, id: number, raw: unknown, actor: Act
     if (w.businessDate !== (await businessDate(tx, deps, new Date()))) throw conflict('WASTE_PAST_DAY', '只能撤销今天记的损耗；之前的请到库存另开单据');
     const reversed = await reverseWasteUsage(tx, id);
     await tx`UPDATE kitchen_waste SET voided_at = now(), voided_by = ${actor.id}, void_reason = ${reason} WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'kitchen_waste_void',
-      targetType: 'kitchen_waste',
-      targetId: id,
-      detail: { name: w.name, wasteReason: w.reason, qtyMilli: Number(w.qtyMilli), unit: w.unit, reason, reversedLines: reversed },
-      ip,
-      businessDate: w.businessDate,
-    });
+    await auditOp(
+      tx,
+      { actor, ip },
+      {
+        action: 'kitchen_waste_void',
+        targetType: 'kitchen_waste',
+        targetId: id,
+        detail: { name: w.name, wasteReason: w.reason, qtyMilli: Number(w.qtyMilli), unit: w.unit, reason, reversedLines: reversed },
+        businessDate: w.businessDate,
+      },
+    );
   });
 }
 
@@ -319,7 +322,6 @@ const PrepInput = z.object({
   sortOrder: z.number().int().min(0).max(9999).default(0),
   active: z.boolean().default(true),
 });
-const prepNameTaken = (e: unknown) => (e as { constraint_name?: string }).constraint_name === 'prep_items_active_name_uq';
 
 export function registerKitchenWasteRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
@@ -350,30 +352,24 @@ export function registerKitchenWasteRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/admin/dining/prep-items', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async () => listPrep(sql, true));
   app.post('/api/admin/dining/prep-items', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const b = parse(PrepInput, req.body);
-    try {
-      await sql.begin(
+    await sql
+      .begin(
         (tx) => tx`INSERT INTO prep_items (store_id, name, shelf_minutes, sort_order, active, created_by)
                    VALUES (${currentStoreId()}, ${b.name}, ${b.shelfMinutes}, ${b.sortOrder}, ${b.active}, ${req.actor!.id})`,
-      );
-    } catch (e) {
-      if (prepNameTaken(e)) throw conflict('PREP_NAME_TAKEN', `已经有在用的备菜叫「${b.name}」`);
-      throw e;
-    }
+      )
+      .catch(takenAs('prep_items_active_name_uq', () => conflict('PREP_NAME_TAKEN', `已经有在用的备菜叫「${b.name}」`)));
     return listPrep(sql, true);
   });
   app.put('/api/admin/dining/prep-items/:id', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     const id = idOf(req.params);
     const b = parse(PrepInput, req.body);
-    try {
-      await sql.begin(async (tx) => {
+    await sql
+      .begin(async (tx) => {
         const done = await tx`UPDATE prep_items SET name = ${b.name}, shelf_minutes = ${b.shelfMinutes}, sort_order = ${b.sortOrder}, active = ${b.active}
                               WHERE id = ${id} AND store_id = ${currentStoreId()}`;
         if (done.count === 0) throw notFound('没有这样备菜');
-      });
-    } catch (e) {
-      if (prepNameTaken(e)) throw conflict('PREP_NAME_TAKEN', `已经有在用的备菜叫「${b.name}」`);
-      throw e;
-    }
+      })
+      .catch(takenAs('prep_items_active_name_uq', () => conflict('PREP_NAME_TAKEN', `已经有在用的备菜叫「${b.name}」`)));
     return listPrep(sql, true);
   });
   // 一键加常用的（KW4，待确认）：在用的同名不重复加；重发也不会多

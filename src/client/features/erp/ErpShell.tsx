@@ -32,6 +32,7 @@ import {
   Store,
   Soup,
   type LucideIcon,
+  ChartColumn,
 } from 'lucide-react';
 import type { ApprovalCounts } from '@shared/approvals';
 import type { ContractExpiryItem } from '@shared/contracts';
@@ -51,7 +52,7 @@ import { PortalBackButton } from '../../components/PortalBack';
 import { LogoMark } from '../../components/Brand';
 import { InstanceBadge } from '../../components/InstanceTag';
 import { Notice } from '../../components/ui';
-import { useErpAccess } from './access';
+import { moduleAllowed, useErpAccess } from './access';
 import { erpSettingsTabs } from './settingsTabs';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 
@@ -63,6 +64,7 @@ const ICONS: Record<ErpModuleKey, LucideIcon> = {
   requests: ClipboardList,
   shop: Store,
   deptStock: Package,
+  deptCost: ChartColumn,
   payables: HandCoins,
   assets: Monitor,
   linen: Shirt,
@@ -247,7 +249,7 @@ export function ErpShell() {
           <span
             // 待办的数字变了：小幅回弹一下（8.0.16）
             key={it.badge}
-            className={cn('num flex h-5 min-w-5 animate-tick items-center justify-center rounded-full px-1.5 text-[12px] font-bold', it.alert ? 'bg-clay text-paper' : 'bg-yuzu text-ink')}
+            className={cn('num flex h-5 min-w-5 animate-tick items-center justify-center rounded-full px-1.5 text-[12px] font-bold', it.alert ? 'bg-clay text-paper' : 'bg-yuzu text-on-bright')}
             aria-hidden
             data-testid={`erp-badge-${it.key}`}
           >
@@ -333,7 +335,7 @@ function ErpModuleGate({ module, children }: { module: ErpModuleKey | null; chil
   const can = useCan();
   if (!module) return <>{children}</>;
   const def = ERP_MODULES[module];
-  if (!def.perms.some((p) => can(p))) return <Navigate to="/erp" replace />;
+  if (!moduleAllowed(module, can, session.headOf)) return <Navigate to="/erp" replace />;
   if (!session.erpModules.includes(module)) {
     return (
       <div className="mx-auto w-full max-w-[720px] px-5 py-8" data-testid="erp-module-off">

@@ -436,7 +436,7 @@ function RefundSlipsView({ slips }: { slips: NonNullable<ShiftSummary['refundSli
   return (
     <div className="rounded-lg border border-ember/30 bg-ember-soft/20 p-4 md:col-span-2" data-testid="shift-refund-slips">
       <p className="text-[13px] font-bold text-ink-2">
-        退款单 {slips.count} 张 · <Money cents={slips.total} className="font-bold text-ember" />
+        退款单 {slips.count} 张 · <Money cents={slips.total} className="font-bold text-ember-deep" />
         <span className="ml-2 font-normal text-ink-3">{slips.byMethod.map((m) => `${PAYMENT_METHOD_LABELS[m.method]} ¥${(m.amount / 100).toFixed(2)}`).join('、')}</span>
       </p>
       <ul className="mt-2 space-y-1 text-[12.5px] text-ink-2">

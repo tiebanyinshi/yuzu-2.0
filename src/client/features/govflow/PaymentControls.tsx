@@ -6,7 +6,7 @@ import { formatAmount } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { createLocalOps, type LocalOp } from '../../lib/localOps';
 import { uuid } from '../../lib/utils';
-import { Button, Card, Field, Input, Select } from '../../components/ui';
+import { Button, Card, Field, Input, Options, Select } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 
 const url = '/api/gf/payment-controls';
@@ -166,11 +166,7 @@ export function PaymentControls({ meta }: { meta: GfMeta }) {
               }}
             >
               <option value={0}>选择业财法合同</option>
-              {available.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.bizNo} {c.title}
-                </option>
-              ))}
+              <Options of={available} label={(c) => `${c.bizNo} ${c.title}`} />
             </Select>
           </Field>
           {!!contract && options.error && <p>{errorMessage(options.error)}</p>}
@@ -228,13 +224,7 @@ export function PaymentControls({ meta }: { meta: GfMeta }) {
                   }}
                 >
                   <option value={0}>选择已签合同</option>
-                  {board.contracts
-                    .filter((c) => c.departmentId === t.departmentId)
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.bizNo} {c.title}
-                      </option>
-                    ))}
+                  <Options of={board.contracts.filter((c) => c.departmentId === t.departmentId)} label={(c) => `${c.bizNo} ${c.title}`} />
                 </Select>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" disabled={!chosen[t.specialId]} onClick={() => choose({ op: 'attach', id: t.specialId, contractId: chosen[t.specialId] })}>

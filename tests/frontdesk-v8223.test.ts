@@ -20,6 +20,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { todayIn } from '../src/server/lib/dates';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, createMember, login, mapItems, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let duty = '';
@@ -44,9 +45,7 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'G', from: 1, to: 60, width: 3, zone: 'male' })).status).toBe(200);
   dutyId = await createStaff(ctx.sql, { username: 'gduty', displayName: '值班乙', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
   duty = await login(ctx.app, 'gduty');
-  const ri = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '补单炒饭', category: '热菜', price: 3800 });
-  expect(ri.status, JSON.stringify(ri.body)).toBe(200);
-  dishId = ri.body.items.find((i: { name: string }) => i.name === '补单炒饭').id;
+  dishId = await addItem(ctx, { name: '补单炒饭', category: '热菜', price: 3800 });
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '厨房' });
   expect(st.status, JSON.stringify(st.body)).toBe(200);
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '厨房').id as number;

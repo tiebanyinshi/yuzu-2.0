@@ -3,20 +3,12 @@
 //   · 函数换成新的：使用单带价格表快照的明细，部门认快照里的营业额项（行为在 tests/party-room-price-table.test.ts 里走一遍）。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, PASSWORD, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 1014 · 使用单房费明细记价格表的营业额项', () => {
   it('已有的结账快照不改；快照函数换成认使用单快照里的营业额项', async () => {

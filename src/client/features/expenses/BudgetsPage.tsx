@@ -16,9 +16,10 @@ import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, MoneyInput, Notice, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, MoneyInput, Notice } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { useBudgetGrid, useInvalidateExpenses } from './queries';
+import { waiting } from '../inventory/listParts';
 
 const LEVEL_TONE: Record<BudgetLevel, 'neutral' | 'pine' | 'yuzu' | 'clay'> = { none: 'neutral', ok: 'pine', warn: 'yuzu', over: 'clay' };
 const BAR: Record<BudgetLevel, string> = { none: 'bg-line', ok: 'bg-pine', warn: 'bg-yuzu', over: 'bg-clay' };
@@ -124,54 +125,55 @@ export function BudgetsPage() {
         </div>
       }
     >
-      {grid.isPending ? (
-        <Skeleton className="h-64" />
-      ) : grid.error ? (
-        <Notice tone="error" title={errorMessage(grid.error)} />
-      ) : shown!.rows.length === 0 ? (
-        <EmptyState art="calm" title="还没有部门" description="先在库存的档案里建部门，再按部门设预算。" />
-      ) : (
-        <div className="space-y-3" data-testid="budgets-page">
-          {editing && (
-            <Notice tone="info" title={`改的是从 ${snap?.month ?? month} 起的额度：以后没另设的月份都沿用；清空 = 从这个月起不控制`}>
-              <span className="text-[12.5px]">只保存你改了的格子，并核对你点「改额度」时看到的额度：别人刚改过会提示、刷新后请重新改。</span>
-            </Notice>
-          )}
-          {error && <Notice tone="error" title={error} />}
-          <Legend warnPercent={shown!.warnPercent} />
-          <Card className="overflow-hidden">
-            <div className="hidden grid-cols-[minmax(0,1fr)_repeat(4,minmax(0,1.15fr))] gap-x-3 border-b border-line px-4 py-2 text-[12px] font-semibold text-ink-3 lg:grid">
-              <span>部门</span>
-              {shown!.categories.map((c) => (
-                <span key={c.key}>{c.label}</span>
-              ))}
-            </div>
-            <ul className="divide-y divide-line/70">
-              {shown!.rows.map((r) => (
-                <li key={r.departmentId} className="grid gap-x-3 gap-y-2 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_repeat(4,minmax(0,1.15fr))] lg:items-start" data-testid={`budget-row-${r.departmentId}`}>
-                  <span className="text-[14px] font-bold">
-                    {r.departmentName}
-                    {!r.active && <span className="ml-1.5 text-[12px] font-normal text-ink-3">已停用</span>}
-                  </span>
-                  {r.cells.map((c) => (
-                    <BudgetCellView
-                      key={c.category}
-                      cell={c}
-                      label={shown!.categories.find((x) => x.key === c.category)!.label}
-                      month={shown!.month}
-                      testId={`budget-cell-${r.departmentId}-${c.category}`}
-                      editing={editing}
-                      value={draft[cellKey(r.departmentId, c.category)] ?? ''}
-                      onChange={(v) => setDraft((d) => ({ ...d, [cellKey(r.departmentId, c.category)]: v }))}
-                      disabled={busy}
-                    />
-                  ))}
-                </li>
-              ))}
-            </ul>
-          </Card>
-        </div>
-      )}
+      {waiting(grid, 'h-64') ??
+        (shown!.rows.length === 0 ? (
+          <EmptyState art="calm" title="还没有部门" description="先在库存的档案里建部门，再按部门设预算。" />
+        ) : (
+          <div className="space-y-3" data-testid="budgets-page">
+            {editing && (
+              <Notice tone="info" title={`改的是从 ${snap?.month ?? month} 起的额度：以后没另设的月份都沿用；清空 = 从这个月起不控制`}>
+                <span className="text-[12.5px]">只保存你改了的格子，并核对你点「改额度」时看到的额度：别人刚改过会提示、刷新后请重新改。</span>
+              </Notice>
+            )}
+            {error && <Notice tone="error" title={error} />}
+            <Legend warnPercent={shown!.warnPercent} />
+            <Card className="overflow-hidden">
+              <div className="hidden grid-cols-[minmax(0,1fr)_repeat(4,minmax(0,1.15fr))] gap-x-3 border-b border-line px-4 py-2 text-[12px] font-semibold text-ink-3 lg:grid">
+                <span>部门</span>
+                {shown!.categories.map((c) => (
+                  <span key={c.key}>{c.label}</span>
+                ))}
+              </div>
+              <ul className="divide-y divide-line/70">
+                {shown!.rows.map((r) => (
+                  <li
+                    key={r.departmentId}
+                    className="grid gap-x-3 gap-y-2 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_repeat(4,minmax(0,1.15fr))] lg:items-start"
+                    data-testid={`budget-row-${r.departmentId}`}
+                  >
+                    <span className="text-[14px] font-bold">
+                      {r.departmentName}
+                      {!r.active && <span className="ml-1.5 text-[12px] font-normal text-ink-3">已停用</span>}
+                    </span>
+                    {r.cells.map((c) => (
+                      <BudgetCellView
+                        key={c.category}
+                        cell={c}
+                        label={shown!.categories.find((x) => x.key === c.category)!.label}
+                        month={shown!.month}
+                        testId={`budget-cell-${r.departmentId}-${c.category}`}
+                        editing={editing}
+                        value={draft[cellKey(r.departmentId, c.category)] ?? ''}
+                        onChange={(v) => setDraft((d) => ({ ...d, [cellKey(r.departmentId, c.category)]: v }))}
+                        disabled={busy}
+                      />
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          </div>
+        ))}
     </ErpPage>
   );
 }

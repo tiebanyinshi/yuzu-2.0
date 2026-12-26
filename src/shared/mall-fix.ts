@@ -3,6 +3,8 @@
 //   · 补资料两种模式：fix 只补必补项（其余锁定）；rewrite 重新填写（业务字段都能改）。两种都不换单号，每次提交存一版完整快照
 //   · 终止申购：提单人申请，部门负责人或供应链 BP 确认；负责人、BP、店主自己提的直接终止
 
+import type { MallCustomSpec } from './requests';
+
 /** 行上的项（spec.* 只对定制的行有意义） */
 export const MALL_FIX_LINE_FIELDS = [
   'name',
@@ -113,7 +115,7 @@ export interface MallVersionSnapshot {
     link: string;
     reasonText: string;
     customKind: string | null;
-    customSpec: Record<string, unknown> | null;
+    customSpec: MallCustomSpec | null;
     imageIds: number[];
   }[];
 }

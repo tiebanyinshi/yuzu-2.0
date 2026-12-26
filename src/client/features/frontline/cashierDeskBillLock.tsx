@@ -5,18 +5,19 @@
 //   · 解锁要写原因（D2）；8.3.31 后台打开「解开结账锁单要经理授权」以后，值班经理以下的先请经理当场授权；结账以后自动解开；
 //   · 锁、解锁都带操作编号，没收到结果的照前台的「结果待确认」处理（页面上的 DeskPending）。
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Lock } from 'lucide-react';
-import type { BillLock, FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
+import type { BillLock, VisitDetail } from '@shared/frontdesk';
 import type { BillUnlockGrantRequest } from '@shared/grants';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { formatTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { prebillUrl, reservePrintWindow } from '../frontdesk/hotkeys';
-import { useFrontdeskOp } from '../frontdesk/pending';
 import { useBoard, useVisitsBatch } from '../frontdesk/queries';
 import { useCan, useReasons } from '../../lib/session';
 import { PRINT_CHOICES, type Ask, type Mate } from './cashierDeskModel';
+import { askWhy } from './cashierDeskReason';
+import { useVisitOp } from './visitOps';
 
 /** 锁单这一套：两个带操作编号的操作 + 打单（F9）、解锁两条命令 */
 export function useBillLock(o: {
@@ -36,9 +37,8 @@ export function useBillLock(o: {
   /** 解锁要当场授权（8.3.31 D2：后台开关打开、本人不是值班经理以上） */
   const unlockAuth = !!useBoard().data?.rules.billUnlockRequireAuth && !can('auth.discount');
   const visitId = o.v?.id ?? null;
-  const pick = (found: Extract<FrontdeskOpLookup, { found: true }>) => ('visit' in found ? found.visit : null);
-  const lockOp = useFrontdeskOp<VisitDetail>({ type: 'bill_lock', visitId, staffName: o.staffName, pick });
-  const unlockOp = useFrontdeskOp<VisitDetail>({ type: 'bill_unlock', visitId, staffName: o.staffName, pick });
+  const lockOp = useVisitOp('bill_lock', visitId, o.staffName, '没锁成');
+  const unlockOp = useVisitOp('bill_unlock', visitId, o.staffName, '没解锁成');
   const [grantFor, setGrantFor] = useState<{ mates: Mate[]; reason: string } | null>(null);
   const batch = useVisitsBatch(
     o.mates.map((m) => m.visitId),
@@ -47,14 +47,6 @@ export function useBillLock(o: {
   /** 这张手牌锁着没有：焦点手牌看它自己的详情（定时取），别的看批量详情 */
   const lockOf = (id: number) => (id === o.v?.id ? o.v.billLock : batch.data?.find((d) => d.id === id)?.billLock) ?? null;
   const locked = (id: number) => !!lockOf(id);
-  useEffect(() => {
-    if (lockOp.state.phase === 'error') toast({ tone: 'error', title: '没锁成', body: lockOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lockOp.state]);
-  useEffect(() => {
-    if (unlockOp.state.phase === 'error') toast({ tone: 'error', title: '没解锁成', body: unlockOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unlockOp.state]);
 
   /**
    * 锁这几张（已经锁着的跳过）；print = 同时打这几张的预打单（F9 打单并锁单）：
@@ -137,15 +129,8 @@ export function useBillLock(o: {
       );
     if (!o.canLock) return toast({ tone: 'error', title: '这个账号不能解锁', body: '要有结账权限' });
     const codes = todo.map((m) => m.tagCode);
-    const reason = await o.askFor({
-      title: '解锁',
-      prompt: `解开 ${codes.join('、')} 的锁单，为什么？（会记进操作记录）`,
-      placeholder: '解锁原因',
-      options: unlockReasons.map((r) => ({ label: r, value: r })),
-    });
-    const r = reason?.trim() ?? '';
+    const r = await askWhy(o.askFor, toast, { title: '解锁', prompt: `解开 ${codes.join('、')} 的锁单，为什么？（会记进操作记录）`, placeholder: '解锁原因', picks: unlockReasons });
     if (!r) return;
-    if (r.length < 2) return toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
     if (unlockAuth) return setGrantFor({ mates: todo, reason: r.slice(0, 60) });
     await submitUnlock(todo, r.slice(0, 60), null);
   };
@@ -194,7 +179,7 @@ export function BillLockStrip({ lock, onUnlock }: { lock: BillLock; onUnlock?: (
   const payBy = !!lock.reason?.startsWith('代付离场');
   if (lock.teamLeft)
     return (
-      <span className="flex w-full min-w-0 items-center gap-2 rounded-sm bg-ember-soft px-2 py-1 text-[12.5px] font-semibold text-ember" data-testid="bill-lock-strip" data-team-left="1">
+      <span className="flex w-full min-w-0 items-center gap-2 rounded-sm bg-ember-soft px-2 py-1 text-[12.5px] font-semibold text-ember-deep" data-testid="bill-lock-strip" data-team-left="1">
         <Lock className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate" title={payBy ? '已代付离场：不能再改账，付钱的手牌结账时一起结、自动解开' : '团队成员已离场：不能再改账，团队最后一起结账时自动解开'}>
           {formatTime(lock.lockedAt)} {payBy ? '代付离场' : '已离场'} · 牌已收回 ·{' '}
@@ -203,7 +188,7 @@ export function BillLockStrip({ lock, onUnlock }: { lock: BillLock; onUnlock?: (
       </span>
     );
   return (
-    <span className="flex w-full items-center gap-2 rounded-sm bg-ember-soft px-2 py-1 text-[12.5px] font-semibold text-ember" data-testid="bill-lock-strip">
+    <span className="flex w-full items-center gap-2 rounded-sm bg-ember-soft px-2 py-1 text-[12.5px] font-semibold text-ember-deep" data-testid="bill-lock-strip">
       <Lock className="size-3.5" />
       已锁单 · {lock.lockedByName} {formatTime(lock.lockedAt)} 锁{lock.reason ? ` · ${lock.reason}` : ''}
       <span className="font-normal text-ink-3">（客人核对过预打单，不能再挂账、转单、退项、打折）</span>

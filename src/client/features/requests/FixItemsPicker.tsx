@@ -5,6 +5,7 @@ import { Plus, X } from 'lucide-react';
 import { MALL_FIX_FIELD_LABELS, MALL_FIX_HEADER_FIELDS, mallFixFieldsForLine, type MallFixField, type MallFixItemInput } from '@shared/mall-fix';
 import type { PurchaseRequest } from '@shared/requests';
 import { Button, Input, Select } from '../../components/ui';
+import { ValueOptions } from '../inventory/formParts';
 
 type Line = PurchaseRequest['lines'][number];
 
@@ -45,11 +46,7 @@ export function FixItemsPicker({ request, items, onChange }: { request: Purchase
             ))}
           </Select>
           <Select aria-label="哪一项" value={it.field} onChange={(e) => put(i, { field: e.target.value as MallFixField })} data-testid={`request-fix-field-${i}`}>
-            {fieldsFor(it.lineId).map((f) => (
-              <option key={f} value={f}>
-                {MALL_FIX_FIELD_LABELS[f]}
-              </option>
-            ))}
+            <ValueOptions values={fieldsFor(it.lineId)} labels={MALL_FIX_FIELD_LABELS} />
           </Select>
           <Button variant="ghost" size="sm" aria-label="去掉这一项" onClick={() => onChange(items.filter((_, j) => j !== i))}>
             <X className="size-4" />

@@ -2,6 +2,8 @@
 // 金额为整数「分」。申用记在某个部门的备用金上：登记即占用这个部门的可用额度，挂的报销单（钱从「备用金」来）确认后不再占用；
 // 可用 = 余额 − 已占用（余额就是部门备用金台账的余额：打款 − 已确认支出 − 退回 + 补付）。
 
+import type { VoidTrail } from './doc-trail';
+
 /** 一笔申用现在的状态（从报销单推出来，不另存） */
 export const PETTY_USE_STATES = ['open', 'submitted', 'reviewing', 'reimbursed', 'voided'] as const;
 export type PettyUseState = (typeof PETTY_USE_STATES)[number];
@@ -39,7 +41,7 @@ export interface PettyUseClaimRef {
   confirmedAt: string | null;
 }
 
-export interface PettyUseRow {
+export interface PettyUseRow extends VoidTrail {
   id: number;
   docNo: string;
   useDate: string;
@@ -58,9 +60,6 @@ export interface PettyUseRow {
   submittedByName: string | null;
   /** 现在挂着的有效报销单（待确认、退回、已确认） */
   claim: PettyUseClaimRef | null;
-  voidReason: string | null;
-  voidedAt: string | null;
-  voidedByName: string | null;
   createdByName: string;
   createdAt: string;
   version: number;

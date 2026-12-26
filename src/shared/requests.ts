@@ -1,5 +1,7 @@
 // 部门采购需求单与图片（v0.7.8，飞书需求 RQ-005 第二步，见 docs/REQUISITIONS.md）。
 
+import type { RequestLineHold, RequestReviewRoute } from './request-route';
+
 export type RequestStatus = 'submitted' | 'returned' | 'approved' | 'rejected' | 'cancelled' | 'issued';
 export const REQUEST_STATUS_LABELS: Record<RequestStatus, string> = {
   submitted: '待审核',
@@ -156,6 +158,8 @@ export interface RequestLine {
   mall: RequestLineMallInfo | null;
   /** 到货与补发（8.2.32 R1）：下了采购单的行才有；待补发大于 0 时库管能「去补发」 */
   reissue: import('./dispatch').ReissueLine | null;
+  /** 在总仓留着的货（docs/DEPT_ASSETS.md 第 7 节）；发齐了、没排队的为空 */
+  hold: RequestLineHold | null;
 }
 
 /** 采购商城提来的需求单多记的几项（8.1.31） */
@@ -234,16 +238,19 @@ export const requestStatusLabel = (r: {
   orderedLines?: number;
   lineCount?: number;
   stoppedLines?: number;
+  reviewRoute?: RequestReviewRoute;
 }): string =>
-  r.status === 'submitted' && r.deptConfirm.state === 'pending'
-    ? '待主管确认'
-    : r.status === 'submitted' && r.stockCheck && stockCheckOpen(r.stockCheck)
-      ? STOCK_CHECK_LABELS[r.stockCheck]
-      : requestStopped(r)
-        ? '已终止'
-        : requestConverted(r)
-          ? '已转采购单'
-          : REQUEST_STATUS_LABELS[r.status];
+  r.status === 'submitted' && r.reviewRoute === 'gmo'
+    ? '待总经办批'
+    : r.status === 'submitted' && r.deptConfirm.state === 'pending'
+      ? '待主管确认'
+      : r.status === 'submitted' && r.stockCheck && stockCheckOpen(r.stockCheck)
+        ? STOCK_CHECK_LABELS[r.stockCheck]
+        : requestStopped(r)
+          ? '已终止'
+          : requestConverted(r)
+            ? '已转采购单'
+            : REQUEST_STATUS_LABELS[r.status];
 
 /** 每一行都终止了（库里仍是 approved，docs/DEPT_ITEMS.md 第 4 节） */
 export const requestStopped = (r: { status: RequestStatus; lineCount?: number; stoppedLines?: number }): boolean => r.status === 'approved' && !!r.lineCount && r.stoppedLines === r.lineCount;
@@ -290,6 +297,9 @@ export interface PurchaseRequestSummary {
   pendingStops: number;
   /** 已到货的行数 */
   receivedLines: number;
+  /** 提交时定的路（docs/DEPT_ASSETS.md 第 7 节）：照常审批、不用审批、超量由总经办批；为什么 */
+  reviewRoute: RequestReviewRoute;
+  routeNote: string;
 }
 
 export interface PettySource {
@@ -321,6 +331,13 @@ export interface PurchaseRequest extends PurchaseRequestSummary {
   stockCheckedByName: string | null;
   stockCheckedAt: string | null;
   note: string;
+  /** 超过免审批天数时提单人写的原因 */
+  overReason: string;
+  /** 一键申购带的收货地点、费用归属（没填为空） */
+  deliveryAddress: string;
+  budgetProject: string;
+  /** 超量申购在审批中心走到哪了；不走总经办的为空 */
+  overApproval: import('./approvals').ApprovalBrief | null;
   reviewedByName: string | null;
   reviewedAt: string | null;
   reason: string | null;
@@ -341,34 +358,22 @@ export interface RequestsList {
 }
 
 /** 已通过、还没下单的需求行（转采购单用） */
-export interface OpenRequestLine {
-  id: number;
+export interface OpenRequestLine extends Pick<
+  RequestLine,
+  'id' | 'materialId' | 'materialName' | 'name' | 'purpose' | 'qtyMilli' | 'unit' | 'link' | 'details' | 'refPriceCents' | 'images' | 'applicant' | 'channel' | 'supplier' | 'supplierInfo'
+> {
   requestId: number;
   requestNo: string;
   department: { id: number; name: string };
   requesterName: string;
-  materialId: number | null;
-  materialName: string | null;
-  name: string;
-  purpose: string;
-  qtyMilli: number;
-  unit: string;
-  link: string;
-  details: string;
-  refPriceCents: number | null;
-  images: ImageRef[];
   /** 排序用（CG02）：所在需求单的优先级、期望到货日期、提交时间 */
   priority: RequestPriority;
   needBy: string | null;
   submittedAt: string;
-  /** 集采导入带进来的申请人、采购途径、供应商（转采购单时按供应商分组） */
-  applicant: string;
-  channel: string | null;
-  supplier: { id: number; name: string } | null;
-  /** 申请人写的供应商信息（2026-12-09 需求 5） */
-  supplierInfo: string;
   /** 已经从库存领用的数量（这一行的单位，8.1.10）：转采购单时默认买剩下的 */
   issuedQtyMilli: number;
+  /** 总仓已经给它留着的数量（这一行的单位）：等库管发，不用买 */
+  heldQtyMilli: number;
   /** 商城需求选定的成交方案（8.1.51）：供应商（没建档的只有名字）、含税单价、交期；没选定的为空 */
   plan: { supplierId: number | null; supplierName: string; unitPriceCents: number; taxRateBp: number; leadDays: number } | null;
 }
@@ -399,13 +404,13 @@ export const REQUEST_IMPORT_OFFLINE_COLUMNS = ['是否下单', '是否到货', '
 /** 一份文件最多多少行 */
 export const REQUEST_IMPORT_MAX_ROWS = 500;
 
-export interface RequestImportRow {
+/** 表格里读出来的一行需求（集采导入、部门表格共同的部分） */
+interface SheetRequestRow {
   /** 文件里的行号（表头是第 1 行） */
   row: number;
   seq: string;
   department: { id: number; name: string } | null;
   departmentText: string;
-  applicant: string;
   name: string;
   /** 用途：最终版里自由填写，原样记在需求行上（空着记「其他」） */
   purpose: string;
@@ -413,11 +418,15 @@ export interface RequestImportRow {
   qtyMilli: number | null;
   priority: RequestPriority;
   needBy: string | null;
-  channel: 'online' | 'self' | 'supplier' | null;
-  supplier: { id: number; name: string } | null;
   note: string;
   details: string;
   link: string;
+}
+
+export interface RequestImportRow extends SheetRequestRow {
+  applicant: string;
+  channel: 'online' | 'self' | 'supplier' | null;
+  supplier: { id: number; name: string } | null;
   /** 物品名称与物料档案里的名称一样的：带上物料；不一样的按新产品 */
   material: { id: number; name: string } | null;
   /** 表里标了「是」的线下跟踪列（是否下单、是否到货、是否退货） */
@@ -458,23 +467,10 @@ export const DEPT_SHEET_REQUIRED = ['物品名称', '用途', '数量'] as const
 export const DEPT_SHEET_MAX_ROWS = 500;
 export const DEPT_SHEET_LINES_PER_REQUEST = 50;
 
-export interface DeptSheetRow {
-  row: number;
-  seq: string;
-  department: { id: number; name: string } | null;
-  departmentText: string;
+export interface DeptSheetRow extends SheetRequestRow {
   material: { id: number; code: string; name: string } | null;
-  name: string;
   code: string;
-  purpose: string;
-  qtyMilli: number | null;
-  unit: string;
-  priority: RequestPriority;
-  needBy: string | null;
   refPriceCents: number | null;
-  link: string;
-  details: string;
-  note: string;
   /** 这一行的问题：「哪一列：为什么」（空 = 可以导入） */
   issues: string[];
 }

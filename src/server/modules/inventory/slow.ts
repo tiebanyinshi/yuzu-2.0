@@ -9,6 +9,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { SlowMovingReport, SlowMovingRow } from '@shared/supply';
 import type { Db } from '../../db';
+import { actualPriceSql } from './common';
 import { guard } from '../../auth/guard';
 import { csvReply, toCsv } from '../../lib/csv';
 import type { Deps } from '../../lib/context';
@@ -76,7 +77,7 @@ export async function slowMovingReport(db: Db, today: string, raw: unknown = {})
       GROUP BY sm.warehouse_id, sm.material_id
     ),
     last_price AS (
-      SELECT DISTINCT ON (l.material_id) l.material_id, l.price_cents::numeric / l.factor_milli AS per_milli
+      SELECT DISTINCT ON (l.material_id) l.material_id, (${actualPriceSql(db)})::numeric / l.factor_milli AS per_milli
       FROM inv_doc_lines l JOIN inv_docs d ON d.id = l.doc_id
       WHERE d.doc_type = 'receipt' AND d.status = 'confirmed' AND l.price_cents IS NOT NULL AND l.qty_milli > 0
         AND l.material_id IN (SELECT material_id FROM picked)

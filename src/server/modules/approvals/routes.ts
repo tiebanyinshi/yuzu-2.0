@@ -26,22 +26,24 @@ import {
 import { formatAmount } from '@shared/money';
 import { TUNABLE_LIMITS } from '@shared/tunables';
 import { can, permissionsOf, type Duty, type Role } from '@shared/permissions';
-import { isUniqueViolation, type Db } from '../../db';
+import type { Db } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { loadRoleOverrides, staffSubject } from '../../auth/role-permissions';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { daysBetween, todayIn } from '../../lib/dates';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced } from '../../lib/fences';
-import { erpOpAbandoned } from '../erp-ops';
 import { hashRequest } from '../../lib/idempotency';
+import { actOnAssetScrap } from '../inventory';
 import { assertApprovers } from './approvers';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
+import { createOnce } from '../../lib/op-keys';
+import { replyOnce } from '../../lib/replies';
 import { actOnChange, actOnContract, actOnSeal } from '../contracts/flow';
 import { actOnPaymentRequest } from '../payments/requests';
 import { actOnClaim } from '../expenses';
+import { actOnOverLimit } from '../request-route';
 import { approveDoc, returnDoc } from '../inventory/docs';
 import { actOnOpening, actOnPayment } from '../inventory/payables';
 import { approvePo, returnPo } from '../inventory/purchasing';
@@ -93,6 +95,9 @@ async function actOnRequest(deps: Deps, requestId: number, action: 'approve' | '
       return actOnPayment(deps, head.docId, action, raw, actor);
     case 'opening_payable':
       return actOnOpening(deps, head.docId, action, raw, actor);
+    // 设备报损（迁移 1106）
+    case 'asset_scrap':
+      return actOnAssetScrap(deps, head.docId, action, raw, actor);
     case 'expense_claim':
       return actOnClaim(deps, head.docId, action, raw, actor);
     // 合同与法务审查（v0.7.31）：法务那一级带审查清单
@@ -105,6 +110,9 @@ async function actOnRequest(deps: Deps, requestId: number, action: 'approve' | '
     // 付款申请（v0.7.32）：提前付款不能批量同意
     case 'payment_request':
       return actOnPaymentRequest(deps, head.docId, action, raw, actor);
+    // 超量申购（DA7）
+    case 'purchase_request':
+      return actOnOverLimit(deps, head.docId, action, raw, actor);
   }
 }
 
@@ -162,14 +170,10 @@ export async function listRules(db: Db): Promise<ApprovalRuleView[]> {
     ORDER BY r.active DESC, r.doc_type, (r.department_id IS NOT NULL) DESC, r.min_cents DESC, r.id DESC`;
   const names = await staffNames(
     db,
-    rows.flatMap((r) => r.steps.flatMap((s) => ('staffIds' in s ? s.staffIds : []))),
+    rows.flatMap((r) => r.steps),
   );
   return rows.map((r) => ({
     ...r,
-    id: Number(r.id),
-    minCents: Number(r.minCents),
-    maxCents: r.maxCents === null ? null : Number(r.maxCents),
-    departmentId: r.departmentId === null ? null : Number(r.departmentId),
     stepLabels: r.steps.map((s) => stepLabel(s, names)),
   }));
 }
@@ -178,42 +182,22 @@ async function createRule(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(CreateRuleBody, raw);
   const { clientKey, ...rule } = input;
   const requestHash = hashRequest(rule);
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM approval_rules WHERE client_key = ${clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一条规则，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 先取操作编号的咨询锁（与「确认作废」串行），确认这笔没有被作废
-      await assertNotFenced(tx, clientKey, 'approval_rule', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      await checkDepartment(tx, rule.departmentId);
-      await checkSteps(tx, rule.steps, rule.docType);
-      const [row] = await tx<{ id: number }[]>`
+  return createOnce(deps.sql, 'approval_rules', { key: clientKey, type: 'approval_rule', requestHash }, '该操作编号已用于另一条规则，请刷新页面后重新填写', async (tx) => {
+    await checkDepartment(tx, rule.departmentId);
+    await checkSteps(tx, rule.steps, rule.docType);
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO approval_rules (doc_type, min_cents, max_cents, department_id, steps, allow_self, note, client_key, request_hash, created_by, updated_by)
         VALUES (${rule.docType}, ${rule.minCents}, ${rule.maxCents}, ${rule.departmentId}, ${tx.json(rule.steps as never)}, ${rule.allowSelf}, ${rule.note},
                 ${clientKey}, ${requestHash}, ${actor.id}, ${actor.id})
         RETURNING id`;
-      await writeAudit(tx, { staffId: actor.id, action: 'approval_rule', targetType: 'approval_rule', targetId: row!.id, detail: { op: 'create', ...rule }, ip });
-      return { id: Number(row!.id), replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'approval_rules_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
-    }
-    throw error;
-  }
+    await writeAudit(tx, { staffId: actor.id, action: 'approval_rule', targetType: 'approval_rule', targetId: row!.id, detail: { op: 'create', ...rule }, ip });
+    return Number(row!.id);
+  });
 }
 
 async function updateRule(deps: Deps, ruleId: number, raw: unknown, actor: Actor, ip?: string) {
   const { version, ...rule } = parse(UpdateRuleBody, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [cur] = await tx<{ version: number }[]>`SELECT version FROM approval_rules WHERE id = ${ruleId} FOR UPDATE`;
     if (!cur) throw notFound('审批规则不存在');
     if (cur.version !== version) throw conflict('VERSION_CONFLICT', '这条规则刚被别人改过，请刷新后再改');
@@ -230,8 +214,7 @@ async function updateRule(deps: Deps, ruleId: number, raw: unknown, actor: Actor
 
 async function setRuleActive(deps: Deps, ruleId: number, raw: unknown, actor: Actor, ip?: string) {
   const { version, active } = parse(ActiveBody, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [cur] = await tx<{ version: number; active: boolean }[]>`SELECT version, active FROM approval_rules WHERE id = ${ruleId} FOR UPDATE`;
     if (!cur) throw notFound('审批规则不存在');
     if (cur.active === active) return;
@@ -255,7 +238,7 @@ const DelegationBody = z.object({
 
 export async function listDelegations(db: Db, actor: Actor, timeZone: string, all: boolean): Promise<DelegationView[]> {
   const today = todayIn(timeZone);
-  const rows = await db<(Omit<DelegationView, 'active'> & { active: boolean })[]>`
+  return db<(Omit<DelegationView, 'active'> & { active: boolean })[]>`
     SELECT g.id, g.staff_id, s.display_name AS staff_name, g.delegate_id, d.display_name AS delegate_name, g.starts_on, g.ends_on, g.reason,
            cb.display_name AS created_by_name, g.created_at, rb.display_name AS revoked_by_name, g.revoked_at,
            (g.revoked_at IS NULL AND ${today}::date BETWEEN g.starts_on AND g.ends_on) AS active
@@ -265,7 +248,6 @@ export async function listDelegations(db: Db, actor: Actor, timeZone: string, al
       AND (g.revoked_at IS NULL OR g.revoked_at > now() - interval '30 days') AND g.ends_on >= ${today}::date - 30
     ORDER BY (g.revoked_at IS NULL AND g.ends_on >= ${today}::date) DESC, g.starts_on DESC, g.id DESC
     LIMIT 200`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), staffId: Number(r.staffId), delegateId: Number(r.delegateId) }));
 }
 
 async function createDelegation(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
@@ -279,48 +261,29 @@ async function createDelegation(deps: Deps, raw: unknown, actor: Actor, ip?: str
   if (daysBetween(d.startsOn, d.endsOn) + 1 > delegationMaxDays) throw badRequest(`代理最多 ${delegationMaxDays} 天（含首尾）`);
   if (d.endsOn < todayIn(deps.config.timezone)) throw badRequest('结束日期已经过了');
   const requestHash = hashRequest(d);
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM approval_delegations WHERE client_key = ${clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次设置，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, clientKey, 'approval_delegation', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      const people = await tx<{ id: number; displayName: string; role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown; active: boolean }[]>`
+  return createOnce(deps.sql, 'approval_delegations', { key: clientKey, type: 'approval_delegation', requestHash }, '该操作编号已用于另一次设置，请刷新页面后重新填写', async (tx) => {
+    const people = await tx<{ id: number; displayName: string; role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown; active: boolean }[]>`
         SELECT id, display_name, role, duties, position, permission_adjust, active FROM staff WHERE id IN ${tx([d.staffId, d.delegateId])}`;
-      const staff = people.find((p) => Number(p.id) === d.staffId);
-      const delegate = people.find((p) => Number(p.id) === d.delegateId);
-      if (!staff?.active) throw unprocessable('STAFF_INVALID', '被代理的人不存在或已停用');
-      if (!delegate?.active) throw unprocessable('DELEGATE_INVALID', '代理人不存在或已停用');
-      const overrides = await loadRoleOverrides(tx);
-      const subject = { id: d.delegateId, role: delegate.role, duties: delegate.duties ?? [], permissions: permissionsOf(staffSubject(delegate), overrides) };
-      if (!hasApprovalAccess(subject)) {
-        throw unprocessable('DELEGATE_INVALID', `「${delegate.displayName}」没有审批中心的权限（岗位权限里的「审批中心：审批」），不能做代理人`);
-      }
-      const [row] = await tx<{ id: number }[]>`
+    const staff = people.find((p) => Number(p.id) === d.staffId);
+    const delegate = people.find((p) => Number(p.id) === d.delegateId);
+    if (!staff?.active) throw unprocessable('STAFF_INVALID', '被代理的人不存在或已停用');
+    if (!delegate?.active) throw unprocessable('DELEGATE_INVALID', '代理人不存在或已停用');
+    const overrides = await loadRoleOverrides(tx);
+    const subject = { id: d.delegateId, role: delegate.role, duties: delegate.duties ?? [], permissions: permissionsOf(staffSubject(delegate), overrides) };
+    if (!hasApprovalAccess(subject)) {
+      throw unprocessable('DELEGATE_INVALID', `「${delegate.displayName}」没有审批中心的权限（岗位权限里的「审批中心：审批」），不能做代理人`);
+    }
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO approval_delegations (staff_id, delegate_id, starts_on, ends_on, reason, client_key, request_hash, created_by)
         VALUES (${d.staffId}, ${d.delegateId}, ${d.startsOn}, ${d.endsOn}, ${d.reason}, ${clientKey}, ${requestHash}, ${actor.id})
         RETURNING id`;
-      await writeAudit(tx, { staffId: actor.id, action: 'approval_delegation', targetType: 'approval_delegation', targetId: row!.id, detail: { op: 'create', ...d }, ip });
-      return { id: Number(row!.id), replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'approval_delegations_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
-    }
-    throw error;
-  }
+    await writeAudit(tx, { staffId: actor.id, action: 'approval_delegation', targetType: 'approval_delegation', targetId: row!.id, detail: { op: 'create', ...d }, ip });
+    return Number(row!.id);
+  });
 }
 
 async function revokeDelegation(deps: Deps, delegationId: number, actor: Actor, ip?: string) {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [g] = await tx<{ staffId: number; createdBy: number; revokedAt: string | null }[]>`
       SELECT staff_id, created_by, revoked_at FROM approval_delegations WHERE id = ${delegationId} FOR UPDATE`;
     if (!g) throw notFound('代理设置不存在');
@@ -434,8 +397,7 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   app.post('/api/approvals/rules', { preHandler: guard('approval.rules') }, async (req, reply) => {
-    const r = await createRule(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
+    const r = replyOnce(reply, await createRule(deps, req.body, req.actor, req.ip));
     return { ...r, rules: await listRules(sql) };
   });
   app.put('/api/approvals/rules/:id', { preHandler: guard('approval.rules') }, async (req) => {
@@ -447,11 +409,7 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: Deps) {
     return listRules(sql);
   });
 
-  app.post('/api/approvals/delegations', { preHandler: ACT }, async (req, reply) => {
-    const r = await createDelegation(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/approvals/delegations', { preHandler: ACT }, async (req, reply) => replyOnce(reply, await createDelegation(deps, req.body, req.actor, req.ip)));
   app.post('/api/approvals/delegations/:id/revoke', { preHandler: ACT }, async (req) => {
     await revokeDelegation(deps, reqId(req), req.actor, req.ip);
     return { ok: true };

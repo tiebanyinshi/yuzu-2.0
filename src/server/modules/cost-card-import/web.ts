@@ -17,14 +17,14 @@ import { COST_BOARDS } from '@shared/cost-cards';
 import { ORG_DEPARTMENTS } from '@shared/positions';
 import { readSnapshot } from '../../db';
 import { guard } from '../../auth/guard';
-import { attachment } from '../../lib/csv';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, unprocessable } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { XlsxReadError } from '../../lib/xlsx-read';
+import { replyXlsx } from '../../lib/replies';
 import { erpOpAbandoned } from '../erp-ops';
 import { costImportSummary, DEFAULT_IMPORT_BOARD, importByKey, previewCostCardImport, runCostCardImport } from './core';
 import { CostImportParseError, readCostCardBook, type RawCard } from './parse';
@@ -81,8 +81,7 @@ export async function applyCostCardImportWeb(deps: Deps, body: unknown, ctx: OpC
   const file = readUpload(f);
   // 板块已经算进预览的摘要（planHash）里，不另进请求摘要：加板块以前发出去、还没结论的原样重提照旧对得上
   const requestHash = hashRequest({ fileSha256: file.sha256, fileName: f.fileName, dept: f.dept, planHash });
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockOpKey(tx, clientKey);
     const done = await importByKey(tx, clientKey);
     if (done) {
@@ -110,8 +109,5 @@ export function registerCostCardImportRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/erp/cost-cards/import/preview', opts, async (req) => previewCostCardImportWeb(deps, req.body));
   app.post('/api/erp/cost-cards/import', opts, async (req) => applyCostCardImportWeb(deps, req.body, ctxOf(req)));
   // 标准成本卡模板（第四次优化）：只读，不连数据库
-  app.get('/api/erp/cost-cards/import/template', { preHandler: guard(COST_IMPORT_PERMISSION) }, async (_req, reply) => {
-    attachment(reply, COST_TEMPLATE_FILE, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(costCardTemplate());
-  });
+  app.get('/api/erp/cost-cards/import/template', { preHandler: guard(COST_IMPORT_PERMISSION) }, async (_req, reply) => replyXlsx(reply, COST_TEMPLATE_FILE, costCardTemplate()));
 }

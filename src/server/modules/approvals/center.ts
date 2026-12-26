@@ -38,10 +38,9 @@ import { EXPENSE_CATEGORY_LABELS, PAY_SOURCE_LABELS, type ExpenseCategory, type 
 import { COUNT_REASON_LABELS, INV_DOC_META, isBigVariance, variancePct, type CountReason, type InvDocType } from '@shared/inventory';
 import { formatAmount } from '@shared/money';
 import { PAY_MODE_LABELS, THREE_WAY_STATUS_LABELS } from '@shared/payments';
-import { can, permissionsOf, type Duty, type Role } from '@shared/permissions';
+import { can } from '@shared/permissions';
 import { PAY_METHOD_LABELS, type PayMethod } from '@shared/purchasing';
 import { formatQty, lineAmountCents } from '@shared/quantity';
-import { loadRoleOverrides, staffSubject } from '../../auth/role-permissions';
 import type { Db } from '../../db';
 import type { BudgetCheckItem } from '@shared/budgets';
 import { budgetSummary } from '../budgets';
@@ -52,36 +51,22 @@ import { enabledErpModules, erpModuleDisabled } from '../erp';
 import { readContent } from '../contracts/content';
 import { getPaymentRequest } from '../payments/requests';
 import { poContract, reviewsOf } from '../contracts/ledger';
+import type { ManageMode } from '@shared/material-categories';
+import { manageModeSql } from '../inventory';
 import { loadInventorySettings } from '../inventory/common';
 import { loadSettings } from '../settings';
-import { actionsOf, delegatorsOf, eligibleAt, requiredOf, staffNames, standingOf } from './engine';
+import { actionsOf, delegatorsOf, eligibleAt, requiredOf, staffNames, standingOf, activeSubjects } from './engine';
 
 /** 看「全部在审」、任意一张审批单的详情：负责人（采购、物资、货款或报销的确认）与管规则的（店主） */
 export function canViewAll(who: ApproverSubject): boolean {
   return can(who, 'inventory.approve') || can(who, 'expense.approve') || can(who, 'approval.rules');
 }
 
-interface RequestRow {
-  id: number;
-  docKind: ApprovalDocKind;
-  docId: number;
-  docType: ApprovalDocType;
-  docNo: string;
-  amountCents: number | null;
-  departmentName: string | null;
-  ruleId: number | null;
-  ruleNote: string | null;
+type RequestRow = Omit<ApprovalCard, 'summary' | 'levels' | 'currentStepLabel' | 'submittedById' | 'canAct' | 'actingFor' | 'stuck' | 'lastAction'> & {
   steps: ApprovalStep[];
   allowSelf: boolean;
-  currentLevel: number;
-  levelStartedAt: string;
-  status: ApprovalStatus;
   submittedBy: number;
-  submittedByName: string;
-  submittedAt: string;
-  finishedAt: string | null;
-  overdue: boolean;
-}
+};
 
 async function loadRequests(db: Db, where: { pending?: boolean; ids?: number[]; submittedBy?: number; limit?: number }): Promise<RequestRow[]> {
   // 超时的小时数（A6，8.0.7 起在「门店基本规则 → 可调的数值」里改）
@@ -99,25 +84,7 @@ async function loadRequests(db: Db, where: { pending?: boolean; ids?: number[]; 
       ${where.submittedBy !== undefined ? db`AND r.submitted_by = ${where.submittedBy}` : db``}
     ORDER BY r.id DESC
     ${where.limit ? db`LIMIT ${where.limit}` : db``}`;
-  return rows.map((r) => ({
-    ...r,
-    id: Number(r.id),
-    docId: Number(r.docId),
-    amountCents: r.amountCents === null ? null : Number(r.amountCents),
-    ruleId: r.ruleId === null ? null : Number(r.ruleId),
-    submittedBy: Number(r.submittedBy),
-  }));
-}
-
-/** 在用的员工（判断某一级有没有人能审） */
-async function activeSubjects(db: Db): Promise<ApproverSubject[]> {
-  const rows = await db<{ id: number; role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown }[]>`
-    SELECT id, role, duties, position, permission_adjust FROM staff WHERE active`;
-  const overrides = await loadRoleOverrides(db);
-  return rows.map((r) => {
-    const duties = r.duties ?? [];
-    return { id: Number(r.id), role: r.role, duties, permissions: permissionsOf(staffSubject(r), overrides) };
-  });
+  return rows;
 }
 
 /**
@@ -184,6 +151,12 @@ async function summaries(db: Db, reqs: RequestRow[]): Promise<Map<string, string
       SELECT o.id, s.name AS party, o.as_of_date AS as_of FROM opening_payables o JOIN suppliers s ON s.id = o.supplier_id WHERE o.id IN ${db(op)}`;
     for (const r of rows) put('opening_payable', Number(r.id), r.party, `期初未付（截至 ${r.asOf}）`, 1);
   }
+  const sb = ids('asset_scrap');
+  if (sb.length) {
+    const rows = await db<{ id: number; party: string; name: string }[]>`
+      SELECT r.id, d.name AS party, c.name FROM asset_scrap_requests r JOIN departments d ON d.id = r.department_id JOIN asset_cards c ON c.id = r.asset_id WHERE r.id IN ${db(sb)}`;
+    for (const r of rows) put('asset_scrap', Number(r.id), r.party, `设备报损 · ${r.name}`, 1);
+  }
   const ec = ids('expense_claim');
   if (ec.length) {
     const rows = await db<{ id: number; party: string; purpose: string; handler: string }[]>`
@@ -209,6 +182,15 @@ async function summaries(db: Db, reqs: RequestRow[]): Promise<Map<string, string
     const rows = await db<{ id: number; party: string; contractNo: string; sealType: SealType; copies: number }[]>`
       SELECT s.id, c.counterparty AS party, c.contract_no, s.seal_type, s.copies FROM contract_seals s JOIN contracts c ON c.id = s.contract_id WHERE s.id IN ${db(cs)}`;
     for (const r of rows) put('contract_seal', Number(r.id), r.party, `${r.contractNo} 用印：${SEAL_TYPE_LABELS[r.sealType]} ${r.copies} 份`, 1);
+  }
+  // 超量申购（DA7）：部门 · 前几样
+  const rq = ids('purchase_request');
+  if (rq.length) {
+    const rows = await db<{ id: number; party: string; items: string | null; n: number }[]>`
+      SELECT r.id, d.name AS party, (SELECT string_agg(l.name, '、' ORDER BY l.line_no) FROM purchase_request_lines l WHERE l.request_id = r.id AND l.line_no <= 3) AS items,
+             (SELECT count(*) FROM purchase_request_lines l WHERE l.request_id = r.id) AS n
+      FROM purchase_requests r JOIN departments d ON d.id = r.department_id WHERE r.id IN ${db(rq)}`;
+    for (const r of rows) put('purchase_request', Number(r.id), r.party, r.items, Number(r.n));
   }
   // 付款申请（v0.7.32）：收款方 · 合同号 + 付款节点（没挂合同的写几笔货款）
   const pr = ids('payment_request');
@@ -258,31 +240,22 @@ async function toCards(db: Db, reqs: RequestRow[], v: Viewer): Promise<ApprovalC
     reqs.map((r) => r.id),
   );
   const sums = await summaries(db, reqs);
-  const names = await staffNames(db, [...reqs.flatMap((r) => r.steps.flatMap((s) => ('staffIds' in s ? s.staffIds : []))), ...v.delegators.map((d) => d.id)]);
+  const names = await staffNames(
+    db,
+    reqs.flatMap((r) => r.steps),
+    v.delegators.map((d) => d.id),
+  );
   return reqs.map((r) => {
     const acts = actions.get(r.id) ?? [];
     const st = myStanding(r, v, acts);
+    const { steps, allowSelf: _s, submittedBy: submittedById, ...card } = r;
     return {
-      id: r.id,
-      docKind: r.docKind,
-      docId: r.docId,
-      docType: r.docType,
-      docNo: r.docNo,
-      amountCents: r.amountCents,
-      departmentName: r.departmentName,
+      ...card,
       summary: sums.get(`${r.docKind}:${r.docId}`) ?? '',
-      status: r.status,
-      ruleId: r.ruleId,
       ruleNote: r.ruleId === null ? null : r.ruleNote || null,
-      currentLevel: r.currentLevel,
-      levels: r.steps.length,
-      currentStepLabel: stepLabel(r.steps[r.currentLevel - 1]!, names),
-      submittedById: r.submittedBy,
-      submittedByName: r.submittedByName,
-      submittedAt: r.submittedAt,
-      levelStartedAt: r.levelStartedAt,
-      finishedAt: r.finishedAt,
-      overdue: r.overdue,
+      levels: steps.length,
+      currentStepLabel: stepLabel(steps[r.currentLevel - 1]!, names),
+      submittedById,
       canAct: st.canAct,
       actingFor: st.actingFor.map((id) => names.get(id) ?? `#${id}`),
       stuck: r.status === 'pending' && isStuck(r, v.staff),
@@ -307,6 +280,8 @@ const MODULE_OF_KIND: Record<ApprovalDocKind, ErpModuleKey> = {
   contract_change: 'contracts',
   contract_seal: 'contracts',
   payment_request: 'payments',
+  asset_scrap: 'deptStock',
+  purchase_request: 'requests',
 };
 
 /** 模块关着的单据种类 */
@@ -352,6 +327,28 @@ async function digestOf(db: Db, kind: ApprovalDocKind, docId: number, requestId:
   switch (kind) {
     case 'payment_request':
       return paymentRequestDigest(db, docId, timeZone);
+    case 'purchase_request': {
+      const [r] = await db<{ docNo: string; departmentName: string; requesterName: string; note: string; routeNote: string; overReason: string; submittedOn: string }[]>`
+        SELECT r.doc_no, d.name AS department_name, s.display_name AS requester_name, r.note, r.route_note, r.over_reason,
+               to_char(r.submitted_at AT TIME ZONE ${timeZone}, 'YYYY-MM-DD') AS submitted_on
+        FROM purchase_requests r JOIN departments d ON d.id = r.department_id JOIN staff s ON s.id = r.requester_id WHERE r.id = ${docId}`;
+      if (!r) throw notFound('需求单不存在');
+      const lines = await db<{ id: number; name: string; purpose: string; qtyMilli: number; unit: string }[]>`
+        SELECT id, name, purpose, qty_milli, unit FROM purchase_request_lines WHERE request_id = ${docId} ORDER BY line_no`;
+      return {
+        title: '申购（超过免审批天数）',
+        link: `/erp/requests?request=${docId}`,
+        party: r.departmentName,
+        docDate: r.submittedOn,
+        note: r.note,
+        facts: [
+          { label: '提单人', value: r.requesterName },
+          { label: '为什么要批', value: r.routeNote },
+          { label: '部门写的原因', value: r.overReason },
+        ],
+        lines: lines.map((l) => ({ id: Number(l.id), name: l.name, spec: l.purpose, qty: formatQty(l.qtyMilli), unit: l.unit, priceCents: null, amountCents: null })),
+      };
+    }
     case 'purchase_order': {
       const [p] = await db<{ supplierName: string; orderDate: string; note: string; revision: number; backfill: boolean; channelLabel: string | null; expectedDate: string | null }[]>`
         SELECT coalesce(s.name, '自购 · ' || p.self_channel) AS supplier_name, p.order_date, p.note, p.revision, p.backfill, p.channel_label, p.expected_date
@@ -419,11 +416,12 @@ async function digestOf(db: Db, kind: ApprovalDocKind, docId: number, requestId:
           countedMilli: number | null;
           diffReason: CountReason | 'pending' | null;
           diffNote: string;
+          mode: ManageMode;
         }[]
       >`
         SELECT l.id, m.name, m.specification AS spec, l.qty_milli, l.inventory_unit, l.amount_cents, l.price_cents, m.ref_price_cents, l.factor_milli,
-               l.book_milli, l.counted_milli, l.diff_reason, l.diff_note
-        FROM inv_doc_lines l JOIN materials m ON m.id = l.material_id WHERE l.doc_id = ${docId} ORDER BY l.line_no`;
+               l.book_milli, l.counted_milli, l.diff_reason, l.diff_note, ${manageModeSql(db)} AS mode
+        FROM inv_doc_lines l JOIN materials m ON m.id = l.material_id LEFT JOIN material_categories mc ON mc.id = m.category_id WHERE l.doc_id = ${docId} ORDER BY l.line_no`;
       const count = d.docType === 'count';
       return {
         // 急采（8.0.1）在「采购 → 急采」里看
@@ -453,7 +451,7 @@ async function digestOf(db: Db, kind: ApprovalDocKind, docId: number, requestId:
                       countedMilli: Number(l.countedMilli ?? 0),
                       diffMilli: l.qtyMilli,
                       pct: variancePct(book, l.qtyMilli),
-                      big: isBigVariance(book, l.qtyMilli, est, settings),
+                      big: isBigVariance(book, l.qtyMilli, est, settings, l.mode),
                       reason: l.diffReason && l.diffReason !== 'pending' ? COUNT_REASON_LABELS[l.diffReason] : null,
                       reasonNote: l.diffNote,
                     },
@@ -489,6 +487,27 @@ async function digestOf(db: Db, kind: ApprovalDocKind, docId: number, requestId:
         SELECT s.name AS supplier_name, o.as_of_date, o.note FROM opening_payables o JOIN suppliers s ON s.id = o.supplier_id WHERE o.id = ${docId}`;
       if (!o) throw notFound('期初未付记录不存在');
       return { title: '期初未付', link: '/payables?view=openings', party: o.supplierName, docDate: o.asOfDate, note: o.note, facts: [{ label: '截至', value: o.asOfDate }], lines: [] };
+    }
+    case 'asset_scrap': {
+      const [r] = await db<{ assetNo: string; name: string; departmentId: number; departmentName: string; keeper: string; acquiredOn: string; reason: string }[]>`
+        SELECT c.asset_no, c.name, r.department_id, d.name AS department_name, c.keeper, c.acquired_on::text AS acquired_on, r.reason
+        FROM asset_scrap_requests r JOIN asset_cards c ON c.id = r.asset_id JOIN departments d ON d.id = r.department_id WHERE r.id = ${docId}`;
+      if (!r) throw notFound('报损申请不存在');
+      const photos = await db<{ id: number }[]>`SELECT image_id AS id FROM asset_scrap_photos WHERE request_id = ${docId} ORDER BY image_id`;
+      return {
+        title: '设备报损',
+        link: `/erp/dept-assets?dept=${r.departmentId}&cat=fixed`,
+        party: r.departmentName,
+        docDate: null,
+        note: r.reason,
+        facts: [
+          { label: '设备', value: `${r.name}（${r.assetNo}）` },
+          { label: '取得日期', value: r.acquiredOn },
+          { label: '保管人', value: r.keeper || '—' },
+        ],
+        lines: [],
+        photos: photos.map((p) => ({ id: Number(p.id), url: `/api/erp/dept-stock/asset-scraps/${docId}/photos/${p.id}` })),
+      };
     }
     case 'expense_claim': {
       const [c] = await db<
@@ -715,10 +734,7 @@ export async function getApprovalDetail(db: Db, actor: Actor, timeZone: string, 
   // 能看：现在能审的、提交人、审过这张单的、负责人与店主
   const mine = card!.canAct || req.submittedBy === actor.id || actions.some((a) => a.actorId === actor.id) || canViewAll(actor);
   if (!mine) throw forbidden('这张审批单不在你的待办里');
-  const names = await staffNames(
-    db,
-    req.steps.flatMap((s) => ('staffIds' in s ? s.staffIds : [])),
-  );
+  const names = await staffNames(db, req.steps);
   const levelsDetail = req.steps.map((step, i) => {
     const level = i + 1;
     const acts = actions.filter((a) => a.level === level);
@@ -751,7 +767,7 @@ export async function getApprovalDetail(db: Db, actor: Actor, timeZone: string, 
     allowSelf: req.allowSelf,
     levelsDetail,
     doc: await digestOf(db, req.docKind, req.docId, req.id, timeZone),
-    previous: previous.map((p) => ({ ...p, id: Number(p.id) })),
+    previous,
   };
 }
 
@@ -766,14 +782,13 @@ export const yuan = (cents: number) => `¥${formatAmount(cents)}`;
  * 登记的人自己验收不了（店主除外），不算他的。
  */
 export async function urgentAwaitingAcceptance(db: Db, actor: Actor): Promise<UrgentAcceptItem[]> {
-  const rows = await db<{ docId: number; docNo: string; departmentName: string | null; supplierName: string | null; amountCents: number | null; createdAt: string; handlerName: string }[]>`
+  return db<UrgentAcceptItem[]>`
     SELECT d.id AS doc_id, d.doc_no, wd.name AS department_name, s.name AS supplier_name, d.amount_cents, d.created_at, cb.display_name AS handler_name
     FROM inv_docs d JOIN staff cb ON cb.id = d.created_by
     LEFT JOIN suppliers s ON s.id = d.supplier_id LEFT JOIN warehouses w ON w.id = d.warehouse_id LEFT JOIN departments wd ON wd.id = w.department_id
     WHERE d.doc_type = 'receipt' AND d.urgent AND d.status = 'submitted' AND d.urgent_approved_at IS NOT NULL
       ${actor.role === 'owner' ? db`` : db`AND d.created_by <> ${actor.id}`}
     ORDER BY d.created_at, d.id`;
-  return rows.map((r) => ({ ...r, docId: Number(r.docId), amountCents: r.amountCents === null ? null : Number(r.amountCents) }));
 }
 
 export async function urgentBackfills(db: Db, timeZone: string): Promise<UrgentBackfillItem[]> {
@@ -782,9 +797,7 @@ export async function urgentBackfills(db: Db, timeZone: string): Promise<UrgentB
   const today = todayIn(timeZone);
   // 急采待补单升级的天数（A10，8.0.7 起可改）
   const { urgentEscalateDays } = await loadSettings(db);
-  const rows = await db<
-    { receiptId: number; docNo: string; departmentName: string | null; supplierName: string | null; amountCents: number; confirmedAt: string; daysOver: number; handlerName: string }[]
-  >`
+  return db<UrgentBackfillItem[]>`
     SELECT d.id AS receipt_id, d.doc_no, wd.name AS department_name, s.name AS supplier_name, d.amount_cents, d.confirmed_at,
            (${today}::date - (d.confirmed_at AT TIME ZONE ${timeZone})::date) - ${urgentEscalateDays} AS days_over,
            cb.display_name AS handler_name
@@ -794,5 +807,4 @@ export async function urgentBackfills(db: Db, timeZone: string): Promise<UrgentB
       AND NOT EXISTS (SELECT 1 FROM purchase_orders p WHERE p.backfill_receipt_id = d.id AND p.status NOT IN ('cancelled'))
       AND (${today}::date - (d.confirmed_at AT TIME ZONE ${timeZone})::date) > ${urgentEscalateDays}
     ORDER BY d.confirmed_at, d.id`;
-  return rows.map((r) => ({ ...r, receiptId: Number(r.receiptId), amountCents: Number(r.amountCents) }));
 }

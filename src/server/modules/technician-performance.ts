@@ -6,7 +6,7 @@
 //     按下钟时刻所在门店营业日落入查询区间，按当前生效提成规则与实际分钟分摊实时估算，结账后自动转入已结账，跨日反结账按同明细净结账次数防重。
 // 只读：一次快照里读完；导出记审计。
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
 import type { PriceTier } from '@shared/catalog';
@@ -27,13 +27,14 @@ import {
 import type { CallType } from '@shared/technicians';
 import { readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
-import { csvReply, toCsv, attachment } from '../lib/csv';
+import { csvReply, toCsv } from '../lib/csv';
 import { badRequest } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { buildWorkbook, type WbSheet } from '../lib/xlsx';
+import { xlsxReply } from '../lib/xlsx-reply';
 import { commissionSettings, settledTechnicianLines, withCommission } from './commission';
 import { loadSettings } from './settings';
 import { reportClock, reportPeriod } from './reports';
@@ -216,70 +217,42 @@ export async function technicianPerformance(db: Db, from: string, to: string, cl
 const yuan = (c: number) => `${c < 0 ? '-' : ''}${formatAmount(c).replaceAll(',', '')}`;
 const kindOf = (r: TechPerformanceRow) => r.kind || PERFORMANCE_NO_KIND;
 
+/** 导出的业绩各列（两种文件、明细与合计同一套）：表头与一行的数；commission 是「提成合计」那一列的叫法 */
+const metricHeaders = (boards: readonly string[], commission: string) => [
+  '上钟数',
+  '点钟',
+  '轮钟',
+  '扩钟',
+  '加钟',
+  '营业额（元）',
+  commission,
+  '其中扩钟待确认（元）',
+  ...boards.map((b) => `${b}提成（元）`),
+  '已下钟待结账钟数',
+  '已下钟待结账预计提成（元）',
+];
+const metricCells = <T>(boards: readonly string[], t: PerformanceTotals, money: (cents: number) => T): (number | T)[] => [
+  t.clocks,
+  t.designated,
+  t.rotation,
+  t.call,
+  t.extension,
+  money(t.amount),
+  money(t.commission),
+  money(t.pending),
+  ...boards.map((b) => money(t.byBoard[b] ?? 0)),
+  t.unsettled.clocks,
+  money(t.unsettled.commission),
+];
+
 /** 导出：按岗位分段、每段小计、最后合计；已结账列保持正式对账口径，末尾附已下钟待结账预计列；ids 给了只导出勾上的那几位 */
 export function performanceCsv(p: TechPerformance, ids: readonly number[] | null): { csv: string; count: number } {
   const picked = ids ? p.rows.filter((r) => ids.includes(r.technicianId)) : p.rows;
-  const total = (label: string, t: PerformanceTotals) => [
-    label,
-    '',
-    '',
-    '',
-    '',
-    '',
-    t.clocks,
-    t.designated,
-    t.rotation,
-    t.call,
-    t.extension,
-    yuan(t.amount),
-    yuan(t.commission),
-    yuan(t.pending),
-    ...p.boards.map((b) => yuan(t.byBoard[b] ?? 0)),
-    t.unsettled.clocks,
-    yuan(t.unsettled.commission),
-  ];
-  const out: (string | number)[][] = [
-    [
-      '岗位',
-      '工号',
-      '名字',
-      '花名',
-      '组别',
-      '状态',
-      '上钟数',
-      '点钟',
-      '轮钟',
-      '扩钟',
-      '加钟',
-      '营业额（元）',
-      '提成合计（元）',
-      '其中扩钟待确认（元）',
-      ...p.boards.map((b) => `${b}提成（元）`),
-      '已下钟待结账钟数',
-      '已下钟待结账预计提成（元）',
-    ],
-  ];
+  const total = (label: string, t: PerformanceTotals) => [label, '', '', '', '', '', ...metricCells(p.boards, t, yuan)];
+  const out: (string | number)[][] = [['岗位', '工号', '名字', '花名', '组别', '状态', ...metricHeaders(p.boards, '提成合计（元）')]];
   for (const g of groupByKind(picked, p.kinds)) {
     for (const r of g.rows) {
-      out.push([
-        kindOf(r),
-        r.techNo,
-        r.name,
-        r.nickname,
-        r.groupName ?? '',
-        r.active ? '在职' : '离职',
-        r.clocks,
-        r.designated,
-        r.rotation,
-        r.call,
-        r.extension,
-        yuan(r.amount),
-        yuan(r.commission),
-        yuan(r.pending),
-        ...p.boards.map((b) => yuan(r.byBoard[b] ?? 0)),
-        r.unsettled.clocks,
-        yuan(r.unsettled.commission),
-      ]);
+      out.push([kindOf(r), r.techNo, r.name, r.nickname, r.groupName ?? '', r.active ? '在职' : '离职', ...metricCells(p.boards, r, yuan)]);
     }
     out.push(total(`${g.kind}小计`, sumPerformance(g.rows)));
   }
@@ -296,27 +269,7 @@ const yuanNum = (c: number) => Number((c / 100).toFixed(2));
  */
 function performanceXlsx(p: TechPerformance, ids: readonly number[] | null): { buffer: Buffer; count: number } {
   const picked = ids ? p.rows.filter((r) => ids.includes(r.technicianId)) : p.rows;
-  const detailHeaders = [
-    'OA工号',
-    '员工编号',
-    '技师工号',
-    '姓名',
-    '花名',
-    '岗位',
-    '组别',
-    '状态',
-    '上钟数',
-    '点钟',
-    '轮钟',
-    '扩钟',
-    '加钟',
-    '营业额（元）',
-    '已结账提成合计（元）',
-    '其中扩钟待确认（元）',
-    ...p.boards.map((b) => `${b}提成（元）`),
-    '已下钟待结账钟数',
-    '已下钟待结账预计提成（元）',
-  ];
+  const detailHeaders = ['OA工号', '员工编号', '技师工号', '姓名', '花名', '岗位', '组别', '状态', ...metricHeaders(p.boards, '已结账提成合计（元）')];
   const detailSheet: WbSheet = {
     name: '提成绩效明细',
     active: true,
@@ -325,62 +278,14 @@ function performanceXlsx(p: TechPerformance, ids: readonly number[] | null): { b
     rows: [
       { height: 24, cells: detailHeaders.map((h, i) => ({ v: h, style: i < 4 ? ('required' as const) : ('optional' as const) })) },
       ...picked.map((r) => ({
-        cells: [
-          r.empNo ?? '',
-          r.staffId ?? '',
-          r.techNo,
-          r.name,
-          r.nickname,
-          kindOf(r),
-          r.groupName ?? '',
-          r.active ? '在职' : '离职',
-          r.clocks,
-          r.designated,
-          r.rotation,
-          r.call,
-          r.extension,
-          yuanNum(r.amount),
-          yuanNum(r.commission),
-          yuanNum(r.pending),
-          ...p.boards.map((b) => yuanNum(r.byBoard[b] ?? 0)),
-          r.unsettled.clocks,
-          yuanNum(r.unsettled.commission),
-        ],
+        cells: [r.empNo ?? '', r.staffId ?? '', r.techNo, r.name, r.nickname, kindOf(r), r.groupName ?? '', r.active ? '在职' : '离职', ...metricCells(p.boards, r, yuanNum)],
       })),
     ],
   };
 
-  const sumHeaders = [
-    '分类',
-    '人数',
-    '上钟数',
-    '点钟',
-    '轮钟',
-    '扩钟',
-    '加钟',
-    '营业额（元）',
-    '已结账提成合计（元）',
-    '其中扩钟待确认（元）',
-    ...p.boards.map((b) => `${b}提成（元）`),
-    '已下钟待结账钟数',
-    '已下钟待结账预计提成（元）',
-  ];
+  const sumHeaders = ['分类', '人数', ...metricHeaders(p.boards, '已结账提成合计（元）')];
   const sumRow = (label: string, cnt: number, t: PerformanceTotals) => ({
-    cells: [
-      label,
-      cnt,
-      t.clocks,
-      t.designated,
-      t.rotation,
-      t.call,
-      t.extension,
-      yuanNum(t.amount),
-      yuanNum(t.commission),
-      yuanNum(t.pending),
-      ...p.boards.map((b) => yuanNum(t.byBoard[b] ?? 0)),
-      t.unsettled.clocks,
-      yuanNum(t.unsettled.commission),
-    ],
+    cells: [label, cnt, ...metricCells(p.boards, t, yuanNum)],
   });
   const summarySheet: WbSheet = {
     name: '汇总',
@@ -412,37 +317,27 @@ export function registerTechnicianPerformanceRoutes(app: FastifyInstance, deps: 
     return readSnapshot(sql, (tx) => technicianPerformance(tx, from, to, c));
   };
   app.get('/api/technician-admin/performance', { preHandler: perf }, async (req) => load(req.query));
-  app.get('/api/technician-admin/performance.csv', { preHandler: perf }, async (req, reply) => {
+  /** 导出勾选的几位（不带 ids 是全部）：核对都在这一段时间的名单里，记审计 */
+  const exportPicked = async <T extends { count: number }>(req: FastifyRequest, targetType: string, build: (p: TechPerformance, ids: number[] | null) => T, extra: Record<string, unknown> = {}) => {
     const { ids } = parse(IdsQuery, req.query ?? {});
     const p = await load(req.query);
     const list = ids ? [...new Set(ids.split(',').map(Number))] : null;
     if (list && !list.every((id) => p.rows.some((r) => r.technicianId === id))) throw badRequest('勾选的技师有的不在这一段时间的名单里，请刷新后再导出');
-    const { csv, count } = performanceCsv(p, list);
-    await writeAudit(sql, {
-      staffId: req.actor.id,
+    const file = build(p, list);
+    await auditOp(sql, req, {
       action: 'export',
-      targetType: 'technician_performance',
+      targetType,
       targetId: `${p.from}~${p.to}`,
-      detail: { from: p.from, to: p.to, technicians: count, picked: !!list },
-      ip: req.ip,
+      detail: { from: p.from, to: p.to, technicians: file.count, picked: !!list, ...extra },
     });
-    return csvReply(reply, `技师提成绩效_${p.from}_${p.to}.csv`, csv);
+    return { ...file, name: `技师提成绩效_${p.from}_${p.to}` };
+  };
+  app.get('/api/technician-admin/performance.csv', { preHandler: perf }, async (req, reply) => {
+    const file = await exportPicked(req, 'technician_performance', performanceCsv);
+    return csvReply(reply, `${file.name}.csv`, file.csv);
   });
   app.get('/api/technician-admin/performance.xlsx', { preHandler: perf }, async (req, reply) => {
-    const { ids } = parse(IdsQuery, req.query ?? {});
-    const p = await load(req.query);
-    const list = ids ? [...new Set(ids.split(',').map(Number))] : null;
-    if (list && !list.every((id) => p.rows.some((r) => r.technicianId === id))) throw badRequest('勾选的技师有的不在这一段时间的名单里，请刷新后再导出');
-    const { buffer, count } = performanceXlsx(p, list);
-    await writeAudit(sql, {
-      staffId: req.actor.id,
-      action: 'export',
-      targetType: 'technician_performance_xlsx',
-      targetId: `${p.from}~${p.to}`,
-      detail: { from: p.from, to: p.to, technicians: count, picked: !!list, format: 'xlsx' },
-      ip: req.ip,
-    });
-    attachment(reply, `技师提成绩效_${p.from}_${p.to}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(buffer);
+    const file = await exportPicked(req, 'technician_performance_xlsx', performanceXlsx, { format: 'xlsx' });
+    return xlsxReply(reply, `${file.name}.xlsx`, file.buffer);
   });
 }

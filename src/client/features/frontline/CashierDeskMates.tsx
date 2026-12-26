@@ -121,7 +121,7 @@ function BlockHead({
       {isKid(d?.guest.category) && <KidMark code={`head-${mate.tagCode}`} />}
       <SmallKidsMark kids={d?.kids} code={`head-${mate.tagCode}`} />
       {d?.billLock && (
-        <span className="rounded-sm bg-ember-soft px-1 text-[12px] font-bold text-ember" data-testid={`mate-locked-${mate.tagCode}`}>
+        <span className="rounded-sm bg-ember-soft px-1 text-[12px] font-bold text-ember-deep" data-testid={`mate-locked-${mate.tagCode}`}>
           已锁单
         </span>
       )}

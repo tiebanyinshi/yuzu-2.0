@@ -145,7 +145,7 @@ export function MemberDetail({
 
       {/* 充值当日的储值额度（8.0.4 需求表 04）：今天充了值才显示 */}
       {member.spendQuota && (
-        <p className="-mt-1 rounded-md bg-ember-soft/60 px-3 py-2 text-[12.5px] font-semibold text-ember" data-testid="member-spend-quota">
+        <p className="-mt-1 rounded-md bg-ember-soft/60 px-3 py-2 text-[12.5px] font-semibold text-ember-deep" data-testid="member-spend-quota">
           {spendQuotaText(member.spendQuota)}
         </p>
       )}

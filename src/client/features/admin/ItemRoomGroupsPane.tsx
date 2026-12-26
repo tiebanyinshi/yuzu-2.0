@@ -6,7 +6,7 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Plus, Search } from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import {
   MAX_ITEM_ROOM_GROUP_ASSIGN,
   MAX_ITEM_ROOM_GROUP_NAME,
@@ -17,12 +17,14 @@ import {
   type ItemRoomGroupsAdmin,
 } from '@shared/item-room-groups';
 import { api, errorMessage, isRejected } from '../../lib/api';
-import { composing } from '../../lib/keymap';
 import { useCan } from '../../lib/session';
 import { cn, formatDate } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
-import { Badge, Button, Card, Field, IconButton, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { DialogActions, NameInput, OrderButtons, optionList } from './formParts';
+import { useSaving, useTaggedSaving } from './useSaving';
+import { swapped } from './listOps';
 
 export const itemRoomGroupsKey = ['admin', 'item-room-groups'] as const;
 const URL = '/api/admin/item-room-groups';
@@ -81,34 +83,20 @@ function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: b
   const refresh = useRefreshAfterSave();
   const failure = useFailureText();
   const [name, setName] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const { busy, error, setError, run } = useTaggedSaving<string>((e) => failure(e));
   const [editing, setEditing] = useState<ItemRoomGroup | null>(null);
   const { groups, items } = data;
   const unassigned = items.filter((i) => i.groupId === null).length;
 
-  const run = async (tag: string, call: () => Promise<ItemRoomGroupsAdmin>) => {
-    setBusy(tag);
-    setError(null);
-    try {
-      refresh(await call());
-      return true;
-    } catch (e) {
-      setError(failure(e));
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  };
+  const send = (tag: string, call: () => Promise<ItemRoomGroupsAdmin>) => run(tag, async () => refresh(await call()));
   const add = () => {
     const n = name.trim();
     if (!n) return setError('请填项目分类名称，例如「SPA身体」「足疗采耳」');
-    void run('add', () => api.post<ItemRoomGroupsAdmin>(URL, { name: n })).then((ok) => ok && setName(''));
+    void send('add', () => api.post<ItemRoomGroupsAdmin>(URL, { name: n })).then((ok) => ok && setName(''));
   };
   const move = (i: number, d: -1 | 1) => {
-    const ids = groups.map((g) => g.id);
-    [ids[i], ids[i + d]] = [ids[i + d]!, ids[i]!];
-    void run(`move:${groups[i]!.id}`, () => api.put<ItemRoomGroupsAdmin>(`${URL}/order`, { ids }));
+    const ids = swapped(groups, i, d).map((g) => g.id);
+    void send(`move:${groups[i]!.id}`, () => api.put<ItemRoomGroupsAdmin>(`${URL}/order`, { ids }));
   };
 
   return (
@@ -126,22 +114,16 @@ function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: b
             error={editing ? null : error}
             className="min-w-[12rem] flex-1 basis-56"
           >
-            <Input
+            <NameInput
               id="item-group-name"
               value={name}
-              maxLength={MAX_ITEM_ROOM_GROUP_NAME}
-              onChange={(e) => {
-                setName(e.target.value);
+              max={MAX_ITEM_ROOM_GROUP_NAME}
+              onChange={(v) => {
+                setName(v);
                 if (error) setError(null);
               }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !composing(e)) {
-                  e.preventDefault();
-                  add();
-                }
-              }}
-              enterKeyHint="done"
-              data-testid="item-group-name"
+              onEnter={add}
+              testId="item-group-name"
             />
           </Field>
           <Button
@@ -164,16 +146,7 @@ function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: b
         <ul className="mt-4 divide-y divide-line/70 rounded-lg border border-line">
           {groups.map((g, i) => (
             <li key={g.id} className="flex items-center gap-2 px-3 py-2" data-testid={`item-group-${g.name}`}>
-              {editable && (
-                <span className="-ml-1 flex shrink-0">
-                  <IconButton label={`「${g.name}」往前排`} disabled={i === 0 || busy !== null} onClick={() => move(i, -1)}>
-                    <ArrowUp className="size-4" />
-                  </IconButton>
-                  <IconButton label={`「${g.name}」往后排`} disabled={i === groups.length - 1 || busy !== null} onClick={() => move(i, 1)}>
-                    <ArrowDown className="size-4" />
-                  </IconButton>
-                </span>
-              )}
+              {editable && <OrderButtons name={g.name} index={i} count={groups.length} disabled={busy !== null} onMove={(d) => move(i, d)} />}
               <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
                 <span className="min-w-0 text-[14.5px] font-bold [overflow-wrap:anywhere]">{g.name}</span>
                 <span className="text-[12.5px] whitespace-nowrap text-ink-3">{g.items ? `${g.items} 个项目` : '还没有项目'}</span>
@@ -202,8 +175,7 @@ function GroupDialog({ target, onClose }: { target: ItemRoomGroup | null; onClos
   const failure = useFailureText();
   const [name, setName] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [busy, setBusy] = useState<'save' | 'delete' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useTaggedSaving<'save' | 'delete'>((e) => failure(e));
   const [opened, setOpened] = useState<ItemRoomGroup | null>(null);
   if (target !== opened) {
     setOpened(target);
@@ -216,16 +188,10 @@ function GroupDialog({ target, onClose }: { target: ItemRoomGroup | null; onClos
 
   const call = async (what: 'save' | 'delete') => {
     if (what === 'save' && !n) return setError('请填项目分类名称');
-    setBusy(what);
-    setError(null);
-    try {
+    await run(what, async () => {
       refresh(what === 'save' ? await api.put<ItemRoomGroupsAdmin>(`${URL}/${target.id}`, { name: n, from: target.name }) : await api.post<ItemRoomGroupsAdmin>(`${URL}/${target.id}/delete`, {}));
       onClose();
-    } catch (e) {
-      setError(failure(e));
-    } finally {
-      setBusy(null);
-    }
+    });
   };
 
   return (
@@ -234,7 +200,15 @@ function GroupDialog({ target, onClose }: { target: ItemRoomGroup | null; onClos
       onClose={busy ? () => {} : onClose}
       title={`项目分类「${target.name}」`}
       footer={
-        <>
+        <DialogActions
+          busy={busy === 'save'}
+          onCancel={onClose}
+          onConfirm={() => void call('save')}
+          cancelDisabled={busy !== null}
+          label="保存名称"
+          disabled={n === target.name || busy === 'delete'}
+          testId="item-group-save"
+        >
           {target.items === 0 &&
             (confirmDelete ? (
               <Button variant="danger" className="mr-auto" loading={busy === 'delete'} disabled={busy === 'save'} onClick={() => void call('delete')} data-testid="item-group-delete-confirm">
@@ -245,13 +219,7 @@ function GroupDialog({ target, onClose }: { target: ItemRoomGroup | null; onClos
                 删掉这个项目分类
               </Button>
             ))}
-          <Button variant="ghost" onClick={onClose} disabled={busy !== null}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy === 'save'} disabled={n === target.name || busy === 'delete'} onClick={() => void call('save')} data-testid="item-group-save">
-            保存名称
-          </Button>
-        </>
+        </DialogActions>
       }
     >
       <div className="space-y-4">
@@ -285,8 +253,7 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
   const [search, setSearch] = useState('');
   const [picked, setPicked] = useState<number[]>([]);
   const [target, setTarget] = useState<string>('');
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useTaggedSaving<string>((e) => failure(e));
   // 筛的那一类被删了：回到全部
   const activeFilter: Filter = filter.startsWith('g') && !groups.some((g) => `g${g.id}` === filter) ? 'all' : filter;
   const key = search.toLowerCase().replace(/\s+/g, '');
@@ -297,18 +264,11 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
   const pickedShown = picked.filter((id) => items.some((i) => i.id === id));
   const allShownPicked = shown.length > 0 && shown.every((i) => pickedShown.includes(i.id));
 
-  const assign = async (tag: string, itemIds: number[], value: string) => {
-    setBusy(tag);
-    setError(null);
-    try {
+  const assign = (tag: string, itemIds: number[], value: string) =>
+    run(tag, async () => {
       refresh(await api.put<ItemRoomGroupsAdmin>(`${URL}/items`, { itemIds, groupId: value === NONE ? null : Number(value) }));
       if (tag === 'bulk') setPicked([]);
-    } catch (e) {
-      setError(failure(e));
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
   const toggle = (id: number, on: boolean) => setPicked((p) => (on ? [...new Set([...p, id])] : p.filter((x) => x !== id)));
   const toggleShown = (on: boolean) => setPicked((p) => (on ? [...new Set([...p, ...shown.map((i) => i.id)])] : p.filter((id) => !shown.some((i) => i.id === id))));
   const bulk = () => {
@@ -330,11 +290,7 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
             <Select fullWidth={false} value={activeFilter} onChange={(e) => setFilter(e.target.value as Filter)} aria-label="按项目分类筛" className="h-9" data-testid="item-groups-filter">
               <option value="all">全部项目（{items.length}）</option>
               <option value="none">没归类的（{items.filter((i) => i.groupId === null).length}）</option>
-              {groups.map((g) => (
-                <option key={g.id} value={`g${g.id}`}>
-                  {g.name}（{g.items}）
-                </option>
-              ))}
+              {optionList(groups, (g) => [`g${g.id}`, `${g.name}（${g.items}）`])}
             </Select>
           </div>
         }
@@ -351,11 +307,7 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
           <span className="text-[13px] font-semibold whitespace-nowrap">已勾 {pickedShown.length} 个</span>
           <Select fullWidth={false} value={target} onChange={(e) => setTarget(e.target.value)} aria-label="归到哪个项目分类" className="h-9 min-w-40" data-testid="item-groups-bulk-target">
             <option value="">归到…</option>
-            {groups.map((g) => (
-              <option key={g.id} value={String(g.id)}>
-                {g.name}
-              </option>
-            ))}
+            {optionList(groups, (g) => [String(g.id), g.name])}
             <option value={NONE}>不归类（照原来的分类）</option>
           </Select>
           <Button size="sm" loading={busy === 'bulk'} disabled={busy !== null && busy !== 'bulk'} onClick={bulk} data-testid="item-groups-bulk-apply">
@@ -421,11 +373,7 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
                         className={cn('h-9 min-w-40', busy === `item:${i.id}` && 'opacity-60')}
                         data-testid={`item-groups-select-${i.name}`}
                       >
-                        {groups.map((g) => (
-                          <option key={g.id} value={String(g.id)}>
-                            {g.name}
-                          </option>
-                        ))}
+                        {optionList(groups, (g) => [String(g.id), g.name])}
                         <option value={NONE}>不归类（照「{i.category || '没分类'}」）</option>
                       </Select>
                     ) : (
@@ -452,23 +400,17 @@ function OutsideCard({ data }: { data: ItemRoomGroupsAdmin }) {
   const refresh = useRefreshAfterSave();
   const failure = useFailureText();
   const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving((e) => {
+    setConfirm(false);
+    return failure(e);
+  });
   const { outside, groups } = data;
   const toStop = outside.filter((i) => !i.kept).slice(0, MAX_ITEM_ROOM_GROUP_ASSIGN);
-  const stop = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const stop = () =>
+    run(async () => {
       refresh(await api.post<ItemRoomGroupsAdmin>(`${URL}/stop-outside`, { itemIds: toStop.map((i) => i.id) }));
       setConfirm(false);
-    } catch (e) {
-      setConfirm(false);
-      setError(failure(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const groupOf = (i: ItemRoomGroupOutsideItem) => (i.groupId === null ? null : (groups.find((g) => g.id === i.groupId)?.name ?? null));
 
   return (
@@ -512,16 +454,7 @@ function OutsideCard({ data }: { data: ItemRoomGroupsAdmin }) {
           open
           onClose={busy ? () => {} : () => setConfirm(false)}
           title={`停用 ${toStop.length} 个不在价目表里的项目？`}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setConfirm(false)} disabled={busy}>
-                取消
-              </Button>
-              <Button variant="danger" loading={busy} onClick={() => void stop()} data-testid="item-groups-outside-confirm">
-                确认停用
-              </Button>
-            </>
-          }
+          footer={<DialogActions busy={busy} onCancel={() => setConfirm(false)} onConfirm={stop} label="确认停用" danger testId="item-groups-outside-confirm" />}
         >
           <div className="space-y-3">
             <p className="text-[13px]">停用以后前台、房态、钟房都不能再开这些项目；已开的单、历史、券和次卡照旧，不删。以后要卖可以在「消费项目」里重新启用。</p>

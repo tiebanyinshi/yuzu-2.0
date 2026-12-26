@@ -27,9 +27,10 @@ import { cn, uuid } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { useDepartments } from '../inventory/queries';
 import { useApprovalRules, useApprovers, useRefreshAfterApproval } from './queries';
+import { DialogActions, ValueOptions, RowOptions, MoneyField, TextField, CheckLine } from '../inventory/formParts';
 
 const yuanText = (cents: number) => `¥${formatAmount(cents)}`;
 export const rangeText = (r: Pick<ApprovalRuleView, 'minCents' | 'maxCents'>) =>
@@ -204,45 +205,24 @@ function RuleDialog({ rule, open, onClose }: { rule: ApprovalRuleView | null; op
       width="max-w-xl"
       title={rule ? '修改审批规则' : '新建审批规则'}
       description="单据类型 × 金额区间 × 部门 → 一到三级审批链"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} onClick={() => void save()} data-testid="approval-rule-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} keepCancel busy={busy} onConfirm={save} testId="approval-rule-save" confirmLabel="保存" />}
     >
       <div className="space-y-3.5">
         {error && <Notice tone="error" title={error} />}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="单据类型" htmlFor="rule-doc-type">
             <Select id="rule-doc-type" value={docType} onChange={(e) => setDocType(e.target.value as ApprovalDocType)} data-testid="approval-rule-doctype">
-              {APPROVAL_DOC_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {APPROVAL_DOC_TYPE_LABELS[t]}
-                </option>
-              ))}
+              <ValueOptions values={APPROVAL_DOC_TYPES} labels={APPROVAL_DOC_TYPE_LABELS} />
             </Select>
           </Field>
           <Field label="部门" htmlFor="rule-dept" hint="空 = 全部部门。付款、退供应商、期初未付、总仓的单据，还有不是一个部门来的采购单，都没有部门：选了部门的规则管不到它们">
             <Select id="rule-dept" value={departmentId} onChange={(e) => setDepartmentId(e.target.value)}>
               <option value="">全部部门</option>
-              {(departments.data ?? []).map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
+              <RowOptions rows={departments.data} />
             </Select>
           </Field>
-          <Field label="金额下限（含）" htmlFor="rule-min">
-            <MoneyInput id="rule-min" value={min} onChange={(e) => setMin(e.target.value)} placeholder="0" data-testid="approval-rule-min" />
-          </Field>
-          <Field label="金额上限（不含）" htmlFor="rule-max" hint="空 = 不封顶">
-            <MoneyInput id="rule-max" value={max} onChange={(e) => setMax(e.target.value)} placeholder="不封顶" />
-          </Field>
+          <MoneyField label="金额下限（含）" id="rule-min" value={min} onValue={setMin} placeholder="0" data-testid="approval-rule-min" />
+          <MoneyField label="金额上限（不含）" id="rule-max" value={max} onValue={setMax} placeholder="不封顶" hint="空 = 不封顶" />
         </div>
         <div className="space-y-2">
           <p className="text-[13px] font-semibold text-ink-2">审批链（一到 {APPROVAL_MAX_LEVELS} 级）</p>
@@ -319,13 +299,8 @@ function RuleDialog({ rule, open, onClose }: { rule: ApprovalRuleView | null; op
             </Button>
           )}
         </div>
-        <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={allowSelf} onChange={(e) => setAllowSelf(e.target.checked)} />
-          提交人可以审自己的单（默认不可以；报销、自购的采购单勾了也不行）
-        </label>
-        <Field label="说明（选填）" htmlFor="rule-note">
-          <Input id="rule-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={100} placeholder="例如：五千以上加店主" />
-        </Field>
+        <CheckLine checked={allowSelf} onChange={setAllowSelf} className="flex items-center gap-2 text-[13px]" label="提交人可以审自己的单（默认不可以；报销、自购的采购单勾了也不行）" />
+        <TextField label="说明（选填）" id="rule-note" value={note} onValue={setNote} maxLength={100} placeholder="例如：五千以上加店主" />
       </div>
     </Dialog>
   );

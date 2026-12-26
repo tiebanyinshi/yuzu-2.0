@@ -17,7 +17,10 @@ import type { Deps } from '../src/server/lib/context';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { endUsage } from '../src/server/modules/usages';
 import { lineSkuRefSql } from '../src/server/modules/product-sku-codes';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, expectAllOk, errCode } from './helpers';
+import { importSpaces } from './room-kit';
+import { enterWithBill, seqTag } from './desk-kit';
+import { clerkActor, usageFeeLines } from './usage-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -30,25 +33,14 @@ const SPACES_CSV = ['楼层,区域字母,编码,业态,容量(人),建议显示�
 /** 第 4.5 节的算例：每人起开 19 / 1 小时，之后每小时 19.9 */
 const PERSON: RoomPricePlan = { mode: 'person', startPrice: 1900, startHours: 1, hourPrice: 1990 };
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `E${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { visitId, tagCode: code, billId: Number(v!.billId) };
-};
-const errCode = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
+const enter = () => enterWithBill(ctx, seqTag('E', ++tagNo));
 const open = (space: string, tagCode: string) => api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: sid[space], tagCode, guests: 1 });
 const join = (id: number, tagCode: string) => api(ctx.app, ctx.clerk, 'POST', `/api/usages/${id}/guests`, { clientKey: randomUUID(), tagCode });
 const leave = (id: number, visitId: number) => api(ctx.app, ctx.clerk, 'POST', `/api/usages/${id}/guests/leave`, { clientKey: randomUUID(), visitId });
 const payer = (id: number, visitId: number) => api(ctx.app, ctx.clerk, 'POST', `/api/usages/${id}/payer`, { clientKey: randomUUID(), visitId });
-const actor = () => ({ id: ctx.clerkId, username: 'clerk', displayName: '店员', role: 'clerk' as const, duties: [], mustChangePassword: false });
+const actor = () => clerkActor(ctx);
 const end = (id: number) => endUsage(deps, id, { clientKey: randomUUID() }, { actor: actor() });
-const feeLines = (billId: number) =>
-  ctx.sql<{ name: string; amount: number }[]>`
-    SELECT l.name, l.amount FROM bill_lines l WHERE l.bill_id = ${billId} AND l.status = 'active' AND l.ticket_type_id IS NULL ORDER BY l.id`;
+const feeLines = (billId: number) => usageFeeLines(ctx, billId);
 /** 这张使用单开单、登记的时刻往前挪 minutes 分钟（只挪 who 那几位的一段；不给就整张挪） */
 const age = (id: number, minutes: number, who?: number[]) =>
   ctx.sql.begin(async (tx) => {
@@ -70,21 +62,12 @@ const pay = async (visitId: number) => {
     payments: p.totalAmount > 0 ? [{ method: 'cash', amount: p.totalAmount }] : [],
   });
 };
-const selfCheck = async () => {
-  for (const c of await frontdeskChecks(ctx.sql)) expect(c.ok, `${c.key}: ${c.detail}`).toBe(true);
-};
+const selfCheck = async () => expectAllOk(await frontdeskChecks(ctx.sql));
 
 beforeAll(async () => {
   ctx = await setup();
   deps = { sql: ctx.sql, config: ctx.config };
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body.spaces as { id: number; code: string }[]) sid[s.code] = s.id;
+  Object.assign(sid, await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'E', from: 1, to: 60, width: 3, zone: 'male' })).status).toBe(200);
   const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/usage-rules')).body as UsageRules;
   const u = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', { ...cur, businessTypes: ['电竞房'], pricing: {}, leisureTypes: ['电竞房'] });

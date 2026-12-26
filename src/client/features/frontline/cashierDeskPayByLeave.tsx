@@ -16,10 +16,10 @@ import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
-import { useFrontdeskOp } from '../frontdesk/pending';
 import { useVisitsBatch } from '../frontdesk/queries';
 import type { Mate } from './cashierDeskModel';
 import type { LeaveDone } from './cashierDeskTeamLeave';
+import { useVisitOp } from './visitOps';
 
 /** 结账区「去办」的一个按钮 */
 export interface DeskFix {
@@ -122,17 +122,8 @@ export function usePayByLeave(o: {
   // 门票按分钟计价：开着的时候每 30 秒重取一次（后台、断网不取）
   const qc = useQueryClient();
   useLivePoll(() => qc.invalidateQueries({ queryKey: ['frontdesk', 'pay-by-leave-plan'] }), [qc], { intervalMs: 30_000 });
-  const op = useFrontdeskOp<VisitDetail>({
-    type: 'visit_pay_by_leave',
-    visitId: ids[0] ?? v?.id ?? null,
-    staffName: session.staff.displayName,
-    pick: (found) => ('visit' in found ? found.visit : null),
-  });
+  const op = useVisitOp('visit_pay_by_leave', ids[0] ?? v?.id ?? null, session.staff.displayName, '没办成代付离场');
   const [done, setDone] = useState<{ visitId: number | null; done: LeaveDone } | null>(null);
-  useEffect(() => {
-    if (op.state.phase === 'error') toast({ tone: 'error', title: '没办成代付离场', body: op.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [op.state]);
 
   // 已代付离场、不在这组里的：付钱的那张打开时加进这次结账（加进来以后就不再加）
   const missing = useMemo(() => (open ? leftPayeeRows(details, mates) : []), [details, mates, open]);

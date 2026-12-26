@@ -6,6 +6,7 @@ import { test } from './steps';
 import { diningGuest, diningGuestOf } from '../src/server/modules/dining';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -17,11 +18,8 @@ const item: Record<string, number> = {};
 const station: Record<string, number> = {};
 
 const enter = async () => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('K', ++tagNo));
+  return { id: v.id, code: v.tagCode };
 };
 const order = (visitId: number, lines: { itemId: number; quantity: number; note?: string }[], expectedTotal: number, cookie = ctx.clerk, clientKey = randomUUID()) =>
   api(ctx.app, cookie, 'POST', '/api/dining/orders', { clientKey, visitId, lines, expectedTotal });
@@ -51,9 +49,7 @@ beforeAll(async () => {
     ['柠檬茶', '水吧', 1500],
     ['一次性拖鞋', '洗浴用品', 500],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
 });
 afterAll(async () => ctx.close());

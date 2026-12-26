@@ -1,6 +1,8 @@
 // 8–10 月旧账只读对照（v0.7.10，飞书需求 RQ-005 收尾，见 docs/LEGACY_LEDGER.md）。
 // 四份原始 Excel 导入只读表，不进正式账、不参与 11 月起的统计；核验口径照「账目问题清单」的做法。
 
+import type { VoidTrail } from './doc-trail';
+
 export const LEGACY_SOURCES = ['purchase_ledger', 'material_detail', 'ordered_materials', 'brand_requests'] as const;
 export type LegacySource = (typeof LEGACY_SOURCES)[number];
 
@@ -14,8 +16,8 @@ export const LEGACY_SOURCE_LABELS: Record<LegacySource, string> = {
 /** 原表一行的原始单元格：表头 → 显示的值（公式写成「=公式 → 结果」） */
 export type LegacyRawCells = Record<string, string>;
 
-/** 采购台账第 1 张「费用报销明细表」的一行 */
-export interface LegacyLedgerLine {
+/** 原表一行共同的部分 */
+interface LegacyLineBase {
   rowNo: number;
   seq: string;
   date: string | null;
@@ -23,18 +25,22 @@ export interface LegacyLedgerLine {
   dateText: string;
   /** 「类别」列（实际多是物品名） */
   item: string;
-  qtyText: string;
   amountCents: number | null;
   amountFormula: string | null;
-  merchant: string;
   purpose: string;
   invoice: string;
-  note: string;
   /** 金额格与上面第几行合并（金额算在那一行） */
   mergedInto: number | null;
+  raw: LegacyRawCells;
+}
+
+/** 采购台账第 1 张「费用报销明细表」的一行 */
+export interface LegacyLedgerLine extends LegacyLineBase {
+  qtyText: string;
+  merchant: string;
+  note: string;
   /** 表头下面、序号 1 之前的行：单列，不计入合计（与账目问题清单一致） */
   preHeader: boolean;
-  raw: LegacyRawCells;
 }
 
 /** 采购台账第 2 张「付款台账」的一个付款日 */
@@ -53,29 +59,18 @@ export interface LegacyPaymentDay {
 }
 
 /** 采购物资明细表的一行（8 月、9 月、10 月……每月一张表） */
-export interface LegacyMaterialLine {
+export interface LegacyMaterialLine extends LegacyLineBase {
   sheet: string;
-  rowNo: number;
-  seq: string;
-  date: string | null;
-  dateText: string;
-  item: string;
-  purpose: string;
-  amountCents: number | null;
-  amountFormula: string | null;
   boughtText: string;
   boughtMilli: number | null;
   receivedText: string;
   receivedMilli: number | null;
   department: string;
-  invoice: string;
   taxText: string;
   /** 税点（万分之几）：0.13 → 1300 */
   taxRateBp: number | null;
   /** 「备注（办公费、固定资产、低值易耗等）」列，实际是费用科目 */
   category: string;
-  mergedInto: number | null;
-  raw: LegacyRawCells;
 }
 
 /** 已下单物料的一行 */
@@ -119,7 +114,7 @@ export interface LegacyBrandLine {
   raw: LegacyRawCells;
 }
 
-export interface LegacyImport {
+export interface LegacyImport extends VoidTrail {
   id: number;
   source: LegacySource;
   fileName: string;
@@ -131,9 +126,6 @@ export interface LegacyImport {
   fileTotals: Record<string, number>;
   importedByName: string;
   importedAt: string;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
 }
 
 /** 核验里的一行原表引用（点开看原表） */

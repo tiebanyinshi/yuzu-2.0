@@ -23,13 +23,14 @@ import {
 } from '@shared/cs-reviews';
 import type { OaAttachment } from '@shared/oa';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { ImageThumbs } from '../../components/Images';
 import { Dialog, Sheet } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Field, Input, Notice, Options, Segmented, Select, Textarea } from '../../components/ui';
 import { uploadPhoto } from '../oa/oaImage';
 import { CS_KEY, listQuery, useCsOp, useCsRefresh, type CsFilter } from './csApi';
 
@@ -390,11 +391,7 @@ export function CsFilterBar({
         <Field label="部门" htmlFor="cs-dept">
           <Select id="cs-dept" fullWidth={false} className="h-11 w-36" value={filter.dept} onChange={(e) => set({ dept: e.target.value })}>
             <option value="">全部部门</option>
-            {depts.map((d) => (
-              <option key={d.key} value={d.key}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={depts} value={(d) => d.key} label={(d) => d.name} />
           </Select>
         </Field>
       )}
@@ -402,11 +399,7 @@ export function CsFilterBar({
         <Select id="cs-status" fullWidth={false} className="h-11 w-32" value={filter.status} onChange={(e) => set({ status: e.target.value as CsFilter['status'] })}>
           <option value="all">全部</option>
           <option value="open">没闭环的</option>
-          {CS_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {CS_STATUS_LABELS[s]}
-            </option>
-          ))}
+          <Options of={CS_STATUSES} label={(s) => CS_STATUS_LABELS[s]} />
         </Select>
       </Field>
       <Field label="关键词" htmlFor="cs-q" className="min-w-0 flex-1 basis-48">
@@ -677,14 +670,11 @@ export function ReplyForm({ detail, onDone }: { detail: CsReviewDetail; onDone: 
   const [planDate, setPlanDate] = useState('');
   const [images, setImages] = useState<OaAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, submit: run } = useSubmit();
   const key = useRef(uuid());
   const submit = async () => {
     if (!note.trim()) return setError('请填写整改措施');
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await send(`/api/cs-reviews/${detail.id}/reply`, {
         clientKey: key.current,
         note: note.trim(),
@@ -698,11 +688,7 @@ export function ReplyForm({ detail, onDone }: { detail: CsReviewDetail; onDone: 
       toast({ tone: 'success', title: '整改回复已提交，消息状态已更新为「已回复 · 待复核」' });
       void refresh();
       onDone();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-line bg-paper-2 p-4" data-testid="cs-reply-form">

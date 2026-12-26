@@ -40,6 +40,7 @@ import {
   pullOffsiteBlobs,
   pushOffsiteBlobs,
 } from '../src/server/ops/blob-offsite';
+import { sha256Hex as sha } from './blob-kit';
 
 const execFileAsync = promisify(execFile);
 const dirs: string[] = [];
@@ -51,8 +52,6 @@ async function tempDir(prefix = 'yuzu-s5-unit-'): Promise<string> {
   dirs.push(d);
   return d;
 }
-
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 function deterministicBytes(n: number, seed = 1): Buffer {
   const b = Buffer.alloc(n);

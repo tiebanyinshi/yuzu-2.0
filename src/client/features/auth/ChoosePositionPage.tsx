@@ -10,7 +10,7 @@ import { qk } from '../../lib/queries';
 import { useSession } from '../../lib/session';
 import { LogoMark } from '../../components/Brand';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Badge, Button, Card, Field, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Notice, Options, Segmented, Select, Skeleton } from '../../components/ui';
 
 interface PositionOption {
   key: PositionKey;
@@ -78,11 +78,7 @@ export function ChoosePositionPage() {
                   data-testid="choose-position-dept"
                 >
                   <option value="">请选择部门</option>
-                  {depts.map((d) => (
-                    <option key={d.key} value={d.key}>
-                      {d.name}
-                    </option>
-                  ))}
+                  <Options of={depts} value={(d) => d.key} label={(d) => d.name} />
                 </Select>
               </Field>
               {inDept.length > 1 && (

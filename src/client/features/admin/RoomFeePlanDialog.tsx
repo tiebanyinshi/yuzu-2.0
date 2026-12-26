@@ -5,11 +5,13 @@ import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import type { RoomCategoriesAdmin, RoomCategory } from '@shared/room-center';
 import { FEE_MODE_LABELS, FEE_MODES_BY_SOURCE, MAX_FEE_PACKAGES, OPEN_ASK_LABELS, OPEN_ASKS, type RoomFeePlanView } from '@shared/room-fees';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, ConfirmCheck, Field, IconButton, Input, MoneyInput, Notice, Segmented } from '../../components/ui';
 import { draftOf, planOfDraft, switchMode, type FeePlanDraft } from './roomFeePlanDraft';
+import { DialogActions } from './formParts';
+import { useSaving } from './useSaving';
 
 const PACKAGE_HINT = {
   hourly: '按小时累计到套餐价时改按套餐收（勾下面「满额自动转」）；不填就是不封顶',
@@ -21,8 +23,7 @@ const PACKAGE_HINT = {
 export function FeePlanDialog({ category, plan, onClose, onSaved }: { category: RoomCategory; plan: RoomFeePlanView | null; onClose: () => void; onSaved: (d: RoomCategoriesAdmin) => void }) {
   const toast = useToast();
   const [draft, setDraft] = useState<FeePlanDraft>(() => draftOf(plan, category.source));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const set = (patch: Partial<FeePlanDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const setPackage = (i: number, patch: Partial<FeePlanDraft['packages'][number]>) => set({ packages: draft.packages.map((p, k) => (k === i ? { ...p, ...patch } : p)) });
   const result = planOfDraft(draft, category.source);
@@ -31,17 +32,11 @@ export function FeePlanDialog({ category, plan, onClose, onSaved }: { category: 
   const charged = draft.mode !== 'none';
   const save = async () => {
     if (typeof result === 'string') return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       onSaved(await api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/${category.id}/fee-plan`, { ...result, version: plan?.version }));
       toast({ tone: 'success', title: `「${category.name}」的收费已保存` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -51,19 +46,13 @@ export function FeePlanDialog({ category, plan, onClose, onSaved }: { category: 
       title={`收费 · ${category.name}`}
       description="只有技师服务的房、价格表还没设「怎么收」、又打开了「新房费计价」的，才按这里收；价格表设了的照价格表，开单计时的房和客房不看这里。"
       footer={
-        <>
+        <DialogActions busy={busy} onCancel={onClose} onConfirm={save} size="lg" disabled={!!problem} testId="fee-plan-save">
           {problem && (
             <span className="mr-auto self-center text-[13px] text-clay" data-testid="fee-plan-problem">
               {problem}
             </span>
           )}
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" disabled={!!problem} loading={busy} onClick={() => void save()} data-testid="fee-plan-save">
-            保存
-          </Button>
-        </>
+        </DialogActions>
       }
     >
       <fieldset disabled={busy} className="space-y-4" data-testid="fee-plan-dialog">

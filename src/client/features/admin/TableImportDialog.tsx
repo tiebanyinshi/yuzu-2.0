@@ -6,9 +6,9 @@
 // 店主 2026-12-13（第三次，TZ16）：桌台只在这里导——空间台账「导入」不再认《桌台列表》，原来只在那边的「以新表为准」挪到这里。
 // 店主 2026-12-14（TZ17）：模板改成与「新建桌台」一样的七列（桌号、分区、座位、排序、包房房型、低消、服务费），原来的《桌台列表》照样认。
 
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { CircleAlert, CircleCheck, Download, FileSearch, FileUp, Trash2 } from 'lucide-react';
+import { CircleAlert, CircleCheck, Download, Trash2 } from 'lucide-react';
 import type { TablesAdmin } from '@shared/dining';
 import { formatYuan } from '@shared/money';
 import { serviceFeeText } from '@shared/table-charges';
@@ -25,16 +25,17 @@ import {
   type TableImportPreview,
   type TableImportResult,
 } from '@shared/tables-import';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
+import { api } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
+import type { LoadedTable } from '../../lib/import-file';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Notice, Segmented } from '../../components/ui';
 import { StatusChip } from '../dining/DishChips';
+import { SheetFilePicker, SheetImportActions, useSheetImport } from './sheetImport';
 
 const TEMPLATE_URL = '/api/admin/dining/tables/import/template';
 
@@ -57,65 +58,24 @@ export function TableImportDialog({ open, roomTypes, queryKey, onClose }: { open
   const session = useSession();
   /** 上一次导入结果待确认（2026-12-13 以前在空间台账导的也算）：先在桌台卡片上方处理（ErpPendingPanel），再导新的 */
   const pending = useErpPending(['space_import']);
-  const [file, setFile] = useState<LoadedTable | null>(null);
-  const [preview, setPreview] = useState<TableImportPreview | null>(null);
   /** 写入方式（TZ14）：覆盖桌台、以新表为准（表里没有的删掉） */
   const [mode, setMode] = useState<TableImportMode>('overlay');
   /** 以新表为准要删桌时，勾「我已核对」才能导（二次确认） */
   const [confirmed, setConfirmed] = useState(false);
-  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  /** 导入没收到结果：说明怎么核对、怎么原样再导 */
-  const [uncertain, setUncertain] = useState(false);
-  // 每换一次文件就加一：晚回来的读取、预览对不上现在选的文件，丢掉
-  const selection = useRef(0);
-  const reset = () => {
-    selection.current += 1;
-    setFile(null);
-    setPreview(null);
+  const sheet = useSheetImport<TableImportPreview>(() => {
     setMode('overlay');
     setConfirmed(false);
-    setBusy(null);
-    setError(null);
-    setUncertain(false);
-  };
+  });
+  const { file, preview, busy, error, uncertain, reset } = sheet;
   useResetOnOpen(open, reset);
-  const body = (): TableImportFile => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64 });
+  const body = (f: LoadedTable): TableImportFile => ({ fileName: f.fileName, csv: f.csv, xlsxBase64: f.xlsxBase64 });
   const activeTypes = roomTypes.filter((r) => r.active).map((r) => r.name);
 
-  const choose = async (f: File | undefined) => {
-    reset();
-    if (!f) return;
-    const ticket = selection.current;
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      if (selection.current === ticket) setFile(loaded);
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      if (selection.current === ticket) setBusy(null);
-    }
-  };
-
-  const runPreview = async () => {
-    if (!file) return;
-    const ticket = selection.current;
-    setBusy('preview');
-    setError(null);
-    setUncertain(false);
-    try {
-      const result = await api.post<TableImportPreview>('/api/admin/dining/tables/import/preview', body(), { timeoutMs: 60_000 });
-      if (selection.current === ticket) {
-        setPreview(result);
-        setConfirmed(false);
-      }
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      if (selection.current === ticket) setBusy(null);
-    }
-  };
+  const runPreview = () =>
+    sheet.runPreview(
+      (f) => api.post<TableImportPreview>('/api/admin/dining/tables/import/preview', body(f), { timeoutMs: 60_000 }),
+      () => setConfirmed(false),
+    );
 
   const chooseMode = (m: TableImportMode) => {
     setMode(m);
@@ -143,18 +103,15 @@ export function TableImportDialog({ open, roomTypes, queryKey, onClose }: { open
 
   const apply = async () => {
     if (!file || !preview || blocked) return;
-    setBusy('apply');
-    setError(null);
-    setUncertain(false);
     // 带操作编号（2026-12-13）：提交前记在本机、读回核对，记不下就不发；没收到结果的在桌台上方查回、原样重提或作废
     const clientKey = uuid();
-    try {
+    await sheet.runApply(async () => {
       const r = await sendErpOp<TableImportResult>({
         key: clientKey,
         type: 'space_import',
         url: '/api/admin/dining/tables/import',
         body: {
-          ...body(),
+          ...body(file),
           mode,
           // 以新表为准：带上勾「我已核对」时看到的张数，与此刻对不上服务端拒绝（REPLACE_STALE），请重新预览
           replaceCount: mode === 'replace' ? { tables: preview.current, removes: preview.removes.length } : null,
@@ -173,15 +130,7 @@ export function TableImportDialog({ open, roomTypes, queryKey, onClose }: { open
         body: [r.unchanged ? `${r.unchanged} 张已有、没变` : '', r.newZones.length ? `新加分区：${r.newZones.join('、')}` : ''].filter(Boolean).join('；') || undefined,
       });
       onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) setUncertain(true);
-      else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
-      // 拒绝（预览以后有人改过）或没收到结果：都要重新预览再导
-      setPreview(null);
-    } finally {
-      setBusy(null);
-    }
+    });
   };
 
   return (
@@ -192,20 +141,7 @@ export function TableImportDialog({ open, roomTypes, queryKey, onClose }: { open
       description="先预览、再导入。整份里有一行有问题就都不写，改好再导。"
       width="max-w-3xl"
       footer={
-        <>
-          <Button variant="ghost" className="min-h-11" onClick={onClose} disabled={busy === 'apply'}>
-            关闭
-          </Button>
-          <Button
-            className="min-h-11"
-            disabled={!file || busy === 'apply'}
-            loading={busy === 'preview'}
-            icon={<FileSearch className="size-4" />}
-            onClick={() => void runPreview()}
-            data-testid="table-import-preview"
-          >
-            预览
-          </Button>
+        <SheetImportActions sheet={sheet} onClose={onClose} onPreview={() => void runPreview()} previewTestId="table-import-preview">
           <Button
             variant={removes.length > 0 ? 'danger' : 'primary'}
             className="min-h-11"
@@ -220,7 +156,7 @@ export function TableImportDialog({ open, roomTypes, queryKey, onClose }: { open
               ? `以新表为准导入（删掉 ${removes.length} 张）`
               : `导入${preview && !blocked ? `（新建 ${preview.createCount}${preview.updateCount ? `、照表改 ${preview.updateCount}` : ''}）` : ''}`}
           </Button>
-        </>
+        </SheetImportActions>
       }
     >
       <div className="space-y-3" data-testid="table-import">
@@ -234,23 +170,7 @@ export function TableImportDialog({ open, roomTypes, queryKey, onClose }: { open
           <li>低消（元）空着为不设；服务费（%）写 10 就是 10%，空着跟门店默认，填 0 为不收。原来的《桌台列表》（桌台号、桌台类型……）也认，它没有的几列已有的桌不改。</li>
         </ul>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="flex min-h-11 min-w-0 flex-1 basis-64 cursor-pointer items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-2 text-[13.5px] hover:border-ink-3">
-            <FileUp className="size-5 shrink-0 text-ink-3" aria-hidden />
-            <span className="min-w-0 truncate font-semibold">{file ? `${file.fileName}（${file.encoding}）` : busy === 'read' ? '读取中…' : '选择 Excel（.xlsx）或 CSV 文件'}</span>
-            <input
-              type="file"
-              accept=".csv,.xlsx,text/csv"
-              className="sr-only"
-              aria-label="选择导入文件"
-              disabled={busy === 'preview' || busy === 'apply'}
-              onChange={(e) => {
-                void choose(e.target.files?.[0]);
-                // 同一个文件改完再选一次也要读
-                e.target.value = '';
-              }}
-              data-testid="table-import-file"
-            />
-          </label>
+          <SheetFilePicker sheet={sheet} label="选择导入文件" testId="table-import-file" className="flex-1 basis-64" />
           <a
             href={TEMPLATE_URL}
             download={TABLE_IMPORT_TEMPLATE_FILE}

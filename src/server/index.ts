@@ -23,8 +23,9 @@ import { pushProbeReport } from './ops/probe-push';
 import { formatProbeReport, probeReport } from './ops/probe-report';
 
 const config = loadConfig();
-// 事务开着不动超过 2 分钟由数据库断开、放掉行锁（8.1.3 WL11）
-const sql = createSql(config.databaseUrl, { idleInTransactionMs: 120_000 });
+// 事务开着不动超过 2 分钟由数据库断开、放掉行锁（8.1.3 WL11）。40 条连接按 1000 人同时在线压测定的（docs/CAPACITY.md），
+// PostgreSQL 默认最多 100 条，给备份、命令行和另一套实例留着余量
+const sql = createSql(config.databaseUrl, { max: 40, idleInTransactionMs: 120_000 });
 
 async function waitForDatabase(retries = 30) {
   for (let i = 1; ; i++) {

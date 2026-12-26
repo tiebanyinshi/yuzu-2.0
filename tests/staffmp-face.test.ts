@@ -2,6 +2,7 @@
 // 员工小程序端口放行「我的人脸」「提交录入」，审核留在后台；规则全在门店系统（faces.ts、punches.ts）：
 //   · 「我是谁」给「人脸录入」入口；看得到自己的状态；交 3 张照片（走附件上传）带操作编号，原样重提回原来那一份；等审核时不能再交；
 //   · 后台通过以后，要人脸的考勤组在小程序上打卡：没自拍拒绝、自拍对不上拒绝、对上了记「人脸通过」；
+//   · 画面横着存的手机（华为 Pura 70 Pro 等）：录入与刷脸打卡转正再认（docs/FACE_V2.md 第 10.7 节）；
 //   · 「结果待确认」以后原样重提被拒时，小程序能作废人脸录入的原编号；审核、停用、比对服务状态不放行。
 
 import { randomUUID } from 'node:crypto';
@@ -104,6 +105,49 @@ describe('员工小程序 1.6.0：人脸录入与要人脸的打卡', () => {
     const en = await s<{ purpose: string; actions: string[] }>('POST', '/api/staffmp/oa/face/challenge', token, { purpose: 'enroll' });
     expect(en.body.purpose).toBe('enroll');
     expect([...en.body.actions].sort()).toEqual(['left', 'right']);
+  });
+
+  // 店主 2026-12-25：华为 Pura 70 Pro 人脸录入一直「没看清正脸」（docs/FACE_V2.md 第 10.7 节）
+  it('画面横着存的手机：录入、刷脸打卡都转正再认，留给人事看的照片是正的；网页交来的不转', async () => {
+    const hired = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username: 'mp_side', displayName: '小横', position: 'front.staff', password: PASSWORD });
+    expect(hired.status, JSON.stringify(hired.body)).toBe(201);
+    await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = 'mp_side'`;
+    const tk = (await s<{ token: string }>('POST', '/api/staffmp/auth/login', null, { username: 'mp_side', password: PASSWORD })).body.token;
+    /** 横着存的一帧（turned：要这样转才正；没让转正就找不到脸，engine.ts 的模拟） */
+    const sideways = (step: 'start' | 'end' | number, u: number) => {
+      const mock = { turned: 6, faces: [{ box: { x: 120, y: 160, w: 240, h: 300 }, score: 0.95, landmarks: [] }], main: { sharpness: 120, brightness: 130, pose: { u, v: 0.55 } } };
+      return { step, data: Buffer.from(JSON.stringify({ mock })).toString('base64') };
+    };
+    const shot = (actions: string[]) => [sideways('start', 0), ...actions.map((act, i) => sideways(i, act === 'left' ? 0.22 : -0.22)), sideways('end', 0.01)];
+    const stored = (ids: number[]) => ctx.sql<{ data: Buffer }[]>`SELECT data FROM oa_attachments WHERE id = ANY(${ids}) ORDER BY id`;
+
+    const consent = (await s<{ version: string }>('GET', '/api/staffmp/oa/face/consent', tk)).body;
+    expect((await s('POST', '/api/staffmp/oa/face/consent', tk, { kind: 'agree', version: consent.version })).status).toBe(200);
+    const en = (await s<{ id: string; actions: string[] }>('POST', '/api/staffmp/oa/face/challenge', tk, { purpose: 'enroll' })).body;
+    const judged = await s('POST', `/api/staffmp/oa/face/challenge/${en.id}/frames`, tk, { frames: shot(en.actions), device: 'staffmp HUAWEI', captureMode: 'timer' });
+    expect(judged.body, JSON.stringify(judged.body)).toMatchObject({ faceResult: 'pass', liveness: 'pass', blocked: false });
+    const [row] = await ctx.sql<{ detail: { frames: { turned: number | null }[]; photoIds: number[] } }[]>`SELECT detail FROM oa_face_challenges WHERE id = ${en.id}`;
+    expect(row!.detail.frames.map((f) => f.turned)).toEqual([6, 6, 6, 6]);
+    const photos = await stored(row!.detail.photoIds);
+    expect(photos).toHaveLength(3);
+    for (const p of photos) expect(JSON.parse(p.data.toString('utf8')).mock).not.toHaveProperty('turned');
+
+    // 提交时按存下的照片再量一遍：正的，不打回
+    const saved = await s<FaceEnrollSaved>('POST', '/api/staffmp/oa/face/enroll', tk, { clientKey: randomUUID(), captureId: en.id, consentVersion: consent.version });
+    expect(saved.body, JSON.stringify(saved.body)).toMatchObject({ enrollment: { status: 'pending' } });
+    const approve = { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, decision: 'approve' };
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/oa/face/enrollments/${saved.body.enrollment.id}/review`, approve)).status).toBe(200);
+
+    const pu = (await s<{ id: string }>('POST', '/api/staffmp/oa/face/challenge', tk, {})).body;
+    expect((await s('POST', `/api/staffmp/oa/face/challenge/${pu.id}/frames`, tk, { frames: shot([]) })).body).toMatchObject({ faceResult: 'pass' });
+    const [punched] = await ctx.sql<{ photoId: number }[]>`SELECT photo_id FROM oa_face_challenges WHERE id = ${pu.id}`;
+    expect(JSON.parse((await stored([Number(punched!.photoId)]))[0]!.data.toString('utf8')).mock).not.toHaveProperty('turned');
+
+    // 网页自己把画面画成正的：横着的照旧当没看清
+    const web = (await api<{ id: string; actions: string[] }>(ctx.app, ctx.owner, 'POST', '/api/oa/face/challenge', { purpose: 'enroll' })).body;
+    const webResult = await api<{ message: string }>(ctx.app, ctx.owner, 'POST', `/api/oa/face/challenge/${web.id}/frames`, { frames: shot(web.actions) });
+    expect(webResult.body).toMatchObject({ blocked: true });
+    expect(webResult.body.message).toContain('没看清正脸');
   });
 
   it('作废人脸录入的原编号；审核、停用、比对服务状态不放行', async () => {

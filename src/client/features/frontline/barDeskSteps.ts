@@ -5,11 +5,12 @@
 // 写清现在推上了没有（服务端按 from 核对，再按一次不会多走一步）。不画。
 import { useQueryClient } from '@tanstack/react-query';
 import type { KitchenBoard, KitchenStatus } from '@shared/dining';
-import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
+import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { kitchenKey, tablesKey } from '../dining/queries';
 import { currentOf } from './kitchenDeskModel';
 import { ADVANCE_LABELS, CUP_STATE_LABELS, STATE_LABELS, stateAfter, TAB_OF, undoPlanOf, undoReached, type BarCard, type BarPart, type BarTab, type UndoCup } from './barDeskModel';
 import type { useAsk } from './deskKit';
+import { reasonOf } from './deskWrite';
 
 export const NEED_KITCHEN = '开始做、做好了要「厨房出品」权限';
 const NEED_UNDO = '撤回开始做、做好了要「厨房出品」权限';
@@ -31,8 +32,6 @@ export interface StepsCtx {
   /** 写完：选中这一张、换到它现在那一栏，叫号屏马上再取一次 */
   landed: (key: string, tab: BarTab) => void;
 }
-
-const reasonOf = (e: unknown) => (e instanceof UncertainError ? (e.reason === 'server' ? '服务器出了点问题' : e.message) : errorMessage(e));
 
 export function useBarSteps(ctx: StepsCtx) {
   const qc = useQueryClient();

@@ -7,19 +7,20 @@
 //   07 F4 减免——基数、服务费、抹零加不到屏上的应收，预览和记完以后不是一个数，限额说错；
 //   08 交易号——4 位、32 位被拦，3 位、33 位放过去；
 //   09 下一位——结账前取的资料还当成新的显示；
+//   TY13 普通换牌——账还没取回来时按键没反应、报「先敲牌号打开一张手牌」；
 //   10 客诉打印——筛着标签、搜着字，打印地址没带上；
 //   12 发卡台快捷键——没接上的键没写状态、F2 还带着票种。
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { checkoutMatches, checkoutMoneySplit, checkoutOffText, checkoutPrepaidText, isPosRef, type CheckoutDetail, type CheckoutPreview } from '../src/shared/checkout';
-import type { VisitDetail } from '../src/shared/frontdesk';
+import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import type { PayRow } from '../src/client/features/frontdesk/payments';
 import { heldRowsOf, heldText, heldTotal } from '../src/client/features/frontline/cashierDeskHeld';
 import { isKid, kidTicketNote } from '../src/client/features/frontline/cashierDeskKid';
 import { compApproversText, dueSplitText, reduceAuthLines, reduceLiveText, reducePreviewOf, type DueSplit } from '../src/client/features/frontline/cashierDeskReduce';
 import { groupBuyDueOf, stagedHolds } from '../src/client/features/frontline/cashierDeskGroupBuy';
 import { collectSplitOf, doneSplitOf, skipCodesOf } from '../src/client/features/frontline/cashierDeskStay';
-import { settledOf, staleAfterSettle } from '../src/client/features/frontline/cashierDeskTeam';
+import { billGate, settledOf, staleAfterSettle } from '../src/client/features/frontline/cashierDeskTeam';
 import { complaintsPrintUrl, narrowText } from '../src/client/features/frontline/complaintDeskModel';
 import { KEYS, keyText } from '../src/client/features/frontline/issueDeskModel';
 
@@ -245,6 +246,59 @@ describe('09 下一位：结账前取的资料先不显示（staleAfterSettle）
       expect(staleAfterSettle(visit([1, 3]), { ids: [], at: 0 })).toBe(false);
       expect(staleAfterSettle({ data: undefined, dataUpdatedAt: 0 }, settled)).toBe(false);
     });
+  });
+});
+
+test('TY13 普通换牌：账还没取回来，对着账办的键当场说正在取哪张（billGate）', async ({ step }) => {
+  const tags = [{ code: 'A01', visit: { id: 1 } }, { code: 'A02', visit: { id: 2 } }, { code: 'A03' }] as unknown as BoardTag[];
+  const gateOf = (id: number | null) => {
+    const said: { tone: string; title: string; body?: string }[] = [];
+    return { said, gate: billGate({ id, tags, toast: (t) => said.push(t) }) };
+  };
+  const press = (key: string, repeat = false) => {
+    const e = { key, repeat, stopped: 0, preventDefault: () => void (e.stopped += 1) };
+    return e;
+  };
+  await step('还在取：空格、回车、Tab、↑↓、→、Del 都拦下，说清是哪张、取到了再按', () => {
+    const { gate, said } = gateOf(2);
+    expect(gate.opening).toBe(true);
+    for (const key of [' ', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowRight', 'Delete']) {
+      const e = press(key);
+      expect(gate.key(e), key).toBe(true);
+      expect(e.stopped, key).toBe(1);
+    }
+    expect(said).toHaveLength(7);
+    expect(said[0]).toEqual({ tone: 'info', title: '正在取手牌 A02 的账', body: '取到了再按一次' });
+  });
+  await step('按住不放的连发：照样拦，不重复说', () => {
+    const { gate, said } = gateOf(2);
+    const e = press(' ', true);
+    expect(gate.key(e)).toBe(true);
+    expect(e.stopped).toBe(1);
+    expect(said).toEqual([]);
+  });
+  await step('F12、数字、字母、Esc 不归它管（F 键与命令走 runCmd，敲牌号照常开别的牌）', () => {
+    const { gate, said } = gateOf(2);
+    for (const key of ['F12', '1', 'a', 'Escape', '/']) {
+      const e = press(key);
+      expect(gate.key(e), key).toBe(false);
+      expect(e.stopped, key).toBe(0);
+    }
+    expect(said).toEqual([]);
+  });
+  await step('状态板上还没有这张：不写牌号', () => {
+    const { gate, said } = gateOf(9);
+    gate.say();
+    expect(said[0]!.title).toBe('正在取这张手牌的账');
+  });
+  await step('没有在取：按键不拦；要办事时说先打开一张', () => {
+    const { gate, said } = gateOf(null);
+    expect(gate.opening).toBe(false);
+    const e = press(' ');
+    expect(gate.key(e)).toBe(false);
+    expect(e.stopped).toBe(0);
+    gate.say();
+    expect(said).toEqual([{ tone: 'info', title: '先敲牌号打开一张手牌' }]);
   });
 });
 

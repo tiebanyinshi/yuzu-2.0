@@ -1,8 +1,10 @@
 // 库存与采购：前后端共用的类型与中文名称。数量为 milli（千分之一库存单位），金额为分。
 
 import type { ApprovalBrief } from './approvals';
+import type { ManageMode } from './material-categories';
 import type { ExpiryLot } from './supply';
 import type { PriceCompare } from './purchasing';
+import type { DocTrail, VoidTrail } from './doc-trail';
 
 // 调出、调入（8.0.22，门店间调拨）：由调拨单生成、一建就生效，不能单独新建或冲销（在「调拨」里撤回）
 export const INV_DOC_TYPES = ['opening', 'receipt', 'issue', 'issue_return', 'direct_use', 'damage', 'count', 'supplier_return', 'transfer_out', 'transfer_in'] as const;
@@ -27,7 +29,8 @@ export type InvDocStatus = (typeof INV_DOC_STATUSES)[number];
 
 /**
  * 单价保密（8.3.14 FR-08，ERP V1.1）：有这三个权限之一的人看得到单价与金额（看成本、编采购单、看供应商货款）；
- * 别的人（默认是只管收发的库管）在物料、单据、台账导出、补货建议里看到的单价与金额为空。服务端与页面用同一条规则。
+ * 别的人在物料、单据、台账导出、补货建议里看到的单价与金额为空。服务端与页面用同一条规则。
+ * 库管另有「看、核对入库价格」（店主 2026-12-25，shared/receipt-price.ts）：只看得到收货单据上的价。
  */
 export const PRICE_VIEW_PERMISSIONS = ['inventory.cost', 'purchase.manage', 'payable.read'] as const;
 export function seesPrices(has: (p: (typeof PRICE_VIEW_PERMISSIONS)[number]) => boolean): boolean {
@@ -162,6 +165,14 @@ export interface WarehouseStockRow {
   counterUse: boolean;
   /** 补货方式（迁移 161）：按需采购的不提醒 */
   replenishMode: ReplenishMode;
+  /** 实际的管法与归到的小类（docs/DEPT_ASSETS.md 第 2.1 节）；还没归类的小类为空、管法按消耗 */
+  manageMode: ManageMode;
+  categoryCode: string | null;
+  /** 换过的旧编码、条码：搜索认得出 */
+  formerCodes: string[];
+  barcode: string | null;
+  purchaseUnit: string;
+  purchaseFactorMilli: number;
 }
 
 /** 领料单的部门签收（#17 第二次验收） */
@@ -251,6 +262,8 @@ export interface InventorySettings {
   /** 盘点大差异（v0.7.30，A8）：差异数量超过账面的这个百分比（默认 2），或差异金额超过这个金额（分，默认 ¥500） */
   countBigPct: number;
   countBigCents: number;
+  /** 部门的设备、虚拟资产几个月盘一次（docs/DEPT_ASSETS.md 第 5.2 节，默认 3） */
+  assetCountMonths: number;
   approvalRules: ApprovalRules;
   /** 库管入库（8.1.9，KR6）：不选采购单的收货入口，默认开；关掉以后入口隐藏、接口拒绝，已经入的照旧 */
   directReceipt: boolean;
@@ -263,9 +276,17 @@ export const DEFAULT_COUNT_BIG_CENTS = 50_000;
 /**
  * 盘点这一行是不是「大差异」（v0.7.30，A8）：差异数量超过账面数的 countBigPct%（账面是 0 的有差异就算），
  * 或差异金额（差异数量 × 参考价，取绝对值）超过 countBigCents。没有参考价的只按比例看。
+ * 耐用的（扫把、椅子，DA17）只看金额、不看比例；没有参考价的耐用品看不出金额，照旧按比例。
  */
-export function isBigVariance(bookMilli: number, diffMilli: number, diffAmountCents: number | null, rules: Pick<InventorySettings, 'countBigPct' | 'countBigCents'>): boolean {
+export function isBigVariance(
+  bookMilli: number,
+  diffMilli: number,
+  diffAmountCents: number | null,
+  rules: Pick<InventorySettings, 'countBigPct' | 'countBigCents'>,
+  mode: ManageMode = 'consume',
+): boolean {
   if (diffMilli === 0) return false;
+  if (mode === 'durable' && diffAmountCents !== null) return Math.abs(diffAmountCents) > rules.countBigCents;
   if (bookMilli === 0) return true;
   if (Math.abs(diffMilli) * 100 > Math.abs(bookMilli) * rules.countBigPct) return true;
   return diffAmountCents !== null && Math.abs(diffAmountCents) > rules.countBigCents;
@@ -425,6 +446,14 @@ export interface Material {
   lastMoveAt: string | null;
   note: string;
   isSynthetic: boolean;
+  /** 归到哪个小类（material_categories，迁移 1097），null = 还没归类；部门小仓的物料、旧接口不带这四项 */
+  categoryId?: number | null;
+  /** 这一样单独改的管法，null = 照小类 */
+  manageMode?: ManageMode | null;
+  /** 实际怎么管：单独改的 → 小类的 → 消耗 */
+  effectiveMode?: ManageMode;
+  /** 换过的旧编码：按旧编码照样搜得到 */
+  formerCodes?: string[];
 }
 
 export interface Ref {
@@ -461,6 +490,8 @@ export interface InvDocLine {
   /** 待判 / 待检、暂不入库的（8.2.6；与待补分开，不算拒收） */
   holdMilli: number;
   priceCents: number | null;
+  /** 收货：送货单上的实际价，和采购单不一样时才有（docs/DEPT_ASSETS.md 第 6 节） */
+  paperPriceCents?: number | null;
   amountCents: number | null;
   poLineId: number | null;
   bookMilli: number | null;
@@ -515,7 +546,7 @@ export interface ReceiptGroupDoc {
   warehouseName: string | null;
 }
 
-export interface InvDoc {
+export interface InvDoc extends DocTrail {
   id: number;
   docNo: string;
   /** 急采要补合同、还没补上时的期限（8.1.10，CK19）：只在详情接口里有 */
@@ -532,7 +563,6 @@ export interface InvDoc {
   department: Ref | null;
   handler: string;
   sourceDoc: DocRef | null;
-  note: string;
   /** 耗用的用途与经办人（8.0.7 2.3）：之前的耗用单与别的单据为空 */
   usePurpose: string | null;
   useHandler: Ref | null;
@@ -556,24 +586,18 @@ export interface InvDoc {
    * 一次提交按「采购单 × 入库仓库」拆成几张收货单。不含这一张；只生成一张的、以前的单据为空数组。只在详情接口里有
    */
   receiptGroup?: ReceiptGroupDoc[];
+  /** 入库差价单：补的是哪张收货单的价（数量都是 0，只动货款和成本） */
+  priceFixOf?: { id: number; docNo: string } | null;
+  /** 收货单：和采购单不一样的价，等采购确认的与处理过的；只在详情接口里有 */
+  priceDiffs?: import('./receipt-price').ReceiptPriceDiff[];
   /** 领料：部门签收（#17 第二次验收）；没签收为空 */
   deptSign: DeptSign | null;
   /** 退供应商：供应商的答复（#20，v0.7.12）；还没答复为空 */
   supplierAnswer: SupplierAnswer | null;
   /** 退供应商（已生效）：退货扣款抵了原收货单多少、退货余额核销与退款的情况（v0.7.12） */
   returnCredit: ReturnCredit | null;
-  createdBy: number;
-  createdByName: string;
-  createdAt: string;
   submittedByName: string | null;
   submittedAt: string | null;
-  confirmedByName: string | null;
-  confirmedAt: string | null;
-  returnedReason: string | null;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
-  isSynthetic: boolean;
   lines: InvDocLine[];
   /** 由本单派生的退回、退货单 */
   children: DocRef[];
@@ -591,22 +615,13 @@ export interface InvDoc {
   procurement: { requests: import('./dispatch').ReissueLine[]; issueSource: import('./dispatch').IssueSource | null } | null;
 }
 
-export interface InvDocSummary {
-  id: number;
-  docNo: string;
-  docType: InvDocType;
-  status: InvDocStatus;
-  docDate: string;
+export interface InvDocSummary extends Pick<InvDoc, 'id' | 'docNo' | 'docType' | 'status' | 'docDate' | 'amountCents' | 'noPo' | 'urgent' | 'direct'> {
   partyName: string | null;
   lineCount: number;
   summary: string;
-  /** 看不到单价的人为空（8.3.14 FR-08） */
-  amountCents: number | null;
-  noPo: boolean;
   warehouseName: string | null;
-  urgent: boolean;
-  /** 库管入库（8.1.9） */
-  direct: boolean;
+  /** 入库差价单（docs/DEPT_ASSETS.md 第 6 节） */
+  priceFix: boolean;
   /** 急采已生效、还没补采购单 */
   needsBackfill: boolean;
   /** 急采已经按金额分级审批通过（8.0.1）：已提交的急采据此分「审批中」与「待验收」 */
@@ -705,6 +720,11 @@ export interface InventoryOverview {
   unsignedIssues: number;
   /** 部门退库等库管收货的（迁移 1083） */
   deptReturnsWaiting: number;
+  /** 入库价格和采购单不一样、等采购确认的收货单（迁移 1112） */
+  priceDiffsPending: number;
+  /** 部门入库：等库管签字的、等采购建物料的（迁移 1114） */
+  deptInboundsToSign: number;
+  deptInboundsMissing: number;
   /** 急采待仓库验收、待补采购单 */
   urgentToVerify: number;
   urgentToBackfill: number;
@@ -727,7 +747,7 @@ export interface CheckItem {
 }
 
 /** 赠品入库台账（8.0.1 采购组整改 09，CG09）：只记台账，不进库存结存、不记成本 */
-export interface GiftReceipt {
+export interface GiftReceipt extends VoidTrail {
   id: number;
   docNo: string;
   receivedOn: string;
@@ -741,9 +761,6 @@ export interface GiftReceipt {
   status: 'valid' | 'voided';
   createdByName: string;
   createdAt: string;
-  voidReason: string | null;
-  voidedByName: string | null;
-  voidedAt: string | null;
 }
 
 /** 收货时能一起验收的采购经办（#17；8.2.32 R8 带岗位与有没有仓库验收的权限） */

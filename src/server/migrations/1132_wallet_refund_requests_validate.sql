@@ -1,0 +1,24 @@
+-- yuzu:no-transaction
+-- 1131_wallet_refund_requests.sql 的外键与 CHECK 校验（新表是空的；追加过的两条约束只放宽）。
+-- 风险已知：VALIDATE 只取 SHARE UPDATE EXCLUSIVE 锁，不挡读写；只读一遍 idempotency_keys、op_fences。
+-- 回滚：docs/rollback/1132_wallet_refund_requests_validate.down.sql。
+
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_store_id_fkey;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_member_id_fkey;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_requested_by_fkey;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_reviewed_by_fkey;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_approved_by_fkey;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_refund_id_fkey;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_values_check;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_people_check;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_status_check;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_transfer_check;
+ALTER TABLE wallet_refund_requests VALIDATE CONSTRAINT wallet_refund_requests_text_check;
+ALTER TABLE wallet_refund_request_events VALIDATE CONSTRAINT wallet_refund_request_events_request_id_fkey;
+ALTER TABLE wallet_refund_request_events VALIDATE CONSTRAINT wallet_refund_request_events_actor_id_fkey;
+ALTER TABLE wallet_refund_request_events VALIDATE CONSTRAINT wallet_refund_request_events_kind_check;
+ALTER TABLE wallet_refund_checks VALIDATE CONSTRAINT wallet_refund_checks_refund_id_fkey;
+ALTER TABLE wallet_refund_checks VALIDATE CONSTRAINT wallet_refund_checks_checked_by_fkey;
+ALTER TABLE wallet_refund_checks VALIDATE CONSTRAINT wallet_refund_checks_result_check;
+ALTER TABLE idempotency_keys VALIDATE CONSTRAINT idempotency_keys_op_type_check;
+ALTER TABLE op_fences VALIDATE CONSTRAINT op_fences_op_type_check;

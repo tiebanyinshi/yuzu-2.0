@@ -25,6 +25,7 @@ import {
 } from '@shared/requests';
 import { PRICE_HIDDEN_TEXT } from '@shared/request-prices';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { RouteNotice, useRoutePreview } from '../dept-request/RouteNotice';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, formatTime, uuid } from '../../lib/utils';
@@ -37,6 +38,7 @@ import { DraftBox, draftLabel } from './DraftBox';
 import { deleteDraft, DRAFT_KEY, fetchDraft, useDraft, useDraftAutosave, useDrafts, useInvalidateDrafts, type DraftStatus } from './drafts';
 import { PriorityDot } from './parts';
 import { useInvalidateRequests, useRequest, useRequestMeta } from './queries';
+import { RowOptions, ValueOptions, codeAndName, TextField } from '../inventory/formParts';
 
 interface FormLine {
   key: string;
@@ -315,6 +317,8 @@ function RequestForm({
   const [boxOpen, setBoxOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 超过免审批天数时写的原因（DA7） */
+  const [overReason, setOverReason] = useState(existing?.overReason ?? '');
   const [uncertainEdit, setUncertainEdit] = useState(false);
   // 还在上传图片的行：上传完之前不能提交
   const [uploading, setUploading] = useState<ReadonlySet<string>>(new Set());
@@ -391,6 +395,12 @@ function RequestForm({
       ...(l.supplierInfo.trim() ? { supplierInfo: l.supplierInfo.trim() } : {}),
     }));
 
+  const routeLines = rows.flatMap(({ l, qty }) => (qty && l.unit.trim() ? [{ materialId: l.kind === 'material' ? l.materialId : null, qtyMilli: qty, unit: l.unit.trim() }] : []));
+  // 有新品的照旧审批，不用测算
+  const route = useRoutePreview(routeLines.every((l) => l.materialId !== null) ? routeLines : [], free ? departmentId : null);
+  const needReason = route?.route === 'gmo' && overReason.trim().length < 2;
+  const withReason = route?.route === 'gmo' ? { overReason: overReason.trim() } : {};
+
   // ── 草稿：页面上填到哪存到哪（不按提交的规则核对），各栏只按草稿的长度上限截一下 ──
   const draftSnapshot = (): { body: RequestDraftSaveInput['body']; blank: boolean } => ({
     body: {
@@ -440,15 +450,23 @@ function RequestForm({
     setError(null);
     try {
       if (existing) {
-        const r = await api.put<PurchaseRequest>(`/api/erp/requests/${existing.id}`, { departmentId: null, needBy: needBy || null, priority, note: note.trim(), lines: payloadLines(), draftKey });
+        const r = await api.put<PurchaseRequest>(`/api/erp/requests/${existing.id}`, {
+          departmentId: null,
+          needBy: needBy || null,
+          priority,
+          note: note.trim(),
+          lines: payloadLines(),
+          ...withReason,
+          draftKey,
+        });
         autosave.stop();
         await invalidate();
-        toast({ tone: 'success', title: '需求单已修改，重新等待审核', body: r.docNo });
+        toast({ tone: 'success', title: r.status === 'approved' ? '已修改，不用审批，等仓库发货' : '需求单已修改，重新等待审核', body: r.docNo });
         navigate(`/erp/requests?request=${r.id}`);
       } else {
         // 每次提交用新的操作编号；结果不明的那一笔存在本机，由页面顶部按原编号处理
         // 带上这一页的草稿编号：提交成功时服务端在同一个事务里把草稿关掉
-        const body = { clientKey: uuid(), departmentId: free ? departmentId : null, needBy: needBy || null, priority, note: note.trim(), lines: payloadLines(), draftKey };
+        const body = { clientKey: uuid(), departmentId: free ? departmentId : null, needBy: needBy || null, priority, note: note.trim(), lines: payloadLines(), ...withReason, draftKey };
         const first = rows[0]?.l.name.trim() ?? '';
         const r = await sendErpOp<{ request: PurchaseRequest }>({
           key: body.clientKey,
@@ -460,7 +478,11 @@ function RequestForm({
         });
         autosave.stop();
         await invalidate();
-        toast({ tone: 'success', title: '需求单已提交，等待采购审核', body: r.request.docNo });
+        toast({
+          tone: 'success',
+          title: r.request.reviewRoute === 'auto' ? '已提交，不用审批，等仓库发货' : r.request.reviewRoute === 'gmo' ? '已提交，等总经办批' : '需求单已提交，等待采购审核',
+          body: r.request.docNo,
+        });
         navigate(`/erp/requests?request=${r.request.id}`);
       }
     } catch (e) {
@@ -566,16 +588,12 @@ function RequestForm({
               {meta.cutoff.time} 以后提交的需求单照常提交，当天不能审核通过，第二天起可以。急需的选「紧急」并尽量在截单前提交，来不及的请找采购走急采。
             </Notice>
           )}
-          <section className="grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 lg:grid-cols-4">
+          <section className="grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 xl:grid-cols-4">
             <Field label="部门" htmlFor="rq-dept" hint={free ? undefined : '员工档案里的所属部门'}>
               {free && !existing ? (
                 <Select id="rq-dept" value={departmentId ?? ''} disabled={busy} onChange={(e) => setDepartmentId(Number(e.target.value) || null)} data-testid="rq-dept">
                   <option value="">选择部门</option>
-                  {meta.departments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
+                  <RowOptions rows={meta.departments} />
                 </Select>
               ) : (
                 <p className="flex h-10 items-center text-[14px] font-semibold" data-testid="rq-dept-fixed">
@@ -619,12 +637,8 @@ function RequestForm({
                 ]}
               />
             </Field>
-            <Field label="期望到货日期" htmlFor="rq-need" hint="选填">
-              <Input id="rq-need" type="date" value={needBy} min={session.calendarToday} disabled={busy} onChange={(e) => setNeedBy(e.target.value)} className="h-10" />
-            </Field>
-            <Field label="备注" htmlFor="rq-note">
-              <Input id="rq-note" value={note} maxLength={200} disabled={busy} onChange={(e) => setNote(e.target.value)} placeholder="可选" className="h-10" />
-            </Field>
+            <TextField label="期望到货日期" id="rq-need" type="date" value={needBy} onValue={setNeedBy} min={session.calendarToday} disabled={busy} className="h-10" hint="选填" />
+            <TextField label="备注" id="rq-note" value={note} onValue={setNote} maxLength={200} disabled={busy} placeholder="可选" className="h-10" />
           </section>
 
           <ul className="space-y-3">
@@ -690,11 +704,7 @@ function RequestForm({
                   <Field label="用途" className="sm:col-span-3">
                     <Select aria-label={`第 ${i + 1} 行用途`} value={l.purpose} disabled={busy} onChange={(e) => setLine(l.key, { purpose: e.target.value })} data-testid={`rq-purpose-${i}`}>
                       <option value="">选择用途</option>
-                      {meta.purposes.map((p) => (
-                        <option key={p} value={p}>
-                          {p}
-                        </option>
-                      ))}
+                      <ValueOptions values={meta.purposes} />
                     </Select>
                   </Field>
                   <Field label="数量" className={seesPrices ? 'sm:col-span-2' : 'sm:col-span-3'}>
@@ -769,11 +779,7 @@ function RequestForm({
                       data-testid={`rq-supplier-${i}`}
                     >
                       <option value="">不选</option>
-                      {meta.suppliers.map((x) => (
-                        <option key={x.id} value={x.id}>
-                          {x.code} · {x.name}
-                        </option>
-                      ))}
+                      <RowOptions rows={meta.suppliers} text={codeAndName} />
                     </Select>
                   </Field>
                   <Field label="供应商信息" hint="选填；档案里没有的写名称、联系人、电话" className="sm:col-span-4">
@@ -807,6 +813,7 @@ function RequestForm({
             加一行
           </Button>
 
+          <RouteNotice preview={route} reason={overReason} onReason={setOverReason} disabled={busy} />
           {error && (
             <Notice tone="error" title={error} icon={<CircleAlert className="size-5" />}>
               需求单没有提交，内容仍保留在页面上。
@@ -834,10 +841,18 @@ function RequestForm({
                 {PRICE_HIDDEN_TEXT}
               </span>
             )}
-            {blocking && <span className="text-[12.5px] font-semibold text-clay">{blocking}</span>}
+            {(blocking || needReason) && <span className="text-[12.5px] font-semibold text-clay">{blocking ?? '请写为什么要这么多'}</span>}
             <DraftStatusText status={autosave.status} />
           </div>
-          <Button variant="primary" size="lg" disabled={busy || !!blocking} loading={busy} icon={<CircleCheck className="size-[18px]" />} onClick={() => void submit()} data-testid="rq-submit">
+          <Button
+            variant="primary"
+            size="lg"
+            disabled={busy || !!blocking || needReason}
+            loading={busy}
+            icon={<CircleCheck className="size-[18px]" />}
+            onClick={() => void submit()}
+            data-testid="rq-submit"
+          >
             {existing ? '提交修改' : '提交需求单'}
           </Button>
         </div>

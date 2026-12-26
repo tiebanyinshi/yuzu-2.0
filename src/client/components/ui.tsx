@@ -12,7 +12,7 @@ type ButtonSize = 'sm' | 'md' | 'lg';
 
 const VARIANTS: Record<ButtonVariant, string> = {
   primary: 'bg-pine text-paper hover:bg-pine-hover shadow-[inset_0_1px_0_rgb(255_255_255/0.08)] disabled:bg-ink-4',
-  accent: 'bg-yuzu text-ink hover:bg-yuzu-hover shadow-[inset_0_-1px_0_rgb(0_0_0/0.06)] disabled:bg-paper-3 disabled:text-ink-3',
+  accent: 'bg-yuzu text-on-bright hover:bg-yuzu-hover shadow-[inset_0_-1px_0_rgb(0_0_0/0.06)] disabled:bg-paper-3 disabled:text-ink-3',
   secondary: 'bg-card text-ink border border-line-strong hover:border-ink-3 hover:bg-paper disabled:text-ink-4',
   ghost: 'text-ink-2 hover:bg-paper-2 hover:text-ink disabled:text-ink-4',
   danger: 'bg-clay text-paper hover:bg-clay-hover disabled:bg-ink-4',
@@ -56,7 +56,10 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       {children}
       {kbd && !loading && (
         <kbd
-          className={cn('ml-0.5 rounded-[5px] px-1.5 py-px text-[12px] font-semibold leading-4', variant === 'primary' || variant === 'danger' ? 'bg-white/14 text-paper/80' : 'bg-ink/6 text-ink-3')}
+          className={cn(
+            'ml-0.5 rounded-[5px] px-1.5 py-px text-[12px] font-semibold leading-4',
+            variant === 'primary' || variant === 'danger' ? 'bg-white/14 text-paper/80' : variant === 'accent' ? 'bg-on-bright/8' : 'bg-ink/6 text-ink-3',
+          )}
         >
           {kbd}
         </kbd>
@@ -155,6 +158,29 @@ export function Select({ className, children, fullWidth = true, ...rest }: Selec
   );
 }
 
+type OptionValue = string | number;
+/** 各项是字符串、数字，或带 id 与 name 的，只给 of；只带 id 的要写 label；别的 value、label 都要写 */
+type OptionsProps<T> = { of: readonly T[] | null | undefined } & ([T] extends [OptionValue | { id: OptionValue; name: string }]
+  ? { value?: (item: T) => OptionValue; label?: (item: T) => ReactNode }
+  : [T] extends [{ id: OptionValue }]
+    ? { value?: (item: T) => OptionValue; label: (item: T) => ReactNode }
+    : { value: (item: T) => OptionValue; label: (item: T) => ReactNode });
+
+const hasId = (item: unknown): item is { id: OptionValue; name?: string } => typeof item === 'object' && item !== null && 'id' in item;
+
+/** 下拉框里的一组选项；还没取到（undefined）时一项也没有 */
+export function Options<T>(props: OptionsProps<T>) {
+  const { of, value, label }: { of: readonly T[] | null | undefined; value?: (item: T) => OptionValue; label?: (item: T) => ReactNode } = props;
+  return of?.map((item) => {
+    const v = value ? value(item) : hasId(item) ? item.id : String(item);
+    return (
+      <option key={v} value={v}>
+        {label ? label(item) : hasId(item) ? item.name : String(item)}
+      </option>
+    );
+  });
+}
+
 /** 金额输入：左侧 ¥，等宽数字，移动端弹出小数键盘 */
 export const MoneyInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & { invalid?: boolean; large?: boolean }>(function MoneyInput(
   { className, invalid, large, autoFocus, ...rest },
@@ -220,6 +246,31 @@ export function Segmented<T extends string>({
   );
 }
 
+/** 两选一的开关（在用 / 停用、挂牌 / 未挂牌）；offFirst：把「否」那一格放在前面 */
+export function OnOff({
+  value,
+  onChange,
+  on,
+  off,
+  offFirst,
+  disabled,
+  ...rest
+}: {
+  value: boolean;
+  onChange: (on: boolean) => void;
+  on: ReactNode;
+  off: ReactNode;
+  offFirst?: boolean;
+  disabled?: boolean;
+  className?: string;
+  size?: 'sm' | 'md';
+  ariaLabel?: string;
+}) {
+  const yes = { value: 'on' as const, label: on, disabled };
+  const no = { value: 'off' as const, label: off, disabled };
+  return <Segmented value={value ? 'on' : 'off'} onChange={(v) => onChange(v === 'on')} options={offFirst ? [no, yes] : [yes, no]} {...rest} />;
+}
+
 /** 大号确认勾选框（触控友好） */
 export function ConfirmCheck({ checked, onChange, children, tone = 'pine' }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode; tone?: 'pine' | 'clay' }) {
   const id = useId();
@@ -256,7 +307,7 @@ const TONES: Record<Tone, string> = {
   pine: 'bg-pine-soft text-pine',
   moss: 'bg-moss-soft text-moss',
   yuzu: 'bg-yuzu-soft text-yuzu-deep',
-  ember: 'bg-ember-soft text-ember',
+  ember: 'bg-ember-soft text-ember-deep',
   clay: 'bg-clay-soft text-clay',
   lake: 'bg-lake-soft text-lake',
   ink: 'bg-ink text-paper',

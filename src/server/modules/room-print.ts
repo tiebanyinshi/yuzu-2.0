@@ -79,13 +79,37 @@ const OvernightParams = z.object({
   visitId: z.coerce.number('来访编号不正确').int().positive('来访编号不正确'),
 });
 
+/** 这张单打印的时刻（数据库的钟）与营业日 */
+async function printClock(db: Db, deps: Deps) {
+  const [row] = await db<{ now: string }[]>`SELECT now() AS now`;
+  const at = new Date(row!.now);
+  return { at, today: await businessDate(db, deps, at) };
+}
+
+/** 单上的客人称呼：看得到客人的才给；只有手牌号的不重复写 */
+function printName(actor: Actor, v: Parameters<typeof guestName>[0]): string | null {
+  const name = seesGuests(actor) ? guestName(v) : null;
+  return name && name !== `手牌 ${v.tagCode}` ? name : null;
+}
+
+/** 单上的会员档阶：看得到档阶的才给 */
+async function printGrade(db: Db, actor: Actor, memberId: number | null, today: string): Promise<string | null> {
+  if (!seesGrades(actor) || memberId === null) return null;
+  return (await memberGradeBadges(db, [Number(memberId)], today)).get(Number(memberId))?.label ?? null;
+}
+
+/** 单头的房间 */
+const roomHead = (space: { code: string; displayName: string; floorCode: string }, categoryName: string) => ({
+  roomCode: space.code,
+  roomName: space.displayName || space.code,
+  floor: space.floorCode,
+  categoryName,
+});
+
 /** 1. 康美开房单（单间或批量多间） */
 export async function roomOpenForPrint(db: Db, deps: Deps, spaceIds: number[], actor: Actor): Promise<RoomOpenPrintData> {
-  const [nowRow] = await db<{ now: string }[]>`SELECT now() AS now`;
-  const at = new Date(nowRow!.now);
-  const today = await businessDate(db, deps, at);
+  const { at, today } = await printClock(db, deps);
   const facts = await loadRoomFacts(db, today, spaceIds);
-  const showGuests = seesGuests(actor);
   const showGrades = seesGrades(actor);
   const showAmounts = seesAmounts(actor);
   const statusOnly = printStatusOnly(actor);
@@ -103,13 +127,11 @@ export async function roomOpenForPrint(db: Db, deps: Deps, spaceIds: number[], a
     const guests: RoomOpenPrintGuest[] = f.guests.map((g) => {
       const reg = g.registration;
       const badge = g.visit.memberId !== null ? grades.get(Number(g.visit.memberId)) : undefined;
-      const gName = showGuests ? guestName(g.visit) : null;
-      const displayGuest = gName && gName !== `手牌 ${g.visit.tagCode}` ? gName : null;
       return {
         registrationId: reg ? Number(reg.id) : null,
         visitId: Number(g.visit.id),
         tagCode: g.visit.tagCode,
-        guestName: displayGuest,
+        guestName: printName(actor, g.visit),
         memberGradeLabel: badge?.label ?? null,
         sellerNo: statusOnly ? '' : (reg?.sellerNo ?? ''),
         sellerName: statusOnly ? '' : (reg?.sellerName ?? ''),
@@ -169,11 +191,7 @@ export async function roomOpenForPrint(db: Db, deps: Deps, spaceIds: number[], a
 /** 2 & 3. 排队等房凭条（waiting）与排房到号领位单（held） */
 export async function roomWaitForPrint(db: Db, deps: Deps, waitId: number, actor: Actor): Promise<RoomWaitPrintData> {
   const store = currentStoreId();
-  const [nowRow] = await db<{ now: string }[]>`SELECT now() AS now`;
-  const at = new Date(nowRow!.now);
-  const today = await businessDate(db, deps, at);
-  const showGuests = seesWaitGuests(actor);
-  const showGrades = seesGrades(actor);
+  const { at, today } = await printClock(db, deps);
 
   const [metaRow] = await db<{ id: number; createdByName: string; memberId: number | null }[]>`
     SELECT w.id, coalesce(st.display_name, st.username, '康美接待台') AS created_by_name, v.member_id
@@ -183,7 +201,7 @@ export async function roomWaitForPrint(db: Db, deps: Deps, waitId: number, actor
     WHERE w.id = ${waitId} AND w.store_id = ${store} AND w.status IN ('waiting', 'held') AND v.status = 'open'`;
   if (!metaRow) throw notFound('这条排队等房记录已经结束、取消或不存在');
 
-  const [allWaits, rules, vipStates] = await Promise.all([loadWaitViews(db, showGuests), loadRoomCenterRules(db), loadVipQueueStates(db)]);
+  const [allWaits, rules, vipStates] = await Promise.all([loadWaitViews(db, seesWaitGuests(actor)), loadRoomCenterRules(db), loadVipQueueStates(db)]);
   const target = allWaits.find((w) => w.id === waitId);
   if (!target) throw notFound('这条排队等房记录已经结束、取消或不存在');
 
@@ -224,8 +242,6 @@ export async function roomWaitForPrint(db: Db, deps: Deps, waitId: number, actor
     }
   }
 
-  const badge = showGrades && metaRow.memberId !== null ? (await memberGradeBadges(db, [Number(metaRow.memberId)], today)).get(Number(metaRow.memberId)) : undefined;
-
   return {
     id: target.id,
     waitNo: `#W${pad3(target.id)}`,
@@ -235,7 +251,7 @@ export async function roomWaitForPrint(db: Db, deps: Deps, waitId: number, actor
     visitId: target.visitId,
     tagCode: target.tagCode,
     guestName: target.guest,
-    memberGradeLabel: badge?.label ?? null,
+    memberGradeLabel: await printGrade(db, actor, metaRow.memberId, today),
     targetCategoryId: target.targetCategoryId ?? null,
     targetCategoryName: target.targetCategoryName ?? '不限房型',
     itemName: target.itemName,
@@ -255,11 +271,7 @@ export async function roomWaitForPrint(db: Db, deps: Deps, waitId: number, actor
 /** 4. 包房 / 派对房开房单（支持开单即占用的派对房/轰趴房/娱乐室，以及按小时/套餐的「只开房」包房） */
 export async function roomUsageForPrint(db: Db, deps: Deps, spaceId: number, actor: Actor): Promise<RoomUsagePrintData> {
   const store = currentStoreId();
-  const [nowRow] = await db<{ now: string }[]>`SELECT now() AS now`;
-  const at = new Date(nowRow!.now);
-  const today = await businessDate(db, deps, at);
-  const showGuests = seesGuests(actor);
-  const showGrades = seesGrades(actor);
+  const { at, today } = await printClock(db, deps);
   const statusOnly = printStatusOnly(actor);
 
   const facts = await loadRoomFacts(db, today, [spaceId]);
@@ -279,7 +291,6 @@ export async function roomUsageForPrint(db: Db, deps: Deps, spaceId: number, act
 
   if (openUsage) {
     const u = await getUsage(db, Number(openUsage.id));
-    const badge = showGrades && openUsage.memberId !== null ? (await memberGradeBadges(db, [Number(openUsage.memberId)], today)).get(Number(openUsage.memberId)) : undefined;
     const coTags = u.people?.length ? u.people.filter((p) => !p.leftAt).map((p) => p.tagCode) : [u.tagCode];
     let pricingLabel = '不另收房费';
     let feeLabel: string | null = null;
@@ -305,22 +316,18 @@ export async function roomUsageForPrint(db: Db, deps: Deps, spaceId: number, act
       pricingLabel = '按业态计时收费';
     }
 
-    const rawGuestName = openUsage.memberName ?? (openUsage.guestLabel || null);
     const mins = usageMinutes(u, at.getTime());
     return {
       mode: 'usage',
       docNo: u.usageNo,
       spaceId,
-      roomCode: f.space.code,
-      roomName: f.space.displayName || f.space.code,
-      floor: f.space.floorCode,
-      categoryName: cat.name,
+      ...roomHead(f.space, cat.name),
       businessType: f.space.businessType,
       guestsCount: u.guests,
       openedAt: u.openedAt,
       tagCode: u.tagCode,
-      guestName: showGuests && rawGuestName && rawGuestName !== `手牌 ${u.tagCode}` ? rawGuestName : null,
-      memberGradeLabel: badge?.label ?? null,
+      guestName: printName(actor, { ...openUsage, tagCode: u.tagCode }),
+      memberGradeLabel: await printGrade(db, actor, openUsage.memberId, today),
       coTags: [...new Set([u.tagCode, ...coTags])],
       pricingLabel,
       feeLabel,
@@ -341,23 +348,18 @@ export async function roomUsageForPrint(db: Db, deps: Deps, spaceId: number, act
   const feeCard = feeCards.cardOf(f, kind, cat.key);
   const primary = f.guests[0]!;
   const reg = primary.registration;
-  const badge = showGrades && primary.visit.memberId !== null ? (await memberGradeBadges(db, [Number(primary.visit.memberId)], today)).get(Number(primary.visit.memberId)) : undefined;
-  const gName = showGuests ? guestName(primary.visit) : null;
 
   return {
     mode: 'room_only',
     docNo: kmDocNo(today, reg ? Number(reg.id) : spaceId),
     spaceId,
-    roomCode: f.space.code,
-    roomName: f.space.displayName || f.space.code,
-    floor: f.space.floorCode,
-    categoryName: cat.name,
+    ...roomHead(f.space, cat.name),
     businessType: f.space.businessType,
     guestsCount: f.guests.length,
     openedAt: reg?.openedAt ?? at.toISOString(),
     tagCode: primary.visit.tagCode,
-    guestName: gName && gName !== `手牌 ${primary.visit.tagCode}` ? gName : null,
-    memberGradeLabel: badge?.label ?? null,
+    guestName: printName(actor, primary.visit),
+    memberGradeLabel: await printGrade(db, actor, primary.visit.memberId, today),
     coTags: f.guests.map((g) => g.visit.tagCode),
     pricingLabel: feeCard?.status === 'running' ? feeCard.round || '房费计费中' : feeCard?.startText || '按包房规则计费（暂未开始计时）',
     feeLabel: feeCard?.status === 'running' && feeCard.amount > 0 ? formatYuan(feeCard.amount) : null,
@@ -377,12 +379,7 @@ export async function roomUsageForPrint(db: Db, deps: Deps, spaceId: number, act
 
 /** 5. 80mm 留夜确认单（开房勾选「过夜」时系统直打签字联） */
 export async function roomOvernightForPrint(db: Db, deps: Deps, spaceId: number, visitId: number, actor: Actor): Promise<RoomOvernightPrintData> {
-  const [nowRow] = await db<{ now: string }[]>`SELECT now() AS now`;
-  const at = new Date(nowRow!.now);
-  const today = await businessDate(db, deps, at);
-  const showGuests = seesGuests(actor);
-  const showGrades = seesGrades(actor);
-
+  const { at, today } = await printClock(db, deps);
   const facts = await loadRoomFacts(db, today, [spaceId]);
   const f = facts.get(spaceId);
   if (!f) throw notFound('未找到这间房，可能已被移除或不在本店');
@@ -391,8 +388,6 @@ export async function roomOvernightForPrint(db: Db, deps: Deps, spaceId: number,
   if (!guest.registration.overnight) throw notFound('这位客人当前未勾选过夜，无需打印留夜确认单');
 
   const cat = await roomCategoryOf(db, f.space);
-  const badge = showGrades && guest.visit.memberId !== null ? (await memberGradeBadges(db, [Number(guest.visit.memberId)], today)).get(Number(guest.visit.memberId)) : undefined;
-  const gName = showGuests ? guestName(guest.visit) : null;
   const statusOnly = printStatusOnly(actor);
   const items = statusOnly
     ? []
@@ -401,14 +396,11 @@ export async function roomOvernightForPrint(db: Db, deps: Deps, spaceId: number,
   return {
     docNo: kmDocNo(today, Number(guest.registration.id)),
     spaceId,
-    roomCode: f.space.code,
-    roomName: f.space.displayName || f.space.code,
-    floor: f.space.floorCode,
-    categoryName: cat.name,
+    ...roomHead(f.space, cat.name),
     visitId,
     tagCode: guest.visit.tagCode,
-    guestName: gName && gName !== `手牌 ${guest.visit.tagCode}` ? gName : null,
-    memberGradeLabel: badge?.label ?? null,
+    guestName: printName(actor, guest.visit),
+    memberGradeLabel: await printGrade(db, actor, guest.visit.memberId, today),
     openedAt: guest.registration.openedAt,
     businessDate: today,
     itemSummary: items.length ? items.join('、') : '过夜留宿',

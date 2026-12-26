@@ -27,10 +27,10 @@ import { api, errorMessage } from '../../lib/api';
 import { storeToday } from '../../lib/storeTime';
 import { cn, uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { DataTable } from '../../components/DataTable';
-import { Badge, Button, Card, Field, Input, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select, Textarea } from '../../components/ui';
 import { useQuotaWeeks } from './PettyWeeks';
 import { usePettyWrite } from './PettyWrites';
 export { PettyActions } from './PettyStock';
@@ -307,20 +307,12 @@ function PettyDialog({ meta, rules, onClose }: { meta: GfMeta; rules: GfRules; o
         <Field label="费用承担部门" htmlFor="gf-petty-department">
           <Select id="gf-petty-department" value={f.departmentId} onChange={(e) => setF({ ...f, departmentId: e.target.value ? Number(e.target.value) : '' })}>
             <option value="">请选择</option>
-            {meta.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={meta.departments} />
           </Select>
         </Field>
         <Field label="类型" htmlFor="gf-petty-kind">
           <Select id="gf-petty-kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as PettyKind })}>
-            {PETTY_KINDS.map((k) => (
-              <option key={k} value={k}>
-                {PETTY_KIND_LABELS[k]}
-              </option>
-            ))}
+            <Options of={PETTY_KINDS} label={(k) => PETTY_KIND_LABELS[k]} />
           </Select>
         </Field>
         <Field label="供应商" htmlFor="gf-petty-supplier">
@@ -425,29 +417,22 @@ function AdjustDialog({ departments, onClose }: { departments: { id: number; nam
       title="月度额度核定建议"
       description="财总与 CFO 须在生效月前签齐。核准后按所选月份生效。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            loading={write.busy}
-            disabled={!!blocked || write.blocked}
-            onClick={() => write.send('adjust', { departmentId: f.departmentId, month: f.month, dailyCents, monthlyCents, reason: f.reason })}
-          >
-            提交
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          variant="secondary"
+          loading={write.busy}
+          disabled={!!blocked || write.blocked}
+          onClick={() => write.send('adjust', { departmentId: f.departmentId, month: f.month, dailyCents, monthlyCents, reason: f.reason })}
+        >
+          提交
+        </DialogActions>
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="部门">
           <Select value={f.departmentId} onChange={(e) => setF({ ...f, departmentId: e.target.value ? Number(e.target.value) : '' })}>
             <option value="">请选择</option>
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={departments} />
           </Select>
         </Field>
         <Field label="生效月份">

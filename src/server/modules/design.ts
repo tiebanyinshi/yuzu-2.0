@@ -35,6 +35,7 @@ import { blobCorrupt, blobMissing, blobStoreOf, blobUnavailable } from '../lib/b
 import type { Deps } from '../lib/context';
 import { can } from '@shared/permissions';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../lib/errors';
+import { likeContains } from '../lib/like';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
@@ -227,7 +228,7 @@ export async function currentSlots(db: Db): Promise<DesignCurrent> {
 export const DESIGN_PAGE_SIZE = 60;
 
 async function assetsOf(db: Db, ids?: number[], f: { kind?: DesignAssetKind; archived?: boolean; search?: string; beforeId?: number; limit?: number } = {}): Promise<DesignAsset[]> {
-  const like = f.search ? `%${f.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+  const like = f.search ? likeContains(f.search) : null;
   const rows = await db<{ id: number; kind: DesignAssetKind; name: string; tags: string[]; note: string; archivedAt: string | null; createdAt: string; updatedAt: string; versionCount: number }[]>`
     SELECT a.id, a.kind, a.name, a.tags, a.note, a.archived_at, a.created_at, a.updated_at,
            (SELECT count(*)::int FROM design_asset_versions v WHERE v.asset_id = a.id) AS version_count
@@ -446,6 +447,14 @@ async function upload(deps: Deps, rawQuery: unknown, body: unknown, staffId: num
   if (!Buffer.isBuffer(body)) throw badRequest('请直接上传文件内容（Content-Type: application/octet-stream）');
   const file = parseDesignFile(q.kind, body);
   if (q.kind === 'font' && q.assetId === undefined && !q.note) throw unprocessable('DESIGN_FONT_LICENSE', '字体请写授权说明（哪家的、授权范围），商业字体没有授权不要上传');
+  /** 写一版：内容放库外的登记对象、只记对象编号，放库里的带内容 */
+  const insertVersion = async (tx: Tx, assetId: number, versionNo: number, storage: 'db' | 'external') => {
+    const external = storage === 'external';
+    const objectId = external ? await registerBlobObject(tx, { domain: 'design', sha256: file.sha256, sizeBytes: file.bytes.length }) : null;
+    await tx`
+      INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by, storage, object_id)
+      VALUES (${assetId}, ${versionNo}, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${external ? null : file.bytes}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId}, ${storage}, ${objectId})`;
+  };
   const assetId = await withBlobGcSharedLock(deps.sql, async (conn) => {
     let storage: 'db' | 'external' | null = null;
     for (let pass = 0; pass < 2; pass++) {
@@ -476,7 +485,6 @@ async function upload(deps: Deps, rawQuery: unknown, body: unknown, staffId: num
         // 同一个文件的上传排队（Codex 审查）：按内容摘要取事务级咨询锁，查重与新建在同一把锁里——重传、两人同时传同一个文件都只建一份
         await tx`SELECT pg_advisory_xact_lock(hashtext(${`design_sha:${file.sha256}`}))`;
         let id: number;
-        let insertedExternal = false;
         if (q.assetId !== undefined) {
           const [a] = await tx<{ kind: DesignAssetKind; archivedAt: string | null }[]>`SELECT kind, archived_at FROM design_assets WHERE id = ${q.assetId} FOR UPDATE`;
           if (!a) throw notFound('素材不存在');
@@ -490,17 +498,7 @@ async function upload(deps: Deps, rawQuery: unknown, body: unknown, staffId: num
           const [last] = await tx<{ versionNo: number }[]>`SELECT version_no FROM design_asset_versions WHERE asset_id = ${q.assetId} ORDER BY version_no DESC LIMIT 1`;
           id = q.assetId;
           await assertQuota(tx, file.bytes.length, staffId);
-          if (txStorage === 'external') {
-            const objectId = await registerBlobObject(tx, { domain: 'design', sha256: file.sha256, sizeBytes: file.bytes.length });
-            await tx`
-              INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by, storage, object_id)
-              VALUES (${id}, ${(last?.versionNo ?? 0) + 1}, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${null}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId}, 'external', ${objectId})`;
-            insertedExternal = true;
-          } else {
-            await tx`
-              INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by)
-              VALUES (${id}, ${(last?.versionNo ?? 0) + 1}, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${file.bytes}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId})`;
-          }
+          await insertVersion(tx, id, (last?.versionNo ?? 0) + 1, txStorage);
           await tx`UPDATE design_assets SET updated_at = now() WHERE id = ${id}`;
         } else {
           // 同一个文件已经在库里（没归档）：给那一份，不重复建（上传超时后重传也不会多出一份）
@@ -514,17 +512,7 @@ async function upload(deps: Deps, rawQuery: unknown, body: unknown, staffId: num
           const [row] = await tx<{ id: number }[]>`
             INSERT INTO design_assets (kind, name, note, created_by) VALUES (${q.kind}, ${name.slice(0, 60)}, ${q.note ?? ''}, ${staffId}) RETURNING id`;
           id = Number(row!.id);
-          if (txStorage === 'external') {
-            const objectId = await registerBlobObject(tx, { domain: 'design', sha256: file.sha256, sizeBytes: file.bytes.length });
-            await tx`
-              INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by, storage, object_id)
-              VALUES (${id}, 1, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${null}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId}, 'external', ${objectId})`;
-            insertedExternal = true;
-          } else {
-            await tx`
-              INSERT INTO design_asset_versions (asset_id, version_no, sha256, mime, size_bytes, data, width, height, font_family, created_by)
-              VALUES (${id}, 1, ${file.sha256}, ${file.mime}, ${file.bytes.length}, ${file.bytes}, ${file.width}, ${file.height}, ${file.fontFamily}, ${staffId})`;
-          }
+          await insertVersion(tx, id, 1, txStorage);
         }
         await writeAudit(tx, {
           staffId,
@@ -534,7 +522,7 @@ async function upload(deps: Deps, rawQuery: unknown, body: unknown, staffId: num
           detail: { kind: q.kind, mime: file.mime, bytes: file.bytes.length, sha256: file.sha256 },
           ip,
         });
-        return { id, insertedExternal };
+        return { id, insertedExternal: txStorage === 'external' };
       });
       if (outcome) {
         if (outcome.insertedExternal) await cleanupQuarantinedAfterCommit(deps.config, 'design', file.sha256);
@@ -899,8 +887,11 @@ export function registerDesignRoutes(app: FastifyInstance, deps: Deps) {
     const etag = `"dv-${live.versionId}"`;
     reply.header('etag', etag);
     reply.header('accept-ranges', 'bytes');
-    if (req.headers['if-none-match'] === etag) {
+    const typeHeaders = () => {
       for (const [k, val] of Object.entries(assetHeaders(live.mime))) if (k.toLowerCase() !== 'cache-control') reply.header(k, val);
+    };
+    if (req.headers['if-none-match'] === etag) {
+      typeHeaders();
       return reply.code(304).send();
     }
     // If-Range（Codex 审查）：续传带的是上一版的 ETag（中间换了用途）就不按段给，回整份新的，免得两版拼在一起
@@ -911,13 +902,16 @@ export function registerDesignRoutes(app: FastifyInstance, deps: Deps) {
       return reply.code(416).send();
     }
     const [start, end] = range ?? [0, size - 1];
-    if (req.method === 'HEAD') {
-      for (const [k, val] of Object.entries(assetHeaders(live.mime))) if (k.toLowerCase() !== 'cache-control') reply.header(k, val);
+    const contentHeaders = () => {
+      typeHeaders();
       if (range) {
         reply.code(206);
         reply.header('content-range', `bytes ${start}-${end}/${size}`);
       }
       reply.header('content-length', String(end - start + 1));
+    };
+    if (req.method === 'HEAD') {
+      contentHeaders();
       return reply.send();
     }
     const stream = await openDesignStream(
@@ -926,12 +920,7 @@ export function registerDesignRoutes(app: FastifyInstance, deps: Deps) {
       { id: live.versionId, size, storage: v.storage, objectKey: v.objectKey },
       { start, end, whole: !range, staffId: null, via: 'design_public' },
     );
-    for (const [k, val] of Object.entries(assetHeaders(live.mime))) if (k.toLowerCase() !== 'cache-control') reply.header(k, val);
-    if (range) {
-      reply.code(206);
-      reply.header('content-range', `bytes ${start}-${end}/${size}`);
-    }
-    reply.header('content-length', String(end - start + 1));
+    contentHeaders();
     return reply.send(stream);
   });
 }

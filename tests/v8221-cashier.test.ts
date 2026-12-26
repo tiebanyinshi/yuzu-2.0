@@ -9,12 +9,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview, CheckoutDetail } from '../src/shared/checkout';
+import type { CheckoutDetail } from '../src/shared/checkout';
 import type { FrontdeskRules, VisitDetail } from '../src/shared/frontdesk';
 import { DEFAULT_LINE_DISCOUNT_FLOORS, discountedAmount, lineDiscountTierOf, rateLabel, withinFloor } from '../src/shared/line-discount';
 import { createStaff } from '../src/server/modules/staff';
 import { couponLines } from '../src/server/modules/coupon-checkout';
-import { api, balanceOf, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { api, balanceOf, createMember, login, PASSWORD, rechargeBody, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, frontdeskChecksOk, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -23,13 +24,7 @@ let lead = '';
 let itemId = 0;
 let dutyUser = 'zduty';
 
-const enter = async (extra: Record<string, unknown> = {}) => {
-  tagNo += 1;
-  const tagCode = `Z${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male', ...extra }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0] as { id: number; tagCode: string };
-};
+const enter = (extra: Record<string, unknown> = {}) => checkinTag(ctx, seqTag('Z', ++tagNo), extra);
 const post = async (visitId: number, quantity = 1) => {
   const r = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity }], expectedTotal: 59900 * quantity });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -39,12 +34,8 @@ const discount = (who: string, lineId: number, body: Record<string, unknown>) =>
   api<VisitDetail>(ctx.app, who, 'POST', `/api/frontdesk/lines/${lineId}/discount`, { clientKey: randomUUID(), ...body });
 const authorize = (username: string, scope: Record<string, unknown>, who = ctx.clerk) =>
   api(ctx.app, who, 'POST', '/api/auth/authorize', { username, password: PASSWORD, purpose: 'line_discount', scope });
-const preview = async (ids: number[]) => (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -53,8 +44,7 @@ beforeAll(async () => {
   await createStaff(ctx.sql, { username: 'zlead', displayName: '店总丁', role: 'store_manager', password: PASSWORD, mustChangePassword: false });
   duty = await login(ctx.app, dutyUser);
   lead = await login(ctx.app, 'zlead');
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '精油开背', category: '保健', price: 59900 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '精油开背').id;
+  itemId = await addItem(ctx, { name: '精油开背', category: '保健', price: 59900 });
   // 经办人的工号与手机号（员工档案）
   await ctx.sql`INSERT INTO staff_profiles (staff_id, emp_no, phone) VALUES (${ctx.clerkId}, 'QT007', '13800001234') ON CONFLICT (staff_id) DO UPDATE SET emp_no = 'QT007', phone = '13800001234'`;
 });

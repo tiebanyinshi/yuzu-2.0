@@ -22,14 +22,16 @@ import { cashierStayDues } from '../rooms';
 import { roomOvernightOf } from '../room-overnight';
 import { loadSettings } from '../settings';
 import { withSpendQuota } from '../spend-quota';
+import { leaveDiscountsOf } from '../team-leave-discounts';
+import { previewLots } from '../wallet-lots';
 import { memberTicketExtensions } from '../ticket-extensions';
 import { cashierUsageDues, openUsagesOf } from '../usages';
 import { assertNotReused } from './backfill';
 import { activeAdjustmentsOf } from './bill-adjustments';
-import { roundOffPlanOf, serviceFeePlanOf } from './checkout-charges';
+import { lessLeaveDiscounts, roundOffPlanOf, serviceFeePlanOf } from './checkout-charges';
 import { businessDate, loadFrontdeskRules } from './common';
 import { assertVisitNotClosedBy } from './who-did';
-import { groupBuyHoldsOf, lineNetsOf } from './group-buy-holds';
+import { giftRoomOf, groupBuyHoldsOf, lineNetsOf } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
 import { giftCutOf, massageGiftOf } from './massage-gift';
 import { depositsOf } from './tag-deposit-read';
@@ -118,12 +120,18 @@ export async function previewCheckout(
           WHERE id IN ${tx(rows.flatMap((r) => (r.memberId ? [r.memberId] : [])))} ORDER BY id`
       : [];
     // 充值当日的储值额度（8.0.4 需求表 04）：选储值支付时页面显示剩余额度、超了先拦。
-    // 押着的储值押金结账时先退回原卡（撤销那笔消费）再扣：额度也按退回以后的算（8.2.5，Codex 审查）
+    // 押着的储值押金结账时先退回原卡（撤销那笔消费）再扣：额度也按退回以后的算（8.2.5，Codex 审查）。
+    // 团员离场时刷会员卡付的（carried，CX103）不退、直接转到结账单：余额、额度、各批都不加回来
     const reversing = (
       await tx<{ consumptionId: number }[]>`
-        SELECT consumption_id FROM tag_deposits WHERE visit_id IN ${tx(ids)} AND status = 'held' AND consumption_id IS NOT NULL`
+        SELECT consumption_id FROM tag_deposits WHERE visit_id IN ${tx(ids)} AND status = 'held' AND consumption_id IS NOT NULL AND NOT carried`
     ).map((r) => Number(r.consumptionId));
-    const members = await withSpendQuota(tx, memberRows, date, spendRuleOf(await loadSettings(tx)), reversing);
+    const members: CheckoutPreview['members'] = await withSpendQuota(tx, memberRows, date, spendRuleOf(await loadSettings(tx)), reversing);
+    // 按每笔充值分批的会员：带上各批余额，押着的储值押金按退回原卡以后的给；没启用时不带
+    for (const m of members) {
+      const lots = await previewLots(tx, deps.config.timezone, m.id, new Date(), reversing);
+      if (lots) m.lots = lots;
+    }
     // 浴票延迟（v0.7.25 续）：会员的门票在跳档宽限之上多给几分钟（按此刻推算的档阶，与结账时同一算法）
     const extensions = await memberTicketExtensions(
       tx,
@@ -161,7 +169,7 @@ export async function previewCheckout(
     const pickCtx = await loadTicketPick(tx, ids, deps.config.timezone);
     for (const d of deposits) {
       const m = members.find((x) => x.id === d.memberId);
-      if (m && d.split) {
+      if (m && d.split && !d.carried) {
         m.principalBalance += d.split.principal;
         m.bonusBalance += d.split.bonus;
       }
@@ -208,6 +216,7 @@ export async function previewCheckout(
               discount: null as TicketDiscountView | null,
               pick: pickViewOf(pickCtx, r, t, ticketEnd(r, at), graceMinutes),
               gift: null as { amount: number; note: string } | null,
+              leaveCut: null as { amount: number; note: string } | null,
             }
           : null,
         graceMinutes,
@@ -269,6 +278,25 @@ export async function previewCheckout(
     // 按摩礼遇（店主 2026-12-12 至 12-13，massage-gift.ts，与结账同一个算法）：团队套餐算好以后，按每张牌按摩打完折的金额减裸票；
     // 打过折的门票、团队套餐抵到的门票不减，团队套餐与登记的团购券抵掉的按摩算 0。减掉的算进这位客人的单项打折（门票那一行的自动折扣）
     const holds = await groupBuyHoldsOf(tx, ids);
+    const lineNet = await lineNetsOf(
+      tx,
+      rows.map((r) => Number(r.billId)),
+      holds.flatMap((h) => h.lineIds ?? []),
+    );
+    // 团员结账离场时打过的会员折扣（CX104，与结账同一个算法）：照离场时存的落到那几行，算进这位客人的单项打折；折过的门票不再减按摩礼遇
+    const ticketTaken = (v: (typeof visits)[number]) =>
+      !!v.ticket?.discount || (dealPlan.visits.get(Number(v.visitId))?.ticketCovered ?? 0) > 0 || holds.some((h) => h.coverTicket && h.visitId === Number(v.visitId));
+    const leave = await leaveDiscountsOf(
+      tx,
+      visits.map((v) => ({ visitId: Number(v.visitId), ticket: ticketTaken(v) ? 0 : (v.ticket?.amount ?? 0), dealLines: dealPlan.visits.get(Number(v.visitId))?.lineCovered })),
+    );
+    for (const v of visitsOut) {
+      const off = leave.byVisit.get(Number(v.visitId)) ?? 0;
+      if (off === 0) continue;
+      v.lineDiscount += off;
+      if (v.ticket) v.ticket.leaveCut = leave.tickets.get(Number(v.visitId)) ?? null;
+      v.lines = v.lines.map((l) => (leave.byLine.has(Number(l.id)) ? { ...l, discount: leave.byLine.get(Number(l.id))!, discountRule: 'team_member' as const } : l));
+    }
     const gift = await massageGiftOf(
       tx,
       rules.massageGift,
@@ -278,8 +306,9 @@ export async function previewCheckout(
         tagCode: v.tagCode,
         member: v.memberId !== null,
         cards: v.ticket?.pick?.cards ?? null,
-        ticketExcluded: !!v.ticket?.discount || (dealPlan.visits.get(Number(v.visitId))?.ticketCovered ?? 0) > 0,
+        ticketExcluded: !!v.ticket?.discount || (dealPlan.visits.get(Number(v.visitId))?.ticketCovered ?? 0) > 0 || leave.tickets.has(Number(v.visitId)),
         dealCovered: dealPlan.visits.get(Number(v.visitId))?.lineCovered,
+        room: giftRoomOf(holds, Number(v.visitId), v.ticket?.amount ?? 0, lineNet),
       })),
       { holdLineIds: new Set(holds.flatMap((h) => h.lineIds ?? [])), off: opts.massageGift === false },
     );
@@ -294,45 +323,42 @@ export async function previewCheckout(
     // 门店需求 1205-00：手牌结账的服务费（结账时每位客人挂一行）。店主 2026-12-07 CX03 一律折后：这里只给每位客人的计费基数，
     // 收款里的会员折扣、券、次卡、团购券、优惠扣完以后再乘比例（页面与结账都用 @shared/frontdesk-billing checkoutServiceFee），
     // 所以 amount、totalAmount 不含服务费
-    const serviceFee = await serviceFeePlanOf(
-      tx,
-      rules.serviceFeeBp,
-      visits.map((v) => ({
-        visitId: Number(v.visitId),
-        billId: Number(v.billId),
-        ticketNet: v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) - giftCutOf(gift, Number(v.visitId)) : 0,
-        roomFee: v.roomFees.reduce((n, f) => n + f.amount, 0) + (v.stayFees ?? []).reduce((n, f) => n + f.amount, 0) + (v.usageFees ?? []).reduce((n, f) => n + f.amount, 0),
-        mealExtra: (v.ticket?.pick?.mealAmount ?? 0) + (v.ticket?.pick?.leisureAmount ?? 0),
-        dealCovered: dealPlan.visits.get(Number(v.visitId))?.covered ?? [],
-      })),
+    const serviceFee = lessLeaveDiscounts(
+      await serviceFeePlanOf(
+        tx,
+        rules.serviceFeeBp,
+        visits.map((v) => ({
+          visitId: Number(v.visitId),
+          billId: Number(v.billId),
+          ticketNet: v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) - giftCutOf(gift, Number(v.visitId)) : 0,
+          roomFee: v.roomFees.reduce((n, f) => n + f.amount, 0) + (v.stayFees ?? []).reduce((n, f) => n + f.amount, 0) + (v.usageFees ?? []).reduce((n, f) => n + f.amount, 0),
+          mealExtra: (v.ticket?.pick?.mealAmount ?? 0) + (v.ticket?.pick?.leisureAmount ?? 0),
+          dealCovered: dealPlan.visits.get(Number(v.visitId))?.covered ?? [],
+        })),
+      ),
+      leave.byVisit,
     );
     // 团购券收款前登记（8.3.34 I19）：按此刻的明细算每张抵多少；抵掉的明细由 couponLines 排除，抵掉的门票在下面排除（AY12：先减按摩礼遇，团购券抵剩下的）
-    const lineNet = await lineNetsOf(
-      tx,
-      rows.map((r) => Number(r.billId)),
-      holds.flatMap((h) => h.lineIds ?? []),
-    );
     const ticketNet = new Map(visits.map((v) => [Number(v.visitId), v.ticket ? v.ticket.amount - (v.ticket.discount?.discount ?? 0) - giftCutOf(gift, Number(v.visitId)) : 0]));
-    const dueNow = visitsOut.reduce((s, v) => s + v.amount, 0) - lineDiscounts.total - ticketDiscountTotal - dealCoveredTotal - giftTotal;
+    const dueNow = visitsOut.reduce((s, v) => s + v.amount, 0) - lineDiscounts.total - ticketDiscountTotal - dealCoveredTotal - giftTotal - leave.total;
     // 团队套餐的成交价与保底差额不再用团购券（通用代金券）、整单打折（TD10）
     // 5e-4a（JG52 待确认）：一步退房、一步结束要挂的房费不进团购券的抵扣（通用团购券能抵的上限不含它们，与结账同一个口径，Codex #808 P1）
     const oneStepTotal = visitsOut.reduce((n, v) => n + (v.stayFees ?? []).reduce((m, f) => m + f.amount, 0) + (v.usageFees ?? []).reduce((m, f) => m + f.amount, 0), 0);
     const groupBuys = applyGroupBuys(holds, { lineNet, ticketNet, due: dueNow - dealAddTotal - oneStepTotal });
-    // 打过折的门票、团购券抵掉的门票、团队套餐抵到的门票、按摩礼遇减过的门票（AY13）不再用券、次卡、会员折扣、抹零
-    const couponTicket = (v: (typeof visits)[number]) =>
-      v.ticket &&
-      !v.ticket.discount &&
-      !giftCutOf(gift, Number(v.visitId)) &&
-      !holds.some((h) => h.coverTicket && h.visitId === Number(v.visitId)) &&
-      !(dealPlan.visits.get(Number(v.visitId))?.ticketCovered ?? 0)
-        ? v.ticket
-        : null;
+    // 打过折的门票、团购券抵掉的门票、团队套餐抵到的门票、按摩礼遇减过的门票（AY13）、团员离场时折过的门票（CX104）不再用券、次卡、会员折扣、抹零
+    const couponTicket = (v: (typeof visits)[number]) => (v.ticket && !ticketTaken(v) && !giftCutOf(gift, Number(v.visitId)) && !leave.ticketHit.has(Number(v.visitId)) ? v.ticket : null);
+    // 会员折扣另外不打团员离场时他自己付过的门票（没折到的也不打，与 member-discounts.ts 对已挂明细的排除一致）
+    const memberTicket = (v: (typeof visits)[number]) => {
+      const t = leave.ticketPaid.has(Number(v.visitId)) ? null : couponTicket(v);
+      return t ? (withTicketLines([], [{ visitId: v.visitId, typeId: t.typeId, name: t.name, amount: t.amount }])[0] ?? null) : null;
+    };
     // 门店需求 1205-18 自动抹零：抹零的档与能记的行，页面按收款里的优惠用同一个算法算抹多少（@shared/frontdesk-billing）
     const roundOff = await roundOffPlanOf(
       tx,
       rules.roundOff,
       rows.map((r) => Number(r.billId)),
       visits.map((v) => ({ visitId: Number(v.visitId), ticket: couponTicket(v)?.amount ?? 0 })),
+      leave,
     );
     // 会员的券（v0.7.20）：按已挂的明细加上此刻的门票算能抵多少（打过折的门票、团购券抵掉的门票不再用券、次卡、会员折扣）
     const memberIds = members.map((m) => m.id);
@@ -362,7 +388,7 @@ export async function previewCheckout(
                 memberId: v.memberId,
                 memberName: v.memberName ?? '',
                 tagCode: v.tagCode,
-                ticket: couponTicket(v) ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket!.typeId, name: v.ticket!.name, amount: v.ticket!.amount }])[0] ?? null) : null,
+                ticket: memberTicket(v),
               },
             ]
           : [],
@@ -376,7 +402,7 @@ export async function previewCheckout(
               {
                 billId: v.billId,
                 tagCode: v.tagCode,
-                ticket: couponTicket(v) ? (withTicketLines([], [{ visitId: v.visitId, typeId: v.ticket!.typeId, name: v.ticket!.name, amount: v.ticket!.amount }])[0] ?? null) : null,
+                ticket: memberTicket(v),
               },
             ],
       ),
@@ -385,7 +411,7 @@ export async function previewCheckout(
       visits: visitsOut,
       totalAmount: visitsOut.reduce((s, v) => s + v.amount, 0),
       groupDeals: dealGroupViews(dealPlan, ids),
-      lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal + dealCoveredTotal + giftTotal,
+      lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal + dealCoveredTotal + giftTotal + leave.total,
       serviceFeeBp: rules.serviceFeeBp,
       serviceFee,
       roundOff,

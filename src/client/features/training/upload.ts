@@ -4,10 +4,10 @@
 // 发请求以前先把操作编号、文件名大小和传到哪里（文件夹 / 哪份文件的新版本）存进本机并读回核对，存不了就不传；
 // 有了结论（登记好了）才删。刷新、离开页面以后「WCP 设置 → 员工培训」顶上列出没确认的，用原编号、原目标查回或接着传（Codex 审查 e1d8be3）。
 
-import { useSyncExternalStore } from 'react';
 import { TRAINING_CHUNK_BYTES, TRAINING_MAX_BYTES, trainingFileNameProblem, trainingMimeOf } from '@shared/training';
 import { api, ApiError, isRejected, UncertainError } from '../../lib/api';
 import { bytesToBase64 } from '../../lib/import-file';
+import { createKeyedList } from '../../lib/localList';
 
 export interface UploadTarget {
   folderId?: number;
@@ -32,85 +32,20 @@ export interface PendingUpload {
 }
 
 const STORE = 'yuzu.trainingUploads.v1';
-const listeners = new Set<() => void>();
-let cachedRaw: string | null | undefined;
-let cachedList: PendingUpload[] = [];
-
-function readAll(): PendingUpload[] {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(STORE);
-  } catch {
-    raw = null;
-  }
-  if (raw === cachedRaw) return cachedList;
-  cachedRaw = raw;
-  try {
-    const parsed = raw ? (JSON.parse(raw) as PendingUpload[]) : [];
-    cachedList = Array.isArray(parsed) ? parsed : [];
-  } catch {
-    cachedList = [];
-  }
-  return cachedList;
-}
-
-function persist(list: PendingUpload[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(STORE);
-    else localStorage.setItem(STORE, raw);
-    return localStorage.getItem(STORE) === raw;
-  } catch {
-    return false;
-  } finally {
-    listeners.forEach((l) => l());
-  }
-}
+const uploads = createKeyedList(STORE, (_v): _v is PendingUpload => true);
 
 /** 存进本机并读回核对；已经有同一个编号的不动（原目标不变） */
 function savePendingUpload(p: PendingUpload): boolean {
-  const list = readAll();
-  if (list.some((x) => x.key === p.key)) return true;
-  return persist([...list, p]);
+  const list = uploads.readAll();
+  return list.some((x) => x.key === p.key) || uploads.persist([...list, p]);
 }
 
-export function removePendingUpload(key: string) {
-  const list = readAll();
-  if (list.some((x) => x.key === key)) persist(list.filter((x) => x.key !== key));
-}
-
-const subscribe = (l: () => void) => {
-  listeners.add(l);
-  const onStorage = (e: StorageEvent) => e.key === STORE && l();
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(l);
-    window.removeEventListener('storage', onStorage);
-  };
-};
+export const removePendingUpload = uploads.remove;
 
 /** 页面上正由某一行（上传进度、新版本）处理的编号：顶上「没确认的上传」不重复列 */
-const claimed = new Set<string>();
-let claimedVer = 0;
-let snap: { raw: string | null | undefined; ver: number; list: PendingUpload[] } = { raw: undefined, ver: -1, list: [] };
+export const setUploadClaimed = uploads.hide;
 
-export function setUploadClaimed(key: string, on: boolean) {
-  if (on === claimed.has(key)) return;
-  if (on) claimed.add(key);
-  else claimed.delete(key);
-  claimedVer += 1;
-  listeners.forEach((l) => l());
-}
-
-function unclaimed(): PendingUpload[] {
-  const all = readAll();
-  if (snap.raw !== cachedRaw || snap.ver !== claimedVer) snap = { raw: cachedRaw, ver: claimedVer, list: all.filter((p) => !claimed.has(p.key)) };
-  return snap.list;
-}
-
-export function usePendingUploads(): PendingUpload[] {
-  return useSyncExternalStore(subscribe, unclaimed, () => snap.list);
-}
+export const usePendingUploads = uploads.useShown;
 
 /**
  * 整份文件的内容指纹（16 位十六进制）：两个独立的 32 位乘法散列一起算，按 3 MB 一段读。
@@ -180,7 +115,7 @@ export async function uploadTrainingFile(file: File, clientKey: string, target: 
   const nameProblem = trainingFileNameProblem(file.name);
   if (nameProblem) throw new Error(`「${file.name.slice(0, 40)}${file.name.length > 40 ? '…' : ''}」${nameProblem}，请改个名字再传`);
   if (file.size > TRAINING_MAX_BYTES) throw new Error(`「${file.name}」超过 ${TRAINING_MAX_BYTES / 1024 / 1024} MB，视频请先压成 720p 的 MP4`);
-  const saved = readAll().find((x) => x.key === clientKey);
+  const saved = uploads.readAll().find((x) => x.key === clientKey);
   if (saved && (saved.fileName !== file.name || saved.sizeBytes !== file.size)) throw new Error(`选的不是原来那个文件：请选「${saved.fileName}」`);
   // 整份文件的指纹：接着传时内容对不上的不用（服务端也把指纹算进原请求，对不上拒绝）
   const fingerprint = await fileFingerprint(file);

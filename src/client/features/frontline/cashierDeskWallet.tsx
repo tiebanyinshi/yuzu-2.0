@@ -102,7 +102,7 @@ export function CashierDeskNewCard({
  * 结账被拒是因为余额、额度、扣款构成、价格或班次变了（I15 Bug 6）：马上重取结账核对、手牌与班次，不等定时刷新。
  * 防并发 BK18：整单调整、团购券、押金、留下的几张在别处变了的也重取，取回来以后收款区跟着换（usePayFollow）
  */
-const STALE_PAY_CODES = new Set(['INSUFFICIENT_BALANCE', 'RECHARGE_SPEND_CAP', 'SPLIT_CHANGED', 'PRICE_CHANGED', 'SHIFT_CLOSED', 'DEPOSIT_CHANGED', 'STAY_AMOUNT_CHANGED']);
+const STALE_PAY_CODES = new Set(['INSUFFICIENT_BALANCE', 'RECHARGE_SPEND_CAP', 'SPLIT_CHANGED', 'PRICE_CHANGED', 'SHIFT_CLOSED', 'DEPOSIT_CHANGED', 'DEPOSIT_CARRY_REQUIRED', 'STAY_AMOUNT_CHANGED']);
 const STALE_PAY_PREFIX = /^(ADJUSTMENT|GROUP_BUY)_/;
 export function useStalePayRefresh(state: OpState) {
   const qc = useQueryClient();

@@ -18,12 +18,13 @@ import {
   type TrainingSearchItem,
 } from '@shared/training';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, OnOff, Options, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { trainingKeys, useTrainingFiles, useTrainingFolders } from './TrainingPages';
 import { cancelPendingUpload, checkPendingUpload, setUploadClaimed, uploadTrainingFile, usePendingUploads, type PendingUpload, type UploadTarget } from './upload';
@@ -263,28 +264,20 @@ function PendingUploadRow({ p }: { p: PendingUpload }) {
   const toast = useToast();
   const input = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<'open' | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, submit } = useSubmit();
   const [progress, setProgress] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const done = async () => {
     toast({ tone: 'success', title: `「${p.fileName}」已登记好` });
     await qc.invalidateQueries({ queryKey: ['training'] });
   };
-  const check = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const check = () =>
+    submit(async () => {
       const st = await checkPendingUpload(p);
       if (st === 'done') await done();
       else if (st === 'cancelled') toast({ tone: 'info', title: `「${p.fileName}」已经确认不传了` });
       else if (st === 'expired') toast({ tone: 'info', title: `「${p.fileName}」上传已超过 7 天过期（未登记）`, body: '如需上传请重新选文件' });
       else setStatus('open');
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const [cancelling, setCancelling] = useState(false);
   // 不传了：服务端作废登记（与「完成」互斥）以后才删本机记录；其实已经登记好了的按登记好了算
   const cancel = async () => {
@@ -357,13 +350,10 @@ function FolderDialog({ folder, taken, onClose, onSaved }: { folder: TrainingFol
   const [sort, setSort] = useState(String(folder?.sort ?? 200));
   const [active, setActive] = useState(folder?.active ?? true);
   const [dept, setDept] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, submit } = useSubmit();
   const freeDepts = ORG_DEPARTMENTS.filter((d) => !taken.some((f) => f.departmentKey === d.key));
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    submit(async () => {
       const saved = folder
         ? await sendTrainingOp<TrainingFolder>({
             key: uuid(),
@@ -385,26 +375,16 @@ function FolderDialog({ folder, taken, onClose, onSaved }: { folder: TrainingFol
       await qc.invalidateQueries({ queryKey: trainingKeys.folders });
       toast({ tone: 'success', title: folder ? `文件夹「${saved.name}」已保存` : `已新建文件夹「${saved.name}」` });
       onSaved(saved);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
       onClose={onClose}
       title={folder ? `修改文件夹 · ${folder.name}` : '新建部门文件夹'}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!name.trim()} onClick={save} data-testid="training-folder-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} loading={busy} disabled={!name.trim()} onClick={save} data-testid="training-folder-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="space-y-4">
@@ -415,11 +395,7 @@ function FolderDialog({ folder, taken, onClose, onSaved }: { folder: TrainingFol
           <Field label="对应的部门" hint="选了只有这个部门的员工看得到；不选 = 新的部门或小组，所有员工都看得到">
             <Select value={dept} onChange={(e) => setDept(e.target.value)} aria-label="对应的部门">
               <option value="">不对应（所有员工都看得到）</option>
-              {freeDepts.map((d) => (
-                <option key={d.key} value={d.key}>
-                  {d.name}
-                </option>
-              ))}
+              <Options of={freeDepts} value={(d) => d.key} label={(d) => d.name} />
             </Select>
           </Field>
         )}
@@ -428,14 +404,7 @@ function FolderDialog({ folder, taken, onClose, onSaved }: { folder: TrainingFol
         </Field>
         {folder && folder.kind !== 'public' && (
           <Field label="启用">
-            <Segmented
-              value={active ? 'on' : 'off'}
-              onChange={(v) => setActive(v === 'on')}
-              options={[
-                { value: 'on', label: '启用' },
-                { value: 'off', label: '停用（员工看不到）' },
-              ]}
-            />
+            <OnOff value={active} onChange={setActive} on="启用" off="停用（员工看不到）" />
           </Field>
         )}
         {error && <Notice tone="error" title={error} />}
@@ -653,12 +622,9 @@ function FileInfo({ detail, folders, onSaved }: { detail: TrainingFileDetail; fo
     setSort(String(f.sort));
     setBase(f.version);
   }, [f, base]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const { busy, error, submit } = useSubmit();
+  const save = () =>
+    submit(async () => {
       await sendTrainingOp({
         key: uuid(),
         method: 'PUT',
@@ -668,12 +634,7 @@ function FileInfo({ detail, folders, onSaved }: { detail: TrainingFileDetail; fo
       });
       resync.current = true;
       await onSaved();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <div className="space-y-4" data-testid="training-file-info">
       <Field label="标题">
@@ -685,25 +646,14 @@ function FileInfo({ detail, folders, onSaved }: { detail: TrainingFileDetail; fo
       <div className="grid gap-4 sm:grid-cols-3">
         <Field label="文件夹">
           <Select value={folderId} onChange={(e) => setFolderId(Number(e.target.value))} aria-label="文件夹">
-            {folders.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-              </option>
-            ))}
+            <Options of={folders} />
           </Select>
         </Field>
         <Field label="排序" hint="小的在前">
           <Input value={sort} onChange={(e) => setSort(e.target.value)} inputMode="numeric" className="num" />
         </Field>
         <Field label="状态">
-          <Segmented
-            value={active ? 'on' : 'off'}
-            onChange={(v) => setActive(v === 'on')}
-            options={[
-              { value: 'on', label: '上架' },
-              { value: 'off', label: '下架' },
-            ]}
-          />
+          <OnOff value={active} onChange={setActive} on="上架" off="下架" />
         </Field>
       </div>
       {error && <Notice tone="error" title={error} />}

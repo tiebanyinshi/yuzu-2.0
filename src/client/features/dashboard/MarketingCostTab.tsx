@@ -9,6 +9,7 @@ import { USAGE_GROUP_LABELS, USAGE_GROUPS, type UsageGroup } from '@shared/coupo
 import { GIFT_OUT_NEEDS_ACTION, GIFT_OUT_STATUS_LABELS, GIFT_OUT_STATUSES, type CostParam, type GiftOutStatus, type MarketingCost } from '@shared/marketing-cost';
 import { centsToInput, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
+import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
 import { useSession } from '../../lib/session';
 import { downloadUrl } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
@@ -189,7 +190,7 @@ function ServiceCostCard({ report }: { report: MarketingCost }) {
   const toast = useToast();
   const params = useQuery({ queryKey: costKeys.params, queryFn: () => api.get<CostParam[]>('/api/marketing-cost/params') });
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const usesOf = new Map(report.services.rows.map((r) => [r.benefitId, r]));
   const save = async (p: CostParam) => {
     if (!editing) return;
@@ -199,17 +200,12 @@ function ServiceCostCard({ report }: { report: MarketingCost }) {
       toast({ tone: 'error', title: '测算单价请填金额（最多两位小数），不测算就留空' });
       return;
     }
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.put<CostParam>(`/api/marketing-cost/params/${p.benefitId}`, { unitCost: cents });
       setEditing(null);
       await qc.invalidateQueries({ queryKey: costKeys.all });
       toast({ tone: 'success', title: `${p.name}：测算单价已保存` });
-    } catch (error) {
-      toast({ tone: 'error', title: errorMessage(error) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Card className="space-y-3 p-5" data-testid="marketing-cost-service-card">
@@ -290,22 +286,17 @@ function ServiceCostCard({ report }: { report: MarketingCost }) {
 function GiftOutsCard({ report }: { report: MarketingCost }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const [busy, setBusy] = useState<number | null>(null);
+  const { busy, submit } = useKeyedSubmit<number>((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const retry = async (id: number) => {
-    setBusy(id);
-    try {
+    await submit(id, async () => {
       const r = await api.post<{ status: GiftOutStatus | null }>(`/api/gift-outs/${id}/retry`, {});
       toast(
         r.status && GIFT_OUT_NEEDS_ACTION.includes(r.status)
           ? { tone: 'error', title: `还是没成功：${GIFT_OUT_STATUS_LABELS[r.status]}`, body: '看看库存够不够、物料与仓有没有停用，处理后再重试' }
           : { tone: 'success', title: r.status ? GIFT_OUT_STATUS_LABELS[r.status] : '已处理' },
       );
-    } catch (error) {
-      toast({ tone: 'error', title: errorMessage(error) });
-    } finally {
-      setBusy(null);
-      await qc.invalidateQueries({ queryKey: costKeys.all });
-    }
+    });
+    await qc.invalidateQueries({ queryKey: costKeys.all });
   };
   const counts = GIFT_OUT_STATUSES.filter((s) => report.giftOuts.counts[s]);
   return (

@@ -30,29 +30,30 @@ import { generateTempPassword, hashPassword } from '../../auth/password';
 import { loadRoleOverrides } from '../../auth/role-permissions';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { attachment } from '../../lib/csv';
 import { conflict, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { readSheet } from '../../lib/sheet-read';
+import { badRows } from '../../lib/sheet-upload';
 import { currentStoreId } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { buildWorkbook, type WbSheet, type WbValidation } from '../../lib/xlsx';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { replyOnce, replyXlsx } from '../../lib/replies';
 import { createStaff, lockPosition } from '../staff';
 
 const canImport = guardAny('hr.org', 'staff.manage');
 const TITLE = '员工批量开通';
 
-const FileInput = z
+/** 员工表格（批量开通、按表覆盖档案共用）：预览只交文件，写入再带操作编号 */
+export const FileInput = z
   .object({
     fileName: z.string().trim().min(1, '缺少文件名').max(200),
     csv: z.string().max(3_000_000).optional(),
     xlsxBase64: z.string().max(4_000_000).optional(),
   })
   .refine((f) => (f.csv === undefined) !== (f.xlsxBase64 === undefined), '请选择一个表格文件（.xlsx 或 .csv）');
-const ApplyInput = FileInput.and(z.object({ clientKey: z.uuid('操作编号格式不正确') }));
+export const ApplyInput = FileInput.and(z.object({ clientKey: z.uuid('操作编号格式不正确') }));
 
 /**
  * 能开账号的部门（按组织架构里现在的名字认，改了名的按新名字；写键也认）：下设负责人与员工的部门（技术支持部除外）、新建的部门、总经办。
@@ -217,7 +218,7 @@ let importBusy = false;
 async function applyLocked(deps: Deps, f: z.infer<typeof ApplyInput>, requestHash: string, actor: Actor, ip?: string): Promise<StaffImportResult> {
   const { sql } = deps;
   const draft = await plan(sql, f, actor);
-  if (draft.issueCount) throw invalid(draft);
+  if (draft.issueCount) throw badRows(draft.rows, '开通');
   const secrets: { password: string; hash: string }[] = [];
   for (let i = 0; i < draft.rows.length; i += 1) {
     const password = generateTempPassword();
@@ -225,19 +226,14 @@ async function applyLocked(deps: Deps, f: z.infer<typeof ApplyInput>, requestHas
   }
 
   const passwords = new Map<number, string>();
-  const outcome = await sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'oa_staff_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新选择文件');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'oa_staff_import', erpOpAbandoned);
+  const outcome = await withTx(sql, async (tx) => {
+    const op = { key: f.clientKey, type: 'oa_staff_import', requestHash, staffId: actor.id } as const;
+    const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新选择文件' });
+    if (done !== null) return { id: done, replayed: true };
     // 几次批量开通串行：在锁里按库里现在的样子再核对一遍（预览之后别人可能刚建了同名的账号）
     await tx`SELECT pg_advisory_xact_lock(hashtextextended('oa_staff_import', 0))`;
     const p = await plan(tx, f, actor);
-    if (p.issueCount) throw invalid(p);
+    if (p.issueCount) throw badRows(p.rows, '开通');
     // 这一批用到的岗位还在（新建的部门可以删，岗位跟着删；8.2.41），按键的顺序加共享锁
     for (const position of [...new Set(p.rows.map((x) => x.position!))].sort()) await lockPosition(tx, position);
     const storeId = currentStoreId();
@@ -266,7 +262,7 @@ async function applyLocked(deps: Deps, f: z.infer<typeof ApplyInput>, requestHas
       INSERT INTO oa_staff_imports (client_key, file_name, file_sha256, staff_ids, created_by)
       VALUES (${f.clientKey}, ${f.fileName}, ${p.sha256}, ${ids}, ${actor.id}) RETURNING id`;
     const importId = Number(imp!.id);
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'oa_staff_import', ${requestHash}, ${importId}, ${actor.id})`;
+    await saveErpOp(tx, op, importId);
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'oa_staff_imported',
@@ -278,18 +274,6 @@ async function applyLocked(deps: Deps, f: z.infer<typeof ApplyInput>, requestHas
     return { id: importId, replayed: false };
   });
   return importResult(sql, outcome.id, outcome.replayed, outcome.replayed ? undefined : passwords);
-}
-
-function invalid(p: StaffImportPreview) {
-  const bad = p.rows.filter((x) => x.issues.length);
-  return unprocessable(
-    'IMPORT_INVALID',
-    `有 ${bad.length} 行要先改好才能开通：${bad
-      .slice(0, 3)
-      .map((x) => `第 ${x.row} 行 ${x.issues[0]}`)
-      .join('；')}`,
-    { rows: bad.map((x) => ({ row: x.row, issues: x.issues })) },
-  );
 }
 
 const COLUMN_HOW: Record<(typeof STAFF_IMPORT_COLUMNS)[number], { width: number; how: string; example: string }> = {
@@ -351,17 +335,10 @@ export async function staffImportTemplate(db: Db): Promise<Buffer> {
 
 export function registerOaStaffImportRoutes(app: FastifyInstance, deps: Deps) {
   const bodyLimit = 5_000_000;
-  app.get('/api/oa/employees/import/template', { preHandler: canImport }, async (_req, reply) => {
-    attachment(reply, '员工批量开通模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(await staffImportTemplate(deps.sql));
-  });
+  app.get('/api/oa/employees/import/template', { preHandler: canImport }, async (_req, reply) => replyXlsx(reply, '员工批量开通模板.xlsx', await staffImportTemplate(deps.sql)));
   app.post('/api/oa/employees/import/preview', { preHandler: canImport, bodyLimit }, async (req): Promise<StaffImportPreview> => {
     const { sha256: _sha, ...preview } = await plan(deps.sql, parse(FileInput, req.body), req.actor);
     return preview;
   });
-  app.post('/api/oa/employees/import', { preHandler: canImport, bodyLimit }, async (req, reply) => {
-    const r = await applyImport(deps, req.body, req.actor, req.ip);
-    if (!r.replayed) reply.code(201);
-    return r;
-  });
+  app.post('/api/oa/employees/import', { preHandler: canImport, bodyLimit }, async (req, reply) => replyOnce(reply, await applyImport(deps, req.body, req.actor, req.ip)));
 }

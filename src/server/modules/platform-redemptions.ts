@@ -17,6 +17,7 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { cents, idParam, parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
@@ -79,57 +80,41 @@ export async function registerRedemption(deps: Deps, raw: RedemptionInputData, c
   if (redeemedAt.getTime() < now.getTime() - platformBackfillDays * 86_400_000) throw unprocessable('PLATFORM_TIME', `只能补登记 ${platformBackfillDays} 天以内的核销`);
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest(payload);
-  const replay = async (db: Db) => {
-    const [p] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM platform_redemptions WHERE client_key = ${key}`;
-    if (!p) return null;
-    if (p.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔补登记，请刷新页面后重新填写');
-    return Number(p.id);
-  };
-  try {
-    const out = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, key, 'platform_redemption', erpOpAbandoned);
-      const prior = await replay(tx);
-      if (prior !== null) return { id: prior, replayed: true };
-      await lockPlatformCode(tx, input.platform, input.code);
-      const label = `${COUPON_PLATFORM_LABELS[input.platform]}券码 ${input.code}`;
-      const dup = await redemptionOfCode(tx, input.platform, input.code);
-      if (dup) throw conflict('PLATFORM_CODE_USED', `${label} 已经补登记过（${dup}）`);
-      // 平台验券（8.0.21）：验过、还没用的券不用补登记（撤销核销，或在验券记录上「转补录」）
-      const [verified] = await tx<{ id: number }[]>`SELECT id FROM platform_verifications WHERE platform = ${input.platform} AND code = ${input.code} AND status IN ('verifying', 'verified')`;
-      if (verified) throw conflict('PLATFORM_CODE_USED', `${label} 是在前台验券核销的：没结账的请在「已验券没结账」里撤销核销或转补录`);
-      const [used] = await tx<{ checkoutNo: string }[]>`
+  const find = (db: Db) => hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM platform_redemptions WHERE client_key = ${key}`, requestHash, '该操作编号已用于另一笔补登记，请刷新页面后重新填写');
+  const op = { key, type: 'platform_redemption', find, unique: ['platform_redemptions_client_key_key'] } as const;
+  const { id, replayed } = await submitOnce(deps.sql, op, async (tx) => {
+    await lockPlatformCode(tx, input.platform, input.code);
+    const label = `${COUPON_PLATFORM_LABELS[input.platform]}券码 ${input.code}`;
+    const dup = await redemptionOfCode(tx, input.platform, input.code);
+    if (dup) throw conflict('PLATFORM_CODE_USED', `${label} 已经补登记过（${dup}）`);
+    // 平台验券（8.0.21）：验过、还没用的券不用补登记（撤销核销，或在验券记录上「转补录」）
+    const [verified] = await tx<{ id: number }[]>`SELECT id FROM platform_verifications WHERE platform = ${input.platform} AND code = ${input.code} AND status IN ('verifying', 'verified')`;
+    if (verified) throw conflict('PLATFORM_CODE_USED', `${label} 是在前台验券核销的：没结账的请在「已验券没结账」里撤销核销或转补录`);
+    const [used] = await tx<{ checkoutNo: string }[]>`
         SELECT c.checkout_no FROM group_buy_coupons g JOIN checkouts c ON c.id = g.checkout_id
         WHERE g.platform = ${input.platform} AND g.code = ${input.code} AND g.status = 'active'`;
-      if (used) throw conflict('PLATFORM_CODE_USED', `${label} 已在前台结账时登记过（结账单 ${used.checkoutNo}），不用再补登记`);
-      const settings = await loadSettings(tx);
-      const date = businessDateOf(redeemedAt, deps.config.timezone, settings.businessDayStartHour);
-      const no = await nextDocNo(tx, 'platform_redemption', 'PT', date);
-      const [row] = await tx<{ id: number }[]>`
+    if (used) throw conflict('PLATFORM_CODE_USED', `${label} 已在前台结账时登记过（结账单 ${used.checkoutNo}），不用再补登记`);
+    const settings = await loadSettings(tx);
+    const date = businessDateOf(redeemedAt, deps.config.timezone, settings.businessDayStartHour);
+    const no = await nextDocNo(tx, 'platform_redemption', 'PT', date);
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO platform_redemptions (redemption_no, platform, code, deal_name, face_value, settle_amount, guests, redeemed_at, business_date, note,
                                           registered_by, registered_at, client_key, request_hash)
         VALUES (${no}, ${input.platform}, ${input.code}, ${input.dealName}, ${input.faceValue}, ${settle}, ${input.guests}, ${redeemedAt}, ${date}, ${input.note},
                 ${ctx.actor.id}, ${now}, ${key}, ${requestHash})
         RETURNING id`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'platform_redemption',
-        targetType: 'platform_redemption',
-        targetId: row!.id,
-        detail: { docNo: no, platform: input.platform, code: input.code, dealName: input.dealName, faceValue: input.faceValue, settleAmount: settle },
-        ip: ctx.ip,
-        businessDate: date,
-      });
-      return { id: Number(row!.id), replayed: false };
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'platform_redemption',
+      targetType: 'platform_redemption',
+      targetId: row!.id,
+      detail: { docNo: no, platform: input.platform, code: input.code, dealName: input.dealName, faceValue: input.faceValue, settleAmount: settle },
+      ip: ctx.ip,
+      businessDate: date,
     });
-    return { redemption: await getRedemption(deps.sql, out.id), replayed: out.replayed };
-  } catch (error) {
-    if (isUniqueViolation(error, 'platform_redemptions_client_key_key')) {
-      const id = await replay(deps.sql);
-      if (id !== null) return { redemption: await getRedemption(deps.sql, id), replayed: true };
-    }
-    throw error;
-  }
+    return Number(row!.id);
+  });
+  return { redemption: await getRedemption(deps.sql, id), replayed };
 }
 
 const VoidInput = z.object({ reason: z.string('请填写原因').trim().min(2, '请填写原因（至少 2 个字）').max(200, '原因最多 200 字') });

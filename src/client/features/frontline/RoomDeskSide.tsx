@@ -15,13 +15,15 @@ import { ROOM_STATUS_LABELS, asksOvernight, elapsedText, type RoomCard as Room, 
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { CLEAN_MODE_LABELS, vipText } from '@shared/room-center-1211';
 import { usageGuestText, usageOthers } from '@shared/usages';
+import { KeyChip } from './deskKit';
 import { RoomUsageRoster, type RosterAct } from './RoomUsageRoster';
 import { rosterFits } from './roomDeskRoster';
 import { canJoinPriorityProtection, PRIORITY_PROTECT_MINUTES, waitedMinutesAt } from '@shared/vip-priority-queue';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { keyed } from '../../lib/keysMode';
 import { Money } from '../../components/Money';
-import { Badge, Button, Kbd, Notice } from '../../components/ui';
+import { Badge, Button, Kbd } from '../../components/ui';
+import { DishBlockedNotice } from '../dining/DishBlockedNotice';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { PrintButton } from '../print/PrintButton';
@@ -32,7 +34,7 @@ import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { useRoomHistory } from './roomQueries';
 import { RoomCard } from './RoomCard';
 import { bookingFits, type ResumeAt } from './roomDeskMerge';
-import { capacityText } from './roomDeskCrm';
+import { bookedWho, capacityText } from './roomDeskCrm';
 import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, orderVoidTitle, overdueOf, partyLeadActs, roomName, sessionText, sessionsOf, techLabel, type DeskKey, type GuestSession } from './roomDeskModel';
 import { kindOf, kindPositionOf, queueKindsOf } from './clockDeskModel';
 
@@ -333,8 +335,8 @@ export function RoomDetailBox({
         )}
         {room.booking && (
           <li data-testid="room-detail-booking">
-            今天 {formatTime(room.booking.startsAt)}–{formatTime(room.booking.endsAt)} 已预订：{room.booking.guest} · {room.booking.guests} 人 · {room.booking.bookingNo}。
-            客人到店时在预约看板点「到店」；现在给别的客人用，注意别和预约的时间撞上。
+            今天 {formatTime(room.booking.startsAt)}–{formatTime(room.booking.endsAt)} {room.booking.bookingNo ? `已预订：${room.booking.guest}` : bookedWho(room.booking)} · {room.booking.guests} 人
+            {room.booking.bookingNo && ` · ${room.booking.bookingNo}`}。 客人到店时在预约看板点「到店」；现在给别的客人用，注意别和预约的时间撞上。
             {canBook ? (
               <Link to="/crm/bookings" className="ml-1 font-semibold text-pine underline-offset-2 hover:underline" data-testid="room-detail-booking-go">
                 去预约看板
@@ -674,7 +676,7 @@ export const TechBox = memo(function TechBox({
                       {techLabel(t)}
                       {kindOf(t) !== k && <span className="ml-1 text-[12px] text-ink-3">兼</span>}
                       {t.busy && vipSessions?.has(t.busy.sessionId) && (
-                        <span className="ml-1 rounded bg-ember-soft px-1 text-[12px] font-bold text-ember" data-testid={`tech-vip-${t.techNo}`}>
+                        <span className="ml-1 rounded bg-ember-soft px-1 text-[12px] font-bold text-ember-deep" data-testid={`tech-vip-${t.techNo}`}>
                           VIP
                         </span>
                       )}
@@ -764,18 +766,7 @@ export const KeyButtons = memo(function KeyButtons({ keys }: { keys: DeskKey[] }
   return (
     <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex nokeys:!hidden" data-testid="room-fkeys">
       {keys.map((k) => (
-        <button
-          key={k.key}
-          type="button"
-          onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
-          className={cn(
-            'tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-            k.st === 'ok' ? 'text-ink-2' : 'text-ink-4',
-          )}
-          title={k.st === 'wait' ? '暂未开放' : undefined}
-        >
-          <Kbd>{k.key}</Kbd> {k.name}
-        </button>
+        <KeyChip key={k.key} k={k} tone={k.st === 'ok' ? 'text-ink-2' : 'text-ink-4'} className="tap relative" title={k.st === 'wait' ? '暂未开放' : undefined} />
       ))}
     </div>
   );
@@ -888,7 +879,7 @@ export function HotelPending<T>({ op, onResolved }: { op: ReturnType<typeof useF
   return (
     <>
       <PendingPanel op={op} onResolved={onResolved} />
-      {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
+      <DishBlockedNotice state={op.state} from="房态" />
     </>
   );
 }

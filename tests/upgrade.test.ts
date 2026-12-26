@@ -55,7 +55,10 @@ beforeAll(async () => {
   // 储值退回、合并（v0.7.26，047 才有）：余额流水多两列
   await sql`ALTER TABLE ledger_entries ADD COLUMN member_refund_id bigint, ADD COLUMN member_merge_id bigint`;
   await sql`ALTER TABLE consumptions ADD COLUMN checkout_id bigint`;
-  await sql`CREATE TABLE bonus_lots (id bigserial PRIMARY KEY, member_id bigint, source text, recharge_id bigint, amount bigint, remaining bigint, expires_at timestamptz, created_at timestamptz)`;
+  // 现版本记账看会员的储值分没分批、赠金批次属于哪一批、消费单记折扣省了多少（1127 才有）：写入期间临时加列，迁移前删掉
+  await sql`ALTER TABLE members ADD COLUMN wallet_lots_at timestamptz`;
+  await sql`ALTER TABLE consumptions ADD COLUMN discount_saved bigint`;
+  await sql`CREATE TABLE bonus_lots (id bigserial PRIMARY KEY, member_id bigint, source text, recharge_id bigint, amount bigint, remaining bigint, expires_at timestamptz, created_at timestamptz, wallet_lot_id bigint)`;
   // 现版本消费时算充值当日的储值额度（8.0.4，默认 70%），撤销退回的钱要减去随即作废的赠金、会查过期单（012 才有）：写入期间临时建空表，迁移前删掉
   await sql`CREATE TABLE bonus_expiries (id bigserial PRIMARY KEY, member_id bigint, amount bigint, reversal_id bigint)`;
   await sql`CREATE TABLE checkouts (id bigserial PRIMARY KEY, checkout_no text, status text)`;
@@ -107,6 +110,8 @@ beforeAll(async () => {
   await sql`ALTER TABLE ledger_entries DROP COLUMN opening_id`;
   await sql`ALTER TABLE ledger_entries DROP COLUMN member_refund_id, DROP COLUMN member_merge_id`;
   await sql`ALTER TABLE consumptions DROP COLUMN checkout_id`;
+  await sql`ALTER TABLE members DROP COLUMN wallet_lots_at`;
+  await sql`ALTER TABLE consumptions DROP COLUMN discount_saved`;
   await sql`DROP TABLE bonus_lots`;
   await sql`DROP TABLE bonus_expiries`;
   await sql`DROP TABLE checkouts`;

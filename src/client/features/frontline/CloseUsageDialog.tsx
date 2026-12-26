@@ -16,8 +16,9 @@ import { formatTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice } from '../../components/ui';
-import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
+import { PendingPanel } from '../frontdesk/pending';
 import { roomsKey } from '../../lib/rooms';
+import { useUsageOp } from './usageOps';
 
 type UsageSpace = Pick<FloorMapSpace, 'id' | 'code' | 'displayName' | 'businessType' | 'capacity'>;
 
@@ -60,13 +61,7 @@ function CloseUsageDialog({
   const toast = useToast();
   const [reason, setReason] = useState('');
   const type = mode === 'end' ? 'usage_end' : 'usage_cancel';
-  const op = useFrontdeskOp<UsageDetail>({
-    type,
-    visitId: null,
-    usageId: usage.id,
-    staffName: session.staff.displayName,
-    pick: (found) => (found.type === type ? found.usage : null),
-  });
+  const op = useUsageOp(type, { usageId: usage.id }, session.staff.displayName);
   const minutes = usageMinutes({ openedAt: usage.openedAt, closedAt: null }, Date.now());
   const catalogFee = usage.catalog ? partyRoomFee(usage.catalog.tiers, minutes, usage.catalog.graceMinutes) : null;
   const ok = mode === 'end' || reason.trim().length >= 2;
@@ -177,13 +172,7 @@ function CloseUsageDialog({
  */
 function PayerLeave({ usage, people, onDone }: { usage: FloorMapUsage; people: NonNullable<UsageDetail['people']>; onDone: (u: UsageDetail) => void }) {
   const session = useSession();
-  const op = useFrontdeskOp<UsageDetail>({
-    type: 'usage_guest',
-    visitId: null,
-    usageId: usage.id,
-    staffName: session.staff.displayName,
-    pick: (found) => (found.type === 'usage_guest' ? found.usage : null),
-  });
+  const op = useUsageOp('usage_guest', { usageId: usage.id }, session.staff.displayName);
   const payer = people.find((p) => p.payer && p.leftAt === null);
   const others = people.filter((p) => !p.payer && p.leftAt === null);
   if (!payer || others.length === 0) return null;
@@ -223,13 +212,7 @@ function PrimaryMove({ usage, people, onDone }: { usage: FloorMapUsage; people: 
   const session = useSession();
   const qc = useQueryClient();
   const toast = useToast();
-  const op = useFrontdeskOp<UsageDetail>({
-    type: 'usage_guest',
-    visitId: null,
-    usageId: usage.id,
-    staffName: session.staff.displayName,
-    pick: (found) => (found.type === 'usage_guest' ? found.usage : null),
-  });
+  const op = useUsageOp('usage_guest', { usageId: usage.id }, session.staff.displayName);
   const primary = people.find((p) => p.payer && p.leftAt === null);
   const others = people.filter((p) => !p.payer && p.leftAt === null);
   if (!primary || others.length === 0) return null;

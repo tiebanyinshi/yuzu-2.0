@@ -36,7 +36,7 @@ export async function poLineBreakdowns(db: Db, poStatus: string, lines: LineKey[
     GROUP BY l.po_line_id, d.id ORDER BY d.doc_date, d.id`;
   const issues = await db<(PoLineIssueRef & { poLineId: number })[]>`
     SELECT x.po_line_id, v.id, v.doc_no, v.doc_date::text AS doc_date, r.id AS request_id, r.doc_no AS request_no,
-           (v.dept_signed_at IS NOT NULL OR v.warehouse_id IS NULL) AS signed,
+           (v.dept_signed_at IS NOT NULL OR v.warehouse_id IS NULL OR v.doc_type = 'receipt') AS signed,
            coalesce((SELECT sum(dl.qty_milli) FROM inv_doc_lines dl WHERE dl.doc_id = v.id AND dl.material_id = pl.material_id), 0)::bigint AS qty_milli
     FROM request_line_issues i JOIN inv_docs v ON v.id = i.inv_doc_id
     JOIN purchase_order_line_requests x ON x.request_line_id = i.request_line_id
@@ -53,13 +53,8 @@ export async function poLineBreakdowns(db: Db, poStatus: string, lines: LineKey[
       .filter((r) => Number(r.poLineId) === l.id)
       .map(({ poLineId: _p, reasons, ...r }) => ({
         ...r,
-        id: Number(r.id),
-        qtyMilli: Number(r.qtyMilli),
-        rejectedMilli: Number(r.rejectedMilli),
         reasons,
         rejectReason: reasons.join('、'),
-        redeliverMilli: Number(r.redeliverMilli),
-        holdMilli: Number(r.holdMilli),
       }));
     const is = issues.filter((i) => Number(i.poLineId) === l.id).map(({ poLineId: _p, ...i }) => ({ ...i, id: Number(i.id), requestId: Number(i.requestId), qtyMilli: Number(i.qtyMilli) }));
     const sum = <T>(xs: T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0);

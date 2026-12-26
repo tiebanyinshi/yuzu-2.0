@@ -14,14 +14,14 @@ import type { ClockroomBoard } from '@shared/clockroom';
 import { can } from '@shared/permissions';
 import { POOL_CATEGORY, type PoolGuest, type PoolTechnician } from '@shared/pool';
 import type { Db } from '../db';
-import { isUniqueViolation } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { lockCardBindings } from '../lib/card-bindings';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import type { Actor } from '../lib/context';
+import { takenAs } from '../lib/taken';
 import { idParam, parse } from '../lib/validate';
 import { awayLockBriefOf } from './frontdesk/index';
 
@@ -83,19 +83,14 @@ export async function bindTechnicianCard(deps: Deps, id: number, raw: unknown, c
         WHERE store_id = ${currentStoreId()} AND card_uid = ${uid} AND deleted_at IS NULL`;
       if (masterCard) throw conflict('CARD_IS_MASTER', `这张卡是万能卡 ${masterCard.code}${masterCard.name ? `（${masterCard.name}）` : ''} 的芯片，不能当技师工牌`);
     }
-    try {
-      await tx`UPDATE technicians SET card_uid = ${uid}, updated_at = now() WHERE id = ${id}`;
-    } catch (e) {
-      if (isUniqueViolation(e, 'technicians_card_uid_uq')) throw conflict('TECH_CARD_TAKEN', '这张卡已经绑给别的技师了，先在那位技师上解绑');
-      throw e;
-    }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await tx`UPDATE technicians SET card_uid = ${uid}, updated_at = now() WHERE id = ${id}`.catch(
+      takenAs('technicians_card_uid_uq', () => conflict('TECH_CARD_TAKEN', '这张卡已经绑给别的技师了，先在那位技师上解绑')),
+    );
+    await auditOp(tx, ctx, {
       action: 'technician_card_bound',
       targetType: 'technician',
       targetId: id,
       detail: { techNo: t.techNo, name: t.name, before: t.cardUid, after: uid },
-      ip: ctx.ip,
     });
     const [r] = await tx<PoolTechnician[]>`SELECT id, tech_no, name, nickname FROM technicians WHERE id = ${id}`;
     return { ...r!, id: Number(r!.id) };
@@ -110,6 +105,38 @@ const poolItemWhere = (db: Db) => db`
   i.technician_required
   AND (CASE WHEN i.catalog_category_code IS NOT NULL AND btrim(coalesce(i.catalog_category_name, '')) <> '' THEN btrim(i.catalog_category_name)
             WHEN btrim(coalesce(i.category, '')) <> '' THEN btrim(i.category) ELSE '其他' END) = ${POOL_CATEGORY}`;
+
+/** 钟房以外的岗位看技师：备注、停牌与暂离的原因、今天的轮次、上牌时刻与在牌上的分钟数不给 */
+const withoutPrivate = <T extends ClockroomBoard['technicians'][number]>(t: T): T => ({
+  ...t,
+  note: '',
+  suspendedReason: t.suspendedReason === null ? null : '',
+  away: t.away ? { ...t.away, reason: '' } : null,
+  rounds: undefined,
+  signedInAt: undefined,
+  onBoardMinutes: undefined,
+});
+
+/**
+ * 只为「项目安排」出单来看钟房的（康美部，店主 2026-12-15「只开项目安排」）：只留排技师要的——技师名册、状态与排位、技师与钟房的规则；
+ * 钟单（客人手牌、房间、项目、金额）、待派、叫号、今天的钟数都不给，技师的备注、停牌与暂离的原因也不给；
+ * 技师板块第 1 批加的也不给：候排的客人（手牌、房间、项目）、各工种缺技师、每人今天的轮次、上牌时刻与在牌上的分钟数（泡池同，poolClockBoard）
+ */
+export function arrangeClockBoard(b: ClockroomBoard): ClockroomBoard {
+  return {
+    ...b,
+    technicians: b.technicians.map(withoutPrivate),
+    sessions: [],
+    awaiting: undefined,
+    shortage: undefined,
+    startOverdueAlerts: undefined,
+    earlyFinishAlerts: undefined,
+    pending: [],
+    today: { clocks: 0, designated: 0, rotation: 0, call: 0 },
+    calls: [],
+    announcer: null,
+  };
+}
 
 /** 只有「泡池」、没有「钟房派钟」的账号（男宾部、女宾部）：泡池以外的钟一律不给看、不给动 */
 export const poolOnly = (actor: Actor) => !can(actor, 'technician.dispatch') && can(actor, 'technician.pool');
@@ -127,26 +154,10 @@ export async function poolClockBoard(db: Db, b: ClockroomBoard): Promise<Clockro
   const alertOf = new Map<number, (typeof alerts)[number]>();
   for (const a of alerts) if (!alertOf.has(a.technicianId)) alertOf.set(a.technicianId, a);
   return {
-    ...b,
-    technicians: b.technicians.map((t) => ({
-      ...t,
-      note: '',
-      suspendedReason: t.suspendedReason === null ? null : '',
-      away: t.away ? { ...t.away, reason: '' } : null,
-      startOverdue: alertOf.get(t.id) ?? null,
-      rounds: undefined,
-      signedInAt: undefined,
-      onBoardMinutes: undefined,
-    })),
+    ...arrangeClockBoard(b),
+    technicians: b.technicians.map((t) => ({ ...withoutPrivate(t), startOverdue: alertOf.get(t.id) ?? null })),
     sessions,
-    awaiting: undefined,
-    shortage: undefined,
     ...(b.startOverdueAlerts ? { startOverdueAlerts: alerts } : {}),
-    earlyFinishAlerts: undefined,
-    pending: [],
-    today: { clocks: 0, designated: 0, rotation: 0, call: 0 },
-    calls: [],
-    announcer: null,
   };
 }
 

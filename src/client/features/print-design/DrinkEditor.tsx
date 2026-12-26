@@ -4,11 +4,13 @@ import { Download, FileUp } from 'lucide-react';
 import type { DiningAdmin } from '@shared/dining';
 import { DRINK_IMPORT_TEMPLATE_FILE, drinkMeasures, drinkTones, measureKeys, type DrinkDetails, type DrinkCard, type DrinkImportRecord } from '@shared/drink-card';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useSession } from '../../lib/session';
 import { defaultDrinkOrigin } from './drinkOrigin';
 import { usePublication } from './PublicationGate';
 import { DrinkView } from './DrinkPublicPage';
 import { DRINK_IMPORT_URL, DrinkImportDialog } from './DrinkImportDialog';
+import { Options } from '../../components/ui';
 type Props = { storeId: number; dirty: { current: boolean } };
 const names = (xs: string[]) => `（${xs.slice(0, 8).join('、')}${xs.length > 8 ? '……' : ''}）`;
 /** 导入以后的一句话：新发布、更新了哪几款，几款不变，跳过几行 */
@@ -48,11 +50,7 @@ export function DrinkEditor({ storeId, dirty }: Props) {
             }
           }}
         >
-          {items.map((i) => (
-            <option key={i.id} value={i.id}>
-              {i.name}
-            </option>
-          ))}
+          <Options of={items} />
         </select>
         每款饮品共用一个码，顾客无需登录。
         <span className="tp-tools">
@@ -105,7 +103,7 @@ function Card({ id, storeId, dirty }: Props & { id: number }) {
   const q = useQuery({ queryKey, queryFn: () => api.get<DrinkCard>(url), refetchOnWindowFocus: false });
   const [draft, set] = useState<DrinkCard>();
   const [message, say] = useState('');
-  const [busy, lock] = useState(false);
+  const { busy, submit: run } = useSubmit((e) => say(errorMessage(e)));
   const current = draft ?? q.data;
   if (!current) return <p>{q.error ? errorMessage(q.error) : '读取中…'}</p>;
   const { details: d, link, version } = current;
@@ -121,18 +119,13 @@ function Card({ id, storeId, dirty }: Props & { id: number }) {
     const domain = (origin.trim() || defaultOrigin).replace(/\/$/, '');
     const confirmPublish = link && !link.startsWith(domain + '/') ? '更改域名会让已印出的二维码失效。确认更改并发布？' : '将所填资料公开给扫码顾客？';
     if ((link || publish) && !window.confirm(publish ? confirmPublish : '撤下这款饮品的资料？已印出的链接也会失效。')) return;
-    lock(true);
-    try {
+    await run(async () => {
       const next = await send<DrinkCard>(url, d.name + ' · ' + (publish ? '发布' : link ? '撤下' : '保存'), { storeId, version, publish, details: d, origin: domain });
       client.setQueryData(queryKey, next);
       set(next);
       dirty.current = false;
       say(publish ? '已发布，可用下方链接核对' : '资料已保存，未公开');
-    } catch (e) {
-      say(errorMessage(e));
-    } finally {
-      lock(false);
-    }
+    });
   }
   return (
     <div className="tp-cards">
@@ -146,11 +139,7 @@ function Card({ id, storeId, dirty }: Props & { id: number }) {
           <label>
             杯身配色
             <select value={d.tone} onChange={(e) => edit({ tone: e.target.value as DrinkDetails['tone'] })}>
-              {Object.entries(drinkTones).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
+              <Options of={Object.entries(drinkTones)} value={([value]) => value} label={([, label]) => label} />
             </select>
           </label>
         </div>

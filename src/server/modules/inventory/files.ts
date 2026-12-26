@@ -15,6 +15,7 @@ import { attachment } from '../../lib/csv';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { replyCreated } from '../../lib/replies';
 import { pdfMaxBytes } from '@shared/tunables';
 import { blobOffloadMode, cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { loadSettings } from '../settings';
@@ -171,11 +172,9 @@ export function registerFileRoutes(app: FastifyInstance, deps: Deps) {
     return supplierContractFiles(sql, id);
   });
   // 10 MB 的 PDF 转成 Base64 约 13.4 MB
-  app.post('/api/inventory/suppliers/:id/contract-files', { preHandler: guard('inventory.master'), bodyLimit: 14_500_000 }, async (req, reply) => {
-    const files = await uploadContract(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip);
-    reply.code(201);
-    return files;
-  });
+  app.post('/api/inventory/suppliers/:id/contract-files', { preHandler: guard('inventory.master'), bodyLimit: 14_500_000 }, async (req, reply) =>
+    replyCreated(reply, await uploadContract(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip)),
+  );
   app.post('/api/inventory/supplier-contract-files/:id/remove', { preHandler: guard('inventory.master') }, async (req) => removeContract(deps, parse(idParam, req.params).id, req.actor, req.ip));
   app.get('/api/inventory/supplier-contract-files/:id/download', { preHandler: readers }, async (req, reply) => {
     const { id } = parse(idParam, req.params);

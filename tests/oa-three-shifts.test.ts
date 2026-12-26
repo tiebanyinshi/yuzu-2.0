@@ -23,7 +23,7 @@ import {
 import { shiftDate } from '../src/shared/labels';
 import { runAttendanceSettlement } from '../src/server/modules/oa/attendance-daily';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, hireStaff, publishSchedule, postSchedule } from './helpers';
 
 const D = '2030-05-15';
 const D_PREV = shiftDate(D, -1);
@@ -142,12 +142,7 @@ describe('三班倒端到端打卡、today 接口与日结回归', () => {
   let groupId: number;
   const sid: Record<'early' | 'evening' | 'night', number> = { early: 0, evening: 0, night: 0 };
 
-  const hire = async (username: string): Promise<Emp> => {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position: 'front.staff', password: PASSWORD });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-    await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-    return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-  };
+  const hire = (username: string) => hireStaff(ctx, username, 'front.staff');
   const punch = async (who: Emp, date: string, hhmm: string) => {
     at(date, hhmm);
     const r = await api<PunchResult>(ctx.app, who.cookie, 'POST', '/api/oa/attendance/punch', { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID });
@@ -191,18 +186,13 @@ describe('三班倒端到端打卡、today 接口与日结回归', () => {
   it('三班排班草稿未发布前按休息处理；发布后完整走完早/晚/夜/跨午夜连班打卡与日结归属', async () => {
     const empty = { shiftIds: [], consecutive: false };
     // 保存三班倒排班草稿
-    const save = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule', {
-      clientKey: randomUUID(),
-      storeId: DEFAULT_STORE_ID,
-      groupId,
-      cells: [
-        { staffId: empEarly.id, date: D, shiftIds: [sid.early], consecutive: false, expected: empty },
-        { staffId: empEve.id, date: D, shiftIds: [sid.evening], consecutive: false, expected: empty },
-        { staffId: empNight.id, date: D, shiftIds: [sid.night], consecutive: false, expected: empty },
-        { staffId: empCombo.id, date: D, shiftIds: [sid.evening], consecutive: false, expected: empty },
-        { staffId: empCombo.id, date: D_NEXT, shiftIds: [sid.night], consecutive: true, expected: empty },
-      ],
-    });
+    const save = await postSchedule(ctx, groupId, [
+      { staffId: empEarly.id, date: D, shiftIds: [sid.early], consecutive: false, expected: empty },
+      { staffId: empEve.id, date: D, shiftIds: [sid.evening], consecutive: false, expected: empty },
+      { staffId: empNight.id, date: D, shiftIds: [sid.night], consecutive: false, expected: empty },
+      { staffId: empCombo.id, date: D, shiftIds: [sid.evening], consecutive: false, expected: empty },
+      { staffId: empCombo.id, date: D_NEXT, shiftIds: [sid.night], consecutive: true, expected: empty },
+    ]);
     expect(save.status, JSON.stringify(save.body)).toBe(200);
 
     // 未发布前：夜班员工在前一日 22:15 看 today 仍是「今日休息」，打卡按休息日处理
@@ -211,14 +201,7 @@ describe('三班倒端到端打卡、today 接口与日结回归', () => {
 
     // 发布排班
     at(shiftDate(D, -2), '10:00');
-    const pub = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule/publish', {
-      clientKey: randomUUID(),
-      storeId: DEFAULT_STORE_ID,
-      groupId,
-      from: D,
-      to: D_NEXT,
-    });
-    expect(pub.status, JSON.stringify(pub.body)).toBe(200);
+    await publishSchedule(ctx, groupId, D, D_NEXT);
 
     // 1. 夜班（D 00:00–08:00）：前一日 21:30 还归不到夜班（提示下一班）→ 22:20 打上班卡 → 22:25 可以打下班卡（记早退）→ D 08:05 打下班卡 → 之后再打是更新下班卡
     expect((await todayOf(empNight, D_PREV, '21:30')).nextPunch).toMatchObject({ action: 'rest', detail: expect.stringContaining('下一班') });

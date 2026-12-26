@@ -4,7 +4,7 @@
 //   · 权限可开启全部锁柜（衣物柜、VIP 柜、手机柜、其他柜），支持前台/后台直接刷万能卡应急开柜并调用柜锁控制器；
 //   · 独立操作使用日志：长轮询（/api/frontdesk/master-tags/logs/live）0.5 秒内实时刷新，支持按卡、事件分类、营业日、柜号筛选、游标翻页与导出 CSV。
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DoorOpen, Download, History, KeyRound, Nfc, Pencil, Plus, Radio, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
@@ -35,6 +35,8 @@ import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, SectionTitle, 
 import { MasterSwipePendingBanner } from '../frontdesk/MasterSwipePendingBanner';
 import { startMasterSwipe, useMasterSwipePending, type MasterSwipePending } from '../frontdesk/masterSwipePending';
 import { ReaderStatusLine, useCardReader, type CardMessage } from '../frontdesk/TagCardInput';
+import { DialogActions, OnOffSwitch, optionList } from './formParts';
+import { useSaving } from './useSaving';
 
 const MASTER_TAGS_KEY = ['frontdesk', 'master-tags'] as const;
 
@@ -192,6 +194,12 @@ export function MasterTagsPanel({ mode = 'admin' }: { mode?: 'admin' | 'frontdes
     setExtraLogs([]);
     setExtraNextCursor(null);
     void qc.invalidateQueries({ queryKey: MASTER_TAGS_KEY });
+  };
+  /** 弹窗里做成了：关掉它、刷新列表、弹一句 */
+  const done = (close: () => void) => (message: string) => {
+    close();
+    refreshAll();
+    toast({ tone: 'success', title: message });
   };
 
   const tags = listQ.data?.tags ?? [];
@@ -558,12 +566,7 @@ export function MasterTagsPanel({ mode = 'admin' }: { mode?: 'admin' | 'frontdes
           />
           <Select fullWidth={false} value={logMasterId} onChange={(e) => setLogMasterId(e.target.value)} aria-label="按万能卡筛选" className="w-44" data-testid="master-logs-filter-card">
             <option value="">全部万能卡</option>
-            {[...tags, ...deletedTags].map((t) => (
-              <option key={t.id} value={String(t.id)}>
-                {masterTagLabel(t)}
-                {t.deletedAt ? '（已删除）' : !t.active ? '（已停用）' : ''}
-              </option>
-            ))}
+            {optionList([...tags, ...deletedTags], (t) => [String(t.id), `${masterTagLabel(t)}${t.deletedAt ? '（已删除）' : !t.active ? '（已停用）' : ''}`])}
           </Select>
           <Input fullWidth={false} type="date" value={logDate} onChange={(e) => setLogDate(e.target.value)} aria-label="按营业日筛选" className="h-10 w-40" data-testid="master-logs-filter-date" />
           <Input
@@ -619,59 +622,16 @@ export function MasterTagsPanel({ mode = 'admin' }: { mode?: 'admin' | 'frontdes
       </Card>
 
       {/* 弹窗：新增万能卡 */}
-      {creating && (
-        <MasterTagFormDialog
-          staffOptions={staffOptions}
-          canEncoder={!!ctl?.canCard}
-          onClose={() => setCreating(false)}
-          onDone={(msg) => {
-            setCreating(false);
-            refreshAll();
-            toast({ tone: 'success', title: msg });
-          }}
-        />
-      )}
+      {creating && <MasterTagFormDialog staffOptions={staffOptions} canEncoder={!!ctl?.canCard} onClose={() => setCreating(false)} onDone={done(() => setCreating(false))} />}
 
       {/* 弹窗：编辑万能卡 */}
-      {editing && (
-        <MasterTagEditDialog
-          tag={editing}
-          staffOptions={staffOptions}
-          onClose={() => setEditing(null)}
-          onDone={(msg) => {
-            setEditing(null);
-            refreshAll();
-            toast({ tone: 'success', title: msg });
-          }}
-        />
-      )}
+      {editing && <MasterTagEditDialog tag={editing} staffOptions={staffOptions} onClose={() => setEditing(null)} onDone={done(() => setEditing(null))} />}
 
       {/* 弹窗：录入 / 更换 / 解绑芯片号 */}
-      {bindingCard && (
-        <MasterCardUidDialog
-          tag={bindingCard}
-          canEncoder={!!ctl?.canCard}
-          onClose={() => setBindingCard(null)}
-          onDone={(msg) => {
-            setBindingCard(null);
-            refreshAll();
-            toast({ tone: 'success', title: msg });
-          }}
-        />
-      )}
+      {bindingCard && <MasterCardUidDialog tag={bindingCard} canEncoder={!!ctl?.canCard} onClose={() => setBindingCard(null)} onDone={done(() => setBindingCard(null))} />}
 
       {/* 弹窗：删除万能卡 */}
-      {deleting && (
-        <MasterTagDeleteDialog
-          tag={deleting}
-          onClose={() => setDeleting(null)}
-          onDone={(msg) => {
-            setDeleting(null);
-            refreshAll();
-            toast({ tone: 'success', title: msg });
-          }}
-        />
-      )}
+      {deleting && <MasterTagDeleteDialog tag={deleting} onClose={() => setDeleting(null)} onDone={done(() => setDeleting(null))} />}
 
       {/* 弹窗：万能卡刷开全部锁柜 */}
       {openModal && (
@@ -720,6 +680,65 @@ export function MasterTagsTab() {
   return <MasterTagsPanel mode="admin" />;
 }
 
+// ───────────────────────── 芯片号一格：新增、录入两个弹窗共用 ─────────────────────────
+
+/** 芯片号：放到读卡器上、点「从发卡器读卡」或手输都填进来，读到了写一句（readText 是读卡器读到的那一句，encoderTail 接在发卡器那一句后面） */
+function useCardUid(initial: string, readText: (uid: string) => string, encoderTail = '') {
+  const [uid, setUid] = useState(initial);
+  const [note, setNote] = useState<CardMessage | null>(null);
+  const [reading, setReading] = useState(false);
+  useCardReader(true, {
+    onCard: (card) => {
+      const next = normalizeCardUid(card);
+      setUid(next);
+      setNote({ tone: 'ok', text: readText(next) });
+    },
+    onReadError: (text) => setNote({ tone: 'error', text }),
+  });
+  const readFromEncoder = async () => {
+    setReading(true);
+    setNote(null);
+    try {
+      const c = await api.post<LockerCardReadView>('/api/lockers/card/read', {});
+      if (!c.ok || !c.uid) return setNote({ tone: 'error', text: c.message || '发卡器上未读到芯片号' });
+      setUid(c.uid);
+      setNote({ tone: 'ok', text: `已从发卡器读到芯片号 ${c.uid}${encoderTail}` });
+    } catch (e) {
+      setNote({ tone: 'error', text: errorMessage(e) });
+    } finally {
+      setReading(false);
+    }
+  };
+  return { uid, setUid, note, setNote, reading, readFromEncoder };
+}
+
+function CardUidInput({
+  card,
+  canEncoder,
+  testId,
+  ...input
+}: { card: ReturnType<typeof useCardUid>; canEncoder: boolean; testId: string } & Pick<ComponentProps<typeof Input>, 'autoFocus' | 'onKeyDown' | 'invalid'>) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Input
+        fullWidth={false}
+        value={card.uid}
+        onChange={(e) => card.setUid(e.target.value)}
+        placeholder="刷万能卡或手输芯片号"
+        autoComplete="off"
+        className="num min-w-0 flex-1 basis-52"
+        data-testid={testId}
+        {...input}
+      />
+      {canEncoder && (
+        <Button variant="secondary" loading={card.reading} onClick={() => void card.readFromEncoder()}>
+          从发卡器读卡
+        </Button>
+      )}
+    </div>
+  );
+}
+
 // ───────────────────────── 弹窗：新增万能卡 ─────────────────────────
 
 function MasterTagFormDialog({
@@ -735,47 +754,18 @@ function MasterTagFormDialog({
 }) {
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
-  const [cardUid, setCardUid] = useState('');
   const [holderId, setHolderId] = useState('');
-  const [note, setNote] = useState<CardMessage | null>(null);
-  const [readingEncoder, setReadingEncoder] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const card = useCardUid('', (uid) => `已通过读卡器读取芯片号 ${uid}`);
+  const { busy, error, run } = useSaving();
 
   const normCode = normalizeMasterTagCode(code);
   const codeOk = MASTER_TAG_CODE_PATTERN.test(normCode);
-  const normUid = cardUid.trim() ? normalizeCardUid(cardUid) : null;
+  const normUid = card.uid.trim() ? normalizeCardUid(card.uid) : null;
   const uidOk = normUid === null || CARD_UID_PATTERN.test(normUid);
-
-  useCardReader(true, {
-    onCard: (card) => {
-      const uid = normalizeCardUid(card);
-      setCardUid(uid);
-      setNote({ tone: 'ok', text: `已通过读卡器读取芯片号 ${uid}` });
-    },
-    onReadError: (text) => setNote({ tone: 'error', text }),
-  });
-
-  const readFromEncoder = async () => {
-    setReadingEncoder(true);
-    setNote(null);
-    try {
-      const c = await api.post<LockerCardReadView>('/api/lockers/card/read', {});
-      if (!c.ok || !c.uid) return setNote({ tone: 'error', text: c.message || '发卡器上未读到芯片号' });
-      setCardUid(c.uid);
-      setNote({ tone: 'ok', text: `已从发卡器读到芯片号 ${c.uid}` });
-    } catch (e) {
-      setNote({ tone: 'error', text: errorMessage(e) });
-    } finally {
-      setReadingEncoder(false);
-    }
-  };
 
   const submit = async () => {
     if (!codeOk || !uidOk) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await api.post('/api/frontdesk/master-tags', {
         code: normCode,
         name: name.trim(),
@@ -783,11 +773,7 @@ function MasterTagFormDialog({
         holderStaffId: holderId ? Number(holderId) : null,
       });
       onDone(`已新增万能卡 ${normCode}${normUid ? `（芯片号 ${normUid}）` : ''}`);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -796,16 +782,7 @@ function MasterTagFormDialog({
       onClose={onClose}
       title="新增万能卡手牌"
       description="万能卡独立于客人手牌池，拥有开启全店全部锁柜权限，使用记录单列。可直接刷卡录入芯片号，也可稍后录入。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!codeOk || !uidOk} loading={busy} onClick={() => void submit()} data-testid="master-create-submit">
-            确认新增
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={submit} label="确认新增" disabled={!codeOk || !uidOk} testId="master-create-submit" />}
     >
       <div className="space-y-4">
         <Field label="万能卡编号" hint="1–16 位字母、数字、短横线或下划线，例如 M01、WN01" error={code && !codeOk ? '编号格式不正确（如 M01）' : null}>
@@ -817,32 +794,12 @@ function MasterTagFormDialog({
         <Field label="保管人（选填）">
           <Select value={holderId} onChange={(e) => setHolderId(e.target.value)} data-testid="master-create-holder">
             <option value="">暂不指定保管人</option>
-            {staffOptions.map((s) => (
-              <option key={s.id} value={String(s.id)}>
-                {s.displayName}（{s.roleLabel}）
-              </option>
-            ))}
+            {optionList(staffOptions, (s) => [String(s.id), `${s.displayName}（${s.roleLabel}）`])}
           </Select>
         </Field>
         <Field label="录入芯片号（选填，可直接刷卡）" error={normUid && !uidOk ? '芯片号应为 4–32 位数字或字母' : null}>
-          <ReaderStatusLine message={note} className="mb-2" />
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              fullWidth={false}
-              value={cardUid}
-              onChange={(e) => setCardUid(e.target.value)}
-              placeholder="刷万能卡或手输芯片号"
-              autoComplete="off"
-              className="num min-w-0 flex-1 basis-52"
-              invalid={!!normUid && !uidOk}
-              data-testid="master-create-uid"
-            />
-            {canEncoder && (
-              <Button variant="secondary" loading={readingEncoder} onClick={() => void readFromEncoder()}>
-                从发卡器读卡
-              </Button>
-            )}
-          </div>
+          <ReaderStatusLine message={card.note} className="mb-2" />
+          <CardUidInput card={card} canEncoder={canEncoder} invalid={!!normUid && !uidOk} testId="master-create-uid" />
         </Field>
         {error && <Notice tone="error" title={error} />}
       </div>
@@ -867,17 +824,14 @@ function MasterTagEditDialog({
   const [name, setName] = useState(tag.name);
   const [holderId, setHolderId] = useState(tag.holderStaffId ? String(tag.holderStaffId) : '');
   const [active, setActive] = useState(tag.active);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
 
   const normCode = normalizeMasterTagCode(code);
   const codeOk = MASTER_TAG_CODE_PATTERN.test(normCode);
 
   const save = async () => {
     if (!codeOk) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await api.put(`/api/frontdesk/master-tags/${tag.id}`, {
         code: normCode,
         name: name.trim(),
@@ -885,11 +839,7 @@ function MasterTagEditDialog({
         active,
       });
       onDone(`已更新万能卡 ${normCode}`);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -898,16 +848,7 @@ function MasterTagEditDialog({
       onClose={onClose}
       title={`编辑万能卡 ${tag.code}`}
       description="停用后该万能卡刷卡开锁会被拒绝，并记入独立日志。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!codeOk} loading={busy} onClick={() => void save()} data-testid="master-edit-submit">
-            保存修改
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} label="保存修改" disabled={!codeOk} testId="master-edit-submit" />}
     >
       <div className="space-y-4">
         <Field label="万能卡编号" hint={tag.openCount > 0 ? '已有开柜记录，编号不可再改' : '1–16 位字母、数字、短横线或下划线'} error={code && !codeOk ? '编号格式不正确' : null}>
@@ -919,23 +860,11 @@ function MasterTagEditDialog({
         <Field label="保管人">
           <Select value={holderId} onChange={(e) => setHolderId(e.target.value)} data-testid="master-edit-holder">
             <option value="">未指定保管人</option>
-            {staffOptions.map((s) => (
-              <option key={s.id} value={String(s.id)}>
-                {s.displayName}（{s.roleLabel}）
-              </option>
-            ))}
+            {optionList(staffOptions, (s) => [String(s.id), `${s.displayName}（${s.roleLabel}）`])}
           </Select>
         </Field>
         <Field label="使用状态">
-          <Segmented<'on' | 'off'>
-            value={active ? 'on' : 'off'}
-            onChange={(v) => setActive(v === 'on')}
-            ariaLabel="万能卡启停"
-            options={[
-              { value: 'on', label: '在用' },
-              { value: 'off', label: '停用' },
-            ]}
-          />
+          <OnOffSwitch ariaLabel="万能卡启停" value={active} onChange={setActive} on="在用" />
         </Field>
         {error && <Notice tone="error" title={error} />}
       </div>
@@ -946,37 +875,12 @@ function MasterTagEditDialog({
 // ───────────────────────── 弹窗：录入 / 更换 / 解绑芯片号 ─────────────────────────
 
 function MasterCardUidDialog({ tag, canEncoder, onClose, onDone }: { tag: MasterHandTag; canEncoder: boolean; onClose: () => void; onDone: (msg: string) => void }) {
-  const [uid, setUid] = useState(tag.cardUid ?? '');
-  const [note, setNote] = useState<CardMessage | null>(null);
-  const [readingEncoder, setReadingEncoder] = useState(false);
+  const card = useCardUid(tag.cardUid ?? '', (uid) => `已读到芯片号 ${uid}，核对后点「确认录入」`, '，核对后点「确认录入」');
+  const { uid, note, setNote } = card;
   const [busy, setBusy] = useState(false);
 
   const normalized = normalizeCardUid(uid);
   const ok = CARD_UID_PATTERN.test(normalized);
-
-  useCardReader(true, {
-    onCard: (card) => {
-      const next = normalizeCardUid(card);
-      setUid(next);
-      setNote({ tone: 'ok', text: `已读到芯片号 ${next}，核对后点「确认录入」` });
-    },
-    onReadError: (text) => setNote({ tone: 'error', text }),
-  });
-
-  const readFromEncoder = async () => {
-    setReadingEncoder(true);
-    setNote(null);
-    try {
-      const c = await api.post<LockerCardReadView>('/api/lockers/card/read', {});
-      if (!c.ok || !c.uid) return setNote({ tone: 'error', text: c.message || '发卡器上未读到芯片号' });
-      setUid(c.uid);
-      setNote({ tone: 'ok', text: `已从发卡器读到芯片号 ${c.uid}，核对后点「确认录入」` });
-    } catch (e) {
-      setNote({ tone: 'error', text: errorMessage(e) });
-    } finally {
-      setReadingEncoder(false);
-    }
-  };
 
   const save = async (cardUid: string | null) => {
     setBusy(true);
@@ -998,49 +902,32 @@ function MasterCardUidDialog({ tag, canEncoder, onClose, onDone }: { tag: Master
       title={`${tag.cardUid ? '更换' : '录入'}芯片号 · 万能卡 ${tag.code}`}
       description="将万能卡贴近读卡器自动读入，或手输 4–32 位芯片号；芯片号与普通手牌、技师工牌、权限卡全局互斥。"
       footer={
-        <>
+        <DialogActions busy={busy} onCancel={onClose} onConfirm={() => void save(normalized)} label="确认录入" disabled={!ok} testId="master-uid-save">
           {tag.cardUid && (
             <Button variant="ghost" disabled={busy} onClick={() => void save(null)} data-testid="master-uid-unbind">
               解绑芯片号
             </Button>
           )}
           <span className="flex-1" />
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!ok} loading={busy} onClick={() => void save(normalized)} data-testid="master-uid-save">
-            确认录入
-          </Button>
-        </>
+        </DialogActions>
       }
     >
       <div className="space-y-3">
         <ReaderStatusLine message={note} />
         <Field label="芯片号" error={uid && !ok ? '芯片号应为 4–32 位数字或字母' : null}>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              autoFocus
-              fullWidth={false}
-              value={uid}
-              onChange={(e) => setUid(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && ok && !busy) {
-                  e.preventDefault();
-                  void save(normalized);
-                }
-              }}
-              placeholder="刷万能卡或手输芯片号"
-              autoComplete="off"
-              className="num min-w-0 flex-1 basis-52"
-              invalid={!!uid && !ok}
-              data-testid="master-uid-input"
-            />
-            {canEncoder && (
-              <Button variant="secondary" loading={readingEncoder} onClick={() => void readFromEncoder()}>
-                从发卡器读卡
-              </Button>
-            )}
-          </div>
+          <CardUidInput
+            card={card}
+            canEncoder={canEncoder}
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && ok && !busy) {
+                e.preventDefault();
+                void save(normalized);
+              }
+            }}
+            invalid={!!uid && !ok}
+            testId="master-uid-input"
+          />
         </Field>
       </div>
     </Dialog>
@@ -1051,37 +938,20 @@ function MasterCardUidDialog({ tag, canEncoder, onClose, onDone }: { tag: Master
 
 function MasterTagDeleteDialog({ tag, onClose, onDone }: { tag: MasterHandTag; onClose: () => void; onDone: (msg: string) => void }) {
   const [sure, setSure] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
 
-  const remove = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const remove = () =>
+    run(async () => {
       await api.post(`/api/frontdesk/master-tags/${tag.id}/delete`);
       onDone(`已删除万能卡 ${tag.code}`);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Dialog
       open
       onClose={onClose}
       title={`删除万能卡 ${tag.code}`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="danger" disabled={!sure} loading={busy} onClick={() => void remove()} data-testid="master-delete-confirm">
-            确认删除
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={remove} label="确认删除" danger disabled={!sure} testId="master-delete-confirm" />}
     >
       <div className="space-y-3">
         <ConfirmCheck checked={sure} onChange={setSure} tone="clay">
@@ -1193,16 +1063,7 @@ function MasterSwipeOpenDialog({
       onClose={onClose}
       title="万能卡刷开锁柜"
       description="万能卡权限可开启全店全部锁柜（男宾 / 女宾普通柜、VIP 柜、手机柜及其他柜），操作后实时写入万能卡独立操作日志。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!canSubmit} loading={busy} onClick={() => void submit()} data-testid="master-open-submit">
-            确认刷开并记录
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={submit} label="确认刷开并记录" disabled={!canSubmit} testId="master-open-submit" />}
     >
       <div className="space-y-4" data-testid="master-swipe-open-dialog">
         {hasPending && <MasterSwipePendingBanner list={pendingOps} staffId={staffId} canManage={canPickByTag} compact onSettled={onSettled} onMessage={onPendingMessage} />}
@@ -1227,23 +1088,14 @@ function MasterSwipeOpenDialog({
               data-testid="master-open-select"
             >
               <option value="">请选择万能卡</option>
-              {activeTags.map((t) => (
-                <option key={t.id} value={String(t.id)}>
-                  {masterTagLabel(t)}
-                  {t.cardUid ? ` · 芯片 ${t.cardUid}` : '（未录芯片）'}
-                </option>
-              ))}
+              {optionList(activeTags, (t) => [String(t.id), `${masterTagLabel(t)}${t.cardUid ? ` · 芯片 ${t.cardUid}` : '（未录芯片）'}`])}
             </Select>
           </Field>
         )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="锁柜类型">
             <Select value={lockerKind} onChange={(e) => setLockerKind(e.target.value as LockerLockKind)} data-testid="master-open-kind">
-              {LOCKER_LOCK_KINDS.map((k) => (
-                <option key={k} value={k}>
-                  {LOCKER_LOCK_KIND_LABELS[k]}
-                </option>
-              ))}
+              {optionList(LOCKER_LOCK_KINDS, (k) => [k, LOCKER_LOCK_KIND_LABELS[k]])}
             </Select>
           </Field>
           <Field label="目标锁柜号">

@@ -9,6 +9,7 @@ import { pettyAccountChecks } from '../src/server/modules/petty-accounts';
 import type { AdvanceBoard } from '../src/shared/govflow-advances';
 import { act, setupPeople, type People } from './govflow-helpers';
 import { api, setup, type TestContext } from './helpers';
+import { postAdvance } from './erp-kit';
 
 let ctx: TestContext;
 let p: People;
@@ -34,15 +35,7 @@ const approve = async (docId: number, last = 'fin') => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
 };
 const fund = (handlerId: number, amountCents = 50000) =>
-  api(ctx.app, ctx.owner, 'POST', '/api/erp/petty/advances', {
-    clientKey: randomUUID(),
-    handlerId,
-    departmentId: p.deptId,
-    advanceDate: today,
-    amountCents,
-    method: 'bank_transfer',
-    evidence: randomUUID(),
-  });
+  postAdvance(ctx, ctx.owner, { handlerId, departmentId: p.deptId, advanceDate: today, amountCents, method: 'bank_transfer', evidence: randomUUID() });
 const leave = (who: string) => api(ctx.app, ctx.owner, 'POST', '/api/oa/employees/' + staff(who) + '/leave', { version: 0, leaveDate: today });
 const shift = (delta: number) => new Date(Date.parse(today + 'T00:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
 
@@ -58,10 +51,15 @@ afterAll(async () => ctx?.close());
 
 async function rollback() {
   const down = (name: string) => readFile(new URL(`../docs/rollback/${name}.down.sql`, import.meta.url), 'utf8');
-  // 1085、1083 与 1081 先后在同一作废类型约束末尾追加了类型。逆序撤回，再验证 1050 对原约束的保护。
-  // 1085、1083 的脚本自带 BEGIN / COMMIT，去掉才不会把演练提交了
+  // 1081 以后的迁移会接着在同一作废类型约束末尾追加类型：先按编号从大到小把它们全部撤回，再验证 1050 对原约束的保护。
+  // 照库里装着的迁移取，以后再加的不用来这里补。有的脚本自带 BEGIN / COMMIT，去掉才不会把演练提交了
   const inner = async (name: string) => (await down(name)).replace(/^(BEGIN|COMMIT);$/gm, '');
-  const later = [await inner('1086_request_line_stops_validate'), await inner('1085_request_line_stops'), await inner('1084_dept_items_validate'), await inner('1083_dept_items')];
+  const installed = await ctx.sql<{ version: string }[]>`SELECT version FROM schema_migrations`;
+  const laterVersions = installed
+    .map((r) => r.version)
+    .filter((v) => Number.parseInt(v, 10) > 1082)
+    .sort((a, b) => Number.parseInt(b, 10) - Number.parseInt(a, 10));
+  const later = await Promise.all(laterVersions.map((v) => inner(v.replace(/\.sql$/, ''))));
   const unvalidateBoard = await down('1082_board_releases_validate');
   const dropBoard = await down('1081_board_releases');
   const undo = await down('1051_gf_advances_validate');
@@ -69,7 +67,7 @@ async function rollback() {
   return ctx.sql.begin(async (tx) => {
     for (const s of later) await tx.unsafe(s);
     const [dept] =
-      await tx`SELECT to_regclass('virtual_assets') IS NULL AND to_regclass('dept_returns') IS NULL AND to_regclass('request_line_stops') IS NULL AS dropped, (SELECT count(*)::int FROM schema_migrations WHERE version IN ('1083_dept_items.sql','1084_dept_items_validate.sql','1085_request_line_stops.sql','1086_request_line_stops_validate.sql')) AS n`;
+      await tx`SELECT to_regclass('virtual_assets') IS NULL AND to_regclass('dept_returns') IS NULL AND to_regclass('request_line_stops') IS NULL AS dropped, (SELECT count(*)::int FROM schema_migrations WHERE version IN ${tx(laterVersions)}) AS n`;
     expect(dept).toMatchObject({ dropped: true, n: 0 });
     await tx.unsafe(unvalidateBoard);
     await tx.unsafe(dropBoard);

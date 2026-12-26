@@ -4,13 +4,12 @@
 //   · 单个项目的例外（项目的可用房型、房间）：只改这两列，名称、价格不动；不要技师的项目不设；停用的房间拒绝；只有能管消费项目的岗位能改。
 // 全部是合成数据。
 
-import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
-import type { SpaceLedger } from '../src/shared/spaces';
 import type { Catalog } from '../src/shared/types';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 const spaceId: Record<string, number> = {};
@@ -31,14 +30,11 @@ const SPACES_CSV = [
 const admin = async () => (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
 const matrix = (types: { categoryId: number; categories: string[] | null; preferred: string[] }[], cookie = ctx.owner) =>
   api<RoomCategoriesAdmin>(ctx.app, cookie, 'PUT', '/api/admin/room-item-matrix', { types });
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const catalogItem = async (id: number) => ((await api<Catalog>(ctx.app, ctx.owner, 'GET', '/api/catalog?all=1')).body as Catalog).items.find((i) => i.id === id)!;
 
 beforeAll(async () => {
   ctx = await setup();
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   const make = async (name: string, category: string, technicianRequired = true) => {
     const res = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, durationMinutes: 60, technicianRequired, price: 19800 });
     expect(res.status, JSON.stringify(res.body)).toBe(200);

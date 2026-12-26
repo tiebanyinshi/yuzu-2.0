@@ -12,6 +12,7 @@ import { Money } from '../../components/Money';
 import { Badge, Button, IconButton, Notice, Skeleton } from '../../components/ui';
 import { BalanceChange, SummaryRow } from '../flows/parts';
 import type { ReversalTarget } from '../flows/ReversalDialog';
+import { InvoiceMarkBadge } from '../sales-invoices/InvoiceMarkBadge';
 import { ENTRY_META } from '../workbench/ActivityList';
 
 /** 流水单据详情：充值单 / 消费单 / 撤销单，含余额变化与关联单据 */
@@ -72,17 +73,24 @@ export function DocDrawer({ row, onClose, onReverse }: { row: LedgerRow | null; 
             <span className="num">{row.businessDate}</span>
           </SummaryRow>
           <SummaryRow label="经办">{row.operatorName}</SummaryRow>
+          {row.invoice && (
+            <SummaryRow label="开票">
+              <InvoiceMarkBadge mark={row.invoice} detail />
+            </SummaryRow>
+          )}
         </div>
 
         {row.entryType === 'opening' || row.entryType === 'opening_void' ? (
           <Notice tone={row.entryType === 'opening' ? 'info' : 'warning'} title={row.entryType === 'opening' ? '旧系统余额期初导入' : '期初作废'}>
             {row.summary}。期初是从旧系统迁入的余额，不是收款，也不计入充值实收。
           </Notice>
-        ) : row.entryType === 'refund' || row.entryType === 'merge_out' || row.entryType === 'merge_in' ? (
+        ) : row.entryType === 'refund' || row.entryType === 'refund_settle' || row.entryType === 'merge_out' || row.entryType === 'merge_in' ? (
           <Notice tone={row.entryType === 'merge_in' ? 'info' : 'warning'} title={row.summary || ENTRY_TYPE_LABELS[row.entryType]}>
             {row.entryType === 'refund'
-              ? '会员退储值：本金按原收款方式退回、赠金按比例扣回，不是营业额。退回的明细、授权人在会员详情「储值与账户」里。'
-              : '两份会员档案合并：余额与赠金批次从来源会员转到目标会员，不是收款或退款。'}
+              ? '会员退储值：本金按原收款方式退回，赠金扣回、不退钱，不是营业额。退回的明细、授权人在会员详情「储值与账户」里。'
+              : row.entryType === 'refund_settle'
+                ? '退储值结清那笔充值以后，剩下没退给客人的本金转为收入：客人花掉的赠金、扣回的已享受折扣算在这里，不退给客人。'
+                : '两份会员档案合并：余额与赠金批次从来源会员转到目标会员，不是收款或退款。'}
           </Notice>
         ) : row.entryType === 'expire' ? (
           <Notice tone="info" title="赠金到期作废">

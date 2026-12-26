@@ -38,21 +38,21 @@ import { formatAmount } from '@shared/money';
 import { can, permissionsOf, type Duty, type Role } from '@shared/permissions';
 import { loadRoleOverrides, staffSubject } from '../auth/role-permissions';
 import { guard, guardAny } from '../auth/guard';
-import { isUniqueViolation, readSnapshot, type Db } from '../db';
+import { readSnapshot, type Db } from '../db';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { csvReply, toCsv } from '../lib/csv';
 import { checkDateRange } from '../lib/dates';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced } from '../lib/fences';
 import { saveRuleSetting } from '../lib/rule-settings';
-import { setTxTimeouts } from '../lib/tx';
+import { submitOnce } from '../lib/op-keys';
 import { idParam, parse } from '../lib/validate';
-import { businessToday, couponsOfIssue, createTemplate, getTemplate, issueDate, listTemplates, lockTemplate, updateTemplate, voidCoupon, writeIssue } from './coupons';
+import { couponsOfIssue, createTemplate, getTemplate, listTemplates, lockTemplate, updateTemplate, voidCoupon, writeIssue } from './coupons';
 import { maskCustomerPhones } from './customer/routes';
-import { erpOpAbandoned } from './erp-ops';
 import { searchMembers } from './members';
 import { roomFeeDepartments } from './room-fee-plans';
+import { businessDay } from './settings';
+import { settingRow } from '../lib/store-settings';
 
 const SETTING_KEY = 'gift_rules';
 const SHARE_TOP = 8;
@@ -65,7 +65,7 @@ const yuan = (cents: number) => formatAmount(cents).replace(/,/g, '');
 const stringList = (v: unknown, fallback: string[]) => (Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === 'string') ? (v as string[]) : fallback);
 
 export async function loadGiftRules(db: Db): Promise<GiftRules> {
-  const [row] = await db<{ value: Partial<GiftRules> }[]>`SELECT value FROM settings WHERE key = ${SETTING_KEY}`;
+  const row = await settingRow<Partial<GiftRules>>(db, SETTING_KEY);
   const v = row?.value ?? {};
   return {
     enabled: typeof v.enabled === 'boolean' ? v.enabled : DEFAULT_GIFT_RULES.enabled,
@@ -148,7 +148,7 @@ export async function createGiftType(deps: Deps, raw: unknown, ctx: OpContext): 
   const gift = parse(GiftInfoInput, raw);
   await assertSegment(deps.sql, gift.segment, null);
   const t = await createTemplate(deps, { ...(raw as object), levels: [] }, ctx, gift);
-  return getGiftType(deps.sql, t.id, await businessToday(deps.sql, deps));
+  return getGiftType(deps.sql, t.id, await businessDay(deps.sql, deps.config.timezone));
 }
 
 /** 改签赠券类型：名称、板块、权益内容、规则说明、停用随时能改；发过券以后送什么、有效期不能改（带版本号） */
@@ -158,7 +158,7 @@ export async function updateGiftType(deps: Deps, id: number, raw: unknown, ctx: 
   if (!cur) throw notFound('签赠券类型不存在');
   await assertSegment(deps.sql, gift.segment, cur.giftSegment);
   await updateTemplate(deps, id, { ...(raw as object), levels: [] }, ctx, gift);
-  return getGiftType(deps.sql, id, await businessToday(deps.sql, deps));
+  return getGiftType(deps.sql, id, await businessDay(deps.sql, deps.config.timezone));
 }
 
 // ───────────────────────── 授权人、会员 ─────────────────────────
@@ -211,7 +211,7 @@ const IssueInput = z.object({
 type IssueInput = z.infer<typeof IssueInput>;
 
 /** 同一操作编号已发过：同一笔返回原记录，不同的拒绝 */
-async function replayGiftIssue(db: Db, input: IssueInput): Promise<{ id: number; issueNo: string } | null> {
+async function replayGiftIssue(db: Db, input: IssueInput): Promise<{ id: number; issueNo: string; date?: string } | null> {
   const [r] = await db<
     { id: number; issueNo: string; kind: string; templateId: number; memberId: number | null; quantity: number; authorizedBy: number | null; giftChannel: string | null }[]
   >`SELECT id, issue_no, kind, template_id, member_id, quantity, authorized_by, gift_channel FROM coupon_issues WHERE client_key = ${input.clientKey}`;
@@ -234,71 +234,58 @@ export async function issueGift(deps: Deps, raw: unknown, ctx: OpContext): Promi
     issueId: issue.id,
     issueNo: issue.issueNo,
     replayed,
-    coupons: (await couponsOfIssue(deps.sql, issue.id, date ?? (await businessToday(deps.sql, deps)))).map((c) => ({ id: c.id, code: c.code, validTo: c.validTo })),
+    coupons: (await couponsOfIssue(deps.sql, issue.id, date ?? (await businessDay(deps.sql, deps.config.timezone)))).map((c) => ({ id: c.id, code: c.code, validTo: c.validTo })),
   });
-  const prior = await replayGiftIssue(deps.sql, input);
-  if (prior) return result(prior, true);
-  try {
-    const done = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 与「确认作废」串行：已作废的编号整笔拒绝
-      await assertNotFenced(tx, input.clientKey, 'gift_issue', erpOpAbandoned);
-      const rules = await loadGiftRules(tx);
-      if (!rules.enabled) throw unprocessable('GIFT_OFF', '签赠已在后台「签赠 → 配置」里关掉，不能再发；已发的照常能用');
-      if (!rules.channels.includes(input.channel)) throw badRequest(`发放渠道「${input.channel}」不在配置的选项里，请刷新后重选`, { field: 'channel' });
-      // 会员一行（FOR UPDATE，与停用、合并串行；锁住以后再核对）→ 模板（共享锁），与小程序领取同一个顺序。
-      // 不锁的话，合并可以在这里读完之后、写券之前核对「来源没有能用的券」并提交，券就发到了合并掉的会员名下（Codex 审查 cf81873）
-      const [m] = await tx<{ name: string; status: string; mergedIntoId: number | null }[]>`
+  const op = { key: input.clientKey, type: 'gift_issue', find: (db: Db) => replayGiftIssue(db, input), unique: ['coupon_issues_client_key_key'] } as const;
+  const { id: done, replayed } = await submitOnce(deps.sql, op, async (tx) => {
+    const rules = await loadGiftRules(tx);
+    if (!rules.enabled) throw unprocessable('GIFT_OFF', '签赠已在后台「签赠 → 配置」里关掉，不能再发；已发的照常能用');
+    if (!rules.channels.includes(input.channel)) throw badRequest(`发放渠道「${input.channel}」不在配置的选项里，请刷新后重选`, { field: 'channel' });
+    // 会员一行（FOR UPDATE，与停用、合并串行；锁住以后再核对）→ 模板（共享锁），与小程序领取同一个顺序。
+    // 不锁的话，合并可以在这里读完之后、写券之前核对「来源没有能用的券」并提交，券就发到了合并掉的会员名下（Codex 审查 cf81873）
+    const [m] = await tx<{ name: string; status: string; mergedIntoId: number | null }[]>`
         SELECT name, status, merged_into_id FROM members WHERE id = ${input.memberId} FOR UPDATE`;
-      if (!m) throw notFound('会员不存在');
-      if (m.mergedIntoId !== null) throw unprocessable('MEMBER_MERGED', `会员「${m.name}」已合并到另一位会员，请发给合并后的那位`);
-      if (m.status !== 'active') throw unprocessable('MEMBER_FROZEN', `会员「${m.name}」已停用，不能发签赠`);
-      const template = await lockTemplate(tx, input.templateId);
-      if (!template?.gift) throw notFound('签赠券类型不存在');
-      if (!template.active) throw unprocessable('TEMPLATE_INACTIVE', `签赠券类型「${template.name}」已停用，不能再发`);
-      const authorizer = await assertAuthorizer(tx, input.authorizedBy);
-      const at = ctx.at ?? new Date();
-      const date = await issueDate(tx, deps, at);
-      const issue = (await writeIssue(tx, {
-        kind: 'manual',
-        template,
-        memberId: input.memberId,
+    if (!m) throw notFound('会员不存在');
+    if (m.mergedIntoId !== null) throw unprocessable('MEMBER_MERGED', `会员「${m.name}」已合并到另一位会员，请发给合并后的那位`);
+    if (m.status !== 'active') throw unprocessable('MEMBER_FROZEN', `会员「${m.name}」已停用，不能发签赠`);
+    const template = await lockTemplate(tx, input.templateId);
+    if (!template?.gift) throw notFound('签赠券类型不存在');
+    if (!template.active) throw unprocessable('TEMPLATE_INACTIVE', `签赠券类型「${template.name}」已停用，不能再发`);
+    const authorizer = await assertAuthorizer(tx, input.authorizedBy);
+    const at = ctx.at ?? new Date();
+    const date = await businessDay(tx, deps.config.timezone, at);
+    const issue = (await writeIssue(tx, {
+      kind: 'manual',
+      template,
+      memberId: input.memberId,
+      quantity: input.quantity,
+      reason: input.reason,
+      clientKey: input.clientKey,
+      staffId: ctx.actor.id,
+      at,
+      date,
+      authorizedBy: input.authorizedBy,
+      giftChannel: input.channel,
+    }))!;
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'gift_issue',
+      targetType: 'member',
+      targetId: input.memberId,
+      detail: {
+        issueNo: issue.issueNo,
+        type: template.name,
         quantity: input.quantity,
+        authorizer: { id: input.authorizedBy, name: authorizer },
+        channel: input.channel,
         reason: input.reason,
-        clientKey: input.clientKey,
-        staffId: ctx.actor.id,
-        at,
-        date,
-        authorizedBy: input.authorizedBy,
-        giftChannel: input.channel,
-      }))!;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'gift_issue',
-        targetType: 'member',
-        targetId: input.memberId,
-        detail: {
-          issueNo: issue.issueNo,
-          type: template.name,
-          quantity: input.quantity,
-          authorizer: { id: input.authorizedBy, name: authorizer },
-          channel: input.channel,
-          reason: input.reason,
-        },
-        ip: ctx.ip,
-        businessDate: date,
-      });
-      return { id: issue.issueId, issueNo: issue.issueNo, date };
+      },
+      ip: ctx.ip,
+      businessDate: date,
     });
-    return result(done, false, done.date);
-  } catch (error) {
-    // 同一编号并发提交：后到的撞上唯一约束，查回第一次的结果
-    if (isUniqueViolation(error, 'coupon_issues_client_key_key')) {
-      const again = await replayGiftIssue(deps.sql, input);
-      if (again) return result(again, true);
-    }
-    throw error;
-  }
+    return { id: issue.issueId, issueNo: issue.issueNo, date };
+  });
+  return result(done, replayed, done.date);
 }
 
 /** 作废没用过的签赠券（券原来的那一套；只认签赠券，「维护签赠」的人作废不了普通券） */
@@ -535,7 +522,7 @@ const LEDGER_PERMS = ['gift.read', 'gift.manage', 'concierge.read', 'customer.re
 /** 签赠的接口（名字与库存的赠品登记 registerGiftRoutes 区分开） */
 export function registerSignGiftRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const today = () => businessToday(sql, deps);
+  const today = () => businessDay(sql, deps.config.timezone);
 
   // 配置：发放、看台账的人也要读（开关、渠道、板块的选项、总则）
   app.get('/api/gifts/rules', { preHandler: guardAny('gift.manage', 'gift.issue', ...LEDGER_PERMS) }, async () => loadGiftRules(sql));

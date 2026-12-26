@@ -12,13 +12,13 @@
 //     人工拿回 blob-gc-restore 持阻塞独占锁，每一步写审计日志。
 
 import { createHash } from 'node:crypto';
-import type { Db, Sql } from '../db';
+import type { Db, Sql, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import { BLOB_DOMAINS, blobCorrupt, blobMissing, blobStoreOf, parseBlobKey, type BlobDomain, type BlobStore } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
 import { lockSettings } from '../lib/rule-settings';
 import { settingRow, upsertSetting } from '../lib/store-settings';
-import { blobObjectRefTables, withBlobGcExclusiveLock, withBlobGcExclusiveTryLock } from './blobs';
+import { blobObjectRefTables, errorCode, ident, unavailableProblem, withBlobGcExclusiveLock, withBlobGcExclusiveTryLock } from './blobs';
 
 export const BLOB_GC_SETTING_KEY = 'blob_gc';
 export const DEFAULT_QUARANTINE_DAYS = 7;
@@ -84,9 +84,6 @@ export interface BlobGcRestoreResult {
   sizeBytes: number;
   fileAction: 'restored' | 'already_live';
 }
-
-const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
-const errorCode = (e: unknown) => (e instanceof AppError ? e.code : e instanceof Error ? e.message : String(e));
 
 function validDays(raw: unknown, fallback: number): number {
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 365 ? raw : fallback;
@@ -268,6 +265,21 @@ function blockReasonOf(
   return null;
 }
 
+/** 隔离副本已经拿回在线目录：台账标「已拿回」、对象登记改回「在存」、写审计 */
+async function recordRestore(tx: Tx, x: Omit<BlobGcRestoreResult, 'fileAction'> & { reason: string; fileAction: string }, now: Date, staffId: number | null) {
+  await tx`
+    UPDATE blob_gc_quarantine SET status = 'restored', restored_at = ${now}, restored_by = ${staffId}, restore_reason = ${x.reason}
+    WHERE id = ${x.quarantineId} AND status = 'quarantined'`;
+  if (x.objectId !== null) await tx`UPDATE blob_objects SET status = 'stored', updated_at = now() WHERE id = ${x.objectId}`;
+  await writeAudit(tx, {
+    staffId,
+    action: 'blob_gc_restored',
+    targetType: 'blob',
+    targetId: x.key,
+    detail: { quarantineId: x.quarantineId, objectId: x.objectId, domain: x.domain, sizeBytes: x.sizeBytes, reason: x.reason, fileAction: x.fileAction },
+  });
+}
+
 /**
  * 执行一轮库外对象 GC（阶段 1 移入隔离区 + 阶段 2 隔离区自动拿回与期满真删）。
  * 规则：
@@ -299,6 +311,13 @@ export async function runBlobGc(sql: Sql, store: BlobStore, opts: { dryRun?: boo
 
   const locked = await withBlobGcExclusiveTryLock(sql, async (conn) => {
     const report = emptyReport(false);
+    /** 动文件时出错：库外存储整个用不了的返回 true（这一轮到此为止），别的记一条没办成的 */
+    const halted = (error: unknown, key: string, action: BlobGcProblem['action']) => {
+      report.unavailable = unavailableProblem(error);
+      if (report.unavailable) return true;
+      report.problems.push({ key, action, reason: errorCode(error) });
+      return false;
+    };
 
     // 读取在线对象登记、隔离区活跃台账、以及卷上在线目录文件列表
     const registeredRows = await conn<{ id: string; domain: string; key: string; sha256: string; sizeBytes: string; status: string }[]>`
@@ -317,10 +336,8 @@ export async function runBlobGc(sql: Sql, store: BlobStore, opts: { dryRun?: boo
     try {
       diskFiles = await store.listObjects(opts.domain);
     } catch (error) {
-      if (error instanceof AppError && error.code === 'BLOB_STORE_UNAVAILABLE') {
-        report.unavailable = String(error.details?.problem ?? error.code);
-        return report;
-      }
+      report.unavailable = unavailableProblem(error);
+      if (report.unavailable) return report;
       throw error;
     }
 
@@ -340,6 +357,24 @@ export async function runBlobGc(sql: Sql, store: BlobStore, opts: { dryRun?: boo
     const activeQuarantineKeys = new Set(quarantineRows.map((q) => q.key));
     const registeredByKey = new Map(registeredRows.map((r) => [r.key, r]));
     const expiresAt = new Date(now.getTime() + cfg.quarantineDays * 86400_000);
+
+    /** 文件已经移进隔离区：记隔离台账、对象登记改「已隔离」、写审计 */
+    const recordQuarantine = async (
+      tx: Tx,
+      x: { objectId: number | null; domain: BlobDomain; key: string; sha256: string; sizeBytes: number; reason: 'unreferenced' | 'orphan_file'; fileAction: string },
+    ) => {
+      await tx`
+        INSERT INTO blob_gc_quarantine (object_id, domain, key, sha256, size_bytes, status, reason, quarantined_at, expires_at, quarantined_by)
+        VALUES (${x.objectId}, ${x.domain}, ${x.key}, ${x.sha256}, ${x.sizeBytes}, 'quarantined', ${x.reason}, ${now}, ${expiresAt}, ${opts.staffId ?? null})`;
+      if (x.objectId !== null) await tx`UPDATE blob_objects SET status = 'quarantined', updated_at = now() WHERE id = ${x.objectId}`;
+      await writeAudit(tx, {
+        staffId: opts.staffId ?? null,
+        action: 'blob_gc_quarantined',
+        targetType: 'blob',
+        targetId: x.key,
+        detail: { objectId: x.objectId, domain: x.domain, sizeBytes: x.sizeBytes, reason: x.reason, expiresAt: expiresAt.toISOString(), fileAction: x.fileAction },
+      });
+    };
 
     // ── 阶段 1A：扫描已登记对象（status 非 quarantined / deleted）──
     for (const r of registeredRows) {
@@ -361,11 +396,7 @@ export async function runBlobGc(sql: Sql, store: BlobStore, opts: { dryRun?: boo
       try {
         fileAction = await store.quarantine(r.key);
       } catch (error) {
-        if (error instanceof AppError && error.code === 'BLOB_STORE_UNAVAILABLE') {
-          report.unavailable = String(error.details?.problem ?? error.code);
-          return report;
-        }
-        report.problems.push({ key: r.key, action: 'quarantine', reason: errorCode(error) });
+        if (halted(error, r.key, 'quarantine')) return report;
         continue;
       }
       try {
@@ -373,17 +404,7 @@ export async function runBlobGc(sql: Sql, store: BlobStore, opts: { dryRun?: boo
         await conn.begin(async (tx) => {
           const [cur] = await tx<{ status: string }[]>`SELECT status FROM blob_objects WHERE id = ${objectId} FOR UPDATE`;
           if (!cur || cur.status === 'quarantined' || cur.status === 'deleted') return;
-          await tx`
-            INSERT INTO blob_gc_quarantine (object_id, domain, key, sha256, size_bytes, status, reason, quarantined_at, expires_at, quarantined_by)
-            VALUES (${objectId}, ${domain}, ${r.key}, ${r.sha256}, ${sizeBytes}, 'quarantined', 'unreferenced', ${now}, ${expiresAt}, ${opts.staffId ?? null})`;
-          await tx`UPDATE blob_objects SET status = 'quarantined', updated_at = now() WHERE id = ${objectId}`;
-          await writeAudit(tx, {
-            staffId: opts.staffId ?? null,
-            action: 'blob_gc_quarantined',
-            targetType: 'blob',
-            targetId: r.key,
-            detail: { objectId, domain, sizeBytes, reason: 'unreferenced', expiresAt: expiresAt.toISOString(), fileAction },
-          });
+          await recordQuarantine(tx, { objectId, domain, key: r.key, sha256: r.sha256, sizeBytes, reason: 'unreferenced', fileAction });
           recorded = true;
         });
         if (recorded) {
@@ -421,29 +442,11 @@ export async function runBlobGc(sql: Sql, store: BlobStore, opts: { dryRun?: boo
       try {
         fileAction = await store.quarantine(f.key);
       } catch (error) {
-        if (error instanceof AppError && error.code === 'BLOB_STORE_UNAVAILABLE') {
-          report.unavailable = String(error.details?.problem ?? error.code);
-          return report;
-        }
-        report.problems.push({ key: f.key, action: 'quarantine', reason: errorCode(error) });
+        if (halted(error, f.key, 'quarantine')) return report;
         continue;
       }
       try {
-        await conn.begin(async (tx) => {
-          await tx`
-            INSERT INTO blob_gc_quarantine (object_id, domain, key, sha256, size_bytes, status, reason, quarantined_at, expires_at, quarantined_by)
-            VALUES (${existingObjectId}, ${f.domain}, ${f.key}, ${f.sha256}, ${f.size}, 'quarantined', 'orphan_file', ${now}, ${expiresAt}, ${opts.staffId ?? null})`;
-          if (existingObjectId !== null) {
-            await tx`UPDATE blob_objects SET status = 'quarantined', updated_at = now() WHERE id = ${existingObjectId}`;
-          }
-          await writeAudit(tx, {
-            staffId: opts.staffId ?? null,
-            action: 'blob_gc_quarantined',
-            targetType: 'blob',
-            targetId: f.key,
-            detail: { objectId: existingObjectId, domain: f.domain, sizeBytes: f.size, reason: 'orphan_file', expiresAt: expiresAt.toISOString(), fileAction },
-          });
-        });
+        await conn.begin((tx) => recordQuarantine(tx, { objectId: existingObjectId, domain: f.domain, key: f.key, sha256: f.sha256, sizeBytes: f.size, reason: 'orphan_file', fileAction }));
         activeQuarantineKeys.add(f.key);
         report.quarantined.push({ key: f.key, domain: f.domain, sizeBytes: f.size, reason: 'orphan_file' });
       } catch (error) {
@@ -472,33 +475,14 @@ export async function runBlobGc(sql: Sql, store: BlobStore, opts: { dryRun?: boo
         try {
           res = await store.restoreQuarantined(q.key, q.sha256, sizeBytes);
         } catch (error) {
-          if (error instanceof AppError && error.code === 'BLOB_STORE_UNAVAILABLE') {
-            report.unavailable = String(error.details?.problem ?? error.code);
-            return report;
-          }
-          report.problems.push({ key: q.key, action: 'restore', reason: errorCode(error) });
+          if (halted(error, q.key, 'restore')) return report;
           continue;
         }
         if (res === 'missing' || res === 'corrupt') {
           report.problems.push({ key: q.key, action: 'restore', reason: res });
           continue;
         }
-        await conn.begin(async (tx) => {
-          await tx`
-            UPDATE blob_gc_quarantine
-            SET status = 'restored', restored_at = ${now}, restored_by = ${opts.staffId ?? null}, restore_reason = ${restoreReason}
-            WHERE id = ${quarantineId} AND status = 'quarantined'`;
-          if (objectId !== null) {
-            await tx`UPDATE blob_objects SET status = 'stored', updated_at = now() WHERE id = ${objectId}`;
-          }
-          await writeAudit(tx, {
-            staffId: opts.staffId ?? null,
-            action: 'blob_gc_restored',
-            targetType: 'blob',
-            targetId: q.key,
-            detail: { quarantineId, objectId, domain, sizeBytes, reason: restoreReason, fileAction: res },
-          });
-        });
+        await conn.begin((tx) => recordRestore(tx, { quarantineId, objectId, key: q.key, domain, sizeBytes, reason: restoreReason, fileAction: res }, now, opts.staffId ?? null));
         report.restored.push({ key: q.key, domain, sizeBytes, reason: restoreReason });
         continue;
       }
@@ -525,11 +509,7 @@ export async function runBlobGc(sql: Sql, store: BlobStore, opts: { dryRun?: boo
       try {
         unlinked = await store.removeQuarantined(q.key);
       } catch (error) {
-        if (error instanceof AppError && error.code === 'BLOB_STORE_UNAVAILABLE') {
-          report.unavailable = String(error.details?.problem ?? error.code);
-          return report;
-        }
-        report.problems.push({ key: q.key, action: 'purge', reason: errorCode(error) });
+        if (halted(error, q.key, 'purge')) return report;
         continue;
       }
       await conn.begin(async (tx) => {
@@ -592,22 +572,7 @@ export async function restoreQuarantinedBlob(sql: Sql, store: BlobStore, rawKey:
     if (fileAction === 'missing') throw blobMissing(key);
     if (fileAction === 'corrupt') throw blobCorrupt(key);
 
-    await conn.begin(async (tx) => {
-      await tx`
-        UPDATE blob_gc_quarantine
-        SET status = 'restored', restored_at = ${now}, restored_by = ${opts.staffId}, restore_reason = 'manual'
-        WHERE id = ${quarantineId} AND status = 'quarantined'`;
-      if (objectId !== null) {
-        await tx`UPDATE blob_objects SET status = 'stored', updated_at = now() WHERE id = ${objectId}`;
-      }
-      await writeAudit(tx, {
-        staffId: opts.staffId,
-        action: 'blob_gc_restored',
-        targetType: 'blob',
-        targetId: key,
-        detail: { quarantineId, objectId, domain, sizeBytes, reason: 'manual', fileAction },
-      });
-    });
+    await conn.begin((tx) => recordRestore(tx, { quarantineId, objectId, key, domain, sizeBytes, reason: 'manual', fileAction }, now, opts.staffId));
 
     return { quarantineId, objectId, key, domain, sizeBytes, fileAction };
   });

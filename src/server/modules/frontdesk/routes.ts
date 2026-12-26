@@ -37,6 +37,7 @@ import { holdGroupBuy, removeGroupBuyHold } from './group-buy-holds';
 import { discountTicket, revokeTicketDiscount } from './ticket-line-discount';
 import { prepayQuote } from './prepay';
 import { resolveReadableDate } from '../ledger';
+import { withInvoiceMarks } from '../sales-invoice-sources';
 import { currentStoreId } from '../../lib/store-context';
 import { refundShiftOptions } from '../shifts';
 import { checkout, getCheckout, listCheckouts, previewCheckout, voidCheckout, type CheckoutInputData } from './checkout';
@@ -94,6 +95,7 @@ import {
 } from './visits';
 import { ctxOf } from '../../lib/context';
 import { saveRuleSetting } from '../../lib/rule-settings';
+import { sharedRead } from '../../lib/shared-read';
 
 /** 接待发牌的请求体上限：每位按 512 字节算（称呼、类别、预约技师都写满、按转义写也不到），另留 16 KB 给补录等其余字段 */
 const CHECKIN_BODY_LIMIT = MAX_CHECKIN_GUESTS * 512 + 16 * 1024;
@@ -265,7 +267,7 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   // ── 状态板与手牌账单 ──
   // 8.1.15：手牌板带会员的档阶与手上能用的券（发卡台认身份、收银台提醒），同一个只读快照里补
   app.get('/api/frontdesk/board', { preHandler: guard('frontdesk.read') }, async () =>
-    readSnapshot(sql, async (tx) => withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date()))),
+    sharedRead(sql, 'frontdesk', () => readSnapshot(sql, async (tx) => withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date())))),
   );
 
   // 正在操作标签与先占住（防并发 BK12、BK19）：页面开着时每 10 秒（看房态、发牌的每 3 秒）报到一次，回别处正在做的、占着的。
@@ -512,8 +514,10 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
       memberIds = pre.members.map((m) => m.id);
       lines = withTicketLines(
         await couponLines(sql, billIds),
-        // 打过折的门票（8.3.32）、按摩礼遇减过的门票（AY13）不再用券
-        pre.visits.flatMap((v) => (v.ticket && !v.ticket.discount && !v.ticket.gift ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [])),
+        // 打过折的门票（8.3.32）、按摩礼遇减过的门票（AY13）、团员离场时折过的门票（CX104）不再用券
+        pre.visits.flatMap((v) =>
+          v.ticket && !v.ticket.discount && !v.ticket.gift && !v.ticket.leaveCut ? [{ visitId: v.visitId, typeId: v.ticket.typeId, name: v.ticket.name, amount: v.ticket.amount }] : [],
+        ),
       );
     } else {
       const pre = await previewTableCheckout(deps, input.tableSessionIds, at);
@@ -541,7 +545,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/frontdesk/checkouts', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { date } = parse(z.object({ date: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD').optional() }), req.query ?? {});
-    return listCheckouts(sql, await resolveReadableDate(deps, req, date));
+    const day = await resolveReadableDate(deps, req, date);
+    return sharedRead(sql, `checkouts:${day}`, async () => withInvoiceMarks(sql, 'checkout', await listCheckouts(sql, day), (c) => c.id));
   });
 
   // 结账记录的合计（8.0.8，A02）：与日结同一个口径，另列没开班时收的结账；同一个快照里读
@@ -553,7 +558,8 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/frontdesk/checkouts/:id', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { id } = parse(idParam, req.params);
-    return getCheckout(sql, id);
+    const [detail] = await withInvoiceMarks(sql, 'checkout', [await getCheckout(sql, id)], (c) => c.id);
+    return detail;
   });
 
   // 反结账退现金可以选的钱箱（跨钱箱退款，v0.7.1）：此刻当班的班次与建议的默认

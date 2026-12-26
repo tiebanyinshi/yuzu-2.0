@@ -22,12 +22,14 @@ import {
   type MenuWork,
 } from '@shared/emenu-menus';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { cn } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
+import { DishManageLink } from '../../components/DishManageLink';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 
 export interface MenusData {
   menus: EmenuMenuAdmin[];
@@ -61,13 +63,7 @@ export function MenuPicker({ data, value, onChange, disabled = false }: { data: 
         data-testid="emenu-admin-menu-picker"
       >
         {value === null && <option value="">没有启用的菜单：新建的分类放进「现在的菜单」</option>}
-        {data.menus.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.name}
-            {m.id === data.tabletMenuId ? '（平板现在用）' : ''}
-            {m.active ? '' : '（停用）'}
-          </option>
-        ))}
+        <Options of={data.menus} label={(m) => `${m.name}${m.id === data.tabletMenuId ? '（平板现在用）' : ''}${m.active ? '' : '（停用）'}`} />
       </Select>
     </label>
   );
@@ -263,6 +259,7 @@ function MenuCard({
                     <li key={`${t.itemId ?? t.categoryId}-${i}`} className="flex flex-wrap items-center gap-2 text-[13px]">
                       <span className="font-semibold">{t.name}</span>
                       <span className="text-ink-3">{t.detail}</span>
+                      {t.itemId !== null && <DishManageLink from="菜单" dish={t.itemId} />}
                       {t.kind === 'swap' && t.itemId !== null && (
                         <Button
                           size="sm"
@@ -315,8 +312,7 @@ function MenuDialog({ target, data, onClose }: { target: EmenuMenuAdmin | 'new' 
   const [periods, setPeriods] = useState<MealPeriodKey[]>([]);
   const [sortOrder, setSortOrder] = useState('0');
   const [active, setActive] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useSubmit();
   useResetOnOpen(
     target !== null,
     () => {
@@ -337,20 +333,14 @@ function MenuDialog({ target, data, onClose }: { target: EmenuMenuAdmin | 'new' 
     if (!Number.isInteger(order)) return setError('排序请填整数（小的排在前面）');
     if (periods.length === 0) return setError('至少勾一个出餐时间');
     if (!allZones && zoneIds.length === 0 && !rooms) return setError('至少勾一个出餐位置');
-    setBusy(true);
-    setError(null);
-    try {
+    await submit(async () => {
       const body = { name, nameEn, allZones, zoneIds: allZones ? [] : zoneIds, rooms: allZones ? true : rooms, periods, sortOrder: order, active };
       if (existing) await api.put(`/api/admin/emenu/menus/${existing.id}`, { ...body, version: existing.version });
       else await api.post('/api/admin/emenu/menus', body);
       toast({ tone: 'success', title: existing ? '菜单已保存' : `已新建菜单「${name.trim()}」`, body: existing ? undefined : '点「一键导入」把能卖的菜排进来。' });
       await refresh();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const chip = (on: boolean, label: string, onClick: () => void, testId: string, disabled = false) => (
     <button
@@ -376,14 +366,9 @@ function MenuDialog({ target, data, onClose }: { target: EmenuMenuAdmin | 'new' 
       description="勾这份菜单用在哪几个出餐位置、哪几个出餐时间。一键导入、待上平板都按这两样从 SKU 表里挑菜。"
       width="max-w-xl"
       footer={
-        <>
-          <Button variant="ghost" className="min-h-11" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" className="min-h-11" loading={busy} onClick={() => void save()} data-testid="emenu-menu-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} className="min-h-11" loading={busy} onClick={() => void save()} data-testid="emenu-menu-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="space-y-4" data-testid="emenu-menu-dialog">
@@ -446,8 +431,7 @@ function CopyDialog({ source, onClose }: { source: EmenuMenuAdmin | null; onClos
   const refresh = useRefreshMenus();
   const [name, setName] = useState('');
   const [nameEn, setNameEn] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useSubmit();
   useResetOnOpen(
     source !== null,
     () => {
@@ -459,18 +443,12 @@ function CopyDialog({ source, onClose }: { source: EmenuMenuAdmin | null; onClos
   );
   const save = async () => {
     if (!source) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await submit(async () => {
       await api.post(`/api/admin/emenu/menus/${source.id}/copy`, { version: source.version, name, nameEn });
       toast({ tone: 'success', title: `已复制为「${name.trim()}」`, body: '再点「改」勾位置与时间。' });
       await refresh();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -479,14 +457,9 @@ function CopyDialog({ source, onClose }: { source: EmenuMenuAdmin | null; onClos
       title={source ? `复制「${source.name}」` : ''}
       description="分类、页、每一页放的菜原样复制一份；位置与时间照原来的，复制好再改。"
       footer={
-        <>
-          <Button variant="ghost" className="min-h-11" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" className="min-h-11" loading={busy} onClick={() => void save()} data-testid="emenu-menu-copy-save">
-            复制
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} className="min-h-11" loading={busy} onClick={() => void save()} data-testid="emenu-menu-copy-save">
+          复制
+        </DialogActions>
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">

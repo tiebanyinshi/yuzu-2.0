@@ -10,7 +10,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { conflict, forbidden, notFound } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
 import { eachIsolated } from '../../lib/throttle';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { blobOffloadMode, cleanupQuarantinedAfterCommit, placeBufferBlob, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { notify } from '../oa/index';
@@ -40,8 +40,7 @@ export async function remindPayouts(sql: Sql, tz: string, now: Date) {
     await eachIsolated(
       tasks,
       async ({ payoutId, docId }) =>
-        sql.begin(async (tx) => {
-          await setTxTimeouts(tx);
+        withTx(sql, async (tx) => {
           const [task] = await tx<{ due: string; remindedAt: Date | null }[]>`SELECT due_on::text AS due,reminded_at FROM gf_payout_tasks
        WHERE payout_id=${payoutId} AND closed_at IS NULL AND escalated_at IS NULL FOR UPDATE SKIP LOCKED`;
           if (!task) return;
@@ -129,8 +128,7 @@ async function submitEvidence(deps: Deps, req: FastifyRequest, validate: (file: 
   const input = { id, payoutId, note, sha256, fileName: screenshot.fileName, mime: screenshot.mime };
   const actor = req.actor;
   const run = (db: Sql, storage: 'db' | 'external') =>
-    db.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    withTx(db, async (tx) => {
       if (await replayEvent(tx, clientKey, actor.id, 'evidence', input)) return;
       const d = await loadPayoutDoc(tx, id, payoutId, actor, 'evidence', true);
       const [task] = await tx<{ closedAt: Date | null; due: string }[]>`SELECT closed_at,due_on::text AS due FROM gf_payout_tasks WHERE payout_id=${payoutId} FOR UPDATE`;
@@ -176,8 +174,7 @@ async function reportReturn(deps: Deps, req: FastifyRequest) {
   const { id, payoutId } = parse(Params, req.params);
   const { clientKey, reason } = parse(Report, req.body);
   const input = { id, payoutId, reason };
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     if (await replayEvent(tx, clientKey, req.actor.id, 'return', input)) return;
     const d = await loadPayoutDoc(tx, id, payoutId, req.actor, 'return', true);
     const [old] = await tx`SELECT FROM gf_payment_events WHERE kind='return' AND payout_id=${payoutId}`;

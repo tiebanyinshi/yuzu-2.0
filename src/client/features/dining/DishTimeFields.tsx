@@ -10,7 +10,7 @@ import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '@shared/dining-meals';
 import { SALE_PERIOD_LABELS, barSaleWindows, barWindowOf, type BarHours } from '@shared/menu-rules';
 import { DINING_OUTLET_LABELS, type DiningOutlet } from '@shared/dining';
 import { windowText, windowsText } from '@shared/dining-v8139';
-import { Button, Input, Select } from '../../components/ui';
+import { Button, Input, Options, Select } from '../../components/ui';
 import { cn } from '../../lib/utils';
 
 export interface WindowDraft {
@@ -167,14 +167,7 @@ export function DishStationWindowsField({
                 data-testid={`dish-station-${i}-station`}
               >
                 <option value="">选档口</option>
-                {stations
-                  .filter((s) => s.active || s.id === w.stationId)
-                  .map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                      {s.active ? '' : '（已停用）'}
-                    </option>
-                  ))}
+                <Options of={stations.filter((s) => s.active || s.id === w.stationId)} label={(s) => `${s.name}${s.active ? '' : '（已停用）'}`} />
               </Select>
               <button
                 type="button"

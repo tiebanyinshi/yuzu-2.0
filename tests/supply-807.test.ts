@@ -17,7 +17,7 @@ import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { LEGAL_ITEM_KEYS, type ContractDetail } from '../src/shared/contracts';
 import { shiftDate } from '../src/shared/labels';
 import { quarterOf, quarterRange, recentQuarters, scoreOf } from '../src/shared/supply';
-import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q, ok as expectOk } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -29,14 +29,9 @@ let lawyer: string;
 let mgr: string; // 负责人（inventory.approve）
 let matId: number;
 
-const q = (n: number) => Math.round(n * 1000);
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64');
 
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 201): Promise<T> {
-  const r = await res;
-  if (r.status !== status) throw new Error(`${r.status} ${JSON.stringify(r.body)}`);
-  return r.body as T;
-}
+const ok = <T = any>(res: Promise<{ status: number; body: any }>, status = 201) => expectOk<T>(res, status);
 const settings = (body: Record<string, unknown>) => ok(api(ctx.app, ctx.owner, 'PUT', '/api/settings', body), 200);
 
 async function newSupplier(code: string, name: string): Promise<number> {

@@ -12,6 +12,7 @@ import { GIFT_STATUS_LABELS, type GiftLedger as Ledger, type GiftLedgerRow, type
 import { shiftDate } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useErpRecorded } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
@@ -21,7 +22,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Options, Select, Skeleton } from '../../components/ui';
 import { GiftIssueDialog } from './GiftIssueDialog';
 import { useGiftLedger, useGiftRules, useGiftTypes, useInvalidateGifts } from './queries';
 
@@ -44,7 +45,7 @@ export function GiftLedger({ channel, testId = 'gift-ledger' }: { channel?: stri
   const types = useGiftTypes();
   const [issuing, setIssuing] = useState(false);
   const [voiding, setVoiding] = useState<GiftLedgerRow | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没有作废', body: errorMessage(e) }));
   const l = ledger.data;
   // 筛选里的授权人：看到过的都留着（筛了一位以后统计里只剩这一位）
   const seen = useRef(new Map<number, string>());
@@ -64,17 +65,12 @@ export function GiftLedger({ channel, testId = 'gift-ledger' }: { channel?: stri
 
   const doVoid = async (reason: string) => {
     if (!voiding) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.post(`/api/gifts/coupons/${voiding.couponId}/void`, { reason });
       toast({ tone: 'success', title: `已作废 ${formatStoreCouponCode(voiding.code)}`, body: voiding.type.name });
       setVoiding(null);
       await invalidate();
-    } catch (e) {
-      toast({ tone: 'error', title: '没有作废', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -127,35 +123,19 @@ export function GiftLedger({ channel, testId = 'gift-ledger' }: { channel?: stri
         <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Select aria-label="渠道" value={filters.channel} onChange={(e) => setFilter('channel', e.target.value)} data-testid="gift-filter-channel">
             <option value="">全部渠道</option>
-            {(rules.data?.channels ?? []).map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
+            <Options of={rules.data?.channels} />
           </Select>
           <Select aria-label="券种" value={filters.templateId} onChange={(e) => setFilter('templateId', e.target.value)} data-testid="gift-filter-type">
             <option value="">全部券种</option>
-            {(types.data ?? []).map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
+            <Options of={types.data} />
           </Select>
           <Select aria-label="授权人" value={filters.authorizerId} onChange={(e) => setFilter('authorizerId', e.target.value)} data-testid="gift-filter-authorizer">
             <option value="">全部授权人</option>
-            {authorizerOptions.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
+            <Options of={authorizerOptions} value={([id]) => id} label={([, name]) => name} />
           </Select>
           <Select aria-label="状态" value={filters.status} onChange={(e) => setFilter('status', e.target.value)} data-testid="gift-filter-status">
             <option value="">全部状态</option>
-            {(Object.keys(GIFT_STATUS_LABELS) as GiftStatus[]).map((s) => (
-              <option key={s} value={s}>
-                {GIFT_STATUS_LABELS[s]}
-              </option>
-            ))}
+            <Options of={Object.keys(GIFT_STATUS_LABELS) as GiftStatus[]} label={(s) => GIFT_STATUS_LABELS[s]} />
           </Select>
         </div>
         {rules.data?.enabled === false && <p className="mt-2 text-[12.5px] text-ember">签赠已在后台「签赠 → 配置」里关掉：不能再发，已发的照常能用。</p>}

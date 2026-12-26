@@ -134,7 +134,8 @@ export function assertRoomCallTypeAllowed(a: { callType: CallType; technicianId?
 export async function prepareRoomBookingTx(
   tx: Tx,
   a: {
-    bookingId: number;
+    /** 没带预约的只核对上钟方式，返回 null */
+    bookingId: number | undefined;
     locked: Map<number, LockedRoomBooking>;
     visitId: number;
     tagCode: string;
@@ -145,7 +146,11 @@ export async function prepareRoomBookingTx(
     at: Date;
     ip?: string;
   },
-): Promise<{ bookingNo: string; bookingType: TechBookingType; autoArrived: boolean }> {
+): Promise<{ bookingNo: string; bookingType: TechBookingType; autoArrived: boolean } | null> {
+  if (a.bookingId === undefined) {
+    assertRoomCallTypeAllowed({ callType: a.callType, technicianId: a.technicianId, booking: null, canDispatch: a.canDispatch });
+    return null;
+  }
   const b = a.locked.get(a.bookingId);
   if (!b) throw notFound('预约单不存在，请刷新后重试');
   if (b.kind !== 'technician') throw unprocessable('BOOKING_KIND', `预约 ${b.bookingNo} 不是技师预约`);

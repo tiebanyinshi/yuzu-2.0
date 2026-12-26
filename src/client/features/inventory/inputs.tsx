@@ -1,22 +1,48 @@
-import { forwardRef, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { forwardRef, useMemo, useState, type ChangeEvent, type CompositionEvent } from 'react';
 import { Plus, Search } from 'lucide-react';
 import type { Material } from '@shared/inventory';
 import { formatQty, packText, parseQty, planQtyUnitSwitch, toBaseQty, toPurchaseQty, type QtyUnitSwitch } from '@shared/quantity';
-import { useDropPlacement } from '../../lib/dropPlacement';
+import { pinyinInitials } from '@shared/pinyin-initials';
+import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
 import { Qty } from './parts';
 import { autoFocusOn } from '../../lib/keysMode';
+import { useMaterialCombo } from './useMaterialCombo';
 
 // ───────────────────────── 物料选择 ─────────────────────────
 
-function matches(m: Material, q: string) {
-  if (!q) return true;
-  const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase();
+/** 搜物料：编码（换过的旧编码也认）、条码、名称、规格、分类、库位的原文，或名称的拼音首字母（拖鞋打 tx）；空格隔开的几段都要对得上 */
+export function matchesMaterial(m: Pick<Material, 'code' | 'barcode' | 'name' | 'specification' | 'category' | 'formerCodes'> & { location?: string }, q: string) {
+  const text = `${m.code} ${m.formerCodes?.join(' ') ?? ''} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location ?? ''}`.toLowerCase();
   return q
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean)
-    .every((part) => text.includes(part));
+    .every((part) => text.includes(part) || (/^[a-z]+$/.test(part) && pinyinInitials(m.name).includes(part)));
+}
+
+/** 搜不到时怎么写：打的是全拼的，提醒换中文或首字母 */
+export const noMaterialText = (q: string) => (/^[a-z' ]{2,}$/i.test(q.trim()) ? '没有匹配的库存物料。请输中文、编码，或拼音首字母（拖鞋输 tx）' : '没有匹配的库存物料');
+
+/** 搜索框的字：输入法还在选字时先不拿去搜（拼音字母搜不到东西，会闪一下「没有匹配」），选定了再搜 */
+export function useImeSearch() {
+  const [text, setText] = useState('');
+  const [query, setQuery] = useState('');
+  return {
+    query: query.trim(),
+    set: (v: string) => {
+      setText(v);
+      setQuery(v);
+    },
+    bind: {
+      value: text,
+      onChange: (e: ChangeEvent<HTMLInputElement>) => {
+        setText(e.target.value);
+        if (!(e.nativeEvent as InputEvent).isComposing) setQuery(e.target.value);
+      },
+      onCompositionEnd: (e: CompositionEvent<HTMLInputElement>) => setQuery(e.currentTarget.value),
+    },
+  };
 }
 
 /**
@@ -36,80 +62,40 @@ export const MaterialPicker = forwardRef<
     className?: string;
   }
 >(function MaterialPicker({ materials, onPick, taken, disabledReason, placeholder = '搜索物料：编码 / 名称 / 规格', className }, ref) {
-  const [q, setQ] = useState('');
-  const [open, setOpen] = useState(false);
-  const [cursor, setCursor] = useState(0);
-  const listId = useId();
-  const wrap = useRef<HTMLDivElement>(null);
-  const list = useMemo(() => materials.filter((m) => m.tracked && m.active && matches(m, q.trim())).slice(0, 40), [materials, q]);
-  // 单据页的搜索框在页面底部：下面放不下就往上翻，不被底部操作条盖住（lib/dropPlacement）
-  const place = useDropPlacement(open, wrap, 320);
-
-  useEffect(() => setCursor(0), [q]);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, [open]);
+  const search = useImeSearch();
+  const q = search.query;
+  const list = useMemo(() => materials.filter((m) => m.tracked && m.active && matchesMaterial(m, q)).slice(0, 40), [materials, q]);
 
   const reasonOf = (m: Material) => (taken?.has(m.id) ? '已在单据中' : (disabledReason?.(m) ?? null));
   const pick = (m: Material | undefined) => {
     if (!m || reasonOf(m)) return;
     onPick(m);
-    setQ('');
-    setOpen(false);
+    search.set('');
+    combo.setOpen(false);
   };
+  const combo = useMaterialCombo({ q, setQ: search.set, count: list.length, maxHeight: 320, onEnter: (cursor, open) => open && pick(list[cursor]) });
+  const { cursor, setCursor } = combo;
 
   return (
-    <div ref={wrap} className={cn('relative', className)}>
+    <div ref={combo.wrap} className={cn('relative', className)}>
       <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
       <input
         ref={ref}
-        value={q}
+        {...combo.input}
+        {...search.bind}
         onChange={(e) => {
-          setQ(e.target.value);
-          setOpen(true);
+          search.bind.onChange(e);
+          combo.setOpen(true);
         }}
-        onFocus={() => setOpen(true)}
         onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setOpen(true);
-            setCursor((c) => Math.min(c + 1, list.length - 1));
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setCursor((c) => Math.max(c - 1, 0));
-          } else if (e.key === 'Enter') {
-            e.preventDefault();
-            if (open) pick(list[cursor]);
-          } else if (e.key === 'Escape' && open) {
-            e.stopPropagation();
-            setOpen(false);
-          }
+          if (!composing(e)) combo.input.onKeyDown(e);
         }}
-        role="combobox"
-        aria-expanded={open}
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-label="添加物料"
         placeholder={placeholder}
         className="h-11 w-full rounded-md border border-dashed border-line-strong bg-card pr-3 pl-9 text-[14px] outline-none transition-colors placeholder:text-ink-4 hover:border-ink-4 focus:border-solid focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
       />
-      {open && (
-        <ul
-          id={listId}
-          role="listbox"
-          data-drop={place.up ? 'up' : 'down'}
-          style={{ maxHeight: place.maxHeight }}
-          className={cn(
-            'scroll-thin absolute right-0 left-0 z-30 animate-rise overflow-y-auto overscroll-contain rounded-lg border border-line bg-card p-1.5 shadow-pop',
-            place.up ? 'bottom-[calc(100%+6px)]' : 'top-[calc(100%+6px)]',
-          )}
-        >
-          {list.length === 0 && <li className="px-3 py-6 text-center text-[13px] text-ink-3">没有匹配的库存物料</li>}
+      {combo.open && (
+        <ul {...combo.list}>
+          {list.length === 0 && <li className="px-3 py-6 text-center text-[13px] text-ink-3">{noMaterialText(q)}</li>}
           {list.map((m, i) => {
             const reason = reasonOf(m);
             return (
@@ -123,10 +109,15 @@ export const MaterialPicker = forwardRef<
                 onPointerMove={() => setCursor(i)}
                 className={cn('flex cursor-pointer items-center gap-3 rounded-md px-3 py-2', i === cursor && !reason && 'bg-pine-tint', reason && 'cursor-not-allowed opacity-55')}
               >
-                <span className="num w-12 shrink-0 text-[12px] font-semibold text-ink-3">{m.code}</span>
+                {/* 编码长短不一（M001、供应链的 10 位，最长 16 位）：和收货页的物品栏一样放在名称下面，不给它单独留一列固定宽 */}
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] font-semibold">{m.name}</span>
-                  <span className="block truncate text-[12px] text-ink-3">{m.specification || m.category || '—'}</span>
+                  <span className="block truncate text-[14px] font-semibold" title={m.name}>
+                    {m.name}
+                  </span>
+                  <span className="block truncate text-[12px] text-ink-3">
+                    <span className="num font-semibold">{m.code}</span>
+                    {(m.specification || m.category) && <> · {m.specification || m.category}</>}
+                  </span>
                 </span>
                 {reason ? (
                   <span className="shrink-0 text-[12px] text-ink-3">{reason}</span>
@@ -198,6 +189,8 @@ export function QtyInput({
   allowPack = true,
   className,
   autoFocus,
+  placeholder,
+  dense,
 }: {
   value: QtyEntry;
   onChange: (v: QtyEntry) => void;
@@ -208,6 +201,9 @@ export function QtyInput({
   allowPack?: boolean;
   className?: string;
   autoFocus?: boolean;
+  placeholder?: string;
+  /** 列表里用：下面那行提示没有内容时不占地方 */
+  dense?: boolean;
 }) {
   const pack = allowPack && hasPack(material);
   const r = resolveQty(value, material);
@@ -254,7 +250,8 @@ export function QtyInput({
           aria-label={`${label}（${unitLabel}）`}
           aria-invalid={invalid || !!r.error || undefined}
           autoFocus={!!autoFocus && autoFocusOn()}
-          className="num w-full min-w-0 bg-transparent px-3 text-right text-[15px] font-bold outline-none"
+          placeholder={placeholder}
+          className="num w-full min-w-0 bg-transparent px-3 text-right text-[15px] font-bold outline-none placeholder:text-[12.5px] placeholder:font-normal placeholder:text-ink-3"
         />
         {pack ? (
           <div role="radiogroup" aria-label={`${label}单位`} className="flex shrink-0 items-center gap-0.5 border-l border-line bg-paper-2/70 p-0.5">
@@ -298,7 +295,7 @@ export function QtyInput({
         </div>
       ) : (
         <p
-          className={cn('mt-1 h-4 truncate text-right text-[12px]', r.error ? 'font-semibold text-clay' : doneText ? 'font-semibold text-pine' : 'text-ink-3')}
+          className={cn('mt-1 h-4 truncate text-right text-[12px]', dense && 'empty:hidden', r.error ? 'font-semibold text-clay' : doneText ? 'font-semibold text-pine' : 'text-ink-3')}
           data-testid={doneText ? 'qty-unit-converted' : undefined}
         >
           {r.error

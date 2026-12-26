@@ -27,14 +27,15 @@ import {
   type RotaSegment,
   type TechRota,
 } from '@shared/technician-rota';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { cn } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { QtyInput } from '../../components/QtyInput';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { rotasKey, useRotas, useTechAdminRefresh } from './queries';
 
 const shiftNameOf = (shifts: TechShift[]) => (id: number) => shifts.find((s) => s.id === id)?.name ?? '已删除的班次';
@@ -122,9 +123,8 @@ function RotaDialog({ target, list, view, onClose }: { target: TechRota | 'new';
   const [anchor, setAnchor] = useState(existing?.anchor ?? view.businessDate);
   const [segments, setSegments] = useState<RotaSegment[]>(existing?.segments ?? [{ days: 7, shiftId: usable[0]?.id ?? null }]);
   const [hint, setHint] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, error, submit: run } = useSubmit();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const total = segments.reduce((s, g) => s + g.days, 0);
   const trimmed = name.trim();
   const problem = !trimmed
@@ -138,20 +138,13 @@ function RotaDialog({ target, list, view, onClose }: { target: TechRota | 'new';
           : null;
   const setSeg = (i: number, patch: Partial<RotaSegment>) => setSegments(segments.map((g, j) => (j === i ? { ...g, ...patch } : g)));
 
-  const submit = async (next: (Omit<TechRota, 'id'> & { id?: number })[], done: string) => {
-    setSaving(true);
-    setError(null);
-    try {
+  const submit = (next: (Omit<TechRota, 'id'> & { id?: number })[], done: string) =>
+    run(async () => {
       const saved = await api.put<{ rotas: TechRota[] }>('/api/technician-admin/rotas', { rotas: next });
       qc.setQueryData(rotasKey, saved);
       toast({ tone: 'success', title: done });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
   const save = () => {
     // 新建的不带编号，服务端接着最大号往后排
     const rota = { name: trimmed, mode, anchor: mode === 'cycle' ? anchor : null, segments };
@@ -183,12 +176,9 @@ function RotaDialog({ target, list, view, onClose }: { target: TechRota | 'new';
               </Button>
             ))}
           {problem && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-rota-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-rota-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -238,14 +228,7 @@ function RotaDialog({ target, list, view, onClose }: { target: TechRota | 'new';
                   aria-label={`第 ${i + 1} 段上哪个班`}
                   data-testid={`tech-rota-shift-${i}`}
                 >
-                  {view.shifts
-                    .filter((s) => s.active || s.id === g.shiftId)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                        {s.active ? '' : '（已停用）'}
-                      </option>
-                    ))}
+                  <Options of={view.shifts.filter((s) => s.active || s.id === g.shiftId)} label={(s) => `${s.name}${s.active ? '' : '（已停用）'}`} />
                   <option value="">休息</option>
                 </Select>
                 <Button size="sm" variant="ghost" disabled={segments.length === 1} onClick={() => setSegments(segments.filter((_, j) => j !== i))} aria-label={`删掉第 ${i + 1} 段`}>
@@ -284,8 +267,7 @@ function ApplyDialog({ rota, view, onClose }: { rota: TechRota; view: Technician
   const [from, setFrom] = useState(shiftDate(view.businessDate, 1));
   const [days, setDays] = useState(rota.mode === 'monthly' ? 31 : 14);
   const [hint, setHint] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, submit: run } = useSubmit();
   const dates = useMemo(() => (from ? Array.from({ length: days }, (_, i) => shiftDate(from, i)) : []), [from, days]);
   const chosen = technicians.filter((t) => picked.includes(t.id));
   const toggle = (id: number) => {
@@ -306,21 +288,14 @@ function ApplyDialog({ rota, view, onClose }: { rota: TechRota; view: Technician
             : null;
   const label = (seg: number) => `第 ${seg + 1} 段 · ${rota.segments[seg]!.days} 天 ${rota.segments[seg]!.shiftId === null ? '休息' : name(rota.segments[seg]!.shiftId!)}`;
 
-  const submit = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const submit = () =>
+    run(async () => {
       const body = { technicianIds: picked, offsets: Object.fromEntries(picked.map((id) => [String(id), offsets[id] ?? 0])), from, days };
       const r = await api.post<ScheduleView & { changed: number }>(`/api/technician-admin/rotas/${rota.id}/apply?from=${from}&days=${days}`, body);
       refresh();
       toast({ tone: 'success', title: r.changed ? `按「${rota.name}」排了 ${r.changed} 格` : '排班表本来就是这样排的，没有改动' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   return (
     <Dialog
@@ -332,12 +307,9 @@ function ApplyDialog({ rota, view, onClose }: { rota: TechRota; view: Technician
       footer={
         <>
           {problem && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={submit} data-testid="tech-rota-apply-submit">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={submit} data-testid="tech-rota-apply-submit">
             生成 {picked.length ? `${picked.length * days} 格` : ''}
-          </Button>
+          </DialogActions>
         </>
       }
     >

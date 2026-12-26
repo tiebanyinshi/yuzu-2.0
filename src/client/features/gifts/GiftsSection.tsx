@@ -6,10 +6,11 @@ import { useState } from 'react';
 import { Plus, Save, X } from 'lucide-react';
 import type { GiftRules } from '@shared/gifts';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useActiveSubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Field, Input, Notice, Segmented, Skeleton, Textarea } from '../../components/ui';
+import { Button, Card, Field, Input, Notice, OnOff, Skeleton, Textarea } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { GiftLedger } from './GiftLedger';
 import { GiftTypesTab } from './GiftTypes';
@@ -109,34 +110,18 @@ function RulesForm({ initial }: { initial: GiftRules }) {
   const toast = useToast();
   const invalidate = useInvalidateGifts();
   const [form, setForm] = useState(initial);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, submit } = useSubmit();
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const save = () =>
+    submit(async () => {
       await api.put('/api/gifts/rules', form);
       toast({ tone: 'success', title: '签赠的配置已保存' });
       await invalidate();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
   return (
     <Card className="space-y-4 p-4" data-testid="gift-rules">
       <Field label="签赠" hint="关掉以后不能再发签赠；已发的照常能用，台账照常看">
-        <Segmented
-          value={form.enabled ? 'on' : 'off'}
-          onChange={(v) => setForm((f) => ({ ...f, enabled: v === 'on' }))}
-          options={[
-            { value: 'on', label: '开' },
-            { value: 'off', label: '关' },
-          ]}
-          ariaLabel="签赠开关"
-        />
+        <OnOff value={form.enabled} onChange={(on) => setForm((f) => ({ ...f, enabled: on }))} on="开" off="关" ariaLabel="签赠开关" />
       </Field>
       <OptionEditor label="板块" value={form.segments} onChange={(segments) => setForm((f) => ({ ...f, segments }))} testId="gift-segments" />
       <OptionEditor label="发放渠道" value={form.channels} onChange={(channels) => setForm((f) => ({ ...f, channels }))} testId="gift-channels" />

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { rankQueue, queueRankText } from '../src/shared/technicians';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let gua: number; // 刮痧 128，一个价，谁都能做
@@ -41,13 +42,7 @@ const state = (no: string, action: string, reason?: string) => api(ctx.app, ctx.
 const lineUp = async (nos: string[]) => {
   for (const no of nos) expect((await state(no, 'to_end', '排回用例的顺序')).status).toBe(200);
 };
-const enter = async () => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('K', ++tagNo), { zone: 'female' })).id;
 const dispatch = async (no: string, extra: Record<string, unknown> = {}) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', {
     clientKey: randomUUID(),
@@ -69,9 +64,7 @@ const voidAll = async () => {
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { technicianRequired: true, name: '刮痧', category: '理疗', price: 12800 });
-  expect(r.status).toBe(200);
-  gua = r.body.items.find((i: { name: string }) => i.name === '刮痧').id;
+  gua = await addItem(ctx, { technicianRequired: true, name: '刮痧', category: '理疗', price: 12800 });
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/technician-admin/kinds', { kinds: ['足浴', '按摩', 'SPA'] })).status).toBe(200);
   for (const [no, kind] of [
@@ -80,9 +73,7 @@ beforeAll(async () => {
     ['03', '足浴'],
     ['04', '按摩'],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', kind });
-    expect(c.status, JSON.stringify(c.body)).toBe(200);
-    tech[no] = c.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', kind });
   }
 });
 afterAll(async () => ctx.close());

@@ -14,9 +14,9 @@ import { centsToInput } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, IconButton, Input, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, IconButton, Input, Options, Select, Skeleton } from '../../components/ui';
 import { yuanToCents } from './money';
 import { FlowPreview } from './FlowPreview';
 
@@ -256,18 +256,10 @@ function FlowEditor({ flow, onClose }: { flow: GfFlowConfigView; onClose: () => 
                     onChange={(e) => set(i, { kind: e.target.value as Kind, roles: e.target.value === 'all' ? ['finance_chief', 'cfo'] : r.roles.slice(0, 1) })}
                     data-testid={`gf-flow-kind-${i}`}
                   >
-                    {kinds.map((k) => (
-                      <option key={k} value={k}>
-                        {KIND_LABELS[k]}
-                      </option>
-                    ))}
+                    <Options of={kinds} label={(k) => KIND_LABELS[k]} />
                   </Select>
                   <Select className="w-24" value={r.stage} onChange={(e) => set(i, { stage: e.target.value as GfStage })} aria-label="这一级的性质">
-                    {(Object.keys(STAGE_LABELS) as GfStage[]).map((s) => (
-                      <option key={s} value={s}>
-                        {STAGE_LABELS[s]}
-                      </option>
-                    ))}
+                    <Options of={Object.keys(STAGE_LABELS) as GfStage[]} label={(s) => STAGE_LABELS[s]} />
                   </Select>
                   <IconButton label="上移" disabled={i === 0} onClick={() => move(i, -1)}>
                     <ArrowUp className="size-4" />
@@ -294,11 +286,7 @@ function FlowEditor({ flow, onClose }: { flow: GfFlowConfigView; onClose: () => 
                         data-testid={`gf-flow-role-${i}-${k}`}
                       >
                         <option value="">{k < (r.kind === 'role' ? 1 : 2) ? '选角色' : '（不加）'}</option>
-                        {GF_ROLES.map((x) => (
-                          <option key={x} value={x}>
-                            {GF_ROLE_LABELS[x]}
-                          </option>
-                        ))}
+                        <Options of={GF_ROLES} label={(x) => GF_ROLE_LABELS[x]} />
                       </Select>
                     ))}
                     {r.kind === 'all' && <Input className="min-w-0 flex-1" placeholder="这一级的名称（选填）" maxLength={30} value={r.label} onChange={(e) => set(i, { label: e.target.value })} />}
@@ -350,12 +338,9 @@ function FlowEditor({ flow, onClose }: { flow: GfFlowConfigView; onClose: () => 
           </ul>
         )}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button disabled={problems.length > 0 || (!chain && !cc)} loading={save.isPending} onClick={() => save.mutate()} data-testid="gf-flow-save">
+          <DialogActions onCancel={onClose} variant="secondary" disabled={problems.length > 0 || (!chain && !cc)} loading={save.isPending} onClick={() => save.mutate()} data-testid="gf-flow-save">
             保存（新的一版）
-          </Button>
+          </DialogActions>
         </div>
       </div>
     </Dialog>

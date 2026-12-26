@@ -156,6 +156,7 @@
     "room_stays",
     "room_charges",
     "checkout_items",
+    "team_leave_discounts",
     "line_moves",
     "space_usages",
     "bookings",

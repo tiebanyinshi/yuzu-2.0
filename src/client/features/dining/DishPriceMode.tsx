@@ -2,27 +2,20 @@
 // 在「改价」弹窗里，与改价同一项权限；选了就保存（只改以后点的，已经点了的照点的时候记的）。
 // 旧版点单页填价的对话框 8.3.24 随旧版点单删了（QM9、QM10）；新版点单在 frontline/OrderDeskPage.tsx 里用一行提问填价、斤数。
 
-import { useState } from 'react';
 import { PRICE_MODE_HINTS, PRICE_MODE_LABELS, PRICE_MODES, type PriceMode } from '@shared/dish-price-mode';
 import type { DishRow } from '@shared/dishes';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { Notice, Segmented } from '../../components/ui';
 
 export function DishPriceModeSection({ dish, onSaved }: { dish: DishRow; onSaved: (dish: DishRow) => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, submit } = useSubmit();
   const change = async (priceMode: PriceMode) => {
     if (priceMode === dish.priceMode || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await submit(async () => {
       const r = await api.post<{ id: number; priceMode: PriceMode }>(`/api/dining/dishes/${dish.id}/price-mode`, { priceMode });
       onSaved({ ...dish, priceMode: r.priceMode });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <section className="space-y-2 border-t border-line pt-3" data-testid="dish-price-mode">

@@ -10,6 +10,7 @@ import { DEFAULT_EMENU_RULES, type EmenuAdmin, type EmenuMenu } from '../src/sha
 import type { DishesBoard } from '../src/shared/dishes';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let pad: string;
@@ -40,8 +41,7 @@ beforeAll(async () => {
     ['龙虾班尼迪蛋', 4200],
     ['小梦若奇白葡萄酒', 28800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '午餐', price });
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '午餐', price });
   }
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '厨房' });
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '厨房').id;

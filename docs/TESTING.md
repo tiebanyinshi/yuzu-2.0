@@ -114,6 +114,13 @@ npm run typecheck && npm test && npm run build                  # 交 PR 前
 E2E_MP_PORT=<小程序端口> E2E_MP_GATEWAY_KEY=<网关密钥> E2E_BASE_URL=http://127.0.0.1:<端口> npx playwright test e2e/member-refund-online.spec.ts --project=门店电脑
 ```
 
+储值按每笔充值分开扣、分开退「启用以后」的浏览器用例（`e2e/wallet-lots.spec.ts`，[设计](WALLET_LOTS.md)）：收银台、桌台各用储值结一张跨两笔充值的账，再在会员页退最近一笔、全部结清，核对页面金额、扣款单与每笔剩余。启用不能撤回，启用以后每分钟的处理会给全部会员分批，所以只在一次性库上跑，**CI 的浏览器验收不收这个文件**，动了储值扣款、退储值或收款页面的在本机跑一遍。Playwright 只在设了 `E2E_WALLET_LOTS_DB` 时收它；库名不是 `yuzu_verify_run_` 开头、不在本机的直接失败。
+
+```bash
+npm run verify -- --serve     # 起一次性库与应用，记下它写的端口与库名；用完 Ctrl-C，库一起删
+E2E_WALLET_LOTS_DB=postgres://<用户>:<密码>@127.0.0.1:<库端口>/<库名> E2E_BASE_URL=http://127.0.0.1:<端口> npx playwright test e2e/wallet-lots.spec.ts --project=门店电脑
+```
+
 ## 5. 验证（实测）
 
 优化前：PR #33 `92d2ab1`（[运行记录 41391566365](https://github.com/Venture-VV/yuzu/actions/runs/41391566365)）；优化后：PR #34 `c7f5a5d`（[运行记录 41406793109](https://github.com/Venture-VV/yuzu/actions/runs/41406793109)，只改了 CI 与测试，还没有演示数据 job）。
@@ -358,3 +365,13 @@ DATABASE_URL=postgres://yuzu:<密码>@127.0.0.1:5432/yuzu_e2e APP_ENV=developmen
    - 自动递增提交原子推送成功后，版本标签工作流用仓库令牌按该标签派发 CI，输入标签解引用后的完整 SHA。正式标签 CI 运行全量，按 Actions 的 CI 工作流、触发事件 `workflow_dispatch`、`head_sha` 等于标签解引用和「CI 结论」成功核对。父提交全量只证明发版输入；派发失败会让版本标签工作流报错，可在 CI 对应该正式标签用原 SHA 补跑。标签 CI 完成不触发再次递增。
 2. **Draft PR 分级（`.github/workflows/ci.yml` + `scripts/test-plan.mjs`）**：`pull_request.types` 增加 `ready_for_review`（不加 `labeled` 避免打线标签取消运行中的 CI）。草稿 PR 有代码改动时仅跑 `static` + 核心集成回归（`ALWAYS.integration`，6 个文件，1 组）+ 门店电脑完整收银流程（`e2e/flows.spec.ts`，1 通道），跳过 `upgrade`/`demo`/`canteen`，结论标为 `CI 结论（草稿快检）`（单次仅占 ~3 并发 / ~5 分钟机器时长）；标为 `Ready for review` 后自动跑完整计划；合并前必须等非草稿 CI 全绿。草稿阶段如需提前全量，照旧加 `ci:full` 标签或提交信息写 `[ci full]`。
 3. **纯后端 PR 跳过平板两套尺寸（`scripts/test-plan.mjs` + `scripts/ci/e2e-summary.mjs`）**：非 `forceFull` 的 PR 若未触碰 `src/client/**`、`src/shared/**`、`e2e/**`、Playwright/Vite/样式配置、非纯版本号依赖、CI/测试计划或未识别文件，自动跳过 `平板横屏` 与 `平板竖屏`（保留 `门店电脑`、`小屏电脑`、`手机` 全部计划用例，少开 2 台 E2E 机器 / 省约 25% E2E 算力），`e2e.all` 置为 `false` 并在 `e2e.skippedProjects` 与摘要中显式记录，仍由 `e2e-summary` 逐单元严格核对；合并 `main` 或带 `ci:full` 时照跑全部 5 套尺寸。
+
+### 8.5 以后再压时长（可选，不排期）
+
+来源 #666（2026-12-24 从 #977 搬来）。前提照第 7.4 节：场景、尺寸、自检一项不少，不靠重试、多跳过或加超时换时间。先做第 3 条分段计时，再决定动哪里。
+
+1. **本机全量**：`node scripts/yuzu.mjs test --all` 在 8.5.0 是 412.70 秒（Apple Silicon，6 路，不含浏览器）。最初目标是 8.4.187 的四分之一，约 332 秒；起点 1,328.23 秒是用 `npm run test:quick -- --isolated` 测的，重测时先统一命令和机器。
+2. **合并列车的全量**：2026-12-22 至 12-24 最近十几趟成功的，整趟中位约 13 分钟；每趟最慢的浏览器任务中位约 600 秒，最慢的集成任务约 570 秒。瓶颈是单个任务的执行时间，不只是排队，加机器压不下去。
+3. **分段计时（先做这条）**：同一提交上把浏览器和集成任务拆成准备模板、复制、灌数据、起服务、跑用例、自检、清理分别计时，跑多轮记中位数、高分位和总机器分钟，排队和执行分开。现在浏览器任务只报总分钟数（`scripts/ci/e2e-lanes.mjs`）。
+4. **浏览器通道复用模板库**：先灌好一份只读模板库，每条通道从它各复制一份，不再各灌一遍。前提是先证明尺寸之间、进程之间没有共享可写数据，每条通道照旧自检。8.3.6 时灌一遍只要 13–14 秒，先看第 3 条的数值不值得做。
+5. **集成测试的大头**：量一遍旧库升级用例（第 8.1 节上次 CI 合计 436 秒）和本机全量各批之间重复启动（`scripts/workspace/lab.mjs` 的 `labBatches`）各占多少，CI 与本机分开记，再决定优化哪个。

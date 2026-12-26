@@ -12,6 +12,7 @@ import { checkinRoom, closeStay, moveStay, runNightAudit } from '../src/server/m
 import { buildDailyRecon } from '../src/server/ops/recon';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, frontdeskChecksOk } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -37,11 +38,7 @@ const board = async () =>
 const tile = async (roomNo: string) => (await board()).rooms.find((r) => r.roomNo === roomNo)!;
 const housekeep = (roomNo: string, status: string, note?: string, cookie = ctx.clerk) => api(ctx.app, cookie, 'PUT', `/api/rooms/${room[roomNo]}/housekeeping`, { status, ...(note ? { note } : {}) });
 /** 前台接待一位男宾（门票必选），返回来访 */
-const guest = async (tagCode: string) => {
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  return v.body.visits[0].id as number;
-};
+const guest = async (tagCode: string) => (await checkinTag(ctx, tagCode)).id;
 /** 手牌结账：按核对的应收全部收现金 */
 const settle = async (visitId: number) => {
   const pre = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as { totalAmount: number };
@@ -52,11 +49,7 @@ const settle = async (visitId: number) => {
     payments: [{ method: 'cash', amount: pre.totalAmount }],
   });
 };
-const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) {
-    expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  }
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();

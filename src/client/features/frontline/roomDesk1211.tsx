@@ -31,17 +31,14 @@ import { api, ApiError, isRejected } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
 import { cn, displayTimeZone, formatTime, uuid } from '../../lib/utils';
 import { Badge, Button } from '../../components/ui';
-import type { useAsk } from './deskKit';
 import type { useRoomAction } from './roomQueries';
-import { canKeepRooms, KEEP_ROOMS_WHY, roomName } from './roomDeskModel';
+import { canKeepRooms, KEEP_ROOMS_WHY, roomName, type RoomTalk } from './roomDeskModel';
 import { RoomBillDialog } from './RoomDeskBill';
 import { DUTY_WORDS, InspectorsDialog, useRefreshInspectors, type AutoOutcome } from './RoomInspectors';
 
-type Kit = ReturnType<typeof useAsk>;
 type RoomAct = ReturnType<typeof useRoomAction>;
 
-export interface Desk1211Ctx {
-  kit: Kit;
+export interface Desk1211Ctx extends RoomTalk {
   board: RoomCenterBoard | undefined;
   rooms: Room[];
   /** 选中这间房的调度动作（提醒）与房态动作（指派查房） */
@@ -49,9 +46,6 @@ export interface Desk1211Ctx {
   state: RoomAct;
   can: (p: Permission) => boolean;
   now: number;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
   refresh: (b?: RoomCenterBoard | null) => void;
   /** 点提醒里的房号：选中那间 */
   openRoom: (key: string) => void;

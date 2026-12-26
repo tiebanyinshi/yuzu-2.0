@@ -15,9 +15,9 @@ import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import { spaceLabel } from '@shared/spaces';
 import type { Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { checkTechnicianForLine, loadClockroomRules } from './clockroom';
@@ -316,13 +316,11 @@ export async function amendSession(deps: Deps, sessionId: number, raw: unknown, 
     if (s!.spaceId !== null) {
       await logRoomEvent(tx, { spaceId: Number(s!.spaceId), kind: 'amend', detail: { tag: tag!.code, sessionNo: s!.sessionNo, summary, reason: input.reason }, staffId: ctx.actor.id, at });
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'session_amend',
       targetType: 'visit',
       targetId: visit.id,
       detail: { visitNo: visit.visitNo, sessionNo: s!.sessionNo, kind: input.kind, ...detail, amountBefore: before, amountAfter: after, reason: input.reason },
-      ip: ctx.ip,
       businessDate: today,
     });
     // 改为不收费不挂账（postChargesTx 写编号的那一步没走到）：最后一步自己写编号，写之前在编号的咨询锁里核对「确认作废」（Codex 审查 21cc63d P1）

@@ -68,22 +68,7 @@ const markAnyTier = (lines: readonly GroupQuotaLine[], dishes: ReadonlySet<numbe
 /** dealTeamsOf 的后一半：这几张牌都在同行组里 */
 async function groupedDealTeams(db: Db, visitIds: readonly number[]): Promise<Map<number, DealTeam>> {
   if (visitIds.length === 0) return new Map();
-  const rows = await db<
-    {
-      visitId: number;
-      groupId: number;
-      bookingId: number;
-      bookingNo: string;
-      teamName: string;
-      deal: number;
-      minCount: number | null;
-      arrived: number;
-      masterVisitId: number | null;
-      masterTag: string | null;
-      packageName: string | null;
-      rules: { lines?: unknown } | null;
-    }[]
-  >`
+  const rows = await db<(Omit<DealTeam, 'quota'> & { visitId: number; rules: { lines?: unknown } | null })[]>`
     SELECT v.id AS visit_id, g.id AS group_id, b.id AS booking_id, b.booking_no, b.team_name, b.deal_price_cents AS deal, b.min_count,
            g.master_visit_id, p.name AS package_name, g.master_cover_rules AS rules,
            (SELECT h.code FROM visits mv JOIN hand_tags h ON h.id = mv.tag_id WHERE mv.id = g.master_visit_id) AS master_tag,

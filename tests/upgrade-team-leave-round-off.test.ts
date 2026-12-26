@@ -4,25 +4,17 @@
 //   · 还押着、记了抹零的团员预付时回滚中止，不动数据（删了主手牌最后结账会多付那几分）。
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql } from './helpers';
 
 const UP = '682_team_leave_round_off.sql';
 const VALIDATE = '683_team_leave_round_off_validate.sql';
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
-let sql: Sql;
+const sql = upgradeSql();
 
 const rollback = async (file: string) => sql.unsafe(await readFile(new URL(file.replace('.sql', '.down.sql'), ROLLBACK), 'utf8'));
 const column = async () => (await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'tag_deposits' AND column_name = 'round_off'`)[0]!.n;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
 
 describe('迁移 682、683 · 团员结账抹零', () => {
   it('旧预付升级后为 0、负数拒绝；回滚删列、再升级能跑；押着记了抹零的预付时回滚中止', async () => {

@@ -29,10 +29,11 @@ import {
 } from '@shared/technicians';
 import { cn } from '../../lib/utils';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { imagePayload } from '../../components/Images';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Field, Input, Notice, Segmented, Select } from '../../components/ui';
+import { Button, Field, Input, Notice, OnOff, Options, Segmented, Select } from '../../components/ui';
 import { useTechAdminRefresh } from './queries';
 import { SkillPicker } from './SkillPicker';
 
@@ -87,8 +88,7 @@ export function TechnicianDialog({
   const [intro, setIntro] = useState('');
   const [tags, setTags] = useState('');
   const [visible, setVisible] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit } = useSubmit();
   const [last, setLast] = useState<typeof target>(null);
   if (target !== last) {
     setLast(target);
@@ -158,8 +158,6 @@ export function TechnicianDialog({
                           : null;
 
   const save = async () => {
-    setSaving(true);
-    setError(null);
     const body = {
       name: name.trim(),
       nickname: nickname.trim(),
@@ -182,7 +180,7 @@ export function TechnicianDialog({
       skillTags: tagList,
       customerVisible: visible,
     };
-    try {
+    await submit(async () => {
       const next = isNew
         ? await api.post<TechnicianAdmin>('/api/admin/technicians', { ...body, techNo: techNo.trim() })
         : await api.put<TechnicianAdmin>(`/api/admin/technicians/${existing!.id}`, body);
@@ -193,11 +191,7 @@ export function TechnicianDialog({
         title: isNew ? `已添加技师 ${techNo.trim()} 号 ${name.trim()}` : rehire && active ? `${existing!.techNo} 号 ${name.trim()} 已复职，回到技师名册` : '已保存',
       });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (
@@ -217,12 +211,9 @@ export function TechnicianDialog({
       footer={
         <>
           {problem && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="technician-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="technician-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -247,11 +238,7 @@ export function TechnicianDialog({
           <Field label="类型" htmlFor="t-kind" hint="钟房按类型筛选；清单在「技师管理 → 名册」里改">
             <Select id="t-kind" value={kind} onChange={(e) => setKind(e.target.value)} className="h-11" data-testid="technician-kind">
               <option value="">不设</option>
-              {kindOptions.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
+              <Options of={kindOptions} />
             </Select>
           </Field>
         </div>
@@ -298,16 +285,7 @@ export function TechnicianDialog({
           </Field>
         </div>
         <Field label="挂牌" hint={listed ? '挂牌的技师上班上牌后，康美养生、钟房才能给他安排项目' : '未挂牌：不能上牌、不能排班、不能派钟'}>
-          <Segmented
-            ariaLabel="挂牌"
-            value={listed ? 'on' : 'off'}
-            onChange={(v) => setListed(v === 'on')}
-            className="w-full"
-            options={[
-              { value: 'on', label: '挂牌' },
-              { value: 'off', label: '未挂牌' },
-            ]}
-          />
+          <OnOff value={listed} onChange={setListed} on="挂牌" off="未挂牌" ariaLabel="挂牌" className="w-full" />
         </Field>
         {listed && (
           <Field
@@ -347,18 +325,9 @@ export function TechnicianDialog({
           </Field>
         </div>
         <fieldset className="grid grid-cols-1 gap-4 rounded-md border border-line p-4" data-testid="technician-facing">
-          <legend className="px-1 text-[13px] font-bold text-ink-2">对客资料（对客屏的技师榜单、座位屏）</legend>
-          <Field label="对客展示" hint="本人签字同意后再打开（默认关）；没开或没照片的不上对客屏，员工侧照常显示">
-            <Segmented
-              ariaLabel="对客展示"
-              value={visible ? 'on' : 'off'}
-              onChange={(v) => setVisible(v === 'on')}
-              className="w-full"
-              options={[
-                { value: 'off', label: '不展示' },
-                { value: 'on', label: '本人已同意，展示' },
-              ]}
-            />
+          <legend className="px-1 text-[13px] font-bold text-ink-2">对客资料（客人看的屏上显示）</legend>
+          <Field label="对客展示" hint="本人签字同意后再打开（默认关）；没开的，照片不给客人看（包房按摩、休息按摩上显示工号），员工侧照常显示">
+            <OnOff value={visible} onChange={setVisible} on="本人已同意，展示" off="不展示" offFirst ariaLabel="对客展示" className="w-full" />
           </Field>
           <Field label="一句话简介" htmlFor="t-intro" hint={`选填，最多 ${MAX_TECH_INTRO} 字`}>
             <Input id="t-intro" value={intro} maxLength={MAX_TECH_INTRO} onChange={(e) => setIntro(e.target.value)} placeholder="例如：手法细腻，力度可调" data-testid="technician-intro" />
@@ -372,16 +341,7 @@ export function TechnicianDialog({
         </Field>
         {!isNew && (
           <Field label="状态" hint={existing?.leftOn ? `离职日期 ${existing.leftOn}` : undefined}>
-            <Segmented
-              ariaLabel="技师状态"
-              value={active ? 'on' : 'off'}
-              onChange={(v) => setActive(v === 'on')}
-              className="w-full"
-              options={[
-                { value: 'on', label: '在职' },
-                { value: 'off', label: '离职（停用，前台不能再选）' },
-              ]}
-            />
+            <OnOff value={active} onChange={setActive} on="在职" off="离职（停用，前台不能再选）" ariaLabel="技师状态" className="w-full" />
           </Field>
         )}
         {error && <Notice tone="error" title={error} />}

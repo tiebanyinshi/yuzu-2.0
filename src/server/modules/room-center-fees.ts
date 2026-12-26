@@ -147,6 +147,36 @@ function catalogQuote(price: CatalogRoomPrice, start: Date, end: Date, graceMinu
   };
 }
 
+/** 按业态的房费规则算一段（最后一个钟下钟、免费时长过后起算 → 结束）；房费项目停用、没价格的拒绝，again 是改好以后再做什么 */
+async function ruleQuote(
+  db: Db,
+  r: RoomCenterRules,
+  a: { rule: NonNullable<ReturnType<typeof roomFeeRuleOf>>; lastOff: string | null; end: Date; label: string; again: string; guest: { visitId: number; tagCode: string } },
+): Promise<RoomFeeQuote> {
+  const { rule } = a;
+  const item = (await loadPricedItems(db, [rule.feeItemId!])).get(rule.feeItemId!);
+  const tier = item ? defaultTier(item.prices) : null;
+  const price = item && tier ? tierPrice(item.prices, tier) : null;
+  if (!item || !item.active || !tier || price === null) throw conflict('ROOM_FEE_ITEM', `${a.label} 的房费项目已停用或没有价格，请店主到后台「房态中心规则」改计费后再${a.again}`);
+  const startsAt = roomFeeStartsAt(a.lastOff, r.freeAfterClockOffMinutes);
+  return {
+    mode: 'rule',
+    itemId: Number(item.id),
+    tier,
+    itemName: item.name,
+    priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
+    hourPrice: price,
+    stepMinutes: rule.stepMinutes,
+    ...roomTimeFee(startsAt, a.end, rule, price),
+    startsAt: startsAt?.toISOString() ?? null,
+    freeMinutes: r.freeAfterClockOffMinutes,
+    includedMinutes: null,
+    overMinutes: 0,
+    alreadyCharged: 0,
+    ...a.guest,
+  };
+}
+
 /**
  * 这间房这一段：现在还开着的登记单，加上与它们时间上连着的（同房加人里先结账走了的、换出去的；撤销、取消、补录的不算），一直往前接；
  * 返回这一段最早的开房时刻、这一段的登记单已经收过的房费（收银台先结了账的那位，那一行没被作废的）、这一段有哪几张登记单。
@@ -208,32 +238,7 @@ export async function quoteRoomFee(db: Db, room: RoomFacts, at: Date, rules?: Ro
   if (catalog) return lessCharged(catalogQuote(catalog, seg.start, at, r.roomPrice.graceMinutes, guest), seg.charged);
   const rule = roomFeeRuleOf(r, room.space.businessType);
   if (!rule) return null;
-  const items = await loadPricedItems(db, [rule.feeItemId!]);
-  const item = items.get(rule.feeItemId!);
-  const tier = item ? defaultTier(item.prices) : null;
-  const price = item && tier ? tierPrice(item.prices, tier) : null;
-  if (!item || !item.active || !tier || price === null) throw conflict('ROOM_FEE_ITEM', `${roomLabel(room.space)} 的房费项目已停用或没有价格，请店主到后台「房态中心规则」改计费后再退房`);
-  const startsAt = roomFeeStartsAt(lastClockOffOf(room), r.freeAfterClockOffMinutes);
-  const fee = roomTimeFee(startsAt, at, rule, price);
-  return lessCharged(
-    {
-      mode: 'rule',
-      itemId: Number(item.id),
-      tier,
-      itemName: item.name,
-      priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
-      hourPrice: price,
-      stepMinutes: rule.stepMinutes,
-      ...fee,
-      startsAt: startsAt?.toISOString() ?? null,
-      freeMinutes: r.freeAfterClockOffMinutes,
-      includedMinutes: null,
-      overMinutes: 0,
-      alreadyCharged: 0,
-      ...guest,
-    },
-    seg.charged,
-  );
+  return lessCharged(await ruleQuote(db, r, { rule, lastOff: lastClockOffOf(room), end: at, label: roomLabel(room.space), again: '退房', guest }), seg.charged);
 }
 
 /**
@@ -390,35 +395,7 @@ export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Pro
       WHERE space_id = ${r.spaceId} AND NOT room_neutral AND created_at >= ${start} AND created_at <= ${end} AND status IN ('waiting', 'serving', 'done')`;
     if (sessions.length === 0 || sessions.some((x) => x.status !== 'done')) continue;
     const lastOff = sessions.map((x) => x.endedAt!).reduce((a, b) => (new Date(b).getTime() > new Date(a).getTime() ? b : a));
-    const item = (await loadPricedItems(db, [rule.feeItemId!])).get(rule.feeItemId!);
-    const tier = item ? defaultTier(item.prices) : null;
-    const price = item && tier ? tierPrice(item.prices, tier) : null;
-    if (!item || !item.active || !tier || price === null) {
-      throw conflict('ROOM_FEE_ITEM', `${r.code} 的房费项目已停用或没有价格，请店主到后台「房态中心规则」改计费后再结账`);
-    }
-    const startsAt = roomFeeStartsAt(lastOff, rules.freeAfterClockOffMinutes);
-    const fee = roomTimeFee(startsAt, end, rule, price);
-    push(
-      lessCharged(
-        {
-          mode: 'rule',
-          itemId: Number(item.id),
-          tier,
-          itemName: item.name,
-          priceText: `${item.name} ¥${(price / 100).toFixed(price % 100 === 0 ? 0 : 2)} / 小时`,
-          hourPrice: price,
-          stepMinutes: rule.stepMinutes,
-          ...fee,
-          startsAt: startsAt?.toISOString() ?? null,
-          freeMinutes: rules.freeAfterClockOffMinutes,
-          includedMinutes: null,
-          overMinutes: 0,
-          alreadyCharged: 0,
-          ...guest,
-        },
-        charged,
-      ),
-    );
+    push(lessCharged(await ruleQuote(db, rules, { rule, lastOff, end, label: r.code, again: '结账', guest }), charged));
   }
   return [...planned, ...out];
 }
@@ -490,9 +467,10 @@ export async function chargeCashierRoomFeesTx(tx: Tx, fees: CashierRoomFee[], a:
 export async function chargeRoomEndFeeTx(
   tx: Tx,
   q: RoomFeeQuote,
-  a: { registrationId: number; spaceId: number; label: string; businessType: string; code: string; billId: number; key: string; at: Date; today: string; staffId: number },
+  a: { registrationId: number; x: { label: string; room: RoomFacts }; billId: number; key: string; at: Date; today: string; staffId: number },
 ): Promise<{ amount: number; lineId: number } | null> {
-  const r = await chargeRoomFeeTx(tx, q, a);
+  const { space } = a.x.room;
+  const r = await chargeRoomFeeTx(tx, q, { ...a, spaceId: Number(space.id), label: a.x.label, businessType: space.businessType, code: space.code });
   if (!r) return null;
   await tx`
     INSERT INTO room_fee_charges (registration_id, bill_line_id, amount, starts_at, ends_at, charged_minutes, run_id)

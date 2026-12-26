@@ -56,20 +56,24 @@ import { dutyOfStatus } from '@shared/room-center-1211';
 import type { RoomBoardStatus } from '@shared/rooms';
 import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, SPACE_BATCH_PREFIX_RE, SPACE_BUSINESS_TYPES } from '@shared/spaces';
 import { durationText, usageGuestText } from '@shared/usages';
-import { isUniqueViolation, type Db, type Tx } from '../db';
+import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
+import { accessKey, sharedRead } from '../lib/shared-read';
+import { takenAs } from '../lib/taken';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
+import { writeThen } from '../lib/write-then';
 import { monthDayTime, readBookings } from './bookings';
 import { openCleanTasks, registerCleanRoutes } from './room-clean';
 import { findGuestPendingBookings } from './room-center-bookings';
 import { itemCategoryOptions } from './item-room-groups';
 import { saveRoomItemCategoriesRules, saveRoomItemMatrixRules } from './room-center-item-matrix';
 import { loadOpenReminders, registerReminderRoutes } from './room-reminders';
-import { businessDate, FRONTDESK_OP_PERMISSIONS, setTxTimeouts } from './frontdesk/common';
+import { businessDate, FRONTDESK_OP_PERMISSIONS } from './frontdesk/common';
 import { memberGradeBadges } from './membership';
 import { queuedClocksOf, queueEventText, registerQueueRoutes } from './room-center-queue';
 import { registerRoomScopedExtraRoutes, registerRoomSessionRoutes, roomBackfillGuard, roomSessionCard, roomSessionGuard } from './room-session-actions';
@@ -77,7 +81,7 @@ import { itemSlotsOf, loadWaitViews, registerRoomWaitRoutes, settleQuietly } fro
 import { loadVipQueueStates } from './vip-queue-state';
 import { registerAmendRoutes } from './room-center-amend';
 import { blockEventText, blockOf, registerBlockRoutes } from './room-block';
-import { autoDirtyLastEnd, guestName, loadRoomFacts, maintenanceView, roomLabel, statusOfFacts, type GuestFact, type SessionFact } from './room-center-core';
+import { autoDirtyLastEnd, guestName, loadRoomFacts, maintenanceView, roomLabel, statusOfFacts, type GuestFact, type SessionFact, type RoomRouteKit } from './room-center-core';
 import {
   assignTechnician,
   checkoutRoom,
@@ -103,7 +107,8 @@ import { loadUsageRules, usageBoard } from './usages';
 import { lockCategories } from './table-types';
 import { loadFeePlans, saveFeePlan, saveFeePlans } from './room-fee-plans';
 import { feeEventText, registerRoomFeeRoutes, roomFeeCards } from './room-fee-board';
-import { arrangeOnlyGuest, orderOnlyCard, statusOnlyCard, statusOnlyCheckoutPreview } from './room-center-cards';
+import { arrangeOnlyGuest, orderOnlyCard, sessionDetailCard, statusOnlyCard, statusOnlyCheckoutPreview } from './room-center-cards';
+import { assertSessionsKept, groupDispatchIds } from './room-dispatch';
 import { hotelRoomHomes, loadHotelLink } from './room-hotel-link';
 import { hotelCategoryOf } from '@shared/room-hotel-link';
 import { feeConvertPreview } from './room-fee-convert';
@@ -226,20 +231,19 @@ const OrderSwitchInput = z.object({
 /** 改房型或单间的点单开关：只管以后新下的单，已挂未结的照常结账 */
 async function saveOrderSwitches(deps: Deps, target: { categoryId: number } | { spaceId: number }, raw: unknown, ctx: OpContext): Promise<RoomCategoriesAdmin> {
   const { outlets } = parse(OrderSwitchInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     if ('categoryId' in target) {
       await lockCategories(tx);
       const [c] = await tx<{ name: string }[]>`
         UPDATE room_categories SET order_outlets = ${outlets}, updated_at = now() WHERE id = ${target.categoryId} AND store_id = ${currentStoreId()} RETURNING name`;
       if (!c) throw notFound('房型不存在，请刷新');
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_category', targetType: 'room_category', targetId: target.categoryId, detail: { name: c.name, orderOutlets: outlets }, ip: ctx.ip });
+      await auditOp(tx, ctx, { action: 'room_category', targetType: 'room_category', targetId: target.categoryId, detail: { name: c.name, orderOutlets: outlets } });
     } else {
       const [sp] = await tx<{ code: string; businessType: string }[]>`
         UPDATE spaces SET order_outlets = ${outlets} WHERE id = ${target.spaceId} AND store_id = ${currentStoreId()} AND business_type <> ${ROOM_BUSINESS_TYPE}
         RETURNING coalesce(bed_no, code) AS code, business_type`;
       if (!sp) throw notFound('房间不存在，请刷新');
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_category', targetType: 'space', targetId: target.spaceId, detail: { room: sp.code, orderOutlets: outlets }, ip: ctx.ip });
+      await auditOp(tx, ctx, { action: 'room_category', targetType: 'space', targetId: target.spaceId, detail: { room: sp.code, orderOutlets: outlets } });
     }
   });
   return roomCategoriesAdmin(deps.sql);
@@ -290,89 +294,83 @@ async function saveCategory(deps: Deps, id: number | null, raw: unknown, ctx: Op
   const direct = async () =>
     id !== null && input.businessTypes.length === 0 && (await deps.sql`SELECT 1 FROM spaces WHERE room_category_id = ${id} AND store_id = ${currentStoreId()} LIMIT 1`).length > 0;
   if (problem && !(await direct())) throw unprocessable('CATEGORY_TYPES', problem);
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockCategories(tx);
-      const all = await loadCategories(tx);
-      const others = all.filter((c) => c.id !== id);
-      // 台位的业态（PS5、台球……）不归房型（店主 2026-12-10）：新加进来的拒绝；以前就在这个房型里的不拦，免得改别的几样也存不了
-      const had = all.find((c) => c.id === id)?.businessTypes ?? [];
-      const usageRules = await loadUsageRules(tx);
-      const tables = usageRules.leisureTypes ?? [];
-      const asTable = input.active ? input.businessTypes.filter((t) => tables.includes(t) && !had.includes(t)) : [];
-      if (asTable.length) {
-        throw conflict('CATEGORY_TYPE_IS_TABLE', `「${asTable.join('」「')}」是台位，不归房型；要当房间用，先在「休闲娱乐 → 台位」里去掉它`);
+  await withTx(deps.sql, async (tx) => {
+    await lockCategories(tx);
+    const all = await loadCategories(tx);
+    const others = all.filter((c) => c.id !== id);
+    // 台位的业态（PS5、台球……）不归房型（店主 2026-12-10）：新加进来的拒绝；以前就在这个房型里的不拦，免得改别的几样也存不了
+    const had = all.find((c) => c.id === id)?.businessTypes ?? [];
+    const usageRules = await loadUsageRules(tx);
+    const tables = usageRules.leisureTypes ?? [];
+    const asTable = input.active ? input.businessTypes.filter((t) => tables.includes(t) && !had.includes(t)) : [];
+    if (asTable.length) {
+      throw conflict('CATEGORY_TYPE_IS_TABLE', `「${asTable.join('」「')}」是台位，不归房型；要当房间用，先在「休闲娱乐 → 台位」里去掉它`);
+    }
+    // 虫洞（2d）：开单即占用的业态在门店里按开房计时开，不能当虫洞位
+    const timed = input.active && input.source === 'wormhole' ? input.businessTypes.filter((t) => usageRules.businessTypes.includes(t)) : [];
+    if (timed.length) {
+      throw conflict('CATEGORY_TYPE_IS_USAGE', `「${timed.join('」「')}」在「开单即占用」的业态里，门店里按开房计时开；要当虫洞位，先在「房间 → 规则」的「派对房等」里把它去掉`);
+    }
+    if (input.active) {
+      for (const c of others.filter((o) => o.active)) {
+        const both = c.businessTypes.filter((t) => input.businessTypes.includes(t));
+        if (both.length) throw conflict('CATEGORY_TYPE_TAKEN', `业态「${both.join('」「')}」已经在房型「${c.name}」里：一种业态只归一个房型，先从那边去掉`);
       }
-      // 虫洞（2d）：开单即占用的业态在门店里按开房计时开，不能当虫洞位
-      const timed = input.active && input.source === 'wormhole' ? input.businessTypes.filter((t) => usageRules.businessTypes.includes(t)) : [];
-      if (timed.length) {
-        throw conflict('CATEGORY_TYPE_IS_USAGE', `「${timed.join('」「')}」在「开单即占用」的业态里，门店里按开房计时开；要当虫洞位，先在「房间 → 规则」的「派对房等」里把它去掉`);
-      }
-      if (input.active) {
-        for (const c of others.filter((o) => o.active)) {
-          const both = c.businessTypes.filter((t) => input.businessTypes.includes(t));
-          if (both.length) throw conflict('CATEGORY_TYPE_TAKEN', `业态「${both.join('」「')}」已经在房型「${c.name}」里：一种业态只归一个房型，先从那边去掉`);
-        }
-      }
-      const at = ctx.at ?? new Date();
-      let targetId = id;
-      if (id === null) {
-        const [row] = await tx<{ id: number }[]>`
-          INSERT INTO room_categories (name, source, business_types, sort_order, active, code_prefix, group_name, crm_module, created_by, created_at, updated_by, updated_at)
-          VALUES (${input.name}, ${input.source}, ${input.businessTypes}, ${input.sortOrder}, ${input.active}, ${input.codePrefix ?? null}, ${input.groupName ?? ''},
-                  ${input.department ? DEPARTMENT_NAMES[input.department] : ''}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
-          RETURNING id`;
-        targetId = Number(row!.id);
-      } else {
-        // 删掉的房型（迁移 987）不再改，也不能改回在用
-        const [cur] = await tx<{ version: number; hotelRoomTypeId: number | null }[]>`
-          SELECT version, hotel_room_type_id FROM room_categories WHERE id = ${id} AND store_id = ${currentStoreId()} AND deleted_at IS NULL FOR UPDATE`;
-        if (!cur) throw notFound('房型不存在或已删除，请刷新后重试');
-        if (input.version !== cur.version) throw conflict('CATEGORY_STALE', '这个房型刚被别人改过，请刷新后再改');
-        // 客房房型（2e）：一个只给一个在用的房型——停用时被别的房型选了的，再启用要先换掉
-        const linked = input.source === 'hotel' ? cur.hotelRoomTypeId : null;
-        const twin = input.active && linked !== null ? others.find((o) => o.active && o.hotelRoomTypeId === Number(linked)) : undefined;
-        if (twin) throw conflict('HOTEL_TYPE_TAKEN', `这个房型选的客房房型已经给了房型「${twin.name}」：先在那边换掉，或在这个房型详情里换一个`);
-        await tx`
-          UPDATE room_categories SET name = ${input.name}, source = ${input.source}, business_types = ${input.businessTypes}, sort_order = ${input.sortOrder},
-                 hotel_room_type_id = ${linked},
-                 active = ${input.active}, code_prefix = ${input.codePrefix === undefined ? tx`code_prefix` : input.codePrefix},
-                 group_name = ${input.groupName === undefined ? tx`group_name` : input.groupName},
-                 crm_module = ${moduleSql(tx, input.department)},
-                 version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
-          WHERE id = ${id}`;
-      }
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'room_category',
-        targetType: 'room_category',
-        targetId: targetId!,
-        detail: {
-          change: id === null ? 'create' : 'update',
-          name: input.name,
-          source: input.source,
-          businessTypes: input.businessTypes,
-          sortOrder: input.sortOrder,
-          active: input.active,
-          codePrefix: input.codePrefix,
-          groupName: input.groupName,
-          department: input.department,
-        },
-        ip: ctx.ip,
-      });
+    }
+    const at = ctx.at ?? new Date();
+    // 价格表的组头管派技师（JG57）：停用、改业态以后有的房不再归这一行，房里有派不了钟的钟单整笔拒绝（与价格表的写入同一条，写前写后各取一次）
+    const dispatching = await groupDispatchIds(tx);
+    let targetId = id;
+    if (id === null) {
+      const [row] = await tx<{ id: number }[]>`
+        INSERT INTO room_categories (name, source, business_types, sort_order, active, code_prefix, group_name, crm_module, created_by, created_at, updated_by, updated_at)
+        VALUES (${input.name}, ${input.source}, ${input.businessTypes}, ${input.sortOrder}, ${input.active}, ${input.codePrefix ?? null}, ${input.groupName ?? ''},
+                ${input.department ? DEPARTMENT_NAMES[input.department] : ''}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
+        RETURNING id`;
+      targetId = Number(row!.id);
+    } else {
+      // 删掉的房型（迁移 987）不再改，也不能改回在用
+      const [cur] = await tx<{ version: number; hotelRoomTypeId: number | null }[]>`
+        SELECT version, hotel_room_type_id FROM room_categories WHERE id = ${id} AND store_id = ${currentStoreId()} AND deleted_at IS NULL FOR UPDATE`;
+      if (!cur) throw notFound('房型不存在或已删除，请刷新后重试');
+      if (input.version !== cur.version) throw conflict('CATEGORY_STALE', '这个房型刚被别人改过，请刷新后再改');
+      // 客房房型（2e）：一个只给一个在用的房型——停用时被别的房型选了的，再启用要先换掉
+      const linked = input.source === 'hotel' ? cur.hotelRoomTypeId : null;
+      const twin = input.active && linked !== null ? others.find((o) => o.active && o.hotelRoomTypeId === Number(linked)) : undefined;
+      if (twin) throw conflict('HOTEL_TYPE_TAKEN', `这个房型选的客房房型已经给了房型「${twin.name}」：先在那边换掉，或在这个房型详情里换一个`);
+      await tx`
+        UPDATE room_categories SET name = ${input.name}, source = ${input.source}, business_types = ${input.businessTypes}, sort_order = ${input.sortOrder},
+               hotel_room_type_id = ${linked},
+               active = ${input.active}, code_prefix = ${input.codePrefix === undefined ? tx`code_prefix` : input.codePrefix},
+               group_name = ${input.groupName === undefined ? tx`group_name` : input.groupName},
+               crm_module = ${moduleSql(tx, input.department)},
+               version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
+        WHERE id = ${id}`;
+    }
+    await assertSessionsKept(tx, dispatching);
+    await auditOp(tx, ctx, {
+      action: 'room_category',
+      targetType: 'room_category',
+      targetId: targetId!,
+      detail: {
+        change: id === null ? 'create' : 'update',
+        name: input.name,
+        source: input.source,
+        businessTypes: input.businessTypes,
+        sortOrder: input.sortOrder,
+        active: input.active,
+        codePrefix: input.codePrefix,
+        groupName: input.groupName,
+        department: input.department,
+      },
     });
-  } catch (e) {
-    if (isUniqueViolation(e, 'room_categories_name_uq')) throw conflict('CATEGORY_NAME_TAKEN', `已经有叫「${input.name}」的房型了，换一个名称`);
-    throw e;
-  }
+  }).catch(takenAs('room_categories_name_uq', () => conflict('CATEGORY_NAME_TAKEN', `已经有叫「${input.name}」的房型了，换一个名称`)));
   return roomCategoriesAdmin(deps.sql);
 }
 
 /** 这家店一个房型都没有时按默认的建一份（迁移 190 给当时已有的门店建过；之后新开的门店在后台点一下） */
 async function createDefaultCategories(deps: Deps, ctx: OpContext): Promise<RoomCategoriesAdmin> {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     if ((await loadCategories(tx)).length > 0) throw conflict('CATEGORY_EXISTS', '已经有房型了，不用再按默认的建；要改直接改现有的');
     const at = ctx.at ?? new Date();
@@ -383,12 +381,10 @@ async function createDefaultCategories(deps: Deps, ctx: OpContext): Promise<Room
         INSERT INTO room_categories (name, source, business_types, sort_order, created_by, created_at, updated_by, updated_at)
         VALUES (${d.name}, ${d.source}, ${d.businessTypes}, ${d.sortOrder}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})`;
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_category',
       targetType: 'room_category',
       detail: { change: 'defaults', names: defaults.map((d) => d.name) },
-      ip: ctx.ip,
     });
   });
   return roomCategoriesAdmin(deps.sql);
@@ -741,7 +737,7 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
   const statusOnly = isRoomStatusOnly(actor);
   const shown = (list: RoomCard[]) =>
     list.map((r) => {
-      if (roomActions && roomSessionCard(r)) return billsRooms || !statusOnly ? r : { ...r, fee: null };
+      if (roomActions && roomSessionCard(r)) return statusOnly ? sessionDetailCard(r, billsRooms, can(actor, 'booking.manage'), can(actor, 'booking.technician')) : r;
       return statusOnly ? statusOnlyCard(r, billsRooms) : fullRead ? r : orderOnlyCard(r);
     });
   const vipStates = canReadWaits ? await loadVipQueueStates(db) : { awaitCutInCount: 0, waitCutIns: {} };
@@ -804,7 +800,7 @@ async function handleTagAlert(deps: Deps, id: number, raw: unknown, ctx: OpConte
       UPDATE room_tag_checks SET handled_at = now(), handled_by = ${ctx.actor.id}, handled_note = ${note || null}
       WHERE id = ${id} AND store_id = ${currentStoreId()} AND NOT ok AND handled_at IS NULL RETURNING id`;
     if (!row) throw conflict('TAG_ALERT_HANDLED', '这条异常已经处理过了，请刷新');
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'clock_change', targetType: 'room_tag_check', targetId: id, detail: { tagCheck: 'handled', note }, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'clock_change', targetType: 'room_tag_check', targetId: id, detail: { tagCheck: 'handled', note } });
   });
   return { ok: true };
 }
@@ -1194,7 +1190,7 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   const roomBackfill = roomBackfillGuard(deps);
   // 改房态（待清、清洁完成、查房完成、维修、恢复）：客房打扫、维修，或房间调度（康美部，第 61 节；客房不在这里改）
   const housekeep = guardAny('room.housekeep', 'room.dispatch');
-  const board = (req: { actor: Actor }) => roomCenterBoard(deps, req.actor);
+  const board = (req: { actor: Actor }) => sharedRead(sql, `room-center:${accessKey(req.actor)}`, () => roomCenterBoard(deps, req.actor));
   const space = async (req: { params: unknown }) => {
     const { id } = parse(idParam, req.params);
     await assertSpace(sql, id);
@@ -1225,116 +1221,65 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
     const g = await lookupGuest(deps, req.query);
     return isRoomStatusOnly(req.actor) || !can(req.actor, 'technician.dispatch') ? arrangeOnlyGuest(g) : g;
   });
-  // 福田店批次 4：同一工位加项目（FT-14）、零售与杂项（FT-17）、虫洞下单与离开（FT-18）
-  app.post('/api/room-center/rooms/:id/add-item', { preHandler: roomAction }, async (req) => {
-    await addRoomItem(deps, await space(req), req.body, ctxOf(req));
+  const thenBoard = writeThen(deps, board);
+  const onRoom: RoomRouteKit['onRoom'] = (run) => async (req) => {
+    await run(deps, await space(req), req.body, ctxOf(req));
     return board(req);
-  });
+  };
+  // 福田店批次 4：同一工位加项目（FT-14）、零售与杂项（FT-17）、虫洞下单与离开（FT-18）
+  app.post('/api/room-center/rooms/:id/add-item', { preHandler: roomAction }, onRoom(addRoomItem));
   // 8.3.57 FL3（房2）排队的钟：排进去、退掉、现在就派
-  registerQueueRoutes(app, deps, { post, roomAction, board, space });
-  registerRoomWaitRoutes(app, deps, { write: arrangeOp, board, space });
+  registerQueueRoutes(app, deps, { roomAction, board, onRoom });
+  registerRoomWaitRoutes(app, deps, { write: arrangeOp, board, onRoom });
   // 房态功能优化（店主 2026-12-11）：客人提醒（需求 2）、待清指排（需求 7）；提成人 / 扩钟人（需求 3）已于 2026-12-19 下线；记录查询（需求 9）在 app.ts 里挂（room-records.ts 引这个文件的 eventText）
-  registerReminderRoutes(app, deps, { board, space });
-  registerCleanRoutes(app, deps, { board, space });
-  registerRoomFeeRoutes(app, deps, { board, space }); // 第 3 批 3b：开始计费、撤销计费
-  registerBlockRoutes(app, deps, { housekeep, board, space }); // 店主 2026-12-18：占用、取消占用
+  registerReminderRoutes(app, deps, { board, onRoom });
+  registerCleanRoutes(app, deps, { board, onRoom });
+  registerRoomFeeRoutes(app, { board, onRoom }); // 第 3 批 3b：开始计费、撤销计费
+  registerBlockRoutes(app, { housekeep, board, onRoom }); // 店主 2026-12-18：占用、取消占用
   // 8.3.57 FL4（房4 / 房5）安排记录、改已做完的安排
   registerAmendRoutes(app, deps);
-  app.post('/api/room-center/rooms/:id/goods', { preHandler: guardAny('frontdesk.operate', 'room.dispatch', 'room.session') }, async (req) => {
-    await postRoomGoods(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/wormhole', { preHandler: guardAny('frontdesk.operate', 'room.dispatch', 'room.arrange', 'room.session') }, async (req) => {
-    await openWormhole(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/wormhole-leave', { preHandler: guardAny('frontdesk.operate', 'technician.dispatch', 'room.dispatch', 'room.arrange', 'room.session') }, async (req) => {
-    await leaveWormhole(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/rooms/:id/goods', { preHandler: guardAny('frontdesk.operate', 'room.dispatch', 'room.session') }, onRoom(postRoomGoods));
+  app.post('/api/room-center/rooms/:id/wormhole', { preHandler: guardAny('frontdesk.operate', 'room.dispatch', 'room.arrange', 'room.session') }, onRoom(openWormhole));
+  app.post('/api/room-center/rooms/:id/wormhole-leave', { preHandler: guardAny('frontdesk.operate', 'technician.dispatch', 'room.dispatch', 'room.arrange', 'room.session') }, onRoom(leaveWormhole));
   registerHallZoneRoutes(app, deps);
   // 过夜的留夜确认单照片（FT-03，店主 2026-12-11 开单时就能拍；店主 2026-12-19 迁移 1033 放开给康美部 room.session）
   app.post(
     '/api/room-center/rooms/:id/overnight-photo',
     { preHandler: [guardAny('technician.dispatch', 'frontdesk.operate', 'room.housekeep', 'room.session'), notStatusOnlyWithoutSession] },
-    async (req) => {
-      await attachOvernightPhoto(deps, await space(req), req.body, ctxOf(req));
-      return board(req);
-    },
+    onRoom(attachOvernightPhoto),
   );
   // 开单员按工号查名字：康美部在康美养生开单、补单（第 58 节、迁移 1033）也要查
   app.get('/api/room-center/seller', { preHandler: guardAny('technician.dispatch', 'room.arrange', 'room.session') }, async (req) =>
     findSeller(sql, parse(z.object({ no: z.string('请填写开单员的工号').trim().min(1, '请填写开单员的工号').max(32) }), req.query).no),
   );
 
-  app.post('/api/room-center/rooms/:id/register', { preHandler: post }, async (req) => {
-    await registerRoom(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/rooms/:id/register', { preHandler: post }, onRoom(registerRoom));
   // CRM 房态 P04 需求 12「项目安排」：几位客人一次出单（每一行就是一次登记；任何一行不过整批不出）
   // 店主 2026-12-15 / 2026-12-19 迁移 1033：康美部凭「项目安排」（room.arrange）即可出单，不再依赖前台挂账权限
-  app.post('/api/room-center/arrange-batch', { preHandler: arrangeOp }, async (req) => {
-    await registerBatch(deps, req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/arrange-batch', { preHandler: arrangeOp }, thenBoard.body(registerBatch));
   // 8.3.57 FL5（房11）：休息大厅的床位上安排客人休息（不挂账、不派钟：发卡台、钟房、康美部都能做）
-  app.post('/api/room-center/rooms/:id/rest', { preHandler: guardAny('frontdesk.operate', 'technician.dispatch', 'room.arrange', 'room.dispatch', 'room.session') }, async (req) => {
-    await restOnBed(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/rooms/:id/rest', { preHandler: guardAny('frontdesk.operate', 'technician.dispatch', 'room.arrange', 'room.dispatch', 'room.session') }, onRoom(restOnBed));
   // 8.2.37 5.1：候排的客人补排技师（钟房+前台，或康美房内项目操作）
-  app.post('/api/room-center/rooms/:id/assign', { preHandler: roomAction }, async (req) => {
-    await assignTechnician(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/rooms/:id/assign', { preHandler: roomAction }, onRoom(assignTechnician));
   // 8.2.37 5.2：到房核对的异常标已处理（前台、钟房、康美房态）
-  app.post('/api/room-center/tag-alerts/:id/handle', { preHandler: guardAny('room.operate', 'frontdesk.operate', 'technician.dispatch', 'room.dispatch', 'room.session') }, async (req) => {
-    await handleTagAlert(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/extend', { preHandler: roomAction }, async (req) => {
-    await extendRoom(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post(
+    '/api/room-center/tag-alerts/:id/handle',
+    { preHandler: guardAny('room.operate', 'frontdesk.operate', 'technician.dispatch', 'room.dispatch', 'room.session') },
+    thenBoard.byId(handleTagAlert),
+  );
+  app.post('/api/room-center/rooms/:id/extend', { preHandler: roomAction }, onRoom(extendRoom));
   // CRM 房态 第二份文档 需求 8 / 店主 2026-12-19 迁移 1033：详情里直接切换过夜 / 不过夜（钟房+前台，或康美房内项目操作）
-  app.post('/api/room-center/rooms/:id/overnight', { preHandler: roomAction }, async (req) => {
-    await setRoomOvernight(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/rooms/:id/overnight', { preHandler: roomAction }, onRoom(setRoomOvernight));
   app.post('/api/room-center/rooms/:id/usage', { preHandler: guard('room.operate') }, async (req) => openRoomUsage(deps, await space(req), req.body, ctxOf(req)));
-  app.post('/api/room-center/rooms/:id/move', { preHandler: turnover }, async (req) => {
-    await moveRoom(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/rooms/:id/move', { preHandler: turnover }, onRoom(moveRoom));
   // CRM 房态 P01 需求 1：房里几位时单独换一位（room-center-guest-move.ts）
-  app.post('/api/room-center/rooms/:id/move-guest', { preHandler: turnover }, async (req) => {
-    await moveGuest(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/checkout', { preHandler: turnover }, async (req) => {
-    await checkoutRoom(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/merge', { preHandler: turnover }, async (req) => {
-    await mergeRooms(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/unmerge', { preHandler: turnover }, async (req) => {
-    await unmergeRoom(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/maintenance', { preHandler: housekeep }, async (req) => {
-    await setMaintenance(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/restore', { preHandler: housekeep }, async (req) => {
-    await restoreRoom(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/dirty', { preHandler: housekeep }, async (req) => {
-    await markDirty(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/rooms/:id/move-guest', { preHandler: turnover }, onRoom(moveGuest));
+  app.post('/api/room-center/rooms/:id/checkout', { preHandler: turnover }, onRoom(checkoutRoom));
+  app.post('/api/room-center/rooms/:id/merge', { preHandler: turnover }, onRoom(mergeRooms));
+  app.post('/api/room-center/rooms/:id/unmerge', { preHandler: turnover }, onRoom(unmergeRoom));
+  app.post('/api/room-center/rooms/:id/maintenance', { preHandler: housekeep }, onRoom(setMaintenance));
+  app.post('/api/room-center/rooms/:id/restore', { preHandler: housekeep }, onRoom(restoreRoom));
+  app.post('/api/room-center/rooms/:id/dirty', { preHandler: housekeep }, onRoom(markDirty));
   app.post('/api/room-center/rooms/:id/cleaned', { preHandler: housekeep }, async (req) => {
     await markCleaned(deps, await space(req), req.body, ctxOf(req));
     // 1206-05：清洁完成就空了，接着按排队等房的先后留一次房（留不成不影响清洁完成，每分钟还会再留）
@@ -1348,18 +1293,9 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
     return board(req);
   });
   // 福田店整改（2026-11-26，docs/FUTIAN_1126.md）：撤房（FT-09，调度那一类，第 61 节起也认房间调度）、换技师（FT-06，就是转钟：挂账那一类）、补单（FT-19，补录纸质单的权限）
-  app.post('/api/room-center/rooms/:id/revoke', { preHandler: turnover }, async (req) => {
-    await revokeRoom(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/swap-tech', { preHandler: roomAction }, async (req) => {
-    await swapTechnician(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
-  app.post('/api/room-center/rooms/:id/backfill', { preHandler: roomBackfill }, async (req) => {
-    await backfillRoom(deps, await space(req), req.body, ctxOf(req));
-    return board(req);
-  });
+  app.post('/api/room-center/rooms/:id/revoke', { preHandler: turnover }, onRoom(revokeRoom));
+  app.post('/api/room-center/rooms/:id/swap-tech', { preHandler: roomAction }, onRoom(swapTechnician));
+  app.post('/api/room-center/rooms/:id/backfill', { preHandler: roomBackfill }, onRoom(backfillRoom));
 
   // 「结果待确认」（8.1.16）：房间动作按编号只读查回（GET）、确认作废（POST abandon；之后原请求即使到达也整笔不做）。
   // 只认房态中心的两类，按原业务的权限（改房态要「客房打扫、维修」，换房、退房、撤房、并房要「钟房派钟」）——只管打扫的后勤没有前台权限，
@@ -1394,26 +1330,15 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/admin/room-categories', { preHandler: admin }, async (req) => saveCategory(deps, null, req.body, ctxOf(req)));
   app.put('/api/admin/room-categories/:id', { preHandler: admin }, async (req) => saveCategory(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.post('/api/admin/room-categories/defaults', { preHandler: admin }, async (req) => createDefaultCategories(deps, ctxOf(req)));
+  const thenCategories = writeThen(deps, () => roomCategoriesAdmin(sql));
   // 房间点单能力开关（8.2.37 第六项）：按房型批量设、单间覆盖；与房型的其他设置分开存，不动房型的版本号
-  app.put('/api/admin/room-categories/:id/item-categories', { preHandler: guard('settings.manage') }, async (req) => {
-    await saveRoomItemCategoriesRules(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return roomCategoriesAdmin(sql);
-  });
-  app.put('/api/admin/room-item-matrix', { preHandler: guard('settings.manage') }, async (req) => {
-    await saveRoomItemMatrixRules(deps, req.body, ctxOf(req));
-    return roomCategoriesAdmin(sql);
-  });
+  app.put('/api/admin/room-categories/:id/item-categories', { preHandler: guard('settings.manage') }, thenCategories.byId(saveRoomItemCategoriesRules));
+  app.put('/api/admin/room-item-matrix', { preHandler: guard('settings.manage') }, thenCategories.body(saveRoomItemMatrixRules));
   // 房型的收费方案（第 2 批）：跟房型同一道门，管价目的也能改
-  app.put('/api/admin/room-categories/:id/fee-plan', { preHandler: admin }, async (req) => {
-    await saveFeePlan(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return roomCategoriesAdmin(sql);
-  });
+  app.put('/api/admin/room-categories/:id/fee-plan', { preHandler: admin }, thenCategories.byId(saveFeePlan));
   // 旧设置换算（第 2 批 2c）：只读的预览；店主勾选确认后一次写几个房型（同一把锁、按版本号，整批要么都写要么都不写）
   app.get('/api/admin/room-fee-plans/convert', { preHandler: admin }, async () => feeConvertPreview(sql, await roomCategoriesAdmin(sql)));
-  app.put('/api/admin/room-fee-plans', { preHandler: admin }, async (req) => {
-    await saveFeePlans(deps, req.body, ctxOf(req));
-    return roomCategoriesAdmin(sql);
-  });
+  app.put('/api/admin/room-fee-plans', { preHandler: admin }, thenCategories.body(saveFeePlans));
   app.put('/api/admin/room-categories/:id/order-outlets', { preHandler: guard('settings.manage') }, async (req) =>
     saveOrderSwitches(deps, { categoryId: parse(idParam, req.params).id }, req.body, ctxOf(req)),
   );

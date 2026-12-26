@@ -7,7 +7,7 @@ import { shiftDate } from '../src/shared/labels';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { sweepVirtualAssetExpiry } from '../src/server/modules/virtual-assets';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -26,7 +26,6 @@ let barId: number;
 let bathWh: number;
 let supplierId: number;
 
-const q = (n: number) => Math.round(n * 1000);
 const post = (cookie: string, url: string, body: Record<string, unknown>) => api(ctx.app, cookie, 'POST', url, { clientKey: randomUUID(), ...body });
 
 async function material(code: string, over: Record<string, unknown> = {}): Promise<number> {

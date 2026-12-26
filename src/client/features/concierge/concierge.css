@@ -2,41 +2,10 @@
   /* 主线整改（8.0.12）：颜色、字体用现有系统的设计变量（src/client/styles.css）。
      这份样式是从独立系统移过来的，原来写死了五百多种深浅不一的绿色、灰色；下面整份按色相与明度
      对到现有的变量上（纸色、卡片、分隔线、墨色、松绿、苔绿、柚黄、陶红），以后主题改了它跟着变。 */
-  --ink: var(--color-ink);
-  --text: var(--color-ink);
-  --muted: var(--color-ink-3);
   --green: var(--color-pine);
   --green-dark: var(--color-pine-hover);
-  --line: var(--color-line);
-  --paper: var(--color-paper);
   --orange: var(--color-yuzu-deep);
   --radius: var(--radius-md);
-}
-.concierge-workspace .native-member-search {
-  margin: 16px 0;
-  padding: 16px;
-}
-.concierge-workspace .native-member-search .panel-heading {
-  display: flex;
-  gap: 12px;
-  justify-content: space-between;
-  align-items: flex-start;
-  flex-wrap: wrap;
-}
-.concierge-workspace .native-member-search h2 {
-  margin: 0;
-  font-size: 16px;
-}
-.concierge-workspace .native-member-search p {
-  color: var(--muted);
-}
-.concierge-workspace .native-member-row {
-  display: flex;
-  gap: 16px;
-  justify-content: space-between;
-  align-items: center;
-  padding: 14px 0;
-  border-top: 1px solid var(--line);
 }
 .concierge-workspace .native-member-summary {
   display: grid;
@@ -47,12 +16,6 @@
 .concierge-workspace .native-member-summary > span {
   font-size: 13px;
   color: var(--muted);
-}
-.concierge-workspace .native-member-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex-shrink: 0;
 }
 .concierge-workspace .native-selected {
   display: grid;
@@ -94,14 +57,6 @@
   background: var(--paper);
 }
 @media (max-width: 600px) {
-  .concierge-workspace .native-member-row {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .concierge-workspace .native-member-actions button {
-    flex: 1;
-  }
   .concierge-workspace .native-member-summary > span {
     font-size: 14px;
   }
@@ -177,41 +132,14 @@
 .concierge-workspace ::selection {
   background: var(--color-pine-soft);
 }
-.concierge-workspace .workspace-shell {
-  min-height: 100vh;
-}
-.concierge-workspace .sidebar {
-  position: fixed;
-  inset: 0 auto 0 0;
-  width: 224px;
-  background: var(--color-ink);
-  color: var(--color-ink-4);
-  z-index: 30;
-  padding: 32px 18px 0;
-  display: flex;
-  flex-direction: column;
-}
 .concierge-workspace .brand {
   display: flex;
   gap: 12px;
   align-items: center;
   padding: 0 10px;
 }
-.concierge-workspace .brand-symbol {
-  display: grid;
-  place-items: center;
-  width: 42px;
-  height: 46px;
-  border: 1px solid var(--color-ink-3);
-  border-radius: 11px;
-  color: #dacba4;
-  font-size: 27px;
-  font-family: serif;
-  line-height: 1;
-}
 .concierge-workspace .brand strong {
   font-size: 18px;
-  letter-spacing: 1px;
   color: var(--color-paper-2);
   font-weight: 600;
 }
@@ -222,193 +150,9 @@
   color: var(--color-ink-4);
   margin-top: 3px;
 }
-.concierge-workspace .store-label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 30px 12px 24px;
-  font-size: 12px;
-  color: var(--color-line-strong);
-}
-.concierge-workspace .store-dot {
-  width: 5px;
-  height: 5px;
-  background: #a7b98c;
-  border-radius: 50%;
-}
-.concierge-workspace .store-state {
-  font-size: 12px;
-  color: var(--color-ink-3);
-  background: var(--color-ink);
-  padding: 3px 6px;
-  border-radius: 4px;
-  margin-left: auto;
-}
-.concierge-workspace .nav-caption {
-  font-size: 12px;
-  letter-spacing: 1.5px;
-  color: var(--color-ink-3);
-  padding: 0 15px;
-  margin: 0 0 12px;
-}
-.concierge-workspace .nav-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: 47px;
-  border-radius: 7px;
-  padding: 0 15px;
-  gap: 13px;
-  margin-bottom: 7px;
-  color: var(--color-ink-4);
-  text-align: left;
-  font-size: 13px;
-}
-.concierge-workspace .nav-item:hover {
-  background: var(--color-ink);
-  color: var(--color-card);
-}
-.concierge-workspace .nav-item.active {
-  color: var(--color-moss-soft);
-  background: var(--color-ink);
-}
-.concierge-workspace .nav-item.active > svg {
-  color: #d0debc;
-}
-.concierge-workspace .nav-item.active > i {
-  position: absolute;
-  left: -18px;
-  top: 15px;
-  height: 17px;
-  width: 3px;
-  background: #bfcca3;
-  border-radius: 0 3px 3px 0;
-}
-.concierge-workspace .nav-item > b {
-  font-size: 12px;
-  margin-left: auto;
-  color: #dec59e;
-  font-weight: 500;
-  background: var(--color-ink);
-  padding: 1px 6px;
-  border-radius: 4px;
-}
-.concierge-workspace .nav-divider {
-  height: 1px;
-  background: var(--color-ink);
-  margin: 21px 14px;
-}
-.concierge-workspace .sidebar-bottom {
-  margin-top: auto;
-}
-.concierge-workspace .sidebar-note {
-  display: flex;
-  gap: 10px;
-  border-bottom: 1px solid var(--color-ink);
-  margin: 30px 9px 0;
-  padding: 18px 0 24px;
-  color: var(--color-ink-4);
-  font-size: 12px;
-}
-.concierge-workspace .sidebar-note svg {
-  color: #a6ba93;
-}
-.concierge-workspace .sidebar-note small {
-  display: block;
-  color: var(--color-ink-3);
-  font-size: 12px;
-  margin-top: 4px;
-}
-.concierge-workspace .current-user {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 23px 11px 25px;
-}
-.concierge-workspace .user-avatar,
-.concierge-workspace .header-avatar {
-  display: grid;
-  place-items: center;
-  background: #d7dcc4;
-  color: var(--color-ink);
-  border-radius: 50%;
-  font-size: 13px;
-  width: 34px;
-  height: 34px;
-}
-.concierge-workspace .current-user strong {
-  display: block;
-  color: var(--color-moss-soft);
-  font-size: 12px;
-  font-weight: 500;
-}
-.concierge-workspace .current-user small {
-  display: block;
-  font-size: 12px;
-  margin-top: 3px;
-  color: var(--color-ink-3);
-}
-.concierge-workspace .online-dot {
-  width: 6px;
-  height: 6px;
-  background: var(--color-ink-3);
-  border-radius: 50%;
-  margin-left: auto;
-}
-.concierge-workspace .workspace-main {
-  margin-left: 224px;
-}
-.concierge-workspace .topbar {
-  height: 73px;
-  border-bottom: 1px solid var(--line);
-  background: var(--color-card);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 39px;
-  gap: 20px;
-}
-.concierge-workspace .breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  font-size: 12px;
-  color: var(--color-ink-3);
-}
-.concierge-workspace .breadcrumb svg {
-  color: var(--color-ink-4);
-}
-.concierge-workspace .breadcrumb strong {
-  color: var(--color-ink);
-  font-weight: 500;
-}
-.concierge-workspace .topbar-right {
-  display: flex;
-  gap: 22px;
-  align-items: center;
-}
-.concierge-workspace .live-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-ink-3);
-}
-.concierge-workspace .live-status i,
 .concierge-workspace .footer-dot {
   display: inline-block;
-  width: 5px;
-  height: 5px;
-  background: var(--color-ink-3);
   border-radius: 50%;
-}
-.concierge-workspace .header-avatar {
-  width: 29px;
-  height: 29px;
-  font-size: 12px;
-  background: var(--color-moss-soft);
-  border: 1px solid var(--color-moss-soft);
 }
 .concierge-workspace .icon-btn {
   display: inline-flex;
@@ -435,13 +179,6 @@
   justify-content: space-between;
   gap: 18px;
   margin-bottom: 27px;
-}
-.concierge-workspace .eyebrow {
-  color: var(--color-ink-3);
-  letter-spacing: 2px;
-  font-size: 12px;
-  font-weight: 500;
-  margin-bottom: 8px;
 }
 .concierge-workspace .page-heading h1 {
   font-weight: 600;
@@ -504,45 +241,6 @@
 }
 .concierge-workspace .full-width {
   width: 100%;
-}
-.concierge-workspace .welcome-strip {
-  display: flex;
-  align-items: center;
-  gap: 15px;
-  background: var(--color-moss-soft);
-  border: 1px solid var(--color-moss-soft);
-  border-radius: 9px;
-  padding: 20px 22px;
-  margin-bottom: 24px;
-}
-.concierge-workspace .welcome-mark {
-  background: var(--color-moss-soft);
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  color: var(--color-ink-2);
-  width: 43px;
-  height: 43px;
-}
-.concierge-workspace .welcome-strip strong {
-  font-size: 12px;
-  letter-spacing: 0.3px;
-  font-weight: 500;
-  color: var(--color-ink-2);
-}
-.concierge-workspace .welcome-strip p {
-  font-size: 12px;
-  color: var(--color-ink-3);
-  margin-top: 5px;
-}
-.concierge-workspace .new-system-label {
-  font-size: 12px;
-  color: var(--color-ink-3);
-  margin-left: auto;
-  padding: 5px 9px;
-  border: 1px solid #d2ddc9;
-  border-radius: 4px;
-  white-space: nowrap;
 }
 .concierge-workspace .stats-grid {
   display: grid;
@@ -830,17 +528,6 @@
   color: var(--color-ink-3);
   margin-top: 3px;
 }
-.concierge-workspace .staff-name {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.concierge-workspace .staff-name i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #b8c7ae;
-}
 .concierge-workspace .table-actions {
   display: flex;
   justify-content: flex-end;
@@ -1018,7 +705,6 @@
   gap: 4px;
 }
 .concierge-workspace .appointment-tail {
-  display: flex;
   gap: 8px;
   align-items: center;
 }
@@ -1063,116 +749,6 @@
   font-size: 12px;
   min-width: 0;
 }
-.concierge-workspace .attention-list {
-  padding: 2px 21px;
-}
-.concierge-workspace .attention-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  text-align: left;
-  padding: 18px 0;
-  border-bottom: 1px solid var(--color-moss-soft);
-}
-.concierge-workspace .attention-item:last-child {
-  border: 0;
-}
-.concierge-workspace .attention-item > span:nth-child(2) {
-  flex: 1;
-  min-width: 0;
-}
-.concierge-workspace .attention-item strong {
-  display: block;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--color-ink-2);
-}
-.concierge-workspace .attention-item small {
-  display: block;
-  font-size: 12px;
-  color: var(--color-ink-3);
-  margin-top: 4px;
-}
-.concierge-workspace .attention-amount {
-  font-size: 12px;
-  color: var(--color-yuzu-deep);
-  text-align: right;
-  white-space: nowrap;
-}
-.concierge-workspace .attention-amount small {
-  font-size: 12px;
-  color: var(--color-yuzu-deep);
-}
-.concierge-workspace .segments-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
-  margin-bottom: 22px;
-}
-.concierge-workspace .segment-card {
-  background: var(--color-card);
-  border: 1px solid var(--color-moss-soft);
-  border-radius: 10px;
-  padding: 24px;
-  text-align: left;
-  position: relative;
-}
-.concierge-workspace .segment-card.selected {
-  border-color: var(--color-ink-3);
-  background: var(--color-paper);
-  box-shadow: 0 0 0 1px var(--color-ink-3);
-}
-.concierge-workspace .segment-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
-  background: var(--color-moss-soft);
-  color: var(--color-ink-3);
-  display: grid;
-  place-items: center;
-  margin-bottom: 16px;
-}
-.concierge-workspace .segment-card.orange .segment-icon {
-  background: var(--color-yuzu-soft);
-  color: var(--color-yuzu-deep);
-}
-.concierge-workspace .segment-card.gray .segment-icon {
-  background: var(--color-paper);
-  color: var(--color-ink-3);
-}
-.concierge-workspace .segment-count {
-  position: absolute;
-  right: 24px;
-  top: 25px;
-  color: var(--color-ink-2);
-  font-size: 30px;
-  font-weight: 500;
-}
-.concierge-workspace .segment-count small {
-  font-size: 12px;
-  margin-left: 6px;
-  color: var(--color-ink-3);
-}
-.concierge-workspace .segment-card > strong {
-  display: block;
-  font-weight: 500;
-  font-size: 13px;
-  color: var(--color-ink-2);
-}
-.concierge-workspace .segment-card > p {
-  font-size: 12px;
-  color: var(--color-ink-3);
-  margin-top: 6px;
-}
-.concierge-workspace .segment-link {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-ink-3);
-  margin-top: 21px;
-}
 .concierge-workspace .small {
   font-size: 12px;
 }
@@ -1187,19 +763,6 @@
 .concierge-workspace .note-preview {
   display: block;
   max-width: 220px;
-}
-.concierge-workspace .self-label {
-  display: inline !important;
-  font-size: 12px !important;
-  color: var(--color-ink-3) !important;
-  margin-left: 6px;
-}
-.concierge-workspace .manager-tag {
-  background: var(--color-moss-soft);
-  color: var(--color-ink-2);
-}
-.concierge-workspace .mobile-menu {
-  display: none;
 }
 .concierge-workspace .alert {
   padding: 12px 15px;
@@ -1244,7 +807,6 @@
 .concierge-workspace .modal-layer {
   position: fixed;
   inset: 0;
-  z-index: 50;
 }
 .concierge-workspace .drawer-scrim,
 .concierge-workspace .modal-scrim {
@@ -1334,7 +896,6 @@
 }
 .concierge-workspace .drawer-tabs {
   display: flex;
-  gap: 25px;
   border-bottom: 1px solid var(--color-moss-soft);
   padding: 0 25px;
   flex-shrink: 0;
@@ -1455,7 +1016,6 @@
 .concierge-workspace .history-note {
   font-size: 12px;
   color: var(--color-ink-2);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   margin: 7px 0;
   line-height: 1.9;
@@ -1511,7 +1071,6 @@
   line-height: 1.6;
 }
 .concierge-workspace .modal-layer {
-  z-index: 80;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1542,11 +1101,6 @@
   color: var(--color-moss);
   font-weight: 500;
 }
-.concierge-workspace .modal-heading .eyebrow {
-  font-size: 12px;
-  color: var(--color-ink-2);
-  margin-bottom: 5px;
-}
 .concierge-workspace .modal-box form {
   min-height: 0;
   display: flex;
@@ -1569,21 +1123,6 @@
 }
 .concierge-workspace .field-wide {
   grid-column: 1/-1;
-}
-.concierge-workspace .form-section-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--color-moss);
-  border-top: 1px solid var(--color-moss-soft);
-  padding-top: 21px;
-  margin: 25px 0 18px;
-}
-.concierge-workspace .form-section-title > span {
-  font-size: 12px;
-  color: var(--color-ink-3);
-  margin-left: auto;
 }
 .concierge-workspace .modal-footer {
   display: flex;
@@ -1651,28 +1190,7 @@
   height: 15px;
   accent-color: var(--color-moss);
 }
-.concierge-workspace .role-explainer {
-  background: var(--color-paper);
-  border-radius: 7px;
-  padding: 16px;
-  margin-top: 25px;
-}
-.concierge-workspace .role-explainer strong {
-  font-size: 12px;
-  color: var(--color-moss);
-  font-weight: 500;
-}
-.concierge-workspace .role-explainer p {
-  font-size: 12px;
-  color: var(--color-ink-2);
-  line-height: 1.9;
-  margin: 5px 0 13px;
-}
-.concierge-workspace .role-explainer p:last-child {
-  margin-bottom: 0;
-}
-.concierge-workspace .spin,
-.concierge-workspace .spinning > svg {
+.concierge-workspace .spin {
   animation: concierge-rotate 1s linear infinite;
 }
 @keyframes concierge-rotate {
@@ -1701,19 +1219,8 @@
   }
 }
 @media (max-width: 1200px) {
-  .concierge-workspace .sidebar {
-    width: 202px;
-    padding-left: 13px;
-    padding-right: 13px;
-  }
-  .concierge-workspace .nav-item.active > i {
-    left: -13px;
-  }
   .concierge-workspace .workspace-main {
     margin-left: 202px;
-  }
-  .concierge-workspace .topbar {
-    padding: 0 27px;
   }
   .concierge-workspace .page-content {
     padding: 29px 27px 18px;
@@ -1748,21 +1255,8 @@
   .concierge-workspace .appointment-tail {
     gap: 3px;
   }
-  .concierge-workspace .welcome-strip {
-    padding: 17px;
-  }
-  .concierge-workspace .welcome-strip p {
-    font-size: 12px;
-  }
-  .concierge-workspace .new-system-label {
-    font-size: 12px;
-  }
 }
 @media (max-width: 1000px) {
-  .concierge-workspace .sidebar {
-    width: 186px;
-    padding-top: 26px;
-  }
   .concierge-workspace .workspace-main {
     margin-left: 186px;
   }
@@ -1777,30 +1271,8 @@
     font-size: 12px;
     letter-spacing: 2px;
   }
-  .concierge-workspace .brand-symbol {
-    width: 35px;
-    height: 39px;
-    font-size: 24px;
-  }
-  .concierge-workspace .nav-item {
-    gap: 10px;
-    font-size: 12px;
-    padding-left: 12px;
-  }
-  .concierge-workspace .store-label {
-    margin-left: 8px;
-    margin-right: 8px;
-    font-size: 12px;
-  }
-  .concierge-workspace .store-state {
-    font-size: 12px;
-  }
   .concierge-workspace .page-content {
     padding: 25px 23px 17px;
-  }
-  .concierge-workspace .topbar {
-    padding: 0 23px;
-    height: 65px;
   }
   .concierge-workspace .page-heading h1 {
     font-size: 24px;
@@ -1821,25 +1293,6 @@
   .concierge-workspace .dashboard-grid .empty-state {
     min-height: 200px;
   }
-  .concierge-workspace .new-system-label {
-    display: none;
-  }
-  .concierge-workspace .segments-grid {
-    gap: 12px;
-  }
-  .concierge-workspace .segment-card {
-    padding: 19px 17px;
-  }
-  .concierge-workspace .segment-count {
-    right: 17px;
-    font-size: 25px;
-  }
-  .concierge-workspace .segment-card > strong {
-    font-size: 12px;
-  }
-  .concierge-workspace .segment-card > p {
-    font-size: 12px;
-  }
   .concierge-workspace .filter-bar {
     flex-wrap: wrap;
   }
@@ -1855,52 +1308,8 @@
   }
 }
 @media (max-width: 760px) {
-  .concierge-workspace .sidebar {
-    transform: translateX(-100%);
-    width: 230px;
-    transition: transform 0.2s;
-    z-index: 62;
-    padding-top: 30px;
-  }
-  .concierge-workspace .sidebar-open {
-    transform: translateX(0);
-  }
-  .concierge-workspace .sidebar-scrim {
-    position: fixed;
-    inset: 0;
-    background: #1c231f5c;
-    z-index: 61;
-  }
   .concierge-workspace .workspace-main {
     margin-left: 0;
-  }
-  .concierge-workspace .topbar {
-    height: 61px;
-    padding: 0 19px;
-    position: sticky;
-    top: 0;
-    z-index: 20;
-    background: #fffdf8ed;
-    backdrop-filter: blur(8px);
-  }
-  .concierge-workspace .mobile-menu {
-    display: inline-flex;
-    margin-left: -6px;
-    margin-right: 0;
-  }
-  .concierge-workspace .breadcrumb {
-    gap: 8px;
-    font-size: 12px;
-  }
-  .concierge-workspace .topbar-right {
-    gap: 15px;
-  }
-  .concierge-workspace .live-status {
-    font-size: 12px;
-  }
-  .concierge-workspace .header-avatar {
-    width: 27px;
-    height: 27px;
   }
   .concierge-workspace .page-content {
     padding: 25px 19px 18px;
@@ -1913,14 +1322,9 @@
   .concierge-workspace .page-heading h1 {
     font-size: 24px;
   }
-  .concierge-workspace .eyebrow {
-    font-size: 12px;
-    letter-spacing: 1.6px;
-  }
   .concierge-workspace .page-heading p {
     max-width: 250px;
     line-height: 1.8;
-    font-size: 12px;
   }
   .concierge-workspace .heading-actions {
     gap: 7px;
@@ -1928,7 +1332,6 @@
   }
   .concierge-workspace .heading-actions .btn {
     padding: 10px 12px;
-    font-size: 12px;
   }
   .concierge-workspace .heading-actions .btn-secondary {
     padding: 10px;
@@ -1937,28 +1340,7 @@
   .concierge-workspace .heading-actions .btn-secondary svg {
     width: 14px;
   }
-  .concierge-workspace .welcome-strip {
-    padding: 15px 13px;
-    gap: 11px;
-    margin-bottom: 19px;
-  }
-  .concierge-workspace .welcome-mark {
-    width: 37px;
-    height: 37px;
-    flex-shrink: 0;
-  }
-  .concierge-workspace .welcome-mark svg {
-    width: 19px;
-  }
-  .concierge-workspace .welcome-strip strong {
-    font-size: 12px;
-  }
-  .concierge-workspace .welcome-strip p {
-    font-size: 12px;
-    line-height: 1.9;
-  }
   .concierge-workspace .stats-grid {
-    gap: 11px;
     margin-bottom: 19px;
   }
   .concierge-workspace .stat-card {
@@ -1976,11 +1358,9 @@
     width: 15px;
   }
   .concierge-workspace .stat-value {
-    font-size: 25px;
     margin-top: 9px;
   }
   .concierge-workspace .stat-value small {
-    font-size: 12px;
     margin-left: 5px;
   }
   .concierge-workspace .stat-card p {
@@ -2018,15 +1398,6 @@
     min-height: 225px;
     padding: 30px 17px;
   }
-  .concierge-workspace .empty-state h3 {
-    font-size: 12px;
-  }
-  .concierge-workspace .empty-state p {
-    font-size: 12px;
-  }
-  .concierge-workspace .empty-state .btn {
-    font-size: 12px;
-  }
   .concierge-workspace .panel-footer {
     padding: 12px 16px;
     font-size: 12px;
@@ -2036,7 +1407,6 @@
     scrollbar-width: thin;
   }
   .concierge-workspace .data-table th {
-    font-size: 12px;
     padding: 12px 15px;
   }
   .concierge-workspace .data-table td {
@@ -2044,9 +1414,6 @@
   }
   .concierge-workspace .data-table .member-cell {
     min-width: 125px;
-  }
-  .concierge-workspace .data-table .balance-amount {
-    font-size: 12px;
   }
   .concierge-workspace .filter-bar {
     padding: 15px 16px;
@@ -2076,49 +1443,7 @@
     font-size: 12px;
     gap: 12px;
   }
-  .concierge-workspace .segments-grid {
-    gap: 9px;
-    margin-bottom: 17px;
-  }
-  .concierge-workspace .segment-card {
-    padding: 15px 12px;
-    border-radius: 8px;
-  }
-  .concierge-workspace .segment-icon {
-    width: 31px;
-    height: 31px;
-    margin-bottom: 12px;
-  }
-  .concierge-workspace .segment-icon svg {
-    width: 17px;
-  }
-  .concierge-workspace .segment-count {
-    top: 13px;
-    right: 12px;
-    font-size: 22px;
-  }
-  .concierge-workspace .segment-count small {
-    font-size: 12px;
-    margin-left: 3px;
-  }
-  .concierge-workspace .segment-card > strong {
-    font-size: 12px;
-  }
-  .concierge-workspace .segment-card > p {
-    font-size: 12px;
-    line-height: 1.8;
-    min-height: 28px;
-  }
-  .concierge-workspace .segment-link {
-    font-size: 12px;
-    margin-top: 14px;
-    gap: 3px;
-  }
-  .concierge-workspace .segment-link svg {
-    width: 12px;
-  }
   .concierge-workspace .info-strip {
-    font-size: 12px;
     padding: 12px 13px;
     gap: 8px;
     margin-bottom: 17px;
@@ -2156,7 +1481,6 @@
     width: 24px;
   }
   .concierge-workspace .workspace-footer {
-    font-size: 12px;
     gap: 12px;
     margin-top: 24px;
     align-items: flex-start;
@@ -2184,10 +1508,6 @@
   }
   .concierge-workspace .drawer-tabs {
     padding: 0 20px;
-    gap: 25px;
-  }
-  .concierge-workspace .drawer-tabs button {
-    font-size: 12px;
   }
   .concierge-workspace .drawer-body {
     padding: 22px 20px;
@@ -2239,10 +1559,6 @@
     padding: 16px 20px;
     gap: 8px;
   }
-  .concierge-workspace .modal-footer > span {
-    font-size: 12px;
-    max-width: 120px;
-  }
   .concierge-workspace .modal-footer .btn {
     min-width: 60px;
     padding: 11px 13px;
@@ -2259,17 +1575,8 @@
   .concierge-workspace .note-form .field input {
     font-size: 12px;
   }
-  .concierge-workspace .detail-grid dt {
-    font-size: 12px;
-  }
-  .concierge-workspace .detail-grid dd {
-    font-size: 12px;
-  }
   .concierge-workspace .preferences-box,
   .concierge-workspace .history-note {
-    font-size: 12px;
-  }
-  .concierge-workspace .history-top strong {
     font-size: 12px;
   }
 }
@@ -2281,14 +1588,6 @@
   .concierge-workspace .page-heading h1 {
     font-size: 22px;
   }
-  .concierge-workspace .page-heading p {
-    max-width: 200px;
-    font-size: 12px;
-  }
-  .concierge-workspace .heading-actions .btn {
-    font-size: 12px;
-    padding: 10px;
-  }
   .concierge-workspace .heading-actions .btn-secondary {
     font-size: 0;
     gap: 0;
@@ -2298,9 +1597,6 @@
   }
   .concierge-workspace .stat-card {
     padding: 14px 12px;
-  }
-  .concierge-workspace .stat-value {
-    font-size: 22px;
   }
   .concierge-workspace .stat-value small {
     font-size: 12px;
@@ -2313,25 +1609,6 @@
     height: 23px;
   }
   .concierge-workspace .stat-card p {
-    font-size: 12px;
-  }
-  .concierge-workspace .segments-grid {
-    gap: 7px;
-  }
-  .concierge-workspace .segment-card {
-    padding: 13px 10px;
-  }
-  .concierge-workspace .segment-count {
-    right: 10px;
-    font-size: 20px;
-  }
-  .concierge-workspace .segment-card > strong {
-    font-size: 12px;
-  }
-  .concierge-workspace .segment-card > p {
-    font-size: 12px;
-  }
-  .concierge-workspace .segment-link {
     font-size: 12px;
   }
   .concierge-workspace .form-grid {
@@ -2350,24 +1627,11 @@
   .concierge-workspace .drawer-profile h2 {
     font-size: 20px;
   }
-  .concierge-workspace .modal-footer > span {
-    font-size: 12px;
-    max-width: 95px;
-  }
   .concierge-workspace .modal-heading,
   .concierge-workspace .modal-content,
   .concierge-workspace .modal-footer {
     padding-left: 17px;
     padding-right: 17px;
-  }
-  .concierge-workspace .breadcrumb {
-    font-size: 12px;
-  }
-  .concierge-workspace .topbar-right {
-    gap: 10px;
-  }
-  .concierge-workspace .topbar-right .live-status {
-    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2379,25 +1643,6 @@
 }
 
 /* Expanded member workspace */
-.concierge-workspace .sidebar {
-  padding-top: 26px;
-}
-.concierge-workspace .nav-item {
-  height: 42px;
-  margin-bottom: 4px;
-}
-.concierge-workspace .nav-divider {
-  margin-top: 16px;
-  margin-bottom: 15px;
-}
-.concierge-workspace .sidebar-note {
-  margin-top: 15px;
-  padding-bottom: 17px;
-}
-.concierge-workspace .current-user {
-  padding-top: 18px;
-  padding-bottom: 20px;
-}
 .concierge-workspace .page-content {
   padding-top: 30px;
 }
@@ -2782,18 +2027,6 @@
   max-height: 420px;
   color: var(--color-moss);
 }
-.concierge-workspace .team-actions {
-  gap: 18px;
-  flex-wrap: wrap;
-}
-.concierge-workspace .staff-login-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: var(--color-moss);
-  padding: 0 0 18px;
-}
 .concierge-workspace .backup-content {
   padding: 40px 30px;
   display: flex;
@@ -2857,19 +2090,6 @@
 }
 .concierge-workspace .mobile-bottom-nav {
   display: none;
-}
-.concierge-workspace .sync-failed {
-  color: var(--color-yuzu-deep) !important;
-}
-.concierge-workspace .sync-failed i {
-  background: #cfaa73 !important;
-}
-.concierge-workspace .logout-button {
-  width: 24px;
-  height: 27px;
-}
-.concierge-workspace .topbar-right form {
-  margin: 0;
 }
 .concierge-workspace .balance-stats .stat-value {
   font-size: 23px;
@@ -2967,87 +2187,6 @@
 }
 .concierge-workspace .modal-wide .modal-content {
   padding-top: 20px;
-}
-.concierge-workspace .capture-content {
-  display: flex;
-  flex-direction: column;
-  gap: 19px;
-}
-.concierge-workspace .capture-content > .detail-notice {
-  margin: 0;
-}
-.concierge-workspace .capture-upload {
-  border: 1px dashed #cadcb4;
-  background: var(--color-paper);
-  border-radius: 10px;
-  padding: 29px 22px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  color: var(--color-moss);
-}
-.concierge-workspace .capture-upload h3 {
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--color-moss);
-  margin-top: 13px;
-}
-.concierge-workspace .capture-upload p {
-  font-size: 12px;
-  line-height: 1.9;
-  color: var(--color-moss);
-  max-width: 380px;
-  margin-top: 8px;
-}
-.concierge-workspace .capture-buttons {
-  display: flex;
-  gap: 11px;
-  margin-top: 20px;
-}
-.concierge-workspace .capture-buttons label {
-  cursor: pointer;
-}
-.concierge-workspace .capture-buttons input {
-  display: none;
-}
-.concierge-workspace .capture-previews {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 11px;
-}
-.concierge-workspace .capture-previews > div {
-  position: relative;
-  border: 1px solid var(--color-moss-soft);
-  border-radius: 7px;
-  background: var(--color-paper);
-  overflow: hidden;
-}
-.concierge-workspace .capture-previews img {
-  width: 100%;
-  height: 145px;
-  object-fit: contain;
-  display: block;
-  background: var(--color-moss-soft);
-}
-.concierge-workspace .capture-previews span {
-  display: block;
-  font-size: 12px;
-  text-align: center;
-  color: var(--color-moss);
-  padding: 6px;
-}
-.concierge-workspace .capture-previews button {
-  position: absolute;
-  right: 4px;
-  top: 4px;
-  width: 23px;
-  height: 23px;
-  border-radius: 50%;
-  background: #fffdf8e8;
-  display: grid;
-  place-items: center;
-  color: var(--color-moss);
 }
 .concierge-workspace .ocr-progress {
   padding: 17px;
@@ -3253,23 +2392,6 @@
 .concierge-workspace .payment-member {
   margin-top: 10px;
 }
-.concierge-workspace .payment-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 12px;
-  flex-wrap: wrap;
-}
-.concierge-workspace .payment-summary > span {
-  font-size: 12px;
-}
-.concierge-workspace .payment-summary .text-btn {
-  font-size: 12px;
-}
-.concierge-workspace .green-text {
-  color: var(--color-moss) !important;
-}
 .concierge-workspace .danger-text {
   color: var(--color-yuzu-deep) !important;
 }
@@ -3317,32 +2439,6 @@
   max-height: calc(100dvh - 235px);
 }
 @media (max-height: 800px) and (min-width: 761px) {
-  .concierge-workspace .sidebar {
-    padding-top: 20px;
-  }
-  .concierge-workspace .store-label {
-    margin-top: 20px;
-    margin-bottom: 18px;
-  }
-  .concierge-workspace .nav-item {
-    height: 37px;
-    margin-bottom: 3px;
-  }
-  .concierge-workspace .nav-caption {
-    margin-bottom: 8px;
-  }
-  .concierge-workspace .nav-divider {
-    margin: 12px;
-  }
-  .concierge-workspace .sidebar-note {
-    display: none;
-  }
-  .concierge-workspace .current-user {
-    padding: 15px 10px;
-  }
-  .concierge-workspace .brand-symbol {
-    height: 39px;
-  }
   .concierge-workspace .brand strong {
     font-size: 16px;
   }
@@ -3421,22 +2517,6 @@
   .concierge-workspace .page-content {
     padding-bottom: 100px;
   }
-  .concierge-workspace .topbar-right {
-    gap: 10px;
-  }
-  .concierge-workspace .topbar-right .header-avatar {
-    display: none;
-  }
-  .concierge-workspace .topbar-right .live-status {
-    display: flex;
-    font-size: 12px;
-  }
-  .concierge-workspace .topbar-right .logout-button {
-    width: 23px;
-  }
-  .concierge-workspace .topbar-right .icon-btn {
-    width: 26px;
-  }
   .concierge-workspace .mobile-bottom-nav {
     position: fixed;
     inset: auto 0 0;
@@ -3504,15 +2584,6 @@
   }
   .concierge-workspace .quick-action > svg {
     width: 12px;
-  }
-  .concierge-workspace .welcome-strip {
-    margin-bottom: 16px;
-  }
-  .concierge-workspace .welcome-strip strong {
-    font-size: 12px;
-  }
-  .concierge-workspace .welcome-strip p {
-    font-size: 12px;
   }
   .concierge-workspace .clickable-stat .stat-top {
     font-size: 12px;
@@ -3718,9 +2789,6 @@
   .concierge-workspace .backup-secondary .btn {
     font-size: 12px;
   }
-  .concierge-workspace .staff-login-link {
-    font-size: 12px;
-  }
   .concierge-workspace .balance-stats .stat-value {
     font-size: 21px;
   }
@@ -3769,12 +2837,6 @@
     font-size: 12px;
   }
   .concierge-workspace .drawer-profile .tier-tag {
-    font-size: 12px;
-  }
-  .concierge-workspace .drawer-tabs {
-    gap: 23px;
-  }
-  .concierge-workspace .drawer-tabs button {
     font-size: 12px;
   }
   .concierge-workspace .timeline-controls select,
@@ -3890,44 +2952,11 @@
   .concierge-workspace .payment-row-top {
     font-size: 12px;
   }
-  .concierge-workspace .payment-summary > span,
-  .concierge-workspace .payment-summary .text-btn {
-    font-size: 12px;
-  }
   .concierge-workspace .receipt-confirm-check {
     font-size: 12px;
   }
   .concierge-workspace .form-history {
     font-size: 12px;
-  }
-  .concierge-workspace .capture-content {
-    gap: 17px;
-  }
-  .concierge-workspace .capture-upload {
-    padding: 24px 17px;
-  }
-  .concierge-workspace .capture-upload h3 {
-    font-size: 15px;
-  }
-  .concierge-workspace .capture-upload p {
-    font-size: 12px;
-  }
-  .concierge-workspace .capture-buttons .btn {
-    font-size: 12px;
-  }
-  .concierge-workspace .capture-previews {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .concierge-workspace .capture-previews img {
-    height: 160px;
-  }
-  .concierge-workspace .capture-previews span {
-    font-size: 12px;
-  }
-  .concierge-workspace .capture-previews button {
-    width: 26px;
-    height: 26px;
   }
   .concierge-workspace .ocr-progress > div {
     font-size: 12px;
@@ -3947,23 +2976,8 @@
   .concierge-workspace .optional-fields summary {
     font-size: 12px;
   }
-  .concierge-workspace .capture-content + .modal-footer {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-  .concierge-workspace .capture-content + .modal-footer .btn {
-    flex: 1;
-    min-width: 105px;
-  }
-  .concierge-workspace .capture-content + .modal-footer .btn:first-child {
-    flex: 0;
-    min-width: 65px;
-  }
   .concierge-workspace .optional-fields .form-grid {
     margin-top: 17px;
-  }
-  .concierge-workspace .team-actions {
-    gap: 14px;
   }
   .concierge-workspace .backup-content .btn {
     font-size: 12px;
@@ -4046,27 +3060,12 @@
   .concierge-workspace .member-quick-actions button {
     font-size: 12px;
   }
-  .concierge-workspace .drawer-tabs {
-    gap: 20px;
-  }
-  .concierge-workspace .drawer-tabs button {
-    font-size: 12px;
-  }
   .concierge-workspace .modal-footer > span {
     max-width: 120px;
     font-size: 12px;
   }
-  .concierge-workspace .capture-previews img {
-    height: 140px;
-  }
-  .concierge-workspace .capture-content + .modal-footer .btn {
-    font-size: 12px;
-  }
   .concierge-workspace .audit-stream-row time {
     font-size: 12px;
-  }
-  .concierge-workspace .topbar-right .live-status {
-    display: none;
   }
 }
 
@@ -4341,8 +3340,7 @@
   font-size: 12px;
   color: var(--color-moss);
 }
-.concierge-workspace .legacy-items-empty,
-.concierge-workspace .items-empty {
+.concierge-workspace .legacy-items-empty {
   padding: 24px 17px;
   background: var(--color-paper);
   border: 1px dashed #d4e0c7;
@@ -4356,8 +3354,7 @@
   font-weight: 500;
   margin: 10px 0 0;
 }
-.concierge-workspace .legacy-items-empty p,
-.concierge-workspace .items-empty p {
+.concierge-workspace .legacy-items-empty p {
   font-size: 12px;
   color: var(--color-ink-3);
   line-height: 1.9;
@@ -4411,10 +3408,6 @@
   border-radius: 8px;
   padding: 14px;
 }
-.concierge-workspace .receipt-item-row.reviewed {
-  background: var(--color-paper);
-  border-color: #bfd4ab;
-}
 .concierge-workspace .receipt-item-row-top {
   display: flex;
   align-items: center;
@@ -4435,8 +3428,7 @@
   color: var(--color-moss);
   white-space: nowrap;
 }
-.concierge-workspace .receipt-item-row-top input,
-.concierge-workspace .review-all-items input {
+.concierge-workspace .receipt-item-row-top input {
   width: 14px;
   height: 14px;
   accent-color: var(--color-moss);
@@ -4472,27 +3464,6 @@
   font-size: 12px;
   color: var(--color-ink-3);
   line-height: 1.8;
-}
-.concierge-workspace .items-reviewed-count {
-  margin-left: auto !important;
-  width: auto !important;
-  background: none !important;
-  font-size: 12px !important;
-  white-space: nowrap;
-  color: var(--color-moss) !important;
-}
-.concierge-workspace .review-all-items {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin-top: 17px;
-  border: 1px solid #d6e5c8;
-  background: var(--color-moss-soft);
-  padding: 12px 13px;
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--color-moss);
-  cursor: pointer;
 }
 .concierge-workspace .notice-warm {
   border-color: #e9dcc3;
@@ -4979,8 +3950,7 @@
   .concierge-workspace .receipt-item-row-top .text-btn {
     font-size: 12px;
   }
-  .concierge-workspace .receipt-item-row-top input,
-  .concierge-workspace .review-all-items input {
+  .concierge-workspace .receipt-item-row-top input {
     width: 16px;
     height: 16px;
   }
@@ -4992,10 +3962,6 @@
   }
   .concierge-workspace .items-controls .btn {
     font-size: 12px;
-  }
-  .concierge-workspace .review-all-items {
-    font-size: 12px;
-    padding: 13px;
   }
   .concierge-workspace .receipt-detail-item {
     padding: 14px;
@@ -6393,11 +5359,6 @@
   margin-left: 0;
   min-height: 0;
 }
-.concierge-workspace .workspace-content {
-  padding: 24px;
-  max-width: 1600px;
-  margin: auto;
-}
 .concierge-workspace .concierge-toolbar {
   display: flex;
   gap: 12px;
@@ -6476,9 +5437,6 @@
   z-index: 80;
 }
 @media (max-width: 600px) {
-  .concierge-workspace .workspace-content {
-    padding: 16px 12px 80px;
-  }
   .concierge-workspace .concierge-toolbar {
     padding: 8px;
   }
@@ -6504,27 +5462,3 @@
 }
 
 /* 管家部自己的「修改密码 · 退出企业账号」：原来没有样式，是一行 12px 的普通文字，看不出能点 */
-.concierge-workspace .enterprise-account {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-}
-.concierge-workspace .enterprise-account a,
-.concierge-workspace .enterprise-account button {
-  min-height: 32px;
-  padding: 4px 10px;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-}
-.concierge-workspace .enterprise-account small {
-  flex-basis: 100%;
-  color: var(--color-clay);
-}

@@ -22,6 +22,8 @@ import { usageGuestOp } from '../src/server/modules/usage-guests';
 import { endUsage, openUsage } from '../src/server/modules/usages';
 import { api, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
+import { frontdeskChecksOk, addItem } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -83,9 +85,7 @@ const extraOf = async (visitId: number) =>
     await ctx.sql<{ amount: number }[]>`
     SELECT l.amount::int FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${visitId} AND l.status = 'active' AND l.charge_kind = 'leisure_extra'`
   ).map((l) => l.amount);
-const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -93,14 +93,7 @@ beforeAll(async () => {
   tz = ctx.config.timezone;
   owner = { id: ctx.ownerId, username: 'owner', displayName: '测试店主', role: 'owner', duties: [], mustChangePassword: false };
   day = businessDateOf(new Date(Date.now() - 4 * 86_400_000), tz, 0);
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body.spaces as { id: number; code: string }[]) sid[s.code] = s.id;
+  Object.assign(sid, await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'P', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
   const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/usage-rules')).body as UsageRules;
   // 拼豆房只放进 businessTypes，不放进台位 leisureTypes（避免与房型冲突、留在休闲娱乐房间页）；网吧作为台位留在 leisureTypes
@@ -302,9 +295,7 @@ test('按人免：每位那份记在自己手牌上（5e-3b-2，JG44）', async 
     expect(pv.leisureTypes).toContain('拼豆房');
 
     // 配新生乐园门票项目，验证按人按小时房间里的开单人与同伴均拦录新生乐园门票（WQ10）
-    const parkItem = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成新生乐园门票', category: '娱乐', price: 5000 });
-    expect(parkItem.status).toBe(200);
-    const parkId = Number((parkItem.body.items as { id: number; name: string }[]).find((i) => i.name === '合成新生乐园门票')!.id);
+    const parkId = await addItem(ctx, { name: '合成新生乐园门票', category: '娱乐', price: 5000 });
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/play-pass', { enabled: true, freeTypes: null, passItemId: null, parkItemId: parkId, autoSwap: true })).status).toBe(200);
 
     const g1 = await enterAt(clock(9), '6小时浴票+畅玩券');

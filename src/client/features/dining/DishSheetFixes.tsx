@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { DISH_SHEET_MEALS, DISH_SHEET_ROOMS, priceCellText, type DishSheetField, type DishSheetFix, type DishSheetIssue, type DishSheetPreview, type DishSheetRow } from '@shared/dish-sheet';
 import { cn } from '../../lib/utils';
-import { Button, Input, Select } from '../../components/ui';
+import { Button, Input, Options, Select } from '../../components/ui';
 
 /** 一行还没核对的修改（格子 → 新写的） */
 export type FixDraft = Omit<DishSheetFix, 'row' | 'skip'>;
@@ -68,11 +68,7 @@ function StationSelect({ value, stations, empty, onChange, testId, label }: { va
   return (
     <Select value={known ? value : ''} onChange={(e) => onChange(e.target.value)} aria-label={label} data-testid={testId}>
       <option value="">{known ? empty : `${value}（不是现在的档口，换一个）`}</option>
-      {stations.map((s) => (
-        <option key={s} value={s}>
-          {s}
-        </option>
-      ))}
+      <Options of={stations} />
     </Select>
   );
 }

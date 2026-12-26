@@ -12,7 +12,7 @@ import { test } from './steps';
 import { DRINK_IMPORT_COLUMNS, type DrinkCard, type DrinkImportPreview, type DrinkImportRecord } from '../src/shared/drink-card';
 import { readSheet } from '../src/server/lib/sheet-read';
 import { syncProductLibrary } from '../src/server/modules/product-library';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 const id: Record<string, number> = {};
@@ -21,7 +21,6 @@ const skuOf = (name: string) => sku[name]!;
 const URL = '/api/admin/dining/drinks/import';
 const ORIGIN = 'https://tea.example';
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 /** CSV：一格里有逗号、换行的加引号 */
 const csvOf = (head: string[], rows: (string | number)[][]) =>
   [head, ...rows].map((r) => r.map((c) => (/[",\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : String(c))).join(',')).join('\r\n');

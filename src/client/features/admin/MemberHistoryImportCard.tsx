@@ -12,6 +12,7 @@ import { formatDateTime, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Skeleton } from '../../components/ui';
+import { DialogActions } from './formParts';
 
 const listKey = ['member-history-imports'] as const;
 
@@ -195,16 +196,7 @@ function VoidDialog({ item, onClose, onDone }: { item: MemberHistoryImportSummar
       onClose={onClose}
       title={`作废批次 ${item.importNo}`}
       description="作废后会员详情里不再显示这一批旧流水（只读数据，不影响余额）；同一份文件可以重新导入。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="danger" loading={busy} disabled={reason.trim().length < 2} onClick={() => void submit()}>
-            确认作废
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={submit} cancelDisabled={false} label="确认作废" danger disabled={reason.trim().length < 2} />}
     >
       <Field label="原因">
         <Input autoFocus value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} placeholder="如：导错了文件" />

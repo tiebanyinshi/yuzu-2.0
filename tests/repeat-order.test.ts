@@ -7,6 +7,7 @@ import { postCharges } from '../src/server/modules/frontdesk/bills';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let li: string;
@@ -24,12 +25,7 @@ const send = async (cookie: string, url: string, payload: object, seen?: number[
 const PRICE: Record<string, number> = { 搓澡: 6800, 修脚: 5800, 柠檬茶: 1500 };
 const charge = (cookie: string, visitId: number, name: string, seen?: number[], extra: Record<string, unknown> = {}) =>
   send(cookie, `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId: item[name], quantity: 1 }], expectedTotal: PRICE[name], ...extra }, seen);
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `R${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('R', ++tagNo))).id;
 const linesOf = async (visitId: number, name: string) =>
   ((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}`)).body.lines as { id: number; name: string; status: string }[]).filter((l) => l.name === name && l.status === 'active');
 const repeatsIn = (r: Reply): RepeatLine[] => {

@@ -16,7 +16,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useRecordHold } from '../../components/RecordHold';
 import { useToast } from '../../components/Toast';
-import { Button, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Button, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 
 /** 一天的预约看板（前台「预约」与技师预约页的一报多、改时间、记爽约共用这一份缓存） */
@@ -82,11 +82,7 @@ export function SlotPicker({
         </p>
         <Select value={value ?? ''} onChange={(e) => onChange(e.target.value)} disabled={s.free < 1} aria-label="预计到店" data-testid="booking-arrival-time">
           <option value="">选预计到店时间</option>
-          {options.map((o) => (
-            <option key={o} value={o}>
-              {formatTime(o)}
-            </option>
-          ))}
+          <Options of={options} label={(o) => formatTime(o)} />
         </Select>
       </div>
     );
@@ -289,11 +285,7 @@ export function BookingActionDialog({ board, booking: b, action, onClose }: { bo
                     }}
                   >
                     <option value="">不指定</option>
-                    {board.technicians.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.techNo} 号 {t.name}
-                      </option>
-                    ))}
+                    <Options of={board.technicians} label={(t) => `${t.techNo} 号 ${t.name}`} />
                   </Select>
                 </Field>
               )}

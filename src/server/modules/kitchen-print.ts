@@ -13,7 +13,6 @@
 // 锁的顺序（docs/LOCKING.md 第 1、5 节）：厨房单一行（FOR UPDATE）→ 打印机（FOR SHARE，几台按 id 升序）→ 原来的打印任务（FOR UPDATE，
 // 与发送线程「打印机 FOR SHARE → 任务」同序，按锁住以后的状态决定取消还是拒绝）→ 插入打印任务与打印记录。
 
-import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { DEVICE_ERROR_LABELS, NETWORK_CONNECTIONS, PRINT_PAYLOAD_MAX_BYTES, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
@@ -35,7 +34,6 @@ import {
   type KitchenPrintAlerts,
   type KitchenPrintReason,
   type KitchenPrinterIssue,
-  type KitchenPrinterOption,
   type KitchenTicketAlert,
   type KitchenTicketKind,
   type KitchenTicketRoute,
@@ -45,15 +43,28 @@ import { guardAny } from '../auth/guard';
 import type { Db, Sql, Tx } from '../db';
 import { publishedPrints } from './print-design';
 import { buildKitchenTicket, kitchenWhere, type KitchenTicketDoc, type KitchenTicketLine } from '../devices/kitchen-slip';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
-import { currentStoreId, runInStore } from '../lib/store-context';
+import { auditOp } from '../lib/op-audit';
+import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { enqueueJob } from './devices';
+import {
+  assertSlipPrinter,
+  dispatchSlips,
+  insertSlipPrint,
+  KITCHEN_SLIP,
+  latestSlipPrint,
+  settleLatestJob,
+  shareSlipPrinters,
+  slipPrinterOptions,
+  slipPrinterProblem,
+  type DispatchOptions,
+  type PrintLog,
+  type SlipJob,
+  type SlipPrinter,
+} from './kitchen-ticket-jobs';
 import { loadSettings } from './settings';
-
-type Log = (msg: string, err: unknown) => void;
 
 // ───────────────────────── 下单时登记 ─────────────────────────
 
@@ -207,21 +218,7 @@ export async function registerKitchenChanges(
         FROM kitchen_item_copies c JOIN kitchen_items k ON k.id = c.kitchen_item_id JOIN kitchen_stations s ON s.id = k.station_id
         WHERE c.kitchen_item_id IN ${tx(ids)} ORDER BY c.id`;
   const orders = [...new Set(items.map((k) => k.orderNo))].sort();
-  const refs = await tx<
-    {
-      id: number;
-      orderNo: string;
-      storeId: number;
-      kind: KitchenTicketKind;
-      route: KitchenTicketRoute;
-      stationId: number | null;
-      stationIds: number[] | null;
-      itemId: number | null;
-      kitchenItemId: number | null;
-      area: string | null;
-      businessDate: string;
-    }[]
-  >`
+  const refs = await tx<(Pick<TicketRow, 'id' | 'orderNo' | 'storeId' | 'kind' | 'route' | 'stationId' | 'stationIds' | 'itemId' | 'kitchenItemId' | 'area'> & { businessDate: string })[]>`
     SELECT t.id, t.order_no, t.store_id, t.kind, t.route, t.station_id, t.station_ids, t.item_id, t.kitchen_item_id, t.area, t.business_date::text AS business_date
     FROM kitchen_tickets t
     WHERE t.order_no IN ${tx(orders)} AND t.kind <> 'change' AND t.dismissed_at IS NULL
@@ -509,50 +506,11 @@ export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrin
 
 // ───────────────────────── 交给打印机 ─────────────────────────
 
-interface PrinterRow {
-  id: number;
-  storeId: number;
-  kind: string;
-  enabled: boolean;
-  connection: string;
-  host: string | null;
-  port: number | null;
-  status: DeviceStatus;
-  statusCode: DeviceErrorCode | null;
-  options: { touchill?: boolean; paperWidth?: 58 | 80 };
-  name: string;
-}
-
-/** 锁几台打印机（FOR SHARE，id 升序：与改设备的 FOR UPDATE 串行，几张单子同时派发互不挡） */
-async function sharePrinters(tx: Tx, ids: number[]): Promise<Map<number, PrinterRow>> {
-  const sorted = [...new Set(ids)].sort((a, b) => a - b);
-  if (sorted.length === 0) return new Map();
-  const rows = await tx<PrinterRow[]>`
-    SELECT id, store_id, kind, enabled, connection, host, port, status, status_code, options, name FROM devices WHERE id IN ${tx(sorted)} ORDER BY id FOR SHARE`;
-  return new Map(rows.map((r) => [Number(r.id), r]));
-}
-
-/** 这台打印机现在能不能收厨房单：不能的说为什么（派发任务跳过、横幅里写；人点补打时报错） */
-function printerProblem(d: PrinterRow | undefined, storeId: number): string | null {
-  if (!d || Number(d.storeId) !== storeId) return '打印机不存在';
-  if (!d.enabled) return DEVICE_ERROR_LABELS.DEVICE_DISABLED;
-  if (d.kind !== 'printer') return '厨房单只能打到小票打印机';
-  if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) return DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED;
-  return null;
-}
-
 /**
  * 给一张厨房单建一次打印（事务里，厨房单已锁、打印机已 FOR SHARE）：排好内容、插打印任务与打印记录。
  * 打印机离线、故障的直接进「等打印机恢复」。返回要交给发送队列的任务（等恢复的由心跳补打，不用交）
  */
-async function insertPrint(
-  tx: Tx,
-  deps: Deps,
-  t: TicketRow,
-  d: PrinterRow,
-  reason: KitchenPrintReason,
-  by: { staffId: number | null; clientKey?: string; now?: Date },
-): Promise<{ jobId: number; deviceId: number; queued: boolean } | null> {
+async function insertPrint(tx: Tx, deps: Deps, t: TicketRow, d: SlipPrinter, reason: KitchenPrintReason, by: { staffId: number | null; clientKey?: string; now?: Date }): Promise<SlipJob | null> {
   const doc = await kitchenTicketDoc(tx, t, reason);
   if (!doc) return null;
   const kind = /果吧/.test(doc.stationName) ? 'fruit' : 'water';
@@ -567,24 +525,7 @@ async function insertPrint(
     printedAt: by.now ?? new Date(),
   });
   if (payload.length > PRINT_PAYLOAD_MAX_BYTES) throw unprocessable('PRINT_TOO_LONG', '这张厨房单太长，打不到小票机上');
-  const waiting = d.status === 'offline' || d.status === 'error';
-  const waitCode: DeviceErrorCode | null = waiting ? (d.statusCode ?? (d.status === 'offline' ? 'DEVICE_OFFLINE' : 'DEVICE_FAULT')) : null;
-  const label = `${ticketLabel(t)} ${doc.where}`.slice(0, 60);
-  const [job] = await tx<{ id: number }[]>`
-    INSERT INTO device_jobs (store_id, device_id, kind, status, client_key, created_by, doc_ref, doc_label, payload, first_waited_at, wait_code)
-    VALUES (${t.storeId}, ${d.id}, 'kitchen_ticket', ${waiting ? 'waiting' : 'queued'}, ${by.clientKey ?? randomUUID()}, ${by.staffId ?? t.createdBy},
-            ${kitchenTicketRef(t.id)}, ${label}, ${payload}, ${waiting ? tx`now()` : null}, ${waitCode})
-    RETURNING id`;
-  await tx`INSERT INTO kitchen_ticket_prints (ticket_id, job_id, reason, created_by) VALUES (${t.id}, ${job!.id}, ${reason}, ${by.staffId})`;
-  return { jobId: Number(job!.id), deviceId: Number(d.id), queued: !waiting };
-}
-
-/** 最近一次打印与它的打印任务 */
-async function latestPrint(db: Db, ticketId: number) {
-  const [row] = await db<{ printId: number; reason: KitchenPrintReason; jobId: number; deviceId: number; status: string }[]>`
-    SELECT p.id AS print_id, p.reason, j.id AS job_id, j.device_id, j.status
-    FROM kitchen_ticket_prints p JOIN device_jobs j ON j.id = p.job_id WHERE p.ticket_id = ${ticketId} ORDER BY p.id DESC LIMIT 1`;
-  return row ?? null;
+  return insertSlipPrint(tx, KITCHEN_SLIP, t, d, { ref: kitchenTicketRef(t.id), label: `${ticketLabel(t)} ${doc.where}`, payload, reason }, by);
 }
 
 interface Candidate {
@@ -625,13 +566,8 @@ const liveSql = (db: Db) => db`
                ELSE c.station_id = t.station_id
              END)))`;
 
-/** 一页最多几张：不能派发的（打印机停用、没配好）不进候选，每一轮按厨房单 id 往后翻页扫完，不会被同一批旧单占满 */
-export const KITCHEN_DISPATCH_PAGE = 200;
-/** 一轮最多翻几页（2 秒一轮；正常一页都用不满） */
-const KITCHEN_DISPATCH_MAX_PAGES = 20;
-
 /**
- * 打印机现在能收厨房单（与 printerProblem 同一套条件，事务里锁住以后还会再核对一遍）：
+ * 打印机现在能收厨房单（与 slipPrinterProblem 同一套条件，事务里锁住以后还会再核对一遍）：
  * 停用的、不是小票机、没配好地址的、不是这家店的不进候选——不然它们每一轮都被选中又被跳过，占满一页，后面的单子轮不到（Codex #275 第 1 轮）。
  * 离线、缺纸照样进：交给打印机的「等恢复」队列。
  */
@@ -679,51 +615,31 @@ async function findCandidates(sql: Sql, now: Date, after: number, limit: number)
 }
 
 /** 处理一张：锁住厨房单，核对还是那个情况（没被点「不用打了」、最近一次打印没变），再交给打印机 */
-async function dispatchOne(deps: Deps, c: Candidate, now: Date): Promise<{ jobId: number; deviceId: number; queued: boolean } | null> {
+async function dispatchOne(deps: Deps, c: Candidate, now: Date): Promise<SlipJob | null> {
   return deps.sql.begin(async (tx) => {
     const [t] = await tx<TicketRow[]>`${ticketSelect(tx)} WHERE t.id = ${c.ticketId} FOR UPDATE OF t`;
     if (!t || t.dismissedAt !== null) return null;
-    const latest = await latestPrint(tx, t.id);
+    const latest = await latestSlipPrint(tx, KITCHEN_SLIP, t.id);
     if ((latest?.printId ?? null) !== c.latestPrintId) return null;
     if ((await loadSettings(tx)).printMode === 'local') return null;
     const deviceId = c.reason === 'first' ? t.printerDeviceId : c.deviceId;
     if (deviceId === null) return null;
-    const printers = await sharePrinters(tx, [deviceId]);
-    const d = printers.get(Number(deviceId));
+    const d = (await shareSlipPrinters(tx, [deviceId])).get(Number(deviceId));
     // 打印机不能用的（停用了、没配好）：不建任务，横幅里写为什么，等人处理
-    if (printerProblem(d, Number(t.storeId))) return null;
+    if (slipPrinterProblem(KITCHEN_SLIP, d, Number(t.storeId))) return null;
     return insertPrint(tx, deps, t, d!, c.reason, { staffId: null, now });
   });
 }
 
-/**
- * 派发任务（跟在每 2 秒的设备心跳后面）：还没交出去的厨房单交给打印机，缺纸回补、上次没打完的自动再排一次。
- * 一张出错不挡别的；按厨房单 id 升序（下单的先后）交，同一台打印机按交的顺序打。
- */
-export async function dispatchKitchenTickets(deps: Deps, opts: { now?: Date; log?: Log; pageSize?: number } = {}): Promise<number> {
-  const now = opts.now ?? new Date();
-  const pageSize = opts.pageSize ?? KITCHEN_DISPATCH_PAGE;
-  let made = 0;
-  let after = 0;
-  for (let page = 0; page < KITCHEN_DISPATCH_MAX_PAGES; page += 1) {
-    const list = await findCandidates(deps.sql, now, after, pageSize);
-    for (const c of list) {
-      try {
-        const r = await runInStore(c.storeId, () => dispatchOne(deps, c, now));
-        if (r) {
-          made += 1;
-          if (r.queued) enqueueJob(deps, r.jobId, r.deviceId, opts.log);
-        }
-      } catch (error) {
-        opts.log?.(`厨房单 ${c.ticketId} 派发失败，2 秒后再试`, error);
-      }
-    }
-    // 这一页里没派成的（别人刚处理过、打印方式是本机打印……）不挡后面的：接着往后翻
-    if (list.length < pageSize) break;
-    after = list[list.length - 1]!.ticketId;
-  }
-  return made;
-}
+/** 派发任务（跟在每 2 秒的设备心跳后面）：还没交出去的厨房单交给打印机，缺纸回补、上次没打完的自动再排一次 */
+export const dispatchKitchenTickets = (deps: Deps, opts: DispatchOptions = {}) =>
+  dispatchSlips(
+    deps,
+    KITCHEN_SLIP,
+    opts,
+    (now, after, limit) => findCandidates(deps.sql, now, after, limit),
+    (c, now) => dispatchOne(deps, c, now),
+  );
 
 // ───────────────────────── 横幅 ─────────────────────────
 
@@ -872,21 +788,8 @@ async function lockTicket(tx: Tx, id: number): Promise<TicketRow> {
   return t;
 }
 
-/**
- * 人点补打、「不用打了」时处理上一次的打印任务（打印机已 FOR SHARE）：锁住任务行、按锁住以后的状态决定——
- * 排着、等恢复的取消（取消不到一行就报错，不另打一张）；正在发的拒绝（发送线程先锁了任务、改成发送中的，补打就会多出一张）。
- * 发送线程的顺序是「打印机 FOR SHARE → 任务 FOR UPDATE」，这里同序（Codex #275 第 1 轮）。
- */
-async function settleLatestJob(tx: Tx, jobId: number, staffId: number, busy: string) {
-  const [j] = await tx<{ status: string }[]>`SELECT status FROM device_jobs WHERE id = ${jobId} FOR UPDATE`;
-  if (j?.status === 'sending') throw conflict('TICKET_PRINTING', busy);
-  if (j?.status !== 'queued' && j?.status !== 'waiting') return;
-  const done = await tx`UPDATE device_jobs SET status = 'canceled', canceled_by = ${staffId}, finished_at = now() WHERE id = ${jobId} AND status IN ('queued', 'waiting') RETURNING id`;
-  if (done.length !== 1) throw conflict('TICKET_PRINTING', busy);
-}
-
 /** 人点「补打」（ZB9）：同一个操作编号只打一张；正在发送的不能补（锁住任务以后看）；排着、等恢复的那一次先取消，再按选的打印机打 */
-export async function reprintKitchenTicket(deps: Deps, id: number, raw: unknown, ctx: OpContext, log?: Log) {
+export async function reprintKitchenTicket(deps: Deps, id: number, raw: unknown, ctx: OpContext, log?: PrintLog) {
   const input = parse(ReprintInput, raw);
   // 同一个编号原样重提返回成功、不多打；用在别的厨房单、改打到别台的拒绝
   const replay = async (db: Db) => {
@@ -903,22 +806,20 @@ export async function reprintKitchenTicket(deps: Deps, id: number, raw: unknown,
     if ((await replay(tx)) !== null) return null;
     if (t.dismissedAt !== null) throw conflict('TICKET_DISMISSED', '这张已经点过「不用打了」');
     if ((await loadSettings(tx)).printMode === 'local') throw unprocessable('PRINT_MODE_LOCAL', DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL);
-    const latest = await latestPrint(tx, t.id);
+    const latest = await latestSlipPrint(tx, KITCHEN_SLIP, t.id);
     const target = input.deviceId ?? latest?.deviceId ?? t.printerDeviceId;
     if (!target) throw unprocessable('DEVICE_NOT_CONFIGURED', '这个档口没配出单打印机，请选一台打印机');
-    const printers = await sharePrinters(tx, latest ? [Number(target), Number(latest.deviceId)] : [Number(target)]);
-    const problem = printerProblem(printers.get(Number(target)), Number(t.storeId));
+    const printers = await shareSlipPrinters(tx, latest ? [Number(target), latest.deviceId] : [Number(target)]);
+    const problem = slipPrinterProblem(KITCHEN_SLIP, printers.get(Number(target)), Number(t.storeId));
     if (problem) throw unprocessable('DEVICE_UNAVAILABLE', problem);
     if (latest) await settleLatestJob(tx, latest.jobId, ctx.actor.id, '这张正在打，等打完（或没打成）再看');
     const r = await insertPrint(tx, deps, t, printers.get(Number(target))!, 'manual', { staffId: ctx.actor.id, clientKey: input.clientKey });
     if (!r) throw conflict('TICKET_EMPTY', '这张单上的菜都退了，不用再打');
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'kitchen_ticket_reprint',
       targetType: 'kitchen_ticket',
       targetId: t.id,
       detail: { orderNo: t.orderNo, station: t.stationName, deviceId: r.deviceId, jobId: r.jobId },
-      ip: ctx.ip,
     });
     return r;
   });
@@ -939,20 +840,18 @@ export async function dismissKitchenTicket(deps: Deps, id: number, raw: unknown,
     const [used] = await tx<{ id: number }[]>`SELECT id FROM kitchen_tickets WHERE dismissed_key = ${input.clientKey}`;
     if (used && Number(used.id) !== Number(t.id)) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张厨房单，请刷新页面后重试');
     if (t.dismissedAt !== null) return;
-    const latest = await latestPrint(tx, t.id);
+    const latest = await latestSlipPrint(tx, KITCHEN_SLIP, t.id);
     if (latest) {
-      await sharePrinters(tx, [Number(latest.deviceId)]);
+      await shareSlipPrinters(tx, [latest.deviceId]);
       // 正在发的不让点：发不成会回到「等打印机恢复」，记了「不用打了」却照样打出来
       await settleLatestJob(tx, latest.jobId, ctx.actor.id, '这张正在打，等打完（或没打成）再点「不用打了」');
     }
     await tx`UPDATE kitchen_tickets SET dismissed_by = ${ctx.actor.id}, dismissed_at = now(), dismissed_key = ${input.clientKey} WHERE id = ${t.id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'kitchen_ticket_dismissed',
       targetType: 'kitchen_ticket',
       targetId: t.id,
       detail: { orderNo: t.orderNo, station: t.stationName },
-      ip: ctx.ip,
     });
   });
   return { ok: true as const };
@@ -961,25 +860,15 @@ export async function dismissKitchenTicket(deps: Deps, id: number, raw: unknown,
 // ───────────────────────── 后台：档口的出单打印机 ─────────────────────────
 
 /** 后台档口页可以选的出单打印机：当前门店的小票打印机（网口、打印服务器接的） */
-export async function kitchenPrinterOptions(db: Db): Promise<KitchenPrinterOption[]> {
-  return db<KitchenPrinterOption[]>`
-    SELECT id, code, name, area, enabled, status, status_code FROM devices
-    WHERE store_id = ${currentStoreId()} AND kind = 'printer' AND connection IN ${db([...NETWORK_CONNECTIONS])}
-      AND NOT (options ? 'archived') AND options #>> '{registry,pending}' IS NULL ORDER BY area, code`;
-}
+export const kitchenPrinterOptions = (db: Db) => slipPrinterOptions(db, KITCHEN_SLIP);
 
 /** 档口改出单打印机时核对：当前门店的、能用的小票打印机（停用的不让选） */
 export async function assertStationPrinter(tx: Tx, deviceId: number | null) {
-  if (deviceId === null) return;
-  const [d] = await tx<{ kind: string; enabled: boolean; connection: string }[]>`
-    SELECT kind, enabled, connection FROM devices WHERE id = ${deviceId} AND store_id = ${currentStoreId()} FOR SHARE`;
-  if (!d) throw notFound('打印机不存在，请刷新后重试');
-  if (d.kind !== 'printer' || !NETWORK_CONNECTIONS.includes(d.connection as never)) throw unprocessable('DEVICE_UNSUPPORTED', '出单打印机要选网口或打印服务器接的小票打印机');
-  if (!d.enabled) throw unprocessable('DEVICE_DISABLED', '这台打印机已停用，请先在「设备」里启用');
+  if (deviceId !== null) await assertSlipPrinter(tx, KITCHEN_SLIP, deviceId);
 }
 
 export function registerKitchenPrintRoutes(app: FastifyInstance, deps: Deps) {
-  const log: Log = (msg, err) => app.log.error({ err }, msg);
+  const log: PrintLog = (msg, err) => app.log.error({ err }, msg);
   // 横幅跟着厨房看板（/api/kitchen 的 print）取，不另开接口
   app.post('/api/kitchen/tickets/:id/reprint', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async (req) =>
     reprintKitchenTicket(deps, parse(idParam, req.params).id, req.body, ctxOf(req), log),

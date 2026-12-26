@@ -9,6 +9,7 @@ import { useSyncExternalStore } from 'react';
 import type { DishSwapChoice } from '@shared/dishes';
 import { MAX_TABLE_NAME } from '@shared/dining';
 import { EMENU_MAX_GUESTS, type EmenuOrderBody } from '@shared/emenu';
+import { readLocal, readLocalJson, writeLocal } from '../../lib/localValue';
 
 export interface CartLine {
   itemId: number;
@@ -62,25 +63,9 @@ const STATE_KEY = 'yuzu.emenu.state.v1';
 const TABLE_KEY = 'yuzu.emenu.table.v1';
 const PENDING_KEY = 'yuzu.emenu.pending.v1';
 
-function read<T>(key: string): T | null {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : null;
-  } catch {
-    return null;
-  }
-}
+const read = <T>(key: string) => readLocalJson(key) as T | null;
 
-function write(key: string, value: unknown): boolean {
-  const raw = value === null ? null : JSON.stringify(value);
-  try {
-    if (raw === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, raw);
-    return localStorage.getItem(key) === raw;
-  } catch {
-    return false;
-  }
-}
+const write = (key: string, value: unknown): boolean => writeLocal(key, value === null ? null : JSON.stringify(value));
 
 /** 这一次点餐：maxIdleMs 之内动过的才要（0 为不限）；格式不对的当没有 */
 export function loadState(maxIdleMs: number): SavedState | null {
@@ -220,12 +205,7 @@ let cached: PendingOrder | null = null;
 const settled = new Set<string>();
 
 function current(): PendingOrder | null {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(PENDING_KEY);
-  } catch {
-    raw = null;
-  }
+  const raw = readLocal(PENDING_KEY);
   if (raw === cachedRaw) return cached;
   cachedRaw = raw;
   try {
@@ -269,11 +249,12 @@ export function removePending(key: string) {
   notify();
 }
 
-function subscribe(fn: () => void) {
+/** 本页改了、同一台平板上别的页改了（storage）都告诉一声；stale 让下次读的时候重新取 */
+const watch = (key: string, stale: () => void) => (fn: () => void) => {
   listeners.add(fn);
   const onStorage = (e: StorageEvent) => {
-    if (e.key === PENDING_KEY) {
-      cachedRaw = undefined;
+    if (e.key === key) {
+      stale();
       fn();
     }
   };
@@ -282,7 +263,10 @@ function subscribe(fn: () => void) {
     listeners.delete(fn);
     window.removeEventListener('storage', onStorage);
   };
-}
+};
+const subscribe = watch(PENDING_KEY, () => {
+  cachedRaw = undefined;
+});
 
 /** 这台平板上结果待确认的那一单（没有为 null）。没处理完之前这台平板不能再下新的一单 */
 export function usePendingOrder(): PendingOrder | null {
@@ -361,12 +345,7 @@ let queueStored: unknown[] = [];
 let queueCache: QueuedOrder[] = [];
 
 function readQueue() {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(QUEUE_KEY);
-  } catch {
-    raw = null;
-  }
+  const raw = readLocal(QUEUE_KEY);
   if (raw === queueRaw) return;
   queueRaw = raw;
   try {
@@ -425,20 +404,9 @@ export function markQueuedRefused(key: string, reason: string) {
   writeQueue((stored) => stored.map((x) => (keyOf(x) === key && wellFormed(x) ? { ...x, refused: reason } : x)));
 }
 
-function subscribeQueue(fn: () => void) {
-  listeners.add(fn);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === QUEUE_KEY) {
-      queueRaw = undefined;
-      fn();
-    }
-  };
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(fn);
-    window.removeEventListener('storage', onStorage);
-  };
-}
+const subscribeQueue = watch(QUEUE_KEY, () => {
+  queueRaw = undefined;
+});
 
 const NO_QUEUE: QueuedOrder[] = [];
 

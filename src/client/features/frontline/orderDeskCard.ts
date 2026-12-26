@@ -13,6 +13,7 @@ import type { Permission } from '@shared/permissions';
 import { api } from '../../lib/api';
 import { useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
 import type { useAsk } from './deskKit';
+import { tagBlocked } from './deskTagText';
 
 /** 这两句就地问问的就是手牌号：滴卡 = 答了这个牌号。别的就地问里滴卡不读 */
 export const ORDER_TAG_ASKS: readonly string[] = ['挂到哪张手牌', '点菜单'];
@@ -24,12 +25,7 @@ export const ORDER_TAG_ASKS: readonly string[] = ['挂到哪张手牌', '点菜�
 export const LONE_MS = 150;
 
 /** 按芯片号查到的牌能不能点单：要有在店的客人 */
-export function cardProblemForOrder(f: TagCardFound): string | null {
-  const code = f.tag.code;
-  if (f.state === 'in_use') return null;
-  if (f.state === 'inactive') return `手牌 ${code} 已停用，不能点单`;
-  return `手牌 ${code} ${f.state === 'locked' ? `已锁定（${f.tag.lockReason ?? '原因未填'}），` : ''}现在没有在店的客人，不能点单`;
-}
+export const cardProblemForOrder = (f: TagCardFound) => tagBlocked(f, '点单');
 
 /**
  * 餐厅的按芯片号查手牌（/api/dining/tags/by-card）认这几样权限的任一样（8.3.46：点单清单第 14 项、后厨第 12 项、吧台第 11 项）：

@@ -9,12 +9,11 @@ import { test } from './steps';
 import { shiftDate } from '@shared/labels';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { sweepStockAlerts } from '../src/server/modules/inventory';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
 let supplierId: number;
-const q = (n: number) => Math.round(n * 1000);
 const sweep = () => sweepStockAlerts(ctx.sql, ctx.config.timezone);
 
 async function material(code: string, extra: Record<string, unknown> = {}) {

@@ -10,10 +10,11 @@ import { badRequest, unprocessable } from '../../lib/errors';
 import { saveRuleSetting, lockSettings } from '../../lib/rule-settings';
 import { parse } from '../../lib/validate';
 import { writeAudit } from '../../lib/audit';
+import { settingRow } from '../../lib/store-settings';
 
 /** 读设置：没存过、存的不完整时按默认补齐（不认识的键忽略） */
 export async function loadCanteenSettings(db: Db): Promise<CanteenSettings> {
-  const [row] = await db<{ value: Partial<CanteenSettings> | null }[]>`SELECT value FROM settings WHERE key = 'canteen'`;
+  const row = await settingRow<Partial<CanteenSettings> | null>(db, 'canteen');
   const v = row?.value ?? {};
   const meals: MealWindow[] = MEALS.map((meal) => {
     const saved = Array.isArray(v.meals) ? v.meals.find((m) => m?.meal === meal) : undefined;

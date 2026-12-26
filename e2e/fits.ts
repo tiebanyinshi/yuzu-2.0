@@ -1,6 +1,6 @@
 // 页面在当前视口内放得下（视口冒烟 R1.6 起用，8.1.7 挪到这里给三台目标设备的用例共用，docs/DEVICES.md）：
 // 页面不横向滚动；除了有意横向滚动的区域（表格、标签栏，带 overflow-x-auto / overflow-x-scroll），没有横向滚动区，也没有内容超出屏幕右边。
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 /**
  * 等弹出、滑入等动画结束（循环播放的加载动画除外）。量位置、比几个元素齐不齐之前先等：
@@ -48,4 +48,64 @@ export async function expectFits(page: Page) {
     return out.slice(0, 8);
   });
   expect(problems).toEqual([]);
+}
+
+/**
+ * 这一块里的字互不压着：逐段量露出来的字（被截断、被裁掉的部分不算），两段字叠在一起就列出来。
+ * expectFits 只看有没有超出屏幕，看不出「编码压在名称上」「摘要压在单号上」这一类（docs/VERIFICATION.md 第 6 节，2026-12-24）
+ */
+export async function expectNoTextOverlap(root: Locator, what: string) {
+  await expect(root).toBeVisible();
+  await settleAnimations(root.page());
+  const problems = await root.evaluate((top) => {
+    interface Piece {
+      node: Text;
+      text: string;
+      l: number;
+      t: number;
+      r: number;
+      b: number;
+    }
+    // 祖先里会裁剪的那几层合起来的框：截断的字只算露出来的一段
+    const clip = (el: Element) => {
+      const c = { l: -Infinity, t: -Infinity, r: Infinity, b: Infinity };
+      for (let e: Element | null = el; e && e !== document.body; e = e.parentElement) {
+        const s = getComputedStyle(e);
+        if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+        const r = e.getBoundingClientRect();
+        c.l = Math.max(c.l, r.left);
+        c.t = Math.max(c.t, r.top);
+        c.r = Math.min(c.r, r.right);
+        c.b = Math.min(c.b, r.bottom);
+      }
+      return c;
+    };
+    const pieces: Piece[] = [];
+    const walker = document.createTreeWalker(top, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+      const el = n.parentElement!;
+      const text = n.data.trim();
+      if (!text || el.closest('.sr-only, svg, option')) continue;
+      const style = getComputedStyle(el);
+      if (style.visibility === 'hidden' || style.opacity === '0') continue;
+      const c = clip(el);
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) {
+        // 行框比字高，上下各去掉一截，只留字本身
+        const pad = Math.max(0, (r.height - parseFloat(style.fontSize)) / 2);
+        const p = { node: n, text, l: Math.max(r.left, c.l), t: Math.max(r.top + pad, c.t), r: Math.min(r.right, c.r), b: Math.min(r.bottom - pad, c.b) };
+        if (p.r - p.l > 1 && p.b - p.t > 1) pieces.push(p);
+      }
+    }
+    const out = new Set<string>();
+    for (const [i, a] of pieces.entries())
+      for (const b of pieces.slice(i + 1)) {
+        if (a.node === b.node) continue;
+        const [w, h] = [Math.min(a.r, b.r) - Math.max(a.l, b.l), Math.min(a.b, b.b) - Math.max(a.t, b.t)];
+        if (w > 2 && h > 2) out.add(`「${a.text.slice(0, 24)}」和「${b.text.slice(0, 24)}」叠了 ${Math.round(w)} × ${Math.round(h)}`);
+      }
+    return [...out].slice(0, 8);
+  });
+  expect(problems, `${what}：字不叠在一起`).toEqual([]);
 }

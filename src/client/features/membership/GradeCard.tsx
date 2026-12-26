@@ -18,7 +18,7 @@ import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
@@ -339,12 +339,9 @@ function AdjustDialog({ open, onClose, member, rules }: { open: boolean; onClose
       description={`${member.name} 现在是「${member.gradeInfo.label}」。调整后会籍周期从今天起算 ${rules.cycleDays} 天（L0 没有周期），记一条「手动调整」。`}
       footer={
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={() => void submit()} loading={busy} disabled={!ok} data-testid="grade-adjust-submit">
+          <DialogActions onCancel={onClose} cancelDisabled={busy} onClick={() => void submit()} loading={busy} disabled={!ok} data-testid="grade-adjust-submit">
             确认调整
-          </Button>
+          </DialogActions>
         </div>
       }
     >

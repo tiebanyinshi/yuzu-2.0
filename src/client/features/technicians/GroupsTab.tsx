@@ -5,13 +5,14 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Crown, Plus } from 'lucide-react';
 import { MAX_GROUP_NAME, type RosterTechnician, type TechGroup, type TechnicianAdminView } from '@shared/technician-admin';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, OnOff, Options, SectionTitle, Select } from '../../components/ui';
 import { techViewKey, useTechAdminRefresh } from './queries';
 
 const techLabel = (t: { techNo: string; name: string; nickname: string }) => `${t.techNo} 号 ${t.name}${t.nickname ? `「${t.nickname}」` : ''}`;
@@ -116,8 +117,7 @@ function GroupDialog({ target, view, onClose }: { target: TechGroup | 'new' | nu
   const [sortOrder, setSortOrder] = useState('0');
   const [note, setNote] = useState('');
   const [active, setActive] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit } = useSubmit();
   const candidates = view.technicians.filter((t) => t.active);
   useResetOnOpen(
     !!target,
@@ -142,20 +142,14 @@ function GroupDialog({ target, view, onClose }: { target: TechGroup | 'new' | nu
   };
 
   const save = async () => {
-    setSaving(true);
-    setError(null);
     const body = { name: name.trim(), leaderId, memberIds, sortOrder: Number(sortOrder), note: note.trim(), active };
-    try {
+    await submit(async () => {
       const next = existing ? await api.put<TechnicianAdminView>(`/api/technician-admin/groups/${existing.id}`, body) : await api.post<TechnicianAdminView>('/api/technician-admin/groups', body);
       qc.setQueryData(techViewKey, next);
       refresh();
       toast({ tone: 'success', title: existing ? `组别「${body.name}」已保存` : `已新建组别「${body.name}」` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (
@@ -168,12 +162,9 @@ function GroupDialog({ target, view, onClose }: { target: TechGroup | 'new' | nu
       footer={
         <>
           {problem && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-group-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-group-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -213,13 +204,7 @@ function GroupDialog({ target, view, onClose }: { target: TechGroup | 'new' | nu
             <Field label="组长" htmlFor="tg-leader" hint="从组员里选；可以先不设">
               <Select id="tg-leader" className="h-11" value={leaderId ?? ''} onChange={(e) => setLeaderId(e.target.value ? Number(e.target.value) : null)} data-testid="tech-group-leader">
                 <option value="">不设组长</option>
-                {candidates
-                  .filter((t) => memberIds.includes(t.id))
-                  .map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {techLabel(t)}
-                    </option>
-                  ))}
+                <Options of={candidates.filter((t) => memberIds.includes(t.id))} label={(t) => techLabel(t)} />
               </Select>
             </Field>
           </>
@@ -229,16 +214,7 @@ function GroupDialog({ target, view, onClose }: { target: TechGroup | 'new' | nu
         </Field>
         {existing && (
           <Field label="状态" hint={active ? undefined : '停用以后组员都退出这个组、不再有组长；名字仍占着，不能再建同名的。'}>
-            <Segmented
-              ariaLabel="组别状态"
-              value={active ? 'on' : 'off'}
-              onChange={(v) => setActive(v === 'on')}
-              className="w-full"
-              options={[
-                { value: 'on', label: '在用' },
-                { value: 'off', label: '停用' },
-              ]}
-            />
+            <OnOff value={active} onChange={setActive} on="在用" off="停用" ariaLabel="组别状态" className="w-full" />
           </Field>
         )}
         {error && <Notice tone="error" title={error} />}

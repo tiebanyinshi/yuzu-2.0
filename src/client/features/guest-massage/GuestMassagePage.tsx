@@ -30,10 +30,8 @@ import {
 import { formatYuan } from '@shared/money';
 import { ApiError, api, errorMessage, isRejected } from '../../lib/api';
 import { useServerNow } from '../../lib/serverClock';
-import { useSession } from '../../lib/session';
 import { formatDate, formatTime } from '../../lib/utils';
 import type { LocalOp } from '../../lib/localOps';
-import { GuestMassageBindPanel } from './GuestMassageBindPanel';
 import { GuestMassageClockPanel } from './GuestMassageClockPanel';
 import { GuestMassageConfirmView, GuestMassageProjectDetailView, GuestMassageSubmittedView, GuestMassageTechProfileView, type ScheduleOptionItem } from './GuestMassageConfirmPanel';
 import { GuestMassageExtendPanel } from './GuestMassageExtendPanel';
@@ -83,13 +81,17 @@ function itemExtendSummary(it: GuestMassageItem): string {
   return '';
 }
 
-export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
-  const { staff } = useSession();
-  const staffId = staff.id;
+/** 这台电视的位置没了（后台解绑、换了一台）或旧登录过期：交回入口重新问（GuestMassageDeviceGate） */
+const isDeviceLost = (e: unknown) => e instanceof ApiError && (e.status === 401 || e.code === 'TERMINAL_NOT_BOUND' || e.code === 'TERMINAL_ACCOUNT_OFF');
+
+/**
+ * 对客页面（入口认好设备以后才进来，店主 2026-12-23）：staffId 是这台电视背后的终端号账号（本机「结果待确认」记录按它分）；
+ * onLost：位置没了时回入口，入口重新出终端号
+ */
+export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassageMode; staffId: number; onLost: () => void }) {
   const meta = GUEST_MASSAGE_MODE_META[mode];
 
   const [view, setView] = useState<GuestMassageView | null>(null);
-  const [needBind, setNeedBind] = useState(() => new URLSearchParams(window.location.search).has('bind'));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
 
@@ -137,21 +139,16 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
 
   // ── 实时钟房长轮询（≤ 0.5 秒自动推送，无需手动刷新） ──
   const refreshSnapshot = useCallback(async () => {
-    if (needBind) return;
     try {
       const v = await api.get<GuestMassageView>(`/api/room-terminal/guest-massage?mode=${mode}`, { cache: 'no-store' });
       setView(v);
       setLoadError(null);
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'TERMINAL_NOT_BOUND') {
-        setNeedBind(true);
-        setLoadError(null);
-      }
+      if (isDeviceLost(e)) onLost();
     }
-  }, [mode, needBind]);
+  }, [mode, onLost]);
 
   useEffect(() => {
-    if (needBind) return;
     let alive = true;
     let since = '';
     void (async () => {
@@ -168,9 +165,8 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
           setLoadError(null);
         } catch (e) {
           if (!alive) return;
-          if (e instanceof ApiError && e.code === 'TERMINAL_NOT_BOUND') {
-            setNeedBind(true);
-            setLoadError(null);
+          if (isDeviceLost(e)) {
+            onLost();
             return;
           }
           setLoadError((prev) => prev ?? errorMessage(e));
@@ -182,10 +178,9 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
     return () => {
       alive = false;
     };
-  }, [mode, needBind, reloadSeq]);
+  }, [mode, onLost, reloadSeq]);
 
   useEffect(() => {
-    if (needBind) return;
     const wake = () => {
       if (document.visibilityState !== 'hidden') void refreshSnapshot();
     };
@@ -197,7 +192,7 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
       window.removeEventListener('focus', wake);
       document.removeEventListener('visibilitychange', wake);
     };
-  }, [needBind, refreshSnapshot]);
+  }, [refreshSnapshot]);
 
   const clearUnlock = useCallback((notifyServer: boolean, currentUnlock: GuestMassageUnlockView | null) => {
     setUnlock(null);
@@ -253,7 +248,7 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (cardBusy || needBind) return;
+      if (cardBusy) return;
       const elapsedSec = (Date.now() - touchedAt.current) / 1000;
       if (screen.kind === 'submitted' && elapsedSec >= GUEST_MASSAGE_DONE_RESET_SECONDS) {
         resetHome();
@@ -262,7 +257,7 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [cardBusy, needBind, screen.kind, resetHome]);
+  }, [cardBusy, screen.kind, resetHome]);
 
   // ── 目录索引与过滤（只按项目分类，无时长筛选） ──
   const filteredItems = useMemo(() => {
@@ -402,6 +397,28 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
         return;
       }
       if ((screen.kind !== 'confirm' && screen.kind !== 'extend') || cardBusy) return;
+      /** 发出下单、加钟（已记在本机）：成了到「已提交」那一屏；解锁过期的重新解锁，价格、技师刚有变化的取一次最新的 */
+      const sendDraft = async (draft: ReturnType<typeof guestMassageOrderOp>, uncertainText: string): Promise<boolean> => {
+        setCardBusy(true);
+        try {
+          const order = await guestMassageOps.send<GuestMassageOrderView>(draft);
+          setUnlock(null);
+          setScreen({ kind: 'submitted', order });
+          void refreshSnapshot();
+          return true;
+        } catch (e) {
+          const code = e instanceof ApiError && isRejected(e) ? e.code : '';
+          const unlockGone = code === 'UNLOCK_REQUIRED' || code === 'UNLOCK_EXPIRED';
+          const stale = code === 'PRICE_CHANGED' || code === 'SEAT_TECH_OFF';
+          if (unlockGone) setUnlock(null);
+          if (stale) void refreshSnapshot();
+          const uncertain = !isRejected(e) && guestMassageOps.list().some((x) => x.key === draft.key);
+          setCardMessage({ tone: unlockGone || stale || uncertain ? 'warning' : 'error', text: uncertain ? uncertainText : errorMessage(e) });
+          return false;
+        } finally {
+          setCardBusy(false);
+        }
+      };
       const uid = normalizeCardUid(rawUid);
       if (!uid) return;
       touchedAt.current = Date.now();
@@ -474,32 +491,10 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
           },
           staffId,
         );
-        setCardBusy(true);
-        try {
-          const order = await guestMassageOps.send<GuestMassageOrderView>(extDraft);
-          setUnlock(null);
+        const sent = await sendDraft(extDraft, '网络抖动未收到加钟结果：已在顶部记入「结果待确认」，请点「查回结果 / 原样重提」，勿重复刷卡。');
+        if (sent) {
           setLookupSessions([]);
           setLookupTagHint(null);
-          setScreen({ kind: 'submitted', order });
-          void refreshSnapshot();
-        } catch (e) {
-          if (isRejected(e)) {
-            if (e instanceof ApiError && (e.code === 'UNLOCK_REQUIRED' || e.code === 'UNLOCK_EXPIRED')) {
-              setUnlock(null);
-              setCardMessage({ tone: 'warning', text: errorMessage(e) });
-            } else if (e instanceof ApiError && e.code === 'PRICE_CHANGED') {
-              void refreshSnapshot();
-              setCardMessage({ tone: 'warning', text: errorMessage(e) });
-            } else {
-              setCardMessage({ tone: 'error', text: errorMessage(e) });
-            }
-          } else if (guestMassageOps.list().some((x) => x.key === extDraft.key)) {
-            setCardMessage({ tone: 'warning', text: '网络抖动未收到加钟结果：已在顶部记入「结果待确认」，请点「查回结果 / 原样重提」，勿重复刷卡。' });
-          } else {
-            setCardMessage({ tone: 'error', text: errorMessage(e) });
-          }
-        } finally {
-          setCardBusy(false);
         }
         return;
       }
@@ -523,31 +518,7 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
         },
         staffId,
       );
-      setCardBusy(true);
-      try {
-        const order = await guestMassageOps.send<GuestMassageOrderView>(opDraft);
-        setUnlock(null);
-        setScreen({ kind: 'submitted', order });
-        void refreshSnapshot();
-      } catch (e) {
-        if (isRejected(e)) {
-          if (e instanceof ApiError && (e.code === 'UNLOCK_REQUIRED' || e.code === 'UNLOCK_EXPIRED')) {
-            setUnlock(null);
-            setCardMessage({ tone: 'warning', text: errorMessage(e) });
-          } else if (e instanceof ApiError && (e.code === 'PRICE_CHANGED' || e.code === 'SEAT_TECH_OFF')) {
-            void refreshSnapshot();
-            setCardMessage({ tone: 'warning', text: errorMessage(e) });
-          } else {
-            setCardMessage({ tone: 'error', text: errorMessage(e) });
-          }
-        } else if (guestMassageOps.list().some((x) => x.key === opDraft.key)) {
-          setCardMessage({ tone: 'warning', text: '网络抖动未收到下单结果：已在顶部记入「结果待确认」，请点「查回 / 原样重提」，勿重复换单刷卡。' });
-        } else {
-          setCardMessage({ tone: 'error', text: errorMessage(e) });
-        }
-      } finally {
-        setCardBusy(false);
-      }
+      await sendDraft(opDraft, '网络抖动未收到下单结果：已在顶部记入「结果待确认」，请点「查回 / 原样重提」，勿重复换单刷卡。');
     },
     [screen, cardBusy, unlock, pending.length, selectedExtendSession, selectedExtendMode, mode, staffId, refreshSnapshot, itemById, activeScheduleOption],
   );
@@ -617,20 +588,6 @@ export function GuestMassagePage({ mode }: { mode: GuestMassageMode }) {
       setRetryingKey(null);
     }
   };
-
-  if (needBind) {
-    return (
-      <GuestMassageBindPanel
-        mode={mode}
-        currentLabel={view?.space.label}
-        onBound={() => {
-          setNeedBind(false);
-          setReloadSeq((n) => n + 1);
-        }}
-        onCancel={view ? () => setNeedBind(false) : undefined}
-      />
-    );
-  }
 
   const servingCount = view?.activeSessions.filter((s) => s.status === 'serving').length ?? 0;
   const clockActiveCount = view?.activeSessions.length ?? 0;

@@ -11,6 +11,7 @@ import { insertGrant } from '../src/server/auth/grants';
 import { checkout, type CheckoutInputData } from '../src/server/modules/frontdesk/checkout';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, consumeBody, createMember, rechargeBody, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 // 店主 2026-12-04「免票和降档也放开」：8.3.50 起免票、改便宜的票种、门票降档不用授权（TICKET_AUTH_ENABLED 关着，见 tests/ticket-auth-off-v8350.test.ts）；
 // 这里核对的是开关打开时的老规矩（以后要用改回 true），所以在这个文件里打开
@@ -48,8 +49,7 @@ beforeAll(async () => {
   expect(res.status).toBe(200);
   const types = (await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/ticket-types')).body as { id: number; name: string }[];
   tickets = Object.fromEntries(types.map((t) => [t.name, t.id]));
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '搓澡', category: '洗浴', price: 6800 });
-  scrub = item.body.items.find((i: { name: string }) => i.name === '搓澡').id;
+  scrub = await addItem(ctx, { name: '搓澡', category: '洗浴', price: 6800 });
 });
 afterAll(async () => ctx.close());
 

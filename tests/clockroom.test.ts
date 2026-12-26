@@ -8,6 +8,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { CheckoutInput } from '../src/server/modules/frontdesk/checkout';
+import { checkinTag, seqTag, payInCash, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -25,29 +26,12 @@ const queue = async () =>
     .map((t) => t.techNo);
 const state = (techNo: string, action: string, reason?: string, cookie = ctx.clerk) =>
   api(ctx.app, cookie, 'POST', `/api/clockroom/technicians/${tech[techNo]}/state`, { action, ...(reason ? { reason } : {}) });
-const enter = async () => {
-  tagNo += 1;
-  const code = `C${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('C', ++tagNo), { zone: 'female' })).id;
 const dispatch = (body: Record<string, unknown>, cookie = ctx.clerk) => api(ctx.app, cookie, 'POST', '/api/clockroom/dispatch', { clientKey: randomUUID(), quantity: 1, startNow: true, ...body });
 const sessionOf = async (visitId: number) =>
   ((await board()).sessions as { id: number; visitId: number; status: string; clocks: number; minutes: number; techNo: string }[]).find((s) => s.visitId === visitId)!;
 const act = (id: number, what: 'start' | 'finish', cookie = ctx.clerk) => api(ctx.app, cookie, 'POST', `/api/clockroom/sessions/${id}/${what}`);
-const pay = async (visitId: number, confirmUnstarted: string[] = []) => {
-  const preview = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: preview.totalAmount,
-    payments: [{ method: 'cash', amount: preview.totalAmount }],
-    confirmUnstarted,
-  });
-  expect(r.status).toBe(200);
-  return r.body as { id: number; createdAt: string };
-};
+const pay = (visitId: number, confirmUnstarted: string[] = []) => payInCash(ctx, [visitId], { confirmUnstarted });
 
 beforeAll(async () => {
   ctx = await setup();
@@ -72,9 +56,7 @@ beforeAll(async () => {
     ['03', 'premium', 'male'],
     ['04', 'standard', 'male'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender, grade: grade === 'standard' ? 'professional' : grade });
-    expect(r.status).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender, grade: grade === 'standard' ? 'professional' : grade });
     // 12.08 起新建只收专业 / 资深（TK1）：「标准」按还没迁的老技师造
     if (grade === 'standard') await ctx.sql`UPDATE technicians SET grade = 'standard' WHERE id = ${tech[no]!}`;
   }

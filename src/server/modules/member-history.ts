@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { businessDateOf, businessDayStart } from '@shared/business-date';
 import {
   MEMBER_HISTORY_KINDS,
+  legacyNoKey,
   parseMemberHistoryCsv,
   type MemberHistoryCsvRow,
   type MemberHistoryEntry,
@@ -56,14 +57,22 @@ async function plan(db: Db, timeZone: string, input: z.infer<typeof FileInput>):
   const parsed = parseMemberHistoryCsv(input.csv);
   const legacyNos = [...new Set(parsed.rows.map((r) => r.legacyNo).filter(Boolean))];
   const phones = [...new Set(parsed.rows.map((r) => r.phone).filter(Boolean))];
-  // 旧卡号：有效的期初导入记下的（同一个旧卡号对应两位会员时不按它认）
+  // 旧卡号：有效的期初导入记下的（同一个旧卡号对应两位会员时不按它认）。
+  // 两边过同一个 legacyNoKey 再比：期初导入存的是原样（只去两头的空白），原来库里这一侧只转大写、文件那一侧还去掉了空白，
+  // 旧卡号中间带空格的（库里「E 0001」、流水里「E0001」）对不上，那些行掉到按手机号认、没有手机号的就被算成认不出会员
   const byLegacy = new Map<string, number>();
   if (legacyNos.length) {
-    const rows = await db<{ legacyNo: string; memberId: number }[]>`
-      SELECT upper(legacy_no) AS legacy_no, min(member_id) AS member_id FROM opening_balances
-      WHERE status = 'active' AND upper(legacy_no) = ANY(${legacyNos}::text[])
-      GROUP BY upper(legacy_no) HAVING count(DISTINCT member_id) = 1`;
-    for (const r of rows) byLegacy.set(r.legacyNo, Number(r.memberId));
+    const wanted = new Set(legacyNos);
+    const owners = new Map<string, Set<number>>();
+    const rows = await db<{ legacyNo: string; memberId: number }[]>`SELECT legacy_no, member_id FROM opening_balances WHERE status = 'active' AND legacy_no <> ''`;
+    for (const r of rows) {
+      const key = legacyNoKey(r.legacyNo);
+      if (!wanted.has(key)) continue;
+      const ids = owners.get(key) ?? new Set<number>();
+      ids.add(Number(r.memberId));
+      owners.set(key, ids);
+    }
+    for (const [key, ids] of owners) if (ids.size === 1) byLegacy.set(key, [...ids][0]!);
   }
   const byPhone = new Map<string, number>();
   if (phones.length) {

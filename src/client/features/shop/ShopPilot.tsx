@@ -12,8 +12,8 @@ import { SHOP_CUSTOM_UNITS } from '@shared/shop';
 import { MALL_CUSTOM_KIND_LABELS, PRIORITY_LABELS, REQUEST_PRIORITIES, type ImageRef, type MallCustomKind, type MallCustomSpec, type RequestPriority } from '@shared/requests';
 import type { MallQuote, MallRequest, MallRequestLine } from '@shared/mall';
 import { MALL_RESUBMIT_MODE_LABELS, MALL_RESUBMIT_MODES, type MallResubmitMode } from '@shared/mall-fix';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { api } from '../../lib/api';
+import { useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { ImagePicker, ImageThumbs } from '../../components/Images';
@@ -21,6 +21,8 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Textarea } from '../../components/ui';
 import { FixModeFields, fixModeBody, fixValuesProblem, initialFixValues, openFixItems, TerminateButton, type FixValue } from './ShopFix';
+import { DialogActions, ValueOptions, RowOptions, TextField } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
 
 const imageRef = (id: number): ImageRef => ({ id, url: `/api/erp/images/${id}` });
 /** 报价截图单独一类（只有采购看得到，Codex 审查） */
@@ -240,16 +242,10 @@ export function CustomItemFields({
         <Field label="预期分类" htmlFor={id('cat')}>
           <Select id={id('cat')} value={s.expectedCategory} onChange={(e) => set({ ...s, expectedCategory: e.target.value })}>
             <option value="">不确定，由采购确认</option>
-            {categories.map((x) => (
-              <option key={x} value={x}>
-                {x}
-              </option>
-            ))}
+            <ValueOptions values={categories} />
           </Select>
         </Field>
-        <Field label="采购数量" htmlFor={id('qty')}>
-          <Input id={id('qty')} inputMode="decimal" value={s.qty} onChange={(e) => set({ ...s, qty: e.target.value })} invalid={!parseQty(s.qty)} />
-        </Field>
+        <TextField label="采购数量" id={id('qty')} inputMode="decimal" value={s.qty} onValue={(v) => set({ ...s, qty: v })} invalid={!parseQty(s.qty)} />
         <Field label="单位" htmlFor={id('unit')}>
           <Select id={id('unit')} value={s.unit} onChange={(e) => set({ ...s, unit: e.target.value })}>
             {[...new Set([...SHOP_CUSTOM_UNITS, s.unit])].map((u) => (
@@ -268,18 +264,10 @@ export function CustomItemFields({
             <Field label="尺寸 / 规格 *" htmlFor={id('size')} hint="要带单位，例如 80 × 200 cm、A4 双面、S/M/L 各几件">
               <Input id={id('size')} maxLength={120} value={s.size} onChange={(e) => set({ ...s, size: e.target.value })} invalid={!!s.size.trim() && SIZE_NO_UNIT.test(s.size.trim())} />
             </Field>
-            <Field label="材质 *" htmlFor={id('material')} hint="例如 亚克力 5 mm、不锈钢 304、PP 合成纸">
-              <Input id={id('material')} maxLength={120} value={s.material} onChange={(e) => set({ ...s, material: e.target.value })} />
-            </Field>
-            <Field label="允许误差（选填）" htmlFor={id('tolerance')} hint="例如 ±1 mm">
-              <Input id={id('tolerance')} maxLength={60} value={s.tolerance} onChange={(e) => set({ ...s, tolerance: e.target.value })} />
-            </Field>
-            <Field label="颜色 / 表面（选填）" htmlFor={id('color')} hint="例如 哑光黑、原色乱纹">
-              <Input id={id('color')} maxLength={60} value={s.color} onChange={(e) => set({ ...s, color: e.target.value })} />
-            </Field>
-            <Field label="工艺要求" htmlFor={id('craft')} hint="例如 烫金、刺绣、热转印、激光切割">
-              <Input id={id('craft')} maxLength={200} value={s.craft} onChange={(e) => set({ ...s, craft: e.target.value })} />
-            </Field>
+            <TextField label="材质 *" id={id('material')} maxLength={120} value={s.material} onValue={(v) => set({ ...s, material: v })} hint="例如 亚克力 5 mm、不锈钢 304、PP 合成纸" />
+            <TextField label="允许误差（选填）" id={id('tolerance')} maxLength={60} value={s.tolerance} onValue={(v) => set({ ...s, tolerance: v })} hint="例如 ±1 mm" />
+            <TextField label="颜色 / 表面（选填）" id={id('color')} maxLength={60} value={s.color} onValue={(v) => set({ ...s, color: v })} hint="例如 哑光黑、原色乱纹" />
+            <TextField label="工艺要求" id={id('craft')} maxLength={200} value={s.craft} onValue={(v) => set({ ...s, craft: v })} hint="例如 烫金、刺绣、热转印、激光切割" />
             <Field
               label="图纸链接（与图纸文件至少一项）"
               htmlFor={id('drawing')}
@@ -287,12 +275,8 @@ export function CustomItemFields({
             >
               <Input id={id('drawing')} maxLength={1000} value={s.drawingUrl} onChange={(e) => set({ ...s, drawingUrl: e.target.value })} />
             </Field>
-            <Field label="设计版本（选填）" htmlFor={id('version')} hint="例如 V2 定版图">
-              <Input id={id('version')} maxLength={40} value={s.designVersion} onChange={(e) => set({ ...s, designVersion: e.target.value })} />
-            </Field>
-            <Field label="用在哪、给谁用" htmlFor={id('scene')}>
-              <Input id={id('scene')} maxLength={200} value={s.scene} onChange={(e) => set({ ...s, scene: e.target.value })} />
-            </Field>
+            <TextField label="设计版本（选填）" id={id('version')} maxLength={40} value={s.designVersion} onValue={(v) => set({ ...s, designVersion: v })} hint="例如 V2 定版图" />
+            <TextField label="用在哪、给谁用" id={id('scene')} maxLength={200} value={s.scene} onValue={(v) => set({ ...s, scene: v })} />
             <Field label="预算（含税总价，选填）" htmlFor={id('budget')} hint="大概多少钱以内，采购按这个找方案">
               <Input
                 id={id('budget')}
@@ -316,9 +300,7 @@ export function CustomItemFields({
             <Field label="规格型号" htmlFor={id('details')} className="sm:col-span-2" hint="写清型号、尺寸、容量等，采购照这个找货、验收">
               <Textarea id={id('details')} rows={2} maxLength={1000} value={s.details} onChange={(e) => set({ ...s, details: e.target.value })} />
             </Field>
-            <Field label="品牌（如有）" htmlFor={id('model')}>
-              <Input id={id('model')} maxLength={150} value={s.brandModel} onChange={(e) => set({ ...s, brandModel: e.target.value })} />
-            </Field>
+            <TextField label="品牌（如有）" id={id('model')} maxLength={150} value={s.brandModel} onValue={(v) => set({ ...s, brandModel: v })} />
           </>
         )}
         <Field label="参考链接（如有）" htmlFor={id('link')} hint={linkBad ? '要以 http:// 或 https:// 开头' : undefined}>
@@ -433,7 +415,11 @@ export function ResubmitPanel({
   const opUrl = reorder ? `/api/erp/shop/requests/${r.id}/reorder` : `/api/erp/shop/requests/${r.id}/resubmit`;
   const pending = useErpRecorded([reorder ? 'purchase_request' : 'mall_resubmit']).some((op) => op.staffId === session.staff.id && op.url === opUrl);
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { submit, busy } = useErpSubmit(reorder ? 'purchase_request' : 'mall_resubmit', {
+    mine: true,
+    onClose: () => setOpen(false),
+    onUnsure: () => void qc.invalidateQueries({ queryKey: ['shop'] }),
+  });
   const [uploading, setUploading] = useState(0);
   const [head, setHead] = useState({
     contactName: r.contactName,
@@ -463,82 +449,47 @@ export function ResubmitPanel({
           (pending ? '上一次补资料还没确认结果：先在页面顶部处理' : null));
   // 与记方案同一套「结果待确认」（Codex 审查）：本机先记下编号与内容再发；回复丢了不当成没提交，在页面顶部查回、原样重提或确认作废
   const send = async () => {
-    setBusy(true);
-    const key = uuid();
-    if (reorder) {
-      try {
-        const res = await sendErpOp<{ request: MallRequest }>({
-          key,
-          type: 'purchase_request',
-          method: 'POST',
-          url: opUrl,
-          body: {
-            clientKey: key,
-            ...head,
-            contactName: head.contactName.trim(),
-            budgetProject: head.budgetProject.trim(),
-            deliveryAddress: head.deliveryAddress.trim(),
-            note: head.note.trim(),
-            lines: kept.map((x) => (x.custom ? { id: x.line.id, ...customItemBody(x.custom) } : { id: x.line.id, qtyMilli: parseQty(x.qty) })),
-          },
-          summary: `按原单再提 · ${r.docNo}`,
-          staffName: session.staff.displayName,
-          staffId: session.staff.id,
-        });
-        void qc.invalidateQueries({ queryKey: ['shop'] });
-        toast({ tone: 'success', title: `已按原单再提：${res.request.docNo}`, body: `新单等部门主管确认；原单 ${r.docNo} 不变` });
-        setOpen(false);
-        onReordered?.(res.request);
-      } catch (e) {
-        if (e instanceof UncertainError) {
-          toast({ tone: 'info', title: '再提结果待确认', body: '回复没收到，可能已经提交：记录留在本机，请在页面顶部查回、原样重提或确认作废，不要重新填一张' });
+    const form = {
+      ...head,
+      contactName: head.contactName.trim(),
+      budgetProject: head.budgetProject.trim(),
+      deliveryAddress: head.deliveryAddress.trim(),
+      note: head.note.trim(),
+    };
+    const lines = kept.map((x) => (x.custom ? { id: x.line.id, ...customItemBody(x.custom) } : { id: x.line.id, qtyMilli: parseQty(x.qty) }));
+    const failed = (message: string) => toast({ tone: 'error', title: '没有提交', body: message });
+    if (reorder)
+      await submit<{ request: MallRequest }>({
+        url: opUrl,
+        body: { ...form, lines },
+        summary: `按原单再提 · ${r.docNo}`,
+        ok: (res) => {
           void qc.invalidateQueries({ queryKey: ['shop'] });
-          setOpen(false);
-        } else toast({ tone: 'error', title: '没有提交', body: errorMessage(e) });
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-    try {
-      const body =
-        mode === 'fix'
-          ? { clientKey: key, expectedUpdatedAt: r.updatedAt, mode, remark: remark.trim(), ...fixModeBody(r, fixItems, fixValues) }
-          : {
-              clientKey: key,
-              expectedUpdatedAt: r.updatedAt,
-              mode,
-              ...head,
-              contactName: head.contactName.trim(),
-              budgetProject: head.budgetProject.trim(),
-              deliveryAddress: head.deliveryAddress.trim(),
-              note: head.note.trim(),
-              remark: remark.trim(),
-              lines: kept.map((x) => (x.custom ? { id: x.line.id, ...customItemBody(x.custom) } : { id: x.line.id, qtyMilli: parseQty(x.qty) })),
-            };
-      const next = await sendErpOp<MallRequest>({
-        key,
-        type: 'mall_resubmit',
-        method: 'PUT',
-        url: `/api/erp/shop/requests/${r.id}/resubmit`,
-        body,
-        summary: `补资料重提 · ${r.docNo}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
+          toast({ tone: 'success', title: `已按原单再提：${res.request.docNo}`, body: `新单等部门主管确认；原单 ${r.docNo} 不变` });
+          onReordered?.(res.request);
+        },
+        unsure: { tone: 'info', title: '再提结果待确认', body: '回复没收到，可能已经提交：记录留在本机，请在页面顶部查回、原样重提或确认作废，不要重新填一张' },
+        failed,
       });
-      void qc.invalidateQueries({ queryKey: ['shop'] });
-      toast({ tone: 'success', title: '已补好资料、重新提交', body: `单号不变：${next.docNo}` });
-      setOpen(false);
-      onDone(next);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '补资料结果待确认', body: '回复没收到，可能已经提交：记录留在本机，请在页面顶部查回、原样重提或确认作废' });
-        void qc.invalidateQueries({ queryKey: ['shop'] });
-        setOpen(false);
-      } else toast({ tone: 'error', title: '没有提交', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    else
+      await submit<MallRequest>({
+        url: opUrl,
+        method: 'PUT',
+        body: {
+          expectedUpdatedAt: r.updatedAt,
+          mode,
+          remark: remark.trim(),
+          ...(mode === 'fix' ? fixModeBody(r, fixItems, fixValues) : { ...form, lines }),
+        },
+        summary: `补资料重提 · ${r.docNo}`,
+        ok: (next) => {
+          void qc.invalidateQueries({ queryKey: ['shop'] });
+          toast({ tone: 'success', title: '已补好资料、重新提交', body: `单号不变：${next.docNo}` });
+          onDone(next);
+        },
+        unsure: { tone: 'info', title: '补资料结果待确认', body: '回复没收到，可能已经提交：记录留在本机，请在页面顶部查回、原样重提或确认作废' },
+        failed,
+      });
   };
   return (
     <>
@@ -646,30 +597,16 @@ export function ResubmitPanel({
             ))}
           {mode === 'rewrite' && (
             <Card className="grid gap-3 p-4 sm:grid-cols-2">
-              <Field label="经办人" htmlFor="rs-contact">
-                <Input id="rs-contact" maxLength={40} value={head.contactName} onChange={(e) => setHead({ ...head, contactName: e.target.value })} />
-              </Field>
-              <Field label="预算项目 / 费用归属" htmlFor="rs-budget">
-                <Input id="rs-budget" maxLength={80} value={head.budgetProject} onChange={(e) => setHead({ ...head, budgetProject: e.target.value })} />
-              </Field>
-              <Field label="期望到货" htmlFor="rs-need">
-                <Input id="rs-need" type="date" value={head.needBy} onChange={(e) => setHead({ ...head, needBy: e.target.value })} />
-              </Field>
-              <Field label="收货地点" htmlFor="rs-addr">
-                <Input id="rs-addr" maxLength={120} value={head.deliveryAddress} onChange={(e) => setHead({ ...head, deliveryAddress: e.target.value })} />
-              </Field>
+              <TextField label="经办人" id="rs-contact" maxLength={40} value={head.contactName} onValue={(v) => setHead({ ...head, contactName: v })} />
+              <TextField label="预算项目 / 费用归属" id="rs-budget" maxLength={80} value={head.budgetProject} onValue={(v) => setHead({ ...head, budgetProject: v })} />
+              <TextField label="期望到货" id="rs-need" type="date" value={head.needBy} onValue={(v) => setHead({ ...head, needBy: v })} />
+              <TextField label="收货地点" id="rs-addr" maxLength={120} value={head.deliveryAddress} onValue={(v) => setHead({ ...head, deliveryAddress: v })} />
               <Field label="优先级" htmlFor="rs-pri">
                 <Select id="rs-pri" value={head.priority} onChange={(e) => setHead({ ...head, priority: e.target.value as RequestPriority })}>
-                  {REQUEST_PRIORITIES.map((p) => (
-                    <option key={p} value={p}>
-                      {PRIORITY_LABELS[p]}
-                    </option>
-                  ))}
+                  <ValueOptions values={REQUEST_PRIORITIES} labels={PRIORITY_LABELS} />
                 </Select>
               </Field>
-              <Field label="备注" htmlFor="rs-note">
-                <Input id="rs-note" maxLength={500} value={head.note} onChange={(e) => setHead({ ...head, note: e.target.value })} />
-              </Field>
+              <TextField label="备注" id="rs-note" maxLength={500} value={head.note} onValue={(v) => setHead({ ...head, note: v })} />
             </Card>
           )}
           {!reorder && (
@@ -692,7 +629,7 @@ function QuoteCard({ q, line, r, onChange }: { q: MallQuote; line: MallRequestLi
   const toast = useToast();
   const session = useSession();
   const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
+  const { submit: send, busy } = useErpSubmit('mall_quote_act', { mine: true, onUnsure: () => void qc.invalidateQueries({ queryKey: ['shop'] }) });
   const [wechat, setWechat] = useState<string | null>(null);
   // 本机还有一笔选定 / 撤下没确认结果（Codex 审查）：先在页面顶部查回、原样重提或确认作废，不另发新的（晚到的旧确认不会盖掉之后的改选）
   const pending = useErpRecorded(['mall_quote_act']).some((op) => op.staffId === session.staff.id);
@@ -701,30 +638,18 @@ function QuoteCard({ q, line, r, onChange }: { q: MallQuote; line: MallRequestLi
       toast({ tone: 'info', title: '上一笔方案操作还没确认结果', body: '请先在页面顶部查回、原样重提或确认作废' });
       return;
     }
-    setBusy(true);
-    const key = uuid();
-    try {
-      const next = await sendErpOp<MallRequest>({
-        key,
-        type: 'mall_quote_act',
-        method: 'POST',
-        url,
-        body: { ...body, clientKey: key },
-        summary: `${ok.replace(/^已/, '')} · ${r.docNo} · ${q.supplierName}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      onChange(next);
-      toast({ tone: 'success', title: ok });
-      setWechat(null);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '结果待确认', body: '回复没收到，可能已经生效：记录留在本机，请在页面顶部查回、原样重提或确认作废' });
-        void qc.invalidateQueries({ queryKey: ['shop'] });
-      } else toast({ tone: 'error', title: '没有成功', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    await send<MallRequest>({
+      url,
+      body,
+      summary: `${ok.replace(/^已/, '')} · ${r.docNo} · ${q.supplierName}`,
+      ok: (next) => {
+        onChange(next);
+        toast({ tone: 'success', title: ok });
+        setWechat(null);
+      },
+      unsure: { tone: 'info', title: '结果待确认', body: '回复没收到，可能已经生效：记录留在本机，请在页面顶部查回、原样重提或确认作废' },
+      failed: (message) => toast({ tone: 'error', title: '没有成功', body: message }),
+    });
   };
   const selected = q.status === 'selected';
   const total = q.unitPriceCents !== null && line ? Math.round((q.unitPriceCents * line.qtyMilli) / 1000) + (q.freightCents ?? 0) : null;
@@ -849,7 +774,7 @@ function QuoteDialog({ r, onClose, onDone }: { r: MallRequest; onClose: () => vo
   const pending = useErpRecorded(['mall_quote']).filter((op) => op.staffId === session.staff.id).length > 0;
   const suppliers = useQuery({ queryKey: ['shop', 'pilot-suppliers'], queryFn: () => api.get<{ id: number; name: string; active: boolean }[]>('/api/inventory/suppliers') });
   const [key] = useState(() => uuid());
-  const [busy, setBusy] = useState(false);
+  const { submit: send, busy } = useErpSubmit('mall_quote', { mine: true, onClose, onUnsure: () => void qc.invalidateQueries({ queryKey: ['shop'] }) });
   const [uploading, setUploading] = useState(false);
   const [f, setF] = useState<QuoteForm>({
     lineId: r.lines[0]!.id,
@@ -880,10 +805,10 @@ function QuoteDialog({ r, onClose, onDone }: { r: MallRequest; onClose: () => vo
             : null;
   // 「结果待确认」（Codex 审查；操作类型 mall_quote，采购自己就能查回、作废）：本机先记下编号与内容再发；回复丢了在页面顶部查回、原样重提或确认作废，不会记成两条
   const save = async () => {
-    setBusy(true);
-    try {
-      const body = {
-        clientKey: key,
+    await send<MallRequest>({
+      url: `/api/erp/shop/requests/${r.id}/quotes`,
+      clientKey: key,
+      body: {
         lineId: f.lineId,
         supplierId: f.supplierId ? Number(f.supplierId) : null,
         supplierName: f.supplierName.trim(),
@@ -896,29 +821,15 @@ function QuoteDialog({ r, onClose, onDone }: { r: MallRequest; onClose: () => vo
         internalNote: f.internalNote.trim(),
         imageIds: f.images.map((i) => i.id),
         recommended: f.recommended,
-      };
-      const next = await sendErpOp<MallRequest>({
-        key,
-        type: 'mall_quote',
-        method: 'POST',
-        url: `/api/erp/shop/requests/${r.id}/quotes`,
-        body,
-        summary: `成交方案 · ${r.docNo} · ${f.supplierName.trim() || (suppliers.data ?? []).find((s) => String(s.id) === f.supplierId)?.name || '供应商'}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: '方案已记下', body: '部门在「我的采购需求」里看得到，可以直接确认' });
-      onDone(next);
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '方案结果待确认', body: '回复没收到，记录留在本机：请在页面顶部查回、原样重提或确认作废，别另记一条' });
-        void qc.invalidateQueries({ queryKey: ['shop'] });
-        onClose();
-      } else toast({ tone: 'error', title: '方案没有记下', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+      },
+      summary: `成交方案 · ${r.docNo} · ${f.supplierName.trim() || (suppliers.data ?? []).find((s) => String(s.id) === f.supplierId)?.name || '供应商'}`,
+      ok: (next) => {
+        toast({ tone: 'success', title: '方案已记下', body: '部门在「我的采购需求」里看得到，可以直接确认' });
+        onDone(next);
+      },
+      unsure: { tone: 'info', title: '方案结果待确认', body: '回复没收到，记录留在本机：请在页面顶部查回、原样重提或确认作废，别另记一条' },
+      failed: (message) => toast({ tone: 'error', title: '方案没有记下', body: message }),
+    });
   };
   const line = r.lines.find((l) => l.id === f.lineId);
   return (
@@ -931,12 +842,7 @@ function QuoteDialog({ r, onClose, onDone }: { r: MallRequest; onClose: () => vo
       footer={
         <>
           {(pending ? '上一笔还没确认结果：先在页面顶部处理' : problem) && <span className="mr-auto text-[12.5px] text-clay">{pending ? '上一笔还没确认结果：先在页面顶部处理' : problem}</span>}
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem || uploading || pending} onClick={() => void save()} data-testid="shop-quote-save">
-            记下方案
-          </Button>
+          <DialogActions onCancel={onClose} keepCancel busy={busy} disabled={!!problem || uploading || pending} onConfirm={save} testId="shop-quote-save" confirmLabel="记下方案" />
         </>
       }
     >
@@ -955,18 +861,10 @@ function QuoteDialog({ r, onClose, onDone }: { r: MallRequest; onClose: () => vo
         <Field label="供应商（已建档）" htmlFor="qf-sup">
           <Select id="qf-sup" value={f.supplierId} onChange={(e) => setF({ ...f, supplierId: e.target.value })}>
             <option value="">还没建档，写名称</option>
-            {(suppliers.data ?? [])
-              .filter((s) => s.active)
-              .map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
+            <RowOptions rows={(suppliers.data ?? []).filter((s) => s.active)} />
           </Select>
         </Field>
-        <Field label="供应商名称（没建档的）" htmlFor="qf-supname">
-          <Input id="qf-supname" maxLength={80} disabled={!!f.supplierId} value={f.supplierName} onChange={(e) => setF({ ...f, supplierName: e.target.value })} />
-        </Field>
+        <TextField label="供应商名称（没建档的）" id="qf-supname" maxLength={80} disabled={!!f.supplierId} value={f.supplierName} onValue={(v) => setF({ ...f, supplierName: v })} />
         <Field label={`含税单价（元 / ${line?.unit ?? '单位'}）`} htmlFor="qf-price">
           <Input id="qf-price" inputMode="decimal" value={f.price} invalid={!!f.price && price === null} onChange={(e) => setF({ ...f, price: e.target.value })} />
         </Field>
@@ -979,15 +877,9 @@ function QuoteDialog({ r, onClose, onDone }: { r: MallRequest; onClose: () => vo
             ))}
           </Select>
         </Field>
-        <Field label="运费（元，这一单）" htmlFor="qf-freight">
-          <Input id="qf-freight" inputMode="decimal" value={f.freight} onChange={(e) => setF({ ...f, freight: e.target.value })} />
-        </Field>
-        <Field label="交期（天）" htmlFor="qf-lead">
-          <Input id="qf-lead" inputMode="numeric" value={f.leadDays} onChange={(e) => setF({ ...f, leadDays: e.target.value })} />
-        </Field>
-        <Field label="报价有效至（选填）" htmlFor="qf-valid">
-          <Input id="qf-valid" type="date" value={f.validUntil} onChange={(e) => setF({ ...f, validUntil: e.target.value })} />
-        </Field>
+        <TextField label="运费（元，这一单）" id="qf-freight" inputMode="decimal" value={f.freight} onValue={(v) => setF({ ...f, freight: v })} />
+        <TextField label="交期（天）" id="qf-lead" inputMode="numeric" value={f.leadDays} onValue={(v) => setF({ ...f, leadDays: v })} />
+        <TextField label="报价有效至（选填）" id="qf-valid" type="date" value={f.validUntil} onValue={(v) => setF({ ...f, validUntil: v })} />
         <label className="flex items-center gap-2 self-end pb-2 text-[13.5px] text-ink">
           <input type="checkbox" className="size-4 accent-pine" checked={f.recommended} onChange={(e) => setF({ ...f, recommended: e.target.checked })} />
           推荐这个方案
@@ -1013,7 +905,7 @@ export function SourcingPanel({ r, onChange }: { r: MallRequest; onChange: (next
   const session = useSession();
   const qc = useQueryClient();
   const [adding, setAdding] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { submit: send, busy } = useErpSubmit('mall_quote_act', { mine: true, onUnsure: () => void qc.invalidateQueries({ queryKey: ['shop'] }) });
   // 接单、放回走「结果待确认」（Codex 审查）：本机还有没确认的一笔时先处理那一笔
   const pending = useErpRecorded(['mall_quote_act']).some((op) => op.staffId === session.staff.id);
   const show = r.can.source || r.quotes.length > 0 || r.sourcingOwner !== null;
@@ -1023,29 +915,17 @@ export function SourcingPanel({ r, onChange }: { r: MallRequest; onChange: (next
       toast({ tone: 'info', title: '上一笔操作还没确认结果', body: '请先在页面顶部查回、原样重提或确认作废' });
       return;
     }
-    setBusy(true);
-    const key = uuid();
-    try {
-      const next = await sendErpOp<MallRequest>({
-        key,
-        type: 'mall_quote_act',
-        method: 'POST',
-        url: `/api/erp/shop/requests/${r.id}/claim`,
-        body: { ...body, clientKey: key },
-        summary: `${ok.replace(/^已/, '')} · ${r.docNo}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      onChange(next);
-      toast({ tone: 'success', title: ok });
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '结果待确认', body: '回复没收到，可能已经生效：记录留在本机，请在页面顶部查回、原样重提或确认作废' });
-        void qc.invalidateQueries({ queryKey: ['shop'] });
-      } else toast({ tone: 'error', title: '没有成功', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    await send<MallRequest>({
+      url: `/api/erp/shop/requests/${r.id}/claim`,
+      body,
+      summary: `${ok.replace(/^已/, '')} · ${r.docNo}`,
+      ok: (next) => {
+        onChange(next);
+        toast({ tone: 'success', title: ok });
+      },
+      unsure: { tone: 'info', title: '结果待确认', body: '回复没收到，可能已经生效：记录留在本机，请在页面顶部查回、原样重提或确认作废' },
+      failed: (message) => toast({ tone: 'error', title: '没有成功', body: message }),
+    });
   };
   const byLine = new Map<number, MallQuote[]>();
   for (const q of r.quotes) byLine.set(q.lineId, [...(byLine.get(q.lineId) ?? []), q]);

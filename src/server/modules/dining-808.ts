@@ -110,17 +110,7 @@ const LedgerQuery = z.object({
   from: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD'),
   to: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD'),
   /** 菜品分类，多个用英文逗号隔开；不带为全部 */
-  categories: z
-    .string()
-    .optional()
-    .transform((v) =>
-      v
-        ? v
-            .split(',')
-            .map((x) => x.trim())
-            .filter(Boolean)
-        : [],
-    ),
+  categories: commaList,
   status: z.enum(['active', 'voided', 'all']).default('all'),
   /** 点单分类（8.1.7）：哪一处（restaurant / water / fruit），不带为全部 */
   outlet: z.enum(DINING_OUTLET_KEYS).optional(),

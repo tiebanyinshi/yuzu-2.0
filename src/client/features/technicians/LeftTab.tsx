@@ -3,13 +3,14 @@
 // 离职不删除：工号不变，历史明细、提成照常显示。
 
 import { useState } from 'react';
-import { Search, UserRoundCheck } from 'lucide-react';
+import { UserRoundCheck } from 'lucide-react';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { matchesTechnician, type RosterTechnician, type TechnicianAdminView } from '@shared/technician-admin';
 import { gradeName } from '@shared/technicians';
 import { EmptyState } from '../../components/EmptyState';
-import { Badge, Button, Card, Input } from '../../components/ui';
+import { Badge, Button, Card } from '../../components/ui';
 import { TechnicianDialog } from './TechnicianDialog';
+import { TechnicianSearch } from './TechnicianSearch';
 
 export function LeftTab({ view }: { view: TechnicianAdminView }) {
   const [text, setText] = useState('');
@@ -20,19 +21,7 @@ export function LeftTab({ view }: { view: TechnicianAdminView }) {
 
   return (
     <Card className="p-5" data-testid="tech-left">
-      <div className="relative">
-        <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
-        <Input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="搜离职的技师：姓名、工号、花名，或拼音首字母"
-          aria-label="搜索离职的技师"
-          className="pl-10"
-          maxLength={20}
-          inputMode="search"
-          data-testid="tech-left-search"
-        />
-      </div>
+      <TechnicianSearch value={text} onChange={setText} placeholder="搜离职的技师：姓名、工号、花名，或拼音首字母" label="搜索离职的技师" testId="tech-left-search" />
       {left.length === 0 ? (
         <EmptyState art="leaf" title="没有离职的技师" description="在名册里编辑技师、状态选「离职」后归档到这里。" />
       ) : list.length === 0 ? (

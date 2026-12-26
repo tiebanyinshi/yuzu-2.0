@@ -2,7 +2,7 @@
 // 可开金额由服务端算（CW13）；同一笔只能有一张申请中 / 已开的。提交走 ERP 的「结果待确认」（业务类型 invoice_request）。
 
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { FileOutput } from 'lucide-react';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
 import {
@@ -16,16 +16,17 @@ import {
   type SalesInvoice,
   type SalesInvoiceKind,
 } from '@shared/sales-invoices';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpPending } from '../../lib/erpPending';
-import { useSession } from '../../lib/session';
+import { api, errorMessage } from '../../lib/api';
+import { useErpPending } from '../../lib/erpPending';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { formatDateTime } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Notice, Segmented, Skeleton } from '../../components/ui';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { TextField, MoneyField } from '../inventory/formParts';
 
 const STATUS_TONE = { requested: 'lake', issued: 'pine', rejected: 'clay', voided: 'neutral' } as const;
 
@@ -44,6 +45,10 @@ export function SalesInvoiceStatus({ inv }: { inv: SalesInvoice }) {
     </span>
   );
 }
+
+/** 申请、处理以后：开票页，还有流水、会员的充值记录、结账记录上的「已开票 / 未开票」一起刷新 */
+export const refreshInvoiceViews = (qc: QueryClient) =>
+  Promise.all([['sales-invoices'], ['ledger'], ['activity'], ['frontdesk', 'checkouts'], ['frontdesk', 'checkout']].map((queryKey) => qc.invalidateQueries({ queryKey })));
 
 const sourceKey = (type: InvoiceSourceType, id: number) => ['sales-invoices', 'source', type, id] as const;
 
@@ -69,7 +74,6 @@ export function InvoiceRequestButton({ sourceType, sourceId, size = 'sm' }: { so
 }
 
 export function InvoiceRequestDialog({ open, sourceType, sourceId, onClose }: { open: boolean; sourceType: InvoiceSourceType; sourceId: number; onClose: () => void }) {
-  const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
   const info = useQuery({ queryKey: sourceKey(sourceType, sourceId), queryFn: () => api.get<InvoiceSourceInfo>(`/api/invoice-requests/source?type=${sourceType}&id=${sourceId}`), enabled: open });
@@ -82,8 +86,7 @@ export function InvoiceRequestDialog({ open, sourceType, sourceId, onClose }: { 
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('invoice_request', { onSettled: () => refreshInvoiceViews(qc) });
   const [filledFor, setFilledFor] = useState<number | null>(null);
   useResetOnOpen(open, () => {
     setTitleType(sourceType === 'ar_collection' ? 'company' : 'personal');
@@ -128,38 +131,24 @@ export function InvoiceRequestDialog({ open, sourceType, sourceId, onClose }: { 
                       : null;
   const submit = async () => {
     if (!d || problem) return;
-    setBusy(true);
-    setError(null);
-    const body = {
-      clientKey: uuid(),
-      sourceType,
-      sourceId,
-      amountCents: cents,
-      titleType,
-      title: title.trim(),
-      taxNo: titleType === 'company' ? tax : '',
-      email: email.trim(),
-      phone: phone.trim(),
-      invoiceKind: titleType === 'company' ? kind : 'normal',
-      note: note.trim(),
-    };
-    try {
-      await sendErpOp({
-        key: body.clientKey,
-        type: 'invoice_request',
-        url: '/api/invoice-requests',
-        body,
-        summary: `${INVOICE_SOURCE_LABELS[sourceType]} ${d.no} 开票 ¥${formatAmount(cents!)}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: '已提交开票申请', body: '财务在 ERP「开票」里处理；开好以后这里看得到发票号码' });
-    } catch (e) {
-      if (e instanceof UncertainError) toast({ tone: 'error', title: '开票申请没收到结果', body: '记在这个窗口上方的「结果待确认」里，查回或按原内容重新提交' });
-      else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await qc.invalidateQueries({ queryKey: ['sales-invoices'] });
-    }
+    await send({
+      url: '/api/invoice-requests',
+      body: {
+        sourceType,
+        sourceId,
+        amountCents: cents,
+        titleType,
+        title: title.trim(),
+        taxNo: titleType === 'company' ? tax : '',
+        email: email.trim(),
+        phone: phone.trim(),
+        invoiceKind: titleType === 'company' ? kind : 'normal',
+        note: note.trim(),
+      },
+      summary: `${INVOICE_SOURCE_LABELS[sourceType]} ${d.no} 开票 ¥${formatAmount(cents!)}`,
+      ok: () => toast({ tone: 'success', title: '已提交开票申请', body: '财务在 ERP「开票」里处理；开好以后这里看得到发票号码' }),
+      unsure: { tone: 'error', title: '开票申请没收到结果', body: '记在这个窗口上方的「结果待确认」里，查回或按原内容重新提交' },
+    });
   };
   return (
     <Dialog
@@ -218,14 +207,10 @@ export function InvoiceRequestDialog({ open, sourceType, sourceId, onClose }: { 
                     ]}
                   />
                 </Field>
-                <Field label="抬头" htmlFor="ir-title" className="sm:col-span-2">
-                  <Input id="ir-title" value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} className="h-10" data-testid="ir-title" />
-                </Field>
+                <TextField label="抬头" id="ir-title" value={title} onValue={setTitle} maxLength={100} className="h-10" data-testid="ir-title" fieldClassName="sm:col-span-2" />
                 {titleType === 'company' && (
                   <>
-                    <Field label="税号" htmlFor="ir-tax" hint="统一社会信用代码；普票可以不填">
-                      <Input id="ir-tax" value={taxNo} maxLength={24} onChange={(e) => setTaxNo(e.target.value)} className="num h-10" data-testid="ir-tax" />
-                    </Field>
+                    <TextField label="税号" id="ir-tax" value={taxNo} onValue={setTaxNo} maxLength={24} className="num h-10" data-testid="ir-tax" hint="统一社会信用代码；普票可以不填" />
                     <Field label="发票种类">
                       <Segmented
                         ariaLabel="发票种类"
@@ -239,18 +224,10 @@ export function InvoiceRequestDialog({ open, sourceType, sourceId, onClose }: { 
                     </Field>
                   </>
                 )}
-                <Field label="开票金额" htmlFor="ir-amount" hint="默认可开的全部，可以少开">
-                  <MoneyInput id="ir-amount" value={amount} onChange={(e) => setAmount(e.target.value)} data-testid="ir-amount" />
-                </Field>
-                <Field label="接收邮箱" htmlFor="ir-email" hint="电子发票发到这里（可选）">
-                  <Input id="ir-email" type="email" value={email} maxLength={100} onChange={(e) => setEmail(e.target.value)} className="h-10" />
-                </Field>
-                <Field label="手机号" htmlFor="ir-phone" hint="可选">
-                  <Input id="ir-phone" value={phone} maxLength={20} onChange={(e) => setPhone(e.target.value)} className="num h-10" />
-                </Field>
-                <Field label="备注" htmlFor="ir-note">
-                  <Input id="ir-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="可选" className="h-10" />
-                </Field>
+                <MoneyField label="开票金额" id="ir-amount" value={amount} onValue={setAmount} data-testid="ir-amount" hint="默认可开的全部，可以少开" />
+                <TextField label="接收邮箱" id="ir-email" type="email" value={email} onValue={setEmail} maxLength={100} className="h-10" hint="电子发票发到这里（可选）" />
+                <TextField label="手机号" id="ir-phone" value={phone} onValue={setPhone} maxLength={20} className="num h-10" hint="可选" />
+                <TextField label="备注" id="ir-note" value={note} onValue={setNote} maxLength={200} placeholder="可选" className="h-10" />
               </div>
             )}
             {d.history.filter((h) => h.id !== d.active?.id).length > 0 && (

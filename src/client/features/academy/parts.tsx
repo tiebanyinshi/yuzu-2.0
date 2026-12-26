@@ -1,13 +1,14 @@
 // 汤崎学堂 · 页面共用的几块（外框、进度条、没确认的操作、地图卡、课程行）。
 
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ChevronLeft, ChevronRight, GraduationCap, Map as MapIcon, RotateCw } from 'lucide-react';
-import { ACADEMY_CATEGORY_LABELS, type AcademyCourseSummary, type AcademyPathSummary } from '@shared/academy';
+import { ACADEMY_CATEGORY_LABELS, ACADEMY_COVERS, type AcademyCourseSummary, type AcademyCover, type AcademyPathSummary } from '@shared/academy';
 import { errorMessage } from '../../lib/api';
+import { useKeyedSubmit } from '../../lib/useSubmit';
 import { cn } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Notice } from '../../components/ui';
+import { Badge, Button, Field, Notice } from '../../components/ui';
 import { COVER_CLASS, useAcademyOp, useAcademyOps, useAcademyRefresh } from './data';
 
 /** 页面外框：手机上全宽、宽屏居中；顶上一行返回 + 标题 */
@@ -44,7 +45,7 @@ export function AcademyOpsPanel() {
   const ops = useAcademyOps();
   const toast = useToast();
   const refresh = useAcademyRefresh();
-  const [busy, setBusy] = useState<string | null>(null);
+  const { busy, submit } = useKeyedSubmit<string>((e) => toast({ tone: 'error', title: '还是没确认', body: errorMessage(e) }));
   if (!ops.length) return null;
   return (
     <Notice tone="warning" title="有操作没收到结果" data-testid="academy-pending-ops">
@@ -56,18 +57,13 @@ export function AcademyOpsPanel() {
               size="sm"
               loading={busy === op.key}
               icon={<RotateCw className="size-3.5" />}
-              onClick={async () => {
-                setBusy(op.key);
-                try {
+              onClick={() =>
+                submit(op.key, async () => {
                   await sendAcademyOp(op);
                   toast({ tone: 'success', title: '已确认：这次操作已生效' });
                   await refresh();
-                } catch (e) {
-                  toast({ tone: 'error', title: '还是没确认', body: errorMessage(e) });
-                } finally {
-                  setBusy(null);
-                }
-              }}
+                })
+              }
             >
               原样重提
             </Button>
@@ -143,5 +139,25 @@ export function CourseRow({ c }: { c: AcademyCourseSummary }) {
         <ChevronRight className="size-4 shrink-0 text-ink-4" aria-hidden />
       )}
     </Link>
+  );
+}
+
+/** 课程、学习地图选封面色 */
+export function CoverPicker({ value, onChange }: { value: AcademyCover; onChange: (cover: AcademyCover) => void }) {
+  return (
+    <Field label="封面色">
+      <div className="flex gap-2">
+        {ACADEMY_COVERS.map((k) => (
+          <button
+            key={k}
+            type="button"
+            aria-label={k}
+            aria-pressed={value === k}
+            onClick={() => onChange(k)}
+            className={cn('tap relative size-8 rounded-full border-2', COVER_CLASS[k].solid, value === k ? 'border-ink' : 'border-transparent')}
+          />
+        ))}
+      </div>
+    </Field>
   );
 }

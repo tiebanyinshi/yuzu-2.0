@@ -10,11 +10,11 @@ import { z } from 'zod';
 import type { RoomCenterRules } from '@shared/room-center-rules';
 import { nextCutInCount, PRIORITY_PROTECT_MINUTES, waitedMinutesAt, waitBucketKey, type VipQueueScope } from '@shared/vip-priority-queue';
 import type { Db, Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { assertOpen, businessDate, lockVisits } from './frontdesk';
 import { bumpRoomVersion, logRoomEvent } from './room-center-core';
@@ -55,6 +55,22 @@ async function saveVipQueueStateTx(tx: Tx, scope: VipQueueScope, bucketKey: stri
       SET cut_in_count = EXCLUDED.cut_in_count, updated_at = EXCLUDED.updated_at`;
 }
 
+/** 排队的一位：since 是从什么时候排起的 */
+interface QueuedGuest {
+  id: number;
+  vip: boolean;
+  priorityProtectedAt: string | Date | null;
+  since: string | Date;
+}
+
+/** 排到了 picked 这一位（others 是同一个桶里还在排的）：算这一次算不算插队，写回这个桶用掉的名额 */
+async function recordCutInTx(tx: Tx, scope: VipQueueScope, bucketKey: string, picked: QueuedGuest, others: QueuedGuest[], rules: Pick<RoomCenterRules, 'vipQueue'>, at: Date) {
+  const entry = (g: QueuedGuest) => ({ id: Number(g.id), vip: g.vip, priorityProtected: g.priorityProtectedAt !== null, since: new Date(g.since).toISOString() });
+  const res = nextCutInCount(entry(picked), others.map(entry), await readBucketCutInTx(tx, scope, bucketKey), rules.vipQueue.enabled);
+  await saveVipQueueStateTx(tx, scope, bucketKey, res.nextUsed, at);
+  return res;
+}
+
 /**
  * 安排项目开房候排补排技师（assignTechnician）后，更新 room_await/default 的 2:1 实际插队计数。
  * 在 assignTechnician 同一事务末尾调用，确保与补排原子落库。
@@ -67,31 +83,12 @@ export async function recordAwaitAssignCutInTx(
     at: Date;
   },
 ): Promise<{ cutIn: boolean; nextUsed: number }> {
-  const store = currentStoreId();
-  const others = await tx<{ id: number; vip: boolean; priorityProtectedAt: Date | null; openedAt: Date }[]>`
-    SELECT r.id, r.vip, r.priority_protected_at, r.opened_at
+  const others = await tx<QueuedGuest[]>`
+    SELECT r.id, r.vip, r.priority_protected_at, r.opened_at AS since
     FROM room_registrations r JOIN visits v ON v.id = r.visit_id
-    WHERE r.store_id = ${store} AND r.status = 'open' AND v.status = 'open'
+    WHERE r.store_id = ${currentStoreId()} AND r.status = 'open' AND v.status = 'open'
       AND r.session_id IS NULL AND r.pending_item_id IS NOT NULL AND r.id <> ${a.assigned.id}`;
-  const curUsed = await readBucketCutInTx(tx, 'room_await', 'default');
-  const res = nextCutInCount(
-    {
-      id: a.assigned.id,
-      vip: a.assigned.vip,
-      priorityProtected: a.assigned.priorityProtectedAt !== null,
-      since: new Date(a.assigned.openedAt).toISOString(),
-    },
-    others.map((o) => ({
-      id: Number(o.id),
-      vip: o.vip,
-      priorityProtected: o.priorityProtectedAt !== null,
-      since: new Date(o.openedAt).toISOString(),
-    })),
-    curUsed,
-    a.rules.vipQueue.enabled,
-  );
-  await saveVipQueueStateTx(tx, 'room_await', 'default', res.nextUsed, a.at);
-  return res;
+  return recordCutInTx(tx, 'room_await', 'default', { ...a.assigned, since: a.assigned.openedAt }, others, a.rules, a.at);
 }
 
 /**
@@ -106,33 +103,13 @@ export async function recordWaitHoldCutInTx(
     at: Date;
   },
 ): Promise<{ cutIn: boolean; nextUsed: number }> {
-  const store = currentStoreId();
-  const bucketKey = waitBucketKey(a.held.targetCategoryId);
-  const others = await tx<{ id: number; vip: boolean; priorityProtectedAt: Date | null; createdAt: Date }[]>`
-    SELECT w.id, w.vip, w.priority_protected_at, w.created_at
+  const others = await tx<QueuedGuest[]>`
+    SELECT w.id, w.vip, w.priority_protected_at, w.created_at AS since
     FROM room_waits w JOIN visits v ON v.id = w.visit_id
-    WHERE w.store_id = ${store} AND w.status = 'waiting' AND v.status = 'open'
+    WHERE w.store_id = ${currentStoreId()} AND w.status = 'waiting' AND v.status = 'open'
       AND w.target_category_id IS NOT DISTINCT FROM ${a.held.targetCategoryId}
       AND w.id <> ${a.held.id}`;
-  const curUsed = await readBucketCutInTx(tx, 'room_wait', bucketKey);
-  const res = nextCutInCount(
-    {
-      id: a.held.id,
-      vip: a.held.vip,
-      priorityProtected: a.held.priorityProtectedAt !== null,
-      since: new Date(a.held.createdAt).toISOString(),
-    },
-    others.map((o) => ({
-      id: Number(o.id),
-      vip: o.vip,
-      priorityProtected: o.priorityProtectedAt !== null,
-      since: new Date(o.createdAt).toISOString(),
-    })),
-    curUsed,
-    a.rules.vipQueue.enabled,
-  );
-  await saveVipQueueStateTx(tx, 'room_wait', bucketKey, res.nextUsed, a.at);
-  return res;
+  return recordCutInTx(tx, 'room_wait', waitBucketKey(a.held.targetCategoryId), { ...a.held, since: a.held.createdAt }, others, a.rules, a.at);
 }
 
 const ProtectAwaitInput = z.object({
@@ -147,8 +124,7 @@ const ProtectAwaitInput = z.object({
 export async function protectAwaiting(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<void> {
   const input = parse(ProtectAwaitInput, raw);
   const at = ctx.at ?? new Date();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const today = await businessDate(tx, deps, at);
     const x = roomOf(await openRooms(tx, today, [spaceId]), spaceId);
     const guest = x.room.guests.find((g) => g.registration && Number(g.registration.id) === input.registrationId);
@@ -178,13 +154,11 @@ export async function protectAwaiting(deps: Deps, spaceId: number, raw: unknown,
       staffId: ctx.actor.id,
       at,
     });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_center_register',
       targetType: 'space',
       targetId: spaceId,
       detail: { op: 'await_priority_protect', room: x.label, tag: guest.visit.tagCode, registrationId: Number(reg.id), waitedMinutes: waited },
-      ip: ctx.ip,
       businessDate: today,
     });
   });

@@ -13,6 +13,8 @@ import { Dialog } from '../../components/Overlay';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Notice, Select } from '../../components/ui';
+import { DialogActions, optionList } from './formParts';
+import { useSaving, useTaggedSaving } from './useSaving';
 
 /** 房型详情里「客房房型」那一格 */
 export function HotelLinkText({ d, category }: { d: RoomCategoriesAdmin; category: RoomCategory }) {
@@ -28,40 +30,23 @@ export function HotelLinkText({ d, category }: { d: RoomCategoriesAdmin; categor
 export function HotelTypeDialog({ d, category, onClose, onSaved }: { d: RoomCategoriesAdmin; category: RoomCategory; onClose: () => void; onSaved: (d: RoomCategoriesAdmin) => void }) {
   const toast = useToast();
   const [typeId, setTypeId] = useState<number | null>(category.hotelRoomTypeId);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving((e) => (isRejected(e) ? errorMessage(e) : `结果待确认：${errorMessage(e)}。关掉看一眼房型详情里的客房房型，没改上再选一次`));
   // 别的在用房型已经选了的：点不了，写明给了谁
   const takenBy = new Map(d.categories.filter((c) => c.active && c.id !== category.id && c.hotelRoomTypeId !== null).map((c) => [c.hotelRoomTypeId!, c.name] as const));
   const choices = d.hotel.types.filter((t) => t.active || t.id === category.hotelRoomTypeId);
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       onSaved(await api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/${category.id}/hotel-room-type`, { roomTypeId: typeId, version: category.version }));
       toast({ tone: 'success', title: `「${category.name}」的客房房型已保存` });
       onClose();
-    } catch (e) {
-      setError(isRejected(e) ? errorMessage(e) : `结果待确认：${errorMessage(e)}。关掉看一眼房型详情里的客房房型，没改上再选一次`);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
       onClose={busy ? () => {} : onClose}
       title={`客房房型 · ${category.name}`}
       description="这个房型下的客房按选的客房房型入住、收房费（门店打开「新房费计价」以前）；在这个房型下建的客房自动挂它。一个客房房型只给一个房型。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={busy} disabled={typeId === category.hotelRoomTypeId} onClick={() => void save()} data-testid="hotel-type-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} size="lg" disabled={typeId === category.hotelRoomTypeId} testId="hotel-type-save" />}
     >
       <div className="space-y-3">
         {choices.length === 0 ? (
@@ -91,8 +76,10 @@ export function HotelRoomsBlock({ d, category, onSaved }: { d: RoomCategoriesAdm
   const qc = useQueryClient();
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const [target, setTarget] = useState<number | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useTaggedSaving<string>((e) => {
+    // 超时、断网：可能已经改好了。原样再点一次结果一样（已经归好的不再改、已经有房间的不再建）
+    return isRejected(e) ? errorMessage(e) : `结果待确认：${errorMessage(e)}。刷新看一眼，没改上再点一次（重点不会多建）`;
+  });
   const rooms = d.hotel.rooms.filter((r) => r.categoryId === category.id);
   const bare = d.hotel.bare.filter((b) => b.categoryId === category.id);
   const mismatched = rooms.filter((r) => r.mismatch);
@@ -100,22 +87,14 @@ export function HotelRoomsBlock({ d, category, onSaved }: { d: RoomCategoriesAdm
   // 能移去的：别的在用、选了客房房型的客房房型
   const targets = d.categories.filter((c) => c.active && c.source === 'hotel' && c.id !== category.id && c.hotelRoomTypeId !== null);
   const toggle = (id: number) => setPicked((s) => (s.has(id) ? new Set([...s].filter((x) => x !== id)) : new Set([...s, id])));
-  const place = async (key: string, to: RoomCategory, body: { roomIds?: number[]; spaceIds?: number[] }, ok: string) => {
-    setBusy(key);
-    setError(null);
-    try {
+  const place = (key: string, to: RoomCategory, body: { roomIds?: number[]; spaceIds?: number[] }, ok: string) =>
+    run(key, async () => {
       onSaved(await api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/${to.id}/hotel-rooms`, body));
       // 「房间 → 客房」的房间清单与客房房态跟着变
       void qc.invalidateQueries({ queryKey: ['rooms'] });
       toast({ tone: 'success', title: ok });
       setPicked(new Set());
-    } catch (e) {
-      // 超时、断网：可能已经改好了。原样再点一次结果一样（已经归好的不再改、已经有房间的不再建）
-      setError(isRejected(e) ? errorMessage(e) : `结果待确认：${errorMessage(e)}。刷新看一眼，没改上再点一次（重点不会多建）`);
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
   const chosen = rooms.filter((r) => picked.has(r.roomId));
   const columns: DataColumn<HotelRoomRow>[] = [
     {
@@ -210,11 +189,7 @@ export function HotelRoomsBlock({ d, category, onSaved }: { d: RoomCategoriesAdm
               data-testid={`hotel-move-target-${category.name}`}
             >
               <option value="">{targets.length ? '选一个客房房型' : '没有别的选了客房房型的客房房型'}</option>
-              {targets.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
+              {optionList(targets, (c) => [c.id, c.name])}
             </Select>
           </Field>
           <Button

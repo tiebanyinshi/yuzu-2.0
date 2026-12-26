@@ -2,8 +2,9 @@
 // 单独一个文件：库管入库页不必连带加载导入页。
 
 import { Link } from 'react-router';
-import { Download, FileDown, FileUp } from 'lucide-react';
+import { FileDown, FileUp } from 'lucide-react';
 import { useCan, useSession } from '../../lib/session';
+import { SheetLink } from './importParts';
 
 export const LEDGER_TEMPLATE_URL = '/api/inventory/ledger/template';
 /**
@@ -29,24 +30,14 @@ export function LedgerActions() {
         <FileUp className="size-4" />
         导入入库台账
       </Link>
-      <a
+      <SheetLink
         href={ledgerExportUrl(session.calendarToday.slice(0, 7))}
         download={ledgerExportFile(session.calendarToday.slice(0, 7))}
-        className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
-        data-testid="ledger-export-link"
-      >
-        <FileDown className="size-4" />
-        导出台账
-      </a>
-      <a
-        href={LEDGER_TEMPLATE_URL}
-        download={LEDGER_TEMPLATE_FILE}
-        className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
-        data-testid="ledger-template-link"
-      >
-        <Download className="size-4" />
-        下载模板
-      </a>
+        label="导出台账"
+        icon={<FileDown className="size-4" />}
+        testId="ledger-export-link"
+      />
+      <SheetLink href={LEDGER_TEMPLATE_URL} download={LEDGER_TEMPLATE_FILE} testId="ledger-template-link" />
     </div>
   );
 }

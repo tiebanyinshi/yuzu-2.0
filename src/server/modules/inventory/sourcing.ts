@@ -16,16 +16,21 @@ import { can } from '@shared/permissions';
 import type { PriceHistory, PurchaseOrder, SourcingEvent, SourcingLineRequest, SourcingQuote, SourcingStatus, SourcingSummary } from '@shared/purchasing';
 import { formatAmount } from '@shared/money';
 import { fitsDecimals, lineAmountCents, priceChangePercent, toBaseQty } from '@shared/quantity';
-import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../../db';
+import { readSnapshot, type Db, type Tx } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { lockOpKey } from '../../lib/fences';
 import { idParam, parse } from '../../lib/validate';
+import { createOnce } from '../../lib/op-keys';
+import { withTx } from '../../lib/tx';
+import { replyOnce } from '../../lib/replies';
+import { checkItem } from '../../lib/self-check';
+import { onDuplicate } from '../../lib/duplicate';
+import { assertRequestLinesFree } from './request-lines';
 import { shiftDate } from '@shared/labels';
-import { docDateSchema, loadInventorySettings, nextDocNo, priceBaseline, requestLineIssuedSql, requestLineStopLiveSql, setTxTimeouts, sourcingHolds, todayIn } from './common';
+import { actualPriceSql, docDateSchema, loadInventorySettings, nextDocNo, priceBaseline, sourcingHolds, todayIn } from './common';
 import { loadPurchaseRules } from './purchase-rules';
 import { createPo } from './purchasing';
 import { priceGuard } from './price-guard';
@@ -69,11 +74,6 @@ export async function getSourcing(db: Db, eventId: number): Promise<SourcingEven
       .map(({ sourcingLineId: _s, ...x }) => ({ ...x, lineId: Number(x.lineId), requestId: Number(x.requestId), qtyMilli: Number(x.qtyMilli) }));
     lines.push({
       ...l,
-      id: Number(l.id),
-      materialId: Number(l.materialId),
-      factorMilli: Number(l.factorMilli),
-      purchaseQtyMilli: Number(l.purchaseQtyMilli),
-      baseQtyMilli: Number(l.baseQtyMilli),
       baseline,
       requests,
     });
@@ -177,16 +177,7 @@ const CreateInput = z.object({
     .max(30, '一张询价单最多 30 项物料'),
 });
 
-/** 同一操作编号重提：内容一样返回原来那一行，不一样拒绝（询价单、报价各自记操作编号与原请求摘要，不用共用的幂等表） */
-async function findByKey(db: Db, table: 'sourcing_events' | 'sourcing_quotes', key: string, requestHash: string): Promise<number | null> {
-  const [row] =
-    table === 'sourcing_events'
-      ? await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM sourcing_events WHERE client_key = ${key}`
-      : await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM sourcing_quotes WHERE client_key = ${key}`;
-  if (!row) return null;
-  if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的登记，请刷新页面后重新填写');
-  return Number(row.id);
-}
+const KEY_MISMATCH = '该操作编号已用于另一笔不同的登记，请刷新页面后重新填写';
 
 /**
  * 带需求行建询价单（v0.7.30）：需求行要已通过、不在有效采购单里（撤回的不算）、不在别的没撤销的询价单里；
@@ -198,37 +189,7 @@ async function checkSourcingRequests(tx: Tx, lines: { materialId: number; reques
   if (all.length === 0) return;
   if (new Set(all).size !== all.length) throw badRequest('同一行需求在一张询价单里只能出现一次');
   if (!can(actor, 'request.review')) throw forbidden('当前账号不能从需求单发起询价');
-  await tx`
-    SELECT r.id FROM purchase_requests r
-    WHERE r.id IN (SELECT request_id FROM purchase_request_lines WHERE id IN ${tx(all)})
-    ORDER BY r.id FOR UPDATE`;
-  const rows = await tx<
-    { id: number; name: string; materialId: number | null; status: string; docNo: string; takenBy: string | null; inSourcing: string | null; issued: boolean; stopping: boolean }[]
-  >`
-    SELECT l.id, l.name, l.material_id, r.status, r.doc_no, ${requestLineStopLiveSql(tx)} AS stopping,
-           -- 整行从库存领用、补发齐了的（8.1.10 核库转领用；8.2.6 起补发也算）不再买
-           ${requestLineIssuedSql(tx)} >= l.qty_milli AS issued,
-           (SELECT po.doc_no FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id
-              JOIN purchase_orders po ON po.id = pl.po_id
-             WHERE x.request_line_id = l.id AND po.status <> 'cancelled' LIMIT 1) AS taken_by,
-           (SELECT e.doc_no FROM sourcing_line_requests sr JOIN sourcing_lines sl ON sl.id = sr.sourcing_line_id
-              JOIN sourcing_events e ON e.id = sl.event_id
-             WHERE sr.request_line_id = l.id AND ${sourcingHolds(tx)} LIMIT 1) AS in_sourcing
-    FROM purchase_request_lines l JOIN purchase_requests r ON r.id = l.request_id
-    WHERE l.id IN ${tx(all)}`;
-  const byId = new Map(rows.map((r) => [Number(r.id), r]));
-  for (const l of lines) {
-    for (const rid of l.requestLineIds ?? []) {
-      const r = byId.get(rid);
-      if (!r) throw unprocessable('REQUEST_LINE_NOT_FOUND', '需求单的行不存在，请刷新后重试');
-      if (r.materialId !== null && Number(r.materialId) !== l.materialId) throw unprocessable('REQUEST_MATERIAL_MISMATCH', `「${r.name}」的物料与需求单不一致`);
-      if (r.status !== 'approved') throw conflict('REQUEST_NOT_APPROVED', `需求单 ${r.docNo} 还没通过审核，不能发起询价`);
-      if (r.stopping) throw conflict('REQUEST_LINE_STOPPED', `「${r.name}」部门已经终止、或在等终止确认（需求单 ${r.docNo}），不能发起询价`);
-      if (r.issued) throw conflict('REQUEST_LINE_ISSUED', `「${r.name}」已经从库存领用，不用再买`);
-      if (r.takenBy) throw conflict('REQUEST_LINE_ORDERED', `「${r.name}」已经在采购单 ${r.takenBy} 里`, { docNo: r.takenBy });
-      if (r.inSourcing) throw conflict('REQUEST_LINE_IN_SOURCING', `「${r.name}」已经在询价单 ${r.inSourcing} 里`, { docNo: r.inSourcing });
-    }
-  }
+  await assertRequestLinesFree(tx, lines, { purpose: '发起询价', inSourcing: (name, docNo) => `「${name}」已经在询价单 ${docNo} 里` });
 }
 
 export async function createSourcing(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
@@ -236,66 +197,48 @@ export async function createSourcing(deps: Deps, raw: unknown, actor: Actor, ip?
   const ids = input.lines.map((l) => l.materialId);
   if (new Set(ids).size !== ids.length) throw badRequest('同一物料在一张询价单里只能出现一次');
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  let eventId: number;
-  let replayed = false;
-  try {
-    const r = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const existing = await findByKey(tx, 'sourcing_events', input.clientKey, requestHash);
-      if (existing) return { id: existing, replayed: true };
-      await checkSourcingRequests(tx, input.lines, actor);
-      const mats = new Map(
-        (
-          await tx<
-            { id: number; name: string; purchaseUnit: string; purchaseFactorMilli: number; inventoryUnit: string; decimals: number; tracked: boolean; active: boolean; specification: string }[]
-          >`
-            SELECT id, name, purchase_unit, purchase_factor_milli, inventory_unit, decimals, tracked, active, specification FROM materials WHERE id IN ${tx(ids)}`
-        ).map((m) => [Number(m.id), m]),
-      );
-      const today = todayIn(deps.config.timezone);
-      const docNo = await nextDocNo(tx, 'sourcing_event', 'XJ', today);
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO sourcing_events (doc_no, title, need_by, note, client_key, request_hash, created_by)
-        VALUES (${docNo}, ${input.title}, ${input.needBy}, ${input.note}, ${input.clientKey}, ${requestHash}, ${actor.id}) RETURNING id`;
-      let lineNo = 0;
-      for (const l of input.lines) {
-        const m = mats.get(l.materialId);
-        if (!m) throw unprocessable('MATERIAL_NOT_FOUND', '有物料不存在，请刷新后重试');
-        if (!m.tracked || !m.active) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用或不是库存物料`);
-        const base = toBaseQty(l.purchaseQtyMilli, Number(m.purchaseFactorMilli));
-        if (base === null || !fitsDecimals(base, m.decimals)) throw badRequest(`「${m.name}」的数量换算后不是整${m.inventoryUnit}，请调整数量`);
-        lineNo += 1;
-        const [sl] = await tx<{ id: number }[]>`
-          INSERT INTO sourcing_lines (event_id, line_no, material_id, purchase_qty_milli, purchase_unit, factor_milli, base_qty_milli, spec)
-          VALUES (${row!.id}, ${lineNo}, ${m.id}, ${l.purchaseQtyMilli}, ${m.purchaseUnit}, ${m.purchaseFactorMilli}, ${base}, ${(l.spec ?? m.specification).slice(0, 80)})
-          RETURNING id`;
-        for (const rid of l.requestLineIds ?? []) {
-          await tx`INSERT INTO sourcing_line_requests (sourcing_line_id, request_line_id) VALUES (${sl!.id}, ${rid})`;
-        }
+  // 询价单、报价各自记操作编号与原请求摘要，不能「确认作废」
+  const { id, replayed } = await createOnce(deps.sql, 'sourcing_events', { key: input.clientKey, type: null, requestHash }, KEY_MISMATCH, async (tx) => {
+    await checkSourcingRequests(tx, input.lines, actor);
+    const mats = new Map(
+      (
+        await tx<{ id: number; name: string; purchaseUnit: string; purchaseFactorMilli: number; inventoryUnit: string; decimals: number; tracked: boolean; active: boolean; specification: string }[]>`
+          SELECT id, name, purchase_unit, purchase_factor_milli, inventory_unit, decimals, tracked, active, specification FROM materials WHERE id IN ${tx(ids)}`
+      ).map((m) => [Number(m.id), m]),
+    );
+    const today = todayIn(deps.config.timezone);
+    const docNo = await nextDocNo(tx, 'sourcing_event', 'XJ', today);
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO sourcing_events (doc_no, title, need_by, note, client_key, request_hash, created_by)
+      VALUES (${docNo}, ${input.title}, ${input.needBy}, ${input.note}, ${input.clientKey}, ${requestHash}, ${actor.id}) RETURNING id`;
+    let lineNo = 0;
+    for (const l of input.lines) {
+      const m = mats.get(l.materialId);
+      if (!m) throw unprocessable('MATERIAL_NOT_FOUND', '有物料不存在，请刷新后重试');
+      if (!m.tracked || !m.active) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用或不是库存物料`);
+      const base = toBaseQty(l.purchaseQtyMilli, Number(m.purchaseFactorMilli));
+      if (base === null || !fitsDecimals(base, m.decimals)) throw badRequest(`「${m.name}」的数量换算后不是整${m.inventoryUnit}，请调整数量`);
+      lineNo += 1;
+      const [sl] = await tx<{ id: number }[]>`
+        INSERT INTO sourcing_lines (event_id, line_no, material_id, purchase_qty_milli, purchase_unit, factor_milli, base_qty_milli, spec)
+        VALUES (${row!.id}, ${lineNo}, ${m.id}, ${l.purchaseQtyMilli}, ${m.purchaseUnit}, ${m.purchaseFactorMilli}, ${base}, ${(l.spec ?? m.specification).slice(0, 80)})
+        RETURNING id`;
+      for (const rid of l.requestLineIds ?? []) {
+        await tx`INSERT INTO sourcing_line_requests (sourcing_line_id, request_line_id) VALUES (${sl!.id}, ${rid})`;
       }
-      const requestLines = input.lines.reduce((n, l) => n + (l.requestLineIds?.length ?? 0), 0);
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'sourcing_doc',
-        targetType: 'sourcing_event',
-        targetId: row!.id,
-        detail: { docNo, action: 'create', ...(requestLines ? { requestLines } : {}) },
-        ip,
-      });
-      return { id: Number(row!.id), replayed: false };
+    }
+    const requestLines = input.lines.reduce((n, l) => n + (l.requestLineIds?.length ?? 0), 0);
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'sourcing_doc',
+      targetType: 'sourcing_event',
+      targetId: row!.id,
+      detail: { docNo, action: 'create', ...(requestLines ? { requestLines } : {}) },
+      ip,
     });
-    eventId = r.id;
-    replayed = r.replayed;
-  } catch (error) {
-    if (isUniqueViolation(error, 'sourcing_events_client_key_key')) {
-      const existing = await findByKey(deps.sql, 'sourcing_events', input.clientKey, requestHash);
-      if (!existing) throw error;
-      eventId = existing;
-      replayed = true;
-    } else throw error;
-  }
-  return { event: await getSourcing(deps.sql, eventId), replayed };
+    return Number(row!.id);
+  });
+  return { event: await getSourcing(deps.sql, id), replayed };
 }
 
 // ───────────────────────── 报价 ─────────────────────────
@@ -361,31 +304,21 @@ export async function addQuote(deps: Deps, eventId: number, raw: unknown, actor:
   const requestHash = hashRequest({ ...input, clientKey: undefined, eventId });
   const today = todayIn(deps.config.timezone);
   if (input.validUntil && input.validUntil < today) throw unprocessable('QUOTE_EXPIRED', '报价有效期已经过了，请供应商重新报价');
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      if (await findByKey(tx, 'sourcing_quotes', input.clientKey, requestHash)) return;
-      const e = await lockEvent(tx, eventId);
-      if (e.status !== 'open') throw conflict('INVALID_STATE', e.status === 'awarded' ? '询价单已定标，要改报价请先撤销定标' : '询价单已撤销');
-      const q = await insertQuoteLocked(tx, eventId, input, requestHash, actor.id, null);
-      await tx`UPDATE sourcing_events SET updated_at = now() WHERE id = ${eventId}`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'sourcing_doc',
-        targetType: 'sourcing_quote',
-        targetId: q.id,
-        detail: { docNo: e.docNo, supplierId: input.supplierId, goodsCents: q.goodsCents, freightCents: input.freightCents },
-        ip,
-      });
+  await createOnce(deps.sql, 'sourcing_quotes', { key: input.clientKey, type: null, requestHash }, KEY_MISMATCH, async (tx) => {
+    const e = await lockEvent(tx, eventId);
+    if (e.status !== 'open') throw conflict('INVALID_STATE', e.status === 'awarded' ? '询价单已定标，要改报价请先撤销定标' : '询价单已撤销');
+    const q = await insertQuoteLocked(tx, eventId, input, requestHash, actor.id, null);
+    await tx`UPDATE sourcing_events SET updated_at = now() WHERE id = ${eventId}`;
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'sourcing_doc',
+      targetType: 'sourcing_quote',
+      targetId: q.id,
+      detail: { docNo: e.docNo, supplierId: input.supplierId, goodsCents: q.goodsCents, freightCents: input.freightCents },
+      ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'sourcing_quotes_client_key_key')) {
-      if (!(await findByKey(deps.sql, 'sourcing_quotes', input.clientKey, requestHash))) throw error;
-    } else if (isUniqueViolation(error, 'sourcing_quotes_one_active')) {
-      throw conflict('QUOTE_EXISTS', '这家供应商已经有一份有效报价；要改请先撤下原来的');
-    } else throw error;
-  }
+    return q.id;
+  }).catch(onDuplicate({ sourcing_quotes_one_active: () => conflict('QUOTE_EXISTS', '这家供应商已经有一份有效报价；要改请先撤下原来的') }));
   return getSourcing(deps.sql, eventId);
 }
 
@@ -393,8 +326,7 @@ export async function withdrawQuote(deps: Deps, quoteId: number, raw: unknown, a
   const { reason } = parse(z.object({ reason: Reason }), raw);
   const [head] = await deps.sql<{ eventId: number }[]>`SELECT event_id FROM sourcing_quotes WHERE id = ${quoteId}`;
   if (!head) throw notFound('报价不存在');
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const e = await lockEvent(tx, Number(head.eventId));
     const [q] = await tx<{ status: string }[]>`SELECT status FROM sourcing_quotes WHERE id = ${quoteId}`;
     if (q!.status === 'withdrawn') return;
@@ -417,8 +349,7 @@ const AwardInput = z.object({
 export async function awardSourcing(deps: Deps, eventId: number, raw: unknown, actor: Actor) {
   const input = parse(AwardInput, raw);
   const today = todayIn(deps.config.timezone);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const e = await lockEvent(tx, eventId);
     if (e.status === 'awarded' && Number(e.awardedQuoteId) === input.quoteId) return;
     if (e.status !== 'open') throw conflict('INVALID_STATE', e.status === 'awarded' ? '询价单已经定标；要改请先撤销定标' : '询价单已撤销');
@@ -459,8 +390,7 @@ async function assertNoOpenPo(tx: Tx, eventId: number, what: string) {
 /** 撤销定标：还没转采购单（或采购单已撤回）时回到询价中，可以改报价、重新定标 */
 export async function reopenSourcing(deps: Deps, eventId: number, raw: unknown, actor: Actor) {
   const { reason } = parse(z.object({ reason: Reason }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const e = await lockEvent(tx, eventId);
     if (e.status === 'open') return;
     if (e.status !== 'awarded') throw conflict('INVALID_STATE', '询价单已撤销');
@@ -476,8 +406,7 @@ export async function reopenSourcing(deps: Deps, eventId: number, raw: unknown, 
 
 export async function cancelSourcing(deps: Deps, eventId: number, raw: unknown, actor: Actor) {
   const { reason } = parse(z.object({ reason: Reason }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const e = await lockEvent(tx, eventId);
     if (e.status === 'cancelled') return;
     await assertNoOpenPo(tx, eventId, '撤销询价单');
@@ -553,7 +482,7 @@ export async function priceHistory(db: Db, timezone: string, materialId: number,
   const basis = (await loadInventorySettings(db)).priceBasis;
   const points = await db<PriceHistory['points']>`
     SELECT * FROM (
-      SELECT d.doc_date::text AS date, 'receipt'::text AS source, d.doc_no, s.name AS supplier_name, l.price_cents, l.purchase_unit, l.qty_milli
+      SELECT d.doc_date::text AS date, 'receipt'::text AS source, d.doc_no, s.name AS supplier_name, ${actualPriceSql(db)} AS price_cents, l.purchase_unit, l.qty_milli
       FROM inv_doc_lines l JOIN inv_docs d ON d.id = l.doc_id JOIN suppliers s ON s.id = d.supplier_id
       WHERE d.doc_type = 'receipt' AND d.status = 'confirmed' AND l.material_id = ${materialId} AND l.qty_milli > 0
         AND l.price_cents IS NOT NULL AND d.price_basis = ${basis} AND d.doc_date >= ${since}
@@ -568,7 +497,7 @@ export async function priceHistory(db: Db, timezone: string, materialId: number,
   return {
     materialId,
     materialName: m.name,
-    points: points.map((p) => ({ ...p, priceCents: Number(p.priceCents), qtyMilli: p.qtyMilli === null ? null : Number(p.qtyMilli) })),
+    points,
   };
 }
 
@@ -602,14 +531,7 @@ export async function sourcingChecks(db: Db): Promise<{ key: string; label: stri
   const [n] = await db<{ events: number; linked: number }[]>`
     SELECT (SELECT count(*)::int FROM sourcing_events) AS events,
            (SELECT count(*)::int FROM purchase_orders WHERE sourcing_event_id IS NOT NULL AND status <> 'cancelled') AS linked`;
-  return [
-    {
-      key: 'sourcing_links',
-      label: '询价单与采购单的关联一致',
-      ok: bad.length === 0,
-      detail: bad.length ? bad.map((b) => `${b.docNo}：${b.why}`).join('；') : `${n!.events} 张询价单，${n!.linked} 张采购单来自询价单`,
-    },
-  ];
+  return [checkItem('sourcing_links', '询价单与采购单的关联一致', bad, (b) => `${b.docNo}：${b.why}`, `${n!.events} 张询价单，${n!.linked} 张采购单来自询价单`, '；')];
 }
 
 // ───────────────────────── 路由 ─────────────────────────
@@ -629,22 +551,16 @@ export function registerSourcingRoutes(app: FastifyInstance, deps: Deps) {
     return quote ? { found: true, event: await getSourcing(sql, Number(quote.eventId)) } : { found: false };
   });
   app.get('/api/purchase-sourcing/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => getSourcing(tx, eventId(req))));
-  app.post('/api/purchase-sourcing', { preHandler: guard('purchase.manage') }, async (req, reply) => {
-    const r = await createSourcing(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/purchase-sourcing', { preHandler: guard('purchase.manage') }, async (req, reply) => replyOnce(reply, await createSourcing(deps, req.body, req.actor, req.ip)));
   app.post('/api/purchase-sourcing/:id/quotes', { preHandler: guard('purchase.manage') }, async (req) => addQuote(deps, eventId(req), req.body, req.actor, req.ip));
   app.post('/api/purchase-sourcing/quotes/:id/withdraw', { preHandler: guard('purchase.manage') }, async (req) => withdrawQuote(deps, eventId(req), req.body, req.actor));
   // 单一来源由负责人定标：负责人没有编制采购单的权限也能定标（普通定标采购、负责人都可以）
   app.post('/api/purchase-sourcing/:id/award', { preHandler: guardAny('purchase.manage', 'inventory.approve') }, async (req) => awardSourcing(deps, eventId(req), req.body, req.actor));
   app.post('/api/purchase-sourcing/:id/reopen', { preHandler: guard('purchase.manage') }, async (req) => reopenSourcing(deps, eventId(req), req.body, req.actor));
   app.post('/api/purchase-sourcing/:id/cancel', { preHandler: guard('purchase.manage') }, async (req) => cancelSourcing(deps, eventId(req), req.body, req.actor));
-  app.post('/api/purchase-sourcing/:id/order', { preHandler: guard('purchase.manage') }, async (req, reply) => {
-    const r = await orderFromSourcing(deps, eventId(req), req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/purchase-sourcing/:id/order', { preHandler: guard('purchase.manage') }, async (req, reply) =>
+    replyOnce(reply, await orderFromSourcing(deps, eventId(req), req.body, req.actor, req.ip)),
+  );
   app.get('/api/purchase-price-history', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { materialId, months } = parse(z.object({ materialId: z.coerce.number().int().positive(), months: z.coerce.number().int().min(1).max(24).default(12) }), req.query);
     return readSnapshot(sql, (tx) => priceHistory(tx, config.timezone, materialId, months));

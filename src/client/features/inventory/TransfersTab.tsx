@@ -8,7 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Plus, Trash2 } from 'lucide-react';
 import { STOCK_TRANSFER_STATUS_LABELS, type StockTransfer, type StockTransferStatus } from '@shared/inventory';
 import { formatQty, parseQty } from '@shared/quantity';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
@@ -18,6 +18,8 @@ import { Dialog } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Badge, Button, Card, Field, Input, Segmented, Select, Skeleton } from '../../components/ui';
 import { useMaterials, useWarehouses } from './queries';
+import { DialogActions } from './formParts';
+import { useRun } from './useRun';
 
 const TONE: Record<StockTransferStatus, 'yuzu' | 'pine' | 'neutral'> = { in_transit: 'yuzu', received: 'pine', cancelled: 'neutral' };
 
@@ -50,7 +52,7 @@ export function TransfersTab() {
             { value: 'all', label: '全部' },
           ]}
         />
-        <p className="flex-1 text-[13px] text-ink-3">门店之间调货：调出时调出仓马上扣减、记在途，调入时按实收入库；同一家店里的仓之间请用领料、退回。</p>
+        <p className="min-w-0 flex-1 basis-64 text-[13px] text-ink-3">门店之间调货：调出时调出仓马上扣减、记在途，调入时按实收入库；同一家店里的仓之间请用领料、退回。</p>
         {operate && (
           <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setCreating(true)} data-testid="transfer-new">
             新建调拨
@@ -135,8 +137,7 @@ function CreateDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   const [to, setTo] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [lines, setLines] = useState<Draft[]>([{ materialId: null, qty: '' }]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { run, busy, error } = useRun();
   const whs = (warehouses.data ?? []).filter((w) => w.active);
   const fromStore = whs.find((w) => w.id === from)?.storeId;
   const mats = (materials.data ?? []).filter((m) => m.active && m.tracked);
@@ -146,10 +147,8 @@ function CreateDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
     return { m, milli };
   });
   const valid = from !== null && to !== null && from !== to && parsed.length > 0 && parsed.every((p) => p.m && p.milli !== null && p.milli > 0);
-  const submit = async () => {
-    setBusy(true);
-    setError('');
-    try {
+  const submit = () =>
+    run(async () => {
       const body = {
         fromWarehouseId: from!,
         toWarehouseId: to!,
@@ -170,12 +169,7 @@ function CreateDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
       toast({ tone: 'success', title: `已调出（${r.transferNo}），在途` });
       onDone();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
@@ -183,16 +177,7 @@ function CreateDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
       onClose={busy ? () => {} : onClose}
       title="新建调拨"
       description="调出仓马上扣减、记在途；到了以后在调入方按实收登记。"
-      footer={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!valid} onClick={() => void submit()} data-testid="transfer-submit">
-            调出
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!valid} onConfirm={submit} testId="transfer-submit" confirmLabel="调出" />}
     >
       {warehouses.isError && !warehouses.data ? (
         <LoadFailed title="仓库取不回来" onRetry={() => void warehouses.refetch()} retrying={warehouses.isFetching} />
@@ -276,14 +261,11 @@ function CreateDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
 function ReceiveDialog({ transfer, onClose, onDone }: { transfer: StockTransfer; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [rows, setRows] = useState(transfer.lines.map((l) => ({ materialId: l.materialId, qty: formatQty(l.qtyMilli), reason: '' })));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { run, busy, error } = useRun();
   const parsed = transfer.lines.map((l, i) => ({ l, milli: parseQty(rows[i]!.qty, l.decimals), reason: rows[i]!.reason.trim() }));
   const valid = parsed.every((p) => p.milli !== null && p.milli >= 0 && p.milli <= p.l.qtyMilli && (p.milli === p.l.qtyMilli || p.reason.length >= 2));
-  const submit = async () => {
-    setBusy(true);
-    setError('');
-    try {
+  const submit = () =>
+    run(async () => {
       await api.post(`/api/inventory/transfers/${transfer.id}/receive`, {
         expectedVersion: transfer.version,
         lines: parsed.map((p) => ({ materialId: p.l.materialId, receivedMilli: p.milli!, varianceReason: p.reason })),
@@ -291,12 +273,7 @@ function ReceiveDialog({ transfer, onClose, onDone }: { transfer: StockTransfer;
       toast({ tone: 'success', title: `${transfer.transferNo} 已调入` });
       onDone();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
@@ -304,16 +281,7 @@ function ReceiveDialog({ transfer, onClose, onDone }: { transfer: StockTransfer;
       onClose={busy ? () => {} : onClose}
       title={`调入 ${transfer.transferNo}`}
       description={`${transfer.fromName} → ${transfer.toName}：按实际收到的填；少了的写原因（短少、损坏），少的部分不再回到哪个仓。`}
-      footer={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!valid} onClick={() => void submit()} data-testid="transfer-receive-submit">
-            确认调入
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!valid} onConfirm={submit} testId="transfer-receive-submit" confirmLabel="确认调入" />}
     >
       <div className="grid gap-3">
         {parsed.map((p, i) => (
@@ -357,38 +325,21 @@ function ReceiveDialog({ transfer, onClose, onDone }: { transfer: StockTransfer;
 function CancelDialog({ transfer, onClose, onDone }: { transfer: StockTransfer; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const submit = async () => {
-    setBusy(true);
-    setError('');
-    try {
+  const { run, busy, error } = useRun();
+  const submit = () =>
+    run(async () => {
       await api.post(`/api/inventory/transfers/${transfer.id}/cancel`, { expectedVersion: transfer.version, reason });
       toast({ tone: 'success', title: `${transfer.transferNo} 已撤回，原数退回${transfer.fromName}` });
       onDone();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
       onClose={busy ? () => {} : onClose}
       title={`撤回 ${transfer.transferNo}`}
       description={`在途的整单撤回，原数退回${transfer.fromName}。`}
-      footer={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="danger" loading={busy} disabled={reason.trim().length < 2} onClick={() => void submit()} data-testid="transfer-cancel-submit">
-            撤回
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={reason.trim().length < 2} danger onConfirm={submit} testId="transfer-cancel-submit" confirmLabel="撤回" />}
     >
       <Field label="原因">
         <Input value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} data-testid="transfer-cancel-reason" />

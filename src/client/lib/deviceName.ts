@@ -2,16 +2,11 @@
 // 没起的用「本机终端」里登记的终端编号（features/devices/terminal.ts），都没有就不写。
 import { useSyncExternalStore } from 'react';
 import { MAX_DEVICE_NAME } from '@shared/desk-presence';
+import { readLocal, writeLocal } from './localValue';
 
 const KEY = 'yuzu.device.name';
 const listeners = new Set<() => void>();
-const read = (): string => {
-  try {
-    return (localStorage.getItem(KEY) ?? '').trim().slice(0, MAX_DEVICE_NAME);
-  } catch {
-    return '';
-  }
-};
+const read = (): string => (readLocal(KEY) ?? '').trim().slice(0, MAX_DEVICE_NAME);
 const subscribe = (fn: () => void) => {
   listeners.add(fn);
   window.addEventListener('storage', fn);
@@ -26,12 +21,7 @@ export const useDeviceName = () => useSyncExternalStore(subscribe, read);
 /** 存不进本机（隐私模式、存满了）返回 false */
 export function saveDeviceName(name: string): boolean {
   const v = name.trim().slice(0, MAX_DEVICE_NAME);
-  try {
-    if (v) localStorage.setItem(KEY, v);
-    else localStorage.removeItem(KEY);
-  } catch {
-    return false;
-  }
+  const saved = writeLocal(KEY, v || null);
   listeners.forEach((fn) => fn());
-  return read() === v;
+  return saved;
 }

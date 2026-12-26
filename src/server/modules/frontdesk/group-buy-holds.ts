@@ -4,7 +4,9 @@
 //   · 登记着的券在结账核对里按 @shared/group-buy 的算法算抵多少；它抵的门票、项目不再打会员折扣、不再用券和次卡
 //     （couponLines 按登记排除明细，门票在核对里排除），整单打折、减免的基数扣掉团购券抵掉的；
 //   · 结账时这几张必须一起结（checkout.ts 写团购券记录、记上抵的明细）；结账前能撤掉（写原因；验过券的回到「已验券没结账」，可以撤销核销）；
-//   · 登记、撤掉都带操作编号（group_buy_hold / group_buy_hold_remove），结果待确认照前台的做法。
+//   · 登记、撤掉都带操作编号（group_buy_hold / group_buy_hold_remove），结果待确认照前台的做法；
+//   · 团员结账离场（店主 2026-12-18 CX100）：券只抵他自己付的部分，离场时记下抵了多少（leave_cents，team-leave.ts），最后一起结账照这个数抵；
+//     离场以后不能再登记，抵过的也不能撤（最后那张单反结账以后要整团重收，才能更正）。
 // 加锁顺序（docs/LOCKING.md 第 1 节）：来访（FOR UPDATE）→「平台 + 券码」咨询锁 → 验券一行（FOR UPDATE）；撤掉：来访 → 登记一行。
 // 与结账同序（结账：来访 → … →「平台 + 券码」→ 验券 → 登记），对外调用（验券）在登记之前、事务外。
 
@@ -49,7 +51,8 @@ async function tagCodeOf(db: Db, tagId: number): Promise<string> {
 export async function groupBuyHoldsOf(db: Db, visitIds: number[]): Promise<GroupBuyHold[]> {
   if (visitIds.length === 0) return [];
   const rows = await db<(Omit<GroupBuyHold, 'lineIds'> & { lineIds: string[] | null })[]>`
-    SELECT h.id, h.visit_id, t.code AS tag_code, h.platform, h.code, h.deal_name, h.face_cents, h.cover_ticket, h.line_ids, h.verification_id,
+    SELECT h.id, h.visit_id, t.code AS tag_code, h.platform, h.code, h.deal_name, h.face_cents, h.cover_ticket, h.line_ids, h.verification_id, h.leave_cents,
+           (h.leave_cents IS NOT NULL AND v.team_left_at IS NOT NULL AND v.bill_locked_at IS NOT NULL) AS fixed,
            s.display_name AS created_by_name, h.created_at
     FROM visit_group_buys h JOIN visits v ON v.id = h.visit_id JOIN hand_tags t ON t.id = v.tag_id JOIN staff s ON s.id = h.created_by
     WHERE h.visit_id IN ${db(visitIds)} AND h.status = 'active' ORDER BY h.id`;
@@ -58,10 +61,20 @@ export async function groupBuyHoldsOf(db: Db, visitIds: number[]): Promise<Group
     id: Number(r.id),
     visitId: Number(r.visitId),
     faceCents: Number(r.faceCents),
+    leaveCents: r.leaveCents === null || r.leaveCents === undefined ? null : Number(r.leaveCents),
     lineIds: r.lineIds ? r.lineIds.map(Number) : null,
     verificationId: r.verificationId === null ? null : Number(r.verificationId),
     createdAt: new Date(r.createdAt).toISOString(),
   }));
+}
+
+/**
+ * 按摩礼遇还能减这张门票多少（massage-gift.ts 的 room）：团员离场时券已经抵过这张门票的（leaveCents，CX100），留够券抵的那些；
+ * 没有这样的券不限。ticket 是此刻的门票，lineNet 是券一起抵的那几行此刻的金额
+ */
+export function giftRoomOf(holds: readonly GroupBuyHold[], visitId: number, ticket: number, lineNet: ReadonlyMap<number, number>): number | undefined {
+  const h = holds.find((x) => x.visitId === visitId && x.coverTicket && x.leaveCents != null);
+  return h ? Math.max(0, ticket + (h.lineIds ?? []).reduce((n, id) => n + (lineNet.get(id) ?? 0), 0) - h.leaveCents!) : undefined;
 }
 
 /** 这几张账单上有效明细此刻的金额（扣掉有效的单项打折）：只查给出的几行 */
@@ -72,6 +85,18 @@ export async function lineNetsOf(db: Db, billIds: number[], lineIds: number[]): 
                                       ORDER BY d.id DESC LIMIT 1), 0) AS net
     FROM bill_lines l WHERE l.id IN ${db([...new Set(lineIds)])} AND l.bill_id IN ${db(billIds)} AND l.status = 'active'`;
   return new Map(rows.map((r) => [Number(r.id), Math.max(0, Number(r.net))]));
+}
+
+/**
+ * CX100：团里已经先离场、等团队一起结账的客人（来访已锁）——他自己付的那次已经结完了，再登一张只会抵到主手牌的头上。
+ * 离场时账单一定锁着；没锁的是最后那张单反结账了（结账解开、反结账不再锁）：各种预付都不回来、整团重收，这时登记、撤掉照常（更正用）。
+ * 代付离场的不是团队，照旧
+ */
+async function teamLeft(tx: Tx, visitId: number): Promise<boolean> {
+  const [r] = await tx<{ id: number }[]>`
+    SELECT v.id FROM visits v JOIN visit_groups g ON g.id = v.group_id
+    WHERE v.id = ${visitId} AND v.team_left_at IS NOT NULL AND v.bill_locked_at IS NOT NULL AND g.group_booking_id IS NOT NULL`;
+  return !!r;
 }
 
 /** 登记一张：返回这位客人的来访编号 */
@@ -85,6 +110,7 @@ export async function holdGroupBuy(deps: Deps, visitId: number, raw: unknown, ct
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
     const tagCode = await tagCodeOf(tx, Number(visit.tagId));
+    if (await teamLeft(tx, visitId)) throw conflict('TEAM_LEFT', `手牌 ${tagCode} 的客人已先离场，不能再登记团购券；要用登记在还在店的手牌上，团队一起结账时抵`);
     const held = await groupBuyHoldsOf(tx, [visitId]);
     if (held.length >= GROUP_BUY_MAX_PER_VISIT) throw conflict('GROUP_BUY_TOO_MANY', `手牌 ${tagCode} 已经登记了 ${held.length} 张团购券，先结账或撤掉几张`);
     // 店主 2026-12-11 TD10：团队套餐内的（门票、项目）按成交价收，不能用团购券
@@ -169,9 +195,13 @@ export async function removeGroupBuyHold(deps: Deps, holdId: number, raw: unknow
     // 别家店的（来访对不上）在这里按不存在拒
     const visit = (await lockVisits(tx, [visitId])).get(visitId)!;
     assertOpen(visit);
-    const [h] = await tx<{ status: string; platform: CouponPlatform; code: string; faceCents: number }[]>`
-      SELECT status, platform, code, face_cents FROM visit_group_buys WHERE id = ${holdId} FOR UPDATE`;
+    const [h] = await tx<{ status: string; platform: CouponPlatform; code: string; faceCents: number; leaveCents: number | null }[]>`
+      SELECT status, platform, code, face_cents, leave_cents FROM visit_group_buys WHERE id = ${holdId} FOR UPDATE`;
     if (h!.status !== 'active') throw conflict('GROUP_BUY_CLOSED', h!.status === 'used' ? '这张团购券已经结过账了，请刷新' : '这张团购券已经撤掉了，请刷新');
+    // CX100：离场时抵过他自己付的，撤了那部分就没人付了；没抵过的（升级前离场的、负责人的）照旧能撤，不然用不上的券会让整团结不了账
+    if (h!.leaveCents !== null && (await teamLeft(tx, visitId))) {
+      throw conflict('TEAM_LEFT', `这位客人已先离场，团购券 尾号 ${h!.code.slice(-4)} 抵了他自己付的 ${formatYuan(Number(h!.leaveCents))}，等团队一起结账时用，不能撤掉`);
+    }
     await tx`UPDATE visit_group_buys SET status = 'removed', removed_by = ${ctx.actor.id}, removed_at = ${at}, remove_reason = ${input.reason} WHERE id = ${holdId}`;
     await saveKey(tx, input.clientKey, 'group_buy_hold_remove', requestHash, visitId, ctx.actor.id);
     await writeAudit(tx, {

@@ -6,9 +6,10 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { Hash } from 'lucide-react';
 import { DOC_LOOKUP_KIND_LABELS, type DocLookupHit, type DocLookupResult } from '@shared/purchase-lookup';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 import { Badge, Button } from '../../components/ui';
+import { useRun } from '../inventory/useRun';
 
 /** 点一条去哪：反查到采购单的开采购单；需求单开需求单；直接收货的开收货单 */
 function lookupTarget(h: DocLookupHit): string {
@@ -20,25 +21,18 @@ function lookupTarget(h: DocLookupHit): string {
 export function DocLookup({ className }: { className?: string }) {
   const navigate = useNavigate();
   const [no, setNo] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { run, busy, error } = useRun();
   const [result, setResult] = useState<DocLookupResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!no.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const r = await api.get<DocLookupResult>(`/api/purchase-lookup?no=${encodeURIComponent(no.trim())}`);
       if (r.exact && r.hits.length === 1) {
         setResult(null);
         navigate(lookupTarget(r.hits[0]!));
       } else setResult(r);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <div className={className}>

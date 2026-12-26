@@ -4,23 +4,21 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import { checkoutMoneySplit, type CheckoutDetail, type CheckoutPreview, type CheckoutSummary } from '../src/shared/checkout';
+import { checkoutMoneySplit, type CheckoutDetail, type CheckoutSummary } from '../src/shared/checkout';
 import { checkoutRoundOff, checkoutServiceFee, withServiceFees } from '../src/shared/frontdesk-billing';
 import { waivedOf } from '../src/shared/tag-deposit';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, checkoutPreview, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 const itemOf: Record<string, number> = {};
 
 const enter = async (tagCode: string, item: string, price: number) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const id = r.body.visits[0].id as number;
-  const c = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines: [{ itemId: itemOf[item]!, quantity: 1 }], expectedTotal: price });
-  expect(c.status, JSON.stringify(c.body)).toBe(200);
+  const { id } = await checkinTag(ctx, tagCode);
+  await chargeVisit(ctx, id, [{ itemId: itemOf[item]!, quantity: 1 }], price);
   return id;
 };
-const preview = async (ids: number[]) => (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 // 按这张单自己的营业日查（不拿用例开头取的「今天」：跑的时候跨过营业日切换也查得到，可靠性清单 R40）
 const rowOf = async (c: Pick<CheckoutDetail, 'id' | 'businessDate'>) =>
   (await api<CheckoutSummary[]>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkouts?date=${c.businessDate}`)).body.find((x) => x.id === c.id)!;
@@ -32,8 +30,7 @@ beforeAll(async () => {
     ['果盘', 10000],
     ['零头小食', 10033],
   ] as const) {
-    const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '餐饮', price });
-    itemOf[name] = a.body.items.find((i: { name: string }) => i.name === name).id;
+    itemOf[name] = await addItem(ctx, { name, category: '餐饮', price });
   }
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 });

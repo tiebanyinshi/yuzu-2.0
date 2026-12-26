@@ -8,7 +8,7 @@ import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -27,7 +27,6 @@ let reqAId: number;
 let supplierId: number;
 let mat: { id: number; name: string };
 let other: { id: number };
-const q = (n: number) => Math.round(n * 1000);
 // 最小的「JPEG」：文件头对就行（服务端只核对文件头与大小）
 const jpeg = (seed: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`yuzu-${seed}`)]).toString('base64');
 
@@ -57,10 +56,7 @@ beforeAll(async () => {
   buyerId = (await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'zhouyi'`)[0]!.id;
   await createStaff(ctx.sql, { username: 'appr', displayName: '负责人', role: 'backoffice', duties: ['approve'], password: PASSWORD, mustChangePassword: false });
   approver = await login(ctx.app, 'appr');
-  const mk = async (name: string) => {
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('采购部');
   deptB = await mk('水吧');
   reqAId = await createStaff(ctx.sql, { username: 'req_a', displayName: '采购部申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });

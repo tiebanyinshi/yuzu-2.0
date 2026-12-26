@@ -25,7 +25,7 @@ export function CostTab() {
   return (
     <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 md:px-7" data-testid="cost-tab">
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-3">
+        <label className="flex flex-wrap items-center gap-1.5 text-[12.5px] font-semibold text-ink-3">
           耗用与毛利的日期
           <Input type="date" fullWidth={false} value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="h-9 w-36" aria-label="从" />
           到
@@ -94,7 +94,7 @@ export function CostTab() {
           </Card>
 
           <Card className="p-4">
-            <div className="mb-2 flex items-center gap-2">
+            <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <span className="text-[14.5px] font-bold">项目毛利</span>
               <span className="text-[12.5px] text-ink-3">这段时间已结账的；销售额已减去分摊到这一项的券、会员折扣、优惠；没设用料的只有销售额</span>
             </div>

@@ -9,7 +9,7 @@ import { MAX_DINING_ZONES, TABLE_ZONES, type DiningAdmin, type DiningZonesAdmin,
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { checkDevicesOnce } from '../src/server/modules/devices';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 /** 只多开了「餐饮设置」的后勤账号 */
@@ -18,7 +18,6 @@ let mock: MockPrinter;
 let printerId: number;
 const table: Record<string, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const zones = async () => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body;
 const zoneOf = async (name: string) => (await zones()).zones.find((z) => z.name === name)!;
 const putZone = async (name: string, patch: { name?: string; active?: boolean; buffet?: boolean }, cookie = ctx.owner) => {

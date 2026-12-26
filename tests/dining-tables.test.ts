@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, mapItems, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -62,8 +63,7 @@ beforeAll(async () => {
     ['柠檬茶', '饮品', 1500],
     ['一次性拖鞋', '洗浴用品', 500],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   await mapItems(ctx, [
     { id: item['宫保鸡丁']!, stationId: station['热菜'] },
@@ -253,6 +253,9 @@ test('桌台结账与反结账', async ({ step }) => {
     expect(preview.members.map((x: { id: number }) => x.id)).toEqual([m.id]);
     const outsider = await pay([s.id], 4800, [{ method: 'wallet', memberId: other.id, amount: 4800, expectedSplit: { principal: 4800, bonus: 0 } }]);
     expect(outsider.body.error.code).toBe('WALLET_MEMBER_NOT_IN_CHECKOUT');
+    // 带押金编号的储值是团员离场时已经扣过、转到团队结账单的（CX103）；桌台没有这种，编了一个也不能免扣
+    const fake = await pay([s.id], 4800, [{ method: 'wallet', memberId: other.id, amount: 4800, expectedSplit: { principal: 4800, bonus: 0 }, depositNo: 'YJ20260101-0001' }]);
+    expect([fake.status, fake.body.error.code]).toEqual([409, 'DEPOSIT_CHANGED']);
     // 手牌结账的授权不能拿来结桌台
     const wrong = await authorize({ visitIds: [999999], amount: 800, reason: '抹零' });
     expect(wrong.status).toBe(200);

@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, waitForLockWaiters as lockWaiters, holdLock } from './helpers';
+import { frontdeskChecksOk } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -34,26 +35,10 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 /** 等到有 n 个会话在等锁，证明请求确实卡在预期的位置 */
-async function waitForLockWaiters(n: number) {
-  for (let i = 0; i < 100; i++) {
-    const [row] = await ctx.sql<{ n: number }[]>`
-      SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-    if (row!.n >= n) return;
-    await new Promise((r) => setTimeout(r, 30));
-  }
-  throw new Error(`等待 ${n} 个锁等待者超时`);
-}
+const waitForLockWaiters = (n: number) => lockWaiters(ctx.sql, n);
 
 /** 在单独连接里开一个事务持锁，返回释放函数 */
-async function hold(statement: (tx: typeof ctx.sql) => Promise<unknown>) {
-  const conn = await ctx.sql.reserve();
-  await conn.unsafe('BEGIN');
-  await statement(conn as unknown as typeof ctx.sql);
-  return async () => {
-    await conn.unsafe('ROLLBACK');
-    conn.release();
-  };
-}
+const hold = (statement: (tx: typeof ctx.sql) => Promise<unknown>) => holdLock(ctx.sql, statement);
 
 /** 占住今天某类单号的计数行：第一次拿到业务行的锁之后卡在取单号上 */
 const holdCounter = (docType: string) =>
@@ -76,11 +61,7 @@ async function race<T>(release: () => Promise<void>, first: () => Promise<T>, se
 const checkinBody = (tagCode: string, extra: Record<string, unknown> = {}) => ({ clientKey: randomUUID(), guests: [{ tagCode, zone: 'male', ...extra }] });
 const openOnTag = async (code: string) =>
   (await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${code} AND v.status = 'open'`)[0]!.n;
-const selfCheck = async () => {
-  for (const k of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) {
-    expect(k.ok, `${k.label}：${k.detail}`).toBe(true);
-  }
-};
+const selfCheck = () => frontdeskChecksOk(ctx);
 
 test('同一编号同时提交两次：后到的那次返回第一次的结果', async ({ step }) => {
   await step('接待：只发一张牌，两次拿到同一来访（不提示手牌已在店）', async () => {

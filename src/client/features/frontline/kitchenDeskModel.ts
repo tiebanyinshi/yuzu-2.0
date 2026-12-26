@@ -8,6 +8,7 @@
 //   ⑧ 没有桌号的菜也进传菜口：一张手牌、一个房间一格；⑨ 水吧、果吧不在档口屏（用吧台页）。
 // 8.3.24 照旧版补的（docs/FRONTLINE_MERGE.md 第 4 节第 2 步，docs/FRONTLINE_KITCHEN.md 第 7 节）：「全部档口」、新单高亮、
 // 传菜口 F6 上菜（只有点单权限的也能上）、水吧果吧的档口提示去吧台。
+import { readPref, savePref } from './devicePref';
 import { kitchenElapsed, type KitchenBoard, type KitchenItem, type KitchenPartItem, type KitchenStation, type KitchenStatus, type MenuDish } from '@shared/dining';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { toHalfWidth } from '@shared/halfwidth';
@@ -383,13 +384,9 @@ export type DeskTab = number | 'all' | 'every' | 'cfg';
 export type Screen = 'station' | 'pass';
 
 export function loadTab(): DeskTab {
-  try {
-    const v = Number(localStorage.getItem(STATION_PREF));
-    if (Number.isInteger(v) && v > 0) return v;
-    return localStorage.getItem(EVERY_PREF) ? 'every' : 'all';
-  } catch {
-    return 'all';
-  }
+  const v = Number(readPref(STATION_PREF));
+  if (Number.isInteger(v) && v > 0) return v;
+  return readPref(EVERY_PREF) ? 'every' : 'all';
 }
 export function saveTab(t: DeskTab) {
   if (t === 'cfg') return;
@@ -402,20 +399,8 @@ export function saveTab(t: DeskTab) {
     // 存不了只是不记住
   }
 }
-export function loadScreen(): Screen {
-  try {
-    return localStorage.getItem(SCREEN_PREF) === 'pass' ? 'pass' : 'station';
-  } catch {
-    return 'station';
-  }
-}
-export function saveScreen(s: Screen) {
-  try {
-    localStorage.setItem(SCREEN_PREF, s);
-  } catch {
-    // 存不了只是不记住
-  }
-}
+export const loadScreen = (): Screen => (readPref(SCREEN_PREF) === 'pass' ? 'pass' : 'station');
+export const saveScreen = (s: Screen) => savePref(SCREEN_PREF, s);
 
 /** 页签：总控 →（两个档口以上时）全部档口 → 各档口 → 设置；只有一个档口时「全部档口」就是它，不另列（照旧版） */
 export const deskTabs = (stations: readonly KitchenStation[]): DeskTab[] => ['all', ...(stations.length > 1 ? (['every'] as const) : []), ...stations.map((s) => s.id), 'cfg'];

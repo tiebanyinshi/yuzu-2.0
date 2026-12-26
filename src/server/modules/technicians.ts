@@ -29,13 +29,13 @@ import {
   type TechnicianReport,
   type TechnicianRules,
 } from '@shared/technicians';
-import { isUniqueViolation, type Db } from '../db';
+import type { Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { badRequest, conflict, notFound } from '../lib/errors';
 import { pricesColumn } from './pricing';
+import { auditOp } from '../lib/op-audit';
 import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk/common';
 import { wakeGuestMassageCatalogWatchers } from './guest-massage-live';
@@ -44,6 +44,7 @@ import { loadClockroomRules, lockQueue, queueSnapshot, signOutOnDeactivate } fro
 import { saveRuleSetting } from '../lib/rule-settings';
 import { settingRow, type SettingSource } from '../lib/store-settings';
 import { currentStoreId, storeIn } from '../lib/store-context';
+import { takenAs } from '../lib/taken';
 import { maskPhone } from '@shared/mask';
 
 export async function loadTechnicianRules(db: SettingSource): Promise<TechnicianRules> {
@@ -385,8 +386,8 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
     const t = parse(NewTechnicianInput, req.body);
     await assertKind(sql, t.kind);
     const extraKinds = await cleanExtraKinds(sql, t.kind ?? '', t.extraKinds ?? []);
-    try {
-      await sql.begin(async (tx) => {
+    await sql
+      .begin(async (tx) => {
         const skillItemIds = await skillItemIdsOf(tx, t.skills, t.skillItemIds ?? []);
         const [row] = await tx<{ id: number }[]>`
           INSERT INTO technicians (tech_no, name, gender, grade, skills, skill_item_ids, active, sort_order, note, created_by, nickname, kind, extra_kinds, hired_on, phone,
@@ -395,19 +396,14 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
                   ${t.nickname ?? ''}, ${t.kind ?? ''}, ${extraKinds}::text[], ${t.hiredOn ?? null}, ${t.phone ?? ''}, ${t.heightCm ?? null}, ${t.weightKg ?? null}, ${t.star ?? null}, ${t.listed ?? true},
                   ${t.intro ?? ''}, ${t.skillTags ?? []}::text[], ${t.customerVisible ?? false})
           RETURNING id`;
-        await writeAudit(tx, {
-          staffId: req.actor.id,
+        await auditOp(tx, req, {
           action: 'technician_saved',
           targetType: 'technician',
           targetId: row!.id,
           detail: { ...t, extraKinds, skillItemIds, listed: t.listed ?? true, phone: t.phone ? maskPhone(t.phone) : '', summary: `新建技师 ${describeTechnician(t)}` },
-          ip: req.ip,
         });
-      });
-    } catch (error) {
-      if (isUniqueViolation(error)) throw conflict('TECH_NO_TAKEN', `工号 ${t.techNo} 已有技师在用（停用的也算），请换一个工号`);
-      throw error;
-    }
+      })
+      .catch(takenAs(null, () => conflict('TECH_NO_TAKEN', `工号 ${t.techNo} 已有技师在用（停用的也算），请换一个工号`)));
     return technicianAdmin(sql);
   });
 
@@ -457,8 +453,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
                listed = ${listed}, intro = ${facing.intro}, skill_tags = ${facing.skillTags}::text[], customer_visible = ${facing.customerVisible},
                staff_id = ${deactivating ? null : before.staffId}, updated_at = now()
         WHERE id = ${id}`;
-      await writeAudit(tx, {
-        staffId: req.actor.id,
+      await auditOp(tx, req, {
         action: 'technician_saved',
         targetType: 'technician',
         targetId: id,
@@ -489,7 +484,6 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
           after: { ...t, ...extra, extraKinds, ...profile, ...facing, skillItemIds, listed, phone: profile.phone ? maskPhone(profile.phone) : '' },
           summary: `修改技师 ${describeTechnician({ ...t, listed, techNo: before.techNo })}`,
         },
-        ip: req.ip,
       });
     });
     wakeGuestMassageCatalogWatchers();
@@ -514,13 +508,11 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
       for (const r of rows) {
         if (r.grade === grade) continue;
         await tx`UPDATE technicians SET grade = ${grade}, updated_at = now() WHERE id = ${r.id}`;
-        await writeAudit(tx, {
-          staffId: req.actor.id,
+        await auditOp(tx, req, {
           action: 'technician_saved',
           targetType: 'technician',
           targetId: Number(r.id),
           detail: { name: r.name, before: { grade: r.grade }, after: { grade }, summary: `批量改等级：${r.techNo} 号 ${r.name} ${gradeName(r.grade)} → ${gradeName(grade)}` },
-          ip: req.ip,
         });
       }
     });
@@ -559,8 +551,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
       if (on.length) await tx`UPDATE service_items SET technician_required = true, updated_at = now() WHERE id IN ${tx(on)}`;
       if (off.length) await tx`UPDATE service_items SET technician_required = false, updated_at = now() WHERE id IN ${tx(off)}`;
       const names = (list: number[]) => rows.filter((r) => list.includes(r.id)).map((r) => r.name);
-      await writeAudit(tx, {
-        staffId: req.actor.id,
+      await auditOp(tx, req, {
         action: 'items_technician_updated',
         targetType: 'item',
         detail: {
@@ -568,7 +559,6 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
           notRequired: names(off),
           summary: [on.length ? `需要技师：${names(on).join('、')}` : '', off.length ? `不需要技师：${names(off).join('、')}` : ''].filter(Boolean).join('；'),
         },
-        ip: req.ip,
       });
     });
     return { updated: items.length };

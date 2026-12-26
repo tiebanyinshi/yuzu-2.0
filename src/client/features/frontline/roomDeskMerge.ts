@@ -2,6 +2,7 @@
  * 8.3.23 换到原地址之前补的（docs/FRONTLINE_MERGE.md 第 3 节「房态」，验收在 docs/FRONTLINE_ROOMS.md 第 2.10 节）：不带界面的小工具。
  * 规矩照柚子旧版房态（8.3.23 删了）：登记框的开始时间、派对房开单、点单面板与点单记录，这里只做挑选与写法。
  */
+import { readPref, savePref } from './devicePref';
 import type { BoardTechnician } from '@shared/clockroom';
 import { OUTLET_VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import type { Permission } from '@shared/permissions';
@@ -291,21 +292,8 @@ export function hotelStateTargets(h: Pick<RoomBoardRoom, 'housekeeping' | 'stay'
 // ── 房号排序（R-18）：记在这台设备上，与旧版房态同一个键（8.1.40）；存不进、读不出时按默认（从小到大） ──
 
 const ROOM_ORDER_PREF = 'yuzu.roomCenter.order';
-export function readRoomOrder(): RoomOrder {
-  try {
-    return localStorage.getItem(ROOM_ORDER_PREF) === 'desc' ? 'desc' : 'asc';
-  } catch {
-    return 'asc';
-  }
-}
-export function saveRoomOrder(v: RoomOrder) {
-  try {
-    if (v === 'asc') localStorage.removeItem(ROOM_ORDER_PREF);
-    else localStorage.setItem(ROOM_ORDER_PREF, v);
-  } catch {
-    /* 存不进只影响下次打开 */
-  }
-}
+export const readRoomOrder = (): RoomOrder => (readPref(ROOM_ORDER_PREF) === 'desc' ? 'desc' : 'asc');
+export const saveRoomOrder = (v: RoomOrder) => savePref(ROOM_ORDER_PREF, v === 'asc' ? null : v);
 
 // ── 按预约入住（R-20）：预约页「去开房」带 ?booking=（照旧版房态：已到店、没入住的客房预约） ──
 

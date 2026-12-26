@@ -11,14 +11,16 @@ import { SHOP_CUSTOM_UNITS } from '@shared/shop';
 import type { ImageRef, MallCustomSpec } from '@shared/requests';
 import type { MallRequest } from '@shared/mall';
 import { MALL_TERMINATION_STATUS_LABELS, MALL_VERSION_MODE_LABELS, type MallFixField, type MallFixItem, type MallVersion } from '@shared/mall-fix';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { api, errorMessage } from '../../lib/api';
+import { useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { formatDateTime } from '../../lib/utils';
 import { ImagePicker } from '../../components/Images';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Textarea } from '../../components/ui';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { AreaField } from '../inventory/formParts';
 
 const imageRef = (id: number): ImageRef => ({ id, url: `/api/erp/images/${id}` });
 
@@ -207,38 +209,31 @@ export function TerminateButton({ r, onDone, size = 'sm' }: { r: MallRequest; on
   const pending = useErpRecorded(['mall_terminate']).some((op) => op.staffId === session.staff.id && op.url === url);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { submit, busy } = useErpSubmit('mall_terminate', {
+    mine: true,
+    onUnsure: () => {
+      void qc.invalidateQueries({ queryKey: ['shop'] });
+      setOpen(false);
+    },
+  });
   if (!r.can.terminate) return null;
   const direct = r.can.terminate === 'direct';
   // 与补资料同一套「结果待确认」：本机先记下编号与内容、读回核对再发（记不下不发）；超时、断网、服务器出错不当成没终止，
   // 在页面顶部查回、原样重提或确认作废
   const send = async () => {
-    setBusy(true);
-    const key = uuid();
-    try {
-      const res = await sendErpOp<{ result: 'terminated' | 'pending'; request: MallRequest }>({
-        key,
-        type: 'mall_terminate',
-        method: 'POST',
-        url,
-        body: { clientKey: key, reason: reason.trim() },
-        summary: `${direct ? '终止申购' : '申请终止申购'} · ${r.docNo}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      void qc.invalidateQueries({ queryKey: ['shop'] });
-      toast(res.result === 'terminated' ? { tone: 'success', title: '已终止这张申购', body: '已发配的记录照旧留着' } : { tone: 'info', title: '已申请终止', body: '等部门负责人或供应链 BP 确认' });
-      setOpen(false);
-      onDone(res.request);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '终止结果待确认', body: '回复没收到，可能已经提交：记录留在本机，请在页面顶部查回、原样重提或确认作废' });
+    await submit<{ result: 'terminated' | 'pending'; request: MallRequest }>({
+      url,
+      body: { reason: reason.trim() },
+      summary: `${direct ? '终止申购' : '申请终止申购'} · ${r.docNo}`,
+      ok: (res) => {
         void qc.invalidateQueries({ queryKey: ['shop'] });
+        toast(res.result === 'terminated' ? { tone: 'success', title: '已终止这张申购', body: '已发配的记录照旧留着' } : { tone: 'info', title: '已申请终止', body: '等部门负责人或供应链 BP 确认' });
         setOpen(false);
-      } else toast({ tone: 'error', title: '没有终止', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+        onDone(res.request);
+      },
+      unsure: { tone: 'info', title: '终止结果待确认', body: '回复没收到，可能已经提交：记录留在本机，请在页面顶部查回、原样重提或确认作废' },
+      failed: (message) => toast({ tone: 'error', title: '没有终止', body: message }),
+    });
   };
   return (
     <>
@@ -262,17 +257,7 @@ export function TerminateButton({ r, onDone, size = 'sm' }: { r: MallRequest; on
           </>
         }
       >
-        <Field label="终止原因" htmlFor="terminate-reason">
-          <Textarea
-            id="terminate-reason"
-            rows={3}
-            maxLength={200}
-            value={reason}
-            placeholder="例如：活动取消，不用做了"
-            onChange={(e) => setReason(e.target.value)}
-            data-testid="shop-terminate-reason"
-          />
-        </Field>
+        <AreaField label="终止原因" id="terminate-reason" rows={3} maxLength={200} value={reason} onValue={setReason} placeholder="例如：活动取消，不用做了" data-testid="shop-terminate-reason" />
       </Dialog>
     </>
   );
@@ -283,36 +268,24 @@ function DecideTermination({ r, onDone }: { r: MallRequest; onDone: (next: MallR
   const qc = useQueryClient();
   const session = useSession();
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { submit: send, busy } = useErpSubmit('mall_terminate', { mine: true, onUnsure: () => void qc.invalidateQueries({ queryKey: ['shop'] }) });
   const url = `/api/erp/shop/requests/${r.id}/terminate/decide`;
   // 本机还有一笔确认 / 驳回没确认结果（Codex 审查）：先在页面顶部查回、原样重提或确认作废
   const pending = useErpRecorded(['mall_terminate']).some((op) => op.staffId === session.staff.id && op.url === url);
   // 与申请终止同一套「结果待确认」；带上看到的那一次申请的时间，提单人之后又申请了的服务端拒绝，不会落到新申请上
   const decide = async (approve: boolean) => {
-    setBusy(true);
-    const key = uuid();
-    try {
-      const res = await sendErpOp<{ result: 'terminated' | 'declined'; request: MallRequest }>({
-        key,
-        type: 'mall_terminate',
-        method: 'POST',
-        url,
-        body: { clientKey: key, expectedRequestedAt: r.termination?.requestedAt ?? '', approve, note: note.trim() },
-        summary: `${approve ? '确认终止' : '驳回终止申请'} · ${r.docNo}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      void qc.invalidateQueries({ queryKey: ['shop'] });
-      toast({ tone: 'success', title: approve ? '已确认终止' : '已驳回终止申请' });
-      onDone(res.request);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '处理结果待确认', body: '回复没收到，可能已经处理：记录留在本机，请在页面顶部查回、原样重提或确认作废' });
+    await send<{ result: 'terminated' | 'declined'; request: MallRequest }>({
+      url,
+      body: { expectedRequestedAt: r.termination?.requestedAt ?? '', approve, note: note.trim() },
+      summary: `${approve ? '确认终止' : '驳回终止申请'} · ${r.docNo}`,
+      ok: (res) => {
         void qc.invalidateQueries({ queryKey: ['shop'] });
-      } else toast({ tone: 'error', title: '没有处理', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+        toast({ tone: 'success', title: approve ? '已确认终止' : '已驳回终止申请' });
+        onDone(res.request);
+      },
+      unsure: { tone: 'info', title: '处理结果待确认', body: '回复没收到，可能已经处理：记录留在本机，请在页面顶部查回、原样重提或确认作废' },
+      failed: (message) => toast({ tone: 'error', title: '没有处理', body: message }),
+    });
   };
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">

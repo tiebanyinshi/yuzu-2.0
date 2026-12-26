@@ -10,7 +10,7 @@ import { requestStatusLabel, type PurchaseRequest, type RequestsList } from '../
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -19,7 +19,6 @@ let requester: string;
 let supplierId: number;
 let mat: { id: number; name: string };
 let other: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 
 const list = async (qs = '') => (await api(ctx.app, buyer, 'GET', `/api/erp/requests${qs}`)).body as RequestsList;
 const detail = async (id: number) => (await api(ctx.app, buyer, 'GET', `/api/erp/requests/${id}`)).body as PurchaseRequest;

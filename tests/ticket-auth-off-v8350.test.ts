@@ -16,14 +16,13 @@ import type { Actor } from '../src/server/lib/context';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { buildDailyRecon } from '../src/server/ops/recon';
 import { createStaff } from '../src/server/modules/staff';
-import { api, PASSWORD, setup, type TestContext } from './helpers';
+import { api, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 const H = 3_600_000;
 let ctx: TestContext;
 let tickets: Record<string, number>;
 let today: string;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const authorize = (purpose: string, scope: unknown) => api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', { username: 'duty', password: PASSWORD, purpose, scope });
 const auditOf = (action: string, targetId: number) =>
   ctx.sql<{ detail: Record<string, unknown> }[]>`SELECT detail FROM audit_logs WHERE action = ${action} AND target_id = ${String(targetId)} ORDER BY id`;

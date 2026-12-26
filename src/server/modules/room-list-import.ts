@@ -22,28 +22,28 @@ import {
   type RoomListScope,
 } from '@shared/room-list-import';
 import type { RoomPriceTableView } from '@shared/room-groups';
-import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE } from '@shared/spaces';
+import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, ROOM_UNLINK_HINT } from '@shared/spaces';
 import type { Db } from '../db';
 import { guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
-import { attachment } from '../lib/csv';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
+import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { listTemplate } from '../lib/list-template';
 import { readSheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
+import { xlsxReply } from '../lib/xlsx-reply';
 import { erpOpAbandoned } from './erp-ops';
+import { bedCodeReason, bedCodesTaken, roomNoIn } from './room-codes';
 import { loadRoomPriceTable, recordRoomPriceChange } from './room-price-table';
 import { busySpaceIds } from './room-types';
 import { loadFloorsZones, resolveArea, type FloorRow, type ZoneRow } from './space-import-zones';
 import { lockLedger } from './spaces';
+import { assertImportStore, priorSpaceImport } from './space-import-op';
 import { lockCategories } from './table-types';
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const FileFields = {
   fileName: z.string('请选择文件').trim().min(1, '请选择文件').max(200, '文件名太长'),
@@ -132,7 +132,7 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
   const spaceRows = codes.length
     ? await db<SpaceRow[]>`
         SELECT id, coalesce(bed_no, code) AS code, active, deleted_at, floor_id, zone_id, room_category_id, business_type, capacity, display_name, name_en, note
-        FROM spaces WHERE store_id = ${currentStoreId()} AND coalesce(bed_no, code) IN ${db(codes)}`
+        FROM spaces WHERE ${roomNoIn(db, codes)}`
     : [];
   const spaces = new Map(
     spaceRows.map((s) => [
@@ -221,6 +221,14 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
     });
   }
 
+  // 新建的房号是某张床位的空间编码：照写会撞上空间编码唯一索引，导入回 500（与价格表导入同一条，room-codes.ts）
+  const fresh = planned.filter((p) => p.action === 'create');
+  for (const [code, bedNo] of await bedCodesTaken(
+    db,
+    fresh.map((p) => p.src.code),
+  ))
+    blocked.push({ code, row: fresh.find((p) => p.src.code === code)!.src.row, reason: bedCodeReason(code, bedNo) });
+
   // sync 模式：room 按涉及的房型清理；lobby / leisure 按涉及的 business_type 清理表外多余编号
   const removed: PlanState['removed'] = [];
   if (f.mode === 'sync') {
@@ -267,7 +275,8 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
   const busy = checkBusyIds.length ? await busySpaceIds(db, deps, checkBusyIds) : new Set<number>();
 
   const touchedSpaceIds = [...new Set([...planned.filter((p) => p.space).map((p) => p.space!.id), ...removed.map((r) => r.spaceId)])];
-  const hotelRooms = touchedSpaceIds.length ? await db<{ spaceId: number; roomNo: string }[]>`SELECT space_id, room_no FROM rooms WHERE active AND space_id IN ${db(touchedSpaceIds)}` : [];
+  // 停用着、还挂着空间的客房房间一样挡（JG63，与价格表同一条）
+  const hotelRooms = touchedSpaceIds.length ? await db<{ spaceId: number; roomNo: string }[]>`SELECT space_id, room_no FROM rooms WHERE space_id IN ${db(touchedSpaceIds)}` : [];
   const hotelBySpace = new Map(hotelRooms.map((r) => [Number(r.spaceId), r.roomNo]));
 
   for (const p of planned) {
@@ -278,14 +287,14 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
     if (p.space && (p.action === 'move' || p.action === 'restore' || btChanged)) {
       const roomNo = hotelBySpace.get(p.space.id);
       if (roomNo && p.targetBusinessType !== ROOM_BUSINESS_TYPE) {
-        blocked.push({ code: p.src.code, row: p.src.row, reason: `${p.src.code} 挂着客房房间「${roomNo}」，不能移出客房类型` });
+        blocked.push({ code: p.src.code, row: p.src.row, reason: `${p.src.code} 挂着客房房间「${roomNo}」，不能移出客房类型：${ROOM_UNLINK_HINT}` });
       }
     }
   }
   for (const r of removed) {
     if (busy.has(r.spaceId)) blocked.push({ code: r.code, row: 0, reason: `${r.code} 有人在用，不能去掉` });
     const roomNo = hotelBySpace.get(r.spaceId);
-    if (roomNo) blocked.push({ code: r.code, row: 0, reason: `${r.code} 挂着客房房间「${roomNo}」，不能直接去掉（请先在客房里停用或解除挂接）` });
+    if (roomNo) blocked.push({ code: r.code, row: 0, reason: `${r.code} 挂着客房房间「${roomNo}」，不能直接去掉：${ROOM_UNLINK_HINT}` });
   }
 
   const created = planned
@@ -330,16 +339,10 @@ export async function previewRoomListImport(deps: Deps, raw: unknown): Promise<R
 
 export async function applyRoomListImport(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ replayed: boolean; table: RoomPriceTableView; summary: string }> {
   const f = parse(ApplyInput, raw);
-  if (f.storeId !== undefined && f.storeId !== currentStoreId()) throw conflict('STORE_MISMATCH', '这次导入是在另一家门店提交的：请切回原来的门店再查回或重提');
+  assertImportStore(f.storeId);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
-  const write = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seenOp] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seenOp) {
-      if (seenOp.opType !== 'space_import' || seenOp.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { replayed: true, summary: '这份《房间列表》之前已经导入过了' };
-    }
+  const write = await withTx(deps.sql, async (tx) => {
+    if ((await priorSpaceImport(tx, f.clientKey, [requestHash])) !== null) return { replayed: true, summary: '这份《房间列表》之前已经导入过了' };
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
     await lockLedger(tx);
     await lockCategories(tx);
@@ -459,8 +462,7 @@ export function registerRoomListImportRoutes(app: FastifyInstance, deps: Deps): 
   const bodyLimit = 4 * 1024 * 1024;
   app.get('/api/admin/room-price-table/room-list/template', { preHandler: admin }, async (req, reply) => {
     const scope: RoomListScope = parse(TemplateQuery, req.query ?? {}).kind ?? 'room';
-    attachment(reply, ROOM_LIST_SCOPE_META[scope].fileName, XLSX_TYPE);
-    return reply.send(listTemplate(ROOM_LIST_COLUMNS, ROOM_LIST_NOTES, 165));
+    return xlsxReply(reply, ROOM_LIST_SCOPE_META[scope].fileName, listTemplate(ROOM_LIST_COLUMNS, ROOM_LIST_NOTES, 165));
   });
   app.post('/api/admin/room-price-table/room-list/preview', { preHandler: admin, bodyLimit }, async (req) => previewRoomListImport(deps, req.body));
   app.post('/api/admin/room-price-table/room-list/import', { preHandler: admin, bodyLimit }, async (req, reply) => {

@@ -15,6 +15,7 @@ import { Badge, Button, Card, Field, Input, Select, Skeleton } from '../../compo
 import { AdminPage } from './AdminShell';
 import { AiRulesCard } from '../ai/AiRulesCard';
 import { PayReconcileCard } from './PayReconcileCard';
+import { optionList } from './formParts';
 
 interface KindInfo {
   kind: string;
@@ -164,11 +165,7 @@ export function IntegrationsSection() {
             <span className="flex-1" />
             <Select value={kind} fullWidth={false} className="h-9 w-48" onChange={(e) => setKind(e.target.value)} aria-label="哪一样">
               <option value="">全部</option>
-              {(info.data?.kinds ?? []).map((k) => (
-                <option key={k.kind} value={k.kind}>
-                  {k.label}
-                </option>
-              ))}
+              {optionList(info.data?.kinds ?? [], (k) => [k.kind, k.label])}
             </Select>
             <label className="flex items-center gap-1 text-[13px]">
               <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={failed} onChange={(e) => setFailed(e.target.checked)} />

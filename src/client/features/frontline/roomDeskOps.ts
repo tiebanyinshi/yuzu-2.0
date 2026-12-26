@@ -37,7 +37,6 @@ import { api } from '../../lib/api';
 import { formatDateTime, formatTime } from '../../lib/utils';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { roomUrl, type useRoomAction } from './roomQueries';
-import type { useAsk } from './deskKit';
 import { stateTargets } from './roomDeskMerge';
 import type { RoomHolds } from './roomDeskHolds';
 import type { TechPick } from './techHolds';
@@ -72,17 +71,16 @@ import {
   partyNotOpen,
   partyOpen,
   priceFor,
-  REPAIR_CHOICES,
+  askRepairUntil,
   roomName,
   rotationQueue,
   techLabel,
   tierAsked,
   tierLabel,
   type GuestSession,
+  type RoomTalk,
 } from './roomDeskModel';
 import { askChangeItemWait, findItemForAsk, pickRoomForChangeItem } from './roomDeskChangeRoom';
-
-type Kit = ReturnType<typeof useAsk>;
 
 /** 开始计费时说一句撤销的规矩（FJ13） */
 const FEE_REVOKE_HINT = `开错了 ${FEE_REVOKE_MINUTES} 分钟内能撤销计费，超过要值班经理（或当场授权）`;
@@ -98,8 +96,7 @@ const AMEND_SUB: Record<AmendKind, string> = {
 type BillOp = ReturnType<typeof useFrontdeskOp<RoomCenterBoard | true>>;
 type RoomAct = ReturnType<typeof useRoomAction>;
 
-export interface RoomOpsCtx {
-  kit: Kit;
+export interface RoomOpsCtx extends RoomTalk {
   /** 先占住（防并发 BK19）：开房、换房、停用问的这一会儿替自己占着这间 */
   holds: RoomHolds;
   board: RoomCenterBoard | undefined;
@@ -117,9 +114,6 @@ export interface RoomOpsCtx {
   stateAct: RoomAct;
   can: (p: Permission) => boolean;
   now: number;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
   refresh: (b?: RoomCenterBoard | null) => void;
   refetchClock: () => void;
   /** 开始一单「同房加人」：手牌、项目照登记，房间就是这一间 */
@@ -1174,22 +1168,8 @@ export function useRoomOps(c: RoomOpsCtx) {
       placeholder: '原因',
     });
     if (!reasonOk(reason)) return;
-    const v = await kit.askFor({
-      title: `预计多久修好 · ${roomName(r)}`,
-      prompt: '按数字选一档，或输小时数（12）、天数（2天）',
-      options: REPAIR_CHOICES.map((x) => ({
-        label: x.label,
-        sub: `预计 ${formatDateTime(c.now + x.hours * 3_600_000)}`,
-        value: String(x.hours),
-      })),
-      placeholder: '12 或 2天',
-    });
-    if (v === null) return;
-    const m = v.trim().match(/^(\d+(?:\.\d+)?)\s*(天|d)?$/i);
-    if (!m) return no('输小时数（12）或天数（2天），或按数字选一档');
-    const hours = Number(m[1]) * (m[2] ? 24 : 1);
-    if (!(hours > 0) || hours > 365 * 24) return no('预计时间要比现在晚、一年以内');
-    const expectedAt = new Date(c.now + hours * 3_600_000);
+    const expectedAt = await askRepairUntil(kit, roomName(r), () => c.now, no);
+    if (!expectedAt) return;
     const ok = await c.stateAct.run('maintenance', { reason: reason.trim(), expectedAt: expectedAt.toISOString(), expectedVersion: r.version }, `维修 ${r.code}：${reason.trim()}`);
     if (ok) say(`${roomName(r)}设为维修：${reason.trim()}`, `预计 ${formatDateTime(expectedAt)} 修好；过了还没恢复会标红。修好以后选中它回车恢复使用`, r.key);
   };

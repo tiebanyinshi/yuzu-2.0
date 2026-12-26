@@ -4,21 +4,23 @@
 
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, Tags, X } from 'lucide-react';
+import { Plus, Tags, X } from 'lucide-react';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { LEAVE_TYPE_LABELS, matchesTechnician, MAX_TECH_KIND, MAX_TECH_KINDS, shiftTimeText, type RosterTechnician, type TechnicianAdminView } from '@shared/technician-admin';
 import { gradeName, skillsLimited, skillsText } from '@shared/technicians';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice } from '../../components/ui';
 import { techViewKey, useTechAdminRefresh } from './queries';
 import { TechnicianDialog } from './TechnicianDialog';
 import { GradeMigration } from './GradeMigration';
 import { PhoneReveal, StaffLinkDialog } from './StaffLink';
+import { TechnicianSearch } from './TechnicianSearch';
 
 /** 宽屏上排成表格的列：工号、名字、类型、等级、可做项目、组别、入职、状态、操作 */
 const COLUMNS = 'lg:grid lg:grid-cols-[56px_minmax(130px,1.1fr)_84px_64px_minmax(120px,1.4fr)_minmax(72px,0.7fr)_104px_minmax(132px,1fr)_minmax(72px,auto)] lg:items-center lg:gap-x-3';
@@ -41,19 +43,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
   return (
     <Card className="p-5" data-testid="tech-roster">
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-0 flex-1 basis-60">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
-          <Input
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="搜姓名、工号、花名，或拼音首字母"
-            aria-label="搜索技师"
-            className="pl-10"
-            maxLength={20}
-            inputMode="search"
-            data-testid="tech-roster-search"
-          />
-        </div>
+        <TechnicianSearch value={text} onChange={setText} className="min-w-0 flex-1 basis-60" testId="tech-roster-search" />
         {view.canManage && (
           <>
             <Button size="lg" variant="secondary" icon={<Tags className="size-4" />} onClick={() => setEditingKinds(true)} data-testid="tech-kinds-edit">
@@ -204,8 +194,7 @@ function KindsDialog({ open, kinds, onClose }: { open: boolean; kinds: string[];
   const refresh = useTechAdminRefresh();
   const [list, setList] = useState<string[]>(kinds);
   const [draft, setDraft] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit } = useSubmit();
   useResetOnOpen(open, () => {
     setList(kinds);
     setDraft('');
@@ -220,20 +209,13 @@ function KindsDialog({ open, kinds, onClose }: { open: boolean; kinds: string[];
   };
   const dirty = JSON.stringify(list) !== JSON.stringify(kinds);
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const save = () =>
+    submit(async () => {
       qc.setQueryData(techViewKey, await api.put<TechnicianAdminView>('/api/technician-admin/kinds', { kinds: list }));
       refresh();
       toast({ tone: 'success', title: '技师类型的清单已保存' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   return (
     <Dialog
@@ -242,14 +224,9 @@ function KindsDialog({ open, kinds, onClose }: { open: boolean; kinds: string[];
       title="技师类型的清单"
       description="名册里选类型、钟房按类型筛选都按这份清单。去掉一个类型不影响已经设成它的技师（照旧显示，可以再改）。"
       footer={
-        <>
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!dirty || list.length === 0} onClick={save} data-testid="tech-kinds-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!dirty || list.length === 0} onClick={save} data-testid="tech-kinds-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="flex flex-wrap gap-1.5" data-testid="tech-kinds-list">

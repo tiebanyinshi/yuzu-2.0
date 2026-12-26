@@ -4,7 +4,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { Download, FileUp } from 'lucide-react';
+import { FileUp } from 'lucide-react';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import { ROOM_PRICE_FILE } from '@shared/room-price-sheet';
 import { ROOM_SOURCE_LABELS, type RoomCategoriesAdmin } from '@shared/room-center';
@@ -16,6 +16,7 @@ import { FeeConvertDialog } from './RoomFeeConvertDialog';
 import { FeePlanDialog } from './RoomFeePlanDialog';
 import { FeeTryDialog } from './RoomFeeTryDialog';
 import { feeCell, priceRows, type PriceRow } from './roomFeePlanDraft';
+import { ExportLink } from './formParts';
 
 const KEY = ['admin', 'room-categories'] as const;
 
@@ -71,11 +72,9 @@ export function RoomPriceOverviewCard() {
         <SectionTitle>价格总览</SectionTitle>
         <div className="flex flex-wrap items-center gap-2">
           {/* 《房间与房价》（2f）：导出这一份，改好在「导入导出」导回来 */}
-          <a href="/api/admin/room-categories/price-sheet" download={ROOM_PRICE_FILE} data-testid="room-price-export">
-            <Button size="sm" variant="ghost" icon={<Download className="size-4" />}>
-              导出《房间与房价》
-            </Button>
-          </a>
+          <ExportLink href="/api/admin/room-categories/price-sheet" file={ROOM_PRICE_FILE} testId="room-price-export">
+            导出《房间与房价》
+          </ExportLink>
           <Link to={`${ADMIN_SECTIONS.rooms.path}/import`} data-testid="room-price-import">
             <Button size="sm" variant="ghost" icon={<FileUp className="size-4" />}>
               导入

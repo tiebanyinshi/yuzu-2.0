@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { GroupBookingDetail, GroupPackage, GroupPackageOptions, VisitTeamCard } from '@shared/group-reception';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -20,7 +21,6 @@ let list = 0;
 let pkgId = 0;
 let plainPkgId = 0;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const message = (r: { body: unknown }) => (r.body as { error?: { message: string } }).error?.message ?? '';
 const savePkg = (body: object, id?: number) => api<GroupPackage[]>(ctx.app, ctx.owner, id ? 'PUT' : 'POST', id ? `/api/group-packages/${id}` : '/api/group-packages', body);
 const pkgOf = async (id: number) => (await api<GroupPackage[]>(ctx.app, ctx.owner, 'GET', '/api/group-packages?all=1')).body.find((p) => p.id === id)!;
@@ -54,8 +54,7 @@ const put = (b: GroupBookingDetail, patch: object) =>
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'D', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足底', category: '足疗', price: 9800 });
-  foot = a.body.items.find((i: { name: string }) => i.name === '足底').id;
+  foot = await addItem(ctx, { name: '足底', category: '足疗', price: 9800 });
   const opts = (await api<GroupPackageOptions>(ctx.app, ctx.owner, 'GET', '/api/group-packages/options')).body;
   ticket = { id: opts.ticketTypes[0]!.id, price: opts.ticketTypes[0]!.price12h! };
   list = ticket.price + 2 * 9800;

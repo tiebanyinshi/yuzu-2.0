@@ -225,38 +225,9 @@ export type AskTagFn = (kind: TagAskKind, a: Omit<Ask, 'resolve'>, codes?: reado
 
 /**
  * 数字键动作先等一下再做：键盘式读卡器打卡号时，前几个字（慢的读卡器整串）会先进页面，客人卡开着时 1–9 是卡上的动作、
- * 就地问一句有选项时 1–9 是选哪一项——卡号里的数字会把动作按下去。等这么久里又来了字（读卡器的下一个字，或者读卡器的回车被认出来），
+ * 就地问一句有选项时 1–9 是选哪一项——卡号里的数字会把动作按下去（roomDeskModel 的 createDigitHold）。等这么久里又来了字（读卡器的下一个字，或者读卡器的回车被认出来），
  * 这一下就不算；人按一个数字键只是晚一点点才动。比 deskCard 认慢读卡器的字符间隔（120 毫秒）稍长。
  * 「又来了字」要在 window 捕获阶段、抢在 deskCard 之前看（IssueDeskPage 的 useSwipeGuardCancel）：deskCard 从一串的第 4 个字起就拦下，
  * 页面自己的监听收不到，读卡器 17–50 毫秒一个字时回车要在第 3 个字后约 200 毫秒才来，只靠回车取消就晚了（审稿 2026-12-01）
  */
 export const SWIPE_GUARD_MS = 140;
-
-export function createKeyGuard(ms = SWIPE_GUARD_MS) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let run: (() => void) | null = null;
-  const take = () => {
-    clearTimeout(timer);
-    timer = undefined;
-    const r = run;
-    run = null;
-    return r;
-  };
-  return {
-    /** 等 ms 再做 fn（替掉还没做的那一下） */
-    defer(fn: () => void) {
-      take();
-      run = fn;
-      timer = setTimeout(() => take()?.(), ms);
-    },
-    /** 不做了（读卡器的字） */
-    cancel() {
-      take();
-    },
-    /** 马上做（人按了别的键，例如回车） */
-    flush() {
-      take()?.();
-    },
-    pending: () => run !== null,
-  };
-}

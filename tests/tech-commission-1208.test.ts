@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, payInCash, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let spa = 0; // SPA身体：双价（专业 398 / 资深 498）、60 分钟
@@ -23,27 +24,12 @@ const queue = async () =>
     .filter((t) => t.position !== null)
     .sort((a, b) => a.position! - b.position!)
     .map((t) => t.techNo);
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `M${String(tagNo).padStart(3, '0')}`, zone: 'female' }] });
-  expect(r.status).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('M', ++tagNo), { zone: 'female' })).id;
 const dispatch = (body: Record<string, unknown>) => api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', { clientKey: randomUUID(), quantity: 1, startNow: true, ...body });
 const sessionOf = async (visitId: number) => ((await board()).sessions as { id: number; visitId: number; techNo: string }[]).find((s) => s.visitId === visitId)!;
 /** 上钟时刻往前拨 n 分钟（实际做了多久） */
 const served = (sessionId: number, minutes: number) => ctx.sql`UPDATE technician_sessions SET started_at = now() - make_interval(mins => ${minutes}) WHERE id = ${sessionId}`;
-const pay = async (visitId: number) => {
-  const preview = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: preview.totalAmount,
-    payments: [{ method: 'cash', amount: preview.totalAmount }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as { id: number };
-};
+const pay = (visitId: number) => payInCash(ctx, [visitId]);
 const report = async () => (await api(ctx.app, ctx.owner, 'GET', `/api/reports/technicians?from=${date}&to=${date}`)).body;
 const commissionOf = async (no: string) => (await report()).rows.find((r: { techNo: string }) => r.techNo === no).commission as { base: number; bonus: number; total: number; pending?: number };
 const calls = async (cookie = ctx.owner) => api(ctx.app, cookie, 'GET', `/api/admin/technicians/commission/calls?from=${date}&to=${date}`);
@@ -72,9 +58,7 @@ beforeAll(async () => {
     ['62', 'premium'],
     ['63', 'professional'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of ['61', '62', '63']) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -86,8 +70,7 @@ describe('等级两档（TK1）', () => {
   it('新建、修改只收专业 / 资深；还没迁的「标准」技师批量改，原等级对不上的拒绝', async () => {
     const bad = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '69', name: '标准的', gender: 'female', grade: 'standard' }); // 旧等级：核对它被拒 / 留着不动
     expect(bad.status).toBe(400);
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '68', name: '老技师', gender: 'female', grade: 'professional' });
-    const id = r.body.technicians.find((t: { techNo: string }) => t.techNo === '68').id as number;
+    const id = await addTechnician(ctx, { techNo: '68', name: '老技师', gender: 'female', grade: 'professional' });
     await ctx.sql`UPDATE technicians SET grade = 'standard' WHERE id = ${id}`;
     // 改别的资料时等级留着不动可以；改成标准不行
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}`, { name: '老技师甲', gender: 'female', grade: 'standard' })).status).toBe(200); // 旧等级：核对它被拒 / 留着不动

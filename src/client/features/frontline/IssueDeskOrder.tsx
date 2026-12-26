@@ -10,7 +10,7 @@ import { cn } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
-import { AskPanel, type useAsk } from './deskKit';
+import { AskPanel, pressKey, type useAsk } from './deskKit';
 import { areaKey, areaText, byCode, KEY_OFF_TEXT, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { ReaderStatusLine, type CardMessage } from '../frontdesk/TagCardInput';
@@ -465,7 +465,7 @@ export function IssueDeskInput({
           <button
             key={k.key}
             type="button"
-            onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
+            onClick={() => pressKey(k.key)}
             className={cn(
               'flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
               k.st === 'ok' ? 'text-ink-2' : 'text-ink-4',

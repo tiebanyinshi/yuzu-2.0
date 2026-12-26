@@ -9,10 +9,10 @@
 
 import type { PaymentMethod } from './labels';
 
-/** 退的本金来自哪里：一笔充值、期初余额（老卡迁移）、合并转入 */
-export const REFUND_SOURCES = ['recharge', 'opening', 'merge'] as const;
+/** 退的本金来自哪里：一笔充值、期初余额（老卡迁移）、合并转入；按每笔充值分批以后还有「更早的余额」（分批前算不到哪一笔的，docs/WALLET_LOTS.md） */
+export const REFUND_SOURCES = ['recharge', 'opening', 'merge', 'carry'] as const;
 export type RefundSource = (typeof REFUND_SOURCES)[number];
-export const REFUND_SOURCE_LABELS: Record<RefundSource, string> = { recharge: '充值', opening: '期初余额', merge: '合并转入' };
+export const REFUND_SOURCE_LABELS: Record<RefundSource, string> = { recharge: '充值', opening: '期初余额', merge: '合并转入', carry: '更早的余额' };
 
 /** 一笔进过本金的来源：收了多少、已经退过多少；没有原收款方式的（期初、合并转入）method 为空 */
 export interface RefundSourceRow {
@@ -160,6 +160,9 @@ export interface MemberRefundDetail {
   memberName: string;
   principal: number;
   bonus: number;
+  /** 按每笔充值退的（docs/WALLET_LOTS.md）：转收入的本金、其中扣回的折扣；老办法退的都是 0 */
+  converted: number;
+  clawback: number;
   reason: string;
   operatorName: string;
   approverName: string;
@@ -169,6 +172,8 @@ export interface MemberRefundDetail {
   businessDate: string;
   createdAt: string;
   lines: (RefundPlanLine & { method: PaymentMethod; ref: string; route: RefundRoute })[];
+  /** 按每笔充值退的：每一笔充了多少、花了多少、退多少（退款单打印用）；老办法退的没有 */
+  lots?: { docNo: string; date: string; paid: number; spent: number; out: number; converted: number; bonusVoid: number }[];
   /** 这次退回降了档（M73） */
   grade: { from: string; to: string } | null;
 }

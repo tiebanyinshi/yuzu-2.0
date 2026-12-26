@@ -4,14 +4,17 @@
 
 import { useCan } from '../../lib/session';
 import { SubNav, type SubTab } from '../../components/SubNav';
+import { usePendingPriceDocs } from '../inventory/receipt-price-queries';
 import { useSuggestions } from './queries';
 
-export type PurchasingTabKey = 'orders' | 'sourcing' | 'suggestions' | 'ordered' | 'urgent' | 'compare' | 'scores' | 'import';
+export type PurchasingTabKey = 'orders' | 'sourcing' | 'suggestions' | 'ordered' | 'urgent' | 'compare' | 'scores' | 'prices' | 'import';
 
 export function PurchasingTabs({ active }: { active: PurchasingTabKey }) {
   const can = useCan();
   // 补货建议（v0.7.29）：有要补的物料时页签上带数量
   const suggestions = useSuggestions(can('inventory.read'));
+  // 入库价格和采购单不一样、等采购确认的（docs/DEPT_ASSETS.md 第 6 节）
+  const prices = usePendingPriceDocs(can('purchase.manage'));
   // 标识沿用原来那排按钮的（自动化用例按它们找）
   const tabs: SubTab[] = [
     { key: 'orders', label: '采购单', to: '/purchasing', testId: 'purchasing-tab-orders' },
@@ -19,6 +22,7 @@ export function PurchasingTabs({ active }: { active: PurchasingTabKey }) {
     { key: 'suggestions', label: '补货建议', to: '/purchasing/suggestions', testId: 'suggestions-link', badge: suggestions.data?.count },
     { key: 'ordered', label: '下单物料', to: '/purchasing/ordered', testId: 'ordered-link' },
     { key: 'urgent', label: '急采', to: '/purchasing/urgent', testId: 'urgent-link' },
+    ...(can('purchase.manage') ? [{ key: 'prices', label: '价格确认', to: '/purchasing/prices', testId: 'prices-link', badge: prices.data?.length }] : []),
     { key: 'compare', label: '供应商比价', to: '/purchasing/compare', testId: 'compare-link' },
     { key: 'scores', label: '供应商评分', to: '/purchasing/scores', testId: 'scores-link' },
     ...(can('request.review') ? [{ key: 'import', label: '集采导入', to: '/purchasing/import', testId: 'request-import-link' }] : []),

@@ -20,7 +20,7 @@ import { formatDate, formatDateTime, formatTime, relativeTime, uuid } from '../.
 import { useKitchenOp, useKitchenOps } from './kitchenOps';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
-import { Badge, Button, Select } from '../../components/ui';
+import { Badge, Button, Options, Select } from '../../components/ui';
 
 /** 异常类型的颜色：出单机停摆的（离线、连不上、没配好、本机打印）陶土红，等人动手就好的（缺纸、开盖）柚黄，报错、打印失败琥珀，停用的灰 */
 const KIND_TONE: Record<KitchenAttentionKind, 'clay' | 'yuzu' | 'ember' | 'neutral'> = {
@@ -217,11 +217,7 @@ function TicketRow({ t, targets, canAct, onChanged }: { t: KitchenTicketAlert; t
               className="h-8 max-w-[180px] text-[13px]"
               data-testid="kitchen-print-target"
             >
-              {targets.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
+              <Options of={targets} />
             </Select>
           )}
           <Button

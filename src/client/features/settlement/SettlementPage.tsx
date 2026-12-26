@@ -288,6 +288,7 @@ function Summary({ s, dayLabel }: { s: SettlementSummary; dayLabel: string }) {
                 </p>
                 <Row label="退回本金" cents={-s.memberRefund.principal} className="text-clay" />
                 <Row label="扣回赠金" cents={-s.memberRefund.bonus} className="text-ink-3" />
+                {!!s.memberRefund.converted && <Row label="退款结清转收入" cents={-s.memberRefund.converted} className="text-ink-3" />}
               </div>
             )}
           </div>
@@ -432,22 +433,22 @@ function SplitBar({ principal, bonus }: { principal: number; bonus: number }) {
 
 const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'clay' | 'ember' | 'lake' | 'yuzu'; icon: typeof Undo2; iconClass: string }> = {
   reversal: { label: ANOMALY_LABELS.reversal, tone: 'clay', icon: Undo2, iconClass: 'bg-clay-soft text-clay' },
-  cross_day_reversal: { label: ANOMALY_LABELS.cross_day_reversal, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
+  cross_day_reversal: { label: ANOMALY_LABELS.cross_day_reversal, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember-deep' },
   duplicate_blocked: { label: ANOMALY_LABELS.duplicate_blocked, tone: 'lake', icon: Copy, iconClass: 'bg-lake-soft text-lake' },
   rejected: { label: ANOMALY_LABELS.rejected, tone: 'yuzu', icon: WalletMinimal, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
-  abandoned: { label: ANOMALY_LABELS.abandoned, tone: 'ember', icon: CircleSlash, iconClass: 'bg-ember-soft text-ember' },
+  abandoned: { label: ANOMALY_LABELS.abandoned, tone: 'ember', icon: CircleSlash, iconClass: 'bg-ember-soft text-ember-deep' },
   balance_mismatch: { label: ANOMALY_LABELS.balance_mismatch, tone: 'clay', icon: CircleX, iconClass: 'bg-clay-soft text-clay' },
   chain_break: { label: ANOMALY_LABELS.chain_break, tone: 'clay', icon: CircleX, iconClass: 'bg-clay-soft text-clay' },
-  checkout_void: { label: ANOMALY_LABELS.checkout_void, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
+  checkout_void: { label: ANOMALY_LABELS.checkout_void, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember-deep' },
   discount: { label: ANOMALY_LABELS.discount, tone: 'yuzu', icon: BadgePercent, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
   ticket_override: { label: ANOMALY_LABELS.ticket_override, tone: 'yuzu', icon: Ticket, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
   visit_cancel: { label: ANOMALY_LABELS.visit_cancel, tone: 'lake', icon: CircleSlash, iconClass: 'bg-lake-soft text-lake' },
   line_void: { label: ANOMALY_LABELS.line_void, tone: 'lake', icon: CircleSlash, iconClass: 'bg-lake-soft text-lake' },
   backfill: { label: ANOMALY_LABELS.backfill, tone: 'lake', icon: FilePenLine, iconClass: 'bg-lake-soft text-lake' },
-  refund: { label: ANOMALY_LABELS.refund, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
+  refund: { label: ANOMALY_LABELS.refund, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember-deep' },
   refund_void: { label: ANOMALY_LABELS.refund_void, tone: 'clay', icon: CircleSlash, iconClass: 'bg-clay-soft text-clay' },
   member_refund: { label: ANOMALY_LABELS.member_refund, tone: 'clay', icon: CircleSlash, iconClass: 'bg-clay-soft text-clay' },
-  company_charge: { label: ANOMALY_LABELS.company_charge, tone: 'ember', icon: BadgePercent, iconClass: 'bg-ember-soft text-ember' },
+  company_charge: { label: ANOMALY_LABELS.company_charge, tone: 'ember', icon: BadgePercent, iconClass: 'bg-ember-soft text-ember-deep' },
   ticket_downgrade: { label: ANOMALY_LABELS.ticket_downgrade, tone: 'yuzu', icon: Ticket, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
   bill_unlock: { label: ANOMALY_LABELS.bill_unlock, tone: 'lake', icon: Undo2, iconClass: 'bg-lake-soft text-lake' },
   ticket_discount: { label: ANOMALY_LABELS.ticket_discount, tone: 'yuzu', icon: Ticket, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
@@ -455,21 +456,21 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   // CX70：收银台日常但要人过目的几类
   group_buy: { label: ANOMALY_LABELS.group_buy, tone: 'lake', icon: Ticket, iconClass: 'bg-lake-soft text-lake' },
   manual_epay: { label: ANOMALY_LABELS.manual_epay, tone: 'lake', icon: FilePenLine, iconClass: 'bg-lake-soft text-lake' },
-  deposit_refund: { label: ANOMALY_LABELS.deposit_refund, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
-  ar_charge: { label: ANOMALY_LABELS.ar_charge, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember' },
+  deposit_refund: { label: ANOMALY_LABELS.deposit_refund, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember-deep' },
+  ar_charge: { label: ANOMALY_LABELS.ar_charge, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember-deep' },
   round_off: { label: ANOMALY_LABELS.round_off, tone: 'yuzu', icon: BadgePercent, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
   wallet_bind: { label: ANOMALY_LABELS.wallet_bind, tone: 'clay', icon: WalletMinimal, iconClass: 'bg-clay-soft text-clay' },
   no_dispatch: { label: ANOMALY_LABELS.no_dispatch, tone: 'lake', icon: FilePenLine, iconClass: 'bg-lake-soft text-lake' },
   away_overdue: { label: ANOMALY_LABELS.away_overdue, tone: 'clay', icon: Hourglass, iconClass: 'bg-clay-soft text-clay' },
-  away_no_prepay: { label: ANOMALY_LABELS.away_no_prepay, tone: 'ember', icon: Lock, iconClass: 'bg-ember-soft text-ember' },
-  pay_refund_back: { label: ANOMALY_LABELS.pay_refund_back, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
+  away_no_prepay: { label: ANOMALY_LABELS.away_no_prepay, tone: 'ember', icon: Lock, iconClass: 'bg-ember-soft text-ember-deep' },
+  pay_refund_back: { label: ANOMALY_LABELS.pay_refund_back, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember-deep' },
   pay_refund_offline: { label: ANOMALY_LABELS.pay_refund_offline, tone: 'clay', icon: Undo2, iconClass: 'bg-clay-soft text-clay' },
   pay_tx_reuse: { label: ANOMALY_LABELS.pay_tx_reuse, tone: 'clay', icon: Undo2, iconClass: 'bg-clay-soft text-clay' },
-  ar_unit_new: { label: ANOMALY_LABELS.ar_unit_new, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember' },
+  ar_unit_new: { label: ANOMALY_LABELS.ar_unit_new, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember-deep' },
   member_phone_attach: { label: ANOMALY_LABELS.member_phone_attach, tone: 'clay', icon: WalletMinimal, iconClass: 'bg-clay-soft text-clay' },
-  member_detach: { label: ANOMALY_LABELS.member_detach, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember' },
+  member_detach: { label: ANOMALY_LABELS.member_detach, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember-deep' },
   member_pin_cancel: { label: ANOMALY_LABELS.member_pin_cancel, tone: 'clay', icon: Lock, iconClass: 'bg-clay-soft text-clay' },
-  preauth: { label: ANOMALY_LABELS.preauth, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember' },
+  preauth: { label: ANOMALY_LABELS.preauth, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember-deep' },
   overtime_dismiss: { label: ANOMALY_LABELS.overtime_dismiss, tone: 'yuzu', icon: Hourglass, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
   // 房间第 3 批 3d-1：撤销计费、房费换付费人
   room_fee_revoke: { label: ANOMALY_LABELS.room_fee_revoke, tone: 'lake', icon: CircleSlash, iconClass: 'bg-lake-soft text-lake' },

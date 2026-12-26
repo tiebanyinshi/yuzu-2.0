@@ -118,6 +118,34 @@ export async function loadRoomMatrixColumns(db: Db | Tx): Promise<PriceRoomMatri
   return out;
 }
 
+/** 按摩条目里认「按摩项目分类」要看的几项 */
+const matchInput = (e: PriceCatalogEntry) => ({ entryKey: priceNameKey(e), row: e.sourceRow, name: e.name, section: e.section, massageRoomTypes: e.massageRoomTypes ?? null });
+
+/** 一份价目表里在用的按摩条目，按对接用的名称键 */
+async function activeMassageEntries(tx: Tx, setId: number): Promise<Map<string, PriceCatalogEntry>> {
+  return new Map((await entriesOf(tx, setId)).filter((e) => e.sheet === 'massage' && e.active).map((e) => [priceNameKey(e), e]));
+}
+
+/** 对接到价目表、在用、要技师的项目现在的分类与房间范围；给了 itemId 只取那一个 */
+const linkedMassageItems = (tx: Tx, itemId?: number) => tx<
+  {
+    entryKey: string;
+    itemId: number;
+    category: string;
+    roomGroup: string | null;
+    itemTypes: string[] | null;
+    roomCategoryIds: number[] | null;
+    roomSpaceIds: number[] | null;
+  }[]
+>`
+  SELECT l.entry_key, i.id::int AS item_id, i.category, g.name AS room_group,
+    i.massage_room_types AS item_types, i.room_category_ids, i.room_space_ids
+  FROM price_catalog_links l
+  JOIN service_items i ON i.id = l.item_id
+  LEFT JOIN item_room_groups g ON g.id = i.room_group_id
+  WHERE l.store_id = ${DEFAULT_STORE_ID} AND i.active AND i.technician_required AND i.dish_deleted_at IS NULL
+  ${itemId === undefined ? tx`ORDER BY i.id` : tx`AND i.id = ${itemId} LIMIT 1`}`;
+
 /** 预览阶段：生成按摩及助浴项目的「按摩项目分类」自动匹配、存疑提醒与房间面板列 */
 export async function buildImportRoomSyncPreview(db: Db, entries: readonly PriceCatalogEntry[]): Promise<PriceImportRoomSyncPreview | undefined> {
   const massage = entries.filter((e) => e.sheet === 'massage' && e.active);
@@ -142,13 +170,7 @@ export async function buildImportRoomSyncPreview(db: Db, entries: readonly Price
   const existingByName = new Map<string, string | null>();
   for (const r of itemRows) existingByName.set(normName(r.name), r.groupName);
   return planMassageGroupMatch({
-    entries: massage.map((e) => ({
-      entryKey: priceNameKey(e),
-      row: e.sourceRow,
-      name: e.name,
-      section: e.section,
-      massageRoomTypes: e.massageRoomTypes ?? null,
-    })),
+    entries: massage.map(matchInput),
     existingGroups: groupRows.map((g) => g.name),
     existingByKey,
     existingByName,
@@ -261,13 +283,7 @@ export async function syncPriceCatalogRooms(
     for (const l of links) existingByKey.set(l.entryKey, l.roomGroupId === null ? null : (groupById.get(l.roomGroupId) ?? null));
 
     const matchedPreview = planMassageGroupMatch({
-      entries: entries.map((e) => ({
-        entryKey: priceNameKey(e),
-        row: e.sourceRow,
-        name: e.name,
-        section: e.section,
-        massageRoomTypes: e.massageRoomTypes ?? null,
-      })),
+      entries: entries.map(matchInput),
       existingGroups: groupRows.map((g) => g.name),
       existingByKey,
       existingByName: new Map(),
@@ -484,31 +500,9 @@ export async function syncMatrixToMassageItems(
     const columns = await loadRoomMatrixColumns(tx);
     if (columns.length === 0) return 0;
 
-    const entries = await entriesOf(tx, active.id);
-    const entryByKey = new Map<string, PriceCatalogEntry>();
-    for (const e of entries) {
-      if (e.sheet !== 'massage' || !e.active) continue;
-      entryByKey.set(priceNameKey(e), e);
-    }
+    const entryByKey = await activeMassageEntries(tx, active.id);
 
-    const rows = await tx<
-      {
-        entryKey: string;
-        itemId: number;
-        category: string;
-        roomGroup: string | null;
-        itemTypes: string[] | null;
-        roomCategoryIds: number[] | null;
-        roomSpaceIds: number[] | null;
-      }[]
-    >`
-      SELECT l.entry_key, i.id::int AS item_id, i.category, g.name AS room_group,
-        i.massage_room_types AS item_types, i.room_category_ids, i.room_space_ids
-      FROM price_catalog_links l
-      JOIN service_items i ON i.id = l.item_id
-      LEFT JOIN item_room_groups g ON g.id = i.room_group_id
-      WHERE l.store_id = ${DEFAULT_STORE_ID} AND i.active AND i.technician_required AND i.dish_deleted_at IS NULL
-      ORDER BY i.id`;
+    const rows = await linkedMassageItems(tx);
 
     const updates: { itemId: number; entryId: number; nextTypes: string[] }[] = [];
     for (const r of rows) {
@@ -569,31 +563,9 @@ export async function syncItemRoomsToMassageTypes(deps: Pick<Deps, 'sql'>, ctx: 
     const [active] = await tx<{ id: number }[]>`SELECT id::int AS id FROM price_catalog_sets WHERE store_id = ${DEFAULT_STORE_ID} AND status = 'active' FOR SHARE`;
     if (!active) return;
 
-    const entries = await entriesOf(tx, active.id);
-    const entryByKey = new Map<string, PriceCatalogEntry>();
-    for (const e of entries) {
-      if (e.sheet !== 'massage' || !e.active) continue;
-      entryByKey.set(priceNameKey(e), e);
-    }
+    const entryByKey = await activeMassageEntries(tx, active.id);
 
-    const [row] = await tx<
-      {
-        entryKey: string;
-        itemId: number;
-        category: string;
-        roomGroup: string | null;
-        itemTypes: string[] | null;
-        roomCategoryIds: number[] | null;
-        roomSpaceIds: number[] | null;
-      }[]
-    >`
-      SELECT l.entry_key, i.id::int AS item_id, i.category, g.name AS room_group,
-        i.massage_room_types AS item_types, i.room_category_ids, i.room_space_ids
-      FROM price_catalog_links l
-      JOIN service_items i ON i.id = l.item_id
-      LEFT JOIN item_room_groups g ON g.id = i.room_group_id
-      WHERE l.store_id = ${DEFAULT_STORE_ID} AND i.id = ${itemId} AND i.active AND i.technician_required AND i.dish_deleted_at IS NULL
-      LIMIT 1`;
+    const [row] = await linkedMassageItems(tx, itemId);
     const entry = row ? entryByKey.get(row.entryKey) : undefined;
     if (!row || !entry || entry.id === undefined || isBathMassageSection(entry.section)) return;
 

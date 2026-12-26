@@ -7,13 +7,14 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { defaultStudioDoc, type StudioDoc, type StudioSurface, type StudioVersionView } from '@shared/studio';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp } from '../../lib/erpPending';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Notice, Skeleton } from '../../components/ui';
+import { Notice, Skeleton } from '../../components/ui';
 import { SHOWN_ON } from './shownOn';
 
 const when = (iso: string) => formatDateTime(iso);
@@ -44,16 +45,13 @@ export function PreviousVersionDialog({
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['studio', 'versions', surface], queryFn: () => api.get<StudioVersionView[]>(`/api/studio/${surface}/versions`) });
   const [alsoLive, setAlsoLive] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, submit } = useSubmit();
   const found = q.data ? previousVersion(q.data) : null;
   const where = SHOWN_ON[surface].where;
 
   const go = async () => {
     if (!found) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await submit(async () => {
       const prev = found.previous;
       const doc = prev ? (await api.get<{ doc: StudioDoc }>(`/api/studio/${surface}/versions/${prev.version}`)).doc : defaultStudioDoc(surface);
       const label = prev ? `第 ${prev.version} 版` : '内置的默认版面';
@@ -71,11 +69,7 @@ export function PreviousVersionDialog({
         toast({ tone: 'success', title: `${where}回到了第 ${prev.version} 版（发成第 ${r.version} 版）`, body: SHOWN_ON[surface].when });
       }
       onUse(doc, label);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -85,14 +79,9 @@ export function PreviousVersionDialog({
       title="返回上一版"
       description="发布以后发现问题：把版面的内容全部换回上一次发布以前的样子，在草稿里接着改、再发布。"
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!found} onClick={() => void go()} data-testid="studio-prev-go">
-            返回上一版
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" cancelDisabled={busy} loading={busy} disabled={!found} onClick={() => void go()} data-testid="studio-prev-go">
+          返回上一版
+        </DialogActions>
       }
     >
       <div className="space-y-3 text-[13.5px] leading-relaxed text-ink-2" data-testid="studio-prev">

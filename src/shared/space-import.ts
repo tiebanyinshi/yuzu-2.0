@@ -7,20 +7,15 @@
 // 认不出来的由导入的人选：已有的区域、新建一个区域（导入时建在那一层）、或先不分（导入以后在「楼层与区域」里再分）。
 // 这里只看文件本身（页面与服务端共用）；与系统里已有的比对在服务端（space-import.ts、space-device-import.ts）。
 
-import type { RoomTypeImportRecord, RoomTypePreview } from './room-types';
+import { importHeadKey, type RoomTypeImportRecord, type RoomTypePreview } from './room-types';
 import { isRoomPriceHeader } from './room-price-sheet';
 import { isTablePriceHeader, type TableFeePreview } from './table-price-sheet';
 import { MAX_ZONE_NAME } from './spaces';
 
+export { importHeadKey };
+
 /** 《房间与房价》（prices，第 2 批 2f）：一行一个房型，带大类、板块、种类与收费（@shared/room-price-sheet）；《台位与价格》（tablePrices，2g） */
 export type SpaceImportKind = 'prices' | 'tablePrices';
-
-/** 表头比对：NFKC、去掉空格与星号（有的表在必填列上标 *），英文转大写 */
-export const importHeadKey = (h: string): string =>
-  h
-    .normalize('NFKC')
-    .replace(/[\s*＊]/g, '')
-    .toUpperCase();
 
 /** 一张模板的一列：名字、必填（深红底）还是选填（深灰底）、列宽（《桌台列表》的模板照这个写，@shared/tables-import） */
 export interface ImportColumn {

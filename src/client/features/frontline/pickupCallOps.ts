@@ -4,24 +4,11 @@
 // 不另起编号——服务端同一个编号返回原来的次数，所以回包丢了再按也不会多记。
 // 本机存储谁都能改：只认叫号这一种请求的封闭格式（地址、方法、字段都对得上，操作编号就是记录的编号），经办人只列、只重提本人的。
 
-import { UncertainError } from '../../lib/api';
 import { createLocalOps } from '../../lib/localOps';
-import { uuid } from '../../lib/utils';
 import { pickupCallOpLabel, pickupCallUrl } from './pickupCallOpsFormat';
+import { sendKeyed } from './rushOps';
 
 const ops = createLocalOps('yuzu.pickupCallOps.v1', { accept: (op) => pickupCallOpLabel(op) !== null });
 
-/** 叫一次号：这一单本人上一次叫了没确认的，原样重提那一次；否则新起一个编号。返回这张号一共叫了几次 */
-export async function sendPickupCall(orderNo: string, staffId: number): Promise<{ calls: number; pickupNo: number }> {
-  const url = pickupCallUrl(orderNo);
-  const prior = ops.list().find((op) => op.url === url && op.staffId === staffId);
-  const key = prior?.key ?? uuid();
-  const op = { key, method: 'POST' as const, url, body: { clientKey: key }, summary: '叫号', staffId };
-  try {
-    return await ops.send<{ calls: number; pickupNo: number }>(op);
-  } catch (e) {
-    // ops.send 没收到结果时记录留着；原样再发一次（这一次算重提）
-    if (!(e instanceof UncertainError)) throw e;
-    return ops.send<{ calls: number; pickupNo: number }>(op);
-  }
-}
+/** 叫一次号：返回这张号一共叫了几次 */
+export const sendPickupCall = (orderNo: string, staffId: number) => sendKeyed<{ calls: number; pickupNo: number }>(ops, pickupCallUrl(orderNo), '叫号', staffId);

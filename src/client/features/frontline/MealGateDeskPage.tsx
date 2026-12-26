@@ -18,7 +18,7 @@
  * 登记 POST /api/dining/meal-entries（每位一个操作编号，走「结果待确认」，查回 / 作废走 /api/dining/meal-entry-ops/:key）、
  * 芯片号查手牌 GET /api/dining/tags/by-card；锁牌外出与作废时找那一行餐费读 GET /api/frontdesk/visits/:id（要前台读的权限）。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router';
 import { minuteOfDay } from '@shared/business-date';
@@ -30,16 +30,19 @@ import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage, isRejected } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatTime, isTypingTarget } from '../../lib/utils';
+import { cn, formatTime } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { menuKey } from '../dining/queries';
-import { PENDING_STORE_FAILED, PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
+import { PENDING_STORE_FAILED, PendingPanel } from '../frontdesk/pending';
 import { ReaderStatusLine } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
-import { AskPanel, useAsk } from './deskKit';
+import { useDeskKeys } from './deskKeys';
+import { AskPanel, DeskInput, KeyChip, pressKey, typeIntoInput, useAsk } from './deskKit';
+import { useMealEntryOp, useWaitingWatch } from './deskPendingFlow';
+import { PendingBox, PendingReopen, RulesBox } from './deskSideParts';
 import {
   closedText,
   chargeText,
@@ -62,9 +65,9 @@ import {
   voidedText,
   type Member,
 } from './mealGateDeskModel';
-import { DetailBox, EntryTable, GroupBox, RecentBox, RecentStrip, RulesBox, type Recent } from './mealGateDeskSide';
+import { DetailBox, EntryTable, GroupBox, MEALGATE_RULES, RecentBox, RecentStrip, type Recent } from './mealGateDeskSide';
 import { orderCardLookup } from './orderDeskCard';
-import { autoFocusField, autoFocusOn } from '../../lib/keysMode';
+import { autoFocusField } from '../../lib/keysMode';
 
 const listKey = ['dining', 'meal-entries'] as const;
 type EntryList = { date: string; periods: MealPeriod[]; entries: MealEntryRow[] };
@@ -164,41 +167,8 @@ export function MealGateDeskPage() {
   const busyText = () => (busy.current === 'register' ? '正在登记这一组，稍等' : busy.current === 'void' ? '正在作废登记，稍等' : null);
 
   // ── 结果待确认：登记进餐有一笔没收到结果，先处理它（别的写操作都先不做） ──
-  const allPending = useFrontdeskPending();
-  const waiting = allPending.find((p) => p.type === 'meal_entry') ?? null;
-  const [focusVisit, setFocusVisit] = useState<number | null>(null);
-  const op = useFrontdeskOp<MealEntryPreview | number>({
-    type: 'meal_entry',
-    visitId: waiting ? waiting.visitId : focusVisit,
-    staffName: session.staff.displayName,
-    pick: (f) => (f.found && f.type === 'meal_entered' ? f.visitId : null),
-  });
+  const { waiting, op, live, focusOn, settled } = useMealEntryOp(session.staff.displayName);
   const [pendHidden, setPendHidden] = useState(false);
-  /** 提交以前先把操作编号挂到这一位的来访上：等页面按新的来访重画一次，再用那一次的 submit（同休闲娱乐） */
-  const live = useRef({ op, focusVisit, allPending });
-  live.current = { op, focusVisit, allPending };
-  const waiters = useRef<{ ok: () => boolean; done: () => void }[]>([]);
-  const [, setNudge] = useState(0);
-  useEffect(() => {
-    waiters.current = waiters.current.filter((w) => {
-      if (!w.ok()) return true;
-      w.done();
-      return false;
-    });
-  });
-  const focusOn = (visitId: number) =>
-    new Promise<void>((done) => {
-      const ok = () => live.current.focusVisit === visitId;
-      if (ok()) return done();
-      waiters.current.push({ ok, done });
-      setFocusVisit(visitId);
-    });
-  /** 等页面再画一次（提交没拿到结果时，读那一次的 op.state 看是被拒绝还是不确定） */
-  const settled = () =>
-    new Promise<void>((done) => {
-      waiters.current.push({ ok: () => true, done });
-      setNudge((n) => n + 1);
-    });
 
   const say = (r: Omit<Recent, 'at' | 'marks' | 'go'> & Partial<Pick<Recent, 'marks' | 'go'>>) => {
     setRecent({ marks: [], go: null, ...r, at: Date.now() });
@@ -390,23 +360,14 @@ export function MealGateDeskPage() {
   };
 
   // 出现一笔没收到结果的：右下打开处理；处理完了（作废的不会回调）也写一句
-  const lastWait = useRef<string | null>(null);
-  const resolvedKey = useRef<string | null>(null);
-  useEffect(() => {
-    const key = waiting?.key ?? null;
-    const prev = lastWait.current;
-    lastWait.current = key;
-    if (key && key !== prev) setPendHidden(false);
-    else if (!key && prev) {
-      refresh();
-      const timer = window.setTimeout(() => {
-        if (resolvedKey.current === prev) return;
-        const left = groupRef.current.length;
-        say({ title: '那一笔待确认处理完了：确认作废，没有登记上', body: left ? `那一位还在这一组（${left} 位），按 Enter 接着登记` : '要登记就再刷一次牌', tone: 'warn' });
-      }, 800);
-      return () => window.clearTimeout(timer);
-    }
-  }, [waiting?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const resolvedKey = useWaitingWatch(waiting, {
+    shown: () => setPendHidden(false),
+    gone: refresh,
+    voided: () => {
+      const left = groupRef.current.length;
+      say({ title: '那一笔待确认处理完了：确认作废，没有登记上', body: left ? `那一位还在这一组（${left} 位），按 Enter 接着登记` : '要登记就再刷一次牌', tone: 'warn' });
+    },
+  });
 
   // ── 作废登记（F8，需求方 2 B：照柚子的作废明细） ──
   const voidFlow = async () => {
@@ -564,23 +525,15 @@ export function MealGateDeskPage() {
     onMessage: onReader,
   });
 
-  const onInputKey = (e: ReactKeyboardEvent<HTMLInputElement>) => void kit.onInputKey(e);
-
   // 全页按键（照 demo）：直接敲字就进输入框；Enter 加这张牌或登记整组；F8 作废、F9 叫下一组；↑↓ 选一行；Esc 一层层退
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
-        if (e.key === 'F8') return void voidFlow();
-        if (e.key === 'F9') return no(F9_TEXT, '满座时请客人稍等，有空桌了再刷手牌登记');
-        return no(`${e.key} 在这一页没有用`, '看底下的快捷键：F8 作废登记、F9 叫下一组');
-      }
-      if (kit.onWindowKey(e)) return;
-      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (!plain) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+  useDeskKeys(kit, inputRef, {
+    fkey: (key) => {
+      if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
+      if (key === 'F8') return void voidFlow();
+      if (key === 'F9') return no(F9_TEXT, '满座时请客人稍等，有空桌了再刷手牌登记');
+      return no(`${key} 在这一页没有用`, '看底下的快捷键：F8 作废登记、F9 叫下一组');
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         if (e.target instanceof HTMLButtonElement) return;
         e.preventDefault();
@@ -591,17 +544,8 @@ export function MealGateDeskPage() {
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         moveSel(e.key === 'ArrowDown' ? 1 : -1);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 40));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 40);
+    },
   });
   useEffect(() => {
     if (sel) document.querySelector(`[data-testid="mealgate-row-${sel.id}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -705,7 +649,7 @@ export function MealGateDeskPage() {
           <RecentBox recent={recent} onGo={() => goTo(recent?.go ?? null)} />
           <GroupBox group={group} waitingCode={waitingCode} />
           {sel && <DetailBox e={sel} acts={acts} voided={voidedLine} />}
-          <RulesBox />
+          <RulesBox testId="mealgate-rules" rules={MEALGATE_RULES} />
         </aside>
       </main>
 
@@ -713,52 +657,39 @@ export function MealGateDeskPage() {
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="mealgate-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
           <RecentStrip recent={fresh} onGo={() => goTo(recent?.go ?? null)} />
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold whitespace-nowrap text-ink-2" data-testid="mealgate-input-label">
-              {kit.ask ? '输入' : group.length ? `这一组 ${group.length} 位` : '手牌'}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return kit.onInput(e.target.value);
-                setReaderMsg(null);
-                setText(e.target.value.slice(0, 40));
-              }}
-              onKeyDown={onInputKey}
-              placeholder={placeholder}
-              aria-label={kit.ask ? kit.ask.title : '手牌号'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="mealgate-input"
-            />
-          </div>
+          <DeskInput
+            id="mealgate"
+            kit={kit}
+            inputRef={inputRef}
+            label={kit.ask ? '输入' : group.length ? `这一组 ${group.length} 位` : '手牌'}
+            labelClass="shrink-0 whitespace-nowrap"
+            text={text}
+            onText={(v) => {
+              setReaderMsg(null);
+              setText(v.slice(0, 40));
+            }}
+            placeholder={placeholder}
+            name="手牌号"
+          />
           <ReaderStatusLine message={readerMsg} className="mt-1.5 py-1" />
           <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="mealgate-keys">
             {KEYS.map((k) => (
-              <button
+              <KeyChip
                 key={k.key}
-                type="button"
+                k={k}
                 onClick={() => {
                   autoFocusField(inputRef.current);
-                  window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }));
+                  pressKey(k.key);
                 }}
-                className="tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-              >
-                <Kbd>{'label' in k ? k.label : k.key}</Kbd> {k.name}
-              </button>
+                className="tap relative"
+              />
             ))}
           </div>
         </div>
         <div className="w-full min-w-0 lg:w-[400px]" data-testid="mealgate-ask">
           <AskPanel kit={kit} />
           {!kit.ask && waiting && !pendHidden && (
-            <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="mealgate-pending">
-              <p className="text-[14px] font-bold">
-                结果待确认 · {waiting.tagCodes.join('、')} {waiting.summary}
-              </p>
-              <p className="mb-2 text-[12.5px] text-ink-2">网络断了，没收到结果。原编号已存在本机；这一步处理完之前不能登记、作废，也不加人进这一组。按 Esc 先收起。</p>
+            <PendingBox testId="mealgate-pending" what={`${waiting.tagCodes.join('、')} ${waiting.summary}`} note="这一步处理完之前不能登记、作废，也不加人进这一组。按 Esc 先收起。">
               <PendingPanel
                 op={op}
                 onResolved={(r) => {
@@ -781,17 +712,12 @@ export function MealGateDeskPage() {
                 }}
               />
               {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
-            </div>
+            </PendingBox>
           )}
           {!kit.ask && waiting && pendHidden && (
-            <button
-              type="button"
-              onClick={() => setPendHidden(false)}
-              className="tap relative mb-2 w-full rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-3.5 py-2 text-left text-[13px] font-semibold"
-              data-testid="mealgate-pending-reopen"
-            >
+            <PendingReopen testId="mealgate-pending-reopen" onClick={() => setPendHidden(false)} className="mb-2">
               还有一笔结果待确认（{waiting.tagCodes.join('、')}），点这里处理
-            </button>
+            </PendingReopen>
           )}
           {!kit.ask && (!waiting || pendHidden) && (
             <div className="grid gap-2" data-testid="mealgate-submit-box">

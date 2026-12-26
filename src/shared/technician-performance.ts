@@ -5,6 +5,7 @@
 
 import { businessDateOf } from './business-date';
 import type { PriceTier } from './catalog';
+import { shiftDate } from './labels';
 
 /** 提成没归到板块的那一列（按原规则算的、按分钟的规则里没归板块的项目） */
 export const PERFORMANCE_OTHER_BOARD = '其他';
@@ -41,21 +42,8 @@ export const emptyUnsettled = (): TechPerformanceUnsettled => ({
   byBoard: {},
 });
 
-export interface TechPerformanceRow {
-  technicianId: number;
-  techNo: string;
-  /** 绑定的 OA 员工账号编号（未绑定为空，供发薪对账与 .xlsx 导出） */
-  staffId: number | null;
-  /** 绑定的 OA 员工工号 emp_no（未绑定或未填工号为空，供发薪对账与 .xlsx 导出） */
-  empNo: string | null;
-  name: string;
-  nickname: string;
-  /** 岗位：名册里的技师类型（足浴、按摩、SPA……）；没设为空字符串 */
-  kind: string;
-  grade: PriceTier;
-  groupName: string | null;
-  /** 离职的只在有业绩（已结账或已下钟待结账）时列出 */
-  active: boolean;
+/** 钟数、营业额与提成的一组数 */
+interface PerformanceClocks {
   /** 上钟数（已结账正式钟数，含加钟；反结账的冲回） */
   clocks: number;
   designated: number;
@@ -71,6 +59,23 @@ export interface TechPerformanceRow {
   pending: number;
   /** 按板块分列的提成（已结账，分）：键是板块名称，没有的不写 */
   byBoard: Record<string, number>;
+}
+
+export interface TechPerformanceRow extends PerformanceClocks {
+  technicianId: number;
+  techNo: string;
+  /** 绑定的 OA 员工账号编号（未绑定为空，供发薪对账与 .xlsx 导出） */
+  staffId: number | null;
+  /** 绑定的 OA 员工工号 emp_no（未绑定或未填工号为空，供发薪对账与 .xlsx 导出） */
+  empNo: string | null;
+  name: string;
+  nickname: string;
+  /** 岗位：名册里的技师类型（足浴、按摩、SPA……）；没设为空字符串 */
+  kind: string;
+  grade: PriceTier;
+  groupName: string | null;
+  /** 离职的只在有业绩（已结账或已下钟待结账）时列出 */
+  active: boolean;
   /** 已下钟待结账（预计口径，不混入已结账正式字段） */
   unsettled: TechPerformanceUnsettled;
 }
@@ -88,16 +93,7 @@ export interface TechPerformance {
 export type PerformanceTotals = Pick<TechPerformanceRow, 'clocks' | 'designated' | 'rotation' | 'call' | 'extension' | 'amount' | 'commission' | 'pending' | 'byBoard' | 'unsettled'>;
 
 /** 展示用的一组汇总值：includeUnsettled=true 时合并已结账 + 已下钟待结账；false 时只取已结账正式口径 */
-export interface PerformanceDisplayTotals {
-  clocks: number;
-  designated: number;
-  rotation: number;
-  call: number;
-  extension: number;
-  amount: number;
-  commission: number;
-  pending: number;
-  byBoard: Record<string, number>;
+export interface PerformanceDisplayTotals extends PerformanceClocks {
   unsettledClocks: number;
   unsettledCommission: number;
 }
@@ -183,13 +179,6 @@ export const PERFORMANCE_PRESETS = [
 ] as const;
 export type PerformancePreset = (typeof PERFORMANCE_PRESETS)[number]['key'];
 
-const utc = (date: string) => new Date(`${date}T00:00:00Z`);
-const plusDays = (date: string, n: number) => {
-  const d = utc(date);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-};
-
 /**
  * 判断一条「已下钟待结账」明细是否应计入 [from, to] 的待结账预计口径：
  *   1. 若该明细在本查询区间内已有正的已结账净值（例如历史日结账、之后跨日反结账重开，而当前仅查历史结账日），跳过防双计；
@@ -204,10 +193,10 @@ export function includeUnsettledLine(endedAt: Date | string, settledNetSign: num
 /** 快捷选项的起止（today 是今天的营业日 YYYY-MM-DD）：本周从周一算，本月、上月按自然月，都到今天为止 */
 export function presetRange(preset: PerformancePreset, today: string): { from: string; to: string } {
   if (preset === 'today') return { from: today, to: today };
-  if (preset === 'yesterday') return { from: plusDays(today, -1), to: plusDays(today, -1) };
-  if (preset === 'week') return { from: plusDays(today, -((utc(today).getUTCDay() + 6) % 7)), to: today };
+  if (preset === 'yesterday') return { from: shiftDate(today, -1), to: shiftDate(today, -1) };
+  if (preset === 'week') return { from: shiftDate(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7)), to: today };
   const first = `${today.slice(0, 8)}01`;
   if (preset === 'month') return { from: first, to: today };
-  const lastEnd = plusDays(first, -1);
+  const lastEnd = shiftDate(first, -1);
   return { from: `${lastEnd.slice(0, 8)}01`, to: lastEnd };
 }

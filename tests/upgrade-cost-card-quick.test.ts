@@ -6,22 +6,14 @@
 // 拦的是：升级把别的迁移加的类型丢了、部门补错（各部门只看本部门的卡，补错就串到别的部门）、回滚留下半截。
 
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql, runSqlScript } from './helpers';
 
 const FILE = '886_cost_card_quick.sql';
 const VALIDATE = '887_cost_card_quick_validate.sql';
 const rollback = (file: string) => readFile(new URL(`../docs/rollback/${file.replace(/\.sql$/, '.down.sql')}`, import.meta.url), 'utf8');
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const types = async (table: string) => {
   const [r] = await sql<{ def: string; validated: boolean }[]>`
@@ -29,17 +21,7 @@ const types = async (table: string) => {
   return { list: [...new Set(r!.def.match(/'[a-z_]+'/g) ?? [])].sort(), validated: r!.validated };
 };
 /** 回滚脚本自己写了 BEGIN / COMMIT：在单独的一条连接上执行（连接池上执行 postgres.js 不让） */
-async function runScript(text: string) {
-  const conn = await sql.reserve();
-  try {
-    await conn.unsafe(text);
-  } catch (e) {
-    await conn.unsafe('ROLLBACK');
-    throw e;
-  } finally {
-    conn.release();
-  }
-}
+const runScript = (text: string) => runSqlScript(sql, text);
 const columns = async () => (await sql<{ name: string }[]>`SELECT column_name AS name FROM information_schema.columns WHERE table_name = 'cost_cards' AND table_schema = 'public'`).map((r) => r.name);
 
 describe('迁移 886 / 887 · 按部门看卡、修改卡、快捷成本卡', () => {

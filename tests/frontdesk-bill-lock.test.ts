@@ -9,20 +9,15 @@ import { test } from './steps';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, frontdeskChecksOk, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 let itemId = 0;
 let ticketId = 0;
 
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0] as { id: number; tagCode: string };
-};
+const enter = () => checkinTag(ctx, seqTag('K', ++tagNo));
 const post = (visitId: number) =>
   api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: 8800 });
 const lock = (visitIds: number[], key = randomUUID(), who = ctx.clerk, reason = '') =>
@@ -30,11 +25,7 @@ const lock = (visitIds: number[], key = randomUUID(), who = ctx.clerk, reason = 
 const unlock = (visitIds: number[], reason: string, key = randomUUID(), who = ctx.clerk) =>
   api<VisitDetail>(ctx.app, who, 'POST', '/api/frontdesk/visits/bill-unlock', { clientKey: key, visitIds, reason });
 const detail = async (id: number) => (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 const checkoutAll = async (ids: number[]) => {
   const p = (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
@@ -50,8 +41,7 @@ const checkoutAll = async (ids: number[]) => {
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '锁单柠檬茶', category: '饮品', price: 8800 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '锁单柠檬茶').id;
+  itemId = await addItem(ctx, { name: '锁单柠檬茶', category: '饮品', price: 8800 });
   const types = (await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/ticket-types')).body as { id: number; name: string }[];
   ticketId = types.find((t) => t.name === '全日自助餐')!.id;
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
@@ -155,8 +145,7 @@ test('结账锁单', async ({ step }) => {
 
 describe('锁单也拦直接写账的入口（Codex 第 1 轮 P1）', () => {
   it('退钟、转钟、丢牌赔偿锁着都拒；解锁后照常；不收赔偿的换牌不改账，锁着也能换', async () => {
-    const add = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '锁单足疗', category: '足疗', durationMinutes: 90, price: 12800, technicianRequired: true });
-    const gua = add.body.items.find((i: { name: string }) => i.name === '锁单足疗').id as number;
+    const gua = await addItem(ctx, { name: '锁单足疗', category: '足疗', durationMinutes: 90, price: 12800, technicianRequired: true });
     const techs: number[] = [];
     for (const no of ['71', '72']) {
       const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });

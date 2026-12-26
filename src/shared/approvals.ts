@@ -27,6 +27,8 @@ export const APPROVAL_DOC_TYPES = [
   'urgent_purchase',
   // 8.0.3 费用预算（BI04）：让某个科目的本月占用超过额度的报销，挂在报销单上；没有规则时在报销原来的审批链后面加一级店主
   'expense_over_budget',
+  // 部门资产 E 线（DA7）：超过免审批天数的申购，挂在需求单上；没有规则时由总经办批，没有可批的人就是店主
+  'request_over',
 ] as const;
 export type ApprovalDocType = (typeof APPROVAL_DOC_TYPES)[number];
 export const APPROVAL_DOC_TYPE_LABELS: Record<ApprovalDocType, string> = {
@@ -44,6 +46,7 @@ export const APPROVAL_DOC_TYPE_LABELS: Record<ApprovalDocType, string> = {
   payment_early: '提前付款',
   urgent_purchase: '急采',
   expense_over_budget: '超预算报销',
+  request_over: '申购（超量）',
 };
 /** 合同类的单据（法务那一级按审查清单逐条给意见；规则必须有且只有一级「法务」） */
 export const CONTRACT_REVIEW_DOC_TYPES: readonly ApprovalDocType[] = ['contract', 'contract_change'];
@@ -52,7 +55,19 @@ export const CONTRACT_REVIEW_DOC_TYPES: readonly ApprovalDocType[] = ['contract'
 export const NO_BATCH_DOC_TYPES: readonly ApprovalDocType[] = ['contract', 'contract_change', 'contract_seal', 'payment_early', 'expense_over_budget'];
 
 /** 审批单挂在哪张表的单据上 */
-export const APPROVAL_DOC_KINDS = ['purchase_order', 'inv_doc', 'payment', 'opening_payable', 'expense_claim', 'contract', 'contract_change', 'contract_seal', 'payment_request'] as const;
+export const APPROVAL_DOC_KINDS = [
+  'purchase_order',
+  'inv_doc',
+  'payment',
+  'opening_payable',
+  'expense_claim',
+  'contract',
+  'contract_change',
+  'contract_seal',
+  'payment_request',
+  'asset_scrap',
+  'purchase_request',
+] as const;
 export type ApprovalDocKind = (typeof APPROVAL_DOC_KINDS)[number];
 
 /** 岗位组（A2）：店主算在每一组里 */
@@ -275,6 +290,8 @@ export interface ApprovalDocDigest {
       reasonNote: string;
     };
   }[];
+  /** 照片（设备报损） */
+  photos?: { id: number; url: string }[];
   /** 合同类单据（v0.7.31）：合同号、这张审批单对着的提交记录与上面已有的审查清单结论；变更单另有改前改后 */
   contract?: {
     kind: 'contract' | 'contract_change' | 'contract_seal';

@@ -15,6 +15,7 @@ import { buildDailyRecon } from '../src/server/ops/recon';
 import { createStaff } from '../src/server/modules/staff';
 import { couponLedger } from '../src/server/modules/coupon-ledger';
 import { api, createMember, login, mapItems, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { frontdeskChecksOk, settlementChecksOk, checkinTag, seqTag, checkoutPreview, postCheckout, addItem, addCouponTemplate, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let am: string;
@@ -25,17 +26,10 @@ const item: Record<string, number> = {};
 const tpl: Record<string, CouponTemplate> = {};
 
 const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) {
-    expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  }
-  const st = (await api(ctx.app, ctx.owner, 'GET', `/api/settlements/${today}`)).body;
-  for (const c of st.checks as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
+  await frontdeskChecksOk(ctx);
+  await settlementChecksOk(ctx, today);
 };
-const template = async (body: Record<string, unknown>) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/coupons/templates', { clientKey: randomUUID(), validity: 'days', validDays: 30, ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as CouponTemplate;
-};
+const template = (body: Record<string, unknown>) => addCouponTemplate(ctx, body);
 const issue = (memberId: number, templateId: number, quantity = 1, cookie = am, clientKey = randomUUID()) =>
   api(ctx.app, cookie, 'POST', `/api/members/${memberId}/coupons`, { clientKey, templateId, quantity, reason: '老客人回馈' });
 const couponsOf = async (memberId: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/coupons`)).body as MemberCoupons;
@@ -45,28 +39,23 @@ const rule = async (body: Record<string, unknown>) => {
 };
 /** 接待一位客人（可带会员）、挂项目，返回来访 id 与结账前核对 */
 const enter = async (lines: { itemId: number; quantity: number; price: number }[] = [], memberId?: number) => {
-  tagNo += 1;
-  const code = `Q${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male', ...(memberId ? { memberId } : {}) }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id } = await checkinTag(ctx, seqTag('Q', ++tagNo), memberId ? { memberId } : {});
   if (lines.length) {
-    const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, {
-      clientKey: randomUUID(),
-      lines: lines.map(({ itemId, quantity }) => ({ itemId, quantity })),
-      expectedTotal: lines.reduce((s, l) => s + l.price * l.quantity, 0),
-    });
-    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    await chargeVisit(
+      ctx,
+      id,
+      lines.map(({ itemId, quantity }) => ({ itemId, quantity })),
+      lines.reduce((s, l) => s + l.price * l.quantity, 0),
+    );
   }
   return id;
 };
-const preview = async (visitId: number) =>
-  (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as {
+const preview = (visitId: number) =>
+  checkoutPreview<{
     totalAmount: number;
     storeCoupons: { code: string; usable: boolean; amount: number; reason: string | null; templateName: string }[];
-  };
-const pay = (visitId: number, total: number, payments: Record<string, unknown>[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [visitId], expectedTotal: total, payments });
+  }>(ctx, [visitId]);
+const pay = (visitId: number, total: number, payments: Record<string, unknown>[]) => postCheckout(ctx, [visitId], total, payments);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -80,9 +69,7 @@ beforeAll(async () => {
     ['券搓澡', '券洗浴', 6800],
     ['券果盘', '券水吧', 3800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   // 档级门槛调低（会员体系 v2）：L1 ¥1,000、L2 ¥3,000，更高的档往上；赠送比例都设 0（这里只看发券）
   const mr = (await api(ctx.app, ctx.owner, 'GET', '/api/membership/rules')).body;
@@ -427,8 +414,7 @@ test('结账用券', async ({ step }) => {
     const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '券热菜' });
     expect(st.status, JSON.stringify(st.body)).toBe(200);
     const stationId = st.body.stations.find((s: { name: string }) => s.name === '券热菜').id;
-    const dish = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '券炒饭', category: '券餐饮', price: 2800 });
-    const dishId = dish.body.items.find((i: { name: string }) => i.name === '券炒饭').id;
+    const dishId = await addItem(ctx, { name: '券炒饭', category: '券餐饮', price: 2800 });
     await mapItems(ctx, [{ id: dishId, stationId }]);
     const table = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/tables', { name: '券1' });
     const tableId = table.body.tables.find((t: { name: string }) => t.name === '券1').id;
@@ -670,6 +656,13 @@ describe('8.1.40 发券试算的上限（合并前 Codex 审查 8a7023d 起几�
 
     const open = await template({ name: '八折不封顶（试算）', kind: 'discount', ratePercent: 80 });
     expect(await estimateOf(open.id)).toMatchObject({ perCoupon: null, uncappedWhy: '折扣券没设「最多减」' });
+  });
+  it('核销率带着是拿几张算的：没发过的没有核销率；发过 3 张还没人用是 0%，页面连「发过 3 张、用了 0 张」一起写，不光写一个 0%', async () => {
+    const fresh = await template({ name: '代金券（试算张数）', kind: 'cash', faceValue: 2000 });
+    expect(await estimateOf(fresh.id)).toMatchObject({ useRate: null, issuedCount: 0, usedCount: 0, expectedCost: null });
+    const m = await createMember(ctx, '试算张数', '19900008140');
+    expect((await issue(m.id, fresh.id, 3)).status).toBe(201);
+    expect(await estimateOf(fresh.id)).toMatchObject({ useRate: 0, issuedCount: 3, usedCount: 0, expectedCost: 0 });
   });
 });
 

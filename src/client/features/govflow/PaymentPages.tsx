@@ -19,9 +19,9 @@ import {
 import { api, errorMessage } from '../../lib/api';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Select } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select } from '../../components/ui';
 import { AuthorityPanel } from './PaymentAuthority';
 import { PaymentPending, usePaymentOp } from './PaymentOps';
 import { PayoutRow } from './PaymentEvidence';
@@ -138,19 +138,16 @@ function PaymentDialog({ meta, source, onClose }: { meta: GfMeta; source: Paymen
       title="发起付款"
       description="付款按含税金额；同一合同已付 + 在途不超过合同含税金额，同一收款方同一发票号只付一次"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            loading={m.isPending}
-            disabled={!f.title || !f.departmentId || !amountCents || (source ? amountCents > source.availableCents || f.payeeAccount.length < 6 : !!f.contractDocId && !f.paymentNode)}
-            onClick={() => m.mutate()}
-            data-testid="gf-payment-submit"
-          >
-            提交
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          variant="secondary"
+          loading={m.isPending}
+          disabled={!f.title || !f.departmentId || !amountCents || (source ? amountCents > source.availableCents || f.payeeAccount.length < 6 : !!f.contractDocId && !f.paymentNode)}
+          onClick={() => m.mutate()}
+          data-testid="gf-payment-submit"
+        >
+          提交
+        </DialogActions>
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
@@ -172,20 +169,12 @@ function PaymentDialog({ meta, source, onClose }: { meta: GfMeta; source: Paymen
             <Field label="主责部门">
               <Select value={f.departmentId} onChange={(e) => set({ departmentId: e.target.value ? Number(e.target.value) : '' })}>
                 <option value="">请选择</option>
-                {meta.departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
+                <Options of={meta.departments} />
               </Select>
             </Field>
             <Field label="类别">
               <Select value={f.category} onChange={(e) => set({ category: e.target.value as PaymentCategory })}>
-                {PAYMENT_CATEGORIES.map((x) => (
-                  <option key={x} value={x}>
-                    {PAYMENT_CATEGORY_LABELS[x]}
-                  </option>
-                ))}
+                <Options of={PAYMENT_CATEGORIES} label={(x) => PAYMENT_CATEGORY_LABELS[x]} />
               </Select>
             </Field>
             <Field label="关联合同">
@@ -194,11 +183,7 @@ function PaymentDialog({ meta, source, onClose }: { meta: GfMeta; source: Paymen
                 onChange={(e) => set({ contractDocId: e.target.value ? Number(e.target.value) : '', paymentNode: '', acceptanceBasis: '', prepay: false, payeeName: '', payeeAccount: '' })}
               >
                 <option value="">无合同</option>
-                {contracts.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.bizNo} {d.title}
-                  </option>
-                ))}
+                <Options of={contracts} label={(d) => `${d.bizNo} ${d.title}`} />
               </Select>
             </Field>
             {f.contractDocId ? (
@@ -223,11 +208,7 @@ function PaymentDialog({ meta, source, onClose }: { meta: GfMeta; source: Paymen
         </Field>
         <Field label="发票">
           <Select value={f.invoice} onChange={(e) => set({ invoice: e.target.value as InvoiceState })}>
-            {INVOICE_STATES.map((x) => (
-              <option key={x} value={x}>
-                {INVOICE_STATE_LABELS[x]}
-              </option>
-            ))}
+            <Options of={INVOICE_STATES} label={(x) => INVOICE_STATE_LABELS[x]} />
           </Select>
         </Field>
         {f.invoice === 'received' && (

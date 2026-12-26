@@ -20,11 +20,11 @@ import {
   type MatchTarget,
 } from '@shared/bank';
 import { formatAmount } from '@shared/money';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpPending } from '../../lib/erpPending';
-import { useCan, useSession } from '../../lib/session';
+import { api, errorMessage } from '../../lib/api';
+import { useErpPending } from '../../lib/erpPending';
+import { useCan } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { readTablePayload } from '../../lib/import-file';
 import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
@@ -36,6 +36,9 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { useEntities } from '../../lib/entities';
+import { DialogActions, ValueOptions, RowOptions, TextField, CheckLine } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { useRun } from '../inventory/useRun';
 
 const KEY = ['bank'] as const;
 const VIEWS = [
@@ -46,6 +49,8 @@ const VIEWS = [
 ] as const;
 type View = (typeof VIEWS)[number]['key'];
 const yuan = (c: number) => `¥${formatAmount(c)}`;
+/** 导入预览里列几条流水看个样子（一共几条写在上面那一行） */
+const SAMPLE_ROWS = 30;
 
 export function BankPage() {
   const can = useCan();
@@ -207,8 +212,11 @@ function LineSheet({ id, manage, onClose }: { id: number | null; manage: boolean
     enabled: open,
   });
   const [picked, setPicked] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const refresh = async () => {
+    await qc.invalidateQueries({ queryKey: KEY });
+    await qc.invalidateQueries({ queryKey: ['erp', 'bank', 'todo'] });
+  };
+  const { run, busy, error, setError } = useRun({ onSettled: refresh });
   const [ignoring, setIgnoring] = useState(false);
   const [unmatching, setUnmatching] = useState<number | null>(null);
   const [lastId, setLastId] = useState<number | null>(null);
@@ -220,26 +228,14 @@ function LineSheet({ id, manage, onClose }: { id: number | null; manage: boolean
   const all = [...(cand.data?.suggested ?? []), ...(cand.data?.others ?? [])];
   const sum = all.filter((c) => picked.includes(`${c.type}:${c.id}`)).reduce((s, c) => s + c.amountCents, 0);
   const remaining = l ? l.amountCents - l.matchedCents : 0;
-  const refresh = async () => {
-    await qc.invalidateQueries({ queryKey: KEY });
-    await qc.invalidateQueries({ queryKey: ['erp', 'bank', 'todo'] });
-  };
-  const post = async (url: string, body: Record<string, unknown>, ok: string) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const post = (url: string, body: Record<string, unknown>, ok: string) =>
+    run(async () => {
       await api.post(url, body);
       toast({ tone: 'success', title: ok });
       setPicked([]);
       setIgnoring(false);
       setUnmatching(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await refresh();
-    }
-  };
+    });
   const row = (c: MatchTarget) => {
     const k = `${c.type}:${c.id}`;
     return (
@@ -396,7 +392,6 @@ function LineSheet({ id, manage, onClose }: { id: number | null; manage: boolean
 }
 
 function ImportDialog({ open, accounts, onClose }: { open: boolean; accounts: BankAccount[]; onClose: () => void }) {
-  const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
   const pending = useErpPending(['bank_import']);
@@ -408,8 +403,7 @@ function ImportDialog({ open, accounts, onClose }: { open: boolean; accounts: Ba
   const [preview, setPreview] = useState<(BankImportPreview & { forAccount: number; forFile: object }) | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const previewSeq = useRef(0);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('bank_import', { onClose, onSettled: () => qc.invalidateQueries({ queryKey: KEY }) });
   useResetOnOpen(open, () => {
     previewSeq.current += 1;
     setAccountId(accounts[0]?.id ?? null);
@@ -442,32 +436,18 @@ function ImportDialog({ open, accounts, onClose }: { open: boolean; accounts: Ba
   };
   /** 预览是不是就是现在选的账户、文件（而且没有更新的预览在路上） */
   const previewCurrent = !!preview && !previewing && preview.forAccount === accountId && preview.forFile === file;
+  /** 这份文件里自己重复的几条（同一个流水号出现两次的第二次）：不在库里、导入时也只记一次 */
+  const repeated = preview ? preview.lineCount - preview.newCount - preview.duplicates : 0;
   const commit = async () => {
     if (!file || !accountId || !preview || !previewCurrent) return;
-    setBusy(true);
-    setError(null);
     // 交的列对照就是这一份预览用的（服务端认出来的或员工改过的），与看到的预览一致
-    const body = { clientKey: uuid(), accountId, fileName: file.name, ...file.payload, columnMap: preview.columnMap };
-    try {
-      const r = await sendErpOp<{ import: { newCount: number; dupCount: number; autoMatched: number } }>({
-        key: body.clientKey,
-        type: 'bank_import',
-        url: '/api/erp/bank/import',
-        body,
-        summary: `导入对账单 ${file.name}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: `导入了 ${r.import.newCount} 条流水`, body: `重复的 ${r.import.dupCount} 条没再记；自动对上 ${r.import.autoMatched} 条` });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'error', title: '导入没收到结果', body: '记在页面上方的「结果待确认」里' });
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await qc.invalidateQueries({ queryKey: KEY });
-    }
+    await send<{ import: { newCount: number; dupCount: number; autoMatched: number } }>({
+      url: '/api/erp/bank/import',
+      body: { accountId, fileName: file.name, ...file.payload, columnMap: preview.columnMap },
+      summary: `导入对账单 ${file.name}`,
+      ok: (r) => toast({ tone: 'success', title: `导入了 ${r.import.newCount} 条流水`, body: `重复的 ${r.import.dupCount} 条没再记；自动对上 ${r.import.autoMatched} 条` }),
+      unsure: { tone: 'error', title: '导入没收到结果', body: '记在页面上方的「结果待确认」里' },
+    });
   };
   return (
     <Dialog
@@ -484,11 +464,11 @@ function ImportDialog({ open, accounts, onClose }: { open: boolean; accounts: Ba
           <Button
             variant="primary"
             loading={busy || previewing}
-            disabled={!preview || !previewCurrent || !!preview.problem || preview.alreadyImported || preview.lines.length === 0 || pending.length > 0}
+            disabled={!preview || !previewCurrent || !!preview.problem || preview.alreadyImported || preview.lineCount === 0 || pending.length > 0}
             onClick={() => void commit()}
             data-testid="bank-import-confirm"
           >
-            导入 {preview ? `${preview.lines.length - preview.duplicates} 条新的` : ''}
+            导入 {preview ? `${preview.newCount} 条新的` : ''}
           </Button>
         </>
       }
@@ -567,28 +547,27 @@ function ImportDialog({ open, accounts, onClose }: { open: boolean; accounts: Ba
                     aria-label={STATEMENT_FIELD_LABELS[f]}
                   >
                     <option value="">（没有）</option>
-                    {preview.header.filter(Boolean).map((h) => (
-                      <option key={h} value={h}>
-                        {h}
-                      </option>
-                    ))}
+                    <ValueOptions values={preview.header.filter(Boolean)} />
                   </Select>
                 </label>
               ))}
             </div>
             <p className="text-[12.5px] text-ink-3">
-              认出 {preview.lines.length} 条流水，其中 {preview.duplicates} 条已经在系统里
-              {preview.problems.length > 0 &&
-                `；${preview.problems.length} 行认不出（${preview.problems
+              {/* 条数都按整份文件算（lineCount / newCount / problemCount）：lines、problems 只带回前面一截，不能拿它们的长度当条数 */}
+              认出 {preview.lineCount} 条流水，其中 {preview.duplicates} 条已经在系统里
+              {repeated > 0 && `，${repeated} 条在这份文件里重复（只记一次）`}
+              {preview.problemCount > 0 &&
+                `；${preview.problemCount} 行认不出（${preview.problems
                   .slice(0, 3)
                   .map((p) => `第 ${p.row} 行${p.message}`)
-                  .join('，')}）`}
+                  .join('，')}${preview.problemCount > 3 ? ' 等' : ''}）`}
+              {preview.lineCount > SAMPLE_ROWS && `。下面只列前 ${SAMPLE_ROWS} 条`}
             </p>
             {preview.lines.length > 0 && (
               <DataTable
                 hideHeader
                 className="max-h-56 overflow-y-auto"
-                rows={preview.lines.slice(0, 30)}
+                rows={preview.lines.slice(0, SAMPLE_ROWS)}
                 rowKey={(l) => l.row}
                 columns={[
                   { key: 'date', header: '日期', cellClassName: 'num text-ink-3', cell: (l) => l.txnDate },
@@ -630,8 +609,7 @@ function AccountDialog({ editing, onClose }: { editing: BankAccount | 'new' | nu
   // 所属公司主体（8.0.22）：只在新建、有几个主体时选
   const entities = useEntities(!a);
   const [entityId, setEntityId] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun({ onSettled: () => qc.invalidateQueries({ queryKey: KEY }) });
   useResetOnOpen(!!editing, () => {
     setName(a?.name ?? '');
     setBankName(a?.bankName ?? '');
@@ -641,22 +619,14 @@ function AccountDialog({ editing, onClose }: { editing: BankAccount | 'new' | nu
     setEntityId(null);
     setError(null);
   });
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const body = { name: name.trim(), bankName: bankName.trim(), accountTail: tail.trim(), template };
       if (a) await api.put(`/api/erp/bank/accounts/${a.id}`, { ...body, version: a.version, active });
       else await api.post('/api/erp/bank/accounts', { ...body, ...(entityId ? { entityId } : {}) });
       toast({ tone: 'success', title: '账户已保存' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await qc.invalidateQueries({ queryKey: KEY });
-    }
-  };
+    });
   return (
     <Dialog
       open={!!editing}
@@ -664,53 +634,27 @@ function AccountDialog({ editing, onClose }: { editing: BankAccount | 'new' | nu
       title={a ? '修改银行账户' : '新增银行账户'}
       description="完整账号不进系统，只记后四位用来认是哪个账户。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!name.trim() || !bankName.trim() || !/^\d{4}$/.test(tail.trim())} onClick={() => void save()} data-testid="bank-account-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} busy={busy} disabled={!name.trim() || !bankName.trim() || !/^\d{4}$/.test(tail.trim())} onConfirm={save} testId="bank-account-save" confirmLabel="保存" />
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="账户名称" htmlFor="ba-name" hint="如「基本户」「收款户」">
-          <Input id="ba-name" value={name} maxLength={30} onChange={(e) => setName(e.target.value)} className="h-10" data-testid="ba-name" />
-        </Field>
-        <Field label="开户行" htmlFor="ba-bank">
-          <Input id="ba-bank" value={bankName} maxLength={40} onChange={(e) => setBankName(e.target.value)} className="h-10" data-testid="ba-bank" />
-        </Field>
-        <Field label="账号后四位" htmlFor="ba-tail">
-          <Input id="ba-tail" value={tail} maxLength={4} inputMode="numeric" onChange={(e) => setTail(e.target.value.replace(/\D/g, ''))} className="num h-10" data-testid="ba-tail" />
-        </Field>
+        <TextField label="账户名称" id="ba-name" value={name} onValue={setName} maxLength={30} className="h-10" data-testid="ba-name" hint="如「基本户」「收款户」" />
+        <TextField label="开户行" id="ba-bank" value={bankName} onValue={setBankName} maxLength={40} className="h-10" data-testid="ba-bank" />
+        <TextField label="账号后四位" id="ba-tail" value={tail} onValue={(v) => setTail(v.replace(/\D/g, ''))} maxLength={4} inputMode="numeric" className="num h-10" data-testid="ba-tail" />
         {!a && (entities.data?.length ?? 0) > 1 && (
           <Field label="所属公司主体" htmlFor="ba-entity" hint="不选是当前门店的主体；批量付款一批只付一个主体的款">
             <Select id="ba-entity" value={entityId ?? ''} onChange={(e) => setEntityId(Number(e.target.value) || null)} data-testid="bank-account-entity">
               <option value="">当前门店的主体</option>
-              {entities.data!.map((en) => (
-                <option key={en.id} value={en.id}>
-                  {en.name}
-                </option>
-              ))}
+              <RowOptions rows={entities.data!} />
             </Select>
           </Field>
         )}
         <Field label="网银格式" htmlFor="ba-template" hint="批量付款文件按它导出">
           <Select id="ba-template" value={template} onChange={(e) => setTemplate(e.target.value as BankTemplate)}>
-            {BANK_TEMPLATES.map((t) => (
-              <option key={t} value={t}>
-                {BANK_TEMPLATE_LABELS[t]}
-              </option>
-            ))}
+            <ValueOptions values={BANK_TEMPLATES} labels={BANK_TEMPLATE_LABELS} />
           </Select>
         </Field>
-        {a && (
-          <label className="flex items-center gap-2 text-[13px] sm:col-span-2">
-            <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={active} onChange={(e) => setActive(e.target.checked)} />
-            启用（停用的不再导入）
-          </label>
-        )}
+        {a && <CheckLine checked={active} onChange={setActive} className="flex items-center gap-2 text-[13px] sm:col-span-2" label="启用（停用的不再导入）" />}
         {error && <Notice tone="error" title={error} className="sm:col-span-2" />}
       </div>
     </Dialog>

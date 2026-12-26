@@ -2,13 +2,14 @@
 // 用例备菜都走菜品管理的接口：
 //   · ensureDish：没有就在菜品管理里建（档口、点单分类、售价；不带出餐位置，和以前挂档口的菜一样按默认）；删了的恢复、下架的上架，
 //     档口、点单分类、售价和要的不一样的改过来（上一轮中断留下的）；返回菜的编号；
-//   · offDish：用例收尾把菜下架（以前是从档口上摘下来，现在菜一直是菜）。
+//   · offDish：用例收尾把菜下架（以前是从档口上摘下来，现在菜一直是菜）；
+//   · ensureStation、offStation：用例专用的出品档口，没有就建、停用了的开回来；收尾停用。演示库里原来没有档口，也没有菜。
 // 价目里已经有同名的、但不是菜（在后台价目里建的项目）明确失败：换一个用例里的名字，不悄悄挪用。
 // 建菜要「管理价目」与定价的权限：传店主的请求。
 
 import { randomUUID } from 'node:crypto';
 import { expect, type APIRequestContext } from '@playwright/test';
-import { splitSlotKey } from '../src/shared/dining';
+import { splitSlotKey, type DiningAdmin } from '../src/shared/dining';
 import type { DishesBoard, DishRow, DishSaveResult } from '../src/shared/dishes';
 
 async function call<T>(req: APIRequestContext, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
@@ -97,4 +98,21 @@ export async function offDish(owner: APIRequestContext, idOrName: number | strin
   const cur = board.dishes.find((d) => (typeof idOrName === 'number' ? d.id === idOrName : d.name === idOrName));
   if (!cur || !cur.active) return;
   await call<DishSaveResult>(owner, 'post', `/api/dining/dishes/${cur.id}/active`, { clientKey: randomUUID(), active: false, rev: cur.rev });
+}
+
+const findStation = async (owner: APIRequestContext, name: string) => (await call<DiningAdmin>(owner, 'get', '/api/admin/dining')).stations.find((s) => s.name === name);
+
+/** 用例专用的出品档口（属于哪一处照名字算，不带「水吧」「果吧」的是餐厅）：没有就建，停用了的开回来；返回编号 */
+export async function ensureStation(owner: APIRequestContext, name: string): Promise<number> {
+  const cur = await findStation(owner, name);
+  if (cur?.active) return cur.id;
+  if (cur) await call(owner, 'put', `/api/admin/dining/stations/${cur.id}`, { name, sortOrder: cur.sortOrder, active: true });
+  else await call(owner, 'post', '/api/admin/dining/stations', { name });
+  return (await findStation(owner, name))!.id;
+}
+
+/** 收尾：停用这个档口（没有、已经停用的不动；先把它的菜下架） */
+export async function offStation(owner: APIRequestContext, name: string): Promise<void> {
+  const cur = await findStation(owner, name);
+  if (cur?.active) await call(owner, 'put', `/api/admin/dining/stations/${cur.id}`, { name, sortOrder: cur.sortOrder, active: false });
 }

@@ -6,22 +6,14 @@
 // 全部是合成数据。
 
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { EMENU_LAYOUTS, variantLayoutKey } from '../src/shared/emenu';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql } from './helpers';
 
 const FILES = ['1079_emenu_variant_layout.sql', '1080_emenu_variant_layout_validate.sql'];
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const layoutCheck = async () =>
   (

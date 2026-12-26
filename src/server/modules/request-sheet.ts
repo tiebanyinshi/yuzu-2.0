@@ -18,34 +18,26 @@ import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { attachment } from '../lib/csv';
 import { todayIn } from '../lib/dates';
+import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { conflict, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { readSheet } from '../lib/sheet-read';
-import { nextDocNo, setTxTimeouts } from '../lib/tx';
+import { nextDocNo } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { buildWorkbook, colName, type WbSheet, type WbValidation } from '../lib/xlsx';
-import { erpOpAbandoned } from './erp-ops';
 import { loadExpenseRules } from './expenses';
 import { logApproval } from './inventory/common';
-import { isoDate, PRIORITY_NAMES, qtyMilliOf } from './request-import';
+import { cellReaders, columnGuide, importedRequests, isoDate, LINK, oneRequestFile, PRIORITY_NAMES, qtyMilliOf, requestGroupKey, RequestFile, rowsInvalid } from './request-import';
 import { approvableOnFor, deptConfirmFor } from './requests';
-import { enterStockCheck } from './request-stock';
+import { applyRoute, decideRoute } from './request-route';
 
-const FileFields = z.object({
-  fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),
-  csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
-  xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
-});
-const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
-const PreviewInput = FileFields.refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['csv'] });
-const ApplyInput = FileFields.extend({
+const PreviewInput = RequestFile.refine(...oneRequestFile);
+const ApplyInput = RequestFile.extend({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   /** 这份文件以前导入过：要确认再导入一次 */
   confirmRepeat: z.boolean().default(false),
-}).refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['csv'] });
+}).refine(...oneRequestFile);
 
-const LINK = /^https?:\/\/\S+$/i;
 const isHeader = (cells: string[]) => DEPT_SHEET_REQUIRED.every((c) => cells.includes(c));
 
 async function me(db: Db, actor: Actor) {
@@ -62,17 +54,10 @@ async function me(db: Db, actor: Actor) {
 /** 逐行核对。返回预览（含要合成的需求单）；读不了文件、表头不对的直接报错 */
 async function plan(db: Db, f: z.infer<typeof PreviewInput>, actor: Actor, timezone: string): Promise<DeptSheetPreview> {
   const sheet = readSheet(f, { dateColumns: ['期望到货日期'], findHeader: isHeader });
-  const col = (name: string) => sheet.header.indexOf(name);
+  const col = (name = '') => sheet.header.indexOf(name);
   const missing = DEPT_SHEET_REQUIRED.filter((c) => col(c) < 0);
   if (missing.length) throw unprocessable('IMPORT_COLUMNS', `表头少了：${missing.join('、')}（请用「下载模板」的需求表：${DEPT_SHEET_COLUMNS.join('、')}）`);
-  const cell = (cells: string[], name: string) => {
-    const i = col(name);
-    return i < 0 ? '' : (cells[i] ?? '').trim();
-  };
-  const linkAt = (links: (string | null)[], name: string) => {
-    const i = col(name);
-    return i < 0 ? null : (links[i] ?? null);
-  };
+  const { cell, linkAt } = cellReaders(col);
   // 只填了序号的空行跳过
   const content = DEPT_SHEET_COLUMNS.filter((c) => c !== '序号');
   const rows = sheet.rows.filter((r) => content.some((c) => cell(r.cells, c) !== ''));
@@ -209,7 +194,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, actor: Actor, timez
 function chunks(rows: DeptSheetRow[]): DeptSheetRow[][] {
   const groups = new Map<string, DeptSheetRow[]>();
   for (const r of rows) {
-    const key = `${r.department!.id}|${r.priority}|${r.needBy ?? ''}`;
+    const key = requestGroupKey(r);
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   const out: DeptSheetRow[][] = [];
@@ -225,47 +210,26 @@ async function sheetResult(db: Db, importId: number, replayed: boolean): Promise
   const [imp] = await db<DeptSheetResult['import'][]>`
     SELECT i.id, i.file_name, i.row_count, i.request_count, i.created_at, s.display_name AS created_by_name
     FROM purchase_request_imports i JOIN staff s ON s.id = i.created_by WHERE i.id = ${importId}`;
-  const requests = await db<DeptSheetResult['requests']>`
-    SELECT r.id, r.doc_no, d.name AS department, r.priority, r.need_by,
-           (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id) AS line_count
-    FROM purchase_requests r JOIN departments d ON d.id = r.department_id
-    WHERE r.import_id = ${importId} ORDER BY r.id`;
-  const list = requests.map((r) => ({ ...r, id: Number(r.id) }));
+  const list = await importedRequests(db, importId);
   return { import: { ...imp!, id: Number(imp!.id) }, requests: list, request: { id: list[0]!.id, docNo: list[0]!.docNo }, replayed };
 }
 
 export async function applyDeptSheet(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<DeptSheetResult> {
   const f = parse(ApplyInput, raw);
-  const requestHash = hashRequest({ ...f, clientKey: undefined });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'purchase_request' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张单据或另一次导入，请刷新页面后重新选择文件');
-      const [req] = await tx<{ importId: number | null }[]>`SELECT import_id FROM purchase_requests WHERE id = ${seen.refId}`;
-      if (!req?.importId) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张需求单，请刷新页面后重新选择文件');
-      return { id: Number(req.importId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'purchase_request', erpOpAbandoned);
+  const op = { key: f.clientKey, type: 'purchase_request', requestHash: hashRequest({ ...f, clientKey: undefined }) } as const;
+  const find = async (db: Db) => {
+    const requestId = await findOp(db, op, { mismatch: '该操作编号已用于另一张单据或另一次导入，请刷新页面后重新选择文件' });
+    if (requestId === null) return null;
+    const [req] = await db<{ importId: number | null }[]>`SELECT import_id FROM purchase_requests WHERE id = ${requestId}`;
+    if (!req?.importId) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张需求单，请刷新页面后重新选择文件');
+    return Number(req.importId);
+  };
+  const r = await submitOnce(deps.sql, { ...op, find }, async (tx) => {
     const first = readSheet(f, { dateColumns: ['期望到货日期'], findHeader: isHeader });
     // 同一份文件串行处理（与集采导入同一把锁）：「以前导入过」的核对与写入不会两边都漏看
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`request_import:${first.sha256}`}, 0))`;
     const p = await plan(tx, f, actor, deps.config.timezone);
-    if (p.issueCount) {
-      const bad = p.rows.filter((x) => x.issues.length);
-      throw unprocessable(
-        'IMPORT_INVALID',
-        `有 ${bad.length} 行要先改好才能导入：${bad
-          .slice(0, 3)
-          .map((x) => `第 ${x.row} 行 ${x.issues[0]}`)
-          .join('；')}`,
-        {
-          rows: bad.map((x) => ({ row: x.row, issues: x.issues })),
-        },
-      );
-    }
+    if (p.issueCount) throw rowsInvalid(p.rows.filter((x) => x.issues.length));
     if (p.previous && !f.confirmRepeat) {
       throw conflict('IMPORT_REPEAT', `这份文件 ${p.previous.createdByName} 已经导入过（合成 ${p.previous.requestCount} 张需求单）；要再导入一次请勾「确认再导入一次」`, { importId: p.previous.id });
     }
@@ -283,12 +247,22 @@ export async function applyDeptSheet(deps: Deps, raw: unknown, actor: Actor, ip?
       const head = rows[0]!;
       const docNo = await nextDocNo(tx, 'purchase_request', 'XQ', today);
       // 主管确认（8.0.17，LC1）：与手填的一样，按这一张的估价与部门的主管算
-      const confirm = await deptConfirmFor(
-        tx,
-        head.department!.id,
+      // 常规物资没超免审批天数的不用审批（DA7）；表格里没有写原因的地方，超量的整张照旧审
+      const route = await decideRoute(tx, deps.config.timezone, {
+        departmentId: head.department!.id,
         actor,
-        rows.map((l) => ({ qtyMilli: l.qtyMilli ?? 0, refPriceCents: l.refPriceCents ?? null })),
-      );
+        lines: rows.map((l) => ({ materialId: l.material!.id, qtyMilli: l.qtyMilli ?? 0, unit: l.unit, name: l.material!.name })),
+        overToStandard: true,
+      });
+      const confirm =
+        route.route === 'standard'
+          ? await deptConfirmFor(
+              tx,
+              head.department!.id,
+              actor,
+              rows.map((l) => ({ qtyMilli: l.qtyMilli ?? 0, refPriceCents: l.refPriceCents ?? null })),
+            )
+          : { state: 'none' as const, headId: null };
       const [req] = await tx<{ id: number }[]>`
         INSERT INTO purchase_requests (doc_no, department_id, requester_id, need_by, note, status, priority, approvable_on, source, import_id,
                                        dept_confirm, dept_head_id, dept_confirmed_by, dept_confirmed_at)
@@ -307,10 +281,10 @@ export async function applyDeptSheet(deps: Deps, raw: unknown, actor: Actor, ip?
       }
       await logApproval(tx, 'purchase_request', requestId, 'create', actor.id, `表格导入：${f.fileName}`.slice(0, 200));
       await logApproval(tx, 'purchase_request', requestId, 'submit', actor.id);
-      // 核库（8.1.10，CK13）：与手填的一样
-      await enterStockCheck(tx, requestId);
+      // 留货、不用审批或照旧核库：与手填的一样
+      await applyRoute(tx, deps.config.timezone, requestId, actor, route);
     }
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'purchase_request', ${requestHash}, ${firstRequestId}, ${actor.id})`;
+    await saveErpOp(tx, { ...op, staffId: actor.id }, firstRequestId);
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'request_import',
@@ -319,7 +293,7 @@ export async function applyDeptSheet(deps: Deps, raw: unknown, actor: Actor, ip?
       detail: { kind: 'dept', fileName: f.fileName, rows: p.rows.length, requests: groups.length, sha256: p.sha256, repeat: !!p.previous },
       ip,
     });
-    return { id: importId, replayed: false };
+    return importId;
   });
   return sheetResult(deps.sql, r.id, r.replayed);
 }
@@ -377,16 +351,7 @@ export async function deptSheetTemplate(db: Db): Promise<Buffer> {
     rows: [
       { height: 26, cells: [{ v: '部门需求表 · 填写说明', style: 'title' }] },
       { cells: [{ v: '在「需求表」里一行写一样东西；橙色表头必填、灰色选填；表头的名字不要改（顺序可以换，多出来的列不管）。', style: 'note' }] },
-      { height: 22, cells: ['列', '必填', '怎么填', '例子'].map((v) => ({ v, style: 'optional' as const })) },
-      ...DEPT_SHEET_COLUMNS.map((c) => ({
-        cells: [
-          { v: c, style: 'body' as const },
-          { v: required.has(c) ? '必填' : '选填', style: 'body' as const },
-          { v: COLUMN_SPEC[c].how, style: 'body' as const },
-          { v: COLUMN_SPEC[c].example, style: 'body' as const },
-        ],
-      })),
-      { cells: [] },
+      ...columnGuide(DEPT_SHEET_COLUMNS, required, COLUMN_SPEC),
       { cells: [{ v: `导入：在「提需求」页点「导入表格」，选这份文件 →「预览」逐行核对 → 没有问题再「导入」。一份最多 ${DEPT_SHEET_MAX_ROWS} 行。`, style: 'note' }] },
       { cells: [{ v: `按「部门 + 优先级 + 期望到货日期」合成需求单，一张最多 ${DEPT_SHEET_LINES_PER_REQUEST} 行；导入的需求单都是「待审核」，与手填的一样审核、每日截单。`, style: 'note' }] },
       { cells: [{ v: '有问题的行在预览里整行标红、写明哪一列为什么；有一行有问题整份都不导入，改好再选一次文件。', style: 'note' }] },

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import type { PettyQuotaView } from '@shared/govflow-petty';
 import { Money } from '../../components/Money';
-import { Button, Card, Field, Select } from '../../components/ui';
+import { Button, Card, Field, Options, Select } from '../../components/ui';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 
@@ -38,21 +38,13 @@ export function useQuotaWeeks() {
         <Field label="公示周" htmlFor="gf-week">
           <Select id="gf-week" value={week} onChange={(e) => change('week', e.target.value)}>
             <option value="">最新一期</option>
-            {q.data?.weeks.map((w) => (
-              <option key={w} value={w}>
-                {w} 起
-              </option>
-            ))}
+            <Options of={q.data?.weeks} label={(w) => `${w} 起`} />
           </Select>
         </Field>
         <Field label="部门范围" htmlFor="gf-week-dept">
           <Select id="gf-week-dept" value={dept} onChange={(e) => change('dept', e.target.value)}>
             <option value="">全部可见部门</option>
-            {q.data?.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={q.data?.departments} />
           </Select>
         </Field>
       </div>

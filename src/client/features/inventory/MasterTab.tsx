@@ -3,7 +3,7 @@ import { LICENSE_KIND_LABELS } from '@shared/supply';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { FileText, Plus, Search, ShieldCheck, Upload } from 'lucide-react';
+import { FileText, Plus, ShieldCheck, Upload } from 'lucide-react';
 import {
   RECONCILE_CYCLE_LABELS,
   RECONCILE_CYCLES,
@@ -28,7 +28,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { CustomFieldInline, CustomFieldsCard, useCustomListValues } from '../custom-fields/CustomFieldsCard';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { SimRule } from './parts';
 import { DepartmentMemberList } from '../dept-items/DepartmentMembers';
 import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } from './queries';
@@ -47,10 +47,20 @@ import {
 import { SupplierBankSection } from './SupplierBank';
 import { profileForm, profilePayload, SupplierProfileFields, SupplierProfileSummary } from './SupplierProfileFields';
 import { usePurchaseRules } from '../purchasing/queries';
-import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar, useMaterialShopTools } from './MaterialExtras';
+import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar } from './MaterialExtras';
+import { BatchClassifyButton, classifyForm, ClassifyFields, MaterialPartsDialog, similarOf, SimilarNotice, type ClassifyForm } from './categories/MaterialClassify';
+import { useCategoryWrite } from './categories/useCategories';
+import { MANAGE_MODE_LABELS } from '@shared/material-categories';
+import type { SimilarMaterial } from '@shared/material-similar';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { matchesMaterial } from './inputs';
 import { CategoryCascader } from './CategoryCascader';
 import { categoryTree, inCategory, materialsInView, validPick, type CategoryPick } from './materialCategories';
 import { SupplierShopSection, useShopQuoteAccess, useShopSupplierRows } from '../shop/SupplierShopSection';
+import { DialogActions, RowOptions, TextField, MoneyField } from './formParts';
+import { SearchBox } from './listParts';
+import { useRun } from './useRun';
+import { fileBase64 } from './fileBase64';
 
 export type MasterSectionKey = 'materials' | 'suppliers' | 'departments';
 
@@ -66,10 +76,11 @@ export interface MaterialQuotes {
 
 export function MasterSection({ section, extra, quotes }: { section: MasterSectionKey; extra?: ReactNode; quotes?: MaterialQuotes }) {
   const can = useCan();
-  const editable = can('inventory.master');
+  // 部门档案另有一项权限（2026-12-25 DA3，docs/DEPT_ASSETS.md 第 3.1 节）
+  const editable = can(section === 'departments' ? 'inventory.department' : 'inventory.master');
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7" data-testid={`info-${section}`}>
-      <p className="mb-3 text-[12.5px] text-ink-3">档案停用而不删除，历史单据始终可追溯。{!editable && '维护档案需要采购经办职责。'}</p>
+      <p className="mb-3 text-[12.5px] text-ink-3">档案停用而不删除，历史单据始终可追溯。{!editable && (section === 'departments' ? '部门档案由总裁或技术支持部维护。' : '新增和修改由采购维护。')}</p>
       {extra}
       {section === 'materials' && <Materials editable={editable} quotes={quotes} />}
       {section === 'suppliers' && <Suppliers editable={editable} />}
@@ -81,6 +92,12 @@ export function MasterSection({ section, extra, quotes }: { section: MasterSecti
 // ───────────────────────── 物料 ─────────────────────────
 
 function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQuotes }) {
+  const can = useCan();
+  const session = useSession();
+  const invalidate = useInvalidateInventory();
+  // 财务能改小类与管法，库管能补条码与库位：点开是只有那几项的小窗
+  const partly = !editable && (can('inventory.category') || can('inventory.operate'));
+  const classifies = editable || can('inventory.category');
   const materials = useMaterials(true);
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState<Material | 'new' | null>(null);
@@ -109,34 +126,23 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
   const pendingCount = pool.filter((m) => hasPendingCode(m.note)).length;
   const pendingOn = pendingOnly && pendingCount > 0;
   const filtered = !!q.trim() || !!cat || pendingOn || inactiveOn;
-  const list = pool.filter(
-    (m) =>
-      inCategory(m.category, cat) &&
-      (!pendingOn || hasPendingCode(m.note)) &&
-      (!q.trim() || `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase().includes(q.trim().toLowerCase())),
-  );
+  const list = pool.filter((m) => inCategory(m.category, cat) && (!pendingOn || hasPendingCode(m.note)) && matchesMaterial(m, q));
   const custom = useCustomListValues(
     'material',
     list.map((m) => m.id),
   );
-  // 批量改分类（2026-12-09 需求 1，从采购商城「物料主档」挪过来）：只勾库存物料
-  const shopTools = useMaterialShopTools();
+  // 勾几样一起改小类（原来是改分类那段字，2026-12-25 起归到分类表里的小类）
   const [picked, setPicked] = useState<number[]>([]);
   const togglePick = (id: number) => setPicked((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
   return (
     <>
       <MaterialShopPending />
+      {/* 新增 / 编辑的窗口开着时，由窗口里那一份查回（查到了要接着往下走） */}
+      {editing === null && (
+        <ErpPendingPanel types={['material_save', 'material_category']} filter={(op) => op.staffId === session.staff.id} onFound={() => void invalidate()} className="mb-3 space-y-2" />
+      )}
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[200px] flex-1 md:max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="SKU 编码 / 名称 / 规格 / 分类"
-            aria-label="搜索物品资料"
-            className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
-          />
-        </div>
+        <SearchBox value={q} onChange={setQ} placeholder="编码（旧编码也行）/ 名称 / 拼音首字母" label="搜索物品资料" />
         <CategoryCascader tree={tree} total={pool.length} value={cat} onChange={setCatPick} disabled={!materials.data} className="w-48" testId="material-category-filter" />
         {pendingCount > 0 && (
           <button
@@ -167,7 +173,8 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
           </button>
         )}
         <span className="flex-1" />
-        <MaterialShopToolbar picked={picked} onDone={() => setPicked([])} />
+        {classifies && <BatchClassifyButton picked={picked} onDone={() => setPicked([])} />}
+        <MaterialShopToolbar />
         {editable && (
           <Link
             to="/inventory/materials/import"
@@ -193,7 +200,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
         onRetry={() => void materials.refetch()}
         retrying={materials.isFetching}
         rowKey={(m) => m.id}
-        onRowClick={editable ? (m) => setEditing(m) : undefined}
+        onRowClick={editable || partly ? (m) => setEditing(m) : undefined}
         rowClassName={(m) => (!m.active ? 'opacity-55' : undefined)}
         empty={filtered ? '没有符合条件的物品' : inactiveCount > 0 ? '没有在用的物品' : '还没有物品资料'}
         emptyDescription={filtered ? '换个分类或关键词再找。' : inactiveCount > 0 ? '停用的点上面「已停用」看。' : '先建立首批试点物料：明确名称、规格、库存单位与采购包装换算。'}
@@ -214,25 +221,24 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
           ) : undefined
         }
         columns={[
-          ...(shopTools
+          ...(classifies
             ? [
                 {
                   key: 'pick',
                   header: '选',
                   headerClassName: 'w-[40px]',
-                  cell: (m: Material) =>
-                    m.tracked ? (
-                      <label className="tap relative -m-2 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          className="size-4 accent-pine"
-                          checked={picked.includes(m.id)}
-                          onChange={() => togglePick(m.id)}
-                          aria-label={`选择 ${m.name}`}
-                          data-testid={`material-pick-${m.id}`}
-                        />
-                      </label>
-                    ) : null,
+                  cell: (m: Material) => (
+                    <label className="tap relative -m-2 inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        className="size-4 accent-pine"
+                        checked={picked.includes(m.id)}
+                        onChange={() => togglePick(m.id)}
+                        aria-label={`选择 ${m.name}`}
+                        data-testid={`material-pick-${m.id}`}
+                      />
+                    </label>
+                  ),
                 },
               ]
             : []),
@@ -315,6 +321,8 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             cell: (m) => (
               <span className="flex flex-wrap gap-1">
                 {!m.tracked ? <Badge tone="lake">候选</Badge> : m.active ? <Badge tone="pine">库存物料</Badge> : <Badge>已停用</Badge>}
+                {!m.categoryId && <Badge tone="yuzu">没归类</Badge>}
+                {m.effectiveMode && m.effectiveMode !== 'consume' && <Badge>{MANAGE_MODE_LABELS[m.effectiveMode]}</Badge>}
                 {m.replenishMode === 'on_demand' && <Badge tone="lake">按需采购</Badge>}
                 {m.replenishMode === 'stock' && <Badge tone="lake">常备</Badge>}
                 {m.counterUse && <Badge tone="lake">台面日耗品</Badge>}
@@ -326,8 +334,9 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
           },
         ]}
       />
+      <MaterialPartsDialog material={partly && editing !== 'new' ? editing : null} onClose={() => setEditing(null)} />
       <MaterialDialog
-        editing={editing}
+        editing={partly ? null : editing}
         onClose={() => {
           setEditing(null);
           setFromInbound(null);
@@ -360,15 +369,22 @@ export function MaterialDialog({
   onSaved?: (m: Material) => void;
 }) {
   const toast = useToast();
+  const session = useSession();
   const invalidate = useInvalidateInventory();
   const suppliers = useSuppliers();
+  // 带操作编号（docs/DEPT_ASSETS.md 第 3.1 节）：没收到结果的留在本机，原样重提不会建出两样
+  const write = useCategoryWrite('material_save');
+  const saving = write.busy;
+  const [classify, setClassify] = useState<ClassifyForm>(() => classifyForm(null));
+  const [similar, setSimilar] = useState<SimilarMaterial[] | null>(null);
   const [form, setForm] = useState(() => toForm(null));
   const [last, setLast] = useState<typeof editing>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   if (editing !== last) {
     setLast(editing);
     setForm(editing === 'new' ? { ...toForm(null), ...initial } : toForm(editing));
+    setClassify(classifyForm(editing === 'new' ? null : editing));
+    setSimilar(null);
     setError(null);
   }
   const m = editing && editing !== 'new' ? editing : null;
@@ -381,8 +397,10 @@ export function MaterialDialog({
   const low = form.low.trim() ? parseQty(form.low, decimals) : null;
   const price = form.price.trim() ? parseYuan(form.price) : null;
 
-  const save = async () => {
-    if (!form.code.trim() || !form.name.trim()) return setError('请填写物料编码和名称');
+  const save = async (confirmSimilar = false) => {
+    if (!form.name.trim()) return setError('请填写名称');
+    if (!m && !classify.categoryId) return setError('请选小类：编码按小类自动编');
+    if (m && !form.code.trim() && !classify.recode) return setError('请填写编码');
     if (!form.inventoryUnit.trim() || !form.purchaseUnit.trim()) return setError('请填写库存单位和采购单位');
     // 采购单位与库存单位相同时换算固定为 1（输入框显示 1、不可改）
     const sameUnits = form.purchaseUnit.trim() === form.inventoryUnit.trim();
@@ -397,7 +415,12 @@ export function MaterialDialog({
     const body = {
       code: form.code.trim(),
       name: form.name.trim(),
-      category: form.category.trim(),
+      // 归了类的文字分类由服务端照小类写；还没归类的保持原来那段字
+      category: m?.category ?? '',
+      categoryId: classify.categoryId,
+      manageMode: classify.manageMode || null,
+      recode: classify.recode,
+      confirmSimilar,
       specification: form.specification.trim(),
       location: form.location.trim(),
       barcode: form.barcode.trim(),
@@ -420,19 +443,34 @@ export function MaterialDialog({
       active: form.active,
       note: form.note.trim(),
     };
-    setSaving(true);
     setError(null);
-    try {
-      const saved = m ? await api.put<Material>(`/api/inventory/materials/${m.id}`, body) : await api.post<Material>('/api/inventory/materials', body);
-      await invalidate();
-      toast({ tone: 'success', title: '物品资料已保存', body: body.name });
-      onSaved?.(saved);
-      onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
+    const r = await write.run<Material>({
+      method: m ? 'PUT' : 'POST',
+      url: m ? `/api/inventory/materials/${m.id}` : '/api/inventory/materials',
+      body,
+      summary: `${m ? '修改' : '新增'}「${body.name}」`,
+    });
+    if (r.status === 'error') {
+      const found = similarOf(r.error);
+      if (found) setSimilar(found);
+      else setError(errorMessage(r.error));
+      return;
     }
+    setSimilar(null);
+    // 没收到结果：窗口留着，上面能查回、原样重提；查到了照保存成功走（下面 onFound）
+    if (r.status === 'uncertain') return;
+    toast({ tone: 'success', title: m ? '已保存' : `已建好，编码 ${r.result.code}`, body: body.name });
+    onSaved?.(r.result);
+    onClose();
+  };
+  const found = async (id: number) => {
+    await invalidate();
+    try {
+      onSaved?.(await api.get<Material>(`/api/inventory/materials/${id}`));
+    } catch {
+      /* 已经建好，只是这会儿取不回来：列表里照样看得到 */
+    }
+    onClose();
   };
 
   const same = form.purchaseUnit.trim() !== '' && form.purchaseUnit.trim() === form.inventoryUnit.trim();
@@ -445,29 +483,36 @@ export function MaterialDialog({
       width="max-w-2xl"
       title={m ? `编辑物料 · ${m.name}` : '新增物料'}
       description="相似名称、不同规格的物资请分开建档，不能直接合并比价。"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={saving} onClick={save}>
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} cancelVariant="secondary" keepCancel busy={saving} disabled={write.blocked} onConfirm={() => save()} confirmLabel="保存" />}
     >
+      <ErpPendingPanel types={['material_save']} filter={(op) => op.staffId === session.staff.id} onFound={(_op, ref) => void found(ref.refId)} className="mb-3 space-y-2" />
       <div className="grid gap-4 sm:grid-cols-6">
-        <Field label="编码" htmlFor="m-code" className="sm:col-span-2">
-          <Input id="m-code" value={form.code} maxLength={16} onChange={(e) => set({ code: e.target.value })} data-autofocus />
+        <Field label="名称" htmlFor="m-name" className="sm:col-span-6">
+          <Input
+            id="m-name"
+            value={form.name}
+            maxLength={40}
+            onChange={(e) => {
+              set({ name: e.target.value });
+              setSimilar(null);
+            }}
+            data-autofocus
+          />
         </Field>
-        <Field label="名称" htmlFor="m-name" className="sm:col-span-4">
-          <Input id="m-name" value={form.name} maxLength={40} onChange={(e) => set({ name: e.target.value })} />
+        <ClassifyFields material={m} form={classify} onChange={(p) => setClassify((c) => ({ ...c, ...p }))} className="sm:col-span-3" />
+        <Field label="编码" htmlFor="m-code" className="sm:col-span-3" hint={m ? (classify.recode ? '保存时按小类换新编码' : '改了编码，旧编码照样搜得到') : '空着就行，保存时按小类自动编'}>
+          <Input
+            id="m-code"
+            value={classify.recode ? '' : form.code}
+            maxLength={16}
+            disabled={classify.recode}
+            onChange={(e) => set({ code: e.target.value })}
+            placeholder={m && !classify.recode ? undefined : '自动编号'}
+            className="num"
+          />
         </Field>
         <Field label="规格" htmlFor="m-spec" className="sm:col-span-6" hint="如 500ml × 24 瓶 / 均码独立包装">
           <Input id="m-spec" value={form.specification} maxLength={80} onChange={(e) => set({ specification: e.target.value })} />
-        </Field>
-        <Field label="分类" htmlFor="m-cat" className="sm:col-span-3">
-          <Input id="m-cat" value={form.category} maxLength={16} onChange={(e) => set({ category: e.target.value })} placeholder="如 客用品" />
         </Field>
         <Field label="库位" htmlFor="m-loc" className="sm:col-span-3" hint="放在仓库哪个架位，出入库台账导入时也会写">
           <Input id="m-loc" value={form.location} maxLength={20} onChange={(e) => set({ location: e.target.value })} placeholder="如 J-2" data-testid="material-location" />
@@ -504,9 +549,7 @@ export function MaterialDialog({
                 ))}
               </Select>
             </Field>
-            <Field label="采购单位" htmlFor="m-punit">
-              <Input id="m-punit" value={form.purchaseUnit} maxLength={8} onChange={(e) => set({ purchaseUnit: e.target.value })} placeholder="箱 / 提 / 桶" />
-            </Field>
+            <TextField label="采购单位" id="m-punit" value={form.purchaseUnit} onValue={(v) => set({ purchaseUnit: v })} maxLength={8} placeholder="箱 / 提 / 桶" />
             <Field label={`1 ${form.purchaseUnit || '采购单位'} =`} htmlFor="m-factor" hint={same ? '与库存单位相同' : form.inventoryUnit || '库存单位'}>
               <Input id="m-factor" value={same ? '1' : form.factor} disabled={same} inputMode="decimal" onChange={(e) => set({ factor: e.target.value })} className="num text-right" />
             </Field>
@@ -516,17 +559,11 @@ export function MaterialDialog({
           )}
         </div>
 
-        <Field label={`参考价（元/${form.purchaseUnit || '采购单位'}）`} htmlFor="m-price" className="sm:col-span-3">
-          <MoneyInput id="m-price" value={form.price} onChange={(e) => set({ price: e.target.value })} />
-        </Field>
+        <MoneyField label={`参考价（元/${form.purchaseUnit || '采购单位'}）`} id="m-price" value={form.price} onValue={(v) => set({ price: v })} fieldClassName="sm:col-span-3" />
         <Field label="常用供应商" htmlFor="m-sup" className="sm:col-span-3">
           <Select id="m-sup" value={form.supplierId} onChange={(e) => set({ supplierId: e.target.value })}>
             <option value="">不指定</option>
-            {suppliers.data?.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+            <RowOptions rows={suppliers.data} />
           </Select>
         </Field>
         {/* 补货方式（迁移 161）在前：它管下面两个提醒用不用 */}
@@ -539,22 +576,18 @@ export function MaterialDialog({
             options={REPLENISH_MODES.map((v) => ({ value: v, label: REPLENISH_MODE_LABELS[v].title }))}
           />
         </Field>
-        <Field
+        <TextField
           label="提醒天数"
-          htmlFor="m-cover"
-          className="sm:col-span-3"
+          id="m-cover"
+          value={form.coverDays}
+          onValue={(v) => set({ coverDays: v.replace(/\D/g, '') })}
+          inputMode="numeric"
+          placeholder="不按天数"
+          disabled={onDemand}
+          className="num text-right"
+          fieldClassName="sm:col-span-3"
           hint={onDemand ? '按需采购的不提醒' : '可用天数少于它时提醒：一般用品约 7 天，新鲜食材 1–2 天；按近期用量算，没有用量时用右边的固定数量'}
-        >
-          <Input
-            id="m-cover"
-            value={form.coverDays}
-            inputMode="numeric"
-            placeholder="不按天数"
-            disabled={onDemand}
-            onChange={(e) => set({ coverDays: e.target.value.replace(/\D/g, '') })}
-            className="num text-right"
-          />
-        </Field>
+        />
         <Field
           label={
             <span className="flex items-center gap-1.5">
@@ -675,9 +708,19 @@ export function MaterialDialog({
             ]}
           />
         </Field>
-        <Field label="备注" htmlFor="m-note" className="sm:col-span-6">
-          <Input id="m-note" value={form.note} maxLength={200} onChange={(e) => set({ note: e.target.value })} />
-        </Field>
+        <TextField label="备注" id="m-note" value={form.note} onValue={(v) => set({ note: v })} maxLength={200} fieldClassName="sm:col-span-6" />
+        {similar && (
+          <div className="sm:col-span-6">
+            <SimilarNotice
+              list={similar}
+              action={
+                <Button size="sm" variant="secondary" loading={saving} onClick={() => void save(true)} data-testid="material-similar-confirm">
+                  不是同一样，照样新建
+                </Button>
+              }
+            />
+          </div>
+        )}
         {error && <Notice tone="error" title={error} className="sm:col-span-6" />}
         {/* 自定义字段（8.0.21）：单独保存，不动物料本身 */}
         {m && <CustomFieldsCard entity="material" entityId={m.id} bare className="border-t border-line pt-3 sm:col-span-6" />}
@@ -692,7 +735,6 @@ function toForm(m: Material | null) {
   return {
     code: m?.code ?? '',
     name: m?.name ?? '',
-    category: m?.category ?? '',
     specification: m?.specification ?? '',
     location: m?.location ?? '',
     barcode: m?.barcode ?? '',
@@ -750,17 +792,7 @@ function Suppliers({ editable }: { editable: boolean }) {
   return (
     <>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[200px] flex-1 md:max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="名称 / 编码 / 联系人 / 供货品类"
-            aria-label="搜索供应商"
-            className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
-            data-testid="supplier-search"
-          />
-        </div>
+        <SearchBox value={q} onChange={setQ} placeholder="名称 / 编码 / 联系人 / 供货品类" label="搜索供应商" testId="supplier-search" />
         <Select
           value={status}
           onChange={(e) => setStatus(e.target.value as SupplierFilter)}
@@ -923,8 +955,7 @@ function SupplierDialog({
   const [form, setForm] = useState(blank);
   const [licenses, setLicenses] = useState<LicenseDraft[]>(() => [blankLicense(1)]);
   const [last, setLast] = useState<typeof editing>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { run, busy: saving, error, setError } = useRun();
   if (editing !== last) {
     setLast(editing);
     setForm(
@@ -959,9 +990,7 @@ function SupplierDialog({
       const problem = licenseDraftProblem(d, rules.pdfMaxMb);
       if (problem) return setError(`第 ${i + 1} 张证照：${problem}`);
     }
-    setSaving(true);
-    setError(null);
-    try {
+    await run(async () => {
       if (s) await api.put(`/api/inventory/suppliers/${s.id}`, body);
       else {
         const list = await api.post<Supplier[]>('/api/inventory/suppliers', body);
@@ -988,11 +1017,7 @@ function SupplierDialog({
       await invalidate();
       toast({ tone: 'success', title: '供应商已保存', body: s ? undefined : filled.length ? `证照 ${filled.length} 张已登记，等负责人准入` : '还没有证照：准入前要补登营业执照' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -1005,14 +1030,7 @@ function SupplierDialog({
             关闭
           </Button>
         ) : (
-          <>
-            <Button variant="secondary" onClick={onClose}>
-              取消
-            </Button>
-            <Button variant="primary" loading={saving} onClick={save}>
-              保存
-            </Button>
-          </>
+          <DialogActions onCancel={onClose} cancelVariant="secondary" keepCancel busy={saving} onConfirm={save} confirmLabel="保存" />
         )
       }
     >
@@ -1029,18 +1047,10 @@ function SupplierDialog({
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="编码" htmlFor="s-code">
-            <Input id="s-code" value={form.code} maxLength={16} onChange={(e) => setForm({ ...form, code: e.target.value })} data-autofocus />
-          </Field>
-          <Field label="名称" htmlFor="s-name" className="sm:col-span-2">
-            <Input id="s-name" value={form.name} maxLength={40} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          </Field>
-          <Field label="联系人" htmlFor="s-contact">
-            <Input id="s-contact" value={form.contact} maxLength={40} onChange={(e) => setForm({ ...form, contact: e.target.value })} />
-          </Field>
-          <Field label="电话" htmlFor="s-phone" className="sm:col-span-2">
-            <Input id="s-phone" value={form.phone} maxLength={32} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
-          </Field>
+          <TextField label="编码" id="s-code" value={form.code} onValue={(v) => setForm({ ...form, code: v })} maxLength={16} data-autofocus />
+          <TextField label="名称" id="s-name" value={form.name} onValue={(v) => setForm({ ...form, name: v })} maxLength={40} fieldClassName="sm:col-span-2" />
+          <TextField label="联系人" id="s-contact" value={form.contact} onValue={(v) => setForm({ ...form, contact: v })} maxLength={40} />
+          <TextField label="电话" id="s-phone" value={form.phone} onValue={(v) => setForm({ ...form, phone: v })} maxLength={32} fieldClassName="sm:col-span-2" />
           <Field label="备注" htmlFor="s-note" className="sm:col-span-3" hint="如 含税到货价、结算周期（待确认）">
             <Input id="s-note" value={form.note} maxLength={200} onChange={(e) => setForm({ ...form, note: e.target.value })} />
           </Field>
@@ -1123,15 +1133,6 @@ function SupplierDialog({
   );
 }
 
-/** 读成 Base64（不带 data: 前缀） */
-const toBase64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-    r.onerror = () => reject(r.error ?? new Error('读不了这个文件'));
-    r.readAsDataURL(file);
-  });
-
 /** 签约供应商的合同 PDF（8.0.1，CG08）：可以传多份、下载、撤下（撤下保留记录）；同一份文件不重复挂 */
 function ContractFiles({ supplier, pendingContracted }: { supplier: Supplier; pendingContracted: boolean }) {
   const rules = useSession().rules;
@@ -1159,7 +1160,7 @@ function ContractFiles({ supplier, pendingContracted }: { supplier: Supplier; pe
       const name = file.name.replace(/\.pdf$/i, '').slice(0, 80) || '合同';
       const next = await api.post<SupplierContractFile[]>(
         `/api/inventory/suppliers/${supplier.id}/contract-files`,
-        { name, mime: 'application/pdf', data: await toBase64(file) },
+        { name, mime: 'application/pdf', data: await fileBase64(file) },
         { timeoutMs: 60_000 },
       );
       await set(next);
@@ -1228,27 +1229,20 @@ function ContractFiles({ supplier, pendingContracted }: { supplier: Supplier; pe
 
 function Departments({ editable }: { editable: boolean }) {
   const departments = useDepartments(true);
-  const toast = useToast();
   const invalidate = useInvalidateInventory();
   const [name, setName] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { run, busy } = useRun({ toastErrors: true });
   // 点开看成员（店主 2026-12-23）：一次只展开一个部门
   const [openId, setOpenId] = useState<number | null>(null);
   // 部门主管（8.0.17，LC1）：需求单要主管确认时由他确认。名单只有能维护档案的人取得到
   const heads = useQuery({ queryKey: ['inv', 'department-head-options'], queryFn: () => api.get<{ id: number; name: string }[]>('/api/inventory/department-head-options'), enabled: editable });
-  const save = async (d: Department | null, body: { name: string; active: boolean; sortOrder: number; headId?: number | null }) => {
-    setBusy(true);
-    try {
+  const save = (d: Department | null, body: { name: string; active: boolean; sortOrder: number; headId?: number | null }) =>
+    run(async () => {
       if (d) await api.put(`/api/inventory/departments/${d.id}`, body);
       else await api.post('/api/inventory/departments', body);
       await invalidate();
       if (!d) setName('');
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   // 2026-12-09《ERP 供应链模块优化》需求 9：名称一栏占满剩下的宽度、长名称自动换行（不截断、不被右边的主管与按钮挤成一列）；
   // 窄屏上主管与操作折到名称下面一行。只改排版，不改部门的数据与功能
   return (
@@ -1257,7 +1251,7 @@ function Departments({ editable }: { editable: boolean }) {
         部门主管：需求单要主管先确认时（「ERP 设置 → 采购规则」里定哪些要确认）由他确认，确认以后采购才能审核通过。没设主管的部门不拦。
       </p>
       <p className="mb-3 text-[12.5px] leading-relaxed text-ink-3">
-        每个部门有一个小仓（新建部门时自动建）：仓库登记领料进部门小仓，部门在「本部门小仓」签收、耗用、盘点。停用部门前要先把它的小仓清空（退回总仓或盘点到 0）。
+        每个部门有一个小仓（新建部门时自动建）：仓库登记领料进部门小仓，部门在「部门资产」签收、耗用、盘点。停用部门前要先把它的小仓清空（退回总仓或盘点到 0）。
       </p>
       <div className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
         <div className="hidden grid-cols-[minmax(0,1fr)_11rem_9.5rem] gap-3 border-b border-line bg-paper-2/60 px-4 py-2 text-[12.5px] font-semibold text-ink-3 sm:grid">
@@ -1296,11 +1290,7 @@ function Departments({ editable }: { editable: boolean }) {
                       {d.head.active ? '' : '（已停用）'}
                     </option>
                   )}
-                  {heads.data?.map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.name}
-                    </option>
-                  ))}
+                  <RowOptions rows={heads.data} />
                 </Select>
               ) : (
                 <span className="text-[12.5px] text-ink-3">{d.head ? `主管 ${d.head.name}` : '没设主管'}</span>

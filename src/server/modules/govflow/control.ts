@@ -12,7 +12,7 @@ import { lockOpKey, assertNotFenced } from '../../lib/fences';
 import { erpOpAbandoned } from '../erp-ops';
 import { hashRequest } from '../../lib/idempotency';
 import { writeAudit } from '../../lib/audit';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { notify } from '../oa/index';
 import { docScope, gfToday, hooksOf, latestFlow, loadDoc, loadMembers, resumeControl, rolesOf, seatContext, type DocRow, type FlowRow } from './engine';
 import { controlState } from './holds';
@@ -151,8 +151,7 @@ export function registerControl(app: FastifyInstance, deps: Deps, staffOnly: pre
   app.post('/api/gf/docs/:id/control', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(ControlInput, req.body);
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(deps.sql, async (tx) => {
       await record(tx, id, req.actor, input);
     });
     return detail(deps, req.actor, id);

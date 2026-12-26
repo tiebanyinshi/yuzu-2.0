@@ -14,7 +14,7 @@ import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { LEGAL_ITEM_KEYS, type ContractDetail } from '../src/shared/contracts';
 import { shiftDate } from '../src/shared/labels';
 import type { PurchaseOrder, PurchaseRules, UrgentContractDueRow } from '../src/shared/purchasing';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, ok as expectOk } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -28,13 +28,8 @@ let supplierId: number;
 let otherSupplierId: number;
 let matId: number;
 
-const q = (n: number) => Math.round(n * 1000);
 const allPass = () => LEGAL_ITEM_KEYS.map((key) => ({ key, verdict: 'pass', note: '' }));
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 201): Promise<T> {
-  const r = await res;
-  expect(r.status, JSON.stringify(r.body)).toBe(status);
-  return r.body as T;
-}
+const ok = <T = any>(res: Promise<{ status: number; body: any }>, status = 201) => expectOk<T>(res, status);
 const approveAt = (cookie: string, requestId: number, level: number, extra: Record<string, unknown> = {}) => api(ctx.app, cookie, 'POST', `/api/approvals/${requestId}/approve`, { level, ...extra });
 
 /** 签好的采购合同：单价 ¥2,500 / 个、200 个；预付段默认 0（prepayBp 给了按它，其余是到货段） */

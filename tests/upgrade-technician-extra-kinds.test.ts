@@ -4,21 +4,13 @@
 //     几个工种交错的总排位就是各自的回队时刻（queue_key）先后，同一刻按技师编号；
 //   · 兼做含主工种、空串、超过 8 个都被库里的约束拦住。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { rankQueue } from '../src/shared/technicians';
-import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, PASSWORD, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 interface Row {
   id: number;

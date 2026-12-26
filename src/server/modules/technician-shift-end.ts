@@ -12,15 +12,15 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { businessDayStart } from '@shared/business-date';
 import { shiftWindow } from '@shared/technician-admin';
-import type { Tx } from '../db';
 import { guardAny } from '../auth/guard';
 import { ctxOf, type Deps } from '../lib/context';
 import { saveRuleSetting } from '../lib/rule-settings';
-import { currentStoreId, forEachStore } from '../lib/store-context';
-import { eachIsolated } from '../lib/throttle';
+import { currentStoreId } from '../lib/store-context';
+import { countIsolated, sumStores } from '../lib/store-sweep';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { loadSettings } from './settings';
-import { businessDate, setTxTimeouts } from './frontdesk';
+import { businessDate } from './frontdesk';
 import { busySessionOf, loadClockroomRules, lockQueue, logEvent, offStatus, statusMap, writeStatus } from './clockroom';
 import { scheduleOn } from './technician-day';
 import { locateSignOut } from './locations';
@@ -38,19 +38,14 @@ interface Due {
 
 /** 每分钟的任务：今天班次刚结束的技师，按规则下牌或记下钟后下牌。返回这一次处理的人数 */
 export async function sweepShiftEnds(deps: Pick<Deps, 'sql' | 'config'>, now = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql, async () => {
-    if (!(await loadClockroomRules(deps.sql)).shiftEndAutoOff) return;
-    const due = await dueOf(deps, now);
-    await eachIsolated(
-      due,
-      async (d) => {
-        if (await endOne(deps, d, now)) n += 1;
-      },
+  return sumStores(deps.sql, async () => {
+    if (!(await loadClockroomRules(deps.sql)).shiftEndAutoOff) return 0;
+    return countIsolated(
+      await dueOf(deps, now),
+      (d) => endOne(deps, d, now),
       (d) => `技师 ${d.technicianId} 班次结束下牌`,
     );
   });
-  return n;
 }
 
 /** 今天班次结束时刻已过（宽限内）、这个班次还没处理过的技师 */
@@ -86,8 +81,7 @@ async function dueOf(deps: Pick<Deps, 'sql' | 'config'>, now: Date): Promise<Due
 }
 
 async function endOne(deps: Pick<Deps, 'sql' | 'config'>, d: Due, at: Date): Promise<boolean> {
-  return deps.sql.begin(async (tx: Tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockQueue(tx);
     const today = await businessDate(tx, deps as Deps, at);
     const [again] = await tx<{ id: number }[]>`

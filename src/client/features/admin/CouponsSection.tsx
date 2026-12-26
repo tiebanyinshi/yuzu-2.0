@@ -10,7 +10,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Ban, CopyPlus, Download, Plus, Search } from 'lucide-react';
+import { Ban, CopyPlus, Download, Search } from 'lucide-react';
 import { ISO_DATE } from '@shared/business-date';
 import {
   COUPON_KIND_LABELS,
@@ -64,6 +64,10 @@ import { AdminPage } from './AdminShell';
 import { CouponUsageCard } from './CouponUsageCard';
 import { CouponLedgerCard } from './CouponLedgerCard';
 import { useActiveSubTab } from '../../components/SubNav';
+import { AddButton, DialogActions, EditButton, OnOffSwitch, optionList } from './formParts';
+import { useSaving } from './useSaving';
+import { minuteText } from '../../lib/rooms';
+import { CouponRange } from './CouponRange';
 
 type Tab = 'templates' | 'rules' | 'stats' | 'usage' | 'ledger';
 // 二级页签（8.0.17）：写进地址（/admin/coupons/rules）；顺序与别的分区一样——规则在前，再是清单、统计。
@@ -145,6 +149,53 @@ const levelsText = (levels: CouponMeta['levels'] | undefined, picked: number[]) 
 /** 张数输入：只留数字 */
 const digits = (v: string) => v.replace(/[^0-9]/g, '');
 
+/** 选一个（项目、票种、物料、仓、套餐、券模板）：没选是最上面空着的那一项 */
+function IdSelect({
+  id,
+  value,
+  onChange,
+  placeholder,
+  disabled,
+  testId,
+  children,
+}: {
+  id: string;
+  value: number | null;
+  onChange: (id: number | null) => void;
+  placeholder: string;
+  disabled?: boolean;
+  testId: string;
+  children: ReactNode;
+}) {
+  return (
+    <Select id={id} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)} disabled={disabled} className="h-11" data-testid={testId}>
+      <option value="">{placeholder}</option>
+      {children}
+    </Select>
+  );
+}
+
+/** 停用的点不了（现在就选着它的除外），名称后面写明 */
+const activeOptions = (list: readonly { id: number; name: string; active: boolean }[], current: number | null) =>
+  list.map((x) => (
+    <option key={x.id} value={x.id} disabled={!x.active && x.id !== current}>
+      {x.name}
+      {x.active ? '' : '（已停用）'}
+    </option>
+  ));
+
+/** 券模板的选项：不能选的点不了，后面写为什么 */
+const templateOptions = (list: readonly CouponTemplate[], blocked: (t: CouponTemplate) => string | null) =>
+  list.map((t) => {
+    const why = blocked(t);
+    return (
+      <option key={t.id} value={t.id} disabled={!!why}>
+        {t.name} · {t.summary}
+        {why ? `（${why}）` : ''}
+      </option>
+    );
+  });
+
 const EMPTY_BOX = 'mt-4 rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3';
 
 function CheckChip({ checked, onChange, children, testId }: { checked: boolean; onChange: (on: boolean) => void; children: ReactNode; testId?: string }) {
@@ -183,17 +234,13 @@ function TemplatesCard() {
     <Card className="p-5" data-testid="coupon-templates">
       <SectionTitle
         aside={
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<Plus className="size-4" />}
+          <AddButton
+            label="新建券模板"
             disabled={pendingNew}
             title={pendingNew ? '上一次新建的结果待确认：先在页面上方查回、重提或作废' : undefined}
             onClick={() => setTarget({ mode: 'new' })}
             data-testid="coupon-template-new"
-          >
-            新建券模板
-          </Button>
+          />
         }
       >
         <span className="inline-flex items-center gap-2">
@@ -246,9 +293,7 @@ function TemplateRow({ t, levels, today, onEdit }: { t: CouponTemplate; levels: 
       <span className="text-[12.5px] whitespace-nowrap text-ink-3" data-testid={`coupon-template-issued-${t.id}`}>
         已发 <b className="num text-ink-2">{t.issued}</b> 张
       </span>
-      <Button size="sm" variant="ghost" onClick={onEdit} data-testid={`coupon-template-edit-${t.id}`}>
-        编辑
-      </Button>
+      <EditButton onClick={onEdit} data-testid={`coupon-template-edit-${t.id}`} />
     </li>
   );
 }
@@ -504,8 +549,7 @@ const lockedBody = (t: CouponTemplate, built: TemplateBody): TemplateBody => ({
   levels: t.levels,
 });
 
-/** 8.1.40：分钟 ↔ 「HH:MM」 */
-const minuteText = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+/** 8.1.40：「HH:MM」→ 分钟 */
 const textMinute = (t: string) => {
   const [h, m] = t.split(':').map(Number);
   return (h ?? 0) * 60 + (m ?? 0);
@@ -598,19 +642,13 @@ function TemplateDialog({
       title={title}
       description={editing && base ? `已发 ${base.issued} 张 · ${base.createdByName} ${formatDateTime(base.createdAt)} 建` : '金额按元填；有效期按营业日算'}
       footer={
-        <>
+        <DialogActions busy={busy} onCancel={onClose} onConfirm={save} disabled={!!problem || outdated} testId="coupon-template-save">
           {problem && (
             <span className="mr-auto self-center text-[12.5px] text-ink-3" data-testid="coupon-template-problem">
               {problem}
             </span>
           )}
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem || outdated} onClick={save} data-testid="coupon-template-save">
-            保存
-          </Button>
-        </>
+        </DialogActions>
       }
     >
       <div className="space-y-5" data-testid="coupon-template-dialog">
@@ -782,14 +820,13 @@ function TemplateDialog({
         </Field>
         {editing && (
           <Field label="状态" hint="停用后不能再发（自动规则也跳过）；已发的照常可用">
-            <Segmented
+            <OnOffSwitch
               ariaLabel="模板状态"
-              value={draft.active ? 'on' : 'off'}
-              onChange={(v) => set({ active: v === 'on' })}
-              options={[
-                { value: 'on', label: <span data-testid="coupon-template-active-on">启用</span>, disabled: busy },
-                { value: 'off', label: <span data-testid="coupon-template-active-off">停用</span>, disabled: busy },
-              ]}
+              value={draft.active}
+              onChange={(on) => set({ active: on })}
+              on={<span data-testid="coupon-template-active-on">启用</span>}
+              off={<span data-testid="coupon-template-active-off">停用</span>}
+              disabled={busy}
             />
           </Field>
         )}
@@ -821,19 +858,13 @@ function TermsFields({ draft, set, meta, locked }: { draft: Draft; set: (patch: 
     </Field>
   );
   const itemSelect = (id: string, value: number | null, onChange: (v: number | null) => void, placeholder: string, testId: string) => (
-    <Select id={id} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)} className="h-11" data-testid={testId}>
-      <option value="">{placeholder}</option>
+    <IdSelect id={id} value={value} onChange={onChange} placeholder={placeholder} testId={testId}>
       {itemGroups.map(([category, items]) => (
         <optgroup key={category} label={category}>
-          {items.map((i) => (
-            <option key={i.id} value={i.id} disabled={!i.active && i.id !== value}>
-              {i.name}
-              {i.active ? '' : '（已停用）'}
-            </option>
-          ))}
+          {activeOptions(items, value)}
         </optgroup>
       ))}
-    </Select>
+    </IdSelect>
   );
   const giftMaterial = meta.materials.find((m) => m.id === draft.giftMaterialId);
   return (
@@ -892,43 +923,19 @@ function TermsFields({ draft, set, meta, locked }: { draft: Draft; set: (patch: 
             <div className="grid gap-4 sm:grid-cols-2">
               {draft.exchangeTarget === 'item' ? (
                 <Field label="项目" htmlFor="coupon-exchange-item">
-                  <Select
-                    id="coupon-exchange-item"
-                    value={draft.exchangeItemId ?? ''}
-                    onChange={(e) => set({ exchangeItemId: e.target.value ? Number(e.target.value) : null })}
-                    className="h-11"
-                    data-testid="coupon-template-exchange-item"
-                  >
-                    <option value="">选择项目</option>
-                    {itemGroups.map(([category, items]) => (
-                      <optgroup key={category} label={category}>
-                        {items.map((i) => (
-                          <option key={i.id} value={i.id} disabled={!i.active && i.id !== draft.exchangeItemId}>
-                            {i.name}
-                            {i.active ? '' : '（已停用）'}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </Select>
+                  {itemSelect('coupon-exchange-item', draft.exchangeItemId, (v) => set({ exchangeItemId: v }), '选择项目', 'coupon-template-exchange-item')}
                 </Field>
               ) : (
                 <Field label="票种" htmlFor="coupon-exchange-ticket">
-                  <Select
+                  <IdSelect
                     id="coupon-exchange-ticket"
-                    value={draft.exchangeTicketTypeId ?? ''}
-                    onChange={(e) => set({ exchangeTicketTypeId: e.target.value ? Number(e.target.value) : null })}
-                    className="h-11"
-                    data-testid="coupon-template-exchange-ticket"
+                    value={draft.exchangeTicketTypeId}
+                    onChange={(exchangeTicketTypeId) => set({ exchangeTicketTypeId })}
+                    placeholder="选择票种"
+                    testId="coupon-template-exchange-ticket"
                   >
-                    <option value="">选择票种</option>
-                    {meta.ticketTypes.map((t) => (
-                      <option key={t.id} value={t.id} disabled={!t.active && t.id !== draft.exchangeTicketTypeId}>
-                        {t.name}
-                        {t.active ? '' : '（已停用）'}
-                      </option>
-                    ))}
-                  </Select>
+                    {activeOptions(meta.ticketTypes, draft.exchangeTicketTypeId)}
+                  </IdSelect>
                 </Field>
               )}
               {maxOff}
@@ -957,21 +964,15 @@ function TermsFields({ draft, set, meta, locked }: { draft: Draft; set: (patch: 
               {draft.giftOut && (
                 <div className="grid gap-4 sm:grid-cols-3">
                   <Field label="物料" htmlFor="coupon-gift-material">
-                    <Select
+                    <IdSelect
                       id="coupon-gift-material"
-                      value={draft.giftMaterialId ?? ''}
-                      onChange={(e) => set({ giftMaterialId: e.target.value ? Number(e.target.value) : null })}
-                      className="h-11"
-                      data-testid="coupon-template-gift-material"
+                      value={draft.giftMaterialId}
+                      onChange={(giftMaterialId) => set({ giftMaterialId })}
+                      placeholder="选择物料"
+                      testId="coupon-template-gift-material"
                     >
-                      <option value="">选择物料</option>
-                      {meta.materials.map((m) => (
-                        <option key={m.id} value={m.id} disabled={!m.active && m.id !== draft.giftMaterialId}>
-                          {m.name}
-                          {m.active ? '' : '（已停用）'}
-                        </option>
-                      ))}
-                    </Select>
+                      {activeOptions(meta.materials, draft.giftMaterialId)}
+                    </IdSelect>
                   </Field>
                   <Field label="每份出库" htmlFor="coupon-gift-qty" hint="按库存单位，最多三位小数">
                     <div className="relative">
@@ -989,21 +990,15 @@ function TermsFields({ draft, set, meta, locked }: { draft: Draft; set: (patch: 
                     </div>
                   </Field>
                   <Field label="从哪个仓出" htmlFor="coupon-gift-warehouse">
-                    <Select
+                    <IdSelect
                       id="coupon-gift-warehouse"
-                      value={draft.giftWarehouseId ?? ''}
-                      onChange={(e) => set({ giftWarehouseId: e.target.value ? Number(e.target.value) : null })}
-                      className="h-11"
-                      data-testid="coupon-template-gift-warehouse"
+                      value={draft.giftWarehouseId}
+                      onChange={(giftWarehouseId) => set({ giftWarehouseId })}
+                      placeholder="选择仓"
+                      testId="coupon-template-gift-warehouse"
                     >
-                      <option value="">选择仓</option>
-                      {meta.warehouses.map((w) => (
-                        <option key={w.id} value={w.id} disabled={!w.active && w.id !== draft.giftWarehouseId}>
-                          {w.name}
-                          {w.active ? '' : '（已停用）'}
-                        </option>
-                      ))}
-                    </Select>
+                      {activeOptions(meta.warehouses, draft.giftWarehouseId)}
+                    </IdSelect>
                   </Field>
                 </div>
               )}
@@ -1134,17 +1129,13 @@ function RulesCard() {
       <div>
         <SectionTitle
           aside={
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Plus className="size-4" />}
+            <AddButton
+              label="加一条规则"
               disabled={pendingAdd}
               title={pendingAdd ? '上一次加规则的结果待确认：先在页面上方查回、重提或作废' : undefined}
               onClick={() => setAdding(true)}
               data-testid="coupon-rule-new"
-            >
-              加一条规则
-            </Button>
+            />
           }
         >
           <span className="inline-flex items-center gap-2">
@@ -1295,15 +1286,9 @@ function RuleDialog({ open, meta, templates, rules, onClose }: { open: boolean; 
       title="加一条发券规则"
       description="规则加上以后不能改，只能停用后另加"
       footer={
-        <>
+        <DialogActions busy={busy} onCancel={onClose} onConfirm={save} label="加上" disabled={!!problem} testId="coupon-rule-save">
           {problem && <span className="mr-auto self-center text-[12.5px] text-ink-3">{problem}</span>}
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={save} data-testid="coupon-rule-save">
-            加上
-          </Button>
-        </>
+        </DialogActions>
       }
     >
       <div className="space-y-4" data-testid="coupon-rule-dialog">
@@ -1321,65 +1306,30 @@ function RuleDialog({ open, meta, templates, rules, onClose }: { open: boolean; 
         </Field>
         {leveled && (
           <Field label="会员档级" htmlFor="coupon-rule-level" hint={kind === 'level_up' ? '充值升到这一档时发（连跳几档的每一档都发）' : '生日当月按会员当时的档级发'}>
-            <Select
-              id="coupon-rule-level"
-              value={level ?? ''}
-              onChange={(e) => setLevel(e.target.value ? Number(e.target.value) : null)}
-              disabled={busy}
-              className="h-11"
-              data-testid="coupon-rule-level"
-            >
-              <option value="">选择档级</option>
-              {meta.levels
-                .filter((l) => kind !== 'level_up' || l.level > 0)
-                .map((l) => (
-                  <option key={l.level} value={l.level}>
-                    {levelLabel(meta.levels, l.level)}
-                  </option>
-                ))}
-            </Select>
+            <IdSelect id="coupon-rule-level" value={level} onChange={setLevel} placeholder="选择档级" disabled={busy} testId="coupon-rule-level">
+              {optionList(
+                meta.levels.filter((l) => kind !== 'level_up' || l.level > 0),
+                (l) => [l.level, levelLabel(meta.levels, l.level)],
+              )}
+            </IdSelect>
           </Field>
         )}
         {kind === 'recharge' && (
           <Field label="充值套餐" htmlFor="coupon-rule-plan" hint="自定义金额的充值不发；套餐在「价目与套餐」里维护">
-            <Select
-              id="coupon-rule-plan"
-              value={planId ?? ''}
-              onChange={(e) => setPlanId(e.target.value ? Number(e.target.value) : null)}
-              disabled={busy}
-              className="h-11"
-              data-testid="coupon-rule-plan"
-            >
-              <option value="">选择充值套餐</option>
+            <IdSelect id="coupon-rule-plan" value={planId} onChange={setPlanId} placeholder="选择充值套餐" disabled={busy} testId="coupon-rule-plan">
               {meta.plans.map((p) => (
                 <option key={p.id} value={p.id} disabled={!p.active}>
                   {p.name} · 实收 {formatYuan(p.payAmount)}
                   {p.active ? '' : '（已停用）'}
                 </option>
               ))}
-            </Select>
+            </IdSelect>
           </Field>
         )}
         <Field label="发哪张券" htmlFor="coupon-rule-template" hint={choices.length === 0 ? '还没有启用的券模板，先在「券模板」里建一个' : undefined}>
-          <Select
-            id="coupon-rule-template"
-            value={templateId ?? ''}
-            onChange={(e) => setTemplateId(e.target.value ? Number(e.target.value) : null)}
-            disabled={busy}
-            className="h-11"
-            data-testid="coupon-rule-template"
-          >
-            <option value="">选择券模板</option>
-            {choices.map((t) => {
-              const why = blocked(t);
-              return (
-                <option key={t.id} value={t.id} disabled={!!why}>
-                  {t.name} · {t.summary}
-                  {why ? `（${why}）` : ''}
-                </option>
-              );
-            })}
-          </Select>
+          <IdSelect id="coupon-rule-template" value={templateId} onChange={setTemplateId} placeholder="选择券模板" disabled={busy} testId="coupon-rule-template">
+            {templateOptions(choices, blocked)}
+          </IdSelect>
         </Field>
         {template && (
           <p className="rounded-md bg-paper-2 px-3 py-2 text-[12.5px] text-ink-2">
@@ -1416,41 +1366,27 @@ function StopRuleDialog({ rule, target, onClose }: { rule: CouponRule | null; ta
   const qc = useQueryClient();
   const toast = useToast();
   const invalidate = useInvalidateCoupons();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving((e) => {
+    void qc.invalidateQueries({ queryKey: couponKeys.rules });
+    return errorMessage(e);
+  });
   useResetOnOpen(!!rule, () => setError(null));
   const stop = async () => {
     if (!rule) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const next = await api.post<CouponRule[]>(`/api/coupons/rules/${rule.id}/deactivate`, {});
       qc.setQueryData(couponKeys.rules, next);
       void invalidate();
       toast({ tone: 'success', title: '发券规则已停用', body: '已经发出的券照常可用' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-      void qc.invalidateQueries({ queryKey: couponKeys.rules });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
       open={!!rule}
       onClose={busy ? () => {} : onClose}
       title="停用这条发券规则？"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="danger" loading={busy} onClick={stop} data-testid="coupon-rule-stop-confirm">
-            停用
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={stop} label="停用" danger testId="coupon-rule-stop-confirm" />}
     >
       {rule && (
         <div className="space-y-3 text-[13.5px]">
@@ -1492,17 +1428,13 @@ export function BatchesCard() {
     <Card className="p-5" data-testid="coupon-batches">
       <SectionTitle
         aside={
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<Plus className="size-4" />}
+          <AddButton
+            label="生成一批"
             disabled={pendingNew}
             title={pendingNew ? '上一次生成的结果待确认：先在页面上方查回、重提或作废' : undefined}
             onClick={() => setCreating(true)}
             data-testid="coupon-batch-new"
-          >
-            生成一批
-          </Button>
+          />
         }
       >
         <span className="inline-flex items-center gap-2">
@@ -1632,38 +1564,16 @@ function BatchDialog({ open, templates, onClose }: { open: boolean; templates: C
       title="生成一批无记名券"
       description="生成后在列表里导出券码交印刷；结账时输入券码使用，一码一次"
       footer={
-        <>
+        <DialogActions busy={busy} onCancel={onClose} onConfirm={submit} label={n >= 1 && n <= MAX_BATCH_COUPONS ? `生成 ${n} 张` : '生成'} disabled={!!problem} testId="coupon-batch-submit">
           {problem && <span className="mr-auto self-center text-[12.5px] text-ink-3">{problem}</span>}
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={submit} data-testid="coupon-batch-submit">
-            {n >= 1 && n <= MAX_BATCH_COUPONS ? `生成 ${n} 张` : '生成'}
-          </Button>
-        </>
+        </DialogActions>
       }
     >
       <div className="space-y-4" data-testid="coupon-batch-dialog">
         <Field label="券" htmlFor="coupon-batch-template" hint={choices.length === 0 ? '还没有启用的券模板，先在「券模板」里建一个' : '限定了会员档级的模板不能做无记名券'}>
-          <Select
-            id="coupon-batch-template"
-            value={templateId ?? ''}
-            onChange={(e) => setTemplateId(e.target.value ? Number(e.target.value) : null)}
-            disabled={busy}
-            className="h-11"
-            data-testid="coupon-batch-template"
-          >
-            <option value="">选择券模板</option>
-            {choices.map((t) => {
-              const why = blocked(t);
-              return (
-                <option key={t.id} value={t.id} disabled={!!why}>
-                  {t.name} · {t.summary}
-                  {why ? `（${why}）` : ''}
-                </option>
-              );
-            })}
-          </Select>
+          <IdSelect id="coupon-batch-template" value={templateId} onChange={setTemplateId} placeholder="选择券模板" disabled={busy} testId="coupon-batch-template">
+            {templateOptions(choices, blocked)}
+          </IdSelect>
         </Field>
         {template && (
           <p className="rounded-md bg-paper-2 px-3 py-2 text-[12.5px] text-ink-2">
@@ -1698,27 +1608,22 @@ function VoidBatchDialog({ batch, onClose }: { batch: CouponBatch | null; onClos
   const qc = useQueryClient();
   const toast = useToast();
   const invalidate = useInvalidateCoupons();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving((e) => {
+    void qc.invalidateQueries({ queryKey: couponKeys.batches });
+    return errorMessage(e);
+  });
   useResetOnOpen(!!batch, () => setError(null));
   const unused = batch ? unusedOf(batch) : 0;
   const confirm = async (reason: string) => {
     if (!batch) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const next = await api.post<CouponBatch>(`/api/coupons/batches/${batch.id}/void`, { reason });
       qc.setQueryData<CouponBatch[]>(couponKeys.batches, (list) => list?.map((b) => (b.id === next.id ? next : b)));
       void invalidate();
       const voided = next.counts.voided - batch.counts.voided;
       toast({ tone: 'success', title: voided > 0 ? `已作废 ${voided} 张没用的券` : '已作废没用的券', body: `批次 ${next.issueNo}；已用的不受影响` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-      void qc.invalidateQueries({ queryKey: couponKeys.batches });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <ReasonDialog
@@ -1746,47 +1651,20 @@ function StatsCard() {
   const stats = useCouponStats(range.from, range.to, valid);
   const monthStart = `${session.today.slice(0, 8)}01`;
   const d = stats.data;
-  const quick = (from: string, label: string, testId: string) => {
-    const on = range.from === from && range.to === session.today;
-    return (
-      <Button size="sm" variant={on ? 'quiet' : 'ghost'} onClick={() => setRange({ from, to: session.today })} aria-pressed={on} data-testid={testId}>
-        {label}
-      </Button>
-    );
-  };
   return (
     <Card className="space-y-4 p-5" data-testid="coupon-stats">
       <SectionTitle>统计</SectionTitle>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
-          从
-          <Input
-            type="date"
-            fullWidth={false}
-            value={range.from}
-            max={range.to || session.today}
-            onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))}
-            className="w-40"
-            data-testid="coupon-stats-from"
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
-          到
-          <Input
-            type="date"
-            fullWidth={false}
-            value={range.to}
-            min={range.from || undefined}
-            max={session.today}
-            onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))}
-            className="w-40"
-            data-testid="coupon-stats-to"
-          />
-        </label>
-        <div className="flex gap-1.5">
-          {quick(session.today, '今天', 'coupon-stats-today')}
-          {quick(monthStart, '本月', 'coupon-stats-month')}
-        </div>
+        <CouponRange
+          range={range}
+          onChange={(patch) => setRange((r) => ({ ...r, ...patch }))}
+          fromLabel="从"
+          quick={[
+            { key: 'today', label: '今天', from: session.today },
+            { key: 'month', label: '本月', from: monthStart },
+          ]}
+          testId="coupon-stats"
+        />
       </div>
       {!valid ? (
         <Notice tone="error" title="请填写正确的日期，开始日期不能晚于结束日期" />

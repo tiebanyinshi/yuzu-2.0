@@ -7,7 +7,7 @@ import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { docRequestHashesOf } from '../src/server/modules/inventory/docs';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, setup, type TestContext } from './helpers';
+import { api, login, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -18,7 +18,6 @@ let credit: { id: number; code: string; name: string };
 let cash: { id: number; code: string; name: string };
 let mat: { id: number; code: string; name: string; inventoryUnit: string; purchaseUnit: string; purchaseFactorMilli: number };
 let mat2: { id: number; code: string; name: string; inventoryUnit: string };
-const q = (n: number) => Math.round(n * 1000);
 const stock = async (id: number) => Number((await ctx.sql<{ s: number }[]>`SELECT stock_milli AS s FROM materials WHERE id = ${id}`)[0]!.s);
 const direct = (body: Record<string, unknown> = {}, cookie = keeper) =>
   api(ctx.app, cookie, 'POST', '/api/inventory/docs', {
@@ -134,8 +133,8 @@ test('库管入库', async ({ step }) => {
       });
     expect((await put({ direct: false })).status).toBe(400);
     const done = (await put({ direct: true, action: 'submit' })).body;
-    // 生效以后库管看不到金额（8.3.14 FR-08：库管没有看单价的权限，只有自己还能改的草稿例外）；采购看得到
-    expect(done).toMatchObject({ status: 'confirmed', direct: true, amountCents: null });
+    // 库管看得到收货单上的金额（店主 2026-12-25），采购照旧
+    expect(done).toMatchObject({ status: 'confirmed', direct: true, amountCents: 4000 / (mat.purchaseFactorMilli / 1000) });
     expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${done.id}`)).body.amountCents).toBe(4000 / (mat.purchaseFactorMilli / 1000));
   });
   await step('补采购单：补单只挂上采购单，不再入库', async () => {

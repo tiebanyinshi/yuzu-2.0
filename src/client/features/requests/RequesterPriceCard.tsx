@@ -6,11 +6,12 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { PRICE_HIDDEN_TEXT, type RequesterPriceRule } from '@shared/request-prices';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Notice, PendingBadge, Segmented, Skeleton } from '../../components/ui';
+import { useRun } from '../inventory/useRun';
 
 const RULE_KEY = ['inv', 'requester-prices'] as const;
 const RULE_URL = '/api/inventory/requester-prices';
@@ -26,8 +27,7 @@ export function RequesterPriceCard() {
   const rule = useQuery({ queryKey: RULE_KEY, queryFn: () => api.get<RequesterPriceRule>(RULE_URL) });
   // 改过还没保存的选择；null = 没改过，照服务端的显示
   const [draft, setDraft] = useState<Choice | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
 
   const data = rule.data;
   if (!data) {
@@ -38,10 +38,8 @@ export function RequesterPriceCard() {
   const saved: Choice = data.hidden ? 'hidden' : 'shown';
   const choice = draft ?? saved;
   const dirty = choice !== saved;
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = await api.put<RequesterPriceRule>(RULE_URL, { hidden: choice === 'hidden' });
       qc.setQueryData(RULE_KEY, next);
       setDraft(null);
@@ -49,12 +47,7 @@ export function RequesterPriceCard() {
       void qc.invalidateQueries({ queryKey: ['shop'] });
       void qc.invalidateQueries({ queryKey: ['inv'] });
       toast({ tone: 'success', title: next.hidden ? '已保存：下单人看不到价格' : '已保存：下单人看得到价格' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Card className="space-y-4 p-5" data-testid="requester-prices-card">

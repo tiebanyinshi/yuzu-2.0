@@ -79,6 +79,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { currentStoreId } from '../lib/store-context';
+import { hashedRef, openOp, submitOnce, type HashedRow } from '../lib/op-keys';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
@@ -368,27 +369,23 @@ export async function createCostItem(deps: Deps, raw: unknown, ctx: OpContext): 
   const { clientKey, ...rest } = input;
   const body = { ...rest, pcLabel: rest.unit === 'pc' ? rest.pcLabel || '个' : '' };
   const requestHash = hashRequest(body);
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, clientKey);
-      const [done] = await tx<(ItemRow & { requestHash: string })[]>`SELECT ${itemColumns(tx)}, i.request_hash FROM cost_items i WHERE i.client_key = ${clientKey}`;
-      if (done) {
-        if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一样原料上了，请刷新页面后重新填写');
-        return { item: itemOf(done), replayed: true };
-      }
-      await assertNotFenced(tx, clientKey, 'cost_item', erpOpAbandoned);
-      const [row] = await tx<ItemRow[]>`
+  const find = async (db: Db) => {
+    const [done] = await db<(ItemRow & { requestHash: string })[]>`SELECT ${itemColumns(db)}, i.request_hash FROM cost_items i WHERE i.client_key = ${clientKey}`;
+    if (done && done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一样原料上了，请刷新页面后重新填写');
+    return done ? itemOf(done) : null;
+  };
+  const { id: item, replayed } = await submitOnce(deps.sql, { key: clientKey, type: 'cost_item', find }, async (tx) => {
+    const [row] = await tx<ItemRow[]>`
         INSERT INTO cost_items AS i (board, name, unit, pack, size_milli, pc_label, price_cents, client_key, request_hash, created_by)
         VALUES (${body.board}, ${body.name}, ${body.unit}, ${body.pack}, ${body.sizeMilli}, ${body.pcLabel}, ${body.priceCents}, ${clientKey}, ${requestHash}, ${ctx.actor.id})
         RETURNING ${itemColumns(tx)}`;
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_item', targetType: 'cost_item', targetId: row!.id, detail: body, ip: ctx.ip });
-      return { item: itemOf(row!), replayed: false };
-    });
-  } catch (e) {
+    await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_item', targetType: 'cost_item', targetId: row!.id, detail: body, ip: ctx.ip });
+    return itemOf(row!);
+  }).catch((e) => {
     if (nameTaken(e)) throw conflict('ITEM_NAME_TAKEN', `「${COST_BOARD_LABELS[input.board]}」板块已经有「${input.name}」了`);
     throw e;
-  }
+  });
+  return { item, replayed };
 }
 
 const PriceInput = z.object({
@@ -402,9 +399,10 @@ const PriceInput = z.object({
 export async function changeCostItemPrice(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<CostPriceResult & { replayed: boolean }> {
   const input = parse(PriceInput, raw);
   const requestHash = hashRequest({ itemId: id, priceCents: input.priceCents, expectedPriceCents: input.expectedPriceCents });
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM cost_item_prices WHERE client_key = ${input.clientKey}`, requestHash, '这个操作编号已经用在另一次换价上了，请刷新页面后重新填写');
   return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.clientKey);
+    const done = await openOp(tx, input.clientKey, 'cost_item_price', find);
     const result = async (changeId: number, replayed: boolean) => {
       const [item] = await tx<ItemRow[]>`SELECT ${itemColumns(tx)} FROM cost_items i WHERE i.id = ${id}`;
       const [change] = await tx<ChangeRow[]>`
@@ -418,12 +416,7 @@ export async function changeCostItemPrice(deps: Deps, id: number, raw: unknown, 
         : [{ n: 0 }];
       return { item: itemOf(item!), change: changeOf(change!), cards: n!.n, replayed };
     };
-    const [done] = await tx<{ id: number; itemId: number; requestHash: string }[]>`SELECT id, item_id, request_hash FROM cost_item_prices WHERE client_key = ${input.clientKey}`;
-    if (done) {
-      if (done.requestHash !== requestHash || Number(done.itemId) !== id) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次换价上了，请刷新页面后重新填写');
-      return result(Number(done.id), true);
-    }
-    await assertNotFenced(tx, input.clientKey, 'cost_item_price', erpOpAbandoned);
+    if (done !== null) return result(done, true);
     const [it] = await tx<{ name: string; priceCents: number; deletedAt: string | null }[]>`
       SELECT name, price_cents, deleted_at FROM cost_items WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!it || it.deletedAt) throw notFound('这样原料不在了，请刷新');
@@ -447,24 +440,24 @@ export async function changeCostItemPrice(deps: Deps, id: number, raw: unknown, 
 
 const KeyInput = z.object({ clientKey: z.uuid('操作编号不正确') });
 
+/** 删除、移除的编号记在那一行自己身上（delete_key、remove_key、void_key）：查到的要正是这一行 */
+async function sameRow(rows: PromiseLike<{ id: number }[]>, id: number, what: string): Promise<number | null> {
+  const [done] = await rows;
+  if (done && Number(done.id) !== id) throw conflict('IDEMPOTENCY_CONFLICT', `这个操作编号已经用在${what}上了，请刷新页面后重新操作`);
+  return done ? id : null;
+}
+
 /** 删除原料（标记）：操作编号（咨询锁）→ 同编号删过的原样返回 → 那样原料 FOR UPDATE → 标记删除；引用它的卡照旧按删除前的采购价算 */
 export async function deleteCostItem(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
   const { clientKey } = parse(KeyInput, raw);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, clientKey);
-    const [done] = await tx<{ id: number }[]>`SELECT id FROM cost_items WHERE delete_key = ${clientKey}`;
-    if (done) {
-      if (Number(done.id) !== id) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在删除另一样原料上了，请刷新页面后重新操作');
-      return { id, replayed: true };
-    }
-    await assertNotFenced(tx, clientKey, 'cost_item_delete', erpOpAbandoned);
+  const find = (db: Db) => sameRow(db<{ id: number }[]>`SELECT id FROM cost_items WHERE delete_key = ${clientKey}`, id, '删除另一样原料');
+  return submitOnce(deps.sql, { key: clientKey, type: 'cost_item_delete', find }, async (tx) => {
     const [it] = await tx<{ name: string; deletedAt: string | null }[]>`SELECT name, deleted_at FROM cost_items WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!it) throw notFound('没有这样原料');
     if (it.deletedAt) throw conflict('ITEM_DELETED', `「${it.name}」已经删除了`);
     await tx`UPDATE cost_items SET deleted_at = now(), deleted_by = ${ctx.actor.id}, delete_key = ${clientKey} WHERE id = ${id}`;
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_item_delete', targetType: 'cost_item', targetId: id, detail: { name: it.name }, ip: ctx.ip });
-    return { id, replayed: false };
+    return id;
   });
 }
 
@@ -574,15 +567,11 @@ export async function createCostCard(deps: Deps, raw: unknown, ctx: OpContext): 
   assertBoard(ctx.actor, input.board);
   const { clientKey, quick, ...body } = input;
   const requestHash = hashRequest(withQuick(body, quick));
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM cost_cards WHERE client_key = ${clientKey}`, requestHash, '这个操作编号已经用在另一张成本卡上了，请刷新页面后重新填写');
   return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, clientKey);
-    const [done] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM cost_cards WHERE client_key = ${clientKey}`;
-    if (done) {
-      if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一张成本卡上了，请刷新页面后重新填写');
-      return { card: await reloadCard(tx, Number(done.id)), replayed: true };
-    }
-    await assertNotFenced(tx, clientKey, 'cost_card', erpOpAbandoned);
+    const done = await openOp(tx, clientKey, 'cost_card', find);
+    if (done !== null) return { card: await reloadCard(tx, done), replayed: true };
     const { lines, total } = await priceLines(tx, input.board, input.name, input.lines);
     const date = await businessDate(tx, deps, ctx.at ?? new Date());
     const cardNo = await nextDocNo(tx, 'cost_card', 'CB', date);
@@ -612,15 +601,11 @@ export async function reviseCostCard(deps: Deps, id: number, raw: unknown, ctx: 
   const input = parse(ReviseInput, raw);
   const { clientKey, quick, ...body } = input;
   const requestHash = hashRequest(withQuick({ revises: id, ...body }, quick));
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM cost_cards WHERE client_key = ${clientKey}`, requestHash, '这个操作编号已经用在另一张成本卡上了，请刷新页面后重新修改');
   return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, clientKey);
-    const [done] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM cost_cards WHERE client_key = ${clientKey}`;
-    if (done) {
-      if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一张成本卡上了，请刷新页面后重新修改');
-      return { card: await reloadCard(tx, Number(done.id)), replayed: true };
-    }
-    await assertNotFenced(tx, clientKey, 'cost_card_revise', erpOpAbandoned);
+    const done = await openOp(tx, clientKey, 'cost_card_revise', find);
+    if (done !== null) return { card: await reloadCard(tx, done), replayed: true };
     const [old] = await tx<
       {
         board: CostBoard;
@@ -671,22 +656,15 @@ export async function reviseCostCard(deps: Deps, id: number, raw: unknown, ctx: 
 /** 移除快捷成本卡（标记）：操作编号（咨询锁）→ 同编号移除过的原样返回 → 没被确认作废 → 那一行 FOR UPDATE → 看得到才能移除 */
 export async function removeCostQuick(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
   const { clientKey } = parse(KeyInput, raw);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, clientKey);
-    const [done] = await tx<{ id: number }[]>`SELECT id FROM cost_card_quicks WHERE remove_key = ${clientKey}`;
-    if (done) {
-      if (Number(done.id) !== id) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在移除另一张快捷成本卡上了，请刷新页面后重新操作');
-      return { id, replayed: true };
-    }
-    await assertNotFenced(tx, clientKey, 'cost_card_quick', erpOpAbandoned);
+  const find = (db: Db) => sameRow(db<{ id: number }[]>`SELECT id FROM cost_card_quicks WHERE remove_key = ${clientKey}`, id, '移除另一张快捷成本卡');
+  return submitOnce(deps.sql, { key: clientKey, type: 'cost_card_quick', find }, async (tx) => {
     const [q] = await tx<{ name: string; removedAt: string | null; visible: boolean }[]>`
       SELECT q.name, q.removed_at, ${quickCond(tx, ctx.actor)} AS visible FROM cost_card_quicks q WHERE q.id = ${id} AND q.store_id = ${currentStoreId()} FOR UPDATE`;
     if (!q || !q.visible) throw notFound('没有这张快捷成本卡');
     if (q.removedAt) throw conflict('QUICK_REMOVED', `快捷成本卡「${q.name}」已经移除了`);
     await tx`UPDATE cost_card_quicks SET removed_at = now(), removed_by = ${ctx.actor.id}, remove_key = ${clientKey} WHERE id = ${id}`;
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_card_quick_remove', targetType: 'cost_card_quick', targetId: id, detail: { name: q.name }, ip: ctx.ip });
-    return { id, replayed: false };
+    return id;
   });
 }
 
@@ -754,15 +732,8 @@ export async function updateCostQuick(deps: Deps, id: number, raw: unknown, ctx:
 /** 删除成本卡（作废，原因记「删除」）：操作编号（咨询锁）→ 同编号删过的原样返回 → 那张卡 FOR UPDATE → 核对板块与经办人 → 写作废 */
 export async function deleteCostCard(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
   const { clientKey } = parse(KeyInput, raw);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, clientKey);
-    const [done] = await tx<{ id: number }[]>`SELECT id FROM cost_cards WHERE void_key = ${clientKey}`;
-    if (done) {
-      if (Number(done.id) !== id) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在删除另一张卡上了，请刷新页面后重新操作');
-      return { id, replayed: true };
-    }
-    await assertNotFenced(tx, clientKey, 'cost_card_void', erpOpAbandoned);
+  const find = (db: Db) => sameRow(db<{ id: number }[]>`SELECT id FROM cost_cards WHERE void_key = ${clientKey}`, id, '删除另一张卡');
+  return submitOnce(deps.sql, { key: clientKey, type: 'cost_card_void', find }, async (tx) => {
     const [c] = await tx<{ board: CostBoard; createdBy: number; dept: string | null; issueId: number | null; voidedAt: string | null; voidReason: string | null; cardNo: string; name: string }[]>`
       SELECT board, created_by, dept, issue_id, voided_at, void_reason, card_no, name FROM cost_cards WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!c) throw notFound('没有这张成本卡');
@@ -774,7 +745,7 @@ export async function deleteCostCard(deps: Deps, id: number, raw: unknown, ctx: 
     if (c.issueId !== null) throw conflict('CARD_ISSUED', '这张旧卡已经出过单，不能删除');
     await tx`UPDATE cost_cards SET voided_at = now(), voided_by = ${ctx.actor.id}, void_reason = '删除', void_key = ${clientKey} WHERE id = ${id}`;
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'cost_card_void', targetType: 'cost_card', targetId: id, detail: { cardNo: c.cardNo, name: c.name, reason: '删除' }, ip: ctx.ip });
-    return { id, replayed: false };
+    return id;
   });
 }
 
@@ -802,15 +773,11 @@ export async function issueCostCards(deps: Deps, raw: unknown, ctx: OpContext): 
   const input = parse(IssueInput, raw);
   const ids = [...new Set(input.cardIds)].sort((a, b) => a - b);
   const requestHash = hashRequest({ cardIds: ids });
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM cost_card_issues WHERE client_key = ${input.clientKey}`, requestHash, '这个操作编号已经用在另一次出单上了，请刷新页面后重新勾选');
   return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.clientKey);
-    const [done] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM cost_card_issues WHERE client_key = ${input.clientKey}`;
-    if (done) {
-      if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次出单上了，请刷新页面后重新勾选');
-      return { issue: await loadIssue(tx, Number(done.id)), replayed: true };
-    }
-    await assertNotFenced(tx, input.clientKey, 'cost_card_issue', erpOpAbandoned);
+    const done = await openOp(tx, input.clientKey, 'cost_card_issue', find);
+    if (done !== null) return { issue: await loadIssue(tx, done), replayed: true };
     const locked = await tx<{ id: number; board: CostBoard; name: string; voidedAt: string | null; voidReason: string | null; dept: string | null; createdBy: number }[]>`
       SELECT id, board, name, voided_at, void_reason, dept, created_by FROM cost_cards WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
     if (locked.length !== ids.length) throw unprocessable('CARD_NOT_FOUND', '有卡已经不在了，请刷新后重新勾选');
@@ -864,15 +831,9 @@ const SendInput = z
 export async function recordCostCardSend(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
   const { clientKey, ...body } = parse(SendInput, raw);
   const requestHash = hashRequest(body);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, clientKey);
-    const [done] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM cost_card_sends WHERE client_key = ${clientKey}`;
-    if (done) {
-      if (done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次转交上了，请刷新页面后重新发送');
-      return { id: Number(done.id), replayed: true };
-    }
-    await assertNotFenced(tx, clientKey, 'cost_card_send', erpOpAbandoned);
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM cost_card_sends WHERE client_key = ${clientKey}`, requestHash, '这个操作编号已经用在另一次转交上了，请刷新页面后重新发送');
+  return submitOnce(deps.sql, { key: clientKey, type: 'cost_card_send', find }, async (tx) => {
     // 「转交成本卡」店主 2026-12-10 去掉了（第三次开发第 5 条）：以前记上的照旧原样返回（上面），新的不再记
     if (body.cardId !== null) throw unprocessable('CARD_SEND_REMOVED', '「转交成本卡」已经去掉了，需要时请导出或打印');
     const [s] = await tx<{ issuedBy: number }[]>`SELECT issued_by FROM cost_card_issues WHERE id = ${body.issueId} AND store_id = ${currentStoreId()}`;
@@ -881,7 +842,7 @@ export async function recordCostCardSend(deps: Deps, raw: unknown, ctx: OpContex
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO cost_card_sends (card_id, issue_id, channel, recipient, client_key, request_hash, sent_by)
       VALUES (${body.cardId}, ${body.issueId}, ${body.channel}, ${body.recipient}, ${clientKey}, ${requestHash}, ${ctx.actor.id}) RETURNING id`;
-    return { id: Number(row!.id), replayed: false };
+    return Number(row!.id);
   });
 }
 

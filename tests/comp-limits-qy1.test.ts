@@ -6,12 +6,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import type { FrontdeskRules, VisitDetail } from '../src/shared/frontdesk';
 import { compLimitOf, DEFAULT_COMP_LIMITS, DEFAULT_LINE_DISCOUNT_FLOORS, lineDiscountAllowed, withinCompLimit } from '../src/shared/line-discount';
 import { resetLoginThrottle } from '../src/server/auth/lockout';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, frontdeskChecksOk, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -19,13 +19,8 @@ let duty = '';
 let lead = '';
 const items: Record<number, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const enter = async (price: number) => {
-  tagNo += 1;
-  const tagCode = `Q${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const id = r.body.visits[0].id as number;
+  const { id } = await checkinTag(ctx, seqTag('Q', ++tagNo));
   const p = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, {
     clientKey: randomUUID(),
     lines: [{ itemId: items[price], quantity: 1 }],
@@ -40,7 +35,7 @@ const lineGrant = (who: string, approver: string, lineId: number) =>
   api(ctx.app, who, 'POST', '/api/auth/authorize', { username: approver, password: PASSWORD, purpose: 'line_discount', scope: { lineId, finalAmount: 0, reason: '老客赠送' } });
 const discountGrant = (approver: string, visitIds: number[], amount: number) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', { username: approver, password: PASSWORD, purpose: 'checkout_discount', scope: { visitIds, amount, reason: '老客减免' } });
-const preview = async (ids: number[]) => (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 const checkout = async (ids: number[], discount: Record<string, unknown>) => {
   const total = (await preview(ids)).totalAmount;
   const amount = discount.amount as number;
@@ -56,10 +51,7 @@ const setLimits = async (compLimits: { duty: number; lead: number }) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body;
 };
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -71,8 +63,7 @@ beforeAll(async () => {
   // 刚好等于、刚好超过两档限额的四样（分）
   for (const price of [15000, 20000, 20001, 100000, 100001]) {
     const name = `赠送测试${price}`;
-    const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '保健', price });
-    items[price] = a.body.items.find((i: { name: string }) => i.name === name).id;
+    items[price] = await addItem(ctx, { name, category: '保健', price });
   }
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 });

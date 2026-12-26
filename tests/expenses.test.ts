@@ -8,7 +8,8 @@ import { ClaimInput, claimRequestHash } from '../src/server/modules/expenses';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim, milli as q } from './helpers';
+import { postAdvance, postClaim } from './erp-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -23,7 +24,6 @@ let deptB: number;
 let costerId: number;
 /** 采购经办 zhouyi：收货时一起验收（v0.7.11，#17） */
 let buyerId: number;
-const q = (n: number) => Math.round(n * 1000);
 const daysAgo = (n: number) => {
   const d = new Date(`${today}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - n);
@@ -39,17 +39,7 @@ const material = async (code: string) => {
   return res.body.find((m: { code: string }) => m.code === code);
 };
 
-const advance = (cookie: string, body: Record<string, unknown> = {}) =>
-  api(ctx.app, cookie, 'POST', '/api/erp/petty/advances', {
-    clientKey: randomUUID(),
-    departmentId: deptA,
-    handlerId: costerId,
-    advanceDate: today,
-    amountCents: 100_000,
-    method: 'wechat',
-    evidence: '转账尾号 0001',
-    ...body,
-  });
+const advance = (cookie: string, body: Record<string, unknown> = {}) => postAdvance(ctx, cookie, { departmentId: deptA, handlerId: costerId, advanceDate: today, amountCents: 100_000, ...body });
 
 const line = (over: Record<string, unknown> = {}) => ({
   name: '打印纸',
@@ -61,19 +51,7 @@ const line = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const claimRaw = (cookie: string, body: Record<string, unknown> = {}) =>
-  api(ctx.app, cookie, 'POST', '/api/erp/expenses', {
-    clientKey: randomUUID(),
-    expenseDate: today,
-    departmentId: deptA,
-    handlerId: costerId,
-    purpose: '办公',
-    paySource: 'company',
-    invoiceType: 'receipt',
-    taxRateBp: 0,
-    lines: [line()],
-    ...body,
-  });
+const claimRaw = (cookie: string, body: Record<string, unknown> = {}) => postClaim(ctx, cookie, { expenseDate: today, departmentId: deptA, handlerId: costerId, lines: [line()], ...body });
 /** 以前门槛以内会自动确认的（8.2.12 起都要审批）：登记后由负责人（登记人就是负责人时由店主）审批通过 */
 const claim = async (cookie: string, body: Record<string, unknown> = {}) => confirmSmallClaim(ctx.app, cookie === approver ? boss : approver, await claimRaw(cookie, body));
 

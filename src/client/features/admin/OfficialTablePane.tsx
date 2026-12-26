@@ -8,15 +8,17 @@ import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CATEGORY_HOTKEYS, CLOCK_KIND_LABELS, categoryTabName, itemCategoryTabs, type CategoryHotkeys } from '@shared/catalog';
 import { TANGQI_CATEGORIES, type OfficialApplyResult, type OfficialPlan, type OfficialPlanRow } from '@shared/tangqi-items';
-import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
-import { createLocalOps, type LocalOp } from '../../lib/localOps';
-import { useSession } from '../../lib/session';
+import { api, errorMessage, isRejected } from '../../lib/api';
+import { createLocalOps } from '../../lib/localOps';
 import { useCatalog } from '../../lib/queries';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, SectionTitle, Segmented, Select } from '../../components/ui';
+import { optionList } from './formParts';
+import { useSaving } from './useSaving';
+import { PendingResend, useLocalOpSave } from './localOpSave';
 
 const PLAN_KEY = ['admin', 'catalog-official'] as const;
 const ACTION_LABELS: Record<OfficialPlanRow['action'], string> = { same: '已一致', update: '要改', create: '要新建', skip: '不处理' };
@@ -43,57 +45,29 @@ function OfficialTableCard() {
   const toast = useToast();
   const q = useQuery({ queryKey: PLAN_KEY, queryFn: () => api.get<OfficialPlan>('/api/admin/catalog/official') });
   const [show, setShow] = useState<'todo' | 'all'>('todo');
-  const [busy, setBusy] = useState(false);
-  const [resending, setResending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const me = useSession().staff.id;
-  // 本人没收到结果的套用（同一台电脑换人登录的不列）
-  const pending = officialOps.useOps().filter((op) => op.staffId === me);
+  const applying = useLocalOpSave<OfficialApplyResult>(officialOps, {
+    unsure: { title: '这次套用还不确定生效没有', body: '已记在这台电脑上：在卡片上按原内容重提核对，不会重复建。' },
+    refused: '那一次没有套用',
+    onSaved: (r) => {
+      qc.setQueryData(PLAN_KEY, r.plan);
+      void qc.invalidateQueries({ queryKey: ['catalog'] });
+      toast({ tone: 'success', title: `${r.replayed ? '这一次之前已经套用过：' : '已按正式表套用：'}改了 ${r.updated} 个、新建 ${r.created} 个` });
+    },
+    // 服务端明确拒绝的（核对后有改动等）重新核对；本机存不了记录的没有发出去，只照原话写
+    onRefused: (e, resent) => {
+      if (resent || isRejected(e)) void q.refetch();
+    },
+  });
+  const { pending, busy, resending, error } = applying;
   const plan = q.data;
   const rows = useMemo(() => (plan ? (show === 'all' ? plan.rows : plan.rows.filter((r) => r.action !== 'same')) : undefined), [plan, show]);
   const todo = plan ? plan.counts.update + plan.counts.create : 0;
 
-  const done = (r: OfficialApplyResult) => {
-    qc.setQueryData(PLAN_KEY, r.plan);
-    void qc.invalidateQueries({ queryKey: ['catalog'] });
-    toast({ tone: 'success', title: `${r.replayed ? '这一次之前已经套用过：' : '已按正式表套用：'}改了 ${r.updated} 个、新建 ${r.created} 个` });
-  };
-
-  const apply = async () => {
+  const apply = () => {
     if (!plan) return;
-    setBusy(true);
-    setError(null);
     const clientKey = uuid();
     const body: ApplyBody = { clientKey, planHash: plan.planHash };
-    try {
-      // 先把编号与原请求存进本机并读回核对，存不了就不发（lib/localOps.ts）
-      done(await officialOps.send<OfficialApplyResult>({ key: clientKey, method: 'POST', url: OFFICIAL_URL, body, summary: APPLY_SUMMARY, staffId: me }));
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '这次套用还不确定生效没有', body: '已记在这台电脑上：在卡片上按原内容重提核对，不会重复建。' });
-        return;
-      }
-      // 服务端明确拒绝的（核对后有改动等）重新核对；本机存不了记录的没有发出去，照原话写
-      setError(errorMessage(e));
-      if (isRejected(e)) void q.refetch();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** 按原内容重提：同一个编号、同一份摘要（不拿现在页面上的核对结果换掉），服务端按编号拿回那一次的结果 */
-  const resend = async (op: LocalOp) => {
-    setResending(op.key);
-    setError(null);
-    try {
-      done(await officialOps.send<OfficialApplyResult>(op));
-    } catch (e) {
-      const unsure = e instanceof UncertainError;
-      toast({ tone: unsure ? 'info' : 'error', title: unsure ? '还是没收到结果，稍后再重提' : '那一次没有套用', body: errorMessage(e) });
-      if (!unsure) void q.refetch();
-    } finally {
-      setResending(null);
-    }
+    return applying.send({ key: clientKey, method: 'POST', url: OFFICIAL_URL, body, summary: APPLY_SUMMARY });
   };
 
   const columns: DataColumn<OfficialPlanRow>[] = [
@@ -169,23 +143,17 @@ function OfficialTableCard() {
           )}
         </div>
       )}
-      {pending.length > 0 && (
-        <Notice tone="warning" title="上次套用没收到结果" className="mt-3" data-testid="official-pending">
-          <p>网络断了或超时，不知道套用上没有：点「按原内容重提」核对（同一个编号，套用过的拿回那一次的结果，不会重复建）；核对完以前不能另外再套用。</p>
-          <ul className="mt-1.5 space-y-1.5">
-            {pending.map((op) => (
-              <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]">
-                <span className="min-w-0 flex-1">
-                  {APPLY_SUMMARY}（{formatDateTime(op.createdAt)} 提交）
-                </span>
-                <Button size="sm" variant="secondary" loading={resending === op.key} disabled={resending !== null} onClick={() => void resend(op)} data-testid="official-resend">
-                  按原内容重提
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </Notice>
-      )}
+      <PendingResend
+        save={applying}
+        title="上次套用没收到结果"
+        hint="网络断了或超时，不知道套用上没有：点「按原内容重提」核对（同一个编号，套用过的拿回那一次的结果，不会重复建）；核对完以前不能另外再套用。"
+        describe={(op) => (
+          <>
+            {APPLY_SUMMARY}（{formatDateTime(op.createdAt)} 提交）
+          </>
+        )}
+        testId="official"
+      />
       {error && <Notice tone="error" title={error} className="mt-3" />}
       <DataTable
         className="mt-3"
@@ -215,29 +183,23 @@ function CategoryKeysCard() {
   const names = useMemo(() => itemCategoryTabs((catalog.data?.items ?? []).filter((i) => i.active && i.technicianRequired)).map(categoryTabName), [catalog.data]);
   const [draft, setDraft] = useState<CategoryHotkeys | null>(null);
   const cur = draft ?? saved ?? {};
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving((e) => {
+    // 没收到回话的（断网、超时、服务器出错）可能已经存上了：草稿留着，原样再点一次结果一样
+    return isRejected(e) ? errorMessage(e) : `${errorMessage(e)}：没收到结果，可能已经存上了。再点一次「保存」（整份覆盖，重复保存结果一样）`;
+  });
   const used = new Set(Object.values(cur));
   const setKey = (name: string, k: string) => {
     const next = Object.fromEntries(Object.entries(cur).filter(([n, v]) => n !== name && v !== k));
     setDraft(k ? { ...next, [name]: k } : next);
   };
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       // 设置是整份覆盖（同一份原样再存结果一样），没收到回话的再点一次即可
       await api.put('/api/admin/catalog/category-keys', cur);
       setDraft(null);
       await qc.invalidateQueries({ queryKey: ['catalog'] });
       toast({ tone: 'success', title: '分类快捷键已保存' });
-    } catch (e) {
-      // 没收到回话的（断网、超时、服务器出错）可能已经存上了：草稿留着，原样再点一次结果一样
-      setError(isRejected(e) ? errorMessage(e) : `${errorMessage(e)}：没收到结果，可能已经存上了。再点一次「保存」（整份覆盖，重复保存结果一样）`);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const official = () => setDraft(Object.fromEntries(TANGQI_CATEGORIES.slice(0, CATEGORY_HOTKEYS.length).map((n, i) => [n, CATEGORY_HOTKEYS[i]!])));
 
   return (
@@ -270,12 +232,7 @@ function CategoryKeysCard() {
             <span className="min-w-0 flex-1 truncate font-semibold">{n}</span>
             <Select value={cur[n] ?? ''} disabled={busy} onChange={(e) => setKey(n, e.target.value)} aria-label={`${n} 的快捷键`} className="h-9 w-24" data-testid={`category-key-${n}`}>
               <option value="">不设</option>
-              {CATEGORY_HOTKEYS.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                  {used.has(k) && cur[n] !== k ? '（换过来）' : ''}
-                </option>
-              ))}
+              {optionList(CATEGORY_HOTKEYS, (k) => [k, `${k}${used.has(k) && cur[n] !== k ? '（换过来）' : ''}`])}
             </Select>
           </label>
         ))}

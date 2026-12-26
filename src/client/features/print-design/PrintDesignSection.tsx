@@ -20,6 +20,7 @@ import {
 } from '@shared/print-design';
 import { rectangles } from '@shared/print-painter';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useSession, useCan } from '../../lib/session';
 import { AdminPage } from '../admin/AdminShell';
 import { PaperCanvas } from './PaperCanvas';
@@ -27,6 +28,7 @@ import { readMark, transformMark } from './vector';
 import { PublicationGate, usePublication } from './PublicationGate';
 import { DrinkEditor } from './DrinkEditor';
 import './design.css';
+import { Options } from '../../components/ui';
 
 export function PrintDesignSection() {
   const { store, staff } = useSession();
@@ -89,7 +91,7 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
   const [history, remember] = useState<PrintLayout[]>([]);
   const [scene, simulate] = useState<'桌台' | '房间' | '现场'>('现场');
   const [notice, say] = useState('');
-  const [busy, lock] = useState(false);
+  const { busy, submit } = useSubmit((e) => say(errorMessage(e)));
   const [warning, warn] = useState('');
   const [clean, preview] = useState(false);
   const paper = useRef<HTMLDivElement>(null);
@@ -138,19 +140,14 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
   async function save(action: 'save' | 'publish' | 'restore' | 'disable') {
     const messages = { save: '', publish: '发布到本店的' + printTypes[type] + '？', restore: '重新启用上次发布的版式并替换草稿？', disable: '停用已发布版式，恢复内置出单样式？' };
     if (messages[action] && !window.confirm(messages[action])) return;
-    lock(true);
-    try {
+    await submit(async () => {
       const next = await update({ layout, version: revision.version, action });
       setRevision(next);
       set(next.draft);
       remember([]);
       dirty.current = false;
       say({ save: '草稿已保存', publish: '版式已发布', restore: '已恢复上一版', disable: '已切回内置版式' }[action]);
-    } catch (e) {
-      say(errorMessage(e));
-    } finally {
-      lock(false);
-    }
+    });
   }
   function test() {
     const src = paper.current?.querySelector('canvas')?.toDataURL();
@@ -251,11 +248,7 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
             <option value="" disabled>
               ＋ 添加图层
             </option>
-            {(['custom', 'art', 'line', 'dash', 'logo'] as const).map((key) => (
-              <option value={key} key={key}>
-                {printNames[key]}
-              </option>
-            ))}
+            <Options of={['custom', 'art', 'line', 'dash', 'logo'] as const} label={(key) => printNames[key]} />
           </select>
         </aside>
         <div className="tp-work">
@@ -339,11 +332,7 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
               <label>
                 字体
                 <select value={entry.face} onChange={(e) => change({ face: e.target.value as PrintBlock['face'] })}>
-                  {Object.entries(printFaces).map(([key, name]) => (
-                    <option value={key} key={key}>
-                      {name}
-                    </option>
-                  ))}
+                  <Options of={Object.entries(printFaces)} value={([key]) => key} label={([, name]) => name} />
                 </select>
               </label>
               {number('size', '字号', 14, 2)}
@@ -375,14 +364,9 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
                     const file = e.target.files?.[0];
                     e.target.value = '';
                     if (!file) return;
-                    lock(true);
-                    try {
+                    await submit(async () => {
                       change({ vector: await readMark(file) });
-                    } catch (err) {
-                      say(errorMessage(err));
-                    } finally {
-                      lock(false);
-                    }
+                    });
                   }}
                 />
               </label>

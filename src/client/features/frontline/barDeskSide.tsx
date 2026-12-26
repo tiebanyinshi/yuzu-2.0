@@ -196,12 +196,3 @@ export function GuestDrinks({ who, list, labelOf }: { who: string; list: BarTick
 export function SideNote({ children }: { children: ReactNode }) {
   return <p className="px-1 text-[12px] text-ink-3">{children}</p>;
 }
-
-export function HintCard({ text }: { text: string }) {
-  return (
-    <div className="rounded-[14px] border border-dashed border-line bg-card px-3.5 py-2.5 text-[12.5px] text-ink-2" data-testid="bar-hint">
-      <span className="mb-0.5 block text-[12px] font-semibold text-ink-3">就地问一句 · 提示</span>
-      {text}
-    </div>
-  );
-}

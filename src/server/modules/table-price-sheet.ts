@@ -25,17 +25,15 @@ import {
 import { DEFAULT_USAGE_MIN_MINUTES, DEFAULT_USAGE_STEP_MINUTES, DINING_CATEGORY_RE, type UsagePricing, type UsageRules } from '@shared/usages';
 import type { Db } from '../db';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
-import { attachment } from '../lib/csv';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { buildXlsx } from '../lib/xlsx';
+import { xlsxReply } from '../lib/xlsx-reply';
 import { leisurePlan } from './leisure';
 import { loadPricedItems } from './pricing';
 import { loadFloorsZones, resolveArea } from './space-import-zones';
 import { loadUsageRules } from './usages';
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 interface ItemInfo {
   id: number;
@@ -279,8 +277,7 @@ export function registerTablePriceRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/admin/table-prices', { preHandler: admin }, async () => ({ types: await tablePriceTypes(deps.sql) }));
   app.get('/api/admin/table-prices/sheet', { preHandler: admin }, async (req, reply) => {
     const file = await tablePriceExport(deps.sql);
-    await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'table_price_sheet', ip: req.ip });
-    attachment(reply, TABLE_PRICE_FILE, XLSX_TYPE);
-    return reply.send(file);
+    await auditOp(deps.sql, req, { action: 'export', targetType: 'table_price_sheet' });
+    return xlsxReply(reply, TABLE_PRICE_FILE, file);
   });
 }

@@ -9,17 +9,18 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { RoomCenterBoard } from '../src/shared/room-center';
-import type { SpaceLedger } from '../src/shared/spaces';
 import type { ServiceItem } from '../src/shared/types';
 import { sweepRoomWaits } from '../src/server/modules/room-waits';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let spa = 0;
 let foot = 0;
 let tech = 0;
 let spaCategory = 0;
-const spaceId: Record<string, number> = {};
+const { spaceId, board, room, act } = roomKit(() => ctx);
 let tagNo = 0;
 
 const SPACES_CSV = [
@@ -31,14 +32,7 @@ const SPACES_CSV = [
   'L2,H,H201,休息大厅,1,合成大厅床位 201,,合成 H201,',
 ].join('\r\n');
 
-const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard;
-const room = async (code: string) => (await board()).rooms.find((r) => r.code === code)!;
-const enter = async () => {
-  const code = `W${String(++tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, tagCode: code };
-};
+const enter = () => checkinTag(ctx, seqTag('W', ++tagNo), { zone: 'female' });
 /** 登记（候排：先开房、不排技师，房间就算在用了） */
 const register = (code: string, tagCode: string, itemId: number) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId[code]}/register`, {
@@ -54,8 +48,6 @@ const register = (code: string, tagCode: string, itemId: number) =>
     start: 'later',
     expectedTotal: 19800,
   });
-const act = async (code: string, action: string, body: Record<string, unknown> = {}) =>
-  api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId[code]}/${action}`, { clientKey: randomUUID(), expectedVersion: (await room(code)).version, ...body });
 /** 退房 → 待清（还没清洁完成） */
 const vacate = async (code: string) => {
   const p = (await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${spaceId[code]}/checkout-preview`)).body;
@@ -69,9 +61,7 @@ const saveItem = (id: number | null, body: Record<string, unknown>) =>
 
 beforeAll(async () => {
   ctx = await setup();
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'W', from: 1, to: 30, width: 3, zone: 'female' })).status).toBe(200);
   spaCategory = Number((await board()).categories.find((c) => c.name === 'SPA 房')!.id);
   const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '01', name: '技师01', gender: 'female', grade: 'professional' });

@@ -24,6 +24,7 @@ import type {
 import { TECH_MOBILE_DEVICE_HEADER, TECH_MOBILE_MODEL_HEADER, TECH_MOBILE_OS_HEADER } from '@shared/tech-mobile';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let wellnessLeadCookie = '';
@@ -71,15 +72,13 @@ beforeAll(async () => {
   // 打开技师模块、建手牌与技师项目、配置提成规则
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'T', from: 1, to: 10, width: 3, zone: 'female' })).status).toBe(200);
-  const itemRes = await api(ctx.app, ctx.owner, 'POST', '/api/items', {
+  spaItemId = await addItem(ctx, {
     technicianRequired: true,
     name: '泰式舒压',
     category: 'SPA身体',
     durationMinutes: 60,
     price: 39800,
   });
-  expect(itemRes.status, JSON.stringify(itemRes.body)).toBe(200);
-  spaItemId = itemRes.body.items.find((i: { name: string }) => i.name === '泰式舒压').id;
   const commRes = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/commission', {
     rules: { base: { kind: 'percent', rateBp: 4000 }, designatedBonus: 2000, items: {} },
   });
@@ -134,13 +133,9 @@ beforeAll(async () => {
   frontStaffCookie = await login(ctx.app, 'fstaff');
 
   // 建两位在职技师
-  const t1 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '68', name: '林晚晴', gender: 'female', grade: 'professional', kind: 'SPA' });
-  expect(t1.status, JSON.stringify(t1.body)).toBe(200);
-  tech1Id = t1.body.technicians.find((t: { techNo: string }) => t.techNo === '68').id;
+  tech1Id = await addTechnician(ctx, { techNo: '68', name: '林晚晴', gender: 'female', grade: 'professional', kind: 'SPA' });
 
-  const t2 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '69', name: '沈知夏', gender: 'female', grade: 'professional', kind: 'SPA' });
-  expect(t2.status, JSON.stringify(t2.body)).toBe(200);
-  tech2Id = t2.body.technicians.find((t: { techNo: string }) => t.techNo === '69').id;
+  tech2Id = await addTechnician(ctx, { techNo: '69', name: '沈知夏', gender: 'female', grade: 'professional', kind: 'SPA' });
 
   today = (await api(ctx.app, ctx.owner, 'GET', '/api/clockroom')).body.businessDate;
 }, 90_000);

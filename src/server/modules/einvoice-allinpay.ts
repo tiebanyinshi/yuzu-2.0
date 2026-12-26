@@ -32,7 +32,6 @@ import { guard } from '../auth/guard';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { createAllinpayInvoiceApi, InvoiceRefused, type AllinpayInvoiceApi, type InvoiceDetail, type InvoiceLine } from '../integrations/allinpay-invoice';
 import { withCallLog } from '../integrations/calls';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { todayIn } from '../lib/dates';
@@ -44,7 +43,8 @@ import { eachIsolated } from '../lib/throttle';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { preparePdfForTx, savePreparedPdfTx } from './inventory/index';
-import { assertStillInvoiceable, checkoutInvoiceable, getSalesInvoice } from './sales-invoices';
+import { lockSalesInvoiceNo } from './sales-invoice-recon';
+import { assertStillInvoiceable, auditInvoice, checkoutInvoiceable, getSalesInvoice } from './sales-invoices';
 import { systemStaffId } from './system-staff';
 
 const SEC = 1000;
@@ -263,14 +263,7 @@ export async function submitToAllinpay(
           provider_next_check_at = ${queued ? new Date(sendAt) : new Date(now.getTime() + CHECK_AFTER_SUBMIT_MS)},
           handled_by = ${staffId}, handled_at = ${now}, version = version + 1
       WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId,
-      action: 'invoice_request',
-      targetType: 'invoice_request',
-      targetId: id,
-      detail: { op: 'allinpay_submit', requestNo: r.requestNo, orderNo, queued },
-      ip: by.ip,
-    });
+    await auditInvoice(tx, staffId, id, { op: 'allinpay_submit', requestNo: r.requestNo, orderNo, queued }, by.ip);
     return { orderNo, staffId, requestNo: r.requestNo, content };
   });
   if (!plan.content) return 'queued';
@@ -371,14 +364,7 @@ export async function requestAllinpayReverse(deps: Deps, id: number, input: { ve
       SET reverse_reason = ${input.reason}, reverse_requested_by = ${actor.id}, reverse_requested_at = ${now}, provider_status = 'reverse_submitted', provider_error = NULL,
           provider_next_check_at = ${new Date(now.getTime() + CHECK_AFTER_SUBMIT_MS)}, version = version + 1
       WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'invoice_request',
-      targetType: 'invoice_request',
-      targetId: id,
-      detail: { op: 'allinpay_reverse', requestNo: r.requestNo, reason: input.reason },
-      ip,
-    });
+    await auditInvoice(tx, actor.id, id, { op: 'allinpay_reverse', requestNo: r.requestNo, reason: input.reason }, ip);
     return r.providerRef;
   });
   await sendReverse(deps, api, id, applyId, actor.id, now);
@@ -454,15 +440,10 @@ async function finishIssued(deps: Deps, api: AllinpayInvoiceApi, r: DueRow, now:
       SELECT status, issued_via, provider_order_no, handled_by FROM invoice_requests WHERE id = ${r.id} FOR UPDATE`;
     const staffId = cur?.handledBy ?? (await systemStaffId(tx));
     if (!cur || cur.status !== 'requested' || cur.issuedVia !== 'sending' || cur.providerOrderNo !== r.providerOrderNo) {
-      await writeAudit(tx, {
-        staffId,
-        action: 'invoice_request',
-        targetType: 'invoice_request',
-        targetId: r.id,
-        detail: { op: 'provider_late', invoiceNo: d.invoiceNo, providerRef: d.applyId, via: 'allinpay' },
-      });
+      await auditInvoice(tx, staffId, r.id, { op: 'provider_late', invoiceNo: d.invoiceNo, providerRef: d.applyId, via: 'allinpay' });
       return;
     }
+    await lockSalesInvoiceNo(tx, d.invoiceNo!);
     const fileId = pdf ? await savePdf(deps, tx, pdf, staffId) : null;
     await tx`
       UPDATE invoice_requests
@@ -470,13 +451,7 @@ async function finishIssued(deps: Deps, api: AllinpayInvoiceApi, r: DueRow, now:
           provider_status = 'ISSUED', provider_error = ${mismatch}, provider_next_check_at = ${fileId ? null : new Date(now.getTime() + 10 * MIN)},
           handled_at = ${now}, version = version + 1
       WHERE id = ${r.id}`;
-    await writeAudit(tx, {
-      staffId,
-      action: 'invoice_request',
-      targetType: 'invoice_request',
-      targetId: r.id,
-      detail: { op: 'issue', requestNo: r.requestNo, invoiceNo: d.invoiceNo, via: 'allinpay' },
-    });
+    await auditInvoice(tx, staffId, r.id, { op: 'issue', requestNo: r.requestNo, invoiceNo: d.invoiceNo, via: 'allinpay' });
   });
 }
 
@@ -581,13 +556,7 @@ async function checkReversing(deps: Deps, api: AllinpayInvoiceApi, r: DueRow, no
         SET status = 'voided', void_reason = reverse_reason, voided_by = reverse_requested_by, voided_at = ${now}, provider_status = 'REVERSED',
             provider_next_check_at = NULL, version = version + 1
         WHERE id = ${r.id}`;
-      await writeAudit(tx, {
-        staffId: cur.reverseRequestedBy,
-        action: 'invoice_request',
-        targetType: 'invoice_request',
-        targetId: r.id,
-        detail: { op: 'void', requestNo: cur.requestNo, wasIssued: true, via: 'allinpay_reversed' },
-      });
+      await auditInvoice(tx, cur.reverseRequestedBy, r.id, { op: 'void', requestNo: cur.requestNo, wasIssued: true, via: 'allinpay_reversed' });
     });
     return;
   }
@@ -785,13 +754,7 @@ async function attachQr(deps: Deps, qr: QrRow, d: InvoiceDetail, now: Date): Pro
         UPDATE invoice_requests SET status = 'rejected', reject_reason = ${cut(`客人已扫小票上的通联码自己开好了发票（号码 ${cur.invoiceNo}）`)}, handled_by = ${sys}, handled_at = ${now},
                issued_via = NULL, provider_status = NULL, provider_next_check_at = NULL, version = version + 1
         WHERE id = ${active.id}`;
-      await writeAudit(tx, {
-        staffId: sys,
-        action: 'invoice_request',
-        targetType: 'invoice_request',
-        targetId: active.id,
-        detail: { op: 'reject', requestNo: active.requestNo, reason: 'allinpay_qr_issued', invoiceNo: cur.invoiceNo },
-      });
+      await auditInvoice(tx, sys, active.id, { op: 'reject', requestNo: active.requestNo, reason: 'allinpay_qr_issued', invoiceNo: cur.invoiceNo });
       active = undefined;
     }
     if (active) {
@@ -805,6 +768,7 @@ async function attachQr(deps: Deps, qr: QrRow, d: InvoiceDetail, now: Date): Pro
     const phone = /^[0-9+\-\s]{6,20}$/.test(t.phone) ? t.phone : '';
     const kind = d.billType === 'VAT_FAPIAO' && titleType === 'company' && taxNo ? 'special' : 'normal';
     const title = (t.name.trim() || '（客人在通联页面填的抬头）').slice(0, 100);
+    await lockSalesInvoiceNo(tx, cur.invoiceNo);
     const requestNo = await nextDocNo(tx, 'invoice_request', 'KP', today);
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO invoice_requests (request_no, source_type, source_id, source_no, amount_cents, title_type, title, tax_no, email, phone, invoice_kind, note,
@@ -816,13 +780,7 @@ async function attachQr(deps: Deps, qr: QrRow, d: InvoiceDetail, now: Date): Pro
               coalesce((SELECT entity_id FROM stores WHERE id = (SELECT store_id FROM checkouts WHERE id = ${qr.checkoutId})), yuzu_entity()))
       RETURNING id`;
     await tx`UPDATE einvoice_qr_codes SET invoice_request_id = ${row!.id}, duplicate = false, next_check_at = NULL, updated_at = now() WHERE id = ${qr.id}`;
-    await writeAudit(tx, {
-      staffId: sys,
-      action: 'invoice_request',
-      targetType: 'invoice_request',
-      targetId: row!.id,
-      detail: { op: 'request', requestNo, source: `结账单 ${c.checkoutNo}`, amountCents: Number(cur.issuedCents), via: 'allinpay_qr', invoiceNo: cur.invoiceNo },
-    });
+    await auditInvoice(tx, sys, row!.id, { op: 'request', requestNo, source: `结账单 ${c.checkoutNo}`, amountCents: Number(cur.issuedCents), via: 'allinpay_qr', invoiceNo: cur.invoiceNo });
     return 'attached';
   });
 }

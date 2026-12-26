@@ -15,8 +15,56 @@ import { Dialog } from '../../components/Overlay';
 import { MilliQtyInput } from '../../components/QtyInput';
 import { Badge, Button, Card, Notice } from '../../components/ui';
 import { ProductImage } from './ProductImage';
+import { DialogActions } from '../inventory/formParts';
 
 const BASE = '/erp/shop';
+
+/** 一行的数量：减一、直接填、加一，后面跟单位；加过了上限按上限算、提示一句 */
+function LineQty({
+  testId,
+  id,
+  qtyMilli,
+  name,
+  unit,
+  onChange,
+  onHint,
+}: {
+  testId: string;
+  id: number;
+  qtyMilli: number;
+  name: string;
+  unit: string | null | undefined;
+  onChange: (nextMilli: number) => void;
+  onHint: (msg: string | null) => void;
+}) {
+  const step = (units: 1 | -1) => {
+    const next = qtyMilli + units * 1000;
+    onChange(Math.min(next, SHOP_MAX_QTY_MILLI));
+    onHint(next > SHOP_MAX_QTY_MILLI ? `数量最多 ${formatQty(SHOP_MAX_QTY_MILLI)}，已按上限算` : null);
+  };
+  return (
+    <div className="flex items-center gap-1">
+      <Button size="sm" variant="secondary" aria-label="减少数量" disabled={qtyMilli <= 1000} onClick={() => step(-1)} data-testid={`${testId}-minus-${id}`}>
+        <Minus className="size-3.5" />
+      </Button>
+      <MilliQtyInput
+        valueMilli={qtyMilli}
+        minMilli={1}
+        maxMilli={SHOP_MAX_QTY_MILLI}
+        decimals={3}
+        onChange={onChange}
+        onHint={onHint}
+        label={`${name} 数量`}
+        className="h-8 w-24 text-[13.5px]"
+        testId={`${testId}-qty-${id}`}
+      />
+      <Button size="sm" variant="secondary" aria-label="增加数量" onClick={() => step(1)} data-testid={`${testId}-plus-${id}`}>
+        <Plus className="size-3.5" />
+      </Button>
+      {unit && <span className="text-[12.5px] text-ink-3">{unit}</span>}
+    </div>
+  );
+}
 
 export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopCart; setCart: (next: ShopCart) => void }) {
   const navigate = useNavigate();
@@ -51,20 +99,6 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
     const safe = Math.max(1, Math.min(SHOP_MAX_QTY_MILLI, Math.round(nextMilli)));
     setCart({ ...cart, lines: cart.lines.map((l) => (l.skuId === skuId ? { ...l, qtyMilli: safe } : l)) });
   };
-  const stepQty = (skuId: number, currentMilli: number, deltaUnits: number) => {
-    const next = currentMilli + deltaUnits * 1000;
-    if (next > SHOP_MAX_QTY_MILLI) {
-      updateQty(skuId, SHOP_MAX_QTY_MILLI);
-      setHints((h) => ({ ...h, [skuId]: `数量最多 ${formatQty(SHOP_MAX_QTY_MILLI)}，已按上限算` }));
-      return;
-    }
-    if (next <= 0) {
-      updateQty(skuId, Math.min(currentMilli, 1000));
-      return;
-    }
-    updateQty(skuId, next);
-    setHints((h) => ({ ...h, [skuId]: null }));
-  };
   const confirmPrice = (skuIds: readonly number[]) => {
     const set = new Set(skuIds);
     const offerMap = new Map(c.items.flatMap((i) => i.offers).map((o) => [o.skuId, o]));
@@ -87,16 +121,6 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
   const updateMaterialQty = (materialId: number, nextMilli: number) => {
     const safe = Math.max(1, Math.min(SHOP_MAX_QTY_MILLI, Math.round(nextMilli)));
     setCart({ ...cart, materialLines: cart.materialLines.map((l) => (l.materialId === materialId ? { ...l, qtyMilli: safe } : l)) });
-  };
-  const stepMaterialQty = (materialId: number, currentMilli: number, deltaUnits: number) => {
-    const next = currentMilli + deltaUnits * 1000;
-    if (next > SHOP_MAX_QTY_MILLI) {
-      updateMaterialQty(materialId, SHOP_MAX_QTY_MILLI);
-      setMaterialHints((h) => ({ ...h, [materialId]: `数量最多 ${formatQty(SHOP_MAX_QTY_MILLI)}，已按上限算` }));
-      return;
-    }
-    updateMaterialQty(materialId, next <= 0 ? Math.min(currentMilli, 1000) : next);
-    setMaterialHints((h) => ({ ...h, [materialId]: null }));
   };
   const locateMaterial = (materialId: number) => {
     setFocusedMaterialId(materialId);
@@ -224,33 +248,15 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <div className="flex items-center gap-1">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            aria-label="减少数量"
-                            disabled={r.line.qtyMilli <= 1000}
-                            onClick={() => stepQty(r.line.skuId, r.line.qtyMilli, -1)}
-                            data-testid={`shop-cart-minus-${r.line.skuId}`}
-                          >
-                            <Minus className="size-3.5" />
-                          </Button>
-                          <MilliQtyInput
-                            valueMilli={r.line.qtyMilli}
-                            minMilli={1}
-                            maxMilli={SHOP_MAX_QTY_MILLI}
-                            decimals={3}
-                            onChange={(nextMilli) => updateQty(r.line.skuId, nextMilli)}
-                            onHint={(msg) => setHints((h) => ({ ...h, [r.line.skuId]: msg }))}
-                            label={`${r.item?.material.name ?? '商品'} 数量`}
-                            className="h-8 w-24 text-[13.5px]"
-                            testId={`shop-cart-qty-${r.line.skuId}`}
-                          />
-                          <Button size="sm" variant="secondary" aria-label="增加数量" onClick={() => stepQty(r.line.skuId, r.line.qtyMilli, 1)} data-testid={`shop-cart-plus-${r.line.skuId}`}>
-                            <Plus className="size-3.5" />
-                          </Button>
-                          {r.unit && <span className="text-[12.5px] text-ink-3">{r.unit}</span>}
-                        </div>
+                        <LineQty
+                          testId="shop-cart"
+                          id={r.line.skuId}
+                          qtyMilli={r.line.qtyMilli}
+                          name={r.item?.material.name ?? '商品'}
+                          unit={r.unit}
+                          onChange={(next) => updateQty(r.line.skuId, next)}
+                          onHint={(msg) => setHints((h) => ({ ...h, [r.line.skuId]: msg }))}
+                        />
                         {seesPrices && <span className="w-28 text-right text-[14.5px] font-bold text-ink">{formatYuan(r.totalCents)}</span>}
                       </div>
                     </div>
@@ -327,39 +333,15 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <div className="flex items-center gap-1">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            aria-label="减少数量"
-                            disabled={r.line.qtyMilli <= 1000}
-                            onClick={() => stepMaterialQty(r.line.materialId, r.line.qtyMilli, -1)}
-                            data-testid={`shop-cart-material-minus-${r.line.materialId}`}
-                          >
-                            <Minus className="size-3.5" />
-                          </Button>
-                          <MilliQtyInput
-                            valueMilli={r.line.qtyMilli}
-                            minMilli={1}
-                            maxMilli={SHOP_MAX_QTY_MILLI}
-                            decimals={3}
-                            onChange={(nextMilli) => updateMaterialQty(r.line.materialId, nextMilli)}
-                            onHint={(msg) => setMaterialHints((h) => ({ ...h, [r.line.materialId]: msg }))}
-                            label={`${r.item?.material.name ?? '物品'} 数量`}
-                            className="h-8 w-24 text-[13.5px]"
-                            testId={`shop-cart-material-qty-${r.line.materialId}`}
-                          />
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            aria-label="增加数量"
-                            onClick={() => stepMaterialQty(r.line.materialId, r.line.qtyMilli, 1)}
-                            data-testid={`shop-cart-material-plus-${r.line.materialId}`}
-                          >
-                            <Plus className="size-3.5" />
-                          </Button>
-                          {r.unit && <span className="text-[12.5px] text-ink-3">{r.unit}</span>}
-                        </div>
+                        <LineQty
+                          testId="shop-cart-material"
+                          id={r.line.materialId}
+                          qtyMilli={r.line.qtyMilli}
+                          name={r.item?.material.name ?? '物品'}
+                          unit={r.unit}
+                          onChange={(next) => updateMaterialQty(r.line.materialId, next)}
+                          onHint={(msg) => setMaterialHints((h) => ({ ...h, [r.line.materialId]: msg }))}
+                        />
                         <span className="w-28 text-right text-[13px] font-semibold text-ink-3">价格待定</span>
                       </div>
                     </div>
@@ -446,21 +428,16 @@ export function ShopCartView({ c, cart, setCart }: { c: ShopCatalog; cart: ShopC
         title="清空采购清单"
         width="max-w-sm"
         footer={
-          <>
-            <Button variant="ghost" onClick={() => setClearOpen(false)}>
-              取消
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setCart({ storeId: null, lines: [], materialLines: [] });
-                setClearOpen(false);
-              }}
-              data-testid="shop-cart-clear-confirm"
-            >
-              确认清空
-            </Button>
-          </>
+          <DialogActions
+            onCancel={() => setClearOpen(false)}
+            danger
+            onConfirm={() => {
+              setCart({ storeId: null, lines: [], materialLines: [] });
+              setClearOpen(false);
+            }}
+            testId="shop-cart-clear-confirm"
+            confirmLabel="确认清空"
+          />
         }
       >
         <p className="text-[13px] text-ink-2">确认移除清单里的全部 {shopCartCount(cart)} 行商品？此操作不可撤销。</p>

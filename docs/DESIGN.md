@@ -29,8 +29,8 @@
 
 - **只换变量**：`src/client/styles.css` 里 `:root[data-theme='dark']` 一段把上表的令牌换成深色的值，页面照旧写 `bg-paper`、`text-ink` 这些色名，不为深色另写一套类。`<html data-theme>` 由 `src/client/lib/theme.ts` 设：用户菜单「外观」（浅色 / 深色 / 跟随系统）与后台、ERP 顶栏的小按钮里换，记在这台设备的浏览器里，默认浅色。
 - **一律浅色的页面**：对客的（平板电子菜单、导览大屏、扫码打开的页面）、要出纸的（打印）、工作台（画布要和对客看到的一样）、登录页（`themeLocked`）。
-- **写页面时**：颜色只用令牌——不写十六进制（`npm run check:gov` 记数，只降不升），不写 `bg-white` / `text-white`（深色里会变成刺眼的白块）；橙色的字用 `text-ember-deep`，柚黄、橙色色块上的字用 `text-on-bright`；深底条（`data-surface="rail"`）里照旧写 `text-paper`，那里的「纸色」指回浅色。
-- **核对**：`tests/theme-contrast.test.ts` 从样式表读两套变量，逐对核对常见的「字 / 底」（正文与次要文字在四种纸色上、各语义色在自己的浅底上、色块上的字、主导航）都不低于 4.5 : 1，`ink-4` 不低于 3 : 1。改颜色、新加一种写字的颜色先跑它，并把它常见的底加进清单。
+- **写页面时**：颜色只用令牌——不写十六进制（`npm run check:gov` 记数，只降不升），不写 `bg-white` / `text-white`（深色里会变成刺眼的白块）；橙色的字用 `text-ember-deep`，柚黄、橙色色块上的字用 `text-on-bright`（不用 `text-ink`，它在深色里变浅，压在柚黄上只有 1.43 : 1）；深底柚黄字的底用 `bg-on-bright`；深底条（`data-surface="rail"`）里照旧写 `text-paper`，那里的「纸色」指回浅色。
+- **核对**：`tests/theme-contrast.test.ts` 从样式表读两套变量，逐对核对常见的「字 / 底」（正文与次要文字在四种纸色上、各语义色在自己的浅底上、色块上的字、主导航）都不低于 4.5 : 1，`ink-4` 不低于 3 : 1。改颜色、新加一种写字的颜色先跑它，并把它常见的底加进清单。它也查页面代码：同一串类名里 `bg-yuzu` / `bg-ember` 配 `text-ink`、`bg-ink` 配 `text-yuzu`、`bg-ember-soft` 配 `text-ember` 都会红。
 
 ## 字体
 

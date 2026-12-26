@@ -40,12 +40,11 @@ import type { Db, Fragment, Sql } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
 import { clockIn, dateIn } from '../../lib/dates';
-import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { AppError, conflict, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { dateSchema, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { bindAttachments, registerAttachmentRef } from './attachments';
 import { consentState, judgeSelfie, loadFaceRules, markChallengeUsed, ownPhoto, takeChallenge } from './face-v2';
 import { myFace } from './faces';
@@ -160,43 +159,17 @@ async function slotsOf(db: Db, staffId: number, from: string, to: string, lock: 
   }));
 }
 
-type PunchRow = {
-  id: number;
-  staffId: number;
-  staffName: string;
-  punchedAt: Date;
-  localDate: string;
-  localTime: string;
-  kind: PunchKind;
-  businessDate: string;
-  shiftId: number | null;
-  shiftName: string | null;
-  lateMinutes: number;
-  earlyMinutes: number;
-  locationName: string | null;
-  distanceM: number | null;
-  accuracyM: number | null;
-  locationOk: boolean;
-  outwork: boolean;
-  outworkReason: string | null;
-  sharedLocation: boolean;
-  deviceInfo: string;
-  ip: string;
-  effective: boolean;
+type PunchRow = Omit<PunchRecord, 'photo' | 'facePhoto'> & {
   photoId: number | null;
   photoName: string | null;
   photoMime: string | null;
   photoSize: number | null;
   photoThumb: boolean | null;
-  faceResult: FaceResult | null;
-  faceScore: number | null;
-  faceLiveness: FaceLiveness | null;
   faceId: number | null;
   faceName: string | null;
   faceMime: string | null;
   faceSize: number | null;
   faceThumb: boolean | null;
-  makeup: boolean;
 };
 
 /** 打卡明细（带有效卡标记：上班卡第一次、下班卡最后一次）；where 是对 p 的过滤 */
@@ -397,15 +370,9 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
       if (group.faceRequired) face = await checkFace(sql, deps.config, me, input, group);
     }
     const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean }> => {
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (Number(seen.staffId) !== me) throw forbidden('这条打卡是别人打的：只能查回、重提自己的打卡');
-        if (seen.opType !== 'oa_punch' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新打卡');
-        return { id: Number(seen.refId), replayed: true };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_punch', erpOpAbandoned);
+      const op = { key: input.clientKey, type: 'oa_punch', requestHash: hash, staffId: me } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新打卡', foreign: '这条打卡是别人打的：只能查回、重提自己的打卡' });
+      if (done !== null) return { id: done, replayed: true };
       // 员工的考勤锁：同一人的打卡串行（有效卡「第一次 / 最后一次」不乱），与保存这位员工的排班也串行
       await lockStaffAttendance(tx, [me]);
 
@@ -465,7 +432,7 @@ export function registerOaPunchRoutes(app: FastifyInstance, deps: Deps) {
         if (!photo?.mime.startsWith('image/')) throw unprocessable('ATTACHMENT_INVALID', '外勤要拍一张照片（图片）');
         await bindAttachments(tx, [input.outwork.photoId], req.actor, { type: 'oa_punch', id });
       }
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_punch', ${hash}, ${id}, ${me})`;
+      await saveErpOp(tx, op, id);
       return { id, replayed: false };
     });
     return resultOf(sql, tz, out.id, out.replayed);

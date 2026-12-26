@@ -8,7 +8,7 @@ import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillChip, TouchillHero, TouchillMetaList, TouchillStripeBanner } from './TouchillSlip';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillChip, TouchillHero, TouchillMetaList, TouchillStripeBanner } from './TouchillSlip';
 
 // 收银台「打单」（8.1.44《前台系统开发》第 9 条）：80mm 预结单（汤崎极简高定风）——
 // 顶部 45° 斜纹带与细框「预结单」胶囊一眼区分已结清结账单；只读不收款、不扣余额、不释牌。
@@ -60,11 +60,7 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
       <TouchillMetaList
         rows={[
           {
-            left: (
-              <>
-                计价时刻 <b className="num">{stamp(d.pricedAt, tz)}</b>
-              </>
-            ),
+            left: pair('计价时刻', stamp(d.pricedAt, tz), 'num'),
             right: (
               <>
                 共 <b>{d.visits.length}</b> 张手牌

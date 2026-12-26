@@ -14,10 +14,11 @@ import { consumeRoomOverCapacityGrant } from '../auth/grants';
 import type { Tx } from '../db';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { clockroomBoard, setSessionSpaceTx } from './clockroom';
-import { businessDate, setTxTimeouts } from './frontdesk';
+import { businessDate } from './frontdesk';
 import { loadRoomCenterRules } from './room-center-fees';
 import { assertRoomCapacity, openRooms, roomFullText, roomOf } from './room-center-ops';
 import { assertSessionFitsSpace } from './room-waits';
@@ -83,8 +84,7 @@ async function checkRoom(tx: Tx, deps: Deps, sessionId: number, visitId: number,
 /** 派钟后改服务的房间、补选房间（前台挂账建的钟单没有房间）、清掉房间 */
 export async function setSessionSpace(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
   const input = parse(SessionSpaceInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     // 房态行最先锁（房间没变的不用看）；钟单、版本号、客人在不在店由后面锁住钟单以后核对
     const [s] = await tx<{ visitId: number; spaceId: number | null }[]>`SELECT visit_id, space_id FROM technician_sessions WHERE id = ${id} AND store_id = ${currentStoreId()}`;
     const { spaceId } = input;

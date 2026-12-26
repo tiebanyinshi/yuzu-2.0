@@ -1,5 +1,6 @@
 // 房态看板的精简卡片（从 room-center.ts 搬出来，文件不超过 1,500 行，docs/GOVERNANCE.md）：
-// 只为点单来看房态的账户（orderOnlyCard）、康美部只看房态的账户（statusOnlyCard，福田店 FT-13）。看板按账户的权限挑用哪一种。
+// 只为点单来看房态的账户（orderOnlyCard）、康美部只看房态的账户（statusOnlyCard，福田店 FT-13）、
+// 有「房内项目操作」的康美部账户看房内明细（sessionDetailCard，RF125）。看板按账户的权限挑用哪一种。
 // 同一类的裁剪也放在这里（店主 2026-12-16 给康美部退房、换房，docs/CRM_ROOM_FLOW.md 第 60 节）：康美部的退房预览（statusOnlyCheckoutPreview）、
 // 只靠「项目安排」查手牌的（arrangeOnlyGuest）、康美部换房被拦时的说法（refuseAsStatusOnly）。只做裁剪，不读库、不改数据。
 
@@ -86,6 +87,33 @@ export function statusOnlyCard(r: RoomCard, fee = false): RoomCard {
   };
 }
 
+/**
+ * 技师有预约被拦（TECHNICIAN_BOOKED，booking-guard.ts）的那一句里，去掉预约的单号与称呼，几点到几点照留。
+ * 排着的钟没派成时这一句整句记在库里（queued_clocks.hold_reason），前厅要看全，所以是给康美部看时再去
+ */
+export const withoutBookedGuest = (text: string): string => text.replace(/ 有预约（.*），这一钟会和预约冲突/, ' 有预约，这一钟会和预约冲突');
+
+/**
+ * 有「房内项目操作」的康美部账户（RF125，店主 2026-12-18，docs/CRM_ROOM_FLOW.md 第 66 节）在技师房、休息床位、开着的轰趴房看到的卡片：
+ * 房内明细（客人、项目、技师、金额、钟单与状态）照给；房间本身的维修、占用（原因、经办人、预计时间）、从几点起待清与说明不在内，
+ * 照 RF120、RF132 不给（房态照给）。`fee` 与 statusOnlyCard 一样。
+ * `booking`：能看房间预约的（「预约派对房、客房」）才给今天那张预约的单号与称呼，别的留空串（RF157）；时段、人数照给——
+ * 自动排房、敲房号、换房都靠时段避开已订的房，整张去掉会把客人排进去、等服务端拦。
+ * `techBooking`：能看技师预约的才给排着的钟撞上哪张预约（RF158，待确认）
+ */
+export function sessionDetailCard(r: RoomCard, fee = false, booking = false, techBooking = false): RoomCard {
+  return {
+    ...r,
+    maintenance: null,
+    blocked: null,
+    dirtySince: null,
+    dirtyNote: '',
+    fee: fee ? r.fee : null,
+    booking: r.booking && !booking ? { ...r.booking, bookingNo: '', guest: '' } : r.booking,
+    guests: techBooking ? r.guests : r.guests.map((g) => ({ ...g, queued: g.queued.map((q) => ({ ...q, holdReason: q.holdReason && withoutBookedGuest(q.holdReason) })) })),
+  };
+}
+
 const NO_SPEND = { amount: 0, count: 0, lastAt: null } as const;
 /**
  * 只为「项目安排」出单查手牌的（康美部，店主 2026-12-15「只开项目安排」）：留出单要的——姓名、性别（按入场的区，挑项目要）、登记在哪间、入场时刻；
@@ -159,11 +187,21 @@ export function statusOnlyRefusal(e: unknown, label: string, texts: Record<strin
   return text ? new AppError(e.status, e.code, text(label)) : e;
 }
 
-/** 「项目安排」一次出单里的一行被拦：康美部的账户（FT-13）照 STATUS_ONLY_OPEN_REFUSALS 改说法，别的账户照原样 */
+/** 被拦的说法里不写别的客人是谁的账户：康美部（FT-13），还有包房终端、对客按摩屏登录的终端号——屏在房里、在座位上，客人自己看得到（RF158，待确认） */
+export const hidesGuestsWhenRefused = (actor: Actor): boolean => isRoomStatusOnly(actor) || actor.role === 'room_terminal';
+
+/** 「项目安排」一次出单里的一行、安排休息、换项目带换房被拦：不写别的客人是谁的账户照 STATUS_ONLY_OPEN_REFUSALS 改说法，别的账户照原样 */
 export const openRefusalFor =
   (actor: Actor, label: string) =>
   (e: unknown): unknown =>
-    isRoomStatusOnly(actor) ? statusOnlyRefusal(e, label, STATUS_ONLY_OPEN_REFUSALS) : e;
+    hidesGuestsWhenRefused(actor) ? statusOnlyRefusal(e, label, STATUS_ONLY_OPEN_REFUSALS) : e;
+
+/** 同上，直接接在 catch 后面（加钟、单间登记）：换了说法照样抛 */
+export const refuseOpening =
+  (actor: Actor, label: string) =>
+  (e: unknown): never => {
+    throw openRefusalFor(actor, label)(e);
+  };
 
 /** 接在换房（整间、只换一位）的 runRoomOp 后面：to.label 在事务里读到换去的房间以后填上 */
 export const refuseAsStatusOnly =

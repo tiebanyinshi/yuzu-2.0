@@ -37,12 +37,12 @@ import {
   type ShopOffer,
   type ShopOverview,
 } from '@shared/shop';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { api } from '../../lib/api';
+import { useErpRecorded } from '../../lib/erpPending';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { lazyPage } from '../../lib/lazyPage';
 import { useSession } from '../../lib/session';
-import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
@@ -59,6 +59,8 @@ import { SkuAdmin } from './SkuAdmin';
 import { useInfoArchives } from './useInfoArchives';
 import { SUBSTITUTE_URL_RE } from './ShopStock';
 import { DISPLAY_TONE, RequestDetail } from './ShopRequestDetail';
+import { RowOptions, ValueOptions } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
 
 const ShopComparePage = lazyPage(() => import('./ShopComparePage').then((m) => m.ShopComparePage));
 const ShopSuppliersPage = lazyPage(() => import('./ShopMasterPages').then((m) => m.ShopSuppliersPage));
@@ -451,11 +453,7 @@ function Home({ c, setStore, updatedAt, cart, setCart }: { c: ShopCatalog; setSt
               onChange={(e) => setStore(Number(e.target.value))}
               className="h-9 appearance-none rounded-full bg-transparent pr-1 text-[13.5px] font-semibold text-paper outline-none [&>option]:text-ink"
             >
-              {c.stores.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
+              <RowOptions rows={c.stores} />
             </select>
             <ChevronDown className="pointer-events-none mr-1.5 size-4 shrink-0 text-paper/70" aria-hidden />
           </label>
@@ -928,7 +926,7 @@ function useSubmit(onDone: (r: MallRequest) => void) {
   const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
+  const { submit, busy } = useErpSubmit('purchase_request', { mine: true });
   // 上一笔结果还没确认（超时、断网、服务器出错；含刷新页面以后）：不许用新编号再提一笔，先在页面顶部查回、原样重提或确认作废（Codex 审查）
   const recorded = useErpRecorded(['purchase_request']).filter((op) => op.url === SUBMIT_URL && op.staffId === session.staff.id);
   const blocked = recorded.length > 0;
@@ -937,28 +935,19 @@ function useSubmit(onDone: (r: MallRequest) => void) {
       toast({ tone: 'error', title: '上一次提交还没确认结果', body: '先在页面顶部查回、原样重提或确认作废，再提新的' });
       return;
     }
-    setBusy(true);
-    try {
-      // 每次提交新的操作编号；本机记不下（读回核对不上）就不发，结果不明的留在页面顶部按原编号处理
-      const clientKey = uuid();
-      const r = await sendErpOp<{ request: MallRequest }>({
-        key: clientKey,
-        type: 'purchase_request',
-        url: SUBMIT_URL,
-        body: { ...body, clientKey },
-        summary: `采购商城 · ${summary}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      void qc.invalidateQueries({ queryKey: ['shop'] });
-      toast({ tone: 'success', title: `已提交：${r.request.docNo}`, body: '采购需求单已生成，等部门主管确认' });
-      onDone(r.request);
-    } catch (e) {
-      if (e instanceof UncertainError) toast({ tone: 'info', title: '结果待确认', body: '在页面顶部查回、原样重提或确认作废，不要重新填一张' });
-      else toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    // 每次提交新的操作编号；本机记不下（读回核对不上）就不发，结果不明的留在页面顶部按原编号处理
+    await submit<{ request: MallRequest }>({
+      url: SUBMIT_URL,
+      body,
+      summary: `采购商城 · ${summary}`,
+      ok: (r) => {
+        void qc.invalidateQueries({ queryKey: ['shop'] });
+        toast({ tone: 'success', title: `已提交：${r.request.docNo}`, body: '采购需求单已生成，等部门主管确认' });
+        onDone(r.request);
+      },
+      unsure: { tone: 'info', title: '结果待确认', body: '在页面顶部查回、原样重提或确认作废，不要重新填一张' },
+      failed: (message) => toast({ tone: 'error', title: message }),
+    });
   };
   return { send, busy, blocked };
 }
@@ -1080,7 +1069,7 @@ function CustomForm({ c }: { c: ShopCatalog }) {
         <HeaderFields c={c} f={f} set={setF} invalid={touched ? lacking.map((x): HeaderRequiredKey => x.key) : []} />
       </Card>
       <RoutePreviewCard storeId={c.storeId} departmentId={f.departmentId} paymentIntent={f.paymentIntent} priority={f.priority} kind="custom" lines={[]} pickable={c.me.canPickDepartment} />
-      <div className="flex items-center justify-end gap-3">
+      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
         {problem && <span className="text-[12.5px] text-ink-3">{problem}</span>}
         {lacking.length > 0 && (
           <span className="text-[12.5px] font-semibold text-clay" role="status" data-testid="shop-custom-missing-hint">
@@ -1191,11 +1180,7 @@ function RequestList({ scope }: { scope: 'mine' | 'pool' }) {
         </div>
         <Select aria-label="紧急程度" value={priority} onChange={(e) => setPriority(e.target.value as RequestPriority | '')} fullWidth={false} className="h-9">
           <option value="">全部紧急程度</option>
-          {REQUEST_PRIORITIES.map((p) => (
-            <option key={p} value={p}>
-              {PRIORITY_LABELS[p]}
-            </option>
-          ))}
+          <ValueOptions values={REQUEST_PRIORITIES} labels={PRIORITY_LABELS} />
         </Select>
         <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-ink-3">
           <Input type="date" aria-label="开始日期" value={from} onChange={(e) => setFrom(e.target.value)} className="h-9 w-36" data-testid="shop-req-from" />

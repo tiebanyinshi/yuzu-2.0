@@ -208,6 +208,7 @@ function SettlementSheet({ s }: { s: SettlementSummary }) {
           {s.memberRefund.count > 0 && (
             <>
               <Row left={`储值退回 · ${s.memberRefund.count} 张（退本金 / 扣回赠金）`} right={`-${yuan(s.memberRefund.principal)} / -${yuan(s.memberRefund.bonus)}`} />
+              {!!s.memberRefund.converted && <Row left="退款结清转收入" right={`-${yuan(s.memberRefund.converted)}`} />}
               {s.memberRefund.byMethod.map((m) => (
                 <Row key={m.method} left={<span className="pl-3">{`退${PAYMENT_METHOD_LABELS[m.method]} · ${m.count} 笔`}</span>} right={`-${yuan(m.amount)}`} />
               ))}

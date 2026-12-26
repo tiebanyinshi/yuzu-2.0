@@ -4,14 +4,13 @@
 // 打卡按服务端的时间：只假装 Date（会话按数据库的时间，不受影响），门店时区 Asia/Shanghai。
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { matchPunch, punchWindows, type AttendanceSetup, type PunchDay, type PunchResult, type PunchToday } from '../src/shared/oa';
+import { matchPunch, punchWindows, type PunchDay, type PunchResult, type PunchToday } from '../src/shared/oa';
 import { shiftDate } from '../src/shared/labels';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code, hireStaff, addAttendance, publishSchedule, postSchedule } from './helpers';
 
 const D = '2030-03-11';
 const at = (date: string, hhmm: string) => vi.setSystemTime(new Date(`${date}T${hhmm}:00+08:00`));
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
 const HERE = { lat: 31.230416, lng: 121.473701 };
 const FAR = { lat: 31.25, lng: 121.5 };
@@ -27,34 +26,13 @@ let loner: Emp;
 const shifts: Record<string, number> = {};
 let plainGroup: number;
 
-const hire = async (username: string, position: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
-const create = async (path: string, body: object) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', `/api/oa/attendance/${path}`, { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body as AttendanceSetup;
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
+const create = (path: string, body: object) => addAttendance(ctx, path, body);
 const EMPTY = { shiftIds: [] as number[], consecutive: false };
 const schedule = async (staffId: number, date: string, names: string[], consecutive = false, expected = EMPTY) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule', {
-    clientKey: randomUUID(),
-    storeId: DEFAULT_STORE_ID,
-    groupId: plainGroup,
-    cells: [{ staffId, date, shiftIds: names.map((n) => shifts[n]!), consecutive, expected }],
-  });
+  const r = await postSchedule(ctx, plainGroup, [{ staffId, date, shiftIds: names.map((n) => shifts[n]!), consecutive, expected }]);
   if (r.status === 200) {
-    const pub = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule/publish', {
-      clientKey: randomUUID(),
-      storeId: DEFAULT_STORE_ID,
-      groupId: plainGroup,
-      from: date,
-      to: date,
-    });
-    expect(pub.status, JSON.stringify(pub.body)).toBe(200);
+    await publishSchedule(ctx, plainGroup, date);
   }
   return r;
 };

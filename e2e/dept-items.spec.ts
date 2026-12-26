@@ -105,6 +105,8 @@ test.describe('部门自己的东西', () => {
       expect(r.ok(), `${url} ${r.status()} ${await r.text()}`).toBe(true);
       return (await r.json()) as T;
     };
+    // 这里要没下单的行留在待采购里、由采购审核：免审批与留货（docs/DEPT_ASSETS.md 第 7 节）先关掉
+    expect((await page.request.put('/api/inventory/purchase-rules', { data: { approvalFreeDays: 0, stockHoldEnabled: false } })).ok()).toBe(true);
     const line = { materialId: slipper.id, purpose: '客用消耗', unit: slipper.purchaseUnit };
     const { request } = await post<{ request: { id: number; stockCheck: string; lines: { id: number }[] } }>('/api/erp/requests', {
       departmentId: bar.id,

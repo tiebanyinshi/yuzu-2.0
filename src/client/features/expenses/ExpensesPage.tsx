@@ -3,7 +3,7 @@
 import { ExpenseTabs } from './ExpenseTabs';
 import { useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router';
-import { Download, FileText, Plus, ReceiptText, X } from 'lucide-react';
+import { Download, FileText, Plus, ReceiptText } from 'lucide-react';
 import { CLAIM_STATUS_LABELS, EXPENSE_CATEGORY_LABELS, PAY_SOURCE_LABELS, taxRateText, type ClaimStatus, type ExpenseClaim } from '@shared/expenses';
 import { budgetCheckText, budgetOver } from '@shared/budgets';
 import { CERT_STATUS_LABELS } from '@shared/invoices';
@@ -11,6 +11,7 @@ import { PETTY_BACKFILL_LABELS } from '@shared/petty-uses';
 import { formatAmount } from '@shared/money';
 import { formatQty } from '@shared/quantity';
 import { channelText, RECEIVING_LABELS } from '@shared/purchasing';
+import { DOC_ROW } from '../../lib/docRow';
 import { errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
@@ -23,10 +24,14 @@ import { ReasonDialog } from '../../components/ReasonDialog';
 import { ApprovalProgress, ApprovalResend, useApprovalGate } from '../approvals/ApprovalProgress';
 import { postDocAction } from '../approvals/uncertain';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Notice, Select, Skeleton } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
-import { useDepartments } from '../inventory/queries';
-import { monthRange, search, useClaim, useClaims, useHandlers, useInvalidateExpenses, useToClaim } from './queries';
+import { monthRange, search, useClaim, useClaims, useInvalidateExpenses, useToClaim } from './queries';
+import { ExpenseFilterFields, type ExpenseFilters } from './ExpenseFilters';
+import { ValueOptions } from '../inventory/formParts';
+import { waiting } from '../inventory/listParts';
+import { useRun } from '../inventory/useRun';
+import { SheetTitle } from '../inventory/sheetParts';
 
 const STATUS_TONE: Record<ClaimStatus, 'pine' | 'yuzu' | 'neutral' | 'clay'> = {
   submitted: 'yuzu',
@@ -47,14 +52,10 @@ function ClaimsPage() {
   const can = useCan();
   const session = useSession();
   const [params, setParams] = useSearchParams();
-  const [range, setRange] = useState(() => monthRange(session.calendarToday));
-  const [departmentId, setDepartmentId] = useState('');
-  const [handlerId, setHandlerId] = useState('');
+  const [filters, setFilters] = useState<ExpenseFilters>(() => monthRange(session.calendarToday));
   const [status, setStatus] = useState('');
-  const departments = useDepartments();
-  const handlers = useHandlers();
-  const filters = { from: range.from, to: range.to, departmentId: departmentId || undefined, handlerId: handlerId || undefined, status: status || undefined };
-  const list = useClaims(filters, range.from <= range.to);
+  const query = { ...filters, status: status || undefined };
+  const list = useClaims(query, filters.from <= filters.to);
   const openId = Number(params.get('claim')) || null;
   const open = (id: number | null) => setParams(id ? { claim: String(id) } : {}, { replace: true });
 
@@ -73,7 +74,7 @@ function ClaimsPage() {
             </Link>
           )}
           {can('expense.export') && (
-            <a href={`/api/erp/expenses/export?${search(filters)}`} download>
+            <a href={`/api/erp/expenses/export?${search(query)}`} download>
               <Button variant="secondary" icon={<Download className="size-4" />}>
                 导出明细
               </Button>
@@ -100,37 +101,10 @@ function ClaimsPage() {
         <ErpPendingPanel types={['expense_claim']} onFound={(_, ref) => setParams({ claim: String(ref.refId) }, { replace: true })} />
         <ToClaimCard />
         <Card className="flex flex-wrap items-end gap-3 p-4">
-          <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
-            从
-            <Input type="date" fullWidth={false} value={range.from} max={range.to} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} className="h-9 w-40" />
-          </label>
-          <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
-            到
-            <Input type="date" fullWidth={false} value={range.to} max={session.calendarToday} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} className="h-9 w-40" />
-          </label>
-          <Select fullWidth={false} aria-label="部门" value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} className="h-9 w-36">
-            <option value="">全部部门</option>
-            {departments.data?.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </Select>
-          <Select fullWidth={false} aria-label="经办人" value={handlerId} onChange={(e) => setHandlerId(e.target.value)} className="h-9 w-36">
-            <option value="">全部经办人</option>
-            {handlers.data?.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.name}
-              </option>
-            ))}
-          </Select>
+          <ExpenseFilterFields value={filters} onChange={setFilters} />
           <Select fullWidth={false} aria-label="状态" value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 w-32">
             <option value="">全部状态</option>
-            {(Object.keys(CLAIM_STATUS_LABELS) as ClaimStatus[]).map((s) => (
-              <option key={s} value={s}>
-                {CLAIM_STATUS_LABELS[s]}
-              </option>
-            ))}
+            <ValueOptions values={Object.keys(CLAIM_STATUS_LABELS) as ClaimStatus[]} labels={CLAIM_STATUS_LABELS} />
           </Select>
           {list.data && (
             <p className="ml-auto text-[13px] text-ink-2" data-testid="claims-totals">
@@ -146,50 +120,49 @@ function ClaimsPage() {
           )}
         </Card>
 
-        {list.isPending ? (
-          <Skeleton className="h-64" />
-        ) : list.error ? (
-          <Notice tone="error" title={errorMessage(list.error)} />
-        ) : list.data!.claims.length === 0 ? (
-          <EmptyState art="calm" title="这段时间没有报销单" />
-        ) : (
-          <Card className="overflow-hidden">
-            <ul className="divide-y divide-line/70">
-              {list.data!.claims.map((c) => (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    onClick={() => open(c.id)}
-                    className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-paper-2 md:grid-cols-[150px_minmax(0,1fr)_110px_110px_auto]"
-                    data-testid={`claim-row-${c.id}`}
-                  >
-                    <span className="num text-[13.5px] font-bold">
-                      {c.docNo}
-                      <span className="block font-sans text-[12px] font-medium text-ink-3">{c.expenseDate}</span>
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block truncate text-[13.5px] font-semibold">{c.summary || '—'}</span>
-                      <span className="block truncate text-[12px] text-ink-3">
-                        {c.department.name} · {c.handler.name} · {c.purpose}
-                        {c.purchaseOrder ? ` · 采购单 ${c.purchaseOrder.docNo}` : ''}
-                        {c.channel ? ` · ${c.channel.label}` : ''}
+        {waiting(list, 'h-64') ??
+          (list.data!.claims.length === 0 ? (
+            <EmptyState art="calm" title="这段时间没有报销单" />
+          ) : (
+            <Card className="overflow-hidden">
+              <ul className="divide-y divide-line/70">
+                {list.data!.claims.map((c) => (
+                  <li key={c.id}>
+                    <button
+                      type="button"
+                      onClick={() => open(c.id)}
+                      className={cn('grid w-full items-center gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-paper-2 md:grid-cols-[150px_minmax(0,1fr)_110px_110px_minmax(96px,auto)]', DOC_ROW.grid)}
+                      data-testid={`claim-row-${c.id}`}
+                    >
+                      <span className="num text-[13.5px] font-bold">
+                        {c.docNo}
+                        <span className="block font-sans text-[12px] font-medium text-ink-3">{c.expenseDate}</span>
                       </span>
-                    </span>
-                    <span className="hidden text-[12.5px] text-ink-2 md:block">
-                      {PAY_SOURCE_LABELS[c.paySource]}
-                      {c.advance && <span className="num block text-[12px] text-ink-3">{c.advance.docNo}</span>}
-                    </span>
-                    <span className="flex flex-wrap items-center gap-1 justify-self-start md:justify-self-auto">
-                      <Badge tone={STATUS_TONE[c.status]}>{CLAIM_STATUS_LABELS[c.status]}</Badge>
-                      {c.overBudget && <Badge tone="clay">超预算</Badge>}
-                    </span>
-                    <Money cents={c.amountCents} className="text-right font-bold" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </Card>
-        )}
+                      <span className={DOC_ROW.summary}>
+                        <span className="block truncate text-[13.5px] font-semibold">{c.summary || '—'}</span>
+                        <span className="block truncate text-[12px] text-ink-3">
+                          {c.department.name} · {c.handler.name} · {c.purpose}
+                          {c.purchaseOrder ? ` · 采购单 ${c.purchaseOrder.docNo}` : ''}
+                          {c.channel ? ` · ${c.channel.label}` : ''}
+                        </span>
+                      </span>
+                      <span className="hidden text-[12.5px] text-ink-2 md:block">
+                        {PAY_SOURCE_LABELS[c.paySource]}
+                        {c.advance && <span className="num block text-[12px] text-ink-3">{c.advance.docNo}</span>}
+                      </span>
+                      <span className={cn('md:justify-start', DOC_ROW.status)}>
+                        <Badge tone={STATUS_TONE[c.status]}>{CLAIM_STATUS_LABELS[c.status]}</Badge>
+                        {c.overBudget && <Badge tone="clay">超预算</Badge>}
+                      </span>
+                      <span className={DOC_ROW.amount}>
+                        <Money cents={c.amountCents} className="font-bold" />
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ))}
       </div>
       <ClaimSheet id={openId} onClose={() => open(null)} />
     </ErpPage>
@@ -203,49 +176,33 @@ function ClaimSheet({ id, onClose }: { id: number | null; onClose: () => void })
   const invalidate = useInvalidateExpenses();
   const claim = useClaim(id);
   const [reasonFor, setReasonFor] = useState<'return' | 'cancel' | 'void' | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error } = useRun();
   const c = claim.data;
   // 审批中心（v0.7.30）：同意的是当前这一级，带上看到的审批单与级别
   const gate = useApprovalGate(c?.approval, 'expense_claim');
 
   const act = async (action: 'approve' | 'return' | 'resubmit' | 'cancel' | 'void', reason?: string) => {
     if (!c) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const fence = action === 'approve' || action === 'return' ? gate.fence : {};
       // 确认、退回带着审批单与级别：没收到结果时记下，之后只能按原内容重新提交（uncertain.ts）
       await postDocAction<ExpenseClaim>(`/api/erp/expenses/${c.id}/${action}`, reason ? { reason, ...fence } : fence, c.docNo, session.staff.id);
       await invalidate();
       setReasonFor(null);
       toast({ tone: 'success', title: { approve: '已确认', return: '已退回', resubmit: '已重新提交', cancel: '已撤回', void: '已冲销' }[action] });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const mine = c?.createdBy === session.staff.id;
   return (
     <Sheet open={!!id} onClose={onClose} label="报销单" width="w-[min(560px,100vw)]">
-      <div className="flex items-center gap-3 border-b border-line px-5 py-4">
-        <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
-          <ReceiptText className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="num text-[16px] font-bold">{c?.docNo ?? '报销单'}</p>
-          {c && (
-            <p className="text-[12.5px] text-ink-3">
-              {c.expenseDate} · 登记 {c.createdByName} {formatDateTime(c.createdAt)}
-            </p>
-          )}
-        </div>
-        <button type="button" onClick={onClose} className="rounded-md p-1.5 text-ink-3 hover:bg-paper-2" aria-label="关闭">
-          <X className="size-5" />
-        </button>
-      </div>
+      <SheetTitle icon={<ReceiptText className="size-4" />} title={c?.docNo ?? '报销单'} onClose={onClose}>
+        {c && (
+          <>
+            {c.expenseDate} · 登记 {c.createdByName} {formatDateTime(c.createdAt)}
+          </>
+        )}
+      </SheetTitle>
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4" data-testid="claim-sheet">
         {!c ? (
           claim.error ? (
@@ -438,14 +395,14 @@ function ToClaimCard() {
       </div>
       <ul className="divide-y divide-line/70">
         {shown.map((r) => (
-          <li key={r.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-2.5 md:grid-cols-[150px_minmax(0,1fr)_120px_auto]" data-testid={`to-claim-${r.id}`}>
+          <li key={r.id} className={cn('grid items-center gap-x-3 gap-y-1 px-4 py-2.5 md:grid-cols-[150px_minmax(0,1fr)_120px_minmax(84px,auto)]', DOC_ROW.grid)} data-testid={`to-claim-${r.id}`}>
             <span className="num text-[13.5px] font-bold">
               {r.docNo}
               <span className="block font-sans text-[12px] font-medium text-ink-3">
                 {r.orderDate} · {r.ageDays} 天
               </span>
             </span>
-            <span className="min-w-0 text-[12.5px] text-ink-2">
+            <span className={cn('text-[12.5px] text-ink-2', DOC_ROW.summary)}>
               <span className="block truncate font-semibold text-ink">
                 {r.supplierName}
                 {r.channel && <span className="ml-1.5 font-normal text-ink-3">{channelText(r.channel)}</span>}
@@ -462,9 +419,11 @@ function ToClaimCard() {
                 </span>
               )}
             </span>
-            <Money cents={r.openCents} className="text-right font-bold" />
+            <span className={DOC_ROW.amount}>
+              <Money cents={r.openCents} className="font-bold" />
+            </span>
             {can('expense.manage') ? (
-              <Link to={`/erp/expenses/new?po=${r.id}`} className="col-start-2 md:col-start-auto">
+              <Link to={`/erp/expenses/new?po=${r.id}`} className={DOC_ROW.status}>
                 <Button variant="secondary" size="sm" data-testid={`to-claim-go-${r.id}`}>
                   转报销
                 </Button>

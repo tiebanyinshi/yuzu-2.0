@@ -3,7 +3,7 @@
 // 先减本牌、再减同一张结账单里的同行（@shared/cashier-gifts 的 massageGiftPlan）。结账时挂上门票那一行以后记成那一行的自动折扣
 // （单项打折表，档 auto、规则 massage_gift），反结账撤下（checkout-charges.ts 的 voidCheckoutCharges）。
 
-import { MASSAGE_GIFT_CATEGORIES, massageGiftPlan, massageGiftPrices, type MassageGiftPlan, type MassageGiftRules } from '@shared/cashier-gifts';
+import { MASSAGE_GIFT_CATEGORIES, massageGiftCap, massageGiftPlan, massageGiftPrices, type MassageGiftPlan, type MassageGiftPrices, type MassageGiftRules } from '@shared/cashier-gifts';
 import type { PickCard } from '@shared/ticket-pick';
 import type { Db } from '../../db';
 import { conflict } from '../../lib/errors';
@@ -18,6 +18,10 @@ export interface MassageGiftVisitInput {
   cards: readonly Pick<PickCard, 'base' | 'segments'>[] | null;
   /** 这张牌的门票不减、不占张数（AY11）：收银台打过折、赠送、改过价的，团队套餐抵到的 */
   ticketExcluded: boolean;
+  /**
+   * 这张门票最多还能减多少：团员离场时登记的团购券已经抵掉的那一截（CX100）不能再减——减了券就用不上，整团结不了账；不带 = 不限
+   */
+  room?: number;
   /** 团队套餐抵掉的明细（行 id → 抵多少）：这几行的按摩算 0（AY6） */
   dealCovered?: ReadonlyMap<number, number>;
 }
@@ -32,7 +36,7 @@ export interface MassageGiftResult {
 
 /**
  * 这几张账单上算「按摩」的明细（价目表「按摩及助浴」那几个板块，没作废的）与原价、单项打折以后的价；按摩礼遇与过夜标准（需求 2，
- * room-overnight.ts）共用这一个口径。只读
+ * room-overnight.ts）共用这一个口径。团员离场时打过的会员折扣（CX104）不算单项打折：会员折扣本来就不从按摩金额里扣（AY6）。只读
  */
 export async function massageLinesOf(db: Db, billIds: readonly number[]) {
   if (billIds.length === 0) return [];
@@ -40,10 +44,24 @@ export async function massageLinesOf(db: Db, billIds: readonly number[]) {
     SELECT l.id, l.bill_id, l.amount, d.final_amount
     FROM bill_lines l
     JOIN service_items i ON i.id = l.item_id
-    LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active'
+    LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active' AND d.rule IS DISTINCT FROM 'team_member'
     WHERE l.status = 'active' AND l.bill_id IN ${db([...billIds])}
       AND (i.catalog_key LIKE 'massage|%' OR i.category = ANY(${[...MASSAGE_GIFT_CATEGORIES]}::text[]))
     ORDER BY l.id`;
+}
+
+/** 只留减得下的几张（减得多的先，与 massageGiftPlan 同一个先后）：合计不超过 room */
+function withinRoom<T extends { index: number; base: number; segments: 1 | 2 }>(tickets: T[], prices: MassageGiftPrices, room: number | undefined): T[] {
+  if (room === undefined) return tickets;
+  let left = room;
+  return [...tickets]
+    .sort((a, b) => massageGiftCap(prices, b) - massageGiftCap(prices, a) || a.index - b.index)
+    .filter((t) => {
+      const cap = massageGiftCap(prices, t);
+      if (cap > left) return false;
+      left -= cap;
+      return true;
+    });
 }
 
 /**
@@ -83,7 +101,14 @@ export async function massageGiftOf(db: Db, rules: MassageGiftRules, visits: rea
       tagCode: v.tagCode,
       member: v.member,
       massage: massage.get(v.visitId) ?? 0,
-      tickets: v.ticketExcluded || !v.cards ? [] : v.cards.map((c, index) => ({ index, base: c.base, segments: c.segments })),
+      tickets:
+        v.ticketExcluded || !v.cards
+          ? []
+          : withinRoom(
+              v.cards.map((c, index) => ({ index, base: c.base, segments: c.segments })),
+              prices,
+              v.room,
+            ),
     })),
   );
   return { plan, lines, off: false };

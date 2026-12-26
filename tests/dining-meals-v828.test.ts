@@ -5,24 +5,18 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { DEFAULT_MEAL_PERIODS, mealAllowance, mealPeriodAt, mealPeriodRange } from '../src/shared/dining-meals';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import { insertAutoDiscount } from '../src/server/modules/frontdesk/line-discounts';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 const item: Record<string, number> = {};
 const ticket: Record<string, number> = {};
 
-const checkin = async (ticketTypeId?: number) => {
-  tagNo += 1;
-  const tagCode = `M${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male', ...(ticketTypeId ? { ticketTypeId } : {}) }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, tagCode };
-};
+const checkin = (ticketTypeId?: number) => checkinTag(ctx, seqTag('M', ++tagNo), ticketTypeId ? { ticketTypeId } : {});
 /** 在店的那位客人（预览时看到的）；没人在店时随便给一个，让牌号先报「不在店」 */
 const visitOf = async (tagCode: string) =>
   Number((await ctx.sql<{ id: number }[]>`SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${tagCode} AND v.status = 'open'`)[0]?.id ?? 1);
@@ -33,13 +27,12 @@ const enter = async (tagCode: string, key = randomUUID(), cookie = ctx.clerk) =>
   return api(ctx.app, cookie, 'POST', '/api/dining/meal-entries', { clientKey: key, tagCode, visitId: await visitOf(tagCode), expected });
 };
 const visit = async (id: number) => (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 /** 直接记一把锁牌外出（只测预览带不带，收预付的流程在 away-lock-v827 / away-prepay-v8328）；minutes 为 null = 不限时 */
 const lockAway = (visitId: number, minutes: number | null) =>
   ctx.sql`INSERT INTO visit_tag_locks (visit_id, tag_id, locked_at, lock_until, reason, client_key, locked_by)
     SELECT v.id, v.tag_id, now(), ${minutes === null ? null : new Date(Date.now() + minutes * 60_000)}, '测试锁牌外出', ${randomUUID()}, (SELECT min(id) FROM staff)
     FROM visits v WHERE v.id = ${visitId}`;
-const due = async (id: number) => (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${id}`)).body;
+const due = (id: number) => checkoutPreview(ctx, [id]);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -53,8 +46,7 @@ beforeAll(async () => {
     ['小炒肉', '热菜', 5800],
     ['杨枝甘露', '饮品', 3800],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   await mapItems(ctx, [
     { id: item['小炒肉']!, stationId, slot: 'restaurant:餐饮' },

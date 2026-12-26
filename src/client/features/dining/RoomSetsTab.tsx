@@ -8,13 +8,12 @@
 
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react';
-import { DISH_OUTLET_PERMISSIONS, DISH_PRICE_PERMISSION, type DishBody, type DishRow, type DishSaveResult, type DishesBoard } from '@shared/dishes';
+import { DISH_OUTLET_PERMISSIONS, DISH_PRICE_PERMISSION, type DishBody, type DishRow, type DishesBoard } from '@shared/dishes';
 import { formatYuan, parseYuan, centsToInput } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { MAX_ROOM_SET_GUESTS, MAX_ROOM_SET_ITEMS, roomSetGuestsText, roomSetProblem } from '@shared/room-sets';
-import { ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { useCan, useSession } from '../../lib/session';
-import { cn, uuid } from '../../lib/utils';
+import { useCan } from '../../lib/session';
+import { cn } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { QtyInput } from '../../components/QtyInput';
 import { useToast } from '../../components/Toast';
@@ -22,7 +21,8 @@ import { Badge, Button, Card, Field, Input, MoneyInput, Notice, SectionTitle, Sk
 import { DishPendingNotice } from './DishPendingNotice';
 import { DishPriceDialog } from './DishPriceDialog';
 import { useDishes, useRefreshDishes } from './dishQueries';
-import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
+import { pendingOf, useDishPending } from './dishPendingStore';
+import { useDishSave } from './useDishSave';
 import { DishManageLink } from '../../components/DishManageLink';
 
 /** 按金额从低到高，同价按名字（RS7） */
@@ -146,7 +146,6 @@ function RoomSetEditor({
   onRejected: () => void;
 }) {
   const can = useCan();
-  const session = useSession();
   const [f, setF] = useState<Draft>(() =>
     dish
       ? {
@@ -165,8 +164,7 @@ function RoomSetEditor({
         },
   );
   const [q, setQ] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, saveDish } = useDishSave(onRejected);
   const [hint, setHint] = useState<string | null>(null);
   const waiting = pendingOf(useDishPending(), dish ? 'update' : 'create', dish?.id ?? null);
   const set = (patch: Partial<Draft>) => {
@@ -233,27 +231,7 @@ function RoomSetEditor({
       extra = { prices: { standard: cents }, active: true };
     }
     if (waiting) return;
-    const key = uuid();
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await sendDishOp<DishSaveResult>({
-        key,
-        type: dish ? 'update' : 'create',
-        itemId: dish?.id ?? null,
-        method: dish ? 'put' : 'post',
-        url: dish ? `/api/dining/dishes/${dish.id}` : '/api/dining/dishes',
-        body: { clientKey: key, ...body, ...extra },
-        summary: dish ? `编辑包房套餐「${dish.name}」` : `新建包房套餐「${name}」`,
-        staffName: session.staff.displayName,
-      });
-      onSaved(r.dish, !dish);
-    } catch (e) {
-      if (!(e instanceof UncertainError)) setError(errorMessage(e));
-      if (e instanceof ApiError) onRejected();
-    } finally {
-      setBusy(false);
-    }
+    await saveDish(dish, body, extra, dish ? `编辑包房套餐「${dish.name}」` : `新建包房套餐「${name}」`, onSaved);
   };
 
   return (

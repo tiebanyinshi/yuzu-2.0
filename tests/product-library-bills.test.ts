@@ -13,6 +13,7 @@ import { departmentItemTable, productRootTable, type ExecutiveReport } from '../
 import type { ServiceItem } from '../src/shared/types';
 import { lineSkuRefSql } from '../src/server/modules/product-sku-codes';
 import { api, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -28,9 +29,7 @@ beforeAll(async () => {
     ['编码打火机', '杂项', 500],
     ['编码神秘', '', 100],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/product-library/sync', {})).status).toBe(200);
   const lib = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/product-library')).body as ProductLibrary;

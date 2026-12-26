@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { PoolGuest, PoolTechnician } from '../src/shared/pool';
 import { api, setup, type TestContext } from './helpers';
+import { addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let scrub = 0;
@@ -18,13 +19,9 @@ const bind = (id: number, uid: string | null, cookie = ctx.owner) => api<PoolTec
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'P', from: 1, to: 9, width: 3, zone: 'male' })).status).toBe(200);
-  const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '搓澡', category: '泡池', price: 6800, durationMinutes: 30, technicianRequired: true, gender: 'male' });
-  expect(it.status, JSON.stringify(it.body)).toBe(200);
-  scrub = it.body.items.find((i: { name: string }) => i.name === '搓澡').id;
+  scrub = await addItem(ctx, { name: '搓澡', category: '泡池', price: 6800, durationMinutes: 30, technicianRequired: true, gender: 'male' });
   for (const no of ['21', '22']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `搓澡师${no}`, gender: 'male', grade: 'professional' });
-    expect(r.status).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `搓澡师${no}`, gender: 'male', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/sign-in-all')).status).toBe(200);

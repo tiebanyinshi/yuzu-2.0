@@ -25,7 +25,7 @@ import { can } from '@shared/permissions';
 import { departmentName, isPositionKey, positionOf } from '@shared/positions';
 import { isLobbyBusinessType } from '@shared/room-center';
 import { maskTag } from '@shared/room-terminal';
-import type { TechBookingStage, TechBookingType, TechConfirmStatus } from '@shared/tech-bookings';
+import type { TechConfirmStatus } from '@shared/tech-bookings';
 import { spaceLabel } from '@shared/spaces';
 import {
   distributeUnsettledMinutes,
@@ -38,7 +38,6 @@ import {
   type TechMobileCommissionView,
   type TechMobileDashboard,
   type TechMobileDisputeRow,
-  type TechMobileDisputeStatus,
   type TechMobilePendingDispatch,
   type TechMobileReminderItem,
   type TechMobileSessionFinishResult,
@@ -224,29 +223,14 @@ export async function notifyClockEventTx(
 
 // ───────────────────────── 预约列表与接钟确认闭环 ─────────────────────────
 
-interface BookingQueryRow {
-  id: number;
-  bookingNo: string;
-  status: string;
-  stage: TechBookingStage | null;
-  bookingType: TechBookingType;
-  guestName: string;
-  tagCode: string;
+type BookingQueryRow = Omit<TechMobileBookingItem, 'itemName' | 'itemMinutes' | 'itemPriceCents' | 'estimatedCommissionCents' | 'techConfirmStatus'> & {
   itemId: number | null;
   itemName: string | null;
   itemTier: 'standard' | 'professional' | 'premium' | null;
   category: string | null;
   durationMinutes: number | null;
-  startsAt: Date | string;
-  endsAt: Date | string;
-  businessDate: string;
-  note: string;
   techConfirmStatus: TechConfirmStatus | null;
-  techConfirmPushedAt: Date | string | null;
-  techConfirmedAt: Date | string | null;
-  techDeclineReason: string;
-  version: number;
-}
+};
 
 export async function listMyBookings(
   db: Db,
@@ -284,12 +268,11 @@ export async function listMyBookings(
   ];
   const priced = itemIds.length ? await loadPricedItems(db, itemIds) : new Map();
 
-  const items: TechMobileBookingItem[] = rows.map((r) => {
-    const itemId = r.itemId === null ? null : Number(r.itemId);
+  const items: TechMobileBookingItem[] = rows.map(({ itemId, itemTier, category, durationMinutes, ...r }) => {
     const p = itemId !== null ? priced.get(itemId) : null;
-    const tier = r.itemTier ?? tech.grade;
+    const tier = itemTier ?? tech.grade;
     const priceCents = p ? (p.prices.find((x: { tier: string; price: number }) => x.tier === tier)?.price ?? p.prices[0]?.price ?? 0) : 0;
-    const mins = r.durationMinutes ?? Math.max(30, Math.round((Date.parse(String(r.endsAt)) - Date.parse(String(r.startsAt))) / 60_000));
+    const mins = durationMinutes ?? Math.max(30, Math.round((Date.parse(r.endsAt) - Date.parse(r.startsAt)) / 60_000));
     const est = comm
       ? lineCommission(comm.current.rules, {
           itemId,
@@ -298,32 +281,18 @@ export async function listMyBookings(
           amount: priceCents,
           callType: 'designated',
           star: tech.star,
-          category: r.category,
+          category,
           minutes: mins,
         })
       : null;
     const effStatus: TechConfirmStatus = r.techConfirmStatus ?? (r.stage === 'accepting' || r.status === 'pending' ? 'pending' : 'confirmed');
     return {
-      id: Number(r.id),
-      bookingNo: r.bookingNo,
-      status: r.status,
-      stage: r.stage,
-      bookingType: r.bookingType,
-      guestName: r.guestName,
-      tagCode: r.tagCode,
+      ...r,
       itemName: r.itemName ?? '技师项目',
       itemMinutes: mins,
       itemPriceCents: priceCents,
       estimatedCommissionCents: est ? est.base + est.bonus : null,
-      startsAt: iso(r.startsAt)!,
-      endsAt: iso(r.endsAt)!,
-      businessDate: r.businessDate,
-      note: r.note,
       techConfirmStatus: effStatus,
-      techConfirmPushedAt: iso(r.techConfirmPushedAt),
-      techConfirmedAt: iso(r.techConfirmedAt),
-      techDeclineReason: r.techDeclineReason,
-      version: r.version,
     };
   });
 
@@ -504,34 +473,7 @@ export async function listMySessions(db: Db, deps: Deps, tech: LinkedTechnician,
   const now = new Date();
   const today = await businessDate(db, deps, now);
   const date = dateInput && ISO_DATE.test(dateInput) ? dateInput : today;
-  const rows = await db<
-    {
-      id: number;
-      sessionNo: string;
-      status: TechMobileSessionItem['status'];
-      callType: CallType;
-      clocks: number;
-      minutes: number;
-      itemName: string;
-      spaceId: number | null;
-      roomCode: string | null;
-      roomName: string | null;
-      tagCode: string;
-      businessDate: string;
-      createdAt: Date | string;
-      startedAt: Date | string | null;
-      endedAt: Date | string | null;
-      pausedAt: Date | string | null;
-      pausedSeconds: number;
-      voidReason: string | null;
-      mobileDispatchStatus: MobileDispatchStatus | null;
-      mobileAcceptDeadline: Date | string | null;
-      mobileAcceptedAt: Date | string | null;
-      mobileStartDeadline: Date | string | null;
-      mobileStartOverdueAt: Date | string | null;
-      mobileExpiredAt: Date | string | null;
-    }[]
-  >`
+  const rows = await db<(Omit<TechMobileSessionItem, 'plannedEnd'> & { pausedAt: string | null; pausedSeconds: number })[]>`
     SELECT s.id, s.session_no, s.status, s.call_type, s.clocks, s.minutes,
            i.name AS item_name, s.space_id::int AS space_id, coalesce(sp.bed_no, sp.code) AS room_code, sp.display_name AS room_name,
            h.code AS tag_code, s.business_date::text AS business_date,
@@ -551,42 +493,16 @@ export async function listMySessions(db: Db, deps: Deps, tech: LinkedTechnician,
     today,
     sessions: rows.map((r) => ({
       ...r,
-      id: Number(r.id),
-      spaceId: r.spaceId === null ? null : Number(r.spaceId),
       // 待上钟时手牌号脱敏展示，避免未到岗直接照抄起钟；到岗核对上钟后恢复完整牌号供对账
       tagCode: r.status === 'waiting' ? maskTag(r.tagCode) : r.tagCode,
-      createdAt: iso(r.createdAt)!,
-      startedAt: iso(r.startedAt),
-      endedAt: iso(r.endedAt),
       plannedEnd: r.status === 'serving' ? plannedEndIso({ startedAt: r.startedAt, minutes: r.minutes, pausedSeconds: r.pausedSeconds, pausedAt: r.pausedAt }, nowMs) : null,
-      pausedAt: iso(r.pausedAt),
-      pausedSeconds: Number(r.pausedSeconds ?? 0),
-      mobileAcceptDeadline: iso(r.mobileAcceptDeadline),
-      mobileAcceptedAt: iso(r.mobileAcceptedAt),
-      mobileStartDeadline: iso(r.mobileStartDeadline),
-      mobileStartOverdueAt: iso(r.mobileStartOverdueAt),
-      mobileExpiredAt: iso(r.mobileExpiredAt),
     })),
   };
 }
 
 /** 查当前技师待在手机端接钟的开房派单（5 分钟占屏接钟窗口内） */
 export async function listMyPendingDispatches(db: Db, tech: LinkedTechnician, now = new Date()): Promise<{ serverTime: string; dispatches: TechMobilePendingDispatch[] }> {
-  const rows = await db<
-    {
-      sessionId: number;
-      sessionNo: string;
-      itemName: string;
-      callType: CallType;
-      clocks: number;
-      minutes: number;
-      roomCode: string | null;
-      roomName: string | null;
-      tagCode: string;
-      dispatchedAt: Date | string;
-      acceptDeadline: Date | string;
-    }[]
-  >`
+  const rows = await db<TechMobilePendingDispatch[]>`
     SELECT s.id AS session_id, s.session_no, i.name AS item_name, s.call_type, s.clocks, s.minutes,
            coalesce(sp.bed_no, sp.code) AS room_code, sp.display_name AS room_name, h.code AS tag_code,
            s.created_at AS dispatched_at, s.mobile_accept_deadline AS accept_deadline
@@ -604,13 +520,7 @@ export async function listMyPendingDispatches(db: Db, tech: LinkedTechnician, no
     ORDER BY s.created_at ASC, s.id ASC`;
   return {
     serverTime: now.toISOString(),
-    dispatches: rows.map((r) => ({
-      ...r,
-      sessionId: Number(r.sessionId),
-      tagCode: maskTag(r.tagCode),
-      dispatchedAt: iso(r.dispatchedAt)!,
-      acceptDeadline: iso(r.acceptDeadline)!,
-    })),
+    dispatches: rows.map((r) => ({ ...r, tagCode: maskTag(r.tagCode) })),
   };
 }
 
@@ -668,8 +578,8 @@ export async function acceptMyDispatch(
       throw conflict('SESSION_CLOSED', `钟单 ${s.sessionNo} 已结束或取消，无需接钟`);
     }
     if (s.status === 'serving' || s.mobileDispatchStatus === 'accepted') {
-      await saveKey(tx, input.clientKey, 'technician_state', requestHash, sessionId, actor.id);
-      return sessionId;
+      await saveKey(tx, input.clientKey, 'technician_state', requestHash, tech.id, actor.id); // 编号记在技师上，不是钟单（Issue #976）；下面几处同
+      return tech.id;
     }
     if (s.mobileDispatchStatus === 'expired' || (s.mobileAcceptDeadline && new Date(s.mobileAcceptDeadline).getTime() <= at.getTime())) {
       throw conflict('DISPATCH_EXPIRED', '派单已超过接单时限未接单，系统已自动倒牌（轮钟单会改派给下一位）');
@@ -713,8 +623,8 @@ export async function acceptMyDispatch(
       ip,
       businessDate: today,
     });
-    await saveKey(tx, input.clientKey, 'technician_state', requestHash, sessionId, actor.id);
-    return sessionId;
+    await saveKey(tx, input.clientKey, 'technician_state', requestHash, tech.id, actor.id);
+    return tech.id;
   });
 
   const [after] = await deps.sql<{ id: number; sessionNo: string; status: string; mobileAcceptedAt: Date | string | null; mobileStartDeadline: Date | string | null }[]>`
@@ -803,8 +713,8 @@ export async function finishMySession(deps: Deps, actor: Actor, sessionId: numbe
     if (!s) throw notFound('钟单不存在');
     if (Number(s.technicianId) !== tech.id) throw forbidden('这张钟单不是派给你的，只有本人可以下钟');
     if (s.status === 'done') {
-      await saveKey(tx, input.clientKey, 'technician_state', requestHash, s.id, actor.id);
-      return s.id;
+      await saveKey(tx, input.clientKey, 'technician_state', requestHash, tech.id, actor.id);
+      return tech.id;
     }
     if (s.status !== 'serving') {
       throw conflict('SESSION_NOT_SERVING', `钟单 ${s.sessionNo} 当前不是上钟中（${s.status === 'waiting' ? '尚未上钟' : '已取消或退钟'}），请刷新`);
@@ -892,9 +802,9 @@ export async function finishMySession(deps: Deps, actor: Actor, sessionId: numbe
       businessDate: today,
     });
 
-    await saveKey(tx, input.clientKey, 'technician_state', requestHash, s.id, actor.id);
+    await saveKey(tx, input.clientKey, 'technician_state', requestHash, tech.id, actor.id);
     finishedVisitId = Number(s.visitId);
-    return s.id;
+    return tech.id;
   });
 
   if (!run.replayed && finishedVisitId !== null) {
@@ -1073,8 +983,8 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
         category: string | null;
         duration: number | null;
         plannedMinutes: number | null;
-        startedAt: Date | string | null;
-        endedAt: Date | string | null;
+        startedAt: string | null;
+        endedAt: string | null;
         pausedSeconds: number | null;
         adjustedMinutes: number | null;
         sessionStatus: string | null;
@@ -1124,19 +1034,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
 
   let pendingCents = 0;
   const nowIso = new Date().toISOString();
-  const unsettledMinutes = distributeUnsettledMinutes(
-    unsettledRows.map((u) => ({
-      sessionId: u.sessionId === null ? null : Number(u.sessionId),
-      quantity: u.quantity,
-      duration: u.duration,
-      plannedMinutes: u.plannedMinutes,
-      startedAt: iso(u.startedAt),
-      endedAt: iso(u.endedAt),
-      pausedSeconds: u.pausedSeconds,
-      adjustedMinutes: u.adjustedMinutes,
-    })),
-    nowIso,
-  );
+  const unsettledMinutes = distributeUnsettledMinutes(unsettledRows, nowIso);
   unsettledRows.forEach((u, idx) => {
     const mins = unsettledMinutes[idx] ?? null;
     const c = lineCommission(comm.current.rules, {
@@ -1300,24 +1198,7 @@ export async function resolveDispute(sql: Sql, actor: Actor, id: number, raw: un
 
 export async function listDisputes(db: Db, actor: Actor, filter: { technicianId?: number; id?: number; adminAll?: boolean } = {}): Promise<TechMobileDisputeRow[]> {
   const scope = filter.adminAll ? await orgScope(db, actor) : null;
-  const rows = await db<
-    {
-      id: number;
-      staffId: number;
-      staffName: string;
-      technicianId: number;
-      techNo: string;
-      techName: string;
-      billLineId: number | null;
-      summary: string;
-      note: string;
-      status: TechMobileDisputeStatus;
-      resolvedByName: string | null;
-      resolvedAt: Date | string | null;
-      resolveNote: string;
-      createdAt: Date | string;
-    }[]
-  >`
+  return db<TechMobileDisputeRow[]>`
     SELECT d.id, d.staff_id, s.display_name AS staff_name, d.technician_id, t.tech_no, t.name AS tech_name,
            d.bill_line_id, d.summary, d.note, d.status, rs.display_name AS resolved_by_name, d.resolved_at, d.resolve_note, d.created_at
     FROM tech_mobile_disputes d
@@ -1330,15 +1211,6 @@ export async function listDisputes(db: Db, actor: Actor, filter: { technicianId?
       ${scope ? db`AND ${storeCond(db, scope)}` : db``}
     ORDER BY (d.status = 'open') DESC, d.id DESC
     LIMIT 100`;
-  return rows.map((r) => ({
-    ...r,
-    id: Number(r.id),
-    staffId: Number(r.staffId),
-    technicianId: Number(r.technicianId),
-    billLineId: r.billLineId === null ? null : Number(r.billLineId),
-    resolvedAt: iso(r.resolvedAt),
-    createdAt: iso(r.createdAt)!,
-  }));
 }
 
 // ───────────────────────── 工作台首页聚合 ─────────────────────────

@@ -13,16 +13,14 @@ import { shiftDate } from '@shared/labels';
 import type { Db, Fragment } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
-import { attachment } from '../../lib/csv';
 import type { Actor, Deps } from '../../lib/context';
 import { storeEmployee } from './attendance-setup';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { buildXlsx } from '../../lib/xlsx';
+import { replyXlsx } from '../../lib/replies';
 import { localMinute } from './punches';
 import { deptFilter } from './schedules';
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 export const monthSchema = z
   .string()
@@ -36,7 +34,7 @@ export function monthRange(month: string): [string, string] {
 }
 
 /** 某个部门的员工（s 是 staff 表） */
-function inDepartment(db: Db, dept: OrgDepartment): Fragment {
+export function inDepartment(db: Db, dept: OrgDepartment): Fragment {
   if (dept === 'company') return db`s.position = 'president'`;
   if (dept === 'gmo') return db`s.position = 'gmo'`;
   // 负责人、员工与另设的岗位（财务部的库管，店主 2026-12-16）
@@ -102,7 +100,7 @@ async function extrasOf(db: Db, staffIds: number[], month: string, storeId: numb
 
 /** 按员工汇总（where 里能用 d = oa_attendance_daily、s = staff） */
 async function aggregate(db: Db, where: Fragment): Promise<(DailyStats & Omit<StatRow, keyof AttendanceMonthStats>)[]> {
-  const rows = await db<(DailyStats & Omit<StatRow, keyof AttendanceMonthStats>)[]>`
+  return db<(DailyStats & Omit<StatRow, keyof AttendanceMonthStats>)[]>`
     SELECT d.staff_id, s.display_name AS staff_name, p.emp_no AS employee_no, s.position,
            count(DISTINCT d.business_date)::int AS scheduled_days,
            -- 出差算出勤（不管那天的外勤算不算）；其余的整天请假、旷工、外勤定为不算出勤的不算
@@ -121,7 +119,6 @@ async function aggregate(db: Db, where: Fragment): Promise<(DailyStats & Omit<St
     WHERE ${where}
     GROUP BY d.staff_id, s.display_name, p.emp_no, s.position, s.id
     ORDER BY s.id`;
-  return rows.map((r) => ({ ...r, staffId: Number(r.staffId) }));
 }
 
 /** 本人一个月的汇总（各门店的都算，同「我的考勤」） */
@@ -217,7 +214,6 @@ export function registerOaAttendanceMonthlyRoutes(app: FastifyInstance, deps: De
       detail: { month: m.month, dept: q.dept ?? null, count: m.rows.length },
       ip: req.ip,
     });
-    attachment(reply, `考勤月报_${m.month}${q.dept ? `_${deptName(q.dept)}` : ''}.xlsx`, XLSX_TYPE);
-    return reply.send(buffer);
+    return replyXlsx(reply, `考勤月报_${m.month}${q.dept ? `_${deptName(q.dept)}` : ''}.xlsx`, buffer);
   });
 }

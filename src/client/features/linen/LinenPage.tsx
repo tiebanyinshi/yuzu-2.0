@@ -9,17 +9,18 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, PackagePlus, Plus, Shirt, Trash2, Truck, Undo2 } from 'lucide-react';
 import { LINEN_DOC_LABELS, type LinenDoc, type LinenDocKind, type LinenItem, type LinenOverview, type LinenStatement } from '@shared/linen';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 
 const key = ['erp', 'linen'] as const;
 const KIND_ICON: Record<LinenDocKind, typeof Truck> = { add: PackagePlus, send: Truck, return: Undo2, scrap: Trash2 };
@@ -39,7 +40,7 @@ export function LinenPage() {
   const [opening, setOpening] = useState<LinenDocKind | null>(null);
   const [editing, setEditing] = useState<LinenItem | 'new' | null>(null);
   const [voiding, setVoiding] = useState<LinenDoc | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   if (!can('linen.read')) return <Navigate to="/erp" replace />;
   const refresh = () => qc.invalidateQueries({ queryKey: key });
   const d = data.data;
@@ -47,17 +48,12 @@ export function LinenPage() {
 
   const doVoid = async (reason: string) => {
     if (!voiding) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.post(`/api/erp/linen/docs/${voiding.id}/void`, { reason });
       toast({ tone: 'success', title: '已作废', body: voiding.docNo });
       setVoiding(null);
       await refresh();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -256,25 +252,18 @@ function ItemDialog({ item, onClose, onDone }: { item: LinenItem | null; onClose
   const [name, setName] = useState(item?.name ?? '');
   const [price, setPrice] = useState(item ? centsToInput(item.washPriceCents) : '');
   const [active, setActive] = useState(item?.active ?? true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit: run } = useSubmit();
   const submit = async () => {
     const cents = price.trim() === '' ? 0 : parseYuan(price);
     if (cents === null || cents < 0) return setError('洗涤费不对');
     if (!name.trim()) return setError('请填写品类名称');
-    setSaving(true);
-    setError(null);
-    try {
+    await run(async () => {
       if (item) await api.put(`/api/erp/linen/items/${item.id}`, { name: name.trim(), washPriceCents: cents, active, expectedVersion: item.version });
       else await api.post('/api/erp/linen/items', { name: name.trim(), washPriceCents: cents });
       toast({ tone: 'success', title: item ? '已保存' : '已添加', body: name.trim() });
       await onDone();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -282,14 +271,9 @@ function ItemDialog({ item, onClose, onDone }: { item: LinenItem | null; onClose
       onClose={onClose}
       title={item ? `改「${item.name}」` : '加布草品类'}
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose} disabled={saving}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={() => void submit()} disabled={saving} data-testid="linen-item-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" cancelDisabled={saving} onClick={() => void submit()} disabled={saving} data-testid="linen-item-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="space-y-3">
@@ -341,16 +325,14 @@ function DocDialog({
   const [docDate, setDocDate] = useState(session.calendarToday);
   const [note, setNote] = useState('');
   const [lines, setLines] = useState<Line[]>([{ key: 0, itemId: '', qty: '', damaged: '', lost: '' }]);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit: run } = useSubmit();
   const [uncertain, setUncertain] = useState(false);
   const set = (k: number, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...patch } : l)));
   const int = (s: string) => (s.trim() === '' ? 0 : /^\d+$/.test(s.trim()) ? Number(s.trim()) : NaN);
 
   const submit = async () => {
-    setError(null);
     if (needsSupplier && supplierId === '') return setError('请选择洗涤厂');
-    const body = [];
+    const body: { itemId: number; qty: number; damagedQty: number; lostQty: number }[] = [];
     for (const l of lines) {
       if (l.itemId === '') continue;
       const qty = int(l.qty);
@@ -361,29 +343,27 @@ function DocDialog({
       body.push({ itemId: l.itemId, qty, damagedQty, lostQty });
     }
     if (body.length === 0) return setError('请至少填一行');
-    setSaving(true);
-    try {
-      const pieces = body.reduce((a, l) => a + l.qty + l.damagedQty + l.lostQty, 0);
-      const supplierName = needsSupplier ? (suppliers.find((s) => s.id === supplierId)?.name ?? '') : '';
-      await sendErpOp({
-        key: clientKey,
-        type: 'linen_doc',
-        url: '/api/erp/linen/docs',
-        body: { clientKey, kind, supplierId: needsSupplier ? supplierId : null, docDate, note: note.trim(), lines: body },
-        summary: `${LINEN_DOC_LABELS[kind]}单${supplierName ? ` · ${supplierName}` : ''} · ${body.length} 个品类共 ${pieces} 件`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: `${LINEN_DOC_LABELS[kind]}单已保存` });
-      await onDone();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await run(
+      async () => {
+        const pieces = body.reduce((a, l) => a + l.qty + l.damagedQty + l.lostQty, 0);
+        const supplierName = needsSupplier ? (suppliers.find((s) => s.id === supplierId)?.name ?? '') : '';
+        await sendErpOp({
+          key: clientKey,
+          type: 'linen_doc',
+          url: '/api/erp/linen/docs',
+          body: { clientKey, kind, supplierId: needsSupplier ? supplierId : null, docDate, note: note.trim(), lines: body },
+          summary: `${LINEN_DOC_LABELS[kind]}单${supplierName ? ` · ${supplierName}` : ''} · ${body.length} 个品类共 ${pieces} 件`,
+          staffName: session.staff.displayName,
+        });
+        toast({ tone: 'success', title: `${LINEN_DOC_LABELS[kind]}单已保存` });
+        await onDone();
+        onClose();
+      },
+      () => {
         setUncertain(true);
         setError('没收到结果，不知道存没存上。不要改内容，再点一次「保存」——存过了不会再记一次。也可以先关掉：这一笔记在页面顶上的「结果待确认」里，能查回、按原内容重新提交或确认作废。');
-      } else setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+      },
+    );
   };
 
   return (
@@ -418,11 +398,7 @@ function DocDialog({
             <Field label="洗涤厂" htmlFor="linen-supplier" hint="在「信息管理 → 供应商档案」里维护">
               <Select id="linen-supplier" value={supplierId} disabled={uncertain} onChange={(e) => setSupplierId(e.target.value === '' ? '' : Number(e.target.value))} data-testid="linen-doc-supplier">
                 <option value="">请选择</option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
+                <Options of={suppliers} />
               </Select>
             </Field>
           )}
@@ -458,11 +434,7 @@ function DocDialog({
                     data-testid={`linen-doc-item-${index}`}
                   >
                     <option value="">请选择</option>
-                    {items.map((x) => (
-                      <option key={x.id} value={x.id}>
-                        {x.name}
-                      </option>
-                    ))}
+                    <Options of={items} />
                   </Select>
                 </Field>
                 <Field label={colLabel(kind === 'return' ? '完好' : '件数')} htmlFor={`linen-q-${l.key}`}>

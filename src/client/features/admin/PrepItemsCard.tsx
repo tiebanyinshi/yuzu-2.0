@@ -5,11 +5,13 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Sparkles } from 'lucide-react';
 import { MAX_PREP_NAME, MAX_SHELF_MINUTES, MIN_SHELF_MINUTES, PREP_PRESETS, shelfText, type PrepItem } from '@shared/kitchen-waste';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { QtyInput } from '../../components/QtyInput';
 import { Badge, Button, Card, Field, Input, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { optionList } from './formParts';
+import { useTaggedSaving } from './useSaving';
 
 const key = ['admin', 'dining', 'prep'] as const;
 type Unit = 'min' | 'hour' | 'day';
@@ -28,11 +30,7 @@ function ShelfInput({ value, onChange, label }: { value: number; onChange: (minu
     <span className="inline-flex items-center gap-1.5">
       <QtyInput value={Math.min(n, MAX_N[unit])} max={MAX_N[unit]} onChange={(next) => onChange(next * FACTOR[unit])} label={label} />
       <Select value={unit} onChange={(e) => onChange(Math.min(n, MAX_N[e.target.value as Unit]) * FACTOR[e.target.value as Unit])} fullWidth={false} aria-label={`${label}的单位`}>
-        {(Object.keys(FACTOR) as Unit[]).map((u) => (
-          <option key={u} value={u}>
-            {UNIT_LABEL[u]}
-          </option>
-        ))}
+        {optionList(Object.keys(FACTOR) as Unit[], (u) => [u, UNIT_LABEL[u]])}
       </Select>
     </span>
   );
@@ -45,26 +43,16 @@ export function PrepItemsCard() {
   const [name, setName] = useState('');
   const [shelf, setShelf] = useState(120);
   const [drafts, setDrafts] = useState<Record<number, number>>({});
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<number | 'new' | 'presets' | null>(null);
+  const { busy, error, setError, run } = useTaggedSaving<number | 'new' | 'presets'>();
   const editable = can('catalog.manage') || can('dining.settings');
   if (!q.data) return <Skeleton className="h-32" />;
   const items = q.data;
   const missing = PREP_PRESETS.filter((p) => !items.some((i) => i.active && i.name === p.name));
 
-  const call = async (tag: number | 'new' | 'presets', fn: () => Promise<PrepItem[]>) => {
-    setBusy(tag);
-    setError(null);
-    try {
+  const call = (tag: number | 'new' | 'presets', fn: () => Promise<PrepItem[]>) =>
+    run(tag, async () => {
       qc.setQueryData(key, await fn());
-      return true;
-    } catch (e) {
-      setError(errorMessage(e));
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
   const valid = (m: number) => m >= MIN_SHELF_MINUTES && m <= MAX_SHELF_MINUTES;
   const add = async () => {
     const n = name.trim();

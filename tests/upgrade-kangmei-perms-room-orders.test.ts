@@ -4,42 +4,21 @@
 //   · 回滚 1033：仅撤回 1033 当次实际增删的权限，不误伤 1033 之前原本就有的权限或 1033 之后店主手工调整的权限；
 //   · 再升级与第二次回滚幂等。
 
-import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql, runRollback, positionLogsSince, lastPositionLogId } from './helpers';
 
 const FILE = '1033_kangmei_perms_room_orders.sql';
 const NOTE = '康美部权限专项调整：移除前台权限并放开餐厅点单退菜（店主 2026-12-19，迁移 1033）';
-let sql: Sql;
+const sql = upgradeSql();
 
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
-
-async function rollback() {
-  const text = await readFile(new URL('../docs/rollback/1033_kangmei_perms_room_orders.down.sql', import.meta.url), 'utf8');
-  const conn = await sql.reserve();
-  try {
-    await conn.unsafe(text);
-  } finally {
-    conn.release();
-  }
-}
+const rollback = () => runRollback(sql, '1033_kangmei_perms_room_orders');
 
 const permsOf = async (pos: string) => (await sql<{ permission: string }[]>`SELECT permission FROM position_suggestions WHERE position_key = ${pos} ORDER BY permission`).map((r) => r.permission);
 
-const logsSince = async (id: number) =>
-  (
-    await sql<{ positionKey: string; detail: { added: string[]; removed: string[]; note: string } }[]>`
-      SELECT position_key, detail FROM position_config_log WHERE id > ${id} AND action = 'suggestions' ORDER BY id`
-  ).map((r) => ({ key: r.positionKey, added: r.detail.added, removed: r.detail.removed, note: r.detail.note }));
+const logsSince = (id: number) => positionLogsSince(sql, id);
 
-const lastLogId = async () => (await sql<{ id: number }[]>`SELECT coalesce(max(id), 0)::int AS id FROM position_config_log`)[0]!.id;
+const lastLogId = () => lastPositionLogId(sql);
 
 describe('迁移 1033 · 康美部权限与房间点单规则', () => {
   it('补跑 1033：精准增删建议权限并记录实际差异，保留店主手工调整与其他岗位；回滚、再升级、二次回滚幂等', async () => {

@@ -23,16 +23,15 @@ import {
   type SubstituteAnswerResult,
 } from '@shared/requests';
 import { guard, guardAny } from '../auth/guard';
-import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../db';
+import { readSnapshot, type Db, type Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
+import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
-import { erpOpAbandoned } from './erp-ops';
-import { createRequestIssue, loadPurchaseRules, logApproval } from './inventory';
+import { createRequestIssue, lockStock, parkBoughtHolds, settleRequestHolds, heldByOthersSql, heldTotalSql, loadPurchaseRules, logApproval, settleHolds } from './inventory';
 import { recordIssue } from './request-dispatch';
 import { closeDraftsOfRequest } from './request-drafts';
 import { getRequest } from './requests';
@@ -52,8 +51,10 @@ export async function enterStockCheck(tx: Tx, requestId: number): Promise<StockC
   if (r.deptConfirm === 'pending') state = 'none';
   else if (r.priority === 'urgent' || r.source === 'import' || !(await loadPurchaseRules(tx)).stockCheckEnabled) state = 'skipped';
   else {
+    // 总仓有没有货：留给别的部门的不算（docs/DEPT_ASSETS.md 第 7 节）
+    const has = tx`m.stock_milli - ${heldByOthersSql(tx)} > 0`;
     // 商城按物品下单的行（ES38，没有 SKU 编码）总仓没货也核库，看有没有能平替的；选了报价的行照旧只有总仓有结存才核
-    const needs = r.source === 'mall' ? tx`(m.stock_milli > 0 OR l.mall_sku_code = '')` : tx`m.stock_milli > 0`;
+    const needs = r.source === 'mall' ? tx`(${has} OR l.mall_sku_code = '')` : has;
     const [n] = await tx<{ lines: number }[]>`
       SELECT count(*)::int AS lines FROM purchase_request_lines l JOIN materials m ON m.id = l.material_id
       WHERE l.request_id = ${requestId} AND m.active AND m.tracked AND ${needs}
@@ -120,10 +121,10 @@ export const LINE_STOCK_SQL = (db: Db) => db`
      LEFT JOIN materials sm ON sm.id = s.substitute_material_id LEFT JOIN inv_docs d ON d.id = s.inv_doc_id
      WHERE s.request_line_id = l.id)`;
 
-/** 选了物料的行：物料在总仓的结存与换算（getRequest 里用，部门也看得到这几样，CK9、CK17） */
+/** 选了物料的行：物料在总仓的结存（扣掉已经留给别的部门的）与换算（getRequest 里用，部门也看得到这几样，CK9、CK17） */
 export const CENTRAL_STOCK_SQL = (db: Db) => db`
   CASE WHEN m.id IS NULL THEN NULL
-       ELSE json_build_object('stockMilli', m.stock_milli, 'inventoryUnit', m.inventory_unit, 'purchaseUnit', m.purchase_unit, 'factorMilli', m.purchase_factor_milli,
+       ELSE json_build_object('stockMilli', m.stock_milli - ${heldByOthersSql(db)}, 'inventoryUnit', m.inventory_unit, 'purchaseUnit', m.purchase_unit, 'factorMilli', m.purchase_factor_milli,
                               'category', m.category) END`;
 
 export function lineStockOf(raw: RequestLineStock | null): RequestLineStock | null {
@@ -158,8 +159,9 @@ export function centralStockOf(
 /** 替代品能选的物料：库存物料、在用、总仓有结存的；带分类，核库时同类的排前面当「平替」推荐（ES38） */
 export async function stockMaterialOptions(db: Db): Promise<StockMaterialOption[]> {
   return db<StockMaterialOption[]>`
-    SELECT id, code, name, specification, category, inventory_unit, decimals, stock_milli FROM materials
-    WHERE active AND tracked AND stock_milli > 0 ORDER BY code LIMIT 2000`;
+    SELECT * FROM (SELECT m.id, m.code, m.name, m.specification, m.category, m.inventory_unit, m.decimals, m.stock_milli - ${heldTotalSql(db)} AS stock_milli
+                   FROM materials m WHERE m.active AND m.tracked) x
+    WHERE stock_milli > 0 ORDER BY code LIMIT 2000`;
 }
 
 /** 待核库的张数（ERP 导航「需求单」上的待办数，给库管） */
@@ -196,12 +198,10 @@ function closedMessage(r: LockedRequest): string {
   return r.stockCheck === 'none' ? '这张需求单还在等部门主管确认' : `这张需求单${STOCK_CHECK_LABELS[r.stockCheck]}`;
 }
 
-/** 已经登记过的同一个操作编号：原样重提返回 true；用在了别的地方拒绝 */
-async function replayed(db: Db, key: string, requestHash: string): Promise<boolean> {
-  const [row] = await db<{ opType: string; requestHash: string }[]>`SELECT op_type, request_hash FROM idempotency_keys WHERE key = ${key}`;
-  if (!row) return false;
-  if (row.opType !== 'request_stock' || row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔操作，请刷新页面后重新填写');
-  return true;
+/** 核库、答复替代的操作编号：原样重提返回那张需求单；用在了别的地方拒绝 */
+function stockOp(key: string, payload: unknown) {
+  const op = { key, type: 'request_stock', requestHash: hashRequest(payload) } as const;
+  return { ...op, find: (db: Db) => findOp(db, op, { mismatch: '该操作编号已用于另一笔操作，请刷新页面后重新填写' }), unique: ['idempotency_keys_pkey'] };
 }
 
 interface StockMaterial {
@@ -216,11 +216,14 @@ interface StockMaterial {
   decimals: number;
 }
 
-async function loadStockMaterials(db: Db, ids: number[]): Promise<Map<number, StockMaterial>> {
+/** 结存扣掉留给别的申购的；这张单自己留的照算能用 */
+async function loadStockMaterials(db: Db, ids: number[], requestId: number): Promise<Map<number, StockMaterial>> {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return new Map();
   const rows = await db<StockMaterial[]>`
-    SELECT id, name, active, tracked, stock_milli, inventory_unit, purchase_unit, purchase_factor_milli, decimals FROM materials WHERE id IN ${db(unique)}`;
+    SELECT m.id, m.name, m.active, m.tracked, m.inventory_unit, m.purchase_unit, m.purchase_factor_milli, m.decimals,
+           m.stock_milli - coalesce((SELECT sum(h.held_milli) FROM request_holds h WHERE h.material_id = m.id AND h.need_milli > 0 AND h.request_id <> ${requestId}), 0)::bigint AS stock_milli
+    FROM materials m WHERE m.id IN ${db(unique)}`;
   return new Map(rows.map((m) => [Number(m.id), { ...m, id: Number(m.id), stockMilli: Number(m.stockMilli), purchaseFactorMilli: Number(m.purchaseFactorMilli) }]));
 }
 
@@ -271,114 +274,127 @@ function issueQty(l: LineRow, m: StockMaterial, q: number) {
 /** 库管核库（CK14）：逐行领用、替代或转采购；领用的行一起开一张部门领料单、马上生效 */
 export async function submitStockCheck(deps: Deps, requestId: number, raw: unknown, actor: Actor, ip?: string): Promise<PurchaseRequest> {
   const input = parse(CheckInput, raw);
-  const requestHash = hashRequest({ requestId, lines: input.lines });
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      if (await replayed(tx, input.clientKey, requestHash)) return;
-      await assertNotFenced(tx, input.clientKey, 'request_stock', erpOpAbandoned);
-      const r = await lockForStock(tx, requestId);
-      if (r.status !== 'submitted' || r.stockCheck !== 'pending') throw conflict('STOCK_CHECK_CLOSED', closedMessage(r));
-      const lines = (await tx<LineRow[]>`SELECT id, line_no, name, material_id, qty_milli, unit FROM purchase_request_lines WHERE request_id = ${requestId} ORDER BY line_no`).map((l) => ({
-        ...l,
-        id: Number(l.id),
-        materialId: l.materialId === null ? null : Number(l.materialId),
-        qtyMilli: Number(l.qtyMilli),
-      }));
-      const byId = new Map(lines.map((l) => [l.id, l]));
-      const seen = new Set<number>();
-      for (const d of input.lines) {
-        const l = byId.get(d.lineId);
-        if (!l) throw conflict('STOCK_LINES_CHANGED', '需求单的内容刚改过，请刷新后重新核库');
-        if (l.materialId === null) throw badRequest(`第 ${l.lineNo} 行是手填的新品，不核库`);
-        if (seen.has(l.id)) throw badRequest('同一行只能选一次');
-        seen.add(l.id);
-      }
-      const missing = lines.filter((l) => l.materialId !== null && !seen.has(l.id));
-      if (missing.length) throw unprocessable('STOCK_LINE_MISSING', `每一行都要选领用、替代或转采购：第 ${missing.map((l) => l.lineNo).join('、')} 行还没选`);
+  const op = stockOp(input.clientKey, { requestId, lines: input.lines });
+  await submitOnce(deps.sql, op, async (tx) => {
+    const r = await lockForStock(tx, requestId);
+    if (r.status !== 'submitted' || r.stockCheck !== 'pending') throw conflict('STOCK_CHECK_CLOSED', closedMessage(r));
+    const lines = (await tx<LineRow[]>`SELECT id, line_no, name, material_id, qty_milli, unit FROM purchase_request_lines WHERE request_id = ${requestId} ORDER BY line_no`).map((l) => ({
+      ...l,
+      id: Number(l.id),
+      materialId: l.materialId === null ? null : Number(l.materialId),
+      qtyMilli: Number(l.qtyMilli),
+    }));
+    const byId = new Map(lines.map((l) => [l.id, l]));
+    const seen = new Set<number>();
+    for (const d of input.lines) {
+      const l = byId.get(d.lineId);
+      if (!l) throw conflict('STOCK_LINES_CHANGED', '需求单的内容刚改过，请刷新后重新核库');
+      if (l.materialId === null) throw badRequest(`第 ${l.lineNo} 行是手填的新品，不核库`);
+      if (seen.has(l.id)) throw badRequest('同一行只能选一次');
+      seen.add(l.id);
+    }
+    const missing = lines.filter((l) => l.materialId !== null && !seen.has(l.id));
+    if (missing.length) throw unprocessable('STOCK_LINE_MISSING', `每一行都要选领用、替代或转采购：第 ${missing.map((l) => l.lineNo).join('、')} 行还没选`);
 
-      const mats = await loadStockMaterials(tx, [
-        ...lines.flatMap((l) => (l.materialId === null ? [] : [l.materialId])),
-        ...input.lines.flatMap((d) => (d.decision === 'substitute' ? [d.materialId] : [])),
-      ]);
-      const issues: { materialId: number; qtyMilli: number; enteredQtyMilli: number | null; enteredUnit: string | null; note: string }[] = [];
-      const plans: { lineId: number; decision: 'issue' | 'substitute' | 'purchase'; issued: number; subId: number | null; subQty: number | null }[] = [];
-      for (const d of input.lines) {
-        const l = byId.get(d.lineId)!;
-        const m = mats.get(l.materialId!)!;
-        if (d.decision === 'purchase') {
-          plans.push({ lineId: l.id, decision: 'purchase', issued: 0, subId: null, subQty: null });
-        } else if (d.decision === 'issue') {
-          if (!m.active || !m.tracked) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用或不是库存物料，不能领用，请选转采购`);
-          const q = issueQty(l, m, d.qtyMilli);
-          issues.push({ materialId: m.id, qtyMilli: q.base, enteredQtyMilli: q.enteredQtyMilli, enteredUnit: q.enteredUnit, note: `${r.docNo} 第 ${l.lineNo} 行` });
-          plans.push({ lineId: l.id, decision: 'issue', issued: q.issued, subId: null, subQty: null });
-        } else {
-          const s = mats.get(d.materialId);
-          if (!s || !s.active || !s.tracked) throw unprocessable('MATERIAL_INACTIVE', '替代的物料不存在、已停用或不是库存物料');
-          if (s.id === m.id) throw badRequest(`第 ${l.lineNo} 行：替代要换一种物料，同一种请选「领用」`);
-          if (!fitsDecimals(d.qtyMilli, s.decimals)) throw badRequest(`「${s.name}」最多 ${s.decimals} 位小数（单位：${s.inventoryUnit}）`);
-          if (d.qtyMilli > s.stockMilli) throw unprocessable('INSUFFICIENT_STOCK', `「${s.name}」总仓只有 ${formatQty(s.stockMilli)} ${s.inventoryUnit}`);
-          plans.push({ lineId: l.id, decision: 'substitute', issued: 0, subId: s.id, subQty: d.qtyMilli });
-        }
+    const mats = await loadStockMaterials(
+      tx,
+      [...lines.flatMap((l) => (l.materialId === null ? [] : [l.materialId])), ...input.lines.flatMap((d) => (d.decision === 'substitute' ? [d.materialId] : []))],
+      requestId,
+    );
+    const issues: { materialId: number; qtyMilli: number; enteredQtyMilli: number | null; enteredUnit: string | null; note: string }[] = [];
+    const plans: { lineId: number; decision: 'issue' | 'substitute' | 'purchase'; issued: number; subId: number | null; subQty: number | null }[] = [];
+    for (const d of input.lines) {
+      const l = byId.get(d.lineId)!;
+      const m = mats.get(l.materialId!)!;
+      if (d.decision === 'purchase') {
+        plans.push({ lineId: l.id, decision: 'purchase', issued: 0, subId: null, subQty: null });
+      } else if (d.decision === 'issue') {
+        if (!m.active || !m.tracked) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用或不是库存物料，不能领用，请选转采购`);
+        const q = issueQty(l, m, d.qtyMilli);
+        issues.push({ materialId: m.id, qtyMilli: q.base, enteredQtyMilli: q.enteredQtyMilli, enteredUnit: q.enteredUnit, note: `${r.docNo} 第 ${l.lineNo} 行` });
+        plans.push({ lineId: l.id, decision: 'issue', issued: q.issued, subId: null, subQty: null });
+      } else {
+        const s = mats.get(d.materialId);
+        if (!s || !s.active || !s.tracked) throw unprocessable('MATERIAL_INACTIVE', '替代的物料不存在、已停用或不是库存物料');
+        if (s.id === m.id) throw badRequest(`第 ${l.lineNo} 行：替代要换一种物料，同一种请选「领用」`);
+        if (!fitsDecimals(d.qtyMilli, s.decimals)) throw badRequest(`「${s.name}」最多 ${s.decimals} 位小数（单位：${s.inventoryUnit}）`);
+        if (d.qtyMilli > s.stockMilli) throw unprocessable('INSUFFICIENT_STOCK', `「${s.name}」总仓只有 ${formatQty(s.stockMilli)} ${s.inventoryUnit}`);
+        plans.push({ lineId: l.id, decision: 'substitute', issued: 0, subId: s.id, subQty: d.qtyMilli });
       }
-      // 同一物料几行一起领：合计不超过总仓结存（生效时在物料锁里再核对一次）
-      const need = new Map<number, number>();
-      for (const i of issues) need.set(i.materialId, (need.get(i.materialId) ?? 0) + i.qtyMilli);
-      for (const [mid, q] of need) {
-        const m = mats.get(mid)!;
-        if (q > m.stockMilli) throw unprocessable('INSUFFICIENT_STOCK', `「${m.name}」总仓只有 ${formatQty(m.stockMilli)} ${m.inventoryUnit}，领用合计 ${formatQty(q)} ${m.inventoryUnit}`);
-      }
+    }
+    // 同一物料几行一起领：合计不超过总仓结存（生效时在物料锁里再核对一次）
+    const need = new Map<number, number>();
+    for (const i of issues) need.set(i.materialId, (need.get(i.materialId) ?? 0) + i.qtyMilli);
+    for (const [mid, q] of need) {
+      const m = mats.get(mid)!;
+      if (q > m.stockMilli) throw unprocessable('INSUFFICIENT_STOCK', `「${m.name}」总仓只有 ${formatQty(m.stockMilli)} ${m.inventoryUnit}，领用合计 ${formatQty(q)} ${m.inventoryUnit}`);
+    }
 
-      const doc = issues.length
-        ? await createRequestIssue(
-            tx,
-            deps,
-            {
-              departmentId: r.departmentId,
-              handler: r.requesterName,
-              note: `需求单 ${r.docNo} 核库转领用`,
-              lines: issues,
-              source: { type: 'stock_check', requestId: r.id, requestLineId: null, receiptDocId: null },
-            },
-            actor,
-          )
-        : null;
-      for (const p of plans) {
-        // 物料发配记录（8.2.6）：核库领用是这一行的第一次发配
-        if (p.decision === 'issue') {
-          await recordIssue(tx, { lineId: p.lineId, requestId, departmentId: r.departmentId, docId: doc!.id, qtyMilli: p.issued, kind: 'stock', note: '核库领用', actorId: actor.id });
-        }
-        await tx`
+    // 这次要动的物料（领的、转采购放留货的、提议替代的）一次按 id 升序锁齐：开领料单的在取完单号以后锁
+    const touching = [...mats.keys()];
+    if (!issues.length) await lockStock(tx, touching);
+    const doc = issues.length
+      ? await createRequestIssue(
+          tx,
+          deps,
+          {
+            departmentId: r.departmentId,
+            handler: r.requesterName,
+            note: `需求单 ${r.docNo} 核库转领用`,
+            lines: issues,
+            source: { type: 'stock_check', requestId: r.id, requestLineId: null, receiptDocId: null },
+            alsoLock: touching,
+          },
+          actor,
+        )
+      : null;
+    for (const p of plans) {
+      // 物料发配记录（8.2.6）：核库领用是这一行的第一次发配
+      if (p.decision === 'issue') {
+        await recordIssue(tx, { lineId: p.lineId, requestId, departmentId: r.departmentId, docId: doc!.id, qtyMilli: p.issued, kind: 'stock', note: '核库领用', actorId: actor.id });
+      }
+      await tx`
           INSERT INTO request_line_stock (request_line_id, request_id, decision, issued_qty_milli, substitute_material_id, substitute_qty_milli, substitute_state, inv_doc_id, decided_by)
           VALUES (${p.lineId}, ${requestId}, ${p.decision}, ${p.issued}, ${p.subId}, ${p.subQty}, ${p.decision === 'substitute' ? 'pending' : null},
                   ${p.decision === 'issue' ? doc!.id : null}, ${actor.id})`;
-      }
-      const subs = plans.filter((p) => p.decision === 'substitute').length;
-      await tx`
+    }
+    const subs = plans.filter((p) => p.decision === 'substitute').length;
+    // 留货：领走的扣掉；有货却定了转采购的、只领了一部分的，剩下的不再占着，等它自己的货到
+    const leftover = input.lines.flatMap((d) => {
+      const l = byId.get(d.lineId)!;
+      if (d.decision === 'purchase') return [{ lineId: l.id, issuedMilli: 0 }];
+      if (d.decision !== 'issue') return [];
+      const q = issueQty(l, mats.get(l.materialId!)!, d.qtyMilli);
+      return q.issued < l.qtyMilli ? [{ lineId: l.id, issuedMilli: q.base }] : [];
+    });
+    if (leftover.length) await parkBoughtHolds(tx, leftover, actor.id);
+    await settleHolds(tx, [...issues.map((i) => i.materialId), ...input.lines.filter((d) => d.decision === 'purchase').map((d) => byId.get(d.lineId)!.materialId!)], {
+      cause: 'issue',
+      actorId: actor.id,
+      strict: true,
+      keepRequestId: requestId,
+    });
+    await tx`
         UPDATE purchase_requests SET stock_check = ${subs ? 'confirming' : 'done'}, stock_checked_by = ${actor.id}, stock_checked_at = now(), updated_at = now()
         WHERE id = ${requestId}`;
-      const allIssued = subs ? false : await settleIssued(tx, requestId);
-      const issuedRows = plans.filter((p) => p.decision === 'issue').length;
-      const buy = plans.filter((p) => p.decision === 'purchase').length + lines.filter((l) => l.materialId === null).length;
-      const parts = [issuedRows ? `领用 ${issuedRows} 行（${doc!.docNo}）` : '', subs ? `替代 ${subs} 行等部门确认` : '', buy ? `转采购 ${buy} 行` : '', allIssued ? '全部领用，不再采购' : ''].filter(
-        Boolean,
-      );
-      await logApproval(tx, 'purchase_request', requestId, 'stock', actor.id, `核库：${parts.join('；')}`);
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'request_stock', ${requestHash}, ${requestId}, ${actor.id})`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'request_stock',
-        targetType: 'purchase_request',
-        targetId: requestId,
-        detail: { docNo: r.docNo, issueDocNo: doc?.docNo ?? null, issued: issuedRows, substitute: subs, purchase: buy, allIssued },
-        ip,
-      });
+    const allIssued = subs ? false : await settleIssued(tx, requestId);
+    const issuedRows = plans.filter((p) => p.decision === 'issue').length;
+    const buy = plans.filter((p) => p.decision === 'purchase').length + lines.filter((l) => l.materialId === null).length;
+    const parts = [issuedRows ? `领用 ${issuedRows} 行（${doc!.docNo}）` : '', subs ? `替代 ${subs} 行等部门确认` : '', buy ? `转采购 ${buy} 行` : '', allIssued ? '全部领用，不再采购' : ''].filter(
+      Boolean,
+    );
+    await logApproval(tx, 'purchase_request', requestId, 'stock', actor.id, `核库：${parts.join('；')}`);
+    await saveErpOp(tx, { ...op, staffId: actor.id }, requestId);
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'request_stock',
+      targetType: 'purchase_request',
+      targetId: requestId,
+      detail: { docNo: r.docNo, issueDocNo: doc?.docNo ?? null, issued: issuedRows, substitute: subs, purchase: buy, allIssued },
+      ip,
     });
-  } catch (error) {
-    if (!isUniqueViolation(error, 'idempotency_keys_pkey') || !(await replayed(deps.sql, input.clientKey, requestHash))) throw error;
-  }
+    return requestId;
+  });
   return getRequest(deps.sql, actor, requestId, deps.config.timezone);
 }
 
@@ -388,89 +404,88 @@ const SUBSTITUTE_FAILURES = new Set(['INSUFFICIENT_STOCK', 'MATERIAL_INACTIVE', 
 /** 部门答复替代（CK15）：同意按提议开领料单（经办人记提议的库管），总仓不够了这一行改成转采购；不同意这一行转采购 */
 export async function answerSubstitute(deps: Deps, requestId: number, lineId: number, raw: unknown, actor: Actor, ip?: string): Promise<SubstituteAnswerResult> {
   const input = parse(AnswerInput, raw);
-  const requestHash = hashRequest({ requestId, lineId, accept: input.accept });
+  const op = stockOp(input.clientKey, { requestId, lineId, accept: input.accept });
   let message: string | null = null;
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      if (await replayed(tx, input.clientKey, requestHash)) return;
-      await assertNotFenced(tx, input.clientKey, 'request_stock', erpOpAbandoned);
-      const r = await lockForStock(tx, requestId);
-      const head =
-        actor.role === 'owner' || r.requesterId === actor.id || r.deptHeadId === actor.id || (await tx`SELECT 1 FROM departments WHERE id = ${r.departmentId} AND head_id = ${actor.id}`).length > 0;
-      if (!head) throw forbidden('只有提单人、这个部门的主管或店主能答复替代');
-      if (r.status !== 'submitted' || r.stockCheck !== 'confirming') throw conflict('STOCK_CHECK_CLOSED', closedMessage(r));
-      const [s] = await tx<
-        { decision: string; substituteState: string; substituteMaterialId: number; substituteQtyMilli: number; decidedBy: number; lineNo: number; name: string; qtyMilli: number; unit: string }[]
-      >`
+  await submitOnce(deps.sql, op, async (tx) => {
+    const r = await lockForStock(tx, requestId);
+    const head =
+      actor.role === 'owner' || r.requesterId === actor.id || r.deptHeadId === actor.id || (await tx`SELECT 1 FROM departments WHERE id = ${r.departmentId} AND head_id = ${actor.id}`).length > 0;
+    if (!head) throw forbidden('只有提单人、这个部门的主管或店主能答复替代');
+    if (r.status !== 'submitted' || r.stockCheck !== 'confirming') throw conflict('STOCK_CHECK_CLOSED', closedMessage(r));
+    const [s] = await tx<
+      { decision: string; substituteState: string; substituteMaterialId: number; substituteQtyMilli: number; decidedBy: number; lineNo: number; name: string; qtyMilli: number; unit: string }[]
+    >`
         SELECT s.decision, s.substitute_state, s.substitute_material_id, s.substitute_qty_milli, s.decided_by, l.line_no, l.name, l.qty_milli, l.unit
         FROM request_line_stock s JOIN purchase_request_lines l ON l.id = s.request_line_id
         WHERE s.request_line_id = ${lineId} AND s.request_id = ${requestId} FOR UPDATE OF s`;
-      if (!s || s.decision !== 'substitute') throw notFound('这一行没有替代提议');
-      if (s.substituteState !== 'pending') throw conflict('SUBSTITUTE_ANSWERED', '这一行的替代已经答复过了，请刷新');
-      let reason: string;
-      if (input.accept) {
-        const [p] = await tx<{ id: number; username: string; displayName: string; role: Role }[]>`SELECT id, username, display_name, role FROM staff WHERE id = ${s.decidedBy}`;
-        const proposer: Actor = { id: Number(p!.id), username: p!.username, displayName: p!.displayName, role: p!.role, duties: [], mustChangePassword: false };
-        try {
-          const doc = await tx.savepoint((sp) =>
-            createRequestIssue(
-              sp,
-              deps,
-              {
-                departmentId: r.departmentId,
-                handler: r.requesterName,
-                note: `需求单 ${r.docNo} 第 ${s.lineNo} 行替代领用`,
-                lines: [
-                  {
-                    materialId: Number(s.substituteMaterialId),
-                    qtyMilli: Number(s.substituteQtyMilli),
-                    enteredQtyMilli: null,
-                    enteredUnit: null,
-                    note: `${r.docNo} 第 ${s.lineNo} 行（替代「${s.name}」）`.slice(0, 100),
-                  },
-                ],
-                source: { type: 'stock_check', requestId, requestLineId: lineId, receiptDocId: null },
-              },
-              proposer,
-            ),
-          );
-          await recordIssue(tx, { lineId, requestId, departmentId: r.departmentId, docId: doc.id, qtyMilli: Number(s.qtyMilli), kind: 'stock', note: '核库替代品', actorId: actor.id });
-          await tx`
+    if (!s || s.decision !== 'substitute') throw notFound('这一行没有替代提议');
+    if (s.substituteState !== 'pending') throw conflict('SUBSTITUTE_ANSWERED', '这一行的替代已经答复过了，请刷新');
+    let reason: string;
+    if (input.accept) {
+      const [p] = await tx<{ id: number; username: string; displayName: string; role: Role }[]>`SELECT id, username, display_name, role FROM staff WHERE id = ${s.decidedBy}`;
+      const proposer: Actor = { id: Number(p!.id), username: p!.username, displayName: p!.displayName, role: p!.role, duties: [], mustChangePassword: false };
+      // 用了替代品，这张单原来留的货也要跟着重算：和替代品一起锁齐
+      const heldIds = (await tx<{ materialId: number }[]>`SELECT DISTINCT material_id FROM request_holds WHERE request_id = ${requestId}`).map((h) => Number(h.materialId));
+      try {
+        const doc = await tx.savepoint((sp) =>
+          createRequestIssue(
+            sp,
+            deps,
+            {
+              departmentId: r.departmentId,
+              handler: r.requesterName,
+              note: `需求单 ${r.docNo} 第 ${s.lineNo} 行替代领用`,
+              lines: [
+                {
+                  materialId: Number(s.substituteMaterialId),
+                  qtyMilli: Number(s.substituteQtyMilli),
+                  enteredQtyMilli: null,
+                  enteredUnit: null,
+                  note: `${r.docNo} 第 ${s.lineNo} 行（替代「${s.name}」）`.slice(0, 100),
+                },
+              ],
+              source: { type: 'stock_check', requestId, requestLineId: lineId, receiptDocId: null },
+              alsoLock: heldIds,
+            },
+            proposer,
+          ),
+        );
+        await recordIssue(tx, { lineId, requestId, departmentId: r.departmentId, docId: doc.id, qtyMilli: Number(s.qtyMilli), kind: 'stock', note: '核库替代品', actorId: actor.id });
+        await tx`
             UPDATE request_line_stock SET substitute_state = 'accepted', issued_qty_milli = ${Number(s.qtyMilli)}, inv_doc_id = ${doc.id},
                    answered_by = ${actor.id}, answered_at = now()
             WHERE request_line_id = ${lineId}`;
-          reason = `部门同意第 ${s.lineNo} 行用替代品（${doc.docNo}）`;
-        } catch (error) {
-          if (!(error instanceof AppError) || !SUBSTITUTE_FAILURES.has(error.code)) throw error;
-          await tx`UPDATE request_line_stock SET substitute_state = 'failed', answered_by = ${actor.id}, answered_at = now() WHERE request_line_id = ${lineId}`;
-          message = `${error.message}；第 ${s.lineNo} 行改成转采购`;
-          reason = `部门同意第 ${s.lineNo} 行用替代品，但${error.message}，改成转采购`;
-        }
-      } else {
-        await tx`UPDATE request_line_stock SET substitute_state = 'declined', answered_by = ${actor.id}, answered_at = now() WHERE request_line_id = ${lineId}`;
-        reason = `部门不用第 ${s.lineNo} 行的替代品，照原来买`;
+        // 用了替代品：原来那样不用留了；替代品发走的不能是留给别人的
+        await settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
+        await settleHolds(tx, [Number(s.substituteMaterialId)], { cause: 'issue', actorId: actor.id });
+        reason = `部门同意第 ${s.lineNo} 行用替代品（${doc.docNo}）`;
+      } catch (error) {
+        if (!(error instanceof AppError) || !SUBSTITUTE_FAILURES.has(error.code)) throw error;
+        await tx`UPDATE request_line_stock SET substitute_state = 'failed', answered_by = ${actor.id}, answered_at = now() WHERE request_line_id = ${lineId}`;
+        message = `${error.message}；第 ${s.lineNo} 行改成转采购`;
+        reason = `部门同意第 ${s.lineNo} 行用替代品，但${error.message}，改成转采购`;
       }
-      const [left] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM request_line_stock WHERE request_id = ${requestId} AND substitute_state = 'pending'`;
-      if (left!.n === 0) {
-        await tx`UPDATE purchase_requests SET stock_check = 'done', updated_at = now() WHERE id = ${requestId}`;
-        if (await settleIssued(tx, requestId)) reason += '；全部领用，不再采购';
-      }
-      await logApproval(tx, 'purchase_request', requestId, 'stock', actor.id, reason.slice(0, 200));
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'request_stock', ${requestHash}, ${requestId}, ${actor.id})`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'request_stock',
-        targetType: 'purchase_request',
-        targetId: requestId,
-        detail: { docNo: r.docNo, lineId, accept: input.accept, failed: !!message },
-        ip,
-      });
+    } else {
+      await tx`UPDATE request_line_stock SET substitute_state = 'declined', answered_by = ${actor.id}, answered_at = now() WHERE request_line_id = ${lineId}`;
+      reason = `部门不用第 ${s.lineNo} 行的替代品，照原来买`;
+    }
+    const [left] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM request_line_stock WHERE request_id = ${requestId} AND substitute_state = 'pending'`;
+    if (left!.n === 0) {
+      await tx`UPDATE purchase_requests SET stock_check = 'done', updated_at = now() WHERE id = ${requestId}`;
+      if (await settleIssued(tx, requestId)) reason += '；全部领用，不再采购';
+    }
+    await logApproval(tx, 'purchase_request', requestId, 'stock', actor.id, reason.slice(0, 200));
+    await saveErpOp(tx, { ...op, staffId: actor.id }, requestId);
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'request_stock',
+      targetType: 'purchase_request',
+      targetId: requestId,
+      detail: { docNo: r.docNo, lineId, accept: input.accept, failed: !!message },
+      ip,
     });
-  } catch (error) {
-    if (!isUniqueViolation(error, 'idempotency_keys_pkey') || !(await replayed(deps.sql, input.clientKey, requestHash))) throw error;
-  }
+    return requestId;
+  });
   // 结果按这一行现在的答复给（原样重提也一样）
   const [now] = await deps.sql<{ state: string }[]>`SELECT substitute_state AS state FROM request_line_stock WHERE request_line_id = ${lineId}`;
   const outcome = now?.state === 'accepted' ? 'accepted' : now?.state === 'failed' ? 'failed' : 'declined';

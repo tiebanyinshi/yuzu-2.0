@@ -35,6 +35,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { massageScopeLabel, massageTypeLabel, parseMassageTypes } from '@shared/massage-rooms';
 import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { DialogActions, optionList } from './formParts';
 
 /** 表单里的值都是输入框的字符串：金额按元、时长按分钟、时段按「7:30」 */
 interface Form {
@@ -270,36 +271,19 @@ export function PriceEntryDialog({
       width="max-w-2xl"
       title={creating ? '新增一项' : `修改「${entry.name}」`}
       description={creating ? '新增的项目排在这张表最后；名称在同一个板块、同一个分类里不能重复；别处已有同名的，会先请你确认。' : '改价留痕：记下经办人、时间与旧价 → 新价。'}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={problems.length > 0} loading={busy} onClick={() => void save()} data-testid="price-entry-save">
-            {creating ? '新增' : '保存'}
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} cancelDisabled={false} label={creating ? '新增' : '保存'} disabled={problems.length > 0} testId="price-entry-save" />}
     >
       <div className="grid gap-4 sm:grid-cols-2" data-testid="price-entry-form">
         {creating && (
           <>
             <Field label="工作表" htmlFor="pe-sheet" hint="房间价格在「房间 → 价格表」维护；零点菜品在「餐饮 → 菜品管理」维护">
               <Select id="pe-sheet" value={form.sheet} onChange={(e) => changeSheet(e.target.value as PriceSheet)} data-testid="price-entry-sheet">
-                {PRICE_ADDABLE_SHEETS.map((s) => (
-                  <option key={s} value={s}>
-                    {PRICE_SHEET_NAMES[s]}
-                  </option>
-                ))}
+                {optionList(PRICE_ADDABLE_SHEETS, (s) => [s, PRICE_SHEET_NAMES[s]])}
               </Select>
             </Field>
             <Field label="种类" htmlFor="pe-kind">
               <Select id="pe-kind" value={form.kind} onChange={(e) => set('kind', e.target.value as PriceKind)}>
-                {PRICE_SHEET_KINDS[form.sheet].map((k) => (
-                  <option key={k} value={k}>
-                    {PRICE_KIND_LABELS[k]}
-                  </option>
-                ))}
+                {optionList(PRICE_SHEET_KINDS[form.sheet], (k) => [k, PRICE_KIND_LABELS[k]])}
               </Select>
             </Field>
           </>
@@ -317,11 +301,7 @@ export function PriceEntryDialog({
         {sections.length > 0 ? (
           <Field label="板块" htmlFor="pe-section">
             <Select id="pe-section" value={form.section} onChange={(e) => set('section', e.target.value)} data-testid="price-entry-section">
-              {sections.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
+              {optionList(sections, (s) => [s, s])}
             </Select>
           </Field>
         ) : (
@@ -446,11 +426,7 @@ export function PriceEntryDialog({
             <Field label="适用性别" htmlFor="pe-gender">
               <Select id="pe-gender" value={form.gender} onChange={(e) => set('gender', e.target.value as PriceGender | '')}>
                 <option value="">不限</option>
-                {(Object.keys(PRICE_GENDER_LABELS) as PriceGender[]).map((g) => (
-                  <option key={g} value={g}>
-                    {PRICE_GENDER_LABELS[g]}
-                  </option>
-                ))}
+                {optionList(Object.keys(PRICE_GENDER_LABELS) as PriceGender[], (g) => [g, PRICE_GENDER_LABELS[g]])}
               </Select>
             </Field>
           </>

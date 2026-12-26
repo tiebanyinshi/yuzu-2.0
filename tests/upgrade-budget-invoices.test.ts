@@ -4,22 +4,14 @@
 //   · 已有的报销单不超预算、没有预算核对、不关联台账；报销单的内容照旧不能改，待确认的能改「要不要审批」；
 //   · 审批规则能写「超预算报销」，文件能存「发票」用途。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaWhere, TEST_DB } from './helpers';
+import { migrationsFrom, schemaWhere, upgradeSql } from './helpers';
 
 const NEW = ['086_expense_budgets.sql', '087_input_invoices.sql'];
 /** 8.1.47 数据库评估起的迁移（480 起）给全部表补索引、注释，用到 086、087 建的表：8.0.2 的库里也没有，升级时按文件名一起补上 */
 const LATER = migrationsFrom('480_fk_indexes.sql');
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 async function schemaAt802() {
   await schemaWhere(sql, (x) => !NEW.includes(x) && !LATER.includes(x));

@@ -20,7 +20,8 @@ import { sweepOvertimeReminders } from '../src/server/modules/frontdesk/overtime
 import { cashierSensitiveAnomalies } from '../src/server/modules/settlement-sensitive';
 import { createStaff } from '../src/server/modules/staff';
 import { awayDeskLink, issueDeskAwayAct } from '../src/client/features/frontline/cashierDeskAway';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { frontdeskChecksOk, addItem } from './desk-kit';
 
 const HOUR = 3_600_000;
 let ctx: TestContext;
@@ -60,7 +61,6 @@ const lock = (visitId: number, body: Record<string, unknown>, key = randomUUID()
   api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/away-lock`, { clientKey: key, minutes: null, deposit: null, ...body });
 const dismiss = (visitId: number, body: Record<string, unknown>, key = randomUUID(), who = duty) =>
   api<VisitDetail>(ctx.app, who, 'POST', `/api/frontdesk/visits/${visitId}/overtime-dismiss`, { clientKey: key, ...body });
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
 const boardVisit = async (tagCode: string) => {
   const b = (await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/board')).body as { tags: BoardTag[] };
@@ -70,16 +70,12 @@ const deposits = (visitId: number) => ctx.sql<{ amount: number; kind: string; me
 const locks = (visitId: number) =>
   ctx.sql<{ releasedAt: Date | null; releaseKind: string | null; keepAt: string; reason: string; tagDepositId: number | null; dueNotifiedAt: Date | null }[]>`
     SELECT released_at, release_kind, keep_at, reason, tag_deposit_id, due_notified_at FROM visit_tag_locks WHERE visit_id = ${visitId} ORDER BY id`;
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'W', from: 1, to: 60, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '椰子水', category: '饮品', price: 8800 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '椰子水').id;
+  itemId = await addItem(ctx, { name: '椰子水', category: '饮品', price: 8800 });
   dutyId = await createStaff(ctx.sql, { username: 'wduty', displayName: '值班小温', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
   duty = await login(ctx.app, 'wduty');
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);

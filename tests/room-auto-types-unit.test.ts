@@ -20,24 +20,12 @@ import {
   type AutoTypes,
   type ArrangeRow,
 } from '../src/client/features/frontline/roomArrangeModel';
+import { arrangeItem, arrangeRoom } from './arrange-fixtures';
 
 const T0 = Date.parse('2026-12-12T06:00:00Z');
 
 const mkItem = (id: number, name: string, category: string, p: Partial<ServiceItem> = {}) =>
-  ({
-    id,
-    name,
-    category,
-    active: true,
-    technicianRequired: true,
-    gender: null,
-    catalogCategory: { code: `K${id}`, name: category, group: '康美', sort: id },
-    durationMinutes: 60,
-    prices: [{ tier: 'standard', price: 39900 }],
-    roomCategoryIds: [],
-    roomSpaceIds: [],
-    ...p,
-  }) as unknown as ServiceItem;
+  arrangeItem(id, name, { category, catalogCategory: { code: `K${id}`, name: category, group: '康美', sort: id }, durationMinutes: 60, prices: [{ tier: 'standard', price: 39900 }], ...p });
 const HEAD = mkItem(1, '卡诗黑钻头疗', '头疗');
 const FOOT = mkItem(2, '伊索足浴', '伊索足浴');
 const TCM = mkItem(3, '中医推拿', '中医');
@@ -49,23 +37,7 @@ const CATS = [
   { key: 'c3', name: '足浴房' },
   { key: 'c4', name: '按摩房' },
 ];
-const room = (code: string, capacity: number | null, categoryKey: string, p: Partial<RoomCard> = {}) =>
-  ({
-    key: `s-${code}`,
-    spaceId: Number(code.replace(/\D/g, '')),
-    code,
-    name: code,
-    kind: 'service',
-    businessType: 'SPA',
-    categoryKey,
-    floor: '3 楼',
-    department: 'kangmei',
-    status: 'free',
-    capacity,
-    guests: [],
-    booking: null,
-    ...p,
-  }) as unknown as RoomCard;
+const room = (code: string, capacity: number | null, categoryKey: string, p: Partial<RoomCard> = {}) => arrangeRoom(code, capacity, { businessType: 'SPA', categoryKey, ...p });
 const SPA1 = room('S301', 1, 'c1');
 const HEAD1 = room('S310', 1, 'c2');
 const HEAD2 = room('S312', 2, 'c2');

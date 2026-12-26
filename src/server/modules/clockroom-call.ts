@@ -6,8 +6,9 @@
 import { z } from 'zod';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { businessDate, setTxTimeouts } from './frontdesk';
+import { businessDate } from './frontdesk';
 import { loadTechnicians } from './technicians';
 import { recordCall, spokenRoom } from './clock-calls';
 import { clockroomBoard, logEvent, offStatus, statusMap } from './clockroom';
@@ -21,8 +22,7 @@ const CallInput = z.object({
 
 export async function callTechnician(deps: Deps, raw: unknown, ctx: OpContext) {
   const { technicianId, sessionId } = parse(CallInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     const t = (await loadTechnicians(tx, [technicianId])).get(technicianId);
     if (!t || !t.active) throw notFound('技师不存在或已停用');

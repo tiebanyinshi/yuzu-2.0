@@ -288,6 +288,6 @@ export function withoutPins<T extends object>(payments: readonly T[]): T[] {
   return payments.map((p) => ('pin' in p ? (Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'pin')) as T) : p));
 }
 
-/** 收款里储值那几笔带的密码（结账、桌台结账） */
-export const walletPinsOf = (payments: readonly { method: string; memberId?: number; pin?: string }[]) =>
-  payments.flatMap((p) => (p.method === 'wallet' && p.memberId !== undefined ? [{ memberId: p.memberId, pin: p.pin }] : []));
+/** 收款里储值那几笔带的密码（结账、桌台结账）；团员离场时已经扣过、转过来的（带押金编号，CX103）不用密码 */
+export const walletPinsOf = (payments: readonly { method: string; memberId?: number; pin?: string; depositNo?: string }[]) =>
+  payments.flatMap((p) => (p.method === 'wallet' && p.memberId !== undefined && !p.depositNo ? [{ memberId: p.memberId, pin: p.pin }] : []));

@@ -10,19 +10,19 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { test } from './steps';
 import type { VisitDetail } from '../src/shared/frontdesk';
-import type { RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
 import type { InspectorBoard, RoomRecordsResult } from '../src/shared/room-center-1211';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
-import type { SpaceLedger } from '../src/shared/spaces';
 import { sweepRoomReminders } from '../src/server/modules/room-reminders';
 import { createStaff } from '../src/server/modules/staff';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, waitForLockWaiters as lockWaiters } from './helpers';
+import { payInCash, addItem, addTechnician } from './desk-kit';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
 let towel = 0;
 const tech: Record<string, number> = {};
-const spaceId: Record<string, number> = {};
+const { spaceId, board, room, on, act, registerRoom, roomRules: rules, preview, ageRegistration } = roomKit(() => ctx);
 let tagNo = 0;
 
 const SPACES_CSV = [
@@ -34,9 +34,6 @@ const SPACES_CSV = [
   'L3,F,F512,足浴,2,合成足浴乙,,合成 F512,',
 ].join('\r\n');
 
-const board = async (cookie = ctx.clerk) => (await api(ctx.app, cookie, 'GET', '/api/room-center')).body as RoomCenterBoard;
-const room = async (code: string) => (await board()).rooms.find((r) => r.code === code)!;
-const on = (code: string, action: string) => `/api/room-center/rooms/${spaceId[code]}/${action}`;
 const enter = async (n = 1) => {
   const guests = Array.from({ length: n }, () => {
     tagNo += 1;
@@ -46,37 +43,16 @@ const enter = async (n = 1) => {
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return (r.body.visits as { id: number }[]).map((v, i) => ({ visitId: v.id, tagCode: guests[i]!.tagCode }));
 };
-const register = (code: string, body: Record<string, unknown>, cookie = ctx.clerk) =>
-  api(ctx.app, cookie, 'POST', on(code, 'register'), {
-    clientKey: randomUUID(),
-    itemId: foot,
-    tier: 'standard',
-    quantity: 1,
-    callType: 'designated',
-    sellerNo: 'clerk',
-    note: '',
-    start: 'now',
-    expectedTotal: 19800,
-    ...body,
-  });
-const act = async (code: string, action: string, body: Record<string, unknown> = {}, cookie = ctx.clerk) =>
-  api(ctx.app, cookie, 'POST', on(code, action), { clientKey: randomUUID(), expectedVersion: (await room(code)).version, ...body });
+const register = (code: string, body: Record<string, unknown>, cookie = ctx.clerk) => registerRoom(code, { itemId: foot, expectedTotal: 19800, ...body }, cookie);
 const post = (code: string, action: string, body: Record<string, unknown>, cookie = ctx.clerk) => api(ctx.app, cookie, 'POST', on(code, action), { clientKey: randomUUID(), ...body });
 const visit = async (visitId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}`)).body as VisitDetail;
 const finish = (sessionId: number) => api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${sessionId}/finish`);
 const finishAll = async (code: string) => {
   for (const g of (await room(code)).guests) for (const s of g.sessions) if (s.status !== 'done') expect((await finish(s.id)).status).toBe(200);
 };
-const preview = async (code: string) => (await api(ctx.app, ctx.clerk, 'GET', on(code, 'checkout-preview'))).body as RoomCheckoutPreview;
 const checkout = async (code: string) => {
   const p = await preview(code);
   return act(code, 'checkout', { seenUnpaid: p.unpaidTotal, inHouse: true, seenRoomFee: p.roomFee && p.roomFee.amount > 0 ? p.roomFee.amount : null });
-};
-const rules = async (patch: Partial<RoomCenterRules>) => {
-  const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as RoomCenterRules;
-  const r = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...cur, ...patch });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as RoomCenterRules;
 };
 /** 记录按门店时区的自然日查。用例里的时刻在「现在」前后一小时内：深夜 23 点以后会跨过零点，零点到营业日切换（6 点）之间营业日还是昨天，
  *  只查营业日当天的话这两段时间跑会少几条（合并列车 2026-12-11 23:07 撞上），所以按门店的自然日前后各查一天（每个用例文件是新库，查宽了不会多出别的） */
@@ -88,23 +64,7 @@ const records = async (kind: string, extra: Record<string, string> = {}) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as RoomRecordsResult;
 };
-/** 把这间房里的登记往前挪（登记时刻有触发器拦着，测试里临时关掉用户触发器） */
-const ageRegistration = (code: string, minutes: number) =>
-  ctx.sql.begin(async (tx) => {
-    await tx`ALTER TABLE room_registrations DISABLE TRIGGER USER`;
-    await tx`UPDATE room_registrations SET opened_at = opened_at - make_interval(mins => ${minutes}) WHERE space_id = ${spaceId[code]!} AND status = 'open'`;
-    await tx`ALTER TABLE room_registrations ENABLE TRIGGER USER`;
-  });
-const pay = async (visitId: number) => {
-  const p = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: p.totalAmount,
-    payments: [{ method: 'cash', amount: p.totalAmount }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
+const pay = (visitId: number) => payInCash(ctx, [visitId]);
 const tidy = async (code: string) => {
   await finishAll(code);
   if ((await preview(code)).guests.length) expect((await checkout(code)).status).toBe(200);
@@ -113,17 +73,12 @@ const tidy = async (code: string) => {
 
 beforeAll(async () => {
   ctx = await setup();
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'V', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
-  foot = item.body.items.find((i: { name: string }) => i.name === '足疗').id;
-  const t = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '毛巾', category: '杂项', price: 500 });
-  towel = t.body.items.find((i: { name: string }) => i.name === '毛巾').id;
+  foot = await addItem(ctx, { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
+  towel = await addItem(ctx, { name: '毛巾', category: '杂项', price: 500 });
   for (const no of ['01', '02', '03']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    tech[no] = r.body.technicians.find((x: { techNo: string }) => x.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -397,15 +352,7 @@ test('追加第 2、3 条：按导入的房间价格结房费（足浴房）', a
 });
 
 /** 等到有 n 个会话在等锁（同 tests/cashier-leave-by-ticks.test.ts） */
-async function waitForLockWaiters(n: number) {
-  for (let i = 0; i < 100; i++) {
-    const [row] = await ctx.sql<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-    if (row!.n >= n) return;
-    await new Promise((r) => setTimeout(r, 30));
-  }
-  throw new Error(`等待 ${n} 个锁等待者超时`);
-}
+const waitForLockWaiters = (n: number) => lockWaiters(ctx.sql, n);
 
 describe('需求 2 客人提醒', () => {
   it('设提醒（时间、内容、房间、手牌）；过去的拒绝；到点推送给钟房与服务员、记待处理；完成以后不能再处理；记录里查得到', async () => {

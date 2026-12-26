@@ -14,7 +14,8 @@ import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { consistencyChecks } from '../src/server/ops/consistency';
 import { loadLedger } from '../src/server/modules/invoices';
-import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim, milli as q } from './helpers';
+import { postClaim } from './erp-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -29,40 +30,11 @@ let deptA: number;
 let deptB: number;
 let deptC: number;
 let deptD: number;
-const q = (n: number) => Math.round(n * 1000);
 
 const line = (over: Record<string, unknown> = {}) => ({ name: '打印纸', category: 'office', unit: '包', boughtMilli: q(1), receivedMilli: q(1), amountCents: 10_000, ...over });
-const claimRaw = (body: Record<string, unknown> = {}, cookie = coster) =>
-  api(ctx.app, cookie, 'POST', '/api/erp/expenses', {
-    clientKey: randomUUID(),
-    expenseDate: today,
-    departmentId: deptA,
-    handlerId: costerId,
-    purpose: '办公',
-    paySource: 'company',
-    invoiceType: 'receipt',
-    taxRateBp: 0,
-    lines: [line()],
-    ...body,
-  });
+const claimRaw = (body: Record<string, unknown> = {}, cookie = coster) => postClaim(ctx, cookie, { expenseDate: today, departmentId: deptA, handlerId: costerId, lines: [line()], ...body });
 /** 以前门槛以内会自动确认的（8.2.12 起都要审批）：登记后由店主审批通过 */
-const claim = async (body: Record<string, unknown> = {}, cookie = coster) =>
-  confirmSmallClaim(
-    ctx.app,
-    ctx.owner,
-    await api(ctx.app, cookie, 'POST', '/api/erp/expenses', {
-      clientKey: randomUUID(),
-      expenseDate: today,
-      departmentId: deptA,
-      handlerId: costerId,
-      purpose: '办公',
-      paySource: 'company',
-      invoiceType: 'receipt',
-      taxRateBp: 0,
-      lines: [line()],
-      ...body,
-    }),
-  );
+const claim = async (body: Record<string, unknown> = {}, cookie = coster) => confirmSmallClaim(ctx.app, ctx.owner, await claimRaw(body, cookie));
 const ok = async (p: Promise<{ status: number; body: any }>, status = 201) => {
   const r = await p;
   expect(r.status, JSON.stringify(r.body)).toBe(status);

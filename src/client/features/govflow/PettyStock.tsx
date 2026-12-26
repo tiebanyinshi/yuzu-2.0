@@ -5,7 +5,7 @@ import type { GfDocDetail } from '@shared/govflow';
 import type { ImageRef } from '@shared/requests';
 import { ImagePicker } from '../../components/Images';
 import { Money } from '../../components/Money';
-import { Button, Card, Field, Input, Select } from '../../components/ui';
+import { Button, Card, Field, Input, Options, Select } from '../../components/ui';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { yuanToCents } from './money';
@@ -81,23 +81,13 @@ function Assign({ doc, write, current }: { doc: GfDocDetail; write: Write; curre
         <Field label="验收人" htmlFor="petty-person">
           <Select id="petty-person" value={person} onChange={(e) => setPerson(e.target.value)}>
             <option value="">请选择</option>
-            {q.data.people
-              .filter((x) => capacity === 'user' || x.sameDept)
-              .map((x) => (
-                <option value={x.id} key={x.id}>
-                  {x.name} · {x.department ?? '未分部门'} #{x.id}
-                </option>
-              ))}
+            <Options of={q.data.people.filter((x) => capacity === 'user' || x.sameDept)} label={(x) => `${x.name} · ${x.department ?? '未分部门'} #${x.id}`} />
           </Select>
         </Field>
         <Field label="原备用金打款" htmlFor="petty-advance">
           <Select id="petty-advance" value={advance} onChange={(e) => setAdvance(e.target.value)}>
             <option value="">请选择</option>
-            {q.data.advances.map((x) => (
-              <option value={x.id} key={x.id}>
-                {x.advanceDate} · {x.docNo}
-              </option>
-            ))}
+            <Options of={q.data.advances} label={(x) => `${x.advanceDate} · ${x.docNo}`} />
           </Select>
         </Field>
       </div>
@@ -164,13 +154,7 @@ function StockForm({ doc, write, delivery }: { doc: GfDocDetail; write: Write; d
             }}
           >
             <option value="">{q.isPending ? '读取中…' : q.data?.length ? '请选择物料' : '没有匹配的物料'}</option>
-            {q.data
-              ?.filter((x) => !items.some((i) => i.material.id === x.id))
-              .map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.code} · {x.name}（{x.inventoryUnit}）
-                </option>
-              ))}
+            <Options of={q.data?.filter((x) => !items.some((i) => i.material.id === x.id))} label={(x) => `${x.code} · ${x.name}（${x.inventoryUnit}）`} />
           </Select>
         </Field>
       </div>

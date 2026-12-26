@@ -17,11 +17,13 @@ import {
 } from '@shared/room-center';
 import { DEPARTMENT_NAMES, type RoomDepartment } from '@shared/room-center-rules';
 import { MAX_BUSINESS_TYPE, SPACE_BATCH_PREFIX_RE } from '@shared/spaces';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice } from '../../components/ui';
+import { DialogActions } from './formParts';
+import { useSaving } from './useSaving';
 
 export interface CategoryPreset {
   name?: string;
@@ -68,8 +70,7 @@ export function CategoryDialog({
   const [sortOrder, setSortOrder] = useState(String(category?.sortOrder ?? admin.categories.reduce((m, c) => Math.max(m, c.sortOrder), 0) + 10));
   const [active, setActive] = useState(category?.active ?? true);
   const [codePrefix, setCodePrefix] = useState(category?.codePrefix ?? '');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const order = /^\d{1,4}$/.test(sortOrder.trim()) ? Number(sortOrder.trim()) : null;
   // 别的在用房型已经管着的业态：点不了，写明归在哪
   const takenBy = new Map(admin.categories.filter((c) => c.active && c.id !== category?.id).flatMap((c) => c.businessTypes.map((t) => [t, c.name] as const)));
@@ -91,8 +92,6 @@ export function CategoryDialog({
           : (categoryProblem(source, types, direct > 0, !active) ?? (taken ? `「${taken}」已经在房型「${takenBy.get(taken)}」里` : null));
   const save = async () => {
     if (problem) return;
-    setBusy(true);
-    setError(null);
     const body = {
       name: name.trim(),
       source,
@@ -105,15 +104,11 @@ export function CategoryDialog({
       department: source === 'hotel' ? null : department,
       ...(category ? { version: category.version } : {}),
     };
-    try {
+    await run(async () => {
       onSaved(category ? await api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/${category.id}`, body) : await api.post<RoomCategoriesAdmin>('/api/admin/room-categories', body));
       toast({ tone: 'success', title: `房型「${name.trim()}」已保存` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -123,15 +118,9 @@ export function CategoryDialog({
       title={category ? `修改房型 · ${category.name}` : '新建房型'}
       description="名称、大类、板块、种类、管哪几种业态（一种业态只归一个在用的房型）、房间编号开头字母、排序、启用或停用。"
       footer={
-        <>
+        <DialogActions busy={busy} onCancel={onClose} onConfirm={save} size="lg" disabled={!!problem} testId="room-category-save">
           {problem && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" disabled={!!problem} loading={busy} onClick={() => void save()} data-testid="room-category-save">
-            保存
-          </Button>
-        </>
+        </DialogActions>
       }
     >
       <div className="space-y-4" data-testid="room-category-dialog">

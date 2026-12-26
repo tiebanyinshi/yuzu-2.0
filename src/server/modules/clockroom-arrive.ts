@@ -4,25 +4,23 @@
 
 import { z } from 'zod';
 import { plannedEndIso } from '@shared/clockroom';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { isLobbyBusinessType } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
 import type { Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { assertSessionRoom, closeStale, clockroomBoard, lockQueue, lockSession, logEvent } from './clockroom';
-import { businessDate, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './frontdesk';
+import { businessDate, lockVisits, runIdempotent, saveKey } from './frontdesk';
 import { locateSession } from './locations';
 import { logRoomEvent } from './room-center-core';
+import { tagCodeInput } from './room-tag-guest';
 
 /** 到房核对（8.2.37）：技师自己填的客人手牌号（页面不带入） */
 export const ArriveInput = z.object({
-  tagCode: z
-    .string('请填写客人的手牌号')
-    .transform((v) => normalizeTagCode(v))
-    .pipe(z.string().min(1, '请填写客人的手牌号').regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+  tagCode: tagCodeInput('请填写客人的手牌号'),
 });
 
 /**
@@ -211,7 +209,8 @@ export async function arriveCore(deps: Deps, id: number, raw: unknown, ctx: OpCo
         at,
       });
     }
-    if (idem) await saveKey(tx, idem.key, 'technician_state', idem.requestHash, s.id, ctx.actor.id);
+    // 编号记在技师上，与钟房停牌、休假那几样同一类同一个口径（原来记钟单号，按编号查回时当技师号给了出去，Issue #976）
+    if (idem) await saveKey(tx, idem.key, 'technician_state', idem.requestHash, Number(s.technicianId), ctx.actor.id);
     return s.id;
   };
 
@@ -219,8 +218,7 @@ export async function arriveCore(deps: Deps, id: number, raw: unknown, ctx: OpCo
     const r = await runIdempotent(deps, { key: idem.key, opType: 'technician_state', requestHash: idem.requestHash }, execBody);
     replayed = r.replayed;
   } else {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(deps.sql, async (tx) => {
       await execBody(tx);
     });
   }
@@ -232,13 +230,11 @@ export async function arriveCore(deps: Deps, id: number, raw: unknown, ctx: OpCo
       await tx`
         INSERT INTO room_tag_checks (session_id, space_id, visit_id, expected_tag, entered_tag, ok, staff_id, at)
         VALUES (${missed.session.id}, ${missed.session.spaceId}, ${missed.session.visitId}, ${missed.expected}, ${tagCode}, false, ${ctx.actor.id}, ${at})`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'clock_change',
         targetType: 'technician_session',
         targetId: missed.session.id,
         detail: { tagCheck: 'mismatch', sessionNo: missed.session.sessionNo, entered: tagCode, ...(via ? { via } : {}) },
-        ip: ctx.ip,
         businessDate: await businessDate(tx, deps, at),
       });
     });

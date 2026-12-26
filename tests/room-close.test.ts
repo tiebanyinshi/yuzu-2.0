@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -16,7 +17,6 @@ const table: Record<string, number> = {};
 
 type Parked = { id: number; tableId: number; tableName: string; parkKind: 'park' | 'close'; reason: string };
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const open = async (tableId: number) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId, guests: 4 });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -64,8 +64,7 @@ beforeAll(async () => {
     ['小炒肉', 5800],
     ['清蒸鱼', 8800],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '热菜', price });
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '热菜', price });
   }
   await mapItems(ctx, [
     { id: item['小炒肉']!, stationId, slot: 'restaurant:餐饮' },

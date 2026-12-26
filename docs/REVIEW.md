@@ -43,7 +43,7 @@
   - 如实写：PR 说明的「测试」一节写「审查暂停，未审」，发版记录的「审查」一节同样写，不写通过。
   - 高风险目录（`AGENTS.md`「高风险」那一行）的改动暂停期间也只看 CI；PR 上它们本来就跑全量。
   - 「审查名额」评论改成写暂停（`scripts/review-budget.mjs` 的 `REVIEW_PAUSE`），档位与命中的可靠性清单照旧列出来，作者照旧逐条核对。
-  - 恢复：店主说恢复时，把 `REVIEW_PAUSE` 改回 `null`，删掉这一条与 `AGENTS.md`「Review guidelines」的第一条；本节下面的名额、复审、合并条件照旧生效。
+  - 恢复：店主说恢复时，把 `scripts/review-budget.mjs` 的 `REVIEW_PAUSE` 改回 `null`，删掉这一条、`AGENTS.md`「Review guidelines」的第一条、`COLLAB.md` 第 3 节与 `GEMINI.md`「分支与 PR」里「审查暂停」那一段；`yuzu-review`、`yuzu-evolve`、`yuzu-skills` 三个 skill 里写审查暂停的几句，和 `scripts/check-skills.mjs` 的 `RETIRED_TERMS`（连 `tests/check-skills.test.ts`）一起改；本节下面的名额、复审、合并条件照旧生效。
 - 名额由 `scripts/review-budget.mjs` 按 GitHub 上实际发生的审查数（有问题的「💡 Codex Review」与没问题的「Didn't find any major issues」各算一轮；开 PR 时那次没问题只更新摘要评论，也算一轮；安全审查不算；有人申请了还没出结果的算一轮；开 PR 时给自动触发的那次留一轮）。新提交、转草稿、重新打开都不清零。工作流 `.github/workflows/review-budget.yml` 把结果写成 PR 上**唯一一条**「审查名额」评论，每次审查、申请、推送后自动更新。
 - **复审由 PR 作者自己申请**（不用再等总协调）：P0/P1 都修好、CI 全绿以后，照名额评论里那句话评论一次 `@codex review`，写明第几轮、只审哪段增量。同一时间只申请一次；名额评论写「正在审」时不再申请。
 - **不必复审的**：只改了文案、注释、用例，或修的是不碰深审路径的一两行——回复那条审查评论写明在哪个提交修的、怎么验证的，关掉讨论，CI 全绿即可合并。

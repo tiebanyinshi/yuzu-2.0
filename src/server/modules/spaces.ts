@@ -66,15 +66,16 @@ import { takesSessions } from '@shared/room-center';
 import type { Db, Tx } from '../db';
 import { isUniqueViolation } from '../db';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Actor, Deps, OpContext } from '../lib/context';
 import { toCsv, CSV_TYPE, attachment } from '../lib/csv';
 import { conflict, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
+import { assertNotFenced } from '../lib/fences';
+import { auditOp } from '../lib/op-audit';
 import { readSheet, type Sheet } from '../lib/sheet-read';
-import { idParam, parse } from '../lib/validate';
+import { parse } from '../lib/validate';
+import { priorSpaceImport, refuseImportIssues } from './space-import-op';
 import { erpOpAbandoned } from './erp-ops';
-import { setTxTimeouts } from '../lib/tx';
+import { setTxTimeouts, withTx } from '../lib/tx';
 import { openUsageIn } from './usages';
 import { createHotelRooms, hotelTarget } from './room-hotel-link';
 import { lockCategories } from './table-types';
@@ -82,6 +83,8 @@ import { groupDispatchOf, groupDispatchSql } from './room-dispatch';
 import { hashRequest } from '../lib/idempotency';
 import { ctxOf } from '../lib/context';
 import { currentStoreId } from '../lib/store-context';
+import { takenAs } from '../lib/taken';
+import { writeThen } from '../lib/write-then';
 
 const text = (label: string, max: number) => z.string(`请填写${label}`).trim().min(1, `请填写${label}`).max(max, `${label}最多 ${max} 个字`);
 const optionalText = (label: string, max: number) => z.string().trim().max(max, `${label}最多 ${max} 个字`).default('');
@@ -203,7 +206,7 @@ async function createFloor(deps: Deps, raw: unknown, ctx: OpContext) {
     const [dup] = await tx`SELECT 1 FROM floors WHERE code = ${f.code} AND store_id = ${currentStoreId()}`;
     if (dup) throw conflict('FLOOR_CODE_TAKEN', `已有楼层 ${f.code}`);
     const [row] = await tx<{ id: number }[]>`INSERT INTO floors (code, name, sort_order) VALUES (${f.code}, ${f.name}, ${f.sortOrder}) RETURNING id`;
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'space_zone_saved', targetType: 'floor', targetId: row!.id, detail: { summary: `新建楼层 ${f.code}「${f.name}」` }, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'space_zone_saved', targetType: 'floor', targetId: row!.id, detail: { summary: `新建楼层 ${f.code}「${f.name}」` } });
   });
 }
 
@@ -226,13 +229,11 @@ async function updateFloor(deps: Deps, id: number, raw: unknown, ctx: OpContext)
     await tx`
       UPDATE floors SET name = ${f.name}, sort_order = ${f.sortOrder}, active = ${f.active}, version = version + 1, updated_at = now()
       WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_zone_saved',
       targetType: 'floor',
       targetId: id,
       detail: { summary: `修改楼层 ${cur.code}${cur.name !== f.name ? `「${cur.name}」→「${f.name}」` : ''}${f.active === cur.active ? '' : f.active ? '（启用）' : '（停用）'}` },
-      ip: ctx.ip,
     });
   });
 }
@@ -255,14 +256,10 @@ async function createZone(deps: Deps, raw: unknown, ctx: OpContext) {
     if (!floor.active) throw conflict('FLOOR_INACTIVE', `楼层 ${floor.code} 已停用`);
     const [dup] = await tx`SELECT 1 FROM zones WHERE floor_id = ${z0.floorId} AND lower(btrim(name)) = lower(${z0.name})`;
     if (dup) throw conflict('ZONE_NAME_TAKEN', `${floor.code} 已有区域「${z0.name}」`);
-    try {
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO zones (floor_id, name, name_en, note, sort_order) VALUES (${z0.floorId}, ${z0.name}, ${z0.nameEn}, ${z0.note}, ${z0.sortOrder}) RETURNING id`;
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'space_zone_saved', targetType: 'zone', targetId: row!.id, detail: { summary: `新建区域 ${floor.code}「${z0.name}」` }, ip: ctx.ip });
-    } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('ZONE_NAME_TAKEN', `${floor.code} 已有区域「${z0.name}」`);
-      throw e;
-    }
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO zones (floor_id, name, name_en, note, sort_order) VALUES (${z0.floorId}, ${z0.name}, ${z0.nameEn}, ${z0.note}, ${z0.sortOrder})
+      RETURNING id`.catch(takenAs(null, () => conflict('ZONE_NAME_TAKEN', `${floor.code} 已有区域「${z0.name}」`)));
+    await auditOp(tx, ctx, { action: 'space_zone_saved', targetType: 'zone', targetId: row!.id, detail: { summary: `新建区域 ${floor.code}「${z0.name}」` } });
   });
 }
 
@@ -288,13 +285,11 @@ async function updateZone(deps: Deps, id: number, raw: unknown, ctx: OpContext) 
       UPDATE zones SET name = ${z0.name}, name_en = ${z0.nameEn}, note = ${z0.note}, sort_order = ${z0.sortOrder}, active = ${z0.active},
              version = version + 1, updated_at = now()
       WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_zone_saved',
       targetType: 'zone',
       targetId: id,
       detail: { summary: `修改区域「${cur.name}」${cur.name !== z0.name ? ` → 「${z0.name}」` : ''}${z0.active === cur.active ? '' : z0.active ? '（启用）' : '（停用）'}` },
-      ip: ctx.ip,
     });
   });
 }
@@ -360,13 +355,11 @@ async function createSpace(deps: Deps, raw: unknown, ctx: OpContext) {
       if (s.sourceLabel) {
         await tx`INSERT INTO space_aliases (space_id, alias, kind, created_by) VALUES (${row!.id}, ${s.sourceLabel}, 'source', ${ctx.actor.id})`;
       }
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'space_saved',
         targetType: 'space',
         targetId: row!.id,
         detail: { summary: `新建空间 ${s.code}（${floor.code} · ${s.businessType} · ${s.displayName}）`, code: s.code },
-        ip: ctx.ip,
       });
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('SPACE_CODE_TAKEN', `编码 ${s.code} 刚被别人建了，请刷新后查看`);
@@ -467,12 +460,10 @@ async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promi
   const requestHash = hashRequest({ op: 'space_batch', ...s, clientKey: undefined });
   return deps.sql.begin(async (tx): Promise<SpaceBatchResult> => {
     await setTxTimeouts(tx);
-    // 同一个操作编号排队：原样重提得到原来那次的结果；换了内容拒绝；确认作废过的编号晚到也不写入
-    await lockOpKey(tx, key);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${key}`;
-    if (seen) {
-      if (seen.opType !== 'space_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新设数量');
-      const [imp] = await tx<{ createdCount: number }[]>`SELECT created_count FROM space_imports WHERE id = ${seen.refId}`;
+    // 原样重提得到原来那次的结果；确认作废过的编号晚到也不写入
+    const prior = await priorSpaceImport(tx, key, [requestHash], '该操作编号已用于另一次操作，请刷新页面后重新设数量');
+    if (prior !== null) {
+      const [imp] = await tx<{ createdCount: number }[]>`SELECT created_count FROM space_imports WHERE id = ${prior}`;
       const created = Number(imp?.createdCount ?? 0);
       return {
         businessType: s.businessType,
@@ -484,7 +475,7 @@ async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promi
         codesLast: [],
         taken: [],
         created,
-        import: { id: Number(seen.refId) },
+        import: { id: prior },
         replayed: true,
       };
     }
@@ -519,15 +510,9 @@ async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promi
       import_id: importId,
       created_by: ctx.actor.id,
     }));
-    let inserted: { id: number; code: string }[];
-    try {
-      inserted = await tx<{ id: number; code: string }[]>`
-        INSERT INTO spaces ${tx(rows, 'code', 'floor_id', 'zone_id', 'room_category_id', 'business_type', 'capacity', 'display_name', 'verify_status', 'verified_by', 'verified_at', 'import_id', 'created_by')}
-        RETURNING id, code`;
-    } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('SPACE_CODE_TAKEN', '有编码刚被别人建了，请重新预览');
-      throw e;
-    }
+    const inserted = await tx<{ id: number; code: string }[]>`
+      INSERT INTO spaces ${tx(rows, 'code', 'floor_id', 'zone_id', 'room_category_id', 'business_type', 'capacity', 'display_name', 'verify_status', 'verified_by', 'verified_at', 'import_id', 'created_by')}
+      RETURNING id, code`.catch(takenAs(null, () => conflict('SPACE_CODE_TAKEN', '有编码刚被别人建了，请重新预览')));
     let hotelNote = '';
     if (s.categoryId !== undefined) {
       const target = await hotelTarget(tx, s.categoryId);
@@ -541,8 +526,7 @@ async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promi
       hotelNote = `，归房型「${target.name}」、建好客房房间`;
     }
     await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${key}, 'space_import', ${requestHash}, ${importId}, ${ctx.actor.id})`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space_import',
       targetId: importId,
@@ -553,7 +537,6 @@ async function createSpaceBatch(deps: Deps, raw: unknown, ctx: OpContext): Promi
         to: plan.target,
         codes: [plan.codes[0], plan.codes.at(-1)],
       },
-      ip: ctx.ip,
     });
     return { ...strip(plan), created: plan.create, import: { id: importId }, replayed: false };
   });
@@ -638,13 +621,11 @@ async function updateSpace(deps: Deps, id: number, raw: unknown, ctx: OpContext)
       cur.sellable !== s.sellable ? (s.sellable ? '改为可售' : '改为不可售') : '',
       cur.active !== s.active ? (s.active ? '启用' : '停用') : '',
     ].filter(Boolean);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space',
       targetId: id,
       detail: { summary: `修改空间 ${cur.code}${changes.length ? `：${changes.join('，')}` : ''}`, code: cur.code },
-      ip: ctx.ip,
     });
   });
 }
@@ -664,8 +645,7 @@ async function verifySpace(deps: Deps, id: number, raw: unknown, ctx: OpContext)
       UPDATE spaces SET verify_status = ${v.status}, verified_by = ${ctx.actor.id}, verified_at = now(), verify_note = ${v.note},
              version = version + 1, updated_at = now()
       WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space',
       targetId: id,
@@ -675,7 +655,6 @@ async function verifySpace(deps: Deps, id: number, raw: unknown, ctx: OpContext)
         before: cur.verifyStatus,
         after: v.status,
       },
-      ip: ctx.ip,
     });
   });
 }
@@ -694,13 +673,11 @@ async function addAlias(deps: Deps, spaceId: number, raw: unknown, ctx: OpContex
     if (dup) throw conflict('ALIAS_EXISTS', `空间 ${cur.code} 已有别名「${a.alias}」`);
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO space_aliases (space_id, alias, kind, created_by) VALUES (${spaceId}, ${a.alias}, ${a.kind}, ${ctx.actor.id}) RETURNING id`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space',
       targetId: spaceId,
       detail: { summary: `空间 ${cur.code} 加${SPACE_ALIAS_LABELS[a.kind]}「${a.alias}」`, code: cur.code, aliasId: row!.id },
-      ip: ctx.ip,
     });
   });
 }
@@ -713,13 +690,11 @@ async function retireAlias(deps: Deps, spaceId: number, aliasId: number, ctx: Op
     if (!alias) throw notFound('别名不存在，请刷新后重试');
     if (!alias.active) throw conflict('ALIAS_RETIRED', `别名「${alias.alias}」已经停用`);
     await tx`UPDATE space_aliases SET active = false, retired_by = ${ctx.actor.id}, retired_at = now() WHERE id = ${aliasId}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space',
       targetId: spaceId,
       detail: { summary: `空间 ${cur.code} 停用别名「${alias.alias}」`, code: cur.code, aliasId },
-      ip: ctx.ip,
     });
   });
 }
@@ -783,12 +758,10 @@ async function bulkSetZone(deps: Deps, raw: unknown, ctx: OpContext) {
       zoneName = `「${zone.name}」`;
     }
     await tx`UPDATE spaces SET zone_id = ${b.zoneId}, version = version + 1, updated_at = now() WHERE id IN ${tx(ids)}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space',
       detail: { summary: `${rows.length} 个空间设为区域${zoneName}（${someCodes(rows)}）`, codes: rows.map((r) => r.code) },
-      ip: ctx.ip,
     });
   });
 }
@@ -811,8 +784,7 @@ async function bulkSetCapacity(deps: Deps, raw: unknown, ctx: OpContext): Promis
     const todo = rows.filter((r) => r.capacity !== b.capacity);
     if (todo.length === 0) return 0;
     await tx`UPDATE spaces SET capacity = ${b.capacity}, version = version + 1, updated_at = now() WHERE id IN ${tx(todo.map((r) => r.id))}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space',
       detail: {
@@ -821,7 +793,6 @@ async function bulkSetCapacity(deps: Deps, raw: unknown, ctx: OpContext): Promis
         capacity: b.capacity,
         before: Object.fromEntries(todo.map((r) => [r.code, r.capacity])),
       },
-      ip: ctx.ip,
     });
     return todo.length;
   });
@@ -964,21 +935,7 @@ async function plan(db: Db, f: FileInputData): Promise<Plan> {
   const existing = new Map(
     (
       await db<
-        {
-          code: string;
-          floorId: number;
-          zoneId: number | null;
-          businessType: string;
-          capacity: number | null;
-          areaCentiM2: number | null;
-          displayName: string;
-          nameEn: string;
-          sellable: boolean;
-          verifyStatus: SpaceVerifyStatus;
-          sourceLabel: string;
-          note: string;
-          active: boolean;
-        }[]
+        (Omit<NewSpace, 'row'> & { active: boolean })[]
       >`SELECT code, floor_id, zone_id, business_type, capacity, area_centi_m2, display_name, name_en, sellable, verify_status, source_label, note, active FROM spaces WHERE store_id = ${currentStoreId()}`
     ).map((s) => [s.code, s]),
   );
@@ -1110,18 +1067,10 @@ export async function listSpaceImports(db: Db): Promise<SpaceImportRecord[]> {
 export async function applySpaceImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: SpaceImportRecord; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    // 同一个操作编号排队：重提得到原来那次的结果；页面上确认作废过的编号晚到也不写入
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'space_import' || seen.requestHash !== requestHash) {
-        throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      }
-      return { id: Number(seen.refId), replayed: true };
-    }
+  const r = await withTx(deps.sql, async (tx) => {
+    // 重提得到原来那次的结果；页面上确认作废过的编号晚到也不写入
+    const prior = await priorSpaceImport(tx, f.clientKey, [requestHash]);
+    if (prior !== null) return { id: prior, replayed: true };
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
     const first = readSheet(f);
     // 台账的写入全部串行（同一个文件的两次提交、导入与逐条编辑都在这里排队；不用表锁，免得与编辑的行锁互相等成死锁）
@@ -1134,18 +1083,7 @@ export async function applySpaceImport(deps: Deps, raw: unknown, actor: Actor, i
       return { id: dup.id, replayed: true };
     }
     const p = await plan(tx, f);
-    if (p.issues.length) {
-      throw unprocessable(
-        'IMPORT_INVALID',
-        `有 ${p.issues.length} 行要先改好才能导入：${p.issues
-          .slice(0, 3)
-          .map((i) => `第 ${i.row} 行 ${i.message}`)
-          .join('；')}`,
-        {
-          issues: p.issues,
-        },
-      );
-    }
+    refuseImportIssues(p.issues, '行');
     if (f.kind === 'spaces' && p.spaces.length) {
       // 8.2.37：新编码不能撞上休息大厅已有的床位号（全店唯一）
       const beds = await tx<{ code: string; bedNo: string }[]>`
@@ -1178,22 +1116,24 @@ export async function applySpaceImport(deps: Deps, raw: unknown, actor: Actor, i
         if (s.sourceLabel) await tx`INSERT INTO space_aliases (space_id, alias, kind, created_by) VALUES (${row!.id}, ${s.sourceLabel}, 'source', ${actor.id})`;
       }
     }
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'space_import',
-      targetType: 'space_import',
-      targetId: importId,
-      detail: {
-        summary: `导入${SPACE_IMPORT_LABELS[f.kind]}「${f.fileName}」：新建 ${created} 个${p.skipCount ? `，已在台账里的 ${p.skipCount} 个不覆盖` : ''}`,
-        kind: f.kind,
-        fileName: f.fileName,
-        rows: p.sheet.rows.length,
-        created,
-        skipped: p.skipCount,
-        sha256: p.sheet.sha256,
+    await auditOp(
+      tx,
+      { actor, ip },
+      {
+        action: 'space_import',
+        targetType: 'space_import',
+        targetId: importId,
+        detail: {
+          summary: `导入${SPACE_IMPORT_LABELS[f.kind]}「${f.fileName}」：新建 ${created} 个${p.skipCount ? `，已在台账里的 ${p.skipCount} 个不覆盖` : ''}`,
+          kind: f.kind,
+          fileName: f.fileName,
+          rows: p.sheet.rows.length,
+          created,
+          skipped: p.skipCount,
+          sha256: p.sheet.sha256,
+        },
       },
-      ip,
-    });
+    );
     return { id: importId, replayed: false };
   });
   return { import: await getSpaceImport(deps.sql, r.id), replayed: r.replayed };
@@ -1308,52 +1248,26 @@ export function registerSpaceRoutes(app: FastifyInstance, deps: Deps) {
   const AliasParams = z.object({ id: z.coerce.number().int().positive('编号不正确'), aliasId: z.coerce.number().int().positive('编号不正确') });
 
   app.get('/api/admin/spaces', { preHandler: admin }, async () => spaceLedger(sql));
-  app.post('/api/admin/spaces', { preHandler: admin }, async (req) => {
-    await createSpace(deps, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
-  app.put('/api/admin/spaces/:id', { preHandler: admin }, async (req) => {
-    await updateSpace(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
-  app.post('/api/admin/spaces/:id/verify', { preHandler: admin }, async (req) => {
-    await verifySpace(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
-  app.post('/api/admin/spaces/:id/aliases', { preHandler: admin }, async (req) => {
-    await addAlias(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
+  const thenLedger = writeThen(deps, () => spaceLedger(sql));
+  app.post('/api/admin/spaces', { preHandler: admin }, thenLedger.body(createSpace));
+  app.put('/api/admin/spaces/:id', { preHandler: admin }, thenLedger.byId(updateSpace));
+  app.post('/api/admin/spaces/:id/verify', { preHandler: admin }, thenLedger.byId(verifySpace));
+  app.post('/api/admin/spaces/:id/aliases', { preHandler: admin }, thenLedger.byId(addAlias));
   app.post('/api/admin/spaces/:id/aliases/:aliasId/retire', { preHandler: admin }, async (req) => {
     const { id, aliasId } = parse(AliasParams, req.params);
     await retireAlias(deps, id, aliasId, ctxOf(req));
     return spaceLedger(sql);
   });
   app.post('/api/admin/spaces/batch', { preHandler: admin }, async (req) => createSpaceBatch(deps, req.body, ctxOf(req)));
-  app.post('/api/admin/spaces/bulk-zone', { preHandler: admin }, async (req) => {
-    await bulkSetZone(deps, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
+  app.post('/api/admin/spaces/bulk-zone', { preHandler: admin }, thenLedger.body(bulkSetZone));
   app.post('/api/admin/spaces/bulk-capacity', { preHandler: admin }, async (req): Promise<SpaceBulkCapacityResult> => {
     const changed = await bulkSetCapacity(deps, req.body, ctxOf(req));
     return { changed, ledger: await spaceLedger(sql) };
   });
-  app.post('/api/admin/spaces/floors', { preHandler: admin }, async (req) => {
-    await createFloor(deps, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
-  app.put('/api/admin/spaces/floors/:id', { preHandler: admin }, async (req) => {
-    await updateFloor(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
-  app.post('/api/admin/spaces/zones', { preHandler: admin }, async (req) => {
-    await createZone(deps, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
-  app.put('/api/admin/spaces/zones/:id', { preHandler: admin }, async (req) => {
-    await updateZone(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return spaceLedger(sql);
-  });
+  app.post('/api/admin/spaces/floors', { preHandler: admin }, thenLedger.body(createFloor));
+  app.put('/api/admin/spaces/floors/:id', { preHandler: admin }, thenLedger.byId(updateFloor));
+  app.post('/api/admin/spaces/zones', { preHandler: admin }, thenLedger.body(createZone));
+  app.put('/api/admin/spaces/zones/:id', { preHandler: admin }, thenLedger.byId(updateZone));
 
   // 导入（先预览，再写入）与导入记录
   app.get('/api/admin/spaces/imports', { preHandler: admin }, async () => listSpaceImports(sql));
@@ -1367,7 +1281,7 @@ export function registerSpaceRoutes(app: FastifyInstance, deps: Deps) {
   // 导出空间清单（给设计方、店主核对）
   app.get('/api/admin/spaces/export', { preHandler: admin }, async (req, reply) => {
     const csv = await spacesCsv(sql);
-    await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'spaces', ip: req.ip });
+    await auditOp(sql, req, { action: 'export', targetType: 'spaces' });
     attachment(reply, '空间台账.csv', CSV_TYPE);
     return csv;
   });

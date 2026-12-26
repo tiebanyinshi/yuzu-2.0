@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Link, Navigate } from 'react-router';
+import { Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp, X } from 'lucide-react';
+import { CircleCheck, FileSearch, X } from 'lucide-react';
 import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import {
   MATERIAL_CODE_ROLE_LABELS,
@@ -14,18 +14,17 @@ import {
   type MaterialImportResult,
 } from '@shared/inventory';
 import { formatYuan } from '@shared/money';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { useCan, useSession } from '../../lib/session';
-import { useTableImport } from '../../lib/useTableImport';
-import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { api } from '../../lib/api';
+import { useCan } from '../../lib/session';
+import { cn, formatDateTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
-import { EmptyState } from '../../components/EmptyState';
 import { ImportProblems } from '../../components/ImportProblems';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, ConfirmCheck, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, ConfirmCheck, Notice, Segmented, Select } from '../../components/ui';
 import { useInvalidateInventory } from './queries';
+import { fileBody, ImportFilePicker, ImportHistory, SheetLink, useErpTableImport } from './importParts';
+import { BackTitle } from './formParts';
 
 // 物料批量导入（8.3.14 ERP V1.1 FR-04；8.3.60 认 SCM 商品分类明细等三种表、加「全部覆盖」）：下载模板 → 选方式 → 选 CSV 或 Excel → 预览（逐行校验）→ 写入。
 // 追加：编码已存在的跳过；全部覆盖：编码已有的按表更新、原物品编号对上的改成新编号、表里没有的停用（要再勾一次确认）。
@@ -40,12 +39,11 @@ const useMaterialImports = (enabled: boolean) => useQuery({ queryKey: ['inv', 'm
 
 export function MaterialImportPage() {
   const can = useCan();
-  const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
   const invalidateInventory = useInvalidateInventory();
   const allowed = can('inventory.master');
-  const { file, preview, setPreview, busy, setBusy, error, setError, reset, choose: chooseFile, runPreview: previewWith } = useTableImport<MaterialImportPreview>();
+  const { file, preview, setPreview, busy, error, reset, pending, choose: chooseFile, runPreview: previewWith, apply: write } = useErpTableImport<MaterialImportPreview>({ types: ['erp_import'] });
   const [result, setResult] = useState<MaterialImportResult | null>(null);
   const [mode, setMode] = useState<MaterialImportMode>('append');
   const [confirmed, setConfirmed] = useState(false);
@@ -55,7 +53,6 @@ export function MaterialImportPage() {
   const [submitQuotes, setSubmitQuotes] = useState(false);
   // 同一个文件再按全部覆盖写一次（店主 2026-12-11，ES36）：多确认一次
   const [repeatConfirmed, setRepeatConfirmed] = useState(false);
-  const pending = useErpPending(['erp_import']);
   const history = useMaterialImports(allowed);
   if (!allowed) return <Navigate to={MATERIAL_ARCHIVE_PATH} replace />;
 
@@ -64,9 +61,7 @@ export function MaterialImportPage() {
     await qc.invalidateQueries({ queryKey: ['inv', 'material-imports'] });
   };
   const body = (overwriteOld = false, cols = columns) => ({
-    fileName: file!.fileName,
-    csv: file!.csv,
-    xlsxBase64: file!.xlsxBase64,
+    ...fileBody(file!),
     encoding: file!.encoding,
     mode,
     overwriteOld,
@@ -117,52 +112,29 @@ export function MaterialImportPage() {
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
     if (!file || !preview) return;
-    if (pending.length > 0) return setError('上一次导入结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-    const clientKey = uuid();
-    setBusy('apply');
-    setError(null);
-    try {
-      const r = await sendErpOp<{ import: MaterialImportResult; replayed: boolean }>({
-        key: clientKey,
-        type: 'erp_import',
-        url: '/api/inventory/material-imports',
-        body: {
-          ...body(preview.overwriteOld, preview.codeChoice),
-          clientKey,
-          confirmReplace: confirmed,
-          submitQuotes: preview.quotes.length > 0 && submitQuotes,
-          repeatOf: repeatable && repeatConfirmed ? preview.duplicateOf!.id : null,
-        },
-        summary: `物料${preview.mode === 'replace' ? `（全部覆盖${repeatable ? '，同一个文件再写一次' : ''}）` : ''} · ${file.fileName} · ${preview.rowCount} 行${preview.quotes.length ? ` · 报价 ${preview.quotes.length} 条` : ''}`,
-        staffName: session.staff.displayName,
-      });
-      await invalidate();
-      toast({ tone: 'success', title: r.replayed ? '这个文件之前已经这样导入过' : resultTitle(r.import), body: r.import.fileName });
-      reset();
-      setResult(r.import);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '导入结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要改了文件再导入。' });
-        reset();
-      } else if (e instanceof ErpPendingStoreError) setError(`${e.message} 文件较大时也可以拆成几份分批导入。`);
-      else setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    await write<{ import: MaterialImportResult; replayed: boolean }>({
+      type: 'erp_import',
+      url: '/api/inventory/material-imports',
+      body: {
+        ...body(preview.overwriteOld, preview.codeChoice),
+        confirmReplace: confirmed,
+        submitQuotes: preview.quotes.length > 0 && submitQuotes,
+        repeatOf: repeatable && repeatConfirmed ? preview.duplicateOf!.id : null,
+      },
+      summary: `物料${preview.mode === 'replace' ? `（全部覆盖${repeatable ? '，同一个文件再写一次' : ''}）` : ''} · ${file.fileName} · ${preview.rowCount} 行${preview.quotes.length ? ` · 报价 ${preview.quotes.length} 条` : ''}`,
+      ok: async (r) => {
+        await invalidate();
+        toast({ tone: 'success', title: r.replayed ? '这个文件之前已经这样导入过' : resultTitle(r.import), body: r.import.fileName });
+        setResult(r.import);
+      },
+    });
   };
 
   return (
     <>
       <PageHeader
         dateMode="calendar"
-        title={
-          <span className="flex items-center gap-2.5">
-            <Link to={MATERIAL_ARCHIVE_PATH} className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回 SKU 维护">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            SKU 物料信息导入
-          </span>
-        }
+        title={<BackTitle to={MATERIAL_ARCHIVE_PATH} back="返回 SKU 维护" title="SKU 物料信息导入" />}
         subtitle="一张表导入物品资料和供应商报价：先选方式再预览；有问题的行会提醒，可以只导入没问题的，或取消导入。同一个文件追加只写一次，全部覆盖多确认一次可以再写"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -170,15 +142,7 @@ export function MaterialImportPage() {
           <ErpPendingPanel types={['erp_import']} className="space-y-2" onFound={() => void invalidate()} />
           <section className="space-y-3 rounded-lg border border-line bg-card p-5 shadow-card">
             <div className="flex flex-wrap items-center gap-3">
-              <a
-                href={TEMPLATE_URL}
-                download="SKU物料信息导入模板.xlsx"
-                className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
-                data-testid="material-import-template"
-              >
-                <Download className="size-4" />
-                下载模板
-              </a>
+              <SheetLink href={TEMPLATE_URL} download="SKU物料信息导入模板.xlsx" testId="material-import-template" />
               <span className="text-[12.5px] text-ink-3">SCM 商品分类明细的样式，后面几列是供应商报价（选填）；带两行示例，导入前删掉</span>
             </div>
             <p className="text-[12.5px] leading-relaxed text-ink-3">
@@ -203,23 +167,7 @@ export function MaterialImportPage() {
                 ? '追加：只建表里的新编码，编码已有的跳过；原物品编号已有的，预览后会问你要不要覆盖（改成新编号、按表更新），不覆盖就跳过。'
                 : '全部覆盖：只保留这次导入的物料——编码已有的按表更新，原物品编号对上的改成新编号，表里没有的物料停用（有库存流水，不能删；停用后档案里默认看不到，要用再启用）。已有出入库的物料不改库存单位。'}
             </p>
-            <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
-              <FileUp className="size-5 text-ink-3" />
-              <span className="font-semibold">{file ? `${file.fileName}（${file.encoding}）` : '选择 CSV 或 Excel 文件'}</span>
-              <input
-                type="file"
-                accept=".csv,.xlsx,text/csv"
-                className="sr-only"
-                aria-label="选择导入文件"
-                disabled={busy === 'preview' || busy === 'apply'}
-                onClick={(e) => {
-                  // 取消以后再选同一个文件也要读（不清的话浏览器不报「换了文件」）
-                  e.currentTarget.value = '';
-                }}
-                onChange={(e) => void choose(e.target.files?.[0])}
-                data-testid="material-import-file"
-              />
-            </label>
+            <ImportFilePicker file={file} busy={busy} onPick={choose} label="选择导入文件" csvFirst repick testId="material-import-file" />
             {preview && !preview.needsCodeChoice && (
               <ImportProblems
                 title={`有 ${preview.failed.length} 行有问题，不会导入`}
@@ -364,20 +312,7 @@ export function MaterialImportPage() {
 
           {result && <ResultCard r={result} />}
 
-          <section>
-            <h2 className="mb-2 text-[13px] font-bold text-ink-2">导入记录</h2>
-            {history.isPending ? (
-              <Skeleton className="h-24" />
-            ) : !history.data?.length ? (
-              <EmptyState art="calm" title="还没有导入过物料" className="rounded-lg border border-dashed border-line-strong py-6" />
-            ) : (
-              <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card">
-                {history.data.map((h) => (
-                  <HistoryRow key={h.id} h={h} />
-                ))}
-              </ul>
-            )}
-          </section>
+          <ImportHistory query={history} empty="还没有导入过物料" row={(h) => <HistoryRow key={h.id} h={h} />} />
         </div>
       </div>
     </>

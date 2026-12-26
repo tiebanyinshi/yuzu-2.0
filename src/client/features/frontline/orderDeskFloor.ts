@@ -3,18 +3,14 @@
 //   · 只管还没选桌、或点给手牌 / 房号时列哪一层的菜；选了桌照桌所在的分区列（跟着桌走）。不改下单规则，服务端照旧按桌核对；
 //   · 本机存不了（无痕窗口、存储关了）就当没选：列全部楼层，不报错。
 
+import { readPref, savePref } from './devicePref';
 import { useEffect, useState } from 'react';
 
 const keyOf = (storeId: number) => `yuzu.orderDesk.floor.${storeId}`;
 
 function read(storeId: number): number | null {
-  try {
-    const raw = localStorage.getItem(keyOf(storeId));
-    const id = raw === null ? NaN : Number(raw);
-    return Number.isSafeInteger(id) && id > 0 ? id : null;
-  } catch {
-    return null;
-  }
+  const id = Number(readPref(keyOf(storeId)));
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 /** 本机楼层（分区编号；null 为全部楼层）与改它的办法 */
@@ -22,12 +18,7 @@ export function useDeviceFloor(storeId: number): [number | null, (id: number | n
   const [floor, setFloor] = useState<number | null>(() => read(storeId));
   useEffect(() => setFloor(read(storeId)), [storeId]);
   const set = (id: number | null) => {
-    try {
-      if (id === null) localStorage.removeItem(keyOf(storeId));
-      else localStorage.setItem(keyOf(storeId), String(id));
-    } catch {
-      // 存不了：这一次照样按选的列，下次打开回到全部楼层
-    }
+    savePref(keyOf(storeId), id === null ? null : String(id)); // 存不了：这一次照样按选的列，下次打开回到全部楼层
     setFloor(id);
   };
   return [floor, set];

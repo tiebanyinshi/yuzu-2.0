@@ -298,7 +298,8 @@ export function birthdayIn(year: number, monthDay: string): string {
   return `${year}-${md}`;
 }
 
-const monthEndOf = (date: string) => {
+/** 这一天所在月份的最后一天 */
+export const monthEndOf = (date: string) => {
   const [y, m] = [Number(date.slice(0, 4)), Number(date.slice(5, 7))];
   const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
   return shiftDate(next, -1);

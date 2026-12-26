@@ -20,6 +20,7 @@ import { useToast } from '../../components/Toast';
 import { Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { InspectRules, OvernightRules, RoomPriceRules, VipQueueRules, fromPriceDraft, fromQueueDraft, toPriceDraft, toQueueDraft, type PriceDraft, type QueueDraft } from './RoomCenterRulesExtra';
 import { RoomAutoArrangeBatchDialog } from './RoomAutoArrangeBatchDialog';
+import { optionList } from './formParts';
 
 const KEY = ['admin', 'room-center-rules'] as const;
 
@@ -254,11 +255,7 @@ export function RoomBillingRulesCard() {
                 data-testid="rc-rule-fee-add"
               >
                 <option value="">{freeTypes.length ? '＋ 加一种业态' : '业态都设过了'}</option>
-                {freeTypes.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
+                {optionList(freeTypes, (t) => [t, t])}
               </Select>
             </div>
             <p className="text-[12.5px] text-ink-3">
@@ -289,12 +286,7 @@ export function RoomBillingRulesCard() {
                     <Field label="计费项目（每小时价）">
                       <Select value={f.feeItemId ?? ''} onChange={(e) => setFee(i, { feeItemId: e.target.value ? Number(e.target.value) : null })} data-testid="rc-rule-fee-item">
                         <option value="">选一个项目</option>
-                        {items.map((it) => (
-                          <option key={it.id} value={it.id}>
-                            {it.catalogCode ? `${it.catalogCode} ` : ''}
-                            {it.name} · {formatYuan(it.price)}/小时
-                          </option>
-                        ))}
+                        {optionList(items, (it) => [it.id, `${it.catalogCode ? `${it.catalogCode} ` : ''}${it.name} · ${formatYuan(it.price)}/小时`])}
                       </Select>
                     </Field>
                     <Field label="起步（分钟）">
@@ -302,11 +294,7 @@ export function RoomBillingRulesCard() {
                     </Field>
                     <Field label="计费单位">
                       <Select value={f.stepMinutes} onChange={(e) => setFee(i, { stepMinutes: Number(e.target.value) })} data-testid="rc-rule-fee-step">
-                        {ROOM_FEE_STEP_OPTIONS.map((m) => (
-                          <option key={m} value={m}>
-                            {m} 分钟
-                          </option>
-                        ))}
+                        {optionList(ROOM_FEE_STEP_OPTIONS, (m) => [m, `${m} 分钟`])}
                       </Select>
                     </Field>
                     <Field label="封顶（元）" hint={item ? undefined : '空 = 不封顶'}>
@@ -425,12 +413,7 @@ export function RoomArrangeRulesCard() {
               data-testid="rc-rule-wormhole-fee"
             >
               <option value="">不收费</option>
-              {items.map((it) => (
-                <option key={it.id} value={it.id}>
-                  {it.catalogCode ? `${it.catalogCode} ` : ''}
-                  {it.name} · {formatYuan(it.price)}
-                </option>
-              ))}
+              {optionList(items, (it) => [it.id, `${it.catalogCode ? `${it.catalogCode} ` : ''}${it.name} · ${formatYuan(it.price)}`])}
             </Select>
           </Field>
         </div>

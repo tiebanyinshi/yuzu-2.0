@@ -65,6 +65,7 @@ import { ctxOf, type Actor, type Deps } from '../lib/context';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { parse, positiveCents } from '../lib/validate';
 import { loadVipLockerRules } from '../modules/vip-lockers';
+import { businessDateOf } from '@shared/business-date';
 import { loadSettings } from '../modules/settings';
 import { loadDiningRules } from '../modules/dining';
 import { assertLineVoidPermission, canEnterLineVoid } from '../modules/dining-v8117';
@@ -78,6 +79,7 @@ import { abandonAuthQuick, ApproverCredentials, authenticateApprover, authQuickS
 import { subjectOf } from './role-permissions';
 import { assertStaffManageTarget } from '../modules/staff';
 import { runningFeeRun } from '../modules/room-fee-runs-core';
+import { lotsEnabled } from '../modules/wallet-lots';
 
 const tagCode = z.string('请输入牌号').transform(normalizeTagCode).pipe(z.string().regex(TAG_CODE_PATTERN, '牌号格式不正确'));
 
@@ -549,6 +551,7 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       throw new AppError(403, 'AUTH_NOT_ALLOWED', `「${approver.displayName}」的岗位不能授权${rule.approverText}`);
     }
     if (selfDiscount(input.purpose, req.actor.id, approver)) throw selfDiscountError();
+    if (input.purpose === 'member_refund' && selfRefund(req.actor.id, approver) && (await lotRulesOn(deps))) throw selfRefundError();
     if (input.purpose === 'line_discount') await assertLineDiscountApprover(sql, approver, scope as LineDiscountScope);
     if (input.purpose === 'checkout_discount') await assertCompApprover(sql, approver, (scope as DiscountScope).amount, 403);
     const grant = await sql.begin(async (tx) => {
@@ -571,7 +574,8 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/auth/approvers', { preHandler: guard() }, async (req) => {
     const { purpose } = parse(Purpose, req.query);
     if (!QUICK_AUTH_ENABLED) return []; // 快捷授权关着（CQ4，8.3.50）：没有可点选的人
-    const excludeSelf = selfDiscount(purpose, req.actor.id, { id: req.actor.id, role: req.actor.role });
+    const me = { id: req.actor.id, role: req.actor.role };
+    const excludeSelf = selfDiscount(purpose, req.actor.id, me) || (purpose === 'member_refund' && selfRefund(req.actor.id, me) && (await lotRulesOn(deps)));
     return listApprovers(sql, PURPOSE_RULES[purpose].approver, excludeSelf ? req.actor.id : null);
   });
   // 店主给一位员工生成 / 重置授权密码（当场显示一次）、收回；绑 / 解绑权限卡；作废没回音的那一次。
@@ -632,6 +636,14 @@ interface LockedGrant {
 const selfDiscount = (purpose: GrantPurpose, requestedBy: number, approver: { id: number; role: Role }) =>
   (purpose === 'checkout_discount' || purpose === 'company_charge') && approver.id === requestedBy && approver.role !== 'owner';
 const selfDiscountError = () => new AppError(403, 'AUTH_SELF_NOT_ALLOWED', '优惠 / 免单、公司承担不能由收银的本人授权，请另一位值班经理、店总或店主授权');
+
+/** 新的退款规则启用以后，自己发起的退储值不能自己授权，店主除外（CZT17）；没启用时照旧可以 */
+const selfRefund = (requestedBy: number, approver: { id: number; role: Role }) => Number(approver.id) === requestedBy && approver.role !== 'owner';
+const selfRefundError = () => new AppError(403, 'AUTH_SELF_NOT_ALLOWED', '你发起的退储值不能自己授权，请另一位店总或店主授权');
+async function lotRulesOn({ sql, config }: Deps): Promise<boolean> {
+  const settings = await loadSettings(sql);
+  return lotsEnabled(settings, businessDateOf(new Date(), config.timezone, settings.businessDayStartHour));
+}
 
 /** 锁定授权并做通用核对：存在、用途一致、本人申请、未用过、未过期、授权人仍在职且仍有授权权限 */
 async function lockGrant(tx: Tx, grantId: string, purpose: GrantPurpose, actor: Actor): Promise<LockedGrant> {
@@ -914,10 +926,15 @@ export async function consumeTicketGrant(
 
 /**
  * 在退储值的事务里核销一次授权（会员一行锁住之后）：授权必须覆盖这位会员、这个本金（金额改了要重新授权）。
- * 店主、店总自己办时，授权人可以就是本人（再输一次自己的密码确认）
+ * 店主、店总自己办时，授权人可以就是本人（再输一次自己的密码确认）；新的退款规则启用以后（otherApprover）店总不行，店主照旧
  */
-export async function consumeMemberRefundGrant(tx: Tx, opts: { grantId: string; actor: Actor; scope: MemberRefundScope; usedRef: string }): Promise<{ approverId: number; approverName: string }> {
+export async function consumeMemberRefundGrant(
+  tx: Tx,
+  opts: { grantId: string; actor: Actor; scope: MemberRefundScope; usedRef: string; otherApprover?: boolean },
+): Promise<{ approverId: number; approverName: string }> {
   const g = await lockGrant(tx, opts.grantId, 'member_refund', opts.actor);
+  // 启用前一刻签发、启用以后才用的，在这里拦
+  if (opts.otherApprover && selfRefund(opts.actor.id, { id: g.approvedBy, role: g.role })) throw selfRefundError();
   const s = g.scope as MemberRefundScope;
   if (s.memberId !== opts.scope.memberId || s.amount !== opts.scope.amount) {
     throw unprocessable('GRANT_SCOPE', `授权的是退储值 ${formatYuan(s.amount)}，与这次退的 ${formatYuan(opts.scope.amount)}（或会员）不一致，请按当前内容重新授权`);

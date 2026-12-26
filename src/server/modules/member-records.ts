@@ -14,7 +14,7 @@ import type { Deps } from '../lib/context';
 import { csvReply, toCsv } from '../lib/csv';
 import { badRequest } from '../lib/errors';
 import { idParam, parse } from '../lib/validate';
-import { listLedger } from './ledger';
+import { listLedger, withRechargeInvoices } from './ledger';
 import { getMember } from './members';
 
 const RecordsQuery = z
@@ -68,7 +68,7 @@ export async function memberRecords(db: Db, memberId: number, raw: unknown): Pro
   const q = parse(RecordsQuery, raw);
   await getMember(db, memberId);
   const rows = await listLedger(db, { memberId, types: q.types, from: q.from ?? undefined, to: q.to ?? undefined, limit: MAX_RECORD_ROWS + 1 });
-  return { ...q, rows: rows.slice(0, MAX_RECORD_ROWS), totals: await totalsOf(db, memberId, q), truncated: rows.length > MAX_RECORD_ROWS };
+  return { ...q, rows: await withRechargeInvoices(db, rows.slice(0, MAX_RECORD_ROWS)), totals: await totalsOf(db, memberId, q), truncated: rows.length > MAX_RECORD_ROWS };
 }
 
 const signed = (cents: number) => (cents < 0 ? '-' : '') + formatAmount(cents);

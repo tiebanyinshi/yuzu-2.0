@@ -1,31 +1,14 @@
 // 迁移 1024（店主 2026-12-18 RF135「只给娱乐部」）：娱乐部开轰趴房、棋牌房这些开单即占用的房。
 // 升级、回滚、再升级：只给娱乐部两个岗位加「客房入住、退房」，康美部不加；店主改过的别的权限、1024 以后另加的不动；日志只记加上的。
-import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql, runRollback, positionLogsSince, lastPositionLogId } from './helpers';
 
 const FILE = '1024_ent_room_operate.sql';
 const NOTE = '娱乐部开开单即占用的房（店主 2026-12-18 RF135，迁移 1024）';
-let sql: Sql;
+const sql = upgradeSql();
 
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
-
-async function rollback() {
-  const text = await readFile(new URL('../docs/rollback/1024_ent_room_operate.down.sql', import.meta.url), 'utf8');
-  const conn = await sql.reserve();
-  try {
-    await conn.unsafe(text);
-  } finally {
-    conn.release();
-  }
-}
+const rollback = () => runRollback(sql, '1024_ent_room_operate');
 
 /** 有「客房入住、退房」的娱乐部、康美部岗位（前厅、总经办本来就有，不看） */
 const holders = async () =>
@@ -36,13 +19,9 @@ const holders = async () =>
       ORDER BY position_key`
   ).map((r) => r.positionKey);
 
-const logsSince = async (id: number) =>
-  (
-    await sql<{ positionKey: string; detail: { added: string[]; removed: string[]; note: string } }[]>`
-      SELECT position_key, detail FROM position_config_log WHERE id > ${id} AND action = 'suggestions' ORDER BY id`
-  ).map((r) => ({ key: r.positionKey, added: r.detail.added, removed: r.detail.removed, note: r.detail.note }));
+const logsSince = (id: number) => positionLogsSince(sql, id);
 
-const lastLogId = async () => (await sql<{ id: number }[]>`SELECT coalesce(max(id), 0)::int AS id FROM position_config_log`)[0]!.id;
+const lastLogId = () => lastPositionLogId(sql);
 
 describe('迁移 1024 · 娱乐部开开单即占用的房', () => {
   it('补跑 1024：娱乐部两个岗位各加一项、康美部不加；已有的不重复、日志只记加上的；店主改过的别的权限不动；回滚只撤 1024 加的，再升级照样加回', async () => {

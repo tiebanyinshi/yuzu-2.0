@@ -7,6 +7,7 @@ import { Link } from 'react-router';
 import { ChevronDown, ChevronUp, RefreshCw, Sparkles } from 'lucide-react';
 import type { AiCompanyFacts, AiDailyFacts, AiSummaryResponse, AiSummaryView } from '@shared/ai';
 import { api, ApiError, errorMessage, shouldRetryQuery } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useReportScope } from '../../lib/reportScope';
 import { formatDateTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
@@ -59,7 +60,7 @@ export function AiSummaryCard() {
   const toast = useToast();
   const status = useAiStatus();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const rules = status.data?.rules;
   const on = !rules || (rules.enabled && rules.dailySummary);
   const key = ['ai', 'summary', scope.merged] as const;
@@ -77,15 +78,10 @@ export function AiSummaryCard() {
   const s = q.data?.summary ?? null;
   const regenerate = async () => {
     if (!q.data) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       const r = await api.post<AiSummaryResponse>('/api/ai/summaries/regenerate', { date: q.data.date, ...(scope.merged ? { scope: 'all' } : {}) });
       qc.setQueryData(key, r);
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const note = aiModeNote(status.data);
   return (

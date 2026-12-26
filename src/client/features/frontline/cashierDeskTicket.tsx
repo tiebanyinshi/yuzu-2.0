@@ -7,9 +7,9 @@
 // 8.3.32（I16）门票打折 / 赠送 / 改价 / 恢复原价也在这一问里，要写原因；店主 2026-12-04 CQ7：下限不按岗位设，8.3.45 起写原因就打、不用当场授权；
 //   打过折的门票结账时记成那一行的单项折扣。恢复原价在这一问里，或操作记录里点「撤销」。
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ticketPrice, ticketTierLabel } from '@shared/checkout';
-import type { FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
+import type { VisitDetail } from '@shared/frontdesk';
 import { TICKET_AUTH_ENABLED, type TicketDowngradeGrantRequest } from '@shared/grants';
 import { discountedAmount, rateLabel } from '@shared/line-discount';
 import { formatYuan, parseYuan } from '@shared/money';
@@ -17,9 +17,10 @@ import { ticketExtraOf } from '@shared/ticket-pick';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useCan, useReasons, useSession } from '../../lib/session';
-import { useFrontdeskOp } from '../frontdesk/pending';
 import { useBoard } from '../frontdesk/queries';
 import type { Ask } from './cashierDeskModel';
+import { askWhy } from './cashierDeskReason';
+import { useVisitOp } from './visitOps';
 
 type Draft = { visitId: number; tagCode: string; from: number; delta: number; reason: string; saved: number };
 /** 门票打折：this 一笔（rate 按折扣、否则按改的价；0 = 赠送） */
@@ -42,28 +43,11 @@ export function useTicketDowngrade(o: {
   const session = useSession();
   const staffName = session.staff.displayName;
   const visitId = o.v?.id ?? null;
-  const pick = (found: Extract<FrontdeskOpLookup, { found: true }>) => ('visit' in found ? found.visit : null);
-  const downOp = useFrontdeskOp<VisitDetail>({ type: 'ticket_downgrade', visitId, staffName, pick });
-  const revokeOp = useFrontdeskOp<VisitDetail>({ type: 'ticket_downgrade_revoke', visitId, staffName, pick });
-  const discOp = useFrontdeskOp<VisitDetail>({ type: 'ticket_discount', visitId, staffName, pick });
-  const restoreOp = useFrontdeskOp<VisitDetail>({ type: 'ticket_discount_revoke', visitId, staffName, pick });
+  const downOp = useVisitOp('ticket_downgrade', visitId, staffName, '门票没降成');
+  const revokeOp = useVisitOp('ticket_downgrade_revoke', visitId, staffName, '降档没撤销成');
+  const discOp = useVisitOp('ticket_discount', visitId, staffName, '门票没打成折');
+  const restoreOp = useVisitOp('ticket_discount_revoke', visitId, staffName, '门票没恢复原价');
   const [draft, setDraft] = useState<Draft | null>(null);
-  useEffect(() => {
-    if (downOp.state.phase === 'error') toast({ tone: 'error', title: '门票没降成', body: downOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [downOp.state]);
-  useEffect(() => {
-    if (revokeOp.state.phase === 'error') toast({ tone: 'error', title: '降档没撤销成', body: revokeOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revokeOp.state]);
-  useEffect(() => {
-    if (discOp.state.phase === 'error') toast({ tone: 'error', title: '门票没打成折', body: discOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [discOp.state]);
-  useEffect(() => {
-    if (restoreOp.state.phase === 'error') toast({ tone: 'error', title: '门票没恢复原价', body: restoreOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [restoreOp.state]);
 
   const submit = async (d: Draft, grantId: string | null) => {
     setDraft(null);
@@ -99,7 +83,7 @@ export function useTicketDowngrade(o: {
 
   /** 恢复原价（id：门票上有效的那条打折） */
   const restore = async (x: VisitDetail, id: number, what: string) => {
-    const reason = await askReason('门票恢复原价', `「${what}」恢复原价，为什么？（会记进操作记录）`, ['打错了', '客人不要了']);
+    const reason = await askWhy(o.askFor, toast, { title: '门票恢复原价', prompt: `「${what}」恢复原价，为什么？（会记进操作记录）`, placeholder: '原因', picks: ['打错了', '客人不要了'] });
     if (!reason) return;
     const done = await restoreOp.submit((key) => ({
       url: `/api/frontdesk/visits/${x.id}/ticket-discount/revoke`,
@@ -113,13 +97,6 @@ export function useTicketDowngrade(o: {
       o.refreshTeam([x.id]);
       toast({ tone: 'success', title: `${x.tag.code} 门票恢复原价了` });
     }
-  };
-
-  /** 问原因（至少 2 个字）；取消或太短返回空 */
-  const askReason = async (title: string, prompt: string, picks: readonly string[]) => {
-    const r = (await o.askFor({ title, prompt, placeholder: '原因', options: picks.map((p) => ({ label: p, value: p })) }))?.trim() ?? '';
-    if (r && r.length < 2) toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
-    return r.length >= 2 ? r : '';
   };
 
   /** 打折 / 赠送 / 改价：问折扣或价钱、原因，超了自己那一档的下限先请经理授权 */
@@ -149,11 +126,12 @@ export function useTicketDowngrade(o: {
       final = p;
     }
     if (final >= list) return toast({ tone: 'error', title: `折后价要比原价 ${formatYuan(list)} 低` });
-    const reason = await askReason(
-      how === 'free' ? '门票赠送' : how === 'rate' ? '门票打折' : '门票改价',
-      `手牌 ${x.tag.code} 门票收 ${formatYuan(final)}，为什么？（会记进操作记录）`,
-      discountReasons,
-    );
+    const reason = await askWhy(o.askFor, toast, {
+      title: how === 'free' ? '门票赠送' : how === 'rate' ? '门票打折' : '门票改价',
+      prompt: `手牌 ${x.tag.code} 门票收 ${formatYuan(final)}，为什么？（会记进操作记录）`,
+      placeholder: '原因',
+      picks: discountReasons,
+    });
     if (!reason) return;
     const d: DiscDraft = { visitId: x.id, tagCode: x.tag.code, name: t.name, list, final, rate, reason: reason.slice(0, 64) };
     await submitDisc(d);
@@ -192,17 +170,13 @@ export function useTicketDowngrade(o: {
     if (how === 'restore' && cur) return restore(x, cur.id, `门票${cur.mode === 'free' ? '赠送' : cur.mode === 'rate' ? rateLabel(cur.rate ?? 100) : '改价'}`);
     if (how === 'rate' || how === 'free' || how === 'price') return discount(x, how);
     if (how !== 'down') return;
-    const reason =
-      (
-        await o.askFor({
-          title: '降一档',
-          prompt: `${x.tag.code} 门票从 ${t.tierLabel} 降到 ${ticketTierLabel(t.segments - 1)}，为什么？（会记进操作记录）`,
-          placeholder: '降档原因',
-          options: downgradeReasons.map((r) => ({ label: r, value: r })),
-        })
-      )?.trim() ?? '';
+    const reason = await askWhy(o.askFor, toast, {
+      title: '降一档',
+      prompt: `${x.tag.code} 门票从 ${t.tierLabel} 降到 ${ticketTierLabel(t.segments - 1)}，为什么？（会记进操作记录）`,
+      placeholder: '降档原因',
+      picks: downgradeReasons,
+    });
     if (!reason) return;
-    if (reason.length < 2) return toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
     const delta = (t.segmentsDelta ?? 0) - 1;
     const d: Draft = { visitId: x.id, tagCode: x.tag.code, from: t.segments, delta, reason: reason.slice(0, 100), saved: t.amount - lower };
     // 店主 2026-12-04「免票和降档也放开」：8.3.50 起（TICKET_AUTH_ENABLED 关着）写原因就降
@@ -213,20 +187,8 @@ export function useTicketDowngrade(o: {
   /** 操作记录里点「撤销」：门票上有效的那条打折就恢复原价，否则撤销最近降的那一档（都要写原因） */
   const revoke = async (id: number, what: string) => {
     if (o.v && o.v.ticket?.discount?.id === id) return restore(o.v, id, what);
-    const reason =
-      (
-        await o.askFor({
-          title: '撤销门票降档',
-          prompt: `撤销「${what}」，为什么？（会记进操作记录）`,
-          placeholder: '撤销原因',
-          options: [
-            { label: '降错了', value: '降错了' },
-            { label: '客人没超时', value: '客人没超时' },
-          ],
-        })
-      )?.trim() ?? '';
+    const reason = await askWhy(o.askFor, toast, { title: '撤销门票降档', prompt: `撤销「${what}」，为什么？（会记进操作记录）`, placeholder: '撤销原因', picks: ['降错了', '客人没超时'] });
     if (!reason) return;
-    if (reason.length < 2) return toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
     const v = o.v;
     const done = await revokeOp.submit((key) => ({
       url: `/api/frontdesk/ticket-downgrades/${id}/revoke`,

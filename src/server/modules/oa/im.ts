@@ -32,16 +32,17 @@ import {
   type ImRole,
   type ImSent,
 } from '@shared/oa-im';
-import { isUniqueViolation, type Db, type Fragment, type Tx } from '../../db';
+import type { Db, Fragment, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { idParam, parse } from '../../lib/validate';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { replyOnce } from '../../lib/replies';
+import { onDuplicate } from '../../lib/duplicate';
 import { attachmentsOf, bindAttachments, registerAttachmentRef } from './attachments';
 import { avatarUrls } from './avatars';
-import { erpOpAbandoned } from '../erp-ops';
 import { notify, registerNotificationVisibility } from './notifications';
 import { NOT_EMPLOYEE_ROLES } from './org';
 
@@ -530,16 +531,9 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
     const { clientKey, ...rest } = input;
     const hash = hashRequest({ ...rest, memberIds: [...new Set(rest.memberIds)].sort((a, b) => a - b), staffId: me });
     const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean }> => {
-      await lockOpKey(tx, clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_im_group' || seen.requestHash !== hash || Number(seen.staffId) !== me) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新建群');
-        }
-        return { id: Number(seen.refId), replayed: true };
-      }
-      await assertNotFenced(tx, clientKey, 'oa_im_group', erpOpAbandoned);
+      const op = { key: clientKey, type: 'oa_im_group', requestHash: hash, staffId: me } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新建群', sameStaff: true });
+      if (done !== null) return { id: done, replayed: true };
       // 先拿成员同步锁：读在职名单与写成员之间，别人办不了这几个人的离职（Codex 审查 ae2d4b6）
       await lockMembershipSync(tx);
       await assertActorOnDuty(tx, me);
@@ -555,11 +549,10 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
         INSERT INTO oa_im_members (conversation_id, staff_id, role)
         SELECT ${convId}, x, CASE WHEN x = ${me} THEN 'owner' ELSE 'member' END FROM unnest(${[me, ...others]}::bigint[]) AS t(x)`;
       await insertMessage(tx, convId, me, { kind: 'system', body: `${req.actor.displayName}创建了群聊「${input.name}」` });
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${clientKey}, 'oa_im_group', ${hash}, ${convId}, ${me})`;
+      await saveErpOp(tx, op, convId);
       return { id: convId, replayed: false };
     });
-    reply.code(out.replayed ? 200 : 201);
-    return out;
+    return replyOnce(reply, out);
   });
 
   app.get('/api/oa/im/conversations/:id', { preHandler: auth }, async (req): Promise<ImConversationDetail> => detailOf(sql, parse(idParam, req.params).id, req.actor.id));
@@ -599,13 +592,10 @@ export function registerOaImRoutes(app: FastifyInstance, { sql }: Deps) {
     const { id } = parse(idParam, req.params);
     const input = parse(SendInput, req.body);
     let out: { id: number; replayed: boolean };
-    try {
-      out = await sql.begin((tx) => send(tx, req.actor, id, input));
-    } catch (error) {
-      // 同一个编号同时发到了两个会话（另一个先插进去了）
-      if (isUniqueViolation(error, 'oa_im_messages_sender_id_client_key_key')) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一条消息，请刷新后重新发送');
-      throw error;
-    }
+    // 同一个编号同时发到了两个会话（另一个先插进去了）
+    out = await sql
+      .begin((tx) => send(tx, req.actor, id, input))
+      .catch(onDuplicate({ oa_im_messages_sender_id_client_key_key: () => conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一条消息，请刷新后重新发送') }));
     reply.code(out.replayed ? 200 : 201);
     return { message: await one(out.id), replayed: out.replayed };
   });

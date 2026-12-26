@@ -3,10 +3,10 @@
  * 照 demo 的做法：流程里缺什么就在命令栏上面出一块问一句——选一项（数字键 / ↑↓ + 回车）或敲一句，回车确定，Esc 取消，不弹窗。
  * 发卡台先用；收银台里那一份等这一页稳定后换成这里的。
  */
-import { useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type SetStateAction } from 'react';
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
-import { noKeys } from '../../lib/keysMode';
+import { autoFocusOn, noKeys } from '../../lib/keysMode';
 
 export type AskOpt = { label: string; sub?: string; value: string };
 export type Ask = {
@@ -142,6 +142,39 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   return { ask, cur, text, askFor, done, enter, onInput, restore, onInputKey, onWindowKey, typeIn };
 }
 
+/** 焦点不在输入框时敲的字接进输入框、退格删末一个：页面全页按键的最后一步，前面的键都没认才到这里。onType 是敲了字另外要做的（例如放掉选中的那一行） */
+export function typeIntoInput(e: KeyboardEvent, inputRef: RefObject<HTMLInputElement | null>, setText: Dispatch<SetStateAction<string>>, max: number, onType?: () => void) {
+  if (e.target === inputRef.current) return;
+  if (e.key.length === 1) {
+    e.preventDefault();
+    inputRef.current?.focus();
+    setText((t) => (t + e.key).slice(0, max));
+    onType?.();
+  } else if (e.key === 'Backspace') {
+    e.preventDefault();
+    setText((t) => t.slice(0, -1));
+  }
+}
+
+/** 问句里的一个选项：序号、名字和一行小字（children 换成别的画法）；on 是回车会选的那一项 */
+export function AskOption({ n, o, on, onPick, className, children }: { n: number; o: AskOpt; on: boolean; onPick: () => void; className?: string; children?: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onPick}
+      className={cn('flex min-h-9 items-center gap-2 rounded-[10px] border px-3 py-1 text-left text-[13px]', on ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2', className)}
+    >
+      <span className="num text-ink-3">{n}</span>
+      {children ?? (
+        <span>
+          <span className="block font-semibold">{o.label}</span>
+          {o.sub && <span className="block text-[12px] text-ink-3">{o.sub}</span>}
+        </span>
+      )}
+    </button>
+  );
+}
+
 /** 问一句的那一块：标题、一句说明、带序号的选项 */
 export function AskPanel({ kit, className }: { kit: ReturnType<typeof useAsk>; className?: string }) {
   const { ask, cur, text, done } = kit;
@@ -191,24 +224,92 @@ export function AskPanel({ kit, className }: { kit: ReturnType<typeof useAsk>; c
       {!!ask.options?.length && (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {ask.options.slice(0, 9).map((o, i) => (
-            <button
-              key={o.value}
-              type="button"
-              onClick={() => done(o.value)}
-              className={cn(
-                'tap relative flex min-h-9 touch-manipulation items-center gap-2 rounded-[10px] border px-3 py-1 text-left text-[13px]',
-                i === cur && !text ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2',
-              )}
-            >
-              <span className="num text-ink-3">{i + 1}</span>
-              <span>
-                <span className="block font-semibold">{o.label}</span>
-                {o.sub && <span className="block text-[12px] text-ink-3">{o.sub}</span>}
-              </span>
-            </button>
+            <AskOption key={o.value} n={i + 1} o={o} on={i === cur && !text} onPick={() => done(o.value)} className="tap relative touch-manipulation" />
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * 页面底部那一行输入框（整页只有这一个）：左边小块写现在输的是什么；就地问一句开着时框里的字、按键归它（keys 是包了一层的问句，
+ * 例如 deskDigitPick；不给就直接交给 useAsk），没在问时框里的字归页面。用例按 `<id>-input`、`<id>-input-label` 找它。
+ */
+export function DeskInput({
+  id,
+  kit,
+  keys = kit,
+  inputRef,
+  label,
+  labelClass = 'shrink-0',
+  boxClass = 'h-14',
+  text,
+  onText,
+  placeholder,
+  name,
+  children,
+}: {
+  id: string;
+  kit: ReturnType<typeof useAsk>;
+  keys?: { onInput: (value: string) => void; onInputKey: (e: ReactKeyboardEvent<HTMLInputElement>) => unknown };
+  inputRef: RefObject<HTMLInputElement | null>;
+  label: ReactNode;
+  labelClass?: string;
+  boxClass?: string;
+  text: string;
+  onText: (value: string) => void;
+  placeholder: string;
+  /** 没在问的时候这个框念作什么（aria-label） */
+  name: string | undefined;
+  /** 框右边的一小句（正在提交、改完是多少……） */
+  children?: ReactNode;
+}) {
+  return (
+    <div className={cn('flex items-center gap-3 rounded-[14px] border bg-card px-4', boxClass, kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
+      <span className={cn('rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2', labelClass)} data-testid={`${id}-input-label`}>
+        {label}
+      </span>
+      <input
+        ref={inputRef}
+        autoFocus={autoFocusOn()}
+        value={kit.ask ? kit.text : text}
+        onChange={(e) => (kit.ask ? keys.onInput(e.target.value) : onText(e.target.value))}
+        onKeyDown={(e) => void keys.onInputKey(e)}
+        placeholder={placeholder}
+        aria-label={kit.ask ? kit.ask.title : name}
+        autoComplete="off"
+        className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
+        data-testid={`${id}-input`}
+      />
+      {children}
+    </div>
+  );
+}
+
+/** 按钮等于按那个键：接着由页面的全页按键处理 */
+export const pressKey = (key: string) => window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+
+/**
+ * 底部那排快捷键里的一个：键和名字，点了等于按那个键（给了 onClick 照给的做）；暂未开放的淡一点，后面写明。
+ * tone 是字的颜色（没接上、这会儿按不了的更淡）；className 另加的样式（窄屏横着滚的 shrink-0、要外扩点按热区的 tap relative）
+ */
+export function KeyChip({
+  k,
+  tone = k.soon ? 'text-ink-3' : 'text-ink-2',
+  className,
+  ...rest
+}: { k: { key: string; label?: string; name: ReactNode; soon?: boolean }; tone?: string } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      onClick={() => pressKey(k.key)}
+      title={k.soon ? '暂未开放' : undefined}
+      className={cn('flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong', tone, className)}
+      {...rest}
+    >
+      <Kbd>{k.label ?? k.key}</Kbd> {k.name}
+      {k.soon && <span className="text-[12px] font-normal text-ink-4">暂未开放</span>}
+    </button>
   );
 }

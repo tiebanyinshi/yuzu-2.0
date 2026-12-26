@@ -12,6 +12,7 @@ import type { TechnicianAdminView } from '../src/shared/technician-admin';
 import { shiftDate } from '../src/shared/labels';
 import { techLeaveTypeOf } from '../src/server/modules/technician-staff-leave';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let gua: number; // 刮痧 128、60 分钟
@@ -31,13 +32,7 @@ const queue = async () =>
     .map((t) => t.techNo);
 const state = (no: string, action: string, reason?: string) => api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action, ...(reason ? { reason } : {}) });
 const events = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom/events')).body as { id: number; kind: string; techNo: string | null; text: string; undoable?: boolean }[];
-const enter = async () => {
-  tagNo += 1;
-  const code = `W${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('W', ++tagNo), { zone: 'female' })).id;
 const dispatch = async (no: string, startNow: boolean) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', {
     clientKey: randomUUID(),
@@ -58,13 +53,9 @@ const roll = (mode: 'on' | 'off', marks: [string, string][], clientKey: string =
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'W', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { technicianRequired: true, name: '刮痧', category: '理疗', price: 12800, durationMinutes: 60 });
-  expect(item.status).toBe(200);
-  gua = item.body.items.find((i: { name: string }) => i.name === '刮痧').id;
+  gua = await addItem(ctx, { technicianRequired: true, name: '刮痧', category: '理疗', price: 12800, durationMinutes: 60 });
   for (const no of ['01', '02', '03', '04', '05', '06']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', phone: `1380000000${no.slice(1)}` });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', phone: `1380000000${no.slice(1)}` });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   // 撤销调位按点钟「下钟后排到队尾」写的（12.08 以前的默认，TK9）：按保存过原设置的门店

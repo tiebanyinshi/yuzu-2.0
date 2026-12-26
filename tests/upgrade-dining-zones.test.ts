@@ -3,24 +3,16 @@
 //   · 自助开关和原来一样：电子菜单设置里「自助餐」开着、勾了的区才开（第二家店单独设过的用它自己的，没设过的跟本店）；关着的一律不开；
 //   · 桌台、区域打印机、电子菜单设置里原来的数据都不动。全部是合成数据。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql } from './helpers';
 
 const MINE = '924_dining_zones.sql';
 // 建在分区表上的后续迁移（第 3a 批，外键指向 dining_zones）：不能先于 924 执行，旧库里也不放，升级时跟在 924 后面一起补；
 // 1041 删 925 建的表（SM45），同样不能先于 925
 const AFTER_MINE = ['925_menu_category_rules.sql', '926_menu_category_rules_validate.sql', '1041_dish_old_settings_drop.sql'];
 const oldSchema = (f: string) => f !== MINE && !AFTER_MINE.includes(f);
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const zonesOf = async (store: number) => sql<{ name: string; active: boolean; buffet: boolean }[]>`SELECT name, active, buffet FROM dining_zones WHERE store_id = ${store} ORDER BY sort_order, id`;
 

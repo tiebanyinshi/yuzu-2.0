@@ -21,6 +21,7 @@ import { ReasonDialog } from '../../components/ReasonDialog';
 import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Card, Notice, SectionTitle, Skeleton } from '../../components/ui';
 import { GuestMassageAdminCard } from './GuestMassageAdminCard';
+import { GuestMassageDevicesCard } from './GuestMassageDevicesCard';
 
 const POLL_MS = 10_000;
 
@@ -334,6 +335,7 @@ export function RoomTerminalAdminPage() {
             </div>
           </div>
         )}
+        <GuestMassageDevicesCard />
         <GuestMassageAdminCard />
       </div>
 

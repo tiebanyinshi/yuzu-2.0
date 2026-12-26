@@ -71,11 +71,12 @@ const GroupBookingsPage = lazyPage(() => import('./features/frontdesk/GroupBooki
 const PoolDeskPage = lazyPage(() => import('./features/frontline/PoolDeskPage').then((m) => m.PoolDeskPage));
 const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPage').then((m) => m.ScreenDeskPage));
 const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
+const RefundRequestsPage = lazyPage(() => import('./features/refund-approval/RefundRequestsPage').then((m) => m.RefundRequestsPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const ComplaintsPrintPage = lazyPage(() => import('./features/print/ComplaintsPrintPage').then((m) => m.ComplaintsPrintPage));
 const CsReviewsPrintPage = lazyPage(() => import('./features/print/CsReviewsPrintPage').then((m) => m.CsReviewsPrintPage));
 const RoomTerminalPage = lazyPage(() => import('./features/room-terminal/RoomTerminalPage').then((m) => m.RoomTerminalPage));
-const GuestMassagePage = lazyPage(() => import('./features/guest-massage/GuestMassagePage').then((m) => m.GuestMassagePage));
+const GuestMassageDeviceGate = lazyPage(() => import('./features/guest-massage/GuestMassageDeviceGate').then((m) => m.GuestMassageDeviceGate));
 const RoomTerminalAdminPage = lazyPage(() => import('./features/room-terminal/RoomTerminalAdminPage').then((m) => m.RoomTerminalAdminPage));
 const TechnicianAdminPage = lazyPage(() => import('./features/technicians/TechnicianAdminPage').then((m) => m.TechnicianAdminPage));
 const DiningPage = lazyPage(() => import('./features/dining/DiningPage').then((m) => m.DiningPage));
@@ -102,6 +103,7 @@ const LookupPage = lazyPage(() => import('./features/membership/LookupPage').the
 const AdminShell = lazyPage(() => import('./features/admin/AdminShell').then((m) => m.AdminShell));
 const CheckoutPrintPage = lazyPage(() => import('./features/print/CheckoutPrintPage').then((m) => m.CheckoutPrintPage));
 const ContractPrintPage = lazyPage(() => import('./features/print/ContractPrintPage').then((m) => m.ContractPrintPage));
+const MemberRefundPrintPage = lazyPage(() => import('./features/print/MemberRefundPrintPage').then((m) => m.MemberRefundPrintPage));
 const RefundPrintPage = lazyPage(() => import('./features/print/RefundPrintPage').then((m) => m.RefundPrintPage));
 const CupLabelsPrintPage = lazyPage(() => import('./features/print/CupLabelsPrintPage').then((m) => m.CupLabelsPrintPage));
 const PrebillPrintPage = lazyPage(() => import('./features/print/PrebillPrintPage').then((m) => m.PrebillPrintPage));
@@ -145,6 +147,7 @@ const AssetsPage = lazyPage(() => import('./features/assets/AssetsPage').then((m
 const LinenPage = lazyPage(() => import('./features/linen/LinenPage').then((m) => m.LinenPage));
 const CostCardsPage = lazyPage(() => import('./features/cost-cards/CostCardsPage').then((m) => m.CostCardsPage));
 const PettyUsesPage = lazyPage(() => import('./features/expenses/PettyUsesPage').then((m) => m.PettyUsesPage));
+const PlaceLabelsPrintPage = lazyPage(() => import('./features/dept-assets/PlaceLabelsPrintPage').then((m) => m.PlaceLabelsPrintPage));
 const AssetLabelsPrintPage = lazyPage(() => import('./features/assets/AssetLabelsPrintPage').then((m) => m.AssetLabelsPrintPage));
 const ReceivablesPage = lazyPage(() => import('./features/receivables/ReceivablesPage').then((m) => m.ReceivablesPage));
 const InvoicesPage = lazyPage(() => import('./features/invoices/InvoicesPage').then((m) => m.InvoicesPage));
@@ -153,7 +156,17 @@ const BankPage = lazyPage(() => import('./features/bank/BankPage').then((m) => m
 const RequestsPage = lazyPage(() => import('./features/requests/RequestsPage').then((m) => m.RequestsPage));
 const RequestFormPage = lazyPage(() => import('./features/requests/RequestFormPage').then((m) => m.RequestFormPage));
 const RequestSheetImportPage = lazyPage(() => import('./features/requests/RequestSheetImportPage').then((m) => m.RequestSheetImportPage));
-const DeptStockPage = lazyPage(() => import('./features/dept-stock/DeptStockPage').then((m) => m.DeptStockPage));
+const DeptCostPage = lazyPage(() => import('./features/dept-cost/DeptCostPage').then((m) => m.DeptCostPage));
+const DeptCountPage = lazyPage(() => import('./features/dept-count/DeptCountPage').then((m) => m.DeptCountPage));
+const CountPage = lazyPage(() => import('./features/dept-count/DeptCountPage').then((m) => m.CountPage));
+const CountSpotPage = lazyPage(() => import('./features/dept-count/CountSpotPage').then((m) => m.CountSpotPage));
+const CountCheckPage = lazyPage(() => import('./features/dept-count/CountCheckPage').then((m) => m.CountCheckPage));
+const CountOverviewPage = lazyPage(() => import('./features/dept-count/CountOverviewPage').then((m) => m.CountOverviewPage));
+const MissingAssetsPage = lazyPage(() => import('./features/dept-count/CountOverviewPage').then((m) => m.MissingAssetsPage));
+const DeptInboundPage = lazyPage(() => import('./features/dept-inbound/DeptInboundPage').then((m) => m.DeptInboundPage));
+const InboundFormPage = lazyPage(() => import('./features/dept-inbound/InboundFormPage').then((m) => m.InboundFormPage));
+const DeptRequestPage = lazyPage(() => import('./features/dept-request/DeptRequestPage').then((m) => m.DeptRequestPage));
+const DeptAssetsPage = lazyPage(() => import('./features/dept-assets/DeptAssetsPage').then((m) => m.DeptAssetsPage));
 const DeptDocFormPage = lazyPage(() => import('./features/dept-stock/DeptDocFormPage').then((m) => m.DeptDocFormPage));
 const PurchaseLedgerPage = lazyPage(() => import('./features/purchase-ledger/PurchaseLedgerPage').then((m) => m.PurchaseLedgerPage));
 const AuditPage = lazyPage(() => import('./features/purchase-ledger/AuditPage').then((m) => m.AuditPage));
@@ -179,6 +192,7 @@ const SourcingDetailPage = lazyPage(() => import('./features/purchasing/Sourcing
 const UrgentPage = lazyPage(() => import('./features/purchasing/UrgentPage').then((m) => m.UrgentPage));
 const RequestImportPage = lazyPage(() => import('./features/purchasing/RequestImportPage').then((m) => m.RequestImportPage));
 const ComparePage = lazyPage(() => import('./features/purchasing/ComparePage').then((m) => m.ComparePage));
+const PriceDiffsPage = lazyPage(() => import('./features/inventory/PriceDiffs').then((m) => m.PriceDiffsPage));
 const ScoresPage = lazyPage(() => import('./features/purchasing/ScoresPage').then((m) => m.ScoresPage));
 const UrgentDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.UrgentDocFormPage));
 const DirectDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DirectDocFormPage));
@@ -350,6 +364,12 @@ function KeepQueryNavigate({ to }: { to: string }) {
   return <Navigate to={{ pathname: to, search, hash }} replace />;
 }
 
+/** 以前的「本部门小仓」地址换到「部门资产」：后半截、查询参数与 # 都照带 */
+function DeptStockNavigate() {
+  const { pathname } = useLocation();
+  return <KeepQueryNavigate to={pathname.replace('/erp/dept-stock', '/erp/dept-assets')} />;
+}
+
 /** 发卡台（8.3.36 I10）：?tab=tags 是「柜况」页签，?tab=groups 是「团队」，?tab=master 是「万能卡」，别的是发牌 */
 function FrontdeskEntry() {
   const [params] = useSearchParams();
@@ -479,6 +499,7 @@ const router = createBrowserRouter([
     children: [
       { path: 'checkout/:id', element: <CheckoutPrintPage /> },
       { path: 'refund/:id', element: <RefundPrintPage /> },
+      { path: 'member-refund/:id', element: <MemberRefundPrintPage /> },
       // 杯贴（8.2.30）：一单的饮品一杯一张
       { path: 'cup-labels/:orderNo', element: <CupLabelsPrintPage /> },
       // 收银台「打单」（8.1.44）：几张手牌的预结单
@@ -501,6 +522,8 @@ const router = createBrowserRouter([
       { path: 'patrol-codes/:ids', element: <PatrolCodesPrintPage /> },
       // 资产标签（8.0.7）
       { path: 'asset-labels/:ids', element: <AssetLabelsPrintPage /> },
+      // 小仓位置的二维码（docs/DEPT_ASSETS.md 第 4 节）
+      { path: 'dept-places/:dept', element: <PlaceLabelsPrintPage /> },
       // 本机打印（店主 2026-12-10，docs/HARDWARE.md 第 11 节）：这台电脑的标签纸、资产标签排版；试打小票与标签
       { path: 'setup', element: <LocalPrintSetupPage /> },
       { path: 'test-receipt', element: <TestReceiptPrintPage /> },
@@ -523,16 +546,11 @@ const router = createBrowserRouter([
   // 旧座位屏已废除（店主 2026-12-22 技师 0→1 断点 5），书签或旧设备地址自动跳到新版休息按摩 APK
   { path: '/seat-screen', element: <Navigate to="/guest-massage/lounge" replace /> },
   { path: '/seat-screen/*', element: <Navigate to="/guest-massage/lounge" replace /> },
-  // 对客按摩双 APK（包房按摩 / 休息按摩，店主 2026-12-19，方式 C）：深咖黑金对客界面，员工固定权限卡解锁 + 客人刷手牌下单
-  {
-    path: '/guest-massage',
-    element: <AuthGate shell="bare" />,
-    children: [
-      { index: true, element: <Navigate to="/guest-massage/room" replace /> },
-      { path: 'room', element: <GuestMassagePage mode="room" /> },
-      { path: 'lounge', element: <GuestMassagePage mode="lounge" /> },
-    ],
-  },
+  // 对客按摩双 APK（包房按摩 / 休息按摩，店主 2026-12-19，方式 C）：深咖黑金对客界面，员工固定权限卡解锁 + 客人刷手牌下单。
+  // 电视不登录（店主 2026-12-23，docs/ROOM_TERMINAL.md 第 11 节）：凭设备钥匙认位置，没绑的显示终端号、在后台绑，所以不套登录守卫
+  { path: '/guest-massage', element: <Navigate to="/guest-massage/room" replace /> },
+  { path: '/guest-massage/room', element: <GuestMassageDeviceGate mode="room" /> },
+  { path: '/guest-massage/lounge', element: <GuestMassageDeviceGate mode="lounge" /> },
   // UI 工作台的编辑器（8.1.1，docs/WORKBENCH_V811.md）：整屏的画布；后台「工作台」分区点进来
   { path: '/studio/:surface', element: <AuthGate shell="bare" />, children: [{ index: true, element: <StudioPage /> }] },
   // 手机界面（小程序、员工食堂）的预览（8.1.2）：按预览码画出当时的草稿，375 宽
@@ -598,9 +616,23 @@ const router = createBrowserRouter([
           { path: 'usage', element: <UsagePage /> },
           // 采购商城（8.1.32，docs/MALL_V8132.md）：选品比价、清单、自主申请、我的需求、需求池、SKU 维护
           { path: 'shop/*', element: <ShopPage /> },
-          { path: 'dept-stock', element: <DeptStockPage /> },
-          { path: 'dept-stock/new/:type', element: <DeptDocFormPage /> },
-          { path: 'dept-stock/docs/:id/edit', element: <DeptDocFormPage /> },
+          { path: 'dept-cost', element: <DeptCostPage /> },
+          { path: 'dept-inbound', element: <DeptInboundPage /> },
+          { path: 'dept-inbound/new/:kind', element: <InboundFormPage /> },
+          // 一键申购（docs/DEPT_ASSETS.md 第 7.2 节）
+          { path: 'dept-request', element: <DeptRequestPage /> },
+          // 部门资产（店主 2026-12-25，docs/DEPT_ASSETS.md）；/erp/dept-stock 是以前的「本部门小仓」，收藏的链接、发出去的提醒都转过来
+          { path: 'dept-assets', element: <DeptAssetsPage /> },
+          { path: 'dept-assets/new/:type', element: <DeptDocFormPage /> },
+          { path: 'dept-assets/docs/:id/edit', element: <DeptDocFormPage /> },
+          // 按位置盘点（同上第 5 节）
+          { path: 'dept-count', element: <DeptCountPage /> },
+          { path: 'dept-count/overview', element: <CountOverviewPage /> },
+          { path: 'dept-count/missing', element: <MissingAssetsPage /> },
+          { path: 'dept-count/:id', element: <CountPage /> },
+          { path: 'dept-count/:id/spot/:placeId', element: <CountSpotPage /> },
+          { path: 'dept-count/:id/check', element: <CountCheckPage /> },
+          { path: 'dept-stock/*', element: <DeptStockNavigate /> },
           { path: 'requests/new', element: <RequestFormPage mode="new" /> },
           { path: 'requests/import', element: <RequestSheetImportPage /> },
           { path: 'requests/:id/edit', element: <RequestFormPage mode="edit" /> },
@@ -656,6 +688,7 @@ const router = createBrowserRouter([
       { path: 'purchasing/import', element: <RequestImportPage /> },
       // 供应商比价看板（8.0.1 采购组整改 07）
       { path: 'purchasing/compare', element: <ComparePage /> },
+      { path: 'purchasing/prices', element: <PriceDiffsPage /> },
       { path: 'purchasing/scores', element: <ScoresPage /> },
       { path: 'purchasing/:id/edit', element: <PoFormPage mode="edit" /> },
       { path: 'purchasing/:id/revise', element: <PoFormPage mode="revise" /> },
@@ -686,6 +719,8 @@ const router = createBrowserRouter([
       ...replacedRoutes('complaints', <ComplaintDeskPage />),
       // 收银申请（8.2.30，docs/V8230_CASHIER.md 第 2 节）：没权限的收银员申请退款、反结账，值班经理批准或驳回
       { path: 'cashier-requests', element: <CashierRequestsPage /> },
+      // 退储值审批、每日核对（docs/WALLET_LOTS.md 第 6 节）
+      { path: 'refund-requests', element: <RefundRequestsPage /> },
       // 团队预订（8.3.38 I09）：管家套餐与团队预订；按预订发牌在发卡台的「团队」页签（/crm/frontdesk?tab=groups）
       { path: 'group-bookings', element: <GroupBookingsPage /> },
       // 前端线第二波：钟房、房态的新版（两页一起换；8.3.23 换到原地址、旧版删了，QM9、QM10）

@@ -106,7 +106,8 @@ async function prepareByApi(page: Page) {
       tagline: '',
       taglineEn: '',
       intro: description,
-      introEn: '',
+      // 有中文介绍就要有英文介绍，才能在版面里选（MU13、MU44）；第 ①′ 步再在页面上改成要核对的那一句
+      introEn: d === FISH ? 'E2E casserole fish.' : '',
       unit: '份',
       unitEn: '',
       attrs: [],

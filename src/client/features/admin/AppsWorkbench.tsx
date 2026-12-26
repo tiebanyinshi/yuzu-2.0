@@ -44,7 +44,7 @@ const APPS: readonly AppCard[] = [
   {
     section: 'csReviews',
     icon: MessagesSquare,
-    tone: 'bg-ember-soft text-ember',
+    tone: 'bg-ember-soft text-ember-deep',
     hint: '多部门差评登记联动、实时评查多选责任人与附图、负责人整改回执与应用开关',
     settingsPerm: 'csReview.manage',
   },

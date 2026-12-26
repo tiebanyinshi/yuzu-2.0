@@ -12,10 +12,10 @@ import { isRoomStatusOnly } from '@shared/room-center';
 import type { Db } from '../db';
 import { guardAny } from '../auth/guard';
 import type { Deps } from '../lib/context';
-import { loadUsageRules, partyRoomViews, usagePricingViews } from './usages';
 import { payerVisitSql } from './usage-payer';
 import { outlineRev } from './floorplans';
 import { groupDispatchSql } from './room-dispatch';
+import { usageFeeViews } from './usages';
 import { currentStoreId } from '../lib/store-context';
 import { plannedEndIso } from '@shared/clockroom';
 
@@ -46,12 +46,7 @@ export async function floorMapData(db: Db): Promise<FloorMapData> {
     JOIN spaces sp ON sp.id = u.space_id
     WHERE u.status = 'open' AND u.store_id = ${currentStoreId()}
     ORDER BY u.space_id`;
-  const usageRules = await loadUsageRules(db);
-  const pricingViews = await usagePricingViews(db, usageRules);
-  const catalogViews = await partyRoomViews(
-    db,
-    usages.map((u) => Number(u.spaceId)),
-  );
+  const { rules: usageRules, views: pricingViews, catalog: catalogViews } = await usageFeeViews(db, usages);
   return {
     serverTime: new Date(now!.now).toISOString(),
     floorplanBatchId: batch?.id ?? null,

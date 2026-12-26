@@ -17,11 +17,11 @@ import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
-import { logApproval, setTxTimeouts } from './common';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { withTx } from '../../lib/tx';
+import { logApproval } from './common';
 import { poLineBreakdowns } from './po-breakdown';
 import { closePoLocked, getPo, lockPo } from './purchasing';
 
@@ -46,7 +46,7 @@ async function lineStates(db: Db, poId: number, status: string): Promise<{ lines
   const lines = await db<LineInfo[]>`
     SELECT pl.id, pl.line_no, m.name AS material_name, pl.inventory_unit, pl.base_qty_milli, pl.stopped_milli
     FROM purchase_order_lines pl JOIN materials m ON m.id = pl.material_id WHERE pl.po_id = ${poId} ORDER BY pl.line_no`;
-  const ls = lines.map((l) => ({ ...l, id: Number(l.id), baseQtyMilli: Number(l.baseQtyMilli), stoppedMilli: Number(l.stoppedMilli) }));
+  const ls = lines;
   return { lines: ls, states: await poLineBreakdowns(db, status, ls) };
 }
 
@@ -70,15 +70,10 @@ async function runFollowUp(deps: Deps, poId: number, lineId: number, kind: 'reis
   if (!can(actor, 'purchase.manage') && !can(actor, 'inventory.approve')) throw forbidden('拒收后处理要采购经办或负责人');
   const input = parse(Input, raw);
   const requestHash = hashRequest({ op: 'po_reject_followup', kind, poId, lineId, ...input, clientKey: undefined });
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.clientKey);
-    const [done] = await tx<{ opType: string; requestHash: string }[]>`SELECT op_type, request_hash FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (done) {
-      if (done.opType !== 'po_reject_followup' || done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一笔内容不同的拒收处理');
-      return;
-    }
-    await assertNotFenced(tx, input.clientKey, 'po_reject_followup', erpOpAbandoned);
+  await withTx(deps.sql, async (tx) => {
+    const op = { key: input.clientKey, type: 'po_reject_followup', requestHash, staffId: actor.id } as const;
+    const done = await claimOp(tx, op, { mismatch: '这个操作编号已用于另一笔内容不同的拒收处理' });
+    if (done !== null) return;
     const po = await lockPo(tx, poId);
     if (po.status === 'closed') throw conflict('REJECT_PO_CLOSED', `采购单 ${po.docNo} 已关闭：剩下的不再收货，不能再要求补发`);
     if (po.status !== 'approved') throw conflict('INVALID_STATE', `采购单 ${po.docNo} 不在已确认状态，不能处理拒收`);
@@ -113,7 +108,7 @@ async function runFollowUp(deps: Deps, poId: number, lineId: number, kind: 'reis
       detail: { docNo: po.docNo, kind, line: line.lineNo, qtyMilli: b.reject.pendingMilli, summary: b.reject.pendingSummary },
       ip,
     });
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'po_reject_followup', ${requestHash}, ${poId}, ${actor.id})`;
+    await saveErpOp(tx, op, poId);
   });
   return getPo(deps.sql, poId);
 }

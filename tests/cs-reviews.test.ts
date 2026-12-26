@@ -22,7 +22,7 @@ import {
 import { shiftDate } from '../src/shared/labels';
 import type { Directory } from '../src/shared/oa-directory';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let cs: string; // 大客户部员工（拥有 csReview.manage，权限收敛后默认管理端账号）
@@ -35,7 +35,6 @@ let kitchenStaffId: number;
 let frontLead: string; // 前厅部负责人
 let frontLeadId: number;
 let csId: number;
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 
 async function account(username: string, displayName: string, position: string) {

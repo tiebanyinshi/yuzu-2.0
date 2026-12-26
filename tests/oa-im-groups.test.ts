@@ -7,19 +7,13 @@ import type { Directory } from '../src/shared/oa-directory';
 import type { ImConversationDetail, ImConversationList, ImMessagePage } from '../src/shared/oa-im';
 import { createStaff } from '../src/server/modules/staff';
 import { todayIn } from '../src/server/lib/dates';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code, hireStaff } from './helpers';
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string; name: string };
 const e: Record<string, Emp> = {};
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
-const hire = async (username: string, position: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username), name: username };
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
 const detail = async (who: Emp, id: number) => api<ImConversationDetail>(ctx.app, who.cookie, 'GET', `/api/oa/im/conversations/${id}`);
 const messages = async (who: Emp, id: number) => (await api<ImMessagePage>(ctx.app, who.cookie, 'GET', `/api/oa/im/conversations/${id}/messages`)).body.messages;
 const lastSystem = async (who: Emp, id: number) => (await messages(who, id)).filter((m) => m.kind === 'system').at(-1)?.body;

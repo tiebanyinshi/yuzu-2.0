@@ -15,6 +15,8 @@ import type { MemberGradeFields, MemberGradeInfo } from './membership';
 import type { Duty, Permission, Role } from './permissions';
 import type { PositionKey } from './positions';
 import type { Tunables } from './tunables';
+import type { LotBalance } from './wallet-lots';
+import type { InvoiceMark } from './sales-invoices';
 
 export type AppEnv = 'development' | 'trial' | 'production' | 'test';
 
@@ -37,6 +39,8 @@ export interface StaffBrief {
 
 /** 经营规则（会话里带到各页面）；8.0.7 起加上「可调的数值」（Tunables，@shared/tunables） */
 export interface StoreRules extends Tunables {
+  /** 新扣款与退款规则的启用日期（YYYY-MM-DD，营业日）；null = 没启用 */
+  walletLotsFrom: string | null;
   deductionRule: DeductionRule;
   businessDayStartHour: number;
   /** 单笔充值上限（店主 #9 默认 50 万元）；超过需要店主或店总当场授权 */
@@ -107,6 +111,8 @@ export interface SessionInfo {
   emenu: boolean;
   /** ERP 里能用的模块（v0.7.3：店主的模块开关与依赖算好的结果） */
   erpModules: import('./erp').ErpModuleKey[];
+  /** 自己当主管的部门（部门档案，docs/DEPT_ASSETS.md 第 3.2 节）：看得到这几个部门的每月使用成本 */
+  headOf: number[];
   /** 微信小程序已开启（8.0.19：没开的门店，会员详情不显示「微信小程序」一行——还绑着的例外） */
   miniProgram: boolean;
   /** 组织架构里新建的部门的名字（8.2.41）：页面上显示这些部门的岗位名用（positionLabel） */
@@ -150,6 +156,8 @@ export interface MemberDetail extends MemberSummary {
   gradeInfo: MemberGradeInfo;
   /** 全部赠金批次（可用、已用完、已过期），最近的在前（v0.6.0） */
   bonusLotHistory: BonusLotRow[];
+  /** 储值按每笔充值分批的各批余额，先花的在前（docs/WALLET_LOTS.md）；没启用时没有这一项，扣款照总额 */
+  lots?: LotBalance[] | null;
   /** 有剩余的赠金批次，先到期的在前（expiresAt 为 null 表示长期有效） */
   bonusLots: { remaining: number; expiresAt: string | null }[];
   /** 从旧系统导入的期初（有效的那一笔） */
@@ -383,6 +391,8 @@ export interface LedgerRow {
   relatedBusinessDate: string | null;
   /** 消费项目摘要 / 撤销原因 / 充值套餐 */
   summary: string;
+  /** 充值行：开票到哪一步（CZT13）；没有能开的是 null，不是充值的行没有 */
+  invoice?: InvoiceMark | null;
 }
 
 export interface SettlementCheck {
@@ -489,6 +499,8 @@ export interface SettlementTotals {
      * 之前确认的快照没有，按 0 补齐
      */
     online?: { count: number; amount: number; auto: number };
+    /** 按每笔充值退的（docs/WALLET_LOTS.md）：剩下不退的本金转收入；没有就不带这一项 */
+    converted?: number;
   };
   /** 本营业日流水的余额净变动 */
   net: WalletBalance;

@@ -3,7 +3,16 @@
 /** 收押金的方式：现金、微信、支付宝、银行卡，或从会员储值扣 */
 export const TAG_DEPOSIT_METHODS = ['cash', 'wechat', 'alipay', 'bank_card', 'wallet'] as const;
 export type TagDepositMethod = (typeof TAG_DEPOSIT_METHODS)[number];
-export const TAG_DEPOSIT_METHOD_LABELS: Record<TagDepositMethod, string> = { cash: '现金', wechat: '微信', alipay: '支付宝', bank_card: '银行卡', wallet: '会员储值' };
+/** 押金、预付记的收款方式：上面几种，加上团员结账离场时挂账的（CX100）——挂账只有那里能收，F8、押金、外出的入口照旧不列 */
+export type HeldDepositMethod = TagDepositMethod | 'on_account';
+export const TAG_DEPOSIT_METHOD_LABELS: Record<HeldDepositMethod, string> = {
+  cash: '现金',
+  wechat: '微信',
+  alipay: '支付宝',
+  bank_card: '银行卡',
+  wallet: '会员储值',
+  on_account: '挂账',
+};
 
 /**
  * 一笔押金最多多少（分）：硬上限 ¥100,000（8.3.28 I05 预付当前消费按此刻应收收，原来的 ¥10,000 不够）；
@@ -70,7 +79,7 @@ export interface TagDeposit {
   id: number;
   depositNo: string;
   visitId: number;
-  method: TagDepositMethod;
+  method: HeldDepositMethod;
   amount: number;
   memberId: number | null;
   memberName: string | null;
@@ -87,6 +96,11 @@ export interface TagDeposit {
   byScan?: boolean;
   /** CX95：团员结账时自动抹掉的零头（分），记在那次收的第一笔预付上；团队最后结账时算进自动抹零。没有为 0，682 以前的服务端不带 */
   roundOff?: number;
+  /** CX100：照原方式转记——团员结账离场时挂账、刷会员卡付的，最后一起结账时照原来的方式转到结账单（1137） */
+  carried?: boolean;
+  /** CX100：挂账的挂到哪个协议单位（签单人写在 ref）；别的方式、升级前的服务端没有 */
+  accountId?: number | null;
+  accountName?: string | null;
   staffName: string;
   createdAt: string;
   status: 'held' | 'refunded';
@@ -98,11 +112,17 @@ export interface TagDeposit {
 }
 
 /**
- * CX95：押着的预付上记的、团员结账时已抹掉的零头合计（分）。结账时算进这次的自动抹零（checkoutRoundOff 的 waived），
- * 主手牌只按剩下的抹零；储值扣的结账时退回原卡、不抵，不算
+ * 押着的这一笔最后结账时抵不抵应收：现金类的抵；会员储值扣的退回原卡、由客人再付，不抵——只有带「照原方式转记」标记的
+ * （CX100 团员结账离场时付的）抵。分账算不算付过、能不能单独退、抹掉的零头算不算，都用这一个判断
  */
-export const waivedOf = (ds: readonly Pick<TagDeposit, 'method' | 'status' | 'roundOff'>[] | null | undefined): number =>
-  (ds ?? []).reduce((n, d) => (d.status === 'held' && d.method !== 'wallet' ? n + (d.roundOff ?? 0) : n), 0);
+export const countsAtCheckout = (d: { method: string; carried?: boolean }): boolean => d.method !== 'wallet' || d.carried === true;
+
+/**
+ * CX95：押着的预付上记的、团员结账时已抹掉的零头合计（分）。结账时算进这次的自动抹零（checkoutRoundOff 的 waived），
+ * 主手牌只按剩下的抹零；结账时不抵的（countsAtCheckout）不算
+ */
+export const waivedOf = (ds: readonly Pick<TagDeposit, 'method' | 'status' | 'roundOff' | 'carried'>[] | null | undefined): number =>
+  (ds ?? []).reduce((n, d) => (d.status === 'held' && countsAtCheckout(d) ? n + (d.roundOff ?? 0) : n), 0);
 
 /**
  * CX58：一笔钱按各张此刻的应收拆开（最大余数法，分到的合计正好等于 amount）；各张都没有应收的平分。分到 0 的去掉
@@ -144,4 +164,32 @@ export function allocatePayments(payments: readonly number[], dues: readonly num
     }
   }
   return out;
+}
+
+/**
+ * 外出收款区按张拆（AW19）：会员卡只付会员自己那张手牌的（一位会员同时只在一张在店手牌上），先分掉；剩下的应收再照 allocatePayments 分给别的几笔。
+ * 结账时储值退回原卡、由客人再付，替别人那张押没有意义，还会让别人那张结账时少一笔抵扣。
+ * payments 里带 memberId 的是会员卡；cards 是各张的应收与它上面的会员。有一张卡不在这几张上、或收的比他自己那张还多的，回是第几笔、
+ * 他是第几张（没有为 null）、最多能付多少。没有会员卡时与 allocatePayments 一模一样
+ */
+export function allocateOwned(
+  payments: readonly { amount: number; memberId?: number | undefined }[],
+  cards: readonly { due: number; memberId: number | null }[],
+): { ok: true; parts: { card: number; payment: number; amount: number }[] } | { ok: false; payment: number; card: number | null; own: number } {
+  const left = cards.map((c) => c.due);
+  const owned: { card: number; payment: number; amount: number }[] = [];
+  for (const [payment, p] of payments.entries()) {
+    if (p.memberId === undefined) continue;
+    const card = cards.findIndex((c) => c.memberId === p.memberId);
+    if (card < 0) return { ok: false, payment, card: null, own: 0 };
+    if (p.amount > left[card]!) return { ok: false, payment, card, own: left[card]! };
+    left[card]! -= p.amount;
+    owned.push({ card, payment, amount: p.amount });
+  }
+  const rest = payments.flatMap((p, payment) => (p.memberId === undefined ? [{ payment, amount: p.amount }] : []));
+  const parts = allocatePayments(
+    rest.map((p) => p.amount),
+    left,
+  ).map((x) => ({ ...x, payment: rest[x.payment]!.payment }));
+  return { ok: true, parts: [...owned, ...parts].sort((a, b) => a.card - b.card || a.payment - b.payment) };
 }

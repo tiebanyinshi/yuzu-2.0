@@ -21,7 +21,7 @@ import { ReasonChips } from '../../components/ReasonChips';
 import { Dialog } from '../../components/Overlay';
 import { useRecordHold } from '../../components/RecordHold';
 import { useToast } from '../../components/Toast';
-import { Button, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Button, Field, Input, Notice, Options, Segmented, Select, Skeleton } from '../../components/ui';
 import { LoadFailed } from '../../components/LoadFailed';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { BatchBookingDialog } from './BatchBookingDialog';
@@ -137,11 +137,7 @@ export function TechBookingCreateDialog({ today, onClose }: { today: string; onC
               data-testid="tb-item"
             >
               <option value="">选项目</option>
-              {items.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.category} · {i.name}（{i.minutes} 分钟）
-                </option>
-              ))}
+              <Options of={items} label={(i) => `${i.category} · ${i.name}（${i.minutes} 分钟）`} />
             </Select>
           </Field>
           <Field label="项目等级" hint={item && !item.tiered ? '这个项目只有一个价' : '默认按技师的等级'}>

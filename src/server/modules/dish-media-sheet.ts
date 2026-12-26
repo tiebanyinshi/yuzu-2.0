@@ -30,10 +30,10 @@ import {
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { readSheet } from '../lib/sheet-read';
 import { parse } from '../lib/validate';
 import { DISH_MEDIA_PERMISSION } from './dish-media';
@@ -339,8 +339,7 @@ export async function applyDishMediaSheet(deps: Deps, raw: unknown, ctx: OpConte
       .slice(0, 30)
       .map((c) => `「${c.name}」${c.fields.join('、')}`)
       .join('；');
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dish_saved',
       targetType: 'item',
       targetId: plan.changes[0]!.itemId,
@@ -349,7 +348,6 @@ export async function applyDishMediaSheet(deps: Deps, raw: unknown, ctx: OpConte
         itemIds: plan.changes.map((c) => c.itemId),
         rejects: plan.rejects.length,
       },
-      ip: ctx.ip,
     });
     return { itemId: null, result: { changed: plan.changes.length, rejected: plan.rejects.length } };
   });

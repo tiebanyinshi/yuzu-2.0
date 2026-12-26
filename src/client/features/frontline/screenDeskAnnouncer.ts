@@ -8,6 +8,7 @@
 //     念过的不再念、页面刚打开时已有的不补念、静音期间的记着数不补念（shared/waiting-screen.ts 的 planCues）。
 //     跟进（第 1、3 批合并后）：各样提醒听「技师规则 → 钟房提醒」的播报开关；派钟自动叫号听「新派单」，重叫照念；
 //     加缺技师满 5 分钟、接单超时改派（「12 号阿杰超时没接，改派 18 号小美」）。
+import { readPrefJson, savePref } from './devicePref';
 import { useEffect, useRef, useState } from 'react';
 import type { ClockroomBoard } from '@shared/clockroom';
 import type { TechBoardView } from '@shared/tech-board';
@@ -29,24 +30,11 @@ export interface AnnouncerPref {
   volume: number;
 }
 
-const DEFAULT_PREF: AnnouncerPref = { muted: false, volume: 100 };
-
-function readPref(): AnnouncerPref {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PREF_KEY) ?? 'null') as Partial<AnnouncerPref> | null;
-    const volume = Number(raw?.volume);
-    return { muted: raw?.muted === true, volume: Number.isFinite(volume) ? Math.min(100, Math.max(0, Math.round(volume))) : DEFAULT_PREF.volume };
-  } catch {
-    return DEFAULT_PREF;
-  }
-}
-
-function savePref(pref: AnnouncerPref) {
-  try {
-    localStorage.setItem(PREF_KEY, JSON.stringify(pref));
-  } catch {
-    /* 存不下就只在这次打开时有效 */
-  }
+/** 没存过的：不静音、音量 100 */
+function savedVoice(): AnnouncerPref {
+  const raw = readPrefJson(PREF_KEY) as Partial<AnnouncerPref> | null;
+  const volume = Number(raw?.volume);
+  return { muted: raw?.muted === true, volume: Number.isFinite(volume) ? Math.min(100, Math.max(0, Math.round(volume))) : 100 };
 }
 
 let memoryClientId: string | null = null;
@@ -73,7 +61,7 @@ export function useScreenAnnouncer(board: ClockroomBoard | null, onBoard: (b: Cl
   const speech = useSpeech();
   const { speak } = speech;
   const [clientId] = useState(announcerClientId);
-  const [pref, setPrefState] = useState(readPref);
+  const [pref, setPrefState] = useState(savedVoice);
   const [missed, setMissed] = useState(0);
   const prefRef = useRef(pref);
   prefRef.current = pref;
@@ -87,7 +75,7 @@ export function useScreenAnnouncer(board: ClockroomBoard | null, onBoard: (b: Cl
 
   const setPref = (next: AnnouncerPref) => {
     setPrefState(next);
-    savePref(next);
+    savePref(PREF_KEY, JSON.stringify(next));
   };
 
   // 新来的叫号：只有主播报终端念。cursor 是已经处理到哪一条；页面刚打开时已有的不补念

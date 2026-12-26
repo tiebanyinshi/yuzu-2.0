@@ -5,13 +5,14 @@
 // 真机的设备服务要核对来源（Origin 是门店系统的地址）才接受连接；模拟桥只在本机开，不核对。
 
 import { createHash } from 'node:crypto';
-import http from 'node:http';
+import http, { type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { DEVICE_PROTOCOL_VERSION, type BridgeDeviceKind, type BridgeMessage, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
-export interface MockBridgeDevice {
+/** 桥报给页面的一台设备与它现在的状态；local-bridge.ts 共用 */
+export interface BridgeDevice {
   key: string;
   kind: BridgeDeviceKind;
   status: DeviceStatus;
@@ -22,7 +23,7 @@ export interface MockBridge {
   port: number;
   url: string;
   terminal: string;
-  devices: MockBridgeDevice[];
+  devices: BridgeDevice[];
   /** 当前连着的页面数 */
   clients(): number;
   /** 页面发来的报文（已解析的 JSON） */
@@ -52,8 +53,8 @@ export function frame(opcode: number, payload: Buffer): Buffer {
   return Buffer.concat([head, payload]);
 }
 
-/** 解析客户端发来的帧（带掩码）；不完整时返回 null；local-bridge.ts 共用 */
-export function readFrame(buf: Buffer): { opcode: number; payload: Buffer; size: number } | null {
+/** 解析客户端发来的帧（带掩码）；不完整时返回 null */
+function readFrame(buf: Buffer): { opcode: number; payload: Buffer; size: number } | null {
   if (buf.length < 2) return null;
   const opcode = buf[0]! & 0x0f;
   const masked = (buf[1]! & 0x80) !== 0;
@@ -76,11 +77,59 @@ export function readFrame(buf: Buffer): { opcode: number; payload: Buffer; size:
   return { opcode, payload, size: offset + len };
 }
 
-export async function startMockBridge(opts: { host?: string; port?: number; terminal?: string; devices?: MockBridgeDevice[]; delayMs?: number; version?: string } = {}): Promise<MockBridge> {
+/** 握手：不是 WebSocket 升级请求的返回 false（怎么拒绝由调用方定）；是就回 101、记进 sockets。local-bridge.ts 共用 */
+export function acceptUpgrade(req: IncomingMessage, socket: Duplex, sockets: Set<Duplex>): boolean {
+  const key = req.headers['sec-websocket-key'];
+  if (typeof key !== 'string' || (req.headers.upgrade ?? '').toLowerCase() !== 'websocket') return false;
+  const accept = createHash('sha1')
+    .update(key + GUID)
+    .digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  sockets.add(socket);
+  return true;
+}
+
+/**
+ * 拆开攒着的字节：关闭帧与 ping 就地回应，文本帧交给 onText，返回没凑够一帧的剩余字节。requireMask：页面发的帧没带掩码就断开。
+ * local-bridge.ts 共用
+ */
+export function readMessages(socket: Duplex, sockets: Set<Duplex>, pending: Buffer, onText: (text: string) => void, requireMask = false): Buffer {
+  for (;;) {
+    if (requireMask && pending.length >= 2 && (pending[1]! & 0x80) === 0) {
+      socket.destroy();
+      sockets.delete(socket);
+      return pending;
+    }
+    const f = readFrame(pending);
+    if (!f) return pending;
+    pending = pending.subarray(f.size);
+    if (f.opcode === 0x8) {
+      socket.end(frame(0x8, Buffer.alloc(0)));
+      sockets.delete(socket);
+      return pending;
+    }
+    if (f.opcode === 0x9) socket.write(frame(0xa, f.payload));
+    else if (f.opcode === 0x1) onText(f.payload.toString('utf8'));
+  }
+}
+
+function dropSockets(sockets: Set<Duplex>): void {
+  for (const s of sockets) s.destroy();
+  sockets.clear();
+}
+
+/** 断开所有页面、停止监听；local-bridge.ts 共用 */
+export const closeBridge = (server: Server, sockets: Set<Duplex>) =>
+  new Promise<void>((resolve) => {
+    dropSockets(sockets);
+    server.close(() => resolve());
+  });
+
+export async function startMockBridge(opts: { host?: string; port?: number; terminal?: string; devices?: BridgeDevice[]; delayMs?: number; version?: string } = {}): Promise<MockBridge> {
   const host = opts.host ?? '127.0.0.1';
   const delay = opts.delayMs ?? 0;
   const sockets = new Set<Duplex>();
-  const devices: MockBridgeDevice[] = (
+  const devices: BridgeDevice[] = (
     opts.devices ?? [
       { key: 'rc300', kind: 'card_reader', status: 'online' },
       { key: 'scanner', kind: 'scanner', status: 'online' },
@@ -107,42 +156,22 @@ export async function startMockBridge(opts: { host?: string; port?: number; term
     res.end('模拟桥只接 WebSocket');
   });
   server.on('upgrade', (req, socket) => {
-    const key = req.headers['sec-websocket-key'];
-    if (typeof key !== 'string' || (req.headers.upgrade ?? '').toLowerCase() !== 'websocket') {
+    if (!acceptUpgrade(req, socket, sockets)) {
       socket.destroy();
       return;
     }
-    const accept = createHash('sha1')
-      .update(key + GUID)
-      .digest('base64');
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    sockets.add(socket);
-    let pending = Buffer.alloc(0);
+    let pending: Buffer = Buffer.alloc(0);
     socket.on('data', (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk]);
-      for (;;) {
-        const f = readFrame(pending);
-        if (!f) break;
-        pending = pending.subarray(f.size);
-        if (f.opcode === 0x8) {
-          socket.end(frame(0x8, Buffer.alloc(0)));
-          sockets.delete(socket);
-          return;
-        }
-        if (f.opcode === 0x9) {
-          socket.write(frame(0xa, f.payload));
-          continue;
-        }
-        if (f.opcode !== 0x1) continue;
+      pending = readMessages(socket, sockets, Buffer.concat([pending, chunk]), (text) => {
         let data: unknown;
         try {
-          data = JSON.parse(f.payload.toString('utf8'));
+          data = JSON.parse(text);
         } catch {
-          continue;
+          return;
         }
         bridge.received.push(data);
         if ((data as { type?: string }).type === 'ping') send(socket, JSON.stringify({ v: DEVICE_PROTOCOL_VERSION, type: 'pong' }));
-      }
+      });
     });
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => sockets.delete(socket));
@@ -178,16 +207,8 @@ export async function startMockBridge(opts: { host?: string; port?: number; term
     sendRaw: (text) => {
       for (const s of sockets) send(s, text);
     },
-    disconnectAll: () => {
-      for (const s of sockets) s.destroy();
-      sockets.clear();
-    },
-    close: () =>
-      new Promise<void>((resolve) => {
-        for (const s of sockets) s.destroy();
-        sockets.clear();
-        server.close(() => resolve());
-      }),
+    disconnectAll: () => dropSockets(sockets),
+    close: () => closeBridge(server, sockets),
   };
   return bridge;
 }

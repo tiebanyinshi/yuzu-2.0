@@ -6,11 +6,12 @@ import { Check, Send, X } from 'lucide-react';
 import { CS_MAX_CONTENT, CS_MAX_DEPTS, CS_MAX_FORWARD_NOTE, CS_MAX_IMAGES, CS_MAX_RECIPIENTS, CS_MAX_SUMMARY, csHeadNote, type CsDepartment, type CsReviewRow } from '@shared/cs-reviews';
 import type { OaAttachment } from '@shared/oa';
 import { errorMessage, isRejected } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { cn, uuid } from '../../lib/utils';
-import { Dialog, Sheet } from '../../components/Overlay';
+import { Dialog, DialogActions, Sheet } from '../../components/Overlay';
 import { StaffPicker } from '../../components/StaffPicker';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, IconButton, Input, Notice, Segmented, Textarea } from '../../components/ui';
+import { Badge, Field, IconButton, Input, Notice, Segmented, Textarea } from '../../components/ui';
 import { useCsOp, useCsRefresh, useCsStaff } from './csApi';
 import { CsImageUploader } from './csParts';
 
@@ -27,7 +28,7 @@ export function SubmitDialog({ open, onClose, depts, today, onSaved }: { open: b
   const [images, setImages] = useState<OaAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [errors, setErrors] = useState<{ dept?: string; content?: string; form?: string }>({});
-  const [busy, setBusy] = useState(false);
+  const { busy, submit: run } = useSubmit((e) => setErrors({ form: isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。` }));
 
   const selectedDepts = useMemo(() => deptKeys.map((k) => depts.find((d) => d.key === k)).filter((d): d is CsDepartment => !!d), [deptKeys, depts]);
 
@@ -54,8 +55,7 @@ export function SubmitDialog({ open, onClose, depts, today, onSaved }: { open: b
     const next = { dept: deptKeys.length ? undefined : '请至少选择一个涉及部门', content: content.trim() ? undefined : '请填写差评内容' };
     setErrors(next);
     if (next.dept || next.content) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       const r = await send<{ id: number }>('/api/cs-reviews', {
         clientKey: key.current,
         occurredOn,
@@ -73,11 +73,7 @@ export function SubmitDialog({ open, onClose, depts, today, onSaved }: { open: b
       reset();
       onSaved(r.id);
       onClose();
-    } catch (e) {
-      setErrors({ form: isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。` });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -89,12 +85,9 @@ export function SubmitDialog({ open, onClose, depts, today, onSaved }: { open: b
       width="max-w-2xl"
       footer={
         <div className="flex w-full justify-end gap-3">
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={uploading} onClick={() => void submit()} data-testid="cs-submit">
+          <DialogActions onCancel={onClose} loading={busy} disabled={uploading} onClick={() => void submit()} data-testid="cs-submit">
             保存并抄送所选部门负责人
-          </Button>
+          </DialogActions>
         </div>
       }
     >
@@ -217,8 +210,7 @@ export function ForwardSheet({ rows, depts, onClose, onDone }: { rows: CsReviewR
   const [to, setTo] = useState<number[]>([]);
   const [note, setNote] = useState('');
   const [due, setDue] = useState<(typeof DUE_OPTIONS)[number]['value']>('24');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, submit: run } = useSubmit((e) => (isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。`));
   const heads = useMemo(() => {
     const keys = [...new Set((rows ?? []).flatMap((r) => (r.departments.length ? r.departments.map((d) => d.key) : [r.deptKey])))];
     return keys.map((k) => ({ key: k, name: depts.find((d) => d.key === k)?.name ?? k, head: depts.find((d) => d.key === k)?.head ?? null }));
@@ -228,9 +220,7 @@ export function ForwardSheet({ rows, depts, onClose, onDone }: { rows: CsReviewR
 
   const submit = async () => {
     if (!rows?.length) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await send('/api/cs-reviews/forward', {
         clientKey: key.current,
         ids: rows.map((r) => r.id),
@@ -244,11 +234,7 @@ export function ForwardSheet({ rows, depts, onClose, onDone }: { rows: CsReviewR
       setNote('');
       void refresh();
       onDone();
-    } catch (e) {
-      setError(isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。`);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -305,12 +291,9 @@ export function ForwardSheet({ rows, depts, onClose, onDone }: { rows: CsReviewR
           </Field>
         </div>
         <div className="flex justify-end gap-3 border-t border-line px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} icon={<Send className="size-4" aria-hidden />} onClick={() => void submit()} data-testid="cs-forward-submit">
+          <DialogActions onCancel={onClose} loading={busy} icon={<Send className="size-4" aria-hidden />} onClick={() => void submit()} data-testid="cs-forward-submit">
             转发并抄送负责人
-          </Button>
+          </DialogActions>
         </div>
       </div>
     </Sheet>

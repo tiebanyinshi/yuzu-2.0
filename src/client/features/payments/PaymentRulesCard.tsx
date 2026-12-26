@@ -12,6 +12,8 @@ import { useCan, useSession } from '../../lib/session';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, Input, MoneyInput, Notice, Skeleton } from '../../components/ui';
 import { pk, usePaymentRules } from './queries';
+import { useRun } from '../inventory/useRun';
+import { CheckLine } from '../inventory/formParts';
 
 interface Draft {
   ownerLevelOn: boolean;
@@ -74,8 +76,7 @@ export function PaymentRulesCard() {
   const [draft, setDraft] = useState<Draft | null>(null);
   // 打开时（或上次保存后）的规则：保存时只交改过的字段，两个页面同时开着时不会把别人刚改的改回去（Codex 审查 #82 b240f89 的 P1）
   const [base, setBase] = useState<PaymentRules | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   useEffect(() => {
     if (rules.data && !draft) {
       setDraft(toDraft(rules.data));
@@ -96,9 +97,7 @@ export function PaymentRulesCard() {
       toast({ tone: 'info', title: '没有改动' });
       return;
     }
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const saved = await api.put<PaymentRules>('/api/erp/payments/rules', changed);
       qc.setQueryData(pk.rules, saved);
       setDraft(toDraft(saved));
@@ -106,18 +105,11 @@ export function PaymentRulesCard() {
       // 三单状态、质保金台账、本周应付都按新规则重算
       await qc.invalidateQueries({ queryKey: pk.all });
       toast({ tone: 'success', title: '付款规则已保存' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const set = (patch: Partial<Draft>) => setDraft((d) => d && { ...d, ...patch });
   const toggle = (label: string, checked: boolean, onChange: (v: boolean) => void, testId: string) => (
-    <label className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-2">
-      <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={checked} disabled={!editable} onChange={(e) => onChange(e.target.checked)} data-testid={testId} />
-      {label}
-    </label>
+    <CheckLine checked={checked} onChange={onChange} disabled={!editable} className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-2" label={label} testId={testId} />
   );
   const saved = rules.data;
 

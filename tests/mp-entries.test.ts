@@ -13,7 +13,8 @@ import type { Deps } from '../src/server/lib/context';
 import { createTrialInviteFromMp, mpDiningTables, mpOpenBill, orderFoodFromMp, type MpFoodInput, type MpInviteInput } from '../src/server/modules/mp-entries';
 import { trialChecks } from '../src/server/modules/member-trials';
 import { consistencyChecks } from '../src/server/ops/consistency';
-import { api, mapItems, setup, type TestContext } from './helpers';
+import { api, mapItems, setup, type TestContext, errorOf } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -21,14 +22,6 @@ const yuan = (n: number) => Math.round(n * 100);
 const item: Record<string, number> = {};
 let tableId = 0;
 
-const errorOf = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    return e as { code: string; status: number; message: string };
-  }
-  throw new Error('应该拒绝');
-};
 const rules = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/membership/rules')).body as MembershipRules;
 const gradeOf = async (memberId: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/grade`)).body as MemberGradeInfo;
 let phoneNo = 0;
@@ -60,14 +53,8 @@ const invite = (input: MpInviteInput) => ctx.sql.begin((tx) => createTrialInvite
 const order = (input: MpFoodInput) => ctx.sql.begin((tx) => orderFoodFromMp(tx, deps, input));
 let tagNo = 0;
 const checkIn = async (memberId: number | null) => {
-  tagNo += 1;
-  const code = `P${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: [{ tagCode: code, zone: 'male', ...(memberId ? { memberId } : {}) }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('P', ++tagNo), { ...(memberId ? { memberId } : {}) });
+  return { visitId: v.id, code: v.tagCode };
 };
 const allChecksOk = async () => {
   for (const c of [...(await consistencyChecks(ctx.sql, ctx.config.timezone)), ...(await trialChecks(ctx.sql))]) {
@@ -89,9 +76,7 @@ beforeAll(async () => {
     ['柠檬茶', '水吧', 1500],
     ['一次性拖鞋', '洗浴用品', 500],
   ] as const) {
-    const ri = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(ri.status).toBe(200);
-    item[name] = ri.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '厨房' });
   expect(st.status, JSON.stringify(st.body)).toBe(200);

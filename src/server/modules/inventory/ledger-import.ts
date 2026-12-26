@@ -38,37 +38,33 @@ import { readSnapshot, type Db } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { attachment } from '../../lib/csv';
 import { todayIn } from '../../lib/dates';
 import { conflict, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { parseCsv } from '../../lib/sheet-read';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { buildWorkbook, colName, type WbCell, type WbSheet } from '../../lib/xlsx';
 import { readXlsx, serialToDate, XlsxReadError } from '../../lib/xlsx-read';
-import { erpOpAbandoned } from '../erp-ops';
-import { isoDate } from '../request-import';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { replyOnce, replyXlsx } from '../../lib/replies';
+import { badRows, oneFile, sheetFile } from '../../lib/sheet-upload';
+import type { Material } from '@shared/inventory';
+import { isoDate, qtyMilliOf } from '../request-import';
 import { loadInventorySettings } from './common';
+import { codeNameIndex, supplierMatcher } from './import-match';
 import { canSeePrices, priceGuard } from './price-guard';
-import { createLedgerDoc, nextIssueNo, nextReceiptNo } from './docs';
+import { createImportedDoc, nextIssueNo, nextReceiptNo } from './docs';
 
-const FileFields = z.object({
-  fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),
-  csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
-  xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
-});
-const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
-const PreviewInput = FileFields.refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['csv'] });
-const ApplyInput = FileFields.extend({
-  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  /** 用户看过的那次预览的摘要：导入时在锁里重新核对一遍，与它不一样（预览以后档案、参考价、结存变过）整份不导 */
-  previewDigest: z.string().regex(/^[0-9a-f]{64}$/, '请先预览，核对后再导入'),
-}).refine(oneFile, {
-  message: '请选择一个 Excel 或 CSV 文件',
-  path: ['csv'],
-});
+const PICK_ONE = { message: '请选择一个 Excel 或 CSV 文件', path: ['csv'] };
+const PreviewInput = sheetFile(120).refine(oneFile, PICK_ONE);
+const ApplyInput = sheetFile(120)
+  .extend({
+    clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+    /** 用户看过的那次预览的摘要：导入时在锁里重新核对一遍，与它不一样（预览以后档案、参考价、结存变过）整份不导 */
+    previewDigest: z.string().regex(/^[0-9a-f]{64}$/, '请先预览，核对后再导入'),
+  })
+  .refine(oneFile, PICK_ONE);
 const ExportQuery = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, '月份写成 2026-11 这样') });
 
 // ───────────────────────── 读文件 ─────────────────────────
@@ -258,28 +254,11 @@ function readLedger(f: { csv?: string; xlsxBase64?: string }): LedgerSheet {
 
 // ───────────────────────── 逐行核对 ─────────────────────────
 
-interface Mat {
-  id: number;
-  code: string;
-  name: string;
-  specification: string;
-  inventoryUnit: string;
-  purchaseUnit: string;
-  purchaseFactorMilli: number;
-  decimals: number;
-  refPriceCents: number | null;
-  stockMilli: number;
-  location: string;
-  expiryTracked: boolean;
-}
+type Mat = Pick<
+  Material,
+  'id' | 'code' | 'name' | 'specification' | 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals' | 'refPriceCents' | 'stockMilli' | 'location' | 'expiryTracked'
+>;
 
-/** 数量：大于 0、最多 3 位小数（千分之一） */
-function qtyOf(text: string): number | null {
-  const t = text.replace(/,/g, '').trim();
-  if (!/^\d+(\.\d{1,3})?$/.test(t)) return null;
-  const v = Math.round(Number(t) * 1000);
-  return v > 0 && v <= 1_000_000_000 ? v : null;
-}
 /** 上期库存量、库存量：可以是 0 */
 function stockOf(text: string): number | null {
   const t = text.replace(/,/g, '').trim();
@@ -329,16 +308,11 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
   const today = todayIn(timezone);
   const year = /(\d{4})\s*年/.exec(sheet.title)?.[1] ?? today.slice(0, 4);
   const settings = await loadInventorySettings(db);
-  const suppliers = await db<{ id: number; code: string; name: string }[]>`SELECT id, code, name FROM suppliers WHERE active`;
-  const supByCode = new Map(suppliers.map((s) => [s.code.trim().toUpperCase(), s]));
-  const supByName = new Map<string, (typeof suppliers)[number][]>();
-  for (const s of suppliers) supByName.set(s.name.trim(), [...(supByName.get(s.name.trim()) ?? []), s]);
+  const matchSupplier = await supplierMatcher(db, '；先在「供应商」里建档');
   const mats = await db<Mat[]>`
     SELECT id, code, name, specification, inventory_unit, purchase_unit, purchase_factor_milli, decimals, ref_price_cents, stock_milli, location, expiry_tracked
     FROM materials WHERE active AND tracked`;
-  const matByCode = new Map(mats.map((m) => [m.code.trim().toUpperCase(), m]));
-  const matByName = new Map<string, Mat[]>();
-  for (const m of mats) matByName.set(m.name.trim(), [...(matByName.get(m.name.trim()) ?? []), m]);
+  const byCodeOrName = codeNameIndex(mats);
   const depts = await db<{ id: number; name: string }[]>`SELECT id, name FROM departments WHERE active ORDER BY char_length(name) DESC, id`;
 
   const out: LedgerImportRow[] = rows.map((r) => {
@@ -351,11 +325,11 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
     const spec = named(r.cells, '规格').text;
     let material: Mat | null = null;
     if (code) {
-      material = matByCode.get(code.toUpperCase()) ?? null;
+      material = byCodeOrName.code(code);
       if (!material) issues.push(`物料编号：「${code}」不在物料档案里（或已停用、不是库存物料）`);
     } else if (!name) issues.push('物料名称：没填');
     else {
-      let found = matByName.get(name) ?? [];
+      let found = byCodeOrName.named(name);
       if (found.length > 1 && spec) found = found.filter((m) => m.specification.trim() === spec);
       if (found.length === 0) issues.push(`物料名称：「${name}」${spec ? `（规格 ${spec}）` : ''}不在物料档案里；先在「信息管理 → SKU 维护」里建档`);
       else if (found.length > 1) issues.push(`物料名称：档案里有 ${found.length} 个「${name}」，请在「规格」写清是哪一个（${found.map((m) => m.specification || m.code).join('、')}）`);
@@ -372,7 +346,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
       if (!q.text && (s.date < 0 || !d.text)) return;
       const label = `入库${sheet.ins.length > 1 ? ` 第 ${i + 1} 组` : ''}`;
       const date = dateOf(d, year);
-      const qtyMilli = qtyOf(q.text);
+      const qtyMilli = qtyMilliOf(q.text);
       if (!d.text) issues.push(`${label}：写了数量没写日期${s.date < 0 ? '（入库的日期写在第 2 列「日期」）' : ''}`);
       else if (!date) issues.push(`${label}：日期「${d.text}」看不懂（写成 2026-11-18 或 11月18日）`);
       else if (date > today) issues.push(`${label}：日期不能晚于今天`);
@@ -390,7 +364,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
       if (!d.text && !q.text && !w) return;
       const label = `出库${sheet.outs.length > 1 ? ` 第 ${i + 1} 组` : ''}`;
       const date = dateOf(d, year);
-      const qtyMilli = qtyOf(q.text);
+      const qtyMilli = qtyMilliOf(q.text);
       if (!d.text) issues.push(`${label}：没写日期`);
       else if (!date) issues.push(`${label}：日期「${d.text}」看不懂（写成 2026-11-18 或 11月18日）`);
       else if (date > today) issues.push(`${label}：日期不能晚于今天`);
@@ -412,19 +386,8 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
     if (material && insEv.length === 0 && outsEv.length === 0) warnings.push('这一行没有入库也没有出库，只核对库存量');
     // 供应商：有入库才要
     const supText = named(r.cells, '供应商').text;
-    let supplier: (typeof suppliers)[number] | null = null;
-    if (insEv.length) {
-      if (!supText) issues.push('供应商：有入库，要写供应商');
-      else {
-        supplier = supByCode.get(supText.toUpperCase()) ?? null;
-        if (!supplier) {
-          const found = supByName.get(supText) ?? [];
-          if (found.length === 1) supplier = found[0]!;
-          else if (found.length > 1) issues.push(`供应商：档案里有 ${found.length} 个「${supText}」，请写供应商编号（${found.map((s) => s.code).join('、')}）`);
-          else issues.push(`供应商：「${supText}」不在供应商档案里（或已停用）；先在「供应商」里建档`);
-        }
-      }
-    }
+    const supplier = insEv.length && supText ? matchSupplier(supText, issues) : null;
+    if (insEv.length && !supText) issues.push('供应商：有入库，要写供应商');
     // 单价：元，每采购单位；没写取档案的参考价
     const priceText = named(r.cells, '单价').text;
     let priceCents: number | null = null;
@@ -643,7 +606,7 @@ export async function ledgerImportResult(db: Db, importId: number, replayed: boo
       issueCount: Number(imp!.issueCount),
       amountCents: Number(imp!.amountCents),
     },
-    docs: docs.map((d) => ({ ...d, id: Number(d.id), amountCents: Number(d.amountCents) })),
+    docs,
     replayed,
   };
 }
@@ -651,31 +614,15 @@ export async function ledgerImportResult(db: Db, importId: number, replayed: boo
 export async function applyLedgerImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<LedgerImportResult> {
   const f = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'ledger_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'ledger_import', erpOpAbandoned);
+  const r = await withTx(deps.sql, async (tx) => {
+    const op = { key: f.clientKey, type: 'ledger_import', requestHash, staffId: actor.id } as const;
+    const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
+    if (done !== null) return { id: done, replayed: true };
     const first = readLedger(f);
     // 同一份文件串行处理：「以前导入过」的核对与写入不会两边都漏看（文件摘要的唯一约束兜底）
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`ledger_import:${first.sha256}`}, 0))`;
     const p = await plan(tx, f, deps.config.timezone);
-    if (p.issueCount) {
-      const bad = p.rows.filter((x) => x.issues.length);
-      throw unprocessable(
-        'IMPORT_INVALID',
-        `有 ${bad.length} 行要先改好才能导入：${bad
-          .slice(0, 3)
-          .map((x) => `第 ${x.row} 行 ${x.issues[0]}`)
-          .join('；')}`,
-        { rows: bad.map((x) => ({ row: x.row, issues: x.issues })) },
-      );
-    }
+    if (p.issueCount) throw badRows(p.rows, '导入');
     if (p.previous) {
       throw conflict('IMPORT_REPEAT', `这份文件 ${p.previous.createdByName} 已经导入过，同一份文件不能再导入：重复记账会多出、多扣库存`, { importId: p.previous.id });
     }
@@ -735,9 +682,9 @@ export async function applyLedgerImport(deps: Deps, raw: unknown, actor: Actor, 
               handler: d.receiver.slice(0, 32),
               lines: d.lines.map((l) => ({ materialId: l.materialId, qtyMilli: l.qtyMilli, enteredQtyMilli: null, enteredUnit: null, note: l.note })),
             };
-      await createLedgerDoc(tx, deps, body, actor, { docNo: docNos[i]!, ledgerImportId: importId, note });
+      await createImportedDoc(tx, deps, body, actor, { docNo: docNos[i]!, importId: null, ledgerImportId: importId, note, refused: '没能直接生效（按审批规则要负责人确认），出入库台账整份没导入' });
     }
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'ledger_import', ${requestHash}, ${importId}, ${actor.id})`;
+    await saveErpOp(tx, op, importId);
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'ledger_import',
@@ -926,7 +873,7 @@ export async function ledgerExport(db: Db, month: string, withPrice = true): Pro
     SELECT s.material_id, s.move_type, s.doc_date, sum(s.qty_delta_milli)::bigint AS delta, d.doc_type, p.name AS dept_name, d.handler, sp.name AS supplier_name
     FROM stock_moves s JOIN inv_docs d ON d.id = s.doc_id
     LEFT JOIN departments p ON p.id = d.department_id LEFT JOIN suppliers sp ON sp.id = d.supplier_id
-    WHERE s.warehouse_id = ${wh} AND s.doc_date >= ${start} AND s.doc_date < ${next}
+    WHERE s.warehouse_id = ${wh} AND s.doc_date >= ${start} AND s.doc_date < ${next} AND d.price_fix_of IS NULL
     GROUP BY s.material_id, s.move_type, s.doc_date, d.doc_type, p.name, d.handler, sp.name, s.qty_delta_milli > 0
     ORDER BY s.doc_date, s.material_id`;
   const byMat = new Map<number, (typeof moves)[number][]>();
@@ -980,26 +927,21 @@ export async function ledgerExport(db: Db, month: string, withPrice = true): Pro
 export function registerLedgerImportRoutes(app: FastifyInstance, deps: Deps) {
   const bodyLimit = 4_000_000;
   const operate = guard('inventory.operate');
-  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   app.get('/api/inventory/ledger/template', { preHandler: operate }, async (_req, reply) => {
     const buf = await ledgerTemplate(deps.sql);
-    attachment(reply, LEDGER_TEMPLATE_FILE, XLSX);
-    return reply.send(buf);
+    return replyXlsx(reply, LEDGER_TEMPLATE_FILE, buf);
   });
   app.get('/api/inventory/ledger/export', { preHandler: guard('inventory.read') }, async (req, reply) => {
     const { month } = parse(ExportQuery, req.query);
     // 期初期末与明细在同一个只读快照里取，营业中导出也对得上
     const { buf, fileName } = await readSnapshot(deps.sql, (tx) => ledgerExport(tx, month, canSeePrices(req.actor)));
-    attachment(reply, fileName, XLSX);
-    return reply.send(buf);
+    return replyXlsx(reply, fileName, buf);
   });
   // 单价保密（8.3.14 FR-08，Codex 审查 a598f96）：预览、导入结果里的单价与金额同样按权限藏（服务端内部照常按参考价算、摘要照旧）
   app.post('/api/inventory/ledger/import/preview', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req) => previewLedgerImport(deps, req.body));
-  app.post('/api/inventory/ledger/import', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req, reply) => {
-    const r = await applyLedgerImport(deps, req.body, req.actor, req.ip);
-    if (!r.replayed) reply.code(201);
-    return r;
-  });
+  app.post('/api/inventory/ledger/import', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req, reply) =>
+    replyOnce(reply, await applyLedgerImport(deps, req.body, req.actor, req.ip)),
+  );
   app.get('/api/inventory/ledger/imports/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
     return ledgerImportResult(deps.sql, id, false);

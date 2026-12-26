@@ -17,9 +17,8 @@ import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
-import type { useAsk } from './deskKit';
 import { canVoidOrder, voidableLines } from './roomDeskMerge';
-import { roomName } from './roomDeskModel';
+import { roomName, type RoomTalk } from './roomDeskModel';
 
 /** 与旧版点单记录同一个缓存（看板刷新时一起作废） */
 const historyKey = (roomKey: string) => ['room-center', 'orders', roomKey] as const;
@@ -27,12 +26,8 @@ const loadHistory = (roomKey: string) => api.get<RoomOrderHistory>(`/api/room-ce
 
 type OrderPick = { o: RoomOrderView; l: RoomOrderLineView };
 
-export interface OrderVoidCtx {
-  kit: ReturnType<typeof useAsk>;
+export interface OrderVoidCtx extends RoomTalk {
   can: (p: Permission) => boolean;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
   refresh: () => void;
 }
 

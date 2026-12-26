@@ -12,7 +12,8 @@
 // 删分区取「分区」锁以后顺手去掉；下单只读、不加锁。
 
 import { diningSlotOf, type DiningOutlet } from '@shared/dining';
-import { BAR_LOCATIONS, DISH_LOCATIONS_KEY, parseDishLocations, serializeDishLocations, zoneAllowed, type DishLocation } from '@shared/dish-locations';
+import { BAR_LOCATIONS, defaultRooms, DISH_LOCATIONS_KEY, parseDishLocations, serializeDishLocations, zoneAllowed, type DishLocation } from '@shared/dish-locations';
+import { DISH_SHEET_ROOMS } from '@shared/dish-sheet';
 import type { Db, Tx } from '../db';
 import { unprocessable } from '../lib/errors';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
@@ -91,12 +92,32 @@ async function dishOutlets(db: Db, itemIds: readonly number[]): Promise<{ id: nu
   }));
 }
 
+/**
+ * 餐饮设置里每个出餐位置后面的「N 道菜」：上架的菜里勾了这个位置的，与菜品表那几列、菜品管理按这个位置筛出来的同一个数
+ * （叫「其他包房」的分区照「其他包房」那一列，SM27）
+ */
+export async function zoneDishCounts(db: Db, zones: readonly { id: number; name: string; buffet: boolean }[]): Promise<Map<number, number>> {
+  if (zones.length === 0) return new Map();
+  const rows = await db<{ id: number }[]>`
+    SELECT id FROM service_items
+    WHERE active AND station_id IS NOT NULL AND NOT technician_required AND dish_deleted_at IS NULL AND dish_purged_at IS NULL`;
+  const dishes = await dishOutlets(
+    db,
+    rows.map((r) => Number(r.id)),
+  );
+  const map = await loadDishLocations(db);
+  const at = (z: (typeof zones)[number], d: (typeof dishes)[number]) =>
+    z.name === DISH_SHEET_ROOMS ? (map.get(d.id)?.rooms ?? defaultRooms(d.outlet, z)) : zoneAllowed(map.get(d.id), z, d.outlet, z.buffet);
+  return new Map(zones.map((z) => [z.id, dishes.filter((d) => at(z, d)).length]));
+}
+
 const quoted = (names: readonly string[]) => names.map((n) => `「${n}」`).join('');
 
 /**
  * 下单前核对：这几道菜在这张桌所在的出餐位置能不能点（只读、不加锁）。area 是桌的区域（分区名），buffet 为这一单按自助算
  * （桌台点单看开台时定的种类，MC12）。
- * 没有位置的桌（区域空着、或不在分区名单里）：写了出餐位置的菜不能点，没写的照默认（与以前「限了分区的菜」一样）
+ * 没有位置的桌（区域空着、或不在分区名单里）：写了出餐位置的菜不能点，没写的照默认（与以前「限了分区的菜」一样）。
+ * 拒绝里带上是哪几道的编号（itemIds，与 items 一一对应）：页面上的「去菜品管理改」直接到那道菜
  */
 export async function assertDishLocations(db: Db, at: { area: string; buffet: boolean }, itemIds: number[]): Promise<void> {
   const map = await loadDishLocations(db);
@@ -109,7 +130,7 @@ export async function assertDishLocations(db: Db, at: { area: string; buffet: bo
     : at.buffet
       ? '不在自助里，自助桌不能点（要收钱的酒水、饮品请到吧台买）'
       : `在「${zone.name}」不能点（菜品表里这个出餐位置没勾），请换一道菜`;
-  throw unprocessable('DISH_NOT_IN_ZONE', `${quoted(names)}${why}`, { items: names, zone: zone?.name ?? null });
+  throw unprocessable('DISH_NOT_IN_ZONE', `${quoted(names)}${why}`, { items: names, itemIds: blocked.map((b) => b.id), zone: zone?.name ?? null });
 }
 
 /** 这几道菜里在这个位置不能点的（与下单核对同一条规则） */
@@ -140,16 +161,17 @@ export async function assertBarLocations(db: Db, itemIds: number[]): Promise<voi
   const map = await loadDishLocations(db);
   const items = await dishOutlets(db, itemIds);
   const zones = await zonesWithKind(db);
-  const blocked: { name: string; where: string }[] = [];
+  const blocked: { id: number; name: string; where: string }[] = [];
   for (const i of items) {
     const name = BAR_LOCATIONS[i.outlet];
     const zone = name ? zones.find((z) => z.name === name && z.active) : undefined;
-    if (zone && !zoneAllowed(map.get(i.id), zone, i.outlet, zone.buffet)) blocked.push({ name: i.name, where: zone.name });
+    if (zone && !zoneAllowed(map.get(i.id), zone, i.outlet, zone.buffet)) blocked.push({ id: i.id, name: i.name, where: zone.name });
   }
   if (blocked.length === 0) return;
   const where = [...new Set(blocked.map((b) => `「${b.where}」`))].join('、');
   throw unprocessable('DISH_NOT_IN_ZONE', `${quoted(blocked.map((b) => b.name))}在${where}不能点（菜品表里这个出餐位置没勾），请换一道菜`, {
     items: blocked.map((b) => b.name),
+    itemIds: blocked.map((b) => b.id),
     zone: blocked[0]!.where,
   });
 }

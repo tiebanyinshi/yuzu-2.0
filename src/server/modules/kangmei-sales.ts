@@ -50,6 +50,7 @@ import {
   type KangmeiStaffProfile,
   type RawKangmeiOrderLine,
 } from '@shared/kangmei-sales';
+import { shiftDate } from '@shared/labels';
 import { formatAmount } from '@shared/money';
 import { readSnapshot, type Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
@@ -404,6 +405,29 @@ async function applyCheckoutDiscounts(db: Db, rows: DbOrderRow[]): Promise<void>
   }
 }
 
+/** 判断归属出单员要的列与关联（resolveRowSeller 用）：明细 l、来访 v 由外层给；房间登记取同一场次的，没有再取挂账前最近的一次 */
+const SELLER_COLUMNS = (db: Db) => db`
+           l.posted_at, l.session_id, l.clock_extension,
+           r.session_id AS reg_session_id, r.kind AS reg_kind, r.seller_no AS reg_seller_no, r.seller_name AS reg_seller_name,
+           bls.seller_no AS override_seller_no, bls.seller_name AS override_seller_name,
+           poster.username AS poster_username, poster.display_name AS poster_name`;
+const SELLER_JOINS = (db: Db) => db`
+    LEFT JOIN service_items i ON i.id = l.item_id
+    LEFT JOIN bill_line_sellers bls ON bls.bill_line_id = l.id
+    LEFT JOIN LATERAL (
+      SELECT rr.id, rr.space_id, rr.session_id, rr.kind, rr.seller_no, rr.seller_name, rr.opened_at, rr.opened_by
+      FROM room_registrations rr
+      WHERE rr.visit_id = v.id
+        AND (
+          (l.session_id IS NOT NULL AND rr.session_id = l.session_id)
+          OR rr.opened_at <= l.posted_at + interval '5 seconds'
+        )
+      ORDER BY coalesce(l.session_id IS NOT NULL AND rr.session_id = l.session_id, false) DESC, rr.opened_at DESC, rr.id DESC
+      LIMIT 1
+    ) r ON true
+    LEFT JOIN spaces sp ON sp.id = r.space_id
+    LEFT JOIN staff poster ON poster.id = l.posted_by`;
+
 /** 查询区间内已结账（+1）与反结账冲回（-1）的康美项目出单明细（绝不触碰技师侧 room_credit_marks） */
 async function loadSettledOrderRows(db: Db, from: string, to: string): Promise<DbOrderRow[]> {
   const rows = await db<DbOrderRow[]>`
@@ -426,31 +450,14 @@ async function loadSettledOrderRows(db: Db, from: string, to: string): Promise<D
              WHERE d.line_id = l.id AND d.created_at <= k.created_at AND (d.revoked_at IS NULL OR d.revoked_at > k.created_at)
              ORDER BY d.id DESC LIMIT 1
            ), 0))::int AS net_amount,
-           l.posted_at, l.session_id, l.clock_extension,
-           r.session_id AS reg_session_id, r.kind AS reg_kind, r.seller_no AS reg_seller_no, r.seller_name AS reg_seller_name,
-           bls.seller_no AS override_seller_no, bls.seller_name AS override_seller_name,
-           poster.username AS poster_username, poster.display_name AS poster_name,
+           ${SELLER_COLUMNS(db)},
            EXISTS (SELECT 1 FROM audit_logs a WHERE a.action = 'room_center_batch_register' AND a.store_id = k.store_id AND a.created_at BETWEEN r.opened_at - interval '2 seconds' AND r.opened_at + interval '2 seconds' AND a.staff_id = r.opened_by) AS is_batch_arrange
     FROM k
     JOIN checkout_bills cb ON cb.checkout_id = k.id
     JOIN bill_lines l ON l.bill_id = cb.bill_id AND l.posted_at <= k.created_at AND (l.voided_at IS NULL OR l.voided_at > k.created_at)
     JOIN visits v ON v.id = cb.visit_id
     JOIN hand_tags h ON h.id = v.tag_id
-    LEFT JOIN service_items i ON i.id = l.item_id
-    LEFT JOIN bill_line_sellers bls ON bls.bill_line_id = l.id
-    LEFT JOIN LATERAL (
-      SELECT rr.id, rr.space_id, rr.session_id, rr.kind, rr.seller_no, rr.seller_name, rr.opened_at, rr.opened_by
-      FROM room_registrations rr
-      WHERE rr.visit_id = v.id
-        AND (
-          (l.session_id IS NOT NULL AND rr.session_id = l.session_id)
-          OR rr.opened_at <= l.posted_at + interval '5 seconds'
-        )
-      ORDER BY coalesce(l.session_id IS NOT NULL AND rr.session_id = l.session_id, false) DESC, rr.opened_at DESC, rr.id DESC
-      LIMIT 1
-    ) r ON true
-    LEFT JOIN spaces sp ON sp.id = r.space_id
-    LEFT JOIN staff poster ON poster.id = l.posted_by
+    ${SELLER_JOINS(db)}
     WHERE (l.source = 'therapist' OR coalesce(i.technician_required, false))
       AND (bls.id IS NOT NULL OR r.id IS NOT NULL)
     ORDER BY k.business_date, k.created_at, k.id, l.id`;
@@ -471,29 +478,12 @@ async function loadUnsettledOrderRows(db: Db): Promise<DbOrderRow[]> {
              WHERE d.line_id = l.id AND d.status = 'active'
              ORDER BY d.id DESC LIMIT 1
            ), 0))::int AS net_amount,
-           l.posted_at, l.session_id, l.clock_extension,
-           r.session_id AS reg_session_id, r.kind AS reg_kind, r.seller_no AS reg_seller_no, r.seller_name AS reg_seller_name,
-           bls.seller_no AS override_seller_no, bls.seller_name AS override_seller_name,
-           poster.username AS poster_username, poster.display_name AS poster_name,
+           ${SELLER_COLUMNS(db)},
            false AS is_batch_arrange
     FROM bill_lines l
     JOIN visits v ON v.bill_id = l.bill_id
     JOIN hand_tags h ON h.id = v.tag_id
-    LEFT JOIN service_items i ON i.id = l.item_id
-    LEFT JOIN bill_line_sellers bls ON bls.bill_line_id = l.id
-    LEFT JOIN LATERAL (
-      SELECT rr.id, rr.space_id, rr.session_id, rr.kind, rr.seller_no, rr.seller_name, rr.opened_at, rr.opened_by
-      FROM room_registrations rr
-      WHERE rr.visit_id = v.id
-        AND (
-          (l.session_id IS NOT NULL AND rr.session_id = l.session_id)
-          OR rr.opened_at <= l.posted_at + interval '5 seconds'
-        )
-      ORDER BY coalesce(l.session_id IS NOT NULL AND rr.session_id = l.session_id, false) DESC, rr.opened_at DESC, rr.id DESC
-      LIMIT 1
-    ) r ON true
-    LEFT JOIN spaces sp ON sp.id = r.space_id
-    LEFT JOIN staff poster ON poster.id = l.posted_by
+    ${SELLER_JOINS(db)}
     WHERE v.status = 'open'
       AND v.store_id = ${currentStoreId()}
       AND l.status = 'active'
@@ -506,13 +496,15 @@ async function loadUnsettledOrderRows(db: Db): Promise<DbOrderRow[]> {
     ORDER BY l.posted_at, l.id`;
 }
 
+interface ResolvedSeller {
+  sellerKey: string;
+  sellerNo: string;
+  sellerName: string;
+  source: KangmeiLineSource;
+}
+
 /** 判定明细归属出单员与来源标签：优先 bill_line_sellers 独立指定，否则按规则继承首单开单员或操作人 */
-function resolveRowSeller(
-  row: DbOrderRow,
-  rules: KangmeiCommissionRules,
-  aliasToKey: ReadonlyMap<string, string>,
-  rosterByKey: ReadonlyMap<string, KangmeiStaffProfile>,
-): { sellerKey: string; sellerNo: string; sellerName: string; source: KangmeiLineSource } | null {
+function resolveRowSeller(row: DbOrderRow, rules: KangmeiCommissionRules, aliasToKey: ReadonlyMap<string, string>, rosterByKey: ReadonlyMap<string, KangmeiStaffProfile>): ResolvedSeller | null {
   const isPrimarySession = row.regSessionId !== null && row.sessionId !== null && Number(row.regSessionId) === Number(row.sessionId) && !row.clockExtension;
   let rawNo: string | null = null;
   let source: KangmeiLineSource;
@@ -557,6 +549,12 @@ function hasFilter(f: KangmeiSalesFilter): boolean {
   return !!(f.category || (f.itemIds && f.itemIds.length > 0) || f.minPrice !== undefined || f.maxPrice !== undefined || f.source);
 }
 
+/** 一组行里某一项的合计 */
+const sumOver =
+  <T>(rows: readonly T[]) =>
+  (pick: (r: T) => number) =>
+    rows.reduce((t, r) => t + pick(r), 0);
+
 /** 构造已应用筛选条件的汇总视图（保持员工的周期阶梯档位与全月有效出单一致，不因筛选单分类而失真） */
 function applyDisplayFilters(full: { summary: KangmeiSalesSummary; linesBySeller: Map<string, ComputedKangmeiLine[]> }, filter: KangmeiSalesFilter, roster: readonly KangmeiStaffProfile[]) {
   if (!hasFilter(filter)) return full;
@@ -587,6 +585,25 @@ function applyDisplayFilters(full: { summary: KangmeiSalesSummary; linesBySeller
     return row;
   };
   for (const p of roster) if (p.active && oldStaffByKey.has(p.sellerKey)) ensureStaff(p.sellerKey);
+
+  const ensureItem = (l: ComputedKangmeiLine) => {
+    const k = l.itemId !== null ? `id:${l.itemId}` : `name:${l.itemName}`;
+    const had = itemMap.get(k);
+    if (had) return had;
+    const row = {
+      itemId: l.itemId,
+      itemName: l.itemName,
+      category: l.category || '未分类',
+      orderCount: 0,
+      amount: 0,
+      totalCommission: 0,
+      avgRateBp: 0,
+      unsettledCount: 0,
+      unsettledCommission: 0,
+    };
+    itemMap.set(k, row);
+    return row;
+  };
 
   let voidCount = 0;
   let highPriceAmount = 0;
@@ -621,22 +638,10 @@ function applyDisplayFilters(full: { summary: KangmeiSalesSummary; linesBySeller
         if (l.unitPrice >= 100_000) highPriceAmount += l.baseAmount;
         if (l.sign === 1 && l.effectiveRateBp > maxEffectiveRateBp) maxEffectiveRateBp = l.effectiveRateBp;
 
-        const ik = l.itemId !== null ? `id:${l.itemId}` : `name:${l.itemName}`;
-        const ir = itemMap.get(ik) ?? {
-          itemId: l.itemId,
-          itemName: l.itemName,
-          category: l.category || '未分类',
-          orderCount: 0,
-          amount: 0,
-          totalCommission: 0,
-          avgRateBp: 0,
-          unsettledCount: 0,
-          unsettledCommission: 0,
-        };
+        const ir = ensureItem(l);
         ir.orderCount += l.sign;
         ir.amount += l.baseAmount;
         ir.totalCommission += l.totalCommission;
-        itemMap.set(ik, ir);
 
         const ck = l.category || '未分类';
         const cr = catMap.get(ck) ?? { orderCount: 0, amount: 0, commission: 0 };
@@ -651,48 +656,18 @@ function applyDisplayFilters(full: { summary: KangmeiSalesSummary; linesBySeller
         s.unsettled.bonusCommission += l.bonusCommission;
         s.unsettled.totalCommission += l.totalCommission;
 
-        const ik = l.itemId !== null ? `id:${l.itemId}` : `name:${l.itemName}`;
-        const ir = itemMap.get(ik) ?? {
-          itemId: l.itemId,
-          itemName: l.itemName,
-          category: l.category || '未分类',
-          orderCount: 0,
-          amount: 0,
-          totalCommission: 0,
-          avgRateBp: 0,
-          unsettledCount: 0,
-          unsettledCommission: 0,
-        };
+        const ir = ensureItem(l);
         ir.unsettledCount += 1;
         ir.unsettledCommission += l.totalCommission;
-        itemMap.set(ik, ir);
       }
     }
   }
 
-  let orderCount = 0;
-  let amount = 0;
-  let baseCommission = 0;
-  let bonusCommission = 0;
-  let totalCommission = 0;
-  let unsettledOrderCount = 0;
-  let unsettledAmount = 0;
-  let unsettledCommission = 0;
-  let tieredStaffCount = 0;
-
-  const staffRows = [...staffMap.values()].map((s) => {
-    s.avgRateBp = s.amount > 0 ? Math.round((s.totalCommission * 10_000) / s.amount) : 0;
-    if (s.tierRateBp > 0 && s.orderCount > 0) tieredStaffCount += 1;
-    orderCount += s.orderCount;
-    amount += s.amount;
-    baseCommission += s.baseCommission;
-    bonusCommission += s.bonusCommission;
-    totalCommission += s.totalCommission;
-    unsettledOrderCount += s.unsettled.orderCount;
-    unsettledAmount += s.unsettled.amount;
-    unsettledCommission += s.unsettled.totalCommission;
-    return s;
-  });
+  const staffRows = [...staffMap.values()];
+  for (const s of staffRows) s.avgRateBp = s.amount > 0 ? Math.round((s.totalCommission * 10_000) / s.amount) : 0;
+  const sum = sumOver(staffRows);
+  const amount = sum((s) => s.amount);
+  const totalCommission = sum((s) => s.totalCommission);
   staffRows.sort((a, b) => b.totalCommission - a.totalCommission || b.amount - a.amount || a.sellerNo.localeCompare(b.sellerNo));
 
   const itemRows = [...itemMap.values()]
@@ -707,7 +682,7 @@ function applyDisplayFilters(full: { summary: KangmeiSalesSummary; linesBySeller
       ...full.summary,
       totals: {
         ...full.summary.totals,
-        orderCount,
+        orderCount: sum((s) => s.orderCount),
         voidCount,
         amount,
         designatedCount,
@@ -715,15 +690,15 @@ function applyDisplayFilters(full: { summary: KangmeiSalesSummary; linesBySeller
         priceTierCount,
         priceTierAmount,
         highPriceAmount,
-        baseCommission,
-        bonusCommission,
+        baseCommission: sum((s) => s.baseCommission),
+        bonusCommission: sum((s) => s.bonusCommission),
         totalCommission,
         avgRateBp: amount > 0 ? Math.round((totalCommission * 10_000) / amount) : 0,
-        tieredStaffCount,
+        tieredStaffCount: staffRows.filter((s) => s.tierRateBp > 0 && s.orderCount > 0).length,
         maxEffectiveRateBp,
-        unsettledOrderCount,
-        unsettledAmount,
-        unsettledCommission,
+        unsettledOrderCount: sum((s) => s.unsettled.orderCount),
+        unsettledAmount: sum((s) => s.unsettled.amount),
+        unsettledCommission: sum((s) => s.unsettled.totalCommission),
       },
       staffRows,
       itemRows,
@@ -733,19 +708,28 @@ function applyDisplayFilters(full: { summary: KangmeiSalesSummary; linesBySeller
   };
 }
 
-/** 纯日期字符串前一天（YYYY-MM-DD → YYYY-MM-DD） */
-function prevDayStr(ymd: string): string {
-  const [y, m, d] = ymd.split('-').map(Number);
-  const dt = new Date(Date.UTC(y!, m! - 1, d! - 1));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-}
-
 /** 某营业日所在自然月的最后一天（YYYY-MM-DD） */
 function monthEndStr(ymd: string): string {
   const [y, m] = ymd.split('-').map(Number);
-  const dt = new Date(Date.UTC(y!, m!, 0));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  return new Date(Date.UTC(y!, m!, 0)).toISOString().slice(0, 10);
 }
+
+/** 已结账、在店未结账两种明细都一样的那些字段 */
+const orderFields = (row: DbOrderRow, seller: ResolvedSeller) => ({
+  lineId: Number(row.lineId),
+  tagCode: row.tagCode,
+  roomLabel: row.roomLabel,
+  ...seller,
+  itemId: row.itemId === null ? null : Number(row.itemId),
+  itemName: row.itemName,
+  category: row.category || '未分类',
+  tier: row.tier,
+  unitPrice: Number(row.unitPrice),
+  quantity: Number(row.quantity),
+  listAmount: Number(row.listAmount),
+  netAmount: Number(row.netAmount),
+  postedAt: new Date(row.postedAt).toISOString(),
+});
 
 /** 将 DB 行转为引擎输入行 */
 function toRawSettledLines(
@@ -762,8 +746,7 @@ function toRawSettledLines(
     const resolved = resolveRowSeller(row, picked.rules, aliasToKey, rosterByKey);
     if (!resolved) continue;
     const checkoutId = row.checkoutId === null ? null : Number(row.checkoutId);
-    const lineId = Number(row.lineId);
-    const clKey = `${checkoutId ?? 0}:${lineId}`;
+    const clKey = `${checkoutId ?? 0}:${Number(row.lineId)}`;
     out.push({
       sign: row.sign,
       settled: true,
@@ -771,22 +754,7 @@ function toRawSettledLines(
       checkoutNo: row.checkoutNo,
       checkoutAt: new Date(row.checkoutAt).toISOString(),
       businessDate: row.businessDate,
-      lineId,
-      tagCode: row.tagCode,
-      roomLabel: row.roomLabel,
-      sellerKey: resolved.sellerKey,
-      sellerNo: resolved.sellerNo,
-      sellerName: resolved.sellerName,
-      source: resolved.source,
-      itemId: row.itemId === null ? null : Number(row.itemId),
-      itemName: row.itemName,
-      category: row.category || '未分类',
-      tier: row.tier,
-      unitPrice: Number(row.unitPrice),
-      quantity: Number(row.quantity),
-      listAmount: Number(row.listAmount),
-      netAmount: Number(row.netAmount),
-      postedAt: new Date(row.postedAt).toISOString(),
+      ...orderFields(row, resolved),
       ruleVersionId: picked.versionId,
       rules: picked.rules,
       ...(row.sign === -1 && reversals?.has(clKey) ? { reversalOf: reversals.get(clKey) } : {}),
@@ -822,7 +790,7 @@ async function resolveCrossWindowReversals(params: {
   if (unpairedVoids.length === 0) return new Map();
 
   // 按原结账单的周期聚合成最少查询区间（截止到本次查询窗前一天，确保反映原单在本次冲回之前的真实计提）
-  const priorLimit = prevDayStr(from);
+  const priorLimit = shiftDate(from, -1);
   const periods = new Map<string, { pFrom: string; pTo: string; keys: Set<string> }>();
   for (const v of unpairedVoids) {
     const picked = overrideRules ? { rules: overrideRules } : rulesAt(versions, new Date(v.checkoutAt));
@@ -925,7 +893,7 @@ export async function computeKangmeiSalesReport(
   const priorCounts = new Map<string, number>();
   if (effectiveForPeriod.volumePeriod === 'month' && from.slice(8, 10) !== '01') {
     const monthStart = `${from.slice(0, 8)}01`;
-    const priorTo = prevDayStr(from);
+    const priorTo = shiftDate(from, -1);
     if (priorTo >= monthStart) {
       const priorRows = await loadSettledOrderRows(db, monthStart, priorTo);
       for (const row of priorRows) {
@@ -978,22 +946,7 @@ export async function computeKangmeiSalesReport(
       checkoutNo: null,
       checkoutAt: new Date(row.postedAt).toISOString(),
       businessDate: bDate,
-      lineId,
-      tagCode: row.tagCode,
-      roomLabel: row.roomLabel,
-      sellerKey: resolved.sellerKey,
-      sellerNo: resolved.sellerNo,
-      sellerName: resolved.sellerName,
-      source: resolved.source,
-      itemId: row.itemId === null ? null : Number(row.itemId),
-      itemName: row.itemName,
-      category: row.category || '未分类',
-      tier: row.tier,
-      unitPrice: Number(row.unitPrice),
-      quantity: Number(row.quantity),
-      listAmount: Number(row.listAmount),
-      netAmount: Number(row.netAmount),
-      postedAt: new Date(row.postedAt).toISOString(),
+      ...orderFields(row, resolved),
       ruleVersionId: simulated ? null : activeVersionId,
       rules,
     });
@@ -1030,22 +983,18 @@ export function buildKangmeiExportCsv(
   const pickedStaff = sellerKeys ? summary.staffRows.filter((r) => sellerKeys.includes(r.sellerKey)) : summary.staffRows;
 
   if (kind === 'summary') {
+    const sum = sumOver(pickedStaff);
+    const totalHead = [`康美部合计（${summary.from} 至 ${summary.to}）`, '', `${pickedStaff.length} 人`];
     if (commissionOff) {
       const rows: (string | number)[][] = [['岗位', '工号', '姓名', '有效出单数', '出单总额（元）', '均单价（元）', '待结出单数', '待结总额（元）']];
-      let totOrders = 0;
-      let totAmount = 0;
-      let totUnOrd = 0;
-      let totUnAmt = 0;
       for (const r of pickedStaff) {
         const avgUnit = r.orderCount > 0 ? Math.round(r.amount / r.orderCount) : 0;
         rows.push([r.title, r.sellerNo, r.name, r.orderCount, yuanNum(r.amount), yuanNum(avgUnit), r.unsettled.orderCount, yuanNum(r.unsettled.amount)]);
-        totOrders += r.orderCount;
-        totAmount += r.amount;
-        totUnOrd += r.unsettled.orderCount;
-        totUnAmt += r.unsettled.amount;
       }
+      const totOrders = sum((r) => r.orderCount);
+      const totAmount = sum((r) => r.amount);
       const totAvgUnit = totOrders > 0 ? Math.round(totAmount / totOrders) : 0;
-      rows.push([`康美部合计（${summary.from} 至 ${summary.to}）`, '', `${pickedStaff.length} 人`, totOrders, yuanNum(totAmount), yuanNum(totAvgUnit), totUnOrd, yuanNum(totUnAmt)]);
+      rows.push([...totalHead, totOrders, yuanNum(totAmount), yuanNum(totAvgUnit), sum((r) => r.unsettled.orderCount), yuanNum(sum((r) => r.unsettled.amount))]);
       return { csv: toCsv(rows), count: pickedStaff.length, filename: `康美出单汇总_仅统计_${summary.from}_${summary.to}.csv` };
     }
     const rows: (string | number)[][] = [
@@ -1065,15 +1014,6 @@ export function buildKangmeiExportCsv(
         '待结预计提成（元）',
       ],
     ];
-    let totOrders = 0;
-    let totAmount = 0;
-    let totDesig = 0;
-    let totPrice = 0;
-    let totBase = 0;
-    let totBonus = 0;
-    let totComm = 0;
-    let totUnOrd = 0;
-    let totUnComm = 0;
     for (const r of pickedStaff) {
       rows.push([
         r.title,
@@ -1090,30 +1030,19 @@ export function buildKangmeiExportCsv(
         r.unsettled.orderCount,
         yuanNum(r.unsettled.totalCommission),
       ]);
-      totOrders += r.orderCount;
-      totAmount += r.amount;
-      totDesig += r.designatedAmount;
-      totPrice += r.priceTierAmount;
-      totBase += r.baseCommission;
-      totBonus += r.bonusCommission;
-      totComm += r.totalCommission;
-      totUnOrd += r.unsettled.orderCount;
-      totUnComm += r.unsettled.totalCommission;
     }
     rows.push([
-      `康美部合计（${summary.from} 至 ${summary.to}）`,
+      ...totalHead,
+      sum((r) => r.orderCount),
+      yuanNum(sum((r) => r.amount)),
+      yuanNum(sum((r) => r.designatedAmount)),
+      yuanNum(sum((r) => r.priceTierAmount)),
       '',
-      `${pickedStaff.length} 人`,
-      totOrders,
-      yuanNum(totAmount),
-      yuanNum(totDesig),
-      yuanNum(totPrice),
-      '',
-      yuanNum(totBase),
-      yuanNum(totBonus),
-      yuanNum(totComm),
-      totUnOrd,
-      yuanNum(totUnComm),
+      yuanNum(sum((r) => r.baseCommission)),
+      yuanNum(sum((r) => r.bonusCommission)),
+      yuanNum(sum((r) => r.totalCommission)),
+      sum((r) => r.unsettled.orderCount),
+      yuanNum(sum((r) => r.unsettled.totalCommission)),
     ]);
     return { csv: toCsv(rows), count: pickedStaff.length, filename: `康美出单提成汇总_${summary.from}_${summary.to}.csv` };
   }
@@ -1142,33 +1071,12 @@ export function buildKangmeiExportCsv(
   }
   allLines.sort((a, b) => b.checkoutAt.localeCompare(a.checkoutAt) || b.lineId - a.lineId);
 
-  if (commissionOff) {
-    const rows: (string | number)[][] = [['营业日', '时间', '结账单号', '手牌号', '房号', '工号', '员工姓名', '项目名称', '项目分类', '单价（元）', '数量', '统计金额（元）', '归属来源', '状态']];
-    for (const l of allLines) {
-      rows.push([
-        l.businessDate,
-        fmtTime(l.checkoutAt),
-        l.checkoutNo ?? '',
-        l.tagCode,
-        l.roomLabel,
-        l.sellerNo,
-        l.sellerName,
-        l.itemName,
-        l.category,
-        yuanNum(l.unitPrice),
-        l.sign * l.quantity,
-        yuanNum(l.baseAmount),
-        KANGMEI_LINE_SOURCE_LABELS[l.source],
-        !l.settled ? '在店待结账' : l.sign === -1 ? '反结账冲回' : '已结账',
-      ]);
-    }
-    return { csv: toCsv(rows), count: allLines.length, filename: `康美出单核对明细_仅统计_${summary.from}_${summary.to}.csv` };
-  }
-
-  const rows: (string | number)[][] = [
-    ['营业日', '时间', '结账单号', '手牌号', '房号', '工号', '员工姓名', '项目名称', '项目分类', '单价（元）', '数量', '计提金额（元）', '归属来源', '提成比例', '提成金额（元）', '状态', '计算公式'],
-  ];
+  // 没开提成（仅统计）的不出提成比例、提成金额、计算公式这几列
+  const off = commissionOff;
+  const head = ['营业日', '时间', '结账单号', '手牌号', '房号', '工号', '员工姓名', '项目名称', '项目分类', '单价（元）', '数量', off ? '统计金额（元）' : '计提金额（元）', '归属来源'];
+  const rows: (string | number)[][] = [[...head, ...(off ? ['状态'] : ['提成比例', '提成金额（元）', '状态', '计算公式'])]];
   for (const l of allLines) {
+    const state = !l.settled ? '在店待结账' : l.sign === -1 ? '反结账冲回' : '已结账';
     rows.push([
       l.businessDate,
       fmtTime(l.checkoutAt),
@@ -1183,13 +1091,10 @@ export function buildKangmeiExportCsv(
       l.sign * l.quantity,
       yuanNum(l.baseAmount),
       KANGMEI_LINE_SOURCE_LABELS[l.source],
-      formatRateBp(l.effectiveRateBp),
-      yuanNum(l.totalCommission),
-      !l.settled ? '在店待结账' : l.sign === -1 ? '反结账冲回' : '已结账',
-      l.formula,
+      ...(off ? [state] : [formatRateBp(l.effectiveRateBp), yuanNum(l.totalCommission), state, l.formula]),
     ]);
   }
-  return { csv: toCsv(rows), count: allLines.length, filename: `康美出单核对明细_${summary.from}_${summary.to}.csv` };
+  return { csv: toCsv(rows), count: allLines.length, filename: `康美出单核对明细_${off ? '仅统计_' : ''}${summary.from}_${summary.to}.csv` };
 }
 
 // ───────────────────────── HTTP 路由注册 ─────────────────────────

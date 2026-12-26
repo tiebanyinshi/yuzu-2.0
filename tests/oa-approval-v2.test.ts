@@ -9,19 +9,14 @@ import { test } from './steps';
 import { APPROVAL_MODELS } from '../src/shared/oa-approval-models';
 import type { ApprovalDetail, ApprovalSaved, LaunchTemplate, ManagedTemplate, TemplateDraft, TemplateVersionItem } from '../src/shared/oa-approval';
 import { runApprovalTimeoutReminders } from '../src/server/modules/oa/approvals';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, hireStaff } from './helpers';
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string };
 const emp: Record<string, Emp> = {};
 const err = (r: { body: unknown }) => (r.body as { error: { code: string } }).error?.code;
 
-const hire = async (username: string, position: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
 const model = (key: string): TemplateDraft => {
   const m = APPROVAL_MODELS.find((x) => x.key === key)!;
   return { name: m.name, zone: m.zone, icon: m.icon, description: m.description, fields: m.fields, flow: m.flow, cc: m.cc, scope: [], timeoutHours: 24 };

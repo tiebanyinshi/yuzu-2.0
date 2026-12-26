@@ -3,13 +3,13 @@
 // 说明里记下指纹：日后演练或正式恢复后算出同样的指纹，才算恢复无误。
 
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { AppConfig } from '../config';
 import { createSql } from '../db';
 import type { AgeIdentity } from '../lib/age-x25519';
+import { pathExists, sha256File } from '../lib/files';
 import type { OffsiteObjectStore } from '../lib/oss-client';
 import { migrate } from '../migrate';
 import { buildBlobManifest, computeBlobManifestDigest, queryBlobManifestObjects, withBlobGcSharedLock, type BlobManifestFile } from '../modules/blobs';
@@ -83,7 +83,7 @@ export const backupDirFromEnv = (env: NodeJS.ProcessEnv = process.env) => env.BA
 
 /** 要求哨兵时，备份目录里必须有哨兵文件（手动备份、升级前与恢复前的备份同样要求） */
 export async function assertBackupTarget(dir: string, policy: Pick<BackupPolicy, 'requireSentinel'>): Promise<void> {
-  if (policy.requireSentinel && !(await exists(join(dir, SENTINEL)))) {
+  if (policy.requireSentinel && !(await pathExists(join(dir, SENTINEL)))) {
     throw new Error(`${dir} 里没有哨兵文件 ${SENTINEL}：外置盘可能没挂载，不往内置盘写备份。请先接好外置盘再试`);
   }
 }
@@ -125,18 +125,6 @@ function run(cmd: string, args: string[], env: NodeJS.ProcessEnv): Promise<void>
     child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} 失败（退出码 ${code}）：${err.trim()}`))));
   });
 }
-
-async function sha256File(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
-
-const exists = (path: string) =>
-  access(path).then(
-    () => true,
-    () => false,
-  );
 
 /** 门店时区的日期与时刻：备份文件名、每天第一份的判断都按门店时间 */
 function localStamp(now: Date, timezone: string) {
@@ -355,7 +343,7 @@ export async function verifyBackup(
   const lines: string[] = [];
   let ok = true;
   const manifestPath = `${file}.json`;
-  const manifest = (await exists(manifestPath)) ? (JSON.parse(await readFile(manifestPath, 'utf8')) as BackupManifest) : null;
+  const manifest = (await pathExists(manifestPath)) ? (JSON.parse(await readFile(manifestPath, 'utf8')) as BackupManifest) : null;
   if (manifest) {
     const sha = await sha256File(file);
     const same = sha === manifest.sha256;
@@ -469,7 +457,7 @@ export async function pruneBackups(
   now: number,
   opts: { blobMinAgeMs?: number } = {},
 ): Promise<{ backups: string[]; blobs: string[] }> {
-  if (!(await exists(dir))) return { backups: [], blobs: [] };
+  if (!(await pathExists(dir))) return { backups: [], blobs: [] };
   return withBackupDirLock(dir, async () => {
     const entries = await listBackups(dir);
     const doomed = planPrune(entries, now, policy);
@@ -518,7 +506,7 @@ export async function backupLoop(config: AppConfig, dir: string, policy: BackupP
   for (;;) {
     const now = new Date();
     try {
-      if (policy.requireSentinel && !(await exists(join(dir, SENTINEL)))) {
+      if (policy.requireSentinel && !(await pathExists(join(dir, SENTINEL)))) {
         if (now.getTime() - lastSentinelWarning > 3600_000) {
           console.error(`[backup] ✗ ${dir} 里没有哨兵文件 ${SENTINEL}：外置盘可能没挂载，本次不备份（不往内置盘写）`);
           lastSentinelWarning = now.getTime();

@@ -40,6 +40,8 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Skeleton, Spinner } from '../../components/ui';
 import { useFloorplanDetail, useFloorplans, useInvalidateFloorplans } from '../spaces/floorplans';
+import { DialogActions } from './formParts';
+import { useSaving } from './useSaving';
 
 const STATUS_TONE: Record<FloorplanBatchStatus, 'neutral' | 'pine' | 'yuzu' | 'clay' | 'lake'> = {
   converting: 'lake',
@@ -128,8 +130,9 @@ function UploadCard({ converting, onUploaded }: { converting: FloorplanBatch | n
   const [receivedOn, setReceivedOn] = useState(session.calendarToday);
   const [saveOriginal, setSaveOriginal] = useState(false);
   const [scale, setScale] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving((e) =>
+    e instanceof UncertainError ? '上传结果不明（网络中断或服务器很久没回应）。稍后刷新看列表里有没有这份图纸；同一份图纸重新上传不会重复转换。' : errorMessage(e),
+  );
   const isPdf = !!file && /\.pdf$/i.test(file.name);
   const scaleNum = scale.trim() ? Number(scale.trim()) : null;
   const scaleOk = !isPdf || scaleNum === null || (Number.isInteger(scaleNum) && scaleNum >= 1 && scaleNum <= PDF_SCALE_MAX);
@@ -146,9 +149,7 @@ function UploadCard({ converting, onUploaded }: { converting: FloorplanBatch | n
 
   const submit = async () => {
     if (!file || !ready) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const contentBase64 = bytesToBase64(await file.arrayBuffer());
       const r = await api.post<{ batch: FloorplanBatch; replayed: boolean }>(
         '/api/admin/floorplans',
@@ -168,11 +169,7 @@ function UploadCard({ converting, onUploaded }: { converting: FloorplanBatch | n
       if (input.current) input.current.value = '';
       onUploaded(r.batch.id);
       await invalidate();
-    } catch (e) {
-      setError(e instanceof UncertainError ? '上传结果不明（网络中断或服务器很久没回应）。稍后刷新看列表里有没有这份图纸；同一份图纸重新上传不会重复转换。' : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -493,14 +490,14 @@ function BatchDetail({ id }: { id: number }) {
         onClose={busy ? () => {} : () => setSwitching(null)}
         title={`${switching === 'restore' ? '换回' : '启用'}批次 #${b.id}`}
         footer={
-          <>
-            <Button variant="ghost" onClick={() => setSwitching(null)} disabled={busy}>
-              取消
-            </Button>
-            <Button variant="primary" loading={busy} disabled={!restoreReasonOk} onClick={switchTo} data-testid="floorplan-activate-confirm">
-              {switching === 'restore' ? '换回' : '启用'}
-            </Button>
-          </>
+          <DialogActions
+            busy={busy}
+            onCancel={() => setSwitching(null)}
+            onConfirm={switchTo}
+            label={switching === 'restore' ? '换回' : '启用'}
+            disabled={!restoreReasonOk}
+            testId="floorplan-activate-confirm"
+          />
         }
       >
         <div className="space-y-3 text-[14px] leading-relaxed" data-testid="floorplan-activate-dialog">

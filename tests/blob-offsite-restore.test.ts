@@ -7,7 +7,6 @@
 //      经 verifyBackup（含临时库恢复、指纹、清单 digest、自检与远端密文可解开校验）以及经 B9 专用卷防护写回全新空专用卷，
 //      所有培训文件摘要、整份读与 Range/206 字节全部一致。
 
-import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +19,7 @@ import { setBlobOffloadMode } from '../src/server/modules/blobs';
 import { createBackup, verifyBackup } from '../src/server/ops/backup';
 import { offsiteBlobKey, offsiteDumpKey, pullOffsiteBlobs, pushOffsiteBlobs } from '../src/server/ops/blob-offsite';
 import { api, setup, type TestContext } from './helpers';
+import { sha256Hex as sha } from './blob-kit';
 
 const dirs: string[] = [];
 async function tempDir(prefix: string): Promise<string> {
@@ -27,8 +27,6 @@ async function tempDir(prefix: string): Promise<string> {
   dirs.push(d);
   return d;
 }
-
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 function syntheticPdf(size: number, marker: string, seed: number): Buffer {
   const b = Buffer.alloc(size);

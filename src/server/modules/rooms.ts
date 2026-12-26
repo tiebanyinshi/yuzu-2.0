@@ -11,7 +11,7 @@ import type { FastifyInstance } from 'fastify';
 import { roomTypeBalance } from './bookings';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
+import { normalizeTagCode } from '@shared/frontdesk';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import {
@@ -42,13 +42,15 @@ import {
   type StaySummary,
 } from '@shared/rooms';
 import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
-import { isUniqueViolation, type Db, type Tx } from '../db';
+import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
+import { withTx } from '../lib/tx';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
-import { assertBillUnlocked, assertCanFix, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
+import { assertBillUnlocked, assertCanFix, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
 import { assertVisitWritable } from './frontdesk/index';
 import { loadSettings } from './settings';
 import { lockPaymentShift, openShiftOf } from './shifts';
@@ -59,12 +61,16 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { discountOff } from '@shared/benefits';
 import { MAX_GRADE } from '@shared/membership';
 import type { RoomQuote } from '@shared/rooms';
+import { stoppedRoomFor } from './room-codes';
 import { clockStayDues, hotelPriceOf, hotelStayOffers, hotelStayTerms, type HotelPriceSnapshot } from './room-stay-price';
 import { bestRoomDiscountRate } from './member-discounts';
 import { benefitState } from './member-trials';
 import { projectedGrade } from './membership';
+import { tagCodeInput, visitOfTag } from './room-tag-guest';
 import { settingRow, type SettingSource } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
+import { takenAs } from '../lib/taken';
+import { writeThen } from '../lib/write-then';
 
 // ───────────────────────── 规则 ─────────────────────────
 
@@ -177,13 +183,11 @@ async function saveRoomType(deps: Deps, id: number | null, raw: unknown, ctx: Op
         INSERT INTO room_types (name, kind, price, block_minutes, sort_order, active, created_by)
         VALUES (${t.name}, ${t.kind}, ${t.price}, ${block}, ${t.sortOrder}, ${t.active}, ${ctx.actor.id}) RETURNING id`;
       await saveMemberPrices(tx, row!.id, t.memberPrices, ctx.actor.id);
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'room_type_saved',
         targetType: 'room_type',
         targetId: row!.id,
         detail: { summary: `新建房型「${t.name}」${formatYuan(t.price)}${t.kind === 'hourly' ? `每段（${block} 分钟）` : '每晚'}` },
-        ip: ctx.ip,
       });
       return;
     }
@@ -203,15 +207,13 @@ async function saveRoomType(deps: Deps, id: number | null, raw: unknown, ctx: Op
       if (bad!.n > 0) throw unprocessable('MEMBER_PRICE_NOT_LOWER', '门市价改到了会员价以下，请同时改会员价');
     }
     await saveMemberPrices(tx, id, t.memberPrices, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_type_saved',
       targetType: 'room_type',
       targetId: id,
       detail: {
         summary: `修改房型「${cur.name}」${cur.name !== t.name ? ` → 「${t.name}」` : ''}${cur.price !== t.price ? `，房价 ${formatYuan(cur.price)} → ${formatYuan(t.price)}` : ''}${t.active ? '' : '（停用）'}`,
       },
-      ip: ctx.ip,
     });
   });
 }
@@ -227,6 +229,7 @@ const RoomInput = z.object({
   spaceId: z.number('空间不正确').int().positive('空间不正确').nullable().optional(),
   /** 换挂、取消挂接的原因（例如现场核对后发现挂错了） */
   linkReason: z.string('原因不正确').trim().max(200, '原因最多 200 字').default(''),
+  stopped: z.literal(true).optional(), // 「停用着、还挂着空间的」那一行带：只对停用着的做，刚被启用的拒绝（JG63）
 });
 
 /**
@@ -247,12 +250,14 @@ async function lockLinkableSpace(tx: Tx, spaceId: number, roomId: number | null)
 async function saveRoom(deps: Deps, id: number | null, raw: unknown, ctx: OpContext) {
   const r = parse(RoomInput, raw);
   const reasonOk = r.linkReason.length >= 2;
-  try {
-    await deps.sql.begin(async (tx) => {
+  // 两个房间同时挂同一个空间、或同时用同一个房号：唯一索引兜底
+  await deps.sql
+    .begin(async (tx) => {
       const [type] = await tx<{ active: boolean }[]>`SELECT active FROM room_types WHERE id = ${r.roomTypeId} AND store_id = ${currentStoreId()}`;
       if (!type) throw notFound('房型不存在，请刷新后重试');
+      if (id === null && !type.active) throw conflict('ROOM_TYPE_INACTIVE', '这个房型已停用，请换一个房型');
+      if (id === null && r.spaceId != null) id = await stoppedRoomFor(tx, r.spaceId); // 取消过挂接的同一房号：照改房间那一段恢复原来那间
       if (id === null) {
-        if (!type.active) throw conflict('ROOM_TYPE_INACTIVE', '这个房型已停用，请换一个房型');
         let roomNo = r.roomNo;
         let spaceId: number | null = null;
         if (r.spaceId != null) {
@@ -270,19 +275,18 @@ async function saveRoom(deps: Deps, id: number | null, raw: unknown, ctx: OpCont
         const [row] = await tx<{ id: number }[]>`
           INSERT INTO rooms (room_no, floor, room_type_id, sort_order, active, created_by, space_id)
           VALUES (${roomNo}, ${r.floor}, ${r.roomTypeId}, ${r.sortOrder}, ${r.active}, ${ctx.actor.id}, ${spaceId}) RETURNING id`;
-        await writeAudit(tx, {
-          staffId: ctx.actor.id,
+        await auditOp(tx, ctx, {
           action: 'room_saved',
           targetType: 'room',
           targetId: row!.id,
           detail: { summary: `新建房间「${roomNo}」${spaceId ? '（挂接空间台账）' : ''}`, spaceId },
-          ip: ctx.ip,
         });
         return;
       }
-      const [cur] = await tx<{ roomNo: string; roomTypeId: number; spaceId: number | null }[]>`
-        SELECT room_no, room_type_id, space_id FROM rooms WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+      const [cur] = await tx<{ roomNo: string; roomTypeId: number; spaceId: number | null; active: boolean }[]>`
+        SELECT room_no, room_type_id, space_id, active FROM rooms WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
       if (!cur) throw notFound('房间不存在');
+      if (r.stopped && cur.active) throw conflict('ROOM_ACTIVE', `房间「${cur.roomNo}」刚被启用了，没有取消挂接：请刷新后再看`);
       const [busy] = await tx<{ stayNo: string }[]>`SELECT stay_no FROM room_stays WHERE room_id = ${id} AND status = 'open'`;
       if (busy && (!r.active || r.roomTypeId !== cur.roomTypeId)) {
         throw conflict('ROOM_IN_USE', `房间「${cur.roomNo}」有人住（${busy.stayNo}），退房或换房后才能停用、改房型`);
@@ -312,24 +316,18 @@ async function saveRoom(deps: Deps, id: number | null, raw: unknown, ctx: OpCont
         UPDATE rooms SET room_no = ${roomNo}, floor = ${r.floor}, room_type_id = ${r.roomTypeId}, sort_order = ${r.sortOrder}, active = ${r.active},
                space_id = ${nextSpace}, updated_at = now()
         WHERE id = ${id}`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'room_saved',
         targetType: 'room',
         targetId: id,
         detail: {
-          summary: `修改房间「${cur.roomNo}」${cur.roomNo !== roomNo ? ` → 「${roomNo}」` : ''}${linkNote}${r.active ? '' : '（停用）'}`,
+          summary: `${!cur.active && r.active ? '恢复' : '修改'}房间「${cur.roomNo}」${cur.roomNo !== roomNo ? ` → 「${roomNo}」` : ''}${linkNote}${r.active ? '' : '（停用）'}`,
           ...(relink ? { spaceBefore: cur.spaceId, spaceAfter: nextSpace, reason: r.linkReason || null } : {}),
         },
-        ip: ctx.ip,
       });
-    });
-  } catch (e) {
-    // 两个房间同时挂同一个空间、或同时用同一个房号：唯一索引兜底
-    if (isUniqueViolation(e, 'rooms_space_uq')) throw conflict('SPACE_LINKED', '这个空间刚被挂到别的房间上，请刷新后重试');
-    if (isUniqueViolation(e, 'rooms_no_uq')) throw conflict('ROOM_NO_TAKEN', '房号刚被别的房间用了，请刷新后重试');
-    throw e;
-  }
+    })
+    .catch(takenAs('rooms_space_uq', () => conflict('SPACE_LINKED', '这个空间刚被挂到别的房间上，请刷新后重试')))
+    .catch(takenAs('rooms_no_uq', () => conflict('ROOM_NO_TAKEN', '房号刚被别的房间用了，请刷新后重试')));
 }
 
 // ───────────────────────── 读取：入住单、房态看板 ─────────────────────────
@@ -674,10 +672,7 @@ export const CheckinInput = z.object({
   clientKey,
   roomId: z.number('请选择房间').int().positive('请选择房间'),
   /** 在店客人的手牌号：住客都要先在前台接待、买门票（门票必选），房费挂在手牌账单上 */
-  tagCode: z
-    .string(TAG_REQUIRED)
-    .transform((v) => normalizeTagCode(v))
-    .pipe(z.string().min(1, TAG_REQUIRED).regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+  tagCode: tagCodeInput(TAG_REQUIRED),
   guestLabel: z.string().trim().max(16, '住客称呼最多 16 字').default(''),
   guests: z.number('请填写入住人数').int('人数必须是整数').min(1, '至少 1 人').max(MAX_STAY_GUESTS, `最多 ${MAX_STAY_GUESTS} 人`).default(1),
   expectedCheckoutDate: isoDate.nullish().transform((v) => v ?? null),
@@ -769,9 +764,7 @@ export async function checkinRoom(deps: Deps, raw: unknown, ctx: OpContext): Pro
     if (!type!.active) throw conflict('ROOM_TYPE_INACTIVE', `房型「${type!.name}」已停用，不能入住`);
     const date = await businessDate(tx, deps, at);
     // 房费挂在在店客人的手牌账单上
-    const [peek] = await tx<{ id: number }[]>`
-      SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
-    if (!peek) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人，请核对牌号；住客要先在前台接待、买门票，再入住客房`);
+    const peek = await visitOfTag(tx, input.tagCode, '，请核对牌号；住客要先在前台接待、买门票，再入住客房');
     const visit = (await lockVisits(tx, [peek.id])).get(peek.id)!;
     assertOpen(visit);
     // 8.2.7：锁牌外出的客人不能入住（不能在锁着的牌上挂房费）
@@ -836,8 +829,7 @@ export async function checkinRoom(deps: Deps, raw: unknown, ctx: OpContext): Pro
     // 实时位置（v0.7.17）：客人在那间房（房间挂了空间才记）
     await locateRoomStay(tx, visitId, room.id, stayId, 'room_checkin', { at, staffId: ctx.actor.id });
     await saveKey(tx, key, 'room_checkin', requestHash, stayId, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_checkin',
       targetType: 'room_stay',
       targetId: stayId,
@@ -852,7 +844,6 @@ export async function checkinRoom(deps: Deps, raw: unknown, ctx: OpContext): Pro
         ...(usedReserved ? { usedReserved: true } : {}),
         ...(bookingId !== null ? { bookingId } : {}),
       },
-      ip: ctx.ip,
       businessDate: date,
     });
     return stayId;
@@ -905,7 +896,7 @@ export async function extendStay(deps: Deps, id: number, raw: unknown, ctx: OpCo
       detail = { stayNo: s.stayNo, room: room!.roomNo, expectedCheckoutDate: input.expectedCheckoutDate };
     }
     await saveKey(tx, key, 'room_extend', requestHash, s.id, ctx.actor.id);
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_extend', targetType: 'room_stay', targetId: s.id, detail, ip: ctx.ip, businessDate: date });
+    await auditOp(tx, ctx, { action: 'room_extend', targetType: 'room_stay', targetId: s.id, detail, businessDate: date });
     return s.id;
   });
   return getStay(deps.sql, id);
@@ -919,18 +910,15 @@ const UpdateStayInput = z.object({
 /** 改住客称呼、人数（在住；会员按手牌上登记的） */
 export async function updateStay(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<StayDetail> {
   const input = parse(UpdateStayInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const s = (await lockStays(tx, [id])).get(id)!;
     assertStayOpen(s);
     await tx`UPDATE room_stays SET guest_label = ${input.guestLabel}, guests = ${input.guests} WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_update',
       targetType: 'room_stay',
       targetId: id,
       detail: { stayNo: s.stayNo, guestLabel: input.guestLabel, guests: input.guests },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, ctx.at ?? new Date()),
     });
   });
@@ -945,8 +933,7 @@ const MoveInput = z.object({
 /** 换房：只能换到空闲的房间；房价不变（按入住时的房价）；原房间变待打扫 */
 export async function moveStay(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<StayDetail> {
   const input = parse(MoveInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     await assertRoomsEnabled(tx);
     const [peek] = await tx<{ roomId: number }[]>`SELECT room_id FROM room_stays WHERE id = ${id} AND store_id = ${currentStoreId()}`;
@@ -969,13 +956,11 @@ export async function moveStay(deps: Deps, id: number, raw: unknown, ctx: OpCont
       VALUES (${id}, ${from.id}, ${to.id}, ${input.reason}, ${ctx.actor.id}, ${at})`;
     // 实时位置（v0.7.17）：客人到新房间
     await locateRoomStay(tx, s.visitId, to.id, id, 'room_move', { at, staffId: ctx.actor.id });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_move',
       targetType: 'room_stay',
       targetId: id,
       detail: { stayNo: s.stayNo, from: from.roomNo, to: to.roomNo, reason: input.reason },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
   });
@@ -987,8 +972,7 @@ const ReasonInput = z.object({ reason: z.string('请填写原因').trim().min(2,
 /** 撤销入住：开错房、客人没住就走。房费都作废了、押金都退了才能撤销；时限与作废明细相同 */
 export async function cancelStay(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<StayDetail> {
   const { reason } = parse(ReasonInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     const s = (await lockStays(tx, [id])).get(id)!;
     assertStayOpen(s);
@@ -1005,13 +989,11 @@ export async function cancelStay(deps: Deps, id: number, raw: unknown, ctx: OpCo
     await markRoomDirty(tx, s.roomId, { ref: s.stayNo, note: '撤销入住', staffId: ctx.actor.id, at });
     // 实时位置（v0.7.17）：客人离开那间房，位置不明
     await leaveRoomStay(tx, s.visitId, s.roomId, id, { at, staffId: ctx.actor.id });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_cancel',
       targetType: 'room_stay',
       targetId: id,
       detail: { stayNo: s.stayNo, reason },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
   });
@@ -1041,13 +1023,11 @@ export async function receiveDeposit(deps: Deps, id: number, raw: unknown, ctx: 
       INSERT INTO room_deposits (stay_id, kind, method, amount, ref, shift_id, business_date, operator_id, created_at)
       VALUES (${id}, 'receive', ${input.method}, ${input.amount}, ${input.ref}, ${shiftId}, ${date}, ${ctx.actor.id}, ${at})`;
     await saveKey(tx, key, 'room_deposit', requestHash, id, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_deposit',
       targetType: 'room_stay',
       targetId: id,
       detail: { stayNo: s.stayNo, kind: 'receive', method: input.method, amount: input.amount },
-      ip: ctx.ip,
       businessDate: date,
     });
     return id;
@@ -1088,13 +1068,11 @@ export async function refundDeposit(deps: Deps, id: number, raw: unknown, ctx: O
       INSERT INTO room_deposits (stay_id, kind, method, amount, reason, shift_id, business_date, operator_id, created_at)
       VALUES (${id}, 'refund', ${input.method}, ${input.amount}, ${input.reason}, ${shiftId}, ${date}, ${ctx.actor.id}, ${at})`;
     await saveKey(tx, key, 'room_refund', requestHash, id, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_deposit',
       targetType: 'room_stay',
       targetId: id,
       detail: { stayNo: s.stayNo, kind: 'refund', method: input.method, amount: input.amount, reason: input.reason },
-      ip: ctx.ip,
       businessDate: date,
     });
     return id;
@@ -1180,13 +1158,11 @@ export async function closeStay(deps: Deps, id: number, raw: unknown, ctx: OpCon
     // 实时位置（v0.7.17）：客人离开那间房，位置不明
     await leaveRoomStay(tx, s.visitId, s.roomId, id, { at, staffId: ctx.actor.id });
     await saveKey(tx, key, 'room_close', requestHash, id, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_close',
       targetType: 'room_stay',
       targetId: id,
       detail: { stayNo: s.stayNo, room: room!.roomNo, dueAmount, ...(refunded.length ? { refunded: describeMethods(refunded) } : {}) },
-      ip: ctx.ip,
       businessDate: date,
     });
     return id;
@@ -1330,8 +1306,7 @@ export async function setHousekeeping(deps: Deps, roomId: number, raw: unknown, 
   const input = parse(HousekeepingInput, raw);
   if (input.status === 'maintenance' && (!input.note || input.note.length < 2)) throw badRequest('请填写维修原因（至少 2 个字）');
   const at = ctx.at ?? new Date();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const room = (await lockRooms(tx, [roomId])).get(roomId)!;
     const from = room.housekeeping as Housekeeping;
     if (input.expectedFrom && from !== input.expectedFrom) {
@@ -1346,13 +1321,11 @@ export async function setHousekeeping(deps: Deps, roomId: number, raw: unknown, 
       UPDATE rooms SET housekeeping = ${input.status}, maintenance_note = ${input.status === 'maintenance' ? input.note : null}, updated_at = now()
       WHERE id = ${roomId}`;
     await insertHousekeepingEvent(tx, { roomId, from, to: input.status, note: input.note ?? '', source: 'manual', staffId: ctx.actor.id, at });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_housekeeping',
       targetType: 'room',
       targetId: roomId,
       detail: { room: room.roomNo, from: room.housekeeping, to: input.status, ...(input.note ? { note: input.note } : {}) },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
   });
@@ -1363,8 +1336,7 @@ export async function setHousekeeping(deps: Deps, roomId: number, raw: unknown, 
 /** 夜审：给在住的全天房挂到今晚为止还没挂的房费（同一晚只挂一次，可以重复做），出夜审报告 */
 export async function runNightAudit(deps: Deps, ctx: OpContext): Promise<RoomAuditReport> {
   const at = ctx.at ?? new Date();
-  const result = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const result = await withTx(deps.sql, async (tx) => {
     await assertRoomsEnabled(tx);
     const rules = await loadRoomRules(tx);
     const clock = await roomClock(tx, deps);
@@ -1390,13 +1362,11 @@ export async function runNightAudit(deps: Deps, ctx: OpContext): Promise<RoomAud
     }
     const amount = posted.reduce((sum, p) => sum + p.amount, 0);
     await tx`INSERT INTO room_audits (business_date, nights, amount, run_by, run_at) VALUES (${date}, ${posted.length}, ${amount}, ${ctx.actor.id}, ${at})`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_audit',
       targetType: 'room_audit',
       targetId: date,
       detail: { date, nights: posted.length, amount },
-      ip: ctx.ip,
       businessDate: date,
     });
     return { date, posted, amount };
@@ -1422,26 +1392,12 @@ export function registerRoomRoutes(app: FastifyInstance, deps: Deps) {
 
   // 后台「客房」：规则（店主）、房型与房间（能管理价目的岗位）
   app.get('/api/admin/rooms', { preHandler: guardAny('settings.manage', 'catalog.manage') }, async () => roomsAdmin(sql));
-  app.put('/api/admin/rooms/rules', { preHandler: guard('settings.manage') }, async (req) => {
-    await saveRoomRules(deps, req.body, ctxOf(req));
-    return roomsAdmin(sql);
-  });
-  app.post('/api/admin/rooms/types', { preHandler: guard('catalog.manage') }, async (req) => {
-    await saveRoomType(deps, null, req.body, ctxOf(req));
-    return roomsAdmin(sql);
-  });
-  app.put('/api/admin/rooms/types/:id', { preHandler: guard('catalog.manage') }, async (req) => {
-    await saveRoomType(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return roomsAdmin(sql);
-  });
-  app.post('/api/admin/rooms/rooms', { preHandler: guard('catalog.manage') }, async (req) => {
-    await saveRoom(deps, null, req.body, ctxOf(req));
-    return roomsAdmin(sql);
-  });
-  app.put('/api/admin/rooms/rooms/:id', { preHandler: guard('catalog.manage') }, async (req) => {
-    await saveRoom(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return roomsAdmin(sql);
-  });
+  const thenAdmin = writeThen(deps, () => roomsAdmin(sql));
+  app.put('/api/admin/rooms/rules', { preHandler: guard('settings.manage') }, thenAdmin.body(saveRoomRules));
+  app.post('/api/admin/rooms/types', { preHandler: guard('catalog.manage') }, thenAdmin.create(saveRoomType));
+  app.put('/api/admin/rooms/types/:id', { preHandler: guard('catalog.manage') }, thenAdmin.byId(saveRoomType));
+  app.post('/api/admin/rooms/rooms', { preHandler: guard('catalog.manage') }, thenAdmin.create(saveRoom));
+  app.put('/api/admin/rooms/rooms/:id', { preHandler: guard('catalog.manage') }, thenAdmin.byId(saveRoom));
 
   // 房态看板与入住单：前台、客房服务员、收银都要看
   const readGuard = guardAny('room.operate', 'room.housekeep', 'frontdesk.checkout');

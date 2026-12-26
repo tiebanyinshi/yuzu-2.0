@@ -7,8 +7,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { TERMINAL_PAIR_MINUTES, TERMINAL_PATH, type CanteenTerminalPairCode, type CanteenTerminalRow } from '@shared/canteen-terminal';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { useKeyedSubmit } from '../../lib/useSubmit';
 import { formatDateTime, relativeTime, uuid } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { readLocalJson, writeLocal } from '../../lib/localValue';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Skeleton } from '../../components/ui';
 
@@ -20,24 +22,19 @@ export function TerminalsTab() {
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<CanteenTerminalRow[]>('/api/erp/canteen/terminals') });
   const [creating, setCreating] = useState(false);
   const [code, setCode] = useState<CanteenTerminalPairCode | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
+  const { busy, submit } = useKeyedSubmit<number>((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const refresh = () => void qc.invalidateQueries({ queryKey: KEY });
   const act = async (t: CanteenTerminalRow, what: 'repair' | 'revoke') => {
     const ask = what === 'repair' ? `给「${t.name}」重新配对？这台终端现在的钥匙会立即作废，要在终端上输入新的配对码。` : `停用「${t.name}」？停用以后这台终端不能再核餐，扫过的记录保留。`;
     if (!window.confirm(ask)) return;
-    setBusy(t.id);
-    try {
+    await submit(t.id, async () => {
       if (what === 'repair') setCode(await api.post<CanteenTerminalPairCode>(`/api/erp/canteen/terminals/${t.id}/repair`));
       else {
         await api.post(`/api/erp/canteen/terminals/${t.id}/revoke`);
         toast({ tone: 'success', title: `已停用「${t.name}」` });
       }
       refresh();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(null);
-    }
+    });
   };
   return (
     <div className="space-y-4" data-testid="canteen-terminals">
@@ -118,28 +115,12 @@ interface PendingCreate {
   name: string;
 }
 function readCreate(): PendingCreate | null {
-  try {
-    const v = JSON.parse(window.localStorage.getItem(CREATE_PENDING) ?? 'null') as PendingCreate | null;
-    return v && typeof v.clientKey === 'string' && typeof v.name === 'string' ? v : null;
-  } catch {
-    return null;
-  }
+  const v = readLocalJson(CREATE_PENDING) as PendingCreate | null;
+  return v && typeof v.clientKey === 'string' && typeof v.name === 'string' ? v : null;
 }
-function saveCreate(v: PendingCreate): boolean {
-  try {
-    window.localStorage.setItem(CREATE_PENDING, JSON.stringify(v));
-    return readCreate()?.clientKey === v.clientKey;
-  } catch {
-    return false;
-  }
-}
-function clearCreate() {
-  try {
-    window.localStorage.removeItem(CREATE_PENDING);
-  } catch {
-    /* 清不掉的下次照样能原样重提 */
-  }
-}
+const saveCreate = (v: PendingCreate): boolean => writeLocal(CREATE_PENDING, JSON.stringify(v));
+/** 清不掉的下次照样能原样重提 */
+const clearCreate = () => writeLocal(CREATE_PENDING, null);
 
 function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (r: CanteenTerminalPairCode) => void }) {
   const [restored] = useState(readCreate);
@@ -183,14 +164,9 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
       title="登记一台门口终端"
       description="登记好以后给一个配对码，在终端上输入就配上了"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!name.trim()} onClick={() => void submit()} data-testid="terminal-create-submit">
-            {uncertain ? '原样重提' : '登记'}
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelDisabled={busy} loading={busy} disabled={!name.trim()} onClick={() => void submit()} data-testid="terminal-create-submit">
+          {uncertain ? '原样重提' : '登记'}
+        </DialogActions>
       }
     >
       {uncertain && !error && <Notice tone="warning" title={`上次登记「${name}」没收到结果：点「原样重提」核对，不会多登记一台`} className="mb-3" />}

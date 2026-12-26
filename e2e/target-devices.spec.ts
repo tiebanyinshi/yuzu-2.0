@@ -2,6 +2,7 @@
 //   商米 D3 Pro（台式收银机，15.6 英寸 1920 × 1080；系统缩放 1.5 倍时 1280 × 720）、
 //   商米 V3（手持点单机，6.75 英寸 720 × 1600，网页约 360 × 800）、
 //   小米平板 6S Pro 12.4（网页 1355 × 903 横屏）。
+// 另加一个 1024 宽的窗口，只看房态（右栏窄，每一单下面的一排按钮要折成两行，照样放得下、点得到，#828）。
 // 在门店电脑这一组里另开这几个窗口，逐页核对：不横向滚动、没有东西超出屏幕右边（有意左右滑的区域除外）、要点的按钮在屏幕里、
 // 菜名不被挤成一列。只读：菜单里的菜、桌台页、桌台详情与点菜单用合成数据代替接口（CI 的浏览器验收各组用的是只灌了五套演示数据的新库，
 // 里面没有进厨房的菜）；为了看到餐饮页面临时打开餐饮与桌台点单，结束时恢复原样。8.1.16 起钟房、技师管理同样用合成的技师（临时打开技师功能），
@@ -17,7 +18,7 @@ import type { MemberCard } from '../src/shared/member-cards';
 import type { MemberCardDeposits } from '../src/shared/member-form';
 import type { RosterTechnician, ScheduleView, TechLeave, TechnicianAdminView } from '../src/shared/technician-admin';
 import { DEFAULT_TECHNICIAN_RULES } from '../src/shared/technicians';
-import { expectFits } from './fits';
+import { expectFits, expectNoTextOverlap } from './fits';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -143,6 +144,8 @@ const DEVICES: Device[] = [
       'member-detail',
     ],
   },
+  // 不是三台目标设备：房态是左右两栏，1024 宽时右栏窄、按钮要折成两行（改前台三栏加查 1024 宽，yuzu-ui 第 4 节；#828），只看这一页
+  { name: '前台窄屏（1024 宽）', viewport: { width: 1024, height: 768 }, pages: ['room-center'] },
 ];
 
 // ───────────── 合成数据：一桌用餐中的景观包厢、几张空桌（四个分区都有），点菜单五种状态都有、菜名有长有短 ─────────────
@@ -882,6 +885,24 @@ async function expectOnScreen(page: Page, testIds: string[]) {
   }
 }
 
+/** 右栏每一单下面的「换房、加钟、换技师、换项目、退项目」（#828）：整排在屏幕里、字不折不截、互不压着、点得到（没被底部输入框盖住）；放不下时可以折行 */
+async function expectOrderActs(page: Page, sessionId: number) {
+  const ids = ['move', 'extend', 'swap', 'change', 'void'].map((a) => `room-detail-${a}-${sessionId}`);
+  for (const id of ids) {
+    const button = page.getByTestId(id);
+    await button.click({ trial: true });
+    // 按钮高度是定死的，折了行高度也不变：数字占了几行
+    const text = await button.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return { lines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size, cut: el.scrollWidth > el.clientWidth };
+    });
+    expect(text, `${id} 的字放得下、不折行`).toEqual({ lines: 1, cut: false });
+  }
+  await expectOnScreen(page, ids);
+  await expectNoTextOverlap(page.getByTestId(`room-detail-session-${sessionId}`), '钟单与它下面的一排按钮');
+}
+
 /** 点菜单里的菜名不被挤成一列一两个字：每个菜名至少五个字宽 */
 async function expectReceiptNamesReadable(page: Page) {
   const widths = await page
@@ -1096,6 +1117,12 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
       await expect(page.getByTestId('room-side')).toBeVisible();
       await expectFits(page);
       await expectOnScreen(page, ['room-side', 'room-input']);
+      for (const g of RC_GUESTS) await expectOrderActs(page, g.visitId);
+      // 真点一下「退项目」：就地问一句，Esc 收起，不提交
+      await page.getByTestId(`room-detail-void-${RC_GUESTS[0]!.visitId}`).click();
+      await expect(page.getByTestId('room-ask')).toContainText('退项目 · 手牌 A023');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
     } finally {
       await page.unroute('**/api/room-center');
       await page.unroute('**/api/room-center/rooms/*/history');

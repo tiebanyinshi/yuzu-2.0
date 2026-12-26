@@ -5,13 +5,12 @@
 
 import { AlertTriangle, Clock3, X } from 'lucide-react';
 import { EARLY_FINISH_SOURCE_LABELS, type ClockEarlyFinishAlert, type ClockStartOverdueAlert } from '@shared/clockroom';
-import { createLocalList } from '../../lib/localList';
 import { formatTime } from '../../lib/utils';
 import { Button } from '../../components/ui';
+import { createDismissedList } from './liveAlerts';
 
-const dismissed = createLocalList<number>('yuzu.clockStartOverdueDismissed', (v): v is number => Number.isInteger(v));
-const dismissedEarly = createLocalList<number>('yuzu.clockEarlyFinishDismissed', (v): v is number => Number.isInteger(v));
-const KEEP_DISMISSED = 300;
+const dismissed = createDismissedList('yuzu.clockStartOverdueDismissed');
+const dismissedEarly = createDismissedList('yuzu.clockEarlyFinishDismissed');
 
 export function ClockStartOverdueAlerts({
   alerts,
@@ -27,16 +26,6 @@ export function ClockStartOverdueAlerts({
   const visible = alerts.filter((a) => !closed.includes(a.sessionId));
   const visibleEarly = earlyFinishAlerts.filter((a) => !closedEarly.includes(a.eventId));
   if (!visible.length && !visibleEarly.length) return null;
-
-  const close = (sessionId: number) => {
-    const next = [...dismissed.readAll().filter((x) => x !== sessionId), sessionId].slice(-KEEP_DISMISSED);
-    dismissed.persist(next);
-  };
-
-  const closeEarly = (eventId: number) => {
-    const next = [...dismissedEarly.readAll().filter((x) => x !== eventId), eventId].slice(-KEEP_DISMISSED);
-    dismissedEarly.persist(next);
-  };
 
   return (
     <div
@@ -70,7 +59,7 @@ export function ClockStartOverdueAlerts({
             type="button"
             className="tap relative -mt-1 -mr-1 self-start rounded bg-transparent p-1 text-clay hover:bg-clay/10"
             aria-label="关闭提醒"
-            onClick={() => close(a.sessionId)}
+            onClick={() => dismissed.close(a.sessionId)}
             data-testid="clock-start-overdue-close"
           >
             <X className="size-4" />
@@ -104,7 +93,7 @@ export function ClockStartOverdueAlerts({
             type="button"
             className="tap relative -mt-1 -mr-1 self-start rounded bg-transparent p-1 text-ember-deep hover:bg-ember/10"
             aria-label="关闭提前下钟提醒"
-            onClick={() => closeEarly(a.eventId)}
+            onClick={() => dismissedEarly.close(a.eventId)}
             data-testid="clock-early-finish-close"
           >
             <X className="size-4" />

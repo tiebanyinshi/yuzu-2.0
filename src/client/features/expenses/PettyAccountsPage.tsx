@@ -9,17 +9,22 @@ import { ArrowLeft, Download, HandCoins, Settings2 } from 'lucide-react';
 import { CLAIM_STATUS_LABELS, PETTY_JOURNAL_LABELS, type PettyAccountRow, type PettyJournalKind } from '@shared/expenses';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
 import { formatQty } from '@shared/quantity';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
+import { DOC_ROW } from '../../lib/docRow';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Notice, Select } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { monthRange, search, useHandlers, useInvalidateExpenses, usePettyAccounts, usePettyJournal } from './queries';
+import { DateRangeFields } from './ExpenseFilters';
+import { DialogActions, RowOptions, MoneyField, TextField } from '../inventory/formParts';
+import { waiting } from '../inventory/listParts';
+import { useRun } from '../inventory/useRun';
 
 const KIND_TONE: Record<PettyJournalKind, string> = { advance: 'text-lake', expense: 'text-clay', offset: 'text-clay', return: 'text-ink-2', topup: 'text-pine' };
 
@@ -56,17 +61,14 @@ export function PettyAccountsPage() {
         </div>
       }
     >
-      {accounts.isPending ? (
-        <Skeleton className="h-64" />
-      ) : accounts.error ? (
-        <Notice tone="error" title={errorMessage(accounts.error)} />
-      ) : row ? (
-        <Journal row={row} />
-      ) : accounts.data!.length === 0 ? (
-        <EmptyState art="calm" title="还没有部门" description="先在库存的档案里建部门，再登记备用金打款。" />
-      ) : (
-        <Board rows={accounts.data!} onOpen={(id) => setParams({ dept: String(id) }, { replace: true })} onEdit={can('petty.manage') ? setEditing : undefined} />
-      )}
+      {waiting(accounts, 'h-64') ??
+        (row ? (
+          <Journal row={row} />
+        ) : accounts.data!.length === 0 ? (
+          <EmptyState art="calm" title="还没有部门" description="先在库存的档案里建部门，再登记备用金打款。" />
+        ) : (
+          <Board rows={accounts.data!} onOpen={(id) => setParams({ dept: String(id) }, { replace: true })} onEdit={can('petty.manage') ? setEditing : undefined} />
+        ))}
       <AccountDialog row={editing} onClose={() => setEditing(null)} />
     </ErpPage>
   );
@@ -161,14 +163,7 @@ function Journal({ row }: { row: PettyAccountRow }) {
         <Stat label="保管人" value={row.custodian?.name ?? '未设'} />
       </div>
       <Card className="flex flex-wrap items-end gap-3 p-4">
-        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
-          从
-          <Input type="date" fullWidth={false} value={range.from} max={range.to} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} className="h-9 w-40" data-testid="journal-from" />
-        </label>
-        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
-          到
-          <Input type="date" fullWidth={false} value={range.to} max={session.calendarToday} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} className="h-9 w-40" />
-        </label>
+        <DateRangeFields value={range} onChange={setRange} testId="journal-from" />
         {j && (
           <p className="text-[13px] text-ink-2" data-testid="journal-summary">
             期初 <Money cents={j.openingCents} className="font-bold" /> · 进 <Money cents={j.inCents} className="font-bold text-lake" /> · 出{' '}
@@ -183,11 +178,7 @@ function Journal({ row }: { row: PettyAccountRow }) {
           </a>
         )}
       </Card>
-      {journal.isPending ? (
-        <Skeleton className="h-48" />
-      ) : journal.error ? (
-        <Notice tone="error" title={errorMessage(journal.error)} />
-      ) : (
+      {waiting(journal, 'h-48') ?? (
         <Card className="overflow-hidden">
           <ul className="divide-y divide-line/70">
             <li className="flex items-center gap-3 bg-paper-2/60 px-4 py-2 text-[12.5px] font-semibold text-ink-2">
@@ -196,16 +187,12 @@ function Journal({ row }: { row: PettyAccountRow }) {
             </li>
             {j!.entries.length === 0 && <li className="px-4 py-6 text-center text-[13px] text-ink-3">这段时间没有进出</li>}
             {j!.entries.map((e) => (
-              <li
-                key={`${e.kind}-${e.refId}`}
-                className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-4 py-2.5 md:grid-cols-[96px_minmax(0,1fr)_110px_120px]"
-                data-testid={`journal-${e.docNo}`}
-              >
+              <li key={`${e.kind}-${e.refId}`} className={cn('grid gap-x-3 gap-y-1 px-4 py-2.5 md:grid-cols-[96px_minmax(0,1fr)_110px_120px]', DOC_ROW.grid)} data-testid={`journal-${e.docNo}`}>
                 <span className="text-[12.5px]">
                   <span className="num block font-semibold">{e.date}</span>
                   <span className={cn('font-bold', KIND_TONE[e.kind])}>{PETTY_JOURNAL_LABELS[e.kind]}</span>
                 </span>
-                <span className="min-w-0 text-[12.5px]">
+                <span className={cn('text-[12.5px]', DOC_ROW.summary)}>
                   <span className="block truncate">
                     <Link
                       to={e.kind === 'offset' ? `/oa/gov/${e.refId}` : e.kind === 'expense' ? `/erp/expenses?claim=${e.refId}` : `/erp/petty?advance=${e.advanceId}`}
@@ -225,8 +212,10 @@ function Journal({ row }: { row: PettyAccountRow }) {
                     </span>
                   )}
                 </span>
-                <Money cents={e.deltaCents} className={cn('text-right font-bold', e.deltaCents < 0 ? 'text-clay' : 'text-lake')} />
-                <span className="text-right text-[12.5px] text-ink-2">
+                <span className={cn('md:self-start', DOC_ROW.status)}>
+                  <Money cents={e.deltaCents} className={cn('font-bold', e.deltaCents < 0 ? 'text-clay' : 'text-lake')} />
+                </span>
+                <span className={cn('text-[12.5px] text-ink-2', DOC_ROW.amount)}>
                   余额 <Money cents={e.balanceCents} className="font-semibold" />
                 </span>
               </li>
@@ -283,8 +272,7 @@ function AccountDialog({ row, onClose }: { row: PettyAccountRow | null; onClose:
   const [custodianId, setCustodianId] = useState('');
   const [limit, setLimit] = useState('');
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   useResetOnOpen(!!row, () => {
     setCustodianId(row?.custodian ? String(row.custodian.id) : '');
     setLimit(row?.limitCents ? centsToInput(row.limitCents) : '');
@@ -296,18 +284,12 @@ function AccountDialog({ row, onClose }: { row: PettyAccountRow | null; onClose:
     if (!row) return;
     if (!custodianId) return setError('请选择保管人');
     if (limit.trim() && (limitCents === null || limitCents <= 0)) return setError('定额要是大于 0 的金额，不设就留空');
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await api.put(`/api/erp/petty/accounts/${row.department.id}`, { custodianId: custodianId ? Number(custodianId) : null, limitCents, note: note.trim(), version: row.version });
       await invalidate();
       toast({ tone: 'success', title: '已保存', body: `${row.department.name}的保管人与定额` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -315,16 +297,7 @@ function AccountDialog({ row, onClose }: { row: PettyAccountRow | null; onClose:
       onClose={busy ? () => {} : onClose}
       title={`${row?.department.name ?? ''} · 保管人与定额`}
       description="定额：这个部门平时手里留多少备用金；设了之后看板显示「建议补足」，打款超过定额时提示（不拦）"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} onClick={() => void save()} data-testid="petty-account-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} onConfirm={save} testId="petty-account-save" confirmLabel="保存" />}
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="text-sm text-ink-2 sm:col-span-2">
@@ -336,19 +309,11 @@ function AccountDialog({ row, onClose }: { row: PettyAccountRow | null; onClose:
         <Field label="保管人" htmlFor="pa-custodian">
           <Select disabled={!!row?.custodian} id="pa-custodian" value={custodianId} onChange={(e) => setCustodianId(e.target.value)} data-testid="pa-custodian">
             <option value="">请选择保管人</option>
-            {handlers.data?.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.name}
-              </option>
-            ))}
+            <RowOptions rows={handlers.data} />
           </Select>
         </Field>
-        <Field label="定额" htmlFor="pa-limit" hint="留空 = 不设定额">
-          <MoneyInput id="pa-limit" value={limit} onChange={(e) => setLimit(e.target.value)} className="h-10" data-testid="pa-limit" />
-        </Field>
-        <Field label="备注" htmlFor="pa-note" className="sm:col-span-2">
-          <Input id="pa-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="可选" className="h-10" />
-        </Field>
+        <MoneyField label="定额" id="pa-limit" value={limit} onValue={setLimit} className="h-10" data-testid="pa-limit" hint="留空 = 不设定额" />
+        <TextField label="备注" id="pa-note" value={note} onValue={setNote} maxLength={200} placeholder="可选" className="h-10" fieldClassName="sm:col-span-2" />
       </div>
       {error && <Notice tone="error" title={error} className="mt-3" />}
     </Dialog>

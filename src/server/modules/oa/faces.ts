@@ -25,18 +25,17 @@ import {
   type FaceStatus,
   type MyFace,
 } from '@shared/oa';
-import { FACE_CONSENT_VERSION, type FaceEnrollQuality } from '@shared/oa-face';
+import { FACE_CONSENT_VERSION } from '@shared/oa-face';
 import { can } from '@shared/permissions';
 import type { Db, Fragment } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
-import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { attachmentsOf, bindAttachments, registerAttachmentRef } from './attachments';
 import { storeEmployee } from './attendance-setup';
 import {
@@ -100,39 +99,12 @@ const idParam = z.object({ id: z.coerce.number().int().positive() });
 const reviewedTitle = (decision: 'approve' | 'reject' | 'revoke') => (decision === 'approve' ? '人脸录入已通过' : decision === 'reject' ? '人脸录入被退回' : '人脸录入已停用');
 const reviewedBody = (decision: 'approve' | 'reject' | 'revoke', note: string | undefined) => (decision === 'approve' ? '打卡要人脸的考勤组现在可以打卡了' : `原因：${note}；请重新录入`);
 
-type Row = {
-  id: number;
-  staffId: number;
-  staffName: string;
-  status: FaceEnrollmentStatus;
-  submittedAt: Date;
-  reviewedAt: Date | null;
-  reviewerName: string | null;
-  reviewNote: string | null;
-  v2: boolean;
-  quality: FaceEnrollQuality | null;
-};
-
 async function load(db: Db, where: Fragment, limit = 200): Promise<FaceEnrollment[]> {
-  const rows = await db<Row[]>`
+  const rows = await db<Omit<FaceEnrollment, 'photos'>[]>`
     SELECT e.id, e.staff_id, s.display_name AS staff_name, e.status, e.submitted_at, e.reviewed_at, r.display_name AS reviewer_name, e.review_note, e.v2, e.quality
     FROM oa_face_enrollments e JOIN staff s ON s.id = e.staff_id LEFT JOIN staff r ON r.id = e.reviewed_by
     WHERE ${where} ORDER BY e.id DESC LIMIT ${limit}`;
-  return Promise.all(
-    rows.map(async (r) => ({
-      id: Number(r.id),
-      staffId: Number(r.staffId),
-      staffName: r.staffName,
-      status: r.status,
-      submittedAt: new Date(r.submittedAt).toISOString(),
-      reviewedAt: r.reviewedAt ? new Date(r.reviewedAt).toISOString() : null,
-      reviewerName: r.reviewerName,
-      reviewNote: r.reviewNote,
-      photos: await attachmentsOf(db, { type: 'oa_face', id: Number(r.id) }),
-      v2: r.v2,
-      quality: r.quality,
-    })),
-  );
+  return Promise.all(rows.map(async (r) => ({ ...r, photos: await attachmentsOf(db, { type: 'oa_face', id: r.id }) })));
 }
 
 /** 本人的人脸状态：有已通过的就是 approved；否则看最近提交的那份 */
@@ -189,15 +161,9 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
     }
     const key = faceKeyOf(config);
     const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean }> => {
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (Number(seen.staffId) !== me) throw forbidden('这份人脸录入是别人提交的');
-        if (seen.opType !== 'oa_face_enroll' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新提交');
-        return { id: Number(seen.refId), replayed: true };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_face_enroll', erpOpAbandoned);
+      const op = { key: input.clientKey, type: 'oa_face_enroll', requestHash: hash, staffId: me } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新提交', foreign: '这份人脸录入是别人提交的' });
+      if (done !== null) return { id: done, replayed: true };
       await lockFaceStaff(tx, me);
       // 动态录入：锁住那次拍摄，核对没用过、拍好了，取它挑出的三帧
       const photoIds = input.photoIds ?? (await enrollCapture(tx, me, input.captureId!, true));
@@ -224,7 +190,7 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
       await bindAttachments(tx, photoIds, req.actor, { type: 'oa_face', id });
       if (input.captureId) await markCaptureUsed(tx, input.captureId, id);
       if (analyzed && key) await saveFeatures(tx, key, { enrollmentId: id, staffId: me, features: analyzed.features });
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_face_enroll', ${hash}, ${id}, ${me})`;
+      await saveErpOp(tx, op, id);
       return { id, replayed: false };
     });
     const [enrollment] = await load(sql, sql`e.id = ${out.id}`);
@@ -256,15 +222,10 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
     const legacyHash = hashRequest({ id, decision: input.decision, note: input.note ?? null });
     const hash = hashRequest({ id, decision: input.decision, note: input.note ?? null, storeId: input.storeId });
     const replayed = await sql.begin(async (tx): Promise<boolean> => {
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_face_review' || (seen.requestHash !== hash && seen.requestHash !== legacyHash))
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新审核');
-        return true;
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_face_review', erpOpAbandoned);
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_face_review', ${hash}, ${id}, ${req.actor.id})`;
+      const op = { key: input.clientKey, type: 'oa_face_review', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新审核', legacyHash });
+      if (done !== null) return true;
+      await saveErpOp(tx, op, id);
       const [e] = await tx<{ staffId: number; status: FaceEnrollmentStatus }[]>`
         SELECT e.staff_id, e.status FROM oa_face_enrollments e JOIN staff s ON s.id = e.staff_id WHERE e.id = ${id} AND ${storeEmployee(tx)} FOR UPDATE OF e`;
       if (!e) throw notFound('人脸录入不存在');
@@ -315,14 +276,9 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
     const hash = hashRequest({ ids, decision: input.decision, note: note ?? null, storeId: input.storeId });
     const want: FaceEnrollmentStatus = input.decision === 'approve' ? 'approved' : 'rejected';
     return sql.begin(async (tx): Promise<FaceReviewBatchSaved> => {
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_face_review_batch' || (seen.requestHash !== hash && seen.requestHash !== legacyHash))
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新审核');
-        return { done: Number(seen.refId), reviewed: [], skipped: [], replayed: true };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_face_review_batch', erpOpAbandoned);
+      const op = { key: input.clientKey, type: 'oa_face_review_batch', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新审核', legacyHash });
+      if (done !== null) return { done, reviewed: [], skipped: [], replayed: true };
       // 选中的录入行按 id 升序锁住（两个批量、单份审核碰到同一批行时先后一致）
       const rows = await tx<{ id: number; staffId: number; status: FaceEnrollmentStatus; staffName: string }[]>`
         SELECT e.id, e.staff_id, e.status, s.display_name AS staff_name
@@ -360,7 +316,7 @@ export function registerOaFaceRoutes(app: FastifyInstance, deps: Deps) {
         });
         reviewed.push({ id, staffName: e.staffName });
       }
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_face_review_batch', ${hash}, ${reviewed.length}, ${req.actor.id})`;
+      await saveErpOp(tx, op, reviewed.length);
       return { done: reviewed.length, reviewed, skipped, replayed: false };
     });
   });

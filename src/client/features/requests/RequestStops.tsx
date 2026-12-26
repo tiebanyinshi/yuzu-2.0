@@ -14,7 +14,8 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { Badge, Button, Card, ConfirmCheck, Field, Notice, Textarea } from '../../components/ui';
-import { useErpSubmit } from '../dept-items/useErpSubmit';
+import { useDeptSubmit } from '../dept-items/useDeptSubmit';
+import { DialogActions, AreaField } from '../inventory/formParts';
 
 const STATUS_TONE = { pending: 'yuzu', approved: 'neutral', declined: 'clay', withdrawn: 'neutral' } as const;
 const REASONS = ['不需要了', '数量报多了', '已经从别处买到', '型号选错了'];
@@ -32,7 +33,7 @@ export function RequestStopsPanel({ requestId, version }: { requestId: number; v
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['inv', 'request-stops', requestId, version], queryFn: () => api.get<RequestStops>(`/api/erp/requests/${requestId}/stops`), placeholderData: (p) => p });
   const pending = useErpPending(['request_stop']);
-  const { submit, busy, error, clearError } = useErpSubmit('request_stop');
+  const { submit, busy, error, clearError } = useDeptSubmit('request_stop');
   const [asking, setAsking] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
   const url = `/api/erp/requests/${requestId}/stops`;
@@ -83,7 +84,7 @@ export function RequestStopsPanel({ requestId, version }: { requestId: number; v
           </Button>
         )}
       </div>
-      <p className="text-[12.5px] text-ink-3">还没到的可以终止；已经到部门的，在「本部门小仓」退库。</p>
+      <p className="text-[12.5px] text-ink-3">还没到的可以终止；已经到部门的，在「部门资产」退库。</p>
       {shown.length > 0 && (
         <ul className="divide-y divide-line rounded-lg border border-line">
           {shown.map((l) => (
@@ -237,12 +238,16 @@ function StopForm({
       footer={
         <>
           {problem && <span className="mr-auto text-[12.5px] text-ink-3">{problem}</span>}
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="danger" disabled={!!problem} loading={busy} onClick={() => onSubmit(chosen, reason.trim())} data-testid="stop-submit">
-            {chosen.length > 0 && direct === chosen.length ? '直接终止' : '申请终止'}
-          </Button>
+          <DialogActions
+            onCancel={onClose}
+            keepCancel
+            busy={busy}
+            disabled={!!problem}
+            danger
+            onConfirm={() => onSubmit(chosen, reason.trim())}
+            testId="stop-submit"
+            confirmLabel={chosen.length > 0 && direct === chosen.length ? '直接终止' : '申请终止'}
+          />
         </>
       }
     >
@@ -322,23 +327,21 @@ function ApproveDialog({
       footer={
         <>
           {ordered && !asked && <span className="mr-auto text-[12.5px] text-ink-3">请先问过供应商</span>}
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            variant="danger"
+          <DialogActions
+            onCancel={onClose}
+            keepCancel
+            busy={busy}
             disabled={ordered && !asked}
-            loading={busy}
-            onClick={() =>
+            danger
+            onConfirm={() =>
               onSubmit(
                 list.map((l) => ({ stopId: l.stop!.id, expectedBaseMilli: l.plan!.baseMilli, expectedQtyMilli: l.plan!.qtyMilli, keepExtra: keep.includes(l.lineId) })),
                 note.trim(),
               )
             }
-            data-testid="stop-approve-submit"
-          >
-            同意终止
-          </Button>
+            testId="stop-approve-submit"
+            confirmLabel="同意终止"
+          />
         </>
       }
     >
@@ -366,9 +369,7 @@ function ApproveDialog({
             已经问过供应商，没到的不再送来
           </ConfirmCheck>
         )}
-        <Field label="说明（选填）" htmlFor="stop-note">
-          <Textarea id="stop-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} data-testid="stop-note" />
-        </Field>
+        <AreaField label="说明（选填）" id="stop-note" value={note} onValue={setNote} maxLength={200} data-testid="stop-note" />
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>

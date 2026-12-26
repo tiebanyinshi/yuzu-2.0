@@ -11,7 +11,8 @@ import { createStaff } from '../src/server/modules/staff';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { REQUEST_IMPORT_COLUMNS } from '../src/shared/requests';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q } from './helpers';
+import { postClaim } from './erp-kit';
 
 /** 8.0.1 旧模板（集采需求表）的表头 */
 const REQUEST_IMPORT_LEGACY_HEADER = ['序号', '申请部门', '申请人', '物品名称', '单位', '数量', '采购优先级', '期望到货日期', '采购途径', '供应商名称', '备注'];
@@ -26,7 +27,6 @@ let reqA: string; // 部门申购（客房部）
 let supplierId: number;
 let mat: { id: number; name: string };
 let other: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 
 const setRules = async (patch: Record<string, unknown>) => {
   const res = await api(ctx.app, boss, 'PUT', '/api/inventory/purchase-rules', patch);
@@ -493,15 +493,11 @@ describe('收货附件推送到财务待报销（11）', () => {
     expect(forClaim.receipts).toEqual([expect.objectContaining({ id: docId, attachments: expect.any(Array) })]);
     expect(forClaim.receipts[0].attachments).toHaveLength(9);
     const pl = forClaim.lines[0];
-    const claim = await api(ctx.app, coster, 'POST', '/api/erp/expenses', {
-      clientKey: randomUUID(),
+    const claim = await postClaim(ctx, coster, {
       expenseDate: today,
       departmentId: (await ctx.sql<{ id: number }[]>`SELECT id FROM departments ORDER BY id LIMIT 1`)[0]!.id,
       handlerId: buyerId,
       purpose: '客用消耗',
-      paySource: 'company',
-      invoiceType: 'receipt',
-      taxRateBp: 0,
       purchaseOrderId: order.id,
       lines: [{ name: pl.name, category: 'low_value', unit: pl.unit, boughtMilli: pl.boughtMilli, receivedMilli: pl.receivedMilli, amountCents: 45_000, poLineId: pl.poLineId }],
     });

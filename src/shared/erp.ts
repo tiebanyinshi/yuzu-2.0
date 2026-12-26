@@ -12,6 +12,7 @@ export const ERP_MODULE_KEYS = [
   'requests',
   'shop',
   'deptStock',
+  'deptCost',
   'payables',
   'assets',
   'linen',
@@ -126,8 +127,9 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
     group: '供应链',
     description: '部门提采购需求（链接、详情、图片），采购审核后一键转采购单，下单 / 到货 / 退货自动回写（v0.7.8，飞书需求 RQ-005）',
     path: '/erp/requests',
-    pages: ['/erp/requests'],
-    apis: ['/api/erp/requests', '/api/erp/mall'],
+    // 一键申购（docs/DEPT_ASSETS.md 第 7.2 节）也跟需求单模块走
+    pages: ['/erp/requests', '/erp/dept-request'],
+    apis: ['/api/erp/requests', '/api/erp/mall', '/api/erp/dept-request'],
     perms: ['request.create', 'request.review', 'request.stock'],
     defaultEnabled: true,
     requires: ['inventory', 'purchasing'],
@@ -146,15 +148,28 @@ export const ERP_MODULES: Record<ErpModuleKey, ErpModuleDef> = {
     requires: ['requests'],
   },
   deptStock: {
-    label: '本部门小仓',
+    label: '部门资产',
     group: '供应链',
-    description: '部门自己的小仓：结存、签收仓库登记的领料、急采与补采购单、本部门的初始库存、耗用、报损、盘点；财务成本岗可看所有部门、给部门盘点（v0.7.11，飞书需求 RQ-002）',
-    path: '/erp/dept-stock',
-    pages: ['/erp/dept-stock'],
-    apis: ['/api/erp/dept-stock'],
+    description: '部门自己的东西：现有多少、签收仓库发来的、用掉了、报损、盘点、退库，软件会员与设备也在这里；管所有小仓的可以看每个部门',
+    path: '/erp/dept-assets',
+    pages: ['/erp/dept-assets', '/erp/dept-stock', '/erp/dept-count', '/erp/dept-inbound'],
+    apis: ['/api/erp/dept-stock', '/api/erp/dept-count', '/api/erp/dept-inbounds'],
     perms: ['deptStock.operate', 'deptStock.audit'],
     defaultEnabled: true,
     // 补采购单另要采购模块开着（接口里核对）
+    requires: ['inventory'],
+  },
+  // 每月使用成本（店主 2026-12-25，docs/DEPT_ASSETS.md 第 3.2 节）：部门主管没有单独的权限，按部门档案里的主管认（SessionInfo.headOf），
+  // 导航与页面准入见 features/erp/access.ts 的 moduleAllowed；接口自己核对，员工直接访问也拒绝
+  deptCost: {
+    label: '每月使用成本',
+    group: '供应链',
+    description: '每个部门一个月用掉多少：耗用、报损、盘点差异、虚拟资产，全公司加总，点进去看到每样东西、每张单；部门主管只看自己部门',
+    path: '/erp/dept-cost',
+    pages: ['/erp/dept-cost'],
+    apis: ['/api/erp/dept-cost'],
+    perms: ['deptCost.read'],
+    defaultEnabled: true,
     requires: ['inventory'],
   },
   payables: {
@@ -362,7 +377,7 @@ export const ERP_NAV_GROUPS: readonly { key: string; title: string; modules: rea
   { key: 'approvals', title: '审批', modules: ['approvals'] },
   // 采购商城排第一（店主 2026-11-26：「采购商城是目前进采购的第一项」，8.1.50）
   // 信息管理（2026-12-09）排在库存后面；用料与扣料（2026-12-13 从信息管理拎出来）排在成本卡上面
-  { key: 'supply', title: '供应链', modules: ['shop', 'inventory', 'info', 'purchasing', 'requests', 'deptStock', 'assets', 'linen', 'usage', 'costCards'] },
+  { key: 'supply', title: '供应链', modules: ['shop', 'inventory', 'info', 'purchasing', 'requests', 'deptStock', 'deptCost', 'assets', 'linen', 'usage', 'costCards'] },
   { key: 'finance', title: '财务', modules: ['payments', 'payables', 'expenses', 'invoices', 'salesInvoices', 'receivables', 'bank'] },
   { key: 'contracts', title: '合同', modules: ['contracts'] },
   // 已经挪到后台的：页面不在 ERP 里。8.0.18 在 ERP 导航里各留了一条跳转，8.0.19 去掉；这一组留着是为了「每个模块都有归属」，
@@ -468,6 +483,8 @@ export const ERP_OP_TYPES = [
   // 硬件连接（v0.7.21）：登记设备、打印任务（断网后刷新也要能查回、重提或作废）
   'device_create',
   'device_job',
+  // 出单机配置表导入（店主 2026-12-19，#874）：常常只更新、一台都不新建，编号没有设备可挂，另立一类
+  'device_config',
   // 供应商付款、期初未付登记（v0.7.22）：原来只放在页面内存里，刷新就丢、服务端也不能作废
   'payment',
   'opening_payable',
@@ -479,6 +496,9 @@ export const ERP_OP_TYPES = [
   'member_trial',
   // 会员体系收尾（v0.7.26）：退储值（动的是钱）、停用 / 启用、合并会员（重复提交会被拒）
   'member_refund',
+  // 退储值审批（迁移 1131）：申请单的每一步、每日核对
+  'refund_request',
+  'refund_check',
   'member_status',
   'member_merge',
   // 收银台改版 ⑦（Codex #334 第 1 轮）：设 / 改消费密码（前台，密码不存本机）、取消消费密码（会员管理页）
@@ -601,6 +621,9 @@ export const ERP_OP_TYPES = [
   'oa_announcement',
   // 采购商城 V1.1：主数据维护（供应商编辑 / 启停、物料编辑 / 启停、批量改分类）
   'shop_master',
+  // 部门资产 A 线（迁移 1099）：物品分类的增改、导入、整批归类；新增与修改 SKU（自动编号，重提不能编出两个）
+  'material_category',
+  'material_save',
   // 8.1.51 商城试点（Codex 审查）：供应链 BP 记成交方案（按采购权限查回、作废）、提单人原单补资料重提（只能查回、作废自己的）
   'mall_quote',
   'mall_resubmit',
@@ -624,8 +647,25 @@ export const ERP_OP_TYPES = [
   // 部门自己的东西（迁移 1083）：虚拟资产、部门退库，只能查回、作废自己的
   'virtual_asset',
   'dept_return',
+  // 部门按位置盘点（迁移 1108）：只能查回、作废自己的
+  'stock_count',
   // 申请后终止（迁移 1085），只能查回、作废自己的
   'request_stop',
+  // 部门入库（迁移 1114），只能查回、作废自己的
+  'dept_inbound',
+  // 部门最低数量（只能查回、作废自己的）、库管直接下单（迁移 1120）
+  'dept_minimum',
+  'keeper_order',
+  // 小仓的位置（迁移 1104），只能查回、作废自己的
+  'dept_place',
+  // 部门资产页上直接填的耗用、报损（迁移 1104），只能查回、作废自己的
+  'inv_doc',
+  // 部门的设备（迁移 1106），只能查回、作废自己的
+  'dept_asset',
+  // 入库价格差（迁移 1112），只能查回、作废自己的
+  'receipt_price',
+  // 申购留货（迁移 1117），只能查回、作废自己的
+  'request_hold',
 ] as const;
 export type ErpOpType = (typeof ERP_OP_TYPES)[number];
 export const ERP_OP_LABELS: Record<ErpOpType, string> = {
@@ -656,12 +696,15 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   coupon_issue: '发券给会员',
   device_create: '登记设备',
   device_job: '测试打印',
+  device_config: '出单机配置表导入',
   payment: '供应商付款',
   opening_payable: '期初未付登记',
   grade_adjust: '手动调整会员档阶',
   benefit_use: '登记权益使用',
   member_trial: '邀请体验 / 赠送会籍',
   member_refund: '退储值',
+  refund_request: '退储值申请',
+  refund_check: '退储值核对',
   member_status: '停用 / 启用会员',
   member_merge: '合并会员',
   member_pay_pin: '设 / 改消费密码',
@@ -690,7 +733,16 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   asset_stocktake: '开始扫码盘点',
   virtual_asset: '虚拟资产登记与处理',
   dept_return: '部门退库',
+  stock_count: '部门盘点',
   request_stop: '申购终止',
+  dept_place: '小仓位置',
+  inv_doc: '库存单据',
+  dept_asset: '部门设备',
+  receipt_price: '入库价格差',
+  request_hold: '调整申购留货',
+  dept_inbound: '部门入库',
+  dept_minimum: '设部门最低数量',
+  keeper_order: '库管下单',
   patrol_point: '新建巡场场所',
   linen_doc: '布草单据',
   cost_card: '建成本卡',
@@ -738,6 +790,8 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   oa_im_group: '建群',
   oa_announcement: '公司公告',
   shop_master: '商城主数据维护',
+  material_category: '物品分类',
+  material_save: 'SKU 资料',
   mall_quote: '商城需求记成交方案',
   mall_resubmit: '商城需求补资料重提',
   request_dispatch: '补发物料',
@@ -766,19 +820,7 @@ export interface ErpRevenue {
   to: string;
   days: number;
   /** 净营业额 = 应收 − 优惠；结账客人、客单价、充值收款（与经营总览同一口径） */
-  kpis: {
-    receivable: number;
-    discount: number;
-    coupon: number;
-    memberDiscount: number;
-    refund: number;
-    net: number;
-    guests: number;
-    checkouts: number;
-    perGuest: number;
-    rechargePaid: number;
-    memberRefund: number;
-  };
+  kpis: Pick<import('./reports').PeriodKpis, 'receivable' | 'discount' | 'coupon' | 'memberDiscount' | 'refund' | 'net' | 'guests' | 'checkouts' | 'perGuest' | 'rechargePaid' | 'memberRefund'>;
   trend: { date: string; net: number; guests: number; rechargePaid: number }[];
   byMethod: { method: import('./checkout').CheckoutMethod; amount: number }[];
   departments: import('./reports').DepartmentRevenue[];

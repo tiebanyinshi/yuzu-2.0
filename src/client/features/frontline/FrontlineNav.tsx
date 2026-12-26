@@ -123,7 +123,11 @@ export function FrontlineNav({ expanded }: { expanded: boolean }) {
             }
           >
             <Icon className="size-[18px] shrink-0" strokeWidth={1.8} />
-            {expanded ? <span className="truncate">{name}</span> : <span className="absolute -top-0.5 -right-0.5 rounded-full bg-yuzu px-1 text-[12px] leading-[14px] font-bold text-ink">新</span>}
+            {expanded ? (
+              <span className="truncate">{name}</span>
+            ) : (
+              <span className="absolute -top-0.5 -right-0.5 rounded-full bg-yuzu px-1 text-[12px] leading-[14px] font-bold text-on-bright">新</span>
+            )}
           </NavLink>
         ))}
       </div>

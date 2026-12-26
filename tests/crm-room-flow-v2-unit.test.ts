@@ -3,7 +3,6 @@
 // 店主 2026-12-10 房型按大类合页签、板块（docs/CRM_ROOM_FLOW.md 第 18 节）。
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
-import type { BoardTechnician } from '../src/shared/clockroom';
 import { categoryProblem, type RoomCard as Room, type RoomGuestLookup, type RoomSessionView } from '../src/shared/room-center';
 import type { TechnicianRules } from '../src/shared/technicians';
 import type { ServiceItem } from '../src/shared/types';
@@ -12,6 +11,7 @@ import { capacityText, doneTechNos, lastEndedAt, occupancyText, showsHeadcount, 
 import { hotelBlocks, orderVoidTitle, ROOM_COMMANDS, TECH_ONLY_KEYS } from '../src/client/features/frontline/roomDeskModel';
 import { ALL_TABS, filtersFromUrl, groupTabs, resolveTab, tabElsewhere, tabKeys } from '../src/client/features/frontline/roomDeskMerge';
 import { categoryDepartmentOf, DEFAULT_ROOM_CENTER_RULES, departmentOfModule, roomDepartmentOf } from '../src/shared/room-center-rules';
+import { arrangeItem, arrangeRoom, idleTech } from './arrange-fixtures';
 
 const T0 = Date.parse('2026-12-09T10:00:00Z');
 const MIN = 60_000;
@@ -85,21 +85,7 @@ describe('客房暂时不安排项目（店主 2026-12-12）', () => {
 describe('需求 1、5「项目安排」选房、选项目', () => {
   const cat = (code: string, name: string, sort: number) => ({ code, name, group: '', sort });
   const item = (id: number, name: string, p: Partial<ServiceItem> = {}) =>
-    ({
-      id,
-      name,
-      category: '按摩',
-      active: true,
-      technicianRequired: true,
-      gender: null,
-      catalogCode: `X${id}`,
-      catalogCategory: cat('foot', '足疗', 1),
-      durationMinutes: 60,
-      prices: [{ tier: 'standard', price: 12800 }],
-      roomCategoryIds: [],
-      roomSpaceIds: [],
-      ...p,
-    }) as unknown as ServiceItem;
+    arrangeItem(id, name, { category: '按摩', catalogCode: `X${id}`, catalogCategory: cat('foot', '足疗', 1), durationMinutes: 60, prices: [{ tier: 'standard', price: 12800 }], ...p });
   const dual = item(2, '精油 SPA', {
     catalogCategory: cat('spa', 'SPA', 2),
     prices: [
@@ -108,23 +94,7 @@ describe('需求 1、5「项目安排」选房、选项目', () => {
     ],
   } as Partial<ServiceItem>);
   const foot = item(1, '足疗');
-  const room = (code: string, p: Partial<Room> = {}) =>
-    ({
-      key: `s-${code}`,
-      spaceId: Number(code.slice(1)),
-      code,
-      name: code,
-      kind: 'service',
-      businessType: 'SPA',
-      categoryKey: 'spa',
-      floor: '4 楼',
-      department: 'kangmei',
-      status: 'free',
-      capacity: 2,
-      guests: [],
-      booking: null,
-      ...p,
-    }) as unknown as Room;
+  const room = (code: string, p: Partial<Room> = {}) => arrangeRoom(code, 2, { businessType: 'SPA', categoryKey: 'spa', floor: '4 楼', ...p });
   const rooms = [
     room('S401'),
     room('S402', { status: 'in_use', guests: [{ tagCode: 'F088' }, { tagCode: 'F089' }] as Room['guests'] }),
@@ -208,26 +178,11 @@ describe('需求 1、5「项目安排」选房、选项目', () => {
       expect(itemByText(items, '没有的', null)).toBeNull();
     });
     await step('双价项目选了资深价：按资深价计费、提交带档；过夜照选的提交，休息大厅的床位不过夜', () => {
-      const tech = (id: number, grade: string) =>
-        ({
-          id,
-          techNo: `0${id}`,
-          name: `技师${id}`,
-          active: true,
-          listed: true,
-          suspendedAt: null,
-          state: 'on',
-          busy: null,
-          position: id,
-          grade,
-          skills: [],
-          skillItems: [],
-        }) as unknown as BoardTechnician;
       const guest = (n: number) => ({ visitId: n, tagCode: `F00${n}`, zone: 'female', guest: `客人${n}`, registeredIn: null }) as unknown as RoomGuestLookup;
       const e: ArrangeEnv = {
         items: [foot, dual],
         rooms,
-        techs: [tech(1, 'premium'), tech(2, 'professional')],
+        techs: [idleTech(1, { grade: 'premium' }), idleTech(2)],
         rules: { enabled: true, tierByGrade: false } as unknown as TechnicianRules,
         capacityCheck: true,
         designatedIdleOnly: true,

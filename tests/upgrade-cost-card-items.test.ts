@@ -8,22 +8,13 @@
 // 回滚 883（验收 P1 cost-883-down-restores-revoked-all-board）：「成本卡：全部」只给 883 当时确实去掉了的岗位加回，
 //   升级前店主自己去掉了的不加回（原来无条件加回，回滚一次餐饮部、出品部负责人就多了四个板块的权限）。
 
-import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
 import { COSTCARD_DAILY_DEPARTMENTS } from '../src/shared/positions';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql, runRollback } from './helpers';
 
 const FILE = '883_cost_card_items.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const constraint = async (table: string) => {
   const [r] = await sql<{ def: string; validated: boolean }[]>`
@@ -32,18 +23,7 @@ const constraint = async (table: string) => {
 };
 const BOARDS = ['costcard.dining', 'costcard.ent', 'costcard.kangmei', 'costcard.daily'];
 /** 回滚脚本（先回滚后面的成本卡迁移）；自己写了 BEGIN / COMMIT 的在单独的一条连接上执行（连接池上执行 postgres.js 不让） */
-async function rollback(file: string) {
-  const text = await readFile(new URL(`../docs/rollback/${file}`, import.meta.url), 'utf8');
-  const conn = await sql.reserve();
-  try {
-    await conn.unsafe(text);
-  } catch (e) {
-    await conn.unsafe('ROLLBACK');
-    throw e;
-  } finally {
-    conn.release();
-  }
-}
+const rollback = (file: string) => runRollback(sql, file.replace('.down.sql', ''));
 const allOf = async () => (await sql<{ positionKey: string }[]>`SELECT position_key FROM position_suggestions WHERE permission = 'costcard.all' ORDER BY position_key`).map((r) => r.positionKey);
 
 describe('迁移 883 / 884 · 成本卡权限按板块', () => {

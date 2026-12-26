@@ -3,21 +3,13 @@
 //   · 只有打客房房费的折扣能填房间类型（约束）；
 //   · 权益自检全 ✓。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { benefitChecks } from '../src/server/modules/benefits';
-import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, PASSWORD, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 1004 · 包房房费折扣按房间类型配', () => {
   it('打客房房费的折扣默认勾足浴包房、棋牌房（版本不动）；别的不动；只有它能填；自检全 ✓', async () => {

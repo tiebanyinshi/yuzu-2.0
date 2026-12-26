@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { randomUUID } from 'node:crypto';
 import { flattenOrgTree, type OrgOverview } from '../src/shared/oa';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, hireStaff } from './helpers';
 
 let ctx: TestContext;
 beforeAll(async () => {
@@ -11,12 +11,7 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx.close());
 
-const hire = async (username: string, position: string) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
 const org = async (cookie = ctx.owner) => {
   const r = await api(ctx.app, cookie, 'GET', '/api/oa/org');
   expect(r.status, JSON.stringify(r.body)).toBe(200);

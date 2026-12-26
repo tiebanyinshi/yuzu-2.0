@@ -19,7 +19,6 @@ import {
   type RoomCard,
   type RoomCategoriesAdmin,
   type RoomCenterBoard,
-  type RoomCheckoutPreview,
   type RoomHistory,
 } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
@@ -29,13 +28,15 @@ import { findGuestByRoom } from '../src/server/modules/dining-order-v8115';
 import { currentGuestOfSpace } from '../src/server/modules/room-state';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
+import { payInCash, addItem, addTechnician } from './desk-kit';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let manager: string; // 客户经理：看不了房态中心
 let logistics: string; // 后勤：只有「客房打扫、维修」，能看、能改房态，不能登记
 let foot = 0;
 const tech: Record<string, number> = {};
-const spaceId: Record<string, number> = {};
+const { spaceId, board, room, on, act, preview } = roomKit(() => ctx);
 let tagNo = 0;
 
 const ZONES_CSV = ['楼层,区域名(中文),区域名(英文),备注', 'L3,合成SPA区,Sample SPA,合成样例'].join('\r\n');
@@ -57,8 +58,6 @@ const SPACES_CSV = [
   'L2,Z,Z201,茶室,6,合成茶室,,合成茶室 Z201,',
 ].join('\r\n');
 
-const board = async (cookie = ctx.clerk) => (await api(ctx.app, cookie, 'GET', '/api/room-center')).body as RoomCenterBoard;
-const room = async (code: string, cookie = ctx.clerk) => (await board(cookie)).rooms.find((r) => r.code === code)!;
 const category = async (name: string) => (await board()).categories.find((c) => c.name === name)!;
 /** 接待一位女宾；minutesAgo：按纸质单补录成这么多分钟以前入场的（店主补录），用来测「已经开始了」的补记 */
 const enter = async (memberId?: number, minutesAgo?: number) => {
@@ -74,7 +73,6 @@ const enter = async (memberId?: number, minutesAgo?: number) => {
 };
 const bill = async (visitId: number) =>
   (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}`)).body as { bill: { amountCents: number }; lines: { status: string; amount: number; sessionId: number | null }[] };
-const on = (code: string, action: string) => `/api/room-center/rooms/${spaceId[code]}/${action}`;
 const register = (code: string, body: Record<string, unknown>, clientKey = randomUUID(), cookie = ctx.clerk) =>
   api(ctx.app, cookie, 'POST', on(code, 'register'), {
     clientKey,
@@ -88,13 +86,9 @@ const register = (code: string, body: Record<string, unknown>, clientKey = rando
     expectedTotal: 19800,
     ...body,
   });
-/** 房间动作：带上看到的房态版本号与一个新的操作编号（8.1.16 起这八样都要操作编号） */
-const act = async (code: string, action: string, body: Record<string, unknown> = {}, cookie = ctx.clerk) =>
-  api(ctx.app, cookie, 'POST', on(code, action), { clientKey: randomUUID(), expectedVersion: (await room(code)).version, ...body });
 const lookup = async (key: string, type: 'space_state' | 'space_dispatch', cookie = ctx.clerk) => api(ctx.app, cookie, 'GET', `/api/room-center/ops/${key}?type=${type}`);
 const abandon = (key: string, type: string, cookie = ctx.clerk) => api(ctx.app, cookie, 'POST', `/api/room-center/ops/${key}/abandon`, { type });
 const finish = (sessionId: number) => api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${sessionId}/finish`);
-const preview = async (code: string) => (await api(ctx.app, ctx.clerk, 'GET', on(code, 'checkout-preview'))).body as RoomCheckoutPreview;
 /** 退房（先下钟、看预览、确认客人带手牌在店）→ 清洁完成：把房间与技师都腾出来 */
 const release = async (code: string) => {
   for (const g of (await room(code)).guests) for (const s of g.sessions) if (s.status === 'serving') expect((await finish(s.id)).status).toBe(200);
@@ -103,16 +97,7 @@ const release = async (code: string) => {
   expect((await act(code, 'cleaned')).status).toBe(200);
 };
 const history = async (code: string) => (await api(ctx.app, ctx.clerk, 'GET', on(code, 'history'))).body as RoomHistory;
-const pay = async (visitId: number) => {
-  const p = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: p.totalAmount,
-    payments: [{ method: 'cash', amount: p.totalAmount }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
+const pay = (visitId: number) => payInCash(ctx, [visitId]);
 const counts = async () => {
   const [n] = await ctx.sql<{ lines: number; sessions: number; regs: number; events: number }[]>`
     SELECT (SELECT count(*) FROM bill_lines)::int AS lines, (SELECT count(*) FROM technician_sessions)::int AS sessions,
@@ -126,22 +111,11 @@ beforeAll(async () => {
   await createStaff(ctx.sql, { username: 'hk', displayName: '后勤小周', role: 'backoffice', password: PASSWORD, mustChangePassword: false });
   manager = await login(ctx.app, 'am');
   logistics = await login(ctx.app, 'hk');
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
-  expect(item.status, JSON.stringify(item.body)).toBe(200);
-  foot = item.body.items.find((i: { name: string }) => i.name === '足疗').id;
+  foot = await addItem(ctx, { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
   for (const no of ['01', '02', '03', '04', '05', '06']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -272,8 +246,7 @@ describe('卡片式登记', () => {
     expect((await register('P201', ok)).body.error.code).toBe('PARTY_NOT_OPEN');
     expect((await register('G301', ok)).body.error.code).toBe('ROOM_NOT_SERVICE');
     // 没上牌的技师：钟房原来的核对照样生效，整笔回滚
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '99', name: '没上牌', gender: 'female', grade: 'professional' });
-    const off = r.body.technicians.find((t: { techNo: string }) => t.techNo === '99').id;
+    const off = await addTechnician(ctx, { techNo: '99', name: '没上牌', gender: 'female', grade: 'professional' });
     expect((await register('S301', { ...ok, technicianId: off })).body.error.code).toBe('TECHNICIAN_OFF');
     expect(await counts()).toEqual(before);
     expect((await bill(g.visitId)).bill.amountCents).toBe(0);
@@ -930,9 +903,7 @@ test('权限、看得到什么、给别的模块的入口', async ({ step }) => 
     await release(code);
   });
   await step('加钟只能加客人正在做的项目（店主 2026-12-15 做法二，取代 PC27「加钟＝再选一个项目」）：另选项目拒绝；原技师接着做、时长累加；不选钟数；同一个编号重提不重复', async () => {
-    const neck = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '肩颈', category: '足疗', durationMinutes: 60, technicianRequired: true, price: 12800 });
-    expect(neck.status, JSON.stringify(neck.body)).toBe(200);
-    const neckId = neck.body.items.find((i: { name: string }) => i.name === '肩颈').id as number;
+    const neckId = await addItem(ctx, { name: '肩颈', category: '足疗', durationMinutes: 60, technicianRequired: true, price: 12800 });
     const g = await enter();
     const code = (await board()).rooms.find((x) => x.kind === 'service' && x.status === 'free' && x.businessType === 'SPA')!.code;
     expect((await register(code, { tagCode: g.tagCode, technicianId: tech['01'] })).status).toBe(200);

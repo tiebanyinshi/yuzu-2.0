@@ -5,6 +5,7 @@ import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
+import { checkinTag, seqTag, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let foot: number;
@@ -17,12 +18,7 @@ type Board = { technicians: Tech[]; sessions: { id: number; technicianId: number
 const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body as Board;
 const techOf = async (no: string) => (await board()).technicians.find((t) => t.techNo === no)!;
 const state = (no: string, action: string, reason?: string) => api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action, ...(reason ? { reason } : {}) });
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `J${String(tagNo).padStart(3, '0')}`, zone: 'female' }] });
-  expect(r.status).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('J', ++tagNo), { zone: 'female' })).id;
 const lookup = (no: string, cookie = ctx.clerk) => api(ctx.app, cookie, 'GET', `/api/clockroom/technicians/${tech[no]}/lookup`);
 
 beforeAll(async () => {
@@ -44,9 +40,7 @@ beforeAll(async () => {
     ['22', '足浴', ['足疗']],
     ['23', '按摩', ['推拿']],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills, kind, phone: '13800001234' });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills, kind, phone: '13800001234' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: false })).status).toBe(200);
 });
@@ -176,9 +170,7 @@ test('点到：整班下班的记录写出那一刻打白板的人（第 3.5 节
   type Roll = { mode: string; lines: { techNo: string; result: string }[]; whiteboard?: string[] };
   const today = ((await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body as { businessDate: string }).businessDate;
   for (const no of ['31', '32']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills: ['足疗'], kind: '足浴' });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills: ['足疗'], kind: '足浴' });
   }
   const s = await api(ctx.app, ctx.owner, 'POST', '/api/technician-admin/shifts', { name: '中班', startMinute: 720, endMinute: 1260 });
   expect(s.status, JSON.stringify(s.body)).toBe(200);

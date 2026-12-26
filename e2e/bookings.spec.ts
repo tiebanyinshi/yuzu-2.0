@@ -77,11 +77,15 @@ test.describe('v0.7.28 预约', () => {
     await expect(page.getByTestId('booking-batch')).toHaveCount(0);
     await expect(page.getByTestId('booking-tech-link')).toHaveCount(0);
 
-    // ③ 明天两张技师预约（E8、能约的第一个与最后一个时段；技师预约页的新建弹窗不在这一条里点）
-    const free = (await getJson<{ startsAt: string; free: number }[]>(page, `/api/bookings/slots?kind=technician&date=${tomorrow}&itemId=${item.id}&technicianId=${tech.id}`)).filter(
+    // ③ 明天两张技师预约（E8、一张靠前、一张在能约的最后一个时段；技师预约页的新建弹窗不在这一条里点）
+    const free = (await getJson<{ startsAt: string; endsAt: string; free: number }[]>(page, `/api/bookings/slots?kind=technician&date=${tomorrow}&itemId=${item.id}&technicianId=${tech.id}`)).filter(
       (x) => x.free > 0,
     );
     expect(free.length, '明天 E8 能约的时段').toBeGreaterThan(4);
+    // 前台体验 05：第一张约在 at，改时间时要选的 next 是紧挨着的下一格，和它自己重叠（at 那一格还没做完）
+    const at = free.findIndex((x, i) => i + 1 < free.length - 1 && Date.parse(free[i + 1]!.startsAt) < Date.parse(x.endsAt));
+    expect(at, '有一格和下一格重叠的时段').toBeGreaterThanOrEqual(0);
+    const next = free[at + 1]!;
     const book = async (startsAt: string, guestName: string) =>
       (await (
         await send(page, 'post', '/api/tech-bookings', {
@@ -94,10 +98,10 @@ test.describe('v0.7.28 预约', () => {
           startsAt,
         })
       ).json()) as { id: number; bookingNo: string };
-    const first = await book(free[0]!.startsAt, 'E2E 电话客人');
+    const first = await book(free[at]!.startsAt, 'E2E 电话客人');
     const late = await book(free.at(-1)!.startsAt, 'E2E 爽约客人');
 
-    // ④ 技师预约页翻到明天：改时间（前台原来的弹窗，跟着挪过来，TB5）——换一个能约的时段
+    // ④ 技师预约页翻到明天：改时间（前台原来的弹窗，跟着挪过来，TB5）——晚一格
     await page.goto('/crm/tech-bookings');
     await page.getByRole('button', { name: '后一天' }).click();
     const row = page.getByTestId(`tb-row-${first.bookingNo}`);
@@ -105,13 +109,18 @@ test.describe('v0.7.28 预约', () => {
     await expect(row).toContainText(`${TECH.techNo} 号 ${TECH.name}`);
     await page.getByTestId(`tb-reschedule-${first.bookingNo}`).click();
     const action = page.getByTestId('booking-action');
-    const options = action.getByTestId('booking-slots').locator('button:enabled');
-    await expect(options.first()).toBeVisible();
-    const target = options.nth(2);
-    const targetTime = (await target.textContent())!.trim();
-    await target.click();
+    // 钟点照页面的写法（src/client/lib/utils.ts 的 formatTime，门店时区）
+    const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' });
+    const slotOf = (iso: string) => action.getByTestId(`booking-slot-${clock.format(new Date(iso))}`);
+    // 前台体验 05（TY11）：现在的时段标「现在」、不能再选；别人占着的不能选；晚一格和自己重叠，但那是它自己占的，能直接改过去
+    await expect(action.getByTestId('booking-reschedule-now')).toContainText('它自己占的时段可以直接改过去');
+    await expect(slotOf(free[at]!.startsAt)).toContainText('现在');
+    await expect(slotOf(free[at]!.startsAt)).toBeDisabled();
+    await expect(slotOf(free.at(-1)!.startsAt)).toBeDisabled();
+    await expect(slotOf(next.startsAt)).toBeEnabled();
+    await slotOf(next.startsAt).click();
     await page.getByTestId('booking-action-submit').click();
-    await expect(row).toContainText(targetTime, { timeout: 15_000 });
+    await expect(row).toContainText(clock.format(new Date(next.startsAt)), { timeout: 15_000 });
 
     // ⑤ 取消：写原因
     await page.getByTestId(`tb-cancel-${first.bookingNo}`).click();

@@ -8,19 +8,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '../src/shared/checkout';
-import type { RoomCenterRules } from '../src/shared/room-center-rules';
-import type { RoomPricePlan } from '../src/shared/room-price-plan';
 import type { UsageDetail, UsageRules } from '../src/shared/usages';
-import type { Deps, OpContext } from '../src/server/lib/context';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { currentVisitIds } from '../src/server/modules/room-orders';
 import { currentGuestOfSpace } from '../src/server/modules/room-state';
-import { endUsage } from '../src/server/modules/usages';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, expectAllOk, errCode } from './helpers';
+import { checkoutPreview, addItem, enterWithBill, seqTag } from './desk-kit';
+import { importSpaces, roomKit } from './room-kit';
+import { PACKAGE_PLAN as PACKAGE, endUsageAfter, usageFeeLines } from './usage-kit';
 
 let ctx: TestContext;
-let deps: Deps;
 let tagNo = 0;
 let feeItem = 0;
 const sid: Record<string, number> = {};
@@ -33,26 +30,9 @@ const SPACES_CSV = [
   'L3,P,P401,轰趴房,20,合成轰趴房,,合成轰趴房 P401,',
   'L3,E,E401,电竞房,5,合成电竞房,,合成电竞房 E401,',
 ].join('\r\n');
-/** 价格表那一行只卖套餐（合成价）：4 小时 999、12 小时 1599 */
-const PACKAGE: RoomPricePlan = {
-  mode: 'package',
-  tiers: [
-    { hours: 4, price: 99900 },
-    { hours: 12, price: 159900 },
-  ],
-};
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `Q${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { visitId, tagCode: code, billId: Number(v!.billId) };
-};
+const enter = () => enterWithBill(ctx, seqTag('Q', ++tagNo));
 type Guest = Awaited<ReturnType<typeof enter>>;
-const errCode = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
 const errText = (r: { body: unknown }) => (r.body as { error?: { message?: string } }).error?.message ?? '';
 const open = async (space: string, tagCode: string, extra: Record<string, unknown> = {}) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: sid[space], tagCode, guests: 4, ...extra });
@@ -63,17 +43,13 @@ const join = (id: number, tagCode: string) => api(ctx.app, ctx.clerk, 'POST', `/
 const leave = (id: number, visitId: number) => api(ctx.app, ctx.clerk, 'POST', `/api/usages/${id}/guests/leave`, { clientKey: randomUUID(), visitId });
 const primary = (id: number, visitId: number, clientKey = randomUUID()) => api(ctx.app, ctx.clerk, 'POST', `/api/usages/${id}/payer`, { clientKey, visitId });
 const usage = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/usages/${id}`)).body as UsageDetail;
-const actor = () => ({ id: ctx.clerkId, username: 'clerk', displayName: '店员', role: 'clerk' as const, duties: [], mustChangePassword: false });
-const endAfter = (u: UsageDetail, minutes: number) =>
-  endUsage(deps, u.id, { clientKey: randomUUID() }, { actor: actor(), at: new Date(new Date(u.openedAt).getTime() + minutes * 60_000) } satisfies OpContext);
-const feeLines = (billId: number) =>
-  ctx.sql<{ name: string; amount: number }[]>`
-    SELECT l.name, l.amount FROM bill_lines l WHERE l.bill_id = ${billId} AND l.status = 'active' AND l.ticket_type_id IS NULL ORDER BY l.id`;
+const endAfter = (u: UsageDetail, minutes: number) => endUsageAfter(ctx, u, minutes);
+const feeLines = (billId: number) => usageFeeLines(ctx, billId);
 const rowsOf = (id: number) =>
   ctx.sql<{ visitId: number; payer: boolean; leftKind: string | null }[]>`
     SELECT visit_id, payer, left_kind FROM space_usage_guests WHERE usage_id = ${id} ORDER BY id`;
 const usageStatus = async (id: number) => (await ctx.sql<{ status: string }[]>`SELECT status FROM space_usages WHERE id = ${id}`)[0]!.status;
-const preview = async (visitId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as CheckoutPreview;
+const preview = (visitId: number) => checkoutPreview(ctx, [visitId]);
 const pay = async (g: Guest, extra: Record<string, unknown> = {}, extraDue = 0) => {
   const p = await preview(g.visitId);
   const total = p.totalAmount + extraDue;
@@ -85,11 +61,7 @@ const pay = async (g: Guest, extra: Record<string, unknown> = {}, extraDue = 0) 
     ...extra,
   });
 };
-const roomRules = async (patch: Record<string, unknown>) => {
-  const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as RoomCenterRules;
-  const r = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...cur, ...patch });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
+const { roomRules } = roomKit(() => ctx);
 const ageUsage = (id: number, minutes: number) =>
   ctx.sql.begin(async (tx) => {
     await tx`ALTER TABLE space_usages DISABLE TRIGGER USER`;
@@ -97,25 +69,13 @@ const ageUsage = (id: number, minutes: number) =>
     await tx`ALTER TABLE space_usages ENABLE TRIGGER USER`;
     await tx`UPDATE space_usage_guests SET joined_at = joined_at - make_interval(mins => ${minutes}) WHERE usage_id = ${id}`;
   });
-const selfCheck = async () => {
-  for (const c of await frontdeskChecks(ctx.sql)) expect(c.ok, `${c.key}: ${c.detail}`).toBe(true);
-};
+const selfCheck = async () => expectAllOk(await frontdeskChecks(ctx.sql));
 
 beforeAll(async () => {
   ctx = await setup();
-  deps = { sql: ctx.sql, config: ctx.config };
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body.spaces as { id: number; code: string }[]) sid[s.code] = s.id;
+  Object.assign(sid, await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Q', from: 1, to: 60, width: 3, zone: 'male' })).status).toBe(200);
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '棋牌房房费', category: '派对房', price: 6000 });
-  expect(item.status, JSON.stringify(item.body)).toBe(200);
-  feeItem = item.body.items.find((i: { name: string }) => i.name === '棋牌房房费').id;
+  feeItem = await addItem(ctx, { name: '棋牌房房费', category: '派对房', price: 6000 });
   // 棋牌房按时长收（起步 60 分钟、每 30 分钟一档，每小时 60）；娱乐室不收；轰趴房按价格表；电竞房开单即占用、一台一张手牌
   const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/usage-rules')).body as UsageRules;
   const u = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', {

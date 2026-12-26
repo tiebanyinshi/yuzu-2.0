@@ -24,18 +24,20 @@ import type { GeoInfo, GeoPlace } from '@shared/geo';
 import { departmentName, ORG_DEPARTMENTS, positionLabel } from '@shared/positions';
 import { clockText, parseClock, shiftTimeText } from '@shared/technician-admin';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { useSubmit } from '../../lib/useSubmit';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useActiveSubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
+import { editColumn } from './editColumn';
 import { AttendanceMonthlyTab } from './AttendanceMonthlyTab';
 import { AttendanceResultsTab } from './AttendanceResultsTab';
 import { FaceReviewTab } from './FaceReviewTab';
@@ -171,8 +173,7 @@ function useSave(onClose: () => void) {
         toast({ tone: 'info', title: errorMessage(err), body: '已载入最新内容，请核对后再改' });
         onClose();
         void qc.invalidateQueries({ queryKey: SETUP_KEY });
-      } else if (err instanceof ErpPendingStoreError) setError(err.message);
-      else setError(errorMessage(err));
+      } else setError(errorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -209,16 +210,7 @@ function ShiftsCard({ setup }: { setup: AttendanceSetup }) {
     { key: 'rest', header: '休息', cell: (s) => (s.restStartMinute === null ? '—' : <span className="num">{shiftTimeText({ startMinute: s.restStartMinute, endMinute: s.restEndMinute! })}</span>) },
     { key: 'window', header: '打卡窗口', cell: (s) => <span className="text-[12.5px] text-ink-2">{windowText(s)}</span>, className: 'max-md:hidden' },
     { key: 'status', header: '状态', cell: (s) => <StatusBadge active={s.active} /> },
-    {
-      key: 'edit',
-      header: '',
-      align: 'right',
-      cell: (s) => (
-        <Button size="sm" variant="ghost" onClick={() => setEditing(s)} data-testid={`att-shift-edit-${s.name}`}>
-          编辑
-        </Button>
-      ),
-    },
+    editColumn<OaShift>(setEditing, (s) => `att-shift-edit-${s.name}`),
   ];
   return (
     <Card className="p-5" data-testid="att-shifts">
@@ -307,12 +299,9 @@ function ShiftDialog({ target, onClose }: { target: OaShift | 'new' | null; onCl
               {save.error ?? problem}
             </span>
           )}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={save.saving} disabled={!!problem} onClick={submit} data-testid="att-shift-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={save.saving} disabled={!!problem} onClick={submit} data-testid="att-shift-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -382,16 +371,7 @@ function LocationsCard({ setup }: { setup: AttendanceSetup }) {
     { key: 'pos', header: '经纬度', cell: (l) => <span className="num text-[12.5px]">{`${l.lat.toFixed(6)}, ${l.lng.toFixed(6)}`}</span> },
     { key: 'radius', header: '有效半径', numeric: true, cell: (l) => `${l.radiusM} 米` },
     { key: 'status', header: '状态', cell: (l) => <StatusBadge active={l.active} /> },
-    {
-      key: 'edit',
-      header: '',
-      align: 'right',
-      cell: (l) => (
-        <Button size="sm" variant="ghost" onClick={() => setEditing(l)} data-testid={`att-location-edit-${l.name}`}>
-          编辑
-        </Button>
-      ),
-    },
+    editColumn<OaLocation>(setEditing, (l) => `att-location-edit-${l.name}`),
   ];
   return (
     <Card className="p-5" data-testid="att-locations">
@@ -421,8 +401,7 @@ function LocationDialog({ target, onClose }: { target: OaLocation | 'new' | null
   const geo = useQuery({ queryKey: ['oa', 'geo'], queryFn: () => api.get<GeoInfo>('/api/oa/attendance/geo'), enabled: !!target, staleTime: 600_000 });
   const [keyword, setKeyword] = useState('');
   const [places, setPlaces] = useState<GeoPlace[] | null>(null);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const { busy: searching, error: searchError, setError: setSearchError, submit: attempt } = useSubmit();
   // 每次打开、关闭都换一个号：定位晚到时对话框已经关了或换成了别的打卡点，就不填（Codex 审查 56b128b）
   const locateToken = useRef(0);
   const save = useSave(onClose);
@@ -481,17 +460,11 @@ function LocationDialog({ target, onClose }: { target: OaLocation | 'new' | null
   const search = async () => {
     const q = keyword.trim();
     if (q.length < 2) return setSearchError('至少输两个字');
-    setSearching(true);
-    setSearchError(null);
-    try {
+    await attempt(async () => {
       const r = await api.get<{ places: GeoPlace[] }>(`/api/oa/attendance/geo/search?q=${encodeURIComponent(q)}`);
       setPlaces(r.places);
       if (!r.places.length) setSearchError(`没搜到「${q}」，换个说法或用「定位当前位置」`);
-    } catch (e) {
-      setSearchError(errorMessage(e));
-    } finally {
-      setSearching(false);
-    }
+    });
   };
   /** 选一个搜到的地址：写入经纬度、地图挪过去（名字、地址空着的一并带上） */
   const pick = (p: GeoPlace) => {
@@ -520,12 +493,9 @@ function LocationDialog({ target, onClose }: { target: OaLocation | 'new' | null
       footer={
         <>
           {(save.error || problem) && <span className="mr-auto self-center text-[13px] text-clay">{save.error ?? problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={save.saving} disabled={!!problem} onClick={submit} data-testid="att-location-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={save.saving} disabled={!!problem} onClick={submit} data-testid="att-location-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -626,16 +596,7 @@ function GroupsCard({ setup }: { setup: AttendanceSetup }) {
       ),
     },
     { key: 'status', header: '状态', cell: (g) => <StatusBadge active={g.active} /> },
-    {
-      key: 'edit',
-      header: '',
-      align: 'right',
-      cell: (g) => (
-        <Button size="sm" variant="ghost" onClick={() => setEditing(g)} data-testid={`att-group-edit-${g.name}`}>
-          编辑
-        </Button>
-      ),
-    },
+    editColumn<OaAttendanceGroup>(setEditing, (g) => `att-group-edit-${g.name}`),
   ];
   return (
     <div className="space-y-4">
@@ -697,12 +658,9 @@ function GroupDialog({ setup, target, onClose }: { setup: AttendanceSetup; targe
       footer={
         <>
           {(save.error || problem) && <span className="mr-auto self-center text-[13px] text-clay">{save.error ?? problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={save.saving} disabled={!!problem} onClick={submit} data-testid="att-group-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={save.saving} disabled={!!problem} onClick={submit} data-testid="att-group-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -795,11 +753,7 @@ function MemberPicker({
         <p className="mr-auto text-[13px] font-semibold text-ink-2">成员（已选 {members.length} 人）</p>
         <Select value={dept} onChange={(e) => setDept(e.target.value)} fullWidth={false} className="w-full sm:w-40" aria-label="只看某个部门" data-testid="att-group-dept">
           <option value="">全部部门</option>
-          {groups.map((g) => (
-            <option key={g.key} value={g.key}>
-              {g.name}（{g.all.length}）
-            </option>
-          ))}
+          <Options of={groups} value={(g) => g.key} label={(g) => `${g.name}（${g.all.length}）`} />
         </Select>
         <div className="relative w-full sm:w-48">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" />
@@ -879,11 +833,7 @@ function TimeSelect({ value, onChange, label, optional, testId }: { value: strin
   return (
     <Select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} data-testid={testId}>
       {optional && <option value="">不休息</option>}
-      {options.map((t) => (
-        <option key={t} value={t}>
-          {t}
-        </option>
-      ))}
+      <Options of={options} />
     </Select>
   );
 }

@@ -12,7 +12,7 @@ import type { PurchaseFlow } from '../src/shared/purchase-flow';
 import { requestStatusLabel } from '../src/shared/requests';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
 let boss: string;
@@ -26,7 +26,6 @@ let reqB: string; // 水吧的申购员（水吧没设主管）
 let deptA: number;
 let deptB: number;
 let mat: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 
 /** 浴区提一张：boxes 箱 × ¥450（2 箱 ¥900 不到门槛，4 箱 ¥1,800 到了） */
 const submit = (cookie: string, boxes: number, body: Record<string, unknown> = {}) =>
@@ -49,10 +48,7 @@ beforeAll(async () => {
   expect((await seedInventoryDemo(ctx.sql, ctx.config)).skipped).toBe(false);
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
-  const mk = async (name: string) => {
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('浴区');
   deptB = await mk('水吧');
   const staff = (username: string, displayName: string, departmentId: number | null) =>

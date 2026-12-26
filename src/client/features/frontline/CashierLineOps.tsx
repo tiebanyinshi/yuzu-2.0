@@ -31,8 +31,9 @@ import { useServerNow } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Button, Input, Kbd, Notice } from '../../components/ui';
-import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
+import { PendingPanel } from '../frontdesk/pending';
 import { createDeferredPick, lineFixable, lineOpBlock, type DeferredPick } from './cashierDeskModel';
+import { useVisitOp } from './visitOps';
 import { autoFocusField } from '../../lib/keysMode';
 
 export type LineOp = 'free' | 'rate' | 'price' | 'void' | 'restore' | 'waive';
@@ -94,7 +95,7 @@ export function LineOpStrip({
   const later = useRef<DeferredPick | null>(null);
   later.current ??= picker ?? createDeferredPick();
   useEffect(() => () => later.current?.cancel(), []);
-  const op = useFrontdeskOp<VisitDetail>({ type: 'line_discount', visitId: visit.id, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  const op = useVisitOp('line_discount', visit.id, session.staff.displayName);
 
   const dining = line.source === 'dining';
   /** 挂在这道菜上、还没退的加料：退菜时一起退（同点单页「加料一起退」默认勾上） */

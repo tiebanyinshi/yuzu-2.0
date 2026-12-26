@@ -104,15 +104,17 @@ export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrin
                 : {
                     finalAmount: Number(finalAmount),
                     rule: (rule as NonNullable<CheckoutPrintLine['lineDiscount']>['rule']) ?? null,
-                    // 按摩礼遇（AY14）：小票上写减了多少、为什么
-                    ...(rule === 'massage_gift' && reason ? { note: reason } : {}),
+                    // 按摩礼遇（AY14）：小票上写减了多少、为什么；团员离场时打的会员折扣（CX104）写哪位会员、几折
+                    ...((rule === 'massage_gift' || rule === 'team_member') && reason ? { note: reason } : {}),
                   },
           }),
         );
       return { ...b, lines: own, linesTotal: own.reduce((s, l) => s + l.amount, 0) };
     }),
     payments: detail.payments.map((p) => {
-      const e = p.consumption ? entries.find((x) => x.consumptionId === p.consumption!.id) : undefined;
+      // 团员离场时刷卡付的（CX103，这里认「此前先付」）不印卡余额：那是他离场那一刻的数，单子交给的是主手牌
+      const earlier = detail.prepaid?.some((x) => x.paymentId === Number(p.id));
+      const e = p.consumption && !earlier ? entries.find((x) => x.consumptionId === p.consumption!.id) : undefined;
       return {
         ...p,
         balance: e

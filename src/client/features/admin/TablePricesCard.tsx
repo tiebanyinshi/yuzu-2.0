@@ -4,12 +4,13 @@
 // 改台位、改收费用《台位与价格》：这里导出，改好在「导入导出」导回来（与《房间与房价》同一处）。
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { Download, FileUp } from 'lucide-react';
+import { FileUp } from 'lucide-react';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import { TABLE_PRICE_FILE, tableCodesText, type TablePriceType } from '@shared/table-price-sheet';
 import { api } from '../../lib/api';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Button, Card, SectionTitle } from '../../components/ui';
+import { ExportLink } from './formParts';
 
 const areasText = (t: TablePriceType) => (t.lines.length ? t.lines.map((l) => `${l.area}：${tableCodesText(l.codes)}`).join('；') : '还没有台位');
 
@@ -34,11 +35,9 @@ export function TablePricesCard() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionTitle>台位与价格</SectionTitle>
         <div className="flex flex-wrap items-center gap-2">
-          <a href="/api/admin/table-prices/sheet" download={TABLE_PRICE_FILE} data-testid="table-prices-export">
-            <Button size="sm" variant="ghost" icon={<Download className="size-4" />}>
-              导出《台位与价格》
-            </Button>
-          </a>
+          <ExportLink href="/api/admin/table-prices/sheet" file={TABLE_PRICE_FILE} testId="table-prices-export">
+            导出《台位与价格》
+          </ExportLink>
           <Link to={`${ADMIN_SECTIONS.rooms.path}/import`} data-testid="table-prices-import">
             <Button size="sm" variant="ghost" icon={<FileUp className="size-4" />}>
               导入

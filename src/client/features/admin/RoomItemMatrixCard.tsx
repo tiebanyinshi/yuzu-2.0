@@ -25,6 +25,8 @@ import { Badge, Button, Card, Notice, SectionTitle, Select, Skeleton } from '../
 import { ItemRoomsPicker, roomOptionsError, useItemRoomOptions } from './ItemRoomsPicker';
 import { useItemRoomGroups } from './ItemRoomGroupsPane';
 import { hostsItems } from './roomItemCategories';
+import { useSaving } from './useSaving';
+import { optionList } from './formParts';
 
 const KEY = ['admin', 'room-categories'] as const;
 const TABLE_KEY = ['admin', 'room-price-table'] as const;
@@ -97,8 +99,7 @@ export function RoomItemMatrixCard() {
   const [edits, setEdits] = useState<Record<string, Column>>({});
   const [open, setOpen] = useState<string | null>(null);
   const [itemDialog, setItemDialog] = useState<ServiceItem | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving();
   const [hint, setHint] = useState<string | null>(null);
   const d = q.data;
   const types = useMemo((): TypeColumn[] => {
@@ -171,11 +172,9 @@ export function RoomItemMatrixCard() {
     setHint(n ? `照房型名称给 ${n} 个没设过的房型填好了能做的项目，核对一下再保存` : '没设过的房型都认不出该做哪几类（或店里还没有对得上的项目分类），请自己选');
   };
   const save = async () => {
-    setBusy(true);
-    setError(null);
     // 送出去的这几列；回来以后只清这几列（请求在路上又改过的照留）
     const sent = new Map(changed.map((t) => [t.key, col(t)]));
-    try {
+    await run(async () => {
       // 一列一个房间类型：组里的房型一起存
       const body = { types: changed.flatMap((t) => t.ids.map((categoryId) => ({ categoryId, categories: col(t).limited ? col(t).allowed : null, preferred: col(t).preferred }))) };
       const next = await api.put<RoomCategoriesAdmin>('/api/admin/room-item-matrix', body);
@@ -187,11 +186,7 @@ export function RoomItemMatrixCard() {
       setEdits((e) => Object.fromEntries(Object.entries(e).filter(([k, c]) => sent.get(k) !== c)));
       setHint(null);
       toast({ tone: 'success', title: `项目与房间已保存（${sent.size} 列）` });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const spacesOf = (t: TypeColumn) => d.spaces.filter((s) => s.categoryId !== null && t.ids.includes(s.categoryId)).map((s) => s.spaceId);
   const grid = { gridTemplateColumns: `minmax(9rem, 12rem) repeat(${types.length}, minmax(7.5rem, 1fr))` };
@@ -299,11 +294,7 @@ export function RoomItemMatrixCard() {
                           className={cn('h-9 text-[13px]', LEVEL_TONE[level])}
                           data-testid={`rim-cell-${t.name}-${cat}`}
                         >
-                          {LEVELS.map((l) => (
-                            <option key={l} value={l}>
-                              {ROOM_FIT_LABELS[l]}
-                            </option>
-                          ))}
+                          {optionList(LEVELS, (l) => [l, ROOM_FIT_LABELS[l]])}
                         </Select>
                       </span>
                     );
@@ -351,13 +342,10 @@ function ItemRoomsDialog({ item, onClose }: { item: ServiceItem; onClose: () => 
   const toast = useToast();
   const options = useItemRoomOptions(true);
   const [rooms, setRooms] = useState<ItemRooms>({ roomCategoryIds: item.roomCategoryIds, roomSpaceIds: item.roomSpaceIds });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const none = options.data ? pickedRooms(rooms, options.data.groups).size === 0 : false;
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = await api.put<Catalog>(`/api/items/${item.id}/rooms`, rooms);
       qc.setQueryData(qk.catalog(true), next);
       void qc.invalidateQueries({ queryKey: ['catalog'] });
@@ -366,12 +354,7 @@ function ItemRoomsDialog({ item, onClose }: { item: ServiceItem; onClose: () => 
       void qc.invalidateQueries({ queryKey: ['price-catalog'] });
       toast({ tone: 'success', title: none ? `「${item.name}」改回跟分类` : `「${item.name}」能在哪些房间做已保存` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open

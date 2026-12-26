@@ -47,7 +47,7 @@ import {
   type RoomSkuPlan,
   type RoomPriceTableView,
 } from '@shared/room-groups';
-import { MAX_BUSINESS_TYPE } from '@shared/spaces';
+import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, ROOM_UNLINK_HINT } from '@shared/spaces';
 import { can } from '@shared/permissions';
 import type { RoomTypeImportRecord } from '@shared/room-types';
 import { isUniqueViolation, type Db } from '../db';
@@ -55,13 +55,14 @@ import { guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
+import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { readSheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { buildWorkbook, type WbCell } from '../lib/xlsx';
+import { xlsxReply } from '../lib/xlsx-reply';
 import { erpOpAbandoned } from './erp-ops';
 import { lockSettings } from '../lib/rule-settings';
 import {
@@ -80,8 +81,10 @@ import {
 } from './room-price-settings';
 import { loadRoomPriceTable, recordRoomPriceChange, writePlanCols } from './room-price-table';
 import { registerRoomListImportRoutes } from './room-list-import';
+import { bedCodeReason, bedCodesTaken, roomNoIn } from './room-codes';
 import { busySpaceIds } from './room-types';
 import { lockLedger } from './spaces';
+import { assertImportStore, priorSpaceImport } from './space-import-op';
 import { assertSessionsKept, groupDispatchIds } from './room-dispatch';
 import { lockCategories } from './table-types';
 
@@ -194,7 +197,7 @@ async function loadState(deps: Deps, db: Db, parsed: RoomPriceTableParse): Promi
   const spaceRows = codes.length
     ? await db<SpaceRow[]>`
         SELECT id, coalesce(bed_no, code) AS code, active, floor_id, zone_id, business_type, display_name, capacity
-        FROM spaces WHERE store_id = ${currentStoreId()} AND coalesce(bed_no, code) IN ${db(codes)}`
+        FROM spaces WHERE ${roomNoIn(db, codes)}`
     : [];
   const entries = new Map<string, { code: string; name: string }>();
   for (const e of await db<{ itemCode: string; name: string }[]>`
@@ -355,16 +358,13 @@ async function computePreview(
   const rowNo = (group: string, name: string) => parsed.groups.find((g) => g.name === group)?.rows.find((r) => r.name === name)?.row ?? 0;
   // 真新建的房号是某张床位的空间编码（床位设了床位号，价格表按床位号认，按编码找不到它）：照写会撞上空间编码唯一索引，导入回 500。
   // 要先改：要的是这张床位就写床位号，新建的房换一个房号（与《房间与房价》导入同一个处理）
-  if (fresh.length)
-    for (const b of await db<{ code: string; bedNo: string }[]>`
-      SELECT code, bed_no FROM spaces WHERE store_id = ${currentStoreId()} AND bed_no IS NOT NULL AND code IN ${db(fresh.map((r) => r.code))} ORDER BY code`) {
-      const r = fresh.find((x) => x.code === b.code)!;
-      blocked.push({
-        code: b.code,
-        row: rowNo(r.group, r.name),
-        reason: `房号 ${b.code} 是床位「${b.bedNo}」的空间编码（这张床位按床位号 ${b.bedNo} 认）：要的是这张床位就写 ${b.bedNo}，新建的房换一个房号`,
-      });
-    }
+  for (const [code, bedNo] of await bedCodesTaken(
+    db,
+    fresh.map((r) => r.code),
+  )) {
+    const r = fresh.find((x) => x.code === code)!;
+    blocked.push({ code, row: rowNo(r.group, r.name), reason: bedCodeReason(code, bedNo) });
+  }
   // 停用着、没删的同名旧房型：导入时标删除，名字给表里这一行（不然撞上房型名唯一索引，导入回 500）
   const dormant = await dormantCategories(db, parsed);
   // 补人数（店主 2026-12-18，RF37，#426）：台账里已有、几人间空着的房照表里这一行的「可入住人数」补上；已经设了的不改，这一行没写人数的不补
@@ -394,13 +394,29 @@ async function computePreview(
   );
   for (const c of activeTaken) if (busyTaken.has(Number(state.spaces.get(c)!.id))) blocked.push({ code: c, row: 0, reason: `${c} 有人在用，不能换到表里那一行` });
   // 挂着客房房间的客房（价格表 2026-12-18 起列出客房）：以表为准要停用的先在「房间 → 客房」处理——只停空间，客房房间还在、还能入住
-  // （与空间台账停用同一条 SPACE_HAS_ROOM）。原来价格表看不见客房，以表为准从不停它们
+  // （与空间台账停用同一条 SPACE_HAS_ROOM；停用着、还挂着空间的也算，JG63）。原来价格表看不见客房，以表为准从不停它们
   const goneId = new Map(d.disabledRooms.map((r) => [Number(state.spaces.get(r.code)!.id), r.code] as const));
   if (goneId.size)
     for (const r of await db<{ spaceId: number; roomNo: string }[]>`
-      SELECT space_id, room_no FROM rooms WHERE active AND space_id IN ${db([...goneId.keys()])} ORDER BY room_no`) {
+      SELECT space_id, room_no FROM rooms WHERE space_id IN ${db([...goneId.keys()])} ORDER BY room_no`) {
       const code = goneId.get(Number(r.spaceId))!;
-      blocked.push({ code, row: 0, reason: `${code} 挂着客房房间「${r.roomNo}」，表里没有它、以表为准要停用：先在后台「房间 → 客房」里取消挂接或停用这间客房房间，或把它写回表里` });
+      blocked.push({ code, row: 0, reason: `${code} 挂着客房房间「${r.roomNo}」，表里没有它、以表为准要停用：${ROOM_UNLINK_HINT}，或把它写回表里` });
+    }
+  // 挂着客房房间的只能放在按客房收、业态是「客房」的行（JG62，与改房号同一条，room-price-rooms.ts）：换行、恢复以后业态跟着组头改，客房房间还挂着
+  const going = new Map([...d.movedRooms, ...d.newRooms.filter((r) => state.spaces.has(r.code))].map((r) => [Number(state.spaces.get(r.code)!.id), r] as const));
+  if (going.size)
+    for (const l of await db<{ spaceId: number; roomNo: string }[]>`
+      SELECT space_id, room_no FROM rooms WHERE space_id IN ${db([...going.keys()])} ORDER BY room_no`) {
+      const r = going.get(Number(l.spaceId))!;
+      const to = parsed.groups.find((g) => g.name === r.group)?.rows.find((x) => x.name === r.name);
+      const head = state.table.groups.find((g) => g.name === r.group);
+      const type = head ? head.businessType || state.spaces.get(r.code)!.businessType : [...r.group].slice(0, MAX_BUSINESS_TYPE).join('');
+      if (to?.plan?.mode === 'hotel' && type === ROOM_BUSINESS_TYPE) continue;
+      blocked.push({
+        code: r.code,
+        row: to?.row ?? 0,
+        reason: `${r.code} 挂着客房房间「${l.roomNo}」，只能放在怎么收是「客房」、业态是「客房」的行：${ROOM_UNLINK_HINT}，或把它写回客房那一行`,
+      });
     }
   // 新建的房放哪一层：照这一行已有的房 → 框里选的楼层 → 第二张表写的楼层（只写了区域的照区域那一层，JG55）；都没有才要选
   const sheetFloor = settingsFloors(settings, places);
@@ -514,19 +530,14 @@ export async function previewRoomPriceImport(deps: Deps, raw: unknown, canRules:
 /** 导入（以表为准） */
 export async function applyRoomPriceImport(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ import: RoomTypeImportRecord; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
-  if (f.storeId !== undefined && f.storeId !== currentStoreId()) throw conflict('STORE_MISMATCH', '这次导入是在另一家门店提交的：请切回原来的门店再查回或重提');
+  assertImportStore(f.storeId);
   // 没在框里改、没选不导的：散列跟加这几项以前一模一样（部署前没收到结果的导入照样认）
   const sFix = settingsFixOf(f);
   const requestHash = hashRequest({ ...f, clientKey: undefined, fixes: fixesOf(f.fixes) ?? undefined, settingsFixes: sFix?.settingsFixes, settingsSkip: sFix?.settingsSkip });
   // 写库撞上的数据库保护（重名、重号、触发器）：事务已回滚，回明确的「没导入」和原因（importDbError），不回 500
-  const write = deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seenOp] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seenOp) {
-      if (seenOp.opType !== 'space_import' || seenOp.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { id: Number(seenOp.refId), replayed: true };
-    }
+  const write = withTx(deps.sql, async (tx) => {
+    const prior = await priorSpaceImport(tx, f.clientKey, [requestHash]);
+    if (prior !== null) return { id: prior, replayed: true };
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
     // 第二张表写了「不参加自动排房」的要改房态规则：规则锁排在台账锁前面（与休闲娱乐一键建同一个方向，docs/LOCKING.md）
     if (touchesAutoExcluded(readRoomSettings(f, settingsFix(sFix)))) await lockSettings(tx);
@@ -843,11 +854,7 @@ export function registerRoomPriceImportRoutes(app: FastifyInstance, deps: Deps):
   // 权限照现在：与房型、《房间与房价》导入同一道门
   const admin = guardAny('settings.manage', 'catalog.manage');
   const bodyLimit = 4 * 1024 * 1024;
-  app.get('/api/admin/room-price-table/export', { preHandler: admin }, async (_req, reply) => {
-    reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(ROOM_PRICE_TABLE_FILE)}`);
-    return exportRoomPriceTableXlsx(deps);
-  });
+  app.get('/api/admin/room-price-table/export', { preHandler: admin }, async (_req, reply) => xlsxReply(reply, ROOM_PRICE_TABLE_FILE, await exportRoomPriceTableXlsx(deps)));
   app.post('/api/admin/room-price-table/import/preview', { preHandler: admin, bodyLimit }, async (req) => previewRoomPriceImport(deps, req.body, can(req.actor, 'settings.manage')));
   app.post('/api/admin/room-price-table/import', { preHandler: admin, bodyLimit }, async (req, reply) => {
     const r = await applyRoomPriceImport(deps, req.body, ctxOf(req));

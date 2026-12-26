@@ -35,12 +35,11 @@ import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { attachmentsOf, bindAttachments, registerAttachmentRef } from './attachments';
 import { onDuty } from './im';
 import { notify, registerNotificationVisibility } from './notifications';
@@ -81,24 +80,7 @@ function employeeOnly(db: Db): preHandlerAsyncHookHandler {
   };
 }
 
-interface AnnouncementRow {
-  id: number;
-  storeId: number;
-  title: string;
-  body: string;
-  scope: AnnouncementScope;
-  targetDepts: string[];
-  pinned: boolean;
-  status: AnnouncementStatus;
-  publishedById: number;
-  publishedByName: string;
-  publishedAt: Date | string;
-  recalledByName: string | null;
-  recalledAt: Date | string | null;
-  recallReason: string;
-  version: number;
-  readAt: Date | string | null;
-}
+type AnnouncementRow = Omit<OaAnnouncement, 'attachments' | 'readCount' | 'targetCount'> & { storeId: number };
 
 const DeptKey = z
   .string()
@@ -211,30 +193,11 @@ async function attachMeta(db: Db, rows: AnnouncementRow[], includeStats: boolean
     }
   }
 
-  return rows.map((r) => {
-    const id = Number(r.id);
-    const targetDepts = (r.targetDepts ?? []) as OrgDepartment[];
-    const item: OaAnnouncement = {
-      id,
-      title: r.title,
-      body: r.body,
-      scope: r.scope,
-      targetDepts,
-      pinned: r.pinned,
-      status: r.status,
-      publishedById: Number(r.publishedById),
-      publishedByName: r.publishedByName,
-      publishedAt: iso(r.publishedAt),
-      recalledByName: r.recalledByName,
-      recalledAt: r.recalledAt ? iso(r.recalledAt) : null,
-      recallReason: r.recallReason,
-      version: r.version,
-      attachments: byRef.get(id) ?? [],
-      readAt: r.readAt ? iso(r.readAt) : null,
-    };
+  return rows.map(({ storeId: _s, ...r }) => {
+    const item: OaAnnouncement = { ...r, attachments: byRef.get(r.id) ?? [] };
     if (includeStats) {
-      item.readCount = readCounts.get(id) ?? 0;
-      item.targetCount = r.scope === 'all' ? allTargetCount : targetDepts.reduce((sum, d) => sum + (deptCounts.get(d) ?? 0), 0);
+      item.readCount = readCounts.get(r.id) ?? 0;
+      item.targetCount = r.scope === 'all' ? allTargetCount : r.targetDepts.reduce((sum, d) => sum + (deptCounts.get(d) ?? 0), 0);
     }
     return item;
   });
@@ -311,8 +274,7 @@ export function registerOaAnnouncementRoutes(app: FastifyInstance, { sql }: Deps
   app.post('/api/oa/announcements/:id/read', { preHandler: emp }, async (req): Promise<{ readAt: string }> => {
     const { id } = parse(idParam, req.params);
     const storeId = currentStoreId();
-    const readAt = await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    const readAt = await withTx(sql, async (tx) => {
       const [a] = await tx<{ storeId: number; status: string; scope: string; targetDepts: string[] }[]>`
         SELECT store_id, status, scope, target_depts FROM oa_announcements WHERE id = ${id} FOR SHARE`;
       const dept = await myDepartment(tx, req.actor.id);
@@ -377,18 +339,10 @@ export function registerOaAnnouncementRoutes(app: FastifyInstance, { sql }: Deps
       staffId: req.actor.id,
     });
 
-    const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean }> => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_announcement' || seen.requestHash !== hash || Number(seen.staffId) !== req.actor.id) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次公告操作，请刷新页面后重试');
-        }
-        return { id: Number(seen.refId), replayed: true };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_announcement', erpOpAbandoned);
+    const out = await withTx(sql, async (tx): Promise<{ id: number; replayed: boolean }> => {
+      const op = { key: input.clientKey, type: 'oa_announcement', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次公告操作，请刷新页面后重试', sameStaff: true });
+      if (done !== null) return { id: done, replayed: true };
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO oa_announcements (store_id, title, body, scope, target_depts, pinned, published_by)
         VALUES (${storeId}, ${input.title}, ${input.body}, ${input.scope}, ${targetDepts}::text[], ${input.pinned}, ${req.actor.id})
@@ -403,9 +357,7 @@ export function registerOaAnnouncementRoutes(app: FastifyInstance, { sql }: Deps
         link: `/oa/announcements/${id}`,
         ref: { type: REF, id },
       });
-      await tx`
-        INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
-        VALUES (${input.clientKey}, 'oa_announcement', ${hash}, ${id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, id);
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'oa_announcement_published',
@@ -439,18 +391,10 @@ export function registerOaAnnouncementRoutes(app: FastifyInstance, { sql }: Deps
       staffId: req.actor.id,
     });
 
-    const out = await sql.begin(async (tx): Promise<{ replayed: boolean }> => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_announcement' || seen.requestHash !== hash || Number(seen.staffId) !== req.actor.id || Number(seen.refId) !== id) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次公告操作，请刷新页面后重试');
-        }
-        return { replayed: true };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_announcement', erpOpAbandoned);
+    const out = await withTx(sql, async (tx): Promise<{ replayed: boolean }> => {
+      const op = { key: input.clientKey, type: 'oa_announcement', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次公告操作，请刷新页面后重试', sameStaff: true });
+      if (done !== null) return { replayed: true };
       const [cur] = await tx<{ status: AnnouncementStatus; version: number; title: string; pinned: boolean }[]>`
         SELECT status, version, title, pinned FROM oa_announcements WHERE id = ${id} AND store_id = ${storeId} FOR UPDATE`;
       if (!cur) throw notFound('公告不存在');
@@ -465,9 +409,7 @@ export function registerOaAnnouncementRoutes(app: FastifyInstance, { sql }: Deps
         UPDATE oa_notifications
         SET title = ${`公告：${input.title}`.slice(0, 100)}, body = ${input.body.slice(0, 120)}
         WHERE kind = 'announcement' AND ref_type = ${REF} AND ref_id = ${id}`;
-      await tx`
-        INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
-        VALUES (${input.clientKey}, 'oa_announcement', ${hash}, ${id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, id);
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'oa_announcement_updated',
@@ -492,18 +434,10 @@ export function registerOaAnnouncementRoutes(app: FastifyInstance, { sql }: Deps
     const storeId = currentStoreId();
     const hash = hashRequest({ op: 'recall', storeId, id, reason: input.reason, staffId: req.actor.id });
 
-    const out = await sql.begin(async (tx): Promise<{ replayed: boolean }> => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_announcement' || seen.requestHash !== hash || Number(seen.staffId) !== req.actor.id || Number(seen.refId) !== id) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次公告操作，请刷新页面后重试');
-        }
-        return { replayed: true };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_announcement', erpOpAbandoned);
+    const out = await withTx(sql, async (tx): Promise<{ replayed: boolean }> => {
+      const op = { key: input.clientKey, type: 'oa_announcement', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次公告操作，请刷新页面后重试', sameStaff: true });
+      if (done !== null) return { replayed: true };
       const [cur] = await tx<{ status: AnnouncementStatus; title: string }[]>`
         SELECT status, title FROM oa_announcements WHERE id = ${id} AND store_id = ${storeId} FOR UPDATE`;
       if (!cur) throw notFound('公告不存在');
@@ -516,9 +450,7 @@ export function registerOaAnnouncementRoutes(app: FastifyInstance, { sql }: Deps
       await tx`
         UPDATE oa_notifications SET read_at = now()
         WHERE kind = 'announcement' AND ref_type = ${REF} AND ref_id = ${id} AND read_at IS NULL`;
-      await tx`
-        INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
-        VALUES (${input.clientKey}, 'oa_announcement', ${hash}, ${id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, id);
       await writeAudit(tx, {
         staffId: req.actor.id,
         action: 'oa_announcement_recalled',

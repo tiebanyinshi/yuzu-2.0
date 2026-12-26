@@ -3,8 +3,8 @@ import { stamp } from './format';
 import { liveRefresh } from './live';
 import type { FormEvent } from 'react';
 import { ArrowRight, Award, ChevronLeft, ChevronRight, Crown, Heart, ImagePlus, Images, Medal, Plus, RefreshCw, Sparkles, Trophy, X } from 'lucide-react';
-import { Dialog } from '../../components/Overlay';
-import { Button, Field, Input, Select, Textarea } from '../../components/ui';
+import { Dialog, DialogActions } from '../../components/Overlay';
+import { Button, Field, Input, Options, Select, Textarea } from '../../components/ui';
 import { api } from '../../lib/api';
 import { displayTimeZone, uuid } from '../../lib/utils';
 import type { PraiseCenterData, PraisePage, PraiseRanking, PraiseRecord, PraiseStaff } from '@shared/concierge/praise-types';
@@ -387,12 +387,7 @@ export function PraiseCenter({ data, busy, saveError, onMutate }: Props) {
                 管家
                 <select aria-label="筛选管家" value={staffFilter} onChange={(event) => setStaffFilter(event.target.value)}>
                   <option value="">全部管家</option>
-                  {staffCards.map((staff) => (
-                    <option key={staff.id} value={staff.id}>
-                      {staff.name}
-                      {staff.active ? '' : '（历史）'}
-                    </option>
-                  ))}
+                  <Options of={staffCards} label={(staff) => `${staff.name}${staff.active ? '' : '（历史）'}`} />
                   {staffFilter && !staffCards.some((staff) => staff.id === staffFilter) && <option value={staffFilter}>已选管家（历史档案）</option>}
                 </select>
               </label>
@@ -673,11 +668,7 @@ function PraiseEntry({
           <Field label="获好评管家 *" htmlFor={`${formId}-staff`}>
             <Select id={`${formId}-staff`} value={staffId} required disabled={working} onChange={(event) => setStaffId(event.target.value)}>
               <option value="">请选择在岗管家</option>
-              {center?.staff.map((staff) => (
-                <option key={staff.id} value={staff.id}>
-                  {staff.name}
-                </option>
-              ))}
+              <Options of={center?.staff} />
               {staffId && !eligible && (
                 <option value={staffId} disabled>
                   该管家已不可选，请重新选择
@@ -928,14 +919,9 @@ function PraiseDetail({
         title="撤销好评"
         description="撤销后保留原始内容、图片和经办记录，不再计入有效好评与月榜。"
         footer={
-          <>
-            <Button variant="secondary" disabled={busy} onClick={() => setVoidOpen(false)}>
-              取消
-            </Button>
-            <Button variant="danger" type="submit" form={formId} disabled={busy || info?.status !== 'active'}>
-              {busy ? '正在撤销…' : '确认撤销'}
-            </Button>
-          </>
+          <DialogActions onCancel={() => setVoidOpen(false)} cancelVariant="secondary" cancelDisabled={busy} variant="danger" type="submit" form={formId} disabled={busy || info?.status !== 'active'}>
+            {busy ? '正在撤销…' : '确认撤销'}
+          </DialogActions>
         }
       >
         <form id={formId} onSubmit={(event) => void submitVoid(event)} className="praise-form">

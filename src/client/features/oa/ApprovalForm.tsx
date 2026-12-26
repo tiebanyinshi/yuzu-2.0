@@ -24,14 +24,16 @@ import {
   type LaunchTemplate,
 } from '@shared/oa-approval';
 import type { LeaveType, MySchedule, OaAttachment } from '@shared/oa';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
+import { readLocalJson, writeLocal } from '../../lib/localValue';
 import { PageHeader } from '../../components/AppShell';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Field, Input, Notice, Select, Skeleton, Textarea } from '../../components/ui';
+import { Button, Card, Field, Input, Notice, Options, Select, Skeleton, Textarea } from '../../components/ui';
 import { StaffPicker } from '../../components/StaffPicker';
 import { uploadFile } from './oaImage';
 import { ApprovalIcon } from './approvalIcons';
@@ -40,22 +42,9 @@ import { ApprovalIcon } from './approvalIcons';
 type Values = Record<string, unknown>;
 
 const draftKey = (staffId: number, code: string) => `oa-approval-draft:${staffId}:${code}`;
-function readDraft(key: string): Values | null {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as Values) : null;
-  } catch {
-    return null;
-  }
-}
-function writeDraft(key: string, v: Values | null) {
-  try {
-    if (v) localStorage.setItem(key, JSON.stringify(v));
-    else localStorage.removeItem(key);
-  } catch {
-    /* 存不了草稿不影响提交 */
-  }
-}
+const readDraft = (key: string) => readLocalJson(key) as Values | null;
+/** 存不了草稿不影响提交 */
+const writeDraft = (key: string, v: Values | null) => writeLocal(key, v ? JSON.stringify(v) : null);
 
 const DATE_PARAM_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -290,8 +279,7 @@ function TemplateForm({ template, fromId }: { template: ApprovalTemplate; fromId
   }, [fromId, from.data, values, template.fields]);
   const mine = (op: { staffId?: number }) => op.staffId === session.staff.id;
   const pending = useErpRecorded(['oa_approval_submit']).filter(mine);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit: run } = useSubmit();
   const [touched, setTouched] = useState(false);
   const [picks, setPicks] = useState<Record<string, number>>({});
   // 还在上传的附件个数：传完才能提交（新附件传完才进表单，Codex 审查 128b492）
@@ -321,30 +309,26 @@ function TemplateForm({ template, fromId }: { template: ApprovalTemplate; fromId
       return;
     }
     const clientKey = uuid();
-    setSaving(true);
-    setError(null);
-    try {
-      const r = await sendErpOp<ApprovalSaved>({
-        key: clientKey,
-        type: 'oa_approval_submit',
-        url: '/api/oa/approvals',
-        body: { clientKey, templateId: template.id, form, previousId: fromId, ...(Object.keys(picks).length ? { picks } : {}) },
-        summary: `${template.name}${typeof form.title === 'string' ? ` · ${form.title}` : ''}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      writeDraft(key, null);
-      toast({ tone: 'success', title: `已提交：${r.approval.title}` });
-      navigate(`/oa/approvals/${r.approval.id}`, { replace: true });
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await run(
+      async () => {
+        const r = await sendErpOp<ApprovalSaved>({
+          key: clientKey,
+          type: 'oa_approval_submit',
+          url: '/api/oa/approvals',
+          body: { clientKey, templateId: template.id, form, previousId: fromId, ...(Object.keys(picks).length ? { picks } : {}) },
+          summary: `${template.name}${typeof form.title === 'string' ? ` · ${form.title}` : ''}`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        writeDraft(key, null);
+        toast({ tone: 'success', title: `已提交：${r.approval.title}` });
+        navigate(`/oa/approvals/${r.approval.id}`, { replace: true });
+      },
+      () => {
         toast({ tone: 'info', title: '提交结果待确认', body: '已记在本机：请在「审批」页上方查回、按原内容重新提交或作废，确认前不要再提交一份。' });
         navigate('/oa/approvals?box=mine', { replace: true });
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+      },
+    );
   };
 
   return (
@@ -454,11 +438,7 @@ function FieldInput({
         <Field label={label} hint={f.hint}>
           <Select value={str} onChange={(e) => onChange(e.target.value)} data-testid={testId(f)}>
             <option value="">请选择</option>
-            {(f.options ?? []).map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
+            <Options of={f.options} />
           </Select>
         </Field>
       );
@@ -481,13 +461,7 @@ function LeaveTypeInput({ field: f, label, value, onChange }: { field: ApprovalF
     <Field label={label} hint={t ? `${t.paid ? '带薪' : '不带薪'}${t.proofRequired ? '，要上传证明附件' : ''}${t.hasBalance ? '，按余额（在「假期余额」看还剩几天）' : ''}` : f.hint}>
       <Select value={value} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : '')} data-testid={testId(f)}>
         <option value="">请选择</option>
-        {(types.data ?? [])
-          .filter((x) => x.active)
-          .map((x) => (
-            <option key={x.id} value={x.id}>
-              {x.name}
-            </option>
-          ))}
+        <Options of={(types.data ?? []).filter((x) => x.active)} />
       </Select>
     </Field>
   );
@@ -504,11 +478,7 @@ function ShiftInput({ field: f, label, value, date, onChange }: { field: Approva
     <Field label={label} hint={hint}>
       <Select value={missingSelected ? '' : value} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : '')} disabled={!items.length} data-testid={testId(f)}>
         <option value="">请选择</option>
-        {items.map((s) => (
-          <option key={s.shiftId} value={s.shiftId}>
-            {s.name}
-          </option>
-        ))}
+        <Options of={items} value={(s) => s.shiftId} label={(s) => s.name} />
       </Select>
     </Field>
   );
@@ -536,11 +506,7 @@ function RefInput({ field: f, label, value, onChange }: { field: ApprovalField; 
     <Field label={label} hint={q.isPending ? '正在取可以关联的单…' : f.hint}>
       <Select value={value} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : '')} data-testid={testId(f)}>
         <option value="">不关联</option>
-        {items.map((x) => (
-          <option key={x.id} value={x.id}>
-            {x.title}（{x.submittedAt.slice(0, 10)}）
-          </option>
-        ))}
+        <Options of={items} label={(x) => `${x.title}（${x.submittedAt.slice(0, 10)}）`} />
       </Select>
     </Field>
   );
@@ -560,22 +526,17 @@ function AttachmentsInput({
   onBusy: (delta: number) => void;
 }) {
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const max = f.max ?? 9;
   const add = async (files: FileList | null) => {
     if (!files?.length) return;
-    setBusy(true);
     onBusy(1);
     const next = [...value];
-    try {
+    await submit(async () => {
       for (const file of [...files].slice(0, max - value.length)) next.push(await uploadFile(file));
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-      onChange(next);
-      onBusy(-1);
-    }
+    });
+    onChange(next);
+    onBusy(-1);
   };
   return (
     <Field label={`${label}（最多 ${max} 个）`} hint={f.hint}>

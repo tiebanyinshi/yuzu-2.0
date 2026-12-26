@@ -63,6 +63,13 @@ function splitCode(code: string): { prefix: string; digits: string } | null {
   return m ? { prefix: m[1]!, digits: m[2]! } : null;
 }
 
+/** 表头比对：NFKC、去掉空格与星号（有的表在必填列上标 *），英文转大写 */
+export const importHeadKey = (h: string): string =>
+  h
+    .normalize('NFKC')
+    .replace(/[\s*＊]/g, '')
+    .toUpperCase();
+
 /** 一串房号（区间与单间混写）展开成一间一间；写不对返回原因 */
 export function expandRoomList(text: string): { rooms: string[]; fromRange: Set<string>; error: string | null } {
   const rooms: string[] = [];

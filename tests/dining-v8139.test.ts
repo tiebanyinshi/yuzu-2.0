@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, openTable } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -15,20 +16,11 @@ let tagNo = 0;
 type Line = { id: number; name: string; unitPrice: number; quantity: number; amount: number; status: string; source: string; kitchen: { note: string } | null };
 type Detail = { id: number; amount: number; lines: Line[] };
 
-const open = async (tableId: number) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId, guests: 2 });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body.id as number;
-};
+const open = (tableId: number) => openTable(ctx, tableId);
 const order = (sessionId: number, lines: Record<string, unknown>[], expectedTotal: number, cookie = ctx.clerk) =>
   api(ctx.app, cookie, 'POST', `/api/dining/tables/sessions/${sessionId}/orders`, { clientKey: randomUUID(), lines, expectedTotal });
 const detail = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/dining/tables/sessions/${id}`)).body as Detail;
-const checkin = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `K${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const checkin = async () => (await checkinTag(ctx, seqTag('K', ++tagNo))).id;
 // 菜品 SKU 表第 2 批（SM17）起只刷手牌的餐厅的菜要选桌：这里的手牌单都送到客房（记在手牌上，与以前一样）
 const wristOrder = (visitId: number, lines: Record<string, unknown>[], expectedTotal: number) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines, expectedTotal, deliverRoom: 'W301' });
@@ -44,8 +36,7 @@ beforeAll(async () => {
     ['开瓶费', '杂项', 100],
     ['宫保鸡丁', '热菜', 4800],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   await mapItems(
     ctx,

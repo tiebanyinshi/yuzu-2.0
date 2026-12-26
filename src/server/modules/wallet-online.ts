@@ -32,6 +32,7 @@ import { loadSettings } from './settings';
 import { getRecharge } from './wallet';
 import { systemStaffId } from './system-staff';
 import { applyBalance, lockMember, nextDocNo, type LockedMember } from './wallet-core';
+import { addWalletLot } from './wallet-lots';
 
 const OnlineRechargeInput = z.object({
   memberId: z.number().int().positive('会员编号不对'),
@@ -162,7 +163,8 @@ export async function rechargeOnline(tx: Tx, deps: Deps, raw: OnlineRechargeInpu
     RETURNING id`;
   const id = row!.id;
   await applyBalance(tx, member, { principal: input.paidAmount, bonus }, { entryType: 'recharge', docNo, rechargeId: id, businessDate, operatorId: staffId, at });
-  await addRechargeLot(tx, { memberId: member.id, rechargeId: id, amount: bonus, expiresAt: bonusExpiresAt, at });
+  const walletLotId = await addWalletLot(tx, member, { rechargeId: id, principal: input.paidAmount, bonus, at });
+  await addRechargeLot(tx, { memberId: member.id, rechargeId: id, amount: bonus, expiresAt: bonusExpiresAt, at, walletLotId });
   await applyRechargeGrade(tx, grade, { memberId: member.id, rechargeId: id, today: businessDate });
   await issueRechargeCoupons(tx, {
     memberId: member.id,

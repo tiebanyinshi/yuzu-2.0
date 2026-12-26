@@ -11,13 +11,12 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { docRequestHashes, parseDocRequest } from '../src/server/modules/inventory/docs';
 import { receiptMeasureText } from '../src/shared/inventory';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let keeper: string;
 let today: string;
 let supplierId: number;
-const q = (n: number) => Math.round(n * 1000);
 
 let seq = 0;
 async function material(over: Record<string, unknown> = {}) {

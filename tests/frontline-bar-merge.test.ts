@@ -22,45 +22,16 @@ import {
   undoTo,
 } from '../src/client/features/frontline/barDeskModel';
 import type { KitchenBoard, KitchenItem, KitchenPartItem, KitchenStation, MenuDish } from '../src/shared/dining';
+import { queuedItem } from './kitchen-fixtures';
 
 const NOW = new Date('2026-12-03T12:00:00+08:00').getTime();
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
 const minsAgo = (m: number) => ago(m * 60_000);
 
 let seq = 0;
-function cup(p: Partial<KitchenItem> & Pick<KitchenItem, 'orderNo'>): KitchenItem {
-  seq += 1;
-  return {
-    id: seq,
-    billLineId: seq,
-    visitId: 7,
-    tagCode: 'A8061',
-    zone: 'male',
-    tableSessionId: null,
-    tableName: null,
-    guest: '男宾',
-    itemId: 1,
-    name: '霸气橙子',
-    quantity: 1,
-    note: '',
-    deliverTo: '',
-    parts: [],
-    status: 'queued',
-    stationId: 2,
-    stationName: '水吧',
-    rushCount: 0,
-    createdAt: minsAgo(5),
-    startedAt: null,
-    doneAt: null,
-    servedAt: null,
-    postedByName: '吧台员',
-    visitClosed: false,
-    outlet: 'water',
-    orderNote: '',
-    deliverRoom: '',
-    ...p,
-  };
-}
+/** 水吧刚下单的一杯 */
+const cup = (p: Partial<KitchenItem> & Pick<KitchenItem, 'orderNo'>): KitchenItem =>
+  queuedItem({ id: ++seq, guest: '男宾', itemId: 1, name: '霸气橙子', stationId: 2, stationName: '水吧', createdAt: minsAgo(5), postedByName: '吧台员', outlet: 'water', ...p });
 const one = (items: KitchenItem[]) => barTickets({ items }, items[0]!.outlet === 'fruit' ? 'fruit' : 'water')[0]!;
 
 function part(p: Partial<KitchenPartItem>): KitchenPartItem {

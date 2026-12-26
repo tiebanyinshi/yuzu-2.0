@@ -1190,6 +1190,15 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await expect(page.getByTestId('checkout-start')).toHaveCount(0);
       await expect(page.getByTestId('checkout-view')).toBeVisible();
       await expect(page.getByTestId('cashier-command-bar')).toContainText('这张手牌已结账');
+      // 已结的牌上用打折、赠送、改价、退项：说已经结过账了，和别的命令同一句（Issue #976；原来打折说「应收还没算出来」，后三样说「先敲牌号打开一张手牌」）
+      for (const [i, cmd] of ['F3', 'F5', 'F6', '/tx'].entries()) {
+        if (cmd.startsWith('/')) {
+          await page.keyboard.type(cmd, { delay: HAND_DELAY });
+          await page.keyboard.press('Enter');
+        } else await page.keyboard.press(cmd);
+        await expect(page.getByText(`${tag} 已经结过账了`), cmd).toHaveCount(i + 1);
+      }
+      await expect(page.getByText('先敲牌号打开一张手牌')).toHaveCount(0);
       await page.keyboard.press('Enter');
       const histDetail = page.getByTestId('hist-detail');
       await expect(histDetail).toContainText(mine!.checkoutNo);
@@ -1269,6 +1278,11 @@ test.describe('前端线 · 收银台（新版）· 发放签赠（8.3.21 补）
       await dialog.getByTestId('gift-type').selectOption(String(type.id));
       await dialog.getByTestId('gift-authorizer').selectOption({ label: '张经理' });
       await dialog.getByTestId('gift-reason').fill('E2E：前端线收银台签赠');
+      // 发完以后的核对慢 2 秒回来：这时候打开「权益」要等它，不能拿发之前的说「没有券」
+      await page.route('**/api/frontdesk/checkout-preview*', async (route) => {
+        await new Promise((r) => setTimeout(r, 2000));
+        await route.continue();
+      });
       await page.getByTestId('gift-issue-save').click();
       await expect(page.getByText(`已发给 ${memberName}`)).toBeVisible();
       await expect(dialog).toHaveCount(0);
@@ -1283,6 +1297,7 @@ test.describe('前端线 · 收银台（新版）· 发放签赠（8.3.21 补）
       await page.keyboard.press('Enter');
       const ask = page.getByTestId('ask-panel');
       await expect(ask).toContainText(`券 · ${giftName}（签赠）`);
+      await page.unroute('**/api/frontdesk/checkout-preview*');
       // 第二批：签赠券的来历（渠道、谁发的、谁授权、事由），同旧版权益里那一行
       await expect(ask).toContainText('前台 · 发放');
       await expect(ask).toContainText('授权 张经理 · E2E：前端线收银台签赠');
@@ -2085,6 +2100,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await openTag(page, prep.tag);
       await page.keyboard.press('F12');
       await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await expect(page.getByTestId('checkout-due')).toContainText('¥'); // 应收取到以前回车不收
       await page.keyboard.press('Alt+Digit2');
       await page.keyboard.type('1', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');
@@ -2158,6 +2174,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await page.keyboard.press('F12');
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await expect(page.getByTestId('pay-go')).toContainText('扫码支付');
+      await expect(page.getByTestId('checkout-due')).toContainText('¥'); // 应收取到以前回车不收，机器慢时会抢在前面
       // 只扫 ¥1（不够应收，不会自动结账）
       await page.keyboard.type('1', { delay: HAND_DELAY });
       await page.keyboard.press('Enter');

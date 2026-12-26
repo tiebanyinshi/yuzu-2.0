@@ -9,6 +9,7 @@
 
 import { formatYuan, parseYuan } from './money';
 import { readCsvTable, unclosedQuoteMessage } from './csv-read';
+import type { VoidTrail } from './doc-trail';
 
 export interface OpeningRow {
   /** 文件里的行号（含表头，从 1 开始） */
@@ -264,7 +265,7 @@ export interface OpeningImportSummary {
 }
 
 /** 一位会员的期初明细（导入批次详情） */
-export interface OpeningBalanceRow {
+export interface OpeningBalanceRow extends VoidTrail {
   id: number;
   lineNo: number;
   docNo: string;
@@ -280,9 +281,6 @@ export interface OpeningBalanceRow {
   legacyRecharged: number;
   memberCreated: boolean;
   status: 'active' | 'voided';
-  voidedAt: string | null;
-  voidedByName: string | null;
-  voidReason: string | null;
   /** 期初之后这位会员已有其他余额变动（消费、充值、赠金过期等）时不能再作废 */
   laterActivity: boolean;
   sourceRow: Record<string, string>;

@@ -9,18 +9,14 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
 let tagNo = 0;
 let seq = 0;
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `S${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('S', ++tagNo))).id;
 const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
 const quote = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}/prepay-quote`)).body.currentDueCents as number;
 const scan = async (amountCents: number, visitIds?: number[]) => {
@@ -36,8 +32,7 @@ const scan = async (amountCents: number, visitIds?: number[]) => {
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return r.body as { id: number; outTradeNo: string };
 };
-const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments, ...extra });
+const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) => postCheckout(ctx, visitIds, expectedTotal, payments, extra);
 const depositsOf = async (id: number) =>
   (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body.deposits as {
     id: number;

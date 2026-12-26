@@ -10,7 +10,7 @@ export const RECORD_SECTION_LABELS: Record<RecordSection, string> = { recharge: 
 
 /** 两块各包括哪几种余额流水：充值记录是余额增加（储值退回、期初作废是它的冲减），消费记录是余额减少（撤销是它的冲减） */
 export const SECTION_TYPES: Record<RecordSection, readonly EntryType[]> = {
-  recharge: ['recharge', 'opening', 'merge_in', 'refund', 'opening_void'],
+  recharge: ['recharge', 'opening', 'merge_in', 'refund', 'refund_settle', 'opening_void'],
   consume: ['consume', 'reversal', 'expire', 'merge_out'],
 };
 

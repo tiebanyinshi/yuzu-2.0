@@ -5,21 +5,13 @@
 // 拦的是：迁移把旧交易判成违反约束（升级失败）、改写守卫时把原来的检查丢了，或重建授权用途约束时把别的迁移加的用途覆盖掉。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { GRANT_PURPOSES } from '../src/shared/grants';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '933_pay_tx_scope.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 933、934 · 扫码交易的手牌范围与挪用授权', () => {
   it('旧交易照旧（两列空、约束校验得过、不能补范围）；新交易能带范围；约束、守卫、授权用途都在', async () => {

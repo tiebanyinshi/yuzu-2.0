@@ -2,7 +2,7 @@
 // ERP「成本卡」页上传 .xlsx → 预览（与命令行同一份摘要，只读）→ 带摘要与操作编号生效（整份一个事务、导入记录、审计）；
 // 同一编号原样重提返回第一次的结果、内容不同拒绝；预览以后原料价变了拒绝；老版 .xls 提示另存；
 // 只有「成本卡：全部」能用（CC37），别人 403；查回、确认作废走 ERP 那一套（cost_card_import）。
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { COST_TEMPLATE_COLUMNS, COST_TEMPLATE_FILE, type CostCardImportPreview } from '../src/shared/cost-card-import';
@@ -11,6 +11,7 @@ import { buildWorkbook } from '../src/server/lib/xlsx';
 import { costImportReport, costImportSummary, previewCostCardImport, readCostCardBook } from '../src/server/modules/cost-card-import/index';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { sha256Hex as sha } from './blob-kit';
 
 const HEADER = ['材料名称', '规格', '单位', '购入价钱', '使用量', '单位', '成本价钱'];
 type Cell = string | number | null;
@@ -37,7 +38,6 @@ function book(eggQty = 2): Buffer {
   ]);
 }
 const b64 = (buf: Buffer) => buf.toString('base64');
-const sha = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 const FILE = '4(1).xlsx';
 
 let ctx: TestContext;

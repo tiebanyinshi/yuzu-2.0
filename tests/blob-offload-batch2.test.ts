@@ -6,7 +6,7 @@
 //   · 覆盖分域独立开关（新域默认 off）、B7 事务外写、B8 兼容读、B9 卷不可用拒写 503 不回落、B10 逐次鉴权与跨店隔离；
 //   · 覆盖通用搬运器多表 media 断点续传（limit=1）、S3 清单、S4 跨表引用保护与 798 拒退 → 搬回 → 干净回滚 → 重升。
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile as fsReadFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,10 +23,10 @@ import { backfillDomainBlobs, pullBackDomainBlobs } from '../src/server/modules/
 import { createStaff } from '../src/server/modules/staff';
 import { readStudioAssetFor } from '../src/server/modules/studio/published';
 import { api, login, PASSWORD, setup, TEST_DB, type TestContext } from './helpers';
+import { sha256Hex as sha, mp4Box } from './blob-kit';
 
 const ROLLBACK_798 = new URL('../docs/rollback/798_blob_offload_batch2.down.sql', import.meta.url);
 const ROLLBACK_799 = new URL('../docs/rollback/799_blob_offload_purge_guards.down.sql', import.meta.url);
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 /** 最小合法 PNG（含可定制宽高 IHDR 与种子载荷，满足 studio / emenu / design / technician 校验） */
 function makePng(seed: string, width = 16, height = 16): Buffer {
@@ -40,13 +40,6 @@ function makePng(seed: string, width = 16, height = 16): Buffer {
   const seedBuf = Buffer.from(seed, 'utf8');
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), len, Buffer.from('IHDR', 'ascii'), ihdr, Buffer.alloc(4), seedBuf]);
 }
-
-const mp4Box = (type: string, payload: Buffer) => {
-  const head = Buffer.alloc(8);
-  head.writeUInt32BE(8 + payload.length, 0);
-  head.write(type, 4, 'latin1');
-  return Buffer.concat([head, payload]);
-};
 
 function makeMp4(seed: string, size = 128): Buffer {
   const body = Buffer.alloc(size);

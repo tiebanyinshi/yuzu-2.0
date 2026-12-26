@@ -3,10 +3,15 @@
 //   · 第一条只看不改，各个尺寸都跑（清单、搜编码、归类弹窗点得到、档案抽屉）；会改数据的两条只在门店电脑跑。
 //   · 归类只在「其他收费」这个一级下面来回换（编码不变，换完放回原处）；新建的类目名带时间，不会重名（类目不能删，只留在一次性演示库里）。
 // 拦的缺陷：页面进不去或登记处没接上、清单里没有编码、搜编码搜不到、窄屏上「换类目」按钮被挤出屏幕、归类弹窗发不出去或换二级把编码换了、页签地址不对。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import type { ProductLibrary } from '../src/shared/product-library';
+import { diningTest } from './dining-setup';
+import { ensureDish, ensureStation, offDish, offStation } from './dish-fixture';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
+// 点到菜品管理去的那一条要餐饮功能开着（用完照原样还回去）
+const test = diningTest();
 
 async function login(page: Page, username: string) {
   await page.goto('/login');
@@ -54,6 +59,34 @@ test.describe('商品库', () => {
 
     // 导出是一个下载链接
     await expect(page.getByTestId('product-export')).toHaveAttribute('href', '/api/admin/product-library/export');
+  });
+
+  test('菜的「去改名称、价格、上下架」直接打开菜品管理里这道菜的编辑框，能一下回到商品库', async ({ page, diningOwner }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建菜，只在门店电脑这一组执行一次');
+    await login(page, 'linlan');
+    const NAME = 'E2E 商品库试菜';
+    const STATION = 'E2E 商品库档口';
+    try {
+      const itemId = await ensureDish(diningOwner, { name: NAME, stationId: await ensureStation(diningOwner, STATION), slot: 'restaurant:餐饮', price: 1900 });
+      // 新建的菜要同步一次才进商品库（平时每分钟的任务做）
+      expect((await diningOwner.post('/api/admin/product-library/sync')).ok()).toBe(true);
+      await page.goto('/admin/products');
+      const library = (await (await page.request.get('/api/admin/product-library')).json()) as ProductLibrary;
+      const product = library.products.find((p) => p.sourceKind === 'service_item' && p.sourceKey === String(itemId));
+      expect(product, '新建的菜在商品库里').toBeTruthy();
+      await page.getByTestId('product-search').fill(NAME);
+      await rowOf(page, NAME).getByText(NAME).first().click();
+      const link = page.getByTestId('product-sheet').getByTestId('dish-manage-link');
+      await expect(link).toHaveText('去改名称、价格、上下架');
+      await link.click();
+      await expect(page).toHaveURL(new RegExp(`/admin/dining/dishes\\?dish=${itemId}&`));
+      await expect(page.getByRole('dialog', { name: `编辑菜品 · ${NAME}` })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('dishes-jump-back')).toHaveText('← 回到商品库');
+    } finally {
+      await offDish(diningOwner, NAME);
+      await offStation(diningOwner, STATION);
+    }
   });
 
   test('归类：同一个一级下面换二级，编码不变；换完放回原处；档案抽屉里有这样商品的改动记录', async ({ page }, info) => {

@@ -56,6 +56,10 @@ beforeAll(async () => {
 
   // 用现版本的记账流程写入升级前的单据。现版本会写充值单、结账单的班次（016 才有），写入期间临时加这两列，迁移前删掉
   await sql`ALTER TABLE recharges ADD COLUMN shift_id bigint`;
+  // 现版本记账看会员的储值分没分批、赠金批次属于哪一批、消费单记折扣省了多少（1127 才有）：写入期间临时加列，迁移前删掉
+  await sql`ALTER TABLE members ADD COLUMN wallet_lots_at timestamptz`;
+  await sql`ALTER TABLE bonus_lots ADD COLUMN wallet_lot_id bigint`;
+  await sql`ALTER TABLE consumptions ADD COLUMN discount_saved bigint`;
   // 审计记请求编号（8.1.48，490 才有）：写入期间临时加这一列，迁移前删掉
   await sql`ALTER TABLE audit_logs ADD COLUMN request_id text`;
   await sql`ALTER TABLE checkouts ADD COLUMN shift_id bigint`;
@@ -143,7 +147,7 @@ beforeAll(async () => {
   await sql`CREATE TABLE bill_line_moves (from_visit_id bigint, from_line_id bigint, to_visit_id bigint, to_line_id bigint)`;
   // 手牌押金（8.2.1，530 才有）：结账核对押金，写入期间临时建最小的空表，迁移前删掉
   // 现版本读结账单时还列出这张单结掉的押金 / 预付是哪一类、哪张手牌先付的（前台体验 06，2026-12-15；kind 802 才有）：最小的表多带 kind、checkout_id 两列
-  await sql`CREATE TABLE tag_deposits (id bigint, deposit_no text, visit_id bigint, method text, amount bigint, member_id bigint, consumption_id bigint, status text, store_id bigint, business_date date, refund_business_date date, staff_id bigint, refunded_by bigint, pay_tx_id bigint, paid_in_checkout_id bigint, payer_note text, round_off bigint NOT NULL DEFAULT 0, kind text, checkout_id bigint)`;
+  await sql`CREATE TABLE tag_deposits (id bigint, deposit_no text, visit_id bigint, method text, amount bigint, member_id bigint, consumption_id bigint, status text, store_id bigint, business_date date, refund_business_date date, staff_id bigint, refunded_by bigint, pay_tx_id bigint, paid_in_checkout_id bigint, payer_note text, round_off bigint NOT NULL DEFAULT 0, carried boolean NOT NULL DEFAULT false, kind text, checkout_id bigint)`;
   // 补单（8.2.3，550 才有）：读明细时标出补单的出单员，写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE bill_supplements (op_key uuid, visit_id bigint, issuer_id bigint, actual_at timestamptz, created_by bigint)`;
   // 锁牌外出（8.2.7，590 才有）：挂账核对牌锁没锁、结账时解锁，写入期间临时建最小的空表，迁移前删掉
@@ -165,7 +169,7 @@ beforeAll(async () => {
   await sql`CREATE TABLE pay_refunds (id bigint, tx_id bigint, amount_cents bigint, status text, refund_id bigint)`;
   // 代付存到服务端（收银台改版 CX49，941 才有）：结账核对代付的两张一起离场，写入期间临时加列（都没有代付），迁移前删掉；
   // 押金表上面临时建的那张也带上买单不离场结账时要读的列（CX12、CX13：935 的 pay_tx_id、paid_in_checkout_id，与付款人备注 payer_note，都空）
-  // 与结账算团员已抹的零头要读的 round_off（CX95，682 才有，都是 0）
+  // 与结账算团员已抹的零头要读的 round_off（CX95，682 才有，都是 0）、照原方式转记的标记 carried（CX100，1137 才有，都是 false）
   await sql`ALTER TABLE visits ADD COLUMN pay_by_visit_id bigint`;
   // 代付离场（店主 2026-12-16）：结账核对代付时看被代付的是不是已先离场（团员离场的列，8.3.39 才有）：写入期间临时加列（都没离场），迁移前删掉
   await sql`ALTER TABLE visits ADD COLUMN team_left_at timestamptz`;
@@ -177,8 +181,8 @@ beforeAll(async () => {
   await sql`ALTER TABLE visits ADD COLUMN ticket_segments_delta smallint NOT NULL DEFAULT 0`;
   // 现版本结账读门票打折、赠送、改价（8.3.32，808 / 810 才有）：写入期间临时建最小的空表，迁移前删掉
   await sql`CREATE TABLE visit_ticket_adjustments (id bigint, visit_id bigint, kind text, discount_mode text, rate_bp integer, list_amount_cents bigint, discount_amount_cents bigint, reason text, tier text, floor_pct smallint, status text, operator_id bigint, approved_by bigint, grant_id uuid, client_key uuid, created_at timestamptz)`;
-  // 现版本结账核对收款前登记的团购券（8.3.34，814 才有）：写入期间临时建最小的空表，迁移前删掉
-  await sql`CREATE TABLE visit_group_buys (id bigint, store_id bigint, visit_id bigint, platform text, code text, deal_name text, face_cents bigint, cover_ticket boolean, line_ids bigint[], verification_id bigint, status text, checkout_id bigint, group_buy_coupon_id bigint, client_key uuid, business_date date, created_by bigint, created_at timestamptz)`;
+  // 现版本结账核对收款前登记的团购券（8.3.34，814 才有；CX100 起读团员离场时抵了多少 leave_cents，1137 才有）：写入期间临时建最小的空表，迁移前删掉
+  await sql`CREATE TABLE visit_group_buys (id bigint, store_id bigint, visit_id bigint, platform text, code text, deal_name text, face_cents bigint, cover_ticket boolean, line_ids bigint[], verification_id bigint, status text, checkout_id bigint, group_buy_coupon_id bigint, client_key uuid, business_date date, created_by bigint, created_at timestamptz, leave_cents bigint)`;
   await sql`CREATE TABLE visit_tag_locks (id bigint, visit_id bigint, lock_until timestamptz, released_at timestamptz, released_by bigint, release_kind text, tag_deposit_id bigint)`;
   await sql`CREATE TABLE bookings (id bigint, booking_no text, status text, arrival_visit_id bigint, arrived_at timestamptz)`;
   // 现版本结账时一起结束这几位客人在房态中心的登记单（190 才有）：写入期间临时建空表，迁移前删掉
@@ -198,6 +202,9 @@ beforeAll(async () => {
   const v = await checkin(deps, { clientKey: randomUUID(), guests: [{ tagCode: 'A001', zone: 'male' }] }, { actor: as(clerk!.id, 'clerk'), at: new Date(now - H) });
   await checkout(deps, { clientKey: randomUUID(), visitIds: [v.visits[0]!.id], expectedTotal: 49900, payments: [{ method: 'cash', amount: 49900 }] }, { actor: as(clerk!.id, 'clerk') });
   await sql`ALTER TABLE recharges DROP COLUMN shift_id`;
+  await sql`ALTER TABLE members DROP COLUMN wallet_lots_at`;
+  await sql`ALTER TABLE bonus_lots DROP COLUMN wallet_lot_id`;
+  await sql`ALTER TABLE consumptions DROP COLUMN discount_saved`;
   await sql`ALTER TABLE audit_logs DROP COLUMN request_id`;
   await sql`ALTER TABLE checkouts DROP COLUMN shift_id`;
   await sql`DROP TABLE shift_members`;

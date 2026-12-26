@@ -67,6 +67,8 @@ export interface VirtualAsset {
   costCents: number | null;
   boughtOn: string;
   expiresOn: string | null;
+  /** 长期有效的打算用几个月（每月使用成本按这么久摊），null = 没填 */
+  plannedMonths: number | null;
   remindDays: number;
   expiry: ExpiryState;
   /** 离到期还有几天，负数是过期几天；长期有效为 null */

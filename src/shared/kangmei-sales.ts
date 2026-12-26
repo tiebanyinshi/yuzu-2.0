@@ -282,8 +282,8 @@ export interface KangmeiStaffProfile {
   active: boolean;
 }
 
-/** 参与计算的一条原始康美项目明细（已结账或待结账） */
-export interface RawKangmeiOrderLine {
+/** 一条康美项目明细：算提成前后都带着的那些 */
+interface KangmeiLineBase {
   /** 1 = 已结账或待结账正向；-1 = 反结账冲回 */
   sign: 1 | -1;
   settled: boolean;
@@ -304,6 +304,10 @@ export interface RawKangmeiOrderLine {
   tier: PriceTier | null;
   unitPrice: number;
   quantity: number;
+}
+
+/** 参与计算的一条原始康美项目明细（已结账或待结账） */
+export interface RawKangmeiOrderLine extends KangmeiLineBase {
   /** 挂账原价行金额（分） */
   listAmount: number;
   /** 折后净额（分，扣除单项打折与结账单级整单优惠/会员折扣/门店券分摊） */
@@ -358,26 +362,7 @@ export interface KangmeiRuleOpLookup {
 
 export type BaseMatchKind = 'item' | 'category' | 'price' | 'volume' | 'default';
 
-export interface ComputedKangmeiLine {
-  sign: 1 | -1;
-  settled: boolean;
-  checkoutId: number | null;
-  checkoutNo: string | null;
-  checkoutAt: string;
-  businessDate: string;
-  lineId: number;
-  tagCode: string;
-  roomLabel: string;
-  sellerKey: string;
-  sellerNo: string;
-  sellerName: string;
-  source: KangmeiLineSource;
-  itemId: number | null;
-  itemName: string;
-  category: string;
-  tier: PriceTier | null;
-  unitPrice: number;
-  quantity: number;
+export interface ComputedKangmeiLine extends KangmeiLineBase {
   /** 计提基数金额（带符号，分） */
   baseAmount: number;
   /** 挂账原价（带符号，分） */
@@ -410,12 +395,8 @@ export interface KangmeiStaffUnsettled {
   totalCommission: number;
 }
 
-export interface KangmeiStaffSummaryRow {
-  sellerKey: string;
-  sellerNo: string;
-  name: string;
-  title: string;
-  active: boolean;
+/** 出单与提成的合计（员工一行、全部合计共用） */
+interface KangmeiOrderSums {
   /** 有效出单项目数（按项目计，不按钟数；反结账冲回扣减） */
   orderCount: number;
   /** 其中命中指定项目/分类的单数 */
@@ -426,12 +407,6 @@ export interface KangmeiStaffSummaryRow {
   designatedAmount: number;
   /** 价格档/其余出单额（分） */
   priceTierAmount: number;
-  /** 当前命中的最高阶梯标签 */
-  tierLabel: string | null;
-  /** 当前命中的最高阶梯比例（万分比） */
-  tierRateBp: number;
-  /** 距离下一阶梯还差几单（已到最高档或未开阶梯为 null） */
-  nextTierGap: { nextLabel: string; remaining: number } | null;
   /** 基础提成合计（分） */
   baseCommission: number;
   /** 阶梯加成合计（分） */
@@ -440,6 +415,20 @@ export interface KangmeiStaffSummaryRow {
   totalCommission: number;
   /** 综合提成率（万分比） */
   avgRateBp: number;
+}
+
+export interface KangmeiStaffSummaryRow extends KangmeiOrderSums {
+  sellerKey: string;
+  sellerNo: string;
+  name: string;
+  title: string;
+  active: boolean;
+  /** 当前命中的最高阶梯标签 */
+  tierLabel: string | null;
+  /** 当前命中的最高阶梯比例（万分比） */
+  tierRateBp: number;
+  /** 距离下一阶梯还差几单（已到最高档或未开阶梯为 null） */
+  nextTierGap: { nextLabel: string; remaining: number } | null;
   /** 在店未结账（实时预计，不混入正式字段） */
   unsettled: KangmeiStaffUnsettled;
 }
@@ -464,19 +453,10 @@ export interface KangmeiCategoryShare {
   shareBp: number;
 }
 
-export interface KangmeiSalesTotals {
-  orderCount: number;
+export interface KangmeiSalesTotals extends KangmeiOrderSums {
   voidCount: number;
-  amount: number;
-  designatedCount: number;
-  designatedAmount: number;
   priceTierCount: number;
-  priceTierAmount: number;
   highPriceAmount: number;
-  baseCommission: number;
-  bonusCommission: number;
-  totalCommission: number;
-  avgRateBp: number;
   activeStaffCount: number;
   tieredStaffCount: number;
   maxEffectiveRateBp: number;
@@ -668,7 +648,7 @@ export function evaluateSingleOrder(
   },
 ): KangmeiOrderEval {
   const baseAmount = rules.baseKind === 'net' ? input.netAmount : input.listAmount;
-  const countForVolume = isOrderCountableForVolume(rules, { itemId: input.itemId, category: input.category, unitPrice: input.unitPrice });
+  const countForVolume = isOrderCountableForVolume(rules, input);
 
   // 提成总开关关闭：保留出单数量与金额统计，不计算提成（原有配置规则不受影响）
   if (!rules.commissionEnabled) {
@@ -691,50 +671,32 @@ export function evaluateSingleOrder(
   const catRule = input.category ? rules.categoryRules.find((x) => x.category === input.category) : undefined;
   const priceTier = matchPriceTier(rules.priceTiers, input.unitPrice);
 
+  const vTier = countForVolume && input.volumeRank ? matchVolumeTier(rules.volumeTiers, input.volumeRank) : null;
+
   let baseMatch: BaseMatchKind = 'default';
   let baseRateBp = rules.defaultRateBp;
   let baseDesc = `默认 ${formatRateBp(baseRateBp)}`;
 
-  if (rules.mode === 'item') {
-    if (itemRule) {
-      baseMatch = 'item';
-      baseRateBp = itemRule.rateBp;
-      baseDesc = `指定项目 ${formatRateBp(baseRateBp)}`;
-    } else if (catRule) {
-      baseMatch = 'category';
-      baseRateBp = catRule.rateBp;
-      baseDesc = `分类「${catRule.category}」${formatRateBp(baseRateBp)}`;
-    }
-  } else if (rules.mode === 'price') {
-    if (priceTier) {
-      baseMatch = 'price';
-      baseRateBp = priceTier.rateBp;
-      const rangeStr = priceTier.maxCents === null ? `≥${yuanText(priceTier.minCents)}` : `${yuanText(priceTier.minCents)}–${yuanText(priceTier.maxCents)}`;
-      baseDesc = `价格档(${rangeStr}) ${formatRateBp(baseRateBp)}`;
-    }
-  } else if (rules.mode === 'volume') {
-    const vTier = countForVolume && input.volumeRank ? matchVolumeTier(rules.volumeTiers, input.volumeRank) : null;
+  // 组合模式：指定项目 > 项目分类 > 项目价格区间 > 默认比例；按项目的只看前两样，按价格的只看价格区间，按出单量的只看阶梯
+  if (rules.mode === 'volume') {
     if (vTier) {
       baseMatch = 'volume';
       baseRateBp = vTier.rateBp;
       baseDesc = `${vTier.label || `阶梯`} ${formatRateBp(baseRateBp)}`;
     }
-  } else {
-    // combined 组合模式：指定项目 > 项目分类 > 项目价格区间 > 默认比例
-    if (itemRule) {
-      baseMatch = 'item';
-      baseRateBp = itemRule.rateBp;
-      baseDesc = `指定项目 ${formatRateBp(baseRateBp)}`;
-    } else if (catRule) {
-      baseMatch = 'category';
-      baseRateBp = catRule.rateBp;
-      baseDesc = `分类「${catRule.category}」${formatRateBp(baseRateBp)}`;
-    } else if (priceTier) {
-      baseMatch = 'price';
-      baseRateBp = priceTier.rateBp;
-      const rangeStr = priceTier.maxCents === null ? `≥${yuanText(priceTier.minCents)}` : `${yuanText(priceTier.minCents)}–${yuanText(priceTier.maxCents)}`;
-      baseDesc = `价格档(${rangeStr}) ${formatRateBp(baseRateBp)}`;
-    }
+  } else if (rules.mode !== 'price' && itemRule) {
+    baseMatch = 'item';
+    baseRateBp = itemRule.rateBp;
+    baseDesc = `指定项目 ${formatRateBp(baseRateBp)}`;
+  } else if (rules.mode !== 'price' && catRule) {
+    baseMatch = 'category';
+    baseRateBp = catRule.rateBp;
+    baseDesc = `分类「${catRule.category}」${formatRateBp(baseRateBp)}`;
+  } else if (rules.mode !== 'item' && priceTier) {
+    baseMatch = 'price';
+    baseRateBp = priceTier.rateBp;
+    const rangeStr = priceTier.maxCents === null ? `≥${yuanText(priceTier.minCents)}` : `${yuanText(priceTier.minCents)}–${yuanText(priceTier.maxCents)}`;
+    baseDesc = `价格档(${rangeStr}) ${formatRateBp(baseRateBp)}`;
   }
 
   let bonusRateBp = 0;
@@ -743,12 +705,10 @@ export function evaluateSingleOrder(
   let tierDesc = '';
 
   if (rules.mode === 'volume') {
-    const vTier = countForVolume && input.volumeRank ? matchVolumeTier(rules.volumeTiers, input.volumeRank) : null;
     tierLabel = vTier?.label ?? null;
     effectiveRateBp = Math.min(baseRateBp, rules.maxRateBp);
     baseRateBp = effectiveRateBp;
   } else if (rules.mode === 'combined') {
-    const vTier = countForVolume && input.volumeRank ? matchVolumeTier(rules.volumeTiers, input.volumeRank) : null;
     tierLabel = vTier?.label ?? null;
     const vRate = vTier?.rateBp ?? 0;
     if (vTier && vRate > 0) {
@@ -864,7 +824,7 @@ export function computeKangmeiSales(params: {
     const bucketKey = periodBucket(l.businessDate, rules.volumePeriod);
     const composite = seedPrior(l.sellerKey, bucketKey);
 
-    const countable = l.sign === -1 && !isPaired && l.reversalOf ? l.reversalOf.countForVolume : isOrderCountableForVolume(rules, { itemId: l.itemId, category: l.category, unitPrice: l.unitPrice });
+    const countable = l.sign === -1 && !isPaired && l.reversalOf ? l.reversalOf.countForVolume : isOrderCountableForVolume(rules, l);
 
     if (l.sign === 1 && !isPaired && countable) {
       const nextSigned = (bucketTotals.get(composite) ?? 0) + 1;
@@ -886,6 +846,52 @@ export function computeKangmeiSales(params: {
 
   // 3. 逐条计算已结账明细提成（支持分段算 progressive 与达标全提 jump）
   const linesBySeller = new Map<string, ComputedKangmeiLine[]>();
+  /** 把算好的一条明细记到出单人名下：金额按 sign 带符号（反结账冲回为负） */
+  const keepLine = (
+    l: KangmeiLineBase & { listAmount: number; netAmount: number },
+    ev: KangmeiOrderEval,
+    at: { rank: number | null; versionId: number | null; formula: string },
+  ): ComputedKangmeiLine => {
+    const row: ComputedKangmeiLine = {
+      sign: l.sign,
+      settled: l.settled,
+      checkoutId: l.checkoutId,
+      checkoutNo: l.checkoutNo,
+      checkoutAt: l.checkoutAt,
+      businessDate: l.businessDate,
+      lineId: l.lineId,
+      tagCode: l.tagCode,
+      roomLabel: l.roomLabel,
+      sellerKey: l.sellerKey,
+      sellerNo: l.sellerNo,
+      sellerName: l.sellerName,
+      source: l.source,
+      itemId: l.itemId,
+      itemName: l.itemName,
+      category: l.category,
+      tier: l.tier,
+      unitPrice: l.unitPrice,
+      quantity: l.quantity,
+      baseAmount: l.sign * ev.baseAmount,
+      listAmount: l.sign * l.listAmount,
+      netAmount: l.sign * l.netAmount,
+      ruleVersionId: at.versionId,
+      baseMatch: ev.baseMatch,
+      baseRateBp: ev.baseRateBp,
+      bonusRateBp: ev.bonusRateBp,
+      effectiveRateBp: ev.effectiveRateBp,
+      orderRank: at.rank,
+      tierLabel: ev.tierLabel,
+      baseCommission: l.sign * ev.baseCommission,
+      bonusCommission: l.sign * ev.bonusCommission,
+      totalCommission: l.sign * ev.totalCommission,
+      formula: at.formula,
+    };
+    const list = linesBySeller.get(l.sellerKey) ?? [];
+    list.push(row);
+    linesBySeller.set(l.sellerKey, list);
+    return row;
+  };
   const computedSettled: ComputedKangmeiLine[] = [];
   let voidCount = 0;
 
@@ -909,19 +915,7 @@ export function computeKangmeiSales(params: {
 
     if (commissionOff) {
       effectiveRank = null;
-      ev = evaluateSingleOrder(
-        { ...rules, commissionEnabled: false },
-        {
-          itemId: l.itemId,
-          itemName: l.itemName,
-          category: l.category,
-          unitPrice: l.unitPrice,
-          listAmount: l.listAmount,
-          netAmount: l.netAmount,
-          volumeRank: null,
-          versionLabel,
-        },
-      );
+      ev = evaluateSingleOrder({ ...rules, commissionEnabled: false }, { ...l, volumeRank: null, versionLabel });
       formulaText = l.sign === -1 ? '提成计算已暂停（反结账冲回，仅扣减出单数与金额）' : ev.formula;
     } else if (l.sign === -1 && !isPaired && l.reversalOf) {
       // 跨窗反结账：严格按原正向单在原周期实际算得的计提结果原额冲回，避免跨月/跨期少扣阶梯加成
@@ -930,58 +924,12 @@ export function computeKangmeiSales(params: {
       formulaText = `${ev.formula}（跨期反结账原额冲回）`;
     } else {
       effectiveRank = rawRank === null ? null : rules.volumeCalc === 'jump' ? Math.max(rawRank, totalInBucket) : rawRank;
-      ev = evaluateSingleOrder(rules, {
-        itemId: l.itemId,
-        itemName: l.itemName,
-        category: l.category,
-        unitPrice: l.unitPrice,
-        listAmount: l.listAmount,
-        netAmount: l.netAmount,
-        volumeRank: effectiveRank,
-        versionLabel,
-      });
+      ev = evaluateSingleOrder(rules, { ...l, volumeRank: effectiveRank, versionLabel });
       formulaText = l.sign === -1 ? `${ev.formula}（反结账冲回）` : ev.formula;
     }
 
-    const row: ComputedKangmeiLine = {
-      sign: l.sign,
-      settled: true,
-      checkoutId: l.checkoutId,
-      checkoutNo: l.checkoutNo,
-      checkoutAt: l.checkoutAt,
-      businessDate: l.businessDate,
-      lineId: l.lineId,
-      tagCode: l.tagCode,
-      roomLabel: l.roomLabel,
-      sellerKey: l.sellerKey,
-      sellerNo: l.sellerNo,
-      sellerName: l.sellerName,
-      source: l.source,
-      itemId: l.itemId,
-      itemName: l.itemName,
-      category: l.category,
-      tier: l.tier,
-      unitPrice: l.unitPrice,
-      quantity: l.quantity,
-      baseAmount: l.sign * ev.baseAmount,
-      listAmount: l.sign * l.listAmount,
-      netAmount: l.sign * l.netAmount,
-      ruleVersionId: vId,
-      baseMatch: ev.baseMatch,
-      baseRateBp: ev.baseRateBp,
-      bonusRateBp: ev.bonusRateBp,
-      effectiveRateBp: ev.effectiveRateBp,
-      orderRank: effectiveRank,
-      tierLabel: ev.tierLabel,
-      baseCommission: l.sign * ev.baseCommission,
-      bonusCommission: l.sign * ev.bonusCommission,
-      totalCommission: l.sign * ev.totalCommission,
-      formula: formulaText,
-    };
+    const row = keepLine({ ...l, settled: true }, ev, { rank: effectiveRank, versionId: vId, formula: formulaText });
     computedSettled.push(row);
-    const list = linesBySeller.get(l.sellerKey) ?? [];
-    list.push(row);
-    linesBySeller.set(l.sellerKey, list);
   }
 
   // 4. 逐条估算在店未结账明细（接续已结账计数，单独记在 unsettled）
@@ -992,7 +940,7 @@ export function computeKangmeiSales(params: {
     const rules = overrideRules ?? activeRules;
     const bucketKey = periodBucket(u.businessDate, rules.volumePeriod);
     const composite = `${u.sellerKey}::${bucketKey}`;
-    const countable = isOrderCountableForVolume(rules, { itemId: u.itemId, category: u.category, unitPrice: u.unitPrice });
+    const countable = isOrderCountableForVolume(rules, u);
     let rank: number | null = null;
     if (countable) {
       const nextSigned = (unsettledBucketRunning.get(composite) ?? 0) + 1;
@@ -1000,55 +948,13 @@ export function computeKangmeiSales(params: {
       rank = Math.max(1, nextSigned);
     }
     const versionLabel = simulated ? '试算' : ruleVersionId !== null ? `v${ruleVersionId}` : '默认';
-    const ev = evaluateSingleOrder(rules, {
-      itemId: u.itemId,
-      itemName: u.itemName,
-      category: u.category,
-      unitPrice: u.unitPrice,
-      listAmount: u.listAmount,
-      netAmount: u.netAmount,
-      volumeRank: rank,
-      versionLabel,
-    });
-    const row: ComputedKangmeiLine = {
-      sign: 1,
-      settled: false,
-      checkoutId: null,
-      checkoutNo: null,
-      checkoutAt: u.postedAt,
-      businessDate: u.businessDate,
-      lineId: u.lineId,
-      tagCode: u.tagCode,
-      roomLabel: u.roomLabel,
-      sellerKey: u.sellerKey,
-      sellerNo: u.sellerNo,
-      sellerName: u.sellerName,
-      source: u.source,
-      itemId: u.itemId,
-      itemName: u.itemName,
-      category: u.category,
-      tier: u.tier,
-      unitPrice: u.unitPrice,
-      quantity: u.quantity,
-      baseAmount: ev.baseAmount,
-      listAmount: u.listAmount,
-      netAmount: u.netAmount,
-      ruleVersionId: simulated ? null : ruleVersionId,
-      baseMatch: ev.baseMatch,
-      baseRateBp: ev.baseRateBp,
-      bonusRateBp: ev.bonusRateBp,
-      effectiveRateBp: ev.effectiveRateBp,
-      orderRank: rank,
-      tierLabel: ev.tierLabel,
-      baseCommission: ev.baseCommission,
-      bonusCommission: ev.bonusCommission,
-      totalCommission: ev.totalCommission,
+    const ev = evaluateSingleOrder(rules, { ...u, volumeRank: rank, versionLabel });
+    const row = keepLine({ ...u, sign: 1, settled: false, checkoutId: null, checkoutNo: null, checkoutAt: u.postedAt }, ev, {
+      rank,
+      versionId: simulated ? null : ruleVersionId,
       formula: commissionOff ? '在店待结账（仅统计出单数量与金额）' : `${ev.formula}（在店待结账预计）`,
-    };
+    });
     computedUnsettled.push(row);
-    const list = linesBySeller.get(u.sellerKey) ?? [];
-    list.push(row);
-    linesBySeller.set(u.sellerKey, list);
   }
 
   // 5. 聚合员工汇总表（在职康美员工全列，离职有单才列）
@@ -1084,6 +990,15 @@ export function computeKangmeiSales(params: {
 
   // 项目汇总 & 分类占比
   const itemMap = new Map<string, KangmeiItemSummaryRow>();
+  const ensureItem = (l: ComputedKangmeiLine): KangmeiItemSummaryRow => {
+    const key = l.itemId !== null ? `id:${l.itemId}` : `name:${l.itemName}`;
+    let row = itemMap.get(key);
+    if (!row) {
+      row = { itemId: l.itemId, itemName: l.itemName, category: l.category || '未分类', orderCount: 0, amount: 0, totalCommission: 0, avgRateBp: 0, unsettledCount: 0, unsettledCommission: 0 };
+      itemMap.set(key, row);
+    }
+    return row;
+  };
   const catMap = new Map<string, { orderCount: number; amount: number; commission: number }>();
 
   let highPriceAmount = 0;
@@ -1113,22 +1028,10 @@ export function computeKangmeiSales(params: {
     if (l.unitPrice >= 100_000) highPriceAmount += l.baseAmount;
     if (l.sign === 1 && l.effectiveRateBp > maxEffectiveRateBp) maxEffectiveRateBp = l.effectiveRateBp;
 
-    const ik = l.itemId !== null ? `id:${l.itemId}` : `name:${l.itemName}`;
-    const ir = itemMap.get(ik) ?? {
-      itemId: l.itemId,
-      itemName: l.itemName,
-      category: l.category || '未分类',
-      orderCount: 0,
-      amount: 0,
-      totalCommission: 0,
-      avgRateBp: 0,
-      unsettledCount: 0,
-      unsettledCommission: 0,
-    };
+    const ir = ensureItem(l);
     ir.orderCount += l.sign;
     ir.amount += l.baseAmount;
     ir.totalCommission += l.totalCommission;
-    itemMap.set(ik, ir);
 
     const ck = l.category || '未分类';
     const cr = catMap.get(ck) ?? { orderCount: 0, amount: 0, commission: 0 };
@@ -1146,21 +1049,9 @@ export function computeKangmeiSales(params: {
     s.unsettled.bonusCommission += u.bonusCommission;
     s.unsettled.totalCommission += u.totalCommission;
 
-    const ik = u.itemId !== null ? `id:${u.itemId}` : `name:${u.itemName}`;
-    const ir = itemMap.get(ik) ?? {
-      itemId: u.itemId,
-      itemName: u.itemName,
-      category: u.category || '未分类',
-      orderCount: 0,
-      amount: 0,
-      totalCommission: 0,
-      avgRateBp: 0,
-      unsettledCount: 0,
-      unsettledCommission: 0,
-    };
+    const ir = ensureItem(u);
     ir.unsettledCount += 1;
     ir.unsettledCommission += u.totalCommission;
-    itemMap.set(ik, ir);
   }
 
   const targetBucket = periodBucket(to, displayRules.volumePeriod);

@@ -6,6 +6,7 @@
 import { businessDateOf, HHMM, minuteOfDay } from './business-date';
 import { hmacSha256 } from './hmac-sha256';
 import type { PatrolApp } from './patrol';
+import type { VoidTrail } from './doc-trail';
 
 // ── 角色 ──
 
@@ -411,7 +412,7 @@ export type CheckinStatus = 'ok' | 'already';
 export type CheckinMethod = 'scan' | 'manual' | 'face';
 export const CHECKIN_METHOD_LABELS: Record<CheckinMethod, string> = { scan: '扫码', manual: '手动', face: '刷脸' };
 
-export interface CanteenCheckinRow {
+export interface CanteenCheckinRow extends VoidTrail {
   id: number;
   employeeId: number;
   empNo: string;
@@ -428,9 +429,6 @@ export interface CanteenCheckinRow {
   scannedAt: string;
   recordedAt: string;
   recorderName: string;
-  voidedAt: string | null;
-  voidReason: string | null;
-  voidedByName: string | null;
 }
 
 export interface CheckinResult {

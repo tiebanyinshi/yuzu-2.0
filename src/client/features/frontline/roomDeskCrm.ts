@@ -4,7 +4,8 @@
  */
 import { oneSeat, shuffledRooms } from './roomRandom';
 import type { BoardTechnician } from '@shared/clockroom';
-import { isLobbyBusinessType, type RoomCard as Room, type RoomSessionView } from '@shared/room-center';
+import { isLobbyBusinessType, type RoomBookingView, type RoomCard as Room, type RoomSessionView } from '@shared/room-center';
+import { formatTime } from '../../lib/utils';
 
 /** 还能进几位：房里的客人（登记了的、钟房直接派进来的都算，与服务端的核对同一个数）对核定人数；没填核定人数（容量）的为 null，不限 */
 export const seatsLeft = (r: Pick<Room, 'guests' | 'capacity'>) => (r.capacity && r.capacity > 0 ? Math.max(0, r.capacity - r.guests.length) : null);
@@ -81,6 +82,17 @@ export const lastEndedAt = (r: Pick<Room, 'guests'>): string | null =>
  */
 export const bookingClash = (r: Pick<Room, 'booking' | 'kind'>, now: number, minutes: number) =>
   r.kind !== 'hall' && !!r.booking && new Date(r.booking.startsAt).getTime() < now + minutes * 60_000 && new Date(r.booking.endsAt).getTime() > now;
+
+/** 单号、称呼是空串的预约（服务端没给，RF157：康美部看不到）写「这间已订」，不写空括号；看得到的照原来的写 */
+export const bookedWho = (b: Pick<RoomBookingView, 'guest'>) => b.guest || '这间已订';
+
+/** 敲了的房号这个时段有预约：说哪张、该怎么办（看不到单号的不能去点到店，与服务端给康美部的说法一样，RF116） */
+export function bookedTyped(name: string, b: RoomBookingView): [string, string] {
+  const span = `${formatTime(b.startsAt)}–${formatTime(b.endsAt)}`;
+  return b.bookingNo
+    ? [`${name}这个时段已有预约 ${b.bookingNo}（${b.guest}，${span}）`, '是预约的客人到了，先在「预约」里点到店；不是的请换一间']
+    : [`${name}${bookedWho(b)}（${span}）`, '是预约的客人到了，请前厅在「预约」里点到店；不是的请换一间'];
+}
 
 /**
  * 第二份文档需求 6 换房的重房检查：这几张钟从现在起还要占房多久（分钟），与服务端 remainingMinutes 同一个算法——

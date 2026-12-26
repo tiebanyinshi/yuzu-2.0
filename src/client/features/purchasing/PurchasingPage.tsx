@@ -1,10 +1,11 @@
 import { PurchasingTabs } from './PurchasingTabs';
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router';
-import { Plus, Search, Settings2 } from 'lucide-react';
+import { Link, Navigate } from 'react-router';
+import { Plus, Settings2 } from 'lucide-react';
 import type { PoStatus } from '@shared/purchasing';
 import { PO_PAGE_SIZE, PO_SORT_LABELS, PO_SORTS } from '@shared/purchase-sort';
 import { PRIORITY_LABELS } from '@shared/requests';
+import { DOC_ROW_WIDE } from '../../lib/docRow';
 import { errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -18,6 +19,8 @@ import { PoStatusChip, ReceivingChip } from './parts';
 import { usePos } from './queries';
 import { DocLookup } from './DocLookup';
 import { SortBar, sortFromParams } from './SortBar';
+import { RowOptions } from '../inventory/formParts';
+import { SearchBox, useUrlPatch } from '../inventory/listParts';
 
 const FILTERS: { value: string; label: string }[] = [
   { value: '', label: '全部' },
@@ -32,7 +35,7 @@ export function PurchasingPage() {
   const can = useCan();
   // 登记收货（8.2.32 R5）：能收货的人（库存经办）在行尾看得到入口
   const canReceive = can('inventory.operate');
-  const [params, setParams] = useSearchParams();
+  const [params, update] = useUrlPatch();
   const [q, setQ] = useState(params.get('q') ?? '');
   const status = params.get('status') ?? '';
   const supplierId = params.get('supplier') ?? '';
@@ -51,14 +54,6 @@ export function PurchasingPage() {
   const openId = Number(params.get('po')) || null;
   // 补货建议（v0.7.29）：有要补的物料时入口上带数量
 
-  const update = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) next.set(k, v);
-      else next.delete(k);
-    }
-    setParams(next, { replace: true });
-  };
   const urlQ = params.get('q') ?? '';
   useEffect(() => {
     if (q.trim() === urlQ) return;
@@ -115,23 +110,10 @@ export function PurchasingPage() {
         </div>
         <Select fullWidth={false} value={supplierId} onChange={(e) => update({ supplier: e.target.value || null, page: null })} className="h-9 min-w-[150px] text-[13px]" aria-label="供应商">
           <option value="">全部供应商</option>
-          {suppliers.data?.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
+          <RowOptions rows={suppliers.data} />
         </Select>
         <DocLookup className="min-w-[240px] flex-1 md:max-w-sm" />
-        <div className="relative min-w-[200px] flex-1 md:max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="筛选：单号 / 供应商 / 备注"
-            aria-label="搜索采购单"
-            className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
-          />
-        </div>
+        <SearchBox value={q} onChange={setQ} placeholder="筛选：单号 / 供应商 / 备注" label="搜索采购单" />
         <SortBar keys={PO_SORTS} labels={PO_SORT_LABELS} value={sort} defaultLabel="下单日期新的在前" onChange={(n) => update({ sort: n.key, dir: n.key ? n.dir : null, page: null })} />
       </div>
 
@@ -150,12 +132,13 @@ export function PurchasingPage() {
         ) : (
           <ul className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
             {pos.data.map((p) => (
-              <li key={p.id} className="flex items-center border-b border-line/70 last:border-0" data-testid={`po-row-${p.id}`}>
+              <li key={p.id} className="flex flex-wrap items-center border-b border-line/70 last:border-0 md:flex-nowrap" data-testid={`po-row-${p.id}`}>
                 <button
                   type="button"
                   onClick={() => update({ po: String(p.id) })}
                   className={cn(
-                    'grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-pine-tint/50 lg:grid-cols-[170px_minmax(0,1fr)_120px_120px_96px_96px]',
+                    'grid min-w-0 flex-1 basis-full items-center gap-x-4 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-pine-tint/50 xl:grid-cols-[170px_minmax(0,1fr)_120px_120px_96px_96px]',
+                    DOC_ROW_WIDE.grid,
                     openId === p.id && 'bg-pine-tint',
                   )}
                 >
@@ -169,8 +152,8 @@ export function PurchasingPage() {
                       {p.expectedDate && ` · 预计 ${p.expectedDate.slice(5)}`}
                     </span>
                   </span>
-                  <span className="col-span-2 min-w-0 lg:col-span-1">
-                    <span className="flex items-center gap-1.5">
+                  <span className={DOC_ROW_WIDE.summary}>
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                       <span className="truncate text-[13.5px] font-semibold">{p.supplierName}</span>
                       {p.channel && <span className="shrink-0 truncate text-[12px] font-semibold text-ink-3">{p.channel.label}</span>}
                       {p.backfill && <Badge tone="ember">补单</Badge>}
@@ -187,22 +170,24 @@ export function PurchasingPage() {
                       {p.lineCount > 3 && ` 等 ${p.lineCount} 项`}
                     </span>
                   </span>
-                  <span className="hidden text-right lg:block">
-                    <Money cents={p.totalCents} className="text-[14px] font-bold" />
-                    <span className="block text-[12px] text-ink-3">下单</span>
-                  </span>
-                  <span className="hidden text-right lg:block">
-                    <Money cents={p.receivedCents} className="text-[14px] font-semibold text-pine" />
-                    {/* 8.2.32 R5：原来写「已收货」，看着像收完了；这一栏是已收货的金额 */}
-                    <span className="block text-[12px] text-ink-3">已收金额</span>
-                  </span>
-                  <span className="hidden lg:block">{(p.status === 'approved' || p.status === 'closed') && <ReceivingChip state={p.receiving} />}</span>
-                  <span className="row-start-1 justify-self-end lg:row-auto">
-                    <PoStatusChip status={p.status as PoStatus} />
+                  <span className={DOC_ROW_WIDE.tail}>
+                    <span className="hidden min-w-[92px] text-right md:block">
+                      <Money cents={p.totalCents} className="text-[14px] font-bold" />
+                      <span className="block text-[12px] text-ink-3">下单</span>
+                    </span>
+                    <span className="hidden min-w-[92px] text-right md:block">
+                      <Money cents={p.receivedCents} className="text-[14px] font-semibold text-pine" />
+                      {/* 8.2.32 R5：原来写「已收货」，看着像收完了；这一栏是已收货的金额 */}
+                      <span className="block text-[12px] text-ink-3">已收金额</span>
+                    </span>
+                    <span className="hidden min-w-[72px] md:block">{(p.status === 'approved' || p.status === 'closed') && <ReceivingChip state={p.receiving} />}</span>
+                    <span className="xl:justify-self-end">
+                      <PoStatusChip status={p.status as PoStatus} />
+                    </span>
                   </span>
                 </button>
                 {/* 登记收货（8.2.32 R5）：动作放在行尾、次要按钮；到货状态只看左边那一个 */}
-                <span className="w-24 shrink-0 pr-3 text-right">
+                <span className="ml-auto shrink-0 pr-3 pb-2.5 text-right empty:hidden md:w-24 md:pb-0 md:empty:block">
                   {canReceive && p.status === 'approved' && !p.backfill && p.receiving !== 'full' && (
                     <Link
                       to={`/inventory/new/receipt?po=${p.id}`}

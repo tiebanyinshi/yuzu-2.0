@@ -8,44 +8,27 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { RoomCenterBoard, RoomHistory } from '../src/shared/room-center';
-import type { SpaceLedger } from '../src/shared/spaces';
+import type { RoomHistory } from '../src/shared/room-center';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
 let ear = 0;
 const tech: Record<string, number> = {};
-const spaceId: Record<string, number> = {};
+const { spaceId, room, on } = roomKit(() => ctx);
 let tagNo = 0;
 
 const SPACES_CSV = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', 'L2,H,H731,休息大厅,1,合成床位731,,合成 H731,', 'L3,S,S731,按摩,2,合成按摩房731,,合成 S731,'].join('\r\n');
 
-const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard;
-const room = async (code: string) => (await board()).rooms.find((r) => r.code === code)!;
-const on = (code: string, action: string) => `/api/room-center/rooms/${spaceId[code]}/${action}`;
-const errCode = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `G${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: (r.body.visits as { id: number }[])[0]!.id, tagCode };
-};
+const enter = () => checkinTag(ctx, seqTag('G', ++tagNo), { zone: 'female' });
 
 beforeAll(async () => {
   ctx = await setup();
   await pinBusinessDayAwayFromNow(ctx);
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', {
-    kind: 'spaces',
-    fileName: 'room-item-gate.csv',
-    csv: SPACES_CSV,
-    encoding: 'UTF-8',
-    clientKey: randomUUID(),
-  });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'G', from: 1, to: 20, width: 3, zone: 'female' })).status).toBe(200);
   const f = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成足浴73', category: '足浴', durationMinutes: 60, technicianRequired: true, price: 19800 });
   const e = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成采耳73', category: '采耳', durationMinutes: 40, technicianRequired: true, price: 12800 });

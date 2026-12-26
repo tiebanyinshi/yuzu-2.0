@@ -6,12 +6,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { businessDate, setTxTimeouts } from './frontdesk/index';
+import { businessDate } from './frontdesk/index';
 import { cupLabels } from './cup-label-data';
 import { kitchenBoard } from './dining';
 import { registerKitchenChanges } from './kitchen-print';
@@ -35,8 +36,7 @@ const FLAG_LABELS = { hold: '等叫', urgent: '加急', takeaway: '打包' } as 
 export async function setKitchenFlags(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ updated: number }> {
   const input = parse(FlagsInput, raw);
   const ids = [...new Set(input.ids)].sort((a, b) => a - b);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     const rows = await tx<{ id: number; status: string; name: string; hold: boolean; urgent: boolean }[]>`
       SELECT k.id, k.status, l.name, k.hold, k.urgent FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
@@ -75,13 +75,11 @@ export async function setKitchenFlags(deps: Deps, raw: unknown, ctx: OpContext):
     const what = (Object.keys(FLAG_LABELS) as (keyof typeof FLAG_LABELS)[])
       .filter((k) => input[k] !== undefined)
       .map((k) => (k === 'hold' && input.hold === false ? '起菜' : `${input[k] ? '' : '取消'}${FLAG_LABELS[k]}`));
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dining_kitchen_flags',
       targetType: 'kitchen_item',
       targetId: ids[0]!,
       detail: { ids, summary: `${what.join('、')}：${rows.map((r) => r.name).join('、')}`.slice(0, 200) },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
     return { updated: ids.length };
@@ -90,8 +88,7 @@ export async function setKitchenFlags(deps: Deps, raw: unknown, ctx: OpContext):
 
 /** 沽清一键恢复（CM-17）：取消今天全部的沽清与限量（记审计，列出取消了哪几道） */
 export async function restoreAllLimits(deps: Deps, ctx: OpContext): Promise<{ restored: number }> {
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     const today = await businessDate(tx, deps, at);
     // 与下单扣沽清同一个顺序：按菜品 id 升序先锁住，再删
@@ -101,13 +98,11 @@ export async function restoreAllLimits(deps: Deps, ctx: OpContext): Promise<{ re
       WHERE i.id = d.item_id AND d.business_date = ${today}
       RETURNING d.item_id, i.name, d.remaining`;
     if (gone.length) {
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'dish_limit_set',
         targetType: 'item',
         targetId: Number(gone[0]!.itemId),
         detail: { summary: `沽清全部恢复（${gone.length} 道）：${gone.map((g) => g.name).join('、')}`.slice(0, 200), remaining: null },
-        ip: ctx.ip,
         businessDate: today,
       });
     }

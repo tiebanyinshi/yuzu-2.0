@@ -25,16 +25,18 @@ async function memberAvailableOf(db: Db, visit: Pick<VisitBatchItem, 'id' | 'mem
   const m = visit.member;
   if (!m) return null;
   const expired = (await expiredBonusOf(db, [m.id], at)).get(m.id) ?? 0;
-  const held = (await depositsOf(db, [visit.id], true)).filter((d) => d.memberId === m.id && d.split);
+  const held = (await depositsOf(db, [visit.id], true)).filter((d) => d.memberId === m.id && d.split && !d.carried); // 转记的（CX103）最后转到结账单，不退回卡里
   const reversing = (
     await db<{ consumptionId: number }[]>`
-      SELECT consumption_id FROM tag_deposits WHERE visit_id = ${visit.id} AND status = 'held' AND consumption_id IS NOT NULL`
+      SELECT consumption_id FROM tag_deposits WHERE visit_id = ${visit.id} AND status = 'held' AND consumption_id IS NOT NULL AND NOT carried`
   ).map((r) => Number(r.consumptionId));
   const principal = Number(m.principalBalance) + held.reduce((s, d) => s + d.split!.principal, 0);
   const bonus = Math.max(0, Number(m.bonusBalance) - expired) + held.reduce((s, d) => s + d.split!.bonus, 0);
   const spendQuota = await spendQuotaOf(db, m.id, date, rule, reversing);
   const total = principal + bonus;
-  return { principal, bonus, total, spendQuota, cap: Math.max(0, Math.min(total, spendQuota ? spendQuota.remaining : total)) };
+  // AW19：外出再收预付时押着的储值不退，额度按没退回来的算（没押着的就是同一个数）
+  const quotaHeld = reversing.length ? await spendQuotaOf(db, m.id, date, rule) : spendQuota;
+  return { principal, bonus, total, spendQuota, quotaHeld, cap: Math.max(0, Math.min(total, spendQuota ? spendQuota.remaining : total)) };
 }
 
 /** 按入参顺序返回（已去重）；某一张不存在照单张详情报「来访记录不存在」 */

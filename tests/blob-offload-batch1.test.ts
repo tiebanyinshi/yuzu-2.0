@@ -4,7 +4,7 @@
 //   · 覆盖 erp_files / gf_files 存储搬运守卫触发器（禁删、禁改业务列、禁伪造搬回字节）；
 //   · 覆盖通用搬运器（blob-backfill / blob-pull-back 断点续传与无卷搬回旧副本）、S3 清单、S4 分域回退窗口与 797 拒退 → 搬回 → 干净回滚 → 重升。
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile as fsReadFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,10 +20,10 @@ import { preparePdfForTx, readFile as readErpFile, savePreparedPdfTx, storePdf }
 import { enrollmentPhotos } from '../src/server/modules/oa/face-v2';
 import { okShot, setupPeople, yuan, type People } from './govflow-helpers';
 import { api, setup, TEST_DB, type TestContext } from './helpers';
+import { sha256Hex as sha } from './blob-kit';
 
 const ROLLBACK_797 = new URL('../docs/rollback/797_blob_offload_batch1.down.sql', import.meta.url);
 const ROLLBACK_799 = new URL('../docs/rollback/799_blob_offload_purge_guards.down.sql', import.meta.url);
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 const fakePdf = (label: string) => Buffer.from(`%PDF-1.4\n% synthetic S6 batch1 ${label}\n${'x'.repeat(256)}\n%%EOF\n`, 'latin1');
 

@@ -10,7 +10,8 @@ import type { SpaceImportPreview, SpaceLedger, SpaceTree } from '../src/shared/s
 import { areaText, parseArea, parseCapacity, verifyStatusFromNote } from '../src/shared/spaces';
 import { spaceChecks } from '../src/server/modules/spaces';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, expectAllOk } from './helpers';
+import { spaceFields as fieldsOf } from './room-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -41,26 +42,8 @@ const preview = async (kind: string, csv: string, fileName = `${kind}.csv`, cook
 };
 const apply = (kind: string, csv: string, clientKey = randomUUID(), fileName = `${kind}.csv`, cookie = ctx.owner) =>
   api(ctx.app, cookie, 'POST', '/api/admin/spaces/imports', { kind, fileName, csv, encoding: 'UTF-8', clientKey });
-/** 编辑空间的请求体：读到的字段与版本号，再改 patch 里的 */
-const fieldsOf = (s: SpaceLedger['spaces'][number], patch: Record<string, unknown> = {}) => ({
-  floorId: s.floorId,
-  zoneId: s.zoneId,
-  businessType: s.businessType,
-  capacity: s.capacity,
-  areaCentiM2: s.areaCentiM2,
-  displayName: s.displayName,
-  nameEn: s.nameEn,
-  sellable: s.sellable,
-  sourceLabel: s.sourceLabel,
-  note: s.note,
-  active: s.active,
-  version: s.version,
-  ...patch,
-});
 const saveRoom = (body: Record<string, unknown>, id?: number) => (id ? api(ctx.app, boss, 'PUT', `/api/admin/rooms/rooms/${id}`, body) : api(ctx.app, boss, 'POST', '/api/admin/rooms/rooms', body));
-const allChecksOk = async () => {
-  for (const c of await spaceChecks(ctx.sql)) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const allChecksOk = async () => expectAllOk(await spaceChecks(ctx.sql));
 
 beforeAll(async () => {
   ctx = await setup();

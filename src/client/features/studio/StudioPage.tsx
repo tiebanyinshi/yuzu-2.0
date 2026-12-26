@@ -28,13 +28,14 @@ import {
   type StudioSurface,
   type StudioVersionView,
 } from '@shared/studio';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { api, ApiError, errorMessage } from '../../lib/api';
+import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
 import { announce, onTabSignal } from '../../lib/tabSignal';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, formatFullDateTime, uuid } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Select, Skeleton, Textarea } from '../../components/ui';
@@ -376,7 +377,7 @@ export function StudioPage() {
     assets: assetsQ.data ?? [],
     assetsLoading: assetsQ.isPending,
     onUploaded: () => void qc.invalidateQueries({ queryKey: ['studio', 'assets'] }),
-    onPageHidden: () => toast({ tone: 'info', title: '那一页不在画布现在看的时段里', body: '上面「时段」换成「全部分类」再点一次。' }),
+    onPageHidden: () => toast({ tone: 'info', title: '画布上现在没有那一页', body: '上面「菜单」换成排了它的那一份再点一次；后台刚改过的先点「重新同步」。' }),
     blocked: !!dialog,
     // 每份菜单的氛围大图（店主 2026-12-16，docs/EMENU_STUDIO_1216.md 第 3 节）：换了以后裁切回到正中
     onCover: (menuId, a) => change((d) => setMenuCover(d, menuId, { asset: a.id }), `cover.${menuId}`),
@@ -1237,7 +1238,7 @@ function PublishDialog({
 }) {
   const toast = useToast();
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   // 定时发布（8.1.2，GZ27）：现在生效，或定在以后某个时候（这台电脑的时间）
   const [when, setWhen] = useState<'now' | 'later'>('now');
   const [at, setAt] = useState('');
@@ -1253,29 +1254,26 @@ function PublishDialog({
       toast({ tone: 'error', title: '选一个生效的时间' });
       return;
     }
-    setBusy(true);
-    try {
-      // 先把还没存的草稿存上：发布的是存好的那一份
-      if (!(await flush())) {
-        toast({ tone: 'error', title: '草稿没存上，先处理顶上的提示再发布' });
-        return;
-      }
-      const key = uuid();
-      const v = await sendErpOp<StudioVersionView>({
-        key,
-        type: 'studio_publish',
-        url: `/api/studio/${surface}/publish`,
-        body: { clientKey: key, rev: revOf(), note: note.trim(), ...(effectiveAt ? { effectiveAt } : {}) },
-        summary: `${effectiveAt ? '定时发布' : '发布'}：${note.trim()}`.slice(0, 200),
-        staffName,
-      });
-      onDone(v);
-    } catch (e) {
-      if (e instanceof UncertainError) toast({ tone: 'info', title: '发布的结果没有收到', body: '顶上的「结果待确认」里可以查回、按原内容重新提交或作废；不要另发一次。' });
-      else toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    await submit(
+      async () => {
+        // 先把还没存的草稿存上：发布的是存好的那一份
+        if (!(await flush())) {
+          toast({ tone: 'error', title: '草稿没存上，先处理顶上的提示再发布' });
+          return;
+        }
+        const key = uuid();
+        const v = await sendErpOp<StudioVersionView>({
+          key,
+          type: 'studio_publish',
+          url: `/api/studio/${surface}/publish`,
+          body: { clientKey: key, rev: revOf(), note: note.trim(), ...(effectiveAt ? { effectiveAt } : {}) },
+          summary: `${effectiveAt ? '定时发布' : '发布'}：${note.trim()}`.slice(0, 200),
+          staffName,
+        });
+        onDone(v);
+      },
+      () => toast({ tone: 'info', title: '发布的结果没有收到', body: '顶上的「结果待确认」里可以查回、按原内容重新提交或作废；不要另发一次。' }),
+    );
   };
   return (
     <Dialog
@@ -1336,12 +1334,9 @@ function PublishDialog({
         </div>
         <p className="text-[12px] leading-relaxed text-ink-3">发布以后{SHOWN_ON[surface].when}；改坏了在「版本」里一键回到上一版。发布记在操作审计里。</p>
         <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>
-            再看看
-          </Button>
-          <Button variant="primary" loading={busy} disabled={red.length > 0} onClick={() => void go()} data-testid="studio-publish-go">
+          <DialogActions onCancel={onClose} cancelText="再看看" cancelVariant="secondary" loading={busy} disabled={red.length > 0} onClick={() => void go()} data-testid="studio-publish-go">
             {when === 'later' ? '定时发布' : '发布'}
-          </Button>
+          </DialogActions>
         </div>
       </div>
     </Dialog>
@@ -1366,7 +1361,7 @@ function VersionsDialog({
   const toast = useToast();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['studio', 'versions', surface], queryFn: () => api.get<StudioVersionView[]>(`/api/studio/${surface}/versions`) });
-  const [busy, setBusy] = useState<number | null>(null);
+  const { busy, submit } = useKeyedSubmit<number>((e) => toast({ tone: 'error', title: errorMessage(e) }));
   // 还没生效（定时的）或撤销了的一版从没用过：按钮叫「现在就用这一版」
   const neverLive = (v: StudioVersionView) => !!v.cancelledAt || (!!v.effectiveAt && new Date(v.effectiveAt).getTime() > Date.now());
   const rollback = async (v: StudioVersionView) => {
@@ -1374,8 +1369,7 @@ function VersionsDialog({
       ? `现在就用第 ${v.version} 版？会照它马上再发一版（历史都留着）${v.cancelledAt ? '' : '；原来定的时间到了也照样换成它，不想要就再撤销定时'}。`
       : `回到第 ${v.version} 版？会照第 ${v.version} 版再发一版（历史都留着）：${SHOWN_ON[surface].when}。`;
     if (!window.confirm(ask)) return;
-    setBusy(v.version);
-    try {
+    await submit(v.version, async () => {
       const key = uuid();
       const r = await sendErpOp<StudioVersionView>({
         key,
@@ -1388,11 +1382,7 @@ function VersionsDialog({
       toast({ tone: 'success', title: neverLive(v) ? `照第 ${v.version} 版发成了第 ${r.version} 版，现在就用` : `已回到第 ${v.version} 版（发成第 ${r.version} 版）` });
       void qc.invalidateQueries({ queryKey: ['studio'] });
       if (surface === 'emenu') announce('studio');
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(null);
-    }
+    });
   };
   const cancel = async (v: StudioVersionView) => {
     if (!window.confirm(`撤销第 ${v.version} 版的定时发布？撤了以后这一版不会生效（记录留着）。`)) return;

@@ -2,7 +2,7 @@
 // 变更单生效（合同升版）以后自然按新的一版算。每一段：计划金额、按条件放开的可付金额、已申请、已付、还能申请多少、为什么现在能付 / 还不能付。
 // 验收登记、质量问题登记、收货（减退货）决定到货、验收、质保三段放不放开。只读，不加锁（新建付款申请时在锁住合同一行以后再算一次）。
 
-import { PAYMENT_STAGES, WARRANTY_BASIS_LABELS, type ContractCategory, type ContractStatus, type PaymentStage } from '@shared/contracts';
+import { PAYMENT_STAGES, WARRANTY_BASIS_LABELS, type ContractCategory, type ContractStatus, type PaymentStage, type ContractDetail } from '@shared/contracts';
 import { formatAmount } from '@shared/money';
 import {
   REQUEST_OPEN_STATUSES,
@@ -11,7 +11,6 @@ import {
   type AcceptanceView,
   type ContractPaymentPlan,
   type PayMode,
-  type PaymentRequestStatus,
   type PlanRequestBrief,
   type QualityIssueView,
   type StagePlan,
@@ -37,24 +36,22 @@ export const requestPaidSql = (db: Db, alias = 'r'): Fragment => db`(
 export const payModeOf = (category: ContractCategory): PayMode => (category === 'purchase' ? 'ap' : 'direct');
 
 export async function acceptancesOf(db: Db, contractId: number): Promise<AcceptanceView[]> {
-  const rows = await db<AcceptanceView[]>`
+  return db<AcceptanceView[]>`
     SELECT a.id, a.accepted_on, a.result, a.signer, a.note, cb.display_name AS created_by_name, a.created_at,
            a.voided_at, vb.display_name AS voided_by_name, a.void_reason, a.items
     FROM contract_acceptances a JOIN staff cb ON cb.id = a.created_by LEFT JOIN staff vb ON vb.id = a.voided_by
     WHERE a.contract_id = ${contractId}
     ORDER BY a.accepted_on DESC, a.id DESC`;
-  return rows.map((r) => ({ ...r, id: Number(r.id) }));
 }
 
 export async function qualityIssuesOf(db: Db, contractId: number): Promise<QualityIssueView[]> {
-  const rows = await db<QualityIssueView[]>`
+  return db<QualityIssueView[]>`
     SELECT q.id, q.found_on, q.description, q.status, q.resolved_on, q.resolution, rb.display_name AS resolved_by_name,
            q.void_reason, vb.display_name AS voided_by_name, cb.display_name AS created_by_name, q.created_at
     FROM contract_quality_issues q JOIN staff cb ON cb.id = q.created_by
     LEFT JOIN staff rb ON rb.id = q.resolved_by LEFT JOIN staff vb ON vb.id = q.voided_by
     WHERE q.contract_id = ${contractId}
     ORDER BY (q.status = 'open') DESC, q.found_on DESC, q.id DESC`;
-  return rows.map((r) => ({ ...r, id: Number(r.id) }));
 }
 
 /** 采购合同挂的采购单上，已生效的收货金额减去生效的退货、最后一次到货日 */
@@ -70,23 +67,13 @@ export async function contractReceipts(db: Db, contractId: number): Promise<{ re
   return { receivedCents: Math.max(0, Number(r!.receivedCents) - Number(r!.returnedCents)), lastDeliveryDate: r!.lastDate };
 }
 
-interface RequestAgg {
-  id: number;
-  requestNo: string;
-  stage: PaymentStage;
-  status: PaymentRequestStatus;
-  amountCents: number;
-  paidCents: number;
-  early: boolean;
-  expectedDate: string;
-}
+type RequestAgg = PlanRequestBrief & { stage: PaymentStage };
 
 async function stageRequests(db: Db, contractId: number): Promise<RequestAgg[]> {
-  const rows = await db<RequestAgg[]>`
+  return db<RequestAgg[]>`
     SELECT r.id, r.request_no, r.stage, r.status, r.amount_cents, ${requestPaidSql(db)} AS paid_cents, r.early, r.expected_date
     FROM payment_requests r WHERE r.contract_id = ${contractId} AND r.status <> 'voided'
     ORDER BY r.id`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), amountCents: Number(r.amountCents), paidCents: Number(r.paidCents) }));
 }
 
 /**
@@ -100,22 +87,10 @@ export async function contractPlan(
   excludeGfDocId = 0,
 ): Promise<ContractPaymentPlan & { oaLinked: boolean; oaLimitCents: number; performanceStart: string | null; unallocatedCents: number }> {
   const [c] = await db<
-    {
-      id: number;
-      contractNo: string;
-      title: string;
-      category: ContractCategory;
-      status: ContractStatus;
-      supplierId: number | null;
-      supplierName: string | null;
-      counterparty: string;
-      departmentId: number | null;
-      totalCents: number;
-      currentVersion: number;
+    (Pick<ContractDetail, 'id' | 'contractNo' | 'title' | 'category' | 'status' | 'supplierId' | 'supplierName' | 'counterparty' | 'departmentId' | 'totalCents' | 'currentVersion' | 'signedOn'> & {
       currentRevisionId: number | null;
-      signedOn: string | null;
       draft: unknown;
-    }[]
+    })[]
   >`
     SELECT c.id, c.contract_no, c.title, c.category, c.status, c.supplier_id, s.name AS supplier_name, c.counterparty, c.department_id,
            c.total_cents, c.current_version, c.current_revision_id, c.signed_on, c.draft
@@ -248,15 +223,7 @@ export async function contractPlan(
     const open = same.some((x) => x.reserved > 0) || mine.some((r) => REQUEST_OPEN_STATUSES.includes(r.status));
     const lastEnded = mine.length > 0 && mine[mine.length - 1]!.status === 'ended';
     const done = plannedCents === 0 || paidCents >= plannedCents || (!open && lastEnded);
-    const requests: PlanRequestBrief[] = mine.map((r) => ({
-      id: r.id,
-      requestNo: r.requestNo,
-      status: r.status,
-      amountCents: r.amountCents,
-      paidCents: r.paidCents,
-      early: r.early,
-      expectedDate: r.expectedDate,
-    }));
+    const requests: PlanRequestBrief[] = mine.map(({ stage: _s, ...r }) => r);
     return {
       stage,
       percentBp: term?.percentBp ?? 0,

@@ -18,6 +18,7 @@ import { centsToInput, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { useSaving } from './useSaving';
 
 /** 新加的偏好字段的编号：f + 时刻（小写字母与数字，改名不丢值） */
 const newKey = () => `f${Date.now().toString(36)}`;
@@ -69,8 +70,7 @@ export function GuestRulesCard() {
   const [stayHours, setStayHours] = useState('');
   const [amount, setAmount] = useState('');
   const [notify, setNotify] = useState<RiskNotifyLevel>('page');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   useEffect(() => {
     const r = rules.data;
     if (!r) return;
@@ -85,10 +85,8 @@ export function GuestRulesCard() {
   }, [rules.data]);
 
   const int = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s.trim()) : NaN);
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const amountCents = parseYuan(amount.trim() || '0');
       const body = {
         categories: categories.map((c) => c.trim()),
@@ -100,12 +98,7 @@ export function GuestRulesCard() {
       if ([body.crowd.streak, body.crowd.areaMax, body.risk.stayHours, body.risk.amountCents].some((n) => Number.isNaN(n))) throw new Error('阈值要填 0 或正整数（金额按元填）');
       qc.setQueryData(['frontdesk', 'guest-rules'], await api.put<GuestRules>('/api/frontdesk/guest-rules', body));
       toast({ tone: 'success', title: '客人与提醒的设置已保存' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Card className="p-5" data-testid="guest-rules-card">

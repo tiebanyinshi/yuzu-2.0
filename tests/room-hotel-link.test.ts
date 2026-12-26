@@ -9,19 +9,19 @@
 
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
+import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { FeeConvertPreview } from '../src/shared/room-fee-convert';
 import type { RoomsAdmin } from '../src/shared/rooms';
 import type { SpaceBatchResult, SpaceLedger } from '../src/shared/spaces';
 import { api, setup, type TestContext } from './helpers';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
-const spaceId: Record<string, number> = {};
+const { spaceId, board } = roomKit(() => ctx);
 const typeId: Record<'合成小房间' | '合成大房间' | '合成钟点', number> = { 合成小房间: 0, 合成大房间: 0, 合成钟点: 0 };
 
 const admin = async () => (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
 const ledger = async () => (await api<SpaceLedger>(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body;
-const board = async () => (await api<RoomCenterBoard>(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body;
 const err = (r: { body: unknown }) => (r.body as { error?: { code: string; message: string } }).error;
 const cat = async (name: string) => (await admin()).categories.find((c) => c.name === name)!;
 const hotelRoom = async (roomNo: string) => (await admin()).hotel.rooms.find((r) => r.roomNo === roomNo);
@@ -59,13 +59,7 @@ beforeAll(async () => {
     'L3,H,H393,客房,2,合成客房 H393,,,',
     'L3,M,M391,足浴,2,合成足浴 M391,,,',
   ].join('\r\n');
-  for (const [kind, csv] of [
-    ['zones', zones],
-    ['spaces', spaces],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
+  await importSpaces(ctx, { zones: zones, spaces: spaces });
   for (const s of (await ledger()).spaces) spaceId[s.code] = s.id;
   // H391、H392 有客房房间（小房间），H393 只有空间
   for (const code of ['H391', 'H392']) {

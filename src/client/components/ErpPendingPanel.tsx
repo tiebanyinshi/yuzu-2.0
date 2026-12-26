@@ -62,8 +62,18 @@ const REF_OBJECT: Partial<Record<ErpOpType, string>> = {
   // 部门自己的东西（迁移 1083）：返回那条虚拟资产、那张退库申请
   virtual_asset: 'asset',
   dept_return: 'deptReturn',
+  // 部门盘点（迁移 1108）：返回那次盘点
+  stock_count: 'count',
   // 申请后终止（迁移 1085）：返回那张需求单的终止情况
   request_stop: 'stops',
+  // 部门入库（迁移 1114）：返回那张登记
+  dept_inbound: 'inbound',
+  // 小仓的位置（迁移 1104）：返回这个小仓的位置
+  dept_place: 'places',
+  // 库存单据（部门资产页上直接填的）：返回那张单
+  inv_doc: 'doc',
+  // 入库价格差（迁移 1112）：返回那张收货单
+  receipt_price: 'doc',
   // 新建巡场场所（8.0.9）：返回那个场所
   patrol_point: 'point',
   // 布草单据（8.0.20）：返回那张单
@@ -93,6 +103,8 @@ const REF_OBJECT: Partial<Record<ErpOpType, string>> = {
   member_card: 'card',
   // 会员体系收尾（v0.7.26）：退储值返回那张退储值单，停用 / 启用返回那位会员，合并返回那张合并单
   member_refund: 'refund',
+  // 退储值审批：每一步都返回那张申请单
+  refund_request: 'request',
   member_merge: 'merge',
   // 生成礼品卡（8.1.40）：返回那一批
   gift_card_batch: 'batch',
@@ -118,6 +130,9 @@ const REF_NUMBER: Partial<Record<ErpOpType, string>> = {
   // 成本卡（迁移 883）：删除成本卡、删除原料返回那一个的编号，转交返回那一条转交记录的编号
   gf_advance: 'id',
   gf_create: 'docId',
+  // 设部门最低数量返回那样物料，库管下单返回那张采购单（迁移 1120）
+  dept_minimum: 'materialId',
+  keeper_order: 'poId',
   cost_card_void: 'id',
   cost_item_delete: 'id',
   cost_card_send: 'id',
@@ -155,12 +170,16 @@ const REF_NUMBER: Partial<Record<ErpOpType, string>> = {
   // 硬件连接（v0.7.21）：登记设备返回那台设备，打印任务返回那个任务
   device_create: 'id',
   device_job: 'id',
+  // 出单机配置表导入（迁移 1094）：返回这次导入的审计记录编号
+  device_config: 'id',
   doc_print: 'id',
   coupon_issue: 'issueId',
   // 签赠发放（8.1.9）：返回那条发券记录
   gift_issue: 'issueId',
   // 手动调整会员档阶（v0.7.23）：返回那位会员的等级卡
   grade_adjust: 'memberId',
+  // 退储值每日核对：返回那条核对记录
+  refund_check: 'checkId',
   member_status: 'memberId',
   // 消费密码（收银台改版 ⑦）：设 / 改、取消都返回那位会员的密码状态
   member_pay_pin: 'memberId',
@@ -179,6 +198,9 @@ const REF_NUMBER: Partial<Record<ErpOpType, string>> = {
   member_card_return: 'memberId',
   // 采购商城 V1.1 主数据维护（供应商编辑/启停、物料编辑/启停、批量改分类）：返回受影响的主键 id
   shop_master: 'id',
+  // 部门资产 A 线：分类的增改、导入、归类返回那条审计记录的编号；SKU 返回那样物料
+  material_category: 'opId',
+  material_save: 'id',
   // 8.1.51 商城试点：记方案、补资料重提都返回那张需求单
   mall_quote: 'id',
   mall_resubmit: 'id',

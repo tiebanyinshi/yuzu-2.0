@@ -42,10 +42,11 @@ import { lockCardBindings } from '../lib/card-bindings';
 import { ctxOf, type Deps } from '../lib/context';
 import { AppError, conflict, notFound } from '../lib/errors';
 import { sharedKeyMatcher } from '../lib/http-kit';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId, runInStore } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { businessDate, setTxTimeouts, wakeMasterTagLogWatchers, withMasterCardSyncLock } from './frontdesk/index';
+import { businessDate, wakeMasterTagLogWatchers, withMasterCardSyncLock } from './frontdesk/index';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const DoorsInput = z.object({ codes: z.array(z.string().trim().min(1).max(16)).max(1000, '一次最多问 1000 个柜门') });
@@ -164,13 +165,11 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     if (!tag) throw notFound('没有这个柜子');
     const result = await controller.open(tag.code);
     const ctx = ctxOf(req);
-    await writeAudit(sql, {
-      staffId: ctx.actor.id,
+    await auditOp(sql, ctx, {
       action: 'locker_opened',
       targetType: 'hand_tag',
       targetId: id,
       detail: { code: tag.code, reason, driver: controller.info.driver, opened: result.opened, uncertain: result.uncertain, message: result.message },
-      ip: ctx.ip,
     });
     return result;
   });
@@ -198,8 +197,7 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     const out = await withMasterCardSyncLock(sql, store, id, async (conn) => {
       // ① 写卡前短事务锁住芯片号绑定与该万能卡行，核对仍为在用且当前绑定芯片号就是 uid；
       // 提交后会话级咨询锁仍保持，阻止写卡期间换绑/解绑/停用/删除把旧芯片号释放给客人手牌（PR #938 审查 P1）
-      const master = await conn.begin(async (tx) => {
-        await setTxTimeouts(tx);
+      const master = await withTx(conn, async (tx) => {
         await lockCardBindings(tx);
         const [row] = await tx<{ id: number; code: string; name: string; cardUid: string | null; active: boolean; holderName: string | null }[]>`
           SELECT m.id, m.code, m.name, m.card_uid, m.active, s.display_name AS holder_name
@@ -218,8 +216,7 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
       const logResult = result.ok ? 'ok' : result.uncertain ? 'uncertain' : 'failed';
       const logSource = controller.info.driver === 'mock' ? 'mock' : 'web';
       // ③ 写卡结束后短事务追加独立日志与审计
-      await conn.begin(async (tx) => {
-        await setTxTimeouts(tx);
+      await withTx(conn, async (tx) => {
         const bDate = await businessDate(tx, deps, new Date());
         await tx`
           INSERT INTO master_tag_logs (
@@ -230,8 +227,7 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
             ${logSource}, ${logResult}, ${reason}, ${ctx.actor.id}, ${master.holderName ?? ''}, ${bDate},
             ${tx.json({ driver: controller.info.driver, bridgeUid: result.uid !== uid ? result.uid : null, message: result.message } as never)}
           )`;
-        await writeAudit(tx, {
-          staffId: ctx.actor.id,
+        await auditOp(tx, ctx, {
           action: 'master_tag_card_synced',
           targetType: 'master_hand_tag',
           targetId: id,
@@ -245,7 +241,6 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
             uncertain: result.uncertain,
             message: result.message,
           },
-          ip: ctx.ip,
         });
       });
       return { ...result, code: master.code };
@@ -263,8 +258,7 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     if (!tag) throw notFound('没有这个柜子');
     const result = await controller.writeCard(tag.code, uid);
     const ctx = ctxOf(req);
-    await writeAudit(sql, {
-      staffId: ctx.actor.id,
+    await auditOp(sql, ctx, {
       action: 'locker_card_written',
       targetType: 'hand_tag',
       targetId: id,
@@ -279,7 +273,6 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
         uncertain: result.uncertain,
         message: result.message,
       },
-      ip: ctx.ip,
     });
     // 这张卡的芯片号绑的是哪张手牌：没绑、绑在别的牌上的，页面提示去后台「手牌」绑（不自动改绑，GK6）
     return { ...result, code: tag.code, boundTag: await tagByUid(uid) };
@@ -291,8 +284,7 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     const result = await controller.clearCard(uid);
     const tag = await tagByUid(uid);
     const ctx = ctxOf(req);
-    await writeAudit(sql, {
-      staffId: ctx.actor.id,
+    await auditOp(sql, ctx, {
       action: 'locker_card_cleared',
       targetType: 'hand_tag',
       targetId: tag?.id,
@@ -306,7 +298,6 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
         uncertain: result.uncertain,
         message: result.message,
       },
-      ip: ctx.ip,
     });
     return result;
   });
@@ -330,12 +321,10 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     requireSelect();
     const result = await controller.selectOpen(no);
     const ctx = ctxOf(req);
-    await writeAudit(sql, {
-      staffId: ctx.actor.id,
+    await auditOp(sql, ctx, {
       action: 'locker_select_opened',
       targetType: 'locker_select',
       detail: { no, reason, driver: controller.info.driver, ok: result.ok, uncertain: result.uncertain, message: result.message },
-      ip: ctx.ip,
     });
     return result;
   });
@@ -353,13 +342,11 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     const result = await controller.selectRelease(no, uid);
     if (reserve === 'reserved' && !result.uncertain) await restoreTag(sql, holder!.tagId, note);
     const ctx = ctxOf(req);
-    await writeAudit(sql, {
-      staffId: ctx.actor.id,
+    await auditOp(sql, ctx, {
       action: 'locker_select_released',
       targetType: holder ? 'hand_tag' : 'locker_select',
       targetId: holder?.tagId,
       detail: { no, uid, code: holder?.code ?? null, reason, driver: controller.info.driver, ok: result.ok, uncertain: result.uncertain, message: result.message },
-      ip: ctx.ip,
     });
     return result;
   });

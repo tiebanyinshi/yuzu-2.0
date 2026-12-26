@@ -4,7 +4,7 @@
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
+import { CircleCheck, FileSearch, FileUp } from 'lucide-react';
 import { formatYuan } from '@shared/money';
 import {
   formatTaxRate,
@@ -17,14 +17,13 @@ import {
   type ShopSkuImportPreview,
   type ShopSkuImportResult,
 } from '@shared/shop';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { useSession } from '../../lib/session';
-import { useTableImport } from '../../lib/useTableImport';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { api } from '../../lib/api';
+import { formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Notice } from '../../components/ui';
+import { DialogActions } from '../inventory/formParts';
+import { fileBody, ImportFilePicker, SheetLink, useErpTableImport } from '../inventory/importParts';
 
 const TEMPLATE_URL = '/api/erp/shop/sku-imports/template';
 
@@ -43,45 +42,28 @@ export function SkuImportButton() {
 function SkuImportDialog({ onClose }: { onClose: () => void }) {
   const toast = useToast();
   const qc = useQueryClient();
-  const session = useSession();
-  const { file, preview, busy, setBusy, error, setError, reset, choose, runPreview } = useTableImport<ShopSkuImportPreview>();
+  const { file, preview, busy, error, pending, choose, runPreview, apply: write } = useErpTableImport<ShopSkuImportPreview>({ types: ['mall_sku_import'], place: ' SKU 维护上方' });
   const [submit, setSubmit] = useState(false);
   const [result, setResult] = useState<ShopSkuImportResult | null>(null);
-  const pending = useErpPending(['mall_sku_import']);
   const history = useQuery({ queryKey: ['shop', 'sku-imports'], queryFn: () => api.get<ShopSkuImportResult[]>('/api/erp/shop/sku-imports') });
-  const body = (overwrite = false) => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding, overwrite });
+  const body = (overwrite = false) => ({ ...fileBody(file!), encoding: file!.encoding, overwrite });
   const preview$ = (overwrite = false) => runPreview(() => api.post<ShopSkuImportPreview>('/api/erp/shop/sku-imports/preview', body(overwrite)));
   const work = preview ? preview.ready.length + preview.updates.length : 0;
 
   const apply = async () => {
     if (!file || !preview) return;
-    if (pending.length > 0) return setError('上一次导入结果待确认：请先在 SKU 维护上方查回、按原内容重新提交或作废');
-    const clientKey = uuid();
-    setBusy('apply');
-    setError(null);
-    try {
-      const r = await sendErpOp<{ import: ShopSkuImportResult; replayed: boolean }>({
-        key: clientKey,
-        type: 'mall_sku_import',
-        url: '/api/erp/shop/sku-imports',
-        body: { ...body(preview.overwrite), clientKey, submit },
-        summary: `商城 SKU · ${file.fileName} · ${preview.rowCount} 行${submit ? '（一并提交审核）' : ''}`,
-        staffName: session.staff.displayName,
-      });
-      await qc.invalidateQueries({ queryKey: ['shop'] });
-      toast({ tone: 'success', title: r.replayed ? '这个文件之前已经导入过' : `已建 ${r.import.createdCount} 条 SKU${r.import.submitted ? '，已提交审核' : '（草稿）'}`, body: r.import.fileName });
-      reset();
-      setResult(r.import);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '导入结果待确认', body: '已记在本机：请在 SKU 维护上方查回、按原内容重新提交或作废，不要改了文件再导入。' });
-        reset();
-        onClose();
-      } else if (e instanceof ErpPendingStoreError) setError(`${e.message} 文件较大时也可以拆成几份分批导入。`);
-      else setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    await write<{ import: ShopSkuImportResult; replayed: boolean }>({
+      type: 'mall_sku_import',
+      url: '/api/erp/shop/sku-imports',
+      body: { ...body(preview.overwrite), submit },
+      summary: `商城 SKU · ${file.fileName} · ${preview.rowCount} 行${submit ? '（一并提交审核）' : ''}`,
+      ok: async (r) => {
+        await qc.invalidateQueries({ queryKey: ['shop'] });
+        toast({ tone: 'success', title: r.replayed ? '这个文件之前已经导入过' : `已建 ${r.import.createdCount} 条 SKU${r.import.submitted ? '，已提交审核' : '（草稿）'}`, body: r.import.fileName });
+        setResult(r.import);
+      },
+      onUnsure: onClose,
+    });
   };
 
   return (
@@ -91,60 +73,45 @@ function SkuImportDialog({ onClose }: { onClose: () => void }) {
       title="批量导入 SKU"
       width="max-w-3xl"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            关闭
-          </Button>
-          <Button
-            variant="primary"
-            disabled={!preview || work === 0 || !!preview.duplicateOf || pending.length > 0}
-            loading={busy === 'apply'}
-            icon={<CircleCheck className="size-4" />}
-            onClick={() => void apply()}
-            data-testid="shop-sku-import-apply"
-          >
-            {!preview || work === 0
+        <DialogActions
+          onCancel={onClose}
+          cancelLabel="关闭"
+          keepCancel
+          busy={busy === 'apply'}
+          disabled={!preview || work === 0 || !!preview.duplicateOf || pending.length > 0}
+          icon={<CircleCheck className="size-4" />}
+          onConfirm={apply}
+          testId="shop-sku-import-apply"
+          confirmLabel={
+            !preview || work === 0
               ? '写入'
               : preview.updates.length > 0
                 ? `建 ${preview.ready.length} 条、覆盖 ${preview.updates.length} 条`
-                : `建 ${preview.ready.length} 条 SKU${submit ? '并提交审核' : ''}`}
-          </Button>
-        </>
+                : `建 ${preview.ready.length} 条 SKU${submit ? '并提交审核' : ''}`
+          }
+        />
       }
     >
       <div className="space-y-3" data-testid="shop-sku-import">
         <div className="flex flex-wrap items-center gap-3">
-          <a
-            href={TEMPLATE_URL}
-            download="商城SKU导入模板.xlsx"
-            className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
-            data-testid="shop-sku-import-template"
-          >
-            <Download className="size-4" />
-            下载模板
-          </a>
+          <SheetLink href={TEMPLATE_URL} download="商城SKU导入模板.xlsx" testId="shop-sku-import-template" />
           <span className="text-[12.5px] text-ink-3">带两行示例，导入前删掉</span>
         </div>
         <p className="text-[12.5px] leading-relaxed text-ink-3">
           列：{SHOP_SKU_IMPORT_COLUMNS.join('、')}。{SHOP_SKU_IMPORT_REQUIRED.join('、')}必填，物料、供应商写编码或名称（编码优先）。税率写 13 或 13%（空着按 13%），起订量空着按 1、交期空着按 3
           天、运费空着按包邮；有效期写 2026-12-31；适用门店写门店名称或编码，几家用「、」隔开，空着 = 全部门店。SKU 编码已有的，预览后会问你要不要覆盖。一份最多 {SHOP_SKU_IMPORT_MAX_ROWS} 行。
         </p>
-        <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
-          <FileUp className="size-5 text-ink-3" />
-          <span className="font-semibold">{file ? `${file.fileName}（${file.encoding}）` : '选择 CSV 或 Excel 文件'}</span>
-          <input
-            type="file"
-            accept=".csv,.xlsx,text/csv"
-            className="sr-only"
-            aria-label="选择 SKU 导入文件"
-            disabled={busy === 'preview' || busy === 'apply'}
-            onChange={(e) => {
-              setResult(null);
-              void choose(e.target.files?.[0]);
-            }}
-            data-testid="shop-sku-import-file"
-          />
-        </label>
+        <ImportFilePicker
+          file={file}
+          busy={busy}
+          onPick={(f) => {
+            setResult(null);
+            return choose(f);
+          }}
+          label="选择 SKU 导入文件"
+          csvFirst
+          testId="shop-sku-import-file"
+        />
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" disabled={!file} loading={busy === 'preview'} icon={<FileSearch className="size-4" />} onClick={() => void preview$()} data-testid="shop-sku-import-preview">
             预览

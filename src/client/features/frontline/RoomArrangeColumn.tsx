@@ -398,7 +398,7 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
                 onClick={() => p.onVip!(!r.vip)}
                 className={cn(
                   'tap relative inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-semibold transition-colors',
-                  r.vip ? 'border-ember bg-ember-soft text-ember' : 'border-line bg-paper text-ink-3 hover:border-line-strong hover:text-ink',
+                  r.vip ? 'border-ember bg-ember-soft text-ember-deep' : 'border-line bg-paper text-ink-3 hover:border-line-strong hover:text-ink',
                 )}
                 data-testid={`arrange-vip-${n}`}
               >

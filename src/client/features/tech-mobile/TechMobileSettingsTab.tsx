@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
 import type { TechMobileSettings } from '@shared/tech-mobile';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, SectionTitle } from '../../components/ui';
 
@@ -46,7 +47,7 @@ export function TechMobileSettingsTab({ settings }: { settings: TechMobileSettin
   const qc = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState<TechMobileSettings>(settings);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, submit } = useSubmit((e) => toast({ tone: 'error', title: '保存设置失败', body: errorMessage(e) }));
 
   useEffect(() => {
     setDraft(settings);
@@ -55,16 +56,11 @@ export function TechMobileSettingsTab({ settings }: { settings: TechMobileSettin
   const dirty = SWITCH_ITEMS.some((it) => draft[it.key] !== settings[it.key]);
 
   async function save() {
-    setSaving(true);
-    try {
+    await submit(async () => {
       await api.put('/api/admin/tech-mobile/settings', draft);
       toast({ tone: 'success', title: '技师手机端设置已保存' });
       void qc.invalidateQueries({ queryKey: ['tech-mobile'] });
-    } catch (e) {
-      toast({ tone: 'error', title: '保存设置失败', body: errorMessage(e) });
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (

@@ -5,11 +5,13 @@
 //     原样重发就会用别人的登录发出去（Codex 安全审查 713ae22）。伪造的记录最多让人查一个不是自己的编号、作废一个没用过的编号。
 //   · 有没确认的记录时，新建按钮、执行按钮锁住。
 
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Ban, Search } from 'lucide-react';
 import type { OaOpState } from '@shared/oa-approval';
 import { api, errorMessage, isRejected } from '../../lib/api';
+import { useKeyedSubmit } from '../../lib/useSubmit';
+import { createKeyedList } from '../../lib/localList';
 import { useSession } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
@@ -29,86 +31,17 @@ interface Rec {
 
 const STORE = 'yuzu.oaApprovalOps.v2';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const listeners = new Set<() => void>();
-let cachedRaw: string | null | undefined;
-let cached: Rec[] = [];
-/** 本页第一次提交、还在等回答的编号：请求没返回以前不算「没收到结果」，不列、按钮也不锁（同 lib/localOps.ts 的 inFlight） */
-const inFlight = new Set<string>();
-let flightVersion = 0;
-let shownFrom: Rec[] | null = null;
-let shownVersion = -1;
-let shown: Rec[] = [];
-
-/** 列出来的：本机记录去掉本页正在第一次提交的（useSyncExternalStore 要求没变时返回同一个数组） */
-function readShown(): Rec[] {
-  const all = readAll();
-  if (all !== shownFrom || flightVersion !== shownVersion) {
-    shownFrom = all;
-    shownVersion = flightVersion;
-    shown = all.filter((r) => !inFlight.has(r.key));
-  }
-  return shown;
-}
-const flying = (key: string, on: boolean) => {
-  if (on) inFlight.add(key);
-  else inFlight.delete(key);
-  flightVersion += 1;
-  listeners.forEach((l) => l());
+// 只认封闭格式：编号是 UUID、类型是这两种（本机存储谁都能改）
+const isRec = (v: unknown): v is Rec => {
+  const r = v as Rec;
+  return !!r && typeof r.key === 'string' && UUID.test(r.key) && (r.kind === 'template' || r.kind === 'overwrite') && Number.isInteger(r.staffId);
 };
-
-function readAll(): Rec[] {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(STORE);
-  } catch {
-    raw = null;
-  }
-  if (raw === cachedRaw) return cached;
-  cachedRaw = raw;
-  try {
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    // 只认封闭格式：编号是 UUID、类型是这两种（本机存储谁都能改）
-    cached = Array.isArray(parsed)
-      ? (parsed as Rec[]).filter((r) => r && typeof r.key === 'string' && UUID.test(r.key) && (r.kind === 'template' || r.kind === 'overwrite') && Number.isInteger(r.staffId))
-      : [];
-  } catch {
-    cached = [];
-  }
-  return cached;
-}
-
-function persist(list: Rec[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(STORE);
-    else localStorage.setItem(STORE, raw);
-    return localStorage.getItem(STORE) === raw;
-  } catch {
-    return false;
-  } finally {
-    listeners.forEach((l) => l());
-  }
-}
-
-const remove = (key: string) => {
-  const list = readAll();
-  if (list.some((r) => r.key === key)) persist(list.filter((r) => r.key !== key));
-};
-
-const subscribe = (l: () => void) => {
-  listeners.add(l);
-  const onStorage = (e: StorageEvent) => e.key === STORE && l();
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(l);
-    window.removeEventListener('storage', onStorage);
-  };
-};
+const { readAll, persist, remove, hide, useShown } = createKeyedList(STORE, isRec);
 
 /** 本人这一种还没确认的记录 */
 export function useOaOps(kind: OaOpKind): Rec[] {
   const me = useSession().staff.id;
-  const all = useSyncExternalStore(subscribe, readShown, readShown);
+  const all = useShown();
   return useMemo(() => all.filter((r) => r.staffId === me && r.kind === kind), [all, me, kind]);
 }
 
@@ -117,7 +50,7 @@ export function useOaOp() {
   const me = useSession().staff.id;
   return useCallback(
     async <T,>(kind: OaOpKind, key: string, payload: object): Promise<T> => {
-      flying(key, true);
+      hide(key, true);
       try {
         if (!persist([...readAll().filter((r) => r.key !== key), { key, kind, staffId: me, createdAt: new Date().toISOString() }]))
           throw new Error('本机浏览器保存不了这次操作的记录（存储空间已满或被禁用），为防止结果不明，这次没有提交。请清理浏览器数据或换一台电脑。');
@@ -128,7 +61,7 @@ export function useOaOp() {
         if (isRejected(e)) remove(key);
         throw e;
       } finally {
-        flying(key, false);
+        hide(key, false);
       }
     },
     [me],
@@ -140,7 +73,7 @@ export function OaOpsPanel({ kind, invalidate }: { kind: OaOpKind; invalidate: r
   const list = useOaOps(kind);
   const qc = useQueryClient();
   const toast = useToast();
-  const [busy, setBusy] = useState<string | null>(null);
+  const { busy, submit } = useKeyedSubmit<string>((e) => toast({ tone: 'error', title: '还是没确认', body: errorMessage(e) }));
   const [unknown, setUnknown] = useState<Record<string, boolean>>({});
   if (!list.length) return null;
   const settle = (r: Rec, s: OaOpState) => {
@@ -153,17 +86,11 @@ export function OaOpsPanel({ kind, invalidate }: { kind: OaOpKind; invalidate: r
     toast({ tone: 'success', title: s.state === 'done' ? '已确认：这一笔已经生效' : '已确认作废：这一笔不会再生效，可以重新提交' });
     for (const k of invalidate) void qc.invalidateQueries({ queryKey: k });
   };
-  const run = async (r: Rec, abandon: boolean) => {
-    setBusy(r.key);
-    try {
+  const run = (r: Rec, abandon: boolean) =>
+    submit(r.key, async () => {
       const url = `${OPS_URL[r.kind]}/${r.key}`;
       settle(r, abandon ? await api.post<OaOpState>(`${url}/abandon`, {}) : await api.get<OaOpState>(url));
-    } catch (e) {
-      toast({ tone: 'error', title: '还是没确认', body: errorMessage(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
   return (
     <Notice tone="warning" title="有操作没收到结果：先查回或确认作废，确认以后才能提交新的" data-testid="oa-pending-ops">
       <ul className="mt-1 space-y-1.5">

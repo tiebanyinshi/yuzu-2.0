@@ -8,21 +8,24 @@ import { CircleCheck, ClipboardCheck, FilePlus2, TriangleAlert } from 'lucide-re
 import { PAYMENT_STAGE_LABELS, WARRANTY_BASIS_LABELS, formatPercentBp, type ContractDetail } from '@shared/contracts';
 import { formatAmount } from '@shared/money';
 import { ACCEPTANCE_RESULT_LABELS, QUALITY_STATUS_LABELS, type AcceptanceResult, type QualityIssueView } from '@shared/payments';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { errorMessage } from '../../lib/api';
+import { useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Notice, Select, Skeleton, Textarea } from '../../components/ui';
 import { useErpAccess } from '../erp/access';
 import { RequestStatusBadge } from './parts';
 import { useInvalidatePayments, usePaymentPlan } from './queries';
+import { DialogActions, TextField } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { usePlainAction } from '../approvals/docActions';
 
 type DialogState =
   | { kind: 'acceptance' }
@@ -34,34 +37,15 @@ type DialogState =
 
 export function ContractPaymentCard({ c }: { c: ContractDetail }) {
   const can = useCan();
-  const toast = useToast();
   const navigate = useNavigate();
   const access = useErpAccess();
   const invalidate = useInvalidatePayments();
   const q = usePaymentPlan(c.id, 'contracts');
   const [dialog, setDialog] = useState<DialogState>(null);
-  const [busy, setBusy] = useState(false);
+  const { run, busy } = usePlainAction(c.contractNo, { again: '再做一次不会重复', onOk: () => setDialog(null), onSettled: invalidate });
   const manage = can('contract.manage');
   const canRequest = can('payment.request') && access.modules.includes('payments');
   const signed = ['signed', 'archived', 'terminated'].includes(c.status);
-
-  const post = async (url: string, body: unknown, success: string) => {
-    setBusy(true);
-    try {
-      await api.post(url, body);
-      toast({ tone: 'success', title: success, body: c.contractNo });
-      setDialog(null);
-    } catch (e) {
-      toast({
-        tone: 'error',
-        title: e instanceof UncertainError ? `没收到结果：${errorMessage(e)}` : errorMessage(e),
-        body: e instanceof UncertainError ? '刷新后看状态；再做一次不会重复' : c.contractNo,
-      });
-    } finally {
-      setBusy(false);
-      await invalidate();
-    }
-  };
 
   if (q.isPending) return <Skeleton className="h-48" />;
   if (q.error) return <Notice tone="error" title={errorMessage(q.error)} />;
@@ -274,29 +258,29 @@ export function ContractPaymentCard({ c }: { c: ContractDetail }) {
       <ResolveDialog
         open={dialog?.kind === 'issue-resolve'}
         issue={dialog?.kind === 'issue-resolve' ? dialog.issue : null}
-        busy={busy}
+        busy={!!busy}
         onClose={() => setDialog(null)}
-        onConfirm={(body) => dialog?.kind === 'issue-resolve' && void post(`/api/erp/contracts/quality-issues/${dialog.issue.id}/resolve`, body, '质量问题已标记处理')}
+        onConfirm={(body) => dialog?.kind === 'issue-resolve' && void run(dialog.kind, `/api/erp/contracts/quality-issues/${dialog.issue.id}/resolve`, body, '质量问题已标记处理')}
       />
       <ReasonDialog
         open={dialog?.kind === 'acceptance-void'}
-        busy={busy}
+        busy={!!busy}
         title={`作废验收登记 ${dialog?.kind === 'acceptance-void' ? dialog.label : ''}`}
         description="登错了才作废；以最近一条没作废的验收登记为准。"
         confirmLabel="确认作废"
         danger
         onClose={() => setDialog(null)}
-        onConfirm={(reason) => dialog?.kind === 'acceptance-void' && void post(`/api/erp/contracts/acceptances/${dialog.id}/void`, { reason }, '验收登记已作废')}
+        onConfirm={(reason) => dialog?.kind === 'acceptance-void' && void run(dialog.kind, `/api/erp/contracts/acceptances/${dialog.id}/void`, { reason }, '验收登记已作废')}
       />
       <ReasonDialog
         open={dialog?.kind === 'issue-void'}
-        busy={busy}
+        busy={!!busy}
         title="作废质量问题登记"
         description="登错了才作废（已处理的不能作废）。"
         confirmLabel="确认作废"
         danger
         onClose={() => setDialog(null)}
-        onConfirm={(reason) => dialog?.kind === 'issue-void' && void post(`/api/erp/contracts/quality-issues/${dialog.issue.id}/void`, { reason }, '质量问题登记已作废')}
+        onConfirm={(reason) => dialog?.kind === 'issue-void' && void run(dialog.kind, `/api/erp/contracts/quality-issues/${dialog.issue.id}/void`, { reason }, '质量问题登记已作废')}
       />
     </Card>
   );
@@ -314,8 +298,7 @@ function AcceptanceDialog({ open, c, onClose, onDone }: { open: boolean; c: Cont
   // 逐条标准（8.0.7 2.5）：合同里写了验收标准的按条打勾，结果跟着算（有一条不合格整次就是不合格）
   const standards = c.content.acceptance.items;
   const [checks, setChecks] = useState<(boolean | null)[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('contract_acceptance', { onClose, onSettled: onDone });
   const url = `/api/erp/contracts/${c.id}/acceptances`;
   const pending = useErpPending(['contract_acceptance']).filter((p) => p.url === url);
   useResetOnOpen(open, () => {
@@ -342,30 +325,14 @@ function AcceptanceDialog({ open, c, onClose, onDone }: { open: boolean; c: Cont
               : null;
   const submit = async () => {
     if (problem) return;
-    setBusy(true);
-    setError(null);
     const items = byItems ? standards.map((item, i) => ({ item, pass: checks[i] === true })) : [];
-    const body = { clientKey: uuid(), acceptedOn, result: effective, signer: signer.trim(), note: note.trim(), items };
-    try {
-      await sendErpOp({
-        key: body.clientKey,
-        type: 'contract_acceptance',
-        url,
-        body,
-        summary: `${c.contractNo} 验收 ${acceptedOn} ${ACCEPTANCE_RESULT_LABELS[effective]}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: `已登记验收（${ACCEPTANCE_RESULT_LABELS[effective]}）`, body: c.contractNo });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'error', title: '验收登记没收到结果', body: '记在付款计划上方的「结果待确认」里，查回或按原内容重新提交' });
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await onDone();
-    }
+    await send({
+      url,
+      body: { acceptedOn, result: effective, signer: signer.trim(), note: note.trim(), items },
+      summary: `${c.contractNo} 验收 ${acceptedOn} ${ACCEPTANCE_RESULT_LABELS[effective]}`,
+      ok: () => toast({ tone: 'success', title: `已登记验收（${ACCEPTANCE_RESULT_LABELS[effective]}）`, body: c.contractNo }),
+      unsure: { tone: 'error', title: '验收登记没收到结果', body: '记在付款计划上方的「结果待确认」里，查回或按原内容重新提交' },
+    });
   };
   return (
     <Dialog
@@ -373,30 +340,17 @@ function AcceptanceDialog({ open, c, onClose, onDone }: { open: boolean; c: Cont
       onClose={busy ? () => {} : onClose}
       title={`登记验收 · ${c.contractNo}`}
       description={`验收标准：${c.content.acceptance.method || '合同里没写'}。合格放开验收段（服务、租赁、其他合同还放开到货段），质保从验收合格日起算的也按它。登记以后不能改，登错了作废。`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void submit()} data-testid="acceptance-confirm">
-            登记验收
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!problem} onConfirm={submit} testId="acceptance-confirm" confirmLabel="登记验收" />}
     >
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="验收日" htmlFor="ac-date">
-          <Input id="ac-date" type="date" value={acceptedOn} max={session.calendarToday} onChange={(e) => setAcceptedOn(e.target.value)} className="h-10" />
-        </Field>
+        <TextField label="验收日" id="ac-date" type="date" value={acceptedOn} onValue={setAcceptedOn} max={session.calendarToday} className="h-10" />
         <Field label="结果" htmlFor="ac-result" hint={byItems ? '按下面逐条的结果' : undefined}>
           <Select id="ac-result" value={effective} disabled={byItems} onChange={(e) => setResult(e.target.value as AcceptanceResult)} data-testid="acceptance-result">
             <option value="pass">合格</option>
             <option value="fail">不合格</option>
           </Select>
         </Field>
-        <Field label="签字人" htmlFor="ac-signer">
-          <Input id="ac-signer" value={signer} maxLength={20} onChange={(e) => setSigner(e.target.value)} className="h-10" data-testid="acceptance-signer" />
-        </Field>
+        <TextField label="签字人" id="ac-signer" value={signer} onValue={setSigner} maxLength={20} className="h-10" data-testid="acceptance-signer" />
         {byItems && (
           <div className="space-y-1.5 sm:col-span-3" data-testid="acceptance-items">
             <p className="text-[12.5px] font-bold text-ink-2">逐条验收{c.content.acceptance.templateName ? `（${c.content.acceptance.templateName}）` : ''}</p>
@@ -439,8 +393,7 @@ function IssueDialog({ open, c, onClose, onDone }: { open: boolean; c: ContractD
   const toast = useToast();
   const [foundOn, setFoundOn] = useState('');
   const [description, setDescription] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('contract_quality', { onClose, onSettled: onDone });
   const url = `/api/erp/contracts/${c.id}/quality-issues`;
   const pending = useErpPending(['contract_quality']).filter((p) => p.url === url);
   useResetOnOpen(open, () => {
@@ -452,22 +405,14 @@ function IssueDialog({ open, c, onClose, onDone }: { open: boolean; c: ContractD
     pending.length > 0 ? '上一条质量问题结果待确认，请先在上方处理' : !foundOn || foundOn > session.calendarToday ? '发现日不能晚于今天' : description.trim().length < 2 ? '请描述问题' : null;
   const submit = async () => {
     if (problem) return;
-    setBusy(true);
-    setError(null);
-    const body = { clientKey: uuid(), foundOn, description: description.trim() };
-    try {
-      await sendErpOp({ key: body.clientKey, type: 'contract_quality', url, body, summary: `${c.contractNo} 质量问题：${body.description.slice(0, 40)}`, staffName: session.staff.displayName });
-      toast({ tone: 'success', title: '已登记质量问题', body: `${c.contractNo}：处理完以前质保金不能付` });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'error', title: '质量问题没收到结果', body: '记在付款计划上方的「结果待确认」里，查回或按原内容重新提交' });
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await onDone();
-    }
+    const body = { foundOn, description: description.trim() };
+    await send({
+      url,
+      body,
+      summary: `${c.contractNo} 质量问题：${body.description.slice(0, 40)}`,
+      ok: () => toast({ tone: 'success', title: '已登记质量问题', body: `${c.contractNo}：处理完以前质保金不能付` }),
+      unsure: { tone: 'error', title: '质量问题没收到结果', body: '记在付款计划上方的「结果待确认」里，查回或按原内容重新提交' },
+    });
   };
   return (
     <Dialog
@@ -475,24 +420,11 @@ function IssueDialog({ open, c, onClose, onDone }: { open: boolean; c: ContractD
       onClose={busy ? () => {} : onClose}
       title={`登记质量问题 · ${c.contractNo}`}
       description="有未处理的质量问题时质保金不能付；处理完以后标记「已处理」。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void submit()} data-testid="quality-confirm">
-            登记
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!problem} onConfirm={submit} testId="quality-confirm" confirmLabel="登记" />}
     >
       <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)]">
-        <Field label="发现日" htmlFor="qi-date">
-          <Input id="qi-date" type="date" value={foundOn} max={session.calendarToday} onChange={(e) => setFoundOn(e.target.value)} className="h-10" />
-        </Field>
-        <Field label="问题" htmlFor="qi-desc">
-          <Input id="qi-desc" value={description} maxLength={200} onChange={(e) => setDescription(e.target.value)} className="h-10" data-testid="quality-description" />
-        </Field>
+        <TextField label="发现日" id="qi-date" type="date" value={foundOn} onValue={setFoundOn} max={session.calendarToday} className="h-10" />
+        <TextField label="问题" id="qi-desc" value={description} onValue={setDescription} maxLength={200} className="h-10" data-testid="quality-description" />
       </div>
       {error && <Notice tone="error" title={error} className="mt-3" />}
     </Dialog>
@@ -527,23 +459,19 @@ function ResolveDialog({
       title="标记已处理"
       description={issue ? `${issue.foundOn} 发现：${issue.description}` : undefined}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!ok} onClick={() => onConfirm({ resolvedOn, resolution: resolution.trim() })} data-testid="quality-resolve-confirm">
-            标记已处理
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          busy={busy}
+          disabled={!ok}
+          onConfirm={() => onConfirm({ resolvedOn, resolution: resolution.trim() })}
+          testId="quality-resolve-confirm"
+          confirmLabel="标记已处理"
+        />
       }
     >
       <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)]">
-        <Field label="处理日" htmlFor="qr-date">
-          <Input id="qr-date" type="date" value={resolvedOn} min={issue?.foundOn} max={session.calendarToday} onChange={(e) => setResolvedOn(e.target.value)} className="h-10" />
-        </Field>
-        <Field label="处理结果" htmlFor="qr-res">
-          <Input id="qr-res" value={resolution} maxLength={200} onChange={(e) => setResolution(e.target.value)} className="h-10" data-testid="quality-resolution" />
-        </Field>
+        <TextField label="处理日" id="qr-date" type="date" value={resolvedOn} onValue={setResolvedOn} min={issue?.foundOn} max={session.calendarToday} className="h-10" />
+        <TextField label="处理结果" id="qr-res" value={resolution} onValue={setResolution} maxLength={200} className="h-10" data-testid="quality-resolution" />
       </div>
     </Dialog>
   );

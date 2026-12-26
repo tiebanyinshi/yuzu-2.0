@@ -17,7 +17,17 @@ import { can } from '@shared/permissions';
 import { GRANT_APPROVER_PERMISSION } from '@shared/grants';
 import { isPosRef } from '@shared/checkout';
 import { normalizeTagCode } from '@shared/frontdesk';
-import { DEPOSIT_REFUND_REF_REQUIRED, MAX_TAG_DEPOSIT, refundsByOrigin, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type TagDeposit, type TagDepositRefundKind } from '@shared/tag-deposit';
+import {
+  countsAtCheckout,
+  DEPOSIT_REFUND_REF_REQUIRED,
+  MAX_TAG_DEPOSIT,
+  refundsByOrigin,
+  TAG_DEPOSIT_METHOD_LABELS,
+  TAG_DEPOSIT_METHODS,
+  type HeldDepositMethod,
+  type TagDeposit,
+  type TagDepositRefundKind,
+} from '@shared/tag-deposit';
 import { consumePrepayRefundGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -34,6 +44,7 @@ import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, 
 import { getVisit } from './visits';
 import { assertDepositNotLocking } from './away-lock';
 import { assertPinInTx, PayPinField, verifyPayPinsForOp, type PinProofs } from './pay-pin';
+import type { HkdPaid } from './checkout-payments';
 
 export const CollectDepositInput = z
   .object({
@@ -171,6 +182,8 @@ interface DepositRow {
   status: 'held' | 'refunded';
   /** CX12：扫码先付的预付是哪笔扫码的钱（退钱原路退回付款人） */
   payTxId: number | null;
+  /** CX100：照原方式转记（团员结账离场时用会员卡、挂账付的） */
+  carried: boolean;
 }
 
 /** 收押金 */
@@ -227,7 +240,7 @@ export async function insertDeposit(
   deps: Deps,
   a: {
     visit: { id: number; visitNo: string; tagId: number; memberId: number | null };
-    input: z.output<typeof CollectDepositInput>;
+    input: Omit<z.output<typeof CollectDepositInput>, 'method'> & { method: HeldDepositMethod };
     key: string;
     shiftId: number | null;
     at: Date;
@@ -238,11 +251,23 @@ export async function insertDeposit(
     pinProofs?: PinProofs;
     /** CX95：团员结账时自动抹掉的零头（分），记在那次收的第一笔预付上；别的不带 */
     roundOff?: number;
+    /** CX100：团员结账离场时收的是港元现金（调用方按 hkdOf 核对过）；amount 是折成人民币的收款额，一笔付几张牌的只有第一段带 */
+    fx?: HkdPaid;
+    /**
+     * CX100：团员结账离场时挂账的协议单位（调用方 lockAccountForCharge 锁住、核对过额度），签单人写在 input.ref。
+     * 一定「照原方式转记」：押着时占额度，团队最后一起结账时才成应收
+     */
+    arAccountId?: number;
+    /**
+     * CX103：团员结账离场时刷会员卡——扣哪位会员的（调用方已核对是这次离场几位里的、锁好了会员）、这一段享受的会员折扣。
+     * 与挂账一样「照原方式转记」：钱现在就扣，团队最后一起结账时结账单直接认这张消费单，不再动储值账
+     */
+    leaveWallet?: { memberId: number; discountSaved: number };
     /** 防并发 BK4：结账替买单不离场的先付——结账已经连这几张一起核对过没处理的收款（经理放行的也在那里核销），这里不再查 */
     paySettled?: boolean;
   },
 ): Promise<number> {
-  const { visit, input, key, shiftId, at, ctx, link } = a;
+  const { visit, input, key, shiftId, at, ctx, link, fx } = a;
   const roundOff = a.roundOff ?? 0;
   // 防并发 BK4：预付收的就是这张单的钱，别处还在收、或收了没入账的先处理；固定押金不是，照收
   if (input.kind !== 'deposit' && !a.paySettled) await assertNoOpenPay(tx, { visitIds: [visit.id], tableSessionIds: [] }, '收预付');
@@ -254,18 +279,31 @@ export async function insertDeposit(
   const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
   let wallet: { memberId: number; consumptionId: number; split: { principal: number; bonus: number } } | null = null;
   if (input.method === 'wallet') {
-    // 只能扣这张手牌上的会员自己的储值（不扣别人的卡，与结账用储值同一条）
-    if (!visit.memberId) throw unprocessable('NO_MEMBER', '这张手牌上没有会员，不能从储值扣押金；请先在收银台记上会员，或改用现金、微信、支付宝、银行卡');
-    const r = await consumeForDeposit(tx, deps, { memberId: visit.memberId, amount: input.amount, expectedSplit: input.expectedSplit!, depositNo, tagCode: tag!.code, businessDate: date, ctx, at });
+    // 只能扣这张手牌上的会员自己的储值（不扣别人的卡，与结账用储值同一条）；团员结账离场的按调用方核对过的那位扣（CX103）
+    const memberId = a.leaveWallet?.memberId ?? visit.memberId;
+    if (!memberId) throw unprocessable('NO_MEMBER', '这张手牌上没有会员，不能从储值扣押金；请先在收银台记上会员，或改用现金、微信、支付宝、银行卡');
+    const r = await consumeForDeposit(tx, deps, {
+      memberId,
+      amount: input.amount,
+      expectedSplit: input.expectedSplit!,
+      depositNo,
+      tagCode: tag!.code,
+      businessDate: date,
+      ctx,
+      at,
+      ...(a.leaveWallet ? { leave: { discountSaved: a.leaveWallet.discountSaved } } : {}),
+    });
     // CX61：钱包已锁住这位会员，再核对消费密码
-    await assertPinInTx(tx, visit.memberId, a.pinProofs);
-    wallet = { memberId: visit.memberId, consumptionId: r.consumptionId, split: r.split };
+    await assertPinInTx(tx, memberId, a.pinProofs);
+    wallet = { memberId, consumptionId: r.consumptionId, split: r.split };
   }
   const [row] = await tx<{ id: number }[]>`
       INSERT INTO tag_deposits (deposit_no, visit_id, method, amount, member_id, consumption_id, reason, ref, client_key, shift_id, business_date, staff_id, created_at, kind, payer_note,
-                                pay_tx_id, paid_in_checkout_id, round_off)
+                                pay_tx_id, paid_in_checkout_id, round_off, fx_currency, fx_tendered, fx_rate_ppm, fx_worth, fx_change, carried, ar_account_id)
       VALUES (${depositNo}, ${visit.id}, ${input.method}, ${input.amount}, ${wallet?.memberId ?? null}, ${wallet?.consumptionId ?? null}, ${input.reason}, ${input.ref},
-              ${key}, ${shiftId}, ${date}, ${ctx.actor.id}, ${at}, ${input.kind}, ${input.payerNote}, ${link?.payTxId ?? null}, ${link?.checkoutId ?? null}, ${roundOff})
+              ${key}, ${shiftId}, ${date}, ${ctx.actor.id}, ${at}, ${input.kind}, ${input.payerNote}, ${link?.payTxId ?? null}, ${link?.checkoutId ?? null}, ${roundOff},
+              ${fx ? 'HKD' : null}, ${fx?.tendered ?? null}, ${fx?.ratePpm ?? null}, ${fx?.worth ?? null}, ${fx?.change ?? null},
+              ${a.arAccountId !== undefined || a.leaveWallet !== undefined}, ${a.arAccountId ?? null})
       RETURNING id`;
   await writeAudit(tx, {
     staffId: ctx.actor.id,
@@ -284,6 +322,8 @@ export async function insertDeposit(
       ...(link ? { ...(link.checkoutId ? { paidInCheckoutId: link.checkoutId } : {}), ...(link.payTxId ? { payTxId: link.payTxId } : {}) } : {}),
       ...(wallet ? { memberId: wallet.memberId, split: wallet.split } : {}),
       ...(roundOff > 0 ? { roundOff } : {}),
+      ...(fx ? { hkd: fx } : {}),
+      ...(a.arAccountId !== undefined ? { arAccountId: a.arAccountId, signer: input.ref } : {}),
     },
     ip: ctx.ip,
     businessDate: date,
@@ -306,13 +346,13 @@ export async function refundDeposit(deps: Deps, depositId: number, raw: unknown,
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
     assertOpen(visit);
     const [d] = await tx<(DepositRow & { kind: string; staffId: number })[]>`
-      SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status, kind, staff_id, pay_tx_id FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
+      SELECT id, deposit_no, visit_id, method, amount, member_id, consumption_id, status, kind, staff_id, pay_tx_id, carried FROM tag_deposits WHERE id = ${depositId} FOR UPDATE`;
     if (d!.status !== 'held') throw conflict('DEPOSIT_REFUNDED', `押金 ${d!.depositNo} 已经退过了，不会重复退`);
     // 团队先离场（8.3.39，Codex 审查与安全审查 0fc9eca）：放行用的现金类预付离场以后不能单独退，最后一起结账时照押金抵扣（结账的自动退照常）；
     //   · 这张手牌离场了：它押着的预付是它放行时收的；
     //   · 主手牌先离场了：团里押着的预付都算进了它放行时的全团应收。
-    // 这张手牌的来访已锁，离场也要锁团里在店的每一张（含这张），两边排队；储值扣的不算放行的钱，照常退
-    if (d!.method !== 'wallet' && (d!.kind === 'current_bill_prepay' || d!.kind === 'group_master_prepay')) {
+    // 这张手牌的来访已锁，离场也要锁团里在店的每一张（含这张），两边排队；储值扣的不算放行的钱，照常退（照原方式转记的是放行的钱，也不能退）
+    if (countsAtCheckout(d!) && (d!.kind === 'current_bill_prepay' || d!.kind === 'group_master_prepay')) {
       const [left] = await tx<{ leftAt: string | null; masterLeftAt: string | null }[]>`
         SELECT v.team_left_at AS left_at,
                (SELECT m.team_left_at FROM visit_groups g JOIN visits m ON m.id = g.master_visit_id WHERE g.id = v.group_id AND m.status = 'open') AS master_left_at
@@ -360,11 +400,13 @@ async function refundOne(
     approval?: { approverId: number; approverName: string } | null;
     /** DL3：原路退回的退款参考号（结账时是多出的那部分）；不用原路退的为空串 */
     refundRef?: string;
+    /** CX103：团员刷会员卡付的转到了结账单——离场时已经扣过，结账单直接认那张消费单，不退回原卡（没有撤销单） */
+    toCheckout?: boolean;
   },
 ): Promise<number | null> {
   let reversalId: number | null = null;
   let payRefund: number | null = null;
-  if (d.method === 'wallet') {
+  if (d.method === 'wallet' && !o.toCheckout) {
     const r = await reverseForCheckout(tx, deps, {
       consumptionId: d.consumptionId!,
       reason: `退手牌押金 ${d.depositNo}`,
@@ -395,6 +437,7 @@ async function refundOne(
       amount: Number(d.amount),
       kind: o.kind,
       ...(o.checkoutId ? { checkoutId: o.checkoutId } : {}),
+      ...(o.toCheckout ? { carried: true } : {}),
       ...(payRefund ? { originalRoute: true } : {}),
       ...(o.refundRef ? { originalRoute: true, refundRef: o.refundRef } : {}),
       ...(o.approval ? { approverId: o.approval.approverId, approverName: o.approval.approverName } : {}),
@@ -405,9 +448,117 @@ async function refundOne(
   return payRefund;
 }
 
+/** 先占住当天某一种钱包单号那一行（号不动，照旧由写单子的那一步取）：一次写几种单子、先后和别处反着时，用它把取号的先后对齐 */
+export const holdDocNo = (tx: Tx, type: 'consume' | 'reversal', date: string) => tx`
+  INSERT INTO doc_counters (doc_type, business_date, last_no) VALUES (${type}, ${date}, 0)
+  ON CONFLICT (doc_type, business_date) DO UPDATE SET last_no = doc_counters.last_no`;
+
+/**
+ * CX103 ⑤：外出时用储值押过预付、这次团员结账又刷同一张会员卡的，先把押着的退回原卡再扣（来访、会员已锁；按押金 id 升序）。
+ * 页面核对的余额本来就是按退回以后给的，不先退会报余额不足，或者同时押两笔。钱没有离开这张卡，不用值班经理授权。
+ * 照原方式转记的（已经离场的那几张）不动；没刷卡的会员押着的照旧留到团队最后一起结账时退
+ */
+export async function returnWalletPrepays(
+  tx: Tx,
+  deps: Deps,
+  o: { visitIds: readonly number[]; memberIds: readonly number[]; shiftId: number | null; date: string; at: Date; ctx: OpContext },
+): Promise<void> {
+  const rows = await tx<(DepositRow & { visitNo: string })[]>`
+    SELECT d.id, d.deposit_no, d.visit_id, d.method, d.amount, d.member_id, d.consumption_id, d.status, d.pay_tx_id, d.carried, v.visit_no
+    FROM tag_deposits d JOIN visits v ON v.id = d.visit_id
+    WHERE d.visit_id IN ${tx([...o.visitIds])} AND d.member_id IN ${tx([...o.memberIds])} AND d.method = 'wallet' AND d.status = 'held' AND NOT d.carried
+    ORDER BY d.id FOR UPDATE OF d`;
+  for (const d of rows) await refundOne(tx, deps, d, { kind: 'manual', shiftId: o.shiftId, checkoutId: null, date: o.date, at: o.at, ctx: o.ctx, visitNo: d.visitNo });
+}
+
+/** 收款里的一行押金抵扣；挂账的（CX100）带单位与签单人、会员卡的（CX103）带是哪位会员，要与那笔预付一样 */
+interface DepositOffsetLine {
+  depositNo: string;
+  method: string;
+  amount: number;
+  accountId?: number;
+  signer?: string;
+  memberId?: number;
+}
+
+/** 照原方式转到结账单的一笔：挂账的说明写在应收上；会员卡的结账单收款行直接指着离场时那张消费单 */
+export interface CarriedDeposit {
+  note: string;
+  wallet?: { memberId: number; consumptionId: number };
+}
+
+/**
+ * CX100：团员结账离场时挂账、刷会员卡付的（照原方式转记）最后怎么办。带了抵扣行的整笔转：金额、单位与签单人（会员卡的是哪位会员）都要对得上。
+ * 会员卡的（CX103）离场时已经扣过，这里只核对那张消费单还生效、数对得上，不锁会员、不写储值账——离场以后停用、改密码、余额花光、赠金到期都不拦。
+ * 没带的：应收还够抵这一笔就拒绝（页面没带上，照旧收现金的话主手牌替他多付、协议单位或会员卡那边又没有账）；只有整单免单这样让应收不够抵时才许不带，
+ * 整笔放掉——挂账的不生成应收，会员卡的退回原卡
+ */
+async function settleCarried(tx: Tx, rows: readonly DepositRow[], offsets: readonly DepositOffsetLine[], room: number): Promise<{ carried: Map<string, CarriedDeposit>; released: DepositRow[] }> {
+  const carried = new Map<string, CarriedDeposit>();
+  const mine = rows.filter((d) => d.carried);
+  if (!mine.length) return { carried, released: [] };
+  // 手牌号写实体手牌的（团员离场换到的占位牌叫「B8205离」，写它原来那张）
+  const info = await tx<
+    {
+      depositNo: string;
+      accountId: number | null;
+      accountName: string | null;
+      signer: string;
+      memberName: string | null;
+      spent: number | null;
+      tagCode: string;
+      masterCode: string | null;
+    }[]
+  >`
+    SELECT d.deposit_no, d.ar_account_id AS account_id, a.name AS account_name, d.ref AS signer, m.name AS member_name,
+           CASE WHEN k.status = 'completed' AND k.member_id = d.member_id THEN k.total_amount END AS spent,
+           coalesce(o.code, t.code) AS tag_code, mt.code AS master_code
+    FROM tag_deposits d LEFT JOIN ar_accounts a ON a.id = d.ar_account_id LEFT JOIN members m ON m.id = d.member_id LEFT JOIN consumptions k ON k.id = d.consumption_id
+    JOIN visits v ON v.id = d.visit_id JOIN hand_tags t ON t.id = v.tag_id
+    LEFT JOIN hand_tags o ON o.id = t.placeholder_of LEFT JOIN visit_groups g ON g.id = v.group_id
+    LEFT JOIN visits mv ON mv.id = g.master_visit_id LEFT JOIN hand_tags mt ON mt.id = mv.tag_id
+    WHERE d.id IN ${tx(mine.map((d) => d.id))}`;
+  let left = room;
+  const missing: { d: DepositRow; x: (typeof info)[number] }[] = [];
+  for (const d of mine) {
+    const x = info.find((i) => i.depositNo === d.depositNo)!;
+    const f = offsets.find((r) => r.depositNo === d.depositNo);
+    if (!f) {
+      missing.push({ d, x });
+      continue;
+    }
+    const amount = Number(d.amount);
+    const card = d.method === 'wallet';
+    if (f.amount !== amount) throw unprocessable('DEPOSIT_CHANGED', `预付 ${d.depositNo} 是${card ? '会员卡付' : '挂账'}的 ${formatYuan(amount)}，要整笔转，不能只抵一部分，请刷新后重新核对`);
+    if (card) {
+      if (f.memberId !== Number(d.memberId)) throw unprocessable('DEPOSIT_CHANGED', `预付 ${d.depositNo} 是会员「${x.memberName}」的卡付的，转记时不能换，请刷新后重新核对`);
+      // 押着的消费单别处撤不掉（工作台、单独退都拦着）；真对不上说明账有问题，不能再往结账单上转
+      if (Number(x.spent) !== amount) throw conflict('DEPOSIT_CHANGED', `预付 ${d.depositNo}（会员「${x.memberName}」${formatYuan(amount)}）离场时扣的那张消费单对不上，请联系店主核对`);
+    } else if (f.accountId !== Number(x.accountId) || f.signer !== x.signer) {
+      throw unprocessable('DEPOSIT_CHANGED', `预付 ${d.depositNo} 挂在「${x.accountName}」、签单人 ${x.signer}，转记时不能换，请刷新后重新核对`);
+    }
+    left -= f.amount;
+    carried.set(d.depositNo, {
+      note: `团员 ${x.tagCode}${x.masterCode ? ` · 主手牌 ${x.masterCode}` : ''}`.slice(0, 64),
+      ...(card ? { wallet: { memberId: Number(d.memberId), consumptionId: Number(d.consumptionId) } } : {}),
+    });
+  }
+  for (const { d, x } of missing) {
+    if (Number(d.amount) <= left) {
+      const how = d.method === 'wallet' ? `刷会员「${x.memberName}」的卡付` : `挂到「${x.accountName}」`;
+      throw conflict('DEPOSIT_CARRY_REQUIRED', `手牌 ${x.tagCode} 团员结账时${how}的 ${formatYuan(Number(d.amount))}（预付 ${d.depositNo}）没算进来，请刷新后重新核对`, {
+        depositNo: d.depositNo,
+        amount: Number(d.amount),
+      });
+    }
+  }
+  return { carried, released: missing.map((m) => m.d) };
+}
+
 /**
  * 结账时把这几位客人押着的押金一起退掉（在结账的事务里：来访、账单、会员都已锁住，记收款之前调用；押金按 id 升序锁）。
- * 储值扣的先退回原卡，之后的储值支付按退回以后的余额扣（与结账核对给的余额一致）。返回退了哪几笔
+ * 储值扣的先退回原卡，之后的储值支付按退回以后的余额扣（与结账核对给的余额一致）；团员结账刷会员卡付的不退、转到结账单。
+ * 返回退了哪几笔、照原方式转了哪几笔（settleCarried）；应收不够抵、整笔放掉的会员卡那几笔这里不退，记完收款再退（cards，returnReleasedCards）
  */
 export async function settleDepositsAtCheckout(
   tx: Tx,
@@ -420,7 +571,9 @@ export async function settleDepositsAtCheckout(
     at: Date;
     ctx: OpContext;
     /** CX13：收款里的押金抵扣行（押金编号 → 方式、金额）；没带的押金按整笔没用上算 */
-    offsets?: readonly { depositNo: string; method: string; amount: number }[];
+    offsets?: readonly DepositOffsetLine[];
+    /** CX100：扣掉优惠、券、次卡、抹零以后收款还要付多少——挂账、会员卡的抵扣行没带时，按它看够不够抵 */
+    room: number;
     /** CX13：别人付的现金预付多出来、当面退时写的「退给谁」 */
     returnNote?: string;
     /** DL3：手工登记的微信、支付宝、银行卡收的多出来、原路退回时各笔的退款参考号 */
@@ -428,7 +581,7 @@ export async function settleDepositsAtCheckout(
   },
 ) {
   const rows = await tx<(DepositRow & { visitNo: string; payerNote: string })[]>`
-    SELECT d.id, d.deposit_no, d.visit_id, d.method, d.amount, d.member_id, d.consumption_id, d.status, d.pay_tx_id, d.payer_note, v.visit_no
+    SELECT d.id, d.deposit_no, d.visit_id, d.method, d.amount, d.member_id, d.consumption_id, d.status, d.pay_tx_id, d.carried, d.payer_note, v.visit_no
     FROM tag_deposits d JOIN visits v ON v.id = d.visit_id
     WHERE d.visit_id IN ${tx(o.visitIds)} AND d.status = 'held' ORDER BY d.id FOR UPDATE OF d`;
   // 抵扣行要是这几张手牌押着的押金、方式一样、不超过押金
@@ -439,20 +592,38 @@ export async function settleDepositsAtCheckout(
     if (d.method !== f.method) throw unprocessable('DEPOSIT_CHANGED', `押金 ${f.depositNo} 是${TAG_DEPOSIT_METHOD_LABELS[d.method]}收的，抵扣要用同样的方式`);
     if (f.amount > Number(d.amount)) throw unprocessable('DEPOSIT_CHANGED', `押金 ${f.depositNo} 只有 ${formatYuan(Number(d.amount))}，抵扣不能比它多`);
   }
+  // CX100：照原方式转记的（团员结账离场时挂账、刷会员卡付的）整笔转到这张结账单，或者应收不够抵时整笔放掉
+  const { carried, released } = await settleCarried(tx, rows, offsets, o.room);
   const refs = o.refundRefs ?? [];
   for (const r of refs) {
     const d = rows.find((x) => x.depositNo === r.depositNo);
     const surplus = d ? Number(d.amount) - (offsets.find((f) => f.depositNo === d.depositNo)?.amount ?? 0) : 0;
     if (!d || !refundsByOrigin(d) || surplus <= 0) throw conflict('DEPOSIT_CHANGED', `押金 ${r.depositNo} 这次没有要原路退的，请刷新后重新核对`);
   }
+  // 放掉的会员卡：结账核对给的余额不含它（那时还不知道放不放），剩下的又刷同一张卡时要照那个余额扣，所以排到记完收款再退。
+  // 别的储值预付都是先退（撤销单号）后扣（消费单号），这里先占住当天的撤销单号，先后才和它们一样
+  const cards = released.filter((d) => d.method === 'wallet').map((d) => ({ ...d, visitNo: rows.find((r) => r.id === d.id)!.visitNo }));
+  if (cards.length) await holdDocNo(tx, 'reversal', o.date);
   const payRefunds: number[] = [];
   const returned: { depositNo: string; amount: number; to: 'payer' | 'cash' | 'origin'; refundRef?: string }[] = [];
   for (const d of rows) {
-    const used = d.method === 'wallet' ? 0 : (offsets.find((f) => f.depositNo === d.depositNo)?.amount ?? 0);
-    const surplus = d.method === 'wallet' ? 0 : Number(d.amount) - used;
+    if (cards.some((c) => c.id === d.id)) continue;
+    // 储值扣的退回原卡（或整笔转到结账单）、挂账的没有收过钱：都没有「多出来当面退」
+    const used = offsets.find((f) => f.depositNo === d.depositNo)?.amount ?? 0;
+    const surplus = d.method === 'wallet' || d.carried ? 0 : Number(d.amount) - used;
     // DL3：手工登记的微信、支付宝、银行卡收的，多出的部分在 POS 机或商户后台原路退回，登记退款参考号
     const refundRef = surplus > 0 ? originRefOf(d, surplus, refs.find((r) => r.depositNo === d.depositNo)?.ref) : '';
-    await refundOne(tx, deps, d, { kind: 'checkout', shiftId: o.shiftId, checkoutId: o.checkoutId, date: o.date, at: o.at, ctx: o.ctx, visitNo: d.visitNo, refundRef });
+    await refundOne(tx, deps, d, {
+      kind: 'checkout',
+      shiftId: o.shiftId,
+      checkoutId: o.checkoutId,
+      date: o.date,
+      at: o.at,
+      ctx: o.ctx,
+      visitNo: d.visitNo,
+      refundRef,
+      toCheckout: !!carried.get(d.depositNo)?.wallet,
+    });
     if (surplus <= 0) continue;
     // CX13：扫码先付的，多出的原路退回付款人；DL3：手工登记的原路退回（上面登记了参考号）；别人付的现金多出的当面退，要写退给谁
     if (refundRef) {
@@ -467,5 +638,16 @@ export async function settleDepositsAtCheckout(
       returned.push({ depositNo: d.depositNo, amount: surplus, to: 'cash' });
     }
   }
-  return { deposits: rows.map((d) => ({ depositNo: d.depositNo, method: d.method, amount: Number(d.amount) })), payRefunds, returned };
+  const brief = (d: DepositRow) => ({ depositNo: d.depositNo, method: d.method, amount: Number(d.amount) });
+  return { deposits: rows.map(brief), payRefunds, returned, carried, released: released.map(brief), cards };
+}
+
+/** CX103：应收不够抵、整笔放掉的会员卡那几笔，记完收款再按原单撤销、退回原卡（会员在前面锁好了：都是这几张手牌上的会员，或付款时锁的） */
+export async function returnReleasedCards(
+  tx: Tx,
+  deps: Deps,
+  cards: readonly (DepositRow & { visitNo: string })[],
+  o: { checkoutId: number; shiftId: number | null; date: string; at: Date; ctx: OpContext },
+): Promise<void> {
+  for (const d of cards) await refundOne(tx, deps, d, { ...o, kind: 'checkout', visitNo: d.visitNo });
 }

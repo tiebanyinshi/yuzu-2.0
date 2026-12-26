@@ -23,17 +23,18 @@ import {
 } from '@shared/oa';
 import { departmentName, positionLabel } from '@shared/positions';
 import { departmentOfPosition } from '@shared/oa';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { StaffPicker } from '../../components/StaffPicker';
 
 const GRANTS_KEY = ['oa', 'schedule-grants'] as const;
@@ -67,8 +68,7 @@ export function ScheduleGrantsTab() {
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<ScheduleGrant | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
-  const [revokeBusy, setRevokeBusy] = useState(false);
-  const [revokeError, setRevokeError] = useState<string | null>(null);
+  const { busy: revokeBusy, error: revokeError, setError: setRevokeError, submit } = useSubmit();
 
   const rows = useMemo(() => {
     const list = data?.grants ?? [];
@@ -83,37 +83,33 @@ export function ScheduleGrantsTab() {
       setRevokeError('上一次排班授权或撤销结果待确认：请先在页面上方查回、重提或作废');
       return;
     }
-    setRevokeBusy(true);
-    setRevokeError(null);
     const key = uuid();
     const target = revoking;
-    try {
-      const res = await sendErpOp<ScheduleGrantSaved>({
-        key,
-        type: 'oa_schedule_grant',
-        url: `/api/oa/attendance/schedule-grants/${target.id}/revoke`,
-        body: { clientKey: key, storeId: session.store.id, reason: revokeReason.trim() },
-        summary: `撤销排班授权 · ${target.granteeName}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: res.replayed ? `「${target.granteeName}」的排班授权已撤销` : `已撤销「${target.granteeName}」的排班授权` });
-      setRevoking(null);
-      setRevokeReason('');
-      void qc.invalidateQueries({ queryKey: GRANTS_KEY });
-      void qc.invalidateQueries({ queryKey: ['oa', 'schedule'] });
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await submit(
+      async () => {
+        const res = await sendErpOp<ScheduleGrantSaved>({
+          key,
+          type: 'oa_schedule_grant',
+          url: `/api/oa/attendance/schedule-grants/${target.id}/revoke`,
+          body: { clientKey: key, storeId: session.store.id, reason: revokeReason.trim() },
+          summary: `撤销排班授权 · ${target.granteeName}`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        toast({ tone: 'success', title: res.replayed ? `「${target.granteeName}」的排班授权已撤销` : `已撤销「${target.granteeName}」的排班授权` });
+        setRevoking(null);
+        setRevokeReason('');
+        void qc.invalidateQueries({ queryKey: GRANTS_KEY });
+        void qc.invalidateQueries({ queryKey: ['oa', 'schedule'] });
+      },
+      () => {
         toast({ tone: 'info', title: '撤销结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
         setRevoking(null);
         setRevokeReason('');
         void qc.invalidateQueries({ queryKey: GRANTS_KEY });
         void qc.invalidateQueries({ queryKey: ['oa', 'schedule'] });
-      } else if (e instanceof ErpPendingStoreError) setRevokeError(e.message);
-      else setRevokeError(errorMessage(e));
-    } finally {
-      setRevokeBusy(false);
-    }
+      },
+    );
   };
 
   if (q.isPending) return <Skeleton className="h-72" />;
@@ -322,8 +318,7 @@ function CreateGrantDialog({
   const [validFrom, setValidFrom] = useState(data.today);
   const [validTo, setValidTo] = useState(shiftDate(data.today, SCHEDULE_GRANT_DEFAULT_DAYS));
   const [note, setNote] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit: run } = useSubmit();
 
   useResetOnOpen(open, () => {
     setGranteeId(grantees[0]?.staffId ?? '');
@@ -357,43 +352,39 @@ function CreateGrantDialog({
     if (scopeType === 'group' && !scopeGroupId) return setError('请选择考勤组');
     if ((scopeType === 'dept' || scopeType === 'dept_tree') && !scopeDeptKey) return setError('请选择部门');
     if (scopeType === 'staff' && scopeStaffIds.length === 0) return setError('请至少勾选一位范围员工');
-    setSaving(true);
-    setError(null);
     const key = uuid();
     const granteeName = grantees.find((g) => g.staffId === granteeId)?.name ?? '';
-    try {
-      const res = await sendErpOp<ScheduleGrantSaved>({
-        key,
-        type: 'oa_schedule_grant',
-        url: '/api/oa/attendance/schedule-grants',
-        body: {
-          clientKey: key,
-          storeId: session.store.id,
-          granteeStaffId: Number(granteeId),
-          permissions: perms,
-          scopeType,
-          ...(scopeType === 'group' ? { scopeGroupId: Number(scopeGroupId) } : {}),
-          ...(scopeType === 'dept' || scopeType === 'dept_tree' ? { scopeDeptKey } : {}),
-          ...(scopeType === 'staff' ? { scopeStaffIds } : {}),
-          validFrom,
-          validTo,
-          note: note.trim(),
-        },
-        summary: `排班授权 · ${granteeName}（${SCHEDULE_SCOPE_LABELS[scopeType]}）`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: res.replayed ? '排班授权已建好' : `已向「${res.grant.granteeName}」授出排班权限` });
-      onCreated();
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await run(
+      async () => {
+        const res = await sendErpOp<ScheduleGrantSaved>({
+          key,
+          type: 'oa_schedule_grant',
+          url: '/api/oa/attendance/schedule-grants',
+          body: {
+            clientKey: key,
+            storeId: session.store.id,
+            granteeStaffId: Number(granteeId),
+            permissions: perms,
+            scopeType,
+            ...(scopeType === 'group' ? { scopeGroupId: Number(scopeGroupId) } : {}),
+            ...(scopeType === 'dept' || scopeType === 'dept_tree' ? { scopeDeptKey } : {}),
+            ...(scopeType === 'staff' ? { scopeStaffIds } : {}),
+            validFrom,
+            validTo,
+            note: note.trim(),
+          },
+          summary: `排班授权 · ${granteeName}（${SCHEDULE_SCOPE_LABELS[scopeType]}）`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        toast({ tone: 'success', title: res.replayed ? '排班授权已建好' : `已向「${res.grant.granteeName}」授出排班权限` });
+        onCreated();
+      },
+      () => {
         toast({ tone: 'info', title: '排班授权结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
         onCreated();
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+      },
+    );
   };
 
   return (
@@ -403,14 +394,9 @@ function CreateGrantDialog({
       title="新增排班授权"
       description="仅可授出查看、编排、发布权限，被授权人不可转授；调岗或过期自动失效。"
       footer={
-        <>
-          <Button variant="secondary" size="lg" onClick={onClose} disabled={saving}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} onClick={() => void submit()} data-testid="grant-submit">
-            确认授权
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" cancelDisabled={saving} size="lg" loading={saving} onClick={() => void submit()} data-testid="grant-submit">
+          确认授权
+        </DialogActions>
       }
     >
       <div className="space-y-4" data-testid="grant-dialog">
@@ -443,11 +429,7 @@ function CreateGrantDialog({
 
         <Field label="授权范围">
           <Select value={scopeType} onChange={(e) => setScopeType(e.target.value as ScheduleScopeType)} data-testid="grant-scope-type">
-            {allowedScopes.map((s) => (
-              <option key={s} value={s}>
-                {SCHEDULE_SCOPE_LABELS[s]}
-              </option>
-            ))}
+            <Options of={allowedScopes} label={(s) => SCHEDULE_SCOPE_LABELS[s]} />
           </Select>
         </Field>
 
@@ -455,11 +437,7 @@ function CreateGrantDialog({
           <Field label="选择考勤组">
             <Select value={scopeGroupId} onChange={(e) => setScopeGroupId(e.target.value ? Number(e.target.value) : '')} data-testid="grant-scope-group">
               <option value="">请选择考勤组</option>
-              {data.groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
+              <Options of={data.groups} />
             </Select>
           </Field>
         )}
@@ -468,11 +446,7 @@ function CreateGrantDialog({
           <Field label="选择部门">
             <Select value={scopeDeptKey} onChange={(e) => setScopeDeptKey(e.target.value)} data-testid="grant-scope-dept">
               <option value="">请选择部门</option>
-              {data.departments.map((d) => (
-                <option key={d.key} value={d.key}>
-                  {d.name}
-                </option>
-              ))}
+              <Options of={data.departments} value={(d) => d.key} label={(d) => d.name} />
             </Select>
           </Field>
         )}

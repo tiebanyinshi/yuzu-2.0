@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { techFilterOf } from '../src/shared/clockroom';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let care: number; // 精油按摩（护理）：标准 198 / 专业 238
@@ -31,13 +32,7 @@ const KEYED_STATE = ['leave', 'suspend', 'resume'];
 const state = (no: string, action: string, reason?: string, key: string | null = KEYED_STATE.includes(action) ? randomUUID() : null) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action, ...(reason ? { reason } : {}), ...(key ? { clientKey: key } : {}) });
 const setRules = (body: Record<string, unknown>) => api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', body);
-const enter = async () => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('K', ++tagNo), { zone: 'female' })).id;
 const post = (visitId: number, lines: Record<string, unknown>[], expectedTotal: number) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines, expectedTotal });
 const visitLines = async (visitId: number) =>
@@ -78,9 +73,7 @@ beforeAll(async () => {
     ['13', 'professional'],
     ['14', 'standard'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: grade === 'standard' ? 'professional' : grade });
-    expect(r.status).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: grade === 'standard' ? 'professional' : grade });
     // 12.08 起新建只收专业 / 资深（TK1）：「标准」按还没迁的老技师造
     if (grade === 'standard') await ctx.sql`UPDATE technicians SET grade = 'standard' WHERE id = ${tech[no]!}`;
   }

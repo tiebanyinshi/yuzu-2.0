@@ -8,118 +8,87 @@
 import { PurchasingTabs } from './PurchasingTabs';
 import { useRef, useState } from 'react';
 import { Link, Navigate } from 'react-router';
-import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { formatQty } from '@shared/quantity';
 import { channelLabel } from '@shared/purchasing';
 import { PRIORITY_LABELS, REQUEST_IMPORT_REQUIRED, REQUEST_IMPORT_TITLE, type RequestImportPreview, type RequestImportResult } from '@shared/requests';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
-import { useCan, useSession } from '../../lib/session';
-import { cn, uuid } from '../../lib/utils';
+import { api, errorMessage } from '../../lib/api';
+import { useCan } from '../../lib/session';
+import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Field, Notice, Select } from '../../components/ui';
-import { PriorityDot } from '../requests/parts';
+import { PriorityDot, ImportGroups, ImportedRequests } from '../requests/parts';
 import { useInvalidateRequests, useRequestMeta } from '../requests/queries';
+import { fileBody, ImportButtons, ImportFilePicker, useErpTableImport } from '../inventory/importParts';
+import { RowOptions, BackTitle } from '../inventory/formParts';
 
 export function RequestImportPage() {
   const can = useCan();
-  const session = useSession();
   const toast = useToast();
   const invalidate = useInvalidateRequests();
-  const pending = useErpPending(['request_import']);
   const meta = useRequestMeta();
   // 这份清单记在哪个部门（最终版没有「申请部门」列；表里有这一列的按表里的）
   const [departmentId, setDepartmentId] = useState<number | null>(null);
   // 线下已下单 / 到货 / 退货的也导入（默认不导入，免得进待转采购单再下一次单）
   const [includeOffline, setIncludeOffline] = useState(false);
-  const [file, setFile] = useState<LoadedTable | null>(null);
-  const [preview, setPreview] = useState<RequestImportPreview | null>(null);
   const [result, setResult] = useState<RequestImportResult | null>(null);
-  const selection = useRef(0);
+  // 每预览一次、换一次文件就加一：换部门、勾选时会再预览，只认最后一次
   const previewRun = useRef(0);
-  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    file,
+    preview,
+    setPreview,
+    busy,
+    setBusy,
+    error,
+    setError,
+    pending,
+    choose,
+    apply: write,
+  } = useErpTableImport<RequestImportPreview>({
+    types: ['request_import'],
+    onReset: () => {
+      previewRun.current += 1;
+    },
+  });
   if (!can('request.review')) return <Navigate to="/purchasing" replace />;
-
-  const reset = () => {
-    selection.current += 1;
-    setFile(null);
-    setPreview(null);
-    setError(null);
-  };
-  const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, departmentId, includeOffline });
-
-  const choose = async (f: File | undefined) => {
-    reset();
-    setResult(null);
-    if (!f) return;
-    const ticket = selection.current;
-    const current = () => selection.current === ticket;
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      if (current()) setFile(loaded);
-    } catch (e) {
-      if (current()) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
 
   const runPreview = async (over: { departmentId?: number | null; includeOffline?: boolean } = {}) => {
     if (!file) return;
-    const ticket = selection.current;
-    // 换部门、勾选时会再预览：只认最后一次
     const run = ++previewRun.current;
-    const latest = () => selection.current === ticket && previewRun.current === run;
+    const latest = () => previewRun.current === run;
     setBusy('preview');
     setError(null);
     try {
-      const r = await api.post<RequestImportPreview>('/api/erp/requests/import/preview', { ...body(), ...over });
+      const r = await api.post<RequestImportPreview>('/api/erp/requests/import/preview', { ...fileBody(file), departmentId, includeOffline, ...over });
       if (latest()) setPreview(r);
     } catch (e) {
       if (latest()) setError(errorMessage(e));
     } finally {
-      if (previewRun.current === run) setBusy(null);
+      if (latest()) setBusy(null);
     }
   };
 
   const apply = async () => {
     if (!file) return;
-    if (pending.length > 0) return setError('上一次导入结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-    const clientKey = uuid();
-    setBusy('apply');
-    setError(null);
-    try {
-      const r = await sendErpOp<RequestImportResult>({
-        key: clientKey,
-        type: 'request_import',
-        url: '/api/erp/requests/import',
-        body: { ...body(), clientKey },
-        summary: `集采导入 · ${file.fileName}${preview ? ` · ${preview.rows.length - preview.skippedCount} 行` : ''}`,
-        staffName: session.staff.displayName,
-      });
-      await invalidate();
-      setResult(r);
-      toast({
-        tone: 'success',
-        title: r.replayed ? '这次导入之前已经办好了' : `已导入 ${r.import.rowCount} 行，合成 ${r.import.requestCount} 张需求单`,
-        body: r.import.skippedCount ? `${r.import.fileName} · 线下已下单的 ${r.import.skippedCount} 行没导入` : r.import.fileName,
-      });
-      reset();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '导入结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要改了文件再导入。' });
-        reset();
-      } else if (e instanceof ErpPendingStoreError) setError(`${e.message} 文件较大时也可以拆成几份分批导入。`);
-      else setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    await write<RequestImportResult>({
+      type: 'request_import',
+      url: '/api/erp/requests/import',
+      body: { ...fileBody(file), departmentId, includeOffline },
+      summary: `集采导入 · ${file.fileName}${preview ? ` · ${preview.rows.length - preview.skippedCount} 行` : ''}`,
+      ok: async (r) => {
+        await invalidate();
+        setResult(r);
+        toast({
+          tone: 'success',
+          title: r.replayed ? '这次导入之前已经办好了' : `已导入 ${r.import.rowCount} 行，合成 ${r.import.requestCount} 张需求单`,
+          body: r.import.skippedCount ? `${r.import.fileName} · 线下已下单的 ${r.import.skippedCount} 行没导入` : r.import.fileName,
+        });
+      },
+    });
   };
 
   const importing = preview ? preview.rows.length - preview.skippedCount : 0;
@@ -137,14 +106,7 @@ export function RequestImportPage() {
     <>
       <PageHeader
         dateMode="calendar"
-        title={
-          <span className="flex items-center gap-2.5">
-            <Link to="/purchasing" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回采购">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            集采导入
-          </span>
-        }
+        title={<BackTitle to="/purchasing" back="返回采购" title="集采导入" />}
         subtitle={`用采购组的「${REQUEST_IMPORT_TITLE}」整理好需求，一次导成「已通过」的需求单，进待转采购单；同一份文件只能导入一次`}
       />
       <PurchasingTabs active="import" />
@@ -167,52 +129,32 @@ export function RequestImportPage() {
               <Field label="这份清单记在哪个部门" htmlFor="request-import-dept" hint="表里有「申请部门」列的按表里的">
                 <Select id="request-import-dept" value={departmentId ?? ''} disabled={busy === 'apply'} onChange={(e) => changeDept(Number(e.target.value) || null)} data-testid="request-import-dept">
                   <option value="">请选择部门</option>
-                  {(meta.data?.departments ?? []).map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
+                  <RowOptions rows={meta.data?.departments} />
                 </Select>
               </Field>
               <ConfirmCheck checked={includeOffline} onChange={changeOffline}>
                 <span data-testid="request-import-offline">线下已下单的也导入（是否下单 / 到货 / 退货标了「是」的行，默认不导入）</span>
               </ConfirmCheck>
             </div>
-            <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
-              <FileUp className="size-5 text-ink-3" />
-              <span className="font-semibold">{file ? `${file.fileName}（${file.encoding}）` : '选择 Excel 或 CSV 文件'}</span>
-              <input
-                type="file"
-                accept=".xlsx,.csv,text/csv"
-                className="sr-only"
-                aria-label="选择集采文件"
-                disabled={busy === 'preview' || busy === 'apply'}
-                onChange={(e) => void choose(e.target.files?.[0])}
-                data-testid="request-import-file"
-              />
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                icon={<FileSearch className="size-4" />}
-                disabled={!file || busy !== null}
-                loading={busy === 'preview'}
-                onClick={() => void runPreview()}
-                data-testid="request-import-preview"
-              >
-                预览
-              </Button>
-              <Button
-                variant="primary"
-                icon={<CircleCheck className="size-4" />}
-                disabled={blocked || busy !== null}
-                loading={busy === 'apply'}
-                onClick={() => void apply()}
-                data-testid="request-import-apply"
-              >
-                {preview && !blocked ? `导入（合成 ${preview.groups.length} 张需求单）` : '导入'}
-              </Button>
-            </div>
+            <ImportFilePicker
+              file={file}
+              busy={busy}
+              onPick={(f) => {
+                setResult(null);
+                return choose(f);
+              }}
+              label="选择集采文件"
+              testId="request-import-file"
+            />
+            <ImportButtons
+              hasFile={!!file}
+              busy={busy}
+              blocked={blocked}
+              onPreview={runPreview}
+              onApply={apply}
+              applyLabel={preview && !blocked ? `导入（合成 ${preview.groups.length} 张需求单）` : '导入'}
+              testId="request-import"
+            />
             {error && <Notice tone="error" title={error} />}
           </section>
 
@@ -232,13 +174,7 @@ export function RequestImportPage() {
                 </Notice>
               ) : (
                 <Notice tone="success" title={`${importing} 行都能导入，合成 ${preview.groups.length} 张需求单${preview.skippedCount ? `（线下已下单的 ${preview.skippedCount} 行不导入）` : ''}`}>
-                  {preview.groups.map((g, i) => (
-                    <span key={i} className="mr-3 inline-flex items-center gap-1.5">
-                      <PriorityDot priority={g.priority} />
-                      {g.department} · {PRIORITY_LABELS[g.priority]}
-                      {g.needBy ? ` · 期望 ${g.needBy} 到货` : ''} · {g.lines} 行
-                    </span>
-                  ))}
+                  <ImportGroups groups={preview.groups} />
                 </Notice>
               )}
               <DataTable
@@ -322,19 +258,7 @@ export function RequestImportPage() {
                 已导入 {result.import.rowCount} 行，合成 {result.import.requestCount} 张需求单（已通过）
                 {result.import.skippedCount > 0 && `；线下已下单的 ${result.import.skippedCount} 行没导入`}
               </p>
-              <ul className="flex flex-wrap gap-2">
-                {result.requests.map((r) => (
-                  <li key={r.id}>
-                    <Link
-                      to={`/erp/requests?request=${r.id}`}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2.5 py-1 text-[13px] font-semibold hover:border-line-strong"
-                    >
-                      <PriorityDot priority={r.priority} />
-                      <span className="num">{r.docNo}</span> · {r.department} · {r.lineCount} 行
-                    </Link>
-                  </li>
-                ))}
-              </ul>
+              <ImportedRequests requests={result.requests} />
               <Link to="/erp/requests?view=open" className="text-[13px] font-bold text-lake hover:underline">
                 去待转采购单
               </Link>

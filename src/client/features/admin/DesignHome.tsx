@@ -16,7 +16,7 @@ const CARDS: Partial<Record<AdminSection, { icon: LucideIcon; hint: string }>> =
   library: { icon: Images, hint: '字体、图片、视频存在这里；每个用途（平板菜单字体、门户横幅、大屏视频……）选一份当前用的，一点就换、随时切回' },
   studio: { icon: PenTool, hint: '平板菜单、员工食堂手机端的版面：拖、点、改颜色与字体，预览、检查、发布、回滚' },
   // 店主 2026-12-14：电子菜单、标签与票据从 CRM 设置挪进 Design
-  emenu: { icon: TabletSmartphone, hint: '餐桌平板上的菜单：分类与版面、中英切换、动效与字号、早中晚时段' },
+  emenu: { icon: TabletSmartphone, hint: '餐桌平板上的菜单：几份菜单、分类与版面、菜品图文、中英切换、动效与字号' },
   printDesign: { icon: Printer, hint: '杯贴、水吧果吧制作单、顾客结账单的版式：字体、位置、插图' },
   guide: { icon: MapIcon, hint: '对客导览图的区域色块与设施图标、门店大屏轮播' },
 };

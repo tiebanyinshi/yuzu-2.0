@@ -5,7 +5,7 @@ import { TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 // 锁牌外出的手牌保管条（80mm 汤崎极简高定风）：
 // 右上角黑底「存放格位」胶囊 + 超大手牌与返店时限主角，前台 1 秒找牌。
@@ -55,16 +55,8 @@ function AwaySlip({ rows }: { rows: AwayListItem[] }) {
       <TouchillMetaList
         rows={[
           {
-            left: (
-              <>
-                锁牌时间 <b className="num">{stamp(first.lockedAt, tz)}</b>
-              </>
-            ),
-            right: (
-              <>
-                经办 <b>{first.lockedByName}</b>
-              </>
-            ),
+            left: pair('锁牌时间', stamp(first.lockedAt, tz), 'num'),
+            right: pair('经办', first.lockedByName),
           },
         ]}
       />

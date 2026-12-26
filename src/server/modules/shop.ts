@@ -9,7 +9,7 @@
 // 加锁顺序：建单 = 操作编号的咨询锁 → SKU（id 升序，FOR SHARE）→ 写需求单；SKU 的写操作只锁 SKU 一行（FOR UPDATE），
 // 改动的审核先锁 SKU 再锁改动一行（docs/LOCKING.md「采购商城」）。
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { shiftDate } from '@shared/labels';
 import { can } from '@shared/permissions';
@@ -42,6 +42,7 @@ import { guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { csvReply } from '../lib/csv';
+import { findOp, openOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { todayIn } from '../lib/dates';
 import { setTxTimeouts } from '../lib/tx';
@@ -67,6 +68,17 @@ import { seesRequestPricesNow } from './requester-prices';
 const id = z.number().int().positive();
 
 // ───────────────────────── 读 ─────────────────────────
+
+/** 一条报价的价、税、起订量、交期、运费、有效期：目录、比价、SKU 维护、供应商档案里是同一套 */
+const skuTerms = (k: Pick<SkuRow, 'priceCents' | 'taxRateBp' | 'moqMilli' | 'leadDays' | 'freightCents' | 'validUntil'>) => ({
+  priceCents: Number(k.priceCents),
+  taxRateBp: k.taxRateBp,
+  grossCents: grossCents(Number(k.priceCents), k.taxRateBp),
+  moqMilli: Number(k.moqMilli),
+  leadDays: k.leadDays,
+  freightCents: Number(k.freightCents),
+  validUntil: k.validUntil,
+});
 
 async function catalog(deps: Deps, actor: Actor, storeIdRaw: unknown): Promise<ShopCatalog> {
   const db = deps.sql;
@@ -98,13 +110,7 @@ async function catalog(deps: Deps, actor: Actor, storeIdRaw: unknown): Promise<S
       skuCode: k.skuCode,
       priceVersion: k.priceVersion,
       supplier: { id: Number(k.supplierId), name: k.supplierName, admission: k.admission },
-      priceCents: Number(k.priceCents),
-      taxRateBp: k.taxRateBp,
-      grossCents: grossCents(Number(k.priceCents), k.taxRateBp),
-      moqMilli: Number(k.moqMilli),
-      leadDays: k.leadDays,
-      freightCents: Number(k.freightCents),
-      validUntil: k.validUntil,
+      ...skuTerms(k),
       stores: k.storeIds.map((s) => ({ id: Number(s), name: storeName.get(Number(s)) ?? `门店 ${s}` })),
       status: k.status,
       corePending: k.corePending,
@@ -316,12 +322,8 @@ async function submit(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
   // 原样重提（Codex 审查）：按页面提交的内容算摘要，先认这个操作编号建过的单——在按现在的 SKU 重新核对、拼明细之前，
   // 不然之前那次已经生效、之后 SKU 停用、过期、改价或物料改了名，原样重提会被拒绝或报内容不同
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const [done] = await deps.sql<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-    SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-  if (done) {
-    if (done.opType !== 'purchase_request' || done.requestHash !== requestHash || Number(done.staffId) !== actor.id) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一笔内容不同的申请');
-    return { request: await mallRequest(deps, actor, Number(done.refId)), replayed: true };
-  }
+  const done = await findOp(deps.sql, { key: input.clientKey, type: 'purchase_request', requestHash, staffId: actor.id }, { mismatch: '这个操作编号已用于另一笔内容不同的申请', sameStaff: true });
+  if (done !== null) return { request: await mallRequest(deps, actor, done), replayed: true };
   const header = {
     clientKey: input.clientKey,
     externalNo: `YZ-${input.clientKey}`,
@@ -522,13 +524,7 @@ async function listSkus(db: Db, ids?: number[]): Promise<ShopSku[]> {
       skuCode: k.skuCode,
       material: { id: Number(k.materialId), code: k.materialCode, name: k.materialName, unit: k.unit },
       supplier: { id: Number(k.supplierId), name: k.supplierName, admission: k.admission },
-      priceCents: Number(k.priceCents),
-      taxRateBp: k.taxRateBp,
-      grossCents: grossCents(Number(k.priceCents), k.taxRateBp),
-      moqMilli: Number(k.moqMilli),
-      leadDays: k.leadDays,
-      freightCents: Number(k.freightCents),
-      validUntil: k.validUntil,
+      ...skuTerms(k),
       stores: k.storeIds.map((s) => ({ id: Number(s), name: storeNames.get(Number(s)) ?? `门店 ${s}` })),
       priceVersion: k.priceVersion,
       status: k.status,
@@ -608,24 +604,7 @@ const BatchCategoryInput = z.object({
 
 async function listShopSuppliers(db: Db, actor: Actor): Promise<ShopSupplierRow[]> {
   const canContact = can(actor, 'purchase.manage') || can(actor, 'inventory.master');
-  const rows = await db<
-    {
-      id: number;
-      code: string;
-      name: string;
-      active: boolean;
-      admission: string;
-      admissionNote: string;
-      contact: string;
-      phone: string;
-      note: string;
-      categories: string[];
-      activeSkuCount: number;
-      totalSkuCount: number;
-      lastPriceChangeAt: string | null;
-      avgLeadDays: number | null;
-    }[]
-  >`
+  const rows = await db<ShopSupplierRow[]>`
     SELECT sp.id, sp.code, sp.name, sp.active, sp.admission, sp.admission_note, sp.contact, sp.phone, sp.note,
            coalesce((SELECT array_agg(DISTINCT nullif(m.category, '') ORDER BY nullif(m.category, ''))
                      FROM mall_skus k JOIN materials m ON m.id = k.material_id
@@ -665,24 +644,7 @@ async function shopSupplierDetail(db: Db, actor: Actor, supplierId: number): Pro
     SELECT st.display_name AS admission_by_name, sp.admission_at
     FROM suppliers sp LEFT JOIN staff st ON st.id = sp.admission_by WHERE sp.id = ${supplierId}`;
   const rawLicenses = await supplierLicenses(db, supplierId);
-  const skus = await db<
-    {
-      id: number;
-      skuCode: string;
-      materialId: number;
-      materialCode: string;
-      materialName: string;
-      unit: string;
-      priceCents: number;
-      taxRateBp: number;
-      moqMilli: number;
-      leadDays: number;
-      freightCents: number;
-      validUntil: string;
-      status: ShopSkuStatus;
-      corePending: boolean;
-    }[]
-  >`
+  const skus = await db<Omit<ShopSupplierDetail['skus'][number], 'grossCents'>[]>`
     SELECT k.id, k.sku_code, k.material_id, m.code AS material_code, m.name AS material_name, m.purchase_unit AS unit,
            k.price_cents, k.tax_rate_bp, k.moq_milli, k.lead_days, k.freight_cents,
            to_char(k.valid_until, 'YYYY-MM-DD') AS valid_until, k.status, k.core_pending
@@ -712,13 +674,7 @@ async function shopSupplierDetail(db: Db, actor: Actor, supplierId: number): Pro
       materialCode: k.materialCode,
       materialName: k.materialName,
       unit: k.unit,
-      priceCents: Number(k.priceCents),
-      taxRateBp: k.taxRateBp,
-      grossCents: grossCents(Number(k.priceCents), k.taxRateBp),
-      moqMilli: Number(k.moqMilli),
-      leadDays: k.leadDays,
-      freightCents: Number(k.freightCents),
-      validUntil: k.validUntil,
+      ...skuTerms(k),
       status: k.status,
       corePending: k.corePending,
     })),
@@ -730,22 +686,7 @@ async function shopSupplierDetail(db: Db, actor: Actor, supplierId: number): Pro
 }
 
 async function listShopMaterials(db: Db, today: string): Promise<ShopMaterialRow[]> {
-  const rows = await db<
-    {
-      id: number;
-      code: string;
-      name: string;
-      category: string;
-      specification: string;
-      unit: string;
-      inventoryUnit: string;
-      note: string;
-      active: boolean;
-      skuCount: number;
-      activeSkuCount: number;
-      supplierCount: number;
-    }[]
-  >`
+  const rows = await db<Omit<ShopMaterialRow, 'lowestGrossCents' | 'imageIds'>[]>`
     SELECT m.id, m.code, m.name, m.category, m.specification, m.purchase_unit AS unit, m.inventory_unit, m.note, m.active,
            (SELECT count(*)::int FROM mall_skus k WHERE k.material_id = m.id) AS sku_count,
            (SELECT count(*)::int FROM mall_skus k WHERE k.material_id = m.id AND k.status = 'approved') AS active_sku_count,
@@ -842,23 +783,7 @@ async function setMaterialImages(db: Deps['sql'], materialId: number, raw: unkno
 // ───────────────────────── 后台总览（FR-05 / FR-10；提交前的审批路由预览在 shop-route-preview.ts） ─────────────────────────
 
 async function shopOverview(db: Db): Promise<ShopOverview> {
-  const [row] = await db<
-    {
-      materials: number;
-      activeMaterials: number;
-      suppliers: number;
-      admittedSuppliers: number;
-      activeSkus: number;
-      totalSkus: number;
-      pendingSkus: number;
-      pendingSkuChanges: number;
-      pendingSuppliers: number;
-      materialsWeek: number;
-      suppliersWeek: number;
-      skusWeek: number;
-      requestsWeek: number;
-    }[]
-  >`
+  const [row] = await db<(Omit<ShopOverview['counts'], 'totalTodos'> & ShopOverview['recent'])[]>`
     SELECT
       (SELECT count(*)::int FROM materials WHERE tracked) AS materials,
       (SELECT count(*)::int FROM materials WHERE tracked AND active) AS active_materials,
@@ -904,6 +829,9 @@ async function shopOverview(db: Db): Promise<ShopOverview> {
   };
 }
 
+/** 已经归到小类的，文字分类由小类决定（docs/DEPT_ASSETS.md 第 3.1 节）：这里只改得了那段字，改了就和小类对不上 */
+const classifiedText = (n: number) => unprocessable('MATERIAL_CLASSIFIED', `有 ${n} 样已经归到小类了：请在「信息管理 → SKU 维护」里改小类`);
+
 export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const P = '/api/erp/shop';
@@ -921,21 +849,16 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   app.get(`${P}/overview`, { preHandler: skuRead }, async () => shopOverview(sql));
   app.get(`${P}/suppliers`, { preHandler: skuRead }, async (req) => listShopSuppliers(sql, req.actor));
   app.get(`${P}/suppliers/:id`, { preHandler: skuRead }, async (req) => shopSupplierDetail(sql, req.actor, parse(idParam, req.params).id));
+  /** 供应商、物料改动的操作编号：同一个人原样重提的不再写 */
+  const masterOp = (key: string, payload: unknown, actor: Actor) => {
+    const op = { key, type: 'shop_master', requestHash: hashRequest(payload), staffId: actor.id } as const;
+    return { ...op, find: (db: Db) => findOp(db, op, { mismatch: '这个操作编号已用于另一笔内容不同的主数据维护', sameStaff: true }) };
+  };
   const patchSupplier = async (req: { params: unknown; body: unknown; actor: Actor; ip: string }) => {
     const supplierId = parse(idParam, req.params).id;
     const { clientKey, ...v } = parse(SupplierPatchInput, req.body);
-    const requestHash = hashRequest({ op: 'supplier_patch', supplierId, patch: v });
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, clientKey, 'shop_master', erpOpAbandoned);
-      const [done] = await tx<{ opType: string; requestHash: string; staffId: number }[]>`
-        SELECT op_type, request_hash, staff_id FROM idempotency_keys WHERE key = ${clientKey}`;
-      if (done) {
-        if (done.opType !== 'shop_master' || done.requestHash !== requestHash || Number(done.staffId) !== req.actor.id) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一笔内容不同的主数据维护');
-        }
-        return;
-      }
+    const op = masterOp(clientKey, { op: 'supplier_patch', supplierId, patch: v }, req.actor);
+    await submitOnce(sql, op, async (tx) => {
       const [cur] = await tx<{ id: number; contact: string; phone: string; note: string; active: boolean }[]>`
         SELECT id, contact, phone, note, active FROM suppliers WHERE id = ${supplierId} FOR UPDATE`;
       if (!cur) throw notFound('供应商不存在');
@@ -944,7 +867,8 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
                active = ${v.active ?? cur.active}, updated_at = now()
         WHERE id = ${supplierId}`;
       await writeAudit(tx, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'supplier', targetId: supplierId, detail: { source: 'shop', ...v }, ip: req.ip });
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${clientKey}, 'shop_master', ${requestHash}, ${supplierId}, ${req.actor.id})`;
+      await saveErpOp(tx, op, supplierId);
+      return supplierId;
     });
     return shopSupplierDetail(sql, req.actor, supplierId);
   };
@@ -962,26 +886,18 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   const patchMaterial = async (req: { params: unknown; body: unknown; actor: Actor; ip: string }) => {
     const materialId = parse(idParam, req.params).id;
     const { clientKey, ...v } = parse(MaterialPatchInput, req.body);
-    const requestHash = hashRequest({ op: 'material_patch', materialId, patch: v });
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, clientKey, 'shop_master', erpOpAbandoned);
-      const [done] = await tx<{ opType: string; requestHash: string; staffId: number }[]>`
-        SELECT op_type, request_hash, staff_id FROM idempotency_keys WHERE key = ${clientKey}`;
-      if (done) {
-        if (done.opType !== 'shop_master' || done.requestHash !== requestHash || Number(done.staffId) !== req.actor.id) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一笔内容不同的主数据维护');
-        }
-        return;
-      }
-      const [cur] = await tx<{ id: number; category: string; note: string; active: boolean }[]>`
-        SELECT id, category, note, active FROM materials WHERE id = ${materialId} AND tracked FOR UPDATE`;
+    const op = masterOp(clientKey, { op: 'material_patch', materialId, patch: v }, req.actor);
+    await submitOnce(sql, op, async (tx) => {
+      const [cur] = await tx<{ id: number; category: string; categoryId: number | null; note: string; active: boolean }[]>`
+        SELECT id, category, category_id, note, active FROM materials WHERE id = ${materialId} AND tracked FOR UPDATE`;
       if (!cur) throw notFound('库存物料不存在');
+      if (cur.categoryId !== null && v.category !== undefined && v.category !== cur.category) throw classifiedText(1);
       await tx`
         UPDATE materials SET category = ${v.category ?? cur.category}, note = ${v.note ?? cur.note}, active = ${v.active ?? cur.active}, updated_at = now()
         WHERE id = ${materialId}`;
       await writeAudit(tx, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'material', targetId: materialId, detail: { source: 'shop', ...v }, ip: req.ip });
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${clientKey}, 'shop_master', ${requestHash}, ${materialId}, ${req.actor.id})`;
+      await saveErpOp(tx, op, materialId);
+      return materialId;
     });
     const list = await listShopMaterials(sql, todayIn(deps.config.timezone));
     return list.find((m) => m.id === materialId)!;
@@ -1005,21 +921,17 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   app.post(`${P}/materials/batch-category`, { preHandler: masterWrite }, async (req) => {
     const { clientKey, materialIds, category } = parse(BatchCategoryInput, req.body);
     const ids = [...new Set(materialIds)].sort((a, b) => a - b);
-    const requestHash = hashRequest({ op: 'material_batch_category', ids, category });
+    const op = masterOp(clientKey, { op: 'material_batch_category', ids, category }, req.actor);
     return sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, clientKey, 'shop_master', erpOpAbandoned);
-      const [done] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${clientKey}`;
-      if (done) {
-        if (done.opType !== 'shop_master' || done.requestHash !== requestHash || Number(done.staffId) !== req.actor.id) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一笔内容不同的主数据维护');
-        }
+      const done = await openOp(tx, op.key, op.type, op.find);
+      if (done !== null) {
         const [cnt] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM materials WHERE id IN ${tx(ids)} AND tracked`;
-        return { id: Number(done.refId), updated: Number(cnt?.n ?? 0) };
+        return { id: done, updated: Number(cnt?.n ?? 0) };
       }
-      const locked = await tx<{ id: number }[]>`SELECT id FROM materials WHERE id IN ${tx(ids)} AND tracked ORDER BY id FOR UPDATE`;
+      const locked = await tx<{ id: number; categoryId: number | null }[]>`SELECT id, category_id FROM materials WHERE id IN ${tx(ids)} AND tracked ORDER BY id FOR UPDATE`;
       if (locked.length === 0) throw notFound('未找到可修改的库存物料');
+      const classified = locked.filter((r) => r.categoryId !== null).length;
+      if (classified) throw classifiedText(classified);
       const foundIds = locked.map((r) => Number(r.id));
       await tx`UPDATE materials SET category = ${category}, updated_at = now() WHERE id IN ${tx(foundIds)}`;
       await writeAudit(tx, {
@@ -1030,7 +942,7 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
         ip: req.ip,
       });
       const refId = foundIds[0]!;
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${clientKey}, 'shop_master', ${requestHash}, ${refId}, ${req.actor.id})`;
+      await saveErpOp(tx, op, refId);
       return { id: refId, updated: foundIds.length };
     });
   });
@@ -1040,19 +952,19 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
     return r;
   });
   // 我的采购需求（只看本部门、自己提的、自己当主管的）与需求池（审核、核库的人看全部商城来的单）
-  app.get(`${P}/requests`, { preHandler: shopper }, async (req) => {
-    const q = (req.query ?? {}) as Record<string, unknown>;
-    const pool = q.scope === 'pool';
+  const requestList = (req: FastifyRequest) => {
+    const { scope, ...rest } = (req.query ?? {}) as Record<string, unknown>;
+    const pool = scope === 'pool';
     if (pool && !can(req.actor, 'request.review') && !can(req.actor, 'request.stock')) throw forbidden('需求池只给采购、库管看');
-    const { scope: _scope, ...rest } = q;
-    return pagedMall(deps, req.actor, rest, { mineOnly: !pool });
+    return { rest, mineOnly: !pool };
+  };
+  app.get(`${P}/requests`, { preHandler: shopper }, async (req) => {
+    const { rest, mineOnly } = requestList(req);
+    return pagedMall(deps, req.actor, rest, { mineOnly });
   });
   app.get(`${P}/requests/export`, { preHandler: shopper }, async (req, reply) => {
-    const q = (req.query ?? {}) as Record<string, unknown>;
-    const pool = q.scope === 'pool';
-    if (pool && !can(req.actor, 'request.review') && !can(req.actor, 'request.stock')) throw forbidden('需求池只给采购、库管看');
-    const { scope: _scope, ...rest } = q;
-    const { fileName, csv } = await exportMallCsv(deps, req.actor, rest, { mineOnly: !pool, ip: req.ip });
+    const { rest, mineOnly } = requestList(req);
+    const { fileName, csv } = await exportMallCsv(deps, req.actor, rest, { mineOnly, ip: req.ip });
     return csvReply(reply, fileName, csv);
   });
   app.get(`${P}/requests/:id`, { preHandler: shopper }, async (req) => mallRequest(deps, req.actor, parse(idParam, req.params).id));
@@ -1170,85 +1082,55 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
       return 'edit_minor';
     });
   });
+  /** SKU 状态的一步（提交、上架、退回、停用、重新上架）：请求体里带的版本号由 skuOp 核对 */
+  const skuStep = (req: FastifyRequest, step: (tx: Db, k: SkuLock, skuId: number) => Promise<string>) => {
+    const skuId = parse(idParam, req.params).id;
+    return skuOp(deps, req.actor, skuId, req.ip, (tx, k) => step(tx, k, skuId), req.body);
+  };
   app.post(`${P}/skus/:id/submit`, { preHandler: guardAny('purchase.manage') }, async (req) =>
-    skuOp(
-      deps,
-      req.actor,
-      parse(idParam, req.params).id,
-      req.ip,
-      async (tx, k) => {
-        if (k.status !== 'draft') throw unprocessable('SKU_STATUS', '只有草稿能提交');
-        await tx`UPDATE mall_skus SET status = 'pending', submitted_by = ${req.actor.id}, submitted_at = now(), version = version + 1, updated_at = now() WHERE id = ${parse(idParam, req.params).id}`;
-        return 'submit';
-      },
-      req.body,
-    ),
+    skuStep(req, async (tx, k, skuId) => {
+      if (k.status !== 'draft') throw unprocessable('SKU_STATUS', '只有草稿能提交');
+      await tx`UPDATE mall_skus SET status = 'pending', submitted_by = ${req.actor.id}, submitted_at = now(), version = version + 1, updated_at = now() WHERE id = ${skuId}`;
+      return 'submit';
+    }),
   );
   // 上架时照物料现在的采购单位、换算重新抄一遍：审核人看到的就是按这个单位报的价
   app.post(`${P}/skus/:id/approve`, { preHandler: guardAny('purchase.rules', 'settings.manage') }, async (req) =>
-    skuOp(
-      deps,
-      req.actor,
-      parse(idParam, req.params).id,
-      req.ip,
-      async (tx, k) => {
-        if (k.status !== 'pending') throw unprocessable('SKU_STATUS', '只有待审核的能上架');
-        assertApprover(req.actor, k.submittedBy);
-        await tx`UPDATE mall_skus SET status = 'approved', approved_by = ${req.actor.id}, approved_at = now(), version = version + 1, updated_at = now(),
+    skuStep(req, async (tx, k, skuId) => {
+      if (k.status !== 'pending') throw unprocessable('SKU_STATUS', '只有待审核的能上架');
+      assertApprover(req.actor, k.submittedBy);
+      await tx`UPDATE mall_skus SET status = 'approved', approved_by = ${req.actor.id}, approved_at = now(), version = version + 1, updated_at = now(),
                  unit = m.purchase_unit, unit_factor_milli = m.purchase_factor_milli
-          FROM materials m WHERE mall_skus.id = ${parse(idParam, req.params).id} AND m.id = mall_skus.material_id`;
-        return 'approve';
-      },
-      req.body,
-    ),
+          FROM materials m WHERE mall_skus.id = ${skuId} AND m.id = mall_skus.material_id`;
+      return 'approve';
+    }),
   );
   app.post(`${P}/skus/:id/return`, { preHandler: guardAny('purchase.rules', 'settings.manage') }, async (req) => {
     const { note } = parse(NoteInput, req.body ?? {});
-    return skuOp(
-      deps,
-      req.actor,
-      parse(idParam, req.params).id,
-      req.ip,
-      async (tx, k) => {
-        if (k.status !== 'pending') throw unprocessable('SKU_STATUS', '只有待审核的能退回');
-        assertApprover(req.actor, k.submittedBy);
-        await tx`UPDATE mall_skus SET status = 'draft', submitted_by = NULL, submitted_at = NULL, note = ${note || '审核退回'}, version = version + 1, updated_at = now() WHERE id = ${parse(idParam, req.params).id}`;
-        return 'return';
-      },
-      req.body,
-    );
+    return skuStep(req, async (tx, k, skuId) => {
+      if (k.status !== 'pending') throw unprocessable('SKU_STATUS', '只有待审核的能退回');
+      assertApprover(req.actor, k.submittedBy);
+      await tx`UPDATE mall_skus SET status = 'draft', submitted_by = NULL, submitted_at = NULL, note = ${note || '审核退回'}, version = version + 1, updated_at = now() WHERE id = ${skuId}`;
+      return 'return';
+    });
   });
   app.post(`${P}/skus/:id/disable`, { preHandler: guardAny('purchase.manage') }, async (req) =>
-    skuOp(
-      deps,
-      req.actor,
-      parse(idParam, req.params).id,
-      req.ip,
-      async (tx, k) => {
-        if (k.status === 'disabled') return 'disable';
-        if (k.status !== 'approved') throw unprocessable('SKU_STATUS', '草稿、待审核的不用停用');
-        // 有待审的改动时不能停用（Codex 审查）：不然停用 → 重新上架 → 退回草稿改了物料，旧改动批下来会套到另一份报价上
-        if (k.corePending) throw conflict('SKU_CHANGE_PENDING', '这条 SKU 有一张改动在审核，先批准、驳回或撤回再停用');
-        await tx`UPDATE mall_skus SET status = 'disabled', version = version + 1, updated_at = now() WHERE id = ${parse(idParam, req.params).id}`;
-        return 'disable';
-      },
-      req.body,
-    ),
+    skuStep(req, async (tx, k, skuId) => {
+      if (k.status === 'disabled') return 'disable';
+      if (k.status !== 'approved') throw unprocessable('SKU_STATUS', '草稿、待审核的不用停用');
+      // 有待审的改动时不能停用（Codex 审查）：不然停用 → 重新上架 → 退回草稿改了物料，旧改动批下来会套到另一份报价上
+      if (k.corePending) throw conflict('SKU_CHANGE_PENDING', '这条 SKU 有一张改动在审核，先批准、驳回或撤回再停用');
+      await tx`UPDATE mall_skus SET status = 'disabled', version = version + 1, updated_at = now() WHERE id = ${skuId}`;
+      return 'disable';
+    }),
   );
   // 停用的重新上架要再审一次；价格版本加 1（Codex 审查）：再审时可能被退回成草稿改价、换物料，停用前加进清单的提交时都要重新确认新价
   app.post(`${P}/skus/:id/enable`, { preHandler: guardAny('purchase.manage') }, async (req) =>
-    skuOp(
-      deps,
-      req.actor,
-      parse(idParam, req.params).id,
-      req.ip,
-      async (tx, k) => {
-        if (k.status !== 'disabled') throw unprocessable('SKU_STATUS', '只有停用的能重新上架');
-        await tx`UPDATE mall_skus SET status = 'pending', submitted_by = ${req.actor.id}, submitted_at = now(), approved_by = NULL, approved_at = NULL, price_version = price_version + 1, version = version + 1, updated_at = now() WHERE id = ${parse(idParam, req.params).id}`;
-        return 'enable';
-      },
-      req.body,
-    ),
+    skuStep(req, async (tx, k, skuId) => {
+      if (k.status !== 'disabled') throw unprocessable('SKU_STATUS', '只有停用的能重新上架');
+      await tx`UPDATE mall_skus SET status = 'pending', submitted_by = ${req.actor.id}, submitted_at = now(), approved_by = NULL, approved_at = NULL, price_version = price_version + 1, version = version + 1, updated_at = now() WHERE id = ${skuId}`;
+      return 'enable';
+    }),
   );
 
   // 核心改动：提了以后这条 SKU 暂停采购，批了才换成新的、价格版本加一

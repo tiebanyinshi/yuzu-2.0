@@ -9,7 +9,7 @@ import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { formatYuan } from '@shared/money';
 import { checkoutReceivedOf, isPosRef, type CheckoutDetail } from '@shared/checkout';
 import { normalizeTagCode } from '@shared/frontdesk';
-import { DEPOSIT_REFUND_REF_REQUIRED, refundsByOrigin, TAG_DEPOSIT_METHOD_LABELS, type PrepayQuote, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
+import { DEPOSIT_REFUND_REF_REQUIRED, refundsByOrigin, TAG_DEPOSIT_METHOD_LABELS, type PrepayQuote, type TagDeposit } from '@shared/tag-deposit';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import type { useToast } from '../../components/Toast';
@@ -138,7 +138,7 @@ export function cashReturnsOf(deposits: readonly TagDeposit[] | undefined, offse
 }
 
 /** DL3（店主 2026-12-16）：结账核对里押着的、手工登记的微信、支付宝、银行卡收的，多出来的在 POS 机或商户后台原路退回（与服务端同一条 refundsByOrigin） */
-export function originReturnsOf(deposits: readonly TagDeposit[] | undefined, offsets: ReadonlyMap<string, number>): { depositNo: string; method: TagDepositMethod; surplus: number }[] {
+export function originReturnsOf(deposits: readonly TagDeposit[] | undefined, offsets: ReadonlyMap<string, number>): { depositNo: string; method: TagDeposit['method']; surplus: number }[] {
   return (deposits ?? []).flatMap((d) => {
     if (d.status !== 'held' || !refundsByOrigin(d)) return [];
     const surplus = d.amount - (offsets.get(d.depositNo) ?? 0);

@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim, milli as q } from './helpers';
+import { postClaim, postAdvance } from './erp-kit';
 import { currentMonths } from '../src/server/modules/settings';
 
 let ctx: TestContext;
@@ -28,8 +29,6 @@ let barId: number;
 let bathWh: number;
 let barWh: number;
 let supplierId: number;
-
-const q = (n: number) => Math.round(n * 1000);
 
 async function material(code: string, over: Record<string, unknown> = {}) {
   const res = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', {
@@ -413,9 +412,9 @@ test('急采（#19；8.0.1 收拢到采购、按金额分级审批，CG05）', a
     const linked = (await api(ctx.app, bath, 'GET', `/api/erp/dept-stock/docs/${rc.id}`)).body;
     expect(linked.purchaseOrder.id).toBe(bf.body.po.id);
     expect(linked.lines[0]).not.toHaveProperty('compare');
-    // 库存页上采购看得到比价；库管连单价都看不到（8.3.14 FR-08）
+    // 库存页上采购看得到比价；库管管入库价格，收货单上的也看得到（店主 2026-12-25）
     expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${rc.id}`)).body.lines[0]).toHaveProperty('compare');
-    expect((await api(ctx.app, keeper, 'GET', `/api/inventory/docs/${rc.id}`)).body.lines[0]).not.toHaveProperty('compare');
+    expect((await api(ctx.app, keeper, 'GET', `/api/inventory/docs/${rc.id}`)).body.lines[0]).toHaveProperty('compare');
     expect(await deptStock(bathWh, m.id)).toBe(q(20));
     const [ap2] = await ctx.sql<{ total: number }[]>`SELECT coalesce(sum(amount_delta_cents), 0) AS total FROM ap_entries WHERE supplier_id = ${supplierId}`;
     expect(ap2!.total).toBeGreaterThanOrEqual(30_000);
@@ -534,15 +533,10 @@ test('冲销：当月发生的当月冲销完（#21）与分工', async ({ step 
       confirmSmallClaim(
         ctx.app,
         ctx.owner,
-        await api(ctx.app, coster, 'POST', '/api/erp/expenses', {
-          clientKey: randomUUID(),
+        await postClaim(ctx, coster, {
           expenseDate,
           departmentId: bathId,
           handlerId: costerId,
-          purpose: '办公',
-          paySource: 'company',
-          invoiceType: 'receipt',
-          taxRateBp: 0,
           lines: [{ name: '打印纸', category: 'office', unit: '包', boughtMilli: q(1), receivedMilli: q(1), amountCents: 3_000 }],
         }),
       );
@@ -551,15 +545,7 @@ test('冲销：当月发生的当月冲销完（#21）与分工', async ({ step 
     expect((await api(ctx.app, coster, 'POST', `/api/erp/expenses/${oldClaim.id}/void`, { reason: '重复' })).body.error.code).toBe('VOID_CROSS_MONTH');
     const curClaim = (await claim(today)).body.claim;
     expect((await api(ctx.app, coster, 'POST', `/api/erp/expenses/${curClaim.id}/void`, { reason: '重复' })).body.status).toBe('voided');
-    const adv = await api(ctx.app, coster, 'POST', '/api/erp/petty/advances', {
-      clientKey: randomUUID(),
-      departmentId: bathId,
-      handlerId: costerId,
-      advanceDate: lastMonth,
-      amountCents: 10_000,
-      method: 'wechat',
-      evidence: '转账尾号 0002',
-    });
+    const adv = await postAdvance(ctx, coster, { departmentId: bathId, handlerId: costerId, advanceDate: lastMonth, amountCents: 10_000, evidence: '转账尾号 0002' });
     expect(adv.status, JSON.stringify(adv.body)).toBe(201);
     expect((await api(ctx.app, coster, 'POST', `/api/erp/petty/advances/${adv.body.advance.id}/void`, { reason: '打错了' })).body.error.code).toBe('VOID_CROSS_MONTH');
   });

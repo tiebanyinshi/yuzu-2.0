@@ -8,7 +8,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { monthStartOf, reconReminders, shiftMonth, stocktakeProgress } from '../src/server/modules/inventory/cycles';
 import { inventoryChecks } from '../src/server/modules/inventory/reports';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -21,8 +21,6 @@ let bath: string; // 浴区的部门申购
 let supplierId: number;
 let bathId: number;
 let bathWh: number;
-
-const q = (n: number) => Math.round(n * 1000);
 
 async function ok<T = Record<string, any>>(res: Promise<{ status: number; body: any }>, status = 201): Promise<T> {
   const r = await res;
@@ -304,7 +302,7 @@ test('称重（#14）', async ({ step }) => {
     const po = await approvedPo(m.id, q(20), 1_500); // 订 20 斤，15 元 / 斤
     // 第一批称了 20.6 斤
     const r1 = await ok(receivePo(po, m.id, q(20.6)));
-    expect(r1.doc).toMatchObject({ status: 'confirmed', amountCents: null });
+    expect(r1.doc).toMatchObject({ status: 'confirmed', amountCents: 30_900 });
     expect((await ok(api(ctx.app, buyer, 'GET', `/api/inventory/docs/${r1.doc.id}`), 200)).amountCents).toBe(30_900);
     // 再收 1.4 斤正好到 22 斤（容差 10% 的上限）
     const r2 = await ok(receivePo(po, m.id, q(1.4)));

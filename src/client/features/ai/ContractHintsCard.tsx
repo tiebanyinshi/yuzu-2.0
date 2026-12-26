@@ -5,7 +5,8 @@
 import { useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import { AI_HINT_KIND_LABELS, type AiContractHint, type AiContractHintsInput } from '@shared/ai';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { Badge, Button, Card } from '../../components/ui';
 import { useAiStatus } from './queries';
 
@@ -15,24 +16,16 @@ export function ContractHintsCard({ input }: { input: () => AiContractHintsInput
   const status = useAiStatus();
   const [hints, setHints] = useState<AiContractHint[] | null>(null);
   const [hidden, setHidden] = useState<Set<number>>(() => new Set());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, submit } = useSubmit();
   const rules = status.data?.rules;
   // 关着、没配模型服务时不显示
   if (!status.data || !rules?.enabled || !rules.contractHints || status.data.mode === 'off') return null;
-  const run = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const run = () =>
+    submit(async () => {
       const r = await api.post<{ hints: AiContractHint[] }>('/api/ai/contract-hints', input());
       setHints(r.hints);
       setHidden(new Set());
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const shown = (hints ?? []).map((h, i) => ({ h, i })).filter(({ i }) => !hidden.has(i));
   return (
     <Card className="p-5" data-testid="contract-ai-hints">

@@ -2,7 +2,7 @@
 //   · 统一管理三类非价格基础信息导入：房间列表、休闲娱乐（虫洞 / 电竞 / 台球等）、休息大厅床位；
 //   · 不涉及任何价格，价格以「房间 → 价格表」和「价目与套餐」为准；
 //   · 虚线拖拽上传卡片（支持点击与拖入 .xlsx / .csv），选完自动预览变更，勾选核对后才写入。
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Download, FileSpreadsheet, Upload } from 'lucide-react';
 import {
@@ -16,23 +16,15 @@ import {
   type RoomListScope,
 } from '@shared/room-list-import';
 import type { RoomPriceTableView } from '@shared/room-groups';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
+import { api, ApiError, errorMessage } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { Button, Card, ConfirmCheck, Field, Notice, SectionTitle, Segmented } from '../../components/ui';
-
-function Section({ title, tone = 'ink', children, testId }: { title: string; tone?: 'ink' | 'clay'; children: ReactNode; testId: string }) {
-  return (
-    <section className="space-y-1" data-testid={testId}>
-      <h3 className={tone === 'clay' ? 'text-[14px] font-bold text-clay' : 'text-[14px] font-bold text-ink'}>{title}</h3>
-      <div className="space-y-0.5 text-[13px] text-ink-2">{children}</div>
-    </section>
-  );
-}
+import { PreviewBlock } from './sheetImport';
 
 export function SpaceLedgerImportCard() {
   const session = useSession();
@@ -127,9 +119,7 @@ export function SpaceLedgerImportCard() {
       setPreview(null);
       setChecked(false);
     } catch (e) {
-      if (e instanceof UncertainError || e instanceof ErpPendingStoreError) {
-        setError(errorMessage(e));
-      } else if (e instanceof ApiError && (e.code === 'IMPORT_CHANGED' || e.code === 'IMPORT_INVALID')) {
+      if (e instanceof ApiError && (e.code === 'IMPORT_CHANGED' || e.code === 'IMPORT_INVALID')) {
         await runPreview(file, mode, scope);
         setError(e.message);
       } else {
@@ -285,7 +275,7 @@ export function SpaceLedgerImportCard() {
             共读取 {p.totalRows} 项：新建 {p.created.length}、恢复 {p.restored.length}、换房型 {p.moved.length}、更新 {p.updated.length}、去掉 {p.removed.length}、未变 {p.unchangedCount}
           </p>
           {(p.issues.length > 0 || p.blocked.length > 0) && (
-            <Section title={`要先处理（${p.issues.length + p.blocked.length} 处）：整份不写`} tone="clay" testId="rli-blocked">
+            <PreviewBlock title={`要先处理（${p.issues.length + p.blocked.length} 处）：整份不写`} tone="clay" testId="rli-blocked">
               {p.issues.map((i, k) => (
                 <p key={`i-${k}`}>
                   第 {i.row} 行：{i.message}
@@ -294,48 +284,48 @@ export function SpaceLedgerImportCard() {
               {p.blocked.map((b, k) => (
                 <p key={`b-${k}`}>{b.row ? `第 ${b.row} 行（${b.code}）：${b.reason}` : b.reason}</p>
               ))}
-            </Section>
+            </PreviewBlock>
           )}
           {p.notices.length > 0 && (
-            <Section title={`提示（${p.notices.length} 条）`} testId="rli-notices">
+            <PreviewBlock title={`提示（${p.notices.length} 条）`} testId="rli-notices">
               {p.notices.map((n, k) => (
                 <p key={k}>{n}</p>
               ))}
-            </Section>
+            </PreviewBlock>
           )}
           {p.created.length > 0 && (
-            <Section title={`新建（${p.created.length} 项）`} testId="rli-created">
+            <PreviewBlock title={`新建（${p.created.length} 项）`} testId="rli-created">
               <p>{p.created.map((x) => `${x.code}（${x.rowName} · ${x.capacity}人 · ${x.floorName}）`).join('、')}</p>
-            </Section>
+            </PreviewBlock>
           )}
           {p.restored.length > 0 && (
-            <Section title={`恢复（${p.restored.length} 项）`} testId="rli-restored">
+            <PreviewBlock title={`恢复（${p.restored.length} 项）`} testId="rli-restored">
               <p>{p.restored.map((x) => `${x.code}（${x.rowName} · ${x.capacity}人）`).join('、')}</p>
-            </Section>
+            </PreviewBlock>
           )}
           {p.moved.length > 0 && (
-            <Section title={`换归属（${p.moved.length} 项）`} testId="rli-moved">
+            <PreviewBlock title={`换归属（${p.moved.length} 项）`} testId="rli-moved">
               {p.moved.map((m) => (
                 <p key={m.code}>
                   {m.code}：{m.fromGroup} / {m.fromRow} → {m.toGroup} / {m.toRow}
                   {m.changes.length ? `（${m.changes.join('、')}）` : ''}
                 </p>
               ))}
-            </Section>
+            </PreviewBlock>
           )}
           {p.updated.length > 0 && (
-            <Section title={`更新信息（${p.updated.length} 项）`} testId="rli-updated">
+            <PreviewBlock title={`更新信息（${p.updated.length} 项）`} testId="rli-updated">
               {p.updated.map((u) => (
                 <p key={u.code}>
                   {u.code}（{u.rowName}）：{u.changes.join('、')}
                 </p>
               ))}
-            </Section>
+            </PreviewBlock>
           )}
           {p.removed.length > 0 && (
-            <Section title={`去掉表外多余编号（${p.removed.length} 项）`} tone="clay" testId="rli-removed">
+            <PreviewBlock title={`去掉表外多余编号（${p.removed.length} 项）`} tone="clay" testId="rli-removed">
               <p>{p.removed.map((r) => `${r.code}（${r.group} / ${r.rowName}）`).join('、')}</p>
-            </Section>
+            </PreviewBlock>
           )}
           {p.ok && (
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">

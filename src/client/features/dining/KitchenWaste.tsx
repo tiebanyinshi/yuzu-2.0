@@ -11,12 +11,12 @@ import { api, errorMessage, UncertainError } from '../../lib/api';
 import { KitchenOpsPanel, useKitchenOp } from './kitchenOps';
 import { cn, formatTime, uuid } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { MilliQtyInput, QtyInput } from '../../components/QtyInput';
 import { ReasonDialog } from '../../components/ReasonDialog';
-import { Button, Input, Segmented, Select, Skeleton } from '../../components/ui';
+import { Button, Input, Options, Segmented, Select, Skeleton } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 
 export const WASTE_ICONS: Record<WasteReason, LucideIcon> = { leftover: CookingPot, spoiled: Bug, dropped: ArrowDownToLine, returned: Undo2, expired: Hourglass };
@@ -262,21 +262,15 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
         pending ? (
           <div className="flex w-full flex-wrap items-center justify-end gap-3">
             <span className="mr-auto text-[13px] text-clay">不确定记上没有：只能按原样再发一次（不会多记）</span>
-            <Button variant="ghost" onClick={close}>
-              先关掉，稍后核对
-            </Button>
-            <Button variant="primary" loading={busy} onClick={() => void send(pending.body)} data-testid="waste-resend">
+            <DialogActions onCancel={close} cancelText="先关掉，稍后核对" loading={busy} onClick={() => void send(pending.body)} data-testid="waste-resend">
               按原样再发一次
-            </Button>
+            </DialogActions>
           </div>
         ) : (
           <div className="flex w-full flex-wrap items-center justify-end gap-3">
-            <Button variant="ghost" onClick={close}>
-              取消
-            </Button>
-            <Button variant="primary" disabled={!chosen} loading={busy} onClick={submit} data-testid="waste-submit">
+            <DialogActions onCancel={close} disabled={!chosen} loading={busy} onClick={submit} data-testid="waste-submit">
               {chosen ? `记 ${chosen.name} ${formatQty(qty)} ${chosen.unit}` : '先选记的是什么'}
-            </Button>
+            </DialogActions>
           </div>
         )
       }
@@ -336,11 +330,7 @@ export function WasteDialog({ reason, onClose, onSaved }: { reason: WasteReason 
               )}
               {chosen.subject === 'material' && opts.warehouses.length > 1 && (
                 <Select value={warehouseId ?? ''} onChange={(e) => setWarehouseId(Number(e.target.value))} aria-label="从哪个仓扣" fullWidth={false}>
-                  {opts.warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      从{w.name}扣
-                    </option>
-                  ))}
+                  <Options of={opts.warehouses} label={(w) => `从${w.name}扣`} />
                 </Select>
               )}
               {hint && <span className="w-full text-[12.5px] text-clay">{hint}</span>}

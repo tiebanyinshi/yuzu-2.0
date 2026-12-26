@@ -506,6 +506,7 @@ export function buildSettlementSlip(st: SettlementSummary, meta: SlipMeta): Buff
   s.pair('赠送赠金（不是收款）', yuan(st.recharge.bonus));
   s.pair(`储值消费 · ${st.consume.count} 笔${st.consume.reversedCount ? `（已撤销 ${st.consume.reversedCount}）` : ''}`, yuan(st.consume.total));
   if (st.memberRefund.count > 0) s.pair(`储值退回 · ${st.memberRefund.count} 张（退本金）`, `-${yuan(st.memberRefund.principal)}`);
+  if (st.memberRefund.converted) s.pair('退款结清转收入', `-${yuan(st.memberRefund.converted)}`);
   s.pair('期末本金 / 赠金', `${yuan(st.balances.closing.principal)} / ${yuan(st.balances.closing.bonus)}`);
 
   if (st.deposits && (st.deposits.received.length > 0 || st.deposits.refunded.length > 0 || st.deposits.held !== 0)) {

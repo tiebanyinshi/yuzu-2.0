@@ -78,6 +78,7 @@ WCP 后台「权限与岗位」中可按岗位模板微调，或在员工个人�
 - **到岗核对手牌起钟与结束服务下钟（`POST /api/tech-mobile/sessions/:id/start`、`POST /api/tech-mobile/sessions/:id/finish`，2026-12-21 需求）**：
   - 到岗起钟：仅限本人待上钟单，须输入客人完整手牌号核对（复用 `arriveCore`），支持 `clientKey`「结果待确认」原样重提；核对不符拒起钟并记 `room_tag_checks` 异常，不占用操作编号；
   - 结束服务下钟：仅限本人上钟中钟单，按 `earlyFinishCheckOf`（含暂停顺延）判定距离计划结束的剩余时间——剩余 ≤ 5 分钟（含已到点/超时）可直接结束；严格超过 5 分钟须填写原因（2–200 字），下钟同时向钟房值班岗位推送 OA 通知、在钟房看板右上角实时弹窗提醒，并写入钟房日志（`technician_events`）、同步流水（`tech_mobile_events`）与审计日志（`audit_logs`）。
+  - 操作编号：接钟、到岗起钟、下钟这几笔（业务类型 `technician_state`）记在技师上，与钟房停牌、休假那几样同一个口径，前台按编号查回得到这位技师。2026-12-24 以前记的是钟单号，那时的旧行查回时核对不上是技师号就给空，不猜（Issue #976，`clockroom-queue.ts` 的 `technicianOfOp`）。原样重提、确认作废照旧，只认编号与原请求。
 - **开房派单 5 分钟占屏接钟与超时闭环（`GET /api/tech-mobile/dispatches/pending`、`POST /api/tech-mobile/dispatches/:id/accept`，2026-12-15 需求 3）**：
   - 由后台「WCP 设置 → 技师手机端 → 开房派单 5 分钟占屏接钟与超时倒牌/标红」（`dispatchAcceptEnabled`，默认关闭）显式放行，避免新版汤崎 OA 员工小程序（1.19.0）发布前对旧版客户端误倒牌；
   - 开启后，康美部开房派单给已关联员工账号的技师时，钟单记入 `mobile_dispatch_status = 'pending'`、`mobile_accept_deadline = 派单时刻 + 5 分钟`，汤崎 OA 手机端弹出 5 分钟占屏接钟界面并震动提醒；

@@ -20,6 +20,8 @@ import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { checkItem } from '../../lib/self-check';
+import { toColumns } from '../../lib/columns';
 import type { InvoiceTypeDef } from '@shared/expenses';
 import { loadExpenseRules } from '../expenses';
 import { legacyAudit, type LegacyData } from './audit';
@@ -173,10 +175,10 @@ export async function previewLegacyImport(db: Db, parsed: ParsedLegacy, meta: Le
 const CHUNK = 400;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type InsertRow = Record<string, any>;
-async function insertChunks(tx: Db, table: string, rows: InsertRow[], columns: string[]) {
+/** 分批写入，列名就是各行对象的键（每行都一样） */
+async function insertChunks(tx: Db, table: string, rows: InsertRow[]) {
   for (let i = 0; i < rows.length; i += CHUNK) {
-    const part = rows.slice(i, i + CHUNK);
-    await tx`INSERT INTO ${tx(table)} ${tx(part, columns)}`;
+    await tx`INSERT INTO ${tx(table)} ${tx(rows.slice(i, i + CHUNK))}`;
   }
 }
 
@@ -204,101 +206,13 @@ export async function applyLegacyImport(sql: Sql, parsed: ParsedLegacy, meta: Le
               ${tx.json(parsed.fileTotals as never)}, ${tx.json(parsed.warnings as never)}, ${opts.operatorId})
       RETURNING id`;
     const id = Number(row!.id);
-    const json = (v: unknown) => tx.json(v as never);
+    // 表的列与解析出来的字段同名（日期在各表叫法不同，写的时候换个名字）；原始格子按 JSON 存
+    const lines = <T extends { raw: unknown }>(rows: T[]) => rows.map(({ raw, ...r }) => ({ import_id: id, ...toColumns(r), raw: tx.json(raw as never) }));
     if (parsed.source === 'purchase_ledger') {
-      await insertChunks(
-        tx,
-        'legacy_ledger_lines',
-        parsed.ledger.map((l) => ({
-          import_id: id,
-          row_no: l.rowNo,
-          seq: l.seq,
-          entry_date: l.date,
-          date_text: l.dateText,
-          item: l.item,
-          qty_text: l.qtyText,
-          amount_cents: l.amountCents,
-          amount_formula: l.amountFormula,
-          merchant: l.merchant,
-          purpose: l.purpose,
-          invoice: l.invoice,
-          note: l.note,
-          merged_into: l.mergedInto,
-          pre_header: l.preHeader,
-          raw: json(l.raw),
-        })),
-        ['import_id', 'row_no', 'seq', 'entry_date', 'date_text', 'item', 'qty_text', 'amount_cents', 'amount_formula', 'merchant', 'purpose', 'invoice', 'note', 'merged_into', 'pre_header', 'raw'],
-      );
-      await insertChunks(
-        tx,
-        'legacy_payment_days',
-        parsed.payments.map((p) => ({
-          import_id: id,
-          row_no: p.rowNo,
-          pay_date: p.date,
-          date_text: p.dateText,
-          advance_cents: p.advanceCents,
-          advance_formula: p.advanceFormula,
-          should_return_cents: p.shouldReturnCents,
-          should_return_formula: p.shouldReturnFormula,
-          returned_cents: p.returnedCents,
-          returned_formula: p.returnedFormula,
-          note: p.note,
-          raw: json(p.raw),
-        })),
-        ['import_id', 'row_no', 'pay_date', 'date_text', 'advance_cents', 'advance_formula', 'should_return_cents', 'should_return_formula', 'returned_cents', 'returned_formula', 'note', 'raw'],
-      );
+      await insertChunks(tx, 'legacy_ledger_lines', lines(parsed.ledger.map(({ date: entryDate, ...l }) => ({ ...l, entryDate }))));
+      await insertChunks(tx, 'legacy_payment_days', lines(parsed.payments.map(({ date: payDate, ...p }) => ({ ...p, payDate }))));
     } else if (parsed.source === 'material_detail') {
-      await insertChunks(
-        tx,
-        'legacy_material_lines',
-        parsed.materials.map((m) => ({
-          import_id: id,
-          sheet: m.sheet,
-          row_no: m.rowNo,
-          seq: m.seq,
-          buy_date: m.date,
-          date_text: m.dateText,
-          item: m.item,
-          purpose: m.purpose,
-          amount_cents: m.amountCents,
-          amount_formula: m.amountFormula,
-          bought_text: m.boughtText,
-          bought_milli: m.boughtMilli,
-          received_text: m.receivedText,
-          received_milli: m.receivedMilli,
-          department: m.department,
-          invoice: m.invoice,
-          tax_text: m.taxText,
-          tax_rate_bp: m.taxRateBp,
-          category: m.category,
-          merged_into: m.mergedInto,
-          raw: json(m.raw),
-        })),
-        [
-          'import_id',
-          'sheet',
-          'row_no',
-          'seq',
-          'buy_date',
-          'date_text',
-          'item',
-          'purpose',
-          'amount_cents',
-          'amount_formula',
-          'bought_text',
-          'bought_milli',
-          'received_text',
-          'received_milli',
-          'department',
-          'invoice',
-          'tax_text',
-          'tax_rate_bp',
-          'category',
-          'merged_into',
-          'raw',
-        ],
-      );
+      await insertChunks(tx, 'legacy_material_lines', lines(parsed.materials.map(({ date: buyDate, ...m }) => ({ ...m, buyDate }))));
     } else if (parsed.source === 'ordered_materials') {
       const imageIds = new Map<string, number>();
       for (const [key, img] of parsed.images) {
@@ -307,73 +221,10 @@ export async function applyLegacyImport(sql: Sql, parsed: ParsedLegacy, meta: Le
           INSERT INTO legacy_images (import_id, image_key, mime, data, size_bytes) VALUES (${id}, ${key}, ${img.mime}, ${img.data}, ${img.data.length}) RETURNING id`;
         imageIds.set(key, Number(r!.id));
       }
-      await insertChunks(
-        tx,
-        'legacy_ordered_lines',
-        parsed.ordered.map((o) => ({
-          import_id: id,
-          sheet: o.sheet,
-          row_no: o.rowNo,
-          order_date: o.date,
-          date_text: o.dateText,
-          product: o.product,
-          image_id: o.imageKey ? (imageIds.get(o.imageKey) ?? null) : null,
-          image_shared: o.imageShared,
-          variant: o.variant,
-          department: o.department,
-          orderer: o.orderer,
-          qty_text: o.qtyText,
-          qty_milli: o.qtyMilli,
-          amount_cents: o.amountCents,
-          amount_formula: o.amountFormula,
-          note: o.note,
-          merged_into: o.mergedInto,
-          raw: json(o.raw),
-        })),
-        [
-          'import_id',
-          'sheet',
-          'row_no',
-          'order_date',
-          'date_text',
-          'product',
-          'image_id',
-          'image_shared',
-          'variant',
-          'department',
-          'orderer',
-          'qty_text',
-          'qty_milli',
-          'amount_cents',
-          'amount_formula',
-          'note',
-          'merged_into',
-          'raw',
-        ],
-      );
+      const ordered = parsed.ordered.map(({ date: orderDate, imageKey, ...o }) => ({ ...o, orderDate, imageId: imageKey ? (imageIds.get(imageKey) ?? null) : null }));
+      await insertChunks(tx, 'legacy_ordered_lines', lines(ordered));
     } else {
-      await insertChunks(
-        tx,
-        'legacy_brand_requests',
-        parsed.brand.map((b) => ({
-          import_id: id,
-          row_no: b.rowNo,
-          seq: b.seq,
-          ordered: b.ordered,
-          received: b.received,
-          returned: b.returned,
-          product: b.product,
-          purpose: b.purpose,
-          qty_text: b.qtyText,
-          qty_milli: b.qtyMilli,
-          note: b.note,
-          details: b.details,
-          link_text: b.linkText,
-          link_url: b.linkUrl,
-          raw: json(b.raw),
-        })),
-        ['import_id', 'row_no', 'seq', 'ordered', 'received', 'returned', 'product', 'purpose', 'qty_text', 'qty_milli', 'note', 'details', 'link_text', 'link_url', 'raw'],
-      );
+      await insertChunks(tx, 'legacy_brand_requests', lines(parsed.brand));
     }
     await writeAudit(tx, {
       staffId: opts.operatorId,
@@ -410,14 +261,8 @@ export async function legacyChecks(db: Db) {
            + (SELECT count(*) FROM legacy_brand_requests WHERE import_id = ${i.id}) AS count`;
     if (Number(n!.count) !== expected) bad.push(`第 ${i.id} 次导入（${i.fileName}）记 ${expected} 行，表里 ${n!.count} 行`);
   }
-  return {
-    key: 'legacy_ledger',
-    label: '旧账只读表与导入记录一致',
-    ok: bad.length === 0,
-    detail: bad.length
-      ? bad.join('；')
-      : `有效导入 ${imports.length} 份：${imports.map((i) => `${i.fileName} ${i.sheets.reduce((s, x) => s + x.rows, 0)} 行`).join('、') || '还没有导入'}；旧账不进正式账`,
-  };
+  const files = imports.map((i) => `${i.fileName} ${i.sheets.reduce((s, x) => s + x.rows, 0)} 行`).join('、');
+  return checkItem('legacy_ledger', '旧账只读表与导入记录一致', bad, String, `有效导入 ${imports.length} 份：${files || '还没有导入'}；旧账不进正式账`, '；');
 }
 
 // ───────────────────────── 接口（只读） ─────────────────────────

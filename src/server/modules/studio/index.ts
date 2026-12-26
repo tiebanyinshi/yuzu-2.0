@@ -43,7 +43,7 @@ import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors'
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import { emenuMenu, loadEmenuRules } from '../emenu/core';
@@ -114,28 +114,12 @@ const versionFrom = (db: Db) => db`
   studio_versions v LEFT JOIN staff s ON s.id = v.published_by
   LEFT JOIN studio_version_cancels c ON c.version_id = v.id LEFT JOIN staff cs ON cs.id = c.cancelled_by`;
 
-function versionView(r: Record<string, unknown>): StudioVersionView {
-  return {
-    id: Number(r.id),
-    version: Number(r.version),
-    kind: r.kind as StudioVersionView['kind'],
-    rollbackOf: r.rollbackOf === null || r.rollbackOf === undefined ? null : Number(r.rollbackOf),
-    note: String(r.note ?? ''),
-    screensChanged: (r.screensChanged as string[] | null) ?? [],
-    publishedAt: new Date(r.publishedAt as string).toISOString(),
-    publishedBy: String(r.publishedBy ?? ''),
-    effectiveAt: r.effectiveAt ? new Date(r.effectiveAt as string).toISOString() : null,
-    cancelledAt: r.cancelledAt ? new Date(r.cancelledAt as string).toISOString() : null,
-    cancelledBy: r.cancelledAt ? String(r.cancelledBy ?? '') : null,
-  };
-}
-
 /** 这家店最新的一版（没有返回空） */
 async function latestVersion(db: Db, surface: StudioSurface, storeId: number): Promise<(StudioVersionView & { doc: unknown }) | null> {
-  const [r] = await db<Record<string, unknown>[]>`
+  const [r] = await db<(StudioVersionView & { doc: unknown })[]>`
     SELECT ${versionColumns(db)}, v.doc FROM ${versionFrom(db)}
     WHERE v.surface = ${surface} AND v.store_id = ${storeId} ORDER BY v.version DESC LIMIT 1`;
-  return r ? { ...versionView(r), doc: r.doc } : null;
+  return r ?? null;
 }
 
 /** 编辑器打开时的草稿：这家店存过的；没存过的从这家店（或本店）最新发布的那一版开始，再没有就是默认版面 */
@@ -173,8 +157,7 @@ async function saveDraft(deps: Deps, surface: StudioSurface, body: unknown, ctx:
   const issues = validateStudioDoc(doc).filter((i) => i.level === 'error');
   if (issues.length) throw unprocessable('STUDIO_INVALID', issues[0]!.message, { issues });
   const storeId = currentStoreId();
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const [row] = await tx<{ id: number; rev: number }[]>`
       SELECT id, rev FROM studio_designs WHERE surface = ${surface} AND store_id = ${storeId} FOR UPDATE`;
     const current = row ? Number(row.rev) : 0;
@@ -253,8 +236,8 @@ async function insertVersion(
 }
 
 async function versionById(db: Db, id: number): Promise<StudioVersionView | null> {
-  const [r] = await db<Record<string, unknown>[]>`SELECT ${versionColumns(db)} FROM ${versionFrom(db)} WHERE v.id = ${id}`;
-  return r ? versionView(r) : null;
+  const [r] = await db<StudioVersionView[]>`SELECT ${versionColumns(db)} FROM ${versionFrom(db)} WHERE v.id = ${id}`;
+  return r ?? null;
 }
 
 /** 操作编号已经有结果：内容一样返回那一版，不一样拒绝 */
@@ -273,8 +256,7 @@ async function publish(deps: Deps, surface: StudioSurface, body: unknown, ctx: O
   const storeId = currentStoreId();
   const effectiveAt = input.effectiveAt ? new Date(input.effectiveAt).toISOString() : null;
   const requestHash = hashRequest({ kind: 'publish', surface, storeId, rev: input.rev, note: input.note, ...(effectiveAt ? { effectiveAt } : {}) });
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockOpKey(tx, input.clientKey);
     const again = await replay(tx, input.clientKey, requestHash);
     if (again) return again;
@@ -298,8 +280,7 @@ async function rollback(deps: Deps, surface: StudioSurface, body: unknown, ctx: 
   const input = parse(RollbackInput, body);
   const storeId = currentStoreId();
   const requestHash = hashRequest({ kind: 'rollback', surface, storeId, version: input.version, note: input.note });
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockOpKey(tx, input.clientKey);
     const again = await replay(tx, input.clientKey, requestHash);
     if (again) return again;
@@ -323,8 +304,7 @@ async function rollback(deps: Deps, surface: StudioSurface, body: unknown, ctx: 
 async function cancelScheduled(deps: Deps, surface: StudioSurface, version: number, body: unknown, ctx: OpContext): Promise<StudioVersionView> {
   const input = parse(CancelInput, body ?? {});
   const storeId = currentStoreId();
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockVersions(tx, surface, storeId);
     const [v] = await tx<{ id: number; effectiveAt: string | null; live: boolean; imminent: boolean; cancelled: boolean }[]>`
       SELECT v.id, v.effective_at, coalesce(v.effective_at, v.published_at) <= clock_timestamp() AS live,
@@ -351,19 +331,7 @@ async function cancelScheduled(deps: Deps, surface: StudioSurface, version: numb
 
 const AssetInput = z.object({ name: z.string().trim().max(80).default(''), data: z.string().min(1, '没有图片内容') });
 
-function assetView(r: Record<string, unknown>): StudioAssetView {
-  return {
-    id: String(r.id),
-    name: String(r.name ?? ''),
-    mime: String(r.mime),
-    size: Number(r.sizeBytes),
-    width: r.width === null ? null : Number(r.width),
-    height: r.height === null ? null : Number(r.height),
-    uploadedAt: new Date(r.uploadedAt as string).toISOString(),
-    uploadedBy: String(r.uploadedBy ?? ''),
-  };
-}
-const assetColumns = (db: Db) => db`a.id, a.name, a.mime, a.size_bytes, a.width, a.height, a.uploaded_at, coalesce(s.display_name, '') AS uploaded_by`;
+const assetColumns = (db: Db) => db`a.id, a.name, a.mime, a.size_bytes AS size, a.width, a.height, a.uploaded_at, coalesce(s.display_name, '') AS uploaded_by`;
 
 function previewCode(): string {
   return Array.from({ length: 8 }, () => PREVIEW_ALPHABET[randomInt(PREVIEW_ALPHABET.length)]).join('');
@@ -393,7 +361,7 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
           STUDIO_SURFACES.map(async (surface) => {
             const draft = await loadDraft(tx, surface);
             const ref = await studioPublishedRef(tx, surface);
-            const [next] = await tx<Record<string, unknown>[]>`
+            const [next] = await tx<StudioVersionView[]>`
               SELECT ${versionColumns(tx)} FROM ${versionFrom(tx)}
               WHERE v.surface = ${surface} AND v.store_id = ${currentStoreId()} AND v.effective_at > now() AND c.version_id IS NULL ORDER BY v.effective_at, v.version LIMIT 1`;
             const [open] = await tx<{ n: number }[]>`
@@ -405,7 +373,7 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
               draftUpdatedBy: draft.updatedBy,
               published: ref ? await versionById(tx, ref.id) : null,
               inherited: ref?.inherited ?? false,
-              scheduled: next ? versionView(next) : null,
+              scheduled: next ?? null,
               openComments: Number(open?.n ?? 0),
             };
           }),
@@ -417,7 +385,7 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
     const surface = surfaceOf(req.params);
     return readSnapshot(sql, async (tx) => {
       const ref = await studioPublishedRef(tx, surface);
-      const scheduled = await tx<Record<string, unknown>[]>`
+      const scheduled = await tx<StudioVersionView[]>`
         SELECT ${versionColumns(tx)} FROM ${versionFrom(tx)}
         WHERE v.surface = ${surface} AND v.store_id = ${currentStoreId()} AND v.effective_at > now() AND c.version_id IS NULL ORDER BY v.effective_at, v.version`;
       return {
@@ -426,7 +394,7 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
         published: ref ? await versionById(tx, ref.id) : null,
         inherited: ref?.inherited ?? false,
         langSwitch: await langSwitchOn(tx, surface),
-        scheduled: scheduled.map(versionView),
+        scheduled,
       };
     });
   });
@@ -443,22 +411,22 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/studio/:surface/versions', { preHandler: edit }, async (req): Promise<StudioVersionView[]> => {
     const surface = surfaceOf(req.params);
-    const rows = await sql<Record<string, unknown>[]>`
+    const rows = await sql<StudioVersionView[]>`
       SELECT ${versionColumns(sql)} FROM ${versionFrom(sql)}
       WHERE v.surface = ${surface} AND v.store_id = ${currentStoreId()} ORDER BY v.version DESC LIMIT 200`;
     // 现在用的是哪一版（定时发布的到点才算；这家店没发布过时一版都不是）
     const ref = await studioPublishedRef(sql, surface);
-    return rows.map((r) => ({ ...versionView(r), current: !!ref && !ref.inherited && Number(r.id) === ref.id }));
+    return rows.map((r) => ({ ...r, current: !!ref && !ref.inherited && r.id === ref.id }));
   });
 
   app.get('/api/studio/:surface/versions/:version', { preHandler: edit }, async (req) => {
     const surface = surfaceOf(req.params);
     const { version } = parse(z.object({ version: z.coerce.number().int().min(1) }), req.params);
-    const [r] = await sql<Record<string, unknown>[]>`
+    const [r] = await sql<(StudioVersionView & { doc: unknown })[]>`
       SELECT ${versionColumns(sql)}, v.doc FROM ${versionFrom(sql)}
       WHERE v.surface = ${surface} AND v.store_id = ${currentStoreId()} AND v.version = ${version}`;
     if (!r) throw notFound(`没有第 ${version} 版`);
-    return { ...versionView(r), doc: parseDoc(r.doc, surface) };
+    return { ...r, doc: parseDoc(r.doc, surface) };
   });
 
   // 平板按全局编号取已发布的版面：内容不会变（只追加），浏览器长期缓存
@@ -491,10 +459,11 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
     throw conflict('STUDIO_PREVIEW', '预览码没生成出来，再点一次');
   });
 
+  // 取整份草稿：与下面取菜单、取能选什么一样只认这家店没过期的码（没发布的版面不给别家店看）
   app.get('/api/studio/preview/:code', { preHandler: reader }, async (req) => {
     const { code } = parse(PreviewCodeParams, req.params);
     const [r] = await sql<{ surface: StudioSurface; doc: unknown; expiresAt: string }[]>`
-      SELECT surface, doc, expires_at FROM studio_preview_codes WHERE code = ${code} AND expires_at > now()`;
+      SELECT surface, doc, expires_at FROM studio_preview_codes WHERE code = ${code} AND store_id = ${currentStoreId()} AND expires_at > now()`;
     if (!r) throw notFound(PREVIEW_GONE);
     return { surface: r.surface, doc: parseDoc(r.doc, r.surface), expiresAt: new Date(r.expiresAt).toISOString() };
   });
@@ -570,9 +539,8 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
 
   // ── 素材 ──
   app.get('/api/studio/assets', { preHandler: edit }, async (): Promise<StudioAssetView[]> => {
-    const rows = await sql<Record<string, unknown>[]>`
+    return sql<StudioAssetView[]>`
       SELECT ${assetColumns(sql)} FROM studio_assets a LEFT JOIN staff s ON s.id = a.uploaded_by ORDER BY a.uploaded_at DESC LIMIT 500`;
-    return rows.map(assetView);
   });
 
   // 一张最大 5 MB（Base64 以后约 6.7 MB）
@@ -580,8 +548,8 @@ export function registerStudioRoutes(app: FastifyInstance, deps: Deps) {
     const input = parse(AssetInput, req.body);
     const asset = parseStudioAsset(input.data);
     await saveStudioAsset(sql, deps.config, asset, input.name || '未命名', req.actor.id);
-    const [r] = await sql<Record<string, unknown>[]>`SELECT ${assetColumns(sql)} FROM studio_assets a LEFT JOIN staff s ON s.id = a.uploaded_by WHERE a.id = ${asset.id}`;
-    return assetView(r!);
+    const [r] = await sql<StudioAssetView[]>`SELECT ${assetColumns(sql)} FROM studio_assets a LEFT JOIN staff s ON s.id = a.uploaded_by WHERE a.id = ${asset.id}`;
+    return r!;
   });
 
   app.get('/api/studio/assets/:id', { preHandler: reader }, async (req, reply) => {

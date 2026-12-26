@@ -26,7 +26,10 @@ export const CLIENT_ERROR_CODES = {
   NO_INSPECTOR: '今天还没设清房员 / 查房员（details.duty 是哪一套）：一键分配不派，页面打开那一套的名单窗口',
   INSPECTORS_CHANGED: '今天的清房员 / 查房员在打开窗口以后被别人改过：窗口换成库里现在的名单再勾',
   // ── 包房终端 / 对客按摩双 APK（旧座位屏已于 2026-12-22 废除，保留终端未绑与呼叫提示码） ──
-  TERMINAL_NOT_BOUND: '这台终端还没绑房间 / 床位：页面引导去选房间或床位绑定',
+  TERMINAL_NOT_BOUND: '这台终端还没绑房间 / 床位：页面引导去选房间或床位绑定（对客按摩电视：回到出终端号，后台绑定）',
+  // ── 对客按摩电视的设备绑定（店主 2026-12-23，docs/ROOM_TERMINAL.md 第 11 节）──
+  TERMINAL_ACCOUNT_OFF: '对客按摩电视背后的终端号账号停用了（或没有「包房终端」权限）：电视提示联系店长',
+  GM_DEVICE_TAKEN: '这个位置已经绑了一台同种对客按摩 APK：后台问要不要换成这台',
   CALL_OPEN: '这台终端已经呼叫过服务顾问、还没响应完：照「正在赶来」提示，不再呼叫一次',
   // ── 对客按摩双 APK（包房按摩 / 休息按摩，2026-12-19 + 2026-12-20 实时钟房同步）：员工固定权限卡解锁与技师上下班同步 ──
   UNLOCK_REQUIRED: '下单/加钟前需先呼叫服务员二次确认并刷固定权限卡解锁',
@@ -51,6 +54,10 @@ export const CLIENT_ERROR_CODES = {
   TABLE_IS_ROOM: '平板开台：包房在收银台开台（MU11），平板选桌页不列包房',
   TABLE_NOT_DINING: '选桌页点的桌已经没有客人在用餐（别的平板清了台、客人离店）：选桌页刷新，按空桌交给客人',
   EMENU_PENDING_CONTEXT_CHANGED: '平板已换门店或账号：保留待确认单，回到原门店和账号再处理',
+  // ── 菜品 SKU 表第 3.1 节：点单点不了的菜，原因下面带「去菜品管理改」直达那道菜（details 带编号；features/dining/DishBlockedNotice） ──
+  DISH_NOT_IN_ZONE: '菜不在这张桌、这个吧台的出餐位置（details.itemIds 是哪几道）',
+  DISH_NOT_ON_SALE: '菜现在不在出餐时间（details.itemId 是哪一道）',
+  ROOM_ORDER_CATEGORY: '菜在房间里不能点：菜品表「其他包房」没勾（details.itemIds 是哪几道）',
   // ── 「刚被别人改过，请刷新」：页面收到后重新取数 ──
   ASSET_CHANGED: '素材刚被改过（归档、恢复、改名、加版本）',
   BALANCE_CHANGED: '会员余额刚变过',
@@ -59,6 +66,7 @@ export const CLIENT_ERROR_CODES = {
   CARD_DEPOSIT_CHANGED: '会员押着的实体卡押金刚变过',
   CERT_CHANGED: '发票认证刚被别人改过',
   COUNT_STALE: '盘点时账面数又变了',
+  COUNT_SPOT_TAKEN: '部门盘点：这一处别人正在盘（页面给「我来接着盘」）',
   HOUSEKEEPING_CHANGED: '房态在这之后又变过',
   PATROL_SETTINGS_CHANGED: '巡场设置刚被别人改过',
   PHOTO_CHANGED: '技师照片刚被别人改过',
@@ -137,8 +145,11 @@ export const CLIENT_ERROR_CODES = {
   VISIT_CLOSED: '这位客人已经结账离店：页面写明不能再登记、再点',
   TRAY_CHANGED: '自助餐托盘刚有人点过（或结果不确定的那一次已经记上）：后厨总览取回新的颜色，不再重记',
   PREP_CLOSED: '这一批备菜刚有人记了用完或倒掉：后厨总览取回最新的，不再重记',
+  SIMILAR_MATERIAL: '新增 SKU 时已经有名称相同或很相近的：页面列出是哪几样，确认不是同一样再建',
   // ── 差评公示（WCP 应用工作台，迁移 968，docs/CS_REVIEWS.md） ──
   CS_REVIEWS_CLOSED: '差评公示应用总开关已关闭：非管理员访问被拦截，页面提示联系管理员在 WCP 应用工作台开启',
   // ── 小程序充值走通联（docs/MP_RECHARGE.md 第 10.3 节）：到账通知里的差错借贷记调整（VSP907、VSP908）记成这个码，后台「线上充值」的通联提醒按它写「差错调整」 ──
   ALLINPAY_ADJUST: '通联的差错借贷记调整通知（只记、不动余额）：后台「线上充值」提醒店主到通联商户后台核对',
+  // ── 申购留货（docs/DEPT_ASSETS.md 第 7 节） ──
+  HOLD_TAKEN: '这样发会用掉别的部门申购留好的货：弹窗列出留给了谁，库管写原因后才放行',
 } as const;

@@ -483,7 +483,19 @@ export interface TeamSplit {
    * 不收服务费、全部挂主的为 0；升级前的服务端没有
    */
   selfFee?: number;
-  /** 这张牌上押着的预付（现金类；储值扣的结账时退回原卡，不算） */
+  /**
+   * CX100：登记在这张牌上的团购券抵他自己付的多少（分，挂主的不用团员的券抵）；needPrepay 已扣掉它。
+   * selfAmount 是扣券以前的（服务费按扣完券的算）。没有券、主手牌为 0，升级前的服务端没有
+   */
+  groupBuyAmount?: number;
+  /**
+   * CX104：团员结账打的会员折扣（按他本人的档阶、只打他自己付的那几行里省得最多的一种）；needPrepay 已扣掉它，券抵的是折完剩下的。
+   * selfAmount 是打折以前的（服务费按折完的算）。已离场的是离场时存的那一份。没有能打的、主手牌为 null，升级前的服务端没有
+   */
+  memberDiscount?: import('./leave-discount').LeaveMemberDiscount | null;
+  /** 登记着的几张各抵他自己付的多少（按登记先后；主手牌的不在这里算） */
+  groupBuys?: { holdId: number; code: string; amount: number }[];
+  /** 这张牌上押着的预付（结账时抵应收的：现金类与挂账；储值扣的结账时退回原卡，不算） */
   prepaid: number;
   /** CX95：团员结账时已抹掉的零头（记在押着的预付上，分）；needPrepay 已扣掉它。没有为 0，升级前的服务端没有 */
   prepaidRoundOff?: number;
@@ -511,6 +523,9 @@ export interface TeamSplit {
   exposure?: TeamExposure | null;
 }
 
+/** CX104：他自己付的减掉会员折扣（团购券、已预付、抹零以前）；账单上「本人应付」的大字写它，省多少写在下面 */
+export const selfNetOf = (s: Pick<TeamSplit, 'selfAmount' | 'memberDiscount'>): number => s.selfAmount - (s.memberDiscount?.amount ?? 0);
+
 /**
  * 收银台按勾选结账（店主 2026-12-12 CX78、CX80，`docs/CASHIER_REVAMP.md` 第 12.7 节）：勾的几张团员一起离场的核对
  * （GET /api/frontdesk/team-leave-plan?ids=…，服务端离场时在锁里同一个算法再算一遍）。一张时与 team-split 同一个数
@@ -535,6 +550,10 @@ export interface TeamLeavePlan {
   /** 转给主手牌、自己付的合计（分） */
   masterAmount: number;
   selfAmount: number;
+  /** CX100：这几张的团购券一共抵了自己付的多少（分）；升级前的服务端没有 */
+  groupBuyAmount?: number;
+  /** CX104：这几张打的会员折扣一共省了多少（分，各打各的）；升级前的服务端没有 */
+  memberDiscountAmount?: number;
   /** 不能一起离场的原因（每张的写明牌号；整笔的：跨团、勾了主手牌、勾的是最后还在店的几位） */
   blockers: string[];
 }
@@ -628,13 +647,8 @@ export interface TeamPendingItem {
  * 团队手牌的套餐与备注（2026-12-04 收银需求 10：团队手牌入场后，下单、买单的地方都看得到完整的团队套餐和备注）。
  * GET /api/frontdesk/visits/:id/team；不是按团队预订发的牌为 null
  */
-export interface VisitTeamCard {
+export interface VisitTeamCard extends Pick<GroupBookingSummary, 'bookingNo' | 'teamName' | 'leaderName' | 'leaderPhone' | 'packageName' | 'ticketTypeName' | 'payMode' | 'specialRequirements'> {
   bookingId: number;
-  bookingNo: string;
-  teamName: string;
-  leaderName: string;
-  leaderPhone: string;
-  packageName: string | null;
   /** 套餐的说明（套餐里写的） */
   packageNote: string;
   /** 套餐每人参考价（分；只给报价参考，结账照单算）；清单套餐是这张预订记下的清单合计（门市价另加服务费，见 serviceFeeBp） */
@@ -645,8 +659,6 @@ export interface VisitTeamCard {
   dealPriceCents?: number | null;
   /** 保底人数（店主 2026-12-11）；没设、升级前的服务端为 null */
   minCount?: number | null;
-  ticketTypeName: string | null;
-  payMode: GroupPayMode;
   /** 这张预订记下的套餐清单（1206-10）；1206-10 以前的预订为 null，照下面四项 */
   quota: GroupQuotaLine[] | null;
   /** 部分挂主时主手牌付哪些：门票、分类、单个项目；自付的单个项目 */
@@ -654,8 +666,6 @@ export interface VisitTeamCard {
   coveredCategories: string[];
   coveredItems: string[];
   selfPayItems: string[];
-  /** 预订的特殊要求（备注） */
-  specialRequirements: string;
   masterTagCode: string | null;
   /** 这张就是主手牌 */
   isMaster: boolean;

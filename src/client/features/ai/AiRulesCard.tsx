@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AI_PROVIDER_LABELS, type AiRules, type AiStatus } from '@shared/ai';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Button, Card, Field, Input, Skeleton } from '../../components/ui';
@@ -37,7 +38,7 @@ export function AiRulesCard() {
   const switches = SWITCHES.filter((s) => s.key !== 'fallbacks' || status.data?.provider === 'claude');
   const [draft, setDraft] = useState<AiRules | null>(null);
   const [limit, setLimit] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   useEffect(() => {
     if (q.data) {
       setDraft(q.data);
@@ -51,17 +52,12 @@ export function AiRulesCard() {
       toast({ tone: 'error', title: '每人每天问几次：填 1 到 500 的整数' });
       return;
     }
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.put('/api/admin/ai-rules', { ...draft, dailyQuestionLimit: n });
       await qc.invalidateQueries({ queryKey: ['admin', 'ai-rules'] });
       await qc.invalidateQueries({ queryKey: AI_STATUS_KEY });
       toast({ tone: 'success', title: 'AI 辅助的开关已保存' });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Card className="p-5" data-testid="ai-rules">

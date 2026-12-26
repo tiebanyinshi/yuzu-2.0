@@ -49,20 +49,25 @@ export function awayDepositMethodsText(d: Pick<NonNullable<AwayLock['deposit']>,
   return (d.methods?.length ? d.methods : [d.method]).map((m) => labels[m] ?? m).join(' + ');
 }
 
-/** 外出清单的一行（CX31，GET /api/frontdesk/away-locks）：本店此刻锁着的外出 */
-export interface AwayListItem {
+/** 外出留场一次锁牌共同的部分 */
+interface AwayItemBase {
   lockId: number;
   visitId: number;
+  /** 锁的是哪张牌（锁牌时那张） */
   tagCode: string;
   /** 客人：会员写名字，散客写备注名或分区 */
   guest: string;
-  checkedInAt: string;
   lockedAt: string;
   /** 锁到几点；null = 不限时 */
   lockUntil: string | null;
   keepAt: string;
   deposit: AwayLock['deposit'];
   lockedByName: string;
+}
+
+/** 外出清单的一行（CX31，GET /api/frontdesk/away-locks）：本店此刻锁着的外出 */
+export interface AwayListItem extends AwayItemBase {
+  checkedInAt: string;
   /** 到点已经通知过值班经理（CX34）的时刻；没到点或还没通知为 null */
   dueNotifiedAt: string | null;
   /** 值班经理取消过的超时提醒到第几小时（CX37，没有为 0；外出改版 AW12 起外出满一张浴票时锁单也算处理了这一张） */
@@ -87,23 +92,12 @@ export const AWAY_HISTORY_END_LABELS: Record<AwayHistoryEnd, string> = {
 };
 
 /** 外出记录的一行（AW11，GET /api/frontdesk/away-locks/history?date=）：这个营业日锁的外出，按锁牌时刻算，含已经解锁的 */
-export interface AwayHistoryItem {
-  lockId: number;
-  visitId: number;
-  /** 锁的是哪张牌（锁牌时那张） */
-  tagCode: string;
-  guest: string;
-  lockedAt: string;
-  /** 锁到几点；null = 不限时 */
-  lockUntil: string | null;
-  keepAt: string;
-  lockedByName: string;
+export interface AwayHistoryItem extends AwayItemBase {
   /** 解锁的时刻；没解锁为 null */
   releasedAt: string | null;
   /** 谁解的锁；没解锁、或以前到点自动解的为 null */
   releasedByName: string | null;
   end: AwayHistoryEnd;
-  deposit: AwayLock['deposit'];
 }
 
 export interface AwayHistory {

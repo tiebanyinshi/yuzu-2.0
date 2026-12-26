@@ -1,72 +1,36 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { Ban, CircleCheck, CornerUpLeft, RotateCcw, Send, X } from 'lucide-react';
+import { Ban, CircleCheck, CornerUpLeft, RotateCcw, Send } from 'lucide-react';
 import { PAY_METHOD_LABELS, type OpeningPayableDoc, type PaymentDoc } from '@shared/purchasing';
 import { formatAmount, parseYuan } from '@shared/money';
-import { ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Dialog, Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { ApprovalProgress, ApprovalResend, useApprovalGate } from '../approvals/ApprovalProgress';
-import { postDocAction } from '../approvals/uncertain';
 import type { ApprovalBrief } from '@shared/approvals';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, IconButton, Input, MoneyInput, Notice, Select, Spinner, InfoItem as Info } from '../../components/ui';
+import { Badge, Button, Field, Notice, Select, InfoItem as Info } from '../../components/ui';
 import { SimRule } from '../inventory/parts';
 import { useInvSettings, useSuppliers } from '../inventory/queries';
 import { PayableStatusChip } from '../purchasing/parts';
 import { useInvalidateAll, usePayment } from '../purchasing/queries';
+import { DialogActions, RowOptions, codeAndName, MoneyField, TextField, CheckLine } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { useDocAction } from '../approvals/docActions';
+import { SheetClose, waitingSheet, DocTimeline } from '../inventory/sheetParts';
 
 const ACTION_LABELS: Record<string, string> = { create: '登记', submit: '提交', approve: '确认', return: '退回修改', cancel: '撤回', void: '冲销' };
 
 type Act = 'approve' | 'return' | 'cancel' | 'void' | 'resubmit';
 
-function useActions(base: string, docNo: string) {
-  const session = useSession();
-  const toast = useToast();
-  const invalidate = useInvalidateAll();
-  const [busy, setBusy] = useState<Act | null>(null);
-  const run = async (act: Act, body: unknown = {}) => {
-    setBusy(act);
-    try {
-      // 确认、退回带着审批单与级别：没收到结果时记下，之后只能按原内容重新提交（uncertain.ts）
-      await postDocAction(`${base}/${act}`, body, docNo, session.staff.id);
-      await invalidate();
-      toast({ tone: 'success', title: { approve: '已确认', return: '已退回修改', cancel: '已撤回', void: '已冲销', resubmit: '已重新提交' }[act], body: docNo });
-      return true;
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-      await invalidate();
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  };
-  return { busy, run };
-}
+const ACT_DONE: Record<Act, string> = { approve: '已确认', return: '已退回修改', cancel: '已撤回', void: '已冲销', resubmit: '已重新提交' };
 
-function Timeline({ items }: { items: PaymentDoc['approvals'] }) {
-  return (
-    <ol className="space-y-2 border-l-2 border-line pl-4">
-      {items.map((a) => (
-        <li key={a.id} className="relative text-[12.5px]">
-          <span
-            className={cn(
-              'absolute top-1.5 -left-[21px] size-2.5 rounded-full ring-2 ring-paper',
-              a.action === 'approve' ? 'bg-pine' : a.action === 'return' || a.action === 'void' ? 'bg-clay' : 'bg-ink-4',
-            )}
-          />
-          <span className="font-bold">{ACTION_LABELS[a.action] ?? a.action}</span>
-          <span className="text-ink-2"> · {a.actorName}</span>
-          <span className="num text-ink-3"> · {formatDateTime(a.createdAt)}</span>
-          {a.reason && <p className="text-ink-2">{a.reason}</p>}
-        </li>
-      ))}
-    </ol>
-  );
+function useActions(base: string, docNo: string) {
+  const { run, busy } = useDocAction(docNo, useInvalidateAll());
+  return { busy, run: (act: Act, body: unknown = {}) => run(act, `${base}/${act}`, body, ACT_DONE[act]) };
 }
 
 function Footer({
@@ -82,7 +46,7 @@ function Footer({
   createdBy: number;
   approval: ApprovalBrief | null;
   kind: 'payment' | 'opening_payable';
-  busy: Act | null;
+  busy: string | null;
   onAct: (a: Act) => void;
   onReason: (a: 'return' | 'cancel' | 'void') => void;
 }) {
@@ -136,15 +100,7 @@ export function PaymentSheet({ id, onClose }: { id: number | null; onClose: () =
   const payment = usePayment(id);
   return (
     <Sheet open={!!id} onClose={onClose} label="付款详情" width="w-[min(560px,100vw)]">
-      {payment.error ? (
-        <Notice tone="error" title={errorMessage(payment.error)} className="m-5" />
-      ) : !payment.data ? (
-        <div className="flex flex-1 items-center justify-center">
-          <Spinner />
-        </div>
-      ) : (
-        <PaymentBody p={payment.data} onClose={onClose} />
-      )}
+      {waitingSheet(payment) ?? <PaymentBody p={payment.data!} onClose={onClose} />}
     </Sheet>
   );
 }
@@ -163,9 +119,7 @@ function PaymentBody({ p, onClose }: { p: PaymentDoc; onClose: () => void }) {
             {p.isSynthetic && <Badge tone="ember">合成演示</Badge>}
           </div>
         </div>
-        <IconButton label="关闭" onClick={onClose} className="-mr-2">
-          <X className="size-[18px]" />
-        </IconButton>
+        <SheetClose onClose={onClose} />
       </header>
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
         {p.status === 'submitted' && (
@@ -247,7 +201,7 @@ function PaymentBody({ p, onClose }: { p: PaymentDoc; onClose: () => void }) {
         </section>
         <section>
           <h3 className="mb-2 text-[13px] font-bold text-ink-2">经办记录</h3>
-          <Timeline items={p.approvals} />
+          <DocTimeline items={p.approvals} labels={ACTION_LABELS} />
         </section>
         <ApprovalProgress approval={p.approval} />
       </div>
@@ -292,9 +246,7 @@ export function OpeningSheet({ doc, onClose }: { doc: OpeningPayableDoc | null; 
                 <PayableStatusChip status={doc.status} />
               </div>
             </div>
-            <IconButton label="关闭" onClick={onClose} className="-mr-2">
-              <X className="size-[18px]" />
-            </IconButton>
+            <SheetClose onClose={onClose} />
           </header>
           <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
             {doc.status === 'returned' && doc.returnedReason && (
@@ -332,7 +284,7 @@ export function OpeningSheet({ doc, onClose }: { doc: OpeningPayableDoc | null; 
               </dl>
             </div>
             <p className="text-[12.5px] text-ink-3">期初未付只记已对账确认的上期欠款，不计入本期采购或收货。</p>
-            <Timeline items={doc.approvals} />
+            <DocTimeline items={doc.approvals} labels={ACTION_LABELS} />
             <ApprovalProgress approval={doc.approval} />
           </div>
           <Footer
@@ -378,8 +330,7 @@ export function OpeningDialog({ open, onClose, supplierId }: { open: boolean; on
   const settings = useInvSettings();
   const [form, setForm] = useState({ supplierId: '', amount: '', date: session.calendarToday, note: '' });
   const [approveNow, setApproveNow] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('opening_payable', { onClose });
   // 结果待确认的登记记在本机（AGENTS.md，v0.7.22；原来只提示「再点一次保存」，关掉对话框或刷新就丢）：
   // 在货款页上方查回、按原内容重新提交或作废之前，不能再登记新的一笔
   const pending = useErpPending(['opening_payable']);
@@ -397,9 +348,7 @@ export function OpeningDialog({ open, onClose, supplierId }: { open: boolean; on
     if (pending.length > 0) return setError('上一笔期初未付结果待确认：请先在货款页上方查回、按原内容重新提交或作废');
     if (!form.supplierId) return setError('请选择供应商');
     if (!cents) return setError('请填写正确的金额');
-    // 每次提交用新的操作编号：先记在本机并读回核对（记不下就不发请求），结果不明的那一笔由货款页上方按原编号处理
     const body = {
-      clientKey: uuid(),
       supplierId: Number(form.supplierId),
       amountCents: cents,
       asOfDate: form.date,
@@ -407,29 +356,18 @@ export function OpeningDialog({ open, onClose, supplierId }: { open: boolean; on
       approveNow: needsApproval && approveNow,
     };
     const supplier = suppliers.data?.find((s) => s.id === body.supplierId);
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await sendErpOp<{ opening: OpeningPayableDoc }>({
-        key: body.clientKey,
-        type: 'opening_payable',
-        url: '/api/payables/openings',
-        body,
-        summary: `${supplier?.name ?? '供应商'} 期初未付 ¥${formatAmount(cents)}（截至 ${form.date}）`,
-        staffName: session.staff.displayName,
-      });
-      await invalidate();
-      // 按服务端的结果说（不超过免确认门槛的登记即确认）
-      toast({ tone: 'success', title: r.opening.status === 'confirmed' ? '期初未付已确认' : '已提交，等待负责人确认', body: `${r.opening.docNo} · ¥${formatAmount(r.opening.amountCents)}` });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '期初未付结果待确认', body: '已记在本机：请在货款页上方查回、按原内容重新提交或作废，不要重新填写。' });
-        onClose();
-      } else setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    // 每次提交用新的操作编号：先记在本机并读回核对（记不下就不发请求），结果不明的那一笔由货款页上方按原编号处理
+    await send<{ opening: OpeningPayableDoc }>({
+      url: '/api/payables/openings',
+      body,
+      summary: `${supplier?.name ?? '供应商'} 期初未付 ¥${formatAmount(cents)}（截至 ${form.date}）`,
+      ok: async (r) => {
+        await invalidate();
+        // 按服务端的结果说（不超过免确认门槛的登记即确认）
+        toast({ tone: 'success', title: r.opening.status === 'confirmed' ? '期初未付已确认' : '已提交，等待负责人确认', body: `${r.opening.docNo} · ¥${formatAmount(r.opening.amountCents)}` });
+      },
+      unsure: { tone: 'info', title: '期初未付结果待确认', body: '已记在本机：请在货款页上方查回、按原内容重新提交或作废，不要重新填写。' },
+    });
   };
   return (
     <Dialog
@@ -440,17 +378,9 @@ export function OpeningDialog({ open, onClose, supplierId }: { open: boolean; on
       footer={
         <>
           {needsApproval && can('inventory.approve') && (
-            <label className="mr-auto flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2">
-              <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={approveNow} onChange={(e) => setApproveNow(e.target.checked)} />
-              同时确认
-            </label>
+            <CheckLine checked={approveNow} onChange={setApproveNow} className="mr-auto flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2" label="同时确认" />
           )}
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={pending.length > 0} onClick={save} data-testid="opening-submit">
-            保存
-          </Button>
+          <DialogActions onCancel={onClose} cancelVariant="secondary" busy={busy} disabled={pending.length > 0} onConfirm={save} testId="opening-submit" confirmLabel="保存" />
         </>
       }
     >
@@ -463,22 +393,12 @@ export function OpeningDialog({ open, onClose, supplierId }: { open: boolean; on
         <Field label="供应商" htmlFor="op-sup" className="sm:col-span-2">
           <Select id="op-sup" value={form.supplierId} onChange={(e) => setForm({ ...form, supplierId: e.target.value })}>
             <option value="">选择供应商</option>
-            {suppliers.data?.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.code} · {s.name}
-              </option>
-            ))}
+            <RowOptions rows={suppliers.data} text={codeAndName} />
           </Select>
         </Field>
-        <Field label="金额" htmlFor="op-amt">
-          <MoneyInput id="op-amt" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
-        </Field>
-        <Field label="截至日期" htmlFor="op-date">
-          <Input id="op-date" type="date" value={form.date} max={session.calendarToday} onChange={(e) => setForm({ ...form, date: e.target.value })} />
-        </Field>
-        <Field label="说明" htmlFor="op-note" className="sm:col-span-2" hint="例如：截至 9 月底对账单确认">
-          <Input id="op-note" value={form.note} maxLength={200} onChange={(e) => setForm({ ...form, note: e.target.value })} />
-        </Field>
+        <MoneyField label="金额" id="op-amt" value={form.amount} onValue={(v) => setForm({ ...form, amount: v })} />
+        <TextField label="截至日期" id="op-date" type="date" value={form.date} onValue={(v) => setForm({ ...form, date: v })} max={session.calendarToday} />
+        <TextField label="说明" id="op-note" value={form.note} onValue={(v) => setForm({ ...form, note: v })} maxLength={200} fieldClassName="sm:col-span-2" hint="例如：截至 9 月底对账单确认" />
         {needsApproval && (
           <p className="flex items-center gap-2 text-[12.5px] text-ink-3 sm:col-span-2">
             提交后需负责人确认 <SimRule />

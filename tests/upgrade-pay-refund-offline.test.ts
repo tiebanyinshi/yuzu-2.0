@@ -5,20 +5,12 @@
 // 拦的是：迁移把旧的线下已退判成违反约束（升级失败），或改写守卫时把原来的检查丢了。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '931_pay_refund_offline_method.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 931、932 · 线下已退记方式与钱箱', () => {
   it('旧的线下已退照旧（两列空、约束校验得过、不能改）；新登记的能带方式与钱箱；约束与守卫都在', async () => {

@@ -31,12 +31,14 @@ import { formatYuan } from '@shared/money';
 import type { Db, Tx } from '../db';
 import { consumeDiscountGrant } from '../auth/grants';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
+import { withTx } from '../lib/tx';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { loadSettings } from './settings';
 import { withSpendQuota } from './spend-quota';
+import { previewLots } from './wallet-lots';
 import { spendRuleOf } from '@shared/spend-quota';
 import { expireMemberBonus } from './bonus';
 import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRules, takeDishLimits, type KitchenLine } from './dining';
@@ -44,12 +46,14 @@ import { authorizeLineVoid } from './dining-808';
 import { absorbOverScan, assertSettled, getCheckout, Payment, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './frontdesk/checkout';
 import { assertNoRepeat, assertNotSettling, assertTableNotClosedBy, recentBillChanges, verifyPayPinsForOp, walletPinsOf, withoutPins } from './frontdesk';
 import { couponLines, memberCouponOptions, couponMomentOf } from './coupon-checkout';
-import { assertCanFix, businessDate, hashRequest, loadFrontdeskRules, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
+import { assertCanFix, businessDate, hashRequest, loadFrontdeskRules, nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
 import { loadPricedItems, priceLine } from './pricing';
 import { lockPaymentShift, openShiftOf } from './shifts';
 import { ctxOf } from '../lib/context';
 import { recordSaleUsage } from './stock-usage';
 import { currentStoreId } from '../lib/store-context';
+import { sharedRead } from '../lib/shared-read';
+import { writeThen } from '../lib/write-then';
 import { assertMergeGroupsComplete, assertNotMerged, assertSessionsStayed, assertTableUsable, lockTablesOfSessions, markTablesDirty, mergeInfoOf, withMergeGroups } from './tables-v8115';
 import { assertOrderOutlets, OrderNoteField, VoidBlameField } from './dining-order-v8115';
 import { DishLineFields, KitchenFlagFields, kitchenFlagsOf, kitchenPartsOf, limitLinesOf, planDishLines } from './dish-lines';
@@ -106,13 +110,11 @@ async function saveTable(deps: Deps, id: number | null, raw: unknown, ctx: OpCon
         UPDATE dining_tables SET name = ${t.name}, area = ${t.area}, seats = ${t.seats}, sort_order = ${t.sortOrder}, active = ${t.active}, updated_at = now(),
                min_spend = ${t.minSpend ?? 0}, service_fee_bp = ${t.serviceFeeBp ?? null}, room_type_id = ${t.roomTypeId ?? null}, deleted_at = NULL, deleted_by = NULL
         WHERE id = ${old!.id}`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'dining_table_saved',
         targetType: 'dining_table',
         targetId: old!.id,
         detail: { summary: `新建桌台「${t.name}」（恢复以前删掉的同号桌）` },
-        ip: ctx.ip,
       });
       return;
     }
@@ -121,7 +123,7 @@ async function saveTable(deps: Deps, id: number | null, raw: unknown, ctx: OpCon
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO dining_tables (name, area, seats, sort_order, active, created_by, min_spend, service_fee_bp, room_type_id)
         VALUES (${t.name}, ${t.area}, ${t.seats}, ${t.sortOrder}, ${t.active}, ${ctx.actor.id}, ${t.minSpend ?? 0}, ${t.serviceFeeBp ?? null}, ${t.roomTypeId ?? null}) RETURNING id`;
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'dining_table_saved', targetType: 'dining_table', targetId: row!.id, detail: { summary: `新建桌台「${t.name}」` }, ip: ctx.ip });
+      await auditOp(tx, ctx, { action: 'dining_table_saved', targetType: 'dining_table', targetId: row!.id, detail: { summary: `新建桌台「${t.name}」` } });
       return;
     }
     const [cur] = await tx<{ name: string }[]>`SELECT name FROM dining_tables WHERE id = ${id} AND store_id = ${currentStoreId()} AND deleted_at IS NULL FOR UPDATE`;
@@ -136,13 +138,11 @@ async function saveTable(deps: Deps, id: number | null, raw: unknown, ctx: OpCon
              ${t.serviceFeeBp === undefined ? tx`` : tx`, service_fee_bp = ${t.serviceFeeBp}`}
              ${t.roomTypeId === undefined ? tx`` : tx`, room_type_id = ${t.roomTypeId}`}
       WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dining_table_saved',
       targetType: 'dining_table',
       targetId: id,
       detail: { summary: `修改桌台「${cur.name}」${cur.name !== t.name ? ` → 「${t.name}」` : ''}${t.active ? '' : '（停用）'}` },
-      ip: ctx.ip,
     });
   });
 }
@@ -335,8 +335,7 @@ export async function openTable(deps: Deps, raw: unknown, ctx: OpContext): Promi
     await assertMember(tx, input.memberId);
     const opened = await openSessionTx(tx, deps, t, { ...input, openKey: key }, { actor: ctx.actor, at });
     await saveKey(tx, key, 'table_open', requestHash, opened.id, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_open',
       targetType: 'table_session',
       targetId: opened.id,
@@ -349,7 +348,6 @@ export async function openTable(deps: Deps, raw: unknown, ctx: OpContext): Promi
         ...(input.share ? { shared: true } : {}),
         ...(opened.kind === 'buffet' ? { buffet: true } : {}),
       },
-      ip: ctx.ip,
       businessDate: opened.date,
     });
     return opened.id;
@@ -410,21 +408,18 @@ const UpdateInput = z.object(guestFields);
 /** 改人数、称呼、登记的会员（用餐中） */
 export async function updateTableSession(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<TableSessionDetail> {
   const input = parse(UpdateInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const s = (await lockSessions(tx, [id])).get(id)!;
     assertSessionOpen(s);
     assertNotParked(s);
     await assertMember(tx, input.memberId);
     await tx`
       UPDATE table_sessions SET guests = ${input.guests}, guest_label = ${input.guestLabel}, member_id = ${input.memberId ?? null} WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_update',
       targetType: 'table_session',
       targetId: id,
       detail: { sessionNo: s.sessionNo, guests: input.guests, guestLabel: input.guestLabel, memberId: input.memberId ?? null },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, ctx.at ?? new Date()),
     });
   });
@@ -439,8 +434,7 @@ const MoveInput = z.object({
 /** 转台：账单跟着开台走；要转去的桌台必须启用、空闲 */
 export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<TableSessionDetail> {
   const input = parse(MoveInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [peek] = await tx<{ tableId: number }[]>`SELECT table_id FROM table_sessions WHERE id = ${id} AND store_id = ${currentStoreId()}`;
     if (!peek) throw notFound('开台记录不存在');
     if (peek.tableId === input.toTableId) throw badRequest('已经在这张桌台上了');
@@ -466,13 +460,11 @@ export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpCon
       INSERT INTO table_session_moves (session_id, from_table_id, to_table_id, reason, operator_id)
       VALUES (${id}, ${peek.tableId}, ${to.id}, ${input.reason}, ${ctx.actor.id})`;
     const from = tables.find((t) => t.id === peek.tableId)!;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_move',
       targetType: 'table_session',
       targetId: id,
       detail: { sessionNo: s.sessionNo, from: from.name, to: to.name, reason: input.reason },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, ctx.at ?? new Date()),
     });
   });
@@ -486,8 +478,7 @@ const CancelInput = z.object({
 /** 撤台：开错台、客人没点就走了；账单上还有有效明细时不能撤（先退菜或结账），时限与作废明细相同 */
 export async function cancelTable(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<TableSessionDetail> {
   const { reason } = parse(CancelInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     const s = (await lockSessions(tx, [id])).get(id)!;
     assertSessionOpen(s);
@@ -505,13 +496,11 @@ export async function cancelTable(deps: Deps, id: number, raw: unknown, ctx: OpC
     assertCanFix(ctx.actor, s.openedBy, s.openedAt, await loadFrontdeskRules(tx), at, '这次开台');
     await tx`UPDATE bills SET status = 'cancelled', closed_at = ${at} WHERE id = ${s.billId}`;
     await tx`UPDATE table_sessions SET status = 'cancelled', closed_at = ${at}, closed_by = ${ctx.actor.id}, close_reason = ${reason} WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_cancel',
       targetType: 'table_session',
       targetId: id,
       detail: { sessionNo: s.sessionNo, reason },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
   });
@@ -573,8 +562,7 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
       { checkOutlets: true },
     );
     await saveKey(tx, key, 'table_post', requestHash, s.id, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_post',
       targetType: 'table_session',
       targetId: s.id,
@@ -585,7 +573,6 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
         ...(posted.pricedOnSite.length ? { pricedOnSite: posted.pricedOnSite } : {}),
         ...(s.kind === 'buffet' ? { buffet: true } : {}),
       },
-      ip: ctx.ip,
       businessDate: posted.date,
     });
     return s.id;
@@ -730,8 +717,7 @@ export async function voidTableLine(deps: Deps, lineId: number, raw: unknown, ct
   const [peek] = await deps.sql<{ sessionId: number }[]>`
     SELECT s.id AS session_id FROM bill_lines l JOIN table_sessions s ON s.bill_id = l.bill_id WHERE l.id = ${lineId}`;
   if (!peek) throw notFound('这桌的账单明细不存在');
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     const s = (await lockSessions(tx, [peek.sessionId])).get(peek.sessionId)!;
     assertSessionOpen(s);
@@ -751,8 +737,7 @@ export async function voidTableLine(deps: Deps, lineId: number, raw: unknown, ct
     await tx`UPDATE bills SET amount_cents = amount_cents - ${line!.amount}, line_count = line_count - 1 WHERE id = ${s.billId}`;
     // 赠送的菜照出，出品单不撤
     if (!input.gift) await cancelKitchenItem(tx, line!.id, `退菜：${input.reason}`, ctx.actor, at);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_void',
       targetType: 'table_session',
       targetId: s.id,
@@ -767,7 +752,6 @@ export async function voidTableLine(deps: Deps, lineId: number, raw: unknown, ct
         ...(input.gift ? { gift: true } : {}),
         ...approval,
       },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
     await voidAddonLines(tx, addons, {
@@ -838,7 +822,12 @@ export async function previewTableCheckout(deps: Deps, sessionIds: number[], at 
           WHERE id IN ${tx(rows.flatMap((r) => (r.memberId ? [r.memberId] : [])))} ORDER BY id`
       : [];
     // 充值当日的储值额度（8.0.4 需求表 04）
-    const members = await withSpendQuota(tx, memberRows, await businessDate(tx, deps, at), spendRuleOf(await loadSettings(tx)));
+    const members: TableCheckoutPreview['members'] = await withSpendQuota(tx, memberRows, await businessDate(tx, deps, at), spendRuleOf(await loadSettings(tx)));
+    // 按每笔充值分批的会员：带上各批余额（docs/WALLET_LOTS.md）；没启用时不带
+    for (const m of members) {
+      const lots = await previewLots(tx, deps.config.timezone, m.id);
+      if (lots) m.lots = lots;
+    }
     const dishes = await tx<TableCheckoutPreview['dishes']>`
       SELECT t.name AS table_name, i.name, k.quantity, k.status
       FROM kitchen_items k JOIN bill_lines i ON i.id = k.bill_line_id JOIN table_sessions s ON s.id = k.table_session_id JOIN dining_tables t ON t.id = s.table_id
@@ -1021,8 +1010,7 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     // 餐厅第 4 批：包房结单的单在结单时包房就待清台了，之后清过台、开给下一拨客人的不再标回待清台
     await markTablesDirty(tx, [...new Set([...locked.values()].filter((s) => s.parkKind !== 'close').map((s) => s.tableId))], at);
     await saveKey(tx, key, 'table_checkout', requestHash, checkoutId, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'frontdesk_checkout',
       targetType: 'checkout',
       targetId: checkoutId,
@@ -1037,7 +1025,6 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
         ...(discount ? { discount: { amount: discounts[0]!.amount, reason: discount.reason, approverId: discount.approverId, approverName: discount.approverName } } : {}),
         ...(scan.scanOver.size ? { scanRefund: input.scanRefund } : {}),
       },
-      ip: ctx.ip,
       businessDate: date,
     });
     return checkoutId;
@@ -1054,17 +1041,12 @@ export function registerTableRoutes(app: FastifyInstance, deps: Deps) {
 
   // 后台「餐饮」：桌台（能管理价目的岗位）
   app.get('/api/admin/dining/tables', { preHandler: guardAny('settings.manage', 'catalog.manage') }, async () => tablesAdmin(sql));
-  app.post('/api/admin/dining/tables', { preHandler: guard('catalog.manage') }, async (req) => {
-    await saveTable(deps, null, req.body, ctxOf(req));
-    return tablesAdmin(sql);
-  });
-  app.put('/api/admin/dining/tables/:id', { preHandler: guard('catalog.manage') }, async (req) => {
-    await saveTable(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return tablesAdmin(sql);
-  });
+  const then = writeThen(deps, () => tablesAdmin(sql));
+  app.post('/api/admin/dining/tables', { preHandler: guard('catalog.manage') }, then.create(saveTable));
+  app.put('/api/admin/dining/tables/:id', { preHandler: guard('catalog.manage') }, then.byId(saveTable));
 
   // 桌台看板与详情：点单、厨房、收银都要看
-  app.get('/api/dining/tables', { preHandler: guardAny('dining.order', 'dining.kitchen', 'frontdesk.checkout') }, async () => tablesBoard(sql, deps));
+  app.get('/api/dining/tables', { preHandler: guardAny('dining.order', 'dining.kitchen', 'frontdesk.checkout') }, async () => sharedRead(sql, 'tables', () => tablesBoard(sql, deps)));
   app.get('/api/dining/tables/sessions/:id', { preHandler: guardAny('dining.order', 'frontdesk.checkout') }, async (req) => getTableSession(sql, parse(idParam, req.params).id));
 
   // 开台、改人数、转台、撤台、点单、退菜：与前台挂账一样还要「前台挂账」权限（结果待确认按前台的操作编号查回、作废）

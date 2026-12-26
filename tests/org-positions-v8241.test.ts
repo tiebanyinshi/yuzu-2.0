@@ -14,11 +14,10 @@ import type { PositionCatalogView } from '../src/shared/admin';
 import type { StaffRecord } from '../src/shared/types';
 import { patrolAccess } from '../src/server/modules/patrol';
 import { buildStaffMpApp } from '../src/server/modules/staffmp';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let staffApp: FastifyInstance;
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 const owner = <T = any>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => api<T>(ctx.app, ctx.owner, method, url, payload);
 const org = async () => (await owner<OrgOverview>('GET', '/api/oa/org')).body;
 const staffByUser = async (username: string) => (await owner<StaffRecord[]>('GET', '/api/staff')).body.find((s) => s.username === username)!;
@@ -65,12 +64,13 @@ test('迁移 777', async ({ step }) => {
     >`SELECT position_key, permission FROM position_suggestions WHERE position_key LIKE 'security.%' OR position_key LIKE 'tech.%'`;
     expect(sug).toEqual([{ positionKey: 'security.lead', permission: 'patrol.read' }]);
   });
-  await step('补给已建部门的默认建议权限，加上迁移 699 补的「本部门小仓」，与代码里的 CUSTOM_DEFAULTS 逐项一致', () => {
+  await step('补给已建部门的默认建议权限，加上迁移 699、1119 补的「本部门小仓」「提申购」，与代码里的 CUSTOM_DEFAULTS 逐项一致', () => {
     const file = readFileSync(new URL('../src/server/migrations/777_org_positions_v8241.sql', import.meta.url), 'utf8');
     const arrays = [...file.matchAll(/unnest\(ARRAY\[([^\]]+)\]\)/g)].map((m) => m[1]!.split(',').map((x) => x.trim().replace(/'/g, '')));
     expect(arrays).toHaveLength(2);
     // 店主 2026-12-16「每个部门都可以看到自己部门的本部门小仓」：迁移 699 给已建的自建部门两个岗位补上，代码里新建的部门直接带
-    const added699 = ['deptStock.operate'];
+    // 店主 2026-12-25 DA18：迁移 1119 再补「提部门采购需求单」
+    const added699 = ['deptStock.operate', 'request.create'];
     expect([...arrays[0]!, ...added699].sort()).toEqual([...CUSTOM_DEFAULTS.lead].sort());
     expect([...arrays[1]!, ...added699].sort()).toEqual([...CUSTOM_DEFAULTS.staff].sort());
   });

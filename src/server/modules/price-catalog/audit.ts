@@ -10,7 +10,7 @@ import { priceNameKey } from '@shared/price-catalog';
 import type { Db, Sql } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { DEFAULT_STORE_ID, runInStore } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { lockStoreCatalog } from './links';
 import { entriesOf } from './read';
 
@@ -64,8 +64,7 @@ export async function usageItemIds(db: Db): Promise<Set<number>> {
 /** 本店（编号 1）的收银项目与价目表核对；apply 为真时停用两类明显多余的 */
 export async function priceAudit(sql: Sql, opts: { apply: boolean; staffId: number | null }): Promise<PriceAuditReport> {
   return runInStore(DEFAULT_STORE_ID, () =>
-    sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    withTx(sql, async (tx) => {
       if (opts.apply) await lockStoreCatalog(tx);
       const [set] = await tx<{ id: number; title: string }[]>`SELECT id, title FROM price_catalog_sets WHERE store_id = ${DEFAULT_STORE_ID} AND status = 'active'`;
       const items = await tx<

@@ -9,7 +9,7 @@ import { GUEST_MASSAGE_UNLOCK_TTL_MAX, GUEST_MASSAGE_UNLOCK_TTL_MIN, isRoomOnlyM
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { useCardReader } from '../frontdesk/TagCardInput';
 import { formatDateTime } from '../../lib/utils';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Select } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, SectionTitle, Select } from '../../components/ui';
 
 export function GuestMassageAdminCard() {
   const [data, setData] = useState<GuestMassageAdminView | null>(null);
@@ -128,11 +128,7 @@ export function GuestMassageAdminCard() {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-[200px_1fr_200px_auto] md:items-end">
             <Field label="绑定员工" htmlFor="gm-card-staff">
               <Select id="gm-card-staff" value={staffId} onChange={(e) => setStaffId(e.target.value)}>
-                {data.staffOptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.displayName}（{s.roleLabel}）
-                  </option>
-                ))}
+                <Options of={data.staffOptions} label={(s) => `${s.displayName}（${s.roleLabel}）`} />
               </Select>
             </Field>
             <Field label="权限卡芯片号（可直接刷卡）" htmlFor="gm-card-uid">

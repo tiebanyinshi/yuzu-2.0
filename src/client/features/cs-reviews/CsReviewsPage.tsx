@@ -30,16 +30,17 @@ import {
 } from '@shared/cs-reviews';
 import type { OaAttachment } from '@shared/oa';
 import { api, errorMessage, isRejected } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useLivePoll } from '../../lib/livePoll';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan } from '../../lib/session';
 import { cn, downloadUrl, formatDateTime, relativeTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { SubPane, useGoSubTab, type SubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, IconButton, Input, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, IconButton, Input, Notice, Options, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { CS_KEY, CsPendingPanel, listQuery, pickedQuery, useCsDepartments, useCsOp, useCsRefresh, useCsReviewSettings, useCsStaff, useCsStats, type CsFilter } from './csApi';
 import { CsActivityFeed } from './csActivity';
@@ -277,25 +278,17 @@ function BatchCloseDialog({ open, rows, onClose, onDone }: { open: boolean; rows
   const refresh = useCsRefresh();
   const toast = useToast();
   const key = useRef(uuid());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, submit: run } = useSubmit((e) => (isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。`));
   const can = rows.filter((r) => r.status === 'checking' || r.status === 'rectifying');
   const pending = rows.filter((r) => r.status === 'pending').length;
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const submit = () =>
+    run(async () => {
       const r = await send<CsBatchResult>('/api/cs-reviews/batch-close', { clientKey: key.current, ids: rows.map((x) => x.id) });
       key.current = uuid();
       toast({ tone: 'success', title: `已闭环 ${r.closed.length} 条${r.skipped.length ? `，跳过 ${r.skipped.length} 条` : ''}` });
       void refresh();
       onDone();
-    } catch (e) {
-      setError(isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。`);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open={open}
@@ -304,12 +297,9 @@ function BatchCloseDialog({ open, rows, onClose, onDone }: { open: boolean; rows
       description="评查结论记为「客服部批量复核完成，已闭环」，责任人记为客服部；闭环后不能再改，并抄送各涉及部门负责人"
       footer={
         <div className="flex w-full justify-end gap-3">
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!can.length} onClick={() => void submit()} data-testid="cs-batch-close-confirm">
+          <DialogActions onCancel={onClose} loading={busy} disabled={!can.length} onClick={() => void submit()} data-testid="cs-batch-close-confirm">
             闭环这 {can.length} 条
-          </Button>
+          </DialogActions>
         </div>
       }
     >
@@ -440,8 +430,7 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
   const [ownerSearch, setOwnerSearch] = useState('');
   const [images, setImages] = useState<OaAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, submit: run } = useSubmit((e) => (isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。`));
   const [busyNext, setBusyNext] = useState(false);
 
   const involvedDeptKeys = useMemo(() => new Set((detail.departments.length ? detail.departments.map((d) => d.key) : [detail.deptKey]).filter(Boolean)), [detail.departments, detail.deptKey]);
@@ -474,10 +463,8 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
 
   const submit = async (next = false) => {
     if (status !== 'pending' && !note.trim()) return setError('请填写评查结论');
-    setBusy(true);
     setBusyNext(next);
-    setError(null);
-    try {
+    await run(async () => {
       await send(`/api/cs-reviews/${detail.id}/review`, {
         clientKey: key.current,
         version: detail.version,
@@ -499,11 +486,7 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
       });
       void refresh();
       if (next) onNext?.();
-    } catch (e) {
-      setError(isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。`);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const renderStaffCheckbox = (s: (typeof staffList)[number]) => {
@@ -544,11 +527,7 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
       )}
       <Field label="评查状态" htmlFor="cs-status-next" hint="按顺序走：待评查 → 已核实 → 整改中 / 已闭环">
         <Select id="cs-status-next" fullWidth={false} className="w-44" value={status} onChange={(e) => setStatus(e.target.value as CsStatus)}>
-          {options.map((s) => (
-            <option key={s} value={s}>
-              {s === detail.status ? `${CS_STATUS_LABELS[s]}（不改）` : CS_STATUS_LABELS[s]}
-            </option>
-          ))}
+          <Options of={options} label={(s) => (s === detail.status ? `${CS_STATUS_LABELS[s]}（不改）` : CS_STATUS_LABELS[s])} />
         </Select>
       </Field>
 
@@ -720,24 +699,18 @@ function SettingsTab({ settings, loading, failed, onRetry }: { settings: CsRevie
   const qc = useQueryClient();
   const toast = useToast();
   const can = useCan();
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '保存失败', body: errorMessage(e) }));
 
   if (loading && !settings) return <Skeleton className="h-56" />;
   if (failed || !settings) return <LoadFailed title="应用设置没取回来" onRetry={onRetry} />;
 
-  const toggle = async () => {
-    setBusy(true);
-    try {
+  const toggle = () =>
+    submit(async () => {
       const next = await api.put<CsReviewSettings>('/api/admin/cs-reviews/settings', { enabled: !settings.enabled });
       qc.setQueryData([...CS_KEY, 'settings'], next);
       await qc.invalidateQueries({ queryKey: CS_KEY });
       toast({ tone: 'success', title: next.enabled ? '已开启「差评公示」应用' : '已关闭「差评公示」应用（员工端已停用）' });
-    } catch (e) {
-      toast({ tone: 'error', title: '保存失败', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <div className="flex flex-col gap-4" data-testid="cs-settings-tab">

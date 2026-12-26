@@ -1,7 +1,6 @@
 // 附件存到库外 S2（QM14，docs/BLOB_OFFLOAD.md 第 4.6 节与第 7.2 节第 3–5 步）：开关 write 时培训内容写库外、回填、搬回库里、回退到 S1 以前。
 // 全部合成数据；库外用 sim 后端写在临时目录里（可以注入卷用不了、写到一半写满）。
 
-import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +16,7 @@ import { setTrainingQuotaForTest } from '../src/server/modules/training';
 import { dbChunksIntact } from '../src/server/modules/training-blobs';
 import { backfillTrainingBlobs, pullBackTrainingBlobs } from '../src/server/modules/training-blob-moves';
 import { api, setup, TEST_DB, type TestContext } from './helpers';
+import { sha256Hex as sha, syntheticPdf as synthetic } from './blob-kit';
 
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
 let ctx: TestContext;
@@ -45,17 +45,6 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
-function synthetic(n: number, seed: number): Buffer {
-  const b = Buffer.alloc(n);
-  let x = seed;
-  for (let i = 0; i < n; i++) {
-    x = (x * 1103515245 + 12345) >>> 0;
-    b[i] = x >>> 24;
-  }
-  b.write('%PDF-1.4\n', 0, 'latin1');
-  return b;
-}
 const PDF = 'application/pdf';
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 

@@ -541,28 +541,15 @@ export interface DiningGuest {
 }
 
 /** 点过、还没上的菜（出品单）：点单页、桌台详情上可以催单、上菜、退菜 */
-export interface PendingDish {
-  id: number;
-  billLineId: number;
+export interface PendingDish extends Pick<KitchenItem, 'id' | 'billLineId' | 'name' | 'quantity' | 'note' | 'status' | 'rushCount' | 'createdAt' | 'hold' | 'urgent' | 'takeaway' | 'servedQty'> {
   /** 菜品（8.0.8 改单时放回购物车用）；手工下的临时项目（8.2.4）为空 */
   itemId: number | null;
-  name: string;
-  quantity: number;
-  note: string;
-  status: KitchenStatus;
-  rushCount: number;
-  createdAt: string;
   /** 这条明细的金额、谁什么时候点的（8.0.8，B02：退菜分级——小额直接退，超过的本人 15 分钟内 / 经理 / 当场授权） */
   amount: number;
   postedBy: number;
   postedAt: string;
   /** 8.1.17（BW8）：这道是加料时挂在哪一行主菜上；挂在这道菜上、还没退的加料（不管上没上），退菜时问要不要一起退 */
   addonOf?: number | null;
-  /** 8.2.30：等叫、加急、打包；出餐以后已经先上了几份 */
-  hold?: boolean;
-  urgent?: boolean;
-  takeaway?: boolean;
-  servedQty?: number;
   /** 厨房屏停用、餐厅的菜（不在水吧、果吧做的）（菜品 SKU 表第 2 批 2c，SM22）：出单就算已出餐，催菜在档口打一张「催单」 */
   paper?: boolean;
   addons?: { billLineId: number; name: string; quantity: number; amount: number }[];
@@ -657,6 +644,8 @@ export interface DiningZone {
   tableCount: number;
   /** 其中开着（用餐中）的桌 */
   openCount: number;
+  /** 上架的菜里勾了这个出餐位置的几道（与菜品管理按它筛出来的同一个数）；升级前的服务端没有这一项 */
+  dishCount?: number;
 }
 
 export interface DiningZonesAdmin {

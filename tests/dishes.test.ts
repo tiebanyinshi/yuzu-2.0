@@ -12,10 +12,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { slotKey, type DiningMenu, type DiningReceipt, type KitchenItem } from '../src/shared/dining';
-import { addonNote, composeDishNote, type DishPriceChange, type DishRow, type DishesBoard } from '../src/shared/dishes';
+import type { DiningMenu, DiningReceipt, KitchenItem } from '../src/shared/dining';
+import { addonNote, composeDishNote, type DishPriceChange, type DishRow } from '../src/shared/dishes';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
+import { dishKit } from './dish-kit';
 
 let ctx: TestContext;
 /** 水吧主管：只有水吧的维护权限（没有改价）；厨师长：餐厅的维护权限 + 改价 */
@@ -28,26 +30,7 @@ const legacy: Record<string, number> = {};
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
-const board = async (cookie = ctx.owner, query = '') => {
-  const r = await api(ctx.app, cookie, 'GET', `/api/dining/dishes${query}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as DishesBoard;
-};
-const dishOf = async (name: string) => {
-  const d = (await board()).dishes.find((x) => x.name === name);
-  if (!d) throw new Error(`菜品表里没有「${name}」`);
-  return d;
-};
-const fieldsOf = (d: DishRow) => ({
-  name: d.name,
-  category: d.category,
-  slot: slotKey(d),
-  stationId: d.stationId,
-  imageId: d.imageId,
-  methods: d.methods,
-  addons: d.addons.map((a) => a.itemId),
-  combo: d.combo.map((c) => ({ itemId: c.itemId, quantity: c.quantity })),
-});
+const { board, dishOf, fieldsOf } = dishKit(() => ctx);
 const create = (body: Record<string, unknown>, cookie = ctx.owner, key: string = randomUUID()) => api(ctx.app, cookie, 'POST', '/api/dining/dishes', { clientKey: key, ...body });
 const update = (d: DishRow, patch: Record<string, unknown>, cookie = ctx.owner, key: string = randomUUID()) =>
   api(ctx.app, cookie, 'PUT', `/api/dining/dishes/${d.id}`, { clientKey: key, rev: d.rev, ...fieldsOf(d), ...patch });
@@ -61,11 +44,8 @@ const history = async (itemId?: number) => (await api(ctx.app, ctx.owner, 'GET',
 const menu = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/menu')).body as DiningMenu;
 const menuDish = async (name: string) => (await menu()).dishes.find((d) => d.name === name);
 const enter = async () => {
-  tagNo += 1;
-  const code = `M${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('M', ++tagNo));
+  return { id: v.id, code: v.tagCode };
 };
 // 菜品 SKU 表第 2 批（SM17）起只刷手牌的餐厅的菜要选桌：这里的手牌单都送到客房（记在手牌上，与以前一样）
 const orderTag = (visitId: number, lines: { itemId: number; quantity: number; note?: string }[], expectedTotal: number, key: string = randomUUID()) =>
@@ -100,9 +80,7 @@ beforeAll(async () => {
     ['鲜切果盘', '果吧', 3800, '果吧档'],
     ['汤泉门票', '门票', 12800, null],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    legacy[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    legacy[name] = await addItem(ctx, { name, category, price });
     if (at) await mapItems(ctx, [{ id: legacy[name]!, stationId: station[at] }]);
   }
   // 档口停用：已经挂在上面的菜照旧，新挂的不行
@@ -557,8 +535,7 @@ test('维护权限按出品口分三项，改价另一项', async ({ step }) => 
   await step('按默认归的菜换了档口、分类：出品口照页面上选的那一处写明，不跟着跑；没有另一处权限的不能借换档口把菜挪过去', async () => {
     // 价目里建的两道老菜，都没设过点单分类：冰红茶（分类「饮品」、水吧出）按默认归水吧 · 手作饮料；花雕酒（分类「酒水」、热菜档出）归餐厅 · 酒水
     const legacyDish = async (name: string, category: string, at: string) => {
-      const made = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price: 1200 });
-      const id = made.body.items.find((i: { name: string }) => i.name === name).id as number;
+      const id = await addItem(ctx, { name, category, price: 1200 });
       await mapItems(ctx, [{ id, stationId: station[at] }]);
       return dishOf(name);
     };

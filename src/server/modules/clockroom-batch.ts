@@ -10,9 +10,9 @@
 // 操作编号：整批一个编号，记成挂账（bill_post，查回、确认作废都与单张派钟相同，查回给第一位客人的来访）；
 // 每一条另用由整批编号推出来的编号记在明细上（post_key）与操作编号表里，原样重提时整批编号先认出来，不会重复挂账。
 
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Deps, OpContext } from '../lib/context';
+import { derivedKey } from '../lib/derived-key';
 import { AppError, unprocessable } from '../lib/errors';
 import { parse } from '../lib/validate';
 import { hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk/common';
@@ -29,11 +29,7 @@ export const DispatchBatchInput = z.object({
 });
 
 /** 整批编号推出来的第 i 条的编号（UUID 格式，固定：同一个整批编号重提时还是这几个） */
-export function entryKey(clientKey: string, index: number): string {
-  const h = createHash('sha256').update(`dispatch-batch:${clientKey}:${index}`).digest('hex');
-  // 写成 v4 / RFC 4122 变体的样子，能放进 uuid 列
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
+export const entryKey = (clientKey: string, index: number) => derivedKey(`dispatch-batch:${clientKey}:${index}`);
 
 export async function dispatchBatch(deps: Deps, raw: unknown, ctx: OpContext) {
   const input = parse(DispatchBatchInput, raw);

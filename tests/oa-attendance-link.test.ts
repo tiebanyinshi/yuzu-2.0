@@ -10,13 +10,12 @@ import type { ApprovalDetail, ApprovalSaved, ApprovalTemplate } from '../src/sha
 import { shiftDate } from '../src/shared/labels';
 import { runAttendanceSettlement } from '../src/server/modules/oa/attendance-daily';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code, hireStaff, publishSchedule, postSchedule } from './helpers';
 
 const D = '2030-04-15';
 const D2 = shiftDate(D, 1);
 const time = (date: string, hhmm: string) => new Date(`${date}T${hhmm}:00+08:00`);
 const at = (date: string, hhmm: string) => vi.setSystemTime(time(date, hhmm));
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string };
@@ -27,28 +26,11 @@ let groupId: number;
 let annual: LeaveType;
 let personal: LeaveType;
 
-const hire = async (username: string, position = 'front.staff'): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
+const hire = (username: string, position = 'front.staff') => hireStaff(ctx, username, position);
 const schedule = async (who: Emp, date: string) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule', {
-    clientKey: randomUUID(),
-    storeId: DEFAULT_STORE_ID,
-    groupId,
-    cells: [{ staffId: who.id, date, shiftIds: [shiftId], consecutive: false, expected: { shiftIds: [], consecutive: false } }],
-  });
+  const r = await postSchedule(ctx, groupId, [{ staffId: who.id, date, shiftIds: [shiftId], consecutive: false, expected: { shiftIds: [], consecutive: false } }]);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
-  const pub = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule/publish', {
-    clientKey: randomUUID(),
-    storeId: DEFAULT_STORE_ID,
-    groupId,
-    from: date,
-    to: date,
-  });
-  expect(pub.status, JSON.stringify(pub.body)).toBe(200);
+  await publishSchedule(ctx, groupId, date);
 };
 const punch = async (who: Emp, date: string, hhmm: string) => {
   at(date, hhmm);

@@ -10,7 +10,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { poRequestHashOf } from '../src/server/modules/inventory/purchasing';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -20,7 +20,6 @@ let approver: string; // 负责人
 let keeper: string; // 物资经办 lixiao
 let imageId: number;
 let matId: number;
-const q = (n: number) => Math.round(n * 1000);
 
 const selfInfo = (extra: Record<string, unknown> = {}) => ({
   reason: 'urgent',

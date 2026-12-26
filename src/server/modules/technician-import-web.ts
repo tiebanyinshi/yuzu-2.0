@@ -18,13 +18,13 @@ import { parseGradeMap, parseTechnicianTableLoose, TECHNICIAN_IMPORT_HEADERS, ty
 import type { TechnicianImportPreview } from '@shared/technician-import-web';
 import type { Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { parse } from '../lib/validate';
 import { csvReply, toCsv } from '../lib/csv';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { readXlsx, XlsxReadError } from '../lib/xlsx-read';
 
 const FileInput = z
@@ -172,16 +172,14 @@ const lockImport = (tx: Tx) => tx`SELECT pg_advisory_xact_lock(hashtext(${`techn
 
 export async function previewTechnicianImport(deps: Deps, raw: unknown): Promise<TechnicianImportPreview> {
   const f = parse(FileInput, raw);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     return (await plan(tx, f)).preview;
   });
 }
 
 export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpContext): Promise<TechnicianImportPreview> {
   const f = parse(ApplyInput, raw);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockImport(tx);
     const { preview, rows, existing } = await plan(tx, f);
     if (preview.errors.length) throw unprocessable('IMPORT_INVALID', `有 ${preview.errors.length} 行要改，一行都没有导入；改好后重新预览`);
@@ -221,8 +219,7 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
                height_cm = ${r.heightCm ?? had.heightCm}, weight_kg = ${r.weightKg ?? had.weightKg}, star = ${r.star ?? had.star}, updated_at = now()
         WHERE id = ${had.id}`;
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'technicians_imported_web',
       targetType: 'technician',
       detail: {
@@ -231,7 +228,6 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
         created: preview.rows.filter((x) => x.action === 'create').map((x) => x.techNo),
         updated: updates.map((x) => ({ techNo: x.techNo, changes: x.changes })),
       },
-      ip: ctx.ip,
     });
     return { ...preview, applied: true };
   });

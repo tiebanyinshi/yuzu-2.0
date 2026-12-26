@@ -21,6 +21,13 @@ export interface GroupBuyHold {
   coverTicket: boolean;
   lineIds: number[] | null;
   verificationId: number | null;
+  /**
+   * CX100：团员结账离场时这张抵了他自己付的多少（分）。有它的，最后一起结账最多抵这么多——面值再大也不多抵主手牌的。
+   * 没在离场时用过的为 null，照面值算；升级前的服务端没有
+   */
+  leaveCents?: number | null;
+  /** CX100：离场时抵过、正等团队一起结账的，不能撤（服务端 removeGroupBuyHold 同一个判断）；升级前的服务端没有 */
+  fixed?: boolean;
   createdByName: string;
   createdAt: string;
 }
@@ -51,6 +58,8 @@ export function groupBuyCoverText(h: Pick<GroupBuyHold, 'coverTicket' | 'lineIds
 }
 
 const isCovered = (h: Pick<GroupBuyHold, 'coverTicket' | 'lineIds'>) => h.coverTicket || (h.lineIds?.length ?? 0) > 0;
+/** 这张券最多抵多少：离场时抵过的照那时的数（CX100），别的照面值 */
+const mostOf = (h: GroupBuyHold) => h.leaveCents ?? h.faceCents;
 
 /**
  * 每张抵多少。lineNet：账单上有效明细此刻的金额（扣掉单项打折），不在里面的（作废了、不在这几张账单上）按 0；
@@ -66,7 +75,7 @@ export function applyGroupBuys(
   let total = 0;
   for (const h of byId.filter(isCovered)) {
     const cap = (h.coverTicket ? (o.ticketNet.get(h.visitId) ?? 0) : 0) + (h.lineIds ?? []).reduce((n, id) => n + (o.lineNet.get(id) ?? 0), 0);
-    const amount = Math.min(h.faceCents, Math.max(0, cap));
+    const amount = Math.min(mostOf(h), Math.max(0, cap));
     total += amount;
     out.set(h.id, {
       ...h,
@@ -94,12 +103,15 @@ export function withBenefit(items: readonly GroupBuyHoldView[], due: number, ben
   return fillGeneral(byId, out, total, due - benefit);
 }
 
-/** 按登记先后算通用的：能抵的 = left − 前面已经抵掉的（含抵门票、项目的） */
+/**
+ * 按登记先后算通用的：能抵的 = left − 前面已经抵掉的（含抵门票、项目的）。团员离场时抵过的（CX100）排在没抵过的前面：
+ * 那位已经少付了这么多，主手牌的券先占满了就轮不到它、成了「用不上」
+ */
 function fillGeneral<H extends GroupBuyHold>(byId: readonly H[], out: Map<number, GroupBuyHoldView>, coveredTotal: number, left: number): { items: GroupBuyHoldView[]; total: number } {
   let total = coveredTotal;
-  for (const h of byId) {
-    if (isCovered(h)) continue;
-    const amount = Math.min(h.faceCents, Math.max(0, left - total));
+  const general = byId.filter((h) => !isCovered(h));
+  for (const h of [...general.filter((x) => x.leaveCents != null), ...general.filter((x) => x.leaveCents == null)]) {
+    const amount = Math.min(mostOf(h), Math.max(0, left - total));
     total += amount;
     out.set(h.id, { ...h, amount, coveredCents: null, coverText: groupBuyCoverText(h), problem: amount > 0 ? null : '账单已经抵完了，这张券用不上，请撤掉' });
   }

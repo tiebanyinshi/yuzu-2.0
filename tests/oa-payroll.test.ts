@@ -10,12 +10,11 @@ import { buildWorkbook, zip } from '../src/server/lib/xlsx';
 import { parseXml, readXlsx, unzip } from '../src/server/lib/xlsx-read';
 import { payrollKeyOf } from '../src/server/modules/oa/payroll';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string; name: string };
 const emp: Record<string, Emp> = {};
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 const MONTH = '2026-11';
 
 const hire = async (username: string, position: string, profile?: { empNo?: string; hire?: string; left?: string }): Promise<Emp> => {

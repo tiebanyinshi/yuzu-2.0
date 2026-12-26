@@ -164,31 +164,19 @@ export function fromDwgDatabase(db: DwgDatabaseLike): PlanDrawing {
         );
         return;
       }
-      case 'LWPOLYLINE': {
-        const v = (e.vertices as (P & { bulge?: number })[]) ?? [];
-        if (v.length < 2) return;
-        const closed = ((e.flag as number) & 512) !== 0;
-        const pts: Pt[] = [[v[0]!.x, v[0]!.y]];
-        const n = closed ? v.length : v.length - 1;
-        for (let i = 0; i < n; i++) {
-          const a = v[i]!;
-          const b = v[(i + 1) % v.length]!;
-          pts.push(...bulgeSegment([a.x, a.y], [b.x, b.y], a.bulge ?? 0));
-        }
-        addPath(layer, tf(pts), closed);
-        return;
-      }
+      case 'LWPOLYLINE':
       case 'POLYLINE2D':
       case 'POLYLINE3D': {
         const v = (e.vertices as (P & { bulge?: number })[]) ?? [];
         if (v.length < 2) return;
-        const closed = ((e.flag as number) & 1) !== 0;
+        // 闭合标志：LWPOLYLINE 是第 9 位，老式多段线是第 0 位；三维的没有弧
+        const closed = ((e.flag as number) & (e.type === 'LWPOLYLINE' ? 512 : 1)) !== 0;
         const pts: Pt[] = [[v[0]!.x, v[0]!.y]];
         const n = closed ? v.length : v.length - 1;
         for (let i = 0; i < n; i++) {
           const a = v[i]!;
           const b = v[(i + 1) % v.length]!;
-          pts.push(...bulgeSegment([a.x, a.y], [b.x, b.y], e.type === 'POLYLINE2D' ? (a.bulge ?? 0) : 0));
+          pts.push(...bulgeSegment([a.x, a.y], [b.x, b.y], e.type === 'POLYLINE3D' ? 0 : (a.bulge ?? 0)));
         }
         addPath(layer, tf(pts), closed);
         return;

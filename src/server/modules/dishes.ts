@@ -65,13 +65,12 @@ import {
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
-import { attachment } from '../lib/csv';
 import { AppError, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
-import { setTxTimeouts } from '../lib/tx';
+import { auditOp } from '../lib/op-audit';
+import { withTx } from '../lib/tx';
 import { idParam, parse, positiveCents } from '../lib/validate';
 import { recordPriceChanges } from './dish-prices';
 import { emenuImage, saveEmenuImage } from './emenu/core';
@@ -94,6 +93,8 @@ import { dishesXlsx, dishPriceChanges } from './dishes-export';
 import { addDishGroup, addDishGroups, SheetGroupInput, SheetLocationsInput, sheetSlot, stationWithOutlet, writeSheetLocations } from './dish-sheet-fields';
 import { loadSheetState } from './dish-sheet-state';
 import { NEW_DISH_CATEGORY } from '@shared/dish-sheet';
+import { settingRow } from '../lib/store-settings';
+import { xlsxReply } from '../lib/xlsx-reply';
 
 /** 菜品的图片地址（图存在电子菜单的图片表里；这个地址给有菜品权限的人看） */
 const dishImageUrl = (id: number | null | undefined) => (id ? `/api/dining/dishes/images/${id}` : null);
@@ -310,7 +311,7 @@ async function dishesBoard(db: Db, deps: Deps, filter?: DishFilter): Promise<Dis
  */
 const ONE_PRICE_NOTICE_KEY = 'dish_one_price_notice';
 async function onePriceNotice(db: Db): Promise<DishOnePriceNotice | null> {
-  const [row] = await db<{ value: Partial<DishOnePriceNotice> | null }[]>`SELECT value FROM settings WHERE key = ${ONE_PRICE_NOTICE_KEY}`;
+  const row = await settingRow<Partial<DishOnePriceNotice> | null>(db, ONE_PRICE_NOTICE_KEY);
   const items = row?.value?.items ?? [];
   return items.length ? { items: items.map((i) => ({ ...i, id: Number(i.id), keptPrice: Number(i.keptPrice), dropped: sortTiers(i.dropped ?? []) })) } : null;
 }
@@ -322,7 +323,7 @@ async function ackOnePriceNotice(deps: Deps, ctx: OpContext) {
     // 已经点过（或别人刚点过）：什么都不做，照样回 ok
     if (!items.length) return { ok: true, cleared: 0 };
     await tx`UPDATE settings SET value = ${tx.json({ items: [] })}, updated_at = now(), updated_by = ${ctx.actor.id} WHERE key = ${ONE_PRICE_NOTICE_KEY}`;
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'dish_one_price_notice_ack', targetType: 'setting', targetId: ONE_PRICE_NOTICE_KEY, detail: { count: items.length }, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'dish_one_price_notice_ack', targetType: 'setting', targetId: ONE_PRICE_NOTICE_KEY, detail: { count: items.length } });
     return { ok: true, cleared: items.length };
   });
 }
@@ -1010,8 +1011,7 @@ export async function runDishOp<R extends Record<string, unknown>>(
   opts: { key: string; opType: DishOpType; requestHash: string; staffId: number },
   body: (tx: Tx) => Promise<{ itemId: number | null; result: R }>,
 ): Promise<{ itemId: number | null; result: R; replayed: boolean }> {
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockOpKey(tx, opts.key);
     const seen = (await readDishOp(tx, opts.key)) as (DishOpRow & { result: R }) | undefined;
     if (seen) {
@@ -1039,8 +1039,7 @@ async function createDish(deps: Deps, raw: unknown, ctx: OpContext): Promise<Dis
     // 实际归到的出品口与分类（编辑框交的分类按档口1 定出品口）
     const [made] = await tx<{ diningOutlet: DiningOutlet; diningGroup: string }[]>`SELECT dining_outlet, dining_group FROM service_items WHERE id = ${id}`;
     const slot: DiningSlot = { outlet: made!.diningOutlet, group: made!.diningGroup };
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dish_saved',
       targetType: 'item',
       targetId: id,
@@ -1048,7 +1047,6 @@ async function createDish(deps: Deps, raw: unknown, ctx: OpContext): Promise<Dis
         name: input.name,
         summary: `新建菜品「${input.name}」（${slotLabel(slot)}，${pricesText(input.prices)}）${input.active ? '' : '，先不上架'}`,
       },
-      ip: ctx.ip,
     });
     return { itemId: id, result: {} };
   });
@@ -1062,8 +1060,7 @@ async function updateDish(deps: Deps, id: number, raw: unknown, ctx: OpContext):
     // 2026-12-11：草稿在编辑里看过、保存了，小类、出品档口、分区就算补齐（价格要改价）
     await clearDishDraft(tx, id, ['小类', '出品档口', '分区'], ctx.actor.id);
     if (changes.length) {
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'dish_saved',
         targetType: 'item',
         targetId: id,
@@ -1072,7 +1069,6 @@ async function updateDish(deps: Deps, id: number, raw: unknown, ctx: OpContext):
           changes,
           summary: `修改菜品「${input.name}」：${changes.map((c) => `${c.label} ${c.before} → ${c.after}`).join('；')}`.slice(0, 500),
         },
-        ip: ctx.ip,
       });
     }
     return { itemId: id, result: {} };
@@ -1085,13 +1081,11 @@ async function setDishActive(deps: Deps, id: number, raw: unknown, ctx: OpContex
   const run = await runDishOp(deps, { key, opType: 'active', requestHash: hashRequest({ id, active, rev }), staffId: ctx.actor.id }, async (tx) => {
     const r = await setDishActiveTx(tx, ctx, id, active, { rev });
     if (r.changed) {
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'dish_active_set',
         targetType: 'item',
         targetId: id,
         detail: { name: r.name, active, summary: `菜品「${r.name}」${active ? '上架' : '下架'}` },
-        ip: ctx.ip,
       });
     }
     return { itemId: id, result: {} };
@@ -1104,8 +1098,7 @@ async function changeDishPrice(deps: Deps, id: number, raw: unknown, ctx: OpCont
   const run = await runDishOp(deps, { key, opType: 'price', requestHash: hashRequest({ id, ...input }), staffId: ctx.actor.id }, async (tx) => {
     const r = await changeDishPriceTx(tx, ctx, id, input.prices, { reason: input.reason, source: 'dishes', expected: input.expected, rev: input.rev });
     if (r.diff.length === 0) throw unprocessable('DISH_PRICE_SAME', '价格没有变，不用改');
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dish_price_changed',
       targetType: 'item',
       targetId: id,
@@ -1115,7 +1108,6 @@ async function changeDishPrice(deps: Deps, id: number, raw: unknown, ctx: OpCont
         reason: input.reason,
         summary: `菜品「${r.name}」改价：${r.diff.map(priceChangeText).join('；')}（${input.reason}）`.slice(0, 500),
       },
-      ip: ctx.ip,
     });
     return { itemId: id, result: {} as { note?: unknown } };
   });
@@ -1173,12 +1165,10 @@ async function setDishesActive(deps: Deps, raw: unknown, ctx: OpContext): Promis
     if (changed.length) {
       // 删除了的重新上架就不再算删除（迁移 196 的触发器清掉标记）
       await tx`UPDATE service_items SET active = ${active}, updated_at = clock_timestamp() WHERE id IN ${tx(changed)}`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'dishes_active_bulk',
         targetType: 'dishes',
         detail: { active, count: changed.length, summary: `批量${active ? '上架' : '下架'} ${changed.length} 道：${changed.map((id) => locked.get(id)!.name).join('、')}`.slice(0, 500) },
-        ip: ctx.ip,
       });
     }
     return { itemId: null, result: { changed: changed.length } };
@@ -1206,13 +1196,11 @@ async function setDishDeleted(deps: Deps, id: number, raw: unknown, ctx: OpConte
     } else {
       await tx`UPDATE service_items SET dish_deleted_at = NULL, dish_deleted_by = NULL, updated_at = clock_timestamp() WHERE id = ${id}`;
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: deleted ? 'dish_deleted' : 'dish_restored',
       targetType: 'item',
       targetId: id,
       detail: { name: cur.name, summary: deleted ? `删除菜品「${cur.name}」（下架并从菜品表隐藏${cur.active ? '' : '；删除前已经下架'}）` : `恢复菜品「${cur.name}」（回到菜品表，仍是下架）` },
-      ip: ctx.ip,
     });
     return { itemId: id, result: {} };
   });
@@ -1257,8 +1245,7 @@ async function abandonDishOp(deps: Deps, key: string, raw: unknown, ctx: OpConte
   // 作废的接口也放「维护电子菜单」的人（只改图文，LS3）、「导入菜品表」的人（上传、退回菜品表，上面已核对）进来：别的类型照旧要任一处的菜品维护权限
   const ownCheck = type === 'media' || type === 'media_bulk' || type === 'sheet' || type === 'sheet_rollback';
   if (!ownCheck && !Object.values(DISH_OUTLET_PERMISSIONS).some((p) => can(ctx.actor, p))) throw forbidden(`作废${DISH_OP_LABELS[type]}要有菜品维护权限`);
-  const row = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const row = await withTx(deps.sql, async (tx) => {
     await lockOpKey(tx, key);
     const seen = await readDishOp(tx, key);
     if (seen) return seen;
@@ -1269,13 +1256,11 @@ async function abandonDishOp(deps: Deps, key: string, raw: unknown, ctx: OpConte
     await tx`
       INSERT INTO dish_ops (client_key, op_type, request_hash, item_id, result, staff_id)
       VALUES (${key}, ${type}, ${hashRequest({ abandoned: key })}, ${ref}, ${tx.json({ abandoned: true })}, ${ctx.actor.id})`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dish_op_abandoned',
       targetType: 'operation',
       targetId: key,
       detail: { key, type, itemId: ref, summary: `作废结果待确认的${DISH_OP_LABELS[type]}${dish ? `（「${dish.name}」）` : ''}：原请求之后再到也不生效` },
-      ip: ctx.ip,
     });
     return undefined;
   });
@@ -1336,9 +1321,8 @@ export function registerDishRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/dining/dishes/export.xlsx', { preHandler: view }, async (req, reply) => {
     const file = await dishesXlsx(sql, await dishesBoard(sql, deps));
-    await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'dishes', detail: { count: file.count }, ip: req.ip });
-    attachment(reply, file.fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(file.buffer);
+    await auditOp(sql, req, { action: 'export', targetType: 'dishes', detail: { count: file.count } });
+    return xlsxReply(reply, file.fileName, file.buffer);
   });
 
   // 图片：压缩后的 Base64，单张不超过 1 MB；存在电子菜单的图片表里（按内容去重、只追加）

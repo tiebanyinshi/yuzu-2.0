@@ -45,7 +45,7 @@ import {
   type StudioPartPatch,
 } from '@shared/studio';
 import { cn } from '../../lib/utils';
-import { Button, Select } from '../../components/ui';
+import { Button, Options, Select } from '../../components/ui';
 import { ColorField, NumberInput, PanelTitle, Row } from './panels';
 import { round1 } from './model';
 import { alignDoc } from './pickAlign';
@@ -360,11 +360,7 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
                 onChange={(e) => edit({ weight: Number(e.target.value) as StudioPartPatch['weight'] }, { weight }, 'weight')}
                 data-testid="studio-part-weight"
               >
-                {WEIGHTS.map((w) => (
-                  <option key={w} value={w}>
-                    {w}
-                  </option>
-                ))}
+                <Options of={WEIGHTS} />
               </Select>
             </Row>
             <Row label="字距" narrow>

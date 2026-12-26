@@ -7,16 +7,16 @@
 import { useState } from 'react';
 import { ImagePlus, X } from 'lucide-react';
 import { dishEnglishGaps, longNameIssues } from '@shared/dish-media-sheet';
-import { DISH_MEDIA_LIMITS as L, type DishMediaInput, type DishRow, type DishSaveResult } from '@shared/dishes';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { useSession } from '../../lib/session';
+import { DISH_MEDIA_LIMITS as L, type DishMediaInput, type DishRow } from '@shared/dishes';
+import { api, errorMessage } from '../../lib/api';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { cn, uuid } from '../../lib/utils';
+import { cn } from '../../lib/utils';
 import { imagePayload } from '../../components/Images';
 import { Dialog } from '../../components/Overlay';
 import { Button, Field, Input, Notice, Textarea } from '../../components/ui';
 import { DishPendingNotice } from './DishPendingNotice';
-import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
+import { pendingOf, useDishPending } from './dishPendingStore';
+import { useDishSave } from './useDishSave';
 
 interface Form {
   menuName: string;
@@ -71,17 +71,16 @@ export function DishMediaDialog({
   /** 服务端明确拒绝了（别人刚改过……）：外面把菜品表刷新一下 */
   onRejected: () => void;
 }) {
-  const session = useSession();
   const pending = useDishPending();
   const [f, setF] = useState<Form>(() => formOf(null));
-  const [busy, setBusy] = useState<'save' | 'image' | 'detail' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, reset, send } = useDishSave(onRejected);
+  const [uploading, setUploading] = useState<'image' | 'detail' | null>(null);
   useResetOnOpen(
     dish !== null,
     () => {
       setF(formOf(dish));
-      setBusy(null);
-      setError(null);
+      reset();
+      setUploading(null);
     },
     [dish?.id, dish?.rev],
   );
@@ -94,7 +93,7 @@ export function DishMediaDialog({
 
   const upload = async (which: 'image' | 'detail', file: File | undefined) => {
     if (!file) return;
-    setBusy(which);
+    setUploading(which);
     setError(null);
     try {
       const img = await api.post<{ id: number; url: string }>('/api/dining/dishes/images', await imagePayload(file), { timeoutMs: 30_000 });
@@ -102,7 +101,7 @@ export function DishMediaDialog({
     } catch (e) {
       setError(`图片没传上去：${errorMessage(e)}`);
     } finally {
-      setBusy(null);
+      setUploading(null);
     }
   };
 
@@ -118,18 +117,13 @@ export function DishMediaDialog({
       return;
     }
     if (waiting) return;
-    const key = uuid();
-    setBusy('save');
-    setError(null);
-    try {
-      const r = await sendDishOp<DishSaveResult>({
-        key,
+    await send(
+      {
         type: 'media',
         itemId: dish.id,
         method: 'post',
         url: `/api/dining/dishes/${dish.id}/media`,
         body: {
-          clientKey: key,
           rev: dish.rev,
           menuName: f.menuName,
           nameEn: f.nameEn,
@@ -143,18 +137,11 @@ export function DishMediaDialog({
           attrsEn,
           imageId: f.imageId,
           detailImageId: f.detailImageId,
-        } satisfies DishMediaInput & { clientKey: string; rev: string },
+        } satisfies DishMediaInput & { rev: string },
         summary: `「${dish.name}」改图文`,
-        staffName: session.staff.displayName,
-      });
-      onSaved(r.dish);
-    } catch (e) {
-      // 没收到结果：记录留在本机，弹窗上方出现「结果待确认」那一条
-      if (!(e instanceof UncertainError)) setError(errorMessage(e));
-      if (e instanceof ApiError) onRejected();
-    } finally {
-      setBusy(null);
-    }
+      },
+      (r) => onSaved(r.dish),
+    );
   };
 
   return (
@@ -169,14 +156,7 @@ export function DishMediaDialog({
           <Button variant="ghost" className="min-h-11" onClick={onClose}>
             取消
           </Button>
-          <Button
-            variant="primary"
-            className="min-h-11 min-w-[112px]"
-            loading={busy === 'save'}
-            disabled={busy === 'image' || busy === 'detail' || !!waiting}
-            onClick={() => void save()}
-            data-testid="dish-media-save"
-          >
+          <Button variant="primary" className="min-h-11 min-w-[112px]" loading={busy} disabled={uploading !== null || !!waiting} onClick={() => void save()} data-testid="dish-media-save">
             保存图文
           </Button>
         </>
@@ -224,7 +204,7 @@ export function DishMediaDialog({
             label="图片"
             hint="菜品表、点单页、平板各版面的大图"
             url={f.imageUrl}
-            busy={busy === 'image'}
+            busy={uploading === 'image'}
             onPick={(file) => void upload('image', file)}
             onClear={() => set({ imageId: null, imageUrl: null })}
             testId="dish-media-image"
@@ -233,7 +213,7 @@ export function DishMediaDialog({
             label="详情大图"
             hint="封面页、「单菜」版面的特写；没传的用上面那张"
             url={f.detailImageUrl}
-            busy={busy === 'detail'}
+            busy={uploading === 'detail'}
             onPick={(file) => void upload('detail', file)}
             onClear={() => set({ detailImageId: null, detailImageUrl: null })}
             testId="dish-media-detail"

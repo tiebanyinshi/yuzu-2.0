@@ -61,6 +61,14 @@ export function registerCustomerRoutes(app: FastifyInstance, { sql, config }: De
       return maskCustomerPhones(await readNoJit(sql, (db) => read(db, req.actor, config.timezone, req.query ?? {}, at)), req.actor);
     });
   };
+  const detail = (path: string, read: (db: Db, actor: Actor, timezone: string, id: number, query: unknown, at: Date) => Promise<unknown>) => {
+    app.get(`/api/customer/${path}/:id`, { preHandler: guard('customer.read') }, async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { id } = parse(idParam, req.params),
+        at = new Date();
+      return maskCustomerPhones(await readNoJit(sql, (db) => read(db, req.actor, config.timezone, id, req.query ?? {}, at)), req.actor);
+    });
+  };
   // 每个开着的客户部页面每 3 秒来一次，必须便宜：只取几个主键上的最大编号与开着的账单的合计（见 customerRevision）；
   // 与其他读取一样关掉这一个事务的 JIT（readNoJit）
   app.get('/api/customer/revision', { preHandler: guard('customer.read') }, async (_req, reply) => {
@@ -76,12 +84,7 @@ export function registerCustomerRoutes(app: FastifyInstance, { sql, config }: De
   list('bindings', customerBindings);
   list('low-balances', customerLowBalances);
   list('performance', customerPerformance);
-  app.get('/api/customer/recharges/:id', { preHandler: guard('customer.read') }, async (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    const { id } = parse(idParam, req.params),
-      at = new Date();
-    return maskCustomerPhones(await readNoJit(sql, (db) => customerRecharge(db, req.actor, config.timezone, id, at)), req.actor);
-  });
+  detail('recharges', (db, actor, timezone, id, _query, at) => customerRecharge(db, actor, timezone, id, at));
   app.get('/api/customer/settlements/:id', { preHandler: guard('customer.read') }, async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { id } = parse(idParam, req.params),
@@ -94,17 +97,7 @@ export function registerCustomerRoutes(app: FastifyInstance, { sql, config }: De
     );
     return maskCustomerPhones(await readNoJit(sql, (db) => customerSettlement(db, req.actor, config.timezone, id, at, source)), req.actor);
   });
-  app.get('/api/customer/visits/:id', { preHandler: guard('customer.read') }, async (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    const { id } = parse(idParam, req.params),
-      at = new Date();
-    return maskCustomerPhones(await readNoJit(sql, (db) => customerVisit(db, req.actor, config.timezone, id, at)), req.actor);
-  });
-  app.get('/api/customer/members/:id', { preHandler: guard('customer.read') }, async (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    const { id } = parse(idParam, req.params),
-      at = new Date();
-    return maskCustomerPhones(await readNoJit(sql, (db) => customerMember(db, req.actor, config.timezone, id, req.query ?? {}, at)), req.actor);
-  });
+  detail('visits', (db, actor, timezone, id, _query, at) => customerVisit(db, actor, timezone, id, at));
+  detail('members', customerMember);
   registerCustomerWriteRoutes(app, { sql, config });
 }

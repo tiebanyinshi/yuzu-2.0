@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router';
-import { Search } from 'lucide-react';
 import { INV_DOC_META, INV_DOC_TYPES, INV_STATUS_LABELS, type InvDocStatus, type InvDocType } from '@shared/inventory';
+import { DOC_ROW_WIDE } from '../../lib/docRow';
 import { errorMessage } from '../../lib/api';
 import { cn, formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
@@ -10,9 +9,11 @@ import { Badge, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { DocSheet } from './DocSheet';
 import { DocTypeChip, StatusChip } from './parts';
 import { useInvDocs, useWarehouses } from './queries';
+import { ValueOptions } from './formParts';
+import { SearchBox, useUrlPatch } from './listParts';
 
 export function DocsTab() {
-  const [params, setParams] = useSearchParams();
+  const [params, update] = useUrlPatch();
   const [q, setQ] = useState(params.get('q') ?? '');
   const filter = {
     type: params.get('type') ?? undefined,
@@ -29,15 +30,6 @@ export function DocsTab() {
   const centralName = warehouses.data?.find((w) => w.kind === 'central')?.name;
   const docs = useInvDocs(filter);
   const openId = Number(params.get('doc')) || null;
-
-  const update = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) next.set(k, v);
-      else next.delete(k);
-    }
-    setParams(next, { replace: true });
-  };
 
   const urlQ = params.get('q') ?? '';
   useEffect(() => {
@@ -60,11 +52,7 @@ export function DocsTab() {
         </Select>
         <Select fullWidth={false} value={filter.status ?? ''} onChange={(e) => update({ status: e.target.value || null })} className="h-9 min-w-[120px] text-[13px]" aria-label="状态">
           <option value="">全部状态</option>
-          {(Object.keys(INV_STATUS_LABELS) as InvDocStatus[]).map((s) => (
-            <option key={s} value={s}>
-              {INV_STATUS_LABELS[s]}
-            </option>
-          ))}
+          <ValueOptions values={Object.keys(INV_STATUS_LABELS) as InvDocStatus[]} labels={INV_STATUS_LABELS} />
         </Select>
         {(warehouses.data?.length ?? 0) > 1 && (
           <Select fullWidth={false} value={filter.warehouseId ?? ''} onChange={(e) => update({ warehouseId: e.target.value || null })} className="h-9 min-w-[128px] text-[13px]" aria-label="仓库">
@@ -91,16 +79,7 @@ export function DocsTab() {
           至
           <Input fullWidth={false} type="date" value={filter.to ?? ''} onChange={(e) => update({ to: e.target.value || null })} className="h-9 w-[150px] text-[13px]" aria-label="结束日期" />
         </span>
-        <div className="relative min-w-[200px] flex-1 md:max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="单号 / 供应商 / 部门 / 经办"
-            aria-label="搜索单据"
-            className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
-          />
-        </div>
+        <SearchBox value={q} onChange={setQ} placeholder="单号 / 供应商 / 部门 / 经办" label="搜索单据" />
       </div>
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7">
@@ -122,11 +101,12 @@ export function DocsTab() {
                   type="button"
                   onClick={() => update({ doc: String(d.id) })}
                   className={cn(
-                    'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-pine-tint/50 lg:grid-cols-[110px_170px_minmax(0,1fr)_120px_100px_100px]',
+                    'grid w-full items-center gap-x-4 gap-y-1 px-4 py-2.5 text-left transition-colors hover:bg-pine-tint/50 xl:grid-cols-[110px_170px_minmax(0,1fr)_120px_100px_100px]',
+                    DOC_ROW_WIDE.grid,
                     openId === d.id && 'bg-pine-tint',
                   )}
                 >
-                  <span className="hidden lg:block">
+                  <span className="hidden xl:block">
                     <DocTypeChip type={d.docType as InvDocType} />
                   </span>
                   <span className="min-w-0">
@@ -135,13 +115,14 @@ export function DocsTab() {
                       {d.docDate} · {d.createdByName}
                     </span>
                   </span>
-                  <span className="col-span-2 min-w-0 lg:col-span-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="lg:hidden">
+                  <span className={DOC_ROW_WIDE.summary}>
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                      <span className="xl:hidden">
                         <DocTypeChip type={d.docType as InvDocType} />
                       </span>
                       {d.partyName && <span className="truncate text-[13px] font-semibold">{d.partyName}</span>}
                       {d.direct && <Badge tone="lake">库管入库</Badge>}
+                      {d.priceFix && <Badge tone="lake">入库差价</Badge>}
                       {d.noPo && d.docType === 'receipt' && !d.urgent && !d.direct && <Badge tone="ember">缺少采购依据</Badge>}
                       {d.urgent && <Badge tone="yuzu">急采</Badge>}
                       {d.needsBackfill && <Badge tone="clay">待补采购单</Badge>}
@@ -153,19 +134,21 @@ export function DocsTab() {
                       {d.lineCount > 3 && ` 等 ${d.lineCount} 项`}
                     </span>
                   </span>
-                  <span className="hidden text-right lg:block">
-                    {d.amountCents === null ? (
-                      <span />
-                    ) : d.docType === 'receipt' || d.docType === 'supplier_return' ? (
-                      <Money cents={d.docType === 'supplier_return' ? -d.amountCents : d.amountCents} className="text-[14px] font-bold" />
-                    ) : (
-                      <span className="text-[12.5px] text-ink-3">{d.lineCount} 项</span>
-                    )}
+                  <span className={DOC_ROW_WIDE.tail}>
+                    <span className="hidden text-right md:block">
+                      {d.amountCents === null ? (
+                        <span />
+                      ) : d.docType === 'receipt' || d.docType === 'supplier_return' ? (
+                        <Money cents={d.docType === 'supplier_return' ? -d.amountCents : d.amountCents} className="text-[14px] font-bold" />
+                      ) : (
+                        <span className="text-[12.5px] text-ink-3">{d.lineCount} 项</span>
+                      )}
+                    </span>
+                    <span className="xl:justify-self-end">
+                      <StatusChip status={d.status} />
+                    </span>
+                    <span className="hidden text-right text-[12px] text-ink-3 xl:block">{formatDateTime(d.createdAt)}</span>
                   </span>
-                  <span className="row-start-1 justify-self-end lg:row-auto">
-                    <StatusChip status={d.status} />
-                  </span>
-                  <span className="hidden text-right text-[12px] text-ink-3 lg:block">{formatDateTime(d.createdAt)}</span>
                 </button>
               </li>
             ))}

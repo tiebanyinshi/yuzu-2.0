@@ -191,25 +191,18 @@ export function textWidth(text: string, height: number): number {
   return w;
 }
 
+/** 文字框里的一点（图纸坐标）：fx、fy 是从左下角起占宽、高的几分之几 */
+function textPoint(t: PlanText, fx: number, fy: number): Pt {
+  const dx = (fx - t.ax) * textWidth(t.text, t.height);
+  const dy = (fy - t.ay) * t.height;
+  const c = Math.cos(t.rotation);
+  const s = Math.sin(t.rotation);
+  return [t.x + dx * c - dy * s, t.y + dx * s + dy * c];
+}
 /** 文字的中心点（图纸坐标） */
-export function textCenter(t: PlanText): Pt {
-  const w = textWidth(t.text, t.height);
-  const dx = (0.5 - t.ax) * w;
-  const dy = (0.5 - t.ay) * t.height;
-  const c = Math.cos(t.rotation);
-  const s = Math.sin(t.rotation);
-  return [t.x + dx * c - dy * s, t.y + dx * s + dy * c];
-}
-
+export const textCenter = (t: PlanText): Pt => textPoint(t, 0.5, 0.5);
 /** 文字左下角（基线起点，图纸坐标），画 SVG 用 */
-function textOrigin(t: PlanText): Pt {
-  const w = textWidth(t.text, t.height);
-  const dx = -t.ax * w;
-  const dy = -t.ay * t.height;
-  const c = Math.cos(t.rotation);
-  const s = Math.sin(t.rotation);
-  return [t.x + dx * c - dy * s, t.y + dx * s + dy * c];
-}
+const textOrigin = (t: PlanText): Pt => textPoint(t, 0, 0);
 
 /** 道格拉斯–普克简化（非递归），保留首尾 */
 export function simplifyLine(pts: Pt[], tol: number): Pt[] {
@@ -587,28 +580,25 @@ function detectRooms(g: Grid, seeds: Seed[], corridors: Pt[], p: ConvertParams):
     const targetAlive = new Set<number>();
     for (let c = 0; c < sizes.length; c++) if (compParent[c]! >= 0 && !compCodes.has(c) && leaky(c)) targetAlive.add(compParent[c]!);
 
-    const finalize = (c: number, code: string | null) => {
-      const id = regions.length;
-      regions.push({ code, rPx, box: [...boxes[c]!] as Box });
+    /** 块 c 的每一格在 target 里写上 id */
+    const mark = (c: number, target: Int32Array, id: number) => {
       const [bx0, by0, bx1, by1] = boxes[c]!;
       for (let y = by0; y <= by1; y++)
         for (let x = bx0; x <= bx1; x++) {
           const i = y * w + x;
-          if (comp[i] === c) labels[i] = id;
+          if (comp[i] === c) target[i] = id;
         }
+    };
+    const finalize = (c: number, code: string | null) => {
+      mark(c, labels, regions.length);
+      regions.push({ code, rPx, box: [...boxes[c]!] as Box });
     };
     const nextParent = last ? null : new Int32Array(n).fill(-1);
     const nextLeak: boolean[] = [];
     const retry = (c: number, isLeak: boolean) => {
       if (!nextParent) return finalize(c, null);
-      const id = nextLeak.length;
+      mark(c, nextParent, nextLeak.length);
       nextLeak.push(isLeak);
-      const [bx0, by0, bx1, by1] = boxes[c]!;
-      for (let y = by0; y <= by1; y++)
-        for (let x = bx0; x <= bx1; x++) {
-          const i = y * w + x;
-          if (comp[i] === c) nextParent[i] = id;
-        }
     };
     for (let c = 0; c < sizes.length; c++) {
       const codes = compCodes.get(c);

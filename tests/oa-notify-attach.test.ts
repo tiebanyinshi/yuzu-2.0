@@ -6,7 +6,7 @@ import { test } from './steps';
 import type { NotificationPage, OaAttachment } from '../src/shared/oa';
 import { attachmentsOf, bindAttachments, purgeStaleAttachments, registerAttachmentRef } from '../src/server/modules/oa/attachments';
 import { notify, registerNotifyChannel } from '../src/server/modules/oa/notifications';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let ownerId: number;
@@ -22,7 +22,6 @@ afterAll(async () => ctx.close());
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
 const b64 = (b: Buffer) => b.toString('base64');
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
 describe('OA-03 站内通知', () => {
   it('发通知：同一件事没读的只留一条；未读数、分页、标已读；只看得到自己的；外发通道收到', async () => {

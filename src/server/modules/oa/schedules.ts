@@ -29,21 +29,21 @@ import {
   type SchedulePublishResult,
   type ScheduleSkipReason,
   type ScheduleWeek,
+  type MyScheduleItem,
 } from '@shared/oa';
 import { shiftDate } from '@shared/labels';
 import { can } from '@shared/permissions';
 import { positionsOfDepartment } from '@shared/positions';
-import type { Db, Tx } from '../../db';
+import type { Db, Tx, Fragment } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { daysBetween, todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { dateSchema, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { lockSetup, SHIFT_COLS, storeEmployee } from './attendance-setup';
 import { notify } from './notifications';
 import { resolveScheduleAccess } from './schedule-grants';
@@ -234,37 +234,15 @@ async function applyDraftCell(tx: Tx, store: number, actorId: number, staffId: n
   }
 }
 
+/** 发布记录，新的在前 */
+const publishRecords = (db: Db, where: Fragment, limit: number) => db<SchedulePublishRecord[]>`
+  SELECT p.id, p.group_id, p.from_date::text AS from_date, p.to_date::text AS to_date,
+         p.staff_count, p.cell_count, p.published_by, s.display_name AS published_by_name, p.created_at
+  FROM oa_schedule_publishes p JOIN staff s ON s.id = p.published_by
+  WHERE ${where} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`;
+
 async function loadPublishRecord(db: Db, id: number): Promise<SchedulePublishRecord | null> {
-  const [r] = await db<
-    {
-      id: number;
-      groupId: number;
-      fromDate: string;
-      toDate: string;
-      staffCount: number;
-      cellCount: number;
-      publishedBy: number;
-      publishedByName: string;
-      createdAt: Date;
-    }[]
-  >`
-    SELECT p.id, p.group_id, p.from_date::text AS from_date, p.to_date::text AS to_date,
-           p.staff_count, p.cell_count, p.published_by, s.display_name AS published_by_name, p.created_at
-    FROM oa_schedule_publishes p JOIN staff s ON s.id = p.published_by
-    WHERE p.id = ${id}`;
-  return r
-    ? {
-        id: Number(r.id),
-        groupId: Number(r.groupId),
-        fromDate: r.fromDate,
-        toDate: r.toDate,
-        staffCount: r.staffCount,
-        cellCount: r.cellCount,
-        publishedBy: Number(r.publishedBy),
-        publishedByName: r.publishedByName,
-        createdAt: new Date(r.createdAt).toISOString(),
-      }
-    : null;
+  return (await publishRecords(db, db`p.id = ${id}`, 1))[0] ?? null;
 }
 
 async function loadWeek(db: Db, deps: Deps, actor: Actor, q: z.infer<typeof WeekQuery>): Promise<ScheduleWeek> {
@@ -332,37 +310,7 @@ async function loadWeek(db: Db, deps: Deps, actor: Actor, q: z.infer<typeof Week
   const shifts = await db<OaShift[]>`
     SELECT ${SHIFT_COLS(db)} FROM oa_shifts WHERE store_id = ${store} AND (active ${usedShifts.length ? db`OR id IN ${db(usedShifts)}` : db``}) ORDER BY start_minute, id`;
 
-  const recentRows = group
-    ? await db<
-        {
-          id: number;
-          groupId: number;
-          fromDate: string;
-          toDate: string;
-          staffCount: number;
-          cellCount: number;
-          publishedBy: number;
-          publishedByName: string;
-          createdAt: Date;
-        }[]
-      >`
-        SELECT p.id, p.group_id, p.from_date::text AS from_date, p.to_date::text AS to_date,
-               p.staff_count, p.cell_count, p.published_by, s.display_name AS published_by_name, p.created_at
-        FROM oa_schedule_publishes p JOIN staff s ON s.id = p.published_by
-        WHERE p.store_id = ${store} AND p.group_id = ${group.id}
-        ORDER BY p.created_at DESC, p.id DESC LIMIT 5`
-    : [];
-  const recentPublishes: SchedulePublishRecord[] = recentRows.map((r) => ({
-    id: Number(r.id),
-    groupId: Number(r.groupId),
-    fromDate: r.fromDate,
-    toDate: r.toDate,
-    staffCount: r.staffCount,
-    cellCount: r.cellCount,
-    publishedBy: Number(r.publishedBy),
-    publishedByName: r.publishedByName,
-    createdAt: new Date(r.createdAt).toISOString(),
-  }));
+  const recentPublishes = group ? await publishRecords(db, db`p.store_id = ${store} AND p.group_id = ${group.id}`, 5) : [];
 
   const mappedMembers = members.map((m) => {
     const staffId = Number(m.staffId);
@@ -388,7 +336,7 @@ async function loadWeek(db: Db, deps: Deps, actor: Actor, q: z.infer<typeof Week
     publishTo: lastDay,
     recentPublishes,
     members: mappedMembers,
-    shifts: shifts.map((s) => ({ ...s, id: Number(s.id) })),
+    shifts,
     cells,
   };
 }
@@ -420,15 +368,9 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
     const hash = hashRequest({ staffId: req.actor.id, groupId: input.groupId, cells: input.cells });
     const changed = await sql.begin(async (tx): Promise<number> => {
       await lockSetup(tx);
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (Number(seen.staffId) !== req.actor.id && !can(req.actor, 'hr.attendance')) throw forbidden('该操作编号属于他人，不能重提');
-        if (seen.opType !== 'oa_schedule_save' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新排');
-        return 0;
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_schedule_save', erpOpAbandoned);
+      const op = { key: input.clientKey, type: 'oa_schedule_save', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新排', foreign: can(req.actor, 'hr.attendance') ? undefined : '该操作编号属于他人，不能重提' });
+      if (done !== null) return 0;
       const today = todayOf(deps);
       const access = await resolveScheduleAccess(tx, req.actor, today, { lock: true });
       const staffIds = [...new Set(input.cells.map((c) => c.staffId))].sort((a, b) => a - b);
@@ -470,7 +412,7 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
         changes.push({ staffId: c.staffId, date: c.date, before: current, after: want });
       }
       // 记下操作编号（ref_id 是考勤组）：没有要改的格子也记，查回时算已保存
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_schedule_save', ${hash}, ${group.id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, group.id);
       if (!changes.length) return 0;
       const dates = changes.map((x) => x.date).sort();
       const problem = await overlapProblem(tx, [...new Set(changes.map((x) => x.staffId))], dates[0]!, dates[dates.length - 1]!, 'intended');
@@ -523,14 +465,10 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
     const key = input.clientKey!;
     return sql.begin(async (tx): Promise<ScheduleBatchResult> => {
       await lockSetup(tx);
-      await lockOpKey(tx, key);
-      const [seen] = await tx<{ opType: string; requestHash: string; staffId: number }[]>`SELECT op_type, request_hash, staff_id FROM idempotency_keys WHERE key = ${key}`;
-      if (seen) {
-        if (Number(seen.staffId) !== req.actor.id && !can(req.actor, 'hr.attendance')) throw forbidden('该操作编号属于他人，不能重提');
-        if (seen.opType !== 'oa_schedule_save' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新排');
+      const op = { key, type: 'oa_schedule_save', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新排', foreign: can(req.actor, 'hr.attendance') ? undefined : '该操作编号属于他人，不能重提' });
+      if (done !== null)
         return { revision: input.revision!, staff: staffIds.length, days: dates.length, total: 0, write: 0, overwrite: 0, same: 0, skipped: [], changed: 0, saved: { id: input.groupId } };
-      }
-      await assertNotFenced(tx, key, 'oa_schedule_save', erpOpAbandoned);
       const today = todayOf(deps);
       const access = await resolveScheduleAccess(tx, req.actor, today, { lock: true });
       const { group, shift, names } = await check(tx, access.editStaff, access.summary.canEdit);
@@ -545,7 +483,7 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
           FROM oa_schedules WHERE staff_id = ${c.staffId} AND work_date = ${c.date} AND store_id = ${store} ORDER BY shift_id FOR UPDATE`;
         await applyDraftCell(tx, store, req.actor.id, c.staffId, c.date, rows, { shiftIds: [input.shiftId], consecutive: false });
       }
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${key}, 'oa_schedule_save', ${hash}, ${group.id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, group.id);
       const result = { ...summarize(plan, names, staffIds.length, dates.length), changed: todo.length, saved: { id: group.id } };
       if (!todo.length) return result;
       const touched = [...new Set(todo.map((c) => c.staffId))];
@@ -584,14 +522,9 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
 
     return sql.begin(async (tx): Promise<SchedulePublishResult> => {
       await lockSetup(tx);
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (Number(seen.staffId) !== req.actor.id && !can(req.actor, 'hr.attendance')) throw forbidden('该操作编号属于他人，不能重提');
-        if (seen.opType !== 'oa_schedule_publish' || seen.requestHash !== hash) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重试');
-        }
+      const op = { key: input.clientKey, type: 'oa_schedule_publish', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重试', foreign: can(req.actor, 'hr.attendance') ? undefined : '该操作编号属于他人，不能重提' });
+      if (done !== null) {
         const [existingPub] = await tx<{ id: number }[]>`SELECT id FROM oa_schedule_publishes WHERE client_key = ${input.clientKey}`;
         const publish = existingPub ? await loadPublishRecord(tx, Number(existingPub.id)) : null;
         return {
@@ -602,7 +535,6 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
           saved: { id: publish?.id ?? input.groupId },
         };
       }
-      await assertNotFenced(tx, input.clientKey, 'oa_schedule_publish', erpOpAbandoned);
       const today = todayOf(deps);
       if (input.to < today) throw unprocessable('SCHEDULE_PAST', '这段日期已经过了，没有可发布的排班');
       const effectiveFrom = input.from < today ? today : input.from;
@@ -636,7 +568,7 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
         FOR UPDATE`;
 
       if (!pendingRows.length) {
-        await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_schedule_publish', ${hash}, ${group.id}, ${req.actor.id})`;
+        await saveErpOp(tx, op, group.id);
         return { publish: null, staffCount: 0, cellCount: 0, replayed: false, saved: { id: group.id } };
       }
 
@@ -705,7 +637,7 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
       const problem = await overlapProblem(tx, affectedStaffIds, allDates[0]!, allDates[allDates.length - 1]!, 'published');
       if (problem) throw unprocessable('SCHEDULE_OVERLAP', problem);
 
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_schedule_publish', ${hash}, ${pubId}, ${req.actor.id})`;
+      await saveErpOp(tx, op, pubId);
 
       // 排班发布后，仅向排班有变动的员工推送站内通知（员工「消息 → 系统通知」里看得到，同一人没读的只留一条，更新内容）。
       // 8.3.69（店主 2026-12-05）：「你有三天排班已更改，请到我的排班查看」——只写改了几天，点开到「我的排班」
@@ -747,10 +679,9 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
 
   // 「我的排班」页的「班次信息」（WCP RD-06）：这家门店启用的全部班次（名称、上下班、休息段），只读；登录就能看，后台改了班次这里跟着变
   app.get('/api/oa/me/shifts', { preHandler: guard() }, async (): Promise<MyShiftInfo[]> => {
-    const rows = await sql<MyShiftInfo[]>`
+    return sql<MyShiftInfo[]>`
       SELECT id, name, start_minute, end_minute, rest_start_minute, rest_end_minute
       FROM oa_shifts WHERE store_id = ${currentStoreId()} AND active ORDER BY start_minute, id`;
-    return rows.map((r) => ({ ...r, id: Number(r.id) }));
   });
 
   // 员工「我的排班」：本人一个月已发布的排班（各门店的都算）；登录就能看
@@ -761,22 +692,12 @@ export function registerOaScheduleRoutes(app: FastifyInstance, deps: Deps) {
     const first = `${month}-01`;
     const [y, m] = month.split('-').map(Number) as [number, number];
     const end = shiftDate(m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`, -1);
-    const rows = await sql<{ workDate: string; shiftId: number; name: string; startMinute: number; endMinute: number; inAdvanceMinutes: number; consecutive: boolean }[]>`
+    const rows = await sql<(MyScheduleItem & { workDate: string })[]>`
       SELECT o.work_date::text AS work_date, o.shift_id, sh.name, sh.start_minute, sh.end_minute, sh.in_advance_minutes, o.consecutive
       FROM oa_schedules o JOIN oa_shifts sh ON sh.id = o.shift_id
       WHERE o.staff_id = ${req.actor.id} AND o.status = 'published' AND ${liveSchedule(sql)} AND o.work_date BETWEEN ${first} AND ${shiftDate(end, 1)}
       ORDER BY o.work_date, sh.start_minute`;
-    const itemsOf = (d: string) =>
-      rows
-        .filter((r) => r.workDate === d)
-        .map((r) => ({
-          shiftId: Number(r.shiftId),
-          name: r.name,
-          startMinute: r.startMinute,
-          endMinute: r.endMinute,
-          inAdvanceMinutes: r.inAdvanceMinutes,
-          consecutive: r.consecutive,
-        }));
+    const itemsOf = (d: string): MyScheduleItem[] => rows.filter((r) => r.workDate === d).map(({ workDate: _d, ...item }) => item);
     // 每一天的状态（排班优化第 4 条）：请假（审批通过的覆盖）＞ 缺勤（有一班结算成旷工）＞ 上班 ＞ 休息；只是显示
     const leaves = await sql<{ workDate: string; part: 'full' | 'am' | 'pm' }[]>`
       SELECT work_date::text AS work_date, part FROM oa_attendance_covers

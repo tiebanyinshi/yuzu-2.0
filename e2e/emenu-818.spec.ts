@@ -302,5 +302,10 @@ test.describe('8.1.8 品牌部：顶栏字完整、标题右下角小圆圈、�
       .first()
       .evaluate((e) => getComputedStyle(e).borderTopLeftRadius);
     expect(corners).toBe('0px');
+    // 菜的几种样子：平板照 SKU 表的出餐时间逐道看，分类没有自己的供应时段（MU31），说明里不再提
+    await expect(page.getByText('不在出餐时间、下架了的菜')).toBeVisible();
+    await page.getByTestId('studio-state-closed').click();
+    await expect(page.getByTestId('studio-state-panel')).toContainText('出餐时间');
+    await expect(page.getByTestId('studio-state-panel')).not.toContainText('供应时段');
   });
 });

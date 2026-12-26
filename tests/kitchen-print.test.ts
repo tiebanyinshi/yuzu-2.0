@@ -9,7 +9,8 @@ import { checkDevicesOnce, resumeWaitingJobs, waitForDeviceJobs } from '../src/s
 import { dispatchKitchenTickets, kitchenPrintAlerts } from '../src/server/modules/kitchen-print';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, settleDeviceJobs as settle } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let cook: string;
@@ -24,16 +25,9 @@ const printer: Record<string, number> = {};
 const later = (ms: number) => new Date(Date.now() + ms);
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
 const dispatch = (now?: Date) => dispatchKitchenTickets(deps(), { now });
-const settle = async () => {
-  await waitForDeviceJobs();
-  await new Promise((r) => setTimeout(r, 50));
-};
 const enter = async () => {
-  tagNo += 1;
-  const code = `P${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('P', ++tagNo));
+  return { id: v.id, code: v.tagCode };
 };
 /** 下一单，返回单号 */
 const order = async (lines: { itemId: number; quantity: number; note?: string }[], total: number) => {
@@ -79,9 +73,7 @@ beforeAll(async () => {
     ['黑椒牛排', 8800],
     ['柠檬茶', 1500],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '餐饮', price });
-    expect(r.status).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '餐饮', price });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, firstCupFree: false })).status).toBe(200);
 }, 60_000);

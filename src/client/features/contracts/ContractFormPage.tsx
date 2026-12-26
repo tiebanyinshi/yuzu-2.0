@@ -4,8 +4,8 @@
 // 新建合同、新建变更单带操作编号，没收到结果时记在本机（ERP「结果待确认」），页面上查回、按原内容重提或作废。
 
 import { useMemo, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
-import { ArrowLeft, Calculator, CloudOff, Plus, Send, Trash2 } from 'lucide-react';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Calculator, CloudOff, Plus, Send, Trash2 } from 'lucide-react';
 import {
   BEARERS,
   BEARER_LABELS,
@@ -46,6 +46,7 @@ import { useAcceptanceTemplates, useContract, useContractMeta, useInvalidateCont
 import { TemplateSection } from './TemplateSection';
 import { useEntities } from '../../lib/entities';
 import { ContractHintsCard } from '../ai/ContractHintsCard';
+import { RowOptions, ValueOptions, BackLink, MoneyField } from '../inventory/formParts';
 
 export type ContractFormMode = 'new' | 'edit' | 'change' | 'change-edit';
 
@@ -269,12 +270,7 @@ export function ContractFormPage({ mode }: { mode: ContractFormMode }) {
           ? '在当前生效的版本上改：改价、改量、延期……写清原因；变更单走与合同相同的审查（法务按审查清单逐条审），同意后合同升一版。'
           : '基本信息、四要素（单价、付款节点、质保、验收）与单价表；保存后可以继续改，提交审查后走审批中心。'
       }
-      actions={
-        <Link to={contractId ? `/erp/contracts/${contractId}` : '/erp/contracts'} className="flex items-center gap-1 text-[13px] font-semibold text-ink-3 hover:text-ink">
-          <ArrowLeft className="size-4" />
-          {contractId && mode !== 'new' ? '回到合同' : '回到台账'}
-        </Link>
-      }
+      actions={<BackLink to={contractId ? `/erp/contracts/${contractId}` : '/erp/contracts'} label={contractId && mode !== 'new' ? '回到合同' : '回到台账'} />}
     >
       {loading ? (
         <Skeleton className="h-96" />
@@ -507,11 +503,7 @@ function ContractForm({ mode, meta, contract, change, renew }: { mode: ContractF
               <Field label="我方公司主体" htmlFor="ct-entity" hint="不选是当前门店的主体；建好以后不改">
                 <Select id="ct-entity" value={entityId ?? ''} onChange={(e) => setEntityId(Number(e.target.value) || null)} data-testid="contract-entity">
                   <option value="">当前门店的主体</option>
-                  {entities.data!.map((en) => (
-                    <option key={en.id} value={en.id}>
-                      {en.name}
-                    </option>
-                  ))}
+                  <RowOptions rows={entities.data!} />
                 </Select>
               </Field>
             )}
@@ -523,11 +515,7 @@ function ContractForm({ mode, meta, contract, change, renew }: { mode: ContractF
                 onChange={(e) => setHeader((h) => ({ ...h, category: e.target.value as ContractCategory }))}
                 data-testid="contract-category"
               >
-                {CONTRACT_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {CONTRACT_CATEGORY_LABELS[c]}
-                  </option>
-                ))}
+                <ValueOptions values={CONTRACT_CATEGORIES} labels={CONTRACT_CATEGORY_LABELS} />
               </Select>
             </Field>
             <Field label="供应商" htmlFor="ct-supplier" hint={header.category === 'purchase' ? '采购合同从供应商档案里选' : '不是供应商的写在「相对方」'}>
@@ -539,11 +527,7 @@ function ContractForm({ mode, meta, contract, change, renew }: { mode: ContractF
                 data-testid="contract-supplier"
               >
                 <option value="">{header.category === 'purchase' ? '选择供应商' : '不是供应商'}</option>
-                {meta.suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
+                <RowOptions rows={meta.suppliers} />
               </Select>
             </Field>
             <Field label="相对方" htmlFor="ct-party" hint={header.supplierId ? `空着就用「${supplierName(header.supplierId)}」` : '合同另一方的全称'}>
@@ -560,11 +544,7 @@ function ContractForm({ mode, meta, contract, change, renew }: { mode: ContractF
             <Field label="部门" htmlFor="ct-dept" hint="选填：哪个部门用">
               <Select id="ct-dept" value={header.departmentId ?? ''} disabled={fieldsDisabled} onChange={(e) => setHeader((h) => ({ ...h, departmentId: Number(e.target.value) || null }))}>
                 <option value="">不分部门</option>
-                {meta.departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
+                <RowOptions rows={meta.departments} />
               </Select>
             </Field>
             <Field label="经办人" htmlFor="ct-handler">
@@ -626,9 +606,14 @@ function ContractForm({ mode, meta, contract, change, renew }: { mode: ContractF
               data-testid="contract-end"
             />
           </Field>
-          <Field
+          <MoneyField
             label="合同总价（含税）"
-            htmlFor="ct-total"
+            id="ct-total"
+            value={form.total}
+            onValue={(v) => setForm((f) => ({ ...f, total: v }))}
+            disabled={fieldsDisabled}
+            className="h-10"
+            data-testid="contract-total"
             aside={
               computed !== null && computed !== parseYuan(form.total) ? (
                 <button type="button" className="flex items-center gap-1 text-[12px] font-semibold text-lake hover:underline" onClick={() => setForm((f) => ({ ...f, total: centsToInput(computed) }))}>
@@ -637,9 +622,7 @@ function ContractForm({ mode, meta, contract, change, renew }: { mode: ContractF
                 </button>
               ) : undefined
             }
-          >
-            <MoneyInput id="ct-total" value={form.total} disabled={fieldsDisabled} onChange={(e) => setForm((f) => ({ ...f, total: e.target.value }))} className="h-10" data-testid="contract-total" />
-          </Field>
+          />
           <Field label="主要税率（%）" htmlFor="ct-tax">
             <Input id="ct-tax" inputMode="decimal" value={form.taxRate} disabled={fieldsDisabled} onChange={(e) => setForm((f) => ({ ...f, taxRate: e.target.value }))} className="h-10 text-right" />
           </Field>

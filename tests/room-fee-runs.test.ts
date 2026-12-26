@@ -16,22 +16,18 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { RoomCategoriesAdmin, RoomCenterBoard, RoomCheckoutPreview, RoomHistory } from '../src/shared/room-center';
+import type { RoomCenterBoard, RoomCheckoutPreview, RoomHistory } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { SensitiveOpsReport } from '../src/shared/sensitive-ops';
-import type { RoomFeePlan } from '../src/shared/room-fees';
-import type { SpaceLedger } from '../src/shared/spaces';
-import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { sweepAutoDirty } from '../src/server/modules/room-center-auto';
 import { createStaff } from '../src/server/modules/staff';
-import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, createMember, login, PASSWORD, setup, type TestContext, errCode } from './helpers';
+import { payInCash, addItem, checkinTag } from './desk-kit';
+import { roomFeeKit } from './room-fee-kit';
 
 let ctx: TestContext;
-let foot = 0;
-const tech: Record<string, number> = {};
-const spaceId: Record<string, number> = {};
-let tagNo = 0;
+const kit = roomFeeKit(() => ctx);
+const { spaceId, board, room, on, act, roomRules: rules, preview, finishAll, checkout, clean, enter, register, ageEnd, roomChargesOk: selfCheck } = kit;
 /** 第一次打开「新房费计价」的时刻（关掉以后留着） */
 let onSince = '';
 
@@ -42,53 +38,6 @@ const SPACES_CSV = [
   'L3,F,F313,足浴,2,合成足浴三号,,合成 F313,',
 ].join('\r\n');
 
-/** 双人足浴房：按小时 ¥88，起开 2 小时，整点后 10 分钟内不加收 */
-const HOURLY: RoomFeePlan = {
-  mode: 'hourly',
-  hourPrice: 8800,
-  minHours: 2,
-  graceMinutes: 10,
-  autoPackage: false,
-  nightPrice: null,
-  packages: [],
-  openAsk: 'ask',
-  freeForService: true,
-  corkage: false,
-  capacityBlock: false,
-};
-
-const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard;
-const room = async (code: string) => (await board()).rooms.find((r) => r.code === code)!;
-const on = (code: string, action: string) => `/api/room-center/rooms/${spaceId[code]}/${action}`;
-const errCode = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
-const enter = async (n = 1) => {
-  const guests = Array.from({ length: n }, () => {
-    tagNo += 1;
-    return { tagCode: `F${String(tagNo).padStart(3, '0')}`, zone: 'female' as const };
-  });
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return (r.body.visits as { id: number }[]).map((v, i) => ({ visitId: v.id, tagCode: guests[i]!.tagCode }));
-};
-const register = async (code: string, tagCode: string, techNo: string, join = false) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', on(code, 'register'), {
-    clientKey: randomUUID(),
-    itemId: foot,
-    tier: 'standard',
-    quantity: 1,
-    callType: 'designated',
-    sellerNo: 'clerk',
-    note: '',
-    start: 'now',
-    expectedTotal: 19800,
-    tagCode,
-    technicianId: tech[techNo],
-    ...(join ? { join: true } : {}),
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
-const act = async (code: string, action: string, body: Record<string, unknown> = {}, cookie = ctx.clerk) =>
-  api(ctx.app, cookie, 'POST', on(code, action), { clientKey: randomUUID(), expectedVersion: (await room(code)).version, ...body });
 const bill = async (visitId: number) =>
   (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}`)).body as {
     bill: { amountCents: number };
@@ -96,18 +45,7 @@ const bill = async (visitId: number) =>
   };
 /** 这位客人账上的房费明细（有效的、作废的） */
 const feeLines = async (visitId: number) => (await bill(visitId)).lines.filter((l) => l.name.includes('房费'));
-const finish = (sessionId: number) => api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${sessionId}/finish`);
-const finishAll = async (code: string) => {
-  for (const g of (await room(code)).guests) for (const s of g.sessions) if (s.status === 'serving') expect((await finish(s.id)).status).toBe(200);
-};
-const preview = async (code: string) => (await api(ctx.app, ctx.clerk, 'GET', on(code, 'checkout-preview'))).body as RoomCheckoutPreview;
 const history = async (code: string) => (await api(ctx.app, ctx.clerk, 'GET', on(code, 'history'))).body as RoomHistory;
-const rules = async (patch: Record<string, unknown>) => {
-  const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as RoomCenterRules;
-  const r = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...cur, ...patch });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as RoomCenterRules;
-};
 const runs = (code: string) =>
   ctx.sql<{ id: number; spaceId: number; status: string; segments: unknown[]; revokeReason: string | null; visitId: number }[]>`
     SELECT id, space_id, status, segments, revoke_reason, visit_id FROM room_fee_runs WHERE space_id = ${spaceId[code]!} ORDER BY id`;
@@ -123,57 +61,12 @@ const age = (code: string, minutes: number) =>
                     FROM jsonb_array_elements(segments) WITH ORDINALITY AS t(s, n))
       WHERE space_id = ${spaceId[code]!} AND status = 'running'`;
   });
-/** 已下钟的钟单往前挪（模拟下钟后过了多久） */
-const ageEnd = (code: string, minutes: number) =>
-  ctx.sql`UPDATE technician_sessions SET ended_at = ended_at - make_interval(mins => ${minutes}), started_at = started_at - make_interval(mins => ${minutes})
-          WHERE space_id = ${spaceId[code]!} AND status = 'done'`;
-const checkout = async (code: string) => {
-  const p = await preview(code);
-  const r = await act(code, 'checkout', { seenUnpaid: p.unpaidTotal, inHouse: true, seenRoomFee: p.roomFee ? p.roomFee.amount : null });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return p;
-};
-const clean = async (code: string) => {
-  if ((await room(code)).status === 'dirty') expect((await act(code, 'cleaned')).status).toBe(200);
-};
-const pay = async (visitId: number) => {
-  const p = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: p.totalAmount,
-    payments: [{ method: 'cash', amount: p.totalAmount }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
-const selfCheck = async () => {
-  const c = (await frontdeskChecks(ctx.sql)).find((x) => x.key === 'room_charges')!;
-  expect(c.ok, c.detail).toBe(true);
-};
+const pay = (visitId: number) => payInCash(ctx, [visitId]);
 
 beforeAll(async () => {
   ctx = await setup();
-  await pinBusinessDayAwayFromNow(ctx);
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
-  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
-  foot = item.body.items.find((i: { name: string }) => i.name === '足疗').id;
-  for (const no of ['01', '02', '03', '04']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
-  }
-  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
-  for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
-  // 开房即上钟（技师到房核对另见 room-center-v8237.test.ts）
-  await rules({ tagCheck: false });
-  // 足浴这个业态归的房型设成按小时收
-  const cats = ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin).categories;
-  const cat = cats.find((c) => c.active && c.businessTypes.includes('足浴'));
-  expect(cat, JSON.stringify(cats.map((c) => [c.name, c.businessTypes]))).toBeTruthy();
-  const fp = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${cat!.id}/fee-plan`, HOURLY);
-  expect(fp.status, JSON.stringify(fp.body)).toBe(200);
+  await kit.start(SPACES_CSV);
+  await kit.useLegacyPlan();
 });
 afterAll(async () => ctx?.close());
 
@@ -592,8 +485,7 @@ test('计费单补漏（Codex 审查 #686 合并后报的四条）', async ({ st
 
   // 拦的缺陷：关掉开关以后，打开着的时候开的、没开始计费的房退回旧规矩把整段补收
   await step('关掉开关以前开的房照新规矩收完（没开始计费的不收、关掉以后也能开始计费）；关掉以后开的房照旧规矩', async () => {
-    const fee = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足浴房费', category: '房费', price: 6000 });
-    const feeItem = fee.body.items.find((i: { name: string }) => i.name === '足浴房费').id as number;
+    const feeItem = await addItem(ctx, { name: '足浴房费', category: '房费', price: 6000 });
     // 旧规矩：足浴下钟过了免费时长按小时 60 元（起步 60 分钟）
     await rules({ roomFees: [{ businessType: '足浴', enabled: true, feeItemId: feeItem, minMinutes: 60, stepMinutes: 30, capCents: 0 }] });
     const [g, k] = await enter(2);
@@ -670,8 +562,7 @@ test('换付费人与日结敏感操作（3d-1，FJ31、FJ32、FJ41）', async (
       (l: { name: string; status: string }) => l.status === 'active' && l.name.includes('房费'),
     ) as { id: number; roomFee: { registrationId: number } };
     // 按摩合计到了今日过夜标准才能免：挂一项 ¥1 的康疗（按摩礼遇口径的板块），标准设 ¥1
-    const spa = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成康疗', category: '康疗', price: 100 });
-    const spaId = spa.body.items.find((i: { name: string }) => i.name === '合成康疗').id as number;
+    const spaId = await addItem(ctx, { name: '合成康疗', category: '康疗', price: 100 });
     const posted = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${g!.visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId: spaId, quantity: 1 }], expectedTotal: 100 });
     expect(posted.status, JSON.stringify(posted.body)).toBe(200);
     await rules({ overnightStandard: 100 });
@@ -960,11 +851,8 @@ test('收银台房态房费与限「客房」的折扣券', async ({ step }) => 
     expect(t.status, JSON.stringify(t.body)).toBe(200);
     const issued = await api(ctx.app, ctx.owner, 'POST', `/api/members/${member.id}/coupons`, { clientKey: randomUUID(), templateId: t.body.id, quantity: 1, reason: '合成用例' });
     expect(issued.status, JSON.stringify(issued.body)).toBe(201);
-    tagNo += 1;
-    const tagCode = `F${String(tagNo).padStart(3, '0')}`;
-    const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female', memberId: member.id }] });
-    expect(v.status, JSON.stringify(v.body)).toBe(201);
-    const visitId = v.body.visits[0].id as number;
+    // 备好的最后一块手牌，前面的 enter 用不到它
+    const { visitId, tagCode } = await checkinTag(ctx, 'F060', { zone: 'female', memberId: member.id });
     await register('F311', tagCode, '01');
     expect((await act('F311', 'fee-start')).status).toBe(200);
     await age('F311', 150);

@@ -7,7 +7,7 @@ import { writeAudit } from '../../lib/audit';
 import { conflict, forbidden } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { notify } from '../oa/index';
 import { accountReviews, lockAccountProfiles, type AccountReview } from '../payments/index';
@@ -140,8 +140,7 @@ export function registerPaymentControls(app: FastifyInstance, deps: Deps, staffO
     const body = parse(input, req.body);
     const actorId = req.actor.id;
     const hash = hashRequest({ body, actorId, store: currentStoreId() });
-    return deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return withTx(deps.sql, async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'gf_payment_control:' + body.clientKey},0))`;
       const [old] = await tx<{ requestHash: string; actorId: number }[]>`SELECT request_hash,actor_id FROM gf_payment_control_ops WHERE client_key=${body.clientKey}`;
       if (old) {

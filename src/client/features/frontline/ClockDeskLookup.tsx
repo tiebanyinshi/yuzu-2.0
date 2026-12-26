@@ -5,17 +5,19 @@
  * 缺技师里 1 小时内上班的、今天排休的可以点「叫来加班」（第 3 批的接口，JF8）：推到技师手机、写钟房日志，带操作编号走「结果待确认」；
  * 叫过的写技师的回复（马上到 / 来不了 / 还没回）。
  */
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { CALL_IN_ANSWER_LABELS, type CallInList, type CallInRow } from '@shared/clockroom-alerts';
 import { fillInsFor, kindName, PREP_STAGE_LABELS, roundsOf, shortMinutes, SHORT_ALERT_MINUTES, onBoardMinutesAt, type TechLookup } from '@shared/clockroom-board';
+import { shiftDate } from '@shared/labels';
 import { shiftTimeText } from '@shared/technician-admin';
 import { CALL_TYPE_LABELS, gradeLabel, skillsLimited, skillsText } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
+import { useCan } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { BOARD_ALERT_LABELS, boardFacts, type BoardAlert } from './ClockDeskKanban';
 import { clockText } from './clockDeskModel';
@@ -243,87 +245,105 @@ export function BoardAlertPanel({
 
 const STATUS_TEXT: Record<TechLookup['clocks'][number]['status'], string> = { waiting: '派了没上', serving: '在钟上', done: '已下钟', cancelled: '取消', rejected: '退钟' };
 
-/** 选中技师的「技师查询」（F8）：今天的班、近 7 天出勤、资料 */
+/** 今天每一钟那一块留几行的高度（按看板上的几轮、加上派了没上的那一钟；一钟按两行算，三钟以上在里面滚） */
+const CLOCKS_BOX = ['h-10', 'h-10', 'h-21', 'h-31'] as const;
+const clocksBoxOf = (t: BoardTechnician) => CLOCKS_BOX[Math.min(3, roundsOf(t).total + (t.busy?.status === 'waiting' ? 1 : 0))]!;
+
+/**
+ * 选中技师的「技师查询」（F8）：今天的班、近 7 天出勤、资料。
+ * 查询结果比看板晚到（换一位也重新取）：看板上已经有的（班次、上牌、入职、星级）照看板写，要等的（迟到早到、每一钟、7 天、电话）先把位置占住，
+ * 到了只换字、不把下面的链接和按钮往下推（Issue #976，与房态页 #975 同一类）
+ */
 export function TechLookupPanel({ t, board }: { t: BoardTechnician; board: ClockroomBoard }) {
+  const can = useCan();
   const q = useQuery({ queryKey: ['clockroom', 'lookup', t.id], queryFn: () => api.get<TechLookup>(`/api/clockroom/technicians/${t.id}/lookup`), staleTime: 15_000 });
   const d = q.data;
   const r = roundsOf(t);
   const md = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
-  const hired = d?.profile.hiredOn ? Math.max(0, Math.floor((Date.parse(board.businessDate) - Date.parse(d.profile.hiredOn)) / 86_400_000)) : null;
+  const hired = t.hiredOn ? Math.max(0, Math.floor((Date.parse(board.businessDate) - Date.parse(t.hiredOn)) / 86_400_000)) : null;
+  const signedInAt = d ? d.signedInAt : t.signedInAt;
+  const late = d?.lateMinutes ?? 0;
+  // 放不下的在里面滚：一到先停在最近的那一钟
+  const clocksRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    clocksRef.current?.scrollTo({ top: clocksRef.current.scrollHeight });
+  }, [d]);
   return (
     <div className="rounded-[14px] border border-line bg-card px-4 py-3" data-testid="clock-lookup">
       <h2 className="text-[13px] font-bold">技师查询 · {who(t)}</h2>
-      {q.isError && <p className="mt-1 text-[12.5px] text-clay">没取到：{errorMessage(q.error)}</p>}
       <section className="mt-1.5" aria-label="今天的班">
         <h3 className="text-[12px] font-semibold text-ink-3">今天的班</h3>
         <ul className="mt-0.5 grid gap-0.5 text-[12.5px] text-ink-2">
-          <li data-testid="lookup-shift">
-            {d ? (d.restToday ? '排休' : d.shift ? `${d.shift.name}（${shiftTimeText(d.shift)}）` : '没排班') : '…'}
-            {d?.signedInAt && (
-              <>
-                {' · '}
-                {formatTime(d.signedInAt)} 上牌
-                {d.lateMinutes !== null && d.lateMinutes !== 0 && (
-                  <span className={cn('ml-1 font-semibold', d.lateMinutes > 0 ? 'text-ember-deep' : 'text-pine')}>{d.lateMinutes > 0 ? `迟到 ${d.lateMinutes} 分` : `早到 ${-d.lateMinutes} 分`}</span>
-                )}
-              </>
-            )}
+          <li data-testid="lookup-shift">{t.restToday ? '排休' : t.shiftToday ? `${t.shiftToday.name}（${shiftTimeText(t.shiftToday)}）` : '没排班'}</li>
+          <li data-testid="lookup-signed">
+            {signedInAt ? `${formatTime(signedInAt)} 上牌` : '今天还没上牌'}
+            {signedInAt && late !== 0 && <span className={cn('ml-1 font-semibold', late > 0 ? 'text-ember-deep' : 'text-pine')}>{late > 0 ? `迟到 ${late} 分` : `早到 ${-late} 分`}</span>}
           </li>
           <li>
             {t.position ? `${kindName(t.kind)}第 ${t.position} 位 · ` : ''}今天 {r.total} 轮（点钟、扩钟 {r.picked} 轮）· {t.todayClocks} 钟
           </li>
         </ul>
-        {d && d.clocks.length > 0 && (
-          <ul className="mt-1 grid gap-0.5 text-[12.5px]" data-testid="lookup-clocks">
-            {d.clocks.map((c) => (
-              <li key={c.sessionNo} className="flex min-w-0 gap-2">
-                <span className="num shrink-0 text-ink-3">
-                  {c.startedAt ? formatTime(c.startedAt) : formatTime(c.createdAt)}
-                  {c.endedAt ? `–${formatTime(c.endedAt)}` : ''}
-                </span>
-                {/* 项目名长的换行（不截断）：右栏 405 宽时一行放不下，截断的话后半截超出屏幕右边 */}
-                <span className="min-w-0 break-words">
-                  {c.room ? `${c.room} · ` : ''}
-                  {c.itemName} × {c.clocks} · <span className={cn(c.callType === 'rotation' ? 'text-ink-2' : 'font-semibold text-lake')}>{CALL_TYPE_LABELS[c.callType]}</span>
-                  <span className="text-ink-3"> · {STATUS_TEXT[c.status]}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      {d && (
-        <section className="mt-2" aria-label="近 7 天出勤">
-          <h3 className="text-[12px] font-semibold text-ink-3">近 7 天出勤</h3>
-          <ol className="mt-1 grid grid-cols-7 gap-1" data-testid="lookup-days">
-            {d.days.map((x, i) => {
-              const today = i === d.days.length - 1;
-              const off = x.rest || x.leave;
-              const late = (x.lateMinutes ?? 0) > 0;
-              return (
-                <li
-                  key={x.date}
-                  className={cn('flex flex-col items-center rounded-[8px] border py-1 text-[12px]', today ? 'border-pine' : 'border-line', late && 'bg-ember-soft/60')}
-                  title={`${x.date}${x.rest ? ' 排休' : x.leave ? ' 请假' : ''}${late ? ` 迟到 ${x.lateMinutes} 分` : ''}`}
-                >
-                  <span className="text-ink-3">{md(x.date)}</span>
-                  <span className={cn('num font-bold', off ? 'text-ink-4' : late ? 'text-ember-deep' : 'text-ink')}>{off && !x.rounds ? '休' : x.rounds}</span>
+        <div ref={clocksRef} className={cn('scroll-thin relative mt-1 overflow-y-auto text-[12.5px]', clocksBoxOf(t))} data-testid="lookup-clocks">
+          {!d ? (
+            q.isError ? (
+              <p className="text-clay">没取到：{errorMessage(q.error)}</p>
+            ) : (
+              <p className="text-ink-3">正在取今天的钟…</p>
+            )
+          ) : !d.clocks.length ? (
+            <p className="text-ink-3">今天还没有钟</p>
+          ) : (
+            <ul className="grid gap-0.5">
+              {d.clocks.map((c) => (
+                <li key={c.sessionNo} className="flex min-w-0 gap-2">
+                  <span className="num shrink-0 text-ink-3">
+                    {c.startedAt ? formatTime(c.startedAt) : formatTime(c.createdAt)}
+                    {c.endedAt ? `–${formatTime(c.endedAt)}` : ''}
+                  </span>
+                  {/* 项目名长的换行（不截断）：右栏 405 宽时一行放不下，截断的话后半截超出屏幕右边 */}
+                  <span className="min-w-0 break-words">
+                    {c.room ? `${c.room} · ` : ''}
+                    {c.itemName} × {c.clocks} · <span className={cn(c.callType === 'rotation' ? 'text-ink-2' : 'font-semibold text-lake')}>{CALL_TYPE_LABELS[c.callType]}</span>
+                    <span className="text-ink-3"> · {STATUS_TEXT[c.status]}</span>
+                  </span>
                 </li>
-              );
-            })}
-          </ol>
-        </section>
-      )}
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+      <section className="mt-2" aria-label="近 7 天出勤">
+        <h3 className="text-[12px] font-semibold text-ink-3">近 7 天出勤</h3>
+        <ol className="mt-1 grid grid-cols-7 gap-1" data-testid="lookup-days">
+          {Array.from({ length: 7 }, (_, i) => {
+            const x = d?.days[i];
+            const date = x?.date ?? shiftDate(board.businessDate, i - 6);
+            const off = !!x && (x.rest || x.leave);
+            const lateDay = (x?.lateMinutes ?? 0) > 0;
+            return (
+              <li
+                key={date}
+                className={cn('flex flex-col items-center rounded-[8px] border py-1 text-[12px]', i === 6 ? 'border-pine' : 'border-line', lateDay && 'bg-ember-soft/60')}
+                title={`${date}${x?.rest ? ' 排休' : x?.leave ? ' 请假' : ''}${lateDay ? ` 迟到 ${x!.lateMinutes} 分` : ''}`}
+              >
+                <span className="text-ink-3">{md(date)}</span>
+                <span className={cn('num font-bold', off || !x ? 'text-ink-4' : lateDay ? 'text-ember-deep' : 'text-ink')}>{!x ? '…' : off && !x.rounds ? '休' : x.rounds}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
       <section className="mt-2" aria-label="资料">
         <h3 className="text-[12px] font-semibold text-ink-3">资料</h3>
         <ul className="mt-0.5 grid gap-0.5 text-[12.5px] text-ink-2">
           <li>
             {kindName(t.kind)} · {gradeLabel(t.grade)}
-            {d?.profile.star ? ` · ${d.profile.star} 星` : ''}
-            {d?.profile.hiredOn ? ` · ${d.profile.hiredOn} 入职${hired !== null ? `（${hired} 天）` : ''}` : ''}
+            {t.star ? ` · ${t.star} 星` : ''}
+            {t.hiredOn ? ` · ${t.hiredOn} 入职（${hired} 天）` : ''}
           </li>
           <li>会做：{skillsLimited(t) ? skillsText(t) : '全部'}</li>
-          {d?.profile.phoneMasked && <li data-testid="lookup-phone">电话：{d.profile.phoneMasked}</li>}
+          {/* 打码电话同名册：能维护名册或看技师电话的才有这一行 */}
+          {(can('technician.manage') || can('technician.phone')) && <li data-testid="lookup-phone">电话：{!d ? '…' : (d.profile.phoneMasked ?? '没登记')}</li>}
           <li>
             <Link to={ROSTER_PATH} className="font-semibold text-pine underline-offset-2 hover:underline">
               到技师管理看完整资料 →

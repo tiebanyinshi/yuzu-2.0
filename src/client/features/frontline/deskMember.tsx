@@ -10,7 +10,6 @@ import { useState, type ReactNode } from 'react';
 import { MEMBER_CARD_RE, normalizeCardNo } from '@shared/member-cards';
 import { detachNeedsGrant, PAY_PIN_LENGTH, weakPayPin, type PayPinState, type VisitMemberAttach } from '@shared/member-pin';
 import type { CashierMemberHit } from '@shared/cashier-member';
-import type { VisitDetail } from '@shared/frontdesk';
 import type { MemberAttachGrantRequest, MemberDetachGrantRequest } from '@shared/grants';
 import { MP_CODE } from '@shared/mp';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
@@ -23,7 +22,7 @@ import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { serverNowMs } from '../../lib/serverClock';
 import { useSession } from '../../lib/session';
 import { formatTime, uuid } from '../../lib/utils';
-import { useFrontdeskOp } from '../frontdesk/pending';
+import { useVisitOp } from './visitOps';
 
 /** 两个台「就地问一句」的共同部分 */
 export type DeskAsk = (a: {
@@ -54,8 +53,8 @@ export function withPins(pins: ReadonlyMap<number, string>) {
     return {
       ...b,
       payments: b.payments.map((p) => {
-        const w = p as { method?: string; memberId?: number };
-        return w.method === 'wallet' && w.memberId !== undefined && pins.has(w.memberId) ? { ...w, pin: pins.get(w.memberId) } : p;
+        const w = p as { method?: string; memberId?: number; depositNo?: string };
+        return w.method === 'wallet' && w.memberId !== undefined && !w.depositNo && pins.has(w.memberId) ? { ...w, pin: pins.get(w.memberId) } : p;
       }),
     };
   };
@@ -242,12 +241,12 @@ export function usePinPrompt(toast: ReturnType<typeof useToast>) {
     return new Promise((resolve) => setPinAsk({ memberId, name: s.memberName, remaining: s.remaining, resolve }));
   };
 
-  /** 收款里储值那几笔逐位问密码：返回会员 → 密码；有一位不输（或锁着）返回 null */
+  /** 收款里储值那几笔逐位问密码：返回会员 → 密码；有一位不输（或锁着）返回 null。团员离场时已经扣过、转过来的（带押金编号，CX103）不问 */
   const askPins = async (payments: readonly unknown[]): Promise<Map<number, string> | null> => {
     const pins = new Map<number, string>();
     for (const p of payments) {
-      const w = p as { method?: string; memberId?: number };
-      if (w.method !== 'wallet' || w.memberId === undefined || pins.has(w.memberId)) continue;
+      const w = p as { method?: string; memberId?: number; depositNo?: string };
+      if (w.method !== 'wallet' || w.memberId === undefined || w.depositNo || pins.has(w.memberId)) continue;
       const pin = await askPin(w.memberId);
       if (pin === null) return null;
       if (pin !== undefined) pins.set(w.memberId, pin);
@@ -291,7 +290,7 @@ export function useDeskMember(o: {
   const prompt = usePinPrompt(toast);
   const [pinSet, setPinSet] = useState<PinSet | null>(null);
   const [grant, setGrant] = useState<GrantFor | null>(null);
-  const detachOp = useFrontdeskOp<VisitDetail>({ type: 'member_detach', visitId: o.visitId, staffName: o.staffName, pick: (found) => ('visit' in found ? found.visit : null) });
+  const detachOp = useVisitOp('member_detach', o.visitId, o.staffName);
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
 
   /** 挂会员的请求：服务端幂等（同一位再挂原样返回），结果不确定时原样再发一次 */
@@ -435,13 +434,12 @@ export function useDeskMember(o: {
   return { attach, detach, setPin, askPin: prompt.askPin, askPins: prompt.askPins, node, pending, detachOp };
 }
 
-/** 押金、锁牌外出的请求并进消费密码（CX61；at = 'deposit' 时并进 body.deposit）；没有密码时不并 */
-export function pinInto(pin: string | undefined, at?: 'deposit'): ((body: unknown) => unknown) | undefined {
+/** 押金、预付的请求并进消费密码（CX61）；没有密码时不并 */
+export function pinInto(pin: string | undefined): ((body: unknown) => unknown) | undefined {
   if (!pin) return undefined;
   return (body) => {
     if (!body || typeof body !== 'object') return body;
     const b = body as Record<string, unknown>;
-    if (at === 'deposit') return b.deposit && typeof b.deposit === 'object' ? { ...b, deposit: { ...(b.deposit as object), pin } } : body;
     return { ...b, pin };
   };
 }

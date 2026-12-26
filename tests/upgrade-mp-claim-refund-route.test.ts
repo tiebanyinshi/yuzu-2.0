@@ -4,21 +4,13 @@
 //   · 「交给门店系统原路退回」只能是充值、微信、不带单号的行。
 
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { ALL_MIGRATIONS, migrationNo, migrationsFrom, TEST_DB } from './helpers';
+import { ALL_MIGRATIONS, migrationNo, migrationsFrom, upgradeSql } from './helpers';
 import { resetPublicSchema } from './test-db';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 /** 新建一个迁移到 049 之前的库（047；小程序线的 048 合并以后也含它） */
 async function schemaBefore049() {

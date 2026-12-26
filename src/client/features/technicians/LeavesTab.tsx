@@ -18,13 +18,14 @@ import {
   type TechnicianAdminView,
 } from '@shared/technician-admin';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, Segmented, Select, Skeleton } from '../../components/ui';
 import { useLeaves, useTechAdminRefresh } from './queries';
 
 type StatusFilter = LeaveStatus | 'all';
@@ -172,8 +173,7 @@ function ApplyDialog({ open, view, onClose }: { open: boolean; view: TechnicianA
   const [toDate, setToDate] = useState(today);
   const [leaveType, setLeaveType] = useState<LeaveType>('personal');
   const [reason, setReason] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit } = useSubmit();
   useResetOnOpen(open, () => {
     // 操作编号在打开对话框时定下：没收到结果时再点一次还是这个编号，不会建出两张
     setClientKey(uuid());
@@ -201,20 +201,13 @@ function ApplyDialog({ open, view, onClose }: { open: boolean; view: TechnicianA
               : null;
   const picked = technicians.find((t) => String(t.id) === technicianId);
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const save = () =>
+    submit(async () => {
       await api.post<TechLeave>('/api/technician-admin/leaves', { clientKey, technicianId: Number(technicianId), fromDate, toDate, leaveType, reason: reason.trim() });
       refresh();
       toast({ tone: 'success', title: `已替 ${picked?.techNo ?? ''} 号申请休假`, body: view.canManage ? '在「待审批」里批准。' : '等有权限的同事批准。' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   return (
     <Dialog
@@ -225,12 +218,9 @@ function ApplyDialog({ open, view, onClose }: { open: boolean; view: TechnicianA
       footer={
         <>
           {problem && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-leave-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-leave-save">
             提交申请
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -238,12 +228,7 @@ function ApplyDialog({ open, view, onClose }: { open: boolean; view: TechnicianA
         <Field label="技师" htmlFor="tl-tech">
           <Select id="tl-tech" className="h-11" value={technicianId} onChange={(e) => setTechnicianId(e.target.value)} data-testid="tech-leave-tech">
             <option value="">请选择</option>
-            {technicians.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.techNo} 号 {t.name}
-                {t.nickname ? `「${t.nickname}」` : ''}
-              </option>
-            ))}
+            <Options of={technicians} label={(t) => `${t.techNo} 号 ${t.name}${t.nickname ? `「${t.nickname}」` : ''}`} />
           </Select>
         </Field>
         <div className="grid grid-cols-2 gap-4">

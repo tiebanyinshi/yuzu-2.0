@@ -17,7 +17,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { ALL_CATEGORIES, CategoryTabs } from '../../components/CategoryTabs';
 import { Money } from '../../components/Money';
 import { QtyInput } from '../../components/QtyInput';
-import { Button, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
+import { Button, Input, MoneyInput, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { CartLineName, cartKey, cartLines, ItemCard } from '../catalog/ItemCard';
 import { ZoneChip } from './parts';
 import { BackfillNotice, backfillBody, backfillSummary, useBackfill } from './backfill';
@@ -387,11 +387,7 @@ export function AddItemsDialog({
                       data-testid="custom-station"
                     >
                       <option value="">不记档口</option>
-                      {stations.map(([id, name]) => (
-                        <option key={id} value={id}>
-                          {name}
-                        </option>
-                      ))}
+                      <Options of={stations} value={([id]) => id} label={([, name]) => name} />
                     </Select>
                   )}
                   <button

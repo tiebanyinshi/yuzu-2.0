@@ -4,27 +4,17 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { distanceMeters, type AttendanceSetup } from '../src/shared/oa';
+import { distanceMeters } from '../src/shared/oa';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, PASSWORD, setup, type TestContext, errCode as code, hireStaff, addAttendance } from './helpers';
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const HERE = { lat: 31.230416, lng: 121.473701 };
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string };
 
-const hire = async (username: string, position = 'front.staff'): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
-const create = async (path: string, body: object) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', `/api/oa/attendance/${path}`, { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body as AttendanceSetup;
-};
+const hire = (username: string, position = 'front.staff') => hireStaff(ctx, username, position);
+const create = (path: string, body: object) => addAttendance(ctx, path, body);
 
 beforeAll(async () => {
   ctx = await setup();

@@ -10,7 +10,8 @@ import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devic
 import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, settleDeviceJobs as settle } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let cook: string;
@@ -25,10 +26,6 @@ type Ticket = { id: number; kind: string; route: string; stationId: number | nul
 
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
 const dispatch = () => dispatchKitchenTickets(deps(), {});
-const settle = async () => {
-  await waitForDeviceJobs();
-  await new Promise((r) => setTimeout(r, 50));
-};
 /** 派发并等打完，返回各台这一轮打出来的 */
 const run = async () => {
   const from = Object.fromEntries(Object.entries(mock).map(([k, p]) => [k, p.texts().length]));
@@ -55,11 +52,7 @@ const PRICE: Record<string, number> = { 宫保鸡丁: 4800, 清蒸鱼: 12800, �
 
 /** 手牌客人下一单，返回单号；菜品 SKU 表第 2 批（SM17）起只刷手牌的餐厅的菜要选桌，这里送到客房（记在手牌上，与以前一样） */
 const order = async (lines: { itemId: number; quantity: number; note?: string }[]) => {
-  tagNo += 1;
-  const code = `Q${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const visitId = v.body.visits[0].id as number;
+  const { visitId } = await checkinTag(ctx, seqTag('Q', ++tagNo));
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines, expectedTotal: sum(PRICE, lines), deliverRoom: 'W301' });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   const [k] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE visit_id = ${visitId} ORDER BY id DESC LIMIT 1`;
@@ -136,9 +129,7 @@ beforeAll(async () => {
   await checkDevicesOnce(ctx);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Q', from: 1, to: 60, width: 3, zone: 'male' })).status).toBe(200);
   for (const [name, price] of Object.entries(PRICE)) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '餐饮', price });
-    expect(r.status).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '餐饮', price });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, firstCupFree: false, tablesEnabled: true })).status).toBe(200);
   for (const [name, area] of [

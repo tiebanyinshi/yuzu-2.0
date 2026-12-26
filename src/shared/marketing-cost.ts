@@ -89,8 +89,11 @@ export interface MarketingCost {
     /** 参考：这段时间充值送出的赠金、到期作废的赠金 */
     issued: number;
     expired: number;
+    /** 退储值时从退款里扣掉的（consumed 已减去它）；没有就不带 */
+    settled?: number;
   };
-  discounts: { checkouts: number; amount: number; rows: DiscountCostRow[] };
+  /** amount 已减去 clawback（退储值时扣回的会员折扣；没有就不带） */
+  discounts: { checkouts: number; amount: number; clawback?: number; rows: DiscountCostRow[] };
   services: { uses: number; amount: number; rows: ServiceCostRow[] };
   giftOuts: {
     counts: Partial<Record<GiftOutStatus, number>>;

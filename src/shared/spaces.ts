@@ -22,6 +22,8 @@ export const SPACE_ALIAS_LABELS: Record<SpaceAliasKind, string> = {
 export const SPACE_BUSINESS_TYPES = ['SPA', '按摩', '踩背', '头疗', '足浴', '投影足浴', '中医', '客房', '娱乐室', '派对房', '宠物轰趴房'] as const;
 /** 客房的房间只能挂这个业态的空间 */
 export const ROOM_BUSINESS_TYPE = '客房';
+/** 空间上挂着客房房间、停用或改业态被拦时接的半句：去哪取消挂接（JG63：停用着的不在清单里，收在那一页最底下） */
+export const ROOM_UNLINK_HINT = '先在后台「房间 → 客房」里取消挂接（已经停用的在那一页最底下）';
 /**
  * 技师服务类业态（v0.7.16 房态图）：钟房派钟时可以选这些业态的空间做「服务的房间」，房态图按钟单显示空闲、服务中。
  * 台账里新写的业态默认不算（待确认，见 docs/PENDING_DECISIONS.md「房态图」）。

@@ -12,13 +12,15 @@ import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
 import { LEAVE_TYPE_LABELS, leaveRangeText, type LeaveType } from '@shared/technician-admin';
 import type { ApprovalForm, HalfDay } from '@shared/oa-approval';
-import { isUniqueViolation, type Db, type Tx } from '../db';
+import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId, DEFAULT_STORE_ID, inRowStore } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { takenAs } from '../lib/taken';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { NOT_EMPLOYEE_ROLES } from './oa';
 import { loadSettings } from './settings';
@@ -102,41 +104,33 @@ export function registerTechnicianStaffRoutes(app: FastifyInstance, deps: Deps) 
     const { id } = parse(idParam, req.params);
     const { staffId } = parse(StaffLinkInput, req.body);
     const mirrorDeps = staffId === null ? null : await Promise.all([import('./technician-admin'), import('./technician-oa-sync')]);
-    try {
-      await sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
-        if (mirrorDeps) await mirrorDeps[0].lockTechAdmin(tx);
-        const [t] = await tx<{ techNo: string; name: string; staffId: number | null; active: boolean }[]>`
-          SELECT tech_no, name, staff_id, active FROM technicians WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
-        if (!t) throw notFound('技师不存在');
-        const before = t.staffId === null ? null : Number(t.staffId);
-        if (before === staffId) return;
-        let staffName = '';
-        if (staffId !== null) {
-          const [s] = (await staffOptions(tx)).filter((x) => Number(x.id) === staffId);
-          if (!s) throw notFound('员工账号不存在或已停用，请重新选');
-          staffName = s.displayName;
-          const [taken] = await tx<{ techNo: string; name: string }[]>`SELECT tech_no, name FROM technicians WHERE staff_id = ${staffId} AND id <> ${id}`;
-          if (taken) throw conflict('STAFF_LINKED', `${staffName}已经绑了 ${taken.techNo} 号 ${taken.name}，一个员工账号只能绑一位技师`);
-        }
-        await tx`UPDATE technicians SET staff_id = ${staffId}, updated_at = now() WHERE id = ${id}`;
-        if (mirrorDeps && staffId !== null && t.active) {
-          const today = businessDateOf(new Date(), deps.config.timezone, (await loadSettings(tx)).businessDayStartHour);
-          await mirrorDeps[1].mirrorExistingTechSchedulesToOa(tx, id, staffId, today, req.actor.id);
-        }
-        await writeAudit(tx, {
-          staffId: req.actor.id,
-          action: 'technician_saved',
-          targetType: 'technician',
-          targetId: id,
-          detail: { before: { staffId: before }, after: { staffId }, summary: `${t.techNo} 号 ${t.name}${staffId === null ? '解绑员工账号' : `绑员工账号「${staffName}」`}` },
-          ip: req.ip,
-        });
+    await withTx(sql, async (tx) => {
+      if (mirrorDeps) await mirrorDeps[0].lockTechAdmin(tx);
+      const [t] = await tx<{ techNo: string; name: string; staffId: number | null; active: boolean }[]>`
+        SELECT tech_no, name, staff_id, active FROM technicians WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+      if (!t) throw notFound('技师不存在');
+      const before = t.staffId === null ? null : Number(t.staffId);
+      if (before === staffId) return;
+      let staffName = '';
+      if (staffId !== null) {
+        const [s] = (await staffOptions(tx)).filter((x) => Number(x.id) === staffId);
+        if (!s) throw notFound('员工账号不存在或已停用，请重新选');
+        staffName = s.displayName;
+        const [taken] = await tx<{ techNo: string; name: string }[]>`SELECT tech_no, name FROM technicians WHERE staff_id = ${staffId} AND id <> ${id}`;
+        if (taken) throw conflict('STAFF_LINKED', `${staffName}已经绑了 ${taken.techNo} 号 ${taken.name}，一个员工账号只能绑一位技师`);
+      }
+      await tx`UPDATE technicians SET staff_id = ${staffId}, updated_at = now() WHERE id = ${id}`;
+      if (mirrorDeps && staffId !== null && t.active) {
+        const today = businessDateOf(new Date(), deps.config.timezone, (await loadSettings(tx)).businessDayStartHour);
+        await mirrorDeps[1].mirrorExistingTechSchedulesToOa(tx, id, staffId, today, req.actor.id);
+      }
+      await auditOp(tx, req, {
+        action: 'technician_saved',
+        targetType: 'technician',
+        targetId: id,
+        detail: { before: { staffId: before }, after: { staffId }, summary: `${t.techNo} 号 ${t.name}${staffId === null ? '解绑员工账号' : `绑员工账号「${staffName}」`}` },
       });
-    } catch (error) {
-      if (isUniqueViolation(error, 'technicians_staff_id_uq')) throw conflict('STAFF_LINKED', '这个员工账号刚刚被绑给了另一位技师，请刷新后重选');
-      throw error;
-    }
+    }).catch(takenAs('technicians_staff_id_uq', () => conflict('STAFF_LINKED', '这个员工账号刚刚被绑给了另一位技师，请刷新后重选')));
     return { ok: true };
   });
 }

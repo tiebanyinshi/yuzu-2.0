@@ -9,15 +9,16 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { ReconLinkState, ReconPublicView, ReconSnapshot } from '@shared/cycles';
+import type { ReconLinkState, ReconPublicView, ReconSnapshot, SupplierReconciliation } from '@shared/cycles';
 import type { Db } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { AttemptLimiter } from '../../lib/attempt-limiter';
+import { replyCreated } from '../../lib/replies';
 import { enabledErpModules } from '../erp';
 import { loadSettings } from '../settings';
 import { statement, statementTotals } from './payables';
@@ -25,6 +26,19 @@ import { statement, statementTotals } from './payables';
 const KIND_LABELS: Record<string, string> = { opening: '期初未付', receipt: '收货', supplier_return: '退货扣款', payment: '付款', refund: '供应商退款' };
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+
+type ReconTotals = NonNullable<SupplierReconciliation['snapshot']>;
+/** 登记的那一行里的七个数：只有月结有，按批次的都为空 */
+export type RecordedTotals = { [K in keyof ReconTotals]: number | null };
+export const totalsOf = (r: RecordedTotals): ReconTotals => ({
+  beginCents: Number(r.beginCents),
+  openingCents: Number(r.openingCents),
+  receivedCents: Number(r.receivedCents),
+  returnCreditCents: Number(r.returnCreditCents),
+  paidCents: Number(r.paidCents),
+  refundedCents: Number(r.refundedCents),
+  endCents: Number(r.endCents),
+});
 
 /** 2026-10-01 → 2026-10-31 */
 const monthEnd = (monthStart: string) => {
@@ -43,22 +57,7 @@ export async function latestLink(db: Db, reconId: number): Promise<ReconLinkStat
 
 /** 生成链接时的对账单快照：月结是那个月的往来与登记时的数字，按批次是登记的收货单 */
 async function snapshotOf(db: Db, reconId: number): Promise<ReconSnapshot> {
-  const [r] = await db<
-    {
-      supplierId: number;
-      supplierName: string;
-      kind: 'month' | 'batch';
-      periodMonth: string | null;
-      beginCents: number | null;
-      openingCents: number | null;
-      receivedCents: number | null;
-      returnCreditCents: number | null;
-      paidCents: number | null;
-      refundedCents: number | null;
-      endCents: number | null;
-      totalCents: number;
-    }[]
-  >`
+  const [r] = await db<(RecordedTotals & Pick<SupplierReconciliation, 'supplierId' | 'supplierName' | 'kind' | 'totalCents'> & { periodMonth: string | null })[]>`
     SELECT r.supplier_id, s.name AS supplier_name, r.kind, r.period_month::text AS period_month, r.begin_cents, r.opening_cents,
            r.received_cents, r.return_credit_cents, r.paid_cents, r.refunded_cents, r.end_cents, r.total_cents
     FROM supplier_reconciliations r JOIN suppliers s ON s.id = r.supplier_id WHERE r.id = ${reconId}`;
@@ -75,15 +74,7 @@ async function snapshotOf(db: Db, reconId: number): Promise<ReconSnapshot> {
       month: from.slice(0, 7),
       from,
       to,
-      totals: {
-        beginCents: Number(r.beginCents),
-        openingCents: Number(r.openingCents),
-        receivedCents: Number(r.receivedCents),
-        returnCreditCents: Number(r.returnCreditCents),
-        paidCents: Number(r.paidCents),
-        refundedCents: Number(r.refundedCents),
-        endCents: Number(r.endCents),
-      },
+      totals: totalsOf(r),
       totalCents: Number(r.totalCents),
       rows: st.rows.map((x) => ({ date: x.date, docNo: x.docNo, kind: (x.isVoid ? '冲销 · ' : '') + (KIND_LABELS[x.kind] ?? x.kind), amountCents: x.amountDeltaCents, note: x.note })),
     };
@@ -140,8 +131,7 @@ async function reconChanged(db: Db, reconId: number): Promise<boolean> {
 export async function createLink(deps: Deps, reconId: number, actor: Actor, ip?: string): Promise<{ token: string; link: ReconLinkState }> {
   const token = randomBytes(24).toString('base64url');
   const { reconLinkDays } = await loadSettings(deps.sql);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [r] = await tx<{ voidedAt: string | null; supplierId: number }[]>`
       SELECT voided_at, supplier_id FROM supplier_reconciliations WHERE id = ${reconId} FOR NO KEY UPDATE`;
     if (!r) throw notFound('对账登记不存在');
@@ -220,11 +210,7 @@ export function registerReconLinkRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const limiter = new AttemptLimiter();
   const managers = guardAny('payable.manage', 'purchase.manage');
-  app.post('/api/payables/reconciliations/:id/links', { preHandler: managers }, async (req, reply) => {
-    const r = await createLink(deps, parse(idParam, req.params).id, req.actor, req.ip);
-    reply.code(201);
-    return r;
-  });
+  app.post('/api/payables/reconciliations/:id/links', { preHandler: managers }, async (req, reply) => replyCreated(reply, await createLink(deps, parse(idParam, req.params).id, req.actor, req.ip)));
   app.post('/api/payables/recon-links/:id/void', { preHandler: managers }, async (req) => voidLink(deps, parse(idParam, req.params).id, req.actor, req.ip));
 
   // ── 供应商打开链接（不用登录）──
@@ -247,8 +233,7 @@ export function registerReconLinkRoutes(app: FastifyInstance, deps: Deps) {
     const { token } = parse(TokenParam, req.params);
     const input = parse(ReplyInput, req.body);
     reply.header('cache-control', 'no-store');
-    return sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return withTx(sql, async (tx) => {
       const l = await open(token, req.ip, true, tx);
       if (l.repliedAt) {
         // 同一个回复重复提交（没收到结果、又点了一次）：照样返回；不同的拒绝

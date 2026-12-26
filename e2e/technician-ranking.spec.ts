@@ -72,6 +72,8 @@ test.describe('技师板块第 5 批：名册对客资料与后台技师榜单',
       await page.getByTestId(`tech-roster-edit-${NO}`).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByTestId('technician-facing')).toBeVisible();
+      // 座位屏废除了（TECH05，2026-12-22），界面上不再写
+      await expect(dialog.getByTestId('technician-facing')).not.toContainText('座位屏');
       await dialog.getByRole('radio', { name: '本人已同意，展示' }).click();
       await dialog.getByTestId('technician-intro').fill('手法细腻，力度可调');
       await dialog.getByTestId('technician-tags').fill('肩颈、足底 经络');
@@ -92,6 +94,8 @@ test.describe('技师板块第 5 批：名册对客资料与后台技师榜单',
       const rules = page.getByTestId('ranking-rules');
       await expect(rules).toBeVisible();
       await expect(page.getByTestId('ranking-photos')).toBeVisible();
+      await expect(page.locator('main')).toContainText('客人看的屏上的技师榜单');
+      await expect(page.locator('main')).not.toContainText('座位屏');
       // 有照片、开了展示：不在「上不了」的名单里
       await expect(page.getByTestId('ranking-photos').getByText(NO, { exact: true })).toHaveCount(0);
       const target = before.rules.windowDays === 14 ? '30' : '14';

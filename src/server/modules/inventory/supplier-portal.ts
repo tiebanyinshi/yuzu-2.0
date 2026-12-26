@@ -36,9 +36,11 @@ import { AppError, badRequest, conflict, notFound, unprocessable } from '../../l
 import { hashRequest } from '../../lib/idempotency';
 import { idParam, parse } from '../../lib/validate';
 import { AttemptLimiter } from '../../lib/attempt-limiter';
+import { withTx } from '../../lib/tx';
+import { replyCreated } from '../../lib/replies';
 import { enabledErpModules } from '../erp';
 import { loadSettings } from '../settings';
-import { docDateSchema, setTxTimeouts, todayIn } from './common';
+import { docDateSchema, todayIn } from './common';
 import { lineAmountCents } from '@shared/quantity';
 import { getPo } from './purchasing';
 import { getSourcing, insertQuoteLocked, lockEvent } from './sourcing';
@@ -49,7 +51,7 @@ const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 // ───────────────────────── 读取 ─────────────────────────
 
 async function linkStates(db: Db, where: { eventId?: number; poId?: number }): Promise<SupplierLinkState[]> {
-  const rows = await db<(Omit<SupplierLinkState, 'replies'> & { replies: number })[]>`
+  return db<(Omit<SupplierLinkState, 'replies'> & { replies: number })[]>`
     SELECT l.id, l.kind, l.supplier_id, s.name AS supplier_name, l.created_at, st.display_name AS created_by_name, l.expires_at, l.expires_at < now() AS expired,
            l.voided_at, (SELECT count(*)::int FROM supplier_link_replies r WHERE r.link_id = l.id) AS replies,
            (SELECT max(r.created_at) FROM supplier_link_replies r WHERE r.link_id = l.id) AS last_reply_at,
@@ -57,7 +59,6 @@ async function linkStates(db: Db, where: { eventId?: number; poId?: number }): P
     FROM supplier_links l JOIN suppliers s ON s.id = l.supplier_id JOIN staff st ON st.id = l.created_by
     WHERE ${where.eventId ? db`l.sourcing_event_id = ${where.eventId}` : db`l.purchase_order_id = ${where.poId!}`}
     ORDER BY l.id DESC`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), supplierId: Number(r.supplierId) }));
 }
 
 /** 当前版次的订单确认（迁移 152：一张采购单的一个版次一次确认；改版前的留着，不算） */
@@ -84,11 +85,10 @@ export async function deliveryNotices(db: Db, poId: number): Promise<DeliveryNot
 
 /** 门店给供应商的系统留言（8.2.32 R2）：拒收后「要求补发」记的那几条，先后顺序 */
 export async function supplierMessages(db: Db, poId: number): Promise<SupplierSystemMessage[]> {
-  const rows = await db<SupplierSystemMessage[]>`
+  return db<SupplierSystemMessage[]>`
     SELECT f.id, f.supplier_message AS text, s.display_name AS by_name, f.created_at AS at
     FROM po_line_reject_followups f JOIN staff s ON s.id = f.created_by
     WHERE f.po_id = ${poId} AND f.kind = 'reissue_requested' AND f.supplier_message <> '' ORDER BY f.id`;
-  return rows.map((r) => ({ ...r, id: Number(r.id) }));
 }
 
 export async function poSupplierPortal(db: Db, poId: number): Promise<PoSupplierPortal> {
@@ -192,8 +192,7 @@ async function insertLink(
 export async function createQuoteLink(deps: Deps, eventId: number, raw: unknown, actor: Actor, ip?: string) {
   const { supplierId } = parse(z.object({ supplierId: z.number().int().positive() }), raw);
   const { reconLinkDays } = await loadSettings(deps.sql);
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const r = await withTx(deps.sql, async (tx) => {
     const [e] = await tx<{ status: string }[]>`SELECT status FROM sourcing_events WHERE id = ${eventId} FOR NO KEY UPDATE`;
     if (!e) throw notFound('询价单不存在');
     if (e.status !== 'open') throw conflict('INVALID_STATE', e.status === 'awarded' ? '询价单已定标，不能再请供应商报价' : '询价单已撤销');
@@ -208,8 +207,7 @@ export async function createQuoteLink(deps: Deps, eventId: number, raw: unknown,
 export async function createPoLink(deps: Deps, poId: number, raw: unknown, actor: Actor, ip?: string) {
   const { kind } = parse(z.object({ kind: z.enum(['po_confirm', 'delivery'], '链接种类不对') }), raw);
   const { reconLinkDays } = await loadSettings(deps.sql);
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const r = await withTx(deps.sql, async (tx) => {
     const [po] = await tx<{ status: string; supplierId: number; backfill: boolean }[]>`
       SELECT status, supplier_id, backfill FROM purchase_orders WHERE id = ${poId} FOR NO KEY UPDATE`;
     if (!po) throw notFound('采购单不存在');
@@ -351,17 +349,13 @@ export function registerSupplierPortalRoutes(app: FastifyInstance, deps: Deps) {
 
   // ── 员工端 ──
   app.get('/api/purchase-sourcing/:id/supplier-links', { preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => linkStates(tx, { eventId: parse(idParam, req.params).id })));
-  app.post('/api/purchase-sourcing/:id/supplier-links', { preHandler: guard('purchase.manage') }, async (req, reply) => {
-    const r = await createQuoteLink(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip);
-    reply.code(201);
-    return r;
-  });
+  app.post('/api/purchase-sourcing/:id/supplier-links', { preHandler: guard('purchase.manage') }, async (req, reply) =>
+    replyCreated(reply, await createQuoteLink(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip)),
+  );
   app.get('/api/purchase-orders/:id/supplier-portal', { preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => poSupplierPortal(tx, parse(idParam, req.params).id)));
-  app.post('/api/purchase-orders/:id/supplier-links', { preHandler: guard('purchase.manage') }, async (req, reply) => {
-    const r = await createPoLink(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip);
-    reply.code(201);
-    return r;
-  });
+  app.post('/api/purchase-orders/:id/supplier-links', { preHandler: guard('purchase.manage') }, async (req, reply) =>
+    replyCreated(reply, await createPoLink(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip)),
+  );
   app.post('/api/purchase-supplier-links/:id/void', { preHandler: guard('purchase.manage') }, async (req) => voidSupplierLink(deps, parse(idParam, req.params).id, req.actor, req.ip));
 
   // ── 供应商打开链接（不用登录）──
@@ -405,8 +399,7 @@ export function registerSupplierPortalRoutes(app: FastifyInstance, deps: Deps) {
     const requestHash = hashRequest({ ...input, clientKey: undefined, linkId: first.id });
     const today = todayIn(config.timezone);
     try {
-      await sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
+      await withTx(sql, async (tx) => {
         // 对象一行（与员工端同一把锁）→ 链接一行
         if (first.kind === 'quote') await lockEvent(tx, first.eventId!);
         const [poRow] = first.kind === 'quote' ? [] : await tx<{ revision: number }[]>`SELECT revision FROM purchase_orders WHERE id = ${first.poId!} FOR NO KEY UPDATE`;

@@ -5,7 +5,7 @@ import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 // 80mm 退款凭条（汤崎极简高定风）：同厨房退菜单的全宽圆角黑顶横幅 + 醒目退款总额 + 紧凑双签。
 
@@ -55,28 +55,12 @@ function RefundSlip({ d }: { d: RefundDetail }) {
       <TouchillMetaList
         rows={[
           {
-            left: (
-              <>
-                原结账单 <b className="font-mono">{d.checkoutNo}</b>
-              </>
-            ),
-            right: (
-              <>
-                营业日 <b className="num">{d.businessDate}</b>
-              </>
-            ),
+            left: pair('原结账单', d.checkoutNo, 'mono'),
+            right: pair('营业日', d.businessDate, 'num'),
           },
           {
-            left: (
-              <>
-                退款时间 <b className="num">{stamp(d.createdAt, tz)}</b>
-              </>
-            ),
-            right: (
-              <>
-                经办 <b>{d.operatorName}</b>
-              </>
-            ),
+            left: pair('退款时间', stamp(d.createdAt, tz), 'num'),
+            right: pair('经办', d.operatorName),
           },
           ...(d.tagCodes.length > 0 || d.tableNames.length > 0
             ? [

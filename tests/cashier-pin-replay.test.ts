@@ -6,17 +6,13 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { api, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 let seq = 0;
 
-const enter = async (memberId: number) => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `R${String(tagNo).padStart(3, '0')}`, zone: 'male', memberId }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async (memberId: number) => (await checkinTag(ctx, seqTag('R', ++tagNo), { memberId })).id;
 const member = async (name: string, pin: string) => {
   seq += 1;
   const m = (await api(ctx.app, ctx.owner, 'POST', '/api/members', { name, phone: `1392345${String(1000 + seq).slice(-4)}` })).body as { id: number };

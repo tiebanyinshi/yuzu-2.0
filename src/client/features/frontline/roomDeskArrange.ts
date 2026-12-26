@@ -57,14 +57,13 @@ import {
   type RoomPick,
 } from './roomArrangeModel';
 import { bindNightSlips } from './NightSlip';
-import type { useAsk } from './deskKit';
 import { START_AGO_CHOICES, startModeOf, startProblem, startText, startedAtOf } from './roomDeskMerge';
 import { askHeldBy, TURN_WORDS } from './deskHeld';
 import { useGuestPlan } from './guestPlan';
 import { useOrderHold, type RoomHolds } from './roomDeskHolds';
 import { techAlso, useOrderTech } from './techHolds';
 import { oneSeat, singleFallback } from './roomRandom';
-import { bookingClash, capacityText, fitsParty, nextStep, notIdleText, ORDER_STEP_LABELS, prevStep, rankReason, rankRooms, stepNow, type OrderStep } from './roomDeskCrm';
+import { bookedTyped, bookingClash, capacityText, fitsParty, nextStep, notIdleText, ORDER_STEP_LABELS, prevStep, rankReason, rankRooms, stepNow, type OrderStep } from './roomDeskCrm';
 import {
   askNote,
   askTier,
@@ -94,6 +93,7 @@ import {
   tierAsked,
   tierLabel,
   waitFound,
+  type RoomTalk,
 } from './roomDeskModel';
 
 /** 正在安排的这一单：手牌、项目、房间、技师。没点名时轮钟自动定；awaitTech 是没技师时先开房候排 */
@@ -156,8 +156,7 @@ export const newOrder = (guest: RoomGuestLookup, roomKey: string | null = null, 
   booking: null,
 });
 
-export interface ArrangeCtx {
-  kit: ReturnType<typeof useAsk>;
+export interface ArrangeCtx extends RoomTalk {
   board: RoomCenterBoard | undefined;
   /** 没有钟房派钟、靠「项目安排」出单的账户（康美部，店主 2026-12-16）：这一单照项目安排一位出 */
   arrangeOnly?: boolean;
@@ -172,10 +171,7 @@ export interface ArrangeCtx {
   seller: { data?: RoomSellerLookup; isError: boolean; error: unknown };
   staffName: string;
   now: number;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
   bad: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
   refresh: (board?: RoomCenterBoard | null) => void;
   /** 派完了：底部输入框清空 */
   cleared: () => void;
@@ -402,12 +398,7 @@ export function useArrange(c: ArrangeCtx) {
               ? blockedText(typed)
               : '换一间空着的技师房或床位',
       );
-    if (typed.booking && bookingClash(typed, nowMs, minutes)) {
-      return no(
-        `${roomName(typed)}这个时段已有预约 ${typed.booking.bookingNo}（${typed.booking.guest}，${formatTime(typed.booking.startsAt)}–${formatTime(typed.booking.endsAt)}）`,
-        '是预约的客人到了，先在「预约」里点到店；不是的请换一间',
-      );
-    }
+    if (typed.booking && bookingClash(typed, nowMs, minutes)) return no(...bookedTyped(roomName(typed), typed.booking));
     const needsOverride = !!it && !fitsItem(it, typed);
     if (needsOverride && !c.canOverrideRoomFit) return no(notFitText(it!, typed), '换一间列出来的');
     const h = heldFor(waits, typed);
@@ -514,10 +505,10 @@ export function useArrange(c: ArrangeCtx) {
    * 选房弹窗里列的（店主 2026-12-12）：康美养生的技师房、床位都列，用不了的写原因；与「项目安排」同一个口径，另外按这一单还要进几位算放不放得下，
    * 留给了排队等房的别人的不能选。有人在用、还没满的多人间能选（同房加人，选了再确认一次）
    */
-  const roomChoices = (cur: Order): RoomPick[] => {
+  const choicesOf = (pick: typeof roomPicks | typeof overrideRoomPicks, cur: Order): RoomPick[] => {
     const it = items.find((i) => i.id === cur.itemId) ?? null;
     const waits = c.board?.waits;
-    return roomPicks({ rooms, now: serverNowMs(), capacityCheck, defaultMinutes: c.clock?.rules.defaultMinutes ?? 60 }, it, [], {
+    return pick({ rooms, now: serverNowMs(), capacityCheck, defaultMinutes: c.clock?.rules.defaultMinutes ?? 60 }, it, [], {
       coming: party,
       held: (r) => {
         const h = heldFor(waits, r);
@@ -525,18 +516,9 @@ export function useArrange(c: ArrangeCtx) {
       },
     });
   };
-  const overrideChoices = (cur: Order): RoomPick[] => {
-    if (!c.canOverrideRoomFit) return [];
-    const it = items.find((i) => i.id === cur.itemId) ?? null;
-    const waits = c.board?.waits;
-    return overrideRoomPicks({ rooms, now: serverNowMs(), capacityCheck, defaultMinutes: c.clock?.rules.defaultMinutes ?? 60 }, it, [], {
-      coming: party,
-      held: (r) => {
-        const h = heldFor(waits, r);
-        return h && h.visitId !== cur.guest.visitId ? `留给了排队等房的手牌 ${h.tagCode}` : null;
-      },
-    });
-  };
+  const roomChoices = (cur: Order) => choicesOf(roomPicks, cur);
+  /** 能特殊安排的另列房型做不了这个项目的（选了弹二次确认） */
+  const overrideChoices = (cur: Order) => (c.canOverrideRoomFit ? choicesOf(overrideRoomPicks, cur) : []);
   /** 康美部手敲不支持的非客房房号时，弹出二次确认提醒 */
   const askOverrideFit = async (it: ServiceItem, target: Room, cur: Order) =>
     (await kit.askFor({

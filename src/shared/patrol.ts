@@ -2,6 +2,8 @@
 // 8.0.11 巡场轮次（店主 2026-11-11，docs/PATROL_V809.md 第 11 节）：营业日按巡场间隔分成几轮，同一个场所每轮只记一次打卡。
 
 import { businessDateOf, businessDayStart } from './business-date';
+import { shiftDate } from './labels';
+import type { VoidTrail } from './doc-trail';
 
 /** 场所码：12 位 base32（大写字母与 2–7），随机生成；印在二维码里 */
 export const PATROL_TOKEN_LENGTH = 12;
@@ -95,11 +97,7 @@ export interface PatrolRoundSpan {
   end: string;
 }
 
-const shiftDay = (date: string, days: number) => {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-};
-const plusOneDay = (date: string) => shiftDay(date, 1);
+const plusOneDay = (date: string) => shiftDate(date, 1);
 
 /**
  * 巡场的一天从几点起（店主 2026-11-24，XC19）：设了巡查起始时间的，巡场的一天就从起始整点起 24 小时（起始 00:00 就是自然日），
@@ -111,7 +109,7 @@ function naturalStartMs(changes: readonly PatrolRoundChange[], date: string, tim
 
 /** 这一天实际从哪一刻开始：前一天改起始时间的那一刻晚于新的开始时（例如凌晨 3 点改成 00:00 起），这一天从改的那一刻开始，已经过去的不挪 */
 function dayStartMs(changes: readonly PatrolRoundChange[], date: string, timeZone: string, businessDayStartHour: number): number {
-  const prev = shiftDay(date, -1);
+  const prev = shiftDate(date, -1);
   const ats = changes.filter((c) => c.from === prev && c.at).map((c) => Date.parse(c.at!));
   return Math.max(naturalStartMs(changes, date, timeZone, businessDayStartHour), ...ats);
 }
@@ -121,7 +119,7 @@ export function patrolDateAt(changes: readonly PatrolRoundChange[], at: Date | s
   const t = new Date(at).getTime();
   const day = businessDateOf(new Date(t), timeZone, 0);
   // 任何一天都在当天 00:00–23:00 之间开始：不是这一天就是前一天
-  return dayStartMs(changes, day, timeZone, businessDayStartHour) <= t ? day : shiftDay(day, -1);
+  return dayStartMs(changes, day, timeZone, businessDayStartHour) <= t ? day : shiftDate(day, -1);
 }
 
 /** [from, end) 里按起点 anchor、每 step 一轮的分界：第一轮从 from 起，到 from 之后的第一个分界 */
@@ -268,7 +266,7 @@ export interface PatrolSettingsAdmin extends PatrolSettings {
   updatedBy: string | null;
 }
 
-export interface PatrolCheckinRow {
+export interface PatrolCheckinRow extends VoidTrail {
   id: number;
   pointId: number;
   pointName: string;
@@ -284,9 +282,6 @@ export interface PatrolCheckinRow {
   late: boolean;
   /** 扫到的时间在这一天的第几轮（按这一天的巡场间隔） */
   roundNo: number | null;
-  voidedAt: string | null;
-  voidReason: string | null;
-  voidedByName: string | null;
 }
 
 export interface PatrolScan {

@@ -301,10 +301,6 @@ button.customer-metric:hover {
   color: var(--color-pine);
   font-size: 12px;
 }
-.customer-table-scroll {
-  overflow-x: auto;
-  max-width: 100%;
-}
 .customer-table {
   width: 100%;
   min-width: 650px;
@@ -438,19 +434,6 @@ button.customer-metric:hover {
   white-space: pre-wrap;
   line-height: 1.9;
   overflow-wrap: anywhere;
-}
-.customer-progress {
-  height: 7px;
-  border-radius: 5px;
-  background: var(--color-paper-3);
-  overflow: hidden;
-}
-.customer-progress > span {
-  display: block;
-  height: 100%;
-  max-width: 100%;
-  background: var(--color-pine);
-  border-radius: 5px;
 }
 @media (max-width: 1050px) {
   .customer-metrics {

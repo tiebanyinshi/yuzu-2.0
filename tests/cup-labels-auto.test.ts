@@ -16,7 +16,7 @@ import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-p
 import { cupLabelStatus, dispatchCupLabels } from '../src/server/modules/cup-label-print';
 import { checkDevicesOnce, resumeWaitingJobs, waitForDeviceJobs } from '../src/server/modules/devices';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, settleDeviceJobs as settle } from './helpers';
 
 let ctx: TestContext;
 let am: string;
@@ -31,10 +31,6 @@ const price: Record<string, number> = { 柠檬茶: 2600, 西瓜汁: 2200, 宫保
 
 const later = (ms: number) => new Date(Date.now() + ms);
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
-const settle = async () => {
-  await waitForDeviceJobs();
-  await new Promise((r) => setTimeout(r, 50));
-};
 const count = (buf: Buffer, needle: Buffer) => {
   let n = 0;
   for (let i = buf.indexOf(needle); i >= 0; i = buf.indexOf(needle, i + 1)) n += 1;

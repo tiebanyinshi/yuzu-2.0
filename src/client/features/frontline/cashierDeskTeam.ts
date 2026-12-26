@@ -5,7 +5,8 @@
  * 整单减免、券都被当成「换了一组」清掉。现在：焦点切到这次结账里已有的手牌（含加进来的）时，组还是原来那一组。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { VisitDetail } from '@shared/frontdesk';
+import type { BoardTag, VisitDetail } from '@shared/frontdesk';
+import { countsAtCheckout } from '@shared/tag-deposit';
 import type { Mate } from './cashierDeskModel';
 
 /** 当前手牌所在组在店的手牌（没有同行的就只有自己），当前手牌排在组里原来的位置，没在组里时排最前 */
@@ -62,6 +63,29 @@ export function useNextGate(visit: Parameters<typeof useStaleAfterSettle>[0], on
   const settled = useRef<Settled>({ ids: [], at: 0 });
   const stale = useStaleAfterSettle(visit, settled.current, on);
   return { stale, mark: (detail: Parameters<typeof settledOf>[0]) => void (settled.current = settledOf(detail)) };
+}
+
+/** 对着这张牌的账办的键（全页按键）；F 键、「/」命令走 runCmd，说的是同一句 */
+const BILL_KEYS: ReadonlySet<string> = new Set([' ', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowRight', 'Delete']);
+/**
+ * 牌点开了、账还没取回来（#638，TY13）：这一下先不办，当场说正在取哪张的账。原来空格、⇧空格、回车一点反应没有，F12 报「先敲牌号打开一张手牌」。
+ * 不替人记着等取回来再办：中间可能又按了别的。id = 还在取的那张来访，没有是 null
+ */
+export function billGate(o: { id: number | null; tags: readonly BoardTag[]; toast: (t: { tone: 'info'; title: string; body?: string }) => void }) {
+  const opening = o.id !== null;
+  const code = opening ? o.tags.find((t) => t.visit?.id === o.id)?.code : undefined;
+  const say = () => o.toast(opening ? { tone: 'info', title: code ? `正在取手牌 ${code} 的账` : '正在取这张手牌的账', body: '取到了再按一次' } : { tone: 'info', title: '先敲牌号打开一张手牌' });
+  return {
+    opening,
+    say,
+    /** 是对着账办的键就拦下说一句、返回 true；按住不放的连发只拦不说 */
+    key: (e: Pick<KeyboardEvent, 'key' | 'repeat' | 'preventDefault'>): boolean => {
+      if (!opening || !BILL_KEYS.has(e.key)) return false;
+      e.preventDefault();
+      if (!e.repeat) say();
+      return true;
+    },
+  };
 }
 
 /** 手牌自己的组标识：有同行组是 g<组>，没有是 v<来访> */
@@ -287,9 +311,9 @@ export function useMateTicks(o: {
 
 /**
  * 团员先走时收的预付（这张已离场，或团里主手牌已先走）不能单独退（服务端 tag-deposits.ts 的 TEAM_LEFT）：中栏不给「退预付」，写「团队一起结账时抵」。
- * 储值扣的、押金照常能退
+ * 普通储值扣的、押金照常能退；离场时刷会员卡付的（CX103，照原方式转记）算放行的钱，也不能单独退
  */
-export function teamLeftPrepay(d: { method: string; kind?: string | null }, mates: readonly Mate[], visitId: number): boolean {
-  if (d.method === 'wallet' || (d.kind !== 'current_bill_prepay' && d.kind !== 'group_master_prepay')) return false;
+export function teamLeftPrepay(d: { method: string; kind?: string | null; carried?: boolean }, mates: readonly Mate[], visitId: number): boolean {
+  if (!countsAtCheckout(d) || (d.kind !== 'current_bill_prepay' && d.kind !== 'group_master_prepay')) return false;
   return mates.some((m) => m.teamLeft && !m.merged && (m.visitId === visitId || m.master));
 }

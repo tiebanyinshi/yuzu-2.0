@@ -495,6 +495,7 @@ test('结清之前问完（depositOffsetsOf、depositReturnLines、reviewChecksO
     expect([...depositOffsetsOf(rows, [5000, 3000, 100, 200])]).toEqual([
       ['D1', 5000],
       ['D2', 3000],
+      ['D3', 200], // 团员离场时刷的会员卡转过来的（CX103），请求里也带押金编号
     ]);
   });
   await checkStep('核对清单里的退法：原路退回一笔一行写参考号，当面退现金合一行写退给谁', () => {

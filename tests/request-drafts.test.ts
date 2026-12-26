@@ -11,7 +11,7 @@ import { runMinuteJobs } from '../src/server/jobs';
 import { sweepDrafts } from '../src/server/modules/request-drafts';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
 let boss: string;
@@ -21,7 +21,6 @@ let reqB: string; // 部门申购（水吧）
 let reqAId: number;
 let deptA: number;
 let mat: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 const jpeg = (seed: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`yuzu-draft-${seed}`)]).toString('base64');
 const upload = async (cookie: string, seed: string) => (await api(ctx.app, cookie, 'POST', '/api/erp/images', { mime: 'image/jpeg', data: jpeg(seed) })).body as { id: number; url: string };
 
@@ -59,10 +58,7 @@ beforeAll(async () => {
   expect((await seedInventoryDemo(ctx.sql, ctx.config)).skipped).toBe(false);
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
-  const mk = async (name: string) => {
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('客房部');
   const deptB = await mk('水吧');
   reqAId = await createStaff(ctx.sql, { username: 'draft_a', displayName: '客房申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });

@@ -28,31 +28,32 @@ import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { attachment } from '../lib/csv';
 import { todayIn } from '../lib/dates';
+import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { conflict, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../lib/tx';
+import { nextDocNo } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { readSheet } from '../lib/sheet-read';
 import { buildWorkbook, type WbSheet, type WbValidation } from '../lib/xlsx';
-import { erpOpAbandoned } from './erp-ops';
 import { logApproval } from './inventory/common';
 
-const FileFields = z.object({
+/** 上传的表格：Excel 或 CSV 二选一（集采导入、部门需求表导入一样） */
+export const RequestFile = z.object({
   fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),
   csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
   xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
+});
+const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
+export const oneRequestFile: [typeof oneFile, { message: string; path: string[] }] = [oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['csv'] }];
+
+const FileFields = RequestFile.extend({
   /** 这份清单记在哪个部门（最终版没有「申请部门」列；表里有这一列的按表里的） */
   departmentId: z.number().int().positive().nullable().default(null),
   /** 是否下单 / 到货 / 退货标了「是」的也导入（GY15，默认不导入） */
   includeOffline: z.boolean().default(false),
 });
-const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
-const PreviewInput = FileFields.refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['csv'] });
-const ApplyInput = FileFields.extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') }).refine(oneFile, {
-  message: '请选择一个 Excel 或 CSV 文件',
-  path: ['csv'],
-});
+const PreviewInput = FileFields.refine(...oneRequestFile);
+const ApplyInput = FileFields.extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') }).refine(...oneRequestFile);
 
 export const PRIORITY_NAMES: Record<string, RequestPriority> = { '': 'normal', 普通: 'normal', 一般: 'normal', 紧急: 'urgent', 急: 'urgent', 加急: 'urgent', 较急: 'high' };
 /** 采购途径：固定三类（CG08），认常见写法 */
@@ -100,11 +101,25 @@ const NAME_COLS = ['产品名称', '物品名称'];
 const QTY_COLS = ['采购数量', '数量'];
 const isHeader = (cells: string[]) => NAME_COLS.some((c) => cells.includes(c)) && QTY_COLS.some((c) => cells.includes(c));
 const readImportSheet = (f: { csv?: string; xlsxBase64?: string }) => readSheet(f, { dateColumns: ['期望到货日期'], findHeader: isHeader });
-const LINK = /^https?:\/\/\S+$/i;
+export const LINK = /^https?:\/\/\S+$/i;
 /** 默认单位（GY14） */
 const DEFAULT_UNIT = '个';
 /** 用途空着记「其他」（GY16） */
 const DEFAULT_PURPOSE = '其他';
+
+/** 按列名取一行里的格子（几个写法取表里有的那一列；没有这一列是空的）与格子上的超链接 */
+export const cellReaders = (col: (...names: string[]) => number) => ({
+  cell: (cells: string[], ...names: string[]) => {
+    const i = col(...names);
+    return i < 0 ? '' : (cells[i] ?? '').trim();
+  },
+  linkAt: (links: (string | null)[], name: string) => {
+    const i = col(name);
+    return i < 0 ? null : (links[i] ?? null);
+  },
+});
+/** 合成需求单的分组：部门 + 优先级 + 期望到货日期 */
+export const requestGroupKey = (r: { department: { id: number } | null; priority: string; needBy: string | null }) => `${r.department!.id}|${r.priority}|${r.needBy ?? ''}`;
 
 async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): Promise<RequestImportPreview> {
   const sheet = readImportSheet(f);
@@ -119,14 +134,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
     const missing = [col(...NAME_COLS) < 0 ? '产品名称' : '', col(...QTY_COLS) < 0 ? '采购数量' : ''].filter(Boolean);
     throw unprocessable('IMPORT_COLUMNS', `表头少了：${missing.join('、')}（请用「下载模板」的${REQUEST_IMPORT_TITLE}：${REQUEST_IMPORT_COLUMNS.join('、')}）`);
   }
-  const cell = (cells: string[], ...names: string[]) => {
-    const i = col(...names);
-    return i < 0 ? '' : (cells[i] ?? '').trim();
-  };
-  const linkAt = (links: (string | null)[], name: string) => {
-    const i = col(name);
-    return i < 0 ? null : (links[i] ?? null);
-  };
+  const { cell, linkAt } = cellReaders(col);
   // 只看要导入的列：全空的行（例如只填了序号、只选了是否下单的空行）跳过
   const contentCols = [['申请部门'], NAME_COLS, ['用途'], QTY_COLS, ['单位'], ['备注'], ['产品详情'], ['参考链接渠道']];
   const rows = sheet.rows.filter((r) => contentCols.some((names) => cell(r.cells, ...names) !== ''));
@@ -238,7 +246,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
   const groups = new Map<string, RequestImportPreview['groups'][number]>();
   for (const r of out) {
     if (r.skipped || r.issues.length || !r.department) continue;
-    const key = `${r.department.id}|${r.priority}|${r.needBy ?? ''}`;
+    const key = requestGroupKey(r);
     const g = groups.get(key) ?? { department: r.department.name, priority: r.priority, needBy: r.needBy, lines: 0 };
     g.lines += 1;
     groups.set(key, g);
@@ -262,55 +270,51 @@ export async function previewRequestImport(deps: Deps, raw: unknown): Promise<Re
   return plan(deps.sql, parse(PreviewInput, raw), deps.config.timezone);
 }
 
-async function importResult(db: Db, importId: number, replayed: boolean): Promise<RequestImportResult> {
-  const [imp] = await db<RequestImportResult['import'][]>`
-    SELECT i.id, i.file_name, i.row_count, i.request_count, i.skipped_count, i.created_at, s.display_name AS created_by_name
-    FROM purchase_request_imports i JOIN staff s ON s.id = i.created_by WHERE i.id = ${importId}`;
+/** 有一行有问题整份不写：点名前 3 行，全部的放在 details 里给页面标红 */
+export const rowsInvalid = (bad: readonly { row: number; issues: string[] }[]) =>
+  unprocessable(
+    'IMPORT_INVALID',
+    `有 ${bad.length} 行要先改好才能导入：${bad
+      .slice(0, 3)
+      .map((x) => `第 ${x.row} 行 ${x.issues[0]}`)
+      .join('；')}`,
+    { rows: bad.map((x) => ({ row: x.row, issues: x.issues })) },
+  );
+
+/** 一次导入合成的需求单 */
+export async function importedRequests(db: Db, importId: number): Promise<RequestImportResult['requests']> {
   const requests = await db<RequestImportResult['requests']>`
     SELECT r.id, r.doc_no, d.name AS department, r.priority, r.need_by,
            (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id) AS line_count
     FROM purchase_requests r JOIN departments d ON d.id = r.department_id
     WHERE r.import_id = ${importId} ORDER BY r.id`;
-  return { import: { ...imp!, id: Number(imp!.id) }, requests: requests.map((r) => ({ ...r, id: Number(r.id) })), replayed };
+  return requests.map((r) => ({ ...r, id: Number(r.id) }));
+}
+
+async function importResult(db: Db, importId: number, replayed: boolean): Promise<RequestImportResult> {
+  const [imp] = await db<RequestImportResult['import'][]>`
+    SELECT i.id, i.file_name, i.row_count, i.request_count, i.skipped_count, i.created_at, s.display_name AS created_by_name
+    FROM purchase_request_imports i JOIN staff s ON s.id = i.created_by WHERE i.id = ${importId}`;
+  return { import: { ...imp!, id: Number(imp!.id) }, requests: await importedRequests(db, importId), replayed };
 }
 
 export async function applyRequestImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<RequestImportResult> {
   const f = parse(ApplyInput, raw);
-  const requestHash = hashRequest({ ...f, clientKey: undefined });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'request_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'request_import', erpOpAbandoned);
+  const op = { key: f.clientKey, type: 'request_import', requestHash: hashRequest({ ...f, clientKey: undefined }) } as const;
+  const find = (db: Db) => findOp(db, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
+  const r = await submitOnce(deps.sql, { ...op, find }, async (tx) => {
     const first = readImportSheet(f);
     // 同一份文件串行处理；导入过的直接拒绝（不当作重提：是另一次操作）
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`request_import:${first.sha256}`}, 0))`;
     const [dup] = await tx<{ id: number }[]>`SELECT id FROM purchase_request_imports WHERE file_sha256 = ${first.sha256} AND kind = 'bulk'`;
     if (dup) throw conflict('IMPORT_DUPLICATE', '这份文件已经导入过了（同一份文件只能导入一次）', { importId: Number(dup.id) });
     const p = await plan(tx, f, deps.config.timezone);
-    if (p.issueCount) {
-      const bad = p.rows.filter((x) => !x.skipped && x.issues.length);
-      throw unprocessable(
-        'IMPORT_INVALID',
-        `有 ${bad.length} 行要先改好才能导入：${bad
-          .slice(0, 3)
-          .map((x) => `第 ${x.row} 行 ${x.issues[0]}`)
-          .join('；')}`,
-        {
-          rows: bad.map((x) => ({ row: x.row, issues: x.issues })),
-        },
-      );
-    }
+    if (p.issueCount) throw rowsInvalid(p.rows.filter((x) => !x.skipped && x.issues.length));
     const todo = p.rows.filter((x) => !x.skipped);
     if (todo.length === 0) throw unprocessable('IMPORT_EMPTY', '没有要导入的行：表里的行都标了线下已下单、到货或退货（要导入请勾「线下已下单的也导入」）');
     const groups = new Map<string, RequestImportRow[]>();
     for (const row of todo) {
-      const key = `${row.department!.id}|${row.priority}|${row.needBy ?? ''}`;
+      const key = requestGroupKey(row);
       groups.set(key, [...(groups.get(key) ?? []), row]);
     }
     const [imp] = await tx<{ id: number }[]>`
@@ -318,7 +322,7 @@ export async function applyRequestImport(deps: Deps, raw: unknown, actor: Actor,
       VALUES (${f.clientKey}, ${p.sha256}, ${f.fileName}, ${todo.length}, ${groups.size}, ${actor.id}, 'bulk', ${p.skippedCount})
       RETURNING id`;
     const importId = Number(imp!.id);
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'request_import', ${requestHash}, ${importId}, ${actor.id})`;
+    await saveErpOp(tx, { ...op, staffId: actor.id }, importId);
     const today = todayIn(deps.config.timezone);
     for (const rows of groups.values()) {
       const head = rows[0]!;
@@ -349,7 +353,7 @@ export async function applyRequestImport(deps: Deps, raw: unknown, actor: Actor,
       detail: { kind: 'bulk', fileName: f.fileName, rows: todo.length, skipped: p.skippedCount, requests: groups.size, sha256: p.sha256 },
       ip,
     });
-    return { id: importId, replayed: false };
+    return importId;
   });
   return importResult(deps.sql, r.id, r.replayed);
 }
@@ -369,6 +373,13 @@ const COLUMN_SPEC: Record<(typeof REQUEST_IMPORT_COLUMNS)[number], { width: numb
   产品详情: { width: 38.44, how: '选填，规格、颜色等，最多 200 个字', example: '水波杯【300ml】' },
   参考链接渠道: { width: 20.9, how: '选填。贴商品链接（带超链接的取链接地址），或写渠道：网购、自采、供应商', example: 'https://…' },
 };
+
+/** 「填写说明」里逐列的那几行（表头、每列一行、空一行） */
+export const columnGuide = <C extends string>(columns: readonly C[], required: ReadonlySet<string>, spec: Record<C, { how: string; example: string }>): WbSheet['rows'] => [
+  { height: 22, cells: ['列', '必填', '怎么填', '例子'].map((v) => ({ v, style: 'optional' as const })) },
+  ...columns.map((c) => ({ cells: [c, required.has(c) ? '必填' : '选填', spec[c].how, spec[c].example].map((v) => ({ v, style: 'body' as const })) })),
+  { cells: [] },
+];
 
 export function requestImportTemplate(): Buffer {
   const required = new Set<string>(REQUEST_IMPORT_REQUIRED);
@@ -398,16 +409,7 @@ export function requestImportTemplate(): Buffer {
     rows: [
       { height: 26, cells: [{ v: `${REQUEST_IMPORT_TITLE} · 填写说明`, style: 'title' }] },
       { cells: [{ v: '第 1 行标题、第 2 行表头不要改；从第 3 行起一行写一样东西。橙色表头必填、灰色选填。', style: 'note' }] },
-      { height: 22, cells: ['列', '必填', '怎么填', '例子'].map((v) => ({ v, style: 'optional' as const })) },
-      ...REQUEST_IMPORT_COLUMNS.map((c) => ({
-        cells: [
-          { v: c, style: 'body' as const },
-          { v: required.has(c) ? '必填' : '选填', style: 'body' as const },
-          { v: COLUMN_SPEC[c].how, style: 'body' as const },
-          { v: COLUMN_SPEC[c].example, style: 'body' as const },
-        ],
-      })),
-      { cells: [] },
+      ...columnGuide(REQUEST_IMPORT_COLUMNS, required, COLUMN_SPEC),
       { cells: [{ v: '导入：「采购 → 集采导入」选这份清单记在哪个部门 → 选文件 →「预览」→ 没有问题再「导入」。一份最多 500 行，同一份文件只能导入一次。', style: 'note' }] },
       { cells: [{ v: '导入的需求单直接是「已通过」，进「待转采购单」。表里贴的图片不导入；系统里的下单、到货、退货按采购单与收货单自动回写。', style: 'note' }] },
     ],

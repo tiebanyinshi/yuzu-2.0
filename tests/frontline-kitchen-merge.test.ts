@@ -21,6 +21,7 @@ import {
 } from '../src/client/features/frontline/kitchenDeskModel';
 import { ticketFresh } from '../src/client/features/frontline/barDeskModel';
 import { DEFAULT_DINING_RULES, type KitchenBoard, type KitchenItem, type KitchenPartItem, type MenuDish } from '../src/shared/dining';
+import { queuedItem } from './kitchen-fixtures';
 
 const NOW = new Date('2026-12-03T12:00:00+08:00').getTime();
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
@@ -29,37 +30,7 @@ const minsAgo = (m: number) => ago(m * 60_000);
 let seq = 0;
 function item(p: Partial<KitchenItem> = {}): KitchenItem {
   seq++;
-  return {
-    id: seq,
-    billLineId: seq,
-    orderNo: `CD${seq}`,
-    visitId: 100 + seq,
-    tagCode: `A81${String(seq).padStart(2, '0')}`,
-    zone: 'male',
-    tableSessionId: null,
-    tableName: null,
-    guest: '散客',
-    itemId: 11,
-    name: '宫保鸡丁',
-    quantity: 1,
-    note: '',
-    deliverTo: '',
-    parts: [],
-    status: 'queued',
-    stationId: 1,
-    stationName: '中厨',
-    rushCount: 0,
-    createdAt: minsAgo(5),
-    startedAt: null,
-    doneAt: null,
-    servedAt: null,
-    postedByName: '店员',
-    visitClosed: false,
-    outlet: 'restaurant',
-    orderNote: '',
-    deliverRoom: '',
-    ...p,
-  };
+  return queuedItem({ id: seq, orderNo: `CD${seq}`, visitId: 100 + seq, tagCode: `A81${String(seq).padStart(2, '0')}`, createdAt: minsAgo(5), ...p });
 }
 function part(p: Partial<KitchenPartItem>): KitchenPartItem {
   seq++;

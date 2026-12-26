@@ -29,14 +29,15 @@ import {
   type RoomSettingsFixes,
 } from '@shared/room-groups';
 import type { Db, Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
 import { unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { readSheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
 import { upsertSetting } from '../lib/store-settings';
 import type { WbCell, WbSheet } from '../lib/xlsx';
 import { loadRoomCenterRules, loadStoredRoomCenterRules } from './room-center-fees';
+import { roomNoIn } from './room-codes';
 
 type Col = (typeof ROOM_SETTINGS_COLUMNS)[number];
 export interface SettingsRow {
@@ -242,7 +243,7 @@ export async function planRoomSettings(
     (codes.length
       ? await db<SpaceNow[]>`
           SELECT id, coalesce(bed_no, code) AS code, active, display_name, capacity, floor_id, zone_id, order_outlets, business_type
-          FROM spaces WHERE store_id = ${store} AND deleted_at IS NULL AND coalesce(bed_no, code) IN ${db(codes)}`
+          FROM spaces WHERE ${roomNoIn(db, codes)} AND deleted_at IS NULL`
       : []
     ).map((s) => [s.code, s]),
   );
@@ -398,16 +399,14 @@ export async function writeRoomSettings(tx: Tx, plan: SettingsPlan, ctx: OpConte
     if (JSON.stringify(next) !== JSON.stringify([...before.autoExcluded].sort((a, b) => a - b))) {
       const after = normalizeRoomCenterRules({ ...before, autoExcluded: next });
       await upsertSetting(tx, ROOM_CENTER_RULES_KEY, after, ctx.actor.id);
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'settings_updated', targetType: 'settings', detail: { key: ROOM_CENTER_RULES_KEY, before, after, note }, ip: ctx.ip });
+      await auditOp(tx, ctx, { action: 'settings_updated', targetType: 'settings', detail: { key: ROOM_CENTER_RULES_KEY, before, after, note } });
     }
   }
   if (plan.changes.length)
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_price_table',
       targetType: 'space',
       detail: { summary: `${note}：单间设置改 ${new Set(plan.changes.map((c) => c.code)).size} 间`, changes: plan.changes },
-      ip: ctx.ip,
     });
 }
 

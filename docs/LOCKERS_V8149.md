@@ -265,7 +265,7 @@
 
 - **独立主档与独立只追加日志**（迁移 `1042`–`1043`）：万能卡存 `master_hand_tags`，与客人手牌 `hand_tags` 彻底隔离，绝不进入接待发牌、换牌、计费与在店柜数统计；其操作使用日志单独存 `master_tag_logs`（`yuzu_forbid_mutation()` 触发器保证只追加不可篡改），与普通手牌与前台操作审计分开查看和导出。
 - **芯片号全局互斥**：录入或更换万能卡芯片号时取门店级 `lockCardBindings` 咨询锁，与客人手牌（`hand_tags.card_uid`）、技师工牌（`technicians.card_uid`）、员工权限卡（`staff.auth_card_uid`）、对客按摩解锁卡（`massage_unlock_cards.card_uid`）及同店其他万能卡两两互斥。
-- **刷卡识别隔离**：`/api/frontdesk/tags/by-card` 查到万能卡芯片号时仍返回 `found: false` 并附带 `masterTag` 摘要，保证发牌、点单、泡池、座位屏不会误将万能卡当作客人手牌，同时前台柜况页可立即识别万能卡并进入全锁柜刷开确认。
+- **刷卡识别隔离**：`/api/frontdesk/tags/by-card` 查到万能卡芯片号时仍返回 `found: false` 并附带 `masterTag` 摘要，保证发牌、点单、泡池不会误将万能卡当作客人手牌，同时前台柜况页可立即识别万能卡并进入全锁柜刷开确认。
 
 ### 8.2 门店系统与柜锁桥接口
 

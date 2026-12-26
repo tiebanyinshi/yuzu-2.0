@@ -8,6 +8,7 @@ import { test } from './steps';
 import type { CustomerRankingView, CustomerTechDetail, TechnicianRankingAdmin } from '../src/shared/technician-ranking';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let backoffice: string;
@@ -34,12 +35,7 @@ const state = (no: string, action: string, reason?: string) =>
     ...(KEYED.includes(action) ? { clientKey: randomUUID() } : {}),
   });
 let tagNo = 0;
-const checkin = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `R${String(tagNo).padStart(3, '0')}`, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const checkin = async () => (await checkinTag(ctx, seqTag('R', ++tagNo), { zone: 'female' })).id;
 const dispatch = async (no: string, opts: { startNow: boolean; callType: 'designated' | 'rotation' }) => {
   const d = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', {
     clientKey: randomUUID(),
@@ -71,8 +67,7 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { extensionAsDesignated: true })).status).toBe(200);
   backoffice = await login(ctx.app, 'trhq');
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'R', from: 1, to: 20, width: 3, zone: 'female' })).status).toBe(200);
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 60, technicianRequired: true, price: 12800 });
-  foot = item.body.items.find((i: { name: string }) => i.name === '足疗').id;
+  foot = await addItem(ctx, { name: '足疗', category: '足疗', durationMinutes: 60, technicianRequired: true, price: 12800 });
   for (const [no, name, kind, nickname] of [
     ['31', '张小明', '足浴', '小明'],
     ['32', '李婷', '按摩', ''],
@@ -84,9 +79,7 @@ beforeAll(async () => {
     ['39', '新来的', '足浴', ''],
     ['40', '不展示', '足浴', ''],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional', kind, nickname, hiredOn: '2020-03-01' });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name, gender: 'female', grade: 'professional', kind, nickname, hiredOn: '2020-03-01' });
     names[no] = name;
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: false })).status).toBe(200);
@@ -116,8 +109,7 @@ beforeAll(async () => {
   expect((await state('33', 'rest')).status).toBe(200); // 暂离
   expect((await state('36', 'suspend', '合成停牌')).status).toBe(200); // 停牌
   // 停用一位：不在榜单上
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '38', name: '离职的', gender: 'female', grade: 'professional' });
-  const gone = r.body.technicians.find((t: { techNo: string }) => t.techNo === '38').id;
+  const gone = await addTechnician(ctx, { techNo: '38', name: '离职的', gender: 'female', grade: 'professional' });
   expect(
     (await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${gone}`, { name: '离职的', gender: 'female', grade: 'professional', skills: [], active: false, sortOrder: 0, note: '' })).status,
   ).toBe(200);
@@ -309,8 +301,7 @@ test('对客屏的技师榜单', async ({ step }) => {
 test('技师照片', async ({ step }) => {
   // 自己的三位（上面的用例已经给别人传过照片）
   for (const no of ['51', '52', '53']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: no === '51' ? '李婷' : `照片${no}`, gender: 'female', grade: 'professional' });
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: no === '51' ? '李婷' : `照片${no}`, gender: 'female', grade: 'professional' });
   }
   await step('照片：上传、同一张不重存、换、去掉；按文件头认；要维护名册权限；审计；取图带长期缓存，只给本店', async () => {
     expect((await photo('51', png(PNG, 0), ctx.clerk)).status).toBe(403);

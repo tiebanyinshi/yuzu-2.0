@@ -11,14 +11,13 @@ import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { docRequestHashes, parseDocRequest } from '../src/server/modules/inventory/docs';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q } from './helpers';
 
 let ctx: TestContext;
 let keeper: string;
 let today: string;
 let supplierId: number;
 let buyerId: number;
-const q = (n: number) => Math.round(n * 1000);
 const shift = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 async function material(code: string, over: Record<string, unknown> = {}) {

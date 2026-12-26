@@ -5,11 +5,12 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { MAX_TRAY_NAME, type BuffetTray } from '@shared/kitchen-overview';
-import { api, errorMessage } from '../../lib/api';
-import { composing } from '../../lib/keymap';
+import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { Badge, Button, Card, Field, Input, SectionTitle, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, SectionTitle, Skeleton } from '../../components/ui';
+import { useTaggedSaving } from './useSaving';
+import { NameInput } from './formParts';
 
 const key = ['admin', 'dining', 'trays'] as const;
 
@@ -18,24 +19,16 @@ export function BuffetTraysCard() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: key, queryFn: () => api.get<BuffetTray[]>('/api/admin/dining/trays') });
   const [name, setName] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<number | 'new' | null>(null);
+  const { busy, error, setError, run } = useTaggedSaving<number | 'new'>();
   const editable = can('catalog.manage') || can('dining.settings');
   if (!q.data) return <Skeleton className="h-32" />;
 
-  const save = async (target: 'new' | BuffetTray, body: { name: string; sortOrder: number; active: boolean }) => {
-    setBusy(target === 'new' ? 'new' : target.id);
-    setError(null);
-    try {
+  const save = (target: 'new' | BuffetTray, body: { name: string; sortOrder: number; active: boolean }) =>
+    run(target === 'new' ? 'new' : target.id, async () => {
       const next = target === 'new' ? await api.post<BuffetTray[]>('/api/admin/dining/trays', body) : await api.put<BuffetTray[]>(`/api/admin/dining/trays/${target.id}`, body);
       qc.setQueryData(key, next);
       if (target === 'new') setName('');
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
   const add = () => {
     const n = name.trim();
     if (!n) return setError('请填托盘名，例如「红烧肉」「水果」');
@@ -49,20 +42,7 @@ export function BuffetTraysCard() {
       {editable && (
         <div className="mt-3 flex flex-wrap items-end gap-2">
           <Field label="托盘名" htmlFor="tray-name" error={error} className="min-w-[12rem] flex-1">
-            <Input
-              id="tray-name"
-              value={name}
-              maxLength={MAX_TRAY_NAME}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !composing(e)) {
-                  e.preventDefault();
-                  add();
-                }
-              }}
-              enterKeyHint="done"
-              data-testid="dining-tray-name"
-            />
+            <NameInput id="tray-name" value={name} max={MAX_TRAY_NAME} onChange={setName} onEnter={add} testId="dining-tray-name" />
           </Field>
           <Button icon={<Plus className="size-4" />} loading={busy === 'new'} onClick={add} data-testid="dining-tray-add">
             加托盘

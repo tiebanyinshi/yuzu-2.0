@@ -32,10 +32,10 @@ import { priceNameKey, type PriceCatalogEntry } from '@shared/price-catalog';
 import { ROOM_CENTER_RULES_KEY } from '@shared/room-center-rules';
 import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { wakeGuestMassageCatalogWatchers } from './guest-massage-live';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { lockSettings } from '../lib/rule-settings';
 import { DEFAULT_STORE_ID, runInStore } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
@@ -231,13 +231,11 @@ async function addGroup(deps: Deps, raw: unknown, ctx: OpContext) {
     const [n] = await tx<{ n: number; next: number }[]>`SELECT count(*)::int AS n, coalesce(max(sort_order), 0)::int + 1 AS next FROM item_room_groups`;
     if (n!.n >= MAX_ITEM_ROOM_GROUPS) throw unprocessable('ITEM_GROUP_LIMIT', `项目分类最多 ${MAX_ITEM_ROOM_GROUPS} 个，不用的请删掉`);
     const [row] = await tx<{ id: number }[]>`INSERT INTO item_room_groups (name, sort_order) VALUES (${name}, ${n!.next}) RETURNING id`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'item_room_group_saved',
       targetType: 'item_room_group',
       targetId: Number(row!.id),
       detail: { summary: `新加项目分类「${name}」` },
-      ip: ctx.ip,
     });
   });
 }
@@ -275,8 +273,7 @@ async function renameGroup(deps: Deps, id: number, raw: unknown, ctx: OpContext)
       ],
       ctx.actor.id,
     );
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'item_room_group_saved',
       targetType: 'item_room_group',
       targetId: id,
@@ -286,7 +283,6 @@ async function renameGroup(deps: Deps, id: number, raw: unknown, ctx: OpContext)
         after: name,
         followers: followers.map((f) => f.id),
       },
-      ip: ctx.ip,
     });
   });
 }
@@ -308,15 +304,13 @@ async function deleteGroup(deps: Deps, id: number, ctx: OpContext) {
     await tx`DELETE FROM item_room_groups WHERE id = ${id}`;
     const stillUsed = fallbackOf(locked, cur.name).some((i) => i.active);
     const stores = stillUsed ? 0 : await renameInRules(tx, [{ from: cur.name, to: null }], ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'item_room_group_deleted',
       targetType: 'item_room_group',
       targetId: id,
       detail: {
         summary: `删掉项目分类「${cur.name}」${items.length ? `（${items.length} 个停用的项目改回照原来的分类）` : ''}${stores ? `，${stores} 家店「项目与房间」里这一行的设置一起去掉` : ''}`,
       },
-      ip: ctx.ip,
     });
   });
 }
@@ -333,7 +327,7 @@ async function reorderGroups(deps: Deps, raw: unknown, ctx: OpContext) {
       await tx`UPDATE item_room_groups SET sort_order = ${i + 1}, updated_at = now() WHERE id = ${gid} AND sort_order <> ${i + 1}`;
     }
     const names = ids.map((gid) => have.find((h) => h.id === gid)!.name);
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'item_room_group_saved', targetType: 'item_room_group', detail: { summary: `项目分类排先后：${names.join('、')}` }, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'item_room_group_saved', targetType: 'item_room_group', detail: { summary: `项目分类排先后：${names.join('、')}` } });
   });
 }
 
@@ -357,8 +351,7 @@ async function assignItems(deps: Deps, raw: unknown, ctx: OpContext) {
     const changed = items.filter((i) => i.roomGroupId !== groupId);
     if (!changed.length) return;
     await tx`UPDATE service_items SET room_group_id = ${groupId}, updated_at = now() WHERE id IN ${tx(changed.map((i) => i.id))}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'item_room_group_assigned',
       targetType: 'item_room_group',
       targetId: groupId ?? undefined,
@@ -367,7 +360,6 @@ async function assignItems(deps: Deps, raw: unknown, ctx: OpContext) {
         items: changed.map((i) => ({ id: i.id, from: i.roomGroupId })),
         to: groupId,
       },
-      ip: ctx.ip,
     });
   });
   await syncGroupAssignToMassageTypes(deps, ctx, itemIds);
@@ -397,8 +389,7 @@ async function stopOutside(deps: Deps, raw: unknown, ctx: OpContext): Promise<vo
       if (held.length) throw unprocessable('ITEM_OUTSIDE_KEPT', `${namesText(held)}在「开单即占用」规则里当房费、开台费用着，不停用`);
       if (!live.length) return;
       await tx`UPDATE service_items SET active = false, updated_at = clock_timestamp() WHERE id IN ${tx(live.map((r) => r.id))}`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'price_catalog',
         targetType: 'price_catalog_set',
         targetId: String(list.id),
@@ -407,7 +398,6 @@ async function stopOutside(deps: Deps, raw: unknown, ctx: OpContext): Promise<vo
           label: `按摩项目分类：停用 ${live.length} 个不在价目表里的技师项目（${namesText(live)}）`,
           items: live.map((r) => ({ itemId: r.id, name: r.name })),
         },
-        ip: ctx.ip,
       });
     }),
   );

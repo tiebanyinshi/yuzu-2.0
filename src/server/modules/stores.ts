@@ -47,7 +47,13 @@ export async function withReportScope<T>(db: Db, req: FastifyRequest, fn: () => 
   );
 }
 
-/** 门店之间的储值结算（只读）：消费店 ≠ 开卡店的储值消费（撤销冲回），按「开卡店 → 消费店」汇总，再两两轧差 */
+/** 这笔消费是不是按批扣的（docs/WALLET_LOTS.md 第 7 节）；撤销跟着原消费走 */
+const byLots = (db: Db, consumption: string) => db`EXISTS (SELECT 1 FROM wallet_lot_moves w WHERE w.consumption_id = ${db(consumption)}.id AND w.kind = 'consume')`;
+
+/**
+ * 门店之间的储值结算（只读）：消费店 ≠ 收钱店的储值消费（撤销冲回），按「收钱店 → 消费店」汇总，再两两轧差。
+ * 谁收的钱：按批扣的看这一批的收款门店；启用以前的照旧算会员第一笔充值的门店（开卡店，MD19）
+ */
 export async function storeSettlement(db: Db, from: string, to: string, stores: StoreBrief[]): Promise<StoreSettlementReport> {
   const ids = stores.map((x) => Number(x.id));
   const rows = ids.length
@@ -56,11 +62,21 @@ export async function storeSettlement(db: Db, from: string, to: string, stores: 
         x AS (
           SELECT coalesce(h.store_id, ${DEFAULT_STORE_ID}) AS home_store_id, c.store_id AS spend_store_id, 1 AS n, c.principal_amount AS principal, c.bonus_amount AS bonus
           FROM consumptions c LEFT JOIN home h ON h.member_id = c.member_id
-          WHERE c.business_date BETWEEN ${from} AND ${to}
+          WHERE c.business_date BETWEEN ${from} AND ${to} AND NOT ${byLots(db, 'c')}
           UNION ALL
           SELECT coalesce(h.store_id, ${DEFAULT_STORE_ID}), c.store_id, -1, -r.principal_amount, -r.bonus_amount
           FROM reversals r JOIN consumptions c ON c.id = r.consumption_id LEFT JOIN home h ON h.member_id = r.member_id
-          WHERE r.business_date BETWEEN ${from} AND ${to}
+          WHERE r.business_date BETWEEN ${from} AND ${to} AND NOT ${byLots(db, 'c')}
+          UNION ALL
+          -- 按批扣的：谁收的钱看这一批的收款门店；一笔花到几家店收的钱时，每家各算一笔
+          SELECT l.store_id, c.store_id, 1, -sum(mv.principal_delta), -sum(mv.bonus_delta)
+          FROM consumptions c JOIN wallet_lot_moves mv ON mv.consumption_id = c.id AND mv.kind = 'consume' JOIN wallet_lots l ON l.id = mv.lot_id
+          WHERE c.business_date BETWEEN ${from} AND ${to} GROUP BY c.id, l.store_id
+          UNION ALL
+          SELECT l.store_id, c.store_id, -1, -sum(mv.principal_delta), -sum(mv.bonus_delta)
+          FROM reversals r JOIN consumptions c ON c.id = r.consumption_id
+          JOIN wallet_lot_moves mv ON mv.reversal_id = r.id AND mv.kind = 'reversal' JOIN wallet_lots l ON l.id = mv.lot_id
+          WHERE r.business_date BETWEEN ${from} AND ${to} GROUP BY r.id, c.store_id, l.store_id
         )
         SELECT home_store_id, spend_store_id, sum(n)::int AS count, sum(principal)::bigint AS principal, sum(bonus)::bigint AS bonus
         FROM x

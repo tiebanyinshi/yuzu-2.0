@@ -199,7 +199,5 @@ export const api = {
 };
 
 export function errorMessage(error: unknown): string {
-  if (error instanceof ApiError || error instanceof UncertainError) return error.message;
-  if (error instanceof Error) return error.message;
-  return '发生未知错误';
+  return error instanceof Error ? error.message : '发生未知错误';
 }

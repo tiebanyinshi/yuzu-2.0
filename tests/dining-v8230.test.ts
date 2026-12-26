@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { api, mapItems, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let dish: number;
@@ -36,8 +37,7 @@ beforeAll(async () => {
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '中厨' });
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '中厨').id;
   chef = stationId;
-  const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '虾饺', category: '点心', price: 3800 });
-  dish = c.body.items.find((i: { name: string }) => i.name === '虾饺').id;
+  dish = await addItem(ctx, { name: '虾饺', category: '点心', price: 3800 });
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true, trackServed: true, warnMinutes: 15 })).status).toBe(200);
   await mapItems(ctx, [{ id: dish, stationId, slot: 'restaurant:餐饮' }]);
   const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/tables', { name: 'A1', area: '大厅', seats: 4 });
@@ -228,8 +228,7 @@ test('杯贴', async ({ step }) => {
   await step('没设点单分类、按「水吧」档口默认归水吧的饮品也能打杯贴；厨房屏标成水吧（Codex 审查 e383bf9）', async () => {
     const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '二号水吧' });
     const bar = st.body.stations.find((s: { name: string }) => s.name === '二号水吧').id;
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '柠檬茶', category: '餐饮', price: 2600 });
-    const tea = c.body.items.find((i: { name: string }) => i.name === '柠檬茶').id as number;
+    const tea = await addItem(ctx, { name: '柠檬茶', category: '餐饮', price: 2600 });
     // 只设档口、不设点单分类（service_items.dining_outlet 为空）
     await mapItems(ctx, [{ id: tea, stationId: bar }]);
     const [raw] = await ctx.sql<{ diningOutlet: string | null }[]>`SELECT dining_outlet FROM service_items WHERE id = ${tea}`;

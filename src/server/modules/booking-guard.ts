@@ -6,10 +6,13 @@
 // 锁：技师队列锁（调用方已取）之后取这把咨询锁；预约新建、改时间只取这把锁、不取技师队列锁，不会互相等成环。
 
 import { ACTIVE_BOOKING_STATUSES, DEFAULT_BOOKING_RULES, type BookingRules } from '@shared/bookings';
+import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
+import type { Actor } from '../lib/context';
 import { conflict } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
 import { settingRow } from '../lib/store-settings';
+import { hidesGuestsWhenRefused, withoutBookedGuest } from './room-center-cards';
 
 /**
  * 预约开始前锁技师多少毫秒（8.1.38，预约规则「技师预约开始前锁定技师」，默认 30 分钟）：预约占的时段从「开始 − 提前量」算起，
@@ -27,9 +30,13 @@ const hm = (at: Date, timeZone: string) => new Intl.DateTimeFormat('en-GB', { ti
 
 /**
  * 这位技师在 [from, to) 里有还占着时段的预约就拒绝（TECHNICIAN_BOOKED）。memberId：这一钟的客人是会员时，
- * 这位会员自己约的预约不算冲突（同一位客人）
+ * 这位会员自己约的预约不算冲突（同一位客人）。
+ * 康美部没有「预约技师」的、包房终端与对客按摩屏：照样拦、照样写几点到几点，不写预约的单号与称呼，也不带 details（RF158，待确认）
  */
-export async function assertTechnicianNotBooked(tx: Tx, a: { technicianId: number; techLabel: string; from: number; to: number; memberId: number | null; timeZone: string }): Promise<void> {
+export async function assertTechnicianNotBooked(
+  tx: Tx,
+  a: { technicianId: number; techLabel: string; from: number; to: number; memberId: number | null; timeZone: string; actor: Actor },
+): Promise<void> {
   if (a.to <= a.from) return;
   await lockTechnicianBookings(tx);
   const hold = await technicianHoldMs(tx);
@@ -41,13 +48,12 @@ export async function assertTechnicianNotBooked(tx: Tx, a: { technicianId: numbe
       AND (b.member_id IS NULL OR b.member_id IS DISTINCT FROM ${a.memberId})
     ORDER BY b.starts_at LIMIT 1`;
   if (!b) return;
-  throw conflict(
-    'TECHNICIAN_BOOKED',
+  const hide = hidesGuestsWhenRefused(a.actor) && !can(a.actor, 'booking.technician');
+  const text =
     `${a.techLabel} ${hm(new Date(b.startsAt), a.timeZone)}–${hm(new Date(b.endsAt), a.timeZone)} 有预约（${b.bookingNo}，${b.who}），这一钟会和预约冲突：` +
-      '是预约的客人到了，请先在「预约」里点到店；否则请换一位技师或等预约之后' +
-      (hold > 0 ? `（预约开始前 ${hold / 60_000} 分钟起技师就锁给预约的客人）` : ''),
-    { bookingNo: b.bookingNo },
-  );
+    '是预约的客人到了，请先在「预约」里点到店；否则请换一位技师或等预约之后' +
+    (hold > 0 ? `（预约开始前 ${hold / 60_000} 分钟起技师就锁给预约的客人）` : '');
+  throw hide ? conflict('TECHNICIAN_BOOKED', withoutBookedGuest(text)) : conflict('TECHNICIAN_BOOKED', text, { bookingNo: b.bookingNo });
 }
 
 /**

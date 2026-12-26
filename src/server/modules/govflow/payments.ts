@@ -6,7 +6,7 @@
 //   POST /api/gf/payments/:id/reconfirm   （停用）原来的「财务一人重新确认」：换户沿用旧授权（必测反例 15），改走重新授权
 //   POST /api/gf/payments/:id/invoice     后补发票（同一收款方同一发票号只付一次）
 
-import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { addWorkdays, type GfRole } from '@shared/govflow';
 import {
@@ -25,16 +25,15 @@ import { formatAmount } from '@shared/money';
 import { maskAccount } from '@shared/mask';
 import type { Db, Tx } from '../../db';
 import { isUniqueViolation } from '../../db';
-import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { todayIn } from '../../lib/dates';
 import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { NOT_EMPLOYEE_ROLES } from '../oa/org';
-import { assertExecutionAuthority, docScope, everApproved, insertDoc, latestFlow, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
+import { staffOnly } from './staff-only';
+import { createDocOnce } from './doc-key';
+import { assertExecutionAuthority, docScope, everApproved, insertDoc, latestFlow, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow, holidaysSince, gfToday } from './engine';
 import { canView } from './routes';
 import { lockReauthorization, mandateView, checkEmergency, invalidateForAccount, invalidateSupplier, registerAuthorityRoutes, reservePayment } from './payment-authority';
 import { lockPaymentKey, recordEvent, replayEvent } from './payment-events';
@@ -43,9 +42,7 @@ import { checkReauthorization, controlApplication, lockPaymentSources, recheckPe
 import { assertNotPaused } from './holds';
 import { inLibrary } from './supply';
 import { templateFor } from './types';
-import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
 
-let TZ = DEFAULT_STORE_TIMEZONE;
 const uuid = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const yuan = (c: number) => `¥${formatAmount(c)}`;
 
@@ -71,11 +68,6 @@ async function dupInvoice(tx: Tx, accounts: string[], invoiceNo: string, exclude
       AND (d.payload->>'payeeAccount' IN ${tx(list)} OR (d.payload->'reauth'->>'status' = 'pending' AND d.payload->'reauth'->>'account' IN ${tx(list)}))
     LIMIT 1`;
   return dup?.bizNo ?? null;
-}
-
-async function holidays(db: Db) {
-  const rows = await db<{ day: string; kind: 'holiday' | 'workday' }[]>`SELECT day::text AS day, kind FROM oa_holidays WHERE day >= ${todayIn(TZ)}::date - 7`;
-  return new Map(rows.map((r) => [r.day, r.kind]));
 }
 
 const PaymentInput = z.object({
@@ -107,155 +99,139 @@ type PaymentInputT = z.infer<typeof PaymentInput>;
 
 async function createPayment(deps: Deps, input: PaymentInputT, actor: Actor, ip: string): Promise<number> {
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const existing = async (db: Db) => {
-    const [r] = await db<{ id: number; createdBy: number; requestHash: string }[]>`SELECT id, created_by, request_hash FROM gf_docs WHERE client_key = ${input.clientKey}`;
-    if (!r) return null;
-    if (Number(r.createdBy) !== actor.id || r.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔付款，请刷新页面后重新填写');
-    return Number(r.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockPaymentKey(tx, input.clientKey);
-      const found = await existing(tx);
-      if (found) return found;
-      if (input.specialId !== null) throw conflict('GF_REAUTH_REQUIRED', legacyMessage);
-      const emergency = !!input.authorizationNo;
-      // 合同与收款方
-      let contract: DocRow | null = null;
-      let contractValid = false;
-      let supplierId = input.supplierId;
-      let payeeName = input.payeeName;
-      let accountName = '';
-      if (input.contractDocId !== null) {
-        contract = await loadDoc(tx, input.contractDocId, true);
-        if (contract.docType !== 'contract') throw unprocessable('GF_CONTRACT', '关联的不是合同');
-        const f = await latestFlow(tx, contract.id);
-        contractValid = f?.status === 'approved' && !contract.withdrawnAt && !contract.payload.supersededBy;
-        if (emergency && !contractValid && (contract.withdrawnAt || contract.payload.supersededBy || f?.status !== 'pending' || (await everApproved(tx, contract.id))))
-          throw conflict('GF_AUTH_STALE', '紧急付款关联合同须在审或有效，已退回、驳回或作废的不能再付');
-        supplierId = contract.payload.supplierId ? Number(contract.payload.supplierId) : supplierId;
-        payeeName = String(contract.payload.counterparty ?? payeeName);
-      }
-      let payeeAccount = input.payeeAccount;
-      let accountChangePending = false;
-      let supplierActive = false;
-      if (supplierId !== null) {
-        const [s] = await tx<{ name: string; accountName: string; bankAccount: string; pendingChangeDocId: number | null; status: string }[]>`
-          SELECT name, account_name, bank_account, pending_change_doc_id, status FROM gf_suppliers WHERE id = ${supplierId} FOR SHARE`;
-        if (!s) throw unprocessable('GF_SUPPLIER', '供应商不存在');
-        payeeName = s.name;
-        accountName = s.accountName;
-        payeeAccount = s.bankAccount || payeeAccount;
-        accountChangePending = s.pendingChangeDocId !== null;
-        supplierActive = (await inLibrary(tx, supplierId)).ok;
-      }
-      if (!payeeAccount) throw unprocessable('GF_PAYEE', '请填收款账号');
-      if (!payeeName) throw unprocessable('GF_PAYEE', '请填收款方');
-      // 同一合同串行算剩余应付；同一收款方同一发票号只付一次
-      if (contract) await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_contract_pay:${contract.id}`}, 0))`;
-      const dup = await dupInvoice(tx, [payeeAccount], input.invoiceNo, null);
-      if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `同一收款方、同一发票号已经有付款申请（${dup}），不能重复支付`);
-      let remaining: number | null = null;
-      if (contract) {
-        const total = Number(contract.payload.taxInclusiveCents ?? contract.amountCents ?? 0);
-        const [used] = await tx<{ s: number }[]>`
-          SELECT coalesce(sum(d.amount_cents), 0)::bigint AS s FROM gf_docs d WHERE ${ACTIVE(tx)} AND (d.payload->>'contractDocId')::bigint = ${contract.id}`;
-        remaining = total - Number(used!.s);
-      }
-      if (emergency && supplierActive && contractValid) throw unprocessable('GF_NOT_EMERGENCY', '供应商已入库、合同已完成审批：走正常付款，不用紧急特批');
-      if (input.payeeAccount && input.payeeAccount !== payeeAccount) throw conflict(emergency ? 'GF_SPECIAL_ACCOUNT' : 'GF_ACCOUNT_MISMATCH', '收款账户与供应商资料不一致');
-      if (input.payeeName && input.payeeName !== payeeName) throw conflict('GF_AUTH_STALE', '收款方与合同或供应商资料不一致');
-      if (input.supplierId !== null && input.supplierId !== supplierId) throw conflict('GF_CONTRACT_SCOPE', '供应商与关联合同不一致');
-      const special = input.authorizationNo ? await reservePayment(tx, input.authorizationNo, actor, { ...input, payeeAccount, payeeName, supplierId }) : null;
-      if (special && ((contract?.entityId && contract.entityId !== special.entityId) || special.accountName !== (accountName || payeeName))) throw conflict('GF_AUTH_STALE', '主体或户名变化，请重签');
-      if (emergency && remaining !== null && input.amountCents > remaining) throw conflict('GF_OVERPAY', '申请超过合同余额（含在途）');
-      const route: PaymentRoute = routePayment({
-        hasContract: contract !== null,
-        contractValid,
-        category: input.category,
-        amountCents: input.amountCents,
-        remainingCents: remaining,
-        hasAcceptanceBasis: input.acceptanceBasis.length >= 2,
-        prepay: input.prepay,
-        invoice: input.invoice,
-        accountChangePending,
-        abnormal: input.abnormal,
-        emergency,
-      });
-      if (route.blockers.length) {
-        const code = route.blockers.some((b) => b.includes('必须签合同'))
-          ? 'GF_CONTRACT_REQUIRED'
-          : route.blockers.some((b) => b.includes('重复支付'))
-            ? 'GF_OVERPAY'
-            : route.blockers.some((b) => b.includes('账户'))
-              ? 'GF_ACCOUNT_PENDING'
-              : 'GF_PAYMENT_BLOCKED';
-        throw unprocessable(code, route.blockers.join('；'), { blockers: route.blockers });
-      }
-      // 普通合同付款留存真实履约依据。紧急付款沿用三岗授权的主体及范围，不能套用普通节点。
-      const controls = special ? { entityId: special.entityId, payload: {} } : await controlApplication(tx, contract, input, actor.id);
-      const flags: string[] = [];
-      if (input.abnormal) flags.push('abnormal');
-      if (input.prepay) flags.push('prepay');
-      if (emergency) flags.push('urgent');
-      const today = todayIn(TZ);
-      const invoiceLater = input.invoice !== 'received';
-      const id = await insertDoc(
-        tx,
-        {
-          docType: 'payment',
-          title: `付款：${input.title}`,
-          note: input.note,
-          departmentId: input.departmentId,
-          entityId: controls.entityId,
-          amountCents: input.amountCents,
-          relatedDocId: contract?.id ?? null,
-          flags,
-          payload: {
-            path: route.path,
-            category: input.category,
-            contractDocId: contract?.id ?? null,
-            contractNo: contract?.payload.contractNo ?? null,
-            paymentNode: input.paymentNode,
-            supplierId,
-            payeeName,
-            payeeAccount,
-            acceptanceBasis: input.acceptanceBasis,
-            // 13 以服务端核出的 ERP 验收记录覆盖申请人填写的说明。
-            ...controls.payload,
-            prepay: input.prepay,
-            invoice: input.invoice,
-            invoiceNo: input.invoiceNo,
-            specialId: input.specialId,
-            specialNo: input.authorizationNo ?? null,
-            accountName: accountName || payeeName,
-            authorizationId: special?.id ?? null,
-            authorizationRevision: special?.revision ?? null,
-            authorizationFlowId: special?.flowId ?? null,
-            needsReconfirm: false,
-          },
-          clientKey: input.clientKey,
-          requestHash,
-          dueOn: input.invoice === 'later' ? addWorkdays(today, INVOICE_LATER_WORKDAYS, await holidays(tx)) : null,
-        },
-        actor,
-        today,
-      );
-      if (special) await recordEvent(tx, id, actor.id, 'reserve', { sourceId: special.id, amountCents: input.amountCents, revision: special.revision }, { flowId: special.flowId, ip });
-      await writeAudit(tx, { staffId: actor.id, action: 'gf_payment', targetType: 'gf_doc', targetId: id, detail: { op: 'create', amountCents: input.amountCents }, ip });
-      if (invoiceLater) await tx`UPDATE gf_docs SET backfill_open = true WHERE id = ${id}`;
-      const doc = await loadDoc(tx, id, true);
-      await submitFlow(tx, doc, await templateFor(tx, doc), actor);
-      return id;
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'gf_docs_client_key_key')) {
-      const found = await existing(deps.sql);
-      if (found) return found;
+  const key = { clientKey: input.clientKey, actorId: actor.id, requestHash, mismatch: '该操作编号已用于另一笔付款，请刷新页面后重新填写' };
+  const create = async (tx: Tx) => {
+    if (input.specialId !== null) throw conflict('GF_REAUTH_REQUIRED', legacyMessage);
+    const emergency = !!input.authorizationNo;
+    // 合同与收款方
+    let contract: DocRow | null = null;
+    let contractValid = false;
+    let supplierId = input.supplierId;
+    let payeeName = input.payeeName;
+    let accountName = '';
+    if (input.contractDocId !== null) {
+      contract = await loadDoc(tx, input.contractDocId, true);
+      if (contract.docType !== 'contract') throw unprocessable('GF_CONTRACT', '关联的不是合同');
+      const f = await latestFlow(tx, contract.id);
+      contractValid = f?.status === 'approved' && !contract.withdrawnAt && !contract.payload.supersededBy;
+      if (emergency && !contractValid && (contract.withdrawnAt || contract.payload.supersededBy || f?.status !== 'pending' || (await everApproved(tx, contract.id))))
+        throw conflict('GF_AUTH_STALE', '紧急付款关联合同须在审或有效，已退回、驳回或作废的不能再付');
+      supplierId = contract.payload.supplierId ? Number(contract.payload.supplierId) : supplierId;
+      payeeName = String(contract.payload.counterparty ?? payeeName);
     }
-    throw error;
-  }
+    let payeeAccount = input.payeeAccount;
+    let accountChangePending = false;
+    let supplierActive = false;
+    if (supplierId !== null) {
+      const [s] = await tx<{ name: string; accountName: string; bankAccount: string; pendingChangeDocId: number | null; status: string }[]>`
+        SELECT name, account_name, bank_account, pending_change_doc_id, status FROM gf_suppliers WHERE id = ${supplierId} FOR SHARE`;
+      if (!s) throw unprocessable('GF_SUPPLIER', '供应商不存在');
+      payeeName = s.name;
+      accountName = s.accountName;
+      payeeAccount = s.bankAccount || payeeAccount;
+      accountChangePending = s.pendingChangeDocId !== null;
+      supplierActive = (await inLibrary(tx, supplierId)).ok;
+    }
+    if (!payeeAccount) throw unprocessable('GF_PAYEE', '请填收款账号');
+    if (!payeeName) throw unprocessable('GF_PAYEE', '请填收款方');
+    // 同一合同串行算剩余应付；同一收款方同一发票号只付一次
+    if (contract) await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_contract_pay:${contract.id}`}, 0))`;
+    const dup = await dupInvoice(tx, [payeeAccount], input.invoiceNo, null);
+    if (dup) throw conflict('GF_DUPLICATE_PAYMENT', `同一收款方、同一发票号已经有付款申请（${dup}），不能重复支付`);
+    let remaining: number | null = null;
+    if (contract) {
+      const total = Number(contract.payload.taxInclusiveCents ?? contract.amountCents ?? 0);
+      const [used] = await tx<{ s: number }[]>`
+        SELECT coalesce(sum(d.amount_cents), 0)::bigint AS s FROM gf_docs d WHERE ${ACTIVE(tx)} AND (d.payload->>'contractDocId')::bigint = ${contract.id}`;
+      remaining = total - Number(used!.s);
+    }
+    if (emergency && supplierActive && contractValid) throw unprocessable('GF_NOT_EMERGENCY', '供应商已入库、合同已完成审批：走正常付款，不用紧急特批');
+    if (input.payeeAccount && input.payeeAccount !== payeeAccount) throw conflict(emergency ? 'GF_SPECIAL_ACCOUNT' : 'GF_ACCOUNT_MISMATCH', '收款账户与供应商资料不一致');
+    if (input.payeeName && input.payeeName !== payeeName) throw conflict('GF_AUTH_STALE', '收款方与合同或供应商资料不一致');
+    if (input.supplierId !== null && input.supplierId !== supplierId) throw conflict('GF_CONTRACT_SCOPE', '供应商与关联合同不一致');
+    const special = input.authorizationNo ? await reservePayment(tx, input.authorizationNo, actor, { ...input, payeeAccount, payeeName, supplierId }) : null;
+    if (special && ((contract?.entityId && contract.entityId !== special.entityId) || special.accountName !== (accountName || payeeName))) throw conflict('GF_AUTH_STALE', '主体或户名变化，请重签');
+    if (emergency && remaining !== null && input.amountCents > remaining) throw conflict('GF_OVERPAY', '申请超过合同余额（含在途）');
+    const route: PaymentRoute = routePayment({
+      hasContract: contract !== null,
+      contractValid,
+      category: input.category,
+      amountCents: input.amountCents,
+      remainingCents: remaining,
+      hasAcceptanceBasis: input.acceptanceBasis.length >= 2,
+      prepay: input.prepay,
+      invoice: input.invoice,
+      accountChangePending,
+      abnormal: input.abnormal,
+      emergency,
+    });
+    if (route.blockers.length) {
+      const code = route.blockers.some((b) => b.includes('必须签合同'))
+        ? 'GF_CONTRACT_REQUIRED'
+        : route.blockers.some((b) => b.includes('重复支付'))
+          ? 'GF_OVERPAY'
+          : route.blockers.some((b) => b.includes('账户'))
+            ? 'GF_ACCOUNT_PENDING'
+            : 'GF_PAYMENT_BLOCKED';
+      throw unprocessable(code, route.blockers.join('；'), { blockers: route.blockers });
+    }
+    // 普通合同付款留存真实履约依据。紧急付款沿用三岗授权的主体及范围，不能套用普通节点。
+    const controls = special ? { entityId: special.entityId, payload: {} } : await controlApplication(tx, contract, input, actor.id);
+    const flags: string[] = [];
+    if (input.abnormal) flags.push('abnormal');
+    if (input.prepay) flags.push('prepay');
+    if (emergency) flags.push('urgent');
+    const today = gfToday();
+    const invoiceLater = input.invoice !== 'received';
+    const id = await insertDoc(
+      tx,
+      {
+        docType: 'payment',
+        title: `付款：${input.title}`,
+        note: input.note,
+        departmentId: input.departmentId,
+        entityId: controls.entityId,
+        amountCents: input.amountCents,
+        relatedDocId: contract?.id ?? null,
+        flags,
+        payload: {
+          path: route.path,
+          category: input.category,
+          contractDocId: contract?.id ?? null,
+          contractNo: contract?.payload.contractNo ?? null,
+          paymentNode: input.paymentNode,
+          supplierId,
+          payeeName,
+          payeeAccount,
+          acceptanceBasis: input.acceptanceBasis,
+          // 13 以服务端核出的 ERP 验收记录覆盖申请人填写的说明。
+          ...controls.payload,
+          prepay: input.prepay,
+          invoice: input.invoice,
+          invoiceNo: input.invoiceNo,
+          specialId: input.specialId,
+          specialNo: input.authorizationNo ?? null,
+          accountName: accountName || payeeName,
+          authorizationId: special?.id ?? null,
+          authorizationRevision: special?.revision ?? null,
+          authorizationFlowId: special?.flowId ?? null,
+          needsReconfirm: false,
+        },
+        clientKey: input.clientKey,
+        requestHash,
+        dueOn: input.invoice === 'later' ? addWorkdays(today, INVOICE_LATER_WORKDAYS, await holidaysSince(tx, 7)) : null,
+      },
+      actor,
+      today,
+    );
+    if (special) await recordEvent(tx, id, actor.id, 'reserve', { sourceId: special.id, amountCents: input.amountCents, revision: special.revision }, { flowId: special.flowId, ip });
+    await writeAudit(tx, { staffId: actor.id, action: 'gf_payment', targetType: 'gf_doc', targetId: id, detail: { op: 'create', amountCents: input.amountCents }, ip });
+    if (invoiceLater) await tx`UPDATE gf_docs SET backfill_open = true WHERE id = ${id}`;
+    const doc = await loadDoc(tx, id, true);
+    await submitFlow(tx, doc, await templateFor(tx, doc), actor);
+    return id;
+  };
+  return createDocOnce(deps.sql, key, create, lockPaymentKey);
 }
 
 /** 审批链按发起时定下的路径重排（退回再提交时）；重新授权那一轮（还没通过）照旧是三岗授权 */
@@ -567,12 +543,6 @@ const ReauthInput = z.object({
 
 export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  TZ = deps.config.timezone;
-  const signedIn = guard();
-  const staffOnly: preHandlerAsyncHookHandler = async function (req, reply) {
-    await signedIn.call(this, req, reply);
-    if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
-  };
   registerPaymentControls(app, deps, staffOnly);
   // 办某一张付款单的角色：只认管得到这张单的经营主体、费用承担部门的授权
   const hasRole = async (tx: Tx, actor: Actor, roles: readonly GfRole[], doc: DocRow) => (await rolesOf(tx, actor.id, undefined, docScope(doc))).some((r) => roles.includes(r));
@@ -594,8 +564,7 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/payments/:id/pay', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(PayInput, req.body);
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(sql, async (tx) => {
       if (await replayEvent(tx, input.clientKey, req.actor.id, 'pay', { id, ...input })) return;
       await lockPaymentSources(tx, id);
       const doc = await loadDoc(tx, id, true);
@@ -689,8 +658,7 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/payments/:id/reauthorize', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(ReauthInput, req.body);
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(sql, async (tx) => {
       if (input.clientKey && (await replayEvent(tx, input.clientKey, req.actor.id, 'reauthorize', { id, ...input }))) return;
       // 加锁顺序与供应商变更通过（先改 gf_suppliers、再标这家的付款单）一致：先锁供应商，再锁付款单
       const peek = await loadDoc(tx, id);

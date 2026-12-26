@@ -15,6 +15,7 @@ import { Money } from '../../components/Money';
 import { LoadFailed } from '../../components/LoadFailed';
 import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Skeleton } from '../../components/ui';
+import { pressKey } from './deskKit';
 import type { useAsk } from './deskKit';
 import { openPrebill } from '../frontdesk/hotkeys';
 import { visitMarked, type AskTagFn, type IssueGroup } from './issueDeskModel';
@@ -60,12 +61,7 @@ export function IssueDeskGroups({
       <div className="flex shrink-0 flex-wrap items-baseline gap-x-3 border-b border-line px-4 py-3">
         <h2 className="text-[14px] font-bold">在店已登记</h2>
         {todoCount > 0 && (
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F9', bubbles: true }))}
-            className="rounded-full bg-clay-soft px-2 text-[12px] font-bold text-clay"
-            data-testid="todo-badge"
-          >
+          <button type="button" onClick={() => pressKey('F9')} className="rounded-full bg-clay-soft px-2 text-[12px] font-bold text-clay" data-testid="todo-badge">
             异常待办 {todoCount} 条 F9
           </button>
         )}

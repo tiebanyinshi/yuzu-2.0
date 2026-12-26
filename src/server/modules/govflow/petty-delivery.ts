@@ -8,7 +8,7 @@ import { todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { notify, NOT_EMPLOYEE_ROLES } from '../oa/index';
 import { saveImage } from '../requests';
@@ -89,8 +89,7 @@ export function registerDeliveryRoutes(app: FastifyInstance, deps: Deps, staffOn
     const { id } = parse(idParam, req.params);
     const body = parse(Assignment, req.body);
     const hash = hashRequest({ id, store: currentStoreId(), ...body });
-    return sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return withTx(sql, async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_delivery:${body.clientKey}`},0))`;
       const [prior] = await tx<{ id: number; createdBy: number; requestHash: string }[]>`SELECT id,created_by,request_hash FROM gf_petty_deliveries WHERE client_key=${body.clientKey}`;
       if (prior) {

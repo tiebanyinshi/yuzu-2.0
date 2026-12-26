@@ -270,23 +270,31 @@ export class AliyunOssOffsiteStore implements OffsiteObjectStore {
     return this.pathStyle ? `${this.baseUrl}/${this.bucket}/${encoded}` : `${this.baseUrl}/${encoded}`;
   }
 
-  async head(remoteKey: string): Promise<OffsiteHeadResult> {
-    const objectKey = this.fullKey(remoteKey);
+  /** 签名后发一次请求：不跟随跳转，超时按配置；带 upload 时把那个文件当请求体流式传上去 */
+  private request(method: OssV4SignInput['method'], objectKey: string, upload?: { filePath: string; headers: Record<string, string> }): Promise<Response> {
     const signed = signOssV4({
-      method: 'HEAD',
+      method,
       bucket: this.bucket,
       objectKey,
       region: this.region,
       accessKeyId: this.accessKeyId,
       accessKeySecret: this.accessKeySecret,
       securityToken: this.securityToken,
+      headers: upload?.headers,
     });
-    const res = await fetch(this.requestUrl(objectKey), {
-      method: 'HEAD',
+    return fetch(this.requestUrl(objectKey), {
+      method,
       headers: signed.headers,
+      // Node fetch 流式请求体必须声明 duplex: 'half'
+      ...(upload ? { body: Readable.toWeb(createReadStream(upload.filePath)) as unknown as BodyInit, duplex: 'half' } : {}),
       redirect: 'error',
       signal: AbortSignal.timeout(this.timeoutMs),
-    });
+    } as RequestInit);
+  }
+
+  async head(remoteKey: string): Promise<OffsiteHeadResult> {
+    const objectKey = this.fullKey(remoteKey);
+    const res = await this.request('HEAD', objectKey);
     if (res.status === 200) {
       const size = Number(res.headers.get('content-length') ?? '0');
       const etag = res.headers.get('etag')?.replace(/^"|"$/g, '') || undefined;
@@ -306,26 +314,7 @@ export class AliyunOssOffsiteStore implements OffsiteObjectStore {
       'x-oss-forbid-overwrite': 'true',
     };
     if (opts.contentMd5Base64) extra['content-md5'] = opts.contentMd5Base64;
-    const signed = signOssV4({
-      method: 'PUT',
-      bucket: this.bucket,
-      objectKey,
-      region: this.region,
-      accessKeyId: this.accessKeyId,
-      accessKeySecret: this.accessKeySecret,
-      securityToken: this.securityToken,
-      headers: extra,
-    });
-    const stream = createReadStream(filePath);
-    const res = await fetch(this.requestUrl(objectKey), {
-      method: 'PUT',
-      headers: signed.headers,
-      body: Readable.toWeb(stream) as unknown as BodyInit,
-      // Node fetch 流式请求体必须声明 duplex: 'half'
-      duplex: 'half',
-      redirect: 'error',
-      signal: AbortSignal.timeout(this.timeoutMs),
-    } as RequestInit);
+    const res = await this.request('PUT', objectKey, { filePath, headers: extra });
     const text = await res.text().catch(() => '');
     if (res.status === 200 || res.status === 201) return 'uploaded';
     if (res.status === 409 && (!text || text.includes('FileAlreadyExists'))) return 'already_exists';
@@ -335,21 +324,7 @@ export class AliyunOssOffsiteStore implements OffsiteObjectStore {
 
   async getToFile(remoteKey: string, destPath: string): Promise<{ found: true; size: number } | { found: false }> {
     const objectKey = this.fullKey(remoteKey);
-    const signed = signOssV4({
-      method: 'GET',
-      bucket: this.bucket,
-      objectKey,
-      region: this.region,
-      accessKeyId: this.accessKeyId,
-      accessKeySecret: this.accessKeySecret,
-      securityToken: this.securityToken,
-    });
-    const res = await fetch(this.requestUrl(objectKey), {
-      method: 'GET',
-      headers: signed.headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
+    const res = await this.request('GET', objectKey);
     if (res.status === 404) {
       await res.body?.cancel().catch(() => undefined);
       return { found: false };

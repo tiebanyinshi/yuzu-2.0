@@ -29,9 +29,9 @@ import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { yuanToCents } from './money';
 import { SkuBatchReviewPanel, SupplierDetailPage, SupplierList } from './SupplyPages';
 import { AdvanceInfo, AdvancePage } from './AdvancePage';
@@ -243,14 +243,9 @@ function NewDocDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) 
       title="发起业财法事项"
       description="审批金额按不含税口径；系统按金额与风险排审批链，合同类自动加内部履约执行人，招标 / 单一来源 / 新供应商等自动加内控"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button loading={m.isPending} disabled={!title.trim() || !deptId || amountBad} onClick={() => m.mutate()} data-testid="gf-new-submit">
-            提交审批
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="secondary" loading={m.isPending} disabled={!title.trim() || !deptId || amountBad} onClick={() => m.mutate()} data-testid="gf-new-submit">
+          提交审批
+        </DialogActions>
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
@@ -260,22 +255,13 @@ function NewDocDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) 
         <Field label="费用承担部门">
           <Select value={deptId} onChange={(e) => setDeptId(e.target.value ? Number(e.target.value) : '')} data-testid="gf-new-dept">
             <option value="">请选择</option>
-            {meta.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-                {d.headName ? `（负责人 ${d.headName}）` : '（没设负责人）'}
-              </option>
-            ))}
+            <Options of={meta.departments} label={(d) => `${d.name}${d.headName ? `（负责人 ${d.headName}）` : '（没设负责人）'}`} />
           </Select>
         </Field>
         <Field label="经营主体">
           <Select value={entityId} onChange={(e) => setEntityId(e.target.value ? Number(e.target.value) : '')}>
             <option value="">不限</option>
-            {meta.entities.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name}
-              </option>
-            ))}
+            <Options of={meta.entities} />
           </Select>
         </Field>
         <Field label="金额（元，不含税）" error={amountBad ? '请填数字，最多两位小数' : null}>
@@ -291,11 +277,7 @@ function NewDocDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) 
           <Field label="内部履约执行人" className="sm:col-span-2">
             <Select value={performerId} onChange={(e) => setPerformerId(e.target.value ? Number(e.target.value) : '')} data-testid="gf-new-performer">
               <option value="">请选择</option>
-              {meta.staff.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
+              <Options of={meta.staff} />
             </Select>
           </Field>
         )}
@@ -689,11 +671,7 @@ function SpecialDialog({ meta, docId, onClose }: { meta: GfMeta; docId: number |
     <Field label={label}>
       <Select value={v} onChange={(e) => set(e.target.value ? Number(e.target.value) : '')}>
         <option value="">请选择</option>
-        {meta.staff.map((s) => (
-          <option key={s.id} value={s.id}>
-            {s.name}
-          </option>
-        ))}
+        <Options of={meta.staff} />
       </Select>
     </Field>
   );
@@ -704,19 +682,16 @@ function SpecialDialog({ meta, docId, onClose }: { meta: GfMeta; docId: number |
       title="登记微信特批"
       description="此处仅登记其他事项。紧急付款和零采须在原业务号办理三岗授权。其他事项登记时上传截图，按配置期限补登需求说明。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            loading={m.isPending}
-            disabled={!title.trim() || cents === null || reason.trim().length < 2 || !a || !b || a === b || !shot}
-            onClick={() => m.mutate()}
-            data-testid="gf-special-submit"
-          >
-            登记
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          variant="secondary"
+          loading={m.isPending}
+          disabled={!title.trim() || cents === null || reason.trim().length < 2 || !a || !b || a === b || !shot}
+          onClick={() => m.mutate()}
+          data-testid="gf-special-submit"
+        >
+          登记
+        </DialogActions>
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">

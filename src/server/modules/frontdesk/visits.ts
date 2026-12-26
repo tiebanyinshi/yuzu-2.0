@@ -54,6 +54,7 @@ import {
 import { assertAfterVisits, assertFreeAt, assertNotReused, backfillDetail, backfillMarkSql, BackfillInput, normalizeMark, recordBackfill, resolveBackfill } from './backfill';
 import { locateCheckin, locateGone } from '../locations';
 import { loadSettings } from '../settings';
+import { previewLots } from '../wallet-lots';
 import { getCheckout } from './checkout';
 import { getRefund } from './refunds';
 import { getStay } from '../rooms';
@@ -1229,6 +1230,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   const lastCheckout = checkouts.at(-1);
   // 收银台改版 ⑦：谁挂的会员、消费密码状态、代付（member-attach-read.ts）
   const { payPin, ...memberExtras } = await visitMemberExtras(db, timezone, v);
+  // 储值按每笔充值分批的（docs/WALLET_LOTS.md）：带上各批余额，收押金、预付从储值扣时按批预览；没启用时不带
+  const lots = member && v.status === 'open' ? await previewLots(db, timezone, member.id) : null;
   return {
     id: v.id,
     visitNo: v.visitNo,
@@ -1254,7 +1257,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
       serviceStatus: v.tagServiceStatus,
       serviceNote: v.tagServiceNote,
     },
-    member: member ? { ...member, ...(payPin ? { payPin } : {}) } : null,
+    member: member ? { ...member, ...(lots ? { lots } : {}), ...(payPin ? { payPin } : {}) } : null,
     memberGrade,
     vipOverrideByName: v.vipOverrideByName,
     backfill,
@@ -1369,12 +1372,15 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
   }
   // 房态点单（回测整改 P07）：编号记在那次来访上；只说生效了、记在哪次来访（与点单页的查回一样不给整张账单）
   if (row.opType === 'room_order_water' || row.opType === 'room_order_fruit') return { found: true as const, type: 'room_order' as const, visitId: Number(row.refId) };
-  // 技师停牌、复牌、休假（8.0.8）：编号记在那位技师上
-  if (row.opType === 'technician_state') return { found: true as const, type: 'technician_state' as const, technicianId: Number(row.refId) };
-  // 桌台动作（8.1.15）：清台、维修、恢复、并台、拆台——查回编号记下的那一条桌台记录
+  // 技师停牌、复牌、休假（8.0.8），手机端接钟、起钟、下钟：编号记在那位技师上；以前手机端记过钟单号的旧行分不清，给空（#976）
+  if (row.opType === 'technician_state') {
+    const { technicianOfOp } = await import('../clockroom-queue');
+    return { found: true as const, type: 'technician_state' as const, technicianId: await technicianOfOp(db, key) };
+  }
+  // 桌台动作（8.1.15）：清台、维修、恢复、并台、拆台——查回编号记下的那一条桌台记录；平板改人数、换手牌查回那次开台的桌（#661）
   if (row.opType === 'table_state' || row.opType === 'table_merge') {
     const { tableActionOf } = await import('../tables-v8115');
-    return { found: true as const, type: row.opType as 'table_state' | 'table_merge', action: await tableActionOf(db, row.refId) };
+    return { found: true as const, type: row.opType as 'table_state' | 'table_merge', action: await tableActionOf(db, key, row.refId) };
   }
   // 房态中心的房间动作（8.1.16）：查回编号记下的那一条房间事件
   if (row.opType === 'space_state' || row.opType === 'space_dispatch') {

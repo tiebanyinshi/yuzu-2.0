@@ -8,7 +8,7 @@
  */
 import type { CheckoutMember } from '@shared/checkout';
 import { normalizeStoreCouponCode, STORE_COUPON_CODE_PATTERN, type CheckoutCouponOption } from '@shared/coupons';
-import { splitDeduction } from '@shared/deduction';
+import { fundsOf, splitWallet } from '@shared/wallet-lots';
 import { MAX_TABLES_PER_CHECKOUT, type PendingDish, type TableCheckoutPreview, type TableSessionDetail } from '@shared/dining';
 import type { ReturnableSession } from '@shared/dining-v8224';
 import { formatYuan } from '@shared/money';
@@ -46,7 +46,7 @@ async function payBy(c: FlowCtx, pick: string, amount: number, members: readonly
   }
   const m = members.find((x) => `wallet:${x.id}` === pick);
   if (!m) return null;
-  const split = splitDeduction(amount, { principal: m.principalBalance, bonus: m.bonusBalance }, c.deductionRule);
+  const split = splitWallet(amount, fundsOf(m), c.deductionRule);
   if (!split.ok) return (c.say(`${m.name} 储值不够`, `还差 ${formatYuan(split.shortfall)}：换一种方式，或用组合收款`, t.id, 'error'), null);
   if (m.spendQuota && amount > m.spendQuota.remaining) {
     return (c.say(`超过 ${m.name} 今天的储值额度`, `剩余 ${formatYuan(m.spendQuota.remaining)}：其余请用别的方式付（组合收款）`, t.id, 'error'), null);

@@ -2,6 +2,7 @@
 // 导览换层、输入框里敲的是什么（技师号、音量、秒数、楼层），以及这台电脑记住看哪块屏。
 // 候钟大屏的分列、倒计时、字幕、播报在 shared/waiting-screen.ts（技师第 2 批）。
 // 不依赖 React，单元用例 tests/frontline-screens.test.ts。
+import { readPref, savePref } from './devicePref';
 import type { BoardSession, BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { prepText } from '@shared/clockroom';
 import type { GuideFloor } from '@shared/guide';
@@ -24,26 +25,11 @@ export const LATE_MINUTES = 5;
 
 const SCREEN_STORE = 'yuzu.frontline.screens.screen';
 
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-function write(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    /* 存不了就只在这次打开时有效 */
-  }
-}
-
 export const loadScreen = (): ScreenId => {
-  const v = read(SCREEN_STORE);
+  const v = readPref(SCREEN_STORE);
   return v === 'rest' || v === 'guide' ? v : 'call';
 };
-export const saveScreen = (s: ScreenId) => write(SCREEN_STORE, s);
+export const saveScreen = (s: ScreenId) => savePref(SCREEN_STORE, s);
 
 /** 看得到的屏里，从 cur 往后（往前）挪一块 */
 export function stepScreen(list: readonly ScreenId[], cur: ScreenId, delta: number): ScreenId {

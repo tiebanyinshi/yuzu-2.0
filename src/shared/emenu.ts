@@ -443,7 +443,8 @@ export interface EmenuSpecView {
   opensAt?: number;
 }
 
-export interface EmenuDishView {
+/** 菜名、单位、介绍这些文字（中英文） */
+interface EmenuDishText {
   id: number;
   name: string;
   nameEn: string;
@@ -456,6 +457,9 @@ export interface EmenuDishView {
   descriptionEn: string;
   attrsEn: string[];
   unitEn: string;
+}
+
+export interface EmenuDishView extends EmenuDishText {
   imageUrl: string | null;
   detailUrl: string | null;
   specs: EmenuSpecView[];
@@ -688,20 +692,11 @@ export interface EmenuItemOption {
   salePeriods: import('./menu-rules').SalePeriod[] | null;
   /** 没按餐段卖时的售卖时段（空为全天） */
   saleWindows: import('./dining-v8139').DishWindow[];
+  /** 英文还缺哪几项（MU14，dishEnglishGaps）：不齐的不能选进版面（MU13、MU44）；升级前的服务端没有这一项 */
+  englishGaps?: string[];
 }
 
-export interface EmenuDishAdmin {
-  id: number;
-  name: string;
-  nameEn: string;
-  tagline: string;
-  description: string;
-  attrs: string[];
-  unit: string;
-  taglineEn: string;
-  descriptionEn: string;
-  attrsEn: string[];
-  unitEn: string;
+export interface EmenuDishAdmin extends EmenuDishText {
   imageId: number | null;
   detailImageId: number | null;
   active: boolean;

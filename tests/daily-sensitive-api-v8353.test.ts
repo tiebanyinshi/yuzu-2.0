@@ -12,6 +12,7 @@ import type { VisitDetail } from '../src/shared/frontdesk';
 import { runDailySensitiveNotice } from '../src/server/modules/daily-sensitive-notice';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let day = '';
@@ -44,8 +45,7 @@ beforeAll(async () => {
   await mk('techoff', 'tech.staff', false);
   // 一笔单项打折（九折，少收 ¥10.00），原因里带手机号
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'E', from: 1, to: 3, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '日报茶点', category: '饮品', price: 10000 });
-  const itemId = a.body.items.find((i: { name: string }) => i.name === '日报茶点').id as number;
+  const itemId = await addItem(ctx, { name: '日报茶点', category: '饮品', price: 10000 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
   const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'E001', zone: 'male' }] });
   expect(v.status, JSON.stringify(v.body)).toBe(201);

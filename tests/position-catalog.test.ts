@@ -193,8 +193,52 @@ test('岗位职权数据（P04）', async ({ step }) => {
         // 1072（店主 2026-12-22 断点 1 方案 A）：维护技师名册与排班休假审批（technician.manage）纳入总经办与保健部负责人
         'gmo',
         'wellness.lead',
+        // 1099（店主 2026-12-25 DA3）：财务部负责人管物品分类，外联部负责人与员工建 SKU 与供应商
+        'finance.lead',
+        'outreach.lead',
+        'outreach.staff',
+        // 1101（店主 2026-12-25 DA9、DA24）：总经办、财务部负责人看全部部门的使用成本，外联部负责人去掉「看成本」
+        'finance.lead',
+        'gmo',
+        'outreach.lead',
+        // 1112（店主 2026-12-25「库管要管入库价格呀」）：「看、核对入库价格」给库管与总经办；库管岗位照旧不记日志（699 回滚要删它）
+        'gmo',
+        // 1119（店主 2026-12-25 DA18）：「提部门采购需求单」给有小仓的部门负责人与员工，原来就有的（人力行政部、餐饮、出品、工程负责人）不记
+        'dining.staff',
+        'eng.staff',
+        'ent.lead',
+        'ent.staff',
+        'female.lead',
+        'female.staff',
+        'finance.lead',
+        'finance.staff',
+        'front.lead',
+        'front.staff',
+        'kangmei.lead',
+        'kangmei.staff',
+        'kitchen.staff',
+        'male.lead',
+        'male.staff',
+        'outreach.lead',
+        'outreach.staff',
+        'vip.lead',
+        'vip.staff',
+        'wellness.lead',
+        'wellness.staff',
+        // 1131（店主 2026-12-25 退储值审批，CZT7）：「核对退储值」给财务部负责人与员工；「批准退储值申请」只有店主，不记
+        'finance.lead',
+        'finance.staff',
       ].map((k) => ['suggestions', k]),
     );
+    expect(
+      rows
+        .filter((r) => r.permission.startsWith('memberRefund.'))
+        .map((r) => [r.positionKey, r.permission])
+        .sort(),
+    ).toEqual([
+      ['finance.lead', 'memberRefund.review'],
+      ['finance.staff', 'memberRefund.review'],
+    ]);
     // 1072：technician.manage 默认给总经办与保健部负责人，保健部员工没有
     expect(
       rows

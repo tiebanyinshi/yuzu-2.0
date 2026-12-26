@@ -11,11 +11,14 @@ import { cn, formatTime } from '../../lib/utils';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { Money } from '../../components/Money';
 import { Badge, Kbd } from '../../components/ui';
+import { OffSaleHint } from '../dining/DishBlockedNotice';
 import { methodOptionsOf } from '../dining/DishOptionsDialog';
 import { partsText, pickedMethods } from '@shared/dishes';
 import { PartTicketsLine } from '../dining/KitchenParts';
 import { CUP_STATE_LABELS, cupRows, STATE_LABELS, ticketClock, type BarPart, type BarTicket, type TicketState } from './barDeskModel';
-import { FLAG_LABELS, FLAGS, unitOf, whoOf, type BarOrder, type CartLine, type Picking } from './barDeskOrder';
+import { unitOf, whoOf, type BarOrder, type CartLine } from './barDeskOrder';
+import { FLAG_LABELS, FLAGS } from './orderDeskCart';
+import type { Picking } from './orderDeskPick';
 
 /** 一个动作按钮（卡片上、右栏、单下面）：键、名字；soon = 暂未开放（照样能点，点了提示）；off = 灰着写原因 */
 export type BarAct = { key: string; name: string; run: () => void; soon?: boolean; off?: string | false; main?: boolean };
@@ -448,6 +451,7 @@ export function MenuGrid({ ord, onAdd }: { ord: BarOrder; onAdd: (d: MenuDish) =
             );
           })}
         </div>
+        <OffSaleHint dish={ord.hit} from="吧台" newTab />
         {!list.length && (
           <p className="px-2 py-6 text-center text-[13px] text-ink-3">{ord.searching ? `没有对得上「${ord.word}」的饮品` : ord.menu.data ? `${ord.outletLabel}这一类现在没有能卖的` : '正在取菜单…'}</p>
         )}

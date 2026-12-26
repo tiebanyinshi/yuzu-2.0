@@ -3,9 +3,12 @@
 // 在「已停用」里列；列表只列在用的，菜品理顺 LS13，店主 2026-12-13）。
 // 服务端的规矩（对接了价目表的不能在这里删、再删不重复记、审计）见 tests/catalog-items-delete.test.ts。
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { diningTest } from './dining-setup';
 import { passPortal } from './portal';
 
+// 「菜在菜品管理」那句点过去要餐饮功能开着
+const test = diningTest();
 const RUN = Date.now().toString(36).slice(-5).toUpperCase();
 const NAME = `删改试菜 ${RUN}`;
 
@@ -30,6 +33,13 @@ test.describe('消费项目：搜索、删除与恢复（店主 2026-12-11）', 
     await expect(list).toBeVisible();
     // 菜品理顺第 3b 批（LS1）：菜不在这里列，写明去菜品管理
     await expect(page.getByTestId('catalog-items-dishes-moved')).toContainText('餐饮 → 菜品管理');
+    // 点过去能一下回来（菜品 SKU 表第 3.1 节，与别处的「去菜品管理改」同一个部件）
+    await page.getByTestId('catalog-items-dishes-moved').getByTestId('dish-manage-link').click();
+    await expect(page).toHaveURL(/\/admin\/dining\/dishes\?/);
+    await expect(page.getByTestId('dishes-jump-back')).toHaveText('← 回到消费项目');
+    await page.getByTestId('dishes-jump-back').click();
+    await expect(page).toHaveURL(/\/admin\/catalog\/?/);
+    await expect(list).toBeVisible();
     // 搜索：按名称里的一段；搜不到的给「清除搜索」
     await page.getByTestId('catalog-items-search').fill('不存在的项目名');
     await expect(list).toContainText('没有符合的项目');

@@ -18,6 +18,8 @@ import {
   skuPrefixOf,
   type ProductChangeAction,
   type ProductSyncResult,
+  type LibraryCategory,
+  type LibraryProduct,
 } from '@shared/product-library';
 import type { Sql, Tx } from '../../db';
 import { unprocessable } from '../../lib/errors';
@@ -30,44 +32,20 @@ export const lockLibrary = async (tx: Tx): Promise<void> => {
   await tx`SELECT pg_advisory_xact_lock(hashtextextended('product_library', 0))`;
 };
 
-export interface CategoryRow {
-  id: number;
-  code: string;
-  parentId: number | null;
-  level: number;
-  prefix: string;
-  name: string;
-  active: boolean;
-  builtin: boolean;
-  counterKey: string | null;
-  lastChildNo: number;
-  version: number;
-}
+export type CategoryRow = Omit<LibraryCategory, 'note' | 'sortOrder'> & { counterKey: string | null; lastChildNo: number };
 
-export interface SkuRow {
-  id: number;
-  sourceKind: string;
-  sourceKey: string;
-  skuCode: string | null;
-  codeOrigin: 'price' | 'library' | null;
-  categoryId: number | null;
-  categoryLocked: boolean;
-  name: string;
-  formerCodes: string[];
-  gone: boolean;
-  version: number;
-}
+/** 商品库的一行；规格、价格、在不在用以来源档案为准，不在这张表里 */
+export type LibrarySku = Omit<LibraryProduct, 'spec' | 'priceText' | 'prices' | 'clock' | 'active' | 'link'>;
+export type SkuRow = Omit<LibrarySku, 'note'>;
 
 export async function loadCategoryRows(db: Sql | Tx): Promise<CategoryRow[]> {
-  const rows = await db<CategoryRow[]>`
+  return db<CategoryRow[]>`
     SELECT id, code, parent_id, level, prefix, name, active, builtin, counter_key, last_child_no, version FROM product_categories ORDER BY code`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), parentId: r.parentId === null ? null : Number(r.parentId) }));
 }
 
 async function loadSkuRows(db: Sql | Tx): Promise<SkuRow[]> {
-  const rows = await db<SkuRow[]>`
+  return db<SkuRow[]>`
     SELECT id, source_kind, source_key, sku_code, code_origin, category_id, category_locked, name, former_codes, gone, version FROM product_skus ORDER BY id`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), categoryId: r.categoryId === null ? null : Number(r.categoryId) }));
 }
 
 /**

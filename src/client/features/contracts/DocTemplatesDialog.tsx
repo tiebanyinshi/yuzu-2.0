@@ -6,7 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { CONTRACT_CATEGORIES, CONTRACT_CATEGORY_LABELS, type ContractCategory } from '@shared/contracts';
 import { BUILTIN_TEMPLATE_FIELDS, type ContractTemplate, type TemplateClause, type TemplateField } from '@shared/contract-templates';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
@@ -14,6 +14,8 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, IconButton, Input, Notice, Select, Skeleton, Textarea } from '../../components/ui';
 import { LoadFailed } from '../../components/LoadFailed';
 import { docTemplatesKey, useDocTemplates } from './TemplateSection';
+import { DialogActions, ValueOptions, TextField, CheckLine } from '../inventory/formParts';
+import { useRun } from '../inventory/useRun';
 
 export function DocTemplatesDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const can = useCan();
@@ -32,10 +34,7 @@ export function DocTemplatesDialog({ open, onClose }: { open: boolean; onClose: 
         width="max-w-3xl"
         footer={
           <>
-            <label className="mr-auto flex items-center gap-2 text-[13px] text-ink-2">
-              <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />
-              显示停用的旧版
-            </label>
+            <CheckLine checked={showRetired} onChange={setShowRetired} className="mr-auto flex items-center gap-2 text-[13px] text-ink-2" label="显示停用的旧版" />
             {manage && (
               <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="doc-template-new">
                 新建模板
@@ -92,8 +91,7 @@ function TemplateEditor({ editing, onClose }: { editing: ContractTemplate | 'new
   const [body, setBody] = useState('');
   const [fields, setFields] = useState<TemplateField[]>([]);
   const [clauses, setClauses] = useState<TemplateClause[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   if (editing !== last) {
     setLast(editing);
     setName(t?.name ?? '');
@@ -106,52 +104,30 @@ function TemplateEditor({ editing, onClose }: { editing: ContractTemplate | 'new
     setClauses(t?.clauses ?? []);
     setError(null);
   }
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const payload = { name: name.trim(), category, body, fields, clauses };
       if (t) await api.post(`/api/erp/contracts/doc-templates/${t.id}/revise`, payload);
       else await api.post('/api/erp/contracts/doc-templates', payload);
       await qc.invalidateQueries({ queryKey: docTemplatesKey });
       toast({ tone: 'success', title: t ? `已存成第 ${t.version + 1} 版` : '模板已建好' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open={!!editing}
       onClose={busy ? () => {} : onClose}
       title={t ? `改「${t.name}」（存成第 ${t.version + 1} 版）` : '新建合同模板'}
       width="max-w-4xl"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!name.trim() || !body.trim()} onClick={() => void save()} data-testid="doc-template-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!name.trim() || !body.trim()} onConfirm={save} testId="doc-template-save" confirmLabel="保存" />}
     >
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem]">
         <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="模板名称" htmlFor="dt-name">
-              <Input id="dt-name" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} className="h-10" data-testid="dt-name" />
-            </Field>
+            <TextField label="模板名称" id="dt-name" value={name} onValue={setName} maxLength={40} className="h-10" data-testid="dt-name" />
             <Field label="合同类型" htmlFor="dt-cat">
               <Select id="dt-cat" value={category} onChange={(e) => setCategory(e.target.value as ContractCategory)}>
-                {CONTRACT_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {CONTRACT_CATEGORY_LABELS[c]}
-                  </option>
-                ))}
+                <ValueOptions values={CONTRACT_CATEGORIES} labels={CONTRACT_CATEGORY_LABELS} />
               </Select>
             </Field>
           </div>

@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Download, RefreshCw, Search } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
 import { formatYuan } from '@shared/money';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { matchesTechnician } from '@shared/technician-admin';
@@ -33,6 +33,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useActiveSubTab } from '../../components/SubNav';
 import { Badge, Button, Card, Input, Segmented, Skeleton } from '../../components/ui';
 import { DurationAdjustPanel } from './DurationAdjustPanel';
+import { TechnicianSearch } from './TechnicianSearch';
 
 type Range = PerformancePreset | 'custom';
 
@@ -119,19 +120,7 @@ export function PerformanceTab() {
               <Input type="date" value={custom.to} max={today} onChange={(e) => setCustom({ ...custom, to: e.target.value })} className="h-10 w-[150px]" aria-label="结束日期" data-testid="perf-to" />
             </span>
           )}
-          <div className="relative min-w-0 flex-1 basis-52">
-            <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
-            <Input
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder="搜姓名、工号、花名，或拼音首字母"
-              aria-label="搜索技师"
-              className="pl-10"
-              maxLength={20}
-              inputMode="search"
-              data-testid="perf-search"
-            />
-          </div>
+          <TechnicianSearch value={text} onChange={setText} className="min-w-0 flex-1 basis-52" testId="perf-search" />
           <Button
             variant="secondary"
             icon={<RefreshCw className={cn('size-4', q.isFetching && 'animate-spin')} />}

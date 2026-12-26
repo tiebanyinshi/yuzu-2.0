@@ -8,11 +8,12 @@ import { Coins } from 'lucide-react';
 import { formatYuan } from '@shared/money';
 import { formatPayslipValue, monthLabel, type PayrollTechCommissionMatched, type PayrollTechCommissionPreview, type PayrollTechCommissionPullResult } from '@shared/oa-payroll';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Notice, Options, Select, Skeleton } from '../../components/ui';
 
 export function PayrollTechCommissionDialog({ batchId, month, title, onClose, onPulled }: { batchId: number; month: string; title: string; onClose: () => void; onPulled: () => void }) {
   const toast = useToast();
@@ -22,7 +23,7 @@ export function PayrollTechCommissionDialog({ batchId, month, title, onClose, on
   });
   const [pickedFieldKey, setPickedFieldKey] = useState<string | null>(null);
   const [overwriteNonEmpty, setOverwriteNonEmpty] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit: run } = useSubmit((e) => toast({ tone: 'error', title: '拉取没有办成', body: errorMessage(e) }));
 
   const preview = q.data;
   const fieldKey = pickedFieldKey ?? preview?.recommendedFieldKey ?? preview?.moneyFields[0]?.key ?? '';
@@ -30,8 +31,7 @@ export function PayrollTechCommissionDialog({ batchId, month, title, onClose, on
 
   const submit = async () => {
     if (!fieldKey || !preview) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       const res = await api.post<PayrollTechCommissionPullResult>(`/api/oa/payroll/batches/${batchId}/tech-commission/pull`, {
         fieldKey,
         overwriteNonEmpty,
@@ -45,11 +45,7 @@ export function PayrollTechCommissionDialog({ batchId, month, title, onClose, on
       });
       onPulled();
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: '拉取没有办成', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const columns: DataColumn<PayrollTechCommissionMatched>[] = [
@@ -132,12 +128,7 @@ export function PayrollTechCommissionDialog({ batchId, month, title, onClose, on
                 <p className="text-[13px] font-semibold text-clay">当前工资表模板里没有「金额」类型的字段，无法写入。</p>
               ) : (
                 <Select value={fieldKey} onChange={(e) => setPickedFieldKey(e.target.value)} data-testid="payroll-pull-field">
-                  {preview.moneyFields.map((f) => (
-                    <option key={f.key} value={f.key}>
-                      {f.label}
-                      {f.net ? '（实发列）' : ''}
-                    </option>
-                  ))}
+                  <Options of={preview.moneyFields} value={(f) => f.key} label={(f) => `${f.label}${f.net ? '（实发列）' : ''}`} />
                 </Select>
               )}
             </Field>

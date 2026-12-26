@@ -11,7 +11,8 @@ import { ScanFace } from 'lucide-react';
 import { FACE_STATUS_LABELS, type FaceEnrollSaved, type MyFace } from '@shared/oa';
 import { FACE_CONSENT_KIND_LABELS, type FaceConsentKind, type FaceConsentState } from '@shared/oa-face';
 import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { formatDate, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
@@ -34,8 +35,7 @@ export function FacePage() {
   const pending = useErpRecorded(['oa_face_enroll']).filter(mine);
   const [capture, setCapture] = useState<FaceCaptureDone | null>(null);
   const [noCamera, setNoCamera] = useState(() => !liveCameraSupported());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit: run } = useSubmit();
   const ready = !!capture && !capture.result.blocked;
 
   const submit = async () => {
@@ -43,29 +43,24 @@ export function FacePage() {
       setError('上一次提交结果待确认：请先在页面上方查回、按原内容重新提交或作废');
       return;
     }
-    setBusy(true);
-    setError(null);
-    try {
-      const key = uuid();
-      await sendErpOp<FaceEnrollSaved>({
-        key,
-        type: 'oa_face_enroll',
-        url: '/api/oa/face/enroll',
-        body: { clientKey: key, captureId: capture!.challengeId, consentVersion: consentQ.data?.version },
-        summary: '人脸录入',
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: '已提交，等人事审核' });
-      setCapture(null);
-      void qc.invalidateQueries({ queryKey: FACE_KEY });
-    } catch (e) {
-      if (e instanceof UncertainError) toast({ tone: 'info', title: '提交结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
-      else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    await run(
+      async () => {
+        const key = uuid();
+        await sendErpOp<FaceEnrollSaved>({
+          key,
+          type: 'oa_face_enroll',
+          url: '/api/oa/face/enroll',
+          body: { clientKey: key, captureId: capture!.challengeId, consentVersion: consentQ.data?.version },
+          summary: '人脸录入',
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        toast({ tone: 'success', title: '已提交，等人事审核' });
+        setCapture(null);
+        void qc.invalidateQueries({ queryKey: FACE_KEY });
+      },
+      () => toast({ tone: 'info', title: '提交结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' }),
+    );
   };
 
   const data = q.data;
@@ -146,24 +141,16 @@ export function FacePage() {
 function ConsentCard({ state, onChanged }: { state: FaceConsentState; onChanged: () => void }) {
   const qc = useQueryClient();
   const [checked, setChecked] = useState(false);
-  const [busy, setBusy] = useState<FaceConsentKind | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, submit } = useKeyedSubmit<FaceConsentKind>((e) => (e instanceof UncertainError ? '没收到结果：刷新页面看是不是已经记上了' : errorMessage(e)));
   const [confirmRevoke, setConfirmRevoke] = useState(false);
-  const send = async (kind: FaceConsentKind) => {
-    setBusy(kind);
-    setError(null);
-    try {
+  const send = (kind: FaceConsentKind) =>
+    submit(kind, async () => {
       // 按结果幂等：没收到结果的再点一次就行
       const next = await api.post<FaceConsentState>('/api/oa/face/consent', { kind, version: state.version });
       qc.setQueryData(CONSENT_KEY, next);
       setConfirmRevoke(false);
       onChanged();
-    } catch (e) {
-      setError(e instanceof UncertainError ? '没收到结果：刷新页面看是不是已经记上了' : errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
   if (state.agreed) {
     return (
       <Card className="space-y-2 p-5" data-testid="face-consent">

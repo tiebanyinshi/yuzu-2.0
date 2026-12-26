@@ -13,6 +13,7 @@ import { buildApp } from '../src/server/app';
 import { makeMemberCode } from '../src/server/modules/mp/member';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, postCheckout } from './desk-kit';
 
 const SECRET = 'test-code-secret-cx60-0123456789abcdef-01';
 let ctx: TestContext;
@@ -22,19 +23,11 @@ let clerk2: string;
 let tagNo = 0;
 let cardNo = 0;
 
-const enter = async (memberId: number | null = null) => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: [{ tagCode: `M${String(tagNo).padStart(3, '0')}`, zone: 'male', memberId }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async (memberId: number | null = null) => (await checkinTag(ctx, seqTag('M', ++tagNo), { memberId })).id;
 const visitOf = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body;
 const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
 const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], cookie = ctx.clerk, extra: Record<string, unknown> = {}) =>
-  api(ctx.app, cookie, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments, ...extra });
+  postCheckout(ctx, visitIds, expectedTotal, payments, extra, cookie);
 /** 会员发一张在用的卡（卡只认人，直接写库） */
 const giveCard = async (memberId: number) => {
   cardNo += 1;

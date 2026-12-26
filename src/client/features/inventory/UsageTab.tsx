@@ -15,11 +15,14 @@ import { STOCK_USAGE_KIND_LABELS, type ItemRecipe, type StockUsageOverview } fro
 import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
+import { DishManageLink } from '../../components/DishManageLink';
 import { EmptyState } from '../../components/EmptyState';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { useMaterials, useWarehouses } from './queries';
+import { RowOptions, TextField } from './formParts';
+import { useRun } from './useRun';
 
 const recipesKey = ['inv', 'recipes'] as const;
 const usageKey = ['inv', 'usage'] as const;
@@ -56,21 +59,13 @@ export function UsageRulesCard({ rules, onSaved }: { rules?: StockUsageOverview[
           <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-3">
             零售从
             <Select fullWidth={false} className="h-9" value={r.saleWarehouseId} onChange={(e) => void saveRules({ saleWarehouseId: Number(e.target.value) })} data-testid="usage-sale-warehouse">
-              {active.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
+              <RowOptions rows={active} />
             </Select>
           </label>
           <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-3">
             配方从
             <Select fullWidth={false} className="h-9" value={r.recipeWarehouseId} onChange={(e) => void saveRules({ recipeWarehouseId: Number(e.target.value) })} data-testid="usage-recipe-warehouse">
-              {active.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
+              <RowOptions rows={active} />
             </Select>
           </label>
           <Button size="sm" variant="secondary" onClick={() => void saveRules({ enabled: !r.enabled })} data-testid="usage-toggle">
@@ -92,7 +87,7 @@ export function UsageTab() {
   const [editing, setEditing] = useState<ItemRecipe | null>(null);
   const [keyword, setKeyword] = useState('');
   const [onlySet, setOnlySet] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { run, busy } = useRun({ toastErrors: true });
   const refresh = async () => {
     await Promise.all([qc.invalidateQueries({ queryKey: recipesKey }), qc.invalidateQueries({ queryKey: usageKey })]);
   };
@@ -104,21 +99,15 @@ export function UsageTab() {
   const setCount = (recipes.data ?? []).filter((r) => r.version > 0).length;
   const whName = (id: number | null) => (id === null ? '按默认' : (warehouses.data?.find((w) => w.id === id)?.name ?? `仓 ${id}`));
 
-  const runNow = async () => {
-    setBusy(true);
-    try {
+  const runNow = () =>
+    run(async () => {
       // pendingAfter：跑完还剩几笔没扣（含库存不够留着的）。每分钟的任务刚好在跑时服务端等它跑完，
       // 那边已经扣掉的这一次就是 0 张——写「没有待扣的了」，不写成「没有要扣的」让人以为没扣
       const r = await api.post<{ docs: number; lines: number; blocked: number; pendingAfter?: number }>('/api/inventory/usage/run');
       const title = r.docs ? `开了 ${r.docs} 张耗用单（${r.lines} 样物料）` : r.pendingAfter === 0 ? '没有待扣的了' : '这一次没有能扣的';
       toast({ tone: r.docs ? 'success' : 'info', title, body: r.blocked ? `${r.blocked} 样库存不够，先留着` : undefined });
       await refresh();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const u = usage.data;
   return (
     <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 md:px-7" data-testid="usage-tab">
@@ -194,6 +183,7 @@ export function UsageTab() {
                     <span className="text-[12px] font-normal text-ink-3">
                       {r.category} · {formatYuan(r.price)}
                     </span>
+                    {r.kitchen && <DishManageLink from="用料与扣料" dish={r.itemId} />}
                     {!r.active && <Badge>已停用</Badge>}
                     {r.version > 0 && <Badge tone="lake">{r.kitchen ? '出品时扣' : '结账时扣'}</Badge>}
                   </span>
@@ -277,13 +267,11 @@ function RecipeDialog({ recipe, onClose, onDone }: { recipe: ItemRecipe; onClose
   );
   const [warehouseId, setWarehouseId] = useState<number | ''>(recipe.warehouseId ?? '');
   const [note, setNote] = useState(recipe.note);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy: saving, error, setError } = useRun();
   const usable = (materials.data ?? []).filter((m) => m.active && m.tracked);
   const set = (key: number, patch: Partial<DraftLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
   const submit = async (clear = false) => {
-    setError(null);
     const body: { materialId: number; qtyMilli: number; lossBp: number }[] = [];
     if (!clear) {
       for (const l of lines) {
@@ -298,17 +286,12 @@ function RecipeDialog({ recipe, onClose, onDone }: { recipe: ItemRecipe; onClose
       if (body.length === 0) return setError('请至少选一样物料');
       if (new Set(body.map((b) => b.materialId)).size !== body.length) return setError('同一样物料只能出现一次');
     }
-    setSaving(true);
-    try {
+    await run(async () => {
       await api.put(`/api/inventory/recipes/${recipe.itemId}`, { expectedVersion: recipe.version, warehouseId: warehouseId === '' ? null : warehouseId, note: note.trim(), lines: body });
       toast({ tone: 'success', title: clear ? '已停用用料' : '用料已保存', body: recipe.itemName });
       await onDone();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (
@@ -394,18 +377,10 @@ function RecipeDialog({ recipe, onClose, onDone }: { recipe: ItemRecipe; onClose
           <Field label="从哪个仓扣" htmlFor="recipe-wh" hint="不选就按上面的默认仓">
             <Select id="recipe-wh" value={warehouseId} onChange={(e) => setWarehouseId(e.target.value === '' ? '' : Number(e.target.value))} data-testid="recipe-warehouse">
               <option value="">按默认</option>
-              {(warehouses.data ?? [])
-                .filter((w) => w.active)
-                .map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
+              <RowOptions rows={(warehouses.data ?? []).filter((w) => w.active)} />
             </Select>
           </Field>
-          <Field label="备注" htmlFor="recipe-note">
-            <Input id="recipe-note" value={note} maxLength={100} onChange={(e) => setNote(e.target.value)} />
-          </Field>
+          <TextField label="备注" id="recipe-note" value={note} onValue={setNote} maxLength={100} />
         </div>
         <p className="text-[12.5px] text-ink-3">改用料只管以后的结账与出品；已经扣过的不回头改。实际扣 = 一份用量 × 份数 ×（1 + 损耗率），按物料的小数位向上取整。</p>
         {error && <Notice tone="error" title={error} />}

@@ -4,6 +4,7 @@ import type { LedgerRow } from '@shared/types';
 import { cn, formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Badge, Button } from '../../components/ui';
+import { InvoiceMarkBadge } from '../sales-invoices/InvoiceMarkBadge';
 import { InvoiceRequestButton } from '../sales-invoices/InvoiceRequest';
 import { CheckoutNoLink } from '../ledger/CheckoutNoLink';
 
@@ -15,6 +16,7 @@ export const ENTRY_META = {
   opening: { label: '期初导入', icon: ArchiveRestore, tone: 'bg-pine-tint text-pine' },
   opening_void: { label: '期初作废', icon: ArchiveX, tone: 'bg-clay-soft text-clay' },
   refund: { label: '储值退回', icon: HandCoins, tone: 'bg-clay-soft text-clay' },
+  refund_settle: { label: '退款结清转收入', icon: HandCoins, tone: 'bg-paper-2 text-ink-3' },
   merge_out: { label: '合并转出', icon: Combine, tone: 'bg-paper-2 text-ink-3' },
   merge_in: { label: '合并转入', icon: Combine, tone: 'bg-pine-tint text-pine' },
 } as const satisfies Record<EntryType, { label: string; icon: unknown; tone: string }>;
@@ -56,6 +58,7 @@ export function ActivityRow({
           </span>
           {reversed && <Badge tone="clay">已撤销</Badge>}
           {crossDay && <Badge tone="ember">跨日撤销</Badge>}
+          <InvoiceMarkBadge mark={row.invoice} />
           {showMember && <span className="text-[13px] font-semibold text-ink-2">{row.memberName}</span>}
         </div>
         <p className="num mt-0.5 truncate text-[12.5px] text-ink-3">

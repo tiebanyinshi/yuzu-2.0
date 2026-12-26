@@ -98,7 +98,7 @@
 - 汤崎 WCP 小程序「通讯录」的部门负责人来自 `/api/oa/directory` 的 `headId`，算法是 OA 组织架构 `loadOrg` 的 `head`：组织架构里给这个部门**指定的在职主管**；没指定的，按本部门在职的「负责人」岗位里最早建的；总经办是总经办岗位。差评评查原来另写了一段一样口径的 SQL，2026-12-14 改成直接调 `loadOrg`（经 `modules/oa/index.ts` 导出），两边不会再各算各的。
 - 登记、转发、评查、批量闭环抄送时照旧**每次现查**负责人；在 WCP 后台换了主管，下一次抄送就给新的人，已经发出的抄送记录不改。
 - `GET /api/cs-reviews/departments` 与差评详情多给负责人的工号、是不是组织架构里指定的（`designated`）、绑没绑汤崎 WCP 小程序（`wcp`，看 `staffmp_bindings` 里没解绑的）。登记表单、详情里照这个写「会抄送给谁、在哪收得到」；没绑小程序的负责人只在门户铃铛里收得到。
-- 抄送通知的正文末尾加「在门户「CRM → 差评公示」打开这一条看全文与图片」：员工小程序的「通知」页现在只显示文字、不跳到差评（小程序还没有差评页面）。小程序里直接打开、回复差评要员工小程序线加页面并在白名单放行 `GET /api/cs-reviews/:id`、`POST /api/cs-reviews/:id/seen`、`POST /api/cs-reviews/:id/reply`，主线不改小程序线的目录，留给员工小程序线。
+- 抄送通知的正文末尾写明在哪打开：给部门负责人的是「请在汤崎 WCP 员工小程序「差评公示」或门户打开查看并回复整改」，给其他收件人的是「…打开查看详情」（`cs-reviews.ts` 的 `WHERE_TO_RECTIFY`、`WHERE_TO_VIEW`）。员工小程序 1.19.0（#642，v8.4.212）起有「差评公示」（`pages/cs-board`）和差评详情（`pages/cs-review`）：点「通知」里的这一条直接打开那条差评，部门负责人在小程序里就能回复整改（可带图）。员工小程序端口放行 `GET /api/cs-reviews/:id`、`POST /api/cs-reviews/:id/seen`、`POST /api/cs-reviews/:id/reply` 等员工端接口；登记、评查、转发、批量闭环、导出与开关设置不放行（`docs/STAFF_MP.md` 第 8.2 节）。这里说的是代码已支持，微信上发布到哪一版在 #941 里核。
 
 ### 8.3 店主确认：关注榜与实时动态全店都能看（2026-12-14）
 
@@ -118,4 +118,4 @@
    - 从 CRM 侧栏「会员」组移除「差评评查」和「差评公示」，挂入 WCP 应用工作台（`ADMIN_SECTIONS.csReviews`，路径 `/admin/cs-reviews/:tab?`，旧地址 `/crm/cs-reviews/:tab?` 自动跳转，`/crm/cs-board` 保留供普通员工从门户通知铃铛直达）；
    - `csReview.manage` 默认权限收敛为 **店主（`owner`）、店总（`store_manager`）、总经办（`gmo`）、大客户部负责人（`vip.lead`）与大客户部员工（`vip.staff`）**（超级管理员 `president` / `tech.*` 固定全权限，默认从 `cs.lead` / `cs.staff` 移出，后续可在后台岗位权限按需微调）。
 4. **新增应用总开关**：存于 `settings.cs_reviews_settings`（默认 `{ enabled: true }`），在 WCP 应用工作台「差评公示 → 设置」页签开关（`GET/PUT /api/admin/cs-reviews/settings`，写 `cs_reviews_settings_saved` 审计）；关闭后普通员工与员工小程序接口返回 `503 CS_REVIEWS_CLOSED` 且隐藏入口，WCP 管理端仍可进入设置页重新开启。
-5. **消息实时同步与回复改状态**：负责人打开差评（`POST /api/cs-reviews/:id/seen`）或提交整改回复（`POST /api/cs-reviews/:id/reply`，支持附带整改图片）时，同步将本人 `cs_review_recipients` 与关联 `oa_notifications` 标为已读，消息状态实时由「待回复整改」更新为「已回复 · 待复核」并回传 WCP 管理端（链接指向 `/admin/cs-reviews/review?review=:id`）。员工小程序端配套页面、实时轮询与系统版本跟随同步在员工小程序线 PR 交付。
+5. **消息实时同步与回复改状态**：负责人打开差评（`POST /api/cs-reviews/:id/seen`）或提交整改回复（`POST /api/cs-reviews/:id/reply`，支持附带整改图片）时，同步将本人 `cs_review_recipients` 与关联 `oa_notifications` 标为已读，消息状态实时由「待回复整改」更新为「已回复 · 待复核」并回传 WCP 管理端（链接指向 `/admin/cs-reviews/review?review=:id`）。员工小程序端的页面、实时轮询与系统版本跟随已在员工小程序线交付（#642，1.19.0）；跨页强制提醒弹窗与逐部门留痕见 #908（v8.5.139）。

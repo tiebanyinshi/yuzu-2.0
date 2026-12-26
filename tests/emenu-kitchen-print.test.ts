@@ -13,7 +13,8 @@ import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-p
 import { checkDevicesOnce, resumeWaitingJobs, waitForDeviceJobs } from '../src/server/modules/devices';
 import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, settleDeviceJobs as settle } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let pad: string;
@@ -24,10 +25,6 @@ const item: Record<string, number> = {};
 const visit: Record<string, number> = {};
 
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
-const settle = async () => {
-  await waitForDeviceJobs();
-  await new Promise((r) => setTimeout(r, 50));
-};
 const tabletOrder = (o: { table: string; tag?: string; lines: { itemId: number; quantity: number }[]; total: number }) =>
   api(ctx.app, pad, 'POST', '/api/emenu/orders', {
     clientKey: randomUUID(),
@@ -73,8 +70,7 @@ beforeAll(async () => {
     ['小炒肉', 5800],
     ['清蒸鱼', 8800],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '餐饮', price });
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '餐饮', price });
   }
   await mapItems(
     ctx,

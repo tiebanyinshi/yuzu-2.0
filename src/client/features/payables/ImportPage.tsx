@@ -1,21 +1,21 @@
-import { useRef, useState } from 'react';
-import { Link, Navigate } from 'react-router';
-import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
+import { useState } from 'react';
+import { Navigate } from 'react-router';
+import { CircleCheck, Download, FileSearch } from 'lucide-react';
 import { formatAmount } from '@shared/money';
 import { ERP_IMPORT_LABELS, OPENING_IMPORT_COLUMNS, SUPPLIER_IMPORT_COLUMNS, type ErpImportKind, type ErpImportPreview, type ErpImportRecord } from '@shared/purchasing';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
-import { useCan, useSession } from '../../lib/session';
-import { cn, formatDateTime, downloadCsvRows, uuid } from '../../lib/utils';
+import { api } from '../../lib/api';
+import { useCan } from '../../lib/session';
+import { cn, formatDateTime, downloadCsvRows } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
-import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Notice, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Notice, Segmented } from '../../components/ui';
 import { useErpImports, useInvalidateAll } from '../purchasing/queries';
+import { fileBody, ImportFilePicker, ImportHistory, useErpTableImport } from '../inventory/importParts';
+import { BackTitle } from '../inventory/formParts';
+import { useRun } from '../inventory/useRun';
 
 // 供应商与期初未付批量导入（#16，v0.7.12）：下载模板 → 选 CSV 或 Excel → 预览（逐行校验）→ 写入；同一个文件只能写入一次
 
@@ -39,92 +39,29 @@ function downloadTemplate(kind: Exclude<ErpImportKind, 'materials'>) {
 
 export function ImportPage() {
   const can = useCan();
-  const session = useSession();
   const toast = useToast();
   const invalidate = useInvalidateAll();
   const kinds = (['suppliers', 'opening_payables'] as const).filter((k) => (k === 'suppliers' ? can('inventory.master') : can('payable.manage')));
   const [kind, setKind] = useState<Exclude<ErpImportKind, 'materials'>>(kinds[0] ?? 'suppliers');
-  const [file, setFile] = useState<LoadedTable | null>(null);
-  const [preview, setPreview] = useState<ErpImportPreview | null>(null);
-  // 每换一次文件或导入类型就加一：晚回来的预览、文件读取对不上现在选的文件，丢掉（不能让 A 的预览配着 B 写入）
-  const selection = useRef(0);
-  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { file, preview, busy, error, reset, pending, choose, runPreview: previewWith, apply: write } = useErpTableImport<ErpImportPreview>({ types: ['erp_import'] });
   // 负责人只看导入记录、一次确认整批导入的期初未付（不能导入）
   const canApprove = can('inventory.approve');
-  // 结果待确认的导入记在本机（AGENTS.md）：查回、按原内容重新提交或作废之前，不能再写入新的一份
-  const pending = useErpPending(['erp_import']);
   const history = useErpImports(kinds.length > 0 || canApprove);
   if (kinds.length === 0 && !canApprove) return <Navigate to="/payables" replace />;
 
-  const reset = () => {
-    selection.current += 1;
-    setFile(null);
-    setPreview(null);
-    setError(null);
-  };
-  const body = () => ({ kind, fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding });
-
-  const choose = async (f: File | undefined) => {
-    reset();
-    if (!f) return;
-    const ticket = selection.current;
-    const current = () => selection.current === ticket;
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      if (current()) setFile(loaded);
-    } catch (e) {
-      if (current()) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const runPreview = async () => {
-    if (!file) return;
-    const ticket = selection.current;
-    setBusy('preview');
-    setError(null);
-    try {
-      const result = await api.post<ErpImportPreview>('/api/payables/imports/preview', body());
-      if (selection.current === ticket) setPreview(result);
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  // 每次写入用新的操作编号：先把编号和原请求（含文件内容）记在本机并读回核对，记不下就不发请求；
-  // 结果不明的那一次由页面上方按原编号查回、原样重新提交或作废——不要改了文件再导入（内容一变，同一个文件的查重就认不出来）
+  const runPreview = () => previewWith((f) => api.post<ErpImportPreview>('/api/payables/imports/preview', { kind, ...fileBody(f), encoding: f.encoding }));
   const apply = async () => {
     if (!file) return;
-    if (pending.length > 0) return setError('上一次导入结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-    const clientKey = uuid();
-    setBusy('apply');
-    setError(null);
-    try {
-      const r = await sendErpOp<{ import: ErpImportRecord; replayed: boolean }>({
-        key: clientKey,
-        type: 'erp_import',
-        url: '/api/payables/imports',
-        body: { ...body(), clientKey },
-        summary: `${ERP_IMPORT_LABELS[kind]} · ${file.fileName}${preview ? ` · ${preview.rowCount} 行` : ''}`,
-        staffName: session.staff.displayName,
-      });
-      await invalidate();
-      toast({ tone: 'success', title: r.replayed ? '这个文件之前已经导入过' : `已导入 ${r.import.rowCount} 行${ERP_IMPORT_LABELS[r.import.kind]}`, body: r.import.fileName });
-      reset();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '导入结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要改了文件再导入。' });
-        reset();
-      } else if (e instanceof ErpPendingStoreError) setError(`${e.message} 文件较大时也可以拆成几份分批导入。`);
-      else setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    await write<{ import: ErpImportRecord; replayed: boolean }>({
+      type: 'erp_import',
+      url: '/api/payables/imports',
+      body: { kind, ...fileBody(file), encoding: file.encoding },
+      summary: `${ERP_IMPORT_LABELS[kind]} · ${file.fileName}${preview ? ` · ${preview.rowCount} 行` : ''}`,
+      ok: async (r) => {
+        await invalidate();
+        toast({ tone: 'success', title: r.replayed ? '这个文件之前已经导入过' : `已导入 ${r.import.rowCount} 行${ERP_IMPORT_LABELS[r.import.kind]}`, body: r.import.fileName });
+      },
+    });
   };
 
   const t = TEMPLATES[kind];
@@ -133,14 +70,7 @@ export function ImportPage() {
     <>
       <PageHeader
         dateMode="calendar"
-        title={
-          <span className="flex items-center gap-2.5">
-            <Link to="/payables" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回货款">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            批量导入
-          </span>
-        }
+        title={<BackTitle to="/payables" back="返回货款" title="批量导入" />}
         subtitle="供应商、期初未付：先预览，有问题的整份不写入；同一个文件只能写入一次。真实数据在门店环境导入前须店主同意"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -170,19 +100,7 @@ export function ImportPage() {
               <p className="text-[12.5px] text-ink-3">
                 列：{t.columns.join('、')}。{t.hint}
               </p>
-              <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
-                <FileUp className="size-5 text-ink-3" />
-                <span className="font-semibold">{file ? `${file.fileName}（${file.encoding}）` : '选择 CSV 或 Excel 文件'}</span>
-                <input
-                  type="file"
-                  accept=".csv,.xlsx,text/csv"
-                  className="sr-only"
-                  aria-label="选择导入文件"
-                  disabled={busy === 'preview' || busy === 'apply'}
-                  onChange={(e) => void choose(e.target.files?.[0])}
-                  data-testid="import-file"
-                />
-              </label>
+              <ImportFilePicker file={file} busy={busy} onPick={choose} label="选择导入文件" csvFirst testId="import-file" />
               <div className="flex flex-wrap gap-2">
                 <Button variant="secondary" disabled={!file} loading={busy === 'preview'} icon={<FileSearch className="size-4" />} onClick={runPreview}>
                   预览
@@ -244,20 +162,7 @@ export function ImportPage() {
             </section>
           )}
 
-          <section>
-            <h2 className="mb-2 text-[13px] font-bold text-ink-2">导入记录</h2>
-            {history.isPending ? (
-              <Skeleton className="h-24" />
-            ) : !history.data?.length ? (
-              <EmptyState art="calm" title="还没有导入过" className="rounded-lg border border-dashed border-line-strong py-6" />
-            ) : (
-              <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card">
-                {history.data.map((h) => (
-                  <ImportRow key={h.id} h={h} />
-                ))}
-              </ul>
-            )}
-          </section>
+          <ImportHistory query={history} empty="还没有导入过" row={(h) => <ImportRow key={h.id} h={h} />} />
         </div>
       </div>
     </>
@@ -268,19 +173,13 @@ function ImportRow({ h }: { h: ErpImportRecord }) {
   const can = useCan();
   const toast = useToast();
   const invalidate = useInvalidateAll();
-  const [busy, setBusy] = useState(false);
-  const approveAll = async () => {
-    setBusy(true);
-    try {
+  const { run, busy } = useRun({ toastErrors: true });
+  const approveAll = () =>
+    run(async () => {
       const r = await api.post<{ approved: number }>(`/api/payables/imports/${h.id}/approve-openings`, {});
       await invalidate();
       toast({ tone: 'success', title: r.approved ? `已确认 ${r.approved} 笔期初未付` : '这一批没有待确认的期初未付' });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <li className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]')}>
       <Badge tone={h.kind === 'suppliers' ? 'lake' : 'ember'}>{ERP_IMPORT_LABELS[h.kind]}</Badge>

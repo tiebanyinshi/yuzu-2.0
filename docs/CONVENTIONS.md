@@ -14,6 +14,7 @@
 - 库结构（`docs/DB_REVIEW_V8147.md`）：新表写 `COMMENT ON TABLE`（金额列注明单位），新外键同时建索引，外键、CHECK 先 `NOT VALID` 再 `VALIDATE`，改完表重新生成 `docs/DATA_DICTIONARY.md`。新端口用 `lib/http-kit.ts`，定时任务用 `lib/throttle.ts` 的 `every`（`docs/BACKEND_REVIEW_V8148.md`）。
 - 会员钱包（`members` / `recharges` / `consumptions` / `reversals` / `ledger_entries`）是唯一的储值账本，其他模块需要扣储值时在同一事务内调用钱包记账，不另建余额。
 - 经营规则未定时内置模拟默认值并标「待确认」，记录在 `docs/PENDING_DECISIONS.md`。
+- 按「消费单的 `checkout_id` 为空 = 会员工作台单独扣卡」统计时，要带上 `notLeavePrepay`（`src/server/modules/leave-prepay.ts`；不从 `frontdesk` 引，会绕成一圈）：团员结账离场时刷的会员卡（CX103）也没有 `checkout_id`，钱算在团队最后那张结账单里，漏了会算两次。
 
 ## 1. 功能开关
 
@@ -30,11 +31,12 @@
 - 公共小工具（v0.7.22 整理）：服务端的原请求摘要 `hashRequest`（`lib/idempotency`）、经办人与 IP `ctxOf`（`lib/context`）、下载响应 `csvReply` / `attachment`（`lib/csv`）、事务时限与单号 `setTxTimeouts` / `nextDocNo`（`lib/tx`）、营业日与查询区间 `todayIn` / `dateIn` / `checkDateRange`（`lib/dates`）、规则类设置的保存 `saveRuleSetting`（`lib/rule-settings`：先取规则锁、在锁里读当前值再合并写回，只改部分字段的保存不会互相覆盖）；
   - 前端的页面按需加载 `lazyPage`、ERP 类单据的「结果待确认」`sendErpOp` + `ErpPendingPanel`、导入文件的 CSV 读法 `@shared/csv-read`、选导入文件时的编码识别 `lib/import-file`（`readImportFile` 读文本、`readTablePayload` 读 CSV 或 Excel，UTF-8 / GBK 自动识别，8.0.21）、动效套件（8.0.16，`docs/UI_V8016.md`：`lib/motion` 的 `useExitGhost` / `Stagger` / `useSlidingIndicator` / `usePageEnter`，样式表里的 `--dur-*` / `--ease-*` 变量与 `animate-dialog-in`、`mo-lift` 等类；只动透明度、位移、缩放、颜色，不引入动画库，关掉就卸掉的浮层用影子播退场、不把它多留在页面上）、流程轨（8.0.17，`docs/FLOW_V8017.md`：`components/FlowTrack` 的 `FlowTrack` / `FlowDot` / `FlowAlert`，一排环节——做完绿勾、正在等橙点、没到灰、超期红条；采购流程的环节由 `@shared/purchase-flow` 的 `buildPurchaseFlow` 从单据算，只读、不另存状态；审批链的时间线用 `features/approvals/ApprovalTimeline`）、二级页签（8.0.17，`docs/IA_V8017.md`：`components/SubNav` 的 `SubTabPage` / `SubPane` / `useActiveSubTab` / `useGoSubTab`，后台分区直接给 `AdminPage` 传 `tabs`；页签写进地址 `<分区>/:tab?`、顺序「规则 → 清单 → 导入与工具」，页面里不再用分段开关当页签）、快捷原因（8.0.21：`lib/session` 的 `useReasons`、`components/ReasonChips`、`ReasonDialog` 的 `reasons`；新的要填原因的地方用它，清单加进 `@shared/custom-fields` 的 `DICTIONARY_KEYS`、默认值写在 `DEFAULT_DICTIONARIES`）。新代码直接用，不在模块里另写一份。 8.1.3（`docs/RESILIENCE_V813.md`）：连接状态 `lib/connection`（`useConnection`、`onReconnect` / `useReconnectTick`——网络恢复时重跑，判断断网按它、不看 `navigator.onLine`）；
   - 定时取数 `lib/livePoll` 的 `useLivePoll`（后台不取、断网不取、回到页面与网络恢复时马上取，新的轮询一律用它）；
+  - 很多页面隔几秒取一次、内容和人无关的看板，读取包一层 `lib/shared-read` 的 `sharedRead`（同时来的合成一次，结果共用、不能改）；长轮询用 `lib/long-poll` 的 `longPoll`；读一项设置用 `lib/store-settings` 的 `settingRow`（见 `docs/CAPACITY.md`）；
   - 贴着输入框、按钮的下拉往哪边开 `lib/dropPlacement` 的 `useDropPlacement`（2026-12-14：按看得见的范围算，下面放不下就往上翻、高度收到放得下为止；`docs/UI_CRAFT.md` 第 1 节）；
   - 判断「服务端明确没处理」用 `lib/api` 的 `isRejected`（不手写 `status < 500`），第一次提交被「连不上、没发出去」挡下用 `notSentAsRejection`（**重提不能用**：之前那次可能已经生效），页面数据的重试用 `shouldRetryQuery` / `queryRetryDelay`；
   - 系统忙、请求太频繁、系统正忙（`BUSY` / `RATE_LIMITED` / `OVERLOADED`）`request` 已经原样自动重发，调用方不要再叠一层；
   - 错误边界 `components/ErrorBoundary`；
-  - 别处要改菜（点单小分类、出品档口、能在哪点、价钱）一律跳到菜品管理改，用 `components/DishManageLink`（菜品 SKU 表第 3 批，`docs/DISH_SKU_MATRIX.md` 第 3.1 节）：`DishManageLink` 是那一行「去菜品管理改」，`dishManageHref` 拼地址（带上从哪来、回哪去，要打开哪道菜、搜什么），菜品管理用 `readDishManageParams` 读回来、顶上给「← 回到…」；没有菜品维护权限的人只看到「在菜品管理改」几个字，不给点不进去的链接。不在别处另放一份改菜的表单；
+  - 别处要改菜（点单小分类、出品档口、能在哪点、价钱）一律跳到菜品管理改，用 `components/DishManageLink`（菜品 SKU 表第 3 批，`docs/DISH_SKU_MATRIX.md` 第 3.1 节）：`DishManageLink` 是那一行「去菜品管理改」，`dishManageHref` 拼地址（带上从哪来、回哪去，要打开哪道菜 `dish`、按哪个档口 `station` / 出餐位置 `zone` 筛、搜什么 `q`），菜品管理用 `readDishManageParams` 读回来、顶上给「← 回到…」；离开就丢没保存内容的页面给 `newTab`；进不了菜品管理的人（`canOpenDishManage`，后台页签与服务端同一条，含只有「导入菜品表」的）只看到「在菜品管理改」几个字（道数、句子里的给 `plain` 照原字），不给点不进去的链接。点单被拒、不在出餐时间的提示用 `features/dining/DishBlockedNotice`（服务端的拒绝带 `itemIds` / `itemId`）。不在别处另放一份改菜的表单；
   - 存文件 `lib/utils` 的 `downloadBlob` / `downloadCsvRows`；
   - 服务端的过载保护、频率限制、访问网段在 `lib/protect`（新的「问连没连上」类接口加进它的 `PROBE_PATHS`，对外不用登录的接口放在 `/api/public/` 下）。
   - 后端底座（8.1.48 / 8.1.52，`docs/BACKEND_REVIEW_V8148.md`）：新端口用 `lib/http-kit`（请求编号、日志脱敏、统一错误出口、服务密钥比对 `sharedKeyMatcher`，换密钥期间的旧密钥放进 `<名字>_PREVIOUS`）；开带时限的事务用 `lib/tx` 的 `withTx`；「隔一阵才跑一次」的任务用 `lib/throttle` 的 `every`；每分钟的任务逐条处理（一家店、一张单、一位会员）用同一处的 `eachIsolated`——一条一直失败不拖住后面的，全部跑完再把错误抛给任务记日志（`forEachStore` 已经用它；v8.4.56 验收，可靠性清单 R38）；接口的输入直接 `parse(模式, req.body)`，不写 `req.body as X`（`check:gov` 的 `request-cast` 只降不升）。

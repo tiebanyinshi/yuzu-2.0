@@ -1,14 +1,17 @@
 // 收银台改版 ⑤b（店主 2026-12-07，docs/CASHIER_REVAMP.md 第 11 节）：外出在收银台。
 //   · 几个人一起外出（CX32）：一张张滴牌，时长选一次；预付「滴一张付一张」——每张的应付加起来一次收，按张各记一笔
 //     （一张手牌一笔「预付当前消费」，应付为 0 的那张不记）。一个操作编号、一个事务：要么都锁上，要么都没锁；
-//     几张一起收不能用储值（储值只扣这张手牌上会员自己的，同 CX58）。
+//     不走收款区的老问法（method）几张一起收不能用储值（储值只扣这张手牌上会员自己的，同 CX58）。
 //   · 外出清单（CX31）：本店此刻锁着的外出，只读。
 //   · 外出改版第一版（店主 2026-12-13 AW2–AW7，docs/CASHIER_REVAMP.md 第 16 节）：收银台按 F2 锁勾上的那一张或几张，收预付走结账的收款区
 //     （「收钱方式跟收银一样就行」AW3）——payments 是收款区收的几笔（现金、微信、支付宝、银行卡，扫码的带交易），合计正好等于各张此刻的应收；
 //     在锁里重算各张应收（prepayQuote），对不上回 PREPAY_CHANGED；扫码的按交易 id 升序锁住核对、记成被这次外出用掉（迁移 956）；
-//     几笔按张拆成各张自己的「预付当前消费」（allocatePayments，与团员一起离场同一个拆法）。一张也走这里；储值收预付照旧走单张锁牌外出（AW4）。
+//     几笔按张拆成各张自己的「预付当前消费」（与团员一起离场同一个拆法）。一张也走这里。
+//     AW4 的会员储值也接进来了（细节 AW19 待确认，第 16.6 节）：会员卡只付会员自己那张的（allocateOwned），超过那张应收的整笔拒绝；
+//     密码、余额、扣款构成的核对与团员结账刷卡共用（team-leave-wallet.ts）。记的是普通储值预付，结账时照旧退回原卡再扣；港元、挂账不收。
 // 加锁顺序（docs/LOCKING.md 第 1 节）：经办人的班次（共享锁）→ 这几张手牌（id 升序 FOR UPDATE）→ 这几张来访（id 升序 FOR UPDATE）
-// → 这几张来访上锁着的锁牌记录（FOR UPDATE，核对都没锁着）→ 扫码收款（交易 id 升序 FOR UPDATE，AW3）→ 按来访 id 升序写押金、锁牌记录。
+// → 这几张来访上锁着的锁牌记录（FOR UPDATE，核对都没锁着）→ 刷卡的会员（id 升序 FOR UPDATE）→ 当天的消费单号（AW19，有会员卡才锁这两样）
+// → 扫码收款（交易 id 升序 FOR UPDATE，AW3）→ 按来访 id 升序写押金、锁牌记录。
 // 与单张锁牌外出（away-lock.ts）、团员一起离场（team-leave.ts）同一个方向。
 
 import type { FastifyInstance } from 'fastify';
@@ -16,20 +19,23 @@ import { z } from 'zod';
 import { AWAY_BATCH_MAX, type AwayList, type AwayListItem } from '@shared/away-lock';
 import { ZONE_LABELS, type TagZone } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
-import { allocatePayments, MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHODS, type TagDepositMethod } from '@shared/tag-deposit';
+import { can } from '@shared/permissions';
+import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHODS, type TagDepositMethod } from '@shared/tag-deposit';
 import { guard } from '../../auth/guard';
 import { readSnapshot, type Db } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
-import { conflict, unprocessable } from '../../lib/errors';
+import { conflict, forbidden, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { cents, parse } from '../../lib/validate';
 import { claimPrepayScans } from '../pay-terminal';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { AwayKeepAt, AwayMinutes, lockDepositOf, lockPrepaysOf, NO_PREPAY_REASON } from './away-lock';
 import { assertOpen, businessDate, hashRequest, lockTagsByCode, lockVisits, runIdempotent, saveKey } from './common';
+import { withoutPins } from './pay-pin';
 import { prepayQuote } from './prepay';
 import { derivedKey, insertDeposit, PrepayPayment } from './tag-deposits';
+import { LeaveWalletPayment, prepareLeaveCards, takeAwayCards } from './team-leave-wallet';
 import { getVisit } from './visits';
 
 export const BatchAwayInput = z
@@ -61,10 +67,15 @@ export const BatchAwayInput = z
       .min(1, '至少一张手牌')
       .max(AWAY_BATCH_MAX, `一次最多 ${AWAY_BATCH_MAX} 张手牌`),
     /**
-     * AW3（店主 2026-12-13「收钱方式跟收银一样就行」）：收款区收的几笔（现金、微信、支付宝、银行卡；扫码的带交易），合计正好等于各张应收的合计；
-     * 不带时与原来完全一样（摘要不变）
+     * AW3（店主 2026-12-13「收钱方式跟收银一样就行」）：收款区收的几笔（现金、微信、支付宝、银行卡，扫码的带交易；会员卡，AW19），
+     * 合计正好等于各张应收的合计；不带时与原来完全一样（摘要不变）
      */
-    payments: z.array(PrepayPayment).min(1, '至少一笔').max(4, '一次最多 4 笔').optional(),
+    payments: z
+      .array(z.discriminatedUnion('method', [PrepayPayment, LeaveWalletPayment], '外出收预付收现金、微信、支付宝、银行卡、会员卡'))
+      .min(1, '至少一笔')
+      .max(4, '一次最多 4 笔')
+      .refine((l) => new Set(l.flatMap((p) => (p.method === 'wallet' ? [p.memberId] : []))).size === l.filter((p) => p.method === 'wallet').length, '同一位会员的卡请合并为一笔')
+      .optional(),
   })
   .refine((v) => new Set(v.items.map((i) => i.visitId)).size === v.items.length, '同一张手牌只能滴一次')
   .refine((v) => !(v.payments && v.method !== null), '收款区收的预付不再另选收款方式')
@@ -76,12 +87,15 @@ export const BatchAwayInput = z
 /** 几个人一起外出：返回编号记在的那张来访（这几张里 id 最小的） */
 export async function awayLockBatch(deps: Deps, raw: unknown, ctx: OpContext): Promise<number> {
   const input = parse(BatchAwayInput, raw);
+  if (input.payments?.some((p) => p.method === 'wallet') && !can(ctx.actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收预付');
   const { clientKey: key, ...payload } = input;
-  const requestHash = hashRequest({ op: 'away_batch', ...payload });
+  // 消费密码不进摘要；没有会员卡的与原来一样
+  const requestHash = hashRequest({ op: 'away_batch', ...payload, ...(payload.payments ? { payments: withoutPins(payload.payments) } : {}) });
   const ids = input.items.map((i) => i.visitId).sort((a, b) => a - b);
   const amountOf = new Map(input.items.map((i) => [i.visitId, i.amount]));
   // 锁牌记录、押金一行一个编号：最小的那张用操作编号，其余由它推出来（重提时算得一样）
   const keyOf = (visitId: number) => (visitId === ids[0] ? key : derivedKey(key, `away:${visitId}`));
+  const pinProofs = await prepareLeaveCards(deps, { key, opType: 'tag_away_lock', requestHash }, input.payments, ctx.at ?? new Date());
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   const { refId } = await runIdempotent(deps, { key, opType: 'tag_away_lock', requestHash }, async (tx) => {
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
@@ -124,23 +138,33 @@ export async function awayLockBatch(deps: Deps, raw: unknown, ctx: OpContext): P
           dues: ids.map((id, i) => ({ visitId: id, tagCode: peekOf.get(id)!.code, amount: dues[i]! })),
         });
       }
-      const scanRefs = await claimPrepayScans(tx, deps, { payments: input.payments, visitIds: ids, kind: 'away_lock', consumedId: ids[0]!, actor: ctx.actor, date });
-      const pool = input.payments.map((p) => ({ ...p, ref: p.payTxId ? scanRefs.get(p.payTxId)!.slice(0, 64) : p.ref }));
-      const parts = allocatePayments(
-        pool.map((p) => p.amount),
-        dues,
-      );
+      // AW19：会员卡只付会员自己那张的；锁会员、占消费单号要在扫码交易、押金取号以前（docs/LOCKING.md）
+      const cards = ids.map((id, i) => ({ tagCode: peekOf.get(id)!.code, due: dues[i]!, memberId: visits.get(id)!.memberId }));
+      const parts = await takeAwayCards(tx, deps, { payments: input.payments, cards, date, at });
+      const cash = input.payments.flatMap((p) => (p.method === 'wallet' ? [] : [p]));
+      const scanRefs = await claimPrepayScans(tx, deps, { payments: cash, visitIds: ids, kind: 'away_lock', consumedId: ids[0]!, actor: ctx.actor, date });
+      const pool = input.payments.map((p) => (p.method === 'wallet' ? { method: p.method, ref: '', payTxId: undefined } : { ...p, ref: p.payTxId ? scanRefs.get(p.payTxId)!.slice(0, 64) : p.ref }));
       for (const [i, part] of parts.entries()) {
         const id = ids[part.card]!;
         const p = pool[part.payment]!;
         const n = parts.slice(0, i).filter((x) => x.card === part.card).length;
         const depositId = await insertDeposit(tx, deps, {
           visit: visits.get(id)!,
-          input: { clientKey: key, amount: part.amount, method: p.method, reason: PREPAY_REASON, ref: p.ref, kind: 'current_bill_prepay', payerNote: '' },
+          input: {
+            clientKey: key,
+            amount: part.amount,
+            method: p.method,
+            reason: PREPAY_REASON,
+            ref: p.ref,
+            kind: 'current_bill_prepay',
+            payerNote: '',
+            ...(part.split ? { expectedSplit: part.split } : {}),
+          },
           key: derivedKey(key, `away-pay:${id}:${n}`),
           shiftId,
           at,
           ctx,
+          ...(part.split ? { pinProofs } : {}),
           ...(p.payTxId ? { link: { checkoutId: null, payTxId: p.payTxId } } : {}),
         });
         const c = paid.get(id) ?? { depositIds: [], total: 0, methods: [] };

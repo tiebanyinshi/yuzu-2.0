@@ -16,7 +16,7 @@ import { z } from 'zod';
 import { MEAL_PERIOD_KEYS } from '@shared/dining-meals';
 import { dishEnglishGaps, longNameIssues } from '@shared/dish-media-sheet';
 import { DISH_SHEET_ROOMS } from '@shared/dish-sheet';
-import { emenuLayoutInfo, EMENU_MAX_PAGES, type EmenuLayout } from '@shared/emenu';
+import { emenuLayoutInfo, EMENU_MAX_PAGES, stdBaseLayout, type EmenuLayout } from '@shared/emenu';
 import {
   EMENU_MENU_MAX_NAME,
   EMENU_MENU_MAX_NAME_EN,
@@ -26,6 +26,7 @@ import {
   layOutPages,
   menuSells,
   sortMealPeriods,
+  TEXT_PAGE_LAYOUT,
   textRowsOf,
   type EmenuMenuZone,
   type MenuPendingDish,
@@ -37,21 +38,23 @@ import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { setTxTimeouts, withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
+import { onDuplicate } from '../../lib/duplicate';
 import { dishSheetRowsNow } from '../dish-sheet';
 import { loadMenus } from './tablet-menu';
 
 const changed = (what: string) => conflict('EMENU_CHANGED', `${what}刚刚被别人改过，请点「重新载入」看最新的再改`);
 const nameTaken = (name: string) => conflict('MENU_NAME_TAKEN', `已有菜单「${name}」`);
+/** 文字页：内置的「文字陈列」与工作台照它复制出来的（var_list_text_u…，迁移 1079 起后台能直接选） */
+const isTextPage = (layout: string) => stdBaseLayout(layout) === TEXT_PAGE_LAYOUT;
 
 // ───────────────────────── 读 ─────────────────────────
 
 /** 菜单能勾的出餐位置：这家店在用的分区（叫「其他包房」的那一个合进「其他包房」一个勾，与 SKU 表的列一样） */
 export async function menuZones(db: Db): Promise<EmenuMenuZone[]> {
-  const rows = await db<{ id: number; name: string; buffet: boolean }[]>`
+  return db<{ id: number; name: string; buffet: boolean }[]>`
     SELECT id, name, buffet FROM dining_zones WHERE store_id = ${currentStoreId()} AND active AND name <> ${DISH_SHEET_ROOMS} ORDER BY sort_order, id`;
-  return rows.map((r) => ({ ...r, id: Number(r.id) }));
 }
 
 /**
@@ -105,12 +108,11 @@ const gapsOf = (f: ItemFacts) => dishEnglishGaps(f);
 
 /** 这份菜单里排着的菜：每个价目项目在哪个分类的哪一页（卡的每个规格都算） */
 async function menuPlacements(db: Db, menuId: number) {
-  const rows = await db<{ itemId: number; dishId: number; categoryId: number; categoryName: string; pageId: number; layout: EmenuLayout; slotNo: number }[]>`
+  return db<{ itemId: number; dishId: number; categoryId: number; categoryName: string; pageId: number; layout: EmenuLayout; slotNo: number }[]>`
     SELECT sp.item_id, pd.dish_id, c.id AS category_id, c.name AS category_name, p.id AS page_id, p.layout, pd.slot_no
     FROM emenu_categories c JOIN emenu_pages p ON p.category_id = c.id JOIN emenu_page_dishes pd ON pd.page_id = p.id
     JOIN emenu_dish_specs sp ON sp.dish_id = pd.dish_id
     WHERE c.menu_id = ${menuId} AND c.active ORDER BY c.sort_order, c.id, p.sort_no, pd.slot_no`;
-  return rows.map((r) => ({ ...r, itemId: Number(r.itemId), dishId: Number(r.dishId), categoryId: Number(r.categoryId), pageId: Number(r.pageId) }));
 }
 
 /** 这份菜单要做的事：一键导入能导几道、待上平板、要处理（MU5、MU26）。只读 */
@@ -142,7 +144,7 @@ export async function menuWork(db: Db, menuId: number): Promise<MenuWork> {
     if (!sellIds.has(p.itemId)) todos.push({ kind: 'unsellable', itemId: p.itemId, name: f.name, detail: `在「${p.categoryName}」：SKU 表里这份菜单的位置、时间都不卖了` });
     const gaps = gapsOf(f);
     if (gaps.length) todos.push({ kind: 'english', itemId: p.itemId, name: f.name, detail: `在「${p.categoryName}」，缺${gaps.join('、')}（英文模式下缺的那项不显示）` });
-    if (f.image && p.layout === 'list_text') todos.push({ kind: 'swap', itemId: p.itemId, name: f.name, detail: `在「${p.categoryName}」的文字页，有图了，能换到图文页` });
+    if (f.image && isTextPage(p.layout)) todos.push({ kind: 'swap', itemId: p.itemId, name: f.name, detail: `在「${p.categoryName}」的文字页，有图了，能换到图文页` });
     const long = longNameIssues(f);
     if (long.length) todos.push({ kind: 'long', itemId: p.itemId, name: f.name, detail: `${long.join('、')}：去菜品图文写「平板上的菜名」` });
   }
@@ -207,28 +209,22 @@ const bumpMenu = (tx: Tx, id: number, staffId: number) => tx`UPDATE emenu_menus 
 export async function createMenu(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ id: number }> {
   const m = parse(MenuFields, raw);
   await checkPlaces(deps.sql, m);
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const [last] = await tx<{ n: number }[]>`SELECT coalesce(max(sort_order), 0)::int AS n FROM emenu_menus WHERE store_id = ${currentStoreId()}`;
-      const [row] = await tx<{ id: number }[]>`
+  return withTx(deps.sql, async (tx) => {
+    const [last] = await tx<{ n: number }[]>`SELECT coalesce(max(sort_order), 0)::int AS n FROM emenu_menus WHERE store_id = ${currentStoreId()}`;
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO emenu_menus (name, name_en, zone_ids, rooms, all_zones, periods, sort_order, active, created_by, updated_by)
         VALUES (${m.name}, ${m.nameEn}, ${m.zoneIds}::bigint[], ${m.rooms}, ${m.allZones}, ${m.periods}::text[], ${m.sortOrder || last!.n + 10},
                 ${m.active}, ${ctx.actor.id}, ${ctx.actor.id})
         RETURNING id`;
-      await auditMenu(tx, ctx, Number(row!.id), `新建电子菜单「${m.name}」`);
-      return { id: Number(row!.id) };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'emenu_menus_name_uq')) throw nameTaken(m.name);
-    throw error;
-  }
+    await auditMenu(tx, ctx, Number(row!.id), `新建电子菜单「${m.name}」`);
+    return { id: Number(row!.id) };
+  }).catch(onDuplicate({ emenu_menus_name_uq: () => nameTaken(m.name) }));
 }
 
 export async function updateMenu(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<void> {
   const m = parse(MenuUpdate, raw);
-  try {
-    await deps.sql.begin(async (tx) => {
+  await deps.sql
+    .begin(async (tx) => {
       const cur = await lockMenu(tx, id, m.version);
       // 先认是不是这家店的菜单，再核对勾的位置（别家店的编号一律当不存在）
       await checkPlaces(tx, m);
@@ -237,18 +233,15 @@ export async function updateMenu(deps: Deps, id: number, raw: unknown, ctx: OpCo
                periods = ${m.periods}::text[], sort_order = ${m.sortOrder}, active = ${m.active}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = now()
         WHERE id = ${id}`;
       await auditMenu(tx, ctx, id, `修改电子菜单「${cur.name}」${cur.name !== m.name ? ` → 「${m.name}」` : ''}${m.active ? '' : '（停用）'}`);
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'emenu_menus_name_uq')) throw nameTaken(m.name);
-    throw error;
-  }
+    })
+    .catch(onDuplicate({ emenu_menus_name_uq: () => nameTaken(m.name) }));
 }
 
 /** 复制一份（MU2）：分类与页原样复制（菜还是那几张卡），位置、时间照原来的，复制好再改 */
 export async function copyMenu(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ id: number }> {
   const input = parse(CopyInput, raw);
-  try {
-    return await deps.sql.begin(async (tx) => {
+  return deps.sql
+    .begin(async (tx) => {
       const cur = await lockMenu(tx, id, input.version);
       const cats = await tx<{ id: number; name: string; nameEn: string; sortOrder: number; active: boolean }[]>`
         SELECT id, name, name_en, sort_order, active FROM emenu_categories WHERE menu_id = ${id} ORDER BY id FOR UPDATE`;
@@ -272,11 +265,8 @@ export async function copyMenu(deps: Deps, id: number, raw: unknown, ctx: OpCont
       }
       await auditMenu(tx, ctx, newId, `复制电子菜单「${cur.name}」为「${input.name}」：${cats.length} 个分类`, { from: id });
       return { id: newId };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'emenu_menus_name_uq')) throw nameTaken(input.name);
-    throw error;
-  }
+    })
+    .catch(onDuplicate({ emenu_menus_name_uq: () => nameTaken(input.name) }));
 }
 
 // ───────────────────────── 一键导入、补进、换版 ─────────────────────────
@@ -399,7 +389,7 @@ export async function swapMenuDish(deps: Deps, id: number, raw: unknown, ctx: Op
     const facts = (await itemFacts(tx, [itemId])).get(itemId);
     if (!facts) throw notFound('这道菜找不到了，请重新载入');
     if (!facts.image) throw unprocessable('DISH_NO_IMAGE', `「${facts.name}」还没有主图，先在菜品图文里传`);
-    const on = (await menuPlacements(tx, id)).filter((p) => p.itemId === itemId && p.layout === 'list_text');
+    const on = (await menuPlacements(tx, id)).filter((p) => p.itemId === itemId && isTextPage(p.layout));
     if (on.length === 0) return { moved: 0 };
     const touched = new Set<number>();
     for (const p of on) {
@@ -431,10 +421,10 @@ export async function swapMenuDish(deps: Deps, id: number, raw: unknown, ctx: Op
   });
 }
 
-/** 新起一张「三菜 · 等宽」：排在这个分类最后一张图文页后面（没有图文页的排在最前） */
+/** 新起一张「三菜 · 等宽」：排在这个分类最后一张图文页后面（没有图文页的排在最前）；哪些算文字页同 isTextPage */
 async function newImagePageAfterImages(tx: Tx, categoryId: number, dishId: number) {
   const [after] = await tx<{ n: number }[]>`
-    SELECT coalesce(max(sort_no) + 1, 0)::int AS n FROM emenu_pages WHERE category_id = ${categoryId} AND layout <> 'list_text'`;
+    SELECT coalesce(max(sort_no) + 1, 0)::int AS n FROM emenu_pages WHERE category_id = ${categoryId} AND layout !~ '^(var_)?list_text(_|$)'`;
   const [count] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM emenu_pages WHERE category_id = ${categoryId}`;
   if (count!.n >= EMENU_MAX_PAGES) throw unprocessable('PAGE_LIMIT', `这个分类的页数到 ${EMENU_MAX_PAGES} 页了，请先整理`);
   // 后面的页往后挪一位（先挪到不冲突的号上）

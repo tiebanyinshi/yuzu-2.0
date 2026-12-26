@@ -16,10 +16,10 @@ export interface CsTrackRowBase {
   deptName: string;
 }
 
-const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
-const clip = (text: string, n: number) => ([...text].length > n ? `${[...text].slice(0, n).join('')}…` : text);
+export const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
+export const clip = (text: string, n: number) => ([...text].length > n ? `${[...text].slice(0, n).join('')}…` : text);
 
-/** 批量查差评涉及的全部部门（主部门排第一，其余按 dept_key 排） */
+/** 批量查差评涉及的全部部门（主部门排第一，其余按 dept_key 排）；问到的每条都有，没有关联行的就是主部门一个 */
 export async function departmentsOfReviews(db: Db, reviews: readonly { id: number; deptKey: string; deptName: string }[]): Promise<Map<number, CsReviewDept[]>> {
   const out = new Map<number, CsReviewDept[]>();
   if (!reviews.length) return out;
@@ -184,7 +184,7 @@ export async function deptTracksOfReviews(
   }
   for (const r of rows) {
     const rid = Number(r.id);
-    const depts = deptsMap.get(rid) ?? [{ key: r.deptKey, name: r.deptName }];
+    const depts = deptsMap.get(rid)!;
     const ccs = headCcsMap.get(rid) ?? [];
     const replies = repliesByReview.get(rid) ?? [];
     const lastFwId = lastFwByReview.get(rid) ?? null;

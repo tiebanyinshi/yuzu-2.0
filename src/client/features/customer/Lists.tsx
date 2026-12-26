@@ -1,11 +1,10 @@
 import { useEffect } from 'react';
 import type { CustomerMeta, CustomerPage, CustomerMember, CustomerRechargePage, CustomerStaff, CustomerVisitPage } from '@shared/customer';
 import { ArrowRight } from 'lucide-react';
-import { maskPhone } from '@shared/labels';
 import { DataTable } from '../../components/DataTable';
-import { Badge, Button, Card, Input, SectionTitle, Select } from '../../components/ui';
+import { Badge, Button, Card, Input, Options, SectionTitle, Select } from '../../components/ui';
 import { customerUrl, useCustomerRead } from './api';
-import { Amount, localTime, PageControls, ReadStatus } from './ui';
+import { Amount, AmountFigure, GradeCell, localTime, MemberCell, PageControls, ProfileButton, ReadStatus } from './ui';
 import { creditStatus, kindLabel, staffName } from './types';
 import type { Filters, OpenForm, OpenRecord } from './types';
 export type ListProps = {
@@ -46,11 +45,7 @@ export function ListFilters({
           客户经理
           <Select aria-label="客户经理筛选" value={filters.managerId} onChange={(event) => patch({ managerId: event.target.value })}>
             <option value="">全部客户经理</option>
-            {managers.map((manager) => (
-              <option key={manager.id} value={manager.id}>
-                {manager.name}
-              </option>
-            ))}
+            <Options of={managers} />
           </Select>
         </label>
       )}
@@ -58,11 +53,7 @@ export function ListFilters({
         <label>
           记录状态
           <Select aria-label="客户部记录状态" value={filters.status} onChange={(event) => patch({ status: event.target.value })}>
-            {statusOptions.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
+            <Options of={statusOptions} value={([value]) => value} label={([, label]) => label} />
           </Select>
         </label>
       )}
@@ -107,40 +98,26 @@ export function RechargeList(props: ListProps) {
       {d && (
         <>
           <div className="customer-metrics">
-            <div className="customer-metric">
-              <span>充值实收</span>
-              <strong>
-                <Amount value={d.totals.paidCents} />
-              </strong>
-              <small>
-                赠额 <Amount value={d.totals.bonusCents} />
-              </small>
-            </div>
-            <div className="customer-metric">
-              <span>退储值</span>
-              <strong>
-                <Amount value={d.totals.refundedCents} />
-              </strong>
-              <small>
-                净实收 <Amount value={d.totals.netPaidCents} />
-              </small>
-            </div>
-            <div className="customer-metric">
-              <span>客户部已核业绩</span>
-              <strong>
-                <Amount value={d.totals.verifiedCreditCents} />
-              </strong>
-              <small>只算已核定、归客户部的充值本金</small>
-            </div>
-            {d.capabilities.manage && (
-              <div className="customer-metric">
-                <span>归属待核实收</span>
-                <strong>
-                  <Amount value={d.totals.pendingPaidCents} />
-                </strong>
-                <small>待核不表示没有到账</small>
-              </div>
-            )}
+            <AmountFigure
+              label="充值实收"
+              value={d.totals.paidCents}
+              note={
+                <>
+                  赠额 <Amount value={d.totals.bonusCents} />
+                </>
+              }
+            />
+            <AmountFigure
+              label="退储值"
+              value={d.totals.refundedCents}
+              note={
+                <>
+                  净实收 <Amount value={d.totals.netPaidCents} />
+                </>
+              }
+            />
+            <AmountFigure label="客户部已核业绩" value={d.totals.verifiedCreditCents} note="只算已核定、归客户部的充值本金" />
+            {d.capabilities.manage && <AmountFigure label="归属待核实收" value={d.totals.pendingPaidCents} note="待核不表示没有到账" />}
           </div>
           <Card className="customer-section">
             <SectionTitle>充值原单与客户部归属</SectionTitle>
@@ -407,26 +384,12 @@ export function MemberList(props: ListProps) {
               {
                 key: 'member',
                 header: '会员',
-                cell: (row) => (
-                  <>
-                    <button type="button" className="customer-text-button" onClick={() => props.onRecord('member', row.id)}>
-                      {row.name}
-                    </button>
-                    <small>
-                      {row.memberNo} · {maskPhone(row.phone)}
-                    </small>
-                  </>
-                ),
+                cell: (row) => <MemberCell member={row} onRecord={props.onRecord} />,
               },
               {
                 key: 'grade',
                 header: '实时档阶',
-                cell: (row) => (
-                  <>
-                    {row.gradeLabel}
-                    {row.status !== 'active' && <small>已停用</small>}
-                  </>
-                ),
+                cell: (row) => <GradeCell member={row} />,
               },
               {
                 key: 'balance',
@@ -456,10 +419,7 @@ export function MemberList(props: ListProps) {
                 header: '操作',
                 cell: (row) => (
                   <>
-                    <Button size="sm" variant="ghost" onClick={() => props.onRecord('member', row.id)}>
-                      查看档案
-                      <ArrowRight size={13} />
-                    </Button>
+                    <ProfileButton member={row} onRecord={props.onRecord} />
                     {d.capabilities.operate && row.status === 'active' && (
                       <Button size="sm" variant="secondary" onClick={() => props.onForm({ kind: 'binding', member: row })}>
                         申请绑定

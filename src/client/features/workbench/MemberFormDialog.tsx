@@ -32,9 +32,9 @@ import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, uuid } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, ConfirmCheck, Field, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
+import { Button, ConfirmCheck, Field, Input, Notice, OnOff, Options, Segmented, Select, Textarea } from '../../components/ui';
 import { CardDepositFields, depositPayProblem, EMPTY_DEPOSIT_PAY, type DepositPayDraft } from '../membership/CardDepositFields';
 import { CardNoInput } from '../membership/MemberCardsCard';
 import { useMembershipRules } from '../membership/queries';
@@ -341,12 +341,9 @@ export function MemberFormDialog({
                 {quick ? '换卡类型' : '上一步'}
               </Button>
             )}
-            <Button variant="secondary" size="lg" onClick={onClose}>
-              取消
-            </Button>
-            <Button variant="primary" size="lg" type="submit" form="member-form" loading={saving} disabled={depositBlocked} data-testid="member-form-submit">
+            <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" type="submit" form="member-form" loading={saving} disabled={depositBlocked} data-testid="member-form-submit">
               {member ? '保存' : deposit > 0 ? `建档并收押金 ${formatYuan(deposit)}` : '建档'}
-            </Button>
+            </DialogActions>
           </>
         )
       }
@@ -433,16 +430,7 @@ export function MemberFormDialog({
           {/* 实体卡：卡号与押金；匿名卡可以选配一张 */}
           {creating && cardType === 'anonymous' && can('member.card') && (
             <Field label="实体卡" hint="配了卡，客人下次刷卡就能找到这份档案">
-              <Segmented
-                value={withCard ? 'yes' : 'no'}
-                onChange={(v) => setWithCard(v === 'yes')}
-                ariaLabel="配不配实体卡"
-                className="w-full"
-                options={[
-                  { value: 'no', label: '不配卡' },
-                  { value: 'yes', label: '配一张实体卡' },
-                ]}
-              />
+              <OnOff value={withCard} onChange={setWithCard} on="配一张实体卡" off="不配卡" offFirst ariaLabel="配不配实体卡" className="w-full" />
             </Field>
           )}
           {issuingCard && (
@@ -491,11 +479,7 @@ export function MemberFormDialog({
               {gradeMode === 'manual' && (
                 <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]" data-testid="member-grade-manual">
                   <Select value={grade} onChange={(e) => setGrade(Number(e.target.value))} aria-label="档级" data-testid="member-grade-select">
-                    {Array.from({ length: MAX_GRADE }, (_, i) => i + 1).map((g) => (
-                      <option key={g} value={g}>
-                        L{g} {gradeNames?.[g]?.name ?? ''}
-                      </option>
-                    ))}
+                    <Options of={Array.from({ length: MAX_GRADE }, (_, i) => i + 1)} label={(g) => `L${g} ${gradeNames?.[g]?.name ?? ''}`} />
                   </Select>
                   <Segmented ariaLabel="阶位" value={tier} onChange={setTier} options={TIER_LABELS.map((t, i) => ({ value: String(i) as '0' | '1' | '2', label: t }))} />
                   <Input
@@ -545,12 +529,7 @@ export function MemberFormDialog({
             <Field label={label('来源渠道', f.channel.required)} htmlFor="m-channel" hint={optionalHint('channel', '顾客从哪里知道我们')} error={errors.channel}>
               <Select id="m-channel" value={channel} onChange={(e) => setChannel(e.target.value)} data-testid="member-channel">
                 <option value="">不填</option>
-                {channels.map((c) => (
-                  <option key={c.key} value={c.key}>
-                    {c.label}
-                    {c.active ? '' : '（已停用）'}
-                  </option>
-                ))}
+                <Options of={channels} value={(c) => c.key} label={(c) => `${c.label}${c.active ? '' : '（已停用）'}`} />
               </Select>
             </Field>
           )}

@@ -6,6 +6,7 @@
 //   · 内容按 SHA-256 只存一份（4 MB 一块存数据库），读的时候支持 Range（视频拖动、PDF 按需读）；
 //   · 版本只追加，换新版本不清「看过」；谁看过每人每份文件一行。
 
+import { likeContains } from '../lib/like';
 import { every } from '../lib/throttle';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
@@ -125,45 +126,50 @@ const toVersion = (v: VersionRow): TrainingFileVersion => ({
   createdAt: iso(v.createdAt),
 });
 
+type FileRow = VersionRow & {
+  fileId: number;
+  folderId: number;
+  title: string;
+  description: string;
+  active: boolean;
+  sort: number;
+  fileVersion: number;
+  updatedAt: Date | string;
+  myLast: Date | string | null;
+  viewers: number;
+};
+/** 一份文件的各列：连着现在那一版（v、s 由外层关联），带自己最近看过的时刻与看过的人数 */
+const FILE_SELECT = (db: Db, actorId: number) => db`
+  t.id AS file_id, t.folder_id, t.title, t.description, t.active, t.sort, t.version AS file_version, t.updated_at,
+  ${VERSION_SELECT(db)},
+  (SELECT last_viewed_at FROM training_views w WHERE w.file_id = t.id AND w.staff_id = ${actorId}) AS my_last,
+  (SELECT count(*)::int FROM training_views w WHERE w.file_id = t.id) AS viewers`;
+/** 看过几个人只给能管理的看 */
+const toFile = (r: FileRow, manage: boolean): TrainingFile => ({
+  id: Number(r.fileId),
+  folderId: Number(r.folderId),
+  title: r.title,
+  description: r.description,
+  active: r.active,
+  sort: r.sort,
+  version: r.fileVersion,
+  current: toVersion(r),
+  viewKind: trainingViewKind(r.mime),
+  myLastViewedAt: r.myLast ? iso(r.myLast) : null,
+  ...(manage ? { viewerCount: Number(r.viewers) } : {}),
+  updatedAt: iso(r.updatedAt),
+});
+
 async function listFiles(db: Db, actor: Actor, folderId: number, onlyId?: number): Promise<TrainingFile[]> {
   const manage = can(actor, MANAGE);
-  const rows = await db<
-    (VersionRow & {
-      fileId: number;
-      folderId: number;
-      title: string;
-      description: string;
-      active: boolean;
-      sort: number;
-      fileVersion: number;
-      updatedAt: Date | string;
-      myLast: Date | string | null;
-      viewers: number;
-    })[]
-  >`
-    SELECT t.id AS file_id, t.folder_id, t.title, t.description, t.active, t.sort, t.version AS file_version, t.updated_at,
-           ${VERSION_SELECT(db)},
-           (SELECT last_viewed_at FROM training_views w WHERE w.file_id = t.id AND w.staff_id = ${actor.id}) AS my_last,
-           (SELECT count(*)::int FROM training_views w WHERE w.file_id = t.id) AS viewers
+  const rows = await db<FileRow[]>`
+    SELECT ${FILE_SELECT(db, actor.id)}
     FROM training_files t
     JOIN training_file_versions v ON v.id = t.current_version_id
     JOIN staff s ON s.id = v.uploaded_by
     WHERE t.folder_id = ${folderId} ${onlyId ? db`AND t.id = ${onlyId}` : db``} ${manage ? db`` : db`AND t.active`}
     ORDER BY t.sort, t.id`;
-  return rows.map((r) => ({
-    id: Number(r.fileId),
-    folderId: Number(r.folderId),
-    title: r.title,
-    description: r.description,
-    active: r.active,
-    sort: r.sort,
-    version: r.fileVersion,
-    current: toVersion(r),
-    viewKind: trainingViewKind(r.mime),
-    myLastViewedAt: r.myLast ? iso(r.myLast) : null,
-    ...(manage ? { viewerCount: Number(r.viewers) } : {}),
-    updatedAt: iso(r.updatedAt),
-  }));
+  return rows.map((r) => toFile(r, manage));
 }
 
 async function loadFile(db: Db, id: number) {
@@ -403,12 +409,18 @@ export async function sweepTrainingUploads(db: Db, now = Date.now()): Promise<nu
   return rows.length;
 }
 
-/** 开始上传：同一个编号重提返回原来那一次（含已传了哪几块）；已过期或非 UUIDv7 编号拒绝新开（不会把清理掉的作废编号重新打开） */
-async function startUpload(deps: Deps, raw: unknown, ctx: OpContext) {
+/** 开始上传、查回、不传了用的是同一份参数：校验、算出分几块、原请求的摘要 */
+function parseUpload(raw: unknown) {
   const input = parse(StartUploadInput, raw);
   const chunkCount = chunkCountOf(input.sizeBytes);
   if (chunkCount > TRAINING_MAX_CHUNKS) throw badRequest('文件太大');
   const requestHash = hashRequest({ op: 'training_upload', ...input, clientKey: undefined });
+  return { input, chunkCount, requestHash };
+}
+
+/** 开始上传：同一个编号重提返回原来那一次（含已传了哪几块）；已过期或非 UUIDv7 编号拒绝新开（不会把清理掉的作废编号重新打开） */
+async function startUpload(deps: Deps, raw: unknown, ctx: OpContext) {
+  const { input, chunkCount, requestHash } = parseUpload(raw);
   return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     await lockUploadKey(tx, input.clientKey);
@@ -456,10 +468,7 @@ async function uploadState(db: Db, id: number) {
 
 /** 只读查回一次没确认的上传（不新建 open 行，Codex 审查 bfc32cd）：库里没查到且编号已过期的直接回 expired（done 记录永不清，所以一定没登记且永远不能再开） */
 async function lookupUpload(deps: Deps, raw: unknown, ctx: OpContext) {
-  const input = parse(StartUploadInput, raw);
-  const chunkCount = chunkCountOf(input.sizeBytes);
-  if (chunkCount > TRAINING_MAX_CHUNKS) throw badRequest('文件太大');
-  const requestHash = hashRequest({ op: 'training_upload', ...input, clientKey: undefined });
+  const { input, chunkCount, requestHash } = parseUpload(raw);
   const [seen] = await deps.sql<{ id: number; requestHash: string; createdBy: number }[]>`
     SELECT id, request_hash, created_by FROM training_uploads WHERE client_key = ${input.clientKey}`;
   if (seen) {
@@ -484,10 +493,7 @@ async function lookupUpload(deps: Deps, raw: unknown, ctx: OpContext) {
  * 已经过期的编号已被 startUpload 永久拒绝，直接回 expired、不再写墓碑行。页面见到 cancelled / done / expired 才删本机记录（Codex 审查 57dd2f6 / bfc32cd）。
  */
 async function cancelUpload(deps: Deps, raw: unknown, ctx: OpContext) {
-  const input = parse(StartUploadInput, raw);
-  const chunkCount = chunkCountOf(input.sizeBytes);
-  if (chunkCount > TRAINING_MAX_CHUNKS) throw badRequest('文件太大');
-  const requestHash = hashRequest({ op: 'training_upload', ...input, clientKey: undefined });
+  const { input, chunkCount, requestHash } = parseUpload(raw);
   return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     await lockUploadKey(tx, input.clientKey);
@@ -1029,37 +1035,15 @@ const contentSlots = createStreamSlots({
 
 const SearchQuery = z.object({ q: z.string().trim().max(60).default('') });
 
-const escapeLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
-
 /** 知识库检索（员工办公 v1.1 第 5 批）：按标题、说明、当前版本文件名搜索本人可见的培训文件 */
 async function searchFiles(db: Db, actor: Actor, rawQuery: string): Promise<TrainingSearchItem[]> {
   const q = rawQuery.trim();
   if (!q) return [];
   const manage = can(actor, MANAGE);
   const dept = manage ? null : await myDepartment(db, actor);
-  const pat = `%${escapeLike(q)}%`;
-  const rows = await db<
-    (VersionRow & {
-      fileId: number;
-      folderId: number;
-      folderName: string;
-      folderKind: 'public' | 'department';
-      departmentKey: string | null;
-      title: string;
-      description: string;
-      active: boolean;
-      sort: number;
-      fileVersion: number;
-      updatedAt: Date | string;
-      myLast: Date | string | null;
-      viewers: number;
-    })[]
-  >`
-    SELECT t.id AS file_id, t.folder_id, f.name AS folder_name, f.kind AS folder_kind, f.department_key,
-           t.title, t.description, t.active, t.sort, t.version AS file_version, t.updated_at,
-           ${VERSION_SELECT(db)},
-           (SELECT last_viewed_at FROM training_views w WHERE w.file_id = t.id AND w.staff_id = ${actor.id}) AS my_last,
-           (SELECT count(*)::int FROM training_views w WHERE w.file_id = t.id) AS viewers
+  const pat = likeContains(q);
+  const rows = await db<(FileRow & { folderName: string; folderKind: 'public' | 'department'; departmentKey: string | null })[]>`
+    SELECT f.name AS folder_name, f.kind AS folder_kind, f.department_key, ${FILE_SELECT(db, actor.id)}
     FROM training_files t
     JOIN training_folders f ON f.id = t.folder_id
     JOIN training_file_versions v ON v.id = t.current_version_id
@@ -1073,20 +1057,7 @@ async function searchFiles(db: Db, actor: Actor, rawQuery: string): Promise<Trai
     folderName: r.folderName,
     folderKind: r.folderKind,
     departmentKey: r.departmentKey,
-    file: {
-      id: Number(r.fileId),
-      folderId: Number(r.folderId),
-      title: r.title,
-      description: r.description,
-      active: r.active,
-      sort: r.sort,
-      version: r.fileVersion,
-      current: toVersion(r),
-      viewKind: trainingViewKind(r.mime),
-      myLastViewedAt: r.myLast ? iso(r.myLast) : null,
-      ...(manage ? { viewerCount: Number(r.viewers) } : {}),
-      updatedAt: iso(r.updatedAt),
-    },
+    file: toFile(r, manage),
   }));
 }
 

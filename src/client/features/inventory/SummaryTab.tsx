@@ -8,8 +8,9 @@ import { errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn, downloadUrl } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
-import { Button, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Button, Input, Segmented, Select } from '../../components/ui';
 import { useChecks, useStockSummary, useWarehouses } from './queries';
+import { waiting } from './listParts';
 
 type Preset = 'today' | '7d' | 'month' | 'custom';
 
@@ -136,13 +137,9 @@ export function SummaryTab() {
         {showChecks && (
           <div className="mb-4 rounded-lg border border-line bg-card px-4 py-3 shadow-card">
             <p className="mb-2 text-[13px] font-bold">账实自检：结存、库存流水与单据是否一致</p>
-            {checks.isPending ? (
-              <Skeleton className="h-16" />
-            ) : checks.error ? (
-              <Notice tone="error" title={errorMessage(checks.error)} />
-            ) : (
+            {waiting(checks, 'h-16') ?? (
               <ul className="grid gap-1.5 md:grid-cols-2">
-                {checks.data.map((c) => (
+                {checks.data!.map((c) => (
                   <li key={c.key} className="flex items-start gap-2 text-[12.5px]">
                     {c.ok ? <CircleCheck className="mt-0.5 size-4 shrink-0 text-pine" /> : <CircleX className="mt-0.5 size-4 shrink-0 text-clay" />}
                     <span>

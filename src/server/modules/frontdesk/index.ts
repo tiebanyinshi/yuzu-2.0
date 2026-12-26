@@ -13,7 +13,7 @@ export { sweepRiskAlerts } from './guest';
 export { derivedKey } from './guest-tx';
 export { loadGuestRules } from './guest-read';
 export { assertVisitWritable, awayLockBriefOf, sweepAwayLocks } from './away-lock';
-export { registerCashierRequestRoutes, sweepCashierRequests } from './cashier-requests';
+export { holdersOf, registerCashierRequestRoutes, sweepCashierRequests } from './cashier-requests';
 export { insertAutoDiscount } from './line-discounts';
 // 店主 2026-12-15 需求 2：过夜标准照按摩礼遇的口径算按摩（room-overnight.ts）
 export { massageLinesOf } from './massage-gift';

@@ -51,15 +51,15 @@ import { useCashierDeskPos } from './cashierDeskPos';
 import { stayShortCents } from './cashierDeskPosModel';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
 import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
-import { chooseAll, choiceOf, payRoute, remainingAfter, ticksOf, useAnchoredTeam, useMateChoices, useMateTicks, useNextGate, useScannedTags, type MateChoice } from './cashierDeskTeam';
+import { billGate, chooseAll, choiceOf, payRoute, remainingAfter, ticksOf, useAnchoredTeam, useMateChoices, useMateTicks, useNextGate, useScannedTags, type MateChoice } from './cashierDeskTeam';
 import { nowAmountOf } from './cashierDeskGoLabel';
 import { checkoutInvoice, doneSplitOf, stayQuoteKey, useStays, type DoneSplit } from './cashierDeskStay';
-import { notifyOverPaid, payByNote, rechargeNeedOf, serviceFeeView, walletLeftOf, walletPick } from './cashierDeskPay';
+import { heldOffsetOf, notifyOverPaid, payByNote, rechargeNeedOf, serviceFeeView, walletLeftOf, walletPick } from './cashierDeskPay';
 import { leaveForPerk, PERK_CMDS, payFixOf, usePerks, useStagedDue } from './cashierDeskPerks';
 import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
 import { useBillLock } from './cashierDeskBillLock';
 import { useBillAdjust } from './cashierDeskAdjust';
-import { useGroupBuy } from './cashierDeskGroupBuy';
+import { couponsShown, useGroupBuy } from './cashierDeskGroupBuy';
 import { addPlan, leavePayRows, leaveStayBlock, useLeaveView, useLeftTeamGroups, useTeamLeave } from './cashierDeskTeamLeave';
 import { confirmMerge, useBackfillGuard } from './cashierDeskBackfill';
 import { useCmdSearch, useQuickbar } from './cashierDeskQuickbar';
@@ -72,13 +72,14 @@ import { withPins } from './deskMember';
 import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
-import { AWAY_PAY_OFF, awayPayRows, useAwayPayPlan, useCashierDeskAway } from './cashierDeskAway';
+import { AWAY_PAY_OFF, AWAY_WALLET_HINT, awayPayRows, useAwayPayPlan, useCashierDeskAway } from './cashierDeskAway';
 import { useCashierDeskResume } from './cashierDeskResume';
 import { CashierDeskAwayRecords } from './CashierDeskAwayList';
 import { deskSearchHandlers } from './cashierDeskSearch';
 import { keptCents, payEscOf, useHeldStore, usePayHeld } from './cashierDeskHeld';
 import { autoFocusField } from '../../lib/keysMode';
 import { usePayEntry, usePayMore, walletShortNote } from './cashierDeskPayNote';
+import { useOpErrorToast, useVisitOp } from './visitOps';
 
 export function CashierDeskPage() {
   const session = useSession();
@@ -170,6 +171,7 @@ export function CashierDeskPage() {
   const primary: BoardTag | undefined = matches[Math.min(cursor, matches.length - 1)] ?? unique ?? undefined;
   const { stale, mark: markSettled } = useNextGate(visit, !result); // 前台体验 09：下一位的资料是结账前取的就先不显示（cashierDeskTeam.ts）
   const v = visit.data && visit.data.id === selectedId && !stale ? visit.data : null;
+  const gate = billGate({ id: !v && (visit.isPending || stale) ? selectedId : null, tags, toast }); // 牌点开了、账还没取回来：对着账办的键当场说一句（#638）
   const open = v?.status === 'open';
 
   const select = useCallback(
@@ -222,8 +224,6 @@ export function CashierDeskPage() {
   // 权益里选中的那张券（会员的、扫的券码）收款时变成一笔「券抵扣」，F4 整单免掉收款时变成一笔要授权的优惠 / 免单（一单一张、和整单减免二选一，SY5，cashierDeskPerks.ts）
   const perks = usePerks({ teamKey, visitIds, p });
   const heldStore = useHeldStore(); // 登记过的收款按组留着（usePayHeld）；整单免掉要先扣掉它们
-  // 现金类的押金结账时自动抵（储值扣的押金退回原卡，不抵）
-  const depositOffset = (p?.deposits ?? []).filter((d) => d.method !== 'wallet').reduce((a, d) => a + d.amount, 0);
   const nowPreview = skipIds.length > 0 ? allPreview : preview;
   const nowAmount = (id: number) => nowAmountOf(nowPreview, id, mates.find((m) => m.visitId === id)?.amountCents); // 一张一个数；核对在取时 null（#482，cashierDeskGoLabel.ts）
   // CX12：买单不离场的几张此刻的全额，和离场的一起收
@@ -254,29 +254,15 @@ export function CashierDeskPage() {
     if (refundOp.state.phase === 'error') toast({ tone: 'error', title: '押金没退成', body: refundOp.state.message });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refundOp.state]);
-  const swapOp = useFrontdeskOp<VisitDetail>({ type: 'tag_swap', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
-  useEffect(() => {
-    if (swapOp.state.phase === 'error') toast({ tone: 'error', title: '牌没换成', body: swapOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [swapOp.state]);
-  const awayOp = useFrontdeskOp<VisitDetail>({ type: 'tag_away_lock', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  const swapOp = useVisitOp('tag_swap', selectedId, session.staff.displayName, '牌没换成');
+  const awayOp = useVisitOp('tag_away_lock', selectedId, session.staff.displayName, '牌没锁成');
   // 外出改版 AW3：F2 那一问回车进来的「外出收预付」（收款区收这几张此刻的应收，收齐了锁牌；应收变了按新的数接着收）
   const awayPay = useAwayPayPlan({ paying, setPaying, awayOp, toast, reset: () => resetPay(), autoSubmit, setShowRows, inputRef });
   const awayPlan = awayPay.plan;
-  const backOp = useFrontdeskOp<VisitDetail>({ type: 'tag_away_unlock', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
-  useEffect(() => {
-    if (awayOp.state.phase === 'error') toast({ tone: 'error', title: '牌没锁成', body: awayOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [awayOp.state]);
-  useEffect(() => {
-    if (backOp.state.phase === 'error') toast({ tone: 'error', title: '没解锁成', body: backOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [backOp.state]);
+  useStalePayRefresh(awayOp.state); // AW19：刷会员卡被拒（余额、额度、构成变了）马上重取，同结账
+  const backOp = useVisitOp('tag_away_unlock', selectedId, session.staff.displayName, '没解锁成');
   const moveOp = useFrontdeskOp<VisitDetail>({ type: 'line_move', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => (found.type === 'line_move' ? found.visit : null) });
-  useEffect(() => {
-    if (moveOp.state.phase === 'error') toast({ tone: 'error', title: '没转成', body: moveOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [moveOp.state]);
+  useOpErrorToast(moveOp, '没转成');
   // CX78、CX82：只勾了团员（团里还有别人在店）就是团员结账：结账区与小票写本人应付、转给主手牌，不写单独结清的数、不出 TD8 的红字；
   // CX89 收款照普通买单，只收本人应付（leavePayRows），收齐以后办离场（teamLeave.pay）
   const leaveRoute = ticks.leave && payRoute({ locked: op.locked, open, backfill: backfill.state.active, merged: mates.some((m) => m.merged) }) === 'team';
@@ -288,12 +274,13 @@ export function CashierDeskPage() {
     scanOn ? 'on' : terminal.isLoading ? 'loading' : terminal.isError ? 'error' : 'off',
     can('frontdesk.onAccount'),
     { allowed: terminal.data?.manualAllowed === true, fault: terminal.data?.fault ?? null },
-    awayPlan ? AWAY_PAY_OFF : !!leavePlan,
+    awayPlan ? AWAY_PAY_OFF : {},
   );
+  const payMembers = awayPlan ? awayPay.members : (p?.members ?? null); // 能刷的会员卡：外出收预付取手牌详情里的（AW19，cashierDeskAway.ts 的 awayMembersOf）
   const pay = usePayRows({
     open: paying,
     total: due,
-    members: p?.members ?? null,
+    members: payMembers,
     grantFits: (grant, cents) => discountGrantFits(grant, visitIds, cents),
     backfill: backfill.state.active,
     scopeName: '手牌',
@@ -310,8 +297,7 @@ export function CashierDeskPage() {
   });
   const kept = keptCents(heldStore, teamKey, paying, pay.rows);
   const { activeReduce, activeWaive, waiveShown, perkCoupon, autoDiscount, activeCoupons, offsets, staged, dueShown, dueWatched } = useStagedDue({ p, due, teamKey, visitIds, countCard, perks, kept });
-  /** 押金比应收还多：多出来的结账时当面退给客人 */
-  const depositSurplus = dueShown === null ? 0 : Math.max(0, depositOffset - dueShown);
+  const { depositOffset, offsetDeposits } = heldOffsetOf(p?.deposits, dueShown); // 押着的结账时抵多少（储值扣的退回原卡；团员挂的账、刷的会员卡抵不下的不算，CX100）
 
   const leavePay = deskLeavePay({ paying, pay, toast, setPaying, keep: (rows) => held.keep(rows) }); // CX53：收了扫码的钱不能丢下离开；登记的钱留着（cashierDeskHeld.tsx）
   // 不能直接收款的几种情况：写清为什么、先去做什么（cashierDeskActions.ts）
@@ -334,7 +320,7 @@ export function CashierDeskPage() {
     autoSubmit.current = false;
   };
   const startPay = () => {
-    if (!v) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
+    if (!v) return gate.say();
     if (!open) return toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` });
     if (block) return toast({ tone: 'error', title: block });
     if (leave === 'loading') return teamLeave.wait(payIds); // CX89：分账没取到不先按全额收，再取一次
@@ -351,8 +337,11 @@ export function CashierDeskPage() {
     const check = checks.find((c) => !c.ok);
     if (check) return void (check.key === 'big' ? setBigOk(check.mark) : setUnstartedOk(check.mark));
     // AW3：外出收预付收齐了锁牌（cashierDeskAway.ts 的 pay）
-    if (awayPlan) return void ((await away.pay(awayPlan, pay.payments(), { change, overScan: pay.overScan })) && (setPaying(false), setPayText('')));
-    if (leavePlan) return void ((await teamLeave.pay(leavePlan, pay.payments(), { change, overScan: pay.overScan, stays: stayIds.length })) && (setPaying(false), setPayText(''), setRemaining([]))); // CX89：收齐了办离场（cashierDeskTeamLeave.tsx 的 pay）
+    if (awayPlan) return void ((await away.pay(awayPlan, pay.payments(), { change, overScan: pay.overScan, askPins: member.askPins })) && (setPaying(false), setPayText('')));
+    if (leavePlan)
+      return void (
+        (await teamLeave.pay(leavePlan, pay.payments(), { change, overScan: pay.overScan, stays: stayIds.length, askPins: member.askPins })) && (setPaying(false), setPayText(''), setRemaining([]))
+      ); // CX89：收齐了办离场（cashierDeskTeamLeave.tsx 的 pay）
     if (!p) return;
     const tagCodes = p.visits.map((x) => x.tagCode);
     const payments = pay.payments();
@@ -461,11 +450,7 @@ export function CashierDeskPage() {
     return (catalog.data?.items ?? []).filter((i) => i.active && (i.name.toLowerCase().includes(raw) || (!!itemWord && pinyinInitials(i.name).startsWith(itemWord)))).slice(0, 8);
   }, [itemQ, itemWord, catalog.data]);
   const itemPick = itemMatches[Math.min(itemCur, Math.max(0, itemMatches.length - 1))];
-  const chargeOp = useFrontdeskOp<VisitDetail>({ type: 'bill_post', visitId: selectedId, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
-  useEffect(() => {
-    if (chargeOp.state.phase === 'error') toast({ tone: 'error', title: '没加上', body: chargeOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chargeOp.state]);
+  const chargeOp = useVisitOp('bill_post', selectedId, session.staff.displayName, '没加上');
   const addItem = async (i: ServiceItem) => {
     if (!v || !open) return;
     setItemQ('');
@@ -494,7 +479,7 @@ export function CashierDeskPage() {
   const { barEdit, setBarEdit, pinned, savePinned, barCmds, moreCmds, movePinned } = useQuickbar(); // F10 布局（cashierDeskQuickbar.ts）
   /** 单项操作类的命令（打折、赠送、改价、退项）：落在选中的那一行上 */
   const lineCmd = (start: LineOp) => {
-    if (!v || !open) return toast({ tone: 'info', title: '先敲牌号打开一张手牌' });
+    if (!v || !open) return v ? toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` }) : gate.say();
     if (paying) return toast({ tone: 'info', title: '正在收款', body: '先按 Esc 退回账单再改明细' });
     if (ticketSel) return start === 'void' ? toast({ tone: 'info', title: TICKET_GUARD, body: '要免票或换票种：在门票这一行按 →（改票种）' }) : void cmdTicket(v); // 8.3.32：门票打折、赠送、改价走门票的那一问
     if (!can('frontdesk.operate') || !curLine) return toast({ tone: 'info', title: '这张手牌没有可以操作的项目' });
@@ -530,16 +515,16 @@ export function CashierDeskPage() {
     }
     if (id === 'gift' && !can('gift.issue')) return toast({ tone: 'error', title: '这个账号没有发放签赠的权限' });
     if (away.run(id)) return; // 外出清单、取消超时提醒（cashierDeskAway.ts）
-    if (!v) return toast({ tone: 'info', title: stale ? '正在取下一位的账，取到了再办' : '先敲牌号打开一张手牌' });
+    if (!v) return gate.say();
     if (id === 'undo') return goTab('trail');
     if (id === 'print') return void (open ? billLock.printCmd(payMates) : printPrebill(v)); // F9 打单：先问打单并锁账、只打不锁、只锁不打（XD8）
     if (id === 'unlock') return void billLock.unlock(payMates);
+    if (!open) return toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` }); // 排在打折、赠送、改价、退项前面：结过账的这几样也说这一句（#976）
     if (PERK_CMDS.has(id) && !leaveForPerk({ paying, locked: op.locked, scanWaiting, uncertain: !!scan.uncertain, rows: pay.rows, leavePay, say: toast }, c.name)) return; // SY5：收款中先退回账单再办
     if (id === 'discount') return void cmdDiscount();
     if (id === 'comp') return lineCmd('free');
     if (id === 'price') return lineCmd('price');
     if (id === 'void') return lineCmd('void');
-    if (!open) return toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` });
     if (op.locked && LOCKED_CMDS.has(id)) return toast({ tone: 'error', title: '先查回，不要再收钱', body: '这一单结账结果待确认：按回车进收款，在「结果待确认」里查回或确认作废' }); // CX47
     if (id === 'checkout') return payKey();
     if (id === 'gift') {
@@ -645,6 +630,8 @@ export function CashierDeskPage() {
   const payIdx = payMs.resolve(payM);
   const payMethod = payMs.list[payIdx]!;
   const payThis = payTyped === null ? payRemain : Math.min(payTyped, payRemain);
+  // AW19：外出选着会员卡时，按钮写这一下真扣多少（只付他自己那张），不写几张还差的合计；和回车记下的是同一个算法
+  const cardNow = awayPlan && payMethod.id === 'wallet' && payMembers ? walletPick({ members: payMembers, rows: pay.rows, rowCents: pay.rowCents, remaining: payRemain, typed: payTyped }) : null;
   const settle = useSettleReview(paying && payRemain <= 0);
   // 扫码支付那一组（扫到付款码、到账、查回、撤销这次扫码、等客人输密码时每 3 秒查一次）在 cashierDeskActions.ts
   // AW3：外出收预付扫的码记在要锁的这几张上
@@ -734,9 +721,10 @@ export function CashierDeskPage() {
       return;
     } else if (m === 'wallet') {
       if (backfill.state.active) return toast({ tone: 'error', title: '补录的结账不能用会员储值', body: '按纸质单上的实际收款方式登记' });
-      if (!(p?.members.length && can('consume.create'))) return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });
+      if (awayPlan && !payMembers) return setPayNote({ tone: 'info', title: '会员余额还没取到', body: '稍等一下再按回车' });
+      if (!(payMembers?.length && can('consume.create'))) return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });
       // I15：扣谁、扣多少（手输的金额、余额、当天额度取小）先算好；扣不了直接说原因，不插 ¥0 行、没会员的行
-      const w = walletPick({ members: p.members, rows: pay.rows, rowCents: pay.rowCents, remaining: payRemain, typed: payTyped });
+      const w = walletPick({ members: payMembers, rows: pay.rows, rowCents: pay.rowCents, remaining: payRemain, typed: payTyped });
       if (w.kind === 'error') return toast({ tone: 'error', title: w.title, body: w.body });
       pay.addPreset('wallet', w.amount, { member: w.member, via: payMethod.label, orig: w.amount });
       autoSubmit.current = w.short <= 0;
@@ -908,9 +896,10 @@ export function CashierDeskPage() {
       if (document.querySelector('[data-line-op]')) return;
       // 勾选框不算在打字：勾完手牌接着敲键盘照样管用
       const typing = isTypingTarget(e.target) && (e.target as HTMLInputElement).type !== 'checkbox';
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && !typing && v && open && mates.length > 1 && !paying && !result) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && !typing && (gate.opening || (v && open && mates.length > 1 && !paying && !result))) {
         e.preventDefault();
-        checkAll(payIds.length < mates.length);
+        if (gate.opening) gate.say();
+        else checkAll(payIds.length < mates.length);
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -970,11 +959,9 @@ export function CashierDeskPage() {
         }
         return;
       }
-      if (typing && e.key === 'Enter' && e.target === inputRef.current && !q && !cmd && tab === 'lines' && v && open) {
-        e.preventDefault();
-        payKey();
-        return;
-      }
+      const onBill = !typing || (e.key === 'Enter' && e.target === inputRef.current && !q && !cmd && tab === 'lines'); // 输入框空着按回车也算对着账按的
+      if (onBill && gate.key(e)) return;
+      if (typing && onBill && v && open) return void (e.preventDefault(), payKey());
       if (typing) return;
       if (e.key === '/') {
         e.preventDefault();
@@ -1113,7 +1100,7 @@ export function CashierDeskPage() {
     mates,
     payIds,
     teamKey,
-    p,
+    preview,
     due,
     dueShown,
     dueNow: { serviceFee: staged.serviceFee, roundOff: staged.roundOff, offsets },
@@ -1246,7 +1233,7 @@ export function CashierDeskPage() {
           toggleMate={toggleMate}
           toast={toast}
           select={focusMate}
-          opening={!!selectedId && !v && (visit.isPending || stale)}
+          opening={gate.opening}
           payByMap={payByMap}
           codeOf={codeOf}
           nowAmount={nowAmount}
@@ -1312,6 +1299,8 @@ export function CashierDeskPage() {
           backfill={backfill}
           preview={preview}
           p={p}
+          payMembers={payMembers}
+          walletHint={awayPlan ? AWAY_WALLET_HINT : undefined}
           visitIds={visitIds}
           total={total}
           due={due}
@@ -1334,7 +1323,7 @@ export function CashierDeskPage() {
           perkCoupon={perkCoupon}
           perks={perks}
           waiveShown={waiveShown}
-          activeCoupons={activeCoupons}
+          activeCoupons={couponsShown(activeCoupons, leavePlan)}
           removeCoupon={(c) => void groupBuy.remove(c)}
           heldDeposits={heldDeposits}
           refundOp={refundOp}
@@ -1365,11 +1354,9 @@ export function CashierDeskPage() {
           countCard={countCard}
           perkCoupon={perkCoupon}
           activeCoupons={activeCoupons}
-          depositOffset={depositOffset}
           pay={pay}
           change={change}
           dueShown={dueShown}
-          depositSurplus={depositSurplus}
           giftOff={giftOff}
           onGiftOff={(off) => setGiftOffFor(off ? teamKey : '')}
           stays={stays.lines}
@@ -1420,7 +1407,7 @@ export function CashierDeskPage() {
           doneChange={doneChange}
           doneOffset={doneOffset}
           doneSplit={doneSplit}
-          fetching={stale}
+          fetching={gate.opening}
           stays={awayPlan ? [] : stays.lines}
           leave={awayPlan ? null : leave}
           leaveDone={teamLeave.done ?? pbl.done}
@@ -1452,13 +1439,13 @@ export function CashierDeskPage() {
           payMethod={payMethod}
           payRemain={payRemain}
           payTyped={payTyped}
-          payThis={payThis}
+          payThis={cardNow?.kind === 'add' ? cardNow.amount : payThis}
           payStep={payStep}
           payGo={payGo}
           payEsc={payEsc}
           reviewing={settle.reviewing && (settle.ripe ? 'ripe' : 'wait')}
           depositOffset={depositOffset}
-          depositLabel={depositWord((p?.deposits ?? []).filter((d) => d.method !== 'wallet'))}
+          depositLabel={depositWord(offsetDeposits)}
           showRows={showRows}
           setShowRows={setShowRows}
           scanOn={scanOn}
@@ -1467,7 +1454,7 @@ export function CashierDeskPage() {
           posPush={posPush}
           scanLookup={scanLookup}
           scanCancel={scanCancel}
-          walletLeft={walletLeftOf(p?.members, pay.rows, pay.rowCents)}
+          walletLeft={walletLeftOf(payMembers, pay.rows, pay.rowCents)}
           status={deskStatus({ dueChange, merged: mates.filter((m) => m.merged).length, billLock: !!v?.billLock, backfill: backfill.state.active, locked: op.locked })}
           held={held.held}
           onDropHeld={() => void held.askDrop(askFor)}
@@ -1490,7 +1477,7 @@ export function CashierDeskPage() {
         setNewCard={setNewCard}
         rechargeId={rechargeId}
         setRechargeId={setRechargeId}
-        due={rechargeNeedOf(rechargeId, dueShown, depositOffset, paying ? pay : null, p?.deposits)}
+        due={rechargeNeedOf(rechargeId, dueShown, depositOffset, paying ? pay : null, awayPlan ? undefined : p?.deposits, awayPay.members?.find((m) => m.id === rechargeId)?.payCap)}
         refreshTeam={refreshTeam}
         topUp={topUp}
       />

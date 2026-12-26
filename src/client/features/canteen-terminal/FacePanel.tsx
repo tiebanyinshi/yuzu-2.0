@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, ScanFace, SwitchCamera } from 'lucide-react';
 import { CANTEEN_FACE, CANTEEN_FACE_AUTO, type CanteenFaceMiss } from '@shared/canteen-terminal';
 import { cn } from '../../lib/utils';
+import { readLocal, writeLocal } from '../../lib/localValue';
 import { faceMissVoice, type ScanVoiceKey } from '../../canteen-kit/scan-voice';
 import { autoResult, autoRetrying, autoSettle, autoStart, autoStep, primeKey, type AutoHint, type AutoOutcome } from './face-auto';
 import { startFaceDetector } from './face-detector';
@@ -137,21 +138,6 @@ export interface FaceOutcome {
 /** 这台终端记住的两样：自动刷脸开没开（默认开）、用哪个摄像头 */
 const AUTO_PREF = 'yuzu_canteen_terminal_face_auto';
 const CAMERA_PREF = 'yuzu_canteen_terminal_camera';
-function readPref(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-function writePref(key: string, value: string | null) {
-  try {
-    if (value === null) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
-  } catch {
-    // 存不了就这一次有效
-  }
-}
 
 /** 记住的摄像头：编号之外也记名字与第几个——有的浏览器清过数据、重开以后编号会变 */
 export interface CameraPref {
@@ -161,7 +147,7 @@ export interface CameraPref {
 }
 function readCameraPref(): CameraPref | null {
   try {
-    const p = JSON.parse(readPref(CAMERA_PREF) ?? 'null') as Partial<CameraPref> | null;
+    const p = JSON.parse(readLocal(CAMERA_PREF) ?? 'null') as Partial<CameraPref> | null;
     return p && typeof p.id === 'string' && typeof p.label === 'string' && typeof p.index === 'number' ? { id: p.id, label: p.label, index: p.index } : null;
   } catch {
     return null;
@@ -224,7 +210,7 @@ async function openCamera(cameraPref: { current: CameraPref | null }): Promise<O
   }
   if (pref && found && idOf(s) === found.deviceId) {
     cameraPref.current = { ...pref, id: found.deviceId, index: list.indexOf(found) };
-    writePref(CAMERA_PREF, JSON.stringify(cameraPref.current));
+    writeLocal(CAMERA_PREF, JSON.stringify(cameraPref.current));
   }
   return { stream: s, list };
 }
@@ -276,7 +262,7 @@ export function FacePanel({
   const cameraPref = useRef<CameraPref | null>(readCameraPref());
   /** 摄像头插拔了、换了一个：重开一次 */
   const [plug, setPlug] = useState(0);
-  const [autoOn, setAutoOn] = useState(() => readPref(AUTO_PREF) !== 'off');
+  const [autoOn, setAutoOn] = useState(() => readLocal(AUTO_PREF) !== 'off');
   const [detector, setDetector] = useState<DetectorState>('off');
   const [hint, setHint] = useState<AutoHint>('none');
   const [shown, setShown] = useState<FaceShown | null>(null);
@@ -506,7 +492,7 @@ export function FacePanel({
 
   const toggleAuto = () => {
     const next = !autoOn;
-    writePref(AUTO_PREF, next ? null : 'off');
+    writeLocal(AUTO_PREF, next ? null : 'off');
     setAutoOn(next);
     setShown(null);
   };
@@ -516,7 +502,7 @@ export function FacePanel({
     const next = cameras[index];
     if (!next) return;
     cameraPref.current = { id: next.deviceId, label: next.label, index };
-    writePref(CAMERA_PREF, JSON.stringify(cameraPref.current));
+    writeLocal(CAMERA_PREF, JSON.stringify(cameraPref.current));
     setPlug((n) => n + 1);
   };
   const activeId = (video.current?.srcObject as MediaStream | null)?.getVideoTracks()[0]?.getSettings().deviceId;

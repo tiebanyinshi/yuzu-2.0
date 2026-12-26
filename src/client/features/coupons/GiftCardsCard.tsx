@@ -11,7 +11,7 @@ import { useSession } from '../../lib/session';
 import { downloadUrl, formatDateTime, uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { QtyInput } from '../../components/QtyInput';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Button, Card, Field, Input, Notice, SectionTitle, Skeleton } from '../../components/ui';
@@ -132,14 +132,9 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
       title="生成一批礼品卡"
       description="不要手机号：一张卡就是一位匿名卡会员，会员号就是卡号。同一次提交断网重提只生成一批。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!ok} loading={busy} onClick={() => void submit()} data-testid="gift-cards-create">
-            生成
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelDisabled={busy} disabled={!ok} loading={busy} onClick={() => void submit()} data-testid="gift-cards-create">
+          生成
+        </DialogActions>
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">

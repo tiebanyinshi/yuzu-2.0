@@ -32,14 +32,8 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, IconButton, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { useInvalidateInventory } from './queries';
 import { AdmissionCcLine } from './SupplierAdmissionCcCard';
-
-const toBase64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-    r.onerror = () => reject(r.error ?? new Error('读不了这个文件'));
-    r.readAsDataURL(file);
-  });
+import { DialogActions, ValueOptions, TextField } from './formParts';
+import { fileBase64 } from './fileBase64';
 
 export const ADMISSION_TONES: Record<SupplierAdmission, 'pine' | 'yuzu' | 'clay'> = { approved: 'pine', pending: 'yuzu', suspended: 'clay' };
 
@@ -89,7 +83,7 @@ export async function registerLicense(supplierId: number, d: LicenseDraft, rules
   if (d.file) {
     if (isPdf(d.file)) {
       if (d.file.size > pdfMaxBytes(rules)) throw new Error(`文件不能超过 ${rules.pdfMaxMb} MB`);
-      media = { mime: 'application/pdf', data: await toBase64(d.file) };
+      media = { mime: 'application/pdf', data: await fileBase64(d.file) };
     } else media = await imagePayload(d.file);
   }
   return api.post<SupplierAdmissionView>(
@@ -107,18 +101,10 @@ function LicenseFields({ draft, onChange, idPrefix, testPrefix, extra }: { draft
     <div className="grid gap-2 rounded-md bg-paper-2 p-2.5 sm:grid-cols-3">
       <Field label="种类" htmlFor={`${idPrefix}-kind`}>
         <Select id={`${idPrefix}-kind`} value={draft.kind} onChange={(e) => set({ kind: e.target.value as LicenseKind })} className="h-10">
-          {LICENSE_KINDS.map((k) => (
-            <option key={k} value={k}>
-              {LICENSE_KIND_LABELS[k]}
-            </option>
-          ))}
+          <ValueOptions values={LICENSE_KINDS} labels={LICENSE_KIND_LABELS} />
         </Select>
       </Field>
-      {draft.kind === 'other' && (
-        <Field label="名称" htmlFor={`${idPrefix}-name`}>
-          <Input id={`${idPrefix}-name`} value={draft.name} maxLength={40} onChange={(e) => set({ name: e.target.value })} className="h-10" />
-        </Field>
-      )}
+      {draft.kind === 'other' && <TextField label="名称" id={`${idPrefix}-name`} value={draft.name} onValue={(v) => set({ name: v })} maxLength={40} className="h-10" />}
       <Field label="证照号码" htmlFor={`${idPrefix}-no`}>
         <Input
           id={`${idPrefix}-no`}
@@ -455,14 +441,15 @@ export function BatchAdmissionDialog({ open, onClose }: { open: boolean; onClose
       title="批量准入"
       description="勾选在用、待准入的供应商一次准入。条件与逐家准入一样：要有没过期的营业执照，没有的勾不了。"
       footer={
-        <>
-          <Button variant="ghost" onClick={close} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" icon={<ShieldCheck className="size-4" />} loading={busy} disabled={chosen.length === 0} onClick={() => void submit()} data-testid="batch-admission-submit">
-            {chosen.length ? `准入 ${chosen.length} 家` : '准入'}
-          </Button>
-        </>
+        <DialogActions
+          onCancel={close}
+          busy={busy}
+          disabled={chosen.length === 0}
+          icon={<ShieldCheck className="size-4" />}
+          onConfirm={submit}
+          testId="batch-admission-submit"
+          confirmLabel={chosen.length ? `准入 ${chosen.length} 家` : '准入'}
+        />
       }
     >
       <div className="space-y-3" data-testid="batch-admission">

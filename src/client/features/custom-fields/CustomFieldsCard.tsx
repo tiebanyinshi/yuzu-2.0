@@ -11,7 +11,7 @@ import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Field, Input, Notice, SectionTitle, Select } from '../../components/ui';
+import { Button, Card, Field, Input, Notice, Options, SectionTitle, Select } from '../../components/ui';
 
 const WRITE_PERM: Record<CustomFieldEntity, Permission> = {
   member: 'member.write',
@@ -112,11 +112,7 @@ export function CustomFieldsCard({
                   <option value="">（不填）</option>
                   {/* 选项删了以后，老值照样留着、照样显示 */}
                   {value && !d.options.includes(value) && <option value={value}>{value}（已不在选项里）</option>}
-                  {d.options.map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
+                  <Options of={d.options} />
                 </Select>
               ) : (
                 <Input

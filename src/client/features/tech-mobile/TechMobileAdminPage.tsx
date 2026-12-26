@@ -12,6 +12,7 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { TECH_CONFIRM_STATUS_LABELS, type TechConfirmStatus } from '@shared/tech-bookings';
 import { TECH_MOBILE_DISPUTE_STATUS_LABELS, type TechMobileAdminOverview, type TechMobileDisputeRow, type TechMobileLinkRow, type TechMobileLinksView } from '@shared/tech-mobile';
 import { api, errorMessage } from '../../lib/api';
+import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
 import { useLivePoll } from '../../lib/livePoll';
 import { useCan } from '../../lib/session';
 import { formatDateTime, formatTime } from '../../lib/utils';
@@ -194,19 +195,14 @@ function LinksTab() {
     queryKey: ['tech-mobile', 'links'],
     queryFn: () => api.get<TechMobileLinksView>('/api/admin/tech-mobile/links'),
   });
-  const [busyId, setBusyId] = useState<number | null>(null);
+  const { busy: busyId, submit } = useKeyedSubmit<number>((e) => toast({ tone: 'error', title: '保存关联失败', body: errorMessage(e) }));
 
   async function saveLink(technicianId: number, staffId: number | null) {
-    setBusyId(technicianId);
-    try {
+    await submit(technicianId, async () => {
       await api.put(`/api/admin/tech-mobile/links/${technicianId}`, { staffId });
       toast({ tone: 'success', title: staffId === null ? '已解除技师与员工账号的关联' : '技师与 WCP 员工账号已关联' });
       void qc.invalidateQueries({ queryKey: ['tech-mobile'] });
-    } catch (e) {
-      toast({ tone: 'error', title: '保存关联失败', body: errorMessage(e) });
-    } finally {
-      setBusyId(null);
-    }
+    });
   }
 
   const cols: DataColumn<TechMobileLinkRow>[] = [
@@ -308,21 +304,16 @@ function DisputesTab() {
     queryFn: () => api.get<{ disputes: TechMobileDisputeRow[] }>('/api/admin/tech-mobile/disputes'),
   });
   const [target, setTarget] = useState<{ row: TechMobileDisputeRow; status: 'resolved' | 'rejected' } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '处理申诉失败', body: errorMessage(e) }));
 
   async function decide(note: string) {
     if (!target) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.post(`/api/admin/tech-mobile/disputes/${target.row.id}/resolve`, { status: target.status, resolveNote: note });
       toast({ tone: 'success', title: target.status === 'resolved' ? '已标记为复核处理完成' : '已驳回该提成申诉' });
       setTarget(null);
       void qc.invalidateQueries({ queryKey: ['tech-mobile'] });
-    } catch (e) {
-      toast({ tone: 'error', title: '处理申诉失败', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   const cols: DataColumn<TechMobileDisputeRow>[] = [

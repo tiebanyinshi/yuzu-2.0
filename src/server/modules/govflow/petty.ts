@@ -10,7 +10,7 @@
 //   POST /api/gf/quota-adjust             月度额度核定（内控提、财总＋CFO 共同审批、次月生效）
 //   POST /api/gf/settings/purchase-dept   设置哪个部门是采购部门（店主）
 
-import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { assertNewSpecialAllowed } from './contract-tasks';
 import { currentStoreId } from '../../lib/store-context';
 import { lockOpKey } from '../../lib/fences';
@@ -42,35 +42,28 @@ import {
 import { formatAmount } from '@shared/money';
 import { can } from '@shared/permissions';
 import type { Db, Sql, Tx } from '../../db';
-import { isUniqueViolation } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { NOT_EMPLOYEE_ROLES } from '../oa/org';
+import { staffOnly } from './staff-only';
+import { shiftDate } from '@shared/labels';
+import { createDocOnce, docByKey } from './doc-key';
 import { notify } from '../oa/notifications';
-import { assertExecutionAuthority, addCc, deptHeadOf, docScope, insertDoc, latestFlow, loadMembers, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
+import { assertExecutionAuthority, addCc, deptHeadOf, docScope, insertDoc, latestFlow, loadMembers, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow, gfToday } from './engine';
 import { OVERSIGHT, publishQuotaWeeks, quotaScope, registerQuotaHistory } from './petty-weekly';
 import { registerDeliveryRoutes, currentDelivery } from './petty-delivery';
 import { closeReceipt } from './advances';
 import { AcceptInput, checkAcceptance, acceptStock, fillPettyInvoice } from './petty-stock';
 import { loadGfRules } from './rules';
 import { templateFor } from './types';
-import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
 
-/** 应用配置的时区（注册路由时设；钩子里算日期用） */
-let TZ = DEFAULT_STORE_TIMEZONE;
 const uuid = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const monthStart = (day: string) => `${day.slice(0, 7)}-01`;
-const addDays = (day: string, n: number) => {
-  const d = new Date(`${day}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-};
 const yuan = (cents: number) => `¥${formatAmount(cents)}`;
 
 /** 部门额度：最近一次核定（生效月 ≤ 本月）的；没有就按「流程与阈值」里的默认（预置日 1 万、月 5 万，8.2.15 起后台可改） */
@@ -258,136 +251,120 @@ async function visiblePreview(db: Db, a: Assessment, actor: Actor) {
 async function createPetty(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<number> {
   const input = parse(PettyInput, raw);
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const existing = async (db: Db) => {
-    const [r] = await db<{ id: number; createdBy: number; requestHash: string }[]>`SELECT id, created_by, request_hash FROM gf_docs WHERE client_key = ${input.clientKey}`;
-    if (!r) return null;
-    if (Number(r.createdBy) !== actor.id || r.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔，请刷新页面后重新填写');
-    return Number(r.id);
-  };
+  const key = { clientKey: input.clientKey, actorId: actor.id, requestHash, mismatch: '该操作编号已用于另一笔，请刷新页面后重新填写' };
   const today = todayIn(deps.config.timezone);
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const found = await existing(tx);
-      if (found) return found;
-      if (
-        (await tx`SELECT 1 FROM erp_drafts WHERE key=${input.clientKey} AND petty_source IS NOT NULL UNION ALL SELECT 1 FROM purchase_requests WHERE petty_source->>'key'=${input.clientKey} LIMIT 1`)
-          .length
-      )
-        throw conflict('GF_PETTY_TRANSFERRED', '这笔零采已经转为正式采购，请在采购需求中继续处理。');
-      const [dept] = await tx`SELECT 1 FROM departments WHERE id = ${input.departmentId} AND active`;
-      if (!dept) throw unprocessable('GF_DEPT', '费用承担部门不存在或已停用');
-      const entityId = await storeEntity(tx, true);
-      const pd = await purchaseDeptId(tx);
-      // 锁住费用承担部门与采购部门，在锁里重算（页面预检不算最终占用）
-      await lockDepts(tx, [input.departmentId, ...(pd !== null ? [pd] : [])]);
-      await lockNames(tx, entityId);
-      const supplier = await vendor(tx, entityId, input.supplierName);
-      await lockVendors(tx, entityId, today, [supplier]);
-      // 重试可能在等待期间已经提交。先认原单，再重新判断累计，避免把重试算作第二笔。
-      const replay = await existing(tx);
-      if (replay) return replay;
-      const a = await assess(tx, actor, input, today, { entityId, supplier });
-      if (a.preview.blockedReason) {
-        const code =
-          !pettyAllowed(input.kind) || a.preview.supplierRoute === 'formal' || a.preview.purchaseDept === 'formal'
-            ? 'GF_TO_FORMAL'
-            : a.preview.blockedReason.includes('逾期')
-              ? 'GF_OVERDUE_BLOCK'
-              : 'GF_QUOTE_REQUIRED';
-        throw unprocessable(code, a.preview.blockedReason, { preview: await visiblePreview(tx, a, actor) });
-      }
-      if (a.needSpecial) await assertNewSpecialAllowed(tx, entityId, input.departmentId);
-      const headId = await deptHeadOf(tx, input.departmentId);
-      const selfPurchase = headId === actor.id;
-      const flags: string[] = [];
-      if (a.preview.splitSuspect) flags.push('abnormal');
-      if (input.urgent) flags.push('urgent');
-      const id = await insertDoc(
-        tx,
-        {
-          docType: 'petty_purchase',
-          entityId,
-          title: `${selfPurchase ? '负责人自购' : '零星采购'}：${input.items.slice(0, 40)}`,
-          departmentId: input.departmentId,
-          amountCents: input.amountCents,
-          flags,
-          payload: {
-            supplierName: input.supplierName,
-            supplierKey: a.supplier.key,
-            ...(a.supplier.id ? { erpSupplierId: a.supplier.id } : {}),
-            buyerDepartment: a.deptIdOfBuyer,
-            day: today,
-            qty: input.qty,
-            items: input.items,
-            kind: input.kind,
-            quoteNote: input.quoteNote,
-            necessityNote: input.necessityNote ?? '',
-            splitNote: input.splitNote ?? '',
-            supplierRoute: a.preview.supplierRoute,
-            supplierDailyCents: a.supplierDailyCents,
-            tier: a.preview.tier,
-            includesMall: a.hasMall,
-            combinedCents: a.preview.combinedCents,
-            combinedQty: a.preview.combinedQty,
-            splitSuspect: a.preview.splitSuspect,
-            selfPurchase,
-            storeId: currentStoreId(),
-            needSpecial: a.needSpecial,
-            serialSpecial: a.needSpecial,
-            deferredQuota: a.preview.quota.needSpecial,
-            requestedGapCents: a.preview.quota.overCents,
-            overDaily: a.preview.quota.overDaily,
-            overMonthly: a.preview.quota.overMonthly,
-            purchaseDept: a.preview.purchaseDept,
-          },
-          clientKey: input.clientKey,
-          requestHash,
-        },
-        actor,
-        today,
-      );
-      // 05、33 超额整单待批。额度足够（含小额紧急）仍在有效提交时冻结普通余额。
-      if (!a.preview.quota.needSpecial) {
-        await ledger(tx, { deptId: input.departmentId, day: today, kind: 'freeze', amount: input.amountCents, docId: id, opKey: `freeze:${id}`, note: '申请冻结', actorId: actor.id });
-      }
-      if (a.needSpecial) {
-        const specialNo = await nextDocNo(tx, 'gf_quota_special', 'TE', today);
-        await tx`
-          INSERT INTO gf_quota_specials (special_no, doc_id, over_daily, over_monthly, purchase_dept, over_cents)
-          VALUES (${specialNo}, ${id}, ${a.preview.quota.overDaily}, ${a.preview.quota.overMonthly}, ${a.preview.purchaseDept === 'special'}, ${a.preview.quota.overCents})`;
-      }
-      const doc = await loadDoc(tx, id, true);
-      await submitFlow(tx, doc, await templateFor(tx, doc), actor);
-      // 负责人自购：采购部门只收系统记录（知会供应链负责人，进日报）
-      if (selfPurchase) await addCc(tx, doc, { reason: '负责人自购记录（不需采购部门审批）', special: false, actorId: actor.id, roles: ['supply_chain_head'] });
-      if (!a.preview.quota.needSpecial && a.preview.quota.warn && headId) {
-        await notify(tx, [headId], {
-          kind: 'system',
-          title: `备用金额度预警 ${a.preview.quota.warn}%`,
-          body: `部门今天 / 本月已占用（含这一笔）达到额度的 ${a.preview.quota.warn}% 以上`,
-          link: `/oa/gov/${id}`,
-          ref: { type: 'gf_quota_warn', id: input.departmentId },
-        });
-      }
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'gf_petty',
-        targetType: 'gf_doc',
-        targetId: id,
-        detail: { op: 'create', amountCents: input.amountCents, tier: a.preview.tier, special: a.needSpecial },
-        ip,
-      });
-      return id;
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'gf_docs_client_key_key')) {
-      const found = await existing(deps.sql);
-      if (found) return found;
+  const create = async (tx: Tx) => {
+    if (
+      (await tx`SELECT 1 FROM erp_drafts WHERE key=${input.clientKey} AND petty_source IS NOT NULL UNION ALL SELECT 1 FROM purchase_requests WHERE petty_source->>'key'=${input.clientKey} LIMIT 1`)
+        .length
+    )
+      throw conflict('GF_PETTY_TRANSFERRED', '这笔零采已经转为正式采购，请在采购需求中继续处理。');
+    const [dept] = await tx`SELECT 1 FROM departments WHERE id = ${input.departmentId} AND active`;
+    if (!dept) throw unprocessable('GF_DEPT', '费用承担部门不存在或已停用');
+    const entityId = await storeEntity(tx, true);
+    const pd = await purchaseDeptId(tx);
+    // 锁住费用承担部门与采购部门，在锁里重算（页面预检不算最终占用）
+    await lockDepts(tx, [input.departmentId, ...(pd !== null ? [pd] : [])]);
+    await lockNames(tx, entityId);
+    const supplier = await vendor(tx, entityId, input.supplierName);
+    await lockVendors(tx, entityId, today, [supplier]);
+    // 重试可能在等待期间已经提交。先认原单，再重新判断累计，避免把重试算作第二笔。
+    const replay = await docByKey(tx, key);
+    if (replay) return replay;
+    const a = await assess(tx, actor, input, today, { entityId, supplier });
+    if (a.preview.blockedReason) {
+      const code =
+        !pettyAllowed(input.kind) || a.preview.supplierRoute === 'formal' || a.preview.purchaseDept === 'formal'
+          ? 'GF_TO_FORMAL'
+          : a.preview.blockedReason.includes('逾期')
+            ? 'GF_OVERDUE_BLOCK'
+            : 'GF_QUOTE_REQUIRED';
+      throw unprocessable(code, a.preview.blockedReason, { preview: await visiblePreview(tx, a, actor) });
     }
-    throw error;
-  }
+    if (a.needSpecial) await assertNewSpecialAllowed(tx, entityId, input.departmentId);
+    const headId = await deptHeadOf(tx, input.departmentId);
+    const selfPurchase = headId === actor.id;
+    const flags: string[] = [];
+    if (a.preview.splitSuspect) flags.push('abnormal');
+    if (input.urgent) flags.push('urgent');
+    const id = await insertDoc(
+      tx,
+      {
+        docType: 'petty_purchase',
+        entityId,
+        title: `${selfPurchase ? '负责人自购' : '零星采购'}：${input.items.slice(0, 40)}`,
+        departmentId: input.departmentId,
+        amountCents: input.amountCents,
+        flags,
+        payload: {
+          supplierName: input.supplierName,
+          supplierKey: a.supplier.key,
+          ...(a.supplier.id ? { erpSupplierId: a.supplier.id } : {}),
+          buyerDepartment: a.deptIdOfBuyer,
+          day: today,
+          qty: input.qty,
+          items: input.items,
+          kind: input.kind,
+          quoteNote: input.quoteNote,
+          necessityNote: input.necessityNote ?? '',
+          splitNote: input.splitNote ?? '',
+          supplierRoute: a.preview.supplierRoute,
+          supplierDailyCents: a.supplierDailyCents,
+          tier: a.preview.tier,
+          includesMall: a.hasMall,
+          combinedCents: a.preview.combinedCents,
+          combinedQty: a.preview.combinedQty,
+          splitSuspect: a.preview.splitSuspect,
+          selfPurchase,
+          storeId: currentStoreId(),
+          needSpecial: a.needSpecial,
+          serialSpecial: a.needSpecial,
+          deferredQuota: a.preview.quota.needSpecial,
+          requestedGapCents: a.preview.quota.overCents,
+          overDaily: a.preview.quota.overDaily,
+          overMonthly: a.preview.quota.overMonthly,
+          purchaseDept: a.preview.purchaseDept,
+        },
+        clientKey: input.clientKey,
+        requestHash,
+      },
+      actor,
+      today,
+    );
+    // 05、33 超额整单待批。额度足够（含小额紧急）仍在有效提交时冻结普通余额。
+    if (!a.preview.quota.needSpecial) {
+      await ledger(tx, { deptId: input.departmentId, day: today, kind: 'freeze', amount: input.amountCents, docId: id, opKey: `freeze:${id}`, note: '申请冻结', actorId: actor.id });
+    }
+    if (a.needSpecial) {
+      const specialNo = await nextDocNo(tx, 'gf_quota_special', 'TE', today);
+      await tx`
+        INSERT INTO gf_quota_specials (special_no, doc_id, over_daily, over_monthly, purchase_dept, over_cents)
+        VALUES (${specialNo}, ${id}, ${a.preview.quota.overDaily}, ${a.preview.quota.overMonthly}, ${a.preview.purchaseDept === 'special'}, ${a.preview.quota.overCents})`;
+    }
+    const doc = await loadDoc(tx, id, true);
+    await submitFlow(tx, doc, await templateFor(tx, doc), actor);
+    // 负责人自购：采购部门只收系统记录（知会供应链负责人，进日报）
+    if (selfPurchase) await addCc(tx, doc, { reason: '负责人自购记录（不需采购部门审批）', special: false, actorId: actor.id, roles: ['supply_chain_head'] });
+    if (!a.preview.quota.needSpecial && a.preview.quota.warn && headId) {
+      await notify(tx, [headId], {
+        kind: 'system',
+        title: `备用金额度预警 ${a.preview.quota.warn}%`,
+        body: `部门今天 / 本月已占用（含这一笔）达到额度的 ${a.preview.quota.warn}% 以上`,
+        link: `/oa/gov/${id}`,
+        ref: { type: 'gf_quota_warn', id: input.departmentId },
+      });
+    }
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'gf_petty',
+      targetType: 'gf_doc',
+      targetId: id,
+      detail: { op: 'create', amountCents: input.amountCents, tier: a.preview.tier, special: a.needSpecial },
+      ip,
+    });
+    return id;
+  };
+  return createDocOnce(deps.sql, key, create, lockOpKey);
 }
 
 /** 释放冻结（驳回、撤回）：两池还冻结着的全部解冻 */
@@ -455,7 +432,7 @@ registerHooks('petty_purchase', {
       });
     }
     const { pettyAcceptDays } = await loadGfRules(tx);
-    await tx`UPDATE gf_docs SET due_on = ${addDays(todayIn(TZ), pettyAcceptDays)} WHERE id = ${doc.id}`;
+    await tx`UPDATE gf_docs SET due_on = ${shiftDate(gfToday(), pettyAcceptDays)} WHERE id = ${doc.id}`;
   },
   ended: async (tx, doc, outcome, actor) => {
     // 退回的还要改了再交，额度继续冻结；驳回、撤回的解冻
@@ -465,8 +442,7 @@ registerHooks('petty_purchase', {
 
 async function accept(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(AcceptInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_accept:${input.clientKey}`},0))`;
     const doc = await loadDoc(tx, id, true);
     if (doc.docType !== 'petty_purchase') throw notFound('不是零星采购');
@@ -532,7 +508,7 @@ const AdjustInput = z.object({
 });
 
 function futureMonth(month: unknown) {
-  if (typeof month !== 'string' || !AdjustInput.shape.month.safeParse(month).success || month <= todayIn(TZ).slice(0, 7))
+  if (typeof month !== 'string' || !AdjustInput.shape.month.safeParse(month).success || month <= gfToday().slice(0, 7))
     throw unprocessable('GF_MONTH', '核定月份必须晚于签齐月份。已跨月请重新发起，不能追改当月额度');
   return month + '-01';
 }
@@ -615,12 +591,6 @@ export const sendPettyWeekly = (sql: Sql, tz: string, now = new Date()) => publi
 export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const tz = deps.config.timezone;
-  TZ = tz;
-  const signedIn = guard();
-  const staffOnly: preHandlerAsyncHookHandler = async function (req, reply) {
-    await signedIn.call(this, req, reply);
-    if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
-  };
   // 办事（冲正、逾期复核、补发票、提额度建议）只认真实有效的角色授权：权限管理员（gf.roles）不能代行财总、内控、财务（业财法 V2.0 第 1 批）；
   // 只是看（额度公示、某部门额度）的，权限管理员照旧看得到
   // scope：办某一张单 / 某个部门的事时只认管得到的授权；不给是全局的事（只认不限部门的授权）
@@ -667,8 +637,7 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
       }),
       req.body,
     );
-    return sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return withTx(sql, async (tx) => {
       const entity = await storeEntity(tx, true);
       if (!(await rolesOf(tx, req.actor.id, undefined, { entityId: entity, departmentId: null })).includes('supply_chain_head')) throw forbidden('需要本主体供应链负责人核对别名');
       await lockNames(tx, entity, true);
@@ -750,8 +719,7 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/petty/:id/invoice', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { invoiceNo, clientKey } = parse(z.object({ clientKey: uuid.optional(), invoiceNo: z.string().trim().min(4, '请填发票号').max(40) }), req.body);
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(sql, async (tx) => {
       const doc = await loadDoc(tx, id, true);
       if (doc.docType !== 'petty_purchase' || !doc.payload.acceptance) throw conflict('GF_STEP', '验收以后才能补发票');
       if (doc.createdBy !== req.actor.id && !(await rolesOf(tx, req.actor.id, undefined, docScope(doc))).some((r) => r === 'finance_reviewer' || r === 'finance_chief'))
@@ -827,8 +795,7 @@ export function registerPettyRoutes(app: FastifyInstance, deps: Deps) {
     const input = parse(AdjustInput, req.body);
     if (input.monthlyCents < input.dailyCents) throw unprocessable('GF_QUOTA', '月额度不能小于日额度');
     const requestHash = hashRequest({ ...input, clientKey: undefined });
-    const docId = await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    const docId = await withTx(sql, async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_adjust:${input.clientKey}`},0))`;
       // 同一编号原样重提拿回原来那一份；换了内容或换了人的拒绝（锁里核对内容，2026-12-09 同类排查）
       const [r] = await tx<{ id: number; createdBy: number; requestHash: string | null }[]>`SELECT id, created_by, request_hash FROM gf_docs WHERE client_key = ${input.clientKey}`;

@@ -4,7 +4,6 @@
 
 import { useCallback, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
 import { placeText, type LocationAdmin, type LocationReader, type LocationReportResult, type LocationRules, type LocationZone } from '@shared/locations';
 import type { SpaceLedger } from '@shared/spaces';
 import { api, errorMessage, UncertainError } from '../../lib/api';
@@ -18,6 +17,8 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { useSpaceLedger } from '../spaces/queries';
+import { AddButton, DialogActions, optionList } from './formParts';
+import { useSaving } from './useSaving';
 
 const adminKey = ['admin', 'locations'] as const;
 const useLocationAdmin = () => useQuery({ queryKey: adminKey, queryFn: () => api.get<LocationAdmin>('/api/admin/locations') });
@@ -55,13 +56,10 @@ function ZoneSelect({ id, zones, value, onChange, empty, testId }: { id?: string
       {current && !current.active && <option value={current.id}>{`${current.floorCode} ${current.name}（已停用）`}</option>}
       {floors.map((f) => (
         <optgroup key={f} label={f}>
-          {zones
-            .filter((z) => z.floorCode === f && z.active)
-            .map((z) => (
-              <option key={z.id} value={z.id}>
-                {z.name}
-              </option>
-            ))}
+          {optionList(
+            zones.filter((z) => z.floorCode === f && z.active),
+            (z) => [z.id, z.name],
+          )}
         </optgroup>
       ))}
     </Select>
@@ -72,13 +70,10 @@ function RulesCard({ data }: { data: LocationAdmin }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState<LocationRules>(data.rules);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.rules);
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = await api.put<LocationAdmin>('/api/admin/locations/rules', draft);
       qc.setQueryData(adminKey, next);
       setDraft(next.rules);
@@ -88,12 +83,7 @@ function RulesCard({ data }: { data: LocationAdmin }) {
         title: '实时位置的设置已保存',
         body: next.rules.enabled ? '之后的发牌、挂账、开房、上下钟、刷卡按新设置推导位置。' : '已关闭：不再推导，离开、离店照样清掉已有的位置。',
       });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Card className="space-y-4 p-5" data-testid="locations-rules">
       <SectionTitle aside={<PendingBadge title="开发时按常见做法定的默认，待店主确认（docs/PENDING_DECISIONS.md「第一级实时位置」）" />}>开关与区域</SectionTitle>
@@ -140,15 +130,7 @@ function ReadersCard({ data, ledger }: { data: LocationAdmin; ledger: SpaceLedge
   const canReport = can('location.report');
   return (
     <Card className="space-y-3 p-5" data-testid="locations-readers">
-      <SectionTitle
-        aside={
-          <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="reader-new">
-            登记刷卡点
-          </Button>
-        }
-      >
-        刷卡点
-      </SectionTitle>
+      <SectionTitle aside={<AddButton label="登记刷卡点" onClick={() => setEditing('new')} data-testid="reader-new" />}>刷卡点</SectionTitle>
       <p className="text-[12.5px] text-ink-3">
         需求文档有 16 个 RC300（接待 2、收银 4、助浴 2、水吧 2、娱乐 2、餐厅 1、休息 1、按摩 2），各自装在哪、编号多少由现场补。读卡器的设备接入在 RQ-001；之前用「模拟刷卡」试。
       </p>
@@ -218,8 +200,11 @@ function ReaderDialog({ reader, zones, ledger, onClose }: { reader: LocationRead
   const [spaceId, setSpaceId] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [active, setActive] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving((e) => {
+    // 别人刚改过：刷新后按最新的再改
+    void qc.invalidateQueries({ queryKey: adminKey });
+    return e instanceof UncertainError ? `${e.message}，请刷新看是否已保存` : errorMessage(e);
+  });
   useResetOnOpen(open, () => {
     setCode(existing?.code ?? '');
     setName(existing?.name ?? '');
@@ -236,23 +221,15 @@ function ReaderDialog({ reader, zones, ledger, onClose }: { reader: LocationRead
     .filter((s) => s.active || s.id === existing?.spaceId)
     .sort((a, b) => (floors.get(a.floorId) ?? '').localeCompare(floors.get(b.floorId) ?? '') || a.code.localeCompare(b.code));
   const save = async () => {
-    setBusy(true);
-    setError(null);
     const body = { code, name, zoneId: where === 'zone' ? zoneId : null, spaceId: where === 'space' ? spaceId : null, note, active };
-    try {
+    await run(async () => {
       const next = existing
         ? await api.put<LocationAdmin>(`/api/admin/locations/readers/${existing.id}`, { ...body, expectedVersion: existing.version })
         : await api.post<LocationAdmin>('/api/admin/locations/readers', body);
       qc.setQueryData(adminKey, next);
       toast({ tone: 'success', title: existing ? `刷卡点 ${code.toUpperCase()} 已修改` : `刷卡点 ${code.toUpperCase()} 已登记` });
       onClose();
-    } catch (e) {
-      // 别人刚改过：刷新后按最新的再改
-      setError(e instanceof UncertainError ? `${e.message}，请刷新看是否已保存` : errorMessage(e));
-      void qc.invalidateQueries({ queryKey: adminKey });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -260,22 +237,7 @@ function ReaderDialog({ reader, zones, ledger, onClose }: { reader: LocationRead
       onClose={busy ? () => {} : onClose}
       title={existing ? `修改刷卡点 ${existing.code}` : '登记刷卡点'}
       description="刷卡点装在哪：选区域（例如接待区）或具体的空间（例如水吧 W101）。刷卡的人就推到那里。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={!code.trim() || !name.trim() || (where === 'zone' ? zoneId === null : spaceId === null)}
-            onClick={() => void save()}
-            data-testid="reader-save"
-          >
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} disabled={!code.trim() || !name.trim() || (where === 'zone' ? zoneId === null : spaceId === null)} testId="reader-save" />}
     >
       <div className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -303,11 +265,7 @@ function ReaderDialog({ reader, zones, ledger, onClose }: { reader: LocationRead
         ) : (
           <Select value={spaceId ?? ''} onChange={(e) => setSpaceId(e.target.value ? Number(e.target.value) : null)} data-testid="reader-space">
             <option value="">选空间</option>
-            {spaces.map((s) => (
-              <option key={s.id} value={s.id}>
-                {`${floors.get(s.floorId) ?? ''} ${s.code} ${s.displayName}${s.active ? '' : '（已停用）'}`}
-              </option>
-            ))}
+            {optionList(spaces, (s) => [s.id, `${floors.get(s.floorId) ?? ''} ${s.code} ${s.displayName}${s.active ? '' : '（已停用）'}`])}
           </Select>
         )}
         <Field label="备注" htmlFor="reader-note">
@@ -392,16 +350,7 @@ function SwipeDialog({ reader, onClose }: { reader: LocationReader | null; onClo
       onClose={busy ? () => {} : onClose}
       title={`模拟刷卡 · ${reader.code} ${reader.name}`}
       description={`刷卡的人推到「${placeText(reader.place)}」。读卡器接入（RQ-001）之前用它试实时位置。`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            关闭
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!value.trim() || blocked} onClick={() => void submit()} data-testid="swipe-submit">
-            刷卡
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={submit} cancelLabel="关闭" label="刷卡" disabled={!value.trim() || blocked} testId="swipe-submit" />}
     >
       <div className="space-y-3">
         {blocked && (
@@ -444,27 +393,19 @@ function ItemZonesCard({ data }: { data: LocationAdmin }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState<Map<number, number | null>>(new Map());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const items = data.items.filter((i) => i.active || i.zoneId !== null);
   const categories = [...new Set(items.map((i) => i.category || '未分类'))];
   const zoneOf = (id: number, saved: number | null) => (draft.has(id) ? draft.get(id)! : saved);
   const changed = items.filter((i) => draft.has(i.id) && draft.get(i.id) !== i.zoneId);
   const set = (id: number, v: number | null) => setDraft((m) => new Map(m).set(id, v));
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = await api.put<LocationAdmin>('/api/admin/locations/items', { items: changed.map((i) => ({ id: i.id, zoneId: draft.get(i.id)! })) });
       qc.setQueryData(adminKey, next);
       setDraft(new Map());
       toast({ tone: 'success', title: `已保存 ${changed.length} 个项目的区域`, body: '之后挂这些项目的客人推到对应的区域。' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Card className="space-y-3 p-5" data-testid="locations-items">
       <SectionTitle aside={<PendingBadge title="一次挂了几个不同区域的项目，按项目多的区域，一样多按先挂的（待确认）" />}>项目所在区域</SectionTitle>

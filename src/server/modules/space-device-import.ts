@@ -17,20 +17,21 @@ import { floorNumberOf, hasLetterO, type DeviceImportResult, type DevicePreview,
 import { parseTablePriceSheet, type TableFeePreview } from '@shared/table-price-sheet';
 import type { Db } from '../db';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
-import { AppError, conflict, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
+import { AppError, unprocessable } from '../lib/errors';
+import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { lockSettings } from '../lib/rule-settings';
 import type { Sheet } from '../lib/sheet-read';
 import { upsertSetting } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
 import { syncLeisureTables } from './leisure';
 import { readSpaceSheet } from './space-import';
+import { assertImportStore, priorSpaceImport, refuseImportIssues } from './space-import-op';
 import { planTableFees, type TableFeeChange, type TableFeePlan } from './table-price-sheet';
 import {
   ZoneChoiceInput,
@@ -267,7 +268,7 @@ export async function previewTablePrices(db: Db, sheet: Sheet, fileName: string,
 
 export async function applyDeviceImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<DeviceImportResult> {
   const f = parse(ApplyInput, raw);
-  if (f.storeId !== undefined && f.storeId !== currentStoreId()) throw conflict('STORE_MISMATCH', '这次导入是在另一家门店提交的：请切回原来的门店再查回或重提');
+  assertImportStore(f.storeId);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
   // 不再收的《娱乐设备》（FJ25）：先按操作编号查回（结果待确认的旧请求原样重提回原来的结果），查不到再拒绝
   let sheet: Sheet | null = null;
@@ -281,14 +282,9 @@ export async function applyDeviceImport(deps: Deps, raw: unknown, actor: Actor, 
     retired = e;
   }
   const label = '台位与价格';
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'space_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { importId: Number(seen.refId), replayed: true, created: [], updated: [], newTypes: [], types: [], fees: [] as string[] };
-    }
+  const r = await withTx(deps.sql, async (tx) => {
+    const prior = await priorSpaceImport(tx, f.clientKey, [requestHash]);
+    if (prior !== null) return { importId: prior, replayed: true, created: [], updated: [], newTypes: [], types: [], fees: [] as string[] };
     if (retired || !sheet) throw retired ?? unprocessable('IMPORT_KIND', '这不是《台位与价格》：请重新选择文件、预览以后再导入');
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
     // 规则设置的锁在台账锁之前（与「按价目表一键建」同一个顺序）
@@ -296,16 +292,7 @@ export async function applyDeviceImport(deps: Deps, raw: unknown, actor: Actor, 
     await lockLedger(tx);
     const p = await planTablePrices(tx, sheet, f.fileName, actor, f.zones);
     const blocking = f.skipInvalid ? p.issues.filter((i) => !p.dropped.has(i.row)) : p.issues;
-    if (blocking.length) {
-      throw unprocessable(
-        'IMPORT_INVALID',
-        `有 ${blocking.length} 处要先改好才能导入：${blocking
-          .slice(0, 3)
-          .map((i) => `第 ${i.row} 行 ${i.message}`)
-          .join('；')}`,
-        { issues: blocking },
-      );
-    }
+    refuseImportIssues(blocking);
     if (p.lines.length === 0) throw unprocessable('IMPORT_NOTHING_NEW', '没有要写的：每一行都有问题');
     // 新设成台位的业态：核对不在房型里（拿房型锁），写进开单即占用的规则；《台位与价格》改的收费一起写（同一次、同一条操作记录）
     const newTypes = p.newTypes.filter((t) => p.lines.some((l) => l.type === t));
@@ -325,13 +312,15 @@ export async function applyDeviceImport(deps: Deps, raw: unknown, actor: Actor, 
         leisureTypes: [...(before.leisureTypes ?? []), ...newTypes.filter((t) => !(before.leisureTypes ?? []).includes(t))],
       };
       await upsertSetting(tx, 'usage_rules', after, actor.id);
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'settings_updated',
-        targetType: 'settings',
-        detail: { key: 'usage_rules', before, after, source: 'table_price_sheet' },
-        ip,
-      });
+      await auditOp(
+        tx,
+        { actor, ip },
+        {
+          action: 'settings_updated',
+          targetType: 'settings',
+          detail: { key: 'usage_rules', before, after, source: 'table_price_sheet' },
+        },
+      );
     }
     // 要改的已有空间按 id 升序锁住，锁住以后照锁住时的样子写
     const changed = p.rows.filter((x) => x.state === 'updated');
@@ -379,22 +368,24 @@ export async function applyDeviceImport(deps: Deps, raw: unknown, actor: Actor, 
       RETURNING id`;
     const importId = Number(imp!.id);
     await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'space_import', ${requestHash}, ${importId}, ${actor.id})`;
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'space_import',
-      targetType: 'room_type_import',
-      targetId: importId,
-      detail: {
-        summary: `导入${label}「${f.fileName}」：新建台位 ${created.length}、更新 ${updated.length}${newTypes.length ? `，设成台位 ${newTypes.join('、')}` : ''}${feeChanges.length ? `，改收费 ${feeChanges.map((x) => x.type).join('、')}` : ''}${skipped.length ? `；没写入：${skipped.join('、')}` : ''}`,
-        fileName: f.fileName,
-        created,
-        updated,
-        newTypes,
-        fees: feeChanges.map((x) => ({ type: x.type, before: x.before, after: x.after })),
-        skipped,
+    await auditOp(
+      tx,
+      { actor, ip },
+      {
+        action: 'space_import',
+        targetType: 'room_type_import',
+        targetId: importId,
+        detail: {
+          summary: `导入${label}「${f.fileName}」：新建台位 ${created.length}、更新 ${updated.length}${newTypes.length ? `，设成台位 ${newTypes.join('、')}` : ''}${feeChanges.length ? `，改收费 ${feeChanges.map((x) => x.type).join('、')}` : ''}${skipped.length ? `；没写入：${skipped.join('、')}` : ''}`,
+          fileName: f.fileName,
+          created,
+          updated,
+          newTypes,
+          fees: feeChanges.map((x) => ({ type: x.type, before: x.before, after: x.after })),
+          skipped,
+        },
       },
-      ip,
-    });
+    );
     // 只给这次新设成台位、表里没写收费的对价目表（写了的以表为准）
     const follow = newTypes.filter((t) => !p.feeTypes.has(t));
     return { importId, replayed: false, created, updated, newTypes, types: follow, fees: feeChanges.map((x) => x.type) };

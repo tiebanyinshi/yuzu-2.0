@@ -1,33 +1,50 @@
 # 文档索引
 
-`docs/` 里的文档分三种，读之前先看它是哪一种：
+入口是根目录的 [`AGENTS.md`](../AGENTS.md)（每个会话整份读，按任务指到专题文档），项目介绍在根目录的 [`README.md`](../README.md)。`docs/` 里有三百多份文档，不用通读，按要做的事找：
 
-- **现行规范**：随代码更新，写代码前按需读。和别的文档不一致时以它为准。
+| 要做什么 | 读哪份 |
+| --- | --- |
+| 弄清谁做什么、PR 怎么开、怎么合并、做完怎么收尾 | [`COLLAB.md`](COLLAB.md) · [`MERGE_FLOW.md`](MERGE_FLOW.md) · [`WORKSPACE.md`](WORKSPACE.md) |
+| 看现在做到哪、里程碑、迁移号登记 | [`ROADMAP.md`](ROADMAP.md)（第 1、7 节） |
+| 查店主定过什么、还有什么没定 | [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)（很大，按决定编号或模块名搜，不通读） |
+| 写服务端写入、迁移 | [`LOCKING.md`](LOCKING.md) · [`CONVENTIONS.md`](CONVENTIONS.md) |
+| 写页面 | [`DEVICES.md`](DEVICES.md) · [`DESIGN.md`](DESIGN.md) · [`UI_CRAFT.md`](UI_CRAFT.md) |
+| 跑起来、测、交 PR | [`DEVELOPMENT.md`](DEVELOPMENT.md) · [`COMMANDS.md`](COMMANDS.md) · [`TESTING.md`](TESTING.md) · [`VERIFICATION.md`](VERIFICATION.md) · [`REVIEW.md`](REVIEW.md) |
+| 找某个模块的设计 | 下面「模块设计与专题」，按文件名找；带版本号的是那一版动工时的设计 |
+| 查以前怎么回事 | 交接说明（`HANDOFF_*`）、[`ROADMAP_HISTORY.md`](ROADMAP_HISTORY.md)、[`ROADMAP_MIGRATIONS.md`](ROADMAP_MIGRATIONS.md)、[发版记录](releases/README.md) |
+
+读之前先看它是哪一种：
+
+- **现行规范**：随代码更新。和别的文档不一致时以它为准。
 - **模块设计与专题**：某个模块、某一版的设计稿与实现说明。模块改了要跟着改；里面标着版本号的是那一版动工时的设计，后来的整改看更新的那一份。
-- **快照**：交接说明、排期、更新记录分卷。写的是当时的状态，写完不再改，**不要当成现在的规则**。
+- **快照**：交接说明、排期、路线图分卷、更新记录分卷。写的是当时的状态，写完不再改，**不要当成现在的规则**。
 
-入口是根目录的 [`AGENTS.md`](../AGENTS.md)（协作约定，按任务指到下面的专题文档）；项目介绍在根目录的 [`README.md`](../README.md)。
-
-新加文档：文件第一行写「# 标题」，然后跑 `npm run check:docs -- --fix`，下面的清单会自动更新（CI 核对）。归到哪一组按文件名定（`scripts/check-docs.mjs` 的 `classifyDoc`）：`HANDOFF_` 开头的是交接说明，`SCHEDULE_` 开头的是排期，`DEPLOY_`、`RELEASE_` 开头的是部署与发版，`MP_` 开头的是小程序线，其余算模块设计。
+新加文档：文件第一行写「# 标题」，然后跑 `npm run check:docs -- --fix`，下面的清单会自动更新（CI 核对）。归到哪一组按文件名定（`scripts/check-docs.mjs` 的 `classifyDoc`）：`HANDOFF_` 开头的是交接说明，`SCHEDULE_`、`ROADMAP_` 开头的是排期与路线图分卷，`DEPLOY_`、`RELEASE_` 开头的是部署与发版，`MP_` 开头的是小程序线，其余算模块设计。长期文档长得读不完时照 `ROADMAP.md` 开头的办法分卷：现行的留在原文件、节号不变，旧的原样搬到分卷。
 
 <!-- docs-index:start（由 npm run check:docs -- --fix 生成，不要手改） -->
 
 ## 现行规范（写代码前按需读，随代码更新）
 
-- [`LOCKING.md`](LOCKING.md)：加锁顺序（按模块）
-- [`COMMANDS.md`](COMMANDS.md)：常用命令
-- [`CONVENTIONS.md`](CONVENTIONS.md)：开发约定（专题）
-- [`TESTING.md`](TESTING.md)：测试与 CI（飞书需求 RQ-008，v0.7.18 定稿；2026-11-20 改成按改动与风险挑选，见第 6 节；8.3.6 瘦身提速，见第 7 节）
-- [`REVIEW.md`](REVIEW.md)：代码审查（店主 2026-12-02：灵活、快速、自适应，以瘦身为主，省 token）
 - [`COLLAB.md`](COLLAB.md)：协作约定（专题）：分工、需求来源、分支与 PR、合并、版本标签、评论
+- [`WORKSPACE.md`](WORKSPACE.md)：云端开发与本地交接
+- [`MERGE_FLOW.md`](MERGE_FLOW.md)：多会话并行开发：会话收尾、合并列车、登记不抢同一个文件（方案，店主 2026-12-10）
+- [`REVIEW.md`](REVIEW.md)：代码审查（店主 2026-12-02：灵活、快速、自适应，以瘦身为主，省 token）
+- [`VERIFICATION.md`](VERIFICATION.md)：验证体系（店主 2026-12-05）
 - [`ROADMAP.md`](ROADMAP.md)：柚子 yuzu 推进路线（ROADMAP）
 - [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)：待确认经营事项
-- [`GOVERNANCE.md`](GOVERNANCE.md)：工程治理 · 让 AI 能长期开发 yuzu（三期）
+- [`LOCKING.md`](LOCKING.md)：加锁顺序（按模块）
+- [`CONVENTIONS.md`](CONVENTIONS.md)：开发约定（专题）
+- [`COMMANDS.md`](COMMANDS.md)：常用命令
+- [`DEVELOPMENT.md`](DEVELOPMENT.md)：开发指南与模块地图
+- [`TESTING.md`](TESTING.md)：测试与 CI（飞书需求 RQ-008，v0.7.18 定稿；2026-11-20 改成按改动与风险挑选，见第 6 节；8.3.6 瘦身提速，见第 7 节）
 - [`DEVICES.md`](DEVICES.md)：目标设备（店主 2026-11-18）
 - [`DESIGN.md`](DESIGN.md)：柚子设计语言
 - [`UI_V8016.md`](UI_V8016.md)：后台整体 UI 优化 · 动效套件（8.0.16）
 - [`UI_CRAFT.md`](UI_CRAFT.md)：界面手艺规范（2026-12-04 吸收 5 套 UI skill）
 - [`IA_V8017.md`](IA_V8017.md)：后台架构重新整理 · 信息架构方案（8.0.17）
+- [`GOVERNANCE.md`](GOVERNANCE.md)：工程治理 · 让 AI 能长期开发 yuzu（三期）
+- [`SKILLS.md`](SKILLS.md)：skill 管理：名册、质量标准与周检（店主 2026-12-12）
+- [`EVOLUTION.md`](EVOLUTION.md)：进化线：柚子从真实使用里自己找问题、自己改、自己评测（店主 2026-12-11 立项）
 
 ## 模块设计与专题（设计稿与实现说明；模块改了要跟着改）
 
@@ -45,6 +62,7 @@
 - [`BOARDS.md`](BOARDS.md)：四个板块：CRM、ERP、WCP、Design（店主 2026-11-24）
 - [`BUDGET_INVOICES.md`](BUDGET_INVOICES.md)：费用预算与进项发票台账（8.0.3）· 设计稿
 - [`CANTEEN.md`](CANTEEN.md)：员工食堂 · 柚子饭堂
+- [`CAPACITY.md`](CAPACITY.md)：容量：一家店 1000 人同时在线
 - [`CASHIER.md`](CASHIER.md)：收银完善（v0.7.6 起）
 - [`CASHIER_GIFTS.md`](CASHIER_GIFTS.md)：按摩礼遇与水吧赠饮（店主 2026-12-12 至 12-13）
 - [`CASHIER_MERGE.md`](CASHIER_MERGE.md)：收银合并：把同事做的收银员工作台对照进柚子
@@ -60,9 +78,9 @@
 - [`CS_REVIEWS.md`](CS_REVIEWS.md)：CRM「客服」板块 · 差评评查与部门联动（2026-12-09）
 - [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md)：数据字典
 - [`DB_REVIEW_V8147.md`](DB_REVIEW_V8147.md)：数据库 Schema 评估与整改（8.1.47）
+- [`DEPT_ASSETS.md`](DEPT_ASSETS.md)：部门资产：分类、位置、入库、申购、盘点、每月成本
 - [`DEPT_ITEMS.md`](DEPT_ITEMS.md)：部门自己的东西：看成员、虚拟资产、退库、终止
 - [`DESKS_V8115.md`](DESKS_V8115.md)：8.1.15 · 前台拆成发卡台与收银台
-- [`DEVELOPMENT.md`](DEVELOPMENT.md)：开发指南与模块地图
 - [`DINING_BUFFET_ROOM.md`](DINING_BUFFET_ROOM.md)：餐厅：自助餐与包房点餐、厨房打印与防漏单（店主 2026-12-06）
 - [`DINING_ROOM_SETS.md`](DINING_ROOM_SETS.md)：餐饮菜单与包房套餐：三餐分级、楼层隔离、包房菜品管理、拆分等叫（店主 2026-12-12）
 - [`DINING_V8115.md`](DINING_V8115.md)：8.1.15 餐饮：桌台动作、台账合并退菜、出品口下单权限与房号备注（《浴族系统需求汇总》块 B）
@@ -90,7 +108,6 @@
 - [`ERP_V8110.md`](ERP_V8110.md)：8.1.10 ERP 采购：核库转领用、急采后补合同
 - [`ERP_V8120.md`](ERP_V8120.md)：8.1.20 出入库台账（库存页面导入台账调整）
 - [`ERP_V819.md`](ERP_V819.md)：8.1.9 · ERP 供应链：零采备用金面板与库管入库
-- [`EVOLUTION.md`](EVOLUTION.md)：进化线：柚子从真实使用里自己找问题、自己改、自己评测（店主 2026-12-11 立项）
 - [`EXPENSES.md`](EXPENSES.md)：费用报销与备用金（v0.7.7 起，飞书需求 RQ-005）
 - [`FACE_V2.md`](FACE_V2.md)：人脸 2.0：真实的人脸录入、刷脸打卡与活体
 - [`FINANCE_V8021.md`](FINANCE_V8021.md)：8.0.21 设计 · 财务与合同做深
@@ -165,7 +182,6 @@
 - [`MEMBERSHIP_V804.md`](MEMBERSHIP_V804.md)：会员体系整改（8.0.4 设计稿）
 - [`MEMBERS_V8115.md`](MEMBERS_V8115.md)：8.1.16 会员中心：建档先选卡类型、表单字段补全
 - [`MENU_CONFIG.md`](MENU_CONFIG.md)：餐饮与电子菜单后台优化（菜单配置）
-- [`MERGE_FLOW.md`](MERGE_FLOW.md)：多会话并行开发：会话收尾、合并列车、登记不抢同一个文件（方案，店主 2026-12-10）
 - [`MULTISTORE_V8022.md`](MULTISTORE_V8022.md)：8.0.22 设计 · 多门店、多店多仓、多公司主体（MD-A、MD-B、MD-C）
 - [`OA.md`](OA.md)：OA 办公：考勤打卡、审批、即时通讯、工资条（店主 2026-11-22）
 - [`OA_APPROVAL_V2.md`](OA_APPROVAL_V2.md)：OA 审批流程管理 2.0（8.3.64）
@@ -192,7 +208,6 @@
 - [`ROOM_PRICE_TABLE.md`](ROOM_PRICE_TABLE.md)：房间价格表：后台一张表、照店里的表导入、前台跟着改（店主 2026-12-16）
 - [`ROOM_TERMINAL.md`](ROOM_TERMINAL.md)：包房技师终端（第 1 批）
 - [`ROOM_WAITS.md`](ROOM_WAITS.md)：项目配可用房间、排队等房（《1206 需求》第五批：1206-05）
-- [`SKILLS.md`](SKILLS.md)：skill 管理：名册、质量标准与周检（店主 2026-12-12）
 - [`SPACES.md`](SPACES.md)：空间台账（RQ-004 第一段，v0.7.14）
 - [`STAFF_MP.md`](STAFF_MP.md)：员工小程序 · 汤崎 WCP（店主 2026-11-27 立项）
 - [`STOCK_CYCLES.md`](STOCK_CYCLES.md)：台面日耗品、称重与盘点 / 对账提醒（v0.7.13，Batch 4 收尾）
@@ -255,12 +270,11 @@
 - [`V8246_GF_FENCES_QR.md`](V8246_GF_FENCES_QR.md)：8.2.46 业财法审批接「确认作废」、staff 域名的扫码校验文件（员工小程序线 2026-12-01）
 - [`V8247_CANTEEN_RETIRE.md`](V8247_CANTEEN_RETIRE.md)：8.2.47 · 柚子饭堂网页与饭堂账号停用（WCP 应用工作台第 4 批）
 - [`V830_ACADEMY_HUMANITIES.md`](V830_ACADEMY_HUMANITIES.md)：学堂人文课：世界哲学史 · 世界艺术史（店主 2026-12-01）
-- [`VERIFICATION.md`](VERIFICATION.md)：验证体系（店主 2026-12-05）
+- [`WALLET_LOTS.md`](WALLET_LOTS.md)：储值按每笔充值分开扣、分开退（店主 2026-12-22 至 12-25）
 - [`WAREHOUSES.md`](WAREHOUSES.md)：两级库存：总仓 + 部门小仓（v0.7.11，RQ-002 第一步）
 - [`WATER_DRINKS.md`](WATER_DRINKS.md)：水吧饮品：单独的编辑弹窗、温度与糖度、水吧饮品表（店主 2026-12-15）
 - [`WEBSITE.md`](WEBSITE.md)：柚子官网（店主 2026-11-24）
 - [`WORKBENCH_V811.md`](WORKBENCH_V811.md)：UI 工作台（8.1.1–8.1.2）：设计师在系统里直接改版面
-- [`WORKSPACE.md`](WORKSPACE.md)：云端开发与本地交接
 - [`YUZU_REQ_V8115.md`](YUZU_REQ_V8115.md)：8.1.15 追加 ·《浴族系统需求汇总》：对照现状与做法
 - [`YUZU_REQ_V8117.md`](YUZU_REQ_V8117.md)：8.1.17 ·《浴族系统需求汇总》整体样式与没做完的部分
 - [`YUZU_REQ_V820.md`](YUZU_REQ_V820.md)：8.1.15–8.1.18 回测整改（《浴族系统 8.1.15–8.1.18 回测问题汇总与 PR 拆分》）
@@ -285,10 +299,12 @@
 - [`MP_PRIVACY.md`](MP_PRIVACY.md)：小程序「用户隐私保护指引」草稿（店主在小程序后台照填；小程序线）
 - [`MP_RECHARGE.md`](MP_RECHARGE.md)：小程序第二期：线上充值（设计稿；小程序线，2026-11-04）
 
-## 排期、规划与调研（当时的计划，写完不再更新）
+## 排期、规划、调研与路线图分卷（当时的计划与记录，不随代码更新）
 
 - [`ERP_FINANCE_LEGAL_PLAN.md`](ERP_FINANCE_LEGAL_PLAN.md)：ERP 财务与法务审批 · 开发规划与排期
 - [`GOVERNANCE_NOTES.md`](GOVERNANCE_NOTES.md)：学习记录 ·《如何用 AI 长期开发一个复杂项目》与配套开源工具
+- [`ROADMAP_HISTORY.md`](ROADMAP_HISTORY.md)：路线图历史分卷（2026-10 至 2026-12 上旬，从 ROADMAP.md 原样搬出）
+- [`ROADMAP_MIGRATIONS.md`](ROADMAP_MIGRATIONS.md)：迁移号登记分卷（017 起，从 ROADMAP.md 第 7 节原样搬出）
 - [`SCHEDULE_FINISH.md`](SCHEDULE_FINISH.md)：排期收尾（v0.7.28 设计稿）
 - [`SCHEDULE_V8020.md`](SCHEDULE_V8020.md)：8.0.20–8.0.22 排期 · 原来「店主说要才做」的那一批
 - [`SCHEDULE_V811.md`](SCHEDULE_V811.md)：8.1.1–8.1.2 排期（店主 2026-11-15）
@@ -402,6 +418,10 @@
 
 - [`changelog/CHANGELOG-0.x.md`](changelog/CHANGELOG-0.x.md)：变更记录 · v0.x（v0.1.0 – v0.7.33 与首版之前）
 - [`changelog/CHANGELOG-8.0.md`](changelog/CHANGELOG-8.0.md)：变更记录 · v8.0.x（v8.0.0 – v8.0.22）
+- [`changelog/CHANGELOG-8.1.md`](changelog/CHANGELOG-8.1.md)：变更记录 · v8.1.x（v8.1.0 – v8.1.57）
+- [`changelog/CHANGELOG-8.2.md`](changelog/CHANGELOG-8.2.md)：变更记录 · v8.2.x（v8.2.0 – v8.2.47）
+- [`changelog/CHANGELOG-8.3.md`](changelog/CHANGELOG-8.3.md)：变更记录 · v8.3.x（v8.3.0 – v8.3.92）
+- [`changelog/CHANGELOG-8.4.md`](changelog/CHANGELOG-8.4.md)：变更记录 · v8.4.x（v8.4.0 – v8.4.226）
 - [`changelog/README-0.x.md`](changelog/README-0.x.md)：首版时期的 README（v0.x，2026-10 – 2026-11 初）
 
 ## 发版记录（每个 PR 一份，在 docs/releases/ 下按 PR 号找；这里只列说明，不逐份列）

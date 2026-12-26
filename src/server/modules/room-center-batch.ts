@@ -18,9 +18,9 @@ import { normalizeTagCode } from '@shared/frontdesk';
 import { MAX_ROOM_NOTE, MAX_SELLER_NO, ROOM_BATCH_MAX } from '@shared/room-center';
 import { CALL_TYPES } from '@shared/technicians';
 import type { Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { parse, positiveCents } from '../lib/validate';
 import { businessDate, derivedKey, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk';
@@ -211,13 +211,11 @@ export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): P
             SET status = 'arranged', arranged_space_id = ${e.plan.spaceId}, arranged_by = ${ctx.actor.id}, arranged_at = ${at},
                 acked_by = coalesce(acked_by, ${ctx.actor.id}), acked_at = coalesce(acked_at, ${at})
             WHERE id = ${g.id}`;
-          await writeAudit(tx, {
-            staffId: ctx.actor.id,
+          await auditOp(tx, ctx, {
             action: 'guest_massage_order_arranged',
             targetType: 'visit',
             targetId: g.visitId,
             detail: { orderId: g.id, arrangedSpaceId: e.plan.spaceId },
-            ip: ctx.ip,
             businessDate: today,
           });
           if (e.plan.input.technicianId === g.technicianId) verifiedGmRows.add(e.i);
@@ -268,7 +266,7 @@ export async function registerBatch(deps: Deps, raw: unknown, ctx: OpContext): P
         callType: p.input.callType,
       })),
     };
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_batch_register', targetType: 'space', targetId: plans[0]!.spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_batch_register', targetType: 'space', targetId: plans[0]!.spaceId, detail, businessDate: today });
     return plans[0]!.visitId;
   });
   if (wokeGuestMassage) wakeGuestMassageWatchers();

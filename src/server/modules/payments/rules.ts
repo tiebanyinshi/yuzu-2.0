@@ -12,11 +12,12 @@ import type { Db } from '../../db';
 import type { OpContext } from '../../lib/context';
 import { saveRuleSetting } from '../../lib/rule-settings';
 import { parse } from '../../lib/validate';
+import { settingRow } from '../../lib/store-settings';
 
 export const PAYMENT_RULES_KEY = 'payment_rules';
 
 export async function loadPaymentRules(db: Db): Promise<PaymentRules> {
-  const [row] = await db<{ value: Partial<PaymentRules> }[]>`SELECT value FROM settings WHERE key = ${PAYMENT_RULES_KEY}`;
+  const row = await settingRow<Partial<PaymentRules>>(db, PAYMENT_RULES_KEY);
   return { ...DEFAULT_PAYMENT_RULES, ...row?.value };
 }
 

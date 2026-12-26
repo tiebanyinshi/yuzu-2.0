@@ -36,6 +36,7 @@ import { insertMember } from './members';
 import { gradeImportedMembers } from './membership';
 import { loadSettings } from './settings';
 import { applyBalance, lockMember, nextDocNo } from './wallet-core';
+import { addWalletLot, readyLots, voidOpeningLot } from './wallet-lots';
 import { ctxOf } from '../lib/context';
 
 // ───────────────────────── 输入 ─────────────────────────
@@ -276,16 +277,15 @@ export async function applyOpeningImport(deps: Deps, raw: OpeningApplyInputData,
           row.member?.id ?? (await insertMember(tx, { name: row.name, phone: row.phone, gender: row.gender, birthday: row.birthday, note: row.note }, ctx, { enforceRequired: false, audit: false }));
         importedIds.push(memberId);
         const docNo = `${importNo}-${String(seq).padStart(4, '0')}`;
+        // 先作废到期的赠金、到了启用日的先分好批，与其他记账一致；要在写期初明细之前，不然原来的余额会算到这笔期初头上
+        const member = row.principal + row.bonus > 0 ? await expireDueLots(tx, deps, await lockMember(tx, memberId), at) : null;
         const [ob] = await tx<{ id: number }[]>`
           INSERT INTO opening_balances (import_id, member_id, doc_no, line_no, source_row, legacy_no, principal, bonus,
                                         bonus_expires_at, legacy_recharged, member_created)
           VALUES (${imp!.id}, ${memberId}, ${docNo}, ${row.line}, ${tx.json(row.raw)}, ${row.legacyNo}, ${row.principal}, ${row.bonus},
                   ${row.expiresAt}, ${row.totalRecharged ?? 0}, ${!row.member})
           RETURNING id`;
-        if (row.principal + row.bonus === 0) continue;
-        let member = await lockMember(tx, memberId);
-        // 已有会员先作废到期的赠金，与其他记账一致
-        if (row.member) member = await expireDueLots(tx, deps, member, at);
+        if (!member) continue;
         await applyBalance(
           tx,
           member,
@@ -299,10 +299,11 @@ export async function applyOpeningImport(deps: Deps, raw: OpeningApplyInputData,
             at,
           },
         );
+        const walletLotId = await addWalletLot(tx, member, { openingId: ob!.id, principal: row.principal, bonus: row.bonus, at });
         if (row.bonus > 0) {
           await tx`
-            INSERT INTO bonus_lots (member_id, source, opening_id, amount, remaining, expires_at, created_at)
-            VALUES (${memberId}, 'opening', ${ob!.id}, ${row.bonus}, ${row.bonus}, ${row.expiresAt}, ${at})`;
+            INSERT INTO bonus_lots (member_id, source, opening_id, amount, remaining, expires_at, created_at, wallet_lot_id)
+            VALUES (${memberId}, 'opening', ${ob!.id}, ${row.bonus}, ${row.bonus}, ${row.expiresAt}, ${at}, ${walletLotId})`;
         }
       }
       // 会员体系 v2：按累计充值（含这次导入的旧系统累计充值）定档、进初阶（最高到上线定档的最高档；已在这一档或更高的不动）
@@ -391,7 +392,8 @@ async function voidRows(tx: Tx, deps: Deps, targets: VoidTarget[], reason: strin
   }
   for (const t of targets) {
     if (t.principal + t.bonus > 0) {
-      const member = await lockMember(tx, t.memberId);
+      const member = await readyLots(tx, deps, await lockMember(tx, t.memberId), at);
+      await voidOpeningLot(tx, member, { openingId: t.id, principal: t.principal, bonus: t.bonus, at });
       await applyBalance(
         tx,
         member,

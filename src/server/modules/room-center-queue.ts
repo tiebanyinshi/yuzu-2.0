@@ -13,18 +13,20 @@ import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import { can } from '@shared/permissions';
 import { MAX_SELLER_NO, QUEUE_MODE_LABELS, QUEUE_MODES, type QueueMode, type RoomQueuedClock } from '@shared/room-center';
 import { technicianText } from '@shared/technicians';
-import type { Db, Sql, Tx } from '../db';
+import type { Db, Tx } from '../db';
 import { guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { currentStoreId, forEachStore } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { auditOp } from '../lib/op-audit';
+import { currentStoreId } from '../lib/store-context';
+import { sumStores } from '../lib/store-sweep';
+import { withTx } from '../lib/tx';
 import { idParam, NO_REASON, optionalReason, parse, positiveCents } from '../lib/validate';
 import { attachSessions, checkTechnicianForLine } from './clockroom';
 import { assertCanVoidSession } from './clockroom-change';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './frontdesk';
-import { bumpRoomVersion, logRoomEvent } from './room-center-core';
+import { bumpRoomVersion, logRoomEvent, type RoomRouteKit } from './room-center-core';
 import { HOTEL_ELSEWHERE, openRooms, recordBillLineSellerTx, roomOf } from './room-center-ops';
 import { assertRoomSessionSpace } from './room-session-actions';
 import { assertItemsFitSpace } from './room-waits';
@@ -113,7 +115,7 @@ export async function queueRoomItem(deps: Deps, spaceId: number, raw: unknown, c
       amount: posted.total,
     };
     await logRoomEvent(tx, { spaceId, kind: 'queue', registrationId: Number(guest.registration!.id), detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_add_item', targetType: 'space', targetId: spaceId, detail: { ...detail, queued: true }, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_add_item', targetType: 'space', targetId: spaceId, detail: { ...detail, queued: true }, businessDate: today });
     return input.visitId;
   });
 }
@@ -252,8 +254,7 @@ export async function releaseQueued(deps: Deps, opts: { visitId?: number; actor?
   for (const d of due) {
     const at = opts.at ?? new Date();
     try {
-      const out = await deps.sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
+      const out = await withTx(deps.sql, async (tx) => {
         const actor = opts.actor ?? (await creatorActor(tx, Number(d.createdBy)));
         const locked = await lockVisitBill(tx, Number(d.visitId));
         const q = await lockQueued(tx, Number(d.id));
@@ -271,13 +272,7 @@ export async function releaseQueued(deps: Deps, opts: { visitId?: number; actor?
 }
 
 /** 每分钟的任务：各店到点了的排队的钟（前一个下钟时的那一次没派成、或钟是在别处结束的） */
-export async function sweepQueuedClocks(deps: Pick<Deps, 'sql' | 'config'>): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql as Sql, async () => {
-    n += await releaseQueued(deps as Deps);
-  });
-  return n;
-}
+export const sweepQueuedClocks = (deps: Pick<Deps, 'sql' | 'config'>) => sumStores(deps.sql, () => releaseQueued(deps as Deps));
 
 /** 每分钟的任务没有经办人：记成排进去的那位（派钟、叫号的记录写他） */
 export async function creatorActor(tx: Tx, staffId: number): Promise<Actor> {
@@ -322,13 +317,11 @@ export async function actOnQueued(deps: Deps, id: number, action: 'cancel' | 'di
       }
       await endQueued(tx, q.id, 'cancelled', ctx.actor.id, at);
       const today = await businessDate(tx, deps, at);
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'frontdesk_void',
         targetType: 'visit',
         targetId: locked.visit.id,
         detail: { visitNo: locked.visit.visitNo, lineId: l!.id, name: l!.name, quantity: l!.quantity, amount: l!.amount, reason: text },
-        ip: ctx.ip,
         businessDate: today,
       });
       const [reg] = await tx<{ spaceId: number; id: number }[]>`SELECT id, space_id FROM room_registrations WHERE visit_id = ${q.visitId} AND status = 'open'`;
@@ -361,15 +354,8 @@ export function queueEventText(d: Record<string, unknown>, s: (k: string) => str
 }
 
 /** 路由（房态中心 registerRoomCenterRoutes 里调）：与「加项目」同一组权限 */
-export function registerQueueRoutes(
-  app: FastifyInstance,
-  deps: Deps,
-  h: { post: preHandlerAsyncHookHandler; roomAction: preHandlerAsyncHookHandler[]; board: (req: { actor: Actor }) => Promise<unknown>; space: (req: { params: unknown }) => Promise<number> },
-) {
-  app.post('/api/room-center/rooms/:id/queue-item', { preHandler: h.roomAction }, async (req) => {
-    await queueRoomItem(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+export function registerQueueRoutes(app: FastifyInstance, deps: Deps, h: RoomRouteKit & { roomAction: preHandlerAsyncHookHandler[] }) {
+  app.post('/api/room-center/rooms/:id/queue-item', { preHandler: h.roomAction }, h.onRoom(queueRoomItem));
   const queuedActionGuard: preHandlerAsyncHookHandler[] = [
     guardAny('technician.dispatch', 'room.session'),
     async (req) => {

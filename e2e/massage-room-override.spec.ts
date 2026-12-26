@@ -5,6 +5,7 @@ import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
+import { restoreItemRoomGroupsAfterEach } from './item-room-groups-restore';
 import { afterPasswordChange, passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -55,6 +56,7 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
 
 test.describe('全品类价目表支持房型导入与康美部特殊跨房型二次确认', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会切换演示库价目草稿，只在门店电脑尺寸执行一次');
+  restoreItemRoomGroupsAfterEach();
 
   test('上传新表生效 → 平常只显支持房型 → 大堂全非客房支持 → 康美部手动跨房型二次确认出单', async ({ page, browser }) => {
     await login(page, 'linlan');

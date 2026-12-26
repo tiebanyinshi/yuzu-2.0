@@ -53,22 +53,24 @@ import {
   type SupplierProfileImportResult,
   type SupplierProfileImportSettleLine,
   type SupplyMode,
+  type SupplierProfile,
 } from '@shared/supplier-profile';
 import type { Db } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
-import { attachment } from '../../lib/csv';
 import type { Actor, Deps } from '../../lib/context';
 import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { readSheet, type Sheet } from '../../lib/sheet-read';
+import { encoding, oneFile, sheetFile } from '../../lib/sheet-upload';
 import { parse } from '../../lib/validate';
 import { buildWorkbook, type WbSheet } from '../../lib/xlsx';
 import { todayIn } from '../../lib/dates';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { withTx } from '../../lib/tx';
+import { replyOnce, replyXlsx } from '../../lib/replies';
+import { columnOf } from '../../lib/columns';
 import { normalizeDate } from '@shared/opening-import';
-import { erpOpAbandoned } from '../erp-ops';
-import { setTxTimeouts } from './common';
 
 /** 导入记录的种类：与旧的供应商导入（/payables/import）同一种，导入记录里一起列；这一种带结果（result） */
 const KIND = 'suppliers';
@@ -76,14 +78,9 @@ const MAIN = '供应商主档';
 const SETTLE = '结算资料';
 const NOTE_MAX = 200;
 
-const FileFields = z.object({
-  fileName: z.string().trim().min(1, '缺少文件名').max(200, '文件名太长'),
-  csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
-  xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
-  encoding: z.string().max(16).default(''),
-});
-const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
-const FileInput = FileFields.refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
+const FileFields = sheetFile(200).extend({ encoding });
+const PICK_ONE = { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] };
+const FileInput = FileFields.refine(oneFile, PICK_ONE);
 const Choice = z.object({ supplierId: z.number().int().positive(), version: z.string().min(1).max(20), update: z.boolean() });
 const Rows = z.array(z.number().int().positive()).max(SUPPLIER_IMPORT_MAX_ROWS, '跳过的行太多，请分批导入');
 const ApplyInput = FileFields.extend({
@@ -95,7 +92,7 @@ const ApplyInput = FileFields.extend({
     .default([]),
   /** 同意跳过的有问题的行（预览里的那几行）；不带就是有问题整份不写 */
   skip: z.object({ main: Rows, settle: Rows }).optional(),
-}).refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
+}).refine(oneFile, PICK_ONE);
 type FileData = z.output<typeof FileInput>;
 
 // ───────────────────────── 读表 ─────────────────────────
@@ -210,7 +207,7 @@ const clip = (text: string, max = 30) => (text.length > max ? `${text.slice(0, m
 // ───────────────────────── 算一遍（预览与写入共用；写入在锁里再算） ─────────────────────────
 
 /** 档案里的一家：比对用的各项与版本（行的 xmin，改了任何一项都会变，与复核收款账户的 rowVersion 同一种） */
-interface Existing {
+interface Existing extends SupplierProfile {
   id: number;
   code: string;
   name: string;
@@ -218,21 +215,6 @@ interface Existing {
   phone: string;
   note: string;
   active: boolean;
-  entityType: SupplierEntityType | '';
-  creditCode: string;
-  categories: string;
-  stores: string;
-  supplyMode: SupplyMode | '';
-  mainGoods: string;
-  email: string;
-  address: string;
-  buyer: string;
-  attachmentUrl: string;
-  payTerms: PayTerms | '';
-  paymentDays: number | null;
-  currency: string;
-  invoiceTypes: string;
-  settlementNote: string;
   bankPayee: string;
   bankName: string;
   bankAccount: string;
@@ -257,7 +239,7 @@ interface Settle {
   bank: Bank | null;
 }
 
-interface Create {
+interface Create extends Omit<SupplierProfile, 'entityType' | SettleField> {
   row: number;
   name: string;
   code: string;
@@ -266,15 +248,6 @@ interface Create {
   note: string;
   active: boolean;
   entityType: SupplierEntityType;
-  creditCode: string;
-  categories: string;
-  stores: string;
-  supplyMode: SupplyMode | '';
-  mainGoods: string;
-  email: string;
-  address: string;
-  buyer: string;
-  attachmentUrl: string;
   /** 表里填了营业执照号码的：新建时一起登记 */
   license: License | null;
   settle: Settle | null;
@@ -325,30 +298,6 @@ const FIELD_LABELS: Record<MainField | SettleField, string> = {
   invoiceTypes: '可开票类型',
   settlementNote: '结算备注',
 };
-/** 写库用的列名（库连接只把读出来的列转成驼峰，写的时候照列名） */
-const COLUMN: Record<MainField | SettleField, string> = {
-  name: 'name',
-  entityType: 'entity_type',
-  creditCode: 'credit_code',
-  categories: 'categories',
-  contact: 'contact',
-  phone: 'phone',
-  stores: 'stores',
-  supplyMode: 'supply_mode',
-  mainGoods: 'main_goods',
-  email: 'email',
-  address: 'address',
-  buyer: 'buyer',
-  attachmentUrl: 'attachment_url',
-  active: 'active',
-  note: 'note',
-  payTerms: 'pay_terms',
-  paymentDays: 'payment_days',
-  currency: 'currency',
-  invoiceTypes: 'invoice_types',
-  settlementNote: 'settlement_note',
-};
-
 function shown(field: MainField | SettleField, value: unknown): string {
   if (value === '' || value === null || value === undefined) return '（空）';
   if (field === 'active') return value ? '启用' : '停用';
@@ -874,9 +823,9 @@ async function duplicateOf(db: Db, sha256: string): Promise<SupplierProfileImpor
   return row ? { ...row, id: Number(row.id) } : null;
 }
 
-/** 两张表各要什么权限：主档要「维护物料、供应商、部门档案」，结算资料要应付岗（结算资料那一条在 plan 里报成问题行） */
+/** 两张表各要什么权限：主档要「维护 SKU 与供应商档案」，结算资料要应付岗（结算资料那一条在 plan 里报成问题行） */
 function assertMainPermission(actor: Actor, p: Plan) {
-  if (p.mainCount > 0 && !can(actor, 'inventory.master')) throw forbidden('导入供应商主档要有「维护物料、供应商、部门档案」：只交结算资料的，把主档那张表的内容删掉再导');
+  if (p.mainCount > 0 && !can(actor, 'inventory.master')) throw forbidden('导入供应商主档要有「维护 SKU 与供应商档案」：只交结算资料的，把主档那张表的内容删掉再导');
 }
 
 export async function previewSupplierProfileImport(deps: Deps, raw: unknown, actor: Actor): Promise<SupplierProfileImportPreview> {
@@ -995,19 +944,13 @@ function rejectedOf(p: Plan, skip: { main: number[]; settle: number[] } | undefi
 export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: SupplierProfileImportResult; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, clientKey: undefined, kind: 'supplier_profile' });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'erp_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'erp_import', erpOpAbandoned);
+  const r = await withTx(deps.sql, async (tx) => {
+    const op = { key: f.clientKey, type: 'erp_import', requestHash, staffId: actor.id } as const;
+    const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
+    if (done !== null) return { id: done, replayed: true };
     const sha256 = readBook(f).sha256;
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${KIND}:${sha256}`}, 0))`;
-    const keep = (importId: number) => tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'erp_import', ${requestHash}, ${importId}, ${actor.id})`;
+    const keep = (importId: number) => saveErpOp(tx, op, importId);
     const dup = await duplicateOf(tx, sha256);
     if (dup) {
       await keep(dup.id);
@@ -1063,7 +1006,7 @@ export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor
     for (const t of d.update) {
       const ex = t.existing;
       const cols: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries({ ...t.main, ...t.settle }) as [MainField | SettleField, unknown][]) cols[COLUMN[k]] = v;
+      for (const [k, v] of Object.entries({ ...t.main, ...t.settle })) cols[columnOf(k)] = v;
       if (t.settle.payTerms) cols.settlement = PAY_TERMS_SETTLEMENT[t.settle.payTerms];
       const bank = t.bank;
       const bankSet = bank
@@ -1256,19 +1199,12 @@ export function supplierProfileTemplate(): Buffer {
 }
 
 export function registerSupplierProfileImportRoutes(app: FastifyInstance, deps: Deps) {
-  // 主档要「维护物料、供应商、部门档案」，结算资料要应付岗：两样有一样就能进，各自在 plan 里核对
+  // 主档要「维护 SKU 与供应商档案」，结算资料要应付岗：两样有一样就能进，各自在 plan 里核对
   const either = guardAny('inventory.master', 'payable.manage');
   const bodyLimit = 4 * 1024 * 1024;
-  app.get('/api/inventory/supplier-imports/template', { preHandler: either }, async (_req, reply) => {
-    attachment(reply, '供应商入库信息表.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(supplierProfileTemplate());
-  });
+  app.get('/api/inventory/supplier-imports/template', { preHandler: either }, async (_req, reply) => replyXlsx(reply, '供应商入库信息表.xlsx', supplierProfileTemplate()));
   app.get('/api/inventory/supplier-imports', { preHandler: either }, async () => listSupplierProfileImports(deps.sql));
   app.get('/api/inventory/supplier-imports/:id', { preHandler: either }, async (req) => getSupplierProfileImport(deps.sql, parse(z.object({ id: z.coerce.number().int().positive() }), req.params).id));
   app.post('/api/inventory/supplier-imports/preview', { preHandler: either, bodyLimit }, async (req) => previewSupplierProfileImport(deps, req.body, req.actor));
-  app.post('/api/inventory/supplier-imports', { preHandler: either, bodyLimit }, async (req, reply) => {
-    const r = await applySupplierProfileImport(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/inventory/supplier-imports', { preHandler: either, bodyLimit }, async (req, reply) => replyOnce(reply, await applySupplierProfileImport(deps, req.body, req.actor, req.ip)));
 }

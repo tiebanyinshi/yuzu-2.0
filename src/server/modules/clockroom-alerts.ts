@@ -27,16 +27,16 @@ import {
 } from '@shared/clockroom-alerts';
 import type { Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
-import { businessDate, hashRequest, runIdempotent, saveKey } from './frontdesk';
-import { logEvent } from './clockroom';
+import { businessDate } from './frontdesk';
+import { logEvent, runTechnicianOp } from './clockroom';
 import { notify } from './oa';
 import { storeRecipientsFor } from './tech-mobile';
 
@@ -89,10 +89,9 @@ const CallInReplyInput = z.object({
 export async function callInTechnician(deps: Deps, technicianId: number, raw: unknown, actor: Actor, ip?: string): Promise<{ id: number; pushed: boolean }> {
   const input = parse(CallInInput, raw);
   const note = input.note ?? '';
-  const requestHash = hashRequest({ clockroomCallIn: true, technicianId, note });
   let pushed = false;
   let id = 0;
-  await runIdempotent(deps, { key: input.clientKey, opType: 'technician_state', requestHash }, async (tx) => {
+  await runTechnicianOp(deps, actor, input.clientKey, { clockroomCallIn: true, technicianId, note }, async (tx) => {
     const at = new Date();
     const [t] = await tx<{ id: number; techNo: string; name: string; staffId: number | null; suspendedAt: string | null }[]>`
       SELECT id, tech_no, name, staff_id, suspended_at FROM technicians WHERE id = ${technicianId} AND store_id = ${currentStoreId()} AND active`;
@@ -121,16 +120,17 @@ export async function callInTechnician(deps: Deps, technicianId: number, raw: un
       });
       pushed = true;
     }
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'clock_call_in',
-      targetType: 'technician',
-      targetId: t.id,
-      detail: { techNo: t.techNo, name: t.name, note, pushed: t.staffId !== null, summary: `叫 ${t.techNo} 号 ${t.name} 来加班` },
-      ip,
-      businessDate: today,
-    });
-    await saveKey(tx, input.clientKey, 'technician_state', requestHash, t.id, actor.id);
+    await auditOp(
+      tx,
+      { actor, ip },
+      {
+        action: 'clock_call_in',
+        targetType: 'technician',
+        targetId: t.id,
+        detail: { techNo: t.techNo, name: t.name, note, pushed: t.staffId !== null, summary: `叫 ${t.techNo} 号 ${t.name} 来加班` },
+        businessDate: today,
+      },
+    );
     id = evId;
     return t.id;
   });
@@ -153,8 +153,7 @@ export async function callInTechnician(deps: Deps, technicianId: number, raw: un
 export async function replyCallIn(deps: Deps, tech: { id: number; techNo: string; name: string }, callInId: number, raw: unknown, actor: Actor, ip?: string): Promise<CallInRow> {
   const input = parse(CallInReplyInput, raw);
   const note = input.note ?? '';
-  const requestHash = hashRequest({ clockroomCallInReply: true, callInId, answer: input.answer, note });
-  await runIdempotent(deps, { key: input.clientKey, opType: 'technician_state', requestHash }, async (tx) => {
+  await runTechnicianOp(deps, actor, input.clientKey, { clockroomCallInReply: true, callInId, answer: input.answer, note }, async (tx) => {
     const at = new Date();
     const [ev] = await tx<{ id: number; technicianId: number | null; staffId: number; createdAt: string }[]>`
       SELECT e.id, e.technician_id, e.staff_id, e.created_at FROM technician_events e JOIN technicians t ON t.id = e.technician_id
@@ -186,16 +185,17 @@ export async function replyCallIn(deps: Deps, tech: { id: number; techNo: string
       link: '/crm/clockroom',
       ref: { type: 'tech_call_in_reply', id: callInId },
     });
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'clock_call_in_reply',
-      targetType: 'technician',
-      targetId: tech.id,
-      detail: { callInId, answer: input.answer, note, summary: `${tech.techNo} 号 ${tech.name} 回复加班：${label}` },
-      ip,
-      businessDate: today,
-    });
-    await saveKey(tx, input.clientKey, 'technician_state', requestHash, tech.id, actor.id);
+    await auditOp(
+      tx,
+      { actor, ip },
+      {
+        action: 'clock_call_in_reply',
+        targetType: 'technician',
+        targetId: tech.id,
+        detail: { callInId, answer: input.answer, note, summary: `${tech.techNo} 号 ${tech.name} 回复加班：${label}` },
+        businessDate: today,
+      },
+    );
     return tech.id;
   });
   const rows = await callInRows(deps.sql, { id: callInId });

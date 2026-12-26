@@ -31,7 +31,7 @@ import { INSTANCE_LABELS } from '@shared/instance';
 import { REFUND_SOURCE_LABELS } from '@shared/member-refunds';
 import { COUNT_CARD_MOVE_LABELS, type CountCardMoveKind } from '@shared/count-cards';
 import { formatYuan } from '@shared/money';
-import { PAYMENT_METHOD_LABELS } from '@shared/labels';
+import { PAYMENT_METHOD_LABELS, shiftDate } from '@shared/labels';
 import { CALL_TYPE_LABELS, gradeLabel } from '@shared/technicians';
 import type { SettlementSummary } from '@shared/types';
 import type { AppConfig } from '../config';
@@ -64,11 +64,6 @@ export interface DailyRecon {
 
 /** 对账表里的金额：元，两位小数，不加千分位，便于表格软件直接求和 */
 const yuan = (cents: number) => `${cents < 0 ? '-' : ''}${Math.trunc(Math.abs(cents) / 100)}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;
-
-const plusDays = (date: string, days: number) => {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-};
 
 /**
  * 日结异常的类别名。按字符串取：以后新增的类别没列到时照原样输出类别代码，不因此漏行。
@@ -436,7 +431,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
   const startHour = settings.businessDayStartHour;
   const today = businessDateOf(now, config.timezone, startHour);
   const from = businessDayStart(date, config.timezone, startHour);
-  const to = businessDayStart(plusDays(date, 1), config.timezone, startHour);
+  const to = businessDayStart(shiftDate(date, 1), config.timezone, startHour);
   const day = await readSnapshot(sql, (tx) => readDay(tx, date, today, from, to), { statementTimeout: null });
   // 撤销误开的牌：本包列出每一次，写明是否超过更正时限；日结异常清单只列超过时限的（与日结同一时限）
   const { selfVoidMinutes } = await loadFrontdeskRules(sql);
@@ -893,6 +888,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
         '授权人',
         '原因',
         '降档',
+        '本单转收入（元）',
       ],
       ...day.memberRefunds.flatMap((r) =>
         r.lines.map((l, i) => [
@@ -913,6 +909,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
           i === 0 ? r.approverName : '',
           i === 0 ? r.reason : '',
           i === 0 && r.grade ? `${r.grade.from} → ${r.grade.to}` : '',
+          i === 0 && r.converted ? yuan(r.converted) : '',
         ]),
       ),
     ]),

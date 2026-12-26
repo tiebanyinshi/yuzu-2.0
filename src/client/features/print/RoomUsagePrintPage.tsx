@@ -7,7 +7,7 @@ import type { RoomUsagePrintData } from '@shared/room-print';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintFrame, stamp } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, slipTimeOnly } from './TouchillSlip';
+import { pair, slipTimeOnly, TouchillBrandHead, TouchillCallout, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 export function RoomUsagePrintPage() {
   const { id } = useParams();
@@ -38,36 +38,16 @@ export function RoomUsagePrintPage() {
           <TouchillMetaList
             rows={[
               {
-                left: (
-                  <>
-                    开房时刻：<b>{slipTimeOnly(d.openedAt, session.timezone)}</b>
-                  </>
-                ),
-                right: d.feeLabel ? (
-                  <>
-                    标准：<b>{d.feeLabel}</b>
-                  </>
-                ) : (
-                  <>
-                    状态：<b>{d.statusText}</b>
-                  </>
-                ),
+                left: pair('开房时刻：', slipTimeOnly(d.openedAt, session.timezone)),
+                right: d.feeLabel ? pair('标准：', d.feeLabel) : pair('状态：', d.statusText),
               },
               {
-                left: (
-                  <>
-                    计费方案：<b>{d.pricingLabel}</b>
-                  </>
-                ),
+                left: pair('计费方案：', d.pricingLabel),
               },
               ...(d.plannedEnd
                 ? [
                     {
-                      left: (
-                        <>
-                          预计截止：<b>{stamp(d.plannedEnd, session.timezone)}</b>
-                        </>
-                      ),
+                      left: pair('预计截止：', stamp(d.plannedEnd, session.timezone)),
                     },
                   ]
                 : []),

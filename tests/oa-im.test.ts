@@ -7,20 +7,14 @@ import { test } from './steps';
 import type { OaAttachment } from '../src/shared/oa';
 import { readersOf, type ImConversationDetail, type ImConversationList, type ImMessagePage, type ImPollResult, type ImSent, type ImSync } from '../src/shared/oa-im';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code, hireStaff } from './helpers';
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string };
 const emp: Record<string, Emp> = {};
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
 
-const hire = async (username: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position: 'front.staff', password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
+const hire = (username: string) => hireStaff(ctx, username, 'front.staff');
 const direct = async (a: Emp, b: Emp) => {
   const r = await api<{ id: number }>(ctx.app, a.cookie, 'POST', '/api/oa/im/direct', { staffId: b.id });
   expect(r.status, JSON.stringify(r.body)).toBe(200);

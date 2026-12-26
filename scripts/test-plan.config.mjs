@@ -486,15 +486,22 @@ export const AREAS = [
     paths: [
       'src/server/devices/**',
       'src/server/modules/devices.ts',
+      // 两种设备表格的导入（#706、#874）：不列的话，改导入窗口选不到服务端用例，改出单机配置表的服务端选不到设备页的浏览器用例
+      'src/server/modules/device-sheet-import.ts',
+      'src/server/modules/printer-config-import.ts',
       'src/shared/devices.ts',
+      'src/shared/device-sheet.ts',
+      'src/shared/printer-config.ts',
       'src/shared/label-paper.ts',
       'src/client/features/devices/**',
       'src/client/features/print/**',
       'src/client/features/admin/DevicesSection.tsx',
+      'src/client/features/admin/DeviceSheetImportDialog.tsx',
+      'src/client/features/admin/PrinterConfigImportDialog.tsx',
       'src/client/features/assets/AssetLabelsPrintPage.tsx',
       'src/client/public/tools/**',
     ],
-    tests: ['tests/devices.test.ts', 'tests/usb-relay.test.ts', 'tests/print*.test.ts', 'tests/cup-labels*.test.ts'],
+    tests: ['tests/devices.test.ts', 'tests/device-sheet*.test.ts', 'tests/usb-relay.test.ts', 'tests/print*.test.ts', 'tests/cup-labels*.test.ts'],
     e2e: ['e2e/devices.spec.ts', 'e2e/netprint.spec.ts', 'e2e/local-print.spec.ts', 'e2e/print.spec.ts', 'e2e/cup-labels-netprint.spec.ts'],
   },
   {

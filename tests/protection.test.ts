@@ -1,6 +1,7 @@
 // 8.1.3 服务端防护（docs/RESILIENCE_V813.md 第 3.5 节，WL8–WL11）：/api/ping、过载保护、频率限制、访问网段、
 // 死锁与串行化冲突当「系统忙」、页面报错接口。防护的拒绝都发生在处理之前，页面据此原样自动重发。
 import { Readable } from 'node:stream';
+import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { FastifyInstance } from 'fastify';
@@ -55,6 +56,35 @@ describe('页面问「连不连得上」：/api/ping', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+describe('千人在线（docs/CAPACITY.md）', () => {
+  it('长轮询等着的时候不占处理名额：别的请求照常处理', async () => {
+    const app = await appWith({ maxInFlight: 1 });
+    const owner = await login(app, 'owner');
+    const live = '/api/room-terminals/calls/live';
+    const { version } = (await app.inject({ method: 'GET', url: live, headers: { cookie: owner } })).json();
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+    const stop = new AbortController();
+    const waiting = fetch(`${base}${live}?wait=1&since=${version}`, { headers: { cookie: owner }, signal: stop.signal }).catch((e: Error) => e.name);
+    await new Promise((r) => setTimeout(r, 300));
+    for (let i = 0; i < 3; i++) expect((await fetch(`${base}/api/auth/me`, { headers: { cookie: owner } })).status).toBe(200);
+    stop.abort();
+    expect(await waiting).toBe('AbortError');
+  });
+
+  it('大的 JSON 回复压缩：收得了的才压，解开和原来一样；小的不压', async () => {
+    const get = (url: string, encoding?: string) => ctx.app.inject({ method: 'GET', url, headers: { cookie: ctx.owner, ...(encoding ? { 'accept-encoding': encoding } : {}) } });
+    const plain = await get('/api/auth/me');
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.body.length).toBeGreaterThan(4096);
+    const packed = await get('/api/auth/me', 'gzip, deflate, br');
+    expect(packed.headers).toMatchObject({ 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    expect(packed.rawPayload.length).toBeLessThan(plain.rawPayload.length / 2);
+    expect(JSON.parse(gunzipSync(packed.rawPayload).toString())).toEqual(plain.json());
+    expect((await get('/api/business-day', 'gzip')).headers['content-encoding']).toBeUndefined();
   });
 });
 

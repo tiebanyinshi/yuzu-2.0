@@ -6,15 +6,15 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { PackageOpen } from 'lucide-react';
-import type { ReissueLine, ReissueResult } from '@shared/dispatch';
+import { orderedPackText, type ReissueLine, type ReissueResult } from '@shared/dispatch';
 import { formatQty, parseQty } from '@shared/quantity';
-import { errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
-import { useCan, useSession } from '../../lib/session';
-import { uuid } from '../../lib/utils';
+import { useErpRecorded } from '../../lib/erpPending';
+import { useCan } from '../../lib/session';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, Field, Input, InfoItem as Info, Notice } from '../../components/ui';
+import { DialogActions, TextField } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
 
 export const reissueUrl = (lineId: number) => `/api/inventory/dispatch/lines/${lineId}/reissue`;
 
@@ -58,14 +58,12 @@ export function ReissueButton({ line, receiptId, testId, size = 'sm' }: { line: 
 const qtyText = (milli: number, unit: string | null) => `${formatQty(milli)}${unit ? ` ${unit}` : ''}`;
 
 export function ReissueDialog({ line, receiptId, onClose }: { line: ReissueLine; receiptId?: number; onClose: () => void }) {
-  const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
   const [amount, setAmount] = useState(formatQty(line.pendingMilli).replace(/,/g, ''));
   const [stockAmount, setStockAmount] = useState('');
   const [note, setNote] = useState(`${line.docNo} 采购到货补发`);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error } = useErpSubmit('request_dispatch', { mine: true, onClose, onUnsure: () => void qc.invalidateQueries() });
   const q = parseQty(amount);
   const sq = parseQty(stockAmount);
   const receipt = receiptId ? line.receipts.find((r) => r.id === receiptId) : line.receipts.at(-1);
@@ -76,32 +74,16 @@ export function ReissueDialog({ line, receiptId, onClose }: { line: ReissueLine;
   const blocked = !q || tooMany || short || (line.unitMode === null && !sq) || !receipt;
   const submit = async () => {
     if (blocked || !q) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const key = uuid();
-      const res = await sendErpOp<ReissueResult>({
-        key,
-        type: 'request_dispatch',
-        method: 'POST',
-        url: reissueUrl(line.lineId),
-        body: { clientKey: key, qtyMilli: q, ...(line.unitMode === null && sq ? { stockQtyMilli: sq } : {}), ...(receiptId ? { receiptId } : {}), note: note.trim() },
-        summary: `到货补发 ${line.docNo} ${line.name} ${formatQty(q)} ${line.unit} 给${line.departmentName}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: `已生成领料单 ${res.doc.docNo}，等待部门签收`, body: `${line.departmentName} · ${line.name} ${formatQty(q)} ${line.unit}` });
-      void qc.invalidateQueries();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '结果待确认', body: '网络中断，记录留在本机；请在页面顶部查回结果、按原内容重新提交或确认作废。' });
+    await send<ReissueResult>({
+      url: reissueUrl(line.lineId),
+      body: { qtyMilli: q, ...(line.unitMode === null && sq ? { stockQtyMilli: sq } : {}), ...(receiptId ? { receiptId } : {}), note: note.trim() },
+      summary: `到货补发 ${line.docNo} ${line.name} ${formatQty(q)} ${line.unit} 给${line.departmentName}`,
+      ok: (res) => {
+        toast({ tone: 'success', title: `已生成领料单 ${res.doc.docNo}，等待部门签收`, body: `${line.departmentName} · ${line.name} ${formatQty(q)} ${line.unit}` });
         void qc.invalidateQueries();
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+      },
+      unsure: { tone: 'info', title: '结果待确认', body: '网络中断，记录留在本机；请在页面顶部查回结果、按原内容重新提交或确认作废。' },
+    });
   };
   return (
     <Dialog
@@ -109,16 +91,7 @@ export function ReissueDialog({ line, receiptId, onClose }: { line: ReissueLine;
       onClose={onClose}
       title={`去补发：${line.name}`}
       width="max-w-md"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={blocked} onClick={() => void submit()} data-testid="reissue-submit">
-            生成领料单
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} keepCancel busy={busy} disabled={blocked} onConfirm={submit} testId="reissue-submit" confirmLabel="生成领料单" />}
     >
       <div className="space-y-3 text-[13.5px]" data-testid="request-reissue-modal">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-2">
@@ -140,9 +113,12 @@ export function ReissueDialog({ line, receiptId, onClose }: { line: ReissueLine;
           {line.stockLegMilli > 0 && `（核库先领了 ${qtyText(line.stockLegMilli, line.unit)}）`}，到货 {qtyText(line.arrivedMilli, line.unit)}，已补发 {qtyText(line.reissuedMilli, line.unit)}，还能补{' '}
           <b className="whitespace-nowrap">{qtyText(line.pendingMilli, line.unit)}</b>；总仓现有 {line.stockMilli === null ? '—' : qtyText(line.stockMilli, line.inventoryUnit)}。
         </p>
-        <Field label={`这次补发多少（${line.unit}，只能改小）`} htmlFor="reissue-qty">
-          <Input id="reissue-qty" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} invalid={!q || tooMany} data-testid="reissue-qty" />
-        </Field>
+        <TextField label={`这次补发多少（${line.unit}，只能改小）`} id="reissue-qty" inputMode="decimal" value={amount} onValue={setAmount} invalid={!q || tooMany} data-testid="reissue-qty" />
+        {line.packChanged && (
+          <p className="text-[12.5px] text-ink-2" data-testid="reissue-pack-note">
+            {orderedPackText(line, q)}
+          </p>
+        )}
         {tooMany && <p className="text-[12.5px] font-semibold text-clay">最多补 {qtyText(line.pendingMilli, line.unit)}（到货待补发），不能改大。</p>}
         {line.unitMode === null && (
           <Field label={`实际出库多少（${line.inventoryUnit ?? '库存单位'}）`} htmlFor="reissue-stock-qty" hint={`申请的单位「${line.unit}」换不成库存单位，请另填出库数`}>
@@ -154,9 +130,7 @@ export function ReissueDialog({ line, receiptId, onClose }: { line: ReissueLine;
             总仓只有 {qtyText(line.stockMilli ?? 0, line.inventoryUnit)}，不够这次出 {qtyText(base ?? 0, line.inventoryUnit)}：库存不能出成负数（与出库规则一致），可以改小先补一部分。
           </p>
         )}
-        <Field label="备注" htmlFor="reissue-note">
-          <Input id="reissue-note" maxLength={100} value={note} onChange={(e) => setNote(e.target.value)} data-testid="reissue-note" />
-        </Field>
+        <TextField label="备注" id="reissue-note" maxLength={100} value={note} onValue={setNote} data-testid="reissue-note" />
         <p className="text-[12.5px] text-ink-3">与部门领料同一条路：开一张部门领料单、马上生效，部门在小仓「待签收」里签收（可以报差异）。</p>
         {error && <Notice tone="error">{error}</Notice>}
       </div>

@@ -3,7 +3,7 @@ import { describe, expect } from 'vitest';
 import { test } from './steps';
 import type { EmenuAdmin, EmenuDishAdmin, EmenuItemOption } from '../src/shared/emenu';
 import { cropSlots } from '../src/shared/emenu-crops';
-import { emenuDishPool, itemMealPeriods, menuPeriodFilter, placePendingDish, searchDishPool, withDishAt } from '../src/shared/emenu-dish-pool';
+import { emenuDishPool, itemMealPeriods, menuPeriodFilter, placePendingDish, poolBlocked, searchDishPool, withDishAt } from '../src/shared/emenu-dish-pool';
 import type { EmenuPageAdmin } from '../src/shared/emenu';
 
 const item = (id: number, name: string, o: Partial<EmenuItemOption> = {}): EmenuItemOption => ({
@@ -122,6 +122,38 @@ describe('菜池', () => {
       expect(pool.find((e) => e.key === 'i3')).toMatchObject({ imageUrl: '/api/emenu/images/7', detail: '厨房 · CY-0003' });
       // 几个规格合一张卡的：第二行写几个规格
       expect(pool.find((e) => e.key === 'd10')).toMatchObject({ detail: '厨房 · 2 个规格' });
+    });
+    await step('英文不齐的写缺哪几项（MU13、MU44）：有卡的看平板显示的那一份，还没有卡的看菜品管理那一行；还没在任何一页上的不能放，已经在页上的照旧能挪', () => {
+      const pool = emenuDishPool(
+        data(
+          [
+            item(1, '砂锅焗溪鳗', { dishId: 10 }),
+            item(3, '龙虾班尼迪蛋', { englishGaps: ['英文名'] }),
+            item(4, '陈皮普洱', { dishId: 11 }),
+            item(6, '干锅杂菌', { englishGaps: [] }),
+            item(7, '旧服务端来的'),
+          ],
+          [dish(10, '砂锅焗溪鳗', [{ itemId: 1 }]), dish(11, '陈皮普洱', [{ itemId: 4 }], { nameEn: 'Aged Tangerine Peel Pu-erh', description: '十年陈皮' })],
+        ),
+        [],
+      );
+      const by = (key: string) => pool.find((e) => e.key === key)!;
+      expect(pool.map((e) => [e.key, e.englishGaps])).toEqual([
+        ['d10', ['英文名']],
+        ['i3', ['英文名']],
+        ['d11', ['介绍英文']],
+        ['i6', []],
+        // 升级前的服务端没有这一项：当齐了（漏的照旧进「要处理」）
+        ['i7', []],
+      ]);
+      const none = new Map<number, string[]>();
+      const placed = new Map([[10, ['中式午餐 第 2 页']]]);
+      expect(poolBlocked(by('d10'), none)).toBe('缺英文名');
+      expect(poolBlocked(by('d10'), placed)).toBeNull();
+      expect(poolBlocked(by('d11'), placed)).toBe('缺介绍英文');
+      // 价目项目的编号碰巧与页上那张卡一样：不算在页上
+      expect(poolBlocked(by('i3'), new Map([[3, ['中式午餐 第 1 页']]]))).toBe('缺英文名');
+      expect(poolBlocked(by('i6'), none)).toBeNull();
     });
   });
 });

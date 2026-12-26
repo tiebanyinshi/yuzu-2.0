@@ -9,6 +9,7 @@ import { publicationFields, applyPublication } from './print-operation';
 import { badRequest } from '../lib/errors';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { parse } from '../lib/validate';
+import { settingRow } from '../lib/store-settings';
 
 const layoutKey = (type: PrintType) => 'print_design:' + currentStoreId() + ':' + type;
 const coordinate = z.number().min(-1e6).max(1e6);
@@ -60,7 +61,7 @@ const layout = z.object({
 });
 const input = z.object({ ...publicationFields, storeId: z.number().int().positive(), version: z.number().int().nonnegative(), action: z.enum(['save', 'publish', 'restore', 'disable']), layout });
 async function load(db: Db, type: PrintType): Promise<PrintRevision> {
-  const [row] = await db<{ value: PrintRevision }[]>`SELECT value FROM settings WHERE key=${layoutKey(type)}`;
+  const row = await settingRow<PrintRevision>(db, layoutKey(type));
   return row?.value ?? { version: 0, draft: originalLayout(type), published: null, previous: null };
 }
 export async function publishedPrints(db: Db, types: PrintType[], storeId = currentStoreId()) {

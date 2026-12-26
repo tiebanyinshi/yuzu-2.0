@@ -9,6 +9,7 @@ import type { Catalog } from '../src/shared/types';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import { massageFits } from '../src/shared/massage-rooms';
 import { autoArrange, blankRow } from '../src/client/features/frontline/roomArrangeModel';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 beforeAll(async () => {
@@ -165,8 +166,7 @@ it('店主新表导入生效后：大堂项目全非客房通用，康美部手�
     'L3,L,L401,休息大厅,1,验证大厅床位,,L401,',
     'L3,R,R401,客房,2,验证客房,,R401,',
   ].join('\r\n');
-  const impSpaces = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'rooms-override.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(impSpaces.status, JSON.stringify(impSpaces.body)).toBe(201);
+  await importSpaces(ctx, { spaces: csv });
 
   // 3. 准备康美部员工（拥有 room.arrange，无 technician.dispatch）与宾客手牌
   const kmUser = 'km_override_staff';

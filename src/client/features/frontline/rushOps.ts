@@ -12,17 +12,21 @@ import { rushOpLabel } from './rushOpsFormat';
 
 const ops = createLocalOps('yuzu.rushOps.v1', { accept: (op) => rushOpLabel(op) !== null });
 
-/** 催一道菜：这道菜本人上一次催了没确认的，原样重提那一次；否则新起一个编号 */
-export async function sendRush<T>(kitchenItemId: number, staffId: number): Promise<T> {
-  const url = `/api/dining/items/${kitchenItemId}/rush`;
-  const prior = ops.list().find((op) => op.url === url && op.staffId === staffId);
+/**
+ * 发一次只带操作编号的写操作（催菜、叫号）：本人上一次发了没确认的，原样重提那一次；否则新起一个编号。
+ * 没收到结果时记录留着，原样再发一次（这一次算重提）
+ */
+export async function sendKeyed<T>(list: typeof ops, url: string, summary: string, staffId: number): Promise<T> {
+  const prior = list.list().find((op) => op.url === url && op.staffId === staffId);
   const key = prior?.key ?? uuid();
-  const op = { key, method: 'POST' as const, url, body: { clientKey: key }, summary: '催菜', staffId };
+  const op = { key, method: 'POST' as const, url, body: { clientKey: key }, summary, staffId };
   try {
-    return await ops.send<T>(op);
+    return await list.send<T>(op);
   } catch (e) {
-    // ops.send 没收到结果时记录留着；原样再发一次（这一次算重提）
     if (!(e instanceof UncertainError)) throw e;
-    return ops.send<T>(op);
+    return list.send<T>(op);
   }
 }
+
+/** 催一道菜 */
+export const sendRush = <T>(kitchenItemId: number, staffId: number) => sendKeyed<T>(ops, `/api/dining/items/${kitchenItemId}/rush`, '催菜', staffId);

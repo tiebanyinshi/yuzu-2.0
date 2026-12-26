@@ -50,6 +50,8 @@ import { BillingRulesCard } from './BillingRulesCard';
 import { MassageGiftCard } from './MassageGiftCard';
 import { GuestRulesCard } from './GuestRulesCard';
 import { MasterTagsTab } from './MasterTagsTab';
+import { OnOffSwitch, optionList } from './formParts';
+import { useSaving } from './useSaving';
 
 type AdminTag = HandTag & { cabinetTier: CabinetTier | null; inUse: boolean; lockedByName: string | null; lockedAt: string | null; cardUid: string | null };
 
@@ -71,6 +73,10 @@ export function TagsTab() {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['frontdesk'] });
   };
+  const saved = (message: string) => {
+    refresh();
+    toast({ tone: 'success', title: message });
+  };
 
   // 二级页签（8.0.17）：规则 → 清单 → 导入与工具。前台规则只有能改经营规则的岗位（店主）能改；
   // 值班经理在这里只维护手牌池，看不到「前台规则」这个页签
@@ -87,40 +93,16 @@ export function TagsTab() {
     <AdminPage section="tags" description="前台规则、手牌池（分区、VIP 柜、芯片号、暂停 / 维修、锁定与停用）、万能卡分类与独立实时日志、黑名单、按规则批量生成与柜号清单导入。" tabs={tabs}>
       {can('settings.manage') && (
         <SubPane tab="rules" className="space-y-5">
-          <RulesCard
-            rules={rules.data}
-            onSaved={() => {
-              refresh();
-              toast({ tone: 'success', title: '前台规则已保存' });
-            }}
-          />
+          <RulesCard rules={rules.data} onSaved={() => saved('前台规则已保存')} />
           <RiskSwitchCard />
           {/* 8.2.1 收银台：单项打折各档的下限、手牌押金先填好的金额 */}
-          <CashierRulesCard
-            rules={rules.data}
-            onSaved={() => {
-              refresh();
-              toast({ tone: 'success', title: '收银台规则已保存' });
-            }}
-          />
+          <CashierRulesCard rules={rules.data} onSaved={() => saved('收银台规则已保存')} />
           {/* 防并发 BK31：两处同时做同一件事，提前拦下多少、到提交才退回多少 */}
           <ConflictStatsCard />
           {/* 门店需求 1205-00 / 1205-18：手牌结账的服务费与自动抹零 */}
-          <BillingRulesCard
-            rules={rules.data}
-            onSaved={() => {
-              refresh();
-              toast({ tone: 'success', title: '服务费与抹零已保存' });
-            }}
-          />
+          <BillingRulesCard rules={rules.data} onSaved={() => saved('服务费与抹零已保存')} />
           {/* 按摩礼遇（店主 2026-12-13，AY15）：会员 / 非会员每满多少减一张裸票 */}
-          <MassageGiftCard
-            rules={rules.data}
-            onSaved={() => {
-              refresh();
-              toast({ tone: 'success', title: '按摩礼遇已保存' });
-            }}
-          />
+          <MassageGiftCard rules={rules.data} onSaved={() => saved('按摩礼遇已保存')} />
         </SubPane>
       )}
       {can('settings.manage') && (
@@ -228,7 +210,7 @@ export function TagsTab() {
           {/* 万能卡手牌分类摘要：与普通客人手牌区分展示，点击直接进入万能卡管理与独立操作日志 */}
           <div className="mt-6 border-t border-line pt-5" data-testid="admin-zone-master">
             <div className="mb-2 flex flex-wrap items-center gap-2 text-[13px] font-semibold text-ink-3">
-              <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-2.5 py-0.5 text-[12.5px] font-bold text-ember">
+              <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-2.5 py-0.5 text-[12.5px] font-bold text-ember-deep">
                 <KeyRound className="size-3.5" />
                 万能卡手牌
               </span>
@@ -253,7 +235,7 @@ export function TagsTab() {
                       to="/admin/tags/master"
                       title={`${masterTagLabel(m)} · 权限：全部锁柜${m.cardUid ? ` · 芯片号 ${m.cardUid}` : ' · 未录芯片号'}`}
                       data-testid={`admin-master-tag-${m.code}`}
-                      className="num inline-flex h-8 items-center gap-1.5 rounded-md border border-ember/40 bg-ember-soft/60 px-2.5 text-[13px] font-bold text-ember hover:border-ember"
+                      className="num inline-flex h-8 items-center gap-1.5 rounded-md border border-ember/40 bg-ember-soft/60 px-2.5 text-[13px] font-bold text-ember-deep hover:border-ember"
                     >
                       <KeyRound className="size-3" />
                       {m.code}
@@ -281,8 +263,7 @@ export function TagsTab() {
           onClose={() => setEditing(null)}
           onDone={(msg) => {
             setEditing(null);
-            refresh();
-            toast({ tone: 'success', title: msg });
+            saved(msg);
           }}
         />
       )}
@@ -299,13 +280,10 @@ function ImportCard({ onImported }: { onImported: () => void }) {
   const [parsed, setParsed] = useState<HandTagCsvResult | null>(null);
   const [deactivateMissing, setDeactivateMissing] = useState(false);
   const [preview, setPreview] = useState<HandTagImportReport | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving();
 
-  const run = async (dryRun: boolean, rows = parsed?.rows ?? [], deactivate = deactivateMissing) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const send = (dryRun: boolean, rows = parsed?.rows ?? [], deactivate = deactivateMissing) =>
+    run(async () => {
       const report = await api.post<HandTagImportReport>('/api/frontdesk/tags/import', { rows, deactivateMissing: deactivate, dryRun });
       if (dryRun) {
         setPreview(report);
@@ -320,12 +298,7 @@ function ImportCard({ onImported }: { onImported: () => void }) {
         setFileName('');
         onImported();
       }
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const onFile = async (file: File | undefined) => {
     setPreview(null);
@@ -343,7 +316,7 @@ function ImportCard({ onImported }: { onImported: () => void }) {
     setFileName(loaded.label);
     const result = parseHandTagCsv(loaded.text);
     setParsed(result);
-    if (result.errors.length === 0) await run(true, result.rows, deactivateMissing);
+    if (result.errors.length === 0) await send(true, result.rows, deactivateMissing);
   };
 
   return (
@@ -367,7 +340,7 @@ function ImportCard({ onImported }: { onImported: () => void }) {
           checked={deactivateMissing}
           onChange={(v) => {
             setDeactivateMissing(v);
-            if (parsed && parsed.errors.length === 0) void run(true, parsed.rows, v);
+            if (parsed && parsed.errors.length === 0) void send(true, parsed.rows, v);
           }}
         >
           同时停用不在清单里的手牌
@@ -417,7 +390,7 @@ function ImportCard({ onImported }: { onImported: () => void }) {
                 .join('；')}
             </Notice>
           )}
-          <Button variant="primary" loading={busy} onClick={() => void run(false)} data-testid="tag-import-confirm">
+          <Button variant="primary" loading={busy} onClick={() => void send(false)} data-testid="tag-import-confirm">
             确认导入 {preview.total} 个柜号
           </Button>
         </div>
@@ -565,11 +538,7 @@ function GenerateCard({ onCreated }: { onCreated: () => void }) {
           />
           {kind === 'vip' && (
             <Select value={vipLevel} onChange={(e) => setVipLevel(Number(e.target.value))} fullWidth={false} aria-label="VIP 等级" className="w-32">
-              {LEVELS.map((l) => (
-                <option key={l} value={l}>
-                  第 {l} 级
-                </option>
-              ))}
+              {optionList(LEVELS, (l) => [l, `第 ${l} 级`])}
             </Select>
           )}
         </div>
@@ -660,8 +629,7 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
   const [hourly, setHourly] = useState('0');
   /** 上下柜提示（8.3.36 I10）：没设上柜 / 下柜的牌按单双号提示 */
   const [parity, setParity] = useState<CabinetParity>('none');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   useEffect(() => {
     if (!rules) return;
     setMinutes(String(rules.selfVoidMinutes));
@@ -686,10 +654,8 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
             ? `超时加收每小时填 0 到 ${formatYuan(MAX_OVERTIME_HOURLY_CENTS)}`
             : null;
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       await api.put('/api/frontdesk/rules', {
         selfVoidMinutes: n,
         lostTagFeeCents: feeCents,
@@ -698,12 +664,7 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
         cabinetParity: parity,
       });
       onSaved();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Card className="p-5" data-testid="frontdesk-rules">
@@ -740,11 +701,7 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
           hint="发卡台柜况与手牌池上给没单独设类型的牌按规则标出：VIP 柜为通柜，普通柜按牌号末位单双号分上柜 / 下柜（只做提示，发牌不按它自动分）；单张牌在「手牌池」里点开可单独指定"
         >
           <Select value={parity} onChange={(e) => setParity(e.target.value as CabinetParity)} aria-label="柜子类型提示" data-testid="rules-cabinet-parity">
-            {CABINET_PARITIES.map((p) => (
-              <option key={p} value={p}>
-                {CABINET_PARITY_LABELS[p]}
-              </option>
-            ))}
+            {optionList(CABINET_PARITIES, (p) => [p, CABINET_PARITY_LABELS[p]])}
           </Select>
         </Field>
       </div>
@@ -785,23 +742,15 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
   const [code, setCode] = useState(tag.code);
   const [tier, setTier] = useState<CabinetTier | null>(tag.cabinetTier);
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const codeOk = TAG_CODE_PATTERN.test(code.trim().toUpperCase());
   const changed =
     legacy || code.trim().toUpperCase() !== tag.code || zone !== tag.zone || active !== tag.active || kind !== tag.kind || (kind === 'vip' && vipLevel !== tag.vipLevel) || tier !== tag.cabinetTier;
-  const run = async (fn: () => Promise<unknown>, message: string) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const send = (fn: () => Promise<unknown>, message: string) =>
+    run(async () => {
       await fn();
       onDone(message);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
@@ -828,7 +777,7 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
             disabled={busy || !changed || !codeOk}
             data-testid="tag-save"
             onClick={() =>
-              run(
+              send(
                 () => api.put(`/api/frontdesk/tags/${tag.id}`, { code: code.trim().toUpperCase(), zone, active, kind, vipLevel: kind === 'vip' ? vipLevel : null, cabinetTier: tier }),
                 `${code.trim().toUpperCase()} 已更新`,
               )
@@ -863,11 +812,7 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
             />
             {kind === 'vip' && (
               <Select value={vipLevel} onChange={(e) => setVipLevel(Number(e.target.value))} fullWidth={false} aria-label="VIP 等级" className="w-32">
-                {LEVELS.map((l) => (
-                  <option key={l} value={l}>
-                    第 {l} 级
-                  </option>
-                ))}
+                {optionList(LEVELS, (l) => [l, `第 ${l} 级`])}
               </Select>
             )}
           </div>
@@ -880,14 +825,7 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
           />
         </Field>
         <Field label="启用">
-          <Segmented
-            value={active ? 'on' : 'off'}
-            onChange={(v) => setActive(v === 'on')}
-            options={[
-              { value: 'on', label: '启用' },
-              { value: 'off', label: '停用' },
-            ]}
-          />
+          <OnOffSwitch value={active} onChange={setActive} />
         </Field>
         <TagServiceField tag={tag} onDone={onDone} />
         <TagCardField tag={tag} onDone={onDone} />
@@ -898,7 +836,7 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
                 锁定原因：<b>{tag.lockReason}</b>
                 {tag.lockedByName && <span className="text-ink-3"> · {tag.lockedByName}</span>}
               </p>
-              <Button className="mt-3" variant="secondary" loading={busy} onClick={() => run(() => api.post(`/api/frontdesk/tags/${tag.id}/unlock`), `${tag.code} 已解锁`)}>
+              <Button className="mt-3" variant="secondary" loading={busy} onClick={() => send(() => api.post(`/api/frontdesk/tags/${tag.id}/unlock`), `${tag.code} 已解锁`)}>
                 解锁（已找回 / 已修好）
               </Button>
             </>
@@ -922,7 +860,7 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
                 variant="danger"
                 disabled={reason.trim().length < 2 || tag.inUse || legacy}
                 loading={busy}
-                onClick={() => run(() => api.post(`/api/frontdesk/tags/${tag.id}/lock`, { reason }), `${tag.code} 已锁定`)}
+                onClick={() => send(() => api.post(`/api/frontdesk/tags/${tag.id}/lock`, { reason }), `${tag.code} 已锁定`)}
               >
                 锁定
               </Button>
@@ -941,22 +879,14 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
 function TagServiceField({ tag, onDone }: { tag: AdminTag; onDone: (message: string) => void }) {
   const [status, setStatus] = useState<TagServiceStatus>(tag.serviceStatus);
   const [note, setNote] = useState(tag.serviceNote ?? '');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const blocked = status !== 'normal' && tag.inUse;
   const changed = status !== tag.serviceStatus || (status !== 'normal' && note.trim() !== (tag.serviceNote ?? ''));
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       await api.post(`/api/frontdesk/tags/${tag.id}/service`, { status, note: status === 'normal' ? '' : note.trim() });
       onDone(status === 'normal' ? `${tag.code} 已恢复正常，前台可以发了` : `${tag.code} 已标「${TAG_SERVICE_LABELS[status]}」，前台发不出`);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <div className="rounded-lg border border-line bg-paper/60 p-4" data-testid="tag-service-field">
       <p className="text-[13px] font-semibold text-ink-2">柜子状态：暂停使用、维修中的前台发不出，改回正常就能发</p>
@@ -979,20 +909,12 @@ function TagServiceField({ tag, onDone }: { tag: AdminTag; onDone: (message: str
 function TagDeleteField({ tag, onDone }: { tag: AdminTag; onDone: (message: string) => void }) {
   const [asking, setAsking] = useState(false);
   const [sure, setSure] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const remove = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const { busy, error, run } = useSaving();
+  const remove = () =>
+    run(async () => {
       await api.post(`/api/frontdesk/tags/${tag.id}/delete`);
       onDone(`${tag.code} 已删除`);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <div className="rounded-lg border border-clay/30 p-4" data-testid="tag-delete-field">
       {!asking ? (
@@ -1144,17 +1066,15 @@ function RiskSwitchCard() {
       ) : rules.isError && !rules.data ? (
         <Notice tone="error" className="mt-3" title={`开关没取回来：${errorMessage(rules.error)}`} />
       ) : (
-        <Segmented
+        <OnOffSwitch
           className="mt-3"
-          value={rules.data!.enabled ? 'on' : 'off'}
-          onChange={(v) => {
-            if (!busy && (v === 'on') !== rules.data!.enabled) void set(v === 'on');
-          }}
           ariaLabel="发牌前风控"
-          options={[
-            { value: 'on', label: '开启' },
-            { value: 'off', label: '关闭' },
-          ]}
+          value={rules.data!.enabled}
+          onChange={(on) => {
+            if (!busy && on !== rules.data!.enabled) void set(on);
+          }}
+          on="开启"
+          off="关闭"
         />
       )}
     </Card>

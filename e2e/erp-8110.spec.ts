@@ -46,7 +46,7 @@ test.describe('8.1.13 ERP 采购', () => {
   test('核库转领用：部分领用、提议替代、部门同意替代、采购通过，转采购单只买剩下的', async ({ page }) => {
     test.setTimeout(150_000);
     await login(page, 'linlan');
-    await json(page, 'put', '/api/inventory/purchase-rules', { stockCheckEnabled: true });
+    await json(page, 'put', '/api/inventory/purchase-rules', { stockCheckEnabled: true, approvalFreeDays: 0 });
     const tag = String(Date.now()).slice(-7);
     const today = (await json<{ calendarToday: string }>(page, 'get', '/api/auth/me')).calendarToday;
     const material = async (code: string, name: string, inventoryUnit: string, purchaseUnit: string, factorMilli: number, stockMilli: number) => {

@@ -51,9 +51,9 @@ import {
   type StudioDoc,
 } from '@shared/studio';
 import { cn, downloadBlob } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Input, Select } from '../../components/ui';
+import { Button, Input, Options, Select } from '../../components/ui';
 import type { TplEditor } from './tplEditor';
 import { pagesOfVariant } from './templateModel';
 
@@ -293,14 +293,9 @@ export function AddLayoutDialog({
       description="新建一种自定义版式（几道菜、每道几张图自己定），或照现有的一种复制、上传版式文件。加好以后画布上照常改。"
       onClose={onClose}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={(source.kind !== 'new' && !picked) || full} onClick={add} data-testid="studio-layout-add-confirm">
-            添加
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} disabled={(source.kind !== 'new' && !picked) || full} onClick={add} data-testid="studio-layout-add-confirm">
+          添加
+        </DialogActions>
       }
     >
       <div className="space-y-3" data-testid="studio-layout-add-dialog">
@@ -385,21 +380,9 @@ export function AddLayoutDialog({
               }}
               data-testid="studio-layout-copy-from"
             >
-              {EMENU_LAYOUTS.map((l) => (
-                <option key={l} value={l}>
-                  {emenuLayoutInfo(l).label}
-                </option>
-              ))}
-              {grids.map((g) => (
-                <option key={g.key} value={g.key}>
-                  {g.name}（自定义，{gridSpecLabel(g.spec)}）
-                </option>
-              ))}
-              {customs.map(([id, l]) => (
-                <option key={id} value={id}>
-                  {l.name}（自定义，基于{layoutName(doc, l.base)}）
-                </option>
-              ))}
+              <Options of={EMENU_LAYOUTS} label={(l) => emenuLayoutInfo(l).label} />
+              <Options of={grids} value={(g) => g.key} label={(g) => `${g.name}（自定义，${gridSpecLabel(g.spec)}）`} />
+              <Options of={customs} value={([id]) => id} label={([, l]) => `${l.name}（自定义，基于${layoutName(doc, l.base)}）`} />
             </Select>
           </label>
         )}
@@ -496,12 +479,9 @@ export function LayoutFileBar({
           <GridSketch spec={respec} className="w-full" />
           <p className="text-[12px] leading-snug text-ink-3">改了以后原来挪过、改过的位置去掉，照新的排法从头排。</p>
           <div className="flex justify-end gap-1.5">
-            <Button size="sm" variant="ghost" onClick={() => setRespec(null)}>
-              取消
-            </Button>
-            <Button size="sm" onClick={doRespec} data-testid="studio-grid-respec-ok">
+            <DialogActions onCancel={() => setRespec(null)} variant="secondary" size="sm" onClick={doRespec} data-testid="studio-grid-respec-ok">
               改好了
-            </Button>
+            </DialogActions>
           </div>
         </div>
       )}

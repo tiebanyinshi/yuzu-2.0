@@ -9,6 +9,7 @@ import { clearPresence } from '../src/server/modules/frontdesk/desk-presence';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let li: string;
@@ -25,12 +26,7 @@ const send = async (cookie: string, url: string, payload: object, seen?: number[
 };
 const chargeBody = (clientKey: string = randomUUID()) => ({ clientKey, lines: [{ itemId: scrub, quantity: 1 }], expectedTotal: 6800 });
 const charge = (cookie: string, visitId: number, seen?: number[], clientKey?: string) => send(cookie, `/api/frontdesk/visits/${visitId}/charges`, chargeBody(clientKey), seen);
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `P${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('P', ++tagNo))).id;
 const openTable = async () => {
   tableNo += 1;
   const name = `P${tableNo}`;

@@ -5,26 +5,22 @@
 // 锁：房态行 → 登记单（这位客人在别处的，id 升序）→ 排队等房的一行（1206-05）→ 来访（与登记、候排同一顺序，docs/LOCKING.md「房态中心」）。
 
 import { z } from 'zod';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { isLobbyBusinessType, MAX_ROOM_NOTE } from '@shared/room-center';
 import { isWormholeType } from '@shared/room-center-rules';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
-import { conflict, unprocessable } from '../lib/errors';
-import { currentStoreId } from '../lib/store-context';
+import { unprocessable } from '../lib/errors';
 import { parse } from '../lib/validate';
 import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk';
-import { bumpRoomVersion, logRoomEvent } from './room-center-core';
+import { openRefusalFor } from './room-center-cards';
 import { loadRoomCenterRules } from './room-center-fees';
+import { registerWithoutItem } from './room-center-open';
 import { assertNotRegistered, assertOpenable, openRooms, roomOf } from './room-center-ops';
+import { tagCodeInput, visitOfTag } from './room-tag-guest';
 import { takeHeldRoom } from './room-waits';
 
 export const RestInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  tagCode: z
-    .string('请填写手牌号')
-    .transform((v) => normalizeTagCode(v))
-    .pipe(z.string().min(1, '请填写手牌号').regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+  tagCode: tagCodeInput('请填写手牌号'),
   note: z.string().trim().max(MAX_ROOM_NOTE, `备注最多 ${MAX_ROOM_NOTE} 字`).default(''),
 });
 
@@ -36,19 +32,18 @@ export async function restOnBed(deps: Deps, spaceId: number, raw: unknown, ctx: 
   const input = parse(RestInput, raw);
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest({ op: 'room_rest', spaceId, ...payload });
+  const dest = { label: '这张床位' }; // 康美部（FT-13）被拦时的说法要房号（openRefusalFor）
   await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
     const at = ctx.at ?? new Date();
     const today = await businessDate(tx, deps, at);
     const x = roomOf(await openRooms(tx, today, [spaceId]), spaceId);
+    dest.label = x.label;
     // 虫洞位不算床位（店主 2026-12-15 需求 3：不走康美养生那一套），业态带「大厅」也不行
     if (x.kind !== 'hall' || !isLobbyBusinessType(x.room.space.businessType) || isWormholeType(await loadRoomCenterRules(tx), x.room.space.businessType)) {
       throw unprocessable('NOT_LOBBY_BED', `${x.label} 不是休息大厅的床位：安排休息只用于休息大厅（技师服务的房间请用「登记」）`);
     }
     assertOpenable(x, false, deps.config.timezone);
-    const [guest] = await tx<{ id: number }[]>`
-      SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id
-      WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
-    if (!guest) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人，请核对牌号；客人要先在发卡台接待、领手牌`);
+    const guest = await visitOfTag(tx, input.tagCode, '，请核对牌号；客人要先在发卡台接待、领手牌');
     const visitId = Number(guest.id);
     // 一位客人同时只登记在一个地方：在别的床位上钟都下了（或也是休息）的，那张收尾（离开那张床位）；别的房间里的拒绝
     await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
@@ -56,15 +51,9 @@ export async function restOnBed(deps: Deps, spaceId: number, raw: unknown, ctx: 
     await takeHeldRoom(tx, { spaceId, label: x.label, visitIds: [visitId], at, actorId: ctx.actor.id });
     assertOpen((await lockVisits(tx, [visitId])).get(visitId)!);
     await saveKey(tx, key, 'bill_post', requestHash, visitId, ctx.actor.id);
-    const [reg] = await tx<{ id: number }[]>`
-      INSERT INTO room_registrations (space_id, visit_id, session_id, seller_no, seller_name, note, opened_at, opened_by, open_key, overnight, kind)
-      VALUES (${spaceId}, ${visitId}, NULL, ${ctx.actor.username.slice(0, 32)}, ${(ctx.actor.displayName || ctx.actor.username).slice(0, 32)}, ${input.note},
-              ${at}, ${ctx.actor.id}, ${key}, false, 'rest')
-      RETURNING id`;
-    await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
-    const detail = { room: x.label, tag: input.tagCode, rest: true, seller: ctx.actor.displayName || ctx.actor.username, ...(input.note ? { note: input.note } : {}) };
-    await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await registerWithoutItem(tx, ctx, { spaceId, label: x.label, visitId, tagCode: input.tagCode, note: input.note, key, kind: 'rest', at, today });
     return visitId;
+  }).catch((e: unknown) => {
+    throw openRefusalFor(ctx.actor, dest.label)(e);
   });
 }

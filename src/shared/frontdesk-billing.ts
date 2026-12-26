@@ -121,6 +121,8 @@ export interface RoundOffCandidate {
   ref: string;
   amount: number;
   coverable: boolean;
+  /** CX104：团员离场时打过会员折扣的行（amount 是折后的）——别的行都记不下时才记到它上面，不然团员抹掉的零头没处记、成了主手牌多付 */
+  last?: boolean;
 }
 
 /** 结账核对给页面的：抹零的档与能记的行（页面与结账用同一个算法算抹多少） */
@@ -142,7 +144,7 @@ function headroom(c: RoundOffCandidate, methods: Set<string>): number {
 
 /**
  * 这次结账自动抹掉多少、记在哪一行。due = 应收 − 单项打折；payments 是收款（会员折扣、券、次卡、团购券、优惠按已抵掉的算）。
- * 抹零记在能记得下的金额最大的那一行（一样大的取前面的）；一行都记不下时不抹（amount 为 0）
+ * 抹零记在能记得下的金额最大的那一行（一样大的取前面的；打过离场折扣的 last 排在最后一档）；一行都记不下时不抹（amount 为 0）
  */
 export function checkoutRoundOff(
   due: number,
@@ -158,7 +160,7 @@ export function checkoutRoundOff(
   let best: RoundOffCandidate | null = null;
   for (const c of plan.candidates) {
     if (c.amount <= amount || headroom(c, methods) < amount) continue;
-    if (!best || c.amount > best.amount) best = c;
+    if (!best || (!!best.last === !!c.last ? c.amount > best.amount : !c.last)) best = c;
   }
   return best ? { amount, target: best.ref } : { amount: 0, target: null };
 }

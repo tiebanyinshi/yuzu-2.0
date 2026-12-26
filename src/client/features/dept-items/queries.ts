@@ -9,8 +9,9 @@ export const ik = {
   returns: ['dept', 'returns'] as const,
 };
 
-export const useVirtualAssets = (deptId: number, status: 'stopped' | null) =>
+export const useVirtualAssets = (deptId: number | null, status: 'stopped' | null) =>
   useQuery({
+    enabled: !!deptId,
     queryKey: [...ik.assets, 'list', deptId, status],
     queryFn: () => api.get<VirtualAssetList>(`/api/erp/virtual-assets?departmentId=${deptId}${status ? `&status=${status}` : ''}`),
   });

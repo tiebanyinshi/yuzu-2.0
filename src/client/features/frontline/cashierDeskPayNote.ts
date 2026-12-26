@@ -94,8 +94,18 @@ export function usePayMore(o: {
   return { ok, open, onKey };
 }
 
-/** 会员卡不够（SY6）：写扣了多少、还差多少、剩下的换成了哪种；能充值的旁边给「去充值」（同中栏会员条） */
-export function walletShortNote(w: { amount: number; short: number }, nextLabel: string | undefined, recharge: (() => void) | null): PayNote {
+/**
+ * 会员卡不够（SY6）：写扣了多少、还差多少、剩下的换成了哪种；能充值的旁边给「去充值」（同中栏会员条）。
+ * 外出收预付（AW19）他自己那张付够了、差的是别人的：说清只付自己那张，不叫他去充值
+ */
+export function walletShortNote(w: { amount: number; short: number; capped: boolean }, nextLabel: string | undefined, recharge: (() => void) | null): PayNote {
+  if (w.capped) {
+    return {
+      tone: 'info',
+      title: `会员卡付 ${formatYuan(w.amount)}，还差 ${formatYuan(w.short)}`,
+      body: `会员卡只付会员自己那张手牌的；剩下的换一种方式收（已换成「${nextLabel ?? '别的方式'}」，⌥数字 或 ↑↓ 可以再换）`,
+    };
+  }
   return {
     tone: 'info',
     title: `会员卡先扣 ${formatYuan(w.amount)}，还差 ${formatYuan(w.short)}`,

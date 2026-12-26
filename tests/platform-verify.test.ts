@@ -8,6 +8,7 @@ import { hashRequest } from '../src/server/lib/idempotency';
 import { runVoucherReconcile, sweepVerifying } from '../src/server/modules/platform-verify';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -15,15 +16,9 @@ let tagNo = 0;
 const stamp = String(Date.now()).slice(-8);
 const code = (tail: string) => `MT${stamp}${tail}`;
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `V${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('V', ++tagNo))).id;
 const total = async (ids: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body.totalAmount as number;
-const checkout = (ids: number[], expectedTotal: number, payments: unknown[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: ids, expectedTotal, payments });
+const checkout = (ids: number[], expectedTotal: number, payments: unknown[]) => postCheckout(ctx, ids, expectedTotal, payments);
 const verify = async (platform: string, c: string) => {
   const p = await api(ctx.app, ctx.clerk, 'POST', '/api/platform/verify/prepare', { platform, code: c });
   expect(p.status, JSON.stringify(p.body)).toBe(200);

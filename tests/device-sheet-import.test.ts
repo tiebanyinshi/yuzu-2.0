@@ -14,7 +14,7 @@ import type { DeviceSheetPreview, DeviceSheetResult } from '../src/shared/device
 import type { Device, DeviceOverview } from '../src/shared/devices';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let duty: string;
@@ -52,7 +52,6 @@ const FILE = {
   ]),
 };
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const preview = async (file: Record<string, unknown>, cookie = ctx.owner) => {
   const r = await api<DeviceSheetPreview>(ctx.app, cookie, 'POST', '/api/devices/sheet-import/preview', file);
   expect(r.status, JSON.stringify(r.body)).toBe(200);

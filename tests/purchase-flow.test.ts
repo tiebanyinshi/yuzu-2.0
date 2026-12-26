@@ -11,7 +11,7 @@ import { DEFAULT_PURCHASE_RULES } from '../src/shared/purchasing';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 // ───────────────────────── 推算函数 ─────────────────────────
 
@@ -443,7 +443,6 @@ let reqA: string;
 let reqB: string;
 let supplierId: number;
 let mat: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 const one = (cookie: string, kind: string, id: number) => api(ctx.app, cookie, 'GET', `/api/purchase-flow/one?kind=${kind}&id=${id}`);
 const list = async (cookie: string) => (await api(ctx.app, cookie, 'GET', '/api/purchase-flow/list')).body as { flows: PurchaseFlow[]; rules: Record<string, number>; truncated: boolean };
 const find = (flows: PurchaseFlow[], kind: string, id: number) => flows.find((f) => f.anchor.kind === kind && f.anchor.id === id);
@@ -458,10 +457,7 @@ describe('采购流程图 · 接口', () => {
     buyerId = (await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'zhouyi'`)[0]!.id;
     await createStaff(ctx.sql, { username: 'appr', displayName: '负责人', role: 'backoffice', duties: ['approve'], password: PASSWORD, mustChangePassword: false });
     approver = await login(ctx.app, 'appr');
-    const mk = async (name: string) => {
-      await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-      return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-    };
+    const mk = (name: string) => addDepartment(ctx, name, boss);
     const deptA = await mk('浴区');
     const deptB = await mk('水吧');
     await createStaff(ctx.sql, { username: 'req_a', displayName: '浴区申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });

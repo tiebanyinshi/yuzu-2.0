@@ -8,13 +8,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Ban, RotateCcw } from 'lucide-react';
 import { poLineDue, REJECT_FOLLOWUP_LABELS, type PoLine, type PurchaseOrder } from '@shared/purchasing';
 import { formatQty } from '@shared/quantity';
-import { errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
-import { useCan, useSession } from '../../lib/session';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { useErpRecorded } from '../../lib/erpPending';
+import { useCan } from '../../lib/session';
+import { formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, InfoItem as Info, Notice } from '../../components/ui';
+import { Badge, Button, InfoItem as Info, Notice } from '../../components/ui';
+import { DialogActions, TextField } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
 
 type Kind = 'reissue' | 'close';
 const urlOf = (poId: number, lineId: number, kind: Kind) => `/api/purchase-orders/${poId}/lines/${lineId}/${kind === 'reissue' ? 'reject-reissue' : 'close-as-rejected'}`;
@@ -65,41 +66,23 @@ export function PoLineReject({ po, line }: { po: PurchaseOrder; line: PoLine }) 
 }
 
 function RejectDialog({ po, line, kind, onClose }: { po: PurchaseOrder; line: PoLine; kind: Kind; onClose: () => void }) {
-  const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
   const r = line.breakdown.reject;
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error } = useErpSubmit('po_reject_followup', { mine: true, onClose, onUnsure: () => void qc.invalidateQueries() });
   const others = po.lines.filter((l) => l.id !== line.id && l.breakdown.reject.pendingMilli > 0);
   const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const key = uuid();
-      await sendErpOp<PurchaseOrder>({
-        key,
-        type: 'po_reject_followup',
-        method: 'POST',
-        url: urlOf(po.id, line.id, kind),
-        body: { clientKey: key, expectedQtyMilli: r.pendingMilli, note: note.trim() },
-        summary: `${po.docNo} ${kind === 'reissue' ? '要求补发' : '按实收关闭'}：${r.pendingSummary}`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: kind === 'reissue' ? '已要求供应商补发' : '采购单已按实收关闭', body: po.docNo });
-      void qc.invalidateQueries();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '结果待确认', body: '网络中断，记录留在本机；请在页面顶部查回结果、按原内容重新提交或确认作废。' });
+    await send<PurchaseOrder>({
+      url: urlOf(po.id, line.id, kind),
+      body: { expectedQtyMilli: r.pendingMilli, note: note.trim() },
+      summary: `${po.docNo} ${kind === 'reissue' ? '要求补发' : '按实收关闭'}：${r.pendingSummary}`,
+      ok: () => {
+        toast({ tone: 'success', title: kind === 'reissue' ? '已要求供应商补发' : '采购单已按实收关闭', body: po.docNo });
         void qc.invalidateQueries();
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+      },
+      unsure: { tone: 'info', title: '结果待确认', body: '网络中断，记录留在本机；请在页面顶部查回结果、按原内容重新提交或确认作废。' },
+    });
   };
   return (
     <Dialog
@@ -108,14 +91,15 @@ function RejectDialog({ po, line, kind, onClose }: { po: PurchaseOrder; line: Po
       title={kind === 'reissue' ? `要求补发：${line.materialName}` : `按实收关闭 ${po.docNo}`}
       width="max-w-md"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant={kind === 'close' ? 'danger' : 'primary'} loading={busy} onClick={() => void submit()} data-testid="po-reject-submit">
-            {kind === 'reissue' ? '确认要求补发' : '确认关闭'}
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          keepCancel
+          busy={busy}
+          danger={kind === 'close'}
+          onConfirm={submit}
+          testId="po-reject-submit"
+          confirmLabel={kind === 'reissue' ? '确认要求补发' : '确认关闭'}
+        />
       }
     >
       <div className="space-y-3 text-[13.5px]" data-testid={kind === 'reissue' ? 'po-reject-reissue-modal' : 'po-reject-close-modal'}>
@@ -144,9 +128,7 @@ function RejectDialog({ po, line, kind, onClose }: { po: PurchaseOrder; line: Po
             {others.length > 0 && ` 另外 ${others.map((l) => l.materialName).join('、')} 的拒收也一起按实收结束。`}
           </p>
         )}
-        <Field label="备注（选填）" htmlFor="po-reject-note">
-          <Input id="po-reject-note" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
-        </Field>
+        <TextField label="备注（选填）" id="po-reject-note" maxLength={200} value={note} onValue={setNote} />
         {error && <Notice tone="error">{error}</Notice>}
       </div>
     </Dialog>

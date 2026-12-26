@@ -9,7 +9,6 @@
 //   8. 迁移 796 回滚：隔离区里还有对象时拒绝回滚；清空后撤得干净并可重新升级。
 // 全程使用独立测试库、合成数据、sim 后端与临时目录，不碰真实数据与线上环境。
 
-import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -24,20 +23,9 @@ import { backfillTrainingBlobs, pullBackTrainingBlobs } from '../src/server/modu
 import { createBackup } from '../src/server/ops/backup';
 import * as backupBlobs from '../src/server/ops/backup-blobs';
 import { api, setup, TEST_DB, type TestContext } from './helpers';
+import { sha256Hex as sha, syntheticPdf } from './blob-kit';
 
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
-
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
-function syntheticPdf(n: number, seed: number): Buffer {
-  const b = Buffer.alloc(n);
-  let x = seed;
-  for (let i = 0; i < n; i++) {
-    x = (x * 1103515245 + 12345) >>> 0;
-    b[i] = x >>> 24;
-  }
-  b.write('%PDF-1.4\n', 0, 'latin1');
-  return b;
-}
 
 const DAY = 86400_000;
 const HOUR = 3600_000;

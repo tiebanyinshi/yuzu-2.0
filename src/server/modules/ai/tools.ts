@@ -91,149 +91,103 @@ export function aiTools(s: AiToolScope): AiTool[] {
   };
   const scopeLabel = (store: string | undefined) =>
     !store || store === 'current' ? (s.stores.find((x) => Number(x.id) === s.currentStoreId)?.name ?? '当前门店') : store === 'all' ? '合并' : (s.stores.find((x) => x.code === store)?.name ?? store);
-  const example = (from: string, to: string) => ({ from, to, ...(multi ? { store: 'current' } : {}) });
+  /** 按一段营业日取数的工具：先核对日期与门店，结果第一项写看的是哪家店。day 是举例用的那一天 */
+  const rangeTool = (name: string, description: string, day: string, read: (tx: Tx, q: { from: string; to: string; clock: { tz: string; startHour: number } }) => Promise<object>): AiTool => ({
+    name,
+    description,
+    schema: range,
+    example: { from: day, to: day, ...(multi ? { store: 'current' } : {}) },
+    run: async (raw) => {
+      const { from, to, store } = check(range, raw) as Range;
+      return inScope(store, async (tx, clock) => ({ store: scopeLabel(store), ...(await read(tx, { from, to, clock })) }));
+    },
+  });
 
   const tools: AiTool[] = [];
   if (s.can('report.executive')) {
     tools.push(
-      {
-        name: 'daily_close',
-        description: '营收合计（某一段营业日）：净营业额、应收、结账单数、结账客人、客单价、退款、充值实收、储值消费、按收款方式',
-        schema: range,
-        example: example(yesterday, yesterday),
-        run: async (raw) => {
-          const { from, to, store } = check(range, raw) as Range;
-          return inScope(store, async (tx, clock) => {
-            const r = await executiveReport(tx, from, to, clock);
-            const k = r.kpis;
-            return {
-              store: scopeLabel(store),
-              from,
-              to,
-              net: formatYuan(k.net),
-              receivable: formatYuan(k.receivable),
-              checkouts: k.checkouts,
-              guests: k.guests,
-              perGuest: formatYuan(k.perGuest),
-              refund: formatYuan(k.refund),
-              rechargePaid: formatYuan(k.rechargePaid),
-              walletConsumed: formatYuan(k.walletConsumed),
-              byMethod: r.byMethod.map((m) => ({ method: String(m.method), amount: formatYuan(Number(m.amount)) })),
-            };
-          });
-        },
-      },
-      {
-        name: 'revenue_by_day',
-        description: '每天的营收走势：每个营业日的净营业额、结账客人、充值实收',
-        schema: range,
-        example: example(yesterday, yesterday),
-        run: async (raw) => {
-          const { from, to, store } = check(range, raw) as Range;
-          return inScope(store, async (tx, clock) => ({
-            store: scopeLabel(store),
-            days: (await executiveReport(tx, from, to, clock)).trend.map((t) => ({
-              date: t.date,
-              net: formatYuan(Number(t.net)),
-              guests: Number(t.guests),
-              rechargePaid: formatYuan(Number(t.rechargePaid)),
-            })),
-          }));
-        },
-      },
-      {
-        name: 'dept_items',
-        description: '部门（项目分类）与项目：一段时间各部门合计与金额前 30 的项目（份数、金额、实收）',
-        schema: range,
-        example: example(yesterday, yesterday),
-        run: async (raw) => {
-          const { from, to, store } = check(range, raw) as Range;
-          return inScope(store, async (tx, clock) => {
-            const t = departmentItemTable((await executiveReport(tx, from, to, clock)).items);
-            return {
-              store: scopeLabel(store),
-              departments: t.groups.map((g) => ({
-                category: g.category,
-                quantity: g.quantity,
-                amount: formatYuan(g.amount),
-                net: formatYuan(g.net),
-                share: g.share === null ? null : `${Math.round(g.share * 1000) / 10}%`,
-              })),
-              topItems: t.groups
-                .flatMap((g) => g.items)
-                .sort((a, b) => b.amount - a.amount)
-                .slice(0, 30)
-                .map((i) => ({ category: i.category, name: i.name, quantity: i.quantity, amount: formatYuan(i.amount), net: formatYuan(i.net) })),
-              total: formatYuan(t.total.amount),
-            };
-          });
-        },
-      },
-      {
-        name: 'bookings_overview',
-        description: '预约：一段营业日的预约条数（按种类、状态）',
-        schema: range,
-        example: example(s.today, s.today),
-        run: async (raw) => {
-          const { from, to, store } = check(range, raw) as Range;
-          return inScope(store, async (tx) => ({
-            store: scopeLabel(store),
-            rows: (
-              await tx<{ kind: string; status: string; n: number }[]>`
-                SELECT kind, status, count(*)::int AS n FROM bookings
-                WHERE business_date BETWEEN ${from} AND ${to} AND ${storeIn(tx, 'store_id')}
-                GROUP BY 1, 2 ORDER BY 1, 2`
-            ).map((r) => ({ kind: r.kind, status: r.status, count: r.n })),
-          }));
-        },
-      },
+      rangeTool('daily_close', '营收合计（某一段营业日）：净营业额、应收、结账单数、结账客人、客单价、退款、充值实收、储值消费、按收款方式', yesterday, async (tx, { from, to, clock }) => {
+        const r = await executiveReport(tx, from, to, clock);
+        const k = r.kpis;
+        return {
+          from,
+          to,
+          net: formatYuan(k.net),
+          receivable: formatYuan(k.receivable),
+          checkouts: k.checkouts,
+          guests: k.guests,
+          perGuest: formatYuan(k.perGuest),
+          refund: formatYuan(k.refund),
+          rechargePaid: formatYuan(k.rechargePaid),
+          walletConsumed: formatYuan(k.walletConsumed),
+          byMethod: r.byMethod.map((m) => ({ method: String(m.method), amount: formatYuan(Number(m.amount)) })),
+        };
+      }),
+      rangeTool('revenue_by_day', '每天的营收走势：每个营业日的净营业额、结账客人、充值实收', yesterday, async (tx, { from, to, clock }) => ({
+        days: (await executiveReport(tx, from, to, clock)).trend.map((t) => ({
+          date: t.date,
+          net: formatYuan(Number(t.net)),
+          guests: Number(t.guests),
+          rechargePaid: formatYuan(Number(t.rechargePaid)),
+        })),
+      })),
+      rangeTool('dept_items', '部门（项目分类）与项目：一段时间各部门合计与金额前 30 的项目（份数、金额、实收）', yesterday, async (tx, { from, to, clock }) => {
+        const t = departmentItemTable((await executiveReport(tx, from, to, clock)).items);
+        return {
+          departments: t.groups.map((g) => ({
+            category: g.category,
+            quantity: g.quantity,
+            amount: formatYuan(g.amount),
+            net: formatYuan(g.net),
+            share: g.share === null ? null : `${Math.round(g.share * 1000) / 10}%`,
+          })),
+          topItems: t.groups
+            .flatMap((g) => g.items)
+            .sort((a, b) => b.amount - a.amount)
+            .slice(0, 30)
+            .map((i) => ({ category: i.category, name: i.name, quantity: i.quantity, amount: formatYuan(i.amount), net: formatYuan(i.net) })),
+          total: formatYuan(t.total.amount),
+        };
+      }),
+      rangeTool('bookings_overview', '预约：一段营业日的预约条数（按种类、状态）', s.today, async (tx, { from, to }) => ({
+        rows: (
+          await tx<{ kind: string; status: string; n: number }[]>`
+            SELECT kind, status, count(*)::int AS n FROM bookings
+            WHERE business_date BETWEEN ${from} AND ${to} AND ${storeIn(tx, 'store_id')}
+            GROUP BY 1, 2 ORDER BY 1, 2`
+        ).map((r) => ({ kind: r.kind, status: r.status, count: r.n })),
+      })),
     );
   }
   if (s.can('report.members')) {
-    tools.push({
-      name: 'member_overview',
-      description: '会员：一段时间的新会员、充值、退储值、储值消费合计（只有合计，不列会员）',
-      schema: range,
-      example: example(yesterday, yesterday),
-      run: async (raw) => {
-        const { from, to, store } = check(range, raw) as Range;
-        return inScope(store, async (tx, clock) => {
-          const p = (await membersReport(tx, from, to, clock)).period;
-          return {
-            store: scopeLabel(store),
-            newMembers: p.newMembers,
-            rechargePaid: formatYuan(Number(p.rechargePaid)),
-            rechargeCount: p.rechargeCount,
-            rechargeMembers: p.rechargeMembers,
-            memberRefund: formatYuan(Number(p.memberRefund)),
-            walletConsumed: formatYuan(Number(p.walletConsumed)),
-            consumeMembers: p.consumeMembers,
-          };
-        });
-      },
-    });
+    tools.push(
+      rangeTool('member_overview', '会员：一段时间的新会员、充值、退储值、储值消费合计（只有合计，不列会员）', yesterday, async (tx, { from, to, clock }) => {
+        const p = (await membersReport(tx, from, to, clock)).period;
+        return {
+          newMembers: p.newMembers,
+          rechargePaid: formatYuan(Number(p.rechargePaid)),
+          rechargeCount: p.rechargeCount,
+          rechargeMembers: p.rechargeMembers,
+          memberRefund: formatYuan(Number(p.memberRefund)),
+          walletConsumed: formatYuan(Number(p.walletConsumed)),
+          consumeMembers: p.consumeMembers,
+        };
+      }),
+    );
   }
   if (s.can('report.technicians')) {
-    tools.push({
-      name: 'technician_performance',
-      description: '技师业绩：一段时间每位技师的钟数（点钟、轮钟）与业绩金额（技师是员工，名字照常给；不含提成）',
-      schema: range,
-      example: example(yesterday, yesterday),
-      run: async (raw) => {
-        const { from, to, store } = check(range, raw) as Range;
-        return inScope(store, async (tx) => ({
-          store: scopeLabel(store),
-          rows: withoutCommission(await technicianReport(tx, from, to)).rows.map((r) => ({
-            techNo: r.techNo,
-            name: r.name,
-            clocks: r.clocks,
-            designated: r.designated,
-            rotation: r.rotation,
-            amount: formatYuan(r.amount),
-          })),
-        }));
-      },
-    });
+    tools.push(
+      rangeTool('technician_performance', '技师业绩：一段时间每位技师的钟数（点钟、轮钟）与业绩金额（技师是员工，名字照常给；不含提成）', yesterday, async (tx, { from, to }) => ({
+        rows: withoutCommission(await technicianReport(tx, from, to)).rows.map((r) => ({
+          techNo: r.techNo,
+          name: r.name,
+          clocks: r.clocks,
+          designated: r.designated,
+          rotation: r.rotation,
+          amount: formatYuan(r.amount),
+        })),
+      })),
+    );
   }
   if (s.erp.has('inventory') && s.can('inventory.read')) {
     tools.push({

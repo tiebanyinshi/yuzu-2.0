@@ -7,9 +7,10 @@
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { choiceOf, chooseAll, remainingAfter, resolveTeam } from '../src/client/features/frontline/cashierDeskTeam';
-import { memberPayState, walletBlockReason, walletLeftOf, walletPick } from '../src/client/features/frontline/cashierDeskPay';
+import { memberPayState, rechargeNeedOf, walletBlockReason, walletLeftOf, walletPick } from '../src/client/features/frontline/cashierDeskPay';
+import { walletShortNote } from '../src/client/features/frontline/cashierDeskPayNote';
 import type { Mate } from '../src/client/features/frontline/cashierDeskModel';
-import type { PayMember, PayRow } from '../src/client/features/frontdesk/payments';
+import { payCapProblem, type PayMember, type PayRow } from '../src/client/features/frontdesk/payments';
 
 const mate = (visitId: number, tagCode: string, extra: Partial<Mate> = {}): Mate => ({ visitId, tagCode, label: '散客', amountCents: 1000, lineCount: 1, ...extra });
 const A = [mate(1, 'A1'), mate(2, 'A2'), mate(3, 'A3')];
@@ -132,5 +133,47 @@ describe('memberPayState：会员条够不够这一单', () => {
     expect(memberPayState(avail(12000, 12000), false, 20000)).toEqual({ state: 'short', short: 8000 });
     expect(memberPayState(avail(0, 0), false, 20000).state).toBe('empty');
     expect(memberPayState(avail(50000, 50000), true, 20000).state).toBe('frozen');
+  });
+});
+
+test('AW19 外出收预付：会员卡只付会员自己那张手牌的（payCap）', async ({ step }) => {
+  const a = member(1, 50000, 0, { payCap: 6000 });
+  const b = member(2, 50000, 0, { payCap: 4000 });
+  await step('余额够也只扣他自己那张的；他付够了接着轮到另一位；手输的照旧取小', () => {
+    expect(walletPick({ members: [a, b], rows: [], rowCents: [], remaining: 15000, typed: null })).toEqual({ kind: 'add', member: a, amount: 6000, short: 9000, capped: true });
+    expect(walletPick({ members: [a, b], rows: [walletRow(a, '60')], rowCents: [6000], remaining: 9000, typed: null })).toEqual({ kind: 'add', member: b, amount: 4000, short: 5000, capped: true });
+    expect(walletPick({ members: [a], rows: [], rowCents: [], remaining: 15000, typed: 2500 })).toEqual({ kind: 'add', member: a, amount: 2500, short: 12500, capped: false });
+  });
+  await step('是余额不够、不是只付自己那张：照旧能去充值', () => {
+    const poor = member(3, 2000, 0, { payCap: 6000 });
+    const w = walletPick({ members: [poor], rows: [], rowCents: [], remaining: 6000, typed: null });
+    expect(w).toMatchObject({ amount: 2000, short: 4000, capped: false });
+    const recharge = () => {};
+    expect(walletShortNote({ amount: 2000, short: 4000, capped: false }, '人民币现金', recharge)).toMatchObject({ action: { label: '去充值' } });
+    // 充多少按他自己那张还差的推荐，不按几张合起来的
+    const pay = { remaining: 12000, rows: [walletRow(poor, '20')], rowCents: [2000] };
+    expect(rechargeNeedOf(3, 14000, 0, pay, undefined, 6000)).toMatchObject({ cents: 6000 });
+    expect(rechargeNeedOf(3, 14000, 0, pay, undefined)).toMatchObject({ cents: 14000 });
+  });
+  await step('只付自己那张、还有别人的：说清剩下的换一种方式，不让他去充值', () => {
+    const n = walletShortNote({ amount: 6000, short: 9000, capped: true }, '人民币现金', () => {});
+    expect(n.title).toBe('会员卡付 ¥60.00，还差 ¥90.00');
+    expect(n.body).toContain('会员卡只付会员自己那张手牌的');
+    expect(n.action).toBeUndefined();
+  });
+  await step('都付够了、他自己那张没有要收的：说真实原因，不叫他充值', () => {
+    const full = walletPick({ members: [a], rows: [walletRow(a, '60')], rowCents: [6000], remaining: 4000, typed: null });
+    expect(full).toMatchObject({ kind: 'error', title: '会员卡扣不了：他自己那张的已经付够了' });
+    expect((full as { body: string }).body).toBe('会员卡只付会员自己那张手牌的，别人的换扫码、现金收');
+    const none = member(4, 50000, 0, { payCap: 0 });
+    expect(walletBlockReason(none)).toBe('他自己那张没有要收的');
+    expect(walletPick({ members: [none], rows: [], rowCents: [], remaining: 4000, typed: null })).toMatchObject({ kind: 'error', title: '会员卡扣不了：他自己那张没有要收的' });
+    expect(walletPick({ members: [none, b], rows: [], rowCents: [], remaining: 4000, typed: null })).toMatchObject({ kind: 'add', member: b, amount: 4000 });
+  });
+  await step('按钮上的「可扣」、收款明细里改大了的提示都按他自己那张封顶；照常结账不带这个数、不管', () => {
+    expect(walletLeftOf([a, b], [walletRow(a, '10')], [1000])).toBe(9000);
+    expect(payCapProblem(a, 6100)).toBe('会员卡只付会员自己那张手牌的，最多 ¥60.00；其余请用别的方式付');
+    expect(payCapProblem(a, 6000)).toBeNull();
+    expect(payCapProblem(member(1, 50000), 6100)).toBeNull();
   });
 });

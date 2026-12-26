@@ -62,9 +62,11 @@ export const TABLE_HISTORY_LIMIT = 200;
 
 /** 桌台动作（清台、维修、恢复、并台、拆台）的回复：第一次记下的那条（同一编号重提返回同一条） */
 export interface TableActionResult {
-  eventId: number;
+  /** 桌台记录的编号；平板选桌页改人数、换手牌不记桌台记录，是 null */
+  eventId: number | null;
   tableId: number;
-  kind: TableEventKind;
+  /** edit（平板改人数、换手牌）只在按编号查回时出现，不在桌台记录里 */
+  kind: TableEventKind | 'edit';
   at: string;
   replayed: boolean;
 }

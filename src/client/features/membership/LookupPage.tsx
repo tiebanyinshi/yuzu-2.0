@@ -4,28 +4,22 @@
 import { useState } from 'react';
 import { Award, ScanSearch } from 'lucide-react';
 import type { MemberLookupResult } from '@shared/membership';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { PageHeader } from '../../components/AppShell';
 import { Badge, Button, Card, Input, Notice } from '../../components/ui';
 
 export function LookupPage() {
   const [q, setQ] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, error, submit } = useSubmit();
   const [result, setResult] = useState<{ query: string; member: MemberLookupResult | null } | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const search = async () => {
     const query = q.trim();
     if (!query) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await submit(async () => {
       const r = await api.get<{ found: boolean; member: MemberLookupResult | null }>(`/api/membership/lookup?q=${encodeURIComponent(query)}`);
       setResult({ query, member: r.member });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const m = result?.member;
   return (

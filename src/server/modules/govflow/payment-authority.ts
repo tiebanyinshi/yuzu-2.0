@@ -12,7 +12,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { writeAudit } from '../../lib/audit';
 import { hashRequest } from '../../lib/idempotency';
 import { parse } from '../../lib/validate';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { notify } from '../oa/index';
 import { applyWechatEvidence, deptHeadOf, docScope, insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, type DocRow, type FlowRow } from './engine';
 import { commitments, lockPaymentKey, recordEvent, replayEvent } from './payment-events';
@@ -386,15 +386,13 @@ export function registerAuthorityRoutes(app: FastifyInstance, deps: Deps, staffO
   const path = '/api/gf/payment-authorizations';
   app.post(path + '/draft', { preHandler: staffOnly }, async (req) => {
     const data = parse(Draft, req.body);
-    return deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return withTx(deps.sql, async (tx) => {
       return draft(tx, req.actor, data, req.ip);
     });
   });
   app.post(path, { preHandler: staffOnly }, async (req) => {
     const data = parse(Channel, req.body);
-    return deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return withTx(deps.sql, async (tx) => {
       return channel(tx, req.actor, data, req.ip);
     });
   });

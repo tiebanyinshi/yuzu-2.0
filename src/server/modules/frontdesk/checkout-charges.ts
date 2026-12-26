@@ -17,6 +17,7 @@ import { serviceFeeText } from '@shared/table-charges';
 import type { Db, Tx } from '../../db';
 import { conflict, unprocessable } from '../../lib/errors';
 import { couponLines } from '../coupon-checkout';
+import { leaveDiscountReason, type LeaveDiscounts } from '../team-leave-discounts';
 import { assertSettled, type CheckoutPaymentInput } from './checkout-payments';
 import { groupBuyHoldsOf } from './group-buy-holds';
 import { insertAutoDiscount } from './line-discounts';
@@ -69,6 +70,13 @@ export async function serviceFeePlanOf(
   };
 }
 
+/**
+ * 团员离场时打过的会员折扣（CX104）按牌从服务费基数里整额减掉，与离场那一刻收的服务费同一个算法（自付基数 − 折扣）、与收款里的会员折扣一样按整额减。
+ * 不走套餐抵扣那条路：那条会跳过「不收服务费」的行，两边就差几分到几元
+ */
+export const lessLeaveDiscounts = (plan: ServiceFeePlan, off: ReadonlyMap<number, number>): ServiceFeePlan =>
+  off.size ? { ...plan, visits: plan.visits.map((v) => ({ ...v, base: Math.max(0, v.base - (off.get(v.visitId) ?? 0)) })) } : plan;
+
 /** 结账时的服务费基数：按结账这一刻的门票（门票打折以后）与房费，与结账核对同一个算法 */
 export async function checkoutServiceFeePlan(
   db: Db,
@@ -94,14 +102,23 @@ export async function checkoutServiceFeePlan(
 
 /**
  * 自动抹零能记在哪几行（结账核对给页面、结账时再按同样的算一遍）：已挂的明细里会员折扣、券、次卡能用到的那些（没打过折、没被团购券抵掉），
- * 结账时挂上的门票（没打折、没被团购券抵掉的；ticket 为 0 = 不算），服务费那一行。不抹零时不查库
+ * 结账时挂上的门票（没打折、没被团购券抵掉的；ticket 为 0 = 不算），服务费那一行。不抹零时不查库。
+ * 团员离场时打过会员折扣的行（leave，CX104）排在最后一档：套餐团又不收服务费时可能只剩它们，一行都没有的话团员抹掉的零头没处记、成了主手牌多付
  */
-export async function roundOffPlanOf(db: Db, mode: RoundOffMode, billIds: number[], visits: { visitId: number; ticket: number }[], fees = new Map<number, number>()): Promise<RoundOffPlan> {
+export async function roundOffPlanOf(
+  db: Db,
+  mode: RoundOffMode,
+  billIds: number[],
+  visits: { visitId: number; ticket: number }[],
+  leave: Pick<LeaveDiscounts, 'rows'>,
+  fees = new Map<number, number>(),
+): Promise<RoundOffPlan> {
   if (mode === 'none') return { mode, candidates: [] };
   const lines = await couponLines(db, billIds);
   const candidates: RoundOffCandidate[] = [
     ...lines.filter((l) => l.amount > 0).map((l) => ({ ref: `line:${l.id}`, amount: Number(l.amount), coverable: true })),
     ...visits.filter((v) => v.ticket > 0).map((v) => ({ ref: `ticket:${v.visitId}`, amount: v.ticket, coverable: true })),
+    ...leave.rows.map((r) => ({ ref: r.ref, amount: r.list - r.off, coverable: false, last: true })),
   ];
   // 服务费那几行（CX03 按收款里的优惠算，结账核对时还不知道）：页面与结账都按这次的服务费用 withServiceFees 补上
   return withServiceFees({ mode, candidates }, fees) ?? { mode, candidates };
@@ -118,6 +135,8 @@ export async function checkoutRoundOffOf(
     ticketDiscounts: Map<number, unknown>;
     /** 团队套餐抵到门票的几位（门票那一行记了套餐抵扣，不再抹零） */
     dealTickets?: ReadonlySet<number>;
+    /** CX104：团员离场时打过的会员折扣（折过的门票不照没打折的抹，折过的行排在最后一档） */
+    leave: LeaveDiscounts;
     serviceFees: Map<number, number>;
     due: number;
     payments: readonly CheckoutPaymentInput[];
@@ -133,9 +152,10 @@ export async function checkoutRoundOffOf(
     a.billIds,
     a.priced.map((r) => {
       const id = Number(r.id);
-      const coverable = !a.ticketDiscounts.has(id) && !a.dealTickets?.has(id) && !holds.some((h) => h.coverTicket && h.visitId === id);
+      const coverable = !a.ticketDiscounts.has(id) && !a.dealTickets?.has(id) && !a.leave.ticketHit.has(id) && !holds.some((h) => h.coverTicket && h.visitId === id);
       return { visitId: id, ticket: coverable ? r.ticket.amount : 0 };
     }),
+    a.leave,
     a.serviceFees,
   );
   return checkoutRoundOff(a.due, a.payments, plan, a.waived ?? 0);
@@ -200,6 +220,39 @@ export async function insertMealExtraLine(tx: Tx, a: { billId: number; amount: n
 }
 
 /**
+ * 团员离场时打过的会员折扣（CX104）记成那几行的自动折扣（门票挂上以后、最后那一单的会员折扣之前，账单已锁），返回记了哪几行。
+ * 这次的自动抹零落在其中一行上的（别的行都记不下），合进那一行的同一条折扣：库里一行只能有一条有效折扣
+ */
+export async function postLeaveDiscounts(
+  tx: Tx,
+  leave: LeaveDiscounts,
+  round: { amount: number; target: string | null },
+  a: { billOf: (visitId: number) => number; ticketLineOf: ReadonlyMap<number, number>; staffId: number; opKey: string; date: string; at: Date },
+): Promise<Map<string, number>> {
+  const lines = new Map<string, number>();
+  for (const r of leave.rows) {
+    const lineId = r.lineId ?? a.ticketLineOf.get(r.visitId);
+    // 核对时算的就是这几行（来访、账单已锁）：对不上整笔回滚
+    if (!lineId) throw conflict('PRICE_CHANGED', '团员的会员折扣没能记上，账单可能刚刚有变化，请刷新后重新核对');
+    const extra = round.target === r.ref ? round.amount : 0;
+    await insertAutoDiscount(tx, {
+      lineId,
+      billId: a.billOf(r.visitId),
+      amount: r.list,
+      finalAmount: r.list - r.off - extra,
+      rule: 'team_member',
+      reason: leaveDiscountReason(r.who, extra),
+      staffId: a.staffId,
+      opKey: a.opKey,
+      date: a.date,
+      at: a.at,
+    });
+    lines.set(r.ref, lineId);
+  }
+  return lines;
+}
+
+/**
  * 记自动抹零（会员折扣、券、次卡、团购券都记好以后，账单还没结束）：记成那一行的自动折扣，那一行收 原价 − 抹零。
  * 返回记在了哪一行（没记为 null）
  */
@@ -230,16 +283,21 @@ export async function applyAutoRoundOff(
   return lineId;
 }
 
-/** 结账单上「单项折扣」那一笔的备注（含自动抹零、团队套餐抵扣、按摩礼遇时写明各多少） */
-export function lineDiscountRef(lines: number, roundOff: number, deal = 0, gift = 0): string {
-  const parts = [roundOff > 0 ? `自动抹零 ${formatYuan(roundOff)}` : '', deal > 0 ? `团队套餐抵 ${formatYuan(deal)}` : '', gift > 0 ? `按摩礼遇 ${formatYuan(gift)}` : ''].filter(Boolean);
+/** 结账单上「单项折扣」那一笔的备注（含自动抹零、团队套餐抵扣、按摩礼遇、团员离场时打的会员折扣时写明各多少） */
+export function lineDiscountRef(lines: number, roundOff: number, deal = 0, gift = 0, member = 0): string {
+  const parts = [
+    roundOff > 0 ? `自动抹零 ${formatYuan(roundOff)}` : '',
+    deal > 0 ? `团队套餐抵 ${formatYuan(deal)}` : '',
+    gift > 0 ? `按摩礼遇 ${formatYuan(gift)}` : '',
+    member > 0 ? `团员会员折扣 ${formatYuan(member)}` : '',
+  ].filter(Boolean);
   if (parts.length === 0) return `单项打折 ${lines} 行`;
   return (lines > 0 ? `单项打折 ${lines} 行，含${parts.join('、')}` : parts.join('、')).slice(0, 64);
 }
 
 /**
  * 反结账（账单已恢复在店、已锁）：这张结账单挂的服务费、随票餐费、随票娱乐费、团队套餐、保底差额那几行作废（下次结账按届时重算），
- * 记的自动抹零、团队套餐抵扣、按摩礼遇撤下（那一行回到原价）
+ * 记的自动抹零、团队套餐抵扣、按摩礼遇、团员离场时打的会员折扣撤下（那一行回到原价；重新结账时团员那几行照离场时存的再记）
  */
 export async function voidCheckoutCharges(tx: Tx, a: { clientKey: string; billIds: number[]; voidText: string; staffId: number; at: Date }): Promise<void> {
   const fees = await tx<{ id: number; billId: number; amount: number }[]>`
@@ -254,6 +312,7 @@ export async function voidCheckoutCharges(tx: Tx, a: { clientKey: string; billId
   }
   await tx`
     UPDATE bill_line_discounts SET status = 'revoked', revoked_by = ${a.staffId}, revoked_at = ${a.at},
-           revoke_reason = CASE rule WHEN 'round_off' THEN '反结账，自动抹零撤下' WHEN 'massage_gift' THEN '反结账，按摩礼遇撤下' ELSE '反结账，团队套餐抵扣撤下' END
-    WHERE bill_id IN ${tx(a.billIds)} AND status = 'active' AND tier = 'auto' AND rule IN ('round_off', 'group_package', 'massage_gift')`;
+           revoke_reason = CASE rule WHEN 'round_off' THEN '反结账，自动抹零撤下' WHEN 'massage_gift' THEN '反结账，按摩礼遇撤下'
+                                     WHEN 'team_member' THEN '反结账，团员会员折扣撤下' ELSE '反结账，团队套餐抵扣撤下' END
+    WHERE bill_id IN ${tx(a.billIds)} AND status = 'active' AND tier = 'auto' AND rule IN ('round_off', 'group_package', 'massage_gift', 'team_member')`;
 }

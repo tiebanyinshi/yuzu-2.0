@@ -23,21 +23,24 @@
  * GET /api/audit（出品设置的操作记录，「查看操作审计」）；菜去哪个档口在「菜品管理」里改（旧接口 PUT /api/admin/dining/items 菜品 SKU 表第 3 批 3e 删了）。出品的写没有操作编号，柚子的「结果待确认」接不上：
  * 照沽清新版，断网、超时时马上重新取一次、写清现在是什么样（每一下都带页面看到的状态，重按不会多走一步）。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, NavLink } from 'react-router';
 import type { KitchenBoard, KitchenItem, MenuDish } from '@shared/dining';
-import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
+import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
-import { cn, isTypingTarget } from '../../lib/utils';
+import { cn } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { WasteQuickButton } from '../dining/KitchenWaste';
 import { kitchenKey, menuKey, tablesKey, useKitchenBoard, useServerNow } from '../dining/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
+import { useDigitPick } from './deskDigitPick';
 import { orderCardLookup } from './orderDeskCard';
-import { AskPanel, useAsk, type AskOpt } from './deskKit';
+import { useDeskKeys } from './deskKeys';
+import { AskPanel, DeskInput, KeyChip, typeIntoInput, useAsk, type AskOpt } from './deskKit';
+import { reasonOf, useBusy } from './deskWrite';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import {
@@ -87,10 +90,8 @@ import {
 } from './kitchenDeskModel';
 import { ActButtons, shownActs, CellDetail, CfgLogCard, DishDetail, GoneCard, HintCard, PassRuleCard, RecentCard, RowDetail, StationDetail, StuckCard, type Act, type Recent } from './kitchenDeskSide';
 import { AllDayStrip, CfgTable, PassGrid, StationTable, SummaryTable } from './kitchenDeskViews';
-import { createDigitHold } from './roomDeskModel';
 import { KitchenAttentionButton } from '../dining/KitchenAttention';
 import { KitchenOpsPanel } from '../dining/kitchenOps';
-import { autoFocusOn } from '../../lib/keysMode';
 
 const NEED_KITCHEN = '开始做、做好、撤回、沽清要「厨房出品」权限';
 const NEED_CFG = '改出品设置要店长（「菜品管理」权限）';
@@ -117,8 +118,7 @@ export function KitchenDeskPage() {
   const [text, setText] = useState('');
   const [selKey, setSelKey] = useState<string | null>(null);
   const [recent, setRecent] = useState<Recent[]>([]);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
+  const { busy, busyRef, setBusy } = useBusy();
   /** F7 撤回：这一页做过的开始做、做好（每个档口的屏各撤各的，最近 30 步，刷新就没了） */
   const undo = useRef<UndoStep[]>([]);
   /** 刚退的（别做了）：看板带退菜时间（8.3.46），这一页开着时看到从待做、在做变成已退的也记下（goneList） */
@@ -204,20 +204,11 @@ export function KitchenDeskPage() {
     }
     return false;
   };
-  const begin = () => {
-    busyRef.current = true;
-    setBusy(true);
-  };
-  const end = () => {
-    busyRef.current = false;
-    setBusy(false);
-  };
   const setBoard = (b: KitchenBoard) => {
     qc.setQueryData(kitchenKey, b);
     void qc.invalidateQueries({ queryKey: ['dining', 'guest'] });
     void qc.invalidateQueries({ queryKey: tablesKey });
   };
-  const reason = (e: unknown) => (e instanceof UncertainError ? (e.reason === 'server' ? '服务器出了点问题' : e.message) : errorMessage(e));
   /** 断网、超时、服务器出错：结果不确定。马上重新取一次，写清现在是什么样；每一下都带看到的状态，重按不会多走一步 */
   const recheck = async (title: string, e: unknown, look: (b: KitchenBoard) => string) => {
     let state: string;
@@ -228,8 +219,8 @@ export function KitchenDeskPage() {
     } catch {
       state = '现在什么样也没取到，屏每 5 秒自己刷新一次，看屏上的';
     }
-    say({ tone: 'wait', title, sub: `${reason(e)}；${state}` });
-    toast({ tone: 'info', title, body: `${reason(e)}；${state}` });
+    say({ tone: 'wait', title, sub: `${reasonOf(e)}；${state}` });
+    toast({ tone: 'info', title, body: `${reasonOf(e)}；${state}` });
   };
   const post = (kind: DeskRow['kind'], id: number, action: 'start' | 'done' | 'undo', from: string, servedQty = 0) =>
     kind === 'item' ? api.post<KitchenBoard>(`/api/kitchen/items/${id}/${action}`, { from, servedQty }) : api.post<KitchenBoard>(`/api/kitchen/parts/${id}/${action}`, { from });
@@ -243,7 +234,7 @@ export function KitchenDeskPage() {
     if (rowHold(r)) return no(`${name} 在等叫`, '服务员在上菜页点「起菜」以后才能做');
     const from = rowStatus(r);
     const label = action === 'start' ? '开始做' : '做好';
-    begin();
+    setBusy(true);
     try {
       setBoard(await post(r.kind, rowId(r), action, from));
       if (undoScreen !== null)
@@ -272,7 +263,7 @@ export function KitchenDeskPage() {
           return before ? `刚重新取了一次，还是「${statusWord(c.status)}」，要${label}再按一次` : `刚重新取了一次，现在是「${statusWord(c.status)}」`;
         });
     } finally {
-      end();
+      setBusy(false);
     }
   };
   const enterRow = (r: DeskRow) => (rowStatus(r) === 'cooking' ? cook(r, 'done') : cook(r, 'start'));
@@ -290,7 +281,7 @@ export function KitchenDeskPage() {
       say({ tone: 'err', title: `没撤回「${what}」`, sub: plan.reason });
       return toast({ tone: 'error', title: `没撤回「${what}」`, body: plan.reason });
     }
-    begin();
+    setBusy(true);
     try {
       let b: KitchenBoard | null = null;
       for (const c of plan.calls) b = await post(step.kind, step.id, 'undo', c.from, c.servedQty ?? 0);
@@ -319,11 +310,11 @@ export function KitchenDeskPage() {
         });
       }
     } finally {
-      end();
+      setBusy(false);
     }
   };
 
-  /** 有选项的就地问：数字键选项先等一下（读卡器打的头一个字不能把选项按下去），见下面 digitHold */
+  /** 有选项的就地问：数字键选项先等一下（读卡器打的头一个字不能把选项按下去），见下面 digits */
   const askOpts = (title: string, prompt: string, options: AskOpt[]) => kit.askFor({ title, prompt, options });
 
   const lack = async (r: DeskRow) => {
@@ -340,7 +331,7 @@ export function KitchenDeskPage() {
     if (!dish) return no('这一道不能沽清', r.kind === 'part' ? '套餐里的一样在沽清页按菜沽清' : '手工下的临时项目没有菜品，不用沽清');
     if (dish.remaining === 0) return no(`「${dish.name}」已经沽清了`, '恢复在沽清页改');
     if (blocked()) return;
-    begin();
+    setBusy(true);
     try {
       qc.setQueryData(kitchenKey, await api.put<KitchenBoard>(`/api/kitchen/limits/${dish.id}`, { remaining: 0 }));
       void qc.invalidateQueries({ queryKey: menuKey });
@@ -356,7 +347,7 @@ export function KitchenDeskPage() {
           return d?.remaining === 0 ? '刚重新取了一次，已经沽清了' : '刚重新取了一次，还没沽清，要沽清再按 F8';
         });
     } finally {
-      end();
+      setBusy(false);
     }
   };
 
@@ -400,7 +391,7 @@ export function KitchenDeskPage() {
     const names = (ks: readonly KitchenItem[]) => ks.map((k) => `${k.name} ×${k.quantity - (k.servedQty ?? 0)}`).join('、');
     const sub = `${c.label}：已划掉；点错了到上菜页撤回`;
     const ok: KitchenItem[] = [];
-    begin();
+    setBusy(true);
     try {
       let b: KitchenBoard | null = null;
       for (const k of picked) {
@@ -426,7 +417,7 @@ export function KitchenDeskPage() {
           return `${head}刚重新取了一次，${still.length ? `${still.map((x) => x.name).join('、')} 还没上，要上再按 F6` : '这几道已经不在传菜口了'}`;
         });
     } finally {
-      end();
+      setBusy(false);
     }
   };
 
@@ -514,42 +505,21 @@ export function KitchenDeskPage() {
 
   // ───────────── 认刷卡（需求方 2026-12-01） ─────────────
 
-  /**
-   * 就地问一句有选项时按的单个数字先等一下再选（照休闲娱乐：roomDeskModel 的 createDigitHold，150 毫秒）：键盘式读卡器打卡号时
-   * 头几个字先进页面，卡号以 1–9 开头就会把选项按下去；等的这一下里又来了字就不算
-   */
-  const digitHold = useRef(createDigitHold()).current;
-  const digitHeld = useRef<string | null>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [digitHold]);
-  useEffect(() => {
-    digitHeld.current = null;
-    digitHold.cancel();
-  }, [kit.ask, digitHold]);
+  /** 就地问一句有选项时按的单个数字先等一下再选：读卡器打卡号的头几个字不能把选项按下去（deskDigitPick.ts） */
+  const digits = useDigitPick(kit, inputRef);
 
   const onReader = (m: CardMessage) => {
     toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
   };
   // 档口里、传菜口「敲手牌号筛」的地方：滴卡 = 敲了这个牌号（筛出这张手牌的菜 / 那一格）；同一张再滴「本次已刷」；
   // 就地问一句（沽清、改档口）开着时不读；总控、设置里没有敲手牌号的地方，提示去档口或传菜口刷
-  useDeskCardSwipe<{ text: string; askText: string }>({
+  useDeskCardSwipe({
     active: canSee && !!board,
     paused: kit.ask ? `正在「${kit.ask.title}」，刷卡没有读；先回车或 Esc 结束这一步` : null,
     lookup: orderCardLookup(can),
     opKey: `${screen}:${tab}`,
     isDuplicate: (c) => normTag(text) === c,
-    snapshot: () => ({ text, askText: kit.text }),
-    restore: (x) => {
-      digitHold.cancel();
-      digitHeld.current = null;
-      setText(x.text);
-      if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
-    },
+    ...digits.keepText(text, setText),
     onTag: (hit) => {
       if (view === 'sum' || view === 'cfg') {
         onReader({ tone: 'warn', text: `${view === 'sum' ? '总控' : '设置'}里刷卡不找菜：Tab 到一个档口，或 Alt+2 到传菜口再刷` });
@@ -563,34 +533,6 @@ export function KitchenDeskPage() {
     },
     onMessage: onReader,
   });
-  /** 问一句的输入框：有选项时敲了单个数字先等一下；接着又敲了字就连起来当一串 */
-  const onAskInput = (v: string) => {
-    const held = digitHeld.current;
-    digitHeld.current = null;
-    digitHold.cancel();
-    const value = held !== null && v !== '' ? held + v : v;
-    const a = kit.ask;
-    if (a?.options?.length && !kit.text && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
-      digitHeld.current = value;
-      return digitHold.defer(() => {
-        digitHeld.current = null;
-        kit.onInput(value);
-      });
-    }
-    kit.onInput(value);
-  };
-  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (digitHold.pending() && e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      return digitHold.flush();
-    }
-    if (e.key === 'Escape') {
-      digitHeld.current = null;
-      digitHold.cancel();
-    }
-    void kit.onInputKey(e);
-  };
 
   // ⌥1 档口屏、⌥2 传菜口（照 demo；排在全局快捷键前面，不跳页）
   useFrontlineAltKeys((k) => {
@@ -600,48 +542,20 @@ export function KitchenDeskPage() {
   });
 
   // 全页按键（照 demo）：直接敲字筛；Enter 按选中的做；↑↓ 选；Tab 换档口；F 键；Esc 一层层退
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
-        return fkey(e.key);
-      }
-      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
-        if (e.key.length === 1 && plain) {
-          e.preventDefault();
-          const v = digitHeld.current + e.key;
-          digitHeld.current = null;
-          digitHold.cancel();
-          inputRef.current?.focus();
-          return kit.onInput(v);
-        }
-        if (e.key === 'Enter' && digitHold.pending()) {
-          e.preventDefault();
-          return digitHold.flush();
-        }
-        digitHeld.current = null;
-        digitHold.cancel();
-      }
-      const opt = kit.ask && e.target !== inputRef.current && plain && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
-      if (opt) {
-        e.preventDefault();
-        digitHeld.current = e.key;
-        return digitHold.defer(() => {
-          digitHeld.current = null;
-          kit.done(opt.value);
-        });
-      }
-      if (e.key === 'Tab' && plain) {
-        e.preventDefault();
-        if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
-        return turnTab(e.shiftKey ? -1 : 1);
-      }
-      if (kit.onWindowKey(e)) return;
-      if (!plain) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+  useDeskKeys(kit, inputRef, {
+    digits,
+    fkey: (key) => {
+      if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
+      return fkey(key);
+    },
+    first: (e, plain) => {
+      if (e.key !== 'Tab' || !plain) return false;
+      e.preventDefault();
+      if (kit.ask) no('先完成右下这一步，或按 Esc 返回');
+      else turnTab(e.shiftKey ? -1 : 1);
+      return true;
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         enter();
@@ -650,18 +564,8 @@ export function KitchenDeskPage() {
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && view === 'pass' && !text)) {
         e.preventDefault();
         move(e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 30));
-        setSelKey(null);
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 30, () => setSelKey(null));
+    },
   });
   useEffect(() => {
     if (curKey) document.querySelector(`[data-sel-key="${curKey}"], [data-testid="kitchen-row-${curKey}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -923,45 +827,33 @@ export function KitchenDeskPage() {
       {/* 底部：左输入框 + 一排键，右「就地问一句」 */}
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="kitchen-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="max-w-[8em] shrink-0 truncate rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="kitchen-input-label">
-              {inputLabel}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return onAskInput(e.target.value);
-                setText(e.target.value.slice(0, 30));
-                setSelKey(null);
-              }}
-              onKeyDown={onAskKey}
-              placeholder={placeholder}
-              aria-label={kit.ask ? kit.ask.title : '筛菜、桌号、手牌号'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="kitchen-input"
-            />
+          <DeskInput
+            id="kitchen"
+            kit={kit}
+            keys={digits}
+            inputRef={inputRef}
+            label={inputLabel}
+            labelClass="max-w-[8em] shrink-0 truncate"
+            text={text}
+            onText={(v) => {
+              setText(v.slice(0, 30));
+              setSelKey(null);
+            }}
+            placeholder={placeholder}
+            name="筛菜、桌号、手牌号"
+          >
             {busy && <span className="shrink-0 text-[12.5px] text-ink-3">正在提交…</span>}
-          </div>
+          </DeskInput>
           {/* 窄屏（商米 V3 没有键盘）照样显示这排键，一行横着滚 */}
           <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0" data-testid="kitchen-keys">
             {shownActs(keyList()).map((k) => (
-              <button
+              <KeyChip
                 key={k.key}
-                type="button"
+                k={{ ...k, label: KEY_LABEL[k.key] }}
                 onClick={() => (k.key === 'Tab' ? turnTab(1) : k.key === 'Enter' ? enter() : k.key === 'Escape' ? setText('') : fkey(k.key))}
-                title={k.soon ? SOON : undefined}
-                className={cn(
-                  'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-                  k.soon ? 'text-ink-3' : 'text-ink-2',
-                )}
+                className="shrink-0"
                 data-testid={`kitchen-key-${k.key}`}
-              >
-                <Kbd>{KEY_LABEL[k.key] ?? k.key}</Kbd> {k.name}
-                {k.soon && <span className="text-[12px] font-normal text-ink-4">暂未开放</span>}
-              </button>
+              />
             ))}
           </div>
         </div>

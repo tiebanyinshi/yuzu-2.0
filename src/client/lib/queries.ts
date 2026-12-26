@@ -107,7 +107,11 @@ export const useSettlement = (date: string, live = false) =>
 
 export const useStaff = (enabled = true) => useQuery({ queryKey: qk.staff, queryFn: () => api.get<StaffRecord[]>('/api/staff'), enabled });
 
-export const useSettings = () => useQuery({ queryKey: qk.settings, queryFn: () => api.get<StoreRules & { storeName: string }>('/api/settings') });
+export const useSettings = () =>
+  useQuery({
+    queryKey: qk.settings,
+    queryFn: () => api.get<StoreRules & { storeName: string; walletLotsFrom: string | null; walletRefundPolicy: import('@shared/lot-refunds').LotRefundPolicy }>('/api/settings'),
+  });
 
 /** 操作审计；actions：sensitive 为「敏感操作」一组（8.1.37） */
 export const auditQuery = (date?: string, actions?: string, limit?: number) =>

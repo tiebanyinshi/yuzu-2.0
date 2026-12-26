@@ -8,10 +8,11 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { slotKey, type DiningZonesAdmin } from '../src/shared/dining';
-import type { DishRow, DishesBoard } from '../src/shared/dishes';
+import type { DiningZonesAdmin } from '../src/shared/dining';
 import { readSheet } from '../src/server/lib/sheet-read';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, openTable } from './desk-kit';
+import { dishKit } from './dish-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -19,39 +20,14 @@ const item: Record<string, number> = {};
 const table: Record<string, number> = {};
 const station: Record<string, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const message = (r: { body: unknown }) => (r.body as { error?: { message: string } }).error?.message ?? '';
 const zones = async () => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body.zones;
 const zoneId = async (name: string) => (await zones()).find((z) => z.name === name)!.id;
-const board = async () => (await api<DishesBoard>(ctx.app, ctx.owner, 'GET', '/api/dining/dishes')).body;
-const dishOf = async (name: string) => (await board()).dishes.find((d) => d.name === name)!;
-const updateDish = (d: DishRow, patch: Record<string, unknown>) =>
-  api(ctx.app, ctx.owner, 'PUT', `/api/dining/dishes/${d.id}`, {
-    clientKey: randomUUID(),
-    rev: d.rev,
-    name: d.name,
-    category: d.category,
-    slot: slotKey(d),
-    stationId: d.stationId,
-    imageId: d.imageId,
-    methods: d.methods,
-    addons: [],
-    combo: [],
-    ...patch,
-  });
-const open = async (tableId: number) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId, guests: 2 });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body.id as number;
-};
+const { board, dishOf, updateDish } = dishKit(() => ctx);
+const open = (tableId: number) => openTable(ctx, tableId);
 const tableOrder = (sessionId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${sessionId}/orders`, { clientKey: randomUUID(), lines, expectedTotal });
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `M${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('M', ++tagNo))).id;
 
 beforeAll(async () => {
   ctx = await setup();

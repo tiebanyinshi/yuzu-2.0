@@ -38,24 +38,7 @@ const QuestionInput = z.object({
 const QuestionUpdate = QuestionInput.omit({ clientKey: true }).extend({ version: z.number().int().positive() });
 type QuestionFields = z.infer<typeof QuestionUpdate>;
 
-interface QuestionRow {
-  id: number;
-  courseId: number;
-  packKey: string | null;
-  skill: string;
-  kind: AcademyQuestionKind;
-  level: 1 | 2 | 3;
-  stem: string;
-  options: string[];
-  answer: number[];
-  answerText: string;
-  explanation: string;
-  source: AcademyQuestion['source'];
-  status: AcademyQuestion['status'];
-  version: number;
-}
 const QUESTION_COLS = (db: Db) => db`id, course_id, pack_key, skill, kind, level, stem, options, answer, answer_text, explanation, source, status, version`;
-const toQuestion = (r: QuestionRow): AcademyQuestion => ({ ...r, id: Number(r.id), courseId: Number(r.courseId) });
 
 function checkQuestion(input: Omit<QuestionFields, 'version'>) {
   // 排序、配对：选项按正确顺序存，答案恒为 [0…n−1]（8.3.4）
@@ -69,12 +52,11 @@ function checkQuestion(input: Omit<QuestionFields, 'version'>) {
 /** 按编号取题（AI 出题、表格导入以后返回给页面） */
 export async function questionsByIds(db: Db, ids: number[]): Promise<AcademyQuestion[]> {
   if (!ids.length) return [];
-  return (await db<QuestionRow[]>`SELECT ${QUESTION_COLS(db)} FROM academy_questions WHERE id IN ${db(ids)} ORDER BY id`).map(toQuestion);
+  return db<AcademyQuestion[]>`SELECT ${QUESTION_COLS(db)} FROM academy_questions WHERE id IN ${db(ids)} ORDER BY id`;
 }
 
 export async function adminQuestions(db: Db, courseId: number): Promise<AcademyQuestion[]> {
-  const rows = await db<QuestionRow[]>`SELECT ${QUESTION_COLS(db)} FROM academy_questions WHERE course_id = ${courseId} ORDER BY status = 'retired', id`;
-  return rows.map(toQuestion);
+  return db<AcademyQuestion[]>`SELECT ${QUESTION_COLS(db)} FROM academy_questions WHERE course_id = ${courseId} ORDER BY status = 'retired', id`;
 }
 
 export async function createQuestion(sql: Sql, courseId: number, raw: unknown, ctx: OpContext): Promise<AcademyQuestion> {
@@ -88,12 +70,12 @@ export async function createQuestion(sql: Sql, courseId: number, raw: unknown, c
     const hash = hashRequest({ ...rest, courseId });
     // 同一编号同时到两次时后到的等先到的提交再查（同管理端新建，Codex 审查 16476da）
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`academy_op:academy_questions:${input.clientKey}`}, 0))`;
-    const [had] = await tx<(QuestionRow & { requestHash: string })[]>`SELECT ${QUESTION_COLS(tx)}, request_hash FROM academy_questions WHERE client_key = ${input.clientKey}`;
+    const [had] = await tx<(AcademyQuestion & { requestHash: string })[]>`SELECT ${QUESTION_COLS(tx)}, request_hash FROM academy_questions WHERE client_key = ${input.clientKey}`;
     if (had) {
       if (had.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一道题，请刷新后重新填写');
-      return toQuestion(had);
+      return had;
     }
-    const [row] = await tx<QuestionRow[]>`
+    const [row] = await tx<AcademyQuestion[]>`
       INSERT INTO academy_questions (course_id, skill, kind, level, stem, options, answer, answer_text, explanation, source, status, client_key, request_hash, created_by)
       VALUES (${courseId}, ${q.skill}, ${q.kind}, ${q.level}, ${q.stem}, ${tx.json(q.options)}, ${tx.json(q.answer)}, ${q.answerText}, ${q.explanation},
               'manual', ${q.status}, ${input.clientKey}, ${hash}, ${ctx.actor.id})
@@ -106,7 +88,7 @@ export async function createQuestion(sql: Sql, courseId: number, raw: unknown, c
       detail: { summary: `加了一道题「${q.stem.slice(0, 30)}」` },
       ip: ctx.ip,
     });
-    return toQuestion(row!);
+    return row!;
   });
 }
 
@@ -118,7 +100,7 @@ export async function updateQuestion(sql: Sql, id: number, raw: unknown, ctx: Op
     const [ref] = await tx<{ courseId: number }[]>`SELECT course_id FROM academy_questions WHERE id = ${id}`;
     if (!ref) throw notFound('没有这道题');
     await tx`SELECT id FROM academy_courses WHERE id = ${ref.courseId} FOR NO KEY UPDATE`;
-    const [had] = await tx<QuestionRow[]>`SELECT ${QUESTION_COLS(tx)} FROM academy_questions WHERE id = ${id} FOR NO KEY UPDATE`;
+    const [had] = await tx<AcademyQuestion[]>`SELECT ${QUESTION_COLS(tx)} FROM academy_questions WHERE id = ${id} FOR NO KEY UPDATE`;
     if (!had) throw notFound('没有这道题');
     const same =
       had.kind === q.kind &&
@@ -131,17 +113,17 @@ export async function updateQuestion(sql: Sql, id: number, raw: unknown, ctx: Op
       had.explanation === q.explanation &&
       had.status === q.status;
     if (had.version !== input.version) {
-      if (same) return toQuestion(had);
+      if (same) return had;
       throw conflict('ACADEMY_CHANGED', '这道题刚被别人改过，请刷新后再改');
     }
-    const [row] = await tx<QuestionRow[]>`
+    const [row] = await tx<AcademyQuestion[]>`
       UPDATE academy_questions SET skill = ${q.skill}, kind = ${q.kind}, level = ${q.level}, stem = ${q.stem}, options = ${tx.json(q.options)},
         answer = ${tx.json(q.answer)}, answer_text = ${q.answerText}, explanation = ${q.explanation}, status = ${q.status}, version = version + 1, updated_at = now()
       WHERE id = ${id} RETURNING ${QUESTION_COLS(tx)}`;
     await tx`UPDATE academy_courses SET local_edited = local_edited OR pack_hash IS NOT NULL WHERE id = ${had.courseId}`;
     const what = had.status !== q.status ? `把题「${q.stem.slice(0, 30)}」改成${ACADEMY_QUESTION_STATUS_LABELS[q.status]}` : `修改了题「${q.stem.slice(0, 30)}」`;
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'academy_question_saved', targetType: 'academy_question', targetId: id, detail: { summary: what }, ip: ctx.ip });
-    return toQuestion(row!);
+    return row!;
   });
 }
 
@@ -229,11 +211,7 @@ export async function startQuiz(sql: Sql, l: Learner, lessonId: number, clientKe
         AND (kind NOT IN ${tx(ACADEMY_NEW_KINDS as string[])} OR kind IN ${tx(['', ...allowedNewKinds(kinds)])}) ORDER BY id`;
     if (!pool.length) throw conflict('ACADEMY_NO_QUESTIONS', '这门课的题库还没有能考的题，请联系学堂管理员');
     const mastery = new Map((await tx<{ skill: string; pKnown: number }[]>`SELECT skill, p_known FROM academy_mastery WHERE staff_id = ${l.id}`).map((m) => [m.skill, m.pKnown] as const));
-    const picked = pickQuestions(
-      pool.map((q) => ({ ...q, id: Number(q.id) })),
-      mastery,
-      lesson.quizCount,
-    ).map((q): Snapshot => (isSequenceKind(q.kind) ? { ...q, ...academyPresent(q, randomUUID()) } : q));
+    const picked = pickQuestions(pool, mastery, lesson.quizCount).map((q): Snapshot => (isSequenceKind(q.kind) ? { ...q, ...academyPresent(q, randomUUID()) } : q));
     const [a] = await tx<{ id: number }[]>`
       INSERT INTO academy_attempts (staff_id, lesson_id, client_key, questions, pass_pct, total)
       VALUES (${l.id}, ${lessonId}, ${clientKey}, ${tx.json(picked as never)}, ${lesson.quizPass}, ${picked.length})

@@ -11,8 +11,8 @@ import { useCan, useReasons, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
-import { Button, Field, Input, Notice } from '../../components/ui';
+import { Dialog, DialogActions } from '../../components/Overlay';
+import { Field, Input, Notice } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from './pending';
 import { useServerNow } from './queries';
 
@@ -99,14 +99,9 @@ export function MoveLinesDialog({
       title={`明细转到别的手牌 · ${visit.tag.code}`}
       description="挂错手牌时用：选中的明细在这张手牌上作废，转到目标手牌上（价格、技师不变），两边都留记录"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={op.busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!ready || locked} loading={op.busy} onClick={submit} data-testid="move-submit">
-            {target?.visit && !problem ? `转到 ${c}` : '确认转单'}
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelDisabled={op.busy} disabled={!ready || locked} loading={op.busy} onClick={submit} data-testid="move-submit">
+          {target?.visit && !problem ? `转到 ${c}` : '确认转单'}
+        </DialogActions>
       }
     >
       <PendingPanel op={op} onResolved={(v) => onDone(v, null)} />

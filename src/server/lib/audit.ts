@@ -121,6 +121,10 @@ export type AuditAction =
   | 'member_history_voided'
   | 'export'
   | 'inventory_master_saved'
+  // 部门资产 A 线：物品分类的增改、导入、把 SKU 归类（谁、什么时候、归到哪个小类都在里面）
+  | 'material_category_saved'
+  // 每月使用成本从哪个月开始算
+  | 'dept_cost_start'
   | 'inventory_doc'
   | 'purchase_order'
   | 'payable_doc'
@@ -392,6 +396,9 @@ export type AuditAction =
   | 'member_trial_cancelled'
   // 会员体系收尾（v0.7.26）：退储值、小程序线上充值入账、停用 / 启用、改手机号、合并
   | 'member_refund'
+  // 退储值审批（迁移 1131）：申请单的每一步；每日核对
+  | 'refund_request'
+  | 'refund_check'
   | 'recharge_online'
   | 'member_status_changed'
   | 'member_phone_changed'
@@ -435,8 +442,20 @@ export type AuditAction =
   // 部门自己的东西（迁移 1083，docs/DEPT_ITEMS.md）：虚拟资产的登记与改动、部门退库的提交与处理
   | 'virtual_asset'
   | 'dept_return'
+  // 部门按位置盘点（迁移 1108，docs/DEPT_ASSETS.md 第 5.1 节）
+  | 'stock_count'
   // 申请后终止（迁移 1085）
   | 'request_stop'
+  // 小仓的位置（迁移 1104）
+  | 'dept_place'
+  // 入库价格差（迁移 1112）
+  | 'receipt_price'
+  // 申购留货（迁移 1117）
+  | 'request_hold'
+  // 部门入库登记（迁移 1114）
+  | 'dept_inbound'
+  // 部门最低数量（迁移 1120）
+  | 'dept_minimum'
   | 'wecom_push'
   // 8.0.9 安保巡场（docs/PATROL_V809.md）：场所的新建、修改、换码、停用 / 启用；作废打卡记录
   | 'patrol_point'
@@ -590,6 +609,9 @@ export type AuditAction =
   | 'guest_massage_order_cancelled'
   | 'guest_massage_session_start'
   | 'guest_massage_session_finish'
+  // 对客按摩双 APK 的设备绑定（店主 2026-12-23，docs/ROOM_TERMINAL.md 第 11 节）：后台输入电视上的终端号绑位置、解绑
+  | 'guest_massage_device_bind'
+  | 'guest_massage_device_unbind'
   | 'room_center_move'
   | 'room_center_checkout'
   // CRM 房态 P02：下钟后自动转待清（每分钟的任务，经办人「系统」）、项目安排一次出单

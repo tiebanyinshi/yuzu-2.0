@@ -31,12 +31,13 @@ import { downloadUrl, formatDateTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useActiveSubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { StaffPicker } from '../../components/StaffPicker';
 import { AdminPage } from '../admin/AdminShell';
+import { editColumn } from './editColumn';
 import { DesignerTab } from './ApprovalDesigner';
 
 const TEMPLATES_KEY = ['oa', 'approval-templates-all'] as const;
@@ -96,16 +97,7 @@ function TemplatesTab() {
     },
     { key: 'cc', header: '抄送', className: 'max-md:hidden', cell: (t) => (t.cc.length ? t.cc.map((c) => (c.kind === 'staff' ? levelText(c, people.data) : '本部门主管')).join('、') : '—') },
     { key: 'status', header: '状态', cell: (t) => (t.active ? <Badge tone="pine">启用</Badge> : <Badge tone="clay">已停用</Badge>) },
-    {
-      key: 'edit',
-      header: '',
-      align: 'right',
-      cell: (t) => (
-        <Button size="sm" variant="ghost" onClick={() => setEditing(t)} data-testid={`oaa-tpl-edit-${t.code}`}>
-          编辑
-        </Button>
-      ),
-    },
+    editColumn<ApprovalTemplate>(setEditing, (t) => `oaa-tpl-edit-${t.code}`),
   ];
   return (
     <Card className="p-5" data-testid="oaa-templates">
@@ -174,12 +166,9 @@ function TemplateDialog({ template, people, onClose }: { template: ApprovalTempl
       footer={
         <>
           {(error || problem) && <span className="mr-auto self-center text-[13px] text-clay">{error ?? problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={() => void save()} data-testid="oaa-tpl-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={() => void save()} data-testid="oaa-tpl-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -300,27 +289,15 @@ function AllTab() {
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Select value={f.template} onChange={set('template')} fullWidth={false} className="w-32" aria-label="模板" data-testid="oaa-filter-template">
           <option value="">全部模板</option>
-          {(templates.data ?? []).map((t) => (
-            <option key={t.code} value={t.code}>
-              {t.name}
-            </option>
-          ))}
+          <Options of={templates.data} value={(t) => t.code} label={(t) => t.name} />
         </Select>
         <Select value={f.status} onChange={set('status')} fullWidth={false} className="w-28" aria-label="状态">
           <option value="">全部状态</option>
-          {(Object.keys(APPROVAL_STATUS_LABELS) as ApprovalStatus[]).map((k) => (
-            <option key={k} value={k}>
-              {APPROVAL_STATUS_LABELS[k]}
-            </option>
-          ))}
+          <Options of={Object.keys(APPROVAL_STATUS_LABELS) as ApprovalStatus[]} label={(k) => APPROVAL_STATUS_LABELS[k]} />
         </Select>
         <Select value={f.dept} onChange={set('dept')} fullWidth={false} className="w-36" aria-label="部门">
           <option value="">全部部门</option>
-          {ORG_DEPARTMENTS.map((d) => (
-            <option key={d.key} value={d.key}>
-              {d.name}
-            </option>
-          ))}
+          <Options of={ORG_DEPARTMENTS} value={(d) => d.key} label={(d) => d.name} />
         </Select>
         <Input type="date" value={f.from} onChange={set('from')} fullWidth={false} className="w-40" aria-label="提交日期从" />
         <Input type="date" value={f.to} onChange={set('to')} fullWidth={false} className="w-40" aria-label="提交日期到" />

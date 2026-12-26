@@ -33,7 +33,8 @@ export const useDishPriceChanges = (itemId: number | null, enabled = true, store
 /**
  * 菜品改了以后：菜品表、改价记录、点单页的菜单一起刷新（上下架、做法、加料、套餐马上到点单页）。
  * 店主 2026-12-13《品牌部菜单需求》：电子菜单「分类与版面」选菜的下拉、工作台的菜单也跟上——这个标签页里的标记过期，
- * 别的标签页（开着电子菜单、工作台的）收到「菜变了」马上再取（tabSignal.ts）
+ * 别的标签页（开着电子菜单、工作台的）收到「菜变了」马上再取（tabSignal.ts）。
+ * 餐饮设置里档口、出餐位置后面的「N 道菜」也是（那个页签只藏不卸，改完点「← 回到餐饮设置」看到的要是新的）
  */
 export function useRefreshDishes() {
   const qc = useQueryClient();
@@ -42,6 +43,7 @@ export function useRefreshDishes() {
     announce('dishes');
     void qc.invalidateQueries({ queryKey: ['admin', 'emenu'] });
     void qc.invalidateQueries({ queryKey: ['studio', 'menu'] });
+    void qc.invalidateQueries({ queryKey: ['admin', 'dining'] });
     return Promise.all([qc.invalidateQueries({ queryKey: dishesKey }), qc.invalidateQueries({ queryKey: menuKey })]).then(() => undefined);
   };
 }

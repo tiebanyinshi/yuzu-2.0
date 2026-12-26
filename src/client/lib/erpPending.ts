@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import type { ErpOpLookup, ErpOpType } from '@shared/erp';
 import { api, ApiError, notSentAsRejection, UncertainError } from './api';
+import { readLocal, writeLocal } from './localValue';
 
 // ERP 单据「结果待确认」的登记（费用报销、备用金打款与退回补付、部门需求单，v0.7.8），保存在本机浏览器里。
 //
@@ -47,12 +48,7 @@ export class ErpPendingStoreError extends Error {
 }
 
 function readAll(): ErpPendingOp[] {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    raw = null;
-  }
+  const raw = readLocal(STORAGE_KEY);
   if (raw === cachedRaw) return cachedList;
   cachedRaw = raw;
   try {
@@ -65,16 +61,7 @@ function readAll(): ErpPendingOp[] {
 }
 
 /** 写入并读回核对：写入被拒绝或被静默丢弃时返回 false */
-function persist(list: ErpPendingOp[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(STORAGE_KEY);
-    else localStorage.setItem(STORAGE_KEY, raw);
-    return localStorage.getItem(STORAGE_KEY) === raw;
-  } catch {
-    return false;
-  }
-}
+const persist = (list: ErpPendingOp[]): boolean => writeLocal(STORAGE_KEY, list.length ? JSON.stringify(list) : null);
 
 function notify() {
   cachedRaw = undefined;

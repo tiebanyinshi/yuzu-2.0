@@ -53,10 +53,12 @@ import {
   qualityIssues,
   randomActions,
   type FaceMeasure,
+  type FaceTurn,
   type LivenessFrame,
   type LivenessVerdict,
 } from '../../face/math';
 import { notify } from './notifications';
+import { settingRow } from '../../lib/store-settings';
 
 /** 记在特征上的模型名（换模型时旧特征要重算，按它认） */
 export const FACE_MODEL = 'yunet-2023mar+sface-2021dec-int8';
@@ -100,7 +102,7 @@ const RulesInput = z.object({
 });
 
 export async function loadFaceRules(db: Db): Promise<FaceRules> {
-  const [row] = await db<{ value: unknown }[]>`SELECT value FROM settings WHERE key = ${RULES_KEY}`;
+  const row = await settingRow<unknown>(db, RULES_KEY);
   const parsed = RulesInput.safeParse(row?.value);
   return parsed.success ? parsed.data : DEFAULT_FACE_RULES;
 }
@@ -371,18 +373,32 @@ function challengeResult(c: ChallengeRow, rules: FaceRules): FaceChallengeResult
   return { id: c.id, faceResult, liveness, blocked, message };
 }
 
-type Verdict = { faceResult: 'pass' | 'pending' | 'mismatch'; liveness: FaceLiveness; score: number | null; detail: Record<string, unknown>; keep: number[] };
+/** keep：要留给人事看的画面（JPEG；横着存的已经转正） */
+type Verdict = { faceResult: 'pass' | 'pending' | 'mismatch'; liveness: FaceLiveness; score: number | null; detail: Record<string, unknown>; keep: Buffer[] };
+type ShotFrame = { step: 'start' | 'end' | number; data: Buffer };
 
-/** 每帧量一遍（开头、结尾两帧算特征）；服务不可用回 null */
-async function measureFrames(engine: FaceEngine, frames: { step: 'start' | 'end' | number; data: Buffer }[]): Promise<LivenessFrame[] | 'unavailable' | 'unreadable'> {
+/**
+ * 每帧量一遍（开头、结尾两帧算特征）；服务不可用、读不出来的写明。
+ * uprightTry：员工小程序交来的画面横着存时转正再认（docs/FACE_V2.md 第 10.7 节）。同一次拍摄的画面朝向一样：
+ * 第一张认出脸的定下方向，后面的照它，不再一张张重新认。网页自己把画面画成正的，不用转
+ */
+async function measureFrames(engine: FaceEngine, frames: ShotFrame[], uprightTry: boolean): Promise<LivenessFrame[] | 'unavailable' | 'unreadable'> {
   const measured: LivenessFrame[] = [];
+  let turn: 'auto' | FaceTurn | undefined = uprightTry ? 'auto' : undefined;
   for (const f of frames) {
-    const r: MeasureResult = await engine.measure(f.data, { feature: f.step === 'start' || f.step === 'end' });
+    const r: MeasureResult = await engine.measure(f.data, { feature: f.step === 'start' || f.step === 'end', turn });
     if (!r.ok) return r.reason === 'unavailable' ? 'unavailable' : 'unreadable';
+    if (turn === 'auto' && r.measure.faces.length) turn = r.measure.turned;
     measured.push({ step: f.step, measure: r.measure });
   }
   return measured;
 }
+
+/** 第 i 帧要留给人事看的那一份：转正过的用转正以后的，没转的用原样 */
+const keptPhoto = (frames: ShotFrame[], measured: LivenessFrame[], i: number): Buffer => {
+  const upright = measured[i]!.measure.upright;
+  return upright ? Buffer.from(upright) : frames[i]!.data;
+};
 
 /** 脱敏后的逐帧诊断摘要（不含照片像素或人脸特征，用于远程定位特定机型/光线失败原因） */
 function frameDiagnostics(measured: LivenessFrame[]) {
@@ -397,6 +413,8 @@ function frameDiagnostics(measured: LivenessFrame[]) {
     sharp: f.measure.main ? Math.round(f.measure.main.sharpness) : null,
     bright: f.measure.main ? Math.round(f.measure.main.brightness) : null,
     u: f.measure.main ? round3(f.measure.main.pose.u) : null,
+    // 横着存、转正以后才认的（6 顺时针、8 逆时针）；宽高是转正以后的
+    turned: f.measure.turned ?? null,
   }));
 }
 
@@ -423,19 +441,19 @@ function sideFrameRank(m: FaceMeasure): number {
 /**
  * 动态录入（事务外）：要按提示左右转头（动作活体，兼容远景路人过滤、动作局部丢帧与双侧镜像自适配）、
  * 挑出最清晰适中的正面、向左、向右三帧过质量并提前校验三张两两相似度（保证交帧通过后提交审核不二次打回）。
- * 留下三帧下标（keep）给提交录入时当照片；服务不可用时留开头与每个动作的第一帧，交人事看。
+ * 留下三帧（keep）给提交录入时当照片；服务不可用时留开头与每个动作的第一帧，交人事看。
  */
-async function judgeEnroll(config: AppConfig, c: ChallengeRow, frames: { step: 'start' | 'end' | number; data: Buffer }[], meta: { device?: string; captureMode?: string } = {}): Promise<Verdict> {
+async function judgeEnroll(config: AppConfig, c: ChallengeRow, frames: ShotFrame[], uprightTry: boolean, meta: { device?: string; captureMode?: string } = {}): Promise<Verdict> {
   const engine = faceEngineOf(config);
   const firstOf = (step: 'start' | number) => frames.findIndex((f) => f.step === step);
   const fallbackKeep = () => {
     const left = c.actions.indexOf('left');
     const right = c.actions.indexOf('right');
-    return [firstOf('start'), firstOf(left), firstOf(right)].filter((i) => i >= 0);
+    return [firstOf('start'), firstOf(left), firstOf(right)].filter((i) => i >= 0).map((i) => frames[i]!.data);
   };
   const baseMeta = { ...(meta.device ? { device: meta.device } : {}), ...(meta.captureMode ? { captureMode: meta.captureMode } : {}) };
   if (!engine) return { faceResult: 'pending', liveness: 'none', score: null, detail: { ...baseMeta, reason: 'unconfigured' }, keep: fallbackKeep() };
-  const measured = await measureFrames(engine, frames);
+  const measured = await measureFrames(engine, frames, uprightTry);
   if (measured === 'unavailable') return { faceResult: 'pending', liveness: 'none', score: null, detail: { ...baseMeta, reason: 'unavailable' }, keep: fallbackKeep() };
   if (measured === 'unreadable') return { faceResult: 'mismatch', liveness: 'fail', score: null, detail: { ...baseMeta, problem: '画面读不出来' }, keep: [] };
   const diag = frameDiagnostics(measured);
@@ -471,27 +489,28 @@ async function judgeEnroll(config: AppConfig, c: ChallengeRow, frames: { step: '
     const pool = okSigned.length ? okSigned : ok.length ? ok : valid;
     return pool.sort((a, b) => sideFrameRank(a.f.measure) - sideFrameRank(b.f.measure))[0]!.i;
   };
-  const keep = [start, pickSide('left'), pickSide('right')];
-  const qualities = keep.map((i, slot) => photoQuality(measured[i]!.measure, slot, qOpts));
+  const picked = [start, pickSide('left'), pickSide('right')];
+  const keep = picked.map((i) => keptPhoto(frames, measured, i));
+  const qualities = picked.map((i, slot) => photoQuality(measured[i]!.measure, slot, qOpts));
   const issues = qualities.filter((q) => !q.ok);
   if (issues.length) {
     const problem = [...new Set(issues.flatMap((q) => q.issues))].join('、');
     return { faceResult: 'mismatch', liveness: 'pass', score: null, detail: { ...detail, problem }, keep: [] };
   }
-  const t1 = measured[keep[1]!]!.measure.main!.pose.u;
-  const t2 = measured[keep[2]!]!.measure.main!.pose.u;
+  const t1 = measured[picked[1]!]!.measure.main!.pose.u;
+  const t2 = measured[picked[2]!]!.measure.main!.pose.u;
   if (Math.sign(t1) === Math.sign(t2)) {
     return { faceResult: 'mismatch', liveness: 'pass', score: null, detail: { ...detail, problem: '左右两次转头方向分不开，请一左一右慢慢转头' }, keep: [] };
   }
   // 提前算出三张留存照的特征并核对两两相似度，避免「录好了」点提交审核时才被打回
   const keptFeatures: number[][] = [];
-  for (const idx of keep) {
+  for (const [slot, idx] of picked.entries()) {
     const existing = measured[idx]!.measure.feature;
     if (existing?.length) {
       keptFeatures.push(existing);
       continue;
     }
-    const r = await engine.measure(frames[idx]!.data, { feature: true });
+    const r = await engine.measure(keep[slot]!, { feature: true });
     if (!r.ok) {
       if (r.reason === 'unavailable') return { faceResult: 'pending', liveness: 'none', score: null, detail: { ...detail, reason: 'unavailable' }, keep };
       return { faceResult: 'mismatch', liveness: 'fail', score: null, detail: { ...detail, problem: '画面读不出来' }, keep: [] };
@@ -516,13 +535,13 @@ async function judgeEnroll(config: AppConfig, c: ChallengeRow, frames: { step: '
  * 刷脸打卡（事务外，店主 2026-12-05：打卡直接刷脸、不用转头）：几帧都恰好一张脸、开头结尾像同一个人，
  * 再拿开头、结尾两帧的特征与本人录入的比；没有动作活体（liveness = none）
  */
-async function judgePunch(sql: Sql, config: AppConfig, c: ChallengeRow, frames: { step: 'start' | 'end' | number; data: Buffer }[]): Promise<Verdict> {
+async function judgePunch(sql: Sql, config: AppConfig, c: ChallengeRow, frames: ShotFrame[], uprightTry: boolean): Promise<Verdict> {
   const engine = faceEngineOf(config);
   const rules = await loadFaceRules(sql);
-  if (!engine) return { faceResult: 'pending', liveness: 'none', score: null, detail: { reason: 'unconfigured' }, keep: [0] };
+  if (!engine) return { faceResult: 'pending', liveness: 'none', score: null, detail: { reason: 'unconfigured' }, keep: [frames[0]!.data] };
   const enrolled = await enrolledFeatures(sql, config, c.staffId);
-  const measured = await measureFrames(engine, frames);
-  if (measured === 'unavailable') return { faceResult: 'pending', liveness: 'none', score: null, detail: { reason: 'unavailable' }, keep: [0] };
+  const measured = await measureFrames(engine, frames, uprightTry);
+  if (measured === 'unavailable') return { faceResult: 'pending', liveness: 'none', score: null, detail: { reason: 'unavailable' }, keep: [frames[0]!.data] };
   if (measured === 'unreadable') return { faceResult: 'mismatch', liveness: 'none', score: null, detail: { problem: '画面读不出来' }, keep: [] };
   const steady = judgeLiveness([], measured);
   if (!steady.ok)
@@ -534,7 +553,8 @@ async function judgePunch(sql: Sql, config: AppConfig, c: ChallengeRow, frames: 
       keep: [],
     };
   const start = measured.findIndex((f) => f.step === 'start');
-  if (enrolled.kind !== 'ok') return { faceResult: 'pending', liveness: 'none', score: null, detail: { reason: enrolled.kind }, keep: [start] };
+  const keep = [keptPhoto(frames, measured, start)];
+  if (enrolled.kind !== 'ok') return { faceResult: 'pending', liveness: 'none', score: null, detail: { reason: enrolled.kind }, keep };
   const s1 = bestScore(measured[start]!.measure.feature, enrolled.features);
   const s2 = bestScore(measured.find((f) => f.step === 'end')?.measure.feature, enrolled.features);
   const score = round3(Math.min(s1, s2));
@@ -543,7 +563,7 @@ async function judgePunch(sql: Sql, config: AppConfig, c: ChallengeRow, frames: 
     liveness: 'none',
     score,
     detail: { startScore: round3(s1), endScore: round3(s2), threshold: rules.threshold },
-    keep: [start],
+    keep,
   };
 }
 
@@ -768,15 +788,16 @@ export function registerOaFaceV2Routes(app: FastifyInstance, { sql, config }: De
     // 要留下的帧存给人事看：要是 JPEG（模拟模式的用例用 JSON 造画面，不核对）
     const isJpeg = (b: Buffer) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
     if (!frames.some((f) => f.step === 'start') || (!config.integrations.mock && frames.some((f) => !isJpeg(f.data)))) throw unprocessable('FACE_FRAME_INVALID', '画面不是照片，请重来');
-    const verdict = c.purpose === 'enroll' ? await judgeEnroll(config, c, frames, { device: input.device, captureMode: input.captureMode }) : await judgePunch(sql, config, c, frames);
+    const uprightTry = channelOf(req) === 'staffmp';
+    const verdict =
+      c.purpose === 'enroll' ? await judgeEnroll(config, c, frames, uprightTry, { device: input.device, captureMode: input.captureMode }) : await judgePunch(sql, config, c, frames, uprightTry);
     const out = await sql.begin(async (tx) => {
       const locked = await load(tx, true);
       if (!locked || locked.analyzedAt) return locked!;
       // 留下的帧存成自己的附件（还没挂上：打卡时挂到打卡上、提交录入时挂到录入上；没用上的 24 小时后自动清掉）
       const names = c.purpose === 'enroll' ? ['人脸-正面.jpg', '人脸-稍向左.jpg', '人脸-稍向右.jpg'] : ['刷脸.jpg'];
       const photoIds: number[] = [];
-      for (const [k, i] of verdict.keep.entries()) {
-        const data = frames[i]!.data;
+      for (const [k, data] of verdict.keep.entries()) {
         const [photo] = await tx<{ id: number }[]>`
           INSERT INTO oa_attachments (client_key, uploaded_by, file_name, mime, size_bytes, sha256, data)
           VALUES (${randomUUID()}, ${me}, ${names[k] ?? '刷脸.jpg'}, 'image/jpeg', ${data.length}, ${createHash('sha256').update(data).digest('hex')}, ${data}) RETURNING id`;

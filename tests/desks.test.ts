@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { perkOperatorsText, perksTotal, perkTitle, type CheckoutDetail, type CheckoutPreview } from '../src/shared/checkout';
+import { perkOperatorsText, perksTotal, perkTitle, type CheckoutDetail } from '../src/shared/checkout';
 import type { FrontdeskBoard } from '../src/shared/frontdesk';
 import type { GiftIssueResult, GiftType } from '../src/shared/gifts';
 import type { CheckoutPrint } from '../src/shared/print';
@@ -19,6 +19,7 @@ import { decodePrintedText } from '../src/server/devices/escpos';
 import { buildCheckoutSlip } from '../src/server/devices/slips';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, postCheckout, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string; // 值班经理：签赠授权人、优惠 / 免单当场授权、反结账
@@ -33,29 +34,20 @@ const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/
 const visitOn = async (code: string) => (await board()).tags.find((t) => t.code === code)!.visit!;
 /** 接待一位客人（会员或散客）、挂几个项目，返回来访 id 与牌号 */
 const enter = async (memberId: number | null, itemIds: number[]) => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male', memberId }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id, tagCode: code } = await checkinTag(ctx, seqTag('K', ++tagNo), { memberId });
   if (itemIds.length > 0) {
     const price = itemIds.reduce((s, i) => s + (i === rubId ? 6800 : 12800), 0);
-    const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, {
-      clientKey: randomUUID(),
-      lines: itemIds.map((itemId) => ({ itemId, quantity: 1 })),
-      expectedTotal: price,
-    });
-    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    await chargeVisit(
+      ctx,
+      id,
+      itemIds.map((itemId) => ({ itemId, quantity: 1 })),
+      price,
+    );
   }
   return { id, code };
 };
-const preview = async (visitId: number) => {
-  const r = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as CheckoutPreview;
-};
-const pay = (visitId: number, total: number, payments: Record<string, unknown>[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [visitId], expectedTotal: total, payments });
+const preview = (visitId: number) => checkoutPreview(ctx, [visitId]);
+const pay = (visitId: number, total: number, payments: Record<string, unknown>[]) => postCheckout(ctx, [visitId], total, payments);
 const detail = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkouts/${id}`)).body as CheckoutDetail;
 const print = async (id: number) => {
   const r = await api<CheckoutPrint>(ctx.app, ctx.clerk, 'GET', `/api/print/checkouts/${id}`);
@@ -77,10 +69,8 @@ beforeAll(async () => {
   duty = await login(ctx.app, 'kduty');
   butler = await login(ctx.app, 'kbutler');
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '发卡搓澡', category: '发卡洗浴', price: 6800 });
-  rubId = a.body.items.find((i: { name: string }) => i.name === '发卡搓澡').id;
-  const b = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '发卡足疗', category: '发卡足疗', price: 12800 });
-  footId = b.body.items.find((i: { name: string }) => i.name === '发卡足疗').id;
+  rubId = await addItem(ctx, { name: '发卡搓澡', category: '发卡洗浴', price: 6800 });
+  footId = await addItem(ctx, { name: '发卡足疗', category: '发卡足疗', price: 12800 });
   const t = await api(ctx.app, ctx.owner, 'POST', '/api/gifts/types', {
     clientKey: randomUUID(),
     name: '发卡搓澡券',

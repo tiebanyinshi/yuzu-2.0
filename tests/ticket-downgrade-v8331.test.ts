@@ -13,7 +13,8 @@ import { resetLoginThrottle } from '../src/server/auth/lockout';
 import type { Actor, Deps } from '../src/server/lib/context';
 import { createStaff } from '../src/server/modules/staff';
 import { checkin } from '../src/server/modules/frontdesk/visits';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { frontdeskChecksOk } from './desk-kit';
 
 // 店主 2026-12-04「免票和降档也放开」：8.3.50 起免票、改便宜的票种、门票降档不用授权（TICKET_AUTH_ENABLED 关着，见 tests/ticket-auth-off-v8350.test.ts）；
 // 这里核对的是开关打开时的老规矩（以后要用改回 true），所以在这个文件里打开
@@ -38,7 +39,6 @@ const detail = async (id: number) => (await api<VisitDetail>(ctx.app, ctx.clerk,
 const down = (id: number, body: Record<string, unknown>, who = ctx.clerk, key = randomUUID()) =>
   api<VisitDetail>(ctx.app, who, 'POST', `/api/frontdesk/visits/${id}/ticket-downgrade`, { clientKey: key, reason: '刚过点几分钟', ...body });
 const revoke = (adjId: number, reason: string, who = ctx.clerk) => api<VisitDetail>(ctx.app, who, 'POST', `/api/frontdesk/ticket-downgrades/${adjId}/revoke`, { clientKey: randomUUID(), reason });
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const authorize = (scope: Record<string, unknown>, purpose = 'ticket_downgrade', who = ctx.clerk) =>
   api(ctx.app, who, 'POST', '/api/auth/authorize', { purpose, scope, mode: 'password', username: 'duty', password: PASSWORD });
 const setRules = async (patch: Record<string, unknown>) => {
@@ -48,10 +48,7 @@ const setRules = async (patch: Record<string, unknown>) => {
 const adjustmentsOf = (visitId: number) =>
   ctx.sql<{ id: number; status: string; segmentsDelta: number; approvedBy: number | null; discountAmountCents: number }[]>`
     SELECT id, status, segments_delta, approved_by, discount_amount_cents FROM visit_ticket_adjustments WHERE visit_id = ${visitId} ORDER BY id`;
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();

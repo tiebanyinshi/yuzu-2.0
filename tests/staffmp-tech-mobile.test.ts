@@ -249,6 +249,9 @@ describe('员工小程序端口 · 技师手机端入口与白名单隔离', () 
     expect(acc1.status, JSON.stringify(acc1.body)).toBe(200);
     const acc2 = await mpReq<{ sessionId: number; startDeadline: string }>('POST', `/api/staffmp/tech-mobile/dispatches/${sid}/accept`, tLogin.body.token, { clientKey: acceptKey }, { key: DEV_3 });
     expect(acc2.status).toBe(200);
+    // 已经接过了，换一个编号再点一次：照样成功（下面核对它的操作编号记的是谁）
+    const acceptAgainKey = randomUUID();
+    expect((await mpReq('POST', `/api/staffmp/tech-mobile/dispatches/${sid}/accept`, tLogin.body.token, { clientKey: acceptAgainKey }, { key: DEV_3 })).status).toBe(200);
 
     // 接钟后待接单列表清空
     const afterAccept = await mpReq<{ dispatches: TechMobilePendingDispatch[] }>('GET', '/api/staffmp/tech-mobile/dispatches/pending', tLogin.body.token, undefined, { key: DEV_3 });
@@ -324,6 +327,38 @@ describe('员工小程序端口 · 技师手机端入口与白名单隔离', () 
     );
     expect(replayFin.status).toBe(200);
     expect(replayFin.body.earlyFinish).toBe(true);
+    const finAgainKey = randomUUID();
+    expect((await mpReq('POST', `/api/staffmp/tech-mobile/sessions/${sid}/finish`, tLogin.body.token, { clientKey: finAgainKey }, { key: DEV_3 })).status).toBe(200);
+
+    // 「结果待确认」按编号查回给的是技师号，不是钟单号（Issue #976）：手机端这五处原来记的是钟单号，查回时当技师号给了出去
+    const techOf = async (key: string) => {
+      const r = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/ops/${key}?type=technician_state`);
+      expect(r.body, JSON.stringify(r.body)).toMatchObject({ found: true, type: 'technician_state' });
+      return r.body.technicianId as number | null;
+    };
+    expect(sid, '钟单号和技师号不一样，给错了才看得出来').not.toBe(techId);
+    const mobileOps = { 接钟: acceptKey, 接过了再接: acceptAgainKey, 到岗起钟: startKey, 下钟: finKey, 下过了再下: finAgainKey };
+    const given: Record<string, number | null> = {};
+    for (const [what, key] of Object.entries(mobileOps)) given[what] = await techOf(key);
+    expect(given).toEqual({ 接钟: techId, 接过了再接: techId, 到岗起钟: techId, 下钟: techId, 下过了再下: techId });
+
+    // 库里已有的旧行：手机端记的是钟单号。偏有一位技师的编号和这个钟单号一样（没有就照这位补一行），不能把他当成办这件事的人给出去
+    await ctx.sql`
+      INSERT INTO technicians SELECT (jsonb_populate_record(t, jsonb_build_object('id', ${sid}::bigint, 'tech_no', '90', 'staff_id', NULL))).* FROM technicians t WHERE t.id = ${techId}
+      ON CONFLICT DO NOTHING`;
+    const other = (await ctx.sql<{ id: number }[]>`SELECT id::int AS id FROM technicians WHERE id = ${sid}`)[0]!.id;
+    const oldKey = randomUUID();
+    await ctx.sql`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${oldKey}, 'technician_state', '旧行', ${sid}, ${techStaffId})`;
+    expect(await techOf(oldKey), '旧行记的是钟单号：分不清，不给').toBeNull();
+    // 后来技师换绑了别的账号，也不当成技师号
+    await ctx.sql`UPDATE technicians SET staff_id = NULL WHERE id = ${techId}`;
+    expect(await techOf(oldKey), '换绑以后也分不清').toBeNull();
+    expect(await techOf(finKey), '新写的一行换绑以后还核对得上（钟房日志里有这一下）').toBe(techId);
+    await ctx.sql`UPDATE technicians SET staff_id = ${techStaffId} WHERE id = ${techId}`;
+    // 钟房给这位技师办的（一直记的是技师号）：正好有一张同号的钟单，照样给得出技师
+    const suspendKey = randomUUID();
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${other}/state`, { action: 'suspend', reason: '迟到', clientKey: suspendKey })).status).toBe(200);
+    expect(await techOf(suspendKey)).toBe(other);
 
     // 钟房看板弹窗 + 钟房日志 + OA 通知均已落库
     const boardEarly = (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body as ClockroomBoard;

@@ -8,7 +8,7 @@ import { cn, formatDateTime } from '../../lib/utils';
 import { DeskPresenceMark } from '../frontdesk/DeskPresence';
 import { Money } from '../../components/Money';
 import { HeldMark } from '../../components/RecordHold';
-import { Kbd } from '../../components/ui';
+import { RecentEmpty, RecentText, recentTone, SIDE_BOX, SideActs } from './deskSideParts';
 import {
   BUFFET_MODE_TEXT,
   guestOf,
@@ -25,7 +25,6 @@ import {
   type ZoneStats,
 } from './tableDeskModel';
 
-const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
 /** 矮屏（1280×720 这种）把长句藏起来，给菜的明细留地方 */
 const TALL_ONLY = '[@media(max-height:820px)]:hidden';
 
@@ -105,7 +104,7 @@ export function TableTile({
     >
       <span className="flex w-full items-center gap-2">
         <b className="num min-w-0 flex-1 truncate text-[18px] leading-tight">{t.name}</b>
-        {just && <span className="rounded-full bg-yuzu px-1.5 text-[12px] font-bold text-ink">刚刚</span>}
+        {just && <span className="rounded-full bg-yuzu px-1.5 text-[12px] font-bold text-on-bright">刚刚</span>}
         <span className={cn('shrink-0 text-[13px] font-bold', m.text)}>{m.label}</span>
       </span>
       <DeskPresenceMark sessionIds={s ? [s.id] : []} className="mt-0.5 self-start">
@@ -169,21 +168,11 @@ export type Recent = { title: string; body?: string; tableId: number | null; nam
 /** 「刚刚」：一直留着，写上一次操作的结果（再列前面几条）；点它选中刚动过的那桌 */
 export function RecentBox({ list, onGo }: { list: Recent[]; onGo: (r: Recent) => void }) {
   const r = list[0];
-  if (!r) {
-    return (
-      <div className={box} data-testid="tables-recent">
-        <h2 className="text-[13px] font-bold">刚刚</h2>
-        <p className="mt-0.5 text-[12.5px] text-ink-3">还没有。开台、加菜、划菜、退菜、清台……做完这里写清做了什么。</p>
-      </div>
-    );
-  }
+  if (!r) return <RecentEmpty testId="tables-recent">还没有。开台、加菜、划菜、退菜、清台……做完这里写清做了什么。</RecentEmpty>;
   return (
-    <div className={cn('rounded-[14px] border px-4 py-2.5', r.tone === 'error' ? 'border-clay bg-clay-soft' : 'border-yuzu bg-yuzu-soft/40')} data-testid="tables-recent">
+    <div className={cn('rounded-[14px] border px-4 py-2.5', recentTone(r.tone))} data-testid="tables-recent">
       <button type="button" onClick={() => onGo(r)} className="tap relative block w-full text-left">
-        <span className={cn('text-[12px] font-semibold', r.tone === 'error' ? 'text-clay' : 'text-yuzu-deep')}>刚刚</span>
-        <span className="mt-0.5 block text-[13.5px] font-bold text-ink">{r.title}</span>
-        {r.body && <span className="mt-0.5 block text-[12.5px] text-ink-2">{r.body}</span>}
-        {r.name && <span className="mt-1 block text-[12px] font-semibold text-yuzu-deep">点这里选中 {r.name}</span>}
+        <RecentText tone={r.tone} title={r.title} body={r.body} pick={r.name} />
       </button>
       {list.length > 1 && (
         <ul className={cn('mt-1.5 grid gap-0.5 border-t border-dashed border-line pt-1.5 text-[12px] text-ink-3', TALL_ONLY)}>
@@ -234,7 +223,7 @@ export function DetailBox({
   children?: ReactNode;
 }) {
   return (
-    <div className={cn(box, 'flex flex-col')} data-testid="tables-detail">
+    <div className={cn(SIDE_BOX, 'flex flex-col')} data-testid="tables-detail">
       <h2 className="text-[13px] font-bold">选中这桌</h2>
       <div className="mt-1 flex items-baseline gap-2">
         <b className="min-w-0 flex-1 text-[17px]">{title}</b>
@@ -274,22 +263,7 @@ export function DetailBox({
           ))}
         </div>
       )}
-      <div className="mt-2 flex flex-wrap gap-1.5" data-testid="tables-acts">
-        {acts.map((a) => (
-          <button
-            key={a.key}
-            type="button"
-            title={a.on ? undefined : a.why}
-            onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: a.key, bubbles: true }))}
-            className={cn(
-              'tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-paper-2 px-2.5 text-[12.5px] font-semibold',
-              a.on ? 'text-ink-2 hover:border-line-strong' : 'text-ink-4',
-            )}
-          >
-            <Kbd>{a.label ?? a.key}</Kbd> {a.name}
-          </button>
-        ))}
-      </div>
+      <SideActs acts={acts} testId="tables-acts" />
       {children}
     </div>
   );
@@ -319,7 +293,7 @@ export function WatchBox({ late, dirty, overdue, onGo }: { late: WatchItem[]; di
       <p className="text-[12.5px] text-ink-3">没有</p>
     );
   return (
-    <div className={box} data-testid="tables-watch">
+    <div className={SIDE_BOX} data-testid="tables-watch">
       <h2 className="text-[13px] font-bold">要常看的</h2>
       <h3 className="mt-1 text-[12px] font-semibold text-ink-3">待催</h3>
       {list(late, 'tables-watch-late')}
@@ -339,7 +313,8 @@ export function WatchBox({ late, dirty, overdue, onGo }: { late: WatchItem[]; di
   );
 }
 
-const RULES = [
+/** 这一页的规矩 */
+export const TABLE_RULES = [
   '敲桌号回车：空桌就开台，在用的桌就选中；感应手牌（或敲牌号）找它当主牌的那桌。',
   '开台：散桌、景观包厢三步（桌号 → 人数，回车按座位数 → 感应主牌）；别的区两步（桌号 → 人数）。不问称呼、会员，要登记在 F5 第三步。挂手牌、收银台一起结暂未开放：主牌先记在称呼里，账照旧记在桌上、在这里结。',
   '一张手牌不能在两张桌当主牌；没有在店客人的手牌不能挂。',
@@ -355,19 +330,3 @@ const RULES = [
   '读卡器刷卡等于敲了这个牌号，光标在不在输入框里都认；开台问主牌时刷卡就填进去；同一次开台再刷这一张只提示「本次已刷」；问人数、桌号、原因时刷卡不读。卡没绑手牌的到后台「手牌与前台 → 手牌池」绑定，这一次先手输牌号。',
   '开台、清台、维修、恢复、并台、拆台、结账、返台带操作编号：网络断了没收到结果的，右下「结果待确认」查回、按原内容重提或确认作废，处理完之前不能做别的写操作；顶上提醒的「去处理」也回到这里。',
 ];
-
-/** 这一页的规矩：收起来，点开看 */
-export function RulesBox() {
-  return (
-    <details className={box} data-testid="tables-rules">
-      <summary className="cursor-pointer text-[13px] font-bold">
-        这一页的规矩 <span className="font-normal text-ink-3">{RULES.length} 条，点开看</span>
-      </summary>
-      <ol className="mt-1.5 grid list-decimal gap-1 pl-5 text-[12.5px] text-ink-2">
-        {RULES.map((r) => (
-          <li key={r}>{r}</li>
-        ))}
-      </ol>
-    </details>
-  );
-}

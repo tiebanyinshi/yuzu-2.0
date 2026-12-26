@@ -2,6 +2,7 @@
 // 选的是哪一套记在这台设备的浏览器里（不同的终端各选各的：前台的电脑多半用浅色，灯光暗的区域的平板可以用深色），默认浅色。
 // 样式只换变量：<html data-theme="dark"> 时 styles.css 里那一段生效。对客的页面与要出纸的页面一律浅色。
 import { useEffect, useSyncExternalStore } from 'react';
+import { readLocal, writeLocal } from './localValue';
 
 export type ThemeChoice = 'light' | 'dark' | 'system';
 type Theme = 'light' | 'dark';
@@ -13,20 +14,13 @@ const listeners = new Set<() => void>();
 
 /** 这台设备选的是哪一套；没选过、读不到都是浅色 */
 function readChoice(): ThemeChoice {
-  try {
-    const v = window.localStorage.getItem(KEY);
-    return v === 'dark' || v === 'system' ? v : 'light';
-  } catch {
-    return 'light';
-  }
+  const v = readLocal(KEY);
+  return v === 'dark' || v === 'system' ? v : 'light';
 }
 
 export function setThemeChoice(choice: ThemeChoice): void {
-  try {
-    window.localStorage.setItem(KEY, choice);
-  } catch {
-    // 存不了（无痕窗口、被禁用）：这一次照样换，刷新后回到浅色
-  }
+  // 存不了（无痕窗口、被禁用）：这一次照样换，刷新后回到浅色
+  writeLocal(KEY, choice);
   memory = choice;
   for (const fn of listeners) fn();
 }

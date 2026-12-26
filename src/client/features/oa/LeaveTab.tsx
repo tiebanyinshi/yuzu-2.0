@@ -8,7 +8,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gift, Plus } from 'lucide-react';
 import { halvesText, LEAVE_NAME_MAX, LEAVE_REASON_MAX, type LeaveAdjustSaved, type LeaveEntry, type LeaveTier, type LeaveType, type LeaveTypeSaved, type LeaveYear } from '@shared/oa';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { useSubmit } from '../../lib/useSubmit';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { storeParts } from '../../lib/storeTime';
@@ -16,9 +17,10 @@ import { uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Input, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, ConfirmCheck, Field, Input, Options, Select, Skeleton, Textarea } from '../../components/ui';
+import { editColumn } from './editColumn';
 import { EntryList } from './LeaveEntryList';
 
 const KEY = ['oa', 'leave'] as const;
@@ -75,16 +77,7 @@ function TypesCard({ types }: { types: LeaveType[] }) {
     { key: 'balance', header: '管余额', cell: (t) => yes(t.hasBalance) },
     { key: 'tiers', header: '按工龄发放', cell: (t) => <span className="text-[12.5px] text-ink-2">{tiersText(t.annualTiers)}</span>, className: 'max-md:hidden' },
     { key: 'status', header: '状态', cell: (t) => (t.active ? <Badge tone="pine">启用</Badge> : <Badge tone="clay">已停用</Badge>) },
-    {
-      key: 'edit',
-      header: '',
-      align: 'right',
-      cell: (t) => (
-        <Button size="sm" variant="ghost" onClick={() => setEditing(t)} data-testid={`leave-type-edit-${t.name}`}>
-          编辑
-        </Button>
-      ),
-    },
+    editColumn<LeaveType>(setEditing, (t) => `leave-type-edit-${t.name}`),
   ];
   return (
     <Card className="p-5" data-testid="leave-types">
@@ -167,8 +160,7 @@ function TypeDialog({ target, onClose }: { target: LeaveType | 'new' | null; onC
       } else if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') {
         toast({ tone: 'info', title: errorMessage(err), body: '已载入最新内容，请核对后再改' });
         onClose();
-      } else if (err instanceof ErpPendingStoreError) setError(err.message);
-      else setError(errorMessage(err));
+      } else setError(errorMessage(err));
     } finally {
       setSaving(false);
       void qc.invalidateQueries({ queryKey: KEY });
@@ -182,12 +174,9 @@ function TypeDialog({ target, onClose }: { target: LeaveType | 'new' | null; onC
       footer={
         <>
           {(error || problem) && <span className="mr-auto self-center text-[13px] text-clay">{error ?? problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={() => void submit()} data-testid="leave-type-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={() => void submit()} data-testid="leave-type-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -224,20 +213,17 @@ function BalancesCard({ data, onYear }: { data: LeaveYear; onYear: (y: number) =
   const toast = useToast();
   const [adjusting, setAdjusting] = useState<StaffRow | null>(null);
   const [viewing, setViewing] = useState<StaffRow | null>(null);
-  const [granting, setGranting] = useState(false);
+  const { busy: granting, submit } = useSubmit((e) =>
+    toast({ tone: e instanceof UncertainError ? 'info' : 'error', title: errorMessage(e), body: e instanceof UncertainError ? '发放不会重复，可以放心再点一次' : undefined }),
+  );
   const types = data.types.filter((t) => t.hasBalance);
   const now = storeParts().year;
   const grant = async () => {
-    setGranting(true);
-    try {
+    await submit(async () => {
       const r = await api.post<{ granted: number }>('/api/oa/leave/grant', {});
       toast({ tone: 'success', title: r.granted ? `发放了 ${r.granted} 人次` : '没有要发的（发过的不重复发；没填入职日期、不满一年的不发）' });
-    } catch (e) {
-      toast({ tone: e instanceof UncertainError ? 'info' : 'error', title: errorMessage(e), body: e instanceof UncertainError ? '发放不会重复，可以放心再点一次' : undefined });
-    } finally {
-      setGranting(false);
-      void qc.invalidateQueries({ queryKey: KEY });
-    }
+    });
+    void qc.invalidateQueries({ queryKey: KEY });
   };
   const columns: DataColumn<StaffRow>[] = [
     { key: 'name', header: '员工', className: 'whitespace-nowrap', cell: (s) => <span className="font-semibold text-ink">{s.staffName}</span> },
@@ -286,11 +272,7 @@ function BalancesCard({ data, onYear }: { data: LeaveYear; onYear: (y: number) =
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <h2 className="mr-auto text-[16px] font-bold text-ink">假期余额</h2>
         <Select value={data.year} onChange={(e) => onYear(Number(e.target.value))} fullWidth={false} className="w-32" aria-label="年度" data-testid="leave-year">
-          {[now - 1, now, now + 1].map((y) => (
-            <option key={y} value={y}>
-              {y} 年
-            </option>
-          ))}
+          <Options of={[now - 1, now, now + 1]} label={(y) => `${y} 年`} />
         </Select>
         <Button variant="secondary" icon={<Gift className="size-4" />} loading={granting} onClick={() => void grant()} data-testid="leave-grant">
           按规则发放今年年假
@@ -313,8 +295,7 @@ function AdjustDialog({ staff, year, types, onClose }: { staff: StaffRow | null;
   const [sign, setSign] = useState<1 | -1>(1);
   const [days, setDays] = useState('');
   const [reason, setReason] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit: run } = useSubmit();
   useResetOnOpen(
     !!staff,
     () => {
@@ -336,29 +317,25 @@ function AdjustDialog({ staff, year, types, onClose }: { staff: StaffRow | null;
     }
     const type = types.find((t) => t.id === typeId)!;
     const key = uuid();
-    setSaving(true);
-    setError(null);
-    try {
-      await sendErpOp<LeaveAdjustSaved>({
-        key,
-        type: 'oa_leave_adjust',
-        url: '/api/oa/leave/adjust',
-        body: { clientKey: key, storeId: session.store.id, staffId: staff.staffId, leaveTypeId: typeId, year, halves: sign * halves, reason: reason.trim() },
-        summary: `${staff.staffName} ${year} 年${type.name}${sign > 0 ? '加' : '减'} ${halvesText(halves)}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: `${staff.staffName}的${type.name}已调整` });
-      onClose();
-    } catch (err) {
-      if (err instanceof UncertainError) {
+    await run(
+      async () => {
+        await sendErpOp<LeaveAdjustSaved>({
+          key,
+          type: 'oa_leave_adjust',
+          url: '/api/oa/leave/adjust',
+          body: { clientKey: key, storeId: session.store.id, staffId: staff.staffId, leaveTypeId: typeId, year, halves: sign * halves, reason: reason.trim() },
+          summary: `${staff.staffName} ${year} 年${type.name}${sign > 0 ? '加' : '减'} ${halvesText(halves)}`,
+          staffName: session.staff.displayName,
+        });
+        toast({ tone: 'success', title: `${staff.staffName}的${type.name}已调整` });
+        onClose();
+      },
+      () => {
         toast({ tone: 'info', title: '调整结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，确认前不要重新调一次。' });
         onClose();
-      } else if (err instanceof ErpPendingStoreError) setError(err.message);
-      else setError(errorMessage(err));
-    } finally {
-      setSaving(false);
-      void qc.invalidateQueries({ queryKey: KEY });
-    }
+      },
+    );
+    void qc.invalidateQueries({ queryKey: KEY });
   };
   return (
     <Dialog
@@ -369,23 +346,16 @@ function AdjustDialog({ staff, year, types, onClose }: { staff: StaffRow | null;
       footer={
         <>
           {(error || problem) && <span className="mr-auto self-center text-[13px] text-clay">{error ?? problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={() => void submit()} data-testid="leave-adjust-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={() => void submit()} data-testid="leave-adjust-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="假种">
           <Select value={typeId ?? ''} onChange={(e) => setTypeId(Number(e.target.value))} data-testid="leave-adjust-type">
-            {types.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
+            <Options of={types} />
           </Select>
         </Field>
         <Field label="加还是减">

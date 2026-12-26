@@ -3,17 +3,18 @@
 // 撤下的是平板上的这张卡（各页都拿掉）；菜品管理里的菜不动，点单页照常能点，以后在「位置」里搜到还能再放上去。
 // 带卡的版本号：别人刚改过拒绝；没收到结果（断网、服务器出错）时再点一次不会撤两遍（撤过的会说「已经删掉了」）。
 
-import { useState } from 'react';
 import type { EmenuAdmin, EmenuDishAdmin } from '@shared/emenu';
 import { api, errorMessage, UncertainError } from '../../lib/api';
-import { Dialog } from '../../components/Overlay';
+import { useSubmit } from '../../lib/useSubmit';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Notice } from '../../components/ui';
+import { Notice } from '../../components/ui';
 
 export function DishDeleteDialog({ target, data, onClose, apply }: { target: EmenuDishAdmin | null; data: EmenuAdmin; onClose: () => void; apply: (next: EmenuAdmin) => void }) {
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useSubmit((e) =>
+    e instanceof UncertainError ? '没收到撤下的结果：可能已经撤下了。点「重新载入」看这道菜还在不在页上，还在的再撤一次（不会撤两遍）。' : errorMessage(e),
+  );
   // 这道菜排在哪几页上（删了从这几页撤下；撤空的页一起删掉）
   const pages = target
     ? data.categories.flatMap((c) =>
@@ -26,9 +27,7 @@ export function DishDeleteDialog({ target, data, onClose, apply }: { target: Eme
   };
   const remove = async () => {
     if (!target) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await submit(async () => {
       const next = await api.post<EmenuAdmin & { deleted: { name: string; pages: number; emptiedPages: number } }>(`/api/admin/emenu/dishes/${target.id}/delete`, { version: target.version });
       apply(next);
       toast({
@@ -39,11 +38,7 @@ export function DishDeleteDialog({ target, data, onClose, apply }: { target: Eme
           : '平板上 15 秒内跟上。',
       });
       close();
-    } catch (e) {
-      setError(e instanceof UncertainError ? '没收到撤下的结果：可能已经撤下了。点「重新载入」看这道菜还在不在页上，还在的再撤一次（不会撤两遍）。' : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -51,14 +46,9 @@ export function DishDeleteDialog({ target, data, onClose, apply }: { target: Eme
       onClose={close}
       title={target ? `从平板撤下「${target.name}」？` : ''}
       footer={
-        <>
-          <Button variant="secondary" onClick={close} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="danger" loading={busy} onClick={remove} data-testid="emenu-admin-dish-delete-go">
-            从平板撤下
-          </Button>
-        </>
+        <DialogActions onCancel={close} cancelVariant="secondary" cancelDisabled={busy} variant="danger" loading={busy} onClick={remove} data-testid="emenu-admin-dish-delete-go">
+          从平板撤下
+        </DialogActions>
       }
     >
       {target && (

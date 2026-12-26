@@ -13,8 +13,8 @@ import { feeRunQuoteOf, type FeeRunPrice } from '@shared/room-fee-run-quote';
 import { planFreeMinutes } from '@shared/room-price-plan';
 import type { Db } from '../db';
 import type { Deps, OpContext } from '../lib/context';
-import { writeAudit } from '../lib/audit';
 import { conflict, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { hashRequest } from './frontdesk';
@@ -108,7 +108,7 @@ export async function stillHere(deps: Deps, spaceId: number, raw: unknown, ctx: 
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const detail = { room: x.label, runId: run.id, amount: after.amount, plan: after.text };
     const eventId = await logRoomEvent(tx, { spaceId, kind: 'room_fee', detail: { ...detail, feeAction: 'still_here' satisfies RoomFeeAction }, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_fee_still_here', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_fee_still_here', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return eventId;
   });
 }

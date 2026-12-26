@@ -8,6 +8,8 @@ import { buildMatrixPreview, normalizeGroupName, type PriceImportRoomSyncPreview
 import { ROOM_FIT_LABELS, type RoomFitLevel } from '@shared/room-waits';
 import { cn } from '../../lib/utils';
 import { Badge, Button, Input, Notice, Select } from '../../components/ui';
+import { optionList } from './formParts';
+import { marked } from './listOps';
 
 const CUSTOM_OPT = '__custom__';
 const CELL_TONE: Record<RoomFitLevel, string> = { preferred: 'bg-pine-soft/70 font-semibold text-pine', ok: 'text-ink', no: 'bg-paper-2/70 text-ink-3' };
@@ -50,13 +52,7 @@ export function PriceImportRoomSyncPanel({
   const matrixRows = useMemo(() => buildMatrixPreview(sync.items, assignments, sync.columns, sync.existingGroups), [sync.items, assignments, sync.columns, sync.existingGroups]);
   const visibleItems = showAllItems || sync.ambiguousCount === 0 ? sync.items : sync.items.filter((i) => i.ambiguous);
 
-  const toggleCustom = (entryKey: string, on: boolean) =>
-    setCustomMode((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(entryKey);
-      else next.delete(entryKey);
-      return next;
-    });
+  const toggleCustom = (entryKey: string, on: boolean) => setCustomMode((prev) => marked(prev, [entryKey], on));
 
   return (
     <div className="space-y-3 rounded-lg border border-line bg-paper/60 p-4" data-testid="price-room-sync-panel">
@@ -140,11 +136,7 @@ export function PriceImportRoomSyncPanel({
                         }}
                         data-testid={`price-sync-select-${item.name}`}
                       >
-                        {groupChoices.map((c) => (
-                          <option key={c.name} value={c.name}>
-                            {c.isNew ? `${c.name}（新建）` : c.name}
-                          </option>
-                        ))}
+                        {optionList(groupChoices, (c) => [c.name, c.isNew ? `${c.name}（新建）` : c.name])}
                         <option value={CUSTOM_OPT}>+ 输入新分类名…</option>
                       </Select>
                       {(isCustom || !inChoices) && (

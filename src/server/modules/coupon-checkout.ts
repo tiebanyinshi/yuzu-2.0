@@ -28,17 +28,20 @@ import { conflict, unprocessable } from '../lib/errors';
 import { parse } from '../lib/validate';
 import { dealCoveredLineIds } from './group-deal';
 import { usageCoversItem } from './stock-usage';
+import { leavePaidLineIds } from './team-leave-discounts';
 import { loadUsageRules } from './usages';
 
 /**
  * 账单上的有效明细（单项打过折的除外），部门与部门营业额快照同一口径（门票、客房、其他、价目分类、未分类）。
- * 团队套餐抵到的明细（店主 2026-12-11 TD10，group-deal.ts）也除外：成交价已是优惠价，不再用券、次卡、会员折扣、抹零
+ * 团队套餐抵到的明细（店主 2026-12-11 TD10，group-deal.ts）也除外：成交价已是优惠价，不再用券、次卡、会员折扣、抹零；
+ * 团员结账离场时打过会员折扣的明细（CX104，team-leave-discounts.ts）也除外：他已经照折后的付清，不打折上折
  */
 export async function couponLines(db: Db, billIds: number[]): Promise<CouponLine[]> {
   if (billIds.length === 0) return [];
   const deal = await dealCoveredLineIds(db, billIds);
+  const left = await leavePaidLineIds(db, billIds, true);
   const lines = await couponLineRows(db, billIds);
-  return deal.size ? lines.filter((l) => !deal.has(Number(l.id))) : lines;
+  return deal.size || left.size ? lines.filter((l) => !deal.has(Number(l.id)) && !left.has(Number(l.id))) : lines;
 }
 
 async function couponLineRows(db: Db, billIds: number[]): Promise<CouponLine[]> {

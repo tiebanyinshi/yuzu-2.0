@@ -8,7 +8,8 @@ import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { inventoryChecks } from '../src/server/modules/inventory/reports';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q } from './helpers';
+import { postClaim } from './erp-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -23,8 +24,6 @@ let supplierId: number; // 挂账
 let cashSupplierId: number; // 现付
 let bathId: number;
 let bathWh: number;
-
-const q = (n: number) => Math.round(n * 1000);
 
 async function material(code: string, over: Record<string, unknown> = {}) {
   const res = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', {
@@ -490,18 +489,7 @@ describe('分岗不兼任（#17）', () => {
 
 describe('运费单独记费用（#15）', () => {
   it('费用科目有运费；运费单独一行、不关联采购单的物料行；账目自检第 6 条认运费', async () => {
-    const claim = (lines: unknown[]) =>
-      api(ctx.app, coster, 'POST', '/api/erp/expenses', {
-        clientKey: randomUUID(),
-        expenseDate: today,
-        departmentId: bathId,
-        handlerId: costerId,
-        purpose: '其他',
-        paySource: 'company',
-        invoiceType: 'receipt',
-        taxRateBp: 0,
-        lines,
-      });
+    const claim = (lines: unknown[]) => postClaim(ctx, coster, { expenseDate: today, departmentId: bathId, handlerId: costerId, purpose: '其他', lines });
     const freight = { name: '快递运费', category: 'freight', unit: '次', boughtMilli: q(1), receivedMilli: q(1), amountCents: 1_500 };
     const ok1 = await ok(claim([freight]));
     expect(ok1.claim.lines[0]).toMatchObject({ category: 'freight', poLineId: null });

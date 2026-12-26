@@ -10,7 +10,7 @@ import { test } from './steps';
 import type { AttendanceSetup, MySchedule, NotificationPage, PunchToday, ScheduleAccessSummary, ScheduleGrantPage, ScheduleGrantSaved, SchedulePublishResult, ScheduleWeek } from '../src/shared/oa';
 import { shiftDate } from '../src/shared/labels';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code, hireStaff, addAttendance } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -26,20 +26,10 @@ let engLead: Emp;
 let engStaff: Emp;
 let diningStaff: Emp;
 
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 const EMPTY = { shiftIds: [] as number[], consecutive: false };
 
-const hire = async (username: string, position: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
-const createSetup = async (path: string, body: object) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', `/api/oa/attendance/${path}`, { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body as AttendanceSetup;
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
+const createSetup = (path: string, body: object) => addAttendance(ctx, path, body);
 const saveCells = (cookie: string, cells: object[], clientKey = randomUUID()) =>
   api(ctx.app, cookie, 'POST', '/api/oa/attendance/schedule', { clientKey, storeId: DEFAULT_STORE_ID, groupId: mixedGroupId, cells });
 const publishRange = (cookie: string, from: string, to: string, extra: object = {}, clientKey = randomUUID()) =>

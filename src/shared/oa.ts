@@ -846,6 +846,9 @@ export interface NextPunchHint {
 const hhmm = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 const shiftClockRange = (s: Pick<PunchSlotView, 'startMinute' | 'endMinute'>) => `${hhmm(s.startMinute)}–${s.endMinute <= s.startMinute ? '次日 ' : ''}${hhmm(s.endMinute)}`;
 
+/** 归不到任何一条排班时的那几项 */
+const NO_SHIFT = { shiftId: null, shiftName: null, businessDate: null, windowFrom: null, windowTo: null, inWindow: false } as const;
+
 /**
  * 结合当前时刻与已发布排班，计算打卡卡片与打卡页「下一张该打什么卡」：
  * 与 matchPunch 同口径（连班交接先提示还没打的那张卡，同一时刻下班卡优先于上班卡），不按自然日硬猜。
@@ -856,12 +859,7 @@ export function nextPunchHint(now: number, _today: string, slots: readonly Punch
       action: 'no_group',
       label: '未入考勤组',
       detail: '还没加入考勤组，打卡前请找人力行政部',
-      shiftId: null,
-      shiftName: null,
-      businessDate: null,
-      windowFrom: null,
-      windowTo: null,
-      inWindow: false,
+      ...NO_SHIFT,
       outworkAllowed: false,
     };
   }
@@ -888,12 +886,7 @@ export function nextPunchHint(now: number, _today: string, slots: readonly Punch
     action: 'rest',
     label: '今日休息',
     detail: next ? `下一班 ${next.date.slice(5)} ${next.name} ${shiftClockRange(next)}，上班前 ${next.windows.start - next.windows.inFrom} 分钟起打的算这一班` : '今天没有已发布的排班',
-    shiftId: null,
-    shiftName: null,
-    businessDate: null,
-    windowFrom: null,
-    windowTo: null,
-    inWindow: false,
+    ...NO_SHIFT,
     outworkAllowed,
   };
 }

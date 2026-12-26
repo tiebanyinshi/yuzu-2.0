@@ -14,6 +14,7 @@ import type { CountCardType } from '../src/shared/count-cards';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { backfillStoreLinkedCodes } from '../src/server/modules/price-catalog/store-linked';
 import { api, createMember, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -21,25 +22,18 @@ const item: Record<string, number> = {};
 const ticket: Record<string, number> = {};
 
 const enter = async (o: { ticket?: string; memberId?: number; lines?: [string, number][] }) => {
-  tagNo += 1;
-  const code = `M${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: [{ tagCode: code, zone: 'male', ...(o.ticket ? { ticketTypeId: ticket[o.ticket] } : {}), ...(o.memberId ? { memberId: o.memberId } : {}) }],
-  });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id, tagCode: code } = await checkinTag(ctx, seqTag('M', ++tagNo), { ...(o.ticket ? { ticketTypeId: ticket[o.ticket] } : {}), ...(o.memberId ? { memberId: o.memberId } : {}) });
   if (o.lines?.length) {
     const prices = (await ctx.sql<{ id: number; price: number }[]>`SELECT id, price FROM service_items WHERE id IN ${ctx.sql(o.lines.map(([n]) => item[n]!))}`).reduce(
       (m, r) => m.set(Number(r.id), Number(r.price)),
       new Map<number, number>(),
     );
-    const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, {
-      clientKey: randomUUID(),
-      lines: o.lines.map(([n, quantity]) => ({ itemId: item[n], quantity })),
-      expectedTotal: o.lines.reduce((s, [n, q]) => s + prices.get(item[n]!)! * q, 0),
-    });
-    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    await chargeVisit(
+      ctx,
+      id,
+      o.lines.map(([n, quantity]) => ({ itemId: item[n], quantity })),
+      o.lines.reduce((s, [n, q]) => s + prices.get(item[n]!)! * q, 0),
+    );
   }
   return { id, code };
 };
@@ -70,9 +64,7 @@ beforeAll(async () => {
     ['足疗套餐', '足疗', 40_000],
     ['果盘', '餐饮', 3_800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   // 足疗套餐的类别不在 9 个板块里，但对接的是价目表「按摩及助浴」：也算按摩
   await ctx.sql`UPDATE service_items SET catalog_key = 'massage|足浴|足疗|足疗套餐' WHERE id = ${item['足疗套餐']!}`;

@@ -2,22 +2,14 @@
 // 状态、钟数、时长不变；035 只加表、加列——升级后没有任何位置数据、项目没有区域、实时位置开关关着；房态图、位置的自检全 ✓。
 // （main v0.7.16 定时测试报告的测试缺口 7：原来是手工插入验证的）
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { loadLocationRules, locationChecks } from '../src/server/modules/locations';
 import { spaceChecks } from '../src/server/modules/spaces';
-import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, PASSWORD, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 /** 新建一个迁移到 033 的库 */
 async function schemaAt033() {

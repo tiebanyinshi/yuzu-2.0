@@ -10,6 +10,7 @@ import { test } from './steps';
 import { permissionsOf } from '../src/shared/permissions';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let km: string; // 康美部（后勤 + 康美部职责）
@@ -18,13 +19,7 @@ let tableId = 0;
 const item: Record<string, number> = {};
 const price: Record<string, number> = { 宫保鸡丁: 4800, 柠檬茶: 1800, 果盘: 3800, 大果盘: 8800, 搓澡: 6800 };
 
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `V${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male', memberId: null }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('V', ++tagNo))).id;
 const lines = (names: string[]) => names.map((n) => ({ itemId: item[n]!, quantity: 1 }));
 const total = (names: string[]) => names.reduce((s, n) => s + price[n]!, 0);
 /** 点单页下单（手牌客人）；菜品 SKU 表第 2 批（SM17）起只刷手牌的餐厅的菜要选桌，这里送到客房（记在手牌上，与以前一样） */
@@ -60,8 +55,7 @@ beforeAll(async () => {
     ['大果盘', '水果', '果吧'],
     ['搓澡', '洗浴', null],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price: price[name] });
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price: price[name] });
     if (st) await mapItems(ctx, [{ id: item[name]!, stationId: station[st] }]);
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true })).status).toBe(200);

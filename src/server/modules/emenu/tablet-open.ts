@@ -242,6 +242,7 @@ export async function tabletEditTable(
       if (isUniqueViolation(e, 'table_sessions_open_tag_uq')) throw conflict('TAG_SEATED', `手牌 ${patch.code} 已经在别的桌开着台：请到那张桌接着点`);
       throw e;
     });
+    // 编号记这次开台：改人数、换手牌不记桌台记录（table_events 没有这一种），前台按编号查回时照开台给回这张桌（tables-v8115.ts 的 tableActionOf，#661）
     await saveKey(tx, key, 'table_state', requestHash, Number(s.id), waiter.id);
     await writeAudit(tx, {
       staffId: waiter.id,

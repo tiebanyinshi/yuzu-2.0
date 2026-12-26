@@ -34,6 +34,8 @@ import { Badge, Button, Card, Field, Input, Notice, Segmented, Select, Skeleton 
 import { useDepartments } from '../inventory/queries';
 import { StaffAuthDialog } from './StaffAuthDialog';
 import { useDebounced } from '../../lib/useDebounced';
+import { OnOffSwitch, optionList, DialogActions } from './formParts';
+import { useSaving } from './useSaving';
 
 /** 专用账号（8.1.18，GW3）：不是组织里的岗位，照旧按旧岗位建 */
 const SPECIAL_ROLES = ['tablet', 'other_store', 'designer', 'room_terminal'] as const;
@@ -218,12 +220,7 @@ export function StaffTab() {
       <div className="flex flex-wrap items-center gap-2" data-testid="staff-filters">
         <Select className="w-auto min-w-40" value={dept} onChange={(e) => setDept(e.target.value)} aria-label="部门筛选" data-testid="staff-filter-dept">
           <option value="">全部部门</option>
-          {flattenOrgTree(depts.data ?? []).map(({ dept: d, depth }) => (
-            <option key={d.key} value={d.key}>
-              {'　'.repeat(depth)}
-              {d.name}
-            </option>
-          ))}
+          {optionList(flattenOrgTree(depts.data ?? []), ({ dept: d, depth }) => [d.key, `${'　'.repeat(depth)}${d.name}`])}
         </Select>
         <div className="relative min-w-48 flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
@@ -344,16 +341,7 @@ export function StaffTab() {
         onClose={() => setResetting(null)}
         title="重置密码"
         description={resetting ? `${resetting.displayName}（${resetting.username}）` : ''}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setResetting(null)}>
-              取消
-            </Button>
-            <Button variant="primary" onClick={() => resetting && reset(resetting)}>
-              生成临时密码
-            </Button>
-          </>
-        }
+        footer={<DialogActions onCancel={() => setResetting(null)} onConfirm={() => resetting && void reset(resetting)} label="生成临时密码" cancelVariant="secondary" />}
       >
         <p className="text-[14px] text-ink-2">将生成一个临时密码，并让该员工在所有设备上退出登录。员工用临时密码登录后需要设置新密码。</p>
       </Dialog>
@@ -464,8 +452,7 @@ function StaffDialog({
   const [storeIds, setStoreIds] = useState<number[] | null>(null);
   const role: Role = kind === 'special' ? special : position ? positionOf(position).legacyRole : (existing?.role ?? 'clerk');
   const shownStores = storesQ.data && storesQ.data.stores.length > 1 && role !== 'owner' ? storesQ.data.stores : null;
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, error, setError, run } = useSaving();
   const [lastTarget, setLastTarget] = useState<typeof target>(null);
   const [askSwitch, setAskSwitch] = useState<{ dept: PositionDepartment | ''; position: PositionKey | null } | null>(null);
 
@@ -534,10 +521,8 @@ function StaffDialog({
     return { phone: p, empNo: e || null };
   };
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       if (isNew) {
         const r = await api.post<{ temporaryPassword: string }>('/api/staff', {
           // 专用账号（平板、他店、设计师）照旧起账号名；组织里的账号登录账号就是手机号
@@ -568,12 +553,7 @@ function StaffDialog({
       // 改了所属部门：采购商城（目录里的「我的部门」、提交前路由预览）回去不用刷新（8.2.32 R7）
       void qc.invalidateQueries({ queryKey: ['shop'] });
       onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   const def = position ? positionOf(position) : null;
   // 自建部门的岗位：权限在库里按岗位改，按实际的权限标八列（写在代码里的岗位按岗位职权表的列）
@@ -594,16 +574,7 @@ function StaffDialog({
             : '保存后会生成临时密码，员工首次登录时设置自己的密码。'
           : existing?.username
       }
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={saving} onClick={save}>
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={saving} onCancel={onClose} onConfirm={save} cancelVariant="secondary" cancelDisabled={false} />}
     >
       <div className="grid gap-4">
         {isNew && kind === 'special' && (
@@ -673,12 +644,10 @@ function StaffDialog({
                 <option value="">请选择部门</option>
                 {/* 负责人只能选本部门（下拉锁着），名单里没有时也要显示出来 */}
                 {dept && !deptOptions.some(({ dept: d }) => d.key === dept) && <option value={dept}>{positionLabel(position).replace(/(负责人|员工)$/, '') || dept}</option>}
-                {deptOptions.map(({ dept: d, depth }) => (
-                  <option key={d.key} value={d.key}>
-                    {'　'.repeat(depth)}
-                    {d.key === 'company' ? `${d.name}（总裁）` : d.key === 'tech' ? `${d.name}（权限等同超级管理员）` : d.name}
-                  </option>
-                ))}
+                {optionList(deptOptions, ({ dept: d, depth }) => [
+                  d.key,
+                  `${'　'.repeat(depth)}${d.key === 'company' ? `${d.name}（总裁）` : d.key === 'tech' ? `${d.name}（权限等同超级管理员）` : d.name}`,
+                ])}
               </Select>
             </Field>
             {dept && dept !== 'company' && dept !== 'gmo' && (
@@ -765,14 +734,10 @@ function StaffDialog({
           <Field label="领料小仓" htmlFor="s-dept" hint="部门申购、本部门小仓用：只能给这个小仓提采购需求单、签收领料">
             <Select id="s-dept" value={departmentId ?? ''} onChange={(e) => setDepartmentId(Number(e.target.value) || null)} data-testid="staff-dept">
               <option value="">不设置</option>
-              {departments.data
-                .filter((d) => d.active || d.id === departmentId)
-                .map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                    {d.active ? '' : '（已停用）'}
-                  </option>
-                ))}
+              {optionList(
+                departments.data.filter((d) => d.active || d.id === departmentId),
+                (d) => [d.id, `${d.name}${d.active ? '' : '（已停用）'}`],
+              )}
             </Select>
           </Field>
         )}
@@ -802,15 +767,7 @@ function StaffDialog({
         )}
         {!isNew && (
           <Field label="状态">
-            <Segmented
-              value={active ? 'on' : 'off'}
-              onChange={(v) => setActive(v === 'on')}
-              className="w-full"
-              options={[
-                { value: 'on', label: '在职' },
-                { value: 'off', label: '停用' },
-              ]}
-            />
+            <OnOffSwitch className="w-full" value={active} onChange={setActive} on="在职" />
           </Field>
         )}
         {error && <Notice tone="error" title={error} />}

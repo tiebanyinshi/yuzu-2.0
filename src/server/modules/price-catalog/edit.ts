@@ -50,6 +50,7 @@ import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { erpOpAbandoned } from '../erp-ops';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
+import { replyCreated } from '../../lib/replies';
 import { assignItemCodes, registerRenamedItemCode, usedItemCodes } from './item-codes';
 import { syncLeisureTables } from '../leisure';
 import { lockStoreCatalog, syncLinkedPrices } from './links';
@@ -198,7 +199,7 @@ export async function assertUniqueName(tx: Tx, setId: number, e: PriceCatalogEnt
 }
 
 export async function readEntry(tx: Tx, id: number): Promise<PriceCatalogEntry> {
-  const [r] = await tx<Record<string, unknown>[]>`SELECT ${tx.unsafe(ENTRY_COLUMNS)} FROM price_catalog_entries WHERE id = ${id}`;
+  const [r] = await tx<PriceCatalogEntry[]>`SELECT ${tx.unsafe(ENTRY_COLUMNS)} FROM price_catalog_entries WHERE id = ${id}`;
   return entryOf(r!);
 }
 
@@ -293,13 +294,16 @@ async function lockEntry(tx: Tx, entryId: number, version: number): Promise<{ se
     SELECT e.set_id FROM price_catalog_entries e JOIN price_catalog_sets s ON s.id = e.set_id WHERE e.id = ${entryId} AND s.store_id = ${currentStoreId()}`;
   if (!where) throw notFound('没有这一项（可能所在的草稿已被替换或放弃），刷新后再看');
   const set = await lockSet(tx, Number(where.setId));
-  const [r] = await tx<Record<string, unknown>[]>`SELECT ${tx.unsafe(ENTRY_COLUMNS)}, deleted_at FROM price_catalog_entries WHERE id = ${entryId} FOR UPDATE`;
-  if (!r) throw notFound('没有这一项，刷新后再看');
+  const [row] = await tx<
+    (Omit<PriceCatalogEntry, 'sheet'> & { sheet: PriceCatalogEntry['sheet'] | 'dish' | 'room'; deletedAt: string | null })[]
+  >`SELECT ${tx.unsafe(ENTRY_COLUMNS)}, deleted_at FROM price_catalog_entries WHERE id = ${entryId} FOR UPDATE`;
+  if (!row) throw notFound('没有这一项，刷新后再看');
+  const { deletedAt, sheet, ...r } = row;
   // 菜品理顺 LS12：删掉的那一项不再改、不再启用（列表里已经没有它）；以前导进来的零点菜品（3c）、房间价格同样不在价目表里改
-  if (r.deletedAt) throw notFound(`「${String(r.name)}」已经删掉了，刷新后再看`);
-  if (r.sheet === 'dish') throw notFound(`「${String(r.name)}」是零点菜品：菜在「餐饮 → 菜品管理」里改`);
-  if (r.sheet === 'room') throw notFound(`「${String(r.name)}」是房间价格：已整合到「CRM 设置 → 房间 → 价格表」里改`);
-  const before = entryOf(r);
+  if (deletedAt) throw notFound(`「${r.name}」已经删掉了，刷新后再看`);
+  if (sheet === 'dish') throw notFound(`「${r.name}」是零点菜品：菜在「餐饮 → 菜品管理」里改`);
+  if (sheet === 'room') throw notFound(`「${r.name}」是房间价格：已整合到「CRM 设置 → 房间 → 价格表」里改`);
+  const before = entryOf({ ...r, sheet });
   if (before.version !== version) throw conflict('PRICE_VERSION', `「${before.name}」刚被别人改过，刷新后看一下现在的价格再改`);
   return { set, before };
 }
@@ -348,15 +352,13 @@ export async function setPriceEntryActive(deps: Deps, entryId: number, raw: unkn
 }
 
 export async function priceChanges(deps: Deps, setId: number, q: { entryId?: number; priceOnly?: boolean }): Promise<PriceChange[]> {
-  const rows = await deps.sql<(Omit<PriceChange, 'before' | 'after'> & { before: PriceCatalogEntry | null; after: PriceCatalogEntry })[]>`
+  return deps.sql<(Omit<PriceChange, 'before' | 'after'> & { before: PriceCatalogEntry | null; after: PriceCatalogEntry })[]>`
     SELECT c.id, c.set_id, c.entry_id, c.action, c.entry_name, c.before, c.after, c.price_changed, c.reason, s.display_name AS staff_name, c.created_at
     FROM price_catalog_changes c JOIN price_catalog_sets ps ON ps.id = c.set_id JOIN staff s ON s.id = c.staff_id
     WHERE c.set_id = ${setId} AND ps.store_id = ${currentStoreId()}
       ${q.entryId ? deps.sql`AND c.entry_id = ${q.entryId}` : deps.sql``}
       ${q.priceOnly ? deps.sql`AND c.price_changed` : deps.sql``}
     ORDER BY c.id DESC LIMIT 300`;
-  // jsonb 里存的是页面用的字段名（camelCase），原样给出
-  return rows.map((r) => ({ ...r, id: Number(r.id), setId: Number(r.setId), entryId: Number(r.entryId) }));
 }
 
 // ───────────────────────── 切换生效、回滚、放弃草稿 ─────────────────────────
@@ -379,7 +381,7 @@ async function setOpDone(tx: Tx, opKey: string): Promise<PriceCatalogOverview | 
 /** 门店级咨询锁 → 这家门店全部价目表行（id 升序）：切换、回滚、放弃互相排队 */
 export async function lockSets(tx: Tx) {
   await lockStoreCatalog(tx);
-  return (await tx<LockedSet[]>`SELECT id, status, title FROM price_catalog_sets WHERE store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`).map((s) => ({ ...s, id: Number(s.id) }));
+  return await tx<LockedSet[]>`SELECT id, status, title FROM price_catalog_sets WHERE store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
 }
 
 export async function activatePriceCatalog(deps: Deps, raw: unknown, ctx: OpContext): Promise<PriceCatalogOverview> {
@@ -484,11 +486,9 @@ export async function discardPriceDraft(deps: Deps, raw: unknown, ctx: OpContext
 export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps) {
   const manage = guard('catalog.manage');
   const Id = z.object({ id: z.coerce.number().int().positive() });
-  app.post('/api/admin/price-catalog/sets/:id/entries', { preHandler: manage }, async (req, reply) => {
-    const e = await createPriceEntry(deps, parse(Id, req.params).id, req.body, ctxOf(req));
-    reply.code(201);
-    return e;
-  });
+  app.post('/api/admin/price-catalog/sets/:id/entries', { preHandler: manage }, async (req, reply) =>
+    replyCreated(reply, await createPriceEntry(deps, parse(Id, req.params).id, req.body, ctxOf(req))),
+  );
   const OpKeyBody = z.object({ opKey: OpKey });
   // 修改用 POST（页面走「结果待确认」的 sendErpOp，只发 POST）
   app.post('/api/admin/price-catalog/entries/:id', { preHandler: manage }, async (req) => {

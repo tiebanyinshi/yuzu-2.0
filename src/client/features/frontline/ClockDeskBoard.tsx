@@ -17,6 +17,7 @@ import { useServerNow } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Badge } from '../../components/ui';
+import { readPref, savePref } from './devicePref';
 import { logAlert, servingLook, waitingLook } from './clockDeskModel';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 
@@ -224,17 +225,10 @@ export function ClockLogTable({ events, total }: { events: ClockEvent[]; total: 
 }
 
 const MOVED_KEY = 'yuzu.clock.announcerMoved';
-const readMoved = () => {
-  try {
-    return localStorage.getItem(MOVED_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
 
 /** 上钟播报不在钟房（回测整改 P03，同旧版的提示）：去上钟播报；「知道了」以后这台设备不再提示 */
 export function AnnouncerTip() {
-  const [gone, setGone] = useState(readMoved);
+  const [gone, setGone] = useState(() => readPref(MOVED_KEY) === '1');
   if (gone) return null;
   return (
     <div className="rounded-[14px] border border-lake/40 bg-lake-soft px-4 py-2.5 text-[12.5px] text-ink-2" data-testid="clock-announcer-moved">
@@ -249,11 +243,7 @@ export function AnnouncerTip() {
           className="tap relative font-semibold text-ink-3 hover:text-ink"
           onClick={() => {
             setGone(true);
-            try {
-              localStorage.setItem(MOVED_KEY, '1');
-            } catch {
-              // 存不了：这一次照样收起
-            }
+            savePref(MOVED_KEY, '1'); // 存不了：这一次照样收起
           }}
           data-testid="clock-announcer-ok"
         >

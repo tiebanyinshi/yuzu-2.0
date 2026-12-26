@@ -22,13 +22,15 @@ import {
   type TechnicianRankingAdmin,
   type TechnicianRankingRules,
 } from '@shared/technician-ranking';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from './AdminShell';
 import { DataTable } from '../../components/DataTable';
 import { rankingKey, useTechRanking } from '../technicians/queries';
+import { OnOffSwitch, optionList } from './formParts';
+import { useSaving } from './useSaving';
 
 const adminKey = ['admin', 'technician-ranking'] as const;
 
@@ -44,7 +46,7 @@ export function ScreensSection() {
   const query = useQuery({ queryKey: adminKey, queryFn: () => api.get<TechnicianRankingAdmin>('/api/admin/technician-ranking') });
   const v = query.data;
   return (
-    <AdminPage section="screens" description="客人看的屏（座位屏、大堂屏）上的技师榜单：怎么算、谁能上、显示什么。名次按今天之前的整营业日算，一天之内不跳；空闲、在忙是实时的。">
+    <AdminPage section="screens" description="客人看的屏上的技师榜单：怎么算、谁能上、显示什么。名次按今天之前的整营业日算，一天之内不跳；空闲、在忙是实时的。">
       {query.isPending ? (
         <Skeleton className="h-64" />
       ) : !v ? (
@@ -77,10 +79,9 @@ function RulesCard({ view }: { view: TechnicianRankingAdmin }) {
     call: String(view.rules.weights.call),
     extension: String(view.rules.weights.extension),
   });
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, error, run } = useSaving();
   // 保存在路上时整张表锁住（回来以后按服务端的口径重画，不让中途改的被盖掉）
   const editable = view.canEdit && !saving;
-  const [error, setError] = useState<string | null>(null);
   const set = (patch: Partial<TechnicianRankingRules>) => setDraft((d) => ({ ...d, ...patch }));
   const setDisplay = (patch: Partial<RankingDisplay>) => setDraft((d) => ({ ...d, display: { ...d.display, ...patch } }));
   const byId = new Map(view.technicians.map((t) => [t.id, t]));
@@ -103,20 +104,13 @@ function RulesCard({ view }: { view: TechnicianRankingAdmin }) {
     (t) => t.hiredDays !== null && t.hiredDays >= 1 && t.hiredDays <= (Number.isInteger(newcomerDays) ? newcomerDays : 0) && !draft.pinnedNewcomers.includes(t.id),
   );
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const r = await api.put<TechnicianRankingAdmin>('/api/admin/technician-ranking', next);
       qc.setQueryData(adminKey, r);
       void qc.invalidateQueries({ queryKey: rankingKey });
       toast({ tone: 'success', title: '技师榜单的设置已保存', body: '对客屏下次取数时按新口径排' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
   const numInput = (key: keyof typeof text, label: string, max: number) => (
     <Input
       aria-label={label}
@@ -178,11 +172,7 @@ function RulesCard({ view }: { view: TechnicianRankingAdmin }) {
                 data-testid="ranking-pin-add"
               >
                 <option value="">{pinnable.length ? '加一位置顶…' : '没有可置顶的新人'}</option>
-                {pinnable.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.techNo} 号 {t.name} · 入职 {t.hiredDays} 天{offScreenReason(t) ? `（${offScreenReason(t)}）` : ''}
-                  </option>
-                ))}
+                {optionList(pinnable, (t) => [t.id, `${t.techNo} 号 ${t.name} · 入职 ${t.hiredDays ?? ''} 天${offScreenReason(t) ? `（${offScreenReason(t)}）` : ''}`])}
               </Select>
             )}
             {!editable && draft.pinnedNewcomers.length === 0 && <span className="text-[13px] text-ink-3">没有置顶</span>}
@@ -196,14 +186,13 @@ function RulesCard({ view }: { view: TechnicianRankingAdmin }) {
           </div>
         </Field>
         <Field label="综合榜（出单量）" hint="轮钟、点钟、call 钟都算；同分人气值高的在前">
-          <Segmented
+          <OnOffSwitch
             ariaLabel="综合榜算不算加钟"
-            value={draft.overallIncludesExtension ? 'on' : 'off'}
-            onChange={(v) => editable && set({ overallIncludesExtension: v === 'on' })}
-            options={[
-              { value: 'on', label: '算加钟', disabled: !editable },
-              { value: 'off', label: '不算加钟', disabled: !editable },
-            ]}
+            value={draft.overallIncludesExtension}
+            onChange={(on) => editable && set({ overallIncludesExtension: on })}
+            on="算加钟"
+            off="不算加钟"
+            disabled={!editable}
           />
         </Field>
         <Field label="谁能上榜" hint="只列在职、挂牌、今天没停牌、有照片且开了对客展示的；「全部技师」不看钟数">

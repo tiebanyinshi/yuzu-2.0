@@ -8,6 +8,7 @@ import { categoryPath, PRODUCT_CHANGE_LABELS, PRODUCT_NOTE_MAX, PRODUCT_SOURCE_L
 import { formatYuan } from '@shared/money';
 import { api, ApiError } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
+import { DISH_MANAGE_PATH, DishManageLink } from '../../components/DishManageLink';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Sheet } from '../../components/Overlay';
 import type { ReactNode } from 'react';
@@ -129,7 +130,10 @@ export function ProductSheet({ product, categories, onClose, onFile }: { product
           </section>
         )}
         <div className="flex flex-wrap gap-2">
-          {product.link && (
+          {product.link === DISH_MANAGE_PATH && product.sourceKind === 'service_item' ? (
+            // 菜直接打开它的编辑框（商品库里菜的来源编号就是菜的编号）；没有菜品权限的只看到文字
+            <DishManageLink from="商品库" dish={Number(product.sourceKey)} label="去改名称、价格、上下架" className="min-h-9" />
+          ) : product.link ? (
             <Link
               to={product.link}
               className="tap relative inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
@@ -138,7 +142,7 @@ export function ProductSheet({ product, categories, onClose, onFile }: { product
               <ExternalLink className="size-4" />
               去改名称、价格、上下架
             </Link>
-          )}
+          ) : null}
           {state !== 'pending' && (
             <Button variant="secondary" size="sm" onClick={onFile} data-testid="product-sheet-file">
               换类目

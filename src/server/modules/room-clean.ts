@@ -32,18 +32,18 @@ import {
 import { businessDayStart } from '@shared/business-date';
 import { guardAny } from '../auth/guard';
 import type { Db, Sql, Tx } from '../db';
-import { writeAudit } from '../lib/audit';
-import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
+import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
-import { currentStoreId, forEachStore } from '../lib/store-context';
-import { eachIsolated } from '../lib/throttle';
-import { setTxTimeouts } from '../lib/tx';
+import { auditOp } from '../lib/op-audit';
+import { currentStoreId } from '../lib/store-context';
+import { countIsolated, sumStores } from '../lib/store-sweep';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { businessDate } from './frontdesk';
 import { loadSettings } from './settings';
-import { loadRoomFacts, lockRoomStates, logRoomEvent, roomLabel, statusOfFacts, type RoomFacts } from './room-center-core';
+import { loadRoomFacts, lockRoomStates, logRoomEvent, roomLabel, statusOfFacts, type RoomFacts, type RoomRouteKit } from './room-center-core';
 import { runRoomOp } from './room-center-ops';
 import { loadUsageRules } from './usages';
 import { systemAutoStaffId } from './system-staff';
@@ -185,8 +185,7 @@ export async function setInspectors(deps: Deps, raw: unknown, ctx: OpContext): P
     seen: [...seen].sort((a, b) => a - b),
   });
   const at = ctx.at ?? new Date();
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockOpKey(tx, input.clientKey);
     const [done] = await tx<{ requestHash: string; businessDate: string; duty: CleanDuty }[]>`
       SELECT request_hash, business_date::text AS business_date, duty FROM room_inspector_saves WHERE client_key = ${input.clientKey}`;
@@ -221,13 +220,11 @@ export async function setInspectors(deps: Deps, raw: unknown, ctx: OpContext): P
     for (const id of added) await tx`INSERT INTO room_inspectors (business_date, duty, staff_id, added_by, added_at) VALUES (${today}, ${role}, ${id}, ${ctx.actor.id}, ${at})`;
     await record();
     const name = (id: number) => known.get(id)?.name ?? `#${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_inspectors_set',
       targetType: 'store',
       targetId: currentStoreId(),
       detail: { date: today, duty: role, list: who, inspectors: want.map(name), added: added.map(name), removed: removed.map(name) },
-      ip: ctx.ip,
       businessDate: today,
     });
     return { ...(await inspectorBoard(tx, deps, at, today, role)), replayed: false };
@@ -294,7 +291,7 @@ export async function assignClean(deps: Deps, spaceId: number, raw: unknown, ctx
       mode: 'manual',
       ...(before && before.kind === role ? { from: before.assigneeName } : {}),
     };
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_clean_assign', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_clean_assign', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return logRoomEvent(tx, { spaceId, kind: 'clean_assign', detail, staffId: ctx.actor.id, at });
   });
 }
@@ -325,12 +322,10 @@ export async function autoAssignClean(deps: Deps, raw: unknown, ctx: OpContext):
     pool.map((s) => ({ id: s.id, beds: s.doneBeds + s.openBeds, rooms: s.doneRooms + s.openRooms })),
   );
   const name = new Map(pool.map((s) => [s.id, s.name]));
-  let assigned = 0;
-  await eachIsolated(
+  const assigned = await countIsolated(
     plan,
-    async (p) => {
-      assigned += await db.begin(async (tx) => {
-        await setTxTimeouts(tx);
+    (p) =>
+      withTx(db, async (tx) => {
         await lockRoomStates(tx, [p.spaceId]);
         const f = (await loadRoomFacts(tx, today, [p.spaceId])).get(p.spaceId);
         const d = roomNeeds(f, role);
@@ -347,11 +342,10 @@ export async function autoAssignClean(deps: Deps, raw: unknown, ctx: OpContext):
           ON CONFLICT DO NOTHING RETURNING id`;
         if (!row) return 0;
         const detail = { taskId: Number(row.id), room: roomLabel(f.space), duty: role, assignee: name.get(p.staffId) ?? '', mode: 'auto' };
-        await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_clean_assign', targetType: 'space', targetId: p.spaceId, detail, ip: ctx.ip, businessDate: today });
+        await auditOp(tx, ctx, { action: 'room_clean_assign', targetType: 'space', targetId: p.spaceId, detail, businessDate: today });
         await logRoomEvent(tx, { spaceId: p.spaceId, kind: 'clean_assign', detail, staffId: ctx.actor.id, at });
         return 1;
-      });
-    },
+      }),
     (p) => `一键分配${label} ${p.spaceId}`,
   );
   return { assigned, staff: new Set(plan.map((p) => p.staffId)).size };
@@ -368,50 +362,37 @@ async function sweepStore(deps: Pick<Deps, 'sql' | 'config'>, at: Date): Promise
   const today = await businessDate(db, deps as Deps, at);
   const facts = await loadRoomFacts(db, today, [...open.keys()]);
   const stale = [...open.entries()].filter(([id, t]) => !roomNeeds(facts.get(id), t.kind)).map(([id]) => id);
-  let n = 0;
-  await eachIsolated(
+  return countIsolated(
     stale,
-    async (spaceId) => {
-      n += await db.begin(async (tx) => {
-        await setTxTimeouts(tx);
+    (spaceId) =>
+      withTx(db, async (tx) => {
         await lockRoomStates(tx, [spaceId]);
         const t = await openTaskOf(tx, spaceId);
         if (!t || roomNeeds((await loadRoomFacts(tx, today, [spaceId])).get(spaceId), t.kind)) return 0;
         const rows = await tx`
           UPDATE room_clean_tasks SET status = 'dropped', ended_by = ${await systemAutoStaffId(tx)}, ended_at = ${at} WHERE id = ${t.id}`;
         return rows.count;
-      });
-    },
+      }),
     (spaceId) => `收掉清扫 ${spaceId}`,
   );
-  return n;
 }
 
 /** 每分钟的任务：各店收掉房间已经不待清 / 不待查的指派 */
-export async function sweepCleanTasks(deps: Pick<Deps, 'sql' | 'config'>, at = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql as Sql, async () => {
-    n += await sweepStore(deps, at);
-  });
-  return n;
-}
+export const sweepCleanTasks = (deps: Pick<Deps, 'sql' | 'config'>, at = new Date()) => sumStores(deps.sql, () => sweepStore(deps, at));
 
 /**
  * 路由：清房员 / 查房员名单（?duty=clean|inspect，不带的是查房员）、设名单、主管指派、一键分配（与清洁完成同一个权限：「客房打扫、维修」，
  * 或「房间调度」——店主 2026-12-16 给康美部「关于房间的行为都要拥有这些操作权限」，docs/CRM_ROOM_FLOW.md 第 61 节）
  */
-export function registerCleanRoutes(app: FastifyInstance, deps: Deps, h: { board: (req: { actor: Actor }) => Promise<unknown>; space: (req: { params: unknown }) => Promise<number> }) {
+export function registerCleanRoutes(app: FastifyInstance, deps: Deps, { board, onRoom }: RoomRouteKit) {
   const housekeep = guardAny('room.housekeep', 'room.dispatch');
   app.get('/api/room-center/inspectors', { preHandler: housekeep }, async (req) =>
     inspectorBoard(deps.sql, deps, new Date(), undefined, parse(z.object({ duty: duty.default('inspect') }), req.query).duty),
   );
   app.post('/api/room-center/inspectors', { preHandler: housekeep }, async (req) => setInspectors(deps, req.body, ctxOf(req)));
-  app.post('/api/room-center/rooms/:id/clean-assign', { preHandler: housekeep }, async (req) => {
-    await assignClean(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+  app.post('/api/room-center/rooms/:id/clean-assign', { preHandler: housekeep }, onRoom(assignClean));
   app.post('/api/room-center/clean-assign/auto', { preHandler: housekeep }, async (req) => {
     const r = await autoAssignClean(deps, req.body, ctxOf(req));
-    return { ...r, board: await h.board(req) };
+    return { ...r, board: await board(req) };
   });
 }

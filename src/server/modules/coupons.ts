@@ -14,7 +14,7 @@
 import { randomInt } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf, ISO_DATE } from '@shared/business-date';
+import { ISO_DATE } from '@shared/business-date';
 import {
   COUPON_ALPHABET,
   COUPON_KINDS,
@@ -50,10 +50,11 @@ import { writeAudit } from '../lib/audit';
 import { toCsv, CSV_TYPE, attachment } from '../lib/csv';
 import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { replayOnClash } from '../lib/op-keys';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { loadMembershipRules } from './membership';
 import { nextDocNo } from '../lib/tx';
-import { loadSettings } from './settings';
+import { businessDay } from './settings';
 import { systemStaffId } from './system-staff';
 import { ctxOf } from '../lib/context';
 import { roomFeeDepartments } from './room-fee-plans';
@@ -282,16 +283,14 @@ export async function createTemplate(deps: Deps, raw: unknown, ctx: OpContext, g
   // 签赠券类型只能送一个项目或票种（兑换券）、或一个金额以内的（代金券）
   if (gift && t.kind !== 'exchange' && t.kind !== 'cash') throw badRequest('签赠券类型只能是兑换券（送一个项目或票种）或代金券（送一个金额以内的）', { field: 'kind' });
   // 同一操作编号已建过（没收到结果再提交）：同一个人、同一种券返回原来那个，否则拒绝（名称之后可能改过，不比）
-  const replay = async () => {
+  const find = async () => {
     const [p] = await deps.sql<{ id: number; kind: string; createdBy: number; gift: boolean }[]>`SELECT id, kind, created_by, gift FROM coupon_templates WHERE client_key = ${clientKey}`;
     if (!p) return null;
     if (p.kind !== t.kind || Number(p.createdBy) !== ctx.actor.id || p.gift !== !!gift) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一个券模板，请刷新页面后重新填写');
-    return getTemplate(deps.sql, p.id);
+    return p.id;
   };
-  const prior = await replay();
-  if (prior) return prior;
-  try {
-    const id = await deps.sql.begin(async (tx) => {
+  const create = () =>
+    deps.sql.begin(async (tx) => {
       // 与「确认作废」串行：已作废的编号整笔拒绝（结果待确认，Codex 复审 6c3765c）；签赠券类型（8.1.9）用自己的业务类型
       await assertNotFenced(tx, clientKey, gift ? 'gift_type' : 'coupon_template', erpOpAbandoned);
       await assertRefs(tx, t);
@@ -316,15 +315,7 @@ export async function createTemplate(deps: Deps, raw: unknown, ctx: OpContext, g
       });
       return row!.id;
     });
-    return getTemplate(deps.sql, id);
-  } catch (error) {
-    // 同一编号的两次提交同时到：后到的一次等先到的提交后撞唯一约束，返回先到的那个
-    if (isUniqueViolation(error, 'coupon_templates_client_key_key')) {
-      const again = await replay();
-      if (again) return again;
-    }
-    throw error;
-  }
+  return getTemplate(deps.sql, (await find()) ?? (await replayOnClash(create(), ['coupon_templates_client_key_key'], find)));
 }
 
 /** 发过券以后仍然锁着的条件：已经许给客人的钱和东西（面额、几折、兑换什么、有效期）与发给谁（档级） */
@@ -518,15 +509,6 @@ const levelAllowed = (t: Pick<LockedTemplate, 'levels'>, level: number) => t.lev
 /** 「L0、L1、L2」 */
 const gradeList = (levels: number[]) => levels.map((l) => `L${l}`).join('、');
 
-/** 发券那一刻的营业日（签赠发放也用） */
-export async function issueDate(db: Db, deps: Pick<Deps, 'config'>, at: Date) {
-  const settings = await loadSettings(db);
-  return businessDateOf(at, deps.config.timezone, settings.businessDayStartHour);
-}
-
-/** 现在的营业日（按营业日切换时间） */
-export const businessToday = (db: Db, deps: Pick<Deps, 'config'>) => issueDate(db, deps, new Date());
-
 /**
  * 按规则自动发券（开卡礼、升级礼、生日礼、充值赠券），在调用方的事务里：停用的规则、停用的模板、等级不在模板限定里的、
  * 模板固定有效期已过的都跳过；按去重键只发一次。返回发出的发券记录
@@ -582,7 +564,7 @@ export async function issueOpenCardCoupons(tx: Tx, deps: Pick<Deps, 'config'>, m
     memberLevel: 0,
     staffId: ctx.actor.id,
     at,
-    date: await issueDate(tx, deps, at),
+    date: await businessDay(tx, deps.config.timezone, at),
   });
   if (issued.length) {
     await writeAudit(tx, { staffId: ctx.actor.id, action: 'coupon_issued', targetType: 'member', targetId: memberId, detail: { kind: 'open_card', issued }, ip: ctx.ip });
@@ -704,7 +686,7 @@ export interface MpClaimEligibility {
  * 列表与真正领取之间规则可能刚好变了，以领取时 issueMpClaimCoupon 的结果为准
  */
 export async function mpClaimEligibility(db: Db, deps: Pick<Deps, 'config'>, o: { templateId: number; memberId: number; at?: Date }): Promise<MpClaimEligibility> {
-  const date = await issueDate(db, deps, o.at ?? new Date());
+  const date = await businessDay(db, deps.config.timezone, o.at ?? new Date());
   const [m] = await db<MpClaimMember[]>`SELECT id, name, status, grade, merged_into_id FROM members WHERE id = ${o.memberId}`;
   if (!m) return { ok: false, code: 'NOT_FOUND', message: '会员不存在' };
   const problem = mpClaimProblem(m, await readTemplate(db, o.templateId, false), date);
@@ -736,7 +718,7 @@ async function mpClaimReplay(db: Db, input: z.infer<typeof MpClaimInput>, date: 
 export async function issueMpClaimCoupon(tx: Tx, deps: Pick<Deps, 'config'>, raw: MpClaimInput): Promise<MpClaimResult> {
   const input = parse(MpClaimInput, raw);
   const at = input.at ?? new Date();
-  const date = await issueDate(tx, deps, at);
+  const date = await businessDay(tx, deps.config.timezone, at);
   const [m] = await tx<MpClaimMember[]>`
     SELECT id, name, status, grade, merged_into_id FROM members WHERE id = ${input.memberId} FOR UPDATE`;
   if (!m) throw notFound('会员不存在');
@@ -797,7 +779,7 @@ export async function issueBirthdayCoupons(deps: Pick<Deps, 'sql' | 'config'>, n
     SELECT r.id, r.level FROM coupon_rules r JOIN coupon_templates t ON t.id = r.template_id
     WHERE r.active AND r.kind = 'birthday' AND t.active`;
   if (!rules.length) return 0;
-  const date = await issueDate(sql, deps, now);
+  const date = await businessDay(sql, deps.config.timezone, now);
   // 今天该发的生日（MM-DD），按算哪一年的生日分开（1 月初的生日在上一年 12 月到账，算生日那一年）
   const due = birthdayMonthDaysDue(date, (await loadMembershipRules(sql)).birthdayLeadDays);
   const byYear = new Map<string, string[]>();
@@ -873,7 +855,7 @@ export async function issueToMember(deps: Deps, memberId: number, raw: unknown, 
   const input = parse(ManualIssueInput, raw);
   const expect = { kind: 'manual' as const, templateId: input.templateId, memberId, quantity: input.quantity };
   const prior = await replayIssue(deps.sql, input.clientKey, expect);
-  const now = async () => issueDate(deps.sql, deps, new Date());
+  const now = async () => businessDay(deps.sql, deps.config.timezone);
   if (prior) return { issueId: prior.id, issueNo: prior.issueNo, replayed: true, coupons: await couponsOfIssue(deps.sql, prior.id, await now()) };
   try {
     const issue = await deps.sql.begin(async (tx) => {
@@ -893,7 +875,7 @@ export async function issueToMember(deps: Deps, memberId: number, raw: unknown, 
         throw unprocessable('COUPON_LEVEL', `券「${template.name}」只发给 ${gradeList(template.levels)} 的会员，这位会员现在是 L${level}`);
       }
       const at = ctx.at ?? new Date();
-      const date = await issueDate(tx, deps, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       const done = (await writeIssue(tx, {
         kind: 'manual',
         template,
@@ -931,10 +913,12 @@ export async function issueToMember(deps: Deps, memberId: number, raw: unknown, 
 export async function createBatch(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ id: number; replayed: boolean }> {
   const input = parse(BatchInput, raw);
   const expect = { kind: 'batch' as const, templateId: input.templateId, memberId: null, quantity: input.quantity };
-  const prior = await replayIssue(deps.sql, input.clientKey, expect);
-  if (prior) return { id: prior.id, replayed: true };
-  try {
-    const id = await deps.sql.begin(async (tx) => {
+  const find = async () => {
+    const r = await replayIssue(deps.sql, input.clientKey, expect);
+    return r && { id: r.id, replayed: true };
+  };
+  const create = () =>
+    deps.sql.begin(async (tx) => {
       await assertNotFenced(tx, input.clientKey, 'coupon_batch', erpOpAbandoned);
       const template = await lockTemplate(tx, input.templateId);
       if (!template) throw notFound('券模板不存在');
@@ -942,7 +926,7 @@ export async function createBatch(deps: Deps, raw: unknown, ctx: OpContext): Pro
       if (!template.active) throw unprocessable('TEMPLATE_INACTIVE', `券「${template.name}」已停用，不能再发`);
       if (template.levels.length) throw unprocessable('COUPON_LEVEL', `券「${template.name}」限定了会员等级，无记名券不能用；请另建不限等级的模板`);
       const at = ctx.at ?? new Date();
-      const date = await issueDate(tx, deps, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       const done = (await writeIssue(tx, { kind: 'batch', template, memberId: null, quantity: input.quantity, reason: input.note, clientKey: input.clientKey, staffId: ctx.actor.id, at, date }))!;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
@@ -953,16 +937,9 @@ export async function createBatch(deps: Deps, raw: unknown, ctx: OpContext): Pro
         ip: ctx.ip,
         businessDate: date,
       });
-      return done.issueId;
+      return { id: done.issueId, replayed: false };
     });
-    return { id, replayed: false };
-  } catch (error) {
-    if (isUniqueViolation(error, 'coupon_issues_client_key_key')) {
-      const again = await replayIssue(deps.sql, input.clientKey, expect);
-      if (again) return { id: again.id, replayed: true };
-    }
-    throw error;
-  }
+  return (await find()) ?? replayOnClash(create(), ['coupon_issues_client_key_key'], find);
 }
 
 // ───────────────────────── 作废 ─────────────────────────
@@ -979,7 +956,7 @@ export async function voidCoupon(deps: Deps, id: number, raw: unknown, ctx: OpCo
     if (c.status === 'voided') throw conflict('ALREADY_VOIDED', '这张券已经作废');
     if (c.status === 'used') throw conflict('COUPON_USED', '这张券已经用过了，不能作废；要退回请反结账');
     const at = ctx.at ?? new Date();
-    const date = await issueDate(tx, deps, at);
+    const date = await businessDay(tx, deps.config.timezone, at);
     await tx`UPDATE coupons SET status = 'voided' WHERE id = ${c.id}`;
     await tx`INSERT INTO coupon_events (coupon_id, kind, reason, staff_id, at, business_date) VALUES (${c.id}, 'void', ${reason}, ${ctx.actor.id}, ${at}, ${date})`;
     await writeAudit(tx, {
@@ -994,6 +971,20 @@ export async function voidCoupon(deps: Deps, id: number, raw: unknown, ctx: OpCo
   });
 }
 
+/** 退储值时一起作废随这几笔充值送的、还没用的券（调用方已锁会员一行；id 升序锁券）；返回张数 */
+export async function voidRechargeCoupons(tx: Tx, o: { rechargeIds: readonly number[]; reason: string; staffId: number; at: Date; date: string }): Promise<number> {
+  const rows = await tx<{ id: number }[]>`
+    SELECT c.id FROM coupons c JOIN coupon_issues i ON i.id = c.issue_id
+    WHERE i.recharge_id IN ${tx([...o.rechargeIds])} AND c.status = 'available' ORDER BY c.id FOR UPDATE OF c`;
+  if (!rows.length) return 0;
+  const ids = rows.map((r) => r.id);
+  await tx`UPDATE coupons SET status = 'voided' WHERE id IN ${tx(ids)}`;
+  await tx`
+    INSERT INTO coupon_events (coupon_id, kind, reason, staff_id, at, business_date)
+    SELECT unnest(${ids}::bigint[]), 'void', ${o.reason}, ${o.staffId}, ${o.at}, ${o.date}`;
+  return ids.length;
+}
+
 /** 按批次作废还没用的无记名券（id 升序锁券） */
 export async function voidBatch(deps: Deps, issueId: number, raw: unknown, ctx: OpContext): Promise<void> {
   const { reason } = parse(VoidInput, raw);
@@ -1003,7 +994,7 @@ export async function voidBatch(deps: Deps, issueId: number, raw: unknown, ctx: 
     const rows = await tx<{ id: number }[]>`SELECT id FROM coupons WHERE issue_id = ${issueId} AND status = 'available' ORDER BY id FOR UPDATE`;
     if (!rows.length) throw conflict('NOTHING_TO_VOID', `批次 ${b.issueNo} 没有还没用的券`);
     const at = ctx.at ?? new Date();
-    const date = await issueDate(tx, deps, at);
+    const date = await businessDay(tx, deps.config.timezone, at);
     const ids = rows.map((r) => r.id);
     await tx`UPDATE coupons SET status = 'voided' WHERE id IN ${tx(ids)}`;
     await tx`
@@ -1065,11 +1056,8 @@ export async function createRule(deps: Deps, raw: unknown, ctx: OpContext): Prom
     if (!same) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一条发券规则，请刷新页面后重新填写');
     return Number(p.id);
   };
-  const prior = await replayed(deps.sql);
-  if (prior !== null) return { ruleId: prior, rules: await listRules(deps.sql) };
-  let ruleId: number;
-  try {
-    ruleId = await deps.sql.begin(async (tx) => {
+  const create = () =>
+    deps.sql.begin(async (tx) => {
       // 与「确认作废」串行：已作废的编号整笔拒绝；同一编号的两次提交排队，后到的返回先到的那条
       await assertNotFenced(tx, input.clientKey, 'coupon_rule', erpOpAbandoned);
       const again = await replayed(tx);
@@ -1090,12 +1078,7 @@ export async function createRule(deps: Deps, raw: unknown, ctx: OpContext): Prom
       await writeAudit(tx, { staffId: ctx.actor.id, action: 'coupon_rule_saved', targetType: 'coupon_rule', targetId: row!.id, detail: { created, template: template.name }, ip: ctx.ip });
       return Number(row!.id);
     });
-  } catch (error) {
-    // 同一编号的两次提交同时到：后到的一次撞唯一约束，按先到的那条返回
-    const again = isUniqueViolation(error, 'coupon_rules_client_key_key') ? await replayed(deps.sql) : null;
-    if (again === null) throw error;
-    ruleId = again;
-  }
+  const ruleId = (await replayed(deps.sql)) ?? (await replayOnClash(create(), ['coupon_rules_client_key_key'], () => replayed(deps.sql)));
   return { ruleId, rules: await listRules(deps.sql) };
 }
 
@@ -1294,7 +1277,7 @@ export async function planGifts(db: Db, today: string) {
 
 export function registerCouponRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const today = () => issueDate(sql, deps, new Date());
+  const today = () => businessDay(sql, deps.config.timezone);
   const Range = z.object({ from: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD'), to: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD') });
 
   app.get('/api/coupons/meta', { preHandler: guard('coupon.manage') }, async () => couponMeta(sql));

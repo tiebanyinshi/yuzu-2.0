@@ -11,12 +11,11 @@ import type { DiningAdmin } from '../src/shared/dining';
 import type { DishSheetPreview } from '../src/shared/dish-sheet';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 const station: Record<string, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const admin = async () => (await api<DiningAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body;
 const stationOf = async (name: string) => (await admin()).stations.find((s) => s.name === name)!;
 const save = (name: string, body: Record<string, unknown>) => api<DiningAdmin>(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/stations/${station[name]}`, { name, ...body });

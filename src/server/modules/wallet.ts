@@ -13,11 +13,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { bonusExpiryAt, businessDateOf } from '@shared/business-date';
 import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
-import { MANUAL_CONSUME_SELF_LIMIT_CENTS, splitDeduction, type DeductionRule } from '@shared/deduction';
+import { MANUAL_CONSUME_SELF_LIMIT_CENTS, type DeductionResult, type DeductionRule } from '@shared/deduction';
 import { describeHours, PAYMENT_METHODS } from '@shared/labels';
 import { gradeLabel } from '@shared/membership';
 import { formatYuan } from '@shared/money';
 import { can, type Permission } from '@shared/permissions';
+import { splitWallet, type LotPart, type LotSplitResult } from '@shared/wallet-lots';
 import type { ConsumptionDoc, OperationLookup, OperationResult, RechargeDoc, ReversalDoc } from '@shared/types';
 import { isUniqueViolation, type Db, type Sql, type Tx } from '../db';
 import { guard } from '../auth/guard';
@@ -38,6 +39,7 @@ import { assertWithinSpendQuota, spendQuotaOf } from './spend-quota';
 import { spendRuleOf } from '@shared/spend-quota';
 import { lockPaymentShift, openShiftOf } from './shifts';
 import { applyBalance, assertNotMerged, lockMember, nextDocNo, type LockedMember } from './wallet-core';
+import { addWalletLot, lotBalances, openLots, restoreWalletLots, takeFromWalletLots } from './wallet-lots';
 import { hashRequest } from '../lib/idempotency';
 import { ctxOf } from '../lib/context';
 import { setTxTimeouts } from '../lib/tx';
@@ -348,13 +350,26 @@ interface ConsumptionLine {
   amount: number;
 }
 
-/** 写一张消费单：单据、明细、余额流水与赠金批次扣用。调用方已锁会员，并核对过金额与扣款构成 */
+/** 这笔储值扣款的构成：分好批的会员按各批余额算（带 parts），没分的照旧按总额算。调用方已锁会员、到期赠金已作废 */
+async function splitFor(tx: Tx, member: LockedMember, amount: number, rule: DeductionRule, at: Date) {
+  const lots = member.walletLotsAt ? lotBalances(await openLots(tx, member.id, at)) : null;
+  const split: DeductionResult | LotSplitResult = splitWallet(amount, { principal: member.principalBalance, bonus: member.bonusBalance, lots }, rule);
+  return { lots, split };
+}
+
+/** 余额不足的后半句：有正在办退款、锁着不能花的写明 */
+const heldText = (split: DeductionResult | LotSplitResult) => (!split.ok && 'held' in split && split.held > 0 ? `（另有 ${formatYuan(split.held)} 正在办退款、锁着不能用）` : '');
+
+/** 写一张消费单：单据、明细、余额流水、储值批次与赠金批次扣用。调用方已锁会员，并核对过金额与扣款构成 */
 async function insertConsumption(
   tx: Tx,
   member: LockedMember,
   o: {
     total: number;
-    split: { principal: number; bonus: number };
+    /** parts：分好批的会员从每一批各扣多少 */
+    split: { principal: number; bonus: number; parts?: LotPart[] };
+    /** 这笔享受的会员折扣省了多少（分） */
+    discountSaved: number;
     rule: DeductionRule;
     lines: ConsumptionLine[];
     note: string;
@@ -369,9 +384,9 @@ async function insertConsumption(
   const docNo = await nextDocNo(tx, 'consume', o.businessDate);
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO consumptions (doc_no, member_id, total_amount, principal_amount, bonus_amount, deduction_rule,
-                              note, business_date, operator_id, created_at, over_limit_approved_by, checkout_id)
+                              note, business_date, operator_id, created_at, over_limit_approved_by, checkout_id, discount_saved)
     VALUES (${docNo}, ${member.id}, ${o.total}, ${o.split.principal}, ${o.split.bonus}, ${o.rule},
-            ${o.note}, ${o.businessDate}, ${o.operatorId}, ${o.at}, ${o.overLimitApproverId}, ${o.checkoutId})
+            ${o.note}, ${o.businessDate}, ${o.operatorId}, ${o.at}, ${o.overLimitApproverId}, ${o.checkoutId}, ${o.discountSaved})
     RETURNING id`;
   const id = row!.id;
   for (const l of o.lines) {
@@ -392,8 +407,13 @@ async function insertConsumption(
       at: o.at,
     },
   );
-  // 扣用的赠金先用最早到期的批次
-  await takeFromLots(tx, { memberId: member.id, consumptionId: id, amount: o.split.bonus, at: o.at });
+  // 扣用的赠金先用最早到期的批次；分好批的会员逐批扣这一批自己的赠金
+  if (o.split.parts) {
+    await takeFromWalletLots(tx, { memberId: member.id, consumptionId: id, parts: o.split.parts, at: o.at });
+    for (const p of o.split.parts) await takeFromLots(tx, { memberId: member.id, consumptionId: id, amount: p.bonus, at: o.at, walletLotId: p.lotId });
+  } else {
+    await takeFromLots(tx, { memberId: member.id, consumptionId: id, amount: o.split.bonus, at: o.at });
+  }
   // 会员体系 v2：周期净储值消费到 30% / 60% 升享阶 / 尊阶，补充期内到 60% 当场保级
   await onStoredValueSpend(tx, { memberId: member.id, consumptionId: id, today: o.businessDate });
   return { id, docNo };
@@ -431,7 +451,9 @@ async function insertReversal(
       at: o.at,
     },
   );
-  await restoreToLots(tx, { memberId: member.id, consumptionId: c.id, reversalId: id, amount: c.bonusAmount, at: o.at });
+  // 分好批的会员：先核对原来的批能不能回（退过款的、锁着的拒绝，整笔回滚），再各批补回
+  const { carryLotId } = await restoreWalletLots(tx, member, { consumptionId: c.id, reversalId: id, at: o.at });
+  await restoreToLots(tx, { memberId: member.id, consumptionId: c.id, reversalId: id, amount: c.bonusAmount, at: o.at, carryLotId });
   await expireDueLots(tx, deps, restored, o.at, id);
   return { id, docNo };
 }
@@ -452,6 +474,8 @@ export async function consumeForCheckout(
     expectedSplit: { principal: number; bonus: number };
     checkoutId: number;
     checkoutNo: string;
+    /** 这张结账单的会员折扣里，按「储值付的 ÷ 折后应付」分给这笔的（discountShare） */
+    discountSaved: number;
     tagCodes: string[];
     /** 桌台结账（餐饮第二步）：桌号；手牌结账不带 */
     tables?: string[];
@@ -470,10 +494,9 @@ export async function consumeForCheckout(
   }
   // 充值当日的储值消费比例（8.0.4 需求表 04，HY01–HY02）：超过剩余额度直接拒绝并显示剩余额度，其余请用别的方式付
   assertWithinSpendQuota(await spendQuotaOf(tx, member.id, o.businessDate, spendRuleOf(settings)), o.amount, member.name);
-  const balance = { principal: member.principalBalance, bonus: member.bonusBalance };
-  const split = splitDeduction(o.amount, balance, settings.deductionRule);
+  const { split } = await splitFor(tx, member, o.amount, settings.deductionRule, o.at);
   if (!split.ok) {
-    throw unprocessable('INSUFFICIENT_BALANCE', `会员「${member.name}」余额不足，还差 ${formatYuan(split.shortfall)}`, {
+    throw unprocessable('INSUFFICIENT_BALANCE', `会员「${member.name}」余额不足，还差 ${formatYuan(split.shortfall)}${heldText(split)}`, {
       memberId: member.id,
       available: split.available,
       shortfall: split.shortfall,
@@ -484,7 +507,7 @@ export async function consumeForCheckout(
       memberId: member.id,
       split: { principal: split.principal, bonus: split.bonus },
       rule: settings.deductionRule,
-      balance,
+      balance: { principal: member.principalBalance, bonus: member.bonusBalance },
     });
   }
   const name = o.tables?.length ? `餐饮结账 ${o.checkoutNo}` : `手牌结账 ${o.checkoutNo}`;
@@ -492,6 +515,7 @@ export async function consumeForCheckout(
   const { id, docNo } = await insertConsumption(tx, member, {
     total: o.amount,
     split,
+    discountSaved: o.discountSaved,
     rule: settings.deductionRule,
     lines: [{ itemId: null, name, tier: null, unitPrice: o.amount, quantity: 1, amount: o.amount }],
     note,
@@ -516,12 +540,24 @@ export async function consumeForCheckout(
 /**
  * 手牌押金从会员储值扣（8.2.1，docs/V8221_CASHIER.md 第 5 节）：在收押金的事务里调用（来访之后锁会员）。
  * 生成一张标准消费单（明细为「手牌押金 YJ…」，不指向结账单）与余额流水；退押金时用 reverseForCheckout 按原单撤销、退回原卡。
- * 单笔上限、充值当日的储值额度、扣款规则与结账用储值相同；页面确认时看到的扣款构成不一致时拒绝
+ * 单笔上限、充值当日的储值额度、扣款规则与结账用储值相同；页面确认时看到的扣款构成不一致时拒绝。
+ * leave：团员结账离场时刷会员卡付的（CX103）——这张消费单最后由团队的结账单直接认，不退回再扣；消费单写了就不能改，
+ * 所以名字、备注、享受的会员折扣这时就写准
  */
 export async function consumeForDeposit(
   tx: Tx,
   deps: Deps,
-  o: { memberId: number; amount: number; expectedSplit: { principal: number; bonus: number }; depositNo: string; tagCode: string; businessDate: string; ctx: OpContext; at: Date },
+  o: {
+    memberId: number;
+    amount: number;
+    expectedSplit: { principal: number; bonus: number };
+    depositNo: string;
+    tagCode: string;
+    businessDate: string;
+    ctx: OpContext;
+    at: Date;
+    leave?: { discountSaved: number };
+  },
 ): Promise<{ consumptionId: number; docNo: string; split: { principal: number; bonus: number } }> {
   const settings = await loadSettings(tx);
   const member = await expireDueLots(tx, deps, await lockMember(tx, o.memberId), o.at);
@@ -530,9 +566,13 @@ export async function consumeForDeposit(
     throw unprocessable('OVER_LIMIT', `押金 ${formatYuan(o.amount)} 超过单笔消费上限 ${formatYuan(settings.maxConsumeCents)}，请改用其他方式`, { limit: settings.maxConsumeCents });
   }
   assertWithinSpendQuota(await spendQuotaOf(tx, member.id, o.businessDate, spendRuleOf(settings)), o.amount, member.name);
-  const split = splitDeduction(o.amount, { principal: member.principalBalance, bonus: member.bonusBalance }, settings.deductionRule);
+  const { split } = await splitFor(tx, member, o.amount, settings.deductionRule, o.at);
   if (!split.ok) {
-    throw unprocessable('INSUFFICIENT_BALANCE', `会员「${member.name}」余额不足，还差 ${formatYuan(split.shortfall)}`, { memberId: member.id, available: split.available, shortfall: split.shortfall });
+    throw unprocessable('INSUFFICIENT_BALANCE', `会员「${member.name}」余额不足，还差 ${formatYuan(split.shortfall)}${heldText(split)}`, {
+      memberId: member.id,
+      available: split.available,
+      shortfall: split.shortfall,
+    });
   }
   if (o.expectedSplit.principal !== split.principal || o.expectedSplit.bonus !== split.bonus) {
     throw conflict('SPLIT_CHANGED', `会员「${member.name}」的余额或扣款规则刚刚有变化，本金 / 赠金的扣款构成与确认时不同，请重新核对`, {
@@ -540,13 +580,14 @@ export async function consumeForDeposit(
       split: { principal: split.principal, bonus: split.bonus },
     });
   }
-  const name = `手牌押金 ${o.depositNo}`;
+  const name = `${o.leave ? '团员结账' : '手牌押金'} ${o.depositNo}`;
   const { id, docNo } = await insertConsumption(tx, member, {
     total: o.amount,
     split,
+    discountSaved: o.leave?.discountSaved ?? 0,
     rule: settings.deductionRule,
     lines: [{ itemId: null, name, tier: null, unitPrice: o.amount, quantity: 1, amount: o.amount }],
-    note: `手牌 ${o.tagCode} 押金 ${o.depositNo}（退押金时原样退回）`,
+    note: o.leave ? `手牌 ${o.tagCode} 团员结账 ${o.depositNo}（团队一起结账时转到结账单）` : `手牌 ${o.tagCode} 押金 ${o.depositNo}（退押金时原样退回）`,
     businessDate: o.businessDate,
     operatorId: o.ctx.actor.id,
     at: o.at,
@@ -688,7 +729,8 @@ export async function recharge(deps: Deps, raw: RechargeInputData, ctx: OpContex
         at,
       },
     );
-    await addRechargeLot(tx, { memberId: member.id, rechargeId: id, amount: input.bonusAmount, expiresAt: bonusExpiresAt, at });
+    const walletLotId = await addWalletLot(tx, member, { rechargeId: id, principal: input.paidAmount, bonus: input.bonusAmount, at });
+    await addRechargeLot(tx, { memberId: member.id, rechargeId: id, amount: input.bonusAmount, expiresAt: bonusExpiresAt, at, walletLotId });
     // 升档：进新档的初阶，会籍周期从今天起算（会员体系 v2）
     await applyRechargeGrade(tx, grade, { memberId: member.id, rechargeId: id, today: businessDate });
     // 充值赠券与升级礼（v0.7.20）：套餐上挂的券；这笔充值升档时，新达到的每一档发升级礼
@@ -771,9 +813,9 @@ export async function consume(deps: Deps, raw: ConsumeInputData, ctx: OpContext)
     if (input.expectedBalance && (input.expectedBalance.principal !== balance.principal || input.expectedBalance.bonus !== balance.bonus)) {
       throw conflict('BALANCE_CHANGED', '会员余额刚刚发生变化，请核对最新余额后重新确认', { balance });
     }
-    const split = splitDeduction(total, balance, settings.deductionRule);
+    const { split, lots } = await splitFor(tx, member, total, settings.deductionRule, at);
     if (!split.ok) {
-      throw unprocessable('INSUFFICIENT_BALANCE', `余额不足，还差 ¥${(split.shortfall / 100).toFixed(2)}`, {
+      throw unprocessable('INSUFFICIENT_BALANCE', `余额不足，还差 ¥${(split.shortfall / 100).toFixed(2)}${heldText(split)}`, {
         available: split.available,
         shortfall: split.shortfall,
         total,
@@ -783,7 +825,7 @@ export async function consume(deps: Deps, raw: ConsumeInputData, ctx: OpContext)
       throw conflict('SPLIT_CHANGED', '扣款规则刚刚有调整，本金 / 赠金的扣款构成与确认时不同，请重新核对', {
         split: { principal: split.principal, bonus: split.bonus },
         rule: settings.deductionRule,
-        balance,
+        balance: { ...balance, ...(lots ? { lots } : {}) },
       });
     }
     const businessDate = businessDateOf(at, deps.config.timezone, settings.businessDayStartHour);
@@ -803,6 +845,8 @@ export async function consume(deps: Deps, raw: ConsumeInputData, ctx: OpContext)
     const { id, docNo } = await insertConsumption(tx, member, {
       total,
       split,
+      // 会员工作台直接扣款按价格档收，没有会员折扣
+      discountSaved: 0,
       rule: settings.deductionRule,
       lines,
       note: input.note,

@@ -19,9 +19,10 @@ import { autoDirtyDue, newRoomFeeUsed } from '@shared/room-center-rules';
 import type { Sql, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
-import { currentStoreId, forEachStore } from '../lib/store-context';
+import { currentStoreId } from '../lib/store-context';
+import { sumStores } from '../lib/store-sweep';
 import { eachIsolated } from '../lib/throttle';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { businessDate } from './frontdesk';
 import { lockVisits } from './frontdesk';
 import { autoDirtyLastEnd, bumpRoomVersion, loadRoomFacts, logRoomEvent, statusOfFacts, type RoomFacts } from './room-center-core';
@@ -86,8 +87,7 @@ export async function settleAutoDirty(deps: Pick<Deps, 'sql' | 'config'>, at = n
 /** 到点的一间：锁住以后按锁里的事实再核对一遍（这一分钟里前台可能已经退房、续了钟、加了人），还满足才退房 */
 async function autoCheckout(deps: Pick<Deps, 'sql' | 'config'>, spaceId: number, at: Date, today: string, minutes: number): Promise<number> {
   const db = deps.sql as Sql;
-  return db.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(db, async (tx) => {
     const x = roomOf(await openRooms(tx, today, [spaceId]), spaceId);
     if (x.kind !== 'service' || !x.st.inUse) return 0;
     const lastEnd = autoDirtyLastEnd(x.room, true);
@@ -120,10 +120,7 @@ async function autoCheckout(deps: Pick<Deps, 'sql' | 'config'>, spaceId: number,
       const reg = guests.find((g) => Number(g.visit.id) === fee.visitId)!;
       const charged = await chargeRoomEndFeeTx(tx, fee, {
         registrationId: Number(reg.registration!.id),
-        spaceId,
-        label: x.label,
-        businessType: x.room.space.businessType,
-        code: x.room.space.code,
+        x,
         billId: Number(payer.billId),
         key: randomUUID(),
         at,
@@ -168,10 +165,4 @@ async function autoCheckout(deps: Pick<Deps, 'sql' | 'config'>, spaceId: number,
 }
 
 /** 每分钟的任务：各店一遍 */
-export async function sweepAutoDirty(deps: Pick<Deps, 'sql' | 'config'>, at = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql as Sql, async () => {
-    n += await settleAutoDirty(deps, at);
-  });
-  return n;
-}
+export const sweepAutoDirty = (deps: Pick<Deps, 'sql' | 'config'>, at = new Date()) => sumStores(deps.sql, () => settleAutoDirty(deps, at));

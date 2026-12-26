@@ -3,22 +3,14 @@
 //   · 老账号的旧岗位、职责照旧（选岗之前权限不变）；新建的账号默认不用选；岗位只能写认识的格式；再跑一次迁移什么都不做。
 
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsBefore, TEST_DB } from './helpers';
+import { migrationsBefore, upgradeSql } from './helpers';
 import { resetPublicSchema } from './test-db';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const MINE = '194_positions.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 async function schemaBefore194() {
   await resetPublicSchema(sql);

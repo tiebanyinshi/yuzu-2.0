@@ -12,10 +12,10 @@ import { z } from 'zod';
 import { MAX_TABLE_ACTION_REASON, type TableActionResult, type TableState } from '@shared/dining-v8115';
 import type { Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk';
@@ -93,13 +93,11 @@ export async function closeRoomSession(deps: Deps, sessionId: number, raw: unkno
     if (!other) await markTablesDirty(tx, [s.tableId], at);
     const date = await businessDate(tx, deps, at);
     const eventId = await insertEvent(tx, { tableId: s.tableId, kind: 'room_close', sessionId: s.id }, { key: clientKey, actorId: ctx.actor.id, date, at });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_room_close',
       targetType: 'table_session',
       targetId: s.id,
       detail: { sessionNo: s.sessionNo, table: s.tableName },
-      ip: ctx.ip,
       businessDate: date,
     });
     return eventId;
@@ -127,13 +125,11 @@ export async function reopenRoomSession(deps: Deps, sessionId: number, raw: unkn
     await tx`UPDATE dining_tables SET state = 'available', state_since = ${at}, updated_at = now() WHERE id = ${s.tableId} AND state = 'dirty'`;
     const date = await businessDate(tx, deps, at);
     const eventId = await insertEvent(tx, { tableId: s.tableId, kind: 'room_reopen', sessionId: s.id, reason: input.reason }, { key: input.clientKey, actorId: ctx.actor.id, date, at });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_room_reopen',
       targetType: 'table_session',
       targetId: s.id,
       detail: { sessionNo: s.sessionNo, table: s.tableName, reason: input.reason, wasDirty: s.tableState === 'dirty' },
-      ip: ctx.ip,
       businessDate: date,
     });
     return eventId;

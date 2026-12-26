@@ -1299,27 +1299,26 @@ export function EmenuPage() {
                   setOverlay({ kind: 'pending' });
                   return;
                 }
+                const order = {
+                  clientKey: uuid(),
+                  tableName: next.tableName,
+                  guests: next.guests,
+                  // 8.1.17：做法、加料挂在哪一行主菜上（主菜在前，下标）；都没有的与以前一样
+                  lines: cart.map((l) => ({
+                    itemId: l.itemId,
+                    quantity: l.quantity,
+                    ...(l.methods?.length ? { methods: l.methods } : {}),
+                    ...(l.addonOf ? { addonOf: cart.findIndex((x) => cartKey(x) === l.addonOf) } : {}),
+                    ...(l.swaps?.length ? { swaps: l.swaps } : {}),
+                  })),
+                  avoid: remark.avoid,
+                  serve: remark.serve,
+                  customNote: remark.custom.trim(),
+                  expectedTotal: overlay.total,
+                };
                 if (offlineMode && next.visitId === 0) {
                   const placedAt = new Date().toISOString();
-                  const queuedBody: EmenuOrderBody = {
-                    clientKey: uuid(),
-                    visitId: 0,
-                    tagCode: '',
-                    tableName: next.tableName,
-                    guests: next.guests,
-                    lines: cart.map((l) => ({
-                      itemId: l.itemId,
-                      quantity: l.quantity,
-                      ...(l.methods?.length ? { methods: l.methods } : {}),
-                      ...(l.addonOf ? { addonOf: cart.findIndex((x) => cartKey(x) === l.addonOf) } : {}),
-                      ...(l.swaps?.length ? { swaps: l.swaps } : {}),
-                    })),
-                    avoid: remark.avoid,
-                    serve: remark.serve,
-                    customNote: remark.custom.trim(),
-                    expectedTotal: overlay.total,
-                    queuedAt: placedAt,
-                  };
+                  const queuedBody: EmenuOrderBody = { ...order, visitId: 0, tagCode: '', queuedAt: placedAt };
                   if (!enqueueOrder({ key: queuedBody.clientKey, body: queuedBody, quantity: count, createdAt: placedAt, staffId: staff.id, storeId: store.id })) {
                     setOpNote({ error: both((t) => t.queueFailed) });
                     return;
@@ -1337,23 +1336,9 @@ export function EmenuPage() {
                   return;
                 }
                 const body: EmenuOrderBody = {
-                  clientKey: uuid(),
+                  ...order,
                   visitId: next.visitId,
                   tagCode: next.tagCode,
-                  tableName: next.tableName,
-                  guests: next.guests,
-                  // 8.1.17：做法、加料挂在哪一行主菜上（主菜在前，下标）；都没有的与以前一样
-                  lines: cart.map((l) => ({
-                    itemId: l.itemId,
-                    quantity: l.quantity,
-                    ...(l.methods?.length ? { methods: l.methods } : {}),
-                    ...(l.addonOf ? { addonOf: cart.findIndex((x) => cartKey(x) === l.addonOf) } : {}),
-                    ...(l.swaps?.length ? { swaps: l.swaps } : {}),
-                  })),
-                  avoid: remark.avoid,
-                  serve: remark.serve,
-                  customNote: remark.custom.trim(),
-                  expectedTotal: overlay.total,
                   // 只填桌号的：核对桌号时门店系统答的时刻（#332）；结果待确认原样重提也带着它
                   ...(next.visitId === 0 && next.seenAt ? { seenAt: next.seenAt, tableRevision: next.tableRevision } : {}),
                   // 平板开台（第 E3 批）：服务员选的菜单、交给客人的那一刻

@@ -13,6 +13,7 @@ import { hkdDue, hkdWorth } from '../src/shared/cashier-v8230';
 import { sweepCashierRequests } from '../src/server/modules/frontdesk/cashier-requests';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -22,11 +23,7 @@ let tagNo = 0;
 const RATE = 920_000; // 1 港元 = 0.92 人民币
 
 const sale = async (payments: (total: number) => Record<string, unknown>[], cookie = ctx.clerk) => {
-  tagNo += 1;
-  const code = `H${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id } = await checkinTag(ctx, seqTag('H', ++tagNo), {}, { cookie });
   const pre = (await api(ctx.app, cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${id}`)).body;
   const c = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [id], expectedTotal: pre.totalAmount, payments: payments(pre.totalAmount) });
   return { res: c, total: pre.totalAmount as number, visitId: id };

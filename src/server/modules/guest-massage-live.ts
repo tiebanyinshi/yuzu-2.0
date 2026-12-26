@@ -4,35 +4,21 @@
 //      换技师、排班/班次变更或项目改价发生时，通过短延时双脉冲合并唤醒（+60ms 与 +260ms，确保事务提交后立即可见且不风暴），
 //      实现 ≤ 0.5 秒自动实时刷新，无需人工刷新；跨进程或 10 分钟开班窗口边界由每 400ms 轻量指纹兜底。
 
+import { waiterSet } from '../lib/waiters';
+
 export const GUEST_MASSAGE_LIVE_RECHECK_MS = 2_000;
 export const GUEST_MASSAGE_CATALOG_RECHECK_MS = 2_000;
 
-const waiters = new Set<() => void>();
-const catalogWaiters = new Set<() => void>();
+const orders = waiterSet();
+const catalog = waiterSet();
 let pulseFast: ReturnType<typeof setTimeout> | null = null;
 let pulseAfter: ReturnType<typeof setTimeout> | null = null;
 
 /** 对客按摩订单有变化（新单、加钟、确认、已排房、取消）：立即叫醒所有等待中的康美长轮询 */
-export function wakeGuestMassageWatchers(): void {
-  for (const wake of waiters) wake();
-}
+export const wakeGuestMassageWatchers = orders.wake;
 
 /** 等到康美侧订单被叫醒，或 ms 毫秒超时（先到先返） */
-export function waitForGuestMassageChange(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      waiters.delete(done);
-      resolve();
-    };
-    const timer = setTimeout(done, Math.max(0, ms));
-    waiters.add(done);
-  });
-}
-
-function flushCatalogWaiters(): void {
-  for (const wake of catalogWaiters) wake();
-}
+export const waitForGuestMassageChange = orders.wait;
 
 /**
  * 钟房技师状态/上下钟/班次排班/项目价格有变化：立即排定合并双脉冲唤醒（60ms + 260ms），
@@ -42,28 +28,18 @@ export function wakeGuestMassageCatalogWatchers(): void {
   if (!pulseFast) {
     pulseFast = setTimeout(() => {
       pulseFast = null;
-      flushCatalogWaiters();
+      catalog.wake();
     }, 60);
     pulseFast.unref?.();
   }
   if (!pulseAfter) {
     pulseAfter = setTimeout(() => {
       pulseAfter = null;
-      flushCatalogWaiters();
+      catalog.wake();
     }, 260);
     pulseAfter.unref?.();
   }
 }
 
 /** 等到钟房技师/价目目录被叫醒，或 ms 毫秒超时（先到先返） */
-export function waitForGuestMassageCatalogChange(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      catalogWaiters.delete(done);
-      resolve();
-    };
-    const timer = setTimeout(done, Math.max(0, ms));
-    catalogWaiters.add(done);
-  });
-}
+export const waitForGuestMassageCatalogChange = catalog.wait;

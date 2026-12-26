@@ -11,6 +11,7 @@ import { test } from './steps';
 import { TANGQI_ITEMS } from '@shared/tangqi-items';
 import { sweepPrepOverdue } from '../src/server/modules/clockroom-prep';
 import { api, setup, type TestContext } from './helpers';
+import { addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let pool = 0; // 搓背：40 分钟，没设准备分钟
@@ -63,9 +64,7 @@ beforeAll(async () => {
   pool = await add({ name: '泡池搓背', category: '助浴', durationMinutes: 40, clockKind: 'single', price: 8800 });
   quick = await add({ name: '泡池修脚', category: '足疗采耳', durationMinutes: 30, prepMinutes: 5, price: 6800 });
   for (const no of ['71', '72']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of ['71', '72']) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -347,9 +346,7 @@ describe('按正式表核对（第 3 批）', () => {
   it('已有的改分类、时长、钟型，价格不动；没有的按正式表价格新建；缺数据的不处理；摘要对不上拒绝；同一编号原样重提不重复建', async () => {
     const swedish = TANGQI_ITEMS.find((o) => o.name === '瑞典式深度舒压SPA')!;
     // 系统里已有、名称多了空格、分类时长不对、没标需要技师、价格是店里的
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '瑞典式 深度舒压SPA', category: '按摩', durationMinutes: 60, prices: { professional: 50000, premium: 60000 } });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    const id = r.body.items.find((i: { name: string }) => i.name === '瑞典式 深度舒压SPA').id as number;
+    const id = await addItem(ctx, { name: '瑞典式 深度舒压SPA', category: '按摩', durationMinutes: 60, prices: { professional: 50000, premium: 60000 } });
 
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/admin/catalog/official')).status).toBe(403);
     const p = await plan();

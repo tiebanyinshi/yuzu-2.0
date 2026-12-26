@@ -7,17 +7,12 @@ import { test } from './steps';
 import { DEFAULT_MEAL_PERIODS } from '../src/shared/dining-meals';
 import type { KitchenHeadcount } from '../src/shared/kitchen-overview';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 
-const checkin = async () => {
-  tagNo += 1;
-  const tagCode = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, tagCode };
-};
+const checkin = () => checkinTag(ctx, seqTag('K', ++tagNo));
 /** 照餐厅入口：先刷牌预览，再带上看到的客人与收费登记 */
 const enter = async (g: { id: number; tagCode: string }) => {
   const pv = (await api(ctx.app, ctx.clerk, 'GET', `/api/dining/meal-entries/preview?tag=${g.tagCode}`)).body as { period: { key: string; price: number }; kind: string };

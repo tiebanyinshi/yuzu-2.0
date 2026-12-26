@@ -10,6 +10,8 @@ import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintFrame, stamp } from './PrintFrame';
 import {
+  pair,
+  slipTimeOnly,
   TouchillBrandHead,
   TouchillCallout,
   TouchillChip,
@@ -19,7 +21,6 @@ import {
   TouchillMetaList,
   TouchillSignRow,
   TouchillStripeBanner,
-  slipTimeOnly,
 } from './TouchillSlip';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -69,16 +70,8 @@ export function RoomWaitPrintPage() {
             <TouchillMetaList
               rows={[
                 {
-                  left: (
-                    <>
-                      预约项目：<b>{d.itemName}</b>
-                    </>
-                  ),
-                  right: tierText ? (
-                    <>
-                      档次：<b>{tierText}</b>
-                    </>
-                  ) : undefined,
+                  left: pair('预约项目：', d.itemName),
+                  right: tierText ? pair('档次：', tierText) : undefined,
                 },
                 {
                   left: (
@@ -86,11 +79,7 @@ export function RoomWaitPrintPage() {
                       取号：<b>{slipTimeOnly(d.createdAt, session.timezone)}</b>（已等 {d.waitedMinutes} 分）
                     </>
                   ),
-                  right: d.heldAt ? (
-                    <>
-                      留房：<b>{slipTimeOnly(d.heldAt, session.timezone)}</b>
-                    </>
-                  ) : undefined,
+                  right: d.heldAt ? pair('留房：', slipTimeOnly(d.heldAt, session.timezone)) : undefined,
                 },
               ]}
             />
@@ -123,40 +112,16 @@ export function RoomWaitPrintPage() {
             <TouchillMetaList
               rows={[
                 {
-                  left: (
-                    <>
-                      目标房型：<b>{d.targetCategoryName}</b>
-                    </>
-                  ),
-                  right: (
-                    <>
-                      取号：<b>{slipTimeOnly(d.createdAt, session.timezone)}</b>
-                    </>
-                  ),
+                  left: pair('目标房型：', d.targetCategoryName),
+                  right: pair('取号：', slipTimeOnly(d.createdAt, session.timezone)),
                 },
                 {
-                  left: (
-                    <>
-                      意向项目：<b>{d.itemName}</b>
-                    </>
-                  ),
-                  right: tierText ? (
-                    <>
-                      档次：<b>{tierText}</b>
-                    </>
-                  ) : undefined,
+                  left: pair('意向项目：', d.itemName),
+                  right: tierText ? pair('档次：', tierText) : undefined,
                 },
                 {
-                  left: (
-                    <>
-                      排队队列：<b>{priorityLabel}</b>
-                    </>
-                  ),
-                  right: (
-                    <>
-                      编号：<b className="font-mono">{d.waitNo}</b>
-                    </>
-                  ),
+                  left: pair('排队队列：', priorityLabel),
+                  right: pair('编号：', d.waitNo, 'mono'),
                 },
               ]}
             />

@@ -6,13 +6,15 @@
 import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type { Supplier } from '@shared/inventory';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Input, Notice } from '../../components/ui';
 import { useInvalidateInventory, useSuppliers } from './queries';
+import { DialogActions, TextField } from './formParts';
+import { useRun } from './useRun';
 
 const STATUS: Record<Supplier['bankStatus'], { label: string; tone: 'neutral' | 'yuzu' | 'pine' }> = {
   none: { label: '没有收款账户', tone: 'neutral' },
@@ -31,8 +33,9 @@ export function SupplierBankSection({ supplier }: { supplier: Supplier }) {
   const manage = can('payable.manage');
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ bankPayee: '', bankName: '', bankAccount: '' });
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { run, busy: saving, error, setError } = useRun();
+  const { run: check, busy: verifying } = useRun({ toastErrors: true });
+  const busy = saving || verifying;
   const st = STATUS[s.bankStatus];
   // 改的人自己不能复核（店主除外）
   const selfChanged = s.bankChangedBy !== null && s.bankChangedBy === me.id && me.role !== 'owner';
@@ -42,32 +45,19 @@ export function SupplierBankSection({ supplier }: { supplier: Supplier }) {
     setError(null);
     setEditing(true);
   };
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       await api.put(`/api/inventory/suppliers/${s.id}/bank`, { bankPayee: form.bankPayee.trim(), bankName: form.bankName.trim(), bankAccount: form.bankAccount.trim() });
       await invalidate();
       toast({ tone: 'success', title: me.role === 'owner' ? '收款账户已保存' : '收款账户已保存，等另一位应付或店主复核' });
       setEditing(false);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const verify = async () => {
-    setBusy(true);
-    try {
+    });
+  const verify = () =>
+    check(async () => {
       await api.post(`/api/inventory/suppliers/${s.id}/bank/verify`, { tail: s.bankAccountTail, rowVersion: s.rowVersion });
       await invalidate();
       toast({ tone: 'success', title: '收款账户已复核' });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <div className="space-y-2 border-t border-line pt-3 sm:col-span-3" data-testid="supplier-bank">
@@ -103,24 +93,11 @@ export function SupplierBankSection({ supplier }: { supplier: Supplier }) {
         open={editing}
         onClose={() => setEditing(false)}
         title={`收款账户 · ${s.name}`}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setEditing(false)}>
-              取消
-            </Button>
-            <Button variant="primary" loading={busy} onClick={() => void save()} data-testid="supplier-bank-save">
-              保存
-            </Button>
-          </>
-        }
+        footer={<DialogActions onCancel={() => setEditing(false)} cancelVariant="secondary" keepCancel busy={busy} onConfirm={save} testId="supplier-bank-save" confirmLabel="保存" />}
       >
         <div className="grid gap-3">
-          <Field label="收款户名" htmlFor="sb-payee">
-            <Input id="sb-payee" value={form.bankPayee} maxLength={60} onChange={(e) => setForm({ ...form, bankPayee: e.target.value })} data-testid="s-bank-payee" data-autofocus />
-          </Field>
-          <Field label="收款开户行" htmlFor="sb-bank">
-            <Input id="sb-bank" value={form.bankName} maxLength={60} onChange={(e) => setForm({ ...form, bankName: e.target.value })} data-testid="s-bank-name" />
-          </Field>
+          <TextField label="收款户名" id="sb-payee" value={form.bankPayee} onValue={(v) => setForm({ ...form, bankPayee: v })} maxLength={60} data-testid="s-bank-payee" data-autofocus />
+          <TextField label="收款开户行" id="sb-bank" value={form.bankName} onValue={(v) => setForm({ ...form, bankName: v })} maxLength={60} data-testid="s-bank-name" />
           <Field label="收款账号" htmlFor="sb-account" hint={s.bankAccountTail ? `现在是尾号 ${s.bankAccountTail}；空着不改，要改就整个重填` : '8–32 位数字'}>
             <Input
               id="sb-account"

@@ -18,44 +18,15 @@ import {
   voidKind,
 } from '../src/client/features/frontline/barDeskModel';
 import type { KitchenItem } from '../src/shared/dining';
+import { queuedItem } from './kitchen-fixtures';
 
 const NOW = new Date('2026-12-02T12:00:00+08:00').getTime();
 const minsAgo = (m: number) => new Date(NOW - m * 60_000).toISOString();
 
 let seq = 0;
-function cup(p: Partial<KitchenItem> & Pick<KitchenItem, 'orderNo'>): KitchenItem {
-  seq += 1;
-  return {
-    id: seq,
-    billLineId: seq,
-    visitId: 7,
-    tagCode: 'A8061',
-    zone: 'male',
-    tableSessionId: null,
-    tableName: null,
-    guest: '男宾',
-    itemId: 1,
-    name: '霸气橙子',
-    quantity: 1,
-    note: '',
-    deliverTo: '',
-    parts: [],
-    status: 'queued',
-    stationId: 2,
-    stationName: '水吧',
-    rushCount: 0,
-    createdAt: minsAgo(5),
-    startedAt: null,
-    doneAt: null,
-    servedAt: null,
-    postedByName: '吧台员',
-    visitClosed: false,
-    outlet: 'water',
-    orderNote: '',
-    deliverRoom: '',
-    ...p,
-  };
-}
+/** 水吧刚下单的一杯 */
+const cup = (p: Partial<KitchenItem> & Pick<KitchenItem, 'orderNo'>): KitchenItem =>
+  queuedItem({ id: ++seq, guest: '男宾', itemId: 1, name: '霸气橙子', stationId: 2, stationName: '水吧', createdAt: minsAgo(5), postedByName: '吧台员', outlet: 'water', ...p });
 
 test('吧台：一单一张卡', async ({ step }) => {
   await step('按单号、出品口合成；餐厅的菜、临时项目不在；一单有水吧果吧的分成两张', () => {

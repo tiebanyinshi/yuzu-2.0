@@ -12,13 +12,13 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced } from '../../lib/fences';
 import { loadPaymentRules } from './rules';
 import { hashRequest } from '../../lib/idempotency';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { dateSchema, parse, positiveCents } from '../../lib/validate';
+import { createOnce } from '../../lib/op-keys';
+import { onDuplicate } from '../../lib/duplicate';
 import { PO_ORDERED_STATUSES } from '../contracts/ledger';
-import { erpOpAbandoned } from '../erp-ops';
 import { loadExpenseRules } from '../expenses';
 import { findByNo, ledgerKind, lockInvoiceNo, voidInputInvoice } from '../invoices';
 import { invoiceTypeCertifies } from '@shared/expenses';
@@ -30,16 +30,7 @@ const Reason = z.string('请填写原因').trim().min(2, '请填写原因（至�
 
 // ───────────────────────── 按采购单比对 ─────────────────────────
 
-interface PoAmounts {
-  poId: number;
-  poNo: string;
-  supplierId: number;
-  supplierName: string;
-  contractNo: string | null;
-  poTotalCents: number;
-  receivedCents: number;
-  invoicedCents: number;
-}
+type PoAmounts = Pick<ThreeWayRow, 'poId' | 'poNo' | 'supplierId' | 'supplierName' | 'contractNo' | 'poTotalCents' | 'receivedCents' | 'invoicedCents'>;
 
 async function poAmounts(db: Db, poIds: number[]): Promise<PoAmounts[]> {
   if (poIds.length === 0) return [];
@@ -231,71 +222,51 @@ export async function createInvoice(deps: Deps, raw: unknown, actor: Actor, ip?:
   if (new Set(input.lines.map((l) => l.poId)).size !== input.lines.length) throw badRequest('同一张采购单在一张发票里只能出现一次');
   // 手填的不放进摘要：升级前就在「结果待确认」里的原请求照样对得上
   const requestHash = hashRequest({ ...input, clientKey: undefined, entryMethod: input.entryMethod === 'manual' ? undefined : input.entryMethod });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM supplier_invoices WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张发票，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 先取操作编号的咨询锁（与「确认作废」串行），确认这笔没有被作废
-      await assertNotFenced(tx, input.clientKey, 'supplier_invoice', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      const [sup] = await tx<{ id: number; name: string }[]>`SELECT id, name FROM suppliers WHERE id = ${input.supplierId}`;
-      if (!sup) throw notFound('供应商不存在');
-      // 8.0.2：先按 id 升序锁住选的采购单，锁住以后再核对状态。撤回采购单在采购单的排他锁里核对「没有发票」，
-      // 这里的共享锁（KEY SHARE，只与排他锁冲突，两张发票之间不互相等）让两边串行：不会有发票挂在已撤回的采购单上
-      const pos = await tx<{ id: number; docNo: string; supplierId: number; status: string }[]>`
-        SELECT id, doc_no, supplier_id, status FROM purchase_orders WHERE id IN ${tx(input.lines.map((l) => l.poId))}
-        ORDER BY id FOR KEY SHARE`;
-      for (const l of input.lines) {
-        const po = pos.find((p) => Number(p.id) === l.poId);
-        if (!po) throw unprocessable('PO_NOT_FOUND', '选的采购单不存在，请刷新后重新选');
-        if (Number(po.supplierId) !== input.supplierId) throw unprocessable('PO_SUPPLIER_MISMATCH', `采购单 ${po.docNo} 不是这家供应商的`);
-        if (!(PO_ORDERED_STATUSES as readonly string[]).includes(po.status)) throw unprocessable('PO_NOT_ORDERED', `采购单 ${po.docNo} 还没下单（或已撤回），不能登记发票`);
-      }
-      // 8.0.3：同一个发票号码的登记（三单、报销、台账）串行；在采购单的锁之后取（与报销的锁顺序一致）
-      await lockInvoiceNo(tx, input.invoiceNo);
-      // 在号码锁里核对台账里有没有同一张（Codex 自动审查 84f5fe5）：同一供应商的，或者开票方名称就是这家供应商的
-      // （报销、台账登记时没挂供应商、只写了开票方）。不核对的话同一张发票既报销、又分到采购单走货款付款
-      const issuer = sup.name.trim().toLowerCase();
-      const dup = (await findByNo(tx, input.invoiceNo)).find((c) => c.supplierId === input.supplierId || (c.supplierId === null && c.issuerName.trim().toLowerCase() === issuer));
-      if (dup?.usedBy) {
-        throw conflict('INVOICE_ALREADY_CLAIMED', `发票 ${input.invoiceNo} 已在报销单 ${dup.usedBy} 里报销，不能再分到采购单走货款`, { invoiceId: dup.id });
-      }
-      if (dup) throw conflict('INVOICE_DUPLICATE', `${sup.name}的发票 ${input.invoiceNo} 已经在发票台账里了（登错了先作废原来那张）`, { invoiceId: dup.id });
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO supplier_invoices (invoice_no, supplier_id, invoice_date, total_cents, tax_cents, tax_rate_bp, note, client_key, request_hash, created_by,
-                                       kind, kind_label, source, cert_status, entry_method)
-        VALUES (${input.invoiceNo}, ${input.supplierId}, ${input.invoiceDate}, ${input.totalCents}, ${input.taxCents}, ${input.taxRateBp}, ${input.note},
-                ${input.clientKey}, ${requestHash}, ${actor.id}, ${kind.key}, ${kind.label}, 'three_way', ${invoiceTypeCertifies(kind) ? 'pending' : 'not_required'},
-                ${input.entryMethod})
-        RETURNING id`;
-      const invoiceId = Number(row!.id);
-      for (const l of input.lines) {
-        await tx`INSERT INTO supplier_invoice_lines (invoice_id, purchase_order_id, amount_cents) VALUES (${invoiceId}, ${l.poId}, ${l.amountCents})`;
-      }
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'payment_doc',
-        targetType: 'supplier_invoice',
-        targetId: invoiceId,
-        detail: { op: 'create', invoiceNo: input.invoiceNo, totalCents: input.totalCents },
-        ip,
-      });
-      return { id: invoiceId, replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'supplier_invoices_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
+  return createOnce(deps.sql, 'supplier_invoices', { key: input.clientKey, type: 'supplier_invoice', requestHash }, '该操作编号已用于另一张发票，请刷新页面后重新填写', async (tx) => {
+    const [sup] = await tx<{ id: number; name: string }[]>`SELECT id, name FROM suppliers WHERE id = ${input.supplierId}`;
+    if (!sup) throw notFound('供应商不存在');
+    // 8.0.2：先按 id 升序锁住选的采购单，锁住以后再核对状态。撤回采购单在采购单的排他锁里核对「没有发票」，
+    // 这里的共享锁（KEY SHARE，只与排他锁冲突，两张发票之间不互相等）让两边串行：不会有发票挂在已撤回的采购单上
+    const pos = await tx<{ id: number; docNo: string; supplierId: number; status: string }[]>`
+      SELECT id, doc_no, supplier_id, status FROM purchase_orders WHERE id IN ${tx(input.lines.map((l) => l.poId))}
+      ORDER BY id FOR KEY SHARE`;
+    for (const l of input.lines) {
+      const po = pos.find((p) => Number(p.id) === l.poId);
+      if (!po) throw unprocessable('PO_NOT_FOUND', '选的采购单不存在，请刷新后重新选');
+      if (Number(po.supplierId) !== input.supplierId) throw unprocessable('PO_SUPPLIER_MISMATCH', `采购单 ${po.docNo} 不是这家供应商的`);
+      if (!(PO_ORDERED_STATUSES as readonly string[]).includes(po.status)) throw unprocessable('PO_NOT_ORDERED', `采购单 ${po.docNo} 还没下单（或已撤回），不能登记发票`);
     }
-    if (isUniqueViolation(error, 'supplier_invoices_no')) throw conflict('INVOICE_DUPLICATE', `这家供应商的发票 ${input.invoiceNo} 已经登记过了（登错了先作废原来那张）`);
-    throw error;
-  }
+    // 8.0.3：同一个发票号码的登记（三单、报销、台账）串行；在采购单的锁之后取（与报销的锁顺序一致）
+    await lockInvoiceNo(tx, input.invoiceNo);
+    // 在号码锁里核对台账里有没有同一张（Codex 自动审查 84f5fe5）：同一供应商的，或者开票方名称就是这家供应商的
+    // （报销、台账登记时没挂供应商、只写了开票方）。不核对的话同一张发票既报销、又分到采购单走货款付款
+    const issuer = sup.name.trim().toLowerCase();
+    const dup = (await findByNo(tx, input.invoiceNo)).find((c) => c.supplierId === input.supplierId || (c.supplierId === null && c.issuerName.trim().toLowerCase() === issuer));
+    if (dup?.usedBy) {
+      throw conflict('INVOICE_ALREADY_CLAIMED', `发票 ${input.invoiceNo} 已在报销单 ${dup.usedBy} 里报销，不能再分到采购单走货款`, { invoiceId: dup.id });
+    }
+    if (dup) throw conflict('INVOICE_DUPLICATE', `${sup.name}的发票 ${input.invoiceNo} 已经在发票台账里了（登错了先作废原来那张）`, { invoiceId: dup.id });
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO supplier_invoices (invoice_no, supplier_id, invoice_date, total_cents, tax_cents, tax_rate_bp, note, client_key, request_hash, created_by,
+                                     kind, kind_label, source, cert_status, entry_method)
+      VALUES (${input.invoiceNo}, ${input.supplierId}, ${input.invoiceDate}, ${input.totalCents}, ${input.taxCents}, ${input.taxRateBp}, ${input.note},
+              ${input.clientKey}, ${requestHash}, ${actor.id}, ${kind.key}, ${kind.label}, 'three_way', ${invoiceTypeCertifies(kind) ? 'pending' : 'not_required'},
+              ${input.entryMethod})
+      RETURNING id`;
+    const invoiceId = Number(row!.id);
+    for (const l of input.lines) {
+      await tx`INSERT INTO supplier_invoice_lines (invoice_id, purchase_order_id, amount_cents) VALUES (${invoiceId}, ${l.poId}, ${l.amountCents})`;
+    }
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'payment_doc',
+      targetType: 'supplier_invoice',
+      targetId: invoiceId,
+      detail: { op: 'create', invoiceNo: input.invoiceNo, totalCents: input.totalCents },
+      ip,
+    });
+    return invoiceId;
+  }).catch(onDuplicate({ supplier_invoices_no: () => conflict('INVOICE_DUPLICATE', `这家供应商的发票 ${input.invoiceNo} 已经登记过了（登错了先作废原来那张）`) }));
 }
 
 /** 作废发票（登错了）：写原因；作废以后分到采购单的金额不再算。8.0.3 起与台账同一套：挂在有效报销单上的不能作废 */
@@ -324,8 +295,7 @@ export async function releasePo(deps: Deps, poId: number, raw: unknown, actor: A
     return Number(row.id);
   };
   try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return await withTx(deps.sql, async (tx) => {
       const existing = await find(tx);
       if (existing) return { id: existing, replayed: true };
       const [po] = await tx<{ docNo: string; status: string }[]>`SELECT doc_no, status FROM purchase_orders WHERE id = ${poId} FOR NO KEY UPDATE`;

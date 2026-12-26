@@ -44,7 +44,7 @@ import {
   type PatrolSettings,
   type PatrolSettingsAdmin,
 } from '@shared/patrol';
-import { isUniqueViolation, type Db, type Fragment, type Sql } from '../../db';
+import type { Db, Fragment, Sql } from '../../db';
 import type { AppConfig } from '../../config';
 import type { OpContext } from '../../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -52,7 +52,7 @@ import { assertNotFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { saveRuleSetting } from '../../lib/rule-settings';
 import { writeAudit } from '../../lib/audit';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { daysBetween } from '../../lib/dates';
 import { toCsv } from '../../lib/csv';
@@ -60,6 +60,8 @@ import { erpOpAbandoned } from '../erp-ops';
 import { loadSettings } from '../settings';
 import { loadCanteenSettings } from '../canteen/settings';
 import type { CanteenSessionEmployee } from '../canteen/types';
+import { settingRow } from '../../lib/store-settings';
+import { onDuplicate } from '../../lib/duplicate';
 
 const MINUTE = 60_000;
 
@@ -102,7 +104,7 @@ const roundChangeList = (x: unknown): PatrolRoundChange[] =>
 const MAX_ROUND_CHANGES = 400;
 
 export async function loadPatrolSettings(db: Db): Promise<PatrolSettings> {
-  const [row] = await db<{ value: Record<string, unknown> }[]>`SELECT value FROM settings WHERE key = 'patrol'`;
+  const row = await settingRow<Record<string, unknown>>(db, 'patrol');
   const v = row?.value ?? {};
   const roundChanges = roundChangeList(v.roundChanges);
   return {
@@ -284,29 +286,23 @@ export async function createPatrolPoint(sql: Sql, raw: unknown, ctx: OpContext):
   const input = parse(PointInput, raw);
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest(payload);
-  try {
-    return await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, key, 'patrol_point', erpOpAbandoned);
-      const [existing] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM patrol_points WHERE client_key = ${key}`;
-      if (existing) {
-        if (existing.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的业务，请刷新页面后重新发起');
-        return { point: await getPoint(tx, Number(existing.id)), replayed: true };
-      }
-      const [dup] = await tx`SELECT 1 FROM patrol_points WHERE lower(name) = lower(${input.name}) AND active`;
-      if (dup) throw nameTaken(input.name);
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO patrol_points (name, area, token, sort_order, client_key, request_hash, created_by, updated_by)
-        VALUES (${input.name}, ${input.area}, ${newPatrolToken()}, ${input.sortOrder}, ${key}, ${requestHash}, ${ctx.actor.id}, ${ctx.actor.id})
-        RETURNING id`;
-      const id = Number(row!.id);
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'patrol_point', targetType: 'patrol_point', targetId: id, detail: { op: 'create', name: input.name, area: input.area }, ip: ctx.ip });
-      return { point: await getPoint(tx, id), replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'patrol_points_name_uq')) throw nameTaken(input.name);
-    throw error;
-  }
+  return withTx(sql, async (tx) => {
+    await assertNotFenced(tx, key, 'patrol_point', erpOpAbandoned);
+    const [existing] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM patrol_points WHERE client_key = ${key}`;
+    if (existing) {
+      if (existing.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的业务，请刷新页面后重新发起');
+      return { point: await getPoint(tx, Number(existing.id)), replayed: true };
+    }
+    const [dup] = await tx`SELECT 1 FROM patrol_points WHERE lower(name) = lower(${input.name}) AND active`;
+    if (dup) throw nameTaken(input.name);
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO patrol_points (name, area, token, sort_order, client_key, request_hash, created_by, updated_by)
+      VALUES (${input.name}, ${input.area}, ${newPatrolToken()}, ${input.sortOrder}, ${key}, ${requestHash}, ${ctx.actor.id}, ${ctx.actor.id})
+      RETURNING id`;
+    const id = Number(row!.id);
+    await writeAudit(tx, { staffId: ctx.actor.id, action: 'patrol_point', targetType: 'patrol_point', targetId: id, detail: { op: 'create', name: input.name, area: input.area }, ip: ctx.ip });
+    return { point: await getPoint(tx, id), replayed: false };
+  }).catch(onDuplicate({ patrol_points_name_uq: () => nameTaken(input.name) }));
 }
 
 const PointUpdateInput = z.object({
@@ -321,40 +317,34 @@ const PointUpdateInput = z.object({
 /** 改名称、位置说明、顺序，停用 / 启用（XC9）：只锁场所一行，带版本号 */
 export async function updatePatrolPoint(sql: Sql, id: number, raw: unknown, ctx: OpContext): Promise<PointRow> {
   const input = parse(PointUpdateInput, raw);
-  try {
-    return await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const [p] = await tx<{ name: string; area: string; sortOrder: number; active: boolean; version: number }[]>`
-        SELECT name, area, sort_order, active, version FROM patrol_points WHERE id = ${id} FOR UPDATE`;
-      if (!p) throw notFound('没有这个场所');
-      if (p.version !== input.version) throw conflict('PATROL_POINT_CHANGED', '这个场所刚被别人改过（或换过码），请刷新看一下最新的再改');
-      if (input.active) {
-        const [dup] = await tx`SELECT 1 FROM patrol_points WHERE lower(name) = lower(${input.name}) AND active AND id <> ${id}`;
-        if (dup) throw nameTaken(input.name);
-      }
-      await tx`
+  return withTx(sql, async (tx) => {
+    const [p] = await tx<{ name: string; area: string; sortOrder: number; active: boolean; version: number }[]>`
+      SELECT name, area, sort_order, active, version FROM patrol_points WHERE id = ${id} FOR UPDATE`;
+    if (!p) throw notFound('没有这个场所');
+    if (p.version !== input.version) throw conflict('PATROL_POINT_CHANGED', '这个场所刚被别人改过（或换过码），请刷新看一下最新的再改');
+    if (input.active) {
+      const [dup] = await tx`SELECT 1 FROM patrol_points WHERE lower(name) = lower(${input.name}) AND active AND id <> ${id}`;
+      if (dup) throw nameTaken(input.name);
+    }
+    await tx`
         UPDATE patrol_points SET name = ${input.name}, area = ${input.area}, sort_order = ${input.sortOrder}, active = ${input.active},
                version = version + 1, updated_by = ${ctx.actor.id}, updated_at = now()
         WHERE id = ${id}`;
-      const op = p.active !== input.active ? (input.active ? 'enable' : 'disable') : 'update';
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'patrol_point',
-        targetType: 'patrol_point',
-        targetId: id,
-        detail: {
-          op,
-          before: { name: p.name, area: p.area, sortOrder: p.sortOrder, active: p.active },
-          after: { name: input.name, area: input.area, sortOrder: input.sortOrder, active: input.active },
-        },
-        ip: ctx.ip,
-      });
-      return getPoint(tx, id);
+    const op = p.active !== input.active ? (input.active ? 'enable' : 'disable') : 'update';
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'patrol_point',
+      targetType: 'patrol_point',
+      targetId: id,
+      detail: {
+        op,
+        before: { name: p.name, area: p.area, sortOrder: p.sortOrder, active: p.active },
+        after: { name: input.name, area: input.area, sortOrder: input.sortOrder, active: input.active },
+      },
+      ip: ctx.ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'patrol_points_name_uq')) throw nameTaken(input.name);
-    throw error;
-  }
+    return getPoint(tx, id);
+  }).catch(onDuplicate({ patrol_points_name_uq: () => nameTaken(input.name) }));
 }
 
 const VersionInput = z.object({ version: z.number('缺少版本号，请刷新').int().min(1) });
@@ -362,8 +352,7 @@ const VersionInput = z.object({ version: z.number('缺少版本号，请刷新')
 /** 换码（XC8）：旧码马上认不出，要重新打印张贴 */
 export async function rotatePatrolToken(sql: Sql, id: number, raw: unknown, ctx: OpContext): Promise<PointRow> {
   const input = parse(VersionInput, raw);
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     const [p] = await tx<{ name: string; version: number }[]>`SELECT name, version FROM patrol_points WHERE id = ${id} FOR UPDATE`;
     if (!p) throw notFound('没有这个场所');
     if (p.version !== input.version) throw conflict('PATROL_POINT_CHANGED', '这个场所刚被别人改过（或换过码），请刷新看一下最新的再换');
@@ -463,8 +452,7 @@ export async function recordPatrolCheckin(deps: { sql: Sql; config: AppConfig },
   const round = patrolRoundAt(rounds, new Date(atMs));
   if (!round) throw unprocessable('PATROL_ROUND_UNKNOWN', '算不出这一笔在第几轮，请刷新后再扫');
 
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     // 与停用、重新开通（对员工一行加排他锁）串行：停用之后不会再记进来
     const [e] = await tx<{ id: number; empNo: string; name: string; active: boolean; departmentId: number | null; department: string }[]>`
       SELECT e.id, e.emp_no, e.name, e.active, e.department_id, coalesce(d.name, '') AS department
@@ -493,18 +481,15 @@ export async function recordPatrolCheckin(deps: { sql: Sql; config: AppConfig },
       await tx`INSERT INTO patrol_checkin_repeats (client_key, checkin_id, employee_id) VALUES (${input.clientKey}, ${dup.id}, ${e.id})`;
       return resultOf(tx, dup, 'already', e.id, rounds);
     }
-    try {
-      await tx.savepoint(async (sp) => {
+    // 同一轮的判断在锁里，这里只是兜底（巡场间隔刚好在这一刻改了）：请再扫一次，按新的间隔再判断
+    await tx
+      .savepoint(async (sp) => {
         await sp`
           INSERT INTO patrol_checkins (point_id, point_name, employee_id, emp_no, employee_name, department_name, business_date, scanned_at, via, client_key, round_start, round_minutes)
           VALUES (${p.id}, ${point.name}, ${e.id}, ${e.empNo}, ${e.name}, ${e.department}, ${date}, ${new Date(atMs)}, ${input.via}, ${input.clientKey},
                   ${new Date(round.start)}, ${minutesOf(round)})`;
-      });
-    } catch (error) {
-      // 同一轮的判断在锁里，这里只是兜底（巡场间隔刚好在这一刻改了）：请再扫一次，按新的间隔再判断
-      if (isUniqueViolation(error, 'patrol_checkins_round_uq')) throw conflict('PATROL_ROUND_TAKEN', '这个场所这一轮刚有人打过卡：请再扫一次看看');
-      throw error;
-    }
+      })
+      .catch(onDuplicate({ patrol_checkins_round_uq: () => conflict('PATROL_ROUND_TAKEN', '这个场所这一轮刚有人打过卡：请再扫一次看看') }));
     const c = await checkinById(tx, tx`c.client_key = ${input.clientKey}`);
     return resultOf(tx, c!, 'ok', e.id, rounds);
   });
@@ -638,9 +623,6 @@ export async function patrolRecords(db: Db, config: AppConfig, raw: unknown): Pr
   const list = rows.map((r) => ({
     ...r,
     businessDate: dayOf(r.scannedAt),
-    id: Number(r.id),
-    pointId: Number(r.pointId),
-    employeeId: Number(r.employeeId),
     roundNo: patrolRoundAt(roundsByDate.get(dayOf(r.scannedAt)) ?? [], r.scannedAt)?.no ?? null,
   }));
   return { rows: list, total: list.filter((r) => !r.voidedAt).length, voided: list.filter((r) => r.voidedAt).length };
@@ -679,8 +661,7 @@ const VoidInput = z.object({
 /** 作废一条打卡（XC10）：只做标记、不删；已经作废的原样返回 */
 export async function voidPatrolCheckin(sql: Sql, id: number, raw: unknown, ctx: OpContext): Promise<{ id: number; voidedAt: string }> {
   const input = parse(VoidInput, raw);
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     const [c] = await tx<{ voidedAt: string | null; pointName: string; employeeName: string; scannedAt: string }[]>`
       SELECT voided_at, point_name, employee_name, scanned_at FROM patrol_checkins WHERE id = ${id} FOR UPDATE`;
     if (!c) throw notFound('没有这条巡场记录');

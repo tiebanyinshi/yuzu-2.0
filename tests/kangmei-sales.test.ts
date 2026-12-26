@@ -15,6 +15,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_KANGMEI_RULES, type KangmeiCommissionSettings, type KangmeiRuleOpLookup, type KangmeiSalesSummary, type KangmeiStaffDetailResult } from '@shared/kangmei-sales';
 import { migrate, splitSimpleStatements } from '../src/server/migrate';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let kmLeadCookie = '';
@@ -39,11 +41,9 @@ const SPACES_CSV = [
 ].join('\r\n');
 
 const nextTag = async () => {
-  tagSeq += 1;
-  const code = `K${String(tagSeq).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { tagCode: code, visitId: r.body.visits[0].id as number };
+  const v = await checkinTag(ctx, seqTag('K', ++tagSeq), { zone: 'female' });
+  const { tagCode: code } = v;
+  return { tagCode: code, visitId: v.id };
 };
 
 const roomBoard = async () =>
@@ -76,8 +76,7 @@ beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/rooms/rules', { enabled: true, checkoutMinute: 720, lateFullMinute: 1080, hourlyGraceMinutes: 15, defaultDeposit: 0 })).status).toBe(200);
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+  await importSpaces(ctx, { spaces: SPACES_CSV });
   const spaces = ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as { spaces: { id: number; code: string }[] }).spaces;
   space1 = spaces.find((s) => s.code === 'S801')!.id;
   space2 = spaces.find((s) => s.code === 'S802')!.id;
@@ -88,22 +87,16 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rcRules, tagCheck: false })).status).toBe(200);
 
   // 建两个康美项目
-  const r1 = await api(ctx.app, ctx.owner, 'POST', '/api/items', { technicianRequired: true, name: '海蓝之谜抗衰面部护理', category: 'SPA面护', durationMinutes: 90, price: 200_000 });
-  expect(r1.status, JSON.stringify(r1.body)).toBe(200);
-  itemHigh = (r1.body.items as { id: number; name: string }[]).find((i) => i.name === '海蓝之谜抗衰面部护理')!.id;
+  itemHigh = await addItem(ctx, { technicianRequired: true, name: '海蓝之谜抗衰面部护理', category: 'SPA面护', durationMinutes: 90, price: 200_000 });
 
-  const r2 = await api(ctx.app, ctx.owner, 'POST', '/api/items', { technicianRequired: true, name: '瑞典式深度舒压SPA', category: 'SPA身体', durationMinutes: 70, price: 60_000 });
-  expect(r2.status, JSON.stringify(r2.body)).toBe(200);
-  itemMid = (r2.body.items as { id: number; name: string }[]).find((i) => i.name === '瑞典式深度舒压SPA')!.id;
+  itemMid = await addItem(ctx, { technicianRequired: true, name: '瑞典式深度舒压SPA', category: 'SPA身体', durationMinutes: 70, price: 60_000 });
 
   // 建两位技师并签到
   for (const [no, name] of [
     ['81', '技师八一'],
     ['82', '技师八二'],
   ] as const) {
-    const tr = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional' });
-    expect(tr.status, JSON.stringify(tr.body)).toBe(200);
-    const tid = (tr.body.technicians as { id: number; techNo: string }[]).find((t) => t.techNo === no)!.id;
+    const tid = await addTechnician(ctx, { techNo: no, name, gender: 'female', grade: 'professional' });
     if (no === '81') tech1 = tid;
     else tech2 = tid;
     expect((await api(ctx.app, ctx.owner, 'POST', `/api/clockroom/technicians/${tid}/state`, { action: 'sign_in' })).status).toBe(200);

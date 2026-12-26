@@ -44,6 +44,7 @@ import {
   type EmenuComboSwapPart,
   type EmenuSpecOptions,
   type EmenuSpecState,
+  type EmenuDishAdmin,
 } from '@shared/emenu';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { MAX_IMAGE_BYTES } from '@shared/requests';
@@ -165,22 +166,7 @@ export async function emenuImage(db: Db, config: object, id: number, staffId: nu
 
 // ───────────────────────── 平板上看到的菜单 ─────────────────────────
 
-interface DishRow {
-  id: number;
-  name: string;
-  nameEn: string;
-  tagline: string;
-  description: string;
-  attrs: string[];
-  unit: string;
-  taglineEn: string;
-  descriptionEn: string;
-  attrsEn: string[];
-  unitEn: string;
-  imageId: number | null;
-  detailImageId: number | null;
-  active: boolean;
-}
+type DishRow = Omit<EmenuDishAdmin, 'version' | 'specs' | 'usedIn' | 'gone'>;
 
 interface SpecRow {
   dishId: number;
@@ -230,7 +216,8 @@ const outletOf = (r: Pick<SpecRow, 'category' | 'diningOutlet' | 'diningGroup' |
 export const tabletOutlets = (actor: Actor | null | undefined): DiningOutlet[] | null =>
   actor && can(actor, 'emenu.view') ? DINING_OUTLET_KEYS.filter((o) => can(actor, OUTLET_ORDER_PERMISSIONS[o])) : null;
 
-const defaultPrice = (prices: TierPrice[]) => {
+/** 菜单上显示的价：默认价格档的，没有这一档的取第一档 */
+export const defaultPrice = (prices: TierPrice[]) => {
   const tier = defaultTier(prices);
   return prices.find((p) => p.tier === tier)?.price ?? prices[0]!.price;
 };
@@ -299,27 +286,17 @@ export async function dishViews(
     today,
   );
   const out = new Map<number, EmenuDishView>();
-  for (const d of dishes) {
-    out.set(Number(d.id), {
-      id: Number(d.id),
-      name: d.name,
-      nameEn: d.nameEn,
-      tagline: d.tagline,
-      description: d.description,
-      attrs: d.attrs,
-      unit: d.unit,
-      taglineEn: d.taglineEn,
-      descriptionEn: d.descriptionEn,
-      attrsEn: d.attrsEn,
-      unitEn: d.unitEn,
-      imageUrl: emenuImageUrl(d.imageId),
-      detailUrl: emenuImageUrl(d.detailImageId),
+  for (const { imageId, detailImageId, active, ...dish } of dishes) {
+    out.set(dish.id, {
+      ...dish,
+      imageUrl: emenuImageUrl(imageId),
+      detailUrl: emenuImageUrl(detailImageId),
       specs: specs
-        .filter((s) => Number(s.dishId) === Number(d.id))
+        .filter((s) => Number(s.dishId) === dish.id)
         // 这张桌的出餐位置不卖的不显示（MU30）
         .filter((s) => !blocked.has(Number(s.itemId)))
         .map((s) => {
-          const off = !diningOn || !d.active || !s.itemActive || s.technicianRequired || !s.inKitchen || barClosed.has(outletOf(s));
+          const off = !diningOn || !active || !s.itemActive || s.technicianRequired || !s.inKitchen || barClosed.has(outletOf(s));
           const left = comboLeft.get(Number(s.itemId)) ?? null;
           const remaining = left === null ? s.remaining : s.remaining === null ? left : Math.min(s.remaining, left);
           // 现在不在出餐时间（与下单核对的 assertOnSale 同一套：勾的餐段、自己的售卖时段、水吧果吧的供应时间）
@@ -515,12 +492,11 @@ export async function emenuGuestOf(db: Db, visitId: number): Promise<EmenuGuest>
 
 /** 一张账单上有效的餐饮明细（平板「已下单」）；英文名跟着菜品（菜品理顺第 2 批），菜品没写的用电子菜单卡上原来的 */
 async function orderedLinesOf(db: Db, billId: number) {
-  const ordered = await db<{ lineId: number; itemId: number | null; name: string; nameEn: string; quantity: number; amount: number }[]>`
+  return db<{ lineId: number; itemId: number | null; name: string; nameEn: string; quantity: number; amount: number }[]>`
     SELECT l.id AS line_id, l.item_id, l.name, coalesce(nullif(i.dish_name_en, ''), d.name_en, '') AS name_en, l.quantity, l.amount
     FROM bill_lines l LEFT JOIN service_items i ON i.id = l.item_id
     LEFT JOIN emenu_dish_specs sp ON sp.item_id = l.item_id LEFT JOIN emenu_dishes d ON d.id = sp.dish_id
     WHERE l.bill_id = ${billId} AND l.source = 'dining' AND l.status = 'active' ORDER BY l.id`;
-  return ordered.map((l) => ({ ...l, lineId: Number(l.lineId), itemId: l.itemId === null ? null : Number(l.itemId), amount: Number(l.amount) }));
 }
 
 const TagInput = z.object({ tag: z.string('请输入手牌号').trim().min(1, '请输入手牌号').max(16, '手牌号太长') });
@@ -663,9 +639,11 @@ const tagRequired = (tableName: string) => unprocessable('TAG_REQUIRED', `桌 ${
 /**
  * 这几个价目项目能不能在平板上点：要在这份电子菜单上（是一道启用的菜的规格、这道菜排在这份菜单启用的分类的某一页上）。
  * 现在卖不卖（出餐时间）、这张桌卖不卖（出餐位置）由 SKU 表那一套核对（assertOnSale、assertDishLocations）；
- * 电子菜单第 E4 批起分类不再有自己的供应时段
+ * 电子菜单第 E4 批起分类不再有自己的供应时段。
+ * 加料（8.1.17）不一定排在电子菜单上：按主菜配的加料核对（postChargesTx 里），这里只核对菜单上点的那几道
  */
-async function assertOnMenu(tx: Tx, itemIds: number[], menuId: number) {
+async function assertOnMenu(tx: Tx, lines: { itemId: number; addonOf?: number | undefined }[], menuId: number) {
+  const itemIds = lines.filter((l) => l.addonOf === undefined).map((l) => l.itemId);
   const rows = await tx<{ itemId: number; name: string; dishActive: boolean | null; onMenu: boolean }[]>`
     SELECT i.id AS item_id, i.name, d.active AS dish_active,
            EXISTS (SELECT 1 FROM emenu_categories c JOIN emenu_pages p ON p.category_id = c.id JOIN emenu_page_dishes pd ON pd.page_id = p.id
@@ -772,12 +750,7 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, from: OpContext)
       { area: zone?.area ?? '', buffet: false },
       input.lines.map((l) => l.itemId),
     );
-    // 加料（8.1.17）不一定排在电子菜单上：按主菜配的加料核对（postChargesTx 里），这里只核对菜单上点的那几道
-    await assertOnMenu(
-      tx,
-      input.lines.filter((l) => l.addonOf === undefined).map((l) => l.itemId),
-      await orderMenuId(tx, deps, input.menuId, input.menuSince, at, () => tabletMenuId(tx, deps, at)),
-    );
+    await assertOnMenu(tx, input.lines, await orderMenuId(tx, deps, input.menuId, input.menuSince, at, () => tabletMenuId(tx, deps, at)));
     // 8.1.17（BW3）：按出品口核对下单权限，与点单页同一个函数——这台平板的岗位（「点餐平板」默认三处都有）；
     // 开着「点单密码」时输密码确认的服务员是经办人，也要能在那一处下单（与他在点单页下单一样）
     await assertTabletOutlets(tx, device, itemIds, 'tablet');
@@ -897,11 +870,7 @@ async function placeTableOrder(
       throw conflict('TABLE_NOT_BUFFET', `桌 ${t.name} 开的是收费台（${s.sessionNo}），只填桌号不能点：请输入手牌，或请服务员在点单页点`, { field: 'tag' });
     }
     // 断网补单按平板上下单那一刻的时段核对（断网期间换了早中晚时段的，照当时的菜单）
-    await assertOnMenu(
-      tx,
-      input.lines.filter((l) => l.addonOf === undefined).map((l) => l.itemId),
-      await orderMenuId(tx, deps, input.menuId, input.menuSince, placedAt ?? at, () => tabletMenuId(tx, deps, placedAt ?? at)),
-    );
+    await assertOnMenu(tx, input.lines, await orderMenuId(tx, deps, input.menuId, input.menuSince, placedAt ?? at, () => tabletMenuId(tx, deps, placedAt ?? at)));
     await assertTabletOutlets(tx, device, itemIds, 'tablet');
     if (waiter.id !== device.id) await assertTabletOutlets(tx, waiter, itemIds, 'waiter');
     // ③ 账单 → 沽清 → 出品单（与点单页给桌台加菜同一个核心；出品口上面已经按平板与服务员核对过）

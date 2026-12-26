@@ -19,13 +19,14 @@ import { shiftDate } from '@shared/labels';
 import { BONUS_LOT_STATUS_LABELS, type BonusLotStatus } from '@shared/members';
 import type { MemberDetail } from '@shared/types';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, formatDate, uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
@@ -106,8 +107,7 @@ export function MemberCouponsCard({ member }: { member: MemberDetail }) {
   const [picked, setPicked] = useState<CouponState | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [voiding, setVoiding] = useState<CouponRow | null>(null);
-  const [voidBusy, setVoidBusy] = useState(false);
-  const [voidError, setVoidError] = useState<string | null>(null);
+  const { busy: voidBusy, error: voidError, setError: setVoidError, submit } = useSubmit();
   useResetOnOpen(!!voiding, () => setVoidError(null));
   const canIssue = can('coupon.issue');
   const canVoid = can('coupon.void');
@@ -122,19 +122,13 @@ export function MemberCouponsCard({ member }: { member: MemberDetail }) {
 
   const voidCoupon = async (reason: string) => {
     if (!voiding) return;
-    setVoidBusy(true);
-    setVoidError(null);
-    try {
+    await submit(async () => {
       await api.post<CouponRow>(`/api/coupons/${voiding.id}/void`, { reason });
       toast({ tone: 'success', title: `已作废券 ${formatStoreCouponCode(voiding.code)}`, body: voiding.templateName });
       setVoiding(null);
-    } catch (e) {
-      setVoidError(errorMessage(e));
-    } finally {
-      setVoidBusy(false);
-      void qc.invalidateQueries({ queryKey: couponKeys.member(member.id) });
-      void qc.invalidateQueries({ queryKey: couponKeys.all });
-    }
+    });
+    void qc.invalidateQueries({ queryKey: couponKeys.member(member.id) });
+    void qc.invalidateQueries({ queryKey: couponKeys.all });
   };
 
   return (
@@ -356,12 +350,9 @@ function IssueCouponDialog({ open, member, onClose }: { open: boolean; member: M
       footer={
         <>
           {problem && <span className="mr-auto self-center text-[12.5px] text-ink-3">{problem}</span>}
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={submit} data-testid="coupon-issue-submit">
+          <DialogActions onCancel={onClose} cancelDisabled={busy} loading={busy} disabled={!!problem} onClick={submit} data-testid="coupon-issue-submit">
             发券
-          </Button>
+          </DialogActions>
         </>
       }
     >

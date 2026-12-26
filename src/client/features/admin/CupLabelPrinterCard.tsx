@@ -6,13 +6,14 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { DiningAdmin } from '@shared/dining';
-import { ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { createLocalOps, type LocalOp } from '../../lib/localOps';
-import { useSession } from '../../lib/session';
+import { ApiError } from '../../lib/api';
+import { createLocalOps } from '../../lib/localOps';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, SectionTitle, Select } from '../../components/ui';
 import { printerOptionText, printerStateText } from './KitchenPassCard';
+import { optionList } from './formParts';
+import { PendingResend, useLocalOpSave } from './localOpSave';
 
 const CUP_URL = '/api/admin/dining/cup-printer';
 type CupBody = { clientKey: string; expectedVersion: number; deviceId: number | null };
@@ -32,65 +33,38 @@ const cupOps = createLocalOps('yuzu.cupPrinter.v1', {
 export function CupLabelPrinterCard({ data, queryKey, editable }: { data: DiningAdmin; queryKey: readonly unknown[]; editable: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const me = useSession().staff.id;
-  const pending = cupOps.useOps().filter((op) => op.staffId === me);
   const [draft, setDraft] = useState<number | null | undefined>(undefined);
-  const [busy, setBusy] = useState(false);
-  const [resending, setResending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const cfg = data.cupLabels;
-  if (!cfg) return null;
   const printers = data.labelPrinters ?? [];
   const byId = new Map(printers.map((p) => [p.id, p]));
+  const nameOf = (id: number | null) => (id === null ? '不自动出' : (byId.get(id)?.name ?? `标签机 #${id}`));
+  const saving = useLocalOpSave<DiningAdmin>(cupOps, {
+    unsure: { title: '这次保存还不确定存上没有', body: '已记在这台电脑上：在「水吧杯贴」里按原内容重提核对。' },
+    refused: '这次没存上',
+    // 存上了：只在这次存的就是框里选的那份时清草稿（原样重提的是以前那一份，框里新选的留着）
+    onSaved: (next, body, resent) => {
+      const deviceId = isCupBody(body) ? body.deviceId : null;
+      qc.setQueryData(queryKey, next);
+      if (!resent) setDraft(undefined);
+      toast({ tone: 'success', title: deviceId === null ? '水吧杯贴：不自动出' : `水吧杯贴自动打到「${nameOf(deviceId)}」`, body: '之后下的水吧单照新的出；已经交给打印机的照旧。' });
+    },
+    onRefused: (e) => {
+      if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') setDraft(undefined);
+      void qc.invalidateQueries({ queryKey });
+    },
+  });
+  const { pending, busy, resending, error } = saving;
+  if (!cfg) return null;
   const cur = draft === undefined ? cfg.deviceId : draft;
   const dirty = draft !== undefined && draft !== cfg.deviceId;
   const chosen = cur === null ? undefined : byId.get(cur);
   const st = chosen ? printerStateText(chosen) : null;
-  const nameOf = (id: number | null) => (id === null ? '不自动出' : (byId.get(id)?.name ?? `标签机 #${id}`));
   const describe = (b: unknown) => (isCupBody(b) ? `水吧杯贴改成「${nameOf(b.deviceId)}」` : '存水吧杯贴');
 
-  /** 存上了：clearDraft 只在这次存的就是框里选的那份时清（原样重提的是以前那一份，框里新选的留着） */
-  const applySaved = (next: DiningAdmin, deviceId: number | null, clearDraft: boolean) => {
-    qc.setQueryData(queryKey, next);
-    if (clearDraft) setDraft(undefined);
-    toast({ tone: 'success', title: deviceId === null ? '水吧杯贴：不自动出' : `水吧杯贴自动打到「${nameOf(deviceId)}」`, body: '之后下的水吧单照新的出；已经交给打印机的照旧。' });
-  };
-  const refresh = (e: unknown) => {
-    if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') setDraft(undefined);
-    void qc.invalidateQueries({ queryKey });
-  };
-
-  const save = async () => {
-    setBusy(true);
-    setError(null);
+  const save = () => {
     const clientKey = uuid();
     const body: CupBody = { clientKey, expectedVersion: cfg.version, deviceId: cur };
-    try {
-      applySaved(await cupOps.send<DiningAdmin>({ key: clientKey, method: 'PUT', url: CUP_URL, body, summary: describe(body), staffId: me }), body.deviceId, true);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '这次保存还不确定存上没有', body: '已记在这台电脑上：在「水吧杯贴」里按原内容重提核对。' });
-        return;
-      }
-      setError(errorMessage(e));
-      refresh(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const resend = async (op: LocalOp) => {
-    setResending(op.key);
-    setError(null);
-    try {
-      applySaved(await cupOps.send<DiningAdmin>(op), isCupBody(op.body) ? op.body.deviceId : cur, false);
-    } catch (e) {
-      const unsure = e instanceof UncertainError;
-      toast({ tone: unsure ? 'info' : 'error', title: unsure ? '还是没收到结果，稍后再重提' : '这次没存上', body: errorMessage(e) });
-      if (!unsure) refresh(e);
-    } finally {
-      setResending(null);
-    }
+    return saving.send({ key: clientKey, method: 'PUT', url: CUP_URL, body, summary: describe(body) });
   };
 
   return (
@@ -110,11 +84,7 @@ export function CupLabelPrinterCard({ data, queryKey, editable }: { data: Dining
           data-testid="dining-cup-printer-select"
         >
           <option value="">不自动出</option>
-          {printers.map((p) => (
-            <option key={p.id} value={p.id}>
-              {printerOptionText(p)}
-            </option>
-          ))}
+          {optionList(printers, (p) => [p.id, printerOptionText(p)])}
         </Select>
         {st && !st.ok && <Badge tone="clay">{st.text}</Badge>}
       </div>
@@ -128,21 +98,7 @@ export function CupLabelPrinterCard({ data, queryKey, editable }: { data: Dining
           要服务器直接打到标签机，在「门店基本规则」里把打印方式改成服务器直连。
         </Notice>
       )}
-      {pending.length > 0 && (
-        <Notice tone="warning" title="上次保存没收到结果" className="mt-3" data-testid="dining-cup-printer-pending">
-          <p>网络断了或超时，不知道存上没有：点「按原内容重提」核对，存上了的按存好了算；核对完以前不能另外再存。</p>
-          <ul className="mt-1.5 space-y-1.5">
-            {pending.map((op) => (
-              <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]">
-                <span className="min-w-0 flex-1">{describe(op.body)}</span>
-                <Button size="sm" variant="secondary" loading={resending === op.key} disabled={resending !== null} onClick={() => void resend(op)} data-testid="dining-cup-printer-resend">
-                  按原内容重提
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </Notice>
-      )}
+      <PendingResend save={saving} describe={(op) => describe(op.body)} testId="dining-cup-printer" />
       {error && <Notice tone="error" title={error} className="mt-3" />}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
         {cfg.updatedAt && (

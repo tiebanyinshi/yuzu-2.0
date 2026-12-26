@@ -9,12 +9,15 @@
 //      被按钮组挤成一列一个字；登记报价的「/盒」在每种尺寸都上下拆开；采购单详情的收货记录单号、日期、状态折行；编辑物料的「商品图」折行。
 //   ⑤ #555 扫描留下的五处不好看：手机上流程进度的环节名折成两行、最后一个字落单；宽屏新增供应商「适用门店」的说明最后剩一个「店」字；
 //      手机上定标、登记对账弹窗标题里供应商名的「（模拟）」从中间拆开；补发弹窗的「1.5 箱」数和单位拆在两行。
+//   ⑥ 店主 2026-12-24：物料下拉里 10 位的编码压在名称上（编码那一列只留了 48 像素，演示数据的 M001 刚好放得下，看不出来）；
+//      手机上采购需求单、询价这些单据清单的摘要把单号挤没、两段字叠在一起；1024 宽的采购单、库存单据六列挤成一团。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。① 用自己建的两张采购单（同 inventory-inbound 只用
 // M006、M007），看完作废，不收货；②③ 只读；④ 自己建一张询价单、一份需求单草稿，用完撤销、删除，其余只读；⑤ 自己建一张需求单、
-// 一张带两家报价的询价单，用完撤回、撤销；对账与补发的那一行由浏览器里换掉接口回包给出（不登记收货、不改供应商的对账方式），其余只读。
+// 一张带两家报价的询价单，用完撤回、撤销；对账与补发的那一行由浏览器里换掉接口回包给出（不登记收货、不改供应商的对账方式），其余只读；⑥ 自己建一张需求单、
+// 一张询价单，用完撤回、撤销，10 位编码由回包给出。
 // 窗口大小在用例里自己设，只在门店电脑这一组执行一次。
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { expectFits, settleAnimations } from './fits';
+import { expectFits, expectNoTextOverlap, settleAnimations } from './fits';
 import { passPortal } from './portal';
 
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
@@ -174,7 +177,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
     test.setTimeout(90_000);
     await login(page);
     await page.setViewportSize({ width: 1280, height: 720 });
-    for (const url of ['/inventory/new/issue', '/inventory/new/direct_use', '/inventory/direct/new']) {
+    for (const url of ['/inventory/new/issue', '/inventory/new/count', '/inventory/direct/new']) {
       await page.goto(url);
       const input = page.getByRole('combobox', { name: '添加物料' });
       await input.scrollIntoViewIfNeeded();
@@ -186,6 +189,13 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
       await expectUncovered(page, list);
       await page.keyboard.press('Escape');
     }
+    // 耗用单 2026-12-25 起没有「添加物料」下拉，打开就列出现有的：搜索框、最后一行的数量框都不被盖住
+    await page.goto('/inventory/new/direct_use');
+    const rows = page.getByTestId('stock-fill').getByRole('listitem');
+    await expect(rows.first()).toBeVisible();
+    await rows.last().scrollIntoViewIfNeeded();
+    await expectUncovered(page, rows.last());
+    await expectUncovered(page, page.getByTestId('fill-search'));
 
     await page.goto('/inventory');
     await page.getByTestId('stock-category').click();
@@ -225,12 +235,12 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
 
     // 部门小仓的单据页：标题放不下就换行，不在半个字处切掉；返回按钮不被压窄
     await page.goto('/erp/dept-stock');
-    const href = await page.locator('a[href*="/erp/dept-stock/new/direct_use"]').first().getAttribute('href');
+    const href = await page.locator('a[href*="/erp/dept-assets/new/direct_use"]').first().getAttribute('href');
     await page.goto(href!);
     const h1 = page.getByRole('heading', { level: 1 });
     await expect(h1).toContainText('新建直接耗用');
     expect(await h1.evaluate((el) => el.scrollWidth - el.clientWidth), '标题没被切掉').toBeLessThanOrEqual(1);
-    expect((await box(page.getByRole('link', { name: '返回本部门小仓' }))).width, '返回按钮没被压窄').toBeGreaterThanOrEqual(30);
+    expect((await box(page.getByRole('link', { name: '返回部门资产' }))).width, '返回按钮没被压窄').toBeGreaterThanOrEqual(30);
 
     // 物料发配记录：五个页签在这一行里左右滑，「全部」滑得到；整页不横向溢出
     await page.goto('/inventory/dispatch');
@@ -449,6 +459,8 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
         inventoryUnit: '条',
         unitMode: 'purchase',
         factorMilli: 100_000,
+        // 下单以后物料档案改过装箱数（Issue #973）：弹窗写明照下单时的出库
+        packChanged: true,
         stockMilli: 320_000,
         appliedMilli: 2000,
         stockLegMilli: 0,
@@ -468,10 +480,93 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
       await expect(reissue).toBeVisible();
       await settleAnimations(page);
       await expectOneLine(reissue.getByTestId('reissue-summary').locator('b'), '「还能补 1.5 箱」的数和单位');
+      await expect(reissue.getByTestId('reissue-pack-note')).toHaveText('下单时 1 箱 = 100 条，物料档案后来改过：照下单时的算，这次出 150 条。');
       await page.keyboard.press('Escape');
     } finally {
       await page.unrouteAll({ behavior: 'ignoreErrors' });
       await page.request.post(`/api/purchase-sourcing/${event.id}/cancel`, { data: { reason: '浏览器用例：只看布局，用完撤销' } });
+      await page.request.post(`/api/erp/requests/${requestId}/cancel`, { data: { reason: '浏览器用例：只看布局，用完撤回' } });
+    }
+  });
+
+  test('⑥ 10 位的物料编码不压在名称上；单据清单在手机、1024 宽、小屏电脑上字不叠在一起', async ({ page }) => {
+    test.setTimeout(120_000);
+    await login(page);
+    // 编码换成供应链在用的 10 位（只改浏览器收到的回包，不改库里的）
+    await page.route(/\/api\/inventory\/materials(\?[^/]*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const res = await route.fetch();
+      const list = (await res.json()) as { id: number; code: string }[];
+      await route.fulfill({ response: res, json: list.map((m) => ({ ...m, code: `0101${String(m.id).padStart(6, '0')}` })) });
+    });
+    const mats = (await getJson<{ id: number; name: string; purchaseUnit: string }[]>(page, '/api/inventory/materials')).slice(0, 3);
+    expect(mats, '演示数据里有三种物料').toHaveLength(3);
+    const meta = await getJson<{ departments: { id: number }[]; purposes: string[] }>(page, '/api/erp/requests/meta');
+    // 三样物料的需求单、询价单各一张：摘要比手机的一行长
+    const req = await page.request.post('/api/erp/requests', {
+      data: {
+        clientKey: crypto.randomUUID(),
+        departmentId: meta.departments[0]!.id,
+        lines: mats.map((m) => ({ materialId: m.id, name: m.name, purpose: meta.purposes[0], qtyMilli: 2000, unit: m.purchaseUnit })),
+      },
+    });
+    expect(req.status(), await req.text()).toBe(201);
+    const requestId = ((await req.json()) as { request: { id: number } }).request.id;
+    let eventId: number | null = null;
+    try {
+      const made = await page.request.post('/api/purchase-sourcing', {
+        data: {
+          clientKey: crypto.randomUUID(),
+          title: `浏览器用例 · 汤泉区与客房一次性用品集中询价 ${Date.now() % 100_000}`,
+          lines: mats.map((m) => ({ materialId: m.id, purchaseQtyMilli: 20_000 })),
+        },
+      });
+      expect(made.status(), await made.text()).toBe(201);
+      eventId = ((await made.json()) as { event: { id: number } }).event.id;
+
+      for (const size of [
+        { width: 1920, height: 1080 },
+        { width: 360, height: 800 },
+      ]) {
+        await page.setViewportSize(size);
+        for (const url of ['/inventory/new/issue', '/purchasing/new']) {
+          await page.goto(url);
+          const input = page.getByRole('combobox', { name: '添加物料' });
+          await input.scrollIntoViewIfNeeded();
+          await input.focus();
+          const list = page.getByRole('listbox');
+          await expect(list.getByText(/0101\d{6}/).first()).toBeVisible();
+          await expectNoTextOverlap(list, `${size.width} 宽 ${url} 的物料下拉`);
+          await page.keyboard.press('Escape');
+        }
+        // 报损单 2026-12-25 起打开就列出现有的，没有下拉
+        await page.goto('/inventory/new/damage');
+        const fill = page.getByTestId('stock-fill');
+        await expect(fill.getByText(/0101\d{6}/).first()).toBeVisible();
+        await expectNoTextOverlap(fill, `${size.width} 宽 报损单的列表`);
+      }
+
+      for (const size of [
+        { width: 360, height: 800 },
+        { width: 1024, height: 768 },
+        { width: 1280, height: 720 },
+      ]) {
+        await page.setViewportSize(size);
+        for (const [url, row] of [
+          ['/erp/requests', page.getByTestId(`request-row-${requestId}`)],
+          ['/purchasing/sourcing', page.getByTestId(`sourcing-row-${eventId}`)],
+          ['/purchasing', page.getByTestId(/^po-row-\d+$/).first()],
+          ['/inventory/docs', page.getByRole('main').getByRole('listitem').first()],
+        ] as const) {
+          await page.goto(url);
+          await expect(row).toBeVisible();
+          await expectNoTextOverlap(page.getByRole('main'), `${size.width} 宽 ${url}`);
+          await expectFits(page);
+        }
+      }
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      if (eventId) await page.request.post(`/api/purchase-sourcing/${eventId}/cancel`, { data: { reason: '浏览器用例：只看布局，用完撤销' } });
       await page.request.post(`/api/erp/requests/${requestId}/cancel`, { data: { reason: '浏览器用例：只看布局，用完撤回' } });
     }
   });

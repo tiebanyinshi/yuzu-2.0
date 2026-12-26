@@ -3,7 +3,7 @@
  * 刷到的卡在这一页怎么读（共用部件 deskCard.ts 认出一张牌以后，交给哪一步）。
  * 计费照柚子（@shared/usages 的 usageEstimate / blockUsageFee / usageFee），这里只拼给人看的话，不另算一套价。
  */
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
+import { TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid, type TagByCard, type TagCardFound } from '@shared/frontdesk-risk';
 import { formatYuan } from '@shared/money';
 import type { RoomCard } from '@shared/room-center';
@@ -20,6 +20,7 @@ import {
   type UsageDetail,
   type UsagePricePlanView,
 } from '@shared/usages';
+import { looksLikeScan, noGuestReason, swipePaused } from './deskTagText';
 
 export type Space = UsageBoardSpace;
 export type Pricing = NonNullable<UsageDetail['pricing']>;
@@ -163,12 +164,6 @@ export function noFeeText(s: { businessType: string; priced: boolean }, _canSetu
 /** 照价格表收的台（JG59，不看「新房费计价」开关）一句：「照价格表：按小时，起开 ¥19/1 小时，之后每小时 ¥59.9」；价格表写不收的写不收 */
 export const pricePlanSay = (v: UsagePricePlanView) => (v.mode === 'free' ? '价格表写的是不收，结束不挂房费' : `照价格表：${v.text}`);
 
-/** 撤单原因、备注像不像读卡器打进来的（牌号或芯片号：只有字母数字、没有别的字） */
-export const looksLikeScan = (raw: string) => {
-  const t = raw.trim();
-  return TAG_CODE_PATTERN.test(normalizeTagCode(t)) || (/^[0-9A-Za-z:\-\s]+$/.test(t) && /\d/.test(t) && CARD_UID_PATTERN.test(normalizeCardUid(t)));
-};
-
 /** 开台前问的那一句备注（选填，直接回车不写）；这一类结束不按时长收钱的，在这里写清楚去哪设（旧版开单框的提醒） */
 export function noteAsk(t: Space, tag: string, canSetup: boolean) {
   return {
@@ -265,11 +260,7 @@ export function closeKindText(u: UsageDetail): string {
  * 只看芯片号查到的那一张：敲牌号、扫印着牌号的码照旧交给服务端核对（O-7）
  */
 export function leisureCardProblem(f: TagCardFound): string | null {
-  if (f.visit) return null;
-  const code = f.tag.code;
-  if (f.state === 'inactive') return `手牌 ${code} 已停用，没有在店的客人，不能开台`;
-  if (f.state === 'locked') return `手牌 ${code} 已锁定（${f.tag.lockReason ?? '原因未填'}），没有在店的客人，不能开台`;
-  return `手牌 ${code} 没有在店的客人（还没发出去：先在发卡台接待发牌），不能开台`;
+  return f.visit ? null : `${noGuestReason(f)}，不能开台`;
 }
 
 /**
@@ -284,8 +275,8 @@ export function leisureCardLookup(canLookup: boolean, lookup: (uid: string) => P
   };
 }
 
-/** 问的不是手牌（开哪一台、确认占用、结束、撤单原因、一键建……）时滴卡：不读，只提示这一句 */
-export const leisureSwipePaused = (title: string) => `正在「${title}」这一步，刷卡没有读，卡号也没有打进框里；先回车或 Esc 结束这一步再刷`;
+/** 撤单原因、备注不收读卡器打进来的；问的不是手牌（开哪一台、确认占用、结束、撤单原因、一键建……）时滴卡不读 */
+export { looksLikeScan, swipePaused as leisureSwipePaused };
 
 /**
  * 刷到一张牌（共用部件已经查过绑定、去过重）以后这一页做什么：
@@ -297,7 +288,7 @@ export const leisureSwipePaused = (title: string) => `正在「${title}」这一
 export type LeisureSwipeRoute = { kind: 'fill' } | { kind: 'busy'; text: string } | { kind: 'swipe' };
 export function leisureSwipeRoute(s: { askTitle: string | null; askingTag: boolean; flowTag: string | null }): LeisureSwipeRoute {
   if (s.askTitle !== null && s.askingTag) return { kind: 'fill' };
-  if (s.askTitle !== null) return { kind: 'busy', text: leisureSwipePaused(s.askTitle) };
+  if (s.askTitle !== null) return { kind: 'busy', text: swipePaused(s.askTitle) };
   if (s.flowTag) return { kind: 'busy', text: `正在给手牌 ${s.flowTag} 开台或结束，刷卡没有读；等这一步做完再刷` };
   return { kind: 'swipe' };
 }

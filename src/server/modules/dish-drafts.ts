@@ -12,14 +12,14 @@ import { sortTiers, type TierPrice } from '@shared/catalog';
 import { dishDraftHowTo, dishDraftText, isDishDraftField, isDraftPrice, type DishDraftField } from '@shared/dishes';
 import type { Db, Tx } from '../db';
 import { unprocessable } from '../lib/errors';
-import { upsertSetting } from '../lib/store-settings';
+import { settingRow, upsertSetting } from '../lib/store-settings';
 import { pricesColumn } from './pricing';
 
 export const DISH_DRAFTS_KEY = 'dish_drafts';
 
 /** 存着的标记（没算价格、默认档口）：菜的编号 → 缺的几样 */
 export async function loadDishDrafts(db: Db): Promise<Map<number, DishDraftField[]>> {
-  const [row] = await db<{ value: unknown }[]>`SELECT value FROM settings WHERE key = ${DISH_DRAFTS_KEY}`;
+  const row = await settingRow<unknown>(db, DISH_DRAFTS_KEY);
   const value = row?.value;
   const out = new Map<number, DishDraftField[]>();
   if (!value || typeof value !== 'object' || Array.isArray(value)) return out;

@@ -30,11 +30,12 @@ import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp, type ErpOpKey } from '../../lib/op-keys';
+import { replyOnce } from '../../lib/replies';
+import { onDuplicate } from '../../lib/duplicate';
 import { storeEmployee } from './attendance-setup';
 import { notify } from './notifications';
 import { NOT_EMPLOYEE_ROLES } from './org';
@@ -229,19 +230,14 @@ export function registerOaLeaveRoutes(app: FastifyInstance, deps: Deps) {
   // 新建 / 修改假种：新建带操作编号（oa_leave_type），修改带版本
   const saveType = async (id: number | null, raw: unknown, actorId: number, ip: string): Promise<{ types: LeaveType[]; id: number; replayed: boolean }> => {
     const t = parse(TypeInput, raw);
-    try {
-      return await sql.begin(async (tx) => {
-        let hash = '';
+    return sql
+      .begin(async (tx) => {
+        let op: ErpOpKey | null = null;
         if (id === null) {
           if (!t.clientKey) throw unprocessable('VALIDATION_FAILED', '缺少有效的操作编号，请刷新页面后重试');
-          hash = hashRequest({ ...t, clientKey: undefined, version: undefined });
-          await lockOpKey(tx, t.clientKey);
-          const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${t.clientKey}`;
-          if (seen) {
-            if (seen.opType !== 'oa_leave_type' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新填写');
-            return { types: await loadLeaveTypes(tx), id: Number(seen.refId), replayed: true };
-          }
-          await assertNotFenced(tx, t.clientKey, 'oa_leave_type', erpOpAbandoned);
+          op = { key: t.clientKey, type: 'oa_leave_type', requestHash: hashRequest({ ...t, clientKey: undefined, version: undefined }), staffId: actorId };
+          const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新填写' });
+          if (done !== null) return { types: await loadLeaveTypes(tx), id: done, replayed: true };
         }
         const tiers = t.annualTiers ? tx.json([...t.annualTiers].sort((a, b) => a.years - b.years) as never) : null;
         let typeId = id;
@@ -250,7 +246,7 @@ export function registerOaLeaveRoutes(app: FastifyInstance, deps: Deps) {
             INSERT INTO oa_leave_types (name, paid, proof_required, has_balance, annual_tiers, active, sort)
             VALUES (${t.name}, ${t.paid}, ${t.proofRequired}, ${t.hasBalance}, ${tiers}, ${t.active}, ${t.sort}) RETURNING id`;
           typeId = Number(row!.id);
-          await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${t.clientKey!}, 'oa_leave_type', ${hash}, ${typeId}, ${actorId})`;
+          await saveErpOp(tx, op!, typeId);
         } else {
           const [cur] = await tx<{ version: number; hasBalance: boolean }[]>`SELECT version, has_balance FROM oa_leave_types WHERE id = ${id} FOR UPDATE`;
           if (!cur) throw notFound('假种不存在');
@@ -273,17 +269,10 @@ export function registerOaLeaveRoutes(app: FastifyInstance, deps: Deps) {
           ip,
         });
         return { types: await loadLeaveTypes(tx), id: typeId!, replayed: false };
-      });
-    } catch (error) {
-      if (isUniqueViolation(error)) throw conflict('NAME_TAKEN', `已经有叫「${t.name}」的假种了`);
-      throw error;
-    }
+      })
+      .catch(onDuplicate(() => conflict('NAME_TAKEN', `已经有叫「${t.name}」的假种了`)));
   };
-  app.post('/api/oa/leave/types', { preHandler: manage }, async (req, reply) => {
-    const r = await saveType(null, req.body, req.actor.id, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/oa/leave/types', { preHandler: manage }, async (req, reply) => replyOnce(reply, await saveType(null, req.body, req.actor.id, req.ip)));
   app.put('/api/oa/leave/types/:id', { preHandler: manage }, async (req) => saveType(parse(idParam, req.params).id, req.body, req.actor.id, req.ip));
 
   // 后台：本店员工某一年的余额
@@ -315,13 +304,9 @@ export function registerOaLeaveRoutes(app: FastifyInstance, deps: Deps) {
     if (input.storeId !== currentStoreId()) throw conflict('STORE_SWITCHED', '这次调整是在别的门店的页面上做的：请换回那家门店再查回或重新提交');
     const hash = hashRequest({ staffId: input.staffId, leaveTypeId: input.leaveTypeId, year: input.year, halves: input.halves, reason: input.reason });
     const { replayed, entryId } = await sql.begin(async (tx): Promise<{ replayed: boolean; entryId: number }> => {
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_leave_adjust' || seen.requestHash !== hash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新调整');
-        return { replayed: true, entryId: Number(seen.refId) };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_leave_adjust', erpOpAbandoned);
+      const op = { key: input.clientKey, type: 'oa_leave_adjust', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新调整' });
+      if (done !== null) return { replayed: true, entryId: done };
       const [s] = await tx<{ name: string }[]>`SELECT s.display_name AS name FROM staff s WHERE s.id = ${input.staffId} AND ${storeEmployee(tx)}`;
       if (!s) throw notFound('员工不存在、已离职或不在本店');
       const t = await lockLeaveType(tx, input.leaveTypeId);
@@ -339,7 +324,7 @@ export function registerOaLeaveRoutes(app: FastifyInstance, deps: Deps) {
         reason: input.reason,
         actorId: req.actor.id,
       });
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_leave_adjust', ${hash}, ${entryId}, ${req.actor.id})`;
+      await saveErpOp(tx, op, entryId);
       const change = `${input.halves > 0 ? '加' : '减'} ${halvesText(Math.abs(input.halves))}`;
       await notify(tx, [input.staffId], {
         kind: 'system',

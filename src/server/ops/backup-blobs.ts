@@ -12,6 +12,7 @@ import type { AppConfig } from '../config';
 import type { Sql } from '../db';
 import { BLOB_DOMAINS, BLOB_VOLUME_MARKER, blobStoreOf, openLocalBlobStore, parseBlobKey, type BlobStore, type VolumeCheckOptions } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
+import { pathExists, sha256File } from '../lib/files';
 import { computeBlobManifestDigest, parseBlobManifest, queryBlobManifestObjects, type BlobManifestFile, type BlobManifestObject } from '../modules/blobs';
 
 export const BLOBS_DIR = 'blobs';
@@ -75,12 +76,6 @@ function blobDirObjectPath(blobDir: string, key: string): string {
   return join(blobDir, domain, sha256.slice(0, 2), sha256);
 }
 
-const exists = (p: string) =>
-  access(p).then(
-    () => true,
-    () => false,
-  );
-
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function reasonOf(error: unknown): string {
@@ -94,12 +89,6 @@ function reasonOf(error: unknown): string {
   return code ? code.toLowerCase() : errorMessage(error);
 }
 
-async function sha256OfFile(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
-
 /** 文件在、是普通文件、长度与 SHA-256 都对得上 */
 export async function fileIntact(path: string, sha256: string, size: number): Promise<'ok' | 'missing' | 'corrupt'> {
   let st;
@@ -110,7 +99,7 @@ export async function fileIntact(path: string, sha256: string, size: number): Pr
     throw error;
   }
   if (!st.isFile() || st.size !== size) return 'corrupt';
-  return (await sha256OfFile(path)) === sha256 ? 'ok' : 'corrupt';
+  return (await sha256File(path)) === sha256 ? 'ok' : 'corrupt';
 }
 
 /** 原子写盘并读回校验：临时文件 → 边写边算长度与摘要 → fsync → 改名 → 目录 fsync → 读回核对 */
@@ -373,7 +362,7 @@ export async function syncBackupBlobs(config: Pick<AppConfig, 'blobDir' | 'insta
 /** 读并校验 .blobs.json（连同与 .dump.json 的交叉核对）；旧备份没有 .blobs.json 且 .json 没要求时返回 manifest=null */
 async function loadAndCheckManifest(dumpFile: string, hints: BackupManifestBlobHints | null): Promise<{ ok: true; manifest: BlobManifestFile | null; note?: string } | { ok: false; error: string }> {
   const manifestPath = blobManifestFilePath(dumpFile);
-  const hasFile = await exists(manifestPath);
+  const hasFile = await pathExists(manifestPath);
   const expectedRequired = Boolean(hints?.blobsManifest || (hints?.blobCount ?? 0) > 0);
   if (!hasFile) {
     if (expectedRequired) {
@@ -424,7 +413,7 @@ async function onlineHasIntact(config: Pick<AppConfig, 'blobDir' | 'instance'>, 
 /** 读取 .dump.json 中的对象清单提示字段（不存在或损坏返回 null） */
 async function readDumpHints(dumpFile: string): Promise<BackupManifestBlobHints | null> {
   const jsonPath = `${dumpFile}.json`;
-  if (!(await exists(jsonPath))) return null;
+  if (!(await pathExists(jsonPath))) return null;
   try {
     return JSON.parse(await readFile(jsonPath, 'utf8')) as BackupManifestBlobHints;
   } catch {
@@ -608,7 +597,7 @@ export async function restoreBackupBlobs(
  */
 export async function pruneBackupBlobs(backupDir: string, remainingDumpNames: readonly string[], now: number, opts: { minAgeMs?: number } = {}): Promise<string[]> {
   const blobsRoot = join(backupDir, BLOBS_DIR);
-  if (!(await exists(blobsRoot))) return [];
+  if (!(await pathExists(blobsRoot))) return [];
 
   const rootNames = await readdir(backupDir).catch(() => [] as string[]);
   for (const name of rootNames) {

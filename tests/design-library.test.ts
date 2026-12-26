@@ -11,6 +11,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { setDesignQuotaForTest } from '../src/server/modules/design';
 import { DESIGN_LIMITS } from '../src/shared/design';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { mp4Box as box } from './blob-kit';
 
 let ctx: TestContext;
 let designer: string;
@@ -24,12 +25,6 @@ function woff2(fill: number, n = 60) {
   b.writeUInt32BE(b.length, 8);
   return b;
 }
-const box = (type: string, payload: Buffer) => {
-  const head = Buffer.alloc(8);
-  head.writeUInt32BE(8 + payload.length, 0);
-  head.write(type, 4, 'latin1');
-  return Buffer.concat([head, payload]);
-};
 const mp4 = (n: number, fill: number) => Buffer.concat([box('ftyp', Buffer.from('isom\0\0\0\0isommp41', 'latin1')), box('moov', Buffer.alloc(16, 1)), box('mdat', Buffer.alloc(n, fill))]);
 const WOFF2 = woff2(1);
 const MP4 = mp4(60, 2);

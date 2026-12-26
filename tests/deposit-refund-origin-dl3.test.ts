@@ -7,18 +7,13 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { formatYuan } from '@shared/money';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `R${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('R', ++tagNo))).id;
 const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
 const quote = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}/prepay-quote`)).body.currentDueCents as number;
 const collect = async (visitId: number, amount: number, method: string, kind = 'deposit') => {
@@ -39,8 +34,7 @@ const row = async (depositNo: string) =>
     SELECT status, refund_kind, refund_ref, method, amount::int AS amount, to_char(refund_business_date, 'YYYY-MM-DD') AS refund_date FROM tag_deposits WHERE deposit_no = ${depositNo}`
   )[0]!;
 const refund = (id: number, body: Record<string, unknown> = {}, key = randomUUID()) => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/deposits/${id}/refund`, { clientKey: key, ...body });
-const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments, ...extra });
+const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) => postCheckout(ctx, visitIds, expectedTotal, payments, extra);
 
 beforeAll(async () => {
   ctx = await setup();

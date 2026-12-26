@@ -3,6 +3,7 @@
  * （从 CashierDeskPage 拆出来，那一页到了 1500 行的上限）
  */
 import { useMemo, useState } from 'react';
+import { readPrefJson, savePref } from './devicePref';
 import { CMDS, cmdHit, cmdsFor, type Cmd } from './cashierDeskModel';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { useSession } from '../../lib/session';
@@ -34,25 +35,17 @@ export function savedPins(saved: unknown): string[] | null {
   return saved.map((id) => RENAMED_PINS[id] ?? id).filter((id, i, all) => CMDS.some((c) => c.id === id) && all.indexOf(id) === i);
 }
 
+const BAR_PREF = 'yuzu.cashier.quickbar';
 export function useQuickbar() {
   const cmds = useCmds();
   const [barEdit, setBarEdit] = useState(false);
-  const [pinned, setPinned] = useState<string[]>(() => {
-    try {
-      const saved = savedPins(JSON.parse(localStorage.getItem('yuzu.cashier.quickbar') ?? 'null'));
-      if (saved) return saved;
-    } catch {
-      /* 存的东西坏了就用默认的 */
-    }
-    return CMDS.filter((c) => /^F\d+$/.test(c.key)).map((c) => c.id); // 默认放带 F 键的；F2 促销藏起来以后空着（CX59 G1）
-  });
+  const [pinned, setPinned] = useState<string[]>(
+    // 没存过、存的坏了就用默认的：放带 F 键的；F2 促销藏起来以后空着（CX59 G1）
+    () => savedPins(readPrefJson(BAR_PREF)) ?? CMDS.filter((c) => /^F\d+$/.test(c.key)).map((c) => c.id),
+  );
   const savePinned = (next: string[]) => {
     setPinned(next);
-    try {
-      localStorage.setItem('yuzu.cashier.quickbar', JSON.stringify(next));
-    } catch {
-      /* 存不了就只在这一次有效 */
-    }
+    savePref(BAR_PREF, JSON.stringify(next));
   };
   const barCmds = pinned.map((id) => cmds.find((c) => c.id === id)).filter((c): c is Cmd => !!c);
   const moreCmds = cmds.filter((c) => !pinned.includes(c.id));

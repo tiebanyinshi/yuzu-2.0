@@ -18,6 +18,7 @@ import { composing } from '../../lib/keymap';
 import { autoFocusField, keyed, noKeys } from '../../lib/keysMode';
 import { cn, formatTime, isTypingTarget } from '../../lib/utils';
 import { bookedSoon, type OpenUsageFields, type useHotelOps } from './roomDeskHotel';
+import { bookedWho } from './roomDeskCrm';
 import { isPartyHost, roomName, tagLike } from './roomDeskModel';
 import { guestsNote, openRegMissing } from './roomDeskRoster';
 
@@ -428,7 +429,7 @@ export function OpenRegBox({
 
         {booking && room.booking && (
           <ConfirmCheck checked={useReserved} onChange={setUseReserved} tone="clay">
-            一小时内有预订（{room.booking.guest} · {formatTime(room.booking.startsAt)}）：仍要现场开房，记进审计
+            一小时内有预订（{bookedWho(room.booking)} · {formatTime(room.booking.startsAt)}）：仍要现场开房，记进审计
           </ConfirmCheck>
         )}
         {op.state.phase === 'error' && <Notice tone="error" title={`没开上：${op.state.message}`} />}

@@ -203,7 +203,12 @@ function matchRow(sheet: XlsxSheet, r: number, specs: ColumnSpec[]): Record<stri
   return cols;
 }
 
-function findHeader(sheet: XlsxSheet, specs: ColumnSpec[]): { row: number; cols: Record<string, number> } | null {
+interface Header {
+  row: number;
+  cols: Record<string, number>;
+}
+
+function findHeader(sheet: XlsxSheet, specs: ColumnSpec[]): Header | null {
   for (let r = 1; r <= HEADER_SCAN_ROWS; r++) {
     const cols = matchRow(sheet, r, specs);
     if (specs.every((s) => cols[s.key] !== undefined)) return { row: r, cols };
@@ -335,6 +340,49 @@ function emptyResult(source: LegacySource): ParsedLegacy {
   return { source, sheets: [], fileTotals: {}, ledger: [], payments: [], materials: [], ordered: [], brand: [], images: new Map(), warnings: [] };
 }
 
+/** 表头下面有内容的一行：按列键取格子、文字、数，日期列与原样的整行 */
+function* dataRows(out: ParsedLegacy, s: XlsxSheet, h: Header) {
+  const top = mergedTop(s);
+  for (const [r, row] of [...s.rows].sort((a, b) => a[0] - b[0])) {
+    if (r <= h.row || row.size === 0) continue;
+    if (isTotalRow(row)) {
+      out.warnings.push(`「${s.name}」第 ${r} 行是合计行，没有导入`);
+      continue;
+    }
+    const cell = (key: string) => row.get(h.cols[key]!);
+    /** 金额：几行合并一格的，记在合并格第一行上（mergedInto） */
+    const amountOf = () => {
+      const c = cell('amount');
+      const amount = num(c);
+      return { amountCents: amount === null ? null : toCents(amount), amountFormula: c?.formula ?? null, mergedInto: amount === null ? top(r, h.cols.amount!) : null };
+    };
+    const dateCols = () => {
+      const d = dateOf(cell('date'));
+      return { date: d.date, dateText: d.text };
+    };
+    const milli = (key: string) => {
+      const n = num(cell(key));
+      return n === null ? null : toMilli(n);
+    };
+    yield { r, cell, t: (key: string) => text(cell(key)), milli, dateCols, amountOf, raw: rawOf(s, h.row, row) };
+  }
+}
+
+/** 认得出这一种表头的几张月份表；写了东西又认不出的，整份拒绝 */
+function monthSheets(source: LegacySource, sheets: XlsxSheet[], specs: ColumnSpec[]): { s: XlsxSheet; h: Header }[] {
+  const found = sheets.flatMap((s) => {
+    const h = findHeader(s, specs);
+    return h ? [{ s, h }] : [];
+  });
+  rejectUnused(
+    source,
+    sheets,
+    found.map((x) => x.s),
+    [specs],
+  );
+  return found;
+}
+
 function parsePurchaseLedger(sheets: XlsxSheet[]): ParsedLegacy {
   const out = emptyResult('purchase_ledger');
   const detail = sheets.map((s) => ({ s, h: findHeader(s, LEDGER_COLS) })).find((x) => x.h);
@@ -343,35 +391,23 @@ function parsePurchaseLedger(sheets: XlsxSheet[]): ParsedLegacy {
   rejectUnused('purchase_ledger', sheets, [detail.s, pay.s], [LEDGER_COLS, PAYMENT_COLS]);
   {
     const { s, h } = detail;
-    const top = mergedTop(s);
     let seen = false;
-    for (const [r, row] of [...s.rows].sort((a, b) => a[0] - b[0])) {
-      if (r <= h.row || row.size === 0) continue;
-      if (isTotalRow(row)) {
-        out.warnings.push(`「${s.name}」第 ${r} 行是合计行，没有导入`);
-        continue;
-      }
-      const seq = text(row.get(h.cols.seq!));
+    for (const { r, t, dateCols, amountOf, raw } of dataRows(out, s, h)) {
+      const seq = t('seq');
       if (seq) seen = true;
-      const d = dateOf(row.get(h.cols.date!));
-      const amountCell = row.get(h.cols.amount!);
-      const amount = num(amountCell);
       out.ledger.push({
         rowNo: r,
         seq,
-        date: d.date,
-        dateText: d.text,
-        item: text(row.get(h.cols.item!)),
-        qtyText: text(row.get(h.cols.qty!)),
-        amountCents: amount === null ? null : toCents(amount),
-        amountFormula: amountCell?.formula ?? null,
-        merchant: text(row.get(h.cols.merchant!)),
-        purpose: text(row.get(h.cols.purpose!)),
-        invoice: text(row.get(h.cols.invoice!)),
-        note: text(row.get(h.cols.note!)),
-        mergedInto: amount === null ? top(r, h.cols.amount!) : null,
+        ...dateCols(),
+        item: t('item'),
+        qtyText: t('qty'),
+        ...amountOf(),
+        merchant: t('merchant'),
+        purpose: t('purpose'),
+        invoice: t('invoice'),
+        note: t('note'),
         preHeader: !seen,
-        raw: rawOf(s, h.row, row),
+        raw,
       });
     }
     out.sheets.push({ name: s.name, rowElements: s.rowElements, headerRow: h.row, rows: out.ledger.length });
@@ -421,49 +457,27 @@ function parsePurchaseLedger(sheets: XlsxSheet[]): ParsedLegacy {
 
 function parseMaterialDetail(sheets: XlsxSheet[]): ParsedLegacy {
   const out = emptyResult('material_detail');
-  const found = sheets.map((s) => ({ s, h: findHeader(s, MATERIAL_COLS) }));
-  rejectUnused(
-    'material_detail',
-    sheets,
-    found.filter((x) => x.h).map((x) => x.s),
-    [MATERIAL_COLS],
-  );
-  for (const { s, h } of found) {
-    if (!h) continue;
-    const top = mergedTop(s);
+  for (const { s, h } of monthSheets('material_detail', sheets, MATERIAL_COLS)) {
     const before = out.materials.length;
-    for (const [r, row] of [...s.rows].sort((a, b) => a[0] - b[0])) {
-      if (r <= h.row || row.size === 0) continue;
-      if (isTotalRow(row)) {
-        out.warnings.push(`「${s.name}」第 ${r} 行是合计行，没有导入`);
-        continue;
-      }
-      const d = dateOf(row.get(h.cols.date!));
-      const amountCell = row.get(h.cols.amount!);
-      const amount = num(amountCell);
-      const bought = num(row.get(h.cols.bought!));
-      const received = num(row.get(h.cols.received!));
+    for (const { r, cell, t, milli, dateCols, amountOf, raw } of dataRows(out, s, h)) {
       out.materials.push({
         sheet: s.name,
         rowNo: r,
-        seq: text(row.get(h.cols.seq!)),
-        date: d.date,
-        dateText: d.text,
-        item: text(row.get(h.cols.item!)),
-        purpose: text(row.get(h.cols.purpose!)),
-        amountCents: amount === null ? null : toCents(amount),
-        amountFormula: amountCell?.formula ?? null,
-        boughtText: text(row.get(h.cols.bought!)),
-        boughtMilli: bought === null ? null : toMilli(bought),
-        receivedText: text(row.get(h.cols.received!)),
-        receivedMilli: received === null ? null : toMilli(received),
-        department: text(row.get(h.cols.department!)),
-        invoice: text(row.get(h.cols.invoice!)),
-        taxText: text(row.get(h.cols.tax!)),
-        taxRateBp: taxBp(row.get(h.cols.tax!)),
-        category: text(row.get(h.cols.category!)),
-        mergedInto: amount === null ? top(r, h.cols.amount!) : null,
-        raw: rawOf(s, h.row, row),
+        seq: t('seq'),
+        ...dateCols(),
+        item: t('item'),
+        purpose: t('purpose'),
+        ...amountOf(),
+        boughtText: t('bought'),
+        boughtMilli: milli('bought'),
+        receivedText: t('received'),
+        receivedMilli: milli('received'),
+        department: t('department'),
+        invoice: t('invoice'),
+        taxText: t('tax'),
+        taxRateBp: taxBp(cell('tax')),
+        category: t('category'),
+        raw,
       });
     }
     out.sheets.push({ name: s.name, rowElements: s.rowElements, headerRow: h.row, rows: out.materials.length - before });
@@ -474,31 +488,17 @@ function parseMaterialDetail(sheets: XlsxSheet[]): ParsedLegacy {
 
 function parseOrdered(sheets: XlsxSheet[], cellImages: Map<string, { data: Buffer; ext: string }>): ParsedLegacy {
   const out = emptyResult('ordered_materials');
-  const found = sheets.map((s) => ({ s, h: findHeader(s, ORDERED_COLS) }));
-  rejectUnused(
-    'ordered_materials',
-    sheets,
-    found.filter((x) => x.h).map((x) => x.s),
-    [ORDERED_COLS],
-  );
-  for (const { s, h } of found) {
-    if (!h) continue;
+  for (const { s, h } of monthSheets('ordered_materials', sheets, ORDERED_COLS)) {
     const top = mergedTop(s);
     const before = out.ordered.length;
     const keyByRow = new Map<number, string | null>();
-    for (const [r, row] of [...s.rows].sort((a, b) => a[0] - b[0])) {
-      if (r <= h.row || row.size === 0) continue;
-      if (isTotalRow(row)) {
-        out.warnings.push(`「${s.name}」第 ${r} 行是合计行，没有导入`);
-        continue;
-      }
-      const d = dateOf(row.get(h.cols.date!));
-      let imageKey = dispImgId(row.get(h.cols.image!)?.formula ?? null);
+    for (const { r, cell, t, milli, dateCols, amountOf, raw } of dataRows(out, s, h)) {
+      let imageKey = dispImgId(cell('image')?.formula ?? null);
       let imageShared = false;
       if (!imageKey) {
-        const t = top(r, h.cols.image!);
-        if (t !== null && keyByRow.get(t)) {
-          imageKey = keyByRow.get(t)!;
+        const first = top(r, h.cols.image!);
+        if (first !== null && keyByRow.get(first)) {
+          imageKey = keyByRow.get(first)!;
           imageShared = true;
         }
       }
@@ -516,27 +516,21 @@ function parseOrdered(sheets: XlsxSheet[], cellImages: Map<string, { data: Buffe
           imageKey = null;
         }
       }
-      const amountCell = row.get(h.cols.amount!);
-      const amount = num(amountCell);
-      const qty = num(row.get(h.cols.qty!));
       out.ordered.push({
         sheet: s.name,
         rowNo: r,
-        date: d.date,
-        dateText: d.text,
-        product: text(row.get(h.cols.product!)),
+        ...dateCols(),
+        product: t('product'),
         imageKey,
         imageShared,
-        variant: text(row.get(h.cols.variant!)),
-        department: text(row.get(h.cols.department!)),
-        orderer: text(row.get(h.cols.orderer!)),
-        qtyText: text(row.get(h.cols.qty!)),
-        qtyMilli: qty === null ? null : toMilli(qty),
-        amountCents: amount === null ? null : toCents(amount),
-        amountFormula: amountCell?.formula ?? null,
-        note: text(row.get(h.cols.note!)),
-        mergedInto: amount === null ? top(r, h.cols.amount!) : null,
-        raw: rawOf(s, h.row, row),
+        variant: t('variant'),
+        department: t('department'),
+        orderer: t('orderer'),
+        qtyText: t('qty'),
+        qtyMilli: milli('qty'),
+        ...amountOf(),
+        note: t('note'),
+        raw,
       });
     }
     out.sheets.push({ name: s.name, rowElements: s.rowElements, headerRow: h.row, rows: out.ordered.length - before });
@@ -551,29 +545,23 @@ function parseBrand(sheets: XlsxSheet[]): ParsedLegacy {
   if (!found?.h) throw new LegacyParseError('品牌新增寻款采购清单没有认出表头');
   rejectUnused('brand_requests', sheets, [found.s], [BRAND_COLS]);
   const { s, h } = found;
-  for (const [r, row] of [...s.rows].sort((a, b) => a[0] - b[0])) {
-    if (r <= h.row || row.size === 0) continue;
-    if (isTotalRow(row)) {
-      out.warnings.push(`「${s.name}」第 ${r} 行是合计行，没有导入`);
-      continue;
-    }
-    const qty = num(row.get(h.cols.qty!));
-    const yes = (key: string) => YES.has(text(row.get(h.cols[key]!)));
+  for (const { r, t, milli, raw } of dataRows(out, s, h)) {
+    const yes = (key: string) => YES.has(t(key));
     out.brand.push({
       rowNo: r,
-      seq: text(row.get(h.cols.seq!)),
+      seq: t('seq'),
       ordered: yes('ordered'),
       received: yes('received'),
       returned: yes('returned'),
-      product: text(row.get(h.cols.product!)),
-      purpose: text(row.get(h.cols.purpose!)),
-      qtyText: text(row.get(h.cols.qty!)),
-      qtyMilli: qty === null ? null : toMilli(qty),
-      note: text(row.get(h.cols.note!)),
-      details: text(row.get(h.cols.details!)),
-      linkText: text(row.get(h.cols.link!)),
+      product: t('product'),
+      purpose: t('purpose'),
+      qtyText: t('qty'),
+      qtyMilli: milli('qty'),
+      note: t('note'),
+      details: t('details'),
+      linkText: t('link'),
       linkUrl: s.hyperlinks.get(`${colLetter(h.cols.link!)}${r}`) ?? '',
-      raw: rawOf(s, h.row, row),
+      raw,
     });
   }
   out.sheets.push({ name: s.name, rowElements: s.rowElements, headerRow: h.row, rows: out.brand.length });

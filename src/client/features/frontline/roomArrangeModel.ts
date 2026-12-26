@@ -19,7 +19,7 @@ import { bookingCallType } from '@shared/tech-bookings';
 import { gradeTier, type CallType, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { oneSeat, shuffledRooms, singleFallback } from './roomRandom';
-import { bookingClash, notIdleText } from './roomDeskCrm';
+import { bookedWho, bookingClash, notIdleText } from './roomDeskCrm';
 import { GROUP_TAB_PREFIX } from './roomDeskMerge';
 import {
   blockedText,
@@ -331,7 +331,10 @@ function roomBlock(r: RoomCard, item: ServiceItem | null, mates: number, env: Pi
   if (r.status !== 'in_use' && env.capacityCheck && r.capacity && r.capacity > 0 && mates + coming > r.capacity) {
     return mates > 0 ? `已满：核定 ${r.capacity} 人，这一批已经排了 ${mates} 位` : `放不下 ${coming} 位：核定 ${r.capacity} 人`;
   }
-  if (r.booking && bookingClash(r, env.now, item?.durationMinutes ?? env.defaultMinutes)) return `已预订 ${formatTime(r.booking.startsAt)}（${r.booking.bookingNo}），和这一单的时段重叠`;
+  if (r.booking && bookingClash(r, env.now, item?.durationMinutes ?? env.defaultMinutes)) {
+    const at = formatTime(r.booking.startsAt);
+    return `${r.booking.bookingNo ? `已预订 ${at}（${r.booking.bookingNo}）` : `${bookedWho(r.booking)} ${at}`}，和这一单的时段重叠`;
+  }
   return o.held?.(r) ?? null;
 }
 
@@ -894,7 +897,8 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
       return say(row, `已达房间人数上限：${roomName(room)} 核定 ${room.capacity} 人，${here ? `已有 ${here} 位${earlier ? `，这一批又排了 ${earlier} 位` : ''}` : `这一批已经排了 ${earlier} 位`}`);
     }
     if (bookingClash(room, env.now, item.durationMinutes ?? env.defaultMinutes)) {
-      return say(row, `${roomName(room)} 今天有预约（${room.booking!.bookingNo}），和这一单的时段重叠，请换一间`);
+      const no = room.booking!.bookingNo;
+      return say(row, `${roomName(room)} ${no ? `今天有预约（${no}）` : bookedWho(room.booking!)}，和这一单的时段重叠，请换一间`);
     }
     let named: BoardTechnician | null = null;
     if (r.techId === null && r.techText.trim()) return say(row, `技师「${r.techText.trim()}」还没选定：在技师框里按回车选定，或清空按轮排`);

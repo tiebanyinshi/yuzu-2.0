@@ -16,7 +16,7 @@ import { checkDateRange } from '../lib/dates';
 import type { Deps } from '../lib/context';
 import { parse } from '../lib/validate';
 import { loadMembershipRules } from './membership';
-import { businessToday } from './coupons';
+import { businessDay } from './settings';
 
 export const UsageQuery = z.object({
   from: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD'),
@@ -184,7 +184,7 @@ export function usageCsv(u: CouponUsage): string {
 
 export function registerCouponUsageRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const load = (q: UsageQueryInput) => readSnapshot(sql, async (tx) => couponUsage(tx, q, await businessToday(tx, deps), await loadMembershipRules(tx)));
+  const load = (q: UsageQueryInput) => readSnapshot(sql, async (tx) => couponUsage(tx, q, await businessDay(tx, deps.config.timezone), await loadMembershipRules(tx)));
 
   app.get('/api/coupons/usage', { preHandler: guardAny('coupon.manage', 'report.members') }, async (req) => load(parse(UsageQuery, req.query ?? {})));
 

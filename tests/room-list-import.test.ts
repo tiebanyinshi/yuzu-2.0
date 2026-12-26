@@ -159,6 +159,18 @@ test('支持休息大厅床位（lobby）与休闲娱乐（leisure：虫洞/电�
     { code: 'L102', bedNo: 'L102', businessType: '休息大厅', capacity: 1 },
   ]);
 
+  // 写的是某张床位的空间编码（那张床位另设了床位号）：预览列成要先改（原来当新建，导入撞唯一索引回 500）
+  await ctx.sql`UPDATE spaces SET bed_no = 'LX02' WHERE code = 'L102'`;
+  const byCode = await api<RoomListImportPreview>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/preview', {
+    fileName: '休息大厅床位.csv',
+    csv: lobbyCsv,
+    mode: 'overlay',
+    scope: 'lobby',
+  });
+  expect(byCode.body.ok, JSON.stringify(byCode.body.created)).toBe(false);
+  expect(byCode.body.blocked).toEqual([{ code: 'L102', row: 4, reason: expect.stringMatching(/房号 L102 是床位「LX02」的空间编码.*写 LX02/) }]);
+  await ctx.sql`UPDATE spaces SET bed_no = 'L102' WHERE code = 'L102'`;
+
   // 休闲娱乐（虫洞 / 电竞）：无需价格表预先存在也能建档
   const leisureCsv = [
     '填写须知：请勿修改表格结构',
@@ -289,5 +301,44 @@ test('leisure 覆盖导入修改 business_type 或恢复时，仍拦住挂接客
     expect(imp.body.error.code).toBe('IMPORT_INVALID');
     const [after] = await ctx.sql<{ businessType: string }[]>`SELECT business_type FROM spaces WHERE id = ${cd02!.id}`;
     expect(after!.businessType).toBe('虫洞');
+  });
+});
+
+test('停用着、还挂着空间的客房房间一样挡（JG63）：改成别的业态、房间列表里去掉都不放行', async ({ step }) => {
+  const [f3] = await ctx.sql<{ id: number }[]>`SELECT id FROM floors WHERE store_id = 1 AND code = 'L3' LIMIT 1`;
+  const [staff] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE role = 'owner' ORDER BY id LIMIT 1`;
+  const [rt] = await ctx.sql<{ id: number }[]>`INSERT INTO room_types (name, kind, price) VALUES ('合成停用客房', 'daily', 300) RETURNING id`;
+  const [g] = await ctx.sql<{ id: number }[]>`
+    INSERT INTO room_groups (name, department, dispatch_technician, business_type, board_tab, product_category_code, sort_order, created_by, updated_by)
+    VALUES ('合成客房', 'kangmei', false, '客房', '', '', 9, ${staff!.id}, ${staff!.id}) RETURNING id`;
+  const [cat] = await ctx.sql<{ id: number }[]>`
+    INSERT INTO room_categories (name, source, group_id, capacity, fee_note, sort_order, created_by, updated_by)
+    VALUES ('合成客房双人', 'hotel', ${g!.id}, 2, '', 1, ${staff!.id}, ${staff!.id}) RETURNING id`;
+  for (const code of ['W303', 'W304', 'W305']) {
+    const [sp] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO spaces (code, floor_id, business_type, capacity, display_name, room_category_id, sellable, verify_status)
+      VALUES (${code}, ${f3!.id}, '客房', 2, ${code}, ${code === 'W303' ? null : cat!.id}, true, 'confirmed') RETURNING id`;
+    await ctx.sql`INSERT INTO rooms (room_no, floor, room_type_id, space_id, active) VALUES (${code}, '3', ${rt!.id}, ${sp!.id}, ${code === 'W304'})`;
+  }
+  const listPreview = async (rows: string[], extra: object) =>
+    (
+      await api<RoomListImportPreview>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/room-list/preview', {
+        fileName: 'stopped-hotel.csv',
+        csv: ['填写须知', '房号,房间类型,消费分区,可容纳人数,房间名称,英文名,房间描述', ...rows].join('\r\n'),
+        ...extra,
+      })
+    ).body;
+  /** 去哪取消挂接：停用着的不在「客房」清单里，写明在页面最底下 */
+  const UNLINK = '先在后台「房间 → 客房」里取消挂接（已经停用的在那一页最底下）';
+
+  await step('休闲娱乐范围把 W303 改成虫洞：挡下', async () => {
+    const p = await listPreview(['W303,虫洞,三楼,2,W303,,改类型'], { mode: 'overlay', scope: 'leisure' });
+    expect([p.ok, p.blocked.map((b) => [b.code, b.reason])]).toEqual([false, [['W303', `W303 挂着客房房间「W303」，不能移出客房类型：${UNLINK}`]]]);
+  });
+
+  await step('房间范围以表为准、表里只写 W304：去掉 W305 挡下；W304 自己留着不受影响', async () => {
+    const p = await listPreview(['W304,合成客房,三楼,2,W304,,'], { mode: 'sync', scope: 'room' });
+    expect(p.removed.map((r) => r.code)).toEqual(['W305']);
+    expect([p.ok, p.blocked.map((b) => [b.code, b.reason])]).toEqual([false, [['W305', `W305 挂着客房房间「W305」，不能直接去掉：${UNLINK}`]]]);
   });
 });

@@ -15,7 +15,7 @@ import type { MemberDetail } from '@shared/types';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { formatDate, uuid } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, Field, Input } from '../../components/ui';
 import { MpPendingReadError, MpPendingStoreError, sendUnbind, useMpPending } from '../mp/mpPending';
@@ -117,14 +117,9 @@ function UnbindDialog({ binding, member, onClose }: { binding: MpBindingRow; mem
       title="解绑这个微信"
       description={`${member.name} · 微信 …${binding.openidTail}，绑定时的手机号 ${binding.phone}。核对是本人再解绑。`}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="danger" loading={saving} disabled={!reason.trim()} onClick={() => void save()} data-testid="member-wechat-unbind-submit">
-            解绑
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="danger" loading={saving} disabled={!reason.trim()} onClick={() => void save()} data-testid="member-wechat-unbind-submit">
+          解绑
+        </DialogActions>
       }
     >
       <Field label="原因" hint="例如：换手机号、换微信、手机丢了" htmlFor="member-wechat-unbind-reason">

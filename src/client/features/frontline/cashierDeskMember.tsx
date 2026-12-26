@@ -13,11 +13,11 @@ import type { VisitDetail } from '@shared/frontdesk';
 import { useToast } from '../../components/Toast';
 import { Button } from '../../components/ui';
 import { useSession } from '../../lib/session';
-import { useFrontdeskOp } from '../frontdesk/pending';
 import { useVisitsBatch } from '../frontdesk/queries';
 import type { Ask, Mate } from './cashierDeskModel';
 import { useDeskMember, type MemberVisit } from './deskMember';
 import type { NewCard } from './cashierDeskWallet';
+import { useVisitOp } from './visitOps';
 
 /**
  * 代付关系从服务端读（CX49）：焦点手牌看它自己的详情（定时取、最新），同组的看组里的名单，加进来的别组手牌看批量详情；
@@ -65,7 +65,7 @@ export function useCashierMember(o: {
     onChanged: refreshTeam,
     newCard: (x, term) => o.setNewCard({ visitId: x.id, code: x.tag.code, term }),
   });
-  const payByOp = useFrontdeskOp<VisitDetail>({ type: 'visit_pay_by', visitId: v?.id ?? null, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  const payByOp = useVisitOp('visit_pay_by', v?.id ?? null, session.staff.displayName);
 
   /** F1 会员（CX60、CX63、CX66）：没有会员挂会员；有会员问撤下还是设（改）消费密码 */
   const cmdMember = async (x: VisitDetail) => {

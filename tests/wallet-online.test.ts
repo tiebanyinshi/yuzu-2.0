@@ -15,7 +15,7 @@ import type { MembershipRules } from '../src/shared/membership';
 import type { Deps } from '../src/server/lib/context';
 import { consistencyChecks } from '../src/server/ops/consistency';
 import { previewOnlineRecharge, rechargeOnline, type OnlineRechargeInput } from '../src/server/modules/wallet-online';
-import { api, balanceOf, createMember, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { api, balanceOf, createMember, PASSWORD, rechargeBody, setup, type TestContext, errorOf } from './helpers';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -32,14 +32,6 @@ afterAll(async () => ctx.close());
 
 const online = (o: Partial<OnlineRechargeInput> & { memberId: number; paidAmount: number }) =>
   ctx.sql.begin((tx) => rechargeOnline(tx, deps, { planId: null, paymentRef: `WX${randomUUID().replace(/-/g, '').slice(0, 24)}`, orderNo: `MP${Date.now()}`, ...o }));
-const errorOf = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    return e as { code: string; status: number; message: string };
-  }
-  throw new Error('应该拒绝');
-};
 
 describe('线上收款入账', () => {
   let memberId: number;

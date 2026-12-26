@@ -11,25 +11,18 @@ import type { CashierMemberHit } from '../src/shared/cashier-member';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let am: string;
 let tagNo = 0;
 
 const checkIn = async (memberId?: number) => {
-  tagNo += 1;
-  const code = `V${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male', ...(memberId ? { memberId } : {}) }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('V', ++tagNo), memberId ? { memberId } : {});
+  return { id: v.id, code: v.tagCode };
 };
-const preview = async (ids: number[]) => {
-  const r = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as { totalAmount: number; members: { id: number; principalBalance: number }[]; visits: { visitId: number; memberId: number | null }[] };
-};
-const pay = (ids: number[], total: number, payments: Record<string, unknown>[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: ids, expectedTotal: total, payments });
+const preview = (ids: number[]) => checkoutPreview<{ totalAmount: number; members: { id: number; principalBalance: number }[]; visits: { visitId: number; memberId: number | null }[] }>(ctx, ids);
+const pay = (ids: number[], total: number, payments: Record<string, unknown>[]) => postCheckout(ctx, ids, total, payments);
 const lookup = async (q: string) => {
   const r = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/member-lookup?q=${encodeURIComponent(q)}`);
   expect(r.status, JSON.stringify(r.body)).toBe(200);

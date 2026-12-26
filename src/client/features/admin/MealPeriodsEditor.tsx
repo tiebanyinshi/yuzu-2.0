@@ -9,12 +9,22 @@ import { windowText, type DishWindow } from '@shared/dining-v8139';
 import { BAR_OUTLETS, type BarHours, type BarOutlet } from '@shared/menu-rules';
 import { centsToInput, parseYuan } from '@shared/money';
 import { Button, Input, PendingBadge, Segmented } from '../../components/ui';
+import { timeInputMinute } from './listOps';
+import { minuteText } from '../../lib/rooms';
 
-const toTime = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-const fromTime = (v: string) => {
-  const [h, m] = v.split(':').map(Number);
-  return Number.isInteger(h) && Number.isInteger(m) ? h! * 60 + m! : NaN;
-};
+/** 几点：没设的、没填完的（NaN）空着 */
+const TimeInput = ({ minute = NaN, disabled, onChange, label, testId }: { minute?: number; disabled: boolean; onChange: (minute: number) => void; label: string; testId: string }) => (
+  <Input
+    type="time"
+    value={Number.isNaN(minute) ? '' : minuteText(minute)}
+    disabled={disabled}
+    onChange={(e) => onChange(timeInputMinute(e.target.value))}
+    fullWidth={false}
+    className="num h-9 w-28"
+    aria-label={label}
+    data-testid={testId}
+  />
+);
 
 /** 有问题的写原因（保存前拦下）；没问题为 null */
 export function mealPeriodsProblem(periods: readonly MealPeriod[]): string | null {
@@ -60,27 +70,9 @@ export function MealPeriodsEditor({
         {value.map((p, i) => (
           <div key={p.key} className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
             <span className="w-10 text-[14px] font-bold">{MEAL_PERIOD_LABELS[p.key]}</span>
-            <Input
-              type="time"
-              value={Number.isNaN(p.start) ? '' : toTime(p.start)}
-              disabled={!timesEditable}
-              onChange={(e) => patch(i, { start: fromTime(e.target.value) })}
-              fullWidth={false}
-              className="num h-9 w-28"
-              aria-label={`${MEAL_PERIOD_LABELS[p.key]}开始`}
-              data-testid={`meal-period-${p.key}-start`}
-            />
+            <TimeInput minute={p.start} disabled={!timesEditable} onChange={(start) => patch(i, { start })} label={`${MEAL_PERIOD_LABELS[p.key]}开始`} testId={`meal-period-${p.key}-start`} />
             <span className="text-ink-3">–</span>
-            <Input
-              type="time"
-              value={Number.isNaN(p.end) ? '' : toTime(p.end)}
-              disabled={!timesEditable}
-              onChange={(e) => patch(i, { end: fromTime(e.target.value) })}
-              fullWidth={false}
-              className="num h-9 w-28"
-              aria-label={`${MEAL_PERIOD_LABELS[p.key]}结束`}
-              data-testid={`meal-period-${p.key}-end`}
-            />
+            <TimeInput minute={p.end} disabled={!timesEditable} onChange={(end) => patch(i, { end })} label={`${MEAL_PERIOD_LABELS[p.key]}结束`} testId={`meal-period-${p.key}-end`} />
             <span className="flex items-center gap-1">
               <span className="text-ink-3">¥</span>
               <Input
@@ -148,27 +140,9 @@ export function BarHoursEditor({ value, saved, onChange, editable }: { value: Ba
           return (
             <div key={o} className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
               <span className="w-10 text-[14px] font-bold">{BAR_LABELS[o]}</span>
-              <Input
-                type="time"
-                value={w && !Number.isNaN(w.start) ? toTime(w.start) : ''}
-                disabled={!editable}
-                onChange={(e) => patch(o, { start: fromTime(e.target.value) })}
-                fullWidth={false}
-                className="num h-9 w-28"
-                aria-label={`${BAR_LABELS[o]}供应开始`}
-                data-testid={`bar-hours-${o}-start`}
-              />
+              <TimeInput minute={w?.start} disabled={!editable} onChange={(start) => patch(o, { start })} label={`${BAR_LABELS[o]}供应开始`} testId={`bar-hours-${o}-start`} />
               <span className="text-ink-3">–</span>
-              <Input
-                type="time"
-                value={w && !Number.isNaN(w.end) ? toTime(w.end) : ''}
-                disabled={!editable}
-                onChange={(e) => patch(o, { end: fromTime(e.target.value) })}
-                fullWidth={false}
-                className="num h-9 w-28"
-                aria-label={`${BAR_LABELS[o]}供应结束`}
-                data-testid={`bar-hours-${o}-end`}
-              />
+              <TimeInput minute={w?.end} disabled={!editable} onChange={(end) => patch(o, { end })} label={`${BAR_LABELS[o]}供应结束`} testId={`bar-hours-${o}-end`} />
               {w ? (
                 <>
                   {!Number.isNaN(w.start) && !Number.isNaN(w.end) && w.start !== w.end && <span className="text-[12px] text-ink-3">{windowText(w)}</span>}

@@ -4,7 +4,7 @@
 // 8.3.35（I20）：结账单开票码的对外地址（客人手机能打开的柚子地址），空着不打开票码。
 // QY1（店主 2026-12-14）：赠送与减免的单笔限额——值班经理、部门负责人（店总）两档，默认 ¥200 / ¥1,000；收银员不能批，店主不限。
 //下限的具体数值待店主定（docs/PENDING_DECISIONS.md 8.2.1-1），默认九折 / 七折 / 五折 / 能免单。
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { DEFAULT_COMP_LIMITS, DEFAULT_LINE_DISCOUNT_FLOORS, floorLabel, LINE_DISCOUNT_TIER_LABELS, LINE_DISCOUNT_TIERS, MAX_COMP_LIMIT_CENTS, type LineDiscountFloors } from '@shared/line-discount';
 import { centsToInput, parseYuan } from '@shared/money';
@@ -13,8 +13,22 @@ import { parseRate, rateText } from '@shared/cashier-v8230';
 import { INVOICE_QR_BASE_URL } from '@shared/sales-invoices';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { DEFAULT_REPEAT_MINUTES, MAX_REPEAT_MINUTES } from '@shared/repeat-order';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle } from '../../components/ui';
+import { useSaving } from './useSaving';
+
+/** 占满一行的勾选项：勾、加粗的名称、后面接着说明 */
+function RuleCheck({ title, checked, onChange, testId, children }: { title: string; checked: boolean; onChange: (on: boolean) => void; testId: string; children: ReactNode }) {
+  return (
+    <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5" data-testid={testId} />
+      <span>
+        <span className="font-semibold">{title}</span>
+        {children}
+      </span>
+    </label>
+  );
+}
 
 export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSaved: () => void }) {
   const [floors, setFloors] = useState<Record<keyof LineDiscountFloors, string>>({ cashier: '', duty: '', lead: '', owner: '' });
@@ -39,8 +53,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
   const [unlockAuth, setUnlockAuth] = useState(false);
   const [downgradeAuth, setDowngradeAuth] = useState(false);
   const [qrBase, setQrBase] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   useEffect(() => {
     if (!rules) return;
     const f = rules.lineDiscountFloors ?? DEFAULT_LINE_DISCOUNT_FLOORS;
@@ -95,10 +108,8 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
                       ? `重复下单提醒填 1–${MAX_REPEAT_MINUTES} 的整数分钟；不要提醒就把勾去掉`
                       : null;
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       await api.put('/api/frontdesk/rules', {
         lineDiscountFloors: parsed,
         compLimits: { duty: compDutyCents, lead: compLeadCents },
@@ -117,12 +128,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         invoiceQrBaseUrl: qrBase.trim(),
       });
       onSaved();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Card className="p-5" data-testid="cashier-rules">
@@ -165,19 +171,12 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         <Field label="大额找零要多确认一次（元）" hint="现金找零超过这个数，或超过这笔的 2 倍，结账时要再按一次「确认结清」">
           <MoneyInput value={bigChange} onChange={(e) => setBigChange(e.target.value)} aria-label="大额找零门槛" data-testid="rules-big-change" />
         </Field>
-        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
-          <input type="checkbox" checked={blind} onChange={(e) => setBlind(e.target.checked)} className="mt-0.5" data-testid="rules-shift-blind" />
-          <span>
-            <span className="font-semibold">交班盲点</span>：交班时先点钱、填实点，提交以后才显示应有现金和长短款
-          </span>
-        </label>
-        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
-          <input type="checkbox" checked={manualBlock} onChange={(e) => setManualBlock(e.target.checked)} className="mt-0.5" data-testid="rules-manual-scan-block" />
-          <span>
-            <span className="font-semibold">扫码通道正常时不许手工登记微信 / 支付宝</span>：结账、充值要扫客人的付款码收；通道出故障（调用失败、一笔扫码收款超过 2
-            分钟没结果）时自动放开，手工登记的每一笔进日报
-          </span>
-        </label>
+        <RuleCheck title="交班盲点" checked={blind} onChange={setBlind} testId="rules-shift-blind">
+          ：交班时先点钱、填实点，提交以后才显示应有现金和长短款
+        </RuleCheck>
+        <RuleCheck title="扫码通道正常时不许手工登记微信 / 支付宝" checked={manualBlock} onChange={setManualBlock} testId="rules-manual-scan-block">
+          ：结账、充值要扫客人的付款码收；通道出故障（调用失败、一笔扫码收款超过 2 分钟没结果）时自动放开，手工登记的每一笔进日报
+        </RuleCheck>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-ink-2 sm:col-span-2">
           <label className="flex min-w-0 flex-1 basis-72 items-start gap-2">
             <input type="checkbox" checked={repeatOn} onChange={(e) => setRepeatOn(e.target.checked)} className="mt-0.5" data-testid="rules-repeat-on" />
@@ -199,41 +198,24 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
             分钟
           </label>
         </div>
-        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
-          <input type="checkbox" checked={presence} onChange={(e) => setPresence(e.target.checked)} className="mt-0.5" data-testid="rules-presence-on" />
-          <span>
-            <span className="font-semibold">正在操作标签</span>：显示谁正在给哪张手牌（哪一桌）结账、加单；别处正在结账时加单先问一句，可以照样加。每台机器叫什么（例如 收银台1）在那台机器的「头像 →
-            网络与同步」里起
-          </span>
-        </label>
-        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
-          <input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} className="mt-0.5" data-testid="rules-hold-on" />
-          <span>
-            <span className="font-semibold">先占住</span>：谁先选中一间房、一张手牌，就先替谁占着。别人的房态和发卡台上几秒内看得到「某某
-            正在开房」，点到同一间时当场说一声，可以换一间，也可以「我来接手」；自动排房、自动分牌会跳过。做完、断网约 45 秒、3 分钟没动作就放开
-          </span>
-        </label>
-        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
-          <input type="checkbox" checked={unplaced} onChange={(e) => setUnplaced(e.target.checked)} className="mt-0.5" data-testid="rules-unplaced-on" />
-          <span>
-            <span className="font-semibold">没加上的单一直提醒</span>
-            ：加项目、点单、加钟被拒绝以后（例如客人刚被别处结了账），那台设备顶上一直列着，直到加上了或员工点「不用加了」。改了以后各台设备刷新一次生效
-          </span>
-        </label>
-        <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
-          <input type="checkbox" checked={unlockAuth} onChange={(e) => setUnlockAuth(e.target.checked)} className="mt-0.5" data-testid="rules-unlock-auth" />
-          <span>
-            <span className="font-semibold">解开结账锁单要经理授权</span>：关着时收银员写原因就能解；打开以后要值班经理、店总或店主当场授权
-          </span>
-        </label>
+        <RuleCheck title="正在操作标签" checked={presence} onChange={setPresence} testId="rules-presence-on">
+          ：显示谁正在给哪张手牌（哪一桌）结账、加单；别处正在结账时加单先问一句，可以照样加。每台机器叫什么（例如 收银台1）在那台机器的「头像 → 网络与同步」里起
+        </RuleCheck>
+        <RuleCheck title="先占住" checked={hold} onChange={setHold} testId="rules-hold-on">
+          ：谁先选中一间房、一张手牌，就先替谁占着。别人的房态和发卡台上几秒内看得到「某某 正在开房」，点到同一间时当场说一声，可以换一间，也可以「我来接手」；自动排房、自动分牌会跳过。做完、断网约 45
+          秒、3 分钟没动作就放开
+        </RuleCheck>
+        <RuleCheck title="没加上的单一直提醒" checked={unplaced} onChange={setUnplaced} testId="rules-unplaced-on">
+          ：加项目、点单、加钟被拒绝以后（例如客人刚被别处结了账），那台设备顶上一直列着，直到加上了或员工点「不用加了」。改了以后各台设备刷新一次生效
+        </RuleCheck>
+        <RuleCheck title="解开结账锁单要经理授权" checked={unlockAuth} onChange={setUnlockAuth} testId="rules-unlock-auth">
+          ：关着时收银员写原因就能解；打开以后要值班经理、店总或店主当场授权
+        </RuleCheck>
         {/* 店主 2026-12-04「免票和降档也放开」：8.3.50 起（TICKET_AUTH_ENABLED 关着）降档不用授权，这一项不显示（存的值不动） */}
         {TICKET_AUTH_ENABLED && (
-          <label className="flex items-start gap-2 text-[13px] text-ink-2 sm:col-span-2">
-            <input type="checkbox" checked={downgradeAuth} onChange={(e) => setDowngradeAuth(e.target.checked)} className="mt-0.5" data-testid="rules-downgrade-auth" />
-            <span>
-              <span className="font-semibold">门票一键降档每次都要经理授权</span>：关着时降一档写原因就行（记进敏感操作），累计降超过一档才要授权；打开以后每降一档都要
-            </span>
-          </label>
+          <RuleCheck title="门票一键降档每次都要经理授权" checked={downgradeAuth} onChange={setDowngradeAuth} testId="rules-downgrade-auth">
+            ：关着时降一档写原因就行（记进敏感操作），累计降超过一档才要授权；打开以后每降一档都要
+          </RuleCheck>
         )}
         <Field
           label="结账单开票码的对外地址"

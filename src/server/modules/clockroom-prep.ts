@@ -9,12 +9,13 @@
 
 import type { ClockroomRules } from '@shared/clockroom';
 import { prepMinutesFor } from '@shared/clockroom';
-import type { Sql, Tx } from '../db';
+import type { Tx } from '../db';
 import type { Deps } from '../lib/context';
 import { AppError } from '../lib/errors';
-import { forEachStore, currentStoreId } from '../lib/store-context';
-import { eachIsolated } from '../lib/throttle';
-import { businessDate, setTxTimeouts } from './frontdesk';
+import { currentStoreId } from '../lib/store-context';
+import { countIsolated, sumStores } from '../lib/store-sweep';
+import { withTx } from '../lib/tx';
+import { businessDate } from './frontdesk';
 import { loadClockroomRules, lockQueue, lockSession, logEvent, startLocked } from './clockroom';
 import { recordCall, spokenRoom } from './clock-calls';
 import { creatorActor } from './room-center-queue';
@@ -41,8 +42,7 @@ type Due = { id: number; prepUntil: string; createdBy: number };
  * 中断了整笔回滚（没标超时），下一分钟照样扫到重来；返回处理了没有
  */
 async function handleOverdue(deps: Pick<Deps, 'sql' | 'config'>, d: Due, now: Date): Promise<boolean> {
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const rules = await loadClockroomRules(tx);
     await lockQueue(tx);
     const s = await lockSession(tx, d.id);
@@ -84,20 +84,16 @@ async function handleOverdue(deps: Pick<Deps, 'sql' | 'config'>, d: Due, now: Da
 
 /** 每分钟的任务：各店过了准备截止、还没确认到岗的钟单 */
 export async function sweepPrepOverdue(deps: Pick<Deps, 'sql' | 'config'>, now = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql as Sql, async () => {
+  return sumStores(deps.sql, async () => {
     const due = await deps.sql<Due[]>`
       SELECT id, prep_until, created_by FROM technician_sessions
       WHERE status = 'waiting' AND prep_until IS NOT NULL AND prep_overdue_at IS NULL AND prep_until <= ${now} AND store_id = ${currentStoreId()}
       ORDER BY id LIMIT 200`;
     // 一张出错（整笔回滚、下一分钟重来）不耽误后面的；处理完再把错误抛给任务记日志
-    await eachIsolated(
+    return countIsolated(
       due,
-      async (d) => {
-        if (await handleOverdue(deps, d, now)) n += 1;
-      },
+      (d) => handleOverdue(deps, d, now),
       (d) => `钟单 ${d.id}`,
     );
   });
-  return n;
 }

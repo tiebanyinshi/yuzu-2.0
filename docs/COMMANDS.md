@@ -20,6 +20,7 @@ npm run format                             # 8.1.3 排版（Prettier 固定版�
 npm run test:unit                          # 工程治理三期：秒级一档，只跑不要数据库的用例（按导入关系自动认，-- --list 看是哪些）；不用起数据库
 npm run test:plan                          # 2026-11-20：测试计划，这次改了什么、风险多高、该跑哪些、本机照着跑的命令（与 CI 同一份；--base <标签> --head <SHA> 给验收用；docs/TESTING.md 第 6 节）
 npm run verify                             # 2026-12-05：把改动跑起来看（docs/VERIFICATION.md 第 2 节）：一次性演示库 + 应用 + 离改动最近的几条浏览器用例（门店电脑），约一分钟，最后一行贴进 PR 说明；-- --plan 只看会跑哪些，-- --spec e2e/<文件>.spec.ts 指定，-- --serve 只起应用留着自己点，-- --trace 打开追踪；只连本机的 PostgreSQL，不是门禁
+DATABASE_URL=<库> node scripts/load-test.mjs --base http://127.0.0.1:<端口>   # 压测 1000 人同时在线（docs/CAPACITY.md）：先 npm run verify -- --serve；没被拒、没出错、95% 在 1 秒内才算达标；只连本机
 npx tsx e2e/flow-probe/run.ts --base http://127.0.0.1:<端口>   # 2026-12-13 进化线 S2：新员工视角的流程场景探针（前台、餐饮、技师、客房、库存采购、后台配置共 22 个，三台设备尺寸；docs/EVOLUTION.md 第 16 节）；先 npm run verify -- --serve 起一次性演示库，只连本机、开跑前核对实例是一次性演示库（env=development、instance=dev）、会写数据；不是用例、不进 CI
 npm run evolve:req-probe [-- --push | --setup | --inject '编号|原文']   # 进化线 E15 需求探针：读飞书需求文档逐条对照代码、用例、剧本、文档，--push 写进飞书多维表格「柚子问题登记（进化线）」；要 FEISHU_APP_ID / FEISHU_APP_SECRET（docs/EVOLUTION.md 第 17 节）
 npm run evolve:pending [-- --push]   # 进化线 E12 待确认收口：PENDING_DECISIONS 与开着的 Issue 里等店主定的汇成一张表、按影响开业排（阻断 / 影响 / 不影响），--push 写进飞书「柚子问题登记 · 待确认」，能每天重跑（docs/EVOLUTION.md 第 18 节）
@@ -190,4 +191,6 @@ E2E_BASE_URL=… npx playwright test e2e/old-addresses.spec.ts --project=门店�
 E2E_BASE_URL=… npx playwright test e2e/frontline-tables.spec.ts --project=门店电脑   # 新版桌台（docs/FRONTLINE_TABLES.md，8.3.25 起在原地址 /crm/dining/tables）：只读的几条五个尺寸组都跑；开台、催菜划菜、结账与合并结账、反结账、低消补足、返台、转挂账、用券、刷卡与会员码、维修原因、横幅五类「结果待确认」只在门店电脑（桌台自己备，用完收掉）；并台、维修、桌台历史在 dining-v8115.spec。集成：tests/frontline-tables-merge.test.ts（不要数据库）、dining-tables、dining-v8115
 E2E_MP_PORT=… E2E_MP_GATEWAY_KEY=… E2E_BASE_URL=… npx playwright test e2e/member-refund-online.spec.ts --project=门店电脑
                                            # 退储值「门店系统原路退回」（v0.7.29）：应用要用 MP_PORT、MP_GATEWAY_KEY、MP_PAY_MOCK=true 启动（只在 development、test）
+E2E_WALLET_LOTS_DB=… E2E_BASE_URL=… npx playwright test e2e/wallet-lots.spec.ts --project=门店电脑
+                                           # 储值按每笔充值分开扣、分开退「启用以后」：只在 npm run verify -- --serve 起的一次性库上跑，CI 不收（docs/TESTING.md 第 4 节末尾）
 ```

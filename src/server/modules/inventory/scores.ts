@@ -53,7 +53,7 @@ export async function supplierScores(db: Db, quarter: string): Promise<SupplierS
     WITH rc AS (
       SELECT d.id, d.supplier_id, d.doc_date, p.id AS po_id, p.backfill, p.expected_date, p.order_date
       FROM inv_docs d LEFT JOIN purchase_orders p ON p.id = d.purchase_order_id
-      WHERE d.doc_type = 'receipt' AND d.status = 'confirmed' AND d.doc_date BETWEEN ${from} AND ${to}
+      WHERE d.doc_type = 'receipt' AND d.status = 'confirmed' AND d.price_fix_of IS NULL AND d.doc_date BETWEEN ${from} AND ${to}
     ),
     t AS (
       SELECT supplier_id, count(*)::int AS receipts,
@@ -71,7 +71,7 @@ export async function supplierScores(db: Db, quarter: string): Promise<SupplierS
     ),
     r AS (
       SELECT supplier_id, sum(abs(amount_cents)) AS returned_cents FROM inv_docs
-      WHERE doc_type = 'supplier_return' AND status = 'confirmed' AND doc_date BETWEEN ${from} AND ${to}
+      WHERE doc_type = 'supplier_return' AND status = 'confirmed' AND price_fix_of IS NULL AND doc_date BETWEEN ${from} AND ${to}
       GROUP BY supplier_id
     ),
     lines AS (

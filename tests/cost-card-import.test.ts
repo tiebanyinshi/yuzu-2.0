@@ -1,7 +1,7 @@
 // 成本卡导入写库（店主 2026-12-12，docs/COST_CARDS.md 第 12 节）：导成餐饮板块的原料与出品部的快捷成本卡。
 // 出品部的人建单页上看得到、点了带出原料与用量；别的部门看不到；导入用的卡不进当日汇总、历史记录与看板；
 // ERP 里已有的同名原料沿用；同一份表再导一遍什么都不多建；改了用量的换成新卡；整份一个事务、记一条审计。
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { CostCard, CostCardOptions } from '../src/shared/cost-cards';
@@ -9,6 +9,7 @@ import { buildWorkbook } from '../src/server/lib/xlsx';
 import { applyCostCardImport, IMPORT_VOID_REASON, previewCostCardImport, readCostCardBook } from '../src/server/modules/cost-card-import/index';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { sha256Hex as sha } from './blob-kit';
 
 const HEADER = ['材料名称', '规格', '单位', '购入价钱', '使用量', '单位', '成本价钱'];
 type Cell = string | number | null;
@@ -63,7 +64,6 @@ let chef: string; // 出品部员工
 let waiter: string; // 餐饮部员工
 let bizDate = '';
 const options = async (cookie: string): Promise<CostCardOptions> => (await api(ctx.app, cookie, 'GET', '/api/erp/cost-cards/options')).body;
-const sha = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 const run = (buf: Buffer) => applyCostCardImport({ sql: ctx.sql, config: ctx.config }, readCostCardBook(buf), { operatorId: ctx.ownerId, dept: 'kitchen', fileName: '成本卡.xlsx', sha256: sha(buf) });
 
 beforeAll(async () => {

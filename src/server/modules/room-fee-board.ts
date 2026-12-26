@@ -10,9 +10,8 @@ import { feeStartPreview, priceStartProblem } from '@shared/room-fee-run-quote';
 import type { RoomFeePlan } from '@shared/room-fees';
 import { guard, guardAny } from '../auth/guard';
 import type { Db } from '../db';
-import { ctxOf, type Actor, type Deps } from '../lib/context';
 import { currentStoreId } from '../lib/store-context';
-import type { RoomFacts } from './room-center-core';
+import type { RoomFacts, RoomRouteKit } from './room-center-core';
 import { freeUntilOf, massageConfirmRooms, stillHere, type MassageConfirm } from './room-fee-confirm';
 import { feePlansByCategory, feeSourceOf, pricePlansByCategory, type CategoryPrice } from './room-fee-plans';
 import { openRoomOnly } from './room-center-open';
@@ -171,30 +170,15 @@ export function feeEventText(d: Record<string, unknown>): string | null {
  * 路由（房态中心 registerRoomCenterRoutes 里调）：与退房同一个权限（钟房派钟或房间调度，店主 2026-12-16「计费也给康美部」，
  * docs/CRM_ROOM_FLOW.md 第 64 节）、同一类操作编号（space_dispatch）。撤销超过 15 分钟照旧要值班经理（frontdesk.correct，在 revokeRoomFee 里拦）
  */
-export function registerRoomFeeRoutes(app: FastifyInstance, deps: Deps, h: { board: (req: { actor: Actor }) => Promise<unknown>; space: (req: { params: unknown }) => Promise<number> }) {
+export function registerRoomFeeRoutes(app: FastifyInstance, { onRoom }: RoomRouteKit) {
   const dispatch = guardAny('technician.dispatch', 'room.dispatch');
-  app.post('/api/room-center/rooms/:id/fee-start', { preHandler: dispatch }, async (req) => {
-    await startRoomFee(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+  app.post('/api/room-center/rooms/:id/fee-start', { preHandler: dispatch }, onRoom(startRoomFee));
   // 5e-2b（JG6、FJ6）：足浴包房、棋牌房只开房（不做项目），与开始计费同一个权限
-  app.post('/api/room-center/rooms/:id/open-room', { preHandler: dispatch }, async (req) => {
-    await openRoomOnly(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+  app.post('/api/room-center/rooms/:id/open-room', { preHandler: dispatch }, onRoom(openRoomOnly));
   // 5e-2a（JG18）：计费中又上钟、下钟后免费到点，前台点「还在」接着算；与开始计费同一个权限
-  app.post('/api/room-center/rooms/:id/fee-still-here', { preHandler: dispatch }, async (req) => {
-    await stillHere(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
-  app.post('/api/room-center/rooms/:id/fee-revoke', { preHandler: dispatch }, async (req) => {
-    await revokeRoomFee(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+  app.post('/api/room-center/rooms/:id/fee-still-here', { preHandler: dispatch }, onRoom(stillHere));
+  app.post('/api/room-center/rooms/:id/fee-revoke', { preHandler: dispatch }, onRoom(revokeRoomFee));
   // 3d-1 换付费人（FJ31、FJ32）：把已挂的房费从一位客人的账转到另一位（原条作废、新牌补挂），照旧只给钟房派钟——
   // 店主 12-16 给康美部的是开始计费、撤销计费（第 64 节）；康美部看不到客人的账，换付费人给不给待确认（RF123）
-  app.post('/api/room-center/rooms/:id/fee-payer', { preHandler: guard('technician.dispatch') }, async (req) => {
-    await changeRoomFeePayer(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+  app.post('/api/room-center/rooms/:id/fee-payer', { preHandler: guard('technician.dispatch') }, onRoom(changeRoomFeePayer));
 }

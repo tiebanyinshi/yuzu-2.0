@@ -25,6 +25,7 @@ import { checkin } from '../src/server/modules/frontdesk/visits';
 import { endUsage, openUsage } from '../src/server/modules/usages';
 import { api, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
+import { frontdeskChecksOk, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -63,9 +64,7 @@ const linesOf = (id: number) =>
     FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id
     LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active'
     WHERE v.id = ${id} ORDER BY l.id`;
-const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 const putRules = async (patch: Record<string, unknown>) => {
   const r = await api<PlayPassView>(ctx.app, ctx.owner, 'PUT', '/api/admin/play-pass', { enabled: true, freeTypes: null, passItemId: null, parkItemId, autoSwap: true, ...patch });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -92,9 +91,7 @@ beforeAll(async () => {
   expect(setupR.status, JSON.stringify(setupR.body)).toBe(200);
   for (const s of await ctx.sql<{ id: number; code: string }[]>`SELECT id, code FROM spaces WHERE code LIKE 'NB%'`) space[s.code] = Number(s.id);
   // 新生乐园门票：收银项目 50 元
-  const park = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '新生乐园门票', category: '娱乐', price: 5000 });
-  expect(park.status, JSON.stringify(park.body)).toBe(200);
-  parkItemId = Number(park.body.items.find((i: { name: string }) => i.name === '新生乐园门票').id);
+  parkItemId = await addItem(ctx, { name: '新生乐园门票', category: '娱乐', price: 5000 });
   // 只留三种票参与按实际定票种：6 小时套餐、12 小时、24 小时（都不含餐；12 小时与套餐同价，店主 2026-12-10）
   await ctx.sql`UPDATE ticket_types SET auto_pick = false, is_default = false`;
   for (const [name, hours, price] of [

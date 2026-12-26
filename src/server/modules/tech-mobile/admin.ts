@@ -12,16 +12,16 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { departmentName, isPositionKey, positionOf } from '@shared/positions';
-import type { TechBookingStage, TechConfirmStatus } from '@shared/tech-bookings';
 import type { TechMobileAdminOverview, TechMobileLinkRow, TechMobileLinksView } from '@shared/tech-mobile';
-import { isUniqueViolation, readSnapshot } from '../../db';
+import { readSnapshot } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import { conflict, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
+import { onDuplicate } from '../../lib/duplicate';
 import { businessDate } from '../frontdesk';
 import { NOT_EMPLOYEE_ROLES, onDuty, orgScope, storeCond } from '../oa';
 import { lockTechAdmin } from '../technician-admin';
@@ -50,6 +50,8 @@ function maskPhone(phone: string | null | undefined): string {
   return `${s.slice(0, 3)}****${s.slice(-4)}`;
 }
 
+type TodayBooking = TechMobileAdminOverview['todayBookings'][number];
+
 export function registerTechMobileAdminRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const anyAdmin = guardAny('techMobile.manage', 'techMobile.deviceApprove');
@@ -74,25 +76,7 @@ export function registerTechMobileAdminRoutes(app: FastifyInstance, deps: Deps) 
           WHERE r.status = 'pending' AND ${storeCond(tx, scope)}`,
         tx<{ n: number }[]>`
           SELECT count(*)::int AS n FROM tech_mobile_disputes WHERE store_id = ${storeId} AND status = 'open'`,
-        tx<
-          {
-            id: number;
-            bookingNo: string;
-            startsAt: Date | string;
-            guestName: string;
-            tagCode: string;
-            techNo: string | null;
-            techName: string | null;
-            itemName: string | null;
-            status: string;
-            stage: TechBookingStage | null;
-            techConfirmStatus: TechConfirmStatus | null;
-            techConfirmPushedAt: Date | string | null;
-            techConfirmedAt: Date | string | null;
-            techConfirmedByName: string | null;
-            techDeclineReason: string;
-          }[]
-        >`
+        tx<(Omit<TodayBooking, 'itemName'> & { itemName: string | null })[]>`
           SELECT b.id, b.booking_no, b.starts_at, b.guest_name, b.tag_code,
                  t.tech_no, t.name AS tech_name, i.name AS item_name,
                  b.status, b.stage, b.tech_confirm_status, b.tech_confirm_pushed_at,
@@ -104,23 +88,7 @@ export function registerTechMobileAdminRoutes(app: FastifyInstance, deps: Deps) 
           WHERE b.kind = 'technician' AND b.store_id = ${storeId} AND b.business_date = ${today} AND b.status <> 'cancelled'
           ORDER BY b.starts_at ASC, b.id DESC`,
       ]);
-      const bookings = todayBookings.map((b) => ({
-        id: Number(b.id),
-        bookingNo: b.bookingNo,
-        startsAt: new Date(b.startsAt).toISOString(),
-        guestName: b.guestName,
-        tagCode: b.tagCode,
-        techNo: b.techNo,
-        techName: b.techName,
-        itemName: b.itemName ?? '技师项目',
-        status: b.status,
-        stage: b.stage,
-        techConfirmStatus: b.techConfirmStatus,
-        techConfirmPushedAt: b.techConfirmPushedAt ? new Date(b.techConfirmPushedAt).toISOString() : null,
-        techConfirmedAt: b.techConfirmedAt ? new Date(b.techConfirmedAt).toISOString() : null,
-        techConfirmedByName: b.techConfirmedByName,
-        techDeclineReason: b.techDeclineReason,
-      }));
+      const bookings: TodayBooking[] = todayBookings.map((b) => ({ ...b, itemName: b.itemName ?? '技师项目' }));
       return {
         today,
         settings,
@@ -252,48 +220,42 @@ export function registerTechMobileAdminRoutes(app: FastifyInstance, deps: Deps) 
     const { technicianId } = parse(TechIdParam, req.params);
     const { staffId } = parse(LinkStaffInput, req.body);
     const scope = await orgScope(sql, req.actor);
-    try {
-      await sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
-        if (staffId !== null) await lockTechAdmin(tx);
-        const [t] = await tx<{ techNo: string; name: string; staffId: number | null; active: boolean }[]>`
-          SELECT tech_no, name, staff_id, active FROM technicians WHERE id = ${technicianId} AND store_id = ${currentStoreId()} FOR UPDATE`;
-        if (!t) throw notFound('技师不存在');
-        const before = t.staffId === null ? null : Number(t.staffId);
-        if (before === staffId) return;
-        let staffName = '';
-        if (staffId !== null) {
-          const [s] = await tx<{ id: number; displayName: string }[]>`
-            SELECT s.id, s.display_name FROM staff s LEFT JOIN staff_profiles p ON p.staff_id = s.id
-            WHERE s.id = ${staffId} AND ${onDuty(tx)} AND s.role <> ALL(${NOT_EMPLOYEE_ROLES}) AND ${storeCond(tx, scope)}`;
-          if (!s) throw notFound('员工账号不存在、已离职或不在当前管理门店范围内');
-          staffName = s.displayName;
-          const [taken] = await tx<{ techNo: string; name: string }[]>`SELECT tech_no, name FROM technicians WHERE staff_id = ${staffId} AND id <> ${technicianId}`;
-          if (taken) throw conflict('STAFF_LINKED', `${staffName} 已关联 ${taken.techNo} 号 ${taken.name}，一个员工账号只能关联一位技师`);
-        }
-        await tx`UPDATE technicians SET staff_id = ${staffId}, updated_at = now() WHERE id = ${technicianId}`;
-        if (staffId !== null && t.active) {
-          const today = await businessDate(tx, deps, new Date());
-          await mirrorExistingTechSchedulesToOa(tx, technicianId, staffId, today, req.actor.id);
-        }
-        await writeAudit(tx, {
-          staffId: req.actor.id,
-          action: 'technician_saved',
-          targetType: 'technician',
-          targetId: technicianId,
-          detail: {
-            via: 'tech_mobile_admin',
-            before: { staffId: before },
-            after: { staffId },
-            summary: `${t.techNo} 号 ${t.name}${staffId === null ? '解除 WCP 员工关联' : `关联 WCP 员工「${staffName}」`}`,
-          },
-          ip: req.ip,
-        });
+    await withTx(sql, async (tx) => {
+      if (staffId !== null) await lockTechAdmin(tx);
+      const [t] = await tx<{ techNo: string; name: string; staffId: number | null; active: boolean }[]>`
+        SELECT tech_no, name, staff_id, active FROM technicians WHERE id = ${technicianId} AND store_id = ${currentStoreId()} FOR UPDATE`;
+      if (!t) throw notFound('技师不存在');
+      const before = t.staffId === null ? null : Number(t.staffId);
+      if (before === staffId) return;
+      let staffName = '';
+      if (staffId !== null) {
+        const [s] = await tx<{ id: number; displayName: string }[]>`
+          SELECT s.id, s.display_name FROM staff s LEFT JOIN staff_profiles p ON p.staff_id = s.id
+          WHERE s.id = ${staffId} AND ${onDuty(tx)} AND s.role <> ALL(${NOT_EMPLOYEE_ROLES}) AND ${storeCond(tx, scope)}`;
+        if (!s) throw notFound('员工账号不存在、已离职或不在当前管理门店范围内');
+        staffName = s.displayName;
+        const [taken] = await tx<{ techNo: string; name: string }[]>`SELECT tech_no, name FROM technicians WHERE staff_id = ${staffId} AND id <> ${technicianId}`;
+        if (taken) throw conflict('STAFF_LINKED', `${staffName} 已关联 ${taken.techNo} 号 ${taken.name}，一个员工账号只能关联一位技师`);
+      }
+      await tx`UPDATE technicians SET staff_id = ${staffId}, updated_at = now() WHERE id = ${technicianId}`;
+      if (staffId !== null && t.active) {
+        const today = await businessDate(tx, deps, new Date());
+        await mirrorExistingTechSchedulesToOa(tx, technicianId, staffId, today, req.actor.id);
+      }
+      await writeAudit(tx, {
+        staffId: req.actor.id,
+        action: 'technician_saved',
+        targetType: 'technician',
+        targetId: technicianId,
+        detail: {
+          via: 'tech_mobile_admin',
+          before: { staffId: before },
+          after: { staffId },
+          summary: `${t.techNo} 号 ${t.name}${staffId === null ? '解除 WCP 员工关联' : `关联 WCP 员工「${staffName}」`}`,
+        },
+        ip: req.ip,
       });
-    } catch (error) {
-      if (isUniqueViolation(error, 'technicians_staff_id_uq')) throw conflict('STAFF_LINKED', '这个员工账号刚刚被关联给了另一位技师，请刷新后重试');
-      throw error;
-    }
+    }).catch(onDuplicate({ technicians_staff_id_uq: () => conflict('STAFF_LINKED', '这个员工账号刚刚被关联给了另一位技师，请刷新后重试') }));
     return { ok: true };
   });
 

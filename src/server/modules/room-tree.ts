@@ -18,17 +18,18 @@ import { categoryProblem, MAX_CATEGORY_GROUP, MAX_CATEGORY_NAME, tabSortOrders, 
 import { isWormholeType } from '@shared/room-center-rules';
 import { MAX_BUSINESS_TYPE, ROOM_BUSINESS_TYPE, type SpaceLedger } from '@shared/spaces';
 import type { UsageRules } from '@shared/usages';
-import { isUniqueViolation } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { takenAs } from '../lib/taken';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { roomCategoriesAdmin } from './room-center';
 import { loadRoomCenterRules } from './room-center-fees';
+import { assertSessionsKept, groupDispatchIds } from './room-dispatch';
 import { assertNewTableTypes, assertTableTypeKind, lockCategories } from './table-types';
 import { lockLedger, SpaceCodeSchema, spaceLedger } from './spaces';
 import { loadUsageRules } from './usages';
@@ -68,12 +69,9 @@ export async function recodeSpace(deps: Deps, id: number, raw: unknown, ctx: OpC
     if (bed) throw conflict('SPACE_CODE_TAKEN', `房号 ${input.code} 已是床位 ${bed.code} 的床位号，请换一个`);
     // 983：只有这里放行改编码（事务结束自动失效）
     await tx`SELECT set_config('yuzu.space_recode', 'on', true)`;
-    try {
-      await tx`UPDATE spaces SET code = ${input.code}, version = version + 1, updated_at = now() WHERE id = ${id}`;
-    } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('SPACE_CODE_TAKEN', `房号 ${input.code} 刚被别人用了，请刷新后换一个`);
-      throw e;
-    }
+    await tx`UPDATE spaces SET code = ${input.code}, version = version + 1, updated_at = now() WHERE id = ${id}`.catch(
+      takenAs(null, () => conflict('SPACE_CODE_TAKEN', `房号 ${input.code} 刚被别人用了，请刷新后换一个`)),
+    );
     await tx`SELECT set_config('yuzu.space_recode', 'off', true)`;
     // 旧房号记成「旧名」别名：搜旧房号还找得到这一间（同一个空间不会有两条一样的在用别名）
     const [had] = await tx`SELECT 1 FROM space_aliases WHERE space_id = ${id} AND active AND lower(btrim(alias)) = lower(${cur.code})`;
@@ -88,13 +86,11 @@ export async function recodeSpace(deps: Deps, id: number, raw: unknown, ctx: OpC
       SELECT 1 FROM floorplan_rooms r JOIN floorplan_batches b ON b.id = r.batch_id
       WHERE b.status = 'active' AND b.store_id = ${store} AND r.code = ${cur.code} LIMIT 1`;
     if (plan) notes.push(`在用的底图上这间还标着 ${cur.code}：平面图上要等重新上传、启用底图才对得上`);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space',
       targetId: id,
       detail: { summary: `改房号 ${cur.code} → ${input.code}（旧房号留作别名）`, code: input.code, from: cur.code, to: input.code },
-      ip: ctx.ip,
     });
   });
   return { ledger: await spaceLedger(deps.sql), notes };
@@ -141,14 +137,15 @@ export async function assignSpaceCategory(deps: Deps, spaceId: number, raw: unkn
     }
     const before = sp.roomCategoryId === null ? null : Number(sp.roomCategoryId);
     if (before === input.categoryId) return;
+    // 组头派技师（JG57）：换到不派的、或改回按业态归以后派不了钟，房里有没结束的钟单就拒绝
+    const dispatching = await groupDispatchIds(tx);
     await tx`UPDATE spaces SET room_category_id = ${input.categoryId}, version = version + 1, updated_at = now() WHERE id = ${spaceId}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await assertSessionsKept(tx, dispatching);
+    await auditOp(tx, ctx, {
       action: 'room_category',
       targetType: 'space',
       targetId: spaceId,
       detail: { summary: `房间 ${sp.code} 改归${input.categoryId === null ? '「按业态归」' : `房型「${name}」`}`, room: sp.code, from: before, to: input.categoryId },
-      ip: ctx.ip,
     });
   });
   return roomCategoriesAdmin(deps.sql);
@@ -172,8 +169,7 @@ export async function renameCategoryGroup(deps: Deps, raw: unknown, ctx: OpConte
   const input = parse(GroupInput, raw);
   if (input.to === input.from) throw unprocessable('GROUP_SAME', `大类已经叫「${input.from}」，不用改`);
   const store = currentStoreId();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     const rows = await tx<{ id: number; name: string; groupName: string; version: number }[]>`
       SELECT id, name, group_name, version FROM room_categories
@@ -187,8 +183,7 @@ export async function renameCategoryGroup(deps: Deps, raw: unknown, ctx: OpConte
     await tx`
       UPDATE room_categories SET group_name = ${input.to}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
       WHERE id IN ${tx(rows.map((r) => Number(r.id)))}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_category',
       targetType: 'room_category',
       detail: {
@@ -199,7 +194,6 @@ export async function renameCategoryGroup(deps: Deps, raw: unknown, ctx: OpConte
         from: input.from,
         to: input.to,
       },
-      ip: ctx.ip,
     });
   });
   return roomCategoriesAdmin(deps.sql);
@@ -221,8 +215,7 @@ export async function saveTabOrder(deps: Deps, raw: unknown, ctx: OpContext): Pr
   const { ids } = parse(TabOrderInput, raw);
   if (new Set(ids).size !== ids.length) throw unprocessable('TAB_ORDER_DUPLICATE', '页签里有重复的房型，请刷新后再排');
   const store = currentStoreId();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     const all = await tx<{ id: number; name: string; sortOrder: number }[]>`SELECT id, name, sort_order FROM room_categories WHERE store_id = ${store} AND deleted_at IS NULL`;
     const rows = all.map((c) => ({ ...c, id: Number(c.id) }));
@@ -236,8 +229,7 @@ export async function saveTabOrder(deps: Deps, raw: unknown, ctx: OpContext): Pr
       await tx`UPDATE room_categories SET sort_order = ${next.get(id)!}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at} WHERE id = ${id}`;
     }
     const names = new Map(rows.map((c) => [c.id, c.name]));
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_category',
       targetType: 'room_category',
       detail: {
@@ -246,7 +238,6 @@ export async function saveTabOrder(deps: Deps, raw: unknown, ctx: OpContext): Pr
         ids,
         sortOrders: Object.fromEntries(changed.map((id) => [id, { from: rows.find((c) => c.id === id)!.sortOrder, to: next.get(id)! }])),
       },
-      ip: ctx.ip,
     });
   });
   return roomCategoriesAdmin(deps.sql);

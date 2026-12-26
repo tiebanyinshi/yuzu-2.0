@@ -9,6 +9,7 @@ import { formatYuan } from '@shared/money';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import type { CheckoutMethod, CheckoutPreview } from '@shared/checkout';
 import type { MemberAvailable } from '@shared/frontdesk';
+import { fundsOf, spendable } from '@shared/wallet-lots';
 import { checkoutRoundOff, checkoutServiceFee, withServiceFees, type RoundOffPlan, type ServiceFeePlan } from '@shared/frontdesk-billing';
 import { waivedOf, type TagDeposit } from '@shared/tag-deposit';
 import type { PayMember, PayRow } from '../frontdesk/payments';
@@ -27,8 +28,8 @@ export function memberPayState(a: MemberAvailable, frozen: boolean, due: number 
   return { state: short > 0 ? 'short' : 'enough', short };
 }
 
-/** 这位会员这次最多能用储值付多少：可用余额（本金 + 赠金），当天充过值的再按储值额度封顶（与 payments.tsx 同一口径） */
-const walletCapOf = (m: PayMember) => Math.min(m.principalBalance + m.bonusBalance, m.spendQuota ? m.spendQuota.remaining : Number.MAX_SAFE_INTEGER);
+/** 这位会员这次最多能用储值付多少：可用余额（本金 + 赠金），当天充过值的再按储值额度封顶，外出收预付再按他自己那张封顶（与 payments.tsx 同一口径） */
+const walletCapOf = (m: PayMember) => Math.min(spendable(fundsOf(m)), m.spendQuota ? m.spendQuota.remaining : Number.MAX_SAFE_INTEGER, m.payCap ?? Number.MAX_SAFE_INTEGER);
 
 /** 已登记的储值里这位会员用了多少 */
 const walletUsedOf = (rows: readonly PayRow[], rowCents: readonly (number | null)[], memberId: number) =>
@@ -37,11 +38,13 @@ const walletUsedOf = (rows: readonly PayRow[], rowCents: readonly (number | null
 /** 会员卡扣不了的真实原因（Bug 3）：停用 / 额度用完 / 余额 ¥0 */
 export function walletBlockReason(m: PayMember): string | null {
   if (m.status !== 'active') return '会员已停用';
+  if (m.payCap === 0) return '他自己那张没有要收的';
   if (walletCapOf(m) > 0) return null;
   return m.spendQuota && m.principalBalance + m.bonusBalance > 0 ? '今日充值可用额度已用完' : '储值余额为 ¥0';
 }
 
-type WalletPick = { kind: 'error'; title: string; body: string } | { kind: 'add'; member: PayMember; amount: number; short: number };
+/** capped：不是余额、额度不够，是只能付他自己那张（AW19 外出收预付）——充值也没用，别叫他去充 */
+type WalletPick = { kind: 'error'; title: string; body: string } | { kind: 'add'; member: PayMember; amount: number; short: number; capped: boolean };
 
 /**
  * 选「会员卡」收这一笔：按顺序找还能扣的会员；扣多少 = min(手输的金额（没输就是还差的）, 这位会员还能扣的, 还差的)；
@@ -50,22 +53,30 @@ type WalletPick = { kind: 'error'; title: string; body: string } | { kind: 'add'
 export function walletPick(o: { members: readonly PayMember[]; rows: readonly PayRow[]; rowCents: readonly (number | null)[]; remaining: number; typed: number | null }): WalletPick {
   if (o.remaining <= 0) return { kind: 'error', title: '已经收齐了', body: '按回车确认结账' };
   let reason: string | null = null;
+  /** 扣不了是因为只能付他自己那张（AW19） */
+  let own = false;
   for (const m of o.members) {
     const why = walletBlockReason(m);
     if (why) {
+      if (reason === null) own = m.payCap === 0;
       reason ??= why;
       continue;
     }
-    const left = walletCapOf(m) - walletUsedOf(o.rows, o.rowCents, m.id);
+    const used = walletUsedOf(o.rows, o.rowCents, m.id);
+    const left = walletCapOf(m) - used;
+    /** 自己那张还能付的就是这么多（余额、额度都够） */
+    const capped = m.payCap !== undefined && left === m.payCap - used;
     if (left <= 0) {
-      reason = '该会员已达本次可扣上限';
+      own = capped;
+      reason = own ? '他自己那张的已经付够了' : '该会员已达本次可扣上限';
       continue;
     }
     const want = o.typed !== null && o.typed > 0 ? Math.min(o.typed, o.remaining) : o.remaining;
     const amount = Math.min(want, left);
-    return { kind: 'add', member: m, amount, short: o.remaining - amount };
+    return { kind: 'add', member: m, amount, short: o.remaining - amount, capped: capped && amount === left };
   }
   const title = reason ?? '这几张手牌上没有能用储值的会员';
+  if (own) return { kind: 'error', title: `会员卡扣不了：${title}`, body: '会员卡只付会员自己那张手牌的，别人的换扫码、现金收' };
   return {
     kind: 'error',
     title: `会员卡扣不了：${title}`,
@@ -124,13 +135,65 @@ export function seedPresets(
     left += fee.amount;
     left -= checkoutRoundOff(due + fee.amount, pays, withServiceFees(round.plan, fee.byVisit), waivedOf(p.deposits)).amount; // CX95：团员结账已抹的零头
   }
+  // CX100：团员结账离场时挂的账、刷的会员卡先带，一笔一行整笔转；抵不下的不带——服务端整笔放掉：挂账的不生成应收，会员卡的退回原卡
+  // （和 tag-deposits.ts 的 settleCarried 同一个判断）
+  const carried = carriedFit(p.deposits, left).fit;
+  for (const d of carried) {
+    const own = { deposit: d.depositNo, depositKind: d.kind };
+    if (d.method === 'wallet')
+      take('wallet', d.amount, {
+        ...own,
+        ref: `会员「${d.memberName ?? ''}」离场时已扣 · 预付 ${d.depositNo} 抵扣`,
+        leaveCard: { memberId: d.memberId ?? 0, ...(d.split ?? { principal: d.amount, bonus: 0 }) },
+      });
+    else take('on_account', d.amount, { ...own, ref: `${d.accountName ?? ''} · 签单人 ${d.ref} · 预付 ${d.depositNo} 抵扣`, accountId: d.accountId, signer: d.ref });
+  }
   for (const d of p.deposits ?? []) {
-    if (d.method === 'wallet') continue;
+    if (d.method === 'wallet' || d.method === 'on_account') continue;
     const amount = Math.min(d.amount, left);
     if (amount <= 0) break;
-    take(d.method, amount, { ref: `押金 ${d.depositNo} 抵扣`, deposit: d.depositNo }); // deposit：这一笔的收款方式不能改（Codex #309）
+    const kind = d.kind ?? 'deposit';
+    take(d.method, amount, { ref: `${kind === 'deposit' ? '押金' : '预付'} ${d.depositNo} 抵扣`, deposit: d.depositNo, depositKind: kind }); // deposit：这一笔的收款方式不能改（Codex #309）
   }
   return out;
+}
+
+/** 照原方式转记的（CX100）：团员挂的账、刷会员卡付的（CX103）。普通的储值预付不是：结账时退回原卡 */
+const isCarried = (d: Pick<TagDeposit, 'method' | 'carried'>): boolean => d.method === 'on_account' || (d.method === 'wallet' && d.carried === true);
+
+/** CX100：押着的、团员挂的账、刷的会员卡按先后整笔往应收里放：放得下的转，放不下的整笔放掉 */
+function carriedFit(deposits: readonly TagDeposit[] | undefined, due: number): { fit: TagDeposit[]; dropped: TagDeposit[]; left: number } {
+  const fit: TagDeposit[] = [];
+  const dropped: TagDeposit[] = [];
+  let left = due;
+  for (const d of deposits ?? []) {
+    if (!isCarried(d)) continue;
+    if (d.amount > left) dropped.push(d);
+    else {
+      fit.push(d);
+      left -= d.amount;
+    }
+  }
+  return { fit, dropped, left };
+}
+
+/**
+ * 押着的押金、预付结账时抵多少（收款前的大字、小票用）：储值扣的退回原卡、不抵；团员挂的账、离场时刷的会员卡（CX100）整笔转，
+ * 应收抵不下的放掉、不算进来（dropped 是哪几笔）；现金类按押着的全数写，比应收多出来的是 surplus，结账时退给客人。due 没取到时都算上
+ */
+export function heldOffsetOf(deposits: readonly TagDeposit[] | undefined, due: number | null): { depositOffset: number; depositSurplus: number; offsetDeposits: TagDeposit[]; dropped: TagDeposit[] } {
+  const carried = carriedFit(deposits, due ?? Number.MAX_SAFE_INTEGER);
+  const cash = (deposits ?? []).filter((d) => d.method !== 'wallet' && d.method !== 'on_account');
+  const sum = (ds: readonly TagDeposit[]) => ds.reduce((n, d) => n + d.amount, 0);
+  const depositOffset = sum(carried.fit) + sum(cash);
+  return { depositOffset, depositSurplus: due === null ? 0 : Math.max(0, depositOffset - due), offsetDeposits: [...carried.fit, ...cash], dropped: carried.dropped };
+}
+
+/** 小票上接着写：应收抵不下、整笔放掉的——挂的账不转成应收，离场时刷的会员卡退回他的卡；没有为空串 */
+export function droppedText(dropped: readonly Pick<TagDeposit, 'method' | 'amount'>[]): string {
+  const sum = (wallet: boolean) => dropped.reduce((n, d) => ((d.method === 'wallet') === wallet ? n + d.amount : n), 0);
+  const [owed, card] = [sum(false), sum(true)];
+  return `${owed > 0 ? `；团员挂的账 ${formatYuan(owed)} 应收不够抵，整笔不转` : ''}${card > 0 ? `；团员刷会员卡付的 ${formatYuan(card)} 应收不够抵，整笔退回他的卡` : ''}`;
 }
 
 /** 收款区不用登记、自己就算进已收的：自动带上的会员折扣、次卡抵扣（seedPresets 的 credited） */
@@ -235,7 +298,8 @@ export function payByNote(payBy: Readonly<Record<number, number>>, codeOf: (id: 
 /**
  * 收银台「去充值」的至少充多少按哪个数推荐（收银台排查 2026-12-05：原来按整单应收，和会员条的「还差」口径不一样、推荐偏高）：
  * 还要这位会员用储值付的 = 应收 − 现金类押金自动抵的（收款中按还差，加回这位会员已登记的储值那几笔，充完值它们照样扣）
- * − 这位会员押着的储值押金（会员条把它算进可用储值，充值框的余额里没有）。不用再充时为 undefined（充值框照常、不推荐）
+ * − 这位会员押着的储值押金（会员条把它算进可用储值，充值框的余额里没有；团员离场时刷卡付的不退回卡里，不算）。
+ * 外出收预付（AW19）押着的不退、会员卡只付他自己那张：deposits 不传，own 是他自己那张的应收。不用再充时为 undefined（充值框照常、不推荐）
  */
 export function rechargeNeedOf(
   memberId: number | null,
@@ -243,12 +307,13 @@ export function rechargeNeedOf(
   depositOffset: number,
   /** 收款中的收款登记（没在收款时为 null） */
   pay: { remaining: number | null; rows: readonly Pick<PayRow, 'method' | 'member'>[]; rowCents: readonly (number | null)[] } | null,
-  deposits: readonly Pick<TagDeposit, 'method' | 'memberId' | 'amount'>[] | undefined,
+  deposits: readonly Pick<TagDeposit, 'method' | 'memberId' | 'amount' | 'carried'>[] | undefined,
+  own = Number.MAX_SAFE_INTEGER,
 ): { cents: number; label: string } | undefined {
   if (memberId === null || dueShown === null) return undefined;
   const mine = pay ? pay.rows.reduce((s, r, i) => (r.method === 'wallet' && r.member?.id === memberId ? s + Math.max(0, pay.rowCents[i] ?? 0) : s), 0) : 0;
-  const base = pay && pay.remaining !== null ? Math.max(0, pay.remaining) + mine : Math.max(0, dueShown - depositOffset);
-  const held = (deposits ?? []).filter((d) => d.method === 'wallet' && d.memberId === memberId).reduce((s, d) => s + d.amount, 0);
+  const base = Math.min(own, pay && pay.remaining !== null ? Math.max(0, pay.remaining) + mine : Math.max(0, dueShown - depositOffset));
+  const held = (deposits ?? []).filter((d) => d.method === 'wallet' && !d.carried && d.memberId === memberId).reduce((s, d) => s + d.amount, 0);
   const cents = base - held;
   return cents > 0 ? { cents, label: '还要用储值付的' } : undefined;
 }

@@ -45,14 +45,16 @@ import type { Db } from '../db';
 import type { Deps, OpContext } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { roomCategoriesAdmin } from './room-center';
 import { loadRoomCenterRules, loadStoredRoomCenterRules } from './room-center-fees';
 import { saveRuleSetting } from '../lib/rule-settings';
+import { takenAs } from '../lib/taken';
+import { writeThen } from '../lib/write-then';
 import { busySpaceIds } from './room-types';
 import { lockCategories } from './table-types';
 import { lockLedger } from './spaces';
@@ -472,15 +474,28 @@ async function syncMembers(tx: Db, groupId: number, g: RoomGroupHead, by: OpCont
 
 /**
  * 业态跟着房间类型走（JG16，第 7 节）：组头设了业态的，组里房型的在用房间都改成这个业态（钟房、预约、休闲娱乐、团购都按空间的业态认房）。
- * 调用方已取台账咨询锁、房型咨询锁；这里按 id 升序锁住这些空间，有人在用的整笔拒绝（开着的单按业态结账，不中途换）
+ * 调用方已取台账咨询锁、房型咨询锁；这里按 id 升序锁住这些空间，有人在用的、挂着客房房间改成别的业态的整笔拒绝（开着的单按业态结账，不中途换）
  */
 async function syncGroupBusinessType(tx: Db, deps: Deps, groupId: number, businessType: string): Promise<number> {
   if (!businessType) return 0;
   const rows = await tx<{ id: number; code: string }[]>`
-    SELECT s.id, s.code FROM spaces s JOIN room_categories c ON c.id = s.room_category_id
+    SELECT s.id, coalesce(s.bed_no, s.code) AS code FROM spaces s JOIN room_categories c ON c.id = s.room_category_id
     WHERE c.group_id = ${groupId} AND c.deleted_at IS NULL AND s.active AND s.business_type IS DISTINCT FROM ${businessType}
     ORDER BY s.id FOR UPDATE OF s`;
   if (!rows.length) return 0;
+  // 挂着客房房间的只能是「客房」（JG62，与空间台账改业态同一条）：改了业态客房房间还挂着，客房里就看不见了。先取消挂接才能改，等客人退房也没用，
+  // 所以排在「有人在用」前面；不分客房房间停没停用，每日自检的挂接一致也不分。挂接要锁空间一行（rooms.ts 的 lockLinkableSpace），与这里排队
+  if (businessType !== ROOM_BUSINESS_TYPE) {
+    const linked = await tx<{ spaceId: number }[]>`SELECT space_id FROM rooms WHERE space_id IN ${tx(rows.map((r) => Number(r.id)))}`;
+    const hotel = rows.filter((r) => linked.some((l) => Number(l.spaceId) === Number(r.id))).map((r) => r.code);
+    if (hotel.length) {
+      throw conflict(
+        'SPACE_HAS_ROOM',
+        `${hotel.slice(0, 10).join('、')}${hotel.length > 10 ? ` 等 ${hotel.length} 间` : ''} 挂着客房房间，业态不能改成「${businessType}」：先在后台「房间 → 客房」里取消挂接再改`,
+        { rooms: hotel },
+      );
+    }
+  }
   const busy = await busySpaceIds(
     tx,
     deps,
@@ -492,8 +507,6 @@ async function syncGroupBusinessType(tx: Db, deps: Deps, groupId: number, busine
   return rows.length;
 }
 
-const dupName = (e: unknown) => (e as { code?: string })?.code === '23505';
-
 // ───────────────────────── 写：组头 ─────────────────────────
 
 /** 新建或改一个房间类型（组头）。改了板块、房态页签的，组里的房型跟着改 */
@@ -502,65 +515,56 @@ export async function saveRoomGroup(deps: Deps, id: number | null, raw: unknown,
   const head: RoomGroupHead = { ...input };
   const problem = roomGroupProblem(head);
   if (problem) throw unprocessable('ROOM_GROUP_INVALID', problem);
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 业态要带到组里的房间（JG16）：照「台账咨询锁 → 房型咨询锁 → 空间」的顺序
-      await lockLedger(tx);
-      await lockCategories(tx);
-      const at = ctx.at ?? new Date();
-      if (id === null) {
-        if (version !== undefined) throw unprocessable('ROOM_GROUP_INVALID', '新建的房间类型不带版本号');
-        const [next] = await tx<{ n: number }[]>`SELECT coalesce(max(sort_order) + 1, 0)::int AS n FROM room_groups WHERE store_id = ${currentStoreId()} AND deleted_at IS NULL`;
-        const [row] = await tx<{ id: number }[]>`
-          INSERT INTO room_groups (name, department, dispatch_technician, business_type, board_tab, product_category_code, sort_order, created_by, created_at, updated_by, updated_at)
-          VALUES (${head.name}, ${head.department ?? ''}, ${head.dispatchTechnician}, ${head.businessType}, ${head.boardTab}, ${head.productCategoryCode},
-                  ${sortOrder ?? Math.min(next!.n, 9999)}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
-          RETURNING id`;
-        const gid = Number(row!.id);
-        await recordRoomPriceChange(tx, { groupId: gid, categoryId: null, action: 'create', fields: Object.keys(groupValues(head)) as RoomPriceField[], before: null, after: groupValues(head) }, ctx);
-        await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_price_table', targetType: 'room_group', targetId: gid, detail: { summary: `价格表新建房间类型「${head.name}」` }, ip: ctx.ip });
-        return gid;
-      }
-      const cur = (await lockGroups(tx, [id])).get(id);
-      if (!cur) throw notFound('房间类型不存在或已删除，请刷新');
-      if (version !== Number(cur.version)) throw conflict('ROOM_GROUP_STALE', `房间类型「${cur.name}」刚被别人改过，请刷新后再改`);
-      const d = diffValues(groupValues(headOf(cur)), groupValues(head));
-      if (!d.fields.length && (sortOrder === undefined || sortOrder === Number(cur.sortOrder))) return id;
-      // 改成「不派」技师、改业态以后房归到别的组（JG57）：写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝（room-dispatch.ts）
-      const dispatching = await groupDispatchIds(tx);
-      await tx`
-        UPDATE room_groups SET name = ${head.name}, department = ${head.department ?? ''}, dispatch_technician = ${head.dispatchTechnician},
-               business_type = ${head.businessType}, board_tab = ${head.boardTab}, product_category_code = ${head.productCategoryCode},
-               sort_order = ${sortOrder ?? Number(cur.sortOrder)}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
-        WHERE id = ${id}`;
-      await syncMembers(tx, id, head, ctx);
-      if (head.businessType !== cur.businessType) await syncGroupBusinessType(tx, deps, id, head.businessType);
-      await assertSessionsKept(tx, dispatching);
-      if (d.fields.length) {
-        await recordRoomPriceChange(tx, { groupId: id, categoryId: null, action: 'edit', ...d }, ctx);
-        await writeAudit(tx, {
-          staffId: ctx.actor.id,
-          action: 'room_price_table',
-          targetType: 'room_group',
-          targetId: id,
-          detail: { summary: `价格表改房间类型「${cur.name}」：${d.fields.join('、')}`, before: d.before, after: d.after },
-          ip: ctx.ip,
-        });
-      }
-      return id;
-    });
-  } catch (e) {
-    if (dupName(e)) throw conflict('ROOM_GROUP_DUPLICATE', `已经有叫「${head.name}」的房间类型了`);
-    throw e;
-  }
+  return withTx(deps.sql, async (tx) => {
+    // 业态要带到组里的房间（JG16）：照「台账咨询锁 → 房型咨询锁 → 空间」的顺序
+    await lockLedger(tx);
+    await lockCategories(tx);
+    const at = ctx.at ?? new Date();
+    if (id === null) {
+      if (version !== undefined) throw unprocessable('ROOM_GROUP_INVALID', '新建的房间类型不带版本号');
+      const [next] = await tx<{ n: number }[]>`SELECT coalesce(max(sort_order) + 1, 0)::int AS n FROM room_groups WHERE store_id = ${currentStoreId()} AND deleted_at IS NULL`;
+      const [row] = await tx<{ id: number }[]>`
+        INSERT INTO room_groups (name, department, dispatch_technician, business_type, board_tab, product_category_code, sort_order, created_by, created_at, updated_by, updated_at)
+        VALUES (${head.name}, ${head.department ?? ''}, ${head.dispatchTechnician}, ${head.businessType}, ${head.boardTab}, ${head.productCategoryCode},
+                ${sortOrder ?? Math.min(next!.n, 9999)}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
+        RETURNING id`;
+      const gid = Number(row!.id);
+      await recordRoomPriceChange(tx, { groupId: gid, categoryId: null, action: 'create', fields: Object.keys(groupValues(head)) as RoomPriceField[], before: null, after: groupValues(head) }, ctx);
+      await auditOp(tx, ctx, { action: 'room_price_table', targetType: 'room_group', targetId: gid, detail: { summary: `价格表新建房间类型「${head.name}」` } });
+      return gid;
+    }
+    const cur = (await lockGroups(tx, [id])).get(id);
+    if (!cur) throw notFound('房间类型不存在或已删除，请刷新');
+    if (version !== Number(cur.version)) throw conflict('ROOM_GROUP_STALE', `房间类型「${cur.name}」刚被别人改过，请刷新后再改`);
+    const d = diffValues(groupValues(headOf(cur)), groupValues(head));
+    if (!d.fields.length && (sortOrder === undefined || sortOrder === Number(cur.sortOrder))) return id;
+    // 改成「不派」技师、改业态以后房归到别的组（JG57）：写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝（room-dispatch.ts）
+    const dispatching = await groupDispatchIds(tx);
+    await tx`
+      UPDATE room_groups SET name = ${head.name}, department = ${head.department ?? ''}, dispatch_technician = ${head.dispatchTechnician},
+             business_type = ${head.businessType}, board_tab = ${head.boardTab}, product_category_code = ${head.productCategoryCode},
+             sort_order = ${sortOrder ?? Number(cur.sortOrder)}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
+      WHERE id = ${id}`;
+    await syncMembers(tx, id, head, ctx);
+    if (head.businessType !== cur.businessType) await syncGroupBusinessType(tx, deps, id, head.businessType);
+    await assertSessionsKept(tx, dispatching);
+    if (d.fields.length) {
+      await recordRoomPriceChange(tx, { groupId: id, categoryId: null, action: 'edit', ...d }, ctx);
+      await auditOp(tx, ctx, {
+        action: 'room_price_table',
+        targetType: 'room_group',
+        targetId: id,
+        detail: { summary: `价格表改房间类型「${cur.name}」：${d.fields.join('、')}`, before: d.before, after: d.after },
+      });
+    }
+    return id;
+  }).catch(takenAs(null, () => conflict('ROOM_GROUP_DUPLICATE', `已经有叫「${head.name}」的房间类型了`)));
 }
 
 /** 删一个房间类型：组里还有房型的不能删（先把房型挪走或删掉）；删 = 停用 + 删除标记 */
 export async function deleteRoomGroup(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<void> {
   const { version } = parse(z.object({ version: z.number('缺少版本号，请刷新').int().min(1) }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     const cur = (await lockGroups(tx, [id])).get(id);
     if (!cur) throw notFound('房间类型不存在或已删除，请刷新');
@@ -573,7 +577,7 @@ export async function deleteRoomGroup(deps: Deps, id: number, raw: unknown, ctx:
       UPDATE room_groups SET active = false, deleted_at = ${at}, deleted_by = ${ctx.actor.id}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
       WHERE id = ${id}`;
     await recordRoomPriceChange(tx, { groupId: id, categoryId: null, action: 'delete', fields: ['房间类型'], before: { 房间类型: cur.name }, after: { 房间类型: null } }, ctx);
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_price_table', targetType: 'room_group', targetId: id, detail: { summary: `价格表删房间类型「${cur.name}」` }, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'room_price_table', targetType: 'room_group', targetId: id, detail: { summary: `价格表删房间类型「${cur.name}」` } });
   });
 }
 
@@ -585,49 +589,41 @@ export async function deleteRoomGroup(deps: Deps, id: number, raw: unknown, ctx:
  */
 export async function createRoomPriceRow(deps: Deps, raw: unknown, ctx: OpContext): Promise<number> {
   const input = parse(RowCreateInput, raw);
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockCategories(tx);
-      const g = (await lockGroups(tx, [input.groupId])).get(input.groupId);
-      if (!g) throw notFound('房间类型不存在或已删除，请刷新');
-      const plan = checkPlan(input.plan, input.name);
-      const [first] = await tx<{ id: number }[]>`
-        SELECT id FROM room_categories WHERE group_id = ${input.groupId} AND store_id = ${currentStoreId()} AND deleted_at IS NULL ORDER BY sort_order, id LIMIT 1`;
-      let more: RoomPriceMore = input.more ?? DEFAULT_PRICE_MORE;
-      if (!input.more && first) {
-        const { cats, plans } = await lockRows(tx, [Number(first.id)]);
-        const c = cats.get(Number(first.id));
-        if (c) more = moreOf(plans.get(Number(first.id)), c);
-      }
-      const problem = roomRowProblem({ name: input.name, capacity: input.capacity, remark: input.remark, more });
-      if (problem) throw unprocessable('ROOM_PRICE_ROW_INVALID', problem);
-      const head = headOf(g);
-      const at = ctx.at ?? new Date();
-      const [next] = await tx<{ n: number }[]>`SELECT coalesce(max(sort_order) + 1, 0)::int AS n FROM room_categories WHERE store_id = ${currentStoreId()}`;
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO room_categories (name, source, sort_order, group_id, capacity, fee_note, group_name, crm_module, order_outlets, created_by, created_at, updated_by, updated_at)
-        VALUES (${input.name}, ${sourceOfMode(plan.mode)}, ${Math.min(next!.n, 9999)}, ${input.groupId}, ${input.capacity}, ${input.remark}, ${boardTabOf(head)},
-                ${head.department ? DEPARTMENT_NAMES[head.department] : ''}, ${more.orderOutlets}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
-        RETURNING id`;
-      const cid = Number(row!.id);
-      await writePlanCols(tx, cid, plan, more, false, ctx);
-      const after = rowValues({ name: input.name, capacity: input.capacity, remark: input.remark, plan, more, group: g.name });
-      await recordRoomPriceChange(tx, { groupId: input.groupId, categoryId: cid, action: 'create', fields: Object.keys(after) as RoomPriceField[], before: null, after }, ctx);
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'room_price_table',
-        targetType: 'room_category',
-        targetId: cid,
-        detail: { summary: `价格表「${g.name}」新建一行「${input.name}」：${planText(plan)}` },
-        ip: ctx.ip,
-      });
-      return cid;
+  return withTx(deps.sql, async (tx) => {
+    await lockCategories(tx);
+    const g = (await lockGroups(tx, [input.groupId])).get(input.groupId);
+    if (!g) throw notFound('房间类型不存在或已删除，请刷新');
+    const plan = checkPlan(input.plan, input.name);
+    const [first] = await tx<{ id: number }[]>`
+      SELECT id FROM room_categories WHERE group_id = ${input.groupId} AND store_id = ${currentStoreId()} AND deleted_at IS NULL ORDER BY sort_order, id LIMIT 1`;
+    let more: RoomPriceMore = input.more ?? DEFAULT_PRICE_MORE;
+    if (!input.more && first) {
+      const { cats, plans } = await lockRows(tx, [Number(first.id)]);
+      const c = cats.get(Number(first.id));
+      if (c) more = moreOf(plans.get(Number(first.id)), c);
+    }
+    const problem = roomRowProblem({ name: input.name, capacity: input.capacity, remark: input.remark, more });
+    if (problem) throw unprocessable('ROOM_PRICE_ROW_INVALID', problem);
+    const head = headOf(g);
+    const at = ctx.at ?? new Date();
+    const [next] = await tx<{ n: number }[]>`SELECT coalesce(max(sort_order) + 1, 0)::int AS n FROM room_categories WHERE store_id = ${currentStoreId()}`;
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO room_categories (name, source, sort_order, group_id, capacity, fee_note, group_name, crm_module, order_outlets, created_by, created_at, updated_by, updated_at)
+      VALUES (${input.name}, ${sourceOfMode(plan.mode)}, ${Math.min(next!.n, 9999)}, ${input.groupId}, ${input.capacity}, ${input.remark}, ${boardTabOf(head)},
+              ${head.department ? DEPARTMENT_NAMES[head.department] : ''}, ${more.orderOutlets}, ${ctx.actor.id}, ${at}, ${ctx.actor.id}, ${at})
+      RETURNING id`;
+    const cid = Number(row!.id);
+    await writePlanCols(tx, cid, plan, more, false, ctx);
+    const after = rowValues({ name: input.name, capacity: input.capacity, remark: input.remark, plan, more, group: g.name });
+    await recordRoomPriceChange(tx, { groupId: input.groupId, categoryId: cid, action: 'create', fields: Object.keys(after) as RoomPriceField[], before: null, after }, ctx);
+    await auditOp(tx, ctx, {
+      action: 'room_price_table',
+      targetType: 'room_category',
+      targetId: cid,
+      detail: { summary: `价格表「${g.name}」新建一行「${input.name}」：${planText(plan)}` },
     });
-  } catch (e) {
-    if (dupName(e)) throw conflict('ROOM_PRICE_ROW_DUPLICATE', `已经有叫「${input.name}」的房型了，同组重名的按人数补成「· 单人 / 双人」`);
-    throw e;
-  }
+    return cid;
+  }).catch(takenAs(null, () => conflict('ROOM_PRICE_ROW_DUPLICATE', `已经有叫「${input.name}」的房型了，同组重名的按人数补成「· 单人 / 双人」`)));
 }
 
 interface RowNext {
@@ -679,40 +675,32 @@ async function applyRow(
 /** 改一行：名称、人数、备注、收费、更多设置、归哪一组。带房型与收费方案两个版本号 */
 export async function saveRoomPriceRow(deps: Deps, categoryId: number, raw: unknown, ctx: OpContext): Promise<void> {
   const input = parse(RowEditInput, raw);
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockCategories(tx);
-      const peek = await tx<{ groupId: number | null }[]>`SELECT group_id FROM room_categories WHERE id = ${categoryId} AND store_id = ${currentStoreId()}`;
-      const groupIds = [input.groupId, num(peek[0]?.groupId ?? null)].filter((x): x is number => x !== null);
-      const groups = await lockGroups(tx, groupIds);
-      if (input.groupId !== null && !groups.has(input.groupId)) throw notFound('房间类型不存在或已删除，请刷新');
-      const { cats, plans } = await lockRows(tx, [categoryId]);
-      const c = cats.get(categoryId);
-      if (!c) throw notFound('这一行不存在或已删除，请刷新');
-      const p = plans.get(categoryId);
-      if (input.version !== Number(c.version) || input.planVersion !== (p ? Number(p.version) : null)) {
-        throw conflict('ROOM_PRICE_ROW_STALE', `「${c.name}」刚被别人改过，请刷新后再改`);
-      }
-      const plan = input.plan ? checkPlan(input.plan, input.name) : null;
-      // 从派技师的组换到不派的组、不归组（JG57）：写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝
-      const dispatching = await groupDispatchIds(tx);
-      const fields = await applyRow(tx, c, p, { name: input.name, capacity: input.capacity, remark: input.remark, plan, more: input.more, groupId: input.groupId }, groups, 'edit', ctx);
-      await assertSessionsKept(tx, dispatching);
-      if (fields.length)
-        await writeAudit(tx, {
-          staffId: ctx.actor.id,
-          action: 'room_price_table',
-          targetType: 'room_category',
-          targetId: categoryId,
-          detail: { summary: `价格表改「${c.name}」：${fields.join('、')}${fields.includes('收费') ? `（${planText(p ? planOfCols(p) : null)} → ${planText(plan)}）` : ''}` },
-          ip: ctx.ip,
-        });
-    });
-  } catch (e) {
-    if (dupName(e)) throw conflict('ROOM_PRICE_ROW_DUPLICATE', `已经有叫「${input.name}」的房型了`);
-    throw e;
-  }
+  await withTx(deps.sql, async (tx) => {
+    await lockCategories(tx);
+    const peek = await tx<{ groupId: number | null }[]>`SELECT group_id FROM room_categories WHERE id = ${categoryId} AND store_id = ${currentStoreId()}`;
+    const groupIds = [input.groupId, num(peek[0]?.groupId ?? null)].filter((x): x is number => x !== null);
+    const groups = await lockGroups(tx, groupIds);
+    if (input.groupId !== null && !groups.has(input.groupId)) throw notFound('房间类型不存在或已删除，请刷新');
+    const { cats, plans } = await lockRows(tx, [categoryId]);
+    const c = cats.get(categoryId);
+    if (!c) throw notFound('这一行不存在或已删除，请刷新');
+    const p = plans.get(categoryId);
+    if (input.version !== Number(c.version) || input.planVersion !== (p ? Number(p.version) : null)) {
+      throw conflict('ROOM_PRICE_ROW_STALE', `「${c.name}」刚被别人改过，请刷新后再改`);
+    }
+    const plan = input.plan ? checkPlan(input.plan, input.name) : null;
+    // 从派技师的组换到不派的组、不归组（JG57）：写完再看，不再算派技师的房里还有派不了钟的钟单整笔拒绝
+    const dispatching = await groupDispatchIds(tx);
+    const fields = await applyRow(tx, c, p, { name: input.name, capacity: input.capacity, remark: input.remark, plan, more: input.more, groupId: input.groupId }, groups, 'edit', ctx);
+    await assertSessionsKept(tx, dispatching);
+    if (fields.length)
+      await auditOp(tx, ctx, {
+        action: 'room_price_table',
+        targetType: 'room_category',
+        targetId: categoryId,
+        detail: { summary: `价格表改「${c.name}」：${fields.join('、')}${fields.includes('收费') ? `（${planText(p ? planOfCols(p) : null)} → ${planText(plan)}）` : ''}` },
+      });
+  }).catch(takenAs(null, () => conflict('ROOM_PRICE_ROW_DUPLICATE', `已经有叫「${input.name}」的房型了`)));
 }
 
 /** 一起改：勾的几行一次改同一列；每行照单独改一样核对，有一行不对整批不写、写明是哪一行 */
@@ -724,8 +712,7 @@ export async function batchRoomPriceRows(deps: Deps, raw: unknown, ctx: OpContex
   if (input.column === 'remark' && input.remark === undefined) throw unprocessable('ROOM_PRICE_BATCH_INVALID', '请填要改成的备注');
   if (input.column === 'capacity' && input.capacity === undefined) throw unprocessable('ROOM_PRICE_BATCH_INVALID', '请填要改成的人数');
   if (input.column === 'more' && !Object.keys(input.more ?? {}).length) throw unprocessable('ROOM_PRICE_BATCH_INVALID', '请选要改的设置');
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     const peek = await tx<{ groupId: number | null }[]>`SELECT DISTINCT group_id FROM room_categories WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()}`;
     const groups = await lockGroups(
@@ -751,12 +738,10 @@ export async function batchRoomPriceRows(deps: Deps, raw: unknown, ctx: OpContex
       if (fields.length) changed += 1;
     }
     if (changed)
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'room_price_table',
         targetType: 'room_category',
         detail: { summary: `价格表一起改 ${changed} 行：${{ capacity: '人数', remark: '备注', plan: `收费改成 ${input.plan ? planText(input.plan) : ''}`, more: '更多设置' }[input.column]}` },
-        ip: ctx.ip,
       });
     return changed;
   });
@@ -828,8 +813,7 @@ const REVERTIBLE: RoomPriceField[] = ['房间名称', '人数', '备注', '收�
  * 那几格现在还得是那一次改成的样子（之后又被改过的拒绝，免得把别人后来的改动冲掉）；记一条「改回去」，指向原来那一条。
  */
 export async function revertRoomPriceChange(deps: Deps, changeId: number, ctx: OpContext): Promise<void> {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     const [ch] = await tx<ChangeRow[]>`
       SELECT id, group_id, category_id, action, fields, before, after, note, reverted_change_id, created_at, NULL::text AS created_by_name, NULL::text AS target, false AS reverted
@@ -875,19 +859,14 @@ export async function revertRoomPriceChange(deps: Deps, changeId: number, ctx: O
     if (fields.includes('收费') && next.plan === null && cur.plan !== null) {
       throw unprocessable('ROOM_PRICE_REVERT_UNSUPPORTED', '改前还没设收费，不能改回「没设」；请在价格表上改成要的收法');
     }
-    try {
-      await applyRow(tx, c, p, next, groups, 'revert', ctx, `改回第 ${changeId} 条`, changeId);
-    } catch (e) {
-      if (dupName(e)) throw conflict('ROOM_PRICE_ROW_DUPLICATE', `改回去的名字「${next.name}」已经被别的房型用了`);
-      throw e;
-    }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await applyRow(tx, c, p, next, groups, 'revert', ctx, `改回第 ${changeId} 条`, changeId).catch(
+      takenAs(null, () => conflict('ROOM_PRICE_ROW_DUPLICATE', `改回去的名字「${next.name}」已经被别的房型用了`)),
+    );
+    await auditOp(tx, ctx, {
       action: 'room_price_table',
       targetType: 'room_category',
       targetId: cid,
       detail: { summary: `价格表「${c.name}」改回第 ${changeId} 条改动：${fields.join('、')}` },
-      ip: ctx.ip,
     });
   });
 }
@@ -933,14 +912,9 @@ export function registerRoomPriceTableRoutes(app: FastifyInstance, deps: Deps): 
     const id = await saveRoomGroup(deps, null, req.body, ctxOf(req));
     return { id, table: await loadRoomPriceTable(deps) };
   });
-  app.put('/api/admin/room-price-table/groups/:id', { preHandler: admin }, async (req) => {
-    await saveRoomGroup(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return loadRoomPriceTable(deps);
-  });
-  app.post('/api/admin/room-price-table/groups/:id/delete', { preHandler: admin }, async (req) => {
-    await deleteRoomGroup(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return loadRoomPriceTable(deps);
-  });
+  const thenTable = writeThen(deps, () => loadRoomPriceTable(deps));
+  app.put('/api/admin/room-price-table/groups/:id', { preHandler: admin }, thenTable.byId(saveRoomGroup));
+  app.post('/api/admin/room-price-table/groups/:id/delete', { preHandler: admin }, thenTable.byId(deleteRoomGroup));
   app.post('/api/admin/room-price-table/rows', { preHandler: admin }, async (req) => {
     const id = await createRoomPriceRow(deps, req.body, ctxOf(req));
     try {
@@ -950,10 +924,7 @@ export function registerRoomPriceTableRoutes(app: FastifyInstance, deps: Deps): 
     }
     return { id, table: await loadRoomPriceTable(deps) };
   });
-  app.put('/api/admin/room-price-table/rows/:id', { preHandler: admin }, async (req) => {
-    await saveRoomPriceRow(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return loadRoomPriceTable(deps);
-  });
+  app.put('/api/admin/room-price-table/rows/:id', { preHandler: admin }, thenTable.byId(saveRoomPriceRow));
   app.put('/api/admin/room-price-table/batch', { preHandler: admin }, async (req) => {
     const changed = await batchRoomPriceRows(deps, req.body, ctxOf(req));
     return { changed, table: await loadRoomPriceTable(deps) };

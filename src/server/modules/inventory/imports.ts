@@ -15,14 +15,17 @@ import type { Db, Tx } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { badRequest, conflict, forbidden, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { badRequest, forbidden, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
 import { readSheet, type Sheet } from '../../lib/sheet-read';
-import { loadInventorySettings, logApproval, nextDocNo, overThreshold, setTxTimeouts, todayIn } from './common';
-import { erpOpAbandoned } from '../erp-ops';
+import { encoding, oneFile, sheetFile } from '../../lib/sheet-upload';
+import { loadInventorySettings, logApproval, nextDocNo, overThreshold, todayIn } from './common';
 import { actOnOpening, confirmOpening, lockSupplier } from './payables';
 import { hashRequest } from '../../lib/idempotency';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { withTx } from '../../lib/tx';
+import { replyOnce } from '../../lib/replies';
+import { isoDate } from '../request-import';
 import { submitForApproval } from '../approvals/engine';
 import { registerMaterialImportRoutes } from './material-import';
 import { registerSupplierProfileImportRoutes } from './supplier-import';
@@ -30,34 +33,14 @@ import { registerSupplierProfileImportRoutes } from './supplier-import';
 /** 一份文件最多多少行 */
 export const IMPORT_MAX_ROWS = 2000;
 
-const FileFields = z.object({
-  kind: z.enum(['suppliers', 'opening_payables']),
-  fileName: z.string().trim().min(1, '缺少文件名').max(200, '文件名太长'),
-  /** CSV 的文字（浏览器已识别 UTF-8 / GBK） */
-  csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
-  /** Excel 原文件（base64） */
-  xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
-  encoding: z.string().max(16).default(''),
-});
-const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
-const FileInput = FileFields.refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
+const FileFields = z.object({ kind: z.enum(['suppliers', 'opening_payables']), ...sheetFile(200).shape, encoding });
+const PICK_ONE = { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] };
+const FileInput = FileFields.refine(oneFile, PICK_ONE);
 /** 写入带操作编号：页面先把编号和原请求存在本机，断网后按编号查回或确认作废（AGENTS.md） */
-const ApplyInput = FileFields.extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') }).refine(oneFile, {
-  message: '请选择一个 CSV 或 Excel 文件',
-  path: ['csv'],
-});
+const ApplyInput = FileFields.extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') }).refine(oneFile, PICK_ONE);
 type FileInputData = z.infer<typeof FileInput>;
 
 const SETTLEMENT_NAMES: Record<string, 'credit' | 'cash'> = { '': 'credit', 挂账: 'credit', 月结: 'credit', 现付: 'cash', 现结: 'cash' };
-
-/** 2026/1/5、2026-01-05、2026.1.5 → 2026-01-05 */
-function isoDate(text: string): string | null {
-  const m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(text.trim());
-  if (!m) return null;
-  const iso = `${m[1]}-${m[2]!.padStart(2, '0')}-${m[3]!.padStart(2, '0')}`;
-  const d = new Date(`${iso}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso ? iso : null;
-}
 
 interface SupplierRow {
   row: number;
@@ -166,7 +149,7 @@ async function duplicateOf(db: Db, kind: ErpImportKind, sha256: string): Promise
 }
 
 function assertKindPermission(actor: Actor, kind: ErpImportKind) {
-  if (kind === 'suppliers' && !can(actor, 'inventory.master')) throw forbidden('导入供应商要有「维护物料、供应商、部门档案」');
+  if (kind === 'suppliers' && !can(actor, 'inventory.master')) throw forbidden('导入供应商要有「维护 SKU 与供应商档案」');
   if (kind === 'opening_payables' && !can(actor, 'payable.manage')) throw forbidden('导入期初未付要有「登记期初未付、付款、核销与供应商退款」');
 }
 
@@ -201,23 +184,15 @@ export async function applyImport(deps: Deps, raw: unknown, actor: Actor, ip?: s
   const f = parse(ApplyInput, raw);
   assertKindPermission(actor, f.kind);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const r = await withTx(deps.sql, async (tx) => {
     // 同一个操作编号排队：重提得到原来那次的结果；页面上确认作废过的编号晚到也不写入
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'erp_import' || seen.requestHash !== requestHash) {
-        throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      }
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'erp_import', erpOpAbandoned);
+    const op = { key: f.clientKey, type: 'erp_import', requestHash, staffId: actor.id } as const;
+    const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
+    if (done !== null) return { id: done, replayed: true };
     const first = readSheet(f, f.kind === 'opening_payables' ? ['截至日期'] : []);
     // 同一个文件串行处理
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${f.kind}:${first.sha256}`}, 0))`;
-    const keep = (importId: number) => tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'erp_import', ${requestHash}, ${importId}, ${actor.id})`;
+    const keep = (importId: number) => saveErpOp(tx, op, importId);
     const dup = await duplicateOf(tx, f.kind, first.sha256);
     if (dup) {
       await keep(dup.id);
@@ -303,11 +278,7 @@ export function registerImportRoutes(app: FastifyInstance, deps: Deps) {
   // 导入记录：负责人也能看（导入的期初未付超过门槛时在这里一次确认整批），只读
   app.get('/api/payables/imports', { preHandler: guardAny('inventory.master', 'payable.manage', 'inventory.approve') }, async () => listImports(sql));
   app.post('/api/payables/imports/preview', { preHandler: anyImport, bodyLimit }, async (req) => previewImport(deps, req.body, req.actor));
-  app.post('/api/payables/imports', { preHandler: anyImport, bodyLimit }, async (req, reply) => {
-    const r = await applyImport(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/payables/imports', { preHandler: anyImport, bodyLimit }, async (req, reply) => replyOnce(reply, await applyImport(deps, req.body, req.actor, req.ip)));
   // 导入的期初未付超过门槛的要负责人确认：可以一次确认整批（逐笔走原来的确认）
   app.post('/api/payables/imports/:id/approve-openings', { preHandler: guard('inventory.approve') }, async (req) => {
     const { id } = parse(idParam, req.params);

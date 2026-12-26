@@ -10,13 +10,14 @@ import { isLobbyBusinessType } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
 import { guard } from '../auth/guard';
 import type { Db } from '../db';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { lockQueue, lockSession, syncSessionAfterVoid } from './clockroom';
-import { assertBillUnlocked, assertOpen, businessDate, lockVisits, setTxTimeouts } from './frontdesk';
+import { assertBillUnlocked, assertOpen, businessDate, lockVisits } from './frontdesk';
 import { wakeGuestMassageCatalogWatchers, wakeGuestMassageWatchers } from './guest-massage-live';
 import { releaseQueued } from './room-center-queue';
 
@@ -107,8 +108,7 @@ export async function cancelLoungeDispatchedOrder(deps: Deps, id: number, raw: u
     WHERE id = ${id} AND store_id = ${store} AND mode = 'lounge' AND fulfillment = 'dispatched' AND order_kind = 'new' AND session_id IS NOT NULL`;
   if (!peek) throw notFound('休息按摩直连单不存在');
   let released = false;
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     // 来访 → 账单 → guest_massage_orders → 技师队列 → 钟单 → 明细
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
@@ -144,23 +144,19 @@ export async function cancelLoungeDispatchedOrder(deps: Deps, id: number, raw: u
       WHERE id = ${id}`;
     const date = await businessDate(tx, deps, at);
     for (const l of lines) {
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'frontdesk_void',
         targetType: 'visit',
         targetId: visit.id,
         detail: { visitNo: visit.visitNo, lineId: Number(l.id), name: l.name, quantity: l.quantity, amount: Number(l.amount), reason: text },
-        ip: ctx.ip,
         businessDate: date,
       });
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'seat_order_cancelled',
       targetType: 'visit',
       targetId: visit.id,
       detail: { guestMassageOrderId: id, sessionId, reason, amount: total },
-      ip: ctx.ip,
       businessDate: date,
     });
     released = true;

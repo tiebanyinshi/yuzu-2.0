@@ -9,12 +9,12 @@ import { z } from 'zod';
 import { MAX_OUTLINE_POINTS } from '@shared/floorplans';
 import type { Db, Tx } from '../db';
 import type { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { parse } from '../lib/validate';
 import { LOCAL_UNIT_MM } from '../floorplan/convert';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { currentStoreId } from '../lib/store-context';
 
 type P = [number, number];
@@ -112,8 +112,7 @@ async function lockTarget(tx: Tx, batchId: number, code: string) {
 
 export async function saveOutline(deps: Deps, batchId: number, code: string, raw: unknown, actor: Actor, ip?: string): Promise<{ outlineId: number }> {
   const input = parse(SaveSchema, raw);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const t = await lockTarget(tx, batchId, code);
     if (t.current !== input.expectedOutlineId || (await outlineRev(tx, batchId)) !== input.expectedRev) {
       throw conflict('OUTLINE_STALE', `${code} 的补画刚被改过（可能是刚才没收到结果的那次已经生效，或有人同时在改），请刷新后再画`);
@@ -131,14 +130,16 @@ export async function saveOutline(deps: Deps, batchId: number, code: string, raw
       INSERT INTO floorplan_room_outlines (batch_id, floor_code, code, polygon, area_centi_m2, created_by)
       VALUES (${batchId}, ${t.floorCode}, ${code}, ${tx.json(poly as never)}, ${area}, ${actor.id})
       RETURNING id`;
-    await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'floorplan_outline',
-      targetType: 'floorplan_batch',
-      targetId: batchId,
-      detail: { code, points: poly.length, areaM2: area / 100, ...(t.current ? { replaced: t.current } : {}) },
-      ip,
-    });
+    await auditOp(
+      tx,
+      { actor, ip },
+      {
+        action: 'floorplan_outline',
+        targetType: 'floorplan_batch',
+        targetId: batchId,
+        detail: { code, points: poly.length, areaM2: area / 100, ...(t.current ? { replaced: t.current } : {}) },
+      },
+    );
     return { outlineId: Number(row!.id) };
   });
 }
@@ -146,14 +147,13 @@ export async function saveOutline(deps: Deps, batchId: number, code: string, raw
 /** 作废补画（回到只显示位置点） */
 export async function voidOutline(deps: Deps, batchId: number, code: string, raw: unknown, actor: Actor, ip?: string): Promise<{ voided: number }> {
   const input = parse(VoidSchema, raw);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const t = await lockTarget(tx, batchId, code);
     if (t.current === null || t.current !== input.expectedOutlineId || (await outlineRev(tx, batchId)) !== input.expectedRev) {
       throw conflict('OUTLINE_STALE', `${code} 的补画刚被改过，请刷新后再看`);
     }
     await tx`UPDATE floorplan_room_outlines SET voided_by = ${actor.id}, voided_at = now() WHERE id = ${t.current}`;
-    await writeAudit(tx, { staffId: actor.id, action: 'floorplan_outline', targetType: 'floorplan_batch', targetId: batchId, detail: { code, voided: t.current }, ip });
+    await auditOp(tx, { actor, ip }, { action: 'floorplan_outline', targetType: 'floorplan_batch', targetId: batchId, detail: { code, voided: t.current } });
     return { voided: t.current };
   });
 }

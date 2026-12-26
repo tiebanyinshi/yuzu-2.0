@@ -13,6 +13,7 @@ import type { UsageRules } from '../src/shared/usages';
 import { readSheet } from '../src/server/lib/sheet-read';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -25,9 +26,7 @@ beforeAll(async () => {
     ['合成开台', '娱乐', 1000],
     ['合成简餐', '餐饮', 2800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   await createStaff(ctx.sql, { username: 'boss', displayName: '店总', role: 'store_manager', password: PASSWORD, mustChangePassword: false });
   boss = await login(ctx.app, 'boss');

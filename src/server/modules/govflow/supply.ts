@@ -9,7 +9,7 @@
 //   /api/gf/skus/:id/price                    协议价变更（新价格版本，历史单据保留原版本）
 //   /api/gf/selector/suppliers[/:id/skus]     选择器：只给已入库的供应商、只给有效 SKU；状态不明一律不算已入库
 
-import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { GfNode } from '@shared/govflow';
 import {
@@ -24,27 +24,25 @@ import {
   type GfMaterial,
   type GfSkuView,
   type GfSupplierView,
-  type Qualification,
   type SkuAbnormal,
   type SkuBatchReview,
   type SupplierField,
   type SupplierImportResult,
-  type SupplierStatus,
-  type SupplyCategory,
 } from '@shared/govflow-supply';
 import { maskAccount } from '@shared/mask';
 import { can } from '@shared/permissions';
 import type { Db, Fragment, Tx } from '../../db';
 import { isUniqueViolation } from '../../db';
-import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { storeTimeZone, todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { NOT_EMPLOYEE_ROLES } from '../oa/org';
+import { onDuplicate } from '../../lib/duplicate';
+import { staffOnly } from './staff-only';
+import { createDocOnce } from './doc-key';
 import { insertDoc, loadDoc, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
 import { accountChanged } from './payment-controls';
 import { flagReconfirm } from './payments';
@@ -70,42 +68,13 @@ async function seesBank(db: Db, actor: Actor) {
 
 // ───────────────────────── 读 ─────────────────────────
 
-interface SupplierRow {
-  id: number;
-  supplierNo: string;
-  name: string;
-  creditCode: string;
-  categories: SupplyCategory[];
-  contact: string;
-  phone: string;
-  address: string;
-  bankName: string;
-  bankAccount: string;
-  accountName: string;
-  qualifications: Qualification[];
-  note: string;
-  status: SupplierStatus;
-  legacy: boolean;
-  version: number;
-  admissionDocId: number | null;
-  pendingChangeDocId: number | null;
-  createdBy: number;
-  createdByName: string;
-  createdAt: Date;
-  skuCount: number;
-}
+type SupplierRow = Omit<GfSupplierView, 'bankMasked' | 'missing'> & { createdBy: number };
 
 async function supplierRows(db: Db, where: Fragment): Promise<SupplierRow[]> {
   const rows = await db<SupplierRow[]>`
     SELECT s.*, c.display_name AS created_by_name, (SELECT count(*)::int FROM gf_skus k WHERE k.supplier_id = s.id AND k.status = 'active') AS sku_count
     FROM gf_suppliers s JOIN staff c ON c.id = s.created_by WHERE ${where} ORDER BY s.id DESC LIMIT 500`;
-  return rows.map((r) => ({
-    ...r,
-    id: Number(r.id),
-    createdBy: Number(r.createdBy),
-    admissionDocId: r.admissionDocId === null ? null : Number(r.admissionDocId),
-    pendingChangeDocId: r.pendingChangeDocId === null ? null : Number(r.pendingChangeDocId),
-  }));
+  return rows;
 }
 
 async function toViews(db: Db, actor: Actor, rows: SupplierRow[], timeZone: string): Promise<GfSupplierView[]> {
@@ -135,7 +104,7 @@ async function toViews(db: Db, actor: Actor, rows: SupplierRow[], timeZone: stri
       admissionDocId: r.admissionDocId,
       missing: qualificationProblems(r.categories, r.qualifications, today),
       createdByName: r.createdByName,
-      createdAt: iso(r.createdAt),
+      createdAt: r.createdAt,
       skuCount: r.skuCount,
     };
   });
@@ -156,13 +125,7 @@ async function skuViews(db: Db, where: Fragment): Promise<GfSkuView[]> {
     WHERE ${where} ORDER BY k.id`;
   return rows.map((r) => ({
     ...r,
-    id: Number(r.id),
-    supplierId: Number(r.supplierId),
-    materialId: Number(r.materialId),
-    priceCents: Number(r.priceCents),
     entityIds: r.entityIds.map(Number),
-    pendingChangeDocId: r.pendingChangeDocId === null ? null : Number(r.pendingChangeDocId),
-    docId: r.docId === null ? null : Number(r.docId),
   }));
 }
 
@@ -247,8 +210,7 @@ async function createSupplier(deps: Deps, raw: unknown, actor: Actor, ip?: strin
     return Number(r.id);
   };
   try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return await withTx(deps.sql, async (tx) => {
       const found = await existing(tx);
       if (found) return found;
       const dup = await dupOf(tx, input.creditCode);
@@ -273,30 +235,9 @@ async function createSupplier(deps: Deps, raw: unknown, actor: Actor, ip?: strin
   }
 }
 
-/** 事项的操作编号：同一编号重提返回原来那个事项（发起人要是同一人） */
-async function docByKey(db: Db, clientKey: string, actor: Actor, requestHash: string): Promise<number | null> {
-  const [r] = await db<{ id: number; createdBy: number; requestHash: string }[]>`SELECT id, created_by, request_hash FROM gf_docs WHERE client_key = ${clientKey}`;
-  if (!r) return null;
-  if (Number(r.createdBy) !== actor.id || r.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一个事项，请刷新页面后重新填写');
-  return Number(r.id);
-}
-
 async function withDocKey(deps: Deps, clientKey: string, actor: Actor, payload: unknown, fn: (tx: Tx, requestHash: string) => Promise<number>): Promise<number> {
   const requestHash = hashRequest(payload);
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const found = await docByKey(tx, clientKey, actor, requestHash);
-      if (found) return found;
-      return fn(tx, requestHash);
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'gf_docs_client_key_key')) {
-      const found = await docByKey(deps.sql, clientKey, actor, requestHash);
-      if (found) return found;
-    }
-    throw error;
-  }
+  return createDocOnce(deps.sql, { clientKey, actorId: actor.id, requestHash, mismatch: '该操作编号已用于另一个事项，请刷新页面后重新填写' }, (tx) => fn(tx, requestHash));
 }
 
 async function admit(deps: Deps, supplierId: number, clientKey: string, actor: Actor, ip?: string) {
@@ -656,32 +597,23 @@ const StatusInput = z.object({ status: z.enum(['active', 'disabled', 'exited']),
 export function registerSupplyRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const tz = deps.config.timezone;
-  const signedIn = guard();
-  const staffOnly: preHandlerAsyncHookHandler = async function (req, reply) {
-    await signedIn.call(this, req, reply);
-    if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
-  };
   const manager = async (actor: Actor) => {
     if (!(await isSupplyManager(sql, actor))) throw forbidden('只有供应链负责人或店主能做这一步');
   };
   const supplier = async (actor: Actor, id: number) => (await toViews(sql, actor, [await loadSupplier(sql, id)], tz))[0]!;
 
   app.get('/api/gf/materials', { preHandler: staffOnly }, async (): Promise<GfMaterial[]> => {
-    const rows = await sql<GfMaterial[]>`SELECT id, code, name, category, unit, core, active FROM gf_materials ORDER BY code`;
-    return rows.map((r) => ({ ...r, id: Number(r.id) }));
+    return sql<GfMaterial[]>`SELECT id, code, name, category, unit, core, active FROM gf_materials ORDER BY code`;
   });
   app.post('/api/gf/materials', { preHandler: staffOnly }, async (req) => {
     await manager(req.actor);
     const input = parse(MaterialInput, req.body);
-    try {
-      const [r] = await sql<{ id: number }[]>`
-        INSERT INTO gf_materials (code, name, category, unit, core, created_by) VALUES (${input.code}, ${input.name}, ${input.category}, ${input.unit}, ${input.core}, ${req.actor.id}) RETURNING id`;
-      await writeAudit(sql, { staffId: req.actor.id, action: 'gf_supply', targetType: 'gf_material', targetId: Number(r!.id), detail: { op: 'material', ...input }, ip: req.ip });
-      return { id: Number(r!.id) };
-    } catch (error) {
-      if (isUniqueViolation(error, 'gf_materials_code_key')) throw conflict('GF_MATERIAL_DUP', '物料编码已存在');
-      throw error;
-    }
+    const [r] = await sql<{ id: number }[]>`
+        INSERT INTO gf_materials (code, name, category, unit, core, created_by) VALUES (${input.code}, ${input.name}, ${input.category}, ${input.unit}, ${input.core}, ${req.actor.id}) RETURNING id`.catch(
+      onDuplicate({ gf_materials_code_key: () => conflict('GF_MATERIAL_DUP', '物料编码已存在') }),
+    );
+    await writeAudit(sql, { staffId: req.actor.id, action: 'gf_supply', targetType: 'gf_material', targetId: Number(r!.id), detail: { op: 'material', ...input }, ip: req.ip });
+    return { id: Number(r!.id) };
   });
 
   app.get('/api/gf/suppliers', { preHandler: staffOnly }, async (req) => {

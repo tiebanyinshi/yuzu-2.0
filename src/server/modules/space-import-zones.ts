@@ -10,8 +10,8 @@ import { MAX_ZONE_NAME } from '@shared/spaces';
 import { floorNumberOf, matchZoneByName, suggestedZoneName, type SpaceZoneGroup, type ZoneHow } from '@shared/space-import';
 import type { Db } from '../db';
 import type { Actor } from '../lib/context';
-import { writeAudit } from '../lib/audit';
 import { conflict, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 
 export const ZoneChoiceInput = z
@@ -69,7 +69,7 @@ export function resolveArea(area: string, floors: readonly FloorRow[], zones: re
 }
 
 /** 出现最多的那个（一样多取先出现的）；没有为 null */
-function mostCommon<T>(list: readonly T[]): T | null {
+export function mostCommon<T>(list: readonly T[]): T | null {
   const n = new Map<T, number>();
   for (const x of list) n.set(x, (n.get(x) ?? 0) + 1);
   let best: T | null = null;
@@ -163,7 +163,7 @@ export async function createChosenZones(tx: Db, wanted: { floorId: number; name:
       continue;
     }
     const [row] = await tx<{ id: number }[]>`INSERT INTO zones (floor_id, name) VALUES (${w.floorId}, ${w.name}) RETURNING id`;
-    await writeAudit(tx, { staffId: actor.id, action: 'space_zone_saved', targetType: 'zone', targetId: row!.id, detail: { summary: `导入时新建区域 ${floor.code}「${w.name}」` }, ip });
+    await auditOp(tx, { actor, ip }, { action: 'space_zone_saved', targetType: 'zone', targetId: row!.id, detail: { summary: `导入时新建区域 ${floor.code}「${w.name}」` } });
     out.set(k, Number(row!.id));
   }
   return out;

@@ -1,12 +1,11 @@
-import { useEffect } from 'react';
 import type { CustomerSettlementPage } from '@shared/customer';
 import { DataTable } from '../../components/DataTable';
 import { Card, Notice, SectionTitle } from '../../components/ui';
 import { CHECKOUT_METHOD_LABELS } from '@shared/checkout';
 import { customerUrl, useCustomerRead } from './api';
-import { ListFilters } from './Lists';
+import { ListFilters, useCorrectPage } from './Lists';
 import type { ListProps } from './Lists';
-import { Amount, localTime, PageControls, ReadStatus } from './ui';
+import { Amount, AmountFigure, localTime, PageControls, ReadStatus } from './ui';
 export const paymentLabel = (method: string) => (CHECKOUT_METHOD_LABELS as Record<string, string>)[method] || method;
 export function SettlementList(props: ListProps) {
   const f = props.filters;
@@ -14,9 +13,7 @@ export function SettlementList(props: ListProps) {
   const allowed = capabilities.financialReadToday && (props.day === props.meta.businessDate || capabilities.financialReadHistory);
   const read = useCustomerRead<CustomerSettlementPage>(allowed ? customerUrl('settlements', { day: props.day, q: f.query, hour: f.hour, offset: f.offset }) : null, props.revision);
   const d = read.data;
-  useEffect(() => {
-    if (d && f.offset > 0 && f.offset >= d.filteredTotal) props.onFilters({ ...f, offset: Math.floor(Math.max(0, d.filteredTotal - 1) / d.limit) * d.limit });
-  }, [d?.filteredTotal, d?.limit, f.offset]);
+  useCorrectPage(d, props);
   if (!allowed)
     return (
       <Notice tone="info" title="消费原单按账号权限查看">
@@ -34,31 +31,10 @@ export function SettlementList(props: ListProps) {
       {d && (
         <>
           <div className="customer-metrics">
-            <div className="customer-metric">
-              <span>原单应收</span>
-              <strong>
-                <Amount value={d.totals.amountCents} />
-              </strong>
-            </div>
-            <div className="customer-metric">
-              <span>优惠及抵扣</span>
-              <strong>
-                <Amount value={d.totals.discountedCents} />
-              </strong>
-            </div>
-            <div className="customer-metric">
-              <span>退款 / 冲回</span>
-              <strong>
-                <Amount value={d.totals.refundedCents} />
-              </strong>
-            </div>
-            <div className="customer-metric">
-              <span>净已结消费</span>
-              <strong>
-                <Amount value={d.totals.netCents} />
-              </strong>
-              <small>含独立扣卡，关联结账扣卡不重计</small>
-            </div>
+            <AmountFigure label="原单应收" value={d.totals.amountCents} />
+            <AmountFigure label="优惠及抵扣" value={d.totals.discountedCents} />
+            <AmountFigure label="退款 / 冲回" value={d.totals.refundedCents} />
+            <AmountFigure label="净已结消费" value={d.totals.netCents} note="含独立扣卡，关联结账扣卡不重计" />
           </div>
           <Card className="customer-section">
             <SectionTitle>消费原单 · 结账与独立扣卡</SectionTitle>

@@ -19,7 +19,8 @@ import {
   type OtaReconRow,
   type ParsedOtaOrder,
 } from '@shared/ota';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp } from '../../lib/erpPending';
 import { DataTable } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
@@ -29,7 +30,8 @@ import { downloadUrl, uuid } from '../../lib/utils';
 import { readTablePayload } from '../../lib/import-file';
 import { useRoomsAdmin } from '../../lib/rooms';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, IconButton, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { DialogActions } from '../../components/Overlay';
+import { Badge, Button, Card, Field, IconButton, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 
 const otaKeys = { channels: ['ota', 'channels'] as const, orders: (s: string) => ['ota', 'orders', s] as const, recon: (m: string) => ['ota', 'recon', m] as const };
 const useChannels = () => useQuery({ queryKey: otaKeys.channels, queryFn: () => api.get<OtaChannel[]>('/api/ota/channels') });
@@ -61,10 +63,9 @@ export function OtaOrdersPanel() {
   // 预览记着是按哪个渠道看的：换了渠道就作废、按新渠道重新预览（各渠道的列对照、房型对照不一样，Codex 审查 26fe580 后补）
   const [preview, setPreview] = useState<(Preview & { forChannel: number }) | null>(null);
   const [previewing, setPreviewing] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const { busy: importing, error, setError, submit } = useSubmit();
   // 每发一次预览加一：回来晚了的（之前那个渠道、之前那份文件的）不再用
   const previewSeq = useRef(0);
-  const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<OtaImportResult | null>(null);
   const [status, setStatus] = useState<OtaOrderStatus | ''>('');
   const orders = useQuery({ queryKey: otaKeys.orders(status), queryFn: () => api.get<OtaOrderView[]>(`/api/ota/orders${status ? `?status=${status}` : ''}`) });
@@ -113,26 +114,23 @@ export function OtaOrdersPanel() {
   const doImport = async () => {
     // 只导看过预览的那个渠道（按钮在预览与当前渠道对不上时本来就点不了）
     if (!file || !preview || preview.forChannel !== cid) return;
-    setImporting(true);
-    setError(null);
     // 每次提交一个新编号（与网银流水导入一样）：没收到结果的那一次留在「结果待确认」里按它自己的编号处理，接着导别的文件不会盖掉它
     const key = uuid();
     const body = { clientKey: key, channelId: preview.forChannel, fileName: file.name, ...file.payload };
-    try {
-      const r = await sendErpOp<OtaImportResult>({ key, type: 'ota_import', url: '/api/ota/import', body, summary: `导入渠道订单 ${file.name}`, staffName: session.staff.displayName });
-      setResult(r);
-      setPreview(null);
-      toast({ tone: 'success', title: `导入完成：新建 ${r.created}、改了 ${r.updated}、取消 ${r.cancelled}`, body: r.failed ? `${r.failed} 张没建成，看下面的原因` : undefined });
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await submit(
+      async () => {
+        const r = await sendErpOp<OtaImportResult>({ key, type: 'ota_import', url: '/api/ota/import', body, summary: `导入渠道订单 ${file.name}`, staffName: session.staff.displayName });
+        setResult(r);
+        setPreview(null);
+        toast({ tone: 'success', title: `导入完成：新建 ${r.created}、改了 ${r.updated}、取消 ${r.cancelled}`, body: r.failed ? `${r.failed} 张没建成，看下面的原因` : undefined });
+      },
+      () => {
         setPreview(null);
         setError('导入没收到结果：记在上面的「结果待确认」里，查回或原样重提（没处理完的订单会接着处理），不要换一个文件重新导');
-      } else setError(errorMessage(e));
-    } finally {
-      setImporting(false);
-      await qc.invalidateQueries({ queryKey: ['ota'] });
-      await qc.invalidateQueries({ queryKey: ['bookings'] });
-    }
+      },
+    );
+    await qc.invalidateQueries({ queryKey: ['ota'] });
+    await qc.invalidateQueries({ queryKey: ['bookings'] });
   };
   const retry = async (o: OtaOrderView) => {
     try {
@@ -168,11 +166,7 @@ export function OtaOrdersPanel() {
               onChange={(e) => changeChannel(Number(e.target.value) || null)}
               data-testid="ota-channel"
             >
-              {active.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
+              <Options of={active} />
             </Select>
           </Field>
           <Field label="渠道后台导出的订单表（CSV / Excel）" htmlFor="ota-file">
@@ -239,11 +233,7 @@ export function OtaOrdersPanel() {
         <h3 className="text-[14px] font-bold">渠道订单</h3>
         <Select value={status} fullWidth={false} className="h-9 w-32" onChange={(e) => setStatus(e.target.value as OtaOrderStatus | '')} aria-label="状态">
           <option value="">全部</option>
-          {(Object.keys(OTA_ORDER_STATUS_LABELS) as OtaOrderStatus[]).map((s) => (
-            <option key={s} value={s}>
-              {OTA_ORDER_STATUS_LABELS[s]}
-            </option>
-          ))}
+          <Options of={Object.keys(OTA_ORDER_STATUS_LABELS) as OtaOrderStatus[]} label={(s) => OTA_ORDER_STATUS_LABELS[s]} />
         </Select>
       </div>
       {/* 取不回来（也没有上一次的）写明加载失败、可以重试，不一直转圈（Codex 审查 73ae462 后补，AGENTS.md「列表取不回来用 LoadFailed」） */}
@@ -333,7 +323,7 @@ export function OtaChannelsCard() {
   const channels = useChannels();
   const types = useRoomsAdmin();
   const [editing, setEditing] = useState<(Partial<OtaChannel> & { rows: { name: string; roomTypeId: number | '' }[]; commission: string }) | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const manage = can('settings.manage') || can('catalog.manage');
   const open = (c: OtaChannel | null) =>
     setEditing(
@@ -347,18 +337,13 @@ export function OtaChannelsCard() {
     if (!(commission >= 0 && commission <= 100)) return toast({ tone: 'error', title: '佣金比例写 0–100 的数' });
     const roomMap = Object.fromEntries(editing.rows.filter((r) => r.name.trim() && r.roomTypeId).map((r) => [r.name.trim(), Number(r.roomTypeId)]));
     const body = { name: (editing.name ?? '').trim(), commissionBp: Math.round(commission * 100), roomMap, columnMap: editing.columnMap ?? {}, active: editing.active ?? true };
-    setBusy(true);
-    try {
+    await submit(async () => {
       if (editing.id) await api.put(`/api/ota/channels/${editing.id}`, { ...body, version: editing.version });
       else await api.post('/api/ota/channels', body);
       await qc.invalidateQueries({ queryKey: otaKeys.channels });
       setEditing(null);
       toast({ tone: 'success', title: '渠道已保存' });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const roomTypes = (types.data?.types ?? []).filter((t) => t.active);
   return (
@@ -436,11 +421,7 @@ export function OtaChannelsCard() {
                   aria-label={`本店房型 ${i + 1}`}
                 >
                   <option value="">选本店房型</option>
-                  {roomTypes.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
+                  <Options of={roomTypes} />
                 </Select>
                 <IconButton label="删掉" onClick={() => setEditing({ ...editing, rows: editing.rows.filter((_, j) => j !== i) })}>
                   <Trash2 className="size-4" />
@@ -458,12 +439,9 @@ export function OtaChannelsCard() {
               加一条对照
             </Button>
             <span className="flex-1" />
-            <Button size="sm" variant="ghost" onClick={() => setEditing(null)} disabled={busy}>
-              取消
-            </Button>
-            <Button size="sm" variant="primary" loading={busy} disabled={!(editing.name ?? '').trim()} onClick={() => void save()} data-testid="oc-save">
+            <DialogActions onCancel={() => setEditing(null)} cancelDisabled={busy} size="sm" loading={busy} disabled={!(editing.name ?? '').trim()} onClick={() => void save()} data-testid="oc-save">
               保存
-            </Button>
+            </DialogActions>
           </div>
         </div>
       )}

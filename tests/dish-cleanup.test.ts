@@ -9,21 +9,17 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { DishCleanupList, DishCleanupResult, DishesBoard } from '../src/shared/dishes';
+import type { DishCleanupList, DishCleanupResult } from '../src/shared/dishes';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { dishKit } from './dish-kit';
 
 let ctx: TestContext;
 let boss: string;
 /** 以前导进来、还留在生效中价目表里的零点菜品那一行（3c 以前的样子） */
 let oldEntryId = 0;
 
-const board = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/dining/dishes')).body as DishesBoard;
-const dishNamed = async (name: string) => {
-  const d = (await board()).dishes.find((x) => x.name === name);
-  if (!d) throw new Error(`菜品表里没有「${name}」`);
-  return d;
-};
+const { board, dishOf: dishNamed } = dishKit(() => ctx);
 const cleanupList = async (token = boss) => (await api(ctx.app, token, 'GET', '/api/dining/dishes/cleanup')).body as DishCleanupList;
 const cleanup = (body: Record<string, unknown>, token = boss) => api<DishCleanupResult>(ctx.app, token, 'POST', '/api/dining/dishes/cleanup', { clientKey: randomUUID(), dishes: [], ...body });
 const takeOff = async (name: string) => {

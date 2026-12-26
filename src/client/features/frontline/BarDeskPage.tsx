@@ -30,7 +30,7 @@
  * GET /api/dining/receipt（点菜单）、点饮与撤饮品的接口见那两个文件。出品的写没有操作编号，接不上「结果待确认」：
  * 照后厨出品新版，断网、超时时马上重新取一次，写清现在是什么样。下单走「结果待确认」（useFrontdeskOp）。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 import type { CupLabelAlert, CupLabelStatus } from '@shared/cup-label-print';
 import { servedTrackedFor, type DiningReceipt, type KitchenItem, type MenuDish } from '@shared/dining';
@@ -41,17 +41,21 @@ import { VOID_BLAME_LABELS } from '@shared/dining-v8115';
 import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
-import { cn, isTypingTarget } from '../../lib/utils';
+import { cn } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { PendingPanel } from '../frontdesk/pending';
+import { DishBlockedNotice } from '../dining/DishBlockedNotice';
 import { useKitchenBoard, useServerNow } from '../dining/queries';
+import { readPref, savePref } from './devicePref';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
-import { AskPanel, useAsk } from './deskKit';
+import { useDigitPick } from './deskDigitPick';
+import { useDeskKeys } from './deskKeys';
+import { AskPanel, DeskInput, KeyChip, useAsk, type AskOpt } from './deskKit';
+import { useBusy } from './deskWrite';
 import { cardProblemForOrder, orderCardLookup } from './orderDeskCard';
-import { createDigitHold } from './roomDeskModel';
 import {
   ADVANCE_LABELS,
   advancedStatus,
@@ -90,14 +94,15 @@ import {
   type StationPref,
 } from './barDeskModel';
 import { NEED_KITCHEN, useBarSteps } from './barDeskSteps';
-import { useBarOrder, whoOf, type BarTarget, type Flag, type Placed } from './barDeskOrder';
-import { usePickupBoard } from './barDeskQueries';
-import { CupLabelCard, cupOpFor, sendCupOp, useCupPrintStatus, usePendingCupTickets } from './barCupLabels';
-import { GuestDrinks, HintCard, PartDetail, PickupCallBoard, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
-import { RecentCard } from './kitchenDeskSide';
+import { useBarOrder, whoOf, type BarTarget, type Placed } from './barDeskOrder';
+import { receiptOf } from './dishOrderKit';
+import type { Flag } from './orderDeskCart';
+import { useCupPrintStatus, usePickupBoard } from './barDeskQueries';
+import { CupLabelCard, cupOpFor, sendCupOp, usePendingCupTickets } from './barCupLabels';
+import { GuestDrinks, PartDetail, PickupCallBoard, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
+import { HintCard, RecentCard } from './kitchenDeskSide';
 import { lineOfCup, useBarVoid, type VoidReq, type VoidWho } from './barDeskVoid';
 import { CartPanel, MenuGrid, PartCard, PickPanel, ServedList, ServedRow, SheetView, sheetRows, StationChips, TicketCard, TicketGrid, type BarAct } from './barDeskViews';
-import { autoFocusOn } from '../../lib/keysMode';
 import { useSpeech } from '../../lib/speech';
 import { sendPickupCall } from './pickupCallOps';
 
@@ -121,33 +126,8 @@ type Key = { key: string; name: string; soon?: boolean };
 type Sheet = { title: string; who: VoidWho; target: BarTarget; receipt: DiningReceipt; all: boolean; cur: number };
 
 const loadOutlet = (): BarOutlet => {
-  try {
-    const v = localStorage.getItem(OUTLET_PREF);
-    return isBarOutlet(v) ? v : 'water';
-  } catch {
-    return 'water';
-  }
-};
-const saveOutlet = (o: BarOutlet) => {
-  try {
-    localStorage.setItem(OUTLET_PREF, o);
-  } catch {
-    // 存不了就算了：下次打开回到水吧
-  }
-};
-const loadStations = (): StationPref => {
-  try {
-    return parseStationPref(localStorage.getItem(STATION_PREF));
-  } catch {
-    return {};
-  }
-};
-const saveStations = (v: StationPref) => {
-  try {
-    localStorage.setItem(STATION_PREF, JSON.stringify(v));
-  } catch {
-    // 存不了就算了：下次打开看全部档口
-  }
+  const v = readPref(OUTLET_PREF);
+  return isBarOutlet(v) ? v : 'water';
 };
 
 /** 外壳：先按权限、餐饮开关拦（两样都没有的不发任何请求就跳走），过了才取数据 */
@@ -183,7 +163,7 @@ function BarDesk() {
   const cupCard = <CupLabelCard status={cups} onChanged={() => setCupBump((n) => n + 1)} />;
 
   const [outlet, setOutletState] = useState<BarOutlet>(loadOutlet);
-  const [stationPref, setStationPref] = useState<StationPref>(loadStations);
+  const [stationPref, setStationPref] = useState<StationPref>(() => parseStationPref(readPref(STATION_PREF)));
   const [mode, setMode] = useState<'idle' | 'order'>('idle');
   // 旧地址 /crm/dining/pickup（门口大屏的书签）跳到 ?view=ready：一打开就是待取餐（水吧功能变更需求第 1 条）
   const [search] = useSearchParams();
@@ -197,19 +177,14 @@ function BarDesk() {
   const [text, setTextState] = useState('');
   const [recent, setRecent] = useState<BarRecent[]>([]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
-  const [busy, setBusyState] = useState(false);
-  const busyRef = useRef(false);
-  const setBusy = (b: boolean) => {
-    busyRef.current = b;
-    setBusyState(b);
-  };
+  const { busy, busyRef, setBusy } = useBusy();
 
   const info = (title: string, body?: string) => toast({ tone: 'info', title, body });
   const deny = (title: string, body?: string) => toast({ tone: 'error', title, body });
   const say = (r: Omit<BarRecent, 'id' | 'at'>) => setRecent((list) => [{ ...r, id: Date.now() + Math.random(), at: Date.now() }, ...list].slice(0, 6));
   const setOutlet = (o: BarOutlet) => {
     setOutletState(o);
-    saveOutlet(o);
+    savePref(OUTLET_PREF, o);
   };
 
   const onPlaced = (p: Placed) => {
@@ -273,7 +248,7 @@ function BarDesk() {
     if (v === 'all') delete next[o];
     else next[o] = v;
     setStationPref(next);
-    saveStations(next);
+    savePref(STATION_PREF, JSON.stringify(next));
   };
   /** F3 换档口（照旧版厨房屏的档口）：全部 → 一个一个 → 全部；只有一个档口的不用换 */
   const turnStation = (to?: number | 'all') => {
@@ -456,10 +431,9 @@ function BarDesk() {
   };
 
   // ───────────── F8 点菜单 ─────────────
-  const loadReceipt = (t: BarTarget) => api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);
   const reloadSheet = async (s: Sheet) => {
     try {
-      const receipt = await loadReceipt(s.target);
+      const receipt = await receiptOf(s.target);
       setSheet((cur) => (cur && cur.title === s.title ? { ...cur, receipt, cur: Math.min(cur.cur, Math.max(0, sheetRows(receipt, cur.all).length - 1)) } : cur));
     } catch {
       // 取不到等下一次（关了再开）
@@ -487,7 +461,7 @@ function BarDesk() {
       if (!t) return;
     }
     try {
-      const receipt = await loadReceipt(t);
+      const receipt = await receiptOf(t);
       const who: VoidWho = t.kind === 'table' ? { kind: 'table', sessionId: t.sessionId, name: t.name } : { kind: 'guest', visitId: t.g.visitId, tagCode: t.g.tagCode };
       const pend = sheetRows(receipt, false).length;
       setSheet({ title: whoOf(t), who, target: t, receipt, all: pend === 0, cur: 0 });
@@ -520,6 +494,25 @@ function BarDesk() {
   };
 
   // ───────────── 找人：叫号核对，或开始点饮 ─────────────
+  /** 叫号核对：这位客人有做好待取的单，问交给他哪一单（选了就记已取）。交了、或 Esc 不问了为 null，否则是选的别的那一项 */
+  const askGive = async (who: string, ready: BarTicket[], more: AskOpt[] = []): Promise<string | null> => {
+    const v = await kit.askFor({
+      title: `${who} · 叫号核对`,
+      prompt: `有 ${ready.length} 单做好了待取：交给客人就选那一单（记已取）`,
+      options: [
+        ...ready.slice(0, 6).map((x) => ({ label: `交给客人：${labelOf(x)}`, sub: x.live.map((k) => k.name).join('、'), value: `give:${x.key}` })),
+        ...more,
+        { label: '只看他的单', sub: '制作屏只列他的', value: 'look' },
+      ],
+    });
+    const x = ready.find((r) => `give:${r.key}` === v);
+    if (!x) return v;
+    showTicket(x);
+    setTab('ready');
+    setSelKey(x.key);
+    await advance(x);
+    return null;
+  };
   /**
    * 制作屏上敲牌号（桌号、房号）回车或滴卡：这位客人有做好待取的单，先问交没交给他（叫号核对）；没有就开始给他点饮。
    * viaCard：滴卡来的，只按手牌找
@@ -533,26 +526,8 @@ function BarDesk() {
     const all = board ? BAR_OUTLETS.flatMap((o) => barTickets(board, o)) : [];
     const ready = all.filter((x) => mine(x) && x.state === 'done');
     if (ready.length) {
-      const v = await kit.askFor({
-        title: `${whoOf(t)} · 叫号核对`,
-        prompt: `有 ${ready.length} 单做好了待取：交给客人就选那一单（记已取）`,
-        options: [
-          ...ready.slice(0, 6).map((x) => ({ label: `交给客人：${labelOf(x)}`, sub: x.live.map((k) => k.name).join('、'), value: `give:${x.key}` })),
-          { label: '给他点饮', sub: '开始点', value: 'order' },
-          { label: '只看他的单', sub: '制作屏只列他的', value: 'look' },
-        ],
-      });
+      const v = await askGive(whoOf(t), ready, [{ label: '给他点饮', sub: '开始点', value: 'order' }]);
       if (v === null) return true;
-      if (v.startsWith('give:')) {
-        const x = ready.find((r) => `give:${r.key}` === v);
-        if (x) {
-          showTicket(x);
-          setTab('ready');
-          setSelKey(x.key);
-          await advance(x);
-        }
-        return true;
-      }
       if (v === 'look') {
         setText(t.kind === 'guest' ? t.g.tagCode : t.name);
         return true;
@@ -586,25 +561,7 @@ function BarDesk() {
     setText('');
     const who = mine[0]!.where;
     const ready = mine.filter((x) => x.state === 'done');
-    if (ready.length) {
-      const v = await kit.askFor({
-        title: `${who} · 叫号核对`,
-        prompt: `有 ${ready.length} 单做好了待取：交给客人就选那一单（记已取）`,
-        options: [
-          ...ready.slice(0, 6).map((x) => ({ label: `交给客人：${labelOf(x)}`, sub: x.live.map((k) => k.name).join('、'), value: `give:${x.key}` })),
-          { label: '只看他的单', sub: '制作屏只列他的', value: 'look' },
-        ],
-      });
-      if (v === null) return true;
-      const x = ready.find((r) => `give:${r.key}` === v);
-      if (x) {
-        showTicket(x);
-        setTab('ready');
-        setSelKey(x.key);
-        await advance(x);
-        return true;
-      }
-    }
+    if (ready.length && (await askGive(who, ready)) === null) return true;
     if (!mine.some((x) => x.outlet === outlet)) setOutlet(mine[0]!.outlet);
     setText(code);
     info('你的岗位不能在水吧、果吧下单', `制作屏只列${who}的单；给他点饮请点单的同事来`);
@@ -792,25 +749,13 @@ function BarDesk() {
   };
 
   // ───────────── 认刷卡（需求方 2026-12-01） ─────────────
-  /** 就地问一句有选项时按的单个数字先等一下（照休闲娱乐 createDigitHold）：读卡器打的头一个字不能把选项按下去 */
-  const digitHold = useRef(createDigitHold()).current;
-  const digitHeld = useRef<string | null>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [digitHold]);
-  useEffect(() => {
-    digitHeld.current = null;
-    digitHold.cancel();
-  }, [kit.ask, digitHold]);
+  /** 就地问一句有选项时按的单个数字先等一下再选：读卡器打卡号的头几个字不能把选项按下去（deskDigitPick.ts） */
+  const digits = useDigitPick(kit, inputRef);
   const tagAsk = !!kit.ask && TAG_ASKS.includes(kit.ask.title);
   const onReader = (m: CardMessage) => {
     toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
   };
-  const swipe = useDeskCardSwipe<{ text: string; askText: string }>({
+  const swipe = useDeskCardSwipe({
     active: canSee && !!session.dining && !!board && !voider.auth,
     paused:
       busy || ord.op.busy
@@ -829,13 +774,7 @@ function BarDesk() {
     // 同一次：点饮时点给的就是这张牌；制作屏上正筛着这张牌
     isDuplicate: (c) => !tagAsk && (mode === 'order' ? ord.target?.kind === 'guest' && ord.target.g.tagCode.toUpperCase() === c : normTag(text) === c),
     check: cardProblemForOrder,
-    snapshot: () => ({ text, askText: kit.text }),
-    restore: (x) => {
-      digitHold.cancel();
-      digitHeld.current = null;
-      setText(x.text);
-      if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
-    },
+    ...digits.keepText(text, setText),
     onTag: async (hit) => {
       if (tagAsk) {
         viaCard.current = hit.code;
@@ -858,79 +797,24 @@ function BarDesk() {
     },
     onMessage: onReader,
   });
-  const onAskInput = (v: string) => {
-    const held = digitHeld.current;
-    digitHeld.current = null;
-    digitHold.cancel();
-    const value = held !== null && v !== '' ? held + v : v;
-    const a = kit.ask;
-    if (a?.options?.length && !kit.text && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
-      digitHeld.current = value;
-      return digitHold.defer(() => {
-        digitHeld.current = null;
-        kit.onInput(value);
-      });
-    }
-    kit.onInput(value);
-  };
-  const onInputKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (digitHold.pending() && e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      return digitHold.flush();
-    }
-    if (e.key === 'Escape') {
-      digitHeld.current = null;
-      digitHold.cancel();
-    }
-    void kit.onInputKey(e);
-  };
 
   // 全页按键（照 demo）：直接敲字进输入框；F 键；Esc 一层层退；Tab 换水吧 / 果吧；制作屏 ← → 换栏、↑↓ 选单、空格推进、Delete 撤单
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask || ord.picking) return info('先完成右下这一步，或按 Esc 返回');
-        return fkey(e.key);
-      }
-      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
-        if (e.key.length === 1 && plain) {
-          e.preventDefault();
-          const v = digitHeld.current + e.key;
-          digitHeld.current = null;
-          digitHold.cancel();
-          inputRef.current?.focus();
-          return kit.onInput(v);
-        }
-        if (e.key === 'Enter' && digitHold.pending()) {
-          e.preventDefault();
-          return digitHold.flush();
-        }
-        digitHeld.current = null;
-        digitHold.cancel();
-      }
-      const opt = kit.ask && e.target !== inputRef.current && plain && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
-      if (opt) {
-        e.preventDefault();
-        digitHeld.current = e.key;
-        return digitHold.defer(() => {
-          digitHeld.current = null;
-          kit.done(opt.value);
-        });
-      }
-      // Tab 一律拦下，焦点不离开输入框（读卡器的回车才不会落到按钮上）
-      if (e.key === 'Tab' && plain) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        if (sheet && !kit.ask) return setSheet({ ...sheet, all: !sheet.all, cur: 0 });
-        return turnOutlet();
-      }
-      if (kit.onWindowKey(e)) return;
-      if (!plain) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+  useDeskKeys(kit, inputRef, {
+    digits,
+    fkey: (key) => {
+      if (kit.ask || ord.picking) return info('先完成右下这一步，或按 Esc 返回');
+      return fkey(key);
+    },
+    // Tab 一律拦下，焦点不离开输入框（读卡器的回车才不会落到按钮上）
+    first: (e, plain) => {
+      if (e.key !== 'Tab' || !plain) return false;
+      e.preventDefault();
+      inputRef.current?.focus();
+      if (sheet && !kit.ask) setSheet({ ...sheet, all: !sheet.all, cur: 0 });
+      else turnOutlet();
+      return true;
+    },
+    key: (e) => {
       // 选规格面板：数字键选，← → ↑ ↓ 换组，Enter 下一组 / 加入，Esc 不加，Backspace 清掉这一组
       if (ord.picking) {
         if (e.key.length === 1 || ['Enter', 'Escape', 'Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) e.preventDefault();
@@ -1012,9 +896,7 @@ function BarDesk() {
         e.preventDefault();
         setText(text.slice(0, -1));
       }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    },
   });
   useEffect(() => {
     if (sel && mode === 'idle') document.querySelector(`[data-sel-key="${CSS.escape(sel.key)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -1205,7 +1087,7 @@ function BarDesk() {
                 pending={
                   <>
                     <PendingPanel op={ord.op} onResolved={() => ord.target && void ord.after(ord.target, ord.resolvedText)} />
-                    {ord.op.state.phase === 'error' && <Notice tone="error" title={ord.op.state.message} className="mt-2" />}
+                    <DishBlockedNotice state={ord.op.state} from="吧台" newTab />
                   </>
                 }
               />
@@ -1296,45 +1178,27 @@ function BarDesk() {
       </main>
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="bar-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="max-w-[9em] shrink-0 truncate rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="bar-input-label">
-              {inputLabel}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return onAskInput(e.target.value);
-                setText(e.target.value.slice(0, 30));
-                if (mode === 'idle') setSelKey(null);
-              }}
-              onKeyDown={onInputKey}
-              placeholder={placeholder}
-              aria-label={kit.ask ? kit.ask.title : '手牌号、取餐号、饮品首字母'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="bar-input"
-            />
+          <DeskInput
+            id="bar"
+            kit={kit}
+            keys={digits}
+            inputRef={inputRef}
+            label={inputLabel}
+            labelClass="max-w-[9em] shrink-0 truncate"
+            text={text}
+            onText={(v) => {
+              setText(v.slice(0, 30));
+              if (mode === 'idle') setSelKey(null);
+            }}
+            placeholder={placeholder}
+            name="手牌号、取餐号、饮品首字母"
+          >
             {(busy || ord.op.busy || ord.finding) && <span className="shrink-0 text-[12.5px] text-ink-3">{ord.finding ? '正在找…' : '正在提交…'}</span>}
-          </div>
+          </DeskInput>
           {/* 窄屏（商米 V3 没有键盘）照样显示这排键，一行横着滚 */}
           <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0" data-testid="bar-keys">
             {keyList.map((k) => (
-              <button
-                key={k.key}
-                type="button"
-                onClick={() => runKey(k.key)}
-                title={k.soon ? SOON : undefined}
-                className={cn(
-                  'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-                  k.soon ? 'text-ink-3' : 'text-ink-2',
-                )}
-                data-testid={`bar-key-${k.key}`}
-              >
-                <Kbd>{k.key}</Kbd> {k.name}
-                {k.soon && <span className="text-[12px] font-normal text-ink-4">暂未开放</span>}
-              </button>
+              <KeyChip key={k.key} k={k} onClick={() => runKey(k.key)} className="shrink-0" data-testid={`bar-key-${k.key}`} />
             ))}
           </div>
         </div>
@@ -1343,7 +1207,7 @@ function BarDesk() {
             <AskPanel kit={kit} />
           ) : (
             <div className="hidden md:block">
-              <HintCard text={hint} />
+              <HintCard text={hint} testId="bar-hint" />
             </div>
           )}
         </div>

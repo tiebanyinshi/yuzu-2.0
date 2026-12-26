@@ -22,8 +22,8 @@ import { hashRequest } from '../lib/idempotency';
 import { InviteePhone as PhoneField, parse } from '../lib/validate';
 import { loadDiningRules } from './dining';
 import { postChargesTx } from './frontdesk/bills';
-import { createTrialTx, getTrial, trialToday, trialUniqueError } from './member-trials';
-import { loadSettings } from './settings';
+import { createTrialTx, getTrial, trialUniqueError } from './member-trials';
+import { businessDay, loadSettings } from './settings';
 import { systemActor } from './system-staff';
 import { currentStoreId, inRowStore } from '../lib/store-context';
 
@@ -103,7 +103,7 @@ export async function createTrialInviteFromMp(tx: Tx, deps: Deps, raw: MpInviteI
   const prior = await lockClaim(tx, 'mp_invite', input.claimKey, requestHash);
   if (prior) return { trial: await getTrial(tx, prior.refId), replayed: true };
   const ctx = await mpContext(tx, input.at);
-  const date = await trialToday(tx, deps.config.timezone, ctx.at);
+  const date = await businessDay(tx, deps.config.timezone, ctx.at);
   const channel = await referralChannel(tx);
   let trialId: number;
   try {

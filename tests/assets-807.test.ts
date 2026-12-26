@@ -9,19 +9,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, setup, type TestContext, useLegacyQuoteThreshold, milli as q, ok as expectOk } from './helpers';
 
 let ctx: TestContext;
 let today: string;
 let keeper: string; // 仓库
 let deptId: number;
 
-const q = (n: number) => Math.round(n * 1000);
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 201): Promise<T> {
-  const r = await res;
-  if (r.status !== status) throw new Error(`${r.status} ${JSON.stringify(r.body)}`);
-  return r.body as T;
-}
+const ok = <T = any>(res: Promise<{ status: number; body: any }>, status = 201) => expectOk<T>(res, status);
 const create = (body: Record<string, unknown>, key = randomUUID()) =>
   api(ctx.app, keeper, 'POST', '/api/erp/assets', { clientKey: key, name: '前台电脑', category: 'fixed', originalCents: 450_000, acquiredOn: today, ...body });
 

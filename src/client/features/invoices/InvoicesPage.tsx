@@ -3,8 +3,8 @@
 // 异常票（只标记）、照片；挂在有效报销单上的不能作废，三单的要货款权限。直接登记先把操作编号存在本机（结果待确认可查回）。
 
 import { useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
-import { CheckCheck, Download, FileText, Plus, X } from 'lucide-react';
+import { Link } from 'react-router';
+import { CheckCheck, Download, FileText, Plus } from 'lucide-react';
 import { taxRateText } from '@shared/expenses';
 import {
   CERT_BATCH_MAX,
@@ -20,11 +20,10 @@ import {
   type InvoiceView,
 } from '@shared/invoices';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp } from '../../lib/erpPending';
+import { api, ApiError, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Money } from '../../components/Money';
@@ -35,8 +34,13 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { search, useInputInvoice, useInvalidateInvoices, useInvoiceLedger, useInvoiceMeta } from './queries';
-import { InvoiceScanButton, kindFromHint, RecognitionCheck, RecognizedMark, useInvoiceRecognition } from './InvoiceScan';
+import { InvoiceScanButton, kindFromHint, RecognitionCheck, useInvoiceRecognition } from './InvoiceScan';
 import { INVOICE_ENTRY_LABELS, totalFromExTax, type RecognizedInvoice } from '@shared/invoice-recognize';
+import { DialogActions, ValueOptions, RowOptions, TextField, CheckLine } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { waiting, useUrlPatch } from '../inventory/listParts';
+import { useRun } from '../inventory/useRun';
+import { SheetTitle } from '../inventory/sheetParts';
 
 const VIEWS: InvoiceView[] = ['all', 'pending', 'due', 'certified', 'not_required', 'anomaly', 'voided'];
 const CERT_TONE: Record<CertStatus, 'yuzu' | 'pine' | 'neutral'> = { pending: 'yuzu', certified: 'pine', not_required: 'neutral' };
@@ -44,7 +48,7 @@ const CERT_TONE: Record<CertStatus, 'yuzu' | 'pine' | 'neutral'> = { pending: 'y
 export function InvoicesPage() {
   const can = useCan();
   const session = useSession();
-  const [params, setParams] = useSearchParams();
+  const [params, patch] = useUrlPatch();
   const view = (VIEWS as string[]).includes(params.get('view') ?? '') ? (params.get('view') as InvoiceView) : 'all';
   const [source, setSource] = useState('');
   const [from, setFrom] = useState('');
@@ -53,16 +57,9 @@ export function InvoicesPage() {
   const filters = { view, source: source || undefined, from: from || undefined, to: to || undefined, q: q.trim() || undefined };
   const ledger = useInvoiceLedger(filters);
   const openId = Number(params.get('invoice')) || null;
-  const open = (id: number | null) => {
-    const next = new URLSearchParams(params);
-    if (id) next.set('invoice', String(id));
-    else next.delete('invoice');
-    setParams(next, { replace: true });
-  };
+  const open = (id: number | null) => patch({ invoice: id ? String(id) : null });
   const setView = (v: InvoiceView) => {
-    const next = new URLSearchParams(params);
-    next.set('view', v);
-    setParams(next, { replace: true });
+    patch({ view: v });
     setPicked([]);
   };
   const [picked, setPicked] = useState<number[]>([]);
@@ -130,11 +127,7 @@ export function InvoicesPage() {
             来源
             <Select fullWidth={false} value={source} onChange={(e) => setSource(e.target.value)} className="h-9 w-36" data-testid="invoice-source">
               <option value="">全部</option>
-              {(['three_way', 'expense', 'manual'] as const).map((s) => (
-                <option key={s} value={s}>
-                  {INVOICE_SOURCE_LABELS[s]}
-                </option>
-              ))}
+              <ValueOptions values={['three_way', 'expense', 'manual'] as const} labels={INVOICE_SOURCE_LABELS} />
             </Select>
           </label>
           <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
@@ -150,45 +143,39 @@ export function InvoicesPage() {
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索" className="h-9" data-testid="invoice-search" />
           </label>
         </Card>
-        {ledger.isPending ? (
-          <Skeleton className="h-64" />
-        ) : ledger.error ? (
-          <Notice tone="error" title={errorMessage(ledger.error)} />
-        ) : rows.length === 0 ? (
-          <EmptyState art="calm" title="没有发票" description={view === 'all' ? '报销登记专票、普票，三单匹配登记供应商发票，或在这里直接登记。' : '这个视图下没有发票。'} />
-        ) : (
-          <Card className="overflow-hidden">
-            {ledger.data?.truncated && (
-              <p className="border-b border-line bg-paper-2 px-4 py-2 text-[12.5px] text-ink-3" data-testid="invoice-truncated">
-                只列出开票日最新的 {rows.length} 张：缩短开票日范围、换个视图或导出看全部
-              </p>
-            )}
-            {manage && pendingRows.length > 0 && (
-              <label className="flex items-center gap-2 border-b border-line px-4 py-2 text-[12.5px] font-semibold text-ink-3">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-[var(--color-pine)]"
+        {waiting(ledger, 'h-64') ??
+          (rows.length === 0 ? (
+            <EmptyState art="calm" title="没有发票" description={view === 'all' ? '报销登记专票、普票，三单匹配登记供应商发票，或在这里直接登记。' : '这个视图下没有发票。'} />
+          ) : (
+            <Card className="overflow-hidden">
+              {ledger.data?.truncated && (
+                <p className="border-b border-line bg-paper-2 px-4 py-2 text-[12.5px] text-ink-3" data-testid="invoice-truncated">
+                  只列出开票日最新的 {rows.length} 张：缩短开票日范围、换个视图或导出看全部
+                </p>
+              )}
+              {manage && pendingRows.length > 0 && (
+                <CheckLine
                   checked={pickable.every((r) => picked.includes(r.id))}
-                  onChange={(e) => setPicked(e.target.checked ? pickable.map((r) => r.id) : [])}
-                  data-testid="invoice-pick-all"
+                  onChange={(on) => setPicked(on ? pickable.map((r) => r.id) : [])}
+                  className="flex items-center gap-2 border-b border-line px-4 py-2 text-[12.5px] font-semibold text-ink-3"
+                  label={pendingRows.length > pickable.length ? `勾选前 ${pickable.length} 张待认证发票（一次最多 ${CERT_BATCH_MAX} 张）` : `勾选这里列出的待认证发票（${pendingRows.length} 张）`}
+                  testId="invoice-pick-all"
                 />
-                {pendingRows.length > pickable.length ? `勾选前 ${pickable.length} 张待认证发票（一次最多 ${CERT_BATCH_MAX} 张）` : `勾选这里列出的待认证发票（${pendingRows.length} 张）`}
-              </label>
-            )}
-            <ul className="divide-y divide-line/70">
-              {rows.map((r) => (
-                <InvoiceRow
-                  key={r.id}
-                  r={r}
-                  pickable={manage && r.status === 'valid' && r.certStatus === 'pending'}
-                  picked={picked.includes(r.id)}
-                  onPick={(on) => setPicked((p) => (on ? (p.length < CERT_BATCH_MAX ? [...p, r.id] : p) : p.filter((x) => x !== r.id)))}
-                  onOpen={() => open(r.id)}
-                />
-              ))}
-            </ul>
-          </Card>
-        )}
+              )}
+              <ul className="divide-y divide-line/70">
+                {rows.map((r) => (
+                  <InvoiceRow
+                    key={r.id}
+                    r={r}
+                    pickable={manage && r.status === 'valid' && r.certStatus === 'pending'}
+                    picked={picked.includes(r.id)}
+                    onPick={(on) => setPicked((p) => (on ? (p.length < CERT_BATCH_MAX ? [...p, r.id] : p) : p.filter((x) => x !== r.id)))}
+                    onOpen={() => open(r.id)}
+                  />
+                ))}
+              </ul>
+            </Card>
+          ))}
       </div>
       <InvoiceSheet id={openId} onClose={() => open(null)} />
       <CreateDialog open={creating} onClose={() => setCreating(false)} onCreated={(id) => open(id)} />
@@ -319,22 +306,13 @@ function InvoiceSheet({ id, onClose }: { id: number | null; onClose: () => void 
   };
   return (
     <Sheet open={!!id} onClose={onClose} label="发票" width="w-[min(560px,100vw)]">
-      <div className="flex items-center gap-3 border-b border-line px-5 py-4">
-        <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
-          <FileText className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="num text-[16px] font-bold">{r?.invoiceNo ?? '发票'}</p>
-          {r && (
-            <p className="text-[12.5px] text-ink-3">
-              {r.kindLabel} · 登记 {r.createdByName} {formatDateTime(r.createdAt)}
-            </p>
-          )}
-        </div>
-        <button type="button" onClick={onClose} className="rounded-md p-1.5 text-ink-3 hover:bg-paper-2" aria-label="关闭">
-          <X className="size-5" />
-        </button>
-      </div>
+      <SheetTitle icon={<FileText className="size-4" />} title={r?.invoiceNo ?? '发票'} onClose={onClose}>
+        {r && (
+          <>
+            {r.kindLabel} · 登记 {r.createdByName} {formatDateTime(r.createdAt)}
+          </>
+        )}
+      </SheetTitle>
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4" data-testid="invoice-sheet">
         {!r ? (
           inv.error ? (
@@ -409,11 +387,7 @@ function InvoiceSheet({ id, onClose }: { id: number | null; onClose: () => void 
                   <div className="grid gap-3 sm:grid-cols-3">
                     <Field label="改成" htmlFor="inv-cert-status">
                       <Select id="inv-cert-status" value={certStatus} disabled={busy} onChange={(e) => setCertStatus(e.target.value as CertStatus)} data-testid="invoice-cert-status">
-                        {(['pending', 'certified', 'not_required'] as const).map((s) => (
-                          <option key={s} value={s}>
-                            {CERT_STATUS_LABELS[s]}
-                          </option>
-                        ))}
+                        <ValueOptions values={['pending', 'certified', 'not_required'] as const} labels={CERT_STATUS_LABELS} />
                       </Select>
                     </Field>
                     {certStatus === 'certified' && (
@@ -430,9 +404,7 @@ function InvoiceSheet({ id, onClose }: { id: number | null; onClose: () => void 
                         />
                       </Field>
                     )}
-                    <Field label="说明" htmlFor="inv-cert-note">
-                      <Input id="inv-cert-note" value={note} maxLength={100} disabled={busy} onChange={(e) => setNote(e.target.value)} placeholder="可选" className="h-10" />
-                    </Field>
+                    <TextField label="说明" id="inv-cert-note" value={note} onValue={setNote} maxLength={100} disabled={busy} placeholder="可选" className="h-10" />
                     <div className="sm:col-span-3">
                       <Button variant="primary" loading={busy} disabled={certStatus === 'certified' && !period} onClick={() => void saveCert()} data-testid="invoice-cert-save">
                         保存认证
@@ -495,8 +467,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
   const [rateBp, setRateBp] = useState<number | null>(null);
   const [tax, setTax] = useState('');
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('supplier_invoice', { onClose, onSettled: invalidate });
   // 8.0.21 发票识别：二维码只有不含税金额，选了税率再算价税合计
   const rec = useInvoiceRecognition();
   const [exTax, setExTax] = useState<number | null>(null);
@@ -596,10 +567,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
                   : null;
   const submit = async () => {
     if (problem) return;
-    setBusy(true);
-    setError(null);
     const body = {
-      clientKey: uuid(),
       kind,
       invoiceNo: invoiceNo.trim(),
       supplierId,
@@ -611,27 +579,16 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
       note: note.trim(),
       entryMethod: rec.entryMethod,
     };
-    try {
-      const r = await sendErpOp<{ invoice: { id: number } }>({
-        key: body.clientKey,
-        type: 'supplier_invoice',
-        url: '/api/erp/invoices',
-        body,
-        summary: `发票 ${body.invoiceNo} ¥${formatAmount(totalCents!)}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: '发票已登记进台账', body: `${body.invoiceNo} · ¥${formatAmount(totalCents!)}` });
-      onClose();
-      onCreated(r.invoice.id);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'error', title: '登记没收到结果', body: '记在页面上方的「结果待确认」里，查回或按原内容重新提交' });
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await invalidate();
-    }
+    await send<{ invoice: { id: number } }>({
+      url: '/api/erp/invoices',
+      body,
+      summary: `发票 ${body.invoiceNo} ¥${formatAmount(totalCents!)}`,
+      ok: (r) => {
+        toast({ tone: 'success', title: '发票已登记进台账', body: `${body.invoiceNo} · ¥${formatAmount(totalCents!)}` });
+        onCreated(r.invoice.id);
+      },
+      unsure: { tone: 'error', title: '登记没收到结果', body: '记在页面上方的「结果待确认」里，查回或按原内容重新提交' },
+    });
   };
   return (
     <Dialog
@@ -642,12 +599,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
       footer={
         <>
           {problem && <span className="mr-auto text-[12.5px] font-semibold text-clay">{problem}</span>}
-          <Button variant="secondary" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void submit()} data-testid="invoice-create-submit">
-            登记
-          </Button>
+          <DialogActions onCancel={onClose} cancelVariant="secondary" busy={busy} disabled={!!problem} onConfirm={submit} testId="invoice-create-submit" confirmLabel="登记" />
         </>
       }
     >
@@ -655,16 +607,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
         <div className="sm:col-span-2">
           <InvoiceScanButton onResult={applyScan} disabled={busy} />
         </div>
-        <Field
-          label={
-            <>
-              发票类型
-              <RecognizedMark on={rec.isRecognized('kind')} />
-            </>
-          }
-          htmlFor="inv-kind"
-          hint={def ? (def.certify ? '要认证：登记后记「待认证」' : '不用认证') : meta.error ? errorMessage(meta.error) : undefined}
-        >
+        <Field label={rec.label('发票类型', 'kind')} htmlFor="inv-kind" hint={def ? (def.certify ? '要认证：登记后记「待认证」' : '不用认证') : meta.error ? errorMessage(meta.error) : undefined}>
           <Select
             id="inv-kind"
             value={kind}
@@ -683,45 +626,14 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
             ))}
           </Select>
         </Field>
-        <Field
-          label={
-            <>
-              发票号码
-              <RecognizedMark on={rec.isRecognized('no')} />
-            </>
-          }
-          htmlFor="inv-no"
-        >
-          <Input id="inv-no" value={invoiceNo} maxLength={40} onChange={(e) => setInvoiceNo(e.target.value)} className="h-10" data-testid="inv-no" />
-        </Field>
-        <Field
-          label={
-            <>
-              供应商
-              <RecognizedMark on={rec.isRecognized('supplier')} />
-            </>
-          }
-          htmlFor="inv-supplier"
-          hint="不是档案里的供应商就填开票方"
-        >
+        <TextField label={rec.label('发票号码', 'no')} id="inv-no" value={invoiceNo} onValue={setInvoiceNo} maxLength={40} className="h-10" data-testid="inv-no" />
+        <Field label={rec.label('供应商', 'supplier')} htmlFor="inv-supplier" hint="不是档案里的供应商就填开票方">
           <Select id="inv-supplier" value={supplierId ?? ''} onChange={(e) => setSupplierId(Number(e.target.value) || null)} data-testid="inv-supplier">
             <option value="">不是档案里的供应商</option>
-            {meta.data?.suppliers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+            <RowOptions rows={meta.data?.suppliers} />
           </Select>
         </Field>
-        <Field
-          label={
-            <>
-              开票方
-              <RecognizedMark on={rec.isRecognized('issuer')} />
-            </>
-          }
-          htmlFor="inv-issuer"
-        >
+        <Field label={rec.label('开票方', 'issuer')} htmlFor="inv-issuer">
           <Input
             id="inv-issuer"
             value={supplierId ? '' : issuer}
@@ -733,38 +645,11 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
             data-testid="inv-issuer"
           />
         </Field>
-        <Field
-          label={
-            <>
-              开票日
-              <RecognizedMark on={rec.isRecognized('date')} />
-            </>
-          }
-          htmlFor="inv-date"
-        >
-          <Input id="inv-date" type="date" value={invoiceDate} max={session.calendarToday} onChange={(e) => setInvoiceDate(e.target.value)} className="h-10" data-testid="inv-date" />
-        </Field>
-        <Field
-          label={
-            <>
-              价税合计
-              <RecognizedMark on={rec.isRecognized('total')} />
-            </>
-          }
-          htmlFor="inv-total"
-          hint={exTax !== null && !total.trim() ? `二维码里的不含税金额 ¥${formatAmount(exTax)}，选了税率自动算` : undefined}
-        >
+        <TextField label={rec.label('开票日', 'date')} id="inv-date" type="date" value={invoiceDate} onValue={setInvoiceDate} max={session.calendarToday} className="h-10" data-testid="inv-date" />
+        <Field label={rec.label('价税合计', 'total')} htmlFor="inv-total" hint={exTax !== null && !total.trim() ? `二维码里的不含税金额 ¥${formatAmount(exTax)}，选了税率自动算` : undefined}>
           <MoneyInput id="inv-total" value={total} onChange={(e) => setTotal(e.target.value)} className="h-10" data-testid="inv-total" />
         </Field>
-        <Field
-          label={
-            <>
-              税率
-              <RecognizedMark on={rec.isRecognized('rate')} />
-            </>
-          }
-          htmlFor="inv-rate"
-        >
+        <Field label={rec.label('税率', 'rate')} htmlFor="inv-rate">
           <Select
             id="inv-rate"
             value={rateBp ?? ''}
@@ -777,23 +662,10 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
             data-testid="inv-rate"
           >
             <option value="">{def ? '选择税率' : '先选发票类型'}</option>
-            {def?.taxRatesBp.map((bp) => (
-              <option key={bp} value={bp}>
-                {taxRateText(bp)}
-              </option>
-            ))}
+            <ValueOptions values={def?.taxRatesBp} labels={taxRateText} />
           </Select>
         </Field>
-        <Field
-          label={
-            <>
-              税额
-              <RecognizedMark on={rec.isRecognized('tax')} />
-            </>
-          }
-          htmlFor="inv-tax"
-          hint={totalCents && rateBp !== null ? `不填按税率算：¥${formatAmount(expectedTaxCents(totalCents, rateBp))}` : '不填按税率算'}
-        >
+        <Field label={rec.label('税额', 'tax')} htmlFor="inv-tax" hint={totalCents && rateBp !== null ? `不填按税率算：¥${formatAmount(expectedTaxCents(totalCents, rateBp))}` : '不填按税率算'}>
           <MoneyInput
             id="inv-tax"
             value={tax}
@@ -803,9 +675,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
             data-testid="inv-tax"
           />
         </Field>
-        <Field label="备注" htmlFor="inv-note" className="sm:col-span-2">
-          <Input id="inv-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="可选" className="h-10" />
-        </Field>
+        <TextField label="备注" id="inv-note" value={note} onValue={setNote} maxLength={200} placeholder="可选" className="h-10" fieldClassName="sm:col-span-2" />
         <div className="sm:col-span-2">
           <RecognitionCheck rec={rec} hint="保存后记作「识别登记」，台账上看得到" />
         </div>
@@ -821,60 +691,30 @@ function CertifyDialog({ open, ids, onClose, onDone }: { open: boolean; ids: num
   const invalidate = useInvalidateInvoices();
   const [period, setPeriod] = useState('');
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun({ onSettled: invalidate });
   useResetOnOpen(open, () => {
     setPeriod(session.calendarToday.slice(0, 7));
     setNote('');
     setError(null);
   });
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const submit = () =>
+    run(async () => {
       const r = await api.post<{ certified: number; skipped: string[] }>('/api/erp/invoices/cert-batch', { ids, period, note: note.trim() });
       toast({ tone: 'success', title: `已标认证 ${r.certified} 张`, body: r.skipped.length ? `跳过 ${r.skipped.length} 张（已经不是待认证）` : `所属期 ${period}` });
       onDone();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await invalidate();
-    }
-  };
+    });
   return (
     <Dialog
       open={open}
       onClose={busy ? () => {} : onClose}
       title={`标已认证（${ids.length} 张）`}
       description="在增值税发票平台勾选认证以后在这里标：填所属期（年月）。标错了可以在发票详情里改回待认证。"
-      footer={
-        <>
-          <Button variant="secondary" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!period} onClick={() => void submit()} data-testid="invoice-certify-submit">
-            标已认证
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} cancelVariant="secondary" busy={busy} disabled={!period} onConfirm={submit} testId="invoice-certify-submit" confirmLabel="标已认证" />}
     >
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="所属期" htmlFor="cert-period">
-          <Input
-            id="cert-period"
-            type="month"
-            value={period}
-            max={session.calendarToday.slice(0, 7)}
-            onChange={(e) => setPeriod(e.target.value)}
-            className="h-10"
-            data-testid="invoice-certify-period"
-          />
-        </Field>
-        <Field label="说明" htmlFor="cert-note">
-          <Input id="cert-note" value={note} maxLength={100} onChange={(e) => setNote(e.target.value)} placeholder="可选" className="h-10" />
-        </Field>
+        <TextField label="所属期" id="cert-period" type="month" value={period} onValue={setPeriod} max={session.calendarToday.slice(0, 7)} className="h-10" data-testid="invoice-certify-period" />
+        <TextField label="说明" id="cert-note" value={note} onValue={setNote} maxLength={100} placeholder="可选" className="h-10" />
         {error && <Notice tone="error" title={error} className="sm:col-span-2" />}
       </div>
     </Dialog>

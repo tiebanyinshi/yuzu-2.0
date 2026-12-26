@@ -17,8 +17,8 @@ type AskFor = (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
 type DepositReturns = NonNullable<Awaited<ReturnType<typeof askDepositReturns>>>;
 type Say = Parameters<typeof askDepositReturns>[3];
 
-/** 不带押金编号的几种（同 payments.tsx 的 payments()：只有现金、银行卡这类普通的一笔带 depositNo） */
-const NO_DEPOSIT_NO = new Set(['wallet', 'coupon', 'discount', 'company', 'store_coupon', 'on_account']);
+/** 不带押金编号的几种（同 payments.tsx 的 payments()：现金、银行卡这类普通的一笔，和团员挂的账、离场时刷的会员卡转过来的带 depositNo） */
+const NO_DEPOSIT_NO = new Set(['coupon', 'discount', 'company', 'store_coupon']);
 
 /** 这次收款里每笔押金、预付抵掉多少（押金编号 → 分），与结账请求里带 depositNo 的那几笔一致 */
 export function depositOffsetsOf(rows: readonly Pick<PayRow, 'method' | 'deposit' | 'payTx' | 'hkd'>[], cents: readonly (number | null)[]): Map<string, number> {

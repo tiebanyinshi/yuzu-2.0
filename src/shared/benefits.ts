@@ -4,8 +4,7 @@
 // 第三期（v0.7.25，docs/MEMBERSHIP_P3.md）：折扣类结账时自动算，「付几成」放在数量与各档阶表里（75 = 7.5 折）；
 // 浴票延迟（第 4 节，迁移 045）结账时门票多给几分钟不跳档，分钟数也放在数量与各档阶表里。
 
-import { shiftDate } from './labels';
-import { TIER_LABELS, type Grade, type Tier } from './membership';
+import { monthEndOf, TIER_LABELS, type Grade, type Tier } from './membership';
 
 export const BENEFIT_CATEGORIES = ['coupon', 'event', 'service', 'discount', 'extension', 'info'] as const;
 export type BenefitCategory = (typeof BENEFIT_CATEGORIES)[number];
@@ -165,9 +164,7 @@ export function periodKey(period: BenefitPeriod, date: string): string | null {
 export function periodEnd(period: 'day' | 'month' | 'year', date: string): string {
   if (period === 'day') return date;
   if (period === 'year') return `${date.slice(0, 4)}-12-31`;
-  const [y, m] = [Number(date.slice(0, 4)), Number(date.slice(5, 7))];
-  const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
-  return shiftDate(next, -1);
+  return monthEndOf(date);
 }
 
 /** 「每月 1 张」「每年 2 张」「每次 1 张」「每月 10 次」「不限次」 */

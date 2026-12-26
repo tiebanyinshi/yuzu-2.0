@@ -14,21 +14,21 @@
 // 与开单（来访 → 空间 → 位置）、结束（来访 → 账单 → 使用单）、结账（来访 → 账单 → 使用单）同一个方向。
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { usageHostsGuests, type UsageGuestView } from '@shared/usages';
 import { isPartyHostType } from '@shared/room-center';
 import type { RoomPricePlanFull } from '@shared/room-price-plan';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { assertVisitWritable, businessDate, hashRequest, runIdempotent, saveKey } from './frontdesk/index';
 import { leaveUsages, locateUsage } from './locations';
 import { leisureExclusiveTypesOf } from './play-pass-data';
 import { leftRegSql } from './room-state';
+import { tagCodeInput, visitOfTag } from './room-tag-guest';
 import { getUsage, loadUsageRules } from './usages';
 import { bandsOf, chargeBandsTx, lockBandBills } from './usage-guest-charges';
 
@@ -107,10 +107,7 @@ const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试
 const TAG_REQUIRED = '请填写要加进来的客人的手牌号';
 export const JoinGuestInput = z.object({
   clientKey,
-  tagCode: z
-    .string(TAG_REQUIRED)
-    .transform((v) => normalizeTagCode(v))
-    .pipe(z.string().min(1, TAG_REQUIRED).regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+  tagCode: tagCodeInput(TAG_REQUIRED),
 });
 export const GuestActionInput = z.object({ clientKey, visitId: z.number('请选择是哪一位客人').int().positive('请选择是哪一位客人') });
 
@@ -170,9 +167,7 @@ export async function usageGuestOp(deps: Deps, usageId: number, op: GuestOp, raw
     // ① 来访：加人的那位、移出的那位、换付费人的新旧两位（id 升序；与结账同一个方向，先来访后使用单）
     let visitId: number;
     if ('tagCode' in payload) {
-      const [v] = await tx<{ id: number }[]>`
-        SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${payload.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
-      if (!v) throw conflict('TAG_NOT_IN_STORE', `手牌 ${payload.tagCode} 没有在店客人，请核对牌号；客人要先在前台接待、买门票`);
+      const v = await visitOfTag(tx, payload.tagCode, '，请核对牌号；客人要先在前台接待、买门票');
       visitId = Number(v.id);
     } else visitId = payload.visitId;
     // 现在的付费人（主手牌）：有这张表的行取还在的付费人；开房计时房还没加过人的是开单的那位（第一次加人补他一段，也要锁他的来访，
@@ -301,8 +296,7 @@ export async function usageGuestOp(deps: Deps, usageId: number, op: GuestOp, raw
     }
     const date = await businessDate(tx, deps, at);
     await saveKey(tx, key, 'usage_guest', requestHash, usageId, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'usage_guest',
       targetType: 'space_usage',
       targetId: usageId,
@@ -315,7 +309,6 @@ export async function usageGuestOp(deps: Deps, usageId: number, op: GuestOp, raw
         ...(person ? {} : { primary: true }),
         ...(charged ? { fee: charged.amount } : {}),
       },
-      ip: ctx.ip,
       businessDate: date,
     });
     return usageId;

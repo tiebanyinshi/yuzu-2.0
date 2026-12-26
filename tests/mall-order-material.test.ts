@@ -16,7 +16,7 @@ import { shiftDate } from '../src/shared/labels';
 import type { MallRequest } from '../src/shared/mall';
 import type { StockMaterialOption } from '../src/shared/requests';
 import type { ShopRoutePreview } from '../src/shared/shop';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
 let keeper: string; // 库管 lixiao：照旧也能核库
@@ -27,7 +27,6 @@ let other: string; // 别的部门
 let storeId: number;
 let entityId: number;
 let today: string;
-const q = (n: number) => Math.round(n * 1000);
 const mats: Record<'none' | 'sub' | 'far' | 'quoted', { id: number; name: string }> = {} as never;
 
 const ok = async <T>(p: Promise<{ status: number; body: unknown }>, status = 200): Promise<T> => {
@@ -62,10 +61,7 @@ beforeAll(async () => {
   keeper = await login(ctx.app, 'lixiao', 'yuzu2026');
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
-  const dept = async (name: string) => {
-    await api(ctx.app, ctx.owner, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, ctx.owner, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const dept = (name: string) => addDepartment(ctx, name);
   const deptId = await dept('ES38 客房部');
   const otherDept = await dept('ES38 别的部门');
   await createStaff(ctx.sql, { username: 'es38_req', displayName: '客房小周', role: 'backoffice', duties: ['request'], departmentId: deptId, password: PASSWORD, mustChangePassword: false });

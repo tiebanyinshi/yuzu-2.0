@@ -20,7 +20,18 @@
 import { createHash, randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
-import { MEAL_LABELS, MEALS, suggestDishEmoji, type Dish, type Meal, type MenuImportItem, type MenuImportPreview, type MenuImportResult, type MenuImportStatus } from '@shared/canteen';
+import {
+  MEAL_LABELS,
+  MEALS,
+  suggestDishEmoji,
+  type Dish,
+  type Meal,
+  type MenuImportItem,
+  type MenuImportPreview,
+  type MenuImportResult,
+  type MenuImportStatus,
+  type CanteenMenu,
+} from '@shared/canteen';
 import type { Db, Sql } from '../../db';
 import { readSnapshot } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -49,16 +60,7 @@ const FileInput = z
   .refine((f) => (f.csv === undefined) !== (f.xlsxBase64 === undefined), '请选择一个 Excel 或 CSV 文件');
 const ApplyInput = FileInput.and(z.object({ planHash: z.string('请先预览').regex(/^[0-9a-f]{64}$/, '请先预览') }));
 
-interface Existing {
-  id: number;
-  date: string;
-  meal: Meal;
-  dishes: Dish[];
-  note: string;
-  published: boolean;
-  version: number;
-  updatedByName: string | null;
-}
+type Existing = Omit<CanteenMenu, 'updatedAt' | 'likes' | 'myLikes'>;
 
 const keyOf = (date: string, meal: Meal) => `${date}|${meal}`;
 

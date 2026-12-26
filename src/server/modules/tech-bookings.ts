@@ -23,11 +23,11 @@ import {
 import { MAX_BOOKING_NOTE } from '@shared/bookings';
 import { readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { daysBetween } from '../lib/dates';
 import { badRequest, conflict, notFound } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { checkVersion, createBookingTx, loadBookingRules, lockBooking, stillOpen, TagCodeField } from './bookings';
@@ -212,13 +212,11 @@ export async function stepTechBooking(deps: Deps, id: number, raw: unknown, ctx:
       await pushBookingToTechTx(tx, id, ctx.actor.id, at);
     } else if (p.action === 'accept') await tx`UPDATE bookings SET stage = ${next}, accepted_at = ${at}, accepted_by = ${ctx.actor.id}, version = version + 1 WHERE id = ${id}`;
     else await tx`UPDATE bookings SET stage = ${next}, confirmed_at = ${at}, confirmed_by = ${ctx.actor.id}, version = version + 1 WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'booking_step',
       targetType: 'booking',
       targetId: id,
       detail: { bookingNo: b.bookingNo, step: TECH_BOOKING_STEP_LABELS[p.action], from: b.stage, to: next },
-      ip: ctx.ip,
       businessDate: b.businessDate,
     });
     await saveKey(tx, key, 'booking_change', requestHash, id, ctx.actor.id);
@@ -251,13 +249,11 @@ async function pushTechBooking(deps: Deps, id: number, raw: unknown, ctx: OpCont
     if (b.techConfirmStatus === 'confirmed') throw conflict('ALREADY_CONFIRMED', `预约 ${b.bookingNo} 技师已确认接钟，无需重复推送`);
     await pushBookingToTechTx(tx, id, ctx.actor.id, ctx.at ?? new Date());
     await tx`UPDATE bookings SET version = version + 1 WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'tech_mobile_booking_push',
       targetType: 'booking',
       targetId: id,
       detail: { bookingNo: b.bookingNo, technicianId: b.technicianId },
-      ip: ctx.ip,
       businessDate: b.businessDate,
     });
     await saveKey(tx, input.clientKey, 'booking_change', requestHash, id, ctx.actor.id);

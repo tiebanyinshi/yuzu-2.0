@@ -8,7 +8,14 @@ const DEMO_SHOWCASE = 'demo-showcase.spec.ts';
 // 退储值「门店系统原路退回」（v0.7.29）要应用开着小程序端口与模拟微信支付（MP_PORT、MP_GATEWAY_KEY、MP_PAY_MOCK=true）：
 // 设了 E2E_MP_PORT、E2E_MP_GATEWAY_KEY（与应用的相同）才收这个文件，平时的浏览器验收不收、用例总数也不算它
 const MP_REFUND_ONLINE = 'member-refund-online.spec.ts';
-const testIgnore = [...(process.env.E2E_DEMO_SHOWCASE ? [] : [`**/${DEMO_SHOWCASE}`]), ...(process.env.E2E_MP_PORT && process.env.E2E_MP_GATEWAY_KEY ? [] : [`**/${MP_REFUND_ONLINE}`])];
+// 储值按每笔充值分开扣、分开退（docs/WALLET_LOTS.md）：启用不能撤回、会给全部会员分批，只能在一次性库上跑：
+// 设了 E2E_WALLET_LOTS_DB（应用连的那个一次性库）才收这个文件，平时的浏览器验收不收、用例总数也不算它
+const WALLET_LOTS = 'wallet-lots.spec.ts';
+const testIgnore = [
+  ...(process.env.E2E_DEMO_SHOWCASE ? [] : [`**/${DEMO_SHOWCASE}`]),
+  ...(process.env.E2E_MP_PORT && process.env.E2E_MP_GATEWAY_KEY ? [] : [`**/${MP_REFUND_ONLINE}`]),
+  ...(process.env.E2E_WALLET_LOTS_DB ? [] : [`**/${WALLET_LOTS}`]),
+];
 
 export default defineConfig({
   testDir: 'e2e',

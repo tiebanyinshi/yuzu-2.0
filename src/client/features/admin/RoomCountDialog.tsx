@@ -21,6 +21,7 @@ import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { useSpaceLedger, useInvalidateSpaces } from '../spaces/queries';
 import { QtyInput } from '../../components/QtyInput';
+import { optionList } from './formParts';
 
 /** 默认的编码前缀与名称前缀：房型设了开头字母用它，否则大厅类 BED、其余 R；名称前缀大厅类按床位算 */
 function defaults(businessType: string, codePrefix: string | null) {
@@ -195,11 +196,7 @@ export function RoomCountDialog({
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="业态">
               <Select value={businessType} onChange={(e) => setBusinessType(e.target.value)} data-testid="room-count-type">
-                {category.businessTypes.map((t) => (
-                  <option key={t} value={t}>
-                    {t}（现有 {counts.get(t) ?? 0} 间）
-                  </option>
-                ))}
+                {optionList(category.businessTypes, (t) => [t, `${t}（现有 ${counts.get(t) ?? 0} 间）`])}
               </Select>
             </Field>
             <Field label={`新建几间（现有 ${current} 间）`}>
@@ -224,21 +221,13 @@ export function RoomCountDialog({
                 data-testid="room-count-floor"
               >
                 {floors.length === 0 && <option value="">先在空间台账里建楼层</option>}
-                {floors.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.code} {f.name}
-                  </option>
-                ))}
+                {optionList(floors, (f) => [f.id, `${f.code} ${f.name}`])}
               </Select>
             </Field>
             <Field label="区域（可不选）">
               <Select value={zoneId ?? ''} onChange={(e) => setZoneId(e.target.value ? Number(e.target.value) : null)} data-testid="room-count-zone">
                 <option value="">不选</option>
-                {zones.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    {z.name}
-                  </option>
-                ))}
+                {optionList(zones, (z) => [z.id, z.name])}
               </Select>
             </Field>
             <Field

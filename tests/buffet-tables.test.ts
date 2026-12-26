@@ -8,7 +8,8 @@ import { test } from './steps';
 import type { DiningZonesAdmin } from '../src/shared/dining';
 import type { EmenuAdmin, EmenuMenu, EmenuTableCheck } from '../src/shared/emenu';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let pad: string;
@@ -16,7 +17,6 @@ const item: Record<string, number> = {};
 const table: Record<string, number> = {};
 const visit: Record<string, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const admin = async () => (await api<EmenuAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/emenu')).body;
 const rules = async (patch: Record<string, unknown>) => api<EmenuAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/emenu/rules', { rev: (await admin()).rulesRev, ...patch });
 const zones = async () => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body;
@@ -65,8 +65,7 @@ beforeAll(async () => {
     ['清蒸鱼', '热菜', 8800],
     ['杨枝甘露', '饮品', 3800],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   await mapItems(ctx, [
     { id: item['小炒肉']!, stationId, slot: 'restaurant:餐饮' },

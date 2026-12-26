@@ -28,7 +28,8 @@ export function ErpPage({
   return (
     <div className="mx-auto w-full max-w-[1080px] px-4 py-5 md:px-7 md:py-6">
       <div className={cn('flex flex-wrap items-end gap-x-4 gap-y-2', tabs ? 'mb-3' : 'mb-5')}>
-        <div className="min-w-0 flex-1">
+        {/* 手机上放不下时按钮换到下一行，标题与说明不被挤成窄窄一列 */}
+        <div className="min-w-0 flex-1 basis-64">
           <h1 className="text-[21px] font-bold tracking-tight text-ink">{title}</h1>
           {description && <p className="mt-0.5 text-[13px] text-ink-3">{description}</p>}
         </div>

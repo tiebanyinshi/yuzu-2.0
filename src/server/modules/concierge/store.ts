@@ -1,3 +1,4 @@
+import type { Row } from 'postgres';
 import type { Db } from '../../db';
 import { permissionsOf, can, type Duty, type Role } from '@shared/permissions';
 import type { Actor } from '../../lib/context';
@@ -10,18 +11,25 @@ export async function requireMember(db: Db, id: string) {
   const [r] = await db`SELECT id FROM concierge_members WHERE id=${uuid(id)}::uuid`;
   if (!r) throw new WorkspaceError('管家会员不存在，请刷新', 404);
 }
+/** 管家记录（商品、消费单、备注、到访、待办……）：内容在 data 里，编号、版本、时间在外面几列 */
+const recordView = (r: Row) => ({ ...r.data, id: String(r.id), version: r.version, createdAt: r.createdAt, updatedAt: r.updatedAt });
+/** 一条操作日志；改动前后的内容按文字给页面 */
+export const auditView = (a: Row) => ({
+  id: String(a.id),
+  actorId: String(a.staffId),
+  actorName: a.detail.actorName || '',
+  action: a.detail.label || a.action || '',
+  objectType: a.detail.objectType || a.targetType || '',
+  objectId: a.targetId || '',
+  memberId: a.detail.memberId || '',
+  before: JSON.stringify(a.detail.before ?? null),
+  after: JSON.stringify(a.detail.after ?? null),
+  reason: a.detail.reason || '',
+  createdAt: a.createdAt,
+});
 export async function readCatalog(db: Db): Promise<CatalogItem[]> {
   const rows = await db`SELECT id,data,version,created_at,updated_at FROM concierge_records WHERE kind='catalog' ORDER BY created_at,id`;
-  return rows.map(
-    (r) =>
-      ({
-        ...r.data,
-        id: String(r.id),
-        version: r.version,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
-      }) as CatalogItem,
-  );
+  return rows.map((r) => recordView(r) as CatalogItem);
 }
 export function mapActor(actor: Actor): TeamUser {
   return {
@@ -69,25 +77,11 @@ export async function listTeam(db: Db): Promise<TeamUser[]> {
 export async function receiptDetail(db: Db, id: string): Promise<Receipt> {
   const [r] = await db`SELECT id,data,version,created_at,updated_at FROM concierge_records WHERE id=${uuid(id)}::uuid AND kind='receipt'`;
   if (!r) throw new WorkspaceError('消费单不存在', 404);
-  return {
-    ...r.data,
-    id: String(r.id),
-    version: r.version,
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
-  } as Receipt;
+  return recordView(r) as Receipt;
 }
 export function briefReceipt(r: any): Receipt {
   const { rawText, itemsText, items, review, warnings, ...rest } = r.data;
-  return {
-    ...rest,
-    id: String(r.id),
-    version: r.version,
-    rawText: '',
-    itemsText: '',
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
-  } as Receipt;
+  return { ...recordView({ ...r, data: rest }), rawText: '', itemsText: '' } as Receipt;
 }
 export async function readWorkspace(db: Db, actor: Actor, timezone = storeTimeZone()): Promise<WorkspaceData> {
   const team = await listTeam(db);
@@ -96,16 +90,7 @@ export async function readWorkspace(db: Db, actor: Actor, timezone = storeTimeZo
   const records = await db`SELECT id,kind,data,version,created_at,updated_at FROM concierge_records WHERE kind<>'receipt' ORDER BY ordinal DESC`;
   const receiptRows =
     await db`SELECT id,data - 'rawText' - 'itemsText' - 'items' - 'review' - 'warnings' AS data,version,created_at,updated_at FROM concierge_records WHERE kind='receipt' ORDER BY created_at DESC,id DESC LIMIT 500`;
-  const recordsOf = (kind: string) =>
-    records
-      .filter((r) => r.kind === kind)
-      .map((r) => ({
-        ...r.data,
-        id: String(r.id),
-        version: r.version,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
-      }));
+  const recordsOf = (kind: string) => records.filter((r) => r.kind === kind).map(recordView);
   const uploads =
     await db`SELECT u.id,u.member_id,i.mime,i.size_bytes AS size,i.sha256,s.display_name AS created_by_name,u.created_at FROM concierge_uploads u JOIN erp_images i ON i.id=u.image_id AND i.scope='concierge' JOIN staff s ON s.id=u.created_by ORDER BY u.created_at DESC`;
   const audits =
@@ -152,19 +137,7 @@ export async function readWorkspace(db: Db, actor: Actor, timezone = storeTimeZo
       id: String(u.id),
       memberId: u.memberId || '',
     })),
-    audits: audits.map((a) => ({
-      id: String(a.id),
-      actorId: String(a.staffId),
-      actorName: a.detail.actorName || '',
-      action: a.detail.label || a.action,
-      objectType: a.detail.objectType || a.targetType || '',
-      objectId: a.targetId || '',
-      memberId: a.detail.memberId || '',
-      before: JSON.stringify(a.detail.before ?? null),
-      after: JSON.stringify(a.detail.after ?? null),
-      reason: a.detail.reason || '',
-      createdAt: a.createdAt,
-    })),
+    audits: audits.map(auditView),
     sync: { serverTime: new Date().toISOString(), pollSeconds: 3 },
     capabilities: {
       ocr: 'browser',

@@ -30,7 +30,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { notify, onDuty } from '../oa';
-import { courseSelect, lessonSelect, pathSelect, toCourse, toLesson, toPath } from './catalog';
+import { courseSelect, lessonSelect, pathSelect, toCourse, toLesson } from './catalog';
 import { settlePathForAll } from './progress';
 
 const uuid = z.uuid('缺少操作编号或格式不正确');
@@ -340,13 +340,11 @@ export async function reorderLessons(sql: Sql, courseId: number, raw: unknown, c
 // ───────────────────────── 学习地图 ─────────────────────────
 
 export async function adminPaths(db: Db): Promise<AcademyAdminPath[]> {
-  const rows = await db`SELECT ${pathSelect(db, null, db`, p.pack_version, p.local_edited`)} ORDER BY p.status = 'archived', p.sort, p.id`;
+  const rows = await db<Omit<AcademyAdminPath, 'courseIds'>[]>`SELECT ${pathSelect(db, null, db`, p.pack_version, p.local_edited`)} ORDER BY p.status = 'archived', p.sort, p.id`;
   const stages = await db<{ pathId: number; courseId: number }[]>`SELECT path_id, course_id FROM academy_path_courses ORDER BY path_id, seq`;
   return rows.map((r) => ({
-    ...toPath(r as never),
+    ...r,
     courseIds: stages.filter((s) => Number(s.pathId) === Number(r.id)).map((s) => Number(s.courseId)),
-    packVersion: r.packVersion ?? null,
-    localEdited: r.localEdited,
   }));
 }
 
@@ -602,7 +600,7 @@ export async function updateAssignment(sql: Sql, id: number, raw: unknown, ctx: 
 // ───────────────────────── 学习数据 ─────────────────────────
 
 export async function adminLearners(db: Db): Promise<AcademyLearnerRow[]> {
-  const rows = await db<(AcademyLearnerRow & { credits: number })[]>`
+  return db<(AcademyLearnerRow & { credits: number })[]>`
     SELECT s.id AS staff_id, s.display_name AS name, d.name AS department_name,
       (SELECT COALESCE(sum(points), 0)::int FROM academy_credits WHERE staff_id = s.id) AS credits,
       (SELECT (COALESCE(sum(seconds), 0) / 60)::int FROM academy_study_days WHERE staff_id = s.id) AS minutes,
@@ -612,7 +610,6 @@ export async function adminLearners(db: Db): Promise<AcademyLearnerRow[]> {
     LEFT JOIN position_catalog pc ON pc.key = s.position LEFT JOIN org_departments d ON d.key = pc.department
     WHERE ${onDuty(db)}
     ORDER BY d.sort NULLS LAST, s.display_name`;
-  return rows.map((r) => ({ ...r, staffId: Number(r.staffId) }));
 }
 
 async function audit(tx: Tx, ctx: OpContext, action: 'academy_course_saved' | 'academy_path_saved' | 'academy_assignment_saved', targetType: string, targetId: number, summary: string) {

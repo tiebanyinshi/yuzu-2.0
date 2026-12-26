@@ -61,10 +61,7 @@ export async function nativeSpending(db: Db, profileId: string, offset: number):
       : null,
     items: r.items.map((i: NativeSpending['items'][number]) => ({
       ...i,
-      quantity: Number(i.quantity),
       unitPriceCents: i.unitPriceCents == null ? null : Number(i.unitPriceCents),
-      amountCents: Number(i.amountCents),
-      discountCents: Number(i.discountCents),
     })),
   }));
   return {

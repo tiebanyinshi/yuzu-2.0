@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { api, setup, type TestContext } from './helpers';
+import { postClaim } from './erp-kit';
 import { act, setupPeople, type People } from './govflow-helpers';
 import { stockFixture, prepareReceipt } from './govflow-stock-helpers';
 import { deptDailyQuota, sendPettyWeekly } from '../src/server/modules/govflow/petty';
@@ -18,15 +19,10 @@ const post = (who: string, path: string, body: unknown) => api(ctx.app, c(who), 
 const today = () => todayIn(ctx.config.timezone);
 const submitExpense = (invoiceNo: string) => post('clerk', 'expenses', { clientKey: randomUUID(), departmentId: p.deptId, title: '合成差旅', invoiceNo, amountCents: 4800 });
 const erpExpense = (invoiceNo: string) =>
-  api(ctx.app, ctx.owner, 'POST', '/api/erp/expenses', {
-    clientKey: randomUUID(),
+  postClaim(ctx, ctx.owner, {
     expenseDate: today(),
     departmentId: p.deptId,
     handlerId: p.ids.gf_head,
-    purpose: '办公',
-    paySource: 'company',
-    invoiceType: 'receipt',
-    taxRateBp: 0,
     invoiceNo,
     lines: [{ name: '打印纸', category: 'office', unit: '包', boughtMilli: 1000, receivedMilli: 1000, amountCents: 4800 }],
   });

@@ -1,9 +1,10 @@
 import { NavLink, Navigate, useLocation, useParams } from 'react-router';
-import { ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FileStack, Gift, Hourglass, PackageOpen, Truck, Undo2 } from 'lucide-react';
+import { ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FileStack, Gift, Hourglass, PackageCheck, PackageOpen, Truck, Undo2 } from 'lucide-react';
 import { INFO_PATH, USAGE_PATH } from '@shared/erp';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
+import { KeeperInboundTab } from '../dept-inbound/DeptInboundPage';
 import { KeeperReturnsTab } from '../dept-items/KeeperReturnsTab';
 import { AgingTab } from './AgingTab';
 import { AlertsTab } from './AlertsTab';
@@ -33,6 +34,8 @@ const TABS = [
   { key: 'gifts', label: '赠品台账', icon: Gift },
   // 部门退库（店主 2026-12-23，docs/DEPT_ITEMS.md 第 3 节）：库管收部门退回来的东西
   { key: 'returns', label: '部门退库', icon: Undo2 },
+  // 部门入库（店主 2026-12-25，docs/DEPT_ASSETS.md 第 6.2 节）：直接送到部门的、部门自己买的，库管在这里签字
+  { key: 'dept-inbound', label: '部门入库', icon: PackageCheck },
   // 门店间调拨（8.0.22）：有第二家店（门店主仓）时才有
   { key: 'transfers', label: '调拨', icon: ArrowRightLeft },
   // 成本（8.0.20，docs/ERP_V8020.md）。用料与扣料、档案 2026-12-09 挪到「信息管理」（《ERP 供应链模块优化》需求 4）
@@ -80,6 +83,7 @@ export function InventoryPage() {
       {tab === 'alerts' && <AlertsTab />}
       {tab === 'gifts' && <GiftsTab />}
       {tab === 'returns' && <KeeperReturnsTab />}
+      {tab === 'dept-inbound' && <KeeperInboundTab />}
       {tab === 'transfers' && <TransfersTab />}
       {tab === 'cost' && <CostTab />}
     </>

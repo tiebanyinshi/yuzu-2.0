@@ -27,6 +27,8 @@ export interface ArAccount {
   version: number;
   /** 没结清的挂账合计 */
   outstandingCents: number;
+  /** CX100：团员结账挂着、等团队一起结账的合计：占着额度、还没成应收（不能回款、不算账龄）；升级前的服务端没有 */
+  heldCents?: number;
   /** 最早一笔没结清的挂账的营业日 */
   oldestOpenDate: string | null;
 }
@@ -38,7 +40,13 @@ export interface ArAccountOption {
   name: string;
   creditLimitCents: number | null;
   outstandingCents: number;
+  /** CX100：团员结账挂着、等团队一起结账的合计：也占额度；升级前的服务端没有 */
+  heldCents?: number;
 }
+
+/** 这个协议单位还能挂多少（分）：额度 − 没结清的 − 团员结账占着的（CX100）；不限额是 null。服务端在锁里同一个算法核对（receivables.ts 的 lockAccountForCharge） */
+export const arCreditLeft = (a: Pick<ArAccountOption, 'creditLimitCents' | 'outstandingCents' | 'heldCents'>): number | null =>
+  a.creditLimitCents === null ? null : Math.max(0, a.creditLimitCents - a.outstandingCents - (a.heldCents ?? 0));
 
 export interface ArCharge {
   id: number;
@@ -47,6 +55,8 @@ export interface ArCharge {
   checkoutNo: string;
   businessDate: string;
   signer: string;
+  /** CX100：团员结账离场时挂的写「团员 B8205 · 主手牌 B8191」；普通结账挂的为空串，升级前的服务端没有 */
+  note?: string;
   amountCents: number;
   /** 已核销（没冲销的回款） */
   collectedCents: number;

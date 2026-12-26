@@ -5,7 +5,7 @@
 //   · 照片：名册上最多 3 张（photo_id 是第 1 张 / 封面，迁移 708 加了 photo2_id、photo3_id），按门店、按内容去重，只追加；
 //     换、去掉照片记审计「保存技师」。
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { techFilterOf, type BoardTechnician } from '@shared/clockroom';
@@ -43,10 +43,10 @@ import {
 } from '@shared/technician-ranking';
 import type { Db, Sql } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { settingRow, type SettingSource } from '../lib/store-settings';
 import { idParam, parse } from '../lib/validate';
@@ -408,20 +408,22 @@ export async function saveTechnicianPhoto(db: Sql, config: object, id: number, r
       const version = before.photoVersion + 1;
       await tx`UPDATE technicians SET ${tx(SLOT_COLUMN[input.slot])} = ${photoId}, photo_version = ${version}, updated_at = now() WHERE id = ${id}`;
       const after = slots.map((x, i) => (i === input.slot - 1 ? photoId : x));
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'technician_saved',
-        targetType: 'technician',
-        targetId: id,
-        detail: {
-          name: before.name,
-          slot: input.slot,
-          before: { photoId: prev },
-          after: { photoId },
-          summary: `${photoId === null ? '去掉' : prev === null ? '上传' : '更换'}技师照片${input.slot === 1 ? '' : `（第 ${input.slot} 张）`} ${before.techNo} ${before.name}`,
+      await auditOp(
+        tx,
+        { actor, ip },
+        {
+          action: 'technician_saved',
+          targetType: 'technician',
+          targetId: id,
+          detail: {
+            name: before.name,
+            slot: input.slot,
+            before: { photoId: prev },
+            after: { photoId },
+            summary: `${photoId === null ? '去掉' : prev === null ? '上传' : '更换'}技师照片${input.slot === 1 ? '' : `（第 ${input.slot} 张）`} ${before.techNo} ${before.name}`,
+          },
         },
-        ip,
-      });
+      );
       return { result: { photoUrl: technicianPhotoUrl(photoId), photoVersion: version, photoUrls: urls(after) }, insertedExternal };
     });
 
@@ -455,6 +457,28 @@ export async function saveTechnicianPhoto(db: Sql, config: object, id: number, r
   });
 }
 
+/** 回一张本店的技师照片（forGuests：给客人看的，只给本人同意了的）。照片的内容不会变（按内容去重、只追加）：员工侧浏览器长期缓存 */
+export async function sendTechnicianPhoto(deps: Deps, req: FastifyRequest, reply: FastifyReply, opts: { forGuests?: boolean } = {}) {
+  const { sql } = deps;
+  const { id } = parse(idParam, req.params);
+  // 给客人看的（对客按摩两只 APK）：只给在职、挂牌、本人签字同意（「对客展示」，JF22）的
+  const consented = sql`AND EXISTS (SELECT 1 FROM technicians t WHERE p.id IN (t.photo_id, t.photo2_id, t.photo3_id) AND t.store_id = ${currentStoreId()} AND t.active AND t.listed AND t.customer_visible)`;
+  const [img] = await sql<{ mime: string; sizeBytes: number; data: Buffer | null; storage: 'db' | 'external'; objectKey: string | null }[]>`
+    SELECT p.mime, p.size_bytes, p.data, p.storage, o.key AS object_key
+    FROM technician_photos p LEFT JOIN blob_objects o ON o.id = p.object_id
+    WHERE p.id = ${id} AND p.store_id = ${currentStoreId()} ${opts.forGuests ? consented : sql``}`;
+  if (!img) throw notFound('照片不存在');
+  const data = await readBlobBuffer(
+    sql,
+    deps.config,
+    { storage: img.storage, data: img.data, objectKey: img.objectKey, sizeBytes: Number(img.sizeBytes) },
+    { staffId: req.actor.id, via: 'technician_photo' },
+  );
+  // 本人随时能收回同意（JF22）：客人的电视上只缓存一小时，员工侧照旧留一年
+  reply.header('content-type', img.mime).header('cache-control', opts.forGuests ? 'private, max-age=3600' : 'private, max-age=31536000, immutable');
+  return reply.send(data);
+}
+
 export function registerTechnicianRankingRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   // 只读：维护名册、钟房、上钟轮播任一项权限都能看（沿用 TR1 的三项；对客屏的设备账号给「技师上钟轮播」就能读，第 6 批）
@@ -479,23 +503,7 @@ export function registerTechnicianRankingRoutes(app: FastifyInstance, deps: Deps
     );
     return rankingAdmin(sql, deps, { edit: true, roster: can(req.actor, 'technician.manage') });
   });
-  // 照片的内容不会变（按内容去重、只追加）：浏览器长期缓存；只给本店的
-  app.get('/api/technician-photos/:id', { preHandler: read }, async (req, reply) => {
-    const { id } = parse(idParam, req.params);
-    const [img] = await sql<{ mime: string; sizeBytes: number; data: Buffer | null; storage: 'db' | 'external'; objectKey: string | null }[]>`
-      SELECT p.mime, p.size_bytes, p.data, p.storage, o.key AS object_key
-      FROM technician_photos p LEFT JOIN blob_objects o ON o.id = p.object_id
-      WHERE p.id = ${id} AND p.store_id = ${currentStoreId()}`;
-    if (!img) throw notFound('照片不存在');
-    const data = await readBlobBuffer(
-      sql,
-      deps.config,
-      { storage: img.storage, data: img.data, objectKey: img.objectKey, sizeBytes: Number(img.sizeBytes) },
-      { staffId: req.actor.id, via: 'technician_photo' },
-    );
-    reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable');
-    return reply.send(data);
-  });
+  app.get('/api/technician-photos/:id', { preHandler: read }, (req, reply) => sendTechnicianPhoto(deps, req, reply));
   app.put('/api/admin/technicians/:id/photo', { preHandler: guard('technician.manage'), bodyLimit: 1_600_000 }, async (req) =>
     saveTechnicianPhoto(sql, deps.config, parse(idParam, req.params).id, req.body, req.actor, req.ip),
   );

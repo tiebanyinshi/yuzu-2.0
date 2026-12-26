@@ -9,8 +9,9 @@ import { missingDeptText, type ShopCartLine, type ShopCatalog, type ShopMaterial
 import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { Badge, Button, Card, Field, Input, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Select, Skeleton } from '../../components/ui';
 import { PriorityDot } from '../requests/parts';
+import { RowOptions, ValueOptions, TextField, AreaField } from '../inventory/formParts';
 
 export interface HeaderForm {
   departmentId: string;
@@ -25,7 +26,7 @@ export interface HeaderForm {
   purpose: string;
 }
 
-const PRIORITY_HINT: Record<RequestPriority, string> = {
+export const PRIORITY_HINT: Record<RequestPriority, string> = {
   urgent: '希望尽快采购（不跳过主管确认；正式的紧急采购仍按规定特批）',
   high: '有明确时间要求，请优先安排',
   normal: '按正常采购周期',
@@ -89,11 +90,7 @@ export function HeaderFields({ c, f, set, invalid = [] }: { c: ShopCatalog; f: H
         <Field label={<Req>申请部门</Req>} htmlFor="shop-dept" hint={c.me.departmentId || f.departmentId ? undefined : <MissingDeptNotice testId="shop-dept-hint" pickable />}>
           <Select id="shop-dept" aria-required aria-invalid={bad('departmentId')} value={f.departmentId} onChange={(e) => set({ ...f, departmentId: e.target.value })}>
             <option value="">请选择</option>
-            {c.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <RowOptions rows={c.departments} />
           </Select>
         </Field>
       ) : (
@@ -107,11 +104,7 @@ export function HeaderFields({ c, f, set, invalid = [] }: { c: ShopCatalog; f: H
       <Field label={<Req>费用承担主体</Req>} htmlFor="shop-entity">
         <Select id="shop-entity" aria-required aria-invalid={bad('entityId')} value={f.entityId} onChange={(e) => set({ ...f, entityId: e.target.value })}>
           <option value="">请选择</option>
-          {c.entities.map((e) => (
-            <option key={e.id} value={e.id}>
-              {e.name}
-            </option>
-          ))}
+          <RowOptions rows={c.entities} />
         </Select>
       </Field>
       <Field label={<Req>预算项目 / 费用归属</Req>} htmlFor="shop-budget">
@@ -125,9 +118,7 @@ export function HeaderFields({ c, f, set, invalid = [] }: { c: ShopCatalog; f: H
           placeholder="例如：布草消耗预算"
         />
       </Field>
-      <Field label={<Req>期望到货日期</Req>} htmlFor="shop-needby">
-        <Input id="shop-needby" aria-required invalid={bad('needBy')} type="date" min={c.today} value={f.needBy} onChange={(e) => set({ ...f, needBy: e.target.value })} />
-      </Field>
+      <TextField label={<Req>期望到货日期</Req>} id="shop-needby" aria-required invalid={bad('needBy')} type="date" min={c.today} value={f.needBy} onValue={(v) => set({ ...f, needBy: v })} />
       <Field label={<Req>收货地点</Req>} htmlFor="shop-address">
         <Input
           id="shop-address"
@@ -141,20 +132,12 @@ export function HeaderFields({ c, f, set, invalid = [] }: { c: ShopCatalog; f: H
       </Field>
       <Field label="用途" htmlFor="shop-purpose">
         <Select id="shop-purpose" value={f.purpose} onChange={(e) => set({ ...f, purpose: e.target.value })}>
-          {c.purposes.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
+          <ValueOptions values={c.purposes} />
         </Select>
       </Field>
       <Field label="拟定支付方式" htmlFor="shop-pay">
         <Select id="shop-pay" value={f.paymentIntent} onChange={(e) => set({ ...f, paymentIntent: e.target.value as MallPaymentIntent })}>
-          {(Object.keys(PAYMENT_INTENT_LABELS) as MallPaymentIntent[]).map((k) => (
-            <option key={k} value={k}>
-              {PAYMENT_INTENT_LABELS[k]}
-            </option>
-          ))}
+          <ValueOptions values={Object.keys(PAYMENT_INTENT_LABELS) as MallPaymentIntent[]} labels={PAYMENT_INTENT_LABELS} />
         </Select>
       </Field>
       <Field label="紧急程度" hint={PRIORITY_HINT[f.priority]} className="sm:col-span-2">
@@ -179,9 +162,7 @@ export function HeaderFields({ c, f, set, invalid = [] }: { c: ShopCatalog; f: H
           ))}
         </div>
       </Field>
-      <Field label="用途与补充说明" htmlFor="shop-note" className="sm:col-span-2">
-        <Textarea id="shop-note" rows={2} maxLength={500} value={f.note} onChange={(e) => set({ ...f, note: e.target.value })} />
-      </Field>
+      <AreaField label="用途与补充说明" id="shop-note" rows={2} maxLength={500} value={f.note} onValue={(v) => set({ ...f, note: v })} fieldClassName="sm:col-span-2" />
     </div>
   );
 }
@@ -272,7 +253,7 @@ export function RoutePreviewCard({
           <GitBranch className="size-4 text-pine" aria-hidden />
           审批路由预览（预计流转，以 ERP 实际核验为准）
         </span>
-        <span className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-ink-3">
+        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12.5px] font-semibold text-ink-3">
           {open ? '收起' : '展开'}
           {open ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
         </span>

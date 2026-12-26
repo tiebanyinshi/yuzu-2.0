@@ -121,12 +121,15 @@ export async function timeoutReport(db: Db, from: string, to: string): Promise<T
     WHERE s.business_date BETWEEN ${from} AND ${to} AND s.status IN ('serving', 'done') AND ${storeIn(db, 't.store_id')}
     ORDER BY s.id`;
   const techs = await loadTechnicians(db);
-  const byTech = new Map<number, TimeoutTechRow & { prep: number[]; over: number[] }>();
-  const sessions: TimeoutSession[] = [];
-  for (const r of rows) {
-    const t = techs.get(Number(r.technicianId));
-    const x = byTech.get(Number(r.technicianId)) ?? {
-      technicianId: Number(r.technicianId),
+  type Tally = TimeoutTechRow & { prep: number[]; over: number[] };
+  const byTech = new Map<number, Tally>();
+  /** 这位技师的一行（没有就新开一行），prep、over 先攒着各次的分钟数，最后算平均 */
+  const rowOf = (technicianId: number) => {
+    const had = byTech.get(technicianId);
+    if (had) return had;
+    const t = techs.get(technicianId);
+    const row: Tally = {
+      technicianId,
       techNo: t?.techNo ?? '',
       techName: t?.name ?? '',
       kind: t?.kind.trim() ?? '',
@@ -141,6 +144,12 @@ export async function timeoutReport(db: Db, from: string, to: string): Promise<T
       prep: [],
       over: [],
     };
+    byTech.set(technicianId, row);
+    return row;
+  };
+  const sessions: TimeoutSession[] = [];
+  for (const r of rows) {
+    const x = rowOf(Number(r.technicianId));
     x.sessions += 1;
     const arrived = arrivalOf(r);
     const base = { sessionNo: r.sessionNo, businessDate: r.businessDate, techNo: x.techNo, techName: x.techName, itemName: r.itemName };
@@ -161,7 +170,6 @@ export async function timeoutReport(db: Db, from: string, to: string): Promise<T
         sessions.push({ ...base, kind: 'overrun', minutes: extra });
       }
     }
-    byTech.set(x.technicianId, x);
   }
   // 接单超时、起钟超时（技师板块第 3 批）：按钟房日志里系统记的那一条数（营业日在区间里）；钟单取消、改派走了的也算
   const alerts = await db<{ technicianId: number; accept: number; start: number }[]>`
@@ -173,27 +181,9 @@ export async function timeoutReport(db: Db, from: string, to: string): Promise<T
       AND ((e.kind = 'to_end' AND e.detail->>'auto' = 'mobile_accept_timeout') OR (e.kind = 'call' AND e.detail->>'auto' IN ${db(START_OVERDUE_FIRST)}))
     GROUP BY e.technician_id`;
   for (const a of alerts) {
-    const id = Number(a.technicianId);
-    const t = techs.get(id);
-    const x = byTech.get(id) ?? {
-      technicianId: id,
-      techNo: t?.techNo ?? '',
-      techName: t?.name ?? '',
-      kind: t?.kind.trim() ?? '',
-      sessions: 0,
-      prepLate: 0,
-      prepAvgMinutes: null,
-      prepMaxMinutes: null,
-      overrun: 0,
-      overrunAvgMinutes: null,
-      acceptTimeout: 0,
-      startTimeout: 0,
-      prep: [],
-      over: [],
-    };
+    const x = rowOf(Number(a.technicianId));
     x.acceptTimeout = a.accept;
     x.startTimeout = a.start;
-    byTech.set(id, x);
   }
   const late = (r: TimeoutTechRow) => r.prepLate + r.overrun + r.acceptTimeout + r.startTimeout;
   const list = [...byTech.values()]

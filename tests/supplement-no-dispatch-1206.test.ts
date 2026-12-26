@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let foot: number; // 足疗：一档 128，要技师
@@ -15,12 +16,7 @@ let tagNo = 0;
 
 type Pending = { lineId: number; visitId: number };
 const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body as { pending: Pending[]; sessions: { visitId: number; techNo: string }[] };
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `N${String(tagNo).padStart(3, '0')}`, zone: 'female' }] });
-  expect(r.status).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('N', ++tagNo), { zone: 'female' })).id;
 const post = (visitId: number, body: Record<string, unknown>) => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), ...body });
 const linesOf = (visitId: number) =>
   ctx.sql<{ id: number; itemId: number; noDispatch: boolean; technicianId: number | null; sessionId: number | null; source: string }[]>`
@@ -37,9 +33,7 @@ beforeAll(async () => {
   };
   foot = await add({ name: '足疗', category: '足疗', price: 12800, technicianRequired: true });
   towel = await add({ name: '搓澡巾', category: '小商品', price: 500 });
-  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '11', name: '技师11', gender: 'female', grade: 'professional' });
-  expect(t.status).toBe(200);
-  tech11 = t.body.technicians.find((x: { techNo: string }) => x.techNo === '11').id;
+  tech11 = await addTechnician(ctx, { techNo: '11', name: '技师11', gender: 'female', grade: 'professional' });
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech11}/state`, { action: 'sign_in' })).status).toBe(200);
 });

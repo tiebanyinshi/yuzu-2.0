@@ -95,6 +95,8 @@ test.describe('部门采购需求单', () => {
     await page.getByTestId(`po-unmatched-create-${newLineId}`).click();
     await expect(page.locator('#m-name')).toHaveValue(newName);
     await page.locator('#m-code').fill(`E${tag}`);
+    await page.getByTestId('material-category').click();
+    await page.getByTestId('material-category-0208').click();
     await page.getByRole('button', { name: '保存', exact: true }).click();
     await expect(page.getByTestId(`po-unmatched-${newLineId}`)).toHaveCount(0);
     await expect(page.getByTestId('po-line-requests')).toHaveCount(2);

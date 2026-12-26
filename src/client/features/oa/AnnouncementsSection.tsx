@@ -18,14 +18,15 @@ import {
   type OaAttachment,
 } from '@shared/oa';
 import { ORG_DEPARTMENTS, type OrgDepartment } from '@shared/positions';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { api, errorMessage } from '../../lib/api';
+import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Segmented, Skeleton, Textarea } from '../../components/ui';
@@ -46,45 +47,38 @@ export function AnnouncementsSection() {
   const [editing, setEditing] = useState<OaAnnouncement | null>(null);
   const [recalling, setRecalling] = useState<OaAnnouncement | null>(null);
   const [readersOf, setReadersOf] = useState<OaAnnouncement | null>(null);
-  const [busyId, setBusyId] = useState<number | null>(null);
-  const [recallBusy, setRecallBusy] = useState(false);
+  const { busy: busyId, submit: run } = useKeyedSubmit<number>((e) => toast({ tone: 'error', title: errorMessage(e) }));
+  const { busy: recallBusy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
 
   const togglePin = async (a: OaAnnouncement) => {
     if (pending.length) {
       toast({ tone: 'error', title: '上一次公告操作结果待确认，请先在页面上方处理' });
       return;
     }
-    setBusyId(a.id);
     const clientKey = uuid();
-    try {
-      await sendErpOp<OaAnnouncementSaved>({
-        key: clientKey,
-        type: 'oa_announcement',
-        url: `/api/admin/oa/announcements/${a.id}/update`,
-        body: {
-          clientKey,
-          title: a.title,
-          body: a.body,
-          pinned: !a.pinned,
-          version: a.version,
-        },
-        summary: `${a.pinned ? '取消置顶' : '置顶'}公告「${a.title}」`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: a.pinned ? '已取消置顶' : '已置顶' });
-      await qc.invalidateQueries({ queryKey: KEY });
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '置顶状态修改结果待确认', body: '已记在本机，请在页面上方查回、重提或作废。' });
-      } else if (e instanceof ErpPendingStoreError) {
-        toast({ tone: 'error', title: e.message });
-      } else {
-        toast({ tone: 'error', title: errorMessage(e) });
-      }
-    } finally {
-      setBusyId(null);
-    }
+    await run(
+      a.id,
+      async () => {
+        await sendErpOp<OaAnnouncementSaved>({
+          key: clientKey,
+          type: 'oa_announcement',
+          url: `/api/admin/oa/announcements/${a.id}/update`,
+          body: {
+            clientKey,
+            title: a.title,
+            body: a.body,
+            pinned: !a.pinned,
+            version: a.version,
+          },
+          summary: `${a.pinned ? '取消置顶' : '置顶'}公告「${a.title}」`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        toast({ tone: 'success', title: a.pinned ? '已取消置顶' : '已置顶' });
+        await qc.invalidateQueries({ queryKey: KEY });
+      },
+      () => toast({ tone: 'info', title: '置顶状态修改结果待确认', body: '已记在本机，请在页面上方查回、重提或作废。' }),
+    );
   };
 
   const confirmRecall = async (reason: string) => {
@@ -93,30 +87,27 @@ export function AnnouncementsSection() {
       toast({ tone: 'error', title: '上一次公告操作结果待确认，请先在页面上方处理' });
       return;
     }
-    setRecallBusy(true);
     const clientKey = uuid();
-    try {
-      await sendErpOp<OaAnnouncementSaved>({
-        key: clientKey,
-        type: 'oa_announcement',
-        url: `/api/admin/oa/announcements/${recalling.id}/recall`,
-        body: { clientKey, reason },
-        summary: `撤回公告「${recalling.title}」`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: '已撤回公告' });
-      setRecalling(null);
-      await qc.invalidateQueries({ queryKey: KEY });
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await submit(
+      async () => {
+        await sendErpOp<OaAnnouncementSaved>({
+          key: clientKey,
+          type: 'oa_announcement',
+          url: `/api/admin/oa/announcements/${recalling.id}/recall`,
+          body: { clientKey, reason },
+          summary: `撤回公告「${recalling.title}」`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        toast({ tone: 'success', title: '已撤回公告' });
+        setRecalling(null);
+        await qc.invalidateQueries({ queryKey: KEY });
+      },
+      () => {
         toast({ tone: 'info', title: '撤回结果待确认', body: '已记在本机，请在页面上方查回、重提或作废。' });
         setRecalling(null);
-      } else if (e instanceof ErpPendingStoreError) toast({ tone: 'error', title: e.message });
-      else toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setRecallBusy(false);
-    }
+      },
+    );
   };
 
   return (
@@ -256,8 +247,7 @@ function PublishDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () 
   const [pinned, setPinned] = useState(false);
   const [attachments, setAttachments] = useState<OaAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit: run } = useSubmit();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const toggleDept = (k: OrgDepartment) => setDepts((xs) => (xs.includes(k) ? xs.filter((x) => x !== k) : [...xs, k]));
@@ -285,38 +275,34 @@ function PublishDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () 
     if (!title.trim()) return setError('请填写公告标题');
     if (!body.trim()) return setError('请填写公告正文');
     if (scope === 'dept' && depts.length === 0) return setError('请选择至少一个部门');
-    setBusy(true);
-    setError(null);
     const clientKey = uuid();
-    try {
-      await sendErpOp<OaAnnouncementSaved>({
-        key: clientKey,
-        type: 'oa_announcement',
-        url: '/api/admin/oa/announcements',
-        body: {
-          clientKey,
-          title: title.trim(),
-          body: body.trim(),
-          scope,
-          targetDepts: scope === 'dept' ? depts : [],
-          pinned,
-          attachmentIds: attachments.map((a) => a.id),
-        },
-        summary: `发布公告「${title.trim()}」`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: '公告已发布并发送站内通知' });
-      onSaved();
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await run(
+      async () => {
+        await sendErpOp<OaAnnouncementSaved>({
+          key: clientKey,
+          type: 'oa_announcement',
+          url: '/api/admin/oa/announcements',
+          body: {
+            clientKey,
+            title: title.trim(),
+            body: body.trim(),
+            scope,
+            targetDepts: scope === 'dept' ? depts : [],
+            pinned,
+            attachmentIds: attachments.map((a) => a.id),
+          },
+          summary: `发布公告「${title.trim()}」`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        toast({ tone: 'success', title: '公告已发布并发送站内通知' });
+        onSaved();
+      },
+      () => {
         toast({ tone: 'info', title: '发布结果待确认', body: '已记在本机，请在页面上方查回、重提或作废。' });
         onClose();
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+      },
+    );
   };
 
   return (
@@ -408,45 +394,37 @@ function EditDialog({ item, onClose, onSaved }: { item: OaAnnouncement; onClose:
   const [title, setTitle] = useState(item.title);
   const [body, setBody] = useState(item.body);
   const [pinned, setPinned] = useState(item.pinned);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useSubmit();
 
   const save = async () => {
     if (pending.length) return setError('上一次公告操作结果待确认，请先在页面上方处理');
     if (!title.trim() || !body.trim()) return setError('标题和正文不能为空');
-    setBusy(true);
-    setError(null);
     const clientKey = uuid();
-    try {
-      await sendErpOp<OaAnnouncementSaved>({
-        key: clientKey,
-        type: 'oa_announcement',
-        url: `/api/admin/oa/announcements/${item.id}/update`,
-        body: {
-          clientKey,
-          title: title.trim(),
-          body: body.trim(),
-          pinned,
-          version: item.version,
-        },
-        summary: `修改公告「${title.trim()}」`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      toast({ tone: 'success', title: '已保存修改' });
-      onSaved();
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await submit(
+      async () => {
+        await sendErpOp<OaAnnouncementSaved>({
+          key: clientKey,
+          type: 'oa_announcement',
+          url: `/api/admin/oa/announcements/${item.id}/update`,
+          body: {
+            clientKey,
+            title: title.trim(),
+            body: body.trim(),
+            pinned,
+            version: item.version,
+          },
+          summary: `修改公告「${title.trim()}」`,
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        toast({ tone: 'success', title: '已保存修改' });
+        onSaved();
+      },
+      () => {
         toast({ tone: 'info', title: '修改结果待确认', body: '已记在本机，请在页面上方查回、重提或作废。' });
         onClose();
-      } else if (e instanceof ErpPendingStoreError) {
-        setError(e.message);
-      } else {
-        setError(errorMessage(e));
-      }
-    } finally {
-      setBusy(false);
-    }
+      },
+    );
   };
 
   return (
@@ -456,14 +434,9 @@ function EditDialog({ item, onClose, onSaved }: { item: OaAnnouncement; onClose:
       title="编辑公告"
       description="仅修改标题、正文或置顶状态；如需变更接收范围请撤回后重新发布"
       footer={
-        <>
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button size="lg" loading={busy} onClick={() => void save()} data-testid="admin-ann-edit-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" variant="secondary" size="lg" loading={busy} onClick={() => void save()} data-testid="admin-ann-edit-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="space-y-4">

@@ -40,6 +40,7 @@ import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { cents, idParam, parse } from '../lib/validate';
+import { notLeavePrepay } from './leave-prepay';
 import { resolveReadableDate } from './ledger';
 import { loadSettings } from './settings';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
@@ -225,19 +226,19 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
     ), rf AS (
       SELECT p.method, sum(p.amount) AS amount FROM checkout_payments p JOIN vd ON vd.id = p.checkout_id GROUP BY p.method
     ), wc AS (
-      -- 按当班成员在班上的时段（按人交班时就是开班人从开班到此刻）
+      -- 按当班成员在班上的时段（按人交班时就是开班人从开班到此刻）；团员结账离场时刷卡的算在最后那张结账单里（CX103），不算单独扣卡
       SELECT w.total_amount FROM consumptions w
-      WHERE w.checkout_id IS NULL AND w.status = 'completed' AND w.created_at >= ${from} AND w.created_at < ${to}
+      WHERE w.checkout_id IS NULL AND ${notLeavePrepay(db, 'w')} AND w.status = 'completed' AND w.created_at >= ${from} AND w.created_at < ${to}
         AND EXISTS (SELECT 1 FROM shift_members m WHERE m.shift_id = ${s.id} AND m.staff_id = w.operator_id
                     AND w.created_at >= m.joined_at AND (m.left_at IS NULL OR w.created_at < m.left_at))
     ), dp AS (
-      -- 客房押金（S7）与手牌押金（8.2.1）：收、退都记在经办人当班的班次；手牌押金从会员储值扣的不进钱箱，不列在这里
+      -- 客房押金（S7）与手牌押金（8.2.1）：收、退都记在经办人当班的班次；手牌押金从会员储值扣的、挂账的（CX100）不进钱箱，不列在这里
       SELECT kind, method, count(*) AS count, sum(amount) AS amount FROM (
         SELECT kind, method, amount FROM room_deposits WHERE shift_id = ${s.id} AND kind IN ('receive', 'refund')
         UNION ALL
-        SELECT 'receive', method, amount FROM tag_deposits WHERE shift_id = ${s.id} AND method <> 'wallet'
+        SELECT 'receive', method, amount FROM tag_deposits WHERE shift_id = ${s.id} AND method NOT IN ('wallet', 'on_account')
         UNION ALL
-        SELECT 'refund', method, amount FROM tag_deposits WHERE refund_shift_id = ${s.id} AND status = 'refunded' AND method <> 'wallet'
+        SELECT 'refund', method, amount FROM tag_deposits WHERE refund_shift_id = ${s.id} AND status = 'refunded' AND method NOT IN ('wallet', 'on_account')
       ) x GROUP BY kind, method
     ), rs AS (
       -- 退款单（v0.7.20）：记到本班次的、生效的（作废只能在班次交班前，作废后不算）；别人从本班钱箱退的写明是谁
@@ -324,9 +325,12 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
                                                   'recharges', json_build_object('count', ops.recharge_count, 'paid', ops.recharge_paid))
                                 ORDER BY st.display_name, ops.operator_id), '[]'::json)
        FROM ops JOIN staff st ON st.id = ops.operator_id) AS by_operator,
-      -- 港元现金（8.2.30）：本班次结账收的港元（进钱箱）与折成的人民币（收款 + 找零，不在钱箱里）
+      -- 港元现金（8.2.30）：本班次收的港元（进钱箱）与折成的人民币（收款 + 找零，不在钱箱里）——结账收的，加上团员结账离场时收的（CX100，
+      -- 记在预付上；最后一起结账的抵扣行不带港元，不会再数一次；预付后来退没退，钱箱里的港元都在）
       (SELECT json_build_object('count', count(*), 'expected', coalesce(sum(p.fx_tendered), 0), 'worth', coalesce(sum(p.fx_worth), 0))
-       FROM checkout_payments p JOIN co ON co.id = p.checkout_id WHERE p.fx_currency = 'HKD') AS hkd_totals,
+       FROM (SELECT x.fx_tendered, x.fx_worth FROM checkout_payments x JOIN co ON co.id = x.checkout_id WHERE x.fx_currency = 'HKD'
+             UNION ALL
+             SELECT d.fx_tendered, d.fx_worth FROM tag_deposits d WHERE d.shift_id = ${s.id} AND d.fx_currency = 'HKD') p) AS hkd_totals,
       -- 收银台改版 CX56：扫码原路退回失败、线下用现金退的，记在所选钱箱的班次
       (SELECT json_build_object('count', count(*), 'total', coalesce(sum(r.amount_cents), 0),
                                 'list', coalesce(json_agg(json_build_object('outRefundNo', r.out_refund_no, 'amount', r.amount_cents, 'note', r.offline_note,
@@ -361,7 +365,7 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
   const hasCardDeposits = cardDepositReceived.length > 0 || cardDepositRefunded.length > 0;
   const hasCashCardDeposit = [...cardDepositReceived, ...cardDepositRefunded].some((m) => m.method === 'cash');
   const cashCardDeposit = (cardDepositReceived.find((m) => m.method === 'cash')?.amount ?? 0) - (cardDepositRefunded.find((m) => m.method === 'cash')?.amount ?? 0);
-  // 港元现金（8.2.30）：结账现金里含港元折成的人民币，钱箱里实际是港元，扣掉后另按港元对实点
+  // 港元现金（8.2.30）：结账现金、押金现金（CX100 团员离场收的）里含港元折成的人民币，钱箱里实际是港元，扣掉后另按港元对实点
   const hkd = { count: Number(row!.hkdTotals.count), expected: Number(row!.hkdTotals.expected), worth: Number(row!.hkdTotals.worth) };
   const hasHkd = hkd.count > 0;
   const cardRows = (rows: { method: PaymentMethod; count: number; amount: number }[]) => rows.map((m) => ({ ...m, amount: Number(m.amount) }));

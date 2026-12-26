@@ -10,6 +10,7 @@ import type { MergeCheck } from '@shared/member-admin';
 import { formatYuan } from '@shared/money';
 import type { MemberDetail, MemberSummary } from '@shared/types';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { formatPhone } from '@shared/labels';
@@ -52,35 +53,28 @@ function StatusDialog({ member, onClose, onDone }: { member: MemberDetail; onClo
   const verb = to === 'frozen' ? '停用' : '启用';
   const [key] = useState(uuid);
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await sendErpOp({
-        key,
-        type: 'member_status',
-        url: statusUrl(member.id),
-        body: { clientKey: key, status: to, reason: reason.trim() },
-        summary: `${verb}会员 ${member.name}（${member.memberNo}）`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: `已${verb}会员`, body: member.name });
-      onDone();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
+  const { busy, error, submit: run } = useSubmit();
+  const submit = () =>
+    run(
+      async () => {
+        await sendErpOp({
+          key,
+          type: 'member_status',
+          url: statusUrl(member.id),
+          body: { clientKey: key, status: to, reason: reason.trim() },
+          summary: `${verb}会员 ${member.name}（${member.memberNo}）`,
+          staffName: session.staff.displayName,
+        });
+        toast({ tone: 'success', title: `已${verb}会员`, body: member.name });
+        onDone();
+        onClose();
+      },
+      () => {
         toast({ tone: 'info', title: `${verb}结果待确认`, body: '已记在本机：请在「储值与账户」上方查回、按原内容重新提交或作废。' });
         onDone();
         onClose();
-        return;
-      }
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+      },
+    );
   return (
     <Dialog
       open

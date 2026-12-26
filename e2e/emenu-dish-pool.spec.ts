@@ -4,8 +4,10 @@
 //   标签页甲「电子菜单 → 分类与版面」：选那份菜单、点那个分类，加一页，位置旁写着菜从菜品管理来、默认只列午餐的；下拉默认有午市、没有早市与新菜；
 //          按名称搜早市：午餐里没有，点「在全部上架的里找」才出来、标「不在午餐」（验收 3）。
 //   标签页乙「餐饮 → 菜品管理」：把新菜上架。
-//   回到甲（不刷新）：下拉里搜得到新菜、标「没上平板」（菜品理顺第 2 批前叫「新，还没配图文」）；选它：照菜品管理建一道图文、放进这个位置；保存版面（验收 2）。
-// 会写演示库的菜品与电子菜单（专用的几道菜与分类，用完分类停用、三道菜都下架）。可重复执行：每轮开始把新菜下架、删掉它上一轮建的图文。只在独立演示库。
+//   回到甲（不刷新）：下拉里搜得到新菜、标「没上平板」（菜品理顺第 2 批前叫「新，还没配图文」）；还没有英文名：灰着写「缺英文：去补」，点了、按回车都放不上（MU13、MU44）；
+//          补了英文名（接口）以后不刷新就能选；选它：照菜品管理建一道图文、放进这个位置；保存版面（验收 2）。
+//   顺带核对这一页写的是现在的规矩：分类没有自己的供应时段，菜能不能点看 SKU 表的出餐时间（MU31）。
+// 会写演示库的菜品与电子菜单（专用的几道菜与分类，用完分类停用、三道菜都下架）。可重复执行：每轮开始把新菜下架、清掉它的英文名、删掉它上一轮建的图文。只在独立演示库。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import type { EmenuAdmin } from '../src/shared/emenu';
@@ -49,6 +51,12 @@ async function shelf(page: Page, name: string, active: boolean) {
   if (d.active !== active) await send(page, 'post', `/api/dining/dishes/${d.id}/active`, { clientKey: randomUUID(), active, rev: d.rev });
 }
 
+/** 菜品图文里写英文名（别的几项本来就空着）；空的是清掉 */
+async function nameInEnglish(page: Page, name: string, nameEn: string) {
+  const d = (await board(page)).dishes.find((x) => x.name === name)!;
+  await send(page, 'post', `/api/dining/dishes/${d.id}/media`, { clientKey: randomUUID(), rev: d.rev, nameEn });
+}
+
 /** 档口、三道菜、只管午餐的菜单与它里面的分类（没有页）；午市、早市上架，新菜下架、上一轮给它建的图文删掉；返回新菜与菜单的编号 */
 async function prepare(page: Page): Promise<{ freshId: number; menuId: number }> {
   await send(page, 'put', '/api/admin/dining/rules', { enabled: true, trackServed: true });
@@ -70,6 +78,7 @@ async function prepare(page: Page): Promise<{ freshId: number; menuId: number }>
   await shelf(page, LUNCH, true);
   await shelf(page, BREAKFAST, true);
   await shelf(page, FRESH, false);
+  await nameInEnglish(page, FRESH, '');
   const freshId = (await board(page)).dishes.find((d) => d.name === FRESH)!.id;
   let admin = await getJson<EmenuAdmin>(page, '/api/admin/emenu');
   // 上一轮选新菜时建的图文：删掉，这一轮它又是「还没配图文」
@@ -114,6 +123,9 @@ test.describe('2026-12-13 品牌部菜单需求：选菜的来源提示、实时
     try {
       // 标签页甲：分类与版面，选只管午餐的那份菜单、点分类，加一页（封面，1 个位置）
       await page.goto('/admin/emenu/pages');
+      await expect(page.getByTestId('emenu-admin-categories')).toContainText('出餐时间');
+      await expect(page.getByTestId('emenu-admin-categories')).not.toContainText('早、中、晚');
+      await expect(page.locator('main')).not.toContainText('分类与供应时段');
       await page.getByTestId('emenu-admin-menu-picker').selectOption(String(menuId));
       await page.getByTestId(`emenu-admin-category-${CATEGORY}`).click();
       await page.getByTestId('emenu-admin-page-add').click();
@@ -155,12 +167,32 @@ test.describe('2026-12-13 品牌部菜单需求：选菜的来源提示、实时
       const fresh = panel.getByTestId(`emenu-admin-slot-option-i${freshId}`);
       await expect(fresh).toBeVisible({ timeout: 10_000 });
       await expect(fresh).toContainText('没上平板');
-      await fresh.click();
+      // 还没有英文名（MU13、MU44）：灰着写「缺英文：去补」，点了、按回车都不放，说清缺什么、去哪补
+      await expect(fresh).toContainText('缺英文');
+      await expect(fresh).toHaveAttribute('aria-disabled', 'true');
+      await expect(fresh.getByRole('link', { name: '缺英文：去补' })).toHaveAttribute('href', '/admin/emenu/dishes');
+      await fresh.getByText(FRESH).click();
+      await expect(page.getByTestId('emenu-admin-slot-error')).toContainText(`「${FRESH}」缺英文名`);
+      await expect(slot).toHaveAttribute('data-value', '');
+      await page.getByTestId('emenu-admin-slot-search').press('ArrowDown');
+      await page.getByTestId('emenu-admin-slot-search').press('Enter');
+      await expect(page.getByTestId('emenu-admin-slot-error')).toBeVisible();
+      await expect(slot).toHaveAttribute('data-value', '');
+      // 补了英文名：不刷新，下一次取到（15 秒一次）就能选
+      await nameInEnglish(page, FRESH, 'E2E Fresh Fish');
+      await expect(fresh).not.toContainText('缺英文', { timeout: 25_000 });
+      await fresh.getByText(FRESH).click();
       await expect(panel).toHaveCount(0);
       await expect(slot).toContainText(FRESH);
       const made = (await getJson<EmenuAdmin>(page, '/api/admin/emenu')).dishes.find((d) => d.specs.some((s) => s.itemId === freshId))!;
       expect(made).toMatchObject({ name: FRESH, active: true });
       await expect(slot).toHaveAttribute('data-value', String(made.id));
+      // 位置上放着的这道：菜名、售价去菜品管理改（docs/DISH_SKU_MATRIX.md 第 3.1 节）；这一页有没保存的版面，开新标签页
+      await slot.click();
+      await expect(panel.getByTestId('dish-manage-link')).toHaveAttribute('href', `/admin/dining/dishes?dish=${freshId}`);
+      await expect(panel.getByTestId('dish-manage-link')).toHaveAttribute('target', '_blank');
+      await page.keyboard.press('Escape');
+      await expect(panel).toHaveCount(0);
       await page.getByTestId('emenu-admin-pages-save').click();
       await expect(page.getByText(`「${CATEGORY}」的版面已保存`)).toBeVisible();
       const saved = (await getJson<EmenuAdmin>(page, '/api/admin/emenu')).categories.find((c) => c.name === CATEGORY && c.menuId === menuId)!;

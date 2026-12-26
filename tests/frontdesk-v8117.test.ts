@@ -16,6 +16,7 @@ import type { CheckoutOrderDetail } from '../src/shared/orders';
 import { sweepOvertimeReminders } from '../src/server/modules/frontdesk/overtime';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -24,18 +25,14 @@ let rubId = 0;
 
 /** 接待一位客人、挂几个项目，返回来访 id 与牌号 */
 const enter = async (memberId: number | null, items: { id: number; price: number }[]) => {
-  tagNo += 1;
-  const code = `F${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male', memberId }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id, tagCode: code } = await checkinTag(ctx, seqTag('F', ++tagNo), { memberId });
   if (items.length > 0) {
-    const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, {
-      clientKey: randomUUID(),
-      lines: items.map((i) => ({ itemId: i.id, quantity: 1 })),
-      expectedTotal: items.reduce((s, i) => s + i.price, 0),
-    });
-    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    await chargeVisit(
+      ctx,
+      id,
+      items.map((i) => ({ itemId: i.id, quantity: 1 })),
+      items.reduce((s, i) => s + i.price, 0),
+    );
   }
   return { id, code };
 };
@@ -43,10 +40,8 @@ const enter = async (memberId: number | null, items: { id: number; price: number
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '流水足疗', category: '流水足疗部', price: 12800 });
-  footId = a.body.items.find((i: { name: string }) => i.name === '流水足疗').id;
-  const b = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '流水搓澡', category: '流水洗浴部', price: 6800 });
-  rubId = b.body.items.find((i: { name: string }) => i.name === '流水搓澡').id;
+  footId = await addItem(ctx, { name: '流水足疗', category: '流水足疗部', price: 12800 });
+  rubId = await addItem(ctx, { name: '流水搓澡', category: '流水洗浴部', price: 6800 });
 });
 afterAll(async () => {
   await ctx?.close();

@@ -19,20 +19,18 @@ import type { HotelImportResult } from '@shared/space-import';
 import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
 import type { Db } from '../db';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
-import { attachment } from '../lib/csv';
 import { AppError } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import type { Sheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
 import { buildXlsx } from '../lib/xlsx';
+import { xlsxReply } from '../lib/xlsx-reply';
 import { loadRoomCenterRules } from './room-center-fees';
 import { MAX_HOTEL_PLACE, placeHotelRooms } from './room-hotel-link';
 import { businessTypeOfList, loadState, planRows, type Plan, type PlanOpts, type State } from './room-types';
 import { loadRoomRules } from './rooms';
 import { loadUsageRules } from './usages';
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 type Category = State['all'][number];
 type Room = State['rooms'][number];
@@ -247,8 +245,7 @@ export function registerRoomPriceSheetRoutes(app: FastifyInstance, deps: Deps) {
   const admin = guardAny('settings.manage', 'catalog.manage');
   app.get('/api/admin/room-categories/price-sheet', { preHandler: admin }, async (req, reply) => {
     const file = await roomPriceExport(deps.sql);
-    await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'room_price_sheet', ip: req.ip });
-    attachment(reply, ROOM_PRICE_FILE, XLSX_TYPE);
-    return reply.send(file);
+    await auditOp(deps.sql, req, { action: 'export', targetType: 'room_price_sheet' });
+    return xlsxReply(reply, ROOM_PRICE_FILE, file);
   });
 }

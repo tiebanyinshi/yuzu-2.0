@@ -28,6 +28,7 @@ import { useContractOptions } from '../contracts/queries';
 import { SourcingCreateDialog, type SourcingDraft } from './SourcingPage';
 import { useBaseline, useInvalidateAll, usePo, usePurchaseRules } from './queries';
 import { SelfPurchaseFields, selfBody, selfProblem, selfStateFrom, type SelfState } from './SelfPurchaseFields';
+import { ValueOptions, RowOptions, codeAndName, TextField, CheckLine } from '../inventory/formParts';
 
 interface Line {
   key: string;
@@ -250,8 +251,8 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
   };
   /** 把一行需求并进明细：已有这个物料的行就合并（数量能换算的加上去），没有就新加一行 */
   const mergeRequest = (ls: Line[], m: Material, o: OpenRequestLine): Line[] => {
-    // 核库时已经从库存领了一部分的（8.1.10）：默认只买剩下的
-    const qty = requestQtyInPurchase({ qtyMilli: o.qtyMilli - (o.issuedQtyMilli ?? 0), unit: o.unit }, m);
+    // 核库时已经从库存领了一部分的（8.1.10）、总仓已经留好的：默认只买剩下的
+    const qty = requestQtyInPurchase({ qtyMilli: o.qtyMilli - (o.issuedQtyMilli ?? 0) - (o.heldQtyMilli ?? 0), unit: o.unit }, m);
     const plan = planPriceOf(o, m);
     const existingLine = ls.find((l) => l.materialId === m.id);
     if (existingLine) {
@@ -521,31 +522,19 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
                 onChange={(e) => setMethod(e.target.value as PurchaseMethod)}
                 data-testid="po-method"
               >
-                {PURCHASE_METHODS.map((m) => (
-                  <option key={m} value={m}>
-                    {PURCHASE_METHOD_LABELS[m]}
-                  </option>
-                ))}
+                <ValueOptions values={PURCHASE_METHODS} labels={PURCHASE_METHOD_LABELS} />
               </Select>
             </Field>
             {method === 'supplier' && (
               <Field label="供应商" htmlFor="po-sup" hint={hasReceipts ? '已有收货，不能更换' : undefined}>
                 <Select id="po-sup" value={supplierId ?? ''} disabled={locked || hasReceipts} onChange={(e) => setSupplierId(Number(e.target.value) || null)}>
                   <option value="">选择供应商</option>
-                  {suppliers.data?.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.code} · {s.name}
-                    </option>
-                  ))}
+                  <RowOptions rows={suppliers.data} text={codeAndName} />
                 </Select>
               </Field>
             )}
-            <Field label="下单日期" htmlFor="po-date">
-              <Input id="po-date" type="date" value={orderDate} max={session.calendarToday} disabled={locked} onChange={(e) => setOrderDate(e.target.value)} className="h-10" />
-            </Field>
-            <Field label="预计到货" htmlFor="po-exp" hint="选填">
-              <Input id="po-exp" type="date" value={expectedDate} min={orderDate} disabled={locked} onChange={(e) => setExpectedDate(e.target.value)} className="h-10" />
-            </Field>
+            <TextField label="下单日期" id="po-date" type="date" value={orderDate} onValue={setOrderDate} max={session.calendarToday} disabled={locked} className="h-10" />
+            <TextField label="预计到货" id="po-exp" type="date" value={expectedDate} onValue={setExpectedDate} min={orderDate} disabled={locked} className="h-10" hint="选填" />
             <Field label="价格口径">
               <p className="flex h-10 items-center gap-2 text-[13.5px] font-semibold">
                 {settings.data?.priceBasis ?? '—'} <SimRule>待确认</SimRule>
@@ -570,23 +559,19 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
                 ))}
               </Select>
             </Field>
-            <Field
+            <TextField
               label="途径说明"
-              htmlFor="po-channel-note"
-              className="sm:col-span-1 lg:col-span-3"
+              id="po-channel-note"
+              value={channelNote}
+              onValue={setChannelNote}
+              maxLength={60}
+              disabled={locked}
+              placeholder={channelDef?.needsNote ? '例如：某某批发市场 3 号档、某平台某某旗舰店' : '可选'}
+              className="h-10"
+              data-testid="po-channel-note"
+              fieldClassName="sm:col-span-1 lg:col-span-3"
               hint={noteRequired ? '必填：档口、平台与店铺、门店名' : channelDef?.needsNote ? '选填：这家供应商的默认途径' : '选填'}
-            >
-              <Input
-                id="po-channel-note"
-                value={channelNote}
-                maxLength={60}
-                disabled={locked}
-                onChange={(e) => setChannelNote(e.target.value)}
-                placeholder={channelDef?.needsNote ? '例如：某某批发市场 3 号档、某平台某某旗舰店' : '可选'}
-                className="h-10"
-                data-testid="po-channel-note"
-              />
-            </Field>
+            />
             {contractsOn && supplierId && (contractId || (contractOptions.data?.length ?? 0) > 0) && (
               <>
                 <Field label="合同" htmlFor="po-contract" className="sm:col-span-2" hint="选了合同，提交时按合同单价表核对（超价、超量要写原因）">
@@ -606,24 +591,20 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
                   </Select>
                 </Field>
                 {contractId && (
-                  <Field
+                  <TextField
                     label="超出合同的原因"
-                    htmlFor="po-contract-note"
-                    className="sm:col-span-2"
+                    id="po-contract-note"
+                    value={contractNote}
+                    onValue={setContractNote}
+                    maxLength={200}
+                    disabled={locked}
+                    placeholder={contractExceeded ? '例如：旺季临时加量、原材料涨价供应商已发函' : '选填'}
+                    className="h-10"
+                    invalid={contractExceeded && contractNote.trim().length < 2}
+                    data-testid="po-contract-note"
+                    fieldClassName="sm:col-span-2"
                     hint={contractExceeded ? '有行超出合同单价或剩余数量：提交前必须写原因（审批时看得到）' : '没超出合同时不用填'}
-                  >
-                    <Input
-                      id="po-contract-note"
-                      value={contractNote}
-                      maxLength={200}
-                      disabled={locked}
-                      onChange={(e) => setContractNote(e.target.value)}
-                      placeholder={contractExceeded ? '例如：旺季临时加量、原材料涨价供应商已发函' : '选填'}
-                      className="h-10"
-                      invalid={contractExceeded && contractNote.trim().length < 2}
-                      data-testid="po-contract-note"
-                    />
-                  </Field>
+                  />
                 )}
               </>
             )}
@@ -807,12 +788,7 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
               </span>
             )}
           </div>
-          {needsApproval && can('inventory.approve') && (
-            <label className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2">
-              <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={approveNow} disabled={locked} onChange={(e) => setApproveNow(e.target.checked)} />
-              同时以负责人身份确认
-            </label>
-          )}
+          {needsApproval && can('inventory.approve') && <CheckLine checked={approveNow} onChange={setApproveNow} disabled={locked} label="同时以负责人身份确认" />}
           {mode === 'new' && (
             <Button variant="secondary" disabled={locked || lines.length === 0} icon={<FileSearch className="size-4" />} onClick={toSourcing} data-testid="po-to-sourcing">
               改为询价

@@ -10,6 +10,7 @@
 
 import { formatYuan, parseYuan } from './money';
 import { readCsvTable, unclosedQuoteMessage } from './csv-read';
+import type { VoidTrail } from './doc-trail';
 
 export const MEMBER_HISTORY_KINDS = ['recharge', 'consume', 'bonus', 'refund', 'adjust', 'other'] as const;
 export type MemberHistoryKind = (typeof MEMBER_HISTORY_KINDS)[number];
@@ -25,14 +26,8 @@ export const MEMBER_HISTORY_KIND_LABELS: Record<MemberHistoryKind, string> = {
 /** 一次最多导入的行数（更多的请分批导出） */
 export const MEMBER_HISTORY_MAX_ROWS = 100_000;
 
-export interface MemberHistoryCsvRow {
-  line: number;
-  phone: string;
-  legacyNo: string;
-  name: string;
-  /** 门店时区的日期与时分秒 */
-  date: string;
-  time: string;
+/** 旧系统一笔流水里原样记下的内容 */
+interface MemberHistoryAmounts {
   typeLabel: string;
   kind: MemberHistoryKind;
   amount: number;
@@ -43,6 +38,16 @@ export interface MemberHistoryCsvRow {
   store: string;
   operator: string;
   note: string;
+}
+
+export interface MemberHistoryCsvRow extends MemberHistoryAmounts {
+  line: number;
+  phone: string;
+  legacyNo: string;
+  name: string;
+  /** 门店时区的日期与时分秒 */
+  date: string;
+  time: string;
   raw: Record<string, string>;
 }
 
@@ -97,6 +102,12 @@ function money(text: string): number | null | undefined {
   return negative ? -cents : cents;
 }
 
+/**
+ * 旧卡号拿来认会员时的写法：去掉所有空白、不分大小写。流水文件里的旧卡号和期初导入记下的旧卡号都先过这一个函数再比——
+ * 两边各写各的（原来文件一侧去空白转大写、库里一侧只转大写）时，旧卡号中间带空格的会对不上，那些行被算成认不出会员。
+ */
+export const legacyNoKey = (raw: string): string => raw.replace(/\s/g, '').toUpperCase();
+
 export function parseMemberHistoryCsv(text: string): { rows: MemberHistoryCsvRow[]; errors: { line: number; message: string }[] } {
   const errors: { line: number; message: string }[] = [];
   const { header, rows, unclosedQuoteLine } = readCsvTable(text.replace(/^﻿/, ''));
@@ -121,7 +132,7 @@ export function parseMemberHistoryCsv(text: string): { rows: MemberHistoryCsvRow
     const raw = Object.fromEntries(header.cells.map((h, i) => [h.trim(), (r.cells[i] ?? '').trim()]));
     const problems: string[] = [];
     const phone = cell('phone').replace(/[\s-]/g, '');
-    const legacyNo = cell('legacy_no').replace(/\s/g, '').toUpperCase();
+    const legacyNo = legacyNoKey(cell('legacy_no'));
     if (!phone && !legacyNo) problems.push('手机号和旧卡号都没填');
     if (phone && !/^1\d{10}$/.test(phone)) problems.push(`手机号「${phone}」不对`);
     if (legacyNo.length > 32) problems.push('旧卡号太长');
@@ -201,7 +212,7 @@ export interface MemberHistoryReport {
   duplicateOf: string | null;
 }
 
-export interface MemberHistoryImportSummary {
+export interface MemberHistoryImportSummary extends VoidTrail {
   id: number;
   importNo: string;
   source: string;
@@ -216,24 +227,11 @@ export interface MemberHistoryImportSummary {
   createdByName: string;
   createdAt: string;
   status: 'active' | 'voided';
-  voidedAt: string | null;
-  voidedByName: string | null;
-  voidReason: string | null;
 }
 
-export interface MemberHistoryEntry {
+export interface MemberHistoryEntry extends MemberHistoryAmounts {
   id: number;
   occurredAt: string;
-  typeLabel: string;
-  kind: MemberHistoryKind;
-  amount: number;
-  bonus: number | null;
-  balance: number | null;
-  bonusBalance: number | null;
-  docNo: string;
-  store: string;
-  operator: string;
-  note: string;
   importNo: string;
   source: string;
 }

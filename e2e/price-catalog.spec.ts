@@ -7,9 +7,11 @@
 //   旧的「零点菜品价格」一张：整张跳过、提示去菜品管理，不算条数、不进草稿、不能单独导出。
 //   第四批：对接一个收银项目（价格换成价目表的价）；旧版收银台的「价目试算」8.3.23 随旧版删了（店主 2026-12-03 QM9）。
 // 店主 linlan（密码 yuzu2026）。导入只替换草稿，不影响正在用的价格；可重复执行。只在门店电脑尺寸跑。
-import { expect, request, test, type Locator, type Page } from '@playwright/test';
+import { expect, request, type Locator, type Page } from '@playwright/test';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
+import { restoreItemRoomGroupsAfterEach } from './item-room-groups-restore';
+import { diningTest } from './dining-setup';
 import { passPortal } from './portal';
 
 /**
@@ -21,6 +23,8 @@ async function owner() {
   expect((await api.post('/api/auth/login', { data: { username: 'linlan', password: 'yuzu2026' } })).ok()).toBe(true);
   return api;
 }
+// 「零点菜品去菜品管理改」点过去要餐饮功能开着（用完照原样还回去）
+const test = diningTest();
 let matrix: { categoryId: number; categories: string[] | null; preferred: string[] }[] = [];
 test.beforeAll(async () => {
   const api = await owner();
@@ -101,7 +105,6 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     await expect(result.getByTestId('price-catalog-issues')).toContainText('零点菜品不在价目表里管了');
     await expect(result.getByTestId('price-catalog-issues')).not.toContainText('蚝皇扣鲍鱼');
     await expect(result.getByTestId('price-count-massage')).toContainText('康疗 1/4');
-    await confirmRoomSync(root);
     await root.getByTestId('price-catalog-apply').click();
     await expect(root.getByTestId('price-catalog-done')).toContainText('已存成草稿');
 
@@ -124,6 +127,12 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
     await root.getByTestId('price-catalog-search').fill('台球');
     await expect(root.getByTestId('price-entry')).toHaveCount(1);
     await expect(root.getByTestId('price-entry').first()).toContainText('台球');
+    // 原来「零点菜品」那张的位置写着去菜品管理改，点过去能一下回来（docs/DISH_SKU_MATRIX.md 第 3.1 节）；导入那张卡的说明后面也有一个
+    await expect(root.getByTestId('price-catalog-import').getByTestId('dish-manage-link')).toHaveAttribute('href', /^\/admin\/dining\/dishes\?.*back=/);
+    await root.getByTestId('price-catalog-dishes-moved').getByTestId('dish-manage-link').click();
+    await expect(page.getByTestId('dishes-jump-back')).toHaveText('← 回到全品类价目表');
+    await page.getByTestId('dishes-jump-back').click();
+    await expect(root.getByTestId('price-catalog-dishes-moved')).toBeVisible();
   });
 });
 
@@ -136,24 +145,11 @@ async function login(page: Page) {
   await expect(page.getByRole('navigation', { name: /主导航|后台/ }).first()).toBeVisible({ timeout: 30_000 });
 }
 
-/**
- * 库里已经有相近的按摩项目分类时（CI 同一通道里先跑的用例留下的，例如 massage-room-override 生效后建的「康养」），
- * 预览会把表里的板块「康疗」判成存疑、确认了才能导入（2026-12-19 修复线 #867 加的步骤，docs/ITEM_ROOM_GROUPS.md 第 8 节）。
- * 照页面确认；干净的库里没有这一步。预览结果要先出来再看
- */
-async function confirmRoomSync(root: Locator) {
-  if (await root.getByTestId('price-room-sync-warning').isVisible()) {
-    await root.getByTestId('price-room-sync-confirm-all').click();
-    await expect(root.getByTestId('price-room-sync-confirmed')).toBeVisible();
-  }
-}
-
 /** 导入合成的那份成草稿（页面随即看草稿） */
 async function importDraft(root: Locator) {
   await root.getByTestId('price-catalog-file').setInputFiles({ name: '演练价目表.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: book() });
   await root.getByTestId('price-catalog-preview').click();
   await expect(root.getByTestId('price-catalog-preview-result')).toContainText('没有问题');
-  await confirmRoomSync(root);
   await expect(root.getByTestId('price-catalog-apply')).toBeEnabled();
   await root.getByTestId('price-catalog-apply').click();
   await expect(root.getByTestId('price-catalog-done')).toContainText('已存成草稿');
@@ -163,6 +159,7 @@ async function importDraft(root: Locator) {
 
 test.describe('价目表录入 第三批：编辑与校验', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改价目表，只在门店电脑尺寸执行一次');
+  restoreItemRoomGroupsAfterEach();
 
   test('改价留痕、校验、补价、新增、停用、切换生效、整体回滚', async ({ page }) => {
     await login(page);
@@ -270,6 +267,7 @@ test.describe('价目表录入 第三批：编辑与校验', () => {
 
 test.describe('价目表录入 第四批：对接收银项目', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改收银项目的价，只在门店电脑尺寸执行一次');
+  restoreItemRoomGroupsAfterEach();
 
   test('对接收银项目后价格换成价目表的价', async ({ page }) => {
     await login(page);

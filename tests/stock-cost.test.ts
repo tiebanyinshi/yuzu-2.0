@@ -5,13 +5,12 @@ import { test } from './steps';
 import { moveCostCents, movingAverageE4, refCostE4, todayIn } from '../src/server/modules/inventory/common';
 import { ERP_MODULES } from '../src/shared/erp';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
 let keeper: string;
 let supplierId: number;
-const q = (n: number) => Math.round(n * 1000);
 
 const doc = (cookie: string, body: Record<string, unknown>) => api(ctx.app, cookie, 'POST', '/api/inventory/docs', { clientKey: randomUUID(), docDate: today, ...body });
 async function ok(res: ReturnType<typeof doc>) {

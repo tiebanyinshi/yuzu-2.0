@@ -150,11 +150,61 @@ const EMU_PER_PX = 9525;
 const colPx = (width: number) => Math.floor(width * 7 + 5);
 const ptToPx = (pt: number) => Math.round((pt * 96) / 72);
 
+const XML_HEAD = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`;
+const REL_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+const xmlPart = (name: string, body: string): ZipEntry => ({ name, data: Buffer.from(XML_HEAD + body) });
+
+/** 关系文件：按先后编号 rId1、rId2……；external 是外部网址（超链接） */
+function relsPart(name: string, rels: { type: string; target: string; external?: boolean }[]): ZipEntry {
+  const items = rels.map((r, i) => `<Relationship Id="rId${i + 1}" Type="${REL_TYPE}/${r.type}" Target="${r.target}"${r.external ? ' TargetMode="External"' : ''}/>`);
+  return xmlPart(name, `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items.join('')}</Relationships>`);
+}
+
+/** 每个工作簿都有的几个文件：内容类型、根关系、工作簿与它的关系（工作表在前、样式在最后）、样式；types 是另外登记的内容类型 */
+function workbookParts(sheetCount: number, workbook: string, styles: string, types: { defaults?: string; overrides?: string } = {}): ZipEntry[] {
+  const sheets = Array.from({ length: sheetCount }, (_, i) => `worksheets/sheet${i + 1}.xml`);
+  return [
+    xmlPart(
+      '[Content_Types].xml',
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+        `<Default Extension="xml" ContentType="application/xml"/>` +
+        (types.defaults ?? '') +
+        `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+        sheets.map((x) => `<Override PartName="/xl/${x}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') +
+        `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
+        (types.overrides ?? '') +
+        `</Types>`,
+    ),
+    relsPart('_rels/.rels', [{ type: 'officeDocument', target: 'xl/workbook.xml' }]),
+    xmlPart('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${REL_TYPE}">${workbook}</workbook>`),
+    relsPart('xl/_rels/workbook.xml.rels', [...sheets.map((target) => ({ type: 'worksheet', target })), { type: 'styles', target: 'styles.xml' }]),
+    xmlPart('xl/styles.xml', styles),
+  ];
+}
+
 function cellXml(ref: string, v: string | number | null, style: number) {
   if (v === null || v === '') return `<c r="${ref}" s="${style}"/>`;
   if (typeof v === 'number' && Number.isFinite(v)) return `<c r="${ref}" s="${style}"><v>${v}</v></c>`;
   return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${esc(String(v))}</t></is></c>`;
 }
+
+/** 工作表名里不能有的字符换成空格，最长 31 个字 */
+const sheetNameOf = (name: string) => name.replace(/[[\]:*?/\\]/g, ' ').slice(0, 31);
+
+const XLSX_STYLES =
+  `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+  `<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>` +
+  `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>` +
+  `<fill><patternFill patternType="solid"><fgColor rgb="FFEFEFEF"/><bgColor indexed="64"/></patternFill></fill></fills>` +
+  `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>` +
+  `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+  `<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+  `<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>` +
+  `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs>` +
+  `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
+  `</styleSheet>`;
 
 export function buildXlsx(sheet: XlsxSheet): Buffer {
   const widths = sheet.columns.map((c) => c.width ?? 14);
@@ -172,7 +222,6 @@ export function buildXlsx(sheet: XlsxSheet): Buffer {
 
   const lastRef = `${colName(Math.max(0, sheet.columns.length - 1))}${sheet.rows.length + 1}`;
   const worksheet =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
     `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
     `<dimension ref="A1:${lastRef}"/>` +
     `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
@@ -184,7 +233,6 @@ export function buildXlsx(sheet: XlsxSheet): Buffer {
 
   // 图片：按所在格子的大小等比缩放，四边留 4 像素
   const anchors: string[] = [];
-  const drawingRels: string[] = [];
   const media: ZipEntry[] = [];
   images.forEach((img, i) => {
     const n = i + 1;
@@ -202,99 +250,27 @@ export function buildXlsx(sheet: XlsxSheet): Buffer {
         `<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${w * EMU_PER_PX}" cy="${h * EMU_PER_PX}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>` +
         `<xdr:clientData/></xdr:oneCellAnchor>`,
     );
-    drawingRels.push(`<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image${n}.${img.image.ext}"/>`);
     media.push({ name: `xl/media/image${n}.${img.image.ext}`, data: img.image.data, store: true });
   });
 
-  const entries: ZipEntry[] = [
-    {
-      name: '[Content_Types].xml',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-          `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-          `<Default Extension="xml" ContentType="application/xml"/>` +
-          `<Default Extension="jpeg" ContentType="image/jpeg"/>` +
-          `<Default Extension="png" ContentType="image/png"/>` +
-          `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
-          `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
-          `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
-          (images.length ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>` : '') +
-          `</Types>`,
-      ),
-    },
-    {
-      name: '_rels/.rels',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-          `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
-          `</Relationships>`,
-      ),
-    },
-    {
-      name: 'xl/workbook.xml',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-          `<sheets><sheet name="${esc(sheet.name.replace(/[[\]:*?/\\]/g, ' ').slice(0, 31))}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-      ),
-    },
-    {
-      name: 'xl/_rels/workbook.xml.rels',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-          `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>` +
-          `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
-          `</Relationships>`,
-      ),
-    },
-    {
-      name: 'xl/styles.xml',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-          `<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>` +
-          `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>` +
-          `<fill><patternFill patternType="solid"><fgColor rgb="FFEFEFEF"/><bgColor indexed="64"/></patternFill></fill></fills>` +
-          `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>` +
-          `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
-          `<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
-          `<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>` +
-          `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs>` +
-          `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
-          `</styleSheet>`,
-      ),
-    },
-    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(worksheet) },
-  ];
+  const entries = workbookParts(1, `<sheets><sheet name="${esc(sheetNameOf(sheet.name))}" sheetId="1" r:id="rId1"/></sheets>`, XLSX_STYLES, {
+    defaults: `<Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="png" ContentType="image/png"/>`,
+    overrides: images.length ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>` : '',
+  });
+  entries.push(xmlPart('xl/worksheets/sheet1.xml', worksheet));
   if (images.length) {
     entries.push(
-      {
-        name: 'xl/worksheets/_rels/sheet1.xml.rels',
-        data: Buffer.from(
-          `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-            `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-            `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>` +
-            `</Relationships>`,
-        ),
-      },
-      {
-        name: 'xl/drawings/drawing1.xml',
-        data: Buffer.from(
-          `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-            `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-            anchors.join('') +
-            `</xdr:wsDr>`,
-        ),
-      },
-      {
-        name: 'xl/drawings/_rels/drawing1.xml.rels',
-        data: Buffer.from(
-          `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${drawingRels.join('')}</Relationships>`,
-        ),
-      },
+      relsPart('xl/worksheets/_rels/sheet1.xml.rels', [{ type: 'drawing', target: '../drawings/drawing1.xml' }]),
+      xmlPart(
+        'xl/drawings/drawing1.xml',
+        `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${REL_TYPE}">` +
+          anchors.join('') +
+          `</xdr:wsDr>`,
+      ),
+      relsPart(
+        'xl/drawings/_rels/drawing1.xml.rels',
+        images.map((img, i) => ({ type: 'image', target: `../media/image${i + 1}.${img.image.ext}` })),
+      ),
       ...media,
     );
   }
@@ -355,7 +331,6 @@ export interface WbName {
   range: string;
 }
 
-const sheetNameOf = (name: string) => name.replace(/[[\]:*?/\\]/g, ' ').slice(0, 31);
 const quoteSheet = (name: string) => `'${sheetNameOf(name).replace(/'/g, "''")}'`;
 
 function wbCellXml(ref: string, raw: WbCell | string | number | null): string {
@@ -402,7 +377,6 @@ function worksheetXml(sheet: WbSheet): { xml: string; links: string[] } {
   const freeze = sheet.freezeRows ?? 0;
   const pane = freeze > 0 ? `<pane ySplit="${freeze}" topLeftCell="A${freeze + 1}" activePane="bottomLeft" state="frozen"/>` : '';
   const xml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
     `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
     `<dimension ref="A1:${lastRef}"/>` +
     `<sheetViews><sheetView${sheet.active ? ' tabSelected="1"' : ''} workbookViewId="0">${pane}</sheetView></sheetViews>` +
@@ -418,7 +392,6 @@ function worksheetXml(sheet: WbSheet): { xml: string; links: string[] } {
 }
 
 const WB_STYLES =
-  `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
   `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
   `<fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><name val="Calibri"/></font>` +
   `<font><b/><sz val="11"/><name val="Calibri"/></font><font><sz val="10"/><color rgb="FF595959"/><name val="Calibri"/></font>` +
@@ -445,71 +418,26 @@ const WB_STYLES =
 export function buildWorkbook(sheets: WbSheet[], names: WbName[] = []): Buffer {
   if (sheets.length === 0) throw new Error('至少一个工作表');
   const built = sheets.map(worksheetXml);
-  const n = sheets.length;
-  const entries: ZipEntry[] = [
-    {
-      name: '[Content_Types].xml',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-          `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-          `<Default Extension="xml" ContentType="application/xml"/>` +
-          `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
-          sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') +
-          `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
-          `</Types>`,
-      ),
-    },
-    {
-      name: '_rels/.rels',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-          `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
-          `</Relationships>`,
-      ),
-    },
-    {
-      name: 'xl/workbook.xml',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-          `<bookViews><workbookView activeTab="${Math.max(
-            0,
-            sheets.findIndex((s) => s.active),
-          )}"/></bookViews>` +
-          `<sheets>${sheets.map((s, i) => `<sheet name="${esc(sheetNameOf(s.name))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>` +
-          (names.length ? `<definedNames>${names.map((d) => `<definedName name="${esc(d.name)}">${esc(`${quoteSheet(d.sheet)}!${d.range}`)}</definedName>`).join('')}</definedNames>` : '') +
-          `</workbook>`,
-      ),
-    },
-    {
-      name: 'xl/_rels/workbook.xml.rels',
-      data: Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-          sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
-          `<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
-          `</Relationships>`,
-      ),
-    },
-    { name: 'xl/styles.xml', data: Buffer.from(WB_STYLES) },
-  ];
+  const activeTab = Math.max(
+    0,
+    sheets.findIndex((s) => s.active),
+  );
+  const entries = workbookParts(
+    sheets.length,
+    `<bookViews><workbookView activeTab="${activeTab}"/></bookViews>` +
+      `<sheets>${sheets.map((s, i) => `<sheet name="${esc(sheetNameOf(s.name))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>` +
+      (names.length ? `<definedNames>${names.map((d) => `<definedName name="${esc(d.name)}">${esc(`${quoteSheet(d.sheet)}!${d.range}`)}</definedName>`).join('')}</definedNames>` : ''),
+    WB_STYLES,
+  );
   built.forEach((b, i) => {
-    entries.push({ name: `xl/worksheets/sheet${i + 1}.xml`, data: Buffer.from(b.xml) });
-    if (b.links.length) {
-      entries.push({
-        name: `xl/worksheets/_rels/sheet${i + 1}.xml.rels`,
-        data: Buffer.from(
-          `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
-            `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-            b.links
-              .map((t, j) => `<Relationship Id="rId${j + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${esc(t)}" TargetMode="External"/>`)
-              .join('') +
-            `</Relationships>`,
+    entries.push(xmlPart(`xl/worksheets/sheet${i + 1}.xml`, b.xml));
+    if (b.links.length)
+      entries.push(
+        relsPart(
+          `xl/worksheets/_rels/sheet${i + 1}.xml.rels`,
+          b.links.map((t) => ({ type: 'hyperlink', target: esc(t), external: true })),
         ),
-      });
-    }
+      );
   });
   return zip(entries);
 }

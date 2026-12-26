@@ -36,7 +36,7 @@ import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, OnOff, Options, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { KANGMEI_RULES_URL, kangmeiRuleOps, recoverOrRetryKangmeiRuleOp } from './kangmeiRuleOps';
 
 const MODE_CARDS: { key: KangmeiRuleMode; title: string; desc: string }[] = [
@@ -549,15 +549,14 @@ export function KangmeiSalesRulesView({ from, to, baselineSummary, onBack }: { f
             </p>
           </div>
           <div className="shrink-0" data-testid="kangmei-rules-commission-toggle">
-            <Segmented
+            <OnOff
+              value={commissionEnabled}
+              onChange={(on) => editable && patch({ commissionEnabled: on })}
+              on="开启提成计算"
+              off="暂时关闭（仅统计）"
+              disabled={!editable}
               size="sm"
               ariaLabel="提成计算总开关"
-              value={commissionEnabled ? 'on' : 'off'}
-              onChange={(v: 'on' | 'off') => editable && patch({ commissionEnabled: v === 'on' })}
-              options={[
-                { value: 'on', label: '开启提成计算', disabled: !editable },
-                { value: 'off', label: '暂时关闭（仅统计）', disabled: !editable },
-              ]}
             />
           </div>
         </div>
@@ -697,20 +696,12 @@ export function KangmeiSalesRulesView({ from, to, baselineSummary, onBack }: { f
                   {addKind === 'item' ? (
                     <Select value={addItemId} onChange={(e) => setAddItemId(e.target.value)} className="h-9! text-[13px]" aria-label="选择康美项目">
                       <option value="">请选择康美项目…</option>
-                      {settings.items.map((it) => (
-                        <option key={it.id} value={it.id}>
-                          [{it.category}] {it.name}（{formatYuan(it.priceCents)}）
-                        </option>
-                      ))}
+                      <Options of={settings.items} label={(it) => `[${it.category}] ${it.name}（${formatYuan(it.priceCents)}）`} />
                     </Select>
                   ) : (
                     <Select value={addCategory} onChange={(e) => setAddCategory(e.target.value)} className="h-9! text-[13px]" aria-label="选择项目分类">
                       <option value="">请选择项目分类…</option>
-                      {settings.categories.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
+                      <Options of={settings.categories} />
                     </Select>
                   )}
                   <Input
@@ -859,11 +850,7 @@ export function KangmeiSalesRulesView({ from, to, baselineSummary, onBack }: { f
                   }}
                 >
                   <option value="">自定义价格试算</option>
-                  {settings.items.map((it) => (
-                    <option key={it.id} value={it.id}>
-                      [{it.category}] {it.name}
-                    </option>
-                  ))}
+                  <Options of={settings.items} label={(it) => `[${it.category}] ${it.name}`} />
                 </Select>
               </Field>
               <div className="grid grid-cols-2 gap-2">

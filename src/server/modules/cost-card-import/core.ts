@@ -20,7 +20,7 @@ import type { Deps } from '../../lib/context';
 import { conflict, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { insertCard, markQuick } from '../cost-cards';
 import { businessDate } from '../frontdesk/index';
 import { planCostCardImport, sameCost, type CostImportPlan, type ExistingItem, type PlannedCard, type RawCard } from './parse';
@@ -120,39 +120,16 @@ export interface CostImportOptions {
   ip?: string;
 }
 
-type ImportRow = {
-  id: number;
-  fileName: string;
-  board: CostBoard;
-  dept: string | null;
-  cards: number;
-  itemsCreated: number;
-  itemsReused: number;
-  quicksCreated: number;
-  quicksReplaced: number;
-  quicksSame: number;
-  createdAt: string;
-};
+type ImportRow = Omit<CostImportRecord, 'deptName'>;
 const importColumns = (db: Db) => db`id, file_name, board, dept, cards, items_created, items_reused, quicks_created, quicks_replaced, quicks_same, created_at`;
-const recordOf = (r: ImportRow): CostImportRecord => ({
-  id: Number(r.id),
-  fileName: r.fileName,
-  board: r.board,
-  dept: r.dept,
-  deptName: departmentName(r.dept),
-  cards: r.cards,
-  itemsCreated: r.itemsCreated,
-  itemsReused: r.itemsReused,
-  quicksCreated: r.quicksCreated,
-  quicksReplaced: r.quicksReplaced,
-  quicksSame: r.quicksSame,
-  createdAt: new Date(r.createdAt).toISOString(),
-});
+const recordOf = (r: ImportRow): CostImportRecord => ({ ...r, deptName: departmentName(r.dept) });
 
 /** 同一个操作编号导过的那一次（没有为空）：页面原样重提时返回它 */
 export async function importByKey(db: Db, clientKey: string): Promise<{ record: CostImportRecord; requestHash: string } | null> {
   const [row] = await db<(ImportRow & { requestHash: string })[]>`SELECT ${importColumns(db)}, request_hash FROM cost_card_imports WHERE client_key = ${clientKey}`;
-  return row ? { record: recordOf(row), requestHash: row.requestHash } : null;
+  if (!row) return null;
+  const { requestHash, ...record } = row;
+  return { record: recordOf(record), requestHash };
 }
 
 /**
@@ -248,8 +225,7 @@ export async function applyCostCardImport(
   const board = opts.board ?? DEFAULT_IMPORT_BOARD;
   // 餐饮（原来的默认）不进摘要：与加板块以前的写法一样
   const requestHash = hashRequest({ via: 'cli', fileSha256: opts.sha256, fileName: opts.fileName, dept: opts.dept, ...(board === DEFAULT_IMPORT_BOARD ? {} : { board }) });
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     return runCostCardImport(tx, deps, raw, { ...opts, clientKey: randomUUID(), requestHash });
   });
 }

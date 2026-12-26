@@ -165,7 +165,7 @@ async function assertRoomOrderItems(db: Db, outlet: RoomOrderOutlet, itemIds: nu
   if (rows.length !== ids.length) throw unprocessable('ITEM_NOT_FOUND', '有菜已经停用或删除，请刷新后重新点');
   const locations = await loadDishLocations(db);
   const wrong: string[] = [];
-  const blocked: string[] = [];
+  const blocked: { id: number; name: string }[] = [];
   const slots = await loadDiningOutlets(db);
   for (const r of rows) {
     if (r.stationName === null) {
@@ -174,13 +174,16 @@ async function assertRoomOrderItems(db: Db, outlet: RoomOrderOutlet, itemIds: nu
     }
     const slot = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots);
     if (slot.outlet !== outlet) wrong.push(r.name);
-    else if (!roomsAllowed(locations.get(Number(r.id)), slot.outlet)) blocked.push(r.name);
+    else if (!roomsAllowed(locations.get(Number(r.id)), slot.outlet)) blocked.push({ id: Number(r.id), name: r.name });
   }
   if (wrong.length) {
     throw unprocessable('ROOM_ORDER_OUTLET', `${wrong.map((n) => `「${n}」`).join('')}不是${ROOM_ORDER_OUTLET_LABELS[outlet]}的，请在对应的页签里点`);
   }
   if (blocked.length) {
-    throw new AppError(403, 'ROOM_ORDER_CATEGORY', `${blocked.map((n) => `「${n}」`).join('')}在房间里不能点（菜品表里「其他包房」没勾），请删掉或到点单页点`, { items: blocked });
+    throw new AppError(403, 'ROOM_ORDER_CATEGORY', `${blocked.map((b) => `「${b.name}」`).join('')}在房间里不能点（菜品表里「其他包房」没勾），请删掉或到点单页点`, {
+      items: blocked.map((b) => b.name),
+      itemIds: blocked.map((b) => b.id),
+    });
   }
 }
 

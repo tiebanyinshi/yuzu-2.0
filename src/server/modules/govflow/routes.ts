@@ -11,7 +11,7 @@
 import { seesRequestPricesNow } from '../requester-prices';
 import { mayReadDelivery } from './petty-delivery';
 import { createHash } from 'node:crypto';
-import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   GF_FILE_MAX_BYTES,
@@ -26,7 +26,6 @@ import {
   type GfActionView,
   type GfDocCard,
   type GfDocDetail,
-  type GfDocType,
   type GfFilePurpose,
   type GfFlag,
   type GfMeta,
@@ -51,7 +50,7 @@ import { blobOffloadMode, cleanupQuarantinedAfterCommit, placeBufferBlob, readBl
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { NOT_EMPLOYEE_ROLES } from '../oa/org';
 import { notify } from '../oa/notifications';
@@ -80,6 +79,7 @@ import {
   waitingSeats,
   type DocRow,
   type FlowRow,
+  holidaysSince,
 } from './engine';
 import { registerEvidenceRoutes } from './payment-evidence';
 import { registerGfConfigRoutes } from './config';
@@ -89,6 +89,9 @@ import { registerControl, controlAccess, controlView } from './control';
 import { assertNotPaused, blockingHold } from './holds';
 import { CONTROL_STATES } from '@shared/govflow-control';
 import { lockOpKey } from '../../lib/fences';
+import { onDuplicate } from '../../lib/duplicate';
+import { staffOnly } from './staff-only';
+import { createDocOnce } from './doc-key';
 import { templateFor } from './types';
 
 const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
@@ -160,10 +163,6 @@ async function listMembers(db: Db): Promise<GfRoleMember[]> {
     WHERE m.revoked_at IS NULL ORDER BY array_position(${GF_ROLES as unknown as string[]}::text[], m.role), s.display_name, m.id`;
   return rows.map((r) => ({
     ...r,
-    id: Number(r.id),
-    staffId: Number(r.staffId),
-    entityId: r.entityId === null ? null : Number(r.entityId),
-    scopeDepartmentId: r.scopeDepartmentId === null ? null : Number(r.scopeDepartmentId),
     positionLabel: r.position ? positionLabel(r.position as PositionKey) || r.position : null,
     createdAt: iso(r.createdAt)!,
   }));
@@ -262,73 +261,44 @@ const DocInput = z.object({
 async function createDoc(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<number> {
   const input = parse(DocInput, raw);
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const existing = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string; createdBy: number }[]>`SELECT id, request_hash, created_by FROM gf_docs WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash || Number(row.createdBy) !== actor.id) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一个事项，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const found = await existing(tx);
-      if (found) return found;
-      const [dept] = await tx`SELECT 1 FROM departments WHERE id = ${input.departmentId} AND active`;
-      if (!dept) throw unprocessable('GF_DEPT', '费用承担部门不存在或已停用');
-      if (input.entityId !== null) {
-        const [e] = await tx`SELECT 1 FROM legal_entities WHERE id = ${input.entityId}`;
-        if (!e) throw unprocessable('GF_ENTITY', '经营主体不存在');
-      }
-      for (const [label, sid] of [
-        ['内部履约执行人', input.performerId],
-        ['事项本人', input.subjectStaffId],
-      ] as const) {
-        if (sid === null) continue;
-        const [s] = await tx`SELECT 1 FROM staff WHERE id = ${sid} AND active`;
-        if (!s) throw unprocessable('GF_STAFF', `${label}不存在或已停用`);
-      }
-      if (input.performerId !== null) {
-        const members = await loadMembers(tx, input.entityId, input.departmentId);
-        if (!(members.performer ?? []).includes(input.performerId)) throw unprocessable('GF_PERFORMER_ROLE', '选的人不在「内部履约执行人」角色里，请店主先在角色映射里配上');
-      }
-      if (input.payload.contractLike && input.performerId === null) throw unprocessable('GF_NO_PERFORMER', '合同类事项要选内部履约执行人');
-      const flags = [...new Set(input.flags)];
-      const id = await insertDoc(tx, { ...input, flags, clientKey: input.clientKey, requestHash }, actor, todayIn(deps.config.timezone));
-      const bizNo = (await loadDoc(tx, id)).bizNo;
-      await writeAudit(tx, { staffId: actor.id, action: 'gf_doc', targetType: 'gf_doc', targetId: id, detail: { op: 'create', bizNo, amountCents: input.amountCents, flags }, ip });
-      if (input.submit) {
-        const doc = await loadDoc(tx, id, true);
-        await submitFlow(tx, doc, await templateFor(tx, doc), actor);
-      }
-      return id;
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'gf_docs_client_key_key')) {
-      const found = await existing(deps.sql);
-      if (found) return found;
+  const key = { clientKey: input.clientKey, actorId: actor.id, requestHash, mismatch: '该操作编号已用于另一个事项，请刷新页面后重新填写' };
+  return createDocOnce(deps.sql, key, async (tx) => {
+    const [dept] = await tx`SELECT 1 FROM departments WHERE id = ${input.departmentId} AND active`;
+    if (!dept) throw unprocessable('GF_DEPT', '费用承担部门不存在或已停用');
+    if (input.entityId !== null) {
+      const [e] = await tx`SELECT 1 FROM legal_entities WHERE id = ${input.entityId}`;
+      if (!e) throw unprocessable('GF_ENTITY', '经营主体不存在');
     }
-    throw error;
-  }
-}
-
-interface ListRow {
-  id: number;
-  bizNo: string;
-  docType: GfDocType;
-  title: string;
-  amountCents: number | null;
-  departmentName: string | null;
-  entityName: string | null;
-  flags: GfFlag[];
-  createdByName: string;
-  createdAt: Date;
+    for (const [label, sid] of [
+      ['内部履约执行人', input.performerId],
+      ['事项本人', input.subjectStaffId],
+    ] as const) {
+      if (sid === null) continue;
+      const [s] = await tx`SELECT 1 FROM staff WHERE id = ${sid} AND active`;
+      if (!s) throw unprocessable('GF_STAFF', `${label}不存在或已停用`);
+    }
+    if (input.performerId !== null) {
+      const members = await loadMembers(tx, input.entityId, input.departmentId);
+      if (!(members.performer ?? []).includes(input.performerId)) throw unprocessable('GF_PERFORMER_ROLE', '选的人不在「内部履约执行人」角色里，请店主先在角色映射里配上');
+    }
+    if (input.payload.contractLike && input.performerId === null) throw unprocessable('GF_NO_PERFORMER', '合同类事项要选内部履约执行人');
+    const flags = [...new Set(input.flags)];
+    const id = await insertDoc(tx, { ...input, flags, clientKey: input.clientKey, requestHash }, actor, todayIn(deps.config.timezone));
+    const bizNo = (await loadDoc(tx, id)).bizNo;
+    await writeAudit(tx, { staffId: actor.id, action: 'gf_doc', targetType: 'gf_doc', targetId: id, detail: { op: 'create', bizNo, amountCents: input.amountCents, flags }, ip });
+    if (input.submit) {
+      const doc = await loadDoc(tx, id, true);
+      await submitFlow(tx, doc, await templateFor(tx, doc), actor);
+    }
+    return id;
+  });
 }
 
 async function cardsOf(db: Db, actor: Actor, rows: Record<string, unknown>[], timeZone: string): Promise<GfDocCard[]> {
   const out: GfDocCard[] = [];
   for (const raw of rows) {
     const doc = docOf(raw);
-    const r = raw as unknown as ListRow;
+    const r = raw as unknown as Pick<GfDocCard, 'docType' | 'departmentName' | 'entityName' | 'createdByName' | 'createdAt'>;
     const flow = await latestFlow(db, doc.id);
     const st = await statusOf(db, doc, flow?.status ?? null, timeZone);
     const state = await blockingHold(db, doc.id);
@@ -357,7 +327,7 @@ async function cardsOf(db: Db, actor: Actor, rows: Record<string, unknown>[], ti
       contractDueOn,
       overdue: st.overdue || (!!contractDueOn && contractDueOn < todayIn(timeZone)),
       createdByName: r.createdByName,
-      createdAt: iso(r.createdAt)!,
+      createdAt: r.createdAt,
       currentLabel,
       canAct,
       paused,
@@ -529,24 +499,7 @@ async function bump(tx: Tx, id: number, version: number) {
 // ───────────────────────── 微信特批 ─────────────────────────
 
 async function listSpecials(db: Db, where: Fragment, timeZone: string): Promise<GfSpecialView[]> {
-  const rows = await db<
-    {
-      id: number;
-      specialNo: string;
-      docId: number | null;
-      docBizNo: string | null;
-      title: string;
-      amountCents: number;
-      reason: string;
-      confirmerIds: number[];
-      confirmedAt: Date;
-      dueOn: string;
-      backfilledAt: Date | null;
-      backfilledByName: string | null;
-      backfillNote: string;
-      registeredByName: string;
-    }[]
-  >`
+  const rows = await db<(Omit<GfSpecialView, 'confirmerNames' | 'files' | 'overdue' | 'screenshotReusedIn'> & { confirmerIds: number[] })[]>`
     SELECT s.id, s.special_no, s.doc_id, d.biz_no AS doc_biz_no, s.title, s.amount_cents, s.reason, s.confirmer_ids, s.confirmed_at, s.due_on::text AS due_on,
            s.backfilled_at, b.display_name AS backfilled_by_name, s.backfill_note, r.display_name AS registered_by_name
     FROM gf_specials s LEFT JOIN gf_docs d ON d.id = s.doc_id LEFT JOIN staff b ON b.id = s.backfilled_by JOIN staff r ON r.id = s.registered_by
@@ -570,24 +523,12 @@ async function listSpecials(db: Db, where: Fragment, timeZone: string): Promise<
     ]),
   );
   const today = todayIn(timeZone);
-  return rows.map((r) => ({
-    id: Number(r.id),
-    specialNo: r.specialNo,
-    docId: r.docId === null ? null : Number(r.docId),
-    docBizNo: r.docBizNo,
-    title: r.title,
-    amountCents: Number(r.amountCents),
-    reason: r.reason,
-    confirmerNames: r.confirmerIds.map((id) => staff.get(Number(id)) ?? `#${id}`),
-    confirmedAt: iso(r.confirmedAt)!,
-    dueOn: r.dueOn,
-    backfilledAt: iso(r.backfilledAt),
-    backfilledByName: r.backfilledByName,
-    backfillNote: r.backfillNote,
-    files: files.filter((f) => Number(f.ownerId) === Number(r.id)).map((f) => ({ id: Number(f.id), purpose: f.purpose, fileName: f.fileName, sizeBytes: f.sizeBytes })),
+  return rows.map(({ confirmerIds, ...r }) => ({
+    ...r,
+    confirmerNames: confirmerIds.map((id) => staff.get(Number(id)) ?? `#${id}`),
+    files: files.filter((f) => f.ownerId === r.id).map(({ ownerId: _o, ...f }) => f),
     overdue: !r.backfilledAt && r.dueOn < today,
-    registeredByName: r.registeredByName,
-    screenshotReusedIn: reusedOf.get(Number(r.id)) ?? [],
+    screenshotReusedIn: reusedOf.get(r.id) ?? [],
   }));
 }
 
@@ -624,12 +565,6 @@ const SpecialInput = z.object({
     .default(null),
 });
 
-async function holidays(db: Db, timeZone: string): Promise<Map<string, 'holiday' | 'workday'>> {
-  // 门店的今天（不用 current_date：那是数据库会话时区的日子，docs/CONVENTIONS.md 第 7 节）
-  const rows = await db<{ day: string; kind: 'holiday' | 'workday' }[]>`SELECT day::text AS day, kind FROM oa_holidays WHERE day >= ${todayIn(timeZone)}::date - 30`;
-  return new Map(rows.map((r) => [r.day, r.kind]));
-}
-
 async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<number> {
   const input = parse(SpecialInput, raw);
   if (input.confirmerIds[0] === input.confirmerIds[1]) throw badRequest('微信特批要两个不同的人确认');
@@ -657,8 +592,7 @@ async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string
   const readyShot = needShot();
 
   const runTx = (db: Sql, storage: 'db' | 'external') =>
-    db.begin(async (tx): Promise<{ id: number; created: boolean }> => {
-      await setTxTimeouts(tx);
+    withTx(db, async (tx): Promise<{ id: number; created: boolean }> => {
       const found = await existing(tx);
       if (found) return { id: found, created: false };
       const { okShot: file, shot: content, shotSha: sha } = readyShot;
@@ -681,7 +615,7 @@ async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string
       // 补登期限从微信确认日起算 N 个工作日（「流程与阈值」里可改，预置 5）；期限已过才来登记的不收（事后倒签）
       const day = dateIn(confirmed, deps.config.timezone);
       const { specialBackfillWorkdays } = await loadGfRules(tx);
-      const dueOn = addWorkdays(day, specialBackfillWorkdays, await holidays(tx, deps.config.timezone));
+      const dueOn = addWorkdays(day, specialBackfillWorkdays, await holidaysSince(tx, 30));
       if (dueOn < todayIn(deps.config.timezone)) {
         throw unprocessable('GF_SPECIAL_LATE', `微信确认日 ${day} 起 ${specialBackfillWorkdays} 个工作日的补登期限（${dueOn}）已经过了：不能事后倒签登记，请走正常审批`);
       }
@@ -781,8 +715,7 @@ async function backfillSpecial(deps: Deps, id: number, raw: unknown, actor: Acto
   const decoded = input.files.map((f) => validateGfFile(f, `「${f.fileName}」`));
 
   const runTx = (db: Sql, storage: 'db' | 'external') =>
-    db.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    withTx(db, async (tx) => {
       const [s] = await tx<{ registeredBy: number; confirmerIds: number[]; backfilledAt: Date | null }[]>`
         SELECT registered_by, confirmer_ids, backfilled_at FROM gf_specials WHERE id = ${id} FOR UPDATE`;
       if (!s) throw notFound('没有这笔特批');
@@ -845,12 +778,6 @@ async function backfillSpecial(deps: Deps, id: number, raw: unknown, actor: Acto
 
 export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const signedIn = guard();
-  // 在职员工（平板、专用账号、系统账号不能用）
-  const staffOnly: preHandlerAsyncHookHandler = async function (req, reply) {
-    await signedIn.call(this, req, reply);
-    if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
-  };
   const manage = guard('gf.roles');
   // 授权有效期按门店日期算（业财法 V2.0 第 1 批）
   setGfTimezone(deps.config.timezone);
@@ -886,16 +813,11 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
     await sql.begin(async (tx) => {
       await assertRoleStaff(tx, input.staffId);
       await assertScopeDept(tx, input.scopeDepartmentId);
-      try {
-        const [row] = await tx<{ id: number }[]>`
+      const [row] = await tx<{ id: number }[]>`
           INSERT INTO gf_role_members (role, staff_id, entity_id, department_id, position, valid_from, valid_until, note, created_by)
           VALUES (${input.role}, ${input.staffId}, ${input.entityId}, ${input.scopeDepartmentId}, ${input.position}, ${input.validFrom}, ${input.validUntil}, ${input.note}, ${req.actor.id})
-          RETURNING id`;
-        await writeAudit(tx, { staffId: req.actor.id, action: 'gf_role', targetType: 'gf_role_member', targetId: Number(row!.id), detail: { op: 'add', ...input }, ip: req.ip });
-      } catch (error) {
-        if (isUniqueViolation(error, 'gf_role_members_active_uq')) throw conflict('GF_ROLE_DUP', '这个人在这个经营主体、部门范围里已经是这个角色了（要改期限或岗位请用「修改」）');
-        throw error;
-      }
+          RETURNING id`.catch(onDuplicate({ gf_role_members_active_uq: () => conflict('GF_ROLE_DUP', '这个人在这个经营主体、部门范围里已经是这个角色了（要改期限或岗位请用「修改」）') }));
+      await writeAudit(tx, { staffId: req.actor.id, action: 'gf_role', targetType: 'gf_role_member', targetId: Number(row!.id), detail: { op: 'add', ...input }, ip: req.ip });
     });
     return listMembers(sql);
   });
@@ -948,36 +870,31 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
       await assertRoleStaff(tx, input.staffId);
       await assertScopeDept(tx, input.scopeDepartmentId);
       await tx`UPDATE gf_role_members SET revoked_at = now(), revoked_by = ${req.actor.id}, revoke_reason = ${input.reason} WHERE id = ${id}`;
-      try {
-        const [row] = await tx<{ id: number }[]>`
+      const [row] = await tx<{ id: number }[]>`
           INSERT INTO gf_role_members (role, staff_id, entity_id, department_id, position, valid_from, valid_until, note, created_by, replaces_id)
           VALUES (${old.role}, ${input.staffId}, ${input.entityId}, ${input.scopeDepartmentId}, ${input.position}, ${input.validFrom}, ${input.validUntil}, ${input.note}, ${req.actor.id}, ${id})
-          RETURNING id`;
-        await writeAudit(tx, {
-          staffId: req.actor.id,
-          action: 'gf_role',
-          targetType: 'gf_role_member',
-          targetId: Number(row!.id),
-          detail: {
-            op: 'edit',
-            replaces: id,
-            before: {
-              staffId: Number(old.staffId),
-              entityId: old.entityId,
-              departmentId: old.departmentId,
-              position: old.position,
-              validFrom: old.validFrom,
-              validUntil: old.validUntil,
-              note: old.note,
-            },
-            after: input,
+          RETURNING id`.catch(onDuplicate({ gf_role_members_active_uq: () => conflict('GF_ROLE_DUP', '这个人已经是这个角色了') }));
+      await writeAudit(tx, {
+        staffId: req.actor.id,
+        action: 'gf_role',
+        targetType: 'gf_role_member',
+        targetId: Number(row!.id),
+        detail: {
+          op: 'edit',
+          replaces: id,
+          before: {
+            staffId: Number(old.staffId),
+            entityId: old.entityId,
+            departmentId: old.departmentId,
+            position: old.position,
+            validFrom: old.validFrom,
+            validUntil: old.validUntil,
+            note: old.note,
           },
-          ip: req.ip,
-        });
-      } catch (error) {
-        if (isUniqueViolation(error, 'gf_role_members_active_uq')) throw conflict('GF_ROLE_DUP', '这个人已经是这个角色了');
-        throw error;
-      }
+          after: input,
+        },
+        ip: req.ip,
+      });
     });
     return listMembers(sql);
   });
@@ -996,8 +913,7 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/docs/:id/submit', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { version } = parse(VersionInput, req.body);
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(sql, async (tx) => {
       const doc = await bump(tx, id, version);
       if (doc.createdBy !== req.actor.id) throw forbidden('只有发起人能提交');
       await submitFlow(tx, doc, await templateFor(tx, doc), req.actor);
@@ -1009,8 +925,7 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/docs/:id/act', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(ActInput, req.body);
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(sql, async (tx) => {
       await lockOpKey(tx, input.clientKey);
       const doc = await loadDoc(tx, id, true);
       const r = await actFlow(tx, doc, req.actor, input);
@@ -1025,8 +940,7 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/docs/:id/withdraw', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { version } = parse(VersionInput, req.body);
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(sql, async (tx) => {
       const doc = await bump(tx, id, version);
       if (doc.createdBy !== req.actor.id) throw forbidden('只有发起人能撤回');
       if (doc.withdrawnAt) throw conflict('GF_WITHDRAWN', '已经撤回了');
@@ -1047,8 +961,7 @@ export function registerGovflowRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/docs/:id/execute', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { version, step } = parse(ExecInput, req.body);
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(sql, async (tx) => {
       const doc = await bump(tx, id, version);
       if (hooksOf(doc.docType).executor === 'seal_keeper') {
         if (!(await rolesOf(tx, req.actor.id, undefined, docScope(doc))).includes('seal_keeper')) throw forbidden('用印、证照借还由章证管理员操作');

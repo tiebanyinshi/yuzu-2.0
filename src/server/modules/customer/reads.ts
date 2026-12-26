@@ -14,6 +14,7 @@ import { memberFamily } from '../membership';
 import { canonicalMemberId, nativeMemberSummaries } from '../concierge/native-links';
 import { checkoutOrderDetail } from '../orders';
 import { getConsumption } from '../wallet';
+import { notLeavePrepay } from '../leave-prepay';
 import { getBoard } from '../frontdesk/visits';
 
 const LIMIT = 50;
@@ -198,7 +199,7 @@ export async function customerPerformance(db: Db, actor: Actor, timezone: string
   const p = await targetPeriod(db, q, meta),
     range = q.period === 'today' ? { from: p.day, to: p.day } : q.period === 'lastMonthSame' ? p.previous : { from: p.range.from, to: p.day },
     managerId = q.scope === 'staff' ? (q.managerId ?? actor.id) : null;
-  const facts = await db<Row[]>`${family(db)}, events AS (
+  const facts = await db<C.CustomerPerformanceEvent[]>`${family(db)}, events AS (
     SELECT r.id,'recharge'::text AS event_type,r.doc_no,r.created_at AS occurred_at,r.business_date,r.paid_amount AS amount_cents,
       r.id AS recharge_id,NULL::bigint AS refund_id,r.member_id,cr.seller_staff_id
     FROM recharges r JOIN customer_recharge_credits cr ON cr.recharge_id=r.id
@@ -216,19 +217,7 @@ export async function customerPerformance(db: Db, actor: Actor, timezone: string
     AND (${managerId}::bigint IS NULL OR e.seller_staff_id=${managerId})
     AND (${q.scope !== 'group'} OR t.group_name=${q.groupName ?? null})
     ORDER BY e.occurred_at DESC,e.event_type,e.id DESC`;
-  const rows: C.CustomerPerformanceEvent[] = facts.map((r) => ({
-    id: n(r.id),
-    eventType: r.eventType,
-    docNo: r.docNo,
-    occurredAt: r.occurredAt,
-    businessDate: r.businessDate,
-    amountCents: n(r.amountCents),
-    rechargeId: n(r.rechargeId),
-    refundId: r.refundId == null ? null : n(r.refundId),
-    member: r.member,
-    manager: r.manager,
-    groupName: groupName(r.groupName),
-  }));
+  const rows: C.CustomerPerformanceEvent[] = facts.map((r) => ({ ...r, groupName: groupName(r.groupName) }));
   return {
     ...page(rows, q, meta),
     period: q.period,
@@ -353,20 +342,15 @@ export async function customerRecharge(db: Db, actor: Actor, timezone: string, i
     rows = await rechargeRows(db, actor, timezone, q, meta.businessDate, meta.businessDate, id);
   const recharge = rows[0];
   if (!recharge) throw notFound('充值单不存在或不在本人归属范围');
-  const refunds = await db<Row[]>`SELECT mr.id,mr.refund_no AS doc_no,mr.created_at AS occurred_at,mr.business_date::text AS business_date,l.amount AS amount_cents,l.route
+  const refunds = await db<
+    C.CustomerRechargeDetail['refunds']
+  >`SELECT mr.id,mr.refund_no AS doc_no,mr.created_at AS occurred_at,mr.business_date::text AS business_date,l.amount AS amount_cents,l.route
     FROM member_refund_lines l JOIN member_refunds mr ON mr.id=l.refund_id WHERE l.recharge_id=${id} AND l.source='recharge' ORDER BY mr.id DESC,l.id`;
   const [r] = await db`SELECT note FROM recharges WHERE id=${id}`;
   return {
     ...meta,
     recharge,
-    refunds: refunds.map((r) => ({
-      id: n(r.id),
-      docNo: r.docNo,
-      occurredAt: r.occurredAt,
-      businessDate: r.businessDate,
-      amountCents: n(r.amountCents),
-      route: r.route,
-    })),
+    refunds,
     note: String(r?.note ?? ''),
   };
 }
@@ -423,7 +407,7 @@ async function standaloneRows(db: Db, timezone: string, q: Q, day: string, id: n
     ${staff(db, 'c.operator_id')} AS operator,m.name,
     (c.business_date=${day}::date AND (${q.hour ?? null}::int IS NULL OR extract(hour FROM c.created_at AT TIME ZONE ${timezone})=${q.hour ?? null})) AS created_today,
     (r.business_date=${day}::date AND (${q.hour ?? null}::int IS NULL OR extract(hour FROM r.created_at AT TIME ZONE ${timezone})=${q.hour ?? null})) AS reversed_today FROM consumptions c JOIN members m ON m.id=c.member_id LEFT JOIN reversals r ON r.consumption_id=c.id
-    WHERE c.checkout_id IS NULL AND ((${id}::bigint IS NOT NULL AND c.id=${id}) OR (${id}::bigint IS NULL AND (c.business_date=${day} OR r.business_date=${day})))
+    WHERE c.checkout_id IS NULL AND ((${id}::bigint IS NOT NULL AND c.id=${id}) OR (${id}::bigint IS NULL AND ${notLeavePrepay(db, 'c')} AND (c.business_date=${day} OR r.business_date=${day})))
     AND (${access.operatorId}::bigint IS NULL OR c.operator_id=${access.operatorId})
     AND (${access.history} OR c.business_date=${access.today}::date) ORDER BY c.created_at DESC,c.id DESC`;
   return rows
@@ -507,7 +491,7 @@ export async function customerSettlement(db: Db, actor: Actor, timezone: string,
   }
   const settlement = (await settlementRows(db, timezone, parse(Query, {}), meta.businessDate, id, access))[0];
   if (!settlement) throw notFound('结账单不存在');
-  const payments = await db<Row[]>`SELECT p.id,p.method,p.amount AS amount_cents,${person(db, 'p.member_id')} AS payer,
+  const payments = await db<C.CustomerPayment[]>`SELECT p.id,p.method,p.amount AS amount_cents,${person(db, 'p.member_id')} AS payer,
     ${person(db, 'p.discount_member_id')} AS discount_member,p.consumption_id,c.principal_amount AS principal_cents,c.bonus_amount AS bonus_cents
     FROM checkout_payments p LEFT JOIN consumptions c ON c.id=p.consumption_id WHERE p.checkout_id=${id} ORDER BY p.id`;
   return {
@@ -515,16 +499,7 @@ export async function customerSettlement(db: Db, actor: Actor, timezone: string,
     settlement,
     detail: await checkoutOrderDetail(db, id),
     consumption: null,
-    payments: payments.map((p) => ({
-      id: n(p.id),
-      method: p.method,
-      amountCents: n(p.amountCents),
-      payer: p.payer,
-      discountMember: p.discountMember,
-      consumptionId: p.consumptionId == null ? null : n(p.consumptionId),
-      principalCents: p.principalCents == null ? null : n(p.principalCents),
-      bonusCents: p.bonusCents == null ? null : n(p.bonusCents),
-    })),
+    payments,
   };
 }
 
@@ -629,22 +604,14 @@ export async function customerVisit(db: Db, actor: Actor, timezone: string, id: 
   if (!visit) throw notFound('到店记录不存在');
   const linesReadable = visit.status === 'open' || can(actor, 'frontdesk.read');
   const lines = linesReadable
-    ? await db`SELECT l.id,l.name,l.quantity,l.unit_price AS unit_price_cents,l.amount AS amount_cents,l.status,l.posted_at AS occurred_at
+    ? await db<C.CustomerVisitDetail['lines']>`SELECT l.id,l.name,l.quantity,l.unit_price AS unit_price_cents,l.amount AS amount_cents,l.status,l.posted_at AS occurred_at
     FROM bill_lines l JOIN visits v ON v.bill_id=l.bill_id WHERE v.id=${id} ORDER BY l.id`
     : [];
   return {
     ...meta,
     visit: (await liveVisitMembers(db, [visit], timezone))[0]!,
     linesReadable,
-    lines: lines.map((l) => ({
-      id: n(l.id),
-      name: l.name,
-      quantity: n(l.quantity),
-      unitPriceCents: n(l.unitPriceCents),
-      amountCents: n(l.amountCents),
-      status: l.status,
-      occurredAt: l.occurredAt,
-    })),
+    lines,
     notes: await noteRows(db, db`sn.visit_id=${id}`),
   };
 }
@@ -689,6 +656,15 @@ async function memberProjections(db: Db, ids: number[], timezone: string): Promi
     };
   });
 }
+/** 只算这一页上的会员 */
+async function withMembers(db: Db, result: C.CustomerPage<Row>, timezone: string): Promise<C.CustomerPage<C.CustomerMember>> {
+  const ids = result.rows.map((r) => n(r.id));
+  return { ...result, rows: await memberProjections(db, ids, timezone) };
+}
+/** 会员的筛选（m 是主账号）：维护人；名字、手机号、会员号、卡号对得上，合并进来的旧账号也算 */
+const memberFilter = (db: Db, q: Q) => db`(${q.managerId ?? null}::bigint IS NULL OR b.maintainer_staff_id=${q.managerId ?? null}) AND (${!q.q} OR EXISTS(
+  SELECT 1 FROM family f JOIN members sm ON sm.id=f.id WHERE f.root=m.id AND (sm.name ILIKE ${like(q.q)} OR sm.phone LIKE ${like(q.q)} OR sm.member_no ILIKE ${like(q.q)}
+    OR EXISTS(SELECT 1 FROM member_cards mc WHERE mc.member_id=sm.id AND mc.status='active' AND mc.card_no ILIKE ${like(q.q)}))))`;
 async function memberProjection(db: Db, id: number, timezone: string): Promise<C.CustomerMember> {
   return (await memberProjections(db, [id], timezone))[0]!;
 }
@@ -697,16 +673,8 @@ export async function customerMembers(db: Db, actor: Actor, timezone: string, ra
     meta = await customerMeta(db, actor, timezone, at);
   const ids = await db`${family(db)} SELECT m.id FROM members m LEFT JOIN customer_bindings b ON b.member_id=m.id WHERE m.merged_into_id IS NULL
     AND (${q.unbound !== '1'} OR b.maintainer_staff_id IS NULL)
-    AND (${q.managerId ?? null}::bigint IS NULL OR b.maintainer_staff_id=${q.managerId ?? null}) AND (${!q.q} OR EXISTS(
-      SELECT 1 FROM family f JOIN members sm ON sm.id=f.id WHERE f.root=m.id AND (sm.name ILIKE ${like(q.q)} OR sm.phone LIKE ${like(q.q)} OR sm.member_no ILIKE ${like(q.q)}
-        OR EXISTS(SELECT 1 FROM member_cards mc WHERE mc.member_id=sm.id AND mc.status='active' AND mc.card_no ILIKE ${like(q.q)})))) ORDER BY m.id DESC`;
-  const result = page(ids, q, meta),
-    rows = await memberProjections(
-      db,
-      result.rows.map((r) => n(r.id)),
-      timezone,
-    );
-  return { ...result, rows };
+    AND ${memberFilter(db, q)} ORDER BY m.id DESC`;
+  return withMembers(db, page(ids, q, meta), timezone);
 }
 
 /** All canonical native members, including those without a concierge service profile. */
@@ -719,21 +687,11 @@ export async function customerLowBalances(db: Db, actor: Actor, timezone: string
     LEFT JOIN customer_bindings b ON b.member_id=m.id WHERE m.merged_into_id IS NULL
     AND m.principal_balance+greatest(0,m.bonus_balance-(SELECT coalesce(sum(remaining),0) FROM bonus_lots
       WHERE member_id=m.id AND remaining>0 AND expires_at<=now()))<3000000
-    AND (${q.managerId ?? null}::bigint IS NULL OR b.maintainer_staff_id=${q.managerId ?? null})
-    AND (${!q.q} OR EXISTS(SELECT 1 FROM family f JOIN members sm ON sm.id=f.id WHERE f.root=m.id
-      AND (sm.name ILIKE ${like(q.q)} OR sm.phone LIKE ${like(q.q)} OR sm.member_no ILIKE ${like(q.q)}
-      OR EXISTS(SELECT 1 FROM member_cards mc WHERE mc.member_id=sm.id AND mc.status='active' AND mc.card_no ILIKE ${like(q.q)}))))
+    AND ${memberFilter(db, q)}
     ORDER BY m.principal_balance+greatest(0,m.bonus_balance-(SELECT coalesce(sum(remaining),0) FROM bonus_lots
       WHERE member_id=m.id AND remaining>0 AND expires_at<=now())),m.id`;
-  const result = page(ids, q, meta),
-    rows = await memberProjections(
-      db,
-      result.rows.map((r) => n(r.id)),
-      timezone,
-    );
   return {
-    ...result,
-    rows,
+    ...(await withMembers(db, page(ids, q, meta), timezone)),
     thresholdCents: 3000000,
     totals: ids.reduce<C.CustomerLowBalancePage['totals']>(
       (s, r) => ({
@@ -765,7 +723,7 @@ export async function customerMember(db: Db, actor: Actor, timezone: string, id:
     ${q.timelineSection === 'all' ? db`` : db`AND le.entry_type IN ${db([...SECTION_TYPES[q.timelineSection]])}`}
     ORDER BY le.id DESC LIMIT 51 OFFSET ${q.timelineOffset}`
       : [];
-  const requests = await db`SELECT br.id,br.member_id,br.version,br.status,br.reason,br.requested_at AS created_at,br.reviewed_at AS resolved_at,br.review_reason,
+  const bindingRequests = await db<C.CustomerBindingRequest[]>`SELECT br.id,br.member_id,br.version,br.status,br.reason,br.requested_at AS created_at,br.reviewed_at AS resolved_at,br.review_reason,
     ${staff(db, 'br.to_staff_id')} AS manager,${staff(db, 'br.from_staff_id')} AS from,${staff(db, 'br.requested_by')} AS requester,${staff(db, 'br.reviewed_by')} AS reviewer
     FROM customer_binding_requests br WHERE br.member_id IN ${db(ids)} ORDER BY br.id DESC`;
   return {
@@ -775,20 +733,7 @@ export async function customerMember(db: Db, actor: Actor, timezone: string, id:
     timelineHasMore: timeline.length > 50,
     timelineOffset: q.timelineOffset,
     notes: await noteRows(db, db`sn.member_id IN ${db(ids)} OR sn.visit_id IN (SELECT id FROM visits WHERE member_id IN ${db(ids)})`),
-    bindingRequests: requests.map((r) => ({
-      id: n(r.id),
-      memberId: n(r.memberId),
-      version: n(r.version),
-      status: r.status,
-      reason: r.reason,
-      createdAt: r.createdAt,
-      resolvedAt: r.resolvedAt,
-      reviewReason: r.reviewReason,
-      manager: r.manager,
-      from: r.from,
-      requester: r.requester,
-      reviewer: r.reviewer,
-    })),
+    bindingRequests,
   };
 }
 
@@ -798,29 +743,11 @@ export async function customerBindings(db: Db, actor: Actor, timezone: string, r
   const q = parse(Query, raw),
     meta = await customerMeta(db, actor, timezone, at);
   if (!['pending', 'approved', 'rejected', 'all'].includes(q.status)) throw badRequest('绑定申请状态不正确');
-  const requests = await db<Row[]>`SELECT br.id,br.member_id,br.version,br.status,br.reason,br.requested_at AS created_at,br.reviewed_at AS resolved_at,br.review_reason,
+  const requests = await db<C.CustomerBindingQueue['rows']>`SELECT br.id,br.member_id,br.version,br.status,br.reason,br.requested_at AS created_at,br.reviewed_at AS resolved_at,br.review_reason,
     ${person(db, 'br.member_id')} AS member,${staff(db, 'br.to_staff_id')} AS manager,${staff(db, 'br.from_staff_id')} AS from,
     ${staff(db, 'br.requested_by')} AS requester,${staff(db, 'br.reviewed_by')} AS reviewer
     FROM customer_binding_requests br WHERE (${q.status}='all' OR br.status=${q.status}) ORDER BY br.id DESC`;
-  return page(
-    requests.map((r) => ({
-      id: n(r.id),
-      memberId: n(r.memberId),
-      version: n(r.version),
-      status: r.status,
-      reason: r.reason,
-      createdAt: r.createdAt,
-      resolvedAt: r.resolvedAt,
-      reviewReason: r.reviewReason,
-      manager: r.manager,
-      from: r.from,
-      requester: r.requester,
-      reviewer: r.reviewer,
-      member: r.member,
-    })),
-    q,
-    meta,
-  );
+  return page(requests, q, meta);
 }
 
 export async function customerTargets(db: Db, actor: Actor, timezone: string, raw: unknown, at = new Date()): Promise<C.CustomerTargets> {
@@ -863,7 +790,9 @@ export async function customerTargets(db: Db, actor: Actor, timezone: string, ra
   const rows = ranked.filter((r) => managerId === null || r.manager.id === managerId);
   const scopedPerf = departmentPerf.filter((r) => managerId === null || n(r.staffId) === managerId);
   const days = await db`SELECT d::date::text AS day FROM generate_series(${range.from}::date,${day}::date,interval '1 day') d`;
-  const history = await db`SELECT v.id,CASE WHEN t.staff_id IS NULL THEN 'department' ELSE 'individual' END AS scope,t.staff_id AS manager_id,to_char(t.month,'YYYY-MM') AS month,
+  const history = await db<
+    C.CustomerTargets['history']
+  >`SELECT v.id,CASE WHEN t.staff_id IS NULL THEN 'department' ELSE 'individual' END AS scope,t.staff_id AS manager_id,to_char(t.month,'YYYY-MM') AS month,
     (v.snapshot->>'targetCents')::bigint AS target_cents,v.version,v.created_at FROM customer_target_versions v JOIN customer_month_targets t ON t.id=v.target_id
     WHERE t.month=${month + '-01'} AND (${managerId}::bigint IS NULL OR t.staff_id IS NULL OR t.staff_id=${managerId}) ORDER BY v.id DESC`;
   const done = sum(departmentPerf);
@@ -894,15 +823,7 @@ export async function customerTargets(db: Db, actor: Actor, timezone: string, ra
       };
     }),
     daily: days.map((d) => ({ day: d.day, verifiedCreditCents: sum(scopedPerf.filter((r) => r.day === d.day)), targetCents: null })),
-    history: history.map((r) => ({
-      id: n(r.id),
-      scope: r.scope,
-      managerId: r.managerId == null ? null : n(r.managerId),
-      month: r.month,
-      targetCents: n(r.targetCents),
-      version: n(r.version),
-      createdAt: r.createdAt,
-    })),
+    history,
   };
 }
 
@@ -925,8 +846,8 @@ export async function customerOverview(db: Db, actor: Actor, timezone: string, r
     SELECT p.method,p.amount,c.created_at AS at,'checkout' AS kind FROM checkout_payments p JOIN checkouts c ON c.id=p.checkout_id WHERE c.business_date=${day}
     UNION ALL SELECT p.method,-p.amount,c.voided_at,'checkout' FROM checkout_payments p JOIN checkouts c ON c.id=p.checkout_id WHERE c.void_business_date=${day}
     UNION ALL SELECT p.method,-p.amount,r.created_at,'refund' FROM refund_payments p JOIN refunds r ON r.id=p.refund_id WHERE r.business_date=${day} AND r.status='completed'
-    UNION ALL SELECT 'wallet',total_amount,created_at,'standalone' FROM consumptions WHERE checkout_id IS NULL AND business_date=${day}
-    UNION ALL SELECT 'wallet',-c.total_amount,r.created_at,'standalone' FROM reversals r JOIN consumptions c ON c.id=r.consumption_id WHERE c.checkout_id IS NULL AND r.business_date=${day}
+    UNION ALL SELECT 'wallet',c.total_amount,c.created_at,'standalone' FROM consumptions c WHERE c.checkout_id IS NULL AND ${notLeavePrepay(db, 'c')} AND c.business_date=${day}
+    UNION ALL SELECT 'wallet',-c.total_amount,r.created_at,'standalone' FROM reversals r JOIN consumptions c ON c.id=r.consumption_id WHERE c.checkout_id IS NULL AND ${notLeavePrepay(db, 'c')} AND r.business_date=${day}
     UNION ALL SELECT payment_method,paid_amount,created_at,'recharge' FROM recharges WHERE business_date=${day}
   ) SELECT method,kind,extract(hour FROM at AT TIME ZONE ${timezone})::int AS hour,sum(amount)::bigint AS amount FROM p GROUP BY method,kind,hour`;
   const visitsByHour =

@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Link, Navigate } from 'react-router';
+import { Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CircleCheck, Download, FileSearch, FileUp, X } from 'lucide-react';
+import { CircleCheck, FileSearch, X } from 'lucide-react';
 import { SUPPLIER_ARCHIVE_PATH } from '@shared/erp';
 import {
   importSkipOf,
@@ -14,19 +14,18 @@ import {
   type SupplierProfileImportResult,
   type SupplierProfileImportSettleLine,
 } from '@shared/supplier-profile';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { useCan, useSession } from '../../lib/session';
-import { useTableImport } from '../../lib/useTableImport';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { api } from '../../lib/api';
+import { useCan } from '../../lib/session';
+import { formatDateTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable, type DataColumn } from '../../components/DataTable';
-import { EmptyState } from '../../components/EmptyState';
 import { ImportProblems } from '../../components/ImportProblems';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Notice, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Notice, Segmented } from '../../components/ui';
 import { useInvalidateInventory } from './queries';
+import { fileBody, ImportFilePicker, ImportHistory, SheetLink, useErpTableImport } from './importParts';
+import { BackTitle } from './formParts';
 
 // 供应商按模板导入（需求 10，店主 2026-12-10《供应商入库信息表模版》，docs/ERP_SUPPLY_1209.md 第 7 节）：
 // 下载模板 → 新增供应商的同事填「供应商主档」、应付岗填「结算资料」→ 预览 → 写入。
@@ -39,18 +38,16 @@ const HISTORY_KEY = ['inv', 'supplier-imports'];
 
 export function SupplierImportPage() {
   const can = useCan();
-  const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
   const invalidateInventory = useInvalidateInventory();
   const canMain = can('inventory.master');
   const canSettle = can('payable.manage');
   const allowed = canMain || canSettle;
-  const { file, preview, busy, setBusy, error, setError, reset, choose: chooseFile, runPreview: previewWith } = useTableImport<SupplierProfileImportPreview>();
+  const { file, preview, busy, error, reset, pending, choose: chooseFile, runPreview: previewWith, apply: write } = useErpTableImport<SupplierProfileImportPreview>({ types: ['erp_import'] });
   const [result, setResult] = useState<SupplierProfileImportResult | null>(null);
   // 已有的每一家选更新（true）还是不更新（false）；换了预览（文件、或对上的那几家的版本变了）就重新选
   const [picked, setPicked] = useState<{ key: string; map: Record<number, boolean> }>({ key: '', map: {} });
-  const pending = useErpPending(['erp_import']);
   const history = useQuery({ queryKey: HISTORY_KEY, queryFn: () => api.get<SupplierProfileImportResult[]>('/api/inventory/supplier-imports'), enabled: allowed });
   if (!allowed) return <Navigate to={SUPPLIER_ARCHIVE_PATH} replace />;
 
@@ -58,12 +55,11 @@ export function SupplierImportPage() {
     await invalidateInventory();
     await qc.invalidateQueries({ queryKey: HISTORY_KEY });
   };
-  const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, encoding: file!.encoding });
   const choose = (f: File | undefined) => {
     setResult(null);
     return chooseFile(f);
   };
-  const runPreview = () => previewWith(() => api.post<SupplierProfileImportPreview>('/api/inventory/supplier-imports/preview', body()));
+  const runPreview = () => previewWith((f) => api.post<SupplierProfileImportPreview>('/api/inventory/supplier-imports/preview', { ...fileBody(f), encoding: f.encoding }));
   const previewKey = preview ? `${preview.fileSha256}|${preview.existing.map((e) => `${e.supplierId}:${e.version}`).join(',')}` : '';
   const choice = picked.key === previewKey ? picked.map : {};
   const setChoice = (next: Record<number, boolean>) => setPicked({ key: previewKey, map: next });
@@ -84,51 +80,29 @@ export function SupplierImportPage() {
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
     if (!file || !preview) return;
-    if (pending.length > 0) return setError('上一次导入结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-    const clientKey = uuid();
-    setBusy('apply');
-    setError(null);
-    try {
-      const r = await sendErpOp<{ import: SupplierProfileImportResult; replayed: boolean }>({
-        key: clientKey,
-        type: 'erp_import',
-        url: '/api/inventory/supplier-imports',
-        body: {
-          ...body(),
-          clientKey,
-          choices: preview.existing.map((e) => ({ supplierId: e.supplierId, version: e.version, update: choice[e.supplierId] === true })),
-          ...(skipRows > 0 ? { skip } : {}),
-        },
-        summary: `供应商（按模板） · ${file.fileName} · 主档 ${preview.mainCount} 行、结算资料 ${preview.settleCount} 行${updates ? ` · 更新已有的 ${updates} 家` : ''}${skipRows ? ` · 有问题的 ${preview.badSuppliers.length} 家不导入` : ''}`,
-        staffName: session.staff.displayName,
-      });
-      await invalidate();
-      toast({ tone: 'success', title: r.replayed ? '这个文件之前已经导入过' : resultTitle(r.import), body: r.import.fileName });
-      reset();
-      setResult(r.import);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '导入结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要改了文件再导入。' });
-        reset();
-      } else if (e instanceof ErpPendingStoreError) setError(`${e.message} 文件较大时也可以拆成几份分批导入。`);
-      else setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    await write<{ import: SupplierProfileImportResult; replayed: boolean }>({
+      type: 'erp_import',
+      url: '/api/inventory/supplier-imports',
+      body: {
+        ...fileBody(file),
+        encoding: file.encoding,
+        choices: preview.existing.map((e) => ({ supplierId: e.supplierId, version: e.version, update: choice[e.supplierId] === true })),
+        ...(skipRows > 0 ? { skip } : {}),
+      },
+      summary: `供应商（按模板） · ${file.fileName} · 主档 ${preview.mainCount} 行、结算资料 ${preview.settleCount} 行${updates ? ` · 更新已有的 ${updates} 家` : ''}${skipRows ? ` · 有问题的 ${preview.badSuppliers.length} 家不导入` : ''}`,
+      ok: async (r) => {
+        await invalidate();
+        toast({ tone: 'success', title: r.replayed ? '这个文件之前已经导入过' : resultTitle(r.import), body: r.import.fileName });
+        setResult(r.import);
+      },
+    });
   };
 
   return (
     <>
       <PageHeader
         dateMode="calendar"
-        title={
-          <span className="flex items-center gap-2.5">
-            <Link to={SUPPLIER_ARCHIVE_PATH} className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回供应商档案">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            按模板导入供应商
-          </span>
-        }
+        title={<BackTitle to={SUPPLIER_ARCHIVE_PATH} back="返回供应商档案" title="按模板导入供应商" />}
         subtitle="档案里已有的，预览里逐家选更新（覆盖）还是不更新（追加）；新的先「待审核」。有问题的供应商会提醒，可以只导入没问题的，或取消导入"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -136,15 +110,7 @@ export function SupplierImportPage() {
           <ErpPendingPanel types={['erp_import']} className="space-y-2" onFound={() => void invalidate()} />
           <section className="space-y-3 rounded-lg border border-line bg-card p-5 shadow-card">
             <div className="flex flex-wrap items-center gap-3">
-              <a
-                href={TEMPLATE_URL}
-                download="供应商入库信息表.xlsx"
-                className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
-                data-testid="supplier-import-template"
-              >
-                <Download className="size-4" />
-                下载模板
-              </a>
+              <SheetLink href={TEMPLATE_URL} download="供应商入库信息表.xlsx" testId="supplier-import-template" />
               <span className="text-[12.5px] text-ink-3">《供应商入库信息表》：供应商主档、结算资料两张录入表，加一张填写说明</span>
             </div>
             <ul className="list-disc space-y-1 pl-5 text-[12.5px] leading-relaxed text-ink-3">
@@ -162,25 +128,9 @@ export function SupplierImportPage() {
               </li>
               <li>CSV 只能放一张表；Excel 按工作表名「供应商主档」「结算资料」读。一份最多 {SUPPLIER_IMPORT_MAX_ROWS} 家。</li>
             </ul>
-            {!canMain && <Notice tone="info" title="你能导入的是结算资料：主档要有「维护物料、供应商、部门档案」的同事导入" />}
+            {!canMain && <Notice tone="info" title="你能导入的是结算资料：主档要有「维护 SKU 与供应商档案」的同事导入" />}
             {!canSettle && <Notice tone="info" title="结算资料要应付岗导入：表里「结算资料」那张空着就行" />}
-            <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
-              <FileUp className="size-5 text-ink-3" aria-hidden />
-              <span className="font-semibold">{file ? `${file.fileName}（${file.encoding}）` : '选择 Excel 或 CSV 文件'}</span>
-              <input
-                type="file"
-                accept=".xlsx,.csv,text/csv"
-                className="sr-only"
-                aria-label="选择导入文件"
-                disabled={busy === 'preview' || busy === 'apply'}
-                onClick={(e) => {
-                  // 取消以后再选同一个文件也要读（不清的话浏览器不报「换了文件」）
-                  e.currentTarget.value = '';
-                }}
-                onChange={(e) => void choose(e.target.files?.[0])}
-                data-testid="supplier-import-file"
-              />
-            </label>
+            <ImportFilePicker file={file} busy={busy} onPick={choose} label="选择导入文件" repick testId="supplier-import-file" />
             {preview && !whole && (
               <ImportProblems
                 title={`有 ${preview.badSuppliers.length} 家供应商有问题，不会导入`}
@@ -226,20 +176,7 @@ export function SupplierImportPage() {
           {preview && <PreviewView p={preview} choice={choice} onChoice={setChoice} />}
           {result && <ResultCard r={result} />}
 
-          <section>
-            <h2 className="mb-2 text-[13px] font-bold text-ink-2">导入记录</h2>
-            {history.isPending ? (
-              <Skeleton className="h-24" />
-            ) : !history.data?.length ? (
-              <EmptyState art="calm" title="还没有按模板导入过供应商" className="rounded-lg border border-dashed border-line-strong py-6" />
-            ) : (
-              <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card shadow-card" data-testid="supplier-import-history">
-                {history.data.map((h) => (
-                  <HistoryRow key={h.id} h={h} />
-                ))}
-              </ul>
-            )}
-          </section>
+          <ImportHistory query={history} empty="还没有按模板导入过供应商" row={(h) => <HistoryRow key={h.id} h={h} />} testId="supplier-import-history" />
         </div>
       </div>
     </>

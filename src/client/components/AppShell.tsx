@@ -81,7 +81,7 @@ export function PageHeader({
         </div>
         {actions}
         {session.hasSyntheticData && session.env !== 'production' && (
-          <span className="hidden shrink-0 rounded-full bg-ember-soft px-2 py-0.5 text-[12px] font-bold whitespace-nowrap text-ember xl:inline" title="合成演示数据">
+          <span className="hidden shrink-0 rounded-full bg-ember-soft px-2 py-0.5 text-[12px] font-bold whitespace-nowrap text-ember-deep xl:inline" title="合成演示数据">
             演示
           </span>
         )}

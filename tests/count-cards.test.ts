@@ -14,6 +14,7 @@ import { allocateCountCards } from '../src/shared/count-cards';
 import { createStaff } from '../src/server/modules/staff';
 import { expireCountCards, importOpeningCountCards } from '../src/server/modules/count-cards';
 import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
+import { frontdeskChecksOk, settlementChecksOk, checkinTag, seqTag, checkoutPreview, postCheckout, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -23,41 +24,32 @@ const item: Record<string, number> = {};
 let foot: CountCardType;
 
 const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) {
-    expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  }
-  const st = (await api(ctx.app, ctx.owner, 'GET', `/api/settlements/${today}`)).body;
-  for (const c of st.checks as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  return st;
+  await frontdeskChecksOk(ctx);
+  return settlementChecksOk(ctx, today);
 };
 const sell = (memberId: number, t: CountCardType, extra: Record<string, unknown> = {}, cookie = ctx.clerk, clientKey = randomUUID()) =>
   api(ctx.app, cookie, 'POST', '/api/count-cards', { clientKey, memberId, typeId: t.id, expectedVersion: t.version, expectedPrice: t.price, method: 'cash', ...extra });
 const cardsOf = async (memberId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/members/${memberId}/count-cards`)).body as CountCard[];
 const enter = async (lines: { itemId: number; quantity: number; price: number }[], memberId?: number) => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male', ...(memberId ? { memberId } : {}) }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id } = await checkinTag(ctx, seqTag('K', ++tagNo), memberId ? { memberId } : {});
   if (lines.length) {
-    const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, {
-      clientKey: randomUUID(),
-      lines: lines.map(({ itemId, quantity }) => ({ itemId, quantity })),
-      expectedTotal: lines.reduce((s, l) => s + l.price * l.quantity, 0),
-    });
-    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    await chargeVisit(
+      ctx,
+      id,
+      lines.map(({ itemId, quantity }) => ({ itemId, quantity })),
+      lines.reduce((s, l) => s + l.price * l.quantity, 0),
+    );
   }
   return id;
 };
-const preview = async (visitId: number) =>
-  (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as {
+const preview = (visitId: number) =>
+  checkoutPreview<{
     totalAmount: number;
     countCards: CheckoutCountCardOption[];
     countCardLines: { id: number; itemId: number | null; ticketTypeId: number | null; name: string; unitPrice: number; quantity: number; amount: number }[];
     memberDiscounts: unknown[];
-  };
-const pay = (visitId: number, total: number, payments: Record<string, unknown>[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [visitId], expectedTotal: total, payments });
+  }>(ctx, [visitId]);
+const pay = (visitId: number, total: number, payments: Record<string, unknown>[]) => postCheckout(ctx, [visitId], total, payments);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -71,9 +63,7 @@ beforeAll(async () => {
     ['次卡足疗', '次卡足疗', 19800],
     ['次卡果盘', '次卡水吧', 3800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
 });
 afterAll(async () => ctx?.close());

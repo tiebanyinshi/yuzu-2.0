@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let memberId: number;
@@ -49,8 +50,7 @@ test('客户部同步指纹', async ({ step }) => {
     const visitId = checkin.body.visits[0].id as number;
     await changed('来访');
     // 挂账：明细多一行、账单金额变
-    const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '指纹合成项目', category: '零售', price: 500 });
-    const itemId = item.body.items.find((i: { name: string }) => i.name === '指纹合成项目').id as number;
+    const itemId = await addItem(ctx, { name: '指纹合成项目', category: '零售', price: 500 });
     const charge = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 2 }], expectedTotal: 1000 });
     expect(charge.status, JSON.stringify(charge.body)).toBe(200);
     await changed('挂账');

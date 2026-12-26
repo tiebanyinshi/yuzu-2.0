@@ -11,7 +11,9 @@ import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { forbidden } from '../lib/errors';
 import { toCsv, CSV_TYPE, attachment } from '../lib/csv';
+import { likeContains } from '../lib/like';
 import { parse } from '../lib/validate';
+import { withInvoiceMarks } from './sales-invoice-sources';
 import { loadSettings } from './settings';
 
 export interface LedgerFilter {
@@ -29,7 +31,7 @@ export interface LedgerFilter {
 }
 
 export async function listLedger(db: Db, f: LedgerFilter): Promise<LedgerRow[]> {
-  const like = f.q ? `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+  const like = f.q ? likeContains(f.q) : null;
   return db<LedgerRow[]>`
     SELECT le.id, le.entry_type, le.doc_no, le.member_id, m.member_no, m.name AS member_name, m.phone AS member_phone,
            le.principal_delta, le.bonus_delta, le.principal_after, le.bonus_after, le.business_date, le.created_at,
@@ -50,6 +52,7 @@ export async function listLedger(db: Db, f: LedgerFilter): Promise<LedgerRow[]> 
              WHEN 'opening' THEN oi.source || ' 期初余额' || CASE WHEN ob.legacy_no <> '' THEN ' · 旧卡号 ' || ob.legacy_no ELSE '' END
              WHEN 'opening_void' THEN '作废期初：' || ob.void_reason
              WHEN 'refund' THEN '储值退回：' || mr.reason
+             WHEN 'refund_settle' THEN '退款结清，剩下的本金转收入：' || mr.reason
              WHEN 'merge_out' THEN '合并到 ' || mt.name || '（' || mt.member_no || '）'
              WHEN 'merge_in' THEN '合并转入：' || ms.name || '（' || ms.member_no || '）'
            END, '') AS summary
@@ -79,6 +82,9 @@ export async function listLedger(db: Db, f: LedgerFilter): Promise<LedgerRow[]> 
     ORDER BY le.id DESC
     ${f.limit ? db`LIMIT ${f.limit}` : db``}`;
 }
+
+/** 充值行补上「已开票 / 未开票」（CZT13），一次查完；给员工看的列表才补 */
+export const withRechargeInvoices = (db: Db, rows: LedgerRow[]): Promise<LedgerRow[]> => withInvoiceMarks(db, 'recharge', rows, (r) => (r.entryType === 'recharge' ? r.rechargeId : null));
 
 const LedgerQuery = z.object({
   date: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD').optional(),
@@ -130,7 +136,7 @@ export function registerLedgerRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/ledger', { preHandler: guard('ledger.readToday') }, async (req) => {
     const query = parse(LedgerQuery, req.query);
     const date = await resolveReadableDate(deps, req, query.date);
-    return listLedger(sql, { ...query, date });
+    return withRechargeInvoices(sql, await listLedger(sql, { ...query, date }));
   });
 
   app.get('/api/ledger/export', { preHandler: guard('ledger.export') }, async (req, reply) => {

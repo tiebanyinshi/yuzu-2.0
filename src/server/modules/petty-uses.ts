@@ -31,18 +31,18 @@ import {
   type PettyUseState,
   type PettyUseSummary,
 } from '@shared/petty-uses';
-import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../db';
+import { readSnapshot, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps } from '../lib/context';
 import { csvReply, toCsv } from '../lib/csv';
 import { checkDateRange, todayIn } from '../lib/dates';
+import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { likeContains } from '../lib/like';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { idParam, parse, positiveCents } from '../lib/validate';
-import { erpOpAbandoned } from './erp-ops';
 import { assertNotFuture, docDateSchema } from './inventory/common';
 
 const LIST_LIMIT = 1000;
@@ -295,66 +295,43 @@ export const lockDeptUses = (tx: Tx, departmentId: number) => tx`SELECT pg_advis
 export async function createPettyUse(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ use: PettyUseDetail; replayed: boolean }> {
   const input = parse(UseInput, raw);
   assertNotFuture(input.useDate, deps.config.timezone);
-  const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const findExisting = async (db: Db) => {
-    const [row] = await db<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.opType !== 'petty_use' || row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的登记，请刷新页面后重新填写');
-    return Number(row.refId);
-  };
-  let useId: number;
-  let replayed = false;
-  try {
-    const r = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const existing = await findExisting(tx);
-      if (existing) return { id: existing, replayed: true };
-      await assertNotFenced(tx, input.clientKey, 'petty_use', erpOpAbandoned);
-      const [applicant] = await tx<{ active: boolean }[]>`SELECT active FROM staff WHERE id = ${input.applicantId}`;
-      if (!applicant?.active) throw unprocessable('APPLICANT_INVALID', '申请人不存在或已停用');
-      const [dept] = await tx<{ active: boolean; name: string }[]>`SELECT active, name FROM departments WHERE id = ${input.departmentId}`;
-      if (!dept?.active) throw unprocessable('DEPARTMENT_INVALID', '部门不存在或已停用');
-      await lockDeptUses(tx, input.departmentId);
-      const summary = await useSummary(tx, deps.config.timezone, input.departmentId);
-      const available = summary.availableCents;
-      if (input.amountCents > available) {
-        throw unprocessable(
-          'PETTY_EXCEEDED',
-          available > 0
-            ? `${dept.name}的备用金可用只有 ¥${formatAmount(available)}，申用 ¥${formatAmount(input.amountCents)} 超了；先报销已用掉的、请财务打款补足`
-            : `${dept.name}的备用金没有可用的了（余额 ¥${formatAmount(summary.balanceCents)}，已占用 ¥${formatAmount(summary.occupiedCents)}）；先报销已用掉的、请财务打款补足`,
-          { availableCents: available },
-        );
-      }
-      const docNo = await nextDocNo(tx, 'petty_use', 'LC', input.useDate);
-      const [row] = await tx<{ id: number }[]>`
+  const op = { key: input.clientKey, type: 'petty_use', requestHash: hashRequest({ ...input, clientKey: undefined }) } as const;
+  const find = (db: Db) => findOp(db, op, { mismatch: '该操作编号已用于另一笔不同的登记，请刷新页面后重新填写' });
+  const { id: useId, replayed } = await submitOnce(deps.sql, { ...op, find, unique: ['idempotency_keys_pkey', 'petty_uses_client_key_key'] }, async (tx) => {
+    const [applicant] = await tx<{ active: boolean }[]>`SELECT active FROM staff WHERE id = ${input.applicantId}`;
+    if (!applicant?.active) throw unprocessable('APPLICANT_INVALID', '申请人不存在或已停用');
+    const [dept] = await tx<{ active: boolean; name: string }[]>`SELECT active, name FROM departments WHERE id = ${input.departmentId}`;
+    if (!dept?.active) throw unprocessable('DEPARTMENT_INVALID', '部门不存在或已停用');
+    await lockDeptUses(tx, input.departmentId);
+    const summary = await useSummary(tx, deps.config.timezone, input.departmentId);
+    const available = summary.availableCents;
+    if (input.amountCents > available) {
+      throw unprocessable(
+        'PETTY_EXCEEDED',
+        available > 0
+          ? `${dept.name}的备用金可用只有 ¥${formatAmount(available)}，申用 ¥${formatAmount(input.amountCents)} 超了；先报销已用掉的、请财务打款补足`
+          : `${dept.name}的备用金没有可用的了（余额 ¥${formatAmount(summary.balanceCents)}，已占用 ¥${formatAmount(summary.occupiedCents)}）；先报销已用掉的、请财务打款补足`,
+        { availableCents: available },
+      );
+    }
+    const docNo = await nextDocNo(tx, 'petty_use', 'LC', input.useDate);
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO petty_uses (doc_no, use_date, department_id, applicant_id, purpose, content, amount_cents, note, client_key, created_by)
         VALUES (${docNo}, ${input.useDate}, ${input.departmentId}, ${input.applicantId}, ${input.purpose}, ${input.content}, ${input.amountCents}, ${input.note},
                 ${input.clientKey}, ${actor.id})
         RETURNING id`;
-      const newId = Number(row!.id);
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'petty_use', ${requestHash}, ${newId}, ${actor.id})`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'petty_use',
-        targetType: 'petty_use',
-        targetId: newId,
-        detail: { action: 'create', docNo, departmentId: input.departmentId, amountCents: input.amountCents, applicantId: input.applicantId, availableBefore: available },
-        ip,
-      });
-      return { id: newId, replayed: false };
+    const newId = Number(row!.id);
+    await saveErpOp(tx, { ...op, staffId: actor.id }, newId);
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'petty_use',
+      targetType: 'petty_use',
+      targetId: newId,
+      detail: { action: 'create', docNo, departmentId: input.departmentId, amountCents: input.amountCents, applicantId: input.applicantId, availableBefore: available },
+      ip,
     });
-    useId = r.id;
-    replayed = r.replayed;
-  } catch (error) {
-    if (isUniqueViolation(error, 'idempotency_keys_pkey') || isUniqueViolation(error, 'petty_uses_client_key_key')) {
-      const existing = await findExisting(deps.sql);
-      if (!existing) throw error;
-      useId = existing;
-      replayed = true;
-    } else throw error;
-  }
+    return newId;
+  });
   return { use: await getPettyUse(deps.sql, useId), replayed };
 }
 
@@ -556,7 +533,7 @@ export async function claimUses(db: Db, claimId: number): Promise<PettyUseBrief[
 
 /** 提交报销时可以选的采购单：已确认或已关闭，按单号、供应商搜，最近的在前 */
 export async function pettyPoOptions(db: Db, q: string): Promise<PettyPoOption[]> {
-  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const like = likeContains(q);
   const rows = await db<(Omit<PettyPoOption, 'id' | 'totalCents'> & { id: number; totalCents: number })[]>`
     SELECT po.id, po.doc_no, coalesce(s.name, '自购 · ' || po.self_channel) AS supplier_name, po.order_date, po.total_cents, po.status, po.backfill
     FROM purchase_orders po LEFT JOIN suppliers s ON s.id = po.supplier_id

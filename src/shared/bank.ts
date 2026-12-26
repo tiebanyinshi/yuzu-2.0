@@ -272,8 +272,16 @@ export interface BankImportPreview {
   header: string[];
   columnMap: ColumnMap;
   problem: string | null;
+  /** 认出的流水，最多带回前 200 条（给页面看个样子）；一共几条看 lineCount，不数这一项 */
   lines: ParsedStatementLine[];
+  /** 认不出的行，最多带回前 50 行；一共几行看 problemCount */
   problems: { row: number; message: string }[];
+  /** 认出的流水一共几条 */
+  lineCount: number;
+  /** 导入会新记几条：去掉已经在库里的、这份文件里自己重复的（和导入时是同一个算法） */
+  newCount: number;
+  /** 认不出的一共几行 */
+  problemCount: number;
   /** 已经在库里的（按去重键） */
   duplicates: number;
   alreadyImported: boolean;

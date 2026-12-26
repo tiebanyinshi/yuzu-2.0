@@ -1,7 +1,7 @@
 // 8.1.9 ERP 供应链（docs/ERP_V819.md）的浏览器验收：
 //   ① 备用金申用（8.1.42 起零采备用金并进备用金，docs/V8142_PETTY.md）：店主给部门打备用金 → 采购经办在这个部门的备用金上申用、
 //      提交报销（未补单）→ 店主在「费用报销」按这笔申用登记报销（钱从备用金来）→ 临时负责人审批（8.2.12 B1）→ 报销单确认后这笔是「已报销」；
-//   ② 库管入库：物资经办在库存页点「库管入库」，不选采购单，直接选物料、填数量（店主 2026-12-13：登记收货不出现价格，按物料参考价入账），
+//   ② 库管入库：物资经办在库存页点「库管入库」，不选采购单，直接选物料、填数量（单价照票据填，空着按参考价），
 //      确认入库，单据上标「库管入库」；
 //   （8.1.9 的③「导入入库台账」8.1.20 起换成出入库台账，用例在 e2e/erp-8120.spec.ts。）
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan、采购 zhouyi、物资 lixiao，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；
@@ -116,7 +116,7 @@ test.describe('8.1.9 ERP 供应链', () => {
     await buyerCtx.close();
   });
 
-  test('库管入库：不选采购单，直接选物料、填数量，页面上没有单价，确认入库', async ({ page }) => {
+  test('库管入库：不选采购单，直接选物料、填数量，单价空着按参考价，确认入库', async ({ page }) => {
     await login(page, 'lixiao');
     await page.goto('/inventory');
     await page.getByTestId('inv-direct-new').click();
@@ -127,9 +127,8 @@ test.describe('8.1.9 ERP 供应链', () => {
     await page.getByLabel('添加物料').fill('抽纸');
     await page.keyboard.press('Enter');
     await page.keyboard.type('3');
-    // 登记收货不出现价格（店主 2026-12-13，docs/ERP_SUPPLY_1209.md 第 22 节）：没有单价、金额，也没有「确认货款」
-    await expect(page.getByLabel(/^单价（元\//)).toHaveCount(0);
-    await expect(page.getByText('确认货款')).toHaveCount(0);
+    // 库管照票据填价（店主 2026-12-25，docs/DEPT_ASSETS.md 第 6 节）；这里空着，按参考价
+    await expect(page.getByLabel(/^单价（元\//)).toHaveAttribute('placeholder', /^参考 /);
     // 验收拍照（8.3.13 FR-07）：演示库默认确认收货至少 1 张
     await addReceiptPhoto(page);
     await page.getByRole('button', { name: /确认收货/ }).click();

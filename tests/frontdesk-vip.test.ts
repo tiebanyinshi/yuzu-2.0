@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { parseHandTagCsv } from '../src/shared/hand-tag-import';
+import { MAX_GRANT_TAGS } from '../src/client/features/frontline/issueDeskModel';
 import { createStaff } from '../src/server/modules/staff';
 import { api, consumeBody, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
 
@@ -257,6 +258,15 @@ describe('当场授权（开关开启）', () => {
       expect(locked.status).toBe(429);
       const loginTry = await ctx.app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'locked_mgr', password: PASSWORD } });
       expect(loginTry.statusCode).toBe(429);
+    });
+
+    // 发卡台在请经理授权以前就拦下超过 12 张的（FQ3，IssueDeskPage 的 tooMany）：页面写的数和授权接口收的数要是同一个
+    await step('一次最多授权 12 张柜：页面在请经理以前拦的数（MAX_GRANT_TAGS）和授权接口一样', async () => {
+      const tags = (n: number) => Array.from({ length: n }, (_, i) => ({ code: `Z${100 + i}`, memberId: null }));
+      const over = await authorize(ctx.clerk, tags(MAX_GRANT_TAGS + 1));
+      expect(over.status).toBe(400);
+      expect(over.body.error.message).toContain(`一次最多授权 ${MAX_GRANT_TAGS} 张柜`);
+      expect((await authorize(ctx.clerk, tags(MAX_GRANT_TAGS))).status).toBe(200);
     });
 
     await step('值班经理授权散客用 VIP 柜：开牌成功并记下授权人；授权只能用一次', async () => {

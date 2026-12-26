@@ -7,7 +7,8 @@ import { DEFAULT_PURCHASE_RULES, PURCHASE_CHANNELS } from '../src/shared/purchas
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim, milli as q } from './helpers';
+import { postClaim, postAdvance } from './erp-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -19,7 +20,6 @@ let coster: string; // 成本核算（登记报销）
 let costerId: number;
 let approver: string; // 负责人
 let deptA: number;
-const q = (n: number) => Math.round(n * 1000);
 
 const supplier = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/suppliers?all=1')).body.find((s: { code: string }) => s.code === code);
 const material = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/materials?all=1')).body.find((m: { code: string }) => m.code === code);
@@ -39,15 +39,10 @@ const claim = async (body: Record<string, unknown> = {}) =>
   confirmSmallClaim(
     ctx.app,
     ctx.owner,
-    await api(ctx.app, coster, 'POST', '/api/erp/expenses', {
-      clientKey: randomUUID(),
+    await postClaim(ctx, coster, {
       expenseDate: today,
       departmentId: deptA,
       handlerId: costerId,
-      purpose: '办公',
-      paySource: 'company',
-      invoiceType: 'receipt',
-      taxRateBp: 0,
       lines: [{ name: '打印纸', category: 'office', unit: '包', boughtMilli: q(2), receivedMilli: q(2), amountCents: 6_000 }],
       ...body,
     }),
@@ -72,8 +67,8 @@ afterAll(async () => ctx.close());
 
 test('① 采购途径（E1）', async ({ step }) => {
   await step('规则：途径固定三类（网购、自采、供应商），改不了、加不了；其余规则只改提交的字段；没有「维护采购规则」的不能改（8.0.1，CG01、CG08）', async () => {
-    // 提需核库（8.1.10）在用例基线里关着（tests/helpers.ts），别的都是默认
-    const baseline = { ...DEFAULT_PURCHASE_RULES, stockCheckEnabled: false };
+    // 提需核库（8.1.10）、申购留货与免审批天数（部门资产 E 线）在用例基线里关着（tests/helpers.ts），别的都是默认
+    const baseline = { ...DEFAULT_PURCHASE_RULES, stockCheckEnabled: false, stockHoldEnabled: false, approvalFreeDays: 0 };
     expect(await rules()).toEqual(baseline);
     expect((await rules()).channels).toEqual(PURCHASE_CHANNELS);
     expect((await api(ctx.app, coster, 'GET', '/api/inventory/purchase-rules')).status).toBe(200);
@@ -213,18 +208,7 @@ describe('② 采购单一键转报销（E2）', () => {
     const mat = await material('M016');
     // 采购经办的档案部门 = 采购部；他在采购部有两笔没平的打款，最早的那笔被带出
     await ctx.sql`UPDATE staff SET department_id = ${deptA} WHERE id = ${buyerId}`;
-    const adv = async (advanceDate: string) =>
-      (
-        await api(ctx.app, coster, 'POST', '/api/erp/petty/advances', {
-          clientKey: randomUUID(),
-          departmentId: deptA,
-          handlerId: buyerId,
-          advanceDate,
-          amountCents: 200_000,
-          method: 'wechat',
-          evidence: '转账尾号 0002',
-        })
-      ).body.advance;
+    const adv = async (advanceDate: string) => (await postAdvance(ctx, coster, { departmentId: deptA, handlerId: buyerId, advanceDate, amountCents: 200_000, evidence: '转账尾号 0002' })).body.advance;
     const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
     const older = await adv(yesterday);
     await adv(today);
@@ -323,17 +307,7 @@ describe('③ 部门备用金台账（E3）', () => {
     expect((await api(ctx.app, coster, 'PUT', `/api/erp/petty/accounts/${deptB}`, { custodianId: costerId, limitCents: 0, version: 1 })).status).toBe(400);
 
     const advance = async (advanceDate: string, amountCents: number) =>
-      (
-        await api(ctx.app, coster, 'POST', '/api/erp/petty/advances', {
-          clientKey: randomUUID(),
-          departmentId: deptB,
-          handlerId: costerId,
-          advanceDate,
-          amountCents,
-          method: 'cash',
-          evidence: '现金当面点清',
-        })
-      ).body.advance;
+      (await postAdvance(ctx, coster, { departmentId: deptB, handlerId: costerId, advanceDate, amountCents, method: 'cash', evidence: '现金当面点清' })).body.advance;
     const old = await advance(daysAgo(3), 30_000);
     const a1 = await advance(today, 200_000);
     const pettyClaim = (advanceId: number, amountCents: number, body: Record<string, unknown> = {}) =>

@@ -23,8 +23,8 @@ import {
   type OrgOverview,
   type OrgStaffHit,
 } from '@shared/oa';
-import { CUSTOM_DEFAULTS, customPositionTitle, isCustomDepartment, isTopAccount, ORG_DEPARTMENTS, setCustomDepartmentNames, type PositionKey } from '@shared/positions';
-import { isForeignKeyViolation, isUniqueViolation, type Db, type Tx } from '../../db';
+import { CUSTOM_DEFAULTS, customPositionTitle, isCustomDepartment, isTopAccount, ORG_DEPARTMENTS, setCustomDepartmentNames } from '@shared/positions';
+import { isForeignKeyViolation, type Db, type Tx } from '../../db';
 import { maskPhone } from '@shared/labels';
 import { can, type Duty, type Role } from '@shared/permissions';
 import { guardAny } from '../../auth/guard';
@@ -33,12 +33,12 @@ import { destroyStaffSessions } from '../../auth/session';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { likeContains } from '../../lib/like';
 import { currentStoreId, DEFAULT_STORE_ID, inRowStore } from '../../lib/store-context';
 import { dateSchema, idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { onDuplicate } from '../../lib/duplicate';
 import { allowedStores } from '../stores';
 import { applyLoginPhone } from '../staff';
 
@@ -152,27 +152,11 @@ export function storeCond(db: Db, scope: OrgScope) {
     AND (EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) OR ${DEFAULT_STORE_ID}::bigint = ANY(${scope.stores}::bigint[])))`;
 }
 
-interface EmployeeRow {
-  staffId: number;
-  username: string;
-  name: string;
-  position: PositionKey | null;
-  active: boolean;
-  createdAt: Date;
-  empNo: string | null;
-  phone: string | null;
-  hireDate: string | null;
-  leaveDate: string | null;
-  status: EmploymentStatus | null;
-  version: number | null;
-  jobTitleId: number | null;
-  jobTitleName: string | null;
-  grade: string | null;
-}
+type EmployeeRow = Omit<EmployeeProfile, 'department' | 'status' | 'version'> & { status: EmploymentStatus | null; version: number | null };
 
 async function employeeRows(db: Db): Promise<EmployeeRow[]> {
   return db<EmployeeRow[]>`
-    SELECT s.id AS staff_id, s.username, s.display_name AS name, s.position, s.active, s.created_at,
+    SELECT s.id AS staff_id, s.username, s.display_name AS name, s.position, s.active,
            p.emp_no, p.phone, p.hire_date::text AS hire_date, p.leave_date::text AS leave_date, p.status, p.version,
            p.job_title_id, j.name AS job_title_name, p.grade
     FROM staff s LEFT JOIN staff_profiles p ON p.staff_id = s.id LEFT JOIN oa_job_titles j ON j.id = p.job_title_id
@@ -180,23 +164,7 @@ async function employeeRows(db: Db): Promise<EmployeeRow[]> {
     ORDER BY s.id`;
 }
 
-const toProfile = (r: EmployeeRow): EmployeeProfile => ({
-  staffId: r.staffId,
-  username: r.username,
-  name: r.name,
-  position: r.position,
-  department: departmentOfPosition(r.position),
-  active: r.active,
-  empNo: r.empNo,
-  phone: r.phone,
-  hireDate: r.hireDate,
-  leaveDate: r.leaveDate,
-  status: r.status ?? 'active',
-  version: r.version ?? 0,
-  jobTitleId: r.jobTitleId === null ? null : Number(r.jobTitleId),
-  jobTitleName: r.jobTitleName,
-  grade: r.grade,
-});
+const toProfile = (r: EmployeeRow): EmployeeProfile => ({ ...r, department: departmentOfPosition(r.position), status: r.status ?? 'active', version: r.version ?? 0 });
 
 /** 在职：账号启用、档案不是离职 */
 const isOnDuty = (e: EmployeeProfile) => e.active && e.status === 'active';
@@ -251,12 +219,11 @@ function assertVersion(profile: { version: number } | null, version: number) {
   if ((profile?.version ?? 0) !== version) throw conflict('VERSION_CONFLICT', '这份档案刚被别人改过，请刷新后再改');
 }
 
-function translateUnique(error: unknown): never {
-  if (isUniqueViolation(error, 'staff_profiles_emp_no_key')) throw conflict('EMP_NO_EXISTS', '这个工号已经有人用了');
-  if (isUniqueViolation(error, 'staff_profiles_phone_key')) throw conflict('PHONE_EXISTS', '这个手机号已经是另一位在职员工的');
-  if (isUniqueViolation(error, 'staff_username_key')) throw conflict('PHONE_EXISTS', '这个手机号已经是另一个账号的登录账号');
-  throw error;
-}
+const profileTaken = onDuplicate({
+  staff_profiles_emp_no_key: () => conflict('EMP_NO_EXISTS', '这个工号已经有人用了'),
+  staff_profiles_phone_key: () => conflict('PHONE_EXISTS', '这个手机号已经是另一位在职员工的'),
+  staff_username_key: () => conflict('PHONE_EXISTS', '这个手机号已经是另一个账号的登录账号'),
+});
 
 type DeptRow = { key: string; name: string; parentKey: string | null; headStaffId: number | null; version: number };
 
@@ -353,13 +320,9 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
     const requestHash = hashRequest({ op: 'oa_org_layout', items: input.items, versions: input.versions });
     await sql.begin(async (tx) => {
       // 同一个编号排队：原样重提返回现在的组织架构、不再改；内容不同拒绝；确认作废过的拒绝（晚到的原请求不生效）
-      await lockOpKey(tx, input.clientKey);
-      const [done] = await tx<{ opType: string; requestHash: string }[]>`SELECT op_type, request_hash FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (done) {
-        if (done.opType !== 'oa_org_layout' || done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一次操作，请刷新页面后重新调整');
-        return;
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_org_layout', erpOpAbandoned);
+      const op = { key: input.clientKey, type: 'oa_org_layout', requestHash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '这个操作编号已用于另一次操作，请刷新页面后重新调整' });
+      if (done !== null) return;
       const rows = await lockDepartments(tx);
       const sorts = new Map((await tx<{ key: string; sort: number }[]>`SELECT key, sort FROM org_departments`).map((r) => [r.key, Number(r.sort)]));
       const keys = input.items.map((i) => i.key);
@@ -384,7 +347,7 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
         await tx`UPDATE org_departments SET parent_key = ${x.parentKey}, sort = ${x.sort}, version = version + 1 WHERE key = ${x.key}`;
       }
       const moved = changed.filter((x) => x.row.parentKey !== x.parentKey);
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_org_layout', ${requestHash}, ${changed.length}, ${req.actor.id})`;
+      await saveErpOp(tx, op, changed.length);
       if (changed.length) {
         const name = (k: string | null) => (k ? (before.get(k)?.name ?? k) : '最上层');
         await writeAudit(tx, {
@@ -414,18 +377,15 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
     let id = 0;
     let replayed = false;
     await sql.begin(async (tx) => {
-      await lockOpKey(tx, input.clientKey);
-      const [done] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-        SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (done) {
-        if (done.opType !== 'oa_org_dept_create' || done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一次操作，请刷新页面后重新填写');
-        const [d] = await tx<{ key: string }[]>`SELECT key FROM org_departments WHERE id = ${done.refId}`;
+      const op = { key: input.clientKey, type: 'oa_org_dept_create', requestHash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '这个操作编号已用于另一次操作，请刷新页面后重新填写' });
+      if (done !== null) {
+        const [d] = await tx<{ key: string }[]>`SELECT key FROM org_departments WHERE id = ${done}`;
         key = d?.key ?? null;
-        id = Number(done.refId);
+        id = done;
         replayed = true;
         return;
       }
-      await assertNotFenced(tx, input.clientKey, 'oa_org_dept_create', erpOpAbandoned);
       await lockHead(tx, input.headStaffId);
       const rows = await lockDepartments(tx);
       if (input.parentKey && !rows.some((r) => r.key === input.parentKey)) throw unprocessable('PARENT_INVALID', '上级部门不存在');
@@ -446,7 +406,7 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
         ip: req.ip,
       });
       id = Number(created!.id);
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_org_dept_create', ${requestHash}, ${id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, id);
     });
     reply.code(201);
     // id：新部门的数字编号（结果待确认的「按原内容重新提交」拿它认结果）；key：部门键（部门后来删了为空）
@@ -511,8 +471,8 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
   app.put('/api/oa/employees/:id/profile', { preHandler: canManage }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(ProfileInput, req.body);
-    try {
-      await sql.begin(async (tx) => {
+    await sql
+      .begin(async (tx) => {
         const profile = await lockEmployee(tx, id, req.actor);
         assertVersion(profile, input.version);
         // 手机号就是登录账号的（8.2.41）：登录账号跟着改成新手机号；别的账号的登录账号已经是这个号的拒绝
@@ -538,10 +498,8 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
           detail: { empNo: input.empNo, phone: input.phone === null ? null : maskPhone(input.phone), hireDate: input.hireDate, jobTitleId: input.jobTitleId, grade },
           ip: req.ip,
         });
-      });
-    } catch (error) {
-      translateUnique(error);
-    }
+      })
+      .catch(profileTaken);
     return loadOrg(sql);
   });
 
@@ -619,8 +577,8 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/oa/employees/:id/rehire', { preHandler: canManage }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(RehireInput, req.body);
-    try {
-      await sql.begin(async (tx) => {
+    await sql
+      .begin(async (tx) => {
         await lockOwners(tx);
         const profile = await lockEmployee(tx, id, req.actor);
         assertVersion(profile, input.version);
@@ -628,10 +586,8 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
         await tx`UPDATE staff_profiles SET status = 'active', leave_date = NULL, version = version + 1, updated_at = now(), updated_by = ${req.actor.id} WHERE staff_id = ${id}`;
         await tx`UPDATE staff SET active = true, updated_at = now() WHERE id = ${id}`;
         await writeAudit(tx, { staffId: req.actor.id, action: 'employee_rehired', targetType: 'staff', targetId: id, ip: req.ip });
-      });
-    } catch (error) {
-      translateUnique(error);
-    }
+      })
+      .catch(profileTaken);
     return loadOrg(sql);
   });
 }

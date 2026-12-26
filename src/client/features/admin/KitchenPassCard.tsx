@@ -9,12 +9,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { DEVICE_ERROR_LABELS, DEVICE_STATUS_LABELS, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
 import type { DiningAdmin, KitchenPassConfig } from '@shared/dining';
 import { KITCHEN_AREA_OTHER, KITCHEN_AREA_OTHER_LABEL, KITCHEN_PASS_MODE_LABELS, KITCHEN_PASS_MODES, type KitchenPassMode, type KitchenPrinterOption } from '@shared/kitchen-print';
-import { ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { createLocalOps, type LocalOp } from '../../lib/localOps';
-import { useSession } from '../../lib/session';
+import { ApiError } from '../../lib/api';
+import { createLocalOps } from '../../lib/localOps';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, SectionTitle, Segmented, Select } from '../../components/ui';
+import { optionList } from './formParts';
+import { PendingResend, useLocalOpSave } from './localOpSave';
 
 /** 出单打印机现在怎样：已停用 / 缺纸 / 离线 / 在线 */
 export function printerStateText(p: { enabled: boolean; status: DeviceStatus | null | undefined; statusCode: DeviceErrorCode | null | undefined }): { text: string; ok: boolean } {
@@ -84,13 +85,22 @@ const draftOf = (p: KitchenPassConfig): Draft => ({
 export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmin; queryKey: readonly unknown[]; editable: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const me = useSession().staff.id;
-  // 本人没收到结果的保存（同一台电脑换人登录的不列）
-  const pending = passOps.useOps().filter((op) => op.staffId === me);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [resending, setResending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const saving = useLocalOpSave<DiningAdmin>(passOps, {
+    unsure: { title: '这次保存还不确定存上没有', body: '已记在这台电脑上：在「传菜单」里按原内容重提核对。' },
+    refused: '这次没存上',
+    onSaved: (next, body) => {
+      qc.setQueryData(queryKey, next);
+      setDraft(null);
+      toast({ tone: 'success', title: `传菜方案已保存：${isPassBody(body) ? KITCHEN_PASS_MODE_LABELS[body.mode] : ''}`, body: '之后下的单照新方案出；已经下的单照旧。' });
+    },
+    // 别人先存了：换成最新的方案再改（不拿这份草稿去盖别人的）
+    onRefused: (e) => {
+      if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') setDraft(null);
+      void qc.invalidateQueries({ queryKey });
+    },
+  });
+  const { pending, busy, resending, error } = saving;
   const pass = data.pass;
   if (!pass) return null;
   const saved = draftOf(pass);
@@ -125,20 +135,7 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
     set({ [map]: next });
   };
 
-  const applySaved = (next: DiningAdmin, mode: KitchenPassMode) => {
-    qc.setQueryData(queryKey, next);
-    setDraft(null);
-    toast({ tone: 'success', title: `传菜方案已保存：${KITCHEN_PASS_MODE_LABELS[mode]}`, body: '之后下的单照新方案出；已经下的单照旧。' });
-  };
-  // 别人先存了：换成最新的方案再改（不拿这份草稿去盖别人的）
-  const refresh = (e: unknown) => {
-    if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') setDraft(null);
-    void qc.invalidateQueries({ queryKey });
-  };
-
-  const save = async () => {
-    setBusy(true);
-    setError(null);
+  const save = () => {
     const clientKey = uuid();
     const body: PassBody = {
       clientKey,
@@ -150,32 +147,7 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
         .map(([id, deviceId]) => ({ stationId: Number(id), deviceId })),
       areaPrinters: Object.entries(cur.area).map(([area, deviceId]) => ({ area, deviceId })),
     };
-    try {
-      applySaved(await passOps.send<DiningAdmin>({ key: clientKey, method: 'PUT', url: PASS_URL, body, summary: passSummary(body), staffId: me }), body.mode);
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '这次保存还不确定存上没有', body: '已记在这台电脑上：在「传菜单」里按原内容重提核对。' });
-        return;
-      }
-      setError(errorMessage(e));
-      refresh(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const resend = async (op: LocalOp) => {
-    setResending(op.key);
-    setError(null);
-    try {
-      applySaved(await passOps.send<DiningAdmin>(op), isPassBody(op.body) ? op.body.mode : cur.mode);
-    } catch (e) {
-      const unsure = e instanceof UncertainError;
-      toast({ tone: unsure ? 'info' : 'error', title: unsure ? '还是没收到结果，稍后再重提' : '这次没存上', body: errorMessage(e) });
-      if (!unsure) refresh(e);
-    } finally {
-      setResending(null);
-    }
+    return saving.send({ key: clientKey, method: 'PUT', url: PASS_URL, body, summary: passSummary(body) });
   };
 
   const printerSelect = (map: 'pass' | 'area', key: string, label: string) => {
@@ -196,11 +168,7 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
           data-testid={`dining-pass-${map}-${key || 'other'}`}
         >
           <option value="">不出</option>
-          {printers.map((p) => (
-            <option key={p.id} value={p.id}>
-              {printerOptionText(p)}
-            </option>
-          ))}
+          {optionList(printers, (p) => [p.id, printerOptionText(p)])}
         </Select>
       </li>
     );
@@ -247,23 +215,7 @@ export function KitchenPassCard({ data, queryKey, editable }: { data: DiningAdmi
           要出纸单，在「门店基本规则」里把打印方式改成网口打印。
         </Notice>
       )}
-      {pending.length > 0 && (
-        <Notice tone="warning" title="上次保存没收到结果" className="mt-3" data-testid="dining-pass-pending">
-          <p>网络断了或超时，不知道存上没有：点「按原内容重提」核对，存上了的按存好了算；核对完以前不能另外再存。</p>
-          <ul className="mt-1.5 space-y-1.5">
-            {pending.map((op) => (
-              <li key={op.key} className="flex flex-wrap items-center gap-2 text-[13px]">
-                <span className="min-w-0 flex-1" data-testid="dining-pass-pending-detail">
-                  {describe(op.body)}
-                </span>
-                <Button size="sm" variant="secondary" loading={resending === op.key} disabled={resending !== null} onClick={() => void resend(op)} data-testid="dining-pass-resend">
-                  按原内容重提
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </Notice>
-      )}
+      <PendingResend save={saving} describe={(op) => describe(op.body)} testId="dining-pass" detailTestId="dining-pass-pending-detail" />
       {error && <Notice tone="error" title={error} className="mt-3" />}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
         {pass.updatedAt && (

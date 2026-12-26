@@ -3,8 +3,6 @@
 
 import {
   CONTRACT_EFFECTIVE,
-  type ChangeKind,
-  type ChangeStatus,
   type ChangeView,
   type ContractCategory,
   type ContractCheckResult,
@@ -20,12 +18,11 @@ import {
   type ReviewItem,
   type ReviewView,
   type RevisionView,
-  type SealStatus,
-  type SealType,
   type SealView,
 } from '@shared/contracts';
 import type { Db } from '../../db';
 import { notFound, unprocessable } from '../../lib/errors';
+import { checkItem } from '../../lib/self-check';
 import { approvalBrief, approvalBriefById } from '../approvals/engine';
 import { readContent } from './content';
 import { loadSettings } from '../settings';
@@ -35,33 +32,13 @@ export const PO_ORDERED_STATUSES = ['submitted', 'approved', 'closed'] as const;
 
 export const contractFileUrl = (fileId: number) => `/api/erp/contracts/files/${fileId}`;
 
-interface HeaderRow {
-  id: number;
-  entityId: number;
-  entityName: string;
-  contractNo: string;
-  category: ContractCategory;
-  title: string;
-  counterparty: string;
-  supplierId: number | null;
-  supplierName: string | null;
-  departmentId: number | null;
-  departmentName: string | null;
-  handlerId: number;
-  handlerName: string;
-  status: ContractStatus;
-  startDate: string | null;
-  endDate: string | null;
-  totalCents: number;
-  currentVersion: number;
-  currentRevisionId: number | null;
-  daysLeft: number | null;
-  renewalId: number | null;
-  renewalNo: string | null;
-  renewalStatus: ContractStatus | null;
-  openChangeNo: string | null;
-  updatedAt: string;
-}
+type HeaderRow = Omit<ContractSummary, 'renewal'> &
+  Pick<ContractDetail, 'supplierName' | 'departmentId' | 'handlerId'> & {
+    currentRevisionId: number | null;
+    renewalId: number | null;
+    renewalNo: string | null;
+    renewalStatus: ContractStatus | null;
+  };
 
 const headerSelect = (db: Db, today: string) => db`
   SELECT c.id, c.contract_no, c.category, c.title, c.counterparty, c.supplier_id, s.name AS supplier_name,
@@ -133,20 +110,10 @@ async function linesOf(db: Db, revisionIds: number[]): Promise<Map<number, Contr
     SELECT l.revision_id, l.line_no, l.material_id, m.name AS material_name, l.item_name, l.spec, l.unit, l.price_cents, l.tax_rate_bp, l.qty_milli
     FROM contract_lines l LEFT JOIN materials m ON m.id = l.material_id
     WHERE l.revision_id IN ${db(revisionIds)} ORDER BY l.revision_id, l.line_no`;
-  for (const r of rows) {
-    const list = out.get(Number(r.revisionId)) ?? [];
-    list.push({
-      lineNo: r.lineNo,
-      materialId: r.materialId === null ? null : Number(r.materialId),
-      materialName: r.materialName,
-      itemName: r.itemName,
-      spec: r.spec,
-      unit: r.unit,
-      priceCents: Number(r.priceCents),
-      taxRateBp: r.taxRateBp,
-      qtyMilli: r.qtyMilli === null ? null : Number(r.qtyMilli),
-    });
-    out.set(Number(r.revisionId), list);
+  for (const { revisionId, ...line } of rows) {
+    const list = out.get(revisionId) ?? [];
+    list.push(line);
+    out.set(revisionId, list);
   }
   return out;
 }
@@ -212,53 +179,20 @@ export async function revisionsOf(db: Db, contractId: number): Promise<RevisionV
 }
 
 async function sealsOf(db: Db, contractId: number): Promise<SealView[]> {
-  const rows = await db<
-    {
-      id: number;
-      sealNo: string;
-      sealType: SealType;
-      copies: number;
-      operatorId: number;
-      operatorName: string;
-      sealDate: string;
-      purpose: string;
-      status: SealStatus;
-      version: number;
-      createdByName: string;
-      createdAt: string;
-    }[]
-  >`
+  const rows = await db<Omit<SealView, 'approval'>[]>`
     SELECT s.id, s.seal_no, s.seal_type, s.copies, s.operator_id, o.display_name AS operator_name, s.seal_date, s.purpose, s.status, s.version,
            c.display_name AS created_by_name, s.created_at
     FROM contract_seals s JOIN staff o ON o.id = s.operator_id JOIN staff c ON c.id = s.created_by
     WHERE s.contract_id = ${contractId} ORDER BY s.id DESC`;
   const out: SealView[] = [];
   for (const r of rows) {
-    out.push({ ...r, id: Number(r.id), operatorId: Number(r.operatorId), approval: await approvalBrief(db, 'contract_seal', Number(r.id)) });
+    out.push({ ...r, approval: await approvalBrief(db, 'contract_seal', Number(r.id)) });
   }
   return out;
 }
 
 async function changesOf(db: Db, contractId: number): Promise<ChangeView[]> {
-  const rows = await db<
-    {
-      id: number;
-      changeNo: string;
-      baseVersion: number;
-      kinds: ChangeKind[];
-      reason: string;
-      draft: unknown;
-      totalCents: number;
-      baseTotalCents: number | null;
-      deltaCents: number;
-      status: ChangeStatus;
-      version: number;
-      resultVersion: number | null;
-      closedReason: string | null;
-      createdByName: string;
-      createdAt: string;
-    }[]
-  >`
+  const rows = await db<(Omit<ChangeView, 'approval' | 'draft' | 'baseTotalCents'> & { draft: unknown; baseTotalCents: number | null })[]>`
     SELECT x.id, x.change_no, x.base_version, x.kinds, x.reason, x.draft, x.total_cents, x.delta_cents, x.status, x.version, x.result_version,
            x.closed_reason, c.display_name AS created_by_name, x.created_at,
            (SELECT (r.content->>'totalCents')::bigint FROM contract_versions v JOIN contract_revisions r ON r.id = v.revision_id
@@ -269,11 +203,8 @@ async function changesOf(db: Db, contractId: number): Promise<ChangeView[]> {
   for (const r of rows) {
     out.push({
       ...r,
-      id: Number(r.id),
       draft: readContent(r.draft),
-      totalCents: Number(r.totalCents),
       baseTotalCents: r.baseTotalCents === null ? Number(r.totalCents) : Number(r.baseTotalCents),
-      deltaCents: Number(r.deltaCents),
       approval: await approvalBrief(db, 'contract_change', Number(r.id)),
     });
   }
@@ -295,33 +226,20 @@ async function filesOf(db: Db, contractId: number): Promise<ContractFileView[]> 
 }
 
 async function posOf(db: Db, contractId: number): Promise<ContractPoView[]> {
-  const rows = await db<{ id: number; docNo: string; status: string; totalCents: number; contractNote: string; createdAt: string }[]>`
+  return db<ContractPoView[]>`
     SELECT id, doc_no, status, total_cents, contract_note, created_at FROM purchase_orders
     WHERE contract_id = ${contractId} ORDER BY id DESC LIMIT 100`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), totalCents: Number(r.totalCents) }));
 }
 
 /** 详情：没生效前的内容取草稿，生效以后取生效的那一版（含单价表） */
 export async function getContract(db: Db, today: string, contractId: number): Promise<ContractDetail> {
   const [h] = await db<
-    (HeaderRow & {
-      draft: unknown;
-      version: number;
-      renewalOf: number | null;
-      renewalOfNo: string | null;
-      signedOn: string | null;
-      ourSignatory: string | null;
-      theirSignatory: string | null;
-      signedByName: string | null;
-      archiveNo: string | null;
-      archiveLocation: string | null;
-      archivedAt: string | null;
-      closedReason: string | null;
-      closedOn: string | null;
-      closedByName: string | null;
-      createdByName: string;
-      createdAt: string;
-    })[]
+    (HeaderRow &
+      Omit<ContractDetail, keyof HeaderRow | 'renewal' | 'renewalOf' | 'content' | 'approval' | 'revisions' | 'seals' | 'changes' | 'files' | 'purchaseOrders'> & {
+        draft: unknown;
+        renewalOf: number | null;
+        renewalOfNo: string | null;
+      })[]
   >`
     SELECT x.*, c.draft, c.version, c.renewal_of, ro.contract_no AS renewal_of_no, c.signed_on, c.our_signatory, c.their_signatory,
            sb.display_name AS signed_by_name, c.archive_no, c.archive_location, c.archived_at, c.closed_reason, c.closed_on,
@@ -502,14 +420,7 @@ export async function contractChecks(db: Db): Promise<{ key: string; label: stri
     ...legal.map((l) => `${l.docNo} 审批通过了但法务那一级没有审查清单的结论`),
     ...archived.map((a) => `${a.contractNo} 归档过但没有生效的用印登记或扫描件`),
   ];
-  return [
-    {
-      key: 'contracts',
-      label: '合同：生效的版本、法务审查清单、归档的用印与扫描件一致',
-      ok: bad.length === 0,
-      detail: bad.length ? bad.join('；') : '一致',
-    },
-  ];
+  return [checkItem('contracts', '合同：生效的版本、法务审查清单、归档的用印与扫描件一致', bad, String, '一致', '；')];
 }
 
 /** 采购单挂的合同与按单价表核对的结果（采购单详情、审批中心的要点、提交时的核对共用；只读） */

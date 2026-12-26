@@ -1,0 +1,14 @@
+-- yuzu:no-transaction
+-- 校验 1087_guest_massage_devices.sql 的外键与 CHECK（新表，没有旧行）。回滚见 docs/rollback/1088_guest_massage_devices_validate.down.sql。
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_store_id_fkey;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_space_id_fkey;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_bound_by_fkey;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_ended_by_fkey;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_mode_chk;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_status_chk;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_key_hash_chk;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_pair_code_chk;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_pair_chk;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_bind_chk;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_end_chk;
+ALTER TABLE guest_massage_devices VALIDATE CONSTRAINT guest_massage_devices_text_chk;

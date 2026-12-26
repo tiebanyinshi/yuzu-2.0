@@ -5,11 +5,10 @@ import { test } from './steps';
 import { runAutoReplenish } from '../src/server/modules/inventory/auto-replenish';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
-const q = (n: number) => Math.round(n * 1000);
 const supplier: Record<string, number> = {};
 const mat: Record<string, number> = {};
 /** 门店时区（Asia/Shanghai）今天的某个钟点 */
@@ -92,7 +91,7 @@ test('自动补货', async ({ step }) => {
     expect(left.groups.flatMap((g) => g.lines.map((l) => l.materialId))).toEqual([mat['AR-M3']]);
     // 页面读得到今天的结果
     const info = (await api(ctx.app, ctx.owner, 'GET', '/api/purchase-suggestions/auto')).body;
-    expect(info.rules).toEqual({ enabled: true, time: '05:30' });
+    expect(info.rules).toEqual({ enabled: true, time: '05:30', autoSubmit: false });
     expect(info.runs[0]).toMatchObject({ date: today, status: 'done', poNos: [expect.any(String), expect.any(String)] });
   });
   await step('「现在跑一次」：今天跑过也再跑，已经建过的草稿不重复建，只补新出现的建议', async () => {

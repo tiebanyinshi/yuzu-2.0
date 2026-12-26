@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { MAX_ROOM_NOTE } from '@shared/room-center';
 import { formatYuan } from '@shared/money';
 import type { Deps, OpContext } from '../lib/context';
-import { writeAudit } from '../lib/audit';
 import { conflict, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { parse } from '../lib/validate';
 import { lockServiceSpace, setSessionSpaceTx } from './clockroom';
 import { assertBillUnlocked, hashRequest, lockVisits } from './frontdesk';
@@ -99,10 +99,7 @@ export async function moveGuest(deps: Deps, spaceId: number, raw: unknown, ctx: 
       if (settle.fee) {
         await chargeRoomEndFeeTx(tx, settle.fee, {
           registrationId: Number(guest.registration!.id),
-          spaceId,
-          label: from.label,
-          businessType: from.room.space.businessType,
-          code: from.room.space.code,
+          x: from,
           billId: settle.billId,
           key,
           at,
@@ -135,7 +132,7 @@ export async function moveGuest(deps: Deps, spaceId: number, raw: unknown, ctx: 
     };
     const first = await logRoomEvent(tx, { spaceId, kind: 'move_out', detail, staffId: ctx.actor.id, at });
     await logRoomEvent(tx, { spaceId: input.toSpaceId, kind: 'move_in', detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_move', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_move', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return first;
   }).catch(refuseAsStatusOnly(ctx.actor, dest));
 }

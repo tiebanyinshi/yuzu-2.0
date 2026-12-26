@@ -10,12 +10,13 @@ import { ROLL_OFF_MARKS, ROLL_ON_MARKS, rollResult, type RollMark, type RollMode
 import type { Db, Tx } from '../db';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict } from '../lib/errors';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
-import { businessDate, hashRequest, runIdempotent, saveKey, setTxTimeouts } from './frontdesk';
+import { businessDate } from './frontdesk';
 import { loadTechnicians } from './technicians';
 import { scheduleOn, type DaySchedule } from './technician-day';
-import { clockroomBoard, lockQueue, logEvent, offStatus, statusMap, writeStatus, type Status } from './clockroom';
+import { clockroomBoard, lockQueue, logEvent, offStatus, statusMap, writeStatus, type Status, runTechnicianOp } from './clockroom';
 import { locateSignIn, locateSignOut } from './locations';
 import { whiteboardJudge } from './clockroom-board-extra';
 
@@ -128,11 +129,9 @@ export async function shiftRoll(deps: Deps, mode: RollMode, raw: unknown, ctx: O
   const ids = input.marks.map((m) => m.technicianId);
   if (new Set(ids).size !== ids.length) throw conflict('ROLL_DUPLICATE', '同一位技师点了两次，请刷新后重试');
   const marks = [...input.marks].sort((a, b) => a.technicianId - b.technicianId);
-  const requestHash = hashRequest({ op: `shift_${mode}`, shiftId: input.shiftId, marks });
-  await runIdempotent(deps, { key: input.clientKey, opType: 'technician_state', requestHash }, async (tx) => {
+  await runTechnicianOp(deps, ctx.actor, input.clientKey, { op: `shift_${mode}`, shiftId: input.shiftId, marks }, async (tx) => {
     await apply(tx);
-    // 编号记在点到的第一位技师上（查回接口按技师认）；replay 时按编号从钟房日志里找回这一次的记录
-    await saveKey(tx, input.clientKey, 'technician_state', requestHash, marks[0]!.technicianId, ctx.actor.id);
+    // 编号记在点到的第一位技师上；replay 时按编号从钟房日志里找回这一次的记录
     return marks[0]!.technicianId;
   });
   const today = await businessDate(deps.sql, deps, ctx.at ?? new Date());
@@ -141,7 +140,6 @@ export async function shiftRoll(deps: Deps, mode: RollMode, raw: unknown, ctx: O
   return rec ?? { id: input.clientKey, mode, shiftName: '', at: new Date().toISOString(), staffName: ctx.actor.displayName, lines: [] };
 
   async function apply(tx: Tx) {
-    await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
     const today = await businessDate(tx, deps, at);
@@ -202,8 +200,7 @@ export async function shiftRoll(deps: Deps, mode: RollMode, raw: unknown, ctx: O
 
 /** 全部上牌：在职、今天还没上牌的技师按名册顺序上牌（已在岗、休息、休假、停牌的不动；8.1.15 起今天排休的也不动；1205-10 未挂牌的不动） */
 export async function signInAll(deps: Deps, ctx: OpContext) {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
     const today = await businessDate(tx, deps, at);

@@ -2,6 +2,7 @@
 // 恢复默认以后与没改过一样、核对拦得住不能改的项。只测格式与纯函数（不连数据库）；平板上逐屏一致由截图比对核对。
 import { expect } from 'vitest';
 import { test } from './steps';
+import { sampleDish } from '../src/client/features/studio/templateModel';
 import { EMENU_LAYOUT_INFO, EMENU_LAYOUTS } from '../src/shared/emenu';
 import {
   changedScreens,
@@ -204,4 +205,32 @@ test('菜的几种样子（变体）', async ({ step }) => {
     expect(changedScreens(before, setDishState(before, 'closed', { style: 'dim' }))).toEqual(['templates']);
     expect(changedScreens(before, before)).toEqual([]);
   });
+});
+
+test('示例菜的图：照片框按铺满居中裁，「示例图」几个字在 11 种版式的每个照片框里都看得全（原样、放大两档）', () => {
+  /** 从示例图里取出字的位置：居中写（text-anchor middle），一个汉字宽约一个字号，基线上约 0.88、下约 0.12 */
+  const textBox = (url: string) => {
+    const m = /<text x='(\d+)' y='(\d+)' font-size='(\d+)'[^>]*>([^<]+)<\/text>/.exec(decodeURIComponent(url))!;
+    const [x, y, size] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const half = (m[4]!.length * size) / 2;
+    return { left: x - half, right: x + half, top: y - size * 0.88, bottom: y + size * 0.12 };
+  };
+  const dish = sampleDish(0);
+  const cut: string[] = [];
+  let frames = 0;
+  for (const layout of EMENU_LAYOUTS) {
+    for (const slot of EMENU_TEMPLATES[layout].slots.filter((s) => s.kind === 'photo')) {
+      const box = textBox((slot.source === 'detail' ? dish.detailUrl : dish.imageUrl)!);
+      for (const mode of ['design', 'big'] as const) {
+        const { w, h } = slotDefault(slot, mode);
+        frames += 1;
+        // 600 × 600 的图铺满这个框、居中裁：看得到中间这么大一块
+        const scale = Math.max(w! / 600, h! / 600);
+        const [halfW, halfH] = [w! / scale / 2, h! / scale / 2];
+        if (box.left < 300 - halfW || box.right > 300 + halfW || box.top < 300 - halfH || box.bottom > 300 + halfH) cut.push(`${layout} ${slot.key} ${mode}（${w} × ${h}）`);
+      }
+    }
+  }
+  expect(frames).toBeGreaterThan(20);
+  expect(cut).toEqual([]);
 });

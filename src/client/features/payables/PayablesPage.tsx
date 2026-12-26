@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router';
+import { Link, Navigate } from 'react-router';
 import { Download, FileUp, Plus, Wallet } from 'lucide-react';
 import { shiftDate } from '@shared/labels';
 import { PAY_METHOD_LABELS, type OpeningPayableDoc, type Statement } from '@shared/purchasing';
@@ -18,26 +18,19 @@ import { useOffsets, useOpenings, usePayablesOverview, usePayments, useRefunds, 
 import { OpeningDialog, OpeningSheet, PaymentSheet } from './PayableSheets';
 import { CreditsSection, OffsetSheet, RefundSheet } from './SettlementSheets';
 import { ReconView } from './ReconView';
+import { RowOptions, codeAndName } from '../inventory/formParts';
+import { useUrlPatch } from '../inventory/listParts';
 
 type View = 'suppliers' | 'statement' | 'payments' | 'openings' | 'settlements' | 'recon';
 
 export function PayablesPage() {
   const can = useCan();
-  const [params, setParams] = useSearchParams();
+  const [params, update] = useUrlPatch();
   const view = (params.get('view') as View) ?? 'suppliers';
   const [openingDialog, setOpeningDialog] = useState(false);
   const paymentId = Number(params.get('payment')) || null;
   const [opening, setOpening] = useState<OpeningPayableDoc | null>(null);
   if (!can('payable.read')) return <Navigate to="/crm" replace />;
-
-  const update = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) next.set(k, v);
-      else next.delete(k);
-    }
-    setParams(next, { replace: true });
-  };
 
   return (
     <>
@@ -263,11 +256,7 @@ function StatementView({
       <div className="flex flex-wrap items-center gap-2">
         <Select fullWidth={false} value={supplierId ?? ''} onChange={(e) => onSupplier(Number(e.target.value) || null)} className="h-9 min-w-[200px] text-[13px]" aria-label="供应商">
           <option value="">选择供应商</option>
-          {suppliers.data?.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.code} · {s.name}
-            </option>
-          ))}
+          <RowOptions rows={suppliers.data} text={codeAndName} />
         </Select>
         <span className="flex items-center gap-1.5 text-[13px] text-ink-3">
           <Input
@@ -474,17 +463,21 @@ function PaymentsView({ onOpen }: { onOpen: (id: number) => void }) {
         <ul className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
           {payments.data?.map((p) => (
             <li key={p.id} className="border-b border-line/70 last:border-0">
-              <button type="button" onClick={() => onOpen(p.id)} className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 px-4 py-2.5 text-left hover:bg-pine-tint/50">
+              <button
+                type="button"
+                onClick={() => onOpen(p.id)}
+                className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 px-4 py-2.5 md:grid-cols-[minmax(0,1fr)_minmax(110px,auto)_minmax(64px,auto)] text-left hover:bg-pine-tint/50"
+              >
                 <span className="min-w-0">
-                  <span className="flex items-center gap-2">
-                    <span className="num text-[13.5px] font-bold">{p.docNo}</span>
+                  <span className="flex flex-wrap items-baseline gap-x-2 md:flex-nowrap">
+                    <span className="num text-[13.5px] font-bold whitespace-nowrap">{p.docNo}</span>
                     <span className="truncate text-[13px] font-semibold">{p.supplier.name}</span>
                   </span>
                   <span className="block truncate text-[12px] text-ink-3">
                     {p.payDate} · {PAY_METHOD_LABELS[p.method]} · {p.evidence} · 核销 {p.allocations.map((a) => a.docNo).join('、')}
                   </span>
                 </span>
-                <Money cents={p.amountCents} className="text-[15px] font-bold text-lake" />
+                <Money cents={p.amountCents} className="justify-self-end text-[15px] font-bold text-lake" />
                 <PayableStatusChip status={p.status} />
               </button>
             </li>
@@ -505,17 +498,21 @@ function OpeningsView({ onOpen }: { onOpen: (doc: OpeningPayableDoc) => void }) 
     <ul className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
       {openings.data?.map((o) => (
         <li key={o.id} className="border-b border-line/70 last:border-0">
-          <button type="button" onClick={() => onOpen(o)} className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 px-4 py-2.5 text-left hover:bg-pine-tint/50">
+          <button
+            type="button"
+            onClick={() => onOpen(o)}
+            className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 px-4 py-2.5 md:grid-cols-[minmax(0,1fr)_minmax(110px,auto)_minmax(64px,auto)] text-left hover:bg-pine-tint/50"
+          >
             <span className="min-w-0">
-              <span className="flex items-center gap-2">
-                <span className="num text-[13.5px] font-bold">{o.docNo}</span>
+              <span className="flex flex-wrap items-baseline gap-x-2 md:flex-nowrap">
+                <span className="num text-[13.5px] font-bold whitespace-nowrap">{o.docNo}</span>
                 <span className="truncate text-[13px] font-semibold">{o.supplier.name}</span>
               </span>
               <span className="block truncate text-[12px] text-ink-3">
                 截至 {o.asOfDate} · {o.note || '期初未付'} · 已核销 ¥{(o.paidCents / 100).toFixed(2)}
               </span>
             </span>
-            <Money cents={o.amountCents} className="text-[15px] font-bold" />
+            <Money cents={o.amountCents} className="justify-self-end text-[15px] font-bold" />
             <PayableStatusChip status={o.status} />
           </button>
         </li>
@@ -576,18 +573,18 @@ function SettlementsView() {
               <button
                 type="button"
                 onClick={() => (kind === 'offsets' ? setOffsetId(r.id) : setRefundId(r.id))}
-                className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 px-4 py-2.5 text-left hover:bg-pine-tint/50"
+                className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-4 px-4 py-2.5 md:grid-cols-[minmax(0,1fr)_minmax(110px,auto)_minmax(64px,auto)] text-left hover:bg-pine-tint/50"
               >
                 <span className="min-w-0">
-                  <span className="flex items-center gap-2">
-                    <span className="num text-[13.5px] font-bold">{r.docNo}</span>
+                  <span className="flex flex-wrap items-baseline gap-x-2 md:flex-nowrap">
+                    <span className="num text-[13.5px] font-bold whitespace-nowrap">{r.docNo}</span>
                     <span className="truncate text-[13px] font-semibold">{r.supplier}</span>
                   </span>
                   <span className="block truncate text-[12px] text-ink-3">
                     {r.date} · {r.detail}
                   </span>
                 </span>
-                <Money cents={r.amountCents} className={cn('text-[15px] font-bold', r.status === 'voided' && 'text-ink-4 line-through')} />
+                <Money cents={r.amountCents} className={cn('justify-self-end text-[15px] font-bold', r.status === 'voided' && 'text-ink-4 line-through')} />
                 {r.status === 'voided' ? <Badge tone="clay">已冲销</Badge> : <Badge tone="pine">已生效</Badge>}
               </button>
             </li>

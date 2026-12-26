@@ -18,22 +18,18 @@ import { api, ApiError, UncertainError } from '../../lib/api';
 import { formatDateTime, formatTime } from '../../lib/utils';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { roomUrl } from './roomQueries';
-import type { useAsk } from './deskKit';
 import type { RoomHolds } from './roomDeskHolds';
 import { bookingCheckin, hotelStateTargets, hotelStateText, parseGuests } from './roomDeskMerge';
-import { askNote, askTag as askTagFor, isPartyHost, roomName, tagLike } from './roomDeskModel';
+import { askNote, askTag as askTagFor, isPartyHost, roomName, tagLike, type RoomTalk } from './roomDeskModel';
 import { keyed } from '../../lib/keysMode';
+import { useUsageOp } from './usageOps';
 
-export interface HotelCtx {
-  kit: ReturnType<typeof useAsk>;
+export interface HotelCtx extends RoomTalk {
   staffName: string;
   canOperate: boolean;
   /** 客房改房态、撤回要「客房打扫、维修」 */
   canHousekeep: boolean;
   now: number;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
   refresh: () => void;
   /** 按预约入住成功了（收起预约的提示、预约页跟着刷新） */
   bookingDone: () => void;
@@ -60,22 +56,10 @@ export const bookedSoon = (r: Room, now: number) => !!r.booking && new Date(r.bo
 export function useHotelOps(sel: Room | null, c: HotelCtx) {
   const usage = sel?.usage ?? null;
   const stay = sel?.hotel?.stay ?? null;
-  const open = useFrontdeskOp<UsageDetail>({
-    type: 'usage_open',
-    visitId: null,
-    spaceId: sel?.usage ? null : (sel?.spaceId ?? null),
-    staffName: c.staffName,
-    pick: (f) => (f.type === 'usage_open' ? f.usage : null),
-  });
-  const people = useFrontdeskOp<UsageDetail>({ type: 'usage_guest', visitId: null, usageId: usage?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'usage_guest' ? f.usage : null) });
-  const end = useFrontdeskOp<UsageDetail>({ type: 'usage_end', visitId: null, usageId: usage?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'usage_end' ? f.usage : null) });
-  const cancel = useFrontdeskOp<UsageDetail>({
-    type: 'usage_cancel',
-    visitId: null,
-    usageId: usage?.id ?? null,
-    staffName: c.staffName,
-    pick: (f) => (f.type === 'usage_cancel' ? f.usage : null),
-  });
+  const open = useUsageOp('usage_open', { spaceId: sel?.usage ? null : (sel?.spaceId ?? null) }, c.staffName);
+  const people = useUsageOp('usage_guest', { usageId: usage?.id ?? null }, c.staffName);
+  const end = useUsageOp('usage_end', { usageId: usage?.id ?? null }, c.staffName);
+  const cancel = useUsageOp('usage_cancel', { usageId: usage?.id ?? null }, c.staffName);
   const checkin = useFrontdeskOp<StayDetail>({ type: 'room_checkin', visitId: null, roomId: sel?.hotel?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'room_checkin' ? f.stay : null) });
   const close = useFrontdeskOp<StayDetail>({ type: 'room_close', visitId: null, stayId: stay?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'room_close' ? f.stay : null) });
 

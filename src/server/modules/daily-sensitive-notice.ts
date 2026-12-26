@@ -23,6 +23,7 @@ import {
   maskPhonesInText,
   type DailySensitiveDay,
 } from '@shared/daily-sensitive';
+import { shiftDate } from '@shared/labels';
 import { sensitiveGroupText, sensitiveOpsOf, type SensitiveOpsReport } from '@shared/sensitive-ops';
 import { WECOM_DAILY_SENSITIVE_DELAY_MINUTES } from '@shared/wecom';
 import { guard } from '../auth/guard';
@@ -62,6 +63,16 @@ export function dailySensitiveNotice(r: SensitiveOpsReport): { title: string; bo
 }
 
 /**
+ * 现在该不该发上一个营业日的敏感操作汇总（站内通知与企业微信同一个时刻）：切换以后先等半小时（交班、补录这一阵过去），
+ * 半小时前的那一刻还在上一个营业日的不发、返回 null
+ */
+export function sensitiveDayDue(config: Pick<AppConfig, 'timezone'>, startHour: number, now: Date): { today: string; day: string } | null {
+  const today = businessDateOf(now, config.timezone, startHour);
+  if (businessDateOf(new Date(now.getTime() - WECOM_DAILY_SENSITIVE_DELAY_MINUTES * 60_000), config.timezone, startHour) !== today) return null;
+  return { today, day: shiftDate(today, -1) };
+}
+
+/**
  * 每分钟的自动任务调用：营业日切换 30 分钟以后，给能收的人发上一个营业日的敏感操作日报（已经发过、开关关着、没有收的人什么都不做）。
  * 发了返回营业日与人数，没发返回 null
  */
@@ -69,10 +80,9 @@ export async function runDailySensitiveNotice(deps: { sql: Sql; config: AppConfi
   const { sql, config } = deps;
   const s = await loadSettings(sql);
   if (!s.dailySensitiveNotice) return null;
-  const today = businessDateOf(now, config.timezone, s.businessDayStartHour);
-  // 切换以后先等半小时（交班、补录这一阵过去）：半小时前的那一刻还在上一个营业日的不发
-  if (businessDateOf(new Date(now.getTime() - WECOM_DAILY_SENSITIVE_DELAY_MINUTES * 60_000), config.timezone, s.businessDayStartHour) !== today) return null;
-  const day = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const due = sensitiveDayDue(config, s.businessDayStartHour, now);
+  if (!due) return null;
+  const { today, day } = due;
   const refId = refIdOf(day);
   const sent = async (db: Db) => (await db`SELECT 1 FROM oa_notifications WHERE kind = 'daily_sensitive' AND ref_type = ${REF_TYPE} AND ref_id = ${refId} LIMIT 1`).length > 0;
   if (await sent(sql)) return null;
@@ -89,8 +99,6 @@ export async function runDailySensitiveNotice(deps: { sql: Sql; config: AppConfi
   });
   return done ? { date: day, recipients: staffIds.length } : null;
 }
-
-const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 /** 小程序在手机上看：说明里手写的原因可能带手机号，打码 */
 /** 员工小程序这一页的返回照旧是 date、groups、count 三项（CX71 按经办人分的 byStaff 只给日结页，员工小程序线要用再加） */
@@ -119,7 +127,7 @@ export function registerDailySensitiveRoutes(app: FastifyInstance, deps: Pick<De
   };
   const inRange = (day: string, now: string) => {
     if (day >= now) throw badRequest('只能查今天以前的营业日');
-    if (day < addDays(now, -DAILY_SENSITIVE_MAX_DAYS)) throw badRequest(`只能查最近 ${DAILY_SENSITIVE_MAX_DAYS} 天`);
+    if (day < shiftDate(now, -DAILY_SENSITIVE_MAX_DAYS)) throw badRequest(`只能查最近 ${DAILY_SENSITIVE_MAX_DAYS} 天`);
   };
   const reportOf = (day: string, now: string) => readSnapshot(sql, async (tx) => sensitiveOpsOf(day, (await computeSettlement(tx, day, now)).anomalies));
 
@@ -127,7 +135,7 @@ export function registerDailySensitiveRoutes(app: FastifyInstance, deps: Pick<De
     await check(req.actor);
     const { date } = parse(DayQuery, req.query);
     const now = await today();
-    const day = date ?? addDays(now, -1);
+    const day = date ?? shiftDate(now, -1);
     inRange(day, now);
     return masked(await reportOf(day, now));
   });
@@ -137,10 +145,10 @@ export function registerDailySensitiveRoutes(app: FastifyInstance, deps: Pick<De
     const { before, limit } = parse(DaysQuery, req.query);
     const now = await today();
     const end = before && before < now ? before : now;
-    const oldest = addDays(now, -DAILY_SENSITIVE_MAX_DAYS);
+    const oldest = shiftDate(now, -DAILY_SENSITIVE_MAX_DAYS);
     const days: DailySensitiveDay[] = [];
     for (let i = 1; i <= limit; i++) {
-      const day = addDays(end, -i);
+      const day = shiftDate(end, -i);
       if (day < oldest) break;
       const r = await reportOf(day, now);
       days.push({ date: day, count: r.count, amount: r.groups.reduce((n, g) => n + g.amount, 0) });

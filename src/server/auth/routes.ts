@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { DEFAULT_MP_RULES, MP_RULES_KEY, type MpRules } from '@shared/mp';
 import { businessDateOf } from '@shared/business-date';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
-import { permissionsOf, VERIFIED_POSITION_PERMISSIONS, type Duty, type Role } from '@shared/permissions';
+import { permissionsOf, VERIFIED_POSITION_PERMISSIONS } from '@shared/permissions';
 import { ADMIN_LEVEL_LABELS, positionOf, selfSelectablePositions } from '@shared/positions';
 import { loadRoleOverrides, positionFrom, sanitizeAdjust } from './role-permissions';
 import type { SessionInfo } from '@shared/types';
@@ -22,7 +22,7 @@ import { sessionOnly } from './guard';
 import { checkLock, clearFailures, recordFailure } from './lockout';
 import { loginForAudit, resolveLogin } from './login-lookup';
 import { checkPasswordStrength, hashPassword, verifyPassword } from './password';
-import { SESSION_COOKIE, createSession, destroySession, destroyStaffSessions, hashSessionToken, resolveStaffActor, storeIdsOf } from './session';
+import { SESSION_COOKIE, createSession, destroySession, destroyStaffSessions, hashSessionToken, resolveSession, resolveStaffActor, storeIdsOf } from './session';
 import { DEFAULT_STORE_ID, runInStore } from '../lib/store-context';
 import { allowedStores, switchStore } from '../modules/stores';
 
@@ -84,6 +84,7 @@ async function sessionInfoInStore({ sql, config }: Deps, actor: Actor): Promise<
     rooms: (await loadRoomRules(rows)).enabled,
     emenu: await emenuEnabled(rows),
     erpModules: [...(await enabledErpModules(rows))],
+    headOf: (await sql<{ id: number }[]>`SELECT id FROM departments WHERE head_id = ${actor.id} ORDER BY sort_order, id`).map((d) => Number(d.id)),
     miniProgram: { ...DEFAULT_MP_RULES, ...mp }.enabled,
     customDepartments: await sql<{ key: string; name: string }[]>`SELECT key, name FROM org_departments WHERE key ~ '^x[a-z]{9}$' ORDER BY sort, key`,
   };
@@ -137,11 +138,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: Deps) {
     const target = await resolveLogin(sql, login);
     const username = target?.username ?? login;
     checkLock(username, req.ip);
-    const rows = target
-      ? await sql<(Actor & { passwordHash: string; active: boolean })[]>`
-          SELECT id, username, display_name, role, duties, must_change_password, password_hash, active, position, needs_position
-          FROM staff WHERE id = ${target.id}`
-      : [];
+    const rows = target ? await sql<{ id: number; passwordHash: string; active: boolean }[]>`SELECT id, password_hash, active FROM staff WHERE id = ${target.id}` : [];
     const staff = rows[0];
     const ok = staff ? await verifyPassword(password, staff.passwordHash) : false;
     if (!staff || !ok || !staff.active) {
@@ -166,21 +163,13 @@ export function registerAuthRoutes(app: FastifyInstance, deps: Deps) {
       ip: req.ip,
       userAgent: req.headers['user-agent'],
     });
+    // 回复就用刚建的会话读出来的那一份：页面显示的门店、权限与之后每次请求、写入的是同一家（MD23）
+    const actor = await resolveSession(sql, token, config.sessionTtlHours);
+    // 核对密码以后账号刚好被停用，或挂的门店刚好都停用了：不算登录成功，再登一次会说明原因
+    if (!actor) throw unauthorized();
     await sql`UPDATE staff SET last_login_at = now() WHERE id = ${staff.id}`;
     await writeAudit(sql, { staffId: staff.id, action: 'login', ip: req.ip });
     setCookie(reply, token);
-    const actor: Actor = {
-      id: staff.id,
-      username: staff.username,
-      displayName: staff.displayName,
-      role: staff.role as Role,
-      duties: (staff.duties ?? []) as Duty[],
-      mustChangePassword: staff.mustChangePassword,
-      position: positionFrom(staff.position),
-      needsPosition: staff.needsPosition === true,
-    };
-    // 登录进最近用过的门店（会话里没记门店时取能进的第一家，与会话解析同一个顺序，8.0.22）
-    actor.storeId = (await allowedStores(sql, actor))[0]?.id ?? DEFAULT_STORE_ID;
     return buildSessionInfo(deps, actor);
   });
 

@@ -2,11 +2,14 @@
 //   · 协议单位：名称、联系人、电话、挂账额度（空 = 不限，V11）、启用；维护要「应收与挂账：维护」，前台挂账要岗位权限「挂账」（V12）。
 //   · 结账挂账：结账收款多一种「挂账」，选协议单位、写签单人；算营业额（应收、净营业额），不算实收；超过额度拒绝（AR_LIMIT）。
 //     反结账时挂账作废；已经回款核销过的不能反结账（AR_COLLECTED），要先冲销那笔回款。
+//   · 团员结账离场时挂账（店主 2026-12-18 CX100，docs/CASHIER_REVAMP.md 第 15.8 节）：离场时没有结账单，只先占着额度（记成手牌上「照原方式转记」
+//     的预付 tag_deposits），团队最后一起结账时才生成挂账，写团员手牌号与团队主手牌；额度按「没结清的 + 占着的」核对。
 //   · 回款：财务登记（日期、方式、金额、凭据），核销到这个单位没结清的挂账（没指定的从最早的开始）；不能超过没结清的金额；
 //     当月可以冲销。回款在 ERP 里，不进前台交班、日结（V13）。
 //   · 平台回款：团购券（结账登记的 + 补录的）应结 − 平台打款（与「平台核销」对账同一口径），按核销日先进先出看还没回来的。
 //   · 账龄：协议单位与平台的未回款按 0–30、31–60、61–90、90 天以上分段；超过 N 天（V14，默认 60）的进 ERP 待办。
-// 锁：结账在已有的锁之后锁协议单位一行（FOR UPDATE，额度在锁里核对）再写挂账；反结账在结账单之后锁这张结账的挂账（id 升序）；
+// 锁：结账在已有的锁之后锁协议单位一行（FOR UPDATE，额度在锁里核对）再写挂账，要锁几个单位的按 id 升序；团员结账离场锁住来访以后锁一行、
+// 早于押金取号（与结账同一个先后）；反结账在结账单之后锁这张结账的挂账（id 升序）；
 // 回款：操作编号的咨询锁 → 协议单位一行 → 挂账（id 升序）；冲销回款：协议单位一行 → 回款一行。没有反过来的路径。
 
 import type { FastifyInstance } from 'fastify';
@@ -67,10 +70,15 @@ const OPEN_SQL = (db: Db) => db`
   c.amount_cents - coalesce((SELECT sum(a.amount_cents) FROM ar_allocations a JOIN ar_collections k ON k.id = a.collection_id
                              WHERE a.charge_id = c.id AND k.voided_at IS NULL), 0)`;
 
+/** 团员结账挂着、等团队一起结账的（CX100）：占着这个单位的额度，还没成应收 */
+const HELD_SQL = (db: Db, accountId: ReturnType<Db>) => db`
+  coalesce((SELECT sum(d.amount) FROM tag_deposits d WHERE d.ar_account_id = ${accountId} AND d.method = 'on_account' AND d.status = 'held'), 0)`;
+
 export async function listAccounts(db: Db, includeInactive = true): Promise<ArAccount[]> {
-  const rows = await db<(Omit<ArAccount, 'outstandingCents'> & { outstandingCents: string })[]>`
+  const rows = await db<(Omit<ArAccount, 'outstandingCents' | 'heldCents'> & { outstandingCents: string; heldCents: string })[]>`
     SELECT a.id, a.code, a.name, a.contact, a.phone, a.credit_limit_cents, a.active, a.note, a.version,
            coalesce((SELECT sum(${OPEN_SQL(db)}) FROM ar_charges c WHERE c.account_id = a.id AND c.status = 'open'), 0)::text AS outstanding_cents,
+           ${HELD_SQL(db, db`a.id`)}::text AS held_cents,
            (SELECT min(c.business_date)::text FROM ar_charges c WHERE c.account_id = a.id AND c.status = 'open' AND ${OPEN_SQL(db)} > 0) AS oldest_open_date
     FROM ar_accounts a ${includeInactive ? db`` : db`WHERE a.active`}
     ORDER BY a.active DESC, a.code`;
@@ -79,11 +87,12 @@ export async function listAccounts(db: Db, includeInactive = true): Promise<ArAc
     id: Number(r.id),
     creditLimitCents: r.creditLimitCents === null ? null : Number(r.creditLimitCents),
     outstandingCents: Number(r.outstandingCents),
+    heldCents: Number(r.heldCents),
   }));
 }
 
 export async function accountOptions(db: Db): Promise<ArAccountOption[]> {
-  return (await listAccounts(db, false)).map(({ id, code, name, creditLimitCents, outstandingCents }) => ({ id, code, name, creditLimitCents, outstandingCents }));
+  return (await listAccounts(db, false)).map(({ id, code, name, creditLimitCents, outstandingCents, heldCents }) => ({ id, code, name, creditLimitCents, outstandingCents, heldCents }));
 }
 
 async function saveAccount(deps: Deps, id: number | null, raw: unknown, actor: Actor, ip?: string): Promise<number> {
@@ -126,33 +135,48 @@ async function saveAccount(deps: Deps, id: number | null, raw: unknown, actor: A
 // ───────────────────────── 结账挂账（在结账的事务里） ─────────────────────────
 
 /**
- * 记一笔挂账（结账收款里的「挂账」）：在结账已有的锁之后锁协议单位一行，核对启用与额度，写收款明细与挂账。
- * 应收与挂账模块关着时拒绝（ERP_MODULE_DISABLED）。
+ * 要新挂一笔以前（结账挂账、团员结账离场挂账 CX100）：锁协议单位一行，核对在不在用与额度。额度 = 没结清的 + 团员结账占着、等团队一起结的 + 这一笔。
+ * 应收与挂账模块关着时拒绝（ERP_MODULE_DISABLED）
  */
-export async function chargeOnAccount(tx: Tx, a: { checkoutId: number; accountId: number; signer: string; amount: number; date: string; staffId: number }) {
+export async function lockAccountForCharge(tx: Tx, accountId: number, amount: number): Promise<void> {
   if (!(await enabledErpModules(tx)).has('receivables')) throw erpModuleDisabled('receivables');
   const [acc] = await tx<{ name: string; active: boolean; creditLimitCents: number | null }[]>`
-    SELECT name, active, credit_limit_cents FROM ar_accounts WHERE id = ${a.accountId} FOR UPDATE`;
+    SELECT name, active, credit_limit_cents FROM ar_accounts WHERE id = ${accountId} FOR UPDATE`;
   if (!acc) throw unprocessable('AR_ACCOUNT_INVALID', '协议单位不存在，请重新选择');
   if (!acc.active) throw unprocessable('AR_ACCOUNT_INVALID', `协议单位「${acc.name}」已停用，不能挂账`);
-  if (acc.creditLimitCents !== null) {
-    const [o] = await tx<{ cents: string }[]>`
-      SELECT coalesce(sum(${OPEN_SQL(tx)}), 0)::text AS cents FROM ar_charges c WHERE c.account_id = ${a.accountId} AND c.status = 'open'`;
-    const open = Number(o!.cents);
-    const limit = Number(acc.creditLimitCents);
-    if (open + a.amount > limit) {
-      throw unprocessable('AR_LIMIT', `「${acc.name}」的挂账额度 ${formatYuan(limit)}，还没结清 ${formatYuan(open)}，这次最多还能挂 ${formatYuan(Math.max(0, limit - open))}`, {
-        limitCents: limit,
-        openCents: open,
-      });
-    }
-  }
+  if (acc.creditLimitCents === null) return;
+  const [o] = await tx<{ cents: string; held: string }[]>`
+    SELECT coalesce(sum(${OPEN_SQL(tx)}), 0)::text AS cents, ${HELD_SQL(tx, tx`${accountId}`)}::text AS held FROM ar_charges c WHERE c.account_id = ${accountId} AND c.status = 'open'`;
+  const open = Number(o!.cents);
+  const held = Number(o!.held);
+  const limit = Number(acc.creditLimitCents);
+  if (open + held + amount <= limit) return;
+  const heldText = held > 0 ? `（其中团员结账挂着、等团队一起结的 ${formatYuan(held)}）` : '';
+  throw unprocessable('AR_LIMIT', `「${acc.name}」的挂账额度 ${formatYuan(limit)}，还没结清 ${formatYuan(open + held)}${heldText}，这次最多还能挂 ${formatYuan(Math.max(0, limit - open - held))}`, {
+    limitCents: limit,
+    openCents: open,
+    ...(held > 0 ? { heldCents: held } : {}),
+  });
+}
+
+/**
+ * 记一笔挂账（结账收款里的「挂账」）：在结账已有的锁之后锁协议单位一行，核对启用与额度，写收款明细与挂账。
+ * carried（CX100）：团员结账离场时挂的、最后一起结账转过来——离场时已经核对过权限、单位与额度、签过字，这里只锁那一行，不再核对
+ * （之后单位停用、额度调低也照转，不然整团结不了账）；收款备注带押金编号（结账单上认得出是先付的），挂账写团员手牌号与团队主手牌
+ */
+export async function chargeOnAccount(
+  tx: Tx,
+  a: { checkoutId: number; accountId: number; signer: string; amount: number; date: string; staffId: number; carried?: { depositNo: string; note: string } },
+) {
+  if (a.carried) await tx`SELECT id FROM ar_accounts WHERE id = ${a.accountId} FOR UPDATE`;
+  else await lockAccountForCharge(tx, a.accountId, a.amount);
+  const ref = a.carried ? `${a.signer} · 预付 ${a.carried.depositNo} 抵扣` : a.signer;
   const [p] = await tx<{ id: number }[]>`
     INSERT INTO checkout_payments (checkout_id, method, amount, ref, ar_account_id)
-    VALUES (${a.checkoutId}, 'on_account', ${a.amount}, ${a.signer}, ${a.accountId}) RETURNING id`;
+    VALUES (${a.checkoutId}, 'on_account', ${a.amount}, ${ref}, ${a.accountId}) RETURNING id`;
   await tx`
-    INSERT INTO ar_charges (account_id, checkout_id, payment_id, amount_cents, business_date, signer, created_by)
-    VALUES (${a.accountId}, ${a.checkoutId}, ${p!.id}, ${a.amount}, ${a.date}, ${a.signer}, ${a.staffId})`;
+    INSERT INTO ar_charges (account_id, checkout_id, payment_id, amount_cents, business_date, signer, note, created_by)
+    VALUES (${a.accountId}, ${a.checkoutId}, ${p!.id}, ${a.amount}, ${a.date}, ${a.signer}, ${a.carried?.note ?? ''}, ${a.staffId})`;
 }
 
 /** 反结账（在结账单的锁之后）：这张结账单的挂账作废；已经回款核销过的拒绝（AR_COLLECTED） */
@@ -314,7 +338,7 @@ export async function accountDetail(db: Db, accountId: number, today: string): P
   const account = (await listAccounts(db, true)).find((a) => a.id === accountId);
   if (!account) throw notFound('协议单位不存在');
   const charges = await db<(Omit<ArCharge, 'collectedCents' | 'ageDays'> & { open: string })[]>`
-    SELECT c.id, c.account_id, c.checkout_id, co.checkout_no, c.business_date::text AS business_date, c.signer, c.amount_cents, c.status,
+    SELECT c.id, c.account_id, c.checkout_id, co.checkout_no, c.business_date::text AS business_date, c.signer, c.note, c.amount_cents, c.status,
            (${OPEN_SQL(db)})::text AS open
     FROM ar_charges c JOIN checkouts co ON co.id = c.checkout_id
     WHERE c.account_id = ${accountId}

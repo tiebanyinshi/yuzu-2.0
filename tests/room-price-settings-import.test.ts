@@ -13,13 +13,12 @@ import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let floor8 = 0;
 let floor9 = 0;
 let zoneA = 0;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 
 const HEADER = ['房间类型', '房间名称', '可入住人数', '房间数量', '起开价', '超时每小时/其他时段', '过夜/封顶', '备注', '房号'];
 const CSV = [['房间价格表'], HEADER, ['足浴包房', '四人足浴包房', '4', '3', '188/2小时', '88', '799/12H', '', 'F301—F303']].map((r) => r.join(',')).join('\n');

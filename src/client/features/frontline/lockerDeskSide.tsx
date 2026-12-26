@@ -18,10 +18,10 @@ import {
 import { masterTagLabel } from '@shared/master-tags';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
+import { RecentEmpty, RecentText, recentTone, SIDE_BOX } from './deskSideParts';
 import { idleText, phoneStateText, stayText, TAG_OP_LABELS, zoneTitle, zoneKeyOf } from './lockerDeskModel';
 import type { LockerDeskPending } from './lockerDeskPending';
 
-const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
 /** 各状态的颜色（柚子的主题色；room-* 四色只给房态用，tests/room-colors.test.ts） */
 export const STATE_STYLE: Record<LockerState, string> = {
   free: 'border-dashed border-line-strong bg-paper/60 text-ink-2',
@@ -76,7 +76,7 @@ export function LockerCard({ tag: t, now, parity, selected, just, onPick }: { ta
             {CABINET_TIER_LABELS[tier]}
           </span>
         )}
-        {just && <span className="ml-auto shrink-0 rounded-full whitespace-nowrap bg-yuzu px-1.5 text-[12px] leading-[18px] font-bold text-ink">刚刚</span>}
+        {just && <span className="ml-auto shrink-0 rounded-full whitespace-nowrap bg-yuzu px-1.5 text-[12px] leading-[18px] font-bold text-on-bright">刚刚</span>}
       </span>
       <span className="text-[12.5px] font-semibold">{LOCKER_STATE_LABELS[s]}</span>
       {line && (
@@ -111,21 +111,11 @@ export type Recent = { title: string; body?: string; code: string | null; tone: 
 /** 「刚刚」：一直留着，写最近一次操作的结果（再往前几条列在下面）；点它选中刚动过的那个柜 */
 export function RecentBox({ list, onGo }: { list: Recent[]; onGo: () => void }) {
   const r = list[0];
-  if (!r) {
-    return (
-      <div className={box} data-testid="locker-recent">
-        <h2 className="text-[13px] font-bold">刚刚</h2>
-        <p className="mt-0.5 text-[12.5px] text-ink-3">还没有锁柜、报修、开柜以后，这里写清做了什么。</p>
-      </div>
-    );
-  }
+  if (!r) return <RecentEmpty testId="locker-recent">还没有锁柜、报修、开柜以后，这里写清做了什么。</RecentEmpty>;
   return (
-    <div className={cn('rounded-[14px] border px-4 py-2.5', r.tone === 'error' ? 'border-clay bg-clay-soft' : 'border-yuzu bg-yuzu-soft/40')} data-testid="locker-recent">
+    <div className={cn('rounded-[14px] border px-4 py-2.5', recentTone(r.tone))} data-testid="locker-recent">
       <button type="button" onClick={onGo} className="tap relative block w-full text-left">
-        <span className={cn('text-[12px] font-semibold', r.tone === 'error' ? 'text-clay' : 'text-yuzu-deep')}>刚刚 · {formatTime(new Date(r.at).toISOString())}</span>
-        <span className="mt-0.5 block text-[13.5px] font-bold text-ink">{r.title}</span>
-        {r.body && <span className="mt-0.5 block text-[12.5px] text-ink-2">{r.body}</span>}
-        {r.code && <span className="mt-1 block text-[12px] font-semibold text-yuzu-deep">点这里选中 {r.code}</span>}
+        <RecentText tone={r.tone} at={r.at} title={r.title} body={r.body} pick={r.code} />
       </button>
       {list.length > 1 && (
         <ul className="mt-1.5 space-y-0.5 border-t border-line pt-1.5 text-[12px] text-ink-2">
@@ -197,7 +187,7 @@ export function LockerDetail({
   const v = t.visit;
   const tier = cabinetTierOf(t, parity);
   return (
-    <section className={box} data-testid="locker-detail">
+    <section className={SIDE_BOX} data-testid="locker-detail">
       <h2 className="text-[13px] font-bold text-ink-3">选中这个柜</h2>
       <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
         <b className="num text-[20px]">{t.code}</b>
@@ -275,7 +265,7 @@ export function LockerDetail({
 /** 选中这个手机柜：占着的手牌、芯片号、来访单、占用起、柜门；要处理的写怎么办 */
 export function PhoneDetail({ slot: s, acts, onAct }: { slot: LockerSelectView; acts: Act[]; onAct: (key: string) => void }) {
   return (
-    <section className={box} data-testid="locker-phone-detail">
+    <section className={SIDE_BOX} data-testid="locker-phone-detail">
       <h2 className="text-[13px] font-bold text-ink-3">选中这个手机柜</h2>
       <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
         <b className="num text-[20px]">{s.no}</b>
@@ -328,7 +318,7 @@ export function EncoderBox({
   onDismiss: (id: string) => void;
 }) {
   return (
-    <section className={box} data-testid="locker-encoder">
+    <section className={SIDE_BOX} data-testid="locker-encoder">
       <h2 className="text-[13px] font-bold">发卡器</h2>
       {!canCard ? (
         <p className="mt-0.5 text-[12.5px] text-ink-3">这家店还没有接发卡器：F9 读卡、F10 写卡、清卡用不了。</p>
@@ -386,7 +376,7 @@ export function EncoderBox({
 /** 打扫（F6 本区开空柜打扫、F7 本区打扫完、要再检查的柜子、打扫记录）：柚子没有「待打扫」与打扫记录，入口在，写暂未开放 */
 export function CleanBox() {
   return (
-    <section className={box} data-testid="locker-clean">
+    <section className={SIDE_BOX} data-testid="locker-clean">
       <h2 className="text-[13px] font-bold">打扫</h2>
       <p className="mt-0.5 text-[12.5px] text-ink-3">
         <Kbd>F6</Kbd> 本区一键开空柜打扫、<Kbd>F7</Kbd> 本区打扫完、要再检查的柜子、打扫记录：暂未开放。
@@ -452,7 +442,7 @@ export function TagPendingPanel({
 /** 这一页的规矩（收起，点开看） */
 export function RulesBox() {
   return (
-    <details className={box} data-testid="locker-rules">
+    <details className={SIDE_BOX} data-testid="locker-rules">
       <summary className="cursor-pointer text-[13px] font-bold">这一页的规矩</summary>
       <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[12.5px] text-ink-2">
         <li>柜号就是手牌号；滴手牌（读卡器）= 找到这张牌的柜。发卡器读卡（F9）是写卡清卡用的，不是找柜。</li>

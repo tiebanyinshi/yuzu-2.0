@@ -3,6 +3,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { approvalChecks } from '../approvals/engine';
+import { holdChecks } from './holds';
 import { z } from 'zod';
 import { currentStoreId } from '../../lib/store-context';
 import {
@@ -27,8 +28,10 @@ import type { Deps } from '../../lib/context';
 import { toCsv, CSV_TYPE, attachment } from '../../lib/csv';
 import { badRequest, notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { checkItem } from '../../lib/self-check';
 import { expiryLots } from './expiry';
 import { coverFor, docDateSchema, loadInventorySettings, todayIn, usageByMaterial, usageSince, warehouseInfo } from './common';
+import { manageModeSql } from './categories';
 import { getMaterial, listMaterials } from './master';
 import { reconciliationChecks } from './cycles';
 import { priceGuard } from './price-guard';
@@ -59,8 +62,9 @@ export async function listWarehouses(db: Db): Promise<Warehouse[]> {
 export async function warehouseStock(db: Db, warehouseId: number, timeZone?: string): Promise<WarehouseStockRow[]> {
   const rows = await db<Omit<WarehouseStockRow, 'dailyUsageMilli' | 'daysOfCover' | 'isLow'>[]>`
     SELECT m.id AS material_id, m.code, m.name, m.specification, m.category, m.inventory_unit, m.decimals, ws.stock_milli, m.cover_days,
-           m.counter_use, m.replenish_mode, (SELECT created_at FROM stock_moves WHERE id = ws.last_move_id) AS last_move_at
-    FROM warehouse_stock ws JOIN materials m ON m.id = ws.material_id
+           m.counter_use, m.replenish_mode, (SELECT created_at FROM stock_moves WHERE id = ws.last_move_id) AS last_move_at,
+           ${manageModeSql(db)} AS manage_mode, mc.code AS category_code, m.former_codes, m.barcode, m.purchase_unit, m.purchase_factor_milli
+    FROM warehouse_stock ws JOIN materials m ON m.id = ws.material_id LEFT JOIN material_categories mc ON mc.id = m.category_id
     WHERE ws.warehouse_id = ${warehouseId}
     ORDER BY ws.stock_milli = 0, m.counter_use, m.code`;
   if (!timeZone) return rows.map((r) => ({ ...r, dailyUsageMilli: 0, daysOfCover: null, isLow: false }));
@@ -175,6 +179,11 @@ export async function inventoryOverview(db: Db, timeZone: string): Promise<Inven
       (SELECT count(*) FROM materials WHERE tracked AND active) AS material_count,
       (SELECT count(*) FROM inv_docs WHERE doc_type = 'count' AND status IN ('draft', 'submitted', 'returned')) AS pending_counts,
       (SELECT count(*) FROM inv_docs WHERE status = 'submitted') AS pending_approvals,
+      (SELECT count(*)::int FROM dept_inbounds b WHERE b.store_id = ${currentStoreId()} AND b.status = 'submitted'
+         AND NOT EXISTS (SELECT 1 FROM dept_inbound_lines l WHERE l.inbound_id = b.id AND l.material_id IS NULL)) AS dept_inbounds_to_sign,
+      (SELECT count(DISTINCT l.inbound_id)::int FROM dept_inbound_lines l JOIN dept_inbounds b ON b.id = l.inbound_id
+        WHERE b.store_id = ${currentStoreId()} AND b.status = 'submitted' AND l.material_id IS NULL) AS dept_inbounds_missing,
+      (SELECT count(DISTINCT doc_id)::int FROM receipt_price_diffs WHERE store_id = ${currentStoreId()} AND status = 'pending') AS price_diffs_pending,
       (SELECT count(DISTINCT doc_id) FROM stock_moves WHERE doc_date = ${today} AND qty_delta_milli > 0 AND move_type <> 'void') AS today_in,
       (SELECT count(DISTINCT doc_id) FROM stock_moves WHERE doc_date = ${today} AND qty_delta_milli < 0 AND move_type <> 'void') AS today_out`;
   // 提醒线（#22）：设了提醒天数且有用量的按可用天数，否则按固定数量
@@ -193,23 +202,13 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
     SELECT m.name, m.stock_milli, coalesce(sum(sm.qty_delta_milli), 0) AS sum_milli
     FROM materials m LEFT JOIN stock_moves sm ON sm.material_id = m.id AND sm.warehouse_id = 1
     GROUP BY m.id HAVING m.stock_milli <> coalesce(sum(sm.qty_delta_milli), 0)`;
-  items.push({
-    key: 'stock_equals_moves',
-    label: '总仓结存与流水合计一致',
-    ok: mismatch.length === 0,
-    detail: mismatch.length ? mismatch.map((m) => `${m.name}：结存 ${formatQty(m.stockMilli)}，流水 ${formatQty(m.sumMilli)}`).join('；') : '全部物料一致',
-  });
+  items.push(checkItem('stock_equals_moves', '总仓结存与流水合计一致', mismatch, (m) => `${m.name}：结存 ${formatQty(m.stockMilli)}，流水 ${formatQty(m.sumMilli)}`, '全部物料一致', '；'));
 
   const lastMismatch = await db<{ name: string }[]>`
     SELECT m.name FROM materials m
     WHERE m.last_move_id IS DISTINCT FROM (SELECT max(id) FROM stock_moves WHERE material_id = m.id AND warehouse_id = 1)
        OR m.stock_milli <> coalesce((SELECT qty_after_milli FROM stock_moves WHERE id = m.last_move_id), 0)`;
-  items.push({
-    key: 'last_move',
-    label: '总仓结存与最后一条流水一致',
-    ok: lastMismatch.length === 0,
-    detail: lastMismatch.length ? lastMismatch.map((m) => m.name).join('、') : '全部物料一致',
-  });
+  items.push(checkItem('last_move', '总仓结存与最后一条流水一致', lastMismatch, (m) => m.name, '全部物料一致'));
 
   // 部门小仓：结存 = 该仓流水合计 = 最后一条流水的结存
   const deptMismatch = await db<{ warehouseName: string; name: string; stockMilli: number; sumMilli: number }[]>`
@@ -225,12 +224,16 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
     WHERE coalesce(ws.stock_milli, 0) <> coalesce(mv.sum_milli, 0)
        OR ws.last_move_id IS DISTINCT FROM mv.last_id
        OR coalesce(ws.stock_milli, 0) <> coalesce((SELECT qty_after_milli FROM stock_moves WHERE id = mv.last_id), 0)`;
-  items.push({
-    key: 'dept_stock_equals_moves',
-    label: '部门小仓结存与流水一致',
-    ok: deptMismatch.length === 0,
-    detail: deptMismatch.length ? deptMismatch.map((m) => `${m.warehouseName} ${m.name}：结存 ${formatQty(m.stockMilli)}，流水 ${formatQty(m.sumMilli)}`).join('；') : '全部一致',
-  });
+  items.push(
+    checkItem(
+      'dept_stock_equals_moves',
+      '部门小仓结存与流水一致',
+      deptMismatch,
+      (m) => `${m.warehouseName} ${m.name}：结存 ${formatQty(m.stockMilli)}，流水 ${formatQty(m.sumMilli)}`,
+      '全部一致',
+      '；',
+    ),
+  );
 
   const broken = await db<{ name: string; count: number }[]>`
     SELECT m.name, count(*) AS count FROM (
@@ -239,12 +242,7 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
       FROM stock_moves) x JOIN materials m ON m.id = x.material_id
     WHERE x.prev_after + x.qty_delta_milli <> x.qty_after_milli
     GROUP BY m.name`;
-  items.push({
-    key: 'move_chain',
-    label: '各仓流水逐笔连续（上一笔结存 + 本笔变动 = 本笔结存）',
-    ok: broken.length === 0,
-    detail: broken.length ? broken.map((b) => `${b.name} ${b.count} 处`).join('、') : '全部连续',
-  });
+  items.push(checkItem('move_chain', '各仓流水逐笔连续（上一笔结存 + 本笔变动 = 本笔结存）', broken, (b) => `${b.name} ${b.count} 处`, '全部连续'));
 
   const orphan = await db<{ docNo: string }[]>`
     SELECT d.doc_no FROM inv_docs d
@@ -254,12 +252,7 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
     UNION ALL
     SELECT d.doc_no FROM inv_docs d
     WHERE d.status NOT IN ('confirmed', 'voided') AND EXISTS (SELECT 1 FROM stock_moves WHERE doc_id = d.id)`;
-  items.push({
-    key: 'doc_moves',
-    label: '只有已生效单据产生流水',
-    ok: orphan.length === 0,
-    detail: orphan.length ? orphan.map((o) => o.docNo).join('、') : '一致',
-  });
+  items.push(checkItem('doc_moves', '只有已生效单据产生流水', orphan, (o) => o.docNo));
 
   // 流水记在单据的仓：领料、退回是总仓与单据上的部门小仓一出一进（迁移前的只在总仓），其他单据只在单据的仓
   const wrongWh = await db<{ docNo: string }[]>`
@@ -275,22 +268,12 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
               OR coalesce((SELECT sum(sm.qty_delta_milli) FROM stock_moves sm WHERE sm.doc_line_id = l.id AND sm.move_type NOT IN ('void', 'direct_use')
                            AND sm.warehouse_id = d.warehouse_id), 0)
                 <> CASE WHEN d.doc_type = 'issue' THEN l.qty_milli ELSE -l.qty_milli END))))`;
-  items.push({
-    key: 'move_warehouse',
-    label: '流水记在单据的仓（领料、退回是总仓与部门小仓一出一进；台面日耗品的自动耗用不计）',
-    ok: wrongWh.length === 0,
-    detail: wrongWh.length ? wrongWh.map((o) => o.docNo).join('、') : '一致',
-  });
+  items.push(checkItem('move_warehouse', '流水记在单据的仓（领料、退回是总仓与部门小仓一出一进；台面日耗品的自动耗用不计）', wrongWh, (o) => o.docNo));
 
   const voidNet = await db<{ docNo: string }[]>`
     SELECT DISTINCT d.doc_no FROM inv_docs d JOIN stock_moves sm ON sm.doc_id = d.id
     WHERE d.status = 'voided' GROUP BY d.id, sm.warehouse_id HAVING sum(sm.qty_delta_milli) <> 0`;
-  items.push({
-    key: 'void_net_zero',
-    label: '已冲销单据对各仓库存的净影响为 0',
-    ok: voidNet.length === 0,
-    detail: voidNet.length ? voidNet.map((o) => o.docNo).join('、') : '一致',
-  });
+  items.push(checkItem('void_net_zero', '已冲销单据对各仓库存的净影响为 0', voidNet, (o) => o.docNo));
 
   // #19：迁移 029 以后生效的收货都按采购单，没有采购单的只能是急采（合计不超过登记时的上限）或库管入库（8.1.9）；急采、库管入库后补单另在待办里提醒
   const noPo = await db<{ docNo: string }[]>`
@@ -299,12 +282,7 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
       AND d.created_at >= (SELECT applied_at FROM schema_migrations WHERE version = '029_warehouses.sql')
     UNION ALL
     SELECT d.doc_no FROM inv_docs d WHERE d.urgent AND (d.urgent_cap_cents IS NULL OR d.amount_cents > d.urgent_cap_cents)`;
-  items.push({
-    key: 'receipt_po',
-    label: '收货都有采购单，没有的是急采（不超过上限）或库管入库',
-    ok: noPo.length === 0,
-    detail: noPo.length ? noPo.map((o) => o.docNo).join('、') : '一致',
-  });
+  items.push(checkItem('receipt_po', '收货都有采购单，没有的是急采（不超过上限）或库管入库', noPo, (o) => o.docNo));
 
   // 台面日耗品（#14，v0.7.13）：部门小仓没有结存；领料、急采里的自动耗用要么没有、要么正好是这一行的数量，且只在部门小仓
   const counterBad = await db<{ label: string }[]>`
@@ -323,12 +301,7 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
     FROM inv_docs d JOIN stock_moves sm ON sm.doc_id = d.id
     WHERE d.doc_type IN ('issue', 'receipt') AND sm.move_type = 'direct_use'
       AND (sm.warehouse_id = ${CENTRAL_WAREHOUSE_ID} OR sm.warehouse_id IS DISTINCT FROM d.warehouse_id)`;
-  items.push({
-    key: 'counter_use',
-    label: '台面日耗品在部门小仓没有结存，领料、急采的自动耗用与数量一致',
-    ok: counterBad.length === 0,
-    detail: counterBad.length ? counterBad.map((c) => c.label).join('、') : '一致',
-  });
+  items.push(checkItem('counter_use', '台面日耗品在部门小仓没有结存，领料、急采的自动耗用与数量一致', counterBad, (c) => c.label));
 
   // 每个部门都有小仓；停用的部门小仓已清空
   const deptWh = await db<{ name: string; problem: string }[]>`
@@ -336,12 +309,7 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
     UNION ALL
     SELECT d.name, '已停用但小仓还有存货' FROM departments d JOIN warehouses w ON w.department_id = d.id
     WHERE NOT d.active AND EXISTS (SELECT 1 FROM warehouse_stock ws WHERE ws.warehouse_id = w.id AND ws.stock_milli > 0)`;
-  items.push({
-    key: 'dept_warehouses',
-    label: '每个部门都有小仓，停用部门的小仓已清空',
-    ok: deptWh.length === 0,
-    detail: deptWh.length ? deptWh.map((d) => `${d.name}${d.problem}`).join('、') : '一致',
-  });
+  items.push(checkItem('dept_warehouses', '每个部门都有小仓，停用部门的小仓已清空', deptWh, (d) => `${d.name}${d.problem}`));
 
   // ── 供应商往来（v0.7.12）：应付流水合计 = 应付未付合计 − 可抵扣合计 ──
   const apMismatch = await db<{ name: string; balance: number; open: number; credit: number }[]>`
@@ -380,12 +348,9 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
            coalesce((SELECT sum(credit_cents) FROM credit WHERE supplier_id = s.id), 0) AS credit
     FROM suppliers s`;
   const apBad = apMismatch.filter((r) => r.balance !== r.open - r.credit);
-  items.push({
-    key: 'ap_balance',
-    label: '供应商余额 = 应付未付合计 − 可抵扣合计',
-    ok: apBad.length === 0,
-    detail: apBad.length ? apBad.map((r) => `${r.name}：余额 ${r.balance / 100}，未付 ${r.open / 100}，可抵扣 ${r.credit / 100}`).join('；') : '全部供应商一致',
-  });
+  items.push(
+    checkItem('ap_balance', '供应商余额 = 应付未付合计 − 可抵扣合计', apBad, (r) => `${r.name}：余额 ${r.balance / 100}，未付 ${r.open / 100}，可抵扣 ${r.credit / 100}`, '全部供应商一致', '；'),
+  );
 
   // 核销、退款不超过可抵扣；核销单的明细合计等于核销金额；没有负的未付或可抵扣
   const overUsed = await db<{ docNo: string; problem: string }[]>`
@@ -418,35 +383,37 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
     WHERE r.doc_type = 'supplier_return' AND r.status <> 'confirmed'
       AND (EXISTS (SELECT 1 FROM ap_offsets WHERE credit_return_id = r.id AND status = 'confirmed')
            OR EXISTS (SELECT 1 FROM supplier_refunds WHERE credit_return_id = r.id AND status = 'confirmed'))`;
+  items.push(checkItem('ap_settlements', '核销与供应商退款不超过可抵扣，核销不超过未付', overUsed, (o) => `${o.docNo}${o.problem}`));
+
+  // 入库差价单（docs/DEPT_ASSETS.md 第 6 节）：金额等于它补的那几条价格差的合计，对库存数量没有影响
+  const badFix = await db<{ docNo: string }[]>`
+    SELECT d.doc_no FROM inv_docs d
+    WHERE d.price_fix_of IS NOT NULL AND d.status IN ('confirmed', 'voided') AND (
+      d.amount_cents <> abs(coalesce((SELECT sum(f.delta_cents) FROM receipt_price_diffs f WHERE f.adjust_doc_id = d.id), 0))
+      OR EXISTS (SELECT 1 FROM inv_doc_lines l WHERE l.doc_id = d.id AND l.qty_milli <> 0)
+      OR coalesce((SELECT sum(sm.qty_delta_milli) FROM stock_moves sm WHERE sm.doc_id = d.id), 0) <> 0)`;
   items.push({
-    key: 'ap_settlements',
-    label: '核销与供应商退款不超过可抵扣，核销不超过未付',
-    ok: overUsed.length === 0,
-    detail: overUsed.length ? overUsed.map((o) => `${o.docNo}${o.problem}`).join('、') : '一致',
+    key: 'receipt_price_fixes',
+    label: '入库差价单与采购确认的价格差一致，不动库存数量',
+    ok: badFix.length === 0,
+    detail: badFix.length ? badFix.map((o) => o.docNo).join('、') : '一致',
   });
 
   // 待供应商确认的退货（#20）：没有库存流水、没有应付流水
   const awaitingPosted = await db<{ docNo: string }[]>`
     SELECT d.doc_no FROM inv_docs d WHERE d.status = 'awaiting_supplier'
       AND (EXISTS (SELECT 1 FROM stock_moves WHERE doc_id = d.id) OR EXISTS (SELECT 1 FROM ap_entries WHERE inv_doc_id = d.id))`;
-  items.push({
-    key: 'awaiting_supplier',
-    label: '待供应商确认的退货没有出库、没有扣款',
-    ok: awaitingPosted.length === 0,
-    detail: awaitingPosted.length ? awaitingPosted.map((o) => o.docNo).join('、') : '一致',
-  });
+  items.push(checkItem('awaiting_supplier', '待供应商确认的退货没有出库、没有扣款', awaitingPosted, (o) => o.docNo));
 
   // 对账登记（#23，v0.7.13）：按批次登记的是同一供应商的收货单，一张最多在一条有效登记里，合计与明细一致
   const recon = await reconciliationChecks(db);
-  items.push({
-    key: 'supplier_reconciliations',
-    label: '对账登记：按批次的收货单属于这个供应商、一张最多登记一次，合计与明细一致',
-    ok: recon.bad.length === 0 && recon.badTotals.length === 0,
-    detail: recon.bad.length || recon.badTotals.length ? [...recon.bad, ...recon.badTotals.map((id) => `对账登记 #${id} 合计不一致`)].join('、') : '一致',
-  });
+  const reconBad = [...recon.bad, ...recon.badTotals.map((id) => `对账登记 #${id} 合计不一致`)];
+  items.push(checkItem('supplier_reconciliations', '对账登记：按批次的收货单属于这个供应商、一张最多登记一次，合计与明细一致', reconBad, String));
 
   // 审批中心（v0.7.30）
   items.push(await approvalChecks(db));
+  // 申购留货（docs/DEPT_ASSETS.md 第 7 节）
+  items.push(await holdChecks(db));
   return items;
 }
 

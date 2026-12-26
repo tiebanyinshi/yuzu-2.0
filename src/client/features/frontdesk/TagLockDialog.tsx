@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import { Lock, LockOpen } from 'lucide-react';
 import { normalizeTagCode, TAG_LOCK_KIND_LABELS, uniqueTagMatch, ZONE_LABELS, type BoardTag, type TagLockKind } from '@shared/frontdesk';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useCan, useReasons } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
@@ -33,8 +34,7 @@ export function TagLockDialog({
   const [reason, setReason] = useState('');
   // 8.2.27：挂失 / 未交回进异常手牌清单（记下最后一位结账的客人），手动锁的不进
   const [kind, setKind] = useState<TagLockKind | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useSubmit();
   useResetOnOpen(open, () => {
     setCode(initialCode ?? '');
     setReason('');
@@ -44,18 +44,11 @@ export function TagLockDialog({
 
   const c = normalizeTagCode(code);
   const tag = c ? (tags.find((t) => t.code === c) ?? uniqueTagMatch(tags, c)) : null;
-  const run = async (fn: () => Promise<unknown>, message: string) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const run = (fn: () => Promise<unknown>, message: string) =>
+    submit(async () => {
       await fn();
       onDone(message);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Dialog

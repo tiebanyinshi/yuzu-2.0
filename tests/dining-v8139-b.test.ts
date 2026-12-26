@@ -13,6 +13,7 @@ import { slotKey, type DiningMenu, type DiningReceipt, type KitchenItem } from '
 import type { DiningSubtotals } from '../src/shared/dining-v8139';
 import type { DishRow, DishesBoard } from '../src/shared/dishes';
 import { api, patchDiningRules, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -31,11 +32,8 @@ const create = (body: Record<string, unknown>) => api(ctx.app, ctx.owner, 'POST'
 const update = (d: DishRow, patch: Record<string, unknown>) => api(ctx.app, ctx.owner, 'PUT', `/api/dining/dishes/${d.id}`, { clientKey: randomUUID(), rev: d.rev, ...fieldsOf(d), ...patch });
 const menu = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/menu')).body as DiningMenu;
 const enter = async () => {
-  tagNo += 1;
-  const code = `N${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('N', ++tagNo));
+  return { id: v.id, code: v.tagCode };
 };
 // 菜品 SKU 表第 2 批（SM17）起只刷手牌的餐厅的菜要选桌：这里的手牌单都送到客房（记在手牌上，与以前一样）
 const order = (visitId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number) =>

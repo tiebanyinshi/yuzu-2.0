@@ -11,7 +11,7 @@
 // 只看文件本身（页面与服务端共用）；与系统里已有的比对、写入在服务端（table-price-sheet.ts，建台位在 space-device-import.ts）。
 
 import { parseYuan } from './money';
-import { compressRooms, expandRoomList } from './room-types';
+import { compressRooms, expandRoomList, importHeadKey } from './room-types';
 import { feePackagesProblem, type FeePackage } from './room-fees';
 import { MAX_USAGE_MIN_MINUTES, USAGE_STEP_OPTIONS } from './usages';
 
@@ -44,13 +44,7 @@ const ALIASES: Record<string, TablePriceColumn> = {
   收银项目: '收费项目',
   开台费项目: '开台费',
 };
-export const tablePriceHeaderKey = (h: string): string => {
-  const t = h
-    .normalize('NFKC')
-    .replace(/[\s*＊]/g, '')
-    .toUpperCase();
-  return ALIASES[t] ?? t;
-};
+export const tablePriceHeaderKey = (h: string): string => ALIASES[importHeadKey(h)] ?? importHeadKey(h);
 
 /** 是《台位与价格》：有「台位类型」「台位号」 */
 export function isTablePriceHeader(header: readonly string[]): boolean {

@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MEAL_EMOJI, MEAL_LABELS, type CanteenSettings, type MealWindow } from '@shared/canteen';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { Button, Card, ConfirmCheck, Field, Input, Notice, SectionTitle, Skeleton } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 
@@ -22,8 +23,7 @@ export function SettingsTab({ mealsOnly = false }: { mealsOnly?: boolean }) {
   });
   const [form, setForm] = useState<CanteenSettings | null>(null);
   const [meals, setMeals] = useState<MealWindow[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { busy, error, submit } = useSubmit();
   useEffect(() => {
     if (!mealsOnly && overview.data && !form) setForm(overview.data.settings);
   }, [mealsOnly, overview.data, form]);
@@ -34,56 +34,16 @@ export function SettingsTab({ mealsOnly = false }: { mealsOnly?: boolean }) {
   if (mealsOnly) {
     if (!meals) return <Skeleton className="h-64" />;
     const setMeal = (meal: MealWindow['meal'], patch: Partial<MealWindow>) => setMeals(meals.map((m) => (m.meal === meal ? { ...m, ...patch } : m)));
-    const saveMeals = async () => {
-      setBusy(true);
-      setError('');
-      try {
+    const saveMeals = () =>
+      submit(async () => {
         setMeals(await api.put<MealWindow[]>('/api/erp/canteen/meals', { meals }));
         void qc.invalidateQueries({ queryKey: ['canteen'] });
         toast({ tone: 'success', title: '开饭时间存好了' });
-      } catch (e) {
-        setError(errorMessage(e));
-      } finally {
-        setBusy(false);
-      }
-    };
+      });
     return (
       <div className="max-w-2xl" data-testid="canteen-settings">
         <Card className="space-y-5 p-5">
-          <div>
-            <SectionTitle>开饭时间</SectionTitle>
-            <p className="mt-1 text-[12.5px] text-ink-3">扫码核餐（员工小程序、门口终端）时按这个时间认是哪一顿；不在开饭时间扫码不记。结束时间早于开始表示到第二天（例如夜宵 22:00–01:00）。</p>
-            <div className="mt-3 space-y-2.5">
-              {meals.map((m) => (
-                <div key={m.meal} className="flex flex-wrap items-center gap-3" data-testid={`canteen-meal-${m.meal}`}>
-                  <div className="w-28">
-                    <ConfirmCheck checked={m.enabled} onChange={(v) => setMeal(m.meal, { enabled: v })}>
-                      {MEAL_EMOJI[m.meal]} {MEAL_LABELS[m.meal]}
-                    </ConfirmCheck>
-                  </div>
-                  <Input
-                    type="time"
-                    className="w-32"
-                    fullWidth={false}
-                    value={m.start}
-                    disabled={!m.enabled}
-                    onChange={(e) => setMeal(m.meal, { start: e.target.value })}
-                    aria-label={`${MEAL_LABELS[m.meal]}开始`}
-                  />
-                  <span className="text-ink-3">到</span>
-                  <Input
-                    type="time"
-                    className="w-32"
-                    fullWidth={false}
-                    value={m.end}
-                    disabled={!m.enabled}
-                    onChange={(e) => setMeal(m.meal, { end: e.target.value })}
-                    aria-label={`${MEAL_LABELS[m.meal]}结束`}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
+          <MealTimes meals={meals} onChange={setMeal} />
           {error && <Notice tone="error">{error}</Notice>}
           <Button onClick={() => void saveMeals()} loading={busy} data-testid="canteen-save-settings">
             保存开饭时间
@@ -96,56 +56,16 @@ export function SettingsTab({ mealsOnly = false }: { mealsOnly?: boolean }) {
   if (!form || !overview.data) return <Skeleton className="h-64" />;
 
   const setMeal = (meal: MealWindow['meal'], patch: Partial<MealWindow>) => setForm({ ...form, meals: form.meals.map((m) => (m.meal === meal ? { ...m, ...patch } : m)) });
-  const save = async () => {
-    setBusy(true);
-    setError('');
-    try {
+  const save = () =>
+    submit(async () => {
       setForm(await api.put<CanteenSettings>('/api/erp/canteen/settings', form));
       void qc.invalidateQueries({ queryKey: ['canteen'] });
       toast({ tone: 'success', title: '设置存好了' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]" data-testid="canteen-settings">
       <Card className="space-y-5 p-5">
-        <div>
-          <SectionTitle>开饭时间</SectionTitle>
-          <p className="mt-1 text-[12.5px] text-ink-3">扫码核餐（员工小程序、门口终端）时按这个时间认是哪一顿；不在开饭时间扫码不记。结束时间早于开始表示到第二天（例如夜宵 22:00–01:00）。</p>
-          <div className="mt-3 space-y-2.5">
-            {form.meals.map((m) => (
-              <div key={m.meal} className="flex flex-wrap items-center gap-3" data-testid={`canteen-meal-${m.meal}`}>
-                <div className="w-28">
-                  <ConfirmCheck checked={m.enabled} onChange={(v) => setMeal(m.meal, { enabled: v })}>
-                    {MEAL_EMOJI[m.meal]} {MEAL_LABELS[m.meal]}
-                  </ConfirmCheck>
-                </div>
-                <Input
-                  type="time"
-                  className="w-32"
-                  fullWidth={false}
-                  value={m.start}
-                  disabled={!m.enabled}
-                  onChange={(e) => setMeal(m.meal, { start: e.target.value })}
-                  aria-label={`${MEAL_LABELS[m.meal]}开始`}
-                />
-                <span className="text-ink-3">到</span>
-                <Input
-                  type="time"
-                  className="w-32"
-                  fullWidth={false}
-                  value={m.end}
-                  disabled={!m.enabled}
-                  onChange={(e) => setMeal(m.meal, { end: e.target.value })}
-                  aria-label={`${MEAL_LABELS[m.meal]}结束`}
-                />
-              </div>
-            ))}
-          </div>
-        </div>
+        <MealTimes meals={form.meals} onChange={setMeal} />
 
         <div>
           <SectionTitle>员工入口地址</SectionTitle>
@@ -180,6 +100,46 @@ export function SettingsTab({ mealsOnly = false }: { mealsOnly?: boolean }) {
           </ul>
           <p className="mt-3">柚子饭堂网页与饭堂账号已停用：饭堂负责人、厨师的角色不再有任何职责，权限只在 WCP 的岗位里配。</p>
         </Card>
+      </div>
+    </div>
+  );
+}
+
+/** 开饭时间：每一顿开不开、几点到几点 */
+function MealTimes({ meals, onChange }: { meals: readonly MealWindow[]; onChange: (meal: MealWindow['meal'], patch: Partial<MealWindow>) => void }) {
+  return (
+    <div>
+      <SectionTitle>开饭时间</SectionTitle>
+      <p className="mt-1 text-[12.5px] text-ink-3">扫码核餐（员工小程序、门口终端）时按这个时间认是哪一顿；不在开饭时间扫码不记。结束时间早于开始表示到第二天（例如夜宵 22:00–01:00）。</p>
+      <div className="mt-3 space-y-2.5">
+        {meals.map((m) => (
+          <div key={m.meal} className="flex flex-wrap items-center gap-3" data-testid={`canteen-meal-${m.meal}`}>
+            <div className="w-28">
+              <ConfirmCheck checked={m.enabled} onChange={(v) => onChange(m.meal, { enabled: v })}>
+                {MEAL_EMOJI[m.meal]} {MEAL_LABELS[m.meal]}
+              </ConfirmCheck>
+            </div>
+            <Input
+              type="time"
+              className="w-32"
+              fullWidth={false}
+              value={m.start}
+              disabled={!m.enabled}
+              onChange={(e) => onChange(m.meal, { start: e.target.value })}
+              aria-label={`${MEAL_LABELS[m.meal]}开始`}
+            />
+            <span className="text-ink-3">到</span>
+            <Input
+              type="time"
+              className="w-32"
+              fullWidth={false}
+              value={m.end}
+              disabled={!m.enabled}
+              onChange={(e) => onChange(m.meal, { end: e.target.value })}
+              aria-label={`${MEAL_LABELS[m.meal]}结束`}
+            />
+          </div>
+        ))}
       </div>
     </div>
   );

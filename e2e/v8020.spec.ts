@@ -73,6 +73,8 @@ test.describe('8.0.20 进销存做深与客房', () => {
       await page.getByTestId('usage-search').fill(dish);
       const row = page.getByTestId(`usage-item-${itemId}`);
       await expect(row).toContainText('没设用料');
+      // 菜名、分类、售价只看不改：跳到菜品管理里这一道（docs/DISH_SKU_MATRIX.md 第 3.1 节）
+      await expect(row.getByTestId('dish-manage-link')).toHaveAttribute('href', new RegExp(`dish=${itemId}&.*back=`));
       await page.getByTestId(`usage-edit-${itemId}`).click();
       const dialog = page.getByTestId('recipe-dialog');
       await dialog.getByTestId('recipe-material-0').selectOption(String(material.id));

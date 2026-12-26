@@ -6,13 +6,13 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import { resetLoginThrottle } from '../src/server/auth/lockout';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, TEST_DB, type TestContext } from './helpers';
 import { UPGRADE_TEST_TIMEOUT } from './upgrade-timeout';
+import { checkinTag, seqTag, checkoutPreview, frontdeskChecksOk, addItem, chargeVisit } from './desk-kit';
 
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
 let ctx: TestContext;
@@ -23,16 +23,11 @@ let clerk2: string;
 let clerk2Id = 0;
 
 const enter = async () => {
-  tagNo += 1;
-  const tagCode = `R${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const id = r.body.visits[0].id as number;
-  const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: 10000 });
-  expect(p.status, JSON.stringify(p.body)).toBe(200);
+  const { id } = await checkinTag(ctx, seqTag('R', ++tagNo));
+  await chargeVisit(ctx, id, [{ itemId, quantity: 1 }], 10000);
   return id;
 };
-const preview = async (ids: number[]) => (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 /** 记一条整单减免（who 申请授权并记），回调整编号 */
 const adjust = async (ids: number[], amount: number, who: string) => {
   const base = (await preview(ids)).totalAmount;
@@ -78,10 +73,7 @@ const grants = () => ctx.sql<{ id: string; approvedBy: number; scope: unknown; p
 const rollback = async () => {
   for (const m of ['807_bill_adjustments_validate', '806_bill_adjustments']) await one.unsafe(await readFile(new URL(`${m}.down.sql`, ROLLBACK), 'utf8'));
 };
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -91,8 +83,7 @@ beforeAll(async () => {
   clerk2Id = await createStaff(ctx.sql, { username: 'clerk2', displayName: '收银二', role: 'clerk', password: PASSWORD, mustChangePassword: false });
   clerk2 = await login(ctx.app, 'clerk2');
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'R', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '回滚果盘', category: '饮品', price: 10000 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '回滚果盘').id;
+  itemId = await addItem(ctx, { name: '回滚果盘', category: '饮品', price: 10000 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 });
 afterAll(async () => {

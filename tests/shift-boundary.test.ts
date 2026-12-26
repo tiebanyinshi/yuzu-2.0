@@ -14,7 +14,7 @@ import { test } from './steps';
 import type { Actor } from '../src/server/lib/context';
 import { startShift } from '../src/server/modules/shifts';
 import { createStaff } from '../src/server/modules/staff';
-import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext, waitForLockWaiters as lockWaiters, holdLock } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -29,26 +29,10 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 /** 等到有 n 个会话在等锁，证明请求确实卡在预期的位置 */
-async function waitForLockWaiters(n: number) {
-  for (let i = 0; i < 100; i++) {
-    const [row] = await ctx.sql<{ n: number }[]>`
-      SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-    if (row!.n >= n) return;
-    await new Promise((r) => setTimeout(r, 30));
-  }
-  throw new Error(`等待 ${n} 个锁等待者超时`);
-}
+const waitForLockWaiters = (n: number) => lockWaiters(ctx.sql, n);
 
 /** 在单独连接里开一个事务持锁，返回释放函数 */
-async function hold(statement: (tx: typeof ctx.sql) => Promise<unknown>) {
-  const conn = await ctx.sql.reserve();
-  await conn.unsafe('BEGIN');
-  await statement(conn as unknown as typeof ctx.sql);
-  return async () => {
-    await conn.unsafe('ROLLBACK');
-    conn.release();
-  };
-}
+const hold = (statement: (tx: typeof ctx.sql) => Promise<unknown>) => holdLock(ctx.sql, statement);
 /** 卡住同一操作编号的「写编号」一步：收款已拿到班次、写完单据，停在提交之前 */
 const holdKey = (key: string) => hold((tx) => tx`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 /** 占住当日充值单号：充值已拿到班次，卡在取号上 */

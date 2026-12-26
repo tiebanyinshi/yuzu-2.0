@@ -20,6 +20,8 @@ type Req = { id: number; docNo: string; stockCheck: string; lines: { id: number 
 
 /** 提一张已有物料的需求单，核库都转采购，通过 */
 async function approvedRequest(page: Page): Promise<{ req: Req; material: { id: number } }> {
+  // 这条看的是审核通过以后转采购单：不用审批、先留货（2026-12-25）先关掉，照旧审批、有货也转采购
+  expect((await page.request.put('/api/inventory/purchase-rules', { data: { approvalFreeDays: 0, stockHoldEnabled: false } })).ok()).toBe(true);
   const meta = (await (await page.request.get('/api/erp/requests/meta')).json()) as {
     materials: { id: number; name: string; purchaseUnit: string }[];
     departments: { id: number }[];

@@ -12,9 +12,11 @@ import { formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Notice, Select, Skeleton } from '../../components/ui';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { SkuImportButton } from './SkuImport';
+import { ValueOptions, TextField } from '../inventory/formParts';
+import { useRun } from '../inventory/useRun';
 
 const key = ['shop', 'skus'] as const;
 
@@ -235,27 +237,15 @@ function StorePicker({ catalog, value, onChange }: { catalog: ShopCatalog; value
 function CoreFields({ f, set }: { f: Form; set: (f: Form) => void }) {
   return (
     <>
-      <Field label="未税单价（元）" htmlFor="sku-price">
-        <Input id="sku-price" inputMode="decimal" value={f.price} onChange={(e) => set({ ...f, price: e.target.value })} />
-      </Field>
+      <TextField label="未税单价（元）" id="sku-price" inputMode="decimal" value={f.price} onValue={(v) => set({ ...f, price: v })} />
       <Field label="税率" htmlFor="sku-tax">
         <Select id="sku-tax" value={f.taxRateBp} onChange={(e) => set({ ...f, taxRateBp: e.target.value })}>
-          {SHOP_TAX_RATES.map((t) => (
-            <option key={t} value={t}>
-              {formatTaxRate(t)}
-            </option>
-          ))}
+          <ValueOptions values={SHOP_TAX_RATES} labels={formatTaxRate} />
         </Select>
       </Field>
-      <Field label="起订量" htmlFor="sku-moq">
-        <Input id="sku-moq" inputMode="decimal" value={f.moq} onChange={(e) => set({ ...f, moq: e.target.value })} />
-      </Field>
-      <Field label="运费（元，每次采购一笔）" htmlFor="sku-freight">
-        <Input id="sku-freight" inputMode="decimal" value={f.freight} onChange={(e) => set({ ...f, freight: e.target.value })} />
-      </Field>
-      <Field label="价格有效至" htmlFor="sku-valid">
-        <Input id="sku-valid" type="date" value={f.validUntil} onChange={(e) => set({ ...f, validUntil: e.target.value })} />
-      </Field>
+      <TextField label="起订量" id="sku-moq" inputMode="decimal" value={f.moq} onValue={(v) => set({ ...f, moq: v })} />
+      <TextField label="运费（元，每次采购一笔）" id="sku-freight" inputMode="decimal" value={f.freight} onValue={(v) => set({ ...f, freight: v })} />
+      <TextField label="价格有效至" id="sku-valid" type="date" value={f.validUntil} onValue={(v) => set({ ...f, validUntil: v })} />
     </>
   );
 }
@@ -264,7 +254,7 @@ function SkuDialog({ catalog, sku, materialId, onClose }: { catalog: ShopCatalog
   const qc = useQueryClient();
   const toast = useToast();
   const [f, setF] = useState<Form>(sku ? fromSku(sku) : { ...blank, materialId: materialId ? String(materialId) : '' });
-  const [busy, setBusy] = useState(false);
+  const { run, busy } = useRun({ toastErrors: true });
   // 选物料、供应商用商城自己的接口（只有「采购管理」的人也能取，Codex 审查）；取不回来显示原因与重试，不当成空的
   const master = useQuery({
     queryKey: ['shop', 'master'],
@@ -276,18 +266,13 @@ function SkuDialog({ catalog, sku, materialId, onClose }: { catalog: ShopCatalog
     const core = coreOf(f);
     if (typeof core === 'string') return toast({ tone: 'error', title: core });
     const body = { ...core, materialId: Number(f.materialId), supplierId: Number(f.supplierId), skuCode: f.skuCode.trim(), leadDays: Number(f.leadDays) || 0, note: f.note.trim() };
-    setBusy(true);
-    try {
+    await run(async () => {
       if (sku) await api.put(`/api/erp/shop/skus/${sku.id}`, { ...body, version: sku.version });
       else await api.post('/api/erp/shop/skus', body);
       toast({ tone: 'success', title: sku ? '已保存' : '已建草稿：提交审核后才上架' });
       void qc.invalidateQueries({ queryKey: ['shop'] });
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -324,16 +309,10 @@ function SkuDialog({ catalog, sku, materialId, onClose }: { catalog: ShopCatalog
             ))}
           </Select>
         </Field>
-        <Field label="SKU 编码" htmlFor="sku-code">
-          <Input id="sku-code" maxLength={40} value={f.skuCode} disabled={!draft} onChange={(e) => setF({ ...f, skuCode: e.target.value })} />
-        </Field>
-        <Field label="交期（天）" htmlFor="sku-lead">
-          <Input id="sku-lead" inputMode="numeric" value={f.leadDays} onChange={(e) => setF({ ...f, leadDays: e.target.value })} />
-        </Field>
+        <TextField label="SKU 编码" id="sku-code" maxLength={40} value={f.skuCode} onValue={(v) => setF({ ...f, skuCode: v })} disabled={!draft} />
+        <TextField label="交期（天）" id="sku-lead" inputMode="numeric" value={f.leadDays} onValue={(v) => setF({ ...f, leadDays: v })} />
         {draft ? <CoreFields f={f} set={setF} /> : <p className="text-[12.5px] text-ink-3 sm:col-span-2">已提交的 SKU 改价格、税率、起订量、运费、有效期、适用门店要用「改价 / 改核心信息」。</p>}
-        <Field label="备注" htmlFor="sku-note" className="sm:col-span-2">
-          <Input id="sku-note" maxLength={200} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
-        </Field>
+        <TextField label="备注" id="sku-note" maxLength={200} value={f.note} onValue={(v) => setF({ ...f, note: v })} fieldClassName="sm:col-span-2" />
         {draft && (
           <div className="sm:col-span-2">
             <StorePicker catalog={catalog} value={f.storeIds} onChange={(storeIds) => setF({ ...f, storeIds })} />
@@ -349,21 +328,16 @@ function ChangeDialog({ catalog, sku, onClose }: { catalog: ShopCatalog; sku: Sh
   const toast = useToast();
   const [f, setF] = useState<Form>(fromSku(sku));
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { run, busy } = useRun({ toastErrors: true });
   const save = async () => {
     const core = coreOf(f);
     if (typeof core === 'string') return toast({ tone: 'error', title: core });
-    setBusy(true);
-    try {
+    await run(async () => {
       await api.post(`/api/erp/shop/skus/${sku.id}/changes`, { ...core, reason: reason.trim(), version: sku.version });
       toast({ tone: 'success', title: '已提交改动：审核期间这条 SKU 暂停采购' });
       void qc.invalidateQueries({ queryKey: ['shop'] });
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -382,9 +356,7 @@ function ChangeDialog({ catalog, sku, onClose }: { catalog: ShopCatalog; sku: Sh
         <div className="sm:col-span-2">
           <StorePicker catalog={catalog} value={f.storeIds} onChange={(storeIds) => setF({ ...f, storeIds })} />
         </div>
-        <Field label="原因" htmlFor="sku-reason" className="sm:col-span-2">
-          <Input id="sku-reason" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例如：供应商 12 月起调价" />
-        </Field>
+        <TextField label="原因" id="sku-reason" maxLength={200} value={reason} onValue={setReason} placeholder="例如：供应商 12 月起调价" fieldClassName="sm:col-span-2" />
       </div>
     </Dialog>
   );

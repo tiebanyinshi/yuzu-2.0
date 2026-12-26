@@ -167,3 +167,33 @@ describe('撤销这次扫码（CX57）', () => {
     expect((await cancel(duty, other.id)).body.status).toBe('closed');
   });
 });
+
+describe('线下已退：交班以后原样重提（#332 第三节）', () => {
+  it('第一次已经登记、回包丢了，钱箱随后交班：原样重提回原结果，不报钱箱交了班；换了内容的照旧拒绝', async () => {
+    // 另开一位值班经理的班：前面几条在 duty 的班里留着没入账的扫码，交不了班
+    await createStaff(ctx.sql, { username: 'xduty9', displayName: '值班九', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
+    const duty = await login(ctx.app, 'xduty9');
+    const dutyShift = (await api(ctx.app, duty, 'POST', '/api/shifts', { openingCash: 10_000 })).body.id;
+    const t = await scan(duty, '3333', 700);
+    const r = (await refund(duty, t.id)).body.refunds[0];
+    const resolve = (body: Record<string, unknown>) =>
+      api(ctx.app, duty, 'POST', `/api/pay/refunds/${r.id}/resolve`, { action: 'offline', note: '经理从钱箱退了', method: 'cash', shiftId: dutyShift, ...body });
+    const first = await resolve({});
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const before = await summary(duty);
+    const closed = await api(ctx.app, duty, 'POST', `/api/shifts/${dutyShift}/close`, { countedCash: Math.max(0, before.cash.expected), expectedCash: before.cash.expected });
+    expect(closed.status, JSON.stringify(closed.body)).toBe(200);
+
+    // 原来：409 REFUND_SHIFT_CLOSED，看着像没登记成
+    const again = await resolve({});
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body.refunds).toEqual(first.body.refunds);
+    const [row] = await ctx.sql<{ n: number; shift: number }[]>`SELECT count(*)::int AS n, max(offline_shift_id)::int AS shift FROM pay_refunds WHERE id = ${r.id} AND status = 'offline'`;
+    expect(row).toEqual({ n: 1, shift: dutyShift });
+    const audits = await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'pay_terminal' AND target_type = 'pay_refund' AND target_id = ${String(r.id)} AND detail->>'op' = 'offline'`;
+    expect(audits).toHaveLength(1);
+    // 内容换了（说明不一样）、钱箱又交了班：照旧拒绝
+    const other = await resolve({ note: '换了个说法' });
+    expect([other.status, (other.body as { error: { code: string } }).error.code]).toEqual([409, 'REFUND_SHIFT_CLOSED']);
+  });
+});

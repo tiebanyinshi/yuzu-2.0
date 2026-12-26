@@ -8,8 +8,9 @@ import { useParams } from 'react-router';
 import { formatAmount } from '@shared/money';
 import { SALES_INVOICE_KIND_LABELS, TAX_NO_PATTERN, type InvoiceQrView, type InvoiceTitleType, type SalesInvoiceKind } from '@shared/sales-invoices';
 import { formatDateTime, uuid } from '../../lib/utils';
-import { Badge, Button, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Notice, Segmented, Skeleton } from '../../components/ui';
 import { call, Uncertain } from './invoiceQrCall';
+import { TextField } from '../inventory/formParts';
 
 const yuan = (cents: number) => `¥${formatAmount(cents)}`;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -236,14 +237,10 @@ export function InvoiceQrPublicPage() {
                     ]}
                   />
                 </Field>
-                <Field label="发票抬头" htmlFor="iq-title">
-                  <Input id="iq-title" value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} className="h-11" data-testid="iq-title" />
-                </Field>
+                <TextField label="发票抬头" id="iq-title" value={title} onValue={setTitle} maxLength={100} className="h-11" data-testid="iq-title" />
                 {titleType === 'company' && (
                   <>
-                    <Field label="税号" htmlFor="iq-tax" hint="统一社会信用代码；普票可以不填">
-                      <Input id="iq-tax" value={taxNo} maxLength={24} onChange={(e) => setTaxNo(e.target.value)} className="num h-11" data-testid="iq-tax" />
-                    </Field>
+                    <TextField label="税号" id="iq-tax" value={taxNo} onValue={setTaxNo} maxLength={24} className="num h-11" data-testid="iq-tax" hint="统一社会信用代码；普票可以不填" />
                     <Field label="发票种类">
                       <Segmented
                         ariaLabel="发票种类"
@@ -257,15 +254,9 @@ export function InvoiceQrPublicPage() {
                     </Field>
                   </>
                 )}
-                <Field label="接收邮箱" htmlFor="iq-email" hint="电子发票发到这里">
-                  <Input id="iq-email" type="email" value={email} maxLength={100} onChange={(e) => setEmail(e.target.value)} className="h-11" data-testid="iq-email" />
-                </Field>
-                <Field label="手机号" htmlFor="iq-phone" hint="可选，开票有问题时联系您">
-                  <Input id="iq-phone" inputMode="tel" value={phone} maxLength={20} onChange={(e) => setPhone(e.target.value)} className="num h-11" />
-                </Field>
-                <Field label="备注" htmlFor="iq-note">
-                  <Input id="iq-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="可选" className="h-11" />
-                </Field>
+                <TextField label="接收邮箱" id="iq-email" type="email" value={email} onValue={setEmail} maxLength={100} className="h-11" data-testid="iq-email" hint="电子发票发到这里" />
+                <TextField label="手机号" id="iq-phone" inputMode="tel" value={phone} onValue={setPhone} maxLength={20} className="num h-11" hint="可选，开票有问题时联系您" />
+                <TextField label="备注" id="iq-note" value={note} onValue={setNote} maxLength={200} placeholder="可选" className="h-11" />
                 {problem && <p className="text-[12.5px] font-semibold text-clay">{problem}</p>}
                 <Button variant="primary" loading={busy} disabled={!!problem} onClick={submit} className="h-11 w-full" data-testid="invoice-qr-submit">
                   申请开票 {yuan(view.invoiceableCents)}

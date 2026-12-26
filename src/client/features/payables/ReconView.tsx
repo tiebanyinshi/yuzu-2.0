@@ -14,9 +14,12 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, KeepParens, Notice, Skeleton, Spinner } from '../../components/ui';
+import { Badge, Button, KeepParens, Notice, Skeleton, Spinner } from '../../components/ui';
 import { useInvalidateAll, useStatement } from '../purchasing/queries';
 import { useReconciliationPages, useReconReminders } from '../cycles/queries';
+import { DialogActions, TextField } from '../inventory/formParts';
+import { waiting } from '../inventory/listParts';
+import { useRun } from '../inventory/useRun';
 
 /** 某月（YYYY-MM）的最后一天 */
 function monthEnd(ym: string): string {
@@ -167,28 +170,25 @@ export function ReconView({ onStatement }: { onStatement: (supplierId: number, f
       {/* ── 对账记录 ── */}
       <section>
         <h2 className="mb-3 text-[15px] font-bold">对账记录</h2>
-        {records.isPending ? (
-          <Skeleton className="h-32" />
-        ) : records.error ? (
-          <Notice tone="error" title={errorMessage(records.error)} />
-        ) : records.data!.pages.flat().length === 0 ? (
-          <EmptyState art="leaf" title="还没有登记过对账" description="对完账后在上面「登记已对账」，这里会留下记录。" className="rounded-lg border border-dashed border-line-strong py-8" />
-        ) : (
-          <>
-            <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card" data-testid="recon-records">
-              {records.data!.pages.flat().map((x) => (
-                <RecordRow key={x.id} rec={x} canVoid={x.kind === 'month' ? r.canMonthly : r.canBatch} onVoid={() => setVoiding(x)} />
-              ))}
-            </ul>
-            {records.hasNextPage && (
-              <div className="mt-2 flex justify-center">
-                <Button size="sm" variant="ghost" loading={records.isFetchingNextPage} onClick={() => records.fetchNextPage()}>
-                  加载更早的记录
-                </Button>
-              </div>
-            )}
-          </>
-        )}
+        {waiting(records, 'h-32') ??
+          (records.data!.pages.flat().length === 0 ? (
+            <EmptyState art="leaf" title="还没有登记过对账" description="对完账后在上面「登记已对账」，这里会留下记录。" className="rounded-lg border border-dashed border-line-strong py-8" />
+          ) : (
+            <>
+              <ul className="divide-y divide-line/70 rounded-lg border border-line bg-card" data-testid="recon-records">
+                {records.data!.pages.flat().map((x) => (
+                  <RecordRow key={x.id} rec={x} canVoid={x.kind === 'month' ? r.canMonthly : r.canBatch} onVoid={() => setVoiding(x)} />
+                ))}
+              </ul>
+              {records.hasNextPage && (
+                <div className="mt-2 flex justify-center">
+                  <Button size="sm" variant="ghost" loading={records.isFetchingNextPage} onClick={() => records.fetchNextPage()}>
+                    加载更早的记录
+                  </Button>
+                </div>
+              )}
+            </>
+          ))}
       </section>
 
       <MonthDialog target={monthTarget} onClose={() => setMonthTarget(null)} />
@@ -289,33 +289,22 @@ function RecordRow({ rec, canVoid, onVoid }: { rec: SupplierReconciliation; canV
 function LinkRow({ rec, canManage }: { rec: SupplierReconciliation; canManage: boolean }) {
   const toast = useToast();
   const invalidate = useInvalidateAll();
-  const [busy, setBusy] = useState(false);
+  const { run, busy } = useRun({ toastErrors: true });
   const [url, setUrl] = useState<string | null>(null);
   const l = rec.link;
-  const make = async () => {
-    setBusy(true);
-    try {
+  const make = () =>
+    run(async () => {
       const r = await api.post<{ token: string }>(`/api/payables/reconciliations/${rec.id}/links`, {});
       setUrl(`${window.location.origin}/r/${r.token}`);
       await invalidate();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const revoke = async () => {
     if (!l) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       await api.post(`/api/payables/recon-links/${l.id}/void`, {});
       setUrl(null);
       await invalidate();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const copy = async () => {
     if (!url) return;
@@ -396,8 +385,7 @@ function useSubmitRecon() {
 function MonthDialog({ target, onClose }: { target: MonthTarget | null; onClose: () => void }) {
   const { submit, pending } = useSubmitRecon();
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   const [last, setLast] = useState<MonthTarget | null>(null);
   if (target !== last) {
     setLast(target);
@@ -408,17 +396,11 @@ function MonthDialog({ target, onClose }: { target: MonthTarget | null; onClose:
   const save = async () => {
     if (!target) return;
     if (pending.length > 0) return setError('上一笔对账登记结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const body = { clientKey: uuid(), supplierId: target.supplierId, kind: 'month', month: target.month, note: note.trim() };
       await submit(body, `${target.supplierName} ${monthLabel(target.month)} 月结对账`);
       onClose();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -426,16 +408,7 @@ function MonthDialog({ target, onClose }: { target: MonthTarget | null; onClose:
       onClose={busy ? () => {} : onClose}
       title={<KeepParens text={target ? `登记已对账 · ${target.supplierName} ${monthLabel(target.month)}` : '登记已对账'} />}
       description="和供应商核对过这个月的对账单后登记；系统记下当时的数字，之后单据有变动会提示。"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={pending.length > 0} onClick={save} data-testid="recon-month-submit">
-            登记已对账
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} cancelVariant="secondary" busy={busy} disabled={pending.length > 0} onConfirm={save} testId="recon-month-submit" confirmLabel="登记已对账" />}
     >
       <div className="space-y-3">
         {pending.length > 0 && (
@@ -455,9 +428,7 @@ function MonthDialog({ target, onClose }: { target: MonthTarget | null; onClose:
             <Num label="期末余额" cents={st.data.endCents} strong />
           </dl>
         ) : null}
-        <Field label="备注" htmlFor="recon-note" hint="例如「与供应商核对一致」或差异说明">
-          <Input id="recon-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
-        </Field>
+        <TextField label="备注" id="recon-note" value={note} onValue={setNote} maxLength={200} hint="例如「与供应商核对一致」或差异说明" />
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>
@@ -467,8 +438,7 @@ function MonthDialog({ target, onClose }: { target: MonthTarget | null; onClose:
 function BatchDialog({ target, onClose }: { target: BatchTarget | null; onClose: (done: boolean) => void }) {
   const { submit, pending } = useSubmitRecon();
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   const [last, setLast] = useState<BatchTarget | null>(null);
   if (target !== last) {
     setLast(target);
@@ -479,17 +449,11 @@ function BatchDialog({ target, onClose }: { target: BatchTarget | null; onClose:
   const save = async () => {
     if (!target) return;
     if (pending.length > 0) return setError('上一笔对账登记结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const body = { clientKey: uuid(), supplierId: target.supplierId, kind: 'batch', docIds: target.docs.map((d) => d.docId), note: note.trim() };
       await submit(body, `${target.supplierName} 按批次对账 ${target.docs.map((d) => d.docNo).join('、')}`);
       onClose(true);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -502,12 +466,7 @@ function BatchDialog({ target, onClose }: { target: BatchTarget | null; onClose:
           <span className="mr-auto text-[13px] font-semibold text-ink-2">
             合计 <Money cents={total} className="font-bold" />
           </span>
-          <Button variant="secondary" onClick={() => onClose(false)} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={pending.length > 0} onClick={save} data-testid="recon-batch-submit">
-            登记已对账
-          </Button>
+          <DialogActions onCancel={() => onClose(false)} cancelVariant="secondary" busy={busy} disabled={pending.length > 0} onConfirm={save} testId="recon-batch-submit" confirmLabel="登记已对账" />
         </>
       }
     >
@@ -527,9 +486,7 @@ function BatchDialog({ target, onClose }: { target: BatchTarget | null; onClose:
             </li>
           ))}
         </ul>
-        <Field label="备注" htmlFor="recon-batch-note">
-          <Input id="recon-batch-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
-        </Field>
+        <TextField label="备注" id="recon-batch-note" value={note} onValue={setNote} maxLength={200} />
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>

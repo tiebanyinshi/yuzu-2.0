@@ -2,7 +2,7 @@
 // 金额一律整数分，数量千分之一单位（与需求单一样）。
 
 import type { MallFixItem, MallTermination, MallVersionBrief } from './mall-fix';
-import type { MallCustomKind, MallCustomSpec, MallPaymentIntent, RequestLineCentralStock, RequestLineStock, RequestPriority, RequestStatus, StockCheckState } from './requests';
+import type { MallCustomKind, MallCustomSpec, MallPaymentIntent, RequestLineCentralStock, RequestLineStock, RequestPriority, RequestStatus, StockCheckState, RequestLine } from './requests';
 
 /** 商城的接口前缀与请求头 */
 export const MALL_PREFIX = '/api/erp/mall';
@@ -99,19 +99,9 @@ export interface MallTimelineNode {
 
 export type MallLineState = 'none' | 'sourcing' | 'ordered' | 'partial' | 'received' | 'closed' | 'issued' | 'stopped';
 
-export interface MallRequestLine {
-  id: number;
-  lineNo: number;
-  materialId: number | null;
-  name: string;
-  purpose: string;
-  qtyMilli: number;
-  unit: string;
+export interface MallRequestLine extends Pick<RequestLine, 'id' | 'lineNo' | 'materialId' | 'name' | 'purpose' | 'qtyMilli' | 'unit' | 'link' | 'details' | 'note'> {
   /** 部门填的参考价（不是采购的成交价；成交价不给商城，店主 2026-11-24 定：可看供应商、不看价） */
   refPriceCents: number | null;
-  link: string;
-  details: string;
-  note: string;
   /** 意向供应商 */
   supplier: { id: number; name: string } | null;
   skuCode: string;
@@ -127,6 +117,8 @@ export interface MallRequestLine {
   stock: RequestLineStock | null;
   /** 选了物品的行：总仓现在的结存（部门也看得到，CK9、CK17）；自主申请的为空 */
   centralStock: RequestLineCentralStock | null;
+  /** 在总仓留着的货（docs/DEPT_ASSETS.md 第 7 节） */
+  hold: import('./request-route').RequestLineHold | null;
   progress: {
     state: MallLineState;
     /** 采购单号与供应商（没下单的为空） */
@@ -236,21 +228,11 @@ export interface MallRequest {
 }
 
 /** 列表、批量查状态的一行（不带明细） */
-export interface MallRequestBrief {
-  id: number;
-  docNo: string;
-  externalNo: string | null;
+export interface MallRequestBrief extends Pick<
+  MallRequest,
+  'id' | 'docNo' | 'externalNo' | 'status' | 'displayStatus' | 'displayLabel' | 'reason' | 'department' | 'priority' | 'needBy' | 'createdAt' | 'updatedAt' | 'progressUpdatedAt'
+> {
   source: MallRequest['source'];
-  status: RequestStatus;
-  displayStatus: MallDisplayStatus;
-  displayLabel: string;
-  reason: string | null;
-  department: { id: number; name: string };
-  priority: RequestPriority;
-  needBy: string | null;
-  createdAt: string;
-  updatedAt: string;
-  progressUpdatedAt: string;
   lineCount: number;
   orderedLines: number;
   receivedLines: number;

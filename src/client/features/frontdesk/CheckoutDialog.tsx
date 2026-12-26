@@ -42,6 +42,7 @@ import { CheckoutReceipt, isTableCheckout } from './CheckoutReceipt';
 import { RefundPanel, RefundsList } from './RefundPanel';
 import { VoidRequestForm } from './CashierRequests';
 import { useCheckout, useCheckoutDaySummary, useCheckouts, useRefreshFrontdesk, useTicketTypes } from './queries';
+import { InvoiceMarkBadge } from '../sales-invoices/InvoiceMarkBadge';
 import { InvoiceRequestButton } from '../sales-invoices/InvoiceRequest';
 
 /**
@@ -159,6 +160,7 @@ export function CheckoutRecordsDialog({ open, onClose, focusId }: { open: boolea
                 {c.backfillSlipNo && <Badge tone="lake">补录 · {c.backfillSlipNo}</Badge>}
                 {c.refundedAmount > 0 && <Badge tone="ember">已退 {formatYuan(c.refundedAmount)}</Badge>}
                 {c.status === 'voided' && <Badge tone="clay">已反结账</Badge>}
+                <InvoiceMarkBadge mark={c.invoice} />
                 <RecordMoney c={c} />
               </button>
             </li>

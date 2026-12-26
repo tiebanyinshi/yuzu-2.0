@@ -18,12 +18,11 @@ import type { Actor, Deps } from '../lib/context';
 import { attachment, toCsv } from '../lib/csv';
 import { todayIn } from '../lib/dates';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { buildWorkbook } from '../lib/xlsx';
-import { erpOpAbandoned } from './erp-ops';
 import { assertAccountCurrent, lockAccountProfiles } from './payments/index';
 import { getPaymentRequest, payFromRequest, payoutFromRequest } from './payments/requests';
 
@@ -197,66 +196,59 @@ async function createBatch(deps: Deps, raw: unknown, actor: Actor, ip?: string):
   const input = parse(CreateInput, raw);
   const ids = [...new Set(input.requestIds)].sort((a, b) => a - b);
   const requestHash = hashRequest({ ...input, clientKey: undefined, requestIds: ids });
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, input.clientKey, 'payment_batch', erpOpAbandoned);
-      const [existing] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM payment_batches WHERE client_key = ${input.clientKey}`;
-      if (existing) {
-        if (existing.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一批付款，请刷新页面后重新勾选');
-        return { id: Number(existing.id), replayed: true };
-      }
-      const [acc] = await tx<{ template: BankTemplate; active: boolean; entityId: number }[]>`SELECT template, active, entity_id FROM bank_accounts WHERE id = ${input.accountId}`;
-      if (!acc || !acc.active) throw unprocessable('BANK_ACCOUNT_INVALID', '付款账户不存在或已停用');
-      await lockAccountProfiles(tx, ids);
-      // 付款申请按 id 升序锁住，锁住以后再核对
-      const locked = await tx<{ id: number; entityId: number; requestNo: string }[]>`SELECT id, entity_id, request_no FROM payment_requests WHERE id IN ${tx(ids)} ORDER BY id FOR NO KEY UPDATE`;
-      if (locked.length !== ids.length) throw notFound('有付款申请不存在，请刷新后重选');
-      // 多公司主体（8.0.22）：一批只付一个主体的款，付款账户也要是这个主体的
-      const other = locked.find((r) => Number(r.entityId) !== Number(acc.entityId));
-      if (other) throw unprocessable('BATCH_ENTITY_MISMATCH', `付款申请 ${other.requestNo} 不是这个付款账户所属主体的款：一批只付一个主体的，请分开生成`);
-      const pool = new Map((await candidates(tx)).map((c) => [c.requestId, c]));
-      const picked = ids.map((id) => {
-        const c = pool.get(id);
-        if (!c) throw conflict('BATCH_REQUEST_INVALID', `付款申请 #${id} 不是待付款、已经付清，或已经在别的批次里，请刷新后重选`);
-        if (c.bankUnverified) throw unprocessable('BATCH_BANK_UNVERIFIED', `${c.supplierName ?? c.payee} 的收款账户改过以后还没有另一人复核，先在供应商的「收款账户」里复核`);
-        if (!c.bankOk) throw unprocessable('BATCH_BANK_MISSING', `${c.supplierName ?? c.payee} 的收款账户没登记全（户名、开户行、账号），请应付岗在供应商的「收款账户」里补上`);
-        return c;
-      });
-      const today = todayIn(deps.config.timezone);
-      for (const id of ids) await assertAccountCurrent(tx, id, today);
-      const batchNo = await nextDocNo(tx, 'payment_batch', 'PL', today);
-      const total = picked.reduce((s, c) => s + c.leftCents, 0);
-      const [b] = await tx<{ id: number }[]>`
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM payment_batches WHERE client_key = ${input.clientKey}`, requestHash, '这个操作编号已用于另一批付款，请刷新页面后重新勾选');
+  return submitOnce(deps.sql, { key: input.clientKey, type: 'payment_batch', find }, async (tx) => {
+    const [acc] = await tx<{ template: BankTemplate; active: boolean; entityId: number }[]>`SELECT template, active, entity_id FROM bank_accounts WHERE id = ${input.accountId}`;
+    if (!acc || !acc.active) throw unprocessable('BANK_ACCOUNT_INVALID', '付款账户不存在或已停用');
+    await lockAccountProfiles(tx, ids);
+    // 付款申请按 id 升序锁住，锁住以后再核对
+    const locked = await tx<{ id: number; entityId: number; requestNo: string }[]>`SELECT id, entity_id, request_no FROM payment_requests WHERE id IN ${tx(ids)} ORDER BY id FOR NO KEY UPDATE`;
+    if (locked.length !== ids.length) throw notFound('有付款申请不存在，请刷新后重选');
+    // 多公司主体（8.0.22）：一批只付一个主体的款，付款账户也要是这个主体的
+    const other = locked.find((r) => Number(r.entityId) !== Number(acc.entityId));
+    if (other) throw unprocessable('BATCH_ENTITY_MISMATCH', `付款申请 ${other.requestNo} 不是这个付款账户所属主体的款：一批只付一个主体的，请分开生成`);
+    const pool = new Map((await candidates(tx)).map((c) => [c.requestId, c]));
+    const picked = ids.map((id) => {
+      const c = pool.get(id);
+      if (!c) throw conflict('BATCH_REQUEST_INVALID', `付款申请 #${id} 不是待付款、已经付清，或已经在别的批次里，请刷新后重选`);
+      if (c.bankUnverified) throw unprocessable('BATCH_BANK_UNVERIFIED', `${c.supplierName ?? c.payee} 的收款账户改过以后还没有另一人复核，先在供应商的「收款账户」里复核`);
+      if (!c.bankOk) throw unprocessable('BATCH_BANK_MISSING', `${c.supplierName ?? c.payee} 的收款账户没登记全（户名、开户行、账号），请应付岗在供应商的「收款账户」里补上`);
+      return c;
+    });
+    const today = todayIn(deps.config.timezone);
+    for (const id of ids) await assertAccountCurrent(tx, id, today);
+    const batchNo = await nextDocNo(tx, 'payment_batch', 'PL', today);
+    const total = picked.reduce((s, c) => s + c.leftCents, 0);
+    const [b] = await tx<{ id: number }[]>`
         INSERT INTO payment_batches (batch_no, account_id, template, total_cents, item_count, note, client_key, request_hash, created_by, entity_id)
         VALUES (${batchNo}, ${input.accountId}, ${acc.template}, ${total}, ${picked.length}, ${input.note}, ${input.clientKey}, ${requestHash}, ${actor.id}, ${acc.entityId})
         RETURNING id`;
-      const batchId = Number(b!.id);
-      let n = 0;
-      for (const c of picked) {
-        n += 1;
-        // 收款账户在这里抄下来（之后改档案不影响这一批）；只抄已复核的——上面核对以后到这里之间刚被改掉（复核随之清空）的，这一句抄不到，整批拒绝
-        const copied = await tx`
+    const batchId = Number(b!.id);
+    let n = 0;
+    for (const c of picked) {
+      n += 1;
+      // 收款账户在这里抄下来（之后改档案不影响这一批）；只抄已复核的——上面核对以后到这里之间刚被改掉（复核随之清空）的，这一句抄不到，整批拒绝
+      const copied = await tx`
           INSERT INTO payment_batch_items (batch_id, line_no, payment_request_id, amount_cents, payee_name, payee_bank, payee_account, purpose, pay_client_key)
           SELECT ${batchId}, ${n}, r.id, ${c.leftCents}, s.bank_payee, s.bank_name, s.bank_account, left(${`付款申请 ${c.requestNo}`}, 60), gen_random_uuid()
           FROM payment_requests r JOIN suppliers s ON s.id = r.supplier_id
           WHERE r.id = ${c.requestId} AND s.bank_verified_at IS NOT NULL`;
-        if (copied.count !== 1) throw conflict('BATCH_BANK_UNVERIFIED', `${c.supplierName ?? c.payee} 的收款账户刚被改过、还没复核，请刷新后重选`);
-      }
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'payment_batch',
-        targetType: 'payment_batch',
-        targetId: batchId,
-        detail: { op: 'create', batchNo, count: picked.length, totalCents: total },
-        ip,
-      });
-      return { id: batchId, replayed: false };
+      if (copied.count !== 1) throw conflict('BATCH_BANK_UNVERIFIED', `${c.supplierName ?? c.payee} 的收款账户刚被改过、还没复核，请刷新后重选`);
+    }
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'payment_batch',
+      targetType: 'payment_batch',
+      targetId: batchId,
+      detail: { op: 'create', batchNo, count: picked.length, totalCents: total },
+      ip,
     });
-  } catch (error) {
+    return batchId;
+  }).catch((error) => {
     if (isUniqueViolation(error, 'payment_batch_items_active_uq')) throw conflict('BATCH_REQUEST_INVALID', '有付款申请已经在别的批次里了，请刷新后重选');
     throw error;
-  }
+  });
 }
 
 // ───────────────────────── 导出 ─────────────────────────

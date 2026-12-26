@@ -105,7 +105,11 @@ describe('/download：公共下载页', () => {
     expect(res.headers['x-robots-tag']).toContain('noindex');
     expect(res.headers['content-security-policy']).toContain("default-src 'none'");
     expect(res.headers['content-security-policy']).not.toContain('script-src');
+    // 应用清单只放行本站的（iPhone / iPad、Mac 打开这一页时带清单，tests/app-downloads.test.ts）
+    expect(res.headers['content-security-policy']).toContain("manifest-src 'self'");
     const html = res.body;
+    expect(html).toContain('<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">');
+    expect(html).not.toContain('rel="manifest"');
     expect(html).toContain('<meta name="robots" content="noindex, nofollow">');
     expect(html).toContain('href="/apps/android/yuzu-store-1.0.1.apk"');
     expect(html).toContain('1.0.1（100001）');
@@ -133,5 +137,24 @@ describe('/download：公共下载页', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.match(/暂未提供，请联系管理员/g)).toHaveLength(2);
     expect(res.body).not.toContain('/apps/');
+  });
+
+  it('iPad 用 Safari 打开：带柚子图标与门店系统的应用清单，清单打得开（不被这一页的安全策略挡住）', async () => {
+    const app = await appWith(join(appsDir, 'missing'), 'demo');
+    for (const ua of [
+      'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      // iPadOS 的 Safari 默认报成 Mac
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+    ]) {
+      const res = await app.inject({ method: 'GET', url: '/download', headers: { 'user-agent': ua } });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers.vary).toContain('User-Agent');
+      expect(res.body).toContain('<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">');
+      const manifestHref = /<link rel="manifest" href="([^"]+)">/.exec(res.body)?.[1];
+      expect(manifestHref).toBe('/manifest.webmanifest');
+      const manifest = await app.inject({ method: 'GET', url: manifestHref! });
+      expect(res.body).toContain('<meta name="apple-mobile-web-app-title" content="柚子·演示">');
+      expect(manifest.json()).toMatchObject({ start_url: '/', short_name: '柚子·演示' });
+    }
   });
 });

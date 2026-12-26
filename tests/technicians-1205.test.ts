@@ -8,8 +8,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { SpaceLedger } from '../src/shared/spaces';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let spa = 0;
@@ -25,13 +26,7 @@ const SPACES_CSV = [
   'L3,S,S803,SPA,1,合成SPA 三号,,合成 SPA S803,',
 ].join('\r\n');
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, tagCode: code };
-};
+const enter = () => checkinTag(ctx, seqTag('K', ++tagNo), { zone: 'female' });
 const register = (code: string, body: Record<string, unknown>) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId[code]}/register`, {
     clientKey: randomUUID(),
@@ -47,9 +42,7 @@ const register = (code: string, body: Record<string, unknown>) =>
   });
 const signIn = (no: string) => api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' });
 const newTech = async (no: string, extra: Record<string, unknown> = {}) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', kind: 'SPA', ...extra });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+  tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', kind: 'SPA', ...extra });
 };
 /** 编辑技师：只改挂没挂牌（其余照新建时的） */
 const setListed = (no: string, listed: boolean) =>
@@ -61,25 +54,16 @@ const plusDays = (date: string, n: number) => new Date(Date.parse(`${date}T00:00
 
 beforeAll(async () => {
   ctx = await setup();
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 30, width: 3, zone: 'female' })).status).toBe(200);
   // 价目表的 SPA 项目：双价（专业价 / 资深价），没有「标准」档（PC7 / PC28）
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', {
+  spa = await addItem(ctx, {
     name: '合成精油SPA',
     category: 'SPA',
     durationMinutes: 90,
     technicianRequired: true,
     prices: { professional: 39800, premium: 49800 },
   });
-  expect(item.status, JSON.stringify(item.body)).toBe(200);
-  spa = item.body.items.find((i: { name: string }) => i.name === '合成精油SPA').id;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
