@@ -117,6 +117,20 @@ test.describe('分类与编码', () => {
     await expect(page.getByRole('row', { name: new RegExp(`验收试纸${n}`) })).toContainText('品牌 示例牌');
   });
 
+  test('价格那一列的公式坏了：写入按钮上面写明原因和怎么改，不能写入', async ({ page }) => {
+    await login(page, 'linlan', '会员工作台');
+    const n = stamp();
+    const head = '商品名称,规格型号,建档大类,建档小类,流水号,库存单位,采购单位,采购换算,领用单位,领用换算,参考采购价';
+    const csv = [head, ...[1, 2].map((i) => `公式验收${n}${i},通用,08 工程物资,0802 水质检测耗材,${9000 + i},包,包,1,包,1,#REF!`)].join('\n');
+    await page.goto('/inventory/materials/import');
+    await page.getByTestId('material-import-file').setInputFiles({ name: 'SKU录入.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+    await page.getByTestId('material-import-preview').click();
+    const notice = page.getByTestId('material-import-formula-errors');
+    for (const w of ['参考采购价 · 2 行', '#REF!', '工作表或格子被删掉了', '粘贴为数值']) await expect(notice).toContainText(w);
+    await expect(page.getByTestId('material-import-failed')).toContainText('参考采购价的公式坏了');
+    await expect(page.getByTestId('material-import-apply')).toBeDisabled();
+  });
+
   test('断网没收到结果：留在窗口里查回，只建了一样', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const name = `断网验收${stamp()}`;

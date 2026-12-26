@@ -32,6 +32,7 @@ import {
   hasPendingCode,
   type MaterialCodeChoice,
   type MaterialCodeColumn,
+  type MaterialImportFormulaError,
   type MaterialImportIssue,
   type MaterialImportMode,
   type MaterialImportOldMatch,
@@ -84,6 +85,7 @@ import {
   type ImportPatch,
   type MaterialSheetFormat,
 } from './material-import-format';
+import { findFormulaErrors, markFormulaErrors, sayFormulaErrors, sayQuoteFormulaErrors, sumFormulaErrors } from './material-import-formulas';
 import { markSameRows, missingSkuColumns, nextFreeSerial, readSkuLine, type SkuCategory, type SkuRefs } from './material-import-sku';
 import { materialImportTemplate } from './material-import-template';
 
@@ -159,6 +161,7 @@ interface Plan {
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
   warnings: MaterialImportIssue[];
+  formulaErrors: MaterialImportFormulaError[];
   oldMatches: MaterialImportOldMatch[];
   /** 名称和规格相同、问是不是同一样的行（ES51）；staleSame：选了是同一样、现在已经对不上的行 */
   sameNames: MaterialImportSameName[];
@@ -358,7 +361,21 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
     if (why) throw unprocessable('CODE_COLUMN_INVALID', why);
   }
   const choice = f.columns ?? (codeChoiceNeeded(cols) ? null : suggestedChoice(cols));
-  const empty = { ready: [], updates: [], deactivate: [], skipped: [], failed: [], warnings: [], oldMatches: [], sameNames: [], staleSame: [], seenIds: [], quoteMode: false, quotes: [] };
+  const empty = {
+    ready: [],
+    updates: [],
+    deactivate: [],
+    skipped: [],
+    failed: [],
+    warnings: [],
+    formulaErrors: [],
+    oldMatches: [],
+    sameNames: [],
+    staleSame: [],
+    seenIds: [],
+    quoteMode: false,
+    quotes: [],
+  };
   if (!choice && codeChoiceNeeded(cols)) return { sheet, format: materialFormat(sheet.header).kind, codeColumns: cols, codeChoice: null, ...empty };
   const fmt = materialFormat(sheet.header, choice);
   const scm = fmt.kind === 'scm';
@@ -390,7 +407,9 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
   const suppliers = await db<{ id: number; code: string; name: string; active: boolean }[]>`SELECT id, code, name, active FROM suppliers`;
   const supplierByCode = new Map(suppliers.map((s) => [s.code, s]));
   const refs: SkuRefs | null = sku ? { suppliers, categories: await db<SkuCategory[]>`SELECT id, code, major_name, name, manage_mode, active FROM material_categories ORDER BY code` } : null;
-  const lines = sheet.rows.map((r) => (refs ? readSkuLine(r, fmt, refs, hasQuote) : readLine(r, fmt, supplierByCode)));
+  const bad = findFormulaErrors(sheet, fmt, quoteMode);
+  const lines = bad.rows.map((r) => (refs ? readSkuLine(r, fmt, refs, hasQuote) : readLine(r, fmt, supplierByCode)));
+  for (const l of lines) markFormulaErrors(l, bad.byRow.get(l.row));
   // 一并建报价（ES28）：表里有报价的要有维护商城 SKU 的权限、ERP 开着采购商城
   if (!quoteMode) for (const l of lines) l.quoteCell = null;
   const quoteLines = lines.filter((l) => l.quoteCell).length;
@@ -502,6 +521,7 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
       else if (lead) quoteRes.set(l, quoteOf(l, { id: null, code: lead.code, name: lead.name, active: true, tracked: true }));
       else if (fresh.has(l)) quoteRes.set(l, quoteOf(l, { id: null, code: l.code, name: l.name, active: true, tracked: true }));
     }
+    for (const [l, q] of quoteRes) q.problems = sayQuoteFormulaErrors(q.problems, bad.byRow.get(l.row));
   }
   const quotes: QuoteReady[] = [];
   const nowIs = (code: string, m: Existing) => (m.code === code ? '' : `（换过编码，现在是 ${m.code}）`);
@@ -516,13 +536,16 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
     const qr = quoteRes.get(l);
     // 编码给了别的东西：悄悄跳过的话这一样就漏了（只有《SKU 录入》表的编码是人排的流水号，会撞）
     if (sku && !sameThing(hit, l)) {
+      const broken = sayFormulaErrors([], bad.byRow.get(l.row));
       const free = nextFreeSerial(l.code, usedCodes);
       const now = hit.code === l.code ? '' : `（现在是 ${hit.code}，换编码之前用过它）`;
       failed.push({
         row: l.row,
         code: l.code,
         name: l.name,
-        message: `编码 ${l.code} 已经是「${hit.name}${hit.specification ? ` ${hit.specification}` : ''}」${now}的了，和这一行名称或规格不一样：是同一样就改成一样的，不是就换个流水号${free}`,
+        message: broken.length
+          ? broken.join('；')
+          : `编码 ${l.code} 已经是「${hit.name}${hit.specification ? ` ${hit.specification}` : ''}」${now}的了，和这一行名称或规格不一样：是同一样就改成一样的，不是就换个流水号${free}`,
       });
       continue;
     }
@@ -590,7 +613,7 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
       const keep = byAnyCode(l.code) ?? byAnyCode(l.oldCode) ?? t;
       if (keep && mode === 'replace') protectedIds.add(keep.id);
       const kept = keep && mode === 'replace' ? `（原物料 ${keep.code}「${keep.name}」保留不动）` : '';
-      failed.push({ row: l.row, code: l.code, name: l.name, message: l.problems.join('；') + kept });
+      failed.push({ row: l.row, code: l.code, name: l.name, message: sayFormulaErrors(l.problems, bad.byRow.get(l.row)).join('；') + kept });
       // 没选的行自己有问题：不用选了，改好表再导；对上的那几样可能就是它，全部覆盖时也不停用
       if (waiting) same.asks.delete(l);
       for (const m of waiting ?? []) protectedIds.add(m.id);
@@ -634,6 +657,7 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
     skipped: skipped.sort(byRow),
     failed: failed.sort(byRow),
     warnings: warnings.sort(byRow),
+    formulaErrors: sumFormulaErrors(bad.byRow, new Set(skipped.map((x) => x.row))),
     oldMatches,
     sameNames: [...same.asks.values()].sort(byRow),
     staleSame: same.stale,
@@ -733,6 +757,7 @@ export async function previewMaterialImport(deps: Deps, raw: unknown, actor: Act
     skipped: p.skipped,
     failed: p.failed,
     warnings: p.warnings,
+    formulaErrors: p.formulaErrors,
     oldMatches: p.oldMatches,
     overwriteOld: f.mode === 'append' && f.overwriteOld,
     sameNames: p.sameNames,

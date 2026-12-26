@@ -1,6 +1,7 @@
 // 新建一样 SKU 要填齐什么（src/shared/material-rules.ts，店主 2026-12-26，docs/ERP_V11.md 第 4.4 节），不要数据库。
 // 拦的是：缺了必填的不报；一次只报一样，改完又报下一样；单位一样的换算写错了看不出来。
 import { describe, expect, it } from 'vitest';
+import { formulaError, formulaErrorWhy } from '../src/shared/formula-errors';
 import { skuProblems, unitProblems } from '../src/shared/material-rules';
 import { SameItemIndex } from '../src/shared/material-similar';
 
@@ -34,5 +35,13 @@ describe('规则（纯函数）', () => {
     index.add('拖把', '', 'A');
     index.add('拖把', '大号', 'B');
     expect(index.find('拖把', '通用')).toEqual(['A', 'B']);
+  });
+});
+
+describe('公式坏了的格子', () => {
+  it('整格是 #REF! 这类字样才算；全角、小写、两头有空格的也认', () => {
+    expect(['#REF!', ' #n/a ', '＃ＤＩＶ／０！', '#NAME?'].map(formulaError)).toEqual(['#REF!', '#N/A', '#DIV/0!', '#NAME?']);
+    expect(['', null, undefined, '#1 拖把', '见 #REF!', '#', 'constructor'].map(formulaError)).toEqual([null, null, null, null, null, null, null]);
+    expect(formulaErrorWhy('#REF!')).toContain('被删掉');
   });
 });
