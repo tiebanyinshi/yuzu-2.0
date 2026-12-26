@@ -11,6 +11,7 @@ import { DEPARTMENT_NAMES, MAX_AUTO_EXCLUDED, type RoomCenterRules } from '@shar
 import type { RoomPriceRoomView, RoomPriceRowView, RoomPriceTableView } from '@shared/room-groups';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Input, Notice, Skeleton } from '../../components/ui';
@@ -159,7 +160,7 @@ export function RoomAutoArrangeBatchDialog({
     await run(async () => {
       const saved = await api.put<RoomCenterRules>('/api/admin/room-center-rules', { autoExcluded: nextList });
       qc.setQueryData(RULES_KEY, saved);
-      await Promise.all([qc.invalidateQueries({ queryKey: ROOM_PRICE_TABLE_KEY }), qc.invalidateQueries({ queryKey: ['room-center'] })]);
+      await invalidateDomain(qc, 'rooms', { keep: RULES_KEY });
       toast({
         tone: 'success',
         title: saved.autoExcluded.length === 0 ? '已全部纳入自动排房' : `已保存：${allSpaceIds.size - saved.autoExcluded.length} 间参与自动排房，${saved.autoExcluded.length} 间不参加`,

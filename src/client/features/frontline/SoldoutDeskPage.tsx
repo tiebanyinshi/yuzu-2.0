@@ -21,11 +21,12 @@ import { toHalfWidth } from '@shared/halfwidth';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Badge, Card, Kbd, Notice, SectionTitle, Skeleton } from '../../components/ui';
-import { kitchenKey, menuKey, useDiningOutlets, useKitchenBoard } from '../dining/queries';
+import { kitchenKey, useDiningOutlets, useKitchenBoard } from '../dining/queries';
 import { OutletFilter } from '../dining/slots';
 import { useDeskKeys } from './deskKeys';
 import { AskPanel, DeskInput, KeyChip, typeIntoInput, useAsk } from './deskKit';
@@ -135,7 +136,7 @@ export function SoldoutDeskPage() {
         qc.setQueryData(kitchenKey, r.board);
         t = { title: `全店恢复了 ${r.restored} 道`, sub: `${r.restored === w.count ? `${w.summary}，` : ''}都改回不限量；点单页马上都能点` };
       }
-      void qc.invalidateQueries({ queryKey: menuKey });
+      void invalidateDomain(qc, 'soldout', { keep: kitchenKey });
       say({ tone: 'ok', ...t, dishId });
       toast({ tone: 'success', title: t.title, body: t.sub });
     } catch (raw) {

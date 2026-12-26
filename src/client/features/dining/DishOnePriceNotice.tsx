@@ -7,8 +7,8 @@ import { PRICE_TIER_LABELS } from '@shared/catalog';
 import type { DishOnePriceNotice as Notice } from '@shared/dishes';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { Button, Notice as Banner } from '../../components/ui';
-import { dishesKey } from './dishQueries';
 
 /** 先列这么多道，多的点「全部 N 道」展开（一家店几十道两档价的菜时不把菜品表挤到下面去） */
 const FIRST = 6;
@@ -24,7 +24,7 @@ export function DishOnePriceNotice({ notice, canAck }: { notice: Notice; canAck:
     setError(null);
     try {
       await api.post('/api/dining/dishes/one-price-notice/ack');
-      await qc.invalidateQueries({ queryKey: dishesKey });
+      await invalidateDomain(qc, 'dishes');
     } catch (e) {
       // 「知道了」重点一次也没关系：服务端已经清空的照样回 ok
       setError(errorMessage(e));

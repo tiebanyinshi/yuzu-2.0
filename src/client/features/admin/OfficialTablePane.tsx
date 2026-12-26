@@ -12,6 +12,7 @@ import { api, errorMessage, isRejected } from '../../lib/api';
 import { createLocalOps } from '../../lib/localOps';
 import { useCatalog } from '../../lib/queries';
 import { formatDateTime, uuid } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
@@ -50,7 +51,7 @@ function OfficialTableCard() {
     refused: '那一次没有套用',
     onSaved: (r) => {
       qc.setQueryData(PLAN_KEY, r.plan);
-      void qc.invalidateQueries({ queryKey: ['catalog'] });
+      void invalidateDomain(qc, 'prices', { keep: PLAN_KEY });
       toast({ tone: 'success', title: `${r.replayed ? '这一次之前已经套用过：' : '已按正式表套用：'}改了 ${r.updated} 个、新建 ${r.created} 个` });
     },
     // 服务端明确拒绝的（核对后有改动等）重新核对；本机存不了记录的没有发出去，只照原话写
@@ -197,7 +198,7 @@ function CategoryKeysCard() {
       // 设置是整份覆盖（同一份原样再存结果一样），没收到回话的再点一次即可
       await api.put('/api/admin/catalog/category-keys', cur);
       setDraft(null);
-      await qc.invalidateQueries({ queryKey: ['catalog'] });
+      await invalidateDomain(qc, 'prices');
       toast({ tone: 'success', title: '分类快捷键已保存' });
     });
   const official = () => setDraft(Object.fromEntries(TANGQI_CATEGORIES.slice(0, CATEGORY_HOTKEYS.length).map((n, i) => [n, CATEGORY_HOTKEYS[i]!])));

@@ -22,9 +22,10 @@ import { api } from '../../lib/api';
 import { ClockroomRulesCard, CommissionCard } from './ClockroomCards';
 import { ClockroomAlertsCard } from './ClockroomAlertsCard';
 import { TechnicianImportCard } from './TechnicianImportCard';
-import { qk, useCatalog } from '../../lib/queries';
+import { useCatalog } from '../../lib/queries';
 import { useCan } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
@@ -281,8 +282,7 @@ function ItemsCard() {
   const save = () =>
     run(async () => {
       await api.put('/api/admin/technicians/items', { items: changes.map((i) => ({ id: i.id, required: draft.get(i.id)! })) });
-      await qc.invalidateQueries({ queryKey: qk.catalog(true) });
-      await qc.invalidateQueries({ queryKey: qk.catalog(false) });
+      await invalidateDomain(qc, 'prices');
       setDraft(new Map());
       toast({ tone: 'success', title: '需要技师的项目已保存' });
     });

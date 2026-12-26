@@ -30,7 +30,7 @@ import {
 } from '@shared/studio';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
-import { announce, onTabSignal } from '../../lib/tabSignal';
+import { announce } from '../../lib/tabSignal';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, formatFullDateTime, uuid } from '../../lib/utils';
@@ -102,8 +102,6 @@ export function StudioPage() {
   const phone = def.kind === 'phone';
   // 平板菜单的画布用真实的菜单画菜单页、顶栏；手机界面的功能块画示意，不用菜单。按哪一份菜单、哪一段看见 studioMenuView（同步条上只在选了某一份时写菜单名）
   const { menuView, setMenuView, menuList, menuQ, shownMenu } = useStudioMenuView(isEmenu);
-  // 店主 2026-12-13《品牌部菜单需求》：同一台电脑别的标签页在菜品管理里上下架了，画布上的菜单马上再取一次（下架的标「已下架」）
-  useEffect(() => (isEmenu ? onTabSignal('dishes', () => void qc.invalidateQueries({ queryKey: ['studio', 'menu'] })) : undefined), [isEmenu, qc]);
   const assetsQ = useQuery({ queryKey: ['studio', 'assets'], queryFn: () => api.get<StudioAssetView[]>('/api/studio/assets') });
 
   const history = useDocHistory(defaultStudioDoc(surface));

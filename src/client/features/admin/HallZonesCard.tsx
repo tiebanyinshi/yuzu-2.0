@@ -12,6 +12,7 @@ import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Dialog } from '../../components/Overlay';
@@ -86,8 +87,7 @@ export function HallZonesCard() {
           onClose={() => setBedEdit(null)}
           onSaved={(r) => {
             qc.setQueryData(KEY, r.admin);
-            void qc.invalidateQueries({ queryKey: ['room-center'] });
-            void qc.invalidateQueries({ queryKey: ['admin', 'spaces'] });
+            void invalidateDomain(qc, 'rooms', { keep: KEY });
             toast(r.notice ? { tone: 'info', title: '编号已改', body: r.notice } : { tone: 'success', title: bedEdit === 'new' ? '已加床位' : '编号已改' });
             setBedEdit(null);
           }}

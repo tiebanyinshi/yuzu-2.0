@@ -69,4 +69,27 @@ test.describe('消费项目：搜索、删除与恢复（店主 2026-12-11）', 
       .click();
     await expect(page.getByTestId(`catalog-item-${NAME}`)).toContainText('已停用');
   });
+
+  test('两个标签页都开着消费项目：一个里改名，另一个不刷新就跟上（按领域失效，lib/queryDomains.ts）', async ({ page, context }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会改消费项目，只在门店电脑这一组执行一次');
+    await login(page);
+    const before = `联动试菜 ${RUN}`;
+    const after = `联动改名 ${RUN}`;
+    const created = await page.request.post('/api/items', { data: { name: before, category: '小吃', price: 1900 } });
+    expect(created.ok(), await created.text()).toBe(true);
+
+    await page.goto('/admin/catalog');
+    const other = await context.newPage();
+    await other.goto('/admin/catalog');
+    await expect(other.getByTestId(`catalog-item-${before}`)).toBeVisible();
+
+    await page.getByTestId(`catalog-item-${before}`).click();
+    await page.locator('#c-name').fill(after);
+    await page.getByTestId('item-save').click();
+    await expect(page.getByTestId(`catalog-item-${after}`)).toBeVisible();
+    // 收银目录一分钟内不重取：没有标签页广播的话，这里 10 秒等不到
+    await expect(other.getByTestId(`catalog-item-${after}`)).toBeVisible();
+    await expect(other.getByTestId(`catalog-item-${before}`)).toHaveCount(0);
+    await other.close();
+  });
 });

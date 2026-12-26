@@ -22,7 +22,7 @@ import { centsToInput, parseYuan } from '@shared/money';
 import { PRICE_MOVED_CATEGORY_CODES } from '@shared/price-catalog';
 import type { Catalog, RechargePlan, ServiceItem } from '@shared/types';
 import { api, errorMessage, UncertainError } from '../../lib/api';
-import { useCatalog } from '../../lib/queries';
+import { qk, useCatalog } from '../../lib/queries';
 import { cn } from '../../lib/utils';
 import { DishManageLink } from '../../components/DishManageLink';
 import { EmptyState } from '../../components/EmptyState';
@@ -33,6 +33,7 @@ import { Badge, Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, Se
 import { SubPane } from '../../components/SubNav';
 import { AdminPage } from './AdminShell';
 import { useSession } from '../../lib/session';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { StorePricesCard } from './StorePricesCard';
 import { PriceCatalogPane } from './PriceCatalogPane';
 import { TicketTypesCard } from './TicketTypesCard';
@@ -370,8 +371,8 @@ function PlanDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'p
     await run(async () => {
       const body = { name, payAmount: cents, bonusAmount: bonusCents, bonusValidDays: days, note, active, sortOrder: Number(sort) || 0 };
       const result: Catalog = editing?.data ? await api.put(`/api/plans/${editing.data.id}`, body) : await api.post('/api/plans', body);
-      qc.setQueryData(['catalog', true], result);
-      void qc.invalidateQueries({ queryKey: ['catalog', false] });
+      qc.setQueryData(qk.catalog(true), result);
+      void invalidateDomain(qc, 'packages', { keep: qk.catalog(true) });
       toast({ tone: 'success', title: '已保存' });
       onClose();
     });
@@ -542,8 +543,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
         sortOrder: Number(sort) || 0,
       };
       const result: Catalog = editing?.data ? await api.put(`/api/items/${editing.data.id}`, body) : await api.post('/api/items', body);
-      qc.setQueryData(['catalog', true], result);
-      void qc.invalidateQueries({ queryKey: ['catalog', false] });
+      qc.setQueryData(qk.catalog(true), result);
+      void invalidateDomain(qc, 'prices', { keep: qk.catalog(true) });
       toast({ tone: 'success', title: '已保存' });
       onClose();
     });
@@ -561,8 +562,8 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
     try {
       // 带页面看到的版本：别人先改过（恢复、启用、保存）就被拒绝，晚到的旧请求不会把别人刚改的又改回去
       const result: Catalog = await api.post(`/api/items/${item.id}/${deleted ? 'delete' : 'restore'}`, { rev: item.rev ?? '' });
-      qc.setQueryData(['catalog', true], result);
-      void qc.invalidateQueries({ queryKey: ['catalog', false] });
+      qc.setQueryData(qk.catalog(true), result);
+      void invalidateDomain(qc, 'prices', { keep: qk.catalog(true) });
       toast(
         deleted
           ? { tone: 'success', title: `「${item.name}」已删除`, body: '已停用，消费项目里不再列；删错了在列表最底下「已删除的项目」里恢复。' }
@@ -571,7 +572,7 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
       onClose();
     } catch (err) {
       if (err instanceof UncertainError) {
-        void qc.invalidateQueries({ queryKey: ['catalog'] });
+        void invalidateDomain(qc, 'prices');
         toast({
           tone: 'info',
           title: `「${item.name}」${deleted ? '删除' : '恢复'}的结果没收到`,

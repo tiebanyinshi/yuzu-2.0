@@ -19,6 +19,7 @@ import {
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn, formatDate } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
@@ -38,11 +39,7 @@ function useRefreshAfterSave() {
   const qc = useQueryClient();
   return (next: ItemRoomGroupsAdmin) => {
     qc.setQueryData(itemRoomGroupsKey, next);
-    void qc.invalidateQueries({ queryKey: ['admin', 'room-categories'] });
-    void qc.invalidateQueries({ queryKey: ['catalog'] });
-    void qc.invalidateQueries({ queryKey: ['room-center'] });
-    void qc.invalidateQueries({ queryKey: ['admin', 'price-catalog'] });
-    void qc.invalidateQueries({ queryKey: ['price-catalog'] });
+    void invalidateDomain(qc, 'prices', { keep: itemRoomGroupsKey });
   };
 }
 
@@ -54,7 +51,7 @@ function useFailureText() {
   const qc = useQueryClient();
   return (e: unknown) => {
     if (isRejected(e)) return errorMessage(e);
-    void qc.invalidateQueries({ queryKey: itemRoomGroupsKey });
+    void invalidateDomain(qc, 'prices');
     return `结果待确认：${errorMessage(e)}。已重新读取，请看一眼现在的样子，没改上再重做`;
   };
 }

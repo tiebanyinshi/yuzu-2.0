@@ -134,7 +134,6 @@ export function TabletDeskPage() {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: kitchenKey });
     void qc.invalidateQueries({ queryKey: tablesKey });
-    void qc.invalidateQueries({ queryKey: ['dining', 'guest'] });
   };
   /** 正在做什么（提交了还没回来）：认刷卡时写「正在…，刷卡没有读」 */
   const busy = useRef<string | null>(null);

@@ -9,6 +9,7 @@ import { DEFAULT_GUEST_RULES, type GuestRules } from '@shared/frontdesk-v8223';
 import type { TeamLeavePlan } from '@shared/group-reception';
 import type { FrontdeskTechnicians } from '@shared/technicians';
 import { api } from '../../lib/api';
+import { useStaleRefetch } from '../../lib/queries';
 import { useServerNow as useServerNowAt } from '../../lib/serverClock';
 
 export const fk = {
@@ -32,8 +33,10 @@ export const useFrontdeskTechnicians = (enabled = true) =>
   useQuery({ queryKey: fk.technicians, queryFn: () => api.get<FrontdeskTechnicians>('/api/frontdesk/technicians'), staleTime: 15_000, enabled });
 
 /** 票种（接待时选择；管理页看全部） */
-export const useTicketTypes = (all = false) =>
-  useQuery({ queryKey: fk.ticketTypes(all), queryFn: () => api.get<TicketType[]>(`/api/frontdesk/ticket-types${all ? '?all=1' : ''}`), staleTime: 60_000 });
+export function useTicketTypes(all = false) {
+  useStaleRefetch(fk.ticketTypes(all), !all);
+  return useQuery({ queryKey: fk.ticketTypes(all), queryFn: () => api.get<TicketType[]>(`/api/frontdesk/ticket-types${all ? '?all=1' : ''}`), staleTime: 60_000 });
+}
 
 /** 核对里的来访正好是这几张（不看先后、不看重复） */
 export function previewCovers(p: Pick<CheckoutPreview, 'visits'>, ids: readonly number[]): boolean {
@@ -164,7 +167,6 @@ export function useRefreshFrontdesk() {
   const qc = useQueryClient();
   return (visitIds: number[] = []) => {
     void qc.invalidateQueries({ queryKey: fk.board });
-    void qc.invalidateQueries({ queryKey: ['frontdesk', 'preview'] });
     // 8.2.27 异常手牌清单（锁牌、找回、丢牌换牌以后）
     void qc.invalidateQueries({ queryKey: ['frontdesk', 'tag-exceptions'] });
     // 8.1.44 起收银台上就能加项目、作废：结账核对（权益与优惠、结账对话框的应收）跟着重取，不拿加项目以前的金额

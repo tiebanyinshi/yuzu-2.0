@@ -3,23 +3,17 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { SpaceLedger } from '@shared/spaces';
 import { api } from '../../lib/api';
+import { invalidateDomain } from '../../lib/queryDomains';
 
 export const spacesKey = ['admin', 'spaces'] as const;
 
 export const useSpaceLedger = () => useQuery({ queryKey: spacesKey, queryFn: () => api.get<SpaceLedger>('/api/admin/spaces') });
 
-/** 写入后：台账、客房后台、房态房型与房态（房号、显示名）一起刷新 */
+/** 写入后：台账、客房后台、房态房型、房间价格表、台位计费与房态（房号、显示名）一起刷新；服务端回了台账的直接用上，不再取一遍 */
 export function useInvalidateSpaces() {
   const qc = useQueryClient();
   return async (ledger?: SpaceLedger) => {
     if (ledger) qc.setQueryData(spacesKey, ledger);
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: spacesKey, refetchType: ledger ? 'none' : 'active' }),
-      qc.invalidateQueries({ queryKey: ['admin', 'rooms'] }),
-      qc.invalidateQueries({ queryKey: ['rooms'] }),
-      // 房态房型的树（房号、业态、停用）与房态（店主 2026-12-10 树状页）
-      qc.invalidateQueries({ queryKey: ['admin', 'room-categories'] }),
-      qc.invalidateQueries({ queryKey: ['room-center'] }),
-    ]);
+    await invalidateDomain(qc, 'rooms', ledger ? { keep: spacesKey } : {});
   };
 }

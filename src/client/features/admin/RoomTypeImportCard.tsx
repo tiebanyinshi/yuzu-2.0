@@ -18,7 +18,7 @@
 
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { CircleCheck, FileSearch, FileUp } from 'lucide-react';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import type { HotelImportResult, SpaceImportPreview, SpaceImportResult } from '@shared/space-import';
@@ -121,7 +121,6 @@ function RoomTypeRowView({ row, issues, confirmed, onConfirm }: { row: RoomTypeP
 export function RoomTypeImportCard() {
   const session = useSession();
   const toast = useToast();
-  const qc = useQueryClient();
   const invalidateSpaces = useInvalidateSpaces();
   const pending = useErpPending(['space_import']);
   const history = useQuery({ queryKey: importsKey, queryFn: () => api.get<RoomTypeImportRecord[]>('/api/admin/spaces/room-types/imports') });
@@ -268,7 +267,7 @@ export function RoomTypeImportCard() {
         summary: `房间与房价 · ${ROOM_TYPE_MODE_LABELS[mode]} · ${file.fileName} · ${kept.length} 个房型`,
         staffName: session.staff.displayName,
       });
-      await Promise.all([invalidateSpaces(), qc.invalidateQueries({ queryKey: importsKey }), qc.invalidateQueries({ queryKey: ['room-center'] })]);
+      await invalidateSpaces();
       const i = r.import;
       toast({
         tone: 'success',

@@ -8,13 +8,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Download, FileUp, RefreshCw } from 'lucide-react';
 import type { ProductImportResult, ProductSyncResult } from '@shared/product-library';
 import { api, errorMessage } from '../../lib/api';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { SubPane } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
 import { Button } from '../../components/ui';
 import { CategoryPane } from '../product-library/CategoryPane';
 import { ChangesPane } from '../product-library/ChangesPane';
 import { ImportDialog } from '../product-library/ImportDialog';
-import { changesKey, LIBRARY_API, libraryKey, useLibrary } from '../product-library/lib';
+import { LIBRARY_API, useLibrary } from '../product-library/lib';
 import { ProductListPane } from '../product-library/ProductListPane';
 import { RulesPane } from '../product-library/RulesPane';
 import { AdminPage } from './AdminShell';
@@ -31,16 +32,12 @@ export function ProductLibraryTab() {
   const toast = useToast();
   const library = useLibrary();
   const [syncing, setSyncing] = useState(false);
-  const refreshAll = async () => {
-    await qc.invalidateQueries({ queryKey: libraryKey });
-    await qc.invalidateQueries({ queryKey: changesKey });
-  };
   const sync = async (quiet: boolean) => {
     setSyncing(true);
     try {
       const r = await api.post<ProductSyncResult>(`${LIBRARY_API}/sync`);
       const changed = r.coded + r.pending + r.recoded + r.gone > 0;
-      if (changed) await refreshAll();
+      if (changed) await invalidateDomain(qc, 'library');
       if (!quiet || changed) {
         const parts = [
           r.coded ? `新建档 ${r.coded} 样` : '',
@@ -60,7 +57,8 @@ export function ProductLibraryTab() {
   const [importing, setImporting] = useState(false);
   const imported = (r: ProductImportResult) => {
     setImporting(false);
-    void refreshAll();
+    // 导入会新建、改名、改价、启停收银项目和菜品，不只是商品库自己
+    void invalidateDomain(qc, ['prices', 'library']);
     const parts = [
       r.created ? `新建 ${r.created} 样` : '',
       r.updated ? `修改 ${r.updated} 样` : '',
@@ -116,7 +114,7 @@ export function ProductLibraryTab() {
       <SubPane tab="changes" lazy>
         <ChangesPane />
       </SubPane>
-      <ImportDialog open={importing} onClose={() => setImporting(false)} onDone={imported} onMaybeApplied={() => void refreshAll()} />
+      <ImportDialog open={importing} onClose={() => setImporting(false)} onDone={imported} onMaybeApplied={() => void invalidateDomain(qc, ['prices', 'library'])} />
     </AdminPage>
   );
 }

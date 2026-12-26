@@ -490,10 +490,6 @@ function SetActions({ shown, previous, onDone }: { shown: PriceCatalogSetSummary
       onDone(which);
       if (r.leisure) setLeisure(r.leisure);
       if (r.roomSync) setRoomSync(r.roomSync);
-      if (r.leisure?.created.length || r.leisure?.types.length) {
-        // 台位、计费变了：房态、休闲娱乐、空间台账跟着刷新
-        for (const queryKey of [['usages'], ['room-center'], ['admin', 'spaces'], ['admin', 'usage-rules']]) void qc.invalidateQueries({ queryKey });
-      }
     } catch (e) {
       setError(e instanceof UncertainError ? '结果待确认：已记在本机，请在页面上方查回、按原内容重新提交或作废，不要再点一次' : errorMessage(e));
       setOpen(null);

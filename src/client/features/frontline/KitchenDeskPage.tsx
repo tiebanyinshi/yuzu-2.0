@@ -30,11 +30,12 @@ import type { KitchenBoard, KitchenItem, MenuDish } from '@shared/dining';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { WasteQuickButton } from '../dining/KitchenWaste';
-import { kitchenKey, menuKey, tablesKey, useKitchenBoard, useServerNow } from '../dining/queries';
+import { kitchenKey, tablesKey, useKitchenBoard, useServerNow } from '../dining/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useDigitPick } from './deskDigitPick';
 import { orderCardLookup } from './orderDeskCard';
@@ -206,7 +207,6 @@ export function KitchenDeskPage() {
   };
   const setBoard = (b: KitchenBoard) => {
     qc.setQueryData(kitchenKey, b);
-    void qc.invalidateQueries({ queryKey: ['dining', 'guest'] });
     void qc.invalidateQueries({ queryKey: tablesKey });
   };
   /** 断网、超时、服务器出错：结果不确定。马上重新取一次，写清现在是什么样；每一下都带看到的状态，重按不会多走一步 */
@@ -334,7 +334,7 @@ export function KitchenDeskPage() {
     setBusy(true);
     try {
       qc.setQueryData(kitchenKey, await api.put<KitchenBoard>(`/api/kitchen/limits/${dish.id}`, { remaining: 0 }));
-      void qc.invalidateQueries({ queryKey: menuKey });
+      void invalidateDomain(qc, 'soldout', { keep: kitchenKey });
       say({ tone: 'ok', title: `${dish.name} 沽清了`, sub: `缺料：平板、点单页今天点不了；${rowWhere(r)} 这一道退不退请服务员问客人（退回${SOON}）；恢复在沽清页改` });
     } catch (raw) {
       const e = notSentAsRejection(raw);
@@ -408,7 +408,7 @@ export function KitchenDeskPage() {
         say({ tone: 'err', title: `${left[0]!.name} 没上菜`, sub: `${head}${e.message}` });
         toast({ tone: 'error', title: `${left[0]!.name} 没上菜`, body: `${head}${e.message}` });
         void qc.invalidateQueries({ queryKey: kitchenKey });
-        void qc.invalidateQueries({ queryKey: ['dining', 'guest'] });
+        void qc.invalidateQueries({ queryKey: tablesKey });
       } else
         await recheck(`${names(left)}：上了没有不确定`, e, (b) => {
           const cur = left.map((k) => b.items.find((x) => x.id === k.id) ?? null);

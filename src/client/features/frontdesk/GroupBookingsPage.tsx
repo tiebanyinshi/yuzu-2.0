@@ -46,6 +46,7 @@ import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Field, Input, MoneyInput, Notice, Options, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { uuid } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { BookingDialog, GroupOpsPanel, groupKeys, PendingLockNotice, usePackages } from './groupKit';
 import { ConfirmationDialog } from './GroupConfirmation';
 import { closeOp, useGroupOp, useGroupOps } from './groupOps';
@@ -438,7 +439,7 @@ function PackagesTab() {
         onClose={() => setEditing(null)}
         onSaved={() => {
           setEditing(null);
-          void qc.invalidateQueries({ queryKey: ['group-packages'] });
+          void invalidateDomain(qc, 'packages');
         }}
       />
     </div>

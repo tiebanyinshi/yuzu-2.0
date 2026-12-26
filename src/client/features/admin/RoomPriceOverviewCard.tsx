@@ -10,6 +10,7 @@ import { ROOM_PRICE_FILE } from '@shared/room-price-sheet';
 import { ROOM_SOURCE_LABELS, type RoomCategoriesAdmin } from '@shared/room-center';
 import { feePlanRulesText, type RoomFeePlanView } from '@shared/room-fees';
 import { api } from '../../lib/api';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Button, Card, SectionTitle } from '../../components/ui';
 import { FeeConvertDialog } from './RoomFeeConvertDialog';
@@ -25,6 +26,10 @@ const roomsText = (r: PriceRow) => (r.rooms.length ? r.rooms.join('、') : r.roo
 export function RoomPriceOverviewCard() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<RoomCategoriesAdmin>('/api/admin/room-categories') });
+  const saved = (next: RoomCategoriesAdmin) => {
+    qc.setQueryData(KEY, next);
+    void invalidateDomain(qc, 'rooms', { keep: KEY });
+  };
   const [editing, setEditing] = useState<number | null>(null);
   const [converting, setConverting] = useState(false);
   const [trying, setTrying] = useState(false);
@@ -110,8 +115,8 @@ export function RoomPriceOverviewCard() {
         tableClassName="min-w-[760px]"
       />
       {trying && rows && <FeeTryDialog categories={rows.map((r) => r.category)} plans={plans} onClose={() => setTrying(false)} />}
-      {converting && <FeeConvertDialog onClose={() => setConverting(false)} onSaved={(next) => qc.setQueryData(KEY, next)} />}
-      {target && <FeePlanDialog category={target} plan={plans.get(target.id) ?? null} onClose={() => setEditing(null)} onSaved={(next) => qc.setQueryData(KEY, next)} />}
+      {converting && <FeeConvertDialog onClose={() => setConverting(false)} onSaved={saved} />}
+      {target && <FeePlanDialog category={target} plan={plans.get(target.id) ?? null} onClose={() => setEditing(null)} onSaved={saved} />}
     </Card>
   );
 }

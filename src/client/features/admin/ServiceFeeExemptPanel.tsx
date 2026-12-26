@@ -8,6 +8,7 @@ import { Check, Plus, Search } from 'lucide-react';
 import { feeExemptMatches, MAX_FEE_EXEMPT_BATCH, type FeeExemptInput, type FeeExemptItem, type FeeExemptList } from '@shared/service-fee-exempt';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
@@ -43,6 +44,7 @@ export function ServiceFeeExemptPanel() {
     try {
       const body: FeeExemptInput = { itemIds, noServiceFee };
       qc.setQueryData(QUERY_KEY, await api.put<FeeExemptList>(URL, body));
+      void invalidateDomain(qc, 'prices', { keep: QUERY_KEY });
       return true;
     } catch (e) {
       if (e instanceof UncertainError) {

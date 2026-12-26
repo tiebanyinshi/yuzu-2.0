@@ -5,7 +5,6 @@
 // 两处都带房型清单回来（树跟着变）；归房型不带操作编号：原样再点一次结果一样（已经归好的不再改、已经有房间的不再建）。
 
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import type { RoomCategoriesAdmin, RoomCategory } from '@shared/room-center';
 import { hotelLinkText, hotelTypePriceText, type HotelRoomRow } from '@shared/room-hotel-link';
 import { api, errorMessage, isRejected } from '../../lib/api';
@@ -73,7 +72,6 @@ export function HotelTypeDialog({ d, category, onClose, onSaved }: { d: RoomCate
 /** 房型详情下面的「客房房间」 */
 export function HotelRoomsBlock({ d, category, onSaved }: { d: RoomCategoriesAdmin; category: RoomCategory; onSaved: (d: RoomCategoriesAdmin) => void }) {
   const toast = useToast();
-  const qc = useQueryClient();
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const [target, setTarget] = useState<number | null>(null);
   const { busy, error, run } = useTaggedSaving<string>((e) => {
@@ -90,8 +88,6 @@ export function HotelRoomsBlock({ d, category, onSaved }: { d: RoomCategoriesAdm
   const place = (key: string, to: RoomCategory, body: { roomIds?: number[]; spaceIds?: number[] }, ok: string) =>
     run(key, async () => {
       onSaved(await api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/${to.id}/hotel-rooms`, body));
-      // 「房间 → 客房」的房间清单与客房房态跟着变
-      void qc.invalidateQueries({ queryKey: ['rooms'] });
       toast({ tone: 'success', title: ok });
       setPicked(new Set());
     });

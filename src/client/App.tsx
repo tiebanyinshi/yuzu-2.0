@@ -18,7 +18,9 @@ import {
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
+import { refreshFromOtherTab } from './lib/queryDomains';
 import { SessionProvider } from './lib/session';
+import { onDomainsChanged } from './lib/tabSignal';
 import { useApplyTheme } from './lib/theme';
 import { setDisplayTimeZone } from './lib/utils';
 import { AppShell } from './components/AppShell';
@@ -810,6 +812,12 @@ function RepeatOrderAskHost() {
   return <RepeatOrderAsk path={useRouterPath()} />;
 }
 
+/** 同一个浏览器别的标签页改了价格、菜品、房间：这一页的缓存跟着刷新（lib/queryDomains.ts） */
+function OtherTabRefresh() {
+  useEffect(() => onDomainsChanged((domains) => void refreshFromOtherTab(queryClient, domains)), []);
+  return null;
+}
+
 function NetworkBannerHost() {
   const path = useRouterPath();
   return <NetworkBanner path={path} openNetwork={() => void router.navigate('/network')} />;
@@ -824,6 +832,7 @@ export function App() {
         <RepeatOrderAskHost />
         <DeskPresenceHost />
         <ThemeHost />
+        <OtherTabRefresh />
       </ToastProvider>
     </QueryClientProvider>
   );

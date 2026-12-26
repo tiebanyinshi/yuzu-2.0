@@ -37,6 +37,7 @@ import { useCan, useSession } from '../../lib/session';
 import { DISH_OUTLET_PERMISSIONS } from '@shared/dishes';
 import type { Permission } from '@shared/permissions';
 import { cn, formatDateTime } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { Dialog } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
@@ -193,7 +194,7 @@ function RulesCard() {
       setDraft(next.rules);
       setFreeText(null);
       await qc.invalidateQueries({ queryKey: qk.session });
-      await qc.invalidateQueries({ queryKey: ['dining'] });
+      await invalidateDomain(qc, 'meals', { keep: adminKey });
       toast({ tone: 'success', title: '餐饮规则已保存', body: next.rules.enabled ? '主导航有「餐饮」：点单、厨房出品与沽清。' : '餐饮功能已关闭，前台挂账与升级前一样。' });
     });
 

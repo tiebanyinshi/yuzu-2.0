@@ -8,7 +8,7 @@
 // 比现有的少不在这里减：停用到空间台账里一间间停（停用前会检查有没有客人、有没有挂客房）。
 
 import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import type { RoomCategory } from '@shared/room-center';
 import { MAX_CAPACITY, SPACE_BATCH_MAX, type SpaceBatchResult } from '@shared/spaces';
 import { api, errorMessage, UncertainError } from '../../lib/api';
@@ -46,7 +46,6 @@ export function RoomCountDialog({
   hotelCategoryId?: number;
   onClose: () => void;
 }) {
-  const qc = useQueryClient();
   const toast = useToast();
   const session = useSession();
   // 上一次「设数量 / 导入」结果待确认（含还在路上的）：先在页面上方查回、重提或作废
@@ -137,10 +136,6 @@ export function RoomCountDialog({
         title: hotelCategoryId === undefined ? `已新建 ${r.created ?? 0} 间「${businessType}」，现在共 ${r.target} 间` : `已在「${category.name}」新建 ${r.created ?? 0} 间客房，能入住了`,
       });
       await invalidate();
-      await qc.invalidateQueries({ queryKey: ['admin', 'room-categories'] });
-      await qc.invalidateQueries({ queryKey: ['room-center'] });
-      // 客房：「房间 → 客房」的房间清单与客房房态
-      if (hotelCategoryId !== undefined) await qc.invalidateQueries({ queryKey: ['rooms'] });
       onClose();
     } catch (e) {
       if (e instanceof UncertainError) {

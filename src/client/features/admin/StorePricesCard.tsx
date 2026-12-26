@@ -9,6 +9,7 @@ import { formatYuan, parseYuan } from '@shared/money';
 import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { useReasons, useSession } from '../../lib/session';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
 import { ReasonDialog } from '../../components/ReasonDialog';
@@ -52,8 +53,7 @@ export function StorePricesCard() {
     setBusy(key);
     try {
       await api.put('/api/admin/catalog/store-prices', { itemId: r.itemId, tier: r.tier, price, expected: r.storePrice, reason });
-      await qc.invalidateQueries({ queryKey: ['catalog'] });
-      await qc.invalidateQueries({ queryKey: ['dining', 'dishes', 'price-changes'] });
+      await invalidateDomain(qc, 'prices');
       setDraft((d) => {
         const next = { ...d };
         delete next[key];

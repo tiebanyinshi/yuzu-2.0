@@ -48,7 +48,6 @@ export function useBarSteps(ctx: StepsCtx) {
       for (const c of calls) b = await api.post<KitchenBoard>(c.url, c.body);
       if (b) qc.setQueryData(kitchenKey, b);
       if (calls.some((c) => c.kind === 'item')) {
-        void qc.invalidateQueries({ queryKey: ['dining', 'guest'] });
         void qc.invalidateQueries({ queryKey: tablesKey });
       }
       return true;

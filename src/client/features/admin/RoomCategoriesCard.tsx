@@ -19,6 +19,7 @@ import type { SpaceLedger } from '@shared/spaces';
 import { api, errorMessage } from '../../lib/api';
 import { prefersReducedMotion } from '../../lib/motion';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
@@ -154,14 +155,9 @@ export function RoomCategoriesCard() {
     e.preventDefault();
   };
 
-  const saved: TreeSaved = (data, also) => {
+  const saved: TreeSaved = (data) => {
     qc.setQueryData(KEY, data);
-    void qc.invalidateQueries({ queryKey: ['room-center'] });
-    if (also === 'spaces') void invalidateSpaces();
-    if (also === 'tables') {
-      void qc.invalidateQueries({ queryKey: ['admin', 'usage-rules'] });
-      void qc.invalidateQueries({ queryKey: ['usages'] });
-    }
+    void invalidateDomain(qc, 'rooms', { keep: KEY });
   };
   /** 空间台账写完（停用、改房号）：台账、房型、房态一起刷新 */
   const ledgerSaved = async (l?: SpaceLedger) => {
