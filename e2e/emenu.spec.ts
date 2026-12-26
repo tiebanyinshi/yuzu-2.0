@@ -681,6 +681,27 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     const add1 = await at('emenu-add-1');
     near(add1.w, 12.6);
     near(add1.x - (name1.x + name1.w), 12.6 * 3.5);
+    // 2026-12-24 BQ3：加号图标采用品牌部 150×150 安全边距原图与闭合实心路径，不再出现细描边割裂或边缘裁切
+    const plusSvg = await page
+      .getByTestId('emenu-add-1')
+      .locator('svg')
+      .evaluate((el) => ({
+        viewBox: el.getAttribute('viewBox'),
+        overflow: getComputedStyle(el).overflow,
+        circleR: el.querySelector('circle')?.getAttribute('r'),
+        pathStroke: el.querySelector('path')?.getAttribute('stroke'),
+        pathFill: el.querySelector('path')?.getAttribute('fill'),
+      }));
+    expect(plusSvg).toEqual({ viewBox: '0 0 150 150', overflow: 'visible', circleR: '69', pathStroke: null, pathFill: 'var(--em-light)' });
+    // 2026-12-24 BQ1：翻页停稳后轨道回到静态 left 定位，不挂长期 translate3d / will-change 合成层避免高清屏发糊
+    const stripTrack = await page
+      .getByTestId('emenu-strip')
+      .locator(':scope > div')
+      .evaluate((el) => ({
+        transform: (el as HTMLElement).style.transform,
+        willChange: (el as HTMLElement).style.willChange,
+      }));
+    expect(stripTrack).toEqual({ transform: '', willChange: '' });
     // 「两菜 · 并排」：两道菜的文字在 39.7 / 426.2、557.1（设计稿）
     const first = await at('emenu-dish-1');
     near(first.x, 39.7);
@@ -885,8 +906,10 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     await expect(page.getByTestId('emenu-cat-1')).toContainText('WESTERN LUNCH');
     // 第 2 道只录了英文名：名字是英文
     await expect(page.getByTestId('emenu-name-2')).toContainText('Wagyu Beef Burger');
-    // 菜品详情：英文介绍
+    // 菜品详情：2026-12-24 BQ2 取消点击图片放大详情，点菜名打开看英文介绍
     await page.getByTestId('emenu-photo-1').click();
+    await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
+    await page.getByTestId('emenu-name-1').click();
     await expect(page.getByTestId('emenu-detail-name')).toContainText('Hot Spring Egg');
     await expect(page.getByTestId('emenu-detail-desc')).toHaveText('Onsen egg and black truffle.');
     await page.getByTestId('emenu-detail-close').click();
@@ -1109,9 +1132,11 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     await drag(0.5, 0.45);
     await expect(dots).toHaveAttribute('data-page', '0');
 
-    // ④ 关掉菜品详情：详情马上卸掉（不会有两份能点的），舞台上留一个影子播退场动画，播完自己没有
+    // ④ 关掉菜品详情（BQ2：点击图片不再放大详情，由菜名打开）：详情马上卸掉（不会有两份能点的），舞台上留一个影子播退场动画，播完自己没有
     const ghosts = page.locator('[data-emenu-ghosts] > .em-ghost');
     await page.getByTestId('emenu-photo-1').click();
+    await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
+    await page.getByTestId('emenu-name-1').click();
     await expect(page.getByTestId('emenu-detail')).toBeVisible();
     await page.getByTestId('emenu-detail-close').click();
     await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
@@ -1123,7 +1148,7 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     // ⑤ 系统要求减少动态效果：舞台标 data-motion="off"，关掉详情不留影子
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(page.getByTestId('emenu')).toHaveAttribute('data-motion', 'off');
-    await page.getByTestId('emenu-photo-1').click();
+    await page.getByTestId('emenu-name-1').click();
     await page.getByTestId('emenu-detail-close').click();
     await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
     expect(await ghosts.count()).toBe(0);
@@ -1219,8 +1244,10 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     expect(name3.y).toBeGreaterThan(title.y + title.height);
     expect(add3.y + add3.height).toBeLessThan(485);
 
-    // 菜品详情：卡片 200 高（原来 153）、贴着底边留 40，加号按钮 71 × 27 → 92 × 35
+    // 菜品详情：2026-12-24 BQ2 取消点击图片放大，由菜名打开；卡片 200 高（原来 153）、贴着底边留 40，加号按钮 71 × 27 → 92 × 35
     await page.getByTestId('emenu-photo-3').last().click();
+    await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
+    await page.getByTestId('emenu-name-3').click();
     const card = await box('emenu-detail-card');
     expect(card.height).toBeCloseTo(200, 0);
     expect(card.y + card.height).toBeCloseTo(728, 0);

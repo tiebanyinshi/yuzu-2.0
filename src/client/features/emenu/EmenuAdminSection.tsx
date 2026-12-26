@@ -50,7 +50,7 @@ import { emenuDishPool, menuPeriodFilter, placePendingDish, withDishAt, type Eme
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { cn, formatDateTime } from '../../lib/utils';
-import { imagePayload } from '../../components/Images';
+import { dishImagePayload } from './dishImagePrep';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
@@ -1010,7 +1010,7 @@ function CategoryDialog({
 
 // ───────────────────────── 图片 ─────────────────────────
 
-/** 一张图：缩略图 + 换一张 / 去掉；上传前在浏览器里压缩（最长边 1600、不超过 1 MB） */
+/** 一张图：缩略图 + 换一张 / 去掉；10 MB 内 JPG/PNG/WebP 原图直传，不降清晰度 */
 function ImageSlot({ label, hint, imageId, onChange, testId }: { label: string; hint: string; imageId: number | null; onChange: (id: number | null) => void; testId: string }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -1020,7 +1020,7 @@ function ImageSlot({ label, hint, imageId, onChange, testId }: { label: string; 
     setBusy(true);
     setError(null);
     try {
-      const img = await api.post<{ id: number }>('/api/admin/emenu/images', await imagePayload(file), { timeoutMs: 30_000 });
+      const img = await api.post<{ id: number }>('/api/admin/emenu/images', await dishImagePayload(file), { timeoutMs: 60_000 });
       onChange(img.id);
     } catch (e) {
       setError(errorMessage(e));
@@ -1159,7 +1159,7 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
           '起始页的氛围大图',
           '平板待机时整屏的那张图（设计稿「起始页」）。没传时是浅灰底。建议横图、4:3。',
           <div className="w-full max-w-[420px]">
-            <ImageSlot label="氛围大图" hint="上传前自动压缩到最长边 1600 像素" imageId={draft.coverImageId} onChange={(id) => set({ coverImageId: id })} testId="emenu-admin-cover" />
+            <ImageSlot label="氛围大图" hint="支持 JPG、PNG、WebP 原图直传，单张最大 10 MB" imageId={draft.coverImageId} onChange={(id) => set({ coverImageId: id })} testId="emenu-admin-cover" />
           </div>,
           false,
           true,

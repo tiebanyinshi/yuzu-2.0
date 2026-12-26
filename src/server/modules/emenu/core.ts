@@ -23,8 +23,12 @@ import {
   composeEmenuNote,
   DEFAULT_EMENU_RULES,
   emenuImageUrl,
+  EMENU_IMAGE_BASE64_MAX,
+  EMENU_IMAGE_MAX_PIXELS,
+  EMENU_IMAGE_MAX_SIDE,
   EMENU_MAX_CUSTOM_NOTE,
   EMENU_MAX_GUESTS,
+  EMENU_MAX_IMAGE_BYTES,
   EMENU_MAX_LINES,
   EMENU_MAX_NOTE,
   EMENU_MAX_OPTION_LENGTH,
@@ -46,7 +50,6 @@ import {
   type EmenuSpecState,
 } from '@shared/emenu';
 import { normalizeTagCode } from '@shared/frontdesk';
-import { MAX_IMAGE_BYTES } from '@shared/requests';
 import { hasCrops, type EmenuCrops } from '@shared/emenu-crops';
 import { tabletMealAt } from '@shared/emenu-menus';
 import type { Db, Sql, Tx } from '../../db';
@@ -56,6 +59,7 @@ import type { Actor, Deps, OpContext } from '../../lib/context';
 import { AppError, badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { isFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
+import { imageSize } from '../../lib/image-size';
 import { parse, positiveCents } from '../../lib/validate';
 import { loadDiningRules, saleFields } from '../dining';
 import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
@@ -109,7 +113,7 @@ const disabledError = () => unprocessable('EMENU_DISABLED', '平板点餐没有�
 
 const ImageInput = z.object({
   mime: z.enum(['image/jpeg', 'image/png', 'image/webp'], '只能上传 JPEG、PNG、WebP 图片'),
-  data: z.string('图片内容为空').min(16, '图片内容为空').max(1_500_000, '图片太大'),
+  data: z.string('图片内容为空').min(16, '图片内容为空').max(EMENU_IMAGE_BASE64_MAX, '图片超过 10 MB，请适当压缩后再上传'),
 });
 
 /** 按文件头认图片格式（与采购单、小程序图片同样的认法） */
@@ -120,14 +124,18 @@ export function sniffImage(buf: Buffer): string | null {
   return null;
 }
 
-/** 存一张图片（上传前浏览器已压缩）：同一张图只存一份，返回它的编号（media 域 write 时事务外持 blob_gc 共享锁落盘） */
+/** 存一张电子菜单/菜品图片（单张最大 10 MB，原图直传还原清晰度）：同一张图只存一份，返回它的编号（media 域 write 时事务外持 blob_gc 共享锁落盘） */
 export async function saveEmenuImage(sql: Sql, config: object, raw: unknown, actor: Actor): Promise<{ id: number; url: string }> {
   const input = parse(ImageInput, raw);
   const buf = Buffer.from(input.data, 'base64');
   if (buf.length === 0) throw badRequest('图片内容为空');
-  if (buf.length > MAX_IMAGE_BYTES) throw unprocessable('IMAGE_TOO_LARGE', '图片压缩后仍超过 1 MB，请换一张或裁小一点');
+  if (buf.length > EMENU_MAX_IMAGE_BYTES) throw unprocessable('IMAGE_TOO_LARGE', '图片超过 10 MB，请适当压缩后再上传');
   const kind = sniffImage(buf);
   if (!kind || kind !== input.mime) throw unprocessable('IMAGE_INVALID', '文件不是有效的 JPEG、PNG 或 WebP 图片');
+  const dim = imageSize(kind, buf);
+  if (dim && (dim.width > EMENU_IMAGE_MAX_SIDE || dim.height > EMENU_IMAGE_MAX_SIDE || dim.width * dim.height > EMENU_IMAGE_MAX_PIXELS)) {
+    throw unprocessable('IMAGE_TOO_LARGE', `图片分辨率过大（${dim.width} × ${dim.height}，单边最多 ${EMENU_IMAGE_MAX_SIDE} 像素），请适当缩小后再上传`);
+  }
   const sha = createHash('sha256').update(buf).digest('hex');
   const id = await withBlobGcSharedLock(sql, async (conn) => {
     const [hit] = await conn<{ id: number }[]>`SELECT id FROM emenu_images WHERE sha256 = ${sha}`;

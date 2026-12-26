@@ -133,7 +133,7 @@ export function PlusButton({ dish, ctx, block, style, part, ov }: { dish: EmenuD
   if (moved) {
     const s2 = ov.size ?? size;
     return (
-      <span style={{ position: 'relative', display: 'block', width: size, height: size, marginTop: large ? -2.1 : -0.9, flex: 'none', ...style }}>
+      <span style={{ position: 'relative', display: 'block', width: size, height: size, marginTop: large ? -2.1 : -0.9, overflow: 'visible', flex: 'none', ...style }}>
         <PlusButton
           dish={dish}
           ctx={ctx}
@@ -154,7 +154,22 @@ export function PlusButton({ dish, ctx, block, style, part, ov }: { dish: EmenuD
       }}
       aria-label={m.addAria(dishNames(dish, lang).main)}
       className="em-tap"
-      style={{ position: 'relative', width: size, height: size, marginTop: large ? -2.1 : -0.9, padding: 0, border: 0, background: 'none', flex: 'none', ...style }}
+      style={{
+        position: 'relative',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: size,
+        height: size,
+        marginTop: large ? -2.1 : -0.9,
+        padding: 0,
+        border: 0,
+        background: 'none',
+        lineHeight: 0,
+        overflow: 'visible',
+        flex: 'none',
+        ...style,
+      }}
       data-testid={`emenu-add-${dish.id}`}
       data-studio-part={part}
     >
@@ -202,17 +217,14 @@ export function Photo({
   // 放大的一档：压在图上的「已售罄」等字大一档
   const f = useBig() ? BIG.dish : 1;
   const block = dish ? dishBlock(dish, ctx.open) : null;
-  const clickable = !!dish && !ctx.preview && !!ctx.onOpen;
   const why = block ? blockLabel(block, lang, dish ?? undefined) : null;
   // 售罄、当前时段不可售、已下架的样子（8.1.2 变体，工作台里改；没改过是设计稿：压暗 55%、浅色字居中两行）
   const st = useDishState(block);
+  // 店主 2026-12-24（BQ2）：取消点击菜品图片放大菜品详情功能，图片不再响应点击与浮起放大动效
   return (
     <div
-      role={clickable ? 'button' : undefined}
-      onClick={clickable ? (e) => ctx.onOpen!(dish!, designPoint(e.currentTarget)) : undefined}
-      className={clickable ? 'em-lift' : undefined}
       // 照片一律直角（8.1.8，品牌部，PENDING_DECISIONS.md PB3）：以前在工作台里加过的圆角不生效，大小不变
-      style={{ ...box(x, y, w, h), background: tint ? '#e2e2e2' : 'var(--em-photo)', overflow: 'hidden', cursor: clickable ? 'pointer' : undefined, ...(zIndex !== undefined ? { zIndex } : {}) }}
+      style={{ ...box(x, y, w, h), background: tint ? '#e2e2e2' : 'var(--em-photo)', overflow: 'hidden', ...(zIndex !== undefined ? { zIndex } : {}) }}
       data-testid={dish ? `emenu-photo-${dish.id}` : undefined}
       data-studio-slot={slot}
     >
@@ -379,13 +391,14 @@ export function DishText({
   const fixedH = cfg?.fixedH ? (large ? (cfg.big?.h ?? cfg.h) : cfg.h) : undefined;
   return (
     <div
+      className={fixedH !== undefined ? 'em-fixed-h' : undefined}
       style={{
         position: 'absolute',
         left: at.x,
         ...(at.bottom === undefined ? { top: at.y } : { bottom: 768 - at.bottom }),
         width: at.w,
         opacity: block && noteByPrice ? textOpacity : 1,
-        ...(fixedH !== undefined ? { height: fixedH, overflow: 'hidden' } : {}),
+        ...(fixedH !== undefined ? { height: fixedH } : {}),
         ...(cfg?.zIndex !== undefined ? { zIndex: cfg.zIndex } : {}),
       }}
       data-testid={`emenu-dish-${dish.id}`}
@@ -569,7 +582,7 @@ function SlotPhoto({ s, dish, ctx }: { s: SlotCfg; dish: Slot; ctx: PageCtx }) {
 
 /** 卡片模板里一道菜的文字（菜名、介绍、价格、加号）：原样的位置 + 放大一档另给的（DishText 自己按档取） */
 function SlotText({ s, dish, ctx, noteByPrice }: { s: SlotCfg; dish: EmenuDishView; ctx: PageCtx; noteByPrice: boolean }) {
-  // 整块删掉（藏起来）了（2026-12-12，任何元素都能删）：这道菜的文字不画（照片照样能点开详情）
+  // 整块删掉（藏起来）了（2026-12-12，任何元素都能删）：这道菜的文字不画
   if (s.hidden) return null;
   return <DishText dish={dish} x={s.x} y={s.y} w={s.w} ctx={ctx} desc={s.def.desc} plus={s.def.plus} noteByPrice={noteByPrice} big={s.big} slot={s.def.key} cfg={s} />;
 }

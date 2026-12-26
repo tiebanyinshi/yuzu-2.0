@@ -12,7 +12,7 @@ import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, uuid } from '../../lib/utils';
-import { imagePayload } from '../../components/Images';
+import { dishImagePayload } from '../emenu/dishImagePrep';
 import { Dialog } from '../../components/Overlay';
 import { Button, Field, Input, Notice, Textarea } from '../../components/ui';
 import { DishPendingNotice } from './DishPendingNotice';
@@ -97,7 +97,7 @@ export function DishMediaDialog({
     setBusy(which);
     setError(null);
     try {
-      const img = await api.post<{ id: number; url: string }>('/api/dining/dishes/images', await imagePayload(file), { timeoutMs: 30_000 });
+      const img = await api.post<{ id: number; url: string }>('/api/dining/dishes/images', await dishImagePayload(file), { timeoutMs: 60_000 });
       set(which === 'image' ? { imageId: img.id, imageUrl: img.url } : { detailImageId: img.id, detailImageUrl: img.url });
     } catch (e) {
       setError(`图片没传上去：${errorMessage(e)}`);

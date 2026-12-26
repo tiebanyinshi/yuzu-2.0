@@ -3041,7 +3041,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | sha256 | text |  |  |  |  | 内容摘要：同一张图只存一份 |
 | mime | text |  |  |  |  |  |
 | data | bytea |  | 是 |  |  | QM14 S6：电子菜单/菜品图片字节（storage = db 时必填；新写 storage = external 时为空，回填行在 S7 前保留旧副本） |
-| size_bytes | integer |  |  |  |  |  |
+| size_bytes | integer |  |  |  |  | 图片字节数（单张上限 10 MB，迁移 1092 放宽以保留原图清晰度；历史旧图不动） |
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | storage | text |  |  | 'db'::text |  | QM14 S6：内容放在哪——db 在本表 data 列；external 在库外（object_id 指向 blob_objects，安全域 media），开关关着也按此列兼容读 |

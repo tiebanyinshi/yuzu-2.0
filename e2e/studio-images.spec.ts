@@ -289,8 +289,10 @@ test.describe('8.4.x 电子菜单工作台需求汇总 4', () => {
       }
       await expect(page.getByTestId('emenu-name-2')).toContainText('Wagyu Beef Burger');
       await expect(page.getByText('E2E 只有中文', { exact: true })).toHaveCount(0);
-      // 菜品大图（没有英文介绍的不显示中文介绍）、订单抽屉
+      // 菜品大图（2026-12-24 BQ2：点图不再放大详情，点菜名打开详情；没有英文介绍的不显示中文介绍）、订单抽屉
       await page.getByTestId('emenu-photo-2').click();
+      await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
+      await page.getByTestId('emenu-name-2').click();
       await expect(page.getByTestId('emenu-detail')).toBeVisible();
       await expect(page.getByTestId('emenu-detail-desc')).not.toContainText('黄椒酱');
       expect(zhIn(await page.getByTestId('emenu').innerText()), '菜品大图上的汉字').toBe('');
