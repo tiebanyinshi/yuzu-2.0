@@ -72,7 +72,7 @@ function DeptDocDetail({ id, dept, meta, onClose }: { id: number; dept: { id: nu
 
   const sign = () => run('sign', () => api.post(`/api/erp/dept-stock/docs/${id}/sign`, { note: signNote.trim() }), '已签收');
   const submit = () => run('submit', () => api.post(`/api/erp/dept-stock/docs/${id}/submit`, {}), '已提交');
-  const canSign = doc.docType === 'issue' && doc.status === 'confirmed' && doc.warehouse !== null && !doc.deptSign && canOperate;
+  const canSign = doc.docType === 'issue' && doc.status === 'confirmed' && doc.warehouse !== null && !doc.deptSign && !doc.fromOldStock && canOperate;
   // 急采由采购登记、修改（8.0.1），部门这里只看
   const editable = (doc.status === 'draft' || doc.status === 'returned') && (mine || session.staff.role === 'owner') && !doc.urgent;
 

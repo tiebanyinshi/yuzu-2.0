@@ -123,7 +123,12 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
               </Badge>
             )}
             {doc.warehouse && <Badge tone={doc.warehouse.kind === 'central' ? 'neutral' : 'lake'}>{doc.warehouse.name}</Badge>}
-            {doc.docType === 'issue' && doc.warehouse && doc.status === 'confirmed' && (doc.deptSign ? <Badge tone="pine">部门已签收</Badge> : <Badge tone="yuzu">部门待签收</Badge>)}
+            {doc.fromOldStock && <Badge tone="yuzu">{doc.docType === 'issue' ? '旧货出库' : '旧货入库'} · 补录</Badge>}
+            {doc.docType === 'issue' &&
+              doc.warehouse &&
+              doc.status === 'confirmed' &&
+              !doc.fromOldStock &&
+              (doc.deptSign ? <Badge tone="pine">部门已签收</Badge> : <Badge tone="yuzu">部门待签收</Badge>)}
             {doc.isSynthetic && <Badge tone="ember">合成演示</Badge>}
           </div>
         </div>

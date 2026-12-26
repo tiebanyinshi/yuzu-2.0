@@ -280,8 +280,9 @@ export const FENCED_OPS = [
   // 部门资产 A 线（迁移 1099）：物品分类的增改、导入、整批归类（ref_id 是审计记录）；新增与修改 SKU（ref_id 是物料）
   'material_category',
   'material_save',
-  // 旧货入库（迁移 1090，docs/OLD_STOCK.md；ref_id 是那次入库，也记在 old_stock_imports.client_key）；并到已有物品（ref_id 是合并记录）
+  // 旧货入库、出库（迁移 1090、1147，docs/OLD_STOCK.md；ref_id 是那一次，也记在 old_stock_imports.client_key）；并到已有物品（ref_id 是合并记录）
   'old_stock',
+  'old_stock_out',
   'material_merge',
   // 8.1.51 商城试点（迁移 520）：记成交方案、原单补资料重提；编号记在 idempotency_keys（ref_id 是那张需求单）
   'mall_quote',

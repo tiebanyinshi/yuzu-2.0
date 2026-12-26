@@ -1,37 +1,85 @@
-// 旧货入库（店主 2026-12-24、2026-12-26，docs/OLD_STOCK.md）：给库管的临时入口，正式营业那天在「ERP 设置」里关掉。
-// 导入表格或逐样录：系统里有的加数量，没有的自动新建；有问题的行留着改，不挡别的先入库。确认就生效，只记数量、不记货款。
-// 提交带操作编号（old_stock）：没收到回答时记在本机，页面上方查回、按原内容重新提交或作废（AGENTS.md）。
+// 旧货入库、旧货出库（店主 2026-12-24、2026-12-26「进货领用都录」，docs/OLD_STOCK.md）：给库管的临时入口，正式营业那天在「ERP 设置」里一起关掉。
+// 导入表格或逐样录。入库：系统里有的加数量，没有的自动新建；出库：从总仓减、进领用部门的小仓。
+// 有问题的行留着改，不挡别的先录。确认就生效，不记货款。
+// 提交带操作编号（old_stock / old_stock_out）：没收到回答时记在本机，页面上方查回、按原内容重新提交或作废（AGENTS.md）。
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { Link, Navigate } from 'react-router';
-import { CircleCheck, PackageOpen, Plus } from 'lucide-react';
-import { OLD_STOCK_COL_LABELS, OLD_STOCK_COLS, OLD_STOCK_MAX_ROWS, OLD_STOCK_MUST, OLD_STOCK_TEMPLATE_FILE, type OldStockCol, type OldStockResult, type OldStockTable } from '@shared/old-stock';
+import { ArrowRight, CircleCheck, Plus } from 'lucide-react';
+import {
+  OLD_STOCK_COL_LABELS,
+  OLD_STOCK_COLS,
+  OLD_STOCK_MAX_ROWS,
+  OLD_STOCK_MUST,
+  OLD_STOCK_TEMPLATE_FILES,
+  type OldStockContext,
+  type OldStockResult,
+  type OldStockTable,
+  type OldStockWay,
+} from '@shared/old-stock';
 import { formatQty } from '@shared/quantity';
 import { api, ApiError, errorMessage, UncertainError } from '../../../lib/api';
 import { sendErpOp, useErpPending } from '../../../lib/erpPending';
 import { loadTableFile, type LoadedTable } from '../../../lib/import-file';
 import { useCan, useSession } from '../../../lib/session';
+import { storeToday } from '../../../lib/storeTime';
 import { uuid } from '../../../lib/utils';
 import { PageHeader } from '../../../components/AppShell';
 import { ErpPendingPanel } from '../../../components/ErpPendingPanel';
 import { Dialog } from '../../../components/Overlay';
 import { useToast } from '../../../components/Toast';
-import { Badge, Button, Notice, Segmented, Select, Skeleton } from '../../../components/ui';
+import { Badge, Button, Field, Input, Notice, Segmented, Select, Skeleton } from '../../../components/ui';
 import { useMaterialCategories } from '../categories/useCategories';
 import { BackTitle, DialogActions } from '../formParts';
 import { fileBody, ImportFilePicker, SheetLink } from '../importParts';
-import { useInvalidateInventory, useMaterials } from '../queries';
-import { OldStockRow, ROW_GRID, type RowActions } from './OldStockRow';
-import { blankRow, isBlankRow, judgeAll, makeJudge, mergedQty, rowsFromSheet, toInput, type ColumnMap, type OldRow } from './rows';
+import { useDepartments, useInvalidateInventory, useMaterials } from '../queries';
+import { Columns, Made } from './OldStockParts';
+import { OldStockRow, ROW_GRID, type RowActions, type RowShared } from './OldStockRow';
+import { blankRow, isBlankRow, judgeAll, makeJudge, makeMatcher, rowsFromSheet, sameWriting, toInput, toOutInput, type ColumnMap, type JudgedRow, type OldRow } from './rows';
 import { OLD_STOCK_API, useOldStockContext } from './useOldStock';
 
-type Way = 'sheet' | 'hand';
+type Entry = 'sheet' | 'hand';
 type View = 'all' | 'stuck' | 'ready';
 /** 一次画出来的行数：几百行一起画，打字会卡 */
 const PAGE = 100;
 const UNITS = ['个', '条', '双', '包', '瓶', '盒', '套', '只', '片', '卷', '桶', '袋', '支', '把', '斤', '公斤'];
-const NO_CONTEXT = { on: true, recorded: [], aliases: [] };
+const NO_CONTEXT: OldStockContext = { on: true, recorded: [], issued: [], aliases: [] };
 
-export function OldStockPage() {
+/** 入库、出库说法不一样的地方 */
+const WORDS = {
+  in: {
+    op: 'old_stock',
+    url: OLD_STOCK_API,
+    path: '/inventory/old-stock',
+    title: '旧货入库',
+    verb: '入库',
+    subtitle: '以前进的货录进系统，不用先建档；已经领走的，再到「旧货出库」录',
+    file: '选择进货登记表',
+    sheet: '用现在的进货登记表就行，要有名称、单位、数量三列；日期、单价、规格、小类、存放位置有就带上。',
+    hand: '名称、单位、数量必填。系统里已有的，输入名称会自动对上；没有的自动新建。',
+    list: '同一样写了几行的都录，数量加在一起',
+    cols: ['名称', '规格（选填）', '单位', '数量', '单价（选填）', '存放位置（选填）'],
+    confirm: '确认后马上变成系统库存，不会记成欠供应商的钱。单价只带给系统里还没有参考价的。',
+    done: '系统库存已经更新，部门可以领用',
+  },
+  out: {
+    op: 'old_stock_out',
+    url: `${OLD_STOCK_API}/out`,
+    path: '/inventory/old-stock/out',
+    title: '旧货出库',
+    verb: '出库',
+    subtitle: '以前各部门领走的，从总仓减掉、记到那个部门的小仓；先录完进货再录这个',
+    file: '选择出库单',
+    sheet: '用现在的出库单就行，要有名称、单位、实发数量三列；一张表有几个部门、几天的，加上「部门」「日期」两列。',
+    hand: '名称、单位、数量必填，只能出系统里有的。',
+    list: '按实发数量从总仓减；蔬菜、肉这类食材领走就算用掉',
+    cols: ['名称', '规格（选填）', '单位', '实发数量', '领用部门'],
+    confirm: '确认后马上从总仓减掉、记到部门小仓，部门不用再签收。',
+    done: '总仓和部门小仓都已经更新',
+  },
+} as const satisfies Record<OldStockWay, unknown>;
+
+export function OldStockPage({ way: dir }: { way: OldStockWay }) {
+  const w = WORDS[dir];
   const can = useCan();
   const allowed = can('inventory.operate');
   const session = useSession();
@@ -40,9 +88,14 @@ export function OldStockPage() {
   const context = useOldStockContext(allowed);
   const materials = useMaterials(true, allowed);
   const categories = useMaterialCategories(allowed);
-  const pending = useErpPending(['old_stock']);
+  const departments = useDepartments(false, allowed);
+  const pending = useErpPending([w.op]);
+  const today = storeToday();
 
-  const [way, setWay] = useState<Way>('sheet');
+  const [way, setWay] = useState<Entry>('sheet');
+  /** 整张的：没写日期、没写部门的行按这个 */
+  const [date, setDate] = useState(today);
+  const [deptId, setDeptId] = useState<number | null>(null);
   const [file, setFile] = useState<LoadedTable | null>(null);
   const [table, setTable] = useState<OldStockTable | null>(null);
   const [sheetAt, setSheetAt] = useState(0);
@@ -65,11 +118,17 @@ export function OldStockPage() {
   const list = useRef<HTMLUListElement>(null);
 
   const cats = useMemo(() => categories.data?.rows ?? [], [categories.data]);
-  const judge = useMemo(() => makeJudge(materials.data ?? [], cats, context.data ?? NO_CONTEXT), [materials.data, cats, context.data]);
-  const judged = useMemo(() => judgeAll(rows, judge), [rows, judge]);
+  const depts = useMemo(() => departments.data ?? [], [departments.data]);
+  const matcher = useMemo(() => makeMatcher(materials.data ?? [], cats, context.data ?? NO_CONTEXT), [materials.data, cats, context.data]);
+  const judge = useMemo(
+    () => makeJudge(matcher, { way: dir, context: context.data ?? NO_CONTEXT, today, departments: depts, departmentId: deptId }),
+    [matcher, dir, context.data, today, depts, deptId],
+  );
+  const judged = useMemo(() => judgeAll(rows, judge, dir), [rows, judge, dir]);
   const byKey = useMemo(() => new Map(judged.map((j) => [j.row.key, j])), [judged]);
   const ready = judged.filter((j) => j.ready).slice(0, OLD_STOCK_MAX_ROWS);
-  const fresh = ready.filter((j) => !j.judged.material).length;
+  const things = (list: readonly JudgedRow[]) => new Set(list.map((j) => j.judged.material?.id ?? `${j.sameAs?.key ?? j.row.key}`)).size;
+  const fresh = things(ready.filter((j) => !j.judged.material));
   const stuck = judged.length - judged.filter((j) => j.ready).length;
   const noQty = judged.filter((j) => j.judged.issue?.kind === 'qty' && (!j.row.qty.trim() || j.judged.qtyMilli === 0));
   const again = judged.filter((j) => j.judged.issue?.kind === 'again');
@@ -77,12 +136,21 @@ export function OldStockPage() {
   const actions = useMemo<RowActions>(
     () => ({
       patch: (key, p) =>
-        setRows((rs) =>
-          rs.map((r) => {
-            if (r.key !== key) return r;
+        setRows((rs) => {
+          const from = rs.find((r) => r.key === key);
+          if (!from) return rs;
+          // 选了哪一样、小类、算不算用掉：表里写法一样的一起改；认不出的部门名，写法一样的一起改
+          const together = (r: OldRow) =>
+            r.key === key ||
+            ((p.pick !== undefined || p.categoryId !== undefined || p.used !== undefined) && sameWriting(r, from)) ||
+            (p.dept !== undefined && from.dept === null && !!from.deptText && r.dept === null && r.deptText === from.deptText);
+          return rs.map((r) => {
+            if (!together(r)) return r;
             const next: OldRow = { ...r, ...p, rejected: null };
             // 改了名称、规格就重新对一遍；单位自己填过的不动
-            if (p.name !== undefined || p.spec !== undefined) Object.assign(next, { pick: null, again: false });
+            if (p.name !== undefined || p.spec !== undefined) Object.assign(next, { pick: null, again: false, used: undefined });
+            // 换了部门、日期，「是另一次」要重新认
+            if (p.dept !== undefined || p.date !== undefined) next.again = false;
             if (p.unit !== undefined) next.autoUnit = false;
             else if ((p.name !== undefined || p.pick !== undefined) && (next.autoUnit || !next.unit.trim())) {
               const unit = judge(next).material?.inventoryUnit;
@@ -90,18 +158,13 @@ export function OldStockPage() {
               next.autoUnit = !!unit;
             }
             return next;
-          }),
-        ),
-      remove: (key) => setRows((rs) => rs.filter((r) => r.key !== key)),
-      mergeUp: (key, into) =>
-        setRows((rs) => {
-          const [from, to] = [rs.find((r) => r.key === key), rs.find((r) => r.key === into)];
-          const qty = from && to ? mergedQty(to, from) : null;
-          return qty === null ? rs : rs.filter((r) => r.key !== key).map((r) => (r.key === into ? { ...r, qty } : r));
+          });
         }),
+      remove: (key) => setRows((rs) => rs.filter((r) => r.key !== key)),
     }),
     [judge],
   );
+  const shared = useMemo<RowShared>(() => ({ way: dir, today, materials: materials.data ?? [], categories: cats, departments: depts, actions }), [dir, today, materials.data, cats, depts, actions]);
   const show = useCallback(
     (r: OldRow) => way === 'sheet' || tried || (!!r.name.trim() && !!r.qty.trim()) || byKey.get(r.key)?.judged.issue?.kind === 'near' || typeof r.pick === 'number',
     [way, tried, byKey],
@@ -115,7 +178,7 @@ export function OldStockPage() {
     setSheetAt(at);
     setMap(next);
     setMapping((open) => open || OLD_STOCK_MUST.some((c) => next[c] === null));
-    setRows(OLD_STOCK_MUST.some((c) => next[c] === null) ? [] : rowsFromSheet(sheet, next));
+    setRows(OLD_STOCK_MUST.some((c) => next[c] === null) ? [] : rowsFromSheet(sheet, next, { way: dir, today, departments: depts }));
     setView('all');
     setLimit(PAGE);
     setTried(false);
@@ -128,7 +191,7 @@ export function OldStockPage() {
     setReading(true);
     try {
       const loaded = await loadTableFile(f);
-      const t = await api.post<OldStockTable>(`${OLD_STOCK_API}/read`, fileBody(loaded));
+      const t = await api.post<OldStockTable>(`${OLD_STOCK_API}/read?way=${dir}`, fileBody(loaded));
       if (selection.current !== ticket) return;
       setFile(loaded);
       setTable(t);
@@ -142,14 +205,14 @@ export function OldStockPage() {
       if (selection.current === ticket) setReading(false);
     }
   };
-  const swap = (w: Way) => {
-    if (w === way) return;
-    setWay(w);
+  const swap = (to: Entry) => {
+    if (to === way) return;
+    setWay(to);
     setMade(null);
     setTried(false);
     setView('all');
-    if (w === 'hand' && !rows.length) setRows([1, 2, 3].map((no) => blankRow(no)));
-    if (w === 'sheet') setRows((rs) => rs.filter((r) => !isBlankRow(r)));
+    if (to === 'hand' && !rows.length) setRows([1, 2, 3].map((no) => blankRow(no)));
+    if (to === 'sheet') setRows((rs) => rs.filter((r) => !isBlankRow(r)));
   };
   const addRow = () => {
     setView('all');
@@ -157,9 +220,14 @@ export function OldStockPage() {
     setRows((rs) => [...rs, blankRow(Math.max(0, ...rs.map((r) => r.no)) + 1)]);
     requestAnimationFrame(() => list.current?.querySelector<HTMLInputElement>('li:last-child input')?.focus());
   };
-  const drop = (which: typeof judged) => {
-    const keys = new Set(which.map((j) => j.row.key));
+  const keysOf = (which: readonly JudgedRow[]) => new Set(which.map((j) => j.row.key));
+  const drop = (which: readonly JudgedRow[]) => {
+    const keys = keysOf(which);
     setRows((rs) => rs.filter((r) => !keys.has(r.key)));
+  };
+  const keepAll = () => {
+    const keys = keysOf(again);
+    setRows((rs) => rs.map((r) => (keys.has(r.key) ? { ...r, again: true } : r)));
   };
   const ask = () => {
     setTried(true);
@@ -170,7 +238,7 @@ export function OldStockPage() {
     setError(null);
     setAsking(true);
   };
-  /** 入好了：入掉的几行去掉，没好的留着 */
+  /** 录好了：录掉的几行去掉，没好的留着 */
   const settle = async (r: OldStockResult, keys: ReadonlySet<number>) => {
     setRows((rs) => rs.filter((x) => !keys.has(x.key)));
     setMade(r);
@@ -182,38 +250,43 @@ export function OldStockPage() {
   const submit = async () => {
     const rowsNow = ready;
     const key = uuid();
-    const keys = new Set(rowsNow.map((j) => j.row.key));
+    const keys = keysOf(rowsNow);
     setBusy(true);
     setError(null);
     sent.current = { key, rows: keys };
     try {
       const r = await sendErpOp<OldStockResult>({
         key,
-        type: 'old_stock',
-        url: OLD_STOCK_API,
-        body: { clientKey: key, fileName: way === 'sheet' ? (file?.fileName ?? '').slice(0, 120) : '', rows: rowsNow.map(toInput) },
-        summary: `旧货入库 · ${rowsNow.length} 样${file && way === 'sheet' ? ` · ${file.fileName}` : ''}`,
+        type: w.op,
+        url: w.url,
+        body: {
+          clientKey: key,
+          fileName: way === 'sheet' ? (file?.fileName ?? '').slice(0, 120) : '',
+          date,
+          ...(dir === 'in' ? { rows: rowsNow.map(toInput) } : { departmentId: deptId, rows: rowsNow.map(toOutInput) }),
+        },
+        summary: `${w.title} · ${rowsNow.length} 行${file && way === 'sheet' ? ` · ${file.fileName}` : ''}`,
         staffName: session.staff.displayName,
         staffId: session.staff.id,
         timeoutMs: 60_000,
       });
       setAsking(false);
       await settle(r, keys);
-      toast({ tone: 'success', title: `已入库 ${r.import.rowCount} 样`, body: '系统库存已经更新，部门可以领用' });
+      toast({ tone: 'success', title: `已${w.verb} ${r.import.rowCount} 行`, body: w.done });
     } catch (e) {
       if (e instanceof UncertainError) {
         setAsking(false);
         scroller.current?.scrollTo({ top: 0 });
-        toast({ tone: 'info', title: '入库结果待确认', body: '没收到服务器的回答，已记在本机。请先在页面上方查回，不要重新录一遍。' });
+        toast({ tone: 'info', title: `${w.verb}结果待确认`, body: '没收到服务器的回答，已记在本机。请先在页面上方查回，不要重新录一遍。' });
       } else {
         const bad = e instanceof ApiError && Array.isArray(e.details?.rows) ? (e.details.rows as { row: number; message: string }[]) : null;
         if (bad) {
-          // 预览以后别人改过：把服务端说的写在那几行上，照现在的重新核对
+          // 填好以后别人改过：把服务端说的写在那几行上，照现在的重新核对
           const said = new Map(bad.map((x) => [x.row, x.message]));
           setRows((rs) => rs.map((x) => (keys.has(x.key) && said.has(x.no) ? { ...x, rejected: said.get(x.no)! } : x)));
           setAsking(false);
           setView('stuck');
-          toast({ tone: 'error', title: `有 ${bad.length} 样要再看一下，这次没有入库`, body: '原因写在那几行下面' });
+          toast({ tone: 'error', title: `有 ${bad.length} 行要再看一下，这次没有${w.verb}`, body: '原因写在那几行下面' });
           await invalidate();
         } else setError(errorMessage(e));
       }
@@ -238,9 +311,17 @@ export function OldStockPage() {
     const j = byKey.get(r.key);
     return view === 'all' || (view === 'ready' ? !!j?.ready : !!j && !j.ready);
   });
-  const loading = context.isPending || materials.isPending || categories.isPending;
-  const failed = context.error ?? materials.error ?? categories.error;
+  const loading = context.isPending || materials.isPending || categories.isPending || departments.isPending;
+  const failed = context.error ?? materials.error ?? categories.error ?? departments.error;
   const off = context.data?.on === false;
+  const other = WORDS[dir === 'in' ? 'out' : 'in'];
+  /** 确认窗里名称后面的一句：这一行记在哪天、去哪里 */
+  const describe = (row: OldRow, j: JudgedRow['judged']) => {
+    const day = row.date || date;
+    if (dir === 'out') return `${day} · ${j.dept!.name}${j.used ? ' · 算用掉' : '小仓'}`;
+    if (j.material) return `${day} · 已有 ${j.material.code}`;
+    return `${day} · 新物品 · ${j.category ? `${j.category.code} ${j.category.name}` : '先给临时编号'}`;
+  };
   return (
     <>
       <PageHeader
@@ -251,26 +332,39 @@ export function OldStockPage() {
             back="返回库存"
             title={
               <span className="flex items-center gap-2.5">
-                旧货入库<Badge tone="yuzu">临时入口</Badge>
+                {w.title}
+                <Badge tone="yuzu">临时入口</Badge>
               </span>
             }
           />
         }
-        subtitle="仓库原有的货，按现在实际有多少录进系统；不用先建档"
-        actions={<SheetLink href={`${OLD_STOCK_API}/template`} download={OLD_STOCK_TEMPLATE_FILE} label="下载空白表格" testId="old-template" />}
+        subtitle={w.subtitle}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <SheetLink href={`${OLD_STOCK_API}/template?way=${dir}`} download={OLD_STOCK_TEMPLATE_FILES[dir]} label="下载空白表格" testId="old-template" />
+            <Link
+              to={other.path}
+              className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
+              data-testid="old-other"
+            >
+              去录{other.title}
+              <ArrowRight className="size-4" />
+            </Link>
+          </div>
+        }
       />
       <div ref={scroller} className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1180px] space-y-4 px-4 py-5 md:px-7" data-testid="old-stock">
-          <ErpPendingPanel types={['old_stock']} className="space-y-2" onFound={(_op, ref) => void found(ref.refId)} />
+          <ErpPendingPanel types={[w.op]} className="space-y-2" onFound={(_op, ref) => void found(ref.refId)} />
           {failed ? (
             <Notice tone="error" title={errorMessage(failed)}>
-              <Button size="sm" className="mt-2" onClick={() => void Promise.all([context.refetch(), materials.refetch(), categories.refetch()])}>
+              <Button size="sm" className="mt-2" onClick={() => void Promise.all([context.refetch(), materials.refetch(), categories.refetch(), departments.refetch()])}>
                 再试一次
               </Button>
             </Notice>
           ) : off ? (
-            <Notice tone="warning" title="旧货入库已经关掉" data-testid="old-off">
-              已经录好的库存都在。新到的货请在「库存」里走收货入库。
+            <Notice tone="warning" title="旧货入库、旧货出库已经关掉" data-testid="old-off">
+              已经录好的库存都在。新到的货请在「库存」里走收货入库，部门领货走领料。
             </Notice>
           ) : loading ? (
             <Skeleton className="h-40" />
@@ -287,18 +381,31 @@ export function OldStockPage() {
                       { value: 'hand', label: '逐样录入' },
                     ]}
                   />
-                  <span className="min-w-0 flex-1 basis-56 text-[12.5px] text-ink-3">
-                    {way === 'sheet'
-                      ? '用现在的登记表就行，要有名称、单位、现有数量三列；规格、小类、存放位置有就带上。'
-                      : '名称、单位、现有数量必填。系统里已有的，输入名称会自动对上；没有的自动新建。'}
-                  </span>
+                  <span className="min-w-0 flex-1 basis-56 text-[12.5px] text-ink-3">{way === 'sheet' ? w.sheet : w.hand}</span>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <Field label={`没写日期的，按哪天${w.verb}`} htmlFor="old-date">
+                    <Input id="old-date" type="date" value={date} max={today} onChange={(e) => e.target.value && setDate(e.target.value)} />
+                  </Field>
+                  {dir === 'out' && (
+                    <Field label="没写部门的，出给哪个部门" htmlFor="old-dept">
+                      <Select id="old-dept" value={deptId ?? ''} onChange={(e) => setDeptId(e.target.value === '' ? null : Number(e.target.value))} className="h-11">
+                        <option value="">请选</option>
+                        {depts.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  )}
                 </div>
                 {way === 'sheet' && (
                   <ImportFilePicker
                     file={file}
                     busy={reading ? 'preview' : busy ? 'apply' : null}
                     onPick={choose}
-                    label="选择旧货登记表"
+                    label={w.file}
                     nameClassName="min-w-0 font-semibold break-all"
                     testId="old-file"
                     repick
@@ -318,7 +425,8 @@ export function OldStockPage() {
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px]">
                       <span className="min-w-0 text-ink-3">
                         认出的列：
-                        {OLD_STOCK_COLS.filter((c) => map[c] !== null)
+                        {OLD_STOCK_COLS[dir]
+                          .filter((c) => map[c] !== null)
                           .map((c) => (sheet.header[map[c]!] === OLD_STOCK_COL_LABELS[c] ? OLD_STOCK_COL_LABELS[c] : `${OLD_STOCK_COL_LABELS[c]}（${sheet.header[map[c]!]}）`))
                           .join('、') || '没有'}
                       </span>
@@ -326,20 +434,25 @@ export function OldStockPage() {
                         {mapping ? '收起' : '不对，改列'}
                       </button>
                     </div>
-                    {mapping && <Columns map={map} header={sheet.header} onChange={(m) => loadSheet(table, sheetAt, m)} />}
+                    {mapping && <Columns way={dir} map={map} header={sheet.header} onChange={(m) => loadSheet(table, sheetAt, m)} />}
                   </div>
+                )}
+                {way === 'sheet' && map && !rows.length && !made && !reading && OLD_STOCK_MUST.every((c) => map[c] !== null) && (
+                  <Notice tone="warning" title="这张表里还没有填物品，填好再选一次" data-testid="old-empty" />
                 )}
                 {error && !asking && <Notice tone="error" title={error} />}
               </section>
 
-              {made && <Made result={made} left={judged.length} />}
+              {made && <Made way={dir} result={made} left={judged.length} />}
 
               {rows.length > 0 && (
                 // 上一次的结果没确认之前不让改：查到已经入库的那几行会整行去掉
-                <fieldset disabled={pending.length > 0} className="rounded-lg border border-line bg-card shadow-card disabled:opacity-70" aria-label="旧货明细">
+                <fieldset disabled={pending.length > 0} className="rounded-lg border border-line bg-card shadow-card disabled:opacity-70" aria-label={`${w.title}明细`}>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3.5">
                     <h2 className="text-[14px] font-bold">明细</h2>
-                    <span className="min-w-0 flex-1 basis-52 text-[12.5px] text-ink-3">{judged.length} 样 · 只录总仓现在有的，已经领到部门的不算</span>
+                    <span className="min-w-0 flex-1 basis-52 text-[12.5px] text-ink-3">
+                      {judged.length} 行 · {w.list}
+                    </span>
                     {stuck > 0 && (way === 'sheet' || tried) && (
                       <Segmented
                         ariaLabel="看哪些"
@@ -352,7 +465,7 @@ export function OldStockPage() {
                         options={[
                           { value: 'all', label: `全部 ${judged.length}` },
                           { value: 'stuck', label: `要改的 ${stuck}` },
-                          { value: 'ready', label: `可以入库 ${judged.length - stuck}` },
+                          { value: 'ready', label: `可以${w.verb} ${judged.length - stuck}` },
                         ]}
                       />
                     )}
@@ -360,42 +473,34 @@ export function OldStockPage() {
                   {way === 'sheet' && (again.length > 1 || noQty.length > 1) && (
                     <div className="flex flex-wrap gap-2 px-5 pb-3.5">
                       {again.length > 1 && (
-                        <Button size="sm" onClick={() => drop(again)} data-testid="old-drop-again">
-                          去掉之前录过的 {again.length} 样
-                        </Button>
+                        <>
+                          <Button size="sm" onClick={() => drop(again)} data-testid="old-drop-again">
+                            去掉之前录过的 {again.length} 行
+                          </Button>
+                          <Button size="sm" onClick={keepAll} data-testid="old-keep-again">
+                            这 {again.length} 行都是另一批，照样录
+                          </Button>
+                        </>
                       )}
                       {noQty.length > 1 && (
                         <Button size="sm" onClick={() => drop(noQty)} data-testid="old-drop-empty">
-                          去掉没有数量的 {noQty.length} 样
+                          去掉没有数量的 {noQty.length} 行
                         </Button>
                       )}
                     </div>
                   )}
-                  <div className={`hidden gap-x-3 border-y border-line bg-paper-2 px-5 py-2 text-[12px] font-semibold text-ink-3 md:grid ${ROW_GRID}`}>
-                    <span>名称</span>
-                    <span>规格（选填）</span>
-                    <span>单位</span>
-                    <span className="text-right">现有数量</span>
-                    <span>存放位置（选填）</span>
+                  <div className={`hidden gap-x-3 border-y border-line bg-paper-2 px-5 py-2 text-[12px] font-semibold text-ink-3 md:grid ${ROW_GRID[dir]}`}>
+                    {w.cols.map((c) => (
+                      <span key={c} className={/数量|单价/.test(c) ? 'text-right' : undefined}>
+                        {c}
+                      </span>
+                    ))}
                     <span />
                   </div>
                   <ul ref={list} className="border-t border-line md:border-t-0">
                     {shown.slice(0, limit).map((r) => {
                       const j = byKey.get(r.key);
-                      const up = j?.dupOf;
-                      return (
-                        <MemoRow
-                          key={r.key}
-                          row={r}
-                          j={j?.judged ?? null}
-                          dupKey={up?.key ?? 0}
-                          dupNo={up?.no ?? 0}
-                          canAdd={!!up && mergedQty(up, r) !== null}
-                          show={!!j && show(r)}
-                          categories={cats}
-                          actions={actions}
-                        />
-                      );
+                      return <OldStockRow key={r.key} row={r} judged={j?.judged ?? null} sameNo={j?.sameAs?.no ?? 0} show={!!j && show(r)} shared={shared} />;
                     })}
                   </ul>
                   <div className="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3">
@@ -404,7 +509,7 @@ export function OldStockPage() {
                     </Button>
                     {shown.length > limit && (
                       <Button size="sm" onClick={() => setLimit((n) => n + PAGE)} data-testid="old-more">
-                        再看 {Math.min(PAGE, shown.length - limit)} 样（还有 {shown.length - limit} 样）
+                        再看 {Math.min(PAGE, shown.length - limit)} 行（还有 {shown.length - limit} 行）
                       </Button>
                     )}
                   </div>
@@ -424,19 +529,24 @@ export function OldStockPage() {
           <div className="mx-auto flex w-full max-w-[1180px] flex-wrap items-center gap-x-5 gap-y-2.5">
             <div className="flex min-w-0 flex-1 basis-56 flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] font-semibold" aria-live="polite">
               {pending.length > 0 ? (
-                <span className="text-clay">上一次入库的结果还没确认，请先在页面上方处理</span>
+                <span className="text-clay">上一次{w.verb}的结果还没确认，请先在页面上方处理</span>
               ) : (
                 <>
                   <span className="text-pine" data-testid="old-ready">
-                    可以入库 {judged.length - stuck} 样{ready.length > 0 && `（新物品 ${fresh}，已有 ${ready.length - fresh}）`}
+                    可以{w.verb} {judged.length - stuck} 行{ready.length > 0 && `（${things(ready)} 样${fresh ? `，其中新物品 ${fresh} 样` : ''}）`}
                   </span>
-                  {judged.length - stuck > OLD_STOCK_MAX_ROWS && <span className="text-ink-2">一次最多 {OLD_STOCK_MAX_ROWS} 样，分几次入</span>}
-                  {stuck > 0 && (way === 'sheet' || tried) && <span className="text-clay">{stuck} 样还要改，不影响其他的先入库</span>}
+                  {judged.length - stuck > OLD_STOCK_MAX_ROWS && <span className="text-ink-2">一次最多 {OLD_STOCK_MAX_ROWS} 行，分几次录</span>}
+                  {stuck > 0 && (way === 'sheet' || tried) && (
+                    <span className="text-clay">
+                      {stuck} 行还要改，不影响其他的先{w.verb}
+                    </span>
+                  )}
                 </>
               )}
             </div>
             <Button variant="primary" size="lg" icon={<CircleCheck className="size-[18px]" />} disabled={pending.length > 0 || reading} onClick={ask} data-testid="old-submit">
-              确认入库{ready.length > 0 && ` ${ready.length} 样`}
+              确认{w.verb}
+              {ready.length > 0 && ` ${ready.length} 行`}
             </Button>
           </div>
         </footer>
@@ -444,19 +554,19 @@ export function OldStockPage() {
       <Dialog
         open={asking}
         onClose={() => !busy && setAsking(false)}
-        title={`确认入库 ${ready.length} 样？`}
-        description="确认后马上变成系统库存。只记数量，不会记成欠供应商的钱。"
-        footer={<DialogActions onCancel={() => setAsking(false)} cancelLabel="再看看" cancelVariant="secondary" busy={busy} onConfirm={submit} confirmLabel="确认入库" testId="old-confirm" />}
+        title={`确认${w.verb} ${ready.length} 行？`}
+        description={w.confirm}
+        footer={<DialogActions onCancel={() => setAsking(false)} cancelLabel="再看看" cancelVariant="secondary" busy={busy} onConfirm={submit} confirmLabel={`确认${w.verb}`} testId="old-confirm" />}
       >
         <ul className="divide-y divide-line/70 text-[13.5px]">
           {ready.map(({ row, judged: j }) => (
             <li key={row.key} className="flex items-baseline gap-3 py-2">
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 <b>{j.material?.name ?? row.name}</b>
-                <span className="ml-2 text-[12px] text-ink-3">{j.material ? `已有 ${j.material.code}` : j.category ? `新物品 · ${j.category.code} ${j.category.name}` : '新物品 · 先给临时编号'}</span>
+                <span className="ml-2 text-[12px] text-ink-3">{describe(row, j)}</span>
               </span>
               <span className="num shrink-0 font-bold whitespace-nowrap">
-                {j.material && '+'}
+                {j.material && (dir === 'in' ? '+' : '−')}
                 {formatQty(j.qtyMilli!)} {row.unit}
               </span>
             </li>
@@ -465,91 +575,5 @@ export function OldStockPage() {
         {error && <Notice tone="error" title={error} className="mt-3" />}
       </Dialog>
     </>
-  );
-}
-
-/** 拆成一个个简单值再给行：别的行变了，这一行不用重画 */
-function MemoRow({
-  row,
-  j,
-  dupKey,
-  dupNo,
-  canAdd,
-  ...rest
-}: {
-  row: OldRow;
-  j: Parameters<typeof OldStockRow>[0]['judged'];
-  dupKey: number;
-  dupNo: number;
-  canAdd: boolean;
-  show: boolean;
-  categories: Parameters<typeof OldStockRow>[0]['categories'];
-  actions: RowActions;
-}) {
-  const dup = useMemo(() => (dupKey ? { key: dupKey, no: dupNo, canAdd } : null), [dupKey, dupNo, canAdd]);
-  return <OldStockRow row={row} judged={j} dup={dup} {...rest} />;
-}
-
-/** 每一项取表格的哪一列；必填的三项认不出时一定要选 */
-function Columns({ map, header, onChange }: { map: ColumnMap; header: string[]; onChange: (m: ColumnMap) => void }) {
-  const must = (c: OldStockCol) => OLD_STOCK_MUST.includes(c);
-  return (
-    <div className="space-y-2">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-        {OLD_STOCK_COLS.map((c) => (
-          <label key={c} className="flex min-w-0 flex-col gap-1.5">
-            <span className="text-[12.5px] font-semibold text-ink-2">
-              {OLD_STOCK_COL_LABELS[c]}
-              <span className="font-normal text-ink-3"> 取哪一列{must(c) ? '' : '（选填）'}</span>
-            </span>
-            <Select value={map[c] ?? ''} onChange={(e) => onChange({ ...map, [c]: e.target.value === '' ? null : Number(e.target.value) })} className="text-[13px]" data-testid={`old-col-${c}`}>
-              <option value="">{must(c) ? '请选' : '没有这一列'}</option>
-              {header.map((h, i) => (
-                <option key={i} value={i}>
-                  {h || `第 ${i + 1} 列`}
-                </option>
-              ))}
-            </Select>
-          </label>
-        ))}
-      </div>
-      <p className="text-[12.5px] text-ink-3">改了列会按表格重新读一遍，在下面改过的要重改。</p>
-    </div>
-  );
-}
-
-function Made({ result: r, left }: { result: OldStockResult; left: number }) {
-  return (
-    <section className="space-y-3 rounded-lg border border-pine/40 bg-card p-5 shadow-card" data-testid="old-done">
-      <div className="flex flex-wrap items-center gap-3">
-        <CircleCheck className="size-6 shrink-0 text-pine" />
-        <div className="min-w-0 flex-1 basis-56">
-          <p className="text-[15px] font-bold">
-            已入库 {r.import.rowCount} 样{left > 0 && `，还有 ${left} 样留在下面`}
-          </p>
-          <p className="text-[12.5px] text-ink-3">
-            系统库存已经更新（单号 {r.docs.map((d) => d.docNo).join('、')}）。
-            {r.made.length > 0 && `新建了 ${r.made.length} 样，编码在下面，价格和供应商由采购补。`}
-          </p>
-        </div>
-        <Link to="/inventory" className="tap relative flex h-10 items-center gap-2 rounded-md bg-pine px-3.5 text-[13.5px] font-bold text-paper hover:bg-pine-hover">
-          <PackageOpen className="size-4" />
-          去库存看看
-        </Link>
-      </div>
-      {r.made.length > 0 && (
-        <ul className="scroll-thin flex max-h-60 flex-wrap gap-2 overflow-y-auto overscroll-contain" aria-label="新建的物品">
-          {r.made.map((t) => (
-            <li key={t.id} className="flex max-w-full items-baseline gap-2 rounded-md bg-paper-2 px-3 py-1.5 text-[13px]">
-              <span className="num shrink-0 text-[12px] font-semibold text-ink-3">{t.code}</span>
-              <b className="min-w-0 [overflow-wrap:anywhere]">{t.name}</b>
-              <span className="num shrink-0 whitespace-nowrap">
-                {formatQty(t.qtyMilli)} {t.unit}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
   );
 }

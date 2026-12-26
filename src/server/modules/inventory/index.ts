@@ -25,6 +25,7 @@ export { mergedMaterial } from './master';
 export { registerDepartmentRoutes } from './departments';
 export { registerMaterialSaveRoutes } from './material-save';
 export { registerOldStockRoutes } from './old-stock';
+export { registerOldStockOutRoutes } from './old-stock-out';
 export { registerMaterialMergeRoutes } from './material-merge';
 export { byMaterialCode } from './import-match';
 export { registerDeptInboundRoutes } from './dept-inbounds';

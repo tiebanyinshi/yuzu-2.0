@@ -166,7 +166,7 @@ export async function inventoryOverview(db: Db, timeZone: string): Promise<Inven
   const today = todayIn(timeZone);
   const [row] = await db<Omit<InventoryOverview, 'scopeName'>[]>`
     SELECT
-      (SELECT count(*) FROM inv_docs WHERE doc_type = 'issue' AND status = 'confirmed' AND warehouse_id IS NOT NULL
+      (SELECT count(*) FROM inv_docs WHERE doc_type = 'issue' AND status = 'confirmed' AND warehouse_id IS NOT NULL AND old_stock_id IS NULL
          AND dept_signed_at IS NULL AND confirmed_at < now() - make_interval(days => ${ISSUE_SIGN_DUE_DAYS})) AS unsigned_issues,
       -- 部门退库等库管收货的（迁移 1083，docs/DEPT_ITEMS.md）
       (SELECT count(*)::int FROM dept_returns WHERE status = 'submitted' AND store_id = ${currentStoreId()}) AS dept_returns_waiting,

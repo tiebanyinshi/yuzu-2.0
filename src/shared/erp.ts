@@ -626,6 +626,7 @@ export const ERP_OP_TYPES = [
   'material_save',
   // 旧货入库的临时入口、新建的并到已有物品（迁移 1090，docs/OLD_STOCK.md）
   'old_stock',
+  'old_stock_out',
   'material_merge',
   // 8.1.51 商城试点（Codex 审查）：供应链 BP 记成交方案（按采购权限查回、作废）、提单人原单补资料重提（只能查回、作废自己的）
   'mall_quote',
@@ -796,6 +797,7 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   material_category: '物品分类',
   material_save: 'SKU 资料',
   old_stock: '旧货入库',
+  old_stock_out: '旧货出库',
   material_merge: '物品合并',
   mall_quote: '商城需求记成交方案',
   mall_resubmit: '商城需求补资料重提',

@@ -463,7 +463,7 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
   // 要新建的行里名称和规格与已有的（或表里前面一行）相同的：照选的走，没选的等着（ES51）
   const same = matchSameNames({
     mode,
-    // 已经并到别的物品的不算同名的（docs/OLD_STOCK.md 第 4 节）：它不能再启用
+    // 已经并到别的物品的不算同名的（docs/OLD_STOCK.md 第 5 节）：它不能再启用
     existing: existing.filter((m) => m.mergedIntoId === null),
     landed: new Map([...keptOld, ...hits, ...target]),
     fresh: unmatched.filter((l) => !target.has(l) && !l.problems.length && !formerOwner.has(l.code)),

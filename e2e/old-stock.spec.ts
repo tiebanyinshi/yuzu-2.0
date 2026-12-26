@@ -1,4 +1,5 @@
-// 旧货入库（店主 2026-12-24、2026-12-26，docs/OLD_STOCK.md）：库管按钮进来、导入自己的登记表、有问题的留着改不挡别的先入、断网不多录一遍；
+// 旧货入库、旧货出库（店主 2026-12-24、2026-12-26，docs/OLD_STOCK.md）：库管按钮进来、导入自己的登记表、有问题的留着改不挡别的先入、断网不多录一遍；
+// 出库单导进来按部门出到小仓，总仓不够的留着；
 // 采购补资料换正式编码、并到已有的；店主关掉以后入口没了、库存还在。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
@@ -6,7 +7,18 @@ import { passPortal } from './portal';
 
 const PHONE = { width: 360, height: 800 };
 const stamp = () => randomUUID().slice(0, 6);
-type Mat = { id: number; code: string; name: string; stockMilli: number; active: boolean; inventoryUnit: string; refPriceCents: number | null; formerCodes: string[]; infoPending: boolean };
+type Mat = {
+  id: number;
+  code: string;
+  name: string;
+  stockMilli: number;
+  deptStockMilli: number;
+  active: boolean;
+  inventoryUnit: string;
+  refPriceCents: number | null;
+  formerCodes: string[];
+  infoPending: boolean;
+};
 
 async function as(browser: Browser, username: string): Promise<Page> {
   const page = await (await browser.newContext()).newPage();
@@ -53,7 +65,7 @@ test.describe('旧货入库', () => {
     await rowOf(keeper, known.name).getByTestId('old-convert').click();
     await expect(rowOf(keeper, known.name).getByTestId('old-convert')).toHaveCount(0);
     await expect(rowOf(keeper, warm)).toContainText('数量没填');
-    await expect(keeper.getByTestId('old-ready')).toContainText('可以入库 3 样');
+    await expect(keeper.getByTestId('old-ready')).toContainText('可以入库 3 行');
 
     await keeper.setViewportSize(PHONE);
     await fits(keeper);
@@ -61,7 +73,7 @@ test.describe('旧货入库', () => {
     await expect(keeper.getByTestId('old-submit')).toBeInViewport();
 
     await submit(keeper);
-    await expect(keeper.getByTestId('old-done')).toContainText('已入库 3 样');
+    await expect(keeper.getByTestId('old-done')).toContainText('已入库 3 行');
     await expect(keeper.getByTestId('old-row')).toHaveCount(1);
     await expect(rowOf(keeper, warm)).toBeVisible();
     const now = await mats(keeper);
@@ -71,7 +83,7 @@ test.describe('旧货入库', () => {
 
     // 同一份表又导一遍：录过的先问，一次都去掉
     await upload(keeper, lines);
-    await expect(rowOf(keeper, soap)).toContainText('之前录过 30 瓶');
+    await expect(rowOf(keeper, soap)).toContainText('录过 30 瓶');
     await keeper.getByTestId('old-drop-again').click();
     await expect(rowOf(keeper, soap)).toHaveCount(0);
   });
@@ -97,10 +109,75 @@ test.describe('旧货入库', () => {
     await keeper.unroute('**/api/inventory/old-stock');
     await keeper.unroute('**/api/erp/ops/**');
     await keeper.getByRole('button', { name: '查回结果' }).click();
-    await expect(keeper.getByTestId('old-done')).toContainText('已入库 1 样');
+    await expect(keeper.getByTestId('old-done')).toContainText('已入库 1 行');
     await expect(keeper.getByTestId('old-row')).toHaveCount(0);
     const list = (await mats(keeper)).filter((m) => m.name === name);
     expect(list).toMatchObject([{ stockMilli: 7000 }]);
+  });
+
+  test('库管导入出库单：选部门、认不出的部门选一次、总仓不够的留着；出到部门小仓；同一张单再导先提醒', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const keeper = await as(browser, 'lixiao');
+    const [towel, beef] = [`验收浴巾${stamp()}`, `验收牛肉${stamp()}`];
+    // 先照进货表录进来：同一样分两天、两行写，数量加在一起
+    await keeper.goto('/inventory/old-stock');
+    await keeper.getByTestId('old-file').setInputFiles({
+      name: '入库明细.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(
+        `\ufeff序号,日期,供应商/部门,名称,规格及单位,数量,单价,总价\n1,2026-12-01,合成供应商,${towel},条,30,12.5,375\n2,,,${beef},斤,10,40,400\n3,2026-12-03,,${towel},条,10,12.5,125`,
+      ),
+    });
+    await expect(keeper.getByTestId('old-row')).toHaveCount(3);
+    await expect(keeper.getByTestId('old-row').nth(2)).toContainText('和第 2 行是同一样');
+    await expect(keeper.getByTestId('old-ready')).toContainText('可以入库 3 行（2 样');
+    await submit(keeper);
+    await expect(keeper.getByTestId('old-done')).toContainText('2026-12-03');
+    // 表里的单价带上了：库管的物料列表不带参考价，用采购的账号看
+    const buyer = await as(browser, 'zhouyi');
+    expect((await mats(buyer)).find((m) => m.name === towel)).toMatchObject({ stockMilli: 40_000, refPriceCents: 1250 });
+
+    await keeper.goto('/inventory');
+    await keeper.getByTestId('inv-old-stock-out').click();
+    await expect(keeper).toHaveURL(/old-stock\/out$/);
+    const bill = (lines: string[]) =>
+      keeper.getByTestId('old-file').setInputFiles({
+        name: '出库单.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from(`\ufeff${['序号,商品编码,商品名称,规格型号,单位,应发数量,实发数量,单价,金额,备注,部门', ...lines].join('\n')}`),
+      });
+    // 只有序号的空白单子：说清楚，不是没反应
+    await bill(['1,,,,,,,,,,', '2,,,,,,,,,,']);
+    await expect(keeper.getByTestId('old-empty')).toBeVisible();
+    const lines = [`1,,${towel},,条,12,10,,,,`, `2,,${beef},,斤,4,4,,,,后厨那边`, `3,,${beef},,斤,2,2,,,,后厨那边`, `4,,${towel},,条,99,99,,,,男宾`];
+    await bill(lines);
+    await expect(keeper.getByTestId('old-row')).toHaveCount(4);
+    // 没写部门的按上面选的；认不出的选一次，写法一样的一起改
+    const first = keeper.getByTestId('old-row').nth(0);
+    await expect(first).toContainText('要选领用部门');
+    await keeper.locator('#old-dept').selectOption({ label: '男宾部' });
+    await expect(first).toContainText('放进男宾部小仓');
+    const second = keeper.getByTestId('old-row').nth(1);
+    await expect(second).toContainText('没有「后厨那边」这个部门');
+    await second.getByLabel('领用部门').selectOption({ label: '出品部' });
+    await expect(keeper.getByTestId('old-row').nth(2)).toContainText('出品部领走就算用掉');
+    await expect(keeper.getByTestId('old-row').nth(3)).toContainText('总仓只剩 30 条');
+    await expect(keeper.getByTestId('old-ready')).toContainText('可以出库 3 行（2 样）');
+    await keeper.setViewportSize(PHONE);
+    await fits(keeper);
+    await keeper.setViewportSize({ width: 1280, height: 720 });
+    await submit(keeper);
+    await expect(keeper.getByTestId('old-done')).toContainText('已出库 3 行');
+    await expect(keeper.getByTestId('old-done')).toContainText('出品部');
+    await expect(keeper.getByTestId('old-row')).toHaveCount(1);
+    const now = await mats(keeper);
+    expect(now.find((m) => m.name === towel)).toMatchObject({ stockMilli: 30_000, deptStockMilli: 10_000 });
+    expect(now.find((m) => m.name === beef)).toMatchObject({ stockMilli: 4000, deptStockMilli: 0 });
+
+    await bill(lines.slice(0, 1));
+    await expect(keeper.getByTestId('old-row').first()).toContainText('给男宾部录过 10 条');
+    await keeper.getByTestId('old-again').click();
+    await expect(keeper.getByTestId('old-ready')).toContainText('可以出库 1 行');
   });
 
   test('采购补资料：新物品补齐换正式编码；其实已有的并过去，数量跟着走', async ({ browser }) => {
@@ -181,6 +258,7 @@ test.describe('旧货入库', () => {
       await owner.goto('/inventory');
       await expect(owner.getByRole('link', { name: '收货入库' })).toBeVisible();
       await expect(owner.getByTestId('inv-old-stock')).toHaveCount(0);
+      await expect(owner.getByTestId('inv-old-stock-out')).toHaveCount(0);
       await owner.goto('/inventory/old-stock');
       await expect(owner.getByTestId('old-off')).toBeVisible();
       await expect(owner.getByTestId('old-file')).toHaveCount(0);

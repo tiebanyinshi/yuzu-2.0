@@ -37,6 +37,7 @@ const REF_OBJECT: Partial<Record<ErpOpType, string>> = {
   receipt_import: 'import',
   // 旧货入库返回那一次入库；并到已有物品返回合并记录
   old_stock: 'import',
+  old_stock_out: 'import',
   material_merge: 'merge',
   ledger_import: 'import',
   mall_sku_import: 'import',
