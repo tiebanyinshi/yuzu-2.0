@@ -12,7 +12,7 @@ import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { uuid } from '../../lib/utils';
-import { imagePayload } from '../../components/Images';
+import { dishImagePayload } from './dishImagePrep';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Notice } from '../../components/ui';
@@ -104,7 +104,7 @@ export function DishMediaUploadDialog({ open, onClose, onDone }: { open: boolean
         if (!done) {
           setBusy(`照片 ${i + 1} / ${picked.photos.length}：${file.name}`);
           const edge = await shortEdge(file);
-          const img = await api.post<{ id: number; url: string }>('/api/dining/dishes/images', await imagePayload(file), { timeoutMs: 30_000 });
+          const img = await api.post<{ id: number; url: string }>('/api/dining/dishes/images', await dishImagePayload(file), { timeoutMs: 60_000 });
           const slot = parsePhotoName(file.name)?.slot ?? 'image';
           done = { fileName: file.name, imageId: img.id, small: edge < PHOTO_MIN_EDGE[slot] };
           uploaded.current.set(file, done);

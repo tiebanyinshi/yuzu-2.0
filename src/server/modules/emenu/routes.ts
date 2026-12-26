@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { can } from '@shared/permissions';
 import { MAX_TABLE_NAME } from '@shared/dining';
+import { EMENU_IMAGE_BODY_LIMIT } from '@shared/emenu';
 import { guard, guardAny } from '../../auth/guard';
 import { readSnapshot } from '../../db';
 import { ctxOf, type Deps } from '../../lib/context';
@@ -176,8 +177,10 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
   app.put('/api/admin/emenu/dishes/:id', { preHandler: manage }, async (req) => updateEmenuDish(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   // 删菜（店主 2026-12-11）：只打删除标记、停用，从各页撤下；带菜的版本号（admin.ts deleteEmenuDish）
   app.post('/api/admin/emenu/dishes/:id/delete', { preHandler: manage }, async (req) => deleteEmenuDish(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
-  // 图片：压缩后的 Base64，单张不超过 1 MB
-  app.post('/api/admin/emenu/images', { preHandler: manage, bodyLimit: 1_600_000 }, async (req, reply) => replyCreated(reply, await saveEmenuImage(sql, deps.config, req.body, req.actor)));
+  // 图片：原图 Base64 直传，单张最大 10 MB
+  app.post('/api/admin/emenu/images', { preHandler: manage, bodyLimit: EMENU_IMAGE_BODY_LIMIT }, async (req, reply) =>
+    replyCreated(reply, await saveEmenuImage(sql, deps.config, req.body, req.actor)),
+  );
   app.post('/api/admin/emenu/draft', { preHandler: manage }, async (req) => generateEmenuDraft(deps, ctxOf(req)));
   // 电子菜单第 E2 批「菜单」（docs/EMENU_MENUS.md 第 6 节）：菜单的列表与能勾的位置、这份菜单要做的事、新建 / 修改 / 复制、一键导入、待上平板补进、换到图文页
   app.get('/api/admin/emenu/menus', { preHandler: manage }, async () =>

@@ -391,7 +391,7 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
         </label>
         {ov?.hidden && (key === 'plus' || key === 'price') && (
           <p className="text-[12px] leading-snug text-clay" data-testid="studio-part-hidden-warn">
-            {key === 'plus' ? '加号藏起来了：客人在这里点不到加号（点菜名、图进详情照样能加）。' : '价格藏起来了：客人在这里看不到价。'}
+            {key === 'plus' ? '加号藏起来了：客人在这里点不到加号（点菜名进详情照样能加）。' : '价格藏起来了：客人在这里看不到价。'}
           </p>
         )}
         <label className="flex items-center gap-2 text-[12.5px] text-ink-2">

@@ -982,6 +982,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1087_guest_massage_devices.sql',
   '1088_guest_massage_devices_validate.sql',
   '1089_desk_conflict_daily.sql',
+  '1092_emenu_image_limit.sql',
+  '1093_emenu_image_limit_validate.sql',
   '1094_device_config_op.sql',
   '1095_device_config_op_validate.sql',
   '1096_usage_guests_comment.sql',
