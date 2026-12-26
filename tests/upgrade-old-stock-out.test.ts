@@ -37,7 +37,7 @@ test('迁移 1147、1148 · 旧货出库', async ({ step }) => {
     await schemaBefore(sql, FILES[0]!);
     const [s] = await sql<{ id: number }[]>`INSERT INTO staff (username, display_name, role, password_hash) VALUES ('keeper', '合成库管', 'clerk', 'x') RETURNING id`;
     staffId = Number(s!.id);
-    const [d] = await sql<{ id: number; warehouseId: number }[]>`SELECT d.id, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id ORDER BY d.id LIMIT 1`;
+    const [d] = await sql<{ id: number; warehouseId: number }[]>`SELECT d.id, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '餐饮部'`;
     dept = { id: Number(d!.id), warehouseId: Number(d!.warehouseId) };
     const key = randomUUID();
     const [imp] = await sql<{ id: number }[]>`INSERT INTO old_stock_imports (client_key, row_count, new_count, doc_count, created_by) VALUES (${key}, 1, 0, 1, ${staffId}) RETURNING id`;

@@ -12,8 +12,8 @@ import { oldSchema, schemaWhere, TEST_DB } from './helpers';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const NEW = ['124_quote_threshold_default.sql', '125_dept_head_confirm.sql'];
-/** 后来的迁移里要用到 125 加的部门主管那一列的（docs/DEPT_ORG.md）：跟着一起留到后面执行 */
-const AFTER = ['1145_dept_org_link.sql', '1146_dept_org_link_validate.sql'];
+/** 后来的迁移里要用到 125 加的部门主管那一列的、要用到 1145 的（docs/DEPT_ORG.md）：跟着一起留到后面执行 */
+const AFTER = ['1145_dept_org_link.sql', '1146_dept_org_link_validate.sql', '1152_old_departments.sql'];
 let sql: Sql;
 
 beforeAll(() => {

@@ -1,5 +1,6 @@
 // 信息管理 → 部门档案（docs/DEPT_ORG.md，店主 2026-12-26「每一个部门一个小仓」）：部门跟着组织架构走，新建、改名都在组织架构里；
-// 这里定主管、看成员、停用不需要小仓的部门。员工食堂是单独的小仓；别的不在组织架构里的标出来，停用了的收在下面。
+// 这里定主管、看成员、停用不需要小仓的部门。员工食堂是单独的小仓；别的不在组织架构里的标出来，
+// 名字起错的归到真正的部门、没用过的删掉（OldDepartment）；停用了的收在下面。
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -11,6 +12,7 @@ import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { DepartmentMemberList } from '../dept-items/DepartmentMembers';
 import { RowOptions } from './formParts';
+import { OldDepartment } from './OldDepartment';
 import { useDepartments, useInvalidateInventory } from './queries';
 import { useRun } from './useRun';
 
@@ -92,6 +94,7 @@ export function DepartmentsPanel({ editable }: { editable: boolean }) {
           )}
         </p>
       )}
+      {editable && d.orgKey === null && !d.canteen && <OldDepartment department={d} targets={active.filter((x) => x.orgKey !== null)} />}
       {openId === d.id && (
         <div className="col-span-full">
           <DepartmentMemberList id={d.id} name={d.name} />

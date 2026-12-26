@@ -1032,6 +1032,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1147_old_stock_out.sql',
   '1148_old_stock_out_validate.sql',
   '1151_canteen_warehouse.sql',
+  '1152_old_departments.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
