@@ -801,7 +801,7 @@ function ImportCard({ initial, onImported }: { initial: PriceSheet | null; onImp
       setFile(null);
       setDropped(null);
       onImported();
-      await qc.invalidateQueries({ queryKey: overviewKey });
+      await invalidatePriceCaches(qc);
     } catch (e) {
       if (e instanceof UncertainError) {
         setError('导入结果待确认：已记在本机，请在页面上方查回、按原内容重新提交或作废，不要换了文件再导入');

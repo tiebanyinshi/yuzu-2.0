@@ -509,4 +509,14 @@ export const RELIABILITY = [
     source:
       '店主 2026-12-15「把终端时差问题整理成 skill、时区规范落实到代码和配置、加进开发自检清单」（`docs/PENDING_DECISIONS.md` JN10）；饭卡码一个都刷不上（`docs/V8243_CANTEEN_TERMINAL.md` 第 6 节）；docs/VERIFICATION.md 第 6 节台账 2026-12-11、12-14 跨零点三次',
   },
+  // ───────────── 价格、名称、上下架的读写登记 ─────────────
+  {
+    id: 'R44',
+    title: '价格、名称、上下架的登记表改了：消费方逐个核对过',
+    line: '主线',
+    paths: ['scripts/data-consumers.config.mjs', 'src/client/lib/queryDomains.ts'],
+    check:
+      '`npm run check:code` 第 13–15 条只看得出「谁读谁写变了」，核对做没做要人看：① 登记表里改了哪一行，就用 `node scripts/check-data-consumers.mjs --show 表名` 列出读它的，逐个看是现读还是自己存了一份，存了的这次写完要不要跟着改；② 新写的登记 `domain: null`、`library: { by, why }`、`DIRECT_OK`、`READ_OK`、`ENTRY_READS` 这些例外，理由讲得通；③ 迁走一类数据的，旧读取函数删掉或自己关死，`RETIRED` 里还留着的名单只减不增；④ PR 说明写了核对过哪几处。做法见 `docs/DATA_CONSUMERS.md`。',
+    source: '店主 2026-12-26「涉及价格、名称、上下架字段改动时，强制核对所有消费方和缓存失效」「不能只靠 SQL 过滤藏起来」；docs/VERIFICATION.md 第 6 节台账 2026-12-26',
+  },
 ];

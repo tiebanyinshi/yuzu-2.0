@@ -66,6 +66,8 @@
   - 刚用保存的回包 `setQueryData` 写好的那个键放进 `keep`，不再取一遍，它下面的（改动记录这些）照常刷新；
   - 同一个浏览器的别的标签页自动跟着刷。别的电脑：收银目录与票种每半分钟看一眼、过期了才取（`useStaleRefetch`），其余靠各页自己的定时取数；
   - **新加一处读这些数据的查询**，把它的键补进对应的领域，`tests/query-domains.test.ts` 里加一行。
+  - 谁写、谁读、写完刷哪里登记在 `scripts/data-consumers.config.mjs`，`npm run check:code` 第 13–15 条核对：漏刷、多一个读写方、写的字段变了都会红，报错里列出要核对的。红了先核对再改登记，见 `docs/DATA_CONSUMERS.md`。
+- **把一类数据从旧模块迁走**（店主 2026-12-26）：同一个 PR 里把旧读取函数删掉；非留不可的（开着的单照旧价收完）在函数里关死，并登记还允许谁用。只用 SQL 条件把旧行藏起来不算迁完，见 `docs/DATA_CONSUMERS.md` 第 4 节。
 - 门店主导航（8.1.15，《浴族系统需求汇总》系统整体）按业务域分七组——前台、餐饮、房态、技师、会员、财务、设置，在 `src/client/components/storeNav.ts` 的 `STORE_NAV` 登记：新页面加在对应组 `items` 的末尾，不另开组（`tests/store-nav.test.ts` 核对七组的顺序与每页在哪一组）；展开的侧栏、收起时的一列图标与弹出的二级入口在 `StoreRail.tsx`。
   - 浏览器用例点主导航用 `e2e/nav.ts` 的 `clickNav` / `navLink`（入口所在的组折着、或收起时在弹出层里，先打开那一组），查有没有某个入口用 `navItem`（折着也算）；不直接写 `getByRole('navigation', { name: '主导航' }).getByRole('link', …)`。
 - ERP（库存、采购、应付货款、审批待办、营业数据……）是单独的工作区（v0.7.3）：模块在 `src/shared/erp.ts` 的注册表里登记（页面、接口前缀、权限、默认开关、依赖），导航、页面拦截与接口拦截都按它来；
