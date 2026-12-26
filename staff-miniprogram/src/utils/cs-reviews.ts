@@ -24,7 +24,7 @@ import type { PendingOp } from './pending';
 import { uuid } from './uuid';
 
 export const CS_STATUS_TEXT: Record<CsStatus, string> = {
-  pending: '待评查',
+  pending: '待部门回复',
   checking: '已核实',
   rectifying: '整改中',
   closed: '已闭环',
@@ -32,9 +32,10 @@ export const CS_STATUS_TEXT: Record<CsStatus, string> = {
 
 export const CS_EVENT_TEXT: Record<string, string> = {
   submit: '登记差评',
-  review: '评查更新',
+  review: '对客回复',
   forward: '转发抄送',
-  reply: '部门整改回复',
+  reply: '部门回复',
+  edit: '修改差评',
 };
 
 export const CS_RANK_LABELS: Record<CsRankRange, string> = {
@@ -63,34 +64,35 @@ export function csDeptNames(row: Pick<CsReviewRow, 'deptName' | 'departments'>):
   return row.deptName;
 }
 
-/** 一条差评的消息与整改状态徽章（多部门下准确区分「待你整改」「部分已回复」「全部已回复待复核」） */
+/** 一条差评的消息与部门回复状态徽章（多部门下准确区分「待你部门回复」「部分已回复」「待大客户审核」） */
 export function csMessageStatus(
   row: Pick<CsReviewRow, 'status' | 'needsReply' | 'replyOverdue' | 'replyToCheck' | 'overdue'> & { myNeedsReply?: boolean },
 ): CsMessageStatus {
   if (row.status === 'closed') return { label: '已闭环', tone: 'success' };
   if (row.replyOverdue) return { label: '超时未回复', tone: 'danger' };
-  if (row.myNeedsReply) return { label: '待你整改回复', tone: 'warn' };
-  if (!row.needsReply && row.replyToCheck) return { label: '已回复 · 待复核', tone: 'info' };
-  if (row.needsReply && row.replyToCheck) return { label: '部分已回复 · 待整改', tone: 'warn' };
-  if (row.needsReply) return { label: '待整改回复', tone: 'warn' };
+  if (row.myNeedsReply) return { label: '待你部门回复', tone: 'warn' };
+  if (!row.needsReply && row.replyToCheck) return { label: '已回复 · 待大客户审核', tone: 'info' };
+  if (row.needsReply && row.replyToCheck) return { label: '部分已回复 · 待部门回复', tone: 'warn' };
+  if (row.needsReply) return { label: '待部门回复', tone: 'warn' };
   if (row.overdue) return { label: '超 48 小时未闭环', tone: 'danger' };
   return { label: CS_STATUS_TEXT[row.status] || row.status, tone: 'neutral' };
 }
 
-/** 多部门独立查看与整改留痕摘要（用于公示列表卡片） */
+/** 多部门独立查看与部门回复留痕摘要（用于公示列表卡片） */
 export function csDeptTrackSummary(row: Pick<CsReviewRow, 'deptTracks' | 'headCcs' | 'headCc'>): string {
   const tracks: readonly CsDeptTrack[] = row.deptTracks && row.deptTracks.length ? row.deptTracks : [];
   if (tracks.length > 1) {
-    const headed = tracks.filter((t) => t.hasHead);
-    if (!headed.length) return '涉及部门均暂无负责人';
-    const readN = headed.filter((t) => !!t.readAt).length;
-    const replyN = headed.filter((t) => !!t.repliedAt).length;
-    return `多部门留痕 · 查看 ${readN}/${headed.length} · 整改 ${replyN}/${headed.length}`;
+    const responders = tracks.filter((t) => t.hasResponder ?? t.hasHead);
+    if (!responders.length) return '涉及部门均暂无回复人';
+    const readN = responders.filter((t) => !!t.readAt).length;
+    const replyN = responders.filter((t) => !!t.repliedAt).length;
+    return `多部门留痕 · 查看 ${readN}/${responders.length} · 回复 ${replyN}/${responders.length}`;
   }
   if (tracks.length === 1) {
     const t = tracks[0]!;
-    if (!t.hasHead) return '部门暂无负责人';
-    return `负责人 ${t.headName} · ${t.readAt ? '已查看' : '未查看'} · ${t.repliedAt ? '已整改' : '待整改'}`;
+    if (!(t.hasResponder ?? t.hasHead)) return '部门暂无负责人';
+    const who = t.hasHead ? `负责人 ${t.headName}` : `抄送 ${t.ccStaffCount || 0} 位员工`;
+    return `${who} · ${t.readAt ? '已查看' : '未查看'} · ${t.repliedAt ? '已回复' : '待回复'}`;
   }
   const ccs = row.headCcs && row.headCcs.length ? row.headCcs : [];
   if (ccs.length) {
@@ -103,8 +105,15 @@ export function csDeptTrackSummary(row: Pick<CsReviewRow, 'deptTracks' | 'headCc
   return '';
 }
 
-/** 构造部门负责人整改回复的幂等写操作（走 pending.ts 结果待确认） */
-export function buildCsReplyOp(staffId: number, reviewId: number, note: string, planDate: string | null, imageIds: number[]): PendingOp {
+/** 构造部门回复的幂等写操作（走 pending.ts 结果待确认；支持勾选涉及部门员工抄送回大客户部） */
+export function buildCsReplyOp(
+  staffId: number,
+  reviewId: number,
+  note: string,
+  planDate: string | null,
+  imageIds: number[],
+  mentionStaffIds: number[] = [],
+): PendingOp {
   const cleanNote = note.trim();
   const clientKey = uuid();
   return {
@@ -118,9 +127,10 @@ export function buildCsReplyOp(staffId: number, reviewId: number, note: string, 
       note: cleanNote,
       planDate: planDate || null,
       imageIds,
+      mentionStaffIds,
     },
     at: Date.now(),
-    label: `整改回复「${cleanNote.slice(0, 12)}${cleanNote.length > 12 ? '…' : ''}」`,
+    label: `部门回复「${cleanNote.slice(0, 12)}${cleanNote.length > 12 ? '…' : ''}」`,
   };
 }
 

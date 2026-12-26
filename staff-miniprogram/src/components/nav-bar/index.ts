@@ -11,6 +11,7 @@ import {
   currentTopRoute,
   isCsAlertBlockedRoute,
   startCsAlertLoop,
+  syncCsAlertDisplay,
   syncCsAlerts,
   watchCsAlert,
 } from '../../utils/cs-alert';
@@ -98,6 +99,7 @@ Component({
         }),
       );
       unwatchers.set(this, offs);
+      syncCsAlertDisplay();
       if (hasSession()) startCsAlertLoop(false);
     },
     detached() {
@@ -113,6 +115,7 @@ Component({
         largeText: largeTextOn(),
         ...alertPatchOf(cur, this.data.csAlertKey, this.data.csAlertChoice),
       });
+      syncCsAlertDisplay();
       if (hasSession()) {
         startCsAlertLoop(false);
         void syncCsAlerts(false);

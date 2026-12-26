@@ -1,5 +1,5 @@
 <view class="page {{large ? 'large-text' : ''}}">
-  <nav-bar title="差评详情与整改" />
+  <nav-bar title="差评详情与回复" />
   <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{closed ? '差评公示已关闭' : ''}}" message="{{error}}" bindretry="onRetry" />
   <view wx:else class="gutter">
     <view class="card card-pad top-card">
@@ -8,7 +8,7 @@
         <view class="badge tone-{{msgTone}}">{{msgLabel}}</view>
       </view>
       <view class="t-caption meta num">发生日期 {{occurredOn}} · {{statusText}} · {{createdByName}} {{createdTime}} 登记</view>
-      <view wx:if="{{replyDueText && (myNeedsReply || needsReply)}}" class="notice warn due-box num">请于 {{replyDueText}} 前回复整改措施</view>
+      <view wx:if="{{replyDueText && (myNeedsReply || needsReply)}}" class="notice warn due-box num">请于 {{replyDueText}} 前提交部门回复</view>
 
       <view class="block-label">差评内容</view>
       <view class="t-body content" user-select="{{true}}">{{content}}</view>
@@ -19,7 +19,7 @@
       </view>
 
       <view wx:if="{{ownerName || note}}" class="sub-block">
-        <view class="block-label">实时评查进展</view>
+        <view class="block-label">对客回复与处理进展</view>
         <view wx:if="{{ownerName}}" class="t-body"><text class="muted">责任人：</text><text class="strong">{{ownerName}}</text></view>
         <view wx:if="{{note}}" class="t-body content">{{note}}</view>
       </view>
@@ -33,7 +33,7 @@
     </view>
 
     <view class="section">
-      <view class="section-head"><view class="section-title">涉及部门独立查看与整改留痕</view></view>
+      <view class="section-head"><view class="section-title">涉及部门独立查看与部门回复留痕</view></view>
       <view class="card list">
         <view wx:for="{{heads}}" wx:key="deptKey" class="row head-track-row">
           <view class="row-main">
@@ -44,14 +44,24 @@
             </view>
           </view>
         </view>
+        <view wx:if="{{ccStaffRows.length}}" class="row cc-staff-block">
+          <view class="row-main">
+            <view class="t-caption muted">同时抄送以下部门员工（均享有部门回复权）</view>
+            <view class="cc-chips">
+              <view wx:for="{{ccStaffRows}}" wx:key="key" class="badge {{item.readDone ? 'tone-success' : 'tone-warn'}} cc-chip-item num">
+                {{item.deptName}}·{{item.name}}（{{item.readDone ? '已看' : '未看'}}）
+              </view>
+            </view>
+          </view>
+        </view>
       </view>
     </view>
 
     <view wx:if="{{canReply}}" id="cs-reply-section" class="section">
-      <view class="section-head"><view class="section-title">部门负责人整改回复</view></view>
+      <view class="section-head"><view class="section-title">部门回复</view></view>
       <view class="card card-pad">
         <view class="notice {{myNeedsReply ? 'warn' : 'info'}}">
-          {{myNeedsReply ? '你是涉及部门负责人，请填写本部门整改措施并提交；多部门差评每方须独立查看留痕并各自回复整改。' : '你分管的部门已提交整改回复，如有新进展可继续补充回复。'}}
+          {{myNeedsReply ? '你有权回复本条差评，请填写部门回复并可勾选涉及部门员工，提交后将自动抄送回大客户部审核。' : '所在涉及部门已提交部门回复，如有新进展可继续补充回复。'}}
         </view>
 
         <view wx:if="{{pendingText}}" class="notice warn pending-box">
@@ -60,8 +70,27 @@
         </view>
 
         <view class="field">
-          <view class="field-label">整改措施与落实情况（必填）</view>
-          <textarea class="input area" value="{{replyNote}}" focus="{{replyFocus}}" maxlength="1000" auto-height placeholder="写明整改动作、责任分工、培训或复盘结果" placeholder-class="input-placeholder" bindinput="onReplyInput" aria-label="整改措施" />
+          <view class="field-label">部门回复（必填）</view>
+          <textarea class="input area" value="{{replyNote}}" focus="{{replyFocus}}" maxlength="1000" auto-height placeholder="写明情况核实、处理动作、责任分工或复盘结果" placeholder-class="input-placeholder" bindinput="onReplyInput" aria-label="部门回复" />
+        </view>
+
+        <view wx:if="{{mentionChips.length}}" class="field">
+          <view class="field-label">勾选涉及部门员工（选填，抄送回大客户部）</view>
+          <view class="mention-grid">
+            <view
+              wx:for="{{mentionChips}}"
+              wx:key="id"
+              class="mention-chip {{item.checked ? 'on' : ''}}"
+              data-id="{{item.id}}"
+              bindtap="onToggleMention"
+              aria-role="checkbox"
+              aria-checked="{{item.checked}}"
+            >
+              <text wx:if="{{item.checked}}" class="mention-tick">✓ </text>
+              <text>{{item.name}}</text>
+              <text class="mention-dept"> · {{item.deptName}}</text>
+            </view>
+          </view>
         </view>
 
         <view class="field">
@@ -75,7 +104,7 @@
         </view>
 
         <view class="field">
-          <view class="field-label">整改佐证图片（选填，最多 4 张）</view>
+          <view class="field-label">回复佐证图片（选填，最多 4 张）</view>
           <view class="photo-grid">
             <view wx:for="{{replyPhotos}}" wx:key="id" class="up-item">
               <image class="photo" src="{{item.localPath}}" mode="aspectFill" />
@@ -88,7 +117,7 @@
         </view>
 
         <view wx:if="{{replyError}}" class="field-error">{{replyError}}</view>
-        <button class="btn primary block submit-btn" hover-class="pressed" hover-stay-time="120" loading="{{busy}}" disabled="{{busy || uploading || !replyNote}}" bindtap="onSubmitReply">提交整改回复并更新状态</button>
+        <button class="btn primary block submit-btn" hover-class="pressed" hover-stay-time="120" loading="{{busy}}" disabled="{{busy || uploading || !replyNote}}" bindtap="onSubmitReply">提交部门回复并抄送大客户部</button>
       </view>
     </view>
 
@@ -101,7 +130,7 @@
             <view class="row-title strong">{{item.kindText}}<text wx:if="{{item.statusText}}"> · {{item.statusText}}</text></view>
             <view class="t-caption num">{{item.time}}</view>
           </view>
-          <view class="t-caption muted">{{item.staffName}}<text wx:if="{{item.ownerName}}"> · 责任人 {{item.ownerName}}</text><text wx:if="{{item.planDate}}"> · 预计 {{item.planDate}} 完成</text></view>
+          <view class="t-caption muted">{{item.staffName}}<text wx:if="{{item.ownerName}}"> · {{item.kind === 'reply' ? '涉及员工' : '责任人'}} {{item.ownerName}}</text><text wx:if="{{item.planDate}}"> · 预计 {{item.planDate}} 完成</text></view>
           <view wx:if="{{item.note}}" class="t-body ev-note" user-select="{{true}}">{{item.note}}</view>
           <view wx:if="{{item.images.length}}" class="photo-grid ev-photos">
             <image wx:for="{{item.images}}" wx:for-item="img" wx:key="id" class="photo" src="{{img.thumb}}" mode="aspectFill" data-ev="{{item.id}}" data-url="{{img.full}}" bindtap="onPreviewEvent" />

@@ -6,7 +6,8 @@
 //     提交走「结果待确认」（pending.ts 的 cs_review_reply），成功后自动更新留痕与状态；
 //   · 页面开启期间采用零漂移绝对锚点每 20 秒静默同步一次，系统版本更新（watchBuild）时立即重拉。
 
-import type { CsEvent, CsReviewDetail } from '../../../../src/shared/cs-reviews';
+import type { CsCcStaff, CsEvent, CsReviewDetail, CsStaffOption } from '../../../../src/shared/cs-reviews';
+import { CS_MAX_OWNERS } from '../../../../src/shared/cs-reviews';
 import type { StaffMpMe } from '../../../../src/shared/staffmp';
 import { isApiError, isOffline, messageOf } from '../../utils/api';
 import { clearCsAlertsOnClosed, computeAlignedDelay, csServerNowMs, monoNow, syncCsAlerts, watchCsAlert, watchCsRectifyFocus } from '../../utils/cs-alert';
@@ -42,8 +43,25 @@ interface HeadRowView {
   hasHead: boolean;
 }
 
+interface MentionChipView {
+  id: number;
+  name: string;
+  deptName: string;
+  isHead: boolean;
+  checked: boolean;
+}
+
+interface CcStaffView {
+  key: string;
+  deptName: string;
+  name: string;
+  readText: string;
+  readDone: boolean;
+}
+
 interface EventRowView {
   id: number;
+  kind: string;
   kindText: string;
   staffName: string;
   time: string;
@@ -80,17 +98,18 @@ function buildHeadRows(d: CsReviewDetail, now: Date): HeadRowView[] {
     return d.deptTracks.map((t) => {
       const readDone = !!t.readAt;
       const replyDone = !!t.repliedAt;
+      const hasResponder = typeof t.hasResponder === 'boolean' ? t.hasResponder : t.hasHead;
       const readText = !t.hasHead ? '未设主管' : readDone ? `已查看 ${shortTime(t.readAt!, now)}` : '未查看';
-      const replyText = !t.hasHead ? '无需回复' : replyDone ? `已整改 ${shortTime(t.repliedAt!, now)}` : '待整改';
+      const replyText = !hasResponder ? '无需回复' : replyDone ? `已回复${t.repliedByName ? `(${t.repliedByName})` : ''} ${shortTime(t.repliedAt!, now)}` : '待部门回复';
       return {
         deptKey: t.deptKey,
         deptName: t.deptName,
-        headName: t.hasHead ? t.headName : '暂无负责人',
+        headName: t.hasHead ? t.headName : t.ccStaffCount ? `暂无负责人 · 抄送 ${t.ccStaffCount} 人` : '暂无负责人',
         readText,
         readDone,
         replyText,
         replyDone,
-        hasHead: t.hasHead,
+        hasHead: hasResponder,
       };
     });
   }
@@ -108,11 +127,32 @@ function buildHeadRows(d: CsReviewDetail, now: Date): HeadRowView[] {
       headName,
       readText,
       readDone,
-      replyText: !hasHead ? '无需回复' : d.needsReply ? '待整改' : '已整改',
+      replyText: !hasHead ? '无需回复' : d.needsReply ? '待部门回复' : '已回复',
       replyDone: !d.needsReply,
       hasHead,
     };
   });
+}
+
+function buildCcStaffRows(list: readonly CsCcStaff[] | undefined, now: Date): CcStaffView[] {
+  return (list || []).map((c) => ({
+    key: `${c.deptKey}:${c.staffId}`,
+    deptName: c.deptName,
+    name: c.name,
+    readText: c.readAt ? `已查看 ${shortTime(c.readAt, now)}` : '未查看',
+    readDone: !!c.readAt,
+  }));
+}
+
+function buildMentionChips(staff: readonly CsStaffOption[] | undefined, selected: readonly number[]): MentionChipView[] {
+  const picked = new Set(selected);
+  return (staff || []).map((s) => ({
+    id: s.id,
+    name: s.name,
+    deptName: s.deptName,
+    isHead: s.isHead,
+    checked: picked.has(s.id),
+  }));
 }
 
 function mapEventBase(e: CsEvent, now: Date): EventRowView {
@@ -125,6 +165,7 @@ function mapEventBase(e: CsEvent, now: Date): EventRowView {
     .map((r) => `${r.name}${r.staffId === null ? '' : r.readAt ? '（已看）' : '（未看）'}`);
   return {
     id: e.id,
+    kind: e.kind,
     kindText: CS_EVENT_TEXT[e.kind] || e.kind,
     staffName: e.staffName,
     time: shortTime(e.createdAt, now),
@@ -132,7 +173,7 @@ function mapEventBase(e: CsEvent, now: Date): EventRowView {
     note: e.note,
     ownerName: e.ownerName,
     planDate: e.planDate || '',
-    toText: toNames.length ? `责任人/发给：${toNames.join('、')}` : '',
+    toText: toNames.length ? `抄送/发给：${toNames.join('、')}` : '',
     ccText: ccNames.length ? `抄送负责人：${ccNames.join('、')}` : '',
     images: [],
   };
@@ -164,9 +205,13 @@ Page({
     replyToCheck: false,
     replyDueText: '',
     heads: [] as HeadRowView[],
+    ccStaffRows: [] as CcStaffView[],
+    involvedStaffRaw: [] as CsStaffOption[],
+    mentionStaffIds: [] as number[],
+    mentionChips: [] as MentionChipView[],
     images: [] as CsSignedImage[],
     events: [] as EventRowView[],
-    // 部门负责人整改回复表单
+    // 部门回复表单
     replyNote: '',
     planDate: '',
     replyPhotos: [] as UploadedPhoto[],
@@ -278,6 +323,8 @@ Page({
     }
     const eventsDesc = (d.events || []).slice().reverse().map((e) => ({ ...mapEventBase(e, now), images: prevByEv[e.id] || [] }));
     const myNeedsReply = typeof d.myNeedsReply === 'boolean' ? d.myNeedsReply : d.needsReply;
+    const involvedStaff = d.involvedStaff || [];
+    const validMentionIds = this.data.mentionStaffIds.filter((sid) => involvedStaff.some((s) => s.id === sid));
     this.setData({
       state: 'ready',
       closed: false,
@@ -299,6 +346,10 @@ Page({
       replyToCheck: d.replyToCheck,
       replyDueText: d.replyDueAt ? shortTime(d.replyDueAt, now) : '',
       heads: buildHeadRows(d, now),
+      ccStaffRows: buildCcStaffRows(d.ccStaff, now),
+      involvedStaffRaw: involvedStaff,
+      mentionStaffIds: validMentionIds,
+      mentionChips: buildMentionChips(involvedStaff, validMentionIds),
       events: eventsDesc,
     });
     if (this.data.wantFocusReply && d.canReply) {
@@ -391,6 +442,27 @@ Page({
     this.setData({ replyNote: e.detail.value, replyError: '' });
   },
 
+  onToggleMention(e: WechatMiniprogram.TouchEvent) {
+    if (this.data.busy) return;
+    const id = Number(e.currentTarget.dataset.id);
+    if (!id) return;
+    const cur = this.data.mentionStaffIds;
+    let next: number[];
+    if (cur.indexOf(id) >= 0) {
+      next = cur.filter((x) => x !== id);
+    } else {
+      if (cur.length >= CS_MAX_OWNERS) {
+        wx.showToast({ title: `最多勾选 ${CS_MAX_OWNERS} 位员工`, icon: 'none' });
+        return;
+      }
+      next = cur.concat(id);
+    }
+    this.setData({
+      mentionStaffIds: next,
+      mentionChips: buildMentionChips(this.data.involvedStaffRaw, next),
+    });
+  },
+
   onPlanDate(e: WechatMiniprogram.PickerChange) {
     this.setData({ planDate: String(e.detail.value || '') });
   },
@@ -430,7 +502,7 @@ Page({
     if (!me || this.data.busy || this.data.uploading) return;
     const note = this.data.replyNote.trim();
     if (!note) {
-      this.setData({ replyError: '请先填写整改措施与责任落实情况' });
+      this.setData({ replyError: '请先填写部门回复' });
       return;
     }
     const op = buildCsReplyOp(
@@ -439,6 +511,7 @@ Page({
       note,
       this.data.planDate || null,
       this.data.replyPhotos.map((p) => p.id),
+      this.data.mentionStaffIds,
     );
     await this.sendReply(op);
   },
@@ -471,14 +544,30 @@ Page({
         buzz();
         this.applyDetail(r.data);
         this.hydrateImages(r.data, ++seq);
-        this.setData({ replyNote: '', planDate: '', replyPhotos: [], pendingText: '', replyFocus: false });
+        this.setData({
+          replyNote: '',
+          planDate: '',
+          replyPhotos: [],
+          mentionStaffIds: [],
+          mentionChips: buildMentionChips(this.data.involvedStaffRaw, []),
+          pendingText: '',
+          replyFocus: false,
+        });
         void syncCsAlerts(true);
-        wx.showToast({ title: '整改已回复，状态已更新', icon: 'success', duration: 1800 });
+        wx.showToast({ title: '部门回复已提交，已抄送大客户部', icon: 'success', duration: 1800 });
         return;
       }
       if (r.status === 'confirmed') {
-        this.setData({ replyNote: '', planDate: '', replyPhotos: [], pendingText: '', replyFocus: false });
-        wx.showToast({ title: '整改回复已同步', icon: 'success', duration: 1800 });
+        this.setData({
+          replyNote: '',
+          planDate: '',
+          replyPhotos: [],
+          mentionStaffIds: [],
+          mentionChips: buildMentionChips(this.data.involvedStaffRaw, []),
+          pendingText: '',
+          replyFocus: false,
+        });
+        wx.showToast({ title: '部门回复已同步', icon: 'success', duration: 1800 });
         await Promise.all([this.load(false), syncCsAlerts(true)]);
         return;
       }

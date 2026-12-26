@@ -66,7 +66,7 @@
         </view>
         <view class="cs-alert-opt-main">
           <view class="cs-alert-opt-title">我已知晓</view>
-          <view class="cs-alert-opt-sub">登记查看留痕，稍后在差评公示中回复整改</view>
+          <view class="cs-alert-opt-sub">登记查看留痕，稍后在差评公示中提交部门回复</view>
         </view>
       </view>
 
@@ -81,8 +81,8 @@
           <text wx:if="{{csAlertChoice === 'rectify'}}" class="cs-alert-tick">✓</text>
         </view>
         <view class="cs-alert-opt-main">
-          <view class="cs-alert-opt-title">立即整改</view>
-          <view class="cs-alert-opt-sub">登记查看留痕并立即跳转至该差评填写整改回复</view>
+          <view class="cs-alert-opt-title">立即回复</view>
+          <view class="cs-alert-opt-sub">登记查看留痕并立即跳转至该差评填写部门回复</view>
         </view>
       </view>
     </view>
@@ -95,7 +95,7 @@
       loading="{{csAlertBusy}}"
       bindtap="onCsAlertConfirm"
     >
-      {{csAlertBusy ? '正在记录查看留痕…' : (csAlertChoice === 'rectify' ? '确认留痕并立即整改' : '确认留痕并继续')}}
+      {{csAlertBusy ? '正在记录查看留痕…' : (csAlertChoice === 'rectify' ? '确认留痕并立即回复' : '确认留痕并继续')}}
     </button>
   </view>
 </view>

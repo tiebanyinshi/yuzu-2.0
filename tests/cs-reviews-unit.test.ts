@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 import { expect } from 'vitest';
 import { test } from './steps';
 import { ADMIN_GROUPS, ADMIN_SECTIONS, ADMIN_STANDALONE_SECTIONS, adminSectionOfPath, boardOfSection, visibleAdminSections } from '../src/shared/admin';
-import { CS_MAX_DEPTS, CS_MAX_OWNER, CS_MAX_OWNERS, DEFAULT_CS_REVIEW_SETTINGS, normalizeCsReviewSettings } from '../src/shared/cs-reviews';
+import { canMoveStatus, CS_MAX_DEPTS, CS_MAX_OWNER, CS_MAX_OWNERS, DEFAULT_CS_REVIEW_SETTINGS, normalizeCsReviewSettings } from '../src/shared/cs-reviews';
 import { ALL_PERMISSIONS, PERMISSIONS, permissionsOf, type Permission } from '../src/shared/permissions';
 import { hasAllPermissions, POSITIONS, positionDefaults } from '../src/shared/positions';
 import { csOpLabel } from '../src/client/features/cs-reviews/csApi';
@@ -98,6 +98,18 @@ test('差评公示应用开关与常量（KF20、KF21、KF23）', async ({ step 
         body: { clientKey: key, occurredOn: '2026-12-15', deptKeys: [], content: '没选部门' },
       }),
     ).toBeNull();
+    expect(
+      csOpLabel({
+        key,
+        method: 'POST',
+        url: '/api/cs-reviews/12/edit',
+        body: { clientKey: key, deptKeys: ['front'], content: '更正后的差评内容' },
+      }),
+    ).toBe('修改差评 #12：更正后的差评内容');
+    expect(canMoveStatus('pending', 'closed')).toBe(true);
+    expect(canMoveStatus('closed', 'closed')).toBe(true);
+    expect(canMoveStatus('closed', 'pending')).toBe(false);
+    expect(canMoveStatus('checking', 'pending')).toBe(false);
   });
 });
 
@@ -114,7 +126,7 @@ test('CsImageUploader 图片删除入口不被 IconButton 的 relative 覆盖裁
 });
 
 test('跨页强制差评提醒覆盖全小程序所有页面与审计留痕登记', async ({ step }) => {
-  await step('员工小程序全部注册页面均挂载 <nav-bar>，弹窗文案与「我已知晓」「立即整改」强制选项齐全', () => {
+  await step('员工小程序全部注册页面均挂载 <nav-bar>，弹窗文案与「我已知晓」「立即回复」强制选项齐全', () => {
     const appJson = JSON.parse(readFileSync(resolve(import.meta.dirname, '../staff-miniprogram/src/app.json'), 'utf8')) as { pages: string[] };
     for (const p of appJson.pages) {
       const wxml = readFileSync(resolve(import.meta.dirname, `../staff-miniprogram/src/${p}.wxml`), 'utf8');
@@ -123,14 +135,19 @@ test('跨页强制差评提醒覆盖全小程序所有页面与审计留痕登�
     const navWxml = readFileSync(resolve(import.meta.dirname, '../staff-miniprogram/src/components/nav-bar/index.wxml'), 'utf8');
     expect(navWxml).toContain('提醒{{csAlert.myDeptNames}}有一条差评');
     expect(navWxml).toContain('我已知晓');
-    expect(navWxml).toContain('立即整改');
+    expect(navWxml).toContain('立即回复');
     expect(navWxml).toContain('catchtap="onCsAlertNoop"');
     expect(navWxml).toContain('catchtouchmove="onCsAlertNoop"');
+    const reviewWxml = readFileSync(resolve(import.meta.dirname, '../staff-miniprogram/src/pages/cs-review/index.wxml'), 'utf8');
+    expect(reviewWxml).toContain('部门回复（必填）');
+    expect(reviewWxml).toContain('勾选涉及部门员工');
   });
-  await step('审计动作与审计页文案已登记 cs_review_seen 查看留痕', () => {
+  await step('审计动作与审计页文案已登记 cs_review_seen 与 cs_review_edit', () => {
     const auditSrc = readFileSync(resolve(import.meta.dirname, '../src/server/lib/audit.ts'), 'utf8');
     const auditTabSrc = readFileSync(resolve(import.meta.dirname, '../src/client/features/admin/AuditTab.tsx'), 'utf8');
     expect(auditSrc).toContain("'cs_review_seen'");
+    expect(auditSrc).toContain("'cs_review_edit'");
     expect(auditTabSrc).toContain('cs_review_seen:');
+    expect(auditTabSrc).toContain('cs_review_edit:');
   });
 });

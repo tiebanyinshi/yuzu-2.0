@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { AlertTriangle, CheckCheck, Clock3, ImagePlus, Search, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, CheckCheck, Clock3, ImagePlus, Search, Trash2, X } from 'lucide-react';
 import {
   CS_EVENT_KIND_LABELS,
   CS_MAX_IMAGES,
   CS_MAX_NOTE,
+  CS_MAX_OWNERS,
   CS_RANGE_LABELS,
   CS_STATUS_LABELS,
   CS_STATUSES,
@@ -80,24 +81,24 @@ export function CcCell({ row }: { row: CsReviewRow }) {
 /** 这一行要不要标红（KF9）：没闭环超过 48 小时，或过了转发时限还没回复 */
 export const isRed = (r: CsReviewRow) => r.overdue || r.replyOverdue;
 
-/** 部门回复的状态（公示栏一列；多部门场景展示部分回复进度，全员回复后才显示已回复待复核） */
+/** 部门回复的状态（公示栏一列；同部门任一有权限人回复即记该部门已回复，多部门展示进度） */
 export function ReplyCell({ row }: { row: CsReviewRow }) {
-  const headed = row.deptTracks.filter((t) => t.hasHead);
-  const repliedN = headed.filter((t) => !!t.repliedAt).length;
+  const responders = row.deptTracks.filter((t) => t.hasResponder);
+  const repliedN = responders.filter((t) => !!t.repliedAt).length;
   if (row.replyOverdue)
     return (
       <Badge tone="clay" icon={<AlertTriangle className="size-3" aria-hidden />}>
         超时未回复
       </Badge>
     );
-  if (!row.needsReply && row.replyToCheck) return <Badge tone="lake">已回复 · 待复核</Badge>;
-  if (row.needsReply && headed.length > 1 && repliedN > 0)
+  if (!row.needsReply && row.replyToCheck) return <Badge tone="lake">已回复 · 待大客户审核</Badge>;
+  if (row.needsReply && responders.length > 1 && repliedN > 0)
     return (
       <Badge tone="yuzu">
-        部分已回复（{repliedN}/{headed.length}）
+        部分已回复（{repliedN}/{responders.length}）
       </Badge>
     );
-  if (row.needsReply) return <Badge tone="ember">待回复整改</Badge>;
+  if (row.needsReply) return <Badge tone="ember">待部门回复</Badge>;
   if (row.lastReplyAt) return <Badge tone="moss">已回复</Badge>;
   return <span className="text-ink-4">—</span>;
 }
@@ -621,14 +622,14 @@ export function CsTimeline({ detail }: { detail: CsReviewDetail }) {
           {e.note && <p className="mt-1 text-[13px] [overflow-wrap:anywhere] whitespace-pre-wrap">{e.note}</p>}
           {(e.ownerName || e.planDate) && (
             <p className="mt-0.5 text-[12.5px] text-ink-3">
-              {e.ownerName && `责任人：${e.ownerName}`}
+              {e.ownerName && `${e.kind === 'reply' ? '涉及员工' : '责任人'}：${e.ownerName}`}
               {e.ownerName && e.planDate && ' · '}
               {e.planDate && `预计完成：${e.planDate}`}
             </p>
           )}
           {e.images.length > 0 && (
             <div className="mt-1.5">
-              <CsImageRow images={e.images} label="评查图片" />
+              <CsImageRow images={e.images} label={e.kind === 'reply' ? '部门回复图片' : '对客回复图片'} />
             </div>
           )}
           {e.recipients.length > 0 && <RecipientBadges recipients={e.recipients} className="mt-1" />}
@@ -661,41 +662,82 @@ export function useCsDetail(id: number | null) {
   return useQuery({ queryKey: [...CS_KEY, 'detail', id], queryFn: () => api.get<CsReviewDetail>(`/api/cs-reviews/${id}`), enabled: id !== null && ready === id });
 }
 
-/** 部门负责人回复整改（KF5：任一涉及部门的现任负责人均可回复，可附整改照片；回复后更新消息与通知状态） */
+/** 部门回复（第 2 步，拍板 1A + 2A：涉及部门负责人与被勾选抄送员工均可回复，可勾选涉及部门员工抄送回大客户部） */
 export function ReplyForm({ detail, onDone }: { detail: CsReviewDetail; onDone: () => void }) {
   const send = useCsOp();
   const refresh = useCsRefresh();
   const toast = useToast();
   const [note, setNote] = useState('');
   const [planDate, setPlanDate] = useState('');
+  const [mentionStaffIds, setMentionStaffIds] = useState<number[]>([]);
   const [images, setImages] = useState<OaAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const { busy, error, setError, submit: run } = useSubmit();
   const key = useRef(uuid());
+
+  const toggleMention = (id: number) => {
+    setMentionStaffIds((old) => {
+      if (old.includes(id)) return old.filter((x) => x !== id);
+      if (old.length >= CS_MAX_OWNERS) return old;
+      return [...old, id];
+    });
+  };
+
   const submit = async () => {
-    if (!note.trim()) return setError('请填写整改措施');
+    if (!note.trim()) return setError('请填写部门回复');
     await run(async () => {
       await send(`/api/cs-reviews/${detail.id}/reply`, {
         clientKey: key.current,
         note: note.trim(),
         planDate: planDate || null,
         imageIds: images.map((i) => i.id),
+        mentionStaffIds,
       });
       key.current = uuid();
       setNote('');
       setPlanDate('');
+      setMentionStaffIds([]);
       setImages([]);
-      toast({ tone: 'success', title: '整改回复已提交，消息状态已更新为「已回复 · 待复核」' });
+      toast({ tone: 'success', title: '部门回复已提交，已抄送回大客户部审核' });
       void refresh();
       onDone();
     });
   };
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-line bg-paper-2 p-4" data-testid="cs-reply-form">
-      <p className="text-[14px] font-semibold">回复整改（{detail.deptName}负责人）</p>
-      <Field label="整改措施" htmlFor="cs-reply-note" error={error} hint="提交后自动标记相关提醒已读，消息状态变更为「已回复 · 待复核」并回传管理端">
-        <Textarea id="cs-reply-note" value={note} maxLength={CS_MAX_NOTE} onChange={(e) => setNote(e.target.value)} placeholder="例：当班厨师已培训，出菜前统一检查" />
+      <p className="text-[14px] font-semibold">部门回复（{detail.deptName}）</p>
+      <Field label="部门回复" htmlFor="cs-reply-note" error={error} hint="提交后自动标已读本人提醒并抄送回大客户部审核（仅站内消息提示）">
+        <Textarea id="cs-reply-note" value={note} maxLength={CS_MAX_NOTE} onChange={(e) => setNote(e.target.value)} placeholder="写明情况核实、处理动作、责任分工或复盘结果" />
       </Field>
+      {detail.involvedStaff.length > 0 && (
+        <Field label={`勾选涉及部门员工（选填，已选 ${mentionStaffIds.length} 位）`} hint="提交部门回复后，所选员工将随回复一并抄送回大客户部">
+          <div className="grid grid-cols-2 gap-1.5" data-testid="cs-reply-mentions">
+            {detail.involvedStaff.map((s) => {
+              const on = mentionStaffIds.includes(s.id);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={on}
+                  onClick={() => toggleMention(s.id)}
+                  data-testid={`cs-reply-mention-${s.id}`}
+                  className={cn(
+                    'tap relative flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-left text-[12.5px] transition-colors',
+                    on ? 'border-pine bg-pine-soft text-ink' : 'border-line bg-card text-ink-2 hover:border-ink-4',
+                  )}
+                >
+                  <span aria-hidden className={cn('inline-flex size-3.5 shrink-0 items-center justify-center rounded border', on ? 'border-pine bg-pine text-paper' : 'border-line-strong bg-paper')}>
+                    {on && <Check className="size-2.5" />}
+                  </span>
+                  <span className="truncate font-medium">{s.name}</span>
+                  <span className="ml-auto shrink-0 text-[12px] text-ink-3">{s.deptName}</span>
+                </button>
+              );
+            })}
+          </div>
+        </Field>
+      )}
       <Field label="预计完成日期（可不填）" htmlFor="cs-reply-plan">
         <Input id="cs-reply-plan" type="date" fullWidth={false} className="w-44" value={planDate} onChange={(e) => setPlanDate(e.target.value)} />
       </Field>
@@ -705,14 +747,14 @@ export function ReplyForm({ detail, onDone }: { detail: CsReviewDetail; onDone: 
         uploading={uploading}
         onUploadingChange={setUploading}
         onError={setError}
-        filePrefix={`整改回复-${detail.id}`}
-        label={`整改图片（选填，最多 ${CS_MAX_IMAGES} 张）`}
-        buttonText="添加整改图"
+        filePrefix={`部门回复-${detail.id}`}
+        label={`回复图片（选填，最多 ${CS_MAX_IMAGES} 张）`}
+        buttonText="添加图片"
         testId="cs-reply-images"
         inputTestId="cs-reply-images-input"
       />
       <Button variant="primary" className="self-end" loading={busy} disabled={uploading} onClick={() => void submit()} data-testid="cs-reply-submit">
-        提交整改回复
+        提交部门回复并抄送大客户部
       </Button>
     </div>
   );
@@ -740,16 +782,16 @@ export function CsDetailBody({ detail }: { detail: CsReviewDetail }) {
       <CsImageRow images={detail.images} label="差评图片" />
       {detail.reviewImages.length > 0 && (
         <div className="flex flex-col gap-1.5">
-          <p className="text-[12.5px] font-semibold text-ink-3">评查 / 整改附图</p>
-          <CsImageRow images={detail.reviewImages} label="评查图片" />
+          <p className="text-[12.5px] font-semibold text-ink-3">部门回复 / 对客回复附图</p>
+          <CsImageRow images={detail.reviewImages} label="对客回复图片" />
         </div>
       )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13px]">
-        <dt className="text-ink-3">评查结论</dt>
-        <dd className="[overflow-wrap:anywhere]">{detail.note || '—'}</dd>
+        <dt className="text-ink-3">对客回复</dt>
+        <dd className="[overflow-wrap:anywhere] whitespace-pre-wrap">{detail.note || '—'}</dd>
         <dt className="text-ink-3">责任人</dt>
         <dd className="[overflow-wrap:anywhere]">{detail.ownerName || '—'}</dd>
-        <dt className="text-ink-3">部门负责人</dt>
+        <dt className="text-ink-3">涉及部门与回复</dt>
         <dd className="flex flex-col gap-1 [overflow-wrap:anywhere]">
           {heads.map((h) => {
             const track = detail.deptTracks.find((t) => t.deptKey === h.deptKey);
@@ -759,16 +801,24 @@ export function CsDetailBody({ detail }: { detail: CsReviewDetail }) {
                   {heads.length > 1 && <strong className="mr-1 font-semibold">{h.deptName}：</strong>}
                   {h.head ? csHeadNote(h.head) : '没有负责人（请人事在组织架构里指定）'}
                 </span>
-                {track?.hasHead && (
-                  <>
-                    <Badge tone={track.readAt ? 'moss' : 'ember'}>{track.readAt ? '已查看留痕' : '未查看'}</Badge>
-                    <Badge tone={track.repliedAt ? 'lake' : 'yuzu'}>{track.repliedAt ? '已整改回复' : '待整改'}</Badge>
-                  </>
-                )}
+                {track?.hasHead && <Badge tone={track.readAt ? 'moss' : 'ember'}>{track.readAt ? '已查看留痕' : '未查看'}</Badge>}
+                {track?.hasResponder && <Badge tone={track.repliedAt ? 'lake' : 'yuzu'}>{track.repliedAt ? `已回复${track.repliedByName ? `（${track.repliedByName}）` : ''}` : '待部门回复'}</Badge>}
               </span>
             );
           })}
         </dd>
+        {detail.ccStaff.length > 0 && (
+          <>
+            <dt className="text-ink-3">抄送部门员工</dt>
+            <dd className="flex flex-wrap gap-1.5">
+              {detail.ccStaff.map((c) => (
+                <Badge key={`${c.deptKey}-${c.staffId}`} tone={c.readAt ? 'moss' : 'ember'}>
+                  {c.deptName} · {c.name}（可回复 · {c.readAt ? '已看' : '未看'}）
+                </Badge>
+              ))}
+            </dd>
+          </>
+        )}
         {detail.replyDueAt && (
           <>
             <dt className="text-ink-3">反馈时限</dt>
@@ -784,7 +834,7 @@ export function CsDetailBody({ detail }: { detail: CsReviewDetail }) {
   );
 }
 
-/** 差评详情抽屉：公示栏点一行打开；负责人在这里回复 */
+/** 差评详情抽屉：公示栏点一行打开；涉及部门负责人与被勾选抄送员工在这里提交部门回复 */
 export function CsDetailSheet({ id, onClose }: { id: number | null; onClose: () => void }) {
   const q = useCsDetail(id);
   const d = q.data;
@@ -811,8 +861,8 @@ export function CsDetailSheet({ id, onClose }: { id: number | null; onClose: () 
               ) : (
                 d.status !== 'closed' &&
                 headNames && (
-                  <Notice tone="info" title="整改回复">
-                    由 {headNames} 回复整改，回复后消息状态自动更新并回到 WCP 差评公示复核。
+                  <Notice tone="info" title="部门回复">
+                    由 {headNames} 及抄送的部门员工提交部门回复，回复后自动抄送回大客户部审核。
                   </Notice>
                 )
               )}

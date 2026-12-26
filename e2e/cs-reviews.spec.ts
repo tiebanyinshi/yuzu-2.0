@@ -53,10 +53,12 @@ test.describe('WCP 应用工作台：差评公示', () => {
     await page.getByTestId('apps-open-csReviews').click();
     await expect(page).toHaveURL(/\/admin\/cs-reviews/);
 
-    // 登记差评：勾选多个部门联动 + 导入图片并验证角标删除 / 删除图片模式 / 清空全部
+    // 登记差评：勾选多个部门联动 + 展开部门可看其余员工 + 导入图片并验证角标删除 / 删除图片模式 / 清空全部
     await page.getByTestId('cs-add').click();
     await page.getByTestId('cs-new-dept-front').click();
     await page.getByTestId('cs-new-dept-kitchen').click();
+    await page.getByTestId('cs-new-expand-front').click();
+    await expect(page.getByTestId('cs-new-members-front')).toBeVisible();
     await expect(page.getByTestId('cs-new-head')).toContainText(/抄送|提醒|没有负责人/);
     await page.locator('#cs-new-content').fill(content);
 
@@ -96,18 +98,19 @@ test.describe('WCP 应用工作台：差评公示', () => {
     await expect(panel).toContainText('出品部');
     await expect(panel.locator('img[alt^="差评图片 "]')).toHaveCount(1);
 
-    // 按顺序走：待评查只能改成已核实
+    // 未闭环允许修改差评信息，且状态下拉支持从待部门回复一步直接选择已闭环（3A + 4A）
+    await expect(page.getByTestId('cs-edit-open')).toBeVisible();
     const options = await page.locator('#cs-status-next option').allTextContents();
-    expect(options).toEqual(['待评查（不改）', '已核实']);
+    expect(options).toEqual(['待部门回复（不改）', '已核实', '整改中', '已闭环']);
 
-    // 多选责任人（勾选前两位在职员工）+ 导入评查图片并验证删除图片模式与预览删除
+    // 多选责任人（勾选前两位在职员工）+ 填写「对客回复」+ 导入对客回复图片并验证删除图片模式与预览删除
     const ownerPicker = page.getByTestId('cs-owner-picker');
     const ownerBoxes = ownerPicker.locator('[data-testid^="cs-owner-opt-"]');
     const count = await ownerBoxes.count();
     if (count > 0) await ownerBoxes.nth(0).click();
     if (count > 1) await ownerBoxes.nth(1).click();
 
-    await page.locator('#cs-note').fill('查了监控，已确认多部门责任人并附现场截图');
+    await page.locator('#cs-note').fill('已致电客人致歉并附现场改善照片');
     const reviewImages = page.getByTestId('cs-review-images');
     await page.getByTestId('cs-review-images-input').setInputFiles([
       { name: 'review-wrong.png', mimeType: 'image/png', buffer: TINY_PNG },
@@ -127,11 +130,18 @@ test.describe('WCP 应用工作台：差评公示', () => {
     await page.getByTestId('cs-review-images-preview-close').click();
     await expect(reviewImages.locator('img')).toHaveCount(1);
 
+    // 点击「保存并抄送负责人闭环」一步直达已闭环，且闭环后仍可继续查看与修改最后一步对客回复
     await page.getByTestId('cs-review-submit').click();
-    await expect(panel.getByText('已核实').first()).toBeVisible();
-    await expect(panel.locator('img[alt^="评查图片 "]')).toHaveCount(1);
-    await expect(page.getByTestId('cs-timeline')).toContainText('查了监控，已确认多部门责任人并附现场截图');
+    await expect(panel.getByText('已闭环').first()).toBeVisible();
+    await expect(page.getByTestId('cs-closed-editable-banner')).toBeVisible();
+    await expect(panel.locator('img[alt^="对客回复图片 "]')).toHaveCount(1);
+    await expect(page.getByTestId('cs-timeline')).toContainText('已致电客人致歉并附现场改善照片');
     await expect(page.getByTestId('cs-activity')).toContainText(content.slice(0, 12));
+
+    // 闭环后再次修改对客回复
+    await page.locator('#cs-note').fill('已再次回访确认客人满意并完成归档');
+    await page.getByTestId('cs-review-submit').click();
+    await expect(page.getByTestId('cs-timeline')).toContainText('已再次回访确认客人满意并完成归档');
 
     // 公示栏：改进关注榜、日期快捷与表格筛选
     await page.getByRole('link', { name: '公示栏' }).click();
@@ -142,7 +152,7 @@ test.describe('WCP 应用工作台：差评公示', () => {
     await page.locator('#cs-q').fill(content.slice(0, 12));
     const row = page.getByTestId('cs-table').locator('tr', { hasText: content });
     await expect(row).toBeVisible();
-    await expect(row).toContainText('已核实');
+    await expect(row).toContainText('已闭环');
 
     // 设置页签：验证应用开关切换并恢复开启
     await page.getByTestId('subnav-settings').click();

@@ -1,14 +1,16 @@
-// 差评公示 · 跨页/当页强制提醒弹窗与零漂移同步管理器（docs/CS_REVIEWS.md）：
+// 差评公示 · 跨页/当页全屏占屏强制提醒弹窗与零漂移同步管理器（docs/CS_REVIEWS.md，拍板 5A + 5V-A）：
 //   · 全小程序 60 个页面均挂载 <nav-bar>，由本模块提供同步首帧快照（0ms 零闪漏）与实时队列；
-//   · 涉及部门负责人收到新差评/转发/评查抄送后，跨任意页面或停留在当前页均立即弹出强制提醒：
-//     标题「提醒<部门>有一条差评」+ 精简内容 + 「我已知晓」/「立即整改」二选一确认留痕，未确认不可操作底层页面；
-//   · 多部门场景由服务端按每个负责人独立下发 pendingAlerts，一方确认留痕绝不抵消其他部门负责人的弹窗与留痕；
+//   · 仅第 1 步抄送（登记 / 转发 / 修改补送）的涉及部门负责人与展开勾选的部门员工进入 pendingAlerts，
+//     跨任意页面或停留在当前页均立即弹出真正全屏占屏强制提醒（调用 wx.hideTabBar 遮盖原生底部导航栏，
+//     确认清空后自动恢复 wx.showTabBar），未确认留痕不可操作底层页面；
+//   · 弹窗展示期间每 3 秒持续长震动（wx.vibrateLong），冷启动缓存恢复同样起震，忽略「我的 → 振动」轻触偏好，
+//     用户确认留痕或小程序切后台（onHide）时立即停震；
+//   · 第 2 步部门回复抄送回大客户部与第 3 步对客回复闭环回执仅走站内消息，不触发占屏弹窗与震动；
 //   · 采用单调时钟 + 绝对锚点漂移补偿调度 + 单飞防重 + 单调序列号 + 服务端权威时钟偏移，刷新与轮询零累计漂移（< 0.5ms）。
 
 import type { CsMe, CsPendingAlert } from '../../../src/shared/cs-reviews';
 import { isApiError, messageOf } from './api';
 import { clearCsMediaCache, isCsClosedError, loadCsMe, markCsSeen } from './cs-reviews';
-import { loadPrefs } from './prefs';
 import { currentMe, hasSession, watchMe } from './session';
 import { watchBuild } from './version';
 
@@ -30,11 +32,15 @@ export interface CsAlertState {
 
 /** 强制提醒前台轮询间隔（5 秒，单调锚点零漂移调度） */
 export const CS_ALERT_POLL_MS = 5000;
+/** 弹窗活跃期间持续长震动间隔（3 秒，参考技师接单强提醒，拍板 5V-A） */
+export const CS_ALERT_VIBRATE_MS = 3000;
 
 const CACHE_PREFIX = 'wcp_cs_alerts:';
 
 /** 不弹强制提醒的认证门禁页（避免阻塞登录、改初始密码或首次选岗） */
 const BLOCKED_ROUTES = ['pages/login/index', 'pages/password/index', 'pages/position/index'];
+/** 原生 tabBar 页面（弹窗展示期间须调用 wx.hideTabBar 防止点击底部栏切走） */
+const TAB_ROUTES = ['pages/today/index', 'pages/messages/index', 'pages/learn/index', 'pages/workbench/index', 'pages/me/index'];
 
 interface StoredAlertCache {
   staffId: number;
@@ -52,7 +58,6 @@ const stateListeners: StateListener[] = [];
 const rectifyFocusListeners: RectifyFocusListener[] = [];
 
 const ackedKeys = new Set<string>();
-const vibratedKeys = new Set<string>();
 
 let state: CsAlertState = emptyState(null);
 let hydratedStaffId: number | null = null;
@@ -63,6 +68,9 @@ let loopTick = 0;
 let syncSeq = 0;
 let inFlight: Promise<CsAlertState> | null = null;
 let sessionWatched = false;
+let appHidden = false;
+let vibrateTimer: ReturnType<typeof setInterval> | null = null;
+let tabBarHidden = false;
 
 function emptyState(staffId: number | null): CsAlertState {
   return {
@@ -108,9 +116,16 @@ export function alertKeyOf(alert: Pick<CsPendingAlert, 'reviewId' | 'sendId'>): 
   return `${alert.reviewId}:${alert.sendId}`;
 }
 
+function cleanRoute(route: string): string {
+  return (route || '').replace(/^\//, '').split('?')[0] || '';
+}
+
 export function isCsAlertBlockedRoute(route: string): boolean {
-  const clean = (route || '').replace(/^\//, '').split('?')[0] || '';
-  return BLOCKED_ROUTES.indexOf(clean) >= 0;
+  return BLOCKED_ROUTES.indexOf(cleanRoute(route)) >= 0;
+}
+
+export function isCsAlertTabRoute(route: string): boolean {
+  return TAB_ROUTES.indexOf(cleanRoute(route)) >= 0;
 }
 
 export function currentTopRoute(): string {
@@ -119,6 +134,71 @@ export function currentTopRoute(): string {
     return pages.length ? pages[pages.length - 1]!.route || '' : '';
   } catch {
     return '';
+  }
+}
+
+function triggerUrgentVibrate(): void {
+  try {
+    wx.vibrateLong({ fail: () => {} });
+  } catch {
+    // 模拟器或不支持振动的设备静默跳过
+  }
+}
+
+function stopVibrateLoop(): void {
+  if (vibrateTimer !== null) {
+    clearInterval(vibrateTimer);
+    vibrateTimer = null;
+  }
+}
+
+function restoreTabBarIfNeeded(route: string, forceReset = false): void {
+  if (!tabBarHidden) return;
+  if (isCsAlertTabRoute(route)) {
+    tabBarHidden = false;
+    try {
+      if (typeof wx.showTabBar === 'function') {
+        wx.showTabBar({ animation: false, fail: () => {} });
+      }
+    } catch {
+      // 非 Tab 页或不支持环境静默跳过
+    }
+    return;
+  }
+  if (forceReset) tabBarHidden = false;
+}
+
+/** 同步全屏遮盖原生 TabBar 与每 3 秒持续长震动状态（5V-A） */
+export function syncCsAlertDisplay(): void {
+  const route = currentTopRoute();
+  const visible = !appHidden && state.active !== null && !isCsAlertBlockedRoute(route);
+  if (visible) {
+    if (isCsAlertTabRoute(route) && !tabBarHidden) {
+      try {
+        if (typeof wx.hideTabBar === 'function') {
+          wx.hideTabBar({ animation: false, fail: () => {} });
+          tabBarHidden = true;
+        }
+      } catch {
+        // 忽略异常
+      }
+    }
+    if (vibrateTimer === null) {
+      triggerUrgentVibrate();
+      vibrateTimer = setInterval(() => {
+        const curRoute = currentTopRoute();
+        if (appHidden || !state.active || isCsAlertBlockedRoute(curRoute)) {
+          stopVibrateLoop();
+          return;
+        }
+        triggerUrgentVibrate();
+      }, CS_ALERT_VIBRATE_MS);
+    }
+  } else {
+    stopVibrateLoop();
+    if (!state.active || isCsAlertBlockedRoute(route)) {
+      restoreTabBarIfNeeded(route);
+    }
   }
 }
 
@@ -166,7 +246,6 @@ function ensureSessionHooks(): void {
     if (nextId !== state.staffId) {
       const prevId = state.staffId;
       ackedKeys.clear();
-      vibratedKeys.clear();
       clearCsMediaCache();
       syncSeq += 1;
       inFlight = null;
@@ -227,6 +306,7 @@ function snapshot(): CsAlertState {
 function publish(next: CsAlertState, persist = true): void {
   state = next;
   if (persist) writeCache(next);
+  syncCsAlertDisplay();
   const snap = snapshot();
   for (const fn of stateListeners.slice()) {
     try {
@@ -234,20 +314,6 @@ function publish(next: CsAlertState, persist = true): void {
     } catch {
       // 单个组件回调异常不影响其他页面同步
     }
-  }
-}
-
-function vibrateOnceFor(alerts: readonly CsPendingAlert[]): void {
-  if (!alerts.length) return;
-  const first = alerts[0]!;
-  const k = alertKeyOf(first);
-  if (vibratedKeys.has(k)) return;
-  vibratedKeys.add(k);
-  if (!loadPrefs().vibrate) return;
-  try {
-    wx.vibrateLong();
-  } catch {
-    // 模拟器或不支持振动的设备静默跳过
   }
 }
 
@@ -259,12 +325,14 @@ export function currentCsAlertState(): CsAlertState {
     if (state.staffId !== null || state.active !== null) {
       state = emptyState(null);
       hydratedStaffId = null;
+      syncCsAlertDisplay();
     }
     return snapshot();
   }
   if (me.entries.indexOf('csReviewsHub') < 0) {
     if (state.active !== null || state.queue.length > 0) {
       state = { ...emptyState(me.staff.id), enabled: false };
+      syncCsAlertDisplay();
     }
     return snapshot();
   }
@@ -289,7 +357,7 @@ export function watchCsAlert(fn: StateListener): () => void {
   };
 }
 
-/** 订阅「立即整改」当页聚焦事件（当员工已在目标差评详情页时直接聚焦回复区） */
+/** 订阅「立即回复」当页聚焦事件（当员工已在目标差评详情页时直接聚焦回复区） */
 export function watchCsRectifyFocus(fn: RectifyFocusListener): () => void {
   rectifyFocusListeners.push(fn);
   return () => {
@@ -319,13 +387,11 @@ export function applyCsMeSnapshot(meData: CsMe, localMidMs = Date.now()): CsAler
   const serverMs = meData.serverNow ? Date.parse(meData.serverNow) : NaN;
   const serverOffsetMs = Number.isFinite(serverMs) ? Math.round(serverMs - localMidMs) : state.serverOffsetMs;
   const incoming = Array.isArray(meData.pendingAlerts) ? meData.pendingAlerts : [];
-  // 服务端已不再返回的旧 ack 键顺手清理，避免集合无限增长
   const incomingKeys = new Set(incoming.map(alertKeyOf));
   for (const k of [...ackedKeys]) {
     if (!incomingKeys.has(k)) ackedKeys.delete(k);
   }
   const liveQueue = incoming.filter((a) => !ackedKeys.has(alertKeyOf(a)));
-  if (liveQueue.length) vibrateOnceFor(liveQueue);
   const next: CsAlertState = {
     staffId,
     active: liveQueue.length ? liveQueue[0]! : null,
@@ -399,23 +465,27 @@ function scheduleNextTick(): void {
 /** 启动前台零漂移实时同步循环（App.onShow 与页面显式唤醒调用） */
 export function startCsAlertLoop(immediate = true): void {
   ensureSessionHooks();
+  appHidden = false;
   if (!loopActive) {
     loopActive = true;
     loopAnchorMono = monoNow();
     loopTick = 0;
   }
+  syncCsAlertDisplay();
   if (immediate && hasSession()) void syncCsAlerts(false);
   if (loopTimer === null) scheduleNextTick();
 }
 
-/** 停止前台同步循环（App.onHide / 退出登录调用） */
+/** 停止前台同步循环与持续震动（App.onHide / 退出登录调用） */
 export function stopCsAlertLoop(): void {
+  appHidden = true;
   loopActive = false;
   if (loopTimer !== null) {
     clearTimeout(loopTimer);
     loopTimer = null;
   }
   loopTick = 0;
+  stopVibrateLoop();
 }
 
 function openRectifyPage(reviewId: number): void {
@@ -448,8 +518,8 @@ function openRectifyPage(reviewId: number): void {
 }
 
 /**
- * 确认当前强制弹窗（「我已知晓」或「立即整改」）：
- * 必须等待服务端 POST /cs-reviews/:id/seen 落库留痕成功后才释放弹窗；失败留在弹窗原位提示重试，绝不跳过留痕。
+ * 确认当前强制弹窗（「我已知晓」或「立即回复」）：
+ * 必须等待服务端 POST /cs-reviews/:id/seen 落库留痕成功后才释放弹窗、停止震动并恢复底部栏；失败留在弹窗原位提示重试，绝不跳过留痕。
  */
 export async function confirmCsAlert(choice: CsAlertChoice): Promise<boolean> {
   const target = state.active;
@@ -494,8 +564,9 @@ export async function confirmCsAlert(choice: CsAlertChoice): Promise<boolean> {
 /** 仅供单元测试重置内部状态 */
 export function resetCsAlertForTest(): void {
   stopCsAlertLoop();
+  appHidden = false;
+  restoreTabBarIfNeeded(currentTopRoute(), true);
   ackedKeys.clear();
-  vibratedKeys.clear();
   stateListeners.length = 0;
   rectifyFocusListeners.length = 0;
   syncSeq = 0;

@@ -70,6 +70,7 @@ describe('员工小程序 · 差评公示白名单、实时同步与整改回执
       ['GET', '/api/staffmp/cs-reviews/staff'],
       ['GET', '/api/staffmp/cs-reviews/export.csv'],
       ['POST', '/api/staffmp/cs-reviews'],
+      ['POST', '/api/staffmp/cs-reviews/1/edit'],
       ['POST', '/api/staffmp/cs-reviews/1/review'],
       ['POST', '/api/staffmp/cs-reviews/forward'],
       ['POST', '/api/staffmp/cs-reviews/batch-close'],
@@ -188,7 +189,7 @@ describe('员工小程序 · 差评公示白名单、实时同步与整改回执
     const kitchenAfter = await s<CsMe>('GET', '/api/staffmp/cs-reviews/me', kitchenLogin.body.token);
     expect(kitchenAfter.body.pendingReplyCount).toBe(0);
 
-    // 普通非负责人员工不能代回复，返回专属业务码 NOT_DEPT_HEAD
+    // 普通未被抄送且非负责人员工不能代回复，返回专属业务码 NOT_DEPT_HEAD
     const forbiddenReply = await s('POST', `/api/staffmp/cs-reviews/${id}/reply`, staffLogin.body.token, {
       clientKey: randomUUID(),
       note: '普通员工尝试回复',
@@ -197,6 +198,52 @@ describe('员工小程序 · 差评公示白名单、实时同步与整改回执
     });
     expect(forbiddenReply.status).toBe(403);
     expect(forbiddenReply.body.error?.code).toBe('NOT_DEPT_HEAD');
+  });
+
+  it('展开勾选的部门员工在员工小程序收到第 1 步强制弹窗、可带涉及员工提交部门回复并抄送回大客户部（仅站内消息）', async () => {
+    const ccStaffId = await hire('mp_cs_front_cc', '前厅被抄送员', 'front.staff');
+    const mentionId = await hire('mp_cs_front_mention', '前厅涉及同事', 'front.staff');
+    const vipHeadId = await hire('mp_cs_vip_head', '大客户主管小周', 'vip.lead');
+    await ctx.sql`UPDATE org_departments SET head_staff_id = ${vipHeadId} WHERE key = 'vip'`;
+
+    const ccLogin = await pwLogin('mp_cs_front_cc');
+    const vipLogin = await pwLogin('mp_cs_vip_head');
+    const today = new Date().toISOString().slice(0, 10);
+
+    const created = await admin<{ id: number }>('POST', '/api/cs-reviews', {
+      clientKey: randomUUID(),
+      occurredOn: today,
+      deptKeys: ['front'],
+      ccStaff: [{ deptKey: 'front', staffId: ccStaffId }],
+      content: '小程序展开勾选员工测试：前台未主动提供指引',
+      summary: '',
+      imageIds: [],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const id = created.body.id;
+
+    // 展开勾选员工收到第 1 步强制弹窗且可回复，详情返回涉及部门员工列表
+    const ccMe = await s<CsMe>('GET', '/api/staffmp/cs-reviews/me', ccLogin.body.token);
+    expect(ccMe.body.pendingAlerts.some((a) => a.reviewId === id && a.myDeptNames === '前厅部')).toBe(true);
+    const d = await s<CsReviewDetail>('GET', `/api/staffmp/cs-reviews/${id}`, ccLogin.body.token);
+    expect(d.status).toBe(200);
+    expect(d.body.canReply).toBe(true);
+    expect(d.body.involvedStaff.some((x) => x.id === mentionId)).toBe(true);
+
+    // 被勾选员工提交部门回复并勾选涉及部门员工：该部门即算已回复，大客户部仅收站内消息、不触发强制弹窗
+    const replied = await s<CsReviewDetail>('POST', `/api/staffmp/cs-reviews/${id}/reply`, ccLogin.body.token, {
+      clientKey: randomUUID(),
+      note: '前厅已开展迎宾指引复盘培训',
+      planDate: null,
+      imageIds: [],
+      mentionStaffIds: [mentionId],
+    });
+    expect(replied.status, JSON.stringify(replied.body)).toBe(200);
+    expect(replied.body.needsReply).toBe(false);
+    expect(replied.body.stage).toBe('awaiting_vip');
+    const vipMe = await s<CsMe>('GET', '/api/staffmp/cs-reviews/me', vipLogin.body.token);
+    expect(vipMe.body.pendingAlerts.some((a) => a.reviewId === id)).toBe(false);
+    expect(vipMe.body.unreadNoticeCount).toBeGreaterThanOrEqual(1);
   });
 
   it('应用总开关关闭后 /api/staffmp/me 隐藏 csReviewsHub 且员工端接口回 503 CS_REVIEWS_CLOSED，开启后恢复', async () => {

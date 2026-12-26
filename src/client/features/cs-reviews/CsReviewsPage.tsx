@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { Check, Download, Forward, ListChecks, Plus, Printer, Search, ShieldCheck, X } from 'lucide-react';
+import { Check, Download, Forward, ListChecks, Pencil, Plus, Printer, Search, ShieldCheck, X } from 'lucide-react';
 import {
   CS_ALL_FROM,
   CS_MAX_IMAGES,
@@ -44,7 +44,7 @@ import { Badge, Button, Card, Field, IconButton, Input, Notice, Options, Segment
 import { AdminPage } from '../admin/AdminShell';
 import { CS_KEY, CsPendingPanel, listQuery, pickedQuery, useCsDepartments, useCsOp, useCsRefresh, useCsReviewSettings, useCsStaff, useCsStats, type CsFilter } from './csApi';
 import { CsActivityFeed } from './csActivity';
-import { ForwardSheet, SubmitDialog } from './csDialogs';
+import { EditReviewDialog, ForwardSheet, SubmitDialog } from './csDialogs';
 import { CsDetailBody, CsFilterBar, CsImageUploader, CsTable, CsTimeline, defaultFilter, isRed, RecipientBadges, ReplyCell, StatusBadge, useCsDetail, useCsList } from './csParts';
 import { CsPodium } from './csPodium';
 
@@ -87,7 +87,7 @@ export function CsReviewsPage() {
     <AdminPage
       section="csReviews"
       wide
-      description="WCP 应用工作台 · 差评公示管理：支持多部门登记联动、实时评查多选责任人与导入图片，实时同步至汤崎 WCP 员工小程序并跟踪部门负责人整改回执。"
+      description="WCP 应用工作台 · 差评公示管理：登记差评多部门展开选人抄送 → 部门提交回复抄送回大客户部 → 大客户部填写对客回复一步闭环（支持闭环前后查看与修改）。"
       tabs={tabs}
       actions={
         <Button variant="primary" icon={<Plus className="size-4" aria-hidden />} onClick={() => setAdding(true)} data-testid="cs-add">
@@ -111,7 +111,7 @@ export function CsReviewsPage() {
         <BoardTab today={today} depts={depts.data ?? []} onOpen={(r) => openReview(r.id)} />
       </SubPane>
       <SubPane tab="review" lazy>
-        <ReviewTab today={today} selected={reviewId} onSelect={(id) => setParams(id ? { review: String(id) } : {}, { replace: true })} />
+        <ReviewTab today={today} depts={depts.data ?? []} selected={reviewId} onSelect={(id) => setParams(id ? { review: String(id) } : {}, { replace: true })} />
       </SubPane>
       <SubPane tab="sends" lazy>
         <SendsTab onOpen={openReview} />
@@ -272,15 +272,15 @@ function BoardTab({ today, depts, onOpen }: { today: string; depts: CsDepartment
   );
 }
 
-/** 批量闭环：只闭环已核实、整改中的；待评查的要先核实（KF4），跳过的列出来 */
+/** 批量闭环（拍板 3A：所有未闭环差评均可一步闭环，已闭环的跳过） */
 function BatchCloseDialog({ open, rows, onClose, onDone }: { open: boolean; rows: CsReviewRow[]; onClose: () => void; onDone: () => void }) {
   const send = useCsOp();
   const refresh = useCsRefresh();
   const toast = useToast();
   const key = useRef(uuid());
   const { busy, error, submit: run } = useSubmit((e) => (isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。`));
-  const can = rows.filter((r) => r.status === 'checking' || r.status === 'rectifying');
-  const pending = rows.filter((r) => r.status === 'pending').length;
+  const can = rows.filter((r) => r.status !== 'closed');
+  const alreadyClosed = rows.length - can.length;
   const submit = () =>
     run(async () => {
       const r = await send<CsBatchResult>('/api/cs-reviews/batch-close', { clientKey: key.current, ids: rows.map((x) => x.id) });
@@ -294,7 +294,7 @@ function BatchCloseDialog({ open, rows, onClose, onDone }: { open: boolean; rows
       open={open}
       onClose={onClose}
       title={`批量闭环 ${can.length} 条差评？`}
-      description="评查结论记为「客服部批量复核完成，已闭环」，责任人记为客服部；闭环后不能再改，并抄送各涉及部门负责人"
+      description="对客回复记为「大客户部批量复核完成，已闭环」，责任人记为大客户部，并抄送各涉及部门负责人（闭环后大客户部仍可点开修改对客回复）"
       footer={
         <div className="flex w-full justify-end gap-3">
           <DialogActions onCancel={onClose} loading={busy} disabled={!can.length} onClick={() => void submit()} data-testid="cs-batch-close-confirm">
@@ -305,19 +305,19 @@ function BatchCloseDialog({ open, rows, onClose, onDone }: { open: boolean; rows
     >
       <div className="flex flex-col gap-2 text-[13px]">
         {error && <Notice tone="error" title={error} />}
-        {pending > 0 && <p>有 {pending} 条还是「待评查」：要先核实，这次不闭环。</p>}
-        {rows.length - can.length - pending > 0 && <p>有 {rows.length - can.length - pending} 条已经闭环，跳过。</p>}
+        {alreadyClosed > 0 && <p>有 {alreadyClosed} 条已经闭环，将自动跳过。</p>}
       </div>
     </Dialog>
   );
 }
 
-// ───────────────────────── 实时评查（责任人多选 + 导入图片） ─────────────────────────
+// ───────────────────────── 大客户部审核 / 对客回复（含闭环前编辑与闭环后修改） ─────────────────────────
 
 type QueueScope = 'open' | 'all';
 
-function ReviewTab({ today, selected, onSelect }: { today: string; selected: number | null; onSelect: (id: number | null) => void }) {
+function ReviewTab({ today, depts, selected, onSelect }: { today: string; depts: CsDepartment[]; selected: number | null; onSelect: (id: number | null) => void }) {
   const [scope, setScope] = useState<QueueScope>('open');
+  const [editing, setEditing] = useState(false);
   const filter = useMemo(() => defaultFilter(today, { from: CS_ALL_FROM, status: scope }), [today, scope]);
   const list = useCsList(filter);
   const rows = list.data?.pages.flatMap((p) => p.items);
@@ -378,7 +378,7 @@ function ReviewTab({ today, selected, onSelect }: { today: string; selected: num
                       <time dateTime={r.createdAt} title={formatDateTime(r.createdAt)}>
                         {relativeTime(r.createdAt)}登记
                       </time>
-                      {r.note && ' · 已有结论'}
+                      {r.note && ' · 已有对客回复'}
                     </span>
                   </button>
                 </li>
@@ -393,15 +393,34 @@ function ReviewTab({ today, selected, onSelect }: { today: string; selected: num
         </section>
         <Card className="flex min-w-0 flex-1 flex-col gap-5 p-5" data-testid="cs-review-panel">
           {current === null ? (
-            <p className="text-[13px] text-ink-3">左边选一条差评开始评查</p>
+            <p className="text-[13px] text-ink-3">左边选一条差评开始审核处理</p>
           ) : detail.error && !detail.data ? (
             <LoadFailed title="差评没取回来" onRetry={() => void detail.refetch()} retrying={detail.isFetching} />
           ) : !detail.data ? (
             <p className="text-[13px] text-ink-3">正在取…</p>
           ) : (
             <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12.5px] font-semibold text-ink-3">差评 #{detail.data.id}</span>
+                {detail.data.status !== 'closed' && (
+                  <Button size="sm" variant="secondary" icon={<Pencil className="size-3.5" aria-hidden />} onClick={() => setEditing(true)} data-testid="cs-edit-open">
+                    修改差评信息
+                  </Button>
+                )}
+              </div>
               <CsDetailBody detail={detail.data} />
               <ReviewForm key={`${detail.data.id}-${detail.data.version}`} detail={detail.data} onNext={(rows?.length ?? 0) > 1 ? goNext : undefined} />
+              {editing && detail.data.status !== 'closed' && (
+                <EditReviewDialog
+                  key={`edit-${detail.data.id}-${detail.data.version}`}
+                  open={editing}
+                  detail={detail.data}
+                  depts={depts}
+                  today={today}
+                  onClose={() => setEditing(false)}
+                  onSaved={() => void detail.refetch()}
+                />
+              )}
             </>
           )}
         </Card>
@@ -415,28 +434,31 @@ function ReviewTab({ today, selected, onSelect }: { today: string; selected: num
   );
 }
 
-/** 评查结果：按顺序走状态（KF4）、可多选责任人同步至部门负责人、结论下方支持导入图片 */
+/** 第 3 步大客户部审核：填写「对客回复」保存并抄送负责人即可一步闭环；已闭环后仍可查看并修改最后一步「对客回复」 */
 function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () => void }) {
   const send = useCsOp();
   const refresh = useCsRefresh();
   const toast = useToast();
   const staff = useCsStaff(true);
   const key = useRef(uuid());
-  const options: CsStatus[] = [detail.status, ...CS_NEXT[detail.status]];
-  const [status, setStatus] = useState<CsStatus>(CS_NEXT[detail.status][0] ?? detail.status);
+  const isClosed = detail.status === 'closed';
+  const options: CsStatus[] = isClosed ? ['closed'] : [detail.status, ...CS_NEXT[detail.status]];
+  const [status, setStatus] = useState<CsStatus>('closed');
   const [note, setNote] = useState(detail.note);
   const [ownerStaffIds, setOwnerStaffIds] = useState<number[]>(detail.ownerStaffIds ?? []);
   const [ownerText, setOwnerText] = useState(detail.ownerStaffIds?.length ? '' : detail.ownerName);
   const [ownerSearch, setOwnerSearch] = useState('');
   const [images, setImages] = useState<OaAttachment[]>([]);
+  const [notifyHeads, setNotifyHeads] = useState(true);
   const [uploading, setUploading] = useState(false);
   const { busy, error, setError, submit: run } = useSubmit((e) => (isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。`));
-  const [busyNext, setBusyNext] = useState(false);
+  const [busyMode, setBusyMode] = useState<'primary' | 'close' | 'next'>('primary');
 
   const involvedDeptKeys = useMemo(() => new Set((detail.departments.length ? detail.departments.map((d) => d.key) : [detail.deptKey]).filter(Boolean)), [detail.departments, detail.deptKey]);
-
   const staffList = useMemo(() => staff.data ?? [], [staff.data]);
   const staffById = useMemo(() => new Map(staffList.map((s) => [s.id, s])), [staffList]);
+
+  const latestReply = useMemo(() => [...detail.events].reverse().find((e) => e.kind === 'reply') ?? null, [detail.events]);
 
   const filteredStaff = useMemo(() => {
     const q = ownerSearch.trim().toLowerCase();
@@ -454,25 +476,25 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
     });
   };
 
-  if (detail.status === 'closed') return <Notice tone="success" title="这条差评已闭环" />;
-
   const selectedNames = ownerStaffIds
     .map((id) => staffById.get(id)?.name ?? `#${id}`)
     .join('、')
     .slice(0, CS_MAX_OWNER);
 
-  const submit = async (next = false) => {
-    if (status !== 'pending' && !note.trim()) return setError('请填写评查结论');
-    setBusyNext(next);
+  const submit = async (opts: { targetStatus?: CsStatus; next?: boolean; mode: 'primary' | 'close' | 'next' }) => {
+    const finalStatus = isClosed ? 'closed' : (opts.targetStatus ?? status);
+    if (finalStatus !== 'pending' && !note.trim()) return setError('请填写对客回复');
+    setBusyMode(opts.mode);
     await run(async () => {
       await send(`/api/cs-reviews/${detail.id}/review`, {
         clientKey: key.current,
         version: detail.version,
-        status,
+        status: finalStatus,
         note: note.trim(),
         ownerName: ownerStaffIds.length ? selectedNames : ownerText.trim(),
         ownerStaffIds,
         imageIds: images.map((i) => i.id),
+        notifyHeads,
       });
       key.current = uuid();
       setImages([]);
@@ -480,12 +502,24 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
         .filter((h) => h.head)
         .map((h) => `${h.deptName} ${h.head!.name}`)
         .join('、');
-      toast({
-        tone: 'success',
-        title: headNames ? `已保存，已同步抄送 ${headNames}${ownerStaffIds.length ? ` 及 ${ownerStaffIds.length} 位责任人` : ''}` : '已保存评查结果',
-      });
+      if (isClosed) {
+        toast({
+          tone: 'success',
+          title: notifyHeads && headNames ? `已修改对客回复，已同步抄送 ${headNames}` : '已保存对客回复修改',
+        });
+      } else if (finalStatus === 'closed') {
+        toast({
+          tone: 'success',
+          title: notifyHeads && headNames ? `已闭环，已抄送 ${headNames}` : '已保存对客回复并闭环',
+        });
+      } else {
+        toast({
+          tone: 'success',
+          title: notifyHeads && headNames ? `已保存，已同步通知 ${headNames}` : '已保存处理进展',
+        });
+      }
       void refresh();
-      if (next) onNext?.();
+      if (opts.next) onNext?.();
     });
   };
 
@@ -520,18 +554,49 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
 
   return (
     <div className="flex flex-col gap-4 border-t border-line pt-4" data-testid="cs-review-form">
-      {detail.replyToCheck && (
-        <Notice tone="info" title={`${detail.deptName}已回复整改，等管理端复核`}>
-          看右边处理记录里的「部门回复」，复核后改状态或补结论。
+      {isClosed ? (
+        <Notice tone="success" title="这条差评已闭环 · 管理端可继续查看与修改「对客回复」" data-testid="cs-closed-editable-banner">
+          原始差评事实与历史部门回复保持只读留痕；下方可直接修改最后一步「对客回复」、责任人与附图并记录修改流水。
         </Notice>
+      ) : (
+        detail.replyToCheck && (
+          <Notice tone="info" title={`${detail.deptName}已提交部门回复，待大客户部审核`}>
+            {latestReply ? (
+              <div className="space-y-1">
+                <p>
+                  最新部门回复（{latestReply.staffName}）：{latestReply.note}
+                </p>
+                {latestReply.ownerName && (
+                  <p className="text-[12.5px]">
+                    部门勾选涉及员工：<strong>{latestReply.ownerName}</strong>
+                    {latestReply.ownerStaffIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="ml-2 font-semibold text-pine underline"
+                        onClick={() => setOwnerStaffIds((old) => [...new Set([...old, ...latestReply.ownerStaffIds])].slice(0, CS_MAX_OWNERS))}
+                      >
+                        一键带入责任人
+                      </button>
+                    )}
+                  </p>
+                )}
+              </div>
+            ) : (
+              '看右边处理记录里的「部门回复」，审核后填写对客回复保存即可一步闭环。'
+            )}
+          </Notice>
+        )
       )}
-      <Field label="评查状态" htmlFor="cs-status-next" hint="按顺序走：待评查 → 已核实 → 整改中 / 已闭环">
-        <Select id="cs-status-next" fullWidth={false} className="w-44" value={status} onChange={(e) => setStatus(e.target.value as CsStatus)}>
-          <Options of={options} label={(s) => (s === detail.status ? `${CS_STATUS_LABELS[s]}（不改）` : CS_STATUS_LABELS[s])} />
-        </Select>
-      </Field>
 
-      <Field label={`责任人（可多选，已选 ${ownerStaffIds.length} 位）`} hint="勾选的责任人将同步抄送至涉及部门的 WCP 负责人，并向责任人推送小程序/门户提醒">
+      {!isClosed && (
+        <Field label="处理状态" htmlFor="cs-status-next" hint="填好「对客回复」后可直接一步闭环，也可先暂存为已核实 / 整改中">
+          <Select id="cs-status-next" fullWidth={false} className="w-44" value={status} onChange={(e) => setStatus(e.target.value as CsStatus)}>
+            <Options of={options} label={(s) => (s === detail.status ? `${CS_STATUS_LABELS[s]}（不改）` : CS_STATUS_LABELS[s])} />
+          </Select>
+        </Field>
+      )}
+
+      <Field label={`责任人（可多选，已选 ${ownerStaffIds.length} 位）`} hint="可多选关联责任人，保存并抄送时通过站内消息同步回执">
         <div className="flex flex-col gap-2.5 rounded-lg border border-line bg-paper-2/50 p-3" data-testid="cs-owner-picker">
           {ownerStaffIds.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
@@ -591,8 +656,8 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
         </div>
       </Field>
 
-      <Field label="评查结论" htmlFor="cs-note" error={error}>
-        <Textarea id="cs-note" value={note} maxLength={CS_MAX_NOTE} onChange={(e) => setNote(e.target.value)} className="min-h-24" placeholder="核实情况、处理办法" />
+      <Field label="对客回复" htmlFor="cs-note" error={error}>
+        <Textarea id="cs-note" value={note} maxLength={CS_MAX_NOTE} onChange={(e) => setNote(e.target.value)} className="min-h-24" placeholder="填写最终对客回复话术与处理结果" />
       </Field>
 
       <CsImageUploader
@@ -601,22 +666,52 @@ function ReviewForm({ detail, onNext }: { detail: CsReviewDetail; onNext?: () =>
         uploading={uploading}
         onUploadingChange={setUploading}
         onError={setError}
-        filePrefix={`评查-${detail.id}`}
-        label={`评查图片（选填，最多 ${CS_MAX_IMAGES} 张）`}
+        filePrefix={`对客回复-${detail.id}`}
+        label={`对客回复图片（选填，最多 ${CS_MAX_IMAGES} 张）`}
         buttonText="导入图片"
         testId="cs-review-images"
         inputTestId="cs-review-images-input"
       />
 
+      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-ink-2">
+        <input type="checkbox" className="size-4 accent-pine" checked={notifyHeads} onChange={(e) => setNotifyHeads(e.target.checked)} data-testid="cs-notify-heads" />
+        <span>同步抄送涉及部门负责人（站内消息回执，不触发占屏弹窗）</span>
+      </label>
+
       <div className="flex flex-wrap justify-end gap-3">
-        {onNext && (
-          <Button loading={busy && busyNext} disabled={busy || uploading} onClick={() => void submit(true)} data-testid="cs-review-submit-next">
-            保存并下一条
+        {isClosed ? (
+          <Button
+            variant="primary"
+            loading={busy && busyMode === 'primary'}
+            disabled={busy || uploading}
+            onClick={() => void submit({ targetStatus: 'closed', mode: 'primary' })}
+            data-testid="cs-review-submit"
+          >
+            保存对客回复修改
           </Button>
+        ) : (
+          <>
+            {onNext && (
+              <Button loading={busy && busyMode === 'next'} disabled={busy || uploading} onClick={() => void submit({ next: true, mode: 'next' })} data-testid="cs-review-submit-next">
+                保存并下一条
+              </Button>
+            )}
+            {status !== 'closed' && (
+              <Button loading={busy && busyMode === 'primary'} disabled={busy || uploading} onClick={() => void submit({ targetStatus: status, mode: 'primary' })} data-testid="cs-review-save-draft">
+                保存当前状态
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              loading={busy && busyMode === 'close'}
+              disabled={busy || uploading}
+              onClick={() => void submit({ targetStatus: 'closed', mode: 'close' })}
+              data-testid="cs-review-submit"
+            >
+              {notifyHeads ? '保存并抄送负责人闭环' : '保存对客回复并闭环'}
+            </Button>
+          </>
         )}
-        <Button variant="primary" loading={busy && !busyNext} disabled={busy || uploading} onClick={() => void submit()} data-testid="cs-review-submit">
-          保存并同步负责人
-        </Button>
       </div>
     </div>
   );
@@ -743,11 +838,11 @@ function SettingsTab({ settings, loading, failed, onRetry }: { settings: CsRevie
           <dt className="font-semibold text-ink-2">WCP 后台管理权限（csReview.manage）</dt>
           <dd className="text-ink-2">
             默认收敛为：<strong>店主（总裁）、店总、总经办、大客户部负责人、大客户部员工</strong>
-            （技术支持部随超级管理员权限）。可登记多部门差评、实时评查、多选责任人、导入图片、转发抄送、批量闭环、导出与开关本应用。
+            （技术支持部随超级管理员权限）。可登记多部门差评并展开勾选部门员工、未闭环编辑差评、审核填写对客回复一步闭环、闭环后查看并修改对客回复、转发抄送、批量闭环、导出与开关本应用。
           </dd>
-          <dt className="font-semibold text-ink-2">部门负责人整改回复</dt>
+          <dt className="font-semibold text-ink-2">部门回复权限</dt>
           <dd className="text-ink-2">
-            按汤崎 WCP 组织架构中的部门主管实时识别；一条差评勾选多个部门时，<strong>所有涉及部门的负责人</strong>均会收到提醒并可回复整改，回复后自动更改消息与通知状态并回传待复核。
+            涉及部门的现任 WCP 负责人（必选）及登记时展开勾选的该部门其余员工均享有部门回复权限；同部门任意 1 位有权人员提交部门回复即记该部门已回复，并自动抄送回大客户部审核。
           </dd>
           <dt className="font-semibold text-ink-2">全店公示只读范围</dt>
           <dd className="text-ink-2">在职员工账号均可在员工小程序查看公示栏、改进关注榜与实时动态；点餐平板、包房终端、他店查询、设计师等专用账号禁止访问。</dd>

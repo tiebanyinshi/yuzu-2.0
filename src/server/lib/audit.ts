@@ -637,6 +637,7 @@ export type AuditAction =
   | 'room_center_overnight_photo'
   // 差评评查（店主 2026-12-09，docs/CS_REVIEWS.md）
   | 'cs_review_submit'
+  | 'cs_review_edit'
   | 'cs_review_update'
   | 'cs_review_forward'
   | 'cs_review_reply'

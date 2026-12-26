@@ -600,14 +600,15 @@
 
 - 分部门岗位职权配置（回测整改 P05，`docs/YUZU_REQ_V820.md` 第 6 节）：改一个岗位的建议权限先取规则设置的咨询锁（`lockSettings`，与「设立岗位」「旧岗位表」的保存串行）→ 这个岗位一行（`position_catalog`，`FOR UPDATE`，核对版本、对不上拒绝）→ 整批换 `position_suggestions` → 配置日志（只追加）→ 审计；列表、导出只读、不加锁。
 
-- 客服 · 差评评查（2026-12-09，迁移 `912` / `968`，`docs/CS_REVIEWS.md`）：每个写入先取操作编号的咨询锁 `cs_review:<操作编号>`（原样重提按第一次回答），再锁差评一行：
+- 客服 · 差评评查（2026-12-09，迁移 `912` / `968` / `1157`，`docs/CS_REVIEWS.md`）：每个写入先取操作编号的咨询锁 `cs_review:<操作编号>`（原样重提按第一次回答），再锁差评一行：
   - 应用开关设置：`lockSettings(tx)` → 写 `settings(cs_reviews_settings)` → 审计；
-  - 评查更新：差评一行 `FOR UPDATE`（带版本号，对不上拒绝；状态按顺序走、闭环后不改，触发器兜底）→ 一次发送 + 收件人（所选责任人 `to` + 全部涉及部门负责人 `cc`）→ 流水 → 绑定评查图片（`oa_attachments` 按 id 升序 `FOR UPDATE`）→ 站内通知 → 审计；
-  - 批量闭环：所选差评按编号升序 `FOR UPDATE`（只闭环已核实、整改中的）→ 一次发送（抄送全部涉及部门负责人）→ 每条流水；
+  - 登记新差评：操作编号咨询锁 → 插入 `cs_reviews`、`cs_review_departments`、`cs_review_cc_staff`（展开勾选的部门员工）→ 绑定图片 → 一次发送（`cc` 负责人 + `to` 勾选员工）→ 流水 → 站内通知 → 审计；
+  - 未闭环编辑（`POST /api/cs-reviews/:id/edit`，迁移 `1157`）：操作编号咨询锁 → 差评一行 `FOR UPDATE`（带版本号、核对未闭环）→ 更新主表与 `cs_review_departments` / `cs_review_cc_staff` → 绑定新增图片 → 若新增涉及部门或新增勾选员工则记一次 `edit` 补送与通知 → `edit` 流水 → 审计；
+  - 对客回复 / 一步闭环 / 闭环后修改（`POST /api/cs-reviews/:id/review`，迁移 `1157`）：操作编号咨询锁 → 差评一行 `FOR UPDATE`（带版本号；允许一步直达 `closed`，已闭环后仅允许保持 `closed` 修改 `note` / `owner_name` / `owner_staff_ids`，触发器兜底）→ 按 `notifyHeads` 决定是否记 `review` 发送与站内消息回执 → 流水 → 绑定附图（`oa_attachments` 按 id 升序 `FOR UPDATE`）→ 审计；
+  - 批量闭环：所选差评按编号升序 `FOR UPDATE`（未闭环的一步闭环，跳过已闭环的）→ 一次发送（抄送全部涉及部门负责人）→ 每条流水；
   - 转发：所选差评按编号升序 `FOR SHARE`（不改差评）→ 只读核对收件人在职 → 一次发送（抄送全部涉及部门负责人）→ 每条流水；
-  - 部门回复：差评一行 `FOR SHARE` → 只读地按组织架构算出现在的负责人（任一涉及部门负责人即可），不是本人拒绝 → 流水 → 绑定整改图片（若有）→ 标看过（只改自己名下收件人与关联 `oa_notifications` 的 `read_at`）；
-  - 登记新差评不锁别的行（操作编号唯一约束兜底），插入主表与 `cs_review_departments`（只追加），负责人只读（组织架构、员工、档案都不加锁），通知与 OA 同一张表、在同一个事务里写；打开差评标看过只改自己的收件人行与关联通知的 `read_at`、不锁差评；
-  - 流水、发送、多部门关联只追加，收件人只许补一次 `read_at`（触发器），没有反向的路径。
+  - 部门回复（`POST /api/cs-reviews/:id/reply`，迁移 `1157`）：差评一行 `FOR SHARE` → 只读核对本人为任一涉及部门现任负责人或 `cs_review_cc_staff` 被勾选员工 → 流水（含勾选的涉及员工 `owner_staff_ids`）→ 绑定回复图片（若有）→ 标看过（只改自己名下收件人与关联 `oa_notifications` 的 `read_at`）→ 站内消息回传大客户部与勾选员工；
+  - 流水、发送只追加；`cs_review_departments` 与 `cs_review_cc_staff` 仅未闭环时允许受控调整，闭环后由触发器锁死只读；收件人只许补一次 `read_at`，没有反向的路径。
 
 ## 8. 多门店与 AI 辅助
 

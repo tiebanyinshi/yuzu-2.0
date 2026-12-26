@@ -1,30 +1,45 @@
-// CRM「客服」板块 · 差评评查与部门联动（店主 2026-12-09，KF1–KF12，docs/CS_REVIEWS.md）。
-// 客服部登记各部门差评 → 公示栏全店可看 → 客服部按顺序评查 → 每次登记、转发、评查更新都强制抄送差评所在部门的负责人（站内通知）
-// → 负责人在「差评公示」里看、回复整改，回传到客服部的评查流水。页面、接口、演示数据共用这里的口径。
+// WCP 应用工作台 · 差评公示与三步闭环（docs/CS_REVIEWS.md；迁移 912、968、1157）：
+//   ① 登记差评：多选涉及部门（部门负责人必选，可展开勾选部门其余员工抄送），被勾选人员均享有部门回复权限，触发小程序占屏弹窗与持续震动；
+//   ② 部门回复：涉及部门负责人或被勾选员工提交「部门回复」，可勾选涉及部门员工并自动抄送回大客户部（仅站内消息提示）；同部门任意 1 位有权限人回复即记该部门已回复；
+//   ③ 大客户部审核与闭环：填写「对客回复」后保存并抄送负责人即可一步闭环（仅站内消息回执）；大客户部等管理权限未闭环可改登记/审核信息，已闭环后仍可查看并修改最后一步「对客回复」。
 
 import { shiftDate } from './labels';
 
 export const CS_STATUSES = ['pending', 'checking', 'rectifying', 'closed'] as const;
 export type CsStatus = (typeof CS_STATUSES)[number];
-export const CS_STATUS_LABELS: Record<CsStatus, string> = { pending: '待评查', checking: '已核实', rectifying: '整改中', closed: '已闭环' };
+export const CS_STATUS_LABELS: Record<CsStatus, string> = {
+  pending: '待部门回复',
+  checking: '已核实',
+  rectifying: '整改中',
+  closed: '已闭环',
+};
 
-/** 状态只能按顺序往下走（KF4）：待评查 → 已核实 → 整改中 / 已闭环，整改中 → 已闭环；已闭环是终态 */
-export const CS_NEXT: Record<CsStatus, readonly CsStatus[]> = { pending: ['checking'], checking: ['rectifying', 'closed'], rectifying: ['closed'], closed: [] };
-/** 从 from 能不能改到 to（不改状态、只改结论与责任人也算能） */
-export const canMoveStatus = (from: CsStatus, to: CsStatus): boolean => from !== 'closed' && (from === to || CS_NEXT[from].includes(to));
+/** 三步流程展示阶段：待部门回复 → 待大客户审核 → 已闭环 */
+export type CsStage = 'awaiting_dept' | 'awaiting_vip' | 'closed';
 
-/** 没闭环、登记超过这么多小时的标红（KF9，代码包「超过 48 小时未处理」的口径） */
+/** 状态单调向下流转（2026-12-26 3A：允许填好对客回复一步直接闭环；已闭环不可退回未闭环，但允许继续修改对客回复） */
+export const CS_NEXT: Record<CsStatus, readonly CsStatus[]> = {
+  pending: ['checking', 'rectifying', 'closed'],
+  checking: ['rectifying', 'closed'],
+  rectifying: ['closed'],
+  closed: [],
+};
+
+/** 从 from 能不能改到 to（未闭环按顺序向下走或保持原状态；已闭环只能保持 closed 修改对客回复） */
+export const canMoveStatus = (from: CsStatus, to: CsStatus): boolean => (from === 'closed' ? to === 'closed' : from === to || CS_NEXT[from].includes(to));
+
+/** 没闭环、登记超过这么多小时的标红（KF9） */
 export const CS_OVERDUE_HOURS = 48;
 /** 转发时能选的反馈时限（小时）；不限为 null */
 export const CS_DUE_HOURS = [24, 48] as const;
 /** 近一个月：今天往前 30 天（含今天） */
 export const CS_MONTH_DAYS = 30;
-/** 近 7 天：今天往前 7 天（含今天，与「近一个月」同一种数法，代码包 daysAgo(7)） */
+/** 近 7 天：今天往前 7 天（含今天） */
 export const CS_WEEK_DAYS = 7;
 /** 「全部」从哪天起（差评日期不早于系统上线） */
 export const CS_ALL_FROM = '2000-01-01';
 
-/** 公示栏的日期范围快捷键（代码包第二版 2026-12-14：全部 / 近 7 天 / 近一个月 / 自定义） */
+/** 公示栏的日期范围快捷键（全部 / 近 7 天 / 近一个月 / 自定义） */
 export type CsRange = 'week' | 'month' | 'all' | 'custom';
 export const CS_RANGE_LABELS: Record<CsRange, string> = { week: '近 7 天', month: '近一个月', all: '全部', custom: '自定义' };
 
@@ -36,22 +51,16 @@ export function csRangeDates(today: string, range: CsRange): { from: string; to:
   return null;
 }
 
-/**
- * 改进关注榜（KF13，店主 2026-12-14「全店都能看，按时间实时更新」）：差评公示与差评评查都摆；
- * 按「近 7 天 / 近一个月 / 全部」排，页面每分钟重取一次、写完马上重取。
- */
+/** 改进关注榜（KF13，全店可看） */
 export type CsRankRange = Exclude<CsRange, 'custom'>;
 export const CS_RANK_RANGES: readonly CsRankRange[] = ['week', 'month', 'all'];
 
 export interface CsRanking {
   range: CsRankRange;
-  /** 起止日期（服务端的今天往前数；「全部」从 CS_ALL_FROM 起） */
   from: string;
   to: string;
-  /** 这段时间的差评条数、涉及几个部门 */
   total: number;
   depts: number;
-  /** 按部门的条数（多的在前，同数按部门名） */
   byDept: { deptKey: string; deptName: string; n: number }[];
 }
 
@@ -73,6 +82,7 @@ export const CS_MAX_NOTE = 1000;
 export const CS_MAX_OWNER = 200;
 export const CS_MAX_DEPTS = 20;
 export const CS_MAX_OWNERS = 20;
+export const CS_MAX_CC_STAFF = 40;
 export const CS_MAX_FORWARD_NOTE = 500;
 export const CS_MAX_IMAGES = 4;
 
@@ -98,6 +108,21 @@ export interface CsReviewDept {
   name: string;
 }
 
+/** 登记或编辑时按涉及部门展开勾选抄送并享有回复权限的员工（迁移 1157） */
+export interface CsCcStaff {
+  deptKey: string;
+  deptName: string;
+  staffId: number;
+  name: string;
+  readAt: string | null;
+}
+
+/** 登记或编辑时提交的部门展开抄送员工项 */
+export interface CsCcStaffInput {
+  deptKey: string;
+  staffId: number;
+}
+
 /** 差评抄送给某个部门负责人的状态 */
 export interface CsHeadCc {
   deptKey: string;
@@ -117,23 +142,34 @@ export interface CsDeptHead {
 export const CS_MAX_BATCH = 100;
 /** 一次转发最多几位收件人（抄送的负责人另算） */
 export const CS_MAX_RECIPIENTS = 20;
-/** 批量闭环自动补的结论与责任人（代码包 batchBar.reviewRule） */
-export const CS_BATCH_CLOSE_NOTE = '客服部批量复核完成，已闭环。';
-export const CS_BATCH_CLOSE_OWNER = '客服部';
+/** 批量闭环自动补的对客回复与责任人 */
+export const CS_BATCH_CLOSE_NOTE = '大客户部批量复核完成，已闭环。';
+export const CS_BATCH_CLOSE_OWNER = '大客户部';
 
-export type CsSendKind = 'submit' | 'forward' | 'review';
-export const CS_SEND_KIND_LABELS: Record<CsSendKind, string> = { submit: '登记差评', forward: '转发抄送', review: '评查更新' };
-export type CsEventKind = 'submit' | 'review' | 'forward' | 'reply';
-export const CS_EVENT_KIND_LABELS: Record<CsEventKind, string> = { submit: '登记', review: '评查', forward: '转发', reply: '部门回复' };
+export type CsSendKind = 'submit' | 'forward' | 'review' | 'edit';
+export const CS_SEND_KIND_LABELS: Record<CsSendKind, string> = {
+  submit: '登记差评',
+  forward: '转发抄送',
+  review: '对客回复',
+  edit: '修改补送',
+};
+export type CsEventKind = 'submit' | 'review' | 'forward' | 'reply' | 'edit';
+export const CS_EVENT_KIND_LABELS: Record<CsEventKind, string> = {
+  submit: '登记',
+  review: '对客回复',
+  forward: '转发',
+  reply: '部门回复',
+  edit: '修改差评',
+};
 export type CsSeenAction = 'view' | 'ack' | 'rectify';
 
-/** 跨页 / 当页强制差评提醒条目（对应本人名下尚未确认留痕的差评抄送） */
+/** 跨页 / 当页强制差评提醒条目（仅第 1 步登记/转发/修改补送的未确认留痕抄送，覆盖负责人与展开勾选的部门员工） */
 export interface CsPendingAlert {
   reviewId: number;
   sendId: number;
   /** 涉及的全部部门名称（顿号拼接） */
   deptNames: string;
-  /** 当前负责人分管且本次被抄送的部门名称（用于弹窗标题「提醒 XX 有一条差评」） */
+  /** 当前收件人关联的涉及部门名称（用于弹窗标题「提醒 XX 有一条差评」） */
   myDeptNames: string;
   /** 差评精简内容（用于强制弹窗摘要展示） */
   excerpt: string;
@@ -142,24 +178,25 @@ export interface CsPendingAlert {
   kind: CsSendKind;
 }
 
-/** 多部门独立查看与整改留痕（每方独立查看、独立回复，互不覆盖、互不过滤） */
+/** 多部门独立查看与部门回复留痕（同部门任一有权限人回复即算该部门已回复，多部门各自独立计数） */
 export interface CsDeptTrack {
   deptKey: string;
   deptName: string;
   headId: number | null;
   headName: string;
   hasHead: boolean;
+  /** 该部门是否至少有一位可回复人（负责人或展开勾选的部门员工） */
+  hasResponder: boolean;
+  /** 该部门展开勾选的其余员工人数 */
+  ccStaffCount: number;
   /** 该部门负责人最近一次有效查看/确认留痕时刻 */
   readAt: string | null;
-  /** 该部门在最近一次转发（或登记）后是否已由该部门负责人回复整改 */
+  /** 该部门在最近一次转发（或登记）后是否已有任意有权人员提交部门回复 */
   repliedAt: string | null;
   repliedByName: string | null;
 }
 
-/**
- * 组织架构里的一个部门与它现在的负责人（KF5：指定的在职主管，没指定按本部门在职负责人里最早建的）。
- * 负责人就是汤崎 WCP 小程序通讯录里这个部门的「主管」（店主 2026-12-14，KF19，同一个函数 oa/org.ts effectiveHead）
- */
+/** 组织架构里的一个部门与它现在的负责人 */
 export interface CsDepartment {
   key: string;
   name: string;
@@ -176,7 +213,7 @@ export interface CsHead {
   wcp: boolean;
 }
 
-/** 负责人是怎么定的、抄送在哪儿收得到（登记、转发、详情里写给客服部看） */
+/** 负责人是怎么定的、抄送在哪儿收得到 */
 export function csHeadNote(h: CsHead): string {
   const who = `${h.name}${h.empNo ? `（工号 ${h.empNo}）` : ''}`;
   const how = h.designated ? '汤崎 WCP 组织架构里指定的主管' : '汤崎 WCP 组织架构里没指定主管，按本部门负责人岗位带出';
@@ -184,20 +221,20 @@ export function csHeadNote(h: CsHead): string {
   return `${who} · ${how} · ${where}`;
 }
 
-/** 这位员工在差评这件事上是谁：所在部门、是哪几个部门的负责人、能不能管、当前待办数、未确认强制提醒与开关状态 */
+/** 这位员工在差评这件事上是谁：所在部门、是哪几个部门的负责人、能不能管、当前待回复数、未确认强制提醒与开关状态 */
 export interface CsMe {
   deptKey: string | null;
   deptName: string | null;
-  /** 我是哪几个部门的负责人（能回复这几个部门的差评） */
+  /** 我是哪几个部门的负责人 */
   headOf: string[];
   canManage: boolean;
   /** 应用总开关是否开启 */
   enabled: boolean;
-  /** 我负责的部门里还没回复整改的未闭环差评条数（多部门各自独立计数） */
+  /** 我作为涉及部门负责人或被展开勾选抄送员工、所属部门尚未提交部门回复的未闭环差评条数 */
   pendingReplyCount: number;
   /** 我名下还没读的差评站内通知条数 */
   unreadNoticeCount: number;
-  /** 我名下尚未查看确认留痕的未闭环差评提醒队列（跨页/当页强制提醒弹窗数据源） */
+  /** 我名下第 1 步（登记/转发/修改补送）尚未查看确认留痕的未闭环差评提醒队列（跨页/当页全屏强制弹窗数据源） */
   pendingAlerts: CsPendingAlert[];
   /** 门店系统当前权威时刻 ISO（消除终端时钟误差） */
   serverNow: string;
@@ -219,19 +256,24 @@ export interface CsReviewRow {
   deptName: string;
   /** 涉及的全部部门（多部门选择联动） */
   departments: CsReviewDept[];
+  /** 登记或编辑时展开勾选抄送并享有回复权限的部门员工 */
+  ccStaff: CsCcStaff[];
   content: string;
   summary: string;
   status: CsStatus;
+  /** 三步闭环展示阶段（待部门回复 / 待大客户审核 / 已闭环） */
+  stage: CsStage;
+  /** 对客回复（兼容旧评查结论） */
   note: string;
   ownerName: string;
-  /** 实时评查多选的责任人员工编号 */
+  /** 多选的责任人员工编号 */
   ownerStaffIds: number[];
   version: number;
   createdAt: string;
   createdByName: string;
   /** 登记差评时的附图 */
   images: CsImage[];
-  /** 实时评查与整改回复导入的附图汇总 */
+  /** 部门回复与对客回复导入的附图汇总 */
   reviewImages: CsImage[];
   /** 没闭环、登记超过 48 小时 */
   overdue: boolean;
@@ -239,20 +281,20 @@ export interface CsReviewRow {
   headCc: { name: string; hasHead: boolean; readAt: string | null } | null;
   /** 涉及的全部部门负责人最近一次抄送状态 */
   headCcs: CsHeadCc[];
-  /** 涉及的全部部门各自独立的查看与整改留痕（每方独立追踪，互不过滤） */
+  /** 涉及的全部部门各自独立的查看与部门回复留痕 */
   deptTracks: CsDeptTrack[];
   /** 最近一次转发选的反馈时限；没有为 null */
   replyDueAt: string | null;
   lastReplyAt: string | null;
-  /** 没闭环且仍有涉及部门（有负责人）尚未回复（或最近一次转发后尚未回复） */
+  /** 没闭环且仍有可回复涉及部门尚未提交部门回复（或最近一次转发后尚未回复） */
   needsReply: boolean;
-  /** 我分管的涉及部门中是否仍有未回复整改（多部门互不代消） */
+  /** 我有回复权的涉及部门中是否仍有未提交部门回复的（同部门任一有权人回复后即为 false） */
   myNeedsReply: boolean;
   /** 我名下在这条差评上是否仍有未查看确认留痕的抄送/收件记录 */
   myUnreadCc: boolean;
   /** needsReply 且过了反馈时限（KF9 标红） */
   replyOverdue: boolean;
-  /** 部门回复了、客服部还没再评查过：待客服部复核 */
+  /** 部门已回复、大客户部尚未再次更新对客回复：待大客户审核 */
   replyToCheck: boolean;
 }
 
@@ -279,20 +321,22 @@ export interface CsEvent {
   planDate: string | null;
   staffName: string;
   createdAt: string;
-  /** 这一步导入的图片（实时评查、整改回复） */
+  /** 这一步导入的图片（对客回复、部门回复） */
   images: CsImage[];
-  /** 这一步发给了谁（登记、转发、评查更新） */
+  /** 这一步发给了谁（登记、转发、对客回复、修改补送） */
   recipients: CsRecipient[];
 }
 
 export interface CsReviewDetail extends CsReviewRow {
   events: CsEvent[];
-  /** 我能不能回复（我是任一涉及部门现在的负责人、还没闭环） */
+  /** 我能不能提交部门回复（我是任一涉及部门现任负责人，或为被展开勾选抄送的部门员工，且未闭环） */
   canReply: boolean;
   /** 主部门现在的负责人（向后兼容） */
   head: CsHead | null;
   /** 涉及的全部部门与它们现在的 WCP 负责人 */
   heads: CsDeptHead[];
+  /** 本条差评涉及的全部部门在职员工（供部门回复时勾选涉及员工抄送回大客户部） */
+  involvedStaff: CsStaffOption[];
 }
 
 export interface CsStats {
@@ -333,12 +377,8 @@ export interface CsSendPage {
   nextCursor: string | null;
 }
 
-/**
- * 实时动态的一条（代码包第二版「实时动态」）：登记、评查、转发、部门回复按时间倒排。
- * 一次转发、一次批量闭环涉及几条差评的并成一条（同一次发送），reviews 列出涉及的差评。
- */
+/** 实时动态的一条 */
 export interface CsActivity {
-  /** 这一条里最新那步流水的编号（列表的 key） */
   id: number;
   kind: CsEventKind;
   status: CsStatus | null;
@@ -346,14 +386,13 @@ export interface CsActivity {
   staffName: string;
   createdAt: string;
   reviews: { id: number; deptName: string; content: string }[];
-  /** 这一步发给了谁、抄送了哪位负责人（部门回复没有） */
   recipients: CsRecipient[];
 }
 
 /** 实时动态默认取几条 */
 export const CS_ACTIVITY_LIMIT = 40;
 
-/** 收件人 / 责任人候选：在职员工 */
+/** 收件人 / 责任人 / 涉及部门员工候选：在职员工 */
 export interface CsStaffOption {
   id: number;
   name: string;
@@ -366,7 +405,7 @@ export interface CsStaffOption {
 /** 批量闭环的结果 */
 export interface CsBatchResult {
   closed: number[];
-  /** 没闭环的：待评查的不能直接闭环（KF4），已经闭环的不用再闭 */
+  /** 没闭环的：已经闭环的或不存在的 */
   skipped: { id: number; reason: string }[];
 }
 

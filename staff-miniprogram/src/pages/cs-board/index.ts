@@ -266,7 +266,7 @@ Page({
         state: 'ready',
         closed: false,
         error: '',
-        hasMineDepts: mineKeys.length > 0,
+        hasMineDepts: mineKeys.length > 0 || m.pendingReplyCount > 0,
         pendingReplyCount: m.pendingReplyCount,
         unreadNoticeCount: m.unreadNoticeCount,
         stats,
