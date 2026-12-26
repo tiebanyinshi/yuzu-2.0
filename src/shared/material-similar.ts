@@ -56,3 +56,54 @@ export interface SimilarMaterial {
   specification: string;
   active: boolean;
 }
+
+/**
+ * 批量导入时认「名称和规格相同」用的写法（店主 2026-12-26「加上同名提醒」，ES51，docs/ERP_SUPPLY_1209.md 第 27 节）：
+ * 全角半角、大小写、空格、括号这类写法不同的算一样；夹在两个数字中间的标点留着——「2.5KG*6包」和「25KG*6包」不是同一样。
+ * 比 nameKey 严：导入一次几百行，只列确实一样的，像不像的不列
+ */
+export const sameItemKey = (s: string): string =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/(\d)\s*[x×✕]\s*(?=\d)/g, '$1*')
+    .replace(/[^\p{L}\p{N}]+/gu, (m, at: number, all: string) => (/\d/.test(all[at - 1] ?? '') && /\d/.test(all[at + m.length] ?? '') ? (m.trim()[0] ?? ' ') : ''));
+
+interface SameEntry<T> {
+  item: T;
+  spec: string;
+  full: string;
+}
+
+/**
+ * 按名称、规格找同一样东西。算相同的：名称一样、规格也一样；名称一样、有一边没写规格（写漏了还是两样，要人看）；
+ * 规格写在名称里的（「清水笋 2.5KG*6包」和名称「清水笋」规格「2.5KG*6包」）。两边规格都写了又不一样的不算。
+ */
+export class SameItemIndex<T> {
+  private readonly byName = new Map<string, SameEntry<T>[]>();
+  private readonly byFull = new Map<string, SameEntry<T>[]>();
+
+  add(name: string, specification: string, item: T): void {
+    const key = sameItemKey(name);
+    if (!key) return;
+    const e: SameEntry<T> = { item, spec: sameItemKey(specification), full: sameItemKey(`${name} ${specification}`) };
+    for (const [map, k] of [
+      [this.byName, key],
+      [this.byFull, e.full],
+    ] as const) {
+      const list = map.get(k);
+      if (list) list.push(e);
+      else map.set(k, [e]);
+    }
+  }
+
+  /** 名称、规格都一样的排前面，其余照加进来的先后；同一个 item 只出一次 */
+  find(name: string, specification: string): T[] {
+    const key = sameItemKey(name);
+    if (!key) return [];
+    const spec = sameItemKey(specification);
+    const exact = this.byFull.get(sameItemKey(`${name} ${specification}`)) ?? [];
+    const loose = (this.byName.get(key) ?? []).filter((e) => e.spec === spec || !e.spec || !spec);
+    return [...new Set([...exact, ...loose].map((e) => e.item))];
+  }
+}

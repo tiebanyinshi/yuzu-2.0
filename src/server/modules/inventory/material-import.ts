@@ -17,6 +17,8 @@
 //   · ES35：SCM 表「处理结果：待确认」、新编号还没定的行，有原物品编号的先用原物品编号导入，备注开头记「新编号待确认」（物品资料按它筛）；
 //     新编号定了以后表里填上、原物品编号不变，再导入就按原物品编号改成新编号、备注那几个字去掉；原物品编号也空着的照旧不导入；
 //   · ES36：全部覆盖同一个文件可以再写一次：页面多确认一次、带上确认时看到的最近那次导入记录（repeatOf），记第几次重写（erp_imports.repeat_no，迁移 666）。
+// 店主 2026-12-26（「加上同名提醒」，ES51，同上第 27 节）：要新建的行名称和规格与已有物料、或表里前面一行相同的，逐行选是不是同一样，
+//   没选完不写（material-import-same.ts）；选了是同一样的不新建——追加时原物料不改，全部覆盖时原物料按这一行更新、改成表里的编码。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -37,9 +39,12 @@ import {
   type MaterialImportPreview,
   type MaterialImportQuote,
   type MaterialImportResult,
+  type MaterialImportSameName,
+  type MaterialImportSamePick,
   type Material,
 } from '@shared/inventory';
 import { isIssuedCode } from '@shared/material-categories';
+import { SIMILAR_LIMIT } from '@shared/material-similar';
 import { can } from '@shared/permissions';
 import { SHOP_SKU_STATUS_LABELS, type ShopSkuStatus } from '@shared/shop';
 import { parseYuan } from '@shared/money';
@@ -63,6 +68,7 @@ import { enabledErpModules } from '../erp';
 import { loadQuoteRefs, readQuote, type QuoteFields, type QuoteRefs } from '../shop-quote-row';
 import { categoryCodes } from './category-write';
 import { MaterialInput } from './master';
+import { matchSameNames } from './material-import-same';
 import {
   choiceProblem,
   codeChoiceNeeded,
@@ -93,6 +99,11 @@ const FileFields = sheetFile(200).extend({
     .default(null),
   /** 一并建的报价建成待审核（同点「提交」）；false 建成草稿（ES28） */
   submitQuotes: z.boolean().default(false),
+  /** 名称和规格相同的行选的是不是同一样（ES51）：same = 是哪一样的编码，null = 不是、照建；seen = 选的时候列出来的几样 */
+  sameNames: z
+    .array(z.object({ row: z.number().int().positive(), same: z.string().max(16).nullable(), seen: z.array(z.string().max(16)).max(SIMILAR_LIMIT) }))
+    .max(MATERIAL_IMPORT_MAX_ROWS)
+    .default([]),
 });
 const PICK_ONE = { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] };
 const FileInput = FileFields.refine(oneFile, PICK_ONE);
@@ -156,7 +167,9 @@ interface QuoteReady {
 type Ready = { row: number; code: string; name: string; input: z.infer<typeof MaterialInput> };
 /** perInventoryUnit：参考价是按库存单位写的（SCM 表的年采购单价），写入时按换算折成每个采购单位的价 */
 type Upd = { row: number; id: number; code: string; name: string; from: string | null; patch: Patch; perInventoryUnit: boolean };
-type Existing = Pick<Material, 'id' | 'code' | 'name' | 'active' | 'inventoryUnit' | 'decimals' | 'hasMoves' | 'barcode' | 'stockMilli' | 'tracked' | 'note'> & { formerCodes: string[] };
+type Existing = Pick<Material, 'id' | 'code' | 'name' | 'specification' | 'active' | 'inventoryUnit' | 'decimals' | 'hasMoves' | 'barcode' | 'stockMilli' | 'tracked' | 'note'> & {
+  formerCodes: string[];
+};
 interface Plan {
   sheet: Sheet;
   format: 'scm' | 'plain';
@@ -170,6 +183,9 @@ interface Plan {
   failed: MaterialImportIssue[];
   warnings: MaterialImportIssue[];
   oldMatches: MaterialImportOldMatch[];
+  /** 名称和规格相同、问是不是同一样的行（ES51）；staleSame：选了是同一样、现在已经对不上的行 */
+  sameNames: MaterialImportSameName[];
+  staleSame: number[];
   /** 这次读到的全部已有物料（写入时核对是不是都锁住了） */
   seenIds: number[];
   /** 表里带了报价几列；quotes 是一并建的报价（ES28） */
@@ -324,13 +340,14 @@ function validate(l: Line, scm: boolean, target: Existing | null) {
 const dropPendingNote = (note: string) => note.slice(PENDING_CODE_NOTE.length).replace(/^[；;，,\s]+/, '');
 
 const loadExisting = (db: Db) => db<Existing[]>`
-  SELECT m.id, m.code, m.name, m.active, m.inventory_unit, m.decimals,
+  SELECT m.id, m.code, m.name, m.specification, m.active, m.inventory_unit, m.decimals,
          (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves,
          m.barcode, m.stock_milli, m.tracked, m.note, m.former_codes
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
-async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: MaterialCodeChoice | null }, mode: MaterialImportMode, overwriteOld: boolean, ctx: PlanCtx): Promise<Plan> {
+type PlanInput = { csv?: string; xlsxBase64?: string; columns?: MaterialCodeChoice | null; sameNames: MaterialImportSamePick[] };
+async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld: boolean, ctx: PlanCtx): Promise<Plan> {
   const sheet = readMaterialSheet(f);
   if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里只有表头，没有要导入的行');
   if (sheet.rows.length > MATERIAL_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一份文件最多 ${MATERIAL_IMPORT_MAX_ROWS} 行，请分批导入`);
@@ -341,7 +358,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     if (why) throw unprocessable('CODE_COLUMN_INVALID', why);
   }
   const choice = f.columns ?? (codeChoiceNeeded(cols) ? null : suggestedChoice(cols));
-  const empty = { ready: [], updates: [], deactivate: [], skipped: [], failed: [], warnings: [], oldMatches: [], seenIds: [], quoteMode: false, quotes: [] };
+  const empty = { ready: [], updates: [], deactivate: [], skipped: [], failed: [], warnings: [], oldMatches: [], sameNames: [], staleSame: [], seenIds: [], quoteMode: false, quotes: [] };
   if (!choice && codeChoiceNeeded(cols)) return { sheet, format: materialFormat(sheet.header).kind, codeColumns: cols, codeChoice: null, ...empty };
   const fmt = materialFormat(sheet.header, choice);
   const scm = fmt.kind === 'scm';
@@ -385,6 +402,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
   }
   /** 追加时编码已有的行：物料不动（ES28 起这一行的报价照建，挂在已有的物料上） */
   const hits = new Map<Line, Existing>();
+  /** 追加时原编码已有、没勾覆盖的行 → 是哪一样（只给同名那一步认） */
+  const keptOld = new Map<Line, Existing>();
   const live = lines.filter((l) => {
     const hit = byAnyCode(l.code);
     const old = byAnyCode(l.oldCode);
@@ -396,6 +415,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
       oldMatches.push({ row: l.row, code: l.code, name: l.name, from: old.code, fromName: old.name });
       if (!overwriteOld) {
         skipped.push({ row: l.row, code: l.code, message: `原物品编号 ${l.oldCode} 已有物料「${old.name}」，跳过（要覆盖请在预览里勾「覆盖原编号的物料」）` });
+        keptOld.set(l, old);
         return false;
       }
     }
@@ -430,7 +450,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     }
   }
   // 追加：原编号的物料已经被前面一行对上了的，这一行跳过（不另建一个新编码的同一样东西）
-  const live2 =
+  const unmatched =
     mode === 'append'
       ? live.filter((l) => {
           const old = byAnyCode(l.oldCode);
@@ -439,6 +459,17 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
           return false;
         })
       : live;
+  // 要新建的行里名称和规格与已有的（或表里前面一行）相同的：照选的走，没选的等着（ES51）
+  const same = matchSameNames({
+    mode,
+    existing,
+    landed: new Map([...keptOld, ...hits, ...target]),
+    fresh: unmatched.filter((l) => !target.has(l) && !l.problems.length && !formerOwner.has(l.code)),
+    claimed,
+    picks: f.sameNames,
+  });
+  for (const [l, m] of same.adopts) target.set(l, m);
+  const live2 = unmatched.filter((l) => !same.stays.has(l) && !same.joins.has(l));
   // 报价（ES28）：按行的先后核对（同一样物品同一家供应商在表里重复的，后面那一行有问题）；挂在哪一样物料上——
   // 编码已有、不动的那一样，按表更新的那一样，或这次新建的（写入时按编码找回）
   const quoteRes = new Map<Line, QuoteCheck>();
@@ -448,10 +479,15 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
       if (!l.quoteCell) continue;
       const hit = hits.get(l);
       const t = target.get(l);
+      const stay = same.stays.get(l);
+      const lead = same.joins.get(l);
       // 按表更新的会重新启用，只看是不是库存物料；不动的那一样还要在用
-      if (hit) quoteRes.set(l, quoteOf(l, { id: hit.id, name: hit.name, active: hit.active, tracked: hit.tracked }));
-      else if (t) quoteRes.set(l, quoteOf(l, { id: t.id, name: t.name, active: true, tracked: t.tracked }));
-      else if (fresh.has(l)) quoteRes.set(l, quoteOf(l, { id: null, name: l.name, active: true, tracked: true }));
+      if (hit) quoteRes.set(l, quoteOf(l, { ...hit, code: l.code }));
+      else if (t) quoteRes.set(l, quoteOf(l, { ...t, code: l.code, active: true }));
+      // 选了是同一样的：报价挂在那一样上，编码也用它的（ES51）
+      else if (stay) quoteRes.set(l, quoteOf(l, { ...stay, active: stay.active || claimed.has(stay.id) }));
+      else if (lead) quoteRes.set(l, quoteOf(l, { id: null, code: lead.code, name: lead.name, active: true, tracked: true }));
+      else if (fresh.has(l)) quoteRes.set(l, quoteOf(l, { id: null, code: l.code, name: l.name, active: true, tracked: true }));
     }
   }
   const quotes: QuoteReady[] = [];
@@ -471,13 +507,20 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
       quotes.push(qr.ready);
     } else skipped.push({ row: l.row, code: l.code, message: `编码 ${l.code} 已有物料${nowIs(l.code, hit)}，跳过（${SKIP_HINT}）` });
   }
+  for (const [l, m] of same.stays) {
+    const what = `和已有的 ${m.code}「${m.name}」${m.active ? '' : '（已停用）'}选了是同一样`;
+    keepQuote(l, what, quoteRes.get(l), { skipped, failed, warnings, quotes });
+  }
   for (const l of live2) {
     const t = target.get(l) ?? null;
+    /** 还没选是不是同一样的：条形码和对上的那一样相同的不算问题，选了「不是」再说 */
+    const waiting = same.waiting.get(l);
+    const lead = waiting && same.asks.get(l)!.matches.find((m) => !m.existing);
     const former = l.code ? formerOwner.get(l.code) : undefined;
     if (former && former.id !== t?.id) l.problems.push(`编码 ${l.code} 是「${former.name}」（现在是 ${former.code}）换编码之前用过的，不能再给别的物品`);
     const bc = l.patch.barcode;
-    if (bc && barcodeOwner.has(bc) && barcodeOwner.get(bc) !== t?.id) l.problems.push(`条形码 ${bc} 已用在别的物料上`);
-    else if (bc && seenBarcodes.has(bc)) l.problems.push(`条形码 ${bc} 与第 ${seenBarcodes.get(bc)} 行重复`);
+    if (bc && barcodeOwner.has(bc) && barcodeOwner.get(bc) !== t?.id && !waiting?.some((m) => m.id === barcodeOwner.get(bc))) l.problems.push(`条形码 ${bc} 已用在别的物料上`);
+    else if (bc && seenBarcodes.has(bc) && seenBarcodes.get(bc) !== lead?.row) l.problems.push(`条形码 ${bc} 与第 ${seenBarcodes.get(bc)} 行重复`);
     if (bc) seenBarcodes.set(bc, l.row);
     if (t) {
       const fileUnit = l.patch.inventoryUnit;
@@ -508,10 +551,18 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     for (const message of l.warnings) warnings.push({ row: l.row, code: l.code, message });
     if (l.problems.length || !input) {
       // 有问题的行：全部覆盖时它对得上的原物料保留不动、不停用
-      const keep = byAnyCode(l.code) ?? byAnyCode(l.oldCode) ?? null;
+      const keep = byAnyCode(l.code) ?? byAnyCode(l.oldCode) ?? t;
       if (keep && mode === 'replace') protectedIds.add(keep.id);
       const kept = keep && mode === 'replace' ? `（原物料 ${keep.code}「${keep.name}」保留不动）` : '';
       failed.push({ row: l.row, code: l.code, name: l.name, message: l.problems.join('；') + kept });
+      // 没选的行自己有问题：不用选了，改好表再导；对上的那几样可能就是它，全部覆盖时也不停用
+      if (waiting) same.asks.delete(l);
+      for (const m of waiting ?? []) protectedIds.add(m.id);
+      continue;
+    }
+    if (waiting) {
+      // 还没选：不新建，对上的那几样全部覆盖时也先不算停用
+      for (const m of waiting) protectedIds.add(m.id);
       continue;
     }
     if (qr?.ready) quotes.push(qr.ready);
@@ -519,12 +570,19 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
       const code = codeFor(t, l.code);
       // 早就换成八位新编码的，不再记「新编号待确认」
       if (l.pendingCode && code !== l.code) l.patch.note = dropPendingNote(l.patch.note ?? '') || null;
+      if (same.adopts.has(l) && code !== l.code) warnings.push({ row: l.row, code: l.code, message: `按你选的更新 ${code}「${t.name}」；它的编码已经发过，不改成表里的 ${l.code}` });
       updates.push({ row: l.row, id: t.id, code, name: l.name, from: code === t.code ? null : t.code, patch: l.patch, perInventoryUnit: scm });
     } else {
       // 参考价按采购单位记：SCM 表的单价是每个库存单位的，表里另写了换算的折成每个采购单位的价（四舍五入到分，只用整数算）
       if (scm && input.refPriceCents !== null && input.purchaseFactorMilli !== 1000) input.refPriceCents = Math.floor((input.refPriceCents * input.purchaseFactorMilli + 500) / 1000);
       ready.push({ row: l.row, code: l.code, name: l.name, input });
     }
+  }
+  // 选了和表里前面一行是同一样的：不新建；前面那一行有问题没导入的，这一行也不导入
+  const badRows = new Set(failed.map((x) => x.row));
+  for (const [l, lead] of same.joins) {
+    if (badRows.has(lead.row)) failed.push({ row: l.row, code: l.code, name: l.name, message: `选了和第 ${lead.row} 行是同一样，第 ${lead.row} 行有问题没导入，这一行也不导入` });
+    else keepQuote(l, `和表里第 ${lead.row} 行「${lead.name}」选了是同一样`, quoteRes.get(l), { skipped, failed, warnings, quotes });
   }
   // 表里没有的停用（对上了、但那一行有问题的不更新也不停用，claimed 里已经算上）
   const deactivate = mode === 'replace' ? existing.filter((m) => m.active && !claimed.has(m.id) && !protectedIds.has(m.id)) : [];
@@ -541,10 +599,20 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     failed: failed.sort(byRow),
     warnings: warnings.sort(byRow),
     oldMatches,
+    sameNames: [...same.asks.values()].sort(byRow),
+    staleSame: same.stale,
     seenIds: existing.map((m) => m.id),
     quoteMode,
     quotes: quotes.sort(byRow),
   };
+}
+
+/** 选了是同一样、不新建的一行（ES51）：物品不动；这一行带了报价的照建，报价有问题的记成有问题 */
+function keepQuote(l: Line, what: string, qr: QuoteCheck | undefined, out: Pick<Plan, 'skipped' | 'failed' | 'warnings' | 'quotes'>) {
+  for (const message of qr?.warnings ?? []) out.warnings.push({ row: l.row, code: l.code, message });
+  if (qr?.problems.length) return out.failed.push({ row: l.row, code: l.code, name: l.name, message: `${what}，不新建；${qr.problems.join('；')}` });
+  if (qr?.ready) out.quotes.push(qr.ready);
+  return out.skipped.push({ row: l.row, code: l.code, message: `${what}，不新建${qr?.ready ? '；这一行的报价照建' : ''}` });
 }
 
 /** 一行报价的核对结果：problems 有内容的整行不导；ready 为 null 的不建报价（没问题时是这家已有这样物品的报价） */
@@ -556,7 +624,7 @@ interface QuoteCheck {
 
 /**
  * 报价的核对（ES28）：读一次供应商、门店、已有的报价，返回逐行核对的函数（按行的先后调，表里重复的后面那一行有问题）。
- * m 是这一行的报价挂的物料：id 为 null 的是这次新建的
+ * m 是这一行的报价挂的物料：id 为 null 的是这次新建的；code 是报价编码的前半截
  */
 async function quoteChecker(db: Db, today: string) {
   const refs: QuoteRefs = await loadQuoteRefs(db);
@@ -564,14 +632,15 @@ async function quoteChecker(db: Db, today: string) {
   const skuCodes = new Set(skus.map((k) => k.skuCode));
   const skuOf = new Map(skus.map((k) => [`${Number(k.materialId)}|${Number(k.supplierId)}`, k]));
   const seen = new Map<string, number>();
-  return (l: Line, m: { id: number | null; name: string; active: boolean; tracked: boolean }): QuoteCheck => {
+  return (l: Line, m: { id: number | null; code: string; name: string; active: boolean; tracked: boolean }): QuoteCheck => {
     const q = readQuote(l.quoteCell!, refs, today);
     const problems = q.problems.map((x) => `报价：${x}`);
     const warnings = q.warnings.map((x) => `报价：${x}`);
     if (!q.quote) return { problems, warnings, ready: null };
     const sup = q.quote.supplier;
     if (!m.active || !m.tracked) problems.push(`报价：物料「${m.name}」已停用或不是库存物料，不能挂报价`);
-    const key = `${l.code}|${sup.id}`;
+    // 同一样已有物料可能由两行对上（旧编码、选了是同一样）：按物料认，不按表里的编码认
+    const key = `${m.id ?? `new:${m.code}`}|${sup.id}`;
     const first = seen.get(key);
     if (first !== undefined) problems.push(`报价：与第 ${first} 行是同一样物品、同一家供应商`);
     else seen.set(key, l.row);
@@ -580,11 +649,11 @@ async function quoteChecker(db: Db, today: string) {
       warnings.push(`「${sup.name}」已有这样物品的报价 ${had.skuCode}（${SHOP_SKU_STATUS_LABELS[had.status]}），不重复建；改价请到「供应商报价」里改`);
       return { problems, warnings, ready: null };
     }
-    const skuCode = `${l.code}-${sup.code}`;
+    const skuCode = `${m.code}-${sup.code}`;
     if (skuCode.length > 40) problems.push(`报价：报价编码 ${skuCode} 超过 40 个字（物品编码加供应商编码太长）`);
     else if (skuCodes.has(skuCode)) problems.push(`报价：报价编码 ${skuCode} 已被别的报价用了`);
     if (problems.length) return { problems, warnings, ready: null };
-    return { problems, warnings, ready: { row: l.row, code: l.code, materialId: m.id, materialName: m.name, skuCode, f: q.quote } };
+    return { problems, warnings, ready: { row: l.row, code: m.code, materialId: m.id, materialName: m.name, skuCode, f: q.quote } };
   };
 }
 
@@ -630,6 +699,7 @@ export async function previewMaterialImport(deps: Deps, raw: unknown, actor: Act
     warnings: p.warnings,
     oldMatches: p.oldMatches,
     overwriteOld: f.mode === 'append' && f.overwriteOld,
+    sameNames: p.sameNames,
     codeColumns: p.codeColumns,
     codeChoice: p.codeChoice,
     needsCodeChoice: p.codeChoice === null,
@@ -789,6 +859,16 @@ async function updateRows(tx: Tx, rows: Upd[]) {
     WHERE m.id = x.id`;
 }
 
+/** 名称和规格相同的行都要选过（ES51）；预览以后对不上了的（那一样改了名、别人刚建了同名的）请重新预览再选 */
+function assertSamePicked(p: Plan) {
+  const left = p.sameNames.filter((x) => !x.decided);
+  if (left.length) {
+    const rows = left.slice(0, 5).map((x) => `第 ${x.row} 行「${x.name}」`);
+    throw unprocessable('CHOICE_REQUIRED', `有 ${left.length} 行名称和规格与已有的相同（${rows.join('、')}${left.length > 5 ? ' 等' : ''}），还没选是不是同一样：请重新预览，选好再写入`);
+  }
+  if (p.staleSame.length) throw conflict('IMPORT_STALE', `预览以后物品资料有改动，第 ${p.staleSame.slice(0, 5).join('、')} 行选的「同一样」对不上了：请重新预览、重新选`);
+}
+
 /**
  * 写入：整份在一个事务里；同一个文件同一种方式只写一次（重复提交得到原来那次的结果）。
  * 全部覆盖例外（ES36）：页面多确认一次、带上确认时看到的最近那次（repeatOf），同一个文件可以再写，记第几次重写
@@ -796,7 +876,8 @@ async function updateRows(tx: Tx, rows: Upd[]) {
 export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: MaterialImportResult; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
   const mode = f.mode;
-  const requestHash = hashRequest({ ...f, clientKey: undefined, kind: KIND[mode] });
+  // 没有同名要选的不进摘要：这一版之前记下、结果待确认的原请求照旧对得上
+  const requestHash = hashRequest({ ...f, clientKey: undefined, sameNames: f.sameNames.length ? f.sameNames : undefined, kind: KIND[mode] });
   const ctx = await planCtx(deps, actor);
   const r = await withTx(deps.sql, async (tx) => {
     const op = { key: f.clientKey, type: 'erp_import', requestHash, staffId: actor.id } as const;
@@ -804,6 +885,8 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
     if (seen !== null) return { id: seen, replayed: true };
     const first = readMaterialSheet(f);
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${KIND[mode]}:${first.sha256}`}, 0))`;
+    // 物料导入一份一份来：两份表同时导、各有一样同名的，后一份在锁里看得到前一份刚建的，会停下来问（ES51）
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended('erp_import:materials', 0))`;
     const keep = (importId: number) => saveErpOp(tx, op, importId);
     const dup = await duplicateOf(tx, first.sha256, mode);
     let repeatNo = 0;
@@ -835,6 +918,7 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
       p = await plan(tx, f, mode, f.overwriteOld, ctx);
     }
     if (!p.codeChoice) throw unprocessable('CODE_COLUMN_REQUIRED', '表里有两列以上像编码，请在预览里选哪一列当 SKU 编码');
+    assertSamePicked(p);
     if (!p.ready.length && !p.updates.length && !p.quotes.length) {
       throw unprocessable('IMPORT_NOTHING', `没有能导入的物料${p.quoteMode ? '和报价' : ''}：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, {
         skipped: p.skipped,
@@ -883,6 +967,8 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
         deactivated: result.deactivated!.length,
         skipped: result.skipped.length,
         failed: result.failed.length,
+        // 名称和规格相同的：选了几行是同一样、几行照建（ES51）
+        ...(p.sameNames.length ? { sameItem: p.sameNames.filter((x) => x.same !== null).length, sameNameKept: p.sameNames.filter((x) => x.same === null).length } : {}),
         quotes: quoted.ids.length,
         quoteSkuIds: quoted.ids,
         quoteSubmitted: f.submitQuotes,
