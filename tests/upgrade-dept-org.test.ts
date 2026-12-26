@@ -58,9 +58,9 @@ test('迁移 1145、1146 · 部门档案跟着组织架构', async ({ step }) =>
   });
   await step('旧部门：空着的停用、人换到自己岗位的部门；有货的、还有人没处换的留着；库存不动', async () => {
     const state = Object.fromEntries((await sql<{ name: string; active: boolean }[]>`SELECT name, active FROM departments WHERE org_key IS NULL`).map((d) => [d.name, d.active]));
-    // 员工食堂是后面的迁移 1151 补的单独小仓
-    expect(state).toEqual({ 浴区: false, 保洁: false, 前台: false, 餐饮: false, 水吧: true, SPA: true, 员工食堂: true });
-    expect(await homes()).toMatchObject({ u_male: '男宾部', u_bar: '水吧', u_nopos: 'SPA', u_unset: '前厅部', u_lead: '前厅部', u_pres: null });
+    // 员工食堂是后面的迁移 1151 补的单独小仓；停用了又从来没用过的 4 个、改成康美部的 SPA 是 1152 收掉的
+    expect(state).toEqual({ 水吧: true, 员工食堂: true });
+    expect(await homes()).toMatchObject({ u_male: '男宾部', u_bar: '水吧', u_nopos: '康美部', u_unset: '前厅部', u_lead: '前厅部', u_pres: null });
     expect(await sql`SELECT warehouse_id, material_id, stock_milli FROM warehouse_stock`).toEqual(stockBefore);
     const open = await sql`SELECT conname FROM pg_constraint WHERE conrelid = 'departments'::regclass AND NOT convalidated`;
     expect(open).toEqual([]);

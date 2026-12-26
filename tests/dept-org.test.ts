@@ -45,10 +45,16 @@ async function stockInto(departmentId: number, code: string) {
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return m.body.id as number;
 }
+/** 不在组织架构里的单独小仓（以前的旧部门就是这样的） */
+async function single(name: string) {
+  const r = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/departments', { name });
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  return (r.body as Department[]).find((d) => d.name === name)!.id;
+}
 const emptyDept = (deptId: number) => ctx.sql`UPDATE warehouse_stock SET stock_milli = 0 WHERE warehouse_id = (SELECT id FROM warehouses WHERE department_id = ${deptId})`;
 
 test('组织架构里有几个部门，就有几个部门小仓', async ({ step }) => {
-  await step('公司以外每个部门一个，名称、顺序一样；系统自带的浴区、SPA 等 6 个没用过，停用了', async () => {
+  await step('公司以外每个部门一个，名称、顺序一样；系统自带的浴区、SPA 等 6 个没用过，删掉了', async () => {
     const all = await depts();
     const orgs = (await org()).filter((d) => d.key !== 'company');
     expect(orgs.length).toBeGreaterThanOrEqual(17);
@@ -57,12 +63,7 @@ test('组织架构里有几个部门，就有几个部门小仓', async ({ step 
       expect(d, o.name).toMatchObject({ name: o.name, active: true });
       expect((await wh(d!.id))!.name).toBe(`${o.name}小仓`);
     }
-    expect(
-      all
-        .filter((d) => !d.active)
-        .map((d) => d.name)
-        .sort(),
-    ).toEqual(['SPA', '保洁', '前台', '水吧', '浴区', '餐饮']);
+    expect(all.filter((d) => !d.active)).toEqual([]);
     // 员工食堂是单独的小仓（docs/DEPT_ORG.md 第 6 节），别的都在组织架构里
     expect(all.filter((d) => d.active && d.orgKey === null)).toMatchObject([{ name: '员工食堂', canteen: true }]);
     expect(all.filter((d) => d.canteen)).toHaveLength(1);
@@ -93,10 +94,11 @@ test('组织架构里新建、改名、删除，部门档案和小仓跟着', as
     expect(await named('汤池部')).toMatchObject({ id });
   });
   await step('改成的名字被不在组织架构里的旧部门占着：旧的让开，加「旧」和编号，单据还挂在它上面', async () => {
+    await single('水吧');
     const old = (await named('水吧'))!;
     expect((await renameOrg(key, '水吧')).status).toBe(200);
     expect(await named('水吧')).toMatchObject({ id, active: true });
-    expect((await depts()).find((d) => d.id === old.id)).toMatchObject({ name: `水吧（旧${old.id}）`, active: false });
+    expect((await depts()).find((d) => d.id === old.id)).toMatchObject({ name: `水吧（旧${old.id}）`, active: true });
     expect((await renameOrg(key, '汤池部')).status).toBe(200);
   });
   await step('部门档案里不能改对上的部门的名称，也改不了顺序；主管、停用照旧', async () => {
@@ -189,5 +191,72 @@ test('停用不在组织架构里的部门', async ({ step }) => {
     expect((await stop()).status).toBe(200);
     expect(await homeOf(a)).toBe((await named('男宾部'))!.id);
     expect(await homeOf(b)).toBe(id);
+  });
+});
+
+test('旧部门：名字起错的归到真正的部门，从来没用过的删掉（docs/DEPT_ORG.md 第 7 节）', async ({ step }) => {
+  const take = (id: number, intoId: number, cookie = ctx.owner) => api(ctx.app, cookie, 'POST', `/api/inventory/departments/${id}/take`, { intoId });
+  const drop = (id: number, cookie = ctx.owner) => api(ctx.app, cookie, 'POST', `/api/inventory/departments/${id}/delete`, {});
+  const facts = async (id: number) => ({
+    stock: await ctx.sql`SELECT s.warehouse_id, s.material_id, s.stock_milli FROM warehouse_stock s JOIN warehouses w ON w.id = s.warehouse_id WHERE w.department_id = ${id} ORDER BY 1, 2`,
+    docs: await ctx.sql`SELECT id, doc_no, status, warehouse_id FROM inv_docs WHERE department_id = ${id} ORDER BY id`,
+  });
+  await step('归过去：还是原来那一行，换上新名称；库存、单据一行不动，两边的人都在；新建的那一行没有了', async () => {
+    const old = await single('理疗小仓');
+    const fresh = (await named('外联部'))!;
+    await stockInto(old, 'DO-3');
+    const a = await hire('do_j', { position: 'male.staff', departmentId: old });
+    const b = await hire('do_k', { position: 'outreach.staff' });
+    expect(await homeOf(b)).toBe(fresh.id);
+    const before = await facts(old);
+    expect(before.stock).toHaveLength(1);
+    const r = await take(old, fresh.id);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await named('外联部')).toMatchObject({ id: old, active: true, orgKey: 'outreach', sortOrder: fresh.sortOrder });
+    expect(await named('理疗小仓')).toBeUndefined();
+    expect((await depts()).some((d) => d.id === fresh.id)).toBe(false);
+    expect((await wh(old))!.name).toBe('外联部小仓');
+    expect(await facts(old)).toEqual(before);
+    expect([await homeOf(a), await homeOf(b)]).toEqual([old, old]);
+    // 回答丢了再点一次：说清楚已经归过了，不会动到别的
+    expect((await take(old, fresh.id)).body.error.code).toBe('DEPT_IN_ORG');
+    // 以后组织架构改名照样跟着
+    expect((await renameOrg('outreach', '外联合作部')).status).toBe(200);
+    expect(await named('外联合作部')).toMatchObject({ id: old });
+    expect((await renameOrg('outreach', '外联部')).status).toBe(200);
+  });
+  await step('那个部门自己也用过：拦下，两边都不动', async () => {
+    const old = await single('重名小仓');
+    await stockInto(old, 'DO-4');
+    const target = (await named('外联部'))!;
+    const before = [await facts(old), await facts(target.id), await homeOf((await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'do_k'`)[0]!.id)];
+    const r = await take(old, target.id);
+    expect(r.body.error).toMatchObject({ code: 'DEPT_TARGET_USED', message: expect.stringContaining('先把「重名小仓」剩下的货退库') });
+    expect([await facts(old), await facts(target.id), await homeOf((await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'do_k'`)[0]!.id)]).toEqual(before);
+    // 用过的也删不掉
+    expect((await drop(old)).body.error.code).toBe('DEPT_USED');
+    expect(await named('重名小仓')).toMatchObject({ id: old, active: true });
+  });
+  await step('没用过的删掉，用着它的人先换到自己岗位的部门；没地方换的删不掉', async () => {
+    const id = await single('多余小仓');
+    const a = await hire('do_l', { position: 'male.staff', departmentId: id });
+    expect((await drop(id)).status).toBe(200);
+    expect(await named('多余小仓')).toBeUndefined();
+    expect(await homeOf(a)).toBe((await named('男宾部'))!.id);
+    expect((await drop(id)).status).toBe(404);
+    const kept = await single('还有人的');
+    await createStaff(ctx.sql, { username: 'do_m', displayName: '没岗位二', role: 'backoffice', duties: ['request'], departmentId: kept, password: PASSWORD, mustChangePassword: false });
+    expect((await drop(kept)).body.error.code).toBe('DEPT_USED');
+  });
+  await step('组织架构里的、员工食堂不能归、不能删；归到的要在组织架构里；没有维护档案权限的不行', async () => {
+    const [male, canteen, eng] = [(await named('男宾部'))!.id, (await named('员工食堂'))!.id, (await named('工程部'))!.id];
+    expect((await drop(male)).body.error.code).toBe('DEPT_IN_ORG');
+    expect((await take(canteen, eng)).body.error.code).toBe('DEPT_CANTEEN');
+    expect((await drop(canteen)).body.error.code).toBe('DEPT_CANTEEN');
+    const id = await single('待归小仓');
+    expect((await take(id, canteen)).body.error.code).toBe('DEPT_TARGET_INVALID');
+    expect((await take(id, id)).body.error.code).toBe('DEPT_TARGET_INVALID');
+    const clerk = await login(ctx.app, 'do_lead');
+    expect([(await take(id, eng, clerk)).status, (await drop(id, clerk)).status]).toEqual([403, 403]);
   });
 });
