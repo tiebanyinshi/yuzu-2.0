@@ -26,3 +26,10 @@ it('写在名称末尾的品名才是它本身；没把握的不猜', () => {
   expect(guessCategoryCode('酱油碟', '')).not.toBe('0109');
   expect(guessCategoryCode('说不清的东西', '杂项')).toBeNull();
 });
+
+it('品名在末尾就认得出，前面带的编码、批次不影响；浏览器用例的随机码照这样放', () => {
+  for (const code of ['a64f11', 'bb36db', '1c2e3f', '000000', 'ffffff', 'fa4a4b']) {
+    expect(guessCategoryCode(`${code}验收牛肉`, '')).toBe('0103');
+    expect(guessCategoryCode(`${code}验收浴巾`, '')).not.toMatch(/^01/);
+  }
+});
