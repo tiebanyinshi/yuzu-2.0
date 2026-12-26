@@ -447,6 +447,19 @@ export function InventoryRules() {
           </span>
         </span>
       </label>
+      <p className="mt-5 mb-2 text-[13px] font-bold text-ink-2">旧货入库（临时）</p>
+      <label
+        className={cn('flex cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2.5', draft.oldStock ? 'border-pine bg-pine-tint' : 'border-line-strong bg-card')}
+        data-testid="inv-old-stock-switch"
+      >
+        <input type="checkbox" checked={draft.oldStock} onChange={(e) => setDraft({ ...draft, oldStock: e.target.checked })} className="mt-0.5 size-4 accent-[var(--color-pine)]" />
+        <span className="text-[13.5px]">
+          <span className="font-semibold">开着「旧货入库」</span>
+          <span className="block text-[12.5px] text-ink-3">
+            库管把仓库原有的货按现有数量录进来，没建档的自动建，确认就生效。正式营业那天去掉勾再保存：入口隐藏、不能再录，已经录好的库存都在，没补齐的资料照样能补。
+          </span>
+        </span>
+      </label>
       <p className="mt-5 mb-2 text-[13px] font-bold text-ink-2">需要负责人确认的单据</p>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {(Object.keys(APPROVAL_RULE_LABELS) as (keyof ApprovalRules)[]).map((k) => (

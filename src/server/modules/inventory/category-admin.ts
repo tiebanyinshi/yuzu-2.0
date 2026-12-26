@@ -28,7 +28,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { listMaterialCategories } from './categories';
-import { guessCategoryCode } from './category-guess';
+import { guessCategoryCode } from '@shared/category-guess';
 import { categoryWorkbook, planCategoryImport } from './category-import';
 import { categoryCodes, categoryTextProblem, inactiveCategory, keepKey, lockCategories, nextMaterialCodes, replayOf, syncCategoryText } from './category-write';
 

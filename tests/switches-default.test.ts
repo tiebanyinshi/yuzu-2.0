@@ -34,6 +34,8 @@ test('功能开关都默认开（8.0.20）', async ({ step }) => {
     expect((await loadSettings(ctx.sql)).wecomWeeklyPush).toBe(true);
     // 库管入库（8.1.9，KR6）、签赠（8.1.9，SZ8）
     expect((await loadInventorySettings(ctx.sql)).directReceipt).toBe(true);
+    // 旧货入库的临时入口（2026-12-26，docs/OLD_STOCK.md，OS3）：开着，正式营业那天由店主关
+    expect((await loadInventorySettings(ctx.sql)).oldStock).toBe(true);
     expect((await loadGiftRules(ctx.sql)).enabled).toBe(true);
     // 提需核库（8.1.10，CK12）
     expect((await loadPurchaseRules(ctx.sql)).stockCheckEnabled).toBe(true);

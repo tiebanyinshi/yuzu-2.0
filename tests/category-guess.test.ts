@@ -2,13 +2,13 @@
 // 拦的是：词表里写了分类表没有的编码；名称里带着别的品名时分错（酱油碟是碟，不是酱油）；没把握的硬猜一个。
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { guessCategoryCode } from '../src/server/modules/inventory/category-guess';
+import { guessCategoryCode } from '../src/shared/category-guess';
 
 const codesIn = (path: string, re: RegExp) => new Set([...readFileSync(new URL(path, import.meta.url), 'utf8').matchAll(re)].map((m) => m[1]!));
 
 it('词表里的小类编码，内置的分类表里都有', () => {
   const known = codesIn('../src/server/migrations/1144_material_categories_v2.sql', /^ {2}\('(\d{4})'/gm);
-  const used = codesIn('../src/server/modules/inventory/category-guess.ts', /'(\d{4})'/g);
+  const used = codesIn('../src/shared/category-guess.ts', /'(\d{4})'/g);
   expect(known.size).toBe(122);
   expect([...used].filter((c) => !known.has(c))).toEqual([]);
 });

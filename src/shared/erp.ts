@@ -624,6 +624,9 @@ export const ERP_OP_TYPES = [
   // 部门资产 A 线（迁移 1099）：物品分类的增改、导入、整批归类；新增与修改 SKU（自动编号，重提不能编出两个）
   'material_category',
   'material_save',
+  // 旧货入库的临时入口、新建的并到已有物品（迁移 1090，docs/OLD_STOCK.md）
+  'old_stock',
+  'material_merge',
   // 8.1.51 商城试点（Codex 审查）：供应链 BP 记成交方案（按采购权限查回、作废）、提单人原单补资料重提（只能查回、作废自己的）
   'mall_quote',
   'mall_resubmit',
@@ -792,6 +795,8 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   shop_master: '商城主数据维护',
   material_category: '物品分类',
   material_save: 'SKU 资料',
+  old_stock: '旧货入库',
+  material_merge: '物品合并',
   mall_quote: '商城需求记成交方案',
   mall_resubmit: '商城需求补资料重提',
   request_dispatch: '补发物料',

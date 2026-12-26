@@ -50,6 +50,7 @@ import { idParam, parse } from '../lib/validate';
 import { loadExpenseRules } from './expenses';
 import { supplierLicenses } from './inventory/admission';
 import { docDateSchema } from './inventory/common';
+import { mergedMaterial } from './inventory';
 import { createMallRequest, exportMallCsv, mallRequest, pagedMall } from './mall';
 import { registerReorderRoute } from './mall-reorder';
 import { versionOf } from './mall-fix';
@@ -888,9 +889,10 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
     const { clientKey, ...v } = parse(MaterialPatchInput, req.body);
     const op = masterOp(clientKey, { op: 'material_patch', materialId, patch: v }, req.actor);
     await submitOnce(sql, op, async (tx) => {
-      const [cur] = await tx<{ id: number; category: string; categoryId: number | null; note: string; active: boolean }[]>`
-        SELECT id, category, category_id, note, active FROM materials WHERE id = ${materialId} AND tracked FOR UPDATE`;
+      const [cur] = await tx<{ id: number; name: string; category: string; categoryId: number | null; note: string; active: boolean; mergedIntoId: number | null }[]>`
+        SELECT id, name, category, category_id, note, active, merged_into_id FROM materials WHERE id = ${materialId} AND tracked FOR UPDATE`;
       if (!cur) throw notFound('库存物料不存在');
+      if (v.active && cur.mergedIntoId !== null) throw mergedMaterial(cur.name);
       if (cur.categoryId !== null && v.category !== undefined && v.category !== cur.category) throw classifiedText(1);
       await tx`
         UPDATE materials SET category = ${v.category ?? cur.category}, note = ${v.note ?? cur.note}, active = ${v.active ?? cur.active}, updated_at = now()

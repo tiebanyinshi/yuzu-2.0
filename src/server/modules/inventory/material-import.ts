@@ -169,6 +169,7 @@ type Ready = { row: number; code: string; name: string; input: z.infer<typeof Ma
 type Upd = { row: number; id: number; code: string; name: string; from: string | null; patch: Patch; perInventoryUnit: boolean };
 type Existing = Pick<Material, 'id' | 'code' | 'name' | 'specification' | 'active' | 'inventoryUnit' | 'decimals' | 'hasMoves' | 'barcode' | 'stockMilli' | 'tracked' | 'note'> & {
   formerCodes: string[];
+  mergedIntoId: number | null;
 };
 interface Plan {
   sheet: Sheet;
@@ -342,7 +343,7 @@ const dropPendingNote = (note: string) => note.slice(PENDING_CODE_NOTE.length).r
 const loadExisting = (db: Db) => db<Existing[]>`
   SELECT m.id, m.code, m.name, m.specification, m.active, m.inventory_unit, m.decimals,
          (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves,
-         m.barcode, m.stock_milli, m.tracked, m.note, m.former_codes
+         m.barcode, m.stock_milli, m.tracked, m.note, m.former_codes, m.merged_into_id
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
@@ -462,7 +463,8 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
   // 要新建的行里名称和规格与已有的（或表里前面一行）相同的：照选的走，没选的等着（ES51）
   const same = matchSameNames({
     mode,
-    existing,
+    // 已经并到别的物品的不算同名的（docs/OLD_STOCK.md 第 4 节）：它不能再启用
+    existing: existing.filter((m) => m.mergedIntoId === null),
     landed: new Map([...keptOld, ...hits, ...target]),
     fresh: unmatched.filter((l) => !target.has(l) && !l.problems.length && !formerOwner.has(l.code)),
     claimed,
@@ -523,6 +525,7 @@ async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld
     else if (bc && seenBarcodes.has(bc) && seenBarcodes.get(bc) !== lead?.row) l.problems.push(`条形码 ${bc} 与第 ${seenBarcodes.get(bc)} 行重复`);
     if (bc) seenBarcodes.set(bc, l.row);
     if (t) {
+      if (t.mergedIntoId !== null) l.problems.push(`「${t.name}」（${t.code}）已经并到别的物品了，不能再启用`);
       const fileUnit = l.patch.inventoryUnit;
       // 已有库存流水的不能改库存单位、不能减少小数位（同手工改物料，master.ts）
       if (t.hasMoves && l.patch.inventoryUnit && l.patch.inventoryUnit !== t.inventoryUnit) {

@@ -35,6 +35,9 @@ const REF_OBJECT: Partial<Record<ErpOpType, string>> = {
   // 集采导入（8.0.1）：返回那次导入；库管入库台账导入（8.1.9）同样
   request_import: 'import',
   receipt_import: 'import',
+  // 旧货入库返回那一次入库；并到已有物品返回合并记录
+  old_stock: 'import',
+  material_merge: 'merge',
   ledger_import: 'import',
   mall_sku_import: 'import',
   // OA-02 批量开通：返回那次开通
