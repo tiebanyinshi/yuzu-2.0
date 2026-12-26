@@ -243,6 +243,10 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
     ['R43', 'src/shared/labels.ts', '  return date.toISOString().slice(0, 10);', true],
     ['R43', 'src/server/migrations/901_x.sql', "  WHERE (created_at AT TIME ZONE 'Asia/Shanghai')::date = d", false],
     ['R43', 'src/server/modules/ledger.ts', '  const at = new Date().toISOString();', false],
+    // 价格、名称、上下架的读写登记：改了登记表、领域表就要逐个核对；只改用它们的页面不算
+    ['R44', 'scripts/data-consumers.config.mjs', "      'src/server/modules/dishes.ts': 'UPDATE name price',", true],
+    ['R44', 'src/client/lib/queryDomains.ts', "    ['admin', 'new-prices'],", true],
+    ['R44', 'src/client/features/admin/CatalogTab.tsx', "    invalidateDomain(qc, 'prices');", false],
   ];
   // 同一条规则的正反例一起跑，保留每行原名，按编号仍能单独复现。规则本身消失时，反例也不能误过。
   const byRule = new Map<string, typeof cases>();

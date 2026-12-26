@@ -8,6 +8,7 @@
 | 看现在做到哪、里程碑、迁移号登记 | [`ROADMAP.md`](ROADMAP.md)（第 1、7 节） |
 | 查店主定过什么、还有什么没定 | [`PENDING_DECISIONS.md`](PENDING_DECISIONS.md)（很大，按决定编号或模块名搜，不通读） |
 | 写服务端写入、迁移 | [`LOCKING.md`](LOCKING.md) · [`CONVENTIONS.md`](CONVENTIONS.md) |
+| 改价格、名称、上下架，迁走一类数据 | [`DATA_CONSUMERS.md`](DATA_CONSUMERS.md) |
 | 写页面 | [`DEVICES.md`](DEVICES.md) · [`DESIGN.md`](DESIGN.md) · [`UI_CRAFT.md`](UI_CRAFT.md) |
 | 跑起来、测、交 PR | [`DEVELOPMENT.md`](DEVELOPMENT.md) · [`COMMANDS.md`](COMMANDS.md) · [`TESTING.md`](TESTING.md) · [`VERIFICATION.md`](VERIFICATION.md) · [`REVIEW.md`](REVIEW.md) |
 | 找某个模块的设计 | 下面「模块设计与专题」，按文件名找；带版本号的是那一版动工时的设计 |
@@ -76,6 +77,7 @@
 - [`COUPONS.md`](COUPONS.md)：券与会员权益（v0.7.20，飞书需求 RQ-006 后半；定稿）
 - [`CRM_ROOM_FLOW.md`](CRM_ROOM_FLOW.md)：CRM 房态流程优化（店主 2026-12-08）
 - [`CS_REVIEWS.md`](CS_REVIEWS.md)：CRM「客服」板块 · 差评评查与部门联动（2026-12-09）
+- [`DATA_CONSUMERS.md`](DATA_CONSUMERS.md)：价格、名称、上下架：谁在写、谁在读、写完刷哪里
 - [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md)：数据字典
 - [`DB_REVIEW_V8147.md`](DB_REVIEW_V8147.md)：数据库 Schema 评估与整改（8.1.47）
 - [`DEPT_ASSETS.md`](DEPT_ASSETS.md)：部门资产：分类、位置、入库、申购、盘点、每月成本

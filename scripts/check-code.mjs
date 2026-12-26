@@ -27,6 +27,8 @@
 //      （main 4d3ecc1 的 approvals、#894 全量 CI 的 warehouses；VERIFICATION 第 6 节 2026-12-20）。
 //  12. 仓库里的 .sh（品牌资料除外）不写紧挨非 ASCII 字符的 $变量名（「$KEYSTORE。」「$VERSION_NAME（」），写成 ${变量名}：macOS 自带的
 //      bash 3.2 把多字节字符的字节当成变量名的一部分，set -u 下报 unbound variable（2026-12-20 本机打门店安卓包；VERIFICATION 第 6 节）。
+//  13–15. 价格、名称、上下架的「谁在写、谁在读、写完刷哪里」对得上登记（店主 2026-12-26；docs/DATA_CONSUMERS.md）：
+//      13 页面缓存按领域失效、14 跨模块读清单、15 迁走的数据不再读。规则在 scripts/check-data-consumers.mjs，登记表在 scripts/data-consumers.config.mjs。
 // 第 1 条顺带就是类型检查（CI 里不再单独跑一遍 npm run typecheck）：编译器没跑完——被信号终止（内存不够被系统杀掉）、
 // 退出码不是 0 却一条诊断也没有——算检查没做完，照样不过，不当成「没查出问题」。
 // 小程序线的目录与文件（scripts/check-line-scope.mjs 的 classify 认作小程序线自己的）不查，由小程序线决定什么时候接上。
@@ -38,6 +40,7 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { classify } from './check-line-scope.mjs';
+import { dataConsumerProblems } from './check-data-consumers.mjs';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 const isMpLine = (path) => classify({ status: 'M', path }).kind === 'free';
@@ -505,12 +508,18 @@ function main() {
     );
   if (terms.length) problems.push(`名词没统一 ${terms.length} 处（docs/CONVENTIONS.md「名词」）：\n  ${terms.join('\n  ')}`);
 
+  const consumers = dataConsumerProblems();
+  if (consumers.length)
+    problems.push(
+      `价格、名称、上下架的读写方、页面缓存对不上登记 ${consumers.length} 处（docs/DATA_CONSUMERS.md）：先逐个核对列出来的读取方、缓存、同步，再改 scripts/data-consumers.config.mjs：\n  ${consumers.map((c) => `${c.rel}:${c.line}  ${c.text}`).join('\n  ')}`,
+    );
+
   if (problems.length) {
     console.error(`✗ 代码整洁检查没过：\n\n${problems.join('\n\n')}`);
     process.exit(1);
   }
   console.log(
-    '✓ 代码整洁检查通过：没有没用到的导入与变量、没有不等结果的查询、类型导入写法统一、名词统一、点按热区带定位、会滚动的内容区带定位、用例换账号先离开页面、浅色字的按钮写明底色、没有自带边框的原生下拉、用例里的技师等级都还在、锁里按操作编号查到的都核对了内容、门店的日期钟点都按门店时区、shell 脚本的变量名不紧挨中文（小程序线的目录不查）',
+    '✓ 代码整洁检查通过：没有没用到的导入与变量、没有不等结果的查询、类型导入写法统一、名词统一、点按热区带定位、会滚动的内容区带定位、用例换账号先离开页面、浅色字的按钮写明底色、没有自带边框的原生下拉、用例里的技师等级都还在、锁里按操作编号查到的都核对了内容、门店的日期钟点都按门店时区、shell 脚本的变量名不紧挨中文、价格名称上下架的读写方与缓存对得上登记（小程序线的目录不查）',
   );
 }
 
