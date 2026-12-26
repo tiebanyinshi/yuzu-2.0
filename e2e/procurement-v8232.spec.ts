@@ -404,15 +404,25 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
     await expect(dialog).toHaveCount(0);
   });
 
-  test('R7 店主没有所属部门：提示说清是自己的档案，「去补齐」直达自己的档案，存好回来不用刷新', async ({ page }) => {
+  test('R7 店主没有所属部门：提示说清是自己的档案，「去补齐」直达自己的档案，存好回来不用刷新', async ({ page, playwright, baseURL }) => {
     test.setTimeout(120_000);
-    await login(page, 'linlan');
-    const me = await json<{ staff: { id: number } }>(page, 'get', '/api/auth/me');
-    const staff = await json<{ id: number; displayName: string; role: string; duties: string[]; position: string | null; departmentId: number | null }[]>(page, 'get', '/api/staff');
-    const self = staff.find((x) => x.id === me.staff.id)!;
-    const restore = { displayName: self.displayName, position: self.position, ...(self.position ? {} : { role: self.role }), duties: self.duties, departmentId: self.departmentId, active: true };
-    await json(page, 'put', `/api/staff/${self.id}`, { ...restore, departmentId: null });
+    // 用自己新建的店主账号，不用 linlan：别的用例（erp-819、purchase-ledger）给 linlan 打过备用金、没退完，
+    // 手上还有备用金的人改领料小仓会被拒（GF_HANDOVER_REQUIRED），排在它们后面跑就存不了
+    const boss = await playwright.request.newContext({ baseURL });
+    expect((await boss.post('/api/auth/login', { data: { username: 'linlan', password: PASSWORD } })).ok()).toBe(true);
+    const username = `e2eboss${Date.now().toString(36)}`;
+    const first = `E2e-${randomUUID().slice(0, 8)}`;
+    const account = { displayName: 'E2E 临时店主', role: 'owner', duties: [] };
+    const made = await boss.post('/api/staff', { data: { ...account, username, password: first } });
+    expect(made.ok(), await made.text()).toBe(true);
+    const self = (await made.json()) as { id: number };
     try {
+      const own = await playwright.request.newContext({ baseURL });
+      expect((await own.post('/api/auth/login', { data: { username, password: first } })).ok()).toBe(true);
+      const changed = await own.post('/api/auth/change-password', { data: { currentPassword: first, newPassword: PASSWORD } });
+      expect(changed.ok(), await changed.text()).toBe(true);
+      await own.dispose();
+      await login(page, username);
       await page.goto('/erp/shop/custom');
       await expect(page.getByTestId('shop-dept-hint')).toContainText('你的员工档案还没有所属部门');
       await expect(page.getByTestId('shop-route-missing-dept')).toContainText('你的员工档案还没有所属部门');
@@ -428,7 +438,9 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
       await expect(page.getByTestId('shop-dept-hint')).toHaveCount(0);
       await expect(page.locator('#shop-dept')).not.toHaveValue('');
     } finally {
-      await json(page, 'put', `/api/staff/${self.id}`, restore);
+      const stopped = await boss.put(`/api/staff/${self.id}`, { data: { ...account, active: false } });
+      expect(stopped.ok(), await stopped.text()).toBe(true);
+      await boss.dispose();
     }
   });
 
