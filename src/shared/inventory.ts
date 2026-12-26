@@ -908,6 +908,42 @@ export interface MaterialImportDeactivate {
   hasStock: boolean;
 }
 
+/**
+ * 名称和规格与已有物料（或表里前面一行）相同、编码不同的一行，逐行问是不是同一样（店主 2026-12-26「加上同名提醒」，ES51）：
+ * 是同一样的不新建（追加：原物料不改；全部覆盖：原物料按这一行更新、改成表里的编码），不是的照建。没选完不能写入
+ */
+export interface MaterialImportSameMatch {
+  code: string;
+  name: string;
+  specification: string;
+  unit: string;
+  active: boolean;
+  /** true = 物品资料里已有的；false = 这份表里前面一行（也是要新建的） */
+  existing: boolean;
+  /** 表里也对上它的那一行（没有的为 null）；existing 为 false 时就是那一行 */
+  row: number | null;
+}
+export interface MaterialImportSameName {
+  row: number;
+  code: string;
+  name: string;
+  specification: string;
+  unit: string;
+  matches: MaterialImportSameMatch[];
+  /** 选过了没有；选过的 same = 是哪一样的编码，null = 不是同一样、照建 */
+  decided: boolean;
+  same: string | null;
+}
+/** 导入的人选的：seen 是选的时候列出来的那几样的编码（之后又多了一样同名的，要重新选） */
+export interface MaterialImportSamePick {
+  row: number;
+  same: string | null;
+  seen: string[];
+}
+/** 选的还算不算数（页面与服务端同一条）：选的那一样还在列；选「不是」的，现在列出来的几样当时都看过 */
+export const samePickFits = (matches: readonly MaterialImportSameMatch[], pick: MaterialImportSamePick | undefined): pick is MaterialImportSamePick =>
+  !!pick && (pick.same === null ? matches.every((m) => pick.seen.includes(m.code)) : matches.some((m) => m.code === pick.same));
+
 /** 预览：能建的、要更新的、要停用的、要跳过的、有问题的（写入时不建、不改），以及只提醒不拦的 */
 /**
  * 编码列（店主 2026-12-10「表格的标题可能是SCM编码或者其他之类的，如表格出现多个编码，需要手动选择使用哪一个作为SKU编码」，
@@ -961,6 +997,8 @@ export interface MaterialImportPreview {
   oldMatches: MaterialImportOldMatch[];
   /** 这次预览是不是按「覆盖原编号的物料」算的 */
   overwriteOld: boolean;
+  /** 名称和规格相同、编码不同的行（ES51）；没选的不算在 ready、updates 里，选过的照选的算 */
+  sameNames: MaterialImportSameName[];
   /** 表里像编码的列（两列以上时页面上让导入的人定每一列的用途） */
   codeColumns: MaterialCodeColumn[];
   /** 这次预览按的用途（导入的人选的，或按表头猜的）；needsCodeChoice 时为 null */

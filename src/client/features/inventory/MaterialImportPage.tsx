@@ -12,6 +12,7 @@ import {
   type MaterialImportMode,
   type MaterialImportPreview,
   type MaterialImportResult,
+  type MaterialImportSamePick,
 } from '@shared/inventory';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
@@ -25,6 +26,7 @@ import { Badge, Button, ConfirmCheck, Notice, Segmented, Select } from '../../co
 import { useInvalidateInventory } from './queries';
 import { fileBody, ImportFilePicker, ImportHistory, SheetLink, useErpTableImport } from './importParts';
 import { BackTitle } from './formParts';
+import { sameLeft, SameNames } from './MaterialImportSameNames';
 
 // 物料批量导入（8.3.14 ERP V1.1 FR-04；8.3.60 认 SCM 商品分类明细等三种表、加「全部覆盖」）：下载模板 → 选方式 → 选 CSV 或 Excel → 预览（逐行校验）→ 写入。
 // 追加：编码已存在的跳过；全部覆盖：编码已有的按表更新、原物品编号对上的改成新编号、表里没有的停用（要再勾一次确认）。
@@ -33,6 +35,7 @@ import { BackTitle } from './formParts';
 // 两列以上时预览里列出来，导入的人定哪一列当 SKU 编码、哪一列记原编码或条形码；两列以上都像 SKU 编码的必须先选。
 // 店主 2026-12-11（ES28「从同一张表格导入商品和报价，即SKU物料信息导入」）：表里带供应商报价几列的，同一行一并建报价（草稿或一并提交审核）；
 // 有问题的行在写入按钮上面提醒，可以「只导入没问题的」，也可以「取消导入」。
+// 店主 2026-12-26（「加上同名提醒」，ES51）：名称和规格与已有的相同、编码不同的，预览里逐行选是不是同一样，选完自动再核对一次，没选完不能写入。
 
 const TEMPLATE_URL = '/api/inventory/material-imports/template';
 const useMaterialImports = (enabled: boolean) => useQuery({ queryKey: ['inv', 'material-imports'], queryFn: () => api.get<MaterialImportResult[]>('/api/inventory/material-imports'), enabled });
@@ -53,6 +56,8 @@ export function MaterialImportPage() {
   const [submitQuotes, setSubmitQuotes] = useState(false);
   // 同一个文件再按全部覆盖写一次（店主 2026-12-11，ES36）：多确认一次
   const [repeatConfirmed, setRepeatConfirmed] = useState(false);
+  // 名称和规格相同的行选的是不是同一样（ES51）；换了文件、方式、编码列就重新选
+  const [same, setSame] = useState<Record<number, MaterialImportSamePick>>({});
   const history = useMaterialImports(allowed);
   if (!allowed) return <Navigate to={MATERIAL_ARCHIVE_PATH} replace />;
 
@@ -60,12 +65,13 @@ export function MaterialImportPage() {
     await invalidateInventory();
     await qc.invalidateQueries({ queryKey: ['inv', 'material-imports'] });
   };
-  const body = (overwriteOld = false, cols = columns) => ({
+  const body = (overwriteOld: boolean, cols: MaterialCodeChoice | null, sameNames: MaterialImportSamePick[]) => ({
     ...fileBody(file!),
     encoding: file!.encoding,
     mode,
     overwriteOld,
     columns: cols,
+    sameNames,
   });
   // 换了方式，原来的预览不算数，要重新预览、重新确认
   const changeMode = (m: MaterialImportMode) => {
@@ -73,6 +79,7 @@ export function MaterialImportPage() {
     setPreview(null);
     setConfirmed(false);
     setRepeatConfirmed(false);
+    setSame({});
   };
 
   const choose = (f: File | undefined) => {
@@ -80,6 +87,7 @@ export function MaterialImportPage() {
     setConfirmed(false);
     setRepeatConfirmed(false);
     setColumns(null);
+    setSame({});
     return chooseFile(f);
   };
   // 取消导入（店主 2026-12-11）：这份预览不要了，文件也清掉，什么都不写
@@ -89,25 +97,33 @@ export function MaterialImportPage() {
     setConfirmed(false);
     setRepeatConfirmed(false);
     setColumns(null);
+    setSame({});
   };
-  const runPreview = (overwriteOld = false, cols = columns) => {
+  const runPreview = (overwriteOld = false, cols = columns, picks = same) => {
     setConfirmed(false);
     setRepeatConfirmed(false);
-    return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body(overwriteOld, cols)));
+    return previewWith(() => api.post<MaterialImportPreview>('/api/inventory/material-imports/preview', body(overwriteOld, cols, Object.values(picks))));
   };
   // 改了编码列的用途：照新的选择重新预览（追加时原编号覆盖的勾选跟着清掉，换了原编码列它就不算数了）
   const pickColumns = (cols: MaterialCodeChoice) => {
     setColumns(cols);
-    return runPreview(false, cols);
+    setSame({});
+    return runPreview(false, cols, {});
+  };
+  // 同名的选完了就照选的再核对一次，要建、要更新几样以核对完的为准；没选完只记在页面上
+  const pickSame = (next: Record<number, MaterialImportSamePick>) => {
+    setSame(next);
+    if (preview && sameLeft(preview.sameNames, next).length === 0) void runPreview(preview.overwriteOld, columns, next);
   };
   const replace = preview?.mode === 'replace';
   const workCount = preview ? preview.ready.length + preview.updates.length + preview.quotes.length : 0;
-  // 要写的行：新建的、按表更新的，加上物品已有、只建报价的
-  const updatedRows = new Set(preview?.updates.map((u) => u.row));
-  const workRows = preview ? preview.ready.length + preview.updates.length + preview.quotes.filter((q) => q.existingMaterial && !updatedRows.has(q.row)).length : 0;
+  // 要写的行：新建的、按表更新的，加上物品不动、只建报价的
+  const itemRows = new Set(preview && [...preview.ready, ...preview.updates].map((x) => x.row));
+  const workRows = preview ? itemRows.size + preview.quotes.filter((q) => !itemRows.has(q.row)).length : 0;
   // 写过的文件：全部覆盖多确认一次可以再写（ES36），追加照旧只写一次
   const repeatable = replace && !!preview?.duplicateOf;
-  const blocked = preview ? blockedReason(preview, { workCount, confirmed, repeatConfirmed, pending: pending.length > 0 }) : null;
+  const undecided = preview ? sameLeft(preview.sameNames, same).length : 0;
+  const blocked = preview ? blockedReason(preview, { workCount, confirmed, repeatConfirmed, pending: pending.length > 0, undecided }) : null;
 
   // 写入带新的操作编号：先把编号与原请求记在本机并读回核对，记不下就不发；结果不明的由页面上方查回、原样重新提交或作废
   const apply = async () => {
@@ -116,7 +132,11 @@ export function MaterialImportPage() {
       type: 'erp_import',
       url: '/api/inventory/material-imports',
       body: {
-        ...body(preview.overwriteOld, preview.codeChoice),
+        ...body(
+          preview.overwriteOld,
+          preview.codeChoice,
+          preview.sameNames.map((x) => ({ row: x.row, same: x.same, seen: x.matches.map((m) => m.code) })),
+        ),
         confirmReplace: confirmed,
         submitQuotes: preview.quotes.length > 0 && submitQuotes,
         repeatOf: repeatable && repeatConfirmed ? preview.duplicateOf!.id : null,
@@ -127,6 +147,8 @@ export function MaterialImportPage() {
         toast({ tone: 'success', title: r.replayed ? '这个文件之前已经这样导入过' : resultTitle(r.import), body: r.import.fileName });
         setResult(r.import);
       },
+      // 预览以后物品资料变了（刚有人建了同名的、改了名）：照现在的重新核对，列出来重新选
+      recheck: { codes: ['CHOICE_REQUIRED', 'IMPORT_STALE'], run: () => runPreview(preview.overwriteOld) },
     });
   };
 
@@ -164,8 +186,8 @@ export function MaterialImportPage() {
             </div>
             <p className="text-[12.5px] leading-relaxed text-ink-3" data-testid="material-import-mode-hint">
               {mode === 'append'
-                ? '追加：只建表里的新编码，编码已有的跳过；原物品编号已有的，预览后会问你要不要覆盖（改成新编号、按表更新），不覆盖就跳过。'
-                : '全部覆盖：只保留这次导入的物料——编码已有的按表更新，原物品编号对上的改成新编号，表里没有的物料停用（有库存流水，不能删；停用后档案里默认看不到，要用再启用）。已有出入库的物料不改库存单位。'}
+                ? '追加：只建表里的新编码，编码已有的跳过；原物品编号已有的，预览后会问你要不要覆盖（改成新编号、按表更新），不覆盖就跳过。编码不同、名称和规格与已有的相同的，会问你是不是同一样。'
+                : '全部覆盖：只保留这次导入的物料——编码已有的按表更新，原物品编号对上的改成新编号，表里没有的物料停用（有库存流水，不能删；停用后档案里默认看不到，要用再启用）。已有出入库的物料不改库存单位。编码不同、名称和规格与已有的相同的，会问你是不是同一样。'}
             </p>
             <ImportFilePicker file={file} busy={busy} onPick={choose} label="选择导入文件" csvFirst repick testId="material-import-file" />
             {preview && !preview.needsCodeChoice && (
@@ -249,6 +271,7 @@ export function MaterialImportPage() {
                 {replace && <Badge tone="ember">停用 {preview.deactivate.length}</Badge>}
                 {!replace && preview.updates.length > 0 && <Badge tone="lake">覆盖原编号 {preview.updates.length}</Badge>}
                 {preview.skipped.length > 0 && <Badge tone="lake">已存在、跳过 {preview.skipped.length}</Badge>}
+                {undecided > 0 && <Badge tone="yuzu">同名待选 {undecided}</Badge>}
                 {preview.failed.length > 0 && <Badge tone="clay">有问题 {preview.failed.length}</Badge>}
                 {preview.warnings.length > 0 && <Badge tone="yuzu">提醒 {preview.warnings.length}</Badge>}
                 {preview.quoteMode && <Badge tone="ember">一并建报价 {preview.quotes.length}</Badge>}
@@ -261,6 +284,7 @@ export function MaterialImportPage() {
                   {replace ? '全部覆盖可以再写一次：在写入按钮下面多勾一次确认。' : '同一个文件追加只写一次；要再导，改好表另存一份，或选「全部覆盖」。'}
                 </Notice>
               )}
+              {preview.sameNames.length > 0 && (!preview.duplicateOf || repeatable) && <SameNames preview={preview} picks={same} busy={busy !== null} onPick={pickSame} />}
               {preview.failed.length > 0 && <IssueList title="有问题的行（物品和报价都不写，改好后可以另存一份再导入）" tone="clay" items={preview.failed} testId="material-import-failed" />}
               {!replace && preview.oldMatches.length > 0 && (
                 <div className="space-y-2 rounded-lg border border-yuzu/50 bg-yuzu-soft/40 p-4" data-testid="material-import-old-matches">
@@ -478,11 +502,15 @@ function resultTitle(r: MaterialImportResult) {
 const issueLabel = (f: MaterialImportIssue) => f.code || f.name || '（编码、名称都空着）';
 
 /** 写入按钮为什么点不了（店主 2026-12-11 截图：按钮灰着、原因在页面下面看不到）：写在按钮下面 */
-function blockedReason(p: MaterialImportPreview, s: { workCount: number; confirmed: boolean; repeatConfirmed: boolean; pending: boolean }): string | null {
+function blockedReason(p: MaterialImportPreview, s: { workCount: number; confirmed: boolean; repeatConfirmed: boolean; pending: boolean; undecided: number }): string | null {
   if (s.pending) return '上一次导入结果待确认，请先在页面上方查回、重新提交或作废';
   if (p.needsCodeChoice) return '表里有几列像编码，先在下面选哪一列当 SKU 编码';
-  if (s.workCount === 0) return '没有要写的行（都已存在或都有问题），请看下面的明细；也可以「取消导入」';
   const dup = p.duplicateOf;
+  if (!dup || p.mode === 'replace') {
+    if (s.undecided > 0) return `有 ${s.undecided} 行和已有的同名，先在下面选是不是同一样`;
+    if (p.sameNames.some((x) => !x.decided)) return '同名的选好了，还没照选的核对：点「预览」再核对一次';
+  }
+  if (s.workCount === 0) return '没有要写的行（都已存在或都有问题），请看下面的明细；也可以「取消导入」';
   if (dup && p.mode !== 'replace') return `这个文件在 ${formatDateTime(dup.createdAt)} 由 ${dup.createdByName} 追加导入过，同一个文件追加只写一次（改好表另存一份可以再导，或选「全部覆盖」）`;
   if (dup && !s.repeatConfirmed) return `这个文件在 ${formatDateTime(dup.createdAt)} 由 ${dup.createdByName} 全部覆盖导入过：要再写一次，勾下面「再按这份表覆盖一次」`;
   if (p.mode === 'replace' && !s.confirmed) return '全部覆盖会停用表里没有的物料：先勾下面的确认';

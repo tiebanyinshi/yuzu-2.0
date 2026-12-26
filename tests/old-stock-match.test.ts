@@ -72,6 +72,9 @@ describe('认列', () => {
   it('库管自己的登记表：叫法不一样也认；没有数量那列就空着，不拿别的列顶', () => {
     expect(guessColumns(['序号', '物品名称', '规 格', '单位', '现存数量', '库位'])).toMatchObject({ name: 1, spec: 2, unit: 3, qty: 4, location: 5 });
     expect(guessColumns(['品名', '单位', '供应商编码'])).toMatchObject({ name: 0, unit: 1, qty: null, code: null });
+    // 「规格及单位」一列里写的是单位（件、盒、斤）；另有「单位」的照旧
+    expect(guessColumns(['序号', '日期', '名称', '规格及单位', '数量', '单价'])).toMatchObject({ name: 2, unit: 3, qty: 4, spec: null });
+    expect(guessColumns(['名称', '规格', '单位', '数量'])).toMatchObject({ spec: 1, unit: 2 });
     expect(looksLikeHeader(['说明：蓝色的填', ''])).toBe(false);
     expect(looksLikeHeader(['品名', '单位'])).toBe(true);
     expect([isTotalRow('合 计：'), isTotalRow('合计器')]).toEqual([true, false]);

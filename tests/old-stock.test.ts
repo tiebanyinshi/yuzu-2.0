@@ -307,6 +307,11 @@ describe('并到已有物品', () => {
     const old = await get(from.id);
     const back = await api(ctx.app, buyer, 'PUT', `/api/inventory/materials/${from.id}`, { ...old, clientKey: randomUUID(), active: true });
     expect(errorOf(back).code).toBe('MATERIAL_MERGED');
+    // 再导 SKU 表：同名的只问并过去的那一样，已经并走的不列（ES51）
+    const sheet = { fileName: '同名.csv', csv: `编码,名称,规格,库存单位\n${uniq('NEW')},${name},,${old.inventoryUnit}`, encoding: 'UTF-8', mode: 'append' };
+    const pre = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', sheet);
+    expect(pre.status, JSON.stringify(pre.body)).toBe(200);
+    expect((pre.body.sameNames as { matches: { code: string }[] }[]).flatMap((x) => x.matches.map((m) => m.code))).not.toContain(old.code);
     // 合并的单据不能单独冲销
     const docs = await ctx.sql<{ id: number }[]>`SELECT id FROM inv_docs WHERE material_merge_id = ${r.body.merge.id} ORDER BY id`;
     expect(docs).toHaveLength(there!.n > 0 ? 4 : 2);
