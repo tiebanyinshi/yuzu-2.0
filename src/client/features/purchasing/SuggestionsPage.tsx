@@ -8,8 +8,8 @@ import { AutoReplenishCard } from './AutoReplenishCard';
 import { PurchasingTabs } from './PurchasingTabs';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, Navigate, useNavigate } from 'react-router';
-import { ArrowLeft, ChevronDown, CloudOff, FilePlus2, FileSearch, Lightbulb } from 'lucide-react';
+import { Navigate, useNavigate } from 'react-router';
+import { ChevronDown, CloudOff, FilePlus2, FileSearch, Lightbulb } from 'lucide-react';
 import { REPLENISH_MODE_LABELS, type Material, type ReplenishMode } from '@shared/inventory';
 import { describeDate } from '@shared/labels';
 import type { PurchaseOrder, ReplenishGroup, ReplenishSkipped, ReplenishSuggestions } from '@shared/purchasing';
@@ -22,10 +22,13 @@ import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, MoneyInput, Notice, Select } from '../../components/ui';
 import { useMaterials, useSuppliers } from '../inventory/queries';
+import { useKeyedCreate } from './useKeyedCreate';
 import { useInvalidateAll, usePurchaseRules, useSuggestions } from './queries';
 import { SourcingCreateDialog, type SourcingDraft } from './SourcingPage';
+import { RowOptions, codeAndName, BackTitle } from '../inventory/formParts';
+import { waiting } from '../inventory/listParts';
 
 export function SuggestionsPage() {
   const can = useCan();
@@ -38,15 +41,18 @@ export function SuggestionsPage() {
       <PageHeader
         dateMode="calendar"
         title={
-          <span className="flex items-center gap-2.5">
-            <Link to="/purchasing" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回采购">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            <span className="flex size-8 items-center justify-center rounded-full bg-yuzu-soft text-yuzu-deep">
-              <Lightbulb className="size-4" />
-            </span>
-            补货建议
-          </span>
+          <BackTitle
+            to="/purchasing"
+            back="返回采购"
+            title={
+              <>
+                <span className="flex size-8 items-center justify-center rounded-full bg-yuzu-soft text-yuzu-deep">
+                  <Lightbulb className="size-4" />
+                </span>
+                补货建议
+              </>
+            }
+          />
         }
         subtitle={
           d
@@ -58,11 +64,7 @@ export function SuggestionsPage() {
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1180px] space-y-4 px-5 py-5 md:px-7" data-testid="suggestions-page">
           <AutoReplenishCard />
-          {data.isPending ? (
-            <Skeleton className="h-64" />
-          ) : data.error ? (
-            <Notice tone="error" title={errorMessage(data.error)} />
-          ) : (
+          {waiting(data, 'h-64') ?? (
             <>
               {modeOps.pending && (
                 <Notice
@@ -219,10 +221,17 @@ function GroupCard({ group, canCreate, canMode, mode }: { group: ReplenishGroup;
   const [supplierId, setSupplierId] = useState<number | null>(group.supplier?.id ?? null);
   const [sourcingDraft, setSourcingDraft] = useState<SourcingDraft | null>(null);
   const [picks, setPicks] = useState<Record<number, Pick>>({});
-  const [clientKey, setClientKey] = useState(uuid);
-  const [busy, setBusy] = useState(false);
-  const [uncertain, setUncertain] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { create, check, busy, uncertain, error, setError } = useKeyedCreate<{ po?: PurchaseOrder }, PurchaseOrder>({
+    byKey: '/api/purchase-orders/by-key',
+    pick: (r) => r.po,
+    done: (po) => {
+      void invalidate();
+      toast({ tone: 'success', title: '采购单草稿已生成', body: `${po.docNo}：核对后提交` });
+      navigate(`/purchasing/${po.id}/edit`);
+    },
+    // 没有登记：换一个编号，可以重新生成
+    notFound: '刚才那次没有生成，可以重新点「生成采购单草稿」',
+  });
   // 建议刷新了（这一组里有一行改了补货方式、别处建了草稿……）：人动过的行（改过数量、单价，或者去掉了勾）保持原样，
   // 没动过的跟着新的建议量走，新出现的行按建议量——不然点一行的「不用备货」会把别的行改好的数量、去掉的勾都冲掉
   //（合并前 Codex 审查 e3cfbd0）
@@ -275,52 +284,15 @@ function GroupCard({ group, canCreate, canMode, mode }: { group: ReplenishGroup;
   };
   const setPick = (id: number, patch: Partial<Pick>) => setPicks((ps) => ({ ...ps, [id]: { ...ps[id]!, ...patch, touched: true } }));
 
-  const done = (po: PurchaseOrder) => {
-    void invalidate();
-    toast({ tone: 'success', title: '采购单草稿已生成', body: `${po.docNo}：核对后提交` });
-    navigate(`/purchasing/${po.id}/edit`);
-  };
-  const create = async () => {
+  const submit = async () => {
     if (blocking) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api.post<{ po: PurchaseOrder }>(
-        '/api/purchase-orders',
-        {
-          clientKey,
-          supplierId,
-          orderDate: session.calendarToday,
-          note: '补货建议生成',
-          action: 'save',
-          lines: chosen.map((r) => ({ materialId: r.l.materialId, purchaseQtyMilli: r.qty, priceCents: r.price, spec: r.l.specification.slice(0, 80) })),
-        },
-        { timeoutMs: 20_000 },
-      );
-      done(r.po);
-    } catch (e) {
-      if (e instanceof UncertainError) setUncertain(true);
-      else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const check = async () => {
-    setBusy(true);
-    try {
-      const r = await api.get<{ found: boolean; po?: PurchaseOrder }>(`/api/purchase-orders/by-key/${clientKey}`);
-      if (r.found && r.po) done(r.po);
-      else {
-        // 没有登记：换一个编号，可以重新生成
-        setUncertain(false);
-        setClientKey(uuid());
-        setError('刚才那次没有生成，可以重新点「生成采购单草稿」');
-      }
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    await create('/api/purchase-orders', {
+      supplierId,
+      orderDate: session.calendarToday,
+      note: '补货建议生成',
+      action: 'save',
+      lines: chosen.map((r) => ({ materialId: r.l.materialId, purchaseQtyMilli: r.qty, priceCents: r.price, spec: r.l.specification.slice(0, 80) })),
+    });
   };
 
   return (
@@ -331,11 +303,7 @@ function GroupCard({ group, canCreate, canMode, mode }: { group: ReplenishGroup;
         ) : (
           <Select fullWidth={false} aria-label="选供应商" value={supplierId ?? ''} onChange={(e) => setSupplierId(Number(e.target.value) || null)} className="h-9 w-56" data-testid="suggest-supplier">
             <option value="">未定供应商：先选一家</option>
-            {suppliers.data?.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.code} · {s.name}
-              </option>
-            ))}
+            <RowOptions rows={suppliers.data} text={codeAndName} />
           </Select>
         )}
         <Badge tone="yuzu">{group.lines.length} 种</Badge>
@@ -366,7 +334,7 @@ function GroupCard({ group, canCreate, canMode, mode }: { group: ReplenishGroup;
               icon={<FilePlus2 className="size-4" />}
               disabled={!!blocking || busy || uncertain}
               loading={busy}
-              onClick={() => void create()}
+              onClick={() => void submit()}
               data-testid="suggest-create"
             >
               生成采购单草稿

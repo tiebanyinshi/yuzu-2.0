@@ -4,7 +4,7 @@
 //   · 模板：字段（金额 / 数字 / 文字）可配，标一项「实发」；停用不删。
 // 系统不算工资：应发、实发按填的。原件加密存在服务器上，只有管工资条的人能下载；看明细、下载都记薪资审计。
 
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowUp, BellRing, Coins, Download, FileUp, Plus, Send, Trash2, UserPlus } from 'lucide-react';
 import {
@@ -31,7 +31,7 @@ import {
   type PayrollAuditPage,
 } from '@shared/oa-payroll';
 import { api, ApiError, errorMessage } from '../../lib/api';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
+import type { LoadedTable } from '../../lib/import-file';
 import { storeToday } from '../../lib/storeTime';
 import { downloadUrl, formatDateTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
@@ -40,10 +40,11 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useActiveSubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, ConfirmCheck, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, ConfirmCheck, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { PayslipCard } from './PayslipCard';
 import { PayrollTechCommissionDialog } from './PayrollTechCommissionDialog';
+import { useImportPreview } from './useImportPreview';
 
 const TEMPLATES_KEY = ['oa', 'payroll', 'templates'] as const;
 const BATCHES_KEY = ['oa', 'payroll', 'batches'] as const;
@@ -171,11 +172,7 @@ function NewBatchDialog({ onClose, onCreated }: { onClose: () => void; onCreated
             <LoadFailed title="模板没有取回来" onRetry={() => templates.refetch()} retrying={templates.isFetching} />
           ) : (
             <Select value={tid ?? ''} onChange={(e) => setTemplateId(Number(e.target.value))} data-testid="payroll-new-template">
-              {active.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}（{t.fields.length} 项）
-                </option>
-              ))}
+              <Options of={active} label={(t) => `${t.name}（${t.fields.length} 项）`} />
             </Select>
           )}
         </Field>
@@ -566,29 +563,13 @@ function SlipDialog({ batch, slip, onClose, onSaved }: { batch: PayrollBatchDeta
 
 function ImportDialog({ batch, onClose, onDone }: { batch: PayrollBatchDetail; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
-  const [file, setFile] = useState<LoadedTable | null>(null);
-  const [preview, setPreview] = useState<PayrollImportPreview | null>(null);
-  const [busy, setBusy] = useState<'read' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
   const body = (f: LoadedTable) => ({ fileName: f.fileName, xlsxBase64: f.xlsxBase64 });
-  const choose = async (f: File | undefined) => {
-    if (!f || busy === 'apply') return;
-    setPreview(null);
-    setError(null);
-    setBusy('read');
-    try {
+  const { file, preview, busy, setBusy, error, setError, input, choose } = useImportPreview(
+    (f) => api.post<PayrollImportPreview>(`/api/oa/payroll/batches/${batch.id}/import/preview`, body(f)),
+    (f) => {
       if (!/\.xlsx$/i.test(f.name)) throw new Error('工资表只收 Excel（.xlsx）文件：CSV、老版本的 .xls 请用 Excel 另存为 .xlsx');
-      const loaded = await loadTableFile(f);
-      setFile(loaded);
-      setPreview(await api.post<PayrollImportPreview>(`/api/oa/payroll/batches/${batch.id}/import/preview`, body(loaded)));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-      if (input.current) input.current.value = '';
-    }
-  };
+    },
+  );
   const apply = async () => {
     if (!file || !preview) return;
     setBusy('apply');
@@ -758,11 +739,7 @@ function TemplateDialog({ template, onClose }: { template: PayslipTemplate | nul
                 onChange={(e) => set(i, { kind: e.target.value as PayslipFieldKind, net: e.target.value === 'money' ? f.net : false })}
                 aria-label={`第 ${i + 1} 个字段的类型`}
               >
-                {PAYSLIP_FIELD_KINDS.map((k) => (
-                  <option key={k.value} value={k.value}>
-                    {k.label}
-                  </option>
-                ))}
+                <Options of={PAYSLIP_FIELD_KINDS} value={(k) => k.value} label={(k) => k.label} />
               </Select>
               <label className="flex items-center gap-1 text-[13px] text-ink-2">
                 <input type="radio" name="net" checked={!!f.net} disabled={f.kind !== 'money'} onChange={() => set(i, { net: true })} />
@@ -826,11 +803,7 @@ function AuditTab() {
         <Field label="动作">
           <Select value={action} onChange={(e) => setAction(e.target.value as PayrollAuditAction | '')} fullWidth={false} className="w-40" data-testid="payroll-audit-action">
             <option value="">全部</option>
-            {(Object.keys(PAYROLL_AUDIT_LABELS) as PayrollAuditAction[]).map((a) => (
-              <option key={a} value={a}>
-                {PAYROLL_AUDIT_LABELS[a]}
-              </option>
-            ))}
+            <Options of={Object.keys(PAYROLL_AUDIT_LABELS) as PayrollAuditAction[]} label={(a) => PAYROLL_AUDIT_LABELS[a]} />
           </Select>
         </Field>
         <p className="pb-2 text-[13px] text-ink-3">只记谁、做了什么、哪张表、哪个人，不记金额</p>

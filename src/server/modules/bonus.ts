@@ -4,6 +4,7 @@
 //   · 消费扣赠金（本金 / 赠金的扣款构成仍按扣款规则）→ 先用最早到期的批次，长期有效的最后用；
 //   · 撤销 → 按原单扣用的批次逐笔恢复；升级前的消费没有批次记录，恢复为长期有效的批次；
 //   · 到期未用完的赠金作废：会员记账前、打开会员详情时先处理这位会员，后台每分钟再扫描全店。
+//   · 分好批的会员（docs/WALLET_LOTS.md）：赠金批次指到所属的储值批次，消费只扣指定的那一批自己的赠金。
 // 所有函数都在调用方持有会员行锁的事务里执行，批次再按 id 升序加锁；members.bonus_balance 始终等于批次剩余之和。
 
 import { businessDateOf } from '@shared/business-date';
@@ -14,26 +15,29 @@ import { AppError } from '../lib/errors';
 import { eachIsolated } from '../lib/throttle';
 import { loadSettings } from './settings';
 import { applyBalance, lockMember, nextDocNo, type LockedMember } from './wallet-core';
+import { expireWalletLots, readyLots } from './wallet-lots';
 
 const mismatch = () => new AppError(500, 'BONUS_LOTS_MISMATCH', '赠金批次与赠金余额不一致，已阻止本次记账，请联系维护人员核对');
 
-/** 充值赠金：新建一个批次 */
-export async function addRechargeLot(tx: Tx, o: { memberId: number; rechargeId: number; amount: number; expiresAt: Date | null; at: Date }) {
+/** 充值赠金：新建一个批次；walletLotId 是它所属的储值批次（没分批的会员为空） */
+export async function addRechargeLot(tx: Tx, o: { memberId: number; rechargeId: number; amount: number; expiresAt: Date | null; at: Date; walletLotId: number | null }) {
   if (o.amount <= 0) return;
   await tx`
-    INSERT INTO bonus_lots (member_id, source, recharge_id, amount, remaining, expires_at, created_at)
-    VALUES (${o.memberId}, 'recharge', ${o.rechargeId}, ${o.amount}, ${o.amount}, ${o.expiresAt}, ${o.at})`;
+    INSERT INTO bonus_lots (member_id, source, recharge_id, amount, remaining, expires_at, created_at, wallet_lot_id)
+    VALUES (${o.memberId}, 'recharge', ${o.rechargeId}, ${o.amount}, ${o.amount}, ${o.expiresAt}, ${o.at}, ${o.walletLotId})`;
 }
 
 /**
  * 消费扣赠金：在未到期的批次里先用最早到期的（长期有效的最后），逐批记下扣用。
  * 批次合计不够说明账不一致（例如有人绕过系统改了余额），拒绝记账。
+ * walletLotId：分好批的会员只扣这一批储值自己的赠金
  */
-export async function takeFromLots(tx: Tx, o: { memberId: number; consumptionId: number; amount: number; at: Date }) {
+export async function takeFromLots(tx: Tx, o: { memberId: number; consumptionId: number; amount: number; at: Date; walletLotId?: number }) {
   if (o.amount <= 0) return;
   const lots = await tx<{ id: number; remaining: number }[]>`
     SELECT id, remaining FROM bonus_lots
     WHERE member_id = ${o.memberId} AND remaining > 0 AND (expires_at IS NULL OR expires_at > ${o.at})
+          ${o.walletLotId === undefined ? tx`` : tx`AND wallet_lot_id = ${o.walletLotId}`}
     ORDER BY expires_at ASC NULLS LAST, id
     FOR UPDATE`;
   let left = o.amount;
@@ -49,17 +53,17 @@ export async function takeFromLots(tx: Tx, o: { memberId: number; consumptionId:
 
 /**
  * 撤销消费：把原单扣用的赠金逐笔恢复到原批次（原批次已到期的，由调用方随后按到期作废）。
- * 升级前的消费没有批次记录：恢复为一个长期有效的批次，与升级前「赠金不过期」一致。
+ * 升级前的消费没有批次记录：恢复为一个长期有效的批次，与升级前「赠金不过期」一致；分好批的会员归 carry 那一批（carryLotId）。
  */
-export async function restoreToLots(tx: Tx, o: { memberId: number; consumptionId: number; reversalId: number; amount: number; at: Date }) {
+export async function restoreToLots(tx: Tx, o: { memberId: number; consumptionId: number; reversalId: number; amount: number; at: Date; carryLotId?: number | null }) {
   if (o.amount <= 0) return;
   const moves = await tx<{ lotId: number; amount: number }[]>`
     SELECT lot_id, -amount AS amount FROM bonus_lot_moves
     WHERE consumption_id = ${o.consumptionId} AND kind = 'consume' ORDER BY lot_id`;
   if (moves.length === 0) {
     await tx`
-      INSERT INTO bonus_lots (member_id, source, amount, remaining, expires_at, created_at)
-      VALUES (${o.memberId}, 'restored', ${o.amount}, ${o.amount}, NULL, ${o.at})`;
+      INSERT INTO bonus_lots (member_id, source, amount, remaining, expires_at, created_at, wallet_lot_id)
+      VALUES (${o.memberId}, 'restored', ${o.amount}, ${o.amount}, NULL, ${o.at}, ${o.carryLotId ?? null})`;
     return;
   }
   if (moves.reduce((s, m) => s + m.amount, 0) !== o.amount) throw mismatch();
@@ -74,14 +78,16 @@ export async function restoreToLots(tx: Tx, o: { memberId: number; consumptionId
 
 /**
  * 储值退回扣回赠金（v0.7.26，M70）：先扣退的这几笔充值自己的批次，不够再按最早到期的扣（长期有效的最后）；
- * 只扣没到期的（到期的由调用方之前处理掉）。批次合计不够说明账不一致，拒绝记账
+ * 只扣没到期的（到期的由调用方之前处理掉）。批次合计不够说明账不一致，拒绝记账。
+ * walletLotId：按每笔充值退的，只扣这一批储值自己的赠金
  */
-export async function takeForRefund(tx: Tx, o: { memberId: number; refundId: number; amount: number; rechargeIds: number[]; at: Date }) {
+export async function takeForRefund(tx: Tx, o: { memberId: number; refundId: number; amount: number; rechargeIds: number[]; at: Date; walletLotId?: number }) {
   if (o.amount <= 0) return;
   const ids = o.rechargeIds.length ? o.rechargeIds : [0];
   const lots = await tx<{ id: number; remaining: number }[]>`
     SELECT id, remaining FROM bonus_lots
     WHERE member_id = ${o.memberId} AND remaining > 0 AND (expires_at IS NULL OR expires_at > ${o.at})
+          ${o.walletLotId === undefined ? tx`` : tx`AND wallet_lot_id = ${o.walletLotId}`}
     ORDER BY (recharge_id IN ${tx(ids)}) DESC NULLS LAST, expires_at ASC NULLS LAST, id
     FOR UPDATE`;
   let left = o.amount;
@@ -97,18 +103,21 @@ export async function takeForRefund(tx: Tx, o: { memberId: number; refundId: num
 
 /**
  * 合并（v0.7.26，M78）：来源会员还有剩余的赠金批次按原来的到期日搬到目标会员（新批次记来源批次与合并单，来源批次记「合并转出」）。
- * 到期的由调用方之前处理掉；批次合计必须等于转过去的赠金，不一致说明账不一致，拒绝记账
+ * 到期的由调用方之前处理掉；批次合计必须等于转过去的赠金，不一致说明账不一致，拒绝记账。
+ * walletLots：分好批的会员「来源的储值批次 → 目标的储值批次」（wallet-lots.ts 的 mergeWalletLots 先搬好）
  */
-export async function moveLotsForMerge(tx: Tx, o: { sourceId: number; targetId: number; mergeId: number; amount: number; at: Date }) {
-  const lots = await tx<{ id: number; remaining: number; expiresAt: Date | null }[]>`
-    SELECT id, remaining, expires_at FROM bonus_lots WHERE member_id = ${o.sourceId} AND remaining > 0 ORDER BY id FOR UPDATE`;
+export async function moveLotsForMerge(tx: Tx, o: { sourceId: number; targetId: number; mergeId: number; amount: number; at: Date; walletLots: ReadonlyMap<number, number> | null }) {
+  const lots = await tx<{ id: number; remaining: number; expiresAt: Date | null; walletLotId: number | null }[]>`
+    SELECT id, remaining, expires_at, wallet_lot_id FROM bonus_lots WHERE member_id = ${o.sourceId} AND remaining > 0 ORDER BY id FOR UPDATE`;
   if (lots.reduce((s, l) => s + l.remaining, 0) !== o.amount) throw mismatch();
   for (const lot of lots) {
+    const walletLotId = o.walletLots ? o.walletLots.get(lot.walletLotId ?? 0) : null;
+    if (walletLotId === undefined) throw mismatch();
     await tx`UPDATE bonus_lots SET remaining = 0 WHERE id = ${lot.id}`;
     await tx`INSERT INTO bonus_lot_moves (lot_id, kind, amount, member_merge_id, created_at) VALUES (${lot.id}, 'merge_out', ${-lot.remaining}, ${o.mergeId}, ${o.at})`;
     await tx`
-      INSERT INTO bonus_lots (member_id, source, amount, remaining, expires_at, member_merge_id, origin_lot_id, created_at)
-      VALUES (${o.targetId}, 'merged', ${lot.remaining}, ${lot.remaining}, ${lot.expiresAt}, ${o.mergeId}, ${lot.id}, ${o.at})`;
+      INSERT INTO bonus_lots (member_id, source, amount, remaining, expires_at, member_merge_id, origin_lot_id, created_at, wallet_lot_id)
+      VALUES (${o.targetId}, 'merged', ${lot.remaining}, ${lot.remaining}, ${lot.expiresAt}, ${o.mergeId}, ${lot.id}, ${o.at}, ${walletLotId})`;
   }
 }
 
@@ -125,10 +134,12 @@ export async function openLots(db: Db, memberId: number) {
 /**
  * 在会员锁内作废这位会员到期未用完的赠金（到期时刻 <= at）：生成一张赠金过期单、一条只减赠金的余额流水，
  * 记账人为系统。没有到期的批次时什么也不做。返回处理后的余额。
+ * 每条记账都先走这里：到了启用日、这位会员还没按每笔充值分批的，先当场分好（readyLots）
  */
-export async function expireDueLots(tx: Tx, deps: Deps, member: LockedMember, at: Date, reversalId: number | null = null): Promise<LockedMember> {
-  const lots = await tx<{ id: number; remaining: number }[]>`
-    SELECT id, remaining FROM bonus_lots
+export async function expireDueLots(tx: Tx, deps: Deps, locked: LockedMember, at: Date, reversalId: number | null = null): Promise<LockedMember> {
+  const member = await readyLots(tx, deps, locked, at);
+  const lots = await tx<{ id: number; remaining: number; walletLotId: number | null }[]>`
+    SELECT id, remaining, wallet_lot_id FROM bonus_lots
     WHERE member_id = ${member.id} AND remaining > 0 AND expires_at <= ${at}
     ORDER BY id FOR UPDATE`;
   if (lots.length === 0) return member;
@@ -143,6 +154,7 @@ export async function expireDueLots(tx: Tx, deps: Deps, member: LockedMember, at
     await tx`UPDATE bonus_lots SET remaining = 0 WHERE id = ${lot.id}`;
     await tx`INSERT INTO bonus_lot_moves (lot_id, kind, amount, expiry_id, created_at) VALUES (${lot.id}, 'expire', ${-lot.remaining}, ${doc!.id}, ${at})`;
   }
+  await expireWalletLots(tx, member, { expiryId: doc!.id, lots: lots.map((l) => ({ walletLotId: l.walletLotId, amount: l.remaining })), at });
   const after = await applyBalance(
     tx,
     member,
@@ -179,7 +191,7 @@ export async function expireMemberBonus(deps: Deps, memberId: number, at: Date =
     await tx.unsafe("SET LOCAL lock_timeout = '5s'");
     const member = await lockMember(tx, memberId);
     const after = await expireDueLots(tx, deps, member, at);
-    return after !== member;
+    return after.bonusBalance !== member.bonusBalance;
   });
 }
 

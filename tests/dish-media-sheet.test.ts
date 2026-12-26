@@ -13,6 +13,7 @@ import type { DishMediaSheetPlan } from '../src/shared/dish-media-sheet';
 import { syncProductLibrary } from '../src/server/modules/product-library/sync';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 // 另一张（内容不同，图片表按内容去重）
@@ -40,8 +41,7 @@ beforeAll(async () => {
     ['柠檬茶', 1800],
     ['柠檬茶二', 1900],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '午餐', price });
-    item[name] = (r.body.items as { id: number; name: string }[]).find((i) => i.name === name)!.id;
+    item[name] = await addItem(ctx, { name, category: '午餐', price });
   }
   // 两道同名的菜（MU15：按菜名对不上，要用编码）
   await ctx.sql`UPDATE service_items SET name = '柠檬茶' WHERE id = ${item['柠檬茶二']!}`;

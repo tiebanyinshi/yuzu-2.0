@@ -10,6 +10,7 @@ import { api } from '../../lib/api';
 import { ImagePicker } from '../../components/Images';
 import { Field, Input, Select } from '../../components/ui';
 import { usePurchaseRules } from './queries';
+import { ValueOptions, RowOptions, TextField } from '../inventory/formParts';
 
 export interface SelfState {
   reason: SelfReason | '';
@@ -67,11 +68,7 @@ export function SelfPurchaseFields({ s, set, disabled, onUploading }: { s: SelfS
       <Field label="自购原因" htmlFor="po-self-reason">
         <Select id="po-self-reason" value={s.reason} disabled={disabled} onChange={(e) => put({ reason: e.target.value as SelfReason })}>
           <option value="">选择原因</option>
-          {SELF_REASONS.map((r) => (
-            <option key={r} value={r}>
-              {SELF_REASON_LABELS[r]}
-            </option>
-          ))}
+          <ValueOptions values={SELF_REASONS} labels={SELF_REASON_LABELS} />
         </Select>
       </Field>
       <Field label={s.reason === 'other' ? '原因说明（必填）' : '原因说明（选填）'} htmlFor="po-self-note">
@@ -83,26 +80,16 @@ export function SelfPurchaseFields({ s, set, disabled, onUploading }: { s: SelfS
       <Field label="经办人" htmlFor="po-self-handler">
         <Select id="po-self-handler" value={s.handlerId ?? ''} disabled={disabled} onChange={(e) => put({ handlerId: Number(e.target.value) || null })}>
           <option value="">选择经办人</option>
-          {handlers.data?.map((h) => (
-            <option key={h.id} value={h.id}>
-              {h.name}
-            </option>
-          ))}
+          <RowOptions rows={handlers.data} />
         </Select>
       </Field>
       <Field label="付款方式" htmlFor="po-self-pay">
         <Select id="po-self-pay" value={s.payMethod} disabled={disabled} onChange={(e) => put({ payMethod: e.target.value as SelfPayMethod })}>
           <option value="">选择付款方式</option>
-          {SELF_PAY_METHODS.map((m) => (
-            <option key={m} value={m}>
-              {SELF_PAY_METHOD_LABELS[m]}
-            </option>
-          ))}
+          <ValueOptions values={SELF_PAY_METHODS} labels={SELF_PAY_METHOD_LABELS} />
         </Select>
       </Field>
-      <Field label="购买日期（选填）" htmlFor="po-self-date">
-        <Input id="po-self-date" type="date" value={s.boughtOn} disabled={disabled} onChange={(e) => put({ boughtOn: e.target.value })} className="h-10" />
-      </Field>
+      <TextField label="购买日期（选填）" id="po-self-date" type="date" value={s.boughtOn} onValue={(v) => put({ boughtOn: v })} disabled={disabled} className="h-10" />
       <div className="sm:col-span-2">
         <p className="mb-1.5 text-[13px] font-semibold text-ink-2">票据凭证（发票或收据照片，至少一张，最多 9 张）</p>
         <ImagePicker value={s.receipts} onChange={(receipts) => put({ receipts })} max={9} disabled={disabled} onBusyChange={onUploading} testId="po-self-receipts" />

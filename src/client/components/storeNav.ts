@@ -16,6 +16,7 @@ import {
   ClipboardCheck,
   ConciergeBell,
   Gamepad2,
+  HandCoins,
   HandHeart,
   Hourglass,
   IdCard,
@@ -41,6 +42,9 @@ import { sectionAllowed, sectionPageBlocked, type DeptSection, type SectionStaff
 import { useCan, useSession } from '../lib/session';
 
 type Session = ReturnType<typeof useSession>;
+
+/** 新的退款规则到了启用日没有；会话里没带经营规则的（用例里只给权限的）按没启用 */
+const lotRulesOn = (s: Session): boolean => !!s.rules?.walletLotsFrom && s.rules.walletLotsFrom <= s.today;
 
 export interface StoreNavItem {
   to: string;
@@ -241,6 +245,14 @@ const STORE_NAV: StoreNavDomain[] = [
       { to: '/crm/ledger', label: '流水', icon: ReceiptText, perm: 'ledger.readToday' },
       { to: '/crm/settlement', label: '日结', icon: CalendarCheck2, perm: 'ledger.readToday' },
       { to: '/crm/shift', label: '交班', icon: ClipboardCheck, perm: 'ledger.readToday' },
+      // 退储值审批与每日核对（店主 2026-12-25）：新的退款规则启用以后才有；收银员要在这里办理批准过的，门店外壳也按这几项权限放行这个地址
+      {
+        to: '/crm/refund-requests',
+        label: '退储值审批',
+        icon: HandCoins,
+        perm: ['member.refund', 'memberRefund.review', 'memberRefund.approve'],
+        when: lotRulesOn,
+      },
       // 看板 2026-11-10 起整合到后台「数据看板」（店主：统一在后台查看、管理）；门店的旧地址 /dashboard 跳过去
     ],
   },
@@ -350,6 +362,7 @@ const LEGACY_ORDER = [
   '/crm/ledger',
   '/crm/settlement',
   '/crm/shift',
+  '/crm/refund-requests',
   '/crm/lookup',
   '/crm/guide',
   '/crm/devices',

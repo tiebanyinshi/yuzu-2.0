@@ -37,16 +37,17 @@ import { PRIORITY_PROTECT_MINUTES, waitedMinutesAt } from '@shared/vip-priority-
 import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
 import type { Db, Sql, Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
-import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
+import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { assertNotFenced, fenceKey, isFenced } from '../lib/fences';
 import { conflict, notFound, unprocessable } from '../lib/errors';
-import { currentStoreId, forEachStore } from '../lib/store-context';
+import { auditOp } from '../lib/op-audit';
+import { currentStoreId } from '../lib/store-context';
+import { sumStores } from '../lib/store-sweep';
 import { eachIsolated } from '../lib/throttle';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk';
-import { loadRoomFacts, lockRoomStates, statusOfFacts, type RoomFacts } from './room-center-core';
+import { loadRoomFacts, lockRoomStates, statusOfFacts, type RoomFacts, type RoomRouteKit } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
 import { loadUsageRules } from './usages';
 import { loadVipQueueStates, protectAwaiting, recordWaitHoldCutInTx } from './vip-queue-state';
@@ -258,8 +259,7 @@ export async function createWait(deps: Deps, raw: unknown, ctx: OpContext): Prom
   const input = parse(WaitInput, raw);
   const at = ctx.at ?? new Date();
   const store = currentStoreId();
-  const id = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const id = await withTx(deps.sql, async (tx) => {
     // 先按编号取咨询锁、核对没被作废（与「确认作废」串行）：作废先登记的整笔不做；先排上的，作废那边只查回
     await assertNotFenced(tx, input.clientKey, 'room_wait', abandoned);
     const sameWait = (r: { visitId: number; itemId: number; targetCategoryId: number | null; vip: boolean }) =>
@@ -338,13 +338,11 @@ export async function createWait(deps: Deps, raw: unknown, ctx: OpContext): Prom
       await already();
       throw conflict('WAIT_BUSY', '这位客人正在排队，请刷新后再看');
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_wait',
       targetType: 'visit',
       targetId: input.visitId,
       detail: { op: 'create', waitId: row.id, tagCode: v.tagCode, item: item.name, tier: input.tier, targetCategoryId: input.targetCategoryId, vip: input.vip },
-      ip: ctx.ip,
     });
     return Number(row.id);
   });
@@ -364,17 +362,14 @@ export async function lookupWaitOp(db: Db, key: string): Promise<FrontdeskOpLook
 /** 「结果待确认」确认作废：已经排上的只查回、不作废；没排上的登记作废（原请求之后即使到达也整笔不做），写审计 */
 export async function abandonWaitOp(deps: Deps, key: string, ctx: OpContext): Promise<FrontdeskOpLookup> {
   const at = ctx.at ?? new Date();
-  const out = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const out = await withTx(deps.sql, async (tx) => {
     const r = await fenceKey(tx, key, 'room_wait', ctx.actor.id);
     if ('inserted' in r && r.inserted) {
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'frontdesk_abandon',
         targetType: 'operation',
         targetId: key,
         detail: { key, type: 'room_wait' },
-        ip: ctx.ip,
         businessDate: await businessDate(tx, deps, at),
       });
     }
@@ -386,8 +381,7 @@ export async function abandonWaitOp(deps: Deps, key: string, ctx: OpContext): Pr
 /** 排队等房手动加入「优先保护」（店主 2026-12-19 V1.0）：须客人主动反馈且系统核实等满 20 分钟；保留原排队时间 created_at 不变 */
 export async function protectWait(deps: Deps, id: number, ctx: OpContext): Promise<void> {
   const at = ctx.at ?? new Date();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [w] = await tx<{ status: string; visitId: number; tagCode: string; vip: boolean; priorityProtectedAt: Date | null; createdAt: Date }[]>`
       SELECT w.status, w.visit_id, h.code AS tag_code, w.vip, w.priority_protected_at, w.created_at
       FROM room_waits w JOIN visits v ON v.id = w.visit_id JOIN hand_tags h ON h.id = v.tag_id
@@ -405,13 +399,11 @@ export async function protectWait(deps: Deps, id: number, ctx: OpContext): Promi
       });
     }
     await tx`UPDATE room_waits SET priority_protected_at = ${at}, priority_protected_by = ${ctx.actor.id} WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_wait',
       targetType: 'visit',
       targetId: Number(w.visitId),
       detail: { op: 'priority_protect', waitId: id, tagCode: w.tagCode, waitedMinutes: waited },
-      ip: ctx.ip,
     });
   });
   await settleQuietly(deps, at);
@@ -420,13 +412,12 @@ export async function protectWait(deps: Deps, id: number, ctx: OpContext): Promi
 /** 取消排队（前台）：排着的、留了房的都能取消；已经结束的原样返回。留着的房间接着留给下一位 */
 export async function cancelWait(deps: Deps, id: number, ctx: OpContext): Promise<void> {
   const at = ctx.at ?? new Date();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [w] = await tx<{ status: string; visitId: number }[]>`SELECT status, visit_id FROM room_waits WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!w) throw notFound('这条排队不在了，请刷新');
     if (w.status !== 'waiting' && w.status !== 'held') return;
     await tx`UPDATE room_waits SET status = 'cancelled', ended_at = ${at}, ended_by = ${ctx.actor.id} WHERE id = ${id}`;
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_wait', targetType: 'visit', targetId: Number(w.visitId), detail: { op: 'cancel', waitId: id }, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'room_wait', targetType: 'visit', targetId: Number(w.visitId), detail: { op: 'cancel', waitId: id } });
   });
   await settleQuietly(deps, at);
 }
@@ -481,8 +472,7 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
           kept.add(spaceId);
           return;
         }
-        await db.begin(async (tx) => {
-          await setTxTimeouts(tx);
+        await withTx(db, async (tx) => {
           await lockRoomStates(tx, [spaceId]);
           const now = (await loadRoomFacts(tx, today, [spaceId])).get(spaceId);
           if (now && freeForWait(now, usage.businessTypes, rules.wormhole.businessTypes)) return;
@@ -514,8 +504,7 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
     return eachIsolated(
       plan,
       async ({ waitId, spaceId }) => {
-        n += await db.begin(async (tx) => {
-          await setTxTimeouts(tx);
+        n += await withTx(db, async (tx) => {
           await lockRoomStates(tx, [spaceId]);
           const now = (await loadRoomFacts(tx, today, [spaceId])).get(spaceId);
           if (!now || !freeForWait(now, usage.businessTypes, rules.wormhole.businessTypes)) return 0;
@@ -560,13 +549,7 @@ export async function settleQuietly(deps: Pick<Deps, 'sql' | 'config'>, at = new
 }
 
 /** 每分钟的任务：各店按排队先后留房 */
-export async function sweepRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql as Sql, async () => {
-    n += await settleRoomWaits(deps, at);
-  });
-  return n;
-}
+export const sweepRoomWaits = (deps: Pick<Deps, 'sql' | 'config'>, at = new Date()) => sumStores(deps.sql, () => settleRoomWaits(deps, at));
 
 /** 看板上排队等房的客人（还排着的、留了房的），按排队先后；showGuests 为 false 时不给客人称呼 */
 export async function loadWaitViews(db: Db, showGuests: boolean): Promise<RoomWaitView[]> {
@@ -631,11 +614,7 @@ export async function itemRoomOptions(db: Db): Promise<ItemRoomOptions> {
 }
 
 /** 路由（房态中心 registerRoomCenterRoutes 里调）：排队、取消、优先保护给钟房派钟与康美部项目安排；可用房间选项与改项目同权限 */
-export function registerRoomWaitRoutes(
-  app: FastifyInstance,
-  deps: Deps,
-  h: { write: preHandlerAsyncHookHandler[]; board: (req: { actor: Actor }) => Promise<unknown>; space: (req: { params: unknown }) => Promise<number> },
-) {
+export function registerRoomWaitRoutes(app: FastifyInstance, deps: Deps, h: RoomRouteKit & { write: preHandlerAsyncHookHandler[] }) {
   app.post('/api/room-center/waits', { preHandler: h.write }, async (req) => {
     await createWait(deps, req.body, ctxOf(req));
     return h.board(req);
@@ -648,10 +627,7 @@ export function registerRoomWaitRoutes(
     await protectWait(deps, parse(idParam, req.params).id, ctxOf(req));
     return h.board(req);
   });
-  app.post('/api/room-center/rooms/:id/await-protect', { preHandler: h.write }, async (req) => {
-    await protectAwaiting(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+  app.post('/api/room-center/rooms/:id/await-protect', { preHandler: h.write }, h.onRoom(protectAwaiting));
   // 「结果待确认」：按排队的编号只读查回、确认作废（与排队同一组权限）
   const OpKey = z.object({ key: z.uuid('操作编号格式不正确') });
   app.get('/api/room-center/wait-ops/:key', { preHandler: h.write }, async (req) => lookupWaitOp(deps.sql, parse(OpKey, req.params).key));

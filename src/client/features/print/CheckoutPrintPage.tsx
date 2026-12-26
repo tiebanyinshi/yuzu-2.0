@@ -10,7 +10,7 @@ import { api, errorMessage } from '../../lib/api';
 import { QrCode } from '../../components/QrCode';
 import { useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillChip, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillChip, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 // 80mm 结账单（汤崎极简高定风）：居中实付主角、三列消费明细、左竖线储值余额卡、并排开票二维码与紧凑签字栏。
 // 门店在「标签与票据」发布了自定义结账单版面且本机勾选了「汤崎」样式时，继续优先按已发布自定义版面绘制。
@@ -84,28 +84,12 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
       <TouchillMetaList
         rows={[
           {
-            left: (
-              <>
-                单号 <b className="font-mono">{d.checkoutNo}</b>
-              </>
-            ),
-            right: (
-              <>
-                营业日 <b className="num">{d.businessDate}</b>
-              </>
-            ),
+            left: pair('单号', d.checkoutNo, 'mono'),
+            right: pair('营业日', d.businessDate, 'num'),
           },
           {
-            left: (
-              <>
-                结账 <b className="num">{stamp(d.createdAt, tz)}</b>
-              </>
-            ),
-            right: (
-              <>
-                收银 <b>{d.operatorName}</b>
-              </>
-            ),
+            left: pair('结账', stamp(d.createdAt, tz), 'num'),
+            right: pair('收银', d.operatorName),
           },
         ]}
       />

@@ -5,10 +5,11 @@ import { useEffect, useState } from 'react';
 import type { FrontdeskRules } from '@shared/frontdesk';
 import { MAX_MASSAGE_GIFT_EVERY, massageGiftBareOf, massageGiftBareOptions, type MassageGiftRules } from '@shared/cashier-gifts';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { Button, Card, Field, MoneyInput, Notice, SectionTitle, Segmented, Select } from '../../components/ui';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useTicketTypes } from '../frontdesk/queries';
+import { useSaving } from './useSaving';
 
 const EVERY = [
   { key: 'memberEvery', label: '会员每满', hint: '结账时这张手牌挂了会员' },
@@ -27,8 +28,7 @@ export function MassageGiftCard({ rules, onSaved }: { rules: FrontdeskRules | un
   const [enabled, setEnabled] = useState<'on' | 'off'>('on');
   const [text, setText] = useState<Record<EveryKey, string>>({ memberEvery: '', guestEvery: '' });
   const [codes, setCodes] = useState<Record<BareKey, string>>({ bare12hCode: '', bare24hCode: '' });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   useEffect(() => {
     const g = rules?.massageGift;
     if (!g) return;
@@ -46,18 +46,11 @@ export function MassageGiftCard({ rules, onSaved }: { rules: FrontdeskRules | un
   const draft: Pick<MassageGiftRules, 'bare12hCode' | 'bare24hCode'> = { bare12hCode: codes.bare12hCode || null, bare24hCode: codes.bare24hCode || null };
   const list = tickets.data ?? [];
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       await api.put('/api/frontdesk/rules', { massageGift: { enabled: enabled === 'on', ...values, ...draft } });
       onSaved();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Card className="p-5" data-testid="massage-gift-rules">

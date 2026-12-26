@@ -7,12 +7,14 @@ import { useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { EMENU_MAX_AVOID_OPTIONS, EMENU_MAX_NOTE, EMENU_MAX_OPTION_LENGTH, EMENU_MAX_SERVE_OPTIONS, emenuNoteWorstCase, type DiningTabletAdmin, type EmenuOpsRules } from '@shared/emenu';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { useCan } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Notice, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
+import { OnOffSwitch } from './formParts';
+import { useSaving } from './useSaving';
 
 export const tabletAdminKey = ['admin', 'dining', 'tablet'] as const;
 
@@ -24,8 +26,7 @@ export function TabletOpsCard() {
   const q = useQuery({ queryKey: tabletAdminKey, queryFn: () => api.get<DiningTabletAdmin>('/api/admin/dining/tablet'), enabled: editable });
   const [draft, setDraft] = useState<EmenuOpsRules | null>(null);
   const [rev, setRev] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving();
   if (!editable) return null;
   const data = q.data;
   const same = (a: EmenuOpsRules, b: EmenuOpsRules) => JSON.stringify(a) === JSON.stringify(b);
@@ -42,10 +43,8 @@ export function TabletOpsCard() {
   const dirty = !same(draft, data.rules);
   const stale = rev !== data.rulesRev;
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const patch: Partial<EmenuOpsRules> = {};
       for (const k of Object.keys(draft) as (keyof EmenuOpsRules)[]) {
         if (JSON.stringify(draft[k]) !== JSON.stringify(data.rules[k])) Object.assign(patch, { [k]: draft[k] });
@@ -57,12 +56,7 @@ export function TabletOpsCard() {
       await qc.invalidateQueries({ queryKey: qk.session });
       await qc.invalidateQueries({ queryKey: ['admin', 'emenu'] });
       toast({ tone: 'success', title: '平板点餐的设置已保存', body: saved.rules.enabled ? '平板点餐开着：点餐平板账号登录后直接进点餐页。' : '平板点餐已关闭，点餐页提示没有开启。' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const row = (label: string, hint: ReactNode, control: ReactNode, pending = false, top = false) => (
     <div className={`flex flex-wrap gap-x-4 gap-y-2 py-3.5 ${top ? 'items-start' : 'items-center'}`}>
@@ -93,7 +87,7 @@ export function TabletOpsCard() {
         平板点餐
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        平板上的版面、图片、中英切换、动效、字号、早中晚时段在「后台 → 电子菜单」里由设计师改；这里是营业相关的几项。现在有 {data.tabletAccounts} 个点餐平板账号
+        平板上的版面、图片、中英切换、动效、字号在「后台 → 电子菜单」里由设计师改；这里是营业相关的几项。现在有 {data.tabletAccounts} 个点餐平板账号
         {draft.requirePin ? `、${data.pinHolders} 位员工有点单密码` : ''}。
       </p>
       {/* 保存的请求在路上时整块锁住：回来以后照服务器存的显示，不会把这期间改的盖掉（docs/VERIFICATION.md R37） */}
@@ -104,15 +98,7 @@ export function TabletOpsCard() {
             开启后「点餐平板」账号登录直接进点餐页，客人翻菜单、加菜，核对手牌与桌号后下单（下面「点单密码」开着时还要服务员输密码确认），菜挂到手牌、进厨房屏。关闭时点餐页提示没有开启，其余与升级前一样。
             {!data.diningEnabled && <b className="text-clay"> 餐饮功能还没开（上面的规则里），开了这里也用不了。</b>}
           </>,
-          <Segmented
-            ariaLabel="平板点餐"
-            value={draft.enabled ? 'on' : 'off'}
-            onChange={(v) => set({ enabled: v === 'on' })}
-            options={[
-              { value: 'off', label: '关闭' },
-              { value: 'on', label: '开启' },
-            ]}
-          />,
+          <OnOffSwitch ariaLabel="平板点餐" value={draft.enabled} onChange={(on) => set({ enabled: on })} on="开启" off="关闭" offFirst />,
         )}
         {row(
           '点单密码',
@@ -122,15 +108,7 @@ export function TabletOpsCard() {
             <span className="text-clay"> 不要密码时，拿到平板的人知道一张在店手牌的号码就能往它上面点菜，平板请交给服务员或放在看得到的地方。</span>
             {draft.requirePin && data.pinHolders === 0 && <b className="text-clay"> 还没有员工设点单密码：开着时平板下不了单。</b>}
           </>,
-          <Segmented
-            ariaLabel="点单密码"
-            value={draft.requirePin ? 'on' : 'off'}
-            onChange={(v) => set({ requirePin: v === 'on' })}
-            options={[
-              { value: 'off', label: '不要' },
-              { value: 'on', label: '要' },
-            ]}
-          />,
+          <OnOffSwitch ariaLabel="点单密码" value={draft.requirePin} onChange={(on) => set({ requirePin: on })} on="要" off="不要" offFirst />,
           true,
         )}
         {row(

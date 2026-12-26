@@ -12,11 +12,10 @@
 //     开关在「可调的数值」（默认开）。只推上一个营业日的，应用停了一整天没推的不补。
 
 import type { FastifyInstance } from 'fastify';
-import { businessDateOf } from '@shared/business-date';
 import { INSTANCE_LABELS } from '@shared/instance';
 import { formatYuan } from '@shared/money';
 import { sensitiveGroupText, sensitiveOpsOf, type SensitiveOpsReport } from '@shared/sensitive-ops';
-import { WECOM_DAILY_SENSITIVE_DELAY_MINUTES, WECOM_MAX_ATTEMPTS, WECOM_WEEKLY_AT, type WecomPushView, type WecomStatus, type WecomTestResult } from '@shared/wecom';
+import { WECOM_MAX_ATTEMPTS, WECOM_WEEKLY_AT, type WecomPushView, type WecomStatus, type WecomTestResult } from '@shared/wecom';
 import type { AppConfig } from '../config';
 import { readSnapshot, type Db, type Sql } from '../db';
 import { guard } from '../auth/guard';
@@ -25,6 +24,7 @@ import type { Deps } from '../lib/context';
 import { clockIn, dateIn } from '../lib/dates';
 import { conflict, unprocessable } from '../lib/errors';
 import { expiringContracts } from './contracts/ledger';
+import { sensitiveDayDue } from './daily-sensitive-notice';
 import { enabledErpModules } from './erp';
 import { supplyTodo } from './inventory/expiry';
 import { warrantyLedger, weeklyPayables } from './payments/ledger';
@@ -230,10 +230,9 @@ export async function runWecomDailySensitive(
   if (!url) return null;
   const s = await loadSettings(sql);
   if (!s.wecomDailySensitive) return null;
-  const today = businessDateOf(now, config.timezone, s.businessDayStartHour);
-  // 切换以后先等半小时（交班、补录这一阵过去）：半小时前的那一刻还在上一个营业日的不推
-  if (businessDateOf(new Date(now.getTime() - WECOM_DAILY_SENSITIVE_DELAY_MINUTES * 60_000), config.timezone, s.businessDayStartHour) !== today) return null;
-  const day = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const due = sensitiveDayDue(config, s.businessDayStartHour, now);
+  if (!due) return null;
+  const { today, day } = due;
   return claimAndPush(sql, url, 'daily_sensitive', day, async (tx) => buildDailySensitiveMessage(sensitiveOpsOf(day, (await computeSettlement(tx, day, today)).anomalies), config, now), opts.send);
 }
 

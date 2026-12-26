@@ -10,6 +10,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -30,11 +31,7 @@ const closeShift = (cookie: string, id: number, expectedCash: number) =>
   api(ctx.app, cookie, 'POST', `/api/shifts/${id}/close`, { countedCash: Math.max(0, expectedCash), expectedCash, note: '测试交班' });
 /** 店员接待一位客人并结账（默认现金），返回结账单 */
 const cashCheckout = async (cookie: string, method: 'cash' | 'wechat' = 'cash') => {
-  tagNo += 1;
-  const code = `D${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id } = await checkinTag(ctx, seqTag('D', ++tagNo), {}, { cookie });
   const pre = (await api(ctx.app, cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${id}`)).body;
   const c = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkouts', {
     clientKey: randomUUID(),

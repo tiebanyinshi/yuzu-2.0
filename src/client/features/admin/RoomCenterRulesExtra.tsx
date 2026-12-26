@@ -1,7 +1,7 @@
 // 后台「房间 → 规则」里 2026-12-11 房态优化加的几块（docs/CRM_ROOM_FLOW.md 第 34、35、37 节），一块一个组件，分到两张卡里：
 //   「排房与清扫」：VIP 队列（需求 6）——开不开、同是 VIP 按不按等级、候排多久标红；待查（店主 2026-12-14，第 50 节，RF65）；
 //   「开房与计费」：按导入的房间价格结房费（店主追加第 2、3 条）——开不开、超时宽限几分钟；今日过夜标准（店主 2026-12-15 需求 2，第 56 节，RF91）。
-// 默认值都是「待确认」（PENDING_DECISIONS RF42、RF43、RF45）。
+// 默认值店主 2026-12-18 已照默认定（PENDING_DECISIONS RF42、RF43、RF45）。
 // 「不加入自动排房的房间」（需求 10）原来在这里敲房号，店主 2026-12-15 改成树上每间房自己的开关（FJ22，RoomTreePanels 的 AutoArrangeSwitch）。
 
 import type { RoomCenterRules } from '@shared/room-center-rules';

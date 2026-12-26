@@ -45,22 +45,22 @@ import {
 } from '@shared/tables-import';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
-import { attachment } from '../lib/csv';
 import { conflict, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
+import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { readSheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
+import { xlsxReply } from '../lib/xlsx-reply';
 import { listTemplate } from '../lib/list-template';
+import { takenAs } from '../lib/taken';
 import { ensureZone, lockZones } from './dining-zones';
 import { erpOpAbandoned } from './erp-ops';
+import { assertImportStore, priorSpaceImport } from './space-import-op';
 import { tablesAdmin } from './tables';
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const FileInput = z
   .object({
@@ -325,22 +325,17 @@ interface ImportDetail {
 
 export async function applyTableImport(deps: Deps, raw: unknown, ctx: OpContext): Promise<TableImportResult> {
   const f = parse(ApplyInput, raw);
-  if (f.storeId !== undefined && f.storeId !== currentStoreId()) {
-    throw conflict('STORE_MISMATCH', '这次导入是在另一家门店提交的：请切回原来的门店再查回或重提');
-  }
+  assertImportStore(f.storeId);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
   const out = await deps.sql.begin(async (tx): Promise<Omit<TableImportResult, 'admin'>> => {
     await setTxTimeouts(tx);
     // 操作编号最先（与房型台账导入一样）：同一编号原样重提回第一次的结果；作废过的拒绝
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'space_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      const [a] = await tx<{ detail: ImportDetail }[]>`SELECT detail FROM audit_logs WHERE id = ${seen.refId}`;
+    const prior = await priorSpaceImport(tx, f.clientKey, [requestHash]);
+    if (prior !== null) {
+      const [a] = await tx<{ detail: ImportDetail }[]>`SELECT detail FROM audit_logs WHERE id = ${prior}`;
       const d = a?.detail ?? {};
       return {
-        import: { id: Number(seen.refId) },
+        import: { id: prior },
         replayed: true,
         mode: d.mode ?? f.mode,
         created: d.names?.length ?? 0,
@@ -400,15 +395,10 @@ export async function applyTableImport(deps: Deps, raw: unknown, ctx: OpContext)
         service_fee_bp: r.serviceFeeBp,
         room_type_id: r.roomTypeId,
       }));
-      let ids: { id: number }[];
-      try {
-        ids = await tx<{ id: number }[]>`
-          INSERT INTO dining_tables ${tx(values, 'name', 'area', 'seats', 'sort_order', 'active', 'created_by', 'min_spend', 'service_fee_bp', 'room_type_id')} RETURNING id`;
-      } catch (e) {
-        // 预览以后、锁外有人新建了同名的桌（新建桌台不一定拿分区锁）：唯一索引挡住，整份不写
-        if ((e as { code?: string }).code === '23505') throw conflict('TABLE_NAME_TAKEN', '表里有桌号刚被别人建了，整份没有导入：请重新预览');
-        throw e;
-      }
+      // 预览以后、锁外有人新建了同名的桌（新建桌台不一定拿分区锁）：唯一索引挡住，整份不写
+      const ids = await tx<{ id: number }[]>`
+        INSERT INTO dining_tables ${tx(values, 'name', 'area', 'seats', 'sort_order', 'active', 'created_by', 'min_spend', 'service_fee_bp', 'room_type_id')}
+        RETURNING id`.catch(takenAs(null, () => conflict('TABLE_NAME_TAKEN', '表里有桌号刚被别人建了，整份没有导入：请重新预览')));
       firstId = Number(ids[0]!.id);
     }
     // 照表改：分区、座位、包房房型，停用的启用（删掉过的，触发器顺手清掉删除标记，迁移 680）；排序、低消、服务费表里有这一列的才改（TZ17）
@@ -432,8 +422,7 @@ export async function applyTableImport(deps: Deps, raw: unknown, ctx: OpContext)
       updates.length ? `照表改 ${updates.length} 张（${list(updates.map((r) => r.name))}）` : '',
       removes.length ? `删掉 ${removes.length} 张（${list(removes.map((r) => r.name))}）` : '',
     ].filter(Boolean);
-    const auditId = await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    const auditId = await auditOp(tx, ctx, {
       action: 'dining_tables_imported',
       targetType: 'dining_table',
       targetId: touched ?? undefined,
@@ -448,7 +437,6 @@ export async function applyTableImport(deps: Deps, raw: unknown, ctx: OpContext)
         unchanged: plan.unchangedCount,
         newZones: plan.newZones,
       },
-      ip: ctx.ip,
     });
     await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'space_import', ${requestHash}, ${auditId}, ${ctx.actor.id})`;
     return {
@@ -469,10 +457,7 @@ export function registerTableImportRoutes(app: FastifyInstance, deps: Deps) {
   // 与「新建桌台」同一权限（管理价目）
   const manage = guard('catalog.manage');
   const bodyLimit = 4 * 1024 * 1024;
-  app.get('/api/admin/dining/tables/import/template', { preHandler: manage }, async (_req, reply) => {
-    attachment(reply, TABLE_IMPORT_TEMPLATE_FILE, XLSX_TYPE);
-    return reply.send(tableImportTemplate());
-  });
+  app.get('/api/admin/dining/tables/import/template', { preHandler: manage }, async (_req, reply) => xlsxReply(reply, TABLE_IMPORT_TEMPLATE_FILE, tableImportTemplate()));
   app.post('/api/admin/dining/tables/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewTableImport(deps, req.body));
   app.post('/api/admin/dining/tables/import', { preHandler: manage, bodyLimit }, async (req) => applyTableImport(deps, req.body, ctxOf(req)));
 }

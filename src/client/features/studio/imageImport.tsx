@@ -32,7 +32,7 @@ export interface ImageImportHost {
   assets: StudioAssetView[];
   assetsLoading: boolean;
   onUploaded: () => void;
-  /** 那一页不在画布现在看的时段里 */
+  /** 画布现在看的那份菜单里没有那一页 */
   onPageHidden: () => void;
   /** 别的弹窗开着时拖图进来不理 */
   blocked: boolean;

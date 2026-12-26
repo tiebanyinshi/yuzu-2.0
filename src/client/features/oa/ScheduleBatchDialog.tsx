@@ -14,13 +14,13 @@ import { SCHEDULE_AHEAD_DAYS, SCHEDULE_BATCH_MAX_DAYS, SCHEDULE_SKIP_LABELS, SCH
 import { positionLabel } from '@shared/positions';
 import { shiftTimeText } from '@shared/technician-admin';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp } from '../../lib/erpPending';
+import { sendErpOp } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, ConfirmCheck, Field, Input, Notice, Select } from '../../components/ui';
+import { Button, ConfirmCheck, Field, Input, Notice, Options, Select } from '../../components/ui';
 
 type Member = ScheduleWeek['members'][number];
 const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
@@ -152,8 +152,7 @@ export function ScheduleBatchDialog({
         setConfirmedRevision(null);
         setError(errorMessage(e));
         void preview.refetch();
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
+      } else setError(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -203,11 +202,7 @@ export function ScheduleBatchDialog({
           {positions.length > 1 && (
             <Select value={position} onChange={(e) => setPosition(e.target.value)} aria-label="按岗位筛" data-testid="att-batch-position">
               <option value="">全部岗位</option>
-              {positions.map((x) => (
-                <option key={x ?? ''} value={x ?? ''}>
-                  {positionLabel(x)}
-                </option>
-              ))}
+              <Options of={positions} value={(x) => x ?? ''} label={(x) => positionLabel(x)} />
             </Select>
           )}
           <div className="max-h-72 space-y-0.5 overflow-y-auto rounded-lg border border-line p-1.5">
@@ -224,11 +219,7 @@ export function ScheduleBatchDialog({
           <div className="flex flex-wrap items-end gap-2">
             <Field label="班次" className="w-56">
               <Select value={shiftId ?? ''} onChange={(e) => setShiftId(Number(e.target.value) || null)} data-testid="att-batch-shift">
-                {active.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}（{shiftTimeText(s)}）
-                  </option>
-                ))}
+                <Options of={active} label={(s) => `${s.name}（${shiftTimeText(s)}）`} />
               </Select>
             </Field>
             <div className="flex items-center gap-1 pb-0.5">

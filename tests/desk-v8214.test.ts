@@ -3,16 +3,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 
 const payByCard = async (ref: string) => {
-  tagNo += 1;
-  const tagCode = `K${String(tagNo).padStart(3, '0')}`;
-  const c = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(c.status, JSON.stringify(c.body)).toBe(201);
-  const visitId = c.body.visits[0].id as number;
+  const { visitId } = await checkinTag(ctx, seqTag('K', ++tagNo));
   const pre = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
     clientKey: randomUUID(),

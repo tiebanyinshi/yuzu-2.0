@@ -16,11 +16,12 @@ import { conflict } from '../lib/errors';
 import { sameJson, saveRuleSetting } from '../lib/rule-settings';
 import { parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
+import { settingRow } from '../lib/store-settings';
 
 export const VIP_LOCKER_RULES_KEY = 'vip_locker_rules';
 
 export async function loadVipLockerRules(db: Db): Promise<VipLockerRules> {
-  const [row] = await db<{ value: Partial<VipLockerRules> }[]>`SELECT value FROM settings WHERE key = ${VIP_LOCKER_RULES_KEY}`;
+  const row = await settingRow<Partial<VipLockerRules>>(db, VIP_LOCKER_RULES_KEY);
   const v = row?.value ?? {};
   return {
     levels: Array.isArray(v.levels) && v.levels.length === MAX_GRADE + 1 ? v.levels.map(Number) : [...DEFAULT_VIP_LOCKER_RULES.levels],

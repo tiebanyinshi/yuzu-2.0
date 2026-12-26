@@ -14,6 +14,7 @@ import type { DishMediaInput, DishRow, DishSaveResult } from '@shared/dishes';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn, downloadCsvRows, uuid } from '../../lib/utils';
+import { DishManageLink } from '../../components/DishManageLink';
 import { dishImagePayload } from './dishImagePrep';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -209,6 +210,7 @@ export function DishMediaTab() {
         <div className="max-w-[14rem] min-w-[8rem]">
           <div className="font-semibold">{f.dish.name}</div>
           {f.dish.media.menuName && f.dish.media.menuName !== f.dish.name && <div className="text-[12.5px] text-ink-3">平板上：{f.dish.media.menuName}</div>}
+          <DishManageLink from="菜品图文" dish={f.dish.id} />
         </div>
       ),
     },
@@ -271,7 +273,10 @@ export function DishMediaTab() {
         <DishPendingNotice key={op.key} op={op} onApplied={() => void refresh()} onAbandoned={() => void refresh()} />
       ))}
       <div className="flex flex-wrap items-center gap-2">
-        <Segmented value={filter} onChange={setFilter} ariaLabel="筛选" options={FILTERS.map((f) => ({ value: f.key, label: `${f.label} ${counts[f.key]}` }))} />
+        {/* 手持点单机上放不下几格时这一排自己左右滑（和菜品管理的状态那一排一样） */}
+        <div className="max-w-full overflow-x-auto">
+          <Segmented value={filter} onChange={setFilter} ariaLabel="筛选" options={FILTERS.map((f) => ({ value: f.key, label: `${f.label} ${counts[f.key]}` }))} />
+        </div>
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜菜名、英文、编码" className="w-56" aria-label="搜菜" data-testid="dish-media-search" />
         <span className="flex-1" />
         <Button icon={<Download className="size-4" />} onClick={exportSheet} disabled={shown.length === 0} data-testid="dish-media-export">

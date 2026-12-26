@@ -5,8 +5,8 @@
 //   · 新建带操作编号，原样重提返回原来那个；
 //   · 修改带页面看到的版本号，原样重提时服务端发现现在的内容就是这次要改成的，按改好了算。
 
-import { useSyncExternalStore } from 'react';
 import { api, isRejected } from './api';
+import { createKeyedList } from './localList';
 
 export interface LocalOp {
   key: string;
@@ -47,90 +47,18 @@ export interface LocalOpsOptions {
 export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
   const stillRunning = new Set(options.stillRunning ?? []);
   const accept = options.accept ?? (() => true);
-  const listeners = new Set<() => void>();
-  let cachedRaw: string | null | undefined;
-  let cachedList: LocalOp[] = [];
-  /** 本页第一次提交、还在等回答的编号：请求没返回以前不算「没收到结果」，不列、新建对话框也不锁（同 lib/erpPending.ts 的 inFlight） */
-  const inFlight = new Set<string>();
-  let flightVersion = 0;
-  let shownFrom: LocalOp[] | null = null;
-  let shownVersion = -1;
-  let shown: LocalOp[] = [];
-
-  function readAll(): LocalOp[] {
-    let raw: string | null;
-    try {
-      raw = localStorage.getItem(store);
-    } catch {
-      raw = null;
-    }
-    if (raw === cachedRaw) return cachedList;
-    cachedRaw = raw;
-    try {
-      const parsed = raw ? (JSON.parse(raw) as LocalOp[]) : [];
-      cachedList = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      cachedList = [];
-    }
-    return cachedList;
-  }
-
-  function persist(list: LocalOp[]): boolean {
-    const raw = list.length ? JSON.stringify(list) : null;
-    try {
-      if (raw === null) localStorage.removeItem(store);
-      else localStorage.setItem(store, raw);
-      return localStorage.getItem(store) === raw;
-    } catch {
-      return false;
-    } finally {
-      listeners.forEach((l) => l());
-    }
-  }
-
-  /** 列出来的：本机记录去掉本页正在第一次提交的（useSyncExternalStore 要求没变时返回同一个数组） */
-  function readShown(): LocalOp[] {
-    const all = readAll();
-    if (all !== shownFrom || flightVersion !== shownVersion) {
-      shownFrom = all;
-      shownVersion = flightVersion;
-      shown = all.filter((x) => !inFlight.has(x.key) && accept(x));
-    }
-    return shown;
-  }
-
-  const flying = (key: string, on: boolean) => {
-    if (on) inFlight.add(key);
-    else inFlight.delete(key);
-    flightVersion += 1;
-    listeners.forEach((l) => l());
-  };
-
-  const remove = (key: string) => {
-    const list = readAll();
-    if (list.some((x) => x.key === key)) persist(list.filter((x) => x.key !== key));
-  };
-
-  const subscribe = (l: () => void) => {
-    listeners.add(l);
-    const onStorage = (e: StorageEvent) => e.key === store && l();
-    window.addEventListener('storage', onStorage);
-    return () => {
-      listeners.delete(l);
-      window.removeEventListener('storage', onStorage);
-    };
-  };
+  const { readAll, persist, remove, hide, readShown, useShown } = createKeyedList(store, (_v): _v is LocalOp => true, accept);
 
   return {
     /** 本机没确认的记录（全部；按经办人分的在调用方筛） */
-    useOps: (): LocalOp[] => useSyncExternalStore(subscribe, readShown, () => shown),
+    useOps: useShown,
     /**
      * 查回确认已经生效的（服务端按编号查得到原来那一次，如座位屏下单）：删掉本机记录。只在查到了的时候用——
      * 查不到不能断定没生效（AGENTS.md「结果待确认」），记录要留着
      */
-    settle: (key: string) => remove(key),
+    settle: remove,
     /** 同上，不在组件里用（发请求以前查这一样有没有没确认的那一次） */
-    list: (): LocalOp[] => readShown(),
+    list: readShown,
     /**
      * 发一次（新的或原样重提）：成功、第一次就被服务端明确拒绝、重提被能断定结果的回答拒绝，才删本机记录；没收到结果的留着。
      * 这个编号还没确认、内容却变了（对话框里改了再点保存）：不发——服务端会按「同一编号内容不同」拒绝，本机记录跟着被删，
@@ -143,7 +71,7 @@ export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
       const retry = !!prior;
       if (prior && prior.staffId !== op.staffId) throw new Error(`「${prior.summary}」是别人登录时提交的、还没确认，只能由本人登录后核对。`);
       if (prior && !sameRequest(prior, op)) throw new Error(`「${prior.summary}」上次没收到结果，同一笔只能按原内容重新提交：请先在页面上方「没收到结果」的提醒里原样重提，确认以后再改。`);
-      if (!retry) flying(op.key, true);
+      if (!retry) hide(op.key, true);
       try {
         if (!retry && !persist([...list, { ...op, createdAt: op.createdAt ?? new Date().toISOString() }]))
           throw new Error('本机浏览器保存不了这次操作的记录（存储空间已满或被禁用），为防止结果不明，这次没有提交。请清理浏览器数据或换一台电脑。');
@@ -154,7 +82,7 @@ export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
         if (isRejected(e) && (!retry || (SETTLED_ON_RETRY.has(e.status) && !stillRunning.has(e.code)))) remove(op.key);
         throw e;
       } finally {
-        if (!retry) flying(op.key, false);
+        if (!retry) hide(op.key, false);
       }
     },
   };

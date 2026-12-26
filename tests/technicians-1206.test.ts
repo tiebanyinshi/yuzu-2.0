@@ -10,6 +10,7 @@ import { test } from './steps';
 import type { TechnicianAdminView } from '../src/shared/technician-admin';
 import type { TechnicianAdmin } from '../src/shared/technicians';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let swedish = 0; // SPA · 双价（专业 398 / 优选 498）
@@ -19,12 +20,7 @@ let cola = 0; // 餐饮 · 不要技师
 let tagNo = 0;
 const tech: Record<string, number> = {};
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `J${String(tagNo).padStart(3, '0')}`, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('J', ++tagNo), { zone: 'female' })).id;
 const admin = async () => (await api<TechnicianAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/technicians')).body;
 const newTech = async (no: string, extra: Record<string, unknown> = {}) => {
   // 12.08 起新建只收专业 / 资深（TK1）：旧等级「标准」的技师按还没迁的老数据造（建好以后库里改回标准）

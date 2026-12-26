@@ -7,7 +7,7 @@ import { shiftTimeText } from '@shared/technician-admin';
 import { sendErpOp } from '../../lib/erpPending';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { uuid } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { Button, ConfirmCheck } from '../../components/ui';
 
 export type ScheduleDraftCell = { shiftIds: number[]; consecutive: boolean };
@@ -161,14 +161,9 @@ export function SchedulePublishDialog({
       title={`发布排班 · ${groupName}`}
       description="排班发布后才会对员工生效（打卡、每日结算、「我的排班」均以已发布为准），并仅向排班有变动的员工发送站内通知。"
       footer={
-        <>
-          <Button variant="secondary" size="lg" onClick={onClose} disabled={loading}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={loading} onClick={onConfirm} data-testid="att-publish-confirm">
-            确认发布
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" cancelDisabled={loading} size="lg" loading={loading} onClick={onConfirm} data-testid="att-publish-confirm">
+          确认发布
+        </DialogActions>
       }
     >
       <div className="space-y-2 text-[14px] text-ink-2" data-testid="att-publish-dialog">

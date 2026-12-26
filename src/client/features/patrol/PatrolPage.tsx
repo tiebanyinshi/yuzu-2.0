@@ -30,16 +30,17 @@ import {
   type PatrolSettingsAdmin,
 } from '@shared/patrol';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, downloadUrl, formatDateTime, formatTime, uuid } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { DataTable, type DataColumn } from '../../components/DataTable';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, OnOff, Options, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { AdminModuleGate, AdminPage } from '../admin/AdminShell';
 import { PrintButton } from '../print/PrintButton';
 
@@ -254,7 +255,7 @@ function RecordsTab({ manage }: { manage: boolean }) {
   /** 选中的那个人的名字：换了场所、日期以后结果里没有他，也留在选项里，看得出正在按谁筛（Codex 审查 b0a8bf6） */
   const [employeeLabel, setEmployeeLabel] = useState('');
   const [voiding, setVoiding] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   // 筛选用全部场所（含停用的）：停用的场所以前的记录也能单独筛、单独导出（Codex 审查 41a2fbb）
   const pointOptions = useQuery({ queryKey: [...KEY, 'point-options'], queryFn: () => api.get<{ points: PatrolPointOption[] }>('/api/erp/patrol/point-options') });
   const base = new URLSearchParams({ from, to, ...(pointId ? { pointId } : {}) });
@@ -276,17 +277,12 @@ function RecordsTab({ manage }: { manage: boolean }) {
 
   const doVoid = async (reason: string) => {
     if (voiding === null) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.post(`/api/erp/patrol/checkins/${voiding}/void`, { reason });
       toast({ tone: 'success', title: '已作废这条巡场记录' });
       setVoiding(null);
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-      void qc.invalidateQueries({ queryKey: KEY });
-    }
+    });
+    void qc.invalidateQueries({ queryKey: KEY });
   };
 
   return (
@@ -301,11 +297,7 @@ function RecordsTab({ manage }: { manage: boolean }) {
         <Field label="场所" htmlFor="patrol-point">
           <Select id="patrol-point" value={pointId} onChange={(e) => setPointId(e.target.value)} fullWidth={false} className="w-44" data-testid="patrol-records-point">
             <option value="">全部场所</option>
-            {(pointOptions.data?.points ?? []).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.active ? p.name : `${p.name}（已停用）`}
-              </option>
-            ))}
+            <Options of={pointOptions.data?.points} label={(p) => (p.active ? p.name : `${p.name}（已停用）`)} />
           </Select>
         </Field>
         <Field label="巡场的人" htmlFor="patrol-person">
@@ -321,11 +313,7 @@ function RecordsTab({ manage }: { manage: boolean }) {
             data-testid="patrol-records-person"
           >
             <option value="">全部</option>
-            {people.map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
+            <Options of={people} value={([id]) => id} label={([, label]) => label} />
           </Select>
         </Field>
         <Button variant="secondary" disabled={!!tooLong || !rows.length} onClick={() => downloadUrl(`/api/erp/patrol/records/export?${exportQuery}`)} data-testid="patrol-records-export">
@@ -411,24 +399,19 @@ function PointsTab() {
   const list = useQuery({ queryKey: [...KEY, 'points'], queryFn: () => api.get<PatrolPointsAdmin>('/api/erp/patrol/points') });
   const [editing, setEditing] = useState<PatrolPoint | 'new' | null>(null);
   const [rotating, setRotating] = useState<PatrolPoint | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const [picked, setPicked] = useState<number[]>([]);
   const data = list.data;
   const active = (data?.points ?? []).filter((p) => p.active);
 
   const rotate = async () => {
     if (!rotating) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.post(`/api/erp/patrol/points/${rotating.id}/token`, { version: rotating.version });
       toast({ tone: 'success', title: `「${rotating.name}」已换码`, body: '旧码马上作废，请打印新码贴上' });
       setRotating(null);
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-      void qc.invalidateQueries({ queryKey: KEY });
-    }
+    });
+    void qc.invalidateQueries({ queryKey: KEY });
   };
   const togglePick = (id: number) => setPicked((xs) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]));
 
@@ -501,14 +484,9 @@ function PointsTab() {
         title={`换码 · ${rotating?.name ?? ''}`}
         description="码丢了、被拍走了、怀疑被复制时换码：旧码马上作废（扫了提示认不出），要重新打印这个场所的二维码贴上。"
         footer={
-          <>
-            <Button variant="ghost" onClick={() => setRotating(null)} disabled={busy}>
-              取消
-            </Button>
-            <Button variant="danger" loading={busy} onClick={() => void rotate()} data-testid="patrol-rotate-confirm">
-              换码
-            </Button>
-          </>
+          <DialogActions onCancel={() => setRotating(null)} cancelDisabled={busy} variant="danger" loading={busy} onClick={() => void rotate()} data-testid="patrol-rotate-confirm">
+            换码
+          </DialogActions>
         }
       >
         <p className="text-[13px] text-ink-2">已经打过的卡照样保留。</p>
@@ -569,14 +547,9 @@ function PointDialog({ editing, onClose, onSaved }: { editing: PatrolPoint | 'ne
       title={isNew ? '新增场所' : `编辑 · ${editing ? editing.name : ''}`}
       description={isNew ? '一个场所一个码。名称会大字印在二维码下面，保安扫完看到的也是它。' : '改名称不换码，贴着的码照样能扫；要换码点列表里的「换码」。'}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!!problem} loading={busy} onClick={() => void save()} data-testid="patrol-point-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelDisabled={busy} disabled={!!problem} loading={busy} onClick={() => void save()} data-testid="patrol-point-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="grid gap-4">
@@ -591,15 +564,7 @@ function PointDialog({ editing, onClose, onSaved }: { editing: PatrolPoint | 'ne
         </Field>
         {!isNew && (
           <Field label="状态">
-            <Segmented<'on' | 'off'>
-              value={active ? 'on' : 'off'}
-              onChange={(v) => setActive(v === 'on')}
-              ariaLabel="状态"
-              options={[
-                { value: 'on', label: '启用' },
-                { value: 'off', label: '停用' },
-              ]}
-            />
+            <OnOff value={active} onChange={setActive} on="启用" off="停用" ariaLabel="状态" />
           </Field>
         )}
         {(problem || error) && <Notice tone={error ? 'error' : 'warning'} title={error ?? problem!} />}
@@ -683,11 +648,7 @@ function SettingsTab() {
             className="w-44"
             data-testid="patrol-round-minutes"
           >
-            {intervalOptions.map((m) => (
-              <option key={m} value={m}>
-                每 {patrolIntervalText(m)}一轮
-              </option>
-            ))}
+            <Options of={intervalOptions} label={(m) => `每 ${patrolIntervalText(m)}一轮`} />
           </Select>
           <Select
             aria-label="巡查起始时间"
@@ -698,11 +659,7 @@ function SettingsTab() {
             data-testid="patrol-start-hour"
           >
             <option value="">不设起始时间（从营业日切换 {patrolStartHourText(data.businessDayStartHour)} 起）</option>
-            {PATROL_START_HOURS.map((h) => (
-              <option key={h} value={h}>
-                从 {patrolStartHourText(h)} 起
-              </option>
-            ))}
+            <Options of={PATROL_START_HOURS} label={(h) => `从 ${patrolStartHourText(h)} 起`} />
           </Select>
           <span className="text-[12.5px] text-ink-3">
             一天 {preview.length} 轮{preview.some((r) => r.minutes !== roundMinutes) ? '（间隔除不尽 24 小时，最后一轮短一些）' : `，每轮 ${patrolIntervalText(roundMinutes)}`}

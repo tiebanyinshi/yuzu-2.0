@@ -15,10 +15,10 @@ import { z } from 'zod';
 import type { TableActionResult } from '@shared/dining-v8115';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { cancelKitchenItem, loadDiningRules, lockKitchenForVoid } from './dining';
@@ -166,13 +166,11 @@ export async function clearBuffetSession(deps: Deps, sessionId: number, raw: unk
       { tableId: s.tableId, kind: 'clear', sessionId: s.id, reason: voided.length ? `退了没上的菜：${input.voidReason!}`.slice(0, 100) : '' },
       { key: input.clientKey, actorId: ctx.actor.id, date, at },
     );
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_clear',
       targetType: 'table_session',
       targetId: s.id,
       detail: { table: s.tableName, sessionNo: s.sessionNo, buffet: true, ...(voided.length ? { voided, reason: input.voidReason } : {}) },
-      ip: ctx.ip,
       businessDate: date,
     });
     return eventId;

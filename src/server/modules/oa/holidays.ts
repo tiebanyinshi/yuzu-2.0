@@ -5,12 +5,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { HOLIDAY_KIND_LABELS, HOLIDAY_NAME_MAX, type HolidayDay, type HolidayYear } from '@shared/oa';
-import { isUniqueViolation, type Db } from '../../db';
+import type { Db } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import { conflict, unprocessable } from '../../lib/errors';
 import { dateSchema, parse } from '../../lib/validate';
+import { onDuplicate } from '../../lib/duplicate';
 import { localMinute } from './punches';
 
 const manage = guard('hr.attendance');
@@ -53,8 +54,8 @@ export function registerOaHolidayRoutes(app: FastifyInstance, deps: Deps) {
       if (seen.has(d.day)) throw unprocessable('HOLIDAY_DUPLICATE', `${d.day} 填了两次`);
       seen.add(d.day);
     }
-    try {
-      await sql.begin(async (tx) => {
+    await sql
+      .begin(async (tx) => {
         const [row] = await tx<{ version: number }[]>`SELECT version FROM oa_holiday_years WHERE year = ${year} FOR UPDATE`;
         if ((row?.version ?? 0) !== input.version) throw conflict('VERSION_CONFLICT', `${year} 年的节假日刚被别人改过，请刷新后再改`);
         if (row) await tx`UPDATE oa_holiday_years SET version = version + 1, updated_by = ${req.actor.id}, updated_at = now() WHERE year = ${year}`;
@@ -76,11 +77,8 @@ export function registerOaHolidayRoutes(app: FastifyInstance, deps: Deps) {
           detail: { before, after: days, summary: `保存 ${year} 年节假日表：${HOLIDAY_KIND_LABELS.holiday} ${count('holiday')} 天、${HOLIDAY_KIND_LABELS.workday} ${count('workday')} 天` },
           ip: req.ip,
         });
-      });
-    } catch (error) {
-      if (isUniqueViolation(error, 'oa_holiday_years_pkey')) throw conflict('VERSION_CONFLICT', `${year} 年的节假日刚被别人改过，请刷新后再改`);
-      throw error;
-    }
+      })
+      .catch(onDuplicate({ oa_holiday_years_pkey: () => conflict('VERSION_CONFLICT', `${year} 年的节假日刚被别人改过，请刷新后再改`) }));
     return loadYear(sql, year);
   });
 }

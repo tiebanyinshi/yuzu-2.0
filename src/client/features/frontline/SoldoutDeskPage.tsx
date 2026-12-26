@@ -18,16 +18,18 @@ import type { DiningOutlet, KitchenBoard, MenuDish } from '@shared/dining';
 import { diningOutletsOf } from '@shared/dining';
 import { windowsText } from '@shared/dining-v8139';
 import { toHalfWidth } from '@shared/halfwidth';
-import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
+import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatTime, isTypingTarget } from '../../lib/utils';
+import { cn, formatTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Badge, Card, Kbd, Notice, SectionTitle, Skeleton } from '../../components/ui';
 import { kitchenKey, menuKey, useDiningOutlets, useKitchenBoard } from '../dining/queries';
 import { OutletFilter } from '../dining/slots';
-import { AskPanel, useAsk } from './deskKit';
+import { useDeskKeys } from './deskKeys';
+import { AskPanel, DeskInput, KeyChip, typeIntoInput, useAsk } from './deskKit';
+import { reasonOf } from './deskWrite';
 import {
   effectText,
   findDishes,
@@ -43,7 +45,6 @@ import {
   saveOutlet,
   slotText,
 } from './soldoutDeskModel';
-import { autoFocusOn } from '../../lib/keysMode';
 
 /** 底部那一排键（照 demo；demo 的 F8「演示：换营业日」是演示用的，不做：营业日到点自动换） */
 const KEYS: { key: string; name: string }[] = [
@@ -150,7 +151,7 @@ export function SoldoutDeskPage() {
   };
   /** 断网、超时、服务器出错：改没改上不确定。重新取一次看板，把现在几份写进「刚刚」；不说「没改上」，也不引人重提 */
   const unsure = async (w: Write, e: unknown) => {
-    const reason = e instanceof UncertainError ? (e.reason === 'server' ? '服务器出了点问题' : e.message) : errorMessage(e);
+    const reason = reasonOf(e);
     const title = w.kind === 'set' ? `${w.dish.name}：改没改上不确定` : '全店恢复：恢复了没有不确定';
     let now: string;
     try {
@@ -246,21 +247,16 @@ export function SoldoutDeskPage() {
   };
 
   // 全页按键（照 demo）：直接敲字找菜；Enter 改；↑ ↓ 选；← → 换出品口；Del 不限量；F9 全部恢复；Esc 一层层退
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask) {
-          if (e.key === 'F9' && restoreAsking.current) return kit.done('yes');
-          return no('先完成右下这一步，或按 Esc 返回');
-        }
-        if (e.key === 'F9') return void restoreAll();
-        return no('这个键在沽清页没有用', HELP);
+  useDeskKeys(kit, inputRef, {
+    fkey: (key) => {
+      if (kit.ask) {
+        if (key === 'F9' && restoreAsking.current) return kit.done('yes');
+        return no('先完成右下这一步，或按 Esc 返回');
       }
-      if (kit.onWindowKey(e)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+      if (key === 'F9') return void restoreAll();
+      return no('这个键在沽清页没有用', HELP);
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         enter();
@@ -283,17 +279,8 @@ export function SoldoutDeskPage() {
         if (parsed.kind === 'find' && !hits.length) return no(notFoundText(), '份数没改');
         if (sel) change(sel, null);
         else no('先选中一道菜');
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 30));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 30);
+    },
   });
   useEffect(() => {
     document.querySelector(`[data-testid="dish-${sel?.id ?? 0}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -531,25 +518,16 @@ export function SoldoutDeskPage() {
       {/* 底部：左输入框 + 一排键，右「就地问一句」 */}
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="soldout-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="soldout-input-label">
-              {kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : '沽清'}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return kit.onInput(e.target.value);
-                setText(e.target.value.slice(0, 30));
-              }}
-              onKeyDown={(e) => void kit.onInputKey(e)}
-              placeholder={kit.ask ? (kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车') : '输首字母找菜，接着输份数回车（nmc 3）；只输数字改选中这道；0 就是沽清'}
-              aria-label={kit.ask ? kit.ask.title : '找菜、改份数'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="soldout-input"
-            />
+          <DeskInput
+            id="soldout"
+            kit={kit}
+            inputRef={inputRef}
+            label={kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : '沽清'}
+            text={text}
+            onText={(v) => setText(v.slice(0, 30))}
+            placeholder={kit.ask ? (kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车') : '输首字母找菜，接着输份数回车（nmc 3）；只输数字改选中这道；0 就是沽清'}
+            name="找菜、改份数"
+          >
             {preview && (
               <span
                 className={cn('hidden max-w-[50%] shrink-0 truncate text-[13px] font-semibold sm:inline', preview.tone === 'err' ? 'text-clay' : 'text-pine')}
@@ -559,7 +537,7 @@ export function SoldoutDeskPage() {
                 {preview.text}
               </span>
             )}
-          </div>
+          </DeskInput>
           {preview && (
             <p className={cn('mt-1 text-[12.5px] font-semibold sm:hidden', preview.tone === 'err' ? 'text-clay' : 'text-pine')} data-testid="soldout-preview-narrow">
               {preview.text}
@@ -568,15 +546,7 @@ export function SoldoutDeskPage() {
           {/* 窄屏（商米 V3 没有键盘）照 demo 照样显示这排键，一行横着滚：全部恢复只有这里能点 */}
           <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0" data-testid="soldout-fkeys">
             {KEYS.map((k) => (
-              <button
-                key={k.key}
-                type="button"
-                onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
-                className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-                data-testid={`soldout-key-${k.key}`}
-              >
-                <Kbd>{KEY_LABEL[k.key] ?? k.key}</Kbd> {k.name}
-              </button>
+              <KeyChip key={k.key} k={{ ...k, label: KEY_LABEL[k.key] }} className="shrink-0" data-testid={`soldout-key-${k.key}`} />
             ))}
           </div>
         </div>

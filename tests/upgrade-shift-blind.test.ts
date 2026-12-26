@@ -4,20 +4,12 @@
 // 拦的是：升级后保存过收银台规则的库还是关着（迁移漏了门店单独设的一份），或把前台规则的其余各项冲掉。
 
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '930_shift_blind_default.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 930 · 交班盲点默认开', () => {
   it('存着 false 的改成 true（全公司与门店单独设的），其余各项不动；存着 true 的、没存的门店不动；重跑不变', async () => {

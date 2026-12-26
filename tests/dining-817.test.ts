@@ -25,6 +25,7 @@ import {
 } from '../src/shared/dining';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 test('点单分类：默认归类、编码与筛选（纯函数）', async ({ step }) => {
   const def = (category: string | null, stationName: string | null = null) => {
@@ -110,11 +111,8 @@ const station: Record<string, number> = {};
 const PRICES: Record<string, number> = {};
 
 const enter = async () => {
-  tagNo += 1;
-  const code = `C${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('C', ++tagNo));
+  return { id: v.id, code: v.tagCode };
 };
 const total = (lines: { itemId: number; quantity: number }[]) => lines.reduce((n, l) => n + PRICES[Object.keys(item).find((k) => item[k] === l.itemId)!]! * l.quantity, 0);
 const dish = (name: string, quantity = 1, note?: string) => ({ itemId: item[name]!, quantity, ...(note ? { note } : {}) });
@@ -160,9 +158,7 @@ beforeAll(async () => {
     ['鲜切果盘', '果吧', 3800, '果吧'],
     ['西瓜汁', '饮品', 2800, '果吧'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
     PRICES[name] = price;
     await mapItems(ctx, [{ id: item[name]!, stationId: station[at] }]);
   }
@@ -364,8 +360,7 @@ test('点菜单（小票可视化，CF8、CF9）', async ({ step }) => {
   });
   await step('手牌客人：标题是牌号，没有分区和人数；只有餐饮的菜，前台挂的洗浴项目不算', async () => {
     const v = await enter();
-    const bath = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '搓背', category: '洗浴', price: 3800 });
-    const rub = bath.body.items.find((i: { name: string }) => i.name === '搓背').id;
+    const rub = await addItem(ctx, { name: '搓背', category: '洗浴', price: 3800 });
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v.id}/charges`, { clientKey: randomUUID(), lines: [{ itemId: rub, quantity: 1 }], expectedTotal: 3800 })).status).toBe(200);
     await orderTag(v.id, [dish('西瓜汁', 2)]);
     const r = await receipt(`visit=${v.id}`);

@@ -19,6 +19,7 @@ import { voidCheckout } from '../src/server/modules/frontdesk/checkout-void';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { rulesPresetPlan } from '../src/client/features/admin/ticketRulesPreset';
 import { api, setup, type TestContext } from './helpers';
+import { frontdeskChecksOk } from './desk-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -51,9 +52,7 @@ const settle = async (id: number, at: Date) => {
 const linesOf = (id: number) =>
   ctx.sql<{ name: string; amount: number; source: string; chargeKind: string | null; status: string; ticketTypeId: number | null }[]>`
     SELECT l.name, l.amount::int, l.source, l.charge_kind, l.status, l.ticket_type_id FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${id} ORDER BY l.id`;
-const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();

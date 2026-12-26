@@ -7,6 +7,8 @@
 //   · 服务密钥头的比对（小程序网关、采购商城）：先各自取摘要再比，长度不同也不提前返回。
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+import { constants, gzip } from 'node:zlib';
 import type { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from 'fastify';
 import { AppError } from './errors';
 
@@ -36,6 +38,26 @@ export function installRequestId(app: FastifyInstance): void {
   app.addHook('onSend', async (req, reply, payload) => {
     reply.header(REQUEST_ID_HEADER, req.id);
     return payload;
+  });
+}
+
+const gzipAsync = promisify(gzip);
+/** 小于这么多字符的不压：省下的不到两个网络包 */
+const COMPRESS_MIN = 4096;
+
+/**
+ * 大的 JSON 回复压缩后再发（手牌看板三百多 KB、物料列表两兆多，压完约十分之一）：在线程池里压，不占主线程。
+ * 千人在线时主线程有近五分之一的时间花在往网络上写这些数据；门店平板直连、没有反向代理替它压
+ */
+export function installCompression(app: FastifyInstance): void {
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (typeof payload !== 'string' || payload.length < COMPRESS_MIN || reply.hasHeader('content-encoding')) return payload;
+    if (!String(reply.getHeader('content-type') ?? '').startsWith('application/json')) return payload;
+    reply.header('vary', 'accept-encoding');
+    if (!/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) return payload;
+    const packed = await gzipAsync(payload, { level: constants.Z_BEST_SPEED });
+    reply.header('content-encoding', 'gzip').removeHeader('content-length');
+    return packed;
   });
 }
 

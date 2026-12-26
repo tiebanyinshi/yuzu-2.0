@@ -14,6 +14,7 @@ import { createRefund } from '../src/server/modules/frontdesk/refunds';
 import { buildDailyRecon } from '../src/server/ops/recon';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { frontdeskChecksOk, settlementChecksOk, checkinTag, seqTag, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -23,11 +24,8 @@ let tagNo = 0;
 const item: Record<string, number> = {};
 
 const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) {
-    expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  }
-  const st = (await api(ctx.app, ctx.owner, 'GET', `/api/settlements/${today}`)).body;
-  for (const c of st.checks as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
+  await frontdeskChecksOk(ctx);
+  await settlementChecksOk(ctx, today);
 };
 const openShift = async (cookie: string, openingCash = 0) => {
   const r = await api(ctx.app, cookie, 'POST', '/api/shifts', { openingCash });
@@ -44,15 +42,10 @@ const current = async (cookie: string) =>
   };
 /** 接待一位客人、挂项目、结账，返回结账单 */
 const sale = async (payments: (total: number) => Record<string, unknown>[], lines: { itemId: number; quantity: number }[] = [], memberId?: number, cookie = ctx.clerk) => {
-  tagNo += 1;
-  const code = `R${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male', ...(memberId ? { memberId } : {}) }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id } = await checkinTag(ctx, seqTag('R', ++tagNo), memberId ? { memberId } : {}, { cookie });
   if (lines.length) {
     const amount = lines.reduce((s, l) => s + l.quantity * (prices[l.itemId] ?? 0), 0);
-    const p = await api(ctx.app, cookie, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines, expectedTotal: amount });
-    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    await chargeVisit(ctx, id, lines, amount, cookie);
   }
   const pre = (await api(ctx.app, cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${id}`)).body;
   const c = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [id], expectedTotal: pre.totalAmount, payments: payments(pre.totalAmount) });
@@ -82,9 +75,7 @@ beforeAll(async () => {
     ['退款搓澡', '退款洗浴', 6800],
     ['退款按摩', '退款按摩', 19800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
     prices[item[name]!] = price;
   }
   await openShift(ctx.clerk, 100000);

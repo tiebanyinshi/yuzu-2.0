@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { spendQuotaText } from '@shared/spend-quota';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Minus, Plus, Trash2, Wallet } from 'lucide-react';
-import { MANUAL_CONSUME_SELF_LIMIT_CENTS, splitDeduction, type DeductionRule, type WalletBalance } from '@shared/deduction';
+import { MANUAL_CONSUME_SELF_LIMIT_CENTS, type DeductionRule } from '@shared/deduction';
+import { fundsOf, spendable, splitWallet, type WalletFunds } from '@shared/wallet-lots';
 import { overLimitGrantFits, type OverLimitGrant } from '@shared/grants';
 import { DEDUCTION_RULE_LABELS } from '@shared/labels';
 import { formatYuan, parseYuan } from '@shared/money';
@@ -42,7 +43,7 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
   const [qtyHint, setQtyHint] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // 确认时看到的余额，提交给服务端校验（其他终端同时操作时要求重新确认）
-  const [seenBalance, setSeenBalance] = useState<WalletBalance>({ principal: member.principalBalance, bonus: member.bonusBalance });
+  const [seenBalance, setSeenBalance] = useState<WalletFunds>(() => fundsOf(member));
   // 服务端告知扣款规则已调整时，核对页按新规则重新计算，等员工再次确认
   const [ruleOverride, setRuleOverride] = useState<DeductionRule | null>(null);
   const activeRule = ruleOverride ?? session.rules.deductionRule;
@@ -61,10 +62,10 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
   const cartLines = toCartLines(cart, items);
   const customAmount = custom ? parseYuan(custom.amountText) : null;
   const total = cartLines.reduce((s, l) => s + l.amount, 0) + (customAmount ?? 0);
-  const balance = { principal: member.principalBalance, bonus: member.bonusBalance };
-  const available = balance.principal + balance.bonus;
-  const split = total > 0 ? splitDeduction(total, balance, activeRule) : null;
-  const confirmSplit = total > 0 ? splitDeduction(total, seenBalance, activeRule) : null;
+  const balance = fundsOf(member);
+  const available = spendable(balance);
+  const split = total > 0 ? splitWallet(total, balance, activeRule) : null;
+  const confirmSplit = total > 0 ? splitWallet(total, seenBalance, activeRule) : null;
   // 8.1.37：店员（没有撤销会员消费权限）手动金额超过 500 元也要当场授权，与超过单笔上限同一张授权
   const manualOver = (customAmount ?? 0) > MANUAL_CONSUME_SELF_LIMIT_CENTS && !can('consume.reverse');
   const limit = total > session.rules.maxConsumeCents || !manualOver ? session.rules.maxConsumeCents : MANUAL_CONSUME_SELF_LIMIT_CENTS;
@@ -103,7 +104,7 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
         customLines: custom && customAmount ? [{ name: custom.name.trim() || '其他消费', amount: customAmount }] : [],
         note,
         expectedTotal: total,
-        expectedBalance: seenBalance,
+        expectedBalance: { principal: seenBalance.principal, bonus: seenBalance.bonus },
         // 员工在核对页确认的本金 / 赠金扣款构成，服务端必须按此入账
         expectedSplit: confirmSplit?.ok ? { principal: confirmSplit.principal, bonus: confirmSplit.bonus } : undefined,
         overLimitGrantId: overLimit ? grant?.grantId : undefined,
@@ -135,7 +136,7 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
       setStep('form');
       op.reset();
     } else if (s.error.code === 'SPLIT_CHANGED') {
-      const details = s.error.details as { rule?: DeductionRule; balance?: WalletBalance } | undefined;
+      const details = s.error.details as { rule?: DeductionRule; balance?: WalletFunds } | undefined;
       void qc.invalidateQueries({ queryKey: ['session'] });
       if (details?.rule) setRuleOverride(details.rule);
       if (details?.balance) setSeenBalance(details.balance);

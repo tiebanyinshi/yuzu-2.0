@@ -3,13 +3,13 @@
 // 「S1 以前的库」：用现在的接口传合成文件（S1 没改上传的写法，写进库里的与旧程序一样），再执行 795、794 的回滚回到 S1 以前的结构。
 // 正式库上 800–827 已经跑过、794/795 后补，回滚以后正是这个样子（schema_migrations 里只缺这两个）。
 
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newTrainingUploadKey, TRAINING_CHUNK_BYTES } from '../src/shared/training';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { api, setup, TEST_DB, type TestContext } from './helpers';
+import { sha256Hex as sha, syntheticPdf as synthetic } from './blob-kit';
 
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
 let ctx: TestContext;
@@ -24,17 +24,6 @@ afterAll(async () => {
   await ctx.close();
 });
 
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
-function synthetic(n: number, seed: number): Buffer {
-  const b = Buffer.alloc(n);
-  let x = seed;
-  for (let i = 0; i < n; i++) {
-    x = (x * 1103515245 + 12345) >>> 0;
-    b[i] = x >>> 24;
-  }
-  b.write('%PDF-1.4\n', 0, 'latin1');
-  return b;
-}
 async function upload(bytes: Buffer, fileName: string): Promise<number> {
   const folders = (await api(ctx.app, ctx.owner, 'GET', '/api/training/folders')).body as { folders: { id: number; kind: string }[] };
   const pub = folders.folders.find((f) => f.kind === 'public')!;

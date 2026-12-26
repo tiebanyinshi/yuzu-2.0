@@ -5,20 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { AdminApprovalPage, ApprovalBoard, ApprovalDetail, ApprovalSaved, ApprovalTemplate } from '../src/shared/oa-approval';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code, hireStaff } from './helpers';
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string };
 const emp: Record<string, Emp> = {};
 const tpl: Record<string, ApprovalTemplate> = {};
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
-const hire = async (username: string, position: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
 const submit = async (who: Emp, title: string) => {
   const r = await api<ApprovalSaved>(ctx.app, who.cookie, 'POST', '/api/oa/approvals', { clientKey: randomUUID(), templateId: tpl.general!.id, form: { title, content: '内容' } });
   expect(r.status, JSON.stringify(r.body)).toBe(201);

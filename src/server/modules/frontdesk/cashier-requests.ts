@@ -167,8 +167,8 @@ export async function listRequests(db: Db, actor: OpContext['actor'], now = new 
   return { todo: todo.map((r) => view(r, now)), mine: mine.map((r) => view(r, now)) };
 }
 
-/** 在这家店、在职、有这项权限的人（店主不用挂店；没挂任何店的算全店） */
-async function holdersOf(tx: Tx, permission: Permission, except: number): Promise<number[]> {
+/** 在这家店、在职、有这项权限的人（店主不用挂店；没挂任何店的算全店）；退储值审批也用它 */
+export async function holdersOf(tx: Tx, permission: Permission, except: number): Promise<number[]> {
   const list = await tx<{ id: number; role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown }[]>`
     SELECT s.id, s.role, s.duties, s.position, s.permission_adjust FROM staff s
     WHERE s.active AND NOT s.system AND s.id <> ${except}

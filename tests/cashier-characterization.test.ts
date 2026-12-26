@@ -11,6 +11,7 @@ import { checkout, getCheckout, previewCheckout, type CheckoutInputData } from '
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import type { CheckoutDetail, CheckoutPreview } from '../src/shared/checkout';
 import { api, createMember, rechargeBody, setup, type TestContext } from './helpers';
+import { addItem, chargeVisit } from './desk-kit';
 
 const H = 3_600_000;
 let ctx: TestContext;
@@ -24,8 +25,7 @@ const enter = async (tags: string[], at: Date, extra: Record<string, unknown>[] 
   return r.visits.map((v) => v.id);
 };
 const charge = async (visitId: number, itemId: number, quantity: number, expectedTotal: number) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity }], expectedTotal });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId, quantity }], expectedTotal);
 };
 const pay = (visitIds: number[], expectedTotal: number, payments: CheckoutInputData['payments'], at: Date) =>
   checkout(deps, { clientKey: randomUUID(), visitIds, expectedTotal, payments }, { actor: clerk, at });
@@ -72,10 +72,8 @@ beforeAll(async () => {
   deps = { sql: ctx.sql, config: ctx.config };
   clerk = { id: ctx.clerkId, username: 'clerk', displayName: '测试店员', role: 'clerk', duties: [], mustChangePassword: false };
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Z', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '搓澡', category: '洗浴', price: 6800 });
-  scrub = a.body.items.find((i: { name: string }) => i.name === '搓澡').id;
-  const b = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '菊花茶', category: '饮品', price: 1800 });
-  tea = b.body.items.find((i: { name: string }) => i.name === '菊花茶').id;
+  scrub = await addItem(ctx, { name: '搓澡', category: '洗浴', price: 6800 });
+  tea = await addItem(ctx, { name: '菊花茶', category: '饮品', price: 1800 });
   // 收预付要先开班（押金是收款）
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 });

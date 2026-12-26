@@ -16,6 +16,7 @@ import {
   MAX_ROOM_TYPE_ROWS,
   capacityOfLabel,
   compressRooms,
+  importHeadKey,
   labelOfCapacity,
   parseRoomNote,
   type RoomTypeGroup,
@@ -50,13 +51,7 @@ const ALIASES: Record<string, RoomPriceColumn> = {
   收费方法: '收费方式',
   计费方式: '收费方式',
 };
-export const roomPriceHeaderKey = (h: string): string => {
-  const t = h
-    .normalize('NFKC')
-    .replace(/[\s*＊]/g, '')
-    .toUpperCase();
-  return ALIASES[t] ?? t;
-};
+export const roomPriceHeaderKey = (h: string): string => ALIASES[importHeadKey(h)] ?? importHeadKey(h);
 
 /** 是《房间与房价》：有「房型」「房间号」，没有房型台账的「房间备注」 */
 export function isRoomPriceHeader(header: readonly string[]): boolean {

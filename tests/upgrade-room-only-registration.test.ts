@@ -3,19 +3,11 @@
 //     旧的几种（普通、括单、补单、休息）照旧放行，休息照旧不用钟单；
 //   · 两条约束都 VALIDATE 过（已有的行都合）；
 //   · 回滚脚本：有只开房的登记单时中止（不在这里跑，docs/rollback/1006_room_only_registration.down.sql 开头的核对）。
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const defs = () =>
   sql<{ name: string; def: string; validated: boolean }[]>`

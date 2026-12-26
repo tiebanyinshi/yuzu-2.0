@@ -5,6 +5,8 @@
 // （服务端 config.timezone，页面 lib/storeTime 的 displayTimeZone()），不按服务器进程、设备自己的时区
 // （getHours / setHours / toISOString().slice(0, 10) 当今天 / 写死 +08:00 这些写法 npm run check:code 会拦）。
 
+import { shiftDate } from './labels';
+
 /** 门店时区的缺省值（APP_TIMEZONE 没写时）。全仓库只在这里写这个名字（npm run check:code 查）：服务端用 config.timezone，页面用 displayTimeZone() */
 export const DEFAULT_STORE_TIMEZONE = 'Asia/Shanghai';
 
@@ -51,18 +53,10 @@ export interface BusinessHours {
 
 export const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-const clockFormatters = new Map<string, Intl.DateTimeFormat>();
-
 /** 门店时区里，这一刻是当天的第几分钟（0–1439） */
 export function minuteOfDay(at: Date, timeZone: string): number {
-  let f = clockFormatters.get(timeZone);
-  if (!f) {
-    f = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-    clockFormatters.set(timeZone, f);
-  }
-  const parts = f.formatToParts(at);
-  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  return part('hour') * 60 + part('minute');
+  const p = zonedParts(at, timeZone);
+  return p.hour * 60 + p.minute;
 }
 
 const toMinutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
@@ -82,26 +76,10 @@ export function describeBusinessHours(hours: BusinessHours | null): string {
   return `${hours.open}–${overnight ? '次日 ' : ''}${hours.close}`;
 }
 
-const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
-
 /** 门店时区在某一刻相对 UTC 的偏移（毫秒） */
 function zoneOffsetMs(at: Date, timeZone: string): number {
-  let f = offsetFormatters.get(timeZone);
-  if (!f) {
-    f = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-    offsetFormatters.set(timeZone, f);
-  }
-  const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value]));
-  const wall = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+  const p = zonedParts(at, timeZone);
+  const wall = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
   return wall - Math.floor(at.getTime() / 1000) * 1000;
 }
 
@@ -109,11 +87,6 @@ function zoneOffsetMs(at: Date, timeZone: string): number {
 export function businessDayStart(date: string, timeZone: string, startHour: number): Date {
   return zonedTime(date, startHour, 0, timeZone);
 }
-
-const plusDays = (isoDate: string, days: number) => {
-  const [y, m, d] = isoDate.split('-').map(Number) as [number, number, number];
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-};
 
 /** 门店时区里某一刻的年、月（1–12）、日、时（0–23）、分、秒、星期（0 = 星期日） */
 export interface ZonedParts {
@@ -192,12 +165,12 @@ export function zonedTime(date: string, hour: number, minute: number, timeZone: 
  * 第 N + 1 个营业日开始时作废。例如营业日 10-28 充值、有效 30 天：可用到 11-26，11-27 营业日开始（06:00）作废。
  */
 export function bonusExpiryAt(at: Date, validDays: number, timeZone: string, startHour: number): Date {
-  return businessDayStart(plusDays(businessDateOf(at, timeZone, startHour), validDays), timeZone, startHour);
+  return businessDayStart(shiftDate(businessDateOf(at, timeZone, startHour), validDays), timeZone, startHour);
 }
 
 /** 最后一个可用的营业日 → 到期时刻（下一个营业日开始时）；期初导入旧系统的赠金到期日时用，与 lastUsableDate 互逆 */
 export function expiryAfterLastUsableDate(date: string, timeZone: string, startHour: number): Date {
-  return businessDayStart(plusDays(date, 1), timeZone, startHour);
+  return businessDayStart(shiftDate(date, 1), timeZone, startHour);
 }
 
 /** 到期时刻 → 最后一个可用的营业日 */

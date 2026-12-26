@@ -14,6 +14,7 @@ import { DataTable } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { Button, Card, Input, Notice, SectionTitle, Select } from '../../components/ui';
 import { useCouponTemplates } from '../coupons/queries';
+import { optionList } from './formParts';
 
 interface Filter {
   from: string;
@@ -65,27 +66,15 @@ export function CouponLedgerCard() {
         <Input type="date" value={f.to} onChange={(e) => set({ to: e.target.value })} className="w-[150px]" aria-label="发放日期到" />
         <Select value={f.templateId} onChange={(e) => set({ templateId: e.target.value })} fullWidth={false} className="w-44" aria-label="券">
           <option value="">全部券</option>
-          {(templates.data ?? []).map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
+          {optionList(templates.data ?? [], (t) => [t.id, t.name])}
         </Select>
         <Select value={f.kind} onChange={(e) => set({ kind: e.target.value })} fullWidth={false} className="w-36" aria-label="怎么发的">
           <option value="">全部发放方式</option>
-          {COUPON_ISSUE_KINDS.map((k) => (
-            <option key={k} value={k}>
-              {COUPON_ISSUE_KIND_LABELS[k]}
-            </option>
-          ))}
+          {optionList(COUPON_ISSUE_KINDS, (k) => [k, COUPON_ISSUE_KIND_LABELS[k]])}
         </Select>
         <Select value={f.status} onChange={(e) => set({ status: e.target.value })} fullWidth={false} className="w-28" aria-label="状态">
           <option value="">全部状态</option>
-          {(['available', 'used', 'voided'] as const).map((k) => (
-            <option key={k} value={k}>
-              {COUPON_LEDGER_STATUS_LABELS[k]}
-            </option>
-          ))}
+          {optionList(['available', 'used', 'voided'] as const, (k) => [k, COUPON_LEDGER_STATUS_LABELS[k]])}
         </Select>
         <Input value={f.q} onChange={(e) => set({ q: e.target.value })} placeholder="券号 / 会员" className="w-40" aria-label="券号或会员" data-testid="coupon-ledger-q" />
       </div>

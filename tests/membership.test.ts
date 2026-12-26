@@ -16,7 +16,7 @@ import { membershipChecks, retentionList, runMembershipDaily } from '../src/serv
 import { createStaff } from '../src/server/modules/staff';
 import type { Actor } from '../src/server/lib/context';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { api, consumeBody, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, consumeBody, createMember, login, PASSWORD, setup, type TestContext, expectAllOk } from './helpers';
 
 let ctx: TestContext;
 let manager: string;
@@ -55,9 +55,7 @@ const spend = async (memberId: number, amount: number) => {
 };
 /** 某个营业日的中午（上海时间） */
 const noonOf = (date: string) => zonedTime(date, 12, 0, ctx.config.timezone);
-const allChecksOk = async () => {
-  for (const c of await membershipChecks(ctx.sql)) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const allChecksOk = async () => expectAllOk(await membershipChecks(ctx.sql));
 
 beforeAll(async () => {
   ctx = await setup();

@@ -11,6 +11,7 @@ import { lineCommission, DEFAULT_COMMISSION_RULES, techFilterOf, TECH_FILTER_LAB
 import { parseHeight, parseStar, parseWeight, parsePhone } from '../src/shared/technician-import';
 import { monthSegments } from '../src/shared/technician-stats';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, payInCash, addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -21,12 +22,7 @@ let tagNo = 0;
 const tech: Record<string, number> = {};
 
 const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body;
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `K${String(tagNo).padStart(3, '0')}`, zone: 'female' }] });
-  expect(r.status).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('K', ++tagNo), { zone: 'female' })).id;
 const dispatch = (body: Record<string, unknown>, cookie = ctx.clerk) => api(ctx.app, cookie, 'POST', '/api/clockroom/dispatch', { clientKey: randomUUID(), quantity: 1, startNow: true, ...body });
 type Sess = { id: number; visitId: number; status: string; techNo: string; itemId: number; callType: string; clocks: number; changed: boolean };
 const sessionsOf = async (visitId: number) => ((await board()).sessions as Sess[]).filter((s) => s.visitId === visitId);
@@ -39,17 +35,7 @@ const state = (no: string, action: string, reason?: string) => api(ctx.app, ctx.
 const lineUp = async (nos: string[]) => {
   for (const no of nos) expect((await state(no, 'to_end', '排回用例的顺序')).status).toBe(200);
 };
-const pay = async (visitId: number) => {
-  const preview = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: preview.totalAmount,
-    payments: [{ method: 'cash', amount: preview.totalAmount }],
-    confirmUnstarted: [],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
+const pay = (visitId: number) => payInCash(ctx, [visitId], { confirmUnstarted: [] });
 const voidAll = async () => {
   for (const s of (await board()).sessions as { id: number }[]) await api(ctx.app, ctx.owner, 'POST', `/api/clockroom/sessions/${s.id}/void`, { reason: '用例收尾' });
 };
@@ -74,9 +60,7 @@ beforeAll(async () => {
     ['03', ['足疗']],
     ['09', ['采耳']],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills, star: no === '02' ? 5 : undefined });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills, star: no === '02' ? 5 : undefined });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/sign-in-all')).status).toBe(200);
@@ -200,8 +184,7 @@ test('换项目 / 换工种', async ({ step }) => {
   await step('同一位技师换项目：钟单改项目、原明细作废、标「换过项目」，排位不动；超时不能换', async () => {
     await voidAll();
     await lineUp(['01', '02', '03']);
-    const deep = await api(ctx.app, ctx.owner, 'POST', '/api/items', { technicianRequired: true, name: '深层足疗', category: '足疗', durationMinutes: 90, price: 25800 });
-    const deepId = deep.body.items.find((i: { name: string }) => i.name === '深层足疗').id as number;
+    const deepId = await addItem(ctx, { technicianRequired: true, name: '深层足疗', category: '足疗', durationMinutes: 90, price: 25800 });
     const v = await enter();
     expect((await dispatch({ visitId: v, itemId: foot, technicianId: tech['01'], callType: 'rotation', expectedTotal: 19800 })).status).toBe(200);
     const before = await queue();

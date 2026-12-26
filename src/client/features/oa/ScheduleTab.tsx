@@ -4,107 +4,48 @@
 //   · 保存与发布均走 sendErpOp 幂等与「结果待确认」面板。
 
 import { useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarRange, ChevronLeft, ChevronRight, Copy, Send } from 'lucide-react';
 import { describeDate, shiftDate } from '@shared/labels';
-import type { SchedulePublishResult, ScheduleWeek } from '@shared/oa';
+import type { ScheduleWeek } from '@shared/oa';
 import { positionLabel } from '@shared/positions';
-import { ApiError, api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
-import { cn, uuid } from '../../lib/utils';
+import { cn } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { ScheduleBatchDialog } from './ScheduleBatchDialog';
-import {
-  EMPTY_CELL,
-  mondayOf,
-  sameScheduleCell,
-  scheduleCellKey,
-  ScheduleCellDialog,
-  SchedulePublishDialog,
-  scheduleWeekUrl,
-  submitScheduleDraft,
-  type ScheduleDraftCell,
-  type ScheduleDraftEdit,
-} from './ScheduleDialogs';
+import { EMPTY_CELL, mondayOf, sameScheduleCell, scheduleCellKey, scheduleWeekUrl, type ScheduleDraftCell } from './ScheduleDialogs';
+import { useScheduleDraft, type ScheduleWords } from './useScheduleDraft';
 
 type Member = ScheduleWeek['members'][number];
 
+const WORDS: ScheduleWords = {
+  savePending: '上一次保存结果待确认：请先在页面上方查回、按原内容重新提交或作废，再保存',
+  publishPending: '上一次发布结果待确认：请先在页面上方查回、按原内容重新提交或作废',
+  saved: '点「发布排班」后才生效并通知员工',
+  published: '已向排班有变动的员工推送站内通知',
+  nothing: '没有待发布的排班改动',
+  saveUncertain: '已记在本机：请在页面上方查回、按原内容重新提交或作废；确认前不要重新排这几格。',
+  publishUncertain: '已记在本机：请在页面上方查回、按原内容重新提交或作废。',
+};
+
 export function ScheduleTab() {
-  const qc = useQueryClient();
   const toast = useToast();
   const can = useCan();
-  const [groupId, setGroupId] = useState<number | null>(null);
-  const [monday, setMonday] = useState<string | null>(null);
   const session = useSession();
-  const mine = (op: { staffId?: number }) => can('hr.attendance') || !op.staffId || op.staffId === session.staff.id;
-  // 记在本机的保存或发布（还在路上、结果待确认）：确认前不让重复提交
-  const pendingSave = useErpRecorded(['oa_schedule_save']).filter(mine);
-  const pendingPublish = useErpRecorded(['oa_schedule_publish']).filter(mine);
-  const [draft, setDraft] = useState<Map<string, ScheduleDraftEdit>>(new Map());
-  const [editing, setEditing] = useState<{ staffId: number; date: string; cell: ScheduleDraftCell; expected: ScheduleDraftCell } | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [publishing, setPublishing] = useState(false);
-  const [publishOpen, setPublishOpen] = useState(false);
-  const [copying, setCopying] = useState(false);
   const [batching, setBatching] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const key = ['oa', 'schedule', groupId, monday] as const;
-  const q = useQuery({ queryKey: key, queryFn: () => api.get<ScheduleWeek>(scheduleWeekUrl(groupId, monday)) });
-  const w = q.data;
-  const from = monday ?? (w ? mondayOf(w.today) : null);
-  if (w && monday === null) setMonday(mondayOf(w.today));
-  if (w?.group && groupId === null) setGroupId(w.group.id);
-
-  const original = useMemo(() => new Map((w?.cells ?? []).map((c) => [scheduleCellKey(c.staffId, c.date), c])), [w]);
-  const cellOf = (staffId: number, date: string): ScheduleDraftCell => {
-    const d = draft.get(scheduleCellKey(staffId, date))?.cell;
-    if (d) return d;
-    const o = original.get(scheduleCellKey(staffId, date));
-    return o ? { shiftIds: o.shiftIds, consecutive: o.consecutive } : EMPTY_CELL;
-  };
-  const edited = (map: Map<string, ScheduleDraftEdit>, k: string, cell: ScheduleDraftCell) => {
-    const o = original.get(k);
-    const base = o ? { shiftIds: o.shiftIds, consecutive: o.consecutive } : EMPTY_CELL;
-    map.set(k, { cell, expected: map.get(k)?.expected ?? base });
-  };
-  const dates = from ? Array.from({ length: 7 }, (_, i) => shiftDate(from, i)) : [];
-  const shiftById = new Map((w?.shifts ?? []).map((s) => [s.id, s]));
-  const dirty = [...draft.entries()].filter(([, v]) => !sameScheduleCell(v.cell, v.expected));
+  const schedule = useScheduleDraft((op) => can('hr.attendance') || !op.staffId || op.staffId === session.staff.id, WORDS);
+  const { q, w, from, dates, original, shiftById, draft, setDraft, dirty, cellOf, edited, busy, working, error, start, saveBlocked, reset, reload, go, pickGroup, openEditor, save } = schedule;
   const editableMembers = useMemo(() => (w?.members ?? []).filter((m) => m.editable), [w]);
-
-  const reset = () => {
-    setDraft(new Map());
-    setError(null);
-  };
-  const reload = () => {
-    reset();
-    void qc.invalidateQueries({ queryKey: ['oa', 'schedule'] });
-  };
-  const busy = saving || copying || publishing;
-  const go = (next: string) => {
-    if (busy) return;
-    if (dirty.length && !window.confirm('这一周改了还没保存的格子会丢掉，确定翻周吗？')) return;
-    reset();
-    setMonday(next);
-  };
-  const pickGroup = (id: number) => {
-    if (busy) return;
-    if (dirty.length && !window.confirm('改了还没保存的格子会丢掉，确定换考勤组吗？')) return;
-    reset();
-    setGroupId(id);
-  };
 
   const copyLastWeek = async () => {
     if (!w?.group || !from) return;
-    setCopying(true);
-    setError(null);
-    try {
-      const prev = await api.get<ScheduleWeek>(scheduleWeekUrl(w.group.id, shiftDate(from, -7)));
+    const { group } = w;
+    await start('copy', async () => {
+      const prev = await api.get<ScheduleWeek>(scheduleWeekUrl(group.id, shiftDate(from, -7)));
       const active = new Set(w.shifts.filter((s) => s.active).map((s) => s.id));
       const prevCells = new Map(prev.cells.map((c) => [scheduleCellKey(c.staffId, c.date), c]));
       const next = new Map(draft);
@@ -120,93 +61,12 @@ export function ScheduleTab() {
       }
       setDraft(next);
       toast({ tone: 'info', title: n ? `已照上周填了 ${n} 格，核对后点「保存草稿」` : '这一周与上周一样，没有要改的' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setCopying(false);
-    }
-  };
-
-  const save = async () => {
-    if (!w?.group || !from || !dirty.length) return;
-    if (pendingSave.length) {
-      setError('上一次保存结果待确认：请先在页面上方查回、按原内容重新提交或作废，再保存');
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const { changed } = await submitScheduleDraft({
-        dirty,
-        storeId: session.store.id,
-        groupId: w.group.id,
-        groupName: w.group.name,
-        from,
-        staffId: session.staff.id,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: `排班草稿已保存（${changed} 格）`, body: '点「发布排班」后才生效并通知员工' });
-      reload();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '保存结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废；确认前不要重新排这几格。' });
-        reload();
-      } else if (e instanceof ApiError && e.code === 'SCHEDULE_CHANGED') {
-        toast({ tone: 'info', title: errorMessage(e), body: '已载入最新的排班，请重新排' });
-        reload();
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const publish = async () => {
-    if (!w?.group || !from) return;
-    if (pendingPublish.length) {
-      setError('上一次发布结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-      setPublishOpen(false);
-      return;
-    }
-    setPublishing(true);
-    setError(null);
-    // 一次发布今天起整个排班范围（不按周，店主 2026-12-05）
-    const pubFrom = w.today;
-    const to = w.publishTo;
-    const clientKey = uuid();
-    try {
-      const r = await sendErpOp<SchedulePublishResult>({
-        key: clientKey,
-        type: 'oa_schedule_publish',
-        url: '/api/oa/attendance/schedule/publish',
-        body: { clientKey, storeId: session.store.id, groupId: w.group.id, from: pubFrom, to },
-        summary: `发布排班 · ${w.group.name}（${pubFrom} 起全部待发布）`,
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      setPublishOpen(false);
-      toast({
-        tone: 'success',
-        title: r.cellCount > 0 ? `排班已发布（${r.staffCount} 人 · ${r.cellCount} 格）` : '没有待发布的排班改动',
-        body: r.cellCount > 0 ? '已向排班有变动的员工推送站内通知' : undefined,
-      });
-      reload();
-    } catch (e) {
-      setPublishOpen(false);
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '发布结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
-        reload();
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
-    } finally {
-      setPublishing(false);
-    }
+    });
   };
 
   if (q.isPending) return <Skeleton className="h-72" />;
   if (q.isError && !w) return <LoadFailed title="排班没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />;
   if (!w || !from) return null;
-  const editingCell = editing?.cell ?? EMPTY_CELL;
 
   return (
     <Card className="p-5" data-testid="att-schedule">
@@ -217,7 +77,7 @@ export function ScheduleTab() {
           members={editableMembers}
           shifts={w.shifts}
           today={w.today}
-          blocked={pendingSave.length > 0}
+          blocked={saveBlocked}
           onClose={() => setBatching(false)}
           onDone={() => {
             setBatching(false);
@@ -228,11 +88,7 @@ export function ScheduleTab() {
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {w.groups.length > 0 && (
           <Select value={w.group?.id ?? ''} onChange={(e) => pickGroup(Number(e.target.value))} disabled={busy} fullWidth={false} className="w-44" aria-label="考勤组" data-testid="att-schedule-group">
-            {w.groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
+            <Options of={w.groups} />
           </Select>
         )}
         <div className="flex items-center gap-1">
@@ -262,7 +118,7 @@ export function ScheduleTab() {
                 >
                   批量排班
                 </Button>
-                <Button variant="secondary" icon={<Copy className="size-4" />} loading={copying} disabled={saving || publishing} onClick={copyLastWeek} data-testid="att-schedule-copy">
+                <Button variant="secondary" icon={<Copy className="size-4" />} loading={working === 'copy'} disabled={busy} onClick={copyLastWeek} data-testid="att-schedule-copy">
                   复制上周
                 </Button>
                 {dirty.length > 0 && (
@@ -270,7 +126,7 @@ export function ScheduleTab() {
                     放弃改动
                   </Button>
                 )}
-                <Button variant="secondary" loading={saving} disabled={!dirty.length || copying || publishing} onClick={save} data-testid="att-schedule-save">
+                <Button variant="secondary" loading={working === 'save'} disabled={!dirty.length || busy} onClick={save} data-testid="att-schedule-save">
                   保存草稿{dirty.length ? `（${dirty.length} 格）` : ''}
                 </Button>
               </>
@@ -279,9 +135,9 @@ export function ScheduleTab() {
               <Button
                 variant="primary"
                 icon={<Send className="size-4" />}
-                loading={publishing}
+                loading={working === 'publish'}
                 disabled={busy || dirty.length > 0 || w.unpublishedTotal === 0}
-                onClick={() => setPublishOpen(true)}
+                onClick={schedule.openPublish}
                 data-testid="att-schedule-publish"
               >
                 {w.unpublishedTotal > 0 ? `发布排班（${w.unpublishedTotal} 格）` : '全部已发布'}
@@ -340,10 +196,7 @@ export function ScheduleTab() {
                     <button
                       type="button"
                       disabled={locked}
-                      onClick={() => {
-                        const base = orig ? { shiftIds: orig.shiftIds, consecutive: orig.consecutive } : EMPTY_CELL;
-                        setEditing({ staffId: m.staffId, date: d, cell: c, expected: draft.get(k)?.expected ?? base });
-                      }}
+                      onClick={() => openEditor(m.staffId, d)}
                       data-testid={`att-cell-${m.staffId}-${d}`}
                       className={cn(
                         'relative flex min-h-12 w-full flex-col items-start gap-1 rounded-md border px-2 py-1.5 text-left transition-colors',
@@ -386,29 +239,7 @@ export function ScheduleTab() {
           </div>
         </div>
       )}
-      <ScheduleCellDialog
-        target={editing}
-        cell={editingCell}
-        shifts={w.shifts.filter((s) => s.active || editingCell.shiftIds.includes(s.id))}
-        name={w.members.find((m) => m.staffId === editing?.staffId)?.name ?? ''}
-        onClose={() => setEditing(null)}
-        onDone={(cell) => {
-          if (!editing) return;
-          const k = scheduleCellKey(editing.staffId, editing.date);
-          setDraft((d) => new Map(d).set(k, { cell, expected: d.get(k)?.expected ?? editing.expected }));
-          setEditing(null);
-        }}
-      />
-      <SchedulePublishDialog
-        open={publishOpen}
-        groupName={w.group?.name ?? ''}
-        from={w.today}
-        to={w.publishTo}
-        unpublishedCount={w.unpublishedTotal}
-        loading={publishing}
-        onClose={() => setPublishOpen(false)}
-        onConfirm={() => void publish()}
-      />
+      {schedule.dialogs}
     </Card>
   );
 }

@@ -8,11 +8,10 @@
 import { normalizeTagCode } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import type { RoomCard as Room, RoomCenterBoard, RoomGuestLookup } from '@shared/room-center';
-import type { useAsk } from './deskKit';
 import type { useRoomAction } from './roomQueries';
 import { roomUrl } from './roomQueries';
 import type { useFrontdeskOp } from '../frontdesk/pending';
-import { askTag, openable, opensLikeTable, partyOpen, roomName, tagLike, tagOpenAt } from './roomDeskModel';
+import { askTag, openable, opensLikeTable, partyOpen, roomName, tagLike, tagOpenAt, type RoomTalk } from './roomDeskModel';
 
 /**
  * 休闲娱乐「房间」页刷到（敲了）一张手牌、没在安排时做什么：
@@ -54,8 +53,7 @@ export function leisureChoices(shown: readonly Room[], sel: Room | null): { room
 export const wormholeGenderOf = (zone: RoomGuestLookup['zone'] | null | undefined): 'male' | 'female' | null => (zone === 'male' || zone === 'female' ? zone : null);
 
 type BillOp = ReturnType<typeof useFrontdeskOp<RoomCenterBoard | true>>;
-export interface WormholeCtx {
-  kit: ReturnType<typeof useAsk>;
+export interface WormholeCtx extends Omit<RoomTalk, 'fail'> {
   /** 虫洞下单要「前台操作」（服务端 /rooms/:id/wormhole 的门槛）；离开有「前台操作」或「钟房派钟」其一 */
   canOpen: boolean;
   canLeave: boolean;
@@ -64,8 +62,6 @@ export interface WormholeCtx {
   bill: BillOp;
   /** 离开：按房间认（space_dispatch），选中的就是这一间 */
   moves: ReturnType<typeof useRoomAction>;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
   refresh: (b?: RoomCenterBoard | null) => void;
 }
 

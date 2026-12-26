@@ -50,9 +50,9 @@ import { GRADE_STATES, type Grade, type Tier } from '@shared/membership';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, formatTime } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, PendingBadge, SectionTitle, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { benefitKeys } from './queries';
 import { BenefitTiersView } from './BenefitTiersView';
 import { VipLockersCard } from './VipLockersCard';
@@ -544,12 +544,9 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
       description={`现在是「${BENEFIT_STATUS_LABELS[benefit.status]}」。${benefit.status === 'published' ? '已发布的改完要还能发布；' : ''}改了只影响以后，已经发出的券、登记的使用不变。`}
       footer={
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={() => void save()} loading={busy} disabled={!draft.name.trim()} data-testid="benefit-save">
+          <DialogActions onCancel={onClose} cancelDisabled={busy} onClick={() => void save()} loading={busy} disabled={!draft.name.trim()} data-testid="benefit-save">
             保存
-          </Button>
+          </DialogActions>
         </div>
       }
     >
@@ -567,31 +564,19 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
             }}
             data-testid="benefit-category"
           >
-            {BENEFIT_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {BENEFIT_CATEGORY_LABELS[c]}
-              </option>
-            ))}
+            <Options of={BENEFIT_CATEGORIES} label={(c) => BENEFIT_CATEGORY_LABELS[c]} />
           </Select>
         </Field>
         <Field label="配置起点" htmlFor="benefit-start" hint="会员现在的档阶不低于起点就能用；「L0·会员」是所有会员">
           <Select id="benefit-start" value={draft.start} onChange={(e) => set({ start: e.target.value })} data-testid="benefit-start">
             <option value="">未配置（不能发布）</option>
-            {STATE_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
+            <Options of={STATE_OPTIONS} value={(o) => o.value} label={(o) => o.label} />
           </Select>
         </Field>
         {periodOptions.length > 1 && (
           <Field label={draft.category === 'coupon' ? '多久发一次' : '次数按'} htmlFor="benefit-period">
             <Select id="benefit-period" value={draft.period} onChange={(e) => set({ period: e.target.value as BenefitPeriod })} data-testid="benefit-period">
-              {periodOptions.map((p) => (
-                <option key={p} value={p}>
-                  {draft.category === 'service' && p === 'none' ? '不计次（只列出来）' : BENEFIT_PERIOD_LABELS[p]}
-                </option>
-              ))}
+              <Options of={periodOptions} label={(p) => (draft.category === 'service' && p === 'none' ? '不计次（只列出来）' : BENEFIT_PERIOD_LABELS[p])} />
             </Select>
           </Field>
         )}
@@ -610,39 +595,7 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
               <Input id="benefit-parking-hours" inputMode="numeric" value={draft.parkingHours} onChange={(e) => set({ parkingHours: e.target.value })} data-testid="benefit-parking-hours" />
             </Field>
             <p className="text-[12.5px] text-ink-3">各档阶免费几小时（可选）：从这个档阶起按这一行，按会员现在的档阶取一行、不相加。</p>
-            {draft.parkingTiers.map((c, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <Select
-                  aria-label="从哪个档阶起"
-                  className="w-40"
-                  value={c.state}
-                  onChange={(e) => set({ parkingTiers: draft.parkingTiers.map((x, j) => (j === i ? { ...x, state: e.target.value } : x)) })}
-                >
-                  <option value="">选档阶</option>
-                  {STATE_OPTIONS.filter(
-                    (o) => !draft.start || stateRank(parseState(o.value).grade, parseState(o.value).tier) > stateRank(parseState(draft.start).grade, parseState(draft.start).tier),
-                  ).map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label} 起
-                    </option>
-                  ))}
-                </Select>
-                <Input
-                  fullWidth={false}
-                  className="w-24"
-                  aria-label="几小时"
-                  inputMode="numeric"
-                  value={c.quantity}
-                  onChange={(e) => set({ parkingTiers: draft.parkingTiers.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)) })}
-                />
-                <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => set({ parkingTiers: draft.parkingTiers.filter((_, j) => j !== i) })}>
-                  删掉
-                </Button>
-              </div>
-            ))}
-            <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={() => set({ parkingTiers: [...draft.parkingTiers, { state: '', quantity: '' }] })}>
-              加一行
-            </Button>
+            <TierRows rows={draft.parkingTiers} start={draft.start} label="几小时" onChange={(parkingTiers) => set({ parkingTiers })} />
           </div>
         )}
         {counted && (
@@ -673,34 +626,7 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
                   : '高档阶多给：从这个档阶起按这一行，按会员现在的档阶取一行、不相加。'}
             </p>
             <div className="mt-2 space-y-2">
-              {draft.tiers.map((t, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <Select aria-label="从哪个档阶起" className="w-40" value={t.state} onChange={(e) => set({ tiers: draft.tiers.map((x, j) => (j === i ? { ...x, state: e.target.value } : x)) })}>
-                    <option value="">选档阶</option>
-                    {STATE_OPTIONS.filter(
-                      (o) => !draft.start || stateRank(parseState(o.value).grade, parseState(o.value).tier) > stateRank(parseState(draft.start).grade, parseState(draft.start).tier),
-                    ).map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label} 起
-                      </option>
-                    ))}
-                  </Select>
-                  <Input
-                    fullWidth={false}
-                    className="w-24"
-                    aria-label="数量"
-                    inputMode="numeric"
-                    value={t.quantity}
-                    onChange={(e) => set({ tiers: draft.tiers.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)) })}
-                  />
-                  <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => set({ tiers: draft.tiers.filter((_, j) => j !== i) })}>
-                    删掉
-                  </Button>
-                </div>
-              ))}
-              <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={() => set({ tiers: [...draft.tiers, { state: '', quantity: '' }] })}>
-                加一行
-              </Button>
+              <TierRows rows={draft.tiers} start={draft.start} label="数量" onChange={(tiers) => set({ tiers })} />
             </div>
           </div>
         )}
@@ -708,12 +634,7 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
           <Field label="发哪张券" htmlFor="benefit-template" hint={draft.category === 'coupon' ? '券的有效期到本期最后一天（不看模板的有效天数）' : '按券模板的有效期'} className="sm:col-span-2">
             <Select id="benefit-template" value={draft.templateId} onChange={(e) => set({ templateId: e.target.value })} data-testid="benefit-template">
               <option value="">选券模板（在「券」里建）</option>
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                  {t.summary ? ` · ${t.summary}` : ''}
-                </option>
-              ))}
+              <Options of={templates} label={(t) => `${t.name}${t.summary ? ` · ${t.summary}` : ''}`} />
             </Select>
           </Field>
         )}
@@ -757,11 +678,7 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
             >
               <Select id="benefit-discount-target" value={draft.discountTarget} onChange={(e) => set({ discountTarget: e.target.value as DiscountTarget | '' })} data-testid="benefit-discount-target">
                 <option value="">请选择（不能发布）</option>
-                {DISCOUNT_TARGETS.map((t) => (
-                  <option key={t} value={t}>
-                    {DISCOUNT_TARGET_LABELS[t]}
-                  </option>
-                ))}
+                <Options of={DISCOUNT_TARGETS} label={(t) => DISCOUNT_TARGET_LABELS[t]} />
               </Select>
             </Field>
             {draft.discountTarget !== '' && isCompanionTarget(draft.discountTarget) && (
@@ -776,39 +693,7 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
                   />
                 </Field>
                 <p className="text-[12.5px] text-ink-3">各档阶能带几位（可选）：从这个档阶起按这一行，按会员现在的档阶取一行、不相加。</p>
-                {draft.companionTiers.map((c, i) => (
-                  <div key={i} className="flex items-center gap-2">
-                    <Select
-                      aria-label="从哪个档阶起"
-                      className="w-40"
-                      value={c.state}
-                      onChange={(e) => set({ companionTiers: draft.companionTiers.map((x, j) => (j === i ? { ...x, state: e.target.value } : x)) })}
-                    >
-                      <option value="">选档阶</option>
-                      {STATE_OPTIONS.filter(
-                        (o) => !draft.start || stateRank(parseState(o.value).grade, parseState(o.value).tier) > stateRank(parseState(draft.start).grade, parseState(draft.start).tier),
-                      ).map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label} 起
-                        </option>
-                      ))}
-                    </Select>
-                    <Input
-                      fullWidth={false}
-                      className="w-24"
-                      aria-label="几位"
-                      inputMode="numeric"
-                      value={c.quantity}
-                      onChange={(e) => set({ companionTiers: draft.companionTiers.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)) })}
-                    />
-                    <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => set({ companionTiers: draft.companionTiers.filter((_, j) => j !== i) })}>
-                      删掉
-                    </Button>
-                  </div>
-                ))}
-                <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={() => set({ companionTiers: [...draft.companionTiers, { state: '', quantity: '' }] })}>
-                  加一行
-                </Button>
+                <TierRows rows={draft.companionTiers} start={draft.start} label="几位" onChange={(companionTiers) => set({ companionTiers })} />
               </div>
             )}
             <Field label="每周几（不选 = 每天）" className="sm:col-span-2">
@@ -865,5 +750,30 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
         {error && <Notice tone="error" title={error} className="sm:col-span-2" />}
       </div>
     </Dialog>
+  );
+}
+
+/** 「从哪个档阶起按多少」的几行：能选的档阶只有比起点高的；删掉、加一行 */
+function TierRows({ rows, start, label, onChange }: { rows: Draft['tiers']; start: string; label: string; onChange: (rows: Draft['tiers']) => void }) {
+  const patch = (i: number, p: Partial<Draft['tiers'][number]>) => onChange(rows.map((x, j) => (j === i ? { ...x, ...p } : x)));
+  const above = (state: string) => stateRank(parseState(state).grade, parseState(state).tier) > stateRank(parseState(start).grade, parseState(start).tier);
+  return (
+    <>
+      {rows.map((c, i) => (
+        <div key={i} className="flex items-center gap-2">
+          <Select aria-label="从哪个档阶起" className="w-40" value={c.state} onChange={(e) => patch(i, { state: e.target.value })}>
+            <option value="">选档阶</option>
+            <Options of={STATE_OPTIONS.filter((o) => !start || above(o.value))} value={(o) => o.value} label={(o) => `${o.label} 起`} />
+          </Select>
+          <Input fullWidth={false} className="w-24" aria-label={label} inputMode="numeric" value={c.quantity} onChange={(e) => patch(i, { quantity: e.target.value })} />
+          <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => onChange(rows.filter((_, j) => j !== i))}>
+            删掉
+          </Button>
+        </div>
+      ))}
+      <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={() => onChange([...rows, { state: '', quantity: '' }])}>
+        加一行
+      </Button>
+    </>
   );
 }

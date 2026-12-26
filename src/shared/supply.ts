@@ -169,6 +169,8 @@ export function scoreOf(onTimeBp: number, qualityBp: number, priceIndexBp: numbe
 /** 耗用用途的默认列表（V6，在「门店基本规则 → 可调的数值」里改） */
 export const DEFAULT_CONSUMPTION_PURPOSES = ['客用消耗', '员工使用', '清洁卫生', '维修保养', '活动与赠送', '其他'] as const;
 export const MAX_CONSUMPTION_PURPOSES = 20;
+/** 耗用要写说明却没写：用途选了「其他」、或没有用途的（店主 2026-12-25：别的用途不用再写说明） */
+export const consumptionNoteMissing = (purpose: string | null, note: string): boolean => (!purpose || purpose === '其他') && note.trim().length < 2;
 
 export interface ConsumptionRecord {
   docId: number;

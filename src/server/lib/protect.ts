@@ -12,6 +12,16 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { decodedPath } from './paths';
 import { SESSION_COOKIE } from '../auth/session';
 
+declare module 'fastify' {
+  interface FastifyRequest {
+    /**
+     * 凭设备钥匙认出的设备（对客按摩 APK，店主 2026-12-23）：读会话那一步写入设备的短标记；频率限制按设备算，
+     * 不按 IP（门店几十台电视共用一个出口 IP）。随手编的钥匙认不出，照旧按 IP 算
+     */
+    deviceMark?: string;
+  }
+}
+
 export interface ProtectionConfig {
   /** 同时在处理的接口请求超过这个数，新来的回「系统正忙」；0 = 不看 */
   maxInFlight: number;
@@ -132,6 +142,8 @@ const PUBLIC_PREFIX = '/api/public/';
 
 export interface ProtectionStats {
   inFlight: number;
+  /** 长轮询里只是在等的（不占名额） */
+  waiting: number;
   lagMs: number;
   overloaded: boolean;
   shed: number;
@@ -176,6 +188,11 @@ function reject(reply: FastifyReply, status: number, code: string, message: stri
   return reply.code(status).send({ error: { code, message } });
 }
 
+/** 每个请求怎么转成「只是在等」（gate 里登记） */
+const parkers = new WeakMap<FastifyRequest, () => void>();
+/** 长轮询开始等：不再占「同时在处理的请求」名额；重复调用没有影响 */
+export const parkRequest = (req: FastifyRequest): void => parkers.get(req)?.();
+
 export function createProtection(cfg: ProtectionConfig): Protection {
   const allow = buildAllowList(cfg.allowCidrs);
   const lag = cfg.maxLagMs > 0 ? lagMonitor() : null;
@@ -187,6 +204,7 @@ export function createProtection(cfg: ProtectionConfig): Protection {
   }, 60_000);
   sweeper.unref();
   let inFlight = 0;
+  let waiting = 0;
   const counters = { shed: 0, limited: 0, denied: 0 };
   const counted = new WeakSet<FastifyRequest>();
 
@@ -213,6 +231,12 @@ export function createProtection(cfg: ProtectionConfig): Protection {
       reply.raw.once('close', () => {
         if (counted.delete(req)) inFlight -= 1;
       });
+      parkers.set(req, () => {
+        if (!counted.delete(req)) return;
+        inFlight -= 1;
+        waiting += 1;
+        reply.raw.once('close', () => (waiting -= 1));
+      });
       return undefined;
     },
 
@@ -224,15 +248,16 @@ export function createProtection(cfg: ProtectionConfig): Protection {
       const path = decodedPath(req.url);
       if (!path.startsWith('/api/') || PROBE_PATHS.has(path)) return undefined;
       const token = req.hasSession ? req.cookies[SESSION_COOKIE] : undefined;
-      const hit = token ? sessions?.take(`s:${createHash('sha256').update(token).digest('base64url').slice(0, 22)}`) : ips?.take(`ip:${req.ip}`);
+      const device = token ? undefined : req.deviceMark;
+      const hit = token ? sessions?.take(`s:${createHash('sha256').update(token).digest('base64url').slice(0, 22)}`) : device ? sessions?.take(`d:${device}`) : ips?.take(`ip:${req.ip}`);
       if (!hit || hit.ok) return undefined;
       counters.limited += 1;
-      req.log.warn({ ip: req.ip, path, session: Boolean(token) }, '请求太频繁，这次没处理');
+      req.log.warn({ ip: req.ip, path, session: Boolean(token), device: Boolean(device) }, '请求太频繁，这次没处理');
       return reject(reply, 429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒', hit.retryAfterSec);
     },
 
     stats() {
-      return { inFlight, lagMs: Math.round(lag?.current() ?? 0), overloaded: overloaded(), ...counters };
+      return { inFlight, waiting, lagMs: Math.round(lag?.current() ?? 0), overloaded: overloaded(), ...counters };
     },
 
     close() {

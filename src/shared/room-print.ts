@@ -98,21 +98,26 @@ export interface RoomWaitPrintData {
   serverTime: string;
 }
 
-/** 包房 / 派对房开房单（支持轰趴房/派对房/娱乐室使用单，以及按小时/套餐的足浴包房「只开房」） */
-export interface RoomUsagePrintData {
-  mode: 'usage' | 'room_only';
+/** 房间小票的抬头：单号、房间、客人 */
+interface RoomPrintHead {
   docNo: string;
   spaceId: number;
   roomCode: string;
   roomName: string;
   floor: string;
   categoryName: string;
-  businessType: string;
-  guestsCount: number;
   openedAt: string;
   tagCode: string;
   guestName: string | null;
   memberGradeLabel: string | null;
+  serverTime: string;
+}
+
+/** 包房 / 派对房开房单（支持轰趴房/派对房/娱乐室使用单，以及按小时/套餐的足浴包房「只开房」） */
+export interface RoomUsagePrintData extends RoomPrintHead {
+  mode: 'usage' | 'room_only';
+  businessType: string;
+  guestsCount: number;
   /** 同房登记的全部手牌（含主账手牌） */
   coTags: string[];
   pricingLabel: string;
@@ -122,24 +127,12 @@ export interface RoomUsagePrintData {
   statusText: string;
   note: string;
   operatorName: string;
-  serverTime: string;
 }
 
 /** 80mm 留夜确认单（系统直打签字联，签完后可拍照上传挂入登记单） */
-export interface RoomOvernightPrintData {
-  docNo: string;
-  spaceId: number;
-  roomCode: string;
-  roomName: string;
-  floor: string;
-  categoryName: string;
+export interface RoomOvernightPrintData extends RoomPrintHead {
   visitId: number;
-  tagCode: string;
-  guestName: string | null;
-  memberGradeLabel: string | null;
-  openedAt: string;
   businessDate: string;
   itemSummary: string;
   sellerText: string;
-  serverTime: string;
 }

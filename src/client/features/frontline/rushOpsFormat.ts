@@ -6,10 +6,12 @@ import type { LocalOp } from '../../lib/localOps';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const RUSH_URL = /^\/api\/dining\/items\/([1-9]\d{0,17})\/rush$/;
 
-/** 认得的催菜请求返回「催菜」，认不得的返回 null（纯函数，tests/rush-ops-format.test.ts） */
-export function rushOpLabel(op: Pick<LocalOp, 'key' | 'method' | 'url' | 'body'>): string | null {
+/** 是不是只带操作编号的那一种请求：POST 到认得的地址，内容只有操作编号，而且就是记录的编号 */
+export function isKeyedPost(op: Pick<LocalOp, 'key' | 'method' | 'url' | 'body'>, url: RegExp): boolean {
   const b = op.body as Record<string, unknown> | null;
-  if (op.method !== 'POST' || !UUID.test(op.key) || !RUSH_URL.test(op.url)) return null;
-  if (typeof b !== 'object' || b === null || Array.isArray(b)) return null;
-  return Object.keys(b).length === 1 && b.clientKey === op.key ? '催菜' : null;
+  if (op.method !== 'POST' || !UUID.test(op.key) || !url.test(op.url)) return false;
+  return typeof b === 'object' && b !== null && !Array.isArray(b) && Object.keys(b).length === 1 && b.clientKey === op.key;
 }
+
+/** 认得的催菜请求返回「催菜」，认不得的返回 null（纯函数，tests/rush-ops-format.test.ts） */
+export const rushOpLabel = (op: Parameters<typeof isKeyedPost>[0]) => (isKeyedPost(op, RUSH_URL) ? '催菜' : null);

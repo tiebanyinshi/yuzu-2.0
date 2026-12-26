@@ -306,11 +306,8 @@ export interface DishOnePriceNotice {
   items: { id: number; name: string; keptTier: PriceTier; keptPrice: number; dropped: TierPrice[] }[];
 }
 
-/**
- * 平板上的图文（菜品理顺第 2 批，店主 2026-12-13 LS3、LS10，docs/DISH_UNIFY.md 第 4 节，迁移 929）：菜名、英文、单位、图片、介绍只存在菜品上，
- * 平板的一张卡读它第一个规格的那道菜。菜品管理里改；有「电子菜单」权限的人也能改（只改图文，平板菜名除外）
- */
-export interface DishMedia {
+/** 平板上的菜品文字（不含图片） */
+export interface DishCopy {
   /** 平板上显示的菜名；空 = 用菜名（升级时电子菜单里不一样的写在这里） */
   menuName: string;
   /** 菜名后面的小字（卖点） */
@@ -322,6 +319,13 @@ export interface DishMedia {
   attrs: string[];
   attrsEn: string[];
   unitEn: string;
+}
+
+/**
+ * 平板上的图文（菜品理顺第 2 批，店主 2026-12-13 LS3、LS10，docs/DISH_UNIFY.md 第 4 节，迁移 929）：菜名、英文、单位、图片、介绍只存在菜品上，
+ * 平板的一张卡读它第一个规格的那道菜。菜品管理里改；有「电子菜单」权限的人也能改（只改图文，平板菜名除外）
+ */
+export interface DishMedia extends DishCopy {
   /** 详情大图；空 = 用列表那张图 */
   detailImageId: number | null;
   detailImageUrl: string | null;
@@ -330,17 +334,9 @@ export interface DishMedia {
 export const DISH_MEDIA_LIMITS = { menuName: 32, nameEn: 80, unit: 4, unitEn: 12, tagline: 40, taglineEn: 80, intro: 200, introEn: 400, attrs: 3, attr: 24, attrEn: 48 } as const;
 
 /** 只改图文要提交的：带上页面看到的版本（rev） */
-export interface DishMediaInput {
-  menuName: string;
+export interface DishMediaInput extends DishCopy {
   nameEn: string;
   unit: string;
-  unitEn: string;
-  tagline: string;
-  taglineEn: string;
-  intro: string;
-  introEn: string;
-  attrs: string[];
-  attrsEn: string[];
   imageId: number | null;
   detailImageId: number | null;
 }
@@ -380,6 +376,16 @@ export function filterDishes<T extends Filterable>(rows: readonly T[], f: DishFi
     return [d.name, d.category, d.stationName, d.group, DINING_OUTLET_LABELS[d.outlet], ...d.methods].some((s) => s.toLowerCase().includes(q));
   });
 }
+
+/** 从餐饮设置、点单开关「去菜品管理改」跳来时按一个档口 / 一个出餐位置筛（docs/DISH_SKU_MATRIX.md 第 3.1 节）；zone 为 'rooms' 是「其他包房」那一列 */
+export interface DishPlace {
+  station: number | null;
+  zone: number | 'rooms' | null;
+}
+
+/** 这道菜在不在那里：档口只看主档口（与餐饮设置的「N 道菜」同一个数），位置看菜品表那几列 */
+export const inDishPlace = (d: Pick<DishRow, 'stationId' | 'sheet'>, p: DishPlace): boolean =>
+  (p.station === null || d.stationId === p.station) && (p.zone === null || (p.zone === 'rooms' ? !!d.sheet?.rooms : !!d.sheet?.zones.includes(p.zone)));
 
 /** 一次最多给多少道菜批量上下架 */
 export const MAX_DISH_BATCH = 500;

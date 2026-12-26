@@ -83,6 +83,8 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     const mat = meta.materials.find((m) => m.code === 'M016')!; // 一次性护理床单，1 箱 = 500 张
     const supplier = meta.suppliers[0]!;
 
+    // 这条看的是采购审核、转采购单：常规物资不用审批（2026-12-25）先关掉，照旧审批
+    expect((await page.request.put('/api/inventory/purchase-rules', { data: { approvalFreeDays: 0, stockHoldEnabled: false } })).ok()).toBe(true);
     await page.goto('/erp/requests/new');
     await expect(page.getByTestId('request-form')).toBeVisible();
     await page.getByTestId('rq-dept').selectOption(String(dept.id));

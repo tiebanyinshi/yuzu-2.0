@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCellPlan, RoomPriceChangeView, RoomPriceTableView } from '../src/shared/room-groups';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let floor = 0;
@@ -19,7 +19,6 @@ let goneId = 0;
 
 const head = { department: 'leisure', dispatchTechnician: false, businessType: '棋牌', boardTab: '', productCategoryCode: '' } as const;
 const hourly = { mode: 'hourly', startPrice: 1900, startHours: 1, hourPrice: 5990 } as const;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const table = async () => (await api<RoomPriceTableView>(ctx.app, ctx.owner, 'GET', '/api/admin/room-price-table')).body;
 const rowOf = (t: RoomPriceTableView, id: number) => [...t.groups.flatMap((g) => g.rows), ...t.ungrouped].find((r) => r.categoryId === id);
 const look = (id: number) => api<RoomCellPlan>(ctx.app, ctx.owner, 'POST', `/api/admin/room-price-table/rows/${id}/delete/preview`, {});

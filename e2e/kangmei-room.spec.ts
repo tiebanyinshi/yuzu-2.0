@@ -8,10 +8,12 @@
 // ⑥ #635（店主 2026-12-15，第 55 节，FT-13）：康美部看平面图只有房态与手牌号——技师、项目、钟单号不出现；娱乐室开着的使用单只写在用与手牌，
 //    开单人、开单备注、使用单号、开单时刻不出现。在康美养生敲一位会员的手牌：「这一单」上没有手机号、消费金额与前台备注。
 //    演示库没有启用的底图：平面图的底图（只画 Q398、Q397 两间）由用例给，房态、钟单、使用单照服务端给康美部的（裁剪过的）。
+// ⑦ 同上，项目安排：刷一位有等级、这次有消费、前台写了备注的会员手牌，页面与页面收到的回复都没有电话、会员等级、消费、前台备注、技师备注。
 // 店主（接口）准备专用的技师房（三层 Q398，SPA）、项目、技师、水吧饮品，发一张牌、派一个钟把客人放进这间房；新建一个康美部员工账号（每次一个新手机号）。
 // 依赖演示数据（店主 linlan，密码 yuzu2026；仅独立演示库）。会写数据，只在门店电脑跑一次；走完撤掉钟、点单与来访，房间收拾成空闲。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { DiningAdmin } from '../src/shared/dining';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { ActiveFloorplan } from '../src/shared/floorplans';
@@ -20,6 +22,7 @@ import type { SpaceLedger } from '../src/shared/spaces';
 import { ensureDish } from './dish-fixture';
 import { clickNav, navItem } from './nav';
 import { afterPasswordChange, passPortal } from './portal';
+import { ensureShift } from './shift';
 
 const PASSWORD = 'yuzu2026';
 const ROOM = 'Q398';
@@ -27,6 +30,8 @@ const ITEM = { name: 'E2E康美部开房足疗', category: 'E2E 康美部', pric
 const TECH = { techNo: 'R98', name: 'E2E 康美部技师' };
 /** 名字里的「康美部柠檬」只对得上它 */
 const DRINK = { name: 'E2E康美部柠檬水', category: '手作饮料', price: 1600 };
+/** 看不到消费（#635）：这位客人这次点过的一项，不要技师 */
+const SPEND = { name: 'E2E康美部看消费', category: 'E2E 康美部', price: 6600, technicianRequired: false };
 
 async function login(page: Page, username: string, password = PASSWORD) {
   await page.goto('/login');
@@ -413,6 +418,81 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
     } finally {
       await km.ctx.close();
       await closePlay(owner, playId);
+      await clearRoom(owner, spaceId);
+      await releaseGuest(owner, tag);
+    }
+  });
+
+  // 项目安排页本来就不画这几样：只看页面上的字，服务端哪天不裁剪了照样是绿的，所以连页面收到的回复一起核对
+  test('#635 康美部在项目安排刷会员手牌：页面与收到的数据都没有电话、会员等级、消费、前台备注、技师备注', async ({ page: owner, browser }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建账号、会员，充值、挂账，只在门店电脑跑一次');
+    await login(owner, 'linlan');
+    const { spaceId, techId } = await prepare(owner);
+    const NAME = 'E2E 项目安排看会员';
+    const REMARK = 'E2E项目安排不该看到的前台备注';
+    const TECH_NOTE = 'E2E技师备注不该看到';
+    // 一位有等级的会员（累计充值 5,000 元到第一级，不送），这次在店点过一项 ¥66 的，前台写了备注
+    const phone = `196${String(Date.now()).slice(-8)}`;
+    const member = await send<{ id: number }>(owner, 'post', '/api/members', { name: NAME, phone });
+    await ensureShift(owner);
+    await send(owner, 'post', '/api/recharges', {
+      idempotencyKey: randomUUID(),
+      memberId: member.id,
+      planId: null,
+      paidAmount: 500_000,
+      bonusAmount: 0,
+      paymentMethod: 'wechat',
+      paymentConfirmed: true,
+      bonusMode: 'auto',
+    });
+    const spendId = await ensureItem(owner, SPEND);
+    const tag = await checkin(owner, NAME, member.id);
+    const visitId = (await getJson<{ tags: BoardTag[] }>(owner, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
+    type AdminTech = { id: number; name: string; gender: string; grade: string; kind: string; note: string };
+    const tech = (await getJson<{ technicians: AdminTech[] }>(owner, '/api/admin/technicians')).technicians.find((t) => t.id === techId)!;
+    const setTechNote = (note: string) => send(owner, 'put', `/api/admin/technicians/${techId}`, { name: tech.name, gender: tech.gender, grade: tech.grade, kind: tech.kind, active: true, note });
+    let km: Awaited<ReturnType<typeof kangmeiPage>> | null = null;
+    try {
+      await send(owner, 'post', `/api/frontdesk/visits/${visitId}/remarks`, { clientKey: randomUUID(), scope: 'single', tag: '偏好', note: REMARK });
+      await send(owner, 'post', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId: spendId, quantity: 1 }], expectedTotal: SPEND.price });
+      await setTechNote(TECH_NOTE);
+      // 店主看得到这几样（不然下面「看不到」不算数）
+      const full = await getJson<RoomGuestLookup>(owner, `/api/room-center/guest?tag=${tag}`);
+      expect(full.profile.phone).toContain('****');
+      expect(full.memberGradeLabel).toBeTruthy();
+      expect(full.profile.dining.amount).toBe(SPEND.price);
+      expect(full.profile.remark).toContain(REMARK);
+      const noteOf = (b: ClockroomBoard) => b.technicians.find((t) => t.techNo === TECH.techNo)!.note;
+      expect(noteOf(await getJson<ClockroomBoard>(owner, '/api/clockroom'))).toBe(TECH_NOTE);
+
+      km = await kangmeiPage(owner, browser);
+      const page = km.page;
+      // 页面取的钟房看板：没有钟单（别的客人的手牌、金额），技师备注是空的
+      await page.goto('/crm/room-arrange', { waitUntil: 'commit' });
+      const clock = (await (await page.waitForResponse((r) => new URL(r.url()).pathname === '/api/clockroom' && r.ok())).json()) as ClockroomBoard;
+      expect(clock.sessions).toEqual([]);
+      expect(noteOf(clock)).toBe('');
+      // 刷手牌：回来的只有出单要的，电话、等级、账单与消费、前台备注都是空的
+      const guestRes = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/room-center/guest');
+      await page.getByTestId('arrange-tag-1').fill(tag);
+      await page.getByTestId('arrange-tag-1').press('Enter');
+      const got = (await (await guestRes).json()) as RoomGuestLookup;
+      const none = { amount: 0, count: 0, lastAt: null };
+      expect(got).toMatchObject({ tagCode: tag, memberGradeLabel: null, billAmount: 0, profile: { phone: null, remark: '', dining: none, massage: none } });
+
+      // 页面上：带出姓名；整页没有那几样。敲工号、选上这位技师以后也没有技师备注
+      await expect(page.getByTestId('arrange-guest-1')).toContainText(NAME);
+      await page.getByTestId('arrange-tech-1').fill(TECH.techNo);
+      const option = page.getByTestId(`arrange-tech-opt-1-${TECH.techNo}`);
+      await expect(option).toBeVisible();
+      const arrange = page.getByTestId('room-arrange');
+      for (const hidden of ['****', phone, full.memberGradeLabel!, REMARK, '¥66', TECH_NOTE]) await expect(arrange).not.toContainText(hidden);
+      await option.click();
+      await expect(page.getByTestId('arrange-tech-picked-1')).toContainText(TECH.techNo);
+      await expect(arrange).not.toContainText(TECH_NOTE);
+    } finally {
+      await km?.ctx.close();
+      await setTechNote(tech.note);
       await clearRoom(owner, spaceId);
       await releaseGuest(owner, tag);
     }

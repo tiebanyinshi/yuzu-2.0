@@ -4,22 +4,14 @@
 
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsBefore, TEST_DB } from './helpers';
+import { migrationsBefore, upgradeSql } from './helpers';
 import { resetPublicSchema } from './test-db';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const MINE = '193_room_center_ops.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 /** 193 之前的库：编号小于 193 的迁移都执行过 */
 async function schemaBefore193() {

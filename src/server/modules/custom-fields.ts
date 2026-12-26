@@ -33,6 +33,7 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { csvReply, toCsv } from '../lib/csv';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { likeContains } from '../lib/like';
 import { idParam, parse } from '../lib/validate';
 
 /** 各类的查看、维护权限（与那一类原来的页面一致） */
@@ -328,7 +329,7 @@ export async function searchByField(db: Db, entity: CustomFieldEntity, raw: unkn
   const q = parse(SearchQuery, raw);
   const def = await getDef(db, q.fieldId);
   if (def.entity !== entity) throw badRequest('这个字段不是这一类的');
-  const pattern = def.type === 'text' ? `%${q.q.replace(/[\\%_]/g, (c) => '\\' + c)}%` : q.q;
+  const pattern = def.type === 'text' ? likeContains(q.q) : q.q;
   const match = q.q === '' ? db`TRUE` : def.type === 'text' ? db`v.value ILIKE ${pattern}` : db`v.value = ${pattern}`;
   const source =
     entity === 'member'

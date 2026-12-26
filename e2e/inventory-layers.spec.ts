@@ -177,7 +177,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
     test.setTimeout(90_000);
     await login(page);
     await page.setViewportSize({ width: 1280, height: 720 });
-    for (const url of ['/inventory/new/issue', '/inventory/new/direct_use', '/inventory/direct/new']) {
+    for (const url of ['/inventory/new/issue', '/inventory/new/count', '/inventory/direct/new']) {
       await page.goto(url);
       const input = page.getByRole('combobox', { name: '添加物料' });
       await input.scrollIntoViewIfNeeded();
@@ -189,6 +189,13 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
       await expectUncovered(page, list);
       await page.keyboard.press('Escape');
     }
+    // 耗用单 2026-12-25 起没有「添加物料」下拉，打开就列出现有的：搜索框、最后一行的数量框都不被盖住
+    await page.goto('/inventory/new/direct_use');
+    const rows = page.getByTestId('stock-fill').getByRole('listitem');
+    await expect(rows.first()).toBeVisible();
+    await rows.last().scrollIntoViewIfNeeded();
+    await expectUncovered(page, rows.last());
+    await expectUncovered(page, page.getByTestId('fill-search'));
 
     await page.goto('/inventory');
     await page.getByTestId('stock-category').click();
@@ -228,12 +235,12 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
 
     // 部门小仓的单据页：标题放不下就换行，不在半个字处切掉；返回按钮不被压窄
     await page.goto('/erp/dept-stock');
-    const href = await page.locator('a[href*="/erp/dept-stock/new/direct_use"]').first().getAttribute('href');
+    const href = await page.locator('a[href*="/erp/dept-assets/new/direct_use"]').first().getAttribute('href');
     await page.goto(href!);
     const h1 = page.getByRole('heading', { level: 1 });
     await expect(h1).toContainText('新建直接耗用');
     expect(await h1.evaluate((el) => el.scrollWidth - el.clientWidth), '标题没被切掉').toBeLessThanOrEqual(1);
-    expect((await box(page.getByRole('link', { name: '返回本部门小仓' }))).width, '返回按钮没被压窄').toBeGreaterThanOrEqual(30);
+    expect((await box(page.getByRole('link', { name: '返回部门资产' }))).width, '返回按钮没被压窄').toBeGreaterThanOrEqual(30);
 
     // 物料发配记录：五个页签在这一行里左右滑，「全部」滑得到；整页不横向溢出
     await page.goto('/inventory/dispatch');
@@ -522,7 +529,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
         { width: 360, height: 800 },
       ]) {
         await page.setViewportSize(size);
-        for (const url of ['/inventory/new/damage', '/purchasing/new']) {
+        for (const url of ['/inventory/new/issue', '/purchasing/new']) {
           await page.goto(url);
           const input = page.getByRole('combobox', { name: '添加物料' });
           await input.scrollIntoViewIfNeeded();
@@ -532,6 +539,11 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
           await expectNoTextOverlap(list, `${size.width} 宽 ${url} 的物料下拉`);
           await page.keyboard.press('Escape');
         }
+        // 报损单 2026-12-25 起打开就列出现有的，没有下拉
+        await page.goto('/inventory/new/damage');
+        const fill = page.getByTestId('stock-fill');
+        await expect(fill.getByText(/0101\d{6}/).first()).toBeVisible();
+        await expectNoTextOverlap(fill, `${size.width} 宽 报损单的列表`);
       }
 
       for (const size of [

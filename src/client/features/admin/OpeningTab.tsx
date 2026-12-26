@@ -17,6 +17,8 @@ import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, SectionTitle, 
 import { MemberHistoryImportCard } from './MemberHistoryImportCard';
 import { SubPane } from '../../components/SubNav';
 import { AdminPage } from './AdminShell';
+import { DialogActions } from './formParts';
+import { useSaving } from './useSaving';
 
 const listKey = ['opening-imports'] as const;
 
@@ -641,8 +643,11 @@ function VoidDialog({ target, importId, onClose }: { target: VoidTarget; importI
   const qc = useQueryClient();
   const toast = useToast();
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving((e) => {
+    // 作废请求重复提交时服务端拒绝（已作废），不会重复扣回；查回最新状态即可
+    void qc.invalidateQueries({ queryKey: listKey });
+    return e instanceof UncertainError ? '服务器没有及时答复，请关闭后刷新导入记录查看是否已作废' : errorMessage(e);
+  });
   const amount =
     target.kind === 'row'
       ? { principal: target.row.principal, bonus: target.row.bonus, count: 1 }
@@ -650,10 +655,8 @@ function VoidDialog({ target, importId, onClose }: { target: VoidTarget; importI
           .filter((r) => r.status === 'active')
           .reduce((s, r) => ({ principal: s.principal + r.principal, bonus: s.bonus + r.bonus, count: s.count + 1 }), { principal: 0, bonus: 0, count: 0 });
 
-  const run = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const submit = () =>
+    run(async () => {
       if (target.kind === 'row') await api.post(`/api/opening-balances/${target.row.id}/void`, { reason });
       else await api.post(`/api/opening-imports/${importId}/void`, { reason });
       toast({ tone: 'success', title: target.kind === 'row' ? `已作废「${target.row.memberName}」的期初` : `已作废 ${amount.count} 位会员的期初` });
@@ -663,14 +666,7 @@ function VoidDialog({ target, importId, onClose }: { target: VoidTarget; importI
       void qc.invalidateQueries({ queryKey: ['ledger'] });
       void qc.invalidateQueries({ queryKey: ['settlement'] });
       onClose();
-    } catch (e) {
-      // 作废请求重复提交时服务端拒绝（已作废），不会重复扣回；查回最新状态即可
-      void qc.invalidateQueries({ queryKey: listKey });
-      setError(e instanceof UncertainError ? '服务器没有及时答复，请关闭后刷新导入记录查看是否已作废' : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Dialog
@@ -678,16 +674,7 @@ function VoidDialog({ target, importId, onClose }: { target: VoidTarget; importI
       onClose={onClose}
       title={target.kind === 'row' ? `作废「${target.row.memberName}」的期初` : `整批作废（${amount.count} 位会员）`}
       description="作废记一条「期初作废」流水，把期初余额减回去；原记录保留，会员档案保留。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="danger" loading={busy} disabled={reason.trim().length < 2} onClick={() => void run()} data-testid="opening-void-confirm">
-            确认作废
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={submit} cancelDisabled={false} label="确认作废" danger disabled={reason.trim().length < 2} testId="opening-void-confirm" />}
     >
       <div className="space-y-3">
         <p className="text-[13.5px] text-ink-2">

@@ -9,7 +9,6 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf } from '@shared/business-date';
 import {
   CAMPAIGN_CHUNK,
   DEFAULT_REMIND_DAYS,
@@ -27,18 +26,17 @@ import { shiftDate } from '@shared/labels';
 import { tagLabel } from '@shared/member-tags';
 import { gradeLabel, MAX_GRADE } from '@shared/membership';
 import { guard } from '../auth/guard';
-import { isUniqueViolation, type Db } from '../db';
+import type { Db } from '../db';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { csvReply, toCsv } from '../lib/csv';
 import { conflict, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced } from '../lib/fences';
+import { submitOnce } from '../lib/op-keys';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { listTemplates, lockTemplate, validRange, writeIssue, type LockedTemplate } from './coupons';
-import { erpOpAbandoned } from './erp-ops';
 import { loadMembershipRules } from './membership';
-import { loadSettings } from './settings';
+import { businessDay, loadSettings } from './settings';
 
 const AudienceInput = z.object({
   grades: z
@@ -71,10 +69,6 @@ const normalizeAudience = (a: z.infer<typeof AudienceInput>): CampaignAudience =
   tagMode: a.tagMode,
 });
 
-async function todayOf(db: Db, deps: Pick<Deps, 'config'>, at = new Date()) {
-  return businessDateOf(at, deps.config.timezone, (await loadSettings(db)).businessDayStartHour);
-}
-
 /** 圈到的会员（在用的：没停用、没合并），按 id 升序 */
 async function audienceMembers(db: Db, a: CampaignAudience): Promise<{ id: number; grade: number }[]> {
   const need = a.tagMode === 'all' ? a.tagIds.length : 1;
@@ -98,7 +92,7 @@ export async function previewCampaign(deps: Pick<Deps, 'sql' | 'config'>, raw: u
   const template = (await lockTemplateReadOnly(sql, input.templateId))!;
   if (template.gift) throw unprocessable('GIFT_TEMPLATE', `「${template.name}」是签赠券类型，不能批量发；请在「签赠发放」里一位一位发（要选授权人）`);
   const members = await audienceMembers(sql, normalizeAudience(input.audience));
-  const date = await todayOf(sql, deps);
+  const date = await businessDay(sql, deps.config.timezone);
   const rules = await loadMembershipRules(sql);
   const sampleIds = members.slice(0, 20).map((m) => m.id);
   const sample = sampleIds.length
@@ -160,6 +154,8 @@ async function estimateOf(db: Db, t: LockedTemplate, coupons: number): Promise<N
     coupons,
     maxTotal,
     useRate,
+    issuedCount: h?.issued ?? 0,
+    usedCount: h?.used ?? 0,
     expectedCost: basis === null || useRate === null ? null : Math.round(basis * useRate),
     ...(uncappedWhy ? { uncappedWhy } : {}),
     ...(referencePerCoupon !== null ? { referencePerCoupon } : {}),
@@ -208,73 +204,57 @@ export async function createCampaign(deps: Deps, raw: unknown, ctx: OpContext): 
   const input = parse(CreateInput, raw);
   const audience = normalizeAudience(input.audience);
   const { sql } = deps;
-  let id = await replayCampaign(sql, input, audience);
-  let replayed = id !== null;
-  if (id === null) {
-    try {
-      const made = await sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
-        await assertNotFenced(tx, input.clientKey, 'coupon_campaign', erpOpAbandoned);
-        const again = await replayCampaign(tx, input, audience);
-        if (again !== null) return { id: again, replayed: true };
-        const template = await lockTemplate(tx, input.templateId);
-        if (!template) throw notFound('券模板不存在');
-        if (template.gift) throw unprocessable('GIFT_TEMPLATE', `「${template.name}」是签赠券类型，不能批量发；请在「签赠发放」里一位一位发（要选授权人）`);
-        if (!template.active) throw unprocessable('TEMPLATE_INACTIVE', `券「${template.name}」已停用，不能再发`);
-        const at = ctx.at ?? new Date();
-        const date = await todayOf(tx, deps, at);
-        if (!validRange(template, date)) throw unprocessable('TEMPLATE_EXPIRED', `券模板「${template.name}」的有效期到 ${template.validTo} 已经过了，不能再发；请另建模板`);
-        const members = await audienceMembers(tx, audience);
-        if (members.length === 0) throw unprocessable('NO_MEMBERS', '按这个条件圈到的会员是 0 位，请换个条件');
-        // 一次最多发给几位（HY07，8.0.7 起在「门店基本规则 → 可调的数值」里改）
-        const { campaignMaxMembers } = await loadSettings(tx);
-        if (members.length > campaignMaxMembers) {
-          throw unprocessable('TOO_MANY_MEMBERS', `圈到 ${members.length} 位，一次最多发 ${campaignMaxMembers} 位；请缩小范围、分几次发`, { count: members.length });
-        }
-        const tagNames = audience.tagIds.length
-          ? (await tx<{ groupName: string; name: string }[]>`SELECT group_name, name FROM member_tags WHERE id IN ${tx(audience.tagIds)} ORDER BY id`).map(tagLabel)
-          : [];
-        const no = await nextDocNo(tx, 'coupon_campaign', 'PF', date);
-        const [row] = await tx<{ id: number }[]>`
+  const find = (db: Db) => replayCampaign(db, input, audience);
+  const op = { key: input.clientKey, type: 'coupon_campaign', find, unique: ['coupon_campaigns_client_key_key'] } as const;
+  const { id, replayed } = await submitOnce(sql, op, async (tx) => {
+    const template = await lockTemplate(tx, input.templateId);
+    if (!template) throw notFound('券模板不存在');
+    if (template.gift) throw unprocessable('GIFT_TEMPLATE', `「${template.name}」是签赠券类型，不能批量发；请在「签赠发放」里一位一位发（要选授权人）`);
+    if (!template.active) throw unprocessable('TEMPLATE_INACTIVE', `券「${template.name}」已停用，不能再发`);
+    const at = ctx.at ?? new Date();
+    const date = await businessDay(tx, deps.config.timezone, at);
+    if (!validRange(template, date)) throw unprocessable('TEMPLATE_EXPIRED', `券模板「${template.name}」的有效期到 ${template.validTo} 已经过了，不能再发；请另建模板`);
+    const members = await audienceMembers(tx, audience);
+    if (members.length === 0) throw unprocessable('NO_MEMBERS', '按这个条件圈到的会员是 0 位，请换个条件');
+    // 一次最多发给几位（HY07，8.0.7 起在「门店基本规则 → 可调的数值」里改）
+    const { campaignMaxMembers } = await loadSettings(tx);
+    if (members.length > campaignMaxMembers) {
+      throw unprocessable('TOO_MANY_MEMBERS', `圈到 ${members.length} 位，一次最多发 ${campaignMaxMembers} 位；请缩小范围、分几次发`, { count: members.length });
+    }
+    const tagNames = audience.tagIds.length
+      ? (await tx<{ groupName: string; name: string }[]>`SELECT group_name, name FROM member_tags WHERE id IN ${tx(audience.tagIds)} ORDER BY id`).map(tagLabel)
+      : [];
+    const no = await nextDocNo(tx, 'coupon_campaign', 'PF', date);
+    const [row] = await tx<{ id: number }[]>`
           INSERT INTO coupon_campaigns (campaign_no, template_id, quantity, audience, reason, notify_sms, notify_popup, remind_days,
                                         status, targeted, client_key, created_by, created_at, business_date)
           VALUES (${no}, ${template.id}, ${input.quantity}, ${tx.json({ ...audience, tagNames } as never)}, ${input.reason}, ${input.notifySms}, ${input.notifyPopup},
                   ${input.notifyPopup ? input.remindDays : null}, 'issuing', ${members.length}, ${input.clientKey}, ${ctx.actor.id}, ${at}, ${date})
           RETURNING id`;
-        await tx`
+    await tx`
           INSERT INTO coupon_campaign_members (campaign_id, member_id)
           SELECT ${row!.id}, unnest(${members.map((m) => m.id)}::bigint[])`;
-        await writeAudit(tx, {
-          staffId: ctx.actor.id,
-          action: 'coupon_campaign_created',
-          targetType: 'coupon_campaign',
-          targetId: row!.id,
-          detail: {
-            campaignNo: no,
-            template: template.name,
-            quantity: input.quantity,
-            targeted: members.length,
-            grades: audience.grades,
-            tags: tagNames,
-            sms: input.notifySms,
-            popup: input.notifyPopup,
-            reason: input.reason,
-          },
-          ip: ctx.ip,
-          businessDate: date,
-        });
-        return { id: Number(row!.id), replayed: false };
-      });
-      id = made.id;
-      replayed = made.replayed;
-    } catch (error) {
-      // 同一编号并发提交：后到的撞上唯一约束，查回第一次的
-      if (!isUniqueViolation(error, 'coupon_campaigns_client_key_key')) throw error;
-      id = await replayCampaign(sql, input, audience);
-      if (id === null) throw error;
-      replayed = true;
-    }
-  }
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'coupon_campaign_created',
+      targetType: 'coupon_campaign',
+      targetId: row!.id,
+      detail: {
+        campaignNo: no,
+        template: template.name,
+        quantity: input.quantity,
+        targeted: members.length,
+        grades: audience.grades,
+        tags: tagNames,
+        sms: input.notifySms,
+        popup: input.notifyPopup,
+        reason: input.reason,
+      },
+      ip: ctx.ip,
+      businessDate: date,
+    });
+    return Number(row!.id);
+  });
   // 当场发完（重提的也接着发没发完的）；中途断了每分钟的自动任务接着发
   await processCampaign(deps, id);
   return { campaign: await getCampaign(sql, id), replayed };
@@ -302,7 +282,7 @@ export async function processCampaign(deps: Pick<Deps, 'sql' | 'config'>, id: nu
         return { done: true, issued: 0 };
       }
       const at = new Date();
-      const date = await todayOf(tx, deps, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       const template = await lockTemplate(tx, Number(c.templateId));
       const range = template?.active && !template.gift ? validRange(template, date) : null;
       const settings = await loadSettings(tx);

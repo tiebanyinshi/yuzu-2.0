@@ -5,11 +5,12 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DEFAULT_BOOKING_RULES, type BookingRules } from '@shared/bookings';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
 import { AdminPage } from './AdminShell';
+import { useSaving } from './useSaving';
 
 const key = ['admin', 'booking-rules'] as const;
 
@@ -70,28 +71,20 @@ function BookingRulesCard() {
   const toast = useToast();
   const rules = useQuery({ queryKey: key, queryFn: () => api.get<BookingRules>('/api/admin/booking-rules') });
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving();
   if (!rules.data) return <Skeleton className="h-72" />;
   const current = draft ?? toDraft(rules.data);
   const editable = can('settings.manage');
   const set = (patch: Partial<Draft>) => setDraft({ ...current, ...patch });
   const isDefault = JSON.stringify(toDraft(rules.data)) === JSON.stringify(toDraft(DEFAULT_BOOKING_RULES));
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = await api.put<BookingRules>('/api/admin/booking-rules', fromDraft(current));
       qc.setQueryData(key, next);
       setDraft(null);
       await qc.invalidateQueries({ queryKey: ['bookings'] });
       toast({ tone: 'success', title: '预约规则已保存' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Card className="space-y-4 p-5" data-testid="booking-rules">
       <div className="flex items-center gap-2">

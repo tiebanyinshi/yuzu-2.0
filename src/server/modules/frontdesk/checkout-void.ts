@@ -170,9 +170,9 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
     );
     // 门店需求 1205-00 / 1205-18：服务费那几行作废、自动抹零撤下（重新结账时按那时重算）
     await voidCheckoutCharges(tx, { clientKey: c.clientKey, billIds, voidText, staffId: ctx.actor.id, at });
-    // 储值消费按原单撤销（会员 id 升序）
+    // 储值消费按原单撤销（会员 id 升序；同一位会员有几张——团员离场时一张卡付了几张手牌的，CX103——再按消费单先后）
     const walletPays = await tx<{ consumptionId: number; memberId: number }[]>`
-      SELECT consumption_id, member_id FROM checkout_payments WHERE checkout_id = ${c.id} AND method = 'wallet' ORDER BY member_id`;
+      SELECT consumption_id, member_id FROM checkout_payments WHERE checkout_id = ${c.id} AND method = 'wallet' ORDER BY member_id, consumption_id`;
     for (const w of walletPays) await reverseForCheckout(tx, deps, { consumptionId: w.consumptionId, reason: voidText, businessDate: date, ctx, at });
     // 团购券登记作废：券码可以重新登记
     await tx`

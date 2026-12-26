@@ -6,11 +6,11 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import { resetLoginThrottle } from '../src/server/auth/lockout';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, postCheckout, frontdeskChecksOk, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -18,16 +18,11 @@ let itemId = 0;
 let clerk2: string;
 
 const enter = async () => {
-  tagNo += 1;
-  const tagCode = `J${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const id = r.body.visits[0].id as number;
-  const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: 10000 });
-  expect(p.status, JSON.stringify(p.body)).toBe(200);
+  const { id } = await checkinTag(ctx, seqTag('J', ++tagNo));
+  await chargeVisit(ctx, id, [{ itemId, quantity: 1 }], 10000);
   return id;
 };
-const preview = async (ids: number[]) => (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 const grant = async (visitIds: number[], amount: number, reason: string) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', {
     purpose: 'checkout_discount',
@@ -42,13 +37,8 @@ const grant = async (visitIds: number[], amount: number, reason: string) => {
 const adjust = async (visitIds: number[], body: Record<string, unknown>, who = ctx.clerk, key = randomUUID()) =>
   api<VisitDetail>(ctx.app, who, 'POST', '/api/frontdesk/bill-adjustments', { clientKey: key, visitIds, ...body });
 const revoke = (id: number, reason: string, who = ctx.clerk, key = randomUUID()) => api<VisitDetail>(ctx.app, who, 'POST', `/api/frontdesk/bill-adjustments/${id}/revoke`, { clientKey: key, reason });
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
-const checkout = (ids: number[], total: number, payments: Record<string, unknown>[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: ids, expectedTotal: total, payments });
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checkout = (ids: number[], total: number, payments: Record<string, unknown>[]) => postCheckout(ctx, ids, total, payments);
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -56,8 +46,7 @@ beforeAll(async () => {
   await createStaff(ctx.sql, { username: 'clerk2', displayName: '收银二', role: 'clerk', password: PASSWORD, mustChangePassword: false });
   clerk2 = await login(ctx.app, 'clerk2');
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'J', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '调整果盘', category: '饮品', price: 10000 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '调整果盘').id;
+  itemId = await addItem(ctx, { name: '调整果盘', category: '饮品', price: 10000 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 });
 afterAll(async () => ctx?.close());
@@ -78,6 +67,10 @@ describe('整单调整', () => {
     expect(code(await adjust(ids, { kind: 'bill_discount', rateBp: 9000, base, amount, grantId: wrong }))).toBe('GRANT_SCOPE');
     // 折扣与金额对不上
     expect(code(await adjust(ids, { kind: 'bill_discount', rateBp: 8000, base, amount, grantId: await grant(ids, amount, '老客') }))).toBe('ADJUSTMENT_RATE');
+    // 减免不比应收少：拒，说明整单免掉去哪里（收款时那个入口 SY5 起没有了）
+    const all = await adjust(ids, { kind: 'bill_waiver', base, amount: base, grantId: randomUUID() });
+    expect([all.status, code(all)]).toEqual([422, 'ADJUSTMENT_TOO_MUCH']);
+    expect((all.body as unknown as { error: { message: string } }).error.message).toContain('整单免掉在 F4 敲「免单」');
     const g = await grant(ids, amount, '整单 9 折 · 老客');
     const key = randomUUID();
     const r = await adjust(ids, { kind: 'bill_discount', rateBp: 9000, base, amount, grantId: g }, ctx.clerk, key);

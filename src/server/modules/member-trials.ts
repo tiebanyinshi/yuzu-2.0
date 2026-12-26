@@ -14,8 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf } from '@shared/business-date';
-import { benefitEligible, benefitQuantity, periodKey, startLabel, stateRank, type BenefitCategory, type BenefitPeriod, type BenefitStatus, type TierQuantity } from '@shared/benefits';
+import { benefitEligible, benefitQuantity, periodKey, startLabel, stateRank, type Benefit, type BenefitPeriod } from '@shared/benefits';
 import { shiftDate } from '@shared/labels';
 import { MEMBER_CHANNEL_KEY } from '@shared/members';
 import { asGrade, gradeLabel, type Grade, type MembershipRules, type Tier } from '@shared/membership';
@@ -42,16 +41,16 @@ import { isUniqueViolation, readSnapshot, type Db, type Sql, type Tx } from '../
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { countCheck } from '../lib/self-check';
+import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { idParam, InviteePhone as PhoneField, parse } from '../lib/validate';
 import { setTxTimeouts } from '../lib/tx';
 import { onMemberSaved } from './benefits';
 import { issueOpenCardCoupons } from './coupons';
-import { erpOpAbandoned } from './erp-ops';
 import { insertMember } from './members';
 import { loadMembershipRules, projectedGrade, settleMemberDue } from './membership';
-import { loadSettings } from './settings';
+import { businessDay } from './settings';
 
 export interface ActiveTrial {
   id: number;
@@ -128,18 +127,7 @@ export async function memberTrials(db: Db, memberId: number, date: string): Prom
 
 // ───────────────────────── 发起前的核对 ─────────────────────────
 
-interface GiftDef {
-  id: number;
-  code: string;
-  name: string;
-  category: BenefitCategory;
-  startGrade: number | null;
-  startTier: number | null;
-  period: BenefitPeriod;
-  quantity: number | null;
-  tierQuantities: TierQuantity[];
-  status: BenefitStatus;
-}
+type GiftDef = Pick<Benefit, 'id' | 'code' | 'name' | 'category' | 'startGrade' | 'startTier' | 'period' | 'quantity' | 'tierQuantities' | 'status'>;
 
 const PERIOD_SPAN: Record<BenefitPeriod, string> = { none: '', day: '今天', month: '本月', year: '今年' };
 const monthStart = (date: string) => `${date.slice(0, 7)}-01`;
@@ -315,8 +303,6 @@ const TrialInput = z.object({
   channel: z.string().regex(MEMBER_CHANNEL_KEY, '渠道来源不正确').nullable().optional(),
 });
 
-const today = async (db: Db, timezone: string, at = new Date()) => businessDateOf(at, timezone, (await loadSettings(db)).businessDayStartHour);
-
 /** 过了结束日还生效的记「体验到期」（结束日的下一天）；调用方已锁这几位会员一行 */
 async function expireOverdue(tx: Tx, memberIds: number[], date: string): Promise<number> {
   const rows = await tx`
@@ -444,9 +430,6 @@ export function trialUniqueError(error: unknown) {
   return null;
 }
 
-/** 发起时的营业日 */
-export const trialToday = (db: Db, timezone: string, at?: Date) => today(db, timezone, at);
-
 /**
  * 发起邀请体验或赠送会籍（M52–M54）。同一编号重提返回原来那条；结果待确认时可以「确认作废」，之后原请求晚到也不生效。
  * 受邀人按手机号找；还不是会员的当场建档（L0、没有余额，与建档页一样发开卡礼）
@@ -455,32 +438,15 @@ export async function createTrial(deps: Deps, inviterId: number, raw: unknown, c
   const input = parse(TrialInput, raw);
   // 原请求的摘要（按校验整理后的内容）：重提按它核对，不看受邀人档案此刻的手机号——发起后改了手机号，原样重提仍返回原来那条
   const requestHash = hashRequest({ inviterId, kind: input.kind, phone: input.phone, name: input.name, channel: input.channel ?? null });
-  const replay = async (db: Db) => {
-    const [p] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM member_trials WHERE client_key = ${input.clientKey}`;
-    if (!p) return null;
-    if (p.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次邀请，请刷新页面后重新发起');
-    return Number(p.id);
-  };
-  const date = await today(deps.sql, deps.config.timezone, ctx.at);
-  try {
-    const out = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 先取操作编号的咨询锁、核对没有被「确认作废」（与作废串行）
-      await assertNotFenced(tx, input.clientKey, 'member_trial', erpOpAbandoned);
-      const prior = await replay(tx);
-      if (prior !== null) return { id: prior, replayed: true };
-      const args = { inviterId, kind: input.kind, phone: input.phone, name: input.name, channel: input.channel, clientKey: input.clientKey, requestHash };
-      return { id: await createTrialTx(tx, deps, args, ctx, date), replayed: false };
-    });
-    return { trial: await getTrial(deps.sql, out.id), replayed: out.replayed };
-  } catch (error) {
-    // 同一编号并发提交：后到的一笔撞上唯一约束，按原来那条返回
-    if (isUniqueViolation(error, 'member_trials_client_key_key')) {
-      const id = await replay(deps.sql);
-      if (id !== null) return { trial: await getTrial(deps.sql, id), replayed: true };
-    }
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM member_trials WHERE client_key = ${input.clientKey}`, requestHash, '该操作编号已用于另一次邀请，请刷新页面后重新发起');
+  const date = await businessDay(deps.sql, deps.config.timezone, ctx.at);
+  const args = { inviterId, kind: input.kind, phone: input.phone, name: input.name, channel: input.channel, clientKey: input.clientKey, requestHash };
+  const op = { key: input.clientKey, type: 'member_trial', find, unique: ['member_trials_client_key_key'] } as const;
+  const { id, replayed } = await submitOnce(deps.sql, op, (tx) => createTrialTx(tx, deps, args, ctx, date)).catch((error) => {
     throw trialUniqueError(error) ?? error;
-  }
+  });
+  return { trial: await getTrial(deps.sql, id), replayed };
 }
 
 const CancelInput = z.object({ reason: z.string('请填写撤销原因').trim().min(2, '请填写撤销原因（至少 2 个字）').max(200, '原因最多 200 字') });
@@ -491,7 +457,7 @@ const CancelInput = z.object({ reason: z.string('请填写撤销原因').trim().
  */
 export async function cancelTrial(deps: Deps, trialId: number, raw: unknown, ctx: OpContext): Promise<TrialRow> {
   const { reason } = parse(CancelInput, raw);
-  const date = await today(deps.sql, deps.config.timezone, ctx.at);
+  const date = await businessDay(deps.sql, deps.config.timezone, ctx.at);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const [peek] = await tx<{ memberId: number }[]>`SELECT member_id FROM member_trials WHERE id = ${trialId}`;
@@ -627,16 +593,8 @@ export async function trialChecks(db: Db): Promise<{ label: string; ok: boolean;
     FROM member_trials t JOIN members m ON m.id = t.member_id WHERE t.status = 'active'`;
   const problems = [act!.reached ? `${act!.reached} 条的会员自己的档级已经够了、没有转正` : '', act!.overdue ? `${act!.overdue} 条在 ${lastDate} 之前到期、还没有结束` : ''].filter(Boolean);
   return [
-    {
-      label: '赠送会籍与 QY-042 的使用登记对得上',
-      ok: gift!.n === 0,
-      detail: gift!.n ? `${gift!.n} 条赠送会籍与使用登记对不上（不是邀请人、不是 QY-042，或撤销与作废不一致）` : `${gift!.total} 条赠送会籍都对得上`,
-    },
-    {
-      label: '临时身份：到期的已结束、档级够了的已转正',
-      ok: problems.length === 0,
-      detail: problems.length ? problems.join('；') : `生效中的 ${act!.active} 条都在期内、档级高于会员自己的`,
-    },
+    countCheck('赠送会籍与 QY-042 的使用登记对得上', gift!.n, `${gift!.n} 条赠送会籍与使用登记对不上（不是邀请人、不是 QY-042，或撤销与作废不一致）`, `${gift!.total} 条赠送会籍都对得上`),
+    countCheck('临时身份：到期的已结束、档级够了的已转正', problems.length, problems.join('；'), `生效中的 ${act!.active} 条都在期内、档级高于会员自己的`),
   ];
 }
 
@@ -644,7 +602,7 @@ export async function trialChecks(db: Db): Promise<{ label: string; ok: boolean;
 
 export function registerTrialRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const todayNow = () => today(sql, deps.config.timezone);
+  const todayNow = () => businessDay(sql, deps.config.timezone);
 
   app.get('/api/members/:id/trials', { preHandler: guard('member.read') }, async (req) => {
     const { id } = parse(idParam, req.params);

@@ -7,6 +7,7 @@ import { test } from './steps';
 import type { TableActionResult, TableHistory } from '../src/shared/dining-v8115';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -59,8 +60,7 @@ beforeAll(async () => {
     ['宫保鸡丁', '热菜', 4800],
     ['米饭', '主食', 300],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   await mapItems(
     ctx,

@@ -1,20 +1,21 @@
 // 流水页的「订单查询」页签（8.0.15，docs/ORDERS_V8015.md 第 2 节）：按单号、手牌号、手机号、称呼查结账单与退款单，
 // 点开看逐行明细，导出当前结果的逐行明细。只读。
 
-import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useMemo, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Download, Search, X } from 'lucide-react';
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod } from '@shared/checkout';
 import { ORDER_QUERY_MAX, ORDER_SEARCH_LIMIT, type OrderRow, type OrderSearchResult } from '@shared/orders';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
+import { useUrlFilters } from '../../lib/useUrlFilters';
 import { cn, downloadUrl, formatDateTime, formatTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DateNav } from '../../components/DateNav';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
 import { Button, Notice, Skeleton } from '../../components/ui';
+import { InvoiceMarkBadge } from '../sales-invoices/InvoiceMarkBadge';
 import { LedgerTabs } from './LedgerTabs';
 import { OrderDrawer, StatusBadge, type OrderTarget } from './OrderDrawer';
 
@@ -24,33 +25,10 @@ const holderText = (row: OrderRow) => [...row.tagCodes, ...row.tableNames.map((t
 export function OrdersPanel() {
   const session = useSession();
   const can = useCan();
-  const [params, setParams] = useSearchParams();
+  const { params, update, q, setQ, urlQ } = useUrlFilters('oq');
   const historyAllowed = can('ledger.readHistory');
   const date = historyAllowed ? (params.get('date') ?? session.today) : session.today;
-  const urlQ = params.get('oq') ?? '';
-  const [q, setQ] = useState(urlQ);
   const [open, setOpen] = useState<OrderTarget | null>(null);
-
-  const update = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) next.set(k, v);
-      else next.delete(k);
-    }
-    setParams(next, { replace: true });
-  };
-
-  // 搜索词停顿 250ms 后再同步到地址栏并查询（与余额流水一样）
-  useEffect(() => {
-    if (q.trim() === urlQ) return;
-    const t = setTimeout(() => {
-      const next = new URLSearchParams(window.location.search);
-      if (q.trim()) next.set('oq', q.trim());
-      else next.delete('oq');
-      setParams(next, { replace: true });
-    }, 250);
-    return () => clearTimeout(t);
-  }, [q, urlQ, setParams]);
 
   const search = new URLSearchParams(urlQ ? { q: urlQ } : { date }).toString();
   const orders = useQuery({
@@ -206,7 +184,10 @@ export function OrdersPanel() {
                         </td>
                         <td className="truncate px-2 py-3 text-ink-2">{methodsText(r)}</td>
                         <td className="px-2 py-3">
-                          <StatusBadge row={r} />
+                          <span className="flex flex-wrap gap-1">
+                            <StatusBadge row={r} />
+                            <InvoiceMarkBadge mark={r.invoice} />
+                          </span>
                         </td>
                         <td className="truncate px-4 py-3 text-ink-2">{r.operatorName}</td>
                       </tr>
@@ -229,6 +210,7 @@ export function OrdersPanel() {
                     <p className="flex flex-wrap items-center gap-2">
                       <span className="num text-[13.5px] font-bold">{r.docNo}</span>
                       <StatusBadge row={r} />
+                      <InvoiceMarkBadge mark={r.invoice} />
                     </p>
                     <p className="truncate text-[12.5px] text-ink-3">
                       <span className="num">{r.businessDate === session.today ? formatTime(r.createdAt) : formatDateTime(r.createdAt)}</span> · {holderText(r)}

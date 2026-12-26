@@ -15,6 +15,7 @@ import { CheckCircle2, CircleAlert, Clock3, ScanLine, Volume2, VolumeX } from 'l
 import { MEAL_LABELS, mealWindowText, validMealWindow, type CanteenCheckinRow, type CheckinResult, type MealWindow } from '@shared/canteen';
 import { CANTEEN_FACE_AUTO, normalizePairCode, TERMINAL_PAIR_LENGTH, type CanteenFaceAbandon, type CanteenFaceResult, type CanteenTerminalMe } from '@shared/canteen-terminal';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { clockSkewText, localClockSkewMs, serverNowMs } from '../../lib/serverClock';
 import { storeMinuteOfDay, storeParts } from '../../lib/storeTime';
 import { cn, setDisplayTimeZone, uuid } from '../../lib/utils';
@@ -23,6 +24,7 @@ import { useScannerHead } from '../../canteen-kit/scanner-head';
 import { useYuzuVoice } from '../../canteen-kit/voice';
 import { FacePanel, type FaceOutcome, type FaceShown } from './FacePanel';
 import { autoFocusOn } from '../../lib/keysMode';
+import { readLocalJson, writeLocal } from '../../lib/localValue';
 
 /** 名单上的一行：成功（这次记上的）、已打过、未通过（码不对、停用……）、没登记上（网络、不在开饭时间……） */
 export interface ScanEntry {
@@ -175,20 +177,12 @@ function FitScreen({ children }: { children: ReactNode }) {
 
 function PairScreen({ onPaired }: { onPaired: (me: CanteenTerminalMe) => void }) {
   const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { busy, error, submit: run } = useSubmit();
   const clean = normalizePairCode(code);
-  const submit = async () => {
-    setBusy(true);
-    setError('');
-    try {
+  const submit = () =>
+    run(async () => {
       onPaired(await api.post<CanteenTerminalMe>('/api/canteen-terminal/pair', { code: clean }));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <div className="flex h-full items-center justify-center p-8" data-testid="terminal-pair">
       <form
@@ -260,22 +254,11 @@ const SETTLED_REJECTIONS = new Set(['CODE_INVALID', 'CODE_EXPIRED', 'EMPLOYEE_IN
 const ORIGINAL_SETTLED_MS = 3 * 60_000;
 const PENDING_KEY = 'yuzu_canteen_terminal_pending';
 function readPending(): PendingScan[] {
-  try {
-    const v = JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? '[]') as unknown;
-    return Array.isArray(v) ? (v as PendingScan[]).filter((x) => typeof x?.clientKey === 'string' && typeof x.code === 'string') : [];
-  } catch {
-    return [];
-  }
+  const v = readLocalJson(PENDING_KEY);
+  return Array.isArray(v) ? (v as PendingScan[]).filter((x) => typeof x?.clientKey === 'string' && typeof x.code === 'string') : [];
 }
 /** 存得下返回 true（存不下的不发请求） */
-function writePending(list: PendingScan[]): boolean {
-  try {
-    window.localStorage.setItem(PENDING_KEY, JSON.stringify(list));
-    return JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? '[]').length === list.length;
-  } catch {
-    return false;
-  }
-}
+const writePending = (list: PendingScan[]): boolean => writeLocal(PENDING_KEY, JSON.stringify(list));
 const PENDING_RETRY_MS = 5000;
 
 /**
@@ -289,21 +272,10 @@ interface PendingFace {
 }
 const FACE_PENDING_KEY = 'yuzu_canteen_terminal_face_pending';
 function readFacePending(): PendingFace[] {
-  try {
-    const v = JSON.parse(window.localStorage.getItem(FACE_PENDING_KEY) ?? '[]') as unknown;
-    return Array.isArray(v) ? (v as PendingFace[]).filter((x) => typeof x?.clientKey === 'string' && typeof x.at === 'number') : [];
-  } catch {
-    return [];
-  }
+  const v = readLocalJson(FACE_PENDING_KEY);
+  return Array.isArray(v) ? (v as PendingFace[]).filter((x) => typeof x?.clientKey === 'string' && typeof x.at === 'number') : [];
 }
-function writeFacePending(list: PendingFace[]): boolean {
-  try {
-    window.localStorage.setItem(FACE_PENDING_KEY, JSON.stringify(list));
-    return JSON.parse(window.localStorage.getItem(FACE_PENDING_KEY) ?? '[]').length === list.length;
-  } catch {
-    return false;
-  }
-}
+const writeFacePending = (list: PendingFace[]): boolean => writeLocal(FACE_PENDING_KEY, JSON.stringify(list));
 const facePendingEntry = (p: PendingFace, message = '刷脸没收到回复：请先扫饭卡码，这一笔会接着核对'): ScanEntry => ({
   key: `f${p.clientKey}`,
   at: p.at,

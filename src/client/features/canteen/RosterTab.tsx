@@ -7,11 +7,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Search, UsersRound } from 'lucide-react';
 import { displayPhone, type BatchPreviewRow, type CanteenEmployeeRow } from '@shared/canteen';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { relativeTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { DataTable } from '../../components/DataTable';
-import { Badge, Button, Field, Input, Notice, Segmented, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Field, Input, Notice, OnOff, Options, Segmented, Select, Textarea } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 
 type Filter = 'all' | 'linked' | 'unlinked' | 'inactive';
@@ -137,18 +138,15 @@ function EmployeeDialog({ open, row, onClose, onSaved }: { open: boolean; row: C
   const toast = useToast();
   const departments = useDepartments();
   const [form, setForm] = useState({ empNo: '', name: '', departmentId: '' as string, active: true });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { busy, error, setError, submit } = useSubmit((e) => (e instanceof UncertainError ? uncertainHint : errorMessage(e)));
   useResetOnOpen(open, () => {
     setError('');
     setForm(row ? { empNo: row.empNo, name: row.name, departmentId: row.departmentId ? String(row.departmentId) : '', active: row.active } : { empNo: '', name: '', departmentId: '', active: true });
   }, [row?.id]);
 
   const save = async () => {
-    setBusy(true);
-    setError('');
     const body = { empNo: form.empNo, name: form.name, departmentId: form.departmentId ? Number(form.departmentId) : null };
-    try {
+    await submit(async () => {
       if (row) {
         await api.put(`/api/erp/canteen/employees/${row.id}`, { ...body, active: form.active, version: row.version });
         toast({ tone: 'success', title: `${form.name} 改好了` });
@@ -158,11 +156,7 @@ function EmployeeDialog({ open, row, onClose, onSaved }: { open: boolean; row: C
         toast({ tone: 'success', title: r.created ? `加上了 ${r.employee.name}` : `${r.employee.name} 已经在名单里了` });
         onSaved();
       }
-    } catch (e) {
-      setError(e instanceof UncertainError ? uncertainHint : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -171,14 +165,9 @@ function EmployeeDialog({ open, row, onClose, onSaved }: { open: boolean; row: C
       title={row ? `修改 ${row.name}` : '加一张饭卡'}
       description="饭卡是吃饭的身份，没有登录账号：员工用 WCP 账号在员工小程序里用它，请人事在「WCP 设置 → 员工小程序」里对上。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button onClick={() => void save()} loading={busy} disabled={!form.empNo.trim() || !form.name.trim()} data-testid="canteen-save-employee">
-            {row ? '保存' : '加上'}
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="secondary" onClick={() => void save()} loading={busy} disabled={!form.empNo.trim() || !form.name.trim()} data-testid="canteen-save-employee">
+          {row ? '保存' : '加上'}
+        </DialogActions>
       }
     >
       <div className="grid gap-4 sm:grid-cols-2">
@@ -191,24 +180,12 @@ function EmployeeDialog({ open, row, onClose, onSaved }: { open: boolean; row: C
         <Field label="部门" className="sm:col-span-2">
           <Select value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value })} aria-label="部门">
             <option value="">（不填）</option>
-            {departments.data?.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={departments.data} />
           </Select>
         </Field>
         {row && (
           <Field label="状态" className="sm:col-span-2" hint={form.active ? undefined : '停用后马上失效：他手机上的饭卡码不能用了'}>
-            <Segmented<'on' | 'off'>
-              value={form.active ? 'on' : 'off'}
-              onChange={(v) => setForm({ ...form, active: v === 'on' })}
-              ariaLabel="状态"
-              options={[
-                { value: 'on', label: '在用' },
-                { value: 'off', label: '停用' },
-              ]}
-            />
+            <OnOff value={form.active} onChange={(on) => setForm({ ...form, active: on })} on="在用" off="停用" ariaLabel="状态" />
           </Field>
         )}
       </div>
@@ -225,12 +202,9 @@ function BatchDialog({ open, onClose, onDone }: { open: boolean; onClose: () => 
   const toast = useToast();
   const [text, setText] = useState('');
   const [rows, setRows] = useState<BatchPreviewRow[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const run = async (apply: boolean) => {
-    setBusy(true);
-    setError('');
-    try {
+  const { busy, error, submit } = useSubmit((e) => (e instanceof UncertainError ? uncertainHint : errorMessage(e)));
+  const run = (apply: boolean) =>
+    submit(async () => {
       const r = await api.post<{ rows: BatchPreviewRow[]; created: number }>('/api/erp/canteen/employees/batch', { text, apply });
       setRows(r.rows);
       if (apply) {
@@ -240,12 +214,7 @@ function BatchDialog({ open, onClose, onDone }: { open: boolean; onClose: () => 
         setRows(null);
         onClose();
       }
-    } catch (e) {
-      setError(e instanceof UncertainError ? uncertainHint : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const fresh = rows?.filter((r) => r.status === 'new').length ?? 0;
   const bad = rows?.filter((r) => r.status === 'error').length ?? 0;
   return (

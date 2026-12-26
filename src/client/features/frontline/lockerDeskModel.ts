@@ -3,9 +3,11 @@
  * 分区页签、认柜号与区名、按状态筛、写原因那一问的回车、锁牌报修暂停「结果待确认」的核对，都在这里，单测 tests/frontline-locker.test.ts。
  */
 import { CABINET_TIERS, cabinetTierOf, normalizeTagCode, tagArea, TAG_CODE_PATTERN, ZONE_LABELS, type BoardTag, type CabinetParity, type CabinetTier, type TagZone } from '@shared/frontdesk';
-import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import { toHalfWidth } from '@shared/halfwidth';
 import { lockerState, LOCKER_SELECT_ISSUE_LABELS, LOCKER_STATE_LABELS, type LockerSelectView, type LockerState } from '@shared/lockers';
+import { looksLikeScan } from './deskTagText';
+
+export { looksLikeScan };
 
 /** 「刚刚」标在柜子上多久（同前几页） */
 export const JUST_MS = 2 * 60_000;
@@ -180,15 +182,6 @@ export function reasonProblem(v: string): string | null {
   if (looksLikeScan(t)) return '这像是刷到的卡号，不是原因：用字写原因，或输数字回车选常用的';
   return null;
 }
-
-/** 像不像读卡器打进来的（牌号或芯片号：只有字母数字、没有别的字） */
-export function looksLikeScan(raw: string): boolean {
-  const t = raw.trim();
-  return TAG_CODE_PATTERN.test(normalizeTagCode(t)) || (/^[0-9A-Za-z:\-\s]+$/.test(t) && /\d/.test(t) && CARD_UID_PATTERN.test(normalizeCardUid(t)));
-}
-
-/** 就地问一句在问别的（原因、确认）时刷卡不读，提示这一句 */
-export const lockerSwipePaused = (title: string) => `正在「${title}」这一步，刷卡没有读，卡号也没有打进框里；先回车或 Esc 结束这一步再刷`;
 
 // ───────────── 锁牌、报修、暂停（没有操作编号）的结果待确认 ─────────────
 

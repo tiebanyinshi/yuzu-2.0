@@ -14,11 +14,12 @@ import { ADMIN_LEVEL_LABELS } from '@shared/positions';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { cn, downloadUrl, formatDateTime } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Input, Notice, Skeleton } from '../../components/ui';
 import { PermissionPicker } from './PermissionPicker';
+import { useSaving } from './useSaving';
+import { DiscardDialog } from './formParts';
 
 const sameSet = (a: readonly Permission[], b: readonly Permission[]) => a.length === b.length && a.every((p) => b.includes(p));
 
@@ -32,8 +33,15 @@ export function PositionCatalog({ editable }: { editable: boolean }) {
   // 冲突以后不给旧草稿换上新版本号，要「放弃我的修改」按最新的重新改，免得把别人刚去掉的又加回去
   const [draft, setDraft] = useState<{ key: EditablePosition; perms: Permission[]; version: string } | null>(null);
   const [asking, setAsking] = useState<EditablePosition | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    busy: saving,
+    error,
+    setError,
+    run,
+  } = useSaving((e) => {
+    if (e instanceof ApiError && e.code === 'POSITION_STALE') void q.refetch();
+    return errorMessage(e);
+  });
 
   const all = useMemo(() => q.data?.departments.flatMap((d) => d.positions) ?? [], [q.data]);
   const current: PositionCatalogPosition | null = all.find((p) => p.key === key) ?? all[0] ?? null;
@@ -65,9 +73,7 @@ export function PositionCatalog({ editable }: { editable: boolean }) {
   };
   const save = async () => {
     if (!mine || stale) return;
-    setSaving(true);
-    setError(null);
-    try {
+    await run(async () => {
       // 保存期间勾选、换岗位都锁着，回来时草稿还是发出去的那一份
       const next = await api.put<PositionCatalogView>(`/api/admin/position-catalog/${current.key}`, { permissions: mine.perms, version: mine.version });
       qc.setQueryData(['admin', 'position-catalog'], next);
@@ -75,12 +81,7 @@ export function PositionCatalog({ editable }: { editable: boolean }) {
       await qc.invalidateQueries({ queryKey: ['admin', 'permissions'] });
       await qc.invalidateQueries({ queryKey: qk.session });
       toast({ tone: 'success', title: `「${current.title}」的建议权限已保存`, body: '这个岗位的员工下一次操作就按新的算（「设立岗位」里的增减照旧叠在上面）。' });
-    } catch (e) {
-      setError(errorMessage(e));
-      if (e instanceof ApiError && e.code === 'POSITION_STALE') void q.refetch();
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (
@@ -209,32 +210,18 @@ export function PositionCatalog({ editable }: { editable: boolean }) {
           ))}
         </ul>
       </Card>
-      <Dialog
+      <DiscardDialog
         open={!!asking}
-        onClose={() => setAsking(null)}
-        title="是否放弃当前修改？"
         description={`「${current.title}」改了还没保存，换到别的岗位会丢掉这些修改。`}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setAsking(null)}>
-              继续改
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setKey(asking);
-                setDraft(null);
-                setAsking(null);
-              }}
-              data-testid="catalog-discard-confirm"
-            >
-              放弃修改
-            </Button>
-          </>
-        }
-      >
-        <p className="text-[13px] text-ink-2">要留着的话先点「继续改」，再点「保存建议权限」。</p>
-      </Dialog>
+        saveLabel="保存建议权限"
+        onStay={() => setAsking(null)}
+        onDiscard={() => {
+          setKey(asking);
+          setDraft(null);
+          setAsking(null);
+        }}
+        testId="catalog-discard-confirm"
+      />
     </div>
   );
 }

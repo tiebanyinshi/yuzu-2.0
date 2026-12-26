@@ -19,8 +19,11 @@ import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from './la
 import type { BackfillMark } from './backfill';
 import { normalizeTagCode, type BillAdjustmentView, type TagZone } from './frontdesk';
 import type { SpendQuota } from './spend-quota';
+import type { LotBalance } from './wallet-lots';
 import type { PayRefundStatus } from './integrations';
 import { TICKET_AUTH_ENABLED } from './grants';
+import type { InvoiceMark } from './sales-invoices';
+import type { VoidTrail } from './doc-trail';
 
 export const TICKET_SEGMENT_MS = 12 * 3_600_000;
 
@@ -314,14 +317,11 @@ export interface RefundSummary {
   tableNames: string[];
 }
 
-export interface RefundDetail extends RefundSummary {
+export interface RefundDetail extends RefundSummary, VoidTrail {
   items: { category: string; name: string; quantity: number; amount: number }[];
   payments: { method: RefundMethod; amount: number; ref: string }[];
   /** 记到的班次（现金退款是所选钱箱当班的班次）；没有开班时为 null */
   shift: { id: number; shiftNo: string; staffName: string; drawerName: string | null; open: boolean } | null;
-  voidedAt: string | null;
-  voidedByName: string | null;
-  voidReason: string | null;
 }
 
 /** 开退款单前的核对：每项还能退多少、每种收款方式还能退多少 */
@@ -399,6 +399,8 @@ export interface CheckoutMember {
   principalBalance: number;
   bonusBalance: number;
   spendQuota: SpendQuota | null;
+  /** 按每笔充值分批的各批余额（docs/WALLET_LOTS.md）；没启用时没有这一项 */
+  lots?: LotBalance[] | null;
 }
 
 /**
@@ -466,6 +468,11 @@ export interface CheckoutPreview {
        * 没减为 null，升级前的服务端没有这一项
        */
       gift?: { amount: number; note: string } | null;
+      /**
+       * CX104：这位团员结账离场时，自己付的门票打过会员折扣，折掉多少（已算进 lineDiscount）、小票上那一句；没有为 null，升级前的服务端没有这一项。
+       * 不写进 discount：那是手工打折，团队套餐会当成「套餐内打过折」不让结
+       */
+      leaveCut?: { amount: number; note: string } | null;
     } | null;
     /** 这位客人跳档用的宽限（分钟）：「门票跳档宽限」+ 会员的浴票延迟（v0.7.25 续）；还没选票种时页面按它先算 */
     graceMinutes: number;
@@ -659,7 +666,7 @@ export function perkOperatorsText(p: Pick<CheckoutPerk, 'channel' | 'operators'>
 /** 这张结账单一共优惠了多少（签赠、券、会员折扣、优惠 / 免单相加） */
 export const perksTotal = (perks: readonly Pick<CheckoutPerk, 'amount'>[]) => perks.reduce((s, p) => s + p.amount, 0);
 
-export interface CheckoutDetail {
+export interface CheckoutDetail extends VoidTrail {
   id: number;
   checkoutNo: string;
   status: 'completed' | 'voided';
@@ -668,9 +675,8 @@ export interface CheckoutDetail {
   businessDate: string;
   operatorName: string;
   createdAt: string;
-  voidedAt: string | null;
-  voidedByName: string | null;
-  voidReason: string | null;
+  /** 开票到哪一步（CZT13）：「结账记录」点开的这一份才有 */
+  invoice?: InvoiceMark | null;
   /** 按实际时间补录的结账（R1.9）：纸质单号、实际时间与补录人；平时为 null */
   backfill: BackfillMark | null;
   bills: {
@@ -737,6 +743,8 @@ export interface CheckoutSummary {
   prepaidAmount?: number;
   packageAmount?: number;
   roundOffAmount?: number;
+  /** 开票到哪一步（CZT13）；没有能开的（全用储值付的、反结账的）是 null */
+  invoice?: InvoiceMark | null;
 }
 
 /** 一张结账单的金额分列：实付、此前先付、这次收、原合计、套餐抵扣、抹零、其他优惠（分） */

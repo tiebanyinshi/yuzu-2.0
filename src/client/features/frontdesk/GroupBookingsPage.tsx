@@ -33,6 +33,7 @@ import { lineName, PRICE_TIER_LABELS } from '@shared/catalog';
 import { shiftDate } from '@shared/labels';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useBusinessToday } from '../../lib/revenue';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -41,9 +42,9 @@ import { DateNav } from '../../components/DateNav';
 import { LoadFailed } from '../../components/LoadFailed';
 import { QtyInput } from '../../components/QtyInput';
 import { DataTable, type DataColumn } from '../../components/DataTable';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, ConfirmCheck, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, ConfirmCheck, Field, Input, MoneyInput, Notice, Options, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { uuid } from '../../lib/utils';
 import { BookingDialog, GroupOpsPanel, groupKeys, PendingLockNotice, usePackages } from './groupKit';
 import { ConfirmationDialog } from './GroupConfirmation';
@@ -325,8 +326,7 @@ export function parseImport(text: string) {
 
 function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: (n: number) => void }) {
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, error: err, setError: setErr, submit: run } = useSubmit();
   const key = useMemo(() => (open ? uuid() : ''), [open]);
   // 没收到结果：内容锁住，只能按原内容重新提交（Codex 审查 c9f0843；groupOps.ts）
   const send = useGroupOp();
@@ -338,10 +338,8 @@ function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
     }
   }, [open]);
   const rows = parseImport(text);
-  const submit = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
+  const submit = () =>
+    run(async () => {
       const r = await send<{ bookings: unknown[] }>(
         pendingOp ?? {
           key,
@@ -352,12 +350,7 @@ function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
         },
       );
       onDone(r.bookings.length);
-    } catch (e) {
-      setErr(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open={open}
@@ -511,8 +504,7 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
   const opts = useQuery({ queryKey: ['group-packages', 'options'], queryFn: () => api.get<GroupPackageOptions>('/api/group-packages/options'), enabled: open });
   const [d, setD] = useState<PackageDraft>(() => pkgDraft(cur));
   const [find, setFind] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, error: err, setError: setErr, submit: run } = useSubmit();
   const [hint, setHint] = useState<string | null>(null);
   useEffect(() => {
     if (open) {
@@ -543,8 +535,6 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
   const dealError = d.dealPrice.trim() && deal === null ? '金额格式不对，例如 688 或 688.50' : deal !== null && !gone && deal > total ? `不能高于门市价 ${formatYuan(total)}` : null;
   const ok = d.code.trim() && d.name.trim() && d.lines.length > 0 && !gone && !!opts.data && !dealError;
   const submit = async () => {
-    setBusy(true);
-    setErr(null);
     const body = {
       code: d.code.trim(),
       name: d.name.trim(),
@@ -554,15 +544,11 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
       note: d.note.trim(),
       active: d.active,
     };
-    try {
+    await run(async () => {
       if (cur) await api.put(`/api/group-packages/${cur.id}`, body);
       else await api.post('/api/group-packages', body);
       onSaved();
-    } catch (e) {
-      setErr(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -571,12 +557,9 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
       title={cur ? `改套餐 ${cur.code}` : '新建套餐'}
       width="max-w-2xl"
       footer={
-        <>
-          <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} disabled={!ok} onClick={() => void submit()} data-testid="group-package-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" loading={busy} disabled={!ok} onClick={() => void submit()} data-testid="group-package-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="grid gap-3 sm:grid-cols-2">
@@ -647,12 +630,7 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
                   data-testid="group-package-add-ticket"
                 >
                   <option value="">＋ 加门票</option>
-                  {opts.data?.ticketTypes.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                      {t.price12h !== undefined ? ` · ${formatYuan(t.price12h)}` : ''}
-                    </option>
-                  ))}
+                  <Options of={opts.data?.ticketTypes} label={(t) => `${t.name}${t.price12h !== undefined ? ` · ${formatYuan(t.price12h)}` : ''}`} />
                 </Select>
                 <Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="＋ 加项目：输项目名或分类搜" data-testid="group-package-find" />
               </div>

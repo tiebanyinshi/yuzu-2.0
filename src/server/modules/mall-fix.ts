@@ -111,26 +111,29 @@ export function headerFieldValue(h: FixHeader, field: MallFixField): string {
   }
 }
 
-/** 这张单现在的行（退回时取原值用） */
-async function currentLines(db: Db, requestId: number): Promise<FixLine[]> {
-  const rows = await db<
-    {
-      id: number;
-      name: string;
-      qtyMilli: number;
-      unit: string;
-      details: string;
-      brandModel: string;
-      link: string;
-      reasonText: string;
-      customKind: string | null;
-      customSpec: MallCustomSpec | null;
-      imageIds: number[] | null;
-    }[]
-  >`
-    SELECT l.id, l.name, l.qty_milli, l.unit, l.details, l.brand_model, l.link, l.reason_text, l.custom_kind, l.custom_spec,
+interface LineRow {
+  id: number;
+  lineNo: number;
+  name: string;
+  qtyMilli: number;
+  unit: string;
+  details: string;
+  brandModel: string;
+  link: string;
+  reasonText: string;
+  customKind: string | null;
+  customSpec: MallCustomSpec | null;
+  imageIds: number[] | null;
+}
+/** 这张单的明细原样读出来（退回时取原值、存版本快照都用它） */
+const lineRows = (db: Db, requestId: number) => db<LineRow[]>`
+    SELECT l.id, l.line_no, l.name, l.qty_milli, l.unit, l.details, l.brand_model, l.link, l.reason_text, l.custom_kind, l.custom_spec,
            (SELECT array_agg(i.image_id ORDER BY i.sort_no) FROM purchase_request_line_images i WHERE i.request_line_id = l.id) AS image_ids
     FROM purchase_request_lines l WHERE l.request_id = ${requestId} ORDER BY l.line_no`;
+
+/** 这张单现在的行（退回时取原值用） */
+async function currentLines(db: Db, requestId: number): Promise<FixLine[]> {
+  const rows = await lineRows(db, requestId);
   return rows.map((l) => ({
     id: Number(l.id),
     name: l.name,
@@ -239,25 +242,7 @@ export async function fixItemsOf(db: Db, requestId: number): Promise<MallFixItem
 export async function snapshotOf(db: Db, requestId: number): Promise<MallVersionSnapshot> {
   const [h] = await db<(FixHeader & { priority: string })[]>`
     SELECT to_char(need_by, 'YYYY-MM-DD') AS need_by, delivery_address, budget_project, contact_name, note, priority FROM purchase_requests WHERE id = ${requestId}`;
-  const rows = await db<
-    {
-      id: number;
-      lineNo: number;
-      name: string;
-      qtyMilli: number;
-      unit: string;
-      details: string;
-      brandModel: string;
-      link: string;
-      reasonText: string;
-      customKind: string | null;
-      customSpec: Record<string, unknown> | null;
-      imageIds: number[] | null;
-    }[]
-  >`
-    SELECT l.id, l.line_no, l.name, l.qty_milli, l.unit, l.details, l.brand_model, l.link, l.reason_text, l.custom_kind, l.custom_spec,
-           (SELECT array_agg(i.image_id ORDER BY i.sort_no) FROM purchase_request_line_images i WHERE i.request_line_id = l.id) AS image_ids
-    FROM purchase_request_lines l WHERE l.request_id = ${requestId} ORDER BY l.line_no`;
+  const rows = await lineRows(db, requestId);
   return {
     header: {
       needBy: h?.needBy ?? null,

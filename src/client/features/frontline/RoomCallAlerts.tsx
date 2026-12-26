@@ -6,50 +6,24 @@ import { useEffect, useRef, useState } from 'react';
 import { BellRing, Volume2, VolumeX, X } from 'lucide-react';
 import { callAlertText, LIVE_CALL_WAIT_SECONDS, SERVICE_CALL_STATUS_LABELS, type ServiceCall, type ServiceCallLive } from '@shared/room-terminal';
 import { api, errorMessage } from '../../lib/api';
-import { createLocalList } from '../../lib/localList';
 import { useCan } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { Button } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 import { canAckRoomCalls, canViewRoomCalls, createCallChimePlayer, detectNewPendingCallIds, readCallSoundMuted, writeCallSoundMuted, type CallChimePlayer } from './callAlertSound';
+import { createDismissedList, useLongPoll } from './liveAlerts';
+
 export { canViewRoomCalls };
 
-const dismissed = createLocalList<number>('yuzu.roomCallDismissed', (v): v is number => Number.isInteger(v));
-const KEEP_DISMISSED = 300;
-const RETRY_MS = 3_000;
-
-/** 长轮询拿呼叫：版本变了才回来；断网、出错 3 秒后再连 */
-function useLiveCalls(): { calls: ServiceCall[]; loaded: boolean } {
-  const [state, setState] = useState<{ calls: ServiceCall[]; loaded: boolean }>({ calls: [], loaded: false });
-  useEffect(() => {
-    let alive = true;
-    let since = '';
-    void (async () => {
-      while (alive) {
-        try {
-          const q = since ? `?wait=1&since=${encodeURIComponent(since)}` : '?wait=0';
-          const live = await api.get<ServiceCallLive>(`/api/room-terminals/calls/live${q}`, { timeoutMs: (LIVE_CALL_WAIT_SECONDS + 15) * 1000 });
-          if (!alive) return;
-          since = live.version;
-          setState({ calls: live.calls, loaded: true });
-        } catch {
-          if (!alive) return;
-          since = '';
-          await new Promise((r) => setTimeout(r, RETRY_MS));
-        }
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return state;
-}
+const dismissed = createDismissedList('yuzu.roomCallDismissed');
+const NO_CALLS: ServiceCall[] = [];
 
 export function RoomCallAlerts() {
   const can = useCan();
   const toast = useToast();
-  const { calls, loaded } = useLiveCalls();
+  const live = useLongPoll<ServiceCallLive>('/api/room-terminals/calls/live', LIVE_CALL_WAIT_SECONDS);
+  const loaded = live !== null;
+  const calls = live?.calls ?? NO_CALLS;
   const closed = dismissed.useAll();
   // 弹出来过的：之后被别人响应、办完也留着，直到这台电脑上有人点「关闭」
   const shown = useRef(new Set<number>());
@@ -103,8 +77,7 @@ export function RoomCallAlerts() {
   if (!visible.length) return null;
 
   const close = (id: number) => {
-    const next = [...dismissed.readAll().filter((x) => x !== id), id].slice(-KEEP_DISMISSED);
-    if (!dismissed.persist(next)) toast({ tone: 'error', title: '这台电脑记不下「已关闭」', body: '弹窗先关掉了，刷新页面会再弹出来' });
+    if (!dismissed.close(id)) toast({ tone: 'error', title: '这台电脑记不下「已关闭」', body: '弹窗先关掉了，刷新页面会再弹出来' });
     shown.current.delete(id);
   };
   const ack = async (id: number) => {

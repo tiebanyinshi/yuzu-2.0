@@ -1,7 +1,7 @@
 // 空间台账浏览器验收（RQ-004 第一段；店主 2026-12-14 瘦身后，docs/SPACES.md 第 15 节、PENDING_DECISIONS KT1–KT7）：
 // 页面上不再有核对状态、品牌名提醒、别名面板、面积、编码图原始标注、导出空间清单、旧模版导入；
 // 留下的每一样走一遍：新建空间（显示名空着用房号）→「楼层与区域」建区域、放空间 → 树上修改详情（库里原来的面积、原始标注原样留着）
-// → 停用、在「停用的空间」里改回在用 →「客房」里新建房间挂接空间（房号 = 编码）；导入结果不明时在页面上方查回、按原内容重新提交，只写一次。
+// → 停用、在「停用的空间」里改回在用 →「客房」里新建房间挂接空间（房号 = 编码）→ 停用这间、在页底「停用着、还挂着空间的」里取消挂接（JG63）；导入结果不明时在页面上方查回、按原内容重新提交，只写一次。
 // 编码带时间戳（可重复执行）；结束时取消挂接、停用这次的空间与区域，免得之后新建客房房间被要求选空间。
 // 依赖演示数据（仅独立演示库），账号店主 linlan，密码 yuzu2026。
 import { expect, test, type Page } from '@playwright/test';
@@ -181,6 +181,35 @@ test.describe('空间台账（店主 2026-12-14 瘦身后）', () => {
       await roomDialog.getByTestId('rooms-room-save').click();
       await expect(page.getByText(`已新建房间「${room}」`)).toBeVisible();
       await expect(page.getByTestId(`rooms-room-${room}`)).toContainText(`空间 ${room}`);
+
+      // JG63：停用这间以后清单里不列了，它还挂着空间——收在页底一行，点开取消挂接，空间才停得了
+      const tail = page.getByTestId('rooms-stopped-linked');
+      await page.getByTestId(`rooms-room-${room}`).getByRole('button', { name: '编辑' }).click();
+      const editDialog = page.getByRole('dialog', { name: '编辑房间' });
+      await editDialog.getByRole('radio', { name: '停用' }).click();
+      await editDialog.getByTestId('rooms-room-save').click();
+      await expect(editDialog).toBeHidden();
+      await expect(page.getByTestId(`rooms-room-${room}`)).toHaveCount(0);
+      await expect(tail.getByTestId('rooms-stopped-linked-toggle')).toContainText('停用着、还挂着空间的');
+      await expect(tail.getByTestId(`rooms-stopped-${room}`)).toBeHidden();
+      const held = await spaceOf(page, room);
+      const refused = await page.request.put(`/api/admin/spaces/${held.id}`, { data: { ...held, active: false } });
+      expect(refused.status()).toBe(409);
+      expect(await refused.text()).toContain('房间 → 客房');
+      await tail.getByTestId('rooms-stopped-linked-toggle').click();
+      await tail.getByTestId(`rooms-stopped-unlink-${room}`).click();
+      await page.getByRole('button', { name: '客房房间已停用' }).click();
+      await page.getByTestId('rooms-stopped-unlink-confirm').click();
+      await expect(page.getByText(`已取消挂接「${room}」`)).toBeVisible();
+      await expect(page.getByTestId(`rooms-stopped-${room}`)).toHaveCount(0);
+      await putSpace(page, await spaceOf(page, room), { active: false });
+      expect((await spaceOf(page, room)).active).toBe(false);
+      // 改回在用，再新建房间选它：按原来那间恢复，房号不会撞
+      await putSpace(page, await spaceOf(page, room), { active: true });
+      const before = (await getJson<RoomsAdmin>(page, '/api/admin/rooms')).rooms.find((r) => r.roomNo === room)!;
+      const back = await send<RoomsAdmin>(page, 'POST', '/api/admin/rooms/rooms', { roomNo: '', roomTypeId: type.id, spaceId: before.spaceId ?? target.id });
+      expect(back.rooms.filter((r) => r.roomNo === room)).toEqual([expect.objectContaining({ id: before.id, active: true, spaceId: target.id })]);
+
       // 回到台账：一栏写着客房已挂接
       await page.goto('/admin/rooms');
       await expect(page.getByTestId('spaces-summary')).toContainText('已挂接客房房间');

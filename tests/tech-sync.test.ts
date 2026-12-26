@@ -24,6 +24,8 @@ import { sweepMobileDispatchTimeouts } from '../src/server/modules/clockroom-mob
 import { loadSettings } from '../src/server/modules/settings';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let spaceId: Record<string, number> = {};
@@ -69,27 +71,11 @@ async function sweepEvents(at: Date) {
   return (res.body as ClockEvent[]).filter((event) => event.at === at.toISOString());
 }
 
-async function checkinGuest() {
-  tagSeq += 1;
-  const tagCode = `S${String(tagSeq).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: [{ tagCode, zone: 'female' }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: (r.body.visits as { id: number }[])[0]!.id, tagCode };
-}
+const checkinGuest = () => checkinTag(ctx, seqTag('S', ++tagSeq), { zone: 'female' });
 
 beforeAll(async () => {
   ctx = await setup();
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', {
-    kind: 'spaces',
-    fileName: 'spaces.csv',
-    csv: SPACES_CSV,
-    encoding: 'UTF-8',
-    clientKey: randomUUID(),
-  });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+  await importSpaces(ctx, { spaces: SPACES_CSV });
   for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) {
     spaceId[s.code] = s.id;
   }
@@ -98,25 +84,21 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
 
   // 单钟项目（60 分钟，≤70）与双钟项目（90 分钟，>70）
-  const r60 = await api(ctx.app, ctx.owner, 'POST', '/api/items', {
+  item60Id = await addItem(ctx, {
     name: '经典采耳',
     category: 'SPA身体',
     durationMinutes: 60,
     technicianRequired: true,
     price: 20000,
   });
-  expect(r60.status, JSON.stringify(r60.body)).toBe(200);
-  item60Id = r60.body.items.find((i: { name: string }) => i.name === '经典采耳').id;
 
-  const r90 = await api(ctx.app, ctx.owner, 'POST', '/api/items', {
+  item90Id = await addItem(ctx, {
     name: '芳香SPA',
     category: 'SPA身体',
     durationMinutes: 90,
     technicianRequired: true,
     price: 40000,
   });
-  expect(r90.status, JSON.stringify(r90.body)).toBe(200);
-  item90Id = r90.body.items.find((i: { name: string }) => i.name === '芳香SPA').id;
 
   // 两名保健部技师 + 绑定 WCP 员工账号 + 绑定手机设备
   tech1StaffId = await createStaff(ctx.sql, { username: 'synctech1', displayName: '林晚晴', role: 'clerk', position: 'wellness.staff', password: PASSWORD, mustChangePassword: false });

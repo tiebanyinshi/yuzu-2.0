@@ -42,7 +42,6 @@ import {
   type ProductImportIssue,
   type ProductImportPreview,
   type ProductImportResult,
-  type ProductSourceKind,
 } from '@shared/product-library';
 import type { ServiceItem } from '@shared/types';
 import type { Db } from '../../db';
@@ -55,7 +54,7 @@ import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { createItemTx, loadItems, updateItemTx, type ItemData } from '../catalog';
 import { loadSources, snapshotName, sourceId, type SourceProduct } from './sources';
-import { CodeCounters, loadCategoryRows, lockLibrary, writeChanges, type CategoryRow, type ChangeRow } from './sync';
+import { CodeCounters, loadCategoryRows, lockLibrary, writeChanges, type CategoryRow, type ChangeRow, type LibrarySku } from './sync';
 
 const FileInput = z
   .object({
@@ -94,34 +93,17 @@ function headerKey(h: string): string {
 
 // ───────────── 现在的样子 ─────────────
 
-interface SkuState {
-  id: number;
-  sourceKind: ProductSourceKind;
-  sourceKey: string;
-  skuCode: string | null;
-  codeOrigin: 'price' | 'library' | null;
-  categoryId: number | null;
-  categoryLocked: boolean;
-  name: string;
-  formerCodes: string[];
-  gone: boolean;
-  note: string;
-  version: number;
-}
-
 interface State {
   categories: CategoryRow[];
-  skus: SkuState[];
+  skus: LibrarySku[];
   sources: Map<string, SourceProduct>;
   items: Map<number, ServiceItem>;
 }
 
 async function loadState(db: Db): Promise<State> {
   const categories = await loadCategoryRows(db);
-  const skus = (
-    await db<SkuState[]>`
-      SELECT id, source_kind, source_key, sku_code, code_origin, category_id, category_locked, name, former_codes, gone, note, version FROM product_skus ORDER BY id`
-  ).map((r) => ({ ...r, id: Number(r.id), categoryId: r.categoryId === null ? null : Number(r.categoryId), version: Number(r.version) }));
+  const skus = await db<LibrarySku[]>`
+    SELECT id, source_kind, source_key, sku_code, code_origin, category_id, category_locked, name, former_codes, gone, note, version FROM product_skus ORDER BY id`;
   const sources = new Map((await loadSources(db)).map((s) => [sourceId(s.kind, s.key), s]));
   const items = new Map((await loadItems(db, true, true)).map((i) => [Number(i.id), { ...i, id: Number(i.id) }]));
   return { categories, skus, sources, items };
@@ -129,7 +111,7 @@ async function loadState(db: Db): Promise<State> {
 
 /** 一样商品在导入里能改什么（导出的「导入能改」一列也用它） */
 export function editableOf(
-  sku: Pick<SkuState, 'sourceKind' | 'sourceKey' | 'gone'>,
+  sku: Pick<LibrarySku, 'sourceKind' | 'sourceKey' | 'gone'>,
   item: Pick<ServiceItem, 'catalogLinked' | 'catalogManaged' | 'deleted' | 'dish'> | undefined,
   deleted: boolean,
 ): ProductEditable {
@@ -197,7 +179,7 @@ function planImport(sheet: Sheet, state: State): Plan {
     return c ? `${c.code} ${categoryPath(libCategories, c.id)}` : '待建档';
   };
   const skuById = new Map(state.skus.map((s) => [s.id, s]));
-  const skuByCode = new Map<string, SkuState>();
+  const skuByCode = new Map<string, LibrarySku>();
   for (const s of state.skus) for (const c of s.formerCodes) skuByCode.set(c, s);
   for (const s of state.skus) if (s.skuCode) skuByCode.set(s.skuCode, s);
   const itemNames = new Map<string, ServiceItem>();
@@ -225,7 +207,7 @@ function planImport(sheet: Sheet, state: State): Plan {
     // ── 是哪一样 ──
     const idText = cell('登记号');
     const skuText = cell('SKU 编码').toUpperCase();
-    let sku: SkuState | undefined;
+    let sku: LibrarySku | undefined;
     if (idText) {
       sku = /^[0-9]{1,15}$/.test(idText) ? skuById.get(Number(idText)) : undefined;
       if (!sku) bad(`登记号 ${idText} 在商品库里找不到（新商品的登记号请留空）`);

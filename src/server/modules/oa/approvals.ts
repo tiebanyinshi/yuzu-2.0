@@ -35,11 +35,10 @@ import type { Db, Fragment, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { every } from '../../lib/throttle';
 import { idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp, type ErpOpKey } from '../../lib/op-keys';
 import type { LinkEnv } from './attendance-link';
 import { canViewApproval, canViewApprovalAttachment, hooksOf, listApprovals, loadApproval, resolveChain, revisionsUpTo, TEMPLATE_COLS, toTemplate } from './approval-engine';
 import { bindAttachments, registerAttachmentRef } from './attachments';
@@ -126,7 +125,7 @@ async function onDuty(db: Db, id: number): Promise<{ name: string } | null> {
   return s ?? null;
 }
 
-async function submit(tx: Tx, actor: Actor, input: z.infer<typeof SubmitInput>, hash: string, env: LinkEnv): Promise<number> {
+async function submit(tx: Tx, actor: Actor, input: z.infer<typeof SubmitInput>, op: ErpOpKey, env: LinkEnv): Promise<number> {
   const today = localMinute(env.at, env.timeZone).date;
   const [t] = await tx<ApprovalTemplate[]>`SELECT ${TEMPLATE_COLS(tx)} FROM oa_approval_templates WHERE id = ${input.templateId} FOR SHARE`;
   // 8.3.64：只给可见部门里的人发起（草稿、停用的照旧在下面拦）
@@ -179,7 +178,7 @@ async function submit(tx: Tx, actor: Actor, input: z.infer<typeof SubmitInput>, 
             ${chain.steps.length ? 'pending' : 'approved'}, ${revision}, ${input.previousId}, ${chain.steps.length ? null : new Date().toISOString()}, ${template.version})
     RETURNING id`;
   const id = Number(row!.id);
-  await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'oa_approval_submit', ${hash}, ${id}, ${actor.id})`;
+  await saveErpOp(tx, op, id);
   await tx`INSERT INTO oa_approval_events (approval_id, actor_id, kind) VALUES (${id}, ${actor.id}, 'submit')`;
   const stepIds: number[] = [];
   for (const [i, s] of chain.steps.entries()) {
@@ -344,17 +343,10 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
     const input = parse(SubmitInput, req.body);
     const hash = hashRequest({ templateId: input.templateId, form: input.form, previousId: input.previousId, ...(Object.keys(input.picks).length ? { picks: input.picks } : {}) });
     const { id, replayed } = await sql.begin(async (tx) => {
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_approval_submit' || seen.requestHash !== hash || Number(seen.staffId) !== req.actor.id) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新提交');
-        }
-        return { id: Number(seen.refId), replayed: true };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_approval_submit', erpOpAbandoned);
-      return { id: await submit(tx, req.actor, input, hash, { timeZone: config.timezone, at: new Date() }), replayed: false };
+      const op = { key: input.clientKey, type: 'oa_approval_submit', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新提交', sameStaff: true });
+      if (done !== null) return { id: done, replayed: true };
+      return { id: await submit(tx, req.actor, input, op, { timeZone: config.timezone, at: new Date() }), replayed: false };
     });
     reply.code(replayed ? 200 : 201);
     return { approval: await loadApproval(sql, req.actor, id), replayed };
@@ -367,17 +359,11 @@ export function registerOaApprovalRoutes(app: FastifyInstance, { sql, config }: 
     const { clientKey, ...rest } = input;
     const hash = hashRequest({ id, ...rest });
     const replayed = await sql.begin(async (tx): Promise<boolean> => {
-      await lockOpKey(tx, clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; staffId: number }[]>`SELECT op_type, request_hash, staff_id FROM idempotency_keys WHERE key = ${clientKey}`;
-      if (seen) {
-        if (seen.opType !== 'oa_approval_act' || seen.requestHash !== hash || Number(seen.staffId) !== req.actor.id) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新处理');
-        }
-        return true;
-      }
-      await assertNotFenced(tx, clientKey, 'oa_approval_act', erpOpAbandoned);
+      const op = { key: clientKey, type: 'oa_approval_act', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新处理', sameStaff: true });
+      if (done !== null) return true;
       await act(tx, req.actor, id, input, { timeZone: config.timezone, at: new Date() });
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${clientKey}, 'oa_approval_act', ${hash}, ${id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, id);
       return false;
     });
     return { approval: await loadApproval(sql, req.actor, id), replayed };

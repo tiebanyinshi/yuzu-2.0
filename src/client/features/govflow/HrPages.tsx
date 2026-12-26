@@ -3,7 +3,6 @@
 // 事项详情里（HrBatchPanel）：批次要点、人员明细（最小权限）、出纳复核三项一致后付款。
 
 import { useRef, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { GfDocDetail, GfMeta } from '@shared/govflow';
 import {
@@ -17,15 +16,19 @@ import {
   type HrBatchKind,
   type HrBatchView,
 } from '@shared/govflow-hr';
-import { api, errorMessage, isRejected } from '../../lib/api';
+import { formatYuan } from '@shared/money';
+import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
+import { createLocalOps, type LocalOp } from '../../lib/localOps';
+import { useMyOps, useResendOp, useSendOp } from '../../lib/myOps';
 import { storeToday } from '../../lib/storeTime';
 import { formatDate, formatDateTime, uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select, Textarea } from '../../components/ui';
 import { yuanToCents } from './money';
+import { useStartDoc } from './useStartDoc';
 
 export function HrPanel({ meta }: { meta: GfMeta }) {
   const [open, setOpen] = useState(false);
@@ -48,8 +51,6 @@ export function HrPanel({ meta }: { meta: GfMeta }) {
 }
 
 function BatchDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) {
-  const navigate = useNavigate();
-  const toast = useToast();
   const [clientKey] = useState(uuid);
   const [f, setF] = useState({
     kind: 'salary' as HrBatchKind,
@@ -61,21 +62,18 @@ function BatchDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) {
   const [evidence, setEvidence] = useState<Record<string, string>>({});
   const [lines, setLines] = useState<{ staffId: number | ''; amount: string; account: string; costDeptId: number | '' }[]>([{ staffId: '', amount: '', account: '', costDeptId: '' }]);
   const req = requiredEvidence(f.kind);
-  const m = useMutation({
-    mutationFn: () =>
-      api.post<{ docId: number }>('/api/gf/hr-batches', {
-        clientKey,
-        kind: f.kind,
-        period: f.period,
-        departmentId: f.departmentId,
-        originalBatchNo: f.originalBatchNo,
-        reason: f.reason,
-        evidence: req.filter((k) => evidence[k]?.trim()).map((k) => ({ kind: k, ref: evidence[k]!.trim() })),
-        lines: lines.map((l) => ({ staffId: l.staffId, amountCents: yuanToCents(l.amount), account: l.account, costDeptId: l.costDeptId })),
-      }),
-    onSuccess: (r) => navigate(`/oa/gov/${r.docId}`),
-    onError: (e) => toast({ tone: 'error', title: '没有生成', body: errorMessage(e) }),
-  });
+  const m = useStartDoc('没有生成', () =>
+    api.post<{ docId: number }>('/api/gf/hr-batches', {
+      clientKey,
+      kind: f.kind,
+      period: f.period,
+      departmentId: f.departmentId,
+      originalBatchNo: f.originalBatchNo,
+      reason: f.reason,
+      evidence: req.filter((k) => evidence[k]?.trim()).map((k) => ({ kind: k, ref: evidence[k]!.trim() })),
+      lines: lines.map((l) => ({ staffId: l.staffId, amountCents: yuanToCents(l.amount), account: l.account, costDeptId: l.costDeptId })),
+    }),
+  );
   const setLine = (i: number, patch: Partial<(typeof lines)[number]>) => setLines(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   return (
     <Dialog
@@ -85,24 +83,15 @@ function BatchDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) {
       title="生成 HR 付款批次"
       description="批次号系统生成、唯一；凭证按类型必备，不能只有总额表"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button loading={m.isPending} disabled={!f.departmentId || req.some((k) => !evidence[k]?.trim())} onClick={() => m.mutate()}>
-            提交审批
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="secondary" loading={m.isPending} disabled={!f.departmentId || req.some((k) => !evidence[k]?.trim())} onClick={() => m.mutate()}>
+          提交审批
+        </DialogActions>
       }
     >
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="类型">
           <Select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as HrBatchKind })}>
-            {HR_BATCH_KINDS.map((k) => (
-              <option key={k} value={k}>
-                {HR_BATCH_KIND_LABELS[k]}
-              </option>
-            ))}
+            <Options of={HR_BATCH_KINDS} label={(k) => HR_BATCH_KIND_LABELS[k]} />
           </Select>
         </Field>
         <Field label="期间">
@@ -111,11 +100,7 @@ function BatchDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) {
         <Field label="主责部门">
           <Select value={f.departmentId} onChange={(e) => setF({ ...f, departmentId: e.target.value ? Number(e.target.value) : '' })}>
             <option value="">请选择</option>
-            {meta.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={meta.departments} />
           </Select>
         </Field>
         {isAbnormalBatch(f.kind) && (
@@ -140,21 +125,13 @@ function BatchDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) {
           <div key={i} className="grid gap-2 sm:grid-cols-[1fr_0.8fr_1.2fr_1fr_auto]">
             <Select value={l.staffId} onChange={(e) => setLine(i, { staffId: e.target.value ? Number(e.target.value) : '' })}>
               <option value="">员工</option>
-              {meta.staff.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
+              <Options of={meta.staff} />
             </Select>
             <Input inputMode="decimal" placeholder="金额（元）" value={l.amount} onChange={(e) => setLine(i, { amount: e.target.value })} />
             <Input className="num" placeholder="收款账号" value={l.account} onChange={(e) => setLine(i, { account: e.target.value.replace(/\D/g, '') })} />
             <Select value={l.costDeptId} onChange={(e) => setLine(i, { costDeptId: e.target.value ? Number(e.target.value) : '' })}>
               <option value="">成本中心</option>
-              {meta.departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
+              <Options of={meta.departments} />
             </Select>
             <Button size="sm" variant="ghost" disabled={lines.length === 1} onClick={() => setLines(lines.filter((_, j) => j !== i))}>
               去掉
@@ -262,6 +239,25 @@ export function HrBatchPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: Gf
   );
 }
 
+// 「执行分摊」没收到结果的那一笔记在本机（lib/localOps，AGENTS.md「结果待确认」）：发以前先存下操作编号与原请求，超时、断网、5xx 以后只能原样重提。
+// 原来每点一次换一个新编号、超时提示「没有办成」：前一次其实已经记上的，再点一次就是另一笔，同一笔费用分摊两次。
+type AllocRunOp = Pick<LocalOp, 'key' | 'method' | 'url' | 'body'>;
+const ALLOC_RUN_URL = '/api/gf/alloc-runs';
+/** 这套记录只认「执行分摊」的请求（本机存储谁都能改，不认的不列、不发） */
+const isAllocRun = ({ method, url, key, body }: AllocRunOp): boolean => {
+  if (method !== 'POST' || url !== ALLOC_RUN_URL || typeof body !== 'object' || body === null) return false;
+  const b = body as Record<string, unknown>;
+  const positive = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+  return b.clientKey === key && positive(b.ruleId) && positive(b.amountCents) && Object.keys(b).every((k) => k === 'clientKey' || k === 'ruleId' || k === 'amountCents');
+};
+/** 列表与提示里怎么称呼这一笔：照请求的内容写，不用存着的说明 */
+const allocRunLabel = (op: AllocRunOp): string | null => {
+  if (!isAllocRun(op)) return null;
+  const b = op.body as { ruleId: number; amountCents: number };
+  return `分摊 ${formatYuan(b.amountCents)}（规则 ${b.ruleId}）`;
+};
+const allocOps = createLocalOps('yuzu.gf.allocRuns.v1', { accept: isAllocRun });
+
 function AllocSection({ meta }: { meta: GfMeta }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -280,7 +276,32 @@ function AllocSection({ meta }: { meta: GfMeta }) {
       .filter((p) => p.length === 2)
       .map(([d, pct]) => ({ departmentId: Number(d), bp: Math.round(Number(pct) * 100) }));
   const addRule = useMutation({ mutationFn: () => api.post('/api/gf/alloc-rules', { name, splits: parsedSplits() }), onSuccess: refresh, onError });
-  const doRun = useMutation({ mutationFn: () => api.post('/api/gf/alloc-runs', { clientKey: uuid(), ruleId: run.ruleId, amountCents: yuanToCents(run.amount) }), onSuccess: refresh, onError });
+  // 执行分摊：先存本机再发（存不了不发）。没收到结果的留在本机、列在下面，只能原样重提（同一个编号，服务端已经记上的原样拿回、不多记一笔）；
+  // 有一笔还没确认时不让执行别的分摊——没法在服务端作废原编号，换一个编号再来就可能是两笔
+  const sendRun = useSendOp(allocOps);
+  const pendingRun = useMyOps(allocOps)[0] ?? null;
+  const starting = useRef(false);
+  const doRun = useMutation({
+    mutationFn: (op: Omit<LocalOp, 'createdAt' | 'staffId'>) => sendRun<AllocRunView>(op),
+    onSuccess: refresh,
+    onError: (e) => {
+      void refresh();
+      if (e instanceof UncertainError) toast({ tone: 'error', title: '分摊没收到结果', body: '可能已经记上了：这一笔留在下面「结果待确认」里，点「原样重提」核对（同一笔只会记一次）。' });
+      else onError(e);
+    },
+    onSettled: () => {
+      starting.current = false;
+    },
+  });
+  const startRun = () => {
+    const amountCents = yuanToCents(run.amount);
+    // 连点两下只发一次（按钮转圈要等下一次渲染，第二下可能赶在前面）
+    if (!run.ruleId || amountCents === null || pendingRun || starting.current) return;
+    starting.current = true;
+    const key = uuid();
+    doRun.mutate({ key, method: 'POST', url: ALLOC_RUN_URL, body: { clientKey: key, ruleId: run.ruleId, amountCents }, summary: '执行分摊' });
+  };
+  const { busy: resending, resend } = useResendOp(allocOps, allocRunLabel, refresh);
   // 冲正先弹二次确认（WCP RD-01）：点「冲正」只打开确认框，确认后才发请求；同一个确认框用同一个操作编号，
   // 连点「确认冲正」或结果不确定后重点，服务端按编号认出是同一笔，不会冲两笔。
   const [confirm, setConfirm] = useState<{ run: AllocRunView; clientKey: string } | null>(null);
@@ -322,17 +343,23 @@ function AllocSection({ meta }: { meta: GfMeta }) {
       <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
         <Select value={run.ruleId} onChange={(e) => setRun({ ...run, ruleId: e.target.value ? Number(e.target.value) : '' })}>
           <option value="">选规则</option>
-          {(rules.data ?? []).map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.name}（第 {r.version} 版：{r.splits.map((s) => `${s.departmentName} ${s.bp / 100}%`).join('、')}）
-            </option>
-          ))}
+          <Options of={rules.data} label={(r) => `${r.name}（第 ${r.version} 版：${r.splits.map((s) => `${s.departmentName} ${s.bp / 100}%`).join('、')}）`} />
         </Select>
         <Input inputMode="decimal" placeholder="分摊金额（元）" value={run.amount} onChange={(e) => setRun({ ...run, amount: e.target.value })} />
-        <Button size="sm" disabled={!run.ruleId || yuanToCents(run.amount) === null} onClick={() => doRun.mutate()}>
+        <Button size="sm" loading={doRun.isPending} disabled={!run.ruleId || yuanToCents(run.amount) === null || !!pendingRun} onClick={startRun} data-testid="gf-alloc-run">
           执行分摊
         </Button>
       </div>
+      {pendingRun && (
+        <div role="alert" className="space-y-2 rounded-md bg-paper-2 p-3 text-[14px] text-ink-2" data-testid="gf-alloc-pending">
+          <p>
+            {`结果待确认：${formatDateTime(pendingRun.createdAt)} 提交的「${allocRunLabel(pendingRun)}」没收到结果，可能已经记上了，也可能没有。点「原样重提」用原来的编号再交一次，已经记上的不会再记一笔。确认以前不能执行别的分摊。`}
+          </p>
+          <Button size="sm" variant="secondary" loading={resending === pendingRun.key} onClick={() => void resend(pendingRun)} data-testid="gf-alloc-resend">
+            原样重提
+          </Button>
+        </div>
+      )}
       <DataTable<AllocRunView>
         variant="plain"
         rows={runs.data}

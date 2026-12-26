@@ -10,10 +10,10 @@ import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Options, Select, Skeleton, Textarea } from '../../components/ui';
 import { yuanToCents } from './money';
 
 const base = '/api/gf/advances';
@@ -229,14 +229,9 @@ function AdvanceDialog({ task, data, blocked, onDone, onClose }: { task: Task; d
       dismissible={!busy}
       onClose={onClose}
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
-            关闭
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!reason || blocked} onClick={() => void submit()}>
-            {row ? '确认登记' : '提交审批'}
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelText="关闭" cancelVariant="secondary" cancelDisabled={busy} loading={busy} disabled={!!reason || blocked} onClick={() => void submit()}>
+          {row ? '确认登记' : '提交审批'}
+        </DialogActions>
       }
     >
       <div className="space-y-3">
@@ -257,13 +252,7 @@ function AdvanceDialog({ task, data, blocked, onDone, onClose }: { task: Task; d
           <Field label={row ? '接任保管人' : '保管人'} htmlFor="advance-holder">
             <Select id="advance-holder" value={person} onChange={(e) => setPerson(e.target.value)}>
               <option value="">请选择本部门员工</option>
-              {data.candidates
-                .filter((s) => s.departmentId === (row?.departmentId ?? data.myDepartmentId) && s.id !== row?.holderId && (!row || s.id !== staff.id))
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
+              <Options of={data.candidates.filter((s) => s.departmentId === (row?.departmentId ?? data.myDepartmentId) && s.id !== row?.holderId && (!row || s.id !== staff.id))} />
             </Select>
           </Field>
         )}

@@ -52,7 +52,11 @@ test('seedPresets：押金自动抵扣不超过扣掉会员折扣、次卡以后
   await checkStep('押金抵扣的那一笔记着押金单号：收款方式下拉不给它（Codex #309 P1：改成微信就成了凭空的退现金、收微信）', () => {
     const [[method, , patch]] = seedPresets({ deposits: [dep(5_000)] }, 10_000, null, null, []) as [[string, number, { deposit?: string; ref?: string }]];
     expect(method).toBe('cash');
-    expect(patch).toMatchObject({ deposit: 'D1', ref: '押金 D1 抵扣' });
+    expect(patch).toMatchObject({ deposit: 'D1', ref: '押金 D1 抵扣', depositKind: 'deposit' });
+    const [[, , pre]] = seedPresets({ deposits: [{ ...dep(5_000), kind: 'current_bill_prepay' }] }, 10_000, null, null, []) as [
+      [string, number, { deposit?: string; ref?: string; depositKind?: string }],
+    ];
+    expect(pre).toMatchObject({ deposit: 'D1', ref: '预付 D1 抵扣', depositKind: 'current_bill_prepay' });
   });
 });
 

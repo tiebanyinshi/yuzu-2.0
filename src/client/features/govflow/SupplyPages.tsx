@@ -29,10 +29,11 @@ import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select, Skeleton, Textarea } from '../../components/ui';
 import { yuanToCents } from './money';
+import { useStartDoc } from './useStartDoc';
 
 const STATUS_TONE = { pending: 'neutral', reviewing: 'lake', active: 'moss', disabled: 'ember', exited: 'ink' } as const;
 
@@ -186,14 +187,9 @@ function SupplierDialog({ onClose }: { onClose: () => void }) {
       title="供应商建档"
       description="按统一社会信用代码查重；建档后是「待准入」，资料齐了提交入库（供应链负责人 → 董事长）"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button loading={m.isPending} disabled={!f.name.trim() || !f.creditCode.trim()} onClick={() => m.mutate()} data-testid="gf-sup-save">
-            建档
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="secondary" loading={m.isPending} disabled={!f.name.trim() || !f.creditCode.trim()} onClick={() => m.mutate()} data-testid="gf-sup-save">
+          建档
+        </DialogActions>
       }
     >
       <SupplierFormFields f={f} set={setF} />
@@ -220,11 +216,7 @@ function MaterialsDialog({ onClose }: { onClose: () => void }) {
         <Input placeholder="编码" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
         <Input placeholder="名称" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         <Select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value as SupplyCategory })}>
-          {SUPPLY_CATEGORIES.map((c) => (
-            <option key={c} value={c}>
-              {SUPPLY_CATEGORY_LABELS[c]}
-            </option>
-          ))}
+          <Options of={SUPPLY_CATEGORIES} label={(c) => SUPPLY_CATEGORY_LABELS[c]} />
         </Select>
         <Input placeholder="单位" value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} />
         <label className="flex items-center gap-1.5 text-[13px] text-ink-2">
@@ -250,9 +242,6 @@ function MaterialsDialog({ onClose }: { onClose: () => void }) {
 }
 
 export function SupplierDetailPage({ id }: { id: number }) {
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  const toast = useToast();
   const q = useQuery({
     queryKey: ['gf', 'supplier', id],
     queryFn: () => api.get<{ supplier: GfSupplierView; skus: GfSkuView[]; versions: { version: number; docId: number | null; createdAt: string }[] }>(`/api/gf/suppliers/${id}`),
@@ -260,14 +249,7 @@ export function SupplierDetailPage({ id }: { id: number }) {
   const [changing, setChanging] = useState(false);
   const [batch, setBatch] = useState(false);
   const [price, setPrice] = useState<GfSkuView | null>(null);
-  const admit = useMutation({
-    mutationFn: () => api.post<{ docId: number }>(`/api/gf/suppliers/${id}/admit`, { clientKey: uuid() }),
-    onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ['gf'] });
-      navigate(`/oa/gov/${r.docId}`);
-    },
-    onError: (e) => toast({ tone: 'error', title: '没有提交', body: errorMessage(e) }),
-  });
+  const admit = useStartDoc('没有提交', () => api.post<{ docId: number }>(`/api/gf/suppliers/${id}/admit`, { clientKey: uuid() }), { refresh: true });
   if (q.isPending) return <Skeleton className="m-3 h-64" />;
   if (q.isError && !q.data) return <LoadFailed title="供应商没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />;
   const { supplier: s, skus, versions } = q.data;
@@ -378,9 +360,6 @@ const Info = ({ label, value }: { label: string; value: string }) => (
 );
 
 function ChangeDialog({ s, onClose }: { s: GfSupplierView; onClose: () => void }) {
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  const toast = useToast();
   const [clientKey] = useState(uuid);
   const [f, setF] = useState<SupplierForm>({ ...emptyForm(), ...s, bankAccount: s.bankMasked ? '' : s.bankAccount });
   const [reason, setReason] = useState('');
@@ -390,14 +369,7 @@ function ChangeDialog({ s, onClose }: { s: GfSupplierView; onClose: () => void }
       .filter((k) => JSON.stringify(f[k]) !== JSON.stringify(s[k as keyof GfSupplierView]))
       .map((k) => [k, f[k]]),
   );
-  const m = useMutation({
-    mutationFn: () => api.post<{ docId: number }>(`/api/gf/suppliers/${s.id}/change`, { clientKey, reason, changes }),
-    onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ['gf'] });
-      navigate(`/oa/gov/${r.docId}`);
-    },
-    onError: (e) => toast({ tone: 'error', title: '没有发起', body: errorMessage(e) }),
-  });
+  const m = useStartDoc('没有发起', () => api.post<{ docId: number }>(`/api/gf/suppliers/${s.id}/change`, { clientKey, reason, changes }), { refresh: true });
   return (
     <Dialog
       open
@@ -406,14 +378,9 @@ function ChangeDialog({ s, onClose }: { s: GfSupplierView; onClose: () => void }
       title="供应商变更"
       description="主体、税号、收款账户、核心资质走 供应链负责人 → 董事长（知会 CFO、财总）；其他资料供应链负责人审核留痕"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button loading={m.isPending} disabled={!Object.keys(changes).length || reason.trim().length < 2} onClick={() => m.mutate()}>
-            提交变更（改了 {Object.keys(changes).length} 项）
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="secondary" loading={m.isPending} disabled={!Object.keys(changes).length || reason.trim().length < 2} onClick={() => m.mutate()}>
+          提交变更（改了 {Object.keys(changes).length} 项）
+        </DialogActions>
       }
     >
       <SupplierFormFields f={f} set={setF} />
@@ -433,26 +400,20 @@ interface Line {
 }
 
 function BatchDialog({ supplierId, onClose }: { supplierId: number; onClose: () => void }) {
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  const toast = useToast();
   const [clientKey] = useState(uuid);
   const mats = useQuery({ queryKey: ['gf', 'materials'], queryFn: () => api.get<GfMaterial[]>('/api/gf/materials') });
   const [lines, setLines] = useState<Line[]>([{ materialId: '', name: '', spec: '', unit: '', price: '' }]);
   const ok = lines.every((l) => l.materialId && l.name.trim() && l.unit.trim() && yuanToCents(l.price) !== null);
-  const m = useMutation({
-    mutationFn: () =>
+  const m = useStartDoc(
+    '没有提报',
+    () =>
       api.post<{ docId: number }>('/api/gf/sku-batches', {
         clientKey,
         supplierId,
         lines: lines.map((l) => ({ materialId: l.materialId, name: l.name, spec: l.spec, unit: l.unit, priceCents: yuanToCents(l.price) })),
       }),
-    onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ['gf'] });
-      navigate(`/oa/gov/${r.docId}`);
-    },
-    onError: (e) => toast({ tone: 'error', title: '没有提报', body: errorMessage(e) }),
-  });
+    { refresh: true },
+  );
   const set = (i: number, patch: Partial<Line>) => setLines(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   return (
     <Dialog
@@ -462,14 +423,9 @@ function BatchDialog({ supplierId, onClose }: { supplierId: number; onClose: () 
       title="SKU 批量提报"
       description="同一供应商一批一张单，提交时逐个建码；协议价不含税。比同物料最低有效价高 10% 以上、核心品类的会单独列给董事长逐个确认"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button loading={m.isPending} disabled={!ok} onClick={() => m.mutate()}>
-            提报 {lines.length} 个
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="secondary" loading={m.isPending} disabled={!ok} onClick={() => m.mutate()}>
+          提报 {lines.length} 个
+        </DialogActions>
       }
     >
       <div className="space-y-2">
@@ -477,13 +433,7 @@ function BatchDialog({ supplierId, onClose }: { supplierId: number; onClose: () 
           <div key={i} className="grid gap-2 sm:grid-cols-[1.2fr_1fr_0.8fr_0.6fr_0.8fr_auto]">
             <Select value={l.materialId} onChange={(e) => set(i, { materialId: e.target.value ? Number(e.target.value) : '' })}>
               <option value="">集团物料</option>
-              {(mats.data ?? [])
-                .filter((x) => x.active)
-                .map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.code} {x.name}
-                  </option>
-                ))}
+              <Options of={(mats.data ?? []).filter((x) => x.active)} label={(x) => `${x.code} ${x.name}`} />
             </Select>
             <Input placeholder="SKU 名称" value={l.name} onChange={(e) => set(i, { name: e.target.value })} />
             <Input placeholder="规格" value={l.spec} onChange={(e) => set(i, { spec: e.target.value })} />
@@ -503,21 +453,11 @@ function BatchDialog({ supplierId, onClose }: { supplierId: number; onClose: () 
 }
 
 function PriceDialog({ sku, onClose }: { sku: GfSkuView; onClose: () => void }) {
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  const toast = useToast();
   const [clientKey] = useState(uuid);
   const [price, setPrice] = useState('');
   const [reason, setReason] = useState('');
   const cents = yuanToCents(price);
-  const m = useMutation({
-    mutationFn: () => api.post<{ docId: number }>(`/api/gf/skus/${sku.id}/price`, { clientKey, priceCents: cents, reason }),
-    onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ['gf'] });
-      navigate(`/oa/gov/${r.docId}`);
-    },
-    onError: (e) => toast({ tone: 'error', title: '没有发起', body: errorMessage(e) }),
-  });
+  const m = useStartDoc('没有发起', () => api.post<{ docId: number }>(`/api/gf/skus/${sku.id}/price`, { clientKey, priceCents: cents, reason }), { refresh: true });
   return (
     <Dialog
       open
@@ -525,14 +465,9 @@ function PriceDialog({ sku, onClose }: { sku: GfSkuView; onClose: () => void }) 
       title={`改协议价：${sku.skuCode}`}
       description="走 供应链负责人 → 董事长；通过后是新版本，历史单据保留原版本"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button loading={m.isPending} disabled={cents === null || reason.trim().length < 2} onClick={() => m.mutate()}>
-            提交
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="secondary" loading={m.isPending} disabled={cents === null || reason.trim().length < 2} onClick={() => m.mutate()}>
+          提交
+        </DialogActions>
       }
     >
       <div className="space-y-3">

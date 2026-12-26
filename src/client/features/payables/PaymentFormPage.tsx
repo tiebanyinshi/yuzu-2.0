@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
-import { ArrowLeft, CircleAlert, CircleCheck, Wallet } from 'lucide-react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { CircleAlert, CircleCheck, Wallet } from 'lucide-react';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
 import { PAY_METHOD_LABELS, PAYMENT_METHODS, type PaymentDoc, type PayMethod } from '@shared/purchasing';
 import { ApiError, errorMessage, UncertainError } from '../../lib/api';
@@ -16,6 +16,7 @@ import { Button, Field, Input, MoneyInput, Notice, Select, Skeleton } from '../.
 import { SimRule } from '../inventory/parts';
 import { useInvSettings, useSuppliers } from '../inventory/queries';
 import { useInvalidateAll, useOpenItems } from '../purchasing/queries';
+import { RowOptions, codeAndName, ValueOptions, BackTitle, TextField, CheckLine } from '../inventory/formParts';
 
 /** 登记付款：只登记线下已经完成的付款，全额核销到具体货款（首版不登记预付款） */
 export function PaymentFormPage() {
@@ -124,15 +125,18 @@ export function PaymentFormPage() {
       <PageHeader
         dateMode="calendar"
         title={
-          <span className="flex items-center gap-2.5">
-            <Link to="/payables" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回货款">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
-              <Wallet className="size-4" />
-            </span>
-            登记付款
-          </span>
+          <BackTitle
+            to="/payables"
+            back="返回货款"
+            title={
+              <>
+                <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
+                  <Wallet className="size-4" />
+                </span>
+                登记付款
+              </>
+            }
+          />
         }
         subtitle="只登记线下已经完成的付款，核销到具体货款；货还没到先付的记为预付款，以后在对账单里核销"
       />
@@ -151,36 +155,21 @@ export function PaymentFormPage() {
                 }}
               >
                 <option value="">选择供应商</option>
-                {suppliers.data?.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} · {s.name}
-                  </option>
-                ))}
+                <RowOptions rows={suppliers.data} text={codeAndName} />
               </Select>
             </Field>
-            <Field label="付款日期" htmlFor="pay-date">
-              <Input id="pay-date" type="date" value={payDate} max={session.calendarToday} disabled={busy} onChange={(e) => setPayDate(e.target.value)} className="h-10" />
-            </Field>
+            <TextField label="付款日期" id="pay-date" type="date" value={payDate} onValue={setPayDate} max={session.calendarToday} disabled={busy} className="h-10" />
             <Field label="付款方式" htmlFor="pay-method">
               <Select id="pay-method" value={method} disabled={busy} onChange={(e) => setMethod(e.target.value as PayMethod)}>
-                {PAYMENT_METHODS.map((m) => (
-                  <option key={m} value={m}>
-                    {PAY_METHOD_LABELS[m]}
-                  </option>
-                ))}
+                <ValueOptions values={PAYMENT_METHODS} labels={PAY_METHOD_LABELS} />
               </Select>
             </Field>
-            <Field label="凭据说明" htmlFor="pay-ev" hint="如转账流水号后四位、收据编号">
-              <Input id="pay-ev" value={evidence} maxLength={200} disabled={busy} onChange={(e) => setEvidence(e.target.value)} className="h-10" />
-            </Field>
+            <TextField label="凭据说明" id="pay-ev" value={evidence} onValue={setEvidence} maxLength={200} disabled={busy} className="h-10" hint="如转账流水号后四位、收据编号" />
             <Field label="备注" htmlFor="pay-note" className="sm:col-span-2 lg:col-span-3">
               <Input id="pay-note" value={note} maxLength={200} disabled={busy} onChange={(e) => setNote(e.target.value)} placeholder={prepay ? '预付款的用途（必填）' : '可选'} className="h-10" />
             </Field>
             <div className="flex flex-col gap-1.5">
-              <label className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2">
-                <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={prepay} disabled={busy} onChange={(e) => setPrepay(e.target.checked)} data-testid="pay-prepay" />
-                含预付款（其余记为预付款）
-              </label>
+              <CheckLine checked={prepay} onChange={setPrepay} disabled={busy} label="含预付款（其余记为预付款）" testId="pay-prepay" />
               {prepay && <MoneyInput value={prepayText} disabled={busy} onChange={(e) => setPrepayText(e.target.value)} aria-label="预付金额" className="h-10" />}
             </div>
           </section>
@@ -283,12 +272,7 @@ export function PaymentFormPage() {
             </span>
             {blocking && <span className="text-[12.5px] font-semibold text-clay">{blocking}</span>}
           </div>
-          {needsApproval && can('inventory.approve') && (
-            <label className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink-2">
-              <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={approveNow} disabled={busy} onChange={(e) => setApproveNow(e.target.checked)} />
-              同时以负责人身份确认
-            </label>
-          )}
+          {needsApproval && can('inventory.approve') && <CheckLine checked={approveNow} onChange={setApproveNow} disabled={busy} label="同时以负责人身份确认" />}
           <Button variant="primary" size="lg" disabled={busy || !!blocking} loading={busy} icon={<CircleCheck className="size-[18px]" />} onClick={submit}>
             登记付款
           </Button>

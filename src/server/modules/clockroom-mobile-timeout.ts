@@ -20,7 +20,8 @@ import type { Actor, Deps } from '../lib/context';
 import { currentStoreId, forEachStore } from '../lib/store-context';
 import { eachIsolated } from '../lib/throttle';
 import { AppError } from '../lib/errors';
-import { businessDate, lockVisits, setTxTimeouts } from './frontdesk';
+import { withTx } from '../lib/tx';
+import { businessDate, lockVisits } from './frontdesk';
 import { checkTechnicianForLine, lockQueue, logEvent, offStatus, statusMap, writeStatus } from './clockroom';
 import { queueOrderSharing } from './clockroom-order';
 import { lockTransferLines, transferLockedTx, type LockedVisit, type TransferLine } from './clockroom-transfer';
@@ -155,8 +156,7 @@ async function handleAcceptTimeout(deps: Pick<Deps, 'sql' | 'config'>, d: DueRow
   const [peek] = await deps.sql<{ visitId: number; callType: CallType }[]>`SELECT visit_id, call_type FROM technician_sessions WHERE id = ${d.id}`;
   if (!peek) return 'none';
   const wantReassign = alerts.rotationAcceptTimeout === 'reassign' && peek.callType === 'rotation';
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     // 要改派的照转钟的顺序先锁来访 → 账单 → 原明细，再拿技师队列
     let visit: LockedVisit | undefined;
     let lines: TransferLine[] = [];
@@ -335,8 +335,7 @@ const technicianServing = async (tx: Tx, technicianId: number) =>
 type StartOutcome = 'none' | 'first' | 'repeat';
 
 async function handleStartOverdue(deps: Pick<Deps, 'sql' | 'config'>, d: DueRow, now: Date, alerts: ClockroomAlerts): Promise<StartOutcome> {
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockQueue(tx);
     const s = await lockStartRow(tx, d.id);
     if (!s || !s.visitOpen || s.status !== 'waiting' || s.tagCheckedAt !== null) return 'none';

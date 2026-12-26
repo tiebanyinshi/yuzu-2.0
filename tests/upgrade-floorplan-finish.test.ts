@@ -2,23 +2,15 @@
 // 升级前已有的底图批次：登记信息为空、没保存原图纸；启用、换下补成在用历史（换回要写原因，旧数据没有换回）；
 // 区域都按「公共」、没有单独的颜色；没有使用单、图标、补画轮廓；原有的来访、批次守护照常；批次表收 pdf；自检全 ✓。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { floorplanChecks } from '../src/server/modules/floorplans';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { spaceChecks } from '../src/server/modules/spaces';
-import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, PASSWORD, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 /** 新建一个迁移到 035 的库 */
 async function schemaAt035() {

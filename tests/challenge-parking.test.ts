@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Benefit, BenefitCatalog, MemberBenefits, ParkingUseRow } from '../src/shared/benefits';
+import type { Benefit, MemberBenefits, ParkingUseRow } from '../src/shared/benefits';
 import type { CouponTemplate } from '../src/shared/coupons';
 import { businessDateOf } from '../src/shared/business-date';
 import type { Actor } from '../src/server/lib/context';
@@ -14,12 +14,12 @@ import { monthVisitDays, runVisitChallenges } from '../src/server/modules/benefi
 import { checkout, previewCheckout } from '../src/server/modules/frontdesk/checkout';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, createMember, setup, type TestContext } from './helpers';
+import { benefitKit } from './benefit-kit';
 
 let ctx: TestContext;
 let today: string;
 
-const catalog = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/benefits')).body as BenefitCatalog;
-const byCode = async (code: string) => (await catalog()).items.find((b) => b.code === code)!;
+const { catalog, byCode, setStatus } = benefitKit(() => ctx);
 const edit = async (code: string, patch: Partial<Benefit>) => {
   const b = await byCode(code);
   const {
@@ -61,10 +61,6 @@ const edit = async (code: string, patch: Partial<Benefit>) => {
     conditions,
     ...patch,
   });
-};
-const setStatus = async (code: string, status: 'published' | 'paused') => {
-  const b = await byCode(code);
-  return api(ctx.app, ctx.owner, 'POST', `/api/benefits/${b.id}/status`, { expectedVersion: b.version, status });
 };
 const benefitsOf = async (memberId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/members/${memberId}/benefits`)).body as MemberBenefits;
 const park = (memberId: number, benefitId: number, body: Record<string, unknown>, key = randomUUID()) =>

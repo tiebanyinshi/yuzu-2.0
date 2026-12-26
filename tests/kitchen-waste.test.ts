@@ -7,11 +7,10 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { voidDoc } from '../src/server/modules/inventory/docs';
 import { processStockUsage } from '../src/server/modules/stock-usage';
 import { systemStockActor } from '../src/server/modules/system-staff';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, milli as q, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let today: string;
-const q = (n: number) => Math.round(n * 1000);
 const item: Record<string, number> = {};
 const mat: Record<string, number> = {};
 let trayId = 0;
@@ -19,7 +18,6 @@ let trayId = 0;
 const stock = async (materialId: number) => Number((await ctx.sql<{ s: number }[]>`SELECT stock_milli AS s FROM materials WHERE id = ${materialId}`)[0]!.s);
 const waste = (body: Record<string, unknown>, cookie = ctx.clerk) => api<WasteDay>(ctx.app, cookie, 'POST', '/api/kitchen/waste', { clientKey: randomUUID(), ...body });
 const run = () => processStockUsage({ sql: ctx.sql, config: ctx.config });
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
 beforeAll(async () => {
   ctx = await setup();

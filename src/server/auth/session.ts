@@ -13,12 +13,17 @@ export const hashSessionToken = hashToken;
 /** 哪一处登录的短标记（记在账单明细上，分得清同一个账号的两处登录）：再摘要一次、只取 16 位，认不回令牌，也对不上会话表 */
 export const loginMark = (token: string) => hashToken(`login:${hashToken(token)}`).slice(0, 16);
 
+/**
+ * 建会话。门店定在登录这一刻最近用过的那家（SP09、MD23，店主 2026-12-25 已定）：之后同一个账号在别处换门店，这一处不跟着变。
+ * 一家都进不了的记空，由 resolveSession 当没登录
+ */
 export async function createSession(db: Db, staffId: number, ttlHours: number, meta: { ip?: string; userAgent?: string }): Promise<string> {
   const token = randomBytes(32).toString('base64url');
   await db`
-    INSERT INTO sessions (token_hash, staff_id, expires_at, ip, user_agent)
+    INSERT INTO sessions (token_hash, staff_id, expires_at, ip, user_agent, store_id)
     VALUES (${hashToken(token)}, ${staffId}, now() + make_interval(hours => ${ttlHours}),
-            ${meta.ip ?? null}, ${meta.userAgent?.slice(0, 200) ?? null})`;
+            ${meta.ip ?? null}, ${meta.userAgent?.slice(0, 200) ?? null},
+            (SELECT ${storeIdsOf(db)}[1] FROM staff st WHERE st.id = ${staffId}))`;
   return token;
 }
 
@@ -71,7 +76,19 @@ function actorOf(row: ActorRow, preferredStoreId: number | null): Actor {
   };
 }
 
-/** 校验会话；有效时顺延过期时间（滑动过期，最多每分钟写一次）。 */
+/**
+ * 会话还没定门店（MD23 之前就登录着的），或定的那家进不去了：改记能进的第一家，之后不再跟着这个账号别处换店变。
+ * 只在还是刚才读到的那个值时改：几个请求同时来、或正好撞上换店，后到的等在这一行上，醒来看到已经改过就不盖，
+ * 并拿回库里最终那一家。撞上退出登录时改不到行，这一次请求照能进的第一家处理完
+ */
+async function pinStore(db: Db, tokenHash: string, seen: number | null, storeId: number): Promise<number> {
+  const [row] = await db<{ storeId: number }[]>`
+    UPDATE sessions SET store_id = CASE WHEN store_id IS NOT DISTINCT FROM ${seen}::bigint THEN ${storeId}::bigint ELSE store_id END
+    WHERE token_hash = ${tokenHash} RETURNING store_id`;
+  return row?.storeId ?? storeId;
+}
+
+/** 校验会话；有效时顺延过期时间（滑动过期，最多每分钟写一次）；门店没定或进不去了的就在这里定住。 */
 export async function resolveSession(db: Db, token: string, ttlHours: number): Promise<Actor | null> {
   const rows = await db<(ActorRow & { tokenHash: string; stale: boolean; sessionStoreId: number | null })[]>`
     SELECT s.token_hash, s.last_seen_at < now() - interval '1 minute' AS stale, s.store_id AS session_store_id, ${actorColumns(db)}
@@ -79,14 +96,16 @@ export async function resolveSession(db: Db, token: string, ttlHours: number): P
     WHERE s.token_hash = ${hashToken(token)} AND s.expires_at > now()`;
   const row = rows[0];
   if (!row || !row.active) return null;
-  // 挂的门店都停用了：不再落到本店（8.1.52），当作没登录
-  if (!(row.storeIds ?? []).length) return null;
+  const storeIds = (row.storeIds ?? []).map(Number);
+  // 挂的门店都停用了：不再落到本店（8.1.52），当作没登录；会话记的门店也不动，门店恢复后照常
+  if (!storeIds.length) return null;
   if (row.stale) {
     await db`
       UPDATE sessions SET last_seen_at = now(), expires_at = now() + make_interval(hours => ${ttlHours})
       WHERE token_hash = ${row.tokenHash}`;
   }
-  return actorOf(row, row.sessionStoreId);
+  const pinned = row.sessionStoreId != null && storeIds.includes(row.sessionStoreId);
+  return actorOf(row, pinned ? row.sessionStoreId : await pinStore(db, row.tokenHash, row.sessionStoreId, storeIds[0]!));
 }
 
 /**
@@ -119,7 +138,7 @@ export function storeIdsOf(db: Db) {
 }
 
 /**
- * 会话里选的门店还能进就用它；不然用能进的第一家（最近用过的）。
+ * 会话里选的门店还能进就用它；不然用能进的第一家（最近用过的），会话解析时随即改记这一家（pinStore）。
  * 一家都进不了的（挂的门店都停用了）不再落到本店（8.1.52 后端评估第 7 节：会串店）——会话解析、商城认人直接当作没登录，
  * 登录时拒绝（NO_STORE）；这里的兜底只给没有门店信息的调用方。
  */

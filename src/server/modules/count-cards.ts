@@ -12,7 +12,6 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf } from '@shared/business-date';
 import {
   allocateCountCards,
   countCardUsable,
@@ -28,7 +27,7 @@ import {
   type CountCardDayTotals,
   type CountCardType,
 } from '@shared/count-cards';
-import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from '@shared/labels';
+import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, shiftDate, type PaymentMethod } from '@shared/labels';
 import { formatYuan, parseYuan } from '@shared/money';
 import { readCsvTable, unclosedQuoteMessage } from '@shared/csv-read';
 import { guard, guardAny } from '../auth/guard';
@@ -41,20 +40,15 @@ import { hashRequest } from '../lib/idempotency';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
-import { loadSettings } from './settings';
+import { businessDay, loadSettings } from './settings';
 import { lockPaymentShift, openShiftOf } from './shifts';
 import { systemStaffId } from './system-staff';
 import { currentStoreId } from '../lib/store-context';
 
 const nums = (v: unknown[] | null | undefined) => (v ?? []).map(Number);
 
-async function businessDay(db: Db, deps: Pick<Deps, 'config'>, at: Date) {
-  const settings = await loadSettings(db);
-  return businessDateOf(at, deps.config.timezone, settings.businessDayStartHour);
-}
-
 /** 到期日：营业日起算 N 天（含当天）；null 为长期 */
-const expiryOf = (date: string, validDays: number | null) => (validDays === null ? null : new Date(Date.parse(`${date}T12:00:00Z`) + (validDays - 1) * 86_400_000).toISOString().slice(0, 10));
+const expiryOf = (date: string, validDays: number | null) => (validDays === null ? null : shiftDate(date, validDays - 1));
 
 /** 能抵的项目、票种的名称（票种前面写「门票」） */
 async function targetNames(db: Db, itemIds: number[], ticketTypeIds: number[]): Promise<string[]> {
@@ -254,7 +248,7 @@ export async function sellCountCard(deps: Deps, raw: CountCardSaleInput, ctx: Op
           price: Number(t.price),
         });
       }
-      const date = await businessDay(tx, deps, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       const cardNo = await nextDocNo(tx, 'count_card', 'CK', date);
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO count_cards (card_no, member_id, type_id, name, item_ids, ticket_type_ids, total_uses, remaining, price, expires_on, source,
@@ -331,7 +325,7 @@ export async function refundCountCard(deps: Deps, cardId: number, raw: CountCard
       if (c.version !== input.expectedVersion) throw conflict('COUNT_CARD_CHANGED', `次卡 ${c.cardNo} 刚刚有变化（现在剩 ${c.remaining} 次），请核对后重新确认`, { remaining: c.remaining });
       const max = defaultCountCardRefund({ price: Number(c.price), remaining: c.remaining, totalUses: c.totalUses });
       if (input.amount > max) throw unprocessable('COUNT_CARD_REFUND_EXCEEDS', `最多退 ${formatYuan(max)}（售价 × 剩下次数 ÷ 总次数）`, { max });
-      const date = await businessDay(tx, deps, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       const refundNo = await nextDocNo(tx, 'count_card_refund', 'TK', date);
       const [r] = await tx<{ id: number }[]>`
         INSERT INTO count_card_refunds (refund_no, card_id, uses, amount, method, ref, reason, operator_id, shift_id, business_date, created_at, client_key, request_hash)
@@ -497,7 +491,7 @@ export async function returnCheckoutCountCards(tx: Tx, o: { checkoutId: number; 
 
 /** 过了有效期没用完的次数作废（每分钟的自动处理；一张一个事务，只锁那张卡）；返回作废了几张 */
 export async function expireCountCards(sql: Sql, deps: Pick<Deps, 'config'>, now = new Date()): Promise<number> {
-  const today = await businessDay(sql, deps, now);
+  const today = await businessDay(sql, deps.config.timezone, now);
   const due = await sql<{ id: number }[]>`
     SELECT id FROM count_cards WHERE status = 'active' AND remaining > 0 AND expires_on < ${today} ORDER BY id LIMIT 500`;
   let n = 0;
@@ -623,7 +617,7 @@ export async function importOpeningCountCards(deps: Deps, rows: OpeningCountCard
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
       const at = new Date();
-      const date = await businessDay(tx, deps, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       for (const r of ready) {
         const cardNo = await nextDocNo(tx, 'count_card', 'CK', date);
         const [c] = await tx<{ id: number }[]>`

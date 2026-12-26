@@ -7,20 +7,20 @@
 
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
+import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { FeeConvertPreview } from '../src/shared/room-fee-convert';
 import { defaultFeePlan } from '../src/shared/room-fees';
 import type { SpaceLedger } from '../src/shared/spaces';
 import type { UsageRules } from '../src/shared/usages';
 import { api, setup, type TestContext } from './helpers';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
-const spaceId: Record<string, number> = {};
+const { spaceId, board } = roomKit(() => ctx);
 
 const admin = async () => (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
 const ledger = async () => (await api<SpaceLedger>(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body;
-const board = async () => (await api<RoomCenterBoard>(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body;
 const card = async (code: string) => (await board()).rooms.find((r) => r.code === code)!;
 const rules = async () => (await api<RoomCenterRules>(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
 const stored = async () => {
@@ -45,13 +45,7 @@ beforeAll(async () => {
     'L3,W,W302,合成胶囊位,1,合成胶囊 W302,,,',
     'L3,T,T301,合成茶位,2,合成茶位 T301,,,',
   ].join('\r\n');
-  for (const [kind, csv] of [
-    ['zones', zones],
-    ['spaces', spaces],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
+  await importSpaces(ctx, { zones: zones, spaces: spaces });
   for (const s of (await ledger()).spaces) spaceId[s.code] = s.id;
 });
 

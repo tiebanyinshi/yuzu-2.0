@@ -28,18 +28,19 @@ import {
   type MatchTarget,
   type MatchTargetType,
 } from '@shared/bank';
+import { shiftDate } from '@shared/labels';
 import { guard } from '../auth/guard';
 import { isUniqueViolation, readSnapshot, type Db, type Fragment, type Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { todayIn } from '../lib/dates';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { likeContains } from '../lib/like';
 import { readSheet } from '../lib/sheet-read';
+import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
-import { erpOpAbandoned } from './erp-ops';
 import { recordItemPaid } from './payment-batches';
 import { currentStoreId } from '../lib/store-context';
 
@@ -166,6 +167,11 @@ async function previewImport(db: Db, raw: unknown): Promise<BankImportPreview> {
     problem: r.problem,
     lines: r.lines.slice(0, 200),
     problems: r.problems.slice(0, 50),
+    // 条数按整份文件算，不按带回去的那前 200 条、前 50 行（500 行的文件里 300 行导过，页面曾经写成「认出 200 条」「导入 -100 条新的」）。
+    // 会新记几条和导入时一样算：去重键不在库里的、同一份文件里重复的只算一次（库里同一个账户的去重键不重复，dup 就是「已在库里的键有几个」）
+    lineCount: r.lines.length,
+    newCount: new Set(keys).size - dup!.n,
+    problemCount: r.problems.length,
     duplicates: dup!.n,
     alreadyImported: imp!.n > 0,
   };
@@ -181,14 +187,8 @@ async function importStatement(deps: Deps, raw: unknown, actor: Actor, ip?: stri
   if (r.lines.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里没有认得出的流水');
   // 列的对法按固定顺序进摘要（存进库的 jsonb 会改键的顺序）
   const requestHash = hashRequest({ accountId: f.accountId, sha256: r.sheet.sha256, map: STATEMENT_FIELDS.map((k) => r.map[k] ?? '') });
-  const result = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await assertNotFenced(tx, f.clientKey, 'bank_import', erpOpAbandoned);
-    const [existing] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM bank_imports WHERE client_key = ${f.clientKey}`;
-    if (existing) {
-      if (existing.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一份文件，请刷新页面后重新导入');
-      return { importId: Number(existing.id), replayed: true };
-    }
+  const find = (db: Db) => hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM bank_imports WHERE client_key = ${f.clientKey}`, requestHash, '这个操作编号已用于另一份文件，请刷新页面后重新导入');
+  const { id: importedId, replayed } = await submitOnce(deps.sql, { key: f.clientKey, type: 'bank_import', find }, async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`bank_import:${f.accountId}:${r.sheet.sha256}`}, 0))`;
     const [dupFile] = await tx<{ id: number }[]>`SELECT id FROM bank_imports WHERE account_id = ${f.accountId} AND file_sha256 = ${r.sheet.sha256}`;
     if (dupFile) throw conflict('BANK_FILE_IMPORTED', '这份文件已经导入过了');
@@ -220,16 +220,16 @@ async function importStatement(deps: Deps, raw: unknown, actor: Actor, ip?: stri
       detail: { account: account.name, fileName: f.fileName, lines: r.lines.length, fresh: fresh.length, autoMatched: auto },
       ip,
     });
-    return { importId, replayed: false };
+    return importId;
   });
   // 自动对上的批量付款行：照「按申请登记付款」记账（事务外，各自的操作编号；记不了的留给人手工处理）。
   // 原样重提也跑一遍（Codex 审查 e64932b 后补）：上一次导入提交了、记账没做完就停了的接着记——只挑还没结论的行，各行用自己固定的付款编号，不会记两次
-  const followUps = await recordBatchMatches(deps, deps.sql`l.import_id = ${result.importId} AND m.auto`, actor, ip);
+  const followUps = await recordBatchMatches(deps, deps.sql`l.import_id = ${importedId} AND m.auto`, actor, ip);
   const [summary] = await deps.sql<{ lineCount: number; newCount: number; dupCount: number; autoMatched: number }[]>`
     SELECT i.line_count, i.new_count, i.dup_count,
            (SELECT count(DISTINCT m.line_id)::int FROM bank_matches m JOIN bank_statement_lines l ON l.id = m.line_id WHERE l.import_id = i.id AND m.auto AND m.status = 'active') AS auto_matched
-    FROM bank_imports i WHERE i.id = ${result.importId}`;
-  return { import: { id: result.importId, ...summary!, problems: r.problems.slice(0, 50), followUps }, replayed: result.replayed };
+    FROM bank_imports i WHERE i.id = ${importedId}`;
+  return { import: { id: importedId, ...summary!, problems: r.problems.slice(0, 50), followUps }, replayed };
 }
 
 // ───────────────────────── 对象（系统里的付款、回款……） ─────────────────────────
@@ -325,12 +325,6 @@ export function partyMatches(counterparty: string, party: string): boolean {
   return (a.length >= 4 && b.includes(a)) || (b.length >= 2 && a.includes(b));
 }
 
-const shift = (date: string, days: number) => {
-  const d = new Date(`${date}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-};
-
 /** 新导入的流水自动勾对：金额相等、日期前后 3 天、对方户名对得上、只有一个候选的 */
 async function autoMatch(tx: Tx, lineIds: number[], actor: Actor): Promise<number> {
   let n = 0;
@@ -342,8 +336,8 @@ async function autoMatch(tx: Tx, lineIds: number[], actor: Actor): Promise<numbe
     const list = (
       await candidates(tx, l.direction === 'out' ? OUT_TARGETS : IN_TARGETS, {
         amountEq: Number(l.amountCents),
-        from: shift(l.txnDate, -AUTO_DAYS),
-        to: shift(l.txnDate, AUTO_DAYS),
+        from: shiftDate(l.txnDate, -AUTO_DAYS),
+        to: shiftDate(l.txnDate, AUTO_DAYS),
         accountId: Number(l.accountId),
       })
     ).filter((c) => partyMatches(l.counterparty, c.party) && !claimed.has(`${c.type}:${c.id}`));
@@ -453,17 +447,17 @@ async function getLine(db: Db, id: number): Promise<BankLine> {
 
 /** 待办（CW17）：超过 7 天没对上的流水；超过 7 天没对上流水的付款与回款（从有流水的那天起算，以前的不算） */
 export async function bankTodo(db: Db, today: string): Promise<{ stale: number; unmatched: number }> {
-  const cutoff = shift(today, -STALE_DAYS);
+  const cutoff = shiftDate(today, -STALE_DAYS);
   const [s] = await db<{ n: number }[]>`SELECT count(*)::int AS n FROM bank_statement_lines WHERE status = 'open' AND txn_date < ${cutoff}`;
   const [first] = await db<{ d: string | null }[]>`SELECT min(txn_date)::text AS d FROM bank_statement_lines`;
   if (!first!.d) return { stale: s!.n, unmatched: 0 };
-  const list = await candidates(db, [...OUT_TARGETS.filter((t) => t !== 'batch_item'), ...IN_TARGETS], { from: first!.d, to: shift(cutoff, -1) });
+  const list = await candidates(db, [...OUT_TARGETS.filter((t) => t !== 'batch_item'), ...IN_TARGETS], { from: first!.d, to: shiftDate(cutoff, -1) });
   return { stale: s!.n, unmatched: list.length };
 }
 
 async function overview(db: Db, raw: unknown, today: string): Promise<BankOverview> {
   const q = parse(ListQuery, raw);
-  const like = `%${q.q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+  const like = likeContains(q.q);
   const where = db`
     (${q.status} = 'all' OR l.status = ${q.status})
     AND (${q.accountId ?? null}::bigint IS NULL OR l.account_id = ${q.accountId ?? null})
@@ -480,7 +474,7 @@ async function lineCandidates(db: Db, id: number): Promise<{ suggested: MatchTar
   const l = await getLine(db, id);
   const remaining = l.amountCents - l.matchedCents;
   if (remaining <= 0 || l.status === 'ignored') return { suggested: [], others: [] };
-  const list = await candidates(db, l.direction === 'out' ? OUT_TARGETS : IN_TARGETS, { amountMax: remaining, from: shift(l.txnDate, -30), to: shift(l.txnDate, 30), accountId: l.accountId });
+  const list = await candidates(db, l.direction === 'out' ? OUT_TARGETS : IN_TARGETS, { amountMax: remaining, from: shiftDate(l.txnDate, -30), to: shiftDate(l.txnDate, 30), accountId: l.accountId });
   const score = (c: MatchTarget) => (c.amountCents === remaining ? 2 : 0) + (partyMatches(l.counterparty, c.party) ? 1 : 0);
   const sorted = list.sort((a, b) => score(b) - score(a) || Math.abs(Date.parse(a.date) - Date.parse(l.txnDate)) - Math.abs(Date.parse(b.date) - Date.parse(l.txnDate)));
   return { suggested: sorted.filter((c) => score(c) >= 2).slice(0, 20), others: sorted.filter((c) => score(c) < 2).slice(0, 80) };

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -14,13 +15,7 @@ let tagNo = 0;
 const item: Record<string, number> = {};
 let tableId = 0;
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `D${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('D', ++tagNo))).id;
 const order = (visitId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number, cookie = ctx.clerk) =>
   api(ctx.app, cookie, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines, expectedTotal });
 const lineOf = async (visitId: number, name: string) =>
@@ -39,8 +34,7 @@ beforeAll(async () => {
     ['海鲜拼盘', '热菜', 16800],
     ['炒饭', '主食', 3800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '厨房' });
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '厨房').id;
@@ -194,8 +188,7 @@ describe('小额退菜与下单同一套权限（B02，Codex 审查 f14210c）',
 
 describe('当场授权只用于餐饮的菜（B02，Codex 审查 d034bc6）', () => {
   it('非餐饮的明细不能申请退菜授权；带着授权（升级前签发的）退也照原来的更正规则，授权不核销', async () => {
-    const created = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '茶位费', category: '其他', price: 1000 });
-    const tea = created.body.items.find((i: { name: string }) => i.name === '茶位费').id as number;
+    const tea = await addItem(ctx, { name: '茶位费', category: '其他', price: 1000 });
     const v = await enter();
     // 店主挂的（店员不是登记人），不进厨房：不是餐饮明细
     expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/visits/${v}/charges`, { clientKey: randomUUID(), lines: [{ itemId: tea, quantity: 1 }], expectedTotal: 1000 })).status).toBe(200);

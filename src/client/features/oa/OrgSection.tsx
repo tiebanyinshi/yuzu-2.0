@@ -24,6 +24,7 @@ import {
 } from '@shared/oa';
 import { positionLabel, setCustomDepartmentNames } from '@shared/positions';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { useDebounced } from '../../lib/useDebounced';
@@ -32,9 +33,9 @@ import { cn, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, Segmented, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { MobileEntryDialog } from './MobileEntryDialog';
 import { ResultDialog, StaffImportDialog } from './StaffImportDialog';
@@ -148,8 +149,7 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
   const [draft, setDraft] = useState<OrgLayoutItem[]>(initial);
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit } = useSubmit();
   const byKey = useMemo(() => new Map(org.departments.map((d) => [d.key, d])), [org.departments]);
   const rows = useMemo(() => flattenOrgTree(draft.map((d) => ({ ...d, name: byKey.get(d.key)?.name ?? d.key }))), [draft, byKey]);
   const parentBefore = new Map(initial.map((d) => [d.key, d.parentKey]));
@@ -170,37 +170,34 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
   const pending = useErpPending(['oa_org_layout']);
   const save = async () => {
     if (pending.length) return setError('上一次调整层级结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-    setSaving(true);
-    setError(null);
     // 带操作编号（Codex 审查 #295 P1）：先存本机并读回核对（存不了就不发），没收到结果时记在页面上方，查回、原样重提或确认作废
     const clientKey = uuid();
-    try {
-      const next = await sendErpOp<OrgOverview>({
-        key: clientKey,
-        type: 'oa_org_layout',
-        url: '/api/oa/org/layout',
-        method: 'PUT',
-        body: {
-          clientKey,
-          items: flattenOrgTree(draft.map((d) => ({ ...d, name: '' }))).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey })),
-          versions: snapshot.versions,
-        },
-        summary: moved.length ? `调整组织架构层级：移动 ${moved.map((d) => `「${byKey.get(d.key)?.name ?? d.key}」`).join('、')}` : '调整组织架构的部门顺序',
-        staffName: session.staff.displayName,
-        staffId: session.staff.id,
-      });
-      qc.setQueryData(ORG_KEY, next);
-      toast({ tone: 'success', title: moved.length ? `已调整层级：移动了 ${moved.length} 个部门` : '已保存部门顺序' });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await submit(
+      async () => {
+        const next = await sendErpOp<OrgOverview>({
+          key: clientKey,
+          type: 'oa_org_layout',
+          url: '/api/oa/org/layout',
+          method: 'PUT',
+          body: {
+            clientKey,
+            items: flattenOrgTree(draft.map((d) => ({ ...d, name: '' }))).map(({ dept }) => ({ key: dept.key, parentKey: dept.parentKey })),
+            versions: snapshot.versions,
+          },
+          summary: moved.length ? `调整组织架构层级：移动 ${moved.map((d) => `「${byKey.get(d.key)?.name ?? d.key}」`).join('、')}` : '调整组织架构的部门顺序',
+          staffName: session.staff.displayName,
+          staffId: session.staff.id,
+        });
+        qc.setQueryData(ORG_KEY, next);
+        toast({ tone: 'success', title: moved.length ? `已调整层级：移动了 ${moved.length} 个部门` : '已保存部门顺序' });
+        onClose();
+      },
+      () => {
         // 原请求记在本机：页面上方查回、按原内容重新提交或确认作废；草稿不再留着改（免得和在途的那次冲突）
         toast({ tone: 'info', title: '调整层级结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，先不要再调整' });
         onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+      },
+    );
   };
   return (
     <Card className="mx-auto max-w-3xl p-4" data-testid="org-arrange-tree">
@@ -287,14 +284,11 @@ function ArrangeTree({ org, onClose }: { org: OrgOverview; onClose: () => void }
                     data-testid={`org-arrange-move-${node.key}`}
                   >
                     <option value="">移到…</option>
-                    {rows
-                      .filter(({ dept: d }) => d.key !== node.key && d.key !== node.parentKey)
-                      .map(({ dept: d, depth: dd }) => (
-                        <option key={d.key} value={d.key}>
-                          {'　'.repeat(dd)}
-                          {d.name}
-                        </option>
-                      ))}
+                    <Options
+                      of={rows.filter(({ dept: d }) => d.key !== node.key && d.key !== node.parentKey)}
+                      value={({ dept: d }) => d.key}
+                      label={({ dept: d, depth: dd }) => `${'　'.repeat(dd)}${d.name}`}
+                    />
                   </Select>
                 </div>
               )}
@@ -393,12 +387,9 @@ function DepartmentDialog({ dept, org, onClose }: { dept: OrgDepartmentNode | nu
               删除部门
             </Button>
           )}
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={saving} disabled={!trimmed || createBlocked} onClick={save} data-testid="org-dept-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" loading={saving} disabled={!trimmed || createBlocked} onClick={save} data-testid="org-dept-save">
             {dept ? '保存' : '新建'}
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -414,14 +405,7 @@ function DepartmentDialog({ dept, org, onClose }: { dept: OrgDepartmentNode | nu
         <Field label="上级部门" htmlFor="org-parent" hint={company ? '公司在最上面，没有上级' : '不能选自己或自己下面的部门'}>
           <Select id="org-parent" value={parentKey} disabled={company} onChange={(e) => setParentKey(e.target.value)} data-testid="org-dept-parent">
             {mayBeTop && <option value="">（无，作为顶级部门）</option>}
-            {tree
-              .filter(({ dept: d }) => !below.has(d.key))
-              .map(({ dept: d, depth }) => (
-                <option key={d.key} value={d.key}>
-                  {'　'.repeat(depth)}
-                  {d.name}
-                </option>
-              ))}
+            <Options of={tree.filter(({ dept: d }) => !below.has(d.key))} value={({ dept: d }) => d.key} label={({ dept: d, depth }) => `${'　'.repeat(depth)}${d.name}`} />
           </Select>
         </Field>
         <Field label="指定主管" hint="不指定时按本部门在职的负责人岗位自动取；审批的「本部门主管」从这里取">
@@ -607,12 +591,7 @@ function EmployeeTable({ org }: { org: OrgOverview }) {
         />
         <Select value={dept} onChange={(e) => setDept(e.target.value)} fullWidth={false} aria-label="部门" data-testid="org-emp-dept">
           <option value="">全部部门</option>
-          {flattenOrgTree(org.departments).map(({ dept: d, depth }) => (
-            <option key={d.key} value={d.key}>
-              {'　'.repeat(depth)}
-              {d.name}
-            </option>
-          ))}
+          <Options of={flattenOrgTree(org.departments)} value={({ dept: d }) => d.key} label={({ dept: d, depth }) => `${'　'.repeat(depth)}${d.name}`} />
         </Select>
         <div className="relative w-full sm:w-56">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
@@ -703,14 +682,9 @@ function ProfileDialog({ emp, onClose }: { emp: EmployeeProfile; onClose: () => 
       title={`员工档案：${emp.name}`}
       description="部门与岗位在「员工账号」里改。"
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={saving} onClick={save} data-testid="org-profile-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" loading={saving} onClick={save} data-testid="org-profile-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="grid gap-4 sm:grid-cols-2">
@@ -726,13 +700,7 @@ function ProfileDialog({ emp, onClose }: { emp: EmployeeProfile; onClose: () => 
         <Field label="职位" htmlFor="org-job" hint={jobs.isError ? '职位字典没取回来，可以先不改' : '在左边「职位字典」里加'}>
           <Select id="org-job" value={jobTitleId} onChange={(e) => setJobTitleId(e.target.value)} disabled={!jobs.data} data-testid="org-profile-job">
             <option value="">未设</option>
-            {(jobs.data ?? [])
-              .filter((j) => j.active || String(j.id) === jobTitleId)
-              .map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.name}
-                </option>
-              ))}
+            <Options of={(jobs.data ?? []).filter((j) => j.active || String(j.id) === jobTitleId)} />
           </Select>
         </Field>
         <Field label="职级" htmlFor="org-grade" hint="如 P3、主管级，可不填">
@@ -754,14 +722,9 @@ function LeaveDialog({ emp, onClose }: { emp: EmployeeProfile; onClose: () => vo
       title={`办理离职：${emp.name}`}
       description="账号会立即停用并退出登录；考勤、审批、工资条等历史都保留，可以随时办理复职。"
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="danger" loading={saving} onClick={save} data-testid="org-leave-confirm">
-            确认离职
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" variant="danger" loading={saving} onClick={save} data-testid="org-leave-confirm">
+          确认离职
+        </DialogActions>
       }
     >
       <Field label="离职日期" htmlFor="org-leave-date">
@@ -781,14 +744,9 @@ function RehireDialog({ emp, onClose }: { emp: EmployeeProfile; onClose: () => v
       title={`办理复职：${emp.name}`}
       description="档案改回在职、清掉离职日期、账号重新启用（密码不变；忘了的在「员工账号」里重置）。"
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={saving} onClick={save} data-testid="org-rehire-confirm">
-            确认复职
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" loading={saving} onClick={save} data-testid="org-rehire-confirm">
+          确认复职
+        </DialogActions>
       }
     >
       <p className="text-[14px] text-ink-2">离职日期：{emp.leaveDate ?? '—'}</p>

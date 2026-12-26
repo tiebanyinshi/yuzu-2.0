@@ -120,7 +120,25 @@ test('设备登记', async ({ step }) => {
     const r = await api(ctx.app, ctx.owner, 'PUT', `/api/devices/${d.id}`, { ...base, name: '收银小票机 3（备用）', note: '备用机', expectedVersion: d.version });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body).toMatchObject({ name: '收银小票机 3（备用）', version: d.version + 1 });
-    const off = await api(ctx.app, ctx.owner, 'POST', `/api/devices/${d.id}/enabled`, { enabled: false, expectedVersion: r.body.version });
+    // 网卡 MAC（出单机配置表，#874）：存成统一写法；旧页面不带这一项的照旧留着；传空串才清掉；写法不对拒绝
+    const save = async (options: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      api<Device>(ctx.app, ctx.owner, 'PUT', `/api/devices/${d.id}`, {
+        ...base,
+        name: '收银小票机 3（备用）',
+        note: '备用机',
+        options,
+        expectedVersion: (await device('PRN-SY-03')).version,
+        ...extra,
+      });
+    const withMac = await save({ paperWidth: 80, mac: 'aa:bb:cc:dd:ee:03' });
+    expect(withMac.status, JSON.stringify(withMac.body)).toBe(200);
+    expect(withMac.body.options).toEqual({ paperWidth: 80, mac: 'AA-BB-CC-DD-EE-03' });
+    const oldPage = await save({ paperWidth: 80 }, { name: '收银小票机 3 号（备用）' });
+    expect(oldPage.body).toMatchObject({ name: '收银小票机 3 号（备用）', options: { paperWidth: 80, mac: 'AA-BB-CC-DD-EE-03' } });
+    for (const mac of ['AA-BB-CC-DD-EE', 'AA-BB-CC-DD-EE-0G', '00-00-00-00-00-00']) expect((await save({ paperWidth: 80, mac })).status, mac).toBe(400);
+    const cleared = await save({ paperWidth: 80, mac: '' });
+    expect(cleared.body.options).toEqual({ paperWidth: 80 });
+    const off = await api(ctx.app, ctx.owner, 'POST', `/api/devices/${d.id}/enabled`, { enabled: false, expectedVersion: cleared.body.version });
     expect(off.body).toMatchObject({ enabled: false, status: 'unknown' });
     // 停用的不能打
     expect((await job(d.id)).body.error.code).toBe('DEVICE_DISABLED');

@@ -14,6 +14,7 @@ import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { api, setup, TEST_DB, type TestContext } from './helpers';
 import { UPGRADE_TEST_TIMEOUT } from './upgrade-timeout';
+import { addItem, chargeVisit } from './desk-kit';
 
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
 // 收银台改版 ⑥（迁移 939 / 940）的预授权、超额预警、负责人回来另发的牌都挂在团队预订与同行组上：回到 8.3.37 要先回退它们；
@@ -35,8 +36,7 @@ let one: Sql;
 let fruit = 0;
 
 const charge = async (visitId: number, expectedTotal: number) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId: fruit, quantity: 1 }], expectedTotal });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId: fruit, quantity: 1 }], expectedTotal);
 };
 const settle = async (ids: number[]) => {
   const p = (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
@@ -78,8 +78,7 @@ beforeAll(async () => {
   // 回滚脚本自带 BEGIN … COMMIT：postgres.js 只在单连接时放行
   one = createSql(TEST_DB, { max: 1 });
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 10, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '回退果盘', category: '饮品', price: 8800 });
-  fruit = a.body.items.find((i: { name: string }) => i.name === '回退果盘').id;
+  fruit = await addItem(ctx, { name: '回退果盘', category: '饮品', price: 8800 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 }, 60_000);
 afterAll(async () => {

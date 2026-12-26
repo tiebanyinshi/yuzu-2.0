@@ -10,7 +10,7 @@ import { test } from './steps';
 import { CENTRAL_WAREHOUSE_ID } from '../src/shared/inventory';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q } from './helpers';
 
 let ctx: TestContext;
 let keeper: string;
@@ -18,7 +18,6 @@ let today: string;
 let supplierId: number;
 let otherSupplierId: number;
 let deptWarehouseId: number;
-const q = (n: number) => Math.round(n * 1000);
 const mats: { id: number }[] = [];
 
 const stock = async (id: number) => Number((await ctx.sql<{ s: number }[]>`SELECT stock_milli AS s FROM materials WHERE id = ${id}`)[0]!.s);

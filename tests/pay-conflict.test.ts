@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, postCheckout, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let other: string;
@@ -11,12 +12,7 @@ let duty: string;
 let tagNo = 0;
 let seq = 0;
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `Q${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('Q', ++tagNo))).id;
 const scan = (who: string, visitIds: number[], amountCents: number, extra: Record<string, unknown> = {}, tail = '5200') => {
   seq += 1;
   return api(ctx.app, who, 'POST', '/api/pay/terminal', {
@@ -96,8 +92,7 @@ describe('同一手牌只能一处收款', () => {
 
 describe('有没处理的钱不能结账', () => {
   const total = async (v: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${v}`)).body.totalAmount as number;
-  const pay = (v: number, expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) =>
-    api(ctx.app, other, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [v], expectedTotal, payments, ...extra });
+  const pay = (v: number, expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) => postCheckout(ctx, [v], expectedTotal, payments, extra, other);
   const grant = (v: number, txIds: number[]) =>
     api(ctx.app, other, 'POST', '/api/auth/authorize', {
       purpose: 'pay_conflict',
@@ -151,8 +146,7 @@ describe('有没处理的钱不能结账', () => {
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true })).status).toBe(200);
     const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '冲突热菜' });
     const stationId = st.body.stations.find((x: { name: string }) => x.name === '冲突热菜').id;
-    const dish = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '冲突炒饭', category: '冲突餐饮', price: 2800 });
-    const itemId = dish.body.items.find((x: { name: string }) => x.name === '冲突炒饭').id;
+    const itemId = await addItem(ctx, { name: '冲突炒饭', category: '冲突餐饮', price: 2800 });
     await mapItems(ctx, [{ id: itemId, stationId }]);
     const table = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/tables', { name: '冲1' });
     const tableId = table.body.tables.find((x: { name: string }) => x.name === '冲1').id;

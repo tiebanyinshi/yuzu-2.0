@@ -2,13 +2,13 @@
 // 台位的业态（台球、足球这些不归房型、休闲娱乐页「台位」里列）、改房号（983 只在这里放行，旧房号留作别名）、房间按房号归房型、大类改名与解散。
 // 全部是合成数据。
 
-import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import type { UsageRules } from '../src/shared/usages';
 import { api, setup, type TestContext } from './helpers';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 const id: Record<string, number> = {};
@@ -45,13 +45,7 @@ const newCategory = async (body: Record<string, unknown>) => {
 
 beforeAll(async () => {
   ctx = await setup();
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
+  await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV });
   for (const s of (await ledger()).spaces) id[s.code] = s.id;
 });
 afterAll(async () => ctx.close());

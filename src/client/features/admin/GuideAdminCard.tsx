@@ -5,7 +5,7 @@ import { AdminPage } from './AdminShell';
 import { useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, EyeOff, MapPinned, Move, Plus, ScanSearch } from 'lucide-react';
+import { Eye, EyeOff, MapPinned, Move, ScanSearch } from 'lucide-react';
 import {
   GUIDE_KIND_HINTS,
   GUIDE_KIND_LABELS,
@@ -26,6 +26,7 @@ import { cn, uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { GUIDE_ICONS, GuideMap, useGuide } from '../guide/GuideMap';
+import { AddButton, optionList } from './formParts';
 
 const adminKey = ['admin', 'guide'] as const;
 const useGuideAdmin = () => useQuery({ queryKey: adminKey, queryFn: () => api.get<GuideAdmin>('/api/admin/guide') });
@@ -258,15 +259,9 @@ function MarkersCard({
             )}
             <span className="flex-1" />
             <Select value={addKind} onChange={(e) => setAddKind(e.target.value as GuideMarkerKind)} className="w-32" aria-label="补加的图标" data-testid="guide-add-kind">
-              {GUIDE_MARKER_KINDS.map((k) => (
-                <option key={k} value={k}>
-                  {GUIDE_MARKER_LABELS[k].zh}
-                </option>
-              ))}
+              {optionList(GUIDE_MARKER_KINDS, (k) => [k, GUIDE_MARKER_LABELS[k].zh])}
             </Select>
-            <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} disabled={busy} onClick={() => setPlacing({ mode: 'add', kind: addKind })} data-testid="guide-add">
-              补加图标
-            </Button>
+            <AddButton label="补加图标" disabled={busy} onClick={() => setPlacing({ mode: 'add', kind: addKind })} data-testid="guide-add" />
           </div>
           {placing && (
             <Notice tone="info" title={placing.mode === 'add' ? `点图上的位置放${GUIDE_MARKER_LABELS[placing.kind].zh}图标` : `点图上的新位置，把${placing.marker.label}挪过去`}>
@@ -312,11 +307,7 @@ function MarkerRow({ m, busy, onEdit, onMove }: { m: GuideAdminMarker; busy: boo
     <li className={cn('flex flex-wrap items-center gap-2 px-3 py-2 text-[13px]', m.hidden && 'opacity-60')} data-testid={`guide-marker-row-${m.id}`}>
       <Icon className="size-4 text-ink-2" />
       <Select value={m.kind} disabled={busy} onChange={(e) => onEdit(m, { kind: e.target.value as GuideMarkerKind })} className="w-28" aria-label="图标种类">
-        {GUIDE_MARKER_KINDS.map((k) => (
-          <option key={k} value={k}>
-            {GUIDE_MARKER_LABELS[k].zh}
-          </option>
-        ))}
+        {optionList(GUIDE_MARKER_KINDS, (k) => [k, GUIDE_MARKER_LABELS[k].zh])}
       </Select>
       <Input value={label} maxLength={24} onChange={(e) => setLabel(e.target.value)} className="w-32" aria-label="中文标签" />
       <Input value={labelEn} maxLength={48} onChange={(e) => setLabelEn(e.target.value)} className="w-36" aria-label="英文标签" />

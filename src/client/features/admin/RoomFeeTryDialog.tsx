@@ -8,6 +8,7 @@ import { feeYuan, type RoomFeePlanView } from '@shared/room-fees';
 import { Dialog } from '../../components/Overlay';
 import { Button, Field, Input, Notice, Select } from '../../components/ui';
 import { tryFee } from './roomFeePlanDraft';
+import { optionList } from './formParts';
 
 export function FeeTryDialog({ categories, plans, onClose }: { categories: RoomCategory[]; plans: Map<number, RoomFeePlanView>; onClose: () => void }) {
   const priced = categories.filter((c) => plans.has(c.id));
@@ -40,11 +41,7 @@ export function FeeTryDialog({ categories, plans, onClose }: { categories: RoomC
           <>
             <Field label="房型" htmlFor="fee-try-category">
               <Select id="fee-try-category" value={id ?? ''} onChange={(e) => setId(Number(e.target.value))} data-testid="fee-try-category">
-                {priced.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                {optionList(priced, (c) => [c.id, c.name])}
               </Select>
             </Field>
             <div className="grid gap-4 sm:grid-cols-3">
@@ -57,11 +54,7 @@ export function FeeTryDialog({ categories, plans, onClose }: { categories: RoomC
               {options.length > 0 && (
                 <Field label={plan?.mode === 'hotel' ? '过夜还是钟点' : '开房选的档'} htmlFor="fee-try-choice">
                   <Select id="fee-try-choice" value={value} onChange={(e) => setChoiceValue(e.target.value)} data-testid="fee-try-choice">
-                    {options.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
+                    {optionList(options, (o) => [o.value, o.label])}
                   </Select>
                 </Field>
               )}

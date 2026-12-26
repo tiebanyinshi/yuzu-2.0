@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router';
+import { Link, Navigate } from 'react-router';
 import { Download, FileUp, Plus, Wallet } from 'lucide-react';
 import { shiftDate } from '@shared/labels';
 import { PAY_METHOD_LABELS, type OpeningPayableDoc, type Statement } from '@shared/purchasing';
@@ -18,26 +18,19 @@ import { useOffsets, useOpenings, usePayablesOverview, usePayments, useRefunds, 
 import { OpeningDialog, OpeningSheet, PaymentSheet } from './PayableSheets';
 import { CreditsSection, OffsetSheet, RefundSheet } from './SettlementSheets';
 import { ReconView } from './ReconView';
+import { RowOptions, codeAndName } from '../inventory/formParts';
+import { useUrlPatch } from '../inventory/listParts';
 
 type View = 'suppliers' | 'statement' | 'payments' | 'openings' | 'settlements' | 'recon';
 
 export function PayablesPage() {
   const can = useCan();
-  const [params, setParams] = useSearchParams();
+  const [params, update] = useUrlPatch();
   const view = (params.get('view') as View) ?? 'suppliers';
   const [openingDialog, setOpeningDialog] = useState(false);
   const paymentId = Number(params.get('payment')) || null;
   const [opening, setOpening] = useState<OpeningPayableDoc | null>(null);
   if (!can('payable.read')) return <Navigate to="/crm" replace />;
-
-  const update = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) next.set(k, v);
-      else next.delete(k);
-    }
-    setParams(next, { replace: true });
-  };
 
   return (
     <>
@@ -263,11 +256,7 @@ function StatementView({
       <div className="flex flex-wrap items-center gap-2">
         <Select fullWidth={false} value={supplierId ?? ''} onChange={(e) => onSupplier(Number(e.target.value) || null)} className="h-9 min-w-[200px] text-[13px]" aria-label="供应商">
           <option value="">选择供应商</option>
-          {suppliers.data?.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.code} · {s.name}
-            </option>
-          ))}
+          <RowOptions rows={suppliers.data} text={codeAndName} />
         </Select>
         <span className="flex items-center gap-1.5 text-[13px] text-ink-3">
           <Input

@@ -6,7 +6,7 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import type { RefObject } from 'react';
-import type { ArAccountOption } from '@shared/ar';
+import { arCreditLeft, type ArAccountOption } from '@shared/ar';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
@@ -18,11 +18,6 @@ import { STALE_NOTE, usePayScope } from './cashierDeskPayNote';
 const AR_ACCOUNTS_KEY = ['frontdesk', 'ar-accounts'] as const;
 const NEW = 'new';
 type AskFor = (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
-
-/** 这个协议单位还能挂多少；不限额是 null */
-export function creditLeft(a: ArAccountOption): number | null {
-  return a.creditLimitCents === null ? null : Math.max(0, a.creditLimitCents - a.outstandingCents);
-}
 
 /** 敲的字对上哪个协议单位：编号一样（不分大小写）优先；不然名称里含这几个字、只对上一个的 */
 export function matchAccount(list: readonly ArAccountOption[], text: string): ArAccountOption | null {
@@ -37,7 +32,7 @@ export function matchAccount(list: readonly ArAccountOption[], text: string): Ar
 /** 挂到哪个协议单位那一句：能新建的，「新建协议单位」排在第 9 个以内，数字键按得到 */
 export function accountAsk(list: readonly ArAccountOption[], amount: number, canNew: boolean): Omit<Ask, 'resolve'> {
   const opts = list.map((a) => {
-    const left = creditLeft(a);
+    const left = arCreditLeft(a);
     return { label: `${a.code} · ${a.name}`, sub: left === null ? `不限额 · 没结清 ${formatYuan(a.outstandingCents)}` : `还能挂 ${formatYuan(left)}`, value: String(a.id) };
   });
   const make = { label: '新建协议单位', sub: '在中间收款明细里新建，建好自动选上', value: NEW };
@@ -70,7 +65,7 @@ export async function askOnAccount(o: { list: readonly ArAccountOption[] | undef
   if (r === NEW) return { kind: 'new' };
   const account = o.list.find((a) => String(a.id) === r) ?? matchAccount(o.list, r);
   if (!account) return { kind: 'none', note: { tone: 'error', title: `没有编号是「${r}」的协议单位`, body: '按数字键选，或敲单位编号' } };
-  const left = creditLeft(account);
+  const left = arCreditLeft(account);
   if (left !== null && o.amount > left)
     return { kind: 'none', note: { tone: 'error', title: `${account.name} 还能挂 ${formatYuan(left)}，这一笔 ${formatYuan(o.amount)} 超了`, body: '少挂一点（敲这一笔的金额），剩下的换别的方式收' } };
   const signer = await o.askFor({ title: `挂到 ${account.name}`, prompt: `挂 ${formatYuan(o.amount)}：写签单人（必填）`, placeholder: '签单人姓名，回车记下', fallback: '', swipe: 'off' }); // 空着回车也有答复：写明没挂
@@ -99,8 +94,8 @@ export function useOnAccountPay(o: {
     staleTime: 60_000,
   });
   return async (amount: number, remain: number, label: string) => {
-    // 一张结账单只能挂一笔（payments.tsx 的校验同一句）
-    if (o.pay.rows.some((r) => r.method === 'on_account')) return o.note({ tone: 'error', title: '这一单已经挂了一笔账', body: '一张结账单只能挂一笔：要改金额到中间收款明细里改' });
+    // 一张结账单只能新挂一笔（payments.tsx 的校验同一句；团员结账时挂的、转到这张单上的不算，CX100）
+    if (o.pay.rows.some((r) => r.method === 'on_account' && !r.deposit)) return o.note({ tone: 'error', title: '这一单已经挂了一笔账', body: '一张结账单只能挂一笔：要改金额到中间收款明细里改' });
     const alive = scope(); // 等协议单位、问两句的时候退出了收款或换了一组：不再问、不记到别的单上（Codex #790 P1）
     const list = (await accounts.refetch()).data ?? accounts.data; // 额度按刚取回的算
     if (!alive()) return;

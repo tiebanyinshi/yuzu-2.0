@@ -9,18 +9,13 @@ import type { AwayHistory } from '../src/shared/away-lock';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 let itemId = 0;
 
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `H${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0] as { id: number; tagCode: string };
-};
+const enter = () => checkinTag(ctx, seqTag('H', ++tagNo));
 const post = (visitId: number) =>
   api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: 8800 });
 const lock = (visitId: number, body: Record<string, unknown>) =>
@@ -31,8 +26,7 @@ const dayBefore = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 8
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'H', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '柠檬茶', category: '饮品', price: 8800 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '柠檬茶').id;
+  itemId = await addItem(ctx, { name: '柠檬茶', category: '饮品', price: 8800 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 });
 afterAll(async () => {

@@ -15,24 +15,17 @@ import type { CheckoutPreview } from '../src/shared/checkout';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import type { PrepayQuote } from '../src/shared/tag-deposit';
 import { cashierSensitiveAnomalies } from '../src/server/modules/settlement-sensitive';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, frontdeskChecksOk, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 let itemId = 0;
 let seq = 0;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `F${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0] as { id: number; tagCode: string };
-};
+const enter = () => checkinTag(ctx, seqTag('F', ++tagNo));
 const post = async (visitId: number) => {
-  const r = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: 8800 });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId, quantity: 1 }], 8800);
 };
 const due = async (visitId: number) => (await api<PrepayQuote>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/prepay-quote`)).body.currentDueCents;
 const visitOf = async (visitId: number) => (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}`)).body;
@@ -67,16 +60,12 @@ const deposits = (visitId: number) =>
 const locks = (visitId: number) =>
   ctx.sql<{ releasedAt: Date | null; releaseKind: string | null; reason: string; tagDepositId: number | null }[]>`
     SELECT released_at, release_kind, reason, tag_deposit_id::int AS tag_deposit_id FROM visit_tag_locks WHERE visit_id = ${visitId} ORDER BY id`;
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 60, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '外出果盘', category: '饮品', price: 8800 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '外出果盘').id;
+  itemId = await addItem(ctx, { name: '外出果盘', category: '饮品', price: 8800 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 }, 60_000);
 afterAll(async () => ctx?.close());

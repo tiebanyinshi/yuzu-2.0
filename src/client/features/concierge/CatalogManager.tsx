@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { uuid } from '../../lib/utils';
 import type { CatalogItem } from './types';
 import { Check, ChevronRight, FileText, Pencil, Plus, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
+import { useSubmit } from '../../lib/useSubmit';
 export type SaveCatalog = (payload: Record<string, unknown>, operationKey: string) => Promise<CatalogItem[] | null>;
 function aliasesFrom(value: string) {
   return [
@@ -36,8 +37,7 @@ export function CatalogApprovalPanel({
   const [code, setCode] = useState(existing?.code || '');
   const [aliases, setAliases] = useState([...new Set([...(existing?.aliases || []), ocrName].filter(Boolean))].join('\n'));
   const [included, setIncluded] = useState(existing?.packageIncluded ?? packageIncluded);
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState('');
+  const { busy: working, error, setError, submit } = useSubmit((e) => (e instanceof Error ? e.message : '核准失败，请重试。'));
   const operation = useRef('');
   async function approve() {
     if (working) return;
@@ -45,10 +45,8 @@ export function CatalogApprovalPanel({
       setError('请对照原图填写核准的标准名称；不会直接把OCR错字存成标准名。');
       return;
     }
-    setWorking(true);
-    setError('');
     operation.current ||= uuid();
-    try {
+    await submit(async () => {
       const fresh = await onSave(
         {
           ...(existing ? { id: existing.id, version: existing.version } : {}),
@@ -71,11 +69,7 @@ export function CatalogApprovalPanel({
         return;
       }
       onApplied(item, fresh);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '核准失败，请重试。');
-    } finally {
-      setWorking(false);
-    }
+    });
   }
   return (
     <div className="catalog-approval-panel">

@@ -5,8 +5,9 @@ import { skuPrefixOf, type LibraryCategory, type LibraryProduct } from '@shared/
 import { api, ApiError } from '../../lib/api';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, ConfirmCheck, Field, Notice, Select } from '../../components/ui';
+import { ConfirmCheck, Field, Notice, Select } from '../../components/ui';
 import { fileTargets, LIBRARY_API, maybeApplied, useLibraryRefresh, writeErrorText } from './lib';
+import { DialogActions } from '../inventory/formParts';
 
 interface FileResult {
   filed: number;
@@ -65,14 +66,7 @@ export function FileDialog({
       title={products.length === 1 ? `给「${products[0]!.name}」归类` : `给 ${products.length} 样商品归类`}
       description="放到二级或三级类目里；拿不准的先放那个一级的「其他」。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={submit} loading={busy} disabled={fromPrice.length > 0 || (crossing.length > 0 && !agreed)} data-testid="product-file-submit">
-            归到这个类目
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} busy={busy} disabled={fromPrice.length > 0 || (crossing.length > 0 && !agreed)} onConfirm={submit} testId="product-file-submit" confirmLabel="归到这个类目" />
       }
     >
       <div className="space-y-3" data-testid="product-file-dialog">

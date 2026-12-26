@@ -2,6 +2,8 @@
 // 台账里有三单匹配登记的供应商发票、报销单上的专票普票、财务在台账里直接登记的；记认证状态与所属期、照片，
 // 认证期限到期前几天进待办，异常票（重号、税额不符、税率不符、超过认证期限、金额不符、开票方未填）只标记、不拦。
 
+import type { VoidTrail } from './doc-trail';
+
 export type CertStatus = 'pending' | 'certified' | 'not_required';
 export const CERT_STATUSES = ['pending', 'certified', 'not_required'] as const;
 export const CERT_STATUS_LABELS: Record<CertStatus, string> = { pending: '待认证', certified: '已认证', not_required: '不用认证' };
@@ -44,7 +46,7 @@ export interface InvoiceAttachment {
   uploadedAt: string;
 }
 
-export interface InputInvoice {
+export interface InputInvoice extends VoidTrail {
   id: number;
   invoiceNo: string;
   /** 发票类型的键与登记时的名称（专票、普票……） */
@@ -82,9 +84,6 @@ export interface InputInvoice {
   anomalies: InvoiceAnomaly[];
   createdByName: string;
   createdAt: string;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
 }
 
 export interface InputInvoiceDetail extends InputInvoice {

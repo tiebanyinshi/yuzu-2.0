@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { EntityView, StoreSettlementReport, StoreView } from '@shared/stores';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { formatYuan } from '@shared/money';
 import { useCan, useSession } from '../../lib/session';
 import { useToast } from '../../components/Toast';
@@ -15,6 +15,8 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { Badge, Button, Card, Field, Input, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from './AdminShell';
+import { DialogActions, optionList } from './formParts';
+import { useSaving } from './useSaving';
 
 interface StoresData {
   stores: StoreView[];
@@ -61,11 +63,7 @@ export function StoresSection() {
                     <>
                       {s.name}
                       {s.id === 1 && <span className="ml-1.5 text-[12px] text-ink-3">（本店）</span>}
-                      {!s.active && (
-                        <Badge tone="neutral" className="ml-1.5">
-                          已停用
-                        </Badge>
-                      )}
+                      {!s.active && <StoppedBadge />}
                     </>
                   ),
                 },
@@ -109,11 +107,7 @@ export function StoresSection() {
                   cell: (e) => (
                     <>
                       {e.name}
-                      {!e.active && (
-                        <Badge tone="neutral" className="ml-1.5">
-                          已停用
-                        </Badge>
-                      )}
+                      {!e.active && <StoppedBadge />}
                     </>
                   ),
                 },
@@ -143,6 +137,21 @@ export function StoresSection() {
   );
 }
 
+const StoppedBadge = () => (
+  <Badge tone="neutral" className="ml-1.5">
+    已停用
+  </Badge>
+);
+
+const StatusField = ({ active, onChange, testId }: { active: boolean; onChange: (active: boolean) => void; testId?: string }) => (
+  <Field label="状态">
+    <Select value={active ? 'on' : 'off'} onChange={(e) => onChange(e.target.value === 'on')} data-testid={testId}>
+      <option value="on">启用</option>
+      <option value="off">停用</option>
+    </Select>
+  </Field>
+);
+
 function StoreDialog({ target, entities, onClose, onSaved }: { target: { mode: 'new' } | { mode: 'edit'; store: StoreView }; entities: EntityView[]; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const editing = target.mode === 'edit' ? target.store : null;
@@ -151,41 +160,24 @@ function StoreDialog({ target, entities, onClose, onSaved }: { target: { mode: '
       ? { code: editing.code, name: editing.name, entityId: editing.entityId, address: editing.address, phone: editing.phone, sortOrder: editing.sortOrder, active: editing.active }
       : { code: '', name: '', entityId: entities.find((e) => e.active)?.id ?? 1, address: '', phone: '', sortOrder: 0, active: true },
   );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { busy, error, run } = useSaving();
   const set = (p: Partial<StoreDraft>) => setDraft((d) => ({ ...d, ...p }));
-  const save = async () => {
-    setBusy(true);
-    setError('');
-    try {
+  const save = () =>
+    run(async () => {
       const body = { code: draft.code, name: draft.name, entityId: draft.entityId, address: draft.address, phone: draft.phone, sortOrder: draft.sortOrder };
       if (editing) await api.put(`/api/admin/stores/${editing.id}`, { ...body, active: draft.active, version: editing.version });
       else await api.post('/api/admin/stores', body);
       toast({ tone: 'success', title: editing ? '门店已保存' : `已建门店「${draft.name}」` });
       onSaved();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
       onClose={busy ? () => {} : onClose}
       title={editing ? `修改门店 ${editing.code}` : '新建门店'}
       description="门店代码 2–8 位字母或数字（例如 FT），建好以后员工、手牌、设备、客房、技师、桌台、空间都按店分开。"
-      footer={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!draft.code.trim() || !draft.name.trim()} onClick={() => void save()} data-testid="store-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} disabled={!draft.code.trim() || !draft.name.trim()} testId="store-save" />}
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="代码">
@@ -196,13 +188,10 @@ function StoreDialog({ target, entities, onClose, onSaved }: { target: { mode: '
         </Field>
         <Field label="公司主体">
           <Select value={String(draft.entityId)} onChange={(e) => set({ entityId: Number(e.target.value) })} data-testid="store-entity">
-            {entities
-              .filter((e) => e.active || e.id === draft.entityId)
-              .map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.name}
-                </option>
-              ))}
+            {optionList(
+              entities.filter((e) => e.active || e.id === draft.entityId),
+              (e) => [e.id, e.name],
+            )}
           </Select>
         </Field>
         <Field label="排序">
@@ -214,14 +203,7 @@ function StoreDialog({ target, entities, onClose, onSaved }: { target: { mode: '
         <Field label="电话">
           <Input value={draft.phone} maxLength={40} onChange={(e) => set({ phone: e.target.value })} />
         </Field>
-        {editing && editing.id !== 1 && (
-          <Field label="状态">
-            <Select value={draft.active ? 'on' : 'off'} onChange={(e) => set({ active: e.target.value === 'on' })} data-testid="store-active">
-              <option value="on">启用</option>
-              <option value="off">停用</option>
-            </Select>
-          </Field>
-        )}
+        {editing && editing.id !== 1 && <StatusField active={draft.active} onChange={(active) => set({ active })} testId="store-active" />}
       </div>
       {error && (
         <p className="mt-3 text-[13.5px] text-clay" role="alert">
@@ -240,41 +222,24 @@ function EntityDialog({ target, onClose, onSaved }: { target: { mode: 'new' } | 
       ? { name: editing.name, taxNo: editing.taxNo, addressPhone: editing.addressPhone, bankName: editing.bankName, bankAccount: editing.bankAccount, active: editing.active }
       : { name: '', taxNo: '', addressPhone: '', bankName: '', bankAccount: '', active: true },
   );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { busy, error, run } = useSaving();
   const set = (p: Partial<EntityDraft>) => setDraft((d) => ({ ...d, ...p }));
-  const save = async () => {
-    setBusy(true);
-    setError('');
-    try {
+  const save = () =>
+    run(async () => {
       const body = { name: draft.name, taxNo: draft.taxNo, addressPhone: draft.addressPhone, bankName: draft.bankName, bankAccount: draft.bankAccount };
       if (editing) await api.put(`/api/admin/entities/${editing.id}`, { ...body, active: draft.active, version: editing.version });
       else await api.post('/api/admin/entities', body);
       toast({ tone: 'success', title: editing ? '主体已保存' : `已建主体「${draft.name}」` });
       onSaved();
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
       onClose={busy ? () => {} : onClose}
       title={editing ? `修改主体「${editing.name}」` : '新建公司主体'}
       description="名称就是发票抬头；税号、地址电话、开户行、账号只作记录，打印里不会自动带出。"
-      footer={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!draft.name.trim()} onClick={() => void save()} data-testid="entity-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} disabled={!draft.name.trim()} testId="entity-save" />}
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="名称（发票抬头）" className="sm:col-span-2">
@@ -292,14 +257,7 @@ function EntityDialog({ target, onClose, onSaved }: { target: { mode: 'new' } | 
         <Field label="账号">
           <Input value={draft.bankAccount} maxLength={40} onChange={(e) => set({ bankAccount: e.target.value })} />
         </Field>
-        {editing && editing.id !== 1 && (
-          <Field label="状态">
-            <Select value={draft.active ? 'on' : 'off'} onChange={(e) => set({ active: e.target.value === 'on' })}>
-              <option value="on">启用</option>
-              <option value="off">停用</option>
-            </Select>
-          </Field>
-        )}
+        {editing && editing.id !== 1 && <StatusField active={draft.active} onChange={(active) => set({ active })} />}
       </div>
       {error && (
         <p className="mt-3 text-[13.5px] text-clay" role="alert">

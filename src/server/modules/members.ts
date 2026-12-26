@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf } from '@shared/business-date';
 import { MEMBER_CHANNEL_KEY, type BonusLotRow } from '@shared/members';
 import {
   MAX_PREFERRED_ITEM_LENGTH,
@@ -23,19 +22,21 @@ import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { likeContains } from '../lib/like';
 import { setTxTimeouts } from '../lib/tx';
 import { consumeMemberPhoneGrant } from '../auth/grants';
 import { can } from '@shared/permissions';
 import { idParam, parse } from '../lib/validate';
 import { expireMemberBonus, openLots } from './bonus';
+import { previewLots } from './wallet-lots';
 import { issueOpenCardCoupons } from './coupons';
 import { onMemberSaved } from './benefits';
 import { erpOpAbandoned } from './erp-ops';
-import { listLedger } from './ledger';
+import { listLedger, withRechargeInvoices } from './ledger';
 import { assertDepositPay, CardNo, DepositPayInput, heldCardDeposit } from './member-card-deposits';
 import { issueCardInTx } from './member-cards';
 import { assignInitialGrade, memberGradeInfo } from './membership';
-import { loadSettings } from './settings';
+import { businessDay, loadSettings } from './settings';
 import { lockPaymentShift, openShiftOf } from './shifts';
 import { memberTagsOf, setMemberTags, TagIdsField } from './member-tags';
 import { spendQuotaOf } from './spend-quota';
@@ -145,7 +146,7 @@ export async function searchMembers(db: Db, q: string, limit: number, tagId?: nu
       SELECT ${MEMBER_COLUMNS(db)} FROM members m WHERE true ${tagged}
       ORDER BY last_activity_at DESC NULLS LAST, m.id DESC LIMIT ${limit}`;
   }
-  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const like = likeContains(q);
   // 只有搜索词全是数字（可带空格、横线、+、括号）时才按手机号找；「张三-999」这类文字里的数字不当作手机号片段
   const digits = /^[\d\s()+-]+$/.test(q) ? q.replace(/\D/g, '') : '';
   // 刷卡（v0.7.28 ⑦）：读卡器把卡号打进查找框，整串是在用的会员卡号时排在最前（挂失的卡号查不到人，页面另外提醒）
@@ -167,7 +168,7 @@ export async function searchMembers(db: Db, q: string, limit: number, tagId?: nu
 }
 
 /** today 是门店当前的营业日（等级卡按它推算到期与提醒） */
-export async function getMemberDetail(db: Db, id: number, today: string): Promise<MemberDetail> {
+export async function getMemberDetail(db: Db, id: number, today: string, timezone: string): Promise<MemberDetail> {
   const member = await getMember(db, id);
   const [extra] = await db<{ createdByName: string | null; stats: MemberDetail['stats'] }[]>`
     SELECT
@@ -182,6 +183,8 @@ export async function getMemberDetail(db: Db, id: number, today: string): Promis
       ) AS stats
     FROM members m WHERE m.id = ${id}`;
   const lots = await openLots(db, id);
+  // 储值按每笔充值分批的（docs/WALLET_LOTS.md）：带上各批余额，页面按批预览扣款；没启用时不带
+  const walletLots = await previewLots(db, timezone, id);
   // 全部赠金批次（可用、已用完、已过期）：消费扣用与撤销恢复相抵为「已用」，到期作废为「已过期」
   const lotRows = await db<(Omit<BonusLotRow, 'status' | 'used' | 'expired'> & { used: string; expired: string })[]>`
     SELECT l.id, l.source, r.doc_no, l.amount, l.remaining, l.expires_at, l.created_at,
@@ -214,6 +217,7 @@ export async function getMemberDetail(db: Db, id: number, today: string): Promis
     SELECT t.id, t.member_no, t.name FROM members m JOIN members t ON t.id = m.referrer_member_id WHERE m.id = ${id}`;
   return {
     ...member,
+    ...(walletLots ? { lots: walletLots } : {}),
     createdByName: extra?.createdByName ?? null,
     referrer: referrer ? { ...referrer, id: Number(referrer.id) } : null,
     // 押着的实体卡押金（8.1.15）：负债，不在储值余额里
@@ -443,7 +447,7 @@ export async function createMemberOp(sql: Sql, raw: MemberCreateData, ctx: OpCon
         await onMemberSaved(tx, options.openCard, memberId, ctx);
       }
       if (grade && deps) {
-        const date = businessDateOf(at, deps.config.timezone, (await loadSettings(tx)).businessDayStartHour);
+        const date = await businessDay(tx, deps.config.timezone, at);
         await assignInitialGrade(tx, memberId, grade, ctx, date);
       }
       if (input.card && deps && key) {
@@ -484,7 +488,7 @@ export async function createMember(sql: Sql, raw: MemberCreateData, ctx: OpConte
 
 export function registerMemberRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const todayOf = async () => businessDateOf(new Date(), deps.config.timezone, (await loadSettings(sql)).businessDayStartHour);
+  const todayOf = () => businessDay(sql, deps.config.timezone);
   app.get('/api/members', { preHandler: guard('member.read') }, async (req) => {
     const { q, limit, tagId } = parse(SearchQuery, req.query);
     return searchMembers(sql, q, limit, tagId);
@@ -494,13 +498,13 @@ export function registerMemberRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     // 先作废这位会员到期的赠金，员工看到的余额才是可用余额
     await expireMemberBonus(deps, id);
-    return getMemberDetail(sql, id, await todayOf());
+    return getMemberDetail(sql, id, await todayOf(), deps.config.timezone);
   });
 
   app.get('/api/members/:id/activity', { preHandler: guard('member.read') }, async (req): Promise<LedgerRow[]> => {
     const { id } = parse(idParam, req.params);
     await getMember(sql, id);
-    return listLedger(sql, { memberId: id, limit: 100 });
+    return withRechargeInvoices(sql, await listLedger(sql, { memberId: id, limit: 100 }));
   });
 
   app.post('/api/members', { preHandler: guard('member.write') }, async (req, reply) => {
@@ -646,6 +650,6 @@ export function registerMemberRoutes(app: FastifyInstance, deps: Deps) {
       }
       throw error;
     }
-    return getMemberDetail(sql, id, date);
+    return getMemberDetail(sql, id, date, deps.config.timezone);
   });
 }

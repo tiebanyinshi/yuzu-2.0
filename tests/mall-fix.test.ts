@@ -8,7 +8,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { shiftDate } from '../src/shared/labels';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
 let boss: string;
@@ -19,7 +19,6 @@ let other: string; // 别的部门
 let storeId: number;
 let entityId: number;
 let today: string;
-const q = (n: number) => Math.round(n * 1000);
 
 interface Req {
   id: number;
@@ -98,10 +97,7 @@ beforeAll(async () => {
   expect((await seedInventoryDemo(ctx.sql, ctx.config)).skipped).toBe(false);
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
-  const mk = async (name: string) => {
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const mk = (name: string) => addDepartment(ctx, name, boss);
   const barDept = await mk('水吧部');
   const otherDept = await mk('工程部');
   await createStaff(ctx.sql, { username: 'fix_bar', displayName: '水吧申购', role: 'backoffice', duties: ['request'], departmentId: barDept, password: PASSWORD, mustChangePassword: false });

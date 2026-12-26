@@ -20,6 +20,7 @@ import {
 } from '@shared/technician-duration-adjust';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
+import { createLocalList } from '../../lib/localList';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -40,38 +41,12 @@ interface PendingDurationAdjust {
 
 const STORAGE_KEY = 'yuzu.techDurationAdjust.pending.v1';
 
-function readPendingList(): PendingDurationAdjust[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (x): x is PendingDurationAdjust =>
-        !!x &&
-        typeof x === 'object' &&
-        typeof (x as PendingDurationAdjust).clientKey === 'string' &&
-        typeof (x as PendingDurationAdjust).sessionId === 'number' &&
-        typeof (x as PendingDurationAdjust).adjustedMinutes === 'number' &&
-        typeof (x as PendingDurationAdjust).reason === 'string',
-    );
-  } catch {
-    return [];
-  }
-}
+const { readAll: readPendingList, persist: persistPendingList } = createLocalList(STORAGE_KEY, (v): v is PendingDurationAdjust => {
+  const x = v as PendingDurationAdjust;
+  return !!x && typeof x === 'object' && typeof x.clientKey === 'string' && typeof x.sessionId === 'number' && typeof x.adjustedMinutes === 'number' && typeof x.reason === 'string';
+});
 
-/** 写入并读回核对：存储已满或被禁用时返回 false，调用方不得发出请求 */
-function persistPendingList(list: PendingDurationAdjust[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(STORAGE_KEY);
-    else localStorage.setItem(STORAGE_KEY, raw);
-    return localStorage.getItem(STORAGE_KEY) === raw;
-  } catch {
-    return false;
-  }
-}
-
+/** 发请求以前存进本机并读回核对：存储已满或被禁用时返回 false，调用方不得发出请求 */
 function savePendingOp(op: PendingDurationAdjust): boolean {
   const list = readPendingList();
   if (list.some((x) => x.clientKey === op.clientKey)) return true;

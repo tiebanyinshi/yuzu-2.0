@@ -12,7 +12,7 @@ import { conflict, forbidden, unprocessable } from '../../lib/errors';
 import { erpOpAbandoned } from '../erp-ops';
 import { hashRequest } from '../../lib/idempotency';
 import { lockOpKey, assertNotFenced } from '../../lib/fences';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { NOT_EMPLOYEE_ROLES } from '../../lib/employee-roles';
 
@@ -25,11 +25,10 @@ const Operation = z.discriminatedUnion('action', [
 type Operation = z.infer<typeof Operation>;
 
 async function list(db: Db): Promise<ProxyView[]> {
-  const rows = await db<ProxyView[]>`SELECT p.id,p.member_id,p.agent_id,s.display_name AS principal,a.display_name AS agent,
+  return db<ProxyView[]>`SELECT p.id,p.member_id,p.agent_id,s.display_name AS principal,a.display_name AS agent,
     p.valid_from::text AS valid_from,p.valid_until::text AS valid_until,p.reason,p.revoked_at IS NOT NULL AS revoked
     FROM gf_role_proxies p JOIN gf_role_members m ON m.id=p.member_id JOIN staff s ON s.id=m.staff_id JOIN staff a ON a.id=p.agent_id
     ORDER BY p.id DESC`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), agentId: Number(r.agentId), memberId: Number(r.memberId) }));
 }
 
 async function change(tx: Tx, op: Operation, actorId: number, day: string) {
@@ -86,8 +85,7 @@ export function registerProxyRoutes(app: FastifyInstance, deps: Deps, today: () 
   app.get('/api/gf/proxies', { preHandler }, () => list(deps.sql));
   app.post('/api/gf/proxies', { preHandler }, async (req) => {
     const op = parse(Operation, req.body);
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(deps.sql, async (tx) => {
       await change(tx, op, req.actor.id, today());
     });
     return list(deps.sql);

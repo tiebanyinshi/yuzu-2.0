@@ -6,7 +6,7 @@ import { formatHkd } from '@shared/cashier-v8230';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 // 80mm 交班表（汤崎极简高定风）：顶部钱箱实点核对摘要卡 + 分节细线对账 + 并排双签省纸。
 
@@ -80,45 +80,21 @@ function ShiftSlipBody({ s, tz }: { s: ShiftRecord; tz: string }) {
       <TouchillMetaList
         rows={[
           {
-            left: (
-              <>
-                班次 <b className="font-mono">{s.shiftNo}</b>
-              </>
-            ),
-            right: (
-              <>
-                营业日 <b className="num">{s.businessDate}</b>
-              </>
-            ),
+            left: pair('班次', s.shiftNo, 'mono'),
+            right: pair('营业日', s.businessDate, 'num'),
           },
           s.drawerName
             ? {
-                left: (
-                  <>
-                    钱箱 <b>{s.drawerName}</b>
-                  </>
-                ),
+                left: pair('钱箱', s.drawerName),
               }
             : {
-                left: (
-                  <>
-                    交班人 <b>{s.staffName}</b>
-                  </>
-                ),
+                left: pair('交班人', s.staffName),
               },
           {
-            left: (
-              <>
-                开班 <b className="num">{stamp(s.startedAt, tz)}</b>
-              </>
-            ),
+            left: pair('开班', stamp(s.startedAt, tz), 'num'),
           },
           {
-            left: (
-              <>
-                交班 <b className="num">{s.endedAt ? stamp(s.endedAt, tz) : '—'}</b>
-              </>
-            ),
+            left: pair('交班', s.endedAt ? stamp(s.endedAt, tz) : '—', 'num'),
           },
         ]}
       />

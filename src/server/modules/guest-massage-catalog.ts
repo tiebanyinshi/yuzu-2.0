@@ -1,6 +1,6 @@
 // 对客按摩双 APK（包房按摩 / 休息按摩）实时钟房目录、下一班次预告与在钟加钟视图（店主 2026-12-20 升级）：
 //   · 直接同步系统钟房（clockroomBoard + technician_schedule + technician_shifts），全量展示在职、挂牌、未停牌的在岗/上钟中/即将上班（≤ 10 分钟）技师，
-//     不再因缺少照片或未勾对客展示而隐藏；无照片技师由前端渲染工号占位卡；
+//     不再因缺少照片或未勾对客展示而隐藏；照片只给开了「对客展示」的（JF22、GM16），没有照片的由前端渲染工号占位卡；
 //   · 技师下班下牌后立即从墙面移除，并实时刷出下一班次技师，与钟房保持 ≤ 0.5 秒同步；
 //   · 项目价格与加钟单双钟规则（singleClockMaxMinutes 默认 70 分钟，以及 service_items.clock_kind）完全跟随系统价目与后台钟房规则；
 //   · 附带当前绑定空间（或按客人手牌查回）的可加钟钟单及单/双钟实时加钟价，供二次确认加钟使用；
@@ -270,8 +270,8 @@ export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: 
   }
   const [{ upcoming }, photoRows, activeSessions] = await Promise.all([
     scanUpcomingShifts(sql, deps, board.businessDate, at, todaySched),
-    sql<{ id: number; intro: string; skillTags: string[]; photoId: number | null; photo2Id: number | null; photo3Id: number | null }[]>`
-      SELECT id::int AS id, intro, skill_tags, photo_id::int AS photo_id, photo2_id::int AS photo2_id, photo3_id::int AS photo3_id
+    sql<{ id: number; intro: string; skillTags: string[]; customerVisible: boolean; photoId: number | null; photo2Id: number | null; photo3Id: number | null }[]>`
+      SELECT id::int AS id, intro, skill_tags, customer_visible, photo_id::int AS photo_id, photo2_id::int AS photo2_id, photo3_id::int AS photo3_id
       FROM technicians
       WHERE store_id = ${store} AND active AND listed`,
     loadExtendableSessions(sql, { spaceId: bound.spaceId }, { clockRules, at }),
@@ -473,7 +473,8 @@ export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: 
 
   const techs: GuestMassageTech[] = wallCandidates.map((c) => {
     const p = profileById.get(c.bt.id);
-    const photos = [p?.photoId, p?.photo2Id, p?.photo3Id].filter((id): id is number => id !== null && id !== undefined).map(photoUrl);
+    // 照片要本人签字同意（「对客展示」，JF22）才给客人看；没开的人照旧列出、能选，页面显示工号占位卡（GM16）
+    const photos = p?.customerVisible ? [p.photoId, p.photo2Id, p.photo3Id].filter((id): id is number => id !== null).map(photoUrl) : [];
     return {
       id: c.bt.id,
       techNo: c.bt.techNo,

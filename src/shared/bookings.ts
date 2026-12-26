@@ -91,42 +91,48 @@ export const DEFAULT_BOOKING_RULES: BookingRules = {
 export const MAX_BOOKING_NOTE = 100;
 export const MAX_BOOKING_GUESTS = 99;
 
-/** 一张预约单（前台看板用；小程序看自己的用 MpBooking，不带门店内部信息） */
-export interface BookingDetail {
+/** 预约的公共部分：客人、约的项目与技师、时间、到了哪一步 */
+export interface BookingBase {
   id: number;
   bookingNo: string;
-  kind: BookingKind;
   source: BookingSource;
   status: BookingStatus;
-  memberId: number | null;
   memberName: string | null;
   guestName: string;
   guestPhone: string;
-  guests: number;
   itemId: number | null;
   itemName: string | null;
   technicianId: number | null;
+  startsAt: string;
+  endsAt: string;
+  note: string;
+  businessDate: string;
+  createdByName: string;
+  confirmedAt: string | null;
+  arrivedAt: string | null;
+  cancelReason: string | null;
+  version: number;
+  /** 预约时报的手牌号（8.2.2 一报多，可空）：到店时参考 */
+  tagCode: string;
+}
+
+/** 一张预约单（前台看板用；小程序看自己的用 MpBooking，不带门店内部信息） */
+export interface BookingDetail extends BookingBase {
+  kind: BookingKind;
+  memberId: number | null;
+  guests: number;
   technicianText: string | null;
   spaceId: number | null;
   spaceCode: string | null;
   spaceName: string | null;
   roomTypeId: number | null;
   roomTypeName: string | null;
-  startsAt: string;
-  endsAt: string;
   holdUntil: string | null;
-  note: string;
-  businessDate: string;
-  createdByName: string;
   createdAt: string;
-  confirmedAt: string | null;
-  arrivedAt: string | null;
   arrivalTagCode: string | null;
   arrivalRef: string | null;
   cancelledAt: string | null;
-  cancelReason: string | null;
   noShowAt: string | null;
-  version: number;
   /**
    * 到店之后开的单（8.0.8，A04）：技师预约派的钟单、客房预约的入住单、派对房预约的使用单；还没有为 null。
    * 取消、退钟了的钟单与撤销了的入住单不算（可以再派、再入住）
@@ -134,8 +140,6 @@ export interface BookingDetail {
   service: { kind: 'session' | 'stay' | 'usage'; no: string } | null;
   /** 这位会员此刻在店的手牌（点到店时自动带出，8.0.8）；不是会员、不在店为 null */
   memberOpenTag: string | null;
-  /** 预约时报的手牌号（8.2.2 一报多，可空）：到店时参考 */
-  tagCode: string;
   /** 技师预约的类型（到店 / 店外 / 技师邀约）；其他预约不带 */
   bookingType?: TechBookingType;
   /** 技师预约的项目等级（双价项目的专业 / 资深）；单价或其他预约为空 */

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { StaffImportPreview, StaffImportResult } from '../src/shared/oa';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let hrLead: string;
@@ -19,7 +19,6 @@ afterAll(async () => ctx.close());
 // 旧模板带「登录名」一列（8.2.41 起去掉，登录账号就是手机号；旧表留着这一列空着照样能开）
 const HEAD = '姓名,手机号,工号,部门,岗位,入职日期,登录名';
 const csv = (...rows: string[]) => [HEAD, ...rows].join('\n');
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
 test('OA-02 账号与批量开通', async ({ step }) => {
   await step('权限与模板：人力行政部负责人能下载模板；前台员工不能', async () => {

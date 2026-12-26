@@ -19,12 +19,11 @@ import type { DiningZonesAdmin, TablesAdmin } from '../src/shared/dining';
 import { TABLE_IMPORT_COLUMNS, TABLE_LIST_NOTES, type TableImportPreview, type TableImportResult } from '../src/shared/tables-import';
 import { readSheet } from '../src/server/lib/sheet-read';
 import { buildWorkbook } from '../src/server/lib/xlsx';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let bigRoom: number;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 /** 2026-12-13 的《桌台列表》表头（四列）：下面多数用例用它，旧表照样认（TZ17） */
 const OLD_HEAD = ['桌台号', '桌台类型', '消费分区', '标准用餐人数'] as const;
 const csvOf = (rows: (string | number)[][], head: readonly string[] = OLD_HEAD) => [head, ...rows].map((r) => r.join(',')).join('\r\n');

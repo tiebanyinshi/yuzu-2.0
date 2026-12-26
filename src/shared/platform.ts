@@ -4,11 +4,12 @@
 // 金额都是分。
 
 import type { CouponPlatform } from './checkout';
+import type { VoidTrail } from './doc-trail';
 
 /** 补登记最早能补到几天前的核销（N6，待确认） */
 export const PLATFORM_BACKFILL_DAYS = 31;
 
-export interface PlatformRedemption {
+export interface PlatformRedemption extends VoidTrail {
   id: number;
   redemptionNo: string;
   platform: CouponPlatform;
@@ -23,9 +24,6 @@ export interface PlatformRedemption {
   status: 'active' | 'voided';
   registeredByName: string;
   registeredAt: string;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
 }
 
 export interface PlatformSettlement {

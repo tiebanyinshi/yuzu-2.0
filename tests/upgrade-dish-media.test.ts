@@ -6,20 +6,12 @@
 // 拦的是：升级以后平板上的菜名、英文、图片变了，或合成的卡把卡名写到了第一道菜上。
 
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '929_dish_media.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 929 · 平板的图文搬到菜上', () => {
   it('单规格的卡整套搬过去、卡名记成平板菜名；合成的卡不写卡名；空的不清、删掉的卡不搬；重跑不变', async () => {

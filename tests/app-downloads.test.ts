@@ -1,12 +1,13 @@
 // 门店应用（店主 2026-12-20，docs/STORE_APPS.md 第 2、6 节）的纯计算部分：PWA 清单的名字，下载页读清单、防路径穿越、转义。
-// 拦的缺陷：坏清单把下载页弄崩；清单里的文件名指到目录外面；版本号原样写进页面；几套实例的主屏幕名字撞了。
+// 拦的缺陷：坏清单把下载页弄崩；清单里的文件名指到目录外面；版本号原样写进页面；几套实例的主屏幕名字撞了；
+// 在下载页上点「添加到主屏幕」装出来的不是柚子（图标是个「下」字、点开还是下载页，店主 2026-12-25 现场）。
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APP_SHORT_NAMES, appManifest } from '../src/shared/app-manifest';
 import { SETTABLE_INSTANCES } from '../src/shared/instance';
-import { downloadPage, guessPlatform, parseTopLevelYaml, readAndroidRelease, readWindowsRelease, requestOrigin } from '../src/server/modules/app-downloads';
+import { downloadPage, guessPlatform, headLinks, parseTopLevelYaml, readAndroidRelease, readWindowsRelease, requestOrigin, type DevicePlatform } from '../src/server/modules/app-downloads';
 
 const WINDOWS_YML = `version: 1.0.2
 files:
@@ -26,6 +27,46 @@ describe('装成应用的清单', () => {
     const shortNames = Object.values(APP_SHORT_NAMES);
     expect(new Set(shortNames).size).toBe(shortNames.length);
     for (const instance of SETTABLE_INSTANCES) expect(appManifest(instance).icons.map((i) => i.purpose)).toEqual(['any', 'any', 'maskable']);
+  });
+});
+
+describe('下载页的图标与应用清单', () => {
+  const page = (platform: DevicePlatform, instance: 'prod' | 'test' = 'prod') => downloadPage({ instance, version: '1', origin: null, android: null, windows: null, platform });
+  const head = (html: string) => html.slice(0, html.indexOf('</head>'));
+
+  it('哪种设备打开都带柚子图标（原来不带，苹果拿标题第一个字「下」当桌面图标）', () => {
+    for (const platform of ['android', 'windows', 'mac', 'ios', null] as const) {
+      const h = head(page(platform));
+      expect(h, String(platform)).toContain('<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">');
+      expect(h, String(platform)).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+    }
+  });
+
+  it('iPhone / iPad、Mac 带门店系统的应用清单和按实例取的名字：在这一页添加，装上的也是门店系统本身', () => {
+    for (const platform of ['ios', 'mac'] as const) {
+      const h = head(page(platform));
+      expect(h, platform).toContain('<link rel="manifest" href="/manifest.webmanifest">');
+      expect(h, platform).toContain('<meta name="apple-mobile-web-app-title" content="柚子">');
+    }
+    expect(head(page('ios', 'test'))).toContain('<meta name="apple-mobile-web-app-title" content="柚子·测试">');
+    // 清单打开的是门店系统，不是下载页
+    expect(appManifest('prod').start_url).toBe('/');
+  });
+
+  it('安卓、Windows、认不出的设备不带清单：它们装外壳，不让浏览器在这一页另外提示「安装柚子」', () => {
+    for (const platform of ['android', 'windows', null] as const) {
+      expect(page(platform), String(platform)).not.toContain('rel="manifest"');
+      expect(headLinks('prod', platform), String(platform)).not.toContain('apple-mobile-web-app');
+    }
+  });
+
+  it('安装步骤里「打开门店系统」是能点的链接，写明不是在下载页上添加；主屏幕上的名字按实例写', () => {
+    const html = page('ios', 'test');
+    // iPhone / iPad 一处、Mac 的 Chrome 与 Safari 各一处
+    expect(html.match(/<a href="\/">打开门店系统<\/a>/g)).toHaveLength(3);
+    expect(html).toContain('不是这个下载页');
+    expect(html).toContain('从主屏幕的「柚子·测试」图标打开');
+    expect(page('ios')).toContain('从主屏幕的「柚子」图标打开');
   });
 });
 

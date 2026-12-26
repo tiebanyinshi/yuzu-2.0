@@ -9,7 +9,7 @@ import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMat
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
 import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, ticketPriceText, type CheckoutDetail, type CheckoutPreview } from '@shared/checkout';
 import { AWAY_BATCH_MAX, awayUntilText } from '@shared/away-lock';
-import { splitDeduction } from '@shared/deduction';
+import { fundsOf, splitWallet } from '@shared/wallet-lots';
 import {
   MAX_TAG_DEPOSIT,
   PREPAY_REASON,
@@ -50,19 +50,20 @@ import {
   type PayStep,
   type StagedReduce,
 } from './cashierDeskModel';
+import { askWhy } from './cashierDeskReason';
 import { discountAmountOf } from '@shared/bill-adjust';
 import type { ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { askRefundRef } from './cashierDeskStay';
-import { askAwayPlan, awayMinutesLabel, awayPendingOf, awayTargetsOf, awayWalletOk, offerAwaySlip, type AwayPlan } from './cashierDeskAway';
+import { askAwayPlan, awayPendingOf, awayTargetsOf, type AwayPlan } from './cashierDeskAway';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { pinInto } from './deskMember';
 import { attachedTxIdsOf, type PayRow, type usePayRows } from '../frontdesk/payments';
 import { WAIVE_REASON_MAX } from './cashierDeskPay';
 import { dueSplitText, reduceAuthLines, reduceLiveText, reducePreviewOf, type DueSplit } from './cashierDeskReduce';
 import { frontdeskPendingNow, type useFrontdeskOp } from '../frontdesk/pending';
-import { previewCovers, type useBoard, type useRefreshFrontdesk, type useTicketTypes } from '../frontdesk/queries';
+import { freshPreviewOf, previewCovers, type useBoard, type useCheckoutPreview, type useRefreshFrontdesk, type useTicketTypes } from '../frontdesk/queries';
 
 type VisitOp = ReturnType<typeof useFrontdeskOp<VisitDetail>>;
 
@@ -83,7 +84,7 @@ export function cashierDeskCommands({
   mates,
   payIds,
   teamKey,
-  p,
+  preview,
   due,
   dueShown,
   dueNow,
@@ -134,7 +135,7 @@ export function cashierDeskCommands({
   /** 这次勾了结的几张（预付当前消费按它们一起算，2026-12-04 收银需求 07） */
   payIds: number[];
   teamKey: string;
-  p: CheckoutPreview | undefined;
+  preview: ReturnType<typeof useCheckoutPreview>;
   due: number | null;
   dueShown: number | null;
   /** 屏上应收里的服务费、抹零、已经算进去的优惠（前台体验 07：F4 减免的提示照屏上的数写） */
@@ -182,6 +183,7 @@ export function cashierDeskCommands({
   /** 当班（useShiftReady）：收、退押金之前先看开没开班 */
   shiftReady: { required: boolean; loading: boolean; ready: boolean };
 }) {
+  const p = preview.data;
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
   // SY5：记着整单免掉（只在页面上，收款时带成一笔要授权的优惠 / 免单）时，别的整单优惠、券、次卡先撤销它
   const waiveOn = !activeReduce && perks.waive?.key === teamKey;
@@ -190,7 +192,7 @@ export function cashierDeskCommands({
   /**
    * F2 外出（店主 2026-12-13 外出改版 AW2–AW7，cashierDeskAway.ts）：锁着的按 F2 就是「客人回来了？」→ 回车解锁（AW7）；
    * 没锁的照 CX78 按勾选（勾上的几张一起，一张都没勾就是开着的这张，AW6）：取各张此刻应收 → 「外出」那一问（一行写时长、放哪、应收）→
-   * 回车进收款区收预付（startAwayPay，收齐了锁牌，AW3）；「不收预付，只锁牌」直接锁（AW2）；「会员储值收预付」照旧单张收（AW4，问消费密码）。
+   * 回车进收款区收预付（startAwayPay，收齐了锁牌，AW3；会员卡也在那里收，AW19）；「不收预付，只锁牌」直接锁（AW2）。
    * 8.3.28 I05 起默认不限时；限时的最多 4 小时，到点不自动解锁（CX34）；锁的时候写手牌放在哪、锁完打保管条（CX35）；
    * 发卡台的「外出 / 返回」也跳到这一问（CX30）
    */
@@ -199,7 +201,7 @@ export function cashierDeskCommands({
       const r = await askFor({
         title: '外出',
         prompt: `手牌 ${x.tag.code} 外出中（${awayUntilText(x.awayLock.lockUntil, formatTime)}${x.awayLock.keepAt ? `，手牌放在${x.awayLock.keepAt}` : ''}），客人回来了？`,
-        options: [{ label: '回来了，解锁', sub: '可以接着消费；预付的钱留着结账时抵', value: 'unlock' }],
+        options: [{ label: '回来了，解锁', sub: '可以接着消费；收过的预付结账时自动算', value: 'unlock' }],
       });
       if (r !== 'unlock') return;
       const done = await backOp.submit((key) => ({
@@ -211,7 +213,7 @@ export function cashierDeskCommands({
       }));
       if (done) {
         refreshTeam([x.id]);
-        toast({ tone: 'success', title: `手牌 ${x.tag.code} 已解锁`, body: '客人可以接着消费；预付留着结账时抵' });
+        toast({ tone: 'success', title: `手牌 ${x.tag.code} 已解锁`, body: '客人可以接着消费；收过的预付结账时自动算' });
       }
       return;
     }
@@ -231,40 +233,10 @@ export function cashierDeskCommands({
     } catch (e) {
       return fail(e, '各张此刻的应收没取回来');
     }
-    const walletOk = awayWalletOk(x, targets, can('consume.create'));
-    const r = await askAwayPlan(askFor, { items, walletOk });
+    const r = await askAwayPlan(askFor, { items });
     if (!r) return;
     if (r.how === 'pay') return startAwayPay(r.plan);
-    if (r.how === 'none') return void lockAwayOnly(r.plan);
-    // AW4：会员储值收预付照旧单张收（问金额、消费密码），在收款区接上会员卡之前不倒退
-    const pay = await askPrepay({
-      x,
-      title: '外出 · 会员储值收预付',
-      askFor,
-      toast,
-      walletOk,
-      deductionRule: session.rules.deductionRule,
-      maxCents: board.data?.rules.tagDepositMaxCents,
-      askPin,
-      onlyWallet: true,
-    });
-    if (!pay || pay === 'none') return;
-    const { minutes, keepAt } = r.plan;
-    const deposit = { amount: pay.amount, method: pay.method, ref: '', kind: 'current_bill_prepay', ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}) };
-    const paid = `预付 ${formatYuan(pay.amount)}（${TAG_DEPOSIT_METHOD_LABELS[pay.method]}）`;
-    const done = await awayOp.submit((key) => ({
-      url: `/api/frontdesk/visits/${x.id}/away-lock`,
-      body: { clientKey: key, minutes, deposit, keepAt },
-      transient: pinInto(pay.pin, 'deposit'),
-      tagCodes: [x.tag.code],
-      summary: `外出锁牌 ${awayMinutesLabel(minutes)}，${paid}，手牌放在${keepAt}`,
-      amount: pay.amount,
-    }));
-    if (done) {
-      refreshTeam([x.id]);
-      toast({ tone: 'success', title: `手牌 ${x.tag.code} 已外出锁牌（${awayMinutesLabel(minutes)}）`, body: `${paid}；手牌放在${keepAt}，锁着期间这张牌不能再挂账` });
-      await offerAwaySlip(askFor, toast, '外出', [x.id]);
-    }
+    void lockAwayOnly(r.plan);
   };
   /**
    * F8 预付当前消费（8.3.28 I05）：按此刻应收收一笔预付（结账时照押金抵扣），可写谁付的；收完问要不要打确认单。
@@ -354,6 +326,8 @@ export function cashierDeskCommands({
   };
   /** 权益：这几张手牌上的会员此刻能用的折扣、券、次卡，各写能抵多少或为什么不能用；选一张券就记到这一单上 */
   const cmdBenefit = async () => {
+    // 正在重取时等它回来：刚发的券要列得出来
+    const p = await freshPreviewOf(preview);
     if (!p) return toast({ tone: 'info', title: '权益还没取回来，稍等' });
     const md = p.memberDiscounts?.[0] ?? null;
     const list = p.storeCoupons ?? [];
@@ -560,7 +534,7 @@ export function cashierDeskCommands({
     let expectedSplit: { principal: number; bonus: number } | undefined;
     let pin: string | undefined;
     if (method === 'wallet' && x.member) {
-      const sp = splitDeduction(amount, { principal: x.member.principalBalance, bonus: x.member.bonusBalance }, session.rules.deductionRule);
+      const sp = splitWallet(amount, fundsOf(x.member), session.rules.deductionRule);
       if (!sp.ok) return toast({ tone: 'error', title: '储值余额不够收这笔押金', body: '换一种方式收' });
       expectedSplit = { principal: sp.principal, bonus: sp.bonus };
       // CX61：储值押金也要输消费密码
@@ -910,17 +884,13 @@ export function cashierDeskCommands({
     if (countCard) return toast({ tone: 'error', title: '整单免掉不能和次卡一起用', body: '先撤销次卡，再整单免掉' });
     if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再整单免掉' });
     if (typed !== null && !(await confirmWaive(askFor, typed, baseOf(d)))) return;
-    const reason =
-      (
-        await askFor({
-          title: '整单免掉',
-          prompt: `${baseOf(d) < d ? '团购券抵掉的以外全免' : `应收 ${formatYuan(d)} 全免`}，原因是？收款时值班经理当场授权`,
-          options: ['服务补偿', '客诉补偿', '老客', '活动'].map((r) => ({ label: r, value: r })),
-          placeholder: '也可以直接敲原因',
-        })
-      )?.trim() ?? '';
+    const reason = await askWhy(askFor, toast, {
+      title: '整单免掉',
+      prompt: `${baseOf(d) < d ? '团购券抵掉的以外全免' : `应收 ${formatYuan(d)} 全免`}，原因是？收款时值班经理当场授权`,
+      placeholder: '也可以直接敲原因',
+      picks: ['服务补偿', '客诉补偿', '老客', '活动'],
+    });
     if (!reason) return;
-    if (reason.length < 2) return toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
     if (perkCoupon) perks.setPerk(null);
     perks.setWaive({ key: teamKey, reason: reason.slice(0, WAIVE_REASON_MAX) });
     toast({ tone: 'success', title: '整单免掉记下了，还没授权', body: '按 F12 收款时带成一笔「优惠 / 免单」，回车请值班经理当场授权；不免了在账单上撤销' });

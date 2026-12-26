@@ -10,13 +10,16 @@ import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { sharedRead } from '../../lib/shared-read';
 import { idParam, parse } from '../../lib/validate';
 import { CENTRAL_WAREHOUSE_ID, type CoAcceptor } from '@shared/inventory';
 import type { DepartmentMembers } from '@shared/dept-items';
 import { ROLE_LABELS } from '@shared/labels';
+import type { ManageMode } from '@shared/material-categories';
 import type { Duty, Role } from '@shared/permissions';
 import { isPositionKey, positionLabel } from '@shared/positions';
-import { coverFor, loadInventorySettings, setTxTimeouts, todayIn, usageByMaterial, usageSince } from './common';
+import { assertCodeNotFormer, inactiveCategory, type LockedCategory } from './category-write';
+import { coverFor, loadInventorySettings, todayIn, usageByMaterial, usageSince } from './common';
 import { assertChannelKey, ChannelKey } from './purchase-rules';
 import {
   CREDIT_CODE_REQUIRED,
@@ -33,8 +36,10 @@ import {
   SUPPLY_MODES,
 } from '@shared/supplier-profile';
 import { lockSettings } from '../../lib/rule-settings';
-import { canSeePrices, priceGuard } from './price-guard';
+import { priceGuard } from './price-guard';
 import { storeTimeZone } from '../../lib/dates';
+import { withTx } from '../../lib/tx';
+import { onDuplicate } from '../../lib/duplicate';
 
 const MATERIAL_COLUMNS = (db: Db) => db`
   m.id, m.code, m.name, m.category, m.specification, m.inventory_unit, m.decimals, m.purchase_unit,
@@ -46,7 +51,8 @@ const MATERIAL_COLUMNS = (db: Db) => db`
   (m.last_move_id IS NOT NULL) AS has_moves,
   (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves sm WHERE sm.material_id = m.id)) AS any_moves,
   (SELECT created_at FROM stock_moves WHERE id = m.last_move_id) AS last_move_at,
-  m.note, m.is_synthetic`;
+  m.note, m.is_synthetic, m.category_id, m.manage_mode, m.former_codes,
+  coalesce(m.manage_mode, (SELECT mc.manage_mode FROM material_categories mc WHERE mc.id = m.category_id), 'consume') AS effective_mode`;
 
 /**
  * 总仓的日均用量、可用天数与提醒（#22，v0.7.12）：设了提醒天数且近期有用量的按可用天数，否则按固定的低库存提醒数量。
@@ -340,71 +346,103 @@ async function assertDeptWarehouseEmpty(tx: Tx, departmentId: number) {
   if (pending) throw unprocessable('DEPT_DOCS_PENDING', `这个部门的小仓还有待确认的单据 ${pending.docNo}，请先确认或退回再停用`);
 }
 
-export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInputData, extra: { isSynthetic?: boolean; keepRefPrice?: boolean } = {}): Promise<number> {
+/** 归类与管法（docs/DEPT_ASSETS.md 第 3.1 节）：没带的保持原样。category 是已经锁住的小类，null = 不归类 */
+export interface MaterialClassify {
+  category?: LockedCategory | null;
+  manageMode?: ManageMode | null;
+}
+type MaterialData = z.output<typeof MaterialInput>;
+interface SaveExtra {
+  isSynthetic?: boolean;
+  keepRefPrice?: boolean;
+  classify?: MaterialClassify;
+}
+
+export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInputData, extra: SaveExtra = {}): Promise<number> {
   const m = parse(MaterialInput, raw);
   try {
-    if (id === null) {
-      const [row] = await db<{ id: number }[]>`
-        INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
-                               ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
-                               replenish_mode, tracked, active, note, is_synthetic, location, barcode, low_stock_remind_at, expiry_remind_days)
-        VALUES (${m.code}, ${m.name}, ${m.category}, ${m.specification}, ${m.inventoryUnit}, ${m.decimals}, ${m.purchaseUnit},
-                ${m.purchaseFactorMilli}, ${m.refPriceCents}, ${m.defaultSupplierId}, ${m.lowStockMilli}, ${m.coverDays}, ${m.counterUse}, ${m.weighed},
-                ${m.expiryTracked}, ${m.shelfLifeDays}, ${m.replenishMode ?? 'auto'}, ${m.tracked}, ${m.active}, ${m.note}, ${extra.isSynthetic ?? false}, ${m.location ?? ''}, ${m.barcode ?? null}, ${m.lowStockRemindAt ?? null}, ${m.expiryRemindDays ?? null})
-        RETURNING id`;
-      return row!.id;
-    }
-    return await db.begin(async (tx) => {
-      // 锁物料行：与库存收发串行（改成台面日耗品时核对的部门小仓结存不会在核对后又变）
-      // 任何一个仓有流水都算（部门小仓的初始库存、急采也会先于总仓有流水，v0.7.11）
-      const [before] = await tx<{ inventoryUnit: string; decimals: number; hasMoves: boolean; tracked: boolean; counterUse: boolean; replenishMode: string }[]>`
-        SELECT inventory_unit, decimals, (last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves WHERE material_id = ${id})) AS has_moves,
-               tracked, counter_use, replenish_mode
-        FROM materials WHERE id = ${id} FOR UPDATE`;
-      if (!before) throw notFound('物料不存在');
-      // 已有流水的物料不能改库存单位、不能减少小数位，否则会改写历史数量的含义；增加小数位不影响历史（例如改成称重，v0.7.13）
-      if (before.hasMoves && (before.inventoryUnit !== m.inventoryUnit || m.decimals < before.decimals)) {
-        throw unprocessable('UNIT_LOCKED', '该物料已有库存流水，库存单位不能再改、小数位只能增加；包装变化请修改采购单位与换算');
-      }
-      if (before.hasMoves && before.tracked && !m.tracked) {
-        throw unprocessable('TRACKED_LOCKED', '该物料已有库存流水，不能改为候选物料；不再使用请停用');
-      }
-      // 改成台面日耗品（#14，v0.7.13）：之后领到部门即算耗用，部门小仓不留结存，所以各部门小仓要先清零
-      if (m.counterUse && !before.counterUse) {
-        const left = await tx<{ name: string; stockMilli: number }[]>`
-          SELECT d.name, ws.stock_milli FROM warehouse_stock ws JOIN warehouses w ON w.id = ws.warehouse_id JOIN departments d ON d.id = w.department_id
-          WHERE ws.material_id = ${id} AND ws.stock_milli > 0 ORDER BY d.sort_order, d.id LIMIT 6`;
-        if (left.length > 0) {
-          throw unprocessable(
-            'COUNTER_USE_DEPT_STOCK',
-            `${left
-              .slice(0, 5)
-              .map((r) => `${r.name} ${formatQty(r.stockMilli)} ${m.inventoryUnit}`)
-              .join('、')}${left.length > 5 ? ' 等' : ''} 的小仓里还有这个物料，请先在部门小仓登记耗用或退回总仓，再改成台面日耗品`,
-          );
-        }
-      }
-      await tx`
-        UPDATE materials SET code = ${m.code}, name = ${m.name}, category = ${m.category}, specification = ${m.specification},
-               inventory_unit = ${m.inventoryUnit}, decimals = ${m.decimals}, purchase_unit = ${m.purchaseUnit},
-               purchase_factor_milli = ${m.purchaseFactorMilli}, ref_price_cents = ${extra.keepRefPrice ? tx`ref_price_cents` : m.refPriceCents},
-               default_supplier_id = ${m.defaultSupplierId}, low_stock_milli = ${m.lowStockMilli}, cover_days = ${m.coverDays},
-               counter_use = ${m.counterUse}, weighed = ${m.weighed}, expiry_tracked = ${m.expiryTracked}, shelf_life_days = ${m.shelfLifeDays}, tracked = ${m.tracked},
-               replenish_mode = coalesce(${m.replenishMode ?? null}, replenish_mode),
-               -- 补货方式变了就把它的版本号加一（迁移 161）：补货建议页上没等到回音的旧请求晚到时会被拒绝
-               replenish_rev = replenish_rev + ${m.replenishMode !== undefined && before && m.replenishMode !== before.replenishMode ? 1 : 0},
-               active = ${m.active}, note = ${m.note}, location = coalesce(${m.location ?? null}, location),
-               barcode = ${m.barcode === undefined ? tx`barcode` : m.barcode},
-               low_stock_remind_at = ${m.lowStockRemindAt === undefined ? tx`low_stock_remind_at` : m.lowStockRemindAt},
-               expiry_remind_days = ${m.expiryRemindDays === undefined ? tx`expiry_remind_days` : m.expiryRemindDays}, updated_at = now()
-        WHERE id = ${id}`;
-      return id;
-    });
+    return id === null ? await insertMaterial(db, m, extra) : await db.begin(async (tx) => updateMaterial(tx, id, m, extra));
   } catch (error) {
-    if (isUniqueViolation(error, 'materials_code_key')) throw conflict('CODE_EXISTS', '物料编码已存在');
-    if (isUniqueViolation(error, 'materials_barcode_uq')) throw conflict('BARCODE_EXISTS', '这个条形码已经用在别的物料上了');
-    throw error;
+    throw materialError(error);
   }
+}
+
+export function materialError(error: unknown): unknown {
+  if (isUniqueViolation(error, 'materials_code_key')) return conflict('CODE_EXISTS', '物料编码已存在');
+  if (isUniqueViolation(error, 'materials_barcode_uq')) return conflict('BARCODE_EXISTS', '这个条形码已经用在别的物料上了');
+  return error;
+}
+
+export async function insertMaterial(db: Db, m: MaterialData, extra: SaveExtra = {}): Promise<number> {
+  await assertCodeNotFormer(db, m.code, null);
+  const cat = extra.classify?.category ?? null;
+  const [row] = await db<{ id: number }[]>`
+    INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
+                           ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
+                           replenish_mode, tracked, active, note, is_synthetic, location, barcode, low_stock_remind_at, expiry_remind_days, category_id, manage_mode)
+    VALUES (${m.code}, ${m.name}, ${cat?.text ?? m.category}, ${m.specification}, ${m.inventoryUnit}, ${m.decimals}, ${m.purchaseUnit},
+            ${m.purchaseFactorMilli}, ${m.refPriceCents}, ${m.defaultSupplierId}, ${m.lowStockMilli}, ${m.coverDays}, ${m.counterUse}, ${m.weighed},
+            ${m.expiryTracked}, ${m.shelfLifeDays}, ${m.replenishMode ?? 'auto'}, ${m.tracked}, ${m.active}, ${m.note}, ${extra.isSynthetic ?? false}, ${m.location ?? ''}, ${m.barcode ?? null}, ${m.lowStockRemindAt ?? null}, ${m.expiryRemindDays ?? null},
+            ${cat?.id ?? null}, ${extra.classify?.manageMode ?? null})
+    RETURNING id`;
+  return Number(row!.id);
+}
+
+export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra: SaveExtra = {}): Promise<number> {
+  // 锁物料行：与库存收发串行（改成台面日耗品时核对的部门小仓结存不会在核对后又变）
+  // 任何一个仓有流水都算（部门小仓的初始库存、急采也会先于总仓有流水，v0.7.11）
+  const [before] = await tx<
+    { inventoryUnit: string; decimals: number; hasMoves: boolean; tracked: boolean; counterUse: boolean; replenishMode: string; code: string; category: string; categoryId: number | null }[]
+  >`
+    SELECT code, category, category_id, inventory_unit, decimals, (last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves WHERE material_id = ${id})) AS has_moves,
+           tracked, counter_use, replenish_mode
+    FROM materials WHERE id = ${id} FOR UPDATE`;
+  if (!before) throw notFound('物料不存在');
+  // 已有流水的物料不能改库存单位、不能减少小数位，否则会改写历史数量的含义；增加小数位不影响历史（例如改成称重，v0.7.13）
+  if (before.hasMoves && (before.inventoryUnit !== m.inventoryUnit || m.decimals < before.decimals)) {
+    throw unprocessable('UNIT_LOCKED', '该物料已有库存流水，库存单位不能再改、小数位只能增加；包装变化请修改采购单位与换算');
+  }
+  if (before.hasMoves && before.tracked && !m.tracked) {
+    throw unprocessable('TRACKED_LOCKED', '该物料已有库存流水，不能改为候选物料；不再使用请停用');
+  }
+  // 改成台面日耗品（#14，v0.7.13）：之后领到部门即算耗用，部门小仓不留结存，所以各部门小仓要先清零
+  if (m.counterUse && !before.counterUse) {
+    const left = await tx<{ name: string; stockMilli: number }[]>`
+      SELECT d.name, ws.stock_milli FROM warehouse_stock ws JOIN warehouses w ON w.id = ws.warehouse_id JOIN departments d ON d.id = w.department_id
+      WHERE ws.material_id = ${id} AND ws.stock_milli > 0 ORDER BY d.sort_order, d.id LIMIT 6`;
+    if (left.length > 0) {
+      throw unprocessable(
+        'COUNTER_USE_DEPT_STOCK',
+        `${left
+          .slice(0, 5)
+          .map((r) => `${r.name} ${formatQty(r.stockMilli)} ${m.inventoryUnit}`)
+          .join('、')}${left.length > 5 ? ' 等' : ''} 的小仓里还有这个物料，请先在部门小仓登记耗用或退回总仓，再改成台面日耗品`,
+      );
+    }
+  }
+  // 换了编码：旧编码记下来，按旧编码照样搜得到；归了类的，文字分类由小类决定，旧页面带来的那段字不算
+  if (before.code !== m.code) await assertCodeNotFormer(tx, m.code, id);
+  const picked = extra.classify?.category;
+  if (picked && !picked.active && Number(before.categoryId) !== picked.id) throw inactiveCategory(picked);
+  const category = picked ? picked.text : picked === undefined && before.categoryId !== null ? before.category : m.category;
+  await tx`
+    UPDATE materials SET former_codes = CASE WHEN code = ${m.code} THEN former_codes ELSE array_append(array_remove(former_codes, ${m.code}), code) END,
+           category_id = ${picked === undefined ? tx`category_id` : (picked?.id ?? null)},
+           manage_mode = ${extra.classify?.manageMode === undefined ? tx`manage_mode` : extra.classify.manageMode},
+           code = ${m.code}, name = ${m.name}, category = ${category}, specification = ${m.specification},
+           inventory_unit = ${m.inventoryUnit}, decimals = ${m.decimals}, purchase_unit = ${m.purchaseUnit},
+           purchase_factor_milli = ${m.purchaseFactorMilli}, ref_price_cents = ${extra.keepRefPrice ? tx`ref_price_cents` : m.refPriceCents},
+           default_supplier_id = ${m.defaultSupplierId}, low_stock_milli = ${m.lowStockMilli}, cover_days = ${m.coverDays},
+           counter_use = ${m.counterUse}, weighed = ${m.weighed}, expiry_tracked = ${m.expiryTracked}, shelf_life_days = ${m.shelfLifeDays}, tracked = ${m.tracked},
+           replenish_mode = coalesce(${m.replenishMode ?? null}, replenish_mode),
+           -- 补货方式变了就把它的版本号加一（迁移 161）：补货建议页上没等到回音的旧请求晚到时会被拒绝
+           replenish_rev = replenish_rev + ${m.replenishMode !== undefined && before && m.replenishMode !== before.replenishMode ? 1 : 0},
+           active = ${m.active}, note = ${m.note}, location = coalesce(${m.location ?? null}, location),
+           barcode = ${m.barcode === undefined ? tx`barcode` : m.barcode},
+           low_stock_remind_at = ${m.lowStockRemindAt === undefined ? tx`low_stock_remind_at` : m.lowStockRemindAt},
+           expiry_remind_days = ${m.expiryRemindDays === undefined ? tx`expiry_remind_days` : m.expiryRemindDays}, updated_at = now()
+    WHERE id = ${id}`;
+  return id;
 }
 
 export async function saveSupplier(db: Db, id: number | null, raw: SupplierInputData, extra: { isSynthetic?: boolean; today?: string; admission?: 'pending' | 'approved' } = {}): Promise<number> {
@@ -486,6 +524,11 @@ const SettingsInput = z.object({
   monthlyReconGraceDays: z.number().int().min(0, '宽限天数不能为负').max(27, '宽限天数最多 27 天').optional(),
   batchReconGraceDays: z.number().int().min(0, '宽限天数不能为负').max(30, '宽限天数最多 30 天').optional(),
   /** 盘点大差异（v0.7.30，A8）：差异超过账面的百分比（1–50）、差异金额（分，¥1 到 ¥10 万）；不传的保持原样 */
+  assetCountMonths: z
+    .number()
+    .int()
+    .refine((n) => [1, 2, 3, 4, 6, 12].includes(n), '设备和虚拟资产的盘点间隔只能是 1、2、3、4、6、12 个月')
+    .optional(),
   countBigPct: z.number().int('大差异的比例要是整数').min(1, '大差异的比例至少 1%').max(50, '大差异的比例最多 50%').optional(),
   countBigCents: z.number().int().min(100, '大差异的金额至少 ¥1').max(10_000_000, '大差异的金额最多 ¥10 万').optional(),
   /** 库管入库（8.1.9，KR6）：不传的保持原样 */
@@ -581,6 +624,7 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
             batchReconGraceDays: s.batchReconGraceDays ?? before.batchReconGraceDays,
             countBigPct: s.countBigPct ?? before.countBigPct,
             countBigCents: s.countBigCents ?? before.countBigCents,
+            assetCountMonths: s.assetCountMonths ?? before.assetCountMonths,
           },
         ],
       ];
@@ -595,24 +639,12 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
   });
 
   // 单价保密（8.3.14 FR-08）：看不到单价的人，物料的参考价返回为空（priceGuard）；改物料时参考价保持原样，不会被空值盖掉
-  app.get('/api/inventory/materials', { preHandler: guard('inventory.read'), preSerialization: priceGuard }, async (req) =>
-    listMaterials(sql, { includeInactive: all(req.query), timeZone: config.timezone }),
-  );
+  app.get('/api/inventory/materials', { preHandler: guard('inventory.read'), preSerialization: priceGuard }, async (req) => {
+    const includeInactive = all(req.query);
+    return sharedRead(sql, `materials:${includeInactive}`, () => listMaterials(sql, { includeInactive, timeZone: config.timezone }));
+  });
   app.get('/api/inventory/materials/:id', { preHandler: guard('inventory.read'), preSerialization: priceGuard }, async (req) => {
     const { id } = parse(idParam, req.params);
-    return getMaterial(sql, id, config.timezone);
-  });
-  // 审计记校验过的内容（8.1.52 后端评估：不把原样的请求体写进审计，多带的字段丢掉）
-  app.post('/api/inventory/materials', { preHandler: guard('inventory.master'), preSerialization: priceGuard }, async (req, reply) => {
-    const id = await saveMaterial(sql, null, req.body as MaterialInputData);
-    await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'material', targetId: id, detail: parse(MaterialInput, req.body), ip: req.ip });
-    reply.code(201);
-    return getMaterial(sql, id, config.timezone);
-  });
-  app.put('/api/inventory/materials/:id', { preHandler: guard('inventory.master'), preSerialization: priceGuard }, async (req) => {
-    const { id } = parse(idParam, req.params);
-    await saveMaterial(sql, id, req.body as MaterialInputData, { keepRefPrice: !canSeePrices(req.actor) });
-    await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'material', targetId: id, detail: parse(MaterialInput, req.body), ip: req.ip });
     return getMaterial(sql, id, config.timezone);
   });
   // 只改补货方式（迁移 161，docs/ERP_PURCHASING.md 第 5.1 节）：补货建议页上一键「定为按需采购 / 设为常备 / 改回自动识别」。
@@ -625,8 +657,7 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
   app.put('/api/inventory/materials/:id/replenish-mode', { preHandler: guard('inventory.master') }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { mode, expectedRev } = parse(ReplenishModeInput, req.body);
-    await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(sql, async (tx) => {
       const [before] = await tx<{ name: string; replenishMode: (typeof REPLENISH_MODES)[number]; replenishRev: number }[]>`
         SELECT name, replenish_mode, replenish_rev FROM materials WHERE id = ${id} FOR NO KEY UPDATE`;
       if (!before) throw notFound('物料不存在');
@@ -700,32 +731,29 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
   // 选部门主管用的名单（8.0.17，LC1）：在职的员工
   app.get(
     '/api/inventory/department-head-options',
-    { preHandler: guard('inventory.master') },
+    { preHandler: guard('inventory.department') },
     async () => sql<{ id: number; name: string }[]>`SELECT id, display_name AS name FROM staff WHERE active ORDER BY role = 'owner' DESC, display_name, id`,
   );
 
   // 部门：库存之外，费用报销（只有费用职责的员工也要选部门）与需求单也要用
   app.get('/api/inventory/departments', { preHandler: guardAny('inventory.read', 'expense.read', 'request.create', 'request.review') }, async (req) => listDepartments(sql, all(req.query)));
   // 部门成员：员工通讯录在职员工都能看，这里只多出领料小仓，与部门列表同一组权限
-  app.get('/api/inventory/departments/:id/members', { preHandler: guardAny('inventory.read', 'inventory.master') }, async (req) => departmentMembers(sql, parse(idParam, req.params).id));
-  app.post('/api/inventory/departments', { preHandler: guard('inventory.master') }, async (req) => {
+  app.get('/api/inventory/departments/:id/members', { preHandler: guardAny('inventory.read', 'inventory.department') }, async (req) => departmentMembers(sql, parse(idParam, req.params).id));
+  app.post('/api/inventory/departments', { preHandler: guard('inventory.department') }, async (req) => {
     const d = parse(DepartmentInput, req.body);
-    try {
-      await assertHead(sql, d.headId);
-      const [row] = await sql<{ id: number }[]>`
-        INSERT INTO departments (name, active, sort_order, head_id) VALUES (${d.name}, ${d.active}, ${d.sortOrder}, ${d.headId ?? null}) RETURNING id`;
-      await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'department', targetId: row!.id, detail: d, ip: req.ip });
-    } catch (error) {
-      if (isUniqueViolation(error)) throw conflict('NAME_EXISTS', '部门名称已存在');
-      throw error;
-    }
+    await assertHead(sql, d.headId);
+    const [row] = await sql<{ id: number }[]>`
+        INSERT INTO departments (name, active, sort_order, head_id) VALUES (${d.name}, ${d.active}, ${d.sortOrder}, ${d.headId ?? null}) RETURNING id`.catch(
+      onDuplicate(() => conflict('NAME_EXISTS', '部门名称已存在')),
+    );
+    await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'department', targetId: row!.id, detail: d, ip: req.ip });
     return listDepartments(sql, true);
   });
-  app.put('/api/inventory/departments/:id', { preHandler: guard('inventory.master') }, async (req) => {
+  app.put('/api/inventory/departments/:id', { preHandler: guard('inventory.department') }, async (req) => {
     const { id } = parse(idParam, req.params);
     const d = parse(DepartmentInput, req.body);
-    try {
-      await sql.begin(async (tx) => {
+    await sql
+      .begin(async (tx) => {
         // 停用前小仓要清空、没有待确认的单据（v0.7.11）；部门行排他锁与收发时的共享锁串行
         const [cur] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${id} FOR UPDATE`;
         if (!cur) throw notFound('部门不存在');
@@ -733,11 +761,8 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
         await assertHead(tx, d.headId);
         // 主管：没带这一项的保持原样；改主管只锁部门这一行，已经提交的需求单记着当时的主管（新主管也能确认，见 requests.ts）
         await tx`UPDATE departments SET name = ${d.name}, active = ${d.active}, sort_order = ${d.sortOrder}${d.headId === undefined ? tx`` : tx`, head_id = ${d.headId}`} WHERE id = ${id}`;
-      });
-    } catch (error) {
-      if (isUniqueViolation(error)) throw conflict('NAME_EXISTS', '部门名称已存在');
-      throw error;
-    }
+      })
+      .catch(onDuplicate(() => conflict('NAME_EXISTS', '部门名称已存在')));
     await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'department', targetId: id, detail: d, ip: req.ip });
     return listDepartments(sql, true);
   });

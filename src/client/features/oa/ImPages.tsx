@@ -34,16 +34,18 @@ import {
 } from '@shared/oa-im';
 import type { ApprovalPerson } from '@shared/oa-approval';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
 import { storeParts } from '../../lib/storeTime';
 import { cn, formatTime, uuid } from '../../lib/utils';
+import { readLocalJson, writeLocal } from '../../lib/localValue';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Skeleton, Textarea } from '../../components/ui';
 import { uploadFile } from './oaImage';
@@ -323,22 +325,10 @@ type Pending = {
 };
 const pendingKey = (conv: number, staff: number) => `yuzu.im.pending.${staff}.${conv}`;
 function loadPending(conv: number, staff: number): Pending[] {
-  try {
-    return (JSON.parse(localStorage.getItem(pendingKey(conv, staff)) ?? '[]') as Pending[]).map((p) => ({ ...p, failed: true }));
-  } catch {
-    return [];
-  }
+  const list = readLocalJson(pendingKey(conv, staff));
+  return Array.isArray(list) ? (list as Pending[]).map((p) => ({ ...p, failed: true })) : [];
 }
-function savePending(conv: number, staff: number, list: Pending[]): boolean {
-  try {
-    const k = pendingKey(conv, staff);
-    if (list.length) localStorage.setItem(k, JSON.stringify(list));
-    else localStorage.removeItem(k);
-    return (localStorage.getItem(k) ?? '[]') === (list.length ? JSON.stringify(list) : '[]');
-  } catch {
-    return false;
-  }
-}
+const savePending = (conv: number, staff: number, list: Pending[]): boolean => writeLocal(pendingKey(conv, staff), list.length ? JSON.stringify(list) : null);
 
 function ImChatPage({ id }: { id: number }) {
   const qc = useQueryClient();
@@ -363,7 +353,7 @@ function ImChatPage({ id }: { id: number }) {
   const [text, setText] = useState('');
   const [mentions, setMentions] = useState<{ id: number; name: string }[]>([]);
   const [showEmoji, setShowEmoji] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const { busy: uploading, submit } = useSubmit((e) => toast({ tone: 'error', title: '文件没有传上去', body: errorMessage(e) }));
   const [leaving, setLeaving] = useState(false);
   const [settings, setSettings] = useState(false);
   // CH2–CH7：会话的「…」菜单、正在引用的那一条
@@ -543,17 +533,11 @@ function ImChatPage({ id }: { id: number }) {
       setReplying(null);
     }
   };
-  const sendFile = async (file: File, kind: 'image' | 'file') => {
-    setUploading(true);
-    try {
+  const sendFile = (file: File, kind: 'image' | 'file') =>
+    submit(async () => {
       const a = await uploadFile(file);
       queue({ kind: a.isImage && kind === 'image' ? 'image' : 'file', body: '', attachmentId: a.id, fileName: a.fileName, mentions: [], mentionAll: false, replyTo: null });
-    } catch (e) {
-      toast({ tone: 'error', title: '文件没有传上去', body: errorMessage(e) });
-    } finally {
-      setUploading(false);
-    }
-  };
+    });
   const revoke = async (m: ImMessage) => {
     try {
       const r = await api.post<ImMessage>(`/api/oa/im/messages/${m.id}/revoke`, {});
@@ -789,14 +773,9 @@ function ImChatPage({ id }: { id: number }) {
         title="退出群聊"
         description="退出以后看不到这个群的消息，群里会显示你退出了；要回来请群主或管理员再拉你"
         footer={
-          <>
-            <Button variant="secondary" size="lg" onClick={() => setLeaving(false)}>
-              取消
-            </Button>
-            <Button variant="danger" size="lg" loading={leaveBusy} onClick={() => void leave()} data-testid="im-leave-confirm">
-              退出群聊
-            </Button>
-          </>
+          <DialogActions onCancel={() => setLeaving(false)} cancelVariant="secondary" variant="danger" size="lg" loading={leaveBusy} onClick={() => void leave()} data-testid="im-leave-confirm">
+            退出群聊
+          </DialogActions>
         }
       >
         <p className="text-[14px] text-ink-2">确定退出「{d?.title}」吗？</p>
@@ -1036,6 +1015,25 @@ function ChatMenu({
       setBusy('');
     }
   };
+  /** 点两下才办的（清空、删除）：第一下变红问一句，第二下才发 */
+  const twice = (k: 'clear' | 'hide', done: () => void, label: string, sure: string) => (
+    <Button
+      variant={confirm === k ? 'danger' : 'secondary'}
+      loading={busy === k}
+      onClick={() =>
+        confirm === k
+          ? void run(k, async () => {
+              await api.post(`${base}/${k}`, { upTo: at });
+              setConfirm('');
+              done();
+            })
+          : ask(k)
+      }
+      data-testid={`im-menu-${k}`}
+    >
+      {confirm === k ? sure : label}
+    </Button>
+  );
   const close = () => {
     setConfirm('');
     setFound(null);
@@ -1094,38 +1092,8 @@ function ChatMenu({
           </ul>
         )}
         <div className="grid grid-cols-2 gap-2 border-t border-line pt-4">
-          <Button
-            variant={confirm === 'clear' ? 'danger' : 'secondary'}
-            loading={busy === 'clear'}
-            onClick={() =>
-              confirm === 'clear'
-                ? void run('clear', async () => {
-                    await api.post(`${base}/clear`, { upTo: at });
-                    setConfirm('');
-                    onCleared();
-                  })
-                : ask('clear')
-            }
-            data-testid="im-menu-clear"
-          >
-            {confirm === 'clear' ? '确定清空？' : '清空聊天记录'}
-          </Button>
-          <Button
-            variant={confirm === 'hide' ? 'danger' : 'secondary'}
-            loading={busy === 'hide'}
-            onClick={() =>
-              confirm === 'hide'
-                ? void run('hide', async () => {
-                    await api.post(`${base}/hide`, { upTo: at });
-                    setConfirm('');
-                    onHidden();
-                  })
-                : ask('hide')
-            }
-            data-testid="im-menu-hide"
-          >
-            {confirm === 'hide' ? '确定删除？' : '删除聊天'}
-          </Button>
+          {twice('clear', onCleared, '清空聊天记录', '确定清空？')}
+          {twice('hide', onHidden, '删除聊天', '确定删除？')}
         </div>
         {confirm && (
           <p className="text-[12.5px] text-ink-3">

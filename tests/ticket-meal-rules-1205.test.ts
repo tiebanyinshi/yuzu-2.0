@@ -17,7 +17,7 @@ import { setVisitTicket } from '../src/server/modules/frontdesk/tickets';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { createMealEntry, previewMealEntry } from '../src/server/modules/dining-meals';
 import { rulesPresetPlan } from '../src/client/features/admin/ticketRulesPreset';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -26,7 +26,6 @@ let tz: string;
 let tagNo = 0;
 const ticket: Record<string, number> = {};
 const nextTag = () => `N${String(++tagNo).padStart(3, '0')}`;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 
 /** 门店时区里某一天（date）0 点起第几小时几分的那一刻；小时可以超过 24（次日） */
 const clock = (date: string, h: number, m = 0) => new Date(businessDayStart(date, tz, 0).getTime() + (h * 60 + m) * 60_000);

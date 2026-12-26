@@ -3,7 +3,6 @@
 // 事项详情里（ContractPanel）：合同号、版本、「其他」类财法确认归属、变更（只减金额保留原审批；核心变更重新路由）。
 
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { GF_FLAG_LABELS, GF_FLAGS, type GfDocDetail, type GfFlag, type GfMeta } from '@shared/govflow';
 import {
@@ -23,10 +22,11 @@ import type { GfSkuView } from '@shared/govflow-supply';
 import { api, errorMessage } from '../../lib/api';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select, Textarea } from '../../components/ui';
 import { yuanToCents } from './money';
+import { useStartDoc } from './useStartDoc';
 
 const SUBSTANCE_LABELS: Record<keyof ContractSubstance, string> = {
   ownership: '取得物资所有权',
@@ -70,8 +70,6 @@ export function ContractsPanel({ meta }: { meta: GfMeta }) {
 }
 
 function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }) {
-  const navigate = useNavigate();
-  const toast = useToast();
   const [clientKey] = useState(uuid);
   const [type, setType] = useState<ContractType>('purchase');
   const [sub, setSub] = useState(emptySubstance);
@@ -109,29 +107,26 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
   const skuOf = (id: number) => skus.data?.skus.find((k) => k.id === id);
   const lineTotal = lines.reduce((a, l) => a + (skuOf(l.skuId)?.priceCents ?? 0) * (Number(l.qty) || 0), 0);
   const periodBased = PERIOD_BASED.includes(type);
-  const m = useMutation({
-    mutationFn: () =>
-      api.post<{ docId: number }>('/api/gf/contracts', {
-        clientKey,
-        type,
-        title: f.title,
-        counterparty: f.counterparty,
-        departmentId: f.departmentId,
-        performerId: f.performerId,
-        supplierId: supplierId || null,
-        substance: sub,
-        cannotSplitReason: f.cannotSplit,
-        flags,
-        totalExTaxCents: lines.length ? lineTotal : f.total ? yuanToCents(f.total) : null,
-        perPeriodExTaxCents: f.perPeriod ? yuanToCents(f.perPeriod) : null,
-        periods: f.periods ? Number(f.periods) : null,
-        taxInclusiveCents: f.taxIncl ? yuanToCents(f.taxIncl) : null,
-        lines: lines.map((l) => ({ skuId: l.skuId, qty: Number(l.qty), priceCents: skuOf(l.skuId)?.priceCents })),
-        note: f.note,
-      }),
-    onSuccess: (r) => navigate(`/oa/gov/${r.docId}`),
-    onError: (e) => toast({ tone: 'error', title: '没有提交', body: errorMessage(e) }),
-  });
+  const m = useStartDoc('没有提交', () =>
+    api.post<{ docId: number }>('/api/gf/contracts', {
+      clientKey,
+      type,
+      title: f.title,
+      counterparty: f.counterparty,
+      departmentId: f.departmentId,
+      performerId: f.performerId,
+      supplierId: supplierId || null,
+      substance: sub,
+      cannotSplitReason: f.cannotSplit,
+      flags,
+      totalExTaxCents: lines.length ? lineTotal : f.total ? yuanToCents(f.total) : null,
+      perPeriodExTaxCents: f.perPeriod ? yuanToCents(f.perPeriod) : null,
+      periods: f.periods ? Number(f.periods) : null,
+      taxInclusiveCents: f.taxIncl ? yuanToCents(f.taxIncl) : null,
+      lines: lines.map((l) => ({ skuId: l.skuId, qty: Number(l.qty), priceCents: skuOf(l.skuId)?.priceCents })),
+      note: f.note,
+    }),
+  );
   return (
     <Dialog
       open
@@ -169,11 +164,7 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="合同类型" hint={CONTRACT_TYPE_HINTS[type]}>
             <Select value={type} onChange={(e) => setType(e.target.value as ContractType)}>
-              {CONTRACT_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {CONTRACT_TYPE_LABELS[t]}
-                </option>
-              ))}
+              <Options of={CONTRACT_TYPES} label={(t) => CONTRACT_TYPE_LABELS[t]} />
             </Select>
           </Field>
           {cls?.splitAdvice && (
@@ -190,21 +181,13 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
           <Field label="费用承担部门">
             <Select value={f.departmentId} onChange={(e) => setF({ ...f, departmentId: e.target.value ? Number(e.target.value) : '' })}>
               <option value="">请选择</option>
-              {meta.departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
+              <Options of={meta.departments} />
             </Select>
           </Field>
           <Field label="内部履约执行人">
             <Select value={f.performerId} onChange={(e) => setF({ ...f, performerId: e.target.value ? Number(e.target.value) : '' })}>
               <option value="">请选择</option>
-              {meta.staff.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
+              <Options of={meta.staff} />
             </Select>
           </Field>
           <Field label="库内供应商（选了才能免重复准入）">
@@ -216,12 +199,7 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
               }}
             >
               <option value="">不选（库外相对方，要先入库才能签署）</option>
-              {(suppliers.data ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                  {s.changePending ? '（变更审核中，不按库内简化）' : ''}
-                </option>
-              ))}
+              <Options of={suppliers.data} label={(s) => `${s.name}${s.changePending ? '（变更审核中，不按库内简化）' : ''}`} />
             </Select>
           </Field>
           {!lines.length &&
@@ -263,11 +241,7 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
               })}
               <Select value="" onChange={(e) => e.target.value && setLines([...lines, { skuId: Number(e.target.value), qty: '1' }])}>
                 <option value="">加一个有效 SKU</option>
-                {(skus.data?.skus ?? []).map((k) => (
-                  <option key={k.id} value={k.id}>
-                    {k.skuCode} {k.name} ¥{(k.priceCents / 100).toFixed(2)}
-                  </option>
-                ))}
+                <Options of={skus.data?.skus} label={(k) => `${k.skuCode} ${k.name} ¥${(k.priceCents / 100).toFixed(2)}`} />
               </Select>
               {lines.length > 0 && (
                 <p className="text-[13px] text-ink-2">
@@ -345,11 +319,7 @@ export function ContractPanel({ doc, meta, onDone }: { doc: GfDocDetail; meta: G
         <div className="flex gap-2">
           <Select value={confirm} onChange={(e) => setConfirm(e.target.value as ContractType | '')}>
             <option value="">确认归属</option>
-            {CONTRACT_TYPES.filter((t) => t !== 'other').map((t) => (
-              <option key={t} value={t}>
-                {CONTRACT_TYPE_LABELS[t]}
-              </option>
-            ))}
+            <Options of={CONTRACT_TYPES.filter((t) => t !== 'other')} label={(t) => CONTRACT_TYPE_LABELS[t]} />
           </Select>
           <Button size="sm" disabled={!confirm} loading={confirmM.isPending} onClick={() => confirmM.mutate()}>
             确认
@@ -398,14 +368,9 @@ function ChangeDialog({ doc, onClose, onDone }: { doc: GfDocDetail; onClose: () 
       title="合同变更"
       description="只减金额、其他不变的保留原审批；其他核心变更原审批作废、按新内容重新路由"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button loading={m.isPending} disabled={!fields.length || reason.trim().length < 2 || yuanToCents(total) === null} onClick={() => m.mutate()}>
-            提交变更
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} variant="secondary" loading={m.isPending} disabled={!fields.length || reason.trim().length < 2 || yuanToCents(total) === null} onClick={() => m.mutate()}>
+          提交变更
+        </DialogActions>
       }
     >
       <div className="space-y-3">

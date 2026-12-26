@@ -6,11 +6,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '@shared/checkout';
 import { previewPayable } from '@shared/checkout-payable';
 import type { VisitDetail } from '@shared/frontdesk';
-import type { GroupBookingDetail, GroupPackage, GroupPackageOptions, TeamLeavePlan, TeamSplit } from '@shared/group-reception';
+import type { GroupPackage, GroupPackageOptions, TeamLeavePlan } from '@shared/group-reception';
 import { api, setup, type TestContext } from './helpers';
+import { checkoutPreview, frontdeskChecksOk, settlementChecksOk, arriveTeam, teamSplit, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -20,37 +20,29 @@ const DEAL = 10000;
 const ITEM: Record<string, number> = {};
 
 const item = async (name: string, price: number) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '饮品', price });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  ITEM[name] = r.body.items.find((i: { name: string }) => i.name === name).id as number;
+  ITEM[name] = await addItem(ctx, { name, category: '饮品', price });
 };
 const team = async (teamName: string, codes: string[]) => {
-  const b = await api<GroupBookingDetail>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', {
-    clientKey: randomUUID(),
-    businessDate: today,
-    leaderName: '负责人',
-    packageId: pkgId,
-    ticketTypeId: ticket.id,
-    payMode: 'partial_self',
-    teamName,
-    expectedCount: codes.length,
-    minCount: codes.length,
-    dealPriceCents: DEAL,
-  });
-  expect(b.status, JSON.stringify(b.body)).toBe(200);
-  const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: codes.map((tagCode) => ({ tagCode, zone: 'male' })),
-    groupBookingId: b.body.id,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return codes.map((c) => r.body.visits.find((v) => v.tagCode === c)!.id);
+  const { visits } = await arriveTeam(
+    ctx,
+    {
+      businessDate: today,
+      packageId: pkgId,
+      ticketTypeId: ticket.id,
+      payMode: 'partial_self',
+      teamName,
+      expectedCount: codes.length,
+      minCount: codes.length,
+      dealPriceCents: DEAL,
+    },
+    codes,
+  );
+  return codes.map((c) => visits[c]!);
 };
 const post = async (visitId: number, name: string, price: number) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId: ITEM[name], quantity: 1 }], expectedTotal: price });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId: ITEM[name], quantity: 1 }], price);
 };
-const split = async (visitId: number) => (await api<{ split: TeamSplit }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`)).body.split;
+const split = async (visitId: number) => (await teamSplit(ctx, visitId))!;
 const plan = async (ids: number[]) => {
   const r = await api<{ plan: TeamLeavePlan }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/team-leave-plan?ids=${ids.join(',')}`);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -67,19 +59,14 @@ const leave = (p: TeamLeavePlan, amount: number) => {
     payments: [{ method: 'cash', amount, ref: '' }],
   });
 };
-const preview = async (ids: number[]) => {
-  const r = await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body;
-};
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 const prepays = (visitId: number) =>
   ctx.sql<{ amount: number; roundOff: number }[]>`
     SELECT amount::int AS amount, round_off::int AS round_off FROM tag_deposits WHERE visit_id = ${visitId} AND kind = 'current_bill_prepay' AND status = 'held' ORDER BY id`;
 const setRules = async (body: object) => expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', body)).status).toBe(200);
 const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  const st = (await api(ctx.app, ctx.owner, 'GET', `/api/settlements/${today}`)).body;
-  for (const c of st.checks as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
+  await frontdeskChecksOk(ctx);
+  await settlementChecksOk(ctx, today);
 };
 /** 团队最后一起结账：照收银台算的应付（含服务费、抹零）现金收；返回这次应付 */
 const settleAll = async (ids: number[]) => {

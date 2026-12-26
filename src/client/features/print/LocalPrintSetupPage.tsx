@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router';
 import { ArrowLeft, Printer, Tag } from 'lucide-react';
 import { LABEL_PAPER_LIMITS, LABEL_PAPER_PRESETS, labelPaperError, labelPaperText, parseLabelPaper, sameLabelPaper } from '@shared/label-paper';
 import { useSession } from '../../lib/session';
-import { Button, Card, Field, Input, Notice, Segmented, Select } from '../../components/ui';
+import { Button, Card, Field, Input, Notice, Options, Segmented, Select } from '../../components/ui';
 import { localPrintActions, openPrintWindow, useLocalPrint } from './localPrint';
 
 const keyOf = (p: { widthMm: number; heightMm: number }) => `${p.widthMm}x${p.heightMm}`;
@@ -108,11 +108,7 @@ export function LocalPrintSetupPage() {
           <Field label="这台电脑的标签纸" hint="杯贴、测试标签按它排：一张标签一页。没设的照旧按 80mm 小票的宽度连着排（标签机当小票机用）。">
             <Select value={selectValue} onChange={(e) => choose(e.target.value)} data-testid="local-print-label-paper">
               <option value="none">没设（按 80mm 小票的宽度连着排）</option>
-              {LABEL_PAPER_PRESETS.map((p) => (
-                <option key={keyOf(p)} value={keyOf(p)}>
-                  {labelPaperText(p)}
-                </option>
-              ))}
+              <Options of={LABEL_PAPER_PRESETS} value={(p) => keyOf(p)} label={(p) => labelPaperText(p)} />
               <option value="custom">自定义尺寸…</option>
             </Select>
           </Field>

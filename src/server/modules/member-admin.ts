@@ -12,7 +12,6 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf } from '@shared/business-date';
 import type { MemberAccountHistory, MemberMergeDetail, MemberPhoneChange, MemberStatus, MemberStatusEvent, MergeCheck, MergeParty } from '@shared/member-admin';
 import { gradeLabel, type Grade, type Tier } from '@shared/membership';
 import { formatYuan } from '@shared/money';
@@ -23,22 +22,20 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { countCheck } from '../lib/self-check';
+import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { cents, idParam, parse } from '../lib/validate';
 import { expireDueLots, moveLotsForMerge } from './bonus';
 import { erpOpAbandoned } from './erp-ops';
 import { heldCardDeposit } from './member-card-deposits';
 import { applyMergeGrade, loadMembershipRules, previewMergeGrade } from './membership';
-import { loadSettings } from './settings';
+import { businessDay } from './settings';
 import { applyBalance, type LockedMember } from './wallet-core';
+import { ensureLots, mergeWalletLots } from './wallet-lots';
 
 const reasonField = z.string('请填写原因').trim().min(2, '请填写原因（至少 2 个字）').max(200, '原因最多 200 字');
 const clientKeyField = z.uuid('缺少有效的操作编号，请刷新页面后重试');
-
-async function businessDate(db: Db, deps: Deps, at: Date) {
-  const settings = await loadSettings(db);
-  return businessDateOf(at, deps.config.timezone, settings.businessDayStartHour);
-}
 
 // ───────────────────────── 停用 / 启用 ─────────────────────────
 
@@ -68,63 +65,47 @@ async function openTags(db: Db, memberId: number): Promise<string | null> {
 export async function setMemberStatus(deps: Deps, memberId: number, raw: unknown, ctx: OpContext): Promise<{ memberId: number; event: MemberStatusEvent; replayed: boolean }> {
   const input = parse(StatusInput, raw);
   const requestHash = hashRequest({ memberId, status: input.status, reason: input.reason });
-  const replay = async (db: Db) => {
-    const [p] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM member_status_events WHERE client_key = ${input.clientKey}`;
-    if (!p) return null;
-    if (p.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次停用 / 启用，请刷新页面后重新办理');
-    return Number(p.id);
-  };
-  try {
-    const out = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, input.clientKey, 'member_status', erpOpAbandoned);
-      const prior = await replay(tx);
-      if (prior !== null) return { id: prior, replayed: true };
-      const at = ctx.at ?? new Date();
-      const date = await businessDate(tx, deps, at);
-      const [m] = await tx<{ id: number; memberNo: string; name: string; status: MemberStatus; mergedIntoId: number | null }[]>`
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM member_status_events WHERE client_key = ${input.clientKey}`, requestHash, '该操作编号已用于另一次停用 / 启用，请刷新页面后重新办理');
+  const op = { key: input.clientKey, type: 'member_status', find, unique: ['member_status_events_client_key_key'] } as const;
+  const { id, replayed } = await submitOnce(deps.sql, op, async (tx) => {
+    const at = ctx.at ?? new Date();
+    const date = await businessDay(tx, deps.config.timezone, at);
+    const [m] = await tx<{ id: number; memberNo: string; name: string; status: MemberStatus; mergedIntoId: number | null }[]>`
         SELECT id, member_no, name, status, merged_into_id FROM members WHERE id = ${memberId} FOR UPDATE`;
-      if (!m) throw notFound('会员不存在');
-      if (m.mergedIntoId !== null) throw unprocessable('MEMBER_MERGED', '这位会员已合并到另一位会员，不能再停用或启用');
-      if (m.status === input.status) {
-        throw conflict('STATUS_UNCHANGED', input.status === 'frozen' ? '这位会员已经停用了，请刷新后再看' : '这位会员已经启用了，请刷新后再看');
-      }
-      if (input.status === 'frozen') {
-        const tags = await openTags(tx, memberId);
-        if (tags) throw unprocessable('MEMBER_IN_STORE', `这位会员有在店手牌 ${tags}，先结账再停用`);
-      }
-      await tx`UPDATE members SET status = ${input.status}, updated_at = now() WHERE id = ${memberId}`;
-      const [row] = await tx<{ id: number }[]>`
+    if (!m) throw notFound('会员不存在');
+    if (m.mergedIntoId !== null) throw unprocessable('MEMBER_MERGED', '这位会员已合并到另一位会员，不能再停用或启用');
+    if (m.status === input.status) {
+      throw conflict('STATUS_UNCHANGED', input.status === 'frozen' ? '这位会员已经停用了，请刷新后再看' : '这位会员已经启用了，请刷新后再看');
+    }
+    if (input.status === 'frozen') {
+      const tags = await openTags(tx, memberId);
+      if (tags) throw unprocessable('MEMBER_IN_STORE', `这位会员有在店手牌 ${tags}，先结账再停用`);
+    }
+    await tx`UPDATE members SET status = ${input.status}, updated_at = now() WHERE id = ${memberId}`;
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO member_status_events (member_id, from_status, to_status, reason, staff_id, business_date, created_at, client_key, request_hash)
         VALUES (${memberId}, ${m.status}, ${input.status}, ${input.reason}, ${ctx.actor.id}, ${date}, ${at}, ${input.clientKey}, ${requestHash})
         RETURNING id`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'member_status_changed',
-        targetType: 'member',
-        targetId: memberId,
-        detail: {
-          memberNo: m.memberNo,
-          name: m.name,
-          from: m.status,
-          to: input.status,
-          reason: input.reason,
-          summary: `${input.status === 'frozen' ? '停用' : '启用'}会员 ${m.name}（${m.memberNo}）`,
-        },
-        ip: ctx.ip,
-        businessDate: date,
-      });
-      return { id: Number(row!.id), replayed: false };
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'member_status_changed',
+      targetType: 'member',
+      targetId: memberId,
+      detail: {
+        memberNo: m.memberNo,
+        name: m.name,
+        from: m.status,
+        to: input.status,
+        reason: input.reason,
+        summary: `${input.status === 'frozen' ? '停用' : '启用'}会员 ${m.name}（${m.memberNo}）`,
+      },
+      ip: ctx.ip,
+      businessDate: date,
     });
-    return { memberId, event: await getStatusEvent(deps.sql, out.id), replayed: out.replayed };
-  } catch (error) {
-    // 同一编号并发提交：后到的一笔撞上唯一约束，按原来那条返回
-    if (isUniqueViolation(error, 'member_status_events_client_key_key')) {
-      const id = await replay(deps.sql);
-      if (id !== null) return { memberId, event: await getStatusEvent(deps.sql, id), replayed: true };
-    }
-    throw error;
-  }
+    return Number(row!.id);
+  });
+  return { memberId, event: await getStatusEvent(deps.sql, id), replayed };
 }
 
 // ───────────────────────── 合并 ─────────────────────────
@@ -143,11 +124,12 @@ interface MergeMemberRow extends MergeParty {
   mergedIntoId: number | null;
   principalBalance: number;
   bonusBalance: number;
+  walletLotsAt: string | null;
 }
 
 async function mergeRows(db: Db, ids: number[], lock: boolean): Promise<MergeMemberRow[]> {
   const rows = await db<MergeMemberRow[]>`
-    SELECT id, member_no, name, phone, status, merged_into_id, principal_balance, bonus_balance FROM members
+    SELECT id, member_no, name, phone, status, merged_into_id, principal_balance, bonus_balance, wallet_lots_at FROM members
     WHERE id IN ${db(ids)} ORDER BY id ${lock ? db`FOR UPDATE` : db``}`;
   return rows.map((r) => ({ ...r, id: Number(r.id), mergedIntoId: r.mergedIntoId === null ? null : Number(r.mergedIntoId) }));
 }
@@ -169,7 +151,10 @@ async function mergeProblems(db: Db, source: MergeMemberRow, target: MergeMember
     SELECT count(*)::int AS n FROM coupons WHERE member_id = ${source.id} AND status = 'available' AND valid_to >= ${today}::date`;
   if (coupons!.n > 0) out.push(`「${source.name}」还有 ${coupons!.n} 张能用的券：先用掉，或作废后给「${target.name}」补发`);
   const [spent] = await db<{ n: number }[]>`
-    SELECT count(*)::int AS n FROM consumptions WHERE member_id = ${source.id} AND status = 'completed' AND business_date = ${today}`;
+    SELECT (SELECT count(*) FROM consumptions WHERE member_id = ${source.id} AND status = 'completed' AND business_date = ${today})::int
+         -- 团员结账离场时刷的卡（CX103）今天才转到团队的结账单：消费是前几天的，反结账也要退回这张卡
+         + (SELECT count(*) FROM tag_deposits d JOIN consumptions k ON k.id = d.consumption_id
+            WHERE d.member_id = ${source.id} AND d.carried AND d.refund_reversal_id IS NULL AND d.refund_business_date = ${today} AND k.status = 'completed')::int AS n`;
   if (spent!.n > 0) out.push(`「${source.name}」今天有储值消费（可能还要撤销或反结账），明天再合并`);
   // 会员卡押金（8.1.15）：押金记在人名下，不跟着余额转；先退卡退押金再合并
   const held = await heldCardDeposit(db, source.id);
@@ -184,7 +169,7 @@ export async function mergeCheck(deps: Deps, sourceId: number, targetId: number)
   if (sourceId === targetId) throw unprocessable('MERGE_SELF', '不能合并到自己：请选另一位会员');
   return readSnapshot(deps.sql, async (db) => {
     const now = new Date();
-    const today = await businessDate(db, deps, now);
+    const today = await businessDay(db, deps.config.timezone, now);
     const rows = await mergeRows(db, [sourceId, targetId], false);
     const source = rows.find((r) => r.id === sourceId);
     const target = rows.find((r) => r.id === targetId);
@@ -258,7 +243,7 @@ export async function mergeMember(deps: Deps, sourceId: number, raw: unknown, ct
       const prior = await replay(tx);
       if (prior !== null) return { id: prior, replayed: true };
       const at = ctx.at ?? new Date();
-      const date = await businessDate(tx, deps, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       const rows = await mergeRows(tx, [sourceId, input.targetId], true);
       const source = rows.find((r) => r.id === sourceId);
       const target = rows.find((r) => r.id === input.targetId);
@@ -268,7 +253,14 @@ export async function mergeMember(deps: Deps, sourceId: number, raw: unknown, ct
       // 到期没用完的赠金先作废（两位都是，按 id 升序），转的是作废之后的余额
       const locked = new Map<number, LockedMember>();
       for (const r of rows) {
-        locked.set(r.id, await expireDueLots(tx, deps, { id: r.id, name: r.name, principalBalance: r.principalBalance, bonusBalance: r.bonusBalance, status: r.status }, at));
+        locked.set(
+          r.id,
+          await expireDueLots(tx, deps, { id: r.id, name: r.name, principalBalance: r.principalBalance, bonusBalance: r.bonusBalance, status: r.status, walletLotsAt: r.walletLotsAt }, at),
+        );
+      }
+      // 储值按每笔充值分批的：一位分了、另一位还没分（各店营业日切换时间不同时会有），把另一位也分好再搬
+      if ([...locked.values()].some((m) => m.walletLotsAt)) {
+        for (const [id, m] of locked) locked.set(id, await ensureLots(tx, m, at));
       }
       const from = locked.get(sourceId)!;
       const into = locked.get(input.targetId)!;
@@ -314,7 +306,8 @@ export async function mergeMember(deps: Deps, sourceId: number, raw: unknown, ct
           },
         );
       }
-      await moveLotsForMerge(tx, { sourceId, targetId: input.targetId, mergeId, amount: from.bonusBalance, at });
+      const walletLots = await mergeWalletLots(tx, from, into, { mergeId, at });
+      await moveLotsForMerge(tx, { sourceId, targetId: input.targetId, mergeId, amount: from.bonusBalance, at, walletLots });
       // 档阶：目标会员取两位里高的状态
       const grade = await applyMergeGrade(tx, { sourceId, targetId: input.targetId, mergeId, today: date, staffId: ctx.actor.id, reason: input.reason });
       // 来源会员停用、记「合并到」（停用记录指向合并单）
@@ -395,19 +388,13 @@ export async function memberMergeChecks(db: Db): Promise<{ label: string; ok: bo
            count(*) FILTER (WHERE EXISTS (SELECT 1 FROM visits v WHERE v.member_id = m.id AND v.status = 'open'))::int AS in_store
     FROM members m WHERE merged_into_id IS NOT NULL`;
   return [
-    {
-      label: '会员合并：合并单 = 转出 = 转入 = 搬过去的赠金批次',
-      ok: a!.bad === 0,
-      detail: a!.bad ? `${a!.bad} 张合并单的流水、赠金批次或来源会员的状态对不上` : `共 ${a!.n} 张合并单，逐张核对一致`,
-    },
-    {
-      label: '会员合并：被并走的会员余额为 0、不在店',
-      ok: b!.bad === 0 && b!.inStore === 0,
-      detail:
-        b!.bad || b!.inStore
-          ? [b!.bad ? `${b!.bad} 位被并走的会员还有余额` : '', b!.inStore ? `${b!.inStore} 位被并走的会员还有在店手牌` : ''].filter(Boolean).join('；')
-          : `被并走的会员 ${b!.n} 位，余额都是 0、都不在店`,
-    },
+    countCheck('会员合并：合并单 = 转出 = 转入 = 搬过去的赠金批次', a!.bad, `${a!.bad} 张合并单的流水、赠金批次或来源会员的状态对不上`, `共 ${a!.n} 张合并单，逐张核对一致`),
+    countCheck(
+      '会员合并：被并走的会员余额为 0、不在店',
+      b!.bad + b!.inStore,
+      [b!.bad ? `${b!.bad} 位被并走的会员还有余额` : '', b!.inStore ? `${b!.inStore} 位被并走的会员还有在店手牌` : ''].filter(Boolean).join('；'),
+      `被并走的会员 ${b!.n} 位，余额都是 0、都不在店`,
+    ),
   ];
 }
 

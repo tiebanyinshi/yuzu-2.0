@@ -18,6 +18,7 @@ import { todayIn } from '../../lib/dates';
 import { buildDocx } from '../../lib/docx';
 import { badRequest, conflict, notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { replyCreated } from '../../lib/replies';
 import { loadSettings } from '../settings';
 import { getContract } from './ledger';
 
@@ -158,16 +159,12 @@ export function registerContractDocRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.get('/api/erp/contracts/doc-templates/:id', { preHandler: guard('contract.read') }, async (req) => getTemplate(sql, parse(idParam, req.params).id));
   // 正文最多 3 万字、条款最多 30 条 × 2000 字：按 UTF-8 的 JSON 超过全局默认的 64 KB，新建、改版放宽到 1 MB（Codex 审查 58100ca 后补）
-  app.post('/api/erp/contracts/doc-templates', { preHandler: guard('contract.manage'), bodyLimit: 1_000_000 }, async (req, reply) => {
-    const t = await createTemplate(deps, req.body, req.actor, req.ip);
-    reply.code(201);
-    return t;
-  });
-  app.post('/api/erp/contracts/doc-templates/:id/revise', { preHandler: guard('contract.manage'), bodyLimit: 1_000_000 }, async (req, reply) => {
-    const t = await reviseTemplate(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip);
-    reply.code(201);
-    return t;
-  });
+  app.post('/api/erp/contracts/doc-templates', { preHandler: guard('contract.manage'), bodyLimit: 1_000_000 }, async (req, reply) =>
+    replyCreated(reply, await createTemplate(deps, req.body, req.actor, req.ip)),
+  );
+  app.post('/api/erp/contracts/doc-templates/:id/revise', { preHandler: guard('contract.manage'), bodyLimit: 1_000_000 }, async (req, reply) =>
+    replyCreated(reply, await reviseTemplate(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip)),
+  );
   app.post('/api/erp/contracts/doc-templates/:id/retire', { preHandler: guard('contract.manage') }, async (req) => retireTemplate(deps, parse(idParam, req.params).id, req.actor, req.ip));
   app.get('/api/erp/contracts/:id/document', { preHandler: guard('contract.read') }, async (req) => readSnapshot(sql, (tx) => contractDocument(tx, parse(idParam, req.params).id, today())));
   app.get('/api/erp/contracts/:id/document.docx', { preHandler: guard('contract.read') }, async (req, reply) => {

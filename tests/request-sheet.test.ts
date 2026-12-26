@@ -14,7 +14,7 @@ import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx, unzip } from '../src/server/lib/xlsx-read';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
 let boss: string;
@@ -24,7 +24,6 @@ let deptA: number;
 let deptB: number;
 let today: string;
 let mats: { id: number; code: string; name: string; purchaseUnit: string }[];
-const q = (n: number) => Math.round(n * 1000);
 
 const csvOf = (header: readonly string[], rows: (string | number)[][]) => [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
 /** 部门需求表的一行（按 DEPT_SHEET_COLUMNS 的顺序） */
@@ -39,10 +38,7 @@ beforeAll(async () => {
   today = todayIn(ctx.config.timezone);
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
-  const mk = async (name: string) => {
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('客房部');
   deptB = await mk('水吧');
   await createStaff(ctx.sql, { username: 'sheet_a', displayName: '客房申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });

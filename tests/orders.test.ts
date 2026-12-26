@@ -17,6 +17,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { seedBillingDemo } from '../src/server/seed-billing';
 import { seedFrontdeskDemo } from '../src/server/seed-frontdesk';
 import { api, createMember, demoSeedTime, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -40,15 +41,10 @@ const detail = async (id: number, cookie = duty) => {
   return r.body;
 };
 
-const enter = async (tagCode: string, extra: Record<string, unknown> = {}) => {
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male', ...extra }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  return v.body.visits[0].id as number;
-};
+const enter = async (tagCode: string, extra: Record<string, unknown> = {}) => (await checkinTag(ctx, tagCode, extra)).id;
 const post = async (visitId: number, lines: { itemId: number; quantity: number }[]) => {
   const amount = lines.reduce((s, l) => s + l.quantity * prices[l.itemId]!, 0);
-  const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines, expectedTotal: amount });
-  expect(p.status, JSON.stringify(p.body)).toBe(200);
+  await chargeVisit(ctx, visitId, lines, amount);
 };
 const pay = async (visitId: number, payments: (total: number) => Record<string, unknown>[]) => {
   const pre = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
@@ -84,9 +80,7 @@ beforeAll(async () => {
     ['查询按摩', '查询按摩', 19800],
     ['查询炒饭', '查询餐饮', 2800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
     prices[item[name]!] = price;
   }
 

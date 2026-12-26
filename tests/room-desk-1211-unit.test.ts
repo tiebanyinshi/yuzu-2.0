@@ -293,7 +293,7 @@ describe('追加第 2、3 条：按导入的房间价格结房费', () => {
   });
 });
 
-describe('规则的默认值（待确认 RF42、RF43、RF45）与归一', () => {
+describe('规则的默认值（RF42、RF43、RF45）与归一', () => {
   it('旧规则里没有的三项补默认；乱填的纠正', () => {
     const r = normalizeRoomCenterRules({});
     expect(r.vipQueue).toEqual(DEFAULT_ROOM_CENTER_RULES.vipQueue);

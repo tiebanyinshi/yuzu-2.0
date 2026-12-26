@@ -8,6 +8,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Input, Notice, Select } from '../../components/ui';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { StatusBadge } from '../devices/DevicesPage';
+import { optionList } from './formParts';
 
 function item(d: Device) {
   const r = registryOf(d);
@@ -184,11 +185,7 @@ export function DeviceRegister({ devices, onEdit, onChange }: { devices: Device[
           data-testid="device-department-filter"
         >
           <option value="">全部部门</option>
-          {distinct([...entries.map((x) => x.department), dept].filter(Boolean)).map((v) => (
-            <option key={v} value={v}>
-              {v}（{visible.filter((x) => x.department === v).length}）
-            </option>
-          ))}
+          {optionList(distinct([...entries.map((x) => x.department), dept].filter(Boolean)), (v) => [v, `${v}（${visible.filter((x) => x.department === v).length}）`])}
         </Select>
         <Select fullWidth={false} className="min-w-0 max-w-full flex-1 basis-32" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="按设备类别筛选">
           <option value="">全部类别</option>

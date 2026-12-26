@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router';
-import { ArrowRight, Download, Hourglass, PackageOpen, Search, TriangleAlert, X } from 'lucide-react';
+import { Link, useNavigate } from 'react-router';
+import { ArrowRight, Download, Hourglass, PackageOpen, TriangleAlert } from 'lucide-react';
 import {
   CENTRAL_WAREHOUSE_ID,
   INV_DOC_META,
@@ -20,7 +20,7 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, downloadUrl, formatDateTime, relativeTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { Sheet } from '../../components/Overlay';
-import { Badge, Button, IconButton, Notice, Select, Skeleton, Spinner } from '../../components/ui';
+import { Badge, Button, Notice, Select, Skeleton } from '../../components/ui';
 import { DOC_VISUAL, MoveIcon, PackHint, Qty, StockMeter } from './parts';
 import { useInvSettings, useMaterials, useOverview, usePendingReissues, useShelfStock, useStockCard, useWarehouseStock, useWarehouses } from './queries';
 import { useMedia } from './useMedia';
@@ -29,6 +29,9 @@ import { categoryTree, inCategory, validPick, type CategoryPick } from './materi
 import type { StocktakeProgress } from '@shared/cycles';
 import { useStocktakeReminders } from '../cycles/queries';
 import { StocktakeNotice } from '../cycles/StocktakeNotice';
+import { ValueOptions } from './formParts';
+import { SearchBox, useUrlPatch } from './listParts';
+import { SheetClose, waitingSheet } from './sheetParts';
 
 /** 工作台上的快捷入口（顺序即日常频率） */
 const ACTIONS: InvDocType[] = ['receipt', 'issue', 'issue_return', 'direct_use', 'damage', 'count', 'supplier_return', 'opening'];
@@ -36,7 +39,7 @@ const ACTIONS: InvDocType[] = ['receipt', 'issue', 'issue_return', 'direct_use',
 export function StockTab() {
   const can = useCan();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
+  const [params, patch] = useUrlPatch();
   const selectedId = Number(params.get('m')) || null;
   // 两级库存（v0.7.11）：看总仓还是某个部门小仓
   const warehouseId = Number(params.get('wh')) || CENTRAL_WAREHOUSE_ID;
@@ -61,14 +64,7 @@ export function StockTab() {
     const want = shelfParam === NO_SHELF ? '' : shelfParam;
     return new Map(shelfStock.data.filter((r) => r.shelf === want && r.qtyMilli > 0).map((r) => [r.materialId, r.qtyMilli]));
   }, [shelfParam, shelfStock.data]);
-  const chooseShelf = (v: string) => {
-    const next = new URLSearchParams(params);
-    next.delete('shelf');
-    next.delete('noshelf');
-    if (v === NO_SHELF) next.set('noshelf', '1');
-    else if (v) next.set('shelf', v);
-    setParams(next, { replace: true });
-  };
+  const chooseShelf = (v: string) => patch({ noshelf: v === NO_SHELF ? '1' : null, shelf: v === NO_SHELF ? null : v });
   const wide = useMedia('(min-width: 1280px)');
   const session = useSession();
   // 每月盘点提醒（#23，v0.7.13）：总仓给仓库，所有部门小仓给成本核算与负责人
@@ -79,7 +75,7 @@ export function StockTab() {
         ? '/inventory/new/count'
         : null
       : can('deptStock.audit') && session.erpModules.includes('deptStock') && w.departmentId
-        ? `/erp/dept-stock/new/count?dept=${w.departmentId}`
+        ? `/erp/dept-count?dept=${w.departmentId}`
         : null;
 
   const tracked = useMemo(() => (materials.data ?? []).filter((m) => m.tracked), [materials.data]);
@@ -94,27 +90,15 @@ export function StockTab() {
       if (filter === 'empty' && m.hasMoves) return false;
       if (!inCategory(m.category, category)) return false;
       if (shelfQty && !shelfQty.has(m.id)) return false;
-      const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location}`.toLowerCase();
+      const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location} ${m.formerCodes?.join(' ') ?? ''}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
   }, [tracked, q, filter, category, shelfQty]);
   const catRows = category ? tracked.filter((m) => inCategory(m.category, category)) : tracked;
   const noOpening = tracked.filter((m) => !m.hasMoves).length;
 
-  const select = (id: number | null) => {
-    const next = new URLSearchParams(params);
-    if (id) next.set('m', String(id));
-    else next.delete('m');
-    setParams(next, { replace: true });
-  };
-  const chooseWarehouse = (id: number) => {
-    const next = new URLSearchParams(params);
-    if (id === CENTRAL_WAREHOUSE_ID) next.delete('wh');
-    else next.set('wh', String(id));
-    next.delete('shelf');
-    next.delete('noshelf');
-    setParams(next, { replace: true });
-  };
+  const select = (id: number | null) => patch({ m: id ? String(id) : null });
+  const chooseWarehouse = (id: number) => patch({ wh: id === CENTRAL_WAREHOUSE_ID ? null : String(id), shelf: null, noshelf: null });
   const deptRows = useMemo(() => {
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return (deptStock.data ?? []).filter((r) => (!shelfQty || shelfQty.has(r.materialId)) && words.every((w) => `${r.code} ${r.name} ${r.specification} ${r.category}`.toLowerCase().includes(w)));
@@ -132,6 +116,11 @@ export function StockTab() {
     ? [
         { n: reissues.data?.lines.length ?? 0, label: '笔到货待补发', to: '/inventory/dispatch?view=reissue', testId: 'todo-reissue', countFirst: true },
         { n: overview.data.deptReturnsWaiting, label: '张部门退库等收货', to: '/inventory/returns', testId: 'todo-dept-returns', countFirst: true },
+        { n: overview.data.deptInboundsToSign, label: '张部门入库等签字', to: '/inventory/dept-inbound', testId: 'todo-dept-inbounds', countFirst: true },
+        ...(can('inventory.master')
+          ? [{ n: overview.data.deptInboundsMissing, label: '张部门入库等建物料', to: '/inventory/dept-inbound?view=missing', testId: 'todo-dept-inbound-missing', countFirst: true }]
+          : []),
+        ...(can('purchase.manage') ? [{ n: overview.data.priceDiffsPending, label: '张收货单的价格等确认', to: '/purchasing/prices', testId: 'todo-price-diffs', countFirst: true }] : []),
         { n: overview.data.urgentToVerify, label: '急采待仓库验收', to: '/purchasing/urgent?view=verifying' },
         { n: overview.data.unsignedIssues, label: `领料超过 ${ISSUE_SIGN_DUE_DAYS} 天部门没签收`, to: '/inventory/docs?type=issue&unsigned=1' },
         { n: overview.data.urgentToBackfill, label: '急采待补采购单', to: '/purchasing/urgent?view=backfill' },
@@ -257,24 +246,11 @@ export function StockTab() {
             >
               <option value="">全部货架</option>
               {shelfParam && shelfParam !== NO_SHELF && !shelfOptions.includes(shelfParam) && <option value={shelfParam}>{shelfParam}</option>}
-              {shelfOptions.map((x) => (
-                <option key={x} value={x}>
-                  {x}
-                </option>
-              ))}
+              <ValueOptions values={shelfOptions} />
               <option value={NO_SHELF}>未填货架</option>
             </Select>
           )}
-          <div className="relative min-w-[200px] flex-1 md:max-w-xs">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="编码 / 条形码 / 名称 / 规格 / 库位"
-              aria-label="搜索物料"
-              className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
-            />
-          </div>
+          <SearchBox value={q} onChange={setQ} placeholder="编码 / 条形码 / 名称 / 规格 / 库位" label="搜索物料" />
           {!dept && (
             <>
               <FilterChip active={filter === 'all'} onClick={() => setFilter('all')} testId="stock-filter-all">
@@ -496,13 +472,7 @@ function MaterialDetail({ id, warehouseId: initialWarehouse, onClose, closable }
   const [limit, setLimit] = useState(30);
   useEffect(() => setLimit(30), [id, warehouseId]);
 
-  if (card.error) return <Notice tone="error" title={errorMessage(card.error)} className="m-5" />;
-  if (!card.data)
-    return (
-      <div className="flex flex-1 items-center justify-center">
-        <Spinner />
-      </div>
-    );
+  if (card.error || !card.data) return waitingSheet(card);
   const { material: m, moves, pending, balances } = card.data;
   const central = card.data.warehouse.kind === 'central';
   const balance = balances.find((b) => b.warehouseId === card.data.warehouse.id)?.stockMilli ?? 0;
@@ -533,11 +503,7 @@ function MaterialDetail({ id, warehouseId: initialWarehouse, onClose, closable }
               data-testid="stock-card-image"
             />
           )}
-          {closable && (
-            <IconButton label="关闭" onClick={onClose} className="-mt-1 -mr-2">
-              <X className="size-[18px]" />
-            </IconButton>
-          )}
+          {closable && <SheetClose onClose={onClose} className="-mt-1 -mr-2" />}
         </div>
         {balances.length > 1 && (
           <div className="mt-3 flex flex-wrap gap-1.5" role="radiogroup" aria-label="看哪个仓的库存卡">

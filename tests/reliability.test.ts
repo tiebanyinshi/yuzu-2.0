@@ -198,6 +198,12 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
     ['R40', 'e2e/frontline-rooms.spec.ts', "  if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });", true],
     ['R40', 'tests/clockroom.test.ts', '    await api(ctx.app, ctx.owner, \'POST\', `/api/clockroom/technicians/${id}/state`, { action: "sign_in" });', true],
     ['R40', 'src/client/features/clockroom/actions.ts', "  return post(`/api/clockroom/technicians/${id}/state`, { action: 'sign_in' });", false],
+    // 按钟点跳过的用例（#888）：CI 汇总不认跳过；按设备尺寸、按环境跳过的不算
+    ['R40', 'tests/mp-allinpay-recharge.test.ts', "  it.skipIf(nearMidnight)('当天整笔：走撤销，不用等 5 分钟', async () => {", true],
+    ['R40', 'e2e/oa-attendance.spec.ts', "    test.skip(minute < 31, '零点半以前今天还没有已经结束的班');", true],
+    ['R40', 'e2e/item-room-groups.spec.ts', "  test.skip(info.project.name !== '门店电脑', '会改项目分类（做完还原），只在门店电脑尺寸跑一次');", false],
+    ['R40', 'e2e/price-catalog.spec.ts', "  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改价目表，只在门店电脑尺寸执行一次');", false],
+    ['R40', 'tests/blob-store.test.ts', "  it.skipIf(process.getuid?.() === 0)('YUZU_BLOB_DIR 没有写权限：启动报错', async () => {", false],
     // 还没定的经营规则：不认「结果待确认」
     ['R32', 'src/shared/tunables.ts', '  // 待店主确认：超时费按 30 分钟一档', true],
     ['R32', 'src/client/lib/api.ts', '  /** 本机的待确认记录可以删，表单留着 */', false],

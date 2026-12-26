@@ -1,11 +1,12 @@
 // 技师提成「按分钟」（技师项目与提成 12.08，docs/TECH_COMMISSION_1208.md 第 4.1 节）：几个板块（专业 / 资深每分钟单价），
 // 项目按分类整类归板块、个别项目单独归；「按正式表填好」一键带出正式表的三个板块与归法，店里核对后保存。
 
-import { Plus, Trash2 } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { tangqiMinutePreset, unboardedItems, type PerMinuteRules } from '@shared/clockroom';
 import { parseYuan } from '@shared/money';
 import type { ServiceItem } from '@shared/types';
 import { Button, Field, Input, Notice } from '../../components/ui';
+import { AddButton, optionList } from './formParts';
 
 export interface PerMinuteDraft {
   boards: { key: string; name: string; professional: string; premium: string }[];
@@ -50,11 +51,7 @@ export function PerMinuteEditor({ value, onChange, techItems, disabled }: { valu
   const categories = [...new Set(techItems.map((i) => i.category))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
   const parsed = fromMinuteDraft(value);
   const missing = typeof parsed === 'string' ? [] : unboardedItems(parsed, techItems);
-  const boardOptions = value.boards.map((b) => (
-    <option key={b.key} value={b.key}>
-      {b.name || '（未命名）'}
-    </option>
-  ));
+  const boardOptions = optionList(value.boards, (b) => [b.key, b.name || '（未命名）']);
   const setBoard = (i: number, patch: Partial<PerMinuteDraft['boards'][number]>) => onChange({ ...value, boards: value.boards.map((b, j) => (j === i ? { ...b, ...patch } : b)) });
   const removeBoard = (i: number) => {
     const key = value.boards[i]!.key;
@@ -121,16 +118,7 @@ export function PerMinuteEditor({ value, onChange, techItems, disabled }: { valu
               )}
             </div>
           ))}
-          {!disabled && (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Plus className="size-4" />}
-              onClick={() => onChange({ ...value, boards: [...value.boards, { key: nextKey(value.boards), name: '', professional: '', premium: '' }] })}
-            >
-              加一个板块
-            </Button>
-          )}
+          {!disabled && <AddButton label="加一个板块" onClick={() => onChange({ ...value, boards: [...value.boards, { key: nextKey(value.boards), name: '', professional: '', premium: '' }] })} />}
         </div>
       </Field>
       <Field label="项目分类归哪个板块" hint="整类归；下面可以给个别项目单独归">
@@ -198,13 +186,10 @@ export function PerMinuteEditor({ value, onChange, techItems, disabled }: { valu
               }}
             >
               <option value="">选一个项目单独归…</option>
-              {techItems
-                .filter((i) => !value.items.some((x) => x.itemId === i.id))
-                .map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name}（{i.category}）
-                  </option>
-                ))}
+              {optionList(
+                techItems.filter((i) => !value.items.some((x) => x.itemId === i.id)),
+                (i) => [i.id, `${i.name}（${i.category}）`],
+              )}
             </select>
           )}
         </div>

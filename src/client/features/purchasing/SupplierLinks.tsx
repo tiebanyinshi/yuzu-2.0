@@ -10,7 +10,7 @@ import { Link2, Send } from 'lucide-react';
 import type { PurchaseOrder } from '@shared/purchasing';
 import { formatQty } from '@shared/quantity';
 import { SUPPLIER_LINK_LABELS, type DeliveryNotice, type PoSupplierPortal, type SupplierLinkKind, type SupplierLinkState } from '@shared/supplier-portal';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -18,6 +18,8 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, Select } from '../../components/ui';
 import { useSuppliers } from '../inventory/queries';
 import { pk } from './queries';
+import { RowOptions } from '../inventory/formParts';
+import { useRun } from '../inventory/useRun';
 
 const linksKey = (what: 'event' | 'po', id: number) => [...pk.all, 'supplier-links', what, id] as const;
 
@@ -85,33 +87,20 @@ function LinkList({ links, onVoid, busy }: { links: SupplierLinkState[]; onVoid:
 
 function useLinkActions(key: readonly unknown[]) {
   const qc = useQueryClient();
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const { run, busy } = useRun({ toastErrors: true });
   const [url, setUrl] = useState<string | null>(null);
-  const create = async (path: string, body: unknown) => {
-    setBusy(true);
-    try {
+  const create = (path: string, body: unknown) =>
+    run(async () => {
       const r = await api.post<{ token: string }>(path, body);
       setUrl(`${window.location.origin}/s/${r.token}`);
       await qc.invalidateQueries({ queryKey: key });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-  const revoke = async (id: number) => {
-    setBusy(true);
-    try {
+    });
+  const revoke = (id: number) =>
+    run(async () => {
       await api.post(`/api/purchase-supplier-links/${id}/void`, {});
       setUrl(null);
       await qc.invalidateQueries({ queryKey: key });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return { busy, url, setUrl, create, revoke };
 }
 
@@ -145,11 +134,7 @@ export function SourcingSupplierLinks({ eventId, open }: { eventId: number; open
             data-testid="supplier-link-supplier"
           >
             <option value="">选供应商</option>
-            {(suppliers.data ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+            <RowOptions rows={suppliers.data} />
           </Select>
           <Button
             size="sm"

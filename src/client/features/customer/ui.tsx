@@ -2,6 +2,9 @@ import type { ReactNode } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { Money } from '../../components/Money';
 import { Button, Notice, Skeleton } from '../../components/ui';
+import type { CustomerMember } from '@shared/customer';
+import { maskPhone } from '@shared/labels';
+import type { OpenRecord } from './types';
 import { formatDate, formatDateTime, formatTime } from '../../lib/utils';
 
 export const monthName = (value: string) => {
@@ -104,4 +107,45 @@ export function SyncedAt({ receivedAt }: { receivedAt: string }) {
       {formatTime(receivedAt)} 更新 · 自动同步
     </span>
   ) : null;
+}
+/** 清单上方的一格合计金额 */
+export function AmountFigure({ label, value, note }: { label: string; value: number | null | undefined; note?: ReactNode }) {
+  return (
+    <div className="customer-metric">
+      <span>{label}</span>
+      <strong>
+        <Amount value={value} />
+      </strong>
+      {note && <small>{note}</small>}
+    </div>
+  );
+}
+/** 会员名单里的几格：姓名（点开档案）与会员号、实时档阶、查看档案 */
+export function MemberCell({ member, onRecord }: { member: CustomerMember; onRecord: OpenRecord }) {
+  return (
+    <>
+      <button type="button" className="customer-text-button" onClick={() => onRecord('member', member.id)}>
+        {member.name}
+      </button>
+      <small>
+        {member.memberNo} · {maskPhone(member.phone)}
+      </small>
+    </>
+  );
+}
+export function GradeCell({ member }: { member: CustomerMember }) {
+  return (
+    <>
+      {member.gradeLabel}
+      {member.status !== 'active' && <small>已停用</small>}
+    </>
+  );
+}
+export function ProfileButton({ member, onRecord }: { member: CustomerMember; onRecord: OpenRecord }) {
+  return (
+    <Button size="sm" variant="ghost" onClick={() => onRecord('member', member.id)}>
+      查看档案
+      <ArrowRight size={13} />
+    </Button>
+  );
 }

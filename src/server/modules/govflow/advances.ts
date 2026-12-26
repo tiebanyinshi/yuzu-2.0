@@ -6,17 +6,19 @@ import { z } from 'zod';
 import type { GfNode, GfRole } from '@shared/govflow';
 import { ADVANCE_LABELS, type AdvanceBoard, type AdvanceEvent, type AdvanceRow, type AdvanceAction } from '@shared/govflow-advances';
 import { guard } from '../../auth/guard';
-import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../../db';
+import { readSnapshot, type Db, type Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
 import { withTx } from '../../lib/tx';
 import { dateSchema, parse, positiveCents } from '../../lib/validate';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { onDuplicate } from '../../lib/duplicate';
+import { docByKey } from './doc-key';
 import { advanceEntity, assertNotOffsetInvoice, assertLoanAvailable, loanFacts, lockBorrower, lockEmployeeForFunds, lockPettyDepartment } from '../advance-controls';
-import { erpOpAbandoned } from '../erp-ops';
 import { notify, NOT_EMPLOYEE_ROLES } from '../oa';
 import { pettyBalances, pettyOccupied } from '../petty-uses';
 import { assertExecutionAuthority, docScope, gfToday, insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
@@ -34,7 +36,8 @@ const Operation = z.discriminatedUnion('kind', [
   z.strictObject({ ...eventFields, kind: z.literal('handover'), departmentId: id, version: id, successorId: id, balanceCents: z.number().int() }),
 ]);
 type OperationInput = z.infer<typeof Operation>;
-const mismatch = () => conflict('IDEMPOTENCY_CONFLICT', '操作编号已用于其他请求，请核对原单');
+const KEY_MISMATCH = '操作编号已用于其他请求，请核对原单';
+const mismatch = () => conflict('IDEMPOTENCY_CONFLICT', KEY_MISMATCH);
 const scopeError = () => conflict('GF_ACCOUNT_SCOPE', '门店或经营主体与原单不一致，请切回原门店');
 const stale = () => conflict('VERSION_CONFLICT', '保管人或余额已变化，请刷新后重新核对交接金额');
 
@@ -158,11 +161,8 @@ async function apply(deps: Deps, actor: Actor, input: z.infer<typeof Application
   const requestHash = hashRequest(input);
   return withTx(deps.sql, async (tx) => {
     await lockOpKey(tx, input.clientKey);
-    const [existing] = await tx`SELECT id,created_by,request_hash FROM gf_docs WHERE client_key=${input.clientKey}`;
-    if (existing) {
-      if (existing.createdBy !== actor.id || existing.requestHash !== requestHash) throw mismatch();
-      return { docId: Number(existing.id), replayed: true };
-    }
+    const existing = await docByKey(tx, { clientKey: input.clientKey, actorId: actor.id, requestHash, mismatch: KEY_MISMATCH });
+    if (existing) return { docId: existing, replayed: true };
     const entityId = await advanceEntity(tx);
     const employee = await lockEmployeeForFunds(tx, actor.id);
     if (employee.departmentId !== input.departmentId) throw forbidden('请从本人所属部门发起申请');
@@ -248,15 +248,10 @@ const emptyLoan: LoanState = { issued: false, balanceCents: 0, lastSettled: null
 
 async function operate(deps: Deps, actor: Actor, input: OperationInput, ip?: string) {
   if (input.storeId !== currentStoreId()) throw scopeError();
-  const requestHash = hashRequest(input);
+  const op = { key: input.clientKey, type: 'gf_advance', requestHash: hashRequest(input), staffId: actor.id } as const;
   return withTx(deps.sql, async (tx) => {
-    await lockOpKey(tx, input.clientKey);
-    const [old] = await tx`SELECT staff_id,op_type,ref_id,request_hash FROM idempotency_keys WHERE key=${input.clientKey}`;
-    if (old) {
-      if (old.opType !== 'gf_advance' || old.staffId !== actor.id || old.requestHash !== requestHash) throw mismatch();
-      return { id: Number(old.refId), replayed: true };
-    }
-    await assertNotFenced(tx, input.clientKey, 'gf_advance', erpOpAbandoned);
+    const done = await claimOp(tx, op, { mismatch: KEY_MISMATCH, sameStaff: true });
+    if (done !== null) return { id: done, replayed: true };
     const entityId = await advanceEntity(tx);
     let eventId: number;
     if (input.kind === 'handover') {
@@ -301,8 +296,7 @@ async function operate(deps: Deps, actor: Actor, input: OperationInput, ip?: str
         );
       }
     }
-    await tx`INSERT INTO idempotency_keys(key,op_type,request_hash,ref_id,staff_id)
-      VALUES(${input.clientKey},'gf_advance',${requestHash},${eventId},${actor.id})`;
+    await saveErpOp(tx, op, eventId);
     return { id: eventId, replayed: false };
   });
 }
@@ -481,12 +475,7 @@ export function registerAdvanceRoutes(app: FastifyInstance, deps: Deps) {
   };
   app.get('/api/gf/advances', { preHandler: staffOnly }, async (req) => readSnapshot(deps.sql, (tx) => board(tx, req.actor)));
   app.post('/api/gf/advances', { preHandler: staffOnly }, async (req) => {
-    try {
-      return await apply(deps, req.actor, parse(Application, req.body), req.ip);
-    } catch (error) {
-      if (isUniqueViolation(error, 'gf_docs_client_key_key')) throw mismatch();
-      throw error;
-    }
+    return apply(deps, req.actor, parse(Application, req.body), req.ip).catch(onDuplicate({ gf_docs_client_key_key: () => mismatch() }));
   });
   app.post('/api/gf/advances/operations', { preHandler: staffOnly }, async (req) => operate(deps, req.actor, parse(Operation, req.body), req.ip));
 }

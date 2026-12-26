@@ -10,22 +10,17 @@ import { createStaff } from '../src/server/modules/staff';
 import { loadSettings } from '../src/server/modules/settings';
 import { businessDayStart } from '../src/shared/business-date';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
 let today: string;
 let tagNo = 0;
 
-const enter = async (cookie = ctx.clerk, body: Record<string, unknown> = {}) => {
-  tagNo += 1;
-  const r = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `Q${String(tagNo).padStart(3, '0')}`, zone: 'male' }], ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async (cookie = ctx.clerk, body: Record<string, unknown> = {}) => (await checkinTag(ctx, seqTag('Q', ++tagNo), {}, { cookie, body })).id;
 const total = async (id: number, at?: Date, cookie = ctx.clerk) =>
   (await api(ctx.app, cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${id}${at ? `&at=${encodeURIComponent(at.toISOString())}` : ''}`)).body.totalAmount as number;
-const checkout = (id: number, expectedTotal: number, payments: unknown[], body: Record<string, unknown> = {}, cookie = ctx.clerk) =>
-  api(ctx.app, cookie, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [id], expectedTotal, payments, ...body });
+const checkout = (id: number, expectedTotal: number, payments: unknown[], body: Record<string, unknown> = {}, cookie = ctx.clerk) => postCheckout(ctx, [id], expectedTotal, payments, body, cookie);
 const scan = (tail: string, amountCents: number) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/pay/terminal', {
     clientKey: randomUUID(),

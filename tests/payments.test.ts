@@ -22,7 +22,7 @@ import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { LEGAL_ITEM_KEYS, type ContractDetail, type PaymentTerm } from '../src/shared/contracts';
 import { addMonths, DEFAULT_PAYMENT_RULES, stageAmounts, threeWayToleranceText, withinTolerance, type ContractPaymentPlan, type PaymentRequestDetail, type WarrantyRow } from '../src/shared/payments';
 import { shiftDate } from '../src/shared/labels';
-import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q, ok as expectOk } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -37,7 +37,6 @@ let dept: string; // 部门账号
 let supplierId: number;
 let matId: number;
 
-const q = (n: number) => Math.round(n * 1000);
 const allPass = () => LEGAL_ITEM_KEYS.map((key) => ({ key, verdict: 'pass', note: '' }));
 const terms = (prepay: number, delivery: number, acceptance: number, warranty: number): PaymentTerm[] => [
   { stage: 'prepay', percentBp: prepay * 100, condition: '签订后 7 天内' },
@@ -48,11 +47,7 @@ const terms = (prepay: number, delivery: number, acceptance: number, warranty: n
 const approveAt = (cookie: string, requestId: number, level: number, extra: Record<string, unknown> = {}) =>
   api(ctx.app, cookie, 'POST', `/api/approvals/${requestId}/approve`, { level, comment: '', ...extra });
 
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 201): Promise<T> {
-  const r = await res;
-  if (r.status !== status) throw new Error(`${r.status} ${JSON.stringify(r.body)}`);
-  return r.body as T;
-}
+const ok = <T = any>(res: Promise<{ status: number; body: any }>, status = 201) => expectOk<T>(res, status);
 
 /** 起草、审查（财务 → 法务 → 负责人）、签署一份合同 */
 async function signedContract(

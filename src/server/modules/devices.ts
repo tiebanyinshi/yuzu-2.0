@@ -23,6 +23,7 @@ import {
   DEVICE_STATUSES,
   isDeviceErrorCode,
   isDocJobKind,
+  macOf,
   NETWORK_CONNECTIONS,
   OFFLINE_AFTER_MS,
   plannedQuoteDevices,
@@ -46,6 +47,7 @@ import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
+import { replayOnClash } from '../lib/op-keys';
 import { idParam, parse } from '../lib/validate';
 import { buildTestLabel, buildTestPage } from '../devices/escpos';
 import { finishSlip } from '../devices/slips';
@@ -190,6 +192,12 @@ const DeviceFields = z.object({
     .object({
       touchill: z.boolean().optional(),
       paperWidth: z.union([z.literal(58), z.literal(80)]).optional(),
+      mac: z
+        .string()
+        .trim()
+        .max(40)
+        .refine((v) => v === '' || macOf(v) !== null, 'MAC 地址要 12 位十六进制，如 AA-BB-CC-DD-EE-01')
+        .optional(),
       labelLanguage: z.enum(['tspl', 'escpos']).optional(),
       labelWidthMm: z.number().int().min(10).max(120).optional(),
       labelHeightMm: z.number().int().min(10).max(200).optional(),
@@ -235,15 +243,18 @@ async function normalizeFields(db: Db, f: Fields, before: Device | null) {
     if (h.id === before?.id) throw badRequest('不能挂在自己下面', { field: 'hostDeviceCode' });
     hostDeviceId = h.id;
   }
+  // 网卡 MAC（出单机配置表，#874）：旧页面不带这一项的不动，传空串是清掉
+  const mac = f.options.mac === undefined ? before?.options.mac : f.options.mac === '' ? undefined : macOf(f.options.mac)!;
   const options: DeviceOptions =
     f.kind === 'printer'
-      ? { ...(f.options.touchill ? { touchill: true } : {}), paperWidth: f.options.paperWidth ?? 80 }
+      ? { ...(f.options.touchill ? { touchill: true } : {}), paperWidth: f.options.paperWidth ?? 80, ...(mac ? { mac } : {}) }
       : f.kind === 'label_printer'
         ? {
             ...(f.options.touchill ? { touchill: true } : {}),
             labelLanguage: f.options.labelLanguage ?? 'tspl',
             labelWidthMm: f.options.labelWidthMm ?? 40,
             labelHeightMm: f.options.labelHeightMm ?? 30,
+            ...(mac ? { mac } : {}),
           }
         : {};
   return { host, port, bridgeKey, hostDeviceId, options: registry ? { ...options, registry } : options };
@@ -272,11 +283,8 @@ export async function createDevice(deps: Deps, raw: unknown, ctx: OpContext): Pr
     if (p.code !== input.code || p.kind !== input.kind) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于登记另一台设备，请刷新页面后重新填写');
     return Number(p.id);
   };
-  const prior = await replay(deps.sql);
-  if (prior !== null) return getDevice(deps.sql, prior);
-  let id: number;
-  try {
-    id = await deps.sql.begin(async (tx) => {
+  const create = () =>
+    deps.sql.begin(async (tx) => {
       // 与「确认作废」串行：已作废的编号整笔拒绝；同一编号的两次提交排队，后到的返回先到的那台
       await assertNotFenced(tx, input.clientKey, 'device_create', erpOpAbandoned);
       const again = await replay(tx);
@@ -292,14 +300,11 @@ export async function createDevice(deps: Deps, raw: unknown, ctx: OpContext): Pr
       await writeAudit(tx, { staffId: ctx.actor.id, action: 'device_created', targetType: 'device', targetId: row!.id, detail: { created }, ip: ctx.ip });
       return Number(row!.id);
     });
-  } catch (error) {
-    const c = uniqueToConflict(error);
-    if (isUniqueViolation(error, 'devices_client_key_key')) {
-      const again = await replay(deps.sql);
-      if (again !== null) return getDevice(deps.sql, again);
-    }
-    throw c ?? error;
-  }
+  const id =
+    (await replay(deps.sql)) ??
+    (await replayOnClash(create(), ['devices_client_key_key'], () => replay(deps.sql)).catch((error) => {
+      throw uniqueToConflict(error) ?? error;
+    }));
   return getDevice(deps.sql, id);
 }
 
@@ -312,6 +317,65 @@ async function lockDevice(tx: Tx, id: number) {
 
 const versionConflict = () => conflict('VERSION_CONFLICT', '这台设备刚被别人改过，请刷新后再改');
 
+/**
+ * 把一台已登记的设备改成新的设置：写设备、把排着还没发的打印任务记失败、记审计。后台逐台修改与出单机配置表导入共用这一份，
+ * 免得两边写成不一样。调用方在同一个事务里先锁住这一行、核对过版本，before 是锁住以后读的。after 原样进审计。
+ */
+export async function saveDeviceChange(
+  tx: Tx,
+  before: Device,
+  input: Pick<Fields, 'name' | 'brand' | 'model' | 'area' | 'connection' | 'note'>,
+  n: Awaited<ReturnType<typeof normalizeFields>>,
+  after: unknown,
+  ctx: OpContext,
+) {
+  // 接法、地址、所属终端变了：状态回到「未知」，等下一次心跳或上报
+  const moved = before.connection !== input.connection || before.host !== n.host || before.port !== n.port || before.hostDeviceId !== n.hostDeviceId || before.bridgeKey !== n.bridgeKey;
+  await tx`
+    UPDATE devices SET name = ${input.name}, brand = ${input.brand}, model = ${input.model}, area = ${input.area}, connection = ${input.connection},
+           host = ${n.host}, port = ${n.port}, host_device_id = ${n.hostDeviceId}, bridge_key = ${n.bridgeKey}, options = ${tx.json(n.options as never)},
+           note = ${input.note}, version = version + 1, updated_at = now(),
+           status = CASE WHEN ${moved} THEN 'unknown' ELSE status END,
+           status_code = CASE WHEN ${moved} THEN NULL ELSE status_code END,
+           status_changed_at = CASE WHEN ${moved} THEN now() ELSE status_changed_at END
+    WHERE id = ${before.id}`;
+  // 只改归属信息（与只登记、不参与连接的 MAC）不打断排队。连接或打印设置变更后，旧任务不能按新设置改投。
+  const printingChanged =
+    before.options.paperWidth !== n.options.paperWidth ||
+    before.options.labelLanguage !== n.options.labelLanguage ||
+    before.options.labelWidthMm !== n.options.labelWidthMm ||
+    before.options.labelHeightMm !== n.options.labelHeightMm ||
+    !!before.options.touchill !== !!n.options.touchill;
+  if (moved || printingChanged)
+    await tx`
+    UPDATE device_jobs SET status = 'failed', error_code = 'DEVICE_CHANGED', error_message = '设备设置改了，这张排着还没发，没有按新设置发送，请重新提交', finished_at = now()
+    WHERE device_id = ${before.id} AND status IN ('queued', 'waiting')`;
+  await writeAudit(tx, {
+    staffId: ctx.actor.id,
+    action: 'device_updated',
+    targetType: 'device',
+    targetId: before.id,
+    detail: {
+      code: before.code,
+      before: {
+        registry: registryOf(before),
+        brand: before.brand,
+        model: before.model,
+        name: before.name,
+        area: before.area,
+        connection: before.connection,
+        host: before.host,
+        port: before.port,
+        hostDeviceCode: before.hostDeviceCode,
+        bridgeKey: before.bridgeKey,
+        note: before.note,
+      },
+      after,
+    },
+    ip: ctx.ip,
+  });
+}
+
 export async function updateDevice(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<Device> {
   const input = parse(UpdateInput, raw);
   try {
@@ -323,52 +387,8 @@ export async function updateDevice(deps: Deps, id: number, raw: unknown, ctx: Op
       const before = await getDevice(tx, id);
       if (before.options.archived) throw conflict('DEVICE_REMOVED', '设备已删除，请先恢复');
       const n = await normalizeFields(tx, input, before);
-      // 接法、地址、所属终端变了：状态回到「未知」，等下一次心跳或上报
-      const moved = before.connection !== input.connection || before.host !== n.host || before.port !== n.port || before.hostDeviceId !== n.hostDeviceId || before.bridgeKey !== n.bridgeKey;
-      await tx`
-        UPDATE devices SET name = ${input.name}, brand = ${input.brand}, model = ${input.model}, area = ${input.area}, connection = ${input.connection},
-               host = ${n.host}, port = ${n.port}, host_device_id = ${n.hostDeviceId}, bridge_key = ${n.bridgeKey}, options = ${tx.json(n.options as never)},
-               note = ${input.note}, version = version + 1, updated_at = now(),
-               status = CASE WHEN ${moved} THEN 'unknown' ELSE status END,
-               status_code = CASE WHEN ${moved} THEN NULL ELSE status_code END,
-               status_changed_at = CASE WHEN ${moved} THEN now() ELSE status_changed_at END
-        WHERE id = ${id}`;
-      // 只改归属信息不打断排队。连接或打印设置变更后，旧任务不能按新设置改投。
-      const printingChanged =
-        before.options.paperWidth !== n.options.paperWidth ||
-        before.options.labelLanguage !== n.options.labelLanguage ||
-        before.options.labelWidthMm !== n.options.labelWidthMm ||
-        before.options.labelHeightMm !== n.options.labelHeightMm ||
-        !!before.options.touchill !== !!n.options.touchill;
-      if (moved || printingChanged)
-        await tx`
-        UPDATE device_jobs SET status = 'failed', error_code = 'DEVICE_CHANGED', error_message = '设备设置改了，这张排着还没发，没有按新设置发送，请重新提交', finished_at = now()
-        WHERE device_id = ${id} AND status IN ('queued', 'waiting')`;
       const { expectedVersion: _v, ...after } = input;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'device_updated',
-        targetType: 'device',
-        targetId: id,
-        detail: {
-          code: cur.code,
-          before: {
-            registry: registryOf(before),
-            brand: before.brand,
-            model: before.model,
-            name: before.name,
-            area: before.area,
-            connection: before.connection,
-            host: before.host,
-            port: before.port,
-            hostDeviceCode: before.hostDeviceCode,
-            bridgeKey: before.bridgeKey,
-            note: before.note,
-          },
-          after,
-        },
-        ip: ctx.ip,
-      });
+      await saveDeviceChange(tx, before, input, n, after, ctx);
     });
   } catch (error) {
     throw uniqueToConflict(error) ?? error;
@@ -851,13 +871,39 @@ async function assertNetworkPrint(db: Db) {
   }
 }
 
+type CreatedJob = { id: number; queued: boolean };
+
+/**
+ * 登记一个打印任务：同一编号办过的返回原来那个（不看打印方式、不再入队）；没办过的先核对打印方式，在事务里取编号锁、
+ * 核对没有被作废，再由 create 写任务；登记好读回并交给发送队列
+ */
+async function submitJob(
+  deps: Deps,
+  op: { key: string; type: 'doc_print' | 'device_job'; deviceId: number; find: (db: Db) => Promise<number | null> },
+  create: (tx: Tx) => Promise<CreatedJob>,
+  log?: (msg: string, err: unknown) => void,
+): Promise<DeviceJob> {
+  const prior = await op.find(deps.sql);
+  if (prior !== null) return getJob(deps.sql, prior);
+  await assertNetworkPrint(deps.sql);
+  const again = async (db: Db): Promise<CreatedJob | null> => {
+    const id = await op.find(db);
+    return id === null ? null : { id, queued: false };
+  };
+  const run = deps.sql.begin(async (tx) => {
+    await assertNotFenced(tx, op.key, op.type, erpOpAbandoned);
+    return (await again(tx)) ?? create(tx);
+  });
+  return readThenEnqueue(deps, await replayOnClash(run, ['device_jobs_client_key_key'], () => again(deps.sql)), op.deviceId, log);
+}
+
 export async function createDocJob(
   deps: Deps,
   input: { clientKey: string; deviceId: number; kind: DeviceJobKind; docRef: string; docLabel: string; payload: Buffer },
   ctx: OpContext,
   log?: (msg: string, err: unknown) => void,
 ): Promise<DeviceJob> {
-  const replay = async (db: Db) => {
+  const find = async (db: Db) => {
     const [p] = await db<{ id: number; deviceId: number; kind: string; docRef: string | null }[]>`SELECT id, device_id, kind, doc_ref FROM device_jobs WHERE client_key = ${input.clientKey}`;
     if (!p) return null;
     if (Number(p.deviceId) !== input.deviceId || p.kind !== input.kind || p.docRef !== input.docRef) {
@@ -865,56 +911,41 @@ export async function createDocJob(
     }
     return Number(p.id);
   };
-  const prior = await replay(deps.sql);
-  if (prior !== null) return getJob(deps.sql, prior);
-  await assertNetworkPrint(deps.sql);
-  let created: { id: number; queued: boolean };
-  try {
-    created = await deps.sql.begin(async (tx) => {
-      await assertNotFenced(tx, input.clientKey, 'doc_print', erpOpAbandoned);
-      const again = await replay(tx);
-      if (again !== null) return { id: again, queued: false };
-      const d = await lockDevice(tx, input.deviceId);
-      if (!d.enabled) throw unprocessable('DEVICE_DISABLED', DEVICE_ERROR_LABELS.DEVICE_DISABLED);
-      // 杯贴（店主 2026-12-12）只打到标签打印机，别的单据只打到小票打印机
-      if (input.kind === 'cup_label' ? d.kind !== 'label_printer' : d.kind !== 'printer') {
-        throw unprocessable('DEVICE_UNSUPPORTED', input.kind === 'cup_label' ? '杯贴只能打到标签打印机' : '单据只能打到小票打印机');
-      }
-      if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) throw unprocessable('DEVICE_NOT_CONFIGURED', DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED);
-      const [cur] = await tx<{ status: DeviceStatus; statusCode: DeviceErrorCode | null }[]>`SELECT status, status_code FROM devices WHERE id = ${input.deviceId}`;
-      // 打印机离线、故障：直接进「等打印机恢复」，恢复后自动补打
-      const waiting = cur!.status === 'offline' || cur!.status === 'error';
-      const waitCode: DeviceErrorCode | null = waiting ? (cur!.statusCode ?? (cur!.status === 'offline' ? 'DEVICE_OFFLINE' : 'DEVICE_FAULT')) : null;
-      const [row] = await tx<{ id: number }[]>`
+  const create = async (tx: Tx) => {
+    const d = await lockDevice(tx, input.deviceId);
+    if (!d.enabled) throw unprocessable('DEVICE_DISABLED', DEVICE_ERROR_LABELS.DEVICE_DISABLED);
+    // 杯贴（店主 2026-12-12）只打到标签打印机，别的单据只打到小票打印机
+    if (input.kind === 'cup_label' ? d.kind !== 'label_printer' : d.kind !== 'printer') {
+      throw unprocessable('DEVICE_UNSUPPORTED', input.kind === 'cup_label' ? '杯贴只能打到标签打印机' : '单据只能打到小票打印机');
+    }
+    if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) throw unprocessable('DEVICE_NOT_CONFIGURED', DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED);
+    const [cur] = await tx<{ status: DeviceStatus; statusCode: DeviceErrorCode | null }[]>`SELECT status, status_code FROM devices WHERE id = ${input.deviceId}`;
+    // 打印机离线、故障：直接进「等打印机恢复」，恢复后自动补打
+    const waiting = cur!.status === 'offline' || cur!.status === 'error';
+    const waitCode: DeviceErrorCode | null = waiting ? (cur!.statusCode ?? (cur!.status === 'offline' ? 'DEVICE_OFFLINE' : 'DEVICE_FAULT')) : null;
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO device_jobs (device_id, kind, status, client_key, created_by, doc_ref, doc_label, payload, first_waited_at, wait_code)
         VALUES (${input.deviceId}, ${input.kind}, ${waiting ? 'waiting' : 'queued'}, ${input.clientKey}, ${ctx.actor.id}, ${input.docRef}, ${input.docLabel}, ${input.payload},
                 ${waiting ? tx`now()` : null}, ${waitCode})
         RETURNING id`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'device_job_created',
-        targetType: 'device',
-        targetId: input.deviceId,
-        detail: { code: d.code, kind: input.kind, doc: input.docLabel, jobId: row!.id, waiting },
-        ip: ctx.ip,
-      });
-      return { id: Number(row!.id), queued: !waiting };
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'device_job_created',
+      targetType: 'device',
+      targetId: input.deviceId,
+      detail: { code: d.code, kind: input.kind, doc: input.docLabel, jobId: row!.id, waiting },
+      ip: ctx.ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'device_jobs_client_key_key')) {
-      const again = await replay(deps.sql);
-      if (again !== null) return getJob(deps.sql, again);
-    }
-    throw error;
-  }
-  return readThenEnqueue(deps, created, input.deviceId, log);
+    return { id: Number(row!.id), queued: !waiting };
+  };
+  return submitJob(deps, { key: input.clientKey, type: 'doc_print', deviceId: input.deviceId, find }, create, log);
 }
 
 /**
  * 新登记的任务先读回、再交给发送队列：返回的是刚登记时的状态（排队中）。先入队再读的话，队列有时抢先领走，
  * 返回的状态时而「排队中」时而「发送中」（main 定时测试 v0.7.29）。读回出错也照样入队（finally），不会排着没人发
  */
-async function readThenEnqueue(deps: Deps, created: { id: number; queued: boolean }, deviceId: number, log?: (msg: string, err: unknown) => void): Promise<DeviceJob> {
+async function readThenEnqueue(deps: Deps, created: CreatedJob, deviceId: number, log?: (msg: string, err: unknown) => void): Promise<DeviceJob> {
   try {
     return await getJob(deps.sql, created.id);
   } finally {
@@ -924,52 +955,37 @@ async function readThenEnqueue(deps: Deps, created: { id: number; queued: boolea
 
 export async function createJob(deps: Deps, deviceId: number, raw: unknown, ctx: OpContext, log?: (msg: string, err: unknown) => void): Promise<DeviceJob> {
   const input = parse(JobInput, raw);
-  const replay = async (db: Db) => {
+  const find = async (db: Db) => {
     const [p] = await db<{ id: number; deviceId: number; kind: string }[]>`SELECT id, device_id, kind FROM device_jobs WHERE client_key = ${input.clientKey}`;
     if (!p) return null;
     if (Number(p.deviceId) !== deviceId || p.kind !== input.kind) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一个打印任务，请刷新页面后重试');
     return Number(p.id);
   };
-  const prior = await replay(deps.sql);
-  if (prior !== null) return getJob(deps.sql, prior);
-  await assertNetworkPrint(deps.sql);
-  let created: { id: number; queued: boolean };
-  try {
-    created = await deps.sql.begin(async (tx) => {
-      await assertNotFenced(tx, input.clientKey, 'device_job', erpOpAbandoned);
-      const again = await replay(tx);
-      if (again !== null) return { id: again, queued: false };
-      // 先锁设备一行：同一台的任务串行登记
-      const d = await lockDevice(tx, deviceId);
-      if (!d.enabled) throw unprocessable('DEVICE_DISABLED', DEVICE_ERROR_LABELS.DEVICE_DISABLED);
-      if (JOB_FOR_KIND[d.kind] !== input.kind) throw unprocessable('DEVICE_UNSUPPORTED', DEVICE_ERROR_LABELS.DEVICE_UNSUPPORTED);
-      if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) throw unprocessable('DEVICE_NOT_CONFIGURED', DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED);
-      const [cur] = await tx<{ status: DeviceStatus }[]>`SELECT status FROM devices WHERE id = ${deviceId}`;
-      // 离线时不攒着等它恢复（断网打印队列在 v0.2）：直接记失败
-      const offline = cur!.status === 'offline';
-      const [row] = await tx<{ id: number }[]>`
+  const create = async (tx: Tx) => {
+    // 先锁设备一行：同一台的任务串行登记
+    const d = await lockDevice(tx, deviceId);
+    if (!d.enabled) throw unprocessable('DEVICE_DISABLED', DEVICE_ERROR_LABELS.DEVICE_DISABLED);
+    if (JOB_FOR_KIND[d.kind] !== input.kind) throw unprocessable('DEVICE_UNSUPPORTED', DEVICE_ERROR_LABELS.DEVICE_UNSUPPORTED);
+    if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) throw unprocessable('DEVICE_NOT_CONFIGURED', DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED);
+    const [cur] = await tx<{ status: DeviceStatus }[]>`SELECT status FROM devices WHERE id = ${deviceId}`;
+    // 离线时不攒着等它恢复（断网打印队列在 v0.2）：直接记失败
+    const offline = cur!.status === 'offline';
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO device_jobs (device_id, kind, status, client_key, created_by, error_code, error_message, finished_at)
         VALUES (${deviceId}, ${input.kind}, ${offline ? 'failed' : 'queued'}, ${input.clientKey}, ${ctx.actor.id},
                 ${offline ? 'DEVICE_OFFLINE' : null}, ${offline ? `${DEVICE_ERROR_LABELS.DEVICE_OFFLINE}，没有发送` : null}, ${offline ? tx`now()` : null})
         RETURNING id`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'device_job_created',
-        targetType: 'device',
-        targetId: deviceId,
-        detail: { code: d.code, kind: input.kind, jobId: row!.id, offline },
-        ip: ctx.ip,
-      });
-      return { id: Number(row!.id), queued: !offline };
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'device_job_created',
+      targetType: 'device',
+      targetId: deviceId,
+      detail: { code: d.code, kind: input.kind, jobId: row!.id, offline },
+      ip: ctx.ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'device_jobs_client_key_key')) {
-      const again = await replay(deps.sql);
-      if (again !== null) return getJob(deps.sql, again);
-    }
-    throw error;
-  }
-  return readThenEnqueue(deps, created, deviceId, log);
+    return { id: Number(row!.id), queued: !offline };
+  };
+  return submitJob(deps, { key: input.clientKey, type: 'device_job', deviceId, find }, create, log);
 }
 
 // ───────────────────────── 接口 ─────────────────────────

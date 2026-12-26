@@ -2,55 +2,25 @@
 // 康美养生「开单」也用这套选房（按这一单还要进几位算、留给排队别人的不能选）；「项目安排」出单前核对按同房加人。不要数据库。
 import { expect } from 'vitest';
 import { test } from './steps';
-import type { BoardTechnician } from '../src/shared/clockroom';
 import type { RoomCard, RoomGuestLookup } from '../src/shared/room-center';
 import type { TechnicianRules } from '../src/shared/technicians';
-import type { ServiceItem } from '../src/shared/types';
 import { blankRow, isMultiRoom, joinText, NO_ROOM_FILTER, planArrange, roomByText, roomPicks, type ArrangeEnv, type ArrangeRow } from '../src/client/features/frontline/roomArrangeModel';
+import { arrangeItem, arrangeRoom, idleTech } from './arrange-fixtures';
 
 const T0 = Date.parse('2026-12-12T06:00:00Z');
 const MIN = 60_000;
 
-const item = {
-  id: 1,
-  name: '足疗',
-  category: '足疗',
-  active: true,
-  technicianRequired: true,
-  gender: null,
-  catalogCategory: null,
-  durationMinutes: 90,
-  prices: [{ tier: 'standard', price: 19800 }],
-  roomCategoryIds: [],
-  roomSpaceIds: [],
-} as unknown as ServiceItem;
+const item = arrangeItem(1, '足疗');
 const tags = (...codes: string[]) => codes.map((tagCode) => ({ tagCode })) as RoomCard['guests'];
-const room = (code: string, capacity: number | null, p: Partial<RoomCard> = {}) =>
-  ({
-    key: `s-${code}`,
-    spaceId: Number(code.replace(/\D/g, '')),
-    code,
-    name: code,
-    kind: 'service',
-    businessType: '投影足浴',
-    categoryKey: 'foot',
-    floor: '3 楼',
-    department: 'kangmei',
-    status: 'free',
-    capacity,
-    guests: [],
-    booking: null,
-    ...p,
-  }) as unknown as RoomCard;
 
-const F301 = room('F301', 2);
+const F301 = arrangeRoom('F301', 2);
 // 店主截图里的那一间：2 人间，手牌 B8186 在用
-const F303 = room('F303', 2, { status: 'in_use', guests: tags('B8186') });
-const F308 = room('F308', 3, { status: 'in_use', guests: tags('B8187') });
-const F309 = room('F309', 2, { status: 'in_use', guests: tags('B8188', 'B8189') });
-const M310 = room('M310', 1, { status: 'in_use', guests: tags('B8190'), businessType: '按摩' });
-const F311 = room('F311', null, { status: 'in_use', guests: tags('B8191') });
-const L101 = room('L101', 1, { kind: 'hall', businessType: '休息大厅', categoryKey: 'hall', status: 'in_use', guests: tags('B8192') });
+const F303 = arrangeRoom('F303', 2, { status: 'in_use', guests: tags('B8186') });
+const F308 = arrangeRoom('F308', 3, { status: 'in_use', guests: tags('B8187') });
+const F309 = arrangeRoom('F309', 2, { status: 'in_use', guests: tags('B8188', 'B8189') });
+const M310 = arrangeRoom('M310', 1, { status: 'in_use', guests: tags('B8190'), businessType: '按摩' });
+const F311 = arrangeRoom('F311', null, { status: 'in_use', guests: tags('B8191') });
+const L101 = arrangeRoom('L101', 1, { kind: 'hall', businessType: '休息大厅', categoryKey: 'hall', status: 'in_use', guests: tags('B8192') });
 const rooms = [F301, F303, F308, F309, M310, F311, L101];
 const env = { rooms, now: T0, capacityCheck: true, defaultMinutes: 60 };
 const pick = (list: ReturnType<typeof roomPicks>, code: string) => list.find((p) => p.room.code === code)!;
@@ -88,7 +58,7 @@ test('多人间：有人在用、还没满的能选（同房加人）', async ({
     expect(pick(roomPicks(env, item, [], { coming: 3 }), 'F301')).toMatchObject({ ok: false, why: '放不下 3 位：核定 2 人' });
     const held = roomPicks(env, item, [], { held: (r) => (r.code === 'F303' ? '留给了排队等房的手牌 B8200' : null) });
     expect(pick(held, 'F303')).toMatchObject({ ok: false, join: false, why: '留给了排队等房的手牌 B8200' });
-    const booked = room('F312', 2, {
+    const booked = arrangeRoom('F312', 2, {
       status: 'in_use',
       guests: tags('B8193'),
       booking: { bookingNo: 'YY-3', startsAt: new Date(T0 + 30 * MIN).toISOString(), endsAt: new Date(T0 + 120 * MIN).toISOString() } as RoomCard['booking'],
@@ -106,26 +76,11 @@ test('多人间：有人在用、还没满的能选（同房加人）', async ({
 });
 
 test('「项目安排」出单前核对同房加人', async ({ step }) => {
-  const tech = (id: number) =>
-    ({
-      id,
-      techNo: `0${id}`,
-      name: `技师${id}`,
-      active: true,
-      listed: true,
-      suspendedAt: null,
-      state: 'on',
-      busy: null,
-      position: id,
-      grade: 'professional',
-      skills: [],
-      skillItems: [],
-    }) as unknown as BoardTechnician;
   const guest = (n: number) => ({ visitId: n, tagCode: `B900${n}`, zone: 'female', guest: `女宾散客${n}`, registeredIn: null }) as unknown as RoomGuestLookup;
   const arrangeEnv = (p: Partial<ArrangeEnv> = {}): ArrangeEnv => ({
     items: [item],
     rooms,
-    techs: [tech(1), tech(2), tech(3)],
+    techs: [idleTech(1), idleTech(2), idleTech(3)],
     rules: { enabled: true, tierByGrade: false } as unknown as TechnicianRules,
     capacityCheck: true,
     designatedIdleOnly: true,

@@ -43,16 +43,15 @@ import { formatAmount } from '@shared/money';
 import { can } from '@shared/permissions';
 import { PAYMENT_METHODS } from '@shared/purchasing';
 import { formatQty } from '@shared/quantity';
-import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../db';
+import { readSnapshot, type Db, type Tx } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { toCsv, csvReply } from '../lib/csv';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
+import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { idParam, parse, positiveCents } from '../lib/validate';
-import { erpOpAbandoned } from './erp-ops';
 import { assertNotFuture, assertSameMonth, docDateSchema, logApproval, poSettlement } from './inventory/common';
 import { checkDateRange, daysBetween, todayIn } from '../lib/dates';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
@@ -68,10 +67,12 @@ import { INVOICE_ENTRY_METHODS } from '@shared/invoice-recognize';
 import { verifyFundingReplay, fundDepartment } from './advance-controls';
 import { claimUses, lockUsesForClaim, pettyUseCheck } from './petty-uses';
 import { assertPoContractNotDue } from './inventory/contract-due';
+import { settingRow } from '../lib/store-settings';
 
 const id = z.number().int().positive();
 const yuan = (cents: number) => (cents < 0 ? '-' : '') + formatAmount(Math.abs(cents)).replace(/,/g, '');
 const ReasonInput = z.object({ reason: z.string().trim().min(2, '请填写原因（至少 2 个字）').max(200) });
+const OP_MISMATCH = '该操作编号已用于另一笔不同的登记，请刷新页面后重新填写';
 /** 审批（v0.7.30）：页面看到的审批单与级别（审批单已经变了、走到别的级别时拒绝），同意时的意见 */
 const ApprovalFence = z.object({
   requestId: id.optional(),
@@ -119,7 +120,7 @@ const RulesInput = z.object({
 });
 
 export async function loadExpenseRules(db: Db): Promise<ExpenseRules> {
-  const [row] = await db<{ value: Partial<ExpenseRules> }[]>`SELECT value FROM settings WHERE key = 'expense_rules'`;
+  const row = await settingRow<Partial<ExpenseRules>>(db, 'expense_rules');
   return { ...DEFAULT_EXPENSE_RULES, ...row?.value };
 }
 
@@ -726,15 +727,10 @@ async function lockAdvance(tx: Tx, advanceId: number) {
 
 export async function createClaim(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(ClaimInput, raw);
-  const requestHash = claimRequestHash(input);
-  const findExisting = async (db: Db) => {
-    const [row] = await db<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.opType !== 'expense_claim' || row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的登记，请刷新页面后重新填写');
-    return row.refId;
-  };
+  const op = { key: input.clientKey, type: 'expense_claim', requestHash: claimRequestHash(input) } as const;
+  const find = (db: Db) => findOp(db, op, { mismatch: OP_MISMATCH });
   // 先按操作编号查回已提交的：升级前带 approveNow 提交、已入账但没收到结果的原请求原样重提要拿回原单
-  const committed = await findExisting(deps.sql);
+  const committed = await find(deps.sql);
   if (committed) return { claim: await getClaim(deps.sql, committed), replayed: true };
   assertNotFuture(input.expenseDate, deps.config.timezone);
   const rules = await loadExpenseRules(deps.sql);
@@ -766,91 +762,84 @@ export async function createClaim(deps: Deps, raw: unknown, actor: Actor, ip?: s
   // 门槛以内登记即确认只在显式打开时才有（默认关，B1 / Q9）
   const needsApproval = !rules.autoConfirmBelowThreshold || total > rules.approvalThresholdCents;
 
-  let claimId: number;
-  let replayed = false;
-  try {
-    const r = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const existing = await findExisting(tx);
-      if (existing) return { id: existing, replayed: true };
-      // 8.2.12（B1 / 7.3 第 4 条）：不再有「登记时同时以负责人身份确认」，报销都要别人审（只拦新登记，查回原单在前）
-      if (input.approveNow) throw forbidden('报销不能由登记的人自己确认，请提交给负责人审批');
-      await assertNotFenced(tx, input.clientKey, 'expense_claim', erpOpAbandoned);
-      const [dept] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${input.departmentId}`;
-      if (!dept?.active) throw unprocessable('DEPARTMENT_INVALID', '部门不存在或已停用');
-      const [handler] = await tx<{ active: boolean }[]>`SELECT active FROM staff WHERE id = ${input.handlerId}`;
-      if (!handler?.active) throw unprocessable('HANDLER_INVALID', '经办人不存在或已停用');
+  // 8.2.12（B1 / 7.3 第 4 条）：不再有「登记时同时以负责人身份确认」，报销都要别人审（只拦新登记，查回原单在前）
+  if (input.approveNow) throw forbidden('报销不能由登记的人自己确认，请提交给负责人审批');
 
-      // 锁：备用金的申用（id 升序，同一个部门）→ 打款 → 采购单
-      const uses = input.useIds.length ? await lockUsesForClaim(tx, input.useIds, input.departmentId) : null;
-      if (input.advanceId) {
-        const a = await lockAdvance(tx, input.advanceId);
-        if (a.status !== 'active') throw conflict('ADVANCE_VOIDED', `打款 ${a.docNo} 已冲销，不能再用`);
-        if (a.departmentId !== input.departmentId) throw unprocessable('ADVANCE_DEPARTMENT_MISMATCH', `打款 ${a.docNo} 是别的部门的备用金`);
-      }
-      const lines = input.lines.map((l) => ({ ...l, materialId: null as number | null }));
-      if (input.purchaseOrderId) {
-        await tx`SELECT id FROM purchase_orders WHERE id = ${input.purchaseOrderId} FOR UPDATE`;
-        const po = await poForClaim(tx, input.purchaseOrderId);
-        if (po.settlement !== 'cash') throw unprocessable('CREDIT_SUPPLIER', CREDIT_PO_MESSAGE);
-        if (po.status !== 'approved' && po.status !== 'closed') throw conflict('PO_NOT_APPROVED', '只能报销已确认或已关闭的采购单');
-        // 8.1.10 急采后补合同（CK22）
-        await assertPoContractNotDue(tx, input.purchaseOrderId);
-        for (const l of lines) {
-          if (!l.poLineId) continue;
-          const pl = po.lines.find((x) => x.poLineId === l.poLineId);
-          if (!pl) throw badRequest('明细里的采购单行不属于这张采购单');
-          if (pl.claimedBy) throw conflict('PO_LINE_CLAIMED', `「${pl.name}」已在报销单 ${pl.claimedBy} 里，不能重复报销`, { docNo: pl.claimedBy });
-          // 购买、到货数量以系统为准：页面打开后又收了货，要重新核对
-          if (l.boughtMilli !== pl.boughtMilli || l.receivedMilli !== pl.receivedMilli || l.name !== pl.name || l.unit !== pl.unit) {
-            throw conflict('PO_CHANGED', `「${pl.name}」的采购或到货数量刚变了，请刷新后重新核对`);
-          }
-          if (pl.boughtMilli !== pl.receivedMilli && l.diffReason.length < 2) {
-            throw unprocessable('DIFF_REASON_REQUIRED', `「${pl.name}」到货 ${formatQty(pl.receivedMilli)} / 购买 ${formatQty(pl.boughtMilli)} ${pl.unit}，请填写差异原因`);
-          }
-          l.materialId = pl.materialId;
+  const { id: claimId, replayed } = await submitOnce(deps.sql, { ...op, find, unique: ['idempotency_keys_pkey', 'expense_claims_client_key_key'] }, async (tx) => {
+    const [dept] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${input.departmentId}`;
+    if (!dept?.active) throw unprocessable('DEPARTMENT_INVALID', '部门不存在或已停用');
+    const [handler] = await tx<{ active: boolean }[]>`SELECT active FROM staff WHERE id = ${input.handlerId}`;
+    if (!handler?.active) throw unprocessable('HANDLER_INVALID', '经办人不存在或已停用');
+
+    // 锁：备用金的申用（id 升序，同一个部门）→ 打款 → 采购单
+    const uses = input.useIds.length ? await lockUsesForClaim(tx, input.useIds, input.departmentId) : null;
+    if (input.advanceId) {
+      const a = await lockAdvance(tx, input.advanceId);
+      if (a.status !== 'active') throw conflict('ADVANCE_VOIDED', `打款 ${a.docNo} 已冲销，不能再用`);
+      if (a.departmentId !== input.departmentId) throw unprocessable('ADVANCE_DEPARTMENT_MISMATCH', `打款 ${a.docNo} 是别的部门的备用金`);
+    }
+    const lines = input.lines.map((l) => ({ ...l, materialId: null as number | null }));
+    if (input.purchaseOrderId) {
+      await tx`SELECT id FROM purchase_orders WHERE id = ${input.purchaseOrderId} FOR UPDATE`;
+      const po = await poForClaim(tx, input.purchaseOrderId);
+      if (po.settlement !== 'cash') throw unprocessable('CREDIT_SUPPLIER', CREDIT_PO_MESSAGE);
+      if (po.status !== 'approved' && po.status !== 'closed') throw conflict('PO_NOT_APPROVED', '只能报销已确认或已关闭的采购单');
+      // 8.1.10 急采后补合同（CK22）
+      await assertPoContractNotDue(tx, input.purchaseOrderId);
+      for (const l of lines) {
+        if (!l.poLineId) continue;
+        const pl = po.lines.find((x) => x.poLineId === l.poLineId);
+        if (!pl) throw badRequest('明细里的采购单行不属于这张采购单');
+        if (pl.claimedBy) throw conflict('PO_LINE_CLAIMED', `「${pl.name}」已在报销单 ${pl.claimedBy} 里，不能重复报销`, { docNo: pl.claimedBy });
+        // 购买、到货数量以系统为准：页面打开后又收了货，要重新核对
+        if (l.boughtMilli !== pl.boughtMilli || l.receivedMilli !== pl.receivedMilli || l.name !== pl.name || l.unit !== pl.unit) {
+          throw conflict('PO_CHANGED', `「${pl.name}」的采购或到货数量刚变了，请刷新后重新核对`);
         }
+        if (pl.boughtMilli !== pl.receivedMilli && l.diffReason.length < 2) {
+          throw unprocessable('DIFF_REASON_REQUIRED', `「${pl.name}」到货 ${formatQty(pl.receivedMilli)} / 购买 ${formatQty(pl.boughtMilli)} ${pl.unit}，请填写差异原因`);
+        }
+        l.materialId = pl.materialId;
       }
+    }
 
-      // 采购途径（v0.7.29）：按采购单报销的照采购单记；采购单没记（v0.7.29 以前的）或按次报销的按这次选的，没选记「未填」
-      let ch: { channel: string | null; channelLabel: string | null; channelNote: string } = { channel: null, channelLabel: null, channelNote: '' };
-      const [poCh] = input.purchaseOrderId
-        ? await tx<{ channel: string | null; channelLabel: string | null; channelNote: string }[]>`
+    // 采购途径（v0.7.29）：按采购单报销的照采购单记；采购单没记（v0.7.29 以前的）或按次报销的按这次选的，没选记「未填」
+    let ch: { channel: string | null; channelLabel: string | null; channelNote: string } = { channel: null, channelLabel: null, channelNote: '' };
+    const [poCh] = input.purchaseOrderId
+      ? await tx<{ channel: string | null; channelLabel: string | null; channelNote: string }[]>`
             SELECT channel, channel_label, channel_note FROM purchase_orders WHERE id = ${input.purchaseOrderId}`
+      : [];
+    if (poCh?.channel) ch = { channel: poCh.channel, channelLabel: poCh.channelLabel, channelNote: poCh.channelNote };
+    else if (input.channel) ch = resolveChannel(await loadPurchaseRules(tx), input, null);
+
+    // 进项发票台账（8.0.3，BI11）：要填号码的发票进台账——选了台账的那张就关联；没选按号码找（同一张不能报销两次），没有就登记
+    if (input.invoiceNo) await assertInvoiceFree(tx, input.invoiceNo, 'erp');
+    let invoiceId: number | null = null;
+    if (inv.needsNumber) {
+      const [sup] = input.purchaseOrderId
+        ? await tx<{ id: number; name: string }[]>`SELECT s.id, s.name FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = ${input.purchaseOrderId}`
         : [];
-      if (poCh?.channel) ch = { channel: poCh.channel, channelLabel: poCh.channelLabel, channelNote: poCh.channelNote };
-      else if (input.channel) ch = resolveChannel(await loadPurchaseRules(tx), input, null);
+      invoiceId = await resolveClaimInvoice(
+        tx,
+        {
+          invoiceId: input.invoiceId,
+          kind: inv,
+          invoiceNo: input.invoiceNo,
+          supplier: sup ? { id: Number(sup.id), name: sup.name } : null,
+          issuerName: input.invoiceIssuer,
+          invoiceDate: input.invoiceDate ?? input.expenseDate,
+          totalCents: total,
+          taxCents: input.invoiceTaxCents,
+          taxRateBp: input.taxRateBp,
+          entryMethod: input.invoiceEntryMethod,
+        },
+        actor,
+      );
+    }
+    // 费用预算（8.0.3，BI04）：逐个科目核对，超了的不拦登记、走「超预算报销」审批（取「部门 + 科目」的锁）
+    const budget = await checkClaimBudget(tx, { departmentId: input.departmentId, expenseDate: input.expenseDate, lines });
 
-      // 进项发票台账（8.0.3，BI11）：要填号码的发票进台账——选了台账的那张就关联；没选按号码找（同一张不能报销两次），没有就登记
-      if (input.invoiceNo) await assertInvoiceFree(tx, input.invoiceNo, 'erp');
-      let invoiceId: number | null = null;
-      if (inv.needsNumber) {
-        const [sup] = input.purchaseOrderId
-          ? await tx<{ id: number; name: string }[]>`SELECT s.id, s.name FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = ${input.purchaseOrderId}`
-          : [];
-        invoiceId = await resolveClaimInvoice(
-          tx,
-          {
-            invoiceId: input.invoiceId,
-            kind: inv,
-            invoiceNo: input.invoiceNo,
-            supplier: sup ? { id: Number(sup.id), name: sup.name } : null,
-            issuerName: input.invoiceIssuer,
-            invoiceDate: input.invoiceDate ?? input.expenseDate,
-            totalCents: total,
-            taxCents: input.invoiceTaxCents,
-            taxRateBp: input.taxRateBp,
-            entryMethod: input.invoiceEntryMethod,
-          },
-          actor,
-        );
-      }
-      // 费用预算（8.0.3，BI04）：逐个科目核对，超了的不拦登记、走「超预算报销」审批（取「部门 + 科目」的锁）
-      const budget = await checkClaimBudget(tx, { departmentId: input.departmentId, expenseDate: input.expenseDate, lines });
-
-      const docNo = await nextDocNo(tx, 'expense_claim', 'BX', input.expenseDate);
-      const [row] = await tx<{ id: number }[]>`
+    const docNo = await nextDocNo(tx, 'expense_claim', 'BX', input.expenseDate);
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO expense_claims (doc_no, expense_date, department_id, handler_id, purpose, pay_source, advance_id, invoice_type, invoice_label,
                                     tax_rate_bp, invoice_no, purchase_order_id, amount_cents, note, needs_approval, status, client_key, created_by,
                                     confirmed_by, confirmed_at, channel, channel_label, channel_note, over_budget, budget_check, invoice_id)
@@ -859,61 +848,51 @@ export async function createClaim(deps: Deps, raw: unknown, actor: Actor, ip?: s
                 'submitted', ${input.clientKey}, ${actor.id}, NULL, NULL, ${ch.channel}, ${ch.channelLabel}, ${ch.channelNote},
                 ${budget.overBudget}, ${tx.json(budget.items as never)}, ${invoiceId})
         RETURNING id`;
-      const newId = row!.id;
-      let lineNo = 0;
-      for (const l of lines) {
-        lineNo += 1;
-        await tx`
+    const newId = row!.id;
+    let lineNo = 0;
+    for (const l of lines) {
+      lineNo += 1;
+      await tx`
           INSERT INTO expense_claim_lines (claim_id, line_no, name, category, unit, bought_milli, received_milli, diff_reason, amount_cents, po_line_id, material_id)
           VALUES (${newId}, ${lineNo}, ${l.name}, ${l.category}, ${l.unit}, ${l.boughtMilli}, ${l.receivedMilli},
                   ${l.boughtMilli === l.receivedMilli ? '' : l.diffReason}, ${l.amountCents}, ${l.poLineId}, ${l.materialId})`;
-      }
-      if (uses) for (const u of uses.uses) await tx`INSERT INTO expense_claim_petty_uses (claim_id, use_id) VALUES (${newId}, ${u.id})`;
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'expense_claim', ${requestHash}, ${newId}, ${actor.id})`;
-      await logApproval(tx, 'expense_claim', newId, 'create', actor.id);
-      await logApproval(tx, 'expense_claim', newId, 'submit', actor.id);
-      // 不超过确认门槛的登记即确认；v0.7.30 起命中审批规则的按规则的审批链（没有规则命中与以前一样）；
-      // 超预算的（8.0.3）走「超预算报销」：有规则按规则，没有在原来的审批链后面加一级店主
-      const r = await submitForApproval(
-        tx,
-        'expense_claim',
-        newId,
-        { actor, timeZone: deps.config.timezone },
-        {
-          fallback: needsApproval || budget.overBudget,
-          forbidSelf: true,
-          defaultPlan: budget.overBudget ? await overBudgetPlan(tx, { amountCents: total, departmentId: input.departmentId, fallback: needsApproval }) : undefined,
-        },
-      );
-      const confirmNow = r.outcome === 'effective';
-      if (confirmNow) {
-        await tx`UPDATE expense_claims SET status = 'confirmed', confirmed_by = ${actor.id}, confirmed_at = now(), needs_approval = ${!r.skipped} WHERE id = ${newId}`;
-        await logApproval(tx, 'expense_claim', newId, 'approve', actor.id, r.skipped ? '未超过确认门槛，登记即确认' : '');
-      } else {
-        // 门槛以内、但命中了审批规则
-        if (!needsApproval) await tx`UPDATE expense_claims SET needs_approval = true WHERE id = ${newId}`;
-        await alertIfNoApprover(tx, newId, docNo);
-      }
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'expense_doc',
-        targetType: 'expense_claim',
-        targetId: newId,
-        detail: { docNo, amountCents: total, status: confirmNow ? 'confirmed' : 'submitted', overBudget: budget.overBudget, invoiceId, ...(uses ? { uses: uses.uses.map((u) => u.docNo) } : {}) },
-        ip,
-      });
-      return { id: newId, replayed: false };
+    }
+    if (uses) for (const u of uses.uses) await tx`INSERT INTO expense_claim_petty_uses (claim_id, use_id) VALUES (${newId}, ${u.id})`;
+    await saveErpOp(tx, { ...op, staffId: actor.id }, newId);
+    await logApproval(tx, 'expense_claim', newId, 'create', actor.id);
+    await logApproval(tx, 'expense_claim', newId, 'submit', actor.id);
+    // 不超过确认门槛的登记即确认；v0.7.30 起命中审批规则的按规则的审批链（没有规则命中与以前一样）；
+    // 超预算的（8.0.3）走「超预算报销」：有规则按规则，没有在原来的审批链后面加一级店主
+    const r = await submitForApproval(
+      tx,
+      'expense_claim',
+      newId,
+      { actor, timeZone: deps.config.timezone },
+      {
+        fallback: needsApproval || budget.overBudget,
+        forbidSelf: true,
+        defaultPlan: budget.overBudget ? await overBudgetPlan(tx, { amountCents: total, departmentId: input.departmentId, fallback: needsApproval }) : undefined,
+      },
+    );
+    const confirmNow = r.outcome === 'effective';
+    if (confirmNow) {
+      await tx`UPDATE expense_claims SET status = 'confirmed', confirmed_by = ${actor.id}, confirmed_at = now(), needs_approval = ${!r.skipped} WHERE id = ${newId}`;
+      await logApproval(tx, 'expense_claim', newId, 'approve', actor.id, r.skipped ? '未超过确认门槛，登记即确认' : '');
+    } else {
+      // 门槛以内、但命中了审批规则
+      if (!needsApproval) await tx`UPDATE expense_claims SET needs_approval = true WHERE id = ${newId}`;
+      await alertIfNoApprover(tx, newId, docNo);
+    }
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'expense_doc',
+      targetType: 'expense_claim',
+      targetId: newId,
+      detail: { docNo, amountCents: total, status: confirmNow ? 'confirmed' : 'submitted', overBudget: budget.overBudget, invoiceId, ...(uses ? { uses: uses.uses.map((u) => u.docNo) } : {}) },
+      ip,
     });
-    claimId = r.id;
-    replayed = r.replayed;
-  } catch (error) {
-    if (isUniqueViolation(error, 'idempotency_keys_pkey') || isUniqueViolation(error, 'expense_claims_client_key_key')) {
-      const existing = await findExisting(deps.sql);
-      if (!existing) throw error;
-      claimId = existing;
-      replayed = true;
-    } else throw error;
-  }
+    return newId;
+  });
   return { claim: await getClaim(deps.sql, claimId), replayed };
 }
 
@@ -1024,33 +1003,17 @@ async function idempotentInsert(
   actor: Actor,
   body: (tx: Tx) => Promise<number>,
 ): Promise<{ id: number; replayed: boolean }> {
-  const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const findExisting = async (db: Db) => {
-    const [row] = await db<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.opType !== opType || row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的登记，请刷新页面后重新填写');
-    if (opType === 'petty_advance') await verifyFundingReplay(db, row.refId, actor.id);
-    return row.refId;
+  const op = { key: input.clientKey, type: opType, requestHash: hashRequest({ ...input, clientKey: undefined }) };
+  const find = async (db: Db) => {
+    const done = await findOp(db, op, { mismatch: OP_MISMATCH });
+    if (done !== null && opType === 'petty_advance') await verifyFundingReplay(db, done, actor.id);
+    return done;
   };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const existing = await findExisting(tx);
-      if (existing) return { id: existing, replayed: true };
-      await assertNotFenced(tx, input.clientKey, opType, erpOpAbandoned);
-      const newId = await body(tx);
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, ${opType}, ${requestHash}, ${newId}, ${actor.id})`;
-      return { id: newId, replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'idempotency_keys_pkey') || isUniqueViolation(error, uniqueKey)) {
-      const existing = await findExisting(deps.sql);
-      if (!existing) throw error;
-      return { id: existing, replayed: true };
-    }
-    throw error;
-  }
+  return submitOnce(deps.sql, { ...op, find, unique: ['idempotency_keys_pkey', uniqueKey] }, async (tx) => {
+    const newId = await body(tx);
+    await saveErpOp(tx, { ...op, staffId: actor.id }, newId);
+    return newId;
+  });
 }
 
 export async function createAdvance(deps: Deps, raw: unknown, actor: Actor, ip?: string) {

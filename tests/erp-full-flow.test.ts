@@ -20,7 +20,8 @@ import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { LEGAL_ITEM_KEYS, type ContractDetail } from '../src/shared/contracts';
 import { shiftDate } from '../src/shared/labels';
 import type { ContractPaymentPlan, PaymentRequestDetail } from '../src/shared/payments';
-import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim, milli as q, ok as expectOk } from './helpers';
+import { postAdvance, postClaim } from './erp-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -36,12 +37,7 @@ let costerId: number;
 let bathId: number;
 let bathWh: number;
 
-const q = (n: number) => Math.round(n * 1000);
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 201): Promise<T> {
-  const r = await res;
-  if (r.status !== status) throw new Error(`${r.status} ${JSON.stringify(r.body)}`);
-  return r.body as T;
-}
+const ok = <T = any>(res: Promise<{ status: number; body: any }>, status = 201) => expectOk<T>(res, status);
 const approveAt = (cookie: string, requestId: number, level: number, extra: Record<string, unknown> = {}) =>
   ok(api(ctx.app, cookie, 'POST', `/api/approvals/${requestId}/approve`, { level, comment: '', ...extra }), 200);
 
@@ -189,8 +185,8 @@ describe('ERP 全流程试跑（8.0.7）', () => {
         }),
       )
     ).doc;
-    // 仓库看不到单价与金额（8.3.14 FR-08），采购看得到
-    expect(receipt).toMatchObject({ status: 'confirmed', amountCents: null });
+    // 仓库、采购都看得到收货金额（店主 2026-12-25，docs/DEPT_ASSETS.md 第 6.1 节）
+    expect(receipt).toMatchObject({ status: 'confirmed', amountCents: 36_000 });
     expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${receipt.id}`)).body.amountCents).toBe(36_000);
     const lotsAfterReceipt = (await api(ctx.app, keeper, 'GET', '/api/inventory/expiry-lots')).body as { materialId: number; batchNo: string; remainingMilli: number; daysLeft: number }[];
     expect(lotsAfterReceipt.filter((l) => l.materialId === mat.id)).toEqual([expect.objectContaining({ batchNo: 'FL-B01', remainingMilli: q(30), daysLeft: 20 })]);
@@ -234,17 +230,7 @@ describe('ERP 全流程试跑（8.0.7）', () => {
     const cashSup = ((await api(ctx.app, boss, 'GET', '/api/inventory/suppliers?all=1')).body as { id: number; code: string; name: string }[]).find((s) => s.code === 'S004')!;
     await ok(api(ctx.app, buyer, 'PUT', `/api/inventory/suppliers/${cashSup.id}`, { code: cashSup.code, name: cashSup.name, settlement: 'cash' }), 200);
     const adv = (
-      await ok<{ advance: { id: number; docNo: string } }>(
-        api(ctx.app, coster, 'POST', '/api/erp/petty/advances', {
-          clientKey: randomUUID(),
-          departmentId: bathId,
-          handlerId: costerId,
-          advanceDate: today,
-          amountCents: 50_000,
-          method: 'wechat',
-          evidence: '转账尾号 0807',
-        }),
-      )
+      await ok<{ advance: { id: number; docNo: string } }>(postAdvance(ctx, coster, { departmentId: bathId, handlerId: costerId, advanceDate: today, amountCents: 50_000, evidence: '转账尾号 0807' }))
     ).advance;
     const smallMat = await ok<{ id: number }>(
       api(ctx.app, boss, 'POST', '/api/inventory/materials', { code: 'FL-M2', name: '全流程一次性拖鞋', inventoryUnit: '双', purchaseUnit: '包', purchaseFactorMilli: q(50) }),
@@ -286,16 +272,13 @@ describe('ERP 全流程试跑（8.0.7）', () => {
         confirmSmallClaim(
           ctx.app,
           ctx.owner,
-          await api(ctx.app, coster, 'POST', '/api/erp/expenses', {
-            clientKey: randomUUID(),
+          await postClaim(ctx, coster, {
             expenseDate: today,
             departmentId: bathId,
             handlerId: costerId,
             purpose: '客用消耗',
             paySource: 'petty',
             advanceId: adv.id,
-            invoiceType: 'receipt',
-            taxRateBp: 0,
             purchaseOrderId: cashPo.id,
             lines: [{ name: pl.name, category: 'low_value', unit: pl.unit, boughtMilli: pl.boughtMilli, receivedMilli: pl.receivedMilli, amountCents: pl.amountCents, poLineId: pl.poLineId }],
           }),

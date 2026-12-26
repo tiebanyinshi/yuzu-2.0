@@ -15,6 +15,7 @@ import { Badge, Button, Notice, Skeleton } from '../../components/ui';
 import { PriorityTag } from './parts';
 import { deleteDraft, fetchDraft, useDrafts, useInvalidateDrafts } from './drafts';
 import { useRequestMeta } from './queries';
+import { useRun } from '../inventory/useRun';
 
 /** 还有几天过期（不足一天算今天） */
 export function daysLeft(expiresAt: string, now = Date.now()): number {
@@ -32,8 +33,7 @@ export function DraftBox({ open, onClose, currentKey }: { open: boolean; onClose
   const [expanded, setExpanded] = useState<string | null>(null);
   const [detail, setDetail] = useState<{ key: string; draft?: RequestDraft; error?: string } | null>(null);
   const [removing, setRemoving] = useState<RequestDraftSummary | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error } = useRun();
 
   const toggle = async (d: RequestDraftSummary) => {
     if (expanded === d.key) return setExpanded(null);
@@ -54,18 +54,12 @@ export function DraftBox({ open, onClose, currentKey }: { open: boolean; onClose
 
   const remove = async () => {
     if (!removing) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await deleteDraft(removing.key);
       await invalidate();
       toast({ tone: 'success', title: '草稿已删除' });
       setRemoving(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const list = drafts.data?.drafts ?? [];

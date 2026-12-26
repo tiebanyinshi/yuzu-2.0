@@ -6,7 +6,8 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { StaffMpAdminView, StaffMpBindingRow, StaffMpCanteenLinkRow } from '@shared/staffmp';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { formatDateTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -23,72 +24,43 @@ export function StaffMpSection() {
   const toast = useToast();
   const qc = useQueryClient();
   const view = useQuery({ queryKey: KEY, queryFn: () => api.get<StaffMpAdminView>('/api/admin/staffmp') });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { busy, error, submit } = useSubmit();
   const [revoking, setRevoking] = useState<StaffMpBindingRow | null>(null);
   const links = useQuery({ queryKey: LINKS_KEY, queryFn: () => api.get<StaffMpCanteenLinkRow[]>('/api/admin/staffmp/canteen-links') });
   const [unlinking, setUnlinking] = useState<StaffMpCanteenLinkRow | null>(null);
   const suggested = (links.data ?? []).filter((r) => !r.linked && r.suggestion);
 
   /** 对上按手机号找到的（一位或全部）：已经对上的、饭卡已经对给别人的跳过 */
-  const linkSuggested = async (rows: StaffMpCanteenLinkRow[]) => {
-    setBusy(true);
-    setError('');
-    try {
+  const linkSuggested = (rows: StaffMpCanteenLinkRow[]) =>
+    submit(async () => {
       const pairs = rows.flatMap((r) => (r.suggestion ? [{ staffId: r.staffId, employeeId: r.suggestion.employeeId }] : []));
       const res = await api.post<{ linked: number; skipped: number }>('/api/admin/staffmp/canteen-links', { pairs });
       await qc.invalidateQueries({ queryKey: LINKS_KEY });
       toast({ tone: 'success', title: `对上了 ${res.linked} 位${res.skipped ? `，${res.skipped} 位已经对上或饭卡给了别人，跳过` : ''}` });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const unlink = async (row: StaffMpCanteenLinkRow) => {
-    setBusy(true);
-    setError('');
-    try {
+  const unlink = (row: StaffMpCanteenLinkRow) =>
+    submit(async () => {
       await api.post(`/api/admin/staffmp/canteen-links/${row.staffId}/unlink`);
       await qc.invalidateQueries({ queryKey: LINKS_KEY });
       setUnlinking(null);
       toast({ tone: 'success', title: `已解开「${row.displayName}」的饭卡` });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const toggle = async (enabled: boolean) => {
-    setBusy(true);
-    setError('');
-    try {
+  const toggle = (enabled: boolean) =>
+    submit(async () => {
       await api.put('/api/admin/staffmp/settings', { enabled });
       await qc.invalidateQueries({ queryKey: KEY });
       toast({ tone: 'success', title: enabled ? '员工小程序打开了' : '员工小程序暂停了：员工打开会看到「暂停使用」' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const revoke = async (row: StaffMpBindingRow) => {
-    setBusy(true);
-    setError('');
-    try {
+  const revoke = (row: StaffMpBindingRow) =>
+    submit(async () => {
       await api.post(`/api/admin/staffmp/bindings/${row.id}/revoke`);
       await qc.invalidateQueries({ queryKey: KEY });
       setRevoking(null);
       toast({ tone: 'success', title: `已解开「${row.displayName}」的微信，这位员工在小程序上的登录都退出了` });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const columns: DataColumn<StaffMpBindingRow>[] = [
     { key: 'name', header: '员工', cell: (r) => r.displayName, dataLabel: '员工' },

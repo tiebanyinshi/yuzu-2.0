@@ -8,7 +8,7 @@ import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, setup, type TestContext } from './helpers';
+import { api, login, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -18,7 +18,6 @@ let sup: { id: number; code: string; name: string };
 let mat: { id: number; code: string; name: string; specification: string; refPriceCents: number | null };
 let bare: { id: number; name: string };
 let dept: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 const stock = async (id: number) => Number((await ctx.sql<{ s: number }[]>`SELECT stock_milli AS s FROM materials WHERE id = ${id}`)[0]!.s);
 const csvOf = (rows: string[][]) => rows.map((r) => r.map((c) => (/[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(',')).join('\n');
 const TOP = ['序号', '日期', '供应商', '物料名称', '规格', '库位', '上期库存量', '入库', '', '入库', '', '出库', '', '', '出库', '', '', '库存量', '单价', '备注'];

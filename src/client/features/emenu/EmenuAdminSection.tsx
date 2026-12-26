@@ -1,6 +1,6 @@
 // 后台「电子菜单」（8.0.10，docs/EMENU.md 第 4 节）：餐桌平板上的菜单在这里排。
 //
-//   · 分类与版面：分类（名称、英文名、供应时段、排序）；每个分类一页一页排——选版面、往位置里放菜，右边是照平板样子画的预览；
+//   · 分类与版面：分类（名称、英文名、排序）；每个分类一页一页排——选版面、往位置里放菜，右边是照平板样子画的预览；
 //   · 菜在「餐饮 → 菜品管理」里（菜品理顺第 2 批，店主 2026-12-13 LS3、LS11）：这里「位置」一格搜菜名、拼音首字母、编码选菜；
 //     「待上平板」列出还没排上的、一键按分类排进去。
 //   · 菜品图文（店主 2026-12-14 MU3，docs/EMENU_MENUS.md 第 5 节，dishMedia.tsx）：每道菜在平板上的图文搬回这里——中英对照表、
@@ -48,12 +48,13 @@ import {
 import { MEAL_PERIOD_LABELS } from '@shared/dining-meals';
 import { emenuDishPool, menuPeriodFilter, placePendingDish, withDishAt, type EmenuPoolEntry, type PendingSlot } from '@shared/emenu-dish-pool';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { qk } from '../../lib/queries';
 import { cn, formatDateTime } from '../../lib/utils';
 import { dishImagePayload } from './dishImagePrep';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, OnOff, Options, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { AdminPage } from '../admin/AdminShell';
 import { hasCrops, type EmenuCrop } from '@shared/emenu-crops';
 import { PagePreview, PreviewLang } from './adminPreview';
@@ -109,7 +110,7 @@ export function EmenuAdminSection() {
       section="emenu"
       wide
       tabs={tabs}
-      description="餐桌平板上的电子菜单：分类与供应时段、每一页的版面放哪几道菜、忌口与起菜方式；每道菜的图片、英文、介绍在「菜品图文」里补。价格、沽清、上下架跟着菜品走。"
+      description="餐桌平板上的电子菜单：几份菜单各管哪些位置和时间段、每一页的版面放哪几道菜、忌口与起菜方式的英文；每道菜的图片、英文、介绍在「菜品图文」里补。价格、沽清、上下架、出餐时间跟着菜品走。"
       actions={
         <a
           href="/emenu"
@@ -261,15 +262,17 @@ function EnglishGaps({ gaps, onFix }: { gaps: EmenuEnglishGap[]; onFix: (g: Emen
 // ───────────────────────── 还差什么 ─────────────────────────
 
 function Checklist({ data }: { data: EmenuAdmin }) {
-  const link = 'font-semibold text-pine underline underline-offset-2';
+  const link = (to: string, label: string) => (
+    <Link to={to} className="font-semibold text-pine underline underline-offset-2">
+      {label}
+    </Link>
+  );
   const todo: ReactNode[] = [];
   if (!data.diningEnabled)
     todo.push(
       <>
         餐饮功能还没开，菜进不了厨房屏：到「
-        <Link to="/admin/dining" className={link}>
-          餐饮
-        </Link>
+        {link('/admin/dining', '餐饮')}
         」里打开
       </>,
     );
@@ -277,9 +280,7 @@ function Checklist({ data }: { data: EmenuAdmin }) {
     todo.push(
       <>
         还没有能点的菜：到「
-        <Link to={DISHES_PAGE} className={link}>
-          餐饮 → 菜品管理
-        </Link>
+        {link(DISHES_PAGE, '餐饮 → 菜品管理')}
         」里上架，或在「价目与套餐 → 全品类价目表」导入菜品表
       </>,
     );
@@ -289,9 +290,7 @@ function Checklist({ data }: { data: EmenuAdmin }) {
     todo.push(
       <>
         还没有「点餐平板」岗位的账号：到「
-        <Link to="/admin/staff" className={link}>
-          员工账号
-        </Link>
+        {link('/admin/staff', '员工账号')}
         」里添加，每台平板登录一个
       </>,
     );
@@ -302,9 +301,7 @@ function Checklist({ data }: { data: EmenuAdmin }) {
       <>
         这几张桌的名称里没有数字，平板的数字键盘输不了：{noDigit.slice(0, 6).join('、')}
         {noDigit.length > 6 ? ` 等 ${noDigit.length} 张` : ''}。到「
-        <Link to="/admin/dining" className={link}>
-          餐饮
-        </Link>
+        {link('/admin/dining', '餐饮')}
         」的桌台里改成带编号的名称
       </>,
     );
@@ -312,9 +309,7 @@ function Checklist({ data }: { data: EmenuAdmin }) {
     todo.push(
       <>
         还没有员工有点单密码（服务员在平板上确认下单用）：到「
-        <Link to="/admin/staff" className={link}>
-          员工账号
-        </Link>
+        {link('/admin/staff', '员工账号')}
         」里生成
       </>,
     );
@@ -322,9 +317,7 @@ function Checklist({ data }: { data: EmenuAdmin }) {
     todo.push(
       <>
         都准备好以后，到「
-        <Link to="/admin/dining/settings" className={link}>
-          餐饮 → 餐饮设置
-        </Link>
+        {link('/admin/dining/settings', '餐饮 → 餐饮设置')}
         」里打开平板点餐（要「餐饮设置」权限）
       </>,
     );
@@ -580,7 +573,7 @@ function PagesTab({ data: all, apply, menuId: picked, onMenu, onOpenMenus }: { d
             })}
           </div>
           <p className="mt-3 px-1 text-[12px] leading-relaxed text-ink-3">
-            平板顶栏按「排序」从小到大排分类；平板只显示现在这个时段（早、中、晚，在「设置」里改时间）的分类与全天的，别的时段的照「设置」里选的处理。
+            平板顶栏按「排序」从小到大排分类。菜现在能不能点看 SKU 表的出餐时间：不在时间里的灰显、写几点开卖，在「餐饮 → 菜品管理」里改。
           </p>
         </Card>
       </div>
@@ -788,18 +781,10 @@ function PageCard({
           }}
           data-testid={`emenu-admin-page-layout-${index}`}
         >
-          {EMENU_LAYOUTS.map((l) => (
-            <option key={l} value={l}>
-              {emenuLayoutInfo(l).label}（{emenuLayoutInfo(l).slots} 道）
-            </option>
-          ))}
+          <Options of={EMENU_LAYOUTS} label={(l) => `${emenuLayoutInfo(l).label}（${emenuLayoutInfo(l).slots} 道）`} />
           {grids.length > 0 && (
             <optgroup label="工作台里新建的">
-              {grids.map((g) => (
-                <option key={g.key} value={g.key}>
-                  {g.name}（{gridChoiceLabel(g)}）
-                </option>
-              ))}
+              <Options of={grids} value={(g) => g.key} label={(g) => `${g.name}（${gridChoiceLabel(g)}）`} />
             </optgroup>
           )}
         </Select>
@@ -924,8 +909,7 @@ function CategoryDialog({
   const [nameEn, setNameEn] = useState('');
   const [sortOrder, setSortOrder] = useState('0');
   const [active, setActive] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, submit } = useSubmit();
   const [last, setLast] = useState<typeof target>(null);
   if (target !== last) {
     setLast(target);
@@ -939,9 +923,7 @@ function CategoryDialog({
   const save = async () => {
     const order = Number(sortOrder);
     if (!Number.isInteger(order)) return setError('排序请填整数（小的排在前面）');
-    setBusy(true);
-    setError(null);
-    try {
+    await submit(async () => {
       const body = { name, nameEn, sortOrder: order, active };
       const next = existing
         ? await api.put<EmenuAdmin>(`/api/admin/emenu/categories/${existing.id}`, { ...body, version: existing.version })
@@ -950,11 +932,7 @@ function CategoryDialog({
       onSaved(next, id);
       toast({ tone: 'success', title: existing ? '分类已保存' : `已新建分类「${name.trim()}」` });
       onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   return (
@@ -964,14 +942,9 @@ function CategoryDialog({
       title={existing ? '修改分类' : '新建分类'}
       description="分类显示在平板的顶栏；封面页用分类的名称做大标题。"
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} onClick={save} data-testid="emenu-admin-category-save">
-            保存
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" loading={busy} onClick={save} data-testid="emenu-admin-category-save">
+          保存
+        </DialogActions>
       }
     >
       <div className="grid gap-4">
@@ -989,16 +962,7 @@ function CategoryDialog({
           </Field>
           {existing && (
             <Field label="状态" hint="停用后平板上不显示，排好的页留着">
-              <Segmented
-                ariaLabel="分类状态"
-                value={active ? 'on' : 'off'}
-                onChange={(v) => setActive(v === 'on')}
-                className="w-full"
-                options={[
-                  { value: 'on', label: '启用' },
-                  { value: 'off', label: '停用' },
-                ]}
-              />
+              <OnOff value={active} onChange={setActive} on="启用" off="停用" ariaLabel="分类状态" className="w-full" />
             </Field>
           )}
         </div>
@@ -1065,8 +1029,7 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
   const [draft, setDraft] = useState<EmenuRules | null>(null);
   const [rev, setRev] = useState('');
   const [idleText, setIdleText] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useSubmit();
   const same = (a: EmenuRules, b: EmenuRules) => JSON.stringify(a) === JSON.stringify(b);
   const dirtyNow = !!draft && !same(draft, data.rules);
   // 「英文还缺」里点了去补（8.1.6）：光标放到那个选项、那一段的英文
@@ -1096,10 +1059,8 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
   const dirty = !same(next, data.rules);
   const stale = rev !== data.rulesRev;
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    submit(async () => {
       // 只交改过的项：别人同时改了别的项不会被盖掉（门店系统在规则锁里合并，版本对不上拒绝）
       const patch: Partial<EmenuRules> = {};
       for (const k of Object.keys(next) as (keyof EmenuRules)[]) {
@@ -1112,12 +1073,7 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
       setIdleText(null);
       await qc.invalidateQueries({ queryKey: qk.session });
       toast({ tone: 'success', title: '电子菜单的设置已保存', body: '平板上 15 秒内跟上。' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const row = (label: string, hint: ReactNode, control: ReactNode, pending = false, top = false) => (
     <div className={cn('flex flex-wrap gap-x-4 gap-y-2 py-3.5', top ? 'items-start' : 'items-center')}>
@@ -1186,15 +1142,7 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
         {row(
           '中英切换',
           '开启后平板的起始页与顶栏有一个中英切换的图标（中文时显示 En、英文时显示中），外宾点一下整套页面换成英文，页面上不留中文（英文在「餐饮 → 菜品管理」每道菜的「图文」里录；没录英文的菜名、分类仍显示中文，没录英文的介绍、小标题不显示）。关闭后页面只有中文。',
-          <Segmented
-            ariaLabel="中英切换"
-            value={draft.langSwitch ? 'on' : 'off'}
-            onChange={(v) => set({ langSwitch: v === 'on' })}
-            options={[
-              { value: 'off', label: '关闭' },
-              { value: 'on', label: '开启' },
-            ]}
-          />,
+          <OnOff value={draft.langSwitch} onChange={(on) => set({ langSwitch: on })} on="开启" off="关闭" offFirst ariaLabel="中英切换" />,
           true,
         )}
         {draft.langSwitch &&
@@ -1229,15 +1177,7 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
         {row(
           '动效',
           '「丰富」：页面进入放大、退出缩小，翻页带惯性与回弹，菜品与分类有轻微的光影（平板系统设了「减少动态效果」时自动不放）。老平板觉得卡可以改成「简洁」。',
-          <Segmented
-            ariaLabel="动效"
-            value={draft.motion ? 'rich' : 'simple'}
-            onChange={(v) => set({ motion: v === 'rich' })}
-            options={[
-              { value: 'rich', label: '丰富' },
-              { value: 'simple', label: '简洁' },
-            ]}
-          />,
+          <OnOff value={draft.motion} onChange={(on) => set({ motion: on })} on="丰富" off="简洁" ariaLabel="动效" />,
           true,
         )}
         {row(

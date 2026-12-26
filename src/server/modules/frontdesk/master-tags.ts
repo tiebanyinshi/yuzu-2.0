@@ -42,6 +42,7 @@ import { badRequest, conflict, forbidden, notFound } from '../../lib/errors';
 import { lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId, DEFAULT_STORE_ID, runInStore } from '../../lib/store-context';
+import { longPoll } from '../../lib/long-poll';
 import { idParam, parse } from '../../lib/validate';
 import { lockerControllerFor } from '../lockers';
 import { businessDate, setTxTimeouts } from './common';
@@ -1268,31 +1269,17 @@ export function registerMasterTagRoutes(app: FastifyInstance, deps: Deps): void 
     return queryLogs(sql, deps, q, can(req.actor, 'frontdesk.tags'));
   });
 
-  app.get('/api/frontdesk/master-tags/logs/live', { preHandler: guard('frontdesk.read') }, async (req) => {
+  app.get('/api/frontdesk/master-tags/logs/live', { preHandler: guard('frontdesk.read') }, async (req, reply) => {
     const { sinceId, timeoutMs } = parse(LiveQuery, req.query ?? {});
     const store = currentStoreId();
-    const deadline = Date.now() + timeoutMs;
-    let latestId = await latestLogIdOf(sql, store);
-    if (latestId > sinceId) return { changed: true, latestId };
-
-    let closed = false;
-    const onClose = () => {
-      closed = true;
-    };
-    req.raw.once('close', onClose);
-    try {
-      while (!closed && !req.raw.destroyed) {
-        const left = deadline - Date.now();
-        if (left <= 0) break;
-        await waitForMasterTagLogChange(store, Math.min(MASTER_TAG_LIVE_RECHECK_MS, left));
-        if (closed || req.raw.destroyed) break;
-        latestId = await latestLogIdOf(sql, store);
-        if (latestId > sinceId) return { changed: true, latestId };
-      }
-      return { changed: latestId > sinceId, latestId };
-    } finally {
-      req.raw.off('close', onClose);
-    }
+    const latestId = await longPoll(req, reply, {
+      waitMs: timeoutMs,
+      read: () => latestLogIdOf(sql, store),
+      changed: (id) => id > sinceId,
+      sleep: (ms) => waitForMasterTagLogChange(store, ms),
+      recheckMs: MASTER_TAG_LIVE_RECHECK_MS,
+    });
+    return { changed: latestId > sinceId, latestId };
   });
 
   app.get('/api/frontdesk/master-tags/logs.csv', { preHandler: guard('frontdesk.tags') }, async (req, reply) => {

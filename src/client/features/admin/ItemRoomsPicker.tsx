@@ -7,20 +7,14 @@ import { Check } from 'lucide-react';
 import { pickedRooms, roomsFromPicked, type ItemRoomOptions, type ItemRooms } from '@shared/room-waits';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/utils';
+import { marked } from './listOps';
 
 export const useItemRoomOptions = (enabled: boolean) =>
   useQuery({ queryKey: ['items', 'room-options'], queryFn: () => api.get<ItemRoomOptions>('/api/items/room-options'), enabled, staleTime: 60_000 });
 
 export function ItemRoomsPicker({ groups, value, onChange }: { groups: ItemRoomOptions['groups']; value: ItemRooms; onChange: (next: ItemRooms) => void }) {
   const picked = pickedRooms(value, groups);
-  const toggle = (ids: number[], on: boolean) => {
-    const next = new Set(picked);
-    for (const id of ids) {
-      if (on) next.add(id);
-      else next.delete(id);
-    }
-    onChange(roomsFromPicked(next, groups));
-  };
+  const toggle = (ids: number[], on: boolean) => onChange(roomsFromPicked(marked(picked, ids, on), groups));
   if (groups.length === 0) {
     return (
       <p className="rounded-lg border border-line-strong px-3 py-3 text-[12.5px] text-ink-3" data-testid="item-rooms">

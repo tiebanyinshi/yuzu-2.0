@@ -9,16 +9,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gift, UserPlus } from 'lucide-react';
 import { GIFT_BENEFIT_CODE, TRIAL_KIND_LABELS, TRIAL_STATUS_LABELS, type MemberTrials, type TrialKind, type TrialOptions, type TrialRow } from '@shared/trials';
 import type { MemberDetail } from '@shared/types';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending, type ErpPendingOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, uuid } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { benefitKeys, membershipKeys, trialKeys } from './queries';
 
 /** 这位会员发起的临时身份（提交地址带邀请人的会员编号） */
@@ -41,7 +42,7 @@ export function TrialsCard({ member }: { member: MemberDetail }) {
   });
   const [starting, setStarting] = useState<TrialKind | null>(null);
   const [cancelling, setCancelling] = useState<TrialRow | null>(null);
-  const [cancelBusy, setCancelBusy] = useState(false);
+  const { busy: cancelBusy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没有撤销', body: errorMessage(e) }));
   const ofMember = (op: ErpPendingOp) => op.url === trialUrl(member.id);
   const pending = useErpPending(['member_trial']).filter(ofMember);
   const refresh = () =>
@@ -58,8 +59,7 @@ export function TrialsCard({ member }: { member: MemberDetail }) {
   const history = d.received.filter((t) => t.id !== d.active?.id);
   const cancel = async (reason: string) => {
     if (!cancelling) return;
-    setCancelBusy(true);
-    try {
+    await submit(async () => {
       await api.post(`/api/member-trials/${cancelling.id}/cancel`, { reason });
       toast({
         tone: 'success',
@@ -70,11 +70,7 @@ export function TrialsCard({ member }: { member: MemberDetail }) {
       await refresh();
       await qc.invalidateQueries({ queryKey: ['member', cancelling.inviterId] });
       await qc.invalidateQueries({ queryKey: ['member', cancelling.memberId] });
-    } catch (e) {
-      toast({ tone: 'error', title: '没有撤销', body: errorMessage(e) });
-    } finally {
-      setCancelBusy(false);
-    }
+    });
   };
   const startButton = (kind: TrialKind) => {
     const opt = o?.[kind];
@@ -199,8 +195,7 @@ function TrialDialog({ member, initial, onClose, onDone }: { member: MemberDetai
   const [name, setName] = useState('');
   const [channel, setChannel] = useState(defaultChannel);
   const [key, setKey] = useState(uuid);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit: send } = useSubmit();
   useResetOnOpen(true, () => {
     setKey(uuid());
     setError(null);
@@ -219,34 +214,27 @@ function TrialDialog({ member, initial, onClose, onDone }: { member: MemberDetai
   const ok = !!opt?.allowed && !!invitee && !problem && (!needName || name.trim().length > 0);
   const submit = async () => {
     if (!opt || !invitee) return;
-    setBusy(true);
-    setError(null);
     const who = invitee.exists ? invitee.name : name.trim();
-    try {
-      await sendErpOp({
-        key,
-        type: 'member_trial',
-        url: trialUrl(member.id),
-        body: { clientKey: key, kind, phone: digits, ...(invitee.exists ? {} : { name: name.trim(), channel: channel || null }) },
-        summary: `${member.name}${TRIAL_KIND_LABELS[kind]}给${who}（${opt.label}）`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: `已${TRIAL_KIND_LABELS[kind]}`, body: `${who}：${opt.label}，到 ${opt.endsOn}` });
-      await qc.invalidateQueries({ queryKey: ['member'] });
-      onDone();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '发起结果待确认', body: '已记在本机：请在「邀请体验 / 赠送会籍」上方查回、按原内容重新提交或作废，不要另起一笔。' });
-        onDone();
+    await send(
+      async () => {
+        await sendErpOp({
+          key,
+          type: 'member_trial',
+          url: trialUrl(member.id),
+          body: { clientKey: key, kind, phone: digits, ...(invitee.exists ? {} : { name: name.trim(), channel: channel || null }) },
+          summary: `${member.name}${TRIAL_KIND_LABELS[kind]}给${who}（${opt.label}）`,
+          staffName: session.staff.displayName,
+        });
+        toast({ tone: 'success', title: `已${TRIAL_KIND_LABELS[kind]}`, body: `${who}：${opt.label}，到 ${opt.endsOn}` });
+        await qc.invalidateQueries({ queryKey: ['member'] });
         onClose();
-        return;
-      }
-      setError(errorMessage(e));
-      onDone();
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => {
+        toast({ tone: 'info', title: '发起结果待确认', body: '已记在本机：请在「邀请体验 / 赠送会籍」上方查回、按原内容重新提交或作废，不要另起一笔。' });
+        onClose();
+      },
+    );
+    onDone();
   };
   return (
     <Dialog
@@ -256,12 +244,9 @@ function TrialDialog({ member, initial, onClose, onDone }: { member: MemberDetai
       description="给对方「自己的档级 − 1」的初阶，只享服务类、结账会员折扣与 VIP 柜；不发券、不进升档保级。受邀人 12 个月内只能被邀请或赠送一次。"
       footer={
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={() => void submit()} loading={busy} disabled={!ok || busy} data-testid="trial-submit">
+          <DialogActions onCancel={onClose} cancelDisabled={busy} onClick={() => void submit()} loading={busy} disabled={!ok || busy} data-testid="trial-submit">
             确认{TRIAL_KIND_LABELS[kind]}
-          </Button>
+          </DialogActions>
         </div>
       }
     >
@@ -302,11 +287,7 @@ function TrialDialog({ member, initial, onClose, onDone }: { member: MemberDetai
               <Field label="渠道来源" htmlFor="trial-channel">
                 <Select id="trial-channel" value={channel} onChange={(e) => setChannel(e.target.value)}>
                   <option value="">不登记</option>
-                  {channels.map((c) => (
-                    <option key={c.key} value={c.key}>
-                      {c.label}
-                    </option>
-                  ))}
+                  <Options of={channels} value={(c) => c.key} label={(c) => c.label} />
                 </Select>
               </Field>
             </div>

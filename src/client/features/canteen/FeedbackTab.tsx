@@ -8,13 +8,14 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Download, MessageCircleReply } from 'lucide-react';
 import { FEEDBACK_KIND_LABELS, FEEDBACK_LIMITS, type CanteenFeedbackList, type CanteenFeedbackRow, type FeedbackKind } from '@shared/canteen';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
+import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending, useErpRecorded, type ErpPendingOp } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { downloadUrl, formatDateTime, relativeTime, uuid } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { Badge, Button, Card, Field, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 import { Mascot } from '../../canteen-kit/Mascot';
@@ -33,23 +34,17 @@ export function FeedbackTab() {
   const params = new URLSearchParams({ status, kind }).toString();
   const list = useQuery({ queryKey: ['canteen', 'feedback', params], queryFn: () => api.get<CanteenFeedbackList>(`/api/erp/canteen/feedback?${params}`) });
   const [replying, setReplying] = useState<CanteenFeedbackRow | null>(null);
-  const [busyId, setBusyId] = useState<number | null>(null);
+  const { busy: busyId, submit } = useKeyedSubmit<number>((e) => toast({ tone: 'error', title: '没标上', body: errorMessage(e) }));
   // 待确认的（上面列着、能查回重提作废）标出来；还在路上的也算：关掉对话框、切走再回来以后这一条照样不能再回信
   const unconfirmed = pendingFor(useErpPending(REPLY_PENDING));
   const pendingReplies = pendingFor(useErpRecorded(REPLY_PENDING));
   const refresh = () => void qc.invalidateQueries({ queryKey: ['canteen'] });
 
-  const markRead = async (row: CanteenFeedbackRow) => {
-    setBusyId(row.id);
-    try {
+  const markRead = (row: CanteenFeedbackRow) =>
+    submit(row.id, async () => {
       await api.post(`/api/erp/canteen/feedback/${row.id}/read`);
       refresh();
-    } catch (e) {
-      toast({ tone: 'error', title: '没标上', body: errorMessage(e) });
-    } finally {
-      setBusyId(null);
-    }
-  };
+    });
 
   const data = list.data;
   return (
@@ -170,8 +165,7 @@ function ReplyDialog({ row, onClose, onDone, onUncertain }: { row: CanteenFeedba
   const session = useSession();
   const [text, setText] = useState('');
   const [clientKey, setClientKey] = useState(uuid);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const { busy, error, setError, submit } = useSubmit();
   useResetOnOpen(!!row, () => {
     setText(row?.reply ?? '');
     setClientKey(uuid());
@@ -180,25 +174,21 @@ function ReplyDialog({ row, onClose, onDone, onUncertain }: { row: CanteenFeedba
   const save = async () => {
     if (!row) return;
     const reply = text.trim();
-    setBusy(true);
-    setError('');
-    try {
-      // 先存在这台电脑上并读回核对，存不下就不发（sendErpOp 抛出原因）
-      await sendErpOp<CanteenFeedbackRow>({
-        key: clientKey,
-        type: 'canteen_reply',
-        url: replyUrl(row.id),
-        body: { clientKey, reply },
-        summary: `回信给 ${row.name}：${reply.length > 40 ? `${reply.slice(0, 40)}…` : reply}`,
-        staffName: session.staff.displayName,
-      });
-      onDone();
-    } catch (e) {
-      if (e instanceof UncertainError) onUncertain();
-      else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    await submit(
+      async () => {
+        // 先存在这台电脑上并读回核对，存不下就不发（sendErpOp 抛出原因）
+        await sendErpOp<CanteenFeedbackRow>({
+          key: clientKey,
+          type: 'canteen_reply',
+          url: replyUrl(row.id),
+          body: { clientKey, reply },
+          summary: `回信给 ${row.name}：${reply.length > 40 ? `${reply.slice(0, 40)}…` : reply}`,
+          staffName: session.staff.displayName,
+        });
+        onDone();
+      },
+      () => onUncertain(),
+    );
   };
   return (
     <Dialog
@@ -207,14 +197,9 @@ function ReplyDialog({ row, onClose, onDone, onUncertain }: { row: CanteenFeedba
       title={`回信给 ${row?.name ?? ''}`}
       description="员工在柚子饭堂「跟柚子说」里看得到这句回信（署名是柚子）。回信以后也算看过了。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!text.trim()} onClick={() => void save()} data-testid="feedback-reply-save">
-            发回信
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} loading={busy} disabled={!text.trim()} onClick={() => void save()} data-testid="feedback-reply-save">
+          发回信
+        </DialogActions>
       }
     >
       {row && (

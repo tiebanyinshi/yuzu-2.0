@@ -21,21 +21,19 @@ import {
   type ApprovalStatus,
   type ApprovalTemplate,
 } from '@shared/oa-approval';
-import { departmentName, ORG_DEPARTMENTS, positionsOfDepartment, type OrgDepartment, type PositionKey } from '@shared/positions';
-import type { Db, Fragment } from '../../db';
+import { departmentName, ORG_DEPARTMENTS, type OrgDepartment, type PositionKey } from '@shared/positions';
+import type { Db } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
-import { attachment } from '../../lib/csv';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { dateSchema, idParam, parse } from '../../lib/validate';
-import { buildXlsx } from '../../lib/xlsx';
+import { replyXlsx } from '../../lib/replies';
+import { exportTable, exportTime } from '../../lib/export-table';
 import { listApprovals, TEMPLATE_COLS, toTemplate } from './approval-engine';
-import { monthRange, monthSchema } from './attendance-monthly';
+import { monthRange, monthSchema, inDepartment } from './attendance-monthly';
 import { NOT_EMPLOYEE_ROLES } from './org';
 import { localMinute } from './punches';
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const PAGE = 50;
 /** 一次最多导出几张 */
 const EXPORT_LIMIT = 5000;
@@ -75,14 +73,6 @@ const AllQuery = z.object({
   q: z.string().trim().max(40).optional(),
   before: z.coerce.number().int().positive().optional(),
 });
-
-/** 发起人某个部门（s 是 staff 表） */
-function inDepartment(db: Db, dept: OrgDepartment): Fragment {
-  if (dept === 'company') return db`s.position = 'president'`;
-  if (dept === 'gmo') return db`s.position = 'gmo'`;
-  // 负责人、员工与另设的岗位（财务部的库管，店主 2026-12-16）
-  return db`s.position = ANY(${positionsOfDepartment(dept)}::text[])`;
-}
 
 async function listAll(db: Db, actorId: number, tz: string, q: z.infer<typeof AllQuery>, limit: number): Promise<AdminApprovalItem[]> {
   const like = q.q ? `%${q.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
@@ -159,36 +149,20 @@ export function registerOaApprovalAdminRoutes(app: FastifyInstance, { sql, confi
     // 多取一张看有没有超过上限：超过就拒绝、请缩小范围，不悄悄截掉较早的（Codex 审查 8f4ba02）
     const items = await listAll(sql, req.actor.id, tz, q, EXPORT_LIMIT + 1);
     if (items.length > EXPORT_LIMIT) throw unprocessable('EXPORT_TOO_LARGE', `符合条件的超过 ${EXPORT_LIMIT} 张，一次最多导出 ${EXPORT_LIMIT} 张，请按日期、模板或部门缩小范围分几次导出`);
-    const buffer = buildXlsx({
-      name: '办公审批',
-      columns: [
-        { header: '编号', width: 8 },
-        { header: '模板', width: 8 },
-        { header: '标题', width: 32 },
-        { header: '发起人', width: 10 },
-        { header: '部门', width: 12 },
-        { header: '状态', width: 8 },
-        { header: '当前审批人', width: 10 },
-        { header: '第几版', width: 6 },
-        { header: '提交时间', width: 18 },
-        { header: '结束时间', width: 18 },
-      ],
-      rows: items.map((i) => [
-        i.id,
-        i.templateName,
-        i.title,
-        i.applicantName,
-        i.department,
-        APPROVAL_STATUS_LABELS[i.status as ApprovalStatus],
-        i.currentApproverName ?? '',
-        i.revision,
-        new Date(i.submittedAt).toLocaleString('zh-CN', { timeZone: tz, hour12: false }),
-        i.finishedAt ? new Date(i.finishedAt).toLocaleString('zh-CN', { timeZone: tz, hour12: false }) : '',
-      ]),
-    });
+    const buffer = exportTable('办公审批', items, [
+      ['编号', 8, (i) => i.id],
+      ['模板', 8, (i) => i.templateName],
+      ['标题', 32, (i) => i.title],
+      ['发起人', 10, (i) => i.applicantName],
+      ['部门', 12, (i) => i.department],
+      ['状态', 8, (i) => APPROVAL_STATUS_LABELS[i.status as ApprovalStatus]],
+      ['当前审批人', 10, (i) => i.currentApproverName ?? ''],
+      ['第几版', 6, (i) => i.revision],
+      ['提交时间', 18, (i) => exportTime(i.submittedAt, tz)],
+      ['结束时间', 18, (i) => (i.finishedAt ? exportTime(i.finishedAt, tz) : '')],
+    ]);
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'oa_approvals', detail: { ...q, count: items.length }, ip: req.ip });
-    attachment(reply, `办公审批_${localMinute(new Date(), tz).date}.xlsx`, XLSX_TYPE);
-    return reply.send(buffer);
+    return replyXlsx(reply, `办公审批_${localMinute(new Date(), tz).date}.xlsx`, buffer);
   });
 
   // 看板
@@ -218,6 +192,6 @@ export function registerOaApprovalAdminRoutes(app: FastifyInstance, { sql, confi
         AND (SELECT max(e.created_at) FROM oa_approval_events e WHERE e.approval_id = a.id AND e.kind IN ('submit', 'approve', 'transfer')) < now() - make_interval(hours => ${APPROVAL_OVERDUE_HOURS})
       ORDER BY waited_hours DESC, a.id
       LIMIT 200`;
-    return { month, templates, overdue: overdue.map((o) => ({ ...o, id: Number(o.id) })) };
+    return { month, templates, overdue: overdue };
   });
 }

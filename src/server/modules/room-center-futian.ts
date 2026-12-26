@@ -14,7 +14,6 @@
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { PRICE_TIERS } from '@shared/catalog';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { can } from '@shared/permissions';
 import { hostsTechnicians, isRoomStatusOnly, MAX_ROOM_NOTE, MAX_SELLER_NO, NIGHT_SLIP, NIGHT_SLIP_HOURS, NIGHT_SLIP_MAX, notHostText, type RoomOvernightPhoto } from '@shared/room-center';
 import { supplementSlipNo } from '@shared/backfill';
@@ -36,9 +35,9 @@ import {
 import { CALL_TYPES } from '@shared/technicians';
 import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, optionalReason, parse, positiveCents } from '../lib/validate';
@@ -55,6 +54,7 @@ import { findSeller, HOTEL_ELSEWHERE, openRooms, roomOf, runRoomOp } from './roo
 import { assertItemsFitRoom } from './room-waits';
 import { loadPricedItems } from './pricing';
 import { bindAttachments, registerAttachmentRef } from './oa/attachments';
+import { tagCodeInput, visitOfTag } from './room-tag-guest';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const expectedVersion = z.number('缺少房态版本号，请刷新页面后重试').int().min(0);
@@ -292,13 +292,11 @@ export async function revokeRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
       const detail = { room: x.label, tag: g.visit.tagCode, reason: input.reason, sessions: g.sessions.map((s) => s.sessionNo), voided: g.sessions.reduce((n, s) => n + s.amount, 0) };
       events.push(await logRoomEvent(tx, { spaceId, kind: 'revoke', registrationId: Number(g.registration!.id), detail, staffId: ctx.actor.id, at }));
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_center_revoke',
       targetType: 'space',
       targetId: spaceId,
       detail: { room: x.label, tags: guests.map((g) => g.visit.tagCode), reason: input.reason, voided: amount, lines: lines.map((l) => l.name) },
-      ip: ctx.ip,
       businessDate: today,
     });
     return events[0]!;
@@ -362,10 +360,7 @@ export async function swapTechnician(deps: Deps, spaceId: number, raw: unknown, 
 export const BackfillRoomInput = z
   .object({
     clientKey,
-    tagCode: z
-      .string('请填写手牌号')
-      .transform((v) => normalizeTagCode(v))
-      .pipe(z.string().min(1, '请填写手牌号').regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+    tagCode: tagCodeInput('请填写手牌号'),
     itemId: z.number('请选择项目').int().positive('请选择项目'),
     tier: z.enum(PRICE_TIERS, '档次不正确').optional(),
     quantity: z.number().int().min(1).max(9).default(1),
@@ -413,9 +408,7 @@ export async function backfillRoom(deps: Deps, spaceId: number, raw: unknown, ct
     // 需求 4：补的项目要是这间房能做的（项目的可用房型、房间，房型能做的项目分类）
     await assertItemsFitRoom(tx, { spaceId, businessType: x.room.space.businessType, roomCategoryId: x.room.space.roomCategoryId, label: x.label, itemIds: [input.itemId] });
     const seller = await findSeller(tx, input.sellerNo);
-    const [guest] = await tx<{ id: number }[]>`
-      SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
-    if (!guest) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人：补单只给还在店的客人补；已经离店的请到收银台反结账后补`);
+    const guest = await visitOfTag(tx, input.tagCode, '：补单只给还在店的客人补；已经离店的请到收银台反结账后补');
     const visitId = Number(guest.id);
     const posted = await postChargesTx(
       tx,
@@ -457,7 +450,7 @@ export async function backfillRoom(deps: Deps, spaceId: number, raw: unknown, ct
       ...(input.note ? { note: input.note } : {}),
     };
     await logRoomEvent(tx, { spaceId, kind: 'backfill', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_backfill', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_backfill', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return visitId;
   });
 }
@@ -513,13 +506,11 @@ export async function attachOvernightPhoto(deps: Deps, spaceId: number, raw: unk
     const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_attachments WHERE ref_type = ${OVERNIGHT_PHOTO_REF} AND ref_id = ${reg.id}`;
     if (n!.n >= NIGHT_SLIP_MAX) throw unprocessable('PHOTO_LIMIT', `${NIGHT_SLIP}一位客人最多传 ${NIGHT_SLIP_MAX} 张`);
     await bindAttachments(tx, [input.attachmentId], ctx.actor, { type: OVERNIGHT_PHOTO_REF, id: Number(reg.id) });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_center_overnight_photo',
       targetType: 'space',
       targetId: spaceId,
       detail: { registrationId: Number(reg.id), tag: reg.tagCode, attachmentId: input.attachmentId },
-      ip: ctx.ip,
     });
   });
 }

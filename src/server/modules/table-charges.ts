@@ -16,15 +16,16 @@ import { serviceFeeText, type TableCharge } from '@shared/table-charges';
 import { DEFAULT_DINING_RULES, type DiningRules } from '@shared/dining';
 import { tableRuleOf, type DiningRoomType, type ServiceFeeDefault } from '@shared/dining-v8224';
 import { minuteOfDay } from '@shared/business-date';
+import { auditOp } from '../lib/op-audit';
 import { settingRow } from '../lib/store-settings';
 import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
-import { businessDate, setTxTimeouts } from './frontdesk/common';
+import { businessDate } from './frontdesk/common';
 import { assertNotBuffet, type SessionKind } from './buffet-tables';
 
 /**
@@ -150,8 +151,7 @@ const ParkInput = z.object({ reason: z.string('请写转挂账的原因').trim()
 /** 转挂账：账单不结，桌台空出来（结账以后待清台的规则照旧：转挂账的桌也先待清台） */
 export async function parkTableSession(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
   const { reason } = parse(ParkInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     const [peek] = await tx<{ tableId: number }[]>`SELECT table_id FROM table_sessions WHERE id = ${id} AND store_id = ${currentStoreId()}`;
     if (!peek) throw notFound('这次开台不存在');
@@ -168,13 +168,11 @@ export async function parkTableSession(deps: Deps, id: number, raw: unknown, ctx
     const [sub] = await tx<{ id: number }[]>`SELECT id FROM table_sessions WHERE merged_into = ${id} AND status = 'open' LIMIT 1`;
     if (s!.mergedInto || sub) throw conflict('TABLE_MERGED', '并着台的先拆台，再转挂账');
     await tx`UPDATE table_sessions SET parked_at = ${at}, parked_by = ${ctx.actor.id}, park_reason = ${reason} WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_park',
       targetType: 'table_session',
       targetId: id,
       detail: { sessionNo: s!.sessionNo, table: s!.tableName, reason },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
   });

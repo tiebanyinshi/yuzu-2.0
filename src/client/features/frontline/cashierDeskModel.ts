@@ -10,6 +10,7 @@ import type { VisitRemark } from '@shared/frontdesk-remarks';
 import type { GiftMemberOption } from '@shared/gifts';
 import { overstayOf } from '@shared/frontdesk-risk';
 import { awayDueMinutes } from '@shared/away-lock';
+import type { TagDepositKind } from '@shared/tag-deposit';
 import type { Permission } from '@shared/permissions';
 import type { ServiceItem } from '@shared/types';
 import { pinyinInitials } from '@shared/pinyin-initials';
@@ -123,13 +124,11 @@ export function payMethodsOf(
   canOnAccount = true,
   manual: { allowed: boolean; fault: string | null } = { allowed: false, fault: null },
   /**
-   * CX89：团员结账（只勾了团员）这一版收不了会员卡、港元、挂账，灰着写原因（下一步再加）；
-   * 外出收预付（AW3、AW4）同样只收这几种，传进来的字就是灰着时写的原因
+   * 这一趟收不了的几种，灰着时写的原因：外出收预付（AWAY_PAY_OFF，AW4）。照常结账、团员结账（CX100 起几种都收）不传
    */
-  member: boolean | string = false,
+  off: Partial<Record<PayMethod['id'], string>> = {},
 ) {
   const accountOff = canOnAccount ? null : '挂账要「挂账」权限（店主、店总、值班经理），请他们来收';
-  const memberOff = typeof member === 'string' ? member : member ? '团员结账这一版先收扫码、现金、POS 机、微信、支付宝；会员卡、港元、挂账下一版加上' : null;
   // 收银台改版 CX74：通道开着时不列微信、支付宝；通道出故障（或后台关了「不许手工登记」）时服务端放开，这里也列出来
   const list: readonly PayMethod[] = scan === 'on' && !manual.allowed ? PAY_METHODS.slice(0, SCAN_ON_COUNT) : PAY_METHODS;
   const faultNote = scan === 'on' && manual.fault ? `扫码通道${manual.fault}：客人付款码扫不了的，用收款机或扫码牌收，到账后选微信或支付宝登记（进日报）` : null;
@@ -142,7 +141,7 @@ export function payMethodsOf(
           ? '没查到扫码通道的状态：用收款机或扫码牌收，到账后选微信或支付宝登记'
           : '扫码通道没开：用收款机或扫码牌收，到账后选微信或支付宝登记';
   // 挂账没有「挂账」权限时灰着、写明找谁（收银台排查 2026-12-05：原来照样能选，提示成「还没有协议单位」，提交才被服务端拒）
-  const offOf = (m: PayMethod) => (m.id === 'scan' ? scanOff : memberOff && (m.id === 'wallet' || m.id === 'hkd' || m.id === 'account') ? memberOff : m.id === 'account' ? accountOff : null);
+  const offOf = (m: PayMethod) => off[m.id] ?? (m.id === 'scan' ? scanOff : m.id === 'account' ? accountOff : null);
   const first = Math.max(
     0,
     list.findIndex((m) => !offOf(m)),
@@ -348,6 +347,10 @@ export type StagedCoupon = {
   problem: string | null;
   /** 在平台验过券、核销了的 */
   verified: boolean;
+  /** CX100：团员离场时抵过、等团队一起结账的，不能撤 */
+  fixed?: boolean;
+  /** CX100：正在按团员结账显示：这次收的已经减掉它，不在收款里另带一笔 */
+  leaving?: boolean;
 };
 /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」（要授权） */
 /** 整单调整（8.3.30 I17）：服务端记好的那一条（记的时候已授权），收款时自动带成一笔优惠 */
@@ -388,16 +391,16 @@ export type CountCardPick = ReturnType<typeof countCardOf>;
 /** 命令栏直接加项目：只有不用选技师、只有一个价格档的项目能直接加；别的进补单台 */
 export const itemDirect = (i: ServiceItem) => !i.technicianRequired && i.prices.length <= 1;
 
-/** 收款行在小票和结账区里怎么叫：押金抵扣的那一笔（带押金单号，不看备注写了什么，#537）写「押金抵扣」，港元写「港元」 */
-export const rowLabel = (r: { method: CheckoutMethod; hkd: boolean; deposit?: string }) =>
-  r.deposit ? `押金抵扣（${CHECKOUT_METHOD_LABELS[r.method]}）` : r.method === 'cash' && r.hkd ? '港元' : CHECKOUT_METHOD_LABELS[r.method];
+/** 收款行在小票和结账区里怎么叫：押着的钱抵的那一笔（带押金单号，不看备注写了什么，#537）押金写「押金抵扣」、预付写「预付抵扣」，港元写「港元」 */
+export const rowLabel = (r: { method: CheckoutMethod; hkd: boolean; deposit?: string; depositKind?: TagDepositKind }) =>
+  r.deposit ? `${(r.depositKind ?? 'deposit') === 'deposit' ? '押金' : '预付'}抵扣（${CHECKOUT_METHOD_LABELS[r.method]}）` : r.method === 'cash' && r.hkd ? '港元' : CHECKOUT_METHOD_LABELS[r.method];
 
 /**
  * 收银台结账区（分笔清单、核对清单）里一笔怎么叫（店主 2026-12-17，SY3）：照收款时按的那个按钮（via：人民币现金、POS机、第三方支付、会员卡……），
  * 记账类别和按钮不一样的（POS机、第三方支付记银行卡）后面写一句「记银行卡」；扫码到账的写「扫码 · 微信」。押金抵扣、港元、自动带上的几笔照 rowLabel。
  * 打印的小票、右边预结小票、日报都还照 rowLabel（记账的叫法）
  */
-export function payRowName(r: { method: CheckoutMethod; hkd: boolean; deposit?: string; via?: string; payTx?: unknown }): { name: string; books: string | null } {
+export function payRowName(r: { method: CheckoutMethod; hkd: boolean; deposit?: string; depositKind?: TagDepositKind; via?: string; payTx?: unknown }): { name: string; books: string | null } {
   if (r.deposit || (r.method === 'cash' && r.hkd)) return { name: rowLabel(r), books: null };
   if (r.payTx) return { name: r.method === 'bank_card' ? 'POS 刷卡' : `扫码 · ${CHECKOUT_METHOD_LABELS[r.method]}`, books: null };
   const name = r.via ?? CHECKOUT_METHOD_LABELS[r.method];

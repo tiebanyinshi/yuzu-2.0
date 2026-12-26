@@ -14,7 +14,8 @@
 import { z } from 'zod';
 import { readPublishedStudio } from '../studio/published';
 import { cleanCrops, CropSchema, cropsWithoutDish, hasCrops, type EmenuCrops } from '@shared/emenu-crops';
-import { defaultTier, type TierPrice } from '@shared/catalog';
+import type { TierPrice } from '@shared/catalog';
+import { dishEnglishGaps } from '@shared/dish-media-sheet';
 import type { DishWindow } from '@shared/dining-v8139';
 import { isSalePeriod, normalizeSalePeriods } from '@shared/menu-rules';
 import {
@@ -58,19 +59,15 @@ import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { saveRuleSetting } from '../../lib/rule-settings';
 import { currentStoreId } from '../../lib/store-context';
-import { setTxTimeouts } from '../../lib/tx';
+import { setTxTimeouts, withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
+import { onDuplicate } from '../../lib/duplicate';
 import { loadDiningRules } from '../dining';
 import { pricesColumn } from '../pricing';
-import { EMENU_CARD_COLUMNS, EMENU_CARD_JOIN, emenuTables, loadEmenuRules } from './core';
+import { EMENU_CARD_COLUMNS, EMENU_CARD_JOIN, emenuTables, loadEmenuRules, defaultPrice } from './core';
 import { defaultMenuId } from './menus';
 
 const changed = (what: string) => conflict('EMENU_CHANGED', `${what}刚刚被别人改过，请点「重新载入」看最新的再改`);
-
-const defaultPrice = (prices: TierPrice[]) => {
-  const tier = defaultTier(prices);
-  return prices.find((p) => p.tier === tier)?.price ?? prices[0]!.price;
-};
 
 // ───────────────────────── 读 ─────────────────────────
 
@@ -85,7 +82,7 @@ const rulesRev = (rules: EmenuRules) =>
   );
 
 async function loadCategories(db: Db): Promise<EmenuCategoryAdmin[]> {
-  const cats = await db<{ id: number; menuId: number; name: string; nameEn: string; sortOrder: number; active: boolean; version: number }[]>`
+  const cats = await db<Omit<EmenuCategoryAdmin, 'pages'>[]>`
     SELECT c.id, c.menu_id, c.name, c.name_en, c.sort_order, c.active, c.version
     FROM emenu_categories c JOIN emenu_menus m ON m.id = c.menu_id AND m.store_id = ${currentStoreId()}
     ORDER BY c.active DESC, c.sort_order, c.id`;
@@ -100,13 +97,7 @@ async function loadCategories(db: Db): Promise<EmenuCategoryAdmin[]> {
         SELECT page_id, slot_no, dish_id FROM emenu_page_dishes WHERE page_id IN ${db(pages.map((p) => Number(p.id)))} ORDER BY page_id, slot_no`
     : [];
   return cats.map((c) => ({
-    id: Number(c.id),
-    menuId: Number(c.menuId),
-    name: c.name,
-    nameEn: c.nameEn,
-    sortOrder: c.sortOrder,
-    active: c.active,
-    version: c.version,
+    ...c,
     pages: pages
       .filter((p) => Number(p.categoryId) === Number(c.id))
       .map((p): EmenuPageAdmin => {
@@ -136,9 +127,6 @@ async function loadDishes(db: Db, categories: EmenuCategoryAdmin[]): Promise<Eme
     const own = specs.filter((s) => Number(s.dishId) === Number(d.id));
     return {
       ...d,
-      id: Number(d.id),
-      imageId: d.imageId === null ? null : Number(d.imageId),
-      detailImageId: d.detailImageId === null ? null : Number(d.detailImageId),
       specs: own.map((s) => ({ itemId: Number(s.itemId), label: s.label, labelEn: s.labelEn, itemName: s.itemName, price: defaultPrice(s.prices), orderable: s.orderable })),
       usedIn: [...(usedIn.get(Number(d.id)) ?? [])],
       // 菜品理顺 LS6：对应的菜都删了的不再列（排在页上的照旧显示名字）
@@ -161,16 +149,25 @@ async function loadItemOptions(db: Db): Promise<EmenuItemOption[]> {
       imageId: number | null;
       salePeriods: string[] | null;
       saleWindows: DishWindow[] | null;
+      nameEn: string;
+      tagline: string;
+      taglineEn: string;
+      intro: string;
+      introEn: string;
+      attrs: string[];
+      attrsEn: string[];
     }[]
   >`
     SELECT i.id, i.name, i.category, s.name AS station_name, ${pricesColumn(db)} AS prices,
            (SELECT sp.dish_id FROM emenu_dish_specs sp WHERE sp.item_id = i.id) AS dish_id,
            (SELECT ps.sku_code FROM product_skus ps WHERE ps.source_kind = 'service_item' AND ps.source_key = i.id::text) AS code,
-           i.dish_image_id AS image_id, i.sale_periods, i.sale_windows
+           i.dish_image_id AS image_id, i.sale_periods, i.sale_windows,
+           i.dish_name_en AS name_en, i.dish_tagline AS tagline, i.dish_tagline_en AS tagline_en, i.dish_intro AS intro, i.dish_intro_en AS intro_en,
+           i.dish_attrs AS attrs, i.dish_attrs_en AS attrs_en
     FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id AND s.active
     WHERE i.active AND NOT i.technician_required ORDER BY i.dish_sort NULLS LAST, s.sort_order, s.id, i.sort_order, i.id`;
   // 8.1.17（BW10）：照菜品表里排的先后（从价目表生成初稿也是这个顺序）
-  return rows.map(({ prices, code, imageId, salePeriods, saleWindows, ...r }) => ({
+  return rows.map(({ prices, code, imageId, salePeriods, saleWindows, nameEn, tagline, taglineEn, intro, introEn, attrs, attrsEn, ...r }) => ({
     ...r,
     id: Number(r.id),
     dishId: r.dishId === null ? null : Number(r.dishId),
@@ -180,6 +177,8 @@ async function loadItemOptions(db: Db): Promise<EmenuItemOption[]> {
     // 店主 2026-12-13：选菜按餐段筛用（与菜品管理读法一样：不认识的餐段丢掉，空的算没按餐段卖）
     salePeriods: normalizeSalePeriods((salePeriods ?? []).filter(isSalePeriod)),
     saleWindows: saleWindows ?? [],
+    // 与一键导入、待上平板同一个标准（menus.ts gapsOf）
+    englishGaps: dishEnglishGaps({ nameEn, tagline, taglineEn, intro, introEn, attrs, attrsEn }),
   }));
 }
 
@@ -383,8 +382,8 @@ const nameTaken = (name: string) => conflict('CATEGORY_NAME_TAKEN', `这份菜�
 
 export async function createEmenuCategory(deps: Deps, raw: unknown, ctx: OpContext): Promise<EmenuAdmin> {
   const c = parse(CategoryCreate, raw);
-  try {
-    await deps.sql.begin(async (tx) => {
+  await deps.sql
+    .begin(async (tx) => {
       let menuId = c.menuId;
       if (menuId === undefined) menuId = await defaultMenuId(tx, ctx.actor.id);
       else {
@@ -396,11 +395,8 @@ export async function createEmenuCategory(deps: Deps, raw: unknown, ctx: OpConte
         VALUES (${menuId}, ${c.name}, ${c.nameEn}, ${c.sortOrder}, ${c.active}, ${ctx.actor.id}, ${ctx.actor.id})
         RETURNING id`;
       await writeAudit(tx, { staffId: ctx.actor.id, action: 'emenu_saved', targetType: 'emenu_category', targetId: row!.id, detail: { summary: `新建电子菜单分类「${c.name}」` }, ip: ctx.ip });
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'emenu_categories_menu_name_uq')) throw nameTaken(c.name);
-    throw error;
-  }
+    })
+    .catch(onDuplicate({ emenu_categories_menu_name_uq: () => nameTaken(c.name) }));
   return emenuAdmin(deps.sql);
 }
 
@@ -415,27 +411,21 @@ async function lockCategory(tx: Tx, id: number, version: number) {
 
 export async function updateEmenuCategory(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<EmenuAdmin> {
   const c = parse(CategoryUpdate, raw);
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const cur = await lockCategory(tx, id, c.version);
-      await tx`
+  await withTx(deps.sql, async (tx) => {
+    const cur = await lockCategory(tx, id, c.version);
+    await tx`
         UPDATE emenu_categories SET name = ${c.name}, name_en = ${c.nameEn},
                sort_order = ${c.sortOrder}, active = ${c.active}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = now()
         WHERE id = ${id}`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'emenu_saved',
-        targetType: 'emenu_category',
-        targetId: id,
-        detail: { summary: `修改电子菜单分类「${cur.name}」${cur.name !== c.name ? ` → 「${c.name}」` : ''}${c.active ? '' : '（停用）'}` },
-        ip: ctx.ip,
-      });
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'emenu_saved',
+      targetType: 'emenu_category',
+      targetId: id,
+      detail: { summary: `修改电子菜单分类「${cur.name}」${cur.name !== c.name ? ` → 「${c.name}」` : ''}${c.active ? '' : '（停用）'}` },
+      ip: ctx.ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'emenu_categories_menu_name_uq')) throw nameTaken(c.name);
-    throw error;
-  }
+  }).catch(onDuplicate({ emenu_categories_menu_name_uq: () => nameTaken(c.name) }));
   return emenuAdmin(deps.sql);
 }
 
@@ -473,8 +463,7 @@ export async function saveEmenuPages(deps: Deps, id: number, raw: unknown, ctx: 
   });
   const placedIds = [...new Set(pages.flatMap((p) => p.dishIds.filter((d): d is number => d !== null)))];
   try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(deps.sql, async (tx) => {
       const cur = await lockCategory(tx, id, input.version);
       // 删掉了的菜不能再排（删菜锁着全部分类，这里锁住分类以后读到的是删完的）
       const [gone] = placedIds.length ? await tx<{ name: string }[]>`SELECT name FROM emenu_dishes WHERE id IN ${tx(placedIds)} AND deleted_at IS NOT NULL ORDER BY id LIMIT 1` : [];
@@ -586,8 +575,7 @@ const FromItemInput = z.object({ itemId: z.number('请选择菜品').int().posit
  */
 export async function createEmenuDishFromItem(deps: Deps, raw: unknown, ctx: OpContext): Promise<EmenuAdmin & { dishId: number; created: boolean }> {
   const { itemId } = parse(FromItemInput, raw);
-  const made = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const made = await withTx(deps.sql, async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('emenu_draft'))`;
     const [item] = await tx<{ name: string; onShelf: boolean; dishId: number | null; dishActive: boolean | null }[]>`
       SELECT i.name, (i.active AND NOT i.technician_required AND s.id IS NOT NULL) AS on_shelf, d.id AS dish_id, d.active AS dish_active
@@ -631,8 +619,7 @@ export async function updateEmenuDish(deps: Deps, id: number, raw: unknown, ctx:
   const d = parse(DishUpdate, raw);
   checkSpecs(d);
   try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(deps.sql, async (tx) => {
       const [cur] = await tx<{ name: string; version: number; deleted: boolean }[]>`SELECT name, version, deleted_at IS NOT NULL AS deleted FROM emenu_dishes WHERE id = ${id} FOR UPDATE`;
       if (!cur || cur.deleted) throw notFound(cur ? `菜品「${cur.name}」已经删掉了，请重新载入` : '菜品不存在');
       if (cur.version !== d.version) throw changed(`菜品「${cur.name}」`);
@@ -664,8 +651,7 @@ const DishDelete = z.object({ version: z.number('缺少版本号，请重新载�
  */
 export async function deleteEmenuDish(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<EmenuAdmin & { deleted: { name: string; pages: number; emptiedPages: number } }> {
   const { version } = parse(DishDelete, raw);
-  const deleted = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const deleted = await withTx(deps.sql, async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('emenu_draft'))`;
     await tx`SELECT id FROM emenu_categories ORDER BY id FOR UPDATE`;
     const [cur] = await tx<{ name: string; version: number; deleted: boolean }[]>`SELECT name, version, deleted_at IS NOT NULL AS deleted FROM emenu_dishes WHERE id = ${id} FOR UPDATE`;

@@ -9,9 +9,8 @@ import { RotateCw } from 'lucide-react';
 import type { CupLabelAlert, CupLabelStatus } from '@shared/cup-label-print';
 import { DEVICE_ERROR_LABELS, DEVICE_STATUS_LABELS } from '@shared/devices';
 import { pickupLabel } from '@shared/dining-meals';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { errorMessage, UncertainError } from '../../lib/api';
 import { createLocalOps, type LocalOp } from '../../lib/localOps';
-import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
 import { cn, formatTime, uuid } from '../../lib/utils';
 import { Button } from '../../components/ui';
@@ -44,25 +43,6 @@ export const sendCupOp = (op: Omit<LocalOp, 'createdAt'>) => cupOps.send(op);
 export function usePendingCupTickets(staffId: number): Set<number> {
   const ops = cupOps.useOps();
   return useMemo(() => new Set(ops.filter((op) => op.staffId === staffId).flatMap((op) => cupOpOf(op)?.ticketId ?? [])), [ops, staffId]);
-}
-
-/** 杯贴现在怎样（5 秒一次，同叫号屏；后台不取、断网不取）。bump 变了马上再取一次（下单、补打以后） */
-export function useCupPrintStatus(enabled: boolean, bump: number): CupLabelStatus | null {
-  const [status, setStatus] = useState<CupLabelStatus | null>(null);
-  useLivePoll(
-    async (isLive) => {
-      if (!enabled) return;
-      try {
-        const s = await api.get<CupLabelStatus>('/api/dining/cup-print');
-        if (isLive()) setStatus(s);
-      } catch {
-        // 取不到等下一次
-      }
-    },
-    [enabled, bump],
-    { intervalMs: 5000 },
-  );
-  return status;
 }
 
 const card = 'rounded-[14px] border border-line bg-card px-4 py-3';

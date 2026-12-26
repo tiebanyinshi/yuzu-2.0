@@ -37,7 +37,7 @@
  * 绑工牌 PUT /api/technicians/:id/card（写绝对值，原样重做不出错；回话没收到的按芯片号读回核对）。
  * 认刷卡用新版共用的 deskCard.ts（useDeskCardSwipe），第一步认手牌、第三步认工牌，怎么分开见 poolDeskCard.ts。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft } from 'lucide-react';
 import { Navigate } from 'react-router';
@@ -53,7 +53,7 @@ import { api, errorMessage, isRejected } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
 import { serverNowMs, useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatTime, isTypingTarget } from '../../lib/utils';
+import { cn, formatTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
@@ -62,8 +62,13 @@ import { useGuestPlan } from './guestPlan';
 import { useTechHolds } from './techHolds';
 import { clockroomKey, useClockroom } from './roomQueries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
-import { AskPanel, useAsk } from './deskKit';
-import { bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, poolSwipePaused, swipeMessageFor } from './poolDeskCard';
+import { useDigitPick } from './deskDigitPick';
+import { useDeskKeys } from './deskKeys';
+import { AskPanel, DeskInput, pressKey, typeIntoInput, useAsk } from './deskKit';
+import { useWaitingWatch } from './deskPendingFlow';
+import { PendingBox, PendingReopen } from './deskSideParts';
+import { swipePaused } from './deskTagText';
+import { bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, swipeMessageFor } from './poolDeskCard';
 import {
   afterDispatchText,
   afterFinishText,
@@ -82,8 +87,7 @@ import {
 } from './poolDeskModel';
 import { PoolMenu } from './poolDeskMenu';
 import { OrderBox, QueueTable, RecentBox, TechBox, WaitBox, type DeskAct, type PoolRecent } from './poolDeskSide';
-import { createDigitHold } from './roomDeskModel';
-import { autoFocusField, autoFocusOn } from '../../lib/keysMode';
+import { autoFocusField } from '../../lib/keysMode';
 
 const DISPATCH_URL = '/api/clockroom/dispatch';
 /**
@@ -162,23 +166,8 @@ export function PoolDeskPage() {
     no('这一位先不安排：跟那边对好了再刷一次手牌', 'warn');
   });
 
-  /**
-   * 就地问一句有选项时按的单个数字先等一下再选（roomDeskModel 的 createDigitHold，150 毫秒，照休闲娱乐）：
-   * 键盘式读卡器打卡号时头几个字先进页面，卡号以 1–9 开头就会把选项按下去；等的这一下里又来了字就不算
-   */
-  const digitHold = useRef(createDigitHold()).current;
-  const digitHeld = useRef<string | null>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [digitHold]);
-  useEffect(() => {
-    digitHeld.current = null;
-    digitHold.cancel();
-  }, [kit.ask, digitHold]);
+  /** 就地问一句有选项时按的单个数字先等一下再选：读卡器打卡号的头几个字不能把选项按下去（deskDigitPick.ts） */
+  const digits = useDigitPick(kit, inputRef);
 
   // ── 结果待确认：派钟（bill_post，地址是派钟接口）有一笔没收到结果就先处理它，别的写操作都先不做 ──
   const allPending = useFrontdeskPending();
@@ -199,25 +188,15 @@ export function PoolDeskPage() {
     say('派钟没成', op.state.message, null, 'error');
     op.clearError();
   }, [op.state]); // eslint-disable-line react-hooks/exhaustive-deps
-  const lastWait = useRef<string | null>(null);
-  const resolvedKey = useRef<string | null>(null);
-  useEffect(() => {
-    const key = waiting?.key ?? null;
-    const prev = lastWait.current;
-    lastWait.current = key;
-    if (key && key !== prev) {
+  const resolvedKey = useWaitingWatch(waiting, {
+    shown: (w) => {
       setPendHidden(false);
-      say(`结果待确认：${waiting!.tagCodes.join('、')} ${waiting!.summary}`, '网络断了，没收到结果。查回、按原内容重提、确认作废，都在右下', null, 'warn');
-    } else if (!key && prev) {
-      refresh();
-      // 查回、重提生效的由处理区回调写「核对过了」；等一下还没回调的，就是确认作废了：这一单还在手上，可以重新派
-      const timer = window.setTimeout(() => {
-        if (resolvedKey.current !== prev)
-          say('那一笔待确认处理完了：确认作废，没有派钟、没挂账', orderRef.current ? '这一单还在手上，回车可以重新派，或 Esc 取消' : '可以重新刷手牌派钟', null, 'warn');
-      }, 800);
-      return () => window.clearTimeout(timer);
-    }
-  }, [waiting?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+      say(`结果待确认：${w.tagCodes.join('、')} ${w.summary}`, '网络断了，没收到结果。查回、按原内容重提、确认作废，都在右下', null, 'warn');
+    },
+    gone: refresh,
+    // 确认作废了：这一单还在手上，可以重新派
+    voided: () => say('那一笔待确认处理完了：确认作废，没有派钟、没挂账', orderRef.current ? '这一单还在手上，回车可以重新派，或 Esc 取消' : '可以重新刷手牌派钟', null, 'warn'),
+  });
   const blocked = () => {
     if (!waiting) return false;
     setPendHidden(false);
@@ -606,9 +585,9 @@ export function PoolDeskPage() {
   const cardLookup = poolCardLookup({ mode: () => (orderRef.current ? 'tech' : 'guest'), canFrontdesk: can('frontdesk.read'), badges });
   // 绑工牌等刷卡时（bindRef）：不查手牌、工牌，原样的芯片号填进问句的框里，回车才绑（同旧版「先填、再点绑上」）
   const bindLookup = bindCardLookup((uid) => kit.onInput(uid));
-  useDeskCardSwipe<{ text: string; askText: string }>({
+  useDeskCardSwipe({
     active: canRead && !!board,
-    paused: kit.ask && bindRef.current === null ? poolSwipePaused(kit.ask.title) : null,
+    paused: kit.ask && bindRef.current === null ? swipePaused(kit.ask.title) : null,
     lookup: (uid) => (bindRef.current !== null ? bindLookup(uid) : cardLookup(uid)),
     // 绑工牌时像牌号的芯片号也不当手牌
     isTagCode: (c) => bindRef.current === null && TAG_CODE_PATTERN.test(c),
@@ -616,13 +595,7 @@ export function PoolDeskPage() {
     // 同一单（这张手牌）再刷不读：「A8061 本次已刷」
     isDuplicate: (c) => orderRef.current?.guest?.tagCode === c,
     check: poolCardProblem,
-    snapshot: () => ({ text, askText: kit.text }),
-    restore: (x) => {
-      digitHold.cancel();
-      digitHeld.current = null;
-      setText(x.text);
-      if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
-    },
+    ...digits.keepText(text, setText),
     onTag: (hit) => {
       if (op.busy || looking) {
         no('正在认客人或派钟，刷卡没有读；等这一步做完再刷', 'warn');
@@ -662,89 +635,32 @@ export function PoolDeskPage() {
     },
   });
 
-  /** 问一句的输入框：有选项时敲了单个数字先等一下（卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
-  const onAskInput = (v: string) => {
-    const held = digitHeld.current;
-    digitHeld.current = null;
-    digitHold.cancel();
-    const value = held !== null && v !== '' ? held + v : v;
-    const a = kit.ask;
-    if (a?.options?.length && !kit.text && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
-      digitHeld.current = value;
-      return digitHold.defer(() => {
-        digitHeld.current = null;
-        kit.onInput(value);
-      });
-    }
-    kit.onInput(value);
-  };
-  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (digitHold.pending() && e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      return digitHold.flush();
-    }
-    if (e.key === 'Escape') {
-      digitHeld.current = null;
-      digitHold.cancel();
-    }
-    void kit.onInputKey(e);
-  };
-
   // 全页按键（照 demo）：直接敲字就进输入框；Enter 确定 / 派钟 / 下钟；F5 下钟；F9 派等候（暂未开放）；Tab 换一队；↑↓ 选师傅；Esc 一层层退。
   // 一级项目面板没有输入框：只收 Esc（退一步）和落在空白处的回车（提示点选），Tab、方向键、面板按钮上的回车照浏览器原样走
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
+  useDeskKeys(kit, inputRef, {
+    digits,
+    fkey: (key) => {
+      if (kit.ask) return no(BUSY_ASK, 'warn');
+      if (level === 'menu') return no(`${key} 在项目面板没有用：先点选项目；下钟、绑工牌点右上「排位 · 下钟」的男汤 / 女汤`, 'warn');
+      if (key === 'F5') return void finish(sel);
+      if (key === 'F6') return void bindCard(sel);
+      if (key === 'F9') return no('等候（没有空闲师傅时排队，派了才挂账）暂未开放：有人下钟再派', 'warn');
+      return no(`${key} 在这一页没有用：F5 下钟，F6 绑工牌`, 'warn');
+    },
+    first: (e, plain) => {
+      if (kit.onWindowKey(e)) return true; // 问句开着先归它，面板才接
+      if (level !== 'menu' || !plain) return false;
+      const onControl = e.target instanceof HTMLElement && !!e.target.closest('button, a, input, select, textarea');
+      if (e.key === 'Escape') {
         e.preventDefault();
-        if (kit.ask) return no(BUSY_ASK, 'warn');
-        if (level === 'menu') return no(`${e.key} 在项目面板没有用：先点选项目；下钟、绑工牌点右上「排位 · 下钟」的男汤 / 女汤`, 'warn');
-        if (e.key === 'F5') return void finish(sel);
-        if (e.key === 'F6') return void bindCard(sel);
-        if (e.key === 'F9') return no('等候（没有空闲师傅时排队，派了才挂账）暂未开放：有人下钟再派', 'warn');
-        return no(`${e.key} 在这一页没有用：F5 下钟，F6 绑工牌`, 'warn');
-      }
-      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
-        if (e.key.length === 1 && plain) {
-          e.preventDefault();
-          const v = digitHeld.current + e.key;
-          digitHeld.current = null;
-          digitHold.cancel();
-          inputRef.current?.focus();
-          return kit.onInput(v);
-        }
-        if (e.key === 'Enter' && digitHold.pending()) {
-          e.preventDefault();
-          return digitHold.flush();
-        }
-        digitHeld.current = null;
-        digitHold.cancel();
-      }
-      const opt = kit.ask && e.target !== inputRef.current && plain && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
-      if (opt) {
+        back();
+      } else if (e.key === 'Enter' && !onControl) {
         e.preventDefault();
-        digitHeld.current = e.key;
-        return digitHold.defer(() => {
-          digitHeld.current = null;
-          kit.done(opt.value);
-        });
+        void enter();
       }
-      if (kit.onWindowKey(e)) return;
-      if (!plain) return;
-      if (level === 'menu') {
-        const onControl = e.target instanceof HTMLElement && !!e.target.closest('button, a, input, select, textarea');
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          back();
-        } else if (e.key === 'Enter' && !onControl) {
-          e.preventDefault();
-          void enter();
-        }
-        return;
-      }
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+      return true;
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         void enter();
@@ -757,17 +673,8 @@ export function PoolDeskPage() {
       } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !text) {
         e.preventDefault();
         moveSel(e.key === 'ArrowDown' ? 1 : -1);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 40));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 40);
+    },
   });
 
   if (!canRead) return <Navigate to="/crm" replace />;
@@ -1087,26 +994,18 @@ export function PoolDeskPage() {
             </span>
           </div>
           {(level === 'desk' || kit.ask) && (
-            <div className={cn('flex h-12 items-center gap-3 rounded-[14px] border bg-card px-4 sm:h-14', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-              <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="pool-input-label">
-                {kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : ['项目', '手牌', '技师'][step]}
-              </span>
-              <input
-                ref={inputRef}
-                autoFocus={autoFocusOn()}
-                value={kit.ask ? kit.text : text}
-                onChange={(e) => {
-                  if (kit.ask) return onAskInput(e.target.value);
-                  setText(e.target.value.slice(0, 40));
-                }}
-                onKeyDown={onAskKey}
-                placeholder={placeholder}
-                aria-label={kit.ask ? kit.ask.title : ['选师傅（#工号）', '客人手牌号', '技师工号'][step]}
-                autoComplete="off"
-                className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-                data-testid="pool-input"
-              />
-            </div>
+            <DeskInput
+              id="pool"
+              kit={kit}
+              keys={digits}
+              inputRef={inputRef}
+              label={kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : ['项目', '手牌', '技师'][step]}
+              boxClass="h-12 sm:h-14"
+              text={text}
+              onText={(v) => setText(v.slice(0, 40))}
+              placeholder={placeholder}
+              name={['选师傅（#工号）', '客人手牌号', '技师工号'][step]}
+            />
           )}
           {(level === 'desk' || hint) && (
             <p
@@ -1127,7 +1026,7 @@ export function PoolDeskPage() {
                 <button
                   key={k.key}
                   type="button"
-                  onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
+                  onClick={() => pressKey(k.key)}
                   className={cn(
                     'tap relative flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold',
                     k.on ? 'text-ink-2 hover:border-line-strong' : 'text-ink-4',
@@ -1142,11 +1041,7 @@ export function PoolDeskPage() {
         <div className="w-full min-w-0 lg:w-[400px]" data-testid="pool-ask">
           <AskPanel kit={kit} />
           {!kit.ask && waiting && !pendHidden && (
-            <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="pool-pending">
-              <p className="text-[14px] font-bold">
-                结果待确认 · {waiting.tagCodes.join('、')} {waiting.summary}
-              </p>
-              <p className="mb-2 text-[12.5px] text-ink-2">网络断了，没收到结果。原编号已存在本机；不要换编号重做，免得派两次。这一步处理完之前不能派钟、下钟。按 Esc 先收起。</p>
+            <PendingBox testId="pool-pending" what={`${waiting.tagCodes.join('、')} ${waiting.summary}`} note="不要换编号重做，免得派两次。这一步处理完之前不能派钟、下钟。按 Esc 先收起。">
               <PendingPanel
                 op={op}
                 onResolved={(b) => {
@@ -1158,17 +1053,12 @@ export function PoolDeskPage() {
                 }}
               />
               {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} className="mt-2" />}
-            </div>
+            </PendingBox>
           )}
           {!kit.ask && waiting && pendHidden && (
-            <button
-              type="button"
-              onClick={() => setPendHidden(false)}
-              className="tap relative w-full rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-3.5 py-2 text-left text-[13px] font-semibold"
-              data-testid="pool-pending-reopen"
-            >
+            <PendingReopen testId="pool-pending-reopen" onClick={() => setPendHidden(false)}>
               还有一笔结果待确认（{waiting.tagCodes.join('、')}），点这里处理
-            </button>
+            </PendingReopen>
           )}
         </div>
       </footer>

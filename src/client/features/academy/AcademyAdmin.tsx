@@ -8,7 +8,6 @@ import { ArrowDown, ArrowUp, Download, Plus, X } from 'lucide-react';
 import {
   ACADEMY_CATEGORIES,
   ACADEMY_CATEGORY_LABELS,
-  ACADEMY_COVERS,
   ACADEMY_PACK_STATE_LABELS,
   academyDeptRates,
   type AcademyAdminCourse,
@@ -28,17 +27,18 @@ import {
 } from '@shared/academy';
 import { ORG_DEPARTMENTS, POSITIONS } from '@shared/positions';
 import { api, errorMessage } from '../../lib/api';
+import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
 import { cn, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { SubPane, type SubTab } from '../../components/SubNav';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, SectionTitle, Select, Textarea } from '../../components/ui';
 import { StaffPicker } from '../../components/StaffPicker';
 import { AdminPage } from '../admin/AdminShell';
 import { adminKeys, CourseEditor, statusBadge } from './CourseEditor';
 import { academyKeys, COVER_CLASS, useAcademyOp, useAcademyOps } from './data';
-import { AcademyOpsPanel, PendingLock, useOpPending } from './parts';
+import { AcademyOpsPanel, CoverPicker, PendingLock, useOpPending } from './parts';
 
 const TABS: readonly SubTab[] = [
   { key: 'courses', label: '课程' },
@@ -127,7 +127,7 @@ function NewCourseDialog({ onClose, onMade }: { onClose: () => void; onMade: (id
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<AcademyCategory>('must_know');
   const [summary, setSummary] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没建成', body: errorMessage(e) }));
   const key = useRef(uuid());
   const pending = useOpPending(key.current);
   const toast = useToast();
@@ -143,9 +143,8 @@ function NewCourseDialog({ onClose, onMade }: { onClose: () => void; onMade: (id
           loading={busy}
           disabled={!title.trim()}
           data-testid="academy-new-course-save"
-          onClick={async () => {
-            setBusy(true);
-            try {
+          onClick={() =>
+            submit(async () => {
               const r = await sendAcademyOp<AcademyAdminCourse>({
                 key: key.current,
                 method: 'POST',
@@ -156,12 +155,8 @@ function NewCourseDialog({ onClose, onMade }: { onClose: () => void; onMade: (id
               await qc.invalidateQueries({ queryKey: adminKeys.courses });
               onClose();
               onMade(r.course.id);
-            } catch (e) {
-              toast({ tone: 'error', title: '没建成', body: errorMessage(e) });
-            } finally {
-              setBusy(false);
-            }
-          }}
+            })
+          }
         >
           {pending ? '按原内容重新提交' : '新建'}
         </Button>
@@ -173,11 +168,7 @@ function NewCourseDialog({ onClose, onMade }: { onClose: () => void; onMade: (id
         </Field>
         <Field label="分类">
           <Select value={category} onChange={(e) => setCategory(e.target.value as AcademyCategory)}>
-            {ACADEMY_CATEGORIES.map((k) => (
-              <option key={k} value={k}>
-                {ACADEMY_CATEGORY_LABELS[k]}
-              </option>
-            ))}
+            <Options of={ACADEMY_CATEGORIES} label={(k) => ACADEMY_CATEGORY_LABELS[k]} />
           </Select>
         </Field>
         <Field label="简介">
@@ -203,7 +194,7 @@ function PathDialog({ path, onClose }: { path: AcademyAdminPath | null; onClose:
     courseIds: path?.courseIds ?? [],
     status: (path?.status ?? 'draft') as AcademyStatus,
   });
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没保存上', body: errorMessage(e) }));
   const key = useRef(uuid());
   const pending = useOpPending(key.current);
   const toast = useToast();
@@ -215,9 +206,8 @@ function PathDialog({ path, onClose }: { path: AcademyAdminPath | null; onClose:
     setF({ ...f, courseIds: ids });
   };
   const save = async () => {
-    setBusy(true);
     const body = { title: f.title, summary: f.summary, cover: f.cover, sort: f.sort, credits: f.credits, validMonths: f.validMonths, courseIds: f.courseIds };
-    try {
+    await submit(async () => {
       if (path)
         await sendAcademyOp({
           key: key.current,
@@ -229,11 +219,7 @@ function PathDialog({ path, onClose }: { path: AcademyAdminPath | null; onClose:
       else await sendAcademyOp({ key: key.current, method: 'POST', url: '/api/admin/academy/paths', body: { ...body, clientKey: key.current }, summary: `新建学习地图「${f.title}」` });
       await Promise.all([qc.invalidateQueries({ queryKey: adminKeys.paths }), qc.invalidateQueries({ queryKey: academyKeys.all })]);
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: '没保存上', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -271,20 +257,7 @@ function PathDialog({ path, onClose }: { path: AcademyAdminPath | null; onClose:
         <Field label="简介">
           <Textarea rows={2} maxLength={300} value={f.summary} onChange={(e) => setF({ ...f, summary: e.target.value })} />
         </Field>
-        <Field label="封面色">
-          <div className="flex gap-2">
-            {ACADEMY_COVERS.map((k) => (
-              <button
-                key={k}
-                type="button"
-                aria-label={k}
-                aria-pressed={f.cover === k}
-                onClick={() => setF({ ...f, cover: k })}
-                className={cn('tap relative size-8 rounded-full border-2', COVER_CLASS[k].solid, f.cover === k ? 'border-ink' : 'border-transparent')}
-              />
-            ))}
-          </div>
-        </Field>
+        <CoverPicker value={f.cover} onChange={(cover) => setF({ ...f, cover })} />
         <Field label="阶段（一门课一站，按顺序）">
           <div className="space-y-1.5">
             {f.courseIds.map((id, i) => (
@@ -305,13 +278,7 @@ function PathDialog({ path, onClose }: { path: AcademyAdminPath | null; onClose:
             ))}
             <Select value="" onChange={(e) => e.target.value && setF({ ...f, courseIds: [...f.courseIds, Number(e.target.value)] })} data-testid="academy-path-add-course">
               <option value="">加一站：选一门课</option>
-              {(courses.data ?? [])
-                .filter((c) => !f.courseIds.includes(c.id))
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.title}（{ACADEMY_CATEGORY_LABELS[c.category]}）
-                  </option>
-                ))}
+              <Options of={(courses.data ?? []).filter((c) => !f.courseIds.includes(c.id))} label={(c) => `${c.title}（${ACADEMY_CATEGORY_LABELS[c.category]}）`} />
             </Select>
           </div>
         </Field>
@@ -364,16 +331,15 @@ function NewAssignmentDialog({ onClose }: { onClose: () => void }) {
   const [who, setWho] = useState('');
   const [required, setRequired] = useState(true);
   const [dueDays, setDueDays] = useState<number | null>(30);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没指派上', body: errorMessage(e) }));
   const key = useRef(uuid());
   const pending = useOpPending(key.current);
   const toast = useToast();
   const qc = useQueryClient();
   const [kind, id] = target.split(':');
   const ready = !!target && (audience === 'all' || !!who);
-  const save = async () => {
-    setBusy(true);
-    try {
+  const save = () =>
+    submit(async () => {
       await sendAcademyOp({
         key: key.current,
         method: 'POST',
@@ -393,12 +359,7 @@ function NewAssignmentDialog({ onClose }: { onClose: () => void }) {
       });
       await qc.invalidateQueries({ queryKey: adminKeys.assignments });
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: '没指派上', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
@@ -448,21 +409,13 @@ function NewAssignmentDialog({ onClose }: { onClose: () => void }) {
             {audience === 'department' && (
               <Select value={who} onChange={(e) => setWho(e.target.value)} data-testid="academy-assignment-who">
                 <option value="">选部门</option>
-                {ORG_DEPARTMENTS.map((d) => (
-                  <option key={d.key} value={d.key}>
-                    {d.name}
-                  </option>
-                ))}
+                <Options of={ORG_DEPARTMENTS} value={(d) => d.key} label={(d) => d.name} />
               </Select>
             )}
             {audience === 'position' && (
               <Select value={who} onChange={(e) => setWho(e.target.value)}>
                 <option value="">选岗位</option>
-                {POSITIONS.filter((p) => p.key !== 'president').map((p) => (
-                  <option key={p.key} value={p.key}>
-                    {p.title}
-                  </option>
-                ))}
+                <Options of={POSITIONS.filter((p) => p.key !== 'president')} value={(p) => p.key} label={(p) => p.title} />
               </Select>
             )}
             {audience === 'staff' && (
@@ -546,15 +499,14 @@ function AssignmentsTab() {
   const list = useQuery({ queryKey: adminKeys.assignments, queryFn: () => api.get<AcademyAssignmentStat[]>('/api/admin/academy/assignments') });
   const [creating, setCreating] = useState(false);
   const [people, setPeople] = useState<AcademyAssignmentStat | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
+  const { busy, submit } = useKeyedSubmit<number>((e) => toast({ tone: 'error', title: '没改成', body: errorMessage(e) }));
   const toast = useToast();
   const qc = useQueryClient();
   // 这条指派的停用 / 启用没确认时不再点（页面上方原样重提确认了再改，Codex 审查 a71cdd5）
   const ops = useAcademyOps();
   const unconfirmed = (a: AcademyAssignmentStat) => ops.some((op) => op.url === `/api/admin/academy/assignments/${a.id}`);
-  const toggle = async (a: AcademyAssignmentStat) => {
-    setBusy(a.id);
-    try {
+  const toggle = (a: AcademyAssignmentStat) =>
+    submit(a.id, async () => {
       await sendAcademyOp({
         key: uuid(),
         method: 'PUT',
@@ -563,12 +515,7 @@ function AssignmentsTab() {
         summary: `${a.active ? '停用' : '启用'}指派「${a.targetTitle}」`,
       });
       await qc.invalidateQueries({ queryKey: adminKeys.assignments });
-    } catch (e) {
-      toast({ tone: 'error', title: '没改成', body: errorMessage(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
   const columns: DataColumn<AcademyAssignmentStat>[] = [
     { key: 'target', header: '学什么', cell: (a) => <span className="font-semibold">{a.targetTitle}</span> },
     { key: 'kind', header: '', cell: (a) => <Badge tone="lake">{a.targetKind === 'path' ? '地图' : '课程'}</Badge> },
@@ -626,23 +573,18 @@ function PacksTab() {
   const sendAcademyOp = useAcademyOp();
   const packs = useQuery({ queryKey: adminKeys.packs, queryFn: () => api.get<AcademyPackStatus>('/api/admin/academy/packs') });
   const [publish, setPublish] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没导进去', body: errorMessage(e) }));
   const [result, setResult] = useState<AcademyPackImportResult | null>(null);
   const toast = useToast();
   const qc = useQueryClient();
   const run = async () => {
-    setBusy(true);
     const key = uuid();
-    try {
+    await submit(async () => {
       const r = await sendAcademyOp<AcademyPackImportResult>({ key, method: 'POST', url: '/api/admin/academy/packs/import', body: { clientKey: key, publish }, summary: '导入内置课程包' });
       setResult(r);
       toast({ tone: 'success', title: '导入完了', body: `新建 ${r.courses.filter((c) => c.result === 'created').length} 门、更新 ${r.courses.filter((c) => c.result === 'updated').length} 门` });
       await qc.invalidateQueries({ queryKey: ['academy'] });
-    } catch (e) {
-      toast({ tone: 'error', title: '没导进去', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const columns: DataColumn<AcademyPackCourse>[] = [
     { key: 'title', header: '课程', cell: (c) => <span className="font-semibold">{c.title}</span> },
@@ -774,7 +716,7 @@ function DataTab() {
 function RevokeDialog({ cert, onClose }: { cert: AcademyCertificate; onClose: () => void }) {
   const sendAcademyOp = useAcademyOp();
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没撤销成', body: errorMessage(e) }));
   const key = useRef(uuid());
   const pending = useOpPending(key.current);
   const toast = useToast();
@@ -789,18 +731,13 @@ function RevokeDialog({ cert, onClose }: { cert: AcademyCertificate; onClose: ()
           variant="danger"
           loading={busy}
           disabled={!reason.trim()}
-          onClick={async () => {
-            setBusy(true);
-            try {
+          onClick={() =>
+            submit(async () => {
               await sendAcademyOp({ key: key.current, method: 'POST', url: `/api/admin/academy/certificates/${cert.id}/revoke`, body: { reason: reason.trim() }, summary: `撤销证书 ${cert.certNo}` });
               await qc.invalidateQueries({ queryKey: adminKeys.certs });
               onClose();
-            } catch (e) {
-              toast({ tone: 'error', title: '没撤销成', body: errorMessage(e) });
-            } finally {
-              setBusy(false);
-            }
-          }}
+            })
+          }
         >
           {pending ? '按原内容重新提交' : '撤销'}
         </Button>

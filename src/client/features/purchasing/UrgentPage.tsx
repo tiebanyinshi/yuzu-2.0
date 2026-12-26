@@ -4,7 +4,7 @@
 // 8.1.10 急采后补合同（docs/ERP_V8110.md 第 1 节）：多一栏「待补合同」，写着期限；点开补单采购单补合同，还没补采购单的先补单。
 
 import { PurchasingTabs } from './PurchasingTabs';
-import { Link, Navigate, useSearchParams } from 'react-router';
+import { Link, Navigate } from 'react-router';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import type { InvDocSummary } from '@shared/inventory';
@@ -24,6 +24,7 @@ import { StatusChip } from '../inventory/parts';
 import { useInvDocs } from '../inventory/queries';
 import { PoSheet } from './PoSheet';
 import { usePurchaseRules } from './queries';
+import { useUrlPatch } from '../inventory/listParts';
 
 type Filter = 'approving' | 'verifying' | 'backfill' | 'contract' | 'all';
 
@@ -46,7 +47,7 @@ const MATCH: Record<Filter, (d: InvDocSummary) => boolean> = {
 
 export function UrgentPage() {
   const can = useCan();
-  const [params, setParams] = useSearchParams();
+  const [params, set] = useUrlPatch();
   const filter = (['approving', 'verifying', 'backfill', 'contract', 'all'] as const).find((f) => f === params.get('view')) ?? 'all';
   const openId = Number(params.get('doc')) || null;
   const poOpenId = Number(params.get('po')) || null;
@@ -58,14 +59,6 @@ export function UrgentPage() {
   });
   const docs = useInvDocs({ urgent: '1' }, can('inventory.read'));
   const rules = usePurchaseRules(can('inventory.read'));
-  const set = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) next.set(k, v);
-      else next.delete(k);
-    }
-    setParams(next, { replace: true });
-  };
 
   if (!can('inventory.read')) return <Navigate to="/purchasing" replace />;
   const all = docs.data ?? [];

@@ -16,12 +16,12 @@ import { AppError, unprocessable } from '../../lib/errors';
 import { dateSchema } from '../../lib/validate';
 import { dateIn, todayIn } from '../../lib/dates';
 import { currentMonths } from '../settings';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo } from '../../lib/tx';
 import { loadPurchaseRules } from './purchase-rules';
 import { currentStoreId } from '../../lib/store-context';
 
 // 通用的日期与事务小工具已移到 lib（v0.7.22）；库存模块内部照旧从这里取
-export { dateIn, nextDocNo, setTxTimeouts, todayIn };
+export { dateIn, nextDocNo, todayIn };
 
 export const DEFAULT_APPROVAL_RULES: ApprovalRules = {
   purchase_order: true,
@@ -62,7 +62,7 @@ export const DEFAULT_USAGE_WINDOW_DAYS = 28;
 /** 称重容差与盘点、对账提醒的规则（#14、#23，v0.7.13，可调）：存成一条设置 inventory_cycle_rules */
 export type CycleRules = Pick<
   InventorySettings,
-  'weighTolerancePct' | 'stocktakeDay' | 'stocktakeGraceDays' | 'monthlyReconDay' | 'monthlyReconGraceDays' | 'batchReconGraceDays' | 'countBigPct' | 'countBigCents'
+  'weighTolerancePct' | 'stocktakeDay' | 'stocktakeGraceDays' | 'monthlyReconDay' | 'monthlyReconGraceDays' | 'batchReconGraceDays' | 'countBigPct' | 'countBigCents' | 'assetCountMonths'
 >;
 export const DEFAULT_CYCLE_RULES: CycleRules = {
   weighTolerancePct: 10,
@@ -74,6 +74,8 @@ export const DEFAULT_CYCLE_RULES: CycleRules = {
   // 盘点大差异（v0.7.30，A8）
   countBigPct: DEFAULT_COUNT_BIG_PCT,
   countBigCents: DEFAULT_COUNT_BIG_CENTS,
+  // 设备、虚拟资产几个月盘一次（DA16）
+  assetCountMonths: 3,
 };
 const CYCLE_RULE_KEYS = Object.keys(DEFAULT_CYCLE_RULES) as (keyof CycleRules)[];
 function pickCycleRules(raw: unknown): Partial<CycleRules> {
@@ -279,9 +281,9 @@ export interface LockedMaterial {
   purchaseFactorMilli: number;
 }
 
-/** 按 id 升序锁定物料，返回可变的结存快照 */
-export async function lockMaterials(tx: Tx, ids: number[]): Promise<Map<number, LockedMaterial>> {
-  const unique = [...new Set(ids)].sort((a, b) => a - b);
+/** 按 id 升序锁定这几行单据的物料，返回可变的结存快照 */
+export async function lockMaterials(tx: Tx, lines: { materialId: number }[]): Promise<Map<number, LockedMaterial>> {
+  const unique = [...new Set(lines.map((l) => l.materialId))].sort((a, b) => a - b);
   if (unique.length === 0) return new Map();
   const rows = await tx<LockedMaterial[]>`
     SELECT id, code, name, inventory_unit, decimals, stock_milli, last_move_id, tracked, active, counter_use, weighed,
@@ -310,8 +312,8 @@ export function assertEnoughStock(materials: Map<number, LockedMaterial>, outs: 
 }
 
 /** 部门小仓里这些物料的结存（没有记录的算 0）；调用方已锁定物料行 */
-export async function deptBalances(db: Db, warehouseId: number, materialIds: number[]): Promise<Map<number, { stockMilli: number; lastMoveId: number | null }>> {
-  const unique = [...new Set(materialIds)];
+export async function deptBalances(db: Db, warehouseId: number, lines: { materialId: number }[]): Promise<Map<number, { stockMilli: number; lastMoveId: number | null }>> {
+  const unique = [...new Set(lines.map((l) => l.materialId))];
   const rows = unique.length
     ? await db<{ materialId: number; stockMilli: number; lastMoveId: number | null }[]>`
         SELECT material_id, stock_milli, last_move_id FROM warehouse_stock WHERE warehouse_id = ${warehouseId} AND material_id IN ${db(unique)}`
@@ -325,7 +327,7 @@ export async function deptBalances(db: Db, warehouseId: number, materialIds: num
 export async function assertEnoughDeptStock(db: Db, warehouseId: number, warehouseName: string, materials: Map<number, LockedMaterial>, outs: { materialId: number; qtyMilli: number }[]) {
   const need = new Map<number, number>();
   for (const o of outs) need.set(o.materialId, (need.get(o.materialId) ?? 0) + o.qtyMilli);
-  const have = await deptBalances(db, warehouseId, [...need.keys()]);
+  const have = await deptBalances(db, warehouseId, outs);
   for (const [id, qty] of need) {
     const stock = have.get(id)!.stockMilli;
     if (stock < qty) {
@@ -462,6 +464,9 @@ export async function poSettlement(db: Db, poId: number): Promise<'credit' | 'ca
   return row?.settlement ?? 'credit';
 }
 
+/** 收货行 l 的实际进价：采购确认过送货单上的价的按那个价，其余是单据上的单价（docs/DEPT_ASSETS.md 第 6 节） */
+export const actualPriceSql = (db: Db) => db`coalesce((SELECT pf.actual_price_cents FROM receipt_price_diffs pf WHERE pf.line_id = l.id AND pf.status = 'accepted'), l.price_cents)`;
+
 /**
  * 同口径的最近一次成交价：同一物料（即同规格）、同采购单位与换算、同价格口径的已生效收货。
  * 没有可比历史时返回 null，页面显示「暂无可比成交价」，不计算涨跌。
@@ -472,7 +477,7 @@ export async function priceBaseline(
   scope: { onOrBefore: string; excludePoId?: number | null; beforeDoc?: { date: string; id: number } | null },
 ) {
   const [row] = await db<{ priceCents: number; docId: number; docNo: string; docDate: string; supplierName: string }[]>`
-    SELECT l.price_cents, d.id AS doc_id, d.doc_no, d.doc_date, s.name AS supplier_name
+    SELECT ${actualPriceSql(db)} AS price_cents, d.id AS doc_id, d.doc_no, d.doc_date, s.name AS supplier_name
     FROM inv_doc_lines l JOIN inv_docs d ON d.id = l.doc_id JOIN suppliers s ON s.id = d.supplier_id
     WHERE d.doc_type = 'receipt' AND d.status = 'confirmed' AND l.material_id = ${key.materialId}
       AND l.purchase_unit = ${key.purchaseUnit} AND l.factor_milli = ${key.factorMilli} AND d.price_basis = ${key.priceBasis}

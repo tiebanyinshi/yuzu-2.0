@@ -60,72 +60,41 @@ import {
   stateRank,
   type Benefit,
   type BenefitCatalog,
-  type BenefitCategory,
   type BenefitEvent,
   type BenefitGrantReason,
   type BenefitGrantRow,
   type BenefitJobRun,
-  type BenefitPeriod,
-  type BenefitStatus,
   type BenefitSummary,
   type BenefitUseRow,
-  type DiscountTarget,
   type MemberBenefitItem,
   type MemberBenefits,
   type ParkingUseRow,
-  type TierQuantity,
 } from '@shared/benefits';
 import { asGrade, birthdayDueYear, gradeLabel, MAX_GRADE, type GradeEventKind, type GradeState, type Tier } from '@shared/membership';
 import { shiftDate } from '@shared/labels';
 import { can } from '@shared/permissions';
 import { guard } from '../auth/guard';
-import { isUniqueViolation, readSnapshot, type Db, type Sql, type Tx } from '../db';
+import { readSnapshot, type Db, type Sql, type Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced } from '../lib/fences';
+import { countCheck } from '../lib/self-check';
+import { submitOnce } from '../lib/op-keys';
 import { idParam, parse } from '../lib/validate';
 import { sameJson } from '../lib/rule-settings';
 import { setTxTimeouts } from '../lib/tx';
 import { csvReply, toCsv } from '../lib/csv';
 import { issueBenefitCoupons, listTemplates } from './coupons';
-import { erpOpAbandoned } from './erp-ops';
 import { loadMembershipRules, projectedGrade, settleMemberDue } from './membership';
 import { benefitState } from './member-trials';
+import { settledLeaveDiscounts } from './team-leave-discounts';
 import { GIFT_BENEFIT_CODE } from '@shared/trials';
-import { loadSettings } from './settings';
+import { businessDay, loadSettings } from './settings';
 
 // ───────────────────────── 读权益 ─────────────────────────
 
-interface BenefitDef {
-  id: number;
-  code: string;
-  name: string;
-  category: BenefitCategory;
-  startGrade: number | null;
-  startTier: number | null;
-  period: BenefitPeriod;
-  quantity: number | null;
-  tierQuantities: TierQuantity[];
-  templateId: number | null;
-  events: BenefitEvent[];
-  festivalDates: string[];
-  discountTarget: DiscountTarget | null;
-  discountRoomGroups: string[];
-  companionCount: number | null;
-  companionCounts: TierQuantity[];
-  weekdays: number[];
-  monthDays: number[];
-  visitTarget: number | null;
-  parking: boolean;
-  parkingHours: number | null;
-  parkingHoursByTier: TierQuantity[];
-  content: string;
-  conditions: string;
-  status: BenefitStatus;
-  version: number;
-  sortOrder: number;
-}
+/** 权益自己的字段（不含券模板的名称、更新人与本月用量这些列表上另查的） */
+type BenefitDef = Omit<Benefit, 'startLabel' | 'templateName' | 'templateActive' | 'templateSummary' | 'updatedAt' | 'updatedByName' | 'publishedAt' | 'month'> & { sortOrder: number };
 
 const DEF_COLUMNS = (db: Db) => db`
   b.id, b.code, b.name, b.category, b.start_grade, b.start_tier, b.period, b.quantity, b.tier_quantities, b.template_id, b.events,
@@ -355,7 +324,7 @@ export async function onMemberSaved(tx: Tx, deps: Pick<Deps, 'config'>, memberId
   const benefits = await publishedForGrants(tx);
   if (!benefits.length) return;
   const at = ctx.at ?? new Date();
-  const date = businessDateOf(at, deps.config.timezone, (await loadSettings(tx)).businessDayStartHour);
+  const date = await businessDay(tx, deps.config.timezone, at);
   const g = await granteeOf(tx, memberId, date, ctx.actor.id, { settled: true });
   if (g) await grantDue(tx, g, 'top_up', benefits);
 }
@@ -487,7 +456,7 @@ export async function runVisitChallenges(deps: Pick<Deps, 'sql' | 'config'>, now
   const out = { members: 0, coupons: 0 };
   const challenges = (await publishedForGrants(sql)).filter((b) => b.category === 'event' && b.events.includes('monthly_visits') && b.visitTarget !== null);
   if (!challenges.length) return out;
-  const date = businessDateOf(now, deps.config.timezone, (await loadSettings(sql)).businessDayStartHour);
+  const date = await businessDay(sql, deps.config.timezone, now);
   const monthKey = date.slice(0, 7);
   const eventKey = `visits:${monthKey}`;
   for (const b of challenges) {
@@ -753,8 +722,6 @@ async function publishProblems(db: Db, b: Normalized, today: string): Promise<st
   return problems;
 }
 
-const today = async (db: Db, timezone: string, at = new Date()) => businessDateOf(at, timezone, (await loadSettings(db)).businessDayStartHour);
-
 const CATALOG_SELECT = (db: Db, from: string, to: string) => db`
   SELECT ${DEF_COLUMNS(db)}, b.updated_at, b.published_at, s.display_name AS updated_by_name,
          t.name AS template_name, t.active AS template_active,
@@ -764,16 +731,7 @@ const CATALOG_SELECT = (db: Db, from: string, to: string) => db`
            WHERE u.benefit_id = b.id AND u.status = 'active' AND u.business_date BETWEEN ${from} AND ${to}) AS month_uses
   FROM benefits b LEFT JOIN staff s ON s.id = b.updated_by LEFT JOIN coupon_templates t ON t.id = b.template_id`;
 
-type CatalogRow = BenefitDef & {
-  updatedAt: string;
-  publishedAt: string | null;
-  updatedByName: string | null;
-  templateName: string | null;
-  templateActive: boolean | null;
-  monthCoupons: number;
-  monthMembers: number;
-  monthUses: number;
-};
+type CatalogRow = BenefitDef & Pick<Benefit, 'updatedAt' | 'publishedAt' | 'updatedByName' | 'templateName' | 'templateActive'> & { monthCoupons: number; monthMembers: number; monthUses: number };
 
 function toBenefit(r: CatalogRow, summaries: Map<number, string>): Benefit {
   return {
@@ -905,7 +863,7 @@ const FIELDS = [
 export async function updateBenefit(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<Benefit> {
   const input = parse(BenefitInput, raw);
   const b = normalize(input);
-  const date = await today(deps.sql, deps.config.timezone, ctx.at);
+  const date = await businessDay(deps.sql, deps.config.timezone, ctx.at);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const cur = await lockBenefit(tx, id, input.expectedVersion);
@@ -921,6 +879,7 @@ export async function updateBenefit(deps: Deps, id: number, raw: unknown, ctx: O
     if (b.category !== cur.category && (cur.category === 'discount' || cur.category === 'extension')) {
       const [used] = await tx<{ n: number }[]>`
         SELECT (SELECT count(*) FROM checkout_payments WHERE benefit_id = ${id})::int
+             + (SELECT count(*) FROM team_leave_discounts WHERE benefit_id = ${id})::int
              + (SELECT count(*) FROM checkout_bills WHERE ticket_extension_benefit_id = ${id})::int AS n`;
       if (used!.n) {
         throw unprocessable(
@@ -962,7 +921,7 @@ const StatusInput = VersionInput.extend({ status: z.enum(['published', 'paused']
 /** 发布（草稿、暂缓 → 已发布，要能发布）或暂缓（→ 暂缓：以后不再发、不能登记，已发的券照常可用） */
 export async function setBenefitStatus(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<Benefit> {
   const input = parse(StatusInput, raw);
-  const date = await today(deps.sql, deps.config.timezone, ctx.at);
+  const date = await businessDay(deps.sql, deps.config.timezone, ctx.at);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const cur = await lockBenefit(tx, id, input.expectedVersion);
@@ -1128,7 +1087,7 @@ async function getUse(db: Db, id: number): Promise<BenefitUseRow> {
  */
 export async function registerBenefitUse(deps: Deps, memberId: number, raw: unknown, ctx: OpContext): Promise<{ use: BenefitUseRow; replayed: boolean }> {
   const input = parse(UseInput, raw);
-  const replay = async (db: Db) => {
+  const find = async (db: Db) => {
     const [p] = await db<{ id: number; memberId: number; benefitId: number; quantity: number; note: string; plate: string | null; hours: number | null }[]>`
       SELECT id, member_id, benefit_id, quantity, note, plate, hours FROM benefit_uses WHERE client_key = ${input.clientKey}`;
     if (!p) return null;
@@ -1137,101 +1096,88 @@ export async function registerBenefitUse(deps: Deps, memberId: number, raw: unkn
     }
     return Number(p.id);
   };
-  const date = await today(deps.sql, deps.config.timezone, ctx.at);
-  try {
-    const out = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 先取操作编号的咨询锁、核对没有被「确认作废」（与作废串行）
-      await assertNotFenced(tx, input.clientKey, 'benefit_use', erpOpAbandoned);
-      const prior = await replay(tx);
-      if (prior !== null) return { id: prior, replayed: true };
-      const [locked] = await tx<{ status: string }[]>`SELECT status FROM members WHERE id = ${memberId} FOR UPDATE`;
-      if (!locked) throw notFound('会员不存在');
-      if (locked.status !== 'active') throw unprocessable('MEMBER_FROZEN', '该会员已停用，不能登记权益使用');
-      // 到期没处理的（到期处理这一位出错、锁等超时）先按规则处理掉，再按处理完的档阶判断够不够格、上限几次（Codex 自动审查 825e248）
-      const m = (await settleMemberDue(tx, memberId, date))!;
-      const [b] = await tx<BenefitDef[]>`SELECT ${DEF_COLUMNS(tx)} FROM benefits b WHERE b.id = ${input.benefitId} FOR SHARE`;
-      if (!b) throw notFound('权益不存在');
-      if (b.status !== 'published') throw unprocessable('BENEFIT_UNAVAILABLE', `「${b.code} ${b.name}」${b.status === 'paused' ? '已暂缓' : '还没发布'}，不能登记`);
-      if (b.category !== 'service') {
-        const why = b.category === 'coupon' || b.category === 'event' ? '发的券在结账时用' : b.category === 'discount' || b.category === 'extension' ? '结账时自动算' : '只在清单里显示';
-        throw unprocessable('BENEFIT_NOT_SERVICE', `「${b.name}」是${BENEFIT_CATEGORY_LABELS[b.category]}，不用登记：${why}`);
+  const date = await businessDay(deps.sql, deps.config.timezone, ctx.at);
+  const op = { key: input.clientKey, type: 'benefit_use', find, unique: ['benefit_uses_client_key_key'] } as const;
+  const { id, replayed } = await submitOnce(deps.sql, op, async (tx) => {
+    const [locked] = await tx<{ status: string }[]>`SELECT status FROM members WHERE id = ${memberId} FOR UPDATE`;
+    if (!locked) throw notFound('会员不存在');
+    if (locked.status !== 'active') throw unprocessable('MEMBER_FROZEN', '该会员已停用，不能登记权益使用');
+    // 到期没处理的（到期处理这一位出错、锁等超时）先按规则处理掉，再按处理完的档阶判断够不够格、上限几次（Codex 自动审查 825e248）
+    const m = (await settleMemberDue(tx, memberId, date))!;
+    const [b] = await tx<BenefitDef[]>`SELECT ${DEF_COLUMNS(tx)} FROM benefits b WHERE b.id = ${input.benefitId} FOR SHARE`;
+    if (!b) throw notFound('权益不存在');
+    if (b.status !== 'published') throw unprocessable('BENEFIT_UNAVAILABLE', `「${b.code} ${b.name}」${b.status === 'paused' ? '已暂缓' : '还没发布'}，不能登记`);
+    if (b.category !== 'service') {
+      const why = b.category === 'coupon' || b.category === 'event' ? '发的券在结账时用' : b.category === 'discount' || b.category === 'extension' ? '结账时自动算' : '只在清单里显示';
+      throw unprocessable('BENEFIT_NOT_SERVICE', `「${b.name}」是${BENEFIT_CATEGORY_LABELS[b.category]}，不用登记：${why}`);
+    }
+    // 赠送会籍（v0.7.25）：在会员详情的「邀请体验 / 赠送会籍」里赠送，同时登记一次使用；不单独登记（否则占了次数却没有给对方会籍）
+    if (b.code === GIFT_BENEFIT_CODE) {
+      throw unprocessable('BENEFIT_VIA_TRIAL', `「${b.name}」请在会员详情的「邀请体验 / 赠送会籍」里赠送（同时登记一次使用），不在这里单独登记`);
+    }
+    const rules = await loadMembershipRules(tx);
+    // 临时身份（v0.7.25，M51）：服务类按自己的与临时身份的取高的
+    const st = await benefitState(tx, memberId, m, date);
+    if (!benefitEligible(b, st.grade, st.tier)) {
+      throw unprocessable(
+        'BENEFIT_NOT_ELIGIBLE',
+        `这位会员现在是「${gradeLabel(rules, st.grade, st.tier)}」${st.trial ? '（含体验中的）' : ''}，「${b.name}」从「${startLabel(b.startGrade, b.startTier)}」起才能享`,
+      );
+    }
+    // 停车优惠（v0.7.28）：要车牌与这次免费几小时，不超过这位会员现在的档阶能免的；每个营业日一次（数量 1、每天）
+    if (b.parking) {
+      const allowed = parkingHoursFor(b, st.grade, st.tier);
+      if (allowed === null) throw unprocessable('BENEFIT_UNAVAILABLE', `「${b.name}」还没填免费几小时，不能登记`);
+      if (input.plate === null || input.hours === null) throw badRequest('停车优惠请填车牌与这次免费几小时', { field: input.plate === null ? 'plate' : 'hours' });
+      if (input.hours > allowed) {
+        throw unprocessable('PARKING_HOURS', `这位会员现在是「${gradeLabel(rules, st.grade, st.tier)}」，每次最多免 ${allowed} 小时`, { allowed });
       }
-      // 赠送会籍（v0.7.25）：在会员详情的「邀请体验 / 赠送会籍」里赠送，同时登记一次使用；不单独登记（否则占了次数却没有给对方会籍）
-      if (b.code === GIFT_BENEFIT_CODE) {
-        throw unprocessable('BENEFIT_VIA_TRIAL', `「${b.name}」请在会员详情的「邀请体验 / 赠送会籍」里赠送（同时登记一次使用），不在这里单独登记`);
-      }
-      const rules = await loadMembershipRules(tx);
-      // 临时身份（v0.7.25，M51）：服务类按自己的与临时身份的取高的
-      const st = await benefitState(tx, memberId, m, date);
-      if (!benefitEligible(b, st.grade, st.tier)) {
-        throw unprocessable(
-          'BENEFIT_NOT_ELIGIBLE',
-          `这位会员现在是「${gradeLabel(rules, st.grade, st.tier)}」${st.trial ? '（含体验中的）' : ''}，「${b.name}」从「${startLabel(b.startGrade, b.startTier)}」起才能享`,
-        );
-      }
-      // 停车优惠（v0.7.28）：要车牌与这次免费几小时，不超过这位会员现在的档阶能免的；每个营业日一次（数量 1、每天）
-      if (b.parking) {
-        const allowed = parkingHoursFor(b, st.grade, st.tier);
-        if (allowed === null) throw unprocessable('BENEFIT_UNAVAILABLE', `「${b.name}」还没填免费几小时，不能登记`);
-        if (input.plate === null || input.hours === null) throw badRequest('停车优惠请填车牌与这次免费几小时', { field: input.plate === null ? 'plate' : 'hours' });
-        if (input.hours > allowed) {
-          throw unprocessable('PARKING_HOURS', `这位会员现在是「${gradeLabel(rules, st.grade, st.tier)}」，每次最多免 ${allowed} 小时`, { allowed });
-        }
-        if (input.quantity !== 1) throw badRequest('停车优惠一次登记一次', { field: 'quantity' });
-      } else if (input.plate !== null || input.hours !== null) {
-        throw badRequest(`「${b.name}」不是停车优惠，不用填车牌`, { field: 'plate' });
-      }
-      const limit = b.period === 'none' ? null : benefitQuantity(b, st.grade, st.tier);
-      const pk = limit === null ? null : periodKey(b.period, date);
-      if (limit !== null) {
-        const [used] = await tx<{ n: number }[]>`
+      if (input.quantity !== 1) throw badRequest('停车优惠一次登记一次', { field: 'quantity' });
+    } else if (input.plate !== null || input.hours !== null) {
+      throw badRequest(`「${b.name}」不是停车优惠，不用填车牌`, { field: 'plate' });
+    }
+    const limit = b.period === 'none' ? null : benefitQuantity(b, st.grade, st.tier);
+    const pk = limit === null ? null : periodKey(b.period, date);
+    if (limit !== null) {
+      const [used] = await tx<{ n: number }[]>`
           SELECT coalesce(sum(quantity), 0)::int AS n FROM benefit_uses
           WHERE member_id = ${memberId} AND benefit_id = ${b.id} AND period_key = ${pk} AND status = 'active'`;
-        if (used!.n + input.quantity > limit) {
-          const span = b.period === 'day' ? '今天' : b.period === 'month' ? '本月' : '今年';
-          if (b.parking) throw unprocessable('BENEFIT_LIMIT', `「${b.name}」每个营业日一次，这位会员今天已经登记过了`, { used: used!.n, limit });
-          throw unprocessable('BENEFIT_LIMIT', `「${b.name}」${span}已用 ${used!.n} 次，上限 ${limit} 次${used!.n < limit ? `，最多还能登记 ${limit - used!.n} 次` : '，已经用完'}`, {
-            used: used!.n,
-            limit,
-          });
-        }
+      if (used!.n + input.quantity > limit) {
+        const span = b.period === 'day' ? '今天' : b.period === 'month' ? '本月' : '今年';
+        if (b.parking) throw unprocessable('BENEFIT_LIMIT', `「${b.name}」每个营业日一次，这位会员今天已经登记过了`, { used: used!.n, limit });
+        throw unprocessable('BENEFIT_LIMIT', `「${b.name}」${span}已用 ${used!.n} 次，上限 ${limit} 次${used!.n < limit ? `，最多还能登记 ${limit - used!.n} 次` : '，已经用完'}`, {
+          used: used!.n,
+          limit,
+        });
       }
-      const [row] = await tx<{ id: number }[]>`
+    }
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO benefit_uses (benefit_id, member_id, business_date, period_key, quantity, limit_at, note, staff_id, client_key, plate, hours)
         VALUES (${b.id}, ${memberId}, ${date}, ${pk}, ${input.quantity}, ${limit}, ${input.note}, ${ctx.actor.id}, ${input.clientKey},
                 ${b.parking ? input.plate : null}, ${b.parking ? input.hours : null})
         RETURNING id`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'benefit_used',
-        targetType: 'member',
-        targetId: memberId,
-        detail: {
-          useId: row!.id,
-          code: b.code,
-          name: b.name,
-          quantity: input.quantity,
-          period: pk,
-          limit,
-          note: input.note || undefined,
-          plate: b.parking ? input.plate : undefined,
-          hours: b.parking ? input.hours : undefined,
-        },
-        ip: ctx.ip,
-        businessDate: date,
-      });
-      return { id: Number(row!.id), replayed: false };
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'benefit_used',
+      targetType: 'member',
+      targetId: memberId,
+      detail: {
+        useId: row!.id,
+        code: b.code,
+        name: b.name,
+        quantity: input.quantity,
+        period: pk,
+        limit,
+        note: input.note || undefined,
+        plate: b.parking ? input.plate : undefined,
+        hours: b.parking ? input.hours : undefined,
+      },
+      ip: ctx.ip,
+      businessDate: date,
     });
-    return { use: await getUse(deps.sql, out.id), replayed: out.replayed };
-  } catch (error) {
-    // 同一编号并发提交：后到的一笔撞上唯一约束，按原来那条返回
-    if (isUniqueViolation(error, 'benefit_uses_client_key_key')) {
-      const id = await replay(deps.sql);
-      if (id !== null) return { use: await getUse(deps.sql, id), replayed: true };
-    }
-    throw error;
-  }
+    return Number(row!.id);
+  });
+  return { use: await getUse(deps.sql, id), replayed };
 }
 
 const VoidInput = z.object({ reason: z.string('请填写作废原因').trim().min(2, '请填写作废原因（至少 2 个字）').max(200, '原因最多 200 字') });
@@ -1239,7 +1185,7 @@ const VoidInput = z.object({ reason: z.string('请填写作废原因').trim().mi
 /** 作废登记错的使用（写原因）：本人当天登记的自己能作废，其余要「维护会员权益」的权限；已作废的原样返回 */
 export async function voidBenefitUse(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<BenefitUseRow> {
   const { reason } = parse(VoidInput, raw);
-  const date = await today(deps.sql, deps.config.timezone, ctx.at);
+  const date = await businessDay(deps.sql, deps.config.timezone, ctx.at);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const [u] = await tx<{ status: string; staffId: number; businessDate: string; memberId: number; benefitId: number; quantity: number }[]>`
@@ -1304,11 +1250,12 @@ export async function benefitSummary(db: Db, date: string): Promise<BenefitSumma
     FROM benefit_uses WHERE status = 'active' AND business_date BETWEEN ${from} AND ${to}`;
   const rows = await db<CatalogRow[]>`${CATALOG_SELECT(db, from, to)} ORDER BY b.sort_order, b.id`;
   const [job] = await db<BenefitJobRun[]>`SELECT ${JOB_COLUMNS(db)} FROM membership_job_runs WHERE job = 'benefits' ORDER BY business_date DESC LIMIT 1`;
-  // 会员折扣（v0.7.25）：本月结账、没有反结账的
+  // 会员折扣（v0.7.25）：本月结账、没有反结账的；团员结账离场时打的（CX104）在结账单里归单项折扣，这里另外加上
   const [md] = await db<{ count: number; amount: number; members: number }[]>`
-    SELECT count(*)::int AS count, coalesce(sum(p.amount), 0)::bigint AS amount, count(DISTINCT p.discount_member_id)::int AS members
-    FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id
-    WHERE p.method = 'member_discount' AND c.status = 'completed' AND c.business_date BETWEEN ${from} AND ${to}`;
+    SELECT count(*)::int AS count, coalesce(sum(x.amount), 0)::bigint AS amount, count(DISTINCT x.member_id)::int AS members
+    FROM (SELECT p.amount, p.discount_member_id AS member_id FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id
+          WHERE p.method = 'member_discount' AND c.status = 'completed' AND c.business_date BETWEEN ${from} AND ${to}
+          UNION ALL SELECT t.amount, t.member_id FROM (${settledLeaveDiscounts(db, from, to)}) t) x`;
   return {
     memberDiscount: md!,
     from,
@@ -1360,26 +1307,10 @@ export async function benefitChecks(db: Db): Promise<{ label: string; ok: boolea
            count(*)::int AS total
     FROM checkout_payments p LEFT JOIN benefits b ON b.id = p.benefit_id WHERE p.method = 'member_discount'`;
   return [
-    {
-      label: '会员权益发放记录与发券记录一致',
-      ok: link!.n === 0,
-      detail: link!.n ? `${link!.n} 条发放记录与发券记录对不上` : `${link!.grants} 条发放记录都对得上发券记录`,
-    },
-    {
-      label: '会员权益每期发放不超过应得',
-      ok: over!.n === 0,
-      detail: over!.n ? `${over!.n} 处同一会员、同一项、同一期发的张数与应得不符` : '每位会员每项每期发的张数都等于应得',
-    },
-    {
-      label: '会员权益登记使用不超过次数',
-      ok: uses!.n === 0,
-      detail: uses!.n ? `${uses!.n} 条登记超过了当时的上限` : `${uses!.total} 条有效登记都没有超过上限`,
-    },
-    {
-      label: '会员折扣：对应折扣类权益、一单一种、不与券和优惠同用',
-      ok: md!.n === 0,
-      detail: md!.n ? `${md!.n} 笔会员折扣对不上（不是折扣类、没有适用明细，或与券、优惠同在一张结账单）` : `${md!.total} 笔会员折扣都对得上`,
-    },
+    countCheck('会员权益发放记录与发券记录一致', link!.n, `${link!.n} 条发放记录与发券记录对不上`, `${link!.grants} 条发放记录都对得上发券记录`),
+    countCheck('会员权益每期发放不超过应得', over!.n, `${over!.n} 处同一会员、同一项、同一期发的张数与应得不符`, '每位会员每项每期发的张数都等于应得'),
+    countCheck('会员权益登记使用不超过次数', uses!.n, `${uses!.n} 条登记超过了当时的上限`, `${uses!.total} 条有效登记都没有超过上限`),
+    countCheck('会员折扣：对应折扣类权益、一单一种、不与券和优惠同用', md!.n, `${md!.n} 笔会员折扣对不上（不是折扣类、没有适用明细，或与券、优惠同在一张结账单）`, `${md!.total} 笔会员折扣都对得上`),
     {
       label: '会员权益自动发放（每天的自动任务）',
       ok: jobOk,
@@ -1398,7 +1329,7 @@ export async function benefitChecks(db: Db): Promise<{ label: string; ok: boolea
 
 export function registerBenefitRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const todayNow = () => today(sql, deps.config.timezone);
+  const todayNow = () => businessDay(sql, deps.config.timezone);
 
   app.get('/api/benefits', { preHandler: guard('benefit.publish') }, async () => {
     const date = await todayNow();

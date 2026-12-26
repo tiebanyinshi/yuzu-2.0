@@ -2,7 +2,7 @@
 // 「预约技师」「技师预约查询」两个页签共用的形状、订单状态与它们的算法。预约单本身仍是 bookings 那一张表（kind = technician），
 // 这里只加预约类型、项目等级与「待支付 → 待接单 → 待确认 → 待使用」几步（提成人标记已于 2026-12-19 按店主决定去掉）。
 
-import type { BookingSource, BookingStatus } from './bookings';
+import type { BookingBase, BookingStatus } from './bookings';
 import type { PriceTier } from './catalog';
 import type { CallType } from './technicians';
 
@@ -90,34 +90,15 @@ export const TECH_CONFIRM_STATUS_LABELS: Record<TechConfirmStatus, string> = {
   declined: '技师已婉拒',
 };
 
-export interface TechBookingRow {
-  id: number;
-  bookingNo: string;
-  source: BookingSource;
-  status: BookingStatus;
+export interface TechBookingRow extends BookingBase {
   stage: TechBookingStage | null;
   bookingType: TechBookingType;
-  guestName: string;
-  guestPhone: string;
-  memberName: string | null;
-  tagCode: string;
-  technicianId: number | null;
   techNo: string | null;
   techName: string | null;
   groupId: number | null;
-  itemId: number | null;
-  itemName: string | null;
   itemTier: PriceTier | null;
-  startsAt: string;
-  endsAt: string;
-  businessDate: string;
-  note: string;
-  createdByName: string;
   paidAt: string | null;
   acceptedAt: string | null;
-  confirmedAt: string | null;
-  arrivedAt: string | null;
-  cancelReason: string | null;
   /** 已到店、派了钟的：那一钟的单号；还没派的为 null（页面给「去派钟」，店主 2026-12-14 TB5） */
   sessionNo: string | null;
   /** 技师手机端接钟确认回执（迁移 977） */
@@ -126,7 +107,6 @@ export interface TechBookingRow {
   techConfirmedAt: string | null;
   techConfirmedByName: string | null;
   techDeclineReason: string;
-  version: number;
 }
 
 export interface TechBookingOption {

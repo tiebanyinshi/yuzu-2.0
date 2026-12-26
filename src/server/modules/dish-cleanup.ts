@@ -13,10 +13,10 @@ import { DINING_OUTLET_LABELS } from '@shared/dining';
 import { MAX_DISH_BATCH, type DishCleanupList, type DishCleanupResult, type DishCleanupRow } from '@shared/dishes';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { isDishState, lockItems, readItems, runDishOp, slotOfState } from './dishes';
@@ -105,12 +105,10 @@ export async function cleanupDishes(deps: Deps, raw: unknown, ctx: OpContext): P
       UPDATE service_items SET active = false, dish_deleted_at = clock_timestamp(), dish_deleted_by = ${ctx.actor.id}, updated_at = clock_timestamp()
       WHERE id IN ${tx(dishes.map((d) => d.id))}`;
     const names = dishes.map((d) => locked.get(d.id)!.name);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dishes_cleanup',
       targetType: 'dishes',
       detail: { dishes: dishes.length, entries: 0, summary: `清理单删除 ${dishes.length} 道菜：${names.join('、')}`.slice(0, 500) },
-      ip: ctx.ip,
     });
     return { itemId: null, result: { dishes: dishes.length, entries: 0 } };
   });

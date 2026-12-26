@@ -1,18 +1,24 @@
 // 前台体验与开发任务 2026-12-15（店主，编号 01–12）里要在页面上看的几条：
 //   01 收款登记到一半按 Esc：登记的钱先问一句、不丢；退回账单以后底下写着留着多少，再按 F12 带回来；
 //   02 一走一留：结清汇总、确认按钮、完成页写的都是这一笔一共收的（离场的 + 买单不离场的），分行写清；
+//   03 团队接待搜着别的、选中的团不在结果里：右边只能看；扫了一半没发的牌按团留着，选回来带回来；
+//   04 发卡台标了「儿童」的牌：收银台左栏、同组区块、账单抬头都标出来，门票行写现在按哪种票多少钱、没有自动免票；
+//   06 历史账单与结账记录：主金额写实付，原合计、优惠、先付与这次收另列；
 //   07 F4 减免：问金额时写清「基数 + 服务费 − 抹零 = 现在应收」，敲了金额先算出减免后的应收；
 //   09 结完按「下一位」：同组剩下的两张都列出来、都不勾（CRMZ1），不带上一位的金额；
-//   10 客诉台账按标签筛着按 F9：先问打当前筛选还是全部标签，默认当前筛选、打印页条数和台账一样；选全部标签先写明现在几条、将打几条。
-// 08（交易号 4–32 位）在 frontline-cashier.spec.ts，11（外出时长）在 cashier-away-f2.spec.ts，12（发卡台快捷键）在 frontline-frontdesk.spec.ts；
+//   10 客诉台账按标签筛着按 F9：先问打当前筛选还是全部标签，默认当前筛选、打印页条数和台账一样；选全部标签先写明现在几条、将打几条；
+//   TY13 普通换牌、账还没取回来：对着账办的键当场说正在取哪张的账，不补办；
+//   TY14 放下以后再打开同一张、别处刚收了押金：新的核对没到先不写旧应收、不能记收款，到了带上押金抵扣。
+// 05（改约）在 bookings.spec.ts，08（交易号 4–32 位）在 frontline-cashier.spec.ts，11（外出时长）在 cashier-away-f2.spec.ts，12（发卡台快捷键）在 frontline-frontdesk.spec.ts；
 // 03、04、05、06 的计算与接口在 tests/frontdesk-ux-unit.test.ts、tests/bookings.test.ts、tests/frontdesk-checkout-split.test.ts。
 // 会收钱、改数据，只在门店电脑尺寸跑一次；自己发牌，用完都结掉。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import type { CheckoutPreview } from '../src/shared/checkout';
+import type { CheckoutPreview, CheckoutSummary } from '../src/shared/checkout';
 import { checkoutRoundOff, checkoutServiceFee, withServiceFees } from '../src/shared/frontdesk-billing';
 import { formatYuan } from '../src/shared/money';
 import { waivedOf } from '../src/shared/tag-deposit';
+import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { passPortal } from './portal';
 import { ensureShift } from './shift';
 
@@ -40,9 +46,10 @@ async function freeTags(page: Page, n: number) {
   return free.slice(at, at + n);
 }
 
-/** 一次发几张：这几张是同行 */
-async function checkin(page: Page, tags: string[]) {
-  const r = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: tags.map((tagCode) => ({ tagCode, zone: 'male', guestLabel: 'E2E 体验1215' })) } });
+/** 一次发几张：这几张是同行。cats：哪张是哪一类客人（不写 = 普通） */
+async function checkin(page: Page, tags: string[], cats: Record<string, string> = {}) {
+  const guests = tags.map((tagCode) => ({ tagCode, zone: 'male', guestLabel: 'E2E 体验1215', ...(cats[tagCode] ? { category: cats[tagCode] } : {}) }));
+  const r = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests } });
   expect(r.status(), await r.text()).toBe(201);
   return ((await r.json()) as { visits: { id: number; tagCode: string }[] }).visits;
 }
@@ -103,7 +110,7 @@ test('02、09：一走一留——结清汇总、确认按钮、完成页都写�
 
     // 乙买单不离场，丙不管：大字 = 甲离场的 + 乙此刻的全额
     await page.getByTestId(`team-tag-${b}`).click();
-    // 等乙的账取回来、左栏这一行成了当前行再按：还在取的那一下页面上没有打开的账，按键不算数
+    // 等乙的账取回来、左栏这一行成了当前行再按：还在取的那一下按键先不办、只提示（TY13，见最后面那条用例）
     // （同 frontline-cashier-stay.spec.ts；首条用例赶上同组明细取得慢时，紧跟着按的 ⇧空格 落空过一次）
     await expect(page.getByTestId(`team-tag-${b}`)).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Shift+Space');
@@ -309,4 +316,298 @@ test('10：客诉台账按标签筛着按 F9——先问打哪些，默认当前
       visits.map((v) => v.id),
     );
   }
+});
+
+test('TY13：同组点另一张、账还没取回来——⇧空格、空格、回车、F12 当场说正在取哪张的账；取到了不补办，再按才算', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await login(page);
+  await ensureShift(page);
+  const tags = await freeTags(page, 2);
+  expect(tags).toHaveLength(2);
+  const [a, b] = tags as [string, string];
+  const visits = await checkin(page, [a, b]);
+  const vb = visits.find((v) => v.tagCode === b)!;
+  let release = () => {};
+  try {
+    await page.goto('/crm/cashier');
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    // 乙自己那份、同组批量那份都拖住：批量那份先到会顶上（queries.ts 的 fromBatch），那就不是「还没取回来」了
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(
+      (url) => url.pathname === `/api/frontdesk/visits/${vb.id}` || url.pathname === '/api/frontdesk/visits/batch',
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+    );
+    await openTag(page, a);
+    await expect(page.getByTestId('checkout-due')).toBeVisible();
+    await page.getByTestId(`team-tag-${b}`).click();
+    await expect(page.getByTestId('bill-tag')).toHaveCount(0);
+    // 修之前：前三个键一点反应没有，F12 说「先敲牌号打开一张手牌」
+    const keys = ['Shift+Space', 'Space', 'Enter', 'F12'];
+    for (const [i, key] of keys.entries()) {
+      await page.keyboard.press(key);
+      await expect(page.getByText(`正在取手牌 ${b} 的账`), key).toHaveCount(i + 1);
+    }
+    await expect(page.getByText('先敲牌号打开一张手牌')).toHaveCount(0);
+    await expect(page.getByTestId('pay-dock')).toHaveCount(0);
+    await expect(page.getByTestId('checkout-fetching')).toContainText('正在取账');
+
+    // 取到了：刚才按的四下都不补办；再按 ⇧空格 才标上买单不离场，F12 照常进收款
+    release();
+    await expect(page.getByTestId(`team-tag-${b}`)).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('team-count')).toHaveAttribute('data-stay', '0');
+    await expect(page.getByTestId('pay-dock')).toHaveCount(0);
+    await page.keyboard.press('Shift+Space');
+    await expect(page.getByTestId('team-count')).toHaveAttribute('data-stay', '1');
+    await page.keyboard.press('F12');
+    await expect(page.getByTestId('pay-dock')).toBeVisible();
+    await page.keyboard.press('Escape');
+  } finally {
+    release();
+    await settle(
+      page,
+      visits.map((v) => v.id),
+    );
+  }
+});
+
+test('TY14：放下再打开同一张、别处刚收了押金——新的核对没到先不写旧应收、不能记收款；到了带上押金抵扣', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await login(page);
+  await ensureShift(page);
+  const [tag] = await freeTags(page, 1);
+  expect(tag).toBeTruthy();
+  const [v] = await checkin(page, [tag!]);
+  const isPreview = (url: URL) => url.pathname === '/api/frontdesk/checkout-preview' && url.searchParams.get('ids') === String(v!.id);
+  let release = () => {};
+  let gotAt = 0;
+  page.on('response', (r) => {
+    if (isPreview(new URL(r.url()))) gotAt = Date.now();
+  });
+  try {
+    await page.goto('/crm/cashier');
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    await openTag(page, tag!);
+    const due = page.getByTestId('checkout-due');
+    await expect(due).toBeVisible();
+    // 放下这一组（Esc 两次），别的电脑给他收 ¥50 押金
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('bill-tag')).toHaveCount(0);
+    const d = await page.request.post(`/api/frontdesk/visits/${v!.id}/deposits`, {
+      data: { clientKey: randomUUID(), method: 'cash', amount: 5000, reason: 'E2E 押金', kind: 'deposit', ref: '' },
+    });
+    expect(d.status(), await d.text()).toBeLessThan(300);
+    // 页面取过的 5 秒内不重取（App.tsx 的 staleTime）：等上一次取回来过了 5 秒，再打开才会先拿旧的、同时去取新的
+    expect(gotAt).toBeGreaterThan(0);
+    await expect.poll(() => Date.now() - gotAt, { timeout: 15_000 }).toBeGreaterThan(5_200);
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(isPreview, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await openTag(page, tag!);
+    // 修之前：先写着放下以前的应收，F12 照那一份进收款——不带押金抵扣，新的到了也不补
+    await expect(due).toHaveCount(0);
+    await page.keyboard.press('F12');
+    const dock = page.getByTestId('pay-dock');
+    await expect(dock).toBeVisible();
+    await expect(due).toContainText('正在取账');
+    await page.keyboard.press('Enter');
+    await expect(dock).toContainText('应收还没取到');
+    release();
+    await expect(dock).toContainText('押金抵扣');
+    await expect(due).toContainText('¥');
+    await page.keyboard.press('Escape');
+  } finally {
+    release();
+    const now = (await (await page.request.get(`/api/frontdesk/visits/${v!.id}`)).json()) as { deposits: { id: number; status: string }[] };
+    for (const x of now.deposits.filter((d) => d.status === 'held')) await page.request.post(`/api/frontdesk/deposits/${x.id}/refund`, { data: { clientKey: randomUUID() } });
+    await settle(page, [v!.id]);
+  }
+});
+
+// 照「今天」现场建两个团：和下面 06 一样把营业日切换点挪开（可靠性清单 R40）
+test.describe('03 团队接待换团搜索', () => {
+  pinBusinessDayAwayFromNow();
+
+  test('03：搜着别的、选中的团不在结果里时右边只能看；扫了一半的牌按团留着，选回原团带回来，没有发出去', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建团队预订：只在门店电脑尺寸跑一次');
+    await login(page);
+    const tags = await freeTags(page, 2);
+    expect(tags).toHaveLength(2);
+    const mark = `E2E换团${Date.now() % 100000}`;
+    const today = ((await (await page.request.get('/api/group-bookings')).json()) as { date: string }).date;
+    const made: { id: number; bookingNo: string }[] = [];
+    const book = async (teamName: string) => {
+      const r = await page.request.post('/api/group-bookings', {
+        data: { clientKey: randomUUID(), source: 'walkin', businessDate: today, teamName, leaderName: '测试', leaderPhone: '', expectedCount: 5, specialRequirements: '' },
+      });
+      expect(r.ok(), await r.text()).toBe(true);
+      const b = (await r.json()) as { id: number; bookingNo: string };
+      made.push(b);
+      return b;
+    };
+    try {
+      const a = await book(`${mark}甲`);
+      const b = await book(`${mark}乙`);
+      await page.goto('/crm/frontdesk?tab=groups');
+      const detail = page.getByTestId('group-detail');
+      const search = page.getByTestId('group-search');
+      const input = page.getByTestId('group-tag-input');
+      await page.getByTestId(`group-item-${a.bookingNo}`).click();
+      await expect(detail).toContainText(`${mark}甲`);
+      // 手牌清单没取回来时敲了不进这一批（页面提示稍等再滴）：再敲，等它进来
+      for (const t of tags)
+        await expect(async () => {
+          await input.fill(t);
+          await input.press('Enter');
+          await expect(page.getByTestId(`group-batch-${t}`)).toBeVisible({ timeout: 1_000 });
+        }).toPass({ timeout: 20_000 });
+
+      // 搜一个没有的团：右边还是甲，但录牌、发牌、签字、调人数、结束接待都不给办
+      await search.fill(`${mark}没有这个团`);
+      const off = page.getByTestId('group-off-list');
+      await expect(off).toContainText(`「${mark}甲」不在现在的搜索结果里，不能给它录牌、发牌`);
+      await expect(off).toContainText(`这个团扫了 2 张还没发（${tags.join('、')}），留着`);
+      for (const id of ['group-tag-input', 'group-issue', 'group-batch', 'group-count', 'group-sign', 'group-complete']) await expect(page.getByTestId(id), id).toHaveCount(0);
+      // 清空搜索回到这个团：扫的两张还在
+      await page.getByTestId('group-off-list-back').click();
+      await expect(off).toHaveCount(0);
+      for (const t of tags) await expect(page.getByTestId(`group-batch-${t}`)).toBeVisible();
+
+      // 搜到乙按回车：选中乙，没有甲扫的牌
+      await search.fill(`${mark}乙`);
+      await expect(page.getByTestId(`group-item-${b.bookingNo}`)).toBeVisible();
+      await expect(page.getByTestId(`group-item-${a.bookingNo}`)).toHaveCount(0);
+      await search.press('Enter');
+      await expect(detail).toContainText(`${mark}乙`);
+      await expect(off).toHaveCount(0);
+      await expect(input).toBeVisible();
+      await expect(page.getByTestId('group-batch')).toHaveCount(0);
+      // 选回甲：上次扫的两张带回来，写明是带回来的；一张都没发出去
+      await search.fill(mark);
+      await page.getByTestId(`group-item-${a.bookingNo}`).click();
+      await expect(page.getByTestId('group-draft-back')).toContainText('上次扫了没发的 2 张');
+      for (const t of tags) await expect(page.getByTestId(`group-batch-${t}`)).toBeVisible();
+      await expect(page.getByTestId('group-counts')).toContainText('已发 0 张');
+    } finally {
+      for (const x of made) {
+        const r = await page.request.post(`/api/group-bookings/${x.id}/close`, { data: { clientKey: randomUUID(), action: 'cancel', reason: 'E2E：换团搜索收尾' } });
+        expect(r.status(), await r.text()).toBe(200);
+      }
+    }
+  });
+});
+
+test('04：标了「儿童」的牌在收银台左栏、同组区块、账单抬头都标出来，门票行写现在按哪种票多少钱、没有自动免票', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会发牌、结账：只在门店电脑尺寸跑一次');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await login(page);
+  await ensureShift(page);
+  const tags = await freeTags(page, 2);
+  expect(tags).toHaveLength(2);
+  const [adult, kid] = tags as [string, string];
+  const visits = await checkin(page, [adult, kid], { [kid]: '儿童' });
+  try {
+    await page.goto('/crm/cashier');
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    await openTag(page, adult);
+    // 打开大人的：大人自己不标；左栏、中间那一块都标出同组的儿童，提醒切过去改票种
+    await expect(page.getByTestId(`kid-mark-team-${kid}`)).toBeVisible();
+    await expect(page.getByTestId(`kid-mark-head-${kid}`)).toBeVisible();
+    await expect(page.getByTestId(`mate-kid-ticket-${kid}`)).toContainText('没有自动免票。核实门店条件（如身高）后切到这张改票种');
+    for (const id of [`kid-mark-${adult}`, `kid-mark-team-${adult}`, 'bill-kid-ticket']) await expect(page.getByTestId(id), id).toHaveCount(0);
+    // 切到儿童这张：抬头标「儿童」，门票行写的就是账单上这张门票的钱，不是 0 元
+    await page.getByTestId(`team-tag-${kid}`).click();
+    await expect(page.getByTestId('bill-tag')).toHaveText(kid);
+    await expect(page.getByTestId(`kid-mark-${kid}`)).toBeVisible();
+    const v = (await (await page.request.get(`/api/frontdesk/visits/${visits.find((x) => x.tagCode === kid)!.id}`)).json()) as { ticket: { amount: number; discount: { discount: number } | null } };
+    const fare = v.ticket.amount - (v.ticket.discount?.discount ?? 0);
+    expect(fare).toBeGreaterThan(0);
+    const note = page.getByTestId('bill-kid-ticket');
+    await expect(note).toContainText('儿童 · 现在按「');
+    await expect(note).toContainText(`${formatYuan(fare)} 算，没有自动免票。核实门店条件（如身高）后按 → 改票种`);
+  } finally {
+    await settle(
+      page,
+      visits.map((x) => x.id),
+    );
+  }
+});
+
+// 结完账马上看「今天」的列表：营业日切换点挪到离现在最远的整点，走完改回（可靠性清单 R40）
+test.describe('06 历史账单主金额', () => {
+  pinBusinessDayAwayFromNow();
+
+  test('06：先付 ¥60、减免 ¥10 的单结清后，历史账单和结账记录主金额写实付，原合计、优惠、先付与这次收另列', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await login(page);
+    await ensureShift(page);
+    const [tag] = await freeTags(page, 1);
+    expect(tag).toBeTruthy();
+    const [visit] = await checkin(page, [tag!]);
+    const id = visit!.id;
+    let adjustment: number | null = null;
+    const post = async <T>(url: string, data: unknown): Promise<T> => {
+      const r = await page.request.post(url, { data });
+      expect(r.ok(), `${url} → ${r.status()} ${await r.text()}`).toBe(true);
+      return (await r.json()) as T;
+    };
+    const preview = async () => (await (await page.request.get(`/api/frontdesk/checkout-preview?ids=${id}`)).json()) as CheckoutPreview & { billAdjustments: { id: number }[] };
+    try {
+      // 先付 ¥60，再记一条 ¥10 的整单减免（店主自己授权）
+      await post(`/api/frontdesk/visits/${id}/deposits`, { clientKey: randomUUID(), method: 'cash', amount: 6000, reason: '预付当前消费', ref: '', kind: 'current_bill_prepay' });
+      const p = await preview();
+      const base = p.totalAmount - (p.lineDiscountAmount ?? 0);
+      expect(base).toBeGreaterThan(8000);
+      const scope = { visitIds: [id], amount: 1000, reason: 'E2E 历史金额减免' };
+      const { grantId } = await post<{ grantId: string }>('/api/auth/authorize', { purpose: 'checkout_discount', scope, mode: 'password', username: 'linlan', password: 'yuzu2026' });
+      await post('/api/frontdesk/bill-adjustments', { clientKey: randomUUID(), visitIds: [id], kind: 'bill_waiver', base, amount: 1000, grantId });
+      adjustment = (await preview()).billAdjustments.at(-1)!.id;
+
+      // 收银台照平常收现金结清：先付、减免由页面自己带进收款
+      await page.goto('/crm/cashier');
+      await expect(page.getByTestId('cashier-desk')).toBeVisible();
+      await openTag(page, tag!);
+      await expect(page.getByTestId('checkout-start')).toBeEnabled();
+      await page.keyboard.press('F12');
+      await expect(page.getByTestId('pay-got')).toContainText('¥60.00');
+      await expect(page.getByTestId('pay-got')).toContainText('¥10.00');
+      await page.getByTestId('pay-methods').locator('[data-pay="cash"]').click();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('settle-summary')).toHaveAttribute('data-ripe', 'true');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pay-done')).toBeVisible();
+
+      // 同一张牌今天可能结过几次（前面几条用例也用这一片的牌）：取最新的一张
+      const rows = (await (await page.request.get('/api/frontdesk/checkouts')).json()) as CheckoutSummary[];
+      const row = rows.filter((c) => c.tagCodes.includes(tag!)).sort((x, y) => y.id - x.id)[0]!;
+      const paid = row.totalAmount - 1000 - (row.roundOffAmount ?? 0);
+      expect(paid).toBeLessThan(row.totalAmount);
+      await page.getByTestId('mid-tab-hist').click();
+      const main = page.getByTestId(`hist-paid-${row.checkoutNo}`);
+      await expect(main).toBeVisible();
+      expect(await cents(main)).toBe(paid);
+      const split = page.getByTestId(`hist-split-${row.checkoutNo}`);
+      await expect(split).toContainText(`原合计 ${formatYuan(row.totalAmount)}`);
+      await expect(split).toContainText('其他优惠 ¥10.00');
+      await expect(split).toContainText(`此前先付 ¥60.00 + 这次收 ${formatYuan(paid - 6000)}`);
+      // 「换日子 · 搜单 · 汇总」里的结账记录同一个口径
+      await page.getByTestId('hist-records').click();
+      const record = page.getByRole('dialog').getByTestId(`record-paid-${row.checkoutNo}`);
+      await expect(record).toContainText(`实付 ${formatYuan(paid)}`);
+      await expect(record).toContainText(`原合计 ${formatYuan(row.totalAmount)}`);
+    } finally {
+      // 中途失败、单子还开着：减免撤掉再照应收结
+      if (adjustment !== null && (await statusOf(page, id)) === 'open')
+        await page.request.post(`/api/frontdesk/bill-adjustments/${adjustment}/revoke`, { data: { clientKey: randomUUID(), reason: 'E2E 收尾' } });
+      await settle(page, [id]);
+    }
+  });
 });

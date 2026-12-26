@@ -6,16 +6,11 @@ import { normalizeTagCode } from '@shared/frontdesk';
 import type { RoomCard as Room, RoomCenterBoard } from '@shared/room-center';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { keyed } from '../../lib/keysMode';
-import type { useAsk } from './deskKit';
-import { askTag, awaitingOf, openSessionsOf, roomName } from './roomDeskModel';
+import { askTag, awaitingOf, openSessionsOf, roomName, type RoomTalk } from './roomDeskModel';
 
-export interface ClockToggleCtx {
+export interface ClockToggleCtx extends RoomTalk {
   roomScoped?: boolean;
-  kit: ReturnType<typeof useAsk>;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
   bad: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
   refresh: (board?: RoomCenterBoard) => void;
   refetchClock: () => void;
 }

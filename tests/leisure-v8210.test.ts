@@ -7,32 +7,23 @@ import type { LeisurePlan, LeisureSetupResult } from '../src/shared/leisure';
 import type { PriceActivateResult, PriceCatalogOverview, PriceCatalogSet, PriceImportPreview } from '../src/shared/price-catalog';
 import type { RoomCard, RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import { blockUsageFee, usageEstimate, type UsageBoard, type UsageDetail, type UsageRules } from '../src/shared/usages';
-import type { Deps, OpContext } from '../src/server/lib/context';
+import type { Deps } from '../src/server/lib/context';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { couponLines } from '../src/server/modules/coupon-checkout';
 import { previewCheckout } from '../src/server/modules/frontdesk/checkout';
 import { syncLeisureTables } from '../src/server/modules/leisure';
 import { createStaff } from '../src/server/modules/staff';
-import { endUsage } from '../src/server/modules/usages';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
+import { enterWithBill, seqTag } from './desk-kit';
+import { endUsageAfter } from './usage-kit';
 
 let ctx: TestContext;
 let deps: Deps;
 let tagNo = 0;
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `G${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { visitId, tagCode: code, billId: Number(v!.billId) };
-};
-const actor = () => ({ id: ctx.clerkId, username: 'clerk', displayName: '店员', role: 'clerk' as const, duties: [], mustChangePassword: false });
-const endAfter = (u: UsageDetail, minutes: number) =>
-  endUsage(deps, u.id, { clientKey: randomUUID() }, { actor: actor(), at: new Date(new Date(u.openedAt).getTime() + minutes * 60_000) } satisfies OpContext);
+const enter = () => enterWithBill(ctx, seqTag('G', ++tagNo));
+const endAfter = (u: UsageDetail, minutes: number) => endUsageAfter(ctx, u, minutes);
 const linesOf = (billId: number) =>
   ctx.sql<{ name: string; quantity: number; unitPrice: number; amount: number; category: string }[]>`
     SELECT l.name, l.quantity, l.unit_price, l.amount, si.category FROM bill_lines l LEFT JOIN service_items si ON si.id = l.item_id

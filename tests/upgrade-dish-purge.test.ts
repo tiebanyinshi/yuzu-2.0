@@ -3,20 +3,12 @@
 //   · 清理了的不能恢复、不能再上架（数据库的 CHECK）；以后删的菜照旧能删、能恢复。
 // 拦的是：升级以后「已删除的菜」里还列着这批旧菜，或误清了没删的菜，或清掉的菜又被恢复回来。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaBefore, TEST_DB } from './helpers';
+import { schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '763_dish_purge.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 763 · 一次清掉「已删除的菜」', () => {
   it('删除了的菜记已清理、写审计；别的不动；清了的不能恢复、上架；以后删的照旧能恢复', async () => {

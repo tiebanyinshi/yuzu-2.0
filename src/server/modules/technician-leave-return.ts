@@ -9,15 +9,16 @@
 import { z } from 'zod';
 import { can } from '@shared/permissions';
 import { LEAVE_MAX_DAYS, LEAVE_TYPE_LABELS, LEAVE_TYPES, leaveRangeText } from '@shared/technician-admin';
-import type { Sql, Tx } from '../db';
-import { writeAudit } from '../lib/audit';
+import type { Sql } from '../db';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { parse } from '../lib/validate';
-import { currentStoreId, forEachStore } from '../lib/store-context';
-import { eachIsolated } from '../lib/throttle';
-import { businessDate, hashRequest, runIdempotent, saveKey, setTxTimeouts } from './frontdesk';
-import { clockroomBoard, loadClockroomRules, lockQueue, logEvent, statusMap, syncLeaveToday, writeStatus } from './clockroom';
+import { currentStoreId } from '../lib/store-context';
+import { countIsolated, sumStores } from '../lib/store-sweep';
+import { withTx } from '../lib/tx';
+import { businessDate } from './frontdesk';
+import { clockroomBoard, loadClockroomRules, lockQueue, logEvent, statusMap, syncLeaveToday, writeStatus, runTechnicianOp } from './clockroom';
 import { scheduleOn } from './technician-day';
 import { locateSignIn } from './locations';
 import { systemStaffId } from './system-staff';
@@ -37,9 +38,7 @@ export const LeaveDaysInput = z.object({
 export async function setLeaveDays(deps: Deps, technicianId: number, raw: unknown, ctx: OpContext) {
   const a = parse(LeaveDaysInput, raw);
   const approve = can(ctx.actor, 'technician.manage');
-  const requestHash = hashRequest({ technicianId, leaveDays: a.days, leaveType: a.leaveType, reason: a.reason, autoReturn: a.autoReturn });
-  await runIdempotent(deps, { key: a.clientKey, opType: 'technician_state', requestHash }, async (tx) => {
-    await setTxTimeouts(tx);
+  await runTechnicianOp(deps, ctx.actor, a.clientKey, { technicianId, leaveDays: a.days, leaveType: a.leaveType, reason: a.reason, autoReturn: a.autoReturn }, async (tx) => {
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
     const [t] = await tx<{ id: number; techNo: string; name: string; active: boolean }[]>`
@@ -61,8 +60,7 @@ export async function setLeaveDays(deps: Deps, technicianId: number, raw: unknow
     const leaveId = Number(row!.id);
     // 直接批准的：今天起就是休假（在钟上、有派了没上的钟的拒绝，先下钟或转钟）
     if (approve) await syncLeaveToday(tx, today, { id: t.id, label }, 'on', leaveId, ctx.actor.id, at);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'technician_leave',
       targetType: 'technician_leave',
       targetId: leaveId,
@@ -72,10 +70,8 @@ export async function setLeaveDays(deps: Deps, technicianId: number, raw: unknow
         autoReturn: a.autoReturn,
         summary: `钟房设休假：${label}${LEAVE_TYPE_LABELS[a.leaveType]} ${leaveRangeText(range)}（${a.days} 天${a.autoReturn ? '，休完自动上牌' : ''}）${approve ? '，已批准' : '，待审批'}：${a.reason}`,
       },
-      ip: ctx.ip,
       businessDate: today,
     });
-    await saveKey(tx, a.clientKey, 'technician_state', requestHash, t.id, ctx.actor.id);
     return t.id;
   });
   return clockroomBoard(deps.sql, deps);
@@ -86,29 +82,24 @@ const RETURN_GRACE_DAYS = 7;
 
 /** 每分钟的任务：休完了的休假单，给技师自动上牌（排到队尾）。返回这一次上牌的人数 */
 export async function sweepLeaveReturns(deps: Pick<Deps, 'sql' | 'config'>, now = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql, async () => {
-    if (!(await loadClockroomRules(deps.sql)).leaveAutoReturn) return;
+  return sumStores(deps.sql, async () => {
+    if (!(await loadClockroomRules(deps.sql)).leaveAutoReturn) return 0;
     const today = await businessDate(deps.sql, deps as Deps, now);
     const due = await deps.sql<{ id: number; technicianId: number }[]>`
       SELECT id, technician_id FROM technician_leaves
       WHERE store_id = ${currentStoreId()} AND status = 'approved' AND auto_return AND returned_at IS NULL AND to_date < ${today}
       ORDER BY to_date, id LIMIT 200`;
     // 一张上不了牌（整笔回滚、下一分钟重来）不耽误后面的
-    await eachIsolated(
+    return countIsolated(
       due,
-      async (d) => {
-        if (await returnOne(deps.sql, Number(d.id), Number(d.technicianId), today, now)) n += 1;
-      },
+      (d) => returnOne(deps.sql, Number(d.id), Number(d.technicianId), today, now),
       (d) => `休假单 ${d.id}`,
     );
   });
-  return n;
 }
 
 async function returnOne(sql: Sql, leaveId: number, technicianId: number, today: string, at: Date): Promise<boolean> {
-  return sql.begin(async (tx: Tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     await lockQueue(tx);
     const [t] = await tx<{ id: number; techNo: string; name: string; active: boolean; listed: boolean; suspendedAt: string | null }[]>`
       SELECT id, tech_no, name, active, listed, suspended_at FROM technicians WHERE id = ${technicianId} FOR UPDATE`;

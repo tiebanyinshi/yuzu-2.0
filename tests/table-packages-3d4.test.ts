@@ -16,6 +16,8 @@ import { buildWorkbook } from '../src/server/lib/xlsx';
 import { endUsage, openUsagesOf } from '../src/server/modules/usages';
 import { api, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
+import { addItem, enterWithBill, seqTag } from './desk-kit';
+import { clerkActor } from './usage-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -26,22 +28,14 @@ const HEADER = '台位类型,消费分区,台位号,收费方式,收费标准,�
 const csvOf = (rows: string[]) => [HEADER, ...rows].join('\r\n');
 const ZONES = [{ key: '合成台球@L3', later: true }];
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { tagCode: code, billId: Number(v!.billId), visitId };
-};
+const enter = () => enterWithBill(ctx, seqTag('K', ++tagNo));
 const spaceId = async (code: string) => Number((await ctx.sql<{ id: number }[]>`SELECT id FROM spaces WHERE code = ${code}`)[0]!.id);
 const open = async (code: string, tagCode: string) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: await spaceId(code), tagCode, guests: 2 });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as UsageDetail;
 };
-const actor = () => ({ id: ctx.clerkId, username: 'clerk', displayName: '店员', role: 'clerk' as const, duties: [], mustChangePassword: false });
+const actor = () => clerkActor(ctx);
 /** 开台以后过了 minutes 分钟结束（用操作时刻合成「用了多久」） */
 const after = (u: UsageDetail, minutes: number) => new Date(new Date(u.openedAt).getTime() + minutes * 60_000);
 const endAfter = (u: UsageDetail, minutes: number, clientKey = randomUUID()) => endUsage(deps, u.id, { clientKey }, { actor: actor(), at: after(u, minutes) } satisfies OpContext);
@@ -70,9 +64,7 @@ beforeAll(async () => {
     ['合成台费', '娱乐', 2000],
     ['合成开台', '娱乐', 500],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
 });

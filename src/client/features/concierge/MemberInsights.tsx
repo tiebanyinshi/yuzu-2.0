@@ -9,6 +9,7 @@ import type { NativeMemberSummary } from './types';
 import type { InsightMember, MemberInsights, InsightDormancyBucket } from '@shared/concierge/insights-types';
 import './member-insights.css';
 import { useLivePoll } from '../../lib/livePoll';
+import { Options } from '../../components/ui';
 
 const visitTime = (value: string | null) => stamp(value, '暂无到访记录');
 const BUCKETS: Array<{ id: Exclude<InsightDormancyBucket, 'recent' | 'never'>; title: string; detail: string }> = [
@@ -456,22 +457,14 @@ export function MemberInsightsView({
           </label>
           <select aria-label="会员档阶筛选" value={grade} onChange={(e) => chooseGrade(e.target.value)}>
             <option value="">全部会员档阶</option>
-            {(data?.tiers ?? Array.from({ length: 7 }, (_, i) => ({ grade: i, label: 'L' + i }))).map((t) => (
-              <option key={t.grade} value={t.grade}>
-                {t.label}
-              </option>
-            ))}
+            <Options of={data?.tiers ?? Array.from({ length: 7 }, (_, i) => ({ grade: i, label: 'L' + i }))} value={(t) => t.grade} label={(t) => t.label} />
           </select>
           {mode === 'situation' && (
             <select aria-label="未到访时间筛选" value={bucket} onChange={(e) => chooseBucket(e.target.value)}>
               <option value="">全部到访情况</option>
               <option value="recent">近1个月到访</option>
               <option value="dormant">沉睡会员（满3个月）</option>
-              {BUCKETS.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.title}
-                </option>
-              ))}
+              <Options of={BUCKETS} label={(b) => b.title} />
             </select>
           )}
         </div>

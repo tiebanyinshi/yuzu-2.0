@@ -35,15 +35,15 @@ import {
   type MallCustomKind,
   type MallCustomSpec,
 } from '@shared/requests';
-import { isUniqueViolation, readSnapshot, type Db } from '../db';
+import { readSnapshot, type Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { writeAudit } from '../lib/audit';
 import { toCsv, CSV_TYPE, attachment } from '../lib/csv';
 import type { Actor, Deps } from '../lib/context';
+import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { likeContains } from '../lib/like';
 import { idParam, parse } from '../lib/validate';
-import { erpOpAbandoned } from './erp-ops';
 import { FixItemsInput, recordFixItems } from './mall-fix';
 import { currentStoreId as activeRequestStore } from '../lib/store-context';
 import { closeDraftsOfRequest, closeDraftsOnSubmit, DraftRef } from './request-drafts';
@@ -57,6 +57,10 @@ import { hashRequest } from '../lib/idempotency';
 import { CENTRAL_STOCK_SQL, centralStockOf, clearStockDecisions, closeOpenStockCheck, enterStockCheck, hasIssuedLines, LINE_STOCK_SQL, lineStockOf } from './request-stock';
 import { seesRequestPricesNow } from './requester-prices';
 import { reissueByLines } from './request-reissue';
+import { applyRoute, decideRoute } from './request-route';
+import { approvalBrief, closeApproval } from './approvals';
+import { dropHolds, requestLineHeldSql, requestLineReleasedSql, settleHolds, settleRequestHolds } from './inventory';
+import type { RequestLineHold } from '@shared/request-route';
 
 const id = z.number().int().positive();
 const ReasonInput = z.object({ reason: z.string().trim().min(2, '请填写原因（至少 2 个字）').max(200) });
@@ -238,7 +242,7 @@ const STOCK_FILTER = (db: Db, f: { status?: RequestStatus; stock?: boolean }) =>
 
 /**
  * 「待转采购单」的需求行（l 是需求行、r 是它的需求单）：需求单已通过，这一行没在有效的采购单里（撤回的不算）、没被询价单占着，
- * 也没整行从库存领用、补发齐，没在等终止确认。待转采购单的行（openLines）、列表上每张单的 openLineIds、「待转采购单」筛选用同一个条件（8.3.8）。
+ * 也没整行从库存领用、补发齐、留好货（docs/DEPT_ASSETS.md 第 7 节），没在等终止确认。待转采购单的行（openLines）、列表上每张单的 openLineIds、「待转采购单」筛选用同一个条件（8.3.8）。
  */
 const OPEN_LINE = (db: Db) => db`r.status = 'approved'
       AND ${UNORDERED_LINE(db)}
@@ -251,7 +255,8 @@ const OPEN_LINE = (db: Db) => db`r.status = 'approved'
 const UNORDERED_LINE = (db: Db) => db`NOT EXISTS (SELECT 1 FROM purchase_order_line_requests x JOIN purchase_order_lines pl ON pl.id = x.po_line_id
                       JOIN purchase_orders po ON po.id = pl.po_id
                       WHERE x.request_line_id = l.id AND po.status <> 'cancelled')
-      AND ${requestLineIssuedSql(db)} < l.qty_milli
+      AND ${requestLineIssuedSql(db)} + ${requestLineHeldSql(db)} < l.qty_milli
+      AND NOT ${requestLineReleasedSql(db)}
       AND ${requestLineStoppedSql(db)} = 0`;
 
 /** 「待转采购单」筛选（8.3.8）：已通过、还有待转的行的需求单（里面的 l 遮住外层导出时的行） */
@@ -262,7 +267,7 @@ const CONVERT_FILTER = (db: Db, convert: boolean | undefined) =>
 const SEARCH_FILTER = (db: Db, q: string | undefined) => {
   if (!q) return db``;
   const qNorm = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const qLike = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const qLike = likeContains(q);
   return db`AND (${qNorm.length >= 3 ? db`regexp_replace(upper(r.doc_no || ' ' || coalesce(r.external_no, '')), '[^A-Z0-9 ]', '', 'g') LIKE ${`%${qNorm}%`} OR` : db``}
                  EXISTS (SELECT 1 FROM purchase_request_lines sl WHERE sl.request_id = r.id AND sl.name ILIKE ${qLike}))`;
 };
@@ -311,7 +316,7 @@ export async function summaries(
     SELECT r.id, r.doc_no, r.status, r.need_by, r.created_at, r.department_id, d.name AS department_name, r.requester_id, s.display_name AS requester_name,
            r.priority, r.submitted_at, r.approvable_on, r.source, r.external_no, r.updated_at,
            r.dept_confirm, r.dept_head_id, hd.display_name AS dept_head_name, cf.display_name AS dept_confirmed_by_name, r.dept_confirmed_at,
-           r.stock_check, r.stock_check_since,
+           r.stock_check, r.stock_check_since, r.review_route, r.route_note,
            (r.status = 'submitted' AND r.approvable_on IS NOT NULL AND ${today}::date IS NOT NULL AND r.approvable_on > ${today}::date) AS locked_today,
            (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id) AS line_count,
            coalesce((SELECT string_agg(l.name, '、' ORDER BY l.line_no) FROM purchase_request_lines l WHERE l.request_id = r.id AND l.line_no <= 3), '') AS summary,
@@ -400,6 +405,9 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
   const [extra] = await db<
     {
       note: string;
+      overReason: string;
+      deliveryAddress: string;
+      budgetProject: string;
       pettySource?: PurchaseRequest['pettySource'];
       reviewedByName: string | null;
       reviewedAt: string | null;
@@ -410,7 +418,7 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
       mall: PurchaseRequest['mall'];
     }[]
   >`
-    SELECT r.note,r.petty_source, rb.display_name AS reviewed_by_name, r.reviewed_at, r.reason, r.is_synthetic, sc.display_name AS stock_checked_by_name, r.stock_checked_at,
+    SELECT r.note,r.petty_source, r.over_reason, r.delivery_address, r.budget_project, rb.display_name AS reviewed_by_name, r.reviewed_at, r.reason, r.is_synthetic, sc.display_name AS stock_checked_by_name, r.stock_checked_at,
            CASE WHEN r.source = 'mall' THEN json_build_object(
              'externalNo', r.external_no, 'contactName', r.contact_name,
              'store', CASE WHEN st.id IS NULL THEN NULL ELSE json_build_object('id', st.id, 'name', st.name) END,
@@ -422,6 +430,7 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
   const lines = await db<
     (Omit<PurchaseRequest['lines'][number], 'progress' | 'stock' | 'centralStock' | 'reissue'> & {
       progress: RawProgress | null;
+      hold: RequestLineHold | null;
       sourcing: { id: number; docNo: string } | null;
       stoppedMilli: number;
       stock: RequestLineStock | null;
@@ -438,7 +447,9 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
            coalesce((SELECT json_agg(json_build_object('id', i.image_id, 'url', '/api/erp/images/' || i.image_id) ORDER BY i.sort_no)
                      FROM purchase_request_line_images i WHERE i.request_line_id = l.id), '[]'::json) AS images,
            ${PROGRESS_SQL(db)} AS progress, ${SOURCING_SQL(db)} AS sourcing, ${requestLineStoppedSql(db)} AS stopped_milli,
-           ${LINE_STOCK_SQL(db)} AS stock, ${CENTRAL_STOCK_SQL(db)} AS central_raw
+           ${LINE_STOCK_SQL(db)} AS stock, ${CENTRAL_STOCK_SQL(db)} AS central_raw,
+           (SELECT json_build_object('heldMilli', ${requestLineHeldSql(db)}, 'paused', h.paused, 'since', h.held_since)
+              FROM request_holds h WHERE h.request_line_id = l.id AND h.need_milli > 0) AS hold
     FROM purchase_request_lines l JOIN purchase_requests r ON r.id = l.request_id
     LEFT JOIN materials m ON m.id = l.material_id LEFT JOIN suppliers sp ON sp.id = l.supplier_id
     WHERE l.request_id = ${requestId} ORDER BY l.line_no`;
@@ -459,6 +470,8 @@ export async function getRequest(db: Db, actor: Actor, requestId: number, timezo
     canDeptConfirm,
     canStockCheck,
     canAnswerSubstitute,
+    // 超过免审批天数、由总经办批的（docs/DEPT_ASSETS.md 第 7 节）：审批走到哪了
+    overApproval: row.reviewRoute === 'gmo' ? await approvalBrief(db, 'purchase_request', requestId) : null,
     lines: lines.map(({ sourcing, centralRaw, stoppedMilli, ...l }) => {
       const stock = lineStockOf(l.stock);
       const progress = progressOf(l.progress, sourcing, { qtyMilli: l.qtyMilli, stoppedMilli });
@@ -485,7 +498,7 @@ export async function openLines(db: Db, ids?: number[]): Promise<OpenRequestLine
            CASE WHEN l.supplier_id IS NULL THEN NULL ELSE json_build_object('id', sp.id, 'name', sp.name) END AS supplier, l.supplier_info,
            coalesce((SELECT json_agg(json_build_object('id', i.image_id, 'url', '/api/erp/images/' || i.image_id) ORDER BY i.sort_no)
                      FROM purchase_request_line_images i WHERE i.request_line_id = l.id), '[]'::json) AS images,
-           ${requestLineIssuedSql(db)} AS issued_qty_milli,
+           ${requestLineIssuedSql(db)} AS issued_qty_milli, ${requestLineHeldSql(db)} AS held_qty_milli,
            -- 商城需求选定的成交方案（8.1.51）：转采购单时带上供应商与含税单价
            (SELECT json_build_object('supplierId', q.supplier_id, 'supplierName', q.supplier_name, 'unitPriceCents', q.unit_price_cents,
                                      'taxRateBp', q.tax_rate_bp, 'leadDays', q.lead_days)
@@ -498,7 +511,12 @@ export async function openLines(db: Db, ids?: number[]): Promise<OpenRequestLine
       ${ids ? db`AND l.id IN ${db(ids)}` : db``}
     ORDER BY ${PRIORITY_RANK(db, db`r.priority`)}, r.need_by ASC NULLS LAST, r.submitted_at, r.id, l.line_no
     LIMIT 500`;
-  return rows.map(({ departmentId, departmentName, ...r }) => ({ ...r, issuedQtyMilli: Number(r.issuedQtyMilli), department: { id: departmentId, name: departmentName } }));
+  return rows.map(({ departmentId, departmentName, ...r }) => ({
+    ...r,
+    issuedQtyMilli: Number(r.issuedQtyMilli),
+    heldQtyMilli: Number(r.heldQtyMilli),
+    department: { id: departmentId, name: departmentName },
+  }));
 }
 
 /** 提需求单要用的选项。物料只列库存物料里在用的（采购单只能下这些） */
@@ -548,6 +566,11 @@ const BodyInput = z.object({
   /** 采购优先级（02，CG02）：紧急 / 普通，默认普通 */
   priority: z.enum(REQUEST_PRIORITIES).default('normal'),
   note: z.string().trim().max(200).default(''),
+  /** 超过免审批天数时写的原因（DA7）；没超的不用写 */
+  overReason: z.string().trim().max(200, '原因最多 200 个字').optional(),
+  /** 一键申购带的收货地点、费用归属（docs/DEPT_ASSETS.md 第 7.2 节）；原来的填单页不传，摘要不变 */
+  deliveryAddress: z.string().trim().max(120, '收货地点最多 120 个字').optional(),
+  budgetProject: z.string().trim().max(80, '费用归属最多 80 个字').optional(),
   lines: z.array(LineInput).min(1, '至少一行').max(50, '一张需求单最多 50 行'),
 });
 const CreateInput = BodyInput.extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') });
@@ -713,69 +736,59 @@ async function withRefPrices<T extends { materialId: number | null; name: string
 /** 后加的、取默认值的字段不进摘要（2026-12-09 需求 5 的供应商两项）：升级前提交、「结果待确认」的需求单升级后原样重提照样认得出 */
 const lineForHash = (l: z.infer<typeof LineInput>) => ({ ...l, supplierId: l.supplierId ?? undefined, supplierInfo: l.supplierInfo || undefined });
 
-export async function createRequest(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
+export async function createRequest(
+  deps: Deps,
+  raw: unknown,
+  actor: Actor,
+  ip?: string,
+  /** forDepartment：系统替部门开的（每天按最低数量），部门照传进来的，不按经办人自己的部门核对 */
+  opts: { forDepartment?: boolean } = {},
+) {
   const input = parse(CreateInput, raw);
   // 这一页的草稿（供应链二次整改 03）：提交成功时在同一个事务里关掉。另外解析，不算进原请求的摘要——
   // 升级前记在本机的「结果待确认」没有这一项，原样重提时摘要要与当时的一样
   const { draftKey } = parse(DraftRef, raw);
-  const requestHash = hashRequest({ ...input, clientKey: undefined, lines: input.lines.map(lineForHash) });
-  const findExisting = async (db: Db) => {
-    const [row] = await db<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.opType !== 'purchase_request' || row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张不同的单据，请刷新页面后重新填写');
-    return row.refId;
-  };
-  let requestId: number;
-  let replayed = false;
-  try {
-    const r = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const existing = await findExisting(tx);
-      if (existing) return { id: existing, replayed: true };
-      await assertNotFenced(tx, input.clientKey, 'purchase_request', erpOpAbandoned);
-      const deptId = await resolveDepartment(tx, actor, input.departmentId);
-      await validateLines(tx, input.lines);
-      const lines = await withRefPrices(tx, actor, input.lines);
-      const docNo = await nextDocNo(tx, 'purchase_request', 'XQ', todayIn(deps.config.timezone));
-      const approvableOn = await approvableOnFor(tx, deps.config.timezone);
-      const [source] = draftKey
-        ? await tx<
-            { pettySource: NonNullable<PurchaseRequest['pettySource']>; closed: boolean }[]
-          >`SELECT petty_source,closed_at IS NOT NULL AS closed FROM erp_drafts WHERE key=${draftKey} AND staff_id=${actor.id} AND petty_source IS NOT NULL FOR UPDATE`
-        : [];
-      const confirm = source ? await formalConfirm(tx, deptId, actor, actor.id, lines) : await deptConfirmFor(tx, deptId, actor, lines);
-      if (source?.closed) throw conflict('DRAFT_CLOSED', '零采草稿已提交或已删除，请查回原单。');
-      if (source) {
-        const [store] = await tx`SELECT 1 FROM stores WHERE id=${activeRequestStore()} AND id=${source.pettySource.storeId} AND entity_id=${source.pettySource.entityId} AND active`;
-        if (!store || source.pettySource.departmentId !== deptId) throw conflict('PETTY_SOURCE_CHANGED', '门店、主体或承担部门与转入的零采不一致，请核对。');
-      }
-      const [row] = await tx<{ id: number }[]>`
+  const op = { key: input.clientKey, type: 'purchase_request', requestHash: hashRequest({ ...input, clientKey: undefined, lines: input.lines.map(lineForHash) }) } as const;
+  const find = (db: Db) => findOp(db, op, { mismatch: '该操作编号已用于另一张不同的单据，请刷新页面后重新填写' });
+  const { id: requestId, replayed } = await submitOnce(deps.sql, { ...op, find, unique: ['idempotency_keys_pkey', 'purchase_requests_client_key_key'] }, async (tx) => {
+    const deptId = opts.forDepartment && input.departmentId ? input.departmentId : await resolveDepartment(tx, actor, input.departmentId);
+    await validateLines(tx, input.lines);
+    const lines = await withRefPrices(tx, actor, input.lines);
+    const docNo = await nextDocNo(tx, 'purchase_request', 'XQ', todayIn(deps.config.timezone));
+    const approvableOn = await approvableOnFor(tx, deps.config.timezone);
+    const [source] = draftKey
+      ? await tx<
+          { pettySource: NonNullable<PurchaseRequest['pettySource']>; closed: boolean }[]
+        >`SELECT petty_source,closed_at IS NOT NULL AS closed FROM erp_drafts WHERE key=${draftKey} AND staff_id=${actor.id} AND petty_source IS NOT NULL FOR UPDATE`
+      : [];
+    const route = await decideRoute(tx, deps.config.timezone, { departmentId: deptId, actor, lines, overReason: input.overReason, note: input.note, allowed: !source });
+    const confirm = source
+      ? await formalConfirm(tx, deptId, actor, actor.id, lines)
+      : route.route === 'standard'
+        ? await deptConfirmFor(tx, deptId, actor, lines)
+        : { state: 'none' as const, headId: null };
+    if (source?.closed) throw conflict('DRAFT_CLOSED', '零采草稿已提交或已删除，请查回原单。');
+    if (source) {
+      const [store] = await tx`SELECT 1 FROM stores WHERE id=${activeRequestStore()} AND id=${source.pettySource.storeId} AND entity_id=${source.pettySource.entityId} AND active`;
+      if (!store || source.pettySource.departmentId !== deptId) throw conflict('PETTY_SOURCE_CHANGED', '门店、主体或承担部门与转入的零采不一致，请核对。');
+    }
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO purchase_requests (doc_no, department_id, requester_id, need_by, note, status, client_key, priority, approvable_on,
-                                       dept_confirm, dept_head_id, dept_confirmed_by, dept_confirmed_at,petty_source)
+                                       dept_confirm, dept_head_id, dept_confirmed_by, dept_confirmed_at,petty_source, delivery_address, budget_project)
         VALUES (${docNo}, ${deptId}, ${actor.id}, ${input.needBy}, ${input.note}, 'submitted', ${input.clientKey}, ${input.priority}, ${approvableOn},
-                ${confirm.state}, ${confirm.headId}, ${confirm.state === 'confirmed' ? actor.id : null}, ${confirm.state === 'confirmed' ? tx`now()` : null},${source ? tx.json(source.pettySource as never) : null})
+                ${confirm.state}, ${confirm.headId}, ${confirm.state === 'confirmed' ? actor.id : null}, ${confirm.state === 'confirmed' ? tx`now()` : null},${source ? tx.json(source.pettySource as never) : null},
+                ${input.deliveryAddress ?? ''}, ${input.budgetProject ?? ''})
         RETURNING id`;
-      await writeLines(tx, row!.id, lines);
-      // 核库（8.1.10，CK13）：不用主管确认的提交就看要不要核库
-      await enterStockCheck(tx, row!.id);
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'purchase_request', ${requestHash}, ${row!.id}, ${actor.id})`;
-      await logApproval(tx, 'purchase_request', row!.id, 'create', actor.id);
-      await logApproval(tx, 'purchase_request', row!.id, 'submit', actor.id);
-      await closeDraftsOnSubmit(tx, actor.id, { draftKey });
-      await writeAudit(tx, { staffId: actor.id, action: 'purchase_request', targetType: 'purchase_request', targetId: row!.id, detail: { docNo, lines: input.lines.length }, ip });
-      return { id: row!.id, replayed: false };
-    });
-    requestId = r.id;
-    replayed = r.replayed;
-  } catch (error) {
-    if (isUniqueViolation(error, 'idempotency_keys_pkey') || isUniqueViolation(error, 'purchase_requests_client_key_key')) {
-      const existing = await findExisting(deps.sql);
-      if (!existing) throw error;
-      requestId = existing;
-      replayed = true;
-    } else throw error;
-  }
+    await writeLines(tx, row!.id, lines);
+    await saveErpOp(tx, { ...op, staffId: actor.id }, row!.id);
+    await logApproval(tx, 'purchase_request', row!.id, 'create', actor.id);
+    await logApproval(tx, 'purchase_request', row!.id, 'submit', actor.id);
+    // 先留货，再照定好的路走：不用审批的直接通过、超量的交总经办、其余照旧（主管确认、核库、采购审核）
+    await applyRoute(tx, deps.config.timezone, Number(row!.id), actor, route);
+    await closeDraftsOnSubmit(tx, actor.id, { draftKey });
+    await writeAudit(tx, { staffId: actor.id, action: 'purchase_request', targetType: 'purchase_request', targetId: row!.id, detail: { docNo, lines: input.lines.length }, ip });
+    return row!.id;
+  });
   return { request: await getRequest(deps.sql, actor, requestId, deps.config.timezone), replayed };
 }
 
@@ -789,6 +802,7 @@ export async function lockRequest(tx: Db, requestId: number) {
       docNo: string;
       approvableOn: string | null;
       priority: RequestPriority;
+      reviewRoute: PurchaseRequestSummary['reviewRoute'];
       deptConfirm: 'none' | 'pending' | 'confirmed';
       deptHeadId: number | null;
       stockCheck: StockCheckState;
@@ -798,7 +812,7 @@ export async function lockRequest(tx: Db, requestId: number) {
       reason: string | null;
     }[]
   >`
-    SELECT id, status, requester_id, department_id, doc_no, approvable_on, priority, dept_confirm, dept_head_id, stock_check, source, reason, petty_source IS NOT NULL AS from_petty
+    SELECT id, status, requester_id, department_id, doc_no, approvable_on, priority, dept_confirm, dept_head_id, stock_check, source, reason, review_route, petty_source IS NOT NULL AS from_petty
     FROM purchase_requests WHERE id = ${requestId} FOR UPDATE`;
   if (!r) throw notFound('需求单不存在');
   return r;
@@ -823,13 +837,30 @@ export async function updateRequest(deps: Deps, requestId: number, raw: unknown,
     // 看不到价的人改单：原来的参考单价页面没带回来，删行之前先照原单补上
     const lines = await withRefPrices(tx, actor, input.lines, requestId);
     await clearStockDecisions(tx, requestId);
+    // 改单算重新提交：原来留的货放掉、重新排队（docs/DEPT_ASSETS.md 第 7 节）
+    const nextMaterials = lines.flatMap((l) => (l.materialId === null ? [] : [l.materialId]));
+    const freed = await dropHolds(tx, requestId, nextMaterials, actor.id);
+    await closeApproval(tx, 'purchase_request', requestId, actor);
+    const route = await decideRoute(tx, deps.config.timezone, {
+      departmentId: r.departmentId,
+      actor,
+      lines,
+      overReason: input.overReason,
+      note: input.note,
+      allowed: !r.fromPetty,
+      exceptRequestId: requestId,
+    });
     await tx`DELETE FROM purchase_request_line_images WHERE request_line_id IN (SELECT id FROM purchase_request_lines WHERE request_id = ${requestId})`;
     await tx`DELETE FROM purchase_request_lines WHERE request_id = ${requestId}`;
     await writeLines(tx, requestId, lines);
     // 修改、退回后再提交都算重新提交：提交时间与截单后的最早可通过日期按这一次算（03）
     const approvableOn = await approvableOnFor(tx, deps.config.timezone);
     // 主管确认（8.0.17）：重新提交按这一次的内容与现在的规则、主管重新算；原来确认过的要重新确认
-    const confirm = r.fromPetty ? await formalConfirm(tx, r.departmentId, actor, r.requesterId, lines) : await deptConfirmFor(tx, r.departmentId, actor, lines);
+    const confirm = r.fromPetty
+      ? await formalConfirm(tx, r.departmentId, actor, r.requesterId, lines)
+      : route.route === 'standard'
+        ? await deptConfirmFor(tx, r.departmentId, actor, lines)
+        : { state: 'none' as const, headId: null };
     await tx`
       UPDATE purchase_requests SET need_by = ${input.needBy}, note = ${input.note}, priority = ${input.priority}, status = 'submitted', reason = NULL,
              submitted_at = now(), approvable_on = ${approvableOn}, updated_at = now(),
@@ -837,7 +868,9 @@ export async function updateRequest(deps: Deps, requestId: number, raw: unknown,
              dept_confirmed_by = ${confirm.state === 'confirmed' ? actor.id : null}, dept_confirmed_at = ${confirm.state === 'confirmed' ? tx`now()` : null}
       WHERE id = ${requestId}`;
     await logApproval(tx, 'purchase_request', requestId, r.status === 'returned' ? 'submit' : 'revise', actor.id);
-    await enterStockCheck(tx, requestId);
+    await applyRoute(tx, deps.config.timezone, requestId, actor, route);
+    // 这次不要了的那几样，放出来的先补给后面排队的
+    await settleHolds(tx, freed, { cause: 'free', actorId: actor.id });
     // 改好提交了：这张需求单的修改草稿（自己的）关掉
     await closeDraftsOnSubmit(tx, actor.id, { draftKey, requestId });
   });
@@ -876,13 +909,15 @@ export async function actOnRequest(deps: Deps, requestId: number, action: 'appro
         if (r.status === 'returned') return;
         if (r.status !== 'submitted' || r.deptConfirm !== 'pending') throw conflict('INVALID_STATE', '只有等主管确认的需求单可以由主管退回');
         await tx`UPDATE purchase_requests SET status = 'returned', reason = ${`主管退回：${reason}`}, updated_at = now() WHERE id = ${requestId}`;
-        return logApproval(tx, 'purchase_request', requestId, 'return', actor.id, `主管退回：${reason}`);
+        await logApproval(tx, 'purchase_request', requestId, 'return', actor.id, `主管退回：${reason}`);
+        return settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
       }
       case 'approve':
         if (!can(actor, 'request.review')) throw forbidden('当前账号不能审核需求单');
         if (r.status === 'approved') return;
         if (r.fromPetty && actor.id === r.requesterId) throw forbidden('不能审核自己从零采转入的需求');
         if (r.status !== 'submitted') throw conflict('INVALID_STATE', '只有待审核的需求单可以通过');
+        if (r.reviewRoute === 'gmo') throw conflict('OVER_LIMIT_APPROVAL', '这张申购超过免审批天数，由总经办在「审批」里批，不用采购审核');
         // 主管确认（8.0.17，LC1）：要主管先确认的，确认以前不能通过（可以退回或定为不采购）
         if (r.deptConfirm === 'pending') {
           const [h] = r.deptHeadId ? await tx<{ name: string }[]>`SELECT display_name AS name FROM staff WHERE id = ${r.deptHeadId}` : [];
@@ -915,7 +950,9 @@ export async function actOnRequest(deps: Deps, requestId: number, action: 'appro
         if (r.source === 'mall' && !fixItems.length) throw unprocessable('FIX_ITEMS_REQUIRED', '商城提的需求单退回时要逐项标「本次必补」（至少一项），部门照着补');
         const marked = await recordFixItems(tx, requestId, fixItems, actor.id);
         await tx`UPDATE purchase_requests SET status = 'returned', reason = ${reason}, updated_at = now() WHERE id = ${requestId}`;
-        return logApproval(tx, 'purchase_request', requestId, 'return', actor.id, marked ? `${reason}（${marked}）`.slice(0, 500) : reason);
+        await logApproval(tx, 'purchase_request', requestId, 'return', actor.id, marked ? `${reason}（${marked}）`.slice(0, 500) : reason);
+        await closeApproval(tx, 'purchase_request', requestId, actor);
+        return settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
       case 'reject':
         if (!can(actor, 'request.review')) throw forbidden('当前账号不能审核需求单');
         if (r.status === 'rejected') return;
@@ -923,7 +960,9 @@ export async function actOnRequest(deps: Deps, requestId: number, action: 'appro
         await closeOpenStockCheck(tx, requestId);
         await tx`UPDATE purchase_requests SET status = 'rejected', reviewed_by = ${actor.id}, reviewed_at = now(), reason = ${reason}, updated_at = now() WHERE id = ${requestId}`;
         await closeDraftsOfRequest(tx, requestId);
-        return logApproval(tx, 'purchase_request', requestId, 'cancel', actor.id, `不采购：${reason}`);
+        await logApproval(tx, 'purchase_request', requestId, 'cancel', actor.id, `不采购：${reason}`);
+        await closeApproval(tx, 'purchase_request', requestId, actor);
+        return settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
       case 'cancel':
         if (r.requesterId !== actor.id && actor.role !== 'owner') throw forbidden('只能撤回自己提的需求单');
         if (r.status === 'cancelled') return;
@@ -931,7 +970,9 @@ export async function actOnRequest(deps: Deps, requestId: number, action: 'appro
         await closeOpenStockCheck(tx, requestId);
         await tx`UPDATE purchase_requests SET status = 'cancelled', reason = ${reason}, updated_at = now() WHERE id = ${requestId}`;
         await closeDraftsOfRequest(tx, requestId);
-        return logApproval(tx, 'purchase_request', requestId, 'cancel', actor.id, reason);
+        await logApproval(tx, 'purchase_request', requestId, 'cancel', actor.id, reason);
+        await closeApproval(tx, 'purchase_request', requestId, actor);
+        return settleRequestHolds(tx, requestId, { cause: 'free', actorId: actor.id });
     }
   });
   await writeAudit(deps.sql, { staffId: actor.id, action: 'purchase_request', targetType: 'purchase_request', targetId: requestId, detail: { action, reason }, ip });

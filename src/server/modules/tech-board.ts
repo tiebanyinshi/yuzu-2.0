@@ -15,6 +15,7 @@ import type { Deps } from '../lib/context';
 import { clockroomBoard } from './clockroom';
 import { loadClockroomAlerts } from './clockroom-alerts';
 import { currentStoreId } from '../lib/store-context';
+import { sharedRead } from '../lib/shared-read';
 
 /** 大屏念「改派」看多久以内的 */
 const REASSIGN_WITHIN_MINUTES = 10;
@@ -133,5 +134,7 @@ export async function techBoard(db: Db, deps: Deps): Promise<TechBoardView> {
 
 export function registerTechBoardRoutes(app: FastifyInstance, deps: Deps) {
   // 只读：有「技师上钟轮播」的（值班经理、排位员）；钟房、排位播报看得到排位的也能看
-  app.get('/api/tech-board', { preHandler: guardAny('technician.board', 'technician.dispatch', 'technician.announce') }, async () => techBoard(deps.sql, deps));
+  app.get('/api/tech-board', { preHandler: guardAny('technician.board', 'technician.dispatch', 'technician.announce') }, async () =>
+    sharedRead(deps.sql, 'tech-board', () => techBoard(deps.sql, deps)),
+  );
 }

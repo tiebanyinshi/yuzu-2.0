@@ -21,8 +21,8 @@ import { feePlanText } from '@shared/room-fees';
 import { formatYuan } from '@shared/money';
 import type { Tx } from '../db';
 import type { Deps, OpContext } from '../lib/context';
-import { writeAudit } from '../lib/audit';
 import { AppError, conflict, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { parse } from '../lib/validate';
 import { consumeRoomFeeRevokeGrant } from '../auth/grants';
 import { assertBillUnlocked, assertOpen, assertVisitWritable, hashRequest, lockVisits } from './frontdesk';
@@ -192,10 +192,7 @@ export async function startRoomFee(deps: Deps, spaceId: number, raw: unknown, ct
       };
       await chargeRoomEndFeeTx(tx, quote, {
         registrationId: Number(first.registration!.id),
-        spaceId,
-        label: x.label,
-        businessType: x.room.space.businessType,
-        code: x.room.space.code,
+        x,
         billId: Number(v.billId),
         key,
         at,
@@ -204,13 +201,11 @@ export async function startRoomFee(deps: Deps, spaceId: number, raw: unknown, ct
       });
     }
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_fee_start',
       targetType: 'space',
       targetId: spaceId,
       detail: { ...detail, plan: snapshot ? `价格表 ${cat.name}` : feePlanText(plan!), start: startText },
-      ip: ctx.ip,
       businessDate: today,
     });
     return eventId;
@@ -286,13 +281,11 @@ export async function revokeRoomFee(deps: Deps, spaceId: number, raw: unknown, c
       ...(approval ? { approverId: approval.approverId, approverName: approval.approverName } : {}),
     };
     const eventId = await logRoomEvent(tx, { spaceId, kind: 'room_fee', detail: { ...detail, feeAction: 'revoke' satisfies RoomFeeAction }, staffId: ctx.actor.id, at });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_fee_revoke',
       targetType: 'space',
       targetId: spaceId,
       detail: { ...detail, voidedText: voided > 0 ? `作废房费 ${formatYuan(voided)}` : '没挂房费', lines: lines.map((l) => l.name), late: elapsed > FEE_REVOKE_MINUTES },
-      ip: ctx.ip,
       businessDate: today,
     });
     return eventId;
@@ -405,13 +398,11 @@ export async function changeRoomFeePayer(deps: Deps, spaceId: number, raw: unkno
       staffId: ctx.actor.id,
       at,
     });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_fee_payer',
       targetType: 'space',
       targetId: spaceId,
       detail: { ...detail, lines: lines.map((l) => l.name) },
-      ip: ctx.ip,
       businessDate: today,
     });
     return eventId;

@@ -10,7 +10,7 @@ import { downloadUrl } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Button, Card, Input, Select, Skeleton } from '../../components/ui';
+import { Button, Card, Input, Options, Select, Skeleton } from '../../components/ui';
 
 export function AttendanceMonthlyTab() {
   const [month, setMonth] = useState<string | null>(null);
@@ -54,11 +54,7 @@ export function AttendanceMonthlyTab() {
         {d && d.departments.length > 1 && (
           <Select value={dept} onChange={(e) => setDept(e.target.value)} fullWidth={false} className="w-44" aria-label="部门" data-testid="att-monthly-dept">
             <option value="">全部部门</option>
-            {d.departments.map((x) => (
-              <option key={x.key} value={x.key}>
-                {x.name}
-              </option>
-            ))}
+            <Options of={d.departments} value={(x) => x.key} label={(x) => x.name} />
           </Select>
         )}
         {d && (

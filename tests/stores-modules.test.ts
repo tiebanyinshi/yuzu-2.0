@@ -3,20 +3,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import { api, createMember, login, rechargeBody, setup, type TestContext } from './helpers';
+import { api, createMember, login, rechargeBody, setup, type TestContext, withOwnerInStore } from './helpers';
 
 let ctx: TestContext;
 let ft: number;
 let ftDesk: string;
 
-const inStore = async <T>(storeId: number, fn: () => Promise<T>) => {
-  expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId })).status).toBe(200);
-  try {
-    return await fn();
-  } finally {
-    expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: 1 })).status).toBe(200);
-  }
-};
+const inStore = <T>(storeId: number, fn: () => Promise<T>) => withOwnerInStore(ctx, storeId, fn);
 
 beforeAll(async () => {
   ctx = await setup();

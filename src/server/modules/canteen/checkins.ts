@@ -23,7 +23,7 @@ import { businessDateOf } from '@shared/business-date';
 import type { Db, Fragment, Sql, Tx } from '../../db';
 import type { AppConfig } from '../../config';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { checkCanteenCodeAny } from './code';
 import type { CanteenSessionEmployee } from './types';
@@ -151,8 +151,7 @@ export async function commitCheckin(
   },
 ): Promise<CheckinResult> {
   const { slot } = a;
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     if (a.prelude) await a.prelude(tx);
     // 与停用、重新开通（对员工一行加排他锁）串行：停用之后不会再记进来
     const [e] = await tx<{ id: number; empNo: string; name: string; active: boolean; codeEpoch: number; department: string }[]>`
@@ -193,8 +192,7 @@ const VoidInput = z.object({ reason: z.string('请写撤销原因').trim().min(1
  */
 export async function voidCheckin(sql: Sql, id: number, raw: unknown, by: { employee: CanteenSessionEmployee } | { staffId: number }, timeZone: string): Promise<CanteenCheckinRow> {
   const { reason } = parse(VoidInput, raw);
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     const [c] = await tx<{ recorderId: number | null; voidedAt: string | null; recordedAt: string }[]>`
       SELECT recorder_id, voided_at, recorded_at FROM canteen_checkins WHERE id = ${id} FOR UPDATE`;
     if (!c) throw notFound('没有这条打卡记录');

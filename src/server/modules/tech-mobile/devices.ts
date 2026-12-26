@@ -17,16 +17,16 @@ import {
   type TechMobileDevicesAdminView,
   type TechMobileDeviceState,
   type TechMobileRebindRow,
-  type TechMobileRebindStatus,
 } from '@shared/tech-mobile';
 import type { FastifyRequest } from 'fastify';
-import { isUniqueViolation, type Db, type Sql, type Tx } from '../../db';
+import type { Db, Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor } from '../../lib/context';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
+import { onDuplicate } from '../../lib/duplicate';
 import { notify, orgScope, storeCond } from '../oa';
 import { dropStaffMpSessions } from '../staffmp';
 import { loadTechMobileSettings, storeRecipientsFor } from './settings';
@@ -125,132 +125,106 @@ const BindDeviceInput = z.object({
 /** 首次绑定当前手机（一人一机：一账号仅一台，一机仅一人） */
 export async function bindMyDevice(sql: Sql, actor: Actor, raw: unknown, ip: string): Promise<TechMobileDeviceInfo> {
   const input = parse(BindDeviceInput, raw);
-  try {
-    return await withTx(sql, async (tx) => {
-      await lockDeviceAndStaff(tx, input.deviceKey, actor.id);
-      const [mine] = await tx<{ id: number; deviceKey: string; deviceModel: string; deviceOs: string; boundAt: Date | string; lastSeenAt: Date | string }[]>`
-        SELECT id, device_key, device_model, device_os, bound_at, last_seen_at
-        FROM tech_mobile_devices WHERE staff_id = ${actor.id} AND revoked_at IS NULL FOR UPDATE`;
-      if (mine) {
-        if (mine.deviceKey === input.deviceKey) {
-          return {
-            id: Number(mine.id),
-            deviceKeyMask: maskDeviceKey(mine.deviceKey),
-            deviceModel: mine.deviceModel,
-            deviceOs: mine.deviceOs,
-            boundAt: new Date(mine.boundAt).toISOString(),
-            lastSeenAt: new Date(mine.lastSeenAt).toISOString(),
-          };
-        }
-        throw conflict('DEVICE_ALREADY_BOUND', '你的账号已绑定其他手机，更换设备请先提交换机审批');
+  return withTx(sql, async (tx) => {
+    await lockDeviceAndStaff(tx, input.deviceKey, actor.id);
+    const [mine] = await tx<{ id: number; deviceKey: string; deviceModel: string; deviceOs: string; boundAt: Date | string; lastSeenAt: Date | string }[]>`
+      SELECT id, device_key, device_model, device_os, bound_at, last_seen_at
+      FROM tech_mobile_devices WHERE staff_id = ${actor.id} AND revoked_at IS NULL FOR UPDATE`;
+    if (mine) {
+      if (mine.deviceKey === input.deviceKey) {
+        return {
+          id: Number(mine.id),
+          deviceKeyMask: maskDeviceKey(mine.deviceKey),
+          deviceModel: mine.deviceModel,
+          deviceOs: mine.deviceOs,
+          boundAt: new Date(mine.boundAt).toISOString(),
+          lastSeenAt: new Date(mine.lastSeenAt).toISOString(),
+        };
       }
-      const [other] = await tx<{ displayName: string }[]>`
-        SELECT s.display_name FROM tech_mobile_devices d JOIN staff s ON s.id = d.staff_id
-        WHERE d.device_key = ${input.deviceKey} AND d.revoked_at IS NULL LIMIT 1`;
-      if (other) {
-        throw conflict('DEVICE_TAKEN', `这台手机已绑定给同事「${other.displayName}」（一人一机），请先由管理员解绑或使用本人手机`);
-      }
-      const [created] = await tx<{ id: number; boundAt: Date | string; lastSeenAt: Date | string }[]>`
-        INSERT INTO tech_mobile_devices (staff_id, device_key, device_model, device_os)
-        VALUES (${actor.id}, ${input.deviceKey}, ${input.deviceModel}, ${input.deviceOs})
-        RETURNING id, bound_at, last_seen_at`;
-      const id = Number(created!.id);
-      const [tech] = await tx<{ id: number }[]>`SELECT id FROM technicians WHERE staff_id = ${actor.id} AND active LIMIT 1`;
-      if (tech) {
-        await tx`
+      throw conflict('DEVICE_ALREADY_BOUND', '你的账号已绑定其他手机，更换设备请先提交换机审批');
+    }
+    const [other] = await tx<{ displayName: string }[]>`
+      SELECT s.display_name FROM tech_mobile_devices d JOIN staff s ON s.id = d.staff_id
+      WHERE d.device_key = ${input.deviceKey} AND d.revoked_at IS NULL LIMIT 1`;
+    if (other) {
+      throw conflict('DEVICE_TAKEN', `这台手机已绑定给同事「${other.displayName}」（一人一机），请先由管理员解绑或使用本人手机`);
+    }
+    const [created] = await tx<{ id: number; boundAt: Date | string; lastSeenAt: Date | string }[]>`
+      INSERT INTO tech_mobile_devices (staff_id, device_key, device_model, device_os)
+      VALUES (${actor.id}, ${input.deviceKey}, ${input.deviceModel}, ${input.deviceOs})
+      RETURNING id, bound_at, last_seen_at`;
+    const id = Number(created!.id);
+    const [tech] = await tx<{ id: number }[]>`SELECT id FROM technicians WHERE staff_id = ${actor.id} AND active LIMIT 1`;
+    if (tech) {
+      await tx`
           INSERT INTO tech_mobile_events (store_id, technician_id, kind, source_side, target_side, ref_no, summary, actor_id)
           VALUES (${currentStoreId()}, ${tech.id}, 'device_bound', 'mobile', 'system', ${maskDeviceKey(input.deviceKey)},
                   ${`绑定本人设备 ${input.deviceModel || '手机'}（${input.deviceOs || '未知系统'}）`}, ${actor.id})`;
-      }
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'tech_mobile_device_bound',
-        targetType: 'tech_mobile_device',
-        targetId: id,
-        detail: { deviceKeyMask: maskDeviceKey(input.deviceKey), deviceModel: input.deviceModel, deviceOs: input.deviceOs },
-        ip,
-      });
-      return {
-        id,
-        deviceKeyMask: maskDeviceKey(input.deviceKey),
-        deviceModel: input.deviceModel,
-        deviceOs: input.deviceOs,
-        boundAt: new Date(created!.boundAt).toISOString(),
-        lastSeenAt: new Date(created!.lastSeenAt).toISOString(),
-      };
+    }
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'tech_mobile_device_bound',
+      targetType: 'tech_mobile_device',
+      targetId: id,
+      detail: { deviceKeyMask: maskDeviceKey(input.deviceKey), deviceModel: input.deviceModel, deviceOs: input.deviceOs },
+      ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'tech_mobile_devices_staff_active_uq')) {
-      throw conflict('DEVICE_ALREADY_BOUND', '你的账号已绑定其他手机，更换设备请先提交换机审批');
-    }
-    if (isUniqueViolation(error, 'tech_mobile_devices_key_active_uq')) {
-      throw conflict('DEVICE_TAKEN', '这台手机已绑定给其他同事（一人一机），不能重复绑定');
-    }
-    throw error;
-  }
+    return {
+      id,
+      deviceKeyMask: maskDeviceKey(input.deviceKey),
+      deviceModel: input.deviceModel,
+      deviceOs: input.deviceOs,
+      boundAt: new Date(created!.boundAt).toISOString(),
+      lastSeenAt: new Date(created!.lastSeenAt).toISOString(),
+    };
+  }).catch(
+    onDuplicate({
+      tech_mobile_devices_staff_active_uq: () => conflict('DEVICE_ALREADY_BOUND', '你的账号已绑定其他手机，更换设备请先提交换机审批'),
+      tech_mobile_devices_key_active_uq: () => conflict('DEVICE_TAKEN', '这台手机已绑定给其他同事（一人一机），不能重复绑定'),
+    }),
+  );
 }
 
-interface RawRebindRow {
-  id: number;
-  staffId: number;
-  staffName: string;
-  username: string;
+type RawRebindRow = Omit<TechMobileRebindRow, 'department' | 'positionTitle' | 'oldDeviceModel' | 'newDeviceKeyMask'> & {
   position: string | null;
-  techNo: string | null;
-  techName: string | null;
   oldDeviceModel: string | null;
-  oldBoundAt: Date | string | null;
   newDeviceKey: string;
-  newDeviceModel: string;
-  newDeviceOs: string;
-  reason: string;
-  status: TechMobileRebindStatus;
-  decidedByName: string | null;
-  decidedAt: Date | string | null;
-  decisionNote: string;
-  createdAt: Date | string;
+};
+
+/** 岗位写成页面上看的部门、职务两栏；没有岗位的都为空 */
+function positionColumns(position: string | null): { department: string | null; positionTitle: string | null } {
+  const pos = isPositionKey(position) ? positionOf(position) : null;
+  return { department: pos ? departmentName(pos.department) || null : null, positionTitle: pos?.title ?? null };
 }
 
-function mapRebindRow(r: RawRebindRow): TechMobileRebindRow {
-  const pos = isPositionKey(r.position) ? positionOf(r.position) : null;
-  return {
-    id: Number(r.id),
-    staffId: Number(r.staffId),
-    staffName: r.staffName,
-    username: r.username,
-    department: pos ? departmentName(pos.department) || null : null,
-    positionTitle: pos?.title ?? null,
-    techNo: r.techNo,
-    techName: r.techName,
-    oldDeviceModel: r.oldDeviceModel ?? '',
-    oldBoundAt: r.oldBoundAt ? new Date(r.oldBoundAt).toISOString() : null,
-    newDeviceKeyMask: maskDeviceKey(r.newDeviceKey),
-    newDeviceModel: r.newDeviceModel,
-    newDeviceOs: r.newDeviceOs,
-    reason: r.reason,
-    status: r.status,
-    decidedByName: r.decidedByName,
-    decidedAt: r.decidedAt ? new Date(r.decidedAt).toISOString() : null,
-    decisionNote: r.decisionNote,
-    createdAt: new Date(r.createdAt).toISOString(),
-  };
+function mapRebindRow({ position, newDeviceKey, ...r }: RawRebindRow): TechMobileRebindRow {
+  return { ...r, ...positionColumns(position), oldDeviceModel: r.oldDeviceModel ?? '', newDeviceKeyMask: maskDeviceKey(newDeviceKey) };
 }
+
+const REBIND_SELECT = (db: Db) => db`
+  SELECT r.id, r.staff_id, s.display_name AS staff_name, s.username, s.position,
+         t.tech_no, t.name AS tech_name,
+         od.device_model AS old_device_model, od.bound_at AS old_bound_at,
+         r.new_device_key, r.new_device_model, r.new_device_os,
+         r.reason, r.status, ds.display_name AS decided_by_name, r.decided_at, r.decision_note, r.created_at
+  FROM tech_mobile_rebind_requests r
+  JOIN staff s ON s.id = r.staff_id
+  LEFT JOIN technicians t ON t.staff_id = r.staff_id AND t.active
+  LEFT JOIN tech_mobile_devices od ON od.id = r.old_device_id
+  LEFT JOIN staff ds ON ds.id = r.decided_by`;
 
 export async function listMyRebindRequests(db: Db, staffId: number): Promise<TechMobileRebindRow[]> {
   const rows = await db<RawRebindRow[]>`
-    SELECT r.id, r.staff_id, s.display_name AS staff_name, s.username, s.position,
-           t.tech_no, t.name AS tech_name,
-           od.device_model AS old_device_model, od.bound_at AS old_bound_at,
-           r.new_device_key, r.new_device_model, r.new_device_os,
-           r.reason, r.status, ds.display_name AS decided_by_name, r.decided_at, r.decision_note, r.created_at
-    FROM tech_mobile_rebind_requests r
-    JOIN staff s ON s.id = r.staff_id
-    LEFT JOIN technicians t ON t.staff_id = r.staff_id AND t.active
-    LEFT JOIN tech_mobile_devices od ON od.id = r.old_device_id
-    LEFT JOIN staff ds ON ds.id = r.decided_by
+    ${REBIND_SELECT(db)}
     WHERE r.staff_id = ${staffId}
     ORDER BY r.id DESC LIMIT 20`;
   return rows.map(mapRebindRow);
+}
+
+async function myRebindRequest(db: Db, staffId: number, id: number): Promise<TechMobileRebindRow> {
+  const found = (await listMyRebindRequests(db, staffId)).find((x) => x.id === id);
+  if (!found) throw notFound('换机申请不存在');
+  return found;
 }
 
 const RebindSubmitInput = z.object({
@@ -326,10 +300,7 @@ export async function submitRebindRequest(sql: Sql, actor: Actor, raw: unknown, 
     }
     return reqId;
   });
-  const list = await listMyRebindRequests(sql, actor.id);
-  const found = list.find((x) => x.id === id);
-  if (!found) throw notFound('换机申请不存在');
-  return found;
+  return myRebindRequest(sql, actor.id, id);
 }
 
 /** 员工撤回自己待审批的换机申请 */
@@ -350,10 +321,7 @@ export async function withdrawMyRebindRequest(sql: Sql, actor: Actor, id: number
       ip,
     });
   });
-  const list = await listMyRebindRequests(sql, actor.id);
-  const found = list.find((x) => x.id === id);
-  if (!found) throw notFound('换机申请不存在');
-  return found;
+  return myRebindRequest(sql, actor.id, id);
 }
 
 const DecideRebindInput = z.object({
@@ -506,16 +474,7 @@ export async function adminForceUnbindDevice(sql: Sql, actor: Actor, deviceId: n
 export async function listAdminRebindRequests(db: Db, actor: Actor, onlyId?: number): Promise<TechMobileRebindRow[]> {
   const scope = await orgScope(db, actor);
   const rows = await db<RawRebindRow[]>`
-    SELECT r.id, r.staff_id, s.display_name AS staff_name, s.username, s.position,
-           t.tech_no, t.name AS tech_name,
-           od.device_model AS old_device_model, od.bound_at AS old_bound_at,
-           r.new_device_key, r.new_device_model, r.new_device_os,
-           r.reason, r.status, ds.display_name AS decided_by_name, r.decided_at, r.decision_note, r.created_at
-    FROM tech_mobile_rebind_requests r
-    JOIN staff s ON s.id = r.staff_id
-    LEFT JOIN technicians t ON t.staff_id = r.staff_id AND t.active
-    LEFT JOIN tech_mobile_devices od ON od.id = r.old_device_id
-    LEFT JOIN staff ds ON ds.id = r.decided_by
+    ${REBIND_SELECT(db)}
     WHERE ${storeCond(db, scope)} AND (${scope.all} OR s.role <> 'owner')
       ${onlyId === undefined ? db`` : db`AND r.id = ${onlyId}`}
     ORDER BY (r.status = 'pending') DESC, r.id DESC
@@ -527,22 +486,7 @@ export async function listDevicesAdmin(db: Db, actor: Actor): Promise<TechMobile
   const scope = await orgScope(db, actor);
   const [settings, devRows, rebindRequests] = await Promise.all([
     loadTechMobileSettings(db),
-    db<
-      {
-        id: number;
-        staffId: number;
-        displayName: string;
-        username: string;
-        position: string | null;
-        techNo: string | null;
-        techName: string | null;
-        deviceKey: string;
-        deviceModel: string;
-        deviceOs: string;
-        boundAt: Date | string;
-        lastSeenAt: Date | string;
-      }[]
-    >`
+    db<(Omit<TechMobileDeviceAdminRow, 'department' | 'positionTitle' | 'deviceKeyMask'> & { position: string | null; deviceKey: string })[]>`
       SELECT d.id, d.staff_id, s.display_name, s.username, s.position,
              t.tech_no, t.name AS tech_name,
              d.device_key, d.device_model, d.device_os, d.bound_at, d.last_seen_at
@@ -553,23 +497,6 @@ export async function listDevicesAdmin(db: Db, actor: Actor): Promise<TechMobile
       ORDER BY d.bound_at DESC, d.id DESC`,
     listAdminRebindRequests(db, actor),
   ]);
-  const devices: TechMobileDeviceAdminRow[] = devRows.map((r) => {
-    const pos = isPositionKey(r.position) ? positionOf(r.position) : null;
-    return {
-      id: Number(r.id),
-      staffId: Number(r.staffId),
-      displayName: r.displayName,
-      username: r.username,
-      department: pos ? departmentName(pos.department) || null : null,
-      positionTitle: pos?.title ?? null,
-      techNo: r.techNo,
-      techName: r.techName,
-      deviceKeyMask: maskDeviceKey(r.deviceKey),
-      deviceModel: r.deviceModel,
-      deviceOs: r.deviceOs,
-      boundAt: new Date(r.boundAt).toISOString(),
-      lastSeenAt: new Date(r.lastSeenAt).toISOString(),
-    };
-  });
+  const devices: TechMobileDeviceAdminRow[] = devRows.map(({ position, deviceKey, ...r }) => ({ ...r, ...positionColumns(position), deviceKeyMask: maskDeviceKey(deviceKey) }));
   return { strictDeviceBind: settings.strictDeviceBind, devices, rebindRequests };
 }

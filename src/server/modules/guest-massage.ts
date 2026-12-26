@@ -11,7 +11,7 @@
 //         与 clock_kind 区分加单钟/加双钟动态算价，实时挂账顺延钟单时长，并 0.5 秒双向推送康美与全店对客屏。
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { defaultTier, type ClockKind } from '@shared/catalog';
 import { EXTEND_MODES, itemClockCategory, plannedEndIso, quoteExtension, type ExtendMode } from '@shared/clockroom';
@@ -43,20 +43,24 @@ import {
 import { ROLE_LABELS } from '@shared/labels';
 import { can } from '@shared/permissions';
 import { isLobbyBusinessType } from '@shared/room-center';
-import { DEVICE_KEY_PATTERN, maskTag, ROOM_TERMINAL_DEVICE_COOKIE } from '@shared/room-terminal';
+import { maskTag } from '@shared/room-terminal';
 import { isTechnicianBusinessType, spaceLabel } from '@shared/spaces';
 import { canServe, tierFor } from '@shared/technicians';
-import { isUniqueViolation, type Db } from '../db';
+import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { lockCardBindings } from '../lib/card-bindings';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
+import { longPoll } from '../lib/long-poll';
+import { sharedRead } from '../lib/shared-read';
+import { takenAs } from '../lib/taken';
+import { withTx } from '../lib/tx';
 import { idParam, parse, positiveCents } from '../lib/validate';
-import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent, setTxTimeouts } from './frontdesk';
-import { readBlobBuffer } from './blobs';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent } from './frontdesk';
 import { busySessionOf, loadClockroomRules, lockQueue, offStatus, statusMap } from './clockroom';
 import { extensionLine } from './clockroom-extend';
 import {
@@ -80,18 +84,19 @@ import {
 } from './guest-massage-live';
 import { itemCategoryOptions } from './item-room-groups';
 import { loadPricedItems, priceLine } from './pricing';
+import { refuseOpening } from './room-center-cards';
 import { groupDispatchOf } from './room-dispatch';
-import { bindDevice, bindOptions, bindWindowOf, deviceOf, requireBound, touchTerminalSeen, type Bound } from './room-terminal';
+import { guestMassageTerminalGuard, registerGuestMassageDeviceRoutes } from './guest-massage-device';
+import { deviceOf, requireBound, touchTerminalSeen, type Bound } from './room-terminal';
+import { sendTechnicianPhoto } from './technician-ranking';
 import { loadTechnicianRules, loadTechnicians } from './technicians';
 
 export { guestMassageView, loadGuestMassageConfig };
 
-/** 同房双 APK 共绑 Cookie（不踢掉另一只 APK 或包房终端），只发给 /api/room-terminal 路径 */
+/** 同房双 APK 共绑 Cookie（2026-12-23 以前在电视上绑的第二只 APK 还在用；新绑的改用设备钥匙，见 guest-massage-device.ts） */
 export const GUEST_MASSAGE_COBIND_COOKIE = 'yuzu_gm_space';
-const COBIND_COOKIE_DAYS = 365;
 const COBIND_PATTERN = /^(\d+):([0-9a-f]{32})$/;
 const UNLOCK_TOKEN_PATTERN = /^[0-9a-f]{64}$/;
-const GUEST_ROOM_TYPE = '客房';
 const MAX_SCHEDULE_AHEAD_MS = 12 * 60 * 60_000;
 const MAX_SCHEDULE_PAST_MS = 5 * 60_000;
 
@@ -110,13 +115,16 @@ const ModeSchema = z.enum(GUEST_MASSAGE_MODES, '按摩模式不正确');
 async function resolveBoundSpace(db: Db, req: FastifyRequest): Promise<BoundSpaceInfo> {
   const actor = req.actor;
   const store = currentStoreId();
-  let bound: Bound | null = null;
-  try {
-    bound = await requireBound(db, actor, deviceOf(req));
-  } catch {
-    bound = null;
+  // 设备钥匙认出的电视（店主 2026-12-23）：位置在读会话那一步就认好了；没带钥匙的照旧按登录与原来的 Cookie 认（2026-12-23 以前绑的）
+  let bound: Bound | null = req.gmDevice?.bound ?? null;
+  if (!bound && !req.gmDevice) {
+    try {
+      bound = await requireBound(db, actor, deviceOf(req));
+    } catch {
+      bound = null;
+    }
   }
-  if (!bound) {
+  if (!bound && !req.gmDevice) {
     const raw = req.cookies[GUEST_MASSAGE_COBIND_COOKIE];
     const m = raw ? COBIND_PATTERN.exec(raw) : null;
     if (m) {
@@ -134,64 +142,13 @@ async function resolveBoundSpace(db: Db, req: FastifyRequest): Promise<BoundSpac
       }
     }
   }
-  if (!bound) throw conflict('TERMINAL_NOT_BOUND', '这台设备还没绑房间 / 床位：请用终端号登录后选定房间或床位');
+  if (!bound) throw conflict('TERMINAL_NOT_BOUND', '这台电视还没绑位置：请管理员在后台输入电视上显示的终端号');
   const [sp] = await db<{ code: string; displayName: string; businessType: string }[]>`
     SELECT coalesce(bed_no, code) AS code, display_name, business_type FROM spaces WHERE id = ${bound.spaceId} AND store_id = ${store}`;
   if (!sp) throw conflict('TERMINAL_NOT_BOUND', '绑定的房间已不存在，请重新绑定');
   await touchTerminalSeen(db, bound.id);
   const label = isLobbyBusinessType(sp.businessType) ? sp.code : spaceLabel(sp.code, sp.displayName);
   return { ...bound, code: sp.code, label, businessType: sp.businessType };
-}
-
-const GuestBindInput = z.object({
-  deviceKey: z.string('缺少设备钥匙，请刷新后重试').regex(DEVICE_KEY_PATTERN, '设备钥匙不正确，请刷新后重试'),
-  spaceId: z.number('请选择房号 / 床位').int().positive('请选择房号 / 床位'),
-  replace: z.boolean().default(false),
-  /** 同终端号下已有终端绑在这间房时共绑（不踢掉另一只 APK 或包房终端） */
-  coBind: z.boolean().default(true),
-});
-
-/** 对客按摩 APK 绑房：支持技师房、休息大厅床位与客房；同终端号已在用的房间默认共绑，互不踢出 */
-async function bindGuestMassageDevice(deps: Deps, req: FastifyRequest, reply: FastifyReply, raw: unknown, ctx: OpContext): Promise<{ mode: 'primary' | 'cobind' }> {
-  const input = parse(GuestBindInput, raw);
-  const bindable = await bindWindowOf(deps.sql, req);
-  const store = currentStoreId();
-  const actor = ctx.actor;
-  const setCookie = (name: string, value: string) =>
-    reply.setCookie(name, value, {
-      httpOnly: true,
-      sameSite: 'strict',
-      secure: req.protocol === 'https' || deps.config.cookieSecure,
-      path: '/api/room-terminal',
-      maxAge: COBIND_COOKIE_DAYS * 86_400,
-    });
-
-  if (input.coBind && !input.replace && actor.role === 'room_terminal' && bindable.secondsLeft > 0) {
-    const [existing] = await deps.sql<{ id: number; spaceId: number; deviceHash: string | null }[]>`
-      SELECT id, space_id, device_hash FROM room_terminals
-      WHERE space_id = ${input.spaceId} AND staff_id = ${actor.id} AND store_id = ${store} AND active AND device_hash IS NOT NULL
-      ORDER BY id DESC LIMIT 1`;
-    if (existing?.deviceHash && existing.deviceHash.length >= 32) {
-      const [sp] = await deps.sql<{ businessType: string; active: boolean; deleted: boolean }[]>`
-        SELECT business_type, active, deleted_at IS NOT NULL AS deleted FROM spaces WHERE id = ${input.spaceId} AND store_id = ${store}`;
-      if (
-        sp &&
-        sp.active &&
-        !sp.deleted &&
-        (isTechnicianBusinessType(sp.businessType) || isLobbyBusinessType(sp.businessType) || sp.businessType === GUEST_ROOM_TYPE || (await groupDispatchOf(deps.sql, input.spaceId)))
-      ) {
-        setCookie(GUEST_MASSAGE_COBIND_COOKIE, `${Number(existing.id)}:${existing.deviceHash.slice(0, 32)}`);
-        return { mode: 'cobind' };
-      }
-    }
-  }
-
-  const key = await bindDevice(deps, { deviceKey: input.deviceKey, spaceId: input.spaceId, replace: input.replace }, ctx, bindable, req.cookies[ROOM_TERMINAL_DEVICE_COOKIE] ?? null, {
-    allowGuestRooms: true,
-  });
-  setCookie(ROOM_TERMINAL_DEVICE_COOKIE, key);
-  reply.clearCookie(GUEST_MASSAGE_COBIND_COOKIE, { path: '/api/room-terminal' });
-  return { mode: 'primary' };
 }
 
 // ───────────────────────── 配置写入 ─────────────────────────
@@ -295,59 +252,50 @@ export async function bindMassageUnlockCard(deps: Deps, raw: unknown, ctx: OpCon
   const input = parse(BindUnlockCardInput, raw);
   const store = currentStoreId();
   let createdId = 0;
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockCardBindings(tx);
-      const [staff] = await tx<{ id: number; displayName: string; active: boolean; system: boolean; role: string }[]>`
-        SELECT id::int AS id, display_name, active, system, role FROM staff WHERE id = ${input.staffId} FOR SHARE`;
-      if (!staff || staff.system || !staff.active) throw notFound('员工不存在或已停用');
-      if (staff.role === 'tablet' || staff.role === 'room_terminal') {
-        throw unprocessable('UNLOCK_CARD_DEVICE_ACCOUNT', '设备专用账号不能绑定员工权限卡');
-      }
-      const [tag] = await tx<{ code: string }[]>`
-        SELECT code FROM hand_tags WHERE store_id = ${store} AND card_uid = ${input.cardUid} AND deleted_at IS NULL`;
-      if (tag) throw conflict('CARD_IS_TAG', `这张卡已是手牌 ${tag.code} 的芯片，不能当员工权限卡`);
-      const [tech] = await tx<{ techNo: string; name: string }[]>`
-        SELECT tech_no, name FROM technicians WHERE store_id = ${store} AND card_uid = ${input.cardUid}`;
-      if (tech) throw conflict('CARD_IS_TECH_BADGE', `这张卡已是 ${tech.techNo} 号技师 ${tech.name} 的工牌，不能当员工权限卡`);
-      const [auth] = await tx<{ displayName: string }[]>`SELECT display_name FROM staff WHERE auth_card_uid = ${input.cardUid}`;
-      if (auth) throw conflict('CARD_IS_AUTH', `这张卡已绑为 ${auth.displayName} 的旧权限卡，请先解绑后再用`);
-      const [master] = await tx<{ code: string; name: string }[]>`
-        SELECT code, name FROM master_hand_tags WHERE store_id = ${store} AND card_uid = ${input.cardUid} AND deleted_at IS NULL`;
-      if (master) throw conflict('CARD_IS_MASTER', `这张卡已是万能卡 ${master.code}${master.name ? `（${master.name}）` : ''} 的芯片，不能当员工权限卡`);
-      const [existing] = await tx<{ staffName: string }[]>`
-        SELECT s.display_name AS staff_name FROM massage_unlock_cards c JOIN staff s ON s.id = c.staff_id
-        WHERE c.store_id = ${store} AND c.card_uid = ${input.cardUid} AND c.active`;
-      if (existing) throw conflict('UNLOCK_CARD_TAKEN', `这张权限卡已绑定给 ${existing.staffName}，请先停用再重新绑定`);
+  await withTx(deps.sql, async (tx) => {
+    await lockCardBindings(tx);
+    const [staff] = await tx<{ id: number; displayName: string; active: boolean; system: boolean; role: string }[]>`
+      SELECT id::int AS id, display_name, active, system, role FROM staff WHERE id = ${input.staffId} FOR SHARE`;
+    if (!staff || staff.system || !staff.active) throw notFound('员工不存在或已停用');
+    if (staff.role === 'tablet' || staff.role === 'room_terminal') {
+      throw unprocessable('UNLOCK_CARD_DEVICE_ACCOUNT', '设备专用账号不能绑定员工权限卡');
+    }
+    const [tag] = await tx<{ code: string }[]>`
+      SELECT code FROM hand_tags WHERE store_id = ${store} AND card_uid = ${input.cardUid} AND deleted_at IS NULL`;
+    if (tag) throw conflict('CARD_IS_TAG', `这张卡已是手牌 ${tag.code} 的芯片，不能当员工权限卡`);
+    const [tech] = await tx<{ techNo: string; name: string }[]>`
+      SELECT tech_no, name FROM technicians WHERE store_id = ${store} AND card_uid = ${input.cardUid}`;
+    if (tech) throw conflict('CARD_IS_TECH_BADGE', `这张卡已是 ${tech.techNo} 号技师 ${tech.name} 的工牌，不能当员工权限卡`);
+    const [auth] = await tx<{ displayName: string }[]>`SELECT display_name FROM staff WHERE auth_card_uid = ${input.cardUid}`;
+    if (auth) throw conflict('CARD_IS_AUTH', `这张卡已绑为 ${auth.displayName} 的旧权限卡，请先解绑后再用`);
+    const [master] = await tx<{ code: string; name: string }[]>`
+      SELECT code, name FROM master_hand_tags WHERE store_id = ${store} AND card_uid = ${input.cardUid} AND deleted_at IS NULL`;
+    if (master) throw conflict('CARD_IS_MASTER', `这张卡已是万能卡 ${master.code}${master.name ? `（${master.name}）` : ''} 的芯片，不能当员工权限卡`);
+    const [existing] = await tx<{ staffName: string }[]>`
+      SELECT s.display_name AS staff_name FROM massage_unlock_cards c JOIN staff s ON s.id = c.staff_id
+      WHERE c.store_id = ${store} AND c.card_uid = ${input.cardUid} AND c.active`;
+    if (existing) throw conflict('UNLOCK_CARD_TAKEN', `这张权限卡已绑定给 ${existing.staffName}，请先停用再重新绑定`);
 
-      const at = ctx.at ?? new Date();
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO massage_unlock_cards (store_id, staff_id, card_uid, label, active, created_by, created_at)
-        VALUES (${store}, ${staff.id}, ${input.cardUid}, ${input.label}, true, ${ctx.actor.id}, ${at})
-        RETURNING id::int AS id`;
-      createdId = row!.id;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'massage_unlock_card_saved',
-        targetType: 'massage_unlock_card',
-        targetId: createdId,
-        detail: { staffId: staff.id, staffName: staff.displayName, cardHint: maskCardUid(input.cardUid), label: input.label },
-        ip: ctx.ip,
-        businessDate: await businessDate(tx, deps, at),
-      });
+    const at = ctx.at ?? new Date();
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO massage_unlock_cards (store_id, staff_id, card_uid, label, active, created_by, created_at)
+      VALUES (${store}, ${staff.id}, ${input.cardUid}, ${input.label}, true, ${ctx.actor.id}, ${at})
+      RETURNING id::int AS id`;
+    createdId = row!.id;
+    await auditOp(tx, ctx, {
+      action: 'massage_unlock_card_saved',
+      targetType: 'massage_unlock_card',
+      targetId: createdId,
+      detail: { staffId: staff.id, staffName: staff.displayName, cardHint: maskCardUid(input.cardUid), label: input.label },
+      businessDate: await businessDate(tx, deps, at),
     });
-  } catch (e) {
-    if (isUniqueViolation(e, 'massage_unlock_cards_store_uid_uq')) throw conflict('UNLOCK_CARD_TAKEN', '这张权限卡已在用，请先停用再重新绑定');
-    throw e;
-  }
+  }).catch(takenAs('massage_unlock_cards_store_uid_uq', () => conflict('UNLOCK_CARD_TAKEN', '这张权限卡已在用，请先停用再重新绑定')));
   return createdId;
 }
 
 export async function revokeMassageUnlockCard(deps: Deps, id: number, ctx: OpContext): Promise<void> {
   const store = currentStoreId();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [card] = await tx<{ id: number; active: boolean; staffId: number; cardUid: string }[]>`
       SELECT id::int AS id, active, staff_id::int AS staff_id, card_uid FROM massage_unlock_cards
       WHERE id = ${id} AND store_id = ${store} FOR UPDATE`;
@@ -356,13 +304,11 @@ export async function revokeMassageUnlockCard(deps: Deps, id: number, ctx: OpCon
     const at = ctx.at ?? new Date();
     await tx`UPDATE massage_unlock_cards SET active = false, revoked_by = ${ctx.actor.id}, revoked_at = ${at} WHERE id = ${card.id}`;
     await tx`UPDATE guest_massage_unlocks SET revoked_at = ${at} WHERE card_id = ${card.id} AND used_at IS NULL AND revoked_at IS NULL`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'massage_unlock_card_revoked',
       targetType: 'massage_unlock_card',
       targetId: card.id,
       detail: { staffId: card.staffId, cardHint: maskCardUid(card.cardUid) },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
   });
@@ -381,8 +327,7 @@ export async function unlockGuestMassage(deps: Deps, bound: BoundSpaceInfo, raw:
   const tokenHash = sha256Hex(token);
   let out!: GuestMassageUnlockView;
 
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [card] = await tx<{ id: number; staffId: number; staffName: string; staffActive: boolean; label: string }[]>`
       SELECT c.id::int AS id, c.staff_id::int AS staff_id, s.display_name AS staff_name, s.active AS staff_active, c.label
       FROM massage_unlock_cards c JOIN staff s ON s.id = c.staff_id
@@ -423,8 +368,7 @@ export async function revokeGuestMassageUnlock(deps: Deps, bound: BoundSpaceInfo
   const { unlockToken } = parse(LockInput, raw);
   const hash = sha256Hex(unlockToken);
   const store = currentStoreId();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await tx`
       UPDATE guest_massage_unlocks SET revoked_at = now()
       WHERE token_hash = ${hash} AND terminal_id = ${bound.id} AND store_id = ${store} AND used_at IS NULL AND revoked_at IS NULL`;
@@ -449,6 +393,17 @@ async function resolveGuestTag(db: Db, uid: string): Promise<TagHit> {
   if (!visit) throw conflict('SEAT_TAG_NOT_IN_STORE', '这张手牌不在店（已结账或未发牌），请联系服务员');
   if (visit.memberStatus === 'frozen') throw conflict('SEAT_MEMBER_FROZEN', '这位会员账户已冻结，请联系服务员');
   return { tagId: tag.id, tagCode: tag.code, visitId: visit.id };
+}
+
+/** 按刷到的手牌锁住客人这次来访与账单（来访 → 账单），核对没结账、没换人、账单没在结 */
+async function lockTagVisit(tx: Tx, uid: string) {
+  const hit = await resolveGuestTag(tx, uid);
+  const visit = (await lockVisits(tx, [hit.visitId])).get(hit.visitId)!;
+  assertOpen(visit);
+  if (Number(visit.tagId) !== hit.tagId) throw conflict('SEAT_TAG_NOT_IN_STORE', '这张手牌刚刚换了客人，请联系服务员');
+  assertBillUnlocked(visit);
+  await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
+  return { hit, visit };
 }
 
 async function lockValidUnlock(tx: Db, bound: BoundSpaceInfo, unlockToken: string, at: Date): Promise<{ id: number; cardId: number; staffId: number; staffName: string }> {
@@ -687,6 +642,12 @@ export async function placeGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo, 
   const rules = await loadTechnicianRules(deps.sql);
   const pricedItem = (await loadPricedItems(deps.sql, [input.itemId])).get(input.itemId);
   if (!pricedItem) throw unprocessable('ITEM_UNAVAILABLE', '该项目尚未配置价目，请联系服务员');
+  const wallTechFor = async (db: Db, techId: number) => {
+    const tech = await loadWallTech(db, techId);
+    if (!tech) throw conflict('SEAT_TECH_UNAVAILABLE', '这位技师暂不可下单，请换选其他技师');
+    if (canServe(tech, pricedItem, rules.tierByGrade)) throw conflict('SEAT_TECH_UNAVAILABLE', '这位技师暂不做该项目，请重新选择');
+    return tech;
+  };
 
   const canDirectSpace = input.mode === 'lounge' && (isLobbyBusinessType(bound.businessType) || isTechnicianBusinessType(bound.businessType) || (await groupDispatchOf(deps.sql, bound.spaceId)));
 
@@ -706,12 +667,7 @@ export async function placeGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo, 
 
     await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
       const at = ctx.at ?? new Date();
-      const hit = await resolveGuestTag(tx, input.cardUid);
-      const visit = (await lockVisits(tx, [hit.visitId])).get(hit.visitId)!;
-      assertOpen(visit);
-      if (Number(visit.tagId) !== hit.tagId) throw conflict('SEAT_TAG_NOT_IN_STORE', '这张手牌刚刚换了客人，请联系服务员');
-      assertBillUnlocked(visit);
-      await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
+      const { hit, visit } = await lockTagVisit(tx, input.cardUid);
       const [pendingLounge] = await tx<{ id: number }[]>`
         SELECT o.id FROM guest_massage_orders o JOIN technician_sessions s ON s.id = o.session_id
         WHERE o.visit_id = ${visit.id} AND o.store_id = ${store} AND o.mode = 'lounge' AND o.fulfillment = 'dispatched'
@@ -721,9 +677,7 @@ export async function placeGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo, 
       await lockQueue(tx);
       const unlock = await lockValidUnlock(tx, bound, input.unlockToken, at);
 
-      const tech = await loadWallTech(tx, input.technicianId);
-      if (!tech) throw conflict('SEAT_TECH_UNAVAILABLE', '这位技师暂不可下单，请换选其他技师');
-      if (canServe(tech, pricedItem, rules.tierByGrade)) throw conflict('SEAT_TECH_UNAVAILABLE', '这位技师暂不做该项目，请重新选择');
+      const tech = await wallTechFor(tx, input.technicianId);
       const today = await businessDate(tx, deps, at);
       const stInfo = (await statusMap(tx, today)).get(tech.id) ?? offStatus;
       if (stInfo.state === 'off' || stInfo.state === 'leave') {
@@ -747,7 +701,8 @@ export async function placeGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo, 
         { key, requestHash, backfill: null },
         ctx,
         { session: { dispatch: { startNow: false, spaceId: bound.spaceId, via: 'seat' } } },
-      );
+        // 屏上客人自己看得到：床位占用中不写员工填的原因（RF158）
+      ).catch(refuseOpening(ctx.actor, bound.label));
       const [line] = await tx<{ sessionId: number | null }[]>`
         SELECT session_id::int AS session_id FROM bill_lines WHERE post_key = ${key} AND session_id IS NOT NULL ORDER BY id LIMIT 1`;
       if (!line?.sessionId) throw conflict('SEAT_DISPATCH_FAILED', '未能派出钟单，请联系服务员');
@@ -798,8 +753,7 @@ export async function placeGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo, 
 
   // ── 方式 B：包房按摩，或休息按摩的「即将上班 / 指定预约时间」单 → 暂不扣账，0.5 秒推送康美「项目安排」 ──
   try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    await withTx(deps.sql, async (tx) => {
       const at = ctx.at ?? new Date();
       const hit = await resolveGuestTag(tx, input.cardUid);
       const [visit] = await tx<{ id: number; status: string; tagId: number }[]>`
@@ -809,9 +763,7 @@ export async function placeGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo, 
       }
       const unlock = await lockValidUnlock(tx, bound, input.unlockToken, at);
 
-      const tech = await loadWallTech(tx, input.technicianId);
-      if (!tech) throw conflict('SEAT_TECH_UNAVAILABLE', '这位技师暂不可下单，请换选其他技师');
-      if (canServe(tech, pricedItem, rules.tierByGrade)) throw conflict('SEAT_TECH_UNAVAILABLE', '这位技师暂不做该项目，请重新选择');
+      const tech = await wallTechFor(tx, input.technicianId);
 
       const today = await businessDate(tx, deps, at);
       const stInfo = (await statusMap(tx, today)).get(tech.id) ?? offStatus;
@@ -926,13 +878,8 @@ export async function extendGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo,
 
   await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
     const at = ctx.at ?? new Date();
-    const hit = await resolveGuestTag(tx, input.cardUid);
     // 严格无环锁序：来访 → 账单 → 技师队列 → 钟单(FOR UPDATE) → guest_massage_unlocks(FOR UPDATE)（不碰 space_room_states）
-    const visit = (await lockVisits(tx, [hit.visitId])).get(hit.visitId)!;
-    assertOpen(visit);
-    if (Number(visit.tagId) !== hit.tagId) throw conflict('SEAT_TAG_NOT_IN_STORE', '这张手牌刚刚换了客人，请联系服务员');
-    assertBillUnlocked(visit);
-    await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
+    const { hit, visit } = await lockTagVisit(tx, input.cardUid);
     await lockQueue(tx);
 
     const [sess] = await tx<{ id: number; sessionNo: string; visitId: number; techId: number; itemId: number; spaceId: number | null; status: string }[]>`
@@ -1035,8 +982,7 @@ export async function liveGuestMassageOrders(db: Db): Promise<GuestMassageLivePa
 
 export async function ackGuestMassageOrder(deps: Deps, id: number, ctx: OpContext): Promise<void> {
   const store = currentStoreId();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [row] = await tx<{ id: number; ackedAt: Date | null }[]>`
       SELECT id::int AS id, acked_at FROM guest_massage_orders WHERE id = ${id} AND store_id = ${store} FOR UPDATE`;
     if (!row) throw notFound('对客按摩单不存在');
@@ -1051,33 +997,44 @@ const ArrangedInput = z.object({
   spaceId: z.number().int().positive().nullable().default(null),
 });
 
-export async function markGuestMassageArranged(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<void> {
-  const { spaceId } = parse(ArrangedInput, raw ?? {});
-  const store = currentStoreId();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+/** 把一笔「待康美排房」的单记成已排房 / 已取消（to）：已经是那样的不重复记；点的人顺带算已知晓 */
+async function closePendingOrder(
+  deps: Deps,
+  id: number,
+  ctx: OpContext,
+  a: { to: 'arranged' | 'cancelled'; notPending: string; set: (tx: Tx, at: Date) => ReturnType<Tx>; detail: Record<string, unknown> },
+): Promise<void> {
+  await withTx(deps.sql, async (tx) => {
     const [row] = await tx<{ id: number; status: string; visitId: number }[]>`
-      SELECT id::int AS id, status, visit_id::int AS visit_id FROM guest_massage_orders WHERE id = ${id} AND store_id = ${store} FOR UPDATE`;
+      SELECT id::int AS id, status, visit_id::int AS visit_id FROM guest_massage_orders WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!row) throw notFound('对客按摩单不存在');
-    if (row.status === 'arranged') return;
-    if (row.status !== 'pending') throw conflict('ORDER_NOT_PENDING', '这笔单当前不是「待康美排房」状态');
+    if (row.status === a.to) return;
+    if (row.status !== 'pending') throw conflict('ORDER_NOT_PENDING', a.notPending);
     const at = ctx.at ?? new Date();
     await tx`
       UPDATE guest_massage_orders
-      SET status = 'arranged', arranged_space_id = ${spaceId}, arranged_by = ${ctx.actor.id}, arranged_at = ${at},
+      SET status = ${a.to}, ${a.set(tx, at)},
           acked_by = coalesce(acked_by, ${ctx.actor.id}), acked_at = coalesce(acked_at, ${at})
       WHERE id = ${row.id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
-      action: 'guest_massage_order_arranged',
+    await auditOp(tx, ctx, {
+      action: `guest_massage_order_${a.to}`,
       targetType: 'visit',
       targetId: row.visitId,
-      detail: { orderId: row.id, arrangedSpaceId: spaceId },
-      ip: ctx.ip,
+      detail: { orderId: row.id, ...a.detail },
       businessDate: await businessDate(tx, deps, at),
     });
   });
   wakeGuestMassageWatchers();
+}
+
+export async function markGuestMassageArranged(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<void> {
+  const { spaceId } = parse(ArrangedInput, raw ?? {});
+  await closePendingOrder(deps, id, ctx, {
+    to: 'arranged',
+    notPending: '这笔单当前不是「待康美排房」状态',
+    set: (tx, at) => tx`arranged_space_id = ${spaceId}, arranged_by = ${ctx.actor.id}, arranged_at = ${at}`,
+    detail: { arrangedSpaceId: spaceId },
+  });
 }
 
 const CancelOrderInput = z.object({
@@ -1086,31 +1043,12 @@ const CancelOrderInput = z.object({
 
 export async function cancelPendingGuestMassageOrder(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<void> {
   const { reason } = parse(CancelOrderInput, raw);
-  const store = currentStoreId();
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const [row] = await tx<{ id: number; status: string; visitId: number }[]>`
-      SELECT id::int AS id, status, visit_id::int AS visit_id FROM guest_massage_orders WHERE id = ${id} AND store_id = ${store} FOR UPDATE`;
-    if (!row) throw notFound('对客按摩单不存在');
-    if (row.status === 'cancelled') return;
-    if (row.status !== 'pending') throw conflict('ORDER_NOT_PENDING', '只有「待康美排房」的单才能直接取消；已派钟的单请在钟房撤销或退钟');
-    const at = ctx.at ?? new Date();
-    await tx`
-      UPDATE guest_massage_orders
-      SET status = 'cancelled', cancel_reason = ${reason}, cancelled_by = ${ctx.actor.id}, cancelled_at = ${at},
-          acked_by = coalesce(acked_by, ${ctx.actor.id}), acked_at = coalesce(acked_at, ${at})
-      WHERE id = ${row.id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
-      action: 'guest_massage_order_cancelled',
-      targetType: 'visit',
-      targetId: row.visitId,
-      detail: { orderId: row.id, reason },
-      ip: ctx.ip,
-      businessDate: await businessDate(tx, deps, at),
-    });
+  await closePendingOrder(deps, id, ctx, {
+    to: 'cancelled',
+    notPending: '只有「待康美排房」的单才能直接取消；已派钟的单请在钟房撤销或退钟',
+    set: (tx, at) => tx`cancel_reason = ${reason}, cancelled_by = ${ctx.actor.id}, cancelled_at = ${at}`,
+    detail: { reason },
   });
-  wakeGuestMassageWatchers();
 }
 
 // ───────────────────────── 路由登记 ─────────────────────────
@@ -1120,12 +1058,22 @@ const CatalogLiveQuery = z.object({ mode: ModeSchema.default('room'), since: z.s
 
 export function registerGuestMassageRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const terminal = guard('technician.roomTerminal');
+  // 电视凭设备钥匙认（店主 2026-12-23）；没带钥匙的照旧按终端号登录（2026-12-23 以前在电视上绑的，登录过期以前还能用）
+  const terminal = guestMassageTerminalGuard(guard('technician.roomTerminal'));
   const boundOfReq = (req: FastifyRequest) => resolveBoundSpace(sql, req);
 
-  // 终端侧：绑房（含客房 + 同房共绑）、快照目录、≤ 0.5 秒实时长轮询目录、照片代理、权限卡解锁、手牌校验、下单与二次确认加钟
-  app.get('/api/room-terminal/guest-massage/rooms', { preHandler: terminal }, async (req) => bindOptions(sql, req.actor, await bindWindowOf(sql, req), { allowGuestRooms: true }));
-  app.post('/api/room-terminal/guest-massage/bind', { preHandler: terminal }, async (req, reply) => bindGuestMassageDevice(deps, req, reply, req.body, ctxOf(req)));
+  // 电视的设备状态与领号（不用登录）、后台输入终端号绑定与解绑
+  registerGuestMassageDeviceRoutes(app, deps, async (req) => {
+    if (!req.hasSession || req.gmDevice?.bound || !can(req.actor, 'technician.roomTerminal')) return null;
+    try {
+      const b = await resolveBoundSpace(sql, req);
+      return { staffId: req.actor.id, terminalId: b.id, spaceId: b.spaceId };
+    } catch {
+      return null;
+    }
+  });
+
+  // 终端侧：快照目录、≤ 0.5 秒实时长轮询目录、照片代理、权限卡解锁、手牌校验、下单与二次确认加钟（绑位置改在后台做，见 guest-massage-device.ts）
 
   app.get('/api/room-terminal/guest-massage', { preHandler: terminal }, async (req, reply) => {
     reply.header('cache-control', 'no-store');
@@ -1137,38 +1085,20 @@ export function registerGuestMassageRoutes(app: FastifyInstance, deps: Deps) {
     reply.header('cache-control', 'no-store');
     const bound = await boundOfReq(req);
     const q = parse(CatalogLiveQuery, req.query ?? {});
-    const deadline = Date.now() + (q.wait === '1' ? GUEST_MASSAGE_CATALOG_LIVE_WAIT_SECONDS * 1000 : 0);
-    let gone = false;
-    reply.raw.once('close', () => (gone = true));
-    for (;;) {
-      const stamp = await guestMassageCatalogStamp(deps, bound, q.mode);
-      const left = deadline - Date.now();
-      if (stamp.version !== q.since || left <= 0 || gone) {
-        const view = await guestMassageView(deps, bound, q.mode);
-        return { version: stamp.version, view } satisfies GuestMassageCatalogLivePayload;
-      }
-      const boundaryWait = stamp.nextBoundaryMs !== null ? Math.max(50, stamp.nextBoundaryMs - Date.now()) : left;
-      await waitForGuestMassageCatalogChange(Math.min(GUEST_MASSAGE_CATALOG_RECHECK_MS, left, boundaryWait));
-    }
+    const stamp = await longPoll(req, reply, {
+      waitMs: q.wait === '1' ? GUEST_MASSAGE_CATALOG_LIVE_WAIT_SECONDS * 1000 : 0,
+      read: () => guestMassageCatalogStamp(deps, bound, q.mode),
+      changed: (s) => s.version !== q.since,
+      sleep: waitForGuestMassageCatalogChange,
+      // 有人马上要上班、下班（到点名单一定变）：提前到那一刻再查
+      recheckMs: ({ nextBoundaryMs }) => Math.min(GUEST_MASSAGE_CATALOG_RECHECK_MS, nextBoundaryMs === null ? Infinity : Math.max(50, nextBoundaryMs - Date.now())),
+    });
+    return { version: stamp.version, view: await guestMassageView(deps, bound, q.mode) } satisfies GuestMassageCatalogLivePayload;
   });
 
   app.get('/api/room-terminal/guest-massage/photos/:id', { preHandler: terminal }, async (req, reply) => {
     await boundOfReq(req);
-    const { id } = parse(idParam, req.params);
-    const [img] = await sql<{ mime: string; sizeBytes: number; data: Buffer | null; storage: 'db' | 'external'; objectKey: string | null }[]>`
-      SELECT p.mime, p.size_bytes, p.data, p.storage, o.key AS object_key
-      FROM technician_photos p LEFT JOIN blob_objects o ON o.id = p.object_id
-      WHERE p.id = ${id} AND p.store_id = ${currentStoreId()}
-        AND EXISTS (SELECT 1 FROM technicians t WHERE p.id IN (t.photo_id, t.photo2_id, t.photo3_id) AND t.store_id = ${currentStoreId()} AND t.active AND t.listed)`;
-    if (!img) throw notFound('照片不存在');
-    const data = await readBlobBuffer(
-      sql,
-      deps.config,
-      { storage: img.storage, data: img.data, objectKey: img.objectKey, sizeBytes: Number(img.sizeBytes) },
-      { staffId: req.actor.id, via: 'technician_photo' },
-    );
-    reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable');
-    return reply.send(data);
+    return sendTechnicianPhoto(deps, req, reply, { forGuests: true });
   });
 
   app.post('/api/room-terminal/guest-massage/unlock', { preHandler: terminal }, async (req) => unlockGuestMassage(deps, await boundOfReq(req), req.body, ctxOf(req)));
@@ -1202,15 +1132,13 @@ export function registerGuestMassageRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/guest-massage/orders/live', { preHandler: deskReaders }, async (req, reply) => {
     reply.header('cache-control', 'no-store');
     const q = parse(LiveQuery, req.query ?? {});
-    const deadline = Date.now() + (q.wait === '1' ? GUEST_MASSAGE_LIVE_WAIT_SECONDS * 1000 : 0);
-    let gone = false;
-    reply.raw.once('close', () => (gone = true));
-    for (;;) {
-      const live = await liveGuestMassageOrders(sql);
-      const left = deadline - Date.now();
-      if (live.version !== q.since || left <= 0 || gone) return live;
-      await waitForGuestMassageChange(Math.min(GUEST_MASSAGE_LIVE_RECHECK_MS, left));
-    }
+    return longPoll(req, reply, {
+      waitMs: q.wait === '1' ? GUEST_MASSAGE_LIVE_WAIT_SECONDS * 1000 : 0,
+      read: () => sharedRead(sql, 'guest-massage-orders', () => liveGuestMassageOrders(sql)),
+      changed: (live) => live.version !== q.since,
+      sleep: waitForGuestMassageChange,
+      recheckMs: GUEST_MASSAGE_LIVE_RECHECK_MS,
+    });
   });
 
   app.post('/api/guest-massage/orders/:id/ack', { preHandler: deskReaders }, async (req) => {

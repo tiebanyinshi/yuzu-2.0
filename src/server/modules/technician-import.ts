@@ -7,7 +7,7 @@ import type { TechnicianImportRow } from '@shared/technician-import';
 import type { Sql } from '../db';
 import { writeAudit } from '../lib/audit';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 
 export interface TechnicianImportReport {
   total: number;
@@ -26,8 +26,7 @@ export interface TechnicianImportReport {
 
 export async function importTechnicians(sql: Sql, rows: TechnicianImportRow[], opts: { apply: boolean; staffId: number | null; skipGroups?: string[] }): Promise<TechnicianImportReport> {
   const storeId = currentStoreId();
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${`technician_import:${storeId}`}))`;
     const skip = new Set((opts.skipGroups ?? []).map((g) => g.trim()).filter(Boolean));
     const wanted = rows.filter((r) => !(r.group && skip.has(r.group)));

@@ -45,7 +45,7 @@ export function StocktakeNotice({
                 </button>
                 {link && (
                   <Link to={link} className="flex items-center gap-1 text-[12.5px] font-bold underline underline-offset-2">
-                    去盘点 <ArrowRight className="size-3.5" />
+                    {w.openCountId ? '接着盘' : '去盘点'} <ArrowRight className="size-3.5" />
                   </Link>
                 )}
               </div>

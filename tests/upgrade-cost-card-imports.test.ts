@@ -5,22 +5,14 @@
 // 拦的是：升级把别的迁移加的类型丢了、导入记录能被改掉、回滚留下半截。
 
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql, runSqlScript } from './helpers';
 
 const FILE = '888_cost_card_imports.sql';
 const VALIDATE = '889_cost_card_imports_validate.sql';
 const rollback = (file: string) => readFile(new URL(`../docs/rollback/${file.replace(/\.sql$/, '.down.sql')}`, import.meta.url), 'utf8');
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const types = async (table: string) => {
   const [r] = await sql<{ def: string; validated: boolean }[]>`
@@ -28,17 +20,7 @@ const types = async (table: string) => {
   return { list: [...new Set(r!.def.match(/'[a-z_]+'/g) ?? [])].sort(), validated: r!.validated };
 };
 /** 回滚脚本自己写了 BEGIN / COMMIT：在单独的一条连接上执行（连接池上执行 postgres.js 不让） */
-async function runScript(text: string) {
-  const conn = await sql.reserve();
-  try {
-    await conn.unsafe(text);
-  } catch (e) {
-    await conn.unsafe('ROLLBACK');
-    throw e;
-  } finally {
-    conn.release();
-  }
-}
+const runScript = (text: string) => runSqlScript(sql, text);
 const H = 'a'.repeat(64);
 
 describe('迁移 888 / 889 · 成本卡导入记录', () => {

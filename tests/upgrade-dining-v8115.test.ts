@@ -6,21 +6,13 @@
 
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaBefore, TEST_DB } from './helpers';
+import { schemaBefore, upgradeSql } from './helpers';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const MINE = '188_dining_tables_v8115.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 /** 188 之前的库：编号小于 188 的迁移都执行过（8.3.40 起用 helpers 的 schemaBefore，和别的升级用例同一份建库准备） */
 const schemaBefore188 = () => schemaBefore(sql, MINE);

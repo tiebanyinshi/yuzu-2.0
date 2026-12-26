@@ -40,7 +40,7 @@ interface Ctx {
 }
 
 async function prepare(page: Page): Promise<Ctx> {
-  await json(page, 'put', '/api/inventory/purchase-rules', { stockCheckEnabled: true });
+  await json(page, 'put', '/api/inventory/purchase-rules', { stockCheckEnabled: true, approvalFreeDays: 0 });
   const today = (await json<{ calendarToday: string }>(page, 'get', '/api/auth/me')).calendarToday;
   const supplierId = (await json<{ id: number; active?: boolean }[]>(page, 'get', '/api/inventory/suppliers'))[0]!.id;
   const dept = (await json<{ id: number; name: string }[]>(page, 'get', '/api/inventory/departments'))[0]!;

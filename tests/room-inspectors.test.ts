@@ -9,16 +9,15 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { InspectorBoard } from '../src/shared/room-center-1211';
 import type { PositionKey } from '../src/shared/positions';
-import type { SpaceLedger } from '../src/shared/spaces';
 import { createStaff } from '../src/server/modules/staff';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
 import { api, setup, type TestContext } from './helpers';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
-const spaceId: Record<string, number> = {};
+const { spaceId, board, room, on, act } = roomKit(() => ctx);
 const who: Record<string, number> = {};
 
 // 床位（容量）不一样的五间：4 + 2 + 2 + 1 + 1 = 10 床
@@ -31,10 +30,6 @@ const SPACES_CSV = [
   'L3,K,K605,SPA,1,合成单人乙,,合成 K605,',
 ].join('\r\n');
 
-const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard;
-const room = async (code: string) => (await board()).rooms.find((r) => r.code === code)!;
-const on = (code: string, action: string) => `/api/room-center/rooms/${spaceId[code]}/${action}`;
-const act = async (code: string, action: string) => api(ctx.app, ctx.clerk, 'POST', on(code, action), { clientKey: randomUUID(), expectedVersion: (await room(code)).version });
 const assign = (code: string, staffId: number) => api(ctx.app, ctx.clerk, 'POST', on(code, 'clean-assign'), { clientKey: randomUUID(), staffId });
 const auto = () => api(ctx.app, ctx.clerk, 'POST', '/api/room-center/clean-assign/auto', { clientKey: randomUUID(), duty: 'clean' });
 const inspectors = async () => {
@@ -53,9 +48,7 @@ const dirty = async (code: string) => {
 
 beforeAll(async () => {
   ctx = await setup();
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   const hire = async (username: string, displayName: string, position: PositionKey) => {
     await createStaff(ctx.sql, { username, displayName, role: 'clerk', position, password: 'unused-Pass-1214', mustChangePassword: false });
     who[username] = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = ${username}`)[0]!.id);

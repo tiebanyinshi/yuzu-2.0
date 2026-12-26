@@ -131,27 +131,11 @@ const SUMMARY_COLUMNS = (db: Db) => db`
   a.id, a.store_id, coalesce(st.name, '全公司') AS store_name, a.business_date::text AS business_date, a.status, a.text, a.facts,
   a.model, a.error, a.attempts, a.pushed_at, a.push_error, a.updated_at`;
 
-function summaryView(r: Record<string, unknown>): AiSummaryView {
-  const facts = r.facts as AiSummaryView['facts'] | Record<string, never>;
-  return {
-    id: Number(r.id),
-    storeId: r.storeId == null ? null : Number(r.storeId),
-    storeName: String(r.storeName),
-    businessDate: String(r.businessDate),
-    status: r.status as AiSummaryStatus,
-    text: (r.text as string | null) ?? null,
-    facts: facts && Object.keys(facts).length ? (facts as AiSummaryView['facts']) : null,
-    model: (r.model as string | null) ?? null,
-    error: (r.error as string | null) ?? null,
-    attempts: Number(r.attempts),
-    pushedAt: r.pushedAt ? new Date(r.pushedAt as string).toISOString() : null,
-    pushError: (r.pushError as string | null) ?? null,
-    updatedAt: new Date(r.updatedAt as string).toISOString(),
-  };
-}
+/** 还没算出经营数据的（facts 是空对象）回空 */
+const summaryView = (r: AiSummaryView): AiSummaryView => ({ ...r, facts: r.facts && Object.keys(r.facts).length ? r.facts : null });
 
 async function summaryById(db: Db, id: number): Promise<AiSummaryView> {
-  const [r] = await db<Record<string, unknown>[]>`SELECT ${SUMMARY_COLUMNS(db)} FROM ai_summaries a LEFT JOIN stores st ON st.id = a.store_id WHERE a.id = ${id}`;
+  const [r] = await db<AiSummaryView[]>`SELECT ${SUMMARY_COLUMNS(db)} FROM ai_summaries a LEFT JOIN stores st ON st.id = a.store_id WHERE a.id = ${id}`;
   return summaryView(r!);
 }
 
@@ -383,7 +367,7 @@ async function answerQuestion(deps: Deps, id: number, a: { actor: Actor; storeId
     const started = Date.now();
     const base = { kind: 'ai' as const, provider: providerName(a.provider), action: 'question', mode: a.provider.mode, refType: 'ai_question', refId: id, staffId: a.actor.id };
     try {
-      const stores = (await allowedStores(sql, a.actor)).map((x) => ({ ...x, id: Number(x.id) }));
+      const stores = await allowedStores(sql, a.actor);
       const erp = await enabledErpModules(sql);
       const today = await todayHere(sql, config);
       const tools = aiTools({ sql, today, timeZone: config.timezone, can: (p) => can(a.actor, p), erp, stores, currentStoreId: a.storeId });
@@ -490,7 +474,7 @@ export function registerAiRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/ai/summaries', { preHandler: guard('report.executive') }, async (req): Promise<AiSummaryResponse> => {
     const t = await summaryTarget(req, parse(SummaryQuery, req.query));
     await failStaleSummaries(sql);
-    const [r] = await sql<Record<string, unknown>[]>`
+    const [r] = await sql<AiSummaryView[]>`
       SELECT ${SUMMARY_COLUMNS(sql)} FROM ai_summaries a LEFT JOIN stores st ON st.id = a.store_id
       WHERE coalesce(a.store_id, 0) = ${t.storeId ?? 0} AND a.business_date = ${t.date} AND a.kind = 'daily'`;
     return { date: t.date, scope: t.scope as 'store' | 'all', summary: r ? summaryView(r) : null };

@@ -21,7 +21,17 @@ export function useInvoiceRecognition() {
     setChecked,
     /** 识别过、还没勾核对：表单不能提交 */
     needsCheck: method !== null && !checked,
-    isRecognized: (field: string) => fields.has(field),
+    /** 表单那一格的名字，识别填的后面跟一个「识别」小标 */
+    label: (text: string, field: string) => (
+      <>
+        {text}
+        {fields.has(field) && (
+          <Badge tone="lake" className="ml-1.5 align-middle">
+            识别
+          </Badge>
+        )}
+      </>
+    ),
     apply(result: RecognizedInvoice, filled: string[]) {
       setMethod(result.method);
       setFields(new Set(filled));
@@ -35,16 +45,6 @@ export function useInvoiceRecognition() {
   };
 }
 export type InvoiceRecognition = ReturnType<typeof useInvoiceRecognition>;
-
-/** 字段名旁边的「识别」小标 */
-export function RecognizedMark({ on }: { on: boolean }) {
-  if (!on) return null;
-  return (
-    <Badge tone="lake" className="ml-1.5 align-middle">
-      识别
-    </Badge>
-  );
-}
 
 export function InvoiceScanButton({ onResult, disabled }: { onResult: (r: RecognizedInvoice) => void; disabled?: boolean }) {
   const input = useRef<HTMLInputElement>(null);

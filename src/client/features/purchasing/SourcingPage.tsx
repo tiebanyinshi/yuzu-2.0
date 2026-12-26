@@ -6,7 +6,7 @@
 import { PurchasingTabs } from './PurchasingTabs';
 import { useMemo, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
-import { ArrowLeft, Award, CloudOff, FileSearch, FileText, Plus, Scale, Trash2 } from 'lucide-react';
+import { Award, CloudOff, FileSearch, FileText, Plus, Scale, Trash2 } from 'lucide-react';
 import type { Material } from '@shared/inventory';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
 import { SOURCING_STATUS_LABELS, type PurchaseOrder, type SourcingEvent, type SourcingQuote, type SourcingStatus } from '@shared/purchasing';
@@ -23,23 +23,19 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, KeepParens, MoneyInput, Notice, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, KeepParens, MoneyInput, Notice, Select, Textarea } from '../../components/ui';
 import { MaterialPicker } from '../inventory/inputs';
 import { useMaterials, useSuppliers } from '../inventory/queries';
 import { PriceHistoryButton } from './PriceHistory';
 import { PurchaseFlowPanel } from './PurchaseFlow';
 import { SourcingSupplierLinks } from './SupplierLinks';
+import { useKeyedCreate } from './useKeyedCreate';
 import { useInvalidateAll, usePurchaseRules, useSourcing, useSourcingList } from './queries';
+import { BackTitle, DialogActions, TextField, AreaField, MoneyField } from '../inventory/formParts';
+import { waiting, FilterChips } from '../inventory/listParts';
+import { useRun } from '../inventory/useRun';
 
 const STATUS_TONE: Record<SourcingStatus, 'yuzu' | 'pine' | 'neutral'> = { open: 'yuzu', awarded: 'pine', cancelled: 'neutral' };
-
-function Back({ to }: { to: string }) {
-  return (
-    <Link to={to} className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回">
-      <ArrowLeft className="size-[18px]" />
-    </Link>
-  );
-}
 
 // ───────────────────────── 列表 ─────────────────────────
 
@@ -57,13 +53,18 @@ export function SourcingPage() {
       <PageHeader
         dateMode="calendar"
         title={
-          <span className="flex items-center gap-2.5">
-            <Back to="/purchasing" />
-            <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
-              <Scale className="size-4" />
-            </span>
-            询价比价
-          </span>
+          <BackTitle
+            to="/purchasing"
+            back="返回"
+            title={
+              <>
+                <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
+                  <Scale className="size-4" />
+                </span>
+                询价比价
+              </>
+            }
+          />
         }
         subtitle={
           gate > 0
@@ -79,71 +80,61 @@ export function SourcingPage() {
         }
       />
       <PurchasingTabs active="sourcing" />
-      <div className="flex shrink-0 flex-wrap gap-1.5 border-b border-line px-5 py-3 md:px-7" role="radiogroup" aria-label="状态">
-        {[{ value: '', label: '全部' }, ...(['open', 'awarded', 'cancelled'] as const).map((s) => ({ value: s, label: SOURCING_STATUS_LABELS[s] }))].map((f) => (
-          <button
-            key={f.value}
-            type="button"
-            role="radio"
-            aria-checked={status === f.value}
-            onClick={() => setParams(f.value ? { status: f.value } : {}, { replace: true })}
-            className={cn('tap relative h-8 rounded-full px-3 text-[13px] font-semibold', status === f.value ? 'bg-ink text-paper' : 'bg-paper-2 text-ink-2 hover:bg-paper-3')}
-          >
-            {f.label}
-          </button>
-        ))}
-      </div>
+      <FilterChips
+        label="状态"
+        className="flex shrink-0 flex-wrap gap-1.5 border-b border-line px-5 py-3 md:px-7"
+        value={status}
+        options={[{ value: '', label: '全部' }, ...(['open', 'awarded', 'cancelled'] as const).map((s) => ({ value: s, label: SOURCING_STATUS_LABELS[s] }))]}
+        onChange={(v) => setParams(v ? { status: v } : {}, { replace: true })}
+      />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1180px] px-5 py-5 md:px-7" data-testid="sourcing-list">
-          {list.isPending ? (
-            <Skeleton className="h-48" />
-          ) : list.error ? (
-            <Notice tone="error" title={errorMessage(list.error)} />
-          ) : list.data!.length === 0 ? (
-            <EmptyState art="search" title="还没有询价单" description="大额或新物料先询价：同一批物料让几家报价，比综合到价后定标。" />
-          ) : (
-            <Card className="overflow-hidden">
-              <ul className="divide-y divide-line/70">
-                {list.data!.map((e) => (
-                  <li key={e.id}>
-                    <Link
-                      to={`/purchasing/sourcing/${e.id}`}
-                      className={cn('grid gap-x-3 gap-y-1 px-4 py-3 hover:bg-paper-2 md:grid-cols-[160px_minmax(0,1fr)_120px_140px]', DOC_ROW.grid)}
-                      data-testid={`sourcing-row-${e.id}`}
-                    >
-                      <span className="num text-[13.5px] font-bold">
-                        {e.docNo}
-                        <span className="block font-sans text-[12px] font-medium text-ink-3">
-                          {e.createdAt.slice(0, 10)} · {e.createdByName}
+          {waiting(list, 'h-48') ??
+            (list.data!.length === 0 ? (
+              <EmptyState art="search" title="还没有询价单" description="大额或新物料先询价：同一批物料让几家报价，比综合到价后定标。" />
+            ) : (
+              <Card className="overflow-hidden">
+                <ul className="divide-y divide-line/70">
+                  {list.data!.map((e) => (
+                    <li key={e.id}>
+                      <Link
+                        to={`/purchasing/sourcing/${e.id}`}
+                        className={cn('grid gap-x-3 gap-y-1 px-4 py-3 hover:bg-paper-2 md:grid-cols-[160px_minmax(0,1fr)_120px_140px]', DOC_ROW.grid)}
+                        data-testid={`sourcing-row-${e.id}`}
+                      >
+                        <span className="num text-[13.5px] font-bold">
+                          {e.docNo}
+                          <span className="block font-sans text-[12px] font-medium text-ink-3">
+                            {e.createdAt.slice(0, 10)} · {e.createdByName}
+                          </span>
                         </span>
-                      </span>
-                      <span className={cn('text-[12.5px]', DOC_ROW.summary)}>
-                        <span className="block truncate text-[13.5px] font-semibold">{e.title}</span>
-                        <span className="block truncate text-ink-3">
-                          {e.summary}
-                          {e.lineCount > 3 && ` 等 ${e.lineCount} 项`} · {e.quoteCount} 家报价
-                          {e.awardedSupplierName && ` · 中标 ${e.awardedSupplierName}`}
-                          {e.purchaseOrder && ` · 采购单 ${e.purchaseOrder.docNo}`}
+                        <span className={cn('text-[12.5px]', DOC_ROW.summary)}>
+                          <span className="block truncate text-[13.5px] font-semibold">{e.title}</span>
+                          <span className="block truncate text-ink-3">
+                            {e.summary}
+                            {e.lineCount > 3 && ` 等 ${e.lineCount} 项`} · {e.quoteCount} 家报价
+                            {e.awardedSupplierName && ` · 中标 ${e.awardedSupplierName}`}
+                            {e.purchaseOrder && ` · 采购单 ${e.purchaseOrder.docNo}`}
+                          </span>
                         </span>
-                      </span>
-                      <span className={cn('text-[12.5px] text-ink-3 md:self-center', DOC_ROW.amount)}>
-                        {e.lowestLandedCents !== null ? (
-                          <>
-                            最低到价 <Money cents={e.lowestLandedCents} className="font-bold text-ink" />
-                          </>
-                        ) : (
-                          '还没有报价'
-                        )}
-                      </span>
-                      <span className={cn('md:self-center', DOC_ROW.status)}>
-                        <Badge tone={STATUS_TONE[e.status]}>{SOURCING_STATUS_LABELS[e.status]}</Badge>
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          )}
+                        <span className={cn('text-[12.5px] text-ink-3 md:self-center', DOC_ROW.amount)}>
+                          {e.lowestLandedCents !== null ? (
+                            <>
+                              最低到价 <Money cents={e.lowestLandedCents} className="font-bold text-ink" />
+                            </>
+                          ) : (
+                            '还没有报价'
+                          )}
+                        </span>
+                        <span className={cn('md:self-center', DOC_ROW.status)}>
+                          <Badge tone={STATUS_TONE[e.status]}>{SOURCING_STATUS_LABELS[e.status]}</Badge>
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            ))}
         </div>
       </div>
       <SourcingCreateDialog open={creating} onClose={() => setCreating(false)} />
@@ -181,18 +172,23 @@ export function SourcingCreateDialog({ open, onClose, initial }: { open: boolean
   const [needBy, setNeedBy] = useState('');
   const [note, setNote] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([]);
-  const [clientKey, setClientKey] = useState(uuid);
-  const [busy, setBusy] = useState(false);
-  const [uncertain, setUncertain] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { create, check, reset, busy, uncertain, error } = useKeyedCreate<{ event?: SourcingEvent }, SourcingEvent>({
+    byKey: '/api/purchase-sourcing/by-key',
+    pick: (r) => r.event,
+    done: (e) => {
+      void invalidate();
+      toast({ tone: 'success', title: '询价单已建好', body: `${e.docNo}：接着登记各家报价` });
+      onClose();
+      navigate(`/purchasing/sourcing/${e.id}`);
+    },
+    notFound: '刚才那次没有建好，可以重新提交',
+  });
   useResetOnOpen(open, () => {
     setTitle(initial?.title.slice(0, 40) ?? '');
     setNeedBy(initial?.needBy ?? '');
     setNote(initial?.note?.slice(0, 200) ?? '');
     setLines(initial?.lines ?? []);
-    setClientKey(uuid());
-    setUncertain(false);
-    setError(null);
+    reset();
   });
   const rows = lines.map((l) => {
     const qty = parseQty(l.qty, 3);
@@ -201,56 +197,19 @@ export function SourcingCreateDialog({ open, onClose, initial }: { open: boolean
     return { l, qty, err };
   });
   const blocking = !title.trim() ? '请写询价内容' : rows.length === 0 ? '请至少加一项物料' : (rows.find((r) => r.err)?.err ?? null);
-  const done = (e: SourcingEvent) => {
-    void invalidate();
-    toast({ tone: 'success', title: '询价单已建好', body: `${e.docNo}：接着登记各家报价` });
-    onClose();
-    navigate(`/purchasing/sourcing/${e.id}`);
-  };
   const submit = async () => {
     if (blocking) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api.post<{ event: SourcingEvent }>(
-        '/api/purchase-sourcing',
-        {
-          clientKey,
-          title: title.trim(),
-          needBy: needBy || null,
-          note: note.trim(),
-          lines: rows.map((r) => ({
-            materialId: r.l.material.id,
-            purchaseQtyMilli: r.qty,
-            ...(r.l.spec !== undefined ? { spec: r.l.spec.slice(0, 80) } : {}),
-            ...(r.l.requestLineIds?.length ? { requestLineIds: r.l.requestLineIds } : {}),
-          })),
-        },
-        { timeoutMs: 20_000 },
-      );
-      done(r.event);
-    } catch (e) {
-      if (e instanceof UncertainError) setUncertain(true);
-      else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const check = async () => {
-    setBusy(true);
-    try {
-      const r = await api.get<{ found: boolean; event?: SourcingEvent }>(`/api/purchase-sourcing/by-key/${clientKey}`);
-      if (r.found && r.event) done(r.event);
-      else {
-        setUncertain(false);
-        setClientKey(uuid());
-        setError('刚才那次没有建好，可以重新提交');
-      }
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    await create('/api/purchase-sourcing', {
+      title: title.trim(),
+      needBy: needBy || null,
+      note: note.trim(),
+      lines: rows.map((r) => ({
+        materialId: r.l.material.id,
+        purchaseQtyMilli: r.qty,
+        ...(r.l.spec !== undefined ? { spec: r.l.spec.slice(0, 80) } : {}),
+        ...(r.l.requestLineIds?.length ? { requestLineIds: r.l.requestLineIds } : {}),
+      })),
+    });
   };
   return (
     <Dialog
@@ -259,24 +218,13 @@ export function SourcingCreateDialog({ open, onClose, initial }: { open: boolean
       title="新建询价单"
       description="物料与数量建好后不改（要改就撤销重建）；数量按采购单位"
       width="max-w-2xl"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!!blocking || uncertain} loading={busy} onClick={() => void submit()} data-testid="sourcing-create">
-            建询价单
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!blocking || uncertain} onConfirm={submit} testId="sourcing-create" confirmLabel="建询价单" />}
     >
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="询价内容" htmlFor="sc-title" className="sm:col-span-2">
           <Input id="sc-title" value={title} maxLength={40} onChange={(e) => setTitle(e.target.value)} placeholder="例如：客用毛巾 50 打" className="h-10" data-testid="sc-title" />
         </Field>
-        <Field label="要货日期" htmlFor="sc-need" hint="选填">
-          <Input id="sc-need" type="date" value={needBy} min={session.calendarToday} onChange={(e) => setNeedBy(e.target.value)} className="h-10" />
-        </Field>
+        <TextField label="要货日期" id="sc-need" type="date" value={needBy} onValue={setNeedBy} min={session.calendarToday} className="h-10" hint="选填" />
         <Field label="物料" className="sm:col-span-3">
           <MaterialPicker
             materials={materials.data ?? []}
@@ -314,9 +262,7 @@ export function SourcingCreateDialog({ open, onClose, initial }: { open: boolean
           ))}
         </ul>
       )}
-      <Field label="备注" htmlFor="sc-note" className="mt-3">
-        <Textarea id="sc-note" rows={2} value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="可选：规格要求、送货要求" />
-      </Field>
+      <AreaField label="备注" id="sc-note" rows={2} value={note} onValue={setNote} maxLength={200} placeholder="可选：规格要求、送货要求" fieldClassName="mt-3" />
       {uncertain && (
         <Notice tone="warning" icon={<CloudOff className="size-5" />} title="提交结果待确认：网络断了或超时" className="mt-3">
           <Button variant="secondary" size="sm" loading={busy} onClick={() => void check()}>
@@ -343,24 +289,25 @@ export function SourcingDetailPage() {
       <PageHeader
         dateMode="calendar"
         title={
-          <span className="flex items-center gap-2.5">
-            <Back to="/purchasing/sourcing" />
-            <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
-              <FileSearch className="size-4" />
-            </span>
-            {ev.data ? `${ev.data.docNo} · ${ev.data.title}` : '询价单'}
-            {ev.data && <Badge tone={STATUS_TONE[ev.data.status]}>{SOURCING_STATUS_LABELS[ev.data.status]}</Badge>}
-          </span>
+          <BackTitle
+            to="/purchasing/sourcing"
+            back="返回"
+            title={
+              <>
+                <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
+                  <FileSearch className="size-4" />
+                </span>
+                {ev.data ? `${ev.data.docNo} · ${ev.data.title}` : '询价单'}
+                {ev.data && <Badge tone={STATUS_TONE[ev.data.status]}>{SOURCING_STATUS_LABELS[ev.data.status]}</Badge>}
+              </>
+            }
+          />
         }
         subtitle="综合到价 = 货款合计 + 运费；账期、交货、售后不折算进价格，定标理由里写清"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1180px] space-y-4 px-5 py-5 md:px-7" data-testid="sourcing-detail">
-          {ev.isPending ? (
-            <Skeleton className="h-64" />
-          ) : ev.error ? (
-            <Notice tone="error" title={errorMessage(ev.error)} />
-          ) : (
+          {waiting(ev, 'h-64') ?? (
             <>
               {/* 这张询价单在整条流程里走到哪了（8.0.17）：撤销的不画 */}
               {ev.data!.status !== 'cancelled' && (
@@ -389,63 +336,36 @@ function Detail({ ev }: { ev: SourcingEvent }) {
   const [quoting, setQuoting] = useState(false);
   const [awarding, setAwarding] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [orderKey, setOrderKey] = useState(uuid);
-  const [orderUncertain, setOrderUncertain] = useState(false);
+  const {
+    create,
+    check: checkOrder,
+    run,
+    busy,
+    uncertain: orderUncertain,
+    error,
+  } = useKeyedCreate<{ po?: PurchaseOrder }, PurchaseOrder>({
+    byKey: '/api/purchase-orders/by-key',
+    pick: (r) => r.po,
+    done: (po) => {
+      void invalidate();
+      toast({ tone: 'success', title: '采购单草稿已生成', body: `${po.docNo}：核对后提交` });
+      navigate(`/purchasing/${po.id}/edit`);
+    },
+    notFound: '刚才那次没有生成，可以重新点「转采购单」',
+  });
   const manage = can('purchase.manage');
   const active = ev.quotes.filter((q) => q.status === 'active').sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
   const withdrawn = ev.quotes.filter((q) => q.status === 'withdrawn');
   const awarded = ev.quotes.find((q) => q.id === ev.awardedQuoteId) ?? null;
 
-  const act = async (path: string, body: unknown, success: string) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const act = (path: string, body: unknown, success: string) =>
+    run(async () => {
       await api.post(path, body);
       await invalidate();
       toast({ tone: 'success', title: success, body: ev.docNo });
       setPending(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const openPo = (po: PurchaseOrder) => {
-    void invalidate();
-    toast({ tone: 'success', title: '采购单草稿已生成', body: `${po.docNo}：核对后提交` });
-    navigate(`/purchasing/${po.id}/edit`);
-  };
-  const order = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api.post<{ po: PurchaseOrder }>(`/api/purchase-sourcing/${ev.id}/order`, { clientKey: orderKey }, { timeoutMs: 20_000 });
-      openPo(r.po);
-    } catch (e) {
-      if (e instanceof UncertainError) setOrderUncertain(true);
-      else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const checkOrder = async () => {
-    setBusy(true);
-    try {
-      const r = await api.get<{ found: boolean; po?: PurchaseOrder }>(`/api/purchase-orders/by-key/${orderKey}`);
-      if (r.found && r.po) openPo(r.po);
-      else {
-        setOrderUncertain(false);
-        setOrderKey(uuid());
-        setError('刚才那次没有生成，可以重新点「转采购单」');
-      }
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
+  const order = () => create(`/api/purchase-sourcing/${ev.id}/order`);
 
   return (
     <>
@@ -767,16 +687,7 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
       title="登记报价"
       description="每一项物料都要报含税单价（按采购单位）；单价预填最近成交价，按供应商报的改"
       width="max-w-2xl"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!!blocking} loading={busy} onClick={() => void save()} data-testid="quote-save">
-            登记报价
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!blocking} onConfirm={save} testId="quote-save" confirmLabel="登记报价" />}
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="供应商" htmlFor="qt-supplier">
@@ -790,9 +701,7 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
             ))}
           </Select>
         </Field>
-        <Field label="运费" htmlFor="qt-freight" hint="含在单价里的不填">
-          <MoneyInput id="qt-freight" value={freight} onChange={(e) => setFreight(e.target.value)} className="h-10" data-testid="qt-freight" />
-        </Field>
+        <MoneyField label="运费" id="qt-freight" value={freight} onValue={setFreight} className="h-10" data-testid="qt-freight" hint="含在单价里的不填" />
       </div>
       <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
         {ev.lines.map((l) => (
@@ -826,18 +735,10 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
         <Field label="付款条件" htmlFor="qt-terms" className="sm:col-span-2">
           <Input id="qt-terms" value={payTerms} maxLength={30} onChange={(e) => setPayTerms(e.target.value)} placeholder="月结 30 天 / 现付 / 预付 50%" className="h-10" data-testid="qt-terms" />
         </Field>
-        <Field label="账期天数" htmlFor="qt-credit">
-          <Input id="qt-credit" inputMode="numeric" value={creditDays} onChange={(e) => setCreditDays(e.target.value)} placeholder="0" className="h-10" />
-        </Field>
-        <Field label="交货天数" htmlFor="qt-delivery">
-          <Input id="qt-delivery" inputMode="numeric" value={deliveryDays} onChange={(e) => setDeliveryDays(e.target.value)} placeholder="选填" className="h-10" />
-        </Field>
-        <Field label="报价有效期至" htmlFor="qt-valid" className="sm:col-span-2">
-          <Input id="qt-valid" type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} className="h-10" />
-        </Field>
-        <Field label="备注" htmlFor="qt-note" className="sm:col-span-2">
-          <Input id="qt-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="售后、换货、开票" className="h-10" />
-        </Field>
+        <TextField label="账期天数" id="qt-credit" inputMode="numeric" value={creditDays} onValue={setCreditDays} placeholder="0" className="h-10" />
+        <TextField label="交货天数" id="qt-delivery" inputMode="numeric" value={deliveryDays} onValue={setDeliveryDays} placeholder="选填" className="h-10" />
+        <TextField label="报价有效期至" id="qt-valid" type="date" value={validUntil} onValue={setValidUntil} className="h-10" fieldClassName="sm:col-span-2" />
+        <TextField label="备注" id="qt-note" value={note} onValue={setNote} maxLength={200} placeholder="售后、换货、开票" className="h-10" fieldClassName="sm:col-span-2" />
       </div>
       {blocking && <p className="mt-3 text-[12.5px] font-semibold text-clay">{blocking}</p>}
       {error && <Notice tone="error" title={error} className="mt-3" />}
@@ -852,8 +753,7 @@ function AwardDialog({ ev, quotes, open, onClose }: { ev: SourcingEvent; quotes:
   const [quoteId, setQuoteId] = useState<number | null>(null);
   const [reason, setReason] = useState('');
   const [single, setSingle] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   const notEnough = quotes.length < ev.minQuotes;
   useResetOnOpen(open, () => {
     setQuoteId(quotes[0]?.id ?? null);
@@ -874,18 +774,12 @@ function AwardDialog({ ev, quotes, open, onClose }: { ev: SourcingEvent; quotes:
             : null;
   const save = async () => {
     if (blocking) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await api.post(`/api/purchase-sourcing/${ev.id}/award`, { quoteId, reason: reason.trim(), singleSource: notEnough && single });
       await invalidate();
       toast({ tone: 'success', title: '已定标', body: `${ev.docNo}：可以转采购单了` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -893,16 +787,7 @@ function AwardDialog({ ev, quotes, open, onClose }: { ev: SourcingEvent; quotes:
       onClose={busy ? () => {} : onClose}
       title="定标"
       description="选中标的一家并写理由：综合到价、账期、交货、售后、历史履约，为什么选它"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!!blocking} loading={busy} onClick={() => void save()} data-testid="award-save">
-            定标
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!blocking} onConfirm={save} testId="award-save" confirmLabel="定标" />}
     >
       <ul className="space-y-1.5">
         {quotes.map((q) => (

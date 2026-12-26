@@ -15,13 +15,14 @@ import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE, SPACE_CODE_RE } from '@sh
 import { MAX_USAGE_MIN_MINUTES, USAGE_STEP_OPTIONS, type UsagePricing, type UsageRules } from '@shared/usages';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { activePriceCatalog } from './price-catalog/index';
+import { mostCommon } from './space-import-zones';
 import { lockLedger } from './spaces';
 import { assertNewTableTypes } from './table-types';
 import { loadUsageRules } from './usages';
@@ -153,12 +154,10 @@ export async function setupLeisure(deps: Deps, raw: unknown, ctx: OpContext): Pr
           result.created.push(code);
         }
       }
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'leisure_setup',
         targetType: 'settings',
         detail: { floor: floor.code, types: result.types, created: result.created, skipped: result.skipped },
-        ip: ctx.ip,
       });
       return next;
     },
@@ -182,15 +181,6 @@ const followsCatalog = (p: UsagePricing, linked: ReadonlySet<number>) => (p.hour
 /** 计费是不是已经跟价目表一样（一样的不再写规则）；手填了房费价格（hourPrice）的不算一样：价目表生效以后按收银项目的价（与一键建相同） */
 const samePricing = (p: UsagePricing | undefined, r: LeisurePlanRow) =>
   !!p && p.feeItemId === r.itemId && p.minMinutes === r.minMinutes && p.stepMinutes === r.stepMinutes && p.extraPrice === r.extraPrice && (p.hourPrice ?? null) === null;
-
-/** 出现最多的那个（一样多取先出现的）；没有为 null */
-function mostCommon<T>(list: readonly T[]): T | null {
-  const n = new Map<T, number>();
-  for (const x of list) n.set(x, (n.get(x) ?? 0) + 1);
-  let best: T | null = null;
-  for (const [x, c] of n) if (best === null || c > n.get(best)!) best = x;
-  return best;
-}
 
 /** 已有台位编码的前缀（去掉末尾的数字，取最多的那个；要是大写字母开头、最多 6 位） */
 function prefixOf(codes: readonly string[]): string | null {
@@ -372,8 +362,7 @@ export async function syncLeisureTables(deps: Deps, ctx: OpContext, opts: { pric
         }
         if (need > 0) out.blocked.push({ name: row.name, reason: `编码 ${leisureCode(prefix, 1)}…${leisureCode(prefix, MAX_TABLE_NO)} 都用了，还差 ${need} 台没建` });
       }
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'leisure_setup',
         targetType: 'settings',
         detail: {
@@ -384,7 +373,6 @@ export async function syncLeisureTables(deps: Deps, ctx: OpContext, opts: { pric
           created: out.created,
           blocked: out.blocked,
         },
-        ip: ctx.ip,
       });
       return next;
     },

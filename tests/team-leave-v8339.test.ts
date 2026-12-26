@@ -5,46 +5,27 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
-import type { GroupBookingDetail, GroupPackage, TeamPendingItem, TeamSplit } from '@shared/group-reception';
-import { api, setup, type TestContext } from './helpers';
+import type { GroupPackage, TeamPendingItem } from '@shared/group-reception';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkoutPreview, arriveTeam, teamSplit, addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
 let fruit = 0;
 let scrub = 0;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
-const team = async (body: object, codes: string[]) => {
-  const b = await api<GroupBookingDetail>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', { clientKey: randomUUID(), businessDate: today, leaderName: '负责人', ...body });
-  expect(b.status, JSON.stringify(b.body)).toBe(200);
-  const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: codes.map((tagCode) => ({ tagCode, zone: 'male' })),
-    groupBookingId: b.body.id,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return Object.fromEntries(r.body.visits.map((v) => [v.tagCode, v.id])) as Record<string, number>;
-};
+const team = async (body: object, codes: string[]) => (await arriveTeam(ctx, { businessDate: today, ...body }, codes)).visits;
 const post = async (visitId: number, itemId: number, expectedTotal: number) => {
   const r = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal });
   return r;
 };
-const split = async (visitId: number) => {
-  const r = await api<{ split: TeamSplit | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body.split;
-};
+const split = (visitId: number) => teamSplit(ctx, visitId);
 const leave = (visitId: number, key = randomUUID()) => api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/team-leave`, { clientKey: key });
 const deposit = (visitId: number, body: Record<string, unknown>) =>
   api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/deposits`, { clientKey: randomUUID(), method: 'cash', reason: '预付当前消费', ref: '', ...body });
 const pending = async () => (await api<{ teams: TeamPendingItem[] }>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/team-leaves')).body.teams;
-const preview = async (ids: number[]) => {
-  const r = await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body;
-};
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 /** 一起结账：应收全用现金收（押着的预付在结账的事务里退掉，页面按同样方式先填好收款，这里直接收足） */
 const settleAll = async (ids: number[]) => {
   const p = await preview(ids);
@@ -76,10 +57,8 @@ const visitRow = async (id: number) =>
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'T', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '果盘', category: '饮品', price: 8800 });
-  fruit = a.body.items.find((i: { name: string }) => i.name === '果盘').id;
-  const b = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '搓澡', category: '洗浴', price: 5000 });
-  scrub = b.body.items.find((i: { name: string }) => i.name === '搓澡').id;
+  fruit = await addItem(ctx, { name: '果盘', category: '饮品', price: 8800 });
+  scrub = await addItem(ctx, { name: '搓澡', category: '洗浴', price: 5000 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
   today = (await api<{ date: string }>(ctx.app, ctx.clerk, 'GET', '/api/group-bookings')).body.date;
 }, 60_000);
@@ -322,8 +301,7 @@ describe('房态中心的房费与放行预付', () => {
     const feeItem = (await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '团队 SPA 房费', category: '房费', price: 6000 })).body.items.find(
       (i: { name: string }) => i.name === '团队 SPA 房费',
     ).id;
-    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '91', name: '技师91', gender: 'female', grade: 'professional' });
-    const techId = t.body.technicians.find((x: { techNo: string }) => x.techNo === '91').id;
+    const techId = await addTechnician(ctx, { techNo: '91', name: '技师91', gender: 'female', grade: 'professional' });
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);
     const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;

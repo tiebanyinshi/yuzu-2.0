@@ -8,14 +8,13 @@ import type { LeaveAdjustSaved, LeaveEntry, LeaveType, LeaveTypeSaved, LeaveYear
 import { grantAnnualLeave } from '../src/server/modules/oa/leave';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
 import { todayIn } from '../src/server/lib/dates';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string };
 const emp: Record<string, Emp> = {};
 let annual: LeaveType;
 let personal: LeaveType;
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
 const hire = async (username: string, hireDate: string | null): Promise<Emp> => {
   const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position: 'front.staff', password: PASSWORD });

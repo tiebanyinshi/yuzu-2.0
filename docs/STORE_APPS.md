@@ -140,6 +140,7 @@ Electron 外壳「柚子门店」（代码在 `desktop-shell/`，PR #903）。
 ### 4.6 打包与验证
 
 - 开发：`npm --prefix desktop-shell ci`，`npm --prefix desktop-shell start`。类型检查：根 `npm run typecheck` 覆盖不依赖 electron 的 `desktop-shell/src/core`，`npm run typecheck:shell` 覆盖整个外壳（要先装外壳依赖，CI 不装）。用例：`tests/desktop-shell.test.ts`、`tests/desktop-shell-relay.test.ts`、`tests/local-bridge.test.ts`。
+- **出新包前先把外壳版本号改大**：`npm --prefix desktop-shell version <x.y.z> --no-git-tag-version`，一次改好 `package.json` 与 `package-lock.json`，随改外壳的那个 PR 一起提交。已装的外壳拿自己的版本和 `latest.yml` 里的比，清单上的更大才会下载；一样或更小都不更新，设置页写「已是最新」。外壳的版本和门店系统的版本号是两回事，CI 不会替它改。1.0.0 是第一版（PR #903）；1.0.1 起带上门店页面空白新窗口放行（PR #931）。
 - 正式包（店主 2026-12-20 定在 Windows 上打，AP17）：`npm --prefix desktop-shell run dist`（Mac 上可打，但 exe 与快捷方式是 Electron 默认图标）或在 Windows 上 `npm --prefix desktop-shell run dist:win-host`（写进柚子图标）。产物 `release/yuzu-store-setup-<版本>.exe`、`.blockmap`、`latest.yml` 按第 6 节放进 `app-downloads/windows/`，先放安装包、最后换清单。
 - 要 Windows 实机核对（PR #903 在容器里没测）：安装与 SmartScreen、自动更新的下载与空闲安装、串口读卡（RC300 串口模式）、USB 打印中转与防火墙、摄像头隐私设置、开机自启、全屏。
 
@@ -195,6 +196,9 @@ Windows `windows/latest.yml`（electron-builder 打包时生成，原样放）�
 
 - 每套实例自己出（`src/server/modules/app-downloads.ts`），**不用登录**（AP14，店主 2026-12-20「好的，下载页公开吧」）、不查库、不读业务数据；`noindex`，只有内嵌样式、没有脚本。
 - 读同一个目录的清单：安卓给下载链接 `/apps/android/<file>`、版本、大小、SHA-256 和二维码（安卓设备扫码下载）；Windows 给 `/apps/windows/<path>`、版本、大小和 SmartScreen 的说明；Mac、iPhone / iPad 写 PWA 的安装步骤。按浏览器猜是哪种设备，把那一块排在最前。
+- **这一页自己也带柚子图标；iPhone / iPad、Mac 打开时再带门店系统的应用清单**（店主 2026-12-25 现场：iPad 在这一页点了「添加到主屏幕」，桌面上不是柚子图标、是个「下」字。这一页原来不带图标，苹果拿标题「下载门店应用」的第一个字顶上，点开也还是下载页）。哪种设备打开都带 `apple-touch-icon` 与页签图标。按浏览器猜出是 iPhone / iPad、Mac 的（iPadOS 的 Safari 默认报成 Mac，一样算）再带 `/manifest.webmanifest` 与按实例取的主屏幕名字：在这一页添加到主屏幕、程序坞，装上的也是门店系统本身（清单的 `start_url` 是 `/`）。安卓、Windows 不带清单：它们装外壳，免得浏览器在这一页另外提示「安装柚子」。安全策略只多放行本站的清单（`manifest-src 'self'`），仍然没有脚本。
+- 安装步骤里的「打开门店系统」是链接（指向 `/`），并写明要在门店系统的页面上添加、不是这个下载页；主屏幕上的名字按实例写（测试服是「柚子·测试」）。
+- 真机未测（开发容器没有苹果设备）：在下载页上直接添加以后的图标、名字、点开是不是落在登录页，由本机角色在测试服用 iPad、Mac 各核一次。
 - 哪个平台的清单不在、坏了、指的文件不在，就写「暂未提供，请联系管理员」。清单里的文件名只认一层的普通文件名，要在目录里真有这个文件，不会指到目录外面。
 - 页头写这套是哪个实例；非正式服写明「测试服·不作数」等，并提示门店正式使用的设备到正式服下载。
 - 官网的下载入口指向正式服 `https://sys.yuzusystem.xyz/download`（AP15，由官网会话实现，官网入口见 PR #900）。每个平台那一块有固定锚点：`#android`、`#windows`、`#mac`、`#ios`（iPhone 和 iPad 共用），官网可以直接链到对应的一块。正式服前面的 Caddy 若按路径限制公网能打开什么，放行 `/download` 与 `/apps/*`。
@@ -241,11 +245,13 @@ Windows `windows/latest.yml`（electron-builder 打包时生成，原样放）�
 
 **Mac**
 
-1. 用 Chrome 或 Edge 打开门店系统，点地址栏右边的「安装」小图标（或右上角菜单 →「投放、保存和分享」→「安装柚子」）。用 Safari（17 以上）的话：菜单「文件」→「添加到程序坞」。
+1. 用 Chrome 或 Edge 打开门店系统（在下载页上的话，先点步骤里的「打开门店系统」），点地址栏右边的「安装」小图标（或右上角菜单 →「投放、保存和分享」→「安装柚子」）。用 Safari（17 以上）的话：菜单「文件」→「添加到程序坞」。
 2. 以后从程序坞点「柚子」打开。系统更新后页面空闲时会自己换成新版。
 
 **iPhone / iPad**
 
-1. 用 Safari 打开门店系统（别的浏览器不行）。
+1. 用 Safari 打开门店系统（别的浏览器不行）。在下载页上的话，先点步骤里的「打开门店系统」，到了登录页或首页再做下一步，不要停在下载页上添加。
 2. 点「分享」按钮 →「添加到主屏幕」→「添加」。
 3. 以后从主屏幕的「柚子」图标打开。iPad 暂时不能接串口读卡器，读卡请用键盘模式的读卡器或在别的设备上刷。
+
+桌面上的图标不是柚子、是个「下」字的：那是早先在下载页上添加的（店主 2026-12-25 现场，6.3），点开也只是下载页。长按那个图标删掉，照上面三步重新添加一次。

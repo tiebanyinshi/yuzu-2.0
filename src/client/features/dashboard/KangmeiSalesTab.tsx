@@ -37,7 +37,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Notice, Options, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { FitText } from './charts';
 import { KANGMEI_RULES_URL, kangmeiRuleOps, recoverOrRetryKangmeiRuleOp } from './kangmeiRuleOps';
 import { buildKangmeiQueryParams, KangmeiExportDialog, KangmeiStaffDetailSheet, type KangmeiQueryFilters } from './KangmeiSalesDrawers';
@@ -691,11 +691,7 @@ export function KangmeiSalesTab() {
         <div className="grid grid-cols-1 gap-2 @[520px]:grid-cols-2 @[880px]:grid-cols-[minmax(116px,0.95fr)_minmax(140px,1.15fr)_minmax(122px,1fr)_minmax(132px,1.1fr)_minmax(230px,1.9fr)]">
           <Select value={category} onChange={(e) => setCategory(e.target.value)} className="h-9! text-[13px]" aria-label="按项目分类筛选">
             <option value="">项目分类：全部</option>
-            {(rulesMeta.data?.categories ?? []).map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
+            <Options of={rulesMeta.data?.categories} />
           </Select>
           <Select value={itemId} onChange={(e) => setItemId(e.target.value)} className="h-9! text-[13px]" aria-label="按指定项目筛选">
             <option value="">指定项目：全部</option>
@@ -714,11 +710,7 @@ export function KangmeiSalesTab() {
           </Select>
           <Select value={source} onChange={(e) => setSource(e.target.value as KangmeiLineSource | '')} className="h-9! text-[13px]" aria-label="按单据来源筛选">
             <option value="">单据来源：全部</option>
-            {KANGMEI_LINE_SOURCES.map((s) => (
-              <option key={s} value={s}>
-                {KANGMEI_LINE_SOURCE_LABELS[s]}
-              </option>
-            ))}
+            <Options of={KANGMEI_LINE_SOURCES} label={(s) => KANGMEI_LINE_SOURCE_LABELS[s]} />
           </Select>
           <div className="flex min-w-0 items-center gap-2 @[520px]:col-span-2 @[880px]:col-span-1">
             <div className="relative min-w-0 flex-1">

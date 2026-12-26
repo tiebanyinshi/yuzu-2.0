@@ -18,7 +18,6 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import { claimDesk } from '../../lib/deskPresence';
 import { guestBusyText, planTitle } from './guestPlan';
 import { roomUrl } from './roomQueries';
-import type { useAsk } from './deskKit';
 import type { RoomHolds } from './roomDeskHolds';
 import {
   askTag,
@@ -38,10 +37,10 @@ import {
   techLabel,
   tierAsked,
   tierLabel,
+  type RoomTalk,
 } from './roomDeskModel';
 
-export interface HallCtx {
-  kit: ReturnType<typeof useAsk>;
+export interface HallCtx extends Omit<RoomTalk, 'fail'> {
   /** 先占住（防并发 BK19）：填好的床位替自己占着 */
   holds: RoomHolds;
   board: RoomCenterBoard | undefined;
@@ -50,8 +49,6 @@ export interface HallCtx {
   seller: RoomSellerLookup | null;
   /** 记账动作的操作编号（bill_post，按客人认「结果待确认」）；逐行复用，一行没定下来就停 */
   bill: ReturnType<typeof useFrontdeskOp<RoomCenterBoard | true>>;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
   refresh: (board: RoomCenterBoard | null) => void;
 }
 

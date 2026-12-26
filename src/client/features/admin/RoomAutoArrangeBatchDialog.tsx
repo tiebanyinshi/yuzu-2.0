@@ -9,12 +9,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { DEPARTMENT_NAMES, MAX_AUTO_EXCLUDED, type RoomCenterRules } from '@shared/room-center-rules';
 import type { RoomPriceRoomView, RoomPriceRowView, RoomPriceTableView } from '@shared/room-groups';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Input, Notice, Skeleton } from '../../components/ui';
 import { ROOM_PRICE_TABLE_KEY } from './RoomPriceTableCard';
+import { useSaving } from './useSaving';
+import { flipped } from './listOps';
 
 const RULES_KEY = ['admin', 'room-center-rules'] as const;
 const LARGE_ROW_THRESHOLD = 20;
@@ -85,8 +87,7 @@ export function RoomAutoArrangeBatchDialog({
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [expandedRows, setExpandedRows] = useState<Set<number>>(() => new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving();
 
   const ready = !!tableQ.data && !!rulesQ.data;
   const selected = draft ?? initialExcluded;
@@ -154,10 +155,8 @@ export function RoomAutoArrangeBatchDialog({
 
   const save = async () => {
     if (!canSave) return;
-    setBusy(true);
-    setError(null);
     const nextList = [...selected].sort((a, b) => a - b);
-    try {
+    await run(async () => {
       const saved = await api.put<RoomCenterRules>('/api/admin/room-center-rules', { autoExcluded: nextList });
       qc.setQueryData(RULES_KEY, saved);
       await Promise.all([qc.invalidateQueries({ queryKey: ROOM_PRICE_TABLE_KEY }), qc.invalidateQueries({ queryKey: ['room-center'] })]);
@@ -166,11 +165,7 @@ export function RoomAutoArrangeBatchDialog({
         title: saved.autoExcluded.length === 0 ? '已全部纳入自动排房' : `已保存：${allSpaceIds.size - saved.autoExcluded.length} 间参与自动排房，${saved.autoExcluded.length} 间不参加`,
       });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const totalRooms = allSpaceIds.size;
@@ -178,20 +173,8 @@ export function RoomAutoArrangeBatchDialog({
   const includedCount = totalRooms - excludedCount;
 
   const isRowExpanded = (row: RoomPriceRowView) => expandedRows.has(row.categoryId) || row.rooms.length <= LARGE_ROW_THRESHOLD || !!kw;
-  const toggleRowExpand = (categoryId: number) =>
-    setExpandedRows((s) => {
-      const next = new Set(s);
-      if (next.has(categoryId)) next.delete(categoryId);
-      else next.add(categoryId);
-      return next;
-    });
-  const toggleGroupCollapse = (key: string) =>
-    setCollapsedGroups((s) => {
-      const next = new Set(s);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const toggleRowExpand = (categoryId: number) => setExpandedRows((s) => flipped(s, categoryId));
+  const toggleGroupCollapse = (key: string) => setCollapsedGroups((s) => flipped(s, key));
 
   return (
     <Dialog

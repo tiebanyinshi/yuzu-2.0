@@ -3,23 +3,22 @@
 
 import { useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
-import { ArrowLeft, Banknote, FilePen, Flag, Trash2, Undo2 } from 'lucide-react';
+import { Banknote, FilePen, Flag, Trash2, Undo2 } from 'lucide-react';
 import { CONTRACT_CATEGORY_LABELS, PAYMENT_STAGE_LABELS } from '@shared/contracts';
 import { formatAmount, parseYuan } from '@shared/money';
 import { PAY_MODE_LABELS, type PaymentRequestDetail } from '@shared/payments';
 import { PAY_METHOD_LABELS, PAYMENT_METHODS, type PayMethod } from '@shared/purchasing';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Select } from '../../components/ui';
 import { ApprovalProgress } from '../approvals/ApprovalProgress';
 import { ReviewActions } from '../approvals/DocReviewActions';
 import { Fact, Facts } from '../contracts/parts';
@@ -27,6 +26,10 @@ import { ErpPage } from '../erp/ErpHome';
 import { ReleaseDialog } from './PaymentsPage';
 import { RequestStatusBadge, ThreeWayBadge } from './parts';
 import { useInvalidatePayments, usePaymentRequest, useRequestableItems } from './queries';
+import { DialogActions, ValueOptions, BackLink, MoneyField, TextField } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { waiting } from '../inventory/listParts';
+import { usePlainAction } from '../approvals/docActions';
 
 export function PaymentRequestPage() {
   const can = useCan();
@@ -38,14 +41,9 @@ export function PaymentRequestPage() {
     <ErpPage
       title={q.data ? `${q.data.requestNo} · ${q.data.payee}` : '付款申请'}
       description={q.data ? (q.data.contractNo ? `合同 ${q.data.contractNo} · ${PAYMENT_STAGE_LABELS[q.data.stage!]}款` : '没挂合同的应付') : undefined}
-      actions={
-        <Link to="/erp/payments" className="flex items-center gap-1 text-[13px] font-semibold text-ink-3 hover:text-ink">
-          <ArrowLeft className="size-4" />
-          回到付款
-        </Link>
-      }
+      actions={<BackLink to="/erp/payments" label="回到付款" />}
     >
-      {q.isPending ? <Skeleton className="h-96" /> : q.error ? <Notice tone="error" title={errorMessage(q.error)} /> : <Detail r={q.data!} />}
+      {waiting(q, 'h-96') ?? <Detail r={q.data!} />}
     </ErpPage>
   );
 }
@@ -55,35 +53,16 @@ type DialogState = { kind: 'withdraw' } | { kind: 'void' } | { kind: 'end' } | {
 function Detail({ r }: { r: PaymentRequestDetail }) {
   const can = useCan();
   const session = useSession();
-  const toast = useToast();
   const navigate = useNavigate();
   const invalidate = useInvalidatePayments();
   const [dialog, setDialog] = useState<DialogState>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  // 撤回、作废、结束带版本号：重复发不会多做一次（做过的会提示刷新）
+  const { run, busy } = usePlainAction(r.requestNo, { onOk: () => setDialog(null), onSettled: invalidate });
   const [releasing, setReleasing] = useState<PaymentRequestDetail['threeWay'][number] | null>(null);
   // 经办（发起的人），或店主、店总（与服务端一样）
   const mine = r.createdById === session.staff.id || session.staff.role === 'owner' || session.staff.role === 'store_manager';
   const payer = can('payable.manage');
   const left = r.amountCents - r.paidCents;
-
-  /** 撤回、作废、结束带版本号：重复发不会多做一次（做过的会提示刷新） */
-  const run = async (key: string, url: string, body: unknown, success: string) => {
-    setBusy(key);
-    try {
-      await api.post(url, body);
-      toast({ tone: 'success', title: success, body: r.requestNo });
-      setDialog(null);
-    } catch (e) {
-      toast({
-        tone: 'error',
-        title: e instanceof UncertainError ? `没收到结果：${errorMessage(e)}` : errorMessage(e),
-        body: e instanceof UncertainError ? '刷新后看状态；再做一次不会重复（带了版本号）' : r.requestNo,
-      });
-    } finally {
-      setBusy(null);
-      await invalidate();
-    }
-  };
 
   return (
     <div className="space-y-4" data-testid="payment-request-detail">
@@ -378,8 +357,7 @@ function PayDialog({ open, r, onClose, onDone }: { open: boolean; r: PaymentRequ
   const [evidence, setEvidence] = useState('');
   const [note, setNote] = useState('');
   const [alloc, setAlloc] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('payment', { onClose, onSettled: onDone });
   const url = `/api/erp/payments/requests/${r.id}/pay`;
   const pending = useErpPending(['payment']).filter((p) => p.url === url);
   const left = r.amountCents - r.paidCents;
@@ -427,31 +405,21 @@ function PayDialog({ open, r, onClose, onDone }: { open: boolean; r: PaymentRequ
                   : null;
   const submit = async () => {
     if (problem) return;
-    setBusy(true);
-    setError(null);
-    const body = {
-      clientKey: uuid(),
-      payDate,
-      amountCents: cents,
-      method,
-      evidence: evidence.trim(),
-      note: note.trim(),
-      prepay: prepay > 0,
-      allocations: chosen.map((x) => ({ kind: x.kind, targetId: x.id, amountCents: x.cents })),
-    };
-    try {
-      await sendErpOp({ key: body.clientKey, type: 'payment', url, body, summary: `${r.requestNo} 付款 ¥${formatAmount(cents!)}`, staffName: session.staff.displayName });
-      toast({ tone: 'success', title: '付款已登记', body: `${r.requestNo} · ¥${formatAmount(cents!)}` });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'error', title: '付款没收到结果', body: '记在页面上方「结果待确认」里，查回或按原内容重新提交' });
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await onDone();
-    }
+    await send({
+      url,
+      body: {
+        payDate,
+        amountCents: cents,
+        method,
+        evidence: evidence.trim(),
+        note: note.trim(),
+        prepay: prepay > 0,
+        allocations: chosen.map((x) => ({ kind: x.kind, targetId: x.id, amountCents: x.cents })),
+      },
+      summary: `${r.requestNo} 付款 ¥${formatAmount(cents!)}`,
+      ok: () => toast({ tone: 'success', title: '付款已登记', body: `${r.requestNo} · ¥${formatAmount(cents!)}` }),
+      unsure: { tone: 'error', title: '付款没收到结果', body: '记在页面上方「结果待确认」里，查回或按原内容重新提交' },
+    });
   };
   return (
     <Dialog
@@ -460,39 +428,20 @@ function PayDialog({ open, r, onClose, onDone }: { open: boolean; r: PaymentRequ
       title={`登记付款 · ${r.requestNo}`}
       description="线下付好款以后登记：付款日、方式、凭据。申请已经批过，登记即确认，进供应商往来。"
       width="max-w-2xl"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void submit()} data-testid="pay-confirm">
-            登记付款
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!problem} onConfirm={submit} testId="pay-confirm" confirmLabel="登记付款" />}
     >
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="付款金额" htmlFor="pay-amount">
-          <MoneyInput id="pay-amount" value={amount} onChange={(e) => setAmount(e.target.value)} data-testid="pay-amount" />
-        </Field>
-        <Field label="付款日" htmlFor="pay-date">
-          <Input id="pay-date" type="date" value={payDate} max={session.calendarToday} onChange={(e) => setPayDate(e.target.value)} className="h-10" />
-        </Field>
+        <MoneyField label="付款金额" id="pay-amount" value={amount} onValue={setAmount} data-testid="pay-amount" />
+        <TextField label="付款日" id="pay-date" type="date" value={payDate} onValue={setPayDate} max={session.calendarToday} className="h-10" />
         <Field label="方式" htmlFor="pay-method">
           <Select id="pay-method" value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
-            {PAYMENT_METHODS.map((m) => (
-              <option key={m} value={m}>
-                {PAY_METHOD_LABELS[m]}
-              </option>
-            ))}
+            <ValueOptions values={PAYMENT_METHODS} labels={PAY_METHOD_LABELS} />
           </Select>
         </Field>
         <Field label="凭据说明" htmlFor="pay-evidence" className="sm:col-span-2">
           <Input id="pay-evidence" value={evidence} maxLength={200} onChange={(e) => setEvidence(e.target.value)} placeholder="例如转账流水号后四位" className="h-10" data-testid="pay-evidence" />
         </Field>
-        <Field label="备注（选填）" htmlFor="pay-note">
-          <Input id="pay-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} className="h-10" />
-        </Field>
+        <TextField label="备注（选填）" id="pay-note" value={note} onValue={setNote} maxLength={200} className="h-10" />
       </div>
       <div className="mt-4">
         <h4 className="mb-1.5 text-[12.5px] font-bold text-ink-2">{r.contractId !== null ? '核销到这份合同的收货单（不填的部分记为预付款）' : '核销到申请里选的货款'}</h4>
@@ -528,8 +477,7 @@ function PayoutDialog({ open, r, onClose, onDone }: { open: boolean; r: PaymentR
   const [method, setMethod] = useState<PayMethod>('bank_transfer');
   const [evidence, setEvidence] = useState('');
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('contract_payout', { onClose, onSettled: onDone });
   const url = `/api/erp/payments/requests/${r.id}/payout`;
   const pending = useErpPending(['contract_payout']).filter((p) => p.url === url);
   const left = r.amountCents - r.paidCents;
@@ -554,22 +502,13 @@ function PayoutDialog({ open, r, onClose, onDone }: { open: boolean; r: PaymentR
             : null;
   const submit = async () => {
     if (problem) return;
-    setBusy(true);
-    setError(null);
-    const body = { clientKey: uuid(), payDate, amountCents: cents, method, evidence: evidence.trim(), note: note.trim() };
-    try {
-      await sendErpOp({ key: body.clientKey, type: 'contract_payout', url, body, summary: `${r.requestNo} 合同付款 ¥${formatAmount(cents!)}`, staffName: session.staff.displayName });
-      toast({ tone: 'success', title: '合同付款已登记', body: `${r.requestNo} · ¥${formatAmount(cents!)}` });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'error', title: '合同付款没收到结果', body: '记在页面上方「结果待确认」里，查回或按原内容重新提交' });
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await onDone();
-    }
+    await send({
+      url,
+      body: { payDate, amountCents: cents, method, evidence: evidence.trim(), note: note.trim() },
+      summary: `${r.requestNo} 合同付款 ¥${formatAmount(cents!)}`,
+      ok: () => toast({ tone: 'success', title: '合同付款已登记', body: `${r.requestNo} · ¥${formatAmount(cents!)}` }),
+      unsure: { tone: 'error', title: '合同付款没收到结果', body: '记在页面上方「结果待确认」里，查回或按原内容重新提交' },
+    });
   };
   return (
     <Dialog
@@ -577,39 +516,18 @@ function PayoutDialog({ open, r, onClose, onDone }: { open: boolean; r: PaymentR
       onClose={busy ? () => {} : onClose}
       title={`登记合同付款 · ${r.requestNo}`}
       description="服务、租赁、其他合同没有收货单、不记应付：付好款以后在这里登记，不进供应商往来。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void submit()} data-testid="payout-confirm">
-            登记合同付款
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!problem} onConfirm={submit} testId="payout-confirm" confirmLabel="登记合同付款" />}
     >
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="付款金额" htmlFor="po-amount">
-          <MoneyInput id="po-amount" value={amount} onChange={(e) => setAmount(e.target.value)} data-testid="payout-amount" />
-        </Field>
-        <Field label="付款日" htmlFor="po-date">
-          <Input id="po-date" type="date" value={payDate} max={session.calendarToday} onChange={(e) => setPayDate(e.target.value)} className="h-10" />
-        </Field>
+        <MoneyField label="付款金额" id="po-amount" value={amount} onValue={setAmount} data-testid="payout-amount" />
+        <TextField label="付款日" id="po-date" type="date" value={payDate} onValue={setPayDate} max={session.calendarToday} className="h-10" />
         <Field label="方式" htmlFor="po-method">
           <Select id="po-method" value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
-            {PAYMENT_METHODS.map((m) => (
-              <option key={m} value={m}>
-                {PAY_METHOD_LABELS[m]}
-              </option>
-            ))}
+            <ValueOptions values={PAYMENT_METHODS} labels={PAY_METHOD_LABELS} />
           </Select>
         </Field>
-        <Field label="凭据说明" htmlFor="po-evidence" className="sm:col-span-2">
-          <Input id="po-evidence" value={evidence} maxLength={200} onChange={(e) => setEvidence(e.target.value)} className="h-10" data-testid="payout-evidence" />
-        </Field>
-        <Field label="备注（选填）" htmlFor="po-note">
-          <Input id="po-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} className="h-10" />
-        </Field>
+        <TextField label="凭据说明" id="po-evidence" value={evidence} onValue={setEvidence} maxLength={200} className="h-10" data-testid="payout-evidence" fieldClassName="sm:col-span-2" />
+        <TextField label="备注（选填）" id="po-note" value={note} onValue={setNote} maxLength={200} className="h-10" />
       </div>
       {problem && cents !== null && <p className="mt-2 text-[12.5px] font-semibold text-ember">{problem}</p>}
       {error && <Notice tone="error" title={error} className="mt-3" />}

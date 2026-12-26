@@ -55,10 +55,11 @@ import { awayTicketDue, awayTicketLabel, awayTimesOf, dayTime } from './cashierD
 import { AwayTimesNote } from './CashierDeskAwayList';
 import { BillLockStrip } from './cashierDeskBillLock';
 import { CashierTrail, type ReduceDraft } from './cashierDeskAdjust';
-import { openPrepayReceipt, prepaidNote } from './cashierDeskPrepay';
+import { couponNote } from './cashierDeskGroupBuy';
+import { heldNote, openPrepayReceipt, prepaidNote } from './cashierDeskPrepay';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { GroupMark } from '../frontdesk/parts';
-import { PaymentsSection, type usePayRows } from '../frontdesk/payments';
+import { PaymentsSection, type PayMember, type usePayRows, type WalletHint } from '../frontdesk/payments';
 import { PayConflictNotice } from '../pay/PayConflictNotice';
 import type { PayScope } from '../pay/ScanPay';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
@@ -114,6 +115,8 @@ export function CashierDeskBill({
   backfill,
   preview,
   p,
+  payMembers,
+  walletHint,
   visitIds,
   total,
   due,
@@ -199,6 +202,9 @@ export function CashierDeskBill({
   backfill: ReturnType<typeof useBackfill>;
   preview: ReturnType<typeof useCheckoutPreview>;
   p: CheckoutPreview | undefined;
+  /** 能刷的会员卡：结账是核对里的会员，外出收预付是这几张手牌上的（AW19）；没取到为 null */
+  payMembers: PayMember[] | null;
+  walletHint?: WalletHint;
   visitIds: number[];
   total: number | null;
   due: number | null;
@@ -518,7 +524,8 @@ export function CashierDeskBill({
                   pay={pay}
                   adders={false}
                   total={due}
-                  members={p?.members ?? []}
+                  members={payMembers ?? []}
+                  walletHint={walletHint}
                   canWallet={can('consume.create') && !backfill.state.active}
                   scanScope={payFor}
                   coupons={{
@@ -559,7 +566,10 @@ export function CashierDeskBill({
               {/* 店主 2026-12-17：记在这张牌上的 1 米以下儿童，跟着这张牌离店 */}
               <SmallKidsMark kids={v.kids} code={v.tag.code} note />
               {v.memberGrade && (
-                <span className={cn('rounded-sm px-1 text-[12px] font-bold', v.memberGrade.graceUntil ? 'bg-ember-soft text-ember' : 'bg-yuzu-soft text-yuzu-deep')} data-testid="bill-member-grade">
+                <span
+                  className={cn('rounded-sm px-1 text-[12px] font-bold', v.memberGrade.graceUntil ? 'bg-ember-soft text-ember-deep' : 'bg-yuzu-soft text-yuzu-deep')}
+                  data-testid="bill-member-grade"
+                >
                   {v.memberGrade.label}
                 </span>
               )}
@@ -705,7 +715,7 @@ export function CashierDeskBill({
                     {v.ticket.discount && (
                       // 门票打折（8.3.32 I16）：赠送 / 几折 / 改价；改价失效（门票价钱变了）标红
                       <span
-                        className={cn('ml-2 rounded-sm px-1 text-[12px] font-bold', v.ticket.discount.stale ? 'bg-ember-soft text-ember' : 'bg-yuzu-soft text-yuzu-deep')}
+                        className={cn('ml-2 rounded-sm px-1 text-[12px] font-bold', v.ticket.discount.stale ? 'bg-ember-soft text-ember-deep' : 'bg-yuzu-soft text-yuzu-deep')}
                         data-testid="bill-ticket-discount"
                       >
                         {v.ticket.discount.stale ? '改价已失效' : ticketDiscountTag(v.ticket.discount)}
@@ -949,14 +959,14 @@ export function CashierDeskBill({
                       <span className="font-semibold">团购券</span> · {COUPON_PLATFORM_LABELS[c.platform]} 尾号 {c.code.slice(-4)}
                       {c.dealName ? ` · ${c.dealName}` : ''} · {c.coverText}
                       {activeCoupons.some((y) => y.visitId !== c.visitId) ? ` · 手牌 ${c.tagCode}` : ''}{' '}
-                      <span className={c.problem ? 'text-[12px] text-clay' : 'text-[12px] text-ink-3'}>
-                        {c.problem ?? (c.amount < c.faceCents ? `面值 ${formatYuan(c.faceCents)}，多的不找零` : '收款时自动带上')}
-                      </span>
+                      <span className={c.problem ? 'text-[12px] text-clay' : 'text-[12px] text-ink-3'}>{couponNote(c)}</span>
                     </span>
                     <Money cents={-c.amount} signed className="font-semibold" />
-                    <Button variant="secondary" size="sm" disabled={paying} onClick={() => removeCoupon(c)}>
-                      撤掉
-                    </Button>
+                    {!c.fixed && (
+                      <Button variant="secondary" size="sm" disabled={paying} onClick={() => removeCoupon(c)}>
+                        撤掉
+                      </Button>
+                    )}
                   </div>
                 ))}
                 {heldDeposits.map((d) => (
@@ -964,7 +974,7 @@ export function CashierDeskBill({
                     <span className="min-w-0 flex-1 truncate">
                       <span className="font-semibold">{TAG_DEPOSIT_KIND_LABELS[d.kind ?? 'deposit']}</span> · <span className="num">{d.depositNo}</span> · {TAG_DEPOSIT_METHOD_LABELS[d.method]}
                       {d.ref && <span className="num"> · {d.ref}</span>}
-                      {d.payerNote && ` · ${d.payerNote}`} <span className="text-[12px] text-ink-3">{d.method === 'wallet' ? '结账时退回会员储值' : '结账时自动抵'}</span>
+                      {d.payerNote && ` · ${d.payerNote}`} <span className="text-[12px] text-ink-3">{heldNote(d)}</span>
                     </span>
                     <Money cents={d.amount} className="font-semibold" />
                     {/* 预付当前消费（8.3.28 I05）：补打确认单给客人签字 */}

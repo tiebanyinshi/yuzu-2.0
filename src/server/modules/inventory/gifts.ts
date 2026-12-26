@@ -13,12 +13,12 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { csvReply, toCsv } from '../../lib/csv';
 import { checkDateRange, todayIn } from '../../lib/dates';
-import { conflict, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { dateSchema, idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { replyOnce } from '../../lib/replies';
 
 const id = z.number().int().positive();
 const GiftInput = z.object({
@@ -71,16 +71,10 @@ export async function createGift(deps: Deps, raw: unknown, actor: Actor, ip?: st
   const input = parse(GiftInput, raw);
   if (input.receivedOn > todayIn(deps.config.timezone)) throw unprocessable('DATE_IN_FUTURE', '收到日期不能晚于今天');
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'gift_receipt' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔登记，请刷新页面后重新填写');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, input.clientKey, 'gift_receipt', erpOpAbandoned);
+  const r = await withTx(deps.sql, async (tx) => {
+    const op = { key: input.clientKey, type: 'gift_receipt', requestHash, staffId: actor.id } as const;
+    const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一笔登记，请刷新页面后重新填写' });
+    if (done !== null) return { id: done, replayed: true };
     if (input.materialId) {
       const [m] = await tx<{ active: boolean }[]>`SELECT active FROM materials WHERE id = ${input.materialId}`;
       if (!m?.active) throw unprocessable('MATERIAL_INACTIVE', '选的物料不存在或已停用');
@@ -100,7 +94,7 @@ export async function createGift(deps: Deps, raw: unknown, actor: Actor, ip?: st
       VALUES (${docNo}, ${input.receivedOn}, ${input.materialId}, ${input.name}, ${input.qtyMilli}, ${input.unit}, ${input.supplierId}, ${input.receiptDocId},
               ${input.note}, ${actor.id})
       RETURNING id`;
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'gift_receipt', ${requestHash}, ${row!.id}, ${actor.id})`;
+    await saveErpOp(tx, op, row!.id);
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'gift_receipt',
@@ -160,10 +154,6 @@ export function registerGiftRoutes(app: FastifyInstance, deps: Deps) {
     if (!row) throw notFound('没有找到这次登记');
     return getGift(sql, Number(row.refId));
   });
-  app.post('/api/inventory/gifts', { preHandler: writers }, async (req, reply) => {
-    const r = await createGift(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/inventory/gifts', { preHandler: writers }, async (req, reply) => replyOnce(reply, await createGift(deps, req.body, req.actor, req.ip)));
   app.post('/api/inventory/gifts/:id/void', { preHandler: writers }, async (req) => voidGift(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
 }

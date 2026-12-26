@@ -13,8 +13,9 @@ import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
-import type { SpaceLedger } from '../src/shared/spaces';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { roomKit, importSpaces } from './room-kit';
+import { addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let kmStaff = '';
@@ -26,7 +27,7 @@ let nonDiningId = 0;
 const dish: Record<string, number> = {};
 const dishPrice: Record<string, number> = { 宫保鸡丁: 4800, 柠檬茶: 1800, 果盘: 3800 };
 const tech: Record<string, number> = {};
-const spaceId: Record<string, number> = {};
+const { spaceId, on, roomRules: rules } = roomKit(() => ctx);
 const hotelRoomId: Record<string, number> = {};
 let cardUidCounter = 0;
 
@@ -59,23 +60,10 @@ const enter = async (withCard = false) => {
 
 const board = async (cookie = kmStaff) => (await api(ctx.app, cookie, 'GET', '/api/room-center')).body as RoomCenterBoard;
 const roomOf = async (code: string, cookie = kmStaff) => (await board(cookie)).rooms.find((r) => r.code === code)!;
-const on = (code: string, action: string) => `/api/room-center/rooms/${spaceId[code]}/${action}`;
-const rules = async (patch: Partial<RoomCenterRules>) => {
-  const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as RoomCenterRules;
-  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...cur, ...patch })).status).toBe(200);
-};
 
 beforeAll(async () => {
   ctx = await setup();
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', {
-    kind: 'spaces',
-    fileName: 'spaces.csv',
-    csv: SPACES_CSV,
-    encoding: 'UTF-8',
-    clientKey: randomUUID(),
-  });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   // 确认默认房型存在，并为 W801 建虫洞房型；将虫洞清洁时段置空避免受当前时钟影响
   const catsBefore = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as { categories: { id: number; name: string; businessTypes: string[] }[] };
   if (catsBefore.categories.length === 0) expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories/defaults')).status).toBe(200);
@@ -96,12 +84,9 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'M', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
 
   // 服务项目、零售杂项、非餐饮项目
-  const m = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成全身康疗', category: '康疗', durationMinutes: 90, technicianRequired: true, price: 29800 });
-  massageId = m.body.items.find((i: { name: string }) => i.name === '合成全身康疗').id;
-  const gItem = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成一次性内裤', category: '杂项', price: 1500 });
-  goodsId = gItem.body.items.find((i: { name: string }) => i.name === '合成一次性内裤').id;
-  const nd = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成搓澡', category: '洗浴', price: 6800 });
-  nonDiningId = nd.body.items.find((i: { name: string }) => i.name === '合成搓澡').id;
+  massageId = await addItem(ctx, { name: '合成全身康疗', category: '康疗', durationMinutes: 90, technicianRequired: true, price: 29800 });
+  goodsId = await addItem(ctx, { name: '合成一次性内裤', category: '杂项', price: 1500 });
+  nonDiningId = await addItem(ctx, { name: '合成搓澡', category: '洗浴', price: 6800 });
 
   // 餐饮档口与三出品口菜品
   const stMap: Record<string, number> = {};
@@ -114,8 +99,7 @@ beforeAll(async () => {
     ['柠檬茶', '饮品', '水吧'],
     ['果盘', '水果', '果吧'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price: dishPrice[name] });
-    dish[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    dish[name] = await addItem(ctx, { name, category, price: dishPrice[name] });
     await mapItems(ctx, [{ id: dish[name]!, stationId: stMap[st] }]);
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true, firstCupFree: false })).status).toBe(200);
@@ -131,8 +115,7 @@ beforeAll(async () => {
 
   // 技师并签到
   for (const no of ['81', '82', '83', '84']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `合成技师${no}`, gender: 'female', grade: 'professional' });
-    tech[no] = r.body.technicians.find((x: { techNo: string }) => x.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `合成技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const id of Object.values(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${id}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -433,6 +416,21 @@ describe('康美部权限与房间点单规则（迁移 1033）', () => {
       expect(waitAdd.status, JSON.stringify(waitAdd.body)).toBe(200);
       const waitId = (waitAdd.body.waits as { id: number; tagCode: string }[]).find((w) => w.tagCode === gOutsider.tagCode)!.id;
       expect((await api(ctx.app, kmStaff, 'POST', `/api/room-center/waits/${waitId}/cancel`, { reason: '客人走了' })).status).toBe(200);
+
+      // 占用着的床位不能安排休息：康美部的看板与被拦的说法都没有占用原因（RF132），取消占用以后照常
+      const setBlock = async (action: 'block' | 'unblock', body: Record<string, unknown> = {}) => {
+        const version = (await board(ctx.owner)).rooms.find((r) => r.code === 'H802')!.version;
+        const r = await api(ctx.app, ctx.owner, 'POST', on('H802', action), { clientKey: randomUUID(), expectedVersion: version, ...body });
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+      };
+      const reason = '合成：留给老板的朋友';
+      await setBlock('block', { reason });
+      expect((await board(kmStaff)).rooms.find((r) => r.code === 'H802')).toMatchObject({ status: 'blocked', blocked: null });
+      const heldBed = await api(ctx.app, kmStaff, 'POST', on('H802', 'rest'), { clientKey: randomUUID(), tagCode: gRest.tagCode });
+      expect([heldBed.status, heldBed.body.error?.code]).toEqual([409, 'ROOM_BLOCKED']);
+      expect(heldBed.body.error.message).toContain('H802');
+      expect(heldBed.body.error.message).not.toContain(reason);
+      await setBlock('unblock');
 
       // 安排休息与虫洞进出
       expect((await api(ctx.app, kmStaff, 'POST', on('H802', 'rest'), { clientKey: randomUUID(), tagCode: gRest.tagCode })).status).toBe(200);

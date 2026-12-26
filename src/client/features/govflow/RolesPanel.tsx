@@ -13,9 +13,9 @@ import { GF_ROLE_LABELS, type GfMeta, type GfRole, type GfRoleChange, type GfRol
 import { POSITIONS } from '@shared/positions';
 import { api, errorMessage } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select, Skeleton } from '../../components/ui';
 
 const OP_LABELS: Record<GfRoleChange['op'], string> = { add: '新加', edit: '修改', revoke: '撤销' };
 
@@ -45,22 +45,14 @@ function ScopeFields({ value, onChange, meta, idPrefix }: { value: Scope; onChan
           data-testid={`${idPrefix}-dept`}
         >
           <option value="">所有部门</option>
-          {meta?.departments.map((d) => (
-            <option key={d.id} value={d.id}>
-              {d.name}
-            </option>
-          ))}
+          <Options of={meta?.departments} />
         </Select>
       </Field>
       <Field label="要求岗位（换岗即失效）" htmlFor={`${idPrefix}-position`}>
         <Select id={`${idPrefix}-position`} value={value.position} onChange={(e) => onChange({ ...value, position: e.target.value })} data-testid={`${idPrefix}-position`}>
           <option value="">不看岗位</option>
           {value.position && !POSITIONS.some((p) => p.key === value.position) && <option value={value.position}>{value.position}</option>}
-          {POSITIONS.map((p) => (
-            <option key={p.key} value={p.key}>
-              {p.title}
-            </option>
-          ))}
+          <Options of={POSITIONS} value={(p) => p.key} label={(p) => p.title} />
         </Select>
       </Field>
       <Field label="有效期从（含）" htmlFor={`${idPrefix}-from`}>
@@ -119,27 +111,15 @@ export function RolesPanel() {
       <div className="grid gap-2 sm:grid-cols-4">
         <Select value={role} onChange={(e) => setRole(e.target.value as GfRole | '')} data-testid="gf-role-role">
           <option value="">角色</option>
-          {meta.data?.roles.map((r) => (
-            <option key={r.role} value={r.role}>
-              {r.label}
-            </option>
-          ))}
+          <Options of={meta.data?.roles} value={(r) => r.role} label={(r) => r.label} />
         </Select>
         <Select value={staffId} onChange={(e) => setStaffId(e.target.value ? Number(e.target.value) : '')} data-testid="gf-role-staff">
           <option value="">员工</option>
-          {meta.data?.staff.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
+          <Options of={meta.data?.staff} />
         </Select>
         <Select value={entityId} onChange={(e) => setEntityId(e.target.value ? Number(e.target.value) : '')}>
           <option value="">所有经营主体</option>
-          {meta.data?.entities.map((e) => (
-            <option key={e.id} value={e.id}>
-              {e.name}
-            </option>
-          ))}
+          <Options of={meta.data?.entities} />
         </Select>
         <Button disabled={!role || !staffId || !scopeOk(scope)} loading={add.isPending} onClick={() => add.mutate()} data-testid="gf-role-add">
           加上
@@ -240,21 +220,13 @@ function EditDialog({ member, meta, onClose, onSaved }: { member: GfRoleMember; 
         <p className="text-[13px] text-ink-3">角色不能改；要换角色请撤销后新加。已经提交的单仍按提交时的审批人走。</p>
         <Field label="员工" htmlFor="gf-edit-staff">
           <Select id="gf-edit-staff" value={staffId} onChange={(e) => setStaffId(Number(e.target.value))} data-testid="gf-edit-staff">
-            {meta?.staff.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+            <Options of={meta?.staff} />
           </Select>
         </Field>
         <Field label="经营主体" htmlFor="gf-edit-entity">
           <Select id="gf-edit-entity" value={entityId} onChange={(e) => setEntityId(e.target.value ? Number(e.target.value) : '')}>
             <option value="">所有经营主体</option>
-            {meta?.entities.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name}
-              </option>
-            ))}
+            <Options of={meta?.entities} />
           </Select>
         </Field>
         <ScopeFields value={scope} onChange={setScope} meta={meta} idPrefix="gf-edit-scope" />
@@ -296,12 +268,9 @@ function RevokeDialog({ member, onClose, onSaved }: { member: GfRoleMember; onCl
           <Input id="gf-revoke-reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />
         </Field>
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="danger" loading={revoke.isPending} onClick={() => revoke.mutate()} data-testid="gf-revoke-confirm">
+          <DialogActions onCancel={onClose} variant="danger" loading={revoke.isPending} onClick={() => revoke.mutate()} data-testid="gf-revoke-confirm">
             撤销
-          </Button>
+          </DialogActions>
         </div>
       </div>
     </Dialog>

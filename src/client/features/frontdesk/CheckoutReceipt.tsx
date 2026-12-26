@@ -26,6 +26,7 @@ import type { CheckoutPrintLine, WalletBalance } from '@shared/print';
 import { formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Badge, Notice } from '../../components/ui';
+import { InvoiceMarkBadge } from '../sales-invoices/InvoiceMarkBadge';
 
 /** 结账单结的是餐饮桌台（S5 第二步）：反结账后恢复的是桌台，不是在店客人 */
 export const isTableCheckout = (d: Pick<CheckoutDetail, 'bills'>) => d.bills.some((b) => b.tableSessionId !== null);
@@ -138,6 +139,7 @@ export function CheckoutReceipt({ detail, showLines = true, footer }: { detail: 
           {formatDateTime(detail.createdAt)} · 收银 {detail.operatorName}
         </span>
         {detail.status === 'voided' && <Badge tone="clay">已反结账</Badge>}
+        <InvoiceMarkBadge mark={detail.invoice} detail />
         {detail.backfill && (
           <span data-testid="checkout-backfill">
             <Badge tone="lake">补录 · 纸质单 {detail.backfill.slipNo}</Badge>

@@ -9,13 +9,14 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { rechargeOutcome, type MemberGradeInfo, type MembershipRules } from '../src/shared/membership';
-import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { RoomQuote, StayDetail } from '../src/shared/rooms';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { previewStayCheckout, runNightAudit } from '../src/server/modules/rooms';
 import type { BenefitCatalog } from '../src/shared/benefits';
 import type { CheckoutPreview } from '../src/shared/checkout';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode } from './helpers';
+import { enterWithBill, seqTag } from './desk-kit';
+import { roomKit } from './room-kit';
 
 let ctx: TestContext;
 let typeId = 0;
@@ -24,7 +25,6 @@ let tagNo = 0;
 let phoneNo = 0;
 const yuan = (n: number) => Math.round(n * 100);
 
-const errCode = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
 const member = async (name: string, paidYuan: number) => {
   phoneNo += 1;
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/members', { name, phone: `1995555${String(phoneNo).padStart(4, '0')}` });
@@ -46,15 +46,7 @@ const member = async (name: string, paidYuan: number) => {
   expect(c.status, JSON.stringify(c.body)).toBe(200);
   return id;
 };
-const enter = async (memberId: number | null = null) => {
-  tagNo += 1;
-  const tagCode = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male', memberId }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { visitId, billId: Number(v!.billId), tagCode };
-};
+const enter = (memberId: number | null = null) => enterWithBill(ctx, seqTag('K', ++tagNo), { memberId });
 const quote = async (roomNo: string, tag = '') => (await api(ctx.app, ctx.clerk, 'GET', `/api/rooms/quote?roomId=${room[roomNo]}&tag=${tag}`)).body as RoomQuote;
 const checkin = (roomNo: string, tagCode: string, expectedRate: number, stay?: 'clock' | 'night') =>
   api(ctx.app, ctx.clerk, 'POST', '/api/rooms/checkin', { clientKey: randomUUID(), roomId: room[roomNo], expectedRate, tagCode, guests: 1, ...(stay ? { stay } : {}) });
@@ -72,11 +64,7 @@ const age = (stayId: number, minutes: number) =>
     await tx`UPDATE room_stays SET checked_in_at = checked_in_at - make_interval(mins => ${minutes}) WHERE id = ${stayId}`;
     await tx`ALTER TABLE room_stays ENABLE TRIGGER USER`;
   });
-const roomRules = async (patch: Record<string, unknown>) => {
-  const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as RoomCenterRules;
-  const r = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...cur, ...patch });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
+const { roomRules } = roomKit(() => ctx);
 const pay = async (visitId: number) => {
   const p = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {

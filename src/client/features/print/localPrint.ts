@@ -5,6 +5,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { parseLabelPaper, type LabelPaper } from '@shared/label-paper';
+import { readLocal, writeLocal } from '../../lib/localValue';
 
 const TOUCHILL_KEY = 'yuzu.print.touchill';
 const LABEL_PAPER_KEY = 'yuzu.print.labelPaper';
@@ -23,24 +24,8 @@ export interface LocalPrintSettings {
   hideRoomPrice: boolean;
 }
 
-const read = (key: string) => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-};
-const write = (key: string, value: string | null) => {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch {
-    /* 存不了就只在这次打开时有效 */
-  }
-};
-
 function readPaper(): LabelPaper | null {
-  const raw = read(LABEL_PAPER_KEY);
+  const raw = readLocal(LABEL_PAPER_KEY);
   if (!raw) return null;
   try {
     return parseLabelPaper(JSON.parse(raw));
@@ -50,10 +35,10 @@ function readPaper(): LabelPaper | null {
 }
 
 const load = (): LocalPrintSettings => ({
-  touchill: read(TOUCHILL_KEY) === '1',
+  touchill: readLocal(TOUCHILL_KEY) === '1',
   labelPaper: readPaper(),
-  assetLayout: read(ASSET_LAYOUT_KEY) === 'label' ? 'label' : 'a4',
-  hideRoomPrice: read(HIDE_ROOM_PRICE_KEY) === '1',
+  assetLayout: readLocal(ASSET_LAYOUT_KEY) === 'label' ? 'label' : 'a4',
+  hideRoomPrice: readLocal(HIDE_ROOM_PRICE_KEY) === '1',
 });
 
 let state: LocalPrintSettings = typeof window === 'undefined' ? { touchill: false, labelPaper: null, assetLayout: 'a4', hideRoomPrice: false } : load();
@@ -77,23 +62,23 @@ if (typeof window !== 'undefined') {
 
 export const localPrintActions = {
   setTouchill(touchill: boolean) {
-    write(TOUCHILL_KEY, touchill ? '1' : null);
+    writeLocal(TOUCHILL_KEY, touchill ? '1' : null);
     state = { ...state, touchill };
     emit();
   },
   setLabelPaper(paper: LabelPaper | null) {
     const p = paper ? parseLabelPaper(paper) : null;
-    write(LABEL_PAPER_KEY, p ? JSON.stringify(p) : null);
+    writeLocal(LABEL_PAPER_KEY, p ? JSON.stringify(p) : null);
     state = { ...state, labelPaper: p };
     emit();
   },
   setAssetLayout(layout: AssetLabelLayout) {
-    write(ASSET_LAYOUT_KEY, layout === 'label' ? 'label' : null);
+    writeLocal(ASSET_LAYOUT_KEY, layout === 'label' ? 'label' : null);
     state = { ...state, assetLayout: layout };
     emit();
   },
   setHideRoomPrice(hideRoomPrice: boolean) {
-    write(HIDE_ROOM_PRICE_KEY, hideRoomPrice ? '1' : null);
+    writeLocal(HIDE_ROOM_PRICE_KEY, hideRoomPrice ? '1' : null);
     state = { ...state, hideRoomPrice };
     emit();
   },

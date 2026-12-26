@@ -1,7 +1,7 @@
 // 数据看板（v0.6.0）：经营总览（任选时段、环比）、会员总览、今日值班数据。只读汇总，口径与日结一致。
 
 import { clockKindLabel } from '@shared/technicians';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
 import { shiftDate } from '@shared/labels';
@@ -15,6 +15,7 @@ import {
   sharePercent,
   SKU_ROOT_MIXED,
   type DepartmentItem,
+  type DepartmentItemTable,
   type DepartmentRevenue,
   type DutyExtras,
   type ExecutiveReport,
@@ -306,70 +307,59 @@ const productRootsOf = (db: Db) => db<{ prefix: string; name: string }[]>`SELECT
 
 const csvYuan = (c: number) => `${c < 0 ? '-' : ''}${Math.trunc(Math.abs(c) / 100)}.${String(Math.abs(c) % 100).padStart(2, '0')}`;
 
+type ItemAmounts = DepartmentItemTable['total'];
+
 /**
- * 部门项目明细的 CSV（8.0.15，docs/ORDERS_V8015.md 第 3 节）：一行一个项目，每个部门后面一行小计，最后一行合计；
- * 再下面两行是对照用的应收与净营业额（与经营总览上面的数同一次查询），合计行与它们应当一分不差。
+ * 项目明细的两种 CSV 共用：一行一个项目，每一组后面一行小计，最后一行合计；再下面两行是对照用的应收与净营业额
+ * （与经营总览上面的数同一次查询），合计行与它们应当一分不差。heads 是前面几列文字（最后一列是项目）
  */
-export async function departmentItemsCsv(db: Db, from: string, to: string, c: Clock): Promise<{ csv: string; rows: number }> {
-  const table = departmentItemTable(await itemLines(db, from, to));
+async function itemsCsv<I extends ItemAmounts & { share: number | null }>(
+  db: Db,
+  period: { from: string; to: string; c: Clock },
+  o: { heads: string[]; shareLabel: string; groups: { name: string; group: ItemAmounts; items: I[] }[]; total: ItemAmounts; textOf: (groupName: string, i: I) => string[] },
+): Promise<{ csv: string; rows: number }> {
+  const { from, to, c } = period;
   const kpis = await periodKpis(db, from, to, c);
-  const line = (category: string, name: string, x: { quantity: number; amount: number; discount: number; refund: number; net: number }, share: string) => [
-    category,
-    name,
-    x.quantity,
-    csvYuan(x.amount),
-    share,
-    csvYuan(x.discount),
-    csvYuan(x.refund),
-    csvYuan(x.net),
-  ];
-  const rows: (string | number)[][] = [['部门', '项目', '销售数量', '销售金额（应收，元）', '占该部门金额比', '优惠（元）', '退款（元）', '净额（元）']];
-  let count = 0;
-  for (const g of table.groups) {
-    for (const i of g.items) {
-      rows.push(line(g.category, i.name, i, sharePercent(i.share)));
-      count += 1;
-    }
-    rows.push(line(g.category, '小计', g, sharePercent(g.amount > 0 ? 1 : null)));
+  const blanks = o.heads.slice(1).map(() => '');
+  const line = (text: string[], x: ItemAmounts, share: string) => [...text, x.quantity, csvYuan(x.amount), share, csvYuan(x.discount), csvYuan(x.refund), csvYuan(x.net)];
+  const rows: (string | number)[][] = [[...o.heads, '销售数量', '销售金额（应收，元）', o.shareLabel, '优惠（元）', '退款（元）', '净额（元）']];
+  for (const g of o.groups) {
+    for (const i of g.items) rows.push(line(o.textOf(g.name, i), i, sharePercent(i.share)));
+    rows.push(line([g.name, ...blanks.slice(1), '小计'], g.group, sharePercent(g.group.amount > 0 ? 1 : null)));
   }
-  rows.push(line('合计', '', table.total, ''));
-  rows.push([`对照：应收（${from} 至 ${to}）`, '', '', csvYuan(kpis.receivable), '', '', '', '']);
-  rows.push([`对照：净营业额（${from} 至 ${to}）`, '', '', '', '', '', '', csvYuan(kpis.net)]);
-  return { csv: toCsv(rows), rows: count };
+  rows.push(line(['合计', ...blanks], o.total, ''));
+  rows.push([`对照：应收（${from} 至 ${to}）`, ...blanks, '', csvYuan(kpis.receivable), '', '', '', '']);
+  rows.push([`对照：净营业额（${from} 至 ${to}）`, ...blanks, '', '', '', '', '', csvYuan(kpis.net)]);
+  return { csv: toCsv(rows), rows: o.groups.reduce((n, g) => n + g.items.length, 0) };
+}
+
+/** 部门项目明细的 CSV（8.0.15，docs/ORDERS_V8015.md 第 3 节）：按部门分组 */
+export async function departmentItemsCsv(db: Db, from: string, to: string, c: Clock): Promise<{ csv: string; rows: number }> {
+  const { groups, total } = departmentItemTable(await itemLines(db, from, to));
+  return itemsCsv(
+    db,
+    { from, to, c },
+    { heads: ['部门', '项目'], shareLabel: '占该部门金额比', groups: groups.map((g) => ({ name: g.category, group: g, items: g.items })), total, textOf: (name, i) => [name, i.name] },
+  );
 }
 
 /**
  * 按商品类目的 CSV（店主 2026-12-11，docs/PRODUCT_LIBRARY.md 第 12 节）：部门项目明细按商品库的一级类目重新分组，
- * 一行一个项目（带 SKU 编码），每个一级后面一行小计，最后一行合计与两行对照——与部门项目明细同一份数，合计一分不差
+ * 每个项目带 SKU 编码与部门——与部门项目明细同一份数，合计一分不差
  */
 export async function productRootsCsv(db: Db, from: string, to: string, c: Clock): Promise<{ csv: string; rows: number }> {
-  const table = productRootTable(withSkus(await itemLines(db, from, to), await itemSkus(db, from, to)), await productRootsOf(db));
-  const kpis = await periodKpis(db, from, to, c);
-  const line = (root: string, code: string, category: string, name: string, x: { quantity: number; amount: number; discount: number; refund: number; net: number }, share: string) => [
-    root,
-    code,
-    category,
-    name,
-    x.quantity,
-    csvYuan(x.amount),
-    share,
-    csvYuan(x.discount),
-    csvYuan(x.refund),
-    csvYuan(x.net),
-  ];
-  const rows: (string | number)[][] = [['商品类目（一级）', 'SKU 编码', '部门', '项目', '销售数量', '销售金额（应收，元）', '占该类目金额比', '优惠（元）', '退款（元）', '净额（元）']];
-  let count = 0;
-  for (const g of table.groups) {
-    for (const i of g.items) {
-      rows.push(line(g.name, (i.skuCodes ?? []).join('、'), i.category, i.name, i, sharePercent(i.share)));
-      count += 1;
-    }
-    rows.push(line(g.name, '', '', '小计', g, sharePercent(g.amount > 0 ? 1 : null)));
-  }
-  rows.push(line('合计', '', '', '', table.total, ''));
-  rows.push([`对照：应收（${from} 至 ${to}）`, '', '', '', '', csvYuan(kpis.receivable), '', '', '', '']);
-  rows.push([`对照：净营业额（${from} 至 ${to}）`, '', '', '', '', '', '', '', '', csvYuan(kpis.net)]);
-  return { csv: toCsv(rows), rows: count };
+  const { groups, total } = productRootTable(withSkus(await itemLines(db, from, to), await itemSkus(db, from, to)), await productRootsOf(db));
+  return itemsCsv(
+    db,
+    { from, to, c },
+    {
+      heads: ['商品类目（一级）', 'SKU 编码', '部门', '项目'],
+      shareLabel: '占该类目金额比',
+      groups: groups.map((g) => ({ name: g.name, group: g, items: g.items })),
+      total,
+      textOf: (name, i) => [name, (i.skuCodes ?? []).join('、'), i.category, i.name],
+    },
+  );
 }
 
 const MEMBER_BRIEF = (db: Db) => db`
@@ -557,147 +547,121 @@ export async function reportClock(deps: Deps): Promise<{ c: Clock; today: string
   return { c, today: businessDateOf(new Date(), c.tz, c.startHour) };
 }
 
-const realDate = (d: string) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
-
 /** 任选时段的查询参数：日期真实存在、开始不晚于结束、结束不晚于今天的营业日、不超过 MAX_REPORT_DAYS 天 */
 export function reportPeriod(q: unknown, today: string) {
   const { from, to } = parse(PeriodQuery, q);
-  if (!realDate(from) || !realDate(to)) throw badRequest('日期不正确');
   if (from > to) throw badRequest('开始日期不能晚于结束日期');
   if (to > today) throw badRequest('结束日期不能晚于今天的营业日');
   if (daysBetween(from, to) > MAX_REPORT_DAYS) throw badRequest(`一次最多看 ${MAX_REPORT_DAYS} 天`);
   return { from, to };
 }
 
+type CommissionedLine = Awaited<ReturnType<typeof withCommission>>[number];
+
+/** 提成明细（CSV、Excel）共用的列：从营业日到实际分钟；技师的工号两份表叫法不同 */
+const commissionHeads = (techNo: string) => `营业日 结账单号 计入 手牌 ${techNo} 技师 项目 钟数 上钟方式 金额（元） 基本提成（元） 点钟奖励（元） 提成合计（元） 提成规则 实际分钟`.split(' ');
+
+/** 提成明细的一行：cells 对着 commissionHeads，后面的计算式、扩钟确认单给（Excel 在它们前面多一列补录时长）；yuan 是金额的写法 */
+function commissionCells<M extends string | number>(l: CommissionedLine, techs: Awaited<ReturnType<typeof loadTechnicians>>, yuan: (cents: number) => M) {
+  const t = techs.get(l.technicianId)!;
+  return {
+    cells: [
+      l.businessDate,
+      l.checkoutNo,
+      l.sign > 0 ? '结账' : '反结账冲回',
+      l.tagCode,
+      t.techNo,
+      t.name,
+      l.name,
+      l.sign * l.quantity,
+      clockKindLabel(l.callType, l.extension),
+      yuan(l.sign * l.amount),
+      yuan(l.base),
+      yuan(l.bonus),
+      yuan(l.base + l.bonus),
+      l.versionId ? `第 ${l.versionId} 版` : '默认',
+      // 12.08：按分钟的实际分钟、计算式（金额取正数写），扩钟的确认状态
+      l.minutes === null ? '' : l.sign * l.minutes,
+    ],
+    formula: l.formula,
+    confirmed: l.call ? (l.call.status === 'confirmed' ? `已确认（${l.call.reviewedBy ?? ''}）` : '待确认') : '',
+  };
+}
+
 export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) {
-  const clockAndToday = () => reportClock(deps);
-  const period = reportPeriod;
+  /** 按任选的时段取一份报表：合并看几家店时一起算，都在同一个快照里读 */
+  const report = async <T>(req: FastifyRequest, read: (tx: Db, from: string, to: string, c: Clock) => Promise<T>) => {
+    const { c, today } = await reportClock(deps);
+    const { from, to } = reportPeriod(req.query, today);
+    return { from, to, data: await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => read(tx, from, to, c))) };
+  };
+  /** 项目明细的导出：记审计 */
+  const itemsExport = (path: string, targetType: string, name: string, read: typeof departmentItemsCsv) =>
+    app.get(path, { preHandler: guard('report.executive') }, async (req, reply) => {
+      const { from, to, data } = await report(req, read);
+      await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType, targetId: `${from}~${to}`, detail: { from, to, rows: data.rows }, ip: req.ip });
+      return csvReply(reply, `${name}_${from}_${to}.csv`, data.csv);
+    });
 
-  app.get('/api/reports/executive', { preHandler: guard('report.executive') }, async (req) => {
-    const { c, today } = await clockAndToday();
-    const { from, to } = period(req.query, today);
-    return withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => executiveReport(tx, from, to, c)));
-  });
+  app.get('/api/reports/executive', { preHandler: guard('report.executive') }, async (req) => (await report(req, executiveReport)).data);
 
-  // 部门项目明细的导出（8.0.15）：时段与权限同经营总览，记审计
-  app.get('/api/reports/executive/items.csv', { preHandler: guard('report.executive') }, async (req, reply) => {
-    const { c, today } = await clockAndToday();
-    const { from, to } = period(req.query, today);
-    const { csv, rows } = await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => departmentItemsCsv(tx, from, to, c)));
-    await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'executive_items', targetId: `${from}~${to}`, detail: { from, to, rows }, ip: req.ip });
-    return csvReply(reply, `部门项目明细_${from}_${to}.csv`, csv);
-  });
+  // 部门项目明细（8.0.15）、按商品类目（店主 2026-12-11）的导出：时段与权限同经营总览
+  itemsExport('/api/reports/executive/items.csv', 'executive_items', '部门项目明细', departmentItemsCsv);
+  itemsExport('/api/reports/executive/skus.csv', 'executive_skus', '商品类目汇总', productRootsCsv);
 
-  // 按商品类目的导出（店主 2026-12-11）：时段与权限同经营总览，记审计
-  app.get('/api/reports/executive/skus.csv', { preHandler: guard('report.executive') }, async (req, reply) => {
-    const { c, today } = await clockAndToday();
-    const { from, to } = period(req.query, today);
-    const { csv, rows } = await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => productRootsCsv(tx, from, to, c)));
-    await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'executive_skus', targetId: `${from}~${to}`, detail: { from, to, rows }, ip: req.ip });
-    return csvReply(reply, `商品类目汇总_${from}_${to}.csv`, csv);
-  });
-
-  app.get('/api/reports/members', { preHandler: guard('report.members') }, async (req) => {
-    const { c, today } = await clockAndToday();
-    const { from, to } = period(req.query, today);
-    return withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => membersReport(tx, from, to, c)));
-  });
+  app.get('/api/reports/members', { preHandler: guard('report.members') }, async (req) => (await report(req, membersReport)).data);
 
   // 客房（S7）：经营总览的岗位看
-  app.get('/api/reports/rooms', { preHandler: guard('report.executive') }, async (req) => {
-    const { today } = await clockAndToday();
-    const { from, to } = period(req.query, today);
-    return withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => roomsReport(tx, from, to)));
-  });
+  app.get('/api/reports/rooms', { preHandler: guard('report.executive') }, async (req) => (await report(req, roomsReport)).data);
 
   app.get('/api/reports/technicians', { preHandler: guard('report.technicians') }, async (req) => {
-    const { today } = await clockAndToday();
-    const { from, to } = period(req.query, today);
-    const report = await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => technicianReport(tx, from, to)));
-    return can(req.actor, 'report.commission') ? report : withoutCommission(report);
+    const { data } = await report(req, technicianReport);
+    return can(req.actor, 'report.commission') ? data : withoutCommission(data);
   });
 
   // 提成明细（发工资核对用）：每条技师明细的结账单、手牌、项目、钟数、点钟 / 轮钟、金额与提成，按结账时刻的规则版本
   app.get('/api/reports/technicians/commission.csv', { preHandler: guard('report.commission') }, async (req, reply) => {
-    const { today } = await clockAndToday();
-    const { from, to } = period(req.query, today);
-    const { lines, techs } = await withReportScope(deps.sql, req, () =>
-      readSnapshot(deps.sql, async (tx) => ({
-        lines: await withCommission(tx, await settledTechnicianLines(tx, from, to)),
-        techs: await loadTechnicians(tx),
-      })),
-    );
-    const yuan = csvYuan;
+    const {
+      from,
+      to,
+      data: { lines, techs },
+    } = await report(req, async (tx, from, to) => ({
+      lines: await withCommission(tx, await settledTechnicianLines(tx, from, to)),
+      techs: await loadTechnicians(tx),
+    }));
     await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'technician_commission', targetId: `${from}~${to}`, ip: req.ip });
     attachment(reply, `技师提成明细_${from}_${to}.csv`, CSV_TYPE);
     return toCsv([
-      [
-        '营业日',
-        '结账单号',
-        '计入',
-        '手牌',
-        '工号',
-        '技师',
-        '项目',
-        '钟数',
-        '上钟方式',
-        '金额（元）',
-        '基本提成（元）',
-        '点钟奖励（元）',
-        '提成合计（元）',
-        '提成规则',
-        '实际分钟',
-        '计算式',
-        '扩钟确认',
-      ],
+      [...commissionHeads('工号'), '计算式', '扩钟确认'],
       ...lines.map((l) => {
-        const t = techs.get(l.technicianId)!;
-        return [
-          l.businessDate,
-          l.checkoutNo,
-          l.sign > 0 ? '结账' : '反结账冲回',
-          l.tagCode,
-          t.techNo,
-          t.name,
-          l.name,
-          l.sign * l.quantity,
-          clockKindLabel(l.callType, l.extension),
-          yuan(l.sign * l.amount),
-          yuan(l.base),
-          yuan(l.bonus),
-          yuan(l.base + l.bonus),
-          l.versionId ? `第 ${l.versionId} 版` : '默认',
-          // 12.08：按分钟的实际分钟、计算式（金额取正数写），扩钟的确认状态
-          l.minutes === null ? '' : l.sign * l.minutes,
-          l.formula,
-          l.call ? (l.call.status === 'confirmed' ? `已确认（${l.call.reviewedBy ?? ''}）` : '待确认') : '',
-        ];
+        const { cells, formula, confirmed } = commissionCells(l, techs, csvYuan);
+        return [...cells, formula, confirmed];
       }),
     ]);
   });
 
   // 标准 Excel 提成明细导出（店主 2026-12-22 技师 0→1 断点 4）：带 OA 工号 emp_no 与员工编号 staff_id，纯明细行方便直接对接发薪
   app.get('/api/reports/technicians/commission.xlsx', { preHandler: guard('report.commission') }, async (req, reply) => {
-    const { today } = await clockAndToday();
-    const { from, to } = period(req.query, today);
-    const { lines, techs, staffByTech } = await withReportScope(deps.sql, req, () =>
-      readSnapshot(deps.sql, async (tx) => {
-        const settled = await withCommission(tx, await settledTechnicianLines(tx, from, to));
-        const allTechs = await loadTechnicians(tx);
-        const ids = [...new Set(settled.map((l) => Number(l.technicianId)))];
-        const links = ids.length
-          ? await tx<{ id: number; staffId: number | null; empNo: string | null }[]>`
-              SELECT t.id::int AS id, t.staff_id::int AS staff_id, p.emp_no
-              FROM technicians t LEFT JOIN staff_profiles p ON p.staff_id = t.staff_id
-              WHERE t.id IN ${tx(ids)}`
-          : [];
-        return {
-          lines: settled,
-          techs: allTechs,
-          staffByTech: new Map(links.map((x) => [x.id, { staffId: x.staffId, empNo: x.empNo }])),
-        };
-      }),
-    );
+    const {
+      from,
+      to,
+      data: { lines, techs, staffByTech },
+    } = await report(req, async (tx, from, to) => {
+      const settled = await withCommission(tx, await settledTechnicianLines(tx, from, to));
+      const allTechs = await loadTechnicians(tx);
+      const ids = [...new Set(settled.map((l) => Number(l.technicianId)))];
+      const links = ids.length
+        ? await tx<{ id: number; staffId: number | null; empNo: string | null }[]>`
+            SELECT t.id::int AS id, t.staff_id::int AS staff_id, p.emp_no
+            FROM technicians t LEFT JOIN staff_profiles p ON p.staff_id = t.staff_id
+            WHERE t.id IN ${tx(ids)}`
+        : [];
+      return {
+        lines: settled,
+        techs: allTechs,
+        staffByTech: new Map(links.map((x) => [x.id, { staffId: x.staffId, empNo: x.empNo }])),
+      };
+    });
     await writeAudit(deps.sql, {
       staffId: req.actor.id,
       action: 'export',
@@ -706,28 +670,7 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
       detail: { from, to, rows: lines.length, format: 'xlsx' },
       ip: req.ip,
     });
-    const headers = [
-      'OA工号',
-      '员工编号',
-      '营业日',
-      '结账单号',
-      '计入',
-      '手牌',
-      '技师工号',
-      '技师',
-      '项目',
-      '钟数',
-      '上钟方式',
-      '金额（元）',
-      '基本提成（元）',
-      '点钟奖励（元）',
-      '提成合计（元）',
-      '提成规则',
-      '实际分钟',
-      '补录时长',
-      '计算式',
-      '扩钟确认',
-    ];
+    const headers = ['OA工号', '员工编号', ...commissionHeads('技师工号'), '补录时长', '计算式', '扩钟确认'];
     const yuanNum = (c: number) => Number((c / 100).toFixed(2));
     const sheet: WbSheet = {
       name: '技师提成明细',
@@ -737,32 +680,9 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
       rows: [
         { height: 24, cells: headers.map((h, i) => ({ v: h, style: i < 2 ? ('required' as const) : ('optional' as const) })) },
         ...lines.map((l) => {
-          const t = techs.get(l.technicianId)!;
           const link = staffByTech.get(Number(l.technicianId));
-          return {
-            cells: [
-              link?.empNo ?? '',
-              link?.staffId ?? '',
-              l.businessDate,
-              l.checkoutNo,
-              l.sign > 0 ? '结账' : '反结账冲回',
-              l.tagCode,
-              t.techNo,
-              t.name,
-              l.name,
-              l.sign * l.quantity,
-              clockKindLabel(l.callType, l.extension),
-              yuanNum(l.sign * l.amount),
-              yuanNum(l.base),
-              yuanNum(l.bonus),
-              yuanNum(l.base + l.bonus),
-              l.versionId ? `第 ${l.versionId} 版` : '默认',
-              l.minutes === null ? '' : l.sign * l.minutes,
-              l.adjustedMinutes ?? '',
-              l.formula,
-              l.call ? (l.call.status === 'confirmed' ? `已确认（${l.call.reviewedBy ?? ''}）` : '待确认') : '',
-            ],
-          };
+          const { cells, formula, confirmed } = commissionCells(l, techs, yuanNum);
+          return { cells: [link?.empNo ?? '', link?.staffId ?? '', ...cells, l.adjustedMinutes ?? '', formula, confirmed] };
         }),
       ],
     };
@@ -771,7 +691,7 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
   });
 
   app.get('/api/reports/duty', { preHandler: guard('ledger.readToday') }, async (req) => {
-    const { c, today } = await clockAndToday();
+    const { c, today } = await reportClock(deps);
     // 在店客人（姓名、手牌、入场时间、未结金额）属于「查看在店手牌」：没有这项权限的岗位（例如客户经理）看不到
     return withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => dutyExtras(tx, today, c, { inStore: can(req.actor, 'frontdesk.read') })));
   });

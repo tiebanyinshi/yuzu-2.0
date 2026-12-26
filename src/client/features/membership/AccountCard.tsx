@@ -6,13 +6,13 @@
 //   · 退过的储值（退储值单）列在下面。停用 / 启用、合并在同一张卡片上（见 MemberStatusActions）。
 
 import { invalidateRevenue } from '../../lib/revenue';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { HandCoins, ShieldCheck } from 'lucide-react';
-import type { RefundShiftOptions } from '@shared/checkout';
 import type { Granted, MemberRefundGrantRequest } from '@shared/grants';
-import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from '@shared/labels';
-import { onlineRoutable, REFUND_SOURCE_LABELS, refundRefRequired, type MemberRefundDetail, type MemberRefundPlan, type RefundPlanLine, type RefundRoute } from '@shared/member-refunds';
+import { PAYMENT_METHOD_LABELS } from '@shared/labels';
+import type { MemberRefundDetail, MemberRefundPlan } from '@shared/member-refunds';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import type { MemberDetail } from '@shared/types';
 import { api, errorMessage, UncertainError } from '../../lib/api';
@@ -25,10 +25,13 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, MoneyInput, Notice, PendingBadge, SectionTitle, Skeleton, Textarea } from '../../components/ui';
 import type { MemberAccountHistory } from '@shared/member-admin';
 import { formatPhone } from '@shared/labels';
+import { PrintButton } from '../print/PrintButton';
+import { LotRefundDialog, lotRefundUrl, useLotRefundEnabled } from './LotRefundDialog';
 import { MemberStatusActions, mergeUrl, statusUrl } from './MemberStatusActions';
+import { RefundDrawerField, RefundLineList, useRefundLines } from './RefundLines';
 
 const refundUrl = (memberId: number) => `/api/members/${memberId}/refunds`;
 export const accountKeys = {
@@ -41,11 +44,14 @@ export function AccountCard({ member }: { member: MemberDetail }) {
   const can = useCan();
   const qc = useQueryClient();
   const canRefund = can('member.refund');
+  const session = useSession();
+  const lotRules = !!session.rules.walletLotsFrom && session.rules.walletLotsFrom <= session.today;
   const refunds = useQuery({ queryKey: accountKeys.refunds(member.id), queryFn: () => api.get<MemberRefundDetail[]>(`/api/members/${member.id}/refunds`) });
   const history = useQuery({ queryKey: accountKeys.history(member.id), queryFn: () => api.get<MemberAccountHistory>(`/api/members/${member.id}/account-history`) });
-  const ofMember = (op: ErpPendingOp) => op.url === refundUrl(member.id);
+  const ofMember = (op: ErpPendingOp) => op.url === refundUrl(member.id) || op.url === lotRefundUrl(member.id);
   const ofAccount = (op: ErpPendingOp) => op.url === statusUrl(member.id) || op.url === mergeUrl(member.id);
-  const pending = useErpPending(['member_refund']).filter(ofMember);
+  const ofRequest = (op: ErpPendingOp) => op.url === `/api/members/${member.id}/refund-requests`;
+  const pending = [...useErpPending(['member_refund']).filter(ofMember), ...useErpPending(['refund_request']).filter(ofRequest)];
   const [open, setOpen] = useState(false);
   const refresh = () =>
     Promise.all([
@@ -93,6 +99,14 @@ export function AccountCard({ member }: { member: MemberDetail }) {
         </span>
       </SectionTitle>
       {canRefund && <ErpPendingPanel types={['member_refund']} filter={ofMember} className="mt-3 space-y-2" onFound={() => void refresh()} />}
+      {canRefund && <ErpPendingPanel types={['refund_request']} filter={ofRequest} className="mt-3 space-y-2" onFound={() => void refresh()} />}
+      {canRefund && lotRules && (
+        <p className="mt-3 text-[13px]">
+          <Link to="/crm/refund-requests" className="font-semibold text-pine underline-offset-2 hover:underline" data-testid="member-refund-requests">
+            看退储值申请
+          </Link>
+        </p>
+      )}
       <ErpPendingPanel types={['member_status', 'member_merge']} filter={ofAccount} className="mt-3 space-y-2" onFound={() => void refresh()} />
       {merged && (
         <Notice tone="warning" className="mt-3" title={`已合并到 ${merged.name}（${merged.memberNo}）`} data-testid="member-merged-into">
@@ -118,7 +132,17 @@ export function AccountCard({ member }: { member: MemberDetail }) {
                     扣回赠金 <Money cents={r.bonus} />
                   </span>
                 )}
+                {r.converted > 0 && (
+                  <span className="text-ink-3">
+                    转收入 <Money cents={r.converted} />
+                  </span>
+                )}
                 {r.grade && <Badge tone="ember">{`${r.grade.from} → ${r.grade.to}`}</Badge>}
+                <span className="ml-auto">
+                  <PrintButton path={`/print/member-refund/${r.id}`} size="sm" testId={`member-refund-print-${r.refundNo}`}>
+                    打印
+                  </PrintButton>
+                </span>
               </div>
               <p className="mt-0.5 text-[12.5px] text-ink-3">
                 {r.lines.map((l) => `${PAYMENT_METHOD_LABELS[l.method]} ${formatYuan(l.amount)}${l.ref ? `（${l.ref}）` : l.route === 'mp_auto' ? '（门店系统原路退回）' : ''}`).join('、')} ·{' '}
@@ -129,7 +153,7 @@ export function AccountCard({ member }: { member: MemberDetail }) {
         </ul>
       )}
       {history.data && <AccountHistory h={history.data} />}
-      {open && <RefundDialog member={member} onClose={() => setOpen(false)} onDone={() => void refresh()} />}
+      {open && <RefundEntry member={member} onClose={() => setOpen(false)} onDone={() => void refresh()} />}
     </Card>
   );
 }
@@ -170,13 +194,16 @@ function AccountHistory({ h }: { h: MemberAccountHistory }) {
   );
 }
 
-/** 每一行的退款方式与退款单号（充值的方式固定是原收款方式；期初、合并转入的员工选）；线上充值的那一行还可以交给门店系统原路退回 */
-interface LineDraft {
-  method: PaymentMethod;
-  ref: string;
-  route: RefundRoute;
+/** 新的退款规则启用了用新弹窗，没启用照旧（docs/WALLET_LOTS.md） */
+function RefundEntry(props: { member: MemberDetail; onClose: () => void; onDone: () => void }) {
+  const q = useLotRefundEnabled(props.member.id);
+  if (q.data) return q.data.enabled ? <LotRefundDialog {...props} /> : <RefundDialog {...props} />;
+  return (
+    <Dialog open onClose={props.onClose} title={`${props.member.name}：退储值`}>
+      {q.error ? <Notice tone="error" title={errorMessage(q.error)} /> : <Skeleton className="h-24" />}
+    </Dialog>
+  );
 }
-const lineKey = (l: RefundPlanLine) => `${l.source}:${l.id}`;
 
 function RefundDialog({ member, onClose, onDone }: { member: MemberDetail; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
@@ -184,9 +211,7 @@ function RefundDialog({ member, onClose, onDone }: { member: MemberDetail; onClo
   const qc = useQueryClient();
   const [amountText, setAmountText] = useState(centsToInput(member.principalBalance));
   const [amount, setAmount] = useState<number | null>(member.principalBalance);
-  const [drafts, setDrafts] = useState<Record<string, LineDraft>>({});
   const [reason, setReason] = useState('');
-  const [drawer, setDrawer] = useState<number | null>(null);
   const [key, setKey] = useState(uuid);
   const [grant, setGrant] = useState<Granted<MemberRefundGrantRequest> | null>(null);
   const [authorizing, setAuthorizing] = useState(false);
@@ -206,10 +231,6 @@ function RefundDialog({ member, onClose, onDone }: { member: MemberDetail; onClo
     queryFn: () => api.get<MemberRefundPlan>(`/api/members/${member.id}/refund-plan${amount ? `?amount=${amount}` : ''}`),
     enabled: amount !== null && amount > 0,
   });
-  const drawers = useQuery({ queryKey: ['member-refund-drawers'], queryFn: () => api.get<RefundShiftOptions>(`/api/members/${member.id}/refund-drawers`) });
-  useEffect(() => {
-    if (drawer === null && drawers.data?.suggested) setDrawer(drawers.data.suggested);
-  }, [drawers.data, drawer]);
   const p = plan.data;
   // 8.1.38：本店能退的比默认的全部本金少（有在别的店充的）——第一次核对后把金额改成本店能退的
   const [fitted, setFitted] = useState(false);
@@ -220,25 +241,9 @@ function RefundDialog({ member, onClose, onDone }: { member: MemberDetail; onClo
   }, [p, fitted, amount, member.principalBalance]);
   // 金额、分配变了：授权作废（授权绑定金额）
   useEffect(() => setGrant(null), [p?.amount, member.id]);
-  // 线上充值的那一行：原路退回开着时默认交给门店系统；没开（或刚关掉）的一律员工退、填退款单号
-  const autoOk = (l: RefundPlanLine) => !!p?.onlineRoute && onlineRoutable(l);
-  const lines = useMemo(
-    () =>
-      (p?.lines ?? []).map((l) => {
-        const d = drafts[lineKey(l)] ?? { method: l.method ?? 'cash', ref: '', route: autoOk(l) ? ('mp_auto' as const) : ('manual' as const) };
-        return { ...l, draft: { ...d, route: autoOk(l) ? d.route : ('manual' as const) } };
-      }),
-    [p?.lines, p?.onlineRoute, drafts],
-  );
-  const hasCash = lines.some((l) => l.draft.method === 'cash');
-  const missingRef = lines.find((l) => l.draft.route === 'manual' && refundRefRequired(l.draft.method) && l.draft.ref.trim().length < 2);
+  const fill = useRefundLines(member.id, p?.lines, p?.onlineRoute ?? false);
   const overBalance = amount !== null && amount > member.principalBalance;
-  const ready = !!p && !p.blocked && p.amount > 0 && !overBalance && !missingRef && reason.trim().length >= 2 && (!hasCash || drawer !== null);
-  const setDraft = (l: RefundPlanLine, patch: Partial<LineDraft>) =>
-    setDrafts((d) => ({
-      ...d,
-      [lineKey(l)]: { ...(d[lineKey(l)] ?? { method: l.method ?? 'cash', ref: '', route: autoOk(l) ? 'mp_auto' : 'manual' }), ...patch },
-    }));
+  const ready = !!p && !p.blocked && p.amount > 0 && !overBalance && fill.ready && reason.trim().length >= 2;
 
   const submit = async (g: Granted<MemberRefundGrantRequest>) => {
     if (!p) return;
@@ -253,16 +258,8 @@ function RefundDialog({ member, onClose, onDone }: { member: MemberDetail; onClo
           clientKey: key,
           amount: p.amount,
           expectedBonus: p.bonus,
-          lines: lines.map((l) => ({
-            source: l.source,
-            id: l.id,
-            method: l.draft.method,
-            amount: l.amount,
-            ref: l.draft.route === 'mp_auto' ? '' : l.draft.ref.trim(),
-            route: l.draft.route,
-          })),
+          ...fill.body,
           reason: reason.trim(),
-          ...(hasCash && drawer !== null ? { refundShiftId: drawer } : {}),
           grantId: g.grantId,
         },
         summary: `${member.name}退储值 ${formatYuan(p.amount)}`,
@@ -336,86 +333,13 @@ function RefundDialog({ member, onClose, onDone }: { member: MemberDetail; onClo
             这一档是本会籍周期里靠充值升上来的，扣掉退回以后滚动累计充值够不上，当场降到 {p.grade.to}（会籍周期不变）。
           </Notice>
         )}
-        {p && !p.blocked && lines.length > 0 && (
-          <div className="rounded-md ring-1 ring-line" data-testid="member-refund-lines">
-            <p className="border-b border-line px-3 py-2 text-[12.5px] font-semibold text-ink-3">按原收款方式退（最近的充值先退）</p>
-            <ul className="divide-y divide-line/70">
-              {lines.map((l, i) => (
-                <li key={lineKey(l)} className="grid gap-2 px-3 py-2.5 text-[13px] sm:grid-cols-[1fr_auto]" data-testid={`member-refund-line-${i}`}>
-                  <div className="min-w-0">
-                    <p className="font-semibold text-ink">
-                      {REFUND_SOURCE_LABELS[l.source]} <span className="num">{l.docNo}</span>
-                      <span className="ml-1 font-normal text-ink-3">{l.date}</span>
-                      {l.channel === 'mp' && (
-                        <Badge tone="lake" className="ml-1">
-                          小程序
-                        </Badge>
-                      )}
-                    </p>
-                    <p className="text-[12.5px] text-ink-3">
-                      退 <Money cents={l.amount} />
-                      {l.method ? ` · 原收款方式 ${PAYMENT_METHOD_LABELS[l.method]}` : ' · 没有原收款方式，请选退款方式'}
-                    </p>
-                    {onlineRoutable(l) && (
-                      <p className="text-[12px] text-ink-3" data-testid={`member-refund-route-hint-${i}`}>
-                        {l.draft.route === 'mp_auto'
-                          ? '门店系统会自动原路退回到顾客的微信，不用去商户平台'
-                          : p.onlineRoute
-                            ? '已在小程序的微信支付商户平台退过：填那边的退款单号，门店系统不会再退'
-                            : '线上充值：请在小程序的微信支付商户平台原路退回后填退款单号'}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {l.method === null && (
-                      <Select aria-label="退款方式" value={l.draft.method} onChange={(e) => setDraft(l, { method: e.target.value as PaymentMethod })} data-testid={`member-refund-method-${i}`}>
-                        {PAYMENT_METHODS.map((m) => (
-                          <option key={m} value={m}>
-                            {PAYMENT_METHOD_LABELS[m]}
-                          </option>
-                        ))}
-                      </Select>
-                    )}
-                    {autoOk(l) && (
-                      <Select aria-label="怎么退" value={l.draft.route} onChange={(e) => setDraft(l, { route: e.target.value as RefundRoute })} data-testid={`member-refund-route-${i}`}>
-                        <option value="mp_auto">门店系统原路退回</option>
-                        <option value="manual">已在商户平台退过</option>
-                      </Select>
-                    )}
-                    {l.draft.route === 'manual' && refundRefRequired(l.draft.method) && (
-                      <Input
-                        aria-label={l.draft.method === 'other' ? '怎么退的' : '退款单号'}
-                        placeholder={l.draft.method === 'other' ? '写明怎么退的' : '商户后台的退款单号'}
-                        value={l.draft.ref}
-                        maxLength={64}
-                        onChange={(e) => setDraft(l, { ref: e.target.value })}
-                        data-testid={`member-refund-ref-${i}`}
-                      />
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {hasCash && (
-          <Field label="现金从哪个钱箱退" htmlFor="member-refund-drawer" hint="所选钱箱当班的班次：退的现金从它的应有现金里减">
-            <Select id="member-refund-drawer" value={drawer ?? ''} onChange={(e) => setDrawer(e.target.value ? Number(e.target.value) : null)} data-testid="member-refund-drawer">
-              <option value="">请选择钱箱</option>
-              {(drawers.data?.shifts ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.drawerName ?? s.staffName} · {s.shiftNo}
-                  {s.mine ? '（我的）' : ''}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        )}
+        {p && !p.blocked && fill.lines.length > 0 && <RefundLineList state={fill} onlineRoute={p.onlineRoute} title="按原收款方式退（最近的充值先退）" />}
+        <RefundDrawerField state={fill} />
         <Field label="原因" htmlFor="member-refund-reason">
           <Textarea id="member-refund-reason" rows={2} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="member-refund-reason" />
         </Field>
         {grant && <Notice tone="success" title={`已由 ${grant.approverName} 当场授权（5 分钟内有效，只能用于这一笔）`} />}
-        {missingRef && <p className="text-[12.5px] text-ink-3">扫码、银行卡退的，在商户后台原路退回后填退款单号；「其他」写明怎么退的。</p>}
+        {fill.missingRef && <p className="text-[12.5px] text-ink-3">扫码、银行卡退的，在商户后台原路退回后填退款单号；「其他」写明怎么退的。</p>}
         {error && <Notice tone="error" title={error} />}
       </div>
       <AuthorizeDialog

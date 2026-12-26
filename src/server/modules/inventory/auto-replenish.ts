@@ -16,20 +16,23 @@ import { saveRuleSetting } from '../../lib/rule-settings';
 import { parse } from '../../lib/validate';
 import { enabledErpModules } from '../erp';
 import { systemStockActor } from '../system-staff';
-import { createPo } from './purchasing';
+import { createPo, submitPoIfFree } from './purchasing';
 import { replenishSuggestions } from './replenish';
+import { settingRow } from '../../lib/store-settings';
 
 export interface AutoReplenishRules {
   enabled: boolean;
   /** 每天几点以后跑（门店时区，HH:MM） */
   time: string;
+  /** 供应商和价格齐、提交就能生效的草稿自动提交（店主 2026-12-25，docs/DEPT_ASSETS.md 第 7.2 节），默认关 */
+  autoSubmit: boolean;
 }
-export const DEFAULT_AUTO_REPLENISH: AutoReplenishRules = { enabled: true, time: '05:30' };
+export const DEFAULT_AUTO_REPLENISH: AutoReplenishRules = { enabled: true, time: '05:30', autoSubmit: false };
 const KEY = 'auto_replenish';
-const RulesInput = z.object({ enabled: z.boolean('请选择开还是关'), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '时间写成 05:30 这样') });
+const RulesInput = z.object({ enabled: z.boolean('请选择开还是关'), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '时间写成 05:30 这样'), autoSubmit: z.boolean('请选择开还是关') });
 
 export async function loadAutoReplenish(db: Db): Promise<AutoReplenishRules> {
-  const [row] = await db<{ value: Partial<AutoReplenishRules> }[]>`SELECT value FROM settings WHERE key = ${KEY}`;
+  const row = await settingRow<Partial<AutoReplenishRules>>(db, KEY);
   return { ...DEFAULT_AUTO_REPLENISH, ...row?.value };
 }
 
@@ -38,6 +41,8 @@ export interface AutoReplenishRun {
   status: 'running' | 'done' | 'failed';
   poIds: number[];
   poNos: string[];
+  /** 这几张里已经下出去的（自动提交的，或人已经提交生效的） */
+  submittedIds: number[];
   lineCount: number;
   skippedNoSupplier: number;
   error: string | null;
@@ -97,7 +102,10 @@ export async function runAutoReplenish(deps: Pick<Deps, 'sql' | 'config'>, now: 
               },
               actor,
             );
-            poIds.push(Number((made as { po: { id: number } }).po.id));
+            const poId = Number((made as { po: { id: number } }).po.id);
+            poIds.push(poId);
+            // 有一样没有价格的整张留着草稿，等人填
+            if (rules.autoSubmit && chunk.every((l) => (l.priceCents ?? 0) > 0)) await submitPoIfFree(deps, poId, actor);
             lineCount += chunk.length;
           }
         }
@@ -118,16 +126,28 @@ export async function runAutoReplenish(deps: Pick<Deps, 'sql' | 'config'>, now: 
 
 export async function autoReplenishRuns(db: Db, limit = 7): Promise<AutoReplenishRun[]> {
   const rows = await db<
-    { runDate: string; status: AutoReplenishRun['status']; poIds: number[]; lineCount: number; skippedNoSupplier: number; error: string | null; createdAt: string; poNos: string[] | null }[]
+    {
+      runDate: string;
+      status: AutoReplenishRun['status'];
+      poIds: number[];
+      lineCount: number;
+      skippedNoSupplier: number;
+      error: string | null;
+      createdAt: string;
+      poNos: string[] | null;
+      submittedIds: number[] | null;
+    }[]
   >`
     SELECT r.run_date::text AS run_date, r.status, r.po_ids, r.line_count, r.skipped_no_supplier, r.error, r.created_at,
-           (SELECT array_agg(p.doc_no ORDER BY p.id) FROM purchase_orders p WHERE p.id = ANY (r.po_ids)) AS po_nos
+           (SELECT array_agg(p.doc_no ORDER BY p.id) FROM purchase_orders p WHERE p.id = ANY (r.po_ids)) AS po_nos,
+           (SELECT array_agg(p.id ORDER BY p.id) FROM purchase_orders p WHERE p.id = ANY (r.po_ids) AND p.status IN ('approved', 'closed')) AS submitted_ids
     FROM replenish_runs r ORDER BY r.run_date DESC LIMIT ${limit}`;
   return rows.map((r) => ({
     date: r.runDate,
     status: r.status,
     poIds: r.poIds.map(Number),
     poNos: r.poNos ?? [],
+    submittedIds: (r.submittedIds ?? []).map(Number),
     lineCount: r.lineCount,
     skippedNoSupplier: r.skippedNoSupplier,
     error: r.error,

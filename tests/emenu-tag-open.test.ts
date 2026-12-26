@@ -16,7 +16,7 @@ import { MEAL_PERIOD_KEYS } from '../src/shared/dining-meals';
 import type { EmenuAdmin } from '../src/shared/emenu';
 import type { EmenuMenuAdmin, TabletTables } from '../src/shared/emenu-menus';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let pad: string;
@@ -26,7 +26,6 @@ const item: Record<string, number> = {};
 const table: Record<string, number> = {};
 const visit: Record<string, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const zoneId = async (name: string) => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body.zones.find((z) => z.name === name)!.id;
 const adminMenus = async () => (await api<{ menus: EmenuMenuAdmin[] }>(ctx.app, ctx.owner, 'GET', '/api/admin/emenu/menus')).body.menus;
 const newMenu = async (name: string, body: Record<string, unknown>) => {
@@ -48,8 +47,8 @@ const clear = async (name: string, o: { key?: string; pin?: string; sessionId?: 
 const board = async () => Object.fromEntries((await api<TabletTables>(ctx.app, pad, 'GET', `/api/emenu/tables?menu=${all.id}`)).body.tables.map((t) => [t.name, t]));
 const sessionOf = async (name: string) =>
   (
-    await ctx.sql<{ id: number; kind: string; visitId: number | null; guestLabel: string; billId: number; status: string }[]>`
-    SELECT id, kind, visit_id, guest_label, bill_id, status FROM table_sessions WHERE table_id = ${table[name]!} ORDER BY id DESC LIMIT 1`
+    await ctx.sql<{ id: number; kind: string; visitId: number | null; guestLabel: string; billId: number; status: string; guests: number }[]>`
+    SELECT id, kind, visit_id, guest_label, bill_id, status, guests FROM table_sessions WHERE table_id = ${table[name]!} ORDER BY id DESC LIMIT 1`
   )[0]!;
 const tagOrder = (tableName: string, tag: string) =>
   api(ctx.app, pad, 'POST', '/api/emenu/orders', {
@@ -264,6 +263,11 @@ test('收银桌台页 F9 清平板手牌开的台（店主 2026-12-15）', async
 test('改人数、换手牌（MU20）', async ({ step }) => {
   const edit = async (name: string, body: Record<string, unknown>, o: { key?: string; pin?: string } = {}) =>
     api(ctx.app, pad, 'POST', `/api/emenu/tables/${table[name]}/edit`, { clientKey: o.key ?? randomUUID(), pin: o.pin ?? pin, sessionId: (await sessionOf(name)).id, ...body });
+  const lookB1 = async (key: string) => {
+    const look = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/ops/${key}?type=table_state`);
+    expect(look.status, JSON.stringify(look.body)).toBe(200);
+    expect(look.body).toMatchObject({ found: true, type: 'table_state', action: { eventId: null, tableId: table.B1, kind: 'edit', replayed: true } });
+  };
   await step('改人数：服务员点单密码；同一编号原样重提先查回', async () => {
     for (const tag of ['T004', 'T005', 'T006']) {
       const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male' }] });
@@ -279,11 +283,25 @@ test('改人数、换手牌（MU20）', async ({ step }) => {
     expect(r.body).toMatchObject({ tableName: 'B1', guests: 4, tag: { visitId: visit.T004, code: 'T004' } });
     expect((await edit('B1', { guests: 4 }, { key, pin: wrong })).status).toBe(200);
     expect((await sessionOf('B1')).visitId).toBe(visit.T004);
+    // #661：前台按编号查回的是这次开台所在的桌（编号记的是开台号；原来当桌台记录号查，报「不存在」或给了别的桌）
+    await lookB1(key);
+    // 已经生效的编号作废不了：照样查回这张桌，人数还是改过的
+    const drop = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/ops/${key}/abandon`, { type: 'table_state' });
+    expect(drop.status, JSON.stringify(drop.body)).toBe(200);
+    expect(drop.body).toMatchObject({ found: true, type: 'table_state', action: { eventId: null, tableId: table.B1, kind: 'edit' } });
+    expect((await sessionOf('B1')).guests).toBe(4);
   });
   await step('换手牌：下第一单之前能换（看板写新手牌）；下过单 TAG_LOCKED；换成在别的桌开着的手牌 TAG_SEATED', async () => {
-    const r = await edit('B1', { visitId: visit.T005, tagCode: 'T005' });
+    const key = randomUUID();
+    const r = await edit('B1', { visitId: visit.T005, tagCode: 'T005' }, { key });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(await sessionOf('B1')).toMatchObject({ visitId: visit.T005, guestLabel: '手牌 T005' });
+    await lookB1(key);
+    // 桌台记录与开台各编各的号，撞上很常见：别的桌（A2）正好有一条与这次开台同号的清台记录，查回的仍是 B1
+    const { id } = await sessionOf('B1');
+    await ctx.sql`INSERT INTO table_events (id, table_id, kind, op_key, operator_id, business_date) VALUES (${id}, ${table.A2!}, 'clear', ${randomUUID()}, ${ctx.clerkId}, current_date) ON CONFLICT (id) DO NOTHING`;
+    await ctx.sql`SELECT setval('table_events_id_seq', (SELECT max(id) FROM table_events))`;
+    await lookB1(key);
     // 手牌 T003 在 A2 开着（清台那一组用例最后开的）
     expect(code(await edit('B1', { visitId: visit.T003, tagCode: 'T003' }))).toBe('TAG_SEATED');
     expect((await tagOrder('B1', 'T005')).status).toBe(200);

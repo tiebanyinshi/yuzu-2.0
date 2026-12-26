@@ -7,15 +7,13 @@ import { z } from 'zod';
 import { APPROVAL_DOC_TYPES, APPROVAL_DOC_TYPE_LABELS, APPROVAL_STATUS_LABELS, type ApprovalStatus } from '@shared/approvals';
 import { ISO_DATE } from '@shared/business-date';
 import { guard, guardAny } from '../../auth/guard';
-import { attachment } from '../../lib/csv';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
-import { buildXlsx } from '../../lib/xlsx';
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+import { replyXlsx } from '../../lib/replies';
+import { exportTable, exportTime } from '../../lib/export-table';
 const EXPORT_LIMIT = 5000;
 
 const ExportQuery = z.object({
@@ -24,8 +22,6 @@ const ExportQuery = z.object({
   docType: z.enum(APPROVAL_DOC_TYPES).optional(),
   status: z.enum(['pending', 'approved', 'returned', 'cancelled']).optional(),
 });
-
-const fmt = (at: Date | string, tz: string) => new Date(at).toLocaleString('zh-CN', { timeZone: tz, hour12: false });
 
 export function registerApprovalExport(app: FastifyInstance, { sql, config }: Deps) {
   const tz = config.timezone;
@@ -63,35 +59,19 @@ export function registerApprovalExport(app: FastifyInstance, { sql, config }: De
         ${q.status ? sql`AND r.status = ${q.status}` : sql``}
       ORDER BY r.id LIMIT ${EXPORT_LIMIT + 1}`;
     if (rows.length > EXPORT_LIMIT) throw unprocessable('EXPORT_TOO_LARGE', `符合条件的超过 ${EXPORT_LIMIT} 张，请按日期、类型或状态缩小范围分几次导出`);
-    const buffer = buildXlsx({
-      name: '审批中心',
-      columns: [
-        { header: '单号', width: 18 },
-        { header: '类型', width: 12 },
-        { header: '金额（元）', width: 12 },
-        { header: '部门', width: 12 },
-        { header: '提交人', width: 10 },
-        { header: '提交时间', width: 18 },
-        { header: '状态', width: 8 },
-        { header: '级别', width: 8 },
-        { header: '审批记录', width: 60 },
-        { header: '结束时间', width: 18 },
-      ],
-      rows: rows.map((r) => [
-        r.docNo,
-        APPROVAL_DOC_TYPE_LABELS[r.docType] ?? r.docType,
-        r.amountCents === null ? '' : Number(r.amountCents) / 100,
-        r.departmentName ?? '',
-        r.submittedByName,
-        fmt(r.submittedAt, tz),
-        APPROVAL_STATUS_LABELS[r.status] ?? r.status,
-        `${r.currentLevel} / ${r.levels}`,
-        r.history ?? '',
-        r.finishedAt ? fmt(r.finishedAt, tz) : '',
-      ]),
-    });
+    const buffer = exportTable('审批中心', rows, [
+      ['单号', 18, (r) => r.docNo],
+      ['类型', 12, (r) => APPROVAL_DOC_TYPE_LABELS[r.docType] ?? r.docType],
+      ['金额（元）', 12, (r) => (r.amountCents === null ? '' : Number(r.amountCents) / 100)],
+      ['部门', 12, (r) => r.departmentName ?? ''],
+      ['提交人', 10, (r) => r.submittedByName],
+      ['提交时间', 18, (r) => exportTime(r.submittedAt, tz)],
+      ['状态', 8, (r) => APPROVAL_STATUS_LABELS[r.status] ?? r.status],
+      ['级别', 8, (r) => `${r.currentLevel} / ${r.levels}`],
+      ['审批记录', 60, (r) => r.history ?? ''],
+      ['结束时间', 18, (r) => (r.finishedAt ? exportTime(r.finishedAt, tz) : '')],
+    ]);
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'approval_requests', detail: { ...q, count: rows.length }, ip: req.ip });
-    attachment(reply, `审批中心_${todayIn(tz)}.xlsx`, XLSX_TYPE);
-    return reply.send(buffer);
+    return replyXlsx(reply, `审批中心_${todayIn(tz)}.xlsx`, buffer);
   });
 }

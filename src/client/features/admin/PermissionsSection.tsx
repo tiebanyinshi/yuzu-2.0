@@ -10,7 +10,7 @@ import { Check, Lock, Minus, RotateCcw } from 'lucide-react';
 import type { RolePermissionInput, RolePermissionMatrix } from '@shared/admin';
 import { DUTY_LABELS, ROLE_LABELS } from '@shared/labels';
 import { DUTIES, EDITABLE_ROLES, LOCKED_PERMISSIONS, PERMISSION_GROUPS, PERMISSION_LABELS, PERMISSIONS, ROLES, type EditableRole, type Permission, type Role } from '@shared/permissions';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { useCan } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
@@ -19,6 +19,7 @@ import { Button, Card, Notice, PendingBadge, Segmented, Skeleton } from '../../c
 import { AdminPage } from './AdminShell';
 import { PositionCatalog } from './PositionCatalog';
 import { PositionPermissions } from './PositionPermissions';
+import { useSaving } from './useSaving';
 
 type Draft = Record<EditableRole, Permission[]>;
 
@@ -30,8 +31,7 @@ export function PermissionsSection() {
   const toast = useToast();
   const q = useQuery({ queryKey: ['admin', 'permissions'], queryFn: () => api.get<RolePermissionMatrix>('/api/admin/permissions') });
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, run } = useSaving();
   // 页签记在地址里（?tab=setup / catalog）；回测整改以前的 ?tab=positions 照旧打开「设立岗位」。
   // 回测整改 P05：第二个页签换成「分部门岗位职权配置」；旧岗位那张表（专用账号照旧按它）从那一页点进去（?tab=roles）
   const [params, setParams] = useSearchParams();
@@ -58,20 +58,14 @@ export function PermissionsSection() {
   };
   const save = async () => {
     if (!draft) return;
-    setSaving(true);
-    setError(null);
-    try {
+    await run(async () => {
       const body: RolePermissionInput = draft;
       const next = await api.put<RolePermissionMatrix>('/api/admin/permissions', { roles: body });
       qc.setQueryData(['admin', 'permissions'], next);
       await qc.invalidateQueries({ queryKey: qk.session });
       await qc.invalidateQueries({ queryKey: ['admin'] });
       toast({ tone: 'success', title: '岗位权限已保存', body: '立即生效：员工下一次操作就按新的权限判断。' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const columns: { key: string; label: string; role?: Role; duty?: (typeof DUTIES)[number] }[] = [

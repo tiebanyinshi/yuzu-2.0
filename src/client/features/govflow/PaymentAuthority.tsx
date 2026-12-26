@@ -9,7 +9,7 @@ import { parseStoreWall } from '../../lib/storeTime';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Select } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select } from '../../components/ui';
 import { yuanToCents } from './money';
 import { PaymentPending, usePaymentOp } from './PaymentOps';
 
@@ -187,20 +187,12 @@ function AuthorityDraft({ meta, close }: { meta: GfMeta; close: () => void }) {
         <Field label="费用部门">
           <Select value={f.departmentId} onChange={(e) => set({ ...f, departmentId: Number(e.target.value) })}>
             <option value={0}>请选择</option>
-            {meta.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={meta.departments} />
           </Select>
         </Field>
         <Field label="类别">
           <Select value={f.category} onChange={(e) => set({ ...f, category: e.target.value as PaymentCategory })}>
-            {PAYMENT_CATEGORIES.map((k) => (
-              <option key={k} value={k}>
-                {PAYMENT_CATEGORY_LABELS[k]}
-              </option>
-            ))}
+            <Options of={PAYMENT_CATEGORIES} label={(k) => PAYMENT_CATEGORY_LABELS[k]} />
           </Select>
         </Field>
         {text('amount', '授权上限（元，含税）')}
@@ -286,11 +278,7 @@ function ConsentDialog({ a, meta, close }: { a: Authority; meta: GfMeta; close: 
               <Field label={PAYMENT_SEAT_NAMES[i]!}>
                 <Select value={r.staffId} onChange={(e) => setRows(rows.map((x) => (x === r ? { ...x, staffId: Number(e.target.value) } : x)))}>
                   <option value={0}>选择确认人</option>
-                  {meta.staff.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
+                  <Options of={meta.staff} />
                 </Select>
               </Field>
               <Field label="同意时间（门店时间）">

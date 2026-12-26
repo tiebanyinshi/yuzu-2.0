@@ -12,6 +12,7 @@ import { pettyAccountChecks } from '../src/server/modules/petty-accounts';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim } from './helpers';
+import { postAdvance, postClaim } from './erp-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -41,30 +42,18 @@ const newUse = (body: Record<string, unknown> = {}, cookie = buyer, clientKey = 
     amountCents: 30_000,
     ...body,
   });
-const advance = (amountCents: number, departmentId = deptId) =>
-  api(ctx.app, coster, 'POST', '/api/erp/petty/advances', {
-    clientKey: randomUUID(),
-    departmentId,
-    handlerId: buyerId,
-    advanceDate: today,
-    amountCents,
-    method: 'wechat',
-    evidence: '转账尾号 0042',
-  });
+const advance = (amountCents: number, departmentId = deptId) => postAdvance(ctx, coster, { departmentId, handlerId: buyerId, advanceDate: today, amountCents, evidence: '转账尾号 0042' });
 const claim = async (body: Record<string, unknown> = {}, cookie = coster) =>
   confirmSmallClaim(
     ctx.app,
     ctx.owner,
-    await api(ctx.app, cookie, 'POST', '/api/erp/expenses', {
-      clientKey: randomUUID(),
+    await postClaim(ctx, cookie, {
       expenseDate: today,
       departmentId: deptId,
       handlerId: buyerId,
       purpose: '客用消耗',
       paySource: 'petty',
       advanceId,
-      invoiceType: 'receipt',
-      taxRateBp: 0,
       lines: [{ name: '一次性拖鞋', category: 'low_value', unit: '箱', boughtMilli: 2000, receivedMilli: 2000, amountCents: 28_000 }],
       ...body,
     }),

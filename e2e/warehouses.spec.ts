@@ -64,22 +64,52 @@ test.describe('两级库存：总仓 + 部门小仓', () => {
     const stockOf = async (code: string) => ((await getJson<StockRow[]>(page, `/api/erp/dept-stock/${bar.id}/stock`)).find((r) => r.code === code)?.stockMilli ?? 0) / 1000;
     const book = await stockOf('M001');
     expect(book).toBeGreaterThanOrEqual(5);
+    // 按位置盘点（docs/DEPT_ASSETS.md 第 5.1 节）：旧的盘点地址跳到新页面；没设位置的都在「全部东西」一处
     await page.goto(`/erp/dept-stock/new/count?dept=${bar.id}`);
-    await expect(page.getByText('水吧小仓 · 新建盘点')).toBeVisible();
-    // 搜全名：同一组里先跑的 procurement-v8232 会建「E2E 拒收拖鞋…」，只搜「拖鞋」回车会选到它
-    await page.getByLabel('添加物料').fill('宾客一次性拖鞋');
-    await page.keyboard.press('Enter');
-    await page.keyboard.type(String(book - 1));
-    const reason = page.getByTestId(`count-reason-${slipper.id}`);
-    await expect(reason).toContainText('大差异，必须写原因');
-    await expect(page.getByText('提交后需负责人确认')).toBeVisible();
-    await expect(page.getByRole('button', { name: /提交确认/ })).toBeDisabled();
-    await reason.getByLabel(/差异原因/).selectOption('consumed');
-    await reason.getByLabel(/差异说明/).fill('E2E：水吧多用了 1 双');
+    await expect(page.getByTestId('dept-count-page')).toBeVisible();
+    await page.getByTestId('count-start').or(page.getByTestId('count-continue')).click();
+    await expect(page.getByTestId('count-route')).toBeVisible();
+    // 一处都没点过盘完：没有提交的入口
+    await expect(page.getByTestId('count-check')).toHaveCount(0);
+    await page.getByTestId('count-next').click();
+    await expect(page.getByTestId('count-item-M001')).toContainText(`应有 ${book} `);
+    await page.getByTestId('count-qty-M001').fill(String(book - 1));
+    // 填了没存就走开，这时有人用掉 1 双：回来不能把旧数当成按新账面数的，要重填
+    await page.waitForTimeout(300);
+    const spotUrl = page.url();
+    await page.goto(`/erp/dept-stock?dept=${bar.id}`);
+    const { departments } = await getJson<{ departments: { id: number; warehouseId: number }[] }>(page, '/api/erp/dept-stock/meta');
+    const warehouseId = departments.find((d) => d.id === bar.id)!.warehouseId;
+    const used = await page.request.post('/api/erp/dept-stock/docs', {
+      data: {
+        clientKey: crypto.randomUUID(),
+        docType: 'direct_use',
+        docDate: me.calendarToday,
+        warehouseId,
+        note: 'E2E 盘的时候用了',
+        lines: [{ materialId: slipper.id, qtyMilli: 1000 }],
+      },
+    });
+    expect(used.status(), await used.text()).toBe(201);
+    await page.goto(spotUrl);
+    await expect(page.getByTestId('count-item-M001')).toContainText('刚有收发，重数');
+    await expect(page.getByTestId('count-qty-M001')).toHaveValue('');
+    await expect(page.getByTestId('count-done')).toBeDisabled();
+    await page.getByTestId('count-qty-M001').fill(String(book - 2));
+    // 先存着、换个页面回来，填过的还在
+    await page.getByTestId('count-save').click();
+    await page.getByTestId('count-next').click();
+    await expect(page.getByTestId('count-qty-M001')).toHaveValue(String(book - 2));
+    await page.getByTestId('count-done').click();
+    const diff = page.getByTestId('count-diff-M001');
+    await expect(diff).toContainText('差得多，要写原因');
+    await expect(page.getByTestId('count-submit')).toBeDisabled();
+    await diff.getByLabel(/差异原因/).selectOption('consumed');
+    await diff.getByLabel(/差异说明/).fill('E2E：水吧多用了 1 双');
     await page.getByLabel('同时以负责人身份确认').check();
-    await page.getByRole('button', { name: /提交并确认/ }).click();
-    await expect(page.getByText('盘点已生效')).toBeVisible();
-    expect(await stockOf('M001')).toBe(book - 1);
+    await page.getByTestId('count-submit').click();
+    await expect(page.getByTestId('count-record')).toContainText('已生效');
+    expect(await stockOf('M001')).toBe(book - 2);
 
     // ── 急采（8.0.1）：采购给水吧临时买 1 箱饮用水（36 元）；部门小仓里已经没有「登记急采」 ──
     const waterBefore = await stockOf('M018');
@@ -151,7 +181,7 @@ test.describe('平板布局', () => {
   test('本部门小仓与急采录入页面无横向溢出', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
-    for (const url of [`/erp/dept-stock?dept=${bar.id}`, `/erp/dept-stock?dept=${bar.id}&view=docs`, '/purchasing/urgent', '/purchasing/urgent/new', `/erp/dept-stock/new/count?dept=${bar.id}`]) {
+    for (const url of [`/erp/dept-stock?dept=${bar.id}`, `/erp/dept-stock?dept=${bar.id}&view=docs`, '/purchasing/urgent', '/purchasing/urgent/new', `/erp/dept-count?dept=${bar.id}`]) {
       await page.goto(url);
       await page.waitForLoadState('networkidle');
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

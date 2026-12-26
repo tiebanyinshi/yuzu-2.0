@@ -29,17 +29,17 @@ import {
 import type { LeaveType } from '@shared/oa';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Segmented, Select, Skeleton } from '../../components/ui';
 import { StaffPicker } from '../../components/StaffPicker';
 import { waited } from '../approvals/ApprovalProgress';
 import { ApprovalTimeline, type TimelineLevel } from '../approvals/ApprovalTimeline';
@@ -125,11 +125,7 @@ function ApprovalListPage() {
           </div>
           <Select value={status} onChange={(e) => setStatus(e.target.value)} fullWidth={false} className="w-full sm:ml-auto sm:w-32" aria-label="状态">
             <option value="">全部状态</option>
-            {(Object.keys(APPROVAL_STATUS_LABELS) as ApprovalStatus[]).map((k) => (
-              <option key={k} value={k}>
-                {APPROVAL_STATUS_LABELS[k]}
-              </option>
-            ))}
+            <Options of={Object.keys(APPROVAL_STATUS_LABELS) as ApprovalStatus[]} label={(k) => APPROVAL_STATUS_LABELS[k]} />
             {box !== 'todo' && <option value="archived">已归档</option>}
           </Select>
         </div>
@@ -307,7 +303,6 @@ function ApprovalDetailPage({ id }: { id: number }) {
       return true;
     } catch (e) {
       if (e instanceof UncertainError) toast({ tone: 'info', title: '结果待确认', body: '已记在本机：请到「审批」页上方查回、按原内容重新提交或作废。' });
-      else if (e instanceof ErpPendingStoreError) toast({ tone: 'error', title: e.message });
       else toast({ tone: 'error', title: errorMessage(e) });
       return false;
     } finally {
@@ -618,11 +613,7 @@ function ReturnDialog({
       <div className="space-y-4">
         <Field label="退回到">
           <Select value={seq} onChange={(e) => setSeq(e.target.value)} data-testid="oa-return-to">
-            {targets.map((t) => (
-              <option key={t.seq} value={t.seq}>
-                第 {t.seq} 级 · {t.label} · {t.approverName}
-              </option>
-            ))}
+            <Options of={targets} value={(t) => t.seq} label={(t) => `第 ${t.seq} 级 · ${t.label} · ${t.approverName}`} />
           </Select>
         </Field>
         <Field label="原因">
@@ -650,14 +641,9 @@ function TransferDialog({ open, busy, exclude, onClose, onConfirm }: { open: boo
       title="转交给别人审批"
       description="这一级交给另一位在职员工，转交会记在审批链上"
       footer={
-        <>
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={busy} disabled={!to} onClick={() => onConfirm(Number(to), note.trim())} data-testid="oa-transfer-confirm">
-            转交
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={busy} disabled={!to} onClick={() => onConfirm(Number(to), note.trim())} data-testid="oa-transfer-confirm">
+          转交
+        </DialogActions>
       }
     >
       <div className="space-y-4">

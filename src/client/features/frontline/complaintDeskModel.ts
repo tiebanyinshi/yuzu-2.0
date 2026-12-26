@@ -3,7 +3,6 @@
  * 不依赖 React 与 DOM，单元用例 tests/frontline-complaints.test.ts。
  */
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
-import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import type { ComplaintRow, ComplaintStatus } from '@shared/frontdesk-v8223';
 import { toHalfWidth } from '@shared/halfwidth';
 
@@ -189,14 +188,8 @@ export function resolveTagInput(raw: string, known: readonly string[]): { code: 
   return TAG_CODE_PATTERN.test(t) ? { code: t } : null;
 }
 
-/** 内容、处理结果像不像读卡器打进来的（牌号或芯片号：只有字母数字，没有别的字）——慢的读卡器认不出来时防着当内容记下 */
-export function looksLikeScan(raw: string): boolean {
-  const t = raw.trim();
-  return TAG_CODE_PATTERN.test(normalizeTagCode(t)) || (/^[0-9A-Za-z:\-\s]+$/.test(t) && /\d/.test(t) && CARD_UID_PATTERN.test(normalizeCardUid(t)));
-}
-
-/** 问的不是手牌（类型、内容、处理结果、选来访、日期、待确认）时滴卡：不读，只提示这一句 */
-export const complaintSwipePaused = (title: string) => `正在「${title}」这一步，刷卡没有读，卡号也没有打进框里；先回车或 Esc 结束这一步再刷`;
+/** 内容、处理结果不收读卡器打进来的；问的不是手牌（类型、内容、处理结果、选来访、日期、待确认）时滴卡不读 */
+export { looksLikeScan, swipePaused as complaintSwipePaused } from './deskTagText';
 
 // ───────────── 谁能做什么 ─────────────
 

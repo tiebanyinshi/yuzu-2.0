@@ -21,17 +21,18 @@ import {
   type ReviewItem,
 } from '@shared/contracts';
 import { ISO_DATE } from '@shared/business-date';
-import { isUniqueViolation, type Db, type Tx } from '../../db';
+import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
+import { createOnce } from '../../lib/op-keys';
+import { ApprovalFence, ApproveInput } from '../../lib/approval-input';
+import { onDuplicate } from '../../lib/duplicate';
 import { approveCurrent, closeApproval, lockPending, returnCurrent, submitForApproval, type ApproveOutcome } from '../approvals/engine';
-import { erpOpAbandoned } from '../erp-ops';
 import { saveImage } from '../requests';
 import { storePdf } from '../inventory/files';
 import { assertSubmittable, ContentInput, contentWithoutLines, normalizeContent, readContent } from './content';
@@ -114,43 +115,24 @@ const CreateInput = HeaderInput.extend({ clientKey: ClientKey, content: ContentI
 export async function createContract(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ id: number; replayed: boolean }> {
   const input = parse(CreateInput, raw);
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM contracts WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一份合同，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 先取操作编号的咨询锁（与「确认作废」串行），确认这笔没有被作废
-      await assertNotFenced(tx, input.clientKey, 'contract_create', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      const h = await checkHeader(tx, input, actor, null);
-      const content = await normalizeContent(tx, input.content);
-      if (input.entityId !== undefined) {
-        const [ent] = await tx<{ active: boolean }[]>`SELECT active FROM legal_entities WHERE id = ${input.entityId} FOR KEY SHARE`;
-        if (!ent?.active) throw unprocessable('ENTITY_INVALID', '公司主体不存在或已停用');
-      }
-      const contractNo = await nextDocNo(tx, 'contract', 'HT', todayIn(deps.config.timezone));
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO contracts (contract_no, category, supplier_id, counterparty, department_id, handler_id, renewal_of, draft, title, start_date, end_date,
-                               total_cents, client_key, request_hash, created_by, entity_id)
-        VALUES (${contractNo}, ${h.category}, ${h.supplierId}, ${h.counterparty}, ${h.departmentId}, ${h.handlerId}, ${h.renewalOf},
-                ${tx.json(content as never)}, ${content.title}, ${content.startDate}, ${content.endDate}, ${content.totalCents},
-                ${input.clientKey}, ${requestHash}, ${actor.id}, coalesce(${input.entityId ?? null}::bigint, yuzu_entity()))
-        RETURNING id`;
-      await writeAudit(tx, { staffId: actor.id, action: 'contract_doc', targetType: 'contract', targetId: row!.id, detail: { op: 'create', contractNo }, ip });
-      return { id: Number(row!.id), replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'contracts_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
+  return createOnce(deps.sql, 'contracts', { key: input.clientKey, type: 'contract_create', requestHash }, '该操作编号已用于另一份合同，请刷新页面后重新填写', async (tx) => {
+    const h = await checkHeader(tx, input, actor, null);
+    const content = await normalizeContent(tx, input.content);
+    if (input.entityId !== undefined) {
+      const [ent] = await tx<{ active: boolean }[]>`SELECT active FROM legal_entities WHERE id = ${input.entityId} FOR KEY SHARE`;
+      if (!ent?.active) throw unprocessable('ENTITY_INVALID', '公司主体不存在或已停用');
     }
-    throw error;
-  }
+    const contractNo = await nextDocNo(tx, 'contract', 'HT', todayIn(deps.config.timezone));
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO contracts (contract_no, category, supplier_id, counterparty, department_id, handler_id, renewal_of, draft, title, start_date, end_date,
+                             total_cents, client_key, request_hash, created_by, entity_id)
+      VALUES (${contractNo}, ${h.category}, ${h.supplierId}, ${h.counterparty}, ${h.departmentId}, ${h.handlerId}, ${h.renewalOf},
+              ${tx.json(content as never)}, ${content.title}, ${content.startDate}, ${content.endDate}, ${content.totalCents},
+              ${input.clientKey}, ${requestHash}, ${actor.id}, coalesce(${input.entityId ?? null}::bigint, yuzu_entity()))
+      RETURNING id`;
+    await writeAudit(tx, { staffId: actor.id, action: 'contract_doc', targetType: 'contract', targetId: row!.id, detail: { op: 'create', contractNo }, ip });
+    return Number(row!.id);
+  });
 }
 
 const UpdateInput = HeaderInput.extend({ version: z.number().int().positive(), content: ContentInput });
@@ -158,8 +140,7 @@ const UpdateInput = HeaderInput.extend({ version: z.number().int().positive(), c
 /** 修改（起草中、已退回的）：基本信息与内容一起存 */
 export async function updateContract(deps: Deps, contractId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(UpdateInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     assertVersion(c, input.version);
     if (!CONTRACT_EDITABLE.includes(c.status)) throw conflict('INVALID_STATE', c.status === 'reviewing' ? '审查中的合同不能改，要改先撤回' : '审批通过以后的合同不能直接改，请开变更单');
@@ -196,8 +177,7 @@ async function insertRevision(tx: Tx, contractId: number, changeId: number | nul
 /** 提交审查：存一份提交记录，审批中心开审批单（单据类型「合同」，C2） */
 export async function submitContract(deps: Deps, contractId: number, raw: unknown, actor: Actor, ip?: string) {
   const { version } = parse(Version, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     if (c.status === 'reviewing') return;
     assertVersion(c, version);
@@ -214,8 +194,7 @@ export async function submitContract(deps: Deps, contractId: number, raw: unknow
 /** 撤回审查中的合同：审批单一起关掉，回到起草中 */
 export async function withdrawContract(deps: Deps, contractId: number, raw: unknown, actor: Actor, ip?: string) {
   const { version } = parse(Version, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     if (c.status === 'draft') return;
     assertVersion(c, version);
@@ -229,8 +208,7 @@ export async function withdrawContract(deps: Deps, contractId: number, raw: unkn
 /** 作废（起草中、已退回、审批通过还没签署的）：有在审的用印申请要先撤回 */
 export async function voidContract(deps: Deps, contractId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(Version.extend({ reason: Reason }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     if (c.status === 'voided') return;
     assertVersion(c, input.version);
@@ -250,8 +228,7 @@ export async function voidContract(deps: Deps, contractId: number, raw: unknown,
 /** 终止（已签署、已归档的）：写原因与终止日期；有没结束的变更单要先处理 */
 export async function terminateContract(deps: Deps, contractId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(Version.extend({ reason: Reason, closedOn: isoDate('终止日期') }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     if (c.status === 'terminated') return;
     assertVersion(c, input.version);
@@ -276,8 +253,7 @@ export async function signContract(deps: Deps, contractId: number, raw: unknown,
     }),
     raw,
   );
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     assertVersion(c, input.version);
     if (c.status !== 'approved') throw conflict('INVALID_STATE', '只有审批通过（待签署）的合同可以登记签署');
@@ -293,8 +269,7 @@ export async function signContract(deps: Deps, contractId: number, raw: unknown,
 /** 归档（C8）：已签署、至少一条用印登记已生效、至少一张扫描件 */
 export async function archiveContract(deps: Deps, contractId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(Version.extend({ archiveLocation: z.string('请填写存放位置').trim().min(1, '请填写存放位置').max(60, '存放位置最多 60 个字') }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     assertVersion(c, input.version);
     if (c.status !== 'signed') throw conflict('INVALID_STATE', '只有已签署的合同可以归档');
@@ -316,13 +291,8 @@ export async function archiveContract(deps: Deps, contractId: number, raw: unkno
 const ChecklistInput = z
   .array(z.object({ key: z.enum(LEGAL_ITEM_KEYS as [LegalItemKey, ...LegalItemKey[]]), verdict: z.enum(REVIEW_VERDICTS), note: z.string().trim().max(200, '意见最多 200 个字').default('') }))
   .max(LEGAL_ITEM_KEYS.length);
-const ApprovalFence = z.object({
-  requestId: id.optional(),
-  level: z.number().int().min(1).max(3).optional(),
-  batch: z.boolean().optional(),
-});
-const ApproveInput = ApprovalFence.extend({ comment: z.string().trim().max(200, '意见最多 200 个字').default(''), checklist: ChecklistInput.optional() });
-const ReturnInput = ApprovalFence.extend({ reason: Reason, checklist: ChecklistInput.optional() });
+const ReviewApprove = ApproveInput.extend({ checklist: ChecklistInput.optional() });
+const ReviewReturn = ApprovalFence.extend({ reason: Reason, checklist: ChecklistInput.optional() });
 
 /** 同意时的审查清单（C3）：每条都要给结论；有「要修改」的不能同意；「风险提示」要写意见 */
 function checklistForApprove(items: ReviewItem[] | undefined): ReviewItem[] {
@@ -357,7 +327,7 @@ async function revisionOfRequest(tx: Tx, requestId: number): Promise<number> {
  * 合同、合同变更的同意：法务那一级要审查清单（同意时逐条、不能有「要修改」）；结论记在这份提交记录上（只追加）。
  * 同一个人重提已经审过的一级（审批中心「按原内容重新提交」）按已同意处理、不重复记清单。
  */
-async function approveReviewable(tx: Tx, kind: ReviewKind, docId: number, input: z.infer<typeof ApproveInput>, ctx: { actor: Actor; timeZone: string }): Promise<ApproveOutcome> {
+async function approveReviewable(tx: Tx, kind: ReviewKind, docId: number, input: z.infer<typeof ReviewApprove>, ctx: { actor: Actor; timeZone: string }): Promise<ApproveOutcome> {
   if (input.batch) throw conflict('APPROVAL_NO_BATCH', '合同、合同变更要逐张审（法务那一级要按审查清单逐条给意见），不能批量同意');
   const req = await lockPending(tx, kind, docId);
   const atCurrent = req !== null && (input.level === undefined || input.level === req.currentLevel);
@@ -369,7 +339,7 @@ async function approveReviewable(tx: Tx, kind: ReviewKind, docId: number, input:
   return outcome;
 }
 
-async function returnReviewable(tx: Tx, kind: ReviewKind, docId: number, input: z.infer<typeof ReturnInput>, ctx: { actor: Actor; timeZone: string }) {
+async function returnReviewable(tx: Tx, kind: ReviewKind, docId: number, input: z.infer<typeof ReviewReturn>, ctx: { actor: Actor; timeZone: string }) {
   const req = await lockPending(tx, kind, docId);
   const atCurrent = req !== null && (input.level === undefined || input.level === req.currentLevel);
   const legal = atCurrent && isLegalStep(req!.steps[req!.currentLevel - 1]);
@@ -393,11 +363,10 @@ async function recordReview(tx: Tx, requestId: number, level: number, action: 'a
 /** 合同的同意、退回（审批中心与合同详情共用）：最后一级同意后「审批通过（待签署）」，这份提交记录成为第 1 版 */
 export async function actOnContract(deps: Deps, contractId: number, action: 'approve' | 'return', raw: unknown, actor: Actor) {
   const ctx = { actor, timeZone: deps.config.timezone };
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     if (action === 'approve') {
-      const input = parse(ApproveInput, raw ?? {});
+      const input = parse(ReviewApprove, raw ?? {});
       // 已经通过的（最后一级的重提）照旧按成功返回，与采购单一样
       if (['approved', 'signed', 'archived', 'terminated'].includes(c.status)) return;
       if (c.status !== 'reviewing') throw conflict('INVALID_STATE', '只有审查中的合同可以同意');
@@ -412,7 +381,7 @@ export async function actOnContract(deps: Deps, contractId: number, action: 'app
         WHERE id = ${contractId}`;
       await writeAudit(tx, { staffId: actor.id, action: 'contract_doc', targetType: 'contract', targetId: contractId, detail: { op: 'approved', contractNo: c.contractNo } });
     } else {
-      const input = parse(ReturnInput, raw ?? {});
+      const input = parse(ReviewReturn, raw ?? {});
       if (c.status === 'returned') return;
       if (c.status !== 'reviewing') throw conflict('INVALID_STATE', '只有审查中的合同可以退回');
       await returnReviewable(tx, 'contract', contractId, input, ctx);
@@ -457,51 +426,31 @@ export async function createChange(deps: Deps, contractId: number, raw: unknown,
   // baseVersion：开变更单的表单打开时合同生效的是第几版（选填）；这期间有别的变更单生效了就拒绝，免得按旧版本改的内容覆盖新版本（Codex 自动审查 d64e3ed）
   const input = parse(ChangeBody.extend({ clientKey: ClientKey, baseVersion: z.number().int().positive().optional() }), raw);
   const requestHash = hashRequest({ ...input, clientKey: undefined, contractId });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM contract_changes WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张变更单，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, input.clientKey, 'contract_change', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      const c = await lockContract(tx, contractId);
-      if (!['signed', 'archived'].includes(c.status)) throw conflict('INVALID_STATE', '只有已签署、已归档的合同可以开变更单');
-      if (input.baseVersion !== undefined && input.baseVersion !== c.currentVersion) {
-        throw conflict('VERSION_CONFLICT', `合同已经有了新的版本（第 ${c.currentVersion} 版），请刷新后在新版本上开变更单`);
-      }
-      const [open] = await tx<{ changeNo: string }[]>`SELECT change_no FROM contract_changes WHERE contract_id = ${contractId} AND status IN ('draft', 'reviewing', 'returned') LIMIT 1`;
-      if (open) throw conflict('CONTRACT_CHANGE_OPEN', `这份合同已经有一张没结束的变更单 ${open.changeNo}`);
-      const content = await normalizeContent(tx, input.content);
-      const before = await currentTotal(tx, contractId);
-      const changeNo = await nextDocNo(tx, 'contract_change', 'BG', todayIn(deps.config.timezone));
-      const [row] = await tx<{ id: number }[]>`
+  return createOnce(deps.sql, 'contract_changes', { key: input.clientKey, type: 'contract_change', requestHash }, '该操作编号已用于另一张变更单，请刷新页面后重新填写', async (tx) => {
+    const c = await lockContract(tx, contractId);
+    if (!['signed', 'archived'].includes(c.status)) throw conflict('INVALID_STATE', '只有已签署、已归档的合同可以开变更单');
+    if (input.baseVersion !== undefined && input.baseVersion !== c.currentVersion) {
+      throw conflict('VERSION_CONFLICT', `合同已经有了新的版本（第 ${c.currentVersion} 版），请刷新后在新版本上开变更单`);
+    }
+    const [open] = await tx<{ changeNo: string }[]>`SELECT change_no FROM contract_changes WHERE contract_id = ${contractId} AND status IN ('draft', 'reviewing', 'returned') LIMIT 1`;
+    if (open) throw conflict('CONTRACT_CHANGE_OPEN', `这份合同已经有一张没结束的变更单 ${open.changeNo}`);
+    const content = await normalizeContent(tx, input.content);
+    const before = await currentTotal(tx, contractId);
+    const changeNo = await nextDocNo(tx, 'contract_change', 'BG', todayIn(deps.config.timezone));
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO contract_changes (change_no, contract_id, base_version, kinds, reason, draft, total_cents, delta_cents, client_key, request_hash, created_by)
         VALUES (${changeNo}, ${contractId}, ${c.currentVersion}, ${input.kinds}, ${input.reason}, ${tx.json(content as never)}, ${content.totalCents},
                 ${Math.abs(content.totalCents - before)}, ${input.clientKey}, ${requestHash}, ${actor.id})
         RETURNING id`;
-      await tx`UPDATE contracts SET updated_at = now() WHERE id = ${contractId}`;
-      await writeAudit(tx, { staffId: actor.id, action: 'contract_doc', targetType: 'contract_change', targetId: row!.id, detail: { op: 'create', changeNo, contractNo: c.contractNo }, ip });
-      return { id: Number(row!.id), replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'contract_changes_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
-    }
-    if (isUniqueViolation(error, 'contract_changes_open')) throw conflict('CONTRACT_CHANGE_OPEN', '这份合同已经有一张没结束的变更单');
-    throw error;
-  }
+    await tx`UPDATE contracts SET updated_at = now() WHERE id = ${contractId}`;
+    await writeAudit(tx, { staffId: actor.id, action: 'contract_doc', targetType: 'contract_change', targetId: row!.id, detail: { op: 'create', changeNo, contractNo: c.contractNo }, ip });
+    return Number(row!.id);
+  }).catch(onDuplicate({ contract_changes_open: () => conflict('CONTRACT_CHANGE_OPEN', '这份合同已经有一张没结束的变更单') }));
 }
 
 export async function updateChange(deps: Deps, changeId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(ChangeBody.extend({ version: z.number().int().positive() }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const x = await lockChange(tx, changeId);
     assertVersion(x, input.version);
     if (!['draft', 'returned'].includes(x.status)) throw conflict('INVALID_STATE', '只有起草中、已退回的变更单可以改');
@@ -517,8 +466,7 @@ export async function updateChange(deps: Deps, changeId: number, raw: unknown, a
 
 export async function submitChange(deps: Deps, changeId: number, raw: unknown, actor: Actor, ip?: string) {
   const { version } = parse(Version, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const x = await lockChange(tx, changeId);
     if (x.status === 'reviewing') return;
     assertVersion(x, version);
@@ -537,8 +485,7 @@ export async function submitChange(deps: Deps, changeId: number, raw: unknown, a
 
 export async function withdrawChange(deps: Deps, changeId: number, raw: unknown, actor: Actor, ip?: string) {
   const { version } = parse(Version, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const x = await lockChange(tx, changeId);
     if (x.status === 'draft') return;
     assertVersion(x, version);
@@ -551,8 +498,7 @@ export async function withdrawChange(deps: Deps, changeId: number, raw: unknown,
 
 export async function voidChange(deps: Deps, changeId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(Version.extend({ reason: Reason }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const x = await lockChange(tx, changeId);
     if (x.status === 'voided') return;
     assertVersion(x, input.version);
@@ -567,11 +513,10 @@ export async function voidChange(deps: Deps, changeId: number, raw: unknown, act
 /** 变更单的同意、退回：最后一级同意后合同按新内容生效、版本号加 1（变更单 → 审批单 → 合同一行） */
 export async function actOnChange(deps: Deps, changeId: number, action: 'approve' | 'return', raw: unknown, actor: Actor) {
   const ctx = { actor, timeZone: deps.config.timezone };
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const x = await lockChange(tx, changeId);
     if (action === 'approve') {
-      const input = parse(ApproveInput, raw ?? {});
+      const input = parse(ReviewApprove, raw ?? {});
       if (x.status === 'approved') return;
       if (x.status !== 'reviewing') throw conflict('INVALID_STATE', '只有审查中的变更单可以同意');
       const outcome = await approveReviewable(tx, 'contract_change', changeId, input, ctx);
@@ -598,7 +543,7 @@ export async function actOnChange(deps: Deps, changeId: number, action: 'approve
         detail: { op: 'approved', changeNo: x.changeNo, contractNo: c.contractNo, version: versionNo },
       });
     } else {
-      const input = parse(ReturnInput, raw ?? {});
+      const input = parse(ReviewReturn, raw ?? {});
       if (x.status === 'returned') return;
       if (x.status !== 'reviewing') throw conflict('INVALID_STATE', '只有审查中的变更单可以退回');
       await returnReviewable(tx, 'contract_change', changeId, input, ctx);
@@ -626,39 +571,21 @@ async function checkOperator(db: Db, operatorId: number) {
 export async function createSeal(deps: Deps, contractId: number, raw: unknown, actor: Actor, ip?: string): Promise<{ id: number; replayed: boolean }> {
   const input = parse(SealBody.extend({ clientKey: ClientKey }), raw);
   const requestHash = hashRequest({ ...input, clientKey: undefined, contractId });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM contract_seals WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一条用印申请，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, input.clientKey, 'contract_seal', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      const c = await lockContract(tx, contractId);
-      if (!['approved', 'signed'].includes(c.status)) throw conflict('INVALID_STATE', '合同审批通过以后、归档以前才能申请用印');
-      await checkOperator(tx, input.operatorId);
-      const sealNo = await nextDocNo(tx, 'contract_seal', 'YY', todayIn(deps.config.timezone));
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO contract_seals (seal_no, contract_id, seal_type, copies, operator_id, seal_date, purpose, client_key, request_hash, created_by)
-        VALUES (${sealNo}, ${contractId}, ${input.sealType}, ${input.copies}, ${input.operatorId}, ${input.sealDate}, ${input.purpose},
-                ${input.clientKey}, ${requestHash}, ${actor.id})
-        RETURNING id`;
-      await submitForApproval(tx, 'contract_seal', Number(row!.id), { actor, timeZone: deps.config.timezone }, { fallback: true });
-      await tx`UPDATE contracts SET updated_at = now() WHERE id = ${contractId}`;
-      await writeAudit(tx, { staffId: actor.id, action: 'contract_doc', targetType: 'contract_seal', targetId: row!.id, detail: { op: 'create', sealNo, contractNo: c.contractNo }, ip });
-      return { id: Number(row!.id), replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'contract_seals_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
-    }
-    throw error;
-  }
+  return createOnce(deps.sql, 'contract_seals', { key: input.clientKey, type: 'contract_seal', requestHash }, '该操作编号已用于另一条用印申请，请刷新页面后重新填写', async (tx) => {
+    const c = await lockContract(tx, contractId);
+    if (!['approved', 'signed'].includes(c.status)) throw conflict('INVALID_STATE', '合同审批通过以后、归档以前才能申请用印');
+    await checkOperator(tx, input.operatorId);
+    const sealNo = await nextDocNo(tx, 'contract_seal', 'YY', todayIn(deps.config.timezone));
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO contract_seals (seal_no, contract_id, seal_type, copies, operator_id, seal_date, purpose, client_key, request_hash, created_by)
+      VALUES (${sealNo}, ${contractId}, ${input.sealType}, ${input.copies}, ${input.operatorId}, ${input.sealDate}, ${input.purpose},
+              ${input.clientKey}, ${requestHash}, ${actor.id})
+      RETURNING id`;
+    await submitForApproval(tx, 'contract_seal', Number(row!.id), { actor, timeZone: deps.config.timezone }, { fallback: true });
+    await tx`UPDATE contracts SET updated_at = now() WHERE id = ${contractId}`;
+    await writeAudit(tx, { staffId: actor.id, action: 'contract_doc', targetType: 'contract_seal', targetId: row!.id, detail: { op: 'create', sealNo, contractNo: c.contractNo }, ip });
+    return Number(row!.id);
+  });
 }
 
 interface SealRow {
@@ -679,8 +606,7 @@ async function lockSeal(tx: Tx, sealId: number): Promise<SealRow> {
 /** 退回的用印申请改了再提交（审批从第一级重新走） */
 export async function resubmitSeal(deps: Deps, sealId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(SealBody.extend({ version: z.number().int().positive() }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const s = await lockSeal(tx, sealId);
     if (s.status === 'reviewing' && s.version === input.version + 1) return;
     assertVersion(s, input.version);
@@ -699,8 +625,7 @@ export async function resubmitSeal(deps: Deps, sealId: number, raw: unknown, act
 
 export async function withdrawSeal(deps: Deps, sealId: number, raw: unknown, actor: Actor, ip?: string) {
   const { version } = parse(Version, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const s = await lockSeal(tx, sealId);
     if (s.status === 'withdrawn') return;
     assertVersion(s, version);
@@ -711,17 +636,15 @@ export async function withdrawSeal(deps: Deps, sealId: number, raw: unknown, act
   });
 }
 
-const SealApprove = ApprovalFence.extend({ comment: z.string().trim().max(200, '意见最多 200 个字').default('') });
 const SealReturn = ApprovalFence.extend({ reason: Reason });
 
 /** 用印的同意、退回（审批中心与合同详情共用） */
 export async function actOnSeal(deps: Deps, sealId: number, action: 'approve' | 'return', raw: unknown, actor: Actor) {
   const ctx = { actor, timeZone: deps.config.timezone };
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const s = await lockSeal(tx, sealId);
     if (action === 'approve') {
-      const input = parse(SealApprove, raw ?? {});
+      const input = parse(ApproveInput, raw ?? {});
       if (input.batch) throw conflict('APPROVAL_NO_BATCH', '用印申请要逐张审，不能批量同意');
       if (s.status === 'approved') return;
       if (s.status !== 'reviewing') throw conflict('INVALID_STATE', '只有审批中的用印申请可以同意');
@@ -760,8 +683,7 @@ export async function addFile(deps: Deps, contractId: number, raw: unknown, acto
     input.mime === 'application/pdf'
       ? { imageId: null, fileId: (await storePdf(deps.sql, deps.config, 'contract_scan', input.data, actor)).id }
       : { imageId: (await saveImage(deps.sql, { mime: input.mime, data: input.data }, actor, 'contract')).id, fileId: null };
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const c = await lockContract(tx, contractId);
     if (c.status === 'voided') throw conflict('INVALID_STATE', '作废的合同不能再上传扫描件');
     // 同一份已经挂在这份合同上（上次上传没收到结果、重新上传的）：不另记一份（内容本身按摘要去重）
@@ -789,8 +711,7 @@ export async function addFile(deps: Deps, contractId: number, raw: unknown, acto
 
 /** 删掉传错的扫描件（标记，不删记录）：归档过的不能删——归档后终止的合同照样不能删（Codex 自动审查 9d5272b） */
 export async function removeFile(deps: Deps, fileId: number, actor: Actor, ip?: string) {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [f] = await tx<{ contractId: number; removedAt: string | null }[]>`SELECT contract_id, removed_at FROM contract_files WHERE id = ${fileId}`;
     if (!f) throw notFound('扫描件不存在');
     const c = await lockContract(tx, Number(f.contractId));

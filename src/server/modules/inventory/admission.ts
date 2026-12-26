@@ -38,7 +38,8 @@ import { saveRuleSetting } from '../../lib/rule-settings';
 import { settingRow } from '../../lib/store-settings';
 import { dateSchema, idParam, parse } from '../../lib/validate';
 import { todayIn } from '../../lib/dates';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
+import { replyCreated } from '../../lib/replies';
 import { notify, onDuty, onDutyIds } from '../oa';
 import { saveImage } from '../requests';
 import { loadSettings } from '../settings';
@@ -82,35 +83,15 @@ const AdmissionCcInput = z.object({
 const licenseUrl = (id: number) => `/api/inventory/supplier-licenses/${id}/download`;
 
 export async function supplierLicenses(db: Db, supplierId: number): Promise<SupplierLicense[]> {
-  const rows = await db<
-    {
-      id: number;
-      supplierId: number;
-      kind: SupplierLicense['kind'];
-      name: string;
-      licenseNo: string;
-      validUntil: string | null;
-      imageId: number | null;
-      fileId: number | null;
-      addedByName: string;
-      addedAt: string;
-    }[]
-  >`
+  const rows = await db<(Omit<SupplierLicense, 'media'> & { imageId: number | null; fileId: number | null })[]>`
     SELECT l.id, l.supplier_id, l.kind, l.name, l.license_no, l.valid_until::text AS valid_until, l.image_id, l.file_id,
            s.display_name AS added_by_name, l.added_at
     FROM supplier_licenses l JOIN staff s ON s.id = l.added_by
     WHERE l.supplier_id = ${supplierId} AND l.removed_at IS NULL
     ORDER BY l.kind = 'business' DESC, l.valid_until NULLS LAST, l.id`;
-  return rows.map((r) => ({
-    id: Number(r.id),
-    supplierId: Number(r.supplierId),
-    kind: r.kind,
-    name: r.name,
-    licenseNo: r.licenseNo,
-    validUntil: r.validUntil,
-    media: r.imageId ? { kind: 'image', url: `/api/erp/images/${r.imageId}` } : r.fileId ? { kind: 'pdf', url: licenseUrl(Number(r.id)) } : null,
-    addedByName: r.addedByName,
-    addedAt: r.addedAt,
+  return rows.map(({ imageId, fileId, ...r }) => ({
+    ...r,
+    media: imageId ? { kind: 'image', url: `/api/erp/images/${imageId}` } : fileId ? { kind: 'pdf', url: licenseUrl(r.id) } : null,
   }));
 }
 
@@ -231,8 +212,7 @@ export async function addLicense(deps: Deps, supplierId: number, raw: unknown, a
     if (input.mime === 'application/pdf') fileId = (await storePdf(deps.sql, deps.config, 'supplier_license', input.data, actor)).id;
     else imageId = (await saveImage(deps.sql, { mime: input.mime, data: input.data }, actor)).id;
   }
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const s = await lockSupplier(tx, supplierId);
     // 同一种、同一个号码、同一个有效期的已经登记着（上次没收到结果、重新提交的）：不另记一份
     const [dup] = await tx<{ id: number }[]>`
@@ -261,8 +241,7 @@ export async function removeLicense(deps: Deps, licenseId: number, raw: unknown,
   const [l] = await deps.sql<{ supplierId: number }[]>`SELECT supplier_id FROM supplier_licenses WHERE id = ${licenseId}`;
   if (!l) throw notFound('证照不存在');
   const supplierId = Number(l.supplierId);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const s = await lockSupplier(tx, supplierId);
     const [row] = await tx<{ removedAt: string | null; kind: string; licenseNo: string }[]>`
       SELECT removed_at, kind, license_no FROM supplier_licenses WHERE id = ${licenseId} FOR UPDATE`;
@@ -284,8 +263,7 @@ export async function removeLicense(deps: Deps, licenseId: number, raw: unknown,
 export async function setAdmission(deps: Deps, supplierId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(AdmissionInput, raw);
   const today = todayIn(deps.config.timezone);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const s = await lockSupplier(tx, supplierId);
     if (input.action === 'approve') {
       if (s.admission === 'approved') return;
@@ -317,14 +295,13 @@ export async function setAdmission(deps: Deps, supplierId: number, raw: unknown,
 
 /** 批量准入的名单：在用、待准入的，按导入批次（新的在前）、编码排 */
 export async function pendingAdmissions(db: Db, today: string): Promise<SupplierPendingAdmission[]> {
-  const rows = await db<SupplierPendingAdmission[]>`
+  return db<SupplierPendingAdmission[]>`
     SELECT s.id, s.code, s.name, s.contact, s.phone, s.created_at, s.import_id, i.file_name AS import_file_name, i.created_at AS import_at,
            EXISTS (SELECT 1 FROM supplier_licenses l
                    WHERE l.supplier_id = s.id AND l.kind = 'business' AND l.removed_at IS NULL AND (l.valid_until IS NULL OR l.valid_until >= ${today}::date)) AS can_approve
     FROM suppliers s LEFT JOIN erp_imports i ON i.id = s.import_id
     WHERE s.active AND s.admission = 'pending'
     ORDER BY s.import_id DESC NULLS LAST, s.code`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), importId: r.importId === null ? null : Number(r.importId) }));
 }
 
 /**
@@ -338,8 +315,7 @@ export async function batchApprove(deps: Deps, raw: unknown, actor: Actor, ip?: 
   const input = parse(BatchAdmissionInput, raw);
   const ids = [...new Set(input.ids)].sort((a, b) => a - b);
   const today = todayIn(deps.config.timezone);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const rows = await tx<{ id: number; code: string; name: string; admission: string }[]>`
       SELECT id, code, name, admission FROM suppliers WHERE id = ANY(${ids}::bigint[]) ORDER BY id FOR NO KEY UPDATE`;
     if (rows.length !== ids.length) throw notFound('勾的供应商有的不存在了：请刷新后重新勾选');
@@ -426,11 +402,9 @@ export function registerAdmissionRoutes(app: FastifyInstance, deps: Deps) {
   const today = () => todayIn(config.timezone);
   app.get('/api/inventory/suppliers/:id/admission', { preHandler: guard('inventory.read') }, async (req) => admissionView(sql, parse(idParam, req.params).id, today()));
   // 照片压缩到 1 MB 以内；PDF 按设置（最多 10 MB，Base64 约 13.4 MB）
-  app.post('/api/inventory/suppliers/:id/licenses', { preHandler: guard('inventory.master'), bodyLimit: 14_500_000 }, async (req, reply) => {
-    const view = await addLicense(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip);
-    reply.code(201);
-    return view;
-  });
+  app.post('/api/inventory/suppliers/:id/licenses', { preHandler: guard('inventory.master'), bodyLimit: 14_500_000 }, async (req, reply) =>
+    replyCreated(reply, await addLicense(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip)),
+  );
   app.post('/api/inventory/supplier-licenses/:id/remove', { preHandler: guard('inventory.master') }, async (req) => removeLicense(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
   app.get('/api/inventory/supplier-licenses/:id/download', { preHandler: guard('inventory.read') }, async (req, reply) => {
     const { id } = parse(idParam, req.params);

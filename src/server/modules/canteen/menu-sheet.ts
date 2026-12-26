@@ -17,6 +17,7 @@ import { unprocessable } from '../../lib/errors';
 import { parseCsv } from '../../lib/sheet-read';
 import { readWorkbook } from '../../lib/xls-read';
 import { serialToDate, XlsxReadError, type XlsxSheet } from '../../lib/xlsx-read';
+import { shiftDate } from '@shared/labels';
 
 /** 一行：文件里的第几行（从 1 起）与每一格的文字 */
 export interface GridRow {
@@ -93,11 +94,6 @@ function isoOf(y: number, m: number, d: number): string | null {
   const t = new Date(Date.UTC(y, m - 1, d));
   return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? `${y}-${pad(m)}-${pad(d)}` : null;
 }
-export const addDays = (date: string, n: number) => {
-  const t = new Date(`${date}T00:00:00Z`);
-  t.setUTCDate(t.getUTCDate() + n);
-  return t.toISOString().slice(0, 10);
-};
 const daysBetween = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86_400_000;
 /** 星期几：0 是周一 … 6 是周日 */
 export const weekdayOf = (date: string) => (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
@@ -194,7 +190,7 @@ export function parseMenuGrid(grid: Grid, opts: { fileName: string; today: strin
     checkWeekday(opts.firstDate, '选的是');
     firstDate = opts.firstDate;
     dateSource = 'input';
-    days = offsets.map((o) => addDays(firstDate, o));
+    days = offsets.map((o) => shiftDate(firstDate, o));
   } else if (cols.every((c) => c.date !== null)) {
     // 表头每一列都写着日子：照写的；写着星期的核对一下
     days = cols.map((c) => c.date!);
@@ -216,7 +212,7 @@ export function parseMenuGrid(grid: Grid, opts: { fileName: string; today: strin
     checkWeekday(start, fromTitle ? '表上写的第一天是' : '文件名里的第一天是');
     firstDate = start;
     dateSource = fromTitle ? 'title' : 'file';
-    days = offsets.map((o) => addDays(firstDate, o));
+    days = offsets.map((o) => shiftDate(firstDate, o));
   }
 
   // 每一行：餐次、备注、菜

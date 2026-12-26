@@ -827,25 +827,9 @@ function DuoMixed({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
   );
 }
 
-function TrioRow({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
-  const slot = useSlots('trio_row');
-  return (
-    <>
-      {(['a', 'b', 'c'] as const).map((k, i) => {
-        const d: Slot = page.dishes[i];
-        return (
-          <div key={k}>
-            <SlotPhoto s={slot(`${k}.photo`)} dish={d} ctx={ctx} />
-            {d && <SlotText s={slot(`${k}.text`)} dish={d} ctx={ctx} noteByPrice={noteIfNoImage(d, d.imageUrl)} />}
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
-function TrioMixed({ page, ctx }: { page: EmenuPageView; ctx: PageCtx }) {
-  const slot = useSlots('trio_mixed');
+/** 三道菜的两种版式：摆法一样，位置各按各的卡片模板 */
+function Trio({ layout, page, ctx }: { layout: 'trio_row' | 'trio_mixed'; page: EmenuPageView; ctx: PageCtx }) {
+  const slot = useSlots(layout);
   return (
     <>
       {(['a', 'b', 'c'] as const).map((k, i) => {
@@ -1061,8 +1045,8 @@ const LAYOUTS: Record<EmenuStdLayout, (p: { page: EmenuPageView; ctx: PageCtx })
   duo_stagger: DuoStagger,
   duo_row: DuoRow,
   duo_mixed: DuoMixed,
-  trio_row: TrioRow,
-  trio_mixed: TrioMixed,
+  trio_row: (p) => <Trio layout="trio_row" {...p} />,
+  trio_mixed: (p) => <Trio layout="trio_mixed" {...p} />,
   list_text: ListText,
 };
 

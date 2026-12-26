@@ -22,6 +22,7 @@ import {
 import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { uuid } from '../../lib/utils';
+import { readLocal, writeLocal } from '../../lib/localValue';
 
 const TERMINAL_KEY = 'yuzu.device.terminal';
 const BRIDGE_URL_KEY = 'yuzu.device.bridgeUrl';
@@ -49,25 +50,9 @@ export interface TerminalState {
   lastReport: { at: string; ok: boolean; message?: string; result?: BridgeReportResult } | null;
 }
 
-const read = (key: string) => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-};
-const write = (key: string, value: string | null) => {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch {
-    /* 存不了就只在这次打开时有效 */
-  }
-};
-
 let state: TerminalState = {
-  terminal: read(TERMINAL_KEY),
-  bridgeUrl: read(BRIDGE_URL_KEY) || DEFAULT_BRIDGE_URL,
+  terminal: readLocal(TERMINAL_KEY),
+  bridgeUrl: readLocal(BRIDGE_URL_KEY) || DEFAULT_BRIDGE_URL,
   connected: false,
   bridgeVersion: null,
   bridgeTerminal: null,
@@ -220,12 +205,12 @@ async function report() {
 
 export const terminalActions = {
   setTerminal(code: string | null) {
-    write(TERMINAL_KEY, code);
+    writeLocal(TERMINAL_KEY, code);
     applyTerminal(code);
   },
   setBridgeUrl(url: string) {
     const next = url.trim() || DEFAULT_BRIDGE_URL;
-    write(BRIDGE_URL_KEY, next === DEFAULT_BRIDGE_URL ? null : next);
+    writeLocal(BRIDGE_URL_KEY, next === DEFAULT_BRIDGE_URL ? null : next);
     set({ bridgeUrl: next });
     disconnect();
     connect();

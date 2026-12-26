@@ -14,7 +14,7 @@ import { lockBills } from '../src/server/modules/frontdesk/bill-lock';
 import { sweepOvertimeReminders } from '../src/server/modules/frontdesk/overtime';
 import { cashierSensitiveAnomalies } from '../src/server/modules/settlement-sensitive';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 const HOUR = 3_600_000;
 let ctx: TestContext;
@@ -46,7 +46,6 @@ const billLock = (visitIds: number[], key = randomUUID(), who = ctx.clerk) =>
 const billUnlock = (visitIds: number[]) => api<VisitDetail>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/visits/bill-unlock', { clientKey: randomUUID(), visitIds, reason: '客人回来了' });
 const dismiss = (visitId: number, hours: number) =>
   api<VisitDetail>(ctx.app, duty, 'POST', `/api/frontdesk/visits/${visitId}/overtime-dismiss`, { clientKey: randomUUID(), hours, reason: '客人电话说明早回来' });
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
 const boardVisit = async (tagCode: string) => {
   const b = (await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/board')).body as { tags: BoardTag[] };

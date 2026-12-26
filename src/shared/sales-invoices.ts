@@ -1,5 +1,7 @@
 // 8.0.21 开票申请（销项，docs/FINANCE_V8021.md 第 3 节，CW-B / CW2 / CW13–CW15）：前后端共用。
 
+import type { VoidTrail } from './doc-trail';
+
 export const INVOICE_SOURCE_TYPES = ['checkout', 'recharge', 'ar_collection'] as const;
 export type InvoiceSourceType = (typeof INVOICE_SOURCE_TYPES)[number];
 export const INVOICE_SOURCE_LABELS: Record<InvoiceSourceType, string> = { checkout: '结账单', recharge: '会员充值', ar_collection: '协议单位回款' };
@@ -16,7 +18,7 @@ export const SALES_INVOICE_KIND_LABELS: Record<SalesInvoiceKind, string> = { nor
 /** 税号：统一社会信用代码 18 位，老税号 15、17、20 位，数字与大写字母 */
 export const TAX_NO_PATTERN = /^[0-9A-Z]{15,20}$/;
 
-export interface SalesInvoice {
+export interface SalesInvoice extends VoidTrail {
   id: number;
   requestNo: string;
   sourceType: InvoiceSourceType;
@@ -38,17 +40,14 @@ export interface SalesInvoice {
   issuedVia: string | null;
   providerRef: string | null;
   rejectReason: string | null;
-  voidReason: string | null;
   version: number;
   requestedByName: string;
   requestedAt: string;
   handledByName: string | null;
   handledAt: string | null;
-  voidedByName: string | null;
-  voidedAt: string | null;
   /** 来源已反结账、作废（已开的要红冲：作废后重新申请，CW15） */
   sourceVoided: boolean;
-  /** 结账单在申请或开票以后退了款，这张的金额超过现在可开的（没开的处理时拦下、要驳回重申；已开的要红冲后重开，Codex 审查 0edd8df 后补） */
+  /** 结账单在申请或开票以后退了款、充值退了储值，这张的金额超过现在可开的（没开的处理时拦下、要驳回重申；已开的要红冲后重开，Codex 审查 0edd8df 后补） */
   sourceReduced: boolean;
   /** 谁申请的（8.3.35 I20）：staff 前台、财务在系统里 / qr 客人扫柚子的开票码 / allinpay_qr 客人扫小票上的通联开票码（TL28） */
   requestedVia: InvoiceRequestedVia;
@@ -157,6 +156,106 @@ export interface EinvoiceDuplicate {
   /** 这张结账单现在那张申请（申请中 / 已开） */
   activeRequestNo: string | null;
   createdAt: string;
+}
+
+/**
+ * 结账单、充值上直接显示的开票状态（CZT13）：none 未开票；requested 申请中；sending 已交服务商等结果；issued 已开；
+ * red 已开、来源后来反结账或退了款（要红冲）；reversing 已交通联冲红、还没回
+ */
+export type InvoiceMarkState = 'none' | 'requested' | 'sending' | 'issued' | 'red' | 'reversing';
+export const INVOICE_MARK_LABELS: Record<InvoiceMarkState, string> = {
+  none: '未开票',
+  requested: '开票申请中',
+  sending: '开票中',
+  issued: '已开票',
+  red: '已开票，要红冲',
+  reversing: '冲红中',
+};
+export interface InvoiceMark {
+  state: InvoiceMarkState;
+  requestNo: string | null;
+  invoiceNo: string | null;
+  /** 申请 / 开出的金额 */
+  amountCents: number | null;
+}
+
+// ── 开票对账表（CZT13，财务 → 开票 → 对账表）──
+
+/** 一次最多看几天 */
+export const INVOICE_RECON_MAX_DAYS = 92;
+
+/** 一天或合计。可开 = 充值实收 − 退储值 + 结账可开 = 已开 − 多开 + 没开 */
+export interface InvoiceReconSums {
+  /** 充值实收 */
+  rechargeCents: number;
+  /** 其中退储值退掉的（记在充值那一天） */
+  rechargeRefundedCents: number;
+  /** 结账单可开的：现金类收款减去退款，反结账的不算；储值付的不在这里（充值时开） */
+  checkoutCents: number;
+  invoiceableCents: number;
+  /** 已开的发票金额（记在充值、结账那一天，不按开票日） */
+  issuedCents: number;
+  /** 已开里超过现在可开的（要红冲的） */
+  overCents: number;
+  /** 还没开的；其中申请中的 */
+  uninvoicedCents: number;
+  requestedCents: number;
+  redCount: number;
+}
+export interface InvoiceReconDay extends InvoiceReconSums {
+  date: string;
+}
+/** 对账表里的一笔 */
+export interface InvoiceReconItem {
+  type: 'checkout' | 'recharge';
+  id: number;
+  no: string;
+  date: string;
+  receivedCents: number;
+  refundedCents: number;
+  invoiceableCents: number;
+  issuedCents: number;
+  overCents: number;
+  uninvoicedCents: number;
+  requestedCents: number;
+  /** 反结账的结账单 */
+  voided: boolean;
+  mark: InvoiceMark | null;
+  invoiceDate: string | null;
+  title: string | null;
+}
+/** 同一个号码登记在几张有效的发票上（升级前登记的、服务商回来的），要核对 */
+export interface InvoiceNoDuplicate {
+  invoiceNo: string;
+  requests: { requestNo: string; sourceType: InvoiceSourceType; sourceNo: string; amountCents: number }[];
+}
+export interface InvoiceRecon {
+  from: string;
+  to: string;
+  days: InvoiceReconDay[];
+  totals: InvoiceReconSums;
+  /** 区间里要红冲的逐笔 */
+  red: InvoiceReconItem[];
+  /** 全部有效发票里号码重复的（不限区间） */
+  duplicates: InvoiceNoDuplicate[];
+}
+
+/** 数电票号码：20 位数字，全国唯一；老的纸票、电子票号码（8 位）只在同一个开票主体里比 */
+export const DIGITAL_INVOICE_NO = /^\d{20}$/;
+
+/**
+ * 一笔充值还有效的发票（docs/WALLET_LOTS.md 第 11 节）：已开、没作废、没红冲的。退储值前核对用。
+ * issued 已开；reversing 已交通联冲红、还没回已冲红（这时发票仍然有效）；sending 已交给服务商、结果没回来（可能已经开出，按有效算）
+ */
+export interface ActiveRechargeInvoice {
+  rechargeId: number;
+  requestId: number;
+  requestNo: string;
+  state: 'issued' | 'reversing' | 'sending';
+  /** 发票号码；sending 时还没有 */
+  invoiceNo: string | null;
+  invoiceDate: string | null;
+  amountCents: number;
 }
 
 /** 申请页要的：来源的情况、可开金额、这一笔现在的申请与历史 */

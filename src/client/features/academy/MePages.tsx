@@ -10,6 +10,7 @@ import { Award, CheckCircle2, ClipboardCheck, Flame, Sparkles } from 'lucide-rea
 import type { AcademyCoachItem, AcademyDaily, AcademyDailyAnswer, AcademyDailyItem } from '@shared/academy';
 import { FSRS_GRADE_LABELS, MASTERY_STATUS_LABELS, type FsrsGrade } from '@shared/academy-algo';
 import { api, ApiError, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { cn, uuid } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -268,13 +269,12 @@ function SignDialog({ item, onClose }: { item: AcademyCoachItem; onClose: () => 
   const sendAcademyOp = useAcademyOp();
   const [checks, setChecks] = useState<boolean[]>(item.items.map(() => false));
   const [comment, setComment] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没签上', body: errorMessage(e) }));
   const [key] = useState(() => uuid());
   const toast = useToast();
   const qc = useQueryClient();
-  const sign = async (result: 'pass' | 'retry') => {
-    setBusy(true);
-    try {
+  const sign = (result: 'pass' | 'retry') =>
+    submit(async () => {
       await sendAcademyOp({
         key,
         method: 'POST',
@@ -285,12 +285,7 @@ function SignDialog({ item, onClose }: { item: AcademyCoachItem; onClose: () => 
       toast({ tone: 'success', title: result === 'pass' ? `${item.name} 的实操签了通过` : '记下了「再练」' });
       await qc.invalidateQueries({ queryKey: academyKeys.coach });
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: '没签上', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open

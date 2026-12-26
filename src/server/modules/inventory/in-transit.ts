@@ -56,9 +56,6 @@ export async function inTransit(db: Db, days: InTransitDays, today: string): Pro
     }
     lines.push({
       ...r,
-      poLineId: Number(r.poLineId),
-      poId: Number(r.poId),
-      materialId: Number(r.materialId),
       orderedMilli: ordered,
       receivedMilli: received,
       remainingMilli: ordered - received,

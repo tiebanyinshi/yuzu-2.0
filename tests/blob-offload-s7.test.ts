@@ -7,7 +7,7 @@
 //   · 覆盖清列后兼容读、training & design Range 206、工资条服务端解密、--validate 挂并核验 8 条 CHECK 约束与 blob_purge_seals（幂等）；
 //   · 覆盖封口后守卫拦住非法写入、封口后 blob-pull-back 无损搬回与再 blob-backfill 同步置空、blob_gc 锁并发互斥、799 回滚与干净重升。
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile as fsReadFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,22 +36,11 @@ import { bindAttachments } from '../src/server/modules/oa/attachments';
 import { readFile as readErpFile, storePdf } from '../src/server/modules/inventory/files';
 import { okShot, setupPeople, yuan } from './govflow-helpers';
 import { api, setup, TEST_DB, type TestContext } from './helpers';
+import { sha256Hex as sha, syntheticPdf, mp4Box } from './blob-kit';
 
 const ROLLBACK_799 = new URL('../docs/rollback/799_blob_offload_purge_guards.down.sql', import.meta.url);
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 const fakePdf = (label: string) => Buffer.from(`%PDF-1.4\n% synthetic S7 ${label}\n${'z'.repeat(1024)}\n%%EOF\n`, 'latin1');
-
-function syntheticPdf(n: number, seed: number): Buffer {
-  const b = Buffer.alloc(n);
-  let x = seed;
-  for (let i = 0; i < n; i++) {
-    x = (x * 1103515245 + 12345) >>> 0;
-    b[i] = x >>> 24;
-  }
-  b.write('%PDF-1.4\n', 0, 'latin1');
-  return b;
-}
 
 const fakeJpeg = (seed: string) =>
   Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00]), Buffer.from(seed, 'utf8'), Buffer.from([0xff, 0xd9])]);
@@ -66,13 +55,6 @@ function makePng(seed: string, width = 16, height = 16): Buffer {
   len.writeUInt32BE(13, 0);
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), len, Buffer.from('IHDR', 'ascii'), ihdr, Buffer.alloc(4), Buffer.from(seed, 'utf8')]);
 }
-
-const mp4Box = (type: string, payload: Buffer) => {
-  const head = Buffer.alloc(8);
-  head.writeUInt32BE(8 + payload.length, 0);
-  head.write(type, 4, 'latin1');
-  return Buffer.concat([head, payload]);
-};
 
 const makeMp4 = (seed: string) =>
   Buffer.concat([mp4Box('ftyp', Buffer.from('isom\0\0\0\0isommp41', 'latin1')), mp4Box('moov', Buffer.alloc(16, 3)), mp4Box('mdat', Buffer.from(`S7-video-${seed}-${'v'.repeat(4096)}`, 'utf8'))]);

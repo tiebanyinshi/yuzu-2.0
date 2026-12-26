@@ -9,22 +9,22 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf } from '@shared/business-date';
 import { MAX_GIFT_CARD_BATCH, type GiftCardBatch } from '@shared/gift-cards';
-import { isUniqueViolation, type Db } from '../db';
+import type { Db } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { csvReply, toCsv } from '../lib/csv';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { replayOnClash } from '../lib/op-keys';
 import { idParam, parse } from '../lib/validate';
 import { nextDocNo } from '../lib/tx';
 import { currentStoreId } from '../lib/store-context';
 import { assertNotFenced } from '../lib/fences';
 import { erpOpAbandoned } from './erp-ops';
 import { issueOpenCardCoupons } from './coupons';
-import { loadSettings } from './settings';
+import { businessDay } from './settings';
 
 const BatchInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
@@ -38,20 +38,18 @@ const BatchInput = z.object({
 export async function createGiftCardBatch(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ batch: GiftCardBatch; replayed: boolean }> {
   const { clientKey, ...payload } = parse(BatchInput, raw);
   const requestHash = hashRequest(payload);
-  const replay = async () => {
+  const find = async () => {
     const [b] = await deps.sql<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM gift_card_batches WHERE client_key = ${clientKey}`;
     if (!b) return null;
     if (b.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一批礼品卡，请刷新页面后重新生成');
-    return { batch: await getGiftCardBatch(deps.sql, Number(b.id)), replayed: true };
+    return { id: Number(b.id), replayed: true };
   };
-  const prior = await replay();
-  if (prior) return prior;
-  try {
-    const id = await deps.sql.begin(async (tx) => {
+  const create = () =>
+    deps.sql.begin(async (tx) => {
       // 页面确认作废过的编号（「结果待确认」里点了作废）：迟到的原请求不再生成（Codex 审查 8a7023d）
       await assertNotFenced(tx, clientKey, 'gift_card_batch', erpOpAbandoned);
       const at = ctx.at ?? new Date();
-      const date = businessDateOf(at, deps.config.timezone, (await loadSettings(tx)).businessDayStartHour);
+      const date = await businessDay(tx, deps.config.timezone, at);
       const batchNo = await nextDocNo(tx, 'gift_card_batch', 'LP', date);
       const [b] = await tx<{ id: number }[]>`
         INSERT INTO gift_card_batches (batch_no, label, quantity, note, client_key, request_hash, created_by, created_at)
@@ -74,17 +72,10 @@ export async function createGiftCardBatch(deps: Deps, raw: unknown, ctx: OpConte
         ip: ctx.ip,
         businessDate: date,
       });
-      return Number(b!.id);
+      return { id: Number(b!.id), replayed: false };
     });
-    return { batch: await getGiftCardBatch(deps.sql, id), replayed: false };
-  } catch (e) {
-    // 同一编号并发提交：后到的等先到的提交后按重提处理
-    if (isUniqueViolation(e, 'gift_card_batches_client_key_key')) {
-      const again = await replay();
-      if (again) return again;
-    }
-    throw e;
-  }
+  const { id, replayed } = (await find()) ?? (await replayOnClash(create(), ['gift_card_batches_client_key_key'], find));
+  return { batch: await getGiftCardBatch(deps.sql, id), replayed };
 }
 
 const BATCH_SELECT = (db: Db) => db`

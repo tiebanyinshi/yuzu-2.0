@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { REVENUE_REFRESH_MS } from '../../lib/revenue';
 import type { CheckoutDaySummary } from '@shared/types';
@@ -59,7 +60,23 @@ export const checkoutPreviewOptions = (ids: number[], enabled: boolean, at?: str
   placeholderData: samePreviewPlaceholder(ids),
   refetchInterval: at ? (false as const) : 30_000,
 });
-export const useCheckoutPreview = (ids: number[], enabled: boolean, at?: string, giftOff = false) => useQuery(checkoutPreviewOptions(ids, enabled, at, giftOff));
+/**
+ * 换了一起结的几张（换牌、改勾选）以后，缓存里那份是换之前取的、新的还在路上：先当没取到（#638，TY14：09「先取到新账再让收款」扩到平常换牌）——
+ * 不显示旧应收、不按旧的带抵扣，收款区里回车说「应收还没取到」。定时重取、写了以后的重取不算（那份是换过来以后取的）；
+ * 换补录时间、礼遇开关时先顶着的（来访没变，samePreviewPlaceholder）照旧
+ */
+export const previewFromBefore = (q: { data?: unknown; dataUpdatedAt: number; isFetching: boolean; isPlaceholderData: boolean }, since: number): boolean =>
+  q.data !== undefined && !q.isPlaceholderData && q.isFetching && q.dataUpdatedAt < since;
+
+export function useCheckoutPreview(ids: number[], enabled: boolean, at?: string, giftOff = false) {
+  const q = useQuery(checkoutPreviewOptions(ids, enabled, at, giftOff));
+  const key = ids.join(',');
+  const since = useRef({ key, at: Date.now() });
+  if (since.current.key !== key) since.current = { key, at: Date.now() };
+  return previewFromBefore(q, since.current.at) ? ({ ...q, data: undefined } as typeof q) : q;
+}
+/** 手上的核对；写操作以后正在重取的等它回来，不拿改之前的 */
+export const freshPreviewOf = async (q: ReturnType<typeof useCheckoutPreview>): Promise<CheckoutPreview | undefined> => (q.isFetching ? (await q.refetch({ cancelRefetch: false })).data : q.data);
 
 /** CX78、CX82：只勾了团员时，这几张此刻的离场核对（自己付多少、转给主手牌多少、拦着的原因）；没勾或不走离场时不取（定时重取见 cashierDeskTeamLeave 的 useLeaveView） */
 export const useTeamLeavePlan = (ids: readonly number[], enabled: boolean) =>

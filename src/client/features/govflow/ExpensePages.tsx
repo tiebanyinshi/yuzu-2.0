@@ -2,19 +2,19 @@
 //   /oa/gov?box=expense   四个入口 + 本部门（内控看全部）的差旅额度 + 证照台账（借出、超期）
 
 import { useState, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router';
+import { useQuery } from '@tanstack/react-query';
 import type { GfDocCard, GfMeta } from '@shared/govflow';
 import { SEAL_KINDS, SEAL_KIND_LABELS, type LicenseView, type SealKind, type TravelBudgetView } from '@shared/govflow-expense';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { storeToday } from '../../lib/storeTime';
 import { uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
-import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select, Textarea } from '../../components/ui';
 import { yuanToCents } from './money';
+import { useStartDoc } from './useStartDoc';
 
 type Kind = 'expense' | 'travel' | 'entertain' | 'seal';
 
@@ -89,8 +89,6 @@ const TITLES: Record<Kind, [string, string]> = {
 };
 
 function NewDialog({ kind, meta, budgets, licenses, onClose }: { kind: Kind; meta: GfMeta; budgets: TravelBudgetView[]; licenses: LicenseView[]; onClose: () => void }) {
-  const navigate = useNavigate();
-  const toast = useToast();
   const [clientKey] = useState(uuid);
   const mine = useQuery({ queryKey: ['gf', 'docs', 'mine'], queryFn: () => api.get<GfDocCard[]>('/api/gf/docs?box=mine') });
   const today = storeToday();
@@ -143,13 +141,9 @@ function NewDialog({ kind, meta, budgets, licenses, onClose }: { kind: Kind; met
         return ['/api/gf/seals', { ...base, kind: f.sealKind, contractDocId: f.contractDocId || null, licenseId: f.licenseId || null, highRisk: f.highRisk, purpose: f.purpose }];
     }
   };
-  const m = useMutation({
-    mutationFn: () => {
-      const [url, b] = body();
-      return api.post<{ docId: number }>(url, b);
-    },
-    onSuccess: (r) => navigate(`/oa/gov/${r.docId}`),
-    onError: (e) => toast({ tone: 'error', title: '没有提交', body: errorMessage(e) }),
+  const m = useStartDoc('没有提交', () => {
+    const [url, b] = body();
+    return api.post<{ docId: number }>(url, b);
   });
   const budget = budgets.find((b) => b.departmentId === f.departmentId);
   const check = (label: ReactNode, k: 'priorApplied' | 'overStandard' | 'majorAbnormal' | 'highRisk') => (
@@ -180,11 +174,7 @@ function NewDialog({ kind, meta, budgets, licenses, onClose }: { kind: Kind; met
         <Field label="部门">
           <Select value={f.departmentId} onChange={(e) => set({ departmentId: e.target.value ? Number(e.target.value) : '' })}>
             <option value="">请选择</option>
-            {meta.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={meta.departments} />
           </Select>
         </Field>
         <Field label="事由">
@@ -203,13 +193,7 @@ function NewDialog({ kind, meta, budgets, licenses, onClose }: { kind: Kind; met
             <Field label="关联出差申请">
               <Select value={f.travelDocId} onChange={(e) => set({ travelDocId: e.target.value ? Number(e.target.value) : '' })}>
                 <option value="">不是出差报销</option>
-                {(mine.data ?? [])
-                  .filter((d) => d.docType === 'travel' && d.status === 'to_execute')
-                  .map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.bizNo} {d.title}
-                    </option>
-                  ))}
+                <Options of={(mine.data ?? []).filter((d) => d.docType === 'travel' && d.status === 'to_execute')} label={(d) => `${d.bizNo} ${d.title}`} />
               </Select>
             </Field>
           </>
@@ -260,24 +244,14 @@ function NewDialog({ kind, meta, budgets, licenses, onClose }: { kind: Kind; met
           <>
             <Field label="类型">
               <Select value={f.sealKind} onChange={(e) => set({ sealKind: e.target.value as SealKind })}>
-                {SEAL_KINDS.map((k) => (
-                  <option key={k} value={k}>
-                    {SEAL_KIND_LABELS[k]}
-                  </option>
-                ))}
+                <Options of={SEAL_KINDS} label={(k) => SEAL_KIND_LABELS[k]} />
               </Select>
             </Field>
             {f.sealKind === 'contract' && (
               <Field label="合同">
                 <Select value={f.contractDocId} onChange={(e) => set({ contractDocId: e.target.value ? Number(e.target.value) : '' })}>
                   <option value="">请选择</option>
-                  {(mine.data ?? [])
-                    .filter((d) => d.docType === 'contract' && d.status === 'to_execute')
-                    .map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.bizNo} {d.title}
-                      </option>
-                    ))}
+                  <Options of={(mine.data ?? []).filter((d) => d.docType === 'contract' && d.status === 'to_execute')} label={(d) => `${d.bizNo} ${d.title}`} />
                 </Select>
               </Field>
             )}
@@ -285,13 +259,7 @@ function NewDialog({ kind, meta, budgets, licenses, onClose }: { kind: Kind; met
               <Field label="证照">
                 <Select value={f.licenseId} onChange={(e) => set({ licenseId: e.target.value ? Number(e.target.value) : '' })}>
                   <option value="">请选择</option>
-                  {licenses
-                    .filter((l) => (l.kind === 'electronic') === (f.sealKind === 'license_e'))
-                    .map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.name}
-                      </option>
-                    ))}
+                  <Options of={licenses.filter((l) => (l.kind === 'electronic') === (f.sealKind === 'license_e'))} />
                 </Select>
               </Field>
             )}

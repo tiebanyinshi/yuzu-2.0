@@ -4,6 +4,8 @@
 //   · 长菜名（MU16、MU17）：平板上最多两行，按最窄的「文字陈列」一行约 10 个字算，两行放不下的标红、提醒写「平板上的菜名」；
 //   · 图文表的列（导出与上传同一份）、照片文件名怎么对（MU15：SKU 编码或中文菜名，加「-大图」是详情大图）。
 
+import type { DishCopy } from './dishes';
+
 /** 图文表的列：第一列 SKU 编码、第二列菜名（只看，改菜名去菜品管理），后面是中英对照 */
 export const DISH_MEDIA_SHEET_COLUMNS = ['SKU 编码', '菜名', '平板上的菜名', '英文名', '菜名后的小字', '小字英文', '介绍', '介绍英文', '口味标签', '口味标签英文', '单位英文'] as const;
 export type DishMediaSheetColumn = (typeof DISH_MEDIA_SHEET_COLUMNS)[number];
@@ -31,16 +33,8 @@ export const splitAttrs = (cell: string): string[] =>
 export const joinAttrs = (attrs: readonly string[]): string => attrs.join(DISH_ATTRS_SEPARATOR);
 
 /** 图文里会改的文字（不含图片） */
-export interface DishMediaText {
-  menuName: string;
+export interface DishMediaText extends DishCopy {
   nameEn: string;
-  tagline: string;
-  taglineEn: string;
-  intro: string;
-  introEn: string;
-  attrs: string[];
-  attrsEn: string[];
-  unitEn: string;
 }
 
 export const DISH_MEDIA_TEXT_LABELS: Record<keyof DishMediaText, string> = {

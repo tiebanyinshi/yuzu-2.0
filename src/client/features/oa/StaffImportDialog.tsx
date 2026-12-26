@@ -3,20 +3,21 @@
 // 开通带操作编号，走 ERP 的「结果待确认」（sendErpOp）：没收到结果时记在本机，组织架构页上方查回、按原内容重新提交或作废；
 // 查回、重提拿到的结果不再带临时密码（服务端只存散列），到「员工账号」里重置。
 
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Copy, Download, FileSearch, FileUp } from 'lucide-react';
 import { STAFF_IMPORT_MAX_ROWS, type StaffImportPreview, type StaffImportResult, type StaffImportRow } from '@shared/oa';
 import { departmentName, positionLabel } from '@shared/positions';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
+import { api, errorMessage, UncertainError } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import type { LoadedTable } from '../../lib/import-file';
 import { useSession } from '../../lib/session';
 import { downloadCsvRows, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Notice } from '../../components/ui';
+import { useImportPreview } from './useImportPreview';
 
 const deptName = (key: string | null) => departmentName(key) || '—';
 
@@ -25,31 +26,8 @@ export function StaffImportDialog({ onClose }: { onClose: () => void }) {
   const toast = useToast();
   const qc = useQueryClient();
   const pending = useErpPending(['oa_staff_import']);
-  const [file, setFile] = useState<LoadedTable | null>(null);
-  const [preview, setPreview] = useState<StaffImportPreview | null>(null);
+  const { file, preview, busy, setBusy, error, setError, input, choose } = useImportPreview((f) => api.post<StaffImportPreview>('/api/oa/employees/import/preview', body(f)));
   const [result, setResult] = useState<StaffImportResult | null>(null);
-  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
-
-  const choose = async (f: File | undefined) => {
-    // 开通请求还在路上时不换文件（Codex 审查 3568884：换文件会把 busy 改掉，对话框又能关了）
-    if (!f || busy === 'apply') return;
-    setPreview(null);
-    setError(null);
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      setFile(loaded);
-      setBusy('preview');
-      setPreview(await api.post<StaffImportPreview>('/api/oa/employees/import/preview', body(loaded)));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-      if (input.current) input.current.value = '';
-    }
-  };
 
   const apply = async () => {
     if (!file || !preview) return;
@@ -75,8 +53,7 @@ export function StaffImportDialog({ onClose }: { onClose: () => void }) {
       if (e instanceof UncertainError) {
         toast({ tone: 'info', title: '开通结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要改了文件再开。' });
         onClose();
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(e instanceof ApiError ? e.message : errorMessage(e));
+      } else setError(errorMessage(e));
     } finally {
       setBusy(null);
     }
@@ -136,7 +113,7 @@ export function StaffImportDialog({ onClose }: { onClose: () => void }) {
           <Button
             variant="secondary"
             icon={<FileUp className="size-4" />}
-            loading={busy === 'read' || busy === 'preview'}
+            loading={busy === 'read'}
             disabled={busy === 'apply'}
             onClick={() => input.current?.click()}
             data-testid="staff-import-choose"

@@ -27,7 +27,6 @@ import { formatTime } from '../../lib/utils';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { stillUnplaced } from '../frontdesk/unplaced';
 import { roomOrderTarget } from './roomOutlets';
-import type { useAsk } from './deskKit';
 import { cartText, orderLinesOf } from './roomDeskMerge';
 import type { CartPickReq, CartPickResult } from './roomCartPicker';
 import {
@@ -47,10 +46,10 @@ import {
   techLabel,
   tierAsked,
   tierLabel,
+  type RoomTalk,
 } from './roomDeskModel';
 
-export interface ExtrasCtx {
-  kit: ReturnType<typeof useAsk>;
+export interface ExtrasCtx extends RoomTalk {
   board: RoomCenterBoard | undefined;
   clock: ClockroomBoard | undefined;
   catalogItems: ServiceItem[];
@@ -60,9 +59,6 @@ export interface ExtrasCtx {
   seller: RoomSellerLookup | null;
   bill: ReturnType<typeof useFrontdeskOp<RoomCenterBoard | true>>;
   order: ReturnType<typeof useFrontdeskOp<unknown>>;
-  say: (title: string, body: string | undefined, roomKey: string | null) => void;
-  no: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
   refresh: () => void;
   /** asRoom：房间点单整个去点单页（店主 2026-12-15：康美部照餐饮部在桌台点菜一样点，「桌号」是这间房） */
   goDining: (r: Room, asRoom?: boolean) => void;
@@ -120,6 +116,29 @@ export function useRoomExtras(c: ExtrasCtx) {
     return who.find((g) => String(g.visitId) === v) ?? null;
   };
   const noGuests = (r: Room) => r.status !== 'in_use' || (!r.guests.length && !r.usage);
+  /** 选好的挂到这位客人的手牌（零售 / 杂项、开瓶费走同一个接口）；被拒绝的把选好的留着，下一次接着用 */
+  const postGoods = async (
+    what: string,
+    r: Room,
+    g: { visitId: number; tagCode: string },
+    again: string,
+    cart: CartPickResult,
+    names: string[],
+    total: number,
+    customLines: { name: string; amount: number }[] = [],
+  ) => {
+    const done = await c.bill.submit((key) => ({
+      url: `/api/room-center/rooms/${r.spaceId}/goods`,
+      body: { clientKey: key, visitId: g.visitId, lines: cart.lines.map((l) => ({ itemId: l.id, quantity: l.qty })), customLines: customLines, expectedTotal: total },
+      tagCodes: [g.tagCode],
+      summary: `${what} ${roomName(r)}：${names.join('、')}`,
+      amount: total,
+      visitIds: [g.visitId],
+    }));
+    if (!done) return keepRefused(again, cart, c.bill);
+    c.refresh();
+    c.say(`${names.join('、')} 挂到手牌 ${g.tagCode}`, `合计 ${formatYuan(total)}，离店时在收银台结`, r.key);
+  };
 
   /** 零售 / 杂项（输 zx）：香烟、清洁费这类直接挂到房里客人的手牌；能挂哪些分类后台设；手动金额要「手动输入消费金额」权限（照柚子） */
   const goods = async (r: Room) => {
@@ -150,17 +169,7 @@ export function useRoomExtras(c: ExtrasCtx) {
     if (!cart.lines.length && !custom.length) return;
     const total = cart.lines.reduce((a, l) => a + l.price * l.qty, 0) + custom.reduce((a, l) => a + l.amount, 0);
     const names = [...cart.lines.map((l) => `${l.name}×${l.qty}`), ...custom.map((x) => `${x.name} ${formatYuan(x.amount)}`)];
-    const done = await c.bill.submit((key) => ({
-      url: `/api/room-center/rooms/${r.spaceId}/goods`,
-      body: { clientKey: key, visitId: g.visitId, lines: cart.lines.map((l) => ({ itemId: l.id, quantity: l.qty })), customLines: custom, expectedTotal: total },
-      tagCodes: [g.tagCode],
-      summary: `零售 / 杂项 ${roomName(r)}：${names.join('、')}`,
-      amount: total,
-      visitIds: [g.visitId],
-    }));
-    if (!done) return keepRefused(again, cart, c.bill);
-    c.refresh();
-    c.say(`${names.join('、')} 挂到手牌 ${g.tagCode}`, `合计 ${formatYuan(total)}，离店时在收银台结`, r.key);
+    await postGoods('零售 / 杂项', r, g, again, cart, names, total, custom);
   };
 
   /**
@@ -187,17 +196,7 @@ export function useRoomExtras(c: ExtrasCtx) {
     if (!cart?.lines.length) return;
     const total = cart.lines.reduce((a, l) => a + l.price * l.qty, 0);
     const names = cart.lines.map((l) => `${l.name}×${l.qty}`);
-    const done = await c.bill.submit((key) => ({
-      url: `/api/room-center/rooms/${r.spaceId}/goods`,
-      body: { clientKey: key, visitId: g.visitId, lines: cart.lines.map((l) => ({ itemId: l.id, quantity: l.qty })), customLines: [], expectedTotal: total },
-      tagCodes: [g.tagCode],
-      summary: `开瓶费 ${roomName(r)}：${names.join('、')}`,
-      amount: total,
-      visitIds: [g.visitId],
-    }));
-    if (!done) return keepRefused(again, cart, c.bill);
-    c.refresh();
-    c.say(`${names.join('、')} 挂到手牌 ${g.tagCode}`, `合计 ${formatYuan(total)}，离店时在收银台结`, r.key);
+    await postGoods('开瓶费', r, g, again, cart, names, total);
   };
 
   /** 点单（输 dd）：水吧、果吧在这里就地点（走房态点单，出品单送到对应出品口）；餐饮带着手牌、房号去新版点单页（照柚子 8.2.37：餐饮走点单页同一接口） */

@@ -13,12 +13,14 @@
 //      给空闲的叫号（8.3.44 起只在钟上的不叫）、暂离写回来排第几位与原因、暂离的不叫、暂离中直接下牌、取消休假、休假中停牌、批过的休假单「去销假」、休几天自填原因与「不自动上牌」、原因太短被拦；
 //      真的做一遍（只在门店电脑跑，专用技师 R97）：叫空闲的号 → 暂离中下牌 → 休 1 天写原因 → 休假中停牌 → 复牌 → 休 1 天再取消 → 休 2 天不自动上牌 → 去销假；
 //      结束时销假、复牌、下牌。
+//   ⑥ 刚打开时数据分几次到（Issue #976，与房态页 #975 同一类）：钟房记录、叫号记录、技师查询晚到，右栏已经画出来的按钮不往下移（1280 × 720、1920 × 1080、360 × 800）。
 // 依赖演示数据（seed-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。技师功能关着的临时打开，结束时恢复；专用技师结束时下牌，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { BoardSession, BoardTechnician, ClockEvent, ClockroomBoard } from '../src/shared/clockroom';
 import type { CallInList, CallInRow } from '../src/shared/clockroom-alerts';
 import type { TechLookup } from '../src/shared/clockroom-board';
+import type { CallLog } from '../src/shared/technician-timeouts';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import type { TechLeave } from '../src/shared/technician-admin';
 import { expectFits } from './fits';
@@ -963,6 +965,95 @@ function fakeLookup(technicianId: number): TechLookup {
     profile: { hiredOn: null, star: null, phoneMasked: null },
   };
 }
+
+/** 右栏此刻画出来的按钮与链接：叫什么、上沿在哪（像素） */
+const sideButtons = (page: Page) =>
+  page
+    .getByTestId('clock-side')
+    .evaluate((side) => [...side.querySelectorAll('button, a')].map((el) => ({ name: (el.textContent ?? '').trim(), y: Math.round(el.getBoundingClientRect().top * 10) / 10 })));
+
+test.describe('前端线 · 钟房（新版）· 刚打开时按钮不移位', () => {
+  test('钟房记录、叫号记录、技师查询比看板晚到：右栏已经画出来的按钮、链接纵坐标不变（1280 × 720、1920 × 1080、360 × 800）', async ({ browser }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '另开窗口量三个尺寸，只在门店电脑这一组跑一次');
+    for (const viewport of [
+      { width: 1280, height: 720 },
+      { width: 1920, height: 1080 },
+      { width: 360, height: 800 },
+    ]) {
+      const ctx = await browser.newContext({ baseURL: BASE, viewport, locale: 'zh-CN' });
+      const page = await ctx.newPage();
+      try {
+        await login(page, 'linlan');
+        const was = await techOn(page);
+        try {
+          // 三个接口都先扣住，看板照常到；再一个一个放行。扣住的都是只读的，回的是假数据、不写库
+          const open = { events: () => {}, calls: () => {}, lookup: () => {} };
+          const held = { events: new Promise<void>((ok) => (open.events = ok)), calls: new Promise<void>((ok) => (open.calls = ok)), lookup: new Promise<void>((ok) => (open.lookup = ok)) };
+          const last = await fakeBoard(page);
+          await page.route('**/api/clockroom/events', async (route) => {
+            await held.events;
+            const events = Array.from(
+              { length: 12 },
+              (_, i): ClockEvent => ({
+                id: 990600 + i,
+                at: iso(FAKE_NOW() - i * 60_000),
+                kind: 'sign_in',
+                technicianId: null,
+                techNo: 'X92',
+                techName: 'E2E',
+                sessionNo: null,
+                staffName: 'E2E',
+                text: `E2E 假记录 ${i}`,
+                ...(i === 0 ? { undoable: true } : {}),
+              }),
+            );
+            await route.fulfill({ json: events });
+          });
+          await page.route('**/api/clockroom/call-log', async (route) => {
+            await held.calls;
+            const byTech = (last()?.technicians ?? []).map((t) => ({ technicianId: t.id, techNo: t.techNo, techName: t.name, calls: 12, late: 3, avgMinutes: 11 }));
+            await route.fulfill({ json: { businessDate: '2026-12-24', serverTime: iso(FAKE_NOW()), callLateMinutes: 5, rows: [], byTech, late: 3 } satisfies CallLog });
+          });
+          await page.route('**/api/clockroom/technicians/*/lookup', async (route) => {
+            await held.lookup;
+            const one = fakeLookup(Number(route.request().url().split('/').at(-2)));
+            const clocks = Array.from({ length: 5 }, (_, i) => ({ ...one.clocks[0]!, sessionNo: `E2E-L${i}` }));
+            await route.fulfill({ json: { ...one, clocks, lateMinutes: 12, profile: { hiredOn: '2024-01-01', star: 5, phoneMasked: '138****0000' } } satisfies TechLookup });
+          });
+          await page.goto(NEW_URL);
+          await expect(page.getByTestId('clock-acts')).toBeVisible();
+          await expectFits(page);
+          // 数据没到时按钮照样画出来、点得到：先占住位置，不是把右栏藏起来
+          let before = await sideButtons(page);
+          const names = before.map((b) => b.name).join(' ');
+          for (const name of ['F2', 'F3', 'F5', '去上钟播报', '到技师管理看完整资料']) expect(names, `${viewport.width} × ${viewport.height}：数据没到时也有「${name}」`).toContain(name);
+
+          const moved: string[] = [];
+          for (const [what, key, landed] of [
+            ['钟房记录', 'events', page.getByTestId('clock-log-more')],
+            ['叫号记录', 'calls', page.getByTestId('clock-tab-calls').getByText('超时 3')],
+            ['技师查询', 'lookup', page.getByTestId('lookup-clocks').getByText('已下钟').first()],
+          ] as const) {
+            open[key]();
+            await expect(landed, `${what}到了`).toBeVisible();
+            await expectFits(page);
+            const after = await sideButtons(page);
+            for (const b of before) {
+              const now = after.find((a) => a.name === b.name);
+              if (now?.y !== b.y) moved.push(`${what}到了以后「${b.name}」${now ? `移了 ${Math.round((now.y - b.y) * 10) / 10} 像素` : '没了'}`);
+            }
+            before = after;
+          }
+          expect(moved, `${viewport.width} × ${viewport.height}：数据到了，右栏已经画出来的按钮不动`).toEqual([]);
+        } finally {
+          await techRestore(page, was);
+        }
+      } finally {
+        await ctx.close();
+      }
+    }
+  });
+});
 
 async function checkSize(browser: Browser, viewport: { width: number; height: number }) {
   const ctx = await browser.newContext({ baseURL: BASE, viewport, locale: 'zh-CN' });

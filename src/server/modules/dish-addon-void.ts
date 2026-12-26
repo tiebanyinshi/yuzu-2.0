@@ -11,10 +11,11 @@
 
 import { z } from 'zod';
 import type { Db, Tx } from '../db';
-import { writeAudit, type AuditAction } from '../lib/audit';
+import type { AuditAction } from '../lib/audit';
 import type { Actor } from '../lib/context';
 import { formatYuan } from '@shared/money';
 import { AppError } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { cancelKitchenItem, lockKitchenForVoid } from './dining';
 import { authorizeLineVoid, type VoidApproval } from './dining-808';
 
@@ -92,13 +93,11 @@ export async function voidAddonLines(
       UPDATE bill_lines SET status = 'voided', void_reason = ${opts.reason}, voided_by = ${opts.actor.id}, voided_at = ${opts.at} WHERE id = ${a.id}`;
     await tx`UPDATE bills SET amount_cents = amount_cents - ${a.amount}, line_count = line_count - 1 WHERE id = ${opts.billId}`;
     await cancelKitchenItem(tx, a.id, `退菜：${opts.reason}`, opts.actor, opts.at);
-    await writeAudit(tx, {
-      staffId: opts.actor.id,
+    await auditOp(tx, opts, {
       action: opts.audit.action,
       targetType: opts.audit.targetType,
       targetId: opts.audit.targetId,
       detail: { ...opts.audit.detail, lineId: a.id, name: a.name, quantity: a.quantity, amount: a.amount, reason: opts.reason, addonOf: opts.main.id, ...approval },
-      ip: opts.ip,
       businessDate: opts.businessDate,
     });
   }

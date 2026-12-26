@@ -3,20 +3,12 @@
 //   · 按摩、娱乐对接的收银项目照旧；菜本身、价目表条目一点不改（编码登记 catalog_key 也不改）。
 // 拦的是：升级以后切换生效、回滚、改条目还把价目表的名称、价格、上下架写到菜上，或把不是菜的对接一起删了。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '917_price_dish_links_drop.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 917 · 删掉价目表与菜的对接', () => {
   it('菜的、零点菜品条目的删；按摩、娱乐的留着；菜与条目不改', async () => {

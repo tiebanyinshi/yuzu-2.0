@@ -9,7 +9,8 @@ import { Plus, Store } from 'lucide-react';
 import { COUPON_PLATFORM_LABELS, COUPON_PLATFORMS, type CouponPlatform } from '@shared/checkout';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import type { PlatformReconcile, PlatformRedemption, PlatformSettlement } from '@shared/platform';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
@@ -19,10 +20,10 @@ import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
 import { DateNav } from '../../components/DateNav';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Options, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { shiftDate } from '@shared/labels';
 import { VoucherReconTab } from '../pay/VoucherVerify';
 
@@ -163,8 +164,7 @@ function RedeemDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   const [at, setAt] = useState(localNow);
   const [note, setNote] = useState('');
   const [key, setKey] = useState(uuid);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit: send } = useSubmit();
   useResetOnOpen(true, () => {
     setKey(uuid());
     setError(null);
@@ -176,32 +176,25 @@ function RedeemDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   const ok = code.replace(/[\s-]/g, '').length >= 6 && faceCents !== null && (settle.trim() === '' || (settleCents !== null && settleCents <= faceCents!)) && !!atIso;
   const submit = async () => {
     if (faceCents === null || !atIso) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await sendErpOp({
-        key,
-        type: 'platform_redemption',
-        url: '/api/platform/redemptions',
-        body: { clientKey: key, platform, code, dealName: deal.trim(), faceValue: faceCents, settleAmount: settleCents, redeemedAt: atIso, note: note.trim() },
-        summary: `${COUPON_PLATFORM_LABELS[platform]} ${code} 面值 ${formatYuan(faceCents)}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: '已补登记', body: `${COUPON_PLATFORM_LABELS[platform]} ${code}` });
-      onDone();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '补登记结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要另登一笔。' });
-        onDone();
+    await send(
+      async () => {
+        await sendErpOp({
+          key,
+          type: 'platform_redemption',
+          url: '/api/platform/redemptions',
+          body: { clientKey: key, platform, code, dealName: deal.trim(), faceValue: faceCents, settleAmount: settleCents, redeemedAt: atIso, note: note.trim() },
+          summary: `${COUPON_PLATFORM_LABELS[platform]} ${code} 面值 ${formatYuan(faceCents)}`,
+          staffName: session.staff.displayName,
+        });
+        toast({ tone: 'success', title: '已补登记', body: `${COUPON_PLATFORM_LABELS[platform]} ${code}` });
         onClose();
-        return;
-      }
-      setError(errorMessage(e));
-      onDone();
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => {
+        toast({ tone: 'info', title: '补登记结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要另登一笔。' });
+        onClose();
+      },
+    );
+    onDone();
   };
   return (
     <Dialog
@@ -211,12 +204,9 @@ function RedeemDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
       description="只登记已在平台 App 核销、没有经过前台结账的券。前台结账时用的团购券在结账里登记，不要再补。"
       footer={
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={() => void submit()} loading={busy} disabled={!ok || busy} data-testid="platform-redeem-submit">
+          <DialogActions onCancel={onClose} cancelDisabled={busy} onClick={() => void submit()} loading={busy} disabled={!ok || busy} data-testid="platform-redeem-submit">
             补登记
-          </Button>
+          </DialogActions>
         </div>
       }
     >
@@ -398,8 +388,7 @@ function SettleDialog({ defaultFrom, defaultTo, onClose, onDone }: { defaultFrom
   const [ref, setRef] = useState('');
   const [note, setNote] = useState('');
   const [key, setKey] = useState(uuid);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit: send } = useSubmit();
   useResetOnOpen(true, () => {
     setKey(uuid());
     setError(null);
@@ -408,32 +397,25 @@ function SettleDialog({ defaultFrom, defaultTo, onClose, onDone }: { defaultFrom
   const ok = cents !== null && cents > 0 && from <= to && !!receivedOn;
   const submit = async () => {
     if (cents === null) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await sendErpOp({
-        key,
-        type: 'platform_settlement',
-        url: '/api/platform/settlements',
-        body: { clientKey: key, platform, periodFrom: from, periodTo: to, amount: cents, receivedOn, ref: ref.trim(), note: note.trim() },
-        summary: `${COUPON_PLATFORM_LABELS[platform]} ${from}–${to} 打款 ${formatYuan(cents)}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: '已登记打款' });
-      onDone();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '打款登记结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
-        onDone();
+    await send(
+      async () => {
+        await sendErpOp({
+          key,
+          type: 'platform_settlement',
+          url: '/api/platform/settlements',
+          body: { clientKey: key, platform, periodFrom: from, periodTo: to, amount: cents, receivedOn, ref: ref.trim(), note: note.trim() },
+          summary: `${COUPON_PLATFORM_LABELS[platform]} ${from}–${to} 打款 ${formatYuan(cents)}`,
+          staffName: session.staff.displayName,
+        });
+        toast({ tone: 'success', title: '已登记打款' });
         onClose();
-        return;
-      }
-      setError(errorMessage(e));
-      onDone();
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => {
+        toast({ tone: 'info', title: '打款登记结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
+        onClose();
+      },
+    );
+    onDone();
   };
   return (
     <Dialog
@@ -442,23 +424,16 @@ function SettleDialog({ defaultFrom, defaultTo, onClose, onDone }: { defaultFrom
       title="登记平台打款"
       footer={
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={() => void submit()} loading={busy} disabled={!ok || busy} data-testid="platform-settle-submit">
+          <DialogActions onCancel={onClose} cancelDisabled={busy} onClick={() => void submit()} loading={busy} disabled={!ok || busy} data-testid="platform-settle-submit">
             登记
-          </Button>
+          </DialogActions>
         </div>
       }
     >
       <div className="grid gap-4">
         <Field label="平台">
           <Select value={platform} onChange={(e) => setPlatform(e.target.value as CouponPlatform)} aria-label="平台">
-            {COUPON_PLATFORMS.map((p) => (
-              <option key={p} value={p}>
-                {COUPON_PLATFORM_LABELS[p]}
-              </option>
-            ))}
+            <Options of={COUPON_PLATFORMS} label={(p) => COUPON_PLATFORM_LABELS[p]} />
           </Select>
         </Field>
         <div className="grid grid-cols-2 gap-3">

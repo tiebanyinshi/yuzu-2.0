@@ -31,14 +31,12 @@ import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { attachment } from '../lib/csv';
 import { todayIn } from '../lib/dates';
-import { conflict, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
+import { findOp, openOp, saveErpOp } from '../lib/op-keys';
+import { notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { readSheet, type Sheet } from '../lib/sheet-read';
-import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { buildXlsx } from '../lib/xlsx';
-import { erpOpAbandoned } from './erp-ops';
 import { loadQuoteRefs, readQuote } from './shop-quote-row';
 
 const FileFields = z.object({
@@ -338,22 +336,14 @@ async function listSkuImports(db: Db): Promise<ShopSkuImportResult[]> {
 /** 写入：整份在一个事务里；同一个文件只写一次（重复提交得到原来那次的结果） */
 export async function applySkuImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: ShopSkuImportResult; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
-  const requestHash = hashRequest({ ...f, clientKey: undefined, kind: 'mall_skus' });
+  const op = { key: f.clientKey, type: 'mall_sku_import', requestHash: hashRequest({ ...f, clientKey: undefined, kind: 'mall_skus' }) } as const;
   const today = todayIn(deps.config.timezone);
   const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'mall_sku_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'mall_sku_import', erpOpAbandoned);
+    const seen = await openOp(tx, op.key, op.type, (db) => findOp(db, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' }));
+    if (seen !== null) return { id: seen, replayed: true };
     const first = readSkuSheet(f);
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:mall_skus:${first.sha256}`}, 0))`;
-    const keep = (importId: number) =>
-      tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'mall_sku_import', ${requestHash}, ${importId}, ${actor.id})`;
+    const keep = (importId: number) => saveErpOp(tx, { ...op, staffId: actor.id }, importId);
     const dup = await duplicateOf(tx, first.sha256);
     if (dup) {
       await keep(dup.id);

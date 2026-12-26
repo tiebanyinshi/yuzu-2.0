@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import type { GfDocDetail } from '@shared/govflow';
 import { CONTROL_LABELS, CONTROL_STATES, type ControlAction } from '@shared/govflow-control';
-import { Badge, Button, Card, Field, Input, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select, Textarea } from '../../components/ui';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
@@ -90,11 +90,7 @@ export function ControlPanel({ doc, onDone, refresh }: { doc: GfDocDetail; onDon
               <Field label="处理方式" htmlFor="gf-control-action">
                 <Select id="gf-control-action" value={action} onChange={(e) => setAction(e.target.value as ControlAction | '')}>
                   <option value="">请选择</option>
-                  {current.actions.map((a) => (
-                    <option key={a} value={a}>
-                      {CONTROL_LABELS[a]}
-                    </option>
-                  ))}
+                  <Options of={current.actions} label={(a) => CONTROL_LABELS[a]} />
                 </Select>
               </Field>
               {action && (

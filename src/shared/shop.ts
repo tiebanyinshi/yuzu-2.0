@@ -63,11 +63,10 @@ export function formatTaxRate(taxRateBp: number): string {
   return `${whole}.${String(frac).padStart(2, '0').replace(/0+$/, '')}%`;
 }
 
-export interface ShopOffer {
-  skuId: number;
+/** 一个规格的报价：价、税、起订、交期、运费、有效期与适用门店 */
+interface ShopQuote {
   skuCode: string;
   priceVersion: number;
-  supplier: { id: number; name: string; admission: string };
   priceCents: number;
   taxRateBp: number;
   grossCents: number;
@@ -77,6 +76,11 @@ export interface ShopOffer {
   validUntil: string;
   /** 适用门店（空 = 全部） */
   stores: { id: number; name: string }[];
+}
+
+export interface ShopOffer extends ShopQuote {
+  skuId: number;
+  supplier: { id: number; name: string; admission: string };
   status: ShopSkuStatus;
   corePending: boolean;
   /** 在选的门店能不能采购；不能的写原因 */
@@ -120,20 +124,10 @@ export interface ShopCatalog {
 
 export const SHOP_CUSTOM_UNITS = ['个', '条', '件', '套', '箱', '台', '卷', '瓶', '包', '批', '其他'] as const;
 
-export interface ShopSku {
+export interface ShopSku extends ShopQuote {
   id: number;
-  skuCode: string;
   material: { id: number; code: string; name: string; unit: string };
   supplier: { id: number; name: string; admission: string };
-  priceCents: number;
-  taxRateBp: number;
-  grossCents: number;
-  moqMilli: number;
-  leadDays: number;
-  freightCents: number;
-  validUntil: string;
-  stores: { id: number; name: string }[];
-  priceVersion: number;
   status: ShopSkuStatus;
   corePending: boolean;
   note: string;
@@ -160,24 +154,14 @@ export const SHOP_TAX_RATES = [1300, 900, 600, 300, 100, 0] as const;
 export const SHOP_MAX_QTY_MILLI = 1_000_000_000;
 
 /** 比价页单条报价（结构对齐 FR-01 第 6 条，后端切 GET /api/erp/shop/offers 时前端零改动） */
-export interface ShopCompareOffer {
+export interface ShopCompareOffer extends ShopQuote {
   skuId: number;
-  skuCode: string;
-  priceVersion: number;
   supplierId: number;
   supplierName: string;
   admission: string;
   admitted: boolean;
-  priceCents: number;
-  taxRateBp: number;
-  grossCents: number;
-  freightCents: number;
-  moqMilli: number;
-  leadDays: number;
   estimatedArrival: string;
-  validUntil: string;
   storeIds: number[];
-  stores: { id: number; name: string }[];
   purchasable: boolean;
   blockReason: ShopCompareBlock | null;
   /** 货款含税额（不含运费） */

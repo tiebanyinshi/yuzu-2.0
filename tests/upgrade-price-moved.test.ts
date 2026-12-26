@@ -5,20 +5,12 @@
 // 拦的是：升级后餐票、门票的收银项目还在点单页上能卖，或把别的分类的项目一起停了、清了。
 
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '866_price_moved_kinds.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 866 · 门票、夜间票、餐票不在价目表里管', () => {
   it('价目表建的三类收银项目停用、不再对接；门店原有的照旧在用、清掉分类；别的分类不动；重跑不变', async () => {

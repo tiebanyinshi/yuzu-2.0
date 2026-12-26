@@ -5,20 +5,12 @@
 // 拦的是：升级后票种被默认勾上（结账金额悄悄变了）；约束按旧名单重建把别的迁移加的类型丢了；重跑 867 把约束追加两遍或报错。
 
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '867_ticket_pick.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const constraint = async (table: string, name: string) => {
   const [r] = await sql<{ def: string; validated: boolean }[]>`

@@ -8,12 +8,13 @@
 
 import { z } from 'zod';
 import { CANTEEN_ROLES, defaultAvatar, EMP_NO, normalizeEmpNo, type BatchPreviewRow, type CanteenEmployeeRow } from '@shared/canteen';
-import { isUniqueViolation, type Db, type Sql, type Tx } from '../../db';
+import type { Db, Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { OpContext } from '../../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
+import { onDuplicate } from '../../lib/duplicate';
 
 const EmpNo = z.string('请写工号').trim().min(1, '请写工号').transform(normalizeEmpNo).pipe(z.string().regex(EMP_NO, '工号只能是字母、数字和短横线，1–16 位，例如 A012'));
 const Name = z.string('请写姓名').trim().min(1, '请写姓名').max(16, '姓名最多 16 个字');
@@ -64,8 +65,7 @@ async function checkDepartment(db: Db, departmentId: number | null) {
 /** 加一位：工号已经有了且姓名、部门、角色都一样时返回原来那位（原样重试不会重复加），不一样的拒绝 */
 export async function createEmployee(sql: Sql, raw: unknown, ctx: OpContext): Promise<{ employee: CanteenEmployeeRow; created: boolean }> {
   const input = parse(CreateInput, raw);
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     await checkDepartment(tx, input.departmentId);
     const id = await insertEmployee(tx, input, ctx);
     if (id === null) {
@@ -116,8 +116,7 @@ export async function batchEmployees(sql: Sql, raw: unknown, ctx: OpContext): Pr
     .filter((l) => l.text && !l.text.startsWith('#'));
   if (!lines.length) throw badRequest('没有读到名单：一行一位，「工号 姓名 部门」');
   if (lines.length > 500) throw badRequest('一次最多 500 位');
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     const departments = await tx<{ id: number; name: string; active: boolean }[]>`SELECT id, name, active FROM departments`;
     const existing = new Map((await tx<{ empNo: string; name: string; departmentId: number | null }[]>`SELECT emp_no, name, department_id FROM canteen_employees`).map((e) => [e.empNo, e]));
     const seen = new Set<string>();
@@ -164,8 +163,7 @@ export async function batchEmployees(sql: Sql, raw: unknown, ctx: OpContext): Pr
  */
 export async function updateEmployee(sql: Sql, id: number, raw: unknown, ctx: OpContext): Promise<CanteenEmployeeRow> {
   const input = parse(UpdateInput, raw);
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     const [cur] = await tx<{ empNo: string; name: string; departmentId: number | null; active: boolean; version: number }[]>`
       SELECT emp_no, name, department_id, active, version FROM canteen_employees WHERE id = ${id} FOR UPDATE`;
     if (!cur) throw notFound('没有这位员工');
@@ -174,19 +172,14 @@ export async function updateEmployee(sql: Sql, id: number, raw: unknown, ctx: Op
     if (cur.version !== input.version) throw conflict('VERSION_CHANGED', '这位员工刚被别人改过，刷新后再改');
     if (input.active) await checkDepartment(tx, input.departmentId);
     const deactivate = cur.active && !input.active;
-    try {
-      await tx`
-        UPDATE canteen_employees SET
-          emp_no = ${input.empNo}, name = ${input.name}, department_id = ${input.departmentId}, active = ${input.active},
-          activation_code = CASE WHEN ${deactivate} THEN NULL ELSE activation_code END,
-          activation_expires_at = CASE WHEN ${deactivate} THEN NULL ELSE activation_expires_at END,
-          code_epoch = code_epoch + CASE WHEN ${deactivate} THEN 1 ELSE 0 END,
-          version = version + 1, updated_at = now()
-        WHERE id = ${id}`;
-    } catch (error) {
-      if (isUniqueViolation(error)) throw conflict('EMP_NO_TAKEN', `工号 ${input.empNo} 已经有别人用了`);
-      throw error;
-    }
+    await tx`
+      UPDATE canteen_employees SET
+        emp_no = ${input.empNo}, name = ${input.name}, department_id = ${input.departmentId}, active = ${input.active},
+        activation_code = CASE WHEN ${deactivate} THEN NULL ELSE activation_code END,
+        activation_expires_at = CASE WHEN ${deactivate} THEN NULL ELSE activation_expires_at END,
+        code_epoch = code_epoch + CASE WHEN ${deactivate} THEN 1 ELSE 0 END,
+        version = version + 1, updated_at = now()
+      WHERE id = ${id}`.catch(onDuplicate(() => conflict('EMP_NO_TAKEN', `工号 ${input.empNo} 已经有别人用了`)));
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'canteen_employee',

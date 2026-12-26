@@ -13,13 +13,14 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { access, chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { AppConfig, AppEnv } from '../config';
 import type { Sql } from '../db';
 import { ageDecryptBuffer, ageDecryptStream, ageEncryptBuffer, ageEncryptFile, parseAgeIdentities, parseAgeRecipients, verifyAgeKeyPair, type AgeIdentity, type AgeRecipient } from '../lib/age-x25519';
 import { BLOB_VOLUME_MARKER, blobStoreOf, openLocalBlobStore, parseBlobKey, type BlobStore, type VolumeCheckOptions } from '../lib/blob-store';
+import { pathExists, sha256File, syncDir } from '../lib/files';
 import { AliyunOssOffsiteStore, normalizeOssPrefix, normalizeOssRegion, SimOffsiteStore, type OffsiteObjectStore } from '../lib/oss-client';
 import { computeBlobManifestDigest, parseBlobManifest, queryBlobManifestObjects, type BlobManifestFile, type BlobManifestObject } from '../modules/blobs';
 import { blobBackupObjectPath, blobManifestFilePath, fileIntact, type BackupManifestBlobHints } from './backup-blobs';
@@ -48,25 +49,6 @@ export const offsiteDumpKey = (backupName: string) => `dumps/${assertBackupDumpN
 
 const flatBlobMarker = (key: string) => key.replaceAll('/', '__');
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const exists = (p: string) =>
-  access(p).then(
-    () => true,
-    () => false,
-  );
-
-async function sha256File(file: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
-
-async function fsyncDir(dir: string): Promise<void> {
-  const d = await open(dir, 'r').catch(() => null);
-  if (!d) return;
-  await d.sync().catch(() => undefined);
-  await d.close().catch(() => undefined);
-}
-
 /** 环境变量里的加密副本密钥门禁开关（默认 false，不影响未启用 S5 的实例） */
 export function requireOffsiteKeyCheckFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.BLOB_OFFSITE_REQUIRE_KEY_CHECK?.trim().toLowerCase() === 'true';
@@ -286,7 +268,7 @@ async function resolveLocalBlobSource(
   workDir: string,
 ): Promise<string | null> {
   const fromBackup = blobBackupObjectPath(backupDir, obj.key);
-  if (await exists(fromBackup)) return fromBackup;
+  if (await pathExists(fromBackup)) return fromBackup;
   if (!onlineConfig) return null;
   const store = blobStoreOf(onlineConfig);
   if (store) {
@@ -307,7 +289,7 @@ async function resolveLocalBlobSource(
   if (onlineConfig.blobDir && onlineMarkerOk) {
     const { domain, sha256 } = parseBlobKey(obj.key);
     const p = join(onlineConfig.blobDir, domain, sha256.slice(0, 2), sha256);
-    if (await exists(p)) return p;
+    if (await pathExists(p)) return p;
   }
   return null;
 }
@@ -316,7 +298,7 @@ async function readManifestWithCrossCheck(manifestPath: string, dumpPath: string
   const manifest = parseBlobManifest(JSON.parse(await readFile(manifestPath, 'utf8')));
   if (dumpPath) {
     const jsonPath = `${dumpPath}.json`;
-    if (await exists(jsonPath)) {
+    if (await pathExists(jsonPath)) {
       const hints = JSON.parse(await readFile(jsonPath, 'utf8')) as BackupManifestBlobHints;
       if (hints.blobDigest && hints.blobDigest !== manifest.digest) {
         throw new Error(`对象清单摘要与 ${basename(jsonPath)} 不一致`);
@@ -422,7 +404,7 @@ export async function pushOffsiteBlobs(opts: {
     const candidateDump = join(dirname(absManifest), backupName);
     jobs.push({
       backupName,
-      dumpPath: (await exists(candidateDump)) ? candidateDump : null,
+      dumpPath: (await pathExists(candidateDump)) ? candidateDump : null,
       manifestPath: absManifest,
     });
   } else {
@@ -434,9 +416,9 @@ export async function pushOffsiteBlobs(opts: {
       if (!opts.includeHourly && name.endsWith('-hourly.dump')) continue;
       const dumpPath = join(backupDir, name);
       const mp = blobManifestFilePath(dumpPath);
-      const hasManifest = await exists(mp);
+      const hasManifest = await pathExists(mp);
       const jsonPath = `${dumpPath}.json`;
-      if (!hasManifest && (await exists(jsonPath))) {
+      if (!hasManifest && (await pathExists(jsonPath))) {
         try {
           const hints = JSON.parse(await readFile(jsonPath, 'utf8')) as BackupManifestBlobHints;
           if (hints.blobsManifest || (hints.blobCount ?? 0) > 0) {
@@ -463,7 +445,7 @@ export async function pushOffsiteBlobs(opts: {
 
   const isFileSent = async (remoteKey: string): Promise<boolean> => {
     const marker = sentFilesDir ? join(sentFilesDir, flatBlobMarker(remoteKey)) : null;
-    if (marker && (await exists(marker))) return true;
+    if (marker && (await pathExists(marker))) return true;
     const h = await opts.store.head(remoteKey);
     if (h.status === 'exists') {
       if (!dryRun && marker) await writeFile(marker, `${new Date().toISOString()}\n`, { mode: 0o600 });
@@ -506,7 +488,7 @@ export async function pushOffsiteBlobs(opts: {
           const marker = sentBlobsDir ? join(sentBlobsDir, flatBlobMarker(obj.key)) : null;
 
           try {
-            if (marker && (await exists(marker))) {
+            if (marker && (await pathExists(marker))) {
               res.skippedBlobs.push(obj.key);
               continue;
             }
@@ -588,7 +570,7 @@ export async function pushOffsiteBlobs(opts: {
       if (opts.includeDumps && job.dumpPath) {
         let expectedDumpSha: string | undefined;
         const jsonPath = `${job.dumpPath}.json`;
-        const hasJson = await exists(jsonPath);
+        const hasJson = await pathExists(jsonPath);
         if (hasJson) {
           try {
             const parsedJson = JSON.parse(await readFile(jsonPath, 'utf8')) as { sha256?: unknown };
@@ -790,7 +772,7 @@ export async function pullOffsiteBlobs(opts: {
       }
       if (stagedDumpTmp) {
         await rename(stagedDumpTmp, join(targetBackupDir, backupName));
-        await fsyncDir(targetBackupDir);
+        await syncDir(targetBackupDir);
         res.pulledDumpFiles.push(backupName);
       }
     };
@@ -876,7 +858,7 @@ export async function pullOffsiteBlobs(opts: {
           }
           await chmod(tmpDest, 0o644).catch(() => undefined);
           await rename(tmpDest, dest);
-          await fsyncDir(dirname(dest));
+          await syncDir(dirname(dest));
           if ((await fileIntact(dest, obj.sha256, obj.size)) !== 'ok') {
             await unlink(dest).catch(() => undefined);
             throw new Error('落盘备份目录后读回校验不符');

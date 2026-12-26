@@ -58,7 +58,7 @@ type Row = {
 export async function createAdjustment(deps: Deps, raw: unknown, ctx: OpContext): Promise<number> {
   const input = parse(CreateAdjustmentInput, raw);
   const ids = sortedVisitIds(input.visitIds);
-  if (input.amount >= input.base) throw unprocessable('ADJUSTMENT_TOO_MUCH', '减免不能比应收还多；要整单免掉，收款时选优惠 / 免单');
+  if (input.amount >= input.base) throw unprocessable('ADJUSTMENT_TOO_MUCH', '减免不能比应收还多；整单免掉在 F4 敲「免单」');
   if (input.kind === 'bill_discount') {
     if (input.rateBp === null) throw unprocessable('ADJUSTMENT_RATE', '整单打折要写几折');
     if (discountAmountOf(input.base, input.rateBp) !== input.amount) throw unprocessable('ADJUSTMENT_RATE', '折扣与金额对不上，请刷新后重新打折');

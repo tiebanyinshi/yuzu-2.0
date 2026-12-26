@@ -8,11 +8,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomPriceImportPreview, RoomPriceTableView } from '../src/shared/room-groups';
 import { hashRequest } from '../src/server/lib/idempotency';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let floor = 0;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 
 const HEADER = ['房间类型', '房间名称', '可入住人数', '房间数量', '起开价', '超时每小时/其他时段', '过夜/封顶', '备注', '房号'];
 const MASSAGE = '按摩期间免费；按摩结束免费30分钟';

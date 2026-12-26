@@ -6,13 +6,12 @@ import type { Db, Tx } from '../../db';
 import type { Actor, Deps } from '../../lib/context';
 import { guard } from '../../auth/guard';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { writeAudit } from '../../lib/audit';
 import { parse } from '../../lib/validate';
 import { dateIn } from '../../lib/dates';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { canonicalMemberId } from '../concierge/native-links';
 
 const id = z.number().int().positive().safe();
@@ -101,18 +100,12 @@ async function audit(tx: Tx, actor: Actor, type: string, ref: number, before: un
   await writeAudit(tx, { staffId: actor.id, action: 'customer_record', targetType: 'customer_' + type, targetId: ref, detail: { before, after, reason }, ip });
 }
 async function operation<T extends { requestKey: string }>(deps: Deps, actor: Actor, type: ErpOpType, input: T, work: (tx: Tx) => Promise<number>) {
-  const hash = hashRequest({ type, input });
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.requestKey);
-    const [old] = await tx`SELECT op_type,request_hash,ref_id,staff_id FROM idempotency_keys WHERE key=${input.requestKey}::uuid`;
-    if (old) {
-      if (old.opType !== type || old.requestHash !== hash || Number(old.staffId) !== actor.id) throw conflict('IDEMPOTENCY_CONFLICT', '操作编号已用于另一笔或另一位员工的请求');
-      return { id: Number(old.refId) };
-    }
-    await assertNotFenced(tx, input.requestKey, type, erpOpAbandoned);
+  const op = { key: input.requestKey, type, requestHash: hashRequest({ type, input }), staffId: actor.id };
+  return withTx(deps.sql, async (tx) => {
+    const done = await claimOp(tx, op, { mismatch: '操作编号已用于另一笔或另一位员工的请求', sameStaff: true });
+    if (done !== null) return { id: done };
     const ref = await work(tx);
-    await tx`INSERT INTO idempotency_keys(key,op_type,request_hash,ref_id,staff_id) VALUES(${input.requestKey}::uuid,${type},${hash},${ref},${actor.id})`;
+    await saveErpOp(tx, op, ref);
     return { id: ref };
   });
 }

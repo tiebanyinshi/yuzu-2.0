@@ -13,6 +13,7 @@ import { formatDateTime } from '../../lib/utils';
 import { qk, useSettings } from '../../lib/queries';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Skeleton, Textarea } from '../../components/ui';
+import { useSaving } from './useSaving';
 
 /** 金额项（页面上按元填） */
 const MONEY_KEYS: IntTunable[] = ['approvalBatchMaxCents', 'mpFoodMaxTotalCents'];
@@ -135,8 +136,7 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
   const [draft, setDraft] = useState<Draft | null>(null);
   // 打开时（或上次保存后）的值：保存时只交改过的项，两个页面同时开着时不会把别人刚改的改回去
   const [base, setBase] = useState<Record<string, unknown> | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, run } = useSaving();
   if (settings.data && draft === null) {
     setDraft(toDraft(settings.data));
     setBase(bodyOf(settings.data));
@@ -153,20 +153,14 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
       toast({ tone: 'info', title: '没有改动' });
       return;
     }
-    setSaving(true);
-    setError(null);
-    try {
+    await run(async () => {
       const next = await api.put<Tunables & { countCardSales: boolean }>('/api/settings', changed);
       setDraft(toDraft(next));
       setBase(bodyOf(next));
       await qc.invalidateQueries({ queryKey: qk.settings });
       await qc.invalidateQueries({ queryKey: qk.session });
       toast({ tone: 'success', title: '可调的数值已保存', body: '立即生效；已经办完的单据不回头改' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
   const toggle = (label: string, checked: boolean, onChange: (v: boolean) => void, testId: string) => (
     <label className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-2">

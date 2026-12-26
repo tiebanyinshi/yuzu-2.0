@@ -5,14 +5,14 @@
 //     建好档回到入库页，原来输入的内容还在（搜索框的字放在本机会话里，表单本身照旧存本机草稿）；
 //   · 扫码防串：焦点在别的输入框（数量、单价……）时扫进来的一串字符撤回原样，改交给这一栏查（useScanCapture）。
 
-import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { FilePlus2, Plus, ScanLine, Search } from 'lucide-react';
 import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import type { Material } from '@shared/inventory';
 import { feedScanKey, searchMaterials, type ScanBurst } from '@shared/inbound';
-import { useDropPlacement } from '../../lib/dropPlacement';
 import { cn } from '../../lib/utils';
+import { useMaterialCombo } from './useMaterialCombo';
 
 /** 去建档以前搜索框里的字（回来时放回去，IB10） */
 const PENDING_KEY = 'yuzu.inbound.pendingQuery';
@@ -67,35 +67,19 @@ export const InboundPicker = forwardRef<
   }
 >(function InboundPicker({ materials, onPick, countOf, canCreate, returnTo, initialQuery = '', className }, ref) {
   const [q, setQ] = useState(initialQuery);
-  const [open, setOpen] = useState(!!initialQuery);
-  const [cursor, setCursor] = useState(0);
-  const listId = useId();
-  const wrap = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const result = useMemo(() => searchMaterials(materials, q), [materials, q]);
   const list = result.list;
   const notFound = q.trim() !== '' && list.length === 0;
-  // 入库页的输入栏在明细最下面：下面放不下就往上翻，不被底部操作条盖住（lib/dropPlacement）
-  const place = useDropPlacement(open && (notFound || list.length > 0), wrap, 340);
-
-  useEffect(() => setCursor(0), [q]);
   useEffect(() => {
     if (initialQuery) writePendingQuery(null);
   }, [initialQuery]);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, [open]);
 
   const pick = (m: Material | undefined, scanned: string | null) => {
     if (!m) return;
     onPick(m, { barcode: scanned ?? (m.barcode && m.barcode.toLowerCase() === q.trim().toLowerCase() ? m.barcode : null) });
     setQ('');
-    setOpen(false);
+    combo.setOpen(false);
   };
   /** 回车 / 扫码：精确命中（条码或编号）只有一条就直接带入；不然打开下拉让人选 */
   const submit = (text: string, scanned: boolean) => {
@@ -106,9 +90,11 @@ export const InboundPicker = forwardRef<
       return;
     }
     setQ(text);
-    setOpen(true);
-    if (!scanned && hit.list.length > 0) pick(hit.list[cursor] ?? hit.list[0], null);
+    combo.setOpen(true);
+    if (!scanned && hit.list.length > 0) pick(hit.list[combo.cursor] ?? hit.list[0], null);
   };
+  const combo = useMaterialCombo({ q, setQ, count: list.length, drawable: notFound || list.length > 0, maxHeight: 340, onEnter: () => q.trim() && submit(q, false) });
+  const { cursor, setCursor } = combo;
 
   useImperativeHandle(ref, () => ({
     focus: () => input.current?.focus(),
@@ -119,55 +105,20 @@ export const InboundPicker = forwardRef<
   }));
 
   return (
-    <div ref={wrap} className={cn('relative', className)}>
+    <div ref={combo.wrap} className={cn('relative', className)}>
       <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
       <input
         ref={input}
-        value={q}
+        {...combo.input}
         data-inbound-picker=""
         data-testid="inbound-picker"
-        onChange={(e) => {
-          setQ(e.target.value);
-          setOpen(true);
-        }}
-        onFocus={() => setOpen(true)}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setOpen(true);
-            setCursor((c) => Math.min(c + 1, list.length - 1));
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setCursor((c) => Math.max(c - 1, 0));
-          } else if (e.key === 'Enter') {
-            e.preventDefault();
-            if (q.trim()) submit(q, false);
-          } else if (e.key === 'Escape' && open) {
-            e.stopPropagation();
-            setOpen(false);
-          }
-        }}
-        role="combobox"
-        aria-expanded={open}
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-label="添加物料"
         autoComplete="off"
         placeholder="输入物品名称 / 编号查找，或直接扫条形码"
         className="h-11 w-full rounded-md border border-dashed border-line-strong bg-card pr-10 pl-9 text-[14px] outline-none transition-colors placeholder:text-ink-4 hover:border-ink-4 focus:border-solid focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
       />
       <ScanLine className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
-      {open && (notFound || list.length > 0) && (
-        <div
-          id={listId}
-          role="listbox"
-          data-drop={place.up ? 'up' : 'down'}
-          style={{ maxHeight: place.maxHeight }}
-          className={cn(
-            'scroll-thin absolute right-0 left-0 z-30 animate-rise overflow-y-auto overscroll-contain rounded-lg border border-line bg-card p-1.5 shadow-pop',
-            place.up ? 'bottom-[calc(100%+6px)]' : 'top-[calc(100%+6px)]',
-          )}
-        >
+      {combo.open && (notFound || list.length > 0) && (
+        <div {...combo.list}>
           {notFound ? (
             <div className="px-3 py-4 text-center" data-testid="inbound-not-found">
               <p className="text-[14px] font-bold text-clay">物品未建档，请先到物品档案建档</p>

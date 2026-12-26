@@ -1,40 +1,19 @@
 // 房内操作升级、回滚、再升级，仅调整点名的岗位，保留其他授权和日志。
-import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql, runRollback, positionLogsSince, lastPositionLogId } from './helpers';
 
 const FILE = '1019_kangmei_room_sessions.sql';
 const NOTE = '康美部在房内操作项目（店主 2026-12-18，迁移 1019）';
-let sql: Sql;
+const sql = upgradeSql();
 
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
-
-async function rollback() {
-  const text = await readFile(new URL('../docs/rollback/1019_kangmei_room_sessions.down.sql', import.meta.url), 'utf8');
-  const conn = await sql.reserve();
-  try {
-    await conn.unsafe(text);
-  } finally {
-    conn.release();
-  }
-}
+const rollback = () => runRollback(sql, '1019_kangmei_room_sessions');
 
 const holders = async () => (await sql<{ positionKey: string }[]>`SELECT position_key FROM position_suggestions WHERE permission = 'room.session' ORDER BY position_key`).map((r) => r.positionKey);
 
-const logsSince = async (id: number) =>
-  (
-    await sql<{ positionKey: string; detail: { added: string[]; removed: string[]; note: string } }[]>`
-      SELECT position_key, detail FROM position_config_log WHERE id > ${id} AND action = 'suggestions' ORDER BY id`
-  ).map((r) => ({ key: r.positionKey, added: r.detail.added, removed: r.detail.removed, note: r.detail.note }));
+const logsSince = (id: number) => positionLogsSince(sql, id);
 
-const lastLogId = async () => (await sql<{ id: number }[]>`SELECT coalesce(max(id), 0)::int AS id FROM position_config_log`)[0]!.id;
+const lastLogId = () => lastPositionLogId(sql);
 
 describe('迁移 1019 · 康美部房内项目操作', () => {
   it('补跑 1019：三个岗位各加一项，已有的不重复、日志只记加上的；店主改过的别的权限不动；回滚只撤 1019 加的，再升级照样加回', async () => {

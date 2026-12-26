@@ -7,7 +7,7 @@ import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { demoData, seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -18,7 +18,6 @@ let payer: string; // 对账付款
 let approver: string; // 只有负责人职责
 let buyerId: number; // 收货时一起验收的采购经办（v0.7.11，#17）
 const demo = demoData();
-const q = (n: number) => Math.round(n * 1000);
 
 const byCode = async (code: string) => {
   const res = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/materials?all=1');
@@ -222,8 +221,8 @@ describe('采购单', () => {
 
       const r1 = await receive(po.id, po.lines[0].id, 500);
       expect(r1.status).toBe(201);
-      // 库管看不到金额（8.3.14 FR-08），采购看得到
-      expect(r1.body.doc.amountCents).toBeNull();
+      // 库管看得到收货单上的金额（店主 2026-12-25），采购照旧
+      expect(r1.body.doc.amountCents).toBe(45000);
       expect((await api(ctx.app, buyer, 'GET', `/api/inventory/docs/${r1.body.doc.id}`)).body.amountCents).toBe(45000);
       const over = await receive(po.id, po.lines[0].id, 600);
       expect(over.status).toBe(422);

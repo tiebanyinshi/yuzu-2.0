@@ -1,13 +1,14 @@
 // 外出改版第一版（店主 2026-12-13 AW2–AW7，docs/CASHIER_REVAMP.md 第 16 节）的页面小工具：F2 锁哪几张、F2 那一问、
-// 收款区的「应收」、应收变了按新的数接着收、几种方式合着收的说法、收款区灰着的几种。秒级，不连数据库。
+// 收款区的「应收」、应收变了按新的数接着收、几种方式合着收的说法、收款区灰着的几种；能刷谁的会员卡、最多付多少（AW19）。秒级，不连数据库。
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { awayDepositMethodsText } from '../src/shared/away-lock';
 import { TAG_DEPOSIT_METHOD_LABELS } from '../src/shared/tag-deposit';
 import type { Ask, Mate } from '../src/client/features/frontline/cashierDeskModel';
 import { CMDS as DESK_COMMANDS, payMethodsOf } from '../src/client/features/frontline/cashierDeskModel';
-import { AWAY_PAY_OFF, askAwayPlan, awayPayRows, awayPendingOf, awayPlanWithDues, awayTargetsOf, awayWalletOk, type AwayPlan } from '../src/client/features/frontline/cashierDeskAway';
+import { AWAY_PAY_OFF, askAwayPlan, awayDoneText, awayMembersOf, awayPayRows, awayPendingOf, awayPlanWithDues, awayTargetsOf, type AwayPlan } from '../src/client/features/frontline/cashierDeskAway';
 import type { FrontdeskPendingOp } from '../src/client/features/frontdesk/pending';
+import type { VisitBatchItem } from '../src/shared/frontdesk';
 
 const mate = (visitId: number, tagCode: string, extra: Partial<Mate> = {}): Mate => ({ visitId, tagCode, label: '散客', amountCents: 0, lineCount: 0, ...extra });
 const v = { id: 1, tag: { code: 'A01' } };
@@ -48,17 +49,17 @@ test('askAwayPlan：F2 那一问（AW2、AW5）', async ({ step }) => {
   ];
   await step('直接回车（第一项）= 收预付：不限时、手牌放前台、合计是各张应收加起来', async () => {
     const { askFor, asked } = answers('pay');
-    const r = await askAwayPlan(askFor, { items, walletOk: false });
+    const r = await askAwayPlan(askFor, { items });
     expect(r).toEqual({ how: 'pay', plan: { items, total: 12_800, minutes: null, keepAt: '前台' } });
     expect(asked[0]!.options![0]).toMatchObject({ value: 'pay', label: '收预付 ¥128.00' });
     expect(asked[0]!.prompt).toContain('2 张手牌（A01、A02）：不限时 · 手牌放前台');
-    // 几张一起不能用储值；店主 2026-12-14（AW18）起没有「限时 1–4 小时」「改成不限时」
+    // 店主 2026-12-14（AW18）起没有「限时 1–4 小时」「改成不限时」
     expect(asked[0]!.options!.map((o) => o.value)).toEqual(['pay', 'none', 'keep']);
     expect(asked[0]!.options!.map((o) => o.label).join('、')).not.toContain('限时');
   });
   await step('改放哪以后再问一次，带着改好的；锁的照旧是不限时', async () => {
     const { askFor, asked } = answers('keep', '抽屉 3', 'none');
-    const r = await askAwayPlan(askFor, { items, walletOk: false });
+    const r = await askAwayPlan(askFor, { items });
     expect(r).toMatchObject({ how: 'none', plan: { minutes: null, keepAt: '抽屉 3' } });
     expect(asked.at(-1)!.prompt).toContain('不限时 · 手牌放抽屉 3');
     expect(
@@ -70,18 +71,16 @@ test('askAwayPlan：F2 那一问（AW2、AW5）', async ({ step }) => {
   });
   await step('此刻没有要收的：第一项就是只锁牌，没有「收预付」', async () => {
     const { askFor, asked } = answers('none');
-    const r = await askAwayPlan(askFor, { items: [{ visitId: 1, tagCode: 'A01', amount: 0 }], walletOk: true });
+    const r = await askAwayPlan(askFor, { items: [{ visitId: 1, tagCode: 'A01', amount: 0 }] });
     expect(r?.how).toBe('none');
     expect(asked[0]!.options!.map((o) => o.value)).not.toContain('pay');
-    expect(asked[0]!.options!.map((o) => o.value)).not.toContain('wallet');
   });
-  await step('一张、会员能用储值：最后一项是会员储值收预付（AW4）；Esc 回 null', async () => {
+  await step('会员卡在收款区里收（AW19），这一问里不再单列「会员储值收预付」；Esc 回 null', async () => {
     const one = [{ visitId: 1, tagCode: 'A01', amount: 5_000 }];
-    const a = answers('wallet');
-    expect((await askAwayPlan(a.askFor, { items: one, walletOk: true }))?.how).toBe('wallet');
-    expect(a.asked[0]!.options!.at(-1)!.value).toBe('wallet');
-    const b = answers(null);
-    expect(await askAwayPlan(b.askFor, { items: one, walletOk: true })).toBeNull();
+    const { askFor, asked } = answers(null);
+    expect(await askAwayPlan(askFor, { items: one })).toBeNull();
+    expect(asked[0]!.options!.map((o) => o.value)).toEqual(['pay', 'none', 'keep']);
+    expect(asked[0]!.options![0]!.sub).toContain('会员卡');
   });
 });
 
@@ -96,16 +95,17 @@ test('收款区：外出收预付的应收、灰着的几种', async ({ step }) 
     keepAt: '前台',
   };
   await step('awayPayRows：应收只是这几张的合计，不带会员价、券、抹零、服务费', () => {
-    expect(awayPayRows(plan)).toEqual({ total: 10_000, members: null, coupons: null, memberDiscount: null, countCard: null, roundOff: null, serviceFee: null, extra: 0 });
+    expect(awayPayRows(plan)).toEqual({ total: 10_000, coupons: null, memberDiscount: null, countCard: null, roundOff: null, serviceFee: null, extra: 0 });
     expect(awayPayRows(null)).toEqual({});
   });
-  await step('会员卡、港元、挂账灰着，写外出的原因；扫码、现金、POS 机能选', () => {
+  await step('港元、挂账灰着，写外出的原因；扫码、现金、会员卡、POS 机能选', () => {
     const ms = payMethodsOf('on', true, { allowed: false, fault: null }, AWAY_PAY_OFF);
-    for (const id of ['wallet', 'hkd', 'account']) {
-      const m = ms.list.find((x) => x.id === id);
-      if (m) expect(ms.offOf(m), id).toBe(AWAY_PAY_OFF);
+    for (const id of ['hkd', 'account'] as const) {
+      const m = ms.list.find((x) => x.id === id)!;
+      expect(ms.offOf(m), id).toBe(AWAY_PAY_OFF[id]);
+      expect(ms.offOf(m), id).toContain('外出收预付收扫码、现金');
     }
-    for (const id of ['scan', 'cash', 'pos1']) {
+    for (const id of ['scan', 'cash', 'wallet', 'pos1']) {
       const m = ms.list.find((x) => x.id === id);
       if (m) expect(ms.offOf(m), id).toBeNull();
     }
@@ -161,17 +161,46 @@ describe('命令：F2 = 外出，「几人一起外出」并进 F2（用户 2026
   });
 });
 
-// Codex 审查 #534 的两条 P1
-test('awayWalletOk：会员储值收预付只给「要锁的就是打开的这张」', async ({ step }) => {
-  const a = { id: 1, member: { status: 'active' } };
-  await step('焦点在 A、只勾了 B：不给（原来照 A 判断，扣 A 的储值锁 A，B 没锁）', () => expect(awayWalletOk(a, [{ visitId: 2 }], true)).toBe(false));
-  await step('就是 A 一张、会员在用、有会员消费权限：给；几张、没权限、不是会员、会员停用：不给', () => {
-    expect(awayWalletOk(a, [{ visitId: 1 }], true)).toBe(true);
-    expect(awayWalletOk(a, [{ visitId: 1 }, { visitId: 2 }], true)).toBe(false);
-    expect(awayWalletOk(a, [{ visitId: 1 }], false)).toBe(false);
-    expect(awayWalletOk({ id: 1, member: null }, [{ visitId: 1 }], true)).toBe(false);
-    expect(awayWalletOk({ id: 1, member: { status: 'frozen' } }, [{ visitId: 1 }], true)).toBe(false);
+test('awayMembersOf：能刷的是这几张手牌上会员的卡，最多付他自己那张的应收（AW19）', async ({ step }) => {
+  const plan = {
+    items: [
+      { visitId: 1, tagCode: 'A01', amount: 6_000 },
+      { visitId: 2, tagCode: 'A02', amount: 4_000 },
+    ],
+  };
+  const member = {
+    id: 7,
+    memberNo: 'V7',
+    name: '外出会员',
+    phone: null,
+    gender: null,
+    status: 'active' as const,
+    principalBalance: 1_200,
+    bonusBalance: 4_000,
+    lots: [{ id: 3, principal: 1_200, bonus: 4_000 }],
+  };
+  const quota = (remaining: number) => ({ businessDate: '2026-12-25', recharged: 10_000, base: 'paid' as const, priorBalance: 0, pct: 50, cap: 5_000, spent: 0, remaining });
+  const visit = (id: number, extra: object = {}) => ({ id, member: null, memberAvailable: null, ...extra }) as unknown as VisitBatchItem;
+  // 押着 88 元储值预付：结账核对的口径（memberAvailable）把它加了回去，外出时没退回来，不能照它算
+  const a = visit(1, { member, memberAvailable: { principal: 10_000, bonus: 4_000, total: 14_000, cap: 14_000, spendQuota: quota(9_000), quotaHeld: quota(200) } });
+  await step('余额、各批取卡里此刻真剩下的，额度取押着的不退的那个数；散客那张没有', () => {
+    expect(awayMembersOf(plan, [visit(2), a])).toEqual([
+      { id: 7, memberNo: 'V7', name: '外出会员', status: 'active', principalBalance: 1_200, bonusBalance: 4_000, lots: member.lots, spendQuota: quota(200), payCap: 6_000 },
+    ]);
   });
+  await step('应收变了，最多付多少跟着变；手牌详情没取齐是 null（不能当成没有会员）', () => {
+    expect(awayMembersOf({ items: [{ ...plan.items[0]!, amount: 7_500 }, plan.items[1]!] }, [a, visit(2)])![0]!.payCap).toBe(7_500);
+    expect(awayMembersOf(plan, [a])).toBeNull();
+    expect(awayMembersOf(plan, undefined)).toBeNull();
+    expect(awayMembersOf(null, [a])).toBeNull();
+  });
+});
+
+test('awayDoneText：锁好以后写收了多少、预付最后怎么办（会员卡付的退回卡里再收，不说成「抵」）', () => {
+  expect(awayDoneText({ paid: 0, card: 0, change: 0 })).toEqual({ paid: '没收预付', later: '' });
+  expect(awayDoneText({ paid: 5_000, card: 0, change: 200 })).toEqual({ paid: '已收预付 · 找零 ¥2.00', later: '，预付结账时抵' });
+  expect(awayDoneText({ paid: 5_000, card: 5_000, change: 0 })).toEqual({ paid: '已收预付 · 从会员卡扣', later: '；结账时先退回会员卡，再按那时的应收收' });
+  expect(awayDoneText({ paid: 10_000, card: 6_000, change: 0 })).toEqual({ paid: '已收预付（其中会员卡 ¥60.00）', later: '；会员卡付的结账时先退回卡里再收，别的结账时抵' });
 });
 
 test('awayPendingOf：要锁的几张上还有没结果的外出，不再进收款区收钱', async ({ step }) => {

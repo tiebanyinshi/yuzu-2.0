@@ -3,7 +3,6 @@
  * 右栏常驻（照 demo）：「刚刚」、选中的师傅、这一单、等候（暂未开放）。
  * 门店 2026-12-14 起项目在一级「项目面板」点选（poolDeskMenu.tsx），「这一单」按新的先后写：项目 → 手牌 → 技师，项目一行带「换项目」。
  */
-import type { ReactNode } from 'react';
 import { prepText, techFilterOf, type BoardSession, type BoardTechnician } from '@shared/clockroom';
 import { itemDurationText } from '@shared/catalog';
 import { POOL_SIDE_LABELS, type PoolGuest, type PoolSide } from '@shared/pool';
@@ -14,9 +13,9 @@ import { Money } from '../../components/Money';
 import { GuestStay } from '../../components/GuestStay';
 import { Kbd } from '../../components/ui';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
+import { pressKey } from './deskKit';
+import { RecentEmpty, recentTone, SIDE_BOX, SideRow } from './deskSideParts';
 import { minutesLeft } from './poolDeskModel';
-
-const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
 
 /** 一行技师现在是什么样子 */
 export type RowLook = { label: string; tone: string; text: string; sub: string; over: boolean };
@@ -129,22 +128,9 @@ export type PoolRecent = { title: string; body?: string; techId: number | null; 
 
 /** 「刚刚」：一直留着，写上一次操作的结果；点它选中刚动过的那位师傅（换到他那一队） */
 export function RecentBox({ recent, onGo }: { recent: PoolRecent | null; onGo: () => void }) {
-  if (!recent) {
-    return (
-      <div className={box} data-testid="pool-recent">
-        <h2 className="text-[13px] font-bold">刚刚</h2>
-        <p className="mt-0.5 text-[12.5px] text-ink-3">还没有操作。点选项目开一单，或选中在做的师傅按回车下钟；结果写在这里。</p>
-      </div>
-    );
-  }
+  if (!recent) return <RecentEmpty testId="pool-recent">还没有操作。点选项目开一单，或选中在做的师傅按回车下钟；结果写在这里。</RecentEmpty>;
   return (
-    <button
-      type="button"
-      onClick={onGo}
-      className={cn('tap relative rounded-[14px] border px-4 py-2.5 text-left', recent.tone === 'error' ? 'border-clay bg-clay-soft' : 'border-yuzu bg-yuzu-soft/40')}
-      data-testid="pool-recent"
-      data-tone={recent.tone}
-    >
+    <button type="button" onClick={onGo} className={cn('tap relative rounded-[14px] border px-4 py-2.5 text-left', recentTone(recent.tone))} data-testid="pool-recent" data-tone={recent.tone}>
       <span className="flex flex-wrap items-baseline gap-2">
         <span className={cn('text-[12px] font-semibold', recent.tone === 'error' ? 'text-clay' : 'text-yuzu-deep')}>刚刚 · {formatTime(new Date(recent.at).toISOString())}</span>
         {recent.techLabel && <span className="ml-auto text-[12px] font-semibold text-yuzu-deep">点这里选中 {recent.techLabel}</span>}
@@ -152,15 +138,6 @@ export function RecentBox({ recent, onGo }: { recent: PoolRecent | null; onGo: (
       <span className="mt-0.5 block text-[13.5px] font-bold text-ink">{recent.title}</span>
       {recent.body && <span className="mt-0.5 block text-[12.5px] text-ink-2">{recent.body}</span>}
     </button>
-  );
-}
-
-function Row({ k, children }: { k: string; children: ReactNode }) {
-  return (
-    <>
-      <dt className="text-ink-3">{k}</dt>
-      <dd className="min-w-0 text-ink">{children}</dd>
-    </>
   );
 }
 
@@ -172,7 +149,7 @@ function Acts({ acts }: { acts: DeskAct[] }) {
         <button
           key={a.key}
           type="button"
-          onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: a.key, bubbles: true }))}
+          onClick={() => pressKey(a.key)}
           title={a.on ? undefined : a.why}
           className={cn('tap relative flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-semibold', a.on ? 'border-line bg-paper-2 text-ink' : 'border-line text-ink-4')}
           data-testid={`pool-act-${a.key}`}
@@ -189,7 +166,7 @@ export function TechBox({ t, s, queue, isNext, now, acts }: { t: BoardTechnician
   const look = rowLook(t, s, isNext, now);
   const left = minutesLeft(s, now);
   return (
-    <div className={box} data-testid="pool-tech">
+    <div className={SIDE_BOX} data-testid="pool-tech">
       <h2 className="text-[13px] font-bold">选中的师傅</h2>
       <div className="mt-1 flex flex-wrap items-center gap-2">
         <b className="text-[17px]">
@@ -203,14 +180,14 @@ export function TechBox({ t, s, queue, isNext, now, acts }: { t: BoardTechnician
       <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[12.5px]">
         {s && (
           <>
-            <Row k="在做">
+            <SideRow k="在做">
               {s.itemName} · 手牌 {s.tagCode}
-            </Row>
-            <Row k="上钟">{s.startedAt ? `${formatTime(s.startedAt)}（${CALL_TYPE_LABELS[s.callType]}）` : `${prepText(s, now) ?? '还没上钟'}（${CALL_TYPE_LABELS[s.callType]}）`}</Row>
-            {left !== null && <Row k={left < 0 ? '超时' : '还要'}>{<span className={cn(left < 0 && 'font-semibold text-clay')}>{Math.abs(left)} 分钟</span>}</Row>}
+            </SideRow>
+            <SideRow k="上钟">{s.startedAt ? `${formatTime(s.startedAt)}（${CALL_TYPE_LABELS[s.callType]}）` : `${prepText(s, now) ?? '还没上钟'}（${CALL_TYPE_LABELS[s.callType]}）`}</SideRow>
+            {left !== null && <SideRow k={left < 0 ? '超时' : '还要'}>{<span className={cn(left < 0 && 'font-semibold text-clay')}>{Math.abs(left)} 分钟</span>}</SideRow>}
           </>
         )}
-        <Row k="今天做了">{t.todayClocks} 个</Row>
+        <SideRow k="今天做了">{t.todayClocks} 个</SideRow>
       </dl>
       <Acts acts={acts} />
     </div>
@@ -238,7 +215,7 @@ export function OrderBox({
 }) {
   const mismatch = !!guest && guest.zone !== side;
   return (
-    <div className={box} data-testid="pool-order">
+    <div className={SIDE_BOX} data-testid="pool-order">
       <h2 className="text-[13px] font-bold">这一单</h2>
       <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13px]">
         <dt className="text-ink-3">项目</dt>
@@ -296,7 +273,7 @@ export function OrderBox({
 /** 等候（需求方 8 A：泡池自己的等候，派了才挂账）：柚子没有这个接口，暂未开放 */
 export function WaitBox({ freeCount }: { freeCount: number }) {
   return (
-    <div className={box} data-testid="pool-wait">
+    <div className={SIDE_BOX} data-testid="pool-wait">
       <h2 className="flex flex-wrap items-center gap-2 text-[13px] font-bold">
         等候 <span className="rounded-full bg-paper-3 px-2 py-0.5 text-[12px] font-semibold text-ink-3">暂未开放</span>
       </h2>

@@ -66,6 +66,8 @@ export const FENCED_OPS = [
   // 硬件连接（v0.7.21）：编号记在设备、打印任务上（client_key）
   'device_create',
   'device_job',
+  // 出单机配置表导入（店主 2026-12-19，#874，迁移 1094）：编号记在 idempotency_keys（ref_id 是这次导入的审计记录）
+  'device_config',
   // 供应商付款、期初未付登记（v0.7.22，迁移 039）
   'payment',
   'opening_payable',
@@ -77,6 +79,9 @@ export const FENCED_OPS = [
   'member_trial',
   // 会员体系收尾（v0.7.26，迁移 047）：退储值、停用 / 启用、合并会员；编号记在各自的单子上（client_key）
   'member_refund',
+  // 退储值审批（迁移 1131）：编号记在 idempotency_keys（ref_id 是申请单、核对记录）
+  'refund_request',
+  'refund_check',
   'member_status',
   'member_merge',
   // 收银台改版 ⑦（迁移 941，Codex #334 第 1 轮）：设 / 改消费密码（前台）、取消消费密码（会员管理页）；编号记在 member_pin_events.client_key
@@ -272,6 +277,9 @@ export const FENCED_OPS = [
   'oa_announcement',
   // 采购商城 V1.1（迁移 370）：主数据维护（供应商编辑/启停、物料编辑/启停、批量改分类）；编号记在 idempotency_keys
   'shop_master',
+  // 部门资产 A 线（迁移 1099）：物品分类的增改、导入、整批归类（ref_id 是审计记录）；新增与修改 SKU（ref_id 是物料）
+  'material_category',
+  'material_save',
   // 8.1.51 商城试点（迁移 520）：记成交方案、原单补资料重提；编号记在 idempotency_keys（ref_id 是那张需求单）
   'mall_quote',
   'mall_resubmit',
@@ -297,8 +305,25 @@ export const FENCED_OPS = [
   // 部门自己的东西（迁移 1083，docs/DEPT_ITEMS.md）：虚拟资产的登记与改动（ref_id 是那条资产）、部门退库的提交与处理（ref_id 是那张申请）
   'virtual_asset',
   'dept_return',
+  // 部门按位置盘点（迁移 1108）：开始、存一处、提交、不盘了（ref_id 是那次盘点）
+  'stock_count',
   // 申请后终止（迁移 1085）：申请、同意、不同意、撤回（ref_id 是那张需求单）
   'request_stop',
+  // 部门入库（迁移 1114，docs/DEPT_ASSETS.md 第 6.2 节）：登记、撤回、签字、退回、补物料（ref_id 是那张登记）
+  'dept_inbound',
+  // 部门最低数量（ref_id 是物料）、库管直接下单（ref_id 是采购单）（迁移 1120）
+  'dept_minimum',
+  'keeper_order',
+  // 小仓的位置（迁移 1104，docs/DEPT_ASSETS.md 第 4 节）：设位置、标东西放哪（ref_id 是那个小仓）
+  'dept_place',
+  // 库存单据（迁移 1104）：部门资产页上直接填的耗用、报损走「结果待确认」（ref_id 是那张单）
+  'inv_doc',
+  // 部门的设备（迁移 1106）：换保管人与位置、申请报损、撤回（ref_id 是那张资产卡片）
+  'dept_asset',
+  // 入库价格差（迁移 1112，docs/DEPT_ASSETS.md 第 6 节）：库管补报、撤回，采购确认（ref_id 是那张收货单）
+  'receipt_price',
+  // 申购留货（迁移 1117）：调给别人、放掉、重新排队（ref_id 是那一行申购）
+  'request_hold',
 ] as const;
 export type FencedOp = (typeof FENCED_OPS)[number];
 

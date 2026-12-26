@@ -34,18 +34,21 @@ import {
 } from '@shared/locations';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced, isFenced } from '../lib/fences';
-import { idParam, parse } from '../lib/validate';
-import { businessDate, setTxTimeouts } from './frontdesk/common';
+import { auditOp } from '../lib/op-audit';
+import { withTx } from '../lib/tx';
+import { parse } from '../lib/validate';
+import { businessDate } from './frontdesk/common';
 import { loadSettings } from './settings';
 import { ctxOf } from '../lib/context';
 import { hashRequest } from '../lib/idempotency';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
+import { takenAs } from '../lib/taken';
+import { writeThen } from '../lib/write-then';
 
 // ───────────────────────── 规则 ─────────────────────────
 
@@ -504,8 +507,7 @@ export async function reportLocation(deps: Deps, raw: unknown, ctx: OpContext): 
   }
 
   try {
-    const done = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    const done = await withTx(deps.sql, async (tx) => {
       // 先取操作编号的锁，与确认作废串行：作废了的整笔不记；同一个编号已经记过的（连点、原样重发）返回原结果
       await assertNotFenced(tx, opId, 'location_report', reportAbandoned);
       const [prev] = await tx<{ id: number; opHash: string }[]>`SELECT id, op_hash FROM location_events WHERE op_key = ${opId}`;
@@ -627,7 +629,8 @@ export async function currentLocations(db: Db, deps: Deps): Promise<LocationsCur
 
 const MAX_TRACK_EVENTS = 500;
 
-const placeFrom = (r: {
+/** 取数带出来的地方（PLACE_COLUMNS 那几列） */
+interface PlaceRow {
   floorId: number | null;
   floorCode: string | null;
   floorName: string | null;
@@ -636,7 +639,9 @@ const placeFrom = (r: {
   spaceId: number | null;
   spaceCode: string | null;
   spaceName: string | null;
-}): LocationPlace | null =>
+}
+
+const placeFrom = (r: PlaceRow): LocationPlace | null =>
   r.floorId === null
     ? null
     : { floorId: r.floorId, floorCode: r.floorCode!, floorName: r.floorName!, zoneId: r.zoneId, zoneName: r.zoneName, spaceId: r.spaceId, spaceCode: r.spaceCode, spaceName: r.spaceName };
@@ -682,17 +687,9 @@ export async function locationTrack(db: Db, deps: Deps, raw: unknown): Promise<L
   const whoE = q.visitId !== undefined ? db`e.visit_id = ${q.visitId}` : db`e.technician_id = ${q.technicianId!}`;
   const inRangeE = range ? db`AND e.at >= ${range.from} AND e.at < ${range.to}` : db``;
   const events = await db<
-    {
+    (PlaceRow & {
       id: number;
       kind: LocationEventKind;
-      floorId: number | null;
-      floorCode: string | null;
-      floorName: string | null;
-      zoneId: number | null;
-      zoneName: string | null;
-      spaceId: number | null;
-      spaceCode: string | null;
-      spaceName: string | null;
       source: LocationSource;
       at: string;
       recordedAt: string;
@@ -702,7 +699,7 @@ export async function locationTrack(db: Db, deps: Deps, raw: unknown): Promise<L
       readerName: string | null;
       refText: string | null;
       staffName: string | null;
-    }[]
+    })[]
   >`
     SELECT e.id, e.kind, ${db.unsafe(PLACE_COLUMNS('e'))}, e.source, e.at, e.recorded_at, e.applied, e.tag_code,
            r.code AS reader_code, r.name AS reader_name, st.display_name AS staff_name,
@@ -863,32 +860,27 @@ const readerText = (r: { code: string; name: string }) => `${r.code}（${r.name}
 
 async function createReader(deps: Deps, raw: unknown, ctx: OpContext) {
   const input = parse(ReaderInput, raw);
-  try {
-    await deps.sql.begin(async (tx) => {
+  await deps.sql
+    .begin(async (tx) => {
       await assertReaderPlace(tx, input.zoneId, input.spaceId);
       const [r] = await tx<{ id: number }[]>`
         INSERT INTO location_readers (code, name, zone_id, space_id, note, active, created_by)
         VALUES (${input.code}, ${input.name}, ${input.zoneId}, ${input.spaceId}, ${input.note}, ${input.active}, ${ctx.actor.id})
         RETURNING id`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'location_reader_saved',
         targetType: 'location_reader',
         targetId: r!.id,
         detail: { ...input, summary: `新建刷卡点 ${readerText(input)}` },
-        ip: ctx.ip,
       });
-    });
-  } catch (e) {
-    if (isUniqueViolation(e, 'location_readers_code_uq')) throw conflict('READER_CODE_TAKEN', `刷卡点编号 ${input.code} 已经登记过了`);
-    throw e;
-  }
+    })
+    .catch(takenAs('location_readers_code_uq', () => conflict('READER_CODE_TAKEN', `刷卡点编号 ${input.code} 已经登记过了`)));
 }
 
 async function updateReader(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
   const { expectedVersion, ...input } = parse(ReaderUpdateInput, raw);
-  try {
-    await deps.sql.begin(async (tx) => {
+  await deps.sql
+    .begin(async (tx) => {
       const [before] = await tx<{ code: string; name: string; zoneId: number | null; spaceId: number | null; note: string; active: boolean; version: number }[]>`
         SELECT code, name, zone_id, space_id, note, active, version FROM location_readers WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
       if (!before) throw notFound('刷卡点不存在');
@@ -901,19 +893,14 @@ async function updateReader(deps: Deps, id: number, raw: unknown, ctx: OpContext
         UPDATE location_readers SET code = ${input.code}, name = ${input.name}, zone_id = ${input.zoneId}, space_id = ${input.spaceId},
                note = ${input.note}, active = ${input.active}, version = version + 1, updated_at = now()
         WHERE id = ${id}`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'location_reader_saved',
         targetType: 'location_reader',
         targetId: id,
         detail: { before, after: input, summary: `修改刷卡点 ${readerText(before)}${input.active === before.active ? '' : input.active ? '（启用）' : '（停用）'}` },
-        ip: ctx.ip,
       });
-    });
-  } catch (e) {
-    if (isUniqueViolation(e, 'location_readers_code_uq')) throw conflict('READER_CODE_TAKEN', `刷卡点编号 ${input.code} 已经登记过了`);
-    throw e;
-  }
+    })
+    .catch(takenAs('location_readers_code_uq', () => conflict('READER_CODE_TAKEN', `刷卡点编号 ${input.code} 已经登记过了`)));
 }
 
 const ItemZonesInput = z.object({
@@ -939,15 +926,13 @@ async function saveItemZones(deps: Deps, raw: unknown, ctx: OpContext) {
     if (changed.length === 0) return;
     for (const r of changed) await tx`UPDATE service_items SET zone_id = ${want.get(r.id)!}, updated_at = now() WHERE id = ${r.id}`;
     const zoneNames = new Map((zoneIds.length ? await tx<{ id: number; name: string }[]>`SELECT id, name FROM zones WHERE id IN ${tx(zoneIds)}` : []).map((z) => [z.id, z.name]));
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'items_zone_updated',
       targetType: 'item',
       detail: {
         items: changed.map((r) => ({ id: r.id, name: r.name, from: r.zoneId, to: want.get(r.id) })),
         summary: `项目所在区域：${changed.map((r) => `${r.name} → ${want.get(r.id) ? zoneNames.get(want.get(r.id)!) : '不推导'}`).join('；')}`,
       },
-      ip: ctx.ip,
     });
   });
 }
@@ -1025,21 +1010,13 @@ export function registerLocationRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/locations/report', { preHandler: guard('location.report') }, async (req) => reportLocation(deps, req.body, ctxOf(req)));
 
   app.get('/api/admin/locations', { preHandler: admin }, async () => locationAdmin(sql));
-  app.put('/api/admin/locations/rules', { preHandler: admin }, async (req) => {
-    await saveRules(deps, req.body, ctxOf(req));
-    return locationAdmin(sql);
-  });
+  const thenAdmin = writeThen(deps, () => locationAdmin(sql));
+  app.put('/api/admin/locations/rules', { preHandler: admin }, thenAdmin.body(saveRules));
   app.post('/api/admin/locations/readers', { preHandler: admin }, async (req, reply) => {
     await createReader(deps, req.body, ctxOf(req));
     reply.status(201);
     return locationAdmin(sql);
   });
-  app.put('/api/admin/locations/readers/:id', { preHandler: admin }, async (req) => {
-    await updateReader(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return locationAdmin(sql);
-  });
-  app.put('/api/admin/locations/items', { preHandler: admin }, async (req) => {
-    await saveItemZones(deps, req.body, ctxOf(req));
-    return locationAdmin(sql);
-  });
+  app.put('/api/admin/locations/readers/:id', { preHandler: admin }, thenAdmin.byId(updateReader));
+  app.put('/api/admin/locations/items', { preHandler: admin }, thenAdmin.body(saveItemZones));
 }

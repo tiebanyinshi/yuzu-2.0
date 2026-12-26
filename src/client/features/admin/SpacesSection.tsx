@@ -24,12 +24,12 @@ import {
   type SpaceLedger,
   type Zone,
 } from '@shared/spaces';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Select, Skeleton, Textarea } from '../../components/ui';
 import { useInvalidateSpaces, useSpaceLedger } from '../spaces/queries';
 import { AdminPage } from './AdminShell';
 import { FloorplanCard } from './FloorplanCard';
@@ -38,6 +38,9 @@ import { LocationsCard, useInvalidateLocations } from './LocationsCard';
 import { useActiveSubTab } from '../../components/SubNav';
 import { Navigate, useParams } from 'react-router';
 import { ADMIN_SECTIONS } from '@shared/admin';
+import { AddButton, DialogActions, EditButton, OnOffSwitch, optionList } from './formParts';
+import { useSaving } from './useSaving';
+import { marked } from './listOps';
 
 /**
  * 二级页签（8.0.17）：写进地址（/admin/spaces/plans）。
@@ -123,8 +126,7 @@ export function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new'
   // 打开时读到的版本号：保存时原样带回，对不上（刚被改过）服务端拒绝
   const [baseVersion, setBaseVersion] = useState(0);
   const [opened, setOpened] = useState<typeof target>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving();
   if (target !== opened) {
     setOpened(target);
     setDraft(target ? draftOf(target === 'new' ? null : target, ledger) : null);
@@ -153,10 +155,8 @@ export function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new'
             : null;
   const zones = ledger.zones.filter((z) => z.floorId === draft.floorId && (z.active || z.id === draft.zoneId));
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const body = {
         floorId: draft.floorId,
         zoneId: draft.zoneId,
@@ -177,12 +177,7 @@ export function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new'
       await invalidate(next);
       toast({ tone: 'success', title: isNew ? `已新建空间 ${code}` : `空间 ${target.code} 已保存` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Dialog
@@ -191,16 +186,7 @@ export function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new'
       onClose={busy ? () => {} : onClose}
       title={isNew ? '新建空间' : `空间 ${target.code} · ${current?.displayName ?? ''}`}
       description={isNew ? '编码就是房号：大写字母开头、2 到 8 位，如 S301。' : '改房号在「房态房型」里点这一间的「改房号」。'}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            {isNew ? '取消' : '关闭'}
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={save} data-testid="space-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} cancelLabel={isNew ? '取消' : '关闭'} disabled={!!problem} testId="space-save" />}
     >
       <div className="space-y-4">
         {/* 店主 2026-12-16 JG16：房间只在价格表建（改房号），这里新建的空间不归房型 */}
@@ -221,25 +207,16 @@ export function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new'
           )}
           <Field label="楼层" htmlFor="space-floor">
             <Select id="space-floor" value={draft.floorId ?? ''} onChange={(e) => set({ floorId: Number(e.target.value) || null, zoneId: null })} data-testid="space-floor">
-              {ledger.floors
-                .filter((f) => f.active || f.id === draft.floorId)
-                .map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.code} {f.name}
-                    {f.active ? '' : '（已停用）'}
-                  </option>
-                ))}
+              {optionList(
+                ledger.floors.filter((f) => f.active || f.id === draft.floorId),
+                (f) => [f.id, `${f.code} ${f.name}${f.active ? '' : '（已停用）'}`],
+              )}
             </Select>
           </Field>
           <Field label="区域" htmlFor="space-zone" hint="可以不分区域">
             <Select id="space-zone" value={draft.zoneId ?? ''} onChange={(e) => set({ zoneId: Number(e.target.value) || null })} data-testid="space-zone">
               <option value="">不分区域</option>
-              {zones.map((z) => (
-                <option key={z.id} value={z.id}>
-                  {z.name}
-                  {z.active ? '' : '（已停用）'}
-                </option>
-              ))}
+              {optionList(zones, (z) => [z.id, `${z.name}${z.active ? '' : '（已停用）'}`])}
             </Select>
           </Field>
         </div>
@@ -276,26 +253,8 @@ export function SpaceDialog({ target, ledger, onClose }: { target: Space | 'new'
           </Field>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Segmented
-            ariaLabel="可售"
-            value={draft.sellable ? 'on' : 'off'}
-            onChange={(v) => set({ sellable: v === 'on' })}
-            options={[
-              { value: 'on', label: '可售' },
-              { value: 'off', label: '不可售（暂停、改造）' },
-            ]}
-          />
-          {!isNew && (
-            <Segmented
-              ariaLabel="在用"
-              value={draft.active ? 'on' : 'off'}
-              onChange={(v) => set({ active: v === 'on' })}
-              options={[
-                { value: 'on', label: '在用' },
-                { value: 'off', label: '停用' },
-              ]}
-            />
-          )}
+          <OnOffSwitch ariaLabel="可售" value={draft.sellable} onChange={(on) => set({ sellable: on })} on="可售" off="不可售（暂停、改造）" />
+          {!isNew && <OnOffSwitch ariaLabel="在用" value={draft.active} onChange={(on) => set({ active: on })} on="在用" />}
         </div>
         {current?.room && <p className="text-[12.5px] text-ink-3">挂着客房房间「{current.room.roomNo}」：不能停用、不能改业态（先在「房间 → 客房」里取消挂接）。</p>}
         {problem && draft.code !== '' && <p className="text-[12.5px] text-clay">{problem}</p>}
@@ -315,34 +274,19 @@ function ZoneSpacesDialog({ zone, ledger, onClose }: { zone: Zone; ledger: Space
   const zoneName = useMemo(() => new Map(ledger.zones.map((z) => [z.id, z.name])), [ledger.zones]);
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const all = ledger.spaces.filter((s) => s.active && s.floorId === zone.floorId && s.zoneId !== zone.id).sort((a, b) => a.code.localeCompare(b.code, 'zh-CN', { numeric: true }));
   const key = q.trim().toLowerCase();
   const shown = key ? all.filter((s) => [s.code, s.displayName, s.businessType].some((w) => w.toLowerCase().includes(key))) : all;
   const allShown = shown.length > 0 && shown.every((s) => picked.has(s.id));
-  const flip = (ids: number[], on: boolean) =>
-    setPicked((prev) => {
-      const next = new Set(prev);
-      for (const id of ids) {
-        if (on) next.add(id);
-        else next.delete(id);
-      }
-      return next;
-    });
+  const flip = (ids: number[], on: boolean) => setPicked((prev) => marked(prev, ids, on));
   const save = async () => {
     const spaces = all.filter((s) => picked.has(s.id));
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await invalidate(await api.post<SpaceLedger>('/api/admin/spaces/bulk-zone', { spaces: spaces.map((s) => ({ id: s.id, version: s.version })), zoneId: zone.id }));
       toast({ tone: 'success', title: `${spaces.length} 个空间放进了「${zone.name}」` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
@@ -350,16 +294,7 @@ function ZoneSpacesDialog({ zone, ledger, onClose }: { zone: Zone; ledger: Space
       onClose={busy ? () => {} : onClose}
       title={`给「${zone.name}」放空间`}
       description="勾上要放进这个区域的空间（这一层在用、还不在这个区域的）。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={picked.size === 0} onClick={() => void save()} data-testid="zone-spaces-save">
-            {picked.size ? `放进 ${picked.size} 个` : '放进来'}
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} label={picked.size ? `放进 ${picked.size} 个` : '放进来'} disabled={picked.size === 0} testId="zone-spaces-save" />}
     >
       <div className="space-y-3">
         <div className="relative">
@@ -416,15 +351,7 @@ function FloorsZonesCard({ ledger }: { ledger: SpaceLedger }) {
   const [filling, setFilling] = useState<Zone | null>(null);
   return (
     <Card className="p-5" data-testid="spaces-zones">
-      <SectionTitle
-        aside={
-          <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setFloor('new')}>
-            新建楼层
-          </Button>
-        }
-      >
-        楼层与区域
-      </SectionTitle>
+      <SectionTitle aside={<AddButton label="新建楼层" onClick={() => setFloor('new')} />}>楼层与区域</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">楼层、区域不删除，不用了停用（里面没有在用的空间、区域才能停）。没分区域的房间，点区域后面的「放空间」整批放进来。</p>
       <div className="mt-3 space-y-3">
         {ledger.floors.map((f) => {
@@ -464,9 +391,7 @@ function FloorsZonesCard({ ledger }: { ledger: SpaceLedger }) {
                           放空间
                         </Button>
                       )}
-                      <Button size="sm" variant="ghost" onClick={() => setZone(z)}>
-                        编辑
-                      </Button>
+                      <EditButton onClick={() => setZone(z)} />
                     </li>
                   ))}
                 </ul>
@@ -490,42 +415,20 @@ function FloorDialog({ target, onClose }: { target: Floor | 'new'; onClose: () =
   const [name, setName] = useState(isNew ? '' : target.name);
   const [sortOrder, setSortOrder] = useState(String(isNew ? 0 : target.sortOrder));
   const [active, setActive] = useState(isNew ? true : target.active);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const order = Number(sortOrder);
   const ok = (!isNew || FLOOR_CODE_RE.test(code.trim().toUpperCase())) && name.trim().length > 0 && Number.isInteger(order) && order >= 0 && order <= 9999;
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = isNew
         ? await api.post<SpaceLedger>('/api/admin/spaces/floors', { code: code.trim().toUpperCase(), name: name.trim(), sortOrder: order })
         : await api.put<SpaceLedger>(`/api/admin/spaces/floors/${target.id}`, { name: name.trim(), sortOrder: order, active, version: target.version });
       await invalidate(next);
       toast({ tone: 'success', title: isNew ? `已新建楼层 ${code.trim().toUpperCase()}` : '楼层已保存' });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
-    <Dialog
-      open
-      onClose={busy ? () => {} : onClose}
-      title={isNew ? '新建楼层' : `编辑楼层 ${target.code}`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!ok} onClick={save}>
-            保存
-          </Button>
-        </>
-      }
-    >
+    <Dialog open onClose={busy ? () => {} : onClose} title={isNew ? '新建楼层' : `编辑楼层 ${target.code}`} footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} disabled={!ok} />}>
       <div className="space-y-4">
         <div className="flex flex-wrap gap-4">
           {isNew && (
@@ -540,17 +443,7 @@ function FloorDialog({ target, onClose }: { target: Floor | 'new'; onClose: () =
             <Input fullWidth={false} id="floor-order" type="number" min={0} max={9999} className="num w-24" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
           </Field>
         </div>
-        {!isNew && (
-          <Segmented
-            ariaLabel="楼层状态"
-            value={active ? 'on' : 'off'}
-            onChange={(v) => setActive(v === 'on')}
-            options={[
-              { value: 'on', label: '在用' },
-              { value: 'off', label: '停用' },
-            ]}
-          />
-        )}
+        {!isNew && <OnOffSwitch ariaLabel="楼层状态" value={active} onChange={setActive} on="在用" />}
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>
@@ -567,14 +460,11 @@ function ZoneDialog({ target, ledger, onClose }: { target: Zone | { floorId: num
   const [note, setNote] = useState(existing?.note ?? '');
   const [sortOrder, setSortOrder] = useState(String(existing?.sortOrder ?? 0));
   const [active, setActive] = useState(existing?.active ?? true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   const order = Number(sortOrder);
   const ok = name.trim().length > 0 && Number.isInteger(order) && order >= 0 && order <= 9999;
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const body = { name: name.trim(), nameEn: nameEn.trim(), note: note.trim(), sortOrder: order };
       const next = existing
         ? await api.put<SpaceLedger>(`/api/admin/spaces/zones/${existing.id}`, { ...body, active, version: existing.version })
@@ -582,27 +472,13 @@ function ZoneDialog({ target, ledger, onClose }: { target: Zone | { floorId: num
       await invalidate(next);
       toast({ tone: 'success', title: existing ? '区域已保存' : `已新建区域「${body.name}」` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
       onClose={busy ? () => {} : onClose}
       title={existing ? `编辑区域「${existing.name}」` : `${floor?.code ?? ''} 新建区域`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!ok} onClick={save} data-testid="zone-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions busy={busy} onCancel={onClose} onConfirm={save} disabled={!ok} testId="zone-save" />}
     >
       <div className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
@@ -620,17 +496,7 @@ function ZoneDialog({ target, ledger, onClose }: { target: Zone | { floorId: num
           <Field label="排序" htmlFor="zone-order">
             <Input fullWidth={false} id="zone-order" type="number" min={0} max={9999} className="num w-24" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
           </Field>
-          {existing && (
-            <Segmented
-              ariaLabel="区域状态"
-              value={active ? 'on' : 'off'}
-              onChange={(v) => setActive(v === 'on')}
-              options={[
-                { value: 'on', label: '在用' },
-                { value: 'off', label: '停用' },
-              ]}
-            />
-          )}
+          {existing && <OnOffSwitch ariaLabel="区域状态" value={active} onChange={setActive} on="在用" />}
         </div>
         {error && <Notice tone="error" title={error} />}
       </div>

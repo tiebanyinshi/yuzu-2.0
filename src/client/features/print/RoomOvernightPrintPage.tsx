@@ -7,7 +7,7 @@ import type { RoomOvernightPrintData } from '@shared/room-print';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintFrame, stamp } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSignRow, TouchillStripeBanner, slipTimeOnly } from './TouchillSlip';
+import { pair, slipTimeOnly, TouchillBrandHead, TouchillCallout, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 export function RoomOvernightPrintPage() {
   const { spaceId: rawSpace, visitId: rawVisit } = useParams();
@@ -40,28 +40,12 @@ export function RoomOvernightPrintPage() {
           <TouchillMetaList
             rows={[
               {
-                left: (
-                  <>
-                    登记日期：<b className="num">{d.businessDate}</b>
-                  </>
-                ),
-                right: (
-                  <>
-                    开房：<b className="num">{slipTimeOnly(d.openedAt, session.timezone)}</b>
-                  </>
-                ),
+                left: pair('登记日期：', d.businessDate, 'num'),
+                right: pair('开房：', slipTimeOnly(d.openedAt, session.timezone), 'num'),
               },
               {
-                left: (
-                  <>
-                    已开项目：<b>{d.itemSummary}</b>
-                  </>
-                ),
-                right: (
-                  <>
-                    开单员：<b>{d.sellerText}</b>
-                  </>
-                ),
+                left: pair('已开项目：', d.itemSummary),
+                right: pair('开单员：', d.sellerText),
               },
             ]}
           />

@@ -10,6 +10,7 @@ import { loadReceipt, loadWorkspace, pendingRequests } from './api';
 import { announceRevision } from './live';
 import { useNavigate, useParams } from 'react-router';
 import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { shiftDate } from '@shared/labels';
 import { displayTimeZone, downloadBlob } from '../../lib/utils';
 import { useCan } from '../../lib/session';
@@ -58,6 +59,7 @@ import type { ReceiptDraft } from './ReceiptExperience';
 import { connectionSnapshot, onReconnect } from '../../lib/connection';
 import { Dialog, Field, Empty, Status, amount, csv, date, dayKey, download, iso, initial, localTime, time, uid } from './WorkspaceParts';
 import { pretty, timelineFor } from './workspaceTimeline';
+import { Options } from '../../components/ui';
 
 type View = 'dashboard' | 'members' | 'appointments' | 'followup' | 'balances' | 'segments' | 'receipts' | 'receiptArchive' | 'tasks' | 'gifts' | 'manager';
 // 哪一页写进地址（8.0.18 整合，与后台的二级页签同一个规矩）：/concierge 是今日工作台，其余是 /concierge/<页>。
@@ -136,7 +138,6 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
   const [drawerId, setDrawerId] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState('timeline');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [lastSync, setLastSync] = useState(initialData.sync?.serverTime || '');
   const [syncError, setSyncError] = useState('');
@@ -162,7 +163,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
   const [timelineType, setTimelineType] = useState('all');
   const [timelineMonth, setTimelineMonth] = useState('');
   const [timelineLimit, setTimelineLimit] = useState(20);
-  const [backupBusy, setBackupBusy] = useState(false);
+  const { busy: backupBusy, error, setError, submit } = useSubmit((e) => (e instanceof Error ? e.message : '备份导出失败'));
   async function setReceiptDetailId(id: string | null) {
     if (!id) {
       setReceiptDetailIdState(null);
@@ -452,9 +453,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
       (!auditSearch || `${a.actorName} ${a.action} ${a.objectId} ${a.reason} ${memberName(a.memberId)}`.includes(auditSearch)),
   );
   async function backup() {
-    setBackupBusy(true);
-    setError('');
-    try {
+    await submit(async () => {
       const res = await fetch('/api/concierge/backup', { cache: 'no-store' });
       if (!res.ok) {
         const b = (await res.json()) as { error?: string };
@@ -463,11 +462,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
       downloadBlob(await res.blob(), `汤崎管家_完整备份_${today}.json`);
       setSuccess('备份文件已生成，请妥善保存');
       void refresh(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '备份导出失败');
-    } finally {
-      setBackupBusy(false);
-    }
+    });
   }
   function exportMembers() {
     download(
@@ -692,25 +687,13 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
   const memberSelect = (selected = '', name = 'memberId', required = true) => (
     <select name={name} defaultValue={selected} required={required}>
       <option value="">选择会员</option>
-      {data.members.map((m) => (
-        <option key={m.id} value={m.id}>
-          {m.code} · {m.name}
-          {m.phone ? ` · ${m.phone}` : ''}
-        </option>
-      ))}
+      <Options of={data.members} label={(m) => `${m.code} · ${m.name}${m.phone ? ` · ${m.phone}` : ''}`} />
     </select>
   );
   const staffSelect = (selected = '', name = 'hostId', required = false) => (
     <select name={name} defaultValue={selected} required={required}>
       <option value="">待分配</option>
-      {data.team
-        .filter((t) => t.active || t.id === selected)
-        .map((t) => (
-          <option key={t.id} value={t.id}>
-            {t.name}
-            {!t.active ? '（已停用）' : ''}
-          </option>
-        ))}
+      <Options of={data.team.filter((t) => t.active || t.id === selected)} label={(t) => `${t.name}${!t.active ? '（已停用）' : ''}`} />
     </select>
   );
   function MemberTable({ items, kind = 'member' }: { items: Member[]; kind?: 'member' | 'followup' }) {
@@ -815,11 +798,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
           )}
           <select aria-label="负责管家" value={owner} onChange={(e) => setOwner(e.target.value)}>
             <option value="">全部管家</option>
-            {data.team.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
+            <Options of={data.team} />
           </select>
         </div>
       </div>
@@ -1366,7 +1345,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
                 </section>
               </>
             )}
-            {view === 'receipts' && <PraiseCenter data={data} busy={busy} saveError={error} onMutate={mutate} />}
+            {view === 'receipts' && <PraiseCenter data={data} busy={busy} saveError={error ?? ''} onMutate={mutate} />}
             {view === 'receiptArchive' && (
               <>
                 <div className="info-strip">
@@ -1662,11 +1641,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
                     <div className="audit-filters">
                       <select value={auditActor} onChange={(e) => setAuditActor(e.target.value)} aria-label="日志操作人">
                         <option value="">全部操作人</option>
-                        {data.team.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
+                        <Options of={data.team} />
                       </select>
                       <select value={auditType} onChange={(e) => setAuditType(e.target.value)} aria-label="日志对象">
                         <option value="">全部对象</option>
@@ -2463,7 +2438,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
             seed={receiptEditor.draft}
             data={data}
             busy={busy}
-            error={error}
+            error={error ?? ''}
             onSaveCatalog={saveCatalogItem}
             onClose={() => {
               if (!busy) {
@@ -2500,7 +2475,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
             receipts={receipts}
             readOnly
             busy={busy}
-            error={error}
+            error={error ?? ''}
             onClose={() => {
               setBalanceDetailId(null);
               setError('');

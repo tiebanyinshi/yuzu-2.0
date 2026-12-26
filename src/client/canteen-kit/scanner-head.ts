@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { parseCanteenCode } from '@shared/canteen';
+import { readLocal, writeLocal } from '../lib/localValue';
 
 /** 一段文字是不是完整的饭卡码（首尾空白、大小写都不管）；是的话给规整好的（大写），不是为空 */
 export function mealCodeIn(text: string): string | null {
@@ -53,13 +54,7 @@ const FILL_IDLE_MS = 600;
 const isEditable = (el: Element | null) =>
   !!el && (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && el.type !== 'file') || (el as HTMLElement).isContentEditable);
 
-function readSeen(): boolean {
-  try {
-    return localStorage.getItem(SEEN_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
+const readSeen = (): boolean => readLocal(SEEN_KEY) === '1';
 
 /**
  * 扫码页用：收扫码头送来的饭卡码。input 绑在看不见的输入框上（capture 为假时不渲染它）；
@@ -75,13 +70,8 @@ export function useScannerHead(onCode: (code: string) => void, onJunk: (text: st
   const idle = useRef<number | undefined>(undefined);
 
   const got = useCallback((code: string) => {
-    if (!readSeen()) {
-      try {
-        localStorage.setItem(SEEN_KEY, '1');
-      } catch {
-        // 存不下只是下次不写扫码窗口的状态，照样登记
-      }
-    }
+    // 存不下只是下次不写扫码窗口的状态，照样登记
+    if (!readSeen()) writeLocal(SEEN_KEY, '1');
     setSeen(true);
     handlers.current.onCode(code);
   }, []);

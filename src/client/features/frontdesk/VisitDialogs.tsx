@@ -6,7 +6,7 @@ import { formatYuan } from '@shared/money';
 import { useReasons, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { Button, ConfirmCheck, Field, Input, Notice } from '../../components/ui';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { cardProblem } from '@shared/frontdesk-risk';
@@ -128,14 +128,9 @@ export function SwapDialog({
       title={`${lost ? '手牌丢失 · 换牌' : '换牌'} · ${visit.tag.code}`}
       description={lost ? '锁旧牌、收赔付、换新牌一步走完：账单跟着客人走，原手牌锁定后不会再发出' : '账单跟着客人走：换牌后原有消费明细全部保留在新手牌上'}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!ready || op.locked} loading={op.busy} onClick={submit} data-testid="swap-submit">
-            确认换牌
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} disabled={!ready || op.locked} loading={op.busy} onClick={submit} data-testid="swap-submit">
+          确认换牌
+        </DialogActions>
       }
     >
       <PendingPanel op={op} onResolved={onDone} />

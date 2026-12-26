@@ -6,6 +6,7 @@
 //      提示「暂未开放」；F7 切手牌 / 区域视图；敲一张在店的牌号，右下就地打开客人卡；
 //   ③ 完整流程（会发牌，只在宽度 ≥ 1280 的项目里跑）：敲牌号进接待单 → F2 填称呼 → Enter 发牌 → 右边多出这一组 → F8 客人卡 → Delete 取消，手牌回到空闲；
 //      一单 14 位点「发牌」只提交一次、14 张同一组（店主 2026-12-16 取消一次 12 张的限制），走完撤销；
+//      要当场授权的牌超过 12 张时先提示分两单发、不开授权框（手牌板的回话改成合成的 VIP 柜，不授权、不发牌）；
 //   ④ 刷卡（键盘式读卡器，需求方 2026-12-01）：自己绑三张卡、走完解绑；只在宽度 ≥ 1280 的项目里跑，不发牌；
 //   ⑤ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，只读）；
 //   ⑥ 换到原地址前补的几条（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节）：页头统计与角标、「手牌」视图的「全部」手牌板与筛选（只读）；
@@ -538,6 +539,74 @@ test.describe('前端线 · 发卡台（新版）· 发牌', () => {
     } finally {
       // 收尾：撤销这一单发出去的（没有消费）
       for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：一单 14 位收尾' } });
+    }
+  });
+
+  // FQ3（docs/PENDING_DECISIONS.md）：当场授权一次最多 12 张。只有 VIP 柜一种就超过时，原来先开授权框、经理输完密码才被接口拒，看不到「分两单发」（#976）。
+  // 不改库里的规则：手牌板的回话里把挑好的 13 张空牌改成 VIP 柜，全程不授权、不发牌
+  test('要授权的牌超过 12 张：选「店长授权」当场提示分两单发，不开授权框；12 张照常开', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const free = uniqueByDigits((await boardOf(page)).tags)
+      .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit)
+      .map((t) => t.code)
+      .sort();
+    // 和上面「一单 14 位」挑的是同一片（那条已经撤销）；这条不发牌，只在接待单里占着、走完清空
+    const start = Math.floor(free.length / 2) + 2;
+    const codes = free.slice(start, start + 13);
+    expect(codes, '空闲的男宾普通柜够 13 张').toHaveLength(13);
+    const posts: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && /\/api\/(frontdesk\/checkins|auth\/authorize)$/.test(new URL(r.url()).pathname)) posts.push(r.url());
+    });
+    await page.route(
+      (u) => u.pathname === '/api/frontdesk/board',
+      async (route) => {
+        const res = await route.fetch();
+        const b = (await res.json()) as { tags: { code: string; kind: string; vipLevel: number | null }[]; rules: Record<string, unknown> };
+        await route.fulfill({
+          response: res,
+          json: { ...b, rules: { ...b.rules, vipMemberOnly: true, vipOverrideEnabled: true }, tags: b.tags.map((t) => (codes.includes(t.code) ? { ...t, kind: 'vip', vipLevel: 1 } : t)) },
+        });
+      },
+    );
+    try {
+      await openDesk(page);
+      await page.keyboard.press('F7');
+      await page.getByTestId('area-tab-all').click();
+      const board = page.getByTestId('issue-board');
+      const pick = async (code: string) => {
+        await board.getByTestId(`tag-${code}`).click();
+        await expect(page.getByTestId(`order-tag-${code}`)).toContainText('要授权');
+      };
+      const askAuth = async () => {
+        await page.getByTestId('issue-go').click();
+        await expect(page.getByTestId('ask-panel')).toContainText('是 VIP 柜，客人不是会员');
+        await page
+          .getByTestId('ask-panel')
+          .getByRole('button', { name: /店长授权/ })
+          .click();
+      };
+      // 12 张：照常开授权框；不授权，取消
+      for (const code of codes.slice(0, 12)) await pick(code);
+      await askAuth();
+      const auth = page.getByRole('dialog', { name: /当场授权/ });
+      await expect(auth).toBeVisible();
+      await auth.getByRole('button', { name: '取消' }).click();
+      await expect(auth).toHaveCount(0);
+      // 13 张：不开授权框，直接说分两单；这一单还在
+      await pick(codes[12]!);
+      await askAuth();
+      await expect(page.getByText('这一单有 13 张要授权，分两单发').first()).toBeVisible();
+      await expect(auth).toHaveCount(0);
+      expect(await orderCodes(page)).toHaveLength(13);
+      expect(posts, '没有授权、没有发牌').toEqual([]);
+      // 清空这一单，占着的牌还回去
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('issue-go')).toHaveCount(0);
+    } finally {
+      // 离开这一页：中途失败时接待单还开着，占着的 13 张跟着放开，不挡后面的用例
+      await page.goto('about:blank');
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
     }
   });
 

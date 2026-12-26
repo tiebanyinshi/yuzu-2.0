@@ -5,20 +5,26 @@
 //   · 下面写明菜从哪来、没有的去哪上架（新标签页打开菜品管理，那边上架以后这边马上跟上，tabSignal.ts）。
 // 菜品理顺第 2 批（店主 2026-12-13 LS11，docs/DISH_UNIFY.md 第 4 节）：拼音首字母、SKU 编码也搜得到；每项带小图、出品口 · 编码、
 //   「已在 中式午餐 第 2 页」/「没上平板」；位置上放着菜时底下有「从平板撤下…」（原「菜品图文」里的删菜）。
+// 英文不齐的（MU13、MU44）灰着、写「缺英文：去补」（与「待上平板」一个样子），点了、按回车都不放，说清缺什么；已经在页上的照旧能挪。
+//   补好英文以后不用刷新：同一台电脑的别的标签页改了马上跟上，别的电脑改的 15 秒内跟上。
 // 浮层挂在 body 上（fixed 定位）：卡片、页面进场动画的位移不会把它裁掉或挪歪。键盘：↑↓ 选、回车定（输入法选字的回车不算）、Esc 收起。
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ExternalLink, ImageOff, Loader2, Search } from 'lucide-react';
 import type { EmenuDishAdmin } from '@shared/emenu';
-import { searchDishPool, type EmenuPoolEntry, type EmenuPoolScope } from '@shared/emenu-dish-pool';
+import { poolBlocked, searchDishPool, type EmenuPoolEntry, type EmenuPoolScope } from '@shared/emenu-dish-pool';
 import { formatYuan } from '@shared/money';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
+import { DishManageLink } from '../../components/DishManageLink';
 import { Badge, Input, Segmented } from '../../components/ui';
+import { useKeyedSubmit } from '../../lib/useSubmit';
 
 /** 菜品管理在后台的地址（新标签页打开，这边没保存的版面留着） */
 export const DISH_ADMIN_PATH = '/admin/dining/dishes';
+/** 英文在这里补（菜品图文，MU3；也是新标签页打开） */
+const DISH_MEDIA_PATH = '/admin/emenu/dishes';
 
 const pricesText = (prices: number[]) => prices.map((p) => formatYuan(p)).join(' / ');
 
@@ -62,8 +68,7 @@ export function DishSlotPicker({
   const [q, setQ] = useState('');
   const [scope, setScope] = useState<EmenuPoolScope>('period');
   const [cursor, setCursor] = useState(0);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useKeyedSubmit<string>((e) => (e instanceof Error ? e.message : String(e)));
   const [place, setPlace] = useState<CSSProperties | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -83,6 +88,9 @@ export function DishSlotPicker({
     const where = e.kind === 'dish' ? (placed.get(e.id) ?? []) : [];
     return where.length ? `已在 ${where[0]}${where.length > 1 ? ` 等 ${where.length} 处` : ''}` : null;
   };
+
+  // 英文不齐、还没上过这份菜单的不能放（这个位置上现在放着的那道不算）
+  const blockedWhy = (e: EmenuPoolEntry) => (e.kind === 'dish' && e.id === value ? null : poolBlocked(e, placed));
 
   const close = (refocus = true) => {
     setOpen(false);
@@ -151,22 +159,21 @@ export function DishSlotPicker({
       close();
       return;
     }
+    const why = blockedWhy(e);
+    if (why) {
+      setError(`「${e.name}」${why}：先在「菜品图文」补齐英文，才能放上平板`);
+      return;
+    }
     if (e.kind === 'dish') {
       onChange(e.id);
       close();
       return;
     }
-    setBusy(e.key);
-    setError(null);
-    try {
+    await submit(e.key, async () => {
       // 建好以后由版面那边按「现在」的草稿放进这个位置（等的时候别处的改动不被盖掉）
       await onPickItem(e.id);
       close();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
+    });
   };
 
   return (
@@ -266,13 +273,14 @@ export function DishSlotPicker({
             <ul id={listId} role="listbox" aria-label={label} className="scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
               {options.map((e, i) => {
                 const on = e ? e.kind === 'dish' && e.id === value : value === null;
+                const why = e ? blockedWhy(e) : null;
                 return (
                   <li
                     key={e?.key ?? 'empty'}
                     id={`${listId}-${i}`}
                     role="option"
                     aria-selected={on}
-                    aria-disabled={busy !== null || undefined}
+                    aria-disabled={busy !== null || why !== null || undefined}
                     onPointerDown={(ev) => ev.preventDefault()}
                     onPointerMove={() => setCursor(i)}
                     onClick={() => void choose(e)}
@@ -290,8 +298,8 @@ export function DishSlotPicker({
                     <span className="min-w-0 flex-1">
                       {e ? (
                         <>
-                          <span className="block truncate text-[13.5px] font-semibold">{e.name}</span>
-                          <span className="mt-0.5 flex flex-wrap items-center gap-1 text-[12px] text-ink-3">
+                          <span className={cn('block truncate text-[13.5px] font-semibold', why && 'text-ink-4')}>{e.name}</span>
+                          <span className={cn('mt-0.5 flex flex-wrap items-center gap-1 text-[12px]', why ? 'text-ink-4' : 'text-ink-3')}>
                             {e.detail && <span className="max-w-full truncate">{e.detail}</span>}
                             {e.nameEn && <span className="max-w-full truncate">{e.nameEn}</span>}
                             {placeText(e) ? (
@@ -302,13 +310,18 @@ export function DishSlotPicker({
                               <Badge tone="lake">没上平板</Badge>
                             )}
                             {!e.inPeriod && <Badge>不在{periodText}</Badge>}
+                            {why && (
+                              <a href={DISH_MEDIA_PATH} target="_blank" rel="noreferrer" title={why} onClick={(ev) => ev.stopPropagation()} className="tap relative font-semibold text-clay underline">
+                                缺英文：去补
+                              </a>
+                            )}
                           </span>
                         </>
                       ) : (
                         <span className="text-[13.5px] text-ink-3">（空着）</span>
                       )}
                     </span>
-                    {e && <span className="num shrink-0 text-[12.5px] text-ink-2">{pricesText(e.prices)}</span>}
+                    {e && <span className={cn('num shrink-0 text-[12.5px]', why ? 'text-ink-4' : 'text-ink-2')}>{pricesText(e.prices)}</span>}
                     {busy === e?.key ? (
                       <Loader2 className="size-4 shrink-0 animate-spin text-pine" aria-label="正在放上平板" />
                     ) : on ? (
@@ -348,6 +361,8 @@ export function DishSlotPicker({
             {picked && (
               <div className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-[12.5px]">
                 <span className="min-w-0 flex-1 truncate text-ink-3">现在放的是「{picked.name}」</span>
+                {/* 版面草稿还没保存：开新标签页（和下面「去上架」一样） */}
+                {picked.specs[0] && !picked.gone && <DishManageLink from="分类与版面" dish={picked.specs[0].itemId} newTab className="shrink-0" />}
                 <button
                   type="button"
                   className="tap relative min-h-11 shrink-0 px-1 font-semibold text-clay hover:underline"

@@ -43,14 +43,14 @@ export function FlowFrame({
   const index = steps.findIndex((s) => s.key === step);
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={cn('relative shrink-0 px-5 pt-4 pb-4', tone === 'pine' ? 'bg-pine text-paper' : 'bg-yuzu text-ink')}>
+      <div className={cn('relative shrink-0 px-5 pt-4 pb-4', tone === 'pine' ? 'bg-pine text-paper' : 'bg-yuzu text-on-bright')}>
         <div className="flex items-center justify-between">
           <h2 className="text-[17px] font-bold">{title}</h2>
           <IconButton
             label="关闭"
             onClick={onClose}
             disabled={closeDisabled}
-            className={cn('-mr-2', tone === 'pine' ? 'text-paper/80 hover:bg-white/10 hover:text-paper' : 'text-ink/70 hover:bg-black/5')}
+            className={cn('-mr-2', tone === 'pine' ? 'text-paper/80 hover:bg-white/10 hover:text-paper' : 'text-on-bright/70 hover:bg-black/5')}
           >
             <X className="size-[18px]" />
           </IconButton>
@@ -59,12 +59,12 @@ export function FlowFrame({
           <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-full text-[14px] font-bold', avatarTone(member.id))}>{member.name.slice(0, 1)}</span>
           <div className="min-w-0 flex-1">
             <p className="truncate text-[14px] font-bold">{member.name}</p>
-            <p className={cn('num text-[12px]', tone === 'pine' ? 'text-paper/65' : 'text-ink/60')}>
+            <p className={cn('num text-[12px]', tone === 'pine' ? 'text-paper/65' : 'text-on-bright/75')}>
               {member.memberNo} · {maskPhone(member.phone)}
             </p>
           </div>
           <div className="text-right">
-            <p className={cn('text-[12px] font-semibold', tone === 'pine' ? 'text-paper/60' : 'text-ink/55')}>可用余额</p>
+            <p className={cn('text-[12px] font-semibold', tone === 'pine' ? 'text-paper/60' : 'text-on-bright/75')}>可用余额</p>
             <Money cents={member.principalBalance + member.bonusBalance} className="text-[15px] font-bold" />
           </div>
         </div>
@@ -74,7 +74,7 @@ export function FlowFrame({
               <span
                 className={cn(
                   'flex items-center gap-1.5 rounded-full px-2 py-0.5',
-                  i === index ? (tone === 'pine' ? 'bg-paper text-pine' : 'bg-ink text-yuzu') : i < index ? 'opacity-80' : 'opacity-45',
+                  i === index ? (tone === 'pine' ? 'bg-paper text-pine' : 'bg-on-bright text-yuzu') : i < index ? 'opacity-80' : 'opacity-45',
                 )}
               >
                 <span className="num">{i + 1}</span>

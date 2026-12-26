@@ -6,23 +6,18 @@ import { test } from './steps';
 import { sweepPaying, sweepRefunds } from '../src/server/modules/pay-terminal';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
 let tagNo = 0;
 const code = (tail = '8888') => `1345${String(Date.now()).slice(-10)}${tail}`;
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `P${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('P', ++tagNo))).id;
 const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
 const scan = (body: Record<string, unknown>, cookie = ctx.clerk) =>
   api(ctx.app, cookie, 'POST', '/api/pay/terminal', { clientKey: randomUUID(), provider: 'wechat', purpose: 'checkout', authCode: code(), ...body });
-const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], cookie = ctx.clerk) =>
-  api(ctx.app, cookie, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments });
+const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], cookie = ctx.clerk) => postCheckout(ctx, visitIds, expectedTotal, payments, {}, cookie);
 
 beforeAll(async () => {
   ctx = await setup();

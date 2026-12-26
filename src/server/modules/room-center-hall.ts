@@ -10,7 +10,6 @@
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { PRICE_TIERS } from '@shared/catalog';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { can } from '@shared/permissions';
 import { BED_NO_RE, bedLabel, isLobbyBusinessType, MAX_SELLER_NO, normalizeBedNo, type HallBedSaved, type HallZonesAdmin, type RoomCard } from '@shared/room-center';
 import { inCleanWindow, isWormholeType, type RoomCenterRules } from '@shared/room-center-rules';
@@ -18,22 +17,25 @@ import { CORKAGE_CATEGORY } from '@shared/room-fees';
 import { CALL_TYPES } from '@shared/technicians';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse, positiveCents } from '../lib/validate';
 import { PostInput, postChargesTx } from './frontdesk/bills';
 import { businessDate, hashRequest, runIdempotent, saveKey } from './frontdesk/common';
 import { assertRoomVersion, bumpRoomVersion, logRoomEvent } from './room-center-core';
-import { assertRoomCallTypeAllowed, lockBookingsForRoomTx, prepareRoomBookingTx } from './room-center-bookings';
+import { lockBookingsForRoomTx, prepareRoomBookingTx } from './room-center-bookings';
 import { loadRoomCenterRules } from './room-center-fees';
 import { HOTEL_ELSEWHERE, openRooms, recordBillLineSellerTx, roomCategoryOf, roomOf, runRoomOp } from './room-center-ops';
 import { feePlansByCategory } from './room-fee-plans';
 import { usageGuestTag } from './usage-payer';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
-import { setTxTimeouts } from '../lib/tx';
+import { assertNotFenced } from '../lib/fences';
+import { takenAs } from '../lib/taken';
+import { withTx } from '../lib/tx';
+import { priorSpaceImport } from './space-import-op';
 import { erpOpAbandoned } from './erp-ops';
+import { tagCodeInput, visitOfTag } from './room-tag-guest';
 import { lockLedger } from './spaces';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -92,22 +94,18 @@ export async function addRoomItem(deps: Deps, spaceId: number, raw: unknown, ctx
     if (mode === 'add' && !guest.sessions.some((s) => s.status === 'waiting' || s.status === 'serving')) {
       throw conflict('NO_ACTIVE_SESSION', `手牌 ${guest.visit.tagCode} 在 ${x.label} 还没有进行中的项目，不能加项目：请点「安排项目」`);
     }
-    const canDispatch = can(ctx.actor, 'technician.dispatch');
-    const booking =
-      input.bookingId !== undefined
-        ? await prepareRoomBookingTx(tx, {
-            bookingId: input.bookingId,
-            locked: lockedBookings,
-            visitId: input.visitId,
-            tagCode: guest.visit.tagCode,
-            technicianId: input.technicianId,
-            callType: input.callType,
-            canDispatch,
-            actorId: ctx.actor.id,
-            at,
-            ip: ctx.ip,
-          })
-        : (assertRoomCallTypeAllowed({ callType: input.callType, technicianId: input.technicianId, booking: null, canDispatch }), null);
+    const booking = await prepareRoomBookingTx(tx, {
+      bookingId: input.bookingId,
+      locked: lockedBookings,
+      visitId: input.visitId,
+      tagCode: guest.visit.tagCode,
+      technicianId: input.technicianId,
+      callType: input.callType,
+      canDispatch: can(ctx.actor, 'technician.dispatch'),
+      actorId: ctx.actor.id,
+      at,
+      ip: ctx.ip,
+    });
     const posted = await postChargesTx(
       tx,
       deps,
@@ -155,7 +153,7 @@ export async function addRoomItem(deps: Deps, spaceId: number, raw: unknown, ctx
       ...(mode === 'arrange' ? { arrange: true } : {}),
     };
     await logRoomEvent(tx, { spaceId, kind: 'add_item', registrationId: Number(reg.id), detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_add_item', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_add_item', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return input.visitId;
   });
 }
@@ -235,7 +233,7 @@ export async function postRoomGoods(deps: Deps, spaceId: number, raw: unknown, c
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const detail = { room: x.label, tag: guest ? guest.visit.tagCode : usageTag, items: posted.lines.map((l) => l.name), amount: posted.total };
     await logRoomEvent(tx, { spaceId, kind: 'goods', registrationId: guest?.registration ? Number(guest.registration.id) : null, detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_goods', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_goods', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return input.visitId;
   });
 }
@@ -296,7 +294,7 @@ async function saveZone(deps: Deps, id: number | null, raw: unknown, ctx: OpCont
       // 停用的分区：床位挪出来（不在任何分区里）
       if (!input.active) await tx`UPDATE spaces SET hall_zone_id = NULL WHERE hall_zone_id = ${id}`;
     }
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'hall_zone_saved', targetType: 'hall_zone', targetId: id ?? input.name, detail: input, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'hall_zone_saved', targetType: 'hall_zone', targetId: id ?? input.name, detail: input });
   });
   return hallZonesAdmin(deps.sql);
 }
@@ -314,7 +312,7 @@ async function saveBeds(deps: Deps, raw: unknown, ctx: OpContext): Promise<HallZ
       SELECT id, business_type FROM spaces WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR NO KEY UPDATE`;
     if (spaces.length !== ids.length || spaces.some((s) => !isLobbyBusinessType(s.businessType))) throw unprocessable('NOT_HALL_BED', '只有休息大厅一类的床位能分区');
     for (const b of input.beds) await tx`UPDATE spaces SET hall_zone_id = ${b.zoneId} WHERE id = ${b.spaceId}`;
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'hall_zone_saved', targetType: 'hall_zone', targetId: 'beds', detail: input, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'hall_zone_saved', targetType: 'hall_zone', targetId: 'beds', detail: input });
   });
   return hallZonesAdmin(deps.sql);
 }
@@ -360,17 +358,14 @@ async function saveBedNo(deps: Deps, spaceId: number, raw: unknown, ctx: OpConte
     const next = input.bedNo === sp.code ? null : input.bedNo;
     if (next === sp.bedNo) return null;
     if (next !== null) await assertBedNoFree(tx, next, spaceId);
-    try {
-      await tx`UPDATE spaces SET bed_no = ${next}, version = version + 1, updated_at = now() WHERE id = ${spaceId}`;
-    } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('BED_NO_TAKEN', `编号 ${next} 刚被占了，请刷新后换一个`);
-      throw e;
-    }
+    await tx`UPDATE spaces SET bed_no = ${next}, version = version + 1, updated_at = now() WHERE id = ${spaceId}`.catch(
+      takenAs(null, () => conflict('BED_NO_TAKEN', `编号 ${next} 刚被占了，请刷新后换一个`)),
+    );
     const [busy] = await tx<{ n: number }[]>`
       SELECT ((SELECT count(*) FROM room_registrations r JOIN visits v ON v.id = r.visit_id WHERE r.space_id = ${spaceId} AND r.status = 'open' AND v.status = 'open')
             + (SELECT count(*) FROM technician_sessions t JOIN visits v ON v.id = t.visit_id WHERE t.space_id = ${spaceId} AND t.status IN ('waiting', 'serving') AND v.status = 'open'))::int AS n`;
     const detail = { summary: `床位 ${bedLabel(sp)} 的编号改成 ${next ?? sp.code}${next === null ? '（用空间编码）' : ''}`, code: sp.code, from: sp.bedNo, to: next };
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'space_saved', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'space_saved', targetType: 'space', targetId: spaceId, detail });
     return busy!.n > 0 ? '该床位有进行中的手牌，编号修改仅影响新开牌显示（历史单据按当时的显示，不回写）' : null;
   });
   return { admin: await hallZonesAdmin(deps.sql), notice };
@@ -384,15 +379,9 @@ async function createBed(deps: Deps, raw: unknown, ctx: OpContext): Promise<Hall
   const input = parse(NewBedInput, raw);
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest({ op: 'hall_bed_new', ...payload });
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    // 同一个操作编号排队：原样重提得到原来那次的结果（不再多建一张）；换了内容拒绝；作废过的编号晚到也不写入
-    await lockOpKey(tx, key);
-    const [seen] = await tx<{ opType: string; requestHash: string }[]>`SELECT op_type, request_hash FROM idempotency_keys WHERE key = ${key}`;
-    if (seen) {
-      if (seen.opType !== 'space_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新加床位');
-      return;
-    }
+  await withTx(deps.sql, async (tx) => {
+    // 原样重提得到原来那次的结果（不再多建一张）；作废过的编号晚到也不写入
+    if ((await priorSpaceImport(tx, key, [requestHash], '该操作编号已用于另一次操作，请刷新页面后重新加床位')) !== null) return;
     await assertNotFenced(tx, key, 'space_import', erpOpAbandoned);
     await lockLedger(tx);
     const beds = await tx<{ id: number; code: string; floorId: number; zoneId: number | null; businessType: string; capacity: number | null; displayName: string }[]>`
@@ -429,13 +418,11 @@ async function createBed(deps: Deps, raw: unknown, ctx: OpContext): Promise<Hall
                 ${input.zoneId}, 'confirmed', ${ctx.actor.id}, now(), ${imp!.id}, ${ctx.actor.id})
         RETURNING id`;
       await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${key}, 'space_import', ${requestHash}, ${imp!.id}, ${ctx.actor.id})`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'space_saved',
         targetType: 'space',
         targetId: row!.id,
         detail: { summary: `加床位 ${code}${input.bedNo ? `（编号 ${input.bedNo}）` : ''}「${ref.businessType}」`, code, bedNo: input.bedNo },
-        ip: ctx.ip,
       });
     } catch (e) {
       if (isUniqueViolation(e)) throw conflict('BED_NO_TAKEN', '编号刚被占了，请刷新后换一个');
@@ -477,10 +464,7 @@ export function wormholeStatus(base: RoomCard['status'], stay: WormholeStayRow |
 
 export const WormholeInput = z.object({
   clientKey,
-  tagCode: z
-    .string('请填写手牌号')
-    .transform((v) => normalizeTagCode(v))
-    .pipe(z.string().min(1, '请填写手牌号').regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+  tagCode: tagCodeInput('请填写手牌号'),
   gender: z.enum(['male', 'female'], '请选性别'),
   /** 店员确认时看到的费用（分）：与后台现在设的不一样时拒绝 */
   expectedFee: z.number().int().min(0),
@@ -502,9 +486,7 @@ export async function openWormhole(deps: Deps, spaceId: number, raw: unknown, ct
     if (x.room.state?.blockedAt) throw conflict('ROOM_BLOCKED', `${x.label} 占用中，取消占用以后才能用，请换一个`);
     if ((await openWormholeStays(tx, [spaceId])).has(spaceId)) throw conflict('ROOM_IN_USE', `${x.label} 有人在用，请换一个`);
     if (x.st.dirty || inCleanWindow(rules.wormhole.cleanWindows, at, deps.config.timezone)) throw conflict('ROOM_DIRTY', `${x.label} 待清（清洁时段或标了待清），打扫好以后再用`);
-    const [guest] = await tx<{ id: number; checkedInAt: string }[]>`
-      SELECT v.id, v.checked_in_at FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
-    if (!guest) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人，请核对牌号`);
+    const guest = await visitOfTag(tx, input.tagCode, '，请核对牌号');
     const visitId = Number(guest.id);
     const [already] = await tx<{ code: string }[]>`
       SELECT s.code FROM wormhole_stays w JOIN spaces s ON s.id = w.space_id WHERE w.visit_id = ${visitId} AND w.status = 'open'`;
@@ -534,7 +516,7 @@ export async function openWormhole(deps: Deps, spaceId: number, raw: unknown, ct
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const detail = { room: x.label, tag: input.tagCode, gender: input.gender, fee, ...(feeName ? { item: feeName } : {}) };
     await logRoomEvent(tx, { spaceId, kind: 'wormhole_in', detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_wormhole', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_wormhole', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return visitId;
   });
 }
@@ -555,7 +537,7 @@ export async function leaveWormhole(deps: Deps, spaceId: number, raw: unknown, c
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const detail = { room: x.label, tag: stay.tagCode };
     const eventId = await logRoomEvent(tx, { spaceId, kind: 'wormhole_out', detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_wormhole', targetType: 'space', targetId: spaceId, detail: { ...detail, leave: true }, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_wormhole', targetType: 'space', targetId: spaceId, detail: { ...detail, leave: true }, businessDate: today });
     return eventId;
   });
 }

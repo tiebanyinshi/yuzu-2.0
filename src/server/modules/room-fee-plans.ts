@@ -13,7 +13,7 @@ import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { lockCategories } from './table-types';
 
 interface PlanRow {
@@ -105,8 +105,7 @@ export async function saveFeePlan(deps: Deps, categoryId: number, raw: unknown, 
   const { version, ...input } = parse(FeePlanInput, raw);
   // 套餐按小时数排好再核对、再存：几档的先后不该因为填的顺序不同而变
   const plan = planOf({ ...input, packages: [...input.packages].sort((a, b) => a.hours - b.hours) });
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     const [c] = await tx<{ name: string; source: RoomSource }[]>`
       SELECT name, source FROM room_categories WHERE id = ${categoryId} AND store_id = ${currentStoreId()} AND deleted_at IS NULL`;
@@ -149,8 +148,7 @@ export async function saveFeePlans(deps: Deps, raw: unknown, ctx: OpContext): Pr
   const wanted = items
     .map(({ categoryId, version, ...input }) => ({ categoryId, version, plan: planOf({ ...input, packages: [...input.packages].sort((a, b) => a.hours - b.hours) }) }))
     .sort((a, b) => a.categoryId - b.categoryId);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     const cats = await tx<{ id: number; name: string; source: RoomSource }[]>`
       SELECT id, name, source FROM room_categories WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} AND deleted_at IS NULL`;

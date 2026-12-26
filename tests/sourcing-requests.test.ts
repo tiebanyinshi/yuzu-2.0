@@ -11,7 +11,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { sourcingChecks } from '../src/server/modules/inventory/sourcing';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -24,7 +24,6 @@ let s1: { id: number };
 let s2: { id: number };
 let mat: { id: number; name: string };
 let other: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 
 const supplier = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/suppliers?all=1')).body.find((s: { code: string }) => s.code === code);
 const material = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/materials?all=1')).body.find((m: { code: string }) => m.code === code);
@@ -55,10 +54,7 @@ beforeAll(async () => {
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
   keeper = await login(ctx.app, 'lixiao', 'yuzu2026');
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
-  const dept = async (name: string) => {
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const dept = (name: string) => addDepartment(ctx, name, boss);
   const rooms = await dept('客房部');
   const bar = await dept('水吧');
   await createStaff(ctx.sql, { username: 'req_rooms', displayName: '客房申购', role: 'backoffice', duties: ['request'], departmentId: rooms, password: PASSWORD, mustChangePassword: false });

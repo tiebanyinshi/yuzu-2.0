@@ -4,7 +4,7 @@
 
 import { useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
-import { Archive, ArrowLeft, FileDown, FilePen, FileStack, FileText, ImagePlus, PenLine, Printer, RefreshCw, Send, Stamp, Trash2, Undo2, XCircle } from 'lucide-react';
+import { Archive, FileDown, FilePen, FileStack, FileText, ImagePlus, PenLine, Printer, RefreshCw, Send, Stamp, Trash2, Undo2, XCircle } from 'lucide-react';
 import { APPROVAL_STATUS_LABELS } from '@shared/approvals';
 import {
   CHANGE_KIND_LABELS,
@@ -35,7 +35,7 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Notice, Select } from '../../components/ui';
 import { ApprovalProgress } from '../approvals/ApprovalProgress';
 import { ReviewActions } from '../approvals/DocReviewActions';
 import { useErpAccess } from '../erp/access';
@@ -44,6 +44,10 @@ import { ContractPaymentCard } from '../payments/ContractPaymentCard';
 import { ContractStatusBadge, daysLeftText, Fact, Facts, LinesView, ReviewsView, TermsView } from './parts';
 import { useContract, useContractMeta, useInvalidateContracts } from './queries';
 import { CustomFieldsCard } from '../custom-fields/CustomFieldsCard';
+import { DialogActions, ValueOptions, BackLink, TextField } from '../inventory/formParts';
+import { waiting } from '../inventory/listParts';
+import { usePlainAction } from '../approvals/docActions';
+import { fileBase64 } from '../inventory/fileBase64';
 
 export function ContractDetailPage() {
   const can = useCan();
@@ -55,14 +59,9 @@ export function ContractDetailPage() {
     <ErpPage
       title={q.data ? `${q.data.contractNo} · ${q.data.title}` : '合同'}
       description={q.data ? `${CONTRACT_CATEGORY_LABELS[q.data.category]}合同 · ${q.data.counterparty}` : undefined}
-      actions={
-        <Link to="/erp/contracts" className="flex items-center gap-1 text-[13px] font-semibold text-ink-3 hover:text-ink">
-          <ArrowLeft className="size-4" />
-          回到台账
-        </Link>
-      }
+      actions={<BackLink to="/erp/contracts" label="回到台账" />}
     >
-      {q.isPending ? <Skeleton className="h-96" /> : q.error ? <Notice tone="error" title={errorMessage(q.error)} /> : <Detail c={q.data!} />}
+      {waiting(q, 'h-96') ?? <Detail c={q.data!} />}
     </ErpPage>
   );
 }
@@ -72,36 +71,17 @@ type DialogState = { kind: 'void' } | { kind: 'sign' } | { kind: 'archive' } | {
 function Detail({ c }: { c: ContractDetail }) {
   const remindDays = useSession().rules.contractRemindDays;
   const can = useCan();
-  const toast = useToast();
   const navigate = useNavigate();
   const access = useErpAccess();
   const invalidate = useInvalidateContracts();
   const manage = can('contract.manage');
   const [dialog, setDialog] = useState<DialogState>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  // 提交、撤回、签署、归档、终止、作废……都带版本号：重复发不会多做一次（做过的会提示刷新）
+  const { run, busy } = usePlainAction(c.contractNo, { onOk: () => setDialog(null), onSettled: invalidate });
   const effective = CONTRACT_EFFECTIVE.includes(c.status);
   const editable = CONTRACT_EDITABLE.includes(c.status);
   const openChange = c.changes.find((x) => ['draft', 'reviewing', 'returned'].includes(x.status)) ?? null;
   const approvedSeal = c.seals.some((s) => s.status === 'approved');
-
-  /** 提交、撤回、签署、归档、终止、作废……都带版本号：重复发不会多做一次（做过的会提示刷新） */
-  const run = async (key: string, url: string, body: unknown, success: string) => {
-    setBusy(key);
-    try {
-      await api.post(url, body);
-      toast({ tone: 'success', title: success, body: c.contractNo });
-      setDialog(null);
-    } catch (e) {
-      toast({
-        tone: 'error',
-        title: e instanceof UncertainError ? `没收到结果：${errorMessage(e)}` : errorMessage(e),
-        body: e instanceof UncertainError ? '刷新后看状态；再做一次不会重复（带了版本号）' : c.contractNo,
-      });
-    } finally {
-      setBusy(null);
-      await invalidate();
-    }
-  };
 
   return (
     <div className="space-y-4" data-testid="contract-detail">
@@ -581,26 +561,20 @@ function SignDialog({
       title={`登记签署 ${c.contractNo}`}
       description="双方签好字以后登记：签订日、双方签署人。登记后合同生效，采购单可以挂它；之后申请用印、上传扫描件、归档。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!ok} onClick={() => onConfirm({ signedOn, ourSignatory: ours.trim(), theirSignatory: theirs.trim() })} data-testid="sign-confirm">
-            登记签署
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          busy={busy}
+          disabled={!ok}
+          onConfirm={() => onConfirm({ signedOn, ourSignatory: ours.trim(), theirSignatory: theirs.trim() })}
+          testId="sign-confirm"
+          confirmLabel="登记签署"
+        />
       }
     >
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="签订日" htmlFor="sg-date">
-          <Input id="sg-date" type="date" value={signedOn} max={session.calendarToday} onChange={(e) => setSignedOn(e.target.value)} className="h-10" data-testid="sign-date" />
-        </Field>
-        <Field label="我方签署人" htmlFor="sg-ours">
-          <Input id="sg-ours" value={ours} maxLength={20} onChange={(e) => setOurs(e.target.value)} className="h-10" data-testid="sign-ours" />
-        </Field>
-        <Field label="对方签署人" htmlFor="sg-theirs">
-          <Input id="sg-theirs" value={theirs} maxLength={20} onChange={(e) => setTheirs(e.target.value)} className="h-10" data-testid="sign-theirs" />
-        </Field>
+        <TextField label="签订日" id="sg-date" type="date" value={signedOn} onValue={setSignedOn} max={session.calendarToday} className="h-10" data-testid="sign-date" />
+        <TextField label="我方签署人" id="sg-ours" value={ours} onValue={setOurs} maxLength={20} className="h-10" data-testid="sign-ours" />
+        <TextField label="对方签署人" id="sg-theirs" value={theirs} onValue={setTheirs} maxLength={20} className="h-10" data-testid="sign-theirs" />
       </div>
     </Dialog>
   );
@@ -615,16 +589,7 @@ function ArchiveDialog({ open, c, ready, busy, onClose, onConfirm }: { open: boo
       onClose={busy ? () => {} : onClose}
       title={`归档 ${c.contractNo}`}
       description="归档前要有一条已生效的用印登记和合同的扫描件；归档后给归档号，扫描件只能追加、不能删。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!ready || !location.trim()} onClick={() => onConfirm(location.trim())} data-testid="archive-confirm">
-            归档
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!ready || !location.trim()} onConfirm={() => onConfirm(location.trim())} testId="archive-confirm" confirmLabel="归档" />}
     >
       {!ready && (
         <Notice tone="warning" className="mb-3" title="还不能归档">
@@ -632,9 +597,7 @@ function ArchiveDialog({ open, c, ready, busy, onClose, onConfirm }: { open: boo
           {c.files.length === 0 && <span className="block">· 还没有上传扫描件</span>}
         </Notice>
       )}
-      <Field label="纸质合同放在哪" htmlFor="ar-loc">
-        <Input id="ar-loc" value={location} maxLength={60} onChange={(e) => setLocation(e.target.value)} placeholder="例如：财务室 1 号柜第 2 层" className="h-10" data-testid="archive-location" />
-      </Field>
+      <TextField label="纸质合同放在哪" id="ar-loc" value={location} onValue={setLocation} maxLength={60} placeholder="例如：财务室 1 号柜第 2 层" className="h-10" data-testid="archive-location" />
     </Dialog>
   );
 }
@@ -654,23 +617,20 @@ function TerminateDialog({ open, c, busy, onClose, onConfirm }: { open: boolean;
       title={`终止 ${c.contractNo}`}
       description="提前解除或不再履行时终止：写原因与终止日期。终止后采购单不能再挂这份合同；已经挂了的不受影响。"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="danger" loading={busy} disabled={reason.trim().length < 2 || !closedOn} onClick={() => onConfirm(reason.trim(), closedOn)} data-testid="terminate-confirm">
-            确认终止
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          busy={busy}
+          disabled={reason.trim().length < 2 || !closedOn}
+          danger
+          onConfirm={() => onConfirm(reason.trim(), closedOn)}
+          testId="terminate-confirm"
+          confirmLabel="确认终止"
+        />
       }
     >
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="终止日期" htmlFor="tm-date">
-          <Input id="tm-date" type="date" value={closedOn} onChange={(e) => setClosedOn(e.target.value)} className="h-10" />
-        </Field>
-        <Field label="原因" htmlFor="tm-reason" className="sm:col-span-2">
-          <Input id="tm-reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} className="h-10" data-testid="terminate-reason" />
-        </Field>
+        <TextField label="终止日期" id="tm-date" type="date" value={closedOn} onValue={setClosedOn} className="h-10" />
+        <TextField label="原因" id="tm-reason" value={reason} onValue={setReason} maxLength={200} className="h-10" data-testid="terminate-reason" fieldClassName="sm:col-span-2" />
       </div>
     </Dialog>
   );
@@ -739,30 +699,15 @@ function SealDialog({ open, c, seal, onClose, onDone }: { open: boolean; c: Cont
       onClose={busy ? () => {} : onClose}
       title={seal ? `修改用印申请 ${seal.sealNo}` : `用印申请 · ${c.contractNo}`}
       description="提交后走审批（默认店主批）；批了才算用印登记，归档前要有一条。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!ok || blockedByPending} onClick={() => void submit()} data-testid="seal-confirm">
-            {seal ? '改了再提交' : '提交用印申请'}
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!ok || blockedByPending} onConfirm={submit} testId="seal-confirm" confirmLabel={seal ? '改了再提交' : '提交用印申请'} />}
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="印章" htmlFor="sl-type">
           <Select id="sl-type" value={sealType} onChange={(e) => setSealType(e.target.value as SealType)} data-testid="seal-type">
-            {SEAL_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {SEAL_TYPE_LABELS[t]}
-              </option>
-            ))}
+            <ValueOptions values={SEAL_TYPES} labels={SEAL_TYPE_LABELS} />
           </Select>
         </Field>
-        <Field label="份数" htmlFor="sl-copies">
-          <Input id="sl-copies" inputMode="numeric" value={copies} onChange={(e) => setCopies(e.target.value)} className="h-10 text-right" />
-        </Field>
+        <TextField label="份数" id="sl-copies" inputMode="numeric" value={copies} onValue={setCopies} className="h-10 text-right" />
         <Field label="用印人" htmlFor="sl-op">
           <Select id="sl-op" value={operatorId} onChange={(e) => setOperatorId(Number(e.target.value))}>
             {(meta.data?.staff ?? []).map((s) => (
@@ -772,12 +717,8 @@ function SealDialog({ open, c, seal, onClose, onDone }: { open: boolean; c: Cont
             ))}
           </Select>
         </Field>
-        <Field label="用印日期" htmlFor="sl-date">
-          <Input id="sl-date" type="date" value={sealDate} onChange={(e) => setSealDate(e.target.value)} className="h-10" />
-        </Field>
-        <Field label="用途" htmlFor="sl-purpose" className="sm:col-span-2">
-          <Input id="sl-purpose" value={purpose} maxLength={100} onChange={(e) => setPurpose(e.target.value)} className="h-10" />
-        </Field>
+        <TextField label="用印日期" id="sl-date" type="date" value={sealDate} onValue={setSealDate} className="h-10" />
+        <TextField label="用途" id="sl-purpose" value={purpose} onValue={setPurpose} maxLength={100} className="h-10" fieldClassName="sm:col-span-2" />
       </div>
       {blockedByPending && (
         <Notice tone="warning" className="mt-3" title="上一条用印申请结果待确认" data-testid="seal-pending-block">
@@ -790,14 +731,6 @@ function SealDialog({ open, c, seal, onClose, onDone }: { open: boolean; c: Cont
 }
 
 // ───────────────────────── 扫描件 ─────────────────────────
-
-const fileBase64 = (file: Blob) =>
-  new Promise<string>((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-    r.onerror = () => reject(r.error ?? new Error('读不了这个文件'));
-    r.readAsDataURL(file);
-  });
 
 function FilesCard({ c, manage, onChanged }: { c: ContractDetail; manage: boolean; onChanged: () => unknown }) {
   const toast = useToast();

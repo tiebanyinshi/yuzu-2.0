@@ -18,10 +18,10 @@ const SAMPLE_NAMES: ReadonlyArray<readonly [string, string]> = [
   ['小食', 'Snack'],
 ];
 
-/** 示例菜的图：一只盘子的示意（餐品图暖色、特写图浅色），看得出售罄等压在图上的样子 */
+/** 示例菜的图：一只盘子的示意（餐品图暖色、特写图浅色），看得出售罄等压在图上的样子。字放在盘子下半：最宽的框按铺满裁也看得全，也不压着正中「已售罄」那两行 */
 const sampleImage = (from: string, to: string, label: string) =>
   `data:image/svg+xml;utf8,${encodeURIComponent(
-    `<svg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='${from}'/><stop offset='1' stop-color='${to}'/></linearGradient></defs><rect width='600' height='600' fill='url(#g)'/><circle cx='300' cy='320' r='170' fill='#f6f1e8' opacity='0.92'/><circle cx='300' cy='320' r='118' fill='#c99a6b' opacity='0.85'/><circle cx='262' cy='292' r='30' fill='#7d9a5b' opacity='0.85'/><text x='300' y='96' font-size='32' text-anchor='middle' fill='#ffffff' opacity='0.85' font-family='sans-serif'>${label}</text></svg>`,
+    `<svg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='${from}'/><stop offset='1' stop-color='${to}'/></linearGradient></defs><rect width='600' height='600' fill='url(#g)'/><circle cx='300' cy='320' r='170' fill='#f6f1e8' opacity='0.92'/><circle cx='300' cy='320' r='118' fill='#c99a6b' opacity='0.85'/><circle cx='262' cy='292' r='30' fill='#7d9a5b' opacity='0.85'/><text x='300' y='400' font-size='30' text-anchor='middle' fill='#5b3f26' font-family='sans-serif'>${label}</text></svg>`,
   )}`;
 const SAMPLE_IMAGE = sampleImage('#d8c3a5', '#8a6a4a', '示例图');
 const SAMPLE_DETAIL = sampleImage('#efe6d8', '#c2ab8c', '示例特写');

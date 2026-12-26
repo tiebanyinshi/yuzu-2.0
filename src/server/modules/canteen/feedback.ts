@@ -16,8 +16,9 @@ import type { OpContext } from '../../lib/context';
 import { conflict, notFound, unauthorized, unprocessable } from '../../lib/errors';
 import { assertNotFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
+import { findOp, saveErpOp } from '../../lib/op-keys';
 import { erpOpAbandoned } from '../erp-ops';
 import type { CanteenSessionEmployee } from './types';
 import { notifyMailbox } from './mailbox-notify';
@@ -34,8 +35,7 @@ const SubmitInput = z.object({
 /** 员工发一条：每人每天（门店时间）最多 20 条；同一个操作编号重发返回原来那条 */
 export async function submitFeedback(sql: Sql, me: CanteenSessionEmployee, raw: unknown, timeZone: string, nowMs = Date.now()): Promise<MyFeedbackRow> {
   const input = parse(SubmitInput, raw);
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     const [e] = await tx<{ name: string }[]>`SELECT name FROM canteen_employees WHERE id = ${me.id} AND active FOR UPDATE`;
     if (!e) throw unauthorized('请先登录柚子饭堂');
     const [old] = await tx<(MyFeedbackRow & { employeeId: number })[]>`
@@ -122,8 +122,7 @@ async function feedbackRow(db: Db, id: number): Promise<CanteenFeedbackRow> {
 
 /** 标为看过（看过的再点不变） */
 export async function markFeedbackRead(sql: Sql, id: number, ctx: OpContext): Promise<CanteenFeedbackRow> {
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     const [cur] = await tx<{ readAt: string | null }[]>`SELECT read_at FROM canteen_feedback WHERE id = ${id} FOR UPDATE`;
     if (!cur) throw notFound('没有这一条');
     if (!cur.readAt) await tx`UPDATE canteen_feedback SET read_at = now(), read_by = ${ctx.actor.id} WHERE id = ${id}`;
@@ -145,15 +144,11 @@ const ReplyInput = z.object({
 export async function replyFeedback(sql: Sql, id: number, raw: unknown, ctx: OpContext): Promise<CanteenFeedbackRow> {
   const { clientKey, reply } = parse(ReplyInput, raw);
   const requestHash = hashRequest({ id, reply });
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     await assertNotFenced(tx, clientKey, 'canteen_reply', erpOpAbandoned);
-    const [done] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${clientKey}`;
-    if (done) {
-      if (done.opType !== 'canteen_reply' || done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用过了（内容不一样）：刷新页面再回信');
-      return feedbackRow(tx, Number(done.refId));
-    }
+    const op = { key: clientKey, type: 'canteen_reply', requestHash, staffId: ctx.actor.id } as const;
+    const done = await findOp(tx, op, { mismatch: '这个操作编号已经用过了（内容不一样）：刷新页面再回信' });
+    if (done !== null) return feedbackRow(tx, done);
     const [cur] = await tx<{ reply: string | null }[]>`SELECT reply FROM canteen_feedback WHERE id = ${id} FOR UPDATE`;
     if (!cur) throw notFound('没有这一条');
     if (cur.reply !== reply) {
@@ -171,7 +166,7 @@ export async function replyFeedback(sql: Sql, id: number, raw: unknown, ctx: OpC
         ip: ctx.ip,
       });
     }
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${clientKey}, 'canteen_reply', ${requestHash}, ${id}, ${ctx.actor.id})`;
+    await saveErpOp(tx, op, id);
     return feedbackRow(tx, id);
   });
 }

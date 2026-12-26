@@ -19,6 +19,7 @@ import { CARD_UID_PATTERN, normalizeCardUid, type TagByCard, type TagCardFound }
 import type { PoolGuest, PoolTechnician } from '@shared/pool';
 import { api, ApiError } from '../../lib/api';
 import { SWIPE_TEXT, type CardMessage } from './deskCard';
+import { noGuestReason } from './deskTagText';
 
 /** 工牌在 onTag 里的「牌号」前缀（手牌号只有字母数字，不会以它开头） */
 export const BADGE_PREFIX = '工牌#';
@@ -92,10 +93,7 @@ export function poolCardLookup(opts: { mode: () => 'guest' | 'tech'; canFrontdes
 /** 按芯片号查到的手牌能不能在泡池下单：要有在店的客人（工牌不看） */
 export function poolCardProblem(f: TagCardFound): string | null {
   if (isBadgeCode(f.tag.code) || f.visit) return null;
-  const code = f.tag.code;
-  if (f.state === 'inactive') return `手牌 ${code} 已停用，没有在店的客人`;
-  if (f.state === 'locked') return `手牌 ${code} 已锁定（${f.tag.lockReason ?? '原因未填'}），没有在店的客人`;
-  return POOL_SWIPE_TEXT.noGuest(code);
+  return f.state === 'inactive' || f.state === 'locked' ? noGuestReason(f) : POOL_SWIPE_TEXT.noGuest(f.tag.code);
 }
 
 /**
@@ -124,6 +122,3 @@ export function bindUidOf(raw: string): string | null {
   const uid = normalizeCardUid(raw);
   return CARD_UID_PATTERN.test(uid) ? uid : null;
 }
-
-/** 问的不是手牌（男女不对、选项目、选价格档）时滴卡：不读，只提示这一句 */
-export const poolSwipePaused = (title: string) => `正在「${title}」这一步，刷卡没有读，卡号也没有打进框里；先回车或 Esc 结束这一步再刷`;

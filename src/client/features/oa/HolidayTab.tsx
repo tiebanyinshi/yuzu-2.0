@@ -10,7 +10,7 @@ import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Input, Select, Skeleton } from '../../components/ui';
+import { Button, Card, Input, Options, Select, Skeleton } from '../../components/ui';
 
 export function HolidayTab() {
   const qc = useQueryClient();
@@ -99,11 +99,7 @@ export function HolidayTab() {
             <li key={i} className="flex flex-wrap items-center gap-2 py-2" data-testid={`att-holiday-${i}`}>
               <Input type="date" value={x.day} onChange={(e) => edit(i, { day: e.target.value })} fullWidth={false} className="w-44" aria-label="日期" />
               <Select value={x.kind} onChange={(e) => edit(i, { kind: e.target.value as HolidayKind })} fullWidth={false} className="w-32" aria-label="类型">
-                {(Object.keys(HOLIDAY_KIND_LABELS) as HolidayKind[]).map((k) => (
-                  <option key={k} value={k}>
-                    {HOLIDAY_KIND_LABELS[k]}
-                  </option>
-                ))}
+                <Options of={Object.keys(HOLIDAY_KIND_LABELS) as HolidayKind[]} label={(k) => HOLIDAY_KIND_LABELS[k]} />
               </Select>
               <Input value={x.name} onChange={(e) => edit(i, { name: e.target.value })} maxLength={HOLIDAY_NAME_MAX} placeholder="例如 国庆节" fullWidth={false} className="w-44" aria-label="名称" />
               <Button size="sm" variant="ghost" icon={<Trash2 className="size-4" />} aria-label="删掉这一天" onClick={() => setDays((xs) => xs!.filter((_, j) => j !== i))} />

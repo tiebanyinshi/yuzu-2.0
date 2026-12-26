@@ -8,13 +8,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { discountOff, type Benefit, type BenefitCatalog } from '../src/shared/benefits';
-import type { CheckoutPreview } from '../src/shared/checkout';
+import { discountOff, type Benefit } from '../src/shared/benefits';
 import { shiftDate } from '../src/shared/labels';
-import { rechargeOutcome, type MemberGradeInfo, type MembershipRules } from '../src/shared/membership';
 import { benefitChecks } from '../src/server/modules/benefits';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkoutPreview, postCheckout } from './desk-kit';
+import { benefitKit } from './benefit-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -25,53 +25,10 @@ const yuan = (n: number) => Math.round(n * 100);
 /** 省下的 = 合计 × (100 − 付几成) ÷ 100，对省下的金额四舍五入到分（M47） */
 const off = (base: number, rate: number) => Math.floor((base * (100 - rate) + 50) / 100);
 
-const catalog = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/benefits')).body as BenefitCatalog;
-const byCode = async (code: string) => (await catalog()).items.find((b) => b.code === code)!;
-const edit = async (code: string, patch: Partial<Benefit>) => {
-  const b = await byCode(code);
-  const { id, version, name, category, startGrade, startTier, period, quantity, tierQuantities, templateId, events, festivalDates, discountTarget, weekdays, monthDays, content, conditions } = b;
-  const r = await api(ctx.app, ctx.owner, 'PUT', `/api/benefits/${id}`, {
-    expectedVersion: version,
-    name,
-    category,
-    startGrade,
-    startTier,
-    period,
-    quantity,
-    tierQuantities,
-    templateId,
-    events,
-    festivalDates,
-    discountTarget,
-    weekdays,
-    monthDays,
-    content,
-    conditions,
-    ...patch,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as Benefit;
-};
+const { byCode, edit, rules, gradeOf, recharge } = benefitKit(() => ctx);
 const setStatus = async (code: string, status: 'published' | 'paused') => {
   const b = await byCode(code);
   const r = await api(ctx.app, ctx.owner, 'POST', `/api/benefits/${b.id}/status`, { expectedVersion: b.version, status });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
-const rules = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/membership/rules')).body as MembershipRules;
-const gradeOf = async (memberId: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/grade`)).body as MemberGradeInfo;
-const recharge = async (memberId: number, paid: number) => {
-  const info = await gradeOf(memberId);
-  const bonus = rechargeOutcome(await rules(), info.state.grade, info.rollingRechargeCents, paid).bonusCents;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/recharges', {
-    idempotencyKey: randomUUID(),
-    memberId,
-    planId: null,
-    paidAmount: paid,
-    bonusAmount: bonus,
-    paymentMethod: 'wechat',
-    paymentConfirmed: true,
-    bonusMode: 'auto',
-  });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
 };
 let phoneNo = 0;
@@ -114,13 +71,8 @@ const roomFee = async (tagCode: string, billId: number) => {
   const [r] = await ctx.sql<{ n: number }[]>`SELECT coalesce(sum(amount), 0)::int AS n FROM bill_lines WHERE bill_id = ${billId} AND status = 'active' AND source = 'room'`;
   return r!.n;
 };
-const preview = async (visitIds: number[]) => {
-  const r = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as CheckoutPreview;
-};
-const checkout = (visitIds: number[], total: number, payments: unknown[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal: total, payments });
+const preview = (visitIds: number[]) => checkoutPreview(ctx, visitIds);
+const checkout = (visitIds: number[], total: number, payments: unknown[]) => postCheckout(ctx, visitIds, total, payments);
 /** 按核对的会员折扣（第一项）结清：其余收现金 */
 const settleWithDiscount = async (visitIds: number[]) => {
   const p = await preview(visitIds);
@@ -418,4 +370,24 @@ describe('用过的会员折扣不能再改类别', () => {
     expect((await toCategory('QY-016', 'discount')).status).toBe(200);
     await allChecksOk();
   });
+});
+
+test('储值付的那部分记下会员折扣省了多少（docs/WALLET_LOTS.md 第 2 节）：按储值付的 ÷ 折后应付分', async () => {
+  if ((await byCode('QY-011')).status !== 'published') await setStatus('QY-011', 'published');
+  const id = await member('折扣分摊', 30_000);
+  const v = await enter(id);
+  await roomFee(v.tagCode, v.billId);
+  const p = await preview([v.visitId]);
+  const d = p.memberDiscounts![0]!;
+  const payable = p.totalAmount - d.amount;
+  const wallet = Math.floor(payable / 3);
+  const r = await checkout([v.visitId], p.totalAmount, [
+    { method: 'member_discount', memberId: d.memberId, benefitId: d.benefitId, amount: d.amount },
+    { method: 'wallet', memberId: id, amount: wallet, expectedSplit: { principal: wallet, bonus: 0 } },
+    { method: 'cash', amount: payable - wallet },
+  ]);
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  const [c] = await ctx.sql<{ saved: number }[]>`SELECT discount_saved AS saved FROM consumptions WHERE member_id = ${id}`;
+  expect(d.amount).toBeGreaterThan(0);
+  expect(c!.saved).toBe(Math.floor((d.amount * wallet) / payable));
 });

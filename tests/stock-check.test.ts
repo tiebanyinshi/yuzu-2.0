@@ -16,7 +16,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { sweepStockChecks } from '../src/server/modules/request-stock';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, ok } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -28,14 +28,8 @@ let other: string; // 别的部门的申购
 let deptId: number;
 let supplierId: number;
 const mats: Record<'A' | 'B' | 'C' | 'S', { id: number; name: string }> = {} as never;
-const q = (n: number) => Math.round(n * 1000);
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 200): Promise<T> {
-  const r = await res;
-  expect(r.status, JSON.stringify(r.body)).toBe(status);
-  return r.body as T;
-}
 const setRules = (patch: Record<string, unknown>) => ok(api(ctx.app, ctx.owner, 'PUT', '/api/inventory/purchase-rules', patch));
 type Line = { materialId: number | null; name: string; qtyMilli: number; unit: string; link?: string; imageIds?: number[] };
 const submit = async (lines: Line[], extra: Record<string, unknown> = {}, cookie = req) =>

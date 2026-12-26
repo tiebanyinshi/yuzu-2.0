@@ -11,6 +11,7 @@ import { shiftDate } from '../src/shared/labels';
 import type { ScheduleView, TechnicianAdminView } from '../src/shared/technician-admin';
 import { rotaCellOn, type TechRota } from '../src/shared/technician-rota';
 import { api, setup, type TestContext } from './helpers';
+import { addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let today = '';
@@ -36,9 +37,7 @@ beforeAll(async () => {
     ['23', '中医丙'],
     ['24', '足浴丁'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional' });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name, gender: 'female', grade: 'professional' });
   }
   for (const [name, start, end] of [
     ['中医早班', 600, 1080],

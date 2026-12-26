@@ -389,6 +389,9 @@ export function legacyAudit(d: LegacyData): LegacyAudit {
   const rule = (no: number, title: string, result: string, count: number | null, rows: LegacyRowRef[] = []): LegacyRuleResult => ({ no, title, result, count, rows: rows.slice(0, MAX_ROWS) });
   const skip = (no: number, title: string, src: LegacySource) => rule(no, title, `${notImported(src)}，没有核对`, null);
   const rules: LegacyRuleResult[] = [];
+  /** 只看一份表的规则：这份表导入了才核对，没导入的写明没有核对 */
+  const check = (no: number, title: string, src: LegacySource, make: () => [result: string, count: number, rows?: LegacyRowRef[]]) =>
+    rules.push(has(src) ? rule(no, title, ...make()) : skip(no, title, src));
   // 第 1 条：台账没有日期、金额、类别的行，加上明细表没有金额、物品名的行（docs/LEGACY_LEDGER.md 第 7 节）；两份都没导入才不核对
   const rule1Title = '支出必须有日期、金额、类别、部门、经办人';
   rules.push(
@@ -405,17 +408,11 @@ export function legacyAudit(d: LegacyData): LegacyAudit {
         )
       : rule(1, rule1Title, `${notImported('purchase_ledger')}，${notImported('material_detail')}，没有核对`, null),
   );
-  rules.push(
-    has('purchase_ledger')
-      ? rule(
-          2,
-          '一笔打款必须能分摊到具体采购单',
-          `旧账没有采购单：推定的 ${payouts.length} 笔打款（${y(-payoutTotal)}）都分摊不到采购单`,
-          payouts.length,
-          payouts.map((l) => ledgerRef(l, '推定打款')),
-        )
-      : skip(2, '一笔打款必须能分摊到具体采购单', 'purchase_ledger'),
-  );
+  check(2, '一笔打款必须能分摊到具体采购单', 'purchase_ledger', () => [
+    `旧账没有采购单：推定的 ${payouts.length} 笔打款（${y(-payoutTotal)}）都分摊不到采购单`,
+    payouts.length,
+    payouts.map((l) => ledgerRef(l, '推定打款')),
+  ]);
   rules.push(
     daily
       ? rule(
@@ -435,78 +432,44 @@ export function legacyAudit(d: LegacyData): LegacyAudit {
         )
       : skip(3, '每日打款减支出必须等于应退回，不平即报警', 'purchase_ledger'),
   );
-  rules.push(
-    has('purchase_ledger')
-      ? rule(
-          4,
-          '应退回减实际退回为未退回，超 7 天预警',
-          `应退回 ${y(shouldTotal)}、实际退回 ${y(returnedTotal)}，${returnedTotal >= shouldTotal ? `多退 ${y(returnedTotal - shouldTotal)}` : `少退 ${y(shouldTotal - returnedTotal)}`}；${shouldNoReturn.length} 天记了应退回、没记实际退回（都已超过 7 天）`,
-          shouldNoReturn.length,
-          shouldNoReturn.map((p) => payRef(p, `应退回 ${y(p.shouldReturnCents ?? 0)}，没记实际退回`)),
-        )
-      : skip(4, '应退回减实际退回为未退回，超 7 天预警', 'purchase_ledger'),
-  );
+  check(4, '应退回减实际退回为未退回，超 7 天预警', 'purchase_ledger', () => [
+    `应退回 ${y(shouldTotal)}、实际退回 ${y(returnedTotal)}，${returnedTotal >= shouldTotal ? `多退 ${y(returnedTotal - shouldTotal)}` : `少退 ${y(shouldTotal - returnedTotal)}`}；${shouldNoReturn.length} 天记了应退回、没记实际退回（都已超过 7 天）`,
+    shouldNoReturn.length,
+    shouldNoReturn.map((p) => payRef(p, `应退回 ${y(p.shouldReturnCents ?? 0)}，没记实际退回`)),
+  ]);
   // 第 5 条：旧表的发票写法换成新账字典里的类别（专票 → 增值税专用发票，普票、普通 → 增值税普通发票……），再看税点在不在这一类允许的范围里
   const invoiceBad = M.map((m) => ({ m, issue: legacyInvoiceIssue(m, d.invoiceTypes) })).filter((x) => x.issue !== null);
   const invoiceKinds = (k: 'missing' | 'unknown' | 'rate') => invoiceBad.filter((x) => x.issue!.kind === k).length;
-  rules.push(
-    has('material_detail')
-      ? rule(
-          5,
-          '发票类型与税点必须匹配字典',
-          `按新账的发票字典（${d.invoiceTypes.map((t) => `${t.label} ${t.taxRatesBp.map(taxRateText).join('/')}`).join('；')}）核对明细表 ${M.length} 行：${invoiceBad.length} 行对不上（${invoiceKinds('missing')} 行没填、${invoiceKinds('unknown')} 行写法认不出、${invoiceKinds('rate')} 行税点不在这类发票的范围里）`,
-          invoiceBad.length,
-          invoiceBad.map((x) => matRef(x.m, x.issue!.why)),
-        )
-      : skip(5, '发票类型与税点必须匹配字典', 'material_detail'),
-  );
+  check(5, '发票类型与税点必须匹配字典', 'material_detail', () => [
+    `按新账的发票字典（${d.invoiceTypes.map((t) => `${t.label} ${t.taxRatesBp.map(taxRateText).join('/')}`).join('；')}）核对明细表 ${M.length} 行：${invoiceBad.length} 行对不上（${invoiceKinds('missing')} 行没填、${invoiceKinds('unknown')} 行写法认不出、${invoiceKinds('rate')} 行税点不在这类发票的范围里）`,
+    invoiceBad.length,
+    invoiceBad.map((x) => matRef(x.m, x.issue!.why)),
+  ]);
   const syn = fieldIssues.find((f) => f.key === 'category_synonyms');
   // count 是全部行数；rows 只列前 MAX_ROWS 行
-  rules.push(
-    has('material_detail')
-      ? rule(6, '费用科目只允许办公费、固定资产、低值易耗', syn?.detail ?? '', syn?.count ?? 0, syn?.rows)
-      : skip(6, '费用科目只允许办公费、固定资产、低值易耗', 'material_detail'),
-  );
+  check(6, '费用科目只允许办公费、固定资产、低值易耗', 'material_detail', () => [syn?.detail ?? '', syn?.count ?? 0, syn?.rows]);
   const dep = fieldIssues.find((f) => f.key === 'department_text');
-  rules.push(has('material_detail') ? rule(7, '部门走字典，禁止多部门拼接', dep?.detail ?? '', dep?.count ?? 0, dep?.rows) : skip(7, '部门走字典，禁止多部门拼接', 'material_detail'));
+  check(7, '部门走字典，禁止多部门拼接', 'material_detail', () => [dep?.detail ?? '', dep?.count ?? 0, dep?.rows]);
   const diffQty = M.filter((m) => m.boughtMilli !== null && m.receivedMilli !== null && m.boughtMilli !== m.receivedMilli);
-  rules.push(
-    has('material_detail')
-      ? rule(
-          8,
-          '到货数量不等于购买数量时必须填差异原因',
-          `明细表 ${diffQty.length} 行购买数量与到货数量不同（旧表没有原因列）`,
-          diffQty.length,
-          diffQty.map((m) => matRef(m, `购买 ${m.boughtText}、到货 ${m.receivedText}`)),
-        )
-      : skip(8, '到货数量不等于购买数量时必须填差异原因', 'material_detail'),
-  );
+  check(8, '到货数量不等于购买数量时必须填差异原因', 'material_detail', () => [
+    `明细表 ${diffQty.length} 行购买数量与到货数量不同（旧表没有原因列）`,
+    diffQty.length,
+    diffQty.map((m) => matRef(m, `购买 ${m.boughtText}、到货 ${m.receivedText}`)),
+  ]);
   const notArrived = B.filter((b) => b.ordered && !b.received);
-  rules.push(
-    has('brand_requests')
-      ? rule(
-          9,
-          '已下单未到货超约定天数预警',
-          `品牌清单 ${notArrived.length} 行已下单未到货；旧表没有下单日期，分不出超没超期`,
-          notArrived.length,
-          notArrived.map((b) => brandRef(b, '已下单未到货')),
-        )
-      : skip(9, '已下单未到货超约定天数预警', 'brand_requests'),
-  );
+  check(9, '已下单未到货超约定天数预警', 'brand_requests', () => [
+    `品牌清单 ${notArrived.length} 行已下单未到货；旧表没有下单日期，分不出超没超期`,
+    notArrived.length,
+    notArrived.map((b) => brandRef(b, '已下单未到货')),
+  ]);
   const dupKey = new Map<string, (typeof O)[number][]>();
   for (const o of O) if (o.date && o.product) dupKey.set(`${o.date}|${o.product}`, [...(dupKey.get(`${o.date}|${o.product}`) ?? []), o]);
   const dups = [...dupKey.values()].filter((v) => v.length > 1);
-  rules.push(
-    has('ordered_materials')
-      ? rule(
-          10,
-          '同一物品同一天重复下单提示',
-          dups.length ? `已下单物料里同一天同名产品出现两次以上：${dups.map((v) => `${v[0]!.date}「${v[0]!.product}」${v.length} 次`).join('、')}` : '已下单物料里没有同一天重复下单',
-          dups.length,
-          dups.flatMap((v) => v.map((o) => ordRef(o, `同一天下了 ${v.length} 次`))),
-        )
-      : skip(10, '同一物品同一天重复下单提示', 'ordered_materials'),
-  );
+  check(10, '同一物品同一天重复下单提示', 'ordered_materials', () => [
+    dups.length ? `已下单物料里同一天同名产品出现两次以上：${dups.map((v) => `${v[0]!.date}「${v[0]!.product}」${v.length} 次`).join('、')}` : '已下单物料里没有同一天重复下单',
+    dups.length,
+    dups.flatMap((v) => v.map((o) => ordRef(o, `同一天下了 ${v.length} 次`))),
+  ]);
   rules.push(rule(11, '标注有发票但实际无票直接拦截', '旧表没有发票号，核对不了（新账登记时按发票类型要求发票号）', null));
   const noImage = O.filter((o) => !o.hasImage);
   rules.push(

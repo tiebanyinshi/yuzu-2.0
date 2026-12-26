@@ -4,7 +4,6 @@
 // 全程使用独立测试库、合成数据、sim 后端与临时目录，不碰真实数据与线上环境。
 
 import { execFile, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,20 +18,9 @@ import { createBackup, pruneBackups, verifyBackup, type BackupManifest } from '.
 import { blobBackupObjectPath, blobManifestFilePath, restoreBackupBlobs, verifyBackupBlobs, withBackupDirLock } from '../src/server/ops/backup-blobs';
 import { computeFingerprint } from '../src/server/ops/fingerprint';
 import { api, login, setup, type TestContext } from './helpers';
+import { sha256Hex as sha, syntheticPdf } from './blob-kit';
 
 const execFileAsync = promisify(execFile);
-
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
-function syntheticPdf(n: number, seed: number): Buffer {
-  const b = Buffer.alloc(n);
-  let x = seed;
-  for (let i = 0; i < n; i++) {
-    x = (x * 1103515245 + 12345) >>> 0;
-    b[i] = x >>> 24;
-  }
-  b.write('%PDF-1.4\n', 0, 'latin1');
-  return b;
-}
 
 let ctx: TestContext;
 let workDir: string;

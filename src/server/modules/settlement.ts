@@ -70,8 +70,8 @@ async function computeTotals(db: Db, date: string): Promise<SettlementTotals> {
     FROM opening_balances b JOIN opening_imports i ON i.id = b.import_id
     WHERE b.principal + b.bonus > 0 AND (i.business_date = ${date} OR b.void_business_date = ${date}) AND ${isDefaultStore()}`;
   // 储值退回（v0.7.26）：当天的退储值单，退的本金按退款方式、扣回的赠金（不能作废，没有作废的）
-  const [mr] = await db<{ count: number; principal: number; bonus: number }[]>`
-    SELECT count(*)::int AS count, coalesce(sum(principal), 0)::bigint AS principal, coalesce(sum(bonus), 0)::bigint AS bonus
+  const [mr] = await db<{ count: number; principal: number; bonus: number; converted: number }[]>`
+    SELECT count(*)::int AS count, coalesce(sum(principal), 0)::bigint AS principal, coalesce(sum(bonus), 0)::bigint AS bonus, coalesce(sum(converted), 0)::bigint AS converted
     FROM member_refunds WHERE business_date = ${date} AND store_id = ${sid()}`;
   const mrByMethod = await db<{ method: PaymentMethod; count: number; amount: number }[]>`
     SELECT l.method, count(DISTINCT r.id)::int AS count, sum(l.amount)::bigint AS amount
@@ -98,6 +98,7 @@ async function computeTotals(db: Db, date: string): Promise<SettlementTotals> {
       bonus: Number(mr!.bonus),
       byMethod: mrByMethod.map((m) => ({ ...m, amount: Number(m.amount) })),
       online: { count: mrOnline!.count, amount: Number(mrOnline!.amount), auto: Number(mrOnline!.auto) },
+      ...(mr!.converted > 0 ? { converted: mr!.converted } : {}),
     },
     net: net!,
     business: await businessTotals(db, date),
@@ -111,22 +112,22 @@ async function computeTotals(db: Db, date: string): Promise<SettlementTotals> {
 
 /**
  * 客房押金（S7）与手牌押金（8.2.1）：当天收、退（按收款方式），以及当天结束时押着的押金余额。
- * 手牌押金从会员储值扣的不是钱箱里的钱（是储值消费单与撤销单，会员日结里有），不列在这里
+ * 手牌押金从会员储值扣的不是钱箱里的钱（是储值消费单与撤销单，会员日结里有），挂账的（CX100 团员结账离场时挂的）还没收到钱，都不列在这里
  */
 async function depositTotals(db: Db, date: string): Promise<SettlementDeposits> {
   const rows = await db<{ kind: string; method: PaymentMethod; count: number; amount: number }[]>`
     SELECT kind, method, count(*) AS count, sum(amount) AS amount FROM (
       SELECT kind, method, amount FROM room_deposits WHERE business_date = ${date} AND stay_id IN (SELECT id FROM room_stays WHERE store_id = ${sid()})
       UNION ALL
-      SELECT 'receive', method, amount FROM tag_deposits WHERE business_date = ${date} AND store_id = ${sid()} AND method <> 'wallet'
+      SELECT 'receive', method, amount FROM tag_deposits WHERE business_date = ${date} AND store_id = ${sid()} AND method NOT IN ('wallet', 'on_account')
       UNION ALL
-      SELECT 'refund', method, amount FROM tag_deposits WHERE refund_business_date = ${date} AND store_id = ${sid()} AND method <> 'wallet'
+      SELECT 'refund', method, amount FROM tag_deposits WHERE refund_business_date = ${date} AND store_id = ${sid()} AND method NOT IN ('wallet', 'on_account')
     ) x GROUP BY kind, method ORDER BY kind, method`;
   const [held] = await db<{ amount: number }[]>`
     SELECT (SELECT coalesce(sum(CASE WHEN kind = 'receive' THEN amount ELSE -amount END), 0)
             FROM room_deposits WHERE business_date <= ${date} AND stay_id IN (SELECT id FROM room_stays WHERE store_id = ${sid()}))
          + (SELECT coalesce(sum(amount), 0) FROM tag_deposits
-            WHERE store_id = ${sid()} AND method <> 'wallet' AND business_date <= ${date} AND (refund_business_date IS NULL OR refund_business_date > ${date})) AS amount`;
+            WHERE store_id = ${sid()} AND method NOT IN ('wallet', 'on_account') AND business_date <= ${date} AND (refund_business_date IS NULL OR refund_business_date > ${date})) AS amount`;
   const pick = (kind: string) => rows.filter((r) => r.kind === kind).map(({ method, count, amount }) => ({ method, count, amount }));
   return { received: pick('receive'), refunded: pick('refund'), held: held!.amount };
 }
@@ -347,8 +348,9 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
        LEFT JOIN (SELECT lot_id, sum(amount) AS a FROM bonus_lot_moves GROUP BY lot_id) mv ON mv.lot_id = b.id
        WHERE b.amount + coalesce(mv.a, 0) <> b.remaining) AS lots`;
 
-  // 营业口径与会员口径的桥：结账里的会员储值支付（净额）= 指向结账单的储值消费 − 其撤销
-  const [bridge] = await db<{ payments: number; consumed: number; reversed: number; bills: number }[]>`
+  // 营业口径与会员口径的桥：结账里的会员储值支付（净额）= 指向结账单的储值消费 − 其撤销。
+  // 团员离场时刷会员卡付的（CX103）在离场那天就扣了、消费单上没有结账单：最后一起结账那天转过来的（moved）加上，反结账那天撤销的（moved_back）减掉
+  const [bridge] = await db<{ payments: number; consumed: number; reversed: number; moved: number; movedBack: number; bills: number }[]>`
     SELECT
       (SELECT coalesce(sum(p.amount) FILTER (WHERE c.business_date = ${date}), 0)
               - coalesce(sum(p.amount) FILTER (WHERE c.void_business_date = ${date}), 0)
@@ -357,6 +359,10 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       (SELECT coalesce(sum(total_amount), 0) FROM consumptions WHERE checkout_id IS NOT NULL AND business_date = ${date} AND store_id = ${sid()}) AS consumed,
       (SELECT coalesce(sum(r.principal_amount + r.bonus_amount), 0) FROM reversals r JOIN consumptions k ON k.id = r.consumption_id
        WHERE k.checkout_id IS NOT NULL AND r.business_date = ${date} AND r.store_id = ${sid()}) AS reversed,
+      (SELECT coalesce(sum(d.amount), 0) FROM tag_deposits d JOIN checkouts c ON c.id = d.checkout_id
+       WHERE d.carried AND d.method = 'wallet' AND d.refund_reversal_id IS NULL AND c.business_date = ${date} AND c.store_id = ${sid()}) AS moved,
+      (SELECT coalesce(sum(r.principal_amount + r.bonus_amount), 0) FROM reversals r JOIN tag_deposits d ON d.consumption_id = r.consumption_id
+       WHERE d.carried AND d.status = 'refunded' AND d.refund_reversal_id IS NULL AND r.business_date = ${date} AND r.store_id = ${sid()}) AS moved_back,
       (SELECT coalesce(sum(cb.amount) FILTER (WHERE c.business_date = ${date}), 0)
               - coalesce(sum(cb.amount) FILTER (WHERE c.void_business_date = ${date}), 0)
        FROM checkout_bills cb JOIN checkouts c ON c.id = cb.checkout_id
@@ -369,7 +375,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
            OR r.amount <> (SELECT coalesce(sum(amount), 0) FROM refund_payments WHERE refund_id = r.id))`;
 
   const docDelta = {
-    principal: totals.recharge.paid - totals.consume.principal + totals.reversal.principal + totals.opening.principal - totals.memberRefund.principal,
+    principal: totals.recharge.paid - totals.consume.principal + totals.reversal.principal + totals.opening.principal - totals.memberRefund.principal - (totals.memberRefund.converted ?? 0),
     bonus: totals.recharge.bonus - totals.consume.bonus + totals.reversal.bonus - totals.expiry.bonus + totals.opening.bonus - totals.memberRefund.bonus,
   };
   const checks: SettlementCheck[] = [
@@ -407,8 +413,10 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
     {
       key: 'wallet_bridge',
       label: '结账储值支付 = 储值消费（营业口径与会员口径的桥）',
-      ok: bridge!.payments === bridge!.consumed - bridge!.reversed,
-      detail: `结账储值支付（净额）${formatYuan(bridge!.payments)}；结账产生的储值消费 ${formatYuan(bridge!.consumed)}，其中当天撤销 ${formatYuan(bridge!.reversed)}`,
+      ok: bridge!.payments === bridge!.consumed - bridge!.reversed + bridge!.moved - bridge!.movedBack,
+      detail: `结账储值支付（净额）${formatYuan(bridge!.payments)}；结账产生的储值消费 ${formatYuan(bridge!.consumed)}，其中当天撤销 ${formatYuan(bridge!.reversed)}${
+        bridge!.moved || bridge!.movedBack ? `；团员结账离场时已扣、当天转来 ${formatYuan(bridge!.moved)}${bridge!.movedBack ? `，当天反结账退回 ${formatYuan(bridge!.movedBack)}` : ''}` : ''
+      }`,
     },
     {
       // 退款单（v0.7.20）：当天的退款单，退的项目合计 = 退款方式合计 = 退款单金额
@@ -567,6 +575,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       memberName: string;
       principal: number;
       bonus: number;
+      converted: number;
       reason: string;
       staffId: number;
       staffName: string;
@@ -574,7 +583,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       pays: { method: PaymentMethod; amount: number; ref: string; route: string }[];
     }[]
   >`
-    SELECT r.refund_no, r.created_at, m.name AS member_name, r.principal, r.bonus, r.reason, s.id AS staff_id, s.display_name AS staff_name, a.display_name AS approver_name,
+    SELECT r.refund_no, r.created_at, m.name AS member_name, r.principal, r.bonus, r.converted, r.reason, s.id AS staff_id, s.display_name AS staff_name, a.display_name AS approver_name,
            (SELECT json_agg(json_build_object('method', l.method, 'amount', l.amount, 'ref', l.ref, 'route', l.route) ORDER BY l.id) FROM member_refund_lines l WHERE l.refund_id = r.id) AS pays
     FROM member_refunds r JOIN members m ON m.id = r.member_id JOIN staff s ON s.id = r.operator_id JOIN staff a ON a.id = r.approved_by
     WHERE r.business_date = ${date} AND r.store_id = ${sid()} ORDER BY r.id`;
@@ -588,7 +597,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
       amount: Number(r.principal),
       staffId: Number(r.staffId),
       staffName: r.staffName,
-      description: `储值退回 · ${pays}${Number(r.bonus) ? ` · 扣回赠金 ${formatYuan(Number(r.bonus))}` : ''} · ${r.reason} · 经办 ${r.staffName}，${r.approverName}当场授权`,
+      description: `储值退回 · ${pays}${Number(r.bonus) ? ` · 扣回赠金 ${formatYuan(Number(r.bonus))}` : ''}${r.converted ? ` · 转收入 ${formatYuan(r.converted)}` : ''} · ${r.reason} · 经办 ${r.staffName}，${r.approverName}当场授权`,
     });
   }
   // 前台少收与更正（R1.2，店主 2026-10-29 签认）：优惠 / 免单、降低票种或免票、接待超过时限后撤销误开的牌、作废明细
@@ -884,6 +893,7 @@ export function settlementCsv(s: SettlementSummary): string {
         ]
       : []),
     ['  · 扣回赠金', '', s.memberRefund.bonus ? '-' + y(s.memberRefund.bonus) : y(0), '赠金扣回，不退钱'],
+    ...(s.memberRefund.converted ? [['  · 退款结清转收入', '', '-' + y(s.memberRefund.converted), '退完以后剩下的本金，不退给客人，转为收入']] : []),
     [],
     ['营业口径（前台结账）', '笔数', '金额（元）', '说明'],
     ['结账', s.business.checkouts.count, y(s.business.checkouts.total), '当天结账的账单合计（含门票）'],

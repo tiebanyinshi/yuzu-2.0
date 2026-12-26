@@ -10,12 +10,13 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
-import type { SpaceLedger } from '../src/shared/spaces';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 const tech: Record<string, number> = {};
-const spaceId: Record<string, number> = {};
+const { spaceId, on, registerRoom } = roomKit(() => ctx);
 const item: Record<'kangliao' | 'lobby' | 'spa', number> = { kangliao: 0, lobby: 0, spa: 0 };
 let partyRoom = 0;
 let hotelRoom = 0;
@@ -27,29 +28,8 @@ const SPACES_CSV = ['楼层,区域字母,编码,业态,容量(人),建议显示�
   '\r\n',
 );
 
-const on = (code: string, action: string) => `/api/room-center/rooms/${spaceId[code]}/${action}`;
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `F${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, tagCode };
-};
-const register = (code: string, itemId: number, tagCode: string, technicianId: number) =>
-  api(ctx.app, ctx.clerk, 'POST', on(code, 'register'), {
-    clientKey: randomUUID(),
-    itemId,
-    tagCode,
-    technicianId,
-    tier: 'standard',
-    quantity: 1,
-    callType: 'designated',
-    sellerNo: 'clerk',
-    note: '',
-    start: 'now',
-    expectedTotal: 19800,
-    join: true,
-  });
+const enter = () => checkinTag(ctx, seqTag('F', ++tagNo), { zone: 'female' });
+const register = (code: string, itemId: number, tagCode: string, technicianId: number) => registerRoom(code, { itemId, tagCode, technicianId, expectedTotal: 19800, join: true });
 const matrix = (types: { categoryId: number; categories: string[] | null; preferred: string[] }[]) => api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types });
 const regsIn = async (code: string) => {
   const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM room_registrations WHERE space_id = ${spaceId[code]!}`;
@@ -60,29 +40,18 @@ const freeTechs = () => ctx.sql`UPDATE technician_sessions SET status = 'done', 
 
 beforeAll(async () => {
   ctx = await setup();
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 40, width: 3, zone: 'female' })).status).toBe(200);
   // 合成价目项目：板块照价目表（按摩及助浴价格），项目分类照板块
   const make = async (key: keyof typeof item, name: string, section: string) => {
-    const res = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: section, durationMinutes: 60, technicianRequired: true, price: 19800 });
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    item[key] = Number(res.body.items.find((i: { name: string }) => i.name === name).id);
+    item[key] = await addItem(ctx, { name, category: section, durationMinutes: 60, technicianRequired: true, price: 19800 });
     await ctx.sql`UPDATE service_items SET catalog_category_code = ${`massage.${section}`}, catalog_category_name = ${section} WHERE id = ${item[key]}`;
   };
   await make('kangliao', '合成全身推拿', '康疗');
   await make('lobby', '合成肩颈放松', '大堂按摩');
   await make('spa', '合成精油 SPA', 'SPA');
   for (const no of ['01', '02', '03', '04']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);

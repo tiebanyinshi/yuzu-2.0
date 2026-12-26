@@ -7,13 +7,14 @@ import { Plus, Trash2 } from 'lucide-react';
 import { formatYuan, parseYuan } from '@shared/money';
 import type { CallStats, PeriodStats, TargetView } from '@shared/technician-stats';
 import type { TechnicianAdminView } from '@shared/technician-admin';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useCan, useSession } from '../../lib/session';
 import { useReportScope } from '../../lib/reportScope';
 import { Money } from '../../components/Money';
 import { DataTable } from '../../components/DataTable';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Field, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { Button, Card, Field, Input, Notice, Options, SectionTitle, Select, Skeleton } from '../../components/ui';
 
 const monthEnd = (month: string) => {
   const [y, m] = month.split('-').map(Number) as [number, number];
@@ -135,8 +136,7 @@ function TargetsCard({ month, view, editable }: { month: string; view: TargetVie
   const qc = useQueryClient();
   const toast = useToast();
   const [editing, setEditing] = useState<Draft[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useSubmit();
   const roster = useQuery({ queryKey: ['technician-admin', 'view'], queryFn: () => api.get<TechnicianAdminView>('/api/technician-admin'), enabled: editing !== null });
   const start = () => {
     setError(null);
@@ -168,18 +168,12 @@ function TargetsCard({ month, view, editable }: { month: string; view: TargetVie
   })();
   const save = async () => {
     if (!Array.isArray(built)) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await submit(async () => {
       const next = await api.put<TargetView>('/api/admin/technician-targets', { month, targets: built });
       qc.setQueryData(['reports', 'technicians', 'targets', month], next);
       setEditing(null);
       toast({ tone: 'success', title: `已设 ${month} 的业绩任务` });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Card className="p-4" data-testid="technician-targets">
@@ -203,20 +197,8 @@ function TargetsCard({ month, view, editable }: { month: string; view: TargetVie
               <Field label={i === 0 ? '技师或组' : ''}>
                 <Select value={d.who} onChange={(e) => setEditing(editing.map((x) => (x.key === d.key ? { ...x, who: e.target.value } : x)))} fullWidth={false} className="w-48">
                   <option value="">选…</option>
-                  {(roster.data?.groups ?? [])
-                    .filter((g) => g.active)
-                    .map((g) => (
-                      <option key={`g${g.id}`} value={`g${g.id}`}>
-                        {g.name}（组）
-                      </option>
-                    ))}
-                  {(roster.data?.technicians ?? [])
-                    .filter((t) => t.active)
-                    .map((t) => (
-                      <option key={`t${t.id}`} value={`t${t.id}`}>
-                        {t.techNo} 号 {t.name}
-                      </option>
-                    ))}
+                  <Options of={(roster.data?.groups ?? []).filter((g) => g.active)} value={(g) => `g${g.id}`} label={(g) => `${g.name}（组）`} />
+                  <Options of={(roster.data?.technicians ?? []).filter((t) => t.active)} value={(t) => `t${t.id}`} label={(t) => `${t.techNo} 号 ${t.name}`} />
                 </Select>
               </Field>
               <Field label={i === 0 ? '目标金额（元）' : ''}>

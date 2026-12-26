@@ -9,38 +9,32 @@
 // 称重、时价、套餐换菜水吧果吧用不到，遇到了提示去点单页下。临时项目（F6）暂未开放（同新版点单页）。
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { MAX_DISH_NOTE, type DiningGuest, type DiningReceipt, type DiningReceiptOrder, type MenuDish, type PendingDish, type TableSessionDetail } from '@shared/dining';
+import { MAX_DISH_NOTE, type DiningGuest, type DiningReceiptOrder, type MenuDish, type TableSessionDetail } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { MAX_ORDER_NOTE, outletBlockedText } from '@shared/dining-v8115';
 import { windowsText } from '@shared/dining-v8139';
 import { methodChoiceProblem, methodsExtra, pickedMethods } from '@shared/dishes';
-import { formatYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery, pinyinInitials } from '@shared/pinyin-initials';
-import { api, errorMessage } from '../../lib/api';
 import { deskTargetOf, useDeskAction } from '../../lib/deskPresence';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { methodOptionsOf, swappableOf } from '../dining/DishOptionsDialog';
-import { guestParams, orderExtras, useOrderOutlets } from '../dining/OrderExtras';
+import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, withCups, type BarOutlet } from './barDeskModel';
-import { cartNames } from './orderDeskCart';
-import { afterPlaced, orderNosOf, sentFlags } from './placedOrder';
+import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
+import { cartNames, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart';
+import type { Picking, Step } from './orderDeskPick';
+import { afterPlaced, sentFlags } from './placedOrder';
 import type { useAsk } from './deskKit';
 import { useSubmitLatch } from './submitLatch';
 
 /** 点给谁：手牌（或按房号找到的客人），或者一张已开台的桌 */
-export type BarTarget = { kind: 'guest'; g: DiningGuest } | { kind: 'table'; sessionId: number; name: string; guests: number; label: string };
-export type Flag = 'hold' | 'urgent' | 'takeaway';
-export const FLAG_LABELS: Record<Flag, string> = { hold: '等叫', urgent: '加急', takeaway: '打包' };
-export const FLAGS: readonly Flag[] = ['hold', 'urgent', 'takeaway'];
+export type BarTarget = FoundTarget;
 /** 单里的一行（字段同点单页）：做法、加料挂在哪一行（一道菜一个售价，不再记规格档：3d） */
 export type CartLine = { key: string; dishId: number; quantity: number; note: string; methods?: string[]; addonOf?: string } & Partial<Record<Flag, boolean>>;
-/** 选规格的面板：一组一步（做法组——大杯小杯这类也是必选的做法组——不分组的做法、加料） */
-export type PickStep = { kind: 'group' | 'loose' | 'addon'; name: string; required: boolean; multi: boolean; opts: { label: string; sub?: string; value: string; off?: string }[] };
-export type Picking = { dish: MenuDish; qty: number; steps: PickStep[]; at: number; chosen: string[][] };
 /** 下单成了：页面切到这一单（出品口、制作栏），「刚刚」写取餐号 */
 export type Placed = { who: string; outlets: BarOutlet[]; orderNo: string | null; pickupNo: number | null; cups: number; amount: number; marks: string };
 
@@ -130,39 +124,13 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     const code = raw.trim().toUpperCase();
     if (!code) return null;
     setFinding(true);
-    if (tagOnly) {
-      try {
-        return { kind: 'guest', g: await api.get<DiningGuest>(`/api/dining/guest?${guestParams(code, null)}`) };
-      } catch (e) {
-        bad(`手牌 ${code} 没找到在店的客人`, errorMessage(e));
-        return null;
-      } finally {
-        setFinding(false);
-      }
-    }
+    if (tagOnly) return guestByTag(code, toast).finally(() => setFinding(false));
     // 先按手牌找；对上了就不再按房号找（吧台多半是刷手牌，省一次查询）
-    const [byTag] = await Promise.allSettled([api.get<DiningGuest>(`/api/dining/guest?${guestParams(code, null)}`)]);
-    const [byRoom] = byTag.status === 'fulfilled' ? [{ status: 'rejected' as const, reason: null }] : await Promise.allSettled([api.get<DiningGuest>(`/api/dining/guest?${guestParams(null, code)}`)]);
+    const [byTag] = await Promise.allSettled([guestAt(code, null)]);
+    const [byRoom] = byTag.status === 'fulfilled' ? [{ status: 'rejected' as const, reason: null }] : await Promise.allSettled([guestAt(null, code)]);
     setFinding(false);
-    const found: { label: string; sub: string; t: BarTarget }[] = [];
-    if (byTag.status === 'fulfilled') found.push({ label: `手牌 ${byTag.value.tagCode}`, sub: byTag.value.guest, t: { kind: 'guest', g: byTag.value } });
     const table = tablesOn ? (board.data?.tables ?? []).find((x) => x.name.toUpperCase() === code) : undefined;
-    if (table?.session)
-      found.push({
-        label: `桌 ${table.name}`,
-        sub: `${table.session.guests} 位 · 桌台结账`,
-        t: { kind: 'table', sessionId: table.session.id, name: table.name, guests: table.session.guests, label: table.session.memberName ?? table.session.guestLabel },
-      });
-    if (byRoom.status === 'fulfilled' && !(byTag.status === 'fulfilled' && byTag.value.visitId === byRoom.value.visitId))
-      found.push({ label: `房 ${code}`, sub: `${byRoom.value.guest} · 手牌 ${byRoom.value.tagCode}`, t: { kind: 'guest', g: byRoom.value } });
-    if (found.length === 1) return found[0]!.t;
-    if (found.length > 1) {
-      const pick = await kit.askFor({ title: '点给谁', prompt: `「${code}」对上 ${found.length} 个，是哪一个？`, options: found.map((f, i) => ({ label: f.label, sub: f.sub, value: String(i) })) });
-      return pick === null ? null : (found[Number(pick)]?.t ?? null);
-    }
-    if (table && !table.session) bad(`桌 ${table.name} 还没开台`, '先到桌台页开台，再回来点');
-    else bad(`没找到「${code}」`, byTag.status === 'rejected' ? errorMessage(byTag.reason) : '手牌、桌号、房号都没对上');
-    return null;
+    return whichTarget({ kit, toast, code, byTag, byRoom, table, again: '点' });
   };
 
   /** 开始给这个人点 / 换人：单里有没下单的先问保留还是清空（照原型「换人」）。keepText：刷卡换的人，框里正在敲的留着 */
@@ -244,24 +212,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   };
   /** 选规格的几步（同点单页）：必选的组默认带上排第一的那个；可不选的组默认不选 */
   const startPick = (d: MenuDish, n: number): Picking => {
-    const options = methodOptionsOf(d);
-    const groupsOf = d.methodGroups ?? [];
-    const steps: PickStep[] = [];
-    for (const g of groupsOf) {
-      const opts = options.filter((x) => x.group === g.name).map((x) => ({ label: x.name, sub: x.price ? `+${formatYuan(x.price)}` : undefined, value: x.name }));
-      if (opts.length) steps.push({ kind: 'group', name: g.name, required: g.required, multi: false, opts });
-    }
-    const loose = options.filter((x) => !x.group || !groupsOf.some((g) => g.name === x.group));
-    if (loose.length)
-      steps.push({ kind: 'loose', name: '做法', required: false, multi: true, opts: loose.map((x) => ({ label: x.name, sub: x.price ? `+${formatYuan(x.price)}` : undefined, value: x.name })) });
-    if (d.addons?.length)
-      steps.push({
-        kind: 'addon',
-        name: '小料',
-        required: false,
-        multi: true,
-        opts: d.addons.map((x) => ({ label: x.name, sub: `+${formatYuan(x.price)}`, value: String(x.id), off: outletBlockedText(dishOf(x.id)?.outlet, allowedAll) ?? undefined })),
-      });
+    const steps = [...methodSteps(d), ...addonSteps(d, '小料', (id) => outletBlockedText(dishOf(id)?.outlet, allowedAll))];
     const chosen = steps.map((st) => (st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
     return { dish: d, qty: n, steps, at: 0, chosen };
   };
@@ -275,9 +226,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     const x = st.opts[i];
     if (!x) return info(`「${st.name}」只有 ${st.opts.length} 个选项`);
     if (x.off) return info(`「${x.label}」${x.off}`);
-    const was = picking.chosen[k0]!;
-    const next =
-      st.kind === 'addon' ? [...was, x.value] : st.multi ? (was.includes(x.value) ? was.filter((v) => v !== x.value) : [...was, x.value]) : was.includes(x.value) && !st.required ? [] : [x.value];
+    const next = toggleOpt(st, picking.chosen[k0]!, x.value);
     const at = !st.multi && k0 < picking.steps.length - 1 ? k0 + 1 : k0;
     setPicking({ ...picking, at, chosen: picking.chosen.map((c, k) => (k === k0 ? next : c)) });
   };
@@ -296,7 +245,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       if (steps[at]!.required && !chosen[at]!.length) return info(`先选「${steps[at]!.name}」`);
       return setPicking({ ...picking, at: at + 1 });
     }
-    const pickOf = (kind: PickStep['kind']) => steps.flatMap((st, k) => (st.kind === kind ? chosen[k]! : []));
+    const pickOf = (kind: Step['kind']) => steps.flatMap((st, k) => (st.kind === kind ? chosen[k]! : []));
     const options = methodOptionsOf(d);
     const methods = pickedMethods(options, [...pickOf('group'), ...pickOf('loose')]).map((m) => m.name);
     const problem = methodChoiceProblem(d.name, options, d.methodGroups ?? [], methods, { requireAll: true });
@@ -378,12 +327,6 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     info(v.trim() ? `整单备注：${v.trim().slice(0, MAX_ORDER_NOTE)}` : '没有整单备注');
   };
 
-  const pendingOf = async (t: BarTarget): Promise<PendingDish[]> =>
-    t.kind === 'table'
-      ? (await api.get<TableSessionDetail>(`/api/dining/tables/sessions/${t.sessionId}`)).pending
-      : (await api.get<DiningGuest>(`/api/dining/guest?${guestParams(t.g.tagCode, null)}`)).pending;
-  const receiptOf = (t: BarTarget) => api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);
-
   const badLine = lines.find((l) => !l.dish || unsellable(l.dish) || !allowed.includes(l.dish.outlet as BarOutlet));
   const lineProblem = !badLine
     ? null
@@ -402,12 +345,8 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const submitNow = async () => {
     if (problem) return info(problem, !target ? '感应手牌，或敲手牌号、桌号再回车' : !cart.length ? '敲首字母找饮品（bqcz），回车加入' : undefined);
     const t = target!;
-    // 一杯一行（需求方第 3 条 A，同新版点单页）：水吧的饮品几杯就拆成几行，以后撤一杯只撤这一杯；带小料的不拆
-    const sent: CartLine[] = cart.flatMap((l) => {
-      const d = dishOf(l.dishId);
-      const split = d?.outlet === 'water' && !l.addonOf && l.quantity > 1 && !cart.some((x) => x.addonOf === l.key);
-      return split ? Array.from({ length: l.quantity }, (_, i) => ({ ...l, key: `${l.key}#${i}`, quantity: 1 })) : [l];
-    });
+    // 一杯一行（需求方第 3 条 A，同新版点单页）
+    const sent = splitDrinks(cart, dishOf);
     if (sent.length > 30) return bad('这一单太长了', `一杯算一行，现在有 ${sent.length} 行，一次最多 30 行；分两次下单`);
     const orderLines = sent.map((l) => ({
       itemId: l.dishId,
@@ -417,13 +356,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       ...sentFlags(l),
       ...(l.note ? { note: l.note } : {}),
     }));
-    // 下单前记下已有的出品单号：下单后认出这一次的那一张（补标记、报取餐号），不认别的终端同时下的（placedOrder.ts）
-    let before: Set<string> | null = null;
-    try {
-      before = orderNosOf(await receiptOf(t));
-    } catch {
-      before = null;
-    }
+    const before = await orderNosBefore(t);
     const cups = cart.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
     const detail = cartNames(cart, (id) => dishOf(id)?.name);
     const done = await op.submit((key) =>

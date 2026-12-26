@@ -19,18 +19,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import {
-  DINING_OUTLET_KEYS,
-  DINING_OUTLET_LABELS,
-  MAX_DINING_GROUP_NAME,
-  MAX_DINING_GROUPS,
-  outletDef,
-  slotKey,
-  slotOrder,
-  type DiningOutlet,
-  type DiningRules,
-  type DiningSlot,
-} from '@shared/dining';
+import { DINING_OUTLET_KEYS, DINING_OUTLET_LABELS, MAX_DINING_GROUP_NAME, MAX_DINING_GROUPS, outletDef, slotKey, slotOrder, type DiningOutlet, type DiningSlot } from '@shared/dining';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '@shared/dining-meals';
 import { parsePrintStationsCell } from '@shared/dish-print-stations';
 import {
@@ -71,21 +60,22 @@ import { mergeWater, parseWaterChoices, waterTextOf, type WaterChoice, type Wate
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { lockSettings } from '../lib/rule-settings';
 import { readSheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
-import { settingRow, upsertSetting } from '../lib/store-settings';
 import { parse } from '../lib/validate';
 import { buildWorkbook, colName, type WbCell, type WbSheet } from '../lib/xlsx';
+import { xlsxReply } from '../lib/xlsx-reply';
 import { lockZones } from './dining-zones';
 import { writeDishDrafts } from './dish-drafts';
 import { writeDishLocations } from './dish-locations';
 import { writePrintStations } from './dish-print-stations';
 import { writeSalePeriods } from './dish-sale-fields';
+import { saveOutletGroups } from './dish-sheet-fields';
 import { assertOutlet, changeDishPriceTx, createDishTx, lockItems, replaceDishMethodsTx, runDishOp, setDishActiveTx, type MethodSet } from './dishes';
 import { syncProductLibrary } from './product-library';
 import { loadSheetState, type DishNow, type SheetState } from './dish-sheet-state';
@@ -944,9 +934,7 @@ async function applyPlan(
   // ① 点单分类名单（新分类先加上，新菜、改了分类的菜才归得进去）——规则锁
   if (Object.keys(p.groups).length) {
     await lockSettings(tx);
-    const cur = (await settingRow<Partial<DiningRules>>(tx, 'dining_rules'))?.value ?? {};
-    const og = { restaurant: outletDef('restaurant', s.outlets).groups, water: outletDef('water', s.outlets).groups, ...cur.outletGroups, ...p.groups };
-    await upsertSetting(tx, 'dining_rules', { ...cur, outletGroups: og }, ctx.actor.id);
+    await saveOutletGroups(tx, s.outlets, p.groups, ctx.actor.id);
   }
   // ② 每道菜
   const byId = dishesById(s);
@@ -990,13 +978,11 @@ async function applyPlan(
     // 已删除的菜表里又写了（LS18）：先恢复（回到菜品表），下面照表改、上架；与「已删除的菜」里点恢复一样记一笔
     if (i.write.restore) {
       await tx`UPDATE service_items SET dish_deleted_at = NULL, dish_deleted_by = NULL, updated_at = clock_timestamp() WHERE id = ${i.id} AND dish_purged_at IS NULL`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'dish_restored',
         targetType: 'item',
         targetId: i.id,
         detail: { name: cur.name, summary: `${opts.reason}：表里又写了已删除的菜「${cur.name}」，恢复并照表改` },
-        ip: ctx.ip,
       });
     }
     const sets = [
@@ -1059,13 +1045,11 @@ async function applyUpload(deps: Deps, raw: unknown, ctx: OpContext): Promise<Di
       INSERT INTO dish_sheet_uploads (kind, file_name, before_rows, after_rows, summary, staff_id)
       VALUES ('upload', ${input.fileName}, ${tx.json(done.before as never)}, ${tx.json(done.after as never)}, ${done.summary}, ${ctx.actor.id})
       RETURNING id`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dish_sheet_uploaded',
       targetType: 'dishes',
       targetId: up!.id,
       detail: { fileName: input.fileName, outlets: done.outlets, counts: done.counts, summary: `上传菜品表${input.fileName ? `「${input.fileName}」` : ''}：${done.summary}` },
-      ip: ctx.ip,
     });
     return { itemId: null, result: { uploadId: Number(up!.id), changed: done.changed, counts: done.counts } };
   });
@@ -1141,13 +1125,11 @@ async function applyRollback(deps: Deps, raw: unknown, ctx: OpContext): Promise<
       VALUES ('rollback', ${upload.fileName}, ${tx.json(done.before as never)}, ${tx.json(done.after as never)}, ${`退回第 ${uploadId} 次上传：${done.summary}`}, ${ctx.actor.id})
       RETURNING id`;
     await tx`UPDATE dish_sheet_uploads SET rolled_back_at = now(), rolled_back_by = ${ctx.actor.id} WHERE id = ${uploadId}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dish_sheet_rolled_back',
       targetType: 'dishes',
       targetId: uploadId,
       detail: { uploadId, counts: done.counts, summary: `退回菜品表（第 ${uploadId} 次上传）：${done.summary}` },
-      ip: ctx.ip,
     });
     return { itemId: null, result: { uploadId: Number(rb!.id), changed: done.changed, counts: done.counts } };
   });
@@ -1168,8 +1150,7 @@ export function registerDishSheetRoutes(app: FastifyInstance, deps: Deps) {
     // 先让商品库给刚建的菜发号（和每分钟的任务同一个；没有要发的只读不写），导出的表里尽量都有编码
     await syncProductLibrary(sql).catch(() => undefined);
     const { buffer, fileName } = await dishSheetXlsx(sql, { outlet });
-    reply.header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
-    return buffer;
+    return xlsxReply(reply, fileName, buffer);
   });
   app.post('/api/dining/dishes/sheet/preview', { preHandler: sheet }, async (req) => previewUpload(sql, req.body, ctxOf(req)));
   app.post('/api/dining/dishes/sheet', { preHandler: sheet }, async (req) => applyUpload(deps, req.body, ctxOf(req)));

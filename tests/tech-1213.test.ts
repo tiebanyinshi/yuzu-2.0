@@ -19,38 +19,23 @@ import { finishSession } from '../src/server/modules/clockroom';
 import { sweepShiftEnds } from '../src/server/modules/technician-shift-end';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, payInCash, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let spa = 0;
 let tagNo = 0;
 let date = '';
+let startHour = 0;
 const tech: Record<string, number> = {};
 
 const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body;
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `M${String(tagNo).padStart(3, '0')}`, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('M', ++tagNo), { zone: 'female' })).id;
 const dispatch = (body: Record<string, unknown>) => api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', { clientKey: randomUUID(), quantity: 1, startNow: true, ...body });
 const sessionOf = async (visitId: number) => ((await board()).sessions as { id: number; visitId: number; techNo: string }[]).find((s) => s.visitId === visitId)!;
 const served = (sessionId: number, minutes: number) => ctx.sql`UPDATE technician_sessions SET started_at = now() - make_interval(mins => ${minutes}) WHERE id = ${sessionId}`;
-const pay = async (visitId: number) => {
-  const preview = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: preview.totalAmount,
-    payments: [{ method: 'cash', amount: preview.totalAmount }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as { id: number };
-};
+const pay = (visitId: number) => payInCash(ctx, [visitId]);
 const addTech = async (no: string, extra: Record<string, unknown> = {}) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', ...extra });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+  tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', ...extra });
   return tech[no]!;
 };
 const signIn = async (no: string) => expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -67,6 +52,8 @@ const BOARDS = {
 
 beforeAll(async () => {
   ctx = await setup();
+  // 下面取一次营业日、一直用到最后一条；技师也按这一天上牌、排班：别碰上营业日切换（R40）
+  startHour = await pinBusinessDayAwayFromNow(ctx);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'M', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
   const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { technicianRequired: true, name: '瑞典按摩', category: 'SPA身体', durationMinutes: 60, price: 39800 });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -212,8 +199,8 @@ test('班次结束自动下牌（第 6 条）', async ({ step: checkStep }) => {
 
   await checkStep('规则关着不动；开关只给有权限的；开了以后按人下牌、记日志；只做一次', async () => {
     zero = businessDayStart(date, ctx.config.timezone, 0).getTime();
-    // A 班 10:00–14:00，B 班 15:00–18:00
-    const a = await api(ctx.app, ctx.owner, 'POST', '/api/technician-admin/shifts', { name: 'A班', startMinute: 600, endMinute: 840 });
+    // A 班 13:00–14:00，B 班 15:00–18:00。开始不早于 12 点：早于营业日切换点的班次算到次日，切换点最晚挪到 12 点
+    const a = await api(ctx.app, ctx.owner, 'POST', '/api/technician-admin/shifts', { name: 'A班', startMinute: 780, endMinute: 840 });
     expect(a.status, JSON.stringify(a.body)).toBe(200);
     const b = await api(ctx.app, ctx.owner, 'POST', '/api/technician-admin/shifts', { name: 'B班', startMinute: 900, endMinute: 1080, sortOrder: 1 });
     const shifts = b.body.shifts as { id: number; name: string }[];
@@ -410,7 +397,6 @@ test('预约技师（第 5 条）', async ({ step: checkStep }) => {
 });
 
 test('技师邀约与康美开单扩钟闭环（店主 2026-12-16 确认按推荐方案）', async ({ step: checkStep }) => {
-  const startHour = await pinBusinessDayAwayFromNow(ctx);
   const currentDate = (await board()).businessDate;
   // 放宽当日可约时段至整个营业日，避免 CI 在非 11:00–02:00 区间跑时触发 BOOKING_TIME
   const hh = `${String(startHour).padStart(2, '0')}:00`;

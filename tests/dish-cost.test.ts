@@ -1,11 +1,11 @@
 // 8.1.41 菜品管理里看成本卡与毛利（docs/V8141.md 第 2 节）：GET /api/dining/dishes/costs。
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, milli as q } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 const item: Record<string, number> = {};
 let water = 0;
-const q = (n: number) => Math.round(n * 1000);
 type Row = { itemId: number; hasRecipe: boolean; unitCostCents: number | null; missingCost: boolean };
 
 beforeAll(async () => {
@@ -15,9 +15,7 @@ beforeAll(async () => {
     ['没配成本卡的', 300],
     ['新物料的菜', 800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '饮品', price });
-    expect(r.status).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '饮品', price });
   }
   // 一箱 24 瓶、参考价 24 元：没进过货时一瓶按 1 元起算
   const w = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', {

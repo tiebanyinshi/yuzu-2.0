@@ -9,16 +9,14 @@ import { z } from 'zod';
 import { CATEGORY_NAME_MAX, CATEGORY_NOTE_MAX, FILE_BATCH_MAX, PRODUCT_NOTE_MAX, SKU_PREFIX_RE } from '@shared/product-library';
 import { guard } from '../../auth/guard';
 import { ctxOf, type Deps } from '../../lib/context';
-import { attachment } from '../../lib/csv';
 import { idParam, parse } from '../../lib/validate';
+import { replyXlsx } from '../../lib/replies';
 import { applyProductImport, previewProductImport } from './import';
 import { createCategory, fileProducts, setProductNote, updateCategory } from './ops';
 import { exportLibrary, listChanges, loadLibrary } from './read';
 import { syncProductLibrary, syncProductLibraryAtStartup } from './sync';
 
 export { syncProductLibrary, syncProductLibraryAtStartup };
-
-const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const name = z.string('请填类目名称').trim().min(1, '请填类目名称').max(CATEGORY_NAME_MAX, `类目名称最多 ${CATEGORY_NAME_MAX} 个字`);
 const note = (max: number) => z.string().trim().max(max, `最多 ${max} 个字`).default('');
 const version = z.number('缺少版本号').int().positive();
@@ -65,8 +63,5 @@ export function registerProductLibraryRoutes(app: FastifyInstance, deps: Deps) {
   const bodyLimit = 13_000_000;
   app.post('/api/admin/product-library/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewProductImport(deps, req.body));
   app.post('/api/admin/product-library/import', { preHandler: manage, bodyLimit }, async (req) => applyProductImport(deps, req.body, ctxOf(req)));
-  app.get('/api/admin/product-library/export', { preHandler: manage }, async (_req, reply) => {
-    attachment(reply, '商品库.xlsx', XLSX);
-    return reply.send(await exportLibrary(deps.sql));
-  });
+  app.get('/api/admin/product-library/export', { preHandler: manage }, async (_req, reply) => replyXlsx(reply, '商品库.xlsx', await exportLibrary(deps.sql)));
 }

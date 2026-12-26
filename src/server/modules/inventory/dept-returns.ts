@@ -17,13 +17,15 @@ import { permissionHolders } from '../../auth/holders';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
-import { findErpOp, saveErpOp } from '../../lib/erp-op';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
+import { withTx } from '../../lib/tx';
+import { replyOnce } from '../../lib/replies';
 import { notify } from '../oa';
-import { canOperateDept, deptBalances, lockMaterials, nextDocNo, setTxTimeouts } from './common';
+import { canOperateDept, deptBalances, lockMaterials, nextDocNo } from './common';
 import { visibleDepartments } from './dept-stock';
 import { assertNoCounterUse, createDeptReturnDoc } from './docs';
 
@@ -183,9 +185,8 @@ export async function createDeptReturn(deps: Deps, raw: unknown, actor: Actor, i
   const { clientKey: key, ...input } = parse(CreateInput, raw);
   if (new Set(input.lines.map((l) => l.materialId)).size !== input.lines.length) throw badRequest('同一物品在一张退库里只能出现一次');
   const op = { key, type: 'dept_return', requestHash: hashRequest({ op: 'dept_return_create', ...input }), staffId: actor.id } as const;
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const done = await findErpOp(tx, op);
+  return withTx(deps.sql, async (tx) => {
+    const done = await claimOp(tx, op);
     if (done !== null) return { id: done, replayed: true };
     const [wh] = await tx<{ id: number; name: string }[]>`
       SELECT w.id, d.name FROM warehouses w JOIN departments d ON d.id = w.department_id
@@ -198,12 +199,9 @@ export async function createDeptReturn(deps: Deps, raw: unknown, actor: Actor, i
       if (!src?.ok) throw unprocessable('SOURCE_NOT_CONFIRMED', '这张领料单不是本部门的，或者已经冲销');
     }
     // 锁物料：同一样东西几个人同时申请，一个一个算「还能退多少」
-    const mats = await lockMaterials(
-      tx,
-      input.lines.map((l) => l.materialId),
-    );
+    const mats = await lockMaterials(tx, input.lines);
     assertNoCounterUse(mats, 'return');
-    const stock = await deptBalances(tx, wh.id, [...mats.keys()]);
+    const stock = await deptBalances(tx, wh.id, input.lines);
     const waiting = new Map(
       (
         await tx<{ materialId: number; qty: number }[]>`
@@ -280,9 +278,8 @@ async function receive(tx: Tx, deps: Deps, r: Row, input: Extract<Act, { action:
 export async function actDeptReturn(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string): Promise<{ id: number; replayed: boolean }> {
   const { clientKey: key, ...input } = parse(ActInput, raw);
   const op = { key, type: 'dept_return', requestHash: hashRequest({ op: 'dept_return_act', id, ...input }), staffId: actor.id } as const;
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    const done = await findErpOp(tx, op);
+  return withTx(deps.sql, async (tx) => {
+    const done = await claimOp(tx, op);
     if (done !== null) return { id: done, replayed: true };
     await tx`SELECT id FROM dept_returns WHERE id = ${id} FOR UPDATE`;
     const [r] = await tx<Row[]>`${SELECT(tx)} WHERE r.id = ${id} AND r.store_id = ${currentStoreId()}`;
@@ -325,8 +322,7 @@ export function registerDeptReturnRoutes(app: FastifyInstance, deps: Deps) {
     readSnapshot(sql, async (tx) => supplierHints(tx, (await getDeptReturn(tx, req.actor, idOf(req))).id)),
   );
   app.post('/api/erp/dept-returns', { preHandler: anyone }, async (req, reply) => {
-    const r = await createDeptReturn(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
+    const r = replyOnce(reply, await createDeptReturn(deps, req.body, req.actor, req.ip));
     return { deptReturn: await getDeptReturn(sql, req.actor, r.id), replayed: r.replayed };
   });
   app.post('/api/erp/dept-returns/:id/act', { preHandler: anyone }, async (req) => {

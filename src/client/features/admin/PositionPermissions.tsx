@@ -11,13 +11,14 @@ import { RotateCcw } from 'lucide-react';
 import type { EditablePosition, RolePermissionMatrix } from '@shared/admin';
 import type { Permission } from '@shared/permissions';
 import { ADMIN_LEVEL_LABELS, ORG_DEPARTMENTS, POSITIONS, hasAllPermissions, positionOf } from '@shared/positions';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { formatDateTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Notice, PendingBadge, Select } from '../../components/ui';
-import { Dialog } from '../../components/Overlay';
 import { PermissionPicker } from './PermissionPicker';
+import { DiscardDialog, optionList } from './formParts';
+import { useSaving } from './useSaving';
 
 // 总裁与技术支持部固定全部权限，不在这里调；自建部门的岗位在「分部门岗位职权配置」里按岗位改
 const EDITABLE = POSITIONS.filter((p) => !hasAllPermissions(p.key));
@@ -29,8 +30,7 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
   // 草稿连同岗位一起记：不是这个岗位的草稿一律不用
   const [draft, setDraft] = useState<{ key: EditablePosition; perms: Permission[] } | null>(null);
   const [asking, setAsking] = useState<EditablePosition | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, run } = useSaving();
 
   const def = positionOf(key);
   const saved = data.positions.effective[key] ?? [];
@@ -47,22 +47,15 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
     setDraft(null);
     setError(null);
   };
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = await api.put<RolePermissionMatrix>('/api/admin/position-permissions', { positions: { [key]: value } });
       qc.setQueryData(['admin', 'permissions'], next);
       setDraft(null);
       await qc.invalidateQueries({ queryKey: qk.session });
       void qc.invalidateQueries({ queryKey: ['admin', 'position-catalog'] });
       toast({ tone: 'success', title: `「${def.title}」的权限已保存`, body: '立即生效：这个岗位的员工下一次操作就按新的权限判断。' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   return (
     <div className="space-y-4" data-testid="position-permissions">
@@ -77,11 +70,13 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
           <Select id="pp-position" value={key} disabled={saving} onChange={(e) => switchTo(e.target.value as EditablePosition)} data-testid="position-permissions-select">
             {ORG_DEPARTMENTS.filter((d) => EDITABLE.some((p) => p.department === d.key)).map((d) => (
               <optgroup key={d.key} label={d.name}>
-                {EDITABLE.filter((p) => p.department === d.key).map((p) => (
-                  <option key={p.key} value={p.key}>
-                    {p.title}（{ADMIN_LEVEL_LABELS[p.level]}）{data.positions.staffCount[p.key as EditablePosition] ? ` · ${data.positions.staffCount[p.key as EditablePosition]} 人` : ''}
-                  </option>
-                ))}
+                {optionList(
+                  EDITABLE.filter((p) => p.department === d.key),
+                  (p) => [
+                    p.key,
+                    `${p.title}（${ADMIN_LEVEL_LABELS[p.level]}）${data.positions.staffCount[p.key as EditablePosition] ? ` · ${data.positions.staffCount[p.key as EditablePosition]} 人` : ''}`,
+                  ],
+                )}
               </optgroup>
             ))}
           </Select>
@@ -115,33 +110,19 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
       </div>
       {error && <Notice tone="error" title={error} />}
       <PermissionPicker key={key} value={value} onChange={(perms) => setDraft({ key, perms })} baseline={suggested} editable={editable && !saving} testId={`pos-perm-${key}`} />
-      <Dialog
+      <DiscardDialog
         open={!!asking}
-        onClose={() => setAsking(null)}
-        title="是否放弃当前修改？"
         description={`「${def.title}」改了 ${unsaved} 处还没保存，换到别的岗位会丢掉这些修改。`}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setAsking(null)}>
-              继续改
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setKey(asking!);
-                setDraft(null);
-                setAsking(null);
-                setError(null);
-              }}
-              data-testid="position-permissions-discard"
-            >
-              放弃修改
-            </Button>
-          </>
-        }
-      >
-        <p className="text-[13px] text-ink-2">要留着的话先点「继续改」，再点「保存这个岗位」。</p>
-      </Dialog>
+        saveLabel="保存这个岗位"
+        onStay={() => setAsking(null)}
+        onDiscard={() => {
+          setKey(asking!);
+          setDraft(null);
+          setAsking(null);
+          setError(null);
+        }}
+        testId="position-permissions-discard"
+      />
     </div>
   );
 }

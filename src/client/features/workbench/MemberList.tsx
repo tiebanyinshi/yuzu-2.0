@@ -181,7 +181,7 @@ export const MemberList = forwardRef<HTMLInputElement, { selectedId: number | nu
                   <span className="flex items-center gap-1.5">
                     <span className="truncate text-[14.5px] font-bold text-ink">{m.name}</span>
                     {m.grade > 0 && (
-                      <span className={cn('shrink-0 rounded px-1 text-[12px] font-bold', m.graceUntil ? 'bg-ember-soft text-ember' : 'bg-yuzu-soft text-yuzu-deep')} title="会员档级">
+                      <span className={cn('shrink-0 rounded px-1 text-[12px] font-bold', m.graceUntil ? 'bg-ember-soft text-ember-deep' : 'bg-yuzu-soft text-yuzu-deep')} title="会员档级">
                         L{m.grade}
                       </span>
                     )}

@@ -20,15 +20,17 @@ import {
   type RoomTimeline,
   type RoomTimelineEntry,
 } from '@shared/rooms';
-import { isUniqueViolation, type Tx } from '../db';
-import { writeAudit } from '../lib/audit';
+import type { Tx } from '../db';
 import type { Deps, OpContext } from '../lib/context';
 import { checkDateRange, daysBetween } from '../lib/dates';
 import { badRequest, conflict, notFound } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { businessDate, setTxTimeouts } from './frontdesk/common';
+import { businessDate } from './frontdesk/common';
 import { loadSettings } from './settings';
 import { currentStoreId } from '../lib/store-context';
+import { takenAs } from '../lib/taken';
 
 // ───────────────────────── 房态记录（B04） ─────────────────────────
 
@@ -74,46 +76,38 @@ const RevertInput = z.object({
 export async function revertHousekeeping(deps: Deps, roomId: number, raw: unknown, ctx: OpContext) {
   const input = parse(RevertInput, raw);
   const at = ctx.at ?? new Date();
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const [room] = await tx<{ roomNo: string; housekeeping: Housekeeping }[]>`
-        SELECT room_no, housekeeping FROM rooms WHERE id = ${roomId} AND store_id = ${currentStoreId()} FOR UPDATE`;
-      if (!room) throw notFound('房间不存在，请刷新后重试');
-      const [last] = await tx<{ id: number; fromState: Housekeeping; toState: Housekeeping; source: HousekeepingSource }[]>`
-        SELECT id, from_state, to_state, source FROM room_housekeeping_events WHERE room_id = ${roomId} ORDER BY id DESC LIMIT 1`;
-      if (!last || Number(last.id) !== input.eventId || last.source !== 'manual' || last.toState !== room.housekeeping) {
-        throw conflict('HOUSEKEEPING_CHANGED', `房间「${room.roomNo}」的房态在这之后又变过（现在是「${HOUSEKEEPING_LABELS[room.housekeeping]}」），不能撤回；请刷新后再看`);
-      }
-      const target = last.fromState;
-      let maintenanceNote: string | null = null;
-      if (target === 'maintenance') {
-        const [busy] = await tx<{ stayNo: string }[]>`SELECT stay_no FROM room_stays WHERE room_id = ${roomId} AND status = 'open'`;
-        if (busy) throw conflict('ROOM_IN_USE', `房间「${room.roomNo}」有人住（${busy.stayNo}），不能撤回成维修`);
-        // 恢复维修：用上一次设为维修时写的原因（升级前设的没有记录，写「撤回，恢复维修」）
-        const [m] = await tx<{ note: string }[]>`
-          SELECT note FROM room_housekeeping_events
-          WHERE room_id = ${roomId} AND to_state = 'maintenance' AND id < ${last.id} ORDER BY id DESC LIMIT 1`;
-        maintenanceNote = m && m.note.trim().length >= 2 ? m.note.trim() : '撤回，恢复维修';
-      }
-      await tx`UPDATE rooms SET housekeeping = ${target}, maintenance_note = ${maintenanceNote}, updated_at = now() WHERE id = ${roomId}`;
-      const note = input.note || '撤回上一次修改';
-      await insertHousekeepingEvent(tx, { roomId, from: room.housekeeping, to: target, note, source: 'revert', revertsId: Number(last.id), staffId: ctx.actor.id, at });
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'room_housekeeping',
-        targetType: 'room',
-        targetId: roomId,
-        detail: { room: room.roomNo, from: room.housekeeping, to: target, revert: true, revertsId: Number(last.id), note },
-        ip: ctx.ip,
-        businessDate: await businessDate(tx, deps, at),
-      });
+  // 两个终端同时撤回同一条：唯一索引兜底
+  await withTx(deps.sql, async (tx) => {
+    const [room] = await tx<{ roomNo: string; housekeeping: Housekeeping }[]>`
+      SELECT room_no, housekeeping FROM rooms WHERE id = ${roomId} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    if (!room) throw notFound('房间不存在，请刷新后重试');
+    const [last] = await tx<{ id: number; fromState: Housekeeping; toState: Housekeeping; source: HousekeepingSource }[]>`
+      SELECT id, from_state, to_state, source FROM room_housekeeping_events WHERE room_id = ${roomId} ORDER BY id DESC LIMIT 1`;
+    if (!last || Number(last.id) !== input.eventId || last.source !== 'manual' || last.toState !== room.housekeeping) {
+      throw conflict('HOUSEKEEPING_CHANGED', `房间「${room.roomNo}」的房态在这之后又变过（现在是「${HOUSEKEEPING_LABELS[room.housekeeping]}」），不能撤回；请刷新后再看`);
+    }
+    const target = last.fromState;
+    let maintenanceNote: string | null = null;
+    if (target === 'maintenance') {
+      const [busy] = await tx<{ stayNo: string }[]>`SELECT stay_no FROM room_stays WHERE room_id = ${roomId} AND status = 'open'`;
+      if (busy) throw conflict('ROOM_IN_USE', `房间「${room.roomNo}」有人住（${busy.stayNo}），不能撤回成维修`);
+      // 恢复维修：用上一次设为维修时写的原因（升级前设的没有记录，写「撤回，恢复维修」）
+      const [m] = await tx<{ note: string }[]>`
+        SELECT note FROM room_housekeeping_events
+        WHERE room_id = ${roomId} AND to_state = 'maintenance' AND id < ${last.id} ORDER BY id DESC LIMIT 1`;
+      maintenanceNote = m && m.note.trim().length >= 2 ? m.note.trim() : '撤回，恢复维修';
+    }
+    await tx`UPDATE rooms SET housekeeping = ${target}, maintenance_note = ${maintenanceNote}, updated_at = now() WHERE id = ${roomId}`;
+    const note = input.note || '撤回上一次修改';
+    await insertHousekeepingEvent(tx, { roomId, from: room.housekeeping, to: target, note, source: 'revert', revertsId: Number(last.id), staffId: ctx.actor.id, at });
+    await auditOp(tx, ctx, {
+      action: 'room_housekeeping',
+      targetType: 'room',
+      targetId: roomId,
+      detail: { room: room.roomNo, from: room.housekeeping, to: target, revert: true, revertsId: Number(last.id), note },
+      businessDate: await businessDate(tx, deps, at),
     });
-  } catch (error) {
-    // 两个终端同时撤回同一条：唯一索引兜底
-    if (isUniqueViolation(error, 'room_housekeeping_events_revert_uq')) throw conflict('HOUSEKEEPING_CHANGED', '这次修改已经撤回过了，请刷新后再看');
-    throw error;
-  }
+  }).catch(takenAs('room_housekeeping_events_revert_uq', () => conflict('HOUSEKEEPING_CHANGED', '这次修改已经撤回过了，请刷新后再看')));
 }
 
 // ───────────────────────── 房间详情（B07） ─────────────────────────
@@ -204,6 +198,9 @@ export async function roomTimeline(deps: Deps, roomId: number, raw: unknown): Pr
   const entries: RoomTimelineEntry[] = [];
   const segments: Segment[] = [];
   const guestText = (s: StayRow) => [s.memberName ?? s.guestLabel, `手牌 ${s.tagCode}`, `${s.guests} 人`].filter(Boolean).join(' · ');
+  /** 入住单自己的一条：入住、换进、换出、退房（撤销） */
+  const stayEntry = (s: StayRow, key: string, at: string, title: string, detail: string, staffName: string, status: string | null = null) =>
+    entries.push({ key, kind: 'stay', at, title, detail, ref: s.stayNo, amount: null, status, staffName });
   for (const s of stays) {
     const own = moves.filter((m) => Number(m.stayId) === Number(s.id));
     // 按换房记录还原这张入住单住过的房间与时间段
@@ -214,59 +211,17 @@ export async function roomTimeline(deps: Deps, roomId: number, raw: unknown): Pr
       if (current === roomId) segments.push({ stay: s, start: since, end: Date.parse(m.createdAt), last: false });
       current = Number(m.toRoomId);
       since = Date.parse(m.createdAt);
-      if (Number(m.toRoomId) === roomId && inRange(m.createdAt)) {
-        entries.push({
-          key: `move-in-${m.id}`,
-          kind: 'stay',
-          at: m.createdAt,
-          title: `换进（从 ${m.fromNo}）`,
-          detail: `${guestText(s)} · ${m.reason}`,
-          ref: s.stayNo,
-          amount: null,
-          status: null,
-          staffName: m.staffName,
-        });
-      }
-      if (Number(m.fromRoomId) === roomId && inRange(m.createdAt)) {
-        entries.push({
-          key: `move-out-${m.id}`,
-          kind: 'stay',
-          at: m.createdAt,
-          title: `换出（到 ${m.toNo}）`,
-          detail: `${guestText(s)} · ${m.reason}`,
-          ref: s.stayNo,
-          amount: null,
-          status: null,
-          staffName: m.staffName,
-        });
-      }
+      if (!inRange(m.createdAt)) continue;
+      const moved = `${guestText(s)} · ${m.reason}`;
+      if (Number(m.toRoomId) === roomId) stayEntry(s, `move-in-${m.id}`, m.createdAt, `换进（从 ${m.fromNo}）`, moved, m.staffName);
+      if (Number(m.fromRoomId) === roomId) stayEntry(s, `move-out-${m.id}`, m.createdAt, `换出（到 ${m.toNo}）`, moved, m.staffName);
     }
     if (current === roomId) segments.push({ stay: s, start: since, end: s.closedAt ? Date.parse(s.closedAt) : Number.POSITIVE_INFINITY, last: true });
     if (firstRoom === roomId && inRange(s.checkedInAt)) {
-      entries.push({
-        key: `checkin-${s.id}`,
-        kind: 'stay',
-        at: s.checkedInAt,
-        title: '入住',
-        detail: guestText(s),
-        ref: s.stayNo,
-        amount: null,
-        status: s.status === 'cancelled' ? '已撤销' : null,
-        staffName: s.checkedInByName,
-      });
+      stayEntry(s, `checkin-${s.id}`, s.checkedInAt, '入住', guestText(s), s.checkedInByName, s.status === 'cancelled' ? '已撤销' : null);
     }
     if (current === roomId && s.closedAt && s.status !== 'open' && inRange(s.closedAt)) {
-      entries.push({
-        key: `close-${s.id}`,
-        kind: 'stay',
-        at: s.closedAt,
-        title: STAY_CLOSE_TEXT[s.status],
-        detail: [guestText(s), s.closeReason].filter(Boolean).join(' · '),
-        ref: s.stayNo,
-        amount: null,
-        status: null,
-        staffName: s.closedByName ?? '',
-      });
+      stayEntry(s, `close-${s.id}`, s.closedAt, STAY_CLOSE_TEXT[s.status], [guestText(s), s.closeReason].filter(Boolean).join(' · '), s.closedByName ?? '');
     }
   }
   /** 这一刻这张入住单住在这间房里吗（时间段内） */

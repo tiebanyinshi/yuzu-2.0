@@ -106,6 +106,10 @@ export interface FlowRequestFact {
   summary: string;
   /** 还没有有效采购单、也没终止的行数 */
   unorderedLines: number;
+  /** 超过免审批天数、由总经办批的（docs/DEPT_ASSETS.md 第 7 节） */
+  overLimit?: boolean;
+  /** 要给的都从总仓发、不用买：held 留好了等库管发，issued 都发了；还有要买的为空 */
+  fromStock?: 'held' | 'issued' | null;
   /** 每一行都终止了、一点没拿到（docs/DEPT_ITEMS.md 第 4 节）；旧的取数没有时按没有 */
   allStopped?: boolean;
   /** 核库（8.1.10）：待核库、待部门确认替代时「需求审核」写这个；没有的按不用核库 */
@@ -380,9 +384,9 @@ export function buildPurchaseFlow(f: FlowFacts): PurchaseFlow {
       drafts.push({
         key: 'review',
         title: '需求审核',
-        role: '采购审核',
+        role: waiting.overLimit ? '总经办' : '采购审核',
         state: 'current',
-        text: waiting.lockedToday ? '截单后提交，明天起可审核' : '待审核',
+        text: waiting.overLimit ? '要的比较多，等总经办批' : waiting.lockedToday ? '截单后提交，明天起可审核' : '待审核',
         since: waiting.submittedAt,
         link: reqLink(waiting),
       });
@@ -529,12 +533,14 @@ export function buildPurchaseFlow(f: FlowFacts): PurchaseFlow {
   const orderTitle = variant === 'B' ? '下单中标方' : '采购下单';
   if (pos.length === 0) {
     const start = !approvalShown && reqs.length > 0 && upstream;
+    // 总仓的货够：留好了等库管发，或者已经都发了，不用采购
+    const stock = start && f.anchor.kind === 'request' ? (one?.fromStock ?? null) : null;
     drafts.push({
       key: 'order',
       title: orderTitle,
-      role: '采购',
-      state: start ? 'current' : 'pending',
-      text: start ? '已通过，待转采购单' : approvalShown ? '待审批后' : '待审核通过后',
+      role: stock ? '库管' : '采购',
+      state: stock === 'issued' ? 'done' : start ? 'current' : 'pending',
+      text: stock === 'held' ? '总仓已留好，等库管发货' : stock === 'issued' ? '从总仓发了，不用采购' : start ? '已通过，待转采购单' : approvalShown ? '待审批后' : '待审核通过后',
       since: start ? reviewedAt : null,
       link: start && one ? reqLink(one) : null,
     });

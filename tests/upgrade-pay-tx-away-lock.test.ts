@@ -6,15 +6,14 @@
 
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql } from './helpers';
 
 const UP = '956_pay_tx_away_lock.sql';
 const VALIDATE = '957_pay_tx_away_lock_validate.sql';
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
-let sql: Sql;
+const sql = upgradeSql();
 
 /** 两条约束与两列注释此刻的样子 */
 const shape = async () => {
@@ -28,13 +27,6 @@ const shape = async () => {
   return { cons, notes };
 };
 const rollback = async (file: string) => sql.unsafe(await readFile(new URL(file.replace('.sql', '.down.sql'), ROLLBACK), 'utf8'));
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
 
 describe('迁移 956、957 · 外出收预付扫码收', () => {
   it('只追加、校验得过；回滚换回原样；再升级照样能跑；有被外出用掉的扫码时回滚中止', async () => {

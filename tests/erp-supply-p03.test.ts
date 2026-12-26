@@ -15,7 +15,7 @@ import { shiftDate } from '../src/shared/labels';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { docRequestHashes, parseDocRequest } from '../src/server/modules/inventory/docs';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, ok } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -25,13 +25,6 @@ let requester: string;
 let supplierId: number;
 let deptId: number;
 let deptWarehouseId: number;
-const q = (n: number) => Math.round(n * 1000);
-
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 200): Promise<T> {
-  const r = await res;
-  expect(r.status, JSON.stringify(r.body)).toBe(status);
-  return r.body as T;
-}
 
 async function material(code: string, location = '') {
   const m = await ok<{ id: number }>(

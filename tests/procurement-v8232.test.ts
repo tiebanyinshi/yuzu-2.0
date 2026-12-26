@@ -19,7 +19,7 @@ import type { PurchaseRequest } from '../src/shared/requests';
 import { todayIn } from '../src/server/lib/dates';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, ok } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -28,13 +28,6 @@ let buyer: string;
 let req: string;
 let deptId: number;
 let supplierId: number;
-const q = (n: number) => Math.round(n * 1000);
-
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 200): Promise<T> {
-  const r = await res;
-  expect(r.status, JSON.stringify(r.body)).toBe(status);
-  return r.body as T;
-}
 
 async function material(code: string, name: string, inventoryUnit: string, purchaseUnit: string, factor: number, opening = 0) {
   const m = await ok<{ id: number }>(api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', { code, name, inventoryUnit, purchaseUnit, purchaseFactorMilli: q(factor) }), 201);

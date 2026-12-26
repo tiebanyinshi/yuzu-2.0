@@ -2,78 +2,39 @@
 // 选门店的《电子设备统计表》→ 预览（逐行看：登记几台、编号是什么、已登记的、跳过的与原因；每个部门登记到哪个区域可以改）→ 导入。
 // 带操作编号、走「结果待确认」（业务类型同「登记设备」）：提交前记在本机，没收到结果的在设备页上方查回、按原内容重提或作废。
 
-import { useRef, useState } from 'react';
-import { CircleAlert, CircleCheck, FileSearch, FileUp } from 'lucide-react';
+import { useState } from 'react';
+import { CircleAlert, CircleCheck } from 'lucide-react';
 import { DEVICE_AREAS, DEVICE_KIND_LABELS } from '@shared/devices';
 import { MAX_DEVICE_SHEET_CREATE, type DeviceSheetFile, type DeviceSheetPreview, type DeviceSheetResult } from '@shared/device-sheet';
-import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
+import { api } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import type { LoadedTable } from '../../lib/import-file';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Notice, Select } from '../../components/ui';
+import { optionList } from './formParts';
+import { SheetFilePicker, SheetImportActions, useSheetImport } from './sheetImport';
 
 export function DeviceSheetImportDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const session = useSession();
   /** 上一次登记、导入结果待确认：先在设备页上方处理，再导新的 */
-  const pending = useErpPending(['device_create']);
+  const pending = useErpPending(['device_create', 'device_config']);
   const [allDevices, setAllDevices] = useState(true);
-  const [file, setFile] = useState<LoadedTable | null>(null);
   /** 预览与算它时用的区域：导入时原样带回（摘要按它算） */
-  const [preview, setPreview] = useState<{ result: DeviceSheetPreview; areas: Record<string, string> } | null>(null);
-  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [uncertain, setUncertain] = useState(false);
-  // 每换一次文件就加一：晚回来的读取、预览对不上现在选的文件，丢掉
-  const selection = useRef(0);
-  const reset = () => {
-    selection.current += 1;
-    setFile(null);
-    setPreview(null);
-    setBusy(null);
-    setError(null);
-    setUncertain(false);
-  };
+  const sheet = useSheetImport<{ result: DeviceSheetPreview; areas: Record<string, string> }>();
+  const { file, preview, setPreview, busy, error, setError, uncertain, reset } = sheet;
   useResetOnOpen(open, () => {
     reset();
     setAllDevices(true);
   });
   const body = (f: LoadedTable, areas: Record<string, string>): DeviceSheetFile => ({ fileName: f.fileName, csv: f.csv, xlsxBase64: f.xlsxBase64, areas, allDevices });
 
-  const choose = async (f: File | undefined) => {
-    reset();
-    if (!f) return;
-    const ticket = selection.current;
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      if (selection.current === ticket) setFile(loaded);
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      if (selection.current === ticket) setBusy(null);
-    }
-  };
-
-  const runPreview = async (areas: Record<string, string>) => {
-    if (!file) return;
-    const ticket = selection.current;
-    setBusy('preview');
-    setError(null);
-    setUncertain(false);
-    try {
-      const result = await api.post<DeviceSheetPreview>('/api/devices/sheet-import/preview', body(file, areas), { timeoutMs: 60_000 });
-      if (selection.current === ticket) setPreview({ result, areas });
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      if (selection.current === ticket) setBusy(null);
-    }
-  };
+  const runPreview = (areas: Record<string, string>) =>
+    sheet.runPreview(async (f) => ({ result: await api.post<DeviceSheetPreview>('/api/devices/sheet-import/preview', body(f, areas), { timeoutMs: 60_000 }), areas }));
   /** 改了一个部门的区域：编号跟着变，重新预览 */
   const pickArea = (department: string, area: string) => {
     if (!preview) return;
@@ -97,12 +58,9 @@ export function DeviceSheetImportDialog({ open, onClose, onDone }: { open: boole
 
   const apply = async () => {
     if (!file || !preview || blocked) return;
-    setBusy('apply');
-    setError(null);
-    setUncertain(false);
     // 带操作编号：提交前记在本机、读回核对，记不下就不发；没收到结果的在设备页上方查回、原样重提或作废
     const clientKey = uuid();
-    try {
+    await sheet.runApply(async () => {
       const r = await sendErpOp<DeviceSheetResult>({
         key: clientKey,
         type: 'device_create',
@@ -119,15 +77,7 @@ export function DeviceSheetImportDialog({ open, onClose, onDone }: { open: boole
       });
       onDone();
       onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) setUncertain(true);
-      else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
-      // 拒绝（预览以后设备登记变了）或没收到结果：都要重新预览再导
-      setPreview(null);
-    } finally {
-      setBusy(null);
-    }
+    });
   };
 
   return (
@@ -138,20 +88,7 @@ export function DeviceSheetImportDialog({ open, onClose, onDone }: { open: boole
       description="选择 Excel 或 CSV，核对部门、台数和设备编号后再登记。"
       width="max-w-3xl"
       footer={
-        <>
-          <Button variant="ghost" className="min-h-11" onClick={onClose} disabled={busy === 'apply'}>
-            关闭
-          </Button>
-          <Button
-            className="min-h-11"
-            disabled={!file || busy === 'apply'}
-            loading={busy === 'preview'}
-            icon={<FileSearch className="size-4" />}
-            onClick={() => void runPreview(preview?.areas ?? {})}
-            data-testid="device-sheet-preview"
-          >
-            预览
-          </Button>
+        <SheetImportActions sheet={sheet} onClose={onClose} onPreview={() => void runPreview(preview?.areas ?? {})} previewTestId="device-sheet-preview">
           <Button
             variant="primary"
             className="min-h-11"
@@ -164,7 +101,7 @@ export function DeviceSheetImportDialog({ open, onClose, onDone }: { open: boole
           >
             {p && !blocked ? `登记 ${p.createCount} 台` : '导入'}
           </Button>
-        </>
+        </SheetImportActions>
       }
     >
       <div className="space-y-3" data-testid="device-sheet-import">
@@ -194,23 +131,7 @@ export function DeviceSheetImportDialog({ open, onClose, onDone }: { open: boole
           </p>
           <p className="text-ink-3">表头须有设备名称和台数（或型号）。多张表按工作表名归属，单张表优先看使用部门。一次最多登记 {MAX_DEVICE_SHEET_CREATE} 台。</p>
         </div>
-        <label className="flex min-h-11 min-w-0 cursor-pointer items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-2 text-[13.5px] hover:border-ink-3">
-          <FileUp className="size-5 shrink-0 text-ink-3" aria-hidden />
-          <span className="min-w-0 truncate font-semibold">{file ? `${file.fileName}（${file.encoding}）` : busy === 'read' ? '读取中…' : '选择 Excel（.xlsx）或 CSV 文件'}</span>
-          <input
-            type="file"
-            accept=".csv,.xlsx,text/csv"
-            className="sr-only"
-            aria-label="选择设备统计表"
-            disabled={busy === 'preview' || busy === 'apply'}
-            onChange={(e) => {
-              void choose(e.target.files?.[0]);
-              // 同一个文件改完再选一次也要读
-              e.target.value = '';
-            }}
-            data-testid="device-sheet-file"
-          />
-        </label>
+        <SheetFilePicker sheet={sheet} label="选择设备统计表" testId="device-sheet-file" />
 
         {uncertain && (
           <Notice tone="warning" title="导入结果待确认：已记在本机" data-testid="device-sheet-uncertain">
@@ -279,11 +200,7 @@ export function DeviceSheetImportDialog({ open, onClose, onDone }: { open: boole
                         data-testid={`device-sheet-area-${d.name}`}
                       >
                         {d.area === null && <option value="">请选择</option>}
-                        {DEVICE_AREAS.map((a) => (
-                          <option key={a.code} value={a.name}>
-                            {a.name}（{a.code}）
-                          </option>
-                        ))}
+                        {optionList(DEVICE_AREAS, (a) => [a.name, `${a.name}（${a.code}）`])}
                       </Select>
                     </label>
                   ))}

@@ -4,6 +4,7 @@
 
 import { useState } from 'react';
 import { COST_BOARD_LABELS, yuanText, type CostCard, type CostCardIssue } from '@shared/cost-cards';
+import { DishManageLink } from '../../components/DishManageLink';
 import { uuid } from '../../lib/utils';
 import { failText, unsettledText, useCc, useUnsettled, writeOp, type CcCtx } from './cc-context';
 import { CardPrint, CHANNEL_LABELS, deliver, DetailBox, downloadCsv, exportCardCsv, Ic, LinesTable, Modal, SendBlock, SendSuccess, useHost, yuan, type SendChannel } from './cc-kit';
@@ -128,6 +129,13 @@ export function CardDetailModal({ card }: { card: CostCard }) {
           打印 / 存为 PDF
         </button>
       </div>
+      {/* 成本卡没有对接菜品（品名是手填的），只能按品名去搜；别的板块不是菜，不写（docs/DISH_SKU_MATRIX.md 第 3.1 节） */}
+      {card.board === 'dining' ? (
+        <p className="foot-note">
+          成本卡不改菜品表：菜名、分类、售价在菜品表里。
+          <DishManageLink from="成本卡" q={card.name} className="ml-1" />
+        </p>
+      ) : null}
     </Modal>
   );
 }

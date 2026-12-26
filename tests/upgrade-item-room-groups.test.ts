@@ -4,19 +4,11 @@
 //   · 项目原有的列一样不改，只填新加的 room_group_id；
 //   · 本店有生效的全品类价目表时只按价目表「按摩及助浴价格」里的项目建（XF7）：不在价目表里的不建行，同名的照样归进去。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const LONG = '合成超长的项目分类名称一二三四五六七八九十';
 

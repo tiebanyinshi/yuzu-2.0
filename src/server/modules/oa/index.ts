@@ -19,7 +19,7 @@ export { registerOaAttendanceDailyRoutes, resettleStaffDays } from './attendance
 export { lockSetup } from './attendance-setup';
 export { lockStaffAttendance } from './schedule-overlap';
 export { registerOaLeaveRoutes } from './leave';
-export { bindAttachments, registerAttachmentRef, registerOaAttachmentRoutes } from './attachments';
+export { attachmentsOf, bindAttachments, registerAttachmentRef, registerOaAttachmentRoutes } from './attachments';
 export { registerOaApprovalRoutes } from './approvals';
 export { registerOaNotificationRoutes } from './notifications';
 export { registerOaAnnouncementRoutes } from './announcements';

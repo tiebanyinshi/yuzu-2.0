@@ -52,22 +52,24 @@ import type { AppConfig } from '../config';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { toCsv } from '../lib/csv';
+import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { AppError, badRequest, conflict, forbidden, notFound, unauthorized, unprocessable } from '../lib/errors';
 import { sharedKeyMatcher } from '../lib/http-kit';
-import { assertNotFenced, fenceKey, lockOpKey } from '../lib/fences';
+import { fenceKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { likeContains } from '../lib/like';
 import { decodedPath } from '../lib/paths';
 import { todayIn } from '../lib/dates';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { allowedStores } from './stores';
-import { erpOpAbandoned, lookupErpOp } from './erp-ops';
+import { lookupErpOp } from './erp-ops';
 import { enabledErpModules, erpModuleDisabled } from './erp';
 import { loadExpenseRules } from './expenses';
 import { docDateSchema, logApproval, requestLineStoppedSql } from './inventory/common';
 import { loadPurchaseRules } from './inventory/purchase-rules';
 import { checkMallPetty, deptDailyQuota } from './govflow/index';
-import { enterStockCheck } from './request-stock';
+import { applyRoute, decideRoute } from './request-route';
 import { seesRequestPricesNow } from './requester-prices';
 import { fixItemsOf, saveVersion, terminationOf, versionsOf } from './mall-fix';
 import { canConfirmPlan, canSeeDealPrices, CustomSpecInput, requestQuotes, sourcingOwner, terminationAbility } from './mall-pilot';
@@ -250,36 +252,25 @@ export async function createMallRequest(
   reorderOf?: number,
 ): Promise<MallCreateResult> {
   const input = parse(MallCreateInput, raw);
-  const requestHash = requestHashOverride ?? hashRequest({ ...input, clientKey: undefined });
-  const findExisting = async (db: Db) => {
-    const [row] = await db<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.opType !== 'purchase_request' || row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一笔内容不同的申请');
-    return Number(row.refId);
-  };
-  let requestId: number;
-  let replayed = false;
-  try {
-    const r = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const existing = await findExisting(tx);
-      if (existing) return { id: existing, replayed: true };
-      await assertNotFenced(tx, input.clientKey, 'purchase_request', erpOpAbandoned);
-      const [dup] = await tx<{ docNo: string }[]>`SELECT doc_no FROM purchase_requests WHERE external_no = ${input.externalNo}`;
-      if (dup) throw conflict('EXTERNAL_NO_EXISTS', `商城申请单号 ${input.externalNo} 已经建过需求单 ${dup.docNo}`, { docNo: dup.docNo });
-      const today = todayIn(deps.config.timezone);
-      await checkRefs(tx, input, today, actor);
-      if (beforeWrite) await beforeWrite(tx);
-      const deptId = await resolveDepartment(tx, actor, input.departmentId);
-      const lines = await withPurposes(tx, input.lines);
-      await validateLines(tx, lines, { mall: true });
-      const petty = input.paymentIntent === 'dept_petty' ? await checkMallPetty(tx, actor, deptId, input.storeId, input.entityId, today, lines) : null;
-      const docNo = await nextDocNo(tx, 'purchase_request', 'XQ', today);
-      const approvableOn = await approvableOnFor(tx, deps.config.timezone);
-      // 全部需求单都要部门主管确认（店主 2026-11-24）：商城来的不看金额门槛
-      const confirm = await deptConfirmFor(tx, deptId, actor, lines, true);
-      const [row] = await tx<{ id: number }[]>`
+  const op = { key: input.clientKey, type: 'purchase_request', requestHash: requestHashOverride ?? hashRequest({ ...input, clientKey: undefined }) } as const;
+  const find = (db: Db) => findOp(db, op, { mismatch: '这个操作编号已用于另一笔内容不同的申请' });
+  const { id: requestId, replayed } = await submitOnce(deps.sql, { ...op, find, unique: ['idempotency_keys_pkey', 'purchase_requests_client_key_key'] }, async (tx) => {
+    const [dup] = await tx<{ docNo: string }[]>`SELECT doc_no FROM purchase_requests WHERE external_no = ${input.externalNo}`;
+    if (dup) throw conflict('EXTERNAL_NO_EXISTS', `商城申请单号 ${input.externalNo} 已经建过需求单 ${dup.docNo}`, { docNo: dup.docNo });
+    const today = todayIn(deps.config.timezone);
+    await checkRefs(tx, input, today, actor);
+    if (beforeWrite) await beforeWrite(tx);
+    const deptId = await resolveDepartment(tx, actor, input.departmentId);
+    const lines = await withPurposes(tx, input.lines);
+    await validateLines(tx, lines, { mall: true });
+    const petty = input.paymentIntent === 'dept_petty' ? await checkMallPetty(tx, actor, deptId, input.storeId, input.entityId, today, lines) : null;
+    const docNo = await nextDocNo(tx, 'purchase_request', 'XQ', today);
+    const approvableOn = await approvableOnFor(tx, deps.config.timezone);
+    // 全部需求单都要部门主管确认（店主 2026-11-24）：商城来的不看金额门槛
+    // 常规物资不用审批（店主 2026-12-25 DA7，改掉这一半）；部门备用金付款的照旧审
+    const route = await decideRoute(tx, deps.config.timezone, { departmentId: deptId, actor, lines, note: input.note, allowed: input.paymentIntent !== 'dept_petty' });
+    const confirm = route.route === 'standard' ? await deptConfirmFor(tx, deptId, actor, lines, true) : { state: 'none' as const, headId: null };
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO purchase_requests (doc_no, department_id, requester_id, need_by, note, status, client_key, priority, approvable_on,
                                        dept_confirm, dept_head_id, dept_confirmed_by, dept_confirmed_at,
                                        source, external_no, contact_name, store_id, entity_id, budget_project, delivery_address, payment_intent, reorder_of,petty_day,petty_buyer_dept)
@@ -288,34 +279,25 @@ export async function createMallRequest(
                 'mall', ${input.externalNo}, ${input.contactName}, ${input.storeId}, ${petty?.entityId ?? input.entityId}, ${input.budgetProject}, ${input.deliveryAddress}, ${input.paymentIntent},
                 ${reorderOf ?? null},${petty?.day ?? null},${petty?.buyer ?? null})
         RETURNING id`;
-      await writeLines(tx, row!.id, lines);
-      await saveVersion(tx, row!.id, 'submit', actor.id);
-      await enterStockCheck(tx, row!.id);
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'purchase_request', ${requestHash}, ${row!.id}, ${actor.id})`;
-      await logApproval(tx, 'purchase_request', row!.id, 'create', actor.id);
-      await logApproval(tx, 'purchase_request', row!.id, 'submit', actor.id);
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'purchase_request',
-        targetType: 'purchase_request',
-        targetId: row!.id,
-        detail: { docNo, lines: input.lines.length, source: 'mall', externalNo: input.externalNo, ...(reorderOf ? { reorderOf } : {}) },
-        ip,
-      });
-      return { id: row!.id, replayed: false };
+    await writeLines(tx, row!.id, lines);
+    await saveVersion(tx, row!.id, 'submit', actor.id);
+    await saveErpOp(tx, { ...op, staffId: actor.id }, row!.id);
+    await logApproval(tx, 'purchase_request', row!.id, 'create', actor.id);
+    await logApproval(tx, 'purchase_request', row!.id, 'submit', actor.id);
+    await applyRoute(tx, deps.config.timezone, Number(row!.id), actor, route);
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'purchase_request',
+      targetType: 'purchase_request',
+      targetId: row!.id,
+      detail: { docNo, lines: input.lines.length, source: 'mall', externalNo: input.externalNo, ...(reorderOf ? { reorderOf } : {}) },
+      ip,
     });
-    requestId = r.id;
-    replayed = r.replayed;
-  } catch (error) {
-    if (isUniqueViolation(error, 'idempotency_keys_pkey') || isUniqueViolation(error, 'purchase_requests_client_key_key')) {
-      const existing = await findExisting(deps.sql);
-      if (!existing) throw error;
-      requestId = existing;
-      replayed = true;
-    } else if (isUniqueViolation(error, 'purchase_requests_external_no_uq')) {
-      throw conflict('EXTERNAL_NO_EXISTS', `商城申请单号 ${input.externalNo} 已经建过需求单`);
-    } else throw error;
-  }
+    return row!.id;
+  }).catch((error) => {
+    if (isUniqueViolation(error, 'purchase_requests_external_no_uq')) throw conflict('EXTERNAL_NO_EXISTS', `商城申请单号 ${input.externalNo} 已经建过需求单`);
+    throw error;
+  });
   return { request: await mallRequest(deps, actor, requestId), replayed };
 }
 
@@ -553,6 +535,7 @@ export async function mallRequest(deps: Deps, actor: Actor, requestId: number): 
       customSpec: l.mall?.customSpec ?? null,
       stock: l.stock,
       centralStock: l.centralStock,
+      hold: l.hold,
       progress: {
         state: l.progress.state,
         poNo: l.progress.po?.docNo ?? null,
@@ -688,10 +671,6 @@ const PagedQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
-function escapeLike(s: string): string {
-  return s.replace(/[\\_%]/g, '\\$&');
-}
-
 function groupSqlPreFilter(db: Db, group: MallRequestGroup | undefined) {
   if (!group) return db``;
   if (group === 'ended')
@@ -713,7 +692,7 @@ async function queryPagedMall(
   const tz = deps.config.timezone;
   const me = await myContext(db, actor);
   const scope = (me.canReview || me.canStock) && !opts.mineOnly ? undefined : { staffId: actor.id, departmentId: me.departmentId };
-  const pattern = q.q ? `%${escapeLike(q.q)}%` : null;
+  const pattern = q.q ? likeContains(q.q) : null;
   const allowedDisplay = q.group ? new Set(MALL_GROUP_STATUSES[q.group]) : null;
   const chunkSize = opts.chunkSize ?? Math.min(200, Math.max(q.limit + 1, 50));
   const maxRounds = opts.maxRounds ?? 40;

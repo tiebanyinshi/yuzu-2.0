@@ -13,7 +13,7 @@ import { parseYuan } from './money';
 import { DEFAULT_FREE_MINUTES, ROOM_PRICE_MODE_LABELS, ROOM_PRICE_MODES, roomPricePlanProblem, type RoomPriceMode, type RoomPricePlanFull, type RoomPriceTier } from './room-price-plan';
 import { DEPARTMENT_NAMES, type RoomDepartment } from './room-center-rules';
 import { parseDepartment } from './room-price-sheet';
-import { compressRooms, expandRoomList } from './room-types';
+import { compressRooms, expandRoomList, importHeadKey } from './room-types';
 import { SPACE_CODE_RE } from './spaces';
 import { SKU_CODE_RE } from './product-library';
 
@@ -67,13 +67,7 @@ const ALIASES: Record<string, RoomPriceTableColumn> = {
   编码: 'SKU编码',
 };
 
-export const roomPriceTableHeaderKey = (h: string): string => {
-  const t = h
-    .normalize('NFKC')
-    .replace(/[\s*＊]/g, '')
-    .toUpperCase();
-  return ALIASES[t] ?? t;
-};
+export const roomPriceTableHeaderKey = (h: string): string => ALIASES[importHeadKey(h)] ?? importHeadKey(h);
 
 /** 是店里这张《房间价格表》的表头：有「房间类型」「房间名称」「房号」（给 readSheet 的 findHeader 用） */
 export function isRoomPriceTableHeader(cells: readonly string[]): boolean {

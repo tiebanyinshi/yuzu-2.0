@@ -7,6 +7,7 @@ import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { buildDailyRecon } from '../src/server/ops/recon';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -22,13 +23,7 @@ const tech = (techNo: string, extra: Record<string, unknown> = {}) =>
   api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo, name: `技师${techNo}`, gender: 'female', grade: 'professional', ...extra });
 const techId = async (techNo: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/admin/technicians')).body.technicians.find((t: { techNo: string }) => t.techNo === techNo).id as number;
 const setRules = (rules: Record<string, unknown>, cookie = ctx.owner) => api(ctx.app, cookie, 'PUT', '/api/admin/technicians/rules', rules);
-const enter = async () => {
-  tagNo += 1;
-  const code = `T${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('T', ++tagNo), { zone: 'female' })).id;
 const post = (visitId: number, lines: Record<string, unknown>[], expectedTotal: number, key = randomUUID()) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: key, lines, expectedTotal });
 const report = (cookie = ctx.owner) => api(ctx.app, cookie, 'GET', `/api/reports/technicians?from=${today}&to=${today}`);
@@ -208,8 +203,7 @@ test('挂账选技师', async ({ step }) => {
     // 不需要技师的项目不能带技师
     expect((await post(v, [{ itemId: scrub, quantity: 1, technicianId: wang, callType: 'designated' }], 6800)).body.error.code).toBe('TECHNICIAN_NOT_NEEDED');
     // 没有这一档价格：项目只有标准、专业两档时，优选技师做不了
-    const two = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '推拿', category: '足疗', prices: { standard: 15800, professional: 18800 }, technicianRequired: true });
-    const tuina = two.body.items.find((i: { name: string }) => i.name === '推拿').id;
+    const tuina = await addItem(ctx, { name: '推拿', category: '足疗', prices: { standard: 15800, professional: 18800 }, technicianRequired: true });
     const noTier = await post(v, [{ itemId: tuina, quantity: 1, technicianId: wang, callType: 'designated' }], 18800);
     expect(noTier.body.error).toMatchObject({ code: 'TECHNICIAN_UNAVAILABLE', message: '12 号 小王：这个项目没有资深档价格，请换一位技师' });
     // 停用的技师不能再选。8.1.37：手上还有派了没上的钟不能停用（不然停用了还占着排位）——先取消派钟再停用

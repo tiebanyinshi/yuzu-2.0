@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus } from 'lucide-react';
 import { BED_NO_RE, bedLabel, lobbyRowName, normalizeBedNo, type HallBedSaved, type HallZonesAdmin } from '@shared/room-center';
 import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp } from '../../lib/erpPending';
+import { sendErpOp } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -133,8 +133,7 @@ function BedNoDialog({ bed, onClose, onSaved }: { bed: HallZonesAdmin['beds'][nu
       if (e instanceof UncertainError) {
         toast({ tone: 'info', title: '加床位结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，确认前不要再加一次。' });
         onClose();
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
+      } else setError(errorMessage(e));
     } finally {
       setBusy(false);
     }

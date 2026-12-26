@@ -5,6 +5,7 @@ import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import type { Member, NativeMemberSummary, NativeResourceOption, Appointment, Balance } from './types';
 import { useLivePoll } from '../../lib/livePoll';
+import { Options } from '../../components/ui';
 
 export const memberGrade = (m: Member) => m.nativeMember?.gradeLabel || (m.nativeMemberId ? '系统档阶暂不可用' : '待关联系统会员');
 export const resourceLabel = (a: Appointment) => a.nativeResource?.label || a.resource || a.resourceGroup || '';
@@ -220,11 +221,7 @@ export function ResourceFields({ options, appointment }: { options: NativeResour
           }}
         >
           <option value="arrival">到店接待</option>
-          {categories.map(([k, label]) => (
-            <option value={k} key={k}>
-              {label}
-            </option>
-          ))}
+          <Options of={categories} value={([k]) => k} label={([, label]) => label} />
           <option value="other">其他需求</option>
           {appointment?.service && !appointment.resourceKey && !appointment.resourceCategory && <option value="legacy">原记录：{appointment.service}</option>}
         </select>
@@ -253,11 +250,7 @@ export function ResourceFields({ options, appointment }: { options: NativeResour
               }}
             >
               <option value="">选择系统区域或房型</option>
-              {groups.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
+              <Options of={groups} />
             </select>
           </label>
           <label className="field field-wide">

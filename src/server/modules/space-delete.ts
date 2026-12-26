@@ -12,11 +12,11 @@ import { z } from 'zod';
 import type { RoomCategoriesAdmin } from '@shared/room-center';
 import type { SpaceLedger } from '@shared/spaces';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { roomCategoriesAdmin } from './room-center';
 import { busySpaceIds } from './room-types';
@@ -77,12 +77,10 @@ export async function deleteSpaces(deps: Deps, raw: unknown, ctx: OpContext): Pr
       UPDATE spaces SET deleted_at = ${ctx.at ?? new Date()}, deleted_by = ${ctx.actor.id}, version = version + 1, updated_at = now()
       WHERE id IN ${tx(todoIds)}`;
     const codes = todo.map((r) => r.code);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'space_saved',
       targetType: 'space',
       detail: { summary: `删除 ${codes.length} 个停用的空间（${some(codes)}）`, change: 'delete', codes },
-      ip: ctx.ip,
     });
   });
   return spaceLedger(deps.sql);
@@ -92,8 +90,7 @@ export async function deleteRoomCategories(deps: Deps, raw: unknown, ctx: OpCont
   const input = parse(CategoriesInput, raw);
   const want = new Map(input.categories.map((c) => [c.id, c.version]));
   const ids = [...want.keys()].sort((a, b) => a - b);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockCategories(tx);
     const rows = await tx<{ id: number; name: string; active: boolean; deleted: boolean; version: number }[]>`
       SELECT id, name, active, deleted_at IS NOT NULL AS deleted, version FROM room_categories
@@ -112,12 +109,10 @@ export async function deleteRoomCategories(deps: Deps, raw: unknown, ctx: OpCont
       UPDATE room_categories SET deleted_at = ${at}, deleted_by = ${ctx.actor.id}, version = version + 1, updated_by = ${ctx.actor.id}, updated_at = ${at}
       WHERE id IN ${tx(todo.map((r) => Number(r.id)))}`;
     const names = todo.map((r) => r.name);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_category',
       targetType: 'room_category',
       detail: { change: 'delete', summary: `删除 ${names.length} 个停用的房型（${some(names)}）`, names },
-      ip: ctx.ip,
     });
   });
   return roomCategoriesAdmin(deps.sql);

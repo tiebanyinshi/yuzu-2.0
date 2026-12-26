@@ -11,6 +11,7 @@ import { sweepPaying, sweepRefunds } from '../src/server/modules/pay-terminal';
 import { createStaff } from '../src/server/modules/staff';
 import { startAllinpayFake, type AllinpayFake } from './allinpay-fake';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let fake: AllinpayFake;
@@ -20,17 +21,11 @@ let seq = 0;
 const code = (tail = '8888') => `1345${String(Date.now() + (seq += 1)).slice(-10)}${tail}`;
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `T${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('T', ++tagNo))).id;
 const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
 const scan = (amountCents: number, tail?: string, extra: Record<string, unknown> = {}) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/pay/terminal', { clientKey: randomUUID(), provider: 'wechat', purpose: 'checkout', authCode: code(tail), amountCents, ...extra });
-const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments, ...extra });
+const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[], extra: Record<string, unknown> = {}) => postCheckout(ctx, visitIds, expectedTotal, payments, extra);
 const txOf = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/pay/terminal/${id}`)).body;
 const status = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/status')).body;
 const paths = () => fake.calls.map((c) => c.path);

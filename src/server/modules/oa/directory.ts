@@ -17,12 +17,13 @@ import { parse } from '../../lib/validate';
 import { avatarUrls } from './avatars';
 import { employeeOnly } from './im';
 import { loadOrg, managesOrg } from './org';
+import { settingRow } from '../../lib/store-settings';
 
 const SETTING_KEY = 'oa_directory_phone';
 const SettingsInput = z.object({ phoneScope: z.enum(['managers', 'all', 'hr']) });
 
 async function phoneScopeOf(db: Db): Promise<DirectoryPhoneScope> {
-  const [row] = await db<{ value: unknown }[]>`SELECT value FROM settings WHERE key = ${SETTING_KEY}`;
+  const row = await settingRow<unknown>(db, SETTING_KEY);
   const v = row?.value;
   return v === 'managers' || v === 'all' || v === 'hr' ? v : DEFAULT_DIRECTORY_PHONE_SCOPE;
 }

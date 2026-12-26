@@ -11,6 +11,14 @@ import { BackfillInput } from './backfill';
 
 // ───────────────────────── 输入 ─────────────────────────
 
+/**
+ * 港元现金（8.2.30，docs/V8230_CASHIER.md 第 1 节）：客人实给的港元（港仙）与页面上看到的汇率；结账与团员结账离场（CX100）同一个格式，
+ * 够不够付、找多少由 checkout-payments.ts 的 hkdOf 算
+ */
+export const HkdTender = z.object({
+  tendered: z.number('港元金额要精确到港仙').int('港元金额要精确到港仙').positive('请填客人实给的港元').max(10_000_000, '港元金额过大'),
+  ratePpm: z.number('汇率不正确').int('汇率不正确').positive('汇率不正确'),
+});
 const CashPayment = z.object({
   method: z.enum(PAYMENT_METHODS),
   amount: positiveCents('收款金额'),
@@ -25,16 +33,8 @@ const CashPayment = z.object({
    * 抵扣行不是新收的钱，不要参考号、不受「扫码通道正常时不能手工登记」管。不带时不进入请求摘要
    */
   depositNo: z.string().trim().min(1).max(32).optional(),
-  /**
-   * 港元现金（8.2.30，docs/V8230_CASHIER.md 第 1 节）：只有「现金」能带。客人实给的港元（港仙）与页面上看到的汇率；
-   * 折成人民币不能少于这笔收款，多出来的找人民币。不带时不进入请求摘要
-   */
-  hkd: z
-    .object({
-      tendered: z.number('港元金额要精确到港仙').int('港元金额要精确到港仙').positive('请填客人实给的港元').max(10_000_000, '港元金额过大'),
-      ratePpm: z.number('汇率不正确').int('汇率不正确').positive('汇率不正确'),
-    })
-    .optional(),
+  /** 港元现金（8.2.30）：只有「现金」能带。折成人民币不能少于这笔收款，多出来的找人民币。不带时不进入请求摘要 */
+  hkd: HkdTender.optional(),
 });
 const WalletPayment = z.object({
   method: z.literal('wallet'),
@@ -47,6 +47,11 @@ const WalletPayment = z.object({
     .string()
     .regex(/^\d{6}$/, '消费密码是 6 位数字')
     .optional(),
+  /**
+   * CX103：团员结账离场时刷会员卡付的那一笔转到这张结账单（押金编号）——离场时已经扣过，这里不再动这张卡，不看余额、停用、密码与权限；
+   * 要整笔抵，会员与那笔预付对不上的拒绝。不带时不进入请求摘要
+   */
+  depositNo: z.string().trim().min(1).max(32).optional(),
 });
 const CouponPayment = z.object({
   method: z.literal('coupon'),
@@ -100,11 +105,16 @@ const CountCardPayment = z.object({
 /**
  * 挂账（8.0.7 A3，V11、V12）：挂到协议单位、写签单人；要岗位权限「挂账」。算营业额、不算实收；额度在协议单位的锁里核对
  */
-const OnAccountPayment = z.object({
+export const OnAccountPayment = z.object({
   method: z.literal('on_account'),
   accountId: z.number('请选择协议单位').int().positive('请选择协议单位'),
   signer: z.string('请写签单人').trim().min(1, '请写签单人').max(20, '签单人最多 20 个字'),
   amount: positiveCents('挂账金额'),
+  /**
+   * CX100：团员结账离场时挂的那一笔转到这张结账单（押金编号）——不是新挂的，不看这时的权限、单位与额度；要整笔抵，单位、签单人与那笔预付对不上的拒绝。
+   * 不带时不进入请求摘要
+   */
+  depositNo: z.string().trim().min(1).max(32).optional(),
 });
 /**
  * 公司承担（8.2.4，docs/V8224_DINING.md 第 5 节）：账挂到公司的内部账户（不进协议单位应收），选原因、值班经理及以上当场授权
@@ -132,7 +142,12 @@ export const CheckoutInput = z.object({
     .default([]),
   /** 员工确认时看到的应收合计（含门票）；与服务端此刻计算的不一致时拒绝 */
   expectedTotal: cents('应收合计'),
-  payments: z.array(Payment).max(10, '收款最多 10 笔').default([]),
+  /** 新收的最多 10 笔；押着的押金、预付一笔抵扣一行，团员先付了走的团一起结时可以有几十行，另算（11 位以上先走的团原来结不了账，#976） */
+  payments: z
+    .array(Payment)
+    .max(130, '收款和押金、预付抵扣一次最多 130 笔')
+    .refine((list) => list.filter((p) => !('depositNo' in p && p.depositNo)).length <= 10, '收款最多 10 笔')
+    .default([]),
   /** 收银台改版 CX52：页面看到的多扫金额（收款里扫码到账的比要收的多出来的），与服务端算的一致才结，多出的原路退回。平时不带（不进请求摘要） */
   scanRefund: z.number().int().positive().optional(),
   /** 防并发 BK5：还有没处理的扫码 / POS 钱、值班经理当场授权放行时带授权编号。不带时不进请求摘要 */

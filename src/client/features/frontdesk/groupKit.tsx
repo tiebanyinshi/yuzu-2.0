@@ -29,14 +29,13 @@ import {
   type GroupSignature,
 } from '@shared/group-reception';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useCan } from '../../lib/session';
-import type { LocalOp } from '../../lib/localOps';
 import { formatTime, uuid } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
-import { useToast } from '../../components/Toast';
-import { Button, Field, Input, MoneyInput, Notice, Segmented, Select, Textarea } from '../../components/ui';
-import { groupOpLabel, useGroupOp, useGroupOps } from './groupOps';
+import { Dialog, DialogActions } from '../../components/Overlay';
+import { Button, Field, Input, MoneyInput, Notice, Options, Segmented, Select, Textarea } from '../../components/ui';
+import { groupOpLabel, useGroupOp, useGroupOps, useResendGroupOp } from './groupOps';
 
 export const groupKeys = {
   bookings: (date: string, q: string, all: boolean) => ['group-bookings', date, q, all] as const,
@@ -50,25 +49,10 @@ export function usePackages(all = false) {
 
 /** 没收到结果的新建预订、导入、签字（本人的）：只能原样重提，生效过的返回原来那一笔，不会多建一张。说明按请求内容生成（groupOps.ts） */
 export function GroupOpsPanel({ className }: { className?: string }) {
-  const send = useGroupOp();
   const ops = useGroupOps();
-  const toast = useToast();
   const qc = useQueryClient();
-  const [busy, setBusy] = useState<string | null>(null);
+  const { busy, resend } = useResendGroupOp(() => qc.invalidateQueries({ queryKey: ['group-bookings'] }));
   if (!ops.length) return null;
-  const resend = async (op: LocalOp) => {
-    const label = groupOpLabel(op) ?? '这一笔';
-    setBusy(op.key);
-    try {
-      await send(op);
-      toast({ tone: 'success', title: `已确认：${label}` });
-    } catch (e) {
-      toast({ tone: 'error', title: `${label}：没确认`, body: errorMessage(e) });
-    } finally {
-      setBusy(null);
-      await qc.invalidateQueries({ queryKey: ['group-bookings'] });
-    }
-  };
   return (
     <Notice tone="warning" title={`有 ${ops.length} 笔团队接待的操作没收到结果`} className={className} data-testid="group-pending-ops">
       <p>网络断了或超时，不知道生效没有：点「原样重提」核对，生效过的会返回原来那一笔，不会多建一张；确认以前别另外新建同一个团。</p>
@@ -187,15 +171,12 @@ export function SignatureView({ sig }: { sig: GroupSignature }) {
 export function SignDialog({ booking, open, onClose, onDone }: { booking: GroupBookingSummary; open: boolean; onClose: () => void; onDone: (b: GroupBookingDetail) => void }) {
   const [name, setName] = useState(booking.leaderName);
   const [path, setPath] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, error: err, submit: run } = useSubmit();
   const key = useMemo(() => (open ? uuid() : ''), [open]);
   const send = useGroupOp();
   const pendingOp = useGroupOps().find((op) => op.key === key);
-  const submit = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
+  const submit = () =>
+    run(async () => {
       onDone(
         await send<GroupBookingDetail>(
           pendingOp ?? {
@@ -207,12 +188,7 @@ export function SignDialog({ booking, open, onClose, onDone }: { booking: GroupB
           },
         ),
       );
-    } catch (e) {
-      setErr(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open={open}
@@ -220,12 +196,9 @@ export function SignDialog({ booking, open, onClose, onDone }: { booking: GroupB
       title="负责人签字确认"
       width="max-w-xl"
       footer={
-        <>
-          <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} disabled={!pendingOp && (!path || !name.trim())} onClick={() => void submit()} data-testid="group-sign-submit">
-            {pendingOp ? '按原内容重新提交' : '确认签字'}
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" loading={busy} disabled={!pendingOp && (!path || !name.trim())} onClick={() => void submit()} data-testid="group-sign-submit">
+          {pendingOp ? '按原内容重新提交' : '确认签字'}
+        </DialogActions>
       }
     >
       <div className="grid gap-3">
@@ -342,8 +315,7 @@ export function BookingDialog({
   // 改每人成交价、设保底人数与附加优惠要「团队预订」权限（TD2）：发卡台没有的照套餐优惠价，不显示这几项
   const manage = useCan()('group.manage');
   const [d, setD] = useState<BookingDraft>(() => draftOf(editing, date));
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, error: err, setError: setErr, submit: run } = useSubmit();
   const key = useMemo(() => (open ? uuid() : ''), [open]);
   const send = useGroupOp();
   // 新建没收到结果：内容锁住，只能按原内容重新提交（改预订是设成这些值，重提结果一样，不记）
@@ -373,8 +345,6 @@ export function BookingDialog({
   const extrasError = extraLines.length > MAX_GROUP_EXTRAS ? `最多 ${MAX_GROUP_EXTRAS} 条` : extraLines.some((x) => x.length > MAX_GROUP_EXTRA_LEN) ? `每条最多 ${MAX_GROUP_EXTRA_LEN} 个字` : null;
   const ok = d.teamName.trim() && d.leaderName.trim() && Number.isInteger(count) && count >= 1 && count <= MAX_GROUP_SIZE && (!manage || (!terms.dealError && !terms.minError && !extrasError));
   const submit = async () => {
-    setBusy(true);
-    setErr(null);
     const pkg = pkgs.data?.find((x) => x.id === d.packageId) ?? null;
     const common = {
       businessDate: d.businessDate,
@@ -388,7 +358,7 @@ export function BookingDialog({
       // 没「团队预订」权限的不带这几项，服务端照套餐优惠价（TD2）
       ...(manage ? { dealPriceCents: quota ? terms.dealCents : null, minCount: quota ? terms.minCount : null, extras: extraLines } : {}),
     };
-    try {
+    await run(async () => {
       // 换了套餐：票种、主手牌付哪些都照新套餐（不选套餐的回到默认票种、全部挂主），同新建（Codex 审查 c9f0843）
       const samePkg = !!editing && editing.packageId === d.packageId;
       const saved = editing
@@ -407,11 +377,7 @@ export function BookingDialog({
             },
           );
       onSaved(saved);
-    } catch (e) {
-      setErr(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const set = <K extends keyof BookingDraft>(k: K, v: BookingDraft[K]) => setD((x) => ({ ...x, [k]: v }));
   return (
@@ -421,12 +387,9 @@ export function BookingDialog({
       title={editing ? `改预订 ${editing.bookingNo}` : mode === 'walkin' ? '现场新建团队' : '新建团队预订'}
       description={mode === 'walkin' && !editing ? '今天现场来的团队：建好就能按它分批发牌' : undefined}
       footer={
-        <>
-          <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} disabled={!pendingOp && !ok} onClick={() => void submit()} data-testid="group-booking-save">
-            {pendingOp ? '按原内容重新提交' : '保存'}
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" loading={busy} disabled={!pendingOp && !ok} onClick={() => void submit()} data-testid="group-booking-save">
+          {pendingOp ? '按原内容重新提交' : '保存'}
+        </DialogActions>
       }
     >
       {pendingOp && <PendingLockNotice className="mb-3" />}
@@ -464,11 +427,7 @@ export function BookingDialog({
         >
           <Select value={d.packageId ?? ''} disabled={locked} onChange={(e) => pick(e.target.value ? Number(e.target.value) : null)} data-testid="group-booking-package">
             <option value="">不选套餐</option>
-            {pkgs.data?.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.code} · {p.name}
-              </option>
-            ))}
+            <Options of={pkgs.data} label={(p) => `${p.code} · ${p.name}`} />
           </Select>
         </Field>
         {manage && quota && (
@@ -536,8 +495,7 @@ export function BookingDialog({
 export function CountDialog({ booking, open, onClose, onDone }: { booking: GroupBookingSummary; open: boolean; onClose: () => void; onDone: (b: GroupBookingDetail) => void }) {
   const [count, setCount] = useState(String(booking.expectedCount));
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const { busy, error: err, setError: setErr, submit: run } = useSubmit();
   useEffect(() => {
     if (open) {
       setCount(String(booking.expectedCount));
@@ -546,17 +504,10 @@ export function CountDialog({ booking, open, onClose, onDone }: { booking: Group
     }
   }, [open, booking.expectedCount]);
   const n = Number(count);
-  const submit = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
+  const submit = () =>
+    run(async () => {
       onDone(await api.post<GroupBookingDetail>(`/api/group-bookings/${booking.id}/count`, { expectedCount: n, reason: reason.trim() }));
-    } catch (e) {
-      setErr(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open={open}

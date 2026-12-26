@@ -8,7 +8,8 @@ import { Minus, Plus, Search, Signature, UserRound, X } from 'lucide-react';
 import { formatStoreCouponCode } from '@shared/coupons';
 import { MAX_GIFT_QUANTITY, type GiftIssueResult, type GiftMemberOption } from '@shared/gifts';
 import { NO_PHONE_LABEL } from '@shared/labels';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
@@ -16,7 +17,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { QtyInput } from '../../components/QtyInput';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, Notice, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Field, Input, Notice, Options, Select, Skeleton, Textarea } from '../../components/ui';
 import { useGiftAuthorizers, useGiftRules, useGiftTypes } from './queries';
 
 export function GiftIssueDialog({
@@ -47,8 +48,7 @@ export function GiftIssueDialog({
   const [authorizedBy, setAuthorizedBy] = useState<number | ''>('');
   const [channel, setChannel] = useState('');
   const [reason, setReason] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit: run } = useSubmit();
   const [uncertain, setUncertain] = useState(false);
 
   useEffect(() => {
@@ -71,34 +71,31 @@ export function GiftIssueDialog({
   const locked = uncertain || saving;
 
   const submit = async () => {
-    setError(null);
     if (!member) return setError('请先找到并选中会员');
     if (!picked) return setError('请选择签赠券类型');
     if (!authorizedBy) return setError('请选择授权人');
     if (!channel) return setError('请选择发放渠道');
     if (reason.trim().length < 2) return setError('请写事由（至少 2 个字）');
-    setSaving(true);
-    try {
-      const authorizer = authorizers.data?.find((a) => a.id === authorizedBy)?.name ?? '';
-      const result = await sendErpOp<GiftIssueResult>({
-        key: clientKey,
-        type: 'gift_issue',
-        url: '/api/gifts/issues',
-        body: { clientKey, memberId: member.id, templateId: picked.id, quantity, authorizedBy, channel, reason: reason.trim() },
-        summary: `签赠 · ${member.name} · ${picked.name} × ${quantity} · 授权 ${authorizer}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: `已发给 ${member.name}`, body: `${picked.name} × ${quantity}：${result.coupons.map((c) => formatStoreCouponCode(c.code)).join('、')}` });
-      await onDone();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
+    await run(
+      async () => {
+        const authorizer = authorizers.data?.find((a) => a.id === authorizedBy)?.name ?? '';
+        const result = await sendErpOp<GiftIssueResult>({
+          key: clientKey,
+          type: 'gift_issue',
+          url: '/api/gifts/issues',
+          body: { clientKey, memberId: member.id, templateId: picked.id, quantity, authorizedBy, channel, reason: reason.trim() },
+          summary: `签赠 · ${member.name} · ${picked.name} × ${quantity} · 授权 ${authorizer}`,
+          staffName: session.staff.displayName,
+        });
+        toast({ tone: 'success', title: `已发给 ${member.name}`, body: `${picked.name} × ${quantity}：${result.coupons.map((c) => formatStoreCouponCode(c.code)).join('、')}` });
+        await onDone();
+        onClose();
+      },
+      () => {
         setUncertain(true);
         setError('没收到结果，不知道发没发出去。不要改内容，再点一次「发放」——发过了不会再发一次。也可以先关掉：这一笔在台账上方的「结果待确认」里，能查回、按原内容重新提交或确认作废。');
-      } else setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+      },
+    );
   };
 
   const loading = rules.isPending || types.isPending || authorizers.isPending;
@@ -204,11 +201,7 @@ export function GiftIssueDialog({
             <Field label="签赠券类型" htmlFor="gift-type">
               <Select id="gift-type" value={templateId} disabled={locked} onChange={(e) => setTemplateId(e.target.value ? Number(e.target.value) : '')} data-testid="gift-type">
                 <option value="">{active.length ? '请选择' : '知识库里还没有在用的签赠券类型'}</option>
-                {active.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}（{t.giftSegment} · {t.summary}）
-                  </option>
-                ))}
+                <Options of={active} label={(t) => `${t.name}（${t.giftSegment} · ${t.summary}）`} />
               </Select>
             </Field>
             {picked && (
@@ -256,20 +249,12 @@ export function GiftIssueDialog({
               <Field label="授权人" htmlFor="gift-authorizer">
                 <Select id="gift-authorizer" value={authorizedBy} disabled={locked} onChange={(e) => setAuthorizedBy(e.target.value ? Number(e.target.value) : '')} data-testid="gift-authorizer">
                   <option value="">请选择</option>
-                  {(authorizers.data ?? []).map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
+                  <Options of={authorizers.data} />
                 </Select>
               </Field>
               <Field label="发放渠道" htmlFor="gift-channel">
                 <Select id="gift-channel" value={channel} disabled={locked} onChange={(e) => setChannel(e.target.value)} data-testid="gift-channel">
-                  {(rules.data?.channels ?? []).map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
+                  <Options of={rules.data?.channels} />
                 </Select>
               </Field>
             </div>

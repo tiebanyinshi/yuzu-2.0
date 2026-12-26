@@ -15,6 +15,7 @@ import { ChevronDown, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { useSlidingIndicator } from '../lib/motion';
 import { useSession } from '../lib/session';
 import { cn } from '../lib/utils';
+import { readLocalJson, writeLocal } from '../lib/localValue';
 import { FrontlineNav } from '../features/frontline/FrontlineNav';
 import { ICON_ONLY_PAGES } from '../features/frontline/frontlinePaths';
 import { LogoMark } from './Brand';
@@ -39,23 +40,16 @@ const HOVER = '(hover: hover) and (pointer: fine)';
 // 名单由前端线的地址登记推导（新旧都算，换页时跟着走，frontlinePaths.ts）
 
 function loadPrefs(): NavPrefs {
-  try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(PREFS_KEY) ?? '{}');
-    return value && typeof value === 'object' ? (value as NavPrefs) : {};
-  } catch {
-    return {};
-  }
+  const value = readLocalJson(PREFS_KEY);
+  return value && typeof value === 'object' ? (value as NavPrefs) : {};
 }
 
 function useNavPrefs(): [NavPrefs, (next: NavPrefs) => void] {
   const [prefs, setPrefs] = useState<NavPrefs>(loadPrefs);
   const save = (next: NavPrefs) => {
     setPrefs(next);
-    try {
-      window.localStorage.setItem(PREFS_KEY, JSON.stringify(next));
-    } catch {
-      // 存不了（无痕窗口、被禁用）：这一次照样换，刷新后回到默认
-    }
+    // 存不了（无痕窗口、被禁用）：这一次照样换，刷新后回到默认
+    writeLocal(PREFS_KEY, JSON.stringify(next));
   };
   return [prefs, save];
 }

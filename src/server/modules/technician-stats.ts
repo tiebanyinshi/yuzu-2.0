@@ -10,9 +10,9 @@ import { ISO_DATE } from '@shared/business-date';
 import { MAX_CALL_STAT_DAYS, MONTH_PATTERN, monthSegments, type CallStats, type PeriodKind, type PeriodStats, type PeriodTechRow, type TargetView, type TechTarget } from '@shared/technician-stats';
 import { readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { badRequest } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { cents, parse } from '../lib/validate';
 import { currentStoreId, storeIn } from '../lib/store-context';
 import { businessDate } from './frontdesk';
@@ -186,13 +186,11 @@ export function registerTechnicianStatsRoutes(app: FastifyInstance, deps: Deps) 
           INSERT INTO technician_targets (month, technician_id, group_id, amount_cents, clocks, updated_by, updated_at)
           VALUES (${first}, ${t.technicianId}, ${t.groupId}, ${t.amount}, ${t.clocks}, ${req.actor.id}, ${at})`;
       }
-      await writeAudit(tx, {
-        staffId: req.actor.id,
+      await auditOp(tx, req, {
         action: 'technician_targets_saved',
         targetType: 'technician_targets',
         targetId: input.month,
         detail: { month: input.month, before, after: input.targets, summary: `设 ${input.month} 的技师业绩任务：${input.targets.length} 条` },
-        ip: req.ip,
       });
     });
     return targetView(sql, input.month, await businessDate(sql, deps, new Date()));

@@ -17,13 +17,12 @@ import type { DishesBoard } from '../src/shared/dishes';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 const station: Record<string, number> = {};
 let waterOnly: string;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const board = async () => (await api<DishesBoard>(ctx.app, ctx.owner, 'GET', '/api/dining/dishes')).body;
 const dishOf = async (name: string) => (await board()).dishes.find((d) => d.name === name);
 const zoneId = async (name: string) => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body.zones.find((z) => z.name === name)!.id;
@@ -386,6 +385,56 @@ test('菜品 SKU 表：审查补的（Codex #589）', async ({ step }) => {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/sheet/rollback', { clientKey: randomUUID(), uploadId: latest.id, digest: p.body.digest });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect((await dishOf('回锅肉'))!.prices).toEqual([{ tier: 'standard', price: 4800 }]);
+  });
+  await step('没定价的菜怎么导出（SM47）：没有价格行的写菜品管理里显示的那个价，不写 0；还没定价的草稿写先记的 0.01，「说明」页点名；原样传回都不变', async () => {
+    const make = async (name: string) => {
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', {
+        clientKey: randomUUID(),
+        name,
+        category: '餐饮',
+        slot: 'restaurant:餐饮',
+        stationId: station['热菜档'],
+        prices: { standard: 3800 },
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return r.body.dish.id as number;
+    };
+    // 老库里直接写进来的菜：只有默认价，没有价格行；菜品管理、点单、收银都按默认价算
+    const bare = await make('老库卤味');
+    await ctx.sql`DELETE FROM service_item_prices WHERE item_id = ${bare}`;
+    // 导入成的草稿：没写价，先记 1 分（shared/dishes.ts 的 DISH_DRAFT_PRICE），又已经在售
+    const draft = await make('待定价草稿菜');
+    await ctx.sql`UPDATE service_item_prices SET price = 1 WHERE item_id = ${draft}`;
+    await ctx.sql`UPDATE service_items SET price = 1 WHERE id = ${draft}`;
+    const drafts = async () => (await ctx.sql<{ value: Record<string, string[]> }[]>`SELECT value FROM settings WHERE key = 'dish_drafts'`)[0]?.value ?? {};
+    const was = await drafts();
+    await ctx.sql`INSERT INTO settings (key, value) VALUES ('dish_drafts', ${ctx.sql.json({ ...was, [String(draft)]: ['价格'] })}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    try {
+      expect((await dishOf('老库卤味'))!.price).toBe(3800);
+      const { header, rows, notes } = await exported();
+      const priceOf = (name: string) => rows.map((r) => asRecord(header, r)).find((r) => r['菜品名称'] === name)!['售价(元)'];
+      expect({ bare: priceOf('老库卤味'), draft: priceOf('待定价草稿菜') }).toEqual({ bare: '38', draft: '0.01' });
+      const lines = [...notes.rows.values()].map((cells) => [...cells.values()].map((c) => c.value).join(' '));
+      expect(lines.filter((l) => l.includes('还没定价'))).toEqual([expect.stringMatching(/待定价草稿菜 .*还没定价/)]);
+      const p = await preview(
+        sheetFile(
+          header,
+          rows.map((r) => asRecord(header, r)),
+        ),
+      );
+      expect(p.status, JSON.stringify(p.body)).toBe(200);
+      expect(p.body.issues).toEqual([]);
+      expect(p.body.changes.filter((c) => ['老库卤味', '待定价草稿菜'].includes(c.name))).toEqual([]);
+      expect((await drafts())[String(draft)]).toEqual(['价格']);
+    } finally {
+      // 后面按整张表核对的步骤不受这两道影响
+      await ctx.sql`UPDATE settings SET value = ${ctx.sql.json(was)} WHERE key = 'dish_drafts'`;
+      for (const name of ['老库卤味', '待定价草稿菜']) {
+        const d = (await dishOf(name))!;
+        const off = await api(ctx.app, ctx.owner, 'POST', `/api/dining/dishes/${d.id}/active`, { clientKey: randomUUID(), active: false, rev: d.rev });
+        expect(off.status, JSON.stringify(off.body)).toBe(200);
+      }
+    }
   });
 });
 

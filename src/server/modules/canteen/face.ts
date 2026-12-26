@@ -23,7 +23,7 @@ import type { AppConfig } from '../../config';
 import type { Db, Sql, Tx } from '../../db';
 import { AppError, conflict } from '../../lib/errors';
 import { lockOpKey } from '../../lib/fences';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { decryptFeature } from '../../face/crypto';
 import { modelDir } from '../../face/engine';
@@ -203,8 +203,7 @@ async function assertNotFaceFenced(tx: Tx, clientKey: string): Promise<void> {
  */
 export async function abandonFaceCheckin(sql: Sql, terminalId: number, params: unknown): Promise<CanteenFaceAbandon> {
   const { clientKey } = parse(z.object({ clientKey: z.uuid('操作编号不正确') }), params);
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     await lockOpKey(tx, clientKey);
     const [row] = await tx<{ terminalId: number | null }[]>`SELECT terminal_id FROM canteen_checkins WHERE client_key = ${clientKey}`;
     if (row) {

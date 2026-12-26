@@ -568,22 +568,14 @@ export function RoomArrangePage() {
   const active = picking ? rows.find((r) => r.id === picking.id) : undefined;
   const activeN = active ? rows.indexOf(active) + 1 : 0;
   const activeRoom = active ? roomOf(active) : null;
-  const activePicks =
-    active && picking?.what === 'room'
-      ? roomPicks(
-          env(),
-          itemOf(active),
-          rows.filter((x) => x.id !== active.id).map((x) => x.roomKey),
-        )
-      : [];
-  const activeOverridePicks =
-    canOverrideRoomFit && active && picking?.what === 'room'
-      ? overrideRoomPicks(
-          env(),
-          itemOf(active),
-          rows.filter((x) => x.id !== active.id).map((x) => x.roomKey),
-        )
-      : [];
+  /** 正在选房间的那一位能选的：别的几位已经选了的算占着 */
+  const picksFor = (pick: typeof roomPicks | typeof overrideRoomPicks) => {
+    if (!active || picking?.what !== 'room') return [];
+    const taken = rows.filter((x) => x.id !== active.id).map((x) => x.roomKey);
+    return pick(env(), itemOf(active), taken);
+  };
+  const activePicks = picksFor(roomPicks);
+  const activeOverridePicks = canOverrideRoomFit ? picksFor(overrideRoomPicks) : [];
   /** 填了手牌、项目或房间的几位（没填的空列、空卡不算） */
   const filled = rows.filter((r) => r.tag.trim() || r.itemId !== null || r.roomKey !== null).length;
   /**

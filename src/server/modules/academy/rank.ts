@@ -26,7 +26,7 @@ export async function rank(
            ${month ? db`WHERE (created_at AT TIME ZONE ${input.timeZone})::date >= ${monthStart}` : db``} GROUP BY staff_id`
       : db`SELECT staff_id, (sum(seconds) / 60)::int AS value FROM academy_study_days
            ${month ? db`WHERE day >= ${monthStart}` : db``} GROUP BY staff_id`;
-  const rows = await db<(Omit<AcademyRankRow, 'rank'> & { rank: number })[]>`
+  const rows = await db<AcademyRankRow[]>`
     WITH t AS (${totals}),
     ranked AS (
       SELECT s.id AS staff_id, s.display_name AS name, ${staffStoreName(db)} AS store_name, d.name AS department_name, t.value,
@@ -39,21 +39,12 @@ export async function rank(
     SELECT staff_id, name, store_name, department_name, value, rank FROM ranked
     WHERE rank <= ${input.limit ?? ACADEMY_RANK_LIMIT} OR staff_id = ${input.staffId}
     ORDER BY rank, sort_id`;
-  const toRow = (r: (typeof rows)[number]): AcademyRankRow => ({
-    rank: r.rank,
-    staffId: Number(r.staffId),
-    name: r.name,
-    storeName: r.storeName,
-    departmentName: r.departmentName,
-    value: r.value,
-  });
-  const all = rows.map(toRow);
   const limit = input.limit ?? ACADEMY_RANK_LIMIT;
   return {
     board: input.board,
     period: input.period,
     scope: input.scope,
-    rows: all.filter((r) => r.rank <= limit),
-    me: all.find((r) => r.staffId === input.staffId) ?? null,
+    rows: rows.filter((r) => r.rank <= limit),
+    me: rows.find((r) => r.staffId === input.staffId) ?? null,
   };
 }

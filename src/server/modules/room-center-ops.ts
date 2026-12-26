@@ -16,7 +16,6 @@
 import { z } from 'zod';
 import { PRICE_TIER_LABELS, PRICE_TIERS, type ClockKind } from '@shared/catalog';
 import { EXTEND_MODES, quoteExtension } from '@shared/clockroom';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import { OVERNIGHT_WAIVE_LABEL, overnightRefusal } from '@shared/room-overnight';
@@ -45,14 +44,14 @@ import { CALL_TYPE_LABELS, CALL_TYPES, TECH_TIER_LABELS } from '@shared/technici
 import type { UsageDetail } from '@shared/usages';
 import { isWormholeType, newRoomFeeApplies, type RoomCenterRules } from '@shared/room-center-rules';
 import type { Db, Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { parse, positiveCents } from '../lib/validate';
 import { loadClockroomRules, lockServiceSpace, setSessionSpaceTx } from './clockroom';
 import { extensionLine } from './clockroom-extend';
-import { assertRoomCallTypeAllowed, lockBookingsForRoomTx, prepareRoomBookingTx, type LockedRoomBooking } from './room-center-bookings';
+import { lockBookingsForRoomTx, prepareRoomBookingTx, type LockedRoomBooking } from './room-center-bookings';
 import { PostInput, postChargesTx } from './frontdesk/bills';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk/common';
 import {
@@ -76,8 +75,9 @@ import { roomOvernightOf, waiveRoomFeeLineTx } from './room-overnight';
 import { assertDesignatedIdle, assertNoBookingClash, conflictText, guestConflicts, remainingMinutes } from './room-center-conflicts';
 import { assertItemsFitRoom, claimRoomForItem, takeHeldRoom, type RoomFitOverrideRecord } from './room-waits';
 import { recordAwaitAssignCutInTx } from './vip-queue-state';
-import { refuseAsStatusOnly } from './room-center-cards';
+import { refuseAsStatusOnly, refuseOpening } from './room-center-cards';
 import { memberGradeBadges } from './membership';
+import { tagCodeInput, visitOfTag } from './room-tag-guest';
 import { plannedEndMs } from '@shared/clockroom';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -275,10 +275,7 @@ export async function recordBillLineSellerTx(tx: Tx, a: { billLineId: number; se
 export const RegisterInput = z
   .object({
     clientKey,
-    tagCode: z
-      .string('请填写手牌号')
-      .transform((v) => normalizeTagCode(v))
-      .pipe(z.string().min(1, '请填写手牌号').regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+    tagCode: tagCodeInput('请填写手牌号'),
     itemId: z.number('请选择项目').int().positive('请选择项目'),
     /** 档次（价格档）；价格跟技师等级时不带，按技师的等级定 */
     tier: z.enum(PRICE_TIERS, '档次不正确').optional(),
@@ -360,7 +357,7 @@ export async function registerRoom(deps: Deps, spaceId: number, raw: unknown, ct
     // 加锁顺序：若关联技师预约，在锁房态行（space_room_states）之前先锁 bookings 行，与 bookings 模块同向
     const lockedBookings = await lockBookingsForRoomTx(tx, [input.bookingId]);
     const opened = await openRooms(tx, today, [spaceId]);
-    const plan = await prepareRegister(tx, deps, { spaceId, input, opened, at, ctx });
+    const plan = await prepareRegister(tx, deps, { spaceId, input, opened, at, ctx }).catch((e) => refuseOpening(ctx.actor, roomOf(opened, spaceId).label)(e));
     if (input.awaitTech) {
       return registerAwaiting(tx, {
         input,
@@ -435,10 +432,7 @@ export async function prepareRegister(
   // 轰趴房已经开着（使用单占着），预约冲突是开单那时的事，这里不再按这一钟核对
   const perClock = picked?.durationMinutes ?? (await loadClockroomRules(tx)).defaultMinutes;
   if (!party) await assertNoBookingClash(tx, x, at, perClock * input.quantity, deps.config.timezone);
-  const [guest] = await tx<{ id: number; checkedInAt: string }[]>`
-    SELECT v.id, v.checked_in_at FROM visits v JOIN hand_tags t ON t.id = v.tag_id
-    WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
-  if (!guest) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人，请核对牌号；客人要先在发卡台接待、领手牌`);
+  const guest = await visitOfTag(tx, input.tagCode, '，请核对牌号；客人要先在发卡台接待、领手牌');
   const visitId = Number(guest.id);
   await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
   // 轰趴房这类开房计时房的人位只提醒不拦（店主 2026-12-15 FJ34），给房里的客人安排项目也不按核定人数拦
@@ -504,22 +498,18 @@ export async function finishRegister(
 ): Promise<number> {
   const { input, spaceId, x, rules, seller, visitId, startedAt, together, roomFitOverride } = plan;
   const { key, requestHash, at, today, ctx } = a;
-  const canDispatch = can(ctx.actor, 'technician.dispatch');
-  const booking =
-    input.bookingId !== undefined
-      ? await prepareRoomBookingTx(tx, {
-          bookingId: input.bookingId,
-          locked: a.lockedBookings ?? new Map(),
-          visitId,
-          tagCode: input.tagCode,
-          technicianId: input.technicianId,
-          callType: input.callType,
-          canDispatch,
-          actorId: ctx.actor.id,
-          at,
-          ip: ctx.ip,
-        })
-      : (assertRoomCallTypeAllowed({ callType: input.callType, technicianId: input.technicianId, booking: null, canDispatch }), null);
+  const booking = await prepareRoomBookingTx(tx, {
+    bookingId: input.bookingId,
+    locked: a.lockedBookings ?? new Map(),
+    visitId,
+    tagCode: input.tagCode,
+    technicianId: input.technicianId,
+    callType: input.callType,
+    canDispatch: can(ctx.actor, 'technician.dispatch'),
+    actorId: ctx.actor.id,
+    at,
+    ip: ctx.ip,
+  });
   const posted = await postChargesTx(
     tx,
     deps,
@@ -603,7 +593,7 @@ export async function finishRegister(
     ...registerFlags(vip, input.autoRoom),
   };
   await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
-  await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+  await auditOp(tx, ctx, { action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, businessDate: today });
   return visitId;
 }
 
@@ -664,7 +654,7 @@ export async function registerAwaiting(
     ...registerFlags(vip, input.autoRoom),
   };
   await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
-  await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+  await auditOp(tx, ctx, { action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, businessDate: today });
   return visitId;
 }
 
@@ -756,7 +746,7 @@ export async function assignTechnician(deps: Deps, spaceId: number, raw: unknown
       waitedMinutes: Math.max(0, Math.round((at.getTime() - new Date(guest.registration!.openedAt).getTime()) / 60_000)),
     };
     await logRoomEvent(tx, { spaceId, kind: 'assign', registrationId: reg.id, detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail: { ...detail, assign: true }, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_register', targetType: 'space', targetId: spaceId, detail: { ...detail, assign: true }, businessDate: today });
     return visitId;
   });
 }
@@ -824,7 +814,7 @@ export async function extendRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
     // 单双钟：项目标了钟型的按标的，没标的按时长与分界（与挂账同一个判断）
     const perClock = input.extendMode ? quoteExtension(rawPerClock, 100, input.extendMode, clockRules.singleClockMaxMinutes, added?.clockKind ?? null).minutes : rawPerClock;
     const addMinutes = perClock * line.quantity;
-    await assertNoBookingClash(tx, x, new Date(base), addMinutes, deps.config.timezone);
+    await assertNoBookingClash(tx, x, new Date(base), addMinutes, deps.config.timezone).catch(refuseOpening(ctx.actor, x.label));
     const posted = await postChargesTx(tx, deps, ext.visitId, parse(PostInput, { clientKey: key, lines: [line], expectedTotal: input.expectedTotal }), { key, requestHash, backfill: null }, ctx, {
       session: { extendId: input.sessionId },
     });
@@ -845,7 +835,7 @@ export async function extendRoom(deps: Deps, spaceId: number, raw: unknown, ctx:
       ...(input.overnight !== undefined ? { overnight: input.overnight } : {}),
     };
     await logRoomEvent(tx, { spaceId, kind: 'extend', registrationId: guest.registration ? Number(guest.registration.id) : null, detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_extend', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_extend', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return ext.visitId;
   });
 }
@@ -884,13 +874,11 @@ export async function setRoomOvernight(deps: Deps, spaceId: number, raw: unknown
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const summary = `${nightText(reg.overnight)} → ${nightText(input.overnight)}`;
     const eventId = await logRoomEvent(tx, { spaceId, kind: 'amend', detail: { tag: guest.visit.tagCode, summary, reason: '' }, staffId: ctx.actor.id, at });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_center_overnight',
       targetType: 'space',
       targetId: spaceId,
       detail: { room: x.label, tag: guest.visit.tagCode, registrationId: Number(guest.registration.id), before: reg.overnight, after: input.overnight },
-      ip: ctx.ip,
       businessDate: today,
     });
     return eventId;
@@ -1031,7 +1019,7 @@ export async function moveRoom(deps: Deps, spaceId: number, raw: unknown, ctx: O
     const detail = { from: from.label, to: to.label, tags: tagsOf(from.room.guests), sessions: moving.map((s) => s.sessionNo), ...(input.note ? { note: input.note } : {}) };
     const first = await logRoomEvent(tx, { spaceId, kind: 'move_out', detail, staffId: ctx.actor.id, at });
     await logRoomEvent(tx, { spaceId: input.toSpaceId, kind: 'move_in', detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_move', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_move', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return first;
   }).catch(refuseAsStatusOnly(ctx.actor, dest));
 }
@@ -1225,10 +1213,7 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
       const reg = guests.find((g) => g.visitId === fee.visitId)!;
       const charged = await chargeRoomEndFeeTx(tx, fee, {
         registrationId: reg.registrationId,
-        spaceId,
-        label: x.label,
-        businessType: x.room.space.businessType,
-        code: x.room.space.code,
+        x,
         billId: Number(v.billId),
         key,
         at,
@@ -1267,8 +1252,7 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
       };
       events.push(await logRoomEvent(tx, { spaceId, kind: 'checkout', registrationId: g.registrationId, detail, staffId: ctx.actor.id, at }));
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_center_checkout',
       targetType: 'space',
       targetId: spaceId,
@@ -1280,7 +1264,6 @@ export async function checkoutRoom(deps: Deps, spaceId: number, raw: unknown, ct
         ...(feeAmount > 0 ? { roomFee: feeAmount, roomMinutes: fee!.minutes } : {}),
         ...(waive ? { roomFeeWaived: true, massage: waive.massage, overnightStandard: waive.standard } : {}),
       },
-      ip: ctx.ip,
       businessDate: today,
     });
     return events[0]!;
@@ -1325,7 +1308,7 @@ export async function mergeRooms(deps: Deps, spaceId: number, raw: unknown, ctx:
     const detail = { room: me.label, into: main.label, tags: [...tagsOf(me.room.guests), ...tagsOf(main.room.guests)] };
     const first = await logRoomEvent(tx, { spaceId, kind: 'merge', detail, staffId: ctx.actor.id, at });
     await logRoomEvent(tx, { spaceId: input.withSpaceId, kind: 'merge', detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_merge', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_merge', targetType: 'space', targetId: spaceId, detail, businessDate: today });
     return first;
   });
 }
@@ -1347,7 +1330,7 @@ export async function unmergeRoom(deps: Deps, spaceId: number, raw: unknown, ctx
     const detail = { room: me.label, rooms: all.map((id) => opened.facts.get(id)?.space.code ?? '') };
     const events: number[] = [];
     for (const id of all) events.push(await logRoomEvent(tx, { spaceId: id, kind: 'unmerge', detail, staffId: ctx.actor.id, at }));
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_merge', targetType: 'space', targetId: spaceId, detail: { ...detail, unmerge: true }, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_merge', targetType: 'space', targetId: spaceId, detail: { ...detail, unmerge: true }, businessDate: today });
     return events[0]!;
   });
 }
@@ -1393,7 +1376,7 @@ export async function changeState(
     }
     await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
     const eventId = await logRoomEvent(tx, { spaceId, kind, detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_state', targetType: 'space', targetId: spaceId, detail: { change: kind, ...detail }, ip: ctx.ip, businessDate: today });
+    await auditOp(tx, ctx, { action: 'room_center_state', targetType: 'space', targetId: spaceId, detail: { change: kind, ...detail }, businessDate: today });
     return eventId;
   });
 }

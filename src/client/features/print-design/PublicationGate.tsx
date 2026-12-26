@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { uuid } from '../../lib/utils';
 import { useSession } from '../../lib/session';
 type Input = { version: number; storeId: number } & Record<string, unknown>;
@@ -33,7 +34,7 @@ export function PublicationGate({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const prefix = 'yuzu.publication.v1.' + store.id + '.' + staff.id + '.';
   const [message, say] = useState('');
-  const [busy, lock] = useState(false);
+  const { busy, submit } = useSubmit((e) => say(errorMessage(e)));
   const [pending, setPending] = useState(() => {
     try {
       return outstanding(prefix, store.id);
@@ -75,8 +76,7 @@ export function PublicationGate({ children }: { children: ReactNode }) {
   }
   async function resolve(op: Pending, action: 'check' | 'retry' | 'cancel') {
     if (action === 'cancel' && !window.confirm('确认作废尚未生效的请求？已经生效的修改将保留。')) return;
-    lock(true);
-    try {
+    await submit(async () => {
       if (action !== 'check') {
         try {
           await api.put(op.url, action === 'retry' ? op.body : { ...op.body, cancel: true });
@@ -95,11 +95,7 @@ export function PublicationGate({ children }: { children: ReactNode }) {
       client.removeQueries({ queryKey: ['print-design', store.id] });
       client.removeQueries({ queryKey: ['print-drink', store.id] });
       refresh();
-    } catch (e) {
-      say(errorMessage(e));
-    } finally {
-      lock(false);
-    }
+    });
   }
   if (pending === 'unavailable') return <p>无法读取本机待确认记录，请检查浏览器存储后重新打开。</p>;
   if (pending)

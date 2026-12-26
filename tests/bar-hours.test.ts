@@ -13,6 +13,7 @@ import type { DiningAdmin, DiningMenu } from '../src/shared/dining';
 import type { DishesBoard } from '../src/shared/dishes';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let lead: string;
@@ -29,13 +30,7 @@ const laterWindow = () => supplyWindow(120, 240);
 
 const create = (body: Record<string, unknown>) => api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', { clientKey: randomUUID(), ...body });
 const menu = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/menu')).body as DiningMenu;
-const enter = async () => {
-  tagNo += 1;
-  const code = `B${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('B', ++tagNo))).id;
 const order = (visitId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines, expectedTotal });
 const rules = (body: Record<string, unknown>, as = ctx.owner) => api<DiningAdmin>(ctx.app, as, 'PUT', '/api/admin/dining/rules', body);

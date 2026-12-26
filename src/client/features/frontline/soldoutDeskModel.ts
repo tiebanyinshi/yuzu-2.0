@@ -2,6 +2,7 @@
  * 前端线第三波第 1 组 · 新沽清（docs/FRONTLINE_SOLDOUT.md）的纯逻辑：输入框里敲的字怎么认、表里的先后、份数的叫法、
  * 全店恢复那一句怎么写、这台机器记住的出品口。页面在 SoldoutDeskPage.tsx。
  */
+import { readPref, savePref } from './devicePref';
 import { slotKey, slotLabel, type DiningOutlet, type DiningOutletDef, type DishLimitChange, type MenuDish } from '@shared/dining';
 import { toHalfWidth } from '@shared/halfwidth';
 import { matchesQuery, normalizeQuery, pinyinInitials } from '@shared/pinyin-initials';
@@ -105,21 +106,10 @@ export function restoreSummary(list: readonly MenuDish[], outlets: readonly Dini
   };
 }
 
-// ── 这台机器记住的出品口（需求方 2026-12-01 第 1 条）：读写都包 try/catch，存不了就每次从「全部」开始 ──
+// ── 这台机器记住的出品口（需求方 2026-12-01 第 1 条）：存不了就每次从「全部」开始 ──
 const OUTLET_KEY = 'yuzu.frontline.soldout.outlet';
 export function loadOutlet(): DiningOutlet | null {
-  try {
-    const v = localStorage.getItem(OUTLET_KEY);
-    return v === 'restaurant' || v === 'water' || v === 'fruit' ? v : null;
-  } catch {
-    return null;
-  }
+  const v = readPref(OUTLET_KEY);
+  return v === 'restaurant' || v === 'water' || v === 'fruit' ? v : null;
 }
-export function saveOutlet(v: DiningOutlet | null) {
-  try {
-    if (v) localStorage.setItem(OUTLET_KEY, v);
-    else localStorage.removeItem(OUTLET_KEY);
-  } catch {
-    /* 存不了：这台机器下次还是从「全部」开始 */
-  }
-}
+export const saveOutlet = (v: DiningOutlet | null) => savePref(OUTLET_KEY, v);

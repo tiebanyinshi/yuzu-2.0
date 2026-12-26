@@ -4,8 +4,8 @@ import type { CustomerMeta, CustomerStaff } from '@shared/customer';
 import type { ErpOpType } from '@shared/erp';
 import { businessDayStart } from '@shared/business-date';
 import { centsToInput, parseYuan } from '@shared/money';
-import { Dialog } from '../../components/Overlay';
-import { Button, Field, Input, MoneyInput, Notice, Select, Textarea } from '../../components/ui';
+import { Dialog, DialogActions } from '../../components/Overlay';
+import { Field, Input, MoneyInput, Notice, Options, Select, Textarea } from '../../components/ui';
 import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
@@ -171,14 +171,9 @@ export function CustomerFormDialog({ form, meta, managers, onClose, onSaved }: {
       description="只补充客户服务与经营责任记录；不新建收款、不修改会员钱包。"
       width="max-w-2xl"
       footer={
-        <>
-          <Button variant="secondary" disabled={busy} onClick={close}>
-            关闭
-          </Button>
-          <Button variant="primary" form={formId.current} type="submit" disabled={locked || !canSubmit}>
-            {busy ? '正在保存…' : '确认保存'}
-          </Button>
-        </>
+        <DialogActions onCancel={close} cancelText="关闭" cancelVariant="secondary" cancelDisabled={busy} form={formId.current} type="submit" disabled={locked || !canSubmit}>
+          {busy ? '正在保存…' : '确认保存'}
+        </DialogActions>
       }
     >
       <form id={formId.current} className="customer-form" onSubmit={(event) => void submit(event)}>
@@ -238,11 +233,7 @@ export function CustomerFormDialog({ form, meta, managers, onClose, onSaved }: {
               {!eligibleManagers.some((manager) => String(manager.id) === managerId) && managerId && (
                 <option value={managerId}>{Number(managerId) === session.staff.id ? session.staff.displayName : '原记录员工'}</option>
               )}
-              {eligibleManagers.map((manager) => (
-                <option key={manager.id} value={manager.id}>
-                  {manager.name}
-                </option>
-              ))}
+              <Options of={eligibleManagers} />
             </Select>
           </Field>
         )}

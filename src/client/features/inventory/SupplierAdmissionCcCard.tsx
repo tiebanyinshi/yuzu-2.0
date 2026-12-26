@@ -10,13 +10,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RotateCw, X } from 'lucide-react';
 import type { ApprovalPerson } from '@shared/oa-approval';
 import { ADMISSION_CC_MAX, type SupplierAdmissionCc } from '@shared/supply';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { StaffPicker } from '../../components/StaffPicker';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, IconButton, Notice, PendingBadge, Skeleton } from '../../components/ui';
+import { useRun } from './useRun';
 
 const CC_KEY = ['inv', 'supplier-admission-cc'] as const;
 const CC_URL = '/api/inventory/supplier-admission-cc';
@@ -71,8 +72,7 @@ export function SupplierAdmissionCcCard() {
   const people = useQuery({ queryKey: ['oa', 'approval-people'], queryFn: () => api.get<ApprovalPerson[]>('/api/oa/approval/people'), enabled: editable });
   // 改过还没保存的名单；null = 没改过，照服务端的显示
   const [draft, setDraft] = useState<CcPerson[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
 
   const data = cc.data;
   if (!data) {
@@ -96,21 +96,14 @@ export function SupplierAdmissionCcCard() {
     setError(null);
     setDraft(list.filter((x) => x.id !== id));
   };
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       // 离职、停用的收不到，保存时去掉
       const next = await api.put<SupplierAdmissionCc>(CC_URL, { staffIds: list.filter((p) => p.active).map((p) => p.id) });
       qc.setQueryData(CC_KEY, next);
       setDraft(null);
       toast({ tone: 'success', title: '准入抄送人已保存', body: next.staff.length ? next.staff.map((p) => p.name).join('、') : '现在不抄送给任何人' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Card className="space-y-4 p-5" data-testid="admission-cc-card">

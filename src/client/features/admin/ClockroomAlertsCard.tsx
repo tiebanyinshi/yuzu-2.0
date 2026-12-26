@@ -18,6 +18,8 @@ import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Input, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { OnOffSwitch, RuleRow } from './formParts';
+import { useSaving } from './useSaving';
 
 const alertsKey = ['clockroom', 'alert-settings'] as const;
 
@@ -27,8 +29,7 @@ export function ClockroomAlertsCard() {
   const toast = useToast();
   const q = useQuery({ queryKey: alertsKey, queryFn: () => api.get<ClockroomAlerts>('/api/clockroom/alert-settings') });
   const [draft, setDraft] = useState<ClockroomAlerts | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving();
   if (q.data && !draft) setDraft(q.data);
   if (!draft || !q.data) return q.error ? <Notice tone="error" title={errorMessage(q.error)} /> : <Skeleton className="h-56" />;
   const editable = can('settings.manage');
@@ -39,21 +40,14 @@ export function ClockroomAlertsCard() {
     return Math.min(max, Math.max(min, Number.parseInt(v || '0', 10) || 0));
   };
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = await api.put<ClockroomAlerts>('/api/admin/technicians/clockroom-alerts', draft);
       qc.setQueryData(alertsKey, next);
       setDraft(next);
       await qc.invalidateQueries({ queryKey: ['clockroom'] });
       toast({ tone: 'success', title: '钟房提醒已保存', body: '之后派的单按新时限算；已经在倒计时的照派单时的时限。' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const num = (k: ClockroomAlertNumberKey, unit: string, label: string) => (
     <span className="inline-flex items-center gap-1.5">
@@ -71,15 +65,18 @@ export function ClockroomAlertsCard() {
   );
 
   const row = (label: string, hint: string, control: React.ReactNode) => (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
-      <div className="min-w-[200px] flex-1">
-        <p className="flex items-center gap-2 text-[14px] font-bold">
-          {label} <PendingBadge title="技师板块方案的默认做法（JF3–JF5），待店主确认" />
-        </p>
-        <p className="text-[12.5px] text-ink-3">{hint}</p>
-      </div>
+    <RuleRow
+      label={label}
+      hint={hint}
+      badge={
+        <>
+          {' '}
+          <PendingBadge title="技师板块方案的默认做法（JF3–JF5），待店主确认" />
+        </>
+      }
+    >
       {control}
-    </div>
+    </RuleRow>
   );
 
   return (
@@ -127,15 +124,14 @@ export function ClockroomAlertsCard() {
           '候钟室与钟房念哪几类。',
           <div className="flex flex-wrap gap-2">
             {CLOCKROOM_ANNOUNCE_KEYS.map((k) => (
-              <Segmented
+              <OnOffSwitch
                 key={k}
                 ariaLabel={`播报${CLOCKROOM_ANNOUNCE_LABELS[k]}`}
-                value={draft.announce[k] ? 'on' : 'off'}
-                onChange={(v) => set({ announce: { ...draft.announce, [k]: v === 'on' } })}
-                options={[
-                  { value: 'on', label: `${CLOCKROOM_ANNOUNCE_LABELS[k]}：念`, disabled: !editable || busy },
-                  { value: 'off', label: '不念', disabled: !editable || busy },
-                ]}
+                value={draft.announce[k]}
+                onChange={(on) => set({ announce: { ...draft.announce, [k]: on } })}
+                on={`${CLOCKROOM_ANNOUNCE_LABELS[k]}：念`}
+                off="不念"
+                disabled={!editable || busy}
               />
             ))}
           </div>,

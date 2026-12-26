@@ -7,17 +7,18 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import { discountOff, type Benefit, type BenefitCatalog } from '../src/shared/benefits';
+import { discountOff, type Benefit } from '../src/shared/benefits';
 import type { CheckoutPreview } from '../src/shared/checkout';
-import type { MemberGradeInfo, MembershipRules } from '../src/shared/membership';
+import type { MembershipRules } from '../src/shared/membership';
 import { benefitChecks } from '../src/server/modules/benefits';
 import { api, setup, type TestContext } from './helpers';
+import { checkoutPreview } from './desk-kit';
+import { benefitKit } from './benefit-kit';
 
 let ctx: TestContext;
 const yuan = (n: number) => Math.round(n * 100);
 
-const catalog = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/benefits')).body as BenefitCatalog;
-const byCode = async (code: string) => (await catalog()).items.find((b) => b.code === code)!;
+const { byCode, setStatus, gradeOf } = benefitKit(() => ctx);
 const editRaw = async (code: string, patch: Partial<Benefit>) => {
   const b = await byCode(code);
   const {
@@ -63,11 +64,6 @@ const editRaw = async (code: string, patch: Partial<Benefit>) => {
     ...patch,
   });
 };
-const setStatus = async (code: string, status: 'published' | 'paused') => {
-  const b = await byCode(code);
-  return api(ctx.app, ctx.owner, 'POST', `/api/benefits/${b.id}/status`, { expectedVersion: b.version, status });
-};
-const gradeOf = async (memberId: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/grade`)).body as MemberGradeInfo;
 let phoneNo = 0;
 /** 新会员，按「手动调整会员档阶」调到给定档阶 */
 const member = async (name: string, grade: number, tier: number | null = grade === 0 ? null : 0) => {
@@ -91,11 +87,7 @@ const enterGroup = async (memberIds: (number | null)[]) => {
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return (r.body.visits as { id: number; tagCode: string }[]).map((v) => ({ visitId: v.id, tagCode: v.tagCode }));
 };
-const preview = async (visitIds: number[]) => {
-  const r = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as CheckoutPreview;
-};
+const preview = (visitIds: number[]) => checkoutPreview(ctx, visitIds);
 const ticketOf = (p: CheckoutPreview, tagCode: string) => p.visits.find((v) => v.tagCode === tagCode)!.ticket!.amount;
 
 beforeAll(async () => {

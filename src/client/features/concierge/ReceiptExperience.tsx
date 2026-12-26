@@ -1,7 +1,6 @@
 import { useCan } from '../../lib/session';
 import { money, stamp } from './format';
 import { offsetTextOf } from '@shared/business-date';
-import { parseStoreWall } from '../../lib/storeTime';
 import { displayTimeZone, uuid } from '../../lib/utils';
 import { conciergeFetch as fetch } from './api';
 
@@ -13,6 +12,9 @@ import { runReceiptOcr } from './receipt-ocr';
 import { applyCatalogMatches, matchCatalogName, reviewReceipt, catalogDisplayName } from './receipt-review';
 import { CatalogApprovalPanel } from './CatalogManager';
 import type { SaveCatalog } from './CatalogManager';
+import { useSubmit } from '../../lib/useSubmit';
+import { Options } from '../../components/ui';
+import { Field, iso, keepTabInside, wallText } from './WorkspaceParts';
 
 export type ReceiptItemInput = {
   name: string;
@@ -115,24 +117,7 @@ function moneyCents(s: string, signed = false): number | null {
   return Number.isSafeInteger(n) ? (negative ? -n : n) : null;
 }
 function localTime(s?: string) {
-  if (!s) return '';
-  const d = new Date(s);
-  if (Number.isNaN(d.getTime())) return '';
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone: displayTimeZone(),
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    })
-      .formatToParts(d)
-      .map((x) => [x.type, x.value]),
-  );
-  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
+  return s ? wallText(new Date(s), true) : '';
 }
 function date(s?: string) {
   if (!s) return '未记录';
@@ -144,20 +129,8 @@ function detailTime(value: string) {
 function day(s: string) {
   return localTime(s).slice(0, 10);
 }
-function iso(s: string) {
-  return s ? (parseStoreWall(s)?.toISOString() ?? '') : '';
-}
 function normalizeMethod(s: string) {
   return /会员|储值|余额|卡扣|扣卡/.test(s) ? '会员扣卡' : s.includes('微信') ? '微信' : s.includes('支付宝') ? '支付宝' : s.includes('银行卡') ? '银行卡' : s.includes('现金') ? '现金' : '其他待核';
-}
-function Field({ label, hint, children, wide = false }: { label: string; hint?: string; children: ReactNode; wide?: boolean }) {
-  return (
-    <label className={`field ${wide ? 'field-wide' : ''}`}>
-      <span>{label}</span>
-      {children}
-      {hint && <small>{hint}</small>}
-    </label>
-  );
 }
 function Notice({ children, warm = false }: { children: ReactNode; warm?: boolean }) {
   return (
@@ -204,18 +177,7 @@ function Dialog({
         e.preventDefault();
         close.current();
       }
-      if (e.key === 'Tab') {
-        const list = [...(element?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]') || [])];
-        const first = list[0],
-          last = list.at(-1);
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last?.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first?.focus();
-        }
-      }
+      keepTabInside(e, element);
     };
     element?.querySelector<HTMLElement>('button')?.focus();
     document.addEventListener('keydown', handler, true);
@@ -886,12 +848,7 @@ export function ReceiptEditor({
                     }}
                   >
                     <option value="">待核实会员</option>
-                    {data.members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.code} · {m.name}
-                        {m.cardNo ? ` · 卡${m.cardNo}` : ''}
-                      </option>
-                    ))}
+                    <Options of={data.members} label={(m) => `${m.code} · ${m.name}${m.cardNo ? ` · 卡${m.cardNo}` : ''}`} />
                   </select>
                 </Field>
                 <Field label="实际结算金额（元）">
@@ -1236,12 +1193,7 @@ export function ReceiptEditor({
                     {p.method === '会员扣卡' && (
                       <select className="payment-member" value={p.memberId} onChange={(e) => updatePayment(i, 'memberId', e.target.value)} aria-label={`支付分录${i + 1}实际扣卡会员`}>
                         <option value="">选择实际扣卡会员</option>
-                        {data.members.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.code} · {m.name}
-                            {m.cardNo ? ` · 卡${m.cardNo}` : ''}
-                          </option>
-                        ))}
+                        <Options of={data.members} label={(m) => `${m.code} · ${m.name}${m.cardNo ? ` · 卡${m.cardNo}` : ''}`} />
                       </select>
                     )}
                   </div>
@@ -1323,13 +1275,7 @@ export function ReceiptEditor({
                     }}
                   >
                     <option value="">选择原单</option>
-                    {data.receipts
-                      .filter((r) => r.id !== receipt?.id && r.kind === '结算单')
-                      .map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.number || r.id} · {displayMoney(r.amountCents)}
-                        </option>
-                      ))}
+                    <Options of={data.receipts.filter((r) => r.id !== receipt?.id && r.kind === '结算单')} label={(r) => `${r.number || r.id} · ${displayMoney(r.amountCents)}`} />
                   </select>
                 </Field>
               )}
@@ -1637,8 +1583,7 @@ export function BalanceEvidencePicker({
 }) {
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState('');
+  const { busy: working, error, setError, submit } = useSubmit((e) => (e instanceof Error ? e.message : '上传失败，请重试。'));
   const [search, setSearch] = useState('');
   const candidates = receipts.filter((r) => (r.memberId === memberId || r.payments.some((p) => p.memberId === memberId)) && (!search || `${r.number} ${r.store}`.includes(search)));
   async function upload(files: FileList | null) {
@@ -1647,10 +1592,8 @@ export function BalanceEvidencePicker({
       setError('每次最多上传4张图片。');
       return;
     }
-    setWorking(true);
     onUploading?.(true);
-    setError('');
-    try {
+    await submit(async () => {
       const prepared = await prepareEvidence(Array.from(files));
       const fd = new FormData();
       prepared.forEach((f) => fd.append('files', f));
@@ -1669,12 +1612,8 @@ export function BalanceEvidencePicker({
         return combined.filter((u, i) => combined.findIndex((v) => v.id === u.id) === i && !existingUploadIds.includes(u.id));
       });
       onDirty?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '上传失败，请重试。');
-    } finally {
-      setWorking(false);
-      onUploading?.(false);
-    }
+    });
+    onUploading?.(false);
   }
   return (
     <div className="balance-evidence-picker">

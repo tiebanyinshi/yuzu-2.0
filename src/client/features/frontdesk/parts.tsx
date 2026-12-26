@@ -11,7 +11,7 @@ import { stayMinutes, stayText, useGuestRules } from './queries';
 /** 分区配色：男宾湖水青、女宾杏橙（旧儿童区苔绿）；颜色始终配文字，不单靠颜色区分 */
 export const ZONE_STYLE: Record<TagZone, { chip: string; strip: string; soft: string; text: string }> = {
   male: { chip: 'bg-lake-soft text-lake', strip: 'bg-lake', soft: 'bg-lake-soft/50', text: 'text-lake' },
-  female: { chip: 'bg-ember-soft text-ember', strip: 'bg-ember', soft: 'bg-ember-soft/50', text: 'text-ember' },
+  female: { chip: 'bg-ember-soft text-ember-deep', strip: 'bg-ember', soft: 'bg-ember-soft/50', text: 'text-ember-deep' },
   child: { chip: 'bg-moss-soft text-moss', strip: 'bg-moss', soft: 'bg-moss-soft/60', text: 'text-moss' },
 };
 
@@ -45,7 +45,7 @@ export function VipChip({ level, size = 'sm', className }: { level: number; size
     <span
       title={`VIP 第 ${level} 级柜`}
       className={cn(
-        'inline-flex shrink-0 items-center gap-0.5 rounded-full bg-ink font-bold leading-none text-yuzu',
+        'inline-flex shrink-0 items-center gap-0.5 rounded-full bg-on-bright font-bold leading-none text-yuzu',
         size === 'sm' ? 'h-[18px] px-1.5 text-[12px]' : 'h-6 px-2.5 text-[12.5px]',
         className,
       )}

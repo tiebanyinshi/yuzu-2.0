@@ -20,6 +20,8 @@ import { QtyInput } from '../../components/QtyInput';
 import { Button, Input, Notice, Skeleton } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { useInvalidateSpaces, useSpaceLedger } from '../spaces/queries';
+import { useSaving } from './useSaving';
+import { flipped } from './listOps';
 
 /** spaceIds：这个房型在房态页上管的房间（后台房型接口按「按房号直接指定优先、其次按业态」算好的，店主 2026-12-10 细分房型） */
 export function RoomNamesDialog({ category, spaceIds, onClose }: { category: Pick<RoomCategory, 'name'>; spaceIds: number[]; onClose: () => void }) {
@@ -27,13 +29,7 @@ export function RoomNamesDialog({ category, spaceIds, onClose }: { category: Pic
   const mine = new Set(spaceIds);
   const rooms = (ledger.data?.spaces ?? []).filter((s) => s.active && mine.has(s.id)).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
   const [picked, setPicked] = useState<Set<number>>(() => new Set());
-  const toggle = (id: number) =>
-    setPicked((m) => {
-      const next = new Set(m);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggle = (id: number) => setPicked((m) => flipped(m, id));
   return (
     <Dialog
       open
@@ -73,27 +69,22 @@ function CapacityBar({ rooms, picked, setPicked }: { rooms: Space[]; picked: Set
   const invalidate = useInvalidateSpaces();
   const [capacity, setCapacity] = useState(2);
   const [hint, setHint] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, run } = useSaving((e) => {
+    // 被拒（多半是刚被别人改过）或没收到结果：重取台账，看清每间现在几人间再设（设成几人间重设一次也一样）
+    void invalidate();
+    return errorMessage(e);
+  });
   const chosen = rooms.filter((s) => picked.has(s.id));
   const unset = rooms.filter((s) => !s.capacity);
   const all = chosen.length === rooms.length;
   const save = async () => {
     if (chosen.length === 0) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const r = await api.post<SpaceBulkCapacityResult>('/api/admin/spaces/bulk-capacity', { spaces: chosen.map((s) => ({ id: s.id, version: s.version })), capacity });
       await invalidate(r.ledger);
       setPicked(new Set());
       toast({ tone: 'success', title: r.changed ? `${r.changed} 间设成 ${capacity} 人间` : `这 ${chosen.length} 间已经是 ${capacity} 人间` });
-    } catch (e) {
-      setError(errorMessage(e));
-      // 被拒（多半是刚被别人改过）或没收到结果：重取台账，看清每间现在几人间再设（设成几人间重设一次也一样）
-      void invalidate();
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <div className="space-y-2 rounded-lg bg-paper-2 px-3 py-2.5" data-testid="room-capacity-bar">
@@ -142,17 +133,18 @@ function RoomNameRow({ space, picked, onPick }: { space: Space; picked: boolean;
   const invalidate = useInvalidateSpaces();
   /** 正在改的草稿：开始改时看到的名字与版本号；没在改为 null（显示台账里最新的名字） */
   const [draft, setDraft] = useState<{ name: string; baseName: string; version: number } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving((e) => {
+    // 被拒（多半是别人刚改过）：重取台账，下面就会提示最新的名字、可以点「用最新的」
+    void invalidate();
+    return errorMessage(e);
+  });
   const name = draft?.name ?? space.displayName;
   const next = name.trim();
   const changed = draft !== null && next !== draft.baseName;
   const stale = draft !== null && draft.version !== space.version;
   const save = async () => {
     if (!draft || !next || !changed) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const ledger = await api.put<SpaceLedger>(`/api/admin/spaces/${space.id}`, {
         floorId: space.floorId,
         zoneId: space.zoneId,
@@ -172,13 +164,7 @@ function RoomNameRow({ space, picked, onPick }: { space: Space; picked: boolean;
       await qc.invalidateQueries({ queryKey: ['room-center'] });
       setDraft(null);
       toast({ tone: 'success', title: `房间 ${space.code} 改名为「${next}」` });
-    } catch (e) {
-      setError(errorMessage(e));
-      // 被拒（多半是别人刚改过）：重取台账，下面就会提示最新的名字、可以点「用最新的」
-      void invalidate();
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <li className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2', picked && 'bg-pine-soft')} data-testid={`room-name-${space.code}`}>

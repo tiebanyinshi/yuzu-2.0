@@ -18,7 +18,8 @@ import { SUPPLIER_LINK_LABELS, type SupplierPublicView } from '@shared/supplier-
 import { storeToday } from '../../lib/storeTime';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
-import { Button, Field, Input, Notice, Skeleton, Textarea } from '../../components/ui';
+import { Button, Input, Notice, Skeleton } from '../../components/ui';
+import { TextField, AreaField } from '../inventory/formParts';
 
 const yuan = (cents: number) => `¥${formatAmount(cents)}`;
 
@@ -276,11 +277,7 @@ function LinesTable({ view, cell, head }: { view: SupplierPublicView; head: stri
 }
 
 function NameField({ name, setName }: { name: string; setName: (v: string) => void }) {
-  return (
-    <Field label="您的姓名" htmlFor="sp-name">
-      <Input id="sp-name" value={name} maxLength={20} onChange={(e) => setName(e.target.value)} className="h-10" data-testid="sp-name" />
-    </Field>
-  );
+  return <TextField label="您的姓名" id="sp-name" value={name} onValue={setName} maxLength={20} className="h-10" data-testid="sp-name" />;
 }
 
 function QuoteForm({ token, view, onDone }: { token: string; view: SupplierPublicView; onDone: (v: SupplierPublicView) => void }) {
@@ -335,22 +332,12 @@ function QuoteForm({ token, view, onDone }: { token: string; view: SupplierPubli
       {view.open && !pending && (
         <>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="运费（元）" htmlFor="sp-freight">
-              <Input id="sp-freight" inputMode="decimal" value={freight} onChange={(e) => setFreight(e.target.value)} className="h-10" />
-            </Field>
-            <Field label="付款条件" htmlFor="sp-terms">
-              <Input id="sp-terms" value={payTerms} maxLength={30} placeholder="例如 月结 30 天" onChange={(e) => setPayTerms(e.target.value)} className="h-10" data-testid="sp-terms" />
-            </Field>
-            <Field label="交期（下单后几天到）" htmlFor="sp-days">
-              <Input id="sp-days" inputMode="numeric" value={deliveryDays} onChange={(e) => setDeliveryDays(e.target.value)} className="h-10" />
-            </Field>
-            <Field label="报价有效期至" htmlFor="sp-valid">
-              <Input id="sp-valid" type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} className="h-10" />
-            </Field>
+            <TextField label="运费（元）" id="sp-freight" inputMode="decimal" value={freight} onValue={setFreight} className="h-10" />
+            <TextField label="付款条件" id="sp-terms" value={payTerms} onValue={setPayTerms} maxLength={30} placeholder="例如 月结 30 天" className="h-10" data-testid="sp-terms" />
+            <TextField label="交期（下单后几天到）" id="sp-days" inputMode="numeric" value={deliveryDays} onValue={setDeliveryDays} className="h-10" />
+            <TextField label="报价有效期至" id="sp-valid" type="date" value={validUntil} onValue={setValidUntil} className="h-10" />
           </div>
-          <Field label="备注" htmlFor="sp-note">
-            <Textarea id="sp-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} className="min-h-16" />
-          </Field>
+          <AreaField label="备注" id="sp-note" value={note} onValue={setNote} maxLength={200} className="min-h-16" />
           <NameField name={name} setName={setName} />
           {error && <Notice tone="error" title={error} />}
           {sent && !error && <Notice tone="success" title="报价已提交，谢谢！" />}
@@ -405,12 +392,8 @@ function ConfirmForm({ token, view, onDone }: { token: string; view: SupplierPub
         view.open &&
         !pending && (
           <>
-            <Field label="承诺到货日" htmlFor="sp-promised">
-              <Input id="sp-promised" type="date" value={promisedDate} onChange={(e) => setPromisedDate(e.target.value)} className="h-10" data-testid="sp-promised" />
-            </Field>
-            <Field label="备注（选填）" htmlFor="sp-cnote">
-              <Textarea id="sp-cnote" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} className="min-h-16" />
-            </Field>
+            <TextField label="承诺到货日" id="sp-promised" type="date" value={promisedDate} onValue={setPromisedDate} className="h-10" data-testid="sp-promised" />
+            <AreaField label="备注（选填）" id="sp-cnote" value={note} onValue={setNote} maxLength={300} className="min-h-16" />
             <NameField name={name} setName={setName} />
             {error && <Notice tone="error" title={error} />}
             <Button
@@ -483,19 +466,11 @@ function DeliveryForm({ token, view, onDone }: { token: string; view: SupplierPu
             )}
           />
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="发货日" htmlFor="sp-ship">
-              <Input id="sp-ship" type="date" value={shipDate} onChange={(e) => setShipDate(e.target.value)} className="h-10" />
-            </Field>
-            <Field label="预计到货（选填）" htmlFor="sp-eta">
-              <Input id="sp-eta" type="date" value={eta} onChange={(e) => setEta(e.target.value)} className="h-10" />
-            </Field>
-            <Field label="物流单号（选填）" htmlFor="sp-track">
-              <Input id="sp-track" value={trackingNo} maxLength={40} onChange={(e) => setTrackingNo(e.target.value)} className="h-10" />
-            </Field>
+            <TextField label="发货日" id="sp-ship" type="date" value={shipDate} onValue={setShipDate} className="h-10" />
+            <TextField label="预计到货（选填）" id="sp-eta" type="date" value={eta} onValue={setEta} className="h-10" />
+            <TextField label="物流单号（选填）" id="sp-track" value={trackingNo} onValue={setTrackingNo} maxLength={40} className="h-10" />
           </div>
-          <Field label="备注（选填）" htmlFor="sp-dnote">
-            <Textarea id="sp-dnote" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} className="min-h-16" />
-          </Field>
+          <AreaField label="备注（选填）" id="sp-dnote" value={note} onValue={setNote} maxLength={300} className="min-h-16" />
           <NameField name={name} setName={setName} />
           {error && <Notice tone="error" title={error} />}
           {sent && !error && <Notice tone="success" title="发货预告已提交，谢谢！还有下一批的话再填一份。" />}

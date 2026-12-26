@@ -11,6 +11,8 @@ import type { CheckoutDetail } from './checkout';
 import type { VisitIncident } from './frontdesk-risk';
 import type { MemberGradeBadge } from './membership';
 import type { LineTechnician } from './technicians';
+import type { LotBalance } from './wallet-lots';
+import type { VoidTrail } from './doc-trail';
 
 /** 宾客与手牌的分区：只分男宾、女宾（店主 2026-10-27 #27：儿童跟同性别家长用男宾或女宾的牌） */
 export const ZONES = ['male', 'female'] as const;
@@ -470,7 +472,7 @@ export interface FrontdeskBoard {
   serverTime: string;
 }
 
-export interface BillLine {
+export interface BillLine extends VoidTrail {
   id: number;
   source: BillSource;
   itemId: number | null;
@@ -494,9 +496,6 @@ export interface BillLine {
   /** 这一行的单项折扣（8.2.1）；没打折的为 null。amount 照旧是原价 */
   discount?: import('./line-discount').LineDiscountInfo | null;
   postedAt: string;
-  voidReason: string | null;
-  voidedByName: string | null;
-  voidedAt: string | null;
   /** 按实际时间补录的明细（R1.9）：纸质单号、实际时间与补录人；平时为 null */
   backfill: BackfillMark | null;
   /** 做这项服务的技师与点钟 / 轮钟（v0.7.0）；没有指定技师时为 null */
@@ -527,6 +526,8 @@ export interface VisitMember {
   /** 仅供前台查看；S2 挂账不会扣减 */
   principalBalance: number;
   bonusBalance: number;
+  /** 按每笔充值分批的各批余额（docs/WALLET_LOTS.md）；没启用时没有这一项 */
+  lots?: LotBalance[] | null;
   /** 收银台改版 CX61：消费密码设没设、今天锁没锁、还能错几次（储值付款、储值押金要输）；升级前的服务端没有这一项 */
   payPin?: { set: boolean; locked: boolean; remaining: number };
 }
@@ -591,6 +592,8 @@ export interface MemberAvailable {
   /** principal + bonus */
   total: number;
   spendQuota: import('./spend-quota').SpendQuota | null;
+  /** AW19：押着的储值押金、预付不退时的当天额度（外出收预付用，那时不退）；升级前的服务端没有这一项 */
+  quotaHeld?: import('./spend-quota').SpendQuota | null;
   /** 这次能用储值付的上限：total 与当天额度取小 */
   cap: number;
 }
@@ -758,8 +761,8 @@ export type FrontdeskOpLookup =
   /** 收银申请（8.2.30）：提交、批准反结账申请的编号都查回这张申请 */
   | { found: true; type: 'cashier_request' | 'cashier_void_approve'; request: import('./cashier-v8230').CashierRequestView }
   | { found: true; type: 'booking_create' | 'booking_change'; booking: import('./bookings').BookingDetail }
-  /** 技师停牌、复牌、休假（8.0.8）：查回那位技师；页面按最新的钟房看板显示 */
-  | { found: true; type: 'technician_state'; technicianId: number }
+  /** 技师停牌、复牌、休假（8.0.8），手机端接钟、起钟、下钟：查回那位技师，页面按最新的钟房看板显示；以前手机端记成钟单号的旧行分不清，为 null（#976） */
+  | { found: true; type: 'technician_state'; technicianId: number | null }
   /** 桌台动作（8.1.15）：清台、维修、恢复、并台、拆台——编号记下的那一条桌台记录 */
   | { found: true; type: 'table_state' | 'table_merge'; action: import('./dining-v8115').TableActionResult }
   /** 房态中心的房间动作（8.1.16）：维修、恢复、标待清、清洁完成、换房、退房、并房、拆并——编号记下的那一条房间事件 */

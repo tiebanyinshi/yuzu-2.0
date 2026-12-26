@@ -14,14 +14,17 @@ import type { Db } from '../db';
 import { writeAudit } from '../lib/audit';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { readSettingRows, upsertSetting } from '../lib/store-settings';
-import { badRequest } from '../lib/errors';
+import { badRequest, forbidden, unprocessable } from '../lib/errors';
 import type { Deps } from '../lib/context';
-import { parse } from '../lib/validate';
+import { cents, dateSchema, parse } from '../lib/validate';
+import { DEFAULT_LOT_REFUND_POLICY, MAX_LOT_REFUND_REASONS, normalizeLotRefundPolicy, type LotRefundPolicy } from '@shared/lot-refunds';
+import { PAYMENT_METHODS } from '@shared/labels';
 import { guard } from '../auth/guard';
-import { lockSettings } from '../lib/rule-settings';
+import { lockSettings, sameJson } from '../lib/rule-settings';
 
 export interface StoreSettings extends StoreRules {
   storeName: string;
+  walletRefundPolicy: LotRefundPolicy;
 }
 
 const KEY_MAP = {
@@ -77,6 +80,10 @@ const KEY_MAP = {
   dictionaries: 'dictionaries',
   // 8.1.15 建档表单的字段显隐、必填与实体卡押金（按门店，docs/MEMBERS_V8115.md）
   member_form_rules: 'memberForm',
+  // 储值按每笔充值分开扣、分开退（docs/WALLET_LOTS.md 第 3 节）：启用日期（营业日，空 = 没启用），全公司一套
+  wallet_lots_from: 'walletLotsFrom',
+  // 退款设置（第 5 节，CZT5、CZT9、CZT18）：花掉的 / 没用完的赠金怎么算、退款原因、券、发票、原路退天数、扣回折扣、审批界限
+  wallet_refund_policy: 'walletRefundPolicy',
 } as const satisfies Record<string, keyof StoreSettings>;
 
 /** 设置项在库里的键（规则总表按它找最近修改的时间与人） */
@@ -109,6 +116,9 @@ const DEFAULTS: StoreSettings = {
   ...DEFAULT_TUNABLES,
   // 8.1.15：建档表单的选填项都显示、都不必填，实体卡押金 20 元（待确认）
   memberForm: DEFAULT_MEMBER_FORM_RULES,
+  // CZT12：做好先不启用，店主在后台填日期
+  walletLotsFrom: null,
+  walletRefundPolicy: DEFAULT_LOT_REFUND_POLICY,
 };
 
 export const DEFAULT_SETTINGS: Readonly<StoreSettings> = DEFAULTS;
@@ -122,7 +132,14 @@ export async function loadSettingsWith(db: Db, extraKeys: string[]) {
     const row = rows.row(key);
     if (!row) continue;
     const prop = KEY_MAP[key];
-    settings[prop] = prop === 'dictionaries' ? mergeDictionaries(row.value) : prop === 'memberForm' ? normalizeMemberFormRules(row.value) : row.value;
+    settings[prop] =
+      prop === 'dictionaries'
+        ? mergeDictionaries(row.value)
+        : prop === 'memberForm'
+          ? normalizeMemberFormRules(row.value)
+          : prop === 'walletRefundPolicy'
+            ? normalizeLotRefundPolicy(row.value)
+            : row.value;
   }
   return { settings: settings as unknown as StoreSettings, rows };
 }
@@ -130,6 +147,9 @@ export async function loadSettingsWith(db: Db, extraKeys: string[]) {
 export async function loadSettings(db: Db): Promise<StoreSettings> {
   return (await loadSettingsWith(db, [])).settings;
 }
+
+/** 某个时刻（不给就是现在）按门店的营业日切换时间算哪一天 */
+export const businessDay = async (db: Db, timeZone: string, at: Date = new Date()): Promise<string> => businessDateOf(at, timeZone, (await loadSettings(db)).businessDayStartHour);
 
 /** 可调的整数项（8.0.7 A1）：范围见 TUNABLE_LIMITS */
 function tunableInputs() {
@@ -147,6 +167,42 @@ function tunableInputs() {
 /** 建档表单里一个选填项的设置（8.1.15）；缺了哪一项整份拒绝 */
 const FORM_INCOMPLETE = '建档表单的字段设置不完整，请刷新页面后重试';
 const MemberFormFieldInput = z.object({ show: z.boolean('请选择显示不显示'), required: z.boolean('请选择必填不必填') }, FORM_INCOMPLETE);
+
+/** 渠道与钱箱：一行一个，编号保存后不变 */
+type KeyedItem = MemberChannel | CashDrawer;
+const keyedList = (noun: '渠道' | '钱箱', key: RegExp, labelMax: number, max: number) =>
+  z
+    .array(
+      z.object({
+        /** 已有的编号；新加的不带，由服务端分配 */
+        key: z.string().regex(key, `${noun}编号不正确`).nullable().optional(),
+        label: z.string().trim().min(1, `请填写${noun}名称`).max(labelMax, `${noun}名称最多 ${labelMax} 个字`),
+        active: z.boolean().default(true),
+      }),
+    )
+    .max(max, `${noun}最多 ${max} 个`);
+
+/** 退款设置：整份提交 */
+const perKind = <T extends [string, ...string[]]>(values: T) => z.object({ customer: z.enum(values), store: z.enum(values) });
+const wholeDays = (label: string) => z.number(`${label}要填整数`).int(`${label}要填整数`).min(1, `${label}至少 1 天`).max(3650, `${label}最多 3650 天`);
+const RefundPolicyInput = z.object(
+  {
+    bonusUsed: perKind(['deduct', 'ignore']),
+    bonusLeft: perKind(['void', 'keep']),
+    reasons: z
+      .array(z.object({ name: z.string().trim().min(2, '退款原因至少 2 个字').max(20, '退款原因最多 20 个字'), kind: z.enum(['customer', 'store']) }))
+      .min(1, '至少要有一个退款原因')
+      .max(MAX_LOT_REFUND_REASONS, `退款原因最多 ${MAX_LOT_REFUND_REASONS} 个`)
+      .refine((l) => new Set(l.map((r) => r.name)).size === l.length, '退款原因重复了'),
+    coupons: z.enum(['void', 'keep']),
+    invoice: z.enum(['hold', 'warn']),
+    routeDays: z.partialRecord(z.enum(PAYMENT_METHODS), wholeDays('能原路退的天数').nullable()),
+    clawbackDays: wholeDays('扣回折扣的天数').nullable(),
+    approvalLimit: cents('审批界限'),
+    approvalDays: wholeDays('累计天数'),
+  },
+  '退款设置不完整，请刷新页面后重试',
+);
 
 const SettingsInput = z
   .object({
@@ -166,18 +222,11 @@ const SettingsInput = z
       .refine((h) => h.open !== h.close, '开门与打烊时间不能相同；全天营业请选「全天 24 小时」')
       .nullable(),
     customBonusValidDays: z.number().int('赠金有效期按整天填写').min(1, '赠金有效期至少 1 天').max(3650, '赠金有效期最多 3650 天').nullable(),
+    walletLotsFrom: dateSchema('启用日期').nullable(),
+    walletRefundPolicy: RefundPolicyInput,
     requireOpenShift: z.boolean('请选择是否要求先开班'),
     hidePendingMarks: z.boolean('请选择是否隐藏「待确认」标记'),
-    memberChannels: z
-      .array(
-        z.object({
-          /** 已有渠道的编号；新渠道不带，由服务端分配 */
-          key: z.string().regex(MEMBER_CHANNEL_KEY, '渠道编号不正确').nullable().optional(),
-          label: z.string().trim().min(1, '请填写渠道名称').max(12, '渠道名称最多 12 个字'),
-          active: z.boolean().default(true),
-        }),
-      )
-      .max(MAX_MEMBER_CHANNELS, `渠道最多 ${MAX_MEMBER_CHANNELS} 个`),
+    memberChannels: keyedList('渠道', MEMBER_CHANNEL_KEY, 12, MAX_MEMBER_CHANNELS),
     shiftMode: z.enum(SHIFT_MODES, '交班方式不正确'),
     rechargeSpendPct: z.number('充值当日的消费比例请填整数').int('充值当日的消费比例请填整数').min(1, '比例至少 1%').max(100, '比例最多 100%').nullable(),
     rechargeSpendBase: z.enum(RECHARGE_SPEND_BASES, '请选择当天充值按什么算'),
@@ -214,69 +263,50 @@ const SettingsInput = z
         fields: z.object(Object.fromEntries(MEMBER_FORM_FIELDS.map((k) => [k, MemberFormFieldInput])) as Record<(typeof MEMBER_FORM_FIELDS)[number], typeof MemberFormFieldInput>, FORM_INCOMPLETE),
       })
       .transform(normalizeMemberFormRules),
-    cashDrawers: z
-      .array(
-        z.object({
-          /** 已有钱箱的编号；新钱箱不带，由服务端分配 */
-          key: z.string().regex(CASH_DRAWER_KEY, '钱箱编号不正确').nullable().optional(),
-          label: z.string().trim().min(1, '请填写钱箱名称').max(16, '钱箱名称最多 16 个字'),
-          active: z.boolean().default(true),
-        }),
-      )
-      .max(MAX_CASH_DRAWERS, `钱箱最多 ${MAX_CASH_DRAWERS} 个`),
+    cashDrawers: keyedList('钱箱', CASH_DRAWER_KEY, 16, MAX_CASH_DRAWERS),
   })
   // 只提交要修改的项（各设置卡片分别保存）；没有提交的项保持原值
   .partial();
 
-type ChannelInput = NonNullable<z.infer<typeof SettingsInput>['memberChannels']>[number];
-
-/** 渠道的保存规则：已有渠道不能删除（只能停用），名称不重复；新渠道按顺序分配编号（c1、c2…），保存后不变 */
-function normalizeChannels(current: readonly MemberChannel[], input: ChannelInput[]): MemberChannel[] {
-  const byKey = new Map(current.map((c) => [c.key, c]));
+/**
+ * 渠道、钱箱的保存规则：已有的不能删除（只能停用），名称不重复；新加的按顺序分配编号（渠道 c1、c2…，钱箱 k1、k2…），保存后不变
+ */
+function normalizeKeyed(noun: '渠道' | '钱箱', prefix: 'c' | 'k', current: readonly KeyedItem[], input: z.infer<ReturnType<typeof keyedList>>): KeyedItem[] {
+  const known = new Set(current.map((c) => c.key));
   const kept = new Set(input.map((c) => c.key).filter(Boolean));
   for (const c of current) {
-    if (!kept.has(c.key)) throw badRequest(`渠道「${c.label}」不能删除，只能停用（如果是其他人刚刚改过渠道，请刷新后再改）`);
+    if (!kept.has(c.key)) throw badRequest(`${noun}「${c.label}」不能删除，只能停用（如果是其他人刚刚改过${noun}，请刷新后再改）`);
   }
   let next = Math.max(0, ...current.map((c) => Number(c.key.slice(1))));
   const labels = new Set<string>();
   return input.map((c) => {
     const label = c.label.trim();
-    if (labels.has(label)) throw badRequest(`渠道「${label}」重复`);
+    if (labels.has(label)) throw badRequest(`${noun}「${label}」重复`);
     labels.add(label);
     if (c.key) {
-      if (!byKey.has(c.key)) throw badRequest('有未知的渠道，请刷新页面后重试');
+      if (!known.has(c.key)) throw badRequest(`有未知的${noun}，请刷新页面后重试`);
       return { key: c.key, label, active: c.active };
     }
     next += 1;
-    return { key: `c${next}`, label, active: c.active };
+    return { key: `${prefix}${next}`, label, active: c.active };
   });
 }
 
-type DrawerInput = NonNullable<z.infer<typeof SettingsInput>['cashDrawers']>[number];
-
-/** 钱箱的保存规则（与渠道相同）：已有钱箱不能删除（只能停用），名称不重复；新钱箱按顺序分配编号（k1、k2…），保存后不变 */
-function normalizeDrawers(current: readonly CashDrawer[], input: DrawerInput[]): CashDrawer[] {
-  const byKey = new Map(current.map((d) => [d.key, d]));
-  const kept = new Set(input.map((d) => d.key).filter(Boolean));
-  for (const d of current) {
-    if (!kept.has(d.key)) throw badRequest(`钱箱「${d.label}」不能删除，只能停用（如果是其他人刚刚改过钱箱，请刷新后再改）`);
+/**
+ * 改启用日期（CZT12）：只有店主能改；只能填明天或以后；到了这一天（或已经有会员分好批）就不能再改、不能清空。
+ * 「今天」按门店时区的自然日：各店营业日切换时间可以不同，自然日最早到，不会有哪家店已经启用了还能改
+ */
+async function assertWalletLotsFrom(tx: Db, current: string | null, next: string | null, isOwner: boolean, timezone: string) {
+  if (!isOwner) throw forbidden('只有店主能改新扣款与退款规则的启用日期');
+  const today = businessDateOf(new Date(), timezone, 0);
+  const [split] = await tx<{ ok: boolean }[]>`SELECT EXISTS (SELECT 1 FROM members WHERE wallet_lots_at IS NOT NULL) AS ok`;
+  if ((current !== null && current <= today) || split!.ok) {
+    throw unprocessable('WALLET_LOTS_STARTED', `新扣款与退款规则已经启用${current ? `（${current} 起）` : ''}，不能再改日期或停用`, { walletLotsFrom: current });
   }
-  let next = Math.max(0, ...current.map((d) => Number(d.key.slice(1))));
-  const labels = new Set<string>();
-  return input.map((d) => {
-    const label = d.label.trim();
-    if (labels.has(label)) throw badRequest(`钱箱「${label}」重复`);
-    labels.add(label);
-    if (d.key) {
-      if (!byKey.has(d.key)) throw badRequest('有未知的钱箱，请刷新页面后重试');
-      return { key: d.key, label, active: d.active };
-    }
-    next += 1;
-    return { key: `k${next}`, label, active: d.active };
-  });
+  if (next !== null && next <= today) throw unprocessable('WALLET_LOTS_DATE', '启用日期只能填明天或以后', { today });
 }
 
-export function registerSettingsRoutes(app: FastifyInstance, { sql }: Deps) {
+export function registerSettingsRoutes(app: FastifyInstance, { sql, config }: Deps) {
   app.get('/api/settings', { preHandler: guard('settings.manage') }, async () => loadSettings(sql));
 
   app.put('/api/settings', { preHandler: guard('settings.manage') }, async (req) => {
@@ -285,10 +315,17 @@ export function registerSettingsRoutes(app: FastifyInstance, { sql }: Deps) {
       // 同时保存规则时串行执行，避免新字段编号冲突或互相覆盖
       await lockSettings(tx);
       const before = await loadSettings(tx);
+      if (parsed.walletLotsFrom !== undefined && parsed.walletLotsFrom !== before.walletLotsFrom) {
+        await assertWalletLotsFrom(tx, before.walletLotsFrom, parsed.walletLotsFrom, req.actor.role === 'owner', config.timezone);
+      }
+      // 退款设置关系到退多少钱：只有店主能改；整份带着原值保存别的设置照常
+      if (parsed.walletRefundPolicy && req.actor.role !== 'owner' && !sameJson(normalizeLotRefundPolicy(parsed.walletRefundPolicy), before.walletRefundPolicy)) {
+        throw forbidden('只有店主能改退款设置');
+      }
       const input: Partial<StoreSettings> = {
         ...parsed,
-        ...(parsed.memberChannels ? { memberChannels: normalizeChannels(before.memberChannels, parsed.memberChannels) } : {}),
-        ...(parsed.cashDrawers ? { cashDrawers: normalizeDrawers(before.cashDrawers, parsed.cashDrawers) } : {}),
+        ...(parsed.memberChannels ? { memberChannels: normalizeKeyed('渠道', 'c', before.memberChannels, parsed.memberChannels) } : {}),
+        ...(parsed.cashDrawers ? { cashDrawers: normalizeKeyed('钱箱', 'k', before.cashDrawers, parsed.cashDrawers) } : {}),
         ...(parsed.dictionaries ? { dictionaries: { ...before.dictionaries, ...parsed.dictionaries } } : {}),
       } as Partial<StoreSettings>;
       // 按钱箱交班至少要有一个启用的钱箱（切换后新开的班按新做法，开着的班照旧到交班为止，所以切换不用等大家交班）

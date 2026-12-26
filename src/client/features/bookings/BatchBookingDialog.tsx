@@ -11,9 +11,9 @@ import { DEFAULT_BATCH_BOOKING_ROWS, MAX_BATCH_BOOKINGS, type BookingBoard, type
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { describeDate, shiftDate } from '@shared/labels';
 import { useSession } from '../../lib/session';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Field, IconButton, Input, Notice, Select } from '../../components/ui';
+import { Button, Field, IconButton, Input, Notice, Options, Select } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 
 interface Row {
@@ -104,12 +104,9 @@ export function BatchBookingDialog({ board, date, lastDay, onClose }: { board: B
       footer={
         <>
           <span className="mr-auto self-center text-[13px] text-ink-3">{problem ? <span className="text-clay">{problem}</span> : `${filled.length} 位客人`}</span>
-          <Button variant="ghost" onClick={() => onClose(null)} disabled={op.busy}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={!!problem || op.locked} loading={op.busy} onClick={() => void submit()} data-testid="batch-booking-submit">
+          <DialogActions onCancel={() => onClose(null)} cancelDisabled={op.busy} disabled={!!problem || op.locked} loading={op.busy} onClick={() => void submit()} data-testid="batch-booking-submit">
             一起提交
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -124,12 +121,7 @@ export function BatchBookingDialog({ board, date, lastDay, onClose }: { board: B
       <div className="mb-3 flex flex-wrap gap-3">
         <Field label="哪一天" htmlFor="batch-day">
           <Select id="batch-day" value={day} onChange={(e) => setDay(e.target.value)} fullWidth={false}>
-            {days.map((d) => (
-              <option key={d} value={d}>
-                {describeDate(d).md}
-                {d === today ? '（今天）' : ''}
-              </option>
-            ))}
+            <Options of={days} label={(d) => `${describeDate(d).md}${d === today ? '（今天）' : ''}`} />
           </Select>
         </Field>
         <Field label="来源" htmlFor="batch-source">
@@ -149,19 +141,11 @@ export function BatchBookingDialog({ board, date, lastDay, onClose }: { board: B
               <Input aria-label={`第 ${i + 1} 行手牌号`} placeholder="手牌（可空）" value={r.tagCode} maxLength={8} onChange={(e) => patch(r.rid, { tagCode: e.target.value })} />
               <Input aria-label={`第 ${i + 1} 行电话`} placeholder="电话" inputMode="tel" value={r.guestPhone} maxLength={13} onChange={(e) => patch(r.rid, { guestPhone: e.target.value })} />
               <Select aria-label={`第 ${i + 1} 行项目`} value={r.itemId ?? ''} onChange={(e) => patch(r.rid, { itemId: e.target.value ? Number(e.target.value) : null })}>
-                {board.items.map((it) => (
-                  <option key={it.id} value={it.id}>
-                    {it.name}（{it.minutes} 分钟）
-                  </option>
-                ))}
+                <Options of={board.items} label={(it) => `${it.name}（${it.minutes} 分钟）`} />
               </Select>
               <Select aria-label={`第 ${i + 1} 行技师`} value={r.technicianId ?? ''} onChange={(e) => patch(r.rid, { technicianId: e.target.value ? Number(e.target.value) : null })}>
                 <option value="">不指定</option>
-                {board.technicians.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.techNo} 号 {t.name}
-                  </option>
-                ))}
+                <Options of={board.technicians} label={(t) => `${t.techNo} 号 ${t.name}`} />
               </Select>
               <Input aria-label={`第 ${i + 1} 行时间`} type="time" step={60 * board.rules.slotMinutes} value={r.time} onChange={(e) => patch(r.rid, { time: e.target.value })} />
               <IconButton label={`删掉第 ${i + 1} 行`} disabled={rows.length <= 1} onClick={() => setRows((list) => list.filter((x) => x.rid !== r.rid))}>

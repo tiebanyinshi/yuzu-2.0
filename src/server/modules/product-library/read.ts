@@ -24,47 +24,25 @@ import { buildWorkbook, type WbCell, type WbSheet } from '../../lib/xlsx';
 import { loadItems } from '../catalog';
 import { editableOf } from './import';
 import { loadSources, sourceId } from './sources';
+import type { LibrarySku } from './sync';
 
 async function loadCategories(db: Db): Promise<LibraryCategory[]> {
-  const rows = await db<LibraryCategory[]>`
+  return db<LibraryCategory[]>`
     SELECT c.id, c.code, c.parent_id, c.level, c.prefix, c.name, c.note, c.sort_order, c.active, c.builtin, c.version
     FROM product_categories c JOIN product_categories r ON r.code = c.prefix
     ORDER BY r.sort_order, r.code, c.level, c.sort_order, c.code`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), parentId: r.parentId === null ? null : Number(r.parentId) }));
 }
 
 export async function loadLibrary(db: Db): Promise<ProductLibrary> {
   const categories = await loadCategories(db);
   const sources = new Map((await loadSources(db)).map((s) => [sourceId(s.kind, s.key), s]));
-  const rows = await db<
-    {
-      id: number;
-      sourceKind: ProductSourceKind;
-      sourceKey: string;
-      skuCode: string | null;
-      codeOrigin: 'price' | 'library' | null;
-      categoryId: number | null;
-      categoryLocked: boolean;
-      name: string;
-      formerCodes: string[];
-      note: string;
-      gone: boolean;
-      version: number;
-    }[]
-  >`
+  const rows = await db<LibrarySku[]>`
     SELECT id, source_kind, source_key, sku_code, code_origin, category_id, category_locked, name, former_codes, note, gone, version
     FROM product_skus ORDER BY sku_code NULLS FIRST, id`;
   const products: LibraryProduct[] = rows.map((r) => {
     const src = sources.get(sourceId(r.sourceKind, r.sourceKey));
     return {
-      id: Number(r.id),
-      skuCode: r.skuCode,
-      codeOrigin: r.codeOrigin,
-      formerCodes: r.formerCodes,
-      categoryId: r.categoryId === null ? null : Number(r.categoryId),
-      categoryLocked: r.categoryLocked,
-      sourceKind: r.sourceKind,
-      sourceKey: r.sourceKey,
+      ...r,
       name: src?.name ?? r.name,
       spec: src?.spec ?? '',
       priceText: src?.priceText ?? '—',
@@ -73,8 +51,6 @@ export async function loadLibrary(db: Db): Promise<ProductLibrary> {
       active: !r.gone && (src?.active ?? false),
       gone: r.gone || !src,
       link: r.gone ? null : (src?.link ?? null),
-      note: r.note,
-      version: Number(r.version),
     };
   });
   return { categories, products };
@@ -110,23 +86,14 @@ function changeText(action: ProductChangeAction, d: Record<string, unknown>, pat
 
 export async function listChanges(db: Db, q: { before?: number; limit: number; skuId?: number }): Promise<{ items: ProductChange[]; nextCursor: number | null }> {
   const path = pathByCode(await loadCategories(db));
-  const rows = await db<{ id: number; skuId: number; action: ProductChangeAction; detail: Record<string, unknown>; createdAt: Date; name: string; skuCode: string | null; staffName: string | null }[]>`
+  const rows = await db<(Omit<ProductChange, 'text'> & { detail: Record<string, unknown> })[]>`
     SELECT c.id, c.sku_id, c.action, c.detail, c.created_at, s.name, s.sku_code, st.display_name AS staff_name
     FROM product_sku_changes c JOIN product_skus s ON s.id = c.sku_id LEFT JOIN staff st ON st.id = c.staff_id
     WHERE true ${q.before ? db`AND c.id < ${q.before}` : db``} ${q.skuId ? db`AND c.sku_id = ${q.skuId}` : db``}
     ORDER BY c.id DESC LIMIT ${q.limit + 1}`;
   const page = rows.slice(0, q.limit);
   return {
-    items: page.map((r) => ({
-      id: Number(r.id),
-      skuId: Number(r.skuId),
-      action: r.action,
-      name: r.name,
-      skuCode: r.skuCode,
-      text: PRODUCT_CHANGE_LABELS[r.action] ? changeText(r.action, r.detail ?? {}, path) : '',
-      staffName: r.staffName,
-      createdAt: new Date(r.createdAt).toISOString(),
-    })),
+    items: page.map(({ detail, ...r }) => ({ ...r, text: PRODUCT_CHANGE_LABELS[r.action] ? changeText(r.action, detail ?? {}, path) : '' })),
     nextCursor: rows.length > q.limit ? Number(page[page.length - 1]!.id) : null,
   };
 }

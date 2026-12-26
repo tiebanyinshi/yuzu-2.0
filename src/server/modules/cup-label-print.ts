@@ -10,7 +10,6 @@
 // 锁的顺序（docs/LOCKING.md 第 5 节「杯贴」）：（补打、不用打了先锁操作编号的咨询锁）→ 杯贴一行（FOR UPDATE）→ 标签机（FOR SHARE，几台按 id 升序）→ 原来的打印任务（FOR UPDATE，
 // 与发送线程「打印机 FOR SHARE → 任务」同序）→ 插入打印任务与打印记录。存设置：操作编号（咨询锁）→ 这家店的设置一行（没有先插入，再 FOR UPDATE）。
 
-import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -27,32 +26,40 @@ import {
   type CupLabelStatus,
 } from '@shared/cup-label-print';
 import { pickupLabel } from '@shared/dining-meals';
-import { DEVICE_ERROR_LABELS, NETWORK_CONNECTIONS, PRINT_PAYLOAD_MAX_BYTES, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
-import { KITCHEN_TICKET_STATE_LABELS, type KitchenPrinterOption } from '@shared/kitchen-print';
+import { DEVICE_ERROR_LABELS, NETWORK_CONNECTIONS, PRINT_PAYLOAD_MAX_BYTES, type DeviceErrorCode } from '@shared/devices';
+import { KITCHEN_TICKET_STATE_LABELS } from '@shared/kitchen-print';
 import { guardAny } from '../auth/guard';
 import type { Db, Sql, Tx } from '../db';
 import { buildCupLabels, cupLabelOptionsOf } from '../devices/cup-labels';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
-import { currentStoreId, runInStore } from '../lib/store-context';
+import { auditOp } from '../lib/op-audit';
+import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { cupLabelsOf, waterDrinkIds } from './cup-label-data';
 import { enqueueJob } from './devices';
+import {
+  assertSlipPrinter,
+  CUP_LABEL,
+  dispatchSlips,
+  insertSlipPrint,
+  latestSlipPrint,
+  settleLatestJob,
+  shareSlipPrinters,
+  slipPrinterOptions,
+  slipPrinterProblem,
+  type DispatchOptions,
+  type PrintLog,
+  type SlipJob,
+  type SlipPrinter,
+} from './kitchen-ticket-jobs';
 import { loadSettings } from './settings';
-
-type Log = (msg: string, err: unknown) => void;
 
 // ───────────────────────── 后台：这家店的杯贴标签机 ─────────────────────────
 
 /** 后台「餐饮 → 餐饮设置 → 水吧杯贴」可以选的：当前门店的标签打印机（网口、打印服务器接的） */
-export async function labelPrinterOptions(db: Db): Promise<KitchenPrinterOption[]> {
-  return db<KitchenPrinterOption[]>`
-    SELECT id, code, name, area, enabled, status, status_code FROM devices
-    WHERE store_id = ${currentStoreId()} AND kind = 'label_printer' AND connection IN ${db([...NETWORK_CONNECTIONS])}
-      AND NOT (options ? 'archived') AND options #>> '{registry,pending}' IS NULL ORDER BY area, code`;
-}
+export const labelPrinterOptions = (db: Db) => slipPrinterOptions(db, CUP_LABEL);
 
 /** 这家店选的杯贴标签机（没有设置的一行为不自动出） */
 export async function cupLabelConfig(db: Db): Promise<CupLabelConfig> {
@@ -75,15 +82,6 @@ const ConfigInput = z.object({
   deviceId: z.number().int().positive().nullable(),
 });
 
-/** 选的标签机要是当前门店的、启用的、网口或打印服务器接的标签打印机 */
-async function assertLabelPrinter(tx: Tx, deviceId: number) {
-  const [d] = await tx<{ kind: string; enabled: boolean; connection: string }[]>`
-    SELECT kind, enabled, connection FROM devices WHERE id = ${deviceId} AND store_id = ${currentStoreId()} FOR SHARE`;
-  if (!d) throw notFound('标签机不存在，请刷新后重试');
-  if (d.kind !== 'label_printer' || !NETWORK_CONNECTIONS.includes(d.connection as never)) throw unprocessable('DEVICE_UNSUPPORTED', '杯贴要选网口或打印服务器接的标签打印机');
-  if (!d.enabled) throw unprocessable('DEVICE_DISABLED', '这台标签机已停用，请先在「设备」里启用');
-}
-
 /**
  * 存这家店的杯贴标签机（同传菜方案 saveKitchenPass 的做法）：带操作编号与页面看到的版本——现在已经是要存的样子按存好了算
  * （原样重提、之前那次已经存上了）；不是的，版本对不上拒绝（VERSION_CONFLICT），晚到的旧请求盖不掉后来存的。记审计。
@@ -101,20 +99,18 @@ export async function saveCupLabelConfig(tx: Tx, raw: unknown, ctx: OpContext) {
   if (was === input.deviceId) return;
   if (before!.opKey === input.clientKey) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次保存上了，请刷新页面后重新选');
   if (Number(before!.version) !== input.expectedVersion) throw conflict('VERSION_CONFLICT', '杯贴标签机刚被别人改过（或者之前没收到结果的那一次已经存上了），请刷新后再改');
-  if (input.deviceId !== null) await assertLabelPrinter(tx, input.deviceId);
+  if (input.deviceId !== null) await assertSlipPrinter(tx, CUP_LABEL, input.deviceId);
   await tx`
     UPDATE cup_label_settings SET device_id = ${input.deviceId}, version = version + 1, op_key = ${input.clientKey}, updated_by = ${ctx.actor.id}, updated_at = now()
     WHERE store_id = ${store}`;
   const ids = [was, input.deviceId].filter((x): x is number => x !== null);
   const names = new Map((ids.length ? await tx<{ id: number; name: string }[]>`SELECT id, name FROM devices WHERE id IN ${tx(ids)}` : []).map((d) => [Number(d.id), d.name]));
   const text = (id: number | null) => (id === null ? '不自动出' : (names.get(id) ?? `#${id}`));
-  await writeAudit(tx, {
-    staffId: ctx.actor.id,
+  await auditOp(tx, ctx, {
     action: 'cup_label_printer_saved',
     targetType: 'store',
     targetId: store,
     detail: { summary: `水吧杯贴 ${text(was)} → ${text(input.deviceId)}`.slice(0, 200) },
-    ip: ctx.ip,
   });
 }
 
@@ -147,20 +143,6 @@ interface TicketRow {
   dismissedAt: Date | null;
 }
 
-interface PrinterRow {
-  id: number;
-  storeId: number;
-  kind: string;
-  enabled: boolean;
-  connection: string;
-  host: string | null;
-  port: number | null;
-  status: DeviceStatus;
-  statusCode: DeviceErrorCode | null;
-  options: { touchill?: boolean; labelLanguage?: 'tspl' | 'escpos'; labelWidthMm?: number; labelHeightMm?: number };
-  name: string;
-}
-
 const ticketColumns = (db: Db) => db`t.id, t.store_id, t.order_no, t.kitchen_item_ids, t.created_by, t.created_at, t.dismissed_at`;
 const normTicket = (t: TicketRow): TicketRow => ({ ...t, id: Number(t.id), storeId: Number(t.storeId), kitchenItemIds: t.kitchenItemIds.map(Number), createdBy: Number(t.createdBy) });
 
@@ -168,24 +150,6 @@ const normTicket = (t: TicketRow): TicketRow => ({ ...t, id: Number(t.id), store
 async function lockTicket(tx: Tx, id: number): Promise<TicketRow | null> {
   const [t] = await tx<TicketRow[]>`SELECT ${ticketColumns(tx)} FROM cup_label_tickets t WHERE t.id = ${id} AND t.store_id = ${currentStoreId()} FOR UPDATE`;
   return t ? normTicket(t) : null;
-}
-
-/** 锁几台标签机（FOR SHARE，id 升序：与改设备的 FOR UPDATE 串行，几张杯贴同时派发互不挡） */
-async function sharePrinters(tx: Tx, ids: number[]): Promise<Map<number, PrinterRow>> {
-  const sorted = [...new Set(ids)].sort((a, b) => a - b);
-  if (sorted.length === 0) return new Map();
-  const rows = await tx<PrinterRow[]>`
-    SELECT id, store_id, kind, enabled, connection, host, port, status, status_code, options, name FROM devices WHERE id IN ${tx(sorted)} ORDER BY id FOR SHARE`;
-  return new Map(rows.map((r) => [Number(r.id), r]));
-}
-
-/** 这台标签机现在能不能收杯贴：不能的说为什么（派发跳过、吧台页里写；人点补打时报错）。离线、缺纸照样收（进「等打印机恢复」） */
-function printerProblem(d: Pick<PrinterRow, 'storeId' | 'enabled' | 'kind' | 'connection' | 'host' | 'port'> | undefined, storeId: number): string | null {
-  if (!d || Number(d.storeId) !== storeId) return '标签机不存在';
-  if (!d.enabled) return DEVICE_ERROR_LABELS.DEVICE_DISABLED;
-  if (d.kind !== 'label_printer') return '杯贴只能打到标签打印机';
-  if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) return DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED;
-  return null;
 }
 
 /** 这家店现在选的杯贴标签机 */
@@ -198,49 +162,22 @@ async function configuredPrinterId(db: Db, storeId: number): Promise<number | nu
  * 给一张杯贴建一次打印（事务里，杯贴已锁、标签机已 FOR SHARE）：按登记的那几行现排内容（退了的不打），按那台登记的标签宽高与指令排，
  * 插打印任务与打印记录。标签机离线、故障的直接进「等打印机恢复」。饮品都退了返回 null（不打）
  */
-async function insertPrint(
-  tx: Tx,
-  deps: Deps,
-  t: TicketRow,
-  d: PrinterRow,
-  reason: CupLabelPrintReason,
-  by: { staffId: number | null; clientKey?: string },
-): Promise<{ jobId: number; deviceId: number; queued: boolean } | null> {
+async function insertPrint(tx: Tx, deps: Deps, t: TicketRow, d: SlipPrinter, reason: CupLabelPrintReason, by: { staffId: number | null; clientKey?: string }): Promise<SlipJob | null> {
   const doc = await cupLabelsOf(tx, t.orderNo, t.kitchenItemIds);
   if (!doc) return null;
   const payload = buildCupLabels(doc, cupLabelOptionsOf(d.options, deps.config.timezone));
   if (payload.length > PRINT_PAYLOAD_MAX_BYTES) throw unprocessable('PRINT_TOO_LONG', '这一单的杯贴太多，打不到标签机上，请用浏览器打印');
-  const waiting = d.status === 'offline' || d.status === 'error';
-  const waitCode: DeviceErrorCode | null = waiting ? (d.statusCode ?? (d.status === 'offline' ? 'DEVICE_OFFLINE' : 'DEVICE_FAULT')) : null;
   const head = doc.pickupNo !== null ? pickupLabel(doc.pickupNo) : doc.where || doc.orderNo;
-  const label = `杯贴 ${head}（${doc.labels.length} 张）`.slice(0, 60);
-  const [job] = await tx<{ id: number }[]>`
-    INSERT INTO device_jobs (store_id, device_id, kind, status, client_key, created_by, doc_ref, doc_label, payload, first_waited_at, wait_code)
-    VALUES (${t.storeId}, ${d.id}, 'cup_label', ${waiting ? 'waiting' : 'queued'}, ${by.clientKey ?? randomUUID()}, ${by.staffId ?? t.createdBy},
-            ${cupLabelTicketRef(t.id)}, ${label}, ${payload}, ${waiting ? tx`now()` : null}, ${waitCode})
-    RETURNING id`;
-  await tx`INSERT INTO cup_label_prints (ticket_id, job_id, reason, created_by) VALUES (${t.id}, ${job!.id}, ${reason}, ${by.staffId})`;
-  return { jobId: Number(job!.id), deviceId: Number(d.id), queued: !waiting };
-}
-
-/** 最近一次打印与它的打印任务 */
-async function latestPrint(db: Db, ticketId: number) {
-  const [row] = await db<{ printId: number; jobId: number; deviceId: number; status: string }[]>`
-    SELECT p.id AS print_id, j.id AS job_id, j.device_id, j.status
-    FROM cup_label_prints p JOIN device_jobs j ON j.id = p.job_id WHERE p.ticket_id = ${ticketId} ORDER BY p.id DESC LIMIT 1`;
-  return row ? { printId: Number(row.printId), jobId: Number(row.jobId), deviceId: Number(row.deviceId), status: row.status } : null;
+  const label = `杯贴 ${head}（${doc.labels.length} 张）`;
+  return insertSlipPrint(tx, CUP_LABEL, t, d, { ref: cupLabelTicketRef(t.id), label, payload, reason }, by);
 }
 
 /** 还有没退的饮品（别名 t）：与 cupLabelsOf 同一个范围（登记的那几行；登记的都不是加料） */
 const liveSql = (db: Db) => db`EXISTS (SELECT 1 FROM kitchen_items k WHERE k.id = ANY (t.kitchen_item_ids) AND k.status <> 'cancelled')`;
 
-/** 一页最多几张；一轮最多翻几页（2 秒一轮；正常一页都用不满） */
-export const CUP_DISPATCH_PAGE = 200;
-const CUP_DISPATCH_MAX_PAGES = 20;
-
 /**
  * 派发任务要处理的一页（杯贴 id 大于 after）：还没交出去、没点「不用打了」、下单 30 分钟以内、还有没退的饮品，
- * 而且这家店选的标签机现在能收（与 printerProblem 同一套条件，事务里锁住以后还会再核对一遍；不能收的不进候选，免得每一轮占满一页）。
+ * 而且这家店选的标签机现在能收（与 slipPrinterProblem 同一套条件，事务里锁住以后还会再核对一遍；不能收的不进候选，免得每一轮占满一页）。
  */
 async function findCandidates(sql: Sql, now: Date, after: number, limit: number): Promise<{ ticketId: number; storeId: number }[]> {
   const rows = await sql<{ ticketId: number; storeId: number }[]>`
@@ -257,47 +194,29 @@ async function findCandidates(sql: Sql, now: Date, after: number, limit: number)
 }
 
 /** 处理一张：锁住杯贴，核对还没交出去、没被点「不用打了」，再交给这家店现在选的那台 */
-async function dispatchOne(deps: Deps, ticketId: number): Promise<{ jobId: number; deviceId: number; queued: boolean } | null> {
+async function dispatchOne(deps: Deps, ticketId: number): Promise<SlipJob | null> {
   return deps.sql.begin(async (tx) => {
     const t = await lockTicket(tx, ticketId);
     if (!t || t.dismissedAt !== null) return null;
-    if (await latestPrint(tx, t.id)) return null;
+    if (await latestSlipPrint(tx, CUP_LABEL, t.id)) return null;
     if ((await loadSettings(tx)).printMode === 'local') return null;
     const deviceId = await configuredPrinterId(tx, t.storeId);
     if (deviceId === null) return null;
-    const d = (await sharePrinters(tx, [deviceId])).get(deviceId);
-    if (printerProblem(d, t.storeId)) return null;
+    const d = (await shareSlipPrinters(tx, [deviceId])).get(deviceId);
+    if (slipPrinterProblem(CUP_LABEL, d, t.storeId)) return null;
     return insertPrint(tx, deps, t, d!, 'first', { staffId: null });
   });
 }
 
-/**
- * 派发任务（跟在每 2 秒的设备心跳后面）：还没交出去的杯贴交给标签机。一张出错不挡别的（不同门店各在自己的门店里处理）；
- * 按杯贴 id 升序（下单的先后）交，同一台标签机按交的顺序打。
- */
-export async function dispatchCupLabels(deps: Deps, opts: { now?: Date; log?: Log; pageSize?: number } = {}): Promise<number> {
-  const now = opts.now ?? new Date();
-  const pageSize = opts.pageSize ?? CUP_DISPATCH_PAGE;
-  let made = 0;
-  let after = 0;
-  for (let page = 0; page < CUP_DISPATCH_MAX_PAGES; page += 1) {
-    const list = await findCandidates(deps.sql, now, after, pageSize);
-    for (const c of list) {
-      try {
-        const r = await runInStore(c.storeId, () => dispatchOne(deps, c.ticketId));
-        if (r) {
-          made += 1;
-          if (r.queued) enqueueJob(deps, r.jobId, r.deviceId, opts.log);
-        }
-      } catch (error) {
-        opts.log?.(`杯贴 ${c.ticketId} 派发失败，2 秒后再试`, error);
-      }
-    }
-    if (list.length < pageSize) break;
-    after = list[list.length - 1]!.ticketId;
-  }
-  return made;
-}
+/** 派发任务（跟在每 2 秒的设备心跳后面）：还没交出去的杯贴交给标签机 */
+export const dispatchCupLabels = (deps: Deps, opts: DispatchOptions = {}) =>
+  dispatchSlips(
+    deps,
+    CUP_LABEL,
+    opts,
+    (now, after, limit) => findCandidates(deps.sql, now, after, limit),
+    (c) => dispatchOne(deps, c.ticketId),
+  );
 
 // ───────────────────────── 吧台页：杯贴现在怎样 ─────────────────────────
 
@@ -305,13 +224,13 @@ export async function dispatchCupLabels(deps: Deps, opts: { now?: Date; log?: Lo
 export async function cupLabelStatus(db: Db, now = new Date()): Promise<CupLabelStatus> {
   const storeId = currentStoreId();
   const [[cfg], settings] = await Promise.all([
-    db<(Omit<PrinterRow, 'host' | 'port' | 'options'> & { host: string | null; port: number | null })[]>`
+    db<Omit<SlipPrinter, 'options'>[]>`
       SELECT d.id, d.store_id, d.kind, d.enabled, d.connection, d.host, d.port, d.status, d.status_code, d.name
       FROM cup_label_settings s JOIN devices d ON d.id = s.device_id WHERE s.store_id = ${storeId}`,
     loadSettings(db),
   ]);
   const printer: CupLabelPrinter | null = cfg
-    ? { id: Number(cfg.id), name: cfg.name, enabled: cfg.enabled, status: cfg.status, statusCode: cfg.statusCode, problem: printerProblem(cfg, storeId) }
+    ? { id: Number(cfg.id), name: cfg.name, enabled: cfg.enabled, status: cfg.status, statusCode: cfg.statusCode, problem: slipPrinterProblem(CUP_LABEL, cfg, storeId) }
     : null;
   const localMode = settings.printMode === 'local';
   const rows = await db<
@@ -372,22 +291,10 @@ export async function cupLabelStatus(db: Db, now = new Date()): Promise<CupLabel
 const ReprintInput = z.object({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') });
 
 /**
- * 人点补打、「不用打了」时处理上一次的打印任务（标签机已 FOR SHARE）：锁住任务行、按锁住以后的状态决定——
- * 排着、等恢复的取消（取消不到一行就报错，不另打一张）；正在发的拒绝（发送线程先锁了任务、改成发送中的，补打就会多出一张）。
- */
-async function settleLatestJob(tx: Tx, jobId: number, staffId: number, busy: string) {
-  const [j] = await tx<{ status: string }[]>`SELECT status FROM device_jobs WHERE id = ${jobId} FOR UPDATE`;
-  if (j?.status === 'sending') throw conflict('TICKET_PRINTING', busy);
-  if (j?.status !== 'queued' && j?.status !== 'waiting') return;
-  const done = await tx`UPDATE device_jobs SET status = 'canceled', canceled_by = ${staffId}, finished_at = now() WHERE id = ${jobId} AND status IN ('queued', 'waiting') RETURNING id`;
-  if (done.length !== 1) throw conflict('TICKET_PRINTING', busy);
-}
-
-/**
  * 人点「补打」：打到这家店现在选的标签机（没选了的打回上一次那台）。同一个操作编号只打一张（原样重提照样成功）、用在别的杯贴拒绝；
  * 正在发送的不能补（锁住任务以后看）；排着、等恢复的那一次先取消。
  */
-export async function reprintCupLabel(deps: Deps, id: number, raw: unknown, ctx: OpContext, log?: Log) {
+export async function reprintCupLabel(deps: Deps, id: number, raw: unknown, ctx: OpContext, log?: PrintLog) {
   const input = parse(ReprintInput, raw);
   const replay = async (db: Db) => {
     const [j] = await db<{ id: number; docRef: string | null }[]>`SELECT id, doc_ref FROM device_jobs WHERE client_key = ${input.clientKey}`;
@@ -405,22 +312,20 @@ export async function reprintCupLabel(deps: Deps, id: number, raw: unknown, ctx:
     if ((await replay(tx)) !== null) return null;
     if (t.dismissedAt !== null) throw conflict('TICKET_DISMISSED', '这张杯贴已经点过「不用打了」');
     if ((await loadSettings(tx)).printMode === 'local') throw unprocessable('PRINT_MODE_LOCAL', DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL);
-    const latest = await latestPrint(tx, t.id);
+    const latest = await latestSlipPrint(tx, CUP_LABEL, t.id);
     const target = (await configuredPrinterId(tx, t.storeId)) ?? latest?.deviceId ?? null;
     if (target === null) throw unprocessable('DEVICE_NOT_CONFIGURED', '后台没选杯贴标签机：请在「餐饮 → 餐饮设置 → 水吧杯贴」选一台，或按 F7 用打印页打');
-    const printers = await sharePrinters(tx, latest ? [target, latest.deviceId] : [target]);
-    const problem = printerProblem(printers.get(target), t.storeId);
+    const printers = await shareSlipPrinters(tx, latest ? [target, latest.deviceId] : [target]);
+    const problem = slipPrinterProblem(CUP_LABEL, printers.get(target), t.storeId);
     if (problem) throw unprocessable('DEVICE_UNAVAILABLE', problem);
     if (latest) await settleLatestJob(tx, latest.jobId, ctx.actor.id, '这张杯贴正在打，等打完（或没打成）再看');
     const r = await insertPrint(tx, deps, t, printers.get(target)!, 'manual', { staffId: ctx.actor.id, clientKey: input.clientKey });
     if (!r) throw conflict('TICKET_EMPTY', '这一单的饮品都退了，不用再打');
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'cup_label_reprint',
       targetType: 'cup_label',
       targetId: t.id,
       detail: { orderNo: t.orderNo, deviceId: r.deviceId, jobId: r.jobId },
-      ip: ctx.ip,
     });
     return r;
   });
@@ -443,27 +348,25 @@ export async function dismissCupLabel(deps: Deps, id: number, raw: unknown, ctx:
     const [used] = await tx<{ id: number }[]>`SELECT id FROM cup_label_tickets WHERE dismissed_key = ${input.clientKey}`;
     if (used && Number(used.id) !== t.id) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张杯贴，请刷新页面后重试');
     if (t.dismissedAt !== null) return;
-    const latest = await latestPrint(tx, t.id);
+    const latest = await latestSlipPrint(tx, CUP_LABEL, t.id);
     if (latest) {
-      await sharePrinters(tx, [latest.deviceId]);
+      await shareSlipPrinters(tx, [latest.deviceId]);
       // 正在发的不让点：发不成会回到「等打印机恢复」，记了「不用打了」却照样打出来
       await settleLatestJob(tx, latest.jobId, ctx.actor.id, '这张杯贴正在打，等打完（或没打成）再点「不用打了」');
     }
     await tx`UPDATE cup_label_tickets SET dismissed_by = ${ctx.actor.id}, dismissed_at = now(), dismissed_key = ${input.clientKey} WHERE id = ${t.id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'cup_label_dismissed',
       targetType: 'cup_label',
       targetId: t.id,
       detail: { orderNo: t.orderNo },
-      ip: ctx.ip,
     });
   });
   return { ok: true as const };
 }
 
 export function registerCupLabelPrintRoutes(app: FastifyInstance, deps: Deps) {
-  const log: Log = (msg, err) => app.log.error({ err }, msg);
+  const log: PrintLog = (msg, err) => app.log.error({ err }, msg);
   // 吧台页右栏「杯贴」：与杯贴页同一套权限（厨房屏或点单）
   app.get('/api/dining/cup-print', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async (): Promise<CupLabelStatus> => cupLabelStatus(deps.sql));
   app.post('/api/dining/cup-print/:id/reprint', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async (req) =>

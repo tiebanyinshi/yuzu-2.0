@@ -9,13 +9,15 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Archive, ArchiveRestore, ArrowLeftRight, Film, Image as ImageIcon, RotateCcw, Type, Upload } from 'lucide-react';
 import { DESIGN_KIND_LABELS, DESIGN_LIMITS, designFileUrl, type DesignAsset, type DesignAssetDetail, type DesignAssetKind, type DesignSlot, type DesignSlotState } from '@shared/design';
 import { api, ApiError, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useSessionQuery } from '../../lib/queries';
 import { useCan } from '../../lib/session';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { readLocalJson, writeLocal } from '../../lib/localValue';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Badge, Button, Card, Field, Input, Notice, Segmented, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, OnOff, Segmented, Skeleton, Textarea } from '../../components/ui';
 import { SubPane } from '../../components/SubNav';
 import { AdminPage } from '../admin/AdminShell';
 
@@ -100,25 +102,9 @@ interface PendingAssign {
   storeName: string;
   body: { versionId: number | null; fromVersionId: number | null; opKey: string; reason: string; storeId: number };
 }
-const readPending = (): PendingAssign | null => {
-  try {
-    const raw = localStorage.getItem(PENDING_KEY);
-    return raw ? (JSON.parse(raw) as PendingAssign) : null;
-  } catch {
-    return null;
-  }
-};
-const writePending = (p: PendingAssign | null): boolean => {
-  try {
-    // 写完读回核对：浏览器悄悄丢了写入（存储满、被清）也当记不下，不发请求
-    const text = p ? JSON.stringify(p) : null;
-    if (text) localStorage.setItem(PENDING_KEY, text);
-    else localStorage.removeItem(PENDING_KEY);
-    return localStorage.getItem(PENDING_KEY) === text;
-  } catch {
-    return false;
-  }
-};
+const readPending = () => readLocalJson(PENDING_KEY) as PendingAssign | null;
+/** 写完读回核对：浏览器悄悄丢了写入（存储满、被清）也当记不下，不发请求 */
+const writePending = (p: PendingAssign | null): boolean => writeLocal(PENDING_KEY, p ? JSON.stringify(p) : null);
 
 /** 只在本机记录还是这一笔时才删（Codex 审查：两个窗口时，别的窗口可能已经换成了另一笔待确认的，不能误删） */
 const clearPendingIf = (opKey: string) => {
@@ -457,7 +443,7 @@ function AssetsPane() {
   const [kind, setKind] = useState<DesignAssetKind>('image');
   const [archived, setArchived] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const { busy: uploading, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const [license, setLicense] = useState('');
   const [drag, setDrag] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -468,16 +454,11 @@ function AssetsPane() {
       toast({ tone: 'error', title: '字体请先写授权说明（哪家的、授权范围）' });
       return;
     }
-    setUploading(true);
-    try {
+    await submit(async () => {
       for (const f of Array.from(files)) await uploadFile(kind, f, { note: kind === 'font' ? license.trim() : undefined });
       toast({ tone: 'success', title: '已上传' });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setUploading(false);
-      void qc.invalidateQueries({ queryKey: ['design'] });
-    }
+    });
+    void qc.invalidateQueries({ queryKey: ['design'] });
   };
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
@@ -488,15 +469,7 @@ function AssetsPane() {
     <div className="space-y-4" data-testid="design-assets">
       <div className="flex flex-wrap items-center gap-3">
         <Segmented ariaLabel="种类" value={kind} onChange={(v) => setKind(v)} options={(['image', 'video', 'font'] as const).map((k) => ({ value: k, label: DESIGN_KIND_LABELS[k] }))} />
-        <Segmented
-          ariaLabel="在用或归档"
-          value={archived ? 'archived' : 'live'}
-          onChange={(v) => setArchived(v === 'archived')}
-          options={[
-            { value: 'live', label: '在库' },
-            { value: 'archived', label: '已归档' },
-          ]}
-        />
+        <OnOff value={archived} onChange={setArchived} on="已归档" off="在库" offFirst ariaLabel="在用或归档" />
         <Input className="w-56" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="按名字或标签搜" aria-label="搜素材" data-testid="design-assets-search" />
       </div>
       <div

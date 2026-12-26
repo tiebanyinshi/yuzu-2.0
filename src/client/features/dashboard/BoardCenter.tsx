@@ -10,6 +10,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { useCan, useSession } from '../../lib/session';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending, type ErpPendingOp } from '../../lib/erpPending';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { BoardPreviewTab, BoardSummary } from './BoardPreviewTab';
@@ -303,8 +304,7 @@ function Control({ intent, done, cancel }: { intent: Intent; done: () => void; c
   const [amount, setAmount] = useState('');
   const [visits, setVisits] = useState('');
   const [orders, setOrders] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState('');
+  const { busy, error: failure, submit: run } = useSubmit();
   const { action, data, expectedId, targetId, ticket } = intent;
   const submit = action === 'submit';
   const reconcile = action === 'publish' || action === 'restore';
@@ -314,10 +314,8 @@ function Control({ intent, done, cancel }: { intent: Intent; done: () => void; c
   const ok = checked && !blocked && note.trim().length >= 2 && (!submit || evidence.trim().length >= 2) && (!reconcile || match);
   async function save() {
     if (!ok || busy) return;
-    setBusy(true);
-    setFailure('');
     const key = uuid();
-    try {
+    await run(async () => {
       await sendErpOp({
         key,
         type: 'board_release',
@@ -340,11 +338,7 @@ function Control({ intent, done, cancel }: { intent: Intent; done: () => void; c
         },
       });
       done();
-    } catch (e) {
-      setFailure(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
   return (
     <div className="space-y-3 rounded-lg bg-paper p-4">

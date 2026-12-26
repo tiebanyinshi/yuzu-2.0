@@ -4,13 +4,13 @@
 //   · 只有能管房型的岗位能看、能写；每个写了的房型记一条操作记录，后面写「旧设置换算」。
 // 全部是合成数据。
 
-import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { FeeConvertPreview, FeeConvertRow } from '../src/shared/room-fee-convert';
 import type { RoomFeePlan } from '../src/shared/room-fees';
 import { api, setup, type TestContext } from './helpers';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 
@@ -32,13 +32,7 @@ beforeAll(async () => {
     'L3,P,P301,派对房,12,合成派对房 P301,,,',
     'L3,P,P303,宠物轰趴房,6,合成宠物轰趴房 P303,,,',
   ].join('\r\n');
-  for (const [kind, csv] of [
-    ['zones', zones],
-    ['spaces', spaces],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
+  await importSpaces(ctx, { zones: zones, spaces: spaces });
   const item = async (name: string, price: number) => {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '包房', price });
     expect(r.status, JSON.stringify(r.body)).toBe(200);

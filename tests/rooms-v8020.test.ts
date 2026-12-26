@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { BenefitCatalog } from '../src/shared/benefits';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import { rechargeOutcome, type MemberGradeInfo, type MembershipRules } from '../src/shared/membership';
 import type { RoomQuote, StayDetail } from '../src/shared/rooms';
 import { api, mapItems, setup, type TestContext } from './helpers';
+import { checkoutPreview, addItem, enterWithBill, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let typeId: number;
@@ -41,15 +41,7 @@ const member = async (name: string, paidYuan: number) => {
   return id;
 };
 let tagNo = 0;
-const enter = async (memberId: number | null) => {
-  tagNo += 1;
-  const tagCode = `H${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male', memberId }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { visitId, billId: Number(v!.billId), tagCode };
-};
+const enter = (memberId: number | null) => enterWithBill(ctx, seqTag('H', ++tagNo), { memberId });
 const quote = async (roomNo: string, tag = '') => (await api(ctx.app, ctx.clerk, 'GET', `/api/rooms/quote?roomId=${room[roomNo]}&tag=${tag}`)).body as RoomQuote;
 const checkin = (roomNo: string, tagCode: string, expectedRate: number) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/rooms/checkin', { clientKey: randomUUID(), roomId: room[roomNo], expectedRate, tagCode, guests: 1 });
@@ -59,7 +51,7 @@ const closeStay = async (stayId: number) => {
   expect(c.status, JSON.stringify(c.body)).toBe(200);
 };
 const roomLines = (billId: number) => ctx.sql<{ id: number; amount: number }[]>`SELECT id, amount FROM bill_lines WHERE bill_id = ${billId} AND status = 'active' AND source = 'room' ORDER BY id`;
-const preview = async (visitId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as CheckoutPreview;
+const preview = (visitId: number) => checkoutPreview(ctx, [visitId]);
 const saveType = (body: Record<string, unknown>) => api(ctx.app, ctx.owner, 'PUT', `/api/admin/rooms/types/${typeId}`, { name: '会员价大床房', kind: 'daily', price: 30000, ...body });
 
 beforeAll(async () => {
@@ -79,8 +71,7 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'H', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
   // 餐饮：一个档口、一道菜
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '客房送餐' });
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '客房简餐', category: '热菜', price: 4800 });
-  dishId = item.body.items.find((i: { name: string }) => i.name === '客房简餐').id;
+  dishId = await addItem(ctx, { name: '客房简餐', category: '热菜', price: 4800 });
   await mapItems(ctx, [{ id: dishId, stationId: st.body.stations.find((s: { name: string }) => s.name === '客房送餐').id }]);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true })).status).toBe(200);
 }, 60_000);

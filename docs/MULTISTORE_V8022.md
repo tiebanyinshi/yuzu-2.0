@@ -20,7 +20,8 @@
 ## 2. 当前门店
 
 - 会话多记一列当前门店（`sessions.store_id`）。登录时：只挂一家店的直接进；挂几家的（含店主）默认上次用的，第一次用挂的第一家。
-- 导航栏常显当前门店名（与实例标识、版本同一行）；挂了不止一家店的人点门店名换店（`POST /api/auth/store`，只能换到自己挂着的、启用的门店），换了以后页面整个重新取数。
+- **门店定在登录那一刻**（MD23，店主 2026-12-25 已定，与员工小程序 SP09 同一条）：同一个账号在别处换门店，这一处不跟着变，下次登录才按那时最近用过的。升级前就登录着的，升级后第一次请求时定住，不用重新登录；定住的门店停用了或不再挂着，改进能进的第一家并重新定住，原来那家恢复以后不自己跳回去，要手动换（这几样是默认做法，MD24 待确认）。
+- 门店侧栏展开时、各工作台页头写着当前门店名；换店在门户页顶栏（店主 2026-11-24 起，原来在导航栏），挂了不止一家店的人才看得到，点门店代码换店（`POST /api/auth/store`，只能换到自己挂着的、启用的门店），换了以后页面整个重新取数。
 - `/api/auth/me` 多带 `store`（当前门店）与 `stores`（能进的门店）；登录页照旧显示门店名（取本店）。
 - 平板点餐的账号、他店查询的账号同样挂门店。
 
@@ -113,6 +114,6 @@
 
 - 迁移：`153`（门店、主体、员工挂门店、按店设置）、`154`（门店列）、`155`（仓库与调拨）、`156`（主体列）、`157`（本店价）；AI 辅助是 `158`（`docs/AI_V8022.md`）。`159`、`160` 没用上，留空。
 - 代码入口：门店上下文 `src/server/lib/store-context.ts`（`currentStoreId`、`runInStore`、`storeIn`、`runWithStoreSet`、`inRowStore`、`forEachStore`），按店的设置 `src/server/lib/store-settings.ts`，门店与主体 `src/server/modules/stores.ts`，调拨 `src/server/modules/inventory/transfers.ts`，本店价 `src/server/modules/catalog.ts`（`/api/admin/catalog/store-prices`）、取价 `src/server/modules/pricing.ts`。
-- 前端：左侧导航的换店（`components/StoreSwitcher.tsx`，只有一家店时不显示）、后台「门店与主体」（`features/admin/StoresSection.tsx`，含储值结算表）、员工档案的门店多选、看板「本店 / 合并 N 家」（`lib/reportScope.ts`）、库存「调拨」页签（有第二家店时才显示）、价目「本店价」页签（在第二家店里）、合同台账与新建合同 / 银行账户的主体选择（只有一个主体时不显示）。
+- 前端：门户页顶栏的换店（`components/StoreSwitcher.tsx`，只有一家店时不显示）、后台「门店与主体」（`features/admin/StoresSection.tsx`，含储值结算表）、员工档案的门店多选、看板「本店 / 合并 N 家」（`lib/reportScope.ts`）、库存「调拨」页签（有第二家店时才显示）、价目「本店价」页签（在第二家店里）、合同台账与新建合同 / 银行账户的主体选择（只有一个主体时不显示）。
 - 每日对账包按店：`./scripts/daily-recon.sh` 照旧是本店；`node dist/server/cli.js daily-recon --store <代码>` 出别的店的。
 - 用例：`tests/stores-frontdesk.test.ts`、`tests/stores-modules.test.ts`、`tests/stores-transfers.test.ts`、`tests/stores-entities.test.ts`；浏览器 `e2e/v8022.spec.ts`（新建一家店、换店、调拨页签，用完停用）。

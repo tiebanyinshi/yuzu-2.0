@@ -108,10 +108,10 @@ async function freeTag(page: Page) {
 }
 
 /** 菜单取真的（规则、营业日照旧），只把菜换成一道合成的：只读，不碰库里的菜 */
-async function mockMenu(target: Page | BrowserContext) {
+async function mockMenu(target: Page | BrowserContext, dishes: MenuDish[] = [SYN_DISH]) {
   await target.route('**/api/dining/menu', async (route) => {
     const res = await route.fetch();
-    await route.fulfill({ response: res, json: { ...((await res.json()) as DiningMenu), dishes: [SYN_DISH] } });
+    await route.fulfill({ response: res, json: { ...((await res.json()) as DiningMenu), dishes } });
   });
 }
 
@@ -338,6 +338,52 @@ test.describe('前端线 · 点单（新版）', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('order-target')).toHaveCount(0);
     expect(writes).toEqual([]);
+  });
+
+  test('点不了的菜写原因、带「去菜品管理改」：搜到不在出餐时间的；下单被拒的，点过去再回来菜篮还在（合成的菜，下单拦在浏览器里、不进库）', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    /** 不在出餐时间的一道合成菜：首字母 hczc */
+    const OFF_DISH: MenuDish = { ...SYN_DISH, id: 990_802, name: '合成早茶', offSale: true, saleWindows: [{ start: 420, end: 600 }] };
+    // 水吧的菜只刷手牌也能点（餐厅的要选桌），下单的请求发得出去
+    const DRINK: MenuDish = { ...SYN_DISH, outlet: 'water', group: '手作饮料' };
+    await mockMenu(page, [DRINK, OFF_DISH]);
+    await page.route('**/api/dining/orders', (route) =>
+      route.fulfill({
+        status: 409,
+        json: {
+          error: {
+            code: 'DISH_NOT_ON_SALE',
+            message: '「合成葱油面」现在不在售卖时段（07:00–10:00），到点自动停售，请换一道菜',
+            details: { itemId: DRINK.id, saleWindows: [{ start: 420, end: 600 }] },
+          },
+        },
+      }),
+    );
+    await openDesk(page);
+    await chooseGuest(page, tag!.code);
+
+    // 两段字挨着敲：按人手的快慢（150 毫秒一个字），不然连起来像读卡器打的一串
+    await page.keyboard.type('hczc', { delay: 150 });
+    const hint = page.getByTestId('dish-off-sale-hint');
+    await expect(hint).toContainText('「合成早茶」现在不在出餐时间（07:00–10:00 供应）');
+    await expect(hint.getByTestId('dish-manage-link')).toHaveAttribute('href', new RegExp(`dish=${OFF_DISH.id}&.*back=`));
+    await page.getByTestId('order-input').fill('');
+    await expect(hint).toHaveCount(0);
+
+    await page.keyboard.type(SYN_INITIALS, { delay: 150 });
+    await page.keyboard.press('Enter');
+    const line = page.getByTestId('cart-0');
+    await expect(line).toContainText(DRINK.name);
+    await page.getByTestId('order-go').click();
+    const refused = page.getByTestId('order-cart').getByRole('alert').filter({ hasText: '不在售卖时段' });
+    await expect(refused).toBeVisible();
+    await refused.getByTestId('dish-manage-link').click();
+    await expect(page).toHaveURL(new RegExp(`/admin/dining/dishes\\?dish=${DRINK.id}&`));
+    await page.getByTestId('dishes-jump-back').click();
+    await expect(page.getByTestId('order-desk')).toBeVisible();
+    await expect(line).toContainText(DRINK.name);
   });
 });
 

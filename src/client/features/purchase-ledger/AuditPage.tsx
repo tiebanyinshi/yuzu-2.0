@@ -6,11 +6,11 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, RotateCw } from 'lucide-react';
 import { AUDIT_KIND_LABELS, type AuditItem, type AuditRule } from '@shared/purchase-ledger';
-import { errorMessage } from '../../lib/api';
 import { cn } from '../../lib/utils';
-import { Badge, Button, Card, Notice, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Notice } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { useAudit } from './queries';
+import { waiting } from '../inventory/listParts';
 
 function itemLink(i: AuditItem): string | null {
   if (!i.link) return null;
@@ -97,11 +97,7 @@ export function AuditPage() {
       }
     >
       <div className="space-y-4" data-testid="audit-page">
-        {audit.isPending ? (
-          <Skeleton className="h-96" />
-        ) : audit.error ? (
-          <Notice tone="error" title={errorMessage(audit.error)} />
-        ) : (
+        {waiting(audit, 'h-96') ?? (
           <>
             <Notice
               tone={blockBad > 0 ? 'error' : warnBad > 0 ? 'warning' : 'success'}

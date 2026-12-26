@@ -6,18 +6,13 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { pickupCallOpLabel, pickupCallUrl } from '../src/client/features/frontline/pickupCallOpsFormat';
 import { api, mapItems, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 const item: Record<string, number> = {};
 
-const checkin = async () => {
-  tagNo += 1;
-  const tagCode = `P${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const checkin = async () => (await checkinTag(ctx, seqTag('P', ++tagNo))).id;
 const order = async (visitId: number, name: string, price: number) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines: [{ itemId: item[name], quantity: 1 }], expectedTotal: price });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -43,8 +38,7 @@ beforeAll(async () => {
     ['西瓜汁', 2800, '果吧', 'fruit:'],
     ['炒饭', 4800, '热菜', 'restaurant:餐饮'],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '饮品', price });
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '饮品', price });
     await mapItems(ctx, [{ id: item[name]!, stationId: stations[station]!, slot }]);
   }
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'P', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);

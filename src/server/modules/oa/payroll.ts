@@ -39,18 +39,19 @@ import {
 } from '@shared/oa-payroll';
 import { can, type Duty, type Role } from '@shared/permissions';
 import { departmentName, isTopAccount, ORG_DEPARTMENTS, type PositionDepartment, type PositionKey } from '@shared/positions';
-import { isUniqueViolation, type Db, type Tx } from '../../db';
+import type { Db, Tx } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { subjectOf } from '../../auth/role-permissions';
 import type { AppConfig } from '../../config';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { attachment } from '../../lib/csv';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { readSheet, type Sheet } from '../../lib/sheet-read';
 import { parse } from '../../lib/validate';
 import { buildWorkbook, colName, type WbSheet } from '../../lib/xlsx';
 import { DEFAULT_STORE_ID } from '../../lib/store-context';
+import { replyXlsx } from '../../lib/replies';
+import { onDuplicate } from '../../lib/duplicate';
 import { allowedStores } from '../stores';
 import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { employeeOnly } from './im';
@@ -278,17 +279,13 @@ const sameShape = (input: z.infer<typeof FieldInput>[], cur: PayslipField[]) =>
   });
 
 async function listTemplates(db: Db): Promise<PayslipTemplate[]> {
-  const rows = await db<{ id: number; name: string; fields: PayslipField[]; active: boolean; version: number; updatedAt: Date; batchCount: number }[]>`
+  return db<PayslipTemplate[]>`
     SELECT t.id, t.name, t.fields, t.active, t.version, t.updated_at,
            (SELECT count(*)::int FROM oa_payroll_batches b WHERE b.template_id = t.id AND b.status <> 'void') AS batch_count
     FROM oa_payslip_templates t ORDER BY t.active DESC, t.id`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), updatedAt: iso(r.updatedAt) }));
 }
 
-function translateTemplateUnique(error: unknown): never {
-  if (isUniqueViolation(error, 'oa_payslip_templates_name_uq')) throw conflict('TEMPLATE_NAME_EXISTS', '已经有一个同名的模板（在用的）');
-  throw error;
-}
+const templateNameTaken = onDuplicate({ oa_payslip_templates_name_uq: () => conflict('TEMPLATE_NAME_EXISTS', '已经有一个同名的模板（在用的）') });
 
 // ───────────────────────── 工资表 ─────────────────────────
 
@@ -315,24 +312,7 @@ const FileInput = z.object({
   xlsxBase64: z.string('工资表只收 Excel（.xlsx）文件').min(1).max(4_000_000),
 });
 
-interface BatchRow {
-  id: number;
-  month: string;
-  title: string;
-  templateId: number;
-  templateName: string;
-  fields: PayslipField[];
-  status: PayrollBatchStatus;
-  createdByName: string;
-  createdAt: Date;
-  updatedAt: Date;
-  slipCount: number;
-  filledCount: number;
-  signedCount: number;
-  storeIds: number[] | null;
-  publishedAt: Date | null;
-  remindedAt: Date | null;
-}
+type BatchRow = PayrollBatchSummary & { fields: PayslipField[]; storeIds: number[] | null };
 
 async function batchRows(db: Db, where: { id?: number; includeVoid?: boolean }): Promise<BatchRow[]> {
   const rows = await db<BatchRow[]>`
@@ -346,22 +326,7 @@ async function batchRows(db: Db, where: { id?: number; includeVoid?: boolean }):
   return rows.map((r) => ({ ...r, id: Number(r.id), templateId: Number(r.templateId), storeIds: r.storeIds === null ? null : r.storeIds.map(Number) }));
 }
 
-const summaryOf = (r: BatchRow): PayrollBatchSummary => ({
-  id: r.id,
-  month: r.month,
-  title: r.title,
-  templateId: r.templateId,
-  templateName: r.templateName,
-  status: r.status,
-  slipCount: r.slipCount,
-  filledCount: r.filledCount,
-  signedCount: r.signedCount,
-  publishedAt: r.publishedAt ? iso(r.publishedAt) : null,
-  remindedAt: r.remindedAt ? iso(r.remindedAt) : null,
-  createdByName: r.createdByName,
-  createdAt: iso(r.createdAt),
-  updatedAt: iso(r.updatedAt),
-});
+const summaryOf = ({ fields: _f, storeIds: _s, ...r }: BatchRow): PayrollBatchSummary => r;
 
 /** 取一张工资表；我的门店范围包不住它的就当没有（不透露别的门店有哪些工资表） */
 export async function loadBatch(db: Db, id: number, mine: Scope): Promise<BatchRow> {
@@ -595,7 +560,7 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
         reply.code(201);
         return Number(row!.id);
       })
-      .catch(translateTemplateUnique);
+      .catch(templateNameTaken);
     return (await listTemplates(sql)).find((t) => t.id === id)!;
   });
 
@@ -624,7 +589,7 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
           ip: req.ip,
         });
       })
-      .catch(translateTemplateUnique);
+      .catch(templateNameTaken);
     return (await listTemplates(sql)).find((t) => t.id === id)!;
   });
 
@@ -754,8 +719,7 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
     const { id } = parse(BatchParam, req.params);
     const d = await loadDetail(sql, id, key, await scopeOf(sql, req.actor), canRead);
     await payrollAudit(sql, { staffId: req.actor.id, action: 'export_sheet', batchId: id, ip: req.ip });
-    attachment(reply, `工资表-${d.month}-${d.title}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(sheetOf(d));
+    return replyXlsx(reply, `工资表-${d.month}-${d.title}.xlsx`, sheetOf(d));
   });
 
   // 导入：预览（不改库）→ 导入（锁住工资表、在锁里再核对一遍，整张替换，原件加密存进库）
@@ -894,8 +858,7 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
       throw conflict('PAYROLL_FILE_BROKEN', '原件解不开（可能被改动过）');
     }
     await payrollAudit(sql, { staffId: req.actor.id, action: 'download_file', batchId: id, fileId, ip: req.ip });
-    attachment(reply, f.fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(data);
+    return replyXlsx(reply, f.fileName, data);
   });
 
   // ───────────── OA-18 发放、提醒、薪资审计 ─────────────
@@ -1038,18 +1001,15 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
 
   app.get('/api/oa/my/payslips', { preHandler: mineOnly }, async (req): Promise<MyPayslipItem[]> => {
     // 列表不带金额（金额只在明细里给，明细每次都记审计）
-    const rows = await sql<{ id: number; month: string; title: string; publishedAt: Date; signedAt: Date | null }[]>`
+    return sql<MyPayslipItem[]>`
       SELECT p.id, b.month, b.title, b.published_at, p.signed_at
       FROM oa_payslips p JOIN oa_payroll_batches b ON b.id = p.batch_id
       WHERE p.staff_id = ${req.actor.id} AND b.status = 'published'
       ORDER BY b.month DESC, b.published_at DESC, p.id DESC`;
-    return rows.map((r) => ({ id: Number(r.id), month: r.month, title: r.title, publishedAt: iso(r.publishedAt), signedAt: r.signedAt ? iso(r.signedAt) : null }));
   });
 
   async function mySlip(db: Db, id: number, staffId: number, lock = false) {
-    const [r] = await db<
-      { id: number; batchId: number; month: string; title: string; fields: PayslipField[]; values: PayslipValues; publishedAt: Date; signedAt: Date | null; viewedAt: Date | null; name: string }[]
-    >`
+    const [r] = await db<(Omit<MyPayslipDetail, 'net'> & { batchId: number; viewedAt: string | null })[]>`
       SELECT p.id, p.batch_id, b.month, b.title, b.fields, p.values, b.published_at, p.signed_at, p.viewed_at, s.display_name AS name
       FROM oa_payslips p JOIN oa_payroll_batches b ON b.id = p.batch_id JOIN staff s ON s.id = p.staff_id
       WHERE p.id = ${id} AND p.staff_id = ${staffId} AND b.status = 'published'
@@ -1057,17 +1017,7 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
     if (!r) throw notFound('工资条不存在');
     return r;
   }
-  const detailOf = (r: Awaited<ReturnType<typeof mySlip>>): MyPayslipDetail => ({
-    id: Number(r.id),
-    month: r.month,
-    title: r.title,
-    net: netOf(r.fields, r.values),
-    publishedAt: iso(r.publishedAt),
-    signedAt: r.signedAt ? iso(r.signedAt) : null,
-    name: r.name,
-    fields: r.fields,
-    values: r.values,
-  });
+  const detailOf = ({ batchId: _b, viewedAt: _v, ...r }: Awaited<ReturnType<typeof mySlip>>): MyPayslipDetail => ({ ...r, net: netOf(r.fields, r.values) });
 
   app.get('/api/oa/my/payslips/:id', { preHandler: mineOnly }, async (req): Promise<MyPayslipDetail> => {
     const { id } = parse(SlipIdParam, req.params);
@@ -1090,7 +1040,7 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
         await payrollAudit(tx, { staffId: req.actor.id, action: 'employee_view', batchId: Number(slip.batchId), targetId: req.actor.id, ip: req.ip });
         return slip;
       }
-      const [row] = await tx<{ signedAt: Date }[]>`UPDATE oa_payslips SET signed_at = now(), viewed_at = COALESCE(viewed_at, now()) WHERE id = ${id} RETURNING signed_at`;
+      const [row] = await tx<{ signedAt: string }[]>`UPDATE oa_payslips SET signed_at = now(), viewed_at = COALESCE(viewed_at, now()) WHERE id = ${id} RETURNING signed_at`;
       await payrollAudit(tx, { staffId: req.actor.id, action: 'employee_sign', batchId: Number(slip.batchId), targetId: req.actor.id, ip: req.ip });
       return { ...slip, signedAt: row!.signedAt };
     });

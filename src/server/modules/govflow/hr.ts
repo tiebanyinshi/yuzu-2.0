@@ -7,7 +7,7 @@
 //   GET/POST /api/gf/alloc-runs[/:id/reverse]    分摊执行与冲正（只追加，不能删）
 
 import { createHash } from 'node:crypto';
-import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { GfRole } from '@shared/govflow';
 import {
@@ -30,22 +30,19 @@ import {
 import { maskAccount } from '@shared/mask';
 import { can } from '@shared/permissions';
 import type { Db, Fragment } from '../../db';
-import { isUniqueViolation } from '../../db';
-import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { NOT_EMPLOYEE_ROLES } from '../oa/org';
+import { onDuplicate } from '../../lib/duplicate';
+import { staffOnly } from './staff-only';
+import { docByKey } from './doc-key';
 import { notify } from '../oa/notifications';
-import { assertExecutionAuthority, docScope, insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow } from './engine';
+import { assertExecutionAuthority, docScope, insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, gfToday } from './engine';
 import { templateFor } from './types';
-import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
 
-let TZ = DEFAULT_STORE_TIMEZONE;
 const uuid = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 
 /** 收款账户摘要：人员 + 账号 + 金额，排好序取 SHA-256（出纳复核三者一致用） */
@@ -141,42 +138,14 @@ async function ruleViews(db: Db): Promise<AllocRuleView[]> {
 }
 
 async function runViews(db: Db, where: Fragment): Promise<AllocRunView[]> {
-  const rows = await db<
-    {
-      id: number;
-      ruleId: number;
-      ruleVersion: number;
-      sourceDocId: number | null;
-      kind: 'run' | 'reverse';
-      amountCents: number;
-      reversesRunId: number | null;
-      lines: { departmentId: number; cents: number }[];
-      createdAt: Date;
-    }[]
-  >`
+  const rows = await db<(Omit<AllocRunView, 'lines'> & { lines: { departmentId: number; cents: number }[] })[]>`
     SELECT id, rule_id, rule_version, source_doc_id, kind, amount_cents, reverses_run_id, lines, created_at FROM gf_alloc_runs WHERE ${where} ORDER BY id`;
   const depts = new Map((await db<{ id: number; name: string }[]>`SELECT id, name FROM departments`).map((d) => [Number(d.id), d.name]));
-  return rows.map((r) => ({
-    id: Number(r.id),
-    ruleId: Number(r.ruleId),
-    ruleVersion: r.ruleVersion,
-    sourceDocId: r.sourceDocId === null ? null : Number(r.sourceDocId),
-    kind: r.kind,
-    amountCents: Number(r.amountCents),
-    reversesRunId: r.reversesRunId === null ? null : Number(r.reversesRunId),
-    lines: r.lines.map((l) => ({ ...l, departmentName: depts.get(l.departmentId) ?? '' })),
-    createdAt: new Date(r.createdAt).toISOString(),
-  }));
+  return rows.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l, departmentName: depts.get(l.departmentId) ?? '' })) }));
 }
 
 export function registerHrRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  TZ = deps.config.timezone;
-  const signedIn = guard();
-  const staffOnly: preHandlerAsyncHookHandler = async function (req, reply) {
-    await signedIn.call(this, req, reply);
-    if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
-  };
   const FINANCE: readonly GfRole[] = ['finance_reviewer', 'finance_chief', 'cfo'];
 
   app.post('/api/gf/hr-batches', { preHandler: staffOnly }, async (req) => {
@@ -191,68 +160,59 @@ export function registerHrRoutes(app: FastifyInstance, deps: Deps) {
     if (missing.length) throw unprocessable('GF_EVIDENCE_MISSING', `缺凭证：${missing.map((k) => HR_EVIDENCE_LABELS[k]).join('、')}（不能只上传总额表）`, { missing });
     if (new Set(input.lines.map((l) => l.staffId)).size !== input.lines.length) throw unprocessable('GF_HR_LINES', '同一个人在批次里只能有一行');
     const requestHash = hashRequest({ ...input, clientKey: undefined });
-    try {
-      const docId = await sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
-        const [dup] = await tx<{ id: number; createdBy: number; requestHash: string }[]>`SELECT id, created_by, request_hash FROM gf_docs WHERE client_key = ${input.clientKey}`;
-        if (dup) {
-          if (Number(dup.createdBy) !== req.actor.id || dup.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一个批次');
-          return Number(dup.id);
-        }
-        let originalId: number | null = null;
-        if (isAbnormalBatch(input.kind)) {
-          if (!input.originalBatchNo || input.reason.length < 4) throw unprocessable('GF_HR_ORIGINAL', '异常批次要关联原批次编号并写明异常说明');
-          const [o] = await tx<{ id: number }[]>`SELECT id FROM gf_hr_batches WHERE batch_no = ${input.originalBatchNo}`;
-          if (!o) throw unprocessable('GF_HR_ORIGINAL', '原批次编号不存在');
-          originalId = Number(o.id);
-        }
-        const staff = await tx<{ id: number }[]>`SELECT id FROM staff WHERE id IN ${tx(input.lines.map((l) => l.staffId))}`;
-        if (staff.length !== input.lines.length) throw unprocessable('GF_HR_LINES', '有人员不存在');
-        const total = input.lines.reduce((a, l) => a + l.amountCents, 0);
-        if (total <= 0) throw unprocessable('GF_HR_LINES', '批次合计要大于 0');
-        const today = todayIn(TZ);
-        const id = await insertDoc(
-          tx,
-          {
-            docType: 'hr_batch',
-            title: `HR 付款：${input.period} ${input.kind === 'salary' ? '工资' : input.kind === 'commission' ? '提成' : input.kind === 'cash_benefit' ? '现金福利' : '异常批次'}（${input.lines.length} 人）`,
-            note: input.reason,
-            departmentId: input.departmentId,
-            amountCents: total,
-            flags: isAbnormalBatch(input.kind) ? ['abnormal'] : [],
-            payload: { kind: input.kind, period: input.period },
-            clientKey: input.clientKey,
-            requestHash,
-          },
-          req.actor,
-          today,
-        );
-        const batchNo = await nextDocNo(tx, 'gf_hr_batch', 'HRP', today);
-        const [b] = await tx<{ id: number }[]>`
-          INSERT INTO gf_hr_batches (doc_id, batch_no, kind, period, department_id, original_batch_id, headcount, total_cents, accounts_digest, evidence)
-          VALUES (${id}, ${batchNo}, ${input.kind}, ${input.period}, ${input.departmentId}, ${originalId}, ${input.lines.length}, ${total}, ${digestOf(input.lines)}, ${tx.json(input.evidence as never)})
-          RETURNING id`;
-        for (const l of input.lines) {
-          await tx`INSERT INTO gf_hr_batch_lines (batch_id, staff_id, amount_cents, account, cost_dept_id) VALUES (${b!.id}, ${l.staffId}, ${l.amountCents}, ${l.account}, ${l.costDeptId})`;
-        }
-        await tx`UPDATE gf_docs SET payload = payload || ${tx.json({ batchNo } as never)} WHERE id = ${id}`;
-        const doc = await loadDoc(tx, id, true);
-        await submitFlow(tx, doc, await templateFor(tx, doc), req.actor);
-        return id;
-      });
-      await writeAudit(sql, {
-        staffId: req.actor.id,
-        action: 'gf_hr',
-        targetType: 'gf_doc',
-        targetId: docId,
-        detail: { op: 'batch', kind: input.kind, period: input.period, headcount: input.lines.length },
-        ip: req.ip,
-      });
-      return { docId };
-    } catch (error) {
-      if (isUniqueViolation(error, 'gf_hr_batches_regular_uq')) throw conflict('GF_BATCH_DUP', '这个部门这个期间已经有同类批次了：补发、调整走异常批次');
-      throw error;
-    }
+    const docId = await withTx(sql, async (tx) => {
+      const dup = await docByKey(tx, { clientKey: input.clientKey, actorId: req.actor.id, requestHash, mismatch: '该操作编号已用于另一个批次' });
+      if (dup) return dup;
+      let originalId: number | null = null;
+      if (isAbnormalBatch(input.kind)) {
+        if (!input.originalBatchNo || input.reason.length < 4) throw unprocessable('GF_HR_ORIGINAL', '异常批次要关联原批次编号并写明异常说明');
+        const [o] = await tx<{ id: number }[]>`SELECT id FROM gf_hr_batches WHERE batch_no = ${input.originalBatchNo}`;
+        if (!o) throw unprocessable('GF_HR_ORIGINAL', '原批次编号不存在');
+        originalId = Number(o.id);
+      }
+      const staff = await tx<{ id: number }[]>`SELECT id FROM staff WHERE id IN ${tx(input.lines.map((l) => l.staffId))}`;
+      if (staff.length !== input.lines.length) throw unprocessable('GF_HR_LINES', '有人员不存在');
+      const total = input.lines.reduce((a, l) => a + l.amountCents, 0);
+      if (total <= 0) throw unprocessable('GF_HR_LINES', '批次合计要大于 0');
+      const today = gfToday();
+      const id = await insertDoc(
+        tx,
+        {
+          docType: 'hr_batch',
+          title: `HR 付款：${input.period} ${input.kind === 'salary' ? '工资' : input.kind === 'commission' ? '提成' : input.kind === 'cash_benefit' ? '现金福利' : '异常批次'}（${input.lines.length} 人）`,
+          note: input.reason,
+          departmentId: input.departmentId,
+          amountCents: total,
+          flags: isAbnormalBatch(input.kind) ? ['abnormal'] : [],
+          payload: { kind: input.kind, period: input.period },
+          clientKey: input.clientKey,
+          requestHash,
+        },
+        req.actor,
+        today,
+      );
+      const batchNo = await nextDocNo(tx, 'gf_hr_batch', 'HRP', today);
+      const [b] = await tx<{ id: number }[]>`
+        INSERT INTO gf_hr_batches (doc_id, batch_no, kind, period, department_id, original_batch_id, headcount, total_cents, accounts_digest, evidence)
+        VALUES (${id}, ${batchNo}, ${input.kind}, ${input.period}, ${input.departmentId}, ${originalId}, ${input.lines.length}, ${total}, ${digestOf(input.lines)}, ${tx.json(input.evidence as never)})
+        RETURNING id`;
+      for (const l of input.lines) {
+        await tx`INSERT INTO gf_hr_batch_lines (batch_id, staff_id, amount_cents, account, cost_dept_id) VALUES (${b!.id}, ${l.staffId}, ${l.amountCents}, ${l.account}, ${l.costDeptId})`;
+      }
+      await tx`UPDATE gf_docs SET payload = payload || ${tx.json({ batchNo } as never)} WHERE id = ${id}`;
+      const doc = await loadDoc(tx, id, true);
+      await submitFlow(tx, doc, await templateFor(tx, doc), req.actor);
+      return id;
+    }).catch(onDuplicate({ gf_hr_batches_regular_uq: () => conflict('GF_BATCH_DUP', '这个部门这个期间已经有同类批次了：补发、调整走异常批次') }));
+    await writeAudit(sql, {
+      staffId: req.actor.id,
+      action: 'gf_hr',
+      targetType: 'gf_doc',
+      targetId: docId,
+      detail: { op: 'batch', kind: input.kind, period: input.period, headcount: input.lines.length },
+      ip: req.ip,
+    });
+    return { docId };
   });
 
   app.get('/api/gf/hr-batches/:id', { preHandler: staffOnly }, async (req) => batchView(sql, req.actor, parse(idParam, req.params).id));
@@ -310,13 +270,12 @@ export function registerHrRoutes(app: FastifyInstance, deps: Deps) {
       const [b] = await tx<{ id: number }[]>`SELECT id FROM gf_hr_batches WHERE doc_id = ${id}`;
       const [check] = await tx<{ ok: boolean }[]>`SELECT ok FROM gf_hr_checks WHERE batch_id = ${b!.id} ORDER BY id DESC LIMIT 1`;
       if (!check?.ok) throw conflict('GF_BATCH_UNCHECKED', '出纳复核总人数、总金额、收款账户一致以后才能付款');
-      try {
-        await tx`INSERT INTO gf_hr_payouts (batch_id, bank_ref, paid_by) VALUES (${b!.id}, ${bankRef}, ${req.actor.id})`;
-      } catch (error) {
-        if (isUniqueViolation(error, 'gf_hr_payouts_batch_id_key')) throw conflict('GF_DUPLICATE_PAYMENT', '这个批次已经付过了');
-        if (isUniqueViolation(error, 'gf_hr_payouts_bank_ref_key')) throw conflict('GF_DUPLICATE_PAYMENT', '这个银行流水号已经登记过');
-        throw error;
-      }
+      await tx`INSERT INTO gf_hr_payouts (batch_id, bank_ref, paid_by) VALUES (${b!.id}, ${bankRef}, ${req.actor.id})`.catch(
+        onDuplicate({
+          gf_hr_payouts_batch_id_key: () => conflict('GF_DUPLICATE_PAYMENT', '这个批次已经付过了'),
+          gf_hr_payouts_bank_ref_key: () => conflict('GF_DUPLICATE_PAYMENT', '这个银行流水号已经登记过'),
+        }),
+      );
       await tx`UPDATE gf_docs SET exec_started_at = now(), exec_started_by = ${req.actor.id}, completed_at = now(), completed_by = ${req.actor.id}, version = version + 1 WHERE id = ${id}`;
       await writeAudit(tx, { staffId: req.actor.id, action: 'gf_hr', targetType: 'gf_doc', targetId: id, detail: { op: 'pay' }, ip: req.ip });
     });
@@ -405,16 +364,11 @@ export function registerHrRoutes(app: FastifyInstance, deps: Deps) {
         SELECT rule_id, rule_version, source_doc_id, kind, amount_cents, lines FROM gf_alloc_runs WHERE id = ${id} FOR UPDATE`;
       if (!o) throw notFound('没有这次分摊');
       if (o.kind !== 'run') throw conflict('GF_ALLOC', '冲正记录不能再冲正');
-      try {
-        const [row] = await tx<{ id: number }[]>`
+      const [row] = await tx<{ id: number }[]>`
           INSERT INTO gf_alloc_runs (rule_id, rule_version, source_doc_id, kind, amount_cents, lines, reverses_run_id, reason, client_key, created_by)
           VALUES (${o.ruleId}, ${o.ruleVersion}, ${o.sourceDocId}, 'reverse', ${-Number(o.amountCents)}, ${tx.json(o.lines.map((l) => ({ ...l, cents: -l.cents })) as never)}, ${id}, ${input.reason}, ${input.clientKey}, ${req.actor.id})
-          RETURNING id`;
-        return Number(row!.id);
-      } catch (error) {
-        if (isUniqueViolation(error, 'gf_alloc_runs_reverses_run_id_key')) throw conflict('GF_ALLOC', '这次分摊已经冲正过了');
-        throw error;
-      }
+          RETURNING id`.catch(onDuplicate({ gf_alloc_runs_reverses_run_id_key: () => conflict('GF_ALLOC', '这次分摊已经冲正过了') }));
+      return Number(row!.id);
     });
     return (await runViews(sql, sql`id = ${runId}`))[0]!;
   });

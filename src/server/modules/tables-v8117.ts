@@ -6,50 +6,43 @@
 //     操作编号按「桌台 + 这一次维修的开始时刻」算出来：几个进程同时跑，后到的按编号原样返回第一次的那条；
 //     锁住以后再核对预计恢复时间确实到了（dueAt），挑候选到锁住之间有人恢复后重新报修的不动。
 
-import { createHash } from 'node:crypto';
 import type { Deps } from '../lib/context';
+import { derivedKey } from '../lib/derived-key';
 import { AppError } from '../lib/errors';
-import { currentStoreId, forEachStore } from '../lib/store-context';
-import { eachIsolated } from '../lib/throttle';
+import { currentStoreId } from '../lib/store-context';
+import { countIsolated, sumStores } from '../lib/store-sweep';
 import { loadDiningRules } from './dining';
 import { systemAutoActor } from './system-staff';
 import { restoreTable } from './tables-v8115';
 
 /** 一次维修的自动恢复的操作编号：「桌台 + 这一次维修的开始时刻」 */
-export function autoRestoreKey(tableId: number, since: Date | string | null): string {
-  const h = createHash('sha256')
-    .update(`auto-restore:${tableId}:${since ? new Date(since).toISOString() : ''}`)
-    .digest('hex');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h.slice(16, 17), 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
+export const autoRestoreKey = (tableId: number, since: Date | string | null) => derivedKey(`auto-restore:${tableId}:${since ? new Date(since).toISOString() : ''}`);
 
 /** 每分钟：开了「到点自动恢复」的店，过了预计恢复时间的桌自动恢复；返回这一次恢复了几桌 */
 export async function sweepTableRestores(deps: Deps, now = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql, async () => {
+  return sumStores(deps.sql, async () => {
     const rules = await loadDiningRules(deps.sql);
-    if (!rules.enabled || !rules.autoRestore) return;
+    if (!rules.enabled || !rules.autoRestore) return 0;
     const due = await deps.sql<{ id: number; stateSince: Date | null }[]>`
       SELECT id, state_since FROM dining_tables
       WHERE state = 'maintenance' AND maintenance_until <= ${now} AND store_id = ${currentStoreId()}
       ORDER BY id`;
-    if (due.length === 0) return;
+    if (due.length === 0) return 0;
     const actor = await systemAutoActor(deps.sql);
     // 一桌恢复不了（别的错，整笔回滚、下一分钟重来）不耽误后面的
-    await eachIsolated(
+    return countIsolated(
       due,
       async (t) => {
         try {
           const r = await restoreTable(deps, Number(t.id), { clientKey: autoRestoreKey(Number(t.id), t.stateSince) }, { actor, at: now }, { dueAt: now });
-          if (!r.replayed) n += 1;
+          return !r.replayed;
         } catch (error) {
           // 刚被人恢复了、又报修了还没到点：这一桌不动，接着下一桌
-          if (error instanceof AppError && (error.code === 'TABLE_NOT_MAINTENANCE' || error.code === 'MAINTENANCE_NOT_DUE')) return;
+          if (error instanceof AppError && (error.code === 'TABLE_NOT_MAINTENANCE' || error.code === 'MAINTENANCE_NOT_DUE')) return false;
           throw error;
         }
       },
       (t) => `桌台 ${t.id}`,
     );
   });
-  return n;
 }

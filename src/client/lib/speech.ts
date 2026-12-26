@@ -1,37 +1,11 @@
 // 念一句话（8.1.15 上钟播报，docs/TECHNICIANS_V8115.md 第 3 节）：用浏览器自带的朗读（Web Speech API）。
-// 做法从员工食堂的「柚子的声音」（src/client/canteen-kit/voice.ts）搬来：挑普通话的声音、留着朗读对象不让浏览器提前收掉、
-// 声音列表要等一会儿才有。那边是另一个应用（单独打包，还管录音与开场动画的一句一句），各留一份。
+// 挑普通话的声音（zhVoice.ts）、留着朗读对象不让浏览器提前收掉。员工食堂的「柚子的声音」（canteen-kit/voice.ts）还管录音与一句一句，另写。
 //
 // 浏览器要先点过一下页面才肯出声（自动播放的限制）：没点过的，speak 会报 not-allowed，这里记成 blocked，页面上提示点一下。
 // 没有中文声音的设备也试着念（交给系统默认的声音，语言标成 zh-CN）；连朗读接口都没有的（supported 为假）念不了。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-
-type VoiceLike = Pick<SpeechSynthesisVoice, 'lang' | 'name' | 'localService'>;
-
-/** 从系统的声音里挑一个念中文的：普通话优先（台湾国语其次，粤语最后），女声名字优先，本机的优先；没有中文的返回 null */
-function pickZhVoice<V extends VoiceLike>(voices: readonly V[]): V | null {
-  let best: V | null = null;
-  let bestScore = -Infinity;
-  for (const v of voices) {
-    const lang = v.lang.replace(/_/g, '-').toLowerCase();
-    let score: number;
-    if (lang === 'zh-cn' || lang === 'zh' || lang.startsWith('zh-hans') || lang.startsWith('cmn')) score = 100;
-    else if (lang === 'zh-tw' || lang.startsWith('zh-hant')) score = 60;
-    else if (lang.startsWith('zh') || lang.startsWith('yue')) score = 40;
-    else continue;
-    const name = v.name.toLowerCase();
-    if (/xiaoxiao|xiaoyi|xiaohan|xiaomo|xiaoxuan|xiaorui|tingting|ting-ting|meijia|huihui|yaoyao|lili|female|女/.test(name)) score += 20;
-    if (v.localService) score += 5;
-    if (score > bestScore) {
-      best = v;
-      bestScore = score;
-    }
-  }
-  return best;
-}
-
-const synth = (): SpeechSynthesis | null => (typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null);
+import { pickZhVoice, synth, useSystemVoices } from './zhVoice';
 
 interface Speech {
   /** 这个浏览器有朗读接口 */
@@ -51,24 +25,11 @@ interface Speech {
 }
 
 export function useSpeech(): Speech {
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() => synth()?.getVoices() ?? []);
+  const voices = useSystemVoices();
   const [pending, setPending] = useState(0);
   const [blocked, setBlocked] = useState(false);
   // 留着引用：不然有的浏览器把朗读对象当垃圾收掉，念完不发 end
   const keep = useRef(new Set<SpeechSynthesisUtterance>());
-
-  // 系统的声音列表常常要等一会儿才有（安卓 Chrome 要等 voiceschanged）
-  useEffect(() => {
-    const s = synth();
-    if (!s) return;
-    const update = () => setVoices(s.getVoices());
-    s.addEventListener?.('voiceschanged', update);
-    const timers = [300, 1200, 3000].map((ms) => setTimeout(update, ms));
-    return () => {
-      s.removeEventListener?.('voiceschanged', update);
-      timers.forEach(clearTimeout);
-    };
-  }, []);
 
   const voice = useMemo(() => pickZhVoice(voices), [voices]);
 

@@ -172,6 +172,8 @@ test.describe('收款中账单在别处变了（防并发 BK18）', () => {
       await waive();
       await refresh();
       await expect(left).toHaveText(yuan(start - 3000));
+      // 「应收变了」写出来的同时停下「收齐就出核对清单」：等它出来再按键，抢在前面按的回车收了钱却不往下走（CI 上红过）
+      await expect(status).toContainText('应收变了');
       await page.keyboard.press('Alt+Digit2');
       await page.keyboard.press('Enter');
       const go = page.getByTestId('pay-go');

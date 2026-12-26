@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { AttendanceMonth, AttendanceSetup, MyAttendance } from '../src/shared/oa';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, hireStaff } from './helpers';
 
 const M = '2031-03';
 let ctx: TestContext;
@@ -14,12 +14,7 @@ type Emp = { id: number; cookie: string };
 const emp: Record<string, Emp> = {};
 let shiftId: number;
 
-const hire = async (username: string, position: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
 const day = (who: Emp, date: string, cols: Record<string, unknown> = {}) => {
   const row = { store_id: DEFAULT_STORE_ID, staff_id: who.id, business_date: date, shift_id: shiftId, status: 'normal', ...cols };
   return ctx.sql`INSERT INTO oa_attendance_daily ${ctx.sql(row)}`;

@@ -5,14 +5,14 @@
  * 结果待确认照前台的做法（line_discount 的操作编号，查回、原样重提）。
  */
 import type { CheckoutPreview } from '@shared/checkout';
-import type { VisitDetail } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { OVERNIGHT_WAIVE_LABEL, overnightText } from '@shared/room-overnight';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { Button, Notice } from '../../components/ui';
-import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
+import { PendingPanel } from '../frontdesk/pending';
 import { useRefreshFrontdesk } from '../frontdesk/queries';
+import { useVisitOp } from './visitOps';
 
 type PendingFee = CheckoutPreview['visits'][number]['roomFees'][number];
 
@@ -21,7 +21,7 @@ export function RoomFeeWaive({ fee, payIds, tagCode, disabled }: { fee: PendingF
   // 与明细里的「免房费」同一个权限（服务端 frontdesk.checkout 拦）：没有的只看提示、不给按钮
   const canWaive = useCan()('frontdesk.checkout');
   const refresh = useRefreshFrontdesk();
-  const op = useFrontdeskOp<VisitDetail>({ type: 'line_discount', visitId: payIds[0] ?? null, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
+  const op = useVisitOp('line_discount', payIds[0] ?? null, session.staff.displayName);
   const night = fee.overnight;
   if (!night || !fee.registrationId) return null;
   const registrationId = fee.registrationId;

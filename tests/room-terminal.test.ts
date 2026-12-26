@@ -10,10 +10,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { TerminalAdminView, TerminalBill, TerminalBindOptions, TerminalView } from '../src/shared/room-terminal';
 import type { RoomCenterBoard } from '../src/shared/room-center';
-import type { SpaceLedger } from '../src/shared/spaces';
 import { createStaff } from '../src/server/modules/staff';
 import { sessionMinutes } from '../src/server/modules/commission';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -49,13 +50,7 @@ const adminView = async (cookie = ctx.owner) => (await term<TerminalAdminView>(c
 const rooms = async (cookie: string) => (await term<TerminalBindOptions>(cookie, 'GET', '/api/room-terminal/rooms')).body;
 const bindRoom = (cookie: string, key: string, code: string, replace?: boolean) =>
   term(cookie, 'POST', '/api/room-terminal/bind', { deviceKey: key, spaceId: spaceId[code], ...(replace === undefined ? {} : { replace }) });
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `F${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: (r.body.visits as { id: number }[])[0]!.id, tagCode };
-};
+const enter = () => checkinTag(ctx, seqTag('F', ++tagNo), { zone: 'female' });
 /** 房态中心登记一位客人进这间房、派这位技师（稍后上钟：要到房核对） */
 const register = async (code: string, techNo: string) => {
   const g = await enter();
@@ -80,15 +75,11 @@ const register = async (code: string, techNo: string) => {
 
 beforeAll(async () => {
   ctx = await setup();
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
-  foot = item.body.items.find((i: { name: string }) => i.name === '足疗').id;
+  foot = await addItem(ctx, { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
   for (const no of ['01', '02', '03']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -115,8 +106,8 @@ test('账号与绑定', async ({ step }) => {
     const o = await rooms(rt1);
     expect(o.device).toMatchObject({ account: 'rt0001', canBind: true, blocked: null });
     expect(o.device.bindSecondsLeft).toBeGreaterThan(14 * 60);
-    // 休息大厅的床位单独一组（座位屏，技师板块第 6 批）
-    expect(o.types.map((t) => t.label)).toEqual(['足浴房', '座位屏 · H2排']);
+    // 休息大厅的床位按排单独分组（JF17），叫法是位置的名字；「座位屏」2026-12-22 已废除，不再显示
+    expect(o.types.map((t) => t.label)).toEqual(['足浴房', '休息大厅 · H2排']);
     expect(o.types[0]!.rooms.map((r) => [r.code, r.taken])).toEqual([
       ['F311', null],
       ['F312', null],
@@ -141,8 +132,10 @@ test('账号与绑定', async ({ step }) => {
     const taken = await bindRoom(rt2, k2, 'F311');
     expect(taken.status).toBe(409);
     expect(taken.body.error!.code).toBe('TERMINAL_TAKEN');
-    // 休息大厅的床位能绑（座位屏，技师板块第 6 批），派对房这类不是技师服务的不能
-    expect((await bindRoom(rt2, k2, 'X901')).body.error!.code).toBe('NOT_TECHNICIAN_ROOM');
+    // 休息大厅的床位能绑（JF17），派对房这类不是技师服务的不能；报错里不再出现已废除的「座位屏」
+    const party = await bindRoom(rt2, k2, 'X901');
+    expect(party.body.error!.code).toBe('NOT_TECHNICIAN_ROOM');
+    expect(party.body.error!.message).toMatch(/休息大厅的床位$/);
     expect((await bindRoom(ctx.owner, k2, 'F312')).body.error!.code).toBe('NOT_TERMINAL_ACCOUNT');
     expect((await bindRoom(rt2, 'short-key', 'F312')).status).toBe(400);
     expect((await bindRoom(ctx.clerk, k2, 'F312')).status).toBe(403);

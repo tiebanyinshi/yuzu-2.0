@@ -16,13 +16,14 @@ import { Money } from '../../components/Money';
 import { Button, Kbd } from '../../components/ui';
 import type { CashierDeskScan } from './cashierDeskActions';
 import { PosPushPanel, type CashierDeskPos } from './cashierDeskPos';
+import { AskOption } from './deskKit';
 import { itemDirect, payRowName, type Ask, type Cmd, type Mate, type PayMethod, type PayMethods, type PayNote, type PayStep } from './cashierDeskModel';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { collectNowOf, settleDeltaNote } from './cashierDeskPrepay';
 import type { TeamLeavePlan } from '@shared/group-reception';
-import { leaveCollectOf, leaveDueNote, leaveRoundOffText, type LeaveDone } from './cashierDeskTeamLeave';
-import { awayCodes, awayMinutesLabel, awayPlanLine, type AwayDone, type AwayPlan } from './cashierDeskAway';
+import { leaveCollectOf, leaveCouponText, leaveDueNote, leaveMemberText, leavePaidText, leaveRoundOffText, type LeaveDone } from './cashierDeskTeamLeave';
+import { awayCodes, awayDoneText, awayMinutesLabel, awayPlanLine, type AwayDone, type AwayPlan } from './cashierDeskAway';
 import { DeskStatusRow, type DeskStatus } from './CashierDeskStatus';
 import { CashierDeskAllCmds } from './CashierDeskAllCmds';
 import { HeldPayNote, type HeldPay } from './cashierDeskHeld';
@@ -260,18 +261,7 @@ function AskPanel({
       {!!ask.options?.length && (
         <div ref={list} className="relative mt-2 flex max-h-[8.5rem] flex-wrap gap-1.5 overflow-y-auto" data-testid="ask-options">
           {ask.options.slice(0, 9).map((o, i) => (
-            <button
-              key={o.value}
-              type="button"
-              onClick={() => askDone(o.value)}
-              className={cn('flex min-h-9 items-center gap-2 rounded-[10px] border px-3 py-1 text-left text-[13px]', i === askCur && !askText ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2')}
-            >
-              <span className="num text-ink-3">{i + 1}</span>
-              <span>
-                <span className="block font-semibold">{o.label}</span>
-                {o.sub && <span className="block text-[12px] text-ink-3">{o.sub}</span>}
-              </span>
-            </button>
+            <AskOption key={o.value} n={i + 1} o={o} on={i === askCur && !askText} onPick={() => askDone(o.value)} />
           ))}
         </div>
       )}
@@ -507,7 +497,7 @@ export function CashierDeskCheckout({
   onDropHeld?: () => void;
   /** 前台体验 02：刚结清的这一笔里有买单不离场的——一共收了多少、怎么分的（doneSplitOf）；没有是 null */
   doneSplit?: DoneSplit | null;
-  /** 前台体验 09：结清后按了「下一位」，下一张的账还没取回来（屏上先不显示结账前的旧名单、旧金额，结账停用） */
+  /** 前台体验 09：结清后按了「下一位」、平常换牌（TY13），那张的账还没取回来（屏上先不显示结账前的旧名单、旧金额，结账停用） */
   fetching?: boolean;
   /** 代付离场（店主 2026-12-16，cashierDeskPayByLeave.tsx）：view 是只勾了被代付的、不收钱先走时画的；fixes 是付钱的离场、被代付的没跟上时的「去办」 */
   payBy?: { view: PayByLeaveView | null; fixes: DeskFix[] } | null;
@@ -584,14 +574,14 @@ export function CashierDeskCheckout({
         // AW3：外出办好了：大字写收了多少预付，下面写锁了哪几张、锁多久、牌放在哪；回车下一位
         <div data-testid="pay-done" data-route="away">
           <div className="mb-2 flex items-end justify-between gap-3">
-            <span className="text-[12.5px] text-ink-3">{awayDone.paid > 0 ? `已收预付${awayDone.change > 0 ? ` · 找零 ${formatYuan(awayDone.change)}` : ''}` : '没收预付'}</span>
+            <span className="text-[12.5px] text-ink-3">{awayDoneText(awayDone).paid}</span>
             <Money cents={awayDone.paid} className="text-[26px] leading-none font-bold" />
           </div>
           <p className="mb-0.5 text-[13px] font-bold text-pine" data-testid="pay-done-tag">
             手牌 {awayDone.codes.join('、')} 已外出锁牌（{awayMinutesLabel(awayDone.minutes)}）
           </p>
           <p className="mb-2 text-[12.5px] text-ink-2">
-            手牌放{awayDone.keepAt}；锁着期间不能挂账，客人回来打开手牌按 F2 解锁{awayDone.paid > 0 ? '，预付结账时抵' : ''}
+            手牌放{awayDone.keepAt}；锁着期间不能挂账，客人回来打开手牌按 F2 解锁{awayDoneText(awayDone).later}
           </p>
           <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={() => nextGuest()}>
             下一位 <Kbd>Enter</Kbd>
@@ -601,7 +591,7 @@ export function CashierDeskCheckout({
         // CX89：团员结账收好了：和普通买单收完一样，大字写收了多少，下面写牌收回了、挂主的转给谁；回车下一位
         <div data-testid="pay-done" data-route={leaveDone.payBy ? 'pay_by_leave' : 'leave'}>
           <div className="mb-2 flex items-end justify-between gap-3">
-            <span className="text-[12.5px] text-ink-3">{leaveDone.paid > 0 ? `已收款${leaveDone.change > 0 ? ` · 找零 ${formatYuan(leaveDone.change)}` : ''}` : '不用收钱'}</span>
+            <span className="text-[12.5px] text-ink-3">{leavePaidText(leaveDone)}</span>
             <Money cents={leaveDone.paid} className="text-[26px] leading-none font-bold" />
           </div>
           <p className="mb-0.5 text-[13px] font-bold text-pine" data-testid="pay-done-tag">
@@ -810,8 +800,9 @@ export function CashierDeskCheckout({
                         </>
                       )}
                     </span>
+                    {/* TY14：换过来以后的核对还没取到，不写「待收 ¥0.00」 */}
                     <span data-testid="checkout-due">
-                      <Money cents={payRemain} className="text-[26px] leading-none font-bold" />
+                      {pay.remaining === null ? <span className="text-[13px] text-ink-3">正在取账…</span> : <Money cents={payRemain} className="text-[26px] leading-none font-bold" />}
                     </span>
                   </div>
                   {/* 团员结账：服务费已在自己付的里（CX94），不写整张单的服务费那一行（原来写「基数 ¥0.00」看不懂） */}
@@ -825,8 +816,9 @@ export function CashierDeskCheckout({
                   {/* CX89：团员结账只收他自己付的，挂主的不收 */}
                   {leave && leave !== 'loading' && (
                     <p className="mb-2 text-[13px] font-semibold text-pine" data-testid="pay-leave-note">
-                      只收 {codesText(leave.splits.map((x) => x.tagCode))} 自己付的{leaveRoundOffText(leave)} · 挂主的 {formatYuan(leave.masterAmount)} 转给主手牌{' '}
-                      {leave.splits[0]?.masterTagCode ?? ''}
+                      只收 {codesText(leave.splits.map((x) => x.tagCode))} 自己付的{leaveMemberText(leave)}
+                      {leaveCouponText(leave)}
+                      {leaveRoundOffText(leave)} · 挂主的 {formatYuan(leave.masterAmount)} 转给主手牌 {leave.splits[0]?.masterTagCode ?? ''}
                     </p>
                   )}
                   {/* CX12：买单不离场的几张另起一节，要收的 = 离场的应收 + 买单不离场的全额 */}
@@ -870,7 +862,7 @@ export function CashierDeskCheckout({
                             {/* 会员卡上标这次还能扣多少（I14）；扣不了的淡下来，点了说原因 */}
                             {m.id === 'wallet' && walletLeft !== null && (
                               <span className={cn('num text-[12px]', walletLeft > 0 ? 'opacity-80' : 'opacity-50')} data-testid="pay-wallet-left" data-left={walletLeft}>
-                                · {walletLeft > 0 ? `可扣 ${formatYuan(walletLeft)}` : '余额不足 ¥0'}
+                                · {walletLeft > 0 ? `可扣 ${formatYuan(walletLeft)}` : away ? '可扣 ¥0' : '余额不足 ¥0'}
                               </span>
                             )}
                           </button>
@@ -1023,7 +1015,7 @@ export function CashierDeskCheckout({
                       ? '这张手牌已结账'
                       : !v || !open
                         ? fetching && !v
-                          ? '正在取下一位的账，取到了再结'
+                          ? '正在取账，取到了再结'
                           : '还没打开手牌'
                         : payScopeLabel({ mates: mates.length, leaveCodes: mates.filter((m) => payIds.includes(m.visitId)).map((m) => m.tagCode), stayCodes: stays.map((l) => l.tagCode) })}
                 </span>

@@ -7,14 +7,14 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import { resetLoginThrottle } from '../src/server/auth/lockout';
 import type { Actor, Deps } from '../src/server/lib/context';
 import { createStaff } from '../src/server/modules/staff';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { discountTicket } from '../src/server/modules/frontdesk/ticket-line-discount';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { checkoutPreview, frontdeskChecksOk } from './desk-kit';
 
 const H = 3_600_000;
 let ctx: TestContext;
@@ -31,12 +31,11 @@ const enter = async (hoursAgo = 25) => {
   return { id: r.visits[0]!.id, tagCode };
 };
 const detail = async (id: number) => (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body;
-const preview = async (id: number) => (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${id}`)).body;
+const preview = (id: number) => checkoutPreview(ctx, [id]);
 const disc = (id: number, body: Record<string, unknown>, who = ctx.clerk, key = randomUUID()) =>
   api<VisitDetail>(ctx.app, who, 'POST', `/api/frontdesk/visits/${id}/ticket-discount`, { clientKey: key, reason: '老客', ...body });
 const restore = (id: number, adjustmentId: number, who = ctx.clerk) =>
   api<VisitDetail>(ctx.app, who, 'POST', `/api/frontdesk/visits/${id}/ticket-discount/revoke`, { clientKey: randomUUID(), adjustmentId, reason: '打错了' });
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const authorize = (scope: Record<string, unknown>, username = 'duty') =>
   api<{ grantId: string }>(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', { purpose: 'ticket_line_discount', scope, mode: 'password', username, password: PASSWORD });
 const pay = (id: number, total: number, lineDiscount: number, who = ctx.clerk) =>
@@ -56,10 +55,7 @@ const ticketLineDiscounts = (visitId: number) =>
     SELECT l.status AS line_status, d.list_amount, d.final_amount, d.rate, d.approved_by, d.status
     FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN visits v ON v.bill_id = l.bill_id
     WHERE v.id = ${visitId} AND l.ticket_type_id IS NOT NULL ORDER BY d.id`;
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();

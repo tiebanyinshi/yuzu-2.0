@@ -13,6 +13,7 @@ import { attachment } from '../../lib/csv';
 import type { Actor, Deps } from '../../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { replyCreated } from '../../lib/replies';
 import { saveImage } from '../requests';
 import { readFile, storePdf } from './files';
 import { loadSettings } from '../settings';
@@ -123,11 +124,9 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: Deps) {
     return (await receiptAttachments(sql, [id])).get(id) ?? [];
   });
   // 收货的仓库、采购（一起验收、急采登记）都能挂；10 MB 的 PDF 转成 Base64 约 13.4 MB
-  app.post('/api/inventory/docs/:id/attachments', { preHandler: guardAny('inventory.operate', 'purchase.manage'), bodyLimit: 14_500_000 }, async (req, reply) => {
-    const list = await addReceiptAttachment(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip);
-    reply.code(201);
-    return list;
-  });
+  app.post('/api/inventory/docs/:id/attachments', { preHandler: guardAny('inventory.operate', 'purchase.manage'), bodyLimit: 14_500_000 }, async (req, reply) =>
+    replyCreated(reply, await addReceiptAttachment(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip)),
+  );
   // 验收照片（8.3.13 FR-07）走库存自己的接口：采购模块停用时库管照样能拍照收货（Codex 审查 b0dc8e4）。
   // 看图：挂在收货单上的，或自己刚传、还没随单交的；只给一般用途的图（合同扫描件、报价截图只走各自的接口，Codex 审查 a094ce6）
   app.post('/api/inventory/receipt-photos', { preHandler: guardAny('inventory.operate', 'purchase.manage'), bodyLimit: 1_600_000 }, async (req, reply) => {

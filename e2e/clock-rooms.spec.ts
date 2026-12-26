@@ -1,6 +1,7 @@
 // 防并发第一期 BK8（店主 2026-12-22，docs/PENDING_DECISIONS.md「防并发」）：钟房选房间时的提醒与放行（房态「没有房间的钟」）。
 //   ① 双人间里已经有客人：问一句要不要排在一起，选「换一间」不排、选「排在一起」照常排；
 //   ② 单人间已经满了：前台要写原因、请值班经理以上当场授权，授权以后排进去；中途关掉授权框就没排。
+//   ③ 价格表把一组改成「派」技师（#854，JG57）：钟房能选的房里有这组、能派进去，房里还有钟时改不回「不派」。
 // 另核对（Issue #975）：房态比钟房晚到时，这一行等房态到了再画，按钮画出来以后不再被上面的提醒往下推。
 // 会派钟，只在门店电脑跑。依赖演示数据（店主 linlan、前台 xiaozhou，密码 yuzu2026；仅独立演示库）；房间、技师、项目用自己的，结束时收掉，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,7 @@ import type { SpaceLedger } from '../src/shared/spaces';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
+import { dropPriceRow, makePriceRow, priceTag } from './price-room';
 
 pinBusinessDayAwayFromNow();
 
@@ -208,6 +210,84 @@ test('选房间：里面有人先问一句，满了要写原因、请经理授�
     }
     // 下牌：不留在轮钟队列里，别的用例排轮钟不会排到这几位
     for (const id of techIds) await send(boss, 'post', `/api/clockroom/technicians/${id}/state`, { action: 'sign_out' });
+    await boss.dispose();
+  }
+});
+
+// 只核对后台改组头到钟房接口这一段：房态「没有房间的钟 → 选房间」现在只看业态，不列组头「派」、业态不是那几个词的房，
+// 等 #977 [14] 第 1 批（docs/ROOM_CONFIG_1218.md 第 7 节）两边合成一条以后，在这里补上页面选房
+test('价格表把一组改成「派」：钟房能选的房里有这组、能派进去；房里有钟时改回「不派」拦下（#854）', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== '门店电脑', '会改价格表、派钟，只在门店电脑尺寸跑一次');
+  test.setTimeout(120_000);
+  const boss = await request.newContext({ baseURL: BASE });
+  await send(boss, 'post', '/api/auth/login', { username: 'linlan', password: PASSWORD });
+  const { itemId, techIds } = await prepare(boss);
+  const s = priceTag();
+  const [group, code] = [`E2E泰式${s}`, `Q${s}3`];
+  let visitId: number | null = null;
+  const codes = async () => (await get<{ code: string }[]>(boss, '/api/clockroom/spaces')).map((x) => x.code);
+  try {
+    const { spaceId } = await makePriceRow(boss, {
+      group,
+      row: `E2E泰式单人${s}`,
+      businessType: `泰式${s}`,
+      plan: { mode: 'massage', freeMinutes: 30, hourPrice: 8800 },
+      room: code,
+    });
+    expect(await codes(), '业态不是技师服务类、组头「不派」').not.toContain(code);
+
+    // 后台「房间 → 房型与价格」：改组头，选「派」
+    await login(page, 'linlan');
+    await page.goto('/admin/rooms/types');
+    const section = page.getByTestId('room-price-table-card').getByTestId(`rpt-group-${group}`);
+    const dialog = page.getByTestId('rpt-group-dialog');
+    const setDispatch = async (label: '派' | '不派') => {
+      await section.getByTestId(`rpt-group-edit-${group}`).click();
+      await dialog.getByRole('radio', { name: label, exact: true }).click();
+      await page.getByTestId('rpt-group-save').click();
+    };
+    await expect(section).not.toContainText('派技师');
+    await setDispatch('派');
+    await expect(dialog).toHaveCount(0);
+    await expect(section).toContainText('派技师');
+
+    // 钟房能选的房里有它了；派一个钟进去，房态上这间是使用中
+    expect(await codes()).toContain(code);
+    const board = await get<{ tags: { code: string; zone: string; kind: string; active: boolean; locked: boolean; visit: unknown }[] }>(boss, '/api/frontdesk/board');
+    const tag = board.tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse()[0]!;
+    const r = await send<{ visits: { id: number }[] }>(boss, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male', guestLabel: 'E2E 泰式房' }] });
+    visitId = r.visits[0]!.id;
+    await send(boss, 'post', '/api/clockroom/dispatch', {
+      clientKey: randomUUID(),
+      visitId,
+      itemId,
+      quantity: 1,
+      technicianId: techIds[0],
+      callType: 'designated',
+      startNow: false,
+      expectedTotal: ITEM.price,
+      spaceId,
+    });
+    expect((await sessionOf(boss, visitId)).space?.code).toBe(code);
+    expect((await get<RoomCenterBoard>(boss, '/api/room-center')).rooms.find((x) => x.spaceId === spaceId)!.status).toBe('in_use');
+
+    // 房里还有钟：改回「不派」会让这张钟单落在派不了钟的房里，整笔不改，窗口留着、写原因
+    await setDispatch('不派');
+    await expect(dialog).toContainText('派不了钟');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(section).toContainText('派技师');
+    expect(await codes()).toContain(code);
+  } finally {
+    if (visitId) {
+      const live = await sessionOf(boss, visitId);
+      if (live) await send(boss, 'post', `/api/clockroom/sessions/${live.id}/void`, { reason: 'E2E 收尾' });
+      const v = await get<{ lines: { id: number; status: string }[] }>(boss, `/api/frontdesk/visits/${visitId}`);
+      for (const l of v.lines.filter((x) => x.status === 'active')) await send(boss, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E 收尾' });
+      await send(boss, 'post', `/api/frontdesk/visits/${visitId}/cancel`, { reason: 'E2E 收尾' });
+    }
+    for (const id of techIds) await send(boss, 'post', `/api/clockroom/technicians/${id}/state`, { action: 'sign_out' });
+    await dropPriceRow(boss, group);
     await boss.dispose();
   }
 });

@@ -13,38 +13,15 @@ import { formatQty } from '@shared/quantity';
 import { readSnapshot, type Db, type Fragment } from '../db';
 import { guardAny } from '../auth/guard';
 import type { Actor, Deps } from '../lib/context';
+import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { conflict, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
-import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
-import { erpOpAbandoned } from './erp-ops';
-import { requestLineIssuedSql, requestLineStoppedSql } from './inventory';
-import { dispatchScope, dispatchSince, issueForLine, notifyIfDone } from './request-dispatch';
+import { requestLineHeldSql, requestLineIssuedSql, requestLineStoppedSql } from './inventory';
+import { dispatchScope, dispatchSince, issueForLine, notifyIfDone, type RequestLineBase } from './request-dispatch';
 
-interface RawLine {
-  lineId: number;
-  lineNo: number;
-  requestId: number;
-  docNo: string;
-  status: string;
-  departmentId: number;
-  departmentName: string;
-  requesterId: number;
-  requesterName: string;
+interface RawLine extends RequestLineBase {
   deliveryAddress: string;
-  submittedAt: string;
-  name: string;
-  unit: string;
-  appliedMilli: number;
-  materialId: number | null;
-  materialName: string | null;
-  inventoryUnit: string | null;
-  purchaseUnit: string | null;
-  factorMilli: number | null;
-  decimals: number | null;
-  stockMilli: number | null;
-  materialActive: boolean | null;
   poLineId: number | null;
   poId: number | null;
   poNo: string | null;
@@ -56,11 +33,11 @@ interface RawLine {
   receivedMilli: number;
   stockLegMilli: number;
   reissuedMilli: number;
-  issuedMilli: number;
   unsignedCount: number;
   /** 物料档案现在的采购单位、装箱数和采购单行上存的不一样（asOrdered 换成下单时的以后才有） */
   packChanged?: boolean;
-  terminated: boolean;
+  /** 在总仓给它留着多少（需求行的单位）；没排队的为空 */
+  heldMilli: number | null;
   /** 这一行已经终止（docs/DEPT_ITEMS.md 第 4 节）：申请量里已经减掉终止的，不再等货 */
   stopped: boolean;
 }
@@ -82,8 +59,9 @@ const LINE_SQL = (db: Db, where: Fragment) => db<RawLine[]>`
          coalesce((SELECT sum(i.qty_milli) FROM request_line_issues i JOIN inv_docs v ON v.id = i.inv_doc_id
                    WHERE i.request_line_id = l.id AND v.status = 'confirmed' AND i.kind = 'arrival'), 0)::bigint AS reissued_milli,
          ${requestLineIssuedSql(db)} AS issued_milli,
+         (SELECT ${requestLineHeldSql(db)} FROM request_holds h WHERE h.request_line_id = l.id AND h.need_milli > 0) AS held_milli,
          (SELECT count(DISTINCT v.id) FROM request_line_issues i JOIN inv_docs v ON v.id = i.inv_doc_id
-          WHERE i.request_line_id = l.id AND v.status = 'confirmed' AND v.warehouse_id IS NOT NULL AND v.dept_signed_at IS NULL)::int AS unsigned_count,
+          WHERE i.request_line_id = l.id AND v.status = 'confirmed' AND v.doc_type = 'issue' AND v.warehouse_id IS NOT NULL AND v.dept_signed_at IS NULL)::int AS unsigned_count,
          EXISTS (SELECT 1 FROM request_terminations t WHERE t.request_id = r.id AND t.status = 'approved') AS terminated
   FROM purchase_request_lines l JOIN purchase_requests r ON r.id = l.request_id
   JOIN departments d ON d.id = r.department_id JOIN staff rs ON rs.id = r.requester_id
@@ -190,7 +168,9 @@ function build(t: RawLine, arrivedMilli: number, receipts: ReissueReceipt[]): Re
   const issued = Number(t.issuedMilli);
   const reissued = Number(t.reissuedMilli);
   const eligible = PENDING_STATUSES.has(t.status) && !t.terminated && t.materialId !== null && !!t.materialActive;
-  const pending = eligible ? Math.max(0, Math.min(arrivedMilli - reissued, applied - issued)) : 0;
+  const arrivedLeft = eligible ? Math.max(0, Math.min(arrivedMilli - reissued, applied - issued)) : 0;
+  // 到货先补给先申请的（docs/DEPT_ASSETS.md 第 7 节）：货留给了排在前面的部门，这一行就还没有可补的
+  const pending = t.heldMilli === null ? arrivedLeft : Math.min(arrivedLeft, Number(t.heldMilli));
   return {
     lineId: Number(t.lineId),
     lineNo: t.lineNo,
@@ -326,21 +306,15 @@ const ReissueInput = z.object({
   /** 从哪张收货单进来的（收货单详情的「去补发」）；不给就记这一行采购单最后一张生效的收货单 */
   receiptId: z.number().int().positive().optional(),
   note: z.string().trim().max(100).default(''),
+  /** 会用掉留给别人的货时写的原因 */
+  takeHeldReason: z.string().trim().min(2, '请写为什么要用别人留的货（至少 2 个字）').max(200).optional(),
 });
 
 export async function reissueLine(deps: Deps, lineId: number, raw: unknown, actor: Actor, ip?: string): Promise<ReissueResult> {
   const input = parse(ReissueInput, raw);
-  const requestHash = hashRequest({ op: 'request_reissue', lineId, ...input, clientKey: undefined });
-  const docId = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.clientKey);
-    const [done] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (done) {
-      if (done.opType !== 'request_dispatch' || done.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已用于另一笔内容不同的补发');
-      return Number(done.refId);
-    }
-    await assertNotFenced(tx, input.clientKey, 'request_dispatch', erpOpAbandoned);
+  const op = { key: input.clientKey, type: 'request_dispatch', requestHash: hashRequest({ op: 'request_reissue', lineId, ...input, clientKey: undefined, takeHeldReason: undefined }) } as const;
+  const find = (db: Db) => findOp(db, op, { mismatch: '这个操作编号已用于另一笔内容不同的补发' });
+  const { id: docId } = await submitOnce(deps.sql, { ...op, find }, async (tx) => {
     // 锁这一行需求：两个人同时补发，后来的按前一笔发完以后的待补发核对
     const [locked] = await tx<{ id: number }[]>`SELECT id FROM purchase_request_lines WHERE id = ${lineId} FOR UPDATE`;
     if (!locked) throw notFound('这一行申请不存在');
@@ -365,12 +339,13 @@ export async function reissueLine(deps: Deps, lineId: number, raw: unknown, acto
         recordNote: input.note,
         source: { type: 'arrival_reissue', receiptDocId: receipt.id },
         audit: { via: 'reissue', receiptNo: receipt.docNo, pendingAfter: line.pendingMilli - input.qtyMilli },
+        takeReason: input.takeHeldReason,
       },
       actor,
       ip,
     );
     await notifyIfDone(tx, raw0, line.appliedMilli - line.issuedMilli - input.qtyMilli, doc.docNo);
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'request_dispatch', ${requestHash}, ${doc.id}, ${actor.id})`;
+    await saveErpOp(tx, { ...op, staffId: actor.id }, doc.id);
     return doc.id;
   });
   return readSnapshot(deps.sql, async (db) => {

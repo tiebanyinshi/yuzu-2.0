@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { RoomBoard, RoomBoardRoom, RoomTimeline } from '../src/shared/rooms';
 import { api, mapItems, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 const room: Record<string, number> = {};
@@ -24,11 +25,8 @@ const events = async (roomNo: string) =>
   ctx.sql<{ fromState: string; toState: string; source: string; note: string; ref: string; revertsId: number | null }[]>`
     SELECT from_state, to_state, source, note, ref, reverts_id FROM room_housekeeping_events WHERE room_id = ${room[roomNo]!} ORDER BY id`;
 const enter = async () => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('K', ++tagNo));
+  return { visitId: v.id, code: v.tagCode };
 };
 const checkin = async (roomNo: string, tagCode: string, extra: Record<string, unknown> = {}) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/rooms/checkin', { clientKey: randomUUID(), roomId: room[roomNo], tagCode, guests: 1, expectedRate: 38800, ...extra });
@@ -59,12 +57,9 @@ beforeAll(async () => {
     ['简餐', '主食', 3800, {}],
     ['搓背', '洗浴', 5000, {}],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price, ...extra });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price, ...extra });
   }
-  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '41', name: '小林', gender: 'female', grade: 'professional' });
-  techId = t.body.technicians.find((x: { techNo: string }) => x.techNo === '41').id;
+  techId = await addTechnician(ctx, { techNo: '41', name: '小林', gender: 'female', grade: 'professional' });
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '厨房' });

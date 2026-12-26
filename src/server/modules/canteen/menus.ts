@@ -8,7 +8,7 @@ import { DISH_ID, DISH_TAGS, MEAL_LABELS, MEALS, MENU_LIMITS, suggestDishEmoji, 
 import { businessDateOf } from '@shared/business-date';
 import type { Db, Sql } from '../../db';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import type { CanteenSessionEmployee } from './types';
 
@@ -36,18 +36,7 @@ const MenuInput = z.object({
   published: z.boolean(),
 });
 
-interface MenuRow {
-  id: number;
-  date: string;
-  meal: Meal;
-  dishes: Dish[];
-  note: string;
-  published: boolean;
-  version: number;
-  updatedAt: string;
-  updatedByName: string | null;
-  lastClientKey: string | null;
-}
+type MenuRow = Omit<CanteenMenu, 'likes' | 'myLikes'> & { lastClientKey: string | null };
 
 // 最后保存的人：手机上改的是饭卡上的名字，后台导入的（迁移 676，updated_by_staff）是系统账号的名字
 const MENU_SELECT = (db: Db) => db`
@@ -77,19 +66,11 @@ export async function listMenus(db: Db, rawFrom: unknown, rawTo: unknown, opts: 
   );
 }
 
-function toMenu(m: MenuRow, likes: { dishId: string; n: number; mine: boolean }[]): CanteenMenu {
+function toMenu({ lastClientKey: _k, ...m }: MenuRow, likes: { dishId: string; n: number; mine: boolean }[]): CanteenMenu {
   const ids = new Set(m.dishes.map((d) => d.id));
   const mine = likes.filter((l) => l.mine && ids.has(l.dishId)).map((l) => l.dishId);
   return {
-    id: m.id,
-    date: m.date,
-    meal: m.meal,
-    dishes: m.dishes,
-    note: m.note,
-    published: m.published,
-    version: m.version,
-    updatedAt: m.updatedAt,
-    updatedByName: m.updatedByName,
+    ...m,
     likes: Object.fromEntries(likes.filter((l) => ids.has(l.dishId)).map((l) => [l.dishId, l.n])),
     myLikes: mine,
   };
@@ -109,8 +90,7 @@ export async function saveMenu(sql: Sql, editor: CanteenSessionEmployee, rawDate
   if (input.published && !input.dishes.length) throw unprocessable('MENU_EMPTY', `${MEAL_LABELS[meal]}还没有菜，加几道再发布吧`);
   const dishes: Dish[] = input.dishes.map((d) => ({ id: d.id, name: d.name, emoji: d.emoji || suggestDishEmoji(d.name), tags: [...new Set(d.tags)] }));
 
-  return sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(sql, async (tx) => {
     const [cur] = await tx<MenuRow[]>`${MENU_SELECT(tx)} WHERE m.menu_date = ${date} AND m.meal = ${meal} FOR UPDATE OF m`;
     if (cur?.lastClientKey === input.clientKey) return withLikes(tx, cur.id, editor.id);
     if (!cur) {

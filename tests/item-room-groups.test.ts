@@ -5,16 +5,18 @@
 //   · 排房按项目分类：登记时房型只做「足疗」的，归到「足疗」的项目能做（原来的分类是「足部疗愈」）、没归的 SPA 项目不能做；
 //   · 改名时各店规则里那一行的设置跟着走，照原来的分类叫旧名字的项目一起归进来；页面上看到的原名对不上拒绝；
 //     新名字是另一行（有没归类的项目照原来的分类在那一行）拒绝；
-//   · 有在用项目的不能删；删了以后没有项目再照这个名字排房的，规则里一起去掉。
+//   · 有在用项目的不能删；删了以后没有项目再照这个名字排房的，规则里一起去掉；
+//   · 两家店同时改同一个分类的名字：一个改成、一个报原名对不上，两家店的设置都跟着改成的那个。
 // 项目原来的分类（收银、提成、券按它）一直不动。全部是合成数据。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ItemRoomGroupsAdmin } from '../src/shared/item-room-groups';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
-import type { SpaceLedger } from '../src/shared/spaces';
 import type { Catalog } from '../src/shared/types';
-import { api, setup, type TestContext } from './helpers';
+import { api, login, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, addTechnician } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 const spaceId: Record<string, number> = {};
@@ -35,17 +37,11 @@ const URL = '/api/admin/item-room-groups';
 const groups = async () => (await api<ItemRoomGroupsAdmin>(ctx.app, ctx.owner, 'GET', URL)).body;
 const groupId = async (name: string) => (await groups()).groups.find((g) => g.name === name)!.id;
 const roomAdmin = async () => (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const catalogItem = async (id: number) => ((await api<Catalog>(ctx.app, ctx.owner, 'GET', '/api/catalog?all=1')).body as Catalog).items.find((i) => i.id === id)!;
 const assign = (itemIds: number[], groupId: number | null, cookie = ctx.owner) => api<ItemRoomGroupsAdmin>(ctx.app, cookie, 'PUT', `${URL}/items`, { itemIds, groupId });
 const rename = async (name: string, to: string, from = name) => api<ItemRoomGroupsAdmin>(ctx.app, ctx.owner, 'PUT', `${URL}/${await groupId(name)}`, { name: to, from });
 const matrix = (types: { categoryId: number; categories: string[] | null; preferred: string[] }[]) => api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types });
-const enter = async () => {
-  const tagCode = `G${String(++tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return tagCode;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('G', ++tagNo), { zone: 'female' })).tagCode;
 const register = (room: string, tagCode: string, itemId: number, technicianId: number) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId[room]}/register`, {
     clientKey: randomUUID(),
@@ -63,9 +59,7 @@ const register = (room: string, tagCode: string, itemId: number, technicianId: n
 
 beforeAll(async () => {
   ctx = await setup();
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'G', from: 1, to: 20, width: 3, zone: 'female' })).status).toBe(200);
   const make = async (name: string, category: string, technicianRequired = true) => {
     const res = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, durationMinutes: 60, technicianRequired, price: 19800 });
@@ -77,9 +71,7 @@ beforeAll(async () => {
   item.spa2 = await make('合成背部 SPA', '合成SPA身体');
   item.water = await make('合成矿泉水', '合成零售', false);
   for (const no of ['01', '02', '03'] as const) {
-    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    expect(t.status, JSON.stringify(t.body)).toBe(200);
-    tech[no] = t.body.technicians.find((x: { techNo: string }) => x.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const id of Object.values(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${id}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -191,5 +183,58 @@ describe('按摩项目分类', () => {
     expect(after.itemPreferred[String(spaRoom)]).toBeUndefined();
     expect(after.itemCategoryOptions).toContain('合成SPA身体');
     expect((await catalogItem(item.spa)).roomGroup).toBeNull();
+  });
+
+  // 分类全公司一份，改名要系统设置（店主专属）：用店主的两份登录、各进一家店来模拟两家店同时改
+  it('两家店同时改同一个项目分类的名字：先到的改成，后到的报原名对不上；两家店的设置都跟着改成的那个名字', async () => {
+    const from = '合成足部养生';
+    const id = await groupId(from);
+    const entity = await api(ctx.app, ctx.owner, 'POST', '/api/admin/entities', { name: '合成分店主体' });
+    const store = await api(ctx.app, ctx.owner, 'POST', '/api/admin/stores', { code: 'FD', name: '合成分店', entityId: entity.body.id });
+    expect(store.status, JSON.stringify(store.body)).toBe(201);
+    const storeId = Number(store.body.id);
+    // 店主在分店另开一份登录
+    const branch = await login(ctx.app, 'owner');
+    expect((await api(ctx.app, branch, 'POST', '/api/auth/store', { storeId })).status).toBe(200);
+    // 分店自己设过「项目与房间」，也提到这个分类（按名字存，房型编号是分店自己的）
+    await ctx.sql`
+      INSERT INTO store_settings (store_id, key, value)
+      VALUES (${storeId}, 'room_center_rules', ${ctx.sql.json({ itemCategories: { '990001': [from, '合成SPA身体'] }, itemPreferred: { '990001': [from] } })})`;
+
+    const to = ['合成足疗甲', '合成足疗乙'];
+    const put = (cookie: string, name: string) => api<ItemRoomGroupsAdmin>(ctx.app, cookie, 'PUT', `${URL}/${id}`, { name, from });
+    // 先拿住这把锁，等两边都排到锁后面再放：两边一定是同时改
+    const conn = await ctx.sql.reserve();
+    let both: Promise<Awaited<ReturnType<typeof put>>[]>;
+    try {
+      await conn.unsafe('BEGIN');
+      await conn`SELECT pg_advisory_xact_lock(hashtext('item_room_groups'))`;
+      both = Promise.all([put(ctx.owner, to[0]!), put(branch, to[1]!)]);
+      for (let i = 0; ; i++) {
+        const [w] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory'`;
+        if (w!.n >= 2) break;
+        if (i > 200) throw new Error('两边的改名没有都排到锁后面');
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    } finally {
+      await conn.unsafe('ROLLBACK');
+      conn.release();
+    }
+    const results = await both;
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const won = to[results.findIndex((r) => r.status === 200)]!;
+    const lost = results.find((r) => r.status === 409)!;
+    expect(code(lost)).toBe('VERSION_CONFLICT');
+    expect((lost.body as unknown as { error: { message: string } }).error.message).toContain(`刚被改成「${won}」了`);
+    // 分类只改成一个名字，项目还在这一类
+    const names = (await groups()).groups.map((g) => g.name);
+    expect(names.filter((n) => [from, ...to].includes(n))).toEqual([won]);
+    expect((await catalogItem(item.foot)).roomGroup).toBe(won);
+    // 两家店的设置都是改成的那个名字，别的分类不动
+    const hq = await roomAdmin();
+    expect([hq.itemCategories[String(footRoom)], hq.itemPreferred[String(footRoom)]]).toEqual([[won], [won]]);
+    const [fd] = await ctx.sql<{ value: { itemCategories: Record<string, string[]>; itemPreferred: Record<string, string[]> } }[]>`
+      SELECT value FROM store_settings WHERE store_id = ${storeId} AND key = 'room_center_rules'`;
+    expect(fd!.value).toMatchObject({ itemCategories: { '990001': [won, '合成SPA身体'] }, itemPreferred: { '990001': [won] } });
   });
 });

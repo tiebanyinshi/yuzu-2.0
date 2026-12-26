@@ -12,7 +12,7 @@ import { Money } from '../../components/Money';
 import { Card, Notice, SectionTitle, Skeleton } from '../../components/ui';
 import { DepartmentItemsCard } from './DepartmentItems';
 import { ProductRootsCard } from './ProductRoots';
-import { Columns, HBars, Kpi, PeriodPicker, presetRange, yuan, yuanShort, type Period } from './charts';
+import { Columns, DepartmentBars, HBars, Kpi, type Period, PeriodPicker, presetRange, yuan, yuanShort } from './charts';
 import { Stagger } from '../../lib/motion';
 import { useReportScope } from '../../lib/reportScope';
 import { AiSummaryCard } from '../ai/AiSummaryCard';
@@ -135,17 +135,7 @@ export function OverviewTab() {
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <Card className="p-5">
                 <SectionTitle>部门（项目分类）构成</SectionTitle>
-                <HBars
-                  testId="overview-departments"
-                  format={yuan}
-                  empty="这段时间没有结账"
-                  rows={d.departments.map((x) => ({
-                    key: x.category,
-                    label: x.category,
-                    value: x.amount,
-                    note: `${x.quantity} 项${x.discount ? ` · 优惠 ${yuan(x.discount)}` : ''}${x.refund ? ` · 退款 ${yuan(x.refund)}` : ''}`,
-                  }))}
-                />
+                <DepartmentBars testId="overview-departments" empty="这段时间没有结账" rows={d.departments} />
               </Card>
               <Card className="p-5">
                 <SectionTitle>收款构成</SectionTitle>

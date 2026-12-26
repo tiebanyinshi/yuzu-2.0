@@ -9,10 +9,10 @@ import { z } from 'zod';
 import type { KitchenPassConfig } from '@shared/dining';
 import { KITCHEN_AREA_OTHER, KITCHEN_AREA_OTHER_LABEL, KITCHEN_PASS_MODE_LABELS, KITCHEN_PASS_MODES, type KitchenPassMode } from '@shared/kitchen-print';
 import type { Db, Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { assertStationPrinter } from './kitchen-print';
@@ -141,5 +141,5 @@ export async function saveKitchenPass(tx: Tx, raw: unknown, ctx: OpContext) {
   ]
     .filter(Boolean)
     .join('；');
-  await writeAudit(tx, { staffId: ctx.actor.id, action: 'kitchen_pass_saved', targetType: 'store', targetId: store, detail: { summary: summary.slice(0, 200) }, ip: ctx.ip });
+  await auditOp(tx, ctx, { action: 'kitchen_pass_saved', targetType: 'store', targetId: store, detail: { summary: summary.slice(0, 200) } });
 }

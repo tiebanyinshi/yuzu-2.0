@@ -6,9 +6,9 @@ import { z } from 'zod';
 import { CALL_TYPES, technicianText, type CallType, type Technician } from '@shared/technicians';
 import type { PriceTier } from '@shared/catalog';
 import type { Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { Actor, Deps, OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { parse } from '../lib/validate';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './frontdesk';
 
@@ -189,8 +189,7 @@ export async function transferLockedTx(
     at,
   });
   const amount = lines.reduce((n, l) => n + l.amount, 0);
-  await writeAudit(tx, {
-    staffId: a.actor.id,
+  await auditOp(tx, a, {
     action: 'clock_transfer',
     targetType: 'visit',
     targetId: visit.id,
@@ -203,7 +202,6 @@ export async function transferLockedTx(
       amount,
       reason: a.reason,
     },
-    ip: a.ip,
     businessDate: date,
   });
   // 实时位置：新技师马上上钟的到钟单的房间（原技师回休息区已在原钟单收尾时记）

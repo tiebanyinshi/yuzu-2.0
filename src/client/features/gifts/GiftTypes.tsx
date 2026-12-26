@@ -15,7 +15,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Options, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { useGiftMeta, useGiftRules, useGiftTypes, useInvalidateGifts, type GiftMeta } from './queries';
 
 export function GiftTypesTab() {
@@ -253,24 +253,14 @@ function GiftTypeDialog({ type, onClose, onDone }: { type: GiftType | null; onCl
                 <option value="">选一个项目</option>
                 {[...byCategory.entries()].map(([cat, list]) => (
                   <optgroup key={cat} label={cat}>
-                    {list.map((i) => (
-                      <option key={i.id} value={i.id}>
-                        {i.name}
-                      </option>
-                    ))}
+                    <Options of={list} />
                   </optgroup>
                 ))}
               </Select>
             ) : (
               <Select aria-label="兑换的票种" value={ticketId} disabled={locked || off} onChange={(e) => setTicketId(e.target.value ? Number(e.target.value) : '')} data-testid="gift-type-ticket">
                 <option value="">选一个票种</option>
-                {(meta.data?.ticketTypes ?? [])
-                  .filter((t) => t.active || t.id === type?.exchangeTicketTypeId)
-                  .map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
+                <Options of={(meta.data?.ticketTypes ?? []).filter((t) => t.active || t.id === type?.exchangeTicketTypeId)} />
               </Select>
             )}
           </div>
@@ -336,11 +326,7 @@ function GiftTypeDialog({ type, onClose, onDone }: { type: GiftType | null; onCl
         )}
         <Field label="板块" htmlFor="gift-type-segment" hint="板块的选项在「配置」里改">
           <Select id="gift-type-segment" value={segment} disabled={off} onChange={(e) => setSegment(e.target.value)} data-testid="gift-type-segment">
-            {segments.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
+            <Options of={segments} />
           </Select>
         </Field>
         <Field label="权益内容" htmlFor="gift-type-content" hint="送什么、包含什么；发放与前台核销时照着看">

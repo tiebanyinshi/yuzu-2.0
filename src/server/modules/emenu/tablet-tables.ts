@@ -49,10 +49,8 @@ export async function tabletMenuById(db: Db, id: number) {
 export async function tabletTables(db: Db, menuId: number): Promise<TabletTables> {
   const menu = await tabletMenuById(db, menuId);
   // 出餐位置（与 menus.ts 的 menuZones 同一句；不引它：menus.ts 引菜品表、菜品表又引 core.ts，会转一圈）
-  const zones = (
-    await db<{ id: number; name: string }[]>`
-    SELECT id, name FROM dining_zones WHERE store_id = ${currentStoreId()} AND active AND name <> ${DISH_SHEET_ROOMS} ORDER BY sort_order, id`
-  ).map((z) => ({ ...z, id: Number(z.id) }));
+  const zones = await db<{ id: number; name: string }[]>`
+    SELECT id, name FROM dining_zones WHERE store_id = ${currentStoreId()} AND active AND name <> ${DISH_SHEET_ROOMS} ORDER BY sort_order, id`;
   const areas = (menu.allZones ? zones : zones.filter((z) => menu.zoneIds.includes(z.id))).map((z) => z.name);
   const buffet = new Set(await activeBuffetAreas(db));
   const store = currentStoreId();

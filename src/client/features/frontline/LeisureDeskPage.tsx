@@ -16,7 +16,7 @@
  * 开台、结束、撤单走 /api/usages 那三个写接口，带操作编号走「结果待确认」（features/frontdesk/pending.tsx），服务端一行没动。
  * 认刷卡用新版共用的 deskCard.ts（useDeskCardSwipe，docs/FRONTLINE.md 第 6 节）：底部输入框、「刷客人的手牌」那一问都认，光标在不在框里都认。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, NavLink } from 'react-router';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
@@ -27,7 +27,7 @@ import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { serverNowMs, useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatDateTime, formatTime, isTypingTarget } from '../../lib/utils';
+import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
@@ -37,7 +37,11 @@ import { SPOT_WORDS, useHeldSpots } from './deskHeld';
 import { roomCenterKey, useRoomAction, useRoomCenter } from './roomQueries';
 import { roomsKey } from '../../lib/rooms';
 import { useDeskCardSwipe, type CardMessage, type DeskCardSwipe } from './deskCard';
-import { AskPanel, useAsk } from './deskKit';
+import { useDigitPick } from './deskDigitPick';
+import { useDeskKeys } from './deskKeys';
+import { AskPanel, DeskInput, KeyChip, typeIntoInput, useAsk } from './deskKit';
+import { useRedraw, useWaitingWatch } from './deskPendingFlow';
+import { PendingBox, PendingReopen } from './deskSideParts';
 import {
   bookedSoon,
   endAsk,
@@ -58,10 +62,11 @@ import {
   type Space,
   type TableStateKey,
 } from './leisureDeskModel';
-import { DetailBox, RecentBox, RulesBox, SpaceCard, statusOf, TodayBox } from './leisureDeskSide';
-import { askNote, createDigitHold, REPAIR_CHOICES } from './roomDeskModel';
+import { DetailBox, LeisureRulesBox, RecentBox, SpaceCard, statusOf, TodayBox } from './leisureDeskSide';
+import { askNote, askRepairUntil } from './roomDeskModel';
 import { LeisureSwitch } from './LeisureSwitch';
-import { autoFocusOn, keyed, noKeys } from '../../lib/keysMode';
+import { keyed, noKeys } from '../../lib/keysMode';
+import { useUsageOp } from './usageOps';
 
 const boardKey = ['usages', 'board'] as const;
 const PARK_URL = '/api/leisure/park-tickets';
@@ -112,24 +117,8 @@ export function LeisureDeskPage() {
       cardSwipe.current?.forget(tag);
     }
   };
-  /**
-   * 就地问一句有选项时按的单个数字先等一下再选（roomDeskModel 的 createDigitHold，150 毫秒）：键盘式读卡器打卡号时头几个字先进页面，
-   * 卡号以 1–9 开头就会把选项按下去；等的这一下里又来了字就不算（人接着敲的连成一串，读卡器打的回车时恢复）。digitHeld 是先压着的那个数字
-   */
-  const digitHold = useRef(createDigitHold()).current;
-  const digitHeld = useRef<string | null>(null);
-  // 又来了一个字：等着的那一下数字键不做了。在 window 捕获阶段看：deskCard 从一串的第 4 个字起就拦下，页面自己的监听、输入框都收不到
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [digitHold]);
-  useEffect(() => {
-    digitHeld.current = null;
-    digitHold.cancel();
-  }, [kit.ask, digitHold]);
+  /** 就地问一句有选项时按的单个数字先等一下再选：读卡器打卡号的头几个字不能把选项按下去（deskDigitPick.ts） */
+  const digits = useDigitPick(kit, inputRef);
   // 照旧版的看得到、能动手：看板 room.operate / room.housekeep / frontdesk.checkout 都能看；开台、结束、撤单要 room.operate
   const canRead = can('room.operate') || can('room.housekeep') || can('frontdesk.checkout');
   const canOp = can('room.operate');
@@ -197,27 +186,9 @@ export function LeisureDeskPage() {
   }, [allPending, all, dayQ.data, types]);
   const [focus, setFocus] = useState<Focus>({ spaceId: null, usageId: null });
   const staffName = session.staff.displayName;
-  const open = useFrontdeskOp<UsageDetail>({
-    type: 'usage_open',
-    visitId: null,
-    spaceId: waiting?.type === 'usage_open' ? (waiting.spaceId ?? null) : focus.spaceId,
-    staffName,
-    pick: (f) => (f.type === 'usage_open' ? f.usage : null),
-  });
-  const end = useFrontdeskOp<UsageDetail>({
-    type: 'usage_end',
-    visitId: null,
-    usageId: waiting?.type === 'usage_end' ? (waiting.usageIds?.[0] ?? null) : focus.usageId,
-    staffName,
-    pick: (f) => (f.type === 'usage_end' ? f.usage : null),
-  });
-  const cancel = useFrontdeskOp<UsageDetail>({
-    type: 'usage_cancel',
-    visitId: null,
-    usageId: waiting?.type === 'usage_cancel' ? (waiting.usageIds?.[0] ?? null) : focus.usageId,
-    staffName,
-    pick: (f) => (f.type === 'usage_cancel' ? f.usage : null),
-  });
+  const open = useUsageOp('usage_open', { spaceId: waiting?.type === 'usage_open' ? (waiting.spaceId ?? null) : focus.spaceId }, staffName);
+  const end = useUsageOp('usage_end', { usageId: waiting?.type === 'usage_end' ? (waiting.usageIds?.[0] ?? null) : focus.usageId }, staffName);
+  const cancel = useUsageOp('usage_cancel', { usageId: waiting?.type === 'usage_cancel' ? (waiting.usageIds?.[0] ?? null) : focus.usageId }, staffName);
   const waitOp = !waiting ? null : waiting.type === 'usage_open' ? open : waiting.type === 'usage_end' ? end : cancel;
   // 台位改房态（店主 2026-12-15）走房态中心的接口（操作编号类型 space_state）：这一页台位上有一笔没收到结果的，绑到那一台、先处理它
   const stateWaiting = useMemo(() => {
@@ -241,27 +212,15 @@ export function LeisureDeskPage() {
   });
   const canPark = can('frontdesk.operate');
   const [pendHidden, setPendHidden] = useState(false);
-  /**
-   * 提交以前先把操作编号挂到要动的那一台（或那张使用单）上：等页面按新的对象重画一次，再用那一次的 submit。
-   * （「结果待确认」按对象记：同一台上没处理完的，别的入口也认得出来）
-   */
+  /** 提交以前先把操作编号挂到要动的那一台（或那张使用单）上（deskPendingFlow 的 useRedraw） */
   const live = useRef({ open, end, cancel, focus });
   live.current = { open, end, cancel, focus };
-  const waiters = useRef<{ ok: () => boolean; done: () => void }[]>([]);
-  useEffect(() => {
-    waiters.current = waiters.current.filter((w) => {
-      if (!w.ok()) return true;
-      w.done();
-      return false;
-    });
-  });
+  const redraw = useRedraw();
   const focusOn = (spaceId: number | null, usageId: number | null) =>
-    new Promise<void>((done) => {
-      const ok = () => live.current.focus.spaceId === spaceId && live.current.focus.usageId === usageId;
-      if (ok()) return done();
-      waiters.current.push({ ok, done });
-      setFocus({ spaceId, usageId });
-    });
+    redraw.until(
+      () => live.current.focus.spaceId === spaceId && live.current.focus.usageId === usageId,
+      () => setFocus({ spaceId, usageId }),
+    );
 
   /** 写操作回来的使用单先放进看板（开着的挂到那一台上，结束、撤单的拿掉），不等下一次取数，紧接着按 F6、F8 也认得 */
   const refresh = (u?: UsageDetail) => {
@@ -308,24 +267,14 @@ export function LeisureDeskPage() {
     if (stateWaiting) setPendHidden(false);
   }, [stateWaiting?.key]); // eslint-disable-line react-hooks/exhaustive-deps
   // 出现一笔没收到结果的：「刚刚」写一句、右下打开处理；处理完了（作废的不会回调）也写一句
-  const lastWait = useRef<string | null>(null);
-  const resolvedKey = useRef<string | null>(null);
-  useEffect(() => {
-    const key = waiting?.key ?? null;
-    const prev = lastWait.current;
-    lastWait.current = key;
-    if (key && key !== prev) {
+  const resolvedKey = useWaitingWatch(waiting, {
+    shown: (w) => {
       setPendHidden(false);
-      say(`结果待确认：${waiting!.tagCodes.join('、')} ${waiting!.summary}`, '网络断了，没收到结果。查回、按原内容重提、确认作废，都在右下', waiting!.spaceId ?? null, 'warn');
-    } else if (!key && prev) {
-      refresh();
-      // 查回、重提生效的由处理区回调写「核对过了」（回调比这里晚一步到）；等一下还没回调的，就是确认作废了
-      const timer = window.setTimeout(() => {
-        if (resolvedKey.current !== prev) say('那一笔待确认处理完了：确认作废，没有生效', '可以重新开台、结束或撤单', null, 'warn');
-      }, 800);
-      return () => window.clearTimeout(timer);
-    }
-  }, [waiting?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+      say(`结果待确认：${w.tagCodes.join('、')} ${w.summary}`, '网络断了，没收到结果。查回、按原内容重提、确认作废，都在右下', w.spaceId ?? null, 'warn');
+    },
+    gone: refresh,
+    voided: () => say('那一笔待确认处理完了：确认作废，没有生效', '可以重新开台、结束或撤单', null, 'warn'),
+  });
 
   const blocked = () => {
     if (parkWaiting) {
@@ -557,22 +506,8 @@ export function LeisureDeskPage() {
       if (reason.trim().length < 2) return no('写一下原因，至少 2 个字', keyed('没有设维修：要设再按 F11', '没有设维修：要设再点「维修」'));
       if (looksLikeScan(reason))
         return toast({ tone: 'error', title: '这像是刷到的卡号，不是维修原因', body: keyed('没有设维修：要设再按 F11，用字写原因', '没有设维修：要设再点「维修」，用字写原因') });
-      const v = await kit.askFor({
-        title: `预计多久修好 · ${s.code}`,
-        prompt: '按数字选一档，或输小时数（12）、天数（2天）',
-        options: REPAIR_CHOICES.map((x) => ({
-          label: x.label,
-          sub: `预计 ${formatDateTime(serverNowMs() + x.hours * 3_600_000)}`,
-          value: String(x.hours),
-        })),
-        placeholder: '12 或 2天',
-      });
-      if (v === null) return;
-      const m = v.trim().match(/^(\d+(?:\.\d+)?)\s*(天|d)?$/i);
-      if (!m) return no('输小时数（12）或天数（2天），或按数字选一档', '没有设维修');
-      const hours = Number(m[1]) * (m[2] ? 24 : 1);
-      if (!(hours > 0) || hours > 365 * 24) return no('预计时间要比现在晚、一年以内', '没有设维修');
-      const expectedAt = new Date(serverNowMs() + hours * 3_600_000);
+      const expectedAt = await askRepairUntil(kit, s.code, serverNowMs, (t) => no(t, '没有设维修'));
+      if (!expectedAt) return;
       const ok = await state.run('maintenance', { reason: reason.trim(), expectedAt: expectedAt.toISOString(), expectedVersion: room.version }, `维修 台 ${s.code}：${reason.trim()}`);
       if (ok) say(`${s.code} 设为维修：${reason.trim()}`, `预计 ${formatDateTime(expectedAt)} 修好；维修期间不能开台，${keyed('修好以后选中它按 F9 恢复使用', '修好以后选中它点「恢复使用」')}`, s.id);
       return;
@@ -679,7 +614,7 @@ export function LeisureDeskPage() {
     setReaderMsg(m);
     toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
   };
-  cardSwipe.current = useDeskCardSwipe<{ text: string; askText: string }>({
+  cardSwipe.current = useDeskCardSwipe({
     active: canRead && !!board,
     paused: kit.ask && !askingTag.current && !flowTag.current ? leisureSwipePaused(kit.ask.title) : null,
     lookup: leisureCardLookup(can('frontdesk.read'), lookupCard),
@@ -687,13 +622,7 @@ export function LeisureDeskPage() {
     isDuplicate: (c) => flowTag.current === c,
     // 开台要有在店的客人：芯片号查到的牌没有在店的来访，先写原因（问别的、正在处理别的牌时不看，下面只提示刷卡没有读）
     check: (f) => (flowTag.current || (kit.ask && !askingTag.current) ? null : leisureCardProblem(f)),
-    snapshot: () => ({ text, askText: kit.text }),
-    restore: (x) => {
-      digitHold.cancel();
-      digitHeld.current = null;
-      setText(x.text);
-      if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
-    },
+    ...digits.keepText(text, setText),
     onTag: (hit) => {
       const r = leisureSwipeRoute({ askTitle: kit.ask?.title ?? null, askingTag: askingTag.current, flowTag: flowTag.current });
       if (r.kind === 'fill') {
@@ -726,83 +655,26 @@ export function LeisureDeskPage() {
     },
     onMessage: onReader,
   });
-  /** 问一句的输入框：有选项时敲了单个数字先等一下（卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
   const onAskInput = (v: string) => {
-    const held = digitHeld.current;
-    digitHeld.current = null;
-    digitHold.cancel();
-    const value = held !== null && v !== '' ? held + v : v;
-    const a = kit.ask;
-    if (a?.options?.length && !kit.text && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
-      digitHeld.current = value;
-      return digitHold.defer(() => {
-        digitHeld.current = null;
-        kit.onInput(value);
-      });
-    }
-    kit.onInput(value);
-  };
-  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (digitHold.pending() && e.key === 'Enter') {
-      // 人敲了数字马上回车：就是选这一项
-      e.preventDefault();
-      e.stopPropagation();
-      return digitHold.flush();
-    }
-    if (e.key === 'Escape') {
-      digitHeld.current = null;
-      digitHold.cancel();
-    }
-    void kit.onInputKey(e);
+    setReaderMsg(null);
+    digits.onInput(v);
   };
 
   // 全页按键（照 demo）：直接敲字就进输入框；Enter 开台或结束；F6 结束、F8 撤单；方向键选台；Tab 换一类；Esc 一层层退
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask) return no(keyed('先完成右下这一步，或按 Esc 返回', '先完成右边这一步，或点「返回」'));
-        if (e.key === 'F7') return void parkFlow();
-        if (e.key === 'F9' || e.key === 'F10' || e.key === 'F11') {
-          if (!sel) return no(keyed('先选一台（↑↓←→）', '先点一台'));
-          return void tableState(sel, e.key);
-        }
-        if (e.key !== 'F6' && e.key !== 'F8') return no(`${e.key} 在这一页没有用`, '看底下的快捷键：F6 结束计时、F7 新生乐园门票、F8 撤单、F9 清洁完成、F10 标待清、F11 维修');
-        if (!sel) return no('先选一台在用的（↑↓←→）');
-        return void (e.key === 'F6' ? endFlow(sel) : cancelFlow(sel));
+  useDeskKeys(kit, inputRef, {
+    digits,
+    fkey: (key) => {
+      if (kit.ask) return no(keyed('先完成右下这一步，或按 Esc 返回', '先完成右边这一步，或点「返回」'));
+      if (key === 'F7') return void parkFlow();
+      if (key === 'F9' || key === 'F10' || key === 'F11') {
+        if (!sel) return no(keyed('先选一台（↑↓←→）', '先点一台'));
+        return void tableState(sel, key);
       }
-      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
-      // 光标不在输入框、先压着一个数字（下面）：又来了字就连成一串进输入框；人按了回车，先把那一下选了
-      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
-        if (e.key.length === 1 && plain) {
-          e.preventDefault();
-          const v = digitHeld.current + e.key;
-          digitHeld.current = null;
-          digitHold.cancel();
-          inputRef.current?.focus();
-          return kit.onInput(v);
-        }
-        if (e.key === 'Enter' && digitHold.pending()) {
-          e.preventDefault();
-          return digitHold.flush();
-        }
-        digitHeld.current = null;
-        digitHold.cancel();
-      }
-      // 就地问一句有选项、光标不在输入框里：数字键选哪一项也先等一下（读卡器打的头一个字不能把选项按下去）
-      const opt = kit.ask && e.target !== inputRef.current && plain && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
-      if (opt) {
-        e.preventDefault();
-        digitHeld.current = e.key;
-        return digitHold.defer(() => {
-          digitHeld.current = null;
-          kit.done(opt.value);
-        });
-      }
-      if (kit.onWindowKey(e)) return;
-      if (!plain) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+      if (key !== 'F6' && key !== 'F8') return no(`${key} 在这一页没有用`, '看底下的快捷键：F6 结束计时、F7 新生乐园门票、F8 撤单、F9 清洁完成、F10 标待清、F11 维修');
+      if (!sel) return no('先选一台在用的（↑↓←→）');
+      return void (key === 'F6' ? endFlow(sel) : cancelFlow(sel));
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         void enter();
@@ -815,17 +687,8 @@ export function LeisureDeskPage() {
       } else if (e.key.startsWith('Arrow') && !text) {
         e.preventDefault();
         moveSel(e.key);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 40));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 40);
+    },
   });
   useEffect(() => {
     if (sel) gridRef.current?.querySelector(`[data-testid="leisure-space-${sel.code}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -986,62 +849,41 @@ export function LeisureDeskPage() {
           />
           {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} canSetup={canSetup} />}
           <TodayBox list={today} />
-          <RulesBox />
+          <LeisureRulesBox />
         </aside>
       </main>
 
       {/* 底部：左输入框 + 一排键，右「就地问一句」与「结果待确认」 */}
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="leisure-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="leisure-input-label">
-              {kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : '手牌'}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                setReaderMsg(null);
-                if (kit.ask) return onAskInput(e.target.value);
-                setText(e.target.value.slice(0, 40));
-              }}
-              onKeyDown={onAskKey}
-              placeholder={placeholder}
-              aria-label={kit.ask ? kit.ask.title : '手牌号或台号'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="leisure-input"
-            />
-          </div>
+          <DeskInput
+            id="leisure"
+            kit={kit}
+            keys={{ onInput: onAskInput, onInputKey: digits.onInputKey }}
+            inputRef={inputRef}
+            label={kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : '手牌'}
+            text={text}
+            onText={(v) => {
+              setReaderMsg(null);
+              setText(v.slice(0, 40));
+            }}
+            placeholder={placeholder}
+            name="手牌号或台号"
+          />
           <ReaderStatusLine message={readerMsg} className="mt-2 py-1.5" />
           <div
             className="scroll-thin mt-2 hidden flex-wrap items-center gap-1.5 md:flex pointer-coarse:flex-nowrap pointer-coarse:overflow-x-auto pointer-coarse:overscroll-x-contain pointer-coarse:py-1.5 pointer-coarse:[&>*]:shrink-0"
             data-testid="leisure-keys"
           >
             {KEYS.map((k) => (
-              <button
-                key={k.key}
-                type="button"
-                onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }))}
-                className={cn(
-                  'tap relative flex h-8 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong',
-                  'keysOnly' in k && 'nokeys:hidden',
-                )}
-              >
-                <Kbd>{'label' in k ? k.label : k.key}</Kbd> {k.name}
-              </button>
+              <KeyChip key={k.key} k={k} className={cn('tap relative', 'keysOnly' in k && 'nokeys:hidden')} />
             ))}
           </div>
         </div>
         <div className="w-full min-w-0 lg:w-[400px]" data-testid="leisure-ask">
           <AskPanel kit={kit} />
           {!kit.ask && waitOp && waiting && !pendHidden && (
-            <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="leisure-pending">
-              <p className="text-[14px] font-bold">
-                结果待确认 · {waiting.tagCodes.join('、')} {waiting.summary}
-              </p>
-              <p className="mb-2 text-[12.5px] text-ink-2">网络断了，没收到结果。原编号已存在本机；这一步处理完之前不能做别的写操作。{keyed('按 Esc 先收起。', '')}</p>
+            <PendingBox testId="leisure-pending" what={`${waiting.tagCodes.join('、')} ${waiting.summary}`} note={`这一步处理完之前不能做别的写操作。${keyed('按 Esc 先收起。', '')}`}>
               <PendingPanel
                 op={waitOp}
                 onResolved={(u) => {
@@ -1060,15 +902,13 @@ export function LeisureDeskPage() {
                 }}
               />
               {waitOp.state.phase === 'error' && <Notice tone="error" title={waitOp.state.message} className="mt-2" />}
-            </div>
+            </PendingBox>
           )}
           {!kit.ask && parkWaiting && !pendHidden && (
-            <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="leisure-park-pending">
-              <p className="text-[14px] font-bold">结果待确认 · {parkWaiting.summary}</p>
-              <p className="mb-2 text-[12.5px] text-ink-2">网络断了，没收到结果。原编号已存在本机；这一步处理完之前不能做别的写操作。{keyed('按 Esc 先收起。', '')}</p>
+            <PendingBox testId="leisure-park-pending" what={parkWaiting.summary} note={`这一步处理完之前不能做别的写操作。${keyed('按 Esc 先收起。', '')}`}>
               <PendingPanel op={parkOp} onResolved={(r) => say(`新生乐园门票那一笔核对过了：已经生效`, `手牌 ${r.tagCode} · 随门票结`, null)} />
               {parkOp.state.phase === 'error' && <Notice tone="error" title={parkOp.state.message} className="mt-2" />}
-            </div>
+            </PendingBox>
           )}
           {!kit.ask && stateWaiting && !pendHidden && (
             <div className="max-h-[45dvh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="leisure-state-pending">
@@ -1086,14 +926,9 @@ export function LeisureDeskPage() {
             </div>
           )}
           {!kit.ask && (waiting || stateWaiting) && pendHidden && (
-            <button
-              type="button"
-              onClick={() => setPendHidden(false)}
-              className="tap relative w-full rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-3.5 py-2 text-left text-[13px] font-semibold"
-              data-testid="leisure-pending-reopen"
-            >
+            <PendingReopen testId="leisure-pending-reopen" onClick={() => setPendHidden(false)}>
               还有一笔结果待确认（{(waiting ?? stateWaiting)!.tagCodes.join('、')}），点这里处理
-            </button>
+            </PendingReopen>
           )}
         </div>
       </footer>

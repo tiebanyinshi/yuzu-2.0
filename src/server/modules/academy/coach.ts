@@ -40,11 +40,10 @@ async function coachScope(db: Db, actor: Actor): Promise<{ all: boolean; departm
 export const lessonVersionOf = async (db: Db, lessonId: number) => (await db<{ version: number }[]>`SELECT version FROM academy_lessons WHERE id = ${lessonId}`)[0]?.version;
 
 export async function signoffsOf(db: Db, staffId: number, lessonId: number): Promise<AcademySignoff[]> {
-  const rows = await db<(AcademySignoff & { id: number })[]>`
+  return db<(AcademySignoff & { id: number })[]>`
     SELECT o.id, o.result, o.checks, o.items, o.comment, s.display_name AS signed_by_name, o.signed_at
     FROM academy_signoffs o JOIN staff s ON s.id = o.signed_by
     WHERE o.staff_id = ${staffId} AND o.lesson_id = ${lessonId} ORDER BY o.id DESC`;
-  return rows.map((r) => ({ ...r, id: Number(r.id) }));
 }
 
 /** 待我签的：在我范围里的在职员工 × 他在学（学过这门课任何课时）的课里、还没完成的实操课时 */

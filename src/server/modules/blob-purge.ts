@@ -16,14 +16,25 @@
 //     记 blob_purge_validated 审计；幂等可重跑；
 //   · 物理磁盘空间回收（VACUUM FULL）不在本模块自动执行，须在店主批准的停机窗口按 docs/RELEASE_V800.md 执行。
 
-import { createHash } from 'node:crypto';
 import type { Sql } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { BlobStore } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
 import { blobGcSettings, collectRollbackBlockedDomains } from './blob-gc';
 import { BYTEA_DOMAIN_SPECS, type SingleByteaSpec } from './blob-moves';
-import { blobOffloadMode, externalNoDataConstraintName, hasExternalNoDataConstraint, isDomainPurgeSealed, withBlobGcExclusiveLock, withBlobGcSharedLock, type BlobOffloadDomain } from './blobs';
+import {
+  blobOffloadMode,
+  errorCode,
+  externalNoDataConstraintName,
+  hasExternalNoDataConstraint,
+  ident,
+  isDomainPurgeSealed,
+  sha256Hex,
+  unavailableProblem,
+  withBlobGcExclusiveLock,
+  withBlobGcSharedLock,
+  type BlobOffloadDomain,
+} from './blobs';
 
 export const DEFAULT_PURGE_BATCH_SIZE = 20;
 export const MAX_PURGE_BATCH_SIZE = 200;
@@ -81,9 +92,6 @@ export interface BlobPurgeReport {
   tables: BlobPurgeTableReport[];
 }
 
-const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
-const sha256Hex = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
-const errorCode = (e: unknown) => (e instanceof AppError ? e.code : e instanceof Error ? e.message : String(e));
 const pgCode = (e: unknown) => (e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : '');
 const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -110,38 +118,80 @@ async function verifyExternalObject(store: BlobStore, key: string, sizeBytes: nu
   verifiedInBatch.add(key);
 }
 
+/** 候选行关联的库外对象登记（没有登记的全是 null） */
+interface ObjectRecord {
+  objectId: string | number | null;
+  objectKey: string | null;
+  objectDomain: string | null;
+  objectSha: string | null;
+  objectSize: string | number | null;
+  objectStatus: string | null;
+  backedUpAt: Date | string | null;
+}
+
+/** 这一份不能清：记进报告、打一行日志（shown 是日志里的写法） */
+function noteRejected(report: BlobPurgeReport, opts: BlobPurgeOptions, ref: string, shown: string, code: string, why?: string): void {
+  report.failed.push({ ref, code });
+  opts.log?.(`✗ ${shown}：${code}${why ? `（${why}）` : ''}`);
+}
+
+/** 预览：没登记成「在存」的、要求备份而没备份过的记没清成，其余计入「会清几份、腾出多少」 */
+function tallyDryRun(
+  rows: readonly { ref: string; status: string | null; backedUpAt: Date | string | null; bytes: string }[],
+  requireBackedUp: boolean,
+  tableRep: BlobPurgeTableReport,
+  report: BlobPurgeReport,
+): void {
+  let sumBytes = 0n;
+  for (const r of rows) {
+    const code = r.status !== 'stored' ? 'BLOB_OBJECT_NOT_STORED' : requireBackedUp && !r.backedUpAt ? 'BLOB_NOT_BACKED_UP' : null;
+    if (code) {
+      report.failed.push({ ref: r.ref, code });
+      continue;
+    }
+    tableRep.wouldPurge++;
+    sumBytes += BigInt(r.bytes);
+  }
+  tableRep.wouldClearBytes = Number(sumBytes);
+  report.wouldPurge += tableRep.wouldPurge;
+  report.wouldClearBytes += tableRep.wouldClearBytes;
+}
+
+/** 一批清掉的数目计入这张表与整份报告 */
+function tallyBatch(done: { rows: number; chunks: number; bytes: number }, tableRep: BlobPurgeTableReport, report: BlobPurgeReport): void {
+  for (const r of [tableRep, report]) {
+    r.purged += done.rows;
+    r.deletedChunks += done.chunks;
+    r.clearedBytes += done.bytes;
+  }
+  report.batches++;
+}
+
 // ───────────────────────── training（training_blob_chunks 分块表）─────────────────────────
 
-async function trainingPurgeCounts(sql: Sql): Promise<{ remaining: number; dbUntouched: number; unbackedUp: number; totalCopyBytes: number }> {
+type PurgeCounts = Pick<BlobPurgeTableReport, 'remaining' | 'dbUntouched' | 'unbackedUp'>;
+
+async function trainingPurgeCounts(sql: Sql): Promise<PurgeCounts> {
   const [counts] = await sql<{ db: number }[]>`SELECT count(*)::int AS db FROM public.training_blobs WHERE storage = 'db'`;
-  const [ext] = await sql<{ remaining: number; unbackedUp: number; bytes: string }[]>`
+  const [ext] = await sql<{ remaining: number; unbackedUp: number }[]>`
     SELECT count(*)::int AS remaining,
-           count(*) FILTER (WHERE o.backed_up_at IS NULL)::int AS unbacked_up,
-           coalesce(sum(c.bytes), 0)::text AS bytes
+           count(*) FILTER (WHERE o.backed_up_at IS NULL)::int AS unbacked_up
     FROM public.training_blobs b
     JOIN (
-      SELECT sha256, sum(octet_length(data)) AS bytes
+      SELECT sha256
       FROM public.training_blob_chunks
       GROUP BY sha256
     ) c ON c.sha256 = b.sha256
     LEFT JOIN public.blob_objects o ON o.id = b.object_id
     WHERE b.storage = 'external'`;
-  return {
-    remaining: ext?.remaining ?? 0,
-    dbUntouched: counts?.db ?? 0,
-    unbackedUp: ext?.unbackedUp ?? 0,
-    totalCopyBytes: Number(BigInt(ext?.bytes ?? '0')),
-  };
+  return { remaining: ext?.remaining ?? 0, dbUntouched: counts?.db ?? 0, unbackedUp: ext?.unbackedUp ?? 0 };
 }
 
 async function dryRunTraining(sql: Sql, limit: number, requireBackedUp: boolean, tableRep: BlobPurgeTableReport, report: BlobPurgeReport): Promise<void> {
-  const c = await trainingPurgeCounts(sql);
-  tableRep.remaining = c.remaining;
-  tableRep.dbUntouched = c.dbUntouched;
-  tableRep.unbackedUp = c.unbackedUp;
-  if (!c.remaining) return;
+  Object.assign(tableRep, await trainingPurgeCounts(sql));
+  if (!tableRep.remaining) return;
 
-  const take = Number.isFinite(limit) ? limit : c.remaining;
+  const take = Number.isFinite(limit) ? limit : tableRep.remaining;
   const rows = await sql<{ sha256: string; status: string | null; backedUpAt: Date | string | null; bytes: string }[]>`
     SELECT b.sha256, o.status, o.backed_up_at,
            (SELECT coalesce(sum(octet_length(ch.data)), 0)::text FROM public.training_blob_chunks ch WHERE ch.sha256 = b.sha256) AS bytes
@@ -151,22 +201,12 @@ async function dryRunTraining(sql: Sql, limit: number, requireBackedUp: boolean,
       AND EXISTS (SELECT 1 FROM public.training_blob_chunks ch WHERE ch.sha256 = b.sha256)
     ORDER BY b.sha256
     LIMIT ${take}`;
-  let sumBytes = 0n;
-  for (const r of rows) {
-    if (r.status !== 'stored') {
-      report.failed.push({ ref: r.sha256, code: 'BLOB_OBJECT_NOT_STORED' });
-      continue;
-    }
-    if (requireBackedUp && !r.backedUpAt) {
-      report.failed.push({ ref: r.sha256, code: 'BLOB_NOT_BACKED_UP' });
-      continue;
-    }
-    tableRep.wouldPurge++;
-    sumBytes += BigInt(r.bytes);
-  }
-  tableRep.wouldClearBytes = Number(sumBytes);
-  report.wouldPurge += tableRep.wouldPurge;
-  report.wouldClearBytes += tableRep.wouldClearBytes;
+  tallyDryRun(
+    rows.map((r) => ({ ...r, ref: r.sha256 })),
+    requireBackedUp,
+    tableRep,
+    report,
+  );
 }
 
 async function purgeTraining(
@@ -182,19 +222,7 @@ async function purgeTraining(
     const attempted = report.purged + report.failed.length;
     if (attempted >= cfg.limit) break;
     const take = Math.min(cfg.batchSize, Number.isFinite(cfg.limit) ? cfg.limit - attempted : cfg.batchSize);
-    const candidates = await sql<
-      {
-        sha256: string;
-        sizeBytes: string | number;
-        objectId: string | number | null;
-        objectKey: string | null;
-        objectDomain: string | null;
-        objectSha: string | null;
-        objectSize: string | number | null;
-        objectStatus: string | null;
-        backedUpAt: Date | string | null;
-      }[]
-    >`
+    const candidates = await sql<({ sha256: string; sizeBytes: string | number } & ObjectRecord)[]>`
       SELECT b.sha256, b.size_bytes, b.object_id,
              o.key AS object_key, o.domain AS object_domain, o.sha256 AS object_sha,
              o.size_bytes AS object_size, o.status AS object_status, o.backed_up_at
@@ -208,48 +236,39 @@ async function purgeTraining(
     if (!candidates.length) break;
     after = candidates[candidates.length - 1]!.sha256;
 
-    let stopUnavailable = false;
     await withBlobGcSharedLock(sql, async (conn) => {
       const verifiedKeys = new Set<string>();
       const ready: { sha256: string; objectId: number }[] = [];
       for (const c of candidates) {
         const expectedSize = Number(c.sizeBytes);
+        const reject = (code: string, why?: string) => noteRejected(report, opts, c.sha256, `training/${c.sha256.slice(0, 12)}…`, code, why);
         if (c.objectId == null || !c.objectKey) {
-          report.failed.push({ ref: c.sha256, code: 'BLOB_MISSING' });
-          opts.log?.(`✗ training/${c.sha256.slice(0, 12)}…：BLOB_MISSING（缺少对象登记）`);
+          reject('BLOB_MISSING', '缺少对象登记');
           continue;
         }
         if (c.objectStatus !== 'stored') {
-          report.failed.push({ ref: c.sha256, code: 'BLOB_OBJECT_NOT_STORED' });
-          opts.log?.(`✗ training/${c.sha256.slice(0, 12)}…：BLOB_OBJECT_NOT_STORED（当前状态 ${c.objectStatus}）`);
+          reject('BLOB_OBJECT_NOT_STORED', `当前状态 ${c.objectStatus}`);
           continue;
         }
         if (c.objectDomain !== 'training' || c.objectSha?.toLowerCase() !== c.sha256.toLowerCase() || Number(c.objectSize) !== expectedSize) {
-          report.failed.push({ ref: c.sha256, code: 'BLOB_CORRUPT' });
-          opts.log?.(`✗ training/${c.sha256.slice(0, 12)}…：BLOB_CORRUPT（登记元数据不符）`);
+          reject('BLOB_CORRUPT', '登记元数据不符');
           continue;
         }
         if (cfg.requireBackedUp && !c.backedUpAt) {
-          report.failed.push({ ref: c.sha256, code: 'BLOB_NOT_BACKED_UP' });
-          opts.log?.(`✗ training/${c.sha256.slice(0, 12)}…：BLOB_NOT_BACKED_UP（尚未进过 S3 备份目标）`);
+          reject('BLOB_NOT_BACKED_UP', '尚未进过 S3 备份目标');
           continue;
         }
         try {
           await verifyExternalObject(store, c.objectKey, expectedSize, verifiedKeys);
         } catch (error) {
-          const code = errorCode(error);
-          if (code === 'BLOB_STORE_UNAVAILABLE') {
-            report.unavailable = String((error as AppError).details?.problem ?? code);
-            stopUnavailable = true;
-            return;
-          }
-          report.failed.push({ ref: c.sha256, code });
-          opts.log?.(`✗ training/${c.sha256.slice(0, 12)}…：${code}`);
+          report.unavailable = unavailableProblem(error);
+          if (report.unavailable) return;
+          reject(errorCode(error));
           continue;
         }
         ready.push({ sha256: c.sha256, objectId: Number(c.objectId) });
       }
-      if (stopUnavailable || !ready.length) return;
+      if (!ready.length) return;
 
       ready.sort((a, b) => cmpStr(a.sha256, b.sha256));
       const expectedBySha = new Map(ready.map((r) => [r.sha256, r.objectId]));
@@ -294,28 +313,19 @@ async function purgeTraining(
         return { rows: sortedPurged.length, chunks: deleted.length, bytes: Number(bytes) };
       });
       if (batchResult) {
-        tableRep.purged += batchResult.rows;
-        tableRep.deletedChunks += batchResult.chunks;
-        tableRep.clearedBytes += batchResult.bytes;
-        report.purged += batchResult.rows;
-        report.deletedChunks += batchResult.chunks;
-        report.clearedBytes += batchResult.bytes;
-        report.batches++;
+        tallyBatch(batchResult, tableRep, report);
         opts.log?.(`✓ training_blobs 批次清理 ${batchResult.rows} 份（${batchResult.chunks} 块，${batchResult.bytes} 字节）`);
       }
     });
-    if (stopUnavailable) break;
+    if (report.unavailable) break;
   }
 
-  const c = await trainingPurgeCounts(sql);
-  tableRep.remaining = c.remaining;
-  tableRep.dbUntouched = c.dbUntouched;
-  tableRep.unbackedUp = c.unbackedUp;
+  Object.assign(tableRep, await trainingPurgeCounts(sql));
 }
 
 // ───────────────────────── 单列 bytea 业务表（8 张）─────────────────────────
 
-async function byteaPurgeCounts(sql: Sql, spec: SingleByteaSpec): Promise<{ remaining: number; dbUntouched: number; unbackedUp: number }> {
+async function byteaPurgeCounts(sql: Sql, spec: SingleByteaSpec): Promise<PurgeCounts> {
   const tbl = `public.${ident(spec.table)}`;
   const col = ident(spec.dataColumn);
   const [row] = await sql.unsafe<{ remaining: number; db: number; unbackedUp: number }[]>(
@@ -329,16 +339,13 @@ async function byteaPurgeCounts(sql: Sql, spec: SingleByteaSpec): Promise<{ rema
 }
 
 async function dryRunByteaTable(sql: Sql, spec: SingleByteaSpec, limit: number, requireBackedUp: boolean, tableRep: BlobPurgeTableReport, report: BlobPurgeReport): Promise<void> {
-  const c = await byteaPurgeCounts(sql, spec);
-  tableRep.remaining = c.remaining;
-  tableRep.dbUntouched = c.dbUntouched;
-  tableRep.unbackedUp = c.unbackedUp;
+  Object.assign(tableRep, await byteaPurgeCounts(sql, spec));
   const used = report.wouldPurge + report.failed.length;
-  if (!c.remaining || used >= limit) return;
+  if (!tableRep.remaining || used >= limit) return;
 
   const tbl = `public.${ident(spec.table)}`;
   const col = ident(spec.dataColumn);
-  const take = Number.isFinite(limit) ? Math.min(c.remaining, limit - used) : c.remaining;
+  const take = Number.isFinite(limit) ? Math.min(tableRep.remaining, limit - used) : tableRep.remaining;
   const rows = await sql.unsafe<{ id: string | number; status: string | null; backedUpAt: Date | string | null; bytes: string }[]>(
     `SELECT r.id, o.status, o.backed_up_at, octet_length(r.${col})::text AS bytes
      FROM ${tbl} r
@@ -348,23 +355,12 @@ async function dryRunByteaTable(sql: Sql, spec: SingleByteaSpec, limit: number, 
      LIMIT $1`,
     [take],
   );
-  let sumBytes = 0n;
-  for (const r of rows) {
-    const ref = `${spec.table}#${r.id}`;
-    if (r.status !== 'stored') {
-      report.failed.push({ ref, code: 'BLOB_OBJECT_NOT_STORED' });
-      continue;
-    }
-    if (requireBackedUp && !r.backedUpAt) {
-      report.failed.push({ ref, code: 'BLOB_NOT_BACKED_UP' });
-      continue;
-    }
-    tableRep.wouldPurge++;
-    sumBytes += BigInt(r.bytes);
-  }
-  tableRep.wouldClearBytes = Number(sumBytes);
-  report.wouldPurge += tableRep.wouldPurge;
-  report.wouldClearBytes += tableRep.wouldClearBytes;
+  tallyDryRun(
+    rows.map((r) => ({ ...r, ref: `${spec.table}#${r.id}` })),
+    requireBackedUp,
+    tableRep,
+    report,
+  );
 }
 
 async function purgeByteaTable(
@@ -375,7 +371,7 @@ async function purgeByteaTable(
   cfg: { limit: number; batchSize: number; requireBackedUp: boolean },
   tableRep: BlobPurgeTableReport,
   report: BlobPurgeReport,
-): Promise<boolean> {
+): Promise<void> {
   const tbl = `public.${ident(spec.table)}`;
   const col = ident(spec.dataColumn);
   const sizeCol = ident(spec.sizeColumn ?? 'size_bytes');
@@ -385,26 +381,12 @@ async function purgeByteaTable(
   const shaSelect = shaMode === 'ciphertext' ? 'NULL::text' : shaMode === 'id' ? 'r.id' : 'r.sha256';
 
   let after: string | number = pkType === 'text' ? '' : 0;
-  let stopped = false;
 
   for (;;) {
     const attempted = report.purged + report.failed.length;
     if (attempted >= cfg.limit) break;
     const take = Math.min(cfg.batchSize, Number.isFinite(cfg.limit) ? cfg.limit - attempted : cfg.batchSize);
-    const candidates = await sql.unsafe<
-      {
-        id: string | number;
-        rowSha: string | null;
-        sizeBytes: string | number;
-        objectId: string | number | null;
-        objectKey: string | null;
-        objectDomain: string | null;
-        objectSha: string | null;
-        objectSize: string | number | null;
-        objectStatus: string | null;
-        backedUpAt: Date | string | null;
-      }[]
-    >(
+    const candidates = await sql.unsafe<({ id: string | number; rowSha: string | null; sizeBytes: string | number } & ObjectRecord)[]>(
       `SELECT r.id, ${shaSelect} AS row_sha, r.${sizeCol} AS size_bytes, r.object_id,
               o.key AS object_key, o.domain AS object_domain, o.sha256 AS object_sha,
               o.size_bytes AS object_size, o.status AS object_status, o.backed_up_at
@@ -426,31 +408,27 @@ async function purgeByteaTable(
         const id = pkType === 'text' ? String(c.id) : Number(c.id);
         const idKey = String(c.id);
         const ref = `${spec.table}#${idKey}`;
+        const reject = (code: string, why?: string) => noteRejected(report, opts, ref, ref, code, why);
         if (c.objectId == null || !c.objectKey || !c.objectSha || c.objectSize == null) {
-          report.failed.push({ ref, code: 'BLOB_MISSING' });
-          opts.log?.(`✗ ${ref}：BLOB_MISSING（缺少对象登记）`);
+          reject('BLOB_MISSING', '缺少对象登记');
           continue;
         }
         if (c.objectStatus !== 'stored') {
-          report.failed.push({ ref, code: 'BLOB_OBJECT_NOT_STORED' });
-          opts.log?.(`✗ ${ref}：BLOB_OBJECT_NOT_STORED（当前状态 ${c.objectStatus}）`);
+          reject('BLOB_OBJECT_NOT_STORED', `当前状态 ${c.objectStatus}`);
           continue;
         }
         const expectedObjSha = c.objectSha.toLowerCase();
         const expectedObjSize = Number(c.objectSize);
         if (c.objectDomain !== spec.domain) {
-          report.failed.push({ ref, code: 'BLOB_CORRUPT' });
-          opts.log?.(`✗ ${ref}：BLOB_CORRUPT（安全域不符）`);
+          reject('BLOB_CORRUPT', '安全域不符');
           continue;
         }
         if (shaMode !== 'ciphertext' && (expectedObjSha !== c.rowSha?.toLowerCase() || expectedObjSize !== Number(c.sizeBytes))) {
-          report.failed.push({ ref, code: 'BLOB_CORRUPT' });
-          opts.log?.(`✗ ${ref}：BLOB_CORRUPT（登记摘要或长度不符）`);
+          reject('BLOB_CORRUPT', '登记摘要或长度不符');
           continue;
         }
         if (cfg.requireBackedUp && !c.backedUpAt) {
-          report.failed.push({ ref, code: 'BLOB_NOT_BACKED_UP' });
-          opts.log?.(`✗ ${ref}：BLOB_NOT_BACKED_UP（尚未进过 S3 备份目标）`);
+          reject('BLOB_NOT_BACKED_UP', '尚未进过 S3 备份目标');
           continue;
         }
         if (shaMode === 'ciphertext') {
@@ -460,27 +438,21 @@ async function purgeByteaTable(
           ]);
           if (!bodyRow || bodyRow.storage !== 'external' || bodyRow.body === null) continue;
           if (Number(bodyRow.objectId) !== Number(c.objectId) || bodyRow.body.length !== expectedObjSize || sha256Hex(bodyRow.body) !== expectedObjSha) {
-            report.failed.push({ ref, code: 'BLOB_CORRUPT' });
-            opts.log?.(`✗ ${ref}：BLOB_CORRUPT（库内密文与库外登记摘要不符）`);
+            reject('BLOB_CORRUPT', '库内密文与库外登记摘要不符');
             continue;
           }
         }
         try {
           await verifyExternalObject(store, c.objectKey, expectedObjSize, verifiedKeys);
         } catch (error) {
-          const code = errorCode(error);
-          if (code === 'BLOB_STORE_UNAVAILABLE') {
-            report.unavailable = String((error as AppError).details?.problem ?? code);
-            stopped = true;
-            return;
-          }
-          report.failed.push({ ref, code });
-          opts.log?.(`✗ ${ref}：${code}`);
+          report.unavailable = unavailableProblem(error);
+          if (report.unavailable) return;
+          reject(errorCode(error));
           continue;
         }
         ready.push({ idKey, id, objectId: Number(c.objectId) });
       }
-      if (stopped || !ready.length) return;
+      if (!ready.length) return;
 
       ready.sort((a, b) => (pkType === 'text' ? cmpStr(a.idKey, b.idKey) : Number(a.id) - Number(b.id)));
       const expectedById = new Map(ready.map((r) => [r.idKey, r.objectId]));
@@ -515,25 +487,17 @@ async function purgeByteaTable(
             lastId: pkType === 'text' ? targetIds[targetIds.length - 1] : Number(targetIds[targetIds.length - 1]),
           },
         });
-        return { rows: eligible.length, bytes: Number(bytes) };
+        return { rows: eligible.length, chunks: 0, bytes: Number(bytes) };
       });
       if (batchResult) {
-        tableRep.purged += batchResult.rows;
-        tableRep.clearedBytes += batchResult.bytes;
-        report.purged += batchResult.rows;
-        report.clearedBytes += batchResult.bytes;
-        report.batches++;
+        tallyBatch(batchResult, tableRep, report);
         opts.log?.(`✓ ${spec.table} 批次清理 ${batchResult.rows} 行（${batchResult.bytes} 字节）`);
       }
     });
-    if (stopped) break;
+    if (report.unavailable) break;
   }
 
-  const c = await byteaPurgeCounts(sql, spec);
-  tableRep.remaining = c.remaining;
-  tableRep.dbUntouched = c.dbUntouched;
-  tableRep.unbackedUp = c.unbackedUp;
-  return stopped;
+  Object.assign(tableRep, await byteaPurgeCounts(sql, spec));
 }
 
 // ───────────────────────── 第 2 层封口约束安装与 VALIDATE ─────────────────────────
@@ -651,6 +615,19 @@ async function sealByteaDomain(sql: Sql, domain: Exclude<BlobOffloadDomain, 'tra
 
 // ───────────────────────── 主入口 ─────────────────────────
 
+const emptyTableReport = (table: string, constraintValidated: boolean): BlobPurgeTableReport => ({
+  table,
+  purged: 0,
+  wouldPurge: 0,
+  deletedChunks: 0,
+  clearedBytes: 0,
+  wouldClearBytes: 0,
+  remaining: 0,
+  dbUntouched: 0,
+  unbackedUp: 0,
+  constraintValidated,
+});
+
 /** 按安全域分批清理 storage = 'external' 行的库内旧副本（可选 --validate 封口核验守卫约束） */
 export async function purgeDomainDbCopies(sql: Sql, store: BlobStore | null, domain: BlobOffloadDomain, opts: BlobPurgeOptions): Promise<BlobPurgeReport> {
   const cfg = validateOptions(opts);
@@ -704,18 +681,7 @@ export async function purgeDomainDbCopies(sql: Sql, store: BlobStore | null, dom
   };
 
   if (domain === 'training') {
-    const tableRep: BlobPurgeTableReport = {
-      table: 'training_blobs',
-      purged: 0,
-      wouldPurge: 0,
-      deletedChunks: 0,
-      clearedBytes: 0,
-      wouldClearBytes: 0,
-      remaining: 0,
-      dbUntouched: 0,
-      unbackedUp: 0,
-      constraintValidated: await isDomainPurgeSealed(sql, 'training'),
-    };
+    const tableRep = emptyTableReport('training_blobs', await isDomainPurgeSealed(sql, 'training'));
     if (dryRun) await dryRunTraining(sql, cfg.limit, cfg.requireBackedUp, tableRep, report);
     else await purgeTraining(sql, store!, opts, cfg, tableRep, report);
     report.tables.push(tableRep);
@@ -736,27 +702,13 @@ export async function purgeDomainDbCopies(sql: Sql, store: BlobStore | null, dom
 
   const specs = BYTEA_DOMAIN_SPECS[domain];
   for (const spec of specs) {
-    const tableRep: BlobPurgeTableReport = {
-      table: spec.table,
-      purged: 0,
-      wouldPurge: 0,
-      deletedChunks: 0,
-      clearedBytes: 0,
-      wouldClearBytes: 0,
-      remaining: 0,
-      dbUntouched: 0,
-      unbackedUp: 0,
-      constraintValidated: (await hasExternalNoDataConstraint(sql, spec.table)).validated,
-    };
+    const tableRep = emptyTableReport(spec.table, (await hasExternalNoDataConstraint(sql, spec.table)).validated);
     if (dryRun) {
       await dryRunByteaTable(sql, spec, cfg.limit, cfg.requireBackedUp, tableRep, report);
     } else if (!report.unavailable) {
       await purgeByteaTable(sql, store!, spec, opts, cfg, tableRep, report);
     } else {
-      const c = await byteaPurgeCounts(sql, spec);
-      tableRep.remaining = c.remaining;
-      tableRep.dbUntouched = c.dbUntouched;
-      tableRep.unbackedUp = c.unbackedUp;
+      Object.assign(tableRep, await byteaPurgeCounts(sql, spec));
     }
     report.tables.push(tableRep);
     report.remaining += tableRep.remaining;

@@ -1,7 +1,7 @@
 import { PurchasingTabs } from './PurchasingTabs';
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router';
-import { Plus, Search, Settings2 } from 'lucide-react';
+import { Link, Navigate } from 'react-router';
+import { Plus, Settings2 } from 'lucide-react';
 import type { PoStatus } from '@shared/purchasing';
 import { PO_PAGE_SIZE, PO_SORT_LABELS, PO_SORTS } from '@shared/purchase-sort';
 import { PRIORITY_LABELS } from '@shared/requests';
@@ -19,6 +19,8 @@ import { PoStatusChip, ReceivingChip } from './parts';
 import { usePos } from './queries';
 import { DocLookup } from './DocLookup';
 import { SortBar, sortFromParams } from './SortBar';
+import { RowOptions } from '../inventory/formParts';
+import { SearchBox, useUrlPatch } from '../inventory/listParts';
 
 const FILTERS: { value: string; label: string }[] = [
   { value: '', label: '全部' },
@@ -33,7 +35,7 @@ export function PurchasingPage() {
   const can = useCan();
   // 登记收货（8.2.32 R5）：能收货的人（库存经办）在行尾看得到入口
   const canReceive = can('inventory.operate');
-  const [params, setParams] = useSearchParams();
+  const [params, update] = useUrlPatch();
   const [q, setQ] = useState(params.get('q') ?? '');
   const status = params.get('status') ?? '';
   const supplierId = params.get('supplier') ?? '';
@@ -52,14 +54,6 @@ export function PurchasingPage() {
   const openId = Number(params.get('po')) || null;
   // 补货建议（v0.7.29）：有要补的物料时入口上带数量
 
-  const update = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) next.set(k, v);
-      else next.delete(k);
-    }
-    setParams(next, { replace: true });
-  };
   const urlQ = params.get('q') ?? '';
   useEffect(() => {
     if (q.trim() === urlQ) return;
@@ -116,23 +110,10 @@ export function PurchasingPage() {
         </div>
         <Select fullWidth={false} value={supplierId} onChange={(e) => update({ supplier: e.target.value || null, page: null })} className="h-9 min-w-[150px] text-[13px]" aria-label="供应商">
           <option value="">全部供应商</option>
-          {suppliers.data?.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
+          <RowOptions rows={suppliers.data} />
         </Select>
         <DocLookup className="min-w-[240px] flex-1 md:max-w-sm" />
-        <div className="relative min-w-[200px] flex-1 md:max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="筛选：单号 / 供应商 / 备注"
-            aria-label="搜索采购单"
-            className="h-9 w-full rounded-md border border-line-strong bg-card pr-3 pl-9 text-[13px] outline-none focus:border-pine"
-          />
-        </div>
+        <SearchBox value={q} onChange={setQ} placeholder="筛选：单号 / 供应商 / 备注" label="搜索采购单" />
         <SortBar keys={PO_SORTS} labels={PO_SORT_LABELS} value={sort} defaultLabel="下单日期新的在前" onChange={(n) => update({ sort: n.key, dir: n.key ? n.dir : null, page: null })} />
       </div>
 

@@ -15,7 +15,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, InfoItem, Input, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, InfoItem, Input, Options, Select, Skeleton } from '../../components/ui';
 
 const KEY = ['oa', 'directory'] as const;
 
@@ -191,11 +191,7 @@ export function DirectoryPage() {
             <div className="mt-4 border-t border-line pt-4">
               <Field label="手机号、入职日期谁能看" hint="自己的总能看；看不到的手机号显示打码的号码，入职日期不显示">
                 <Select value={d.phoneScope} disabled={busy === 'scope'} onChange={(e) => void saveScope(e.target.value as DirectoryPhoneScope)} data-testid="dir-phone-scope">
-                  {DIRECTORY_PHONE_SCOPES.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
-                  ))}
+                  <Options of={DIRECTORY_PHONE_SCOPES} value={(s) => s.value} label={(s) => s.label} />
                 </Select>
               </Field>
             </div>

@@ -6,16 +6,13 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import type { TagException } from '../src/shared/frontdesk';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag } from './desk-kit';
 
 let ctx: TestContext;
 const tagId: Record<string, number> = {};
 
-const checkin = async (tagCode: string) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const checkin = async (tagCode: string) => (await checkinTag(ctx, tagCode)).id;
 const checkout = async (visitId: number) => {
   const p = (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
@@ -31,7 +28,6 @@ const list = async () => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.tags;
 };
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 
 beforeAll(async () => {
   ctx = await setup();

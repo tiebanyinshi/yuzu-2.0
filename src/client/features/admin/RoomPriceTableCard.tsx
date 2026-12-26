@@ -7,7 +7,7 @@
 // 读 GET /api/admin/room-price-table；写的接口在 room-price-table.ts、room-price-rooms.ts，带看到的版本号。
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Clock3, Download, FileUp, History, Layers, Plus, SlidersHorizontal } from 'lucide-react';
+import { Clock3, FileUp, History, Layers, Plus, SlidersHorizontal } from 'lucide-react';
 import { DEPARTMENT_NAMES, type RoomCenterRules } from '@shared/room-center-rules';
 import { planCells } from '@shared/room-price-table';
 import { ROOM_PRICE_MODE_LABELS } from '@shared/room-price-plan';
@@ -20,6 +20,8 @@ import { Badge, Button, Card, Notice, SectionTitle } from '../../components/ui';
 import { RoomPriceImportDialog } from './RoomPriceImportDialog';
 import { RoomAutoArrangeBatchDialog } from './RoomAutoArrangeBatchDialog';
 import { BatchDialog, ChangesDialog, GroupDialog, RoomCellDialog, RoomSpaceDialog, RowDeleteDialog, RowDialog, TryDialog } from './RoomPriceDialogs';
+import { flipped } from './listOps';
+import { ExportLink } from './formParts';
 
 export const ROOM_PRICE_TABLE_KEY = ['admin', 'room-price-table'] as const;
 
@@ -52,13 +54,7 @@ export function RoomPriceTableCard() {
   const editingRow = open?.kind === 'row' ? open.row : null;
   const allRows = useMemo(() => (q.data ? [...q.data.groups.flatMap((g) => g.rows), ...q.data.ungrouped] : []), [q.data]);
   const pickedRows = allRows.filter((r) => picked.has(r.categoryId));
-  const toggle = (id: number) =>
-    setPicked((s) => {
-      const n = new Set(s);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
+  const toggle = (id: number) => setPicked((s) => flipped(s, id));
 
   const columns: DataColumn<RoomPriceRowView>[] = [
     {
@@ -160,11 +156,9 @@ export function RoomPriceTableCard() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionTitle>价格表</SectionTitle>
         <div className="flex flex-wrap items-center gap-2">
-          <a href="/api/admin/room-price-table/export" download={ROOM_PRICE_TABLE_FILE} data-testid="rpt-export">
-            <Button size="sm" variant="ghost" icon={<Download className="size-4" />}>
-              导出
-            </Button>
-          </a>
+          <ExportLink href="/api/admin/room-price-table/export" file={ROOM_PRICE_TABLE_FILE} testId="rpt-export">
+            导出
+          </ExportLink>
           <Button size="sm" variant="ghost" icon={<FileUp className="size-4" />} onClick={() => setOpen({ kind: 'import' })} data-testid="rpt-import">
             导入
           </Button>

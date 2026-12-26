@@ -38,9 +38,9 @@ import { can } from '@shared/permissions';
 import type { Db, Sql } from '../db';
 import { isUniqueViolation } from '../db';
 import { guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { CONVERTER_VERSION, LOCAL_UNIT_MM } from '../floorplan/convert';
 import { spacesGeoJson } from '../floorplan/geojson';
@@ -48,10 +48,11 @@ import type { Pt } from '../floorplan/model';
 import { detectFormat, type DrawingFormat } from '../floorplan/read';
 import { startConversion, type RunningConversion, type WorkerOutput } from '../floorplan/run';
 import { storeTimeZone, todayIn } from '../lib/dates';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { outlineRev, registerOutlineRoutes } from './floorplan-outlines';
 import { attachment } from '../lib/csv';
 import { currentStoreId } from '../lib/store-context';
+import { takenAs } from '../lib/taken';
 
 /** 转换超过这么久停掉（需求：30 分钟内出新底图与差异报告） */
 export const FLOORPLAN_TIMEOUT_MS = 15 * 60_000;
@@ -495,24 +496,26 @@ export async function uploadFloorplan(db: Sql, jobs: FloorplanJobs, raw: unknown
     const [busy] = await db<{ fileName: string }[]>`SELECT file_name FROM floorplan_batches WHERE status = 'converting' AND store_id = ${currentStoreId()}`;
     throw conflict('FLOORPLAN_BUSY', `正在转换另一份图纸${busy ? `（${busy.fileName}）` : ''}，等它转换完再上传`);
   }
-  await writeAudit(db, {
-    staffId: actor.id,
-    action: 'floorplan_upload',
-    targetType: 'floorplan_batch',
-    targetId: id,
-    detail: {
-      fileName: input.fileName,
-      bytes: bytes.length,
-      sha256: sha,
-      format,
-      source: input.sourceKind,
-      ...(input.sourceNote ? { sourceNote: input.sourceNote } : {}),
-      receivedOn: input.receivedOn,
-      ...(pdfScale ? { pdfScale } : {}),
-      originalSaved: input.saveOriginal,
+  await auditOp(
+    db,
+    { actor, ip },
+    {
+      action: 'floorplan_upload',
+      targetType: 'floorplan_batch',
+      targetId: id,
+      detail: {
+        fileName: input.fileName,
+        bytes: bytes.length,
+        sha256: sha,
+        format,
+        source: input.sourceKind,
+        ...(input.sourceNote ? { sourceNote: input.sourceNote } : {}),
+        receivedOn: input.receivedOn,
+        ...(pdfScale ? { pdfScale } : {}),
+        originalSaved: input.saveOriginal,
+      },
     },
-    ip,
-  });
+  );
   jobs.start(id, bytes, format, { pdfScale });
   return { batch: await getBatch(db, id), replayed: false };
 }
@@ -543,64 +546,60 @@ const RestoreSchema = z.object({
 async function switchActive(deps: Deps, id: number, raw: unknown, actor: Actor, ip: string | undefined, mode: 'activate' | 'restore'): Promise<{ replayed: boolean }> {
   const { sql } = deps;
   const input = parse(mode === 'activate' ? ActivateSchema : RestoreSchema, raw);
-  try {
-    return await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await tx`SELECT pg_advisory_xact_lock(hashtextextended('floorplans', 0))`;
-      const rows = await tx<{ id: number; status: FloorplanBatchStatus }[]>`
-        SELECT id, status FROM floorplan_batches WHERE store_id = ${currentStoreId()} AND (id = ${id} OR status = 'active') ORDER BY id FOR UPDATE`;
-      const target = rows.find((r) => Number(r.id) === id);
-      if (!target) throw notFound('没有这个底图批次');
-      if (target.status === 'active') return { replayed: true };
-      if (mode === 'activate' && target.status !== 'ready') {
-        throw conflict(
-          'FLOORPLAN_NOT_READY',
-          target.status === 'converting' ? '还在转换，转换完成后才能启用' : target.status === 'failed' ? '转换失败的批次不能启用' : '这一批已换下，要用它请点「换回这一批」（写原因）',
-        );
-      }
-      if (mode === 'restore' && target.status !== 'retired') {
-        throw conflict('FLOORPLAN_NOT_RETIRED', target.status === 'ready' ? '这一批还没启用过，请用「启用」' : '只有已换下的批次能换回');
-      }
-      const previous = rows.find((r) => r.status === 'active');
-      const seq = await activationSeq(tx);
-      if ((previous ? Number(previous.id) : null) !== input.expectedActiveId || seq !== input.expectedSeq) {
-        throw conflict(
-          'FLOORPLAN_STALE',
-          `在用的底图刚被换过（可能是刚才没收到结果的那次${mode === 'activate' ? '启用' : '换回'}已经生效，或有人同时在操作），这次没有${mode === 'activate' ? '启用' : '换回'}；请刷新后看一下再决定`,
-        );
-      }
-      const [now] = await tx<{ at: Date }[]>`SELECT now() AS at`;
-      const at = now!.at;
-      const reason = input.reason;
-      if (previous) {
-        await tx`
-          UPDATE floorplan_batches SET status = 'retired', retired_by = ${actor.id}, retired_at = ${at}, retire_reason = ${reason || null}
-          WHERE id = ${previous.id}`;
-        await tx`INSERT INTO floorplan_activations (batch_id, kind, at, staff_id, reason) VALUES (${previous.id}, 'retire', ${at}, ${actor.id}, ${reason})`;
-      }
+  return withTx(sql, async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended('floorplans', 0))`;
+    const rows = await tx<{ id: number; status: FloorplanBatchStatus }[]>`
+      SELECT id, status FROM floorplan_batches WHERE store_id = ${currentStoreId()} AND (id = ${id} OR status = 'active') ORDER BY id FOR UPDATE`;
+    const target = rows.find((r) => Number(r.id) === id);
+    if (!target) throw notFound('没有这个底图批次');
+    if (target.status === 'active') return { replayed: true };
+    if (mode === 'activate' && target.status !== 'ready') {
+      throw conflict(
+        'FLOORPLAN_NOT_READY',
+        target.status === 'converting' ? '还在转换，转换完成后才能启用' : target.status === 'failed' ? '转换失败的批次不能启用' : '这一批已换下，要用它请点「换回这一批」（写原因）',
+      );
+    }
+    if (mode === 'restore' && target.status !== 'retired') {
+      throw conflict('FLOORPLAN_NOT_RETIRED', target.status === 'ready' ? '这一批还没启用过，请用「启用」' : '只有已换下的批次能换回');
+    }
+    const previous = rows.find((r) => r.status === 'active');
+    const seq = await activationSeq(tx);
+    if ((previous ? Number(previous.id) : null) !== input.expectedActiveId || seq !== input.expectedSeq) {
+      throw conflict(
+        'FLOORPLAN_STALE',
+        `在用的底图刚被换过（可能是刚才没收到结果的那次${mode === 'activate' ? '启用' : '换回'}已经生效，或有人同时在操作），这次没有${mode === 'activate' ? '启用' : '换回'}；请刷新后看一下再决定`,
+      );
+    }
+    const [now] = await tx<{ at: Date }[]>`SELECT now() AS at`;
+    const at = now!.at;
+    const reason = input.reason;
+    if (previous) {
       await tx`
-        UPDATE floorplan_batches SET status = 'active', activated_by = ${actor.id}, activated_at = ${at}, retired_at = NULL, retired_by = NULL, retire_reason = NULL
-        WHERE id = ${id}`;
-      // 当时与空间台账的比对（底图档案里看）
-      const floors = (await batchFloors(tx, id)).map((f) => f.floor.code);
-      const snapshot = await ledgerDiff(tx, floors, await batchRooms(tx, id));
-      await tx`
-        INSERT INTO floorplan_activations (batch_id, kind, at, staff_id, reason, ledger_diff)
-        VALUES (${id}, ${mode}, ${at}, ${actor.id}, ${reason}, ${tx.json(snapshot as never)})`;
-      await writeAudit(tx, {
-        staffId: actor.id,
+        UPDATE floorplan_batches SET status = 'retired', retired_by = ${actor.id}, retired_at = ${at}, retire_reason = ${reason || null}
+        WHERE id = ${previous.id}`;
+      await tx`INSERT INTO floorplan_activations (batch_id, kind, at, staff_id, reason) VALUES (${previous.id}, 'retire', ${at}, ${actor.id}, ${reason})`;
+    }
+    await tx`
+      UPDATE floorplan_batches SET status = 'active', activated_by = ${actor.id}, activated_at = ${at}, retired_at = NULL, retired_by = NULL, retire_reason = NULL
+      WHERE id = ${id}`;
+    // 当时与空间台账的比对（底图档案里看）
+    const floors = (await batchFloors(tx, id)).map((f) => f.floor.code);
+    const snapshot = await ledgerDiff(tx, floors, await batchRooms(tx, id));
+    await tx`
+      INSERT INTO floorplan_activations (batch_id, kind, at, staff_id, reason, ledger_diff)
+      VALUES (${id}, ${mode}, ${at}, ${actor.id}, ${reason}, ${tx.json(snapshot as never)})`;
+    await auditOp(
+      tx,
+      { actor, ip },
+      {
         action: mode === 'activate' ? 'floorplan_activate' : 'floorplan_restore',
         targetType: 'floorplan_batch',
         targetId: id,
         detail: { previous: previous ? Number(previous.id) : null, ...(reason ? { reason } : {}) },
-        ip,
-      });
-      return { replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error)) throw conflict('FLOORPLAN_BUSY', '刚有人启用了另一批底图，请刷新后再看');
-    throw error;
-  }
+      },
+    );
+    return { replayed: false };
+  }).catch(takenAs(null, () => conflict('FLOORPLAN_BUSY', '刚有人启用了另一批底图，请刷新后再看')));
 }
 
 export const activateFloorplan = (deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string) => switchActive(deps, id, raw, actor, ip, 'activate');
@@ -705,7 +704,7 @@ export function registerFloorplanRoutes(
     const batch = await getBatch(sql, id);
     const [o] = await sql<{ content: Buffer }[]>`SELECT content FROM floorplan_originals WHERE batch_id = ${id}`;
     if (!o) throw notFound('这一批没有保存原图纸（上传时没勾「保存原图纸」）');
-    await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'floorplan_original', targetId: id, ip: req.ip });
+    await auditOp(sql, req, { action: 'export', targetType: 'floorplan_original', targetId: id });
     attachment(reply, batch.fileName, batch.fileFormat === 'pdf' ? 'application/pdf' : 'application/octet-stream').header('cache-control', 'no-store');
     return o.content;
   });
@@ -716,7 +715,7 @@ export function registerFloorplanRoutes(
     const id = parse(idParam, req.params).id;
     const batch = await getBatch(sql, id);
     const rooms = await batchRooms(sql, id);
-    await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'floorplan_geojson', targetId: id, ip: req.ip });
+    await auditOp(sql, req, { action: 'export', targetType: 'floorplan_geojson', targetId: id });
     const body = spacesGeoJson(
       rooms.map((r) => ({ floor: r.floorCode, code: r.code, label: r.label, status: r.status, with: r.mergedWith, closeMm: r.closeMm, polygon: r.polygon, labelAt: r.labelAt, areaM2: r.areaM2 })),
       { batchId: id, file: batch.fileName, converter: batch.converter },

@@ -125,10 +125,15 @@ export async function addDishGroups(tx: Tx, slots: readonly DiningSlot[], staffI
     }
     next[o] = [...list, ...mine];
   }
-  const cur = (await settingRow<Partial<DiningRules>>(tx, 'dining_rules'))?.value ?? {};
-  const og = { restaurant: outletDef('restaurant', outlets).groups, water: outletDef('water', outlets).groups, ...cur.outletGroups, ...next };
-  await upsertSetting(tx, 'dining_rules', { ...cur, outletGroups: og }, staffId);
+  await saveOutletGroups(tx, outlets, next, staffId);
   return true;
+}
+
+/** 把改了的小分类写进餐饮规则（调用前已拿 settings 锁）；没改的处照现在的（餐厅、水吧没存过的按默认名单一起写实） */
+export async function saveOutletGroups(tx: Tx, outlets: readonly DiningOutletDef[], groups: Partial<Record<DiningOutlet, string[]>>, staffId: number) {
+  const cur = (await settingRow<Partial<DiningRules>>(tx, 'dining_rules'))?.value ?? {};
+  const og = { restaurant: outletDef('restaurant', outlets).groups, water: outletDef('water', outlets).groups, ...cur.outletGroups, ...groups };
+  await upsertSetting(tx, 'dining_rules', { ...cur, outletGroups: og }, staffId);
 }
 
 export const addDishGroup = (tx: Tx, slot: DiningSlot, staffId: number): Promise<boolean> => addDishGroups(tx, [slot], staffId);

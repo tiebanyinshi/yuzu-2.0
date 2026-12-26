@@ -12,6 +12,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { startAllinpayFake, type AllinpayFake } from './allinpay-fake';
 import { startMisFake, type MisFake } from './allinpay-mis-fake';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let scanFake: AllinpayFake;
@@ -21,12 +22,7 @@ let clerk2: string;
 let tagNo = 0;
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `P${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('P', ++tagNo))).id;
 const total = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body.totalAmount as number;
 const push = (amountCents: number, extra: Record<string, unknown> = {}, who?: string) =>
   api(ctx.app, who ?? ctx.clerk, 'POST', '/api/pay/pos', { clientKey: randomUUID(), cashId: 'C01', purpose: 'checkout', amountCents, ...extra });
@@ -38,8 +34,7 @@ const pushed = async (amountCents: number, extra: Record<string, unknown> = {}) 
   return view(r.body.id);
 };
 const view = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/pay/pos/${id}`)).body;
-const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments });
+const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[]) => postCheckout(ctx, visitIds, expectedTotal, payments);
 const scanStatus = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/status')).body;
 const lastCall = async (action: string) =>
   (

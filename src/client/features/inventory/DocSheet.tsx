@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Ban, CircleCheck, CircleX, CornerUpLeft, FilePlus2, Handshake, Pencil, RotateCcw, Send, Truck, Undo2, X } from 'lucide-react';
+import { Ban, CircleCheck, CircleX, CornerUpLeft, FilePlus2, Handshake, Pencil, RotateCcw, Send, Truck, Undo2 } from 'lucide-react';
 import { COUNT_REASON_LABELS, COUNT_REASONS, INV_DOC_META, measureOf, receiptMeasureText, type CountReason, type InvDoc } from '@shared/inventory';
 import { conversionText, formatQty, toPurchaseQty } from '@shared/quantity';
 import { api, errorMessage } from '../../lib/api';
@@ -9,30 +9,19 @@ import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { Dialog, Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { ApprovalProgress, ApprovalResend, useApprovalGate } from '../approvals/ApprovalProgress';
-import { postDocAction } from '../approvals/uncertain';
 import { Money } from '../../components/Money';
 import { ReceiptAttachmentsPanel } from '../../components/ReceiptAttachments';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, IconButton, Notice, Select, Spinner, InfoItem as Info } from '../../components/ui';
+import { Badge, Button, Notice, Select, Spinner, InfoItem as Info } from '../../components/ui';
 import { DOC_VISUAL, DocTypeChip, PackHint, Qty, SimRule, StatusChip } from './parts';
 import { CompareChip } from '../purchasing/parts';
 import { useInvDoc, useInvalidateInventory } from './queries';
 import { IssueSourceInfo, ReceiptSourceRequests } from './DocProcurement';
-
-const ACTION_LABELS: Record<InvDoc['approvals'][number]['action'], string> = {
-  create: '创建',
-  submit: '提交',
-  approve: '确认生效',
-  return: '退回修改',
-  cancel: '撤回',
-  void: '冲销',
-  close: '关闭',
-  revise: '修改版本',
-  sign: '部门签收',
-  supplier_agree: '供应商已同意',
-  supplier_reject: '供应商不同意',
-  reissue_request: '要求补发',
-};
+import { DocPriceDiffs } from './PriceDiffs';
+import { DialogActions, ValueOptions } from './formParts';
+import { useDocAction } from '../approvals/docActions';
+import { useRun } from './useRun';
+import { SheetClose, DocTimeline, DOC_ACTION_LABELS } from './sheetParts';
 
 /** 单据详情抽屉：明细、审批记录、关联单据，以及按状态与职责可做的操作 */
 export function DocSheet({ id, onClose }: { id: number | null; onClose: () => void }) {
@@ -62,12 +51,13 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
   const toast = useToast();
   const navigate = useNavigate();
   const invalidate = useInvalidateInventory();
-  const [busy, setBusy] = useState<string | null>(null);
+  const { run: act, busy } = useDocAction(doc.docNo, invalidate);
+  const { run: attempt, busy: backfilling } = useRun({ toastErrors: true });
   const [dialog, setDialog] = useState<Pending>(null);
   const [reasons, setReasons] = useState<Record<number, CountReason>>({});
   useEffect(() => setReasons({}), [doc.id]);
 
-  const meta = doc.urgent ? { ...INV_DOC_META[doc.docType], title: '急采收货' } : INV_DOC_META[doc.docType];
+  const meta = doc.urgent ? { ...INV_DOC_META[doc.docType], title: '急采收货' } : doc.priceFixOf ? { ...INV_DOC_META[doc.docType], title: '入库差价' } : INV_DOC_META[doc.docType];
   const visual = DOC_VISUAL[doc.docType];
   // v0.7.11：部门小仓的单据（耗用、报损、盘点、初始库存）由部门在「本部门小仓」登记，这里只看、冲销与确认；
   // 急采 8.0.1 起由采购在「采购 → 急采」登记（CG05），这里能改、提交、撤回；库管收货选了部门小仓的（2026-12-09 需求 3）也是仓库的单据
@@ -95,27 +85,14 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
   const [agreeOpen, setAgreeOpen] = useState(false);
 
   const run = async (key: string, url: string, body: unknown, success: string) => {
-    setBusy(key);
-    try {
-      // 同意、退回带着审批单与级别：没收到结果时记下，之后只能按原内容重新提交（uncertain.ts）
-      await postDocAction(url, body, doc.docNo, session.staff.id);
-      await invalidate();
-      toast({ tone: 'success', title: success, body: doc.docNo });
-      setDialog(null);
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-      await invalidate();
-    } finally {
-      setBusy(null);
-    }
+    if (await act(key, url, body, success)) setDialog(null);
   };
 
   const diffLines = doc.docType === 'count' ? doc.lines.filter((l) => l.qtyMilli !== 0) : [];
 
   /** 先收货后补单：按本收货单生成补单采购单，确认后只关联、不再入库或计款 */
-  const backfill = async () => {
-    setBusy('backfill');
-    try {
+  const backfill = () =>
+    attempt(async () => {
       const r = await api.post<{ po: { id: number; docNo: string } }>('/api/purchase-orders/backfill', { clientKey: uuid(), receiptDocId: doc.id });
       await invalidate();
       toast({
@@ -125,12 +102,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
         body: doc.urgent ? '急采已经审批过，补单提交即确认、关联这张急采，不会重复入库或计款。' : '负责人确认后关联本收货单，不会重复入库或计款。',
       });
       navigate(`/purchasing?po=${r.po.id}`);
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
 
   return (
     <>
@@ -155,9 +127,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             {doc.isSynthetic && <Badge tone="ember">合成演示</Badge>}
           </div>
         </div>
-        <IconButton label="关闭" onClick={onClose} className="-mr-2">
-          <X className="size-[18px]" />
-        </IconButton>
+        <SheetClose onClose={onClose} />
       </header>
 
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
@@ -226,6 +196,11 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             title={`${doc.supplierAnswer.agreed ? `供应商 ${doc.supplierAnswer.date} 同意` : '供应商不同意'} · ${doc.supplierAnswer.byName} 登记于 ${formatDateTime(doc.supplierAnswer.at)}`}
           >
             {doc.supplierAnswer.note || '没有写说明。'}
+          </Notice>
+        )}
+        {doc.priceFixOf && (
+          <Notice tone="info" title={`补 ${doc.priceFixOf.docNo} 的差价`}>
+            只动货款和成本，库存数量不变。价格确认错了可以冲销这张单，再重新填。
           </Notice>
         )}
         {doc.returnCredit && doc.amountCents !== null && doc.amountCents > 0 && (
@@ -328,6 +303,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
             </Info>
           )}
         </dl>
+        <DocPriceDiffs doc={doc} />
         {/* 收货单的来源需求单与到货待补发（8.2.32 R1） */}
         {doc.docType === 'receipt' && !!doc.procurement?.requests.length && <ReceiptSourceRequests doc={doc} />}
 
@@ -372,7 +348,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                   </div>
                 </div>
 
-                {doc.docType === 'receipt' && (
+                {doc.docType === 'receipt' && !doc.priceFixOf && (
                   <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 rounded-md bg-paper-2/60 px-3 py-2 text-[12.5px] sm:grid-cols-4">
                     <Mini label="送达">
                       <Qty milli={l.deliveredMilli ?? 0} unit={l.inventoryUnit} />
@@ -457,11 +433,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                             className="h-8 text-[12.5px]"
                             aria-label={`${l.materialName}差异原因`}
                           >
-                            {COUNT_REASONS.map((r) => (
-                              <option key={r} value={r}>
-                                {COUNT_REASON_LABELS[r]}
-                              </option>
-                            ))}
+                            <ValueOptions values={COUNT_REASONS} labels={COUNT_REASON_LABELS} />
                           </Select>
                         </label>
                       ) : (
@@ -484,7 +456,9 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
                     {doc.docType === 'supplier_return' && l.amountCents !== null && (
                       <>
                         扣款 <Money cents={l.amountCents} className="font-semibold text-clay" />
-                        （按原收货价 <Money cents={l.priceCents ?? 0} />/{l.purchaseUnit}）
+                        {doc.priceFixOf ? '' : '（按原收货价 '}
+                        {!doc.priceFixOf && <Money cents={l.priceCents ?? 0} />}
+                        {doc.priceFixOf ? '' : `/${l.purchaseUnit}）`}
                       </>
                     )}
                   </p>
@@ -495,7 +469,9 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
           </ul>
           {(doc.docType === 'receipt' || doc.docType === 'supplier_return') && doc.amountCents !== null && (
             <div className="mt-2 flex items-baseline justify-end gap-2 px-1">
-              <span className="text-[12.5px] font-semibold text-ink-3">{doc.docType === 'receipt' ? '确认货款' : '退货扣款'}</span>
+              <span className="text-[12.5px] font-semibold text-ink-3">
+                {doc.priceFixOf ? (doc.docType === 'receipt' ? '补记货款' : '减少货款') : doc.docType === 'receipt' ? '确认货款' : '退货扣款'}
+              </span>
               <Money cents={doc.amountCents} className={cn('text-[20px] font-bold', doc.docType === 'receipt' ? 'text-pine' : 'text-clay')} />
             </div>
           )}
@@ -532,22 +508,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
 
         <section>
           <h3 className="mb-2 text-[13px] font-bold text-ink-2">经办记录</h3>
-          <ol className="space-y-2 border-l-2 border-line pl-4">
-            {doc.approvals.map((a) => (
-              <li key={a.id} className="relative text-[12.5px]">
-                <span
-                  className={cn(
-                    'absolute top-1.5 -left-[21px] size-2.5 rounded-full ring-2 ring-paper',
-                    a.action === 'approve' ? 'bg-pine' : a.action === 'return' || a.action === 'void' ? 'bg-clay' : 'bg-ink-4',
-                  )}
-                />
-                <span className="font-bold">{ACTION_LABELS[a.action]}</span>
-                <span className="text-ink-2"> · {a.actorName}</span>
-                <span className="num text-ink-3"> · {formatDateTime(a.createdAt)}</span>
-                {a.reason && <p className="text-ink-2">{a.reason}</p>}
-              </li>
-            ))}
-          </ol>
+          <DocTimeline items={doc.approvals} labels={DOC_ACTION_LABELS} />
         </section>
 
         {doc.status === 'confirmed' && !doc.voidable.ok && canVoid && <p className="text-[12.5px] text-ink-3">不能冲销：{doc.voidable.reason}</p>}
@@ -561,7 +522,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
           </Button>
         )}
         {doc.status === 'confirmed' && doc.docType === 'receipt' && doc.noPo && !doc.purchaseOrder && can('purchase.manage') && (
-          <Button variant="secondary" size="sm" loading={busy === 'backfill'} icon={<FilePlus2 className="size-4" />} onClick={backfill} data-testid="doc-backfill">
+          <Button variant="secondary" size="sm" loading={backfilling} icon={<FilePlus2 className="size-4" />} onClick={backfill} data-testid="doc-backfill">
             补采购单
           </Button>
         )}
@@ -721,14 +682,15 @@ function AgreeDialog({ open, doc, busy, onClose, onConfirm }: { open: boolean; d
       title={`供应商已同意 · ${doc.docNo}`}
       description={`登记后退货生效：从${doc.warehouse?.name ?? '原收货单的仓'}出库，${doc.amountCents === null ? '按原收货价扣款' : doc.amountCents > 0 ? '按原收货价扣款' : '不涉及金额'}。出库与扣款记在供应商同意的那天。`}
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} onClick={() => void onConfirm(date, note.trim())} data-testid="supplier-agree-submit">
-            确认，退货生效
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          cancelVariant="secondary"
+          keepCancel
+          busy={busy}
+          onConfirm={() => void onConfirm(date, note.trim())}
+          testId="supplier-agree-submit"
+          confirmLabel="确认，退货生效"
+        />
       }
     >
       <div className="grid gap-4 sm:grid-cols-2">

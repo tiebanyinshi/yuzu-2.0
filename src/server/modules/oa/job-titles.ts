@@ -7,12 +7,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { JOB_CATEGORY_KEYS, type JobTitle } from '@shared/oa-jobs';
-import { isUniqueViolation, type Db, type Tx } from '../../db';
+import type { Db, Tx } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { onDuplicate } from '../../lib/duplicate';
 import { loadOrg } from './org';
 
 const Input = z.object({
@@ -25,11 +26,10 @@ const Input = z.object({
 const EditInput = Input.extend({ active: z.boolean(), version: z.number().int().positive() });
 
 export async function listJobTitles(db: Db): Promise<JobTitle[]> {
-  const rows = await db<(JobTitle & { staffCount: number })[]>`
+  return db<(JobTitle & { staffCount: number })[]>`
     SELECT j.id, j.name, j.category, j.parent_id, j.department, j.active, j.sort, j.version,
            (SELECT count(*)::int FROM staff_profiles p JOIN staff s ON s.id = p.staff_id WHERE p.job_title_id = j.id AND s.active AND p.status = 'active') AS staff_count
     FROM oa_job_titles j ORDER BY j.active DESC, j.sort, j.id`;
-  return rows.map((r) => ({ ...r, id: Number(r.id), parentId: r.parentId === null ? null : Number(r.parentId) }));
 }
 
 /** 整张表按 id 升序锁住（每个写操作的第一步），返回各行的上级与在用 */
@@ -57,10 +57,7 @@ async function checkRefs(tx: Tx, all: Awaited<ReturnType<typeof lockAll>>, id: n
   }
 }
 
-const nameTaken = (error: unknown) => {
-  if (isUniqueViolation(error, 'oa_job_titles_name_key')) throw conflict('JOB_NAME_TAKEN', '这个职位名称已经有了');
-  throw error;
-};
+const nameTaken = onDuplicate({ oa_job_titles_name_key: () => conflict('JOB_NAME_TAKEN', '这个职位名称已经有了') });
 
 export function registerOaJobTitleRoutes(app: FastifyInstance, { sql }: Deps) {
   // 人事行政员工与高级管理员：组织架构（人力行政部负责人、总裁）或新建审批模板（人力行政部员工）
@@ -70,17 +67,15 @@ export function registerOaJobTitleRoutes(app: FastifyInstance, { sql }: Deps) {
 
   app.post('/api/oa/job-titles', { preHandler: manage }, async (req, reply) => {
     const input = parse(Input, req.body);
-    try {
-      await sql.begin(async (tx) => {
+    await sql
+      .begin(async (tx) => {
         await checkRefs(tx, await lockAll(tx), null, input);
         const [row] = await tx<{ id: number }[]>`
           INSERT INTO oa_job_titles (name, category, parent_id, department, sort, created_by)
           VALUES (${input.name}, ${input.category}, ${input.parentId}, ${input.department}, ${input.sort}, ${req.actor.id}) RETURNING id`;
         await writeAudit(tx, { staffId: req.actor.id, action: 'oa_job_title', targetType: 'oa_job_title', targetId: Number(row!.id), detail: { action: 'create', ...input }, ip: req.ip });
-      });
-    } catch (e) {
-      nameTaken(e);
-    }
+      })
+      .catch(nameTaken);
     reply.code(201);
     return listJobTitles(sql);
   });
@@ -88,8 +83,8 @@ export function registerOaJobTitleRoutes(app: FastifyInstance, { sql }: Deps) {
   app.put('/api/oa/job-titles/:id', { preHandler: manage }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(EditInput, req.body);
-    try {
-      await sql.begin(async (tx) => {
+    await sql
+      .begin(async (tx) => {
         const all = await lockAll(tx);
         const cur = all.find((r) => Number(r.id) === id);
         if (!cur) throw notFound('职位不存在');
@@ -104,10 +99,8 @@ export function registerOaJobTitleRoutes(app: FastifyInstance, { sql }: Deps) {
                  sort = ${input.sort}, active = ${input.active}, version = version + 1, updated_at = now()
           WHERE id = ${id}`;
         await writeAudit(tx, { staffId: req.actor.id, action: 'oa_job_title', targetType: 'oa_job_title', targetId: id, detail: { action: 'edit', ...input }, ip: req.ip });
-      });
-    } catch (e) {
-      nameTaken(e);
-    }
+      })
+      .catch(nameTaken);
     return listJobTitles(sql);
   });
 

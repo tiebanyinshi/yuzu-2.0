@@ -4,7 +4,7 @@ import { X } from 'lucide-react';
 import { noKeys, typesText } from '../lib/keysMode';
 import { useExitGhost } from '../lib/motion';
 import { cn } from '../lib/utils';
-import { IconButton } from './ui';
+import { Button, IconButton, type ButtonProps } from './ui';
 
 /** Esc 只关闭最上层的弹窗（例如账单抽屉上又打开了确认框时，只关确认框） */
 function useEscape(onClose: () => void, enabled: boolean, panel: React.RefObject<HTMLElement | null>) {
@@ -112,6 +112,28 @@ function ExitLayer({ className, children }: { className: string; children: React
     <div ref={ref} className={className}>
       {children}
     </div>
+  );
+}
+
+/**
+ * 弹窗底部的一对按钮：左边收起弹窗（一般是「取消」），右边是这一步要做的。
+ * 右边按钮的属性（loading、disabled、onClick、data-testid…）直接写在这个标签上，文字写在里面；size、className 两个按钮一起用。
+ */
+export function DialogActions({
+  onCancel,
+  cancelText = '取消',
+  cancelVariant = 'ghost',
+  cancelDisabled,
+  variant = 'primary',
+  ...action
+}: ButtonProps & { onCancel: () => void; cancelText?: ReactNode; cancelVariant?: ButtonProps['variant']; cancelDisabled?: boolean }) {
+  return (
+    <>
+      <Button variant={cancelVariant} size={action.size} className={action.className} disabled={cancelDisabled} onClick={onCancel}>
+        {cancelText}
+      </Button>
+      <Button variant={variant} {...action} />
+    </>
   );
 }
 

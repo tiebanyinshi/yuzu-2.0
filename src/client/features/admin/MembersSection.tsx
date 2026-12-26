@@ -2,15 +2,18 @@
 
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
+import { ArrowDown, ArrowUp } from 'lucide-react';
 import { MAX_MEMBER_CHANNELS, type MemberChannel } from '@shared/members';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { qk, useSettings } from '../../lib/queries';
 import { cn } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, IconButton, Input, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, IconButton, Input, Notice, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
 import { MemberFormCard } from './MemberFormCard';
 import { MemberTagsCard } from './MemberTagsCard';
+import { AddButton, OnOffSwitch } from './formParts';
+import { useSaving } from './useSaving';
+import { swapped } from './listOps';
 
 /** 「会员体系 → 渠道与标签」页签的内容（8.0.19 起三个分区合成一个，外框在 MembershipSection） */
 export function MembersBody() {
@@ -33,50 +36,26 @@ function ChannelsCard() {
   const qc = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState<DraftChannel[] | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, run } = useSaving();
   if (settings.data && !draft) setDraft(settings.data.memberChannels);
   if (!draft) return <Skeleton className="h-40" />;
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings.data?.memberChannels ?? []);
   const set = (i: number, patch: Partial<DraftChannel>) => setDraft(draft.map((c, j) => (j === i ? { ...c, ...patch } : c)));
-  const move = (i: number, d: -1 | 1) => {
-    const next = [...draft];
-    [next[i], next[i + d]] = [next[i + d]!, next[i]!];
-    setDraft(next);
-  };
+  const move = (i: number, d: -1 | 1) => setDraft(swapped(draft, i, d));
   const problem = draft.some((c) => !c.label.trim()) ? '渠道名称不能为空' : new Set(draft.map((c) => c.label.trim())).size !== draft.length ? '渠道名称不能重复' : null;
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const save = () =>
+    run(async () => {
       const next = await api.put<{ memberChannels: MemberChannel[] }>('/api/settings', { memberChannels: draft.map((c) => ({ ...c, label: c.label.trim() })) });
       setDraft(next.memberChannels);
       await qc.invalidateQueries({ queryKey: qk.settings });
       await qc.invalidateQueries({ queryKey: qk.session });
       toast({ tone: 'success', title: '渠道来源已保存', body: '新建和编辑会员时按新的渠道选择。' });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   return (
     <Card className="p-5" data-testid="channels-card">
-      <SectionTitle
-        aside={
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<Plus className="size-4" />}
-            disabled={draft.length >= MAX_MEMBER_CHANNELS}
-            onClick={() => setDraft([...draft, { key: null, label: '', active: true }])}
-          >
-            新增渠道
-          </Button>
-        }
-      >
+      <SectionTitle aside={<AddButton label="新增渠道" disabled={draft.length >= MAX_MEMBER_CHANNELS} onClick={() => setDraft([...draft, { key: null, label: '', active: true }])} />}>
         <span className="inline-flex items-center gap-2">
           渠道来源 <PendingBadge title="默认渠道是汤泉常见的获客来源，按门店实际改名、停用或新增" />
         </span>
@@ -96,16 +75,7 @@ function ChannelsCard() {
               placeholder="渠道名称"
               data-testid={`channel-label-${i}`}
             />
-            <Segmented
-              size="sm"
-              ariaLabel={`渠道「${c.label}」`}
-              value={c.active ? 'on' : 'off'}
-              onChange={(v) => set(i, { active: v === 'on' })}
-              options={[
-                { value: 'on', label: '启用' },
-                { value: 'off', label: '停用' },
-              ]}
-            />
+            <OnOffSwitch size="sm" ariaLabel={`渠道「${c.label}」`} value={c.active} onChange={(on) => set(i, { active: on })} />
             {!c.key && <Badge tone="lake">未保存</Badge>}
             <span className="flex-1" />
             <IconButton label="上移" disabled={i === 0} onClick={() => move(i, -1)}>

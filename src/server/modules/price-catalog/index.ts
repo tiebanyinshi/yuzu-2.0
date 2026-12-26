@@ -24,7 +24,6 @@ import {
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
-import { attachment } from '../../lib/csv';
 import { conflict, unprocessable } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { erpOpAbandoned } from '../erp-ops';
@@ -32,6 +31,7 @@ import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { buildWorkbook } from '../../lib/xlsx';
 import { readXlsx, XlsxReadError } from '../../lib/xlsx-read';
+import { replyCreated, replyXlsx } from '../../lib/replies';
 import { exportPriceCatalog, priceCategoryChecks } from './checks';
 import { assignItemCodes, backfillPriceItemCodes } from './item-codes';
 import { registerPriceCatalogEditRoutes } from './edit';
@@ -291,7 +291,6 @@ export function priceCatalogTemplate(storeName = ''): Buffer {
 export function registerPriceCatalogRoutes(app: FastifyInstance, deps: Deps) {
   const manage = guard('catalog.manage');
   const bodyLimit = 8_500_000;
-  const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   app.get('/api/admin/price-catalog', { preHandler: manage }, async () => priceCatalogOverview(deps.sql));
   app.get('/api/admin/price-catalog/sets/:id', { preHandler: manage }, async (req) => priceCatalogSet(deps.sql, parse(z.object({ id: z.coerce.number().int().positive() }), req.params).id));
   const SheetQuery = z.object({ sheet: z.enum(PRICE_SHEETS, '工作表不对').optional() });
@@ -300,11 +299,9 @@ export function registerPriceCatalogRoutes(app: FastifyInstance, deps: Deps) {
     // 各模块单独的模板（?sheet=room……）：照门店从总表拆出来的那张表的格式，数据留空
     const { sheet } = parse(SheetQuery, req.query ?? {});
     if (sheet) {
-      attachment(reply, `${PRICE_SHEET_NAMES[sheet]}.xlsx`, XLSX);
-      return reply.send(buildWorkbook([{ ...priceSheet(sheet, [], await storeName(), [], true), active: true }]));
+      return replyXlsx(reply, `${PRICE_SHEET_NAMES[sheet]}.xlsx`, buildWorkbook([{ ...priceSheet(sheet, [], await storeName(), [], true), active: true }]));
     }
-    attachment(reply, '价目表导入模板.xlsx', XLSX);
-    return reply.send(priceCatalogTemplate(await storeName()));
+    return replyXlsx(reply, '价目表导入模板.xlsx', priceCatalogTemplate(await storeName()));
   });
   // 按导入模板的格式导出（?sheet= 只导这一张）：页面改过的也在里面，导出的文件原样再导入不丢、不重复
   app.get('/api/admin/price-catalog/sets/:id/export-sheets', { preHandler: manage }, async (req, reply) => {
@@ -315,24 +312,22 @@ export function registerPriceCatalogRoutes(app: FastifyInstance, deps: Deps) {
     // 门店价格里带上门票、夜间票与餐价（PL4：照门票页、餐段现在的；再导入时这几行跳过、逐行提示）
     const linked = !sheet || sheet === 'store' ? await storeLinkedRows(deps.sql) : [];
     const entries = set.entries;
-    attachment(reply, sheet ? `${PRICE_SHEET_NAMES[sheet]}.xlsx` : `${set.title}（导入格式）.xlsx`, XLSX);
-    return reply.send(buildWorkbook(sheet ? [{ ...priceSheet(sheet, entries, name, linked), active: true }] : priceSheets(entries, name, set.notes, linked)));
+    return replyXlsx(
+      reply,
+      sheet ? `${PRICE_SHEET_NAMES[sheet]}.xlsx` : `${set.title}（导入格式）.xlsx`,
+      buildWorkbook(sheet ? [{ ...priceSheet(sheet, entries, name, linked), active: true }] : priceSheets(entries, name, set.notes, linked)),
+    );
   });
   // 门店价格里只看的门票、夜间票与餐价（店主 2026-12-11，PL1：在门票页、餐段改；带门店的项目编码）
   app.get('/api/admin/price-catalog/store-linked', { preHandler: manage }, async () => storeLinkedRows(deps.sql));
   app.post('/api/admin/price-catalog/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewPriceCatalog(deps, req.body));
-  app.post('/api/admin/price-catalog/import', { preHandler: manage, bodyLimit }, async (req, reply) => {
-    const set = await importPriceCatalog(deps, req.body, ctxOf(req));
-    reply.code(201);
-    return set;
-  });
+  app.post('/api/admin/price-catalog/import', { preHandler: manage, bodyLimit }, async (req, reply) => replyCreated(reply, await importPriceCatalog(deps, req.body, ctxOf(req))));
   // 重做第四批：分类核对、导出一份价目表
   app.get('/api/admin/price-catalog/category-checks', { preHandler: manage }, async () => priceCategoryChecks(deps.sql));
   app.get('/api/admin/price-catalog/sets/:id/export', { preHandler: manage }, async (req, reply) => {
     const id = parse(z.object({ id: z.coerce.number().int().positive() }), req.params).id;
     const set = await priceCatalogSet(deps.sql, id);
-    attachment(reply, `${set.title}.xlsx`, XLSX);
-    return reply.send(await exportPriceCatalog(deps.sql, id));
+    return replyXlsx(reply, `${set.title}.xlsx`, await exportPriceCatalog(deps.sql, id));
   });
   // 第四批：生效中的价目表（在用的条目），收银台「价目试算」与开单页取价用；前台能看账单的、管价目的都能读
   app.get('/api/price-catalog/active', { preHandler: guardAny('frontdesk.read', 'catalog.manage') }, async () => activePriceCatalog(deps.sql));

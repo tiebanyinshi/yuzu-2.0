@@ -11,6 +11,7 @@ import { departmentItemTable, sharePercent, type DepartmentItem, type ExecutiveR
 import { createStaff } from '../src/server/modules/staff';
 import { shiftDate } from '../src/shared/labels';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { frontdeskChecksOk, checkinTag, seqTag, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -37,21 +38,13 @@ const cells = (text: string) =>
     .split('\r\n')
     .map((l) => l.split(','));
 const yuan = (c: number) => `${c < 0 ? '-' : ''}${Math.trunc(Math.abs(c) / 100)}.${String(Math.abs(c) % 100).padStart(2, '0')}`;
-const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) {
-    expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  }
-};
+const checks = () => frontdeskChecksOk(ctx);
 /** 接待一位客人、挂项目、结账（可带一笔当场授权的优惠），返回结账单 */
 const sale = async (lines: { itemId: number; quantity: number }[], discount = 0) => {
-  tagNo += 1;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `D${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
+  const { id } = await checkinTag(ctx, seqTag('D', ++tagNo));
   if (lines.length) {
     const amount = lines.reduce((s, l) => s + l.quantity * prices[l.itemId]!, 0);
-    const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines, expectedTotal: amount });
-    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    await chargeVisit(ctx, id, lines, amount);
   }
   const total = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${id}`)).body.totalAmount as number;
   const payments: Record<string, unknown>[] = [{ method: 'cash', amount: total - discount }];
@@ -101,9 +94,7 @@ beforeAll(async () => {
     ['明细修脚', '明细洗浴', 9800],
     ['明细按摩', '明细按摩', 19800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
     prices[item[name]!] = price;
   }
 });

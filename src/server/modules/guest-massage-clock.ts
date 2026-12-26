@@ -13,15 +13,16 @@ import { isLobbyBusinessType } from '@shared/room-center';
 import { maskTag } from '@shared/room-terminal';
 import { spaceLabel } from '@shared/spaces';
 import type { Db } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { finishLocked, lockQueue, lockSession } from './clockroom';
 import { arriveCore } from './clockroom-arrive';
 import { notifyEarlyFinishClockroomTx } from './clockroom-early-finish';
-import { businessDate, setTxTimeouts } from './frontdesk';
+import { businessDate } from './frontdesk';
 import type { BoundSpaceInfo } from './guest-massage-catalog';
 import { wakeGuestMassageCatalogWatchers } from './guest-massage-live';
 import { releaseQueued } from './room-center-queue';
@@ -90,8 +91,7 @@ export async function startGuestMassageSession(deps: Deps, bound: BoundSpaceInfo
         INSERT INTO tech_mobile_events (store_id, technician_id, kind, source_side, target_side, ref_no, summary, actor_id)
         VALUES (${store}, ${tech.id}, 'dispatch', 'system', 'clockroom', ${info.sessionNo.slice(0, 40)},
                 ${`${tech.techNo} 号 ${tech.name} 在对客终端核对手牌${byCardSwipe ? '（刷手牌）' : ''}起钟（${bound.label} · ${itemName}）`.slice(0, 300)}, ${ctx.actor.id})`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'guest_massage_session_start',
         targetType: 'technician_session',
         targetId: info.sessionId,
@@ -104,7 +104,6 @@ export async function startGuestMassageSession(deps: Deps, bound: BoundSpaceInfo
           tagCode: info.tagCode,
           byCardSwipe,
         },
-        ip: ctx.ip,
         businessDate: info.today,
       });
     },
@@ -134,8 +133,7 @@ export async function finishGuestMassageSession(deps: Deps, bound: BoundSpaceInf
   const tech = await findActiveTechByNo(deps.sql, input.techNo);
   const at = ctx.at ?? new Date();
 
-  const out = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const out = await withTx(deps.sql, async (tx) => {
     await lockQueue(tx);
     const s = await lockSession(tx, sessionId);
     if (!s) throw notFound('钟单不存在');
@@ -169,6 +167,7 @@ export async function finishGuestMassageSession(deps: Deps, bound: BoundSpaceInf
     const spLabel = meta?.spaceCode ? (isLobbyBusinessType(meta.spaceBusinessType ?? '') ? meta.spaceCode : spaceLabel(meta.spaceCode, meta.spaceDisplayName ?? '')) : bound.label;
     const itemName = meta?.itemName ?? '';
     const tagCode = meta?.tagCode ?? '';
+    const done = { sessionId: s.id, sessionNo: s.sessionNo, status: 'done' as const, techNo: tech.techNo, techName: tech.name, itemName, spaceLabel: spLabel };
 
     // 已下钟幂等返回（与 terminalFinish 保持一致）
     if (s.status === 'done') {
@@ -180,13 +179,7 @@ export async function finishGuestMassageSession(deps: Deps, bound: BoundSpaceInf
         transitioned: false,
         visitId: Number(s.visitId),
         result: {
-          sessionId: s.id,
-          sessionNo: s.sessionNo,
-          status: 'done' as const,
-          techNo: tech.techNo,
-          techName: tech.name,
-          itemName,
-          spaceLabel: spLabel,
+          ...done,
           endedAt: meta?.endedAt ? new Date(meta.endedAt).toISOString() : at.toISOString(),
           earlyFinish,
           earlyRemainingMinutes: typeof d.earlyRemainingMinutes === 'number' ? d.earlyRemainingMinutes : 0,
@@ -241,8 +234,7 @@ export async function finishGuestMassageSession(deps: Deps, bound: BoundSpaceInf
       VALUES (${store}, ${tech.id}, 'dispatch', 'system', 'clockroom', ${s.sessionNo.slice(0, 40)}, ${summary.slice(0, 300)}, ${ctx.actor.id})`;
 
     const today = await businessDate(tx, deps, at);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'guest_massage_session_finish',
       targetType: 'technician_session',
       targetId: s.id,
@@ -257,7 +249,6 @@ export async function finishGuestMassageSession(deps: Deps, bound: BoundSpaceInf
         earlyReason,
         notifiedCount,
       },
-      ip: ctx.ip,
       businessDate: today,
     });
 
@@ -265,13 +256,7 @@ export async function finishGuestMassageSession(deps: Deps, bound: BoundSpaceInf
       transitioned: true,
       visitId: Number(s.visitId),
       result: {
-        sessionId: s.id,
-        sessionNo: s.sessionNo,
-        status: 'done' as const,
-        techNo: tech.techNo,
-        techName: tech.name,
-        itemName,
-        spaceLabel: spLabel,
+        ...done,
         endedAt: at.toISOString(),
         earlyFinish,
         earlyRemainingMinutes: earlyFinish ? check.remainingMinutes : 0,

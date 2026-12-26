@@ -15,8 +15,8 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { withTx } from '../../lib/tx';
 import { assertContractForPo, checkAgainstContract, contractOptions } from '../contracts/ledger';
-import { setTxTimeouts } from './common';
 import { listContractDue } from './contract-due';
 import { lockSupplier } from './payables';
 import { getPo, lockPo } from './purchasing';
@@ -63,8 +63,7 @@ const AttachInput = z.object({
  */
 export async function attachBackfillContract(deps: Deps, poId: number, raw: unknown, actor: Actor, ip?: string): Promise<PurchaseOrder> {
   const input = parse(AttachInput, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [head] = await tx<{ supplierId: number }[]>`SELECT supplier_id FROM purchase_orders WHERE id = ${poId}`;
     if (!head) throw notFound('采购单不存在');
     // 供应商一行（与付款登记、付款申请同一把，FOR NO KEY UPDATE）→ 采购单一行
@@ -84,13 +83,7 @@ export async function attachBackfillContract(deps: Deps, poId: number, raw: unkn
     const [c] = await tx<{ contractNo: string }[]>`SELECT contract_no FROM contracts WHERE id = ${input.contractId}`;
     const lines = await tx<{ lineNo: number; materialId: number; purchaseUnit: string; purchaseQtyMilli: number; priceCents: number }[]>`
       SELECT line_no, material_id, purchase_unit, purchase_qty_milli, price_cents FROM purchase_order_lines WHERE po_id = ${poId} ORDER BY line_no`;
-    const check = await checkAgainstContract(
-      tx,
-      input.contractId,
-      c!.contractNo,
-      lines.map((l) => ({ ...l, materialId: Number(l.materialId), purchaseQtyMilli: Number(l.purchaseQtyMilli), priceCents: Number(l.priceCents) })),
-      poId,
-    );
+    const check = await checkAgainstContract(tx, input.contractId, c!.contractNo, lines, poId);
     if (check.exceeded && input.contractNote.length < 2) {
       const over = check.lines.filter((l) => l.priceOverCents > 0 || l.overQtyMilli > 0).map((l) => `第 ${l.lineNo} 行`);
       throw unprocessable('CONTRACT_DEVIATION_REASON_REQUIRED', `${over.join('、')}的单价超过合同价或数量超过合同剩余量，请写明原因再补合同`, { lines: check.lines });

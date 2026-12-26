@@ -7,6 +7,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { entryKey } from '../src/server/modules/clockroom-batch';
 import { moveBeforeKeys } from '../src/server/modules/clockroom-queue';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 let foot: number; // 足疗 198 / 238 / 298、90 分钟
@@ -24,11 +25,8 @@ const state = (techNo: string, action: string, reason?: string) => api(ctx.app, 
 const move = (techNo: string, before: string, reason = '客人等着，先叫他', cookie = ctx.clerk, clientKey: string = randomUUID()) =>
   api(ctx.app, cookie, 'POST', `/api/clockroom/technicians/${tech[techNo]}/move-before`, { clientKey, beforeId: tech[before], reason });
 const enter = async () => {
-  tagNo += 1;
-  const code = `B${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('B', ++tagNo), { zone: 'female' });
+  return { id: v.id, code: v.tagCode };
 };
 const events = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom/events')).body as { kind: string; techNo: string | null; text: string }[];
 const saveKind = async (no: string, kind: string) => {
@@ -64,9 +62,7 @@ beforeAll(async () => {
   foot = await add({ name: '足疗', category: '足疗', durationMinutes: 90, prices: { standard: 19800, professional: 23800, premium: 29800 } });
   gua = await add({ name: '刮痧', category: '理疗', price: 12800 });
   for (const no of ['01', '02', '03', '04', '05']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    expect(r.status).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/technician-admin/kinds', { kinds: ['足浴', '按摩', 'SPA', '中医', '采耳', '其他'] })).status).toBe(200);

@@ -7,8 +7,8 @@ const TONE: Record<InstanceKind, string> = {
   shadow: 'bg-ember text-white',
   test: 'bg-ember text-white',
   demo: 'bg-ember text-white',
-  dev: 'bg-yuzu text-ink',
-  trial: 'bg-yuzu text-ink',
+  dev: 'bg-yuzu text-on-bright',
+  trial: 'bg-yuzu text-on-bright',
   unset: 'bg-clay text-white',
 };
 

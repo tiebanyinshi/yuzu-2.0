@@ -5,9 +5,9 @@
 import { lineDiscountTierOf, rateLabel } from '@shared/line-discount';
 import { overnightCheckOf, overnightWaiveReason, type OvernightCheck } from '@shared/room-overnight';
 import type { Db, Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
 import { derivedKey } from '../lib/derived-key';
+import { auditOp } from '../lib/op-audit';
 import { massageLinesOf } from './frontdesk';
 import { roomSegmentOf } from './room-center-fees';
 
@@ -49,8 +49,7 @@ export async function waiveRoomFeeLineTx(
       VALUES (${a.lineId}, ${a.billId}, ${a.amount}, 0, 0, ${reason}, ${tier}, 0, ${a.ctx.actor.id}, ${derivedKey(`overnight-waive:${a.opKey}:${a.lineId}`)}, ${a.date}, ${a.at})
       RETURNING id, line_id)
     SELECT d.id, l.name FROM d JOIN bill_lines l ON l.id = d.line_id`;
-  await writeAudit(tx, {
-    staffId: a.ctx.actor.id,
+  await auditOp(tx, a.ctx, {
     action: 'frontdesk_line_discount',
     targetType: 'visit',
     targetId: a.visit.id,
@@ -69,7 +68,6 @@ export async function waiveRoomFeeLineTx(
       floor: 0,
       overnight: { massage: a.check.massage, standard: a.check.standard },
     },
-    ip: a.ctx.ip,
     businessDate: a.date,
   });
   return Number(row!.id);

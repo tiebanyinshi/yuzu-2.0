@@ -1,4 +1,4 @@
-// 停用的空间、停用的房型多选删除（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 46 节）：平时照旧一排点开详情；
+// 停用的房型多选删除（店主 2026-12-12，docs/CRM_ROOM_FLOW.md 第 46 节）：平时照旧一排点开详情；
 // 点「多选删除」变成勾选框，全选 / 勾几个 → 「删除所选」→ 二次确认（勾上「页面上不能恢复」才能删）。
 // 删除 = 从台账拿掉（台账、房态房型、停用列表都不再列），历史单据照旧显示原房号；服务端带版本号核对，已经删了的不再算，
 // 所以超时、断网以后重新读一遍再看就行（删过的就不在列表里了）。
@@ -10,6 +10,8 @@ import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, ConfirmCheck, Notice } from '../../components/ui';
+import { DialogActions } from './formParts';
+import { flipped } from './listOps';
 
 export interface DeleteItem {
   id: number;
@@ -22,19 +24,11 @@ export interface DeleteItem {
 
 export function DeletePicker({
   items,
-  noun,
-  note,
-  testId,
   onDelete,
   onUncertain,
   children,
 }: {
   items: readonly DeleteItem[];
-  /** 空间 / 房型 */
-  noun: string;
-  /** 确认框里补一句删了以后怎样（房号再导入会恢复、名字可以给新房型用） */
-  note: string;
-  testId: string;
   /** 发删除请求；被拒抛出 */
   onDelete: (picked: { id: number; version: number }[]) => Promise<void>;
   /** 超时、断网、服务器出错：结果不确定，重新读一遍 */
@@ -52,13 +46,7 @@ export function DeletePicker({
   // 列表变了（删掉了、别人启用了）：只留还在的
   const live = items.filter((x) => picked.has(x.id));
   const all = items.length > 0 && live.length === items.length;
-  const flip = (id: number) =>
-    setPicked((s) => {
-      const next = new Set(s);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const flip = (id: number) => setPicked((s) => flipped(s, id));
   const stop = () => {
     setPicking(false);
     setPicked(new Set());
@@ -69,7 +57,7 @@ export function DeletePicker({
     setError(null);
     try {
       await onDelete(live.map((x) => ({ id: x.id, version: x.version })));
-      toast({ tone: 'success', title: `删除了 ${live.length} 个停用的${noun}` });
+      toast({ tone: 'success', title: `删除了 ${live.length} 个停用的房型` });
       setConfirm(false);
       stop();
     } catch (e) {
@@ -89,7 +77,7 @@ export function DeletePicker({
       <div className="space-y-2">
         {children}
         {items.length > 0 && (
-          <Button size="sm" variant="ghost" onClick={() => setPicking(true)} data-testid={`${testId}-pick`}>
+          <Button size="sm" variant="ghost" onClick={() => setPicking(true)} data-testid="room-types-inactive-delete-pick">
             <Trash2 className="size-4" aria-hidden />
             多选删除
           </Button>
@@ -98,7 +86,7 @@ export function DeletePicker({
     );
   }
   return (
-    <div className="space-y-2" data-testid={`${testId}-picker`}>
+    <div className="space-y-2" data-testid="room-types-inactive-delete-picker">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className="tap relative inline-flex cursor-pointer items-center gap-2 text-[13px] font-semibold text-ink">
           <input
@@ -106,11 +94,11 @@ export function DeletePicker({
             className="size-4 accent-[var(--color-pine)]"
             checked={all}
             onChange={() => setPicked(all ? new Set() : new Set(items.map((x) => x.id)))}
-            data-testid={`${testId}-all`}
+            data-testid="room-types-inactive-delete-all"
           />
           全选（{items.length} 个）
         </label>
-        <span className="num text-[13px] text-ink-2" data-testid={`${testId}-count`}>
+        <span className="num text-[13px] text-ink-2" data-testid="room-types-inactive-delete-count">
           已选 {live.length} 个
         </span>
         <span className="ml-auto flex flex-wrap gap-2">
@@ -125,7 +113,7 @@ export function DeletePicker({
               setSure(false);
               setConfirm(true);
             }}
-            data-testid={`${testId}-delete`}
+            data-testid="room-types-inactive-delete-delete"
           >
             删除所选{live.length > 0 ? ` ${live.length} 个` : ''}
           </Button>
@@ -144,7 +132,7 @@ export function DeletePicker({
                 )}
                 title={x.sub}
               >
-                <input type="checkbox" className="size-4 accent-[var(--color-clay)]" checked={on} onChange={() => flip(x.id)} data-testid={`${testId}-item-${x.label}`} />
+                <input type="checkbox" className="size-4 accent-[var(--color-clay)]" checked={on} onChange={() => flip(x.id)} data-testid={`room-types-inactive-delete-item-${x.label}`} />
                 <span className="num font-semibold text-ink">{x.label}</span>
                 {x.sub && <span className="max-w-40 truncate text-[12px] text-ink-3">{x.sub}</span>}
               </label>
@@ -156,19 +144,10 @@ export function DeletePicker({
         <Dialog
           open
           onClose={busy ? () => {} : () => setConfirm(false)}
-          title={`删除 ${live.length} 个停用的${noun}`}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setConfirm(false)} disabled={busy}>
-                取消
-              </Button>
-              <Button variant="danger" loading={busy} disabled={!sure} onClick={() => void run()} data-testid={`${testId}-confirm`}>
-                确认删除
-              </Button>
-            </>
-          }
+          title={`删除 ${live.length} 个停用的房型`}
+          footer={<DialogActions busy={busy} onCancel={() => setConfirm(false)} onConfirm={run} label="确认删除" danger disabled={!sure} testId="room-types-inactive-delete-confirm" />}
         >
-          <div className="space-y-3 text-[14px] leading-relaxed text-ink-2" data-testid={`${testId}-dialog`}>
+          <div className="space-y-3 text-[14px] leading-relaxed text-ink-2" data-testid="room-types-inactive-delete-dialog">
             <p className="num break-words font-semibold text-ink">
               {live
                 .slice(0, 30)
@@ -176,9 +155,11 @@ export function DeletePicker({
                 .join('、')}
               {live.length > 30 ? ` 等 ${live.length} 个` : ''}
             </p>
-            <p>删掉以后，空间台账、房态房型和停用列表里都不再列；历史单据、钟单、报表照旧显示原来的房号与名字。{note}</p>
+            <p>
+              删掉以后，空间台账、房态房型和停用列表里都不再列；历史单据、钟单、报表照旧显示原来的房号与名字。删掉的房型名字可以给新房型用；导入房型台账再写到这个名字时算新房型。房型里的房间不跟着删。
+            </p>
             <ConfirmCheck checked={sure} onChange={setSure} tone="clay">
-              <span data-testid={`${testId}-sure`}>我知道删掉以后页面上不能恢复</span>
+              <span data-testid="room-types-inactive-delete-sure">我知道删掉以后页面上不能恢复</span>
             </ConfirmCheck>
           </div>
         </Dialog>

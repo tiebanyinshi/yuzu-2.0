@@ -9,9 +9,9 @@
 import { z } from 'zod';
 import { PRICE_MODE_LABELS, PRICE_MODES, MAX_OPEN_PRICE, MAX_WEIGHT_CENTI_JIN, weightText, type PriceMode } from '@shared/dish-price-mode';
 import { formatYuan } from '@shared/money';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { badRequest, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { parse as parseInput } from '../lib/validate';
 import type { PricedLine } from './pricing';
 
@@ -98,13 +98,11 @@ export async function setDishPriceMode(deps: Deps, id: number, raw: unknown, ctx
     if (!cur) throw notFound('菜品不存在');
     if (cur.priceMode === priceMode) return;
     await tx`UPDATE service_items SET price_mode = ${priceMode}, updated_at = clock_timestamp() WHERE id = ${id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'dish_price_mode',
       targetType: 'item',
       targetId: id,
       detail: { name: cur.name, from: cur.priceMode, to: priceMode, summary: `「${cur.name}」计价方式：${PRICE_MODE_LABELS[cur.priceMode]} → ${PRICE_MODE_LABELS[priceMode]}` },
-      ip: ctx.ip,
     });
   });
   return { id, priceMode };

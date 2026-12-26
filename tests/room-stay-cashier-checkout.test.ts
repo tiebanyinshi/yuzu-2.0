@@ -8,34 +8,25 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { StayDetail } from '../src/shared/rooms';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, expectAllOk, errCode } from './helpers';
+import { checkoutPreview, postCheckout, cash, enterWithBill, seqTag } from './desk-kit';
+import { roomKit } from './room-kit';
 
 let ctx: TestContext;
 let typeId = 0;
 const room: Record<string, number> = {};
 let tagNo = 0;
 
-const errCode = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { visitId, billId: Number(v!.billId), tagCode };
-};
+const enter = () => enterWithBill(ctx, seqTag('K', ++tagNo));
 const checkin = async (roomNo: string, tagCode: string, expectedRate: number, stay?: 'clock' | 'night') => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/rooms/checkin', { clientKey: randomUUID(), roomId: room[roomNo], expectedRate, tagCode, guests: 1, ...(stay ? { stay } : {}) });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return (r.body as StayDetail).id;
 };
 const stayPreview = async (stayId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/rooms/stays/${stayId}/checkout-preview`)).body as { dueAmount: number; depositByMethod: unknown[] };
-const preview = async (visitId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as CheckoutPreview;
+const preview = (visitId: number) => checkoutPreview(ctx, [visitId]);
 const roomLines = async (billId: number) =>
   (await ctx.sql<{ amount: number }[]>`SELECT amount FROM bill_lines WHERE bill_id = ${billId} AND status = 'active' AND source = 'room' ORDER BY id`).map((l) => l.amount);
 const stayRow = async (stayId: number) => {
@@ -49,22 +40,9 @@ const age = (stayId: number, minutes: number) =>
     await tx`UPDATE room_stays SET checked_in_at = checked_in_at - make_interval(mins => ${minutes}) WHERE id = ${stayId}`;
     await tx`ALTER TABLE room_stays ENABLE TRIGGER USER`;
   });
-const roomRules = async (patch: Record<string, unknown>) => {
-  const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as RoomCenterRules;
-  const r = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...cur, ...patch });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
-const pay = (visitId: number, total: number, extra: Record<string, unknown> = {}, clientKey: string = randomUUID()) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey,
-    visitIds: [visitId],
-    expectedTotal: total,
-    payments: total > 0 ? [{ method: 'cash', amount: total }] : [],
-    ...extra,
-  });
-const selfCheck = async () => {
-  for (const c of await frontdeskChecks(ctx.sql)) expect(c.ok, `${c.key}: ${c.detail}`).toBe(true);
-};
+const { roomRules } = roomKit(() => ctx);
+const pay = (visitId: number, total: number, extra: Record<string, unknown> = {}, clientKey: string = randomUUID()) => postCheckout(ctx, [visitId], total, cash(total), { clientKey, ...extra });
+const selfCheck = async () => expectAllOk(await frontdeskChecks(ctx.sql));
 
 beforeAll(async () => {
   ctx = await setup();

@@ -7,11 +7,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import type { SensitiveOpsReport } from '../src/shared/sensitive-ops';
 import type { SettlementAnomaly } from '../src/shared/types';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -19,17 +19,11 @@ let today: string;
 let itemId = 0;
 let tagNo = 0;
 
-const enter = async (cookie: string, memberId: number | null = null) => {
-  tagNo += 1;
-  const r = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `Q${String(tagNo).padStart(3, '0')}`, zone: 'male', memberId }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0] as { id: number; tagCode: string; visitNo: string };
-};
+const enter = (cookie: string, memberId: number | null = null) => checkinTag(ctx, seqTag('Q', ++tagNo), { memberId }, { cookie });
 const charge = async (cookie: string, visitId: number) => {
-  const r = await api(ctx.app, cookie, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: 9900 });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId, quantity: 1 }], 9900, cookie);
 };
-const preview = async (cookie: string, ids: number[]) => (await api<CheckoutPreview>(ctx.app, cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
+const preview = (cookie: string, ids: number[]) => checkoutPreview(ctx, ids, cookie);
 const settle = async (cookie: string, visitIds: number[], expectedTotal: number, payments: unknown[]) => {
   const r = await api(ctx.app, cookie, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, expectedLineDiscount: 0, payments });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -45,8 +39,7 @@ beforeAll(async () => {
   duty = await login(ctx.app, 'qduty');
   today = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.today;
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Q', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '基线果盘', category: '饮品', price: 9900 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '基线果盘').id;
+  itemId = await addItem(ctx, { name: '基线果盘', category: '饮品', price: 9900 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
   expect((await api(ctx.app, duty, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 }, 60_000);

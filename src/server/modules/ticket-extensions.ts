@@ -5,23 +5,13 @@
 //   · 只读、不加锁（读已提交的）：结账事务里读到的就是这一刻的；会员一行仍在之后的会员折扣里按 id 升序锁（加锁顺序不变）。
 //     结账核对与结账之间档阶变了，门票金额跟着变，按「应收合计变了」（PRICE_CHANGED）请员工重新核对。
 
-import { ticketExtensionFor, type TierQuantity } from '@shared/benefits';
+import { ticketExtensionFor, type Benefit } from '@shared/benefits';
 import type { TicketExtension } from '@shared/checkout';
 import type { Db } from '../db';
 import { projectedGrade } from './membership';
 import { benefitState } from './member-trials';
 
-interface ExtensionDef {
-  id: number;
-  code: string;
-  name: string;
-  version: number;
-  startGrade: number | null;
-  startTier: number | null;
-  quantity: number | null;
-  tierQuantities: TierQuantity[];
-  sortOrder: number;
-}
+type ExtensionDef = Pick<Benefit, 'id' | 'code' | 'name' | 'version' | 'startGrade' | 'startTier' | 'quantity' | 'tierQuantities'> & { sortOrder: number };
 
 /** 已发布的浴票延迟（不加锁） */
 async function publishedExtensions(db: Db): Promise<ExtensionDef[]> {

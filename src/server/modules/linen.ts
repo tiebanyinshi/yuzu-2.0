@@ -16,13 +16,14 @@ import { can } from '@shared/permissions';
 import { LINEN_DOC_LABELS, LINEN_DOC_PREFIX, type LinenDoc, type LinenDocKind, type LinenItem, type LinenOutstanding, type LinenOverview, type LinenStatement } from '@shared/linen';
 import { guard } from '../auth/guard';
 import { readSnapshot, type Db, type Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { csvReply, toCsv } from '../lib/csv';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../lib/tx';
+import { auditOp } from '../lib/op-audit';
+import { takenAs } from '../lib/taken';
+import { nextDocNo, withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
 import { assertNotFuture, docDateSchema, todayIn } from './inventory/common';
@@ -116,47 +117,36 @@ export async function linenOverview(db: Db, actor: Actor): Promise<LinenOverview
 
 export async function createLinenItem(deps: Deps, raw: unknown, ctx: OpContext): Promise<LinenItem> {
   const input = parse(ItemInput, raw);
-  try {
-    return await deps.sql.begin(async (tx) => {
+  return deps.sql
+    .begin(async (tx) => {
       const [row] = await tx<Parameters<typeof toItem>[0][]>`
         INSERT INTO linen_items (name, wash_price_cents, created_by) VALUES (${input.name}, ${input.washPriceCents}, ${ctx.actor.id})
         RETURNING id, name, total_qty, at_laundry_qty, wash_price_cents, active, version`;
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'linen_item', targetType: 'linen_item', targetId: row!.id, detail: { created: input }, ip: ctx.ip });
+      await auditOp(tx, ctx, { action: 'linen_item', targetType: 'linen_item', targetId: row!.id, detail: { created: input } });
       return toItem(row!);
-    });
-  } catch (e) {
-    if ((e as { constraint_name?: string }).constraint_name === 'linen_items_name_uq') throw conflict('LINEN_NAME_TAKEN', `已经有「${input.name}」这个品类了`);
-    throw e;
-  }
+    })
+    .catch(takenAs('linen_items_name_uq', () => conflict('LINEN_NAME_TAKEN', `已经有「${input.name}」这个品类了`)));
 }
 
 export async function updateLinenItem(deps: Deps, itemId: number, raw: unknown, ctx: OpContext): Promise<LinenItem> {
   const input = parse(ItemUpdate, raw);
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const [cur] = await tx<{ version: number; name: string; washPriceCents: number; active: boolean; atLaundryQty: number }[]>`
-        SELECT version, name, wash_price_cents, active, at_laundry_qty FROM linen_items WHERE id = ${itemId} FOR UPDATE`;
-      if (!cur) throw notFound('布草品类不存在');
-      if (cur.version !== input.expectedVersion) throw conflict('LINEN_ITEM_CHANGED', '这个品类刚刚被别人改过，请刷新后再改');
-      if (!input.active && cur.atLaundryQty > 0) throw unprocessable('LINEN_AT_LAUNDRY', `「${cur.name}」还有 ${cur.atLaundryQty} 件在洗，收回以后才能停用`);
-      const [row] = await tx<Parameters<typeof toItem>[0][]>`
-        UPDATE linen_items SET name = ${input.name}, wash_price_cents = ${input.washPriceCents}, active = ${input.active}, version = version + 1, updated_at = now()
-        WHERE id = ${itemId} RETURNING id, name, total_qty, at_laundry_qty, wash_price_cents, active, version`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'linen_item',
-        targetType: 'linen_item',
-        targetId: itemId,
-        detail: { before: { name: cur.name, washPriceCents: cur.washPriceCents, active: cur.active }, after: { name: input.name, washPriceCents: input.washPriceCents, active: input.active } },
-        ip: ctx.ip,
-      });
-      return toItem(row!);
+  return withTx(deps.sql, async (tx) => {
+    const [cur] = await tx<{ version: number; name: string; washPriceCents: number; active: boolean; atLaundryQty: number }[]>`
+      SELECT version, name, wash_price_cents, active, at_laundry_qty FROM linen_items WHERE id = ${itemId} FOR UPDATE`;
+    if (!cur) throw notFound('布草品类不存在');
+    if (cur.version !== input.expectedVersion) throw conflict('LINEN_ITEM_CHANGED', '这个品类刚刚被别人改过，请刷新后再改');
+    if (!input.active && cur.atLaundryQty > 0) throw unprocessable('LINEN_AT_LAUNDRY', `「${cur.name}」还有 ${cur.atLaundryQty} 件在洗，收回以后才能停用`);
+    const [row] = await tx<Parameters<typeof toItem>[0][]>`
+      UPDATE linen_items SET name = ${input.name}, wash_price_cents = ${input.washPriceCents}, active = ${input.active}, version = version + 1, updated_at = now()
+      WHERE id = ${itemId} RETURNING id, name, total_qty, at_laundry_qty, wash_price_cents, active, version`;
+    await auditOp(tx, ctx, {
+      action: 'linen_item',
+      targetType: 'linen_item',
+      targetId: itemId,
+      detail: { before: { name: cur.name, washPriceCents: cur.washPriceCents, active: cur.active }, after: { name: input.name, washPriceCents: input.washPriceCents, active: input.active } },
     });
-  } catch (e) {
-    if ((e as { constraint_name?: string }).constraint_name === 'linen_items_name_uq') throw conflict('LINEN_NAME_TAKEN', `已经有「${input.name}」这个品类了`);
-    throw e;
-  }
+    return toItem(row!);
+  }).catch(takenAs('linen_items_name_uq', () => conflict('LINEN_NAME_TAKEN', `已经有「${input.name}」这个品类了`)));
 }
 
 /** 一行对「总数、在洗」的影响（作废时取反） */
@@ -199,8 +189,7 @@ export async function createLinenDoc(deps: Deps, raw: unknown, ctx: OpContext): 
   }
   const { clientKey, ...body } = input;
   const requestHash = hashRequest(body);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockOpKey(tx, clientKey);
     const [done] = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM linen_docs WHERE client_key = ${clientKey}`;
     if (done) {
@@ -253,13 +242,11 @@ export async function createLinenDoc(deps: Deps, raw: unknown, ctx: OpContext): 
         VALUES (${doc!.id}, ${l.itemId}, ${l.qty}, ${l.damagedQty}, ${l.lostQty}, ${l.price}, ${l.lineAmount})`;
       await tx`UPDATE linen_items SET total_qty = ${l.total}, at_laundry_qty = ${l.atLaundry}, updated_at = now() WHERE id = ${l.itemId}`;
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'linen_doc',
       targetType: 'linen_doc',
       targetId: doc!.id,
       detail: { docNo, kind: input.kind, amountCents: amount, lines: input.lines },
-      ip: ctx.ip,
     });
     return { doc: (await loadDocs(tx, tx`d.id = ${doc!.id}`, 1))[0]!, replayed: false };
   });
@@ -267,8 +254,7 @@ export async function createLinenDoc(deps: Deps, raw: unknown, ctx: OpContext): 
 
 export async function voidLinenDoc(deps: Deps, docId: number, raw: unknown, ctx: OpContext): Promise<LinenDoc> {
   const { reason } = parse(VoidInput, raw);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     const [doc] = await tx<{ id: number; kind: LinenDocKind; status: string; docNo: string; supplierId: number | null }[]>`
       SELECT id, kind, status, doc_no, supplier_id FROM linen_docs WHERE id = ${docId} FOR UPDATE`;
     if (!doc) throw notFound('布草单据不存在');
@@ -302,7 +288,7 @@ export async function voidLinenDoc(deps: Deps, docId: number, raw: unknown, ctx:
       await tx`UPDATE linen_items SET total_qty = ${total}, at_laundry_qty = ${atLaundry}, updated_at = now() WHERE id = ${item.id}`;
     }
     await tx`UPDATE linen_docs SET status = 'voided', voided_by = ${ctx.actor.id}, voided_at = now(), void_reason = ${reason} WHERE id = ${docId}`;
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'linen_doc_void', targetType: 'linen_doc', targetId: docId, detail: { docNo: doc.docNo, reason }, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'linen_doc_void', targetType: 'linen_doc', targetId: docId, detail: { docNo: doc.docNo, reason } });
     return (await loadDocs(tx, tx`d.id = ${docId}`, 1))[0]!;
   });
 }

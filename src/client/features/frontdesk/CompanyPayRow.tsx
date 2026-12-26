@@ -5,7 +5,7 @@
 import { ShieldCheck } from 'lucide-react';
 import { COMPANY_REASON_LABELS, COMPANY_REASONS, MAX_COMPANY_NOTE, type CompanyReason } from '@shared/dining-v8224';
 import type { CompanyChargeGrant, CompanyChargeGrantRequest, DiscountGrant, DiscountGrantRequest } from '@shared/grants';
-import { Badge, Button, Input, Select } from '../../components/ui';
+import { Badge, Button, Input, Options, Select } from '../../components/ui';
 
 /** 这一笔的授权还对不对得上：授权的对象与金额（同优惠的核对）、原因与说明都要一样 */
 export function companyGrantFits(
@@ -58,11 +58,7 @@ export function CompanyPayRow({
         aria-label="公司承担的原因"
         data-testid="company-reason"
       >
-        {COMPANY_REASONS.map((r) => (
-          <option key={r} value={r}>
-            {COMPANY_REASON_LABELS[r]}
-          </option>
-        ))}
+        <Options of={COMPANY_REASONS} label={(r) => COMPANY_REASON_LABELS[r]} />
       </Select>
       <Input
         fullWidth={false}

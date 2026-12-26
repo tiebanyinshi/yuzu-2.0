@@ -17,6 +17,7 @@ import {
   type SupplierProfile,
 } from '@shared/supplier-profile';
 import { Field, Input, Select } from '../../components/ui';
+import { ValueOptions, TextField } from './formParts';
 
 /** 表单里的一份：账期先按文字存（输入框），保存时换成数字 */
 export type ProfileForm = Omit<SupplierProfile, 'paymentDays'> & { paymentDays: string };
@@ -53,11 +54,7 @@ export function SupplierProfileFields({ value, onChange }: { value: ProfileForm;
         <Field label="主体类型" htmlFor="sp-entity">
           <Select id="sp-entity" value={value.entityType} onChange={(e) => set('entityType', e.target.value as ProfileForm['entityType'])} data-testid="sp-entity">
             <option value="">没填</option>
-            {SUPPLIER_ENTITY_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {SUPPLIER_ENTITY_LABELS[t]}
-              </option>
-            ))}
+            <ValueOptions values={SUPPLIER_ENTITY_TYPES} labels={SUPPLIER_ENTITY_LABELS} />
           </Select>
         </Field>
         <Field
@@ -74,37 +71,26 @@ export function SupplierProfileFields({ value, onChange }: { value: ProfileForm;
         <Field label="供货方式" htmlFor="sp-mode">
           <Select id="sp-mode" value={value.supplyMode} onChange={(e) => set('supplyMode', e.target.value as ProfileForm['supplyMode'])}>
             <option value="">没填</option>
-            {SUPPLY_MODES.map((m) => (
-              <option key={m} value={m}>
-                {SUPPLY_MODE_LABELS[m]}
-              </option>
-            ))}
+            <ValueOptions values={SUPPLY_MODES} labels={SUPPLY_MODE_LABELS} />
           </Select>
         </Field>
         {/* 例子整段一行：窄的一格里折行时不剩一个「店」字（#555） */}
-        <Field
+        <TextField
           label="适用门店"
-          htmlFor="sp-stores"
+          id="sp-stores"
+          value={value.stores}
+          onValue={(v) => set('stores', v)}
+          maxLength={L.stores}
           hint={
             <>
               多个用顿号分隔，<span className="whitespace-nowrap">如 宝安店</span>；只作记录，别的店照样能选
             </>
           }
-        >
-          <Input id="sp-stores" value={value.stores} maxLength={L.stores} onChange={(e) => set('stores', e.target.value)} />
-        </Field>
-        <Field label="主供商品或服务" htmlFor="sp-goods" className="sm:col-span-2">
-          <Input id="sp-goods" value={value.mainGoods} maxLength={L.mainGoods} onChange={(e) => set('mainGoods', e.target.value)} />
-        </Field>
-        <Field label="联系邮箱" htmlFor="sp-email">
-          <Input id="sp-email" type="email" value={value.email} maxLength={L.email} onChange={(e) => set('email', e.target.value)} />
-        </Field>
-        <Field label="所在地及地址" htmlFor="sp-address" className="sm:col-span-2">
-          <Input id="sp-address" value={value.address} maxLength={L.address} onChange={(e) => set('address', e.target.value)} />
-        </Field>
-        <Field label="我方采购负责人" htmlFor="sp-buyer">
-          <Input id="sp-buyer" value={value.buyer} maxLength={L.buyer} onChange={(e) => set('buyer', e.target.value)} />
-        </Field>
+        />
+        <TextField label="主供商品或服务" id="sp-goods" value={value.mainGoods} onValue={(v) => set('mainGoods', v)} maxLength={L.mainGoods} fieldClassName="sm:col-span-2" />
+        <TextField label="联系邮箱" id="sp-email" type="email" value={value.email} onValue={(v) => set('email', v)} maxLength={L.email} />
+        <TextField label="所在地及地址" id="sp-address" value={value.address} onValue={(v) => set('address', v)} maxLength={L.address} fieldClassName="sm:col-span-2" />
+        <TextField label="我方采购负责人" id="sp-buyer" value={value.buyer} onValue={(v) => set('buyer', v)} maxLength={L.buyer} />
         <Field label="资质附件链接" htmlFor="sp-url" className="sm:col-span-2" hint="内部能打开的链接；证照照旧在下面登记">
           <Input id="sp-url" value={value.attachmentUrl} maxLength={L.attachmentUrl} placeholder="https://" onChange={(e) => set('attachmentUrl', e.target.value)} />
         </Field>
@@ -114,25 +100,15 @@ export function SupplierProfileFields({ value, onChange }: { value: ProfileForm;
         <Field label="合同结算方式" htmlFor="sp-terms" hint="合同上的说法；记账看下面的挂账 / 现付">
           <Select id="sp-terms" value={value.payTerms} onChange={(e) => set('payTerms', e.target.value as ProfileForm['payTerms'])}>
             <option value="">没填</option>
-            {PAY_TERMS.map((t) => (
-              <option key={t} value={t}>
-                {PAY_TERMS_LABELS[t]}
-              </option>
-            ))}
+            <ValueOptions values={PAY_TERMS} labels={PAY_TERMS_LABELS} />
           </Select>
         </Field>
         <Field label="账期（天）" htmlFor="sp-days" hint="只作记录，不会按它算到期应付">
           <Input id="sp-days" inputMode="numeric" value={value.paymentDays} maxLength={3} onChange={(e) => set('paymentDays', e.target.value)} className="num" />
         </Field>
-        <Field label="结算币种" htmlFor="sp-currency" hint="只作记录，金额都按人民币算">
-          <Input id="sp-currency" value={value.currency} maxLength={3} onChange={(e) => set('currency', e.target.value.toUpperCase())} className="num" />
-        </Field>
-        <Field label="可开票类型" htmlFor="sp-invoice">
-          <Input id="sp-invoice" value={value.invoiceTypes} maxLength={L.invoiceTypes} onChange={(e) => set('invoiceTypes', e.target.value)} />
-        </Field>
-        <Field label="结算备注" htmlFor="sp-settle-note" className="sm:col-span-2">
-          <Input id="sp-settle-note" value={value.settlementNote} maxLength={L.settlementNote} onChange={(e) => set('settlementNote', e.target.value)} />
-        </Field>
+        <TextField label="结算币种" id="sp-currency" value={value.currency} onValue={(v) => set('currency', v.toUpperCase())} maxLength={3} className="num" hint="只作记录，金额都按人民币算" />
+        <TextField label="可开票类型" id="sp-invoice" value={value.invoiceTypes} onValue={(v) => set('invoiceTypes', v)} maxLength={L.invoiceTypes} />
+        <TextField label="结算备注" id="sp-settle-note" value={value.settlementNote} onValue={(v) => set('settlementNote', v)} maxLength={L.settlementNote} fieldClassName="sm:col-span-2" />
       </fieldset>
     </>
   );

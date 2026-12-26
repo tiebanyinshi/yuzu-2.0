@@ -5,7 +5,7 @@
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import type { FrontdeskOpLookup } from '@shared/frontdesk';
-import { can } from '@shared/permissions';
+import { can, type Permission } from '@shared/permissions';
 import { hostsTechnicians, partyHostsItems, roomKindOf, type RoomCard } from '@shared/room-center';
 import { parseRoomKey } from '@shared/room-orders';
 import { guardAny } from '../auth/guard';
@@ -42,30 +42,22 @@ export async function assertRoomSessionSpace(deps: Deps, spaceId: number): Promi
   }
 }
 
-export function roomSessionGuard(deps: Deps): preHandlerAsyncHookHandler[] {
-  return [
-    guardAny('technician.dispatch', 'room.session'),
-    async (req) => {
-      if (can(req.actor, 'technician.dispatch') && can(req.actor, 'frontdesk.operate')) return;
-      if (!can(req.actor, 'room.session')) throw forbidden();
-      const { id } = parse(idParam, req.params);
-      await assertRoomSessionSpace(deps, id);
-    },
-  ];
-}
+/** 原来那几项权限都有的照旧放行；没有的要「房内项目操作」（room.session），而且只管技师房、休息床位、已开的轰趴房 */
+const sessionScoped =
+  (deps: Deps, full: Permission[], refusal?: string): preHandlerAsyncHookHandler =>
+  async (req) => {
+    if (full.every((p) => can(req.actor, p))) return;
+    if (!can(req.actor, 'room.session')) throw forbidden(refusal);
+    await assertRoomSessionSpace(deps, parse(idParam, req.params).id);
+  };
+
+export const roomSessionGuard = (deps: Deps): preHandlerAsyncHookHandler[] => [guardAny('technician.dispatch', 'room.session'), sessionScoped(deps, ['technician.dispatch', 'frontdesk.operate'])];
 
 /** 房态补单守卫：原「钟房派钟 + 前台挂账 + 补录纸质单」照旧；有「房内项目操作」（room.session）的按房间作用域放通 */
-export function roomBackfillGuard(deps: Deps): preHandlerAsyncHookHandler[] {
-  return [
-    guardAny('frontdesk.backfill', 'room.session'),
-    async (req) => {
-      if (can(req.actor, 'technician.dispatch') && can(req.actor, 'frontdesk.operate') && can(req.actor, 'frontdesk.backfill')) return;
-      if (!can(req.actor, 'room.session')) throw forbidden('补单要「房内项目操作」，或同时有「钟房派钟」「前台挂账」「补录纸质单」权限');
-      const { id } = parse(idParam, req.params);
-      await assertRoomSessionSpace(deps, id);
-    },
-  ];
-}
+export const roomBackfillGuard = (deps: Deps): preHandlerAsyncHookHandler[] => [
+  guardAny('frontdesk.backfill', 'room.session'),
+  sessionScoped(deps, ['technician.dispatch', 'frontdesk.operate', 'frontdesk.backfill'], '补单要「房内项目操作」，或同时有「钟房派钟」「前台挂账」「补录纸质单」权限'),
+];
 
 const params = idParam.extend({ sessionId: z.coerce.number().int().positive() });
 export function registerRoomSessionRoutes(app: FastifyInstance, deps: Deps, preHandler: preHandlerAsyncHookHandler[], board: (req: { actor: Actor }) => Promise<unknown>) {

@@ -11,6 +11,7 @@ import { formAttachmentIds, halfDayKey, type ApprovalField, type ApprovalForm, t
 import type { Tx } from '../../db';
 import type { Actor } from '../../lib/context';
 import { unprocessable } from '../../lib/errors';
+import { daysBetween } from '../../lib/dates';
 import { formatYuan } from '@shared/money';
 import { checkMakeup, checkOvertimeKind, leaveDays, onLeaveApproved, onMakeupApproved, onTripApproved, type LinkEnv } from './attendance-link';
 import { syncTechnicianLeave } from '../technician-staff-leave';
@@ -32,7 +33,6 @@ export interface ApprovalHooks {
 }
 
 const bad = (message: string) => unprocessable('FORM_INVALID', message);
-const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 
 /** 各模板的挂接点（按模板编码） */
 export const TEMPLATE_HOOKS: Record<string, ApprovalHooks> = {

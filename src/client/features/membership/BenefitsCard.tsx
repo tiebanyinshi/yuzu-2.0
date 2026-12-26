@@ -22,12 +22,13 @@ import {
 } from '@shared/benefits';
 import { GIFT_BENEFIT_CODE } from '@shared/trials';
 import type { MemberDetail } from '@shared/types';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending, type ErpPendingOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
@@ -46,7 +47,7 @@ export function BenefitsCard({ member }: { member: MemberDetail }) {
   const q = useQuery({ queryKey: benefitKeys.member(member.id), queryFn: () => api.get<MemberBenefits>(`/api/members/${member.id}/benefits`) });
   const [using, setUsing] = useState<MemberBenefitItem | null>(null);
   const [voiding, setVoiding] = useState<BenefitUseRow | null>(null);
-  const [voidBusy, setVoidBusy] = useState(false);
+  const { busy: voidBusy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没有作废', body: errorMessage(e) }));
   const [showUses, setShowUses] = useState(false);
   const toast = useToast();
   const ofMember = (op: ErpPendingOp) => op.url === useUrl(member.id);
@@ -65,17 +66,12 @@ export function BenefitsCard({ member }: { member: MemberDetail }) {
   const canVoid = (u: BenefitUseRow) => u.status === 'active' && (can('benefit.publish') || (u.staffId === session.staff.id && u.businessDate === session.today));
   const voidUse = async (reason: string) => {
     if (!voiding) return;
-    setVoidBusy(true);
-    try {
+    await submit(async () => {
       await api.post(`/api/benefit-uses/${voiding.id}/void`, { reason });
       toast({ tone: 'success', title: '已作废这次登记', body: `${voiding.benefitName} · ${voiding.quantity} 次` });
       setVoiding(null);
       await refresh();
-    } catch (e) {
-      toast({ tone: 'error', title: '没有作废', body: errorMessage(e) });
-    } finally {
-      setVoidBusy(false);
-    }
+    });
   };
   return (
     <Card className="p-5" data-testid="member-benefits">
@@ -278,8 +274,7 @@ function UseDialog({ item, member, onClose, onDone }: { item: MemberBenefitItem 
   const [plate, setPlate] = useState('');
   const [hours, setHours] = useState('');
   const [key, setKey] = useState(uuid);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit: send } = useSubmit();
   useResetOnOpen(!!item, () => {
     setQuantity('1');
     setNote('');
@@ -297,32 +292,25 @@ function UseDialog({ item, member, onClose, onDone }: { item: MemberBenefitItem 
   const parkingOk = !parking || (PLATE_RE.test(plateValue) && Number.isInteger(h) && h >= 1 && h <= parking.hours);
   const ok = Number.isInteger(n) && n >= 1 && n <= (left ?? MAX_BENEFIT_LIMIT) && parkingOk;
   const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await sendErpOp({
-        key,
-        type: 'benefit_use',
-        url: useUrl(member.id),
-        body: { clientKey: key, benefitId: item.benefitId, quantity: n, note: note.trim(), ...(parking ? { plate: plateValue, hours: h } : {}) },
-        summary: parking ? `${member.name}：${item.name} · ${plateValue} 免 ${h} 小时` : `${member.name}：${item.name} × ${n}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: '已登记使用', body: parking ? `${member.name}：${plateValue} 免 ${h} 小时` : `${member.name}：${item.name} × ${n}` });
-      onDone();
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '登记结果待确认', body: '已记在本机：请在「本月可享」上方查回、按原内容重新提交或作废，不要另起一笔。' });
-        onDone();
+    await send(
+      async () => {
+        await sendErpOp({
+          key,
+          type: 'benefit_use',
+          url: useUrl(member.id),
+          body: { clientKey: key, benefitId: item.benefitId, quantity: n, note: note.trim(), ...(parking ? { plate: plateValue, hours: h } : {}) },
+          summary: parking ? `${member.name}：${item.name} · ${plateValue} 免 ${h} 小时` : `${member.name}：${item.name} × ${n}`,
+          staffName: session.staff.displayName,
+        });
+        toast({ tone: 'success', title: '已登记使用', body: parking ? `${member.name}：${plateValue} 免 ${h} 小时` : `${member.name}：${item.name} × ${n}` });
         onClose();
-        return;
-      }
-      setError(errorMessage(e));
-      onDone();
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => {
+        toast({ tone: 'info', title: '登记结果待确认', body: '已记在本机：请在「本月可享」上方查回、按原内容重新提交或作废，不要另起一笔。' });
+        onClose();
+      },
+    );
+    onDone();
   };
   return (
     <Dialog
@@ -338,12 +326,9 @@ function UseDialog({ item, member, onClose, onDone }: { item: MemberBenefitItem 
       }
       footer={
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={() => void submit()} loading={busy} disabled={!ok} data-testid="benefit-use-submit">
+          <DialogActions onCancel={onClose} cancelDisabled={busy} onClick={() => void submit()} loading={busy} disabled={!ok} data-testid="benefit-use-submit">
             确认登记
-          </Button>
+          </DialogActions>
         </div>
       }
     >

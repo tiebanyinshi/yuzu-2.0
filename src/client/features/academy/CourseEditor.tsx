@@ -7,7 +7,6 @@ import { ArrowDown, ArrowUp, Bot, ExternalLink, FileUp, Pencil, Plus } from 'luc
 import {
   ACADEMY_CATEGORIES,
   ACADEMY_CATEGORY_LABELS,
-  ACADEMY_COVERS,
   ACADEMY_LESSON_KIND_LABELS,
   ACADEMY_LESSON_KINDS,
   ACADEMY_QUESTION_SOURCE_LABELS,
@@ -17,7 +16,6 @@ import {
   type AcademyAdminLesson,
   type AcademyAiGenerateResult,
   type AcademyCategory,
-  type AcademyCover,
   type AcademyLessonKind,
   type AcademyQuestion,
   type AcademyStatus,
@@ -27,16 +25,17 @@ import { academyQuestionProblems, ACADEMY_QUESTION_KIND_LABELS, ACADEMY_QUESTION
 import { ORG_DEPARTMENTS } from '@shared/positions';
 import type { TrainingFile, TrainingFolderList } from '@shared/training';
 import { api, ApiError, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { readTablePayload } from '../../lib/import-file';
 import { cn, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, SectionTitle, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
 import { ArticleView } from './ArticleView';
-import { academyKeys, COVER_CLASS, useAcademyOp } from './data';
-import { PendingLock, useOpPending, usePendingOp } from './parts';
+import { academyKeys, useAcademyOp } from './data';
+import { CoverPicker, PendingLock, useOpPending, usePendingOp } from './parts';
 
 export const adminKeys = {
   courses: ['academy', 'admin', 'courses'] as const,
@@ -66,7 +65,7 @@ export function CourseEditor({ id, onBack }: { id: number; onBack: () => void })
   const [lesson, setLesson] = useState<AcademyAdminLesson | 'new' | null>(null);
   const qc = useQueryClient();
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没调成', body: errorMessage(e) }));
   const refresh = () =>
     Promise.all([qc.invalidateQueries({ queryKey: adminKeys.course(id) }), qc.invalidateQueries({ queryKey: adminKeys.courses }), qc.invalidateQueries({ queryKey: academyKeys.all })]);
   if (course.isError && !course.data) return <LoadFailed title="这门课没有取回来" onRetry={() => void course.refetch()} />;
@@ -75,16 +74,11 @@ export function CourseEditor({ id, onBack }: { id: number; onBack: () => void })
   const reorder = async (from: number, to: number) => {
     const ids = lessons.map((l) => l.id);
     [ids[from], ids[to]] = [ids[to]!, ids[from]!];
-    setBusy(true);
-    try {
+    await submit(async () => {
       await sendAcademyOp({ key: reorderKey.current, method: 'POST', url: `/api/admin/academy/courses/${id}/reorder`, body: { lessonIds: ids }, summary: `调整「${c.title}」的课时顺序` });
       reorderKey.current = uuid();
       await refresh();
-    } catch (e) {
-      toast({ tone: 'error', title: '没调成', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <div className="space-y-5" data-testid="academy-course-editor">
@@ -148,23 +142,17 @@ function CourseForm({ data, onSaved }: { data: AcademyAdminCourse; onSaved: () =
   const sendAcademyOp = useAcademyOp();
   const c = data.course;
   const [f, setF] = useState({ title: c.title, summary: c.summary, category: c.category, departmentKey: c.departmentKey, deptOnly: c.deptOnly, cover: c.cover, sort: c.sort });
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没确认保存上', body: errorMessage(e) }));
   const key = useRef(uuid());
   const pendingOp = usePendingOp(key.current);
   const toast = useToast();
-  const send = async (op: Parameters<typeof sendAcademyOp>[0], done: string) => {
-    setBusy(true);
-    try {
+  const send = (op: Parameters<typeof sendAcademyOp>[0], done: string) =>
+    submit(async () => {
       await sendAcademyOp(op);
       key.current = uuid();
       toast({ tone: 'success', title: done });
       await onSaved();
-    } catch (e) {
-      toast({ tone: 'error', title: '没确认保存上', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const save = (status: AcademyStatus) =>
     send(
       { key: key.current, method: 'PUT', url: `/api/admin/academy/courses/${c.id}`, body: { ...f, status, version: c.version }, summary: `保存课程「${f.title}」` },
@@ -179,37 +167,16 @@ function CourseForm({ data, onSaved }: { data: AcademyAdminCourse; onSaved: () =
           </Field>
           <Field label="分类（知识中心的栏目）">
             <Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value as AcademyCategory })}>
-              {ACADEMY_CATEGORIES.map((k) => (
-                <option key={k} value={k}>
-                  {ACADEMY_CATEGORY_LABELS[k]}
-                </option>
-              ))}
+              <Options of={ACADEMY_CATEGORIES} label={(k) => ACADEMY_CATEGORY_LABELS[k]} />
             </Select>
           </Field>
           <Field label="属于哪个部门" hint="选了部门，还要勾「只给本部门看」才只给那个部门；不勾的话全员都看得到">
             <Select value={f.departmentKey ?? ''} onChange={(e) => setF({ ...f, departmentKey: e.target.value || null, deptOnly: e.target.value ? f.deptOnly : false })}>
               <option value="">全员通用</option>
-              {ORG_DEPARTMENTS.map((d) => (
-                <option key={d.key} value={d.key}>
-                  {d.name}
-                </option>
-              ))}
+              <Options of={ORG_DEPARTMENTS} value={(d) => d.key} label={(d) => d.name} />
             </Select>
           </Field>
-          <Field label="封面色">
-            <div className="flex gap-2">
-              {ACADEMY_COVERS.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  aria-label={k}
-                  aria-pressed={f.cover === k}
-                  onClick={() => setF({ ...f, cover: k as AcademyCover })}
-                  className={cn('tap relative size-8 rounded-full border-2', COVER_CLASS[k].solid, f.cover === k ? 'border-ink' : 'border-transparent')}
-                />
-              ))}
-            </div>
-          </Field>
+          <CoverPicker value={f.cover} onChange={(cover) => setF({ ...f, cover })} />
         </div>
         <Field label="简介">
           <Textarea rows={2} maxLength={300} value={f.summary} onChange={(e) => setF({ ...f, summary: e.target.value })} />
@@ -435,11 +402,7 @@ function LessonDialog({ courseId, lesson, onClose, onSaved }: { courseId: number
                 <option value="">选一份文件</option>
                 {files.data?.map((g) => (
                   <optgroup key={g.folder.id} label={g.folder.name}>
-                    {g.files.map((x) => (
-                      <option key={x.id} value={x.id}>
-                        {x.title}
-                      </option>
-                    ))}
+                    <Options of={g.files} label={(x) => x.title} />
                   </optgroup>
                 ))}
               </Select>
@@ -478,7 +441,7 @@ const blankQuestion = (): Omit<AcademyQuestion, 'id' | 'courseId' | 'packKey' | 
 function QuestionDialog({ courseId, question, onClose, onSaved }: { courseId: number; question: AcademyQuestion | null; onClose: () => void; onSaved: () => Promise<unknown> }) {
   const sendAcademyOp = useAcademyOp();
   const [q, setQ] = useState(question ? { ...question } : blankQuestion());
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没保存上', body: errorMessage(e) }));
   const key = useRef(uuid());
   const pending = useOpPending(key.current);
   const toast = useToast();
@@ -498,7 +461,6 @@ function QuestionDialog({ courseId, question, onClose, onSaved }: { courseId: nu
       answer: kind === 'multi' ? q.answer : q.answer.slice(0, 1),
     });
   const save = async () => {
-    setBusy(true);
     const body = {
       kind: draft.kind,
       skill: draft.skill,
@@ -510,7 +472,7 @@ function QuestionDialog({ courseId, question, onClose, onSaved }: { courseId: nu
       explanation: draft.explanation,
       status: draft.status,
     };
-    try {
+    await submit(async () => {
       if (question)
         await sendAcademyOp({
           key: key.current,
@@ -529,11 +491,7 @@ function QuestionDialog({ courseId, question, onClose, onSaved }: { courseId: nu
         });
       await onSaved();
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: '没保存上', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog

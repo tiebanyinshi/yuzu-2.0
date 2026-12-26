@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { rateText, usageRate, type CouponUsage } from '../src/shared/coupon-usage';
-import { evaluateCoupon, type CouponTemplate } from '../src/shared/coupons';
+import { evaluateCoupon } from '../src/shared/coupons';
 import type { MarketingCost } from '../src/shared/marketing-cost';
 import { birthdayDueYear } from '../src/shared/membership';
 import { permissionsOf } from '../src/shared/permissions';
@@ -21,6 +21,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { consume, recharge } from '../src/server/modules/wallet';
 import type { Actor } from '../src/server/lib/context';
 import { api, consumeBody, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, addItem, addCouponTemplate, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let am: string;
@@ -32,11 +33,7 @@ let tagNo = 0;
 const item: Record<string, number> = {};
 
 const yuan = (n: number) => Math.round(n * 100);
-const template = async (body: Record<string, unknown>) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/coupons/templates', { clientKey: randomUUID(), validity: 'days', validDays: 30, ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as CouponTemplate;
-};
+const template = (body: Record<string, unknown>) => addCouponTemplate(ctx, body);
 const issue = async (memberId: number, templateId: number, quantity = 1) => {
   const r = await api(ctx.app, am, 'POST', `/api/members/${memberId}/coupons`, { clientKey: randomUUID(), templateId, quantity, reason: '整改验收' });
   expect(r.status, JSON.stringify(r.body)).toBe(201);
@@ -45,24 +42,20 @@ const memberCoupons = async (memberId: number) =>
   ((await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/coupons`)).body as { coupons: { code: string; templateId: number; state: string }[] }).coupons;
 /** 接待一位客人（可带会员）、挂项目，返回来访 id */
 const enter = async (lines: { itemId: number; quantity: number; price: number }[], memberId?: number) => {
-  tagNo += 1;
-  const code = `W${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male', ...(memberId ? { memberId } : {}) }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
-  const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, {
-    clientKey: randomUUID(),
-    lines: lines.map(({ itemId, quantity }) => ({ itemId, quantity })),
-    expectedTotal: lines.reduce((s, l) => s + l.price * l.quantity, 0),
-  });
-  expect(p.status, JSON.stringify(p.body)).toBe(200);
+  const { id } = await checkinTag(ctx, seqTag('W', ++tagNo), memberId ? { memberId } : {});
+  await chargeVisit(
+    ctx,
+    id,
+    lines.map(({ itemId, quantity }) => ({ itemId, quantity })),
+    lines.reduce((s, l) => s + l.price * l.quantity, 0),
+  );
   return id;
 };
-const preview = async (visitId: number) =>
-  (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as {
+const preview = (visitId: number) =>
+  checkoutPreview<{
     totalAmount: number;
     storeCoupons: { code: string; usable: boolean; amount: number; reason: string | null; templateName: string }[];
-  };
+  }>(ctx, [visitId]);
 /** 用一张券结账（其余现金），返回结账单 id */
 const payWithCoupon = async (visitId: number, code: string, amount: number) => {
   const pre = await preview(visitId);
@@ -95,9 +88,7 @@ beforeAll(async () => {
     ['整改果盘', '整改水吧', 3800],
     ['整改门票', '整改洗浴', 9900],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   // 赠送比例都设 0：这里只看本金、券与比例
   const mr = (await api(ctx.app, ctx.owner, 'GET', '/api/membership/rules')).body;

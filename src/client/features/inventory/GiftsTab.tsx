@@ -17,6 +17,8 @@ import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { useMaterials, useSuppliers } from './queries';
+import { DialogActions, RowOptions, codeAndName, TextField } from './formParts';
+import { useRun } from './useRun';
 
 const giftsKey = (from: string, to: string) => ['inv', 'gifts', from, to] as const;
 
@@ -30,23 +32,18 @@ export function GiftsTab() {
   const gifts = useQuery({ queryKey: giftsKey(from, to), queryFn: () => api.get<GiftReceipt[]>(`/api/inventory/gifts?from=${from}&to=${to}`), enabled: !!from && !!to });
   const [creating, setCreating] = useState(false);
   const [voiding, setVoiding] = useState<GiftReceipt | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { run, busy } = useRun({ toastErrors: true });
   const canWrite = can('inventory.operate') || can('purchase.manage');
   const refresh = () => qc.invalidateQueries({ queryKey: ['inv', 'gifts'] });
 
   const doVoid = async (reason: string) => {
     if (!voiding) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       await api.post(`/api/inventory/gifts/${voiding.id}/void`, { reason });
       toast({ tone: 'success', title: '已作废', body: voiding.docNo });
       setVoiding(null);
       await refresh();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const rows = gifts.data ?? [];
@@ -192,53 +189,26 @@ function GiftDialog({ open, onClose, onDone }: { open: boolean; onClose: () => v
       open={open}
       onClose={onClose}
       title="登记赠品"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} onClick={() => void save()} data-testid="gift-save">
-            登记
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} cancelVariant="secondary" keepCancel busy={busy} onConfirm={save} testId="gift-save" confirmLabel="登记" />}
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="从物料里选（选填）" htmlFor="g-mat" className="sm:col-span-2">
           <Select id="g-mat" value={form.materialId} onChange={(e) => pickMaterial(e.target.value)} data-testid="gift-material">
             <option value="">不是物料档案里的东西</option>
-            {materials.data?.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.code} · {m.name}
-              </option>
-            ))}
+            <RowOptions rows={materials.data} text={codeAndName} />
           </Select>
         </Field>
-        <Field label="赠品名称" htmlFor="g-name">
-          <Input id="g-name" value={form.name} maxLength={40} onChange={(e) => set({ name: e.target.value })} data-testid="gift-name" />
-        </Field>
-        <Field label="收到日期" htmlFor="g-date">
-          <Input id="g-date" type="date" value={form.receivedOn} max={session.calendarToday} onChange={(e) => set({ receivedOn: e.target.value })} />
-        </Field>
-        <Field label="数量" htmlFor="g-qty">
-          <Input id="g-qty" inputMode="decimal" value={form.qty} onChange={(e) => set({ qty: e.target.value })} data-testid="gift-qty" />
-        </Field>
-        <Field label="单位" htmlFor="g-unit">
-          <Input id="g-unit" value={form.unit} maxLength={8} onChange={(e) => set({ unit: e.target.value })} data-testid="gift-unit" />
-        </Field>
+        <TextField label="赠品名称" id="g-name" value={form.name} onValue={(v) => set({ name: v })} maxLength={40} data-testid="gift-name" />
+        <TextField label="收到日期" id="g-date" type="date" value={form.receivedOn} onValue={(v) => set({ receivedOn: v })} max={session.calendarToday} />
+        <TextField label="数量" id="g-qty" inputMode="decimal" value={form.qty} onValue={(v) => set({ qty: v })} data-testid="gift-qty" />
+        <TextField label="单位" id="g-unit" value={form.unit} onValue={(v) => set({ unit: v })} maxLength={8} data-testid="gift-unit" />
         <Field label="供应商（选填）" htmlFor="g-sup" className="sm:col-span-2">
           <Select id="g-sup" value={form.supplierId} onChange={(e) => set({ supplierId: e.target.value })}>
             <option value="">不填</option>
-            {suppliers.data?.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.code} · {s.name}
-              </option>
-            ))}
+            <RowOptions rows={suppliers.data} text={codeAndName} />
           </Select>
         </Field>
-        <Field label="备注" htmlFor="g-note" className="sm:col-span-2">
-          <Input id="g-note" value={form.note} maxLength={200} onChange={(e) => set({ note: e.target.value })} placeholder="例如：满 20 箱送 2 箱" />
-        </Field>
+        <TextField label="备注" id="g-note" value={form.note} onValue={(v) => set({ note: v })} maxLength={200} placeholder="例如：满 20 箱送 2 箱" fieldClassName="sm:col-span-2" />
         {error && <Notice tone="error" title={error} className="sm:col-span-2" />}
       </div>
     </Dialog>

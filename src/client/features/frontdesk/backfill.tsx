@@ -15,7 +15,7 @@ import { api } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
 import { parseStoreWall, storeWallValue } from '../../lib/storeTime';
 import { displayTimeZone, formatDateTime } from '../../lib/utils';
-import { Button, Input, Notice, Select } from '../../components/ui';
+import { Button, Input, Notice, Options, Select } from '../../components/ui';
 
 interface BackfillState {
   active: boolean;
@@ -77,7 +77,6 @@ export function BackfillBar() {
   const { state, setState, problem } = useBackfill();
   if (!state.active) return null;
   if (state.mode === 'supplement') return <SupplementBar />;
-  const now = new Date(serverNowMs());
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border-2 border-ember bg-ember-soft px-3.5 py-2.5" data-testid="backfill-bar">
       {/* 橙色整条常显（CX44）：开着时每一笔都按纸质单的时间入账，一眼看得出还开着 */}
@@ -98,20 +97,7 @@ export function BackfillBar() {
           data-testid="backfill-slip"
         />
       </label>
-      <label className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
-        实际时间
-        <Input
-          type="datetime-local"
-          value={state.at}
-          onChange={(e) => setState({ ...state, at: e.target.value })}
-          min={localValue(new Date(now.getTime() - BACKFILL_WINDOW_HOURS * 3_600_000))}
-          max={localValue(now)}
-          fullWidth={false}
-          className="h-9 w-[210px]"
-          aria-label="实际时间"
-          data-testid="backfill-at"
-        />
-      </label>
+      <ActualTime testId="backfill-at" />
       <Button size="sm" variant="ghost" icon={<X className="size-4" />} onClick={() => setState(INACTIVE.state)} data-testid="backfill-exit">
         退出补录
       </Button>
@@ -122,30 +108,38 @@ export function BackfillBar() {
   );
 }
 
+/** 补录条、补单条上的「实际时间」：只能选补录期限以内、不晚于现在的 */
+function ActualTime({ testId }: { testId: string }) {
+  const { state, setState } = useBackfill();
+  const now = new Date(serverNowMs());
+  return (
+    <label className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
+      实际时间
+      <Input
+        type="datetime-local"
+        value={state.at}
+        onChange={(e) => setState({ ...state, at: e.target.value })}
+        min={localValue(new Date(now.getTime() - BACKFILL_WINDOW_HOURS * 3_600_000))}
+        max={localValue(now)}
+        fullWidth={false}
+        className="h-9 w-[210px]"
+        aria-label="实际时间"
+        data-testid={testId}
+      />
+    </label>
+  );
+}
+
 /** 补单条（8.2.3）：实际时间、出单员、单号（选填）、退出补单 */
 function SupplementBar() {
   const { state, setState, problem } = useBackfill();
   const issuers = useQuery({ queryKey: ['frontdesk', 'supplement-issuers'], queryFn: () => api.get<SupplementIssuer[]>('/api/frontdesk/supplement/issuers'), staleTime: 60_000 });
-  const now = new Date(serverNowMs());
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border-2 border-ember bg-ember-soft px-3.5 py-2.5" data-testid="supplement-bar">
       <span className="flex items-center gap-1.5 text-[14px] font-bold text-ember-deep">
         <NotebookPen className="size-4" /> 正在补单{state.at ? ` · ${state.at.slice(11, 16)}` : ''}
       </span>
-      <label className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
-        实际时间
-        <Input
-          type="datetime-local"
-          value={state.at}
-          onChange={(e) => setState({ ...state, at: e.target.value })}
-          min={localValue(new Date(now.getTime() - BACKFILL_WINDOW_HOURS * 3_600_000))}
-          max={localValue(now)}
-          fullWidth={false}
-          className="h-9 w-[210px]"
-          aria-label="实际时间"
-          data-testid="supplement-at"
-        />
-      </label>
+      <ActualTime testId="supplement-at" />
       <label className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
         出单员
         <Select
@@ -157,11 +151,7 @@ function SupplementBar() {
           data-testid="supplement-issuer"
         >
           <option value="">{issuers.isPending ? '读取中…' : '请选择'}</option>
-          {(issuers.data ?? []).map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
+          <Options of={issuers.data} />
         </Select>
       </label>
       <label className="flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">

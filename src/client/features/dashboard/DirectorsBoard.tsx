@@ -8,7 +8,7 @@ import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
-import { Button, Card, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Button, Card, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { Kpi } from './charts';
 
 const periods: [BoardRange, string][] = [
@@ -308,11 +308,7 @@ function Customers({ months }: { months: BoardMonth[] }) {
         <h3 className="font-bold">月度客群</h3>
         {m && (
           <Select aria-label="客群月份" fullWidth={false} value={m.month} onChange={(e) => choose(e.target.value)}>
-            {months.map((t) => (
-              <option key={t.month} value={t.month}>
-                {t.month}
-              </option>
-            ))}
+            <Options of={months} value={(t) => t.month} label={(t) => t.month} />
           </Select>
         )}
       </div>

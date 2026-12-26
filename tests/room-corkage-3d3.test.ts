@@ -9,15 +9,15 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import { checkoutServiceFee } from '../src/shared/frontdesk-billing';
-import type { RoomCategoriesAdmin, RoomCenterBoard, RoomHistory } from '../src/shared/room-center';
+import type { RoomCategoriesAdmin, RoomHistory } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { RoomFeePlan } from '../src/shared/room-fees';
-import type { SpaceLedger } from '../src/shared/spaces';
 import type { ServiceItem } from '../src/shared/types';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, frontdeskChecksOk, addTechnician, chargeVisit } from './desk-kit';
+import { roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -26,7 +26,7 @@ let baijiu = 0;
 let hongjiu = 0;
 let catId = 0;
 let tech = 0;
-const spaceId: Record<string, number> = {};
+const { spaceId, room } = roomKit(() => ctx);
 let tagNo = 0;
 
 const SPACES_CSV = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', 'L2,H,H203,足浴,4,合成足浴房,,合成 H203,'].join('\r\n');
@@ -50,29 +50,15 @@ const items = async () => ((await api(ctx.app, ctx.owner, 'GET', '/api/catalog?a
 const itemOf = async (id: number) => (await items()).find((i) => i.id === id)!;
 const saveItem = (id: number, patch: Record<string, unknown>, cookie = ctx.owner) =>
   api(ctx.app, cookie, 'PUT', `/api/items/${id}`, { name: '开瓶费·白酒', category: '开瓶费', price: 80000, ...patch });
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `H${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, tagCode };
-};
+const enter = () => checkinTag(ctx, seqTag('H', ++tagNo));
 const charge = async (visitId: number, itemId: number, expectedTotal: number, quantity = 1) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity }], expectedTotal });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId, quantity }], expectedTotal);
 };
-const preview = async (ids: number[]) => {
-  const r = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as CheckoutPreview;
-};
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 const baseOf = async (visitId: number) => (await preview([visitId])).serviceFee!.visits.find((v) => v.visitId === visitId)!.base;
-const room = async (code: string) => ((await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard).rooms.find((r) => r.code === code)!;
 const goods = (code: string, body: Record<string, unknown>) => api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId[code]}/goods`, body);
 const errOf = (r: { body: unknown }) => (r.body as { error?: { code?: string; message?: string } }).error;
-const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 let planVersion: number | undefined;
 const plan = async (patch: Partial<RoomFeePlan>) => {
   const r = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${catId}/fee-plan`, { ...PARTY, ...patch, version: planVersion });
@@ -83,9 +69,7 @@ const plan = async (patch: Partial<RoomFeePlan>) => {
 beforeAll(async () => {
   ctx = await setup();
   await pinBusinessDayAwayFromNow(ctx);
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'H', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
   const add = async (body: Record<string, unknown>) => {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', body);
@@ -96,8 +80,7 @@ beforeAll(async () => {
   scrub = (await add({ name: '搓澡', category: '洗浴', price: 6800 })).id;
   baijiu = (await add({ name: '开瓶费·白酒', category: '开瓶费', price: 80000, noServiceFee: true })).id;
   hongjiu = (await add({ name: '开瓶费·红酒', category: '开瓶费', price: 30000, noServiceFee: true })).id;
-  const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '01', name: '技师01', gender: 'female', grade: 'professional' });
-  tech = t.body.technicians.find((x: { techNo: string }) => x.techNo === '01').id;
+  tech = await addTechnician(ctx, { techNo: '01', name: '技师01', gender: 'female', grade: 'professional' });
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech}/state`, { action: 'sign_in' })).status).toBe(200);
   const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as RoomCenterRules;

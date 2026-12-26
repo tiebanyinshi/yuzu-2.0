@@ -8,15 +8,16 @@
 import { useState } from 'react';
 import { Undo2 } from 'lucide-react';
 import type { CheckoutPreview } from '@shared/checkout';
-import type { FrontdeskOpLookup, VisitDetail, VisitHistoryEvent } from '@shared/frontdesk';
+import type { VisitDetail, VisitHistoryEvent } from '@shared/frontdesk';
 import { sortedVisitIds, type DiscountGrantRequest } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
-import { useFrontdeskOp } from '../frontdesk/pending';
 import { TRAIL_LABELS, type Ask, type StagedReduce } from './cashierDeskModel';
+import { askWhy } from './cashierDeskReason';
+import { useVisitOp } from './visitOps';
 
 /**
  * 收银台上要记的一条整单调整：rateBp = 整单打折收原价的万分之几（九折 9000），减免、抹零为空；
@@ -42,9 +43,8 @@ export function useBillAdjust(o: {
   const visitId = o.v?.id ?? null;
   const tagCodes = (o.p?.visits ?? []).map((x) => x.tagCode);
   const refresh = () => o.refreshTeam(o.visitIds);
-  const pick = (found: Extract<FrontdeskOpLookup, { found: true }>) => ('visit' in found ? found.visit : null);
-  const addOp = useFrontdeskOp<VisitDetail>({ type: 'bill_adjustment', visitId, staffName, pick });
-  const revokeOp = useFrontdeskOp<VisitDetail>({ type: 'bill_adjustment_revoke', visitId, staffName, pick });
+  const addOp = useVisitOp('bill_adjustment', visitId, staffName);
+  const revokeOp = useVisitOp('bill_adjustment_revoke', visitId, staffName);
   const [draft, setDraft] = useState<(ReduceDraft & { base: number; visitIds: number[]; tagCodes: string[] }) | null>(null);
 
   /** 记一条：先出授权框，授权好了再提交 */
@@ -70,20 +70,8 @@ export function useBillAdjust(o: {
 
   /** 撤销一条（要写原因） */
   const revoke = async (id: number, what: string) => {
-    const reason =
-      (
-        await o.askFor({
-          title: '撤销整单调整',
-          prompt: `撤销「${what}」，为什么？（会记进操作记录）`,
-          placeholder: '撤销原因',
-          options: [
-            { label: '客人不要了', value: '客人不要了' },
-            { label: '记错了', value: '记错了' },
-          ],
-        })
-      )?.trim() ?? '';
+    const reason = await askWhy(o.askFor, toast, { title: '撤销整单调整', prompt: `撤销「${what}」，为什么？（会记进操作记录）`, placeholder: '撤销原因', picks: ['客人不要了', '记错了'] });
     if (!reason) return;
-    if (reason.length < 2) return toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
     const done = await revokeOp.submit((key) => ({
       url: `/api/frontdesk/bill-adjustments/${id}/revoke`,
       body: { clientKey: key, reason: reason.slice(0, 60) },

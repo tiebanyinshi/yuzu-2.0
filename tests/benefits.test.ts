@@ -12,13 +12,14 @@ import { BENEFIT_CATALOG, benefitEligible, benefitQuantity, periodEnd, TICKET_EX
 import { businessDateOf, zonedTime } from '../src/shared/business-date';
 import type { CouponTemplate, MemberCoupons } from '../src/shared/coupons';
 import { shiftDate } from '../src/shared/labels';
-import { rechargeOutcome, tierTargets, type MemberGradeInfo, type MembershipRules } from '../src/shared/membership';
+import { tierTargets } from '../src/shared/membership';
 import { benefitChecks, memberBenefits, registerBenefitUse, runBenefitsDaily } from '../src/server/modules/benefits';
 import { issueBirthdayCoupons } from '../src/server/modules/coupons';
 import { membershipChecks, runMembershipDaily } from '../src/server/modules/membership';
 import { createStaff } from '../src/server/modules/staff';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, consumeBody, login, PASSWORD, setup, type TestContext } from './helpers';
+import { benefitKit } from './benefit-kit';
 
 let ctx: TestContext;
 let manager: string;
@@ -30,7 +31,7 @@ const noonOf = (date: string) => zonedTime(date, 12, 0, ctx.config.timezone);
 const nextMonthFirst = (date: string) => shiftDate(periodEnd('month', date), 1);
 
 const catalog = async (cookie = ctx.owner) => (await api(ctx.app, cookie, 'GET', '/api/benefits')).body as BenefitCatalog;
-const byCode = async (code: string) => (await catalog()).items.find((b) => b.code === code)!;
+const { byCode, rules, gradeOf, recharge } = benefitKit(() => ctx);
 const edit = async (code: string, patch: Partial<Benefit>, cookie = ctx.owner) => {
   const b = await byCode(code);
   const { id, version, name, category, startGrade, startTier, period, quantity, tierQuantities, templateId, events, festivalDates, content, conditions } = b;
@@ -66,23 +67,6 @@ const template = async (name: string) => {
   const r = await api(ctx.app, ctx.owner, 'POST', '/api/coupons/templates', { clientKey: randomUUID(), name, kind: 'cash', faceValue: 5000, validity: 'days', validDays: 30 });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as CouponTemplate;
-};
-const rules = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/membership/rules')).body as MembershipRules;
-const gradeOf = async (memberId: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/grade`)).body as MemberGradeInfo;
-const recharge = async (memberId: number, paid: number) => {
-  const info = await gradeOf(memberId);
-  const bonus = rechargeOutcome(await rules(), info.state.grade, info.rollingRechargeCents, paid).bonusCents;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/recharges', {
-    idempotencyKey: randomUUID(),
-    memberId,
-    planId: null,
-    paidAmount: paid,
-    bonusAmount: bonus,
-    paymentMethod: 'wechat',
-    paymentConfirmed: true,
-    bonusMode: 'auto',
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
 };
 const spend = async (memberId: number, amount: number) => {
   const r = await api(ctx.app, ctx.owner, 'POST', '/api/consumptions', consumeBody(memberId, amount));

@@ -12,6 +12,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { Badge, Button, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
+import { flipped } from './listOps';
 
 const URL = '/api/admin/service-fee-exempt';
 const QUERY_KEY = ['service-fee-exempt'] as const;
@@ -133,13 +134,7 @@ function PickDialog({ items, onClose, onAdd }: { items: FeeExemptItem[]; onClose
   const shown = matched.slice(0, MAX_SHOWN);
   const tooMany = picked.size > MAX_FEE_EXEMPT_BATCH;
 
-  const toggle = (id: number) =>
-    setPicked((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggle = (id: number) => setPicked((cur) => flipped(cur, id));
 
   const submit = async () => {
     setBusy(true);

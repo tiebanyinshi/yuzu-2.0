@@ -10,6 +10,7 @@ import { arriveSession } from './clockroom-arrive';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { idParam, parse } from '../lib/validate';
+import { sharedRead } from '../lib/shared-read';
 import { businessDate, hashRequest, loadBills, runIdempotent } from './frontdesk';
 import { setAnnouncer } from './clock-calls';
 import { callTechnician } from './clockroom-call';
@@ -22,39 +23,10 @@ import { changeSessionItem } from './clockroom-change';
 import { extensionLine } from './clockroom-extend';
 import { setLeaveDays } from './technician-leave-return';
 import { settleQuietly } from './room-waits';
-import { assertPoolDispatch, assertPoolSession, poolClockBoard, poolOnly } from './pool';
+import { assertPoolDispatch, assertPoolSession, poolClockBoard, poolOnly, arrangeClockBoard } from './pool';
 import { AssignInput, assignLine, changeState, clockroomBoard, clockSpaces, DispatchInput, ExtendInput, finishSession, startSession, voidSession } from './clockroom';
 import { assertDispatchRooms, setSessionSpace } from './clockroom-rooms';
 import { transferSession } from './clockroom-transfer';
-
-/**
- * 只为「项目安排」出单来看钟房的（康美部，店主 2026-12-15「只开项目安排」）：只留排技师要的——技师名册、状态与排位、技师与钟房的规则；
- * 钟单（客人手牌、房间、项目、金额）、待派、叫号、今天的钟数都不给，技师的备注、停牌与暂离的原因也不给；
- * 技师板块第 1 批加的也不给：候排的客人（手牌、房间、项目）、各工种缺技师、每人今天的轮次、上牌时刻与在牌上的分钟数（泡池同，pool.ts）
- */
-export function arrangeClockBoard(b: ClockroomBoard): ClockroomBoard {
-  return {
-    ...b,
-    technicians: b.technicians.map((t) => ({
-      ...t,
-      note: '',
-      suspendedReason: t.suspendedReason === null ? null : '',
-      away: t.away ? { ...t.away, reason: '' } : null,
-      rounds: undefined,
-      signedInAt: undefined,
-      onBoardMinutes: undefined,
-    })),
-    sessions: [],
-    awaiting: undefined,
-    shortage: undefined,
-    startOverdueAlerts: undefined,
-    earlyFinishAlerts: undefined,
-    pending: [],
-    today: { clocks: 0, designated: 0, rotation: 0, call: 0 },
-    calls: [],
-    announcer: null,
-  };
-}
 
 export function registerClockroomRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
@@ -65,7 +37,7 @@ export function registerClockroomRoutes(app: FastifyInstance, deps: Deps) {
   // 「项目安排」（店主 2026-12-15）要挑技师：只有这一项的（康美部）给精简的（arrangeClockBoard）；
   // 「泡池」（店主 2026-12-16，男宾部、女宾部）：另给泡池的钟（poolClockBoard），好在泡池页上钟、下钟
   app.get('/api/clockroom', { preHandler: guardAny('technician.dispatch', 'technician.announce', 'room.arrange', 'room.session', 'technician.pool') }, async (req) => {
-    const b = await clockroomBoard(sql, deps);
+    const b = await sharedRead(sql, 'clockroom', () => clockroomBoard(sql, deps));
     if (can(req.actor, 'technician.dispatch') || can(req.actor, 'technician.announce')) return b;
     return can(req.actor, 'technician.pool') ? poolClockBoard(sql, b) : arrangeClockBoard(b);
   });

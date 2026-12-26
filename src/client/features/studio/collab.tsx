@@ -8,11 +8,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { applyCopy, collectCopy, copyFromCsv, copyToCsv, type StudioCommentView, type StudioDoc, type StudioPresence, type StudioSurface } from '@shared/studio';
 import { api, errorMessage } from '../../lib/api';
+import { useKeyedSubmit } from '../../lib/useSubmit';
 import { readImportFile } from '../../lib/import-file';
 import { storeToday } from '../../lib/storeTime';
 import { cn, downloadBlob, formatDateTime, uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Textarea } from '../../components/ui';
@@ -116,11 +117,10 @@ export function CopyDialog({ doc, onChange, onClose }: { doc: StudioDoc; onChang
 
 export function PackDialog({ surface, flush, onImported, onClose }: { surface: StudioSurface; flush: () => Promise<boolean>; onImported: (doc: StudioDoc) => void; onClose: () => void }) {
   const toast = useToast();
-  const [busy, setBusy] = useState<'export' | 'import' | null>(null);
+  const { busy, submit } = useKeyedSubmit<'export' | 'import'>((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const fileRef = useRef<HTMLInputElement>(null);
-  const exportPack = async () => {
-    setBusy('export');
-    try {
+  const exportPack = () =>
+    submit('export', async () => {
       // 导出的是存好的草稿：先把没存的存上
       if (!(await flush())) {
         toast({ tone: 'error', title: '草稿没存上，先处理顶上的提示再导出' });
@@ -129,15 +129,9 @@ export function PackDialog({ surface, flush, onImported, onClose }: { surface: S
       const res = await fetch(`/api/studio/${surface}/pack`, { credentials: 'same-origin' });
       if (!res.ok) throw new Error(`导出没成功（${res.status}）`);
       download(await res.text(), `设计包-${surface}-${storeToday()}.json`, 'application/json');
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
-  const importPack = async (file: File) => {
-    setBusy('import');
-    try {
+    });
+  const importPack = (file: File) =>
+    submit('import', async () => {
       const text = await file.text();
       let body: unknown;
       try {
@@ -149,12 +143,7 @@ export function PackDialog({ surface, flush, onImported, onClose }: { surface: S
       onImported(r.doc);
       const pics = r.assets ? `；${r.assets} 张图${r.added ? `里新存了 ${r.added} 张（其余本来就有）` : '这里本来就有'}` : '';
       toast({ tone: 'success', title: '设计包导进来了', body: `版面换成了设计包里的（可以撤销）${pics}。看一眼再发布。` });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
   return (
     <Dialog open title="设计包" description="把这份版面连同用到的图存成一个文件，在别的地方（比如从演示库到正式服）导进来接着改、发布" onClose={onClose}>
       <div className="space-y-4" data-testid="studio-pack">
@@ -436,20 +425,14 @@ export function CommentsPanel({
           </div>
           <Textarea rows={3} autoFocus maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} placeholder="想说什么：哪里要改、为什么" data-testid="studio-comment-text" />
           <div className="flex justify-end gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
+            <DialogActions
+              onCancel={() => {
                 setText('');
                 draftKey.current = uuid();
                 onDraftDone();
               }}
-            >
-              不写了
-            </Button>
-            <Button
+              cancelText="不写了"
               size="sm"
-              variant="primary"
               loading={busy}
               disabled={!text.trim()}
               onClick={() =>
@@ -463,7 +446,7 @@ export function CommentsPanel({
               data-testid="studio-comment-send"
             >
               留言
-            </Button>
+            </DialogActions>
           </div>
         </div>
       )}

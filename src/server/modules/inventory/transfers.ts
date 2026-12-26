@@ -17,13 +17,15 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { replyOnce } from '../../lib/replies';
 import { allowedStores } from '../stores';
 import { applyMove, lockDeptWarehouse, lockMaterials, warehouseInfo, type LockedMaterial } from './common';
+import { settleHolds } from './holds';
+import { CENTRAL_WAREHOUSE_ID } from '@shared/inventory';
 
 const LineInput = z.object({ materialId: z.number().int().positive(), qtyMilli: z.number().int().positive().max(1_000_000_000) });
 const CreateInput = z.object({
@@ -67,24 +69,12 @@ async function readTransfers(db: Db, where: { id?: number; status?: string }): P
   for (const id of new Set(rows.flatMap((r) => [Number(r.fromWarehouseId), Number(r.toWarehouseId)]))) names.set(id, (await warehouseInfo(db, id))?.name ?? `仓库 ${id}`);
   return rows.map((r) => ({
     ...r,
-    id: Number(r.id),
-    fromWarehouseId: Number(r.fromWarehouseId),
-    toWarehouseId: Number(r.toWarehouseId),
     fromName: names.get(Number(r.fromWarehouseId))!,
     toName: names.get(Number(r.toWarehouseId))!,
-    outDocId: Number(r.outDocId),
-    inDocId: r.inDocId === null ? null : Number(r.inDocId),
     sentAt: new Date(r.sentAt).toISOString(),
     receivedAt: r.receivedAt ? new Date(r.receivedAt).toISOString() : null,
     cancelledAt: r.cancelledAt ? new Date(r.cancelledAt).toISOString() : null,
-    lines: lines
-      .filter((l) => Number(l.transferId) === Number(r.id))
-      .map(({ transferId: _t, ...l }) => ({
-        ...l,
-        materialId: Number(l.materialId),
-        qtyMilli: Number(l.qtyMilli),
-        receivedMilli: l.receivedMilli === null ? null : Number(l.receivedMilli),
-      })),
+    lines: lines.filter((l) => Number(l.transferId) === Number(r.id)).map(({ transferId: _t, ...l }) => l),
   }));
 }
 
@@ -97,7 +87,16 @@ export async function getTransfer(db: Db, id: number): Promise<StockTransfer> {
 export const listTransfers = (db: Db, status?: string) => readTransfers(db, { status });
 
 /** 一张已生效的调出 / 调入单据（一建就生效，不走审批），每行按调拨的数量记流水 */
-async function postDoc(tx: Tx, kind: 'transfer_out' | 'transfer_in', warehouseId: number, date: string, note: string, lines: { m: LockedMaterial; qtyMilli: number }[], actor: Actor): Promise<number> {
+async function postDoc(
+  tx: Tx,
+  kind: 'transfer_out' | 'transfer_in',
+  warehouseId: number,
+  date: string,
+  note: string,
+  lines: { materialId: number; qtyMilli: number }[],
+  mats: Map<number, LockedMaterial>,
+  actor: Actor,
+): Promise<number> {
   const docNo = await nextDocNo(tx, `inv_${kind}`, kind === 'transfer_out' ? 'DC' : 'DR', date);
   const [doc] = await tx<{ id: number }[]>`
     INSERT INTO inv_docs (doc_no, doc_type, status, doc_date, warehouse_id, note, created_by, confirmed_by, confirmed_at)
@@ -108,11 +107,12 @@ async function postDoc(tx: Tx, kind: 'transfer_out' | 'transfer_in', warehouseId
   for (const l of lines) {
     if (l.qtyMilli <= 0) continue;
     no += 1;
+    const m = mats.get(l.materialId)!;
     const [line] = await tx<{ id: number }[]>`
       INSERT INTO inv_doc_lines (doc_id, line_no, material_id, qty_milli, inventory_unit, purchase_unit, factor_milli)
-      VALUES (${doc!.id}, ${no}, ${l.m.id}, ${l.qtyMilli}, ${l.m.inventoryUnit}, ${l.m.inventoryUnit}, 1000)
+      VALUES (${doc!.id}, ${no}, ${m.id}, ${l.qtyMilli}, ${m.inventoryUnit}, ${m.inventoryUnit}, 1000)
       RETURNING id`;
-    await applyMove(tx, l.m, kind === 'transfer_out' ? -l.qtyMilli : l.qtyMilli, {
+    await applyMove(tx, m, kind === 'transfer_out' ? -l.qtyMilli : l.qtyMilli, {
       moveType: kind,
       docId: Number(doc!.id),
       lineId: Number(line!.id),
@@ -122,6 +122,12 @@ async function postDoc(tx: Tx, kind: 'transfer_out' | 'transfer_in', warehouseId
       warehouseName: name,
     });
   }
+  if (warehouseId === CENTRAL_WAREHOUSE_ID)
+    await settleHolds(
+      tx,
+      lines.map((l) => l.materialId),
+      { cause: 'stock', actorId: actor.id },
+    );
   return Number(doc!.id);
 }
 
@@ -138,45 +144,31 @@ export async function createTransfer(deps: Deps, raw: unknown, actor: Actor, ip?
   if (new Set(ids).size !== ids.length) throw badRequest('同一样物料只能写一行');
   const date = todayIn(deps.config.timezone);
   const mine = new Set((await allowedStores(deps.sql, actor)).map((s) => Number(s.id)));
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'stock_transfer' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张调拨单，请刷新页面后重新填写');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, input.clientKey, 'stock_transfer', erpOpAbandoned);
+  const r = await withTx(deps.sql, async (tx) => {
+    const op = { key: input.clientKey, type: 'stock_transfer', requestHash, staffId: actor.id } as const;
+    const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一张调拨单，请刷新页面后重新填写' });
+    if (done !== null) return { id: done, replayed: true };
     const whs = await tx<{ id: number; storeId: number }[]>`SELECT id, store_id FROM warehouses WHERE id IN ${tx([input.fromWarehouseId, input.toWarehouseId])}`;
     const from = whs.find((w) => Number(w.id) === input.fromWarehouseId);
     const to = whs.find((w) => Number(w.id) === input.toWarehouseId);
     if (!from || !to) throw unprocessable('WAREHOUSE_NOT_FOUND', '仓库不存在，请刷新后重试');
     if (Number(from.storeId) === Number(to.storeId)) throw unprocessable('SAME_STORE', '同一家店里的仓之间请用领料、退回；调拨是门店之间的');
     if (!mine.has(Number(from.storeId))) throw unprocessable('STORE_NOT_ALLOWED', '只能从你能进的门店的仓调出');
-    const mats = await lockMaterials(tx, ids);
+    const mats = await lockMaterials(tx, input.lines);
     for (const m of mats.values()) {
       if (!m.active) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用，不能调拨`);
       if (!m.tracked) throw unprocessable('MATERIAL_UNTRACKED', `「${m.name}」不记库存，不能调拨`);
     }
     await lockWarehouses(tx, [input.fromWarehouseId, input.toWarehouseId]);
     const transferNo = await nextDocNo(tx, 'stock_transfer', 'DB', date);
-    const outDocId = await postDoc(
-      tx,
-      'transfer_out',
-      input.fromWarehouseId,
-      date,
-      `调拨 ${transferNo} 调出${input.note ? `：${input.note}` : ''}`,
-      input.lines.map((l) => ({ m: mats.get(l.materialId)!, qtyMilli: l.qtyMilli })),
-      actor,
-    );
+    const outDocId = await postDoc(tx, 'transfer_out', input.fromWarehouseId, date, `调拨 ${transferNo} 调出${input.note ? `：${input.note}` : ''}`, input.lines, mats, actor);
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO stock_transfers (transfer_no, from_warehouse_id, to_warehouse_id, note, out_doc_id, sent_by)
       VALUES (${transferNo}, ${input.fromWarehouseId}, ${input.toWarehouseId}, ${input.note}, ${outDocId}, ${actor.id}) RETURNING id`;
     for (const l of input.lines) {
       await tx`INSERT INTO stock_transfer_lines (transfer_id, material_id, qty_milli) VALUES (${row!.id}, ${l.materialId}, ${l.qtyMilli})`;
     }
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'stock_transfer', ${requestHash}, ${row!.id}, ${actor.id})`;
+    await saveErpOp(tx, op, row!.id);
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'stock_transfer',
@@ -203,15 +195,14 @@ async function lockTransfer(tx: Tx, id: number, expectedVersion: number) {
   if (t.status !== 'in_transit') throw conflict('TRANSFER_CLOSED', `调拨单 ${t.transferNo} 已${t.status === 'received' ? '调入' : '撤回'}，请刷新`);
   if (t.version !== expectedVersion) throw conflict('TRANSFER_CHANGED', `调拨单 ${t.transferNo} 刚刚被别人处理过，请刷新后再看`);
   const lines = await tx<{ materialId: number; qtyMilli: number }[]>`SELECT material_id, qty_milli FROM stock_transfer_lines WHERE transfer_id = ${id} ORDER BY id`;
-  return { ...t, fromWarehouseId: Number(t.fromWarehouseId), toWarehouseId: Number(t.toWarehouseId), lines: lines.map((l) => ({ materialId: Number(l.materialId), qtyMilli: Number(l.qtyMilli) })) };
+  return { ...t, lines };
 }
 
 /** 调入：按实收入库；少了的写原因（在途损耗，不回到哪个仓） */
 export async function receiveTransfer(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string): Promise<StockTransfer> {
   const input = parse(ReceiveInput, raw);
   const date = todayIn(deps.config.timezone);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const t = await lockTransfer(tx, id, input.expectedVersion);
     const got = new Map(input.lines.map((l) => [l.materialId, l]));
     if (got.size !== t.lines.length || t.lines.some((l) => !got.has(l.materialId))) throw badRequest('实收要按调拨单上的每一样物料填写');
@@ -220,20 +211,10 @@ export async function receiveTransfer(deps: Deps, id: number, raw: unknown, acto
       if (g.receivedMilli > l.qtyMilli) throw unprocessable('RECEIVED_OVER', '实收不能多于调出的数量；多出来的另开调拨单或盘点');
       if (g.receivedMilli < l.qtyMilli && g.varianceReason.length < 2) throw unprocessable('VARIANCE_REASON', '实收少于调出的，请写原因（短少、损坏……）');
     }
-    const mats = await lockMaterials(
-      tx,
-      t.lines.map((l) => l.materialId),
-    );
+    const mats = await lockMaterials(tx, t.lines);
     await lockWarehouses(tx, [t.toWarehouseId]);
-    const inDocId = await postDoc(
-      tx,
-      'transfer_in',
-      t.toWarehouseId,
-      date,
-      `调拨 ${t.transferNo} 调入`,
-      t.lines.map((l) => ({ m: mats.get(l.materialId)!, qtyMilli: got.get(l.materialId)!.receivedMilli })),
-      actor,
-    );
+    const received = t.lines.map((l) => ({ ...l, qtyMilli: got.get(l.materialId)!.receivedMilli }));
+    const inDocId = await postDoc(tx, 'transfer_in', t.toWarehouseId, date, `调拨 ${t.transferNo} 调入`, received, mats, actor);
     for (const l of t.lines) {
       const g = got.get(l.materialId)!;
       await tx`
@@ -264,23 +245,11 @@ export async function receiveTransfer(deps: Deps, id: number, raw: unknown, acto
 export async function cancelTransfer(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string): Promise<StockTransfer> {
   const input = parse(CancelInput, raw);
   const date = todayIn(deps.config.timezone);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const t = await lockTransfer(tx, id, input.expectedVersion);
-    const mats = await lockMaterials(
-      tx,
-      t.lines.map((l) => l.materialId),
-    );
+    const mats = await lockMaterials(tx, t.lines);
     await lockWarehouses(tx, [t.fromWarehouseId]);
-    const inDocId = await postDoc(
-      tx,
-      'transfer_in',
-      t.fromWarehouseId,
-      date,
-      `撤回调拨 ${t.transferNo}：${input.reason}`,
-      t.lines.map((l) => ({ m: mats.get(l.materialId)!, qtyMilli: l.qtyMilli })),
-      actor,
-    );
+    const inDocId = await postDoc(tx, 'transfer_in', t.fromWarehouseId, date, `撤回调拨 ${t.transferNo}：${input.reason}`, t.lines, mats, actor);
     await tx`
       UPDATE stock_transfers SET status = 'cancelled', in_doc_id = ${inDocId}, cancelled_by = ${actor.id}, cancelled_at = now(), cancel_reason = ${input.reason},
              version = version + 1
@@ -295,8 +264,7 @@ export function registerTransferRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/inventory/transfers', { preHandler: guard('inventory.read') }, async (req) => listTransfers(sql, parse(ListQuery, req.query ?? {}).status));
   app.get('/api/inventory/transfers/:id', { preHandler: guard('inventory.read') }, async (req) => getTransfer(sql, parse(idParam, req.params).id));
   app.post('/api/inventory/transfers', { preHandler: guard('inventory.operate') }, async (req, reply) => {
-    const r = await createTransfer(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
+    const r = replyOnce(reply, await createTransfer(deps, req.body, req.actor, req.ip));
     return r.transfer;
   });
   app.post('/api/inventory/transfers/:id/receive', { preHandler: guard('inventory.operate') }, async (req) => receiveTransfer(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));

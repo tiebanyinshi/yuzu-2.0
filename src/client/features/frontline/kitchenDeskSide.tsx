@@ -335,9 +335,10 @@ export function PassRuleCard({ trackServed }: { trackServed: boolean }) {
   );
 }
 
-export function HintCard({ text }: { text: string }) {
+/** 「就地问一句」没在问的时候那一块写的提示（后厨出品、吧台共用；testId 分开） */
+export function HintCard({ text, testId = 'kitchen-hint' }: { text: string; testId?: string }) {
   return (
-    <div className="rounded-[14px] border border-dashed border-line bg-card px-3.5 py-2.5 text-[12.5px] text-ink-2" data-testid="kitchen-hint">
+    <div className="rounded-[14px] border border-dashed border-line bg-card px-3.5 py-2.5 text-[12.5px] text-ink-2" data-testid={testId}>
       <span className="mb-0.5 block text-[12px] font-semibold text-ink-3">就地问一句 · 提示</span>
       {text}
     </div>

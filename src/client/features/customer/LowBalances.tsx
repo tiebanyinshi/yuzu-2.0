@@ -1,13 +1,11 @@
 import type { CustomerLowBalancePage } from '@shared/customer';
-import { maskPhone } from '@shared/labels';
-import { ArrowRight } from 'lucide-react';
 import { DataTable } from '../../components/DataTable';
-import { Button, Card, SectionTitle } from '../../components/ui';
+import { Card, SectionTitle } from '../../components/ui';
 import { customerUrl, useCustomerRead } from './api';
 import { ListFilters, useCorrectPage } from './Lists';
 import type { ListProps } from './Lists';
 import { staffName } from './types';
-import { Amount, Metric, PageControls, ReadStatus } from './ui';
+import { Amount, GradeCell, MemberCell, Metric, PageControls, ProfileButton, ReadStatus } from './ui';
 
 export function LowBalances(props: ListProps) {
   const f = props.filters;
@@ -46,26 +44,12 @@ export function LowBalances(props: ListProps) {
                 {
                   key: 'member',
                   header: '会员 / 会员号',
-                  cell: (member) => (
-                    <>
-                      <button type="button" className="customer-text-button" onClick={() => props.onRecord('member', member.id)}>
-                        {member.name}
-                      </button>
-                      <small>
-                        {member.memberNo} · {maskPhone(member.phone)}
-                      </small>
-                    </>
-                  ),
+                  cell: (member) => <MemberCell member={member} onRecord={props.onRecord} />,
                 },
                 {
                   key: 'grade',
                   header: '实时档阶',
-                  cell: (member) => (
-                    <>
-                      {member.gradeLabel}
-                      {member.status !== 'active' && <small>已停用</small>}
-                    </>
-                  ),
+                  cell: (member) => <GradeCell member={member} />,
                 },
                 { key: 'total', header: '可用总余额', numeric: true, cell: (member) => <Amount value={member.totalCents} /> },
                 {
@@ -85,12 +69,7 @@ export function LowBalances(props: ListProps) {
                 {
                   key: 'profile',
                   header: '个人档案',
-                  cell: (member) => (
-                    <Button size="sm" variant="ghost" onClick={() => props.onRecord('member', member.id)}>
-                      查看档案
-                      <ArrowRight size={13} />
-                    </Button>
-                  ),
+                  cell: (member) => <ProfileButton member={member} onRecord={props.onRecord} />,
                 },
               ]}
             />

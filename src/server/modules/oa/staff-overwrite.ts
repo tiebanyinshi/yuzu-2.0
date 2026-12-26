@@ -19,23 +19,15 @@ import { isUniqueViolation, type Db, type Tx } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { attachment } from '../../lib/csv';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { readSheet } from '../../lib/sheet-read';
 import { assertNotFenced, fenceKey, isFenced } from '../../lib/fences';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { buildXlsx } from '../../lib/xlsx';
+import { replyOnce, replyXlsx } from '../../lib/replies';
 import { isTopActor, loadOrg, managesOrg, orgScope } from './org';
-
-const FileInput = z
-  .object({
-    fileName: z.string().trim().min(1, '缺少文件名').max(200),
-    csv: z.string().max(3_000_000).optional(),
-    xlsxBase64: z.string().max(4_000_000).optional(),
-  })
-  .refine((f) => (f.csv === undefined) !== (f.xlsxBase64 === undefined), '请选择一个表格文件（.xlsx 或 .csv）');
-const ApplyInput = FileInput.and(z.object({ clientKey: z.uuid('操作编号格式不正确') }));
+import { ApplyInput, FileInput } from './staff-import';
 
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
 const STATUS: Record<string, 'active' | 'left'> = { 在职: 'active', 离职: 'left' };
@@ -204,8 +196,7 @@ async function lockStaff(tx: Tx, ids: number[]) {
 
 async function apply(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ batch: OverwriteBatch; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const r = await withTx(deps.sql, async (tx) => {
     const [seen] = await tx<{ id: number; createdBy: number }[]>`SELECT id, created_by FROM oa_staff_overwrites WHERE client_key = ${f.clientKey}`;
     if (seen) {
       if (Number(seen.createdBy) !== actor.id) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
@@ -266,8 +257,7 @@ async function apply(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promi
 
 /** 回滚一批：还等于「改后」的字段改回「改前」；之后又被改过的不动 */
 async function rollback(deps: Deps, id: number, actor: Actor, ip?: string): Promise<OverwriteBatch> {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [b] = await tx<{ rolledBackAt: Date | null; createdBy: number }[]>`SELECT rolled_back_at, created_by FROM oa_staff_overwrites WHERE id = ${id} FOR UPDATE`;
     if (!b) throw notFound('导入批次不存在');
     // 只管本门店的只能回滚自己导入的（与导入记录列表同一条，Codex 安全审查 713ae22）
@@ -316,10 +306,7 @@ export function registerOaStaffOverwriteRoutes(app: FastifyInstance, deps: Deps)
   const check = async (actor: Actor) => {
     if (!(await managesOrg(deps.sql, actor))) throw forbidden('只有管组织架构的人能导入覆盖员工信息');
   };
-  app.get(`${P}/template`, { preHandler: gate }, async (_req, reply) => {
-    attachment(reply, '员工信息导入覆盖模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(overwriteTemplate());
-  });
+  app.get(`${P}/template`, { preHandler: gate }, async (_req, reply) => replyXlsx(reply, '员工信息导入覆盖模板.xlsx', overwriteTemplate()));
   app.get(P, { preHandler: gate }, async (req): Promise<OverwriteBatch[]> => {
     await check(req.actor);
     // 批次的结果里有导入文件里的手机号与原因（含没匹配到的人）：管全店的看全部，只管本门店的只看自己导入的（Codex 审查 d7b33b9）
@@ -338,9 +325,7 @@ export function registerOaStaffOverwriteRoutes(app: FastifyInstance, deps: Deps)
   });
   app.post(P, { preHandler: gate, bodyLimit: 6 * 1024 * 1024 }, async (req, reply) => {
     await check(req.actor);
-    const r = await apply(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
+    return replyOnce(reply, await apply(deps, req.body, req.actor, req.ip));
   });
   // 执行没收到结果：按操作编号查回（只认本人导入的）、确认作废（之后晚到的原请求不再写）。页面不再从本机原样重发文件
   const opState = async (db: Db, key: string, actor: Actor): Promise<OaOpState> => {

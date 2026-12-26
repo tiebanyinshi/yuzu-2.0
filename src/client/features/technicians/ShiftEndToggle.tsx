@@ -1,34 +1,28 @@
 // 技师管理 · 技师班次里的「班次结束自动下牌」开关（店主 2026-12-13 第一份技师需求第 6 条，docs/TECH_1213.md 第 7 节）。
 // 店主在后台「技师 → 钟房规则」改；这里给有「技师提成绩效」的（保健部负责人〔高级管理员〕、店总，TO12）开关，别人只看得到开没开。
 
-import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { TimerOff } from 'lucide-react';
 import type { TechnicianAdminView } from '@shared/technician-admin';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useCan } from '../../lib/session';
 import { useToast } from '../../components/Toast';
-import { Card, Segmented } from '../../components/ui';
+import { Card, OnOff } from '../../components/ui';
 import { techViewKey } from './queries';
 
 export function ShiftEndToggle({ view }: { view: TechnicianAdminView }) {
   const can = useCan();
   const qc = useQueryClient();
   const toast = useToast();
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, submit } = useSubmit((e) => toast({ tone: 'error', title: '没改成', body: errorMessage(e) }));
   const editable = can('technician.performance') || can('settings.manage');
-  const save = async (on: boolean) => {
-    setSaving(true);
-    try {
+  const save = (on: boolean) =>
+    submit(async () => {
       const r = await api.put<{ shiftEndAutoOff: boolean }>('/api/technician-admin/shift-end-auto-off', { enabled: on });
       qc.setQueryData<TechnicianAdminView>(techViewKey, (v) => (v ? { ...v, shiftEndAutoOff: r.shiftEndAutoOff } : v));
       toast({ tone: 'success', title: r.shiftEndAutoOff ? '班次结束自动下牌已打开' : '班次结束自动下牌已关闭，下牌全靠人工' });
-    } catch (e) {
-      toast({ tone: 'error', title: '没改成', body: errorMessage(e) });
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
   return (
     <Card className="flex flex-wrap items-start gap-x-4 gap-y-2 p-5" data-testid="tech-auto-off">
       <TimerOff className="mt-0.5 size-5 shrink-0 text-ink-3" aria-hidden />
@@ -39,15 +33,7 @@ export function ShiftEndToggle({ view }: { view: TechnicianAdminView }) {
           人工已经下牌、请假、加班的为准，钟房日志记「班次结束·自动下牌」不重复记。关掉时下牌全靠人工。
         </p>
       </div>
-      <Segmented
-        ariaLabel="班次结束自动下牌"
-        value={view.shiftEndAutoOff ? 'on' : 'off'}
-        onChange={(v) => void save(v === 'on')}
-        options={[
-          { value: 'on', label: '自动下牌', disabled: !editable || saving },
-          { value: 'off', label: '人工下牌', disabled: !editable || saving },
-        ]}
-      />
+      <OnOff value={view.shiftEndAutoOff} onChange={(on) => void save(on)} on="自动下牌" off="人工下牌" disabled={!editable || saving} ariaLabel="班次结束自动下牌" />
     </Card>
   );
 }

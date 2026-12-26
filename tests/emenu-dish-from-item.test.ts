@@ -1,5 +1,5 @@
 // 「分类与版面」选菜的下拉（店主 2026-12-13《品牌部菜单需求》，docs/EMENU_DISH_POOL_1213.md）：
-//   · 后台「电子菜单」带上菜品管理里上架的菜（含卖的餐段）：菜品管理上架、下架以后再取一次就跟上；
+//   · 后台「电子菜单」带上菜品管理里上架的菜（含卖的餐段、英文还缺哪几项）：菜品管理上架、下架以后再取一次就跟上；
 //   · 选了还没配图文的菜：照菜品管理建一道图文（POST /api/admin/emenu/dishes/from-item）——同一道菜再来、同时来都只建一道；
 //     下架的、没挂档口的拒绝；在菜品图文里停用了的拒绝；没有电子菜单权限的拒绝。
 import { randomUUID } from 'node:crypto';
@@ -9,6 +9,7 @@ import type { EmenuAdmin } from '../src/shared/emenu';
 import { emenuDishPool, searchDishPool } from '../src/shared/emenu-dish-pool';
 import type { DishesBoard } from '../src/shared/dishes';
 import { api, mapItems, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let stationId = 0;
@@ -34,8 +35,7 @@ beforeAll(async () => {
     ['陈皮普洱', '茶', 3800],
     ['没挂档口的菜', '中式午餐', 1800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '厨房' });
   stationId = st.body.stations.find((s: { name: string }) => s.name === '厨房').id;
@@ -55,6 +55,9 @@ describe('后台「电子菜单」带上菜品管理上架的菜', () => {
     expect(beef).toMatchObject({ salePeriods: ['lunch', 'dinner'], saleWindows: [], dishId: null });
     expect(a.items.find((i) => i.id === item['陈皮普洱'])).toMatchObject({ salePeriods: null, saleWindows: [{ start: 840, end: 1020 }] });
     expect(a.items.find((i) => i.id === item['没挂档口的菜'])).toBeUndefined();
+    // 缺哪几项英文（MU13、MU44：选菜的下拉照它灰着、写「缺英文：去补」）：牛仔骨齐了，班尼迪蛋还没有英文名
+    expect(beef!.englishGaps).toEqual([]);
+    expect(a.items.find((i) => i.id === item['龙虾班尼迪蛋'])!.englishGaps).toEqual(['英文名']);
     // 午餐的分类：默认只列午餐卖的（牛仔骨）；14:00–17:00 的茶在午餐里；早餐的班尼迪蛋要切到「全部上架的」
     const lunch = emenuDishPool(a, ['lunch']);
     expect(searchDishPool(lunch, '', 'period').map((e) => e.name)).toEqual(['黑椒牛仔骨', '陈皮普洱']);

@@ -388,25 +388,17 @@ export interface GuestMassageDeskOrder extends GuestMassageOrderView {
 }
 
 /** 钟房「休息按摩新单」2 分钟快速撤销条目（由 guest_massage_orders 直连单驱动，已彻底移除旧 seat_orders 表） */
-export interface SeatOrderAdmin {
-  id: number;
-  clientKey: string;
+export interface SeatOrderAdmin extends Pick<
+  GuestMassageOrderView,
+  'id' | 'clientKey' | 'techId' | 'techNo' | 'techName' | 'itemId' | 'itemName' | 'amountCents' | 'queued' | 'createdAt' | 'cancelReason'
+> {
   status: 'placed' | 'cancelled';
   bedLabel: string;
-  techId: number;
-  techNo: string;
-  techName: string;
-  itemId: number;
-  itemName: string;
-  amountCents: number;
-  queued: boolean;
   sessionId: number;
   sessionStatus: 'waiting' | 'serving' | 'done' | 'cancelled';
-  createdAt: string;
   tagCode: string;
   /** 撤销截止时刻（下单后 SEAT_CANCEL_MINUTES 分钟）；钟单已经开始或已撤销时为 null */
   cancellableUntil: string | null;
-  cancelReason: string;
   cancelledBy: string | null;
   cancelledAt: string | null;
 }

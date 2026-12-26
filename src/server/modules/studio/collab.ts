@@ -35,23 +35,6 @@ const commentColumns = (db: Db) => db`
   m.resolved_at, r.display_name AS resolved_by`;
 const commentFrom = (db: Db) => db`studio_comments m LEFT JOIN staff a ON a.id = m.created_by LEFT JOIN staff r ON r.id = m.resolved_by`;
 
-function commentView(r: Record<string, unknown>): StudioCommentView {
-  return {
-    id: Number(r.id),
-    screen: String(r.screen),
-    nodeId: (r.nodeId as string | null) ?? null,
-    x: Number(r.x),
-    y: Number(r.y),
-    parentId: r.parentId === null || r.parentId === undefined ? null : Number(r.parentId),
-    body: String(r.body),
-    createdById: Number(r.createdById),
-    createdBy: String(r.createdBy ?? ''),
-    createdAt: new Date(r.createdAt as string).toISOString(),
-    resolvedAt: r.resolvedAt ? new Date(r.resolvedAt as string).toISOString() : null,
-    resolvedBy: r.resolvedAt ? String(r.resolvedBy ?? '') : null,
-  };
-}
-
 /** 「谁在改」：界面 + 门店 → 员工 → 最近一次报到 */
 const presence = new Map<string, Map<number, { name: string; at: number }>>();
 const PRESENCE_MS = 45_000;
@@ -82,9 +65,8 @@ export function registerStudioCollab(
   // ── 批注 ──
   app.get('/api/studio/:surface/comments', { preHandler: o.edit }, async (req): Promise<StudioCommentView[]> => {
     const surface = o.surfaceOf(req.params);
-    const rows = await sql<Record<string, unknown>[]>`
+    return sql<StudioCommentView[]>`
       SELECT ${commentColumns(sql)} FROM ${commentFrom(sql)} WHERE m.surface = ${surface} AND m.store_id = ${currentStoreId()} ORDER BY m.created_at, m.id LIMIT 2000`;
-    return rows.map(commentView);
   });
 
   app.post('/api/studio/:surface/comments', { preHandler: o.edit }, async (req): Promise<StudioCommentView> => {
@@ -102,10 +84,10 @@ export function registerStudioCollab(
       VALUES (${surface}, ${storeId}, ${input.screen}, ${input.nodeId ?? null}, ${input.x}, ${input.y}, ${input.parentId ?? null}, ${input.body}, ${input.clientKey}, ${req.actor.id})
       ON CONFLICT (client_key) DO NOTHING RETURNING id`;
     const id = made ? Number(made.id) : null;
-    const [r] = await sql<Record<string, unknown>[]>`SELECT ${commentColumns(sql)} FROM ${commentFrom(sql)} WHERE ${id ? sql`m.id = ${id}` : sql`m.client_key = ${input.clientKey}`}`;
+    const [r] = await sql<StudioCommentView[]>`SELECT ${commentColumns(sql)} FROM ${commentFrom(sql)} WHERE ${id ? sql`m.id = ${id}` : sql`m.client_key = ${input.clientKey}`}`;
     // 原样重提：同一个人、同一句话返回那一条；别的拒绝
-    if (!r || Number(r.createdById) !== req.actor.id || String(r.body) !== input.body) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一条批注上，请刷新页面后重新写');
-    return commentView(r);
+    if (!r || r.createdById !== req.actor.id || r.body !== input.body) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一条批注上，请刷新页面后重新写');
+    return r;
   });
 
   app.post('/api/studio/comments/:id/resolve', { preHandler: o.edit }, async (req): Promise<StudioCommentView> => {
@@ -115,8 +97,8 @@ export function registerStudioCollab(
       UPDATE studio_comments SET resolved_at = ${resolved ? sql`now()` : null}, resolved_by = ${resolved ? req.actor.id : null}
       WHERE id = ${id} AND store_id = ${currentStoreId()} AND parent_id IS NULL RETURNING id`;
     if (!r) throw notFound('没有这条批注（回复不用单独标解决）');
-    const [row] = await sql<Record<string, unknown>[]>`SELECT ${commentColumns(sql)} FROM ${commentFrom(sql)} WHERE m.id = ${id}`;
-    return commentView(row!);
+    const [row] = await sql<StudioCommentView[]>`SELECT ${commentColumns(sql)} FROM ${commentFrom(sql)} WHERE m.id = ${id}`;
+    return row!;
   });
 
   // ── 谁在改 ──

@@ -5,22 +5,14 @@
 // 全部是合成数据。
 
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { GRANT_PURPOSES } from '../src/shared/grants';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql } from './helpers';
 
 const FILES = ['1070_pay_conflict_grant.sql', '1071_pay_conflict_grant_validate.sql'];
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const purposeCheck = async () =>
   (

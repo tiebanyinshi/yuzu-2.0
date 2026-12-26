@@ -6,10 +6,11 @@ import { z } from 'zod';
 import { CONTRACT_CATEGORIES, type ContractMeta } from '@shared/contracts';
 import { guardAny } from '../../auth/guard';
 import { readSnapshot } from '../../db';
-import type { Deps } from '../../lib/context';
+import type { Deps, Actor } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { replyOnce } from '../../lib/replies';
 import { readFile } from '../inventory';
 import {
   actOnChange,
@@ -64,22 +65,22 @@ const CheckBody = z.object({
     .max(200),
 });
 
-const param = (req: FastifyRequest, name = 'id') => parse(idParam, { id: (req.params as Record<string, unknown>)[name] }).id;
+const param = (req: FastifyRequest) => parse(idParam, req.params).id;
+/** 挂在合同下的几张表 */
+const CHILD_NAMES = { contract_changes: '变更单', contract_seals: '用印申请', contract_files: '扫描件' };
 
 export function registerContractRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const today = () => todayIn(deps.config.timezone);
   const detail = (contractId: number) => readSnapshot(sql, (tx) => getContract(tx, today(), contractId));
-  /** 变更单、用印申请、扫描件属于哪份合同（接口返回整份合同的详情） */
-  const contractOf = async (table: 'contract_changes' | 'contract_seals' | 'contract_files', rowId: number) => {
-    const rows =
-      table === 'contract_changes'
-        ? await sql<{ contractId: number }[]>`SELECT contract_id FROM contract_changes WHERE id = ${rowId}`
-        : table === 'contract_seals'
-          ? await sql<{ contractId: number }[]>`SELECT contract_id FROM contract_seals WHERE id = ${rowId}`
-          : await sql<{ contractId: number }[]>`SELECT contract_id FROM contract_files WHERE id = ${rowId}`;
-    if (!rows[0]) throw notFound(table === 'contract_changes' ? '变更单不存在' : table === 'contract_seals' ? '用印申请不存在' : '扫描件不存在');
-    return Number(rows[0].contractId);
+  /** 变更单、用印申请、扫描件上的操作：先按这一条找到合同，办完返回整份合同的详情。emptyBody：没带请求体时按它算 */
+  type ChildAct = (deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string) => Promise<unknown>;
+  const onChild = (table: keyof typeof CHILD_NAMES, act: ChildAct, emptyBody?: object) => async (req: FastifyRequest) => {
+    const id = param(req);
+    const [row] = await sql<{ contractId: number }[]>`SELECT contract_id FROM ${sql(table)} WHERE id = ${id}`;
+    if (!row) throw notFound(`${CHILD_NAMES[table]}不存在`);
+    await act(deps, id, req.body ?? emptyBody, req.actor, req.ip);
+    return detail(Number(row.contractId));
   };
 
   // ── 读 ──
@@ -144,8 +145,7 @@ export function registerContractRoutes(app: FastifyInstance, deps: Deps) {
 
   // ── 合同 ──
   app.post('/api/erp/contracts', { preHandler: MANAGE }, async (req, reply) => {
-    const r = await createContract(deps, req.body, req.actor, req.ip);
-    if (!r.replayed) reply.code(201);
+    const r = replyOnce(reply, await createContract(deps, req.body, req.actor, req.ip));
     return { contract: await detail(r.id), replayed: r.replayed };
   });
   app.put('/api/erp/contracts/:id', { preHandler: MANAGE }, async (req) => {
@@ -173,62 +173,35 @@ export function registerContractRoutes(app: FastifyInstance, deps: Deps) {
     reply.code(201);
     return detail(param(req));
   });
-  app.post('/api/erp/contracts/files/:id/remove', { preHandler: MANAGE }, async (req) => {
-    const contractId = await contractOf('contract_files', param(req));
-    await removeFile(deps, param(req), req.actor, req.ip);
-    return detail(contractId);
-  });
+  const dropFile: ChildAct = (d, id, _raw, actor, ip) => removeFile(d, id, actor, ip);
+  app.post('/api/erp/contracts/files/:id/remove', { preHandler: MANAGE }, onChild('contract_files', dropFile));
 
   // ── 变更单（C10） ──
   app.post('/api/erp/contracts/:id/changes', { preHandler: MANAGE }, async (req, reply) => {
-    const r = await createChange(deps, param(req), req.body, req.actor, req.ip);
-    if (!r.replayed) reply.code(201);
+    const r = replyOnce(reply, await createChange(deps, param(req), req.body, req.actor, req.ip));
     const contract = await detail(param(req));
     return { change: contract.changes.find((c) => c.id === r.id)!, contract, replayed: r.replayed };
   });
-  app.put('/api/erp/contracts/changes/:id', { preHandler: MANAGE }, async (req) => {
-    const contractId = await contractOf('contract_changes', param(req));
-    await updateChange(deps, param(req), req.body, req.actor, req.ip);
-    return detail(contractId);
-  });
+  app.put('/api/erp/contracts/changes/:id', { preHandler: MANAGE }, onChild('contract_changes', updateChange));
   const changeOps = { submit: submitChange, withdraw: withdrawChange, void: voidChange };
   for (const [op, fn] of Object.entries(changeOps)) {
-    app.post(`/api/erp/contracts/changes/:id/${op}`, { preHandler: MANAGE }, async (req) => {
-      const contractId = await contractOf('contract_changes', param(req));
-      await fn(deps, param(req), req.body ?? {}, req.actor, req.ip);
-      return detail(contractId);
-    });
-  }
-  for (const action of ['approve', 'return'] as const) {
-    app.post(`/api/erp/contracts/changes/:id/${action}`, { preHandler: ACT }, async (req) => {
-      const contractId = await contractOf('contract_changes', param(req));
-      await actOnChange(deps, param(req), action, req.body ?? {}, req.actor);
-      return detail(contractId);
-    });
+    app.post(`/api/erp/contracts/changes/:id/${op}`, { preHandler: MANAGE }, onChild('contract_changes', fn, {}));
   }
 
   // ── 用印申请（C7） ──
   app.post('/api/erp/contracts/:id/seals', { preHandler: MANAGE }, async (req, reply) => {
-    const r = await createSeal(deps, param(req), req.body, req.actor, req.ip);
-    if (!r.replayed) reply.code(201);
+    const r = replyOnce(reply, await createSeal(deps, param(req), req.body, req.actor, req.ip));
     const contract = await detail(param(req));
     return { seal: contract.seals.find((s) => s.id === r.id)!, contract, replayed: r.replayed };
   });
-  app.put('/api/erp/contracts/seals/:id', { preHandler: MANAGE }, async (req) => {
-    const contractId = await contractOf('contract_seals', param(req));
-    await resubmitSeal(deps, param(req), req.body, req.actor, req.ip);
-    return detail(contractId);
-  });
-  app.post('/api/erp/contracts/seals/:id/withdraw', { preHandler: MANAGE }, async (req) => {
-    const contractId = await contractOf('contract_seals', param(req));
-    await withdrawSeal(deps, param(req), req.body ?? {}, req.actor, req.ip);
-    return detail(contractId);
-  });
+  app.put('/api/erp/contracts/seals/:id', { preHandler: MANAGE }, onChild('contract_seals', resubmitSeal));
+  app.post('/api/erp/contracts/seals/:id/withdraw', { preHandler: MANAGE }, onChild('contract_seals', withdrawSeal, {}));
+
+  // ── 变更单、用印申请的审批 ──
   for (const action of ['approve', 'return'] as const) {
-    app.post(`/api/erp/contracts/seals/:id/${action}`, { preHandler: ACT }, async (req) => {
-      const contractId = await contractOf('contract_seals', param(req));
-      await actOnSeal(deps, param(req), action, req.body ?? {}, req.actor);
-      return detail(contractId);
-    });
+    const reviewChange: ChildAct = (d, id, raw, actor) => actOnChange(d, id, action, raw, actor);
+    const reviewSeal: ChildAct = (d, id, raw, actor) => actOnSeal(d, id, action, raw, actor);
+    app.post(`/api/erp/contracts/changes/:id/${action}`, { preHandler: ACT }, onChild('contract_changes', reviewChange, {}));
+    app.post(`/api/erp/contracts/seals/:id/${action}`, { preHandler: ACT }, onChild('contract_seals', reviewSeal, {}));
   }
 }

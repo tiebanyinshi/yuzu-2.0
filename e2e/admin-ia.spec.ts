@@ -98,6 +98,9 @@ test.describe('8.0.17 后台的信息架构', () => {
     await page.getByTestId('admin-nav-design').click();
     await expect(page.getByTestId('design-card-studio')).toBeVisible();
     await expect(page.getByTestId('design-card-emenu')).toBeVisible();
+    // 电子菜单自己的早中晚时段删了（MU31），卡片上不再写
+    await expect(page.getByTestId('design-card-emenu')).toContainText('几份菜单');
+    await expect(page.getByTestId('design-card-emenu')).not.toContainText('早中晚');
     await expect(page.getByTestId('design-card-printDesign')).toBeVisible();
     await expect(page.getByTestId('design-fonts')).toBeVisible();
   });

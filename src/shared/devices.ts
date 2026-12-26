@@ -133,6 +133,16 @@ export const DEFAULT_BRIDGE_PORT = 17890;
 
 // ── 设备登记 ──
 
+/** 网卡 MAC 的几种写法（带「-」「:」「.」、空格或连着写，大小写不限）→ AA-BB-CC-DD-EE-FF；不是 12 位十六进制、全 0、全 F 的为 null */
+export function macOf(text: string): string | null {
+  const hex = text
+    .normalize('NFKC')
+    .replace(/[\s:.\-_]/g, '')
+    .toUpperCase();
+  if (!/^[0-9A-F]{12}$/.test(hex) || /^(0{12}|F{12})$/.test(hex)) return null;
+  return hex.match(/../g)!.join('-');
+}
+
 /** 设备登记表按台保存。归属可变，原表信息仅由导入写入，重导时按原记录核对。 */
 export interface DeviceRegistry {
   department: string;
@@ -163,6 +173,8 @@ export interface DeviceOptions {
   touchill?: boolean;
   /** 小票打印机：纸宽（毫米） */
   paperWidth?: 58 | 80;
+  /** 网卡 MAC（出单机配置表，店主 2026-12-19）：AA-BB-CC-DD-EE-FF，只登记、不参与连接 */
+  mac?: string;
   /** 标签机：指令语言（芯烨 TSPL，爱普生 TM-L100 是 ESC/POS） */
   labelLanguage?: 'tspl' | 'escpos';
   /** 标签机：标签尺寸（毫米） */

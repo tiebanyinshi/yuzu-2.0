@@ -2,7 +2,7 @@
 // 只用一个色相表示数量（松绿），文字用正文色；每根条都有悬停说明（title），数值在旁边写出来，不靠颜色区分。
 
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
-import { REPORT_PRESET_LABELS, REPORT_PRESETS, type ReportPreset } from '@shared/reports';
+import { REPORT_PRESET_LABELS, REPORT_PRESETS, type DepartmentRevenue, type ReportPreset } from '@shared/reports';
 import { shiftDate } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { cn } from '../../lib/utils';
@@ -247,5 +247,22 @@ export function PeriodPicker({ value, onChange, today }: { value: Period; onChan
         </span>
       )}
     </div>
+  );
+}
+
+/** 部门（项目分类）构成：应收，另写几项、优惠与退款多少（总览、今日看板、ERP 营业额共用） */
+export function DepartmentBars({ rows, empty, testId }: { rows: readonly DepartmentRevenue[]; empty: string; testId: string }) {
+  return (
+    <HBars
+      testId={testId}
+      format={yuan}
+      empty={empty}
+      rows={rows.map((x) => ({
+        key: x.category,
+        label: x.category,
+        value: x.amount,
+        note: `${x.quantity} 项${x.discount ? ` · 优惠 ${yuan(x.discount)}` : ''}${x.refund ? ` · 退款 ${yuan(x.refund)}` : ''}`,
+      }))}
+    />
   );
 }

@@ -126,6 +126,8 @@ test.describe('8.2.37 房态中心改造', () => {
     await page.getByTestId(`room-category-${spaCat!.name}`).click();
     await page.getByTestId(`room-category-order-${spaCat!.name}`).click();
     const dlg = page.getByTestId('order-switch-dialog');
+    // 房间里能点哪些菜不在这里定：跳到菜品管理、按「其他包房」那一列筛好（docs/DISH_SKU_MATRIX.md 第 3.1 节；只看地址，不点走）
+    await expect(dlg.getByTestId('order-switch-dishes').getByTestId('dish-manage-link')).toHaveAttribute('href', /^\/admin\/dining\/dishes\?zone=rooms&from=.+&back=/);
     await dlg.getByTestId(`order-switch-room-${SPA}-own`).click();
     await expect(dlg.getByTestId(`order-switch-room-${SPA}-follow`)).toBeVisible();
     await dlg.getByTestId(`order-switch-room-${SPA}-water`).click();

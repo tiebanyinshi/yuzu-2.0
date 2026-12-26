@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { RoomFeePlan } from '../src/shared/room-fees';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let foot = 0;
@@ -17,7 +17,6 @@ let hall = 0;
 
 const admin = async () => (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
 const put = (id: number, body: Partial<RoomFeePlan> & { version?: number }, cookie = ctx.owner) => api<RoomCategoriesAdmin>(ctx.app, cookie, 'PUT', `/api/admin/room-categories/${id}/fee-plan`, body);
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 
 const base: RoomFeePlan = {
   mode: 'none',

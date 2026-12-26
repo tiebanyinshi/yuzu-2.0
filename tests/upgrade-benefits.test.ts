@@ -5,21 +5,13 @@
 //   · 自检全 ✓。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { benefitChecks } from '../src/server/modules/benefits';
-import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, PASSWORD, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 /** 新建一个迁移到 040 的库 */
 async function schemaAt040() {

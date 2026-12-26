@@ -1,12 +1,11 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Ban, CircleCheck, CornerUpLeft, FilePen, Lock, PackagePlus, Pencil, ReceiptText, Send, X } from 'lucide-react';
+import { Ban, CircleCheck, CornerUpLeft, FilePen, Lock, PackagePlus, Pencil, ReceiptText, Send } from 'lucide-react';
 import { CLAIM_STATUS_LABELS } from '@shared/expenses';
 import { INV_STATUS_LABELS } from '@shared/inventory';
 import { channelText, partyLabel, PO_CLOSE_KIND_LABELS, poLineDue, SELF_PAY_METHOD_LABELS, SELF_REASON_LABELS, type PoCloseKind, type PurchaseOrder } from '@shared/purchasing';
 import { formatAmount } from '@shared/money';
 import { formatQty } from '@shared/quantity';
-import { errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
 import { ImageThumbs } from '../../components/Images';
@@ -14,9 +13,7 @@ import { Money } from '../../components/Money';
 import { Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { ApprovalProgress, ApprovalResend, useApprovalGate } from '../approvals/ApprovalProgress';
-import { postDocAction } from '../approvals/uncertain';
-import { useToast } from '../../components/Toast';
-import { Badge, Button, IconButton, Notice, Select, Spinner, InfoItem as Info } from '../../components/ui';
+import { Badge, Button, Notice, Select, InfoItem as Info } from '../../components/ui';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Qty, SimRule } from '../inventory/parts';
 import { CompareChip, PoStatusChip, ReceivingChip } from './parts';
@@ -28,35 +25,17 @@ import { BackfillContract } from './BackfillContract';
 import { useInvalidateAll, usePo } from './queries';
 import { ThreeWayBadge } from '../payments/parts';
 import { usePoThreeWay } from '../payments/queries';
+import { ValueOptions } from '../inventory/formParts';
+import { useDocAction } from '../approvals/docActions';
+import { SheetClose, waitingSheet, DocTimeline, DOC_ACTION_LABELS } from '../inventory/sheetParts';
 
-const ACTION_LABELS: Record<PurchaseOrder['approvals'][number]['action'], string> = {
-  create: '创建',
-  submit: '提交',
-  approve: '确认',
-  return: '退回修改',
-  cancel: '撤回',
-  void: '冲销',
-  close: '关闭',
-  revise: '改版',
-  sign: '签收',
-  supplier_agree: '供应商已同意',
-  supplier_reject: '供应商不同意',
-  reissue_request: '要求补发',
-};
+const ACTION_LABELS = { ...DOC_ACTION_LABELS, approve: '确认', revise: '改版', sign: '签收' };
 
 export function PoSheet({ id, onClose }: { id: number | null; onClose: () => void }) {
   const po = usePo(id);
   return (
     <Sheet open={!!id} onClose={onClose} label="采购单详情" width="w-[min(660px,100vw)]">
-      {po.error ? (
-        <Notice tone="error" title={errorMessage(po.error)} className="m-5" />
-      ) : !po.data ? (
-        <div className="flex flex-1 items-center justify-center">
-          <Spinner />
-        </div>
-      ) : (
-        <PoBody po={po.data} onClose={onClose} />
-      )}
+      {waitingSheet(po) ?? <PoBody po={po.data!} onClose={onClose} />}
     </Sheet>
   );
 }
@@ -66,10 +45,9 @@ type Pending = 'return' | 'cancel' | 'close' | null;
 function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
   const can = useCan();
   const session = useSession();
-  const toast = useToast();
   const navigate = useNavigate();
   const invalidate = useInvalidateAll();
-  const [busy, setBusy] = useState<string | null>(null);
+  const { run: act, busy } = useDocAction(po.docNo, invalidate);
   const [dialog, setDialog] = useState<Pending>(null);
   // 关闭原因类别（8.2.32 R2）；拒收不合格在明细行的「按实收关闭」
   const [closeKind, setCloseKind] = useState<Exclude<PoCloseKind, 'rejected'>>('out_of_stock');
@@ -80,19 +58,7 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
   const editable = (po.status === 'draft' || po.status === 'returned') && canManage && !po.backfill;
 
   const run = async (key: string, path: string, body: unknown, success: string) => {
-    setBusy(key);
-    try {
-      // 同意、退回带着审批单与级别：没收到结果时记下，之后只能按原内容重新提交（uncertain.ts）
-      await postDocAction(`/api/purchase-orders/${po.id}/${path}`, body, po.docNo, session.staff.id);
-      await invalidate();
-      toast({ tone: 'success', title: success, body: po.docNo });
-      setDialog(null);
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-      await invalidate();
-    } finally {
-      setBusy(null);
-    }
+    if (await act(key, `/api/purchase-orders/${po.id}/${path}`, body, success)) setDialog(null);
   };
 
   return (
@@ -113,9 +79,7 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
             {po.isSynthetic && <Badge tone="ember">合成演示</Badge>}
           </div>
         </div>
-        <IconButton label="关闭" onClick={onClose} className="-mr-2">
-          <X className="size-[18px]" />
-        </IconButton>
+        <SheetClose onClose={onClose} />
       </header>
 
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
@@ -358,6 +322,7 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
                   >
                     <span className="num font-semibold whitespace-nowrap">{r.docNo}</span>
                     <span className="num whitespace-nowrap text-ink-3">{r.docDate}</span>
+                    {r.priceFix && <Badge tone="lake">入库差价</Badge>}
                     <span className="ml-auto flex shrink-0 items-center gap-3 whitespace-nowrap">
                       <Money cents={r.amountCents} className="font-semibold" />
                       <span className={cn('text-[12px] font-semibold', r.status === 'confirmed' ? 'text-pine' : 'text-ink-3')}>{INV_STATUS_LABELS[r.status]}</span>
@@ -427,23 +392,7 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
 
         <section>
           <h3 className="mb-2 text-[13px] font-bold text-ink-2">经办记录</h3>
-          <ol className="space-y-2 border-l-2 border-line pl-4">
-            {po.approvals.map((a) => (
-              <li key={a.id} className="relative text-[12.5px]">
-                <span
-                  className={cn(
-                    'absolute top-1.5 -left-[21px] size-2.5 rounded-full ring-2 ring-paper',
-                    a.action === 'approve' ? 'bg-pine' : a.action === 'return' || a.action === 'cancel' ? 'bg-clay' : 'bg-ink-4',
-                  )}
-                />
-                <span className="font-bold">{ACTION_LABELS[a.action]}</span>
-                {a.revision && a.revision > 1 && <span className="text-ink-3"> · 第 {a.revision} 版</span>}
-                <span className="text-ink-2"> · {a.actorName}</span>
-                <span className="num text-ink-3"> · {formatDateTime(a.createdAt)}</span>
-                {a.reason && <p className="text-ink-2">{a.reason}</p>}
-              </li>
-            ))}
-          </ol>
+          <DocTimeline items={po.approvals} labels={ACTION_LABELS} bad={['return', 'cancel']} showRevision />
         </section>
       </div>
 
@@ -508,11 +457,7 @@ function PoBody({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
           dialog === 'close' ? (
             <div className="space-y-1.5" data-testid="po-close-kind">
               <Select aria-label="关闭原因类别" value={closeKind} onChange={(e) => setCloseKind(e.target.value as typeof closeKind)}>
-                {(['out_of_stock', 'demand_cancelled', 'other'] as const).map((k) => (
-                  <option key={k} value={k}>
-                    {PO_CLOSE_KIND_LABELS[k]}
-                  </option>
-                ))}
+                <ValueOptions values={['out_of_stock', 'demand_cancelled', 'other'] as const} labels={PO_CLOSE_KIND_LABELS} />
               </Select>
               {po.lines.some((l) => l.breakdown.reject.pendingMilli > 0) && (
                 <p className="text-[12.5px] text-clay">有拒收待处理：拒收不合格要按实收结束的，请在明细行点「按实收关闭」（带上拒收记录与收货单号）。</p>

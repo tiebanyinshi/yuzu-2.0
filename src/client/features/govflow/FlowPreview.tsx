@@ -8,7 +8,7 @@ import type { GfFlowConfigView, GfPreviewResult, GfConfigOverview } from '@share
 import { api, errorMessage } from '../../lib/api';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Options, Select, Textarea } from '../../components/ui';
 import { yuanToCents } from './money';
 
 const TIER_LABELS = { basic: '基础审核', enhanced: '超出基础审核' } as const;
@@ -59,11 +59,7 @@ export function FlowPreview({ meta, flows, rules }: { meta: GfMeta; flows: GfFlo
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="事项类型" htmlFor="gf-pv-type">
           <Select id="gf-pv-type" value={docType} onChange={(e) => setDocType(e.target.value as GfDocType)} data-testid="gf-pv-type">
-            {GF_DOC_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {GF_OA_DOC_TYPE_LABELS[t]}
-              </option>
-            ))}
+            <Options of={GF_DOC_TYPES} label={(t) => GF_OA_DOC_TYPE_LABELS[t]} />
           </Select>
         </Field>
         <Field label="金额（元，不含税）" htmlFor="gf-pv-amount" error={cents === null ? '金额格式不对' : undefined}>
@@ -72,51 +68,31 @@ export function FlowPreview({ meta, flows, rules }: { meta: GfMeta; flows: GfFlo
         <Field label="费用承担部门" htmlFor="gf-pv-dept">
           <Select id="gf-pv-dept" value={departmentId} onChange={(e) => setDepartmentId(e.target.value ? Number(e.target.value) : '')} data-testid="gf-pv-dept">
             <option value="">不选</option>
-            {meta.departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={meta.departments} />
           </Select>
         </Field>
         <Field label="经营主体" htmlFor="gf-pv-entity">
           <Select id="gf-pv-entity" value={entityId} onChange={(e) => setEntityId(e.target.value ? Number(e.target.value) : '')}>
             <option value="">不限</option>
-            {meta.entities.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name}
-              </option>
-            ))}
+            <Options of={meta.entities} />
           </Select>
         </Field>
         <Field label="谁提交" htmlFor="gf-pv-by">
           <Select id="gf-pv-by" value={submittedBy} onChange={(e) => setSubmittedBy(e.target.value ? Number(e.target.value) : '')}>
             <option value="">我自己</option>
-            {meta.staff.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+            <Options of={meta.staff} />
           </Select>
         </Field>
         <Field label="事项本人" htmlFor="gf-pv-subject">
           <Select id="gf-pv-subject" value={subjectStaffId} onChange={(e) => setSubject(e.target.value ? Number(e.target.value) : '')}>
             <option value="">未另指定</option>
-            {meta.staff.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+            <Options of={meta.staff} />
           </Select>
         </Field>
         <Field label="内部履约执行人" htmlFor="gf-pv-performer">
           <Select id="gf-pv-performer" value={performerId} onChange={(e) => setPerformerId(e.target.value ? Number(e.target.value) : '')}>
             <option value="">不选</option>
-            {meta.staff.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+            <Options of={meta.staff} />
           </Select>
         </Field>
       </div>

@@ -21,7 +21,7 @@ import {
   type PunchToday,
 } from '@shared/oa';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
@@ -33,7 +33,7 @@ import { FacePunchCapture, liveCameraSupported, type FaceCaptureDone } from './F
 import { uploadPhoto } from './oaImage';
 import { PunchTag } from './AttendanceStatus';
 import { Badge, Button, Card, Field, Notice, Skeleton, Textarea } from '../../components/ui';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 
 const TODAY_KEY = ['oa', 'punch-today'] as const;
 
@@ -262,8 +262,7 @@ export function PunchPage() {
         setError(e.message);
         setSelfie(null);
         setFace(null);
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(errorMessage(e));
+      } else setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -508,12 +507,9 @@ export function PunchPage() {
                   {photo && <img src={photo.preview} alt="外勤照片" className="size-16 rounded-md object-cover" />}
                 </div>
                 <div className="flex justify-end gap-2">
-                  <Button variant="ghost" onClick={() => setOutwork(false)}>
-                    取消
-                  </Button>
-                  <Button variant="primary" loading={busy} disabled={busy || !photo || !reason.trim()} onClick={() => void sendOutwork()} data-testid="outwork-submit">
+                  <DialogActions onCancel={() => setOutwork(false)} loading={busy} disabled={busy || !photo || !reason.trim()} onClick={() => void sendOutwork()} data-testid="outwork-submit">
                     外勤打卡
-                  </Button>
+                  </DialogActions>
                 </div>
               </Card>
             )}

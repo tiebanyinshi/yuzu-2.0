@@ -47,11 +47,11 @@ import { attachment, csvReply, toCsv } from '../lib/csv';
 import type { Actor, Deps } from '../lib/context';
 import { daysBetween, todayIn } from '../lib/dates';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { likeContains } from '../lib/like';
+import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { setTxTimeouts } from '../lib/tx';
 import { dateSchema, idParam, parse, positiveCents } from '../lib/validate';
-import { erpOpAbandoned } from './erp-ops';
 import { loadExpenseRules } from './expenses';
 import { readFile, storePdf } from './inventory/files';
 import { saveImage } from './requests';
@@ -249,7 +249,7 @@ const EXPORT_LIMIT = 50_000;
 export async function loadLedger(db: Db, raw: unknown, today: string, limit = LEDGER_LIMIT): Promise<InvoiceLedger> {
   const f = parse(LedgerQuery, raw ?? {});
   const rules = await loadExpenseRules(db);
-  const q = f.q ? `%${f.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
+  const q = f.q ? likeContains(f.q) : null;
   const where = db`true
     ${f.view === 'voided' ? db`AND i.status = 'voided'` : db`AND i.status = 'valid'`}
     ${f.view === 'pending' ? db`AND i.cert_status = 'pending'` : db``}
@@ -335,43 +335,24 @@ export async function invoiceTodo(db: Db, today: string): Promise<InvoiceTodo> {
   return { due: row!.due, overdue: row!.overdue };
 }
 
+interface InvoiceOfNo {
+  id: number;
+  invoiceNo: string;
+  kind: string;
+  kindLabel: string;
+  issuerName: string;
+  supplierId: number | null;
+  invoiceDate: string;
+  totalCents: number;
+  taxCents: number;
+  taxRateBp: number;
+  usedBy: string | null;
+  inPayables: boolean;
+}
+
 /** 登记报销页按号码找台账里的发票（没作废的） */
-export async function findByNo(
-  db: Db,
-  invoiceNo: string,
-): Promise<
-  {
-    id: number;
-    invoiceNo: string;
-    kind: string;
-    kindLabel: string;
-    issuerName: string;
-    supplierId: number | null;
-    invoiceDate: string;
-    totalCents: number;
-    taxCents: number;
-    taxRateBp: number;
-    usedBy: string | null;
-    inPayables: boolean;
-  }[]
-> {
-  const rows = await db<
-    {
-      id: number;
-      invoiceNo: string;
-      kind: string;
-      kindLabel: string;
-      issuerName: string;
-      supplierId: number | null;
-      supplierName: string | null;
-      invoiceDate: string;
-      totalCents: string;
-      taxCents: string;
-      taxRateBp: number;
-      usedBy: string | null;
-      poLines: number;
-    }[]
-  >`
+export async function findByNo(db: Db, invoiceNo: string): Promise<InvoiceOfNo[]> {
+  const rows = await db<(Omit<InvoiceOfNo, 'totalCents' | 'taxCents' | 'inPayables'> & { totalCents: string; taxCents: string; supplierName: string | null; poLines: number })[]>`
     SELECT i.id, i.invoice_no, i.kind, i.kind_label, i.issuer_name, i.supplier_id, s.name AS supplier_name, i.invoice_date,
            i.total_cents::text AS total_cents, i.tax_cents::text AS tax_cents, i.tax_rate_bp,
            (SELECT c.doc_no FROM expense_claims c WHERE c.invoice_id = i.id AND c.status IN ${db(ACTIVE_CLAIM)} LIMIT 1) AS used_by,
@@ -486,57 +467,43 @@ export async function createManualInvoice(deps: Deps, raw: unknown, actor: Actor
   if (!kind) throw unprocessable('INVOICE_TYPE_INVALID', '台账只登记要填号码的发票（专票、普票等），请刷新页面后重选发票类型');
   // 手填的不放进摘要：升级前就在「结果待确认」里的原请求照样对得上
   const requestHash = hashRequest({ ...input, clientKey: undefined, manual: true, entryMethod: input.entryMethod === 'manual' ? undefined : input.entryMethod });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM supplier_invoices WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张发票，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 先取操作编号的咨询锁（与「确认作废」串行），确认这笔没有被作废
-      await assertNotFenced(tx, input.clientKey, 'supplier_invoice', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      let supplierName = '';
-      if (input.supplierId) {
-        const [s] = await tx<{ name: string }[]>`SELECT name FROM suppliers WHERE id = ${input.supplierId}`;
-        if (!s) throw notFound('供应商不存在');
-        supplierName = s.name;
-      }
-      await lockInvoiceNo(tx, input.invoiceNo);
-      const issuer = (supplierName || input.issuerName).trim().toLowerCase();
-      const dup = (await findByNo(tx, input.invoiceNo)).find((c) => (input.supplierId && c.supplierId === input.supplierId) || c.issuerName.trim().toLowerCase() === issuer);
-      if (dup) throw conflict('INVOICE_DUPLICATE', `${dup.issuerName || '这个开票方'}的发票 ${input.invoiceNo} 已经在台账里了（登错了先作废原来那张）`, { invoiceId: dup.id });
-      const [row] = await tx<{ id: number }[]>`
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM supplier_invoices WHERE client_key = ${input.clientKey}`, requestHash, '该操作编号已用于另一张发票，请刷新页面后重新填写');
+  const op = { key: input.clientKey, type: 'supplier_invoice', find, unique: ['supplier_invoices_client_key_key'] } as const;
+  return submitOnce(deps.sql, op, async (tx) => {
+    let supplierName = '';
+    if (input.supplierId) {
+      const [s] = await tx<{ name: string }[]>`SELECT name FROM suppliers WHERE id = ${input.supplierId}`;
+      if (!s) throw notFound('供应商不存在');
+      supplierName = s.name;
+    }
+    await lockInvoiceNo(tx, input.invoiceNo);
+    const issuer = (supplierName || input.issuerName).trim().toLowerCase();
+    const dup = (await findByNo(tx, input.invoiceNo)).find((c) => (input.supplierId && c.supplierId === input.supplierId) || c.issuerName.trim().toLowerCase() === issuer);
+    if (dup) throw conflict('INVOICE_DUPLICATE', `${dup.issuerName || '这个开票方'}的发票 ${input.invoiceNo} 已经在台账里了（登错了先作废原来那张）`, { invoiceId: dup.id });
+    const [row] = await tx<{ id: number }[]>`
         INSERT INTO supplier_invoices (invoice_no, supplier_id, issuer_name, invoice_date, total_cents, tax_cents, tax_rate_bp, note,
                                        kind, kind_label, source, cert_status, client_key, request_hash, created_by, entry_method)
         VALUES (${input.invoiceNo}, ${input.supplierId}, ${input.supplierId ? '' : input.issuerName}, ${input.invoiceDate}, ${input.totalCents},
                 ${input.taxCents}, ${input.taxRateBp}, ${input.note}, ${kind.key}, ${kind.label}, 'manual',
                 ${invoiceTypeCertifies(kind) ? 'pending' : 'not_required'}, ${input.clientKey}, ${requestHash}, ${actor.id}, ${input.entryMethod})
         RETURNING id`;
-      const invoiceId = Number(row!.id);
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'input_invoice',
-        targetType: 'supplier_invoice',
-        targetId: invoiceId,
-        detail: { op: 'create', invoiceNo: input.invoiceNo, totalCents: input.totalCents, kind: kind.label },
-        ip,
-      });
-      return { id: invoiceId, replayed: false };
+    const invoiceId = Number(row!.id);
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'input_invoice',
+      targetType: 'supplier_invoice',
+      targetId: invoiceId,
+      detail: { op: 'create', invoiceNo: input.invoiceNo, totalCents: input.totalCents, kind: kind.label },
+      ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'supplier_invoices_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
-    }
+    return invoiceId;
+  }).catch((error) => {
     if (isUniqueViolation(error, 'supplier_invoices_no') || isUniqueViolation(error, 'supplier_invoices_no_issuer')) {
       throw conflict('INVOICE_DUPLICATE', `这个开票方的发票 ${input.invoiceNo} 已经在台账里了（登错了先作废原来那张）`);
     }
     throw error;
-  }
+  });
 }
 
 // ───────────────────────── 认证 ─────────────────────────

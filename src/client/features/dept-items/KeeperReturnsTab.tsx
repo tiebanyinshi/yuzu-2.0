@@ -1,21 +1,16 @@
 // 库存 → 部门退库（docs/DEPT_ITEMS.md 第 3 节）：库管在这里收部门退回来的东西。
 
 import { useState } from 'react';
-import { useSearchParams } from 'react-router';
 import { Segmented } from '../../components/ui';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ReturnList, ReturnSheet } from './DeptReturns';
+import { useUrlPatch } from '../inventory/listParts';
 
 export function KeeperReturnsTab() {
-  const [params, setParams] = useSearchParams();
+  const [params, patch] = useUrlPatch();
   const [filter, setFilter] = useState<'submitted' | 'all'>('submitted');
   const id = Number(params.get('ret')) || null;
-  const open = (next: number | null) => {
-    const p = new URLSearchParams(params);
-    if (next) p.set('ret', String(next));
-    else p.delete('ret');
-    setParams(p, { replace: true });
-  };
+  const open = (next: number | null) => patch({ ret: next ? String(next) : null });
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7" data-testid="keeper-returns">
       <div className="max-w-4xl space-y-3">

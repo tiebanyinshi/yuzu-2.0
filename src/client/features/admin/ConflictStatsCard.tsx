@@ -41,6 +41,7 @@ export function ConflictStatsCard() {
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <Segmented
               ariaLabel="看哪七天"
+              className="max-w-full flex-wrap"
               value={String(at)}
               onChange={(v) => setAt(Number(v))}
               options={q.data!.weeks.map((w, i) => ({ value: String(i), label: i === 0 ? '最近七天' : `${md(w.from)}–${md(w.to)}` }))}

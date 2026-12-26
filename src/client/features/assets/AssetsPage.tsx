@@ -4,7 +4,7 @@
 
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate } from 'react-router';
+import { Navigate, Link, useSearchParams } from 'react-router';
 import { Plus, Printer, ScanLine } from 'lucide-react';
 import {
   ASSET_CATEGORIES,
@@ -18,6 +18,7 @@ import {
   type AssetStatus,
   type AssetStocktake,
 } from '@shared/assets';
+import { ASSET_USEFUL_MONTHS_DEFAULT, ASSET_USEFUL_MONTHS_MAX } from '@shared/dept-cost';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
@@ -30,9 +31,12 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Segmented, Select } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { useDepartments } from '../inventory/queries';
+import { DialogActions, ValueOptions, RowOptions, TextField, MoneyField } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { waiting } from '../inventory/listParts';
 
 const KEY = ['erp', 'assets'] as const;
 type Tab = 'cards' | 'stocktake';
@@ -45,7 +49,9 @@ export function AssetsPage() {
   const [status, setStatus] = useState<AssetStatus | ''>('');
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [creating, setCreating] = useState(false);
-  const [openId, setOpenId] = useState<number | null>(null);
+  // 从「找不到的设备」、通知点进来直接打开那一张（?asset=）
+  const [params] = useSearchParams();
+  const [openId, setOpenId] = useState<number | null>(() => Number(params.get('asset')) || null);
   const qs = new URLSearchParams(Object.entries({ q, status }).filter(([, v]) => v) as [string, string][]).toString();
   const cards = useQuery({ queryKey: [...KEY, 'list', qs], queryFn: () => api.get<AssetCard[]>(`/api/erp/assets?${qs}`) });
   if (!can('asset.read')) return <Navigate to="/erp" replace />;
@@ -87,11 +93,7 @@ export function AssetsPage() {
               <Input fullWidth={false} value={q} onChange={(e) => setQ(e.target.value)} placeholder="编号、名称、保管人" className="h-9 w-56" aria-label="搜索资产" />
               <Select fullWidth={false} value={status} onChange={(e) => setStatus(e.target.value as AssetStatus | '')} className="h-9 w-32 text-[13px]" aria-label="状态">
                 <option value="">全部状态</option>
-                {ASSET_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {ASSET_STATUS_LABELS[s]}
-                  </option>
-                ))}
+                <ValueOptions values={ASSET_STATUSES} labels={ASSET_STATUS_LABELS} />
               </Select>
             </div>
             <DataTable
@@ -140,7 +142,17 @@ export function AssetsPage() {
             />
           </>
         ) : (
-          <StocktakeView manage={manage} />
+          <>
+            <p className="text-[13px] leading-relaxed text-ink-3">
+              部门盘点时会一起盘本部门的设备，这里扫码盘的也算数。
+              {manage && (
+                <Link to="/erp/dept-count/missing" className="ml-1 font-semibold text-lake underline-offset-2 hover:underline">
+                  看部门说找不到的设备
+                </Link>
+              )}
+            </p>
+            <StocktakeView manage={manage} />
+          </>
         )}
       </div>
       <CreateDialog open={creating} onClose={() => setCreating(false)} />
@@ -159,8 +171,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
   const [lines, setLines] = useState<AssetReceiptLine[] | null>(null);
   const [lineId, setLineId] = useState<number | null>(null);
   const [form, setForm] = useState({ name: '', category: 'fixed' as AssetCategory, departmentId: '', location: '', keeper: '', original: '', acquiredOn: '', quantity: '1', note: '' });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('asset_card', { onClose, onSettled: () => qc.invalidateQueries({ queryKey: KEY }) });
   const pending = useErpPending(['asset_card']);
   useResetOnOpen(open, () => {
     setSource('manual');
@@ -200,10 +211,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
               : null;
   const submit = async () => {
     if (problem || original === null) return;
-    setBusy(true);
-    setError(null);
     const body = {
-      clientKey: uuid(),
       name: form.name.trim(),
       category: form.category,
       departmentId: Number(form.departmentId) || null,
@@ -215,19 +223,13 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
       receiptLineId: source === 'receipt' ? lineId : null,
       note: form.note.trim(),
     };
-    try {
-      await sendErpOp({ key: body.clientKey, type: 'asset_card', url: '/api/erp/assets', body, summary: `建卡 ${body.name} × ${qty}`, staffName: session.staff.displayName });
-      toast({ tone: 'success', title: `已建 ${qty} 张资产卡片`, body: body.name });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'error', title: '建卡没收到结果', body: '记在页面上方的「结果待确认」里，查回或按原内容重新提交' });
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await qc.invalidateQueries({ queryKey: KEY });
-    }
+    await send({
+      url: '/api/erp/assets',
+      body,
+      summary: `建卡 ${body.name} × ${qty}`,
+      ok: () => toast({ tone: 'success', title: `已建 ${qty} 张资产卡片`, body: body.name }),
+      unsure: { tone: 'error', title: '建卡没收到结果', body: '记在页面上方的「结果待确认」里，查回或按原内容重新提交' },
+    });
   };
   return (
     <Dialog
@@ -235,16 +237,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
       onClose={busy ? () => {} : onClose}
       title="建资产卡片"
       width="max-w-2xl"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void submit()} data-testid="asset-create-confirm">
-            建卡
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!problem} onConfirm={submit} testId="asset-create-confirm" confirmLabel="建卡" />}
     >
       <div className="space-y-3">
         <Segmented<'manual' | 'receipt'>
@@ -287,38 +280,20 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
           </Field>
           <Field label="类别" htmlFor="as-cat">
             <Select id="as-cat" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value as AssetCategory })} className="h-10">
-              {ASSET_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {ASSET_CATEGORY_LABELS[c]}
-                </option>
-              ))}
+              <ValueOptions values={ASSET_CATEGORIES} labels={ASSET_CATEGORY_LABELS} />
             </Select>
           </Field>
           <Field label="使用部门" htmlFor="as-dept">
             <Select id="as-dept" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value })} className="h-10">
               <option value="">不分部门</option>
-              {(departments.data ?? []).map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
+              <RowOptions rows={departments.data} />
             </Select>
           </Field>
-          <Field label="存放位置" htmlFor="as-loc">
-            <Input id="as-loc" value={form.location} maxLength={60} onChange={(e) => setForm({ ...form, location: e.target.value })} className="h-10" />
-          </Field>
-          <Field label="保管人" htmlFor="as-keeper">
-            <Input id="as-keeper" value={form.keeper} maxLength={20} onChange={(e) => setForm({ ...form, keeper: e.target.value })} className="h-10" />
-          </Field>
-          <Field label="每张原值（元）" htmlFor="as-orig">
-            <MoneyInput id="as-orig" value={form.original} onChange={(e) => setForm({ ...form, original: e.target.value })} className="h-10" data-testid="asset-original" />
-          </Field>
-          <Field label="取得日期" htmlFor="as-date">
-            <Input id="as-date" type="date" value={form.acquiredOn} max={session.calendarToday} onChange={(e) => setForm({ ...form, acquiredOn: e.target.value })} className="h-10" />
-          </Field>
-          <Field label="张数（一件一张）" htmlFor="as-qty">
-            <Input id="as-qty" inputMode="numeric" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} className="h-10" data-testid="asset-qty" />
-          </Field>
+          <TextField label="存放位置" id="as-loc" value={form.location} onValue={(v) => setForm({ ...form, location: v })} maxLength={60} className="h-10" />
+          <TextField label="保管人" id="as-keeper" value={form.keeper} onValue={(v) => setForm({ ...form, keeper: v })} maxLength={20} className="h-10" />
+          <MoneyField label="每张原值（元）" id="as-orig" value={form.original} onValue={(v) => setForm({ ...form, original: v })} className="h-10" data-testid="asset-original" />
+          <TextField label="取得日期" id="as-date" type="date" value={form.acquiredOn} onValue={(v) => setForm({ ...form, acquiredOn: v })} max={session.calendarToday} className="h-10" />
+          <TextField label="张数（一件一张）" id="as-qty" inputMode="numeric" value={form.quantity} onValue={(v) => setForm({ ...form, quantity: v })} className="h-10" data-testid="asset-qty" />
         </div>
         {problem && <p className="text-[12.5px] text-ink-3">{problem}</p>}
         {error && <Notice tone="error" title={error} />}
@@ -348,82 +323,78 @@ function AssetSheet({ id, manage, onClose }: { id: number | null; manage: boolea
   };
   return (
     <Dialog open={id !== null} onClose={onClose} title={a ? `${a.assetNo} · ${a.name}` : '资产卡片'} width="max-w-2xl" footer={null}>
-      {detail.isPending ? (
-        <Skeleton className="h-40" />
-      ) : detail.error ? (
-        <Notice tone="error" title={errorMessage(detail.error)} />
-      ) : a ? (
-        <div className="space-y-3 text-[13px]" data-testid="asset-detail">
-          <p className="flex flex-wrap items-center gap-2">
-            <Badge tone={STATUS_TONES[a.status]}>{ASSET_STATUS_LABELS[a.status]}</Badge>
-            <span>{ASSET_CATEGORY_LABELS[a.category]}</span>
-            <span>原值 {formatYuan(a.originalCents)}</span>
-            <span>取得 {a.acquiredOn}</span>
-            {a.receipt && <span className="text-ink-3">来自收货单 {a.receipt.docNo}</span>}
-          </p>
-          <p className="text-ink-2">{[a.departmentName ?? '不分部门', a.location, a.keeper].filter(Boolean).join(' · ')}</p>
-          {manage && a.status !== 'scrapped' && (
-            <div className="flex flex-wrap gap-1.5">
-              <Button size="sm" variant="secondary" onClick={() => setTransfer({ departmentId: a.departmentId ? String(a.departmentId) : '', location: a.location, keeper: a.keeper })}>
-                调拨
-              </Button>
-              {(['in_use', 'idle', 'repair'] as const)
-                .filter((s) => s !== a.status)
-                .map((s) => (
-                  <Button key={s} size="sm" variant="ghost" onClick={() => void change({ kind: 'status', status: s })}>
-                    改成{ASSET_STATUS_LABELS[s]}
-                  </Button>
+      {waiting(detail, 'h-40') ??
+        (a ? (
+          <div className="space-y-3 text-[13px]" data-testid="asset-detail">
+            <p className="flex flex-wrap items-center gap-2">
+              <Badge tone={STATUS_TONES[a.status]}>{ASSET_STATUS_LABELS[a.status]}</Badge>
+              <span>{ASSET_CATEGORY_LABELS[a.category]}</span>
+              <span>原值 {formatYuan(a.originalCents)}</span>
+              <span>取得 {a.acquiredOn}</span>
+              {a.receipt && <span className="text-ink-3">来自收货单 {a.receipt.docNo}</span>}
+            </p>
+            <p className="text-ink-2">{[a.departmentName ?? '不分部门', a.location, a.keeper].filter(Boolean).join(' · ')}</p>
+            {a.category === 'fixed' && (
+              <UsefulMonths key={a.version} asset={a} editable={manage && a.status !== 'scrapped'} onSave={(usefulMonths) => change({ kind: 'edit', name: a.name, note: a.note, usefulMonths })} />
+            )}
+            {manage && a.status !== 'scrapped' && (
+              <div className="flex flex-wrap gap-1.5">
+                <Button size="sm" variant="secondary" onClick={() => setTransfer({ departmentId: a.departmentId ? String(a.departmentId) : '', location: a.location, keeper: a.keeper })}>
+                  调拨
+                </Button>
+                {(['in_use', 'idle', 'repair'] as const)
+                  .filter((s) => s !== a.status)
+                  .map((s) => (
+                    <Button key={s} size="sm" variant="ghost" onClick={() => void change({ kind: 'status', status: s })}>
+                      改成{ASSET_STATUS_LABELS[s]}
+                    </Button>
+                  ))}
+                <Button size="sm" variant="ghost" onClick={() => setScrapping(true)}>
+                  报废
+                </Button>
+              </div>
+            )}
+            {transfer && (
+              <div className="grid gap-2 rounded-md bg-paper-2 p-2.5 sm:grid-cols-4">
+                <Select value={transfer.departmentId} onChange={(e) => setTransfer({ ...transfer, departmentId: e.target.value })} className="h-9" aria-label="使用部门">
+                  <option value="">不分部门</option>
+                  <RowOptions rows={departments.data} />
+                </Select>
+                <Input value={transfer.location} maxLength={60} onChange={(e) => setTransfer({ ...transfer, location: e.target.value })} placeholder="存放位置" className="h-9" />
+                <Input value={transfer.keeper} maxLength={20} onChange={(e) => setTransfer({ ...transfer, keeper: e.target.value })} placeholder="保管人" className="h-9" />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void change({ kind: 'transfer', departmentId: Number(transfer.departmentId) || null, location: transfer.location.trim(), keeper: transfer.keeper.trim() })}
+                >
+                  保存调拨
+                </Button>
+              </div>
+            )}
+            <section>
+              <h3 className="mb-1 text-[12.5px] font-bold text-ink-2">变动记录</h3>
+              <ul className="space-y-1 text-[12.5px]">
+                {a.changes.map((c) => (
+                  <li key={c.id} className="rounded-md border border-line px-2.5 py-1">
+                    {c.kind === 'create'
+                      ? '建卡'
+                      : c.kind === 'transfer'
+                        ? '调拨'
+                        : c.kind === 'status'
+                          ? `改状态：${ASSET_STATUS_LABELS[(c.detail as { to: AssetStatus }).to] ?? ''}`
+                          : c.kind === 'scrap'
+                            ? '报废'
+                            : '修改'}
+                    {c.reason ? ` · ${c.reason}` : ''}
+                    <span className="ml-1.5 text-ink-3">
+                      {c.createdByName} · {formatDateTime(c.createdAt)}
+                    </span>
+                  </li>
                 ))}
-              <Button size="sm" variant="ghost" onClick={() => setScrapping(true)}>
-                报废
-              </Button>
-            </div>
-          )}
-          {transfer && (
-            <div className="grid gap-2 rounded-md bg-paper-2 p-2.5 sm:grid-cols-4">
-              <Select value={transfer.departmentId} onChange={(e) => setTransfer({ ...transfer, departmentId: e.target.value })} className="h-9" aria-label="使用部门">
-                <option value="">不分部门</option>
-                {(departments.data ?? []).map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </Select>
-              <Input value={transfer.location} maxLength={60} onChange={(e) => setTransfer({ ...transfer, location: e.target.value })} placeholder="存放位置" className="h-9" />
-              <Input value={transfer.keeper} maxLength={20} onChange={(e) => setTransfer({ ...transfer, keeper: e.target.value })} placeholder="保管人" className="h-9" />
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => void change({ kind: 'transfer', departmentId: Number(transfer.departmentId) || null, location: transfer.location.trim(), keeper: transfer.keeper.trim() })}
-              >
-                保存调拨
-              </Button>
-            </div>
-          )}
-          <section>
-            <h3 className="mb-1 text-[12.5px] font-bold text-ink-2">变动记录</h3>
-            <ul className="space-y-1 text-[12.5px]">
-              {a.changes.map((c) => (
-                <li key={c.id} className="rounded-md border border-line px-2.5 py-1">
-                  {c.kind === 'create'
-                    ? '建卡'
-                    : c.kind === 'transfer'
-                      ? '调拨'
-                      : c.kind === 'status'
-                        ? `改状态：${ASSET_STATUS_LABELS[(c.detail as { to: AssetStatus }).to] ?? ''}`
-                        : c.kind === 'scrap'
-                          ? '报废'
-                          : '修改'}
-                  {c.reason ? ` · ${c.reason}` : ''}
-                  <span className="ml-1.5 text-ink-3">
-                    {c.createdByName} · {formatDateTime(c.createdAt)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        </div>
-      ) : null}
+              </ul>
+            </section>
+          </div>
+        ) : null)}
       <ReasonDialog
         open={scrapping}
         title={a ? `报废 · ${a.assetNo}` : '报废'}
@@ -438,6 +409,37 @@ function AssetSheet({ id, manage, onClose }: { id: number | null; manage: boolea
         }}
       />
     </Dialog>
+  );
+}
+
+/** 设备按几个月摊：每月使用成本里单列，不进部门合计 */
+function UsefulMonths({ asset: a, editable, onSave }: { asset: AssetDetail; editable: boolean; onSave: (months: number | null) => Promise<void> }) {
+  const [text, setText] = useState(a.usefulMonths === null ? '' : String(a.usefulMonths));
+  const months = text.trim() ? Number(text) : null;
+  const bad = months !== null && (!Number.isInteger(months) || months < 1 || months > ASSET_USEFUL_MONTHS_MAX);
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2" data-testid="asset-useful-months">
+      <label className="flex items-center gap-2">
+        每月成本按
+        <Input
+          fullWidth={false}
+          inputMode="numeric"
+          className="h-9 w-20 text-right"
+          value={text}
+          disabled={!editable}
+          placeholder={String(ASSET_USEFUL_MONTHS_DEFAULT)}
+          onChange={(e) => setText(e.target.value.replace(/\D/g, ''))}
+          aria-label="按几个月摊"
+        />
+        个月摊
+      </label>
+      {editable && months !== a.usefulMonths && (
+        <Button size="sm" variant="secondary" disabled={bad} onClick={() => void onSave(months)}>
+          保存
+        </Button>
+      )}
+      {bad && <span className="text-clay">要在 1–{ASSET_USEFUL_MONTHS_MAX} 之间</span>}
+    </div>
   );
 }
 
@@ -502,11 +504,7 @@ function StocktakeView({ manage }: { manage: boolean }) {
         <div className="flex flex-wrap items-center gap-2">
           <Select fullWidth={false} value={dept} onChange={(e) => setDept(e.target.value)} className="h-9 w-40 text-[13px]" aria-label="盘点范围">
             <option value="">全部资产</option>
-            {(departments.data ?? []).map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
+            <RowOptions rows={departments.data} />
           </Select>
           <Button size="sm" variant="primary" icon={<ScanLine className="size-4" />} onClick={() => void start()} data-testid="stocktake-start">
             开始盘点

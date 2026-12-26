@@ -12,12 +12,11 @@ import { test } from './steps';
 import type { FrontdeskBoard, VisitDetail } from '../src/shared/frontdesk';
 import { createStaff } from '../src/server/modules/staff';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let today = '';
 let tagNo = 0;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const nextTag = (zone: 'male' | 'female') => {
   tagNo += 1;
   return { tagCode: `${zone === 'male' ? 'K' : 'G'}${String(tagNo).padStart(3, '0')}`, zone };

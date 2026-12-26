@@ -5,13 +5,12 @@ import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { shiftDate } from '../src/shared/labels';
-import { api, login, setup, type TestContext } from './helpers';
+import { api, login, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
 let buyer: string;
 let keeper: string;
-const q = (n: number) => Math.round(n * 1000);
 
 const supplier = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/suppliers?all=1')).body.find((s: { code: string }) => s.code === code);
 const material = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/materials?all=1')).body.find((m: { code: string }) => m.code === code);

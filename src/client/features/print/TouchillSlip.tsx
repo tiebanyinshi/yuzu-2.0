@@ -175,6 +175,14 @@ export function TouchillMetaList({ rows }: { rows: { left: ReactNode; right?: Re
   );
 }
 
+/** 信息行里的一格「名字 值」（值加粗）；mono 是单号，num 是时间、日期、金额。名字以「：」结尾的后面不空格 */
+export const pair = (label: string, value: ReactNode, kind?: 'mono' | 'num') => (
+  <>
+    {label.endsWith('：') ? label : `${label} `}
+    <b className={kind === 'mono' ? 'font-mono' : kind}>{value}</b>
+  </>
+);
+
 /** 小节标题行 */
 export function TouchillSectionTitle({ left, right }: { left: ReactNode; right?: ReactNode }) {
   return (

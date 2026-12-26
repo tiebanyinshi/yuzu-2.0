@@ -11,7 +11,7 @@ import { formatYuan, parseYuan } from '@shared/money';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { Button, Card, Field, Input, Notice, Options, PendingBadge, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { membershipKeys, useMembershipRules } from './queries';
 
 /** 「会员体系 → 会员规则」页签的内容（8.0.19 起三个分区合成一个，外框在 MembershipSection） */
@@ -282,11 +282,7 @@ function RulesEditor() {
           </Field>
           <Field label="期初导入定档最高" htmlFor="onboard-max" hint="最高档要新充值达到门槛">
             <Select id="onboard-max" value={draft.onboardMaxGrade} disabled={!editable} onChange={(e) => setDraft({ ...draft, onboardMaxGrade: Number(e.target.value) })}>
-              {Array.from({ length: MAX_GRADE }, (_, i) => i + 1).map((g) => (
-                <option key={g} value={g}>
-                  L{g} {draft.grades[g]?.name}
-                </option>
-              ))}
+              <Options of={Array.from({ length: MAX_GRADE }, (_, i) => i + 1)} label={(g) => `L${g} ${draft.grades[g]?.name ?? ''}`} />
             </Select>
           </Field>
         </div>

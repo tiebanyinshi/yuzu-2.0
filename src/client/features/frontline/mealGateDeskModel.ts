@@ -5,9 +5,10 @@
  */
 import { awayUntilText } from '@shared/away-lock';
 import { TAG_CODE_PATTERN, normalizeTagCode, type BillLine } from '@shared/frontdesk';
-import { CARD_UID_PATTERN, normalizeCardUid, type TagCardFound } from '@shared/frontdesk-risk';
+import type { TagCardFound } from '@shared/frontdesk-risk';
 import { MEAL_PERIOD_LABELS, mealPeriodAt, mealPeriodRange, type MealEntryPreview, type MealEntryRow, type MealPeriod, type MealPeriodKey } from '@shared/dining-meals';
 import { formatYuan } from '@shared/money';
+import { tagBlocked } from './deskTagText';
 
 /** 「刚刚」角标留多久（同休闲娱乐：2 分钟） */
 export const JUST_MS = 2 * 60_000;
@@ -129,19 +130,11 @@ export function toTagCode(raw: string): string | null {
   return TAG_CODE_PATTERN.test(code) ? code : null;
 }
 
-/** 作废原因像不像读卡器打进来的（牌号或芯片号：只有字母数字、没有别的字）——同休闲娱乐的撤单原因 */
-export function looksLikeScan(raw: string): boolean {
-  const t = raw.trim();
-  return TAG_CODE_PATTERN.test(normalizeTagCode(t)) || (/^[0-9A-Za-z:\-\s]+$/.test(t) && /\d/.test(t) && CARD_UID_PATTERN.test(normalizeCardUid(t)));
-}
+/** 作废原因不收读卡器打进来的（同休闲娱乐的撤单原因） */
+export { looksLikeScan } from './deskTagText';
 
 /** 按芯片号查到的牌能不能登记进餐：要有在店的客人（锁牌外出、这一餐登记过没有，看预览） */
-export function mealCardProblem(f: TagCardFound): string | null {
-  const code = f.tag.code;
-  if (f.state === 'in_use') return null;
-  if (f.state === 'inactive') return `手牌 ${code} 已停用，不能登记进餐`;
-  return `手牌 ${code} ${f.state === 'locked' ? `已锁定（${f.tag.lockReason ?? '原因未填'}），` : ''}现在没有在店的客人，不能登记进餐`;
-}
+export const mealCardProblem = (f: TagCardFound) => tagBlocked(f, '登记进餐');
 
 /**
  * 读卡器在这一页怎么读：没在问的时候滴卡 = 敲了这个牌号（加进这一组）；

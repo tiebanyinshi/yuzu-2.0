@@ -8,6 +8,7 @@ import { calendarDateOf, zonedTime } from '@shared/business-date';
 import { toHalfWidth } from '@shared/halfwidth';
 import { shiftDate } from '@shared/labels';
 import { MP_CODE } from '@shared/mp';
+import { tagBlocked } from './deskTagText';
 
 export type Tile = TablesBoard['tables'][number];
 export type Line = TableSessionDetail['lines'][number];
@@ -297,9 +298,4 @@ export function memberTermOf(raw: string): MemberTerm | null {
 export const POS_REF_RE = /^[0-9A-Za-z]{6,20}$/;
 
 /** 按芯片号查到的牌能不能当主牌：要有在店的客人 */
-export function mainTagProblem(f: { state: string; tag: { code: string; lockReason?: string | null } }): string | null {
-  const code = f.tag.code;
-  if (f.state === 'in_use') return null;
-  if (f.state === 'inactive') return `手牌 ${code} 已停用，不能当主牌`;
-  return `手牌 ${code} ${f.state === 'locked' ? `已锁定（${f.tag.lockReason ?? '原因未填'}），` : ''}现在没有在店的客人，不能当主牌`;
-}
+export const mainTagProblem = (f: Parameters<typeof tagBlocked>[0]) => tagBlocked(f, '当主牌');

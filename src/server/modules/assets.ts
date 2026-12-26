@@ -9,21 +9,21 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ASSET_BATCH_MAX, ASSET_CATEGORIES, ASSET_STATUSES, type AssetCard, type AssetChange, type AssetDetail, type AssetReceiptLine, type AssetStocktake } from '@shared/assets';
+import { ASSET_USEFUL_MONTHS_MAX } from '@shared/dept-cost';
 import type { Db } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { todayIn } from '../lib/dates';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
-import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { dateSchema, idParam, parse } from '../lib/validate';
-import { erpOpAbandoned } from './erp-ops';
 
 const CARD_SELECT = (db: Db) => db`
   SELECT c.id, c.asset_no, c.name, c.category, c.department_id, d.name AS department_name, c.location, c.keeper, c.original_cents,
-         c.acquired_on::text AS acquired_on, c.status, c.material_id, c.note, c.version, c.created_at,
+         c.acquired_on::text AS acquired_on, c.useful_months, c.status, c.material_id, c.note, c.version, c.created_at,
          CASE WHEN c.receipt_line_id IS NULL THEN NULL
               ELSE json_build_object('docId', doc.id, 'docNo', doc.doc_no, 'lineId', c.receipt_line_id) END AS receipt
   FROM asset_cards c
@@ -122,15 +122,13 @@ export async function createAssets(deps: Deps, raw: unknown, actor: Actor, ip?: 
   const input = parse(CreateInput, raw);
   if (input.acquiredOn > todayIn(deps.config.timezone)) throw badRequest('取得日期不能晚于今天');
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.clientKey);
-    await assertNotFenced(tx, input.clientKey, 'asset_card', erpOpAbandoned);
-    const existing = await tx<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM asset_cards WHERE client_key = ${input.clientKey} ORDER BY id`;
-    if (existing.length) {
-      if (existing[0]!.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次建卡，请刷新页面后重新填写');
-      return { ids: existing.map((e) => Number(e.id)), replayed: true };
-    }
+  // 一次建几张的共用一个编号：查回的是那一次的全部
+  const find = async (db: Db) => {
+    const rows = await db<HashedRow[]>`SELECT id, request_hash FROM asset_cards WHERE client_key = ${input.clientKey} ORDER BY id`;
+    if (rows.length && rows[0]!.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次建卡，请刷新页面后重新填写');
+    return rows.length ? rows.map((e) => Number(e.id)) : null;
+  };
+  const r = await submitOnce(deps.sql, { key: input.clientKey, type: 'asset_card', find }, async (tx) => {
     if (input.departmentId) {
       const [d] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${input.departmentId}`;
       if (!d || !d.active) throw unprocessable('DEPARTMENT_INACTIVE', '使用部门不存在或已停用');
@@ -167,8 +165,9 @@ export async function createAssets(deps: Deps, raw: unknown, actor: Actor, ip?: 
       detail: { op: 'create', name: input.name, quantity: input.quantity, receiptLineId: input.receiptLineId },
       ip,
     });
-    return { ids, replayed: false };
+    return ids;
   });
+  return { ids: r.id, replayed: r.replayed };
 }
 
 const ChangeInput = z.discriminatedUnion('kind', [
@@ -182,7 +181,14 @@ const ChangeInput = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.literal('status'), expectedVersion: z.number().int().positive(), status: z.enum(['in_use', 'idle', 'repair'], '请选择状态'), reason: z.string().trim().max(200).default('') }),
   z.object({ kind: z.literal('scrap'), expectedVersion: z.number().int().positive(), reason: z.string('请写报废原因').trim().min(2, '请写报废原因（至少 2 个字）').max(200) }),
-  z.object({ kind: z.literal('edit'), expectedVersion: z.number().int().positive(), name: z.string().trim().min(1, '请填写名称').max(60), note: z.string().trim().max(200).default('') }),
+  z.object({
+    kind: z.literal('edit'),
+    expectedVersion: z.number().int().positive(),
+    name: z.string().trim().min(1, '请填写名称').max(60),
+    note: z.string().trim().max(200).default(''),
+    /** 按几个月摊（每月使用成本里单列）：不带 = 不改，null = 默认 36 个月 */
+    usefulMonths: z.number('使用月数要是数字').int('使用月数要是整数').min(1, '至少 1 个月').max(ASSET_USEFUL_MONTHS_MAX, `最多 ${ASSET_USEFUL_MONTHS_MAX} 个月`).nullable().optional(),
+  }),
 ]);
 
 /** 调拨、改状态、报废、改名称与备注：只锁卡片一行，带版本号；记变动记录 */
@@ -200,7 +206,7 @@ export async function changeAsset(deps: Deps, id: number, raw: unknown, actor: A
         const [d] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${input.departmentId}`;
         if (!d || !d.active) throw unprocessable('DEPARTMENT_INACTIVE', '使用部门不存在或已停用');
       }
-      await tx`UPDATE asset_cards SET department_id = ${input.departmentId}, location = ${input.location}, keeper = ${input.keeper}, version = version + 1, updated_at = now() WHERE id = ${id}`;
+      await tx`UPDATE asset_cards SET department_id = ${input.departmentId}, place_id = CASE WHEN department_id IS DISTINCT FROM ${input.departmentId} THEN NULL ELSE place_id END, location = ${input.location}, keeper = ${input.keeper}, version = version + 1, updated_at = now() WHERE id = ${id}`;
       await tx`INSERT INTO asset_changes (asset_id, kind, detail, reason, created_by) VALUES (${id}, 'transfer', ${tx.json({ from: { departmentId: c.departmentId, location: c.location, keeper: c.keeper }, to: { departmentId: input.departmentId, location: input.location, keeper: input.keeper } } as never)}, ${input.reason}, ${actor.id})`;
     } else if (input.kind === 'status') {
       await tx`UPDATE asset_cards SET status = ${input.status}, version = version + 1, updated_at = now() WHERE id = ${id}`;
@@ -209,8 +215,8 @@ export async function changeAsset(deps: Deps, id: number, raw: unknown, actor: A
       await tx`INSERT INTO asset_changes (asset_id, kind, detail, reason, created_by) VALUES (${id}, 'scrap', ${tx.json({ from: c.status } as never)}, ${input.reason}, ${actor.id})`;
       await tx`UPDATE asset_cards SET status = 'scrapped', version = version + 1, updated_at = now() WHERE id = ${id}`;
     } else {
-      await tx`UPDATE asset_cards SET name = ${input.name}, note = ${input.note}, version = version + 1, updated_at = now() WHERE id = ${id}`;
-      await tx`INSERT INTO asset_changes (asset_id, kind, detail, created_by) VALUES (${id}, 'edit', ${tx.json({ from: c.name, to: input.name } as never)}, ${actor.id})`;
+      await tx`UPDATE asset_cards SET name = ${input.name}, note = ${input.note}, useful_months = ${input.usefulMonths === undefined ? tx`useful_months` : input.usefulMonths}, version = version + 1, updated_at = now() WHERE id = ${id}`;
+      await tx`INSERT INTO asset_changes (asset_id, kind, detail, created_by) VALUES (${id}, 'edit', ${tx.json({ from: c.name, to: input.name, ...(input.usefulMonths === undefined ? {} : { usefulMonths: input.usefulMonths }) } as never)}, ${actor.id})`;
     }
     await writeAudit(tx, { staffId: actor.id, action: 'asset_card', targetType: 'asset_card', targetId: id, detail: { op: input.kind, assetNo: c.assetNo }, ip });
   });
@@ -241,20 +247,7 @@ async function liveResult(db: Db, id: number, departmentId: number | null): Prom
 }
 
 export async function getStocktake(db: Db, id: number): Promise<AssetStocktake> {
-  const [s] = await db<
-    {
-      id: number;
-      docNo: string;
-      departmentId: number | null;
-      departmentName: string | null;
-      status: 'open' | 'closed';
-      note: string;
-      startedByName: string;
-      startedAt: string;
-      closedAt: string | null;
-      result: StocktakeResult | null;
-    }[]
-  >`
+  const [s] = await db<(Omit<AssetStocktake, 'expected' | 'found' | 'missing' | 'extra' | 'scans'> & { result: StocktakeResult | null })[]>`
     SELECT t.id, t.doc_no, t.department_id, d.name AS department_name, t.status, t.note, s.display_name AS started_by_name, t.started_at, t.closed_at, t.result
     FROM asset_stocktakes t JOIN staff s ON s.id = t.started_by LEFT JOIN departments d ON d.id = t.department_id WHERE t.id = ${id}`;
   if (!s) throw notFound('盘点不存在');
@@ -299,15 +292,9 @@ export async function startStocktake(deps: Deps, raw: unknown, actor: Actor, ip?
     raw,
   );
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, input.clientKey);
-    await assertNotFenced(tx, input.clientKey, 'asset_stocktake', erpOpAbandoned);
-    const [existing] = await tx<{ id: number; requestHash: string | null }[]>`SELECT id, request_hash FROM asset_stocktakes WHERE client_key = ${input.clientKey}`;
-    if (existing) {
-      if (existing.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次盘点，请刷新页面后重新开始');
-      return { id: Number(existing.id), replayed: true };
-    }
+  const find = (db: Db) =>
+    hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM asset_stocktakes WHERE client_key = ${input.clientKey}`, requestHash, '该操作编号已用于另一次盘点，请刷新页面后重新开始');
+  const { id, replayed } = await submitOnce(deps.sql, { key: input.clientKey, type: 'asset_stocktake', find }, async (tx) => {
     if (input.departmentId) {
       const [d] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${input.departmentId}`;
       if (!d || !d.active) throw unprocessable('DEPARTMENT_INACTIVE', '盘点的部门不存在或已停用');
@@ -317,9 +304,9 @@ export async function startStocktake(deps: Deps, raw: unknown, actor: Actor, ip?
       INSERT INTO asset_stocktakes (doc_no, department_id, note, started_by, client_key, request_hash)
       VALUES (${docNo}, ${input.departmentId}, ${input.note}, ${actor.id}, ${input.clientKey}, ${requestHash}) RETURNING id`;
     await writeAudit(tx, { staffId: actor.id, action: 'asset_stocktake', targetType: 'asset_stocktake', targetId: row!.id, detail: { op: 'start', docNo, departmentId: input.departmentId }, ip });
-    return { id: Number(row!.id), replayed: false };
+    return Number(row!.id);
   });
-  return { stocktake: await getStocktake(deps.sql, r.id), replayed: r.replayed };
+  return { stocktake: await getStocktake(deps.sql, id), replayed };
 }
 
 /** 扫一个码（资产编号）：同一个码只记一次；对不上的也记下（结束时列在「不在范围里的」） */

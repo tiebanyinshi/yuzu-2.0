@@ -12,6 +12,7 @@ import { publicationFields, applyPublication } from './print-operation';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { idParam, parse } from '../lib/validate';
 import { loadDiningOutlets } from './dining-v8139';
+import { settingRow } from '../lib/store-settings';
 
 export const cardKey = (storeId: number, itemId: number) => 'drink_card:' + storeId + ':' + itemId;
 const number = z.number().min(0).max(100000).optional();
@@ -46,7 +47,7 @@ const cardInput = z.object({
   details: detailsSchema,
 });
 export async function loadCard(db: Db, storeId: number, itemId: number, name: string): Promise<DrinkCard> {
-  const [row] = await db<{ value: DrinkCard }[]>`SELECT value FROM settings WHERE key=${cardKey(storeId, itemId)}`;
+  const row = await settingRow<DrinkCard>(db, cardKey(storeId, itemId));
   return row?.value ?? { version: 0, link: null, origin: '', details: emptyDrinkDetails(name) };
 }
 

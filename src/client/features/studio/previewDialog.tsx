@@ -23,7 +23,7 @@ import { formatTime } from '../../lib/utils';
 import { QrCode } from '../../components/QrCode';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Input, Segmented, Select, Skeleton } from '../../components/ui';
+import { Button, Input, Options, Segmented, Select, Skeleton } from '../../components/ui';
 
 /** 平板菜单预览从画布带过来的：菜单列表、画布上看的哪份菜单（null 为平板现在用的）、画布的语言与字号档 */
 export interface PreviewEmenuContext {
@@ -141,12 +141,7 @@ function PreviewConditions({ list, view, onChange }: { list: StudioMenuList | nu
         data-testid="studio-preview-menu"
       >
         <option value="">按时间自动{auto ? `（这个时间用「${auto.name}」）` : ''}</option>
-        {(list?.menus ?? []).map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.name}
-            {m.active ? '' : '（停用）'}
-          </option>
-        ))}
+        <Options of={list?.menus} label={(m) => `${m.name}${m.active ? '' : '（停用）'}`} />
       </Select>
       <span>时间</span>
       <div className="flex gap-2">

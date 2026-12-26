@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Download, Search } from 'lucide-react';
 import { ENTRY_TYPE_LABELS, maskPhone, PAYMENT_METHOD_LABELS } from '@shared/labels';
@@ -6,14 +6,16 @@ import type { LedgerRow } from '@shared/types';
 import { errorMessage } from '../../lib/api';
 import { useLedger } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
+import { useUrlFilters } from '../../lib/useUrlFilters';
 import { cn, downloadUrl, formatTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DateNav } from '../../components/DateNav';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
-import { Badge, Button, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Notice, Options, Segmented, Select, Skeleton } from '../../components/ui';
 import { ReversalDialog, type ReversalTarget } from '../flows/ReversalDialog';
 import { ActivityRow, ENTRY_META } from '../workbench/ActivityList';
+import { InvoiceMarkBadge } from '../sales-invoices/InvoiceMarkBadge';
 import { DocDrawer } from './DocDrawer';
 import { LedgerTabs } from './LedgerTabs';
 import { OrdersPanel } from './OrdersPanel';
@@ -29,36 +31,13 @@ export function LedgerPage() {
 function BalanceLedger() {
   const session = useSession();
   const can = useCan();
-  const [params, setParams] = useSearchParams();
+  const { params, update, q, setQ } = useUrlFilters('q');
   const date = params.get('date') ?? session.today;
   const type = (params.get('type') as TypeFilter) ?? 'all';
-  const [q, setQ] = useState(params.get('q') ?? '');
   const [operator, setOperator] = useState('');
   const [open, setOpen] = useState<LedgerRow | null>(null);
   const [reverseTarget, setReverseTarget] = useState<ReversalTarget | null>(null);
   const historyAllowed = can('ledger.readHistory');
-
-  const update = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(patch)) {
-      if (v) next.set(k, v);
-      else next.delete(k);
-    }
-    setParams(next, { replace: true });
-  };
-
-  // 搜索词停顿 250ms 后再同步到地址栏并查询
-  const urlQ = params.get('q') ?? '';
-  useEffect(() => {
-    if (q.trim() === urlQ) return;
-    const t = setTimeout(() => {
-      const next = new URLSearchParams(window.location.search);
-      if (q.trim()) next.set('q', q.trim());
-      else next.delete('q');
-      setParams(next, { replace: true });
-    }, 250);
-    return () => clearTimeout(t);
-  }, [q, urlQ, setParams]);
 
   const ledger = useLedger({
     date: historyAllowed ? date : session.today,
@@ -122,11 +101,7 @@ function BalanceLedger() {
         />
         <Select fullWidth={false} value={operator} onChange={(e) => setOperator(e.target.value)} className="h-9 min-w-[128px] text-[13px]" aria-label="操作人">
           <option value="">全部操作人</option>
-          {operators.map((o) => (
-            <option key={o} value={o}>
-              {o}
-            </option>
-          ))}
+          <Options of={operators} />
         </Select>
         <div className="relative min-w-[200px] flex-1 md:max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
@@ -198,6 +173,7 @@ function BalanceLedger() {
                             <span className={cn('truncate', reversed && 'text-ink-3')}>{r.entryType === 'reversal' ? `原单 ${r.relatedDocNo} · ${r.summary}` : r.summary}</span>
                             {reversed && <Badge tone="clay">已撤销</Badge>}
                             {crossDay && <Badge tone="ember">跨日</Badge>}
+                            <InvoiceMarkBadge mark={r.invoice} />
                           </div>
                           {r.entryType === 'recharge' && r.paymentMethod && <p className="text-[12px] text-ink-3">{PAYMENT_METHOD_LABELS[r.paymentMethod]}</p>}
                         </td>

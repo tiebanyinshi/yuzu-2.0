@@ -18,7 +18,7 @@
  * 这两个写操作不在柚子的「结果待确认」类型里，按同样的规矩在 complaintDeskPending.ts 记。
  * 认刷卡用新版共用的 deskCard.ts：登记第一步「哪张手牌」填进去；没在问的时候刷 = 在输入框敲了这个牌号（筛出这张牌的）。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate } from 'react-router';
 import type { CheckoutDetail, CheckoutSummary } from '@shared/checkout';
@@ -29,14 +29,18 @@ import { useLivePoll } from '../../lib/livePoll';
 import { useBusinessToday } from '../../lib/revenue';
 import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatTime, isTypingTarget } from '../../lib/utils';
+import { cn, formatTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { HeldMark } from '../../components/RecordHold';
 import { useToast } from '../../components/Toast';
 import { Badge, Kbd, Notice } from '../../components/ui';
+import { readPrefJson, savePref } from './devicePref';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
+import { useDigitPick } from './deskDigitPick';
 import { RECORD_WORDS, useHeldSpots } from './deskHeld';
-import { AskPanel, useAsk } from './deskKit';
+import { useDeskKeys } from './deskKeys';
+import { AskPanel, DeskInput, KeyChip, pressKey, typeIntoInput, useAsk } from './deskKit';
+import { PendingReopen } from './deskSideParts';
 import {
   complaintAccess,
   complaintSwipePaused,
@@ -65,8 +69,7 @@ import {
 } from './complaintDeskModel';
 import { readComplaintPending, useComplaintPending, type ComplaintOutcome } from './complaintDeskPending';
 import { DetailBox, ElsewhereBox, RecentBox, type Recent } from './complaintDeskSide';
-import { createDigitHold } from './roomDeskModel';
-import { autoFocusField, autoFocusOn } from '../../lib/keysMode';
+import { autoFocusField } from '../../lib/keysMode';
 
 /** 底部一排键（照 demo） */
 const KEYS = [
@@ -87,22 +90,11 @@ type Target = { visitId: number; code: string; guest: string; where: string; gon
 type View = { status: ComplaintStatus; range: Exclude<RangeKey, 'custom'> };
 
 function loadView(): View {
-  try {
-    const v = JSON.parse(localStorage.getItem(PREF_KEY) ?? 'null') as Partial<View> | null;
-    return {
-      status: v?.status && STATUS_ORDER.includes(v.status) ? v.status : 'open',
-      range: v?.range && (RANGE_PRESETS as readonly string[]).includes(v.range) ? v.range : '7',
-    };
-  } catch {
-    return { status: 'open', range: '7' };
-  }
-}
-function saveView(v: View) {
-  try {
-    localStorage.setItem(PREF_KEY, JSON.stringify(v));
-  } catch {
-    /* 存不了就不记 */
-  }
+  const v = readPrefJson(PREF_KEY) as Partial<View> | null;
+  return {
+    status: v?.status && STATUS_ORDER.includes(v.status) ? v.status : 'open',
+    range: v?.range && (RANGE_PRESETS as readonly string[]).includes(v.range) ? v.range : '7',
+  };
 }
 
 export function ComplaintDeskPage() {
@@ -121,7 +113,7 @@ export function ComplaintDeskPage() {
   const setView = (v: Partial<View>) =>
     setViewState((old) => {
       const next = { ...old, ...v };
-      saveView(next);
+      savePref(PREF_KEY, JSON.stringify(next));
       return next;
     });
   const [custom, setCustom] = useState<{ from: string; to: string } | null>(null);
@@ -176,20 +168,8 @@ export function ComplaintDeskPage() {
   // 先占住（防并发 BK29）：别处正在处理的那一条写着谁，点到先问
   const held = useHeldSpots({ kind: 'complaint', words: RECORD_WORDS, kit, bad, refetch: () => qc.invalidateQueries({ queryKey: ledgerKey }) });
 
-  // ── 就地问一句有选项时按的单个数字先等一下（读卡器打卡号时头几个字先进页面，照 LeisureDeskPage） ──
-  const digitHold = useRef(createDigitHold()).current;
-  const digitHeld = useRef<string | null>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [digitHold]);
-  useEffect(() => {
-    digitHeld.current = null;
-    digitHold.cancel();
-  }, [kit.ask, digitHold]);
+  /** 就地问一句有选项时按的单个数字先等一下再选：读卡器打卡号的头几个字不能把选项按下去（deskDigitPick.ts） */
+  const digits = useDigitPick(kit, inputRef);
 
   /** 正在问「哪张手牌」（读卡器刷到的牌只在这时填进去） */
   const askingTag = useRef(false);
@@ -329,6 +309,15 @@ export function ComplaintDeskPage() {
     setRecent((list) => (list[0] && list[0].remarkId === null ? [{ ...list[0], remarkId: hit.remarkId }, ...list.slice(1)] : list));
   }, [listQ.data]);
 
+  /** 内容、处理结果写得行不行：太短、太长、像刷到的卡号都提示一句（没写成，接着问） */
+  const noteOk = (t: string, short: string, what: string, how: string) => {
+    if (t.length < NOTE_MIN) bad(`${short}，至少 ${NOTE_MIN} 个字`);
+    else if (t.length > NOTE_MAX) bad(`最多 ${NOTE_MAX} 字`, `现在 ${t.length} 字`);
+    else if (looksLikeScan(t)) bad(`这像是刷到的卡号，不是${what}`, how);
+    else return true;
+    return false;
+  };
+
   // ── 登记（F2）：手牌 →（今天来过几次的选一次）→ 类型 → 内容；Esc 一步步退回 ──
   /** 敲进来的牌号是哪一位客人：在店的直接用；不在店的找今天结过账的来访（不止一次的问选哪一次） */
   const findTargets = async (raw: string): Promise<Target[] | string> => {
@@ -467,18 +456,7 @@ export function ComplaintDeskPage() {
           continue;
         }
         const t = note.trim();
-        if (t.length < NOTE_MIN) {
-          bad(`写清楚一点，至少 ${NOTE_MIN} 个字`);
-          continue;
-        }
-        if (t.length > NOTE_MAX) {
-          bad(`最多 ${NOTE_MAX} 字`, `现在 ${t.length} 字`);
-          continue;
-        }
-        if (looksLikeScan(t)) {
-          bad('这像是刷到的卡号，不是内容', '用字写客人说了什么，再回车');
-          continue;
-        }
+        if (!noteOk(t, '写清楚一点', '内容', '用字写客人说了什么，再回车')) continue;
         const to: Target = target;
         const tag: string = kind;
         if (blocked()) return;
@@ -527,18 +505,7 @@ export function ComplaintDeskPage() {
       });
       if (v === null) return no(complaint ? '没有处理' : '没有标');
       const t = v.trim();
-      if (t.length < NOTE_MIN) {
-        bad(`写一下处理结果，至少 ${NOTE_MIN} 个字`);
-        continue;
-      }
-      if (t.length > NOTE_MAX) {
-        bad(`最多 ${NOTE_MAX} 字`, `现在 ${t.length} 字`);
-        continue;
-      }
-      if (looksLikeScan(t)) {
-        bad('这像是刷到的卡号，不是处理结果', '没有标；用字写怎么处理的，再回车');
-        continue;
-      }
+      if (!noteOk(t, '写一下处理结果', '处理结果', '没有标；用字写怎么处理的，再回车')) continue;
       if (blocked()) return;
       afterWrite(
         await pend.submit(() => ({
@@ -653,18 +620,12 @@ export function ComplaintDeskPage() {
   // ── 认刷卡（共用部件 deskCard.ts，需求方 2026-12-01）：登记第一步「哪张手牌」填进去；没在问的时候刷 = 敲了这个牌号（筛出这张牌的）。
   //    这一次登记正在处理的这张再刷只提示「本次已刷」；问别的（类型、内容、处理结果、日期、待确认）时不读，只提示一句 ──
   const onReader = (m: CardMessage) => toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
-  useDeskCardSwipe<{ text: string; askText: string }>({
+  useDeskCardSwipe({
     active: access.enter,
     paused: kit.ask && !askingTag.current && !flowTag.current ? complaintSwipePaused(kit.ask.title) : null,
     opKey: flowOn ? `reg:${flowOn}` : 'idle',
     isDuplicate: (c) => flowTag.current === c || (!kit.ask && normalizeTagCode(text) === c),
-    snapshot: () => ({ text, askText: kit.text }),
-    restore: (x) => {
-      digitHold.cancel();
-      digitHeld.current = null;
-      setText(x.text);
-      if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);
-    },
+    ...digits.keepText(text, setText),
     onTag: (hit) => {
       if (kit.ask && askingTag.current) {
         kit.done(hit.code);
@@ -683,76 +644,21 @@ export function ComplaintDeskPage() {
     onMessage: onReader,
   });
 
-  /** 问一句的输入框：有选项时敲了单个数字先等一下（卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
-  const onAskInput = (v: string) => {
-    const held = digitHeld.current;
-    digitHeld.current = null;
-    digitHold.cancel();
-    const value = held !== null && v !== '' ? held + v : v;
-    const a = kit.ask;
-    if (a?.options?.length && !kit.text && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
-      digitHeld.current = value;
-      return digitHold.defer(() => {
-        digitHeld.current = null;
-        kit.onInput(value);
-      });
-    }
-    kit.onInput(value);
-  };
-  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (digitHold.pending() && e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      return digitHold.flush();
-    }
-    if (e.key === 'Escape') {
-      digitHeld.current = null;
-      digitHold.cancel();
-    }
-    void kit.onInputKey(e);
-  };
-
   // 全页按键（照 demo）：直接敲字进输入框；Enter 处理；F2 登记；F9 打印；↑↓ 选；Tab 换状态；← → 换范围；Esc 一层层退
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
-        if (e.key === 'F2') return void register();
-        if (e.key === 'F9') return void print();
-        return no(`${e.key} 在这一页没有用`, HELP);
-      }
-      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
-        if (e.key.length === 1 && plain) {
-          e.preventDefault();
-          const v = digitHeld.current + e.key;
-          digitHeld.current = null;
-          digitHold.cancel();
-          inputRef.current?.focus();
-          return kit.onInput(v);
-        }
-        if (e.key === 'Enter' && digitHold.pending()) {
-          e.preventDefault();
-          return digitHold.flush();
-        }
-        digitHeld.current = null;
-        digitHold.cancel();
-      }
-      const opt = kit.ask && e.target !== inputRef.current && plain && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
-      if (opt) {
-        e.preventDefault();
-        digitHeld.current = e.key;
-        return digitHold.defer(() => {
-          digitHeld.current = null;
-          kit.done(opt.value);
-        });
-      }
-      if (kit.ask && e.key === 'Tab') return e.preventDefault();
-      if (kit.onWindowKey(e)) return;
-      if (!plain) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+  useDeskKeys(kit, inputRef, {
+    digits,
+    fkey: (key) => {
+      if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
+      if (key === 'F2') return void register();
+      if (key === 'F9') return void print();
+      return no(`${key} 在这一页没有用`, HELP);
+    },
+    first: (e) => {
+      if (!kit.ask || e.key !== 'Tab') return false;
+      e.preventDefault();
+      return true;
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         enter();
@@ -768,17 +674,8 @@ export function ComplaintDeskPage() {
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !text) {
         e.preventDefault();
         if (access.see) turnRange(e.key === 'ArrowRight' ? 1 : -1);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 40));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 40);
+    },
   });
   useEffect(() => {
     if (sel) document.querySelector(`[data-testid="complaint-${sel.remarkId}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -965,54 +862,38 @@ export function ComplaintDeskPage() {
       {/* 底部：左输入框 + 一排键，右「就地问一句」 */}
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="complaints-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="complaints-input-label">
-              {kit.ask ? (kit.ask.title.startsWith('结果待确认') ? '待确认' : kit.ask.title.startsWith('登记') ? '登记' : kit.ask.title.startsWith('自选') ? '日期' : '处理') : '客诉'}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return onAskInput(e.target.value);
-                setText(e.target.value.slice(0, 40));
-              }}
-              onKeyDown={onAskKey}
-              placeholder={placeholder}
-              aria-label={kit.ask ? kit.ask.title : '找手牌、内容'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="complaints-input"
-            />
-          </div>
+          <DeskInput
+            id="complaints"
+            kit={kit}
+            keys={digits}
+            inputRef={inputRef}
+            label={kit.ask ? (kit.ask.title.startsWith('结果待确认') ? '待确认' : kit.ask.title.startsWith('登记') ? '登记' : kit.ask.title.startsWith('自选') ? '日期' : '处理') : '客诉'}
+            text={text}
+            onText={(v) => setText(v.slice(0, 40))}
+            placeholder={placeholder}
+            name="找手牌、内容"
+          />
           <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0" data-testid="complaints-keys">
             {KEYS.map((k) => (
-              <button
+              <KeyChip
                 key={k.key}
-                type="button"
+                k={k}
                 onClick={() => {
                   if (k.key === 'ArrowDown') return no('输入框空着时 ↑↓ 选一条，Enter 处理它');
-                  window.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, bubbles: true }));
+                  pressKey(k.key);
                 }}
-                className="tap relative flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
+                className="tap relative shrink-0"
                 data-testid={`complaints-key-${k.key}`}
-              >
-                <Kbd>{'label' in k ? k.label : k.key}</Kbd> {k.name}
-              </button>
+              />
             ))}
           </div>
         </div>
         <div className="w-full min-w-0 lg:w-[400px]" data-testid="complaints-ask">
           <AskPanel kit={kit} />
           {!kit.ask && pend.pending && pendHidden && (
-            <button
-              type="button"
-              onClick={() => void resolvePending()}
-              className="tap relative w-full rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-3.5 py-2 text-left text-[13px] font-semibold"
-              data-testid="complaints-pending-reopen"
-            >
+            <PendingReopen testId="complaints-pending-reopen" onClick={() => void resolvePending()}>
               还有一笔结果待确认（{pend.pending.summary}），点这里处理
-            </button>
+            </PendingReopen>
           )}
           {!kit.ask && !(pend.pending && pendHidden) && (
             <p className="hidden rounded-[14px] border border-line bg-card px-3.5 py-2.5 text-[12.5px] text-ink-3 lg:block" data-testid="complaints-ask-idle">

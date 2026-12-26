@@ -4,22 +4,14 @@
 //   · 回滚脚本只去掉 885 加的那几个岗位的，885 之前就有的留着；配置日志只追加。
 // 拦的是：升级后外联部、保安部或自建部门多了成本卡权限、后台去掉了的又回来；回滚把门店自己加的也去掉。
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
 import { COSTCARD_DAILY_DEPARTMENTS } from '../src/shared/positions';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '885_cost_card_daily_board.sql';
 const ROLLBACK = new URL('../docs/rollback/885_cost_card_daily_board.down.sql', import.meta.url);
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const daily = async () => (await sql<{ positionKey: string }[]>`SELECT position_key FROM position_suggestions WHERE permission = 'costcard.daily' ORDER BY position_key`).map((r) => r.positionKey);
 /** 第 n 条以后的配置日志里成本卡的那几条（升级到最新时后面的迁移也会记别的权限，如 974 的技师提成绩效，不算在这里） */

@@ -10,7 +10,7 @@ import { cn, downloadUrl, formatDateTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
-import { Dialog, Sheet } from '../../components/Overlay';
+import { Dialog, DialogActions, Sheet } from '../../components/Overlay';
 import { Badge, Button, IconButton, Skeleton } from '../../components/ui';
 import { FitText } from './charts';
 
@@ -448,14 +448,9 @@ export function KangmeiExportDialog({
       description="Excel 直接打开不乱码（UTF-8 BOM CSV），每次导出自动写入操作审计。"
       width="max-w-xl"
       footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" icon={<Download className="size-4" />} onClick={doExport} data-testid="kangmei-export-confirm">
-            立即导出 CSV 表格
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" icon={<Download className="size-4" />} onClick={doExport} data-testid="kangmei-export-confirm">
+          立即导出 CSV 表格
+        </DialogActions>
       }
     >
       <div className="space-y-3">

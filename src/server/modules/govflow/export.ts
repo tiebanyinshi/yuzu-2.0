@@ -9,13 +9,13 @@ import type { Actor } from '../../lib/context';
 import { z } from 'zod';
 import { GF_DOC_TYPES, GF_OA_DOC_TYPE_LABELS, GF_STATUS_LABELS, GF_STATUSES } from '@shared/govflow';
 import { ISO_DATE } from '@shared/business-date';
-import { attachment } from '../../lib/csv';
-import { buildXlsx } from '../../lib/xlsx';
 import { writeAudit } from '../../lib/audit';
 import { forbidden, unprocessable } from '../../lib/errors';
 import type { Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { parse } from '../../lib/validate';
+import { replyXlsx } from '../../lib/replies';
+import { exportTable, exportTime } from '../../lib/export-table';
 
 /** routes.ts 里的几样（传进来，不反向引用 routes.ts，免得循环引用） */
 export interface ExportHelpers {
@@ -24,8 +24,6 @@ export interface ExportHelpers {
   listSelect: (db: Db) => Fragment;
   cardsOf: (db: Db, actor: Actor, rows: Record<string, unknown>[], timeZone: string) => Promise<GfDocCard[]>;
 }
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const EXPORT_LIMIT = 2000;
 /** 每批读多少项（按编号往后翻） */
 const EXPORT_BATCH = 500;
@@ -37,8 +35,6 @@ const ExportQuery = z.object({
   docType: z.enum(GF_DOC_TYPES).optional(),
   status: z.enum(GF_STATUSES).optional(),
 });
-
-const fmt = (at: Date | string, tz: string) => new Date(at).toLocaleString('zh-CN', { timeZone: tz, hour12: false });
 
 export function registerGovflowExport(app: FastifyInstance, deps: Deps, { staffOnly, seesAll, listSelect, cardsOf }: ExportHelpers) {
   const { sql } = deps;
@@ -76,47 +72,28 @@ export function registerGovflowExport(app: FastifyInstance, deps: Deps, { staffO
       : [];
     const history = new Map<number, string[]>();
     for (const a of acts) {
-      const line = `第${a.round}轮第${a.level}级 ${a.actorName} ${ACTION_LABELS[a.action] ?? a.action} ${fmt(a.createdAt, tz)}${a.comment ? `：${a.comment}` : ''}`;
+      const line = `第${a.round}轮第${a.level}级 ${a.actorName} ${ACTION_LABELS[a.action] ?? a.action} ${exportTime(a.createdAt, tz)}${a.comment ? `：${a.comment}` : ''}`;
       const list = history.get(Number(a.docId)) ?? [];
       list.push(line);
       history.set(Number(a.docId), list);
     }
     const specialOf = new Map(specials.map((s) => [Number(s.docId), s.nos]));
-    const buffer = buildXlsx({
-      name: '业财法事项',
-      columns: [
-        { header: '业务编号', width: 16 },
-        { header: '类型', width: 10 },
-        { header: '事项', width: 28 },
-        { header: '经营主体', width: 14 },
-        { header: '费用承担部门', width: 12 },
-        { header: '金额（元）', width: 12 },
-        { header: '发起人', width: 10 },
-        { header: '发起时间', width: 18 },
-        { header: '状态', width: 10 },
-        { header: '逾期', width: 6 },
-        { header: '当前', width: 16 },
-        { header: '审批记录', width: 60 },
-        { header: '微信特批', width: 16 },
-      ],
-      rows: cards.map((c) => [
-        c.bizNo,
-        GF_OA_DOC_TYPE_LABELS[c.docType],
-        c.title,
-        c.entityName ?? '',
-        c.departmentName ?? '',
-        c.amountCents === null ? '' : c.amountCents / 100,
-        c.createdByName,
-        fmt(c.createdAt, tz),
-        GF_STATUS_LABELS[c.status],
-        c.overdue ? '是' : '',
-        c.currentLabel ?? '',
-        (history.get(c.id) ?? []).join('\n'),
-        specialOf.get(c.id) ?? '',
-      ]),
-    });
+    const buffer = exportTable('业财法事项', cards, [
+      ['业务编号', 16, (c) => c.bizNo],
+      ['类型', 10, (c) => GF_OA_DOC_TYPE_LABELS[c.docType]],
+      ['事项', 28, (c) => c.title],
+      ['经营主体', 14, (c) => c.entityName ?? ''],
+      ['费用承担部门', 12, (c) => c.departmentName ?? ''],
+      ['金额（元）', 12, (c) => (c.amountCents === null ? '' : c.amountCents / 100)],
+      ['发起人', 10, (c) => c.createdByName],
+      ['发起时间', 18, (c) => exportTime(c.createdAt, tz)],
+      ['状态', 10, (c) => GF_STATUS_LABELS[c.status]],
+      ['逾期', 6, (c) => (c.overdue ? '是' : '')],
+      ['当前', 16, (c) => c.currentLabel ?? ''],
+      ['审批记录', 60, (c) => (history.get(c.id) ?? []).join('\n')],
+      ['微信特批', 16, (c) => specialOf.get(c.id) ?? ''],
+    ]);
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'gf_docs', detail: { ...q, count: cards.length }, ip: req.ip });
-    attachment(reply, `业财法事项_${todayIn(tz)}.xlsx`, XLSX_TYPE);
-    return reply.send(buffer);
+    return replyXlsx(reply, `业财法事项_${todayIn(tz)}.xlsx`, buffer);
   });
 }

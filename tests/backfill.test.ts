@@ -14,6 +14,7 @@ import { checkout } from '../src/server/modules/frontdesk/checkout';
 import { checkin, swapTag } from '../src/server/modules/frontdesk/visits';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
+import { postCheckout } from './desk-kit';
 
 // 店主 2026-12-04「免票和降档也放开」：8.3.50 起免票、改便宜的票种、门票降档不用授权（TICKET_AUTH_ENABLED 关着，见 tests/ticket-auth-off-v8350.test.ts）；
 // 这里核对的是开关打开时的老规矩（以后要用改回 true），所以在这个文件里打开
@@ -43,8 +44,7 @@ const charge = (cookie: string, visitId: number, amount: number, body: Record<st
     expectedTotal: amount,
     ...body,
   });
-const pay = (cookie: string, visitIds: number[], expectedTotal: number, payments: unknown[], body: Record<string, unknown> = {}) =>
-  api(ctx.app, cookie, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds, expectedTotal, payments, ...body });
+const pay = (cookie: string, visitIds: number[], expectedTotal: number, payments: unknown[], body: Record<string, unknown> = {}) => postCheckout(ctx, visitIds, expectedTotal, payments, body, cookie);
 const preview = (cookie: string, ids: number[], at?: Date) =>
   api(ctx.app, cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}${at ? `&at=${encodeURIComponent(at.toISOString())}` : ''}`);
 /** 店员在 from 接待、to 结账（现金）：制造一段已离店的来访 */

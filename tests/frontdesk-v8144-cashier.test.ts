@@ -11,6 +11,7 @@ import type { FrontdeskBoard, VisitDetail } from '../src/shared/frontdesk';
 import { DEFAULT_DICTIONARIES } from '../src/shared/custom-fields';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -34,8 +35,7 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'R', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
   await createStaff(ctx.sql, { username: 'rduty', displayName: '值班甲', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
   duty = await login(ctx.app, 'rduty');
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '买角茶水', category: '水吧', price: 1800 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '买角茶水').id;
+  itemId = await addItem(ctx, { name: '买角茶水', category: '水吧', price: 1800 });
 });
 afterAll(async () => {
   await ctx?.close();

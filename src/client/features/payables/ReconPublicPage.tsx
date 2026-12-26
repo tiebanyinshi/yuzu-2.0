@@ -6,7 +6,8 @@ import { useParams } from 'react-router';
 import { RECON_REPLY_LABELS, type ReconPublicView, type ReconReply } from '@shared/cycles';
 import { formatAmount } from '@shared/money';
 import { DataTable } from '../../components/DataTable';
-import { Button, Field, Input, Notice, Skeleton, Textarea } from '../../components/ui';
+import { Button, Notice, Skeleton } from '../../components/ui';
+import { TextField, AreaField } from '../inventory/formParts';
 
 const yuan = (cents: number) => `¥${formatAmount(cents)}`;
 
@@ -113,12 +114,8 @@ export function ReconPublicPage() {
                     </Button>
                   ))}
                 </div>
-                <Field label="您的姓名" htmlFor="rp-name">
-                  <Input id="rp-name" value={name} maxLength={20} onChange={(e) => setName(e.target.value)} className="h-10 max-w-xs" data-testid="recon-public-name" />
-                </Field>
-                <Field label={answer === 'disputed' ? '哪里不对（必填）' : '留言（选填）'} htmlFor="rp-note">
-                  <Textarea id="rp-note" rows={3} maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} data-testid="recon-public-note" />
-                </Field>
+                <TextField label="您的姓名" id="rp-name" value={name} onValue={setName} maxLength={20} className="h-10 max-w-xs" data-testid="recon-public-name" />
+                <AreaField label={answer === 'disputed' ? '哪里不对（必填）' : '留言（选填）'} id="rp-note" rows={3} maxLength={300} value={note} onValue={setNote} data-testid="recon-public-note" />
                 {submitError && <Notice tone="error" title={submitError} />}
                 <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void submit()} data-testid="recon-public-submit">
                   提交回复

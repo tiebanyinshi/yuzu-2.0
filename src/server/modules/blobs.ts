@@ -67,7 +67,14 @@ export interface BlobManifestFile {
 
 const compareKey = (a: { key: string }, b: { key: string }) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 const SHA_RE = /^[0-9a-f]{64}$/;
-const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+/** SQL 标识符加引号（表名、列名来自代码里的清单） */
+export const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
+export const sha256Hex = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
+/** 报告里记的代号：业务错误取它的代号，别的取原文 */
+export const errorCode = (e: unknown) => (e instanceof AppError ? e.code : e instanceof Error ? e.message : String(e));
+/** 库外存储整个用不了（卷没挂上、标记不符……）时返回问题代号，搬运、清理、回收据此停下；别的错返回 null */
+export const unavailableProblem = (e: unknown) => (e instanceof AppError && e.code === 'BLOB_STORE_UNAVAILABLE' ? String(e.details?.problem ?? e.code) : null);
 
 /** 清单摘要：objects 按 key 字节序排列后的 SHA-256（与 JSON 排版、字段顺序无关；空数组同样算出固定的 64 位摘要） */
 export function computeBlobManifestDigest(objects: readonly BlobManifestObject[]): string {
@@ -168,25 +175,6 @@ export async function queryBlobManifestObjects(db: Db): Promise<BlobManifestObje
   return [...byKey.values()].sort(compareKey);
 }
 
-/** 给 postgres.js 的 ReservedSql 挂上 begin()（库类型声明继承 Sql 但运行时未挂 begin），在同一保留连接上开显式事务，避免再从连接池借连接导致死锁 */
-function attachReservedBegin(conn: Awaited<ReturnType<Sql['reserve']>>): Sql {
-  const wrapped = conn as unknown as Sql;
-  (wrapped as { begin: Sql['begin'] }).begin = (async (optionsOrFn: unknown, maybeFn?: unknown) => {
-    const fn = (typeof optionsOrFn === 'function' ? optionsOrFn : maybeFn) as (tx: Tx) => Promise<unknown>;
-    const opts = typeof optionsOrFn === 'string' ? optionsOrFn.replace(/[^a-z ]/gi, '').trim() : '';
-    await conn.unsafe(opts ? `BEGIN ${opts}` : 'BEGIN');
-    try {
-      const result = await fn(conn as unknown as Tx);
-      await conn.unsafe('COMMIT');
-      return result;
-    } catch (error) {
-      await conn.unsafe('ROLLBACK').catch(() => undefined);
-      throw error;
-    }
-  }) as Sql['begin'];
-  return wrapped;
-}
-
 /** 会话级共享咨询锁（排在所有业务锁之前，LOCKING.md 总则）：备份与写入期间持有，使用同一条保留连接执行查询与事务，避免连接池耗尽死锁，与 S4 GC 的独占锁互斥 */
 export async function withBlobGcSharedLock<T>(sql: Sql, fn: (conn: Sql) => Promise<T>): Promise<T> {
   const conn = await sql.reserve();
@@ -194,7 +182,7 @@ export async function withBlobGcSharedLock<T>(sql: Sql, fn: (conn: Sql) => Promi
   try {
     await conn`SELECT pg_advisory_lock_shared(hashtext(${BLOB_GC_LOCK_KEY}))`;
     locked = true;
-    return await fn(attachReservedBegin(conn));
+    return await fn(conn);
   } finally {
     if (locked) await conn`SELECT pg_advisory_unlock_shared(hashtext(${BLOB_GC_LOCK_KEY}))`.catch(() => undefined);
     conn.release();
@@ -209,7 +197,7 @@ export async function withBlobGcExclusiveTryLock<T>(sql: Sql, fn: (conn: Sql) =>
     const [row] = await conn<{ ok: boolean }[]>`SELECT pg_try_advisory_lock(hashtext(${BLOB_GC_LOCK_KEY})) AS ok`;
     if (!row?.ok) return { acquired: false };
     locked = true;
-    const value = await fn(attachReservedBegin(conn));
+    const value = await fn(conn);
     return { acquired: true, value };
   } finally {
     if (locked) await conn`SELECT pg_advisory_unlock(hashtext(${BLOB_GC_LOCK_KEY}))`.catch(() => undefined);
@@ -224,7 +212,7 @@ export async function withBlobGcExclusiveLock<T>(sql: Sql, fn: (conn: Sql) => Pr
   try {
     await conn`SELECT pg_advisory_lock(hashtext(${BLOB_GC_LOCK_KEY}))`;
     locked = true;
-    return await fn(attachReservedBegin(conn));
+    return await fn(conn);
   } finally {
     if (locked) await conn`SELECT pg_advisory_unlock(hashtext(${BLOB_GC_LOCK_KEY}))`.catch(() => undefined);
     conn.release();
@@ -238,11 +226,17 @@ interface BlobOffloadSettingValue {
   domains?: unknown;
 }
 
+/** 设置里各安全域单独设的档位（没设、写坏了的按空） */
+function rawDomainsOf(value: BlobOffloadSettingValue | null | undefined): Record<string, unknown> {
+  const d = value?.domains;
+  return d && typeof d === 'object' && !Array.isArray(d) ? (d as Record<string, unknown>) : {};
+}
+
 /** 读取全局与各安全域的库外存储档位（training 未单独设时沿用顶层 mode；其余安全域默认 off，B8） */
 export async function blobOffloadConfig(db: Db): Promise<{ mode: BlobOffloadMode; domains: Record<BlobOffloadDomain, BlobOffloadMode> }> {
   const row = await settingRow<BlobOffloadSettingValue>(db, SETTING_KEY);
   const mode: BlobOffloadMode = isMode(row?.value?.mode) ? row.value.mode : 'off';
-  const rawDomains = row?.value?.domains && typeof row.value.domains === 'object' && !Array.isArray(row.value.domains) ? (row.value.domains as Record<string, unknown>) : {};
+  const rawDomains = rawDomainsOf(row?.value);
   const domains = {
     training: isMode(rawDomains.training) ? rawDomains.training : mode,
     oa: isMode(rawDomains.oa) ? rawDomains.oa : 'off',
@@ -278,52 +272,26 @@ export async function setBlobOffloadMode(
     const h = await store.health();
     if (!h.ok) throw new AppError(503, 'BLOB_STORE_UNAVAILABLE', `附件存储不可用（${h.problem}），先把卷准备好再换`, { problem: h.problem });
   }
-  let before: BlobOffloadMode = 'off';
-  await sql.begin(async (tx) => {
+  return sql.begin(async (tx) => {
     await lockSettings(tx);
     const cur = await blobOffloadConfig(tx);
-    const rawRow = await settingRow<BlobOffloadSettingValue>(tx, SETTING_KEY);
-    const rawDomains =
-      rawRow?.value?.domains && typeof rawRow.value.domains === 'object' && !Array.isArray(rawRow.value.domains)
-        ? ({ ...(rawRow.value.domains as Record<string, unknown>) } as Record<string, BlobOffloadMode>)
-        : {};
-    // 清理非法值
-    for (const k of Object.keys(rawDomains)) {
-      if (!isMode(rawDomains[k])) delete rawDomains[k];
-    }
-
-    let nextMode: BlobOffloadMode = cur.mode;
-    if (opts.domain) {
-      before = cur.domains[opts.domain];
-      if (opts.domain === 'training') {
-        nextMode = mode;
-        delete rawDomains.training;
-      } else {
-        rawDomains[opts.domain] = mode;
-      }
-      const nextValue = Object.keys(rawDomains).length ? { mode: nextMode, domains: rawDomains } : { mode: nextMode };
-      await upsertSetting(tx, SETTING_KEY, nextValue, staffId);
-      await writeAudit(tx, {
-        staffId,
-        action: 'settings_updated',
-        targetType: 'settings',
-        detail: { key: SETTING_KEY, domain: opts.domain, before: { mode: before }, after: { mode } },
-      });
-    } else {
-      before = cur.mode;
-      nextMode = mode;
-      delete rawDomains.training;
-      const nextValue = Object.keys(rawDomains).length ? { mode: nextMode, domains: rawDomains } : { mode: nextMode };
-      await upsertSetting(tx, SETTING_KEY, nextValue, staffId);
-      await writeAudit(tx, {
-        staffId,
-        action: 'settings_updated',
-        targetType: 'settings',
-        detail: { key: SETTING_KEY, before: { mode: before }, after: { mode } },
-      });
-    }
+    // 留下各安全域单独设的档位（非法值清掉）
+    const domains = Object.fromEntries(Object.entries(rawDomainsOf((await settingRow<BlobOffloadSettingValue>(tx, SETTING_KEY))?.value)).filter(([, v]) => isMode(v)));
+    const before = opts.domain ? cur.domains[opts.domain] : cur.mode;
+    // 不传安全域、或传 training 的，改的都是顶层档位
+    const top = !opts.domain || opts.domain === 'training';
+    if (top) delete domains.training;
+    else domains[opts.domain!] = mode;
+    const nextMode = top ? mode : cur.mode;
+    await upsertSetting(tx, SETTING_KEY, Object.keys(domains).length ? { mode: nextMode, domains } : { mode: nextMode }, staffId);
+    await writeAudit(tx, {
+      staffId,
+      action: 'settings_updated',
+      targetType: 'settings',
+      detail: { key: SETTING_KEY, ...(opts.domain ? { domain: opts.domain } : {}), before: { mode: before }, after: { mode } },
+    });
+    return { before, after: mode };
   });
-  return { before, after: mode };
 }
 
 /** 单对象写入前（事务外、须在 blob_gc 共享锁内调用，B7/B9）：该安全域为 write 时写进库外并读回核对，不可用直接报 503 不回落库里 */

@@ -8,6 +8,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { ClockroomBoard } from '../src/shared/clockroom';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
 const who: Record<string, string> = {};
@@ -24,11 +25,7 @@ async function hire(username: string, position: string) {
   who[username] = await login(ctx.app, username);
 }
 
-async function checkIn(tagCode: string): Promise<number> {
-  const c = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(c.status, JSON.stringify(c.body)).toBe(201);
-  return c.body.visits[0].id as number;
-}
+const checkIn = async (tagCode: string) => (await checkinTag(ctx, tagCode)).id;
 
 const dispatch = (cookie: string, body: Record<string, unknown>) =>
   api<ClockroomBoard>(ctx.app, cookie, 'POST', '/api/clockroom/dispatch', { clientKey: randomUUID(), quantity: 1, callType: 'rotation', ...body });
@@ -44,9 +41,7 @@ beforeAll(async () => {
   bath = await add('男汤搓背', '助浴', 6800);
   foot = await add('男宾足疗', '足疗', 12800);
   for (const no of ['31', '32', '33']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'male', grade: 'professional' });
-    expect(r.status).toBe(200);
-    tech[no] = Number(r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id);
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'male', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/sign-in-all')).status).toBe(200);
@@ -185,6 +180,7 @@ test('部门小仓与总仓', async ({ step }) => {
         'print.network',
         'inventory.read',
         'inventory.operate',
+        'inventory.receiptPrice',
         'supplierReturn.create',
         'request.stock',
         'linen.read',

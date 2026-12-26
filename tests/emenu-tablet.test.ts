@@ -13,7 +13,7 @@ import { minuteOfDay, type EmenuAdmin, type EmenuMenu } from '../src/shared/emen
 import { tabletMealAt, type EmenuMenuAdmin, type TabletMenus, type TabletTables } from '../src/shared/emenu-menus';
 import { REPEAT_SEEN_HEADER } from '../src/shared/repeat-order';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, mapItems, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let pad: string;
@@ -22,7 +22,6 @@ const table: Record<string, number> = {};
 const visit: Record<string, number> = {};
 const TZ = 'Asia/Shanghai';
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const mealAt = (d: Date) => tabletMealAt(DEFAULT_MEAL_PERIODS, minuteOfDay(d, TZ))!.key;
 const zoneId = async (name: string) => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body.zones.find((z) => z.name === name)!.id;
 const adminMenus = async () => (await api<{ menus: EmenuMenuAdmin[] }>(ctx.app, ctx.owner, 'GET', '/api/admin/emenu/menus')).body.menus;

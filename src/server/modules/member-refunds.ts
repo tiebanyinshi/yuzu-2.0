@@ -35,10 +35,12 @@ import {
 } from '@shared/member-refunds';
 import type { RefundShiftOptions } from '@shared/checkout';
 import { formatYuan } from '@shared/money';
+import { previewLots, refundedLotsOf } from './wallet-lots';
 import { guard } from '../auth/guard';
 import { consumeMemberRefundGrant } from '../auth/grants';
-import { isUniqueViolation, type Db } from '../db';
+import { isUniqueViolation, type Db, type Tx } from '../db';
 import { writeAudit } from '../lib/audit';
+import { countCheck } from '../lib/self-check';
 import { currentStoreId } from '../lib/store-context';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
@@ -68,7 +70,7 @@ export function registerOnlineRefundRoute(route: OnlineRefundRoute | null): void
   onlineRefundRoute = route;
 }
 
-async function onlineRouteAvailable(db: Db): Promise<boolean> {
+export async function onlineRouteAvailable(db: Db): Promise<boolean> {
   if (!onlineRefundRoute) return false;
   try {
     return (await onlineRefundRoute.available(db)) === true;
@@ -209,6 +211,9 @@ async function memberRow(db: Db, memberId: number): Promise<MemberRow> {
   return m;
 }
 
+/** 已经按每笔充值分批的会员（docs/WALLET_LOTS.md）：按比例扣回赠金的老办法会让各批对不上，不能再用 */
+const LOTS_REFUND = '新的退款规则已经启用，这里按老规则算的退法不能再用；请刷新页面，用新的退款页面办理';
+
 const blockedReason = (m: MemberRow): string | null =>
   m.mergedIntoNo ? `这位会员已合并到 ${m.mergedIntoNo}，余额已经转过去，请到那位会员那里退` : m.principalBalance <= 0 ? '这位会员没有本金余额，没有可退的储值' : null;
 
@@ -222,7 +227,10 @@ export async function memberRefundPlan(deps: Deps, memberId: number, amount: num
   const { here: sources, elsewhere } = splitByStore(all, currentStoreId());
   const refundableHere = sources.reduce((t, s) => t + s.remaining, 0);
   const asked = Math.min(amount ?? Math.min(m.principalBalance, refundableHere), m.principalBalance);
-  const blocked = blockedReason(m) ?? (asked > refundableHere || (refundableHere === 0 && elsewhere.length > 0) ? otherStoreReason(refundableHere, elsewhere, formatYuan) : null);
+  const blocked =
+    blockedReason(m) ??
+    ((await previewLots(db, deps.config.timezone, memberId, at)) ? LOTS_REFUND : null) ??
+    (asked > refundableHere || (refundableHere === 0 && elsewhere.length > 0) ? otherStoreReason(refundableHere, elsewhere, formatYuan) : null);
   const want = blocked ? 0 : asked;
   const lines = blocked ? [] : allocateRefund(sources, want);
   return {
@@ -285,6 +293,39 @@ export type MemberRefundInputData = z.input<typeof MemberRefundInput>;
 
 const sameLine = (a: { source: string; id: number; amount: number }, b: { source: string; id: number; amount: number }) => a.source === b.source && a.id === b.id && a.amount === b.amount;
 
+type LineChecked = Pick<z.output<typeof LineInput>, 'source' | 'id' | 'method' | 'amount' | 'ref' | 'route'>;
+
+/** 退回明细填得对不对：原路退回只给线上充值，扫码、银行卡要填退款单号 */
+function checkLineInputs(lines: readonly LineChecked[]) {
+  if (lines.some((l) => l.route === 'mp_auto' && !(l.source === 'recharge' && l.method === 'wechat'))) {
+    throw badRequest('只有线上充值（小程序）微信付的那一行能交给门店系统原路退回');
+  }
+  if (lines.some((l) => l.route === 'mp_auto' && l.ref !== '')) {
+    throw badRequest('交给门店系统原路退回的那一行不用填退款单号；已经在商户平台退过的，请选「已在商户平台退过」再填单号');
+  }
+  const missingRef = lines.find((l) => l.route === 'manual' && refundRefRequired(l.method) && l.ref.length < 2);
+  if (missingRef) {
+    throw badRequest(missingRef.method === 'other' ? '「其他」方式退的请写明是怎么退的' : `${PAYMENT_METHOD_LABELS[missingRef.method]}退的请登记商户后台的退款单号（在商户后台原路退回后填写）`);
+  }
+}
+
+/** 提交的退回明细与此刻算出来的逐行一致、原收款方式没换；交给门店系统原路退回的那一行此刻能退。按每笔充值退的（lot-refunds.ts）也用它 */
+export async function assertRefundLines(tx: Tx, plan: readonly RefundPlanLine[], lines: readonly LineChecked[]): Promise<void> {
+  checkLineInputs(lines);
+  const changed = plan.length !== lines.length || plan.some((p, i) => !sameLine(p, lines[i]!) || (p.method !== null && p.method !== lines[i]!.method));
+  if (changed) {
+    throw conflict('REFUND_ALLOCATION_CHANGED', '这位会员的储值刚刚有变化，退回的明细与核对时不同，请重新核对', { lines: plan });
+  }
+  // 交给门店系统原路退回的行：必须是线上充值的那一行，而且小程序线的原路退回此刻开着
+  if (!lines.some((l) => l.route === 'mp_auto')) return;
+  if (lines.some((l, i) => l.route === 'mp_auto' && !onlineRoutable(plan[i]!))) {
+    throw unprocessable('ONLINE_ROUTE_NOT_ALLOWED', '只有线上充值（小程序）微信付的那一行能交给门店系统原路退回，请重新核对');
+  }
+  if (!(await onlineRouteAvailable(tx))) {
+    throw unprocessable('ONLINE_REFUND_UNAVAILABLE', '线上充值的原路退回现在没开：请在微信支付商户平台原路退回后，选「已在商户平台退过」并填退款单号');
+  }
+}
+
 /** 退储值（同一编号重提返回原来那张；结果待确认时可以「确认作废」，之后原请求晚到也不生效） */
 export async function createMemberRefund(deps: Deps, memberId: number, raw: MemberRefundInputData, ctx: OpContext): Promise<{ refund: MemberRefundDetail; replayed: boolean }> {
   const input = parse(MemberRefundInput, raw);
@@ -292,17 +333,7 @@ export async function createMemberRefund(deps: Deps, memberId: number, raw: Memb
   if (total !== input.amount) {
     throw unprocessable('REFUND_NOT_BALANCED', `退回的明细合计 ${formatYuan(total)}，退的本金 ${formatYuan(input.amount)}，两者要相等`);
   }
-  const autoLine = input.lines.find((l) => l.route === 'mp_auto');
-  if (input.lines.some((l) => l.route === 'mp_auto' && !(l.source === 'recharge' && l.method === 'wechat'))) {
-    throw badRequest('只有线上充值（小程序）微信付的那一行能交给门店系统原路退回');
-  }
-  if (input.lines.some((l) => l.route === 'mp_auto' && l.ref !== '')) {
-    throw badRequest('交给门店系统原路退回的那一行不用填退款单号；已经在商户平台退过的，请选「已在商户平台退过」再填单号');
-  }
-  const missingRef = input.lines.find((l) => l.route === 'manual' && refundRefRequired(l.method) && l.ref.length < 2);
-  if (missingRef) {
-    throw badRequest(missingRef.method === 'other' ? '「其他」方式退的请写明是怎么退的' : `${PAYMENT_METHOD_LABELS[missingRef.method]}退的请登记商户后台的退款单号（在商户后台原路退回后填写）`);
-  }
+  checkLineInputs(input.lines);
   const hasCash = input.lines.some((l) => l.method === 'cash');
   if (input.refundShiftId !== undefined && !hasCash) {
     throw unprocessable('REFUND_SHIFT_NOT_CASH', '这次没有退现金，不用选钱箱；扫码、银行卡退的记到你当班的交班表');
@@ -329,6 +360,7 @@ export async function createMemberRefund(deps: Deps, memberId: number, raw: Memb
       const at = ctx.at ?? new Date();
       // 会员一行：与充值、消费同一把锁；到期没用完的赠金先作废，扣回按作废之后的余额算
       const locked = await expireDueLots(tx, deps, await lockMember(tx, memberId), at);
+      if (locked.walletLotsAt) throw unprocessable('REFUND_BY_LOTS', LOTS_REFUND);
       const m = await memberRow(tx, memberId);
       const blocked = blockedReason({ ...m, principalBalance: locked.principalBalance });
       if (blocked) throw unprocessable('REFUND_NOT_AVAILABLE', blocked);
@@ -345,21 +377,7 @@ export async function createMemberRefund(deps: Deps, memberId: number, raw: Memb
         throw unprocessable('REFUND_OTHER_STORE', otherStoreReason(refundableHere, elsewhere, formatYuan), { refundableHere, elsewhere });
       }
       const plan = allocateRefund(sources, input.amount);
-      const changed = plan.length !== input.lines.length || plan.some((p, i) => !sameLine(p, input.lines[i]!) || (p.method !== null && p.method !== input.lines[i]!.method));
-      if (changed) {
-        throw conflict('REFUND_ALLOCATION_CHANGED', '这位会员的储值刚刚有变化，退回的明细与核对时不同，请重新核对', {
-          lines: plan,
-        });
-      }
-      // 交给门店系统原路退回的行：必须是线上充值的那一行，而且小程序线的原路退回此刻开着
-      if (autoLine) {
-        if (input.lines.some((l, i) => l.route === 'mp_auto' && !onlineRoutable(plan[i]!))) {
-          throw unprocessable('ONLINE_ROUTE_NOT_ALLOWED', '只有线上充值（小程序）微信付的那一行能交给门店系统原路退回，请重新核对');
-        }
-        if (!(await onlineRouteAvailable(tx))) {
-          throw unprocessable('ONLINE_REFUND_UNAVAILABLE', '线上充值的原路退回现在没开：请在微信支付商户平台原路退回后，选「已在商户平台退过」并填退款单号');
-        }
-      }
+      await assertRefundLines(tx, plan, input.lines);
       const bonus = refundBonus(locked.principalBalance, locked.bonusBalance, input.amount);
       if (bonus !== input.expectedBonus) {
         throw conflict('REFUND_BONUS_CHANGED', `扣回的赠金现在是 ${formatYuan(bonus)}（余额刚刚有变化），请重新核对`, { bonus });
@@ -445,7 +463,7 @@ export async function createMemberRefund(deps: Deps, memberId: number, raw: Memb
 // ───────────────────────── 查询 ─────────────────────────
 
 const detailSql = (db: Db) => db`
-  SELECT r.id, r.refund_no, r.member_id, m.member_no, m.name AS member_name, r.principal, r.bonus, r.reason,
+  SELECT r.id, r.refund_no, r.member_id, m.member_no, m.name AS member_name, r.principal, r.bonus, r.converted, r.clawback, r.reason,
          o.display_name AS operator_name, a.display_name AS approver_name, s.shift_no, coalesce(s.drawer_name, ss.display_name) AS shift_staff_name,
          to_char(r.business_date, 'YYYY-MM-DD') AS business_date, r.created_at,
          (SELECT json_build_object('fromGrade', e.from_grade, 'fromTier', e.from_tier, 'toGrade', e.to_grade, 'toTier', e.to_tier)
@@ -462,9 +480,9 @@ async function toDetail(db: Db, r: DetailRow): Promise<MemberRefundDetail> {
   const lines = await db<
     { source: RefundPlanLine['source']; id: number; docNo: string; date: string; method: PaymentMethod; channel: 'counter' | 'mp' | null; amount: number; ref: string; route: RefundRoute }[]
   >`
-    SELECT l.source, coalesce(l.recharge_id, l.opening_id, l.member_merge_id) AS id,
-           coalesce(rc.doc_no, ob.doc_no, mg.merge_no) AS doc_no,
-           to_char(coalesce(rc.business_date, oi.business_date, mg.business_date), 'YYYY-MM-DD') AS date,
+    SELECT l.source, coalesce(l.recharge_id, l.opening_id, l.member_merge_id, l.wallet_lot_id) AS id,
+           coalesce(rc.doc_no, ob.doc_no, mg.merge_no, '更早的余额') AS doc_no,
+           coalesce(to_char(coalesce(rc.business_date, oi.business_date, mg.business_date), 'YYYY-MM-DD'), '') AS date,
            l.method, rc.channel, l.amount, l.ref, l.route
     FROM member_refund_lines l
     LEFT JOIN recharges rc ON rc.id = l.recharge_id
@@ -494,7 +512,8 @@ async function toDetail(db: Db, r: DetailRow): Promise<MemberRefundDetail> {
 export async function getMemberRefund(db: Db, id: number): Promise<MemberRefundDetail> {
   const [r] = await db<DetailRow[]>`${detailSql(db)} WHERE r.id = ${id}`;
   if (!r) throw notFound('退储值单不存在');
-  return toDetail(db, r);
+  const lots = await refundedLotsOf(db, id);
+  return { ...(await toDetail(db, r)), ...(lots.length ? { lots } : {}) };
 }
 
 /** 这位会员退过的（最近的在前，最多 50 张） */
@@ -518,6 +537,10 @@ export async function memberRefundChecks(db: Db): Promise<{ label: string; ok: b
              r.principal <> (SELECT coalesce(sum(l.amount), 0) FROM member_refund_lines l WHERE l.refund_id = r.id)
              OR NOT EXISTS (SELECT 1 FROM ledger_entries e WHERE e.member_refund_id = r.id AND e.entry_type = 'refund'
                                                          AND e.principal_delta = -r.principal AND e.bonus_delta = -r.bonus AND e.member_id = r.member_id)
+             OR r.converted <> -(SELECT coalesce(sum(e.principal_delta), 0) FROM ledger_entries e WHERE e.member_refund_id = r.id AND e.entry_type = 'refund_settle')
+             OR (r.mode IS NOT NULL AND (
+                  r.principal <> -(SELECT coalesce(sum(w.principal_delta), 0) FROM wallet_lot_moves w WHERE w.member_refund_id = r.id AND w.kind = 'refund')
+                  OR r.converted <> -(SELECT coalesce(sum(w.principal_delta), 0) FROM wallet_lot_moves w WHERE w.member_refund_id = r.id AND w.kind = 'settle')))
              OR r.bonus <> -(SELECT coalesce(sum(mv.amount), 0) FROM bonus_lot_moves mv WHERE mv.member_refund_id = r.id AND mv.kind = 'refund'))::int AS bad
     FROM member_refunds r`;
   const [b] = await db<{ bad: number }[]>`
@@ -532,16 +555,8 @@ export async function memberRefundChecks(db: Db): Promise<{ label: string; ok: b
       WHERE (SELECT coalesce(sum(l.amount), 0) FROM member_refund_lines l WHERE l.member_merge_id = g.id) > g.principal
     ) x`;
   return [
-    {
-      label: '储值退回：退储值单 = 退回的明细 = 余额流水 = 赠金扣回',
-      ok: a!.bad === 0,
-      detail: a!.bad ? `${a!.bad} 张退储值单的明细、流水或赠金扣回对不上` : `共 ${a!.n} 张退储值单，逐张核对一致`,
-    },
-    {
-      label: '储值退回：每一笔充值（期初、合并转入）退过的不超过它收的钱',
-      ok: b!.bad === 0,
-      detail: b!.bad ? `${b!.bad} 笔退过的超过了它收的钱` : '每一笔退过的都在它收的钱以内',
-    },
+    countCheck('储值退回：退储值单 = 退回的明细 = 余额流水 = 赠金扣回', a!.bad, `${a!.bad} 张退储值单的明细、流水或赠金扣回对不上`, `共 ${a!.n} 张退储值单，逐张核对一致`),
+    countCheck('储值退回：每一笔充值（期初、合并转入）退过的不超过它收的钱', b!.bad, `${b!.bad} 笔退过的超过了它收的钱`, '每一笔退过的都在它收的钱以内'),
   ];
 }
 

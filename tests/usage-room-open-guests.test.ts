@@ -8,12 +8,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '../src/shared/checkout';
 import type { RoomPricePlan } from '../src/shared/room-price-plan';
 import type { UsageDetail, UsageRules } from '../src/shared/usages';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { currentVisitIds } from '../src/server/modules/room-orders';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, expectAllOk, errCode } from './helpers';
+import { checkoutPreview, enterWithBill, seqTag } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -31,17 +32,8 @@ const SPACES_CSV = [
 const PACKAGE: RoomPricePlan = { mode: 'package', tiers: [{ hours: 4, price: 99900 }] };
 const PERSON: RoomPricePlan = { mode: 'person', startPrice: 1900, startHours: 1, hourPrice: 1990 };
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { visitId, tagCode: code, billId: Number(v!.billId) };
-};
+const enter = () => enterWithBill(ctx, seqTag('K', ++tagNo));
 type Guest = Awaited<ReturnType<typeof enter>>;
-const errCode = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
 const errText = (r: { body: unknown }) => (r.body as { error?: { message?: string } }).error?.message ?? '';
 const openReq = (space: string, body: Record<string, unknown>) => api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: sid[space], ...body });
 const openSpace = async (space: string) => (await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM space_usages WHERE space_id = ${sid[space]!} AND status = 'open'`)[0]!.n;
@@ -49,7 +41,7 @@ const rowsOf = (id: number) =>
   ctx.sql<{ visitId: number; payer: boolean; joinedAt: Date; leftKind: string | null }[]>`
     SELECT visit_id, payer, joined_at, left_kind FROM space_usage_guests WHERE usage_id = ${id} ORDER BY id`;
 const feeLines = (billId: number) => ctx.sql<{ amount: number }[]>`SELECT amount FROM bill_lines WHERE bill_id = ${billId} AND status = 'active' AND ticket_type_id IS NULL`;
-const preview = async (visitId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as CheckoutPreview;
+const preview = (visitId: number) => checkoutPreview(ctx, [visitId]);
 const pay = async (g: Guest) => {
   const p = await preview(g.visitId);
   return api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
@@ -60,20 +52,11 @@ const pay = async (g: Guest) => {
   });
 };
 const cancel = (id: number) => api(ctx.app, ctx.clerk, 'POST', `/api/usages/${id}/cancel`, { clientKey: randomUUID(), reason: '合成：开错了房' });
-const selfCheck = async () => {
-  for (const c of await frontdeskChecks(ctx.sql)) expect(c.ok, `${c.key}: ${c.detail}`).toBe(true);
-};
+const selfCheck = async () => expectAllOk(await frontdeskChecks(ctx.sql));
 
 beforeAll(async () => {
   ctx = await setup();
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body.spaces as { id: number; code: string }[]) sid[s.code] = s.id;
+  Object.assign(sid, await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 60, width: 3, zone: 'male' })).status).toBe(200);
   const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/usage-rules')).body as UsageRules;
   const u = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', { ...cur, businessTypes: ['棋牌房', '轰趴房', '电竞房', '拼豆房'], pricing: {} });

@@ -54,15 +54,21 @@ function loadTable(): Table | null {
   return table;
 }
 
+/** 算过的字记下来：物料几千样、边打边筛时每个字只排一次 */
+const known = new Map<string, string>();
+
 /** 一个汉字的拼音首字母（小写）；取不到返回空 */
 function initialOf(ch: string): string {
   const t = loadTable();
   if (!t) return '';
+  const hit = known.get(ch);
+  if (hit !== undefined) return hit;
   let found = '';
   for (const [letter, bound] of t.bounds) {
     if (t.compare(ch, bound) < 0) break;
     found = letter;
   }
+  known.set(ch, found);
   return found;
 }
 

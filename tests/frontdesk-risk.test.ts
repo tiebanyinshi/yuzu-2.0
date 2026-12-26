@@ -14,6 +14,7 @@ import type { CheckinResult, FrontdeskBoard, FrontdeskCheck, VisitDetail } from 
 import type { BlacklistEntry, IncidentTodoList, MemberRisk, TagByCard } from '../src/shared/frontdesk-risk';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string; // 值班经理：维护黑名单、当场授权、处理未结离店
@@ -433,8 +434,7 @@ describe('发牌前风控 · 未结离店、重复到店、预约', () => {
   it('预约改期与发牌同时来：发牌等改期提交以后按最新的营业日核对，改到明天的不标到店、不挂这张牌（Codex 审查 f6327a4）', async () => {
     const me = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body as { today: string };
     const tomorrow = new Date(Date.parse(`${me.today}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
-    const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '改期足疗', category: '足疗', price: 16800, durationMinutes: 60 });
-    const itemId = it.body.items.find((i: { name: string }) => i.name === '改期足疗').id as number;
+    const itemId = await addItem(ctx, { name: '改期足疗', category: '足疗', price: 16800, durationMinutes: 60 });
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/items', { items: [{ id: itemId, required: true }] })).status).toBe(200);
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: 'F8', name: '改期技师', gender: 'female', grade: 'professional' })).status).toBe(200);
     const m = await createMember(ctx, '改期乙');

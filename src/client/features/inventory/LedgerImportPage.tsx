@@ -6,25 +6,25 @@
 // 导入带操作编号（业务类型 ledger_import）：结果不明时记在本机，页面上方查回、按原内容重新提交或作废（AGENTS.md）；
 // 8.1.9 旧模板的导入（receipt_import）结果待确认的也在这里查回。
 
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router';
-import { ArrowLeft, CircleCheck, Download, FileDown, FileSearch, FileUp } from 'lucide-react';
+import { FileDown } from 'lucide-react';
 import { LEDGER_LINES_PER_DOC, LEDGER_MAX_ROWS, type LedgerImportPreview, type LedgerImportResult, type LedgerImportRow } from '@shared/ledger-import';
 import { formatAmount } from '@shared/money';
 import { formatQty } from '@shared/quantity';
-import { ApiError, api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
+import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
-import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
-import { Button, Notice } from '../../components/ui';
+import { Notice } from '../../components/ui';
 import { useInvalidateInventory, useInvSettings } from './queries';
 
 import { LEDGER_TEMPLATE_FILE, LEDGER_TEMPLATE_URL as TEMPLATE_URL, ledgerExportFile, ledgerExportUrl as exportUrl } from './LedgerActions';
+import { fileBody, ImportButtons, ImportFilePicker, SheetLink, useErpTableImport } from './importParts';
+import { BackTitle } from './formParts';
 
 const qty = (milli: number, unit: string) => `${formatQty(milli)}${unit}`;
 
@@ -46,91 +46,30 @@ export function LedgerImportPage() {
   const navigate = useNavigate();
   const invalidate = useInvalidateInventory();
   const settings = useInvSettings(can('inventory.operate'));
-  const pending = useErpPending(['ledger_import', 'receipt_import']);
-  const [file, setFile] = useState<LoadedTable | null>(null);
-  const [preview, setPreview] = useState<LedgerImportPreview | null>(null);
+  const { file, preview, busy, error, pending, choose, runPreview: previewWith, apply: write } = useErpTableImport<LedgerImportPreview>({ types: ['ledger_import', 'receipt_import'] });
   const [result, setResult] = useState<LedgerImportResult | null>(null);
   const [month, setMonth] = useState(session.calendarToday.slice(0, 7));
-  const selection = useRef(0);
-  const [busy, setBusy] = useState<'read' | 'preview' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
   if (!can('inventory.operate')) return <Navigate to="/inventory" replace />;
 
-  const reset = () => {
-    selection.current += 1;
-    setFile(null);
-    setPreview(null);
-    setError(null);
-  };
-  const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64 });
-
-  const choose = async (f: File | undefined) => {
-    reset();
-    setResult(null);
-    if (!f) return;
-    const ticket = selection.current;
-    const current = () => selection.current === ticket;
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      if (current()) setFile(loaded);
-    } catch (e) {
-      if (current()) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const runPreview = async () => {
-    if (!file) return;
-    const ticket = selection.current;
-    setBusy('preview');
-    setError(null);
-    try {
-      const r = await api.post<LedgerImportPreview>('/api/inventory/ledger/import/preview', body());
-      if (selection.current === ticket) setPreview(r);
-    } catch (e) {
-      if (selection.current === ticket) setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
+  const runPreview = () => previewWith((f) => api.post<LedgerImportPreview>('/api/inventory/ledger/import/preview', fileBody(f)));
   const apply = async () => {
     if (!file || !preview) return;
-    if (pending.length > 0) return setError('上一次导入结果待确认：请先在页面上方查回、按原内容重新提交或作废');
-    const clientKey = uuid();
-    setBusy('apply');
-    setError(null);
-    try {
-      const r = await sendErpOp<LedgerImportResult>({
-        key: clientKey,
-        type: 'ledger_import',
-        url: '/api/inventory/ledger/import',
-        body: { ...body(), clientKey, previewDigest: preview.digest },
-        summary: `出入库台账导入 · ${file.fileName} · ${preview.rows.length} 行`,
-        staffName: session.staff.displayName,
-      });
-      await invalidate();
-      setResult(r);
-      toast({
-        tone: 'success',
-        title: r.replayed ? '这次导入之前已经办好了' : `已导入 ${r.import.rowCount} 行`,
-        body: `生成 ${r.import.receiptCount} 张库管入库、${r.import.issueCount} 张部门领料，都已生效`,
-      });
-      reset();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '导入结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要改了文件再导入。' });
-        reset();
-      } else if (e instanceof ErpPendingStoreError) setError(`${e.message} 文件较大时也可以拆成几份分批导入。`);
-      else if (e instanceof ApiError && (e.code === 'IMPORT_REPEAT' || e.code === 'IMPORT_STALE')) {
-        setError(e.message);
-        void runPreview();
-      } else setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    await write<LedgerImportResult>({
+      type: 'ledger_import',
+      url: '/api/inventory/ledger/import',
+      body: { ...fileBody(file), previewDigest: preview.digest },
+      summary: `出入库台账导入 · ${file.fileName} · ${preview.rows.length} 行`,
+      ok: async (r) => {
+        await invalidate();
+        setResult(r);
+        toast({
+          tone: 'success',
+          title: r.replayed ? '这次导入之前已经办好了' : `已导入 ${r.import.rowCount} 行`,
+          body: `生成 ${r.import.receiptCount} 张库管入库、${r.import.issueCount} 张部门领料，都已生效`,
+        });
+      },
+      recheck: { codes: ['IMPORT_REPEAT', 'IMPORT_STALE'], run: runPreview },
+    });
   };
 
   const off = settings.data?.directReceipt === false;
@@ -141,14 +80,7 @@ export function LedgerImportPage() {
     <>
       <PageHeader
         dateMode="calendar"
-        title={
-          <span className="flex items-center gap-2.5">
-            <Link to="/inventory/direct/new" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回库管入库">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            导入入库台账
-          </span>
-        }
+        title={<BackTitle to="/inventory/direct/new" back="返回库管入库" title="导入入库台账" />}
         subtitle="按门店的出入库记录版式一次登记：入库生成库管入库、出库生成部门领料，导入即生效"
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -161,24 +93,14 @@ export function LedgerImportPage() {
               className="h-9 rounded-md border border-line-strong bg-card px-2 text-[13px] outline-none focus:border-pine"
               data-testid="ledger-export-month"
             />
-            <a
+            <SheetLink
               href={/^\d{4}-\d{2}$/.test(month) ? exportUrl(month) : undefined}
               download={ledgerExportFile(month)}
-              className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
-              data-testid="ledger-export"
-            >
-              <FileDown className="size-4" />
-              导出台账
-            </a>
-            <a
-              href={TEMPLATE_URL}
-              download={LEDGER_TEMPLATE_FILE}
-              className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-bold text-ink-2 hover:border-ink-3 hover:text-ink"
-              data-testid="ledger-template"
-            >
-              <Download className="size-4" />
-              下载模板
-            </a>
+              label="导出台账"
+              icon={<FileDown className="size-4" />}
+              testId="ledger-export"
+            />
+            <SheetLink href={TEMPLATE_URL} download={LEDGER_TEMPLATE_FILE} testId="ledger-template" />
           </div>
         }
       />
@@ -196,41 +118,26 @@ export function LedgerImportPage() {
               列「日期」；出库每组写出库数量、日期、领料人及部门。入库登记表不导入。门店整份《库管出入库明细及库位表》也能直接选，读其中填了物料的出入库记录。有入库的行要写供应商；入库单价取物料档案的参考价。
               一份最多 {LEDGER_MAX_ROWS} 行，同一天同一供应商的入库合成一张库管入库、同一天同一部门同一领料人的出库合成一张部门领料，一张最多 {LEDGER_LINES_PER_DOC} 行。同一份文件只能导入一次。
             </p>
-            <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-md border border-dashed border-line-strong px-4 py-3 text-[13px] hover:border-ink-3">
-              <FileUp className="size-5 text-ink-3" />
-              <span className="min-w-0 font-semibold break-all">{file ? `${file.fileName}（${file.encoding}）` : '选择 Excel 或 CSV 文件'}</span>
-              <input
-                type="file"
-                accept=".xlsx,.csv,text/csv"
-                className="sr-only"
-                aria-label="选择出入库台账"
-                disabled={busy === 'preview' || busy === 'apply'}
-                onChange={(e) => void choose(e.target.files?.[0])}
-                data-testid="ledger-import-file"
-              />
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                icon={<FileSearch className="size-4" />}
-                disabled={!file || busy !== null}
-                loading={busy === 'preview'}
-                onClick={() => void runPreview()}
-                data-testid="ledger-import-preview"
-              >
-                预览
-              </Button>
-              <Button
-                variant="primary"
-                icon={<CircleCheck className="size-4" />}
-                disabled={blocked || busy !== null}
-                loading={busy === 'apply'}
-                onClick={() => void apply()}
-                data-testid="ledger-import-apply"
-              >
-                {preview && preview.issueCount === 0 && preview.docs.length ? `导入（${receipts} 张入库、${issues} 张领料）` : '导入'}
-              </Button>
-            </div>
+            <ImportFilePicker
+              file={file}
+              busy={busy}
+              onPick={(f) => {
+                setResult(null);
+                return choose(f);
+              }}
+              label="选择出入库台账"
+              nameClassName="min-w-0 font-semibold break-all"
+              testId="ledger-import-file"
+            />
+            <ImportButtons
+              hasFile={!!file}
+              busy={busy}
+              blocked={blocked}
+              onPreview={runPreview}
+              onApply={apply}
+              applyLabel={preview && preview.issueCount === 0 && preview.docs.length ? `导入（${receipts} 张入库、${issues} 张领料）` : '导入'}
+              testId="ledger-import"
+            />
             {error && <Notice tone="error" title={error} />}
           </section>
 

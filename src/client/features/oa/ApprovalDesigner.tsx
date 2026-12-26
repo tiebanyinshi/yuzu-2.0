@@ -35,13 +35,14 @@ import {
 } from '@shared/oa-approval';
 import { APPROVAL_MODELS, BLANK_MODEL, type ApprovalModel } from '@shared/oa-approval-models';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, IconButton, Input, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, IconButton, Input, Options, Select, Skeleton } from '../../components/ui';
 import { StaffPicker } from '../../components/StaffPicker';
 import { APPROVAL_ICONS, ApprovalIcon } from './approvalIcons';
 import { OaOpsPanel, useOaOp, useOaOps } from './approvalOps';
@@ -164,19 +165,11 @@ export function DesignerTab() {
       <div className="flex flex-wrap items-center gap-2">
         <Select value={zone} onChange={(e) => setZone(e.target.value as ApprovalZone | '')} fullWidth={false} className="w-32" aria-label="功能区">
           <option value="">全部功能区</option>
-          {APPROVAL_ZONES.map((z) => (
-            <option key={z.key} value={z.key}>
-              {z.name}
-            </option>
-          ))}
+          <Options of={APPROVAL_ZONES} value={(z) => z.key} label={(z) => z.name} />
         </Select>
         <Select value={status} onChange={(e) => setStatus(e.target.value as ApprovalTemplateStatus | '')} fullWidth={false} className="w-28" aria-label="状态">
           <option value="">全部状态</option>
-          {(['draft', 'published', 'disabled'] as const).map((s) => (
-            <option key={s} value={s}>
-              {APPROVAL_TEMPLATE_STATUS_LABELS[s]}
-            </option>
-          ))}
+          <Options of={['draft', 'published', 'disabled'] as const} label={(s) => APPROVAL_TEMPLATE_STATUS_LABELS[s]} />
         </Select>
         {opt.canCreate && (
           <Button variant="primary" className="ml-auto" icon={<Plus className="size-4" />} disabled={unsettled} onClick={() => setPicking(true)} data-testid="oad-new">
@@ -396,11 +389,7 @@ function DesignerDialog({ state, options, onClose }: { state: { template: Manage
           </Field>
           <Field label="所属功能区">
             <Select value={d.zone} onChange={(e) => set({ zone: e.target.value as ApprovalZone })} data-testid="oad-zone">
-              {APPROVAL_ZONES.map((z) => (
-                <option key={z.key} value={z.key}>
-                  {z.name}
-                </option>
-              ))}
+              <Options of={APPROVAL_ZONES} value={(z) => z.key} label={(z) => z.name} />
             </Select>
           </Field>
           <Field label="说明" className="sm:col-span-2">
@@ -498,11 +487,7 @@ function DesignerDialog({ state, options, onClose }: { state: { template: Manage
                       className="w-28"
                       aria-label="字段类型"
                     >
-                      {CUSTOM_FIELD_TYPES.map((t) => (
-                        <option key={t} value={t}>
-                          {FIELD_TYPE_LABELS[t]}
-                        </option>
-                      ))}
+                      <Options of={CUSTOM_FIELD_TYPES} label={(t) => FIELD_TYPE_LABELS[t]} />
                     </Select>
                     {f.type === 'select' && (
                       <Input
@@ -657,11 +642,7 @@ function ApproverInput({ value, options, onChange, cc, testId }: { value: NodeAp
         aria-label={cc ? '抄送给' : '审批人'}
         data-testid={`${testId}-kind`}
       >
-        {kinds.map((k) => (
-          <option key={k} value={k}>
-            {NODE_APPROVER_LABELS[k]}
-          </option>
-        ))}
+        <Options of={kinds} label={(k) => NODE_APPROVER_LABELS[k]} />
       </Select>
       {value.kind === 'staff' && (
         <StaffPicker
@@ -677,21 +658,13 @@ function ApproverInput({ value, options, onChange, cc, testId }: { value: NodeAp
       {value.kind === 'job' && (
         <Select value={value.jobTitleId || ''} onChange={(e) => onChange({ kind: 'job', jobTitleId: Number(e.target.value) })} fullWidth={false} className="w-36" aria-label="职位">
           <option value="">{options.jobTitles.length ? '选职位' : '先在职位字典里加'}</option>
-          {options.jobTitles.map((j) => (
-            <option key={j.id} value={j.id}>
-              {j.name}
-            </option>
-          ))}
+          <Options of={options.jobTitles} />
         </Select>
       )}
       {value.kind === 'position' && (
         <Select value={value.position} onChange={(e) => onChange({ kind: 'position', position: e.target.value })} fullWidth={false} className="w-44" aria-label="岗位">
           <option value="">选岗位</option>
-          {options.positions.map((p) => (
-            <option key={p.key} value={p.key}>
-              {p.label}
-            </option>
-          ))}
+          <Options of={options.positions} value={(p) => p.key} label={(p) => p.label} />
         </Select>
       )}
     </span>
@@ -723,26 +696,14 @@ function ConditionInput({ node, fields, onChange, testId }: { node: ApprovalNode
             className="w-32"
             aria-label="条件字段"
           >
-            {fields.map((x) => (
-              <option key={x.key} value={x.key}>
-                {x.label || '（未命名）'}
-              </option>
-            ))}
+            <Options of={fields} value={(x) => x.key} label={(x) => x.label || '（未命名）'} />
           </Select>
           <Select value={w.op} onChange={(e) => onChange({ ...w, op: e.target.value as NodeConditionOp })} fullWidth={false} className="w-28" aria-label="比较">
-            {ops.map((o) => (
-              <option key={o} value={o}>
-                {NODE_CONDITION_OP_LABELS[o]}
-              </option>
-            ))}
+            <Options of={ops} label={(o) => NODE_CONDITION_OP_LABELS[o]} />
           </Select>
           {f?.type === 'select' ? (
             <Select value={String(w.value)} onChange={(e) => onChange({ ...w, value: e.target.value })} fullWidth={false} className="w-32" aria-label="选项">
-              {(f.options ?? []).map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
+              <Options of={f.options} />
             </Select>
           ) : (
             <span className="flex items-center gap-1">
@@ -772,20 +733,15 @@ function ConditionInput({ node, fields, onChange, testId }: { node: ApprovalNode
 function StatusDialog({ template, onClose }: { template: ManagedTemplate | null; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const go = async (status: 'published' | 'disabled' | 'deleted', ok: string) => {
     if (!template) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.post(`/api/oa/approval/designer/templates/${template.id}/status`, { version: template.version, status });
       toast({ tone: 'success', title: `${ok}「${template.name}」` });
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-      void qc.invalidateQueries({ queryKey: KEY });
-    }
+    });
+    void qc.invalidateQueries({ queryKey: KEY });
   };
   const t = template;
   return (
@@ -824,7 +780,7 @@ function EditorsDialog({ template, options, onClose }: { template: ManagedTempla
   const toast = useToast();
   const [ids, setIds] = useState<number[]>([]);
   const [q, setQ] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   useResetOnOpen(
     !!template,
     () => {
@@ -836,17 +792,12 @@ function EditorsDialog({ template, options, onClose }: { template: ManagedTempla
   const list = useMemo(() => options.staff.filter((s) => s.id !== template?.createdBy && (!q.trim() || s.name.includes(q.trim()) || s.department.includes(q.trim()))), [options.staff, q, template]);
   const save = async () => {
     if (!template) return;
-    setBusy(true);
-    try {
+    await submit(async () => {
       await api.put(`/api/oa/approval/designer/templates/${template.id}/editors`, { version: template.version, staffIds: ids });
       toast({ tone: 'success', title: '编辑人已更新' });
       onClose();
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setBusy(false);
-      void qc.invalidateQueries({ queryKey: KEY });
-    }
+    });
+    void qc.invalidateQueries({ queryKey: KEY });
   };
   return (
     <Dialog
@@ -855,14 +806,9 @@ function EditorsDialog({ template, options, onClose }: { template: ManagedTempla
       title={`指定编辑人 · ${template?.name ?? ''}`}
       description="被指定的人可以改这个模板（不能停用、删除）；即时生效"
       footer={
-        <>
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={busy} onClick={() => void save()} data-testid="oad-editors-save">
-            保存（{ids.length} 位）
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={busy} onClick={() => void save()} data-testid="oad-editors-save">
+          保存（{ids.length} 位）
+        </DialogActions>
       }
     >
       <div className="space-y-3">

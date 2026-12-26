@@ -61,7 +61,7 @@ const boundOf = (list: readonly Preset[]) => new Map(list.flatMap((x) => (keyOf(
  * 账单变了以后，自动带的几笔要怎么换（不用换为 null）：
  *   · 整单调整、团购券要和账单上的一模一样（服务端照这个核对）：没有了的去掉、金额变了的改、新登记的补上；员工亲手删掉的不再加回来；
  *   · 押金：别处退掉了的去掉；应收变少、抵不了那么多的改小（员工改过数的不动）。不加、不改大：没用上的结账时照旧退给客人，
- *     已经收齐了再带一笔押金反而成了多收。
+ *     已经收齐了再带一笔押金反而成了多收。团员挂的账、离场时刷的会员卡（CX100）例外：应收又够抵了就补上，服务端也不许漏带。
  */
 export function presetSync(rows: readonly (Bound & Pick<PayRow, 'id' | 'amount'>)[], last: readonly Preset[], want: readonly Preset[], heldDeposits: ReadonlySet<string>): PresetSync | null {
   const was = boundOf(last);
@@ -87,7 +87,7 @@ export function presetSync(rows: readonly (Bound & Pick<PayRow, 'id' | 'amount'>
     } else if (next <= 0) drop.push(r.id);
     else if (next !== cents) set.set(r.id, next);
   }
-  const add = [...now].flatMap(([key, x]) => (!x[2].deposit && !have.has(key) && !was.has(key) ? [x] : []));
+  const add = [...now].flatMap(([key, x]) => ((!x[2].deposit || x[0] === 'on_account' || x[0] === 'wallet') && !have.has(key) && !was.has(key) ? [x] : []));
   return drop.length || set.size || add.length ? { drop, set, add, depositGone } : null;
 }
 

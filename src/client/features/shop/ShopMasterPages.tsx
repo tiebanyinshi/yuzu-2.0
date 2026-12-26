@@ -14,7 +14,7 @@ import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Notice, Select, Skeleton } from '../../components/ui';
 
 const LICENSE_KIND_LABELS: Record<string, string> = {
   business: '营业执照',
@@ -32,6 +32,7 @@ function supplierStatusBadge(s: Pick<ShopSupplierRow, 'active' | 'admission'>): 
 
 import { useShopMasterWrite } from './useShopMasterWrite';
 import { SupplierQuoteList } from './SupplierShopSection';
+import { TextField } from '../inventory/formParts';
 
 // ───────────────────────── FR-03 供应商档案页 ─────────────────────────
 
@@ -283,15 +284,9 @@ function SupplierDetailDialog({ supplierId, canEdit, onClose }: { supplierId: nu
           {editing ? (
             <Card className="space-y-3 p-3">
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="联系人" htmlFor="ss-contact">
-                  <Input id="ss-contact" maxLength={40} value={contact} onChange={(e) => setContact(e.target.value)} />
-                </Field>
-                <Field label="联系电话" htmlFor="ss-phone">
-                  <Input id="ss-phone" maxLength={32} value={phone} onChange={(e) => setPhone(e.target.value)} />
-                </Field>
-                <Field label="备注" htmlFor="ss-note" className="sm:col-span-2">
-                  <Input id="ss-note" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
-                </Field>
+                <TextField label="联系人" id="ss-contact" maxLength={40} value={contact} onValue={setContact} />
+                <TextField label="联系电话" id="ss-phone" maxLength={32} value={phone} onValue={setPhone} />
+                <TextField label="备注" id="ss-note" maxLength={200} value={note} onValue={setNote} fieldClassName="sm:col-span-2" />
               </div>
               <div className="flex justify-end gap-2">
                 <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>

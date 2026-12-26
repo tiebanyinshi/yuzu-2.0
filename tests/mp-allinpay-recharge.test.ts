@@ -476,11 +476,12 @@ describe('原路退回走通联', () => {
     expect(done!.wxRefundId).toBe(fake.trx(o!.outRefundNo)!.trxid);
   });
 
-  const nearMidnight = (() => {
-    const ms = (Date.now() + 8 * 3_600_000) % 86_400_000;
-    return 86_400_000 - ms < 20 * MIN;
-  })();
-  it.skipIf(nearMidnight)('当天整笔：走撤销，不用等 5 分钟', async () => {
+  // 「当天」按北京时间切日，离零点不到 10 分钟不走撤销：把仿通联的钟拨到下一个北京时间的这一刻，几点跑都一样
+  // （原来离零点 20 分钟以内跳过这两条，合并列车 23:40 以后跑，汇总里少两条就判红；docs/VERIFICATION.md 第 6 节）
+  const beijingClock = (hhmm: string) => fake.advance(Date.parse(`${beijingDate(new Date(fake.now() + 86_400_000))}T${hhmm}:00+08:00`) - fake.now());
+
+  it('当天整笔：走撤销，不用等 5 分钟', async () => {
+    beijingClock('12:00');
     const { memberId, no } = await paidOrder('演示·通联当天撤销', yuan(300));
     await refundOnline(memberId);
     await refunds();
@@ -489,7 +490,8 @@ describe('原路退回走通联', () => {
     expect(fake.calls.filter((c) => c.path === '/tranx/cancel' && c.fields.reqsn === o!.outRefundNo)[0]!.fields).toMatchObject({ trxamt: String(yuan(300)), oldtrxid: fake.trx(no)!.trxid });
   });
 
-  it.skipIf(nearMidnight)('当天整笔撤销发出去没回应：再试时原来那笔已是「已撤销」（3050），按退款单号查回记退到，只撤一次', async () => {
+  it('当天整笔撤销发出去没回应：再试时原来那笔已是「已撤销」（3050），按退款单号查回记退到，只撤一次', async () => {
+    beijingClock('12:00');
     const { memberId, no } = await paidOrder('演示·通联撤销没回应', yuan(300));
     await refundOnline(memberId);
     fake.refundScript.push('lost-done');
@@ -501,6 +503,20 @@ describe('原路退回走通联', () => {
     await refunds();
     expect((await refundRows(memberId))[0]).toMatchObject({ status: 'success', outRefundNo: o!.outRefundNo, amount: yuan(300) });
     expect(fake.calls.filter((c) => (c.path === '/tranx/cancel' || c.path === '/tranx/refund') && c.fields.reqsn?.startsWith(o!.outRefundNo))).toHaveLength(1);
+  });
+
+  it('离北京零点不到 10 分钟的当天整笔：不赶着撤销，满 5 分钟（已跨零点）走退款', async () => {
+    beijingClock('23:55');
+    const { memberId } = await paidOrder('演示·通联零点前退款', yuan(300));
+    await refundOnline(memberId);
+    await refunds();
+    const [o] = await refundRows(memberId);
+    expect(o).toMatchObject({ status: 'new', failCode: 'REFUND_TOO_SOON' });
+    fake.advance(6 * MIN);
+    await refunds();
+    expect((await refundRows(memberId))[0]).toMatchObject({ status: 'success', amount: yuan(300) });
+    expect(fake.calls.filter((c) => c.path === '/tranx/cancel' && c.fields.reqsn === o!.outRefundNo)).toHaveLength(0);
+    expect(fake.calls.filter((c) => c.path === '/tranx/refund' && c.fields.reqsn === o!.outRefundNo)).toHaveLength(1);
   });
 
   it('资金管控（W11）：当天整笔也不撤销，满 5 分钟走退款', async () => {

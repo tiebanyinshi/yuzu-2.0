@@ -10,6 +10,7 @@ import type { CheckoutPreview } from '../src/shared/checkout';
 import type { FeeExemptList } from '../src/shared/service-fee-exempt';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, frontdeskChecksOk, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -43,12 +44,7 @@ const tableFee = async (sessionId: number) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.sessions[0].charge as { subtotal: number; serviceFee: number };
 };
-const checkin = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `W${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const checkin = async () => (await checkinTag(ctx, seqTag('W', ++tagNo))).id;
 // 菜品 SKU 表第 2 批（SM17）起只刷手牌的餐厅的菜要选桌：这里的手牌单都送到客房（记在手牌上，与以前一样）
 const wristOrder = async (visitId: number, itemId: number, expectedTotal: number) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines: [{ itemId, quantity: 1 }], expectedTotal, deliverRoom: 'W301' });
@@ -59,9 +55,7 @@ const wristBase = async (visitId: number) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.serviceFee!.visits.find((v) => v.visitId === visitId)!.base;
 };
-const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -75,9 +69,7 @@ beforeAll(async () => {
     ['已删的菜', '杂项', 1000],
     ['赔偿费', '赔偿', 5000],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(c.status, JSON.stringify(c.body)).toBe(200);
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   // 前三项挂上出品档口就是菜（消费项目页不列，以前没有地方勾「不收服务费」）；赔偿费是普通的消费项目
   await mapItems(

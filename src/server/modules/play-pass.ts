@@ -23,6 +23,7 @@ import { parse } from '../lib/validate';
 import { assertOpen, hashRequest, loadBills, lockVisits, runIdempotent } from './frontdesk/index';
 import { loadPlayPass, loadPlayPassRules, PLAY_PASS_KEY } from './play-pass-data';
 import { loadPricedItems } from './pricing';
+import { visitOfTag } from './room-tag-guest';
 
 // ───────────────────────── 规则 ─────────────────────────
 
@@ -185,9 +186,7 @@ export async function recordParkTicket(deps: Deps, raw: unknown, ctx: OpContext)
     const park = cfg.parkItem;
     if (!park) throw unprocessable('PARK_ITEM_UNSET', '还没设哪一项是新生乐园门票（后台「价目与套餐 → 畅玩券」）');
     // 这张牌上在店的客人；锁来访（与挂账同一个顺序：来访 → 账单），锁住以后再核对牌、票种、有没有开着的设备
-    const [peek] = await tx<{ id: number }[]>`
-      SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE t.code = ${tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
-    if (!peek) throw conflict('TAG_NOT_IN_STORE', `手牌 ${tagCode} 没有在店客人，请核对牌号`);
+    const peek = await visitOfTag(tx, tagCode, '，请核对牌号');
     const visit = (await lockVisits(tx, [Number(peek.id)])).get(Number(peek.id))!;
     assertOpen(visit);
     const [now] = await tx<{ code: string; ticketTypeId: number | null }[]>`

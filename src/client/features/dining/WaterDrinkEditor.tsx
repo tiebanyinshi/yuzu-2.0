@@ -11,34 +11,21 @@ import { useMemo, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { groupsInUse, MAX_DINING_GROUP_NAME, outletDef } from '@shared/dining';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '@shared/dining-meals';
-import {
-  DISH_MEDIA_LIMITS,
-  DISH_PRICE_TIER,
-  MAX_DISH_NAME,
-  dishDraftText,
-  methodsCellText,
-  plusYuan,
-  pricesText,
-  type DishBody,
-  type DishRow,
-  type DishSaveResult,
-  type DishesBoard,
-} from '@shared/dishes';
+import { DISH_MEDIA_LIMITS, DISH_PRICE_TIER, MAX_DISH_NAME, dishDraftText, methodsCellText, plusYuan, pricesText, type DishBody, type DishRow, type DishesBoard } from '@shared/dishes';
 import { parseYuan } from '@shared/money';
 import { mergeWater, parseWaterChoices, splitWater, WATER_FIELDS, WATER_GROUP, waterPresetsOf, waterTextOf, type WaterField } from '@shared/water-drinks';
-import { ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { cn, uuid } from '../../lib/utils';
+import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
-import { Badge, Button, Field, Input, MoneyInput, Notice, Select } from '../../components/ui';
+import { Badge, Button, Field, Input, MoneyInput, Notice, Options, Select } from '../../components/ui';
 import { mealsOfPeriods, periodsOf, Section } from './DishEditor';
 import { DishLocationsField, useDishLocZones, type DishLocDraft } from './DishLocationsField';
 import { DishPendingNotice } from './DishPendingNotice';
-import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
+import { pendingOf, useDishPending } from './dishPendingStore';
 import { DishMealFields } from './DishTimeFields';
 import { DishFacts } from './DishFacts';
 import { useDiningOutlets } from './queries';
+import { useDishSave } from './useDishSave';
 
 /** 水吧饮品默认的单位 */
 const DRINK_UNIT = '杯';
@@ -100,10 +87,8 @@ export function WaterDrinkEditor({
 }) {
   const dish = target && target !== 'new' ? target : null;
   const outletDefs = useDiningOutlets();
-  const session = useSession();
   const [f, setF] = useState<Draft>(() => draftOf(null));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, reset, saveDish } = useDishSave(onRejected);
   const waiting = pendingOf(useDishPending(), dish ? 'update' : 'create', dish?.id ?? null);
   // 水吧的档口（停用的只有原来就挂着的那一个留着）
   const stations = board.stations.filter((s) => s.outlet === 'water' && (s.active || s.id === dish?.stationId));
@@ -115,8 +100,7 @@ export function WaterDrinkEditor({
       const open = board.stations.filter((s) => s.outlet === 'water' && s.active);
       if (!dish && open.length === 1) next.stationId = open[0]!.id;
       setF(next);
-      setBusy(false);
-      setError(null);
+      reset();
     },
     [dish?.id ?? 'new'],
   );
@@ -190,27 +174,7 @@ export function WaterDrinkEditor({
       extra = { prices: { [DISH_PRICE_TIER]: cents }, active: f.active };
     }
     if (waiting) return;
-    const key = uuid();
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await sendDishOp<DishSaveResult>({
-        key,
-        type: dish ? 'update' : 'create',
-        itemId: dish?.id ?? null,
-        method: dish ? 'put' : 'post',
-        url: dish ? `/api/dining/dishes/${dish.id}` : '/api/dining/dishes',
-        body: { clientKey: key, ...body, ...extra },
-        summary: dish ? `编辑「${dish.name}」` : `新增水吧饮品「${name}」`,
-        staffName: session.staff.displayName,
-      });
-      onSaved(r.dish, !dish);
-    } catch (e) {
-      if (!(e instanceof UncertainError)) setError(errorMessage(e));
-      if (e instanceof ApiError) onRejected();
-    } finally {
-      setBusy(false);
-    }
+    await saveDish(dish, body, extra, dish ? `编辑「${dish.name}」` : `新增水吧饮品「${name}」`, onSaved);
   };
 
   return (
@@ -252,12 +216,7 @@ export function WaterDrinkEditor({
           <Field label="档口" htmlFor="water-station" hint="出品单打到这个档口">
             <Select id="water-station" className="min-h-11" value={f.stationId ?? ''} onChange={(e) => set({ stationId: e.target.value ? Number(e.target.value) : null })} data-testid="dish-station">
               <option value="">请选择</option>
-              {stations.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                  {s.active ? '' : '（已停用）'}
-                </option>
-              ))}
+              <Options of={stations} label={(s) => `${s.name}${s.active ? '' : '（已停用）'}`} />
             </Select>
             {stations.length === 0 && <p className="text-[12.5px] text-clay">还没有水吧的档口：先在「餐饮设置 → 出品档口」建一个属于水吧的档口</p>}
           </Field>

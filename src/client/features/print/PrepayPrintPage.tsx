@@ -8,7 +8,7 @@ import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 // 收银台「预付当前消费」确认单（80mm 汤崎极简高定风）：
 // 顶部斜纹提醒带 + 预付金额主角 + 置顶/醒目左竖线须知卡（未离场/多退少补/离场结账开票）+ 紧凑签字栏。
@@ -64,46 +64,22 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
       <TouchillMetaList
         rows={[
           {
-            left: (
-              <>
-                付款人：<b>{dep.payerNote || '客人本人'}</b>
-              </>
-            ),
-            right: (
-              <>
-                收银：<b>{dep.staffName}</b>
-              </>
-            ),
+            left: pair('付款人：', dep.payerNote || '客人本人'),
+            right: pair('收银：', dep.staffName),
           },
           {
-            left: (
-              <>
-                手牌保管：<b>在客人手上，离场时交回</b>
-              </>
-            ),
+            left: pair('手牌保管：', '在客人手上，离场时交回'),
           },
           {
-            left: (
-              <>
-                入场：<b className="num">{stamp(v.checkedInAt, tz)}</b>
-              </>
-            ),
+            left: pair('入场：', stamp(v.checkedInAt, tz), 'num'),
           },
           {
-            left: (
-              <>
-                收款时间：<b className="num">{stamp(dep.createdAt, tz)}</b>
-              </>
-            ),
+            left: pair('收款时间：', stamp(dep.createdAt, tz), 'num'),
           },
           ...(dep.ref
             ? [
                 {
-                  left: (
-                    <>
-                      收款备注：<b>{dep.ref}</b>
-                    </>
-                  ),
+                  left: pair('收款备注：', dep.ref),
                 },
               ]
             : []),

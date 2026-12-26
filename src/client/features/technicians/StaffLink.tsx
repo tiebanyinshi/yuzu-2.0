@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { RosterTechnician } from '@shared/technician-admin';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -51,8 +52,7 @@ export function StaffLinkDialog({ target, onClose }: { target: RosterTechnician 
     enabled: !!target,
   });
   const [staffId, setStaffId] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, submit } = useSubmit();
   useResetOnOpen(
     !!target,
     () => {
@@ -63,20 +63,13 @@ export function StaffLinkDialog({ target, onClose }: { target: RosterTechnician 
   );
   if (!target) return null;
   const label = `${target.techNo} 号 ${target.name}`;
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const save = () =>
+    submit(async () => {
       await api.put(`/api/technician-admin/technicians/${target.id}/staff`, { staffId: staffId ? Number(staffId) : null });
       refresh();
       toast({ tone: 'success', title: staffId ? `${label}绑好了员工账号` : `${label}解绑了员工账号`, body: staffId ? '他在员工端提交的请假，审批通过后自动成为技师休假单' : undefined });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open

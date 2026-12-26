@@ -9,12 +9,12 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { DiningAdmin, KitchenPassConfig } from '../src/shared/dining';
-import { slotKey } from '../src/shared/dining';
-import type { DishRow, DishesBoard } from '../src/shared/dishes';
 import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devices';
 import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
-import { api, mapItems, setup, type TestContext } from './helpers';
+import { api, mapItems, setup, type TestContext, settleDeviceJobs as settle } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
+import { dishKit } from './dish-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -25,10 +25,6 @@ const printer: Record<string, number> = {};
 const mock: Record<string, MockPrinter> = {};
 const PRICE: Record<string, number> = { 烤鸭: 16800, 宫保鸡丁: 4800, 红烧肉: 6800 };
 
-const settle = async () => {
-  await waitForDeviceJobs();
-  await new Promise((r) => setTimeout(r, 50));
-};
 /** 派发并等打完，返回各台这一轮打出来的 */
 const run = async () => {
   const from = Object.fromEntries(Object.entries(mock).map(([k, p]) => [k, p.texts().length]));
@@ -47,28 +43,13 @@ const tickets = async (orderNo: string) =>
 const sum = (lines: { itemId: number; quantity: number }[]) => lines.reduce((s, l) => s + PRICE[Object.keys(item).find((k) => item[k] === l.itemId)!]! * l.quantity, 0);
 /** 手牌客人下一单，返回单号与来访；菜品 SKU 表第 2 批（SM17）起只刷手牌的餐厅的菜要选桌，这里送到客房（记在手牌上，与以前一样） */
 const order = async (lines: { itemId: number; quantity: number; note?: string }[]) => {
-  tagNo += 1;
-  const code = `P${String(tagNo).padStart(3, '0')}`;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const visitId = v.body.visits[0].id as number;
+  const { visitId } = await checkinTag(ctx, seqTag('P', ++tagNo));
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines, expectedTotal: sum(lines), deliverRoom: 'W301' });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   const [k] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE visit_id = ${visitId} ORDER BY id DESC LIMIT 1`;
   return { orderNo: k!.orderNo, visitId };
 };
-const board = async () => (await api<DishesBoard>(ctx.app, ctx.owner, 'GET', '/api/dining/dishes')).body;
-const dishOf = async (name: string) => (await board()).dishes.find((d) => d.name === name)!;
-const fieldsOf = (d: DishRow) => ({
-  name: d.name,
-  category: d.category,
-  slot: slotKey(d),
-  stationId: d.stationId,
-  imageId: d.imageId,
-  methods: d.methods,
-  addons: d.addons.map((a) => a.itemId),
-  combo: d.combo.map((c) => ({ itemId: c.itemId, quantity: c.quantity })),
-});
+const { dishOf, fieldsOf } = dishKit(() => ctx);
 const update = async (name: string, patch: Record<string, unknown>) => {
   const d = await dishOf(name);
   return api(ctx.app, ctx.owner, 'PUT', `/api/dining/dishes/${d.id}`, { clientKey: randomUUID(), rev: d.rev, ...fieldsOf(d), ...patch });
@@ -130,9 +111,7 @@ beforeAll(async () => {
     station[name] = r.body.stations.find((s) => s.name === name)!.id;
   }
   for (const [name, price] of Object.entries(PRICE)) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '餐饮', price });
-    expect(r.status).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '餐饮', price });
   }
   const items = [
     { id: item['烤鸭']!, stationId: station['烤炉'] },

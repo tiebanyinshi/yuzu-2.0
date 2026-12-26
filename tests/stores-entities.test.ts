@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_PAYMENT_TERMS } from '../src/shared/contracts';
 import { shiftDate } from '../src/shared/labels';
 import { todayIn } from '../src/server/lib/dates';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, withOwnerInStore } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -31,14 +31,7 @@ const createContract = async (extra: Record<string, unknown> = {}) => {
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   return (r.body.contract ?? r.body) as { id: number };
 };
-const inStore = async <T>(storeId: number, fn: () => Promise<T>) => {
-  expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId })).status).toBe(200);
-  try {
-    return await fn();
-  } finally {
-    expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: 1 })).status).toBe(200);
-  }
-};
+const inStore = <T>(storeId: number, fn: () => Promise<T>) => withOwnerInStore(ctx, storeId, fn);
 
 beforeAll(async () => {
   ctx = await setup();

@@ -33,6 +33,7 @@ import {
   type RequestFilter,
   type WarrantyFilter,
 } from './queries';
+import { waiting, FilterChips } from '../inventory/listParts';
 
 const TABS = [
   { value: 'requests', label: '付款申请' },
@@ -45,26 +46,6 @@ const TABS = [
   { value: 'rules', label: '付款规则' },
 ] as const;
 type Tab = (typeof TABS)[number]['value'];
-
-function Chips<T extends string>({ value, options, onChange, testId }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; testId: string }) {
-  return (
-    <div className="flex flex-wrap gap-1.5" role="radiogroup">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          role="radio"
-          aria-checked={value === o.value}
-          onClick={() => onChange(o.value)}
-          className={cn('tap relative h-8 rounded-full px-3 text-[13px] font-semibold', value === o.value ? 'bg-ink text-paper' : 'bg-paper-2 text-ink-2 hover:bg-paper-3')}
-          data-testid={`${testId}-${o.value}`}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 export function PaymentsPage() {
   const can = useCan();
@@ -108,7 +89,7 @@ export function PaymentsPage() {
             >
               {t.label}
               {t.value === 'requests' && !!todo.data?.awaitingPayment && can('payable.manage') && (
-                <span className="num ml-1.5 rounded-full bg-yuzu px-1.5 text-[12px] text-ink">{todo.data.awaitingPayment}</span>
+                <span className="num ml-1.5 rounded-full bg-yuzu px-1.5 text-[12px] text-on-bright">{todo.data.awaitingPayment}</span>
               )}
               {t.value === 'warranty' && !!todo.data?.warrantyDue && <span className="num ml-1.5 rounded-full bg-ember px-1.5 text-[12px] text-paper">{todo.data.warrantyDue}</span>}
             </button>
@@ -146,49 +127,46 @@ function RequestsTab() {
     <div className="space-y-3">
       {can('payment.request') && <ErpPendingPanel types={['payment_request']} onFound={(_, ref) => navigate(`/erp/payments/requests/${ref.refId}`)} />}
       <div className="flex flex-wrap items-center gap-2">
-        <Chips value={filter} options={REQUEST_FILTERS} onChange={setFilter} testId="request-filter" />
+        <FilterChips value={filter} options={REQUEST_FILTERS} onChange={setFilter} testId="request-filter" />
         <Input aria-label="搜索付款申请" value={q} maxLength={32} onChange={(e) => setQ(e.target.value)} placeholder="申请号、收款方、合同号、用途" fullWidth={false} className="h-9 w-60" />
       </div>
-      {list.isPending ? (
-        <Skeleton className="h-40" />
-      ) : list.error ? (
-        <Notice tone="error" title={errorMessage(list.error)} />
-      ) : list.data!.length === 0 ? (
-        <EmptyState art="search" title="没有符合条件的付款申请" description="合同详情的付款计划里点「申请付款」，或在这里发起（没挂合同的应付选收货单）。" />
-      ) : (
-        <Card className="overflow-hidden">
-          <ul className="divide-y divide-line/70" data-testid="payment-request-list">
-            {list.data!.map((r) => (
-              <li key={r.id}>
-                <Link
-                  to={`/erp/payments/requests/${r.id}`}
-                  className={cn('grid gap-x-3 gap-y-1 px-4 py-3 hover:bg-paper-2 md:grid-cols-[170px_minmax(0,1fr)_140px_120px]', DOC_ROW.grid)}
-                  data-testid={`payment-request-row-${r.requestNo}`}
-                >
-                  <span className="num text-[13.5px] font-bold">
-                    {r.requestNo}
-                    <span className="block font-sans text-[12px] font-medium text-ink-3">期望 {r.expectedDate}</span>
-                  </span>
-                  <span className={cn('text-[12.5px]', DOC_ROW.summary)}>
-                    <span className="block truncate text-[13.5px] font-semibold">{r.payee}</span>
-                    <span className="block truncate text-ink-3">
-                      {stageText(r.contractNo, r.stage)} · {r.purpose} · {r.createdByName}
+      {waiting(list, 'h-40') ??
+        (list.data!.length === 0 ? (
+          <EmptyState art="search" title="没有符合条件的付款申请" description="合同详情的付款计划里点「申请付款」，或在这里发起（没挂合同的应付选收货单）。" />
+        ) : (
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-line/70" data-testid="payment-request-list">
+              {list.data!.map((r) => (
+                <li key={r.id}>
+                  <Link
+                    to={`/erp/payments/requests/${r.id}`}
+                    className={cn('grid gap-x-3 gap-y-1 px-4 py-3 hover:bg-paper-2 md:grid-cols-[170px_minmax(0,1fr)_140px_120px]', DOC_ROW.grid)}
+                    data-testid={`payment-request-row-${r.requestNo}`}
+                  >
+                    <span className="num text-[13.5px] font-bold">
+                      {r.requestNo}
+                      <span className="block font-sans text-[12px] font-medium text-ink-3">期望 {r.expectedDate}</span>
                     </span>
-                  </span>
-                  <span className={cn('md:self-center', DOC_ROW.amount)}>
-                    <Money cents={r.amountCents} className="text-[14px] font-bold" />
-                    {r.paidCents > 0 && r.paidCents < r.amountCents && <span className="block text-[12px] text-ink-3">已付 ¥{formatAmount(r.paidCents)}</span>}
-                  </span>
-                  <span className={cn('md:self-center', DOC_ROW.status)}>
-                    {r.early && <Badge tone="ember">提前付款</Badge>}
-                    <RequestStatusBadge status={r.status} />
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
+                    <span className={cn('text-[12.5px]', DOC_ROW.summary)}>
+                      <span className="block truncate text-[13.5px] font-semibold">{r.payee}</span>
+                      <span className="block truncate text-ink-3">
+                        {stageText(r.contractNo, r.stage)} · {r.purpose} · {r.createdByName}
+                      </span>
+                    </span>
+                    <span className={cn('md:self-center', DOC_ROW.amount)}>
+                      <Money cents={r.amountCents} className="text-[14px] font-bold" />
+                      {r.paidCents > 0 && r.paidCents < r.amountCents && <span className="block text-[12px] text-ink-3">已付 ¥{formatAmount(r.paidCents)}</span>}
+                    </span>
+                    <span className={cn('md:self-center', DOC_ROW.status)}>
+                      {r.early && <Badge tone="ember">提前付款</Badge>}
+                      <RequestStatusBadge status={r.status} />
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        ))}
     </div>
   );
 }
@@ -224,7 +202,7 @@ function InvoicesTab() {
     <div className="space-y-3">
       {manage && <ErpPendingPanel types={['supplier_invoice']} onFound={() => void invalidate()} />}
       <div className="flex flex-wrap items-center gap-2">
-        <Chips
+        <FilterChips
           value={status || 'all'}
           options={[
             { value: 'valid', label: '有效' },
@@ -241,35 +219,32 @@ function InvoicesTab() {
           </Button>
         )}
       </div>
-      {list.isPending ? (
-        <Skeleton className="h-40" />
-      ) : list.error ? (
-        <Notice tone="error" title={errorMessage(list.error)} />
-      ) : list.data!.length === 0 ? (
-        <EmptyState art="search" title="没有发票登记" description="供应商开来的发票在这里登记，分到对应的采购单，三单才对得上。" />
-      ) : (
-        <Card className="overflow-hidden">
-          <ul className="divide-y divide-line/70" data-testid="invoice-list">
-            {list.data!.map((i) => (
-              <li key={i.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-[13px]" data-testid={`invoice-row-${i.invoiceNo}`}>
-                <span className="num font-bold">{i.invoiceNo}</span>
-                <span className="text-ink-2">{i.supplierName}</span>
-                <span className="text-ink-3">开票 {i.invoiceDate}</span>
-                <span className="min-w-0 text-ink-3">分到 {i.lines.map((l) => `${l.poNo} ¥${formatAmount(l.amountCents)}`).join('、')}</span>
-                <span className="ml-auto flex items-center gap-2">
-                  {i.status === 'voided' ? <Badge tone="neutral">已作废：{i.voidReason}</Badge> : <Badge tone="pine">有效</Badge>}
-                  <Money cents={i.totalCents} className="font-bold" />
-                  {manage && i.status === 'valid' && (
-                    <Button size="sm" variant="ghost" onClick={() => setVoiding({ id: i.id, invoiceNo: i.invoiceNo })}>
-                      作废
-                    </Button>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
+      {waiting(list, 'h-40') ??
+        (list.data!.length === 0 ? (
+          <EmptyState art="search" title="没有发票登记" description="供应商开来的发票在这里登记，分到对应的采购单，三单才对得上。" />
+        ) : (
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-line/70" data-testid="invoice-list">
+              {list.data!.map((i) => (
+                <li key={i.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-[13px]" data-testid={`invoice-row-${i.invoiceNo}`}>
+                  <span className="num font-bold">{i.invoiceNo}</span>
+                  <span className="text-ink-2">{i.supplierName}</span>
+                  <span className="text-ink-3">开票 {i.invoiceDate}</span>
+                  <span className="min-w-0 text-ink-3">分到 {i.lines.map((l) => `${l.poNo} ¥${formatAmount(l.amountCents)}`).join('、')}</span>
+                  <span className="ml-auto flex items-center gap-2">
+                    {i.status === 'voided' ? <Badge tone="neutral">已作废：{i.voidReason}</Badge> : <Badge tone="pine">有效</Badge>}
+                    <Money cents={i.totalCents} className="font-bold" />
+                    {manage && i.status === 'valid' && (
+                      <Button size="sm" variant="ghost" onClick={() => setVoiding({ id: i.id, invoiceNo: i.invoiceNo })}>
+                        作废
+                      </Button>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        ))}
       <InvoiceDialog open={adding} onClose={() => setAdding(false)} onDone={invalidate} />
       <ReasonDialog
         open={!!voiding}
@@ -296,7 +271,7 @@ function ThreeWayTab() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Chips
+        <FilterChips
           value={pending ? 'pending' : 'all'}
           options={[
             { value: 'pending', label: '挂起、不齐的' },
@@ -309,52 +284,49 @@ function ThreeWayTab() {
           按采购单比：发票与收货（减退货）差额{rules.data ? `不超过收货的 ${threeWayToleranceText(rules.data)}` : '在「付款规则」的门槛内'}算对得上；付款申请要对得上或财务放行。
         </span>
       </div>
-      {list.isPending ? (
-        <Skeleton className="h-40" />
-      ) : list.error ? (
-        <Notice tone="error" title={errorMessage(list.error)} />
-      ) : list.data!.length === 0 ? (
-        <EmptyState art="search" title={pending ? '没有挂起或不齐的采购单' : '还没有收货或开票的采购单'} />
-      ) : (
-        <Card className="overflow-hidden">
-          <ul className="divide-y divide-line/70" data-testid="three-way-list">
-            {list.data!.map((r) => (
-              <li key={r.poId} className="grid gap-x-3 gap-y-1 px-4 py-3 text-[13px] md:grid-cols-[170px_minmax(0,1fr)_auto]" data-testid={`three-way-row-${r.poNo}`}>
-                <span className="num font-bold">
-                  {r.poNo}
-                  <span className="block font-sans text-[12px] font-medium text-ink-3">{r.supplierName}</span>
-                </span>
-                <span className="min-w-0">
-                  <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                    <ThreeWayBadge status={r.status} />
-                    <span>
-                      采购单 <Money cents={r.poTotalCents} />
-                    </span>
-                    <span>
-                      收货 <Money cents={r.receivedCents} />
-                    </span>
-                    <span>
-                      发票 <Money cents={r.invoicedCents} />
-                    </span>
-                    {r.contractNo && <span className="text-ink-3">合同 {r.contractNo}</span>}
+      {waiting(list, 'h-40') ??
+        (list.data!.length === 0 ? (
+          <EmptyState art="search" title={pending ? '没有挂起或不齐的采购单' : '还没有收货或开票的采购单'} />
+        ) : (
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-line/70" data-testid="three-way-list">
+              {list.data!.map((r) => (
+                <li key={r.poId} className="grid gap-x-3 gap-y-1 px-4 py-3 text-[13px] md:grid-cols-[170px_minmax(0,1fr)_auto]" data-testid={`three-way-row-${r.poNo}`}>
+                  <span className="num font-bold">
+                    {r.poNo}
+                    <span className="block font-sans text-[12px] font-medium text-ink-3">{r.supplierName}</span>
                   </span>
-                  <span className={cn('mt-0.5 block text-[12.5px]', r.status === 'held' ? 'text-clay' : 'text-ink-3')}>
-                    {r.reason}
-                    {r.releaseStale && '（放行以后金额变了，要重新放行）'}
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <ThreeWayBadge status={r.status} />
+                      <span>
+                        采购单 <Money cents={r.poTotalCents} />
+                      </span>
+                      <span>
+                        收货 <Money cents={r.receivedCents} />
+                      </span>
+                      <span>
+                        发票 <Money cents={r.invoicedCents} />
+                      </span>
+                      {r.contractNo && <span className="text-ink-3">合同 {r.contractNo}</span>}
+                    </span>
+                    <span className={cn('mt-0.5 block text-[12.5px]', r.status === 'held' ? 'text-clay' : 'text-ink-3')}>
+                      {r.reason}
+                      {r.releaseStale && '（放行以后金额变了，要重新放行）'}
+                    </span>
                   </span>
-                </span>
-                {can('payable.manage') && (r.status === 'held' || r.status === 'incomplete') && (
-                  <span className="md:self-center">
-                    <Button size="sm" variant="secondary" icon={<ShieldCheck className="size-4" />} onClick={() => setReleasing(r)} data-testid={`three-way-release-${r.poNo}`}>
-                      确认放行
-                    </Button>
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
+                  {can('payable.manage') && (r.status === 'held' || r.status === 'incomplete') && (
+                    <span className="md:self-center">
+                      <Button size="sm" variant="secondary" icon={<ShieldCheck className="size-4" />} onClick={() => setReleasing(r)} data-testid={`three-way-release-${r.poNo}`}>
+                        确认放行
+                      </Button>
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        ))}
       <ReleaseDialog row={releasing} onClose={() => setReleasing(null)} />
     </div>
   );
@@ -419,7 +391,7 @@ function WarrantyTab() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Chips
+        <FilterChips
           value={filter}
           options={[
             { value: 'all', label: '全部' },
@@ -431,42 +403,39 @@ function WarrantyTab() {
         />
         <span className="text-[12.5px] text-ink-3">一份有质保段的合同一条；到期前{days === undefined ? '' : ` ${days} 天`}进待办（天数在「付款规则」里改），有未处理的质量问题时挂起。</span>
       </div>
-      {list.isPending ? (
-        <Skeleton className="h-40" />
-      ) : list.error ? (
-        <Notice tone="error" title={errorMessage(list.error)} />
-      ) : list.data!.length === 0 ? (
-        <EmptyState art="search" title="没有符合条件的质保金" />
-      ) : (
-        <Card className="overflow-hidden">
-          <ul className="divide-y divide-line/70" data-testid="warranty-list">
-            {list.data!.map((w) => (
-              <li key={w.contractId} className="grid gap-x-3 gap-y-1 px-4 py-3 text-[13px] md:grid-cols-[170px_minmax(0,1fr)_auto]" data-testid={`warranty-row-${w.contractNo}`}>
-                <Link to={`/erp/contracts/${w.contractId}`} className="num font-bold text-lake hover:underline">
-                  {w.contractNo}
-                  <span className="block font-sans text-[12px] font-medium text-ink-3">{w.counterparty}</span>
-                </Link>
-                <span className="min-w-0">
-                  <span className="block truncate font-semibold">{w.title}</span>
-                  <span className="block text-[12.5px] text-ink-3">
-                    {w.months} 个月，从{WARRANTY_BASIS_LABELS[w.basis]}起算 · {w.startDate ? `${w.startDate} 起，${w.dueDate} 到期` : '还没起算'}
-                    {w.daysLeft !== null && w.rowStatus !== 'paid' && (w.daysLeft > 0 ? ` · 还有 ${w.daysLeft} 天` : ' · 已到期')}
-                    {w.openIssues > 0 && ` · ${w.openIssues} 条未处理的质量问题`}
+      {waiting(list, 'h-40') ??
+        (list.data!.length === 0 ? (
+          <EmptyState art="search" title="没有符合条件的质保金" />
+        ) : (
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-line/70" data-testid="warranty-list">
+              {list.data!.map((w) => (
+                <li key={w.contractId} className="grid gap-x-3 gap-y-1 px-4 py-3 text-[13px] md:grid-cols-[170px_minmax(0,1fr)_auto]" data-testid={`warranty-row-${w.contractNo}`}>
+                  <Link to={`/erp/contracts/${w.contractId}`} className="num font-bold text-lake hover:underline">
+                    {w.contractNo}
+                    <span className="block font-sans text-[12px] font-medium text-ink-3">{w.counterparty}</span>
+                  </Link>
+                  <span className="min-w-0">
+                    <span className="block truncate font-semibold">{w.title}</span>
+                    <span className="block text-[12.5px] text-ink-3">
+                      {w.months} 个月，从{WARRANTY_BASIS_LABELS[w.basis]}起算 · {w.startDate ? `${w.startDate} 起，${w.dueDate} 到期` : '还没起算'}
+                      {w.daysLeft !== null && w.rowStatus !== 'paid' && (w.daysLeft > 0 ? ` · 还有 ${w.daysLeft} 天` : ' · 已到期')}
+                      {w.openIssues > 0 && ` · ${w.openIssues} 条未处理的质量问题`}
+                    </span>
                   </span>
-                </span>
-                <span className="flex flex-wrap items-center gap-2 md:justify-end md:self-center">
-                  {!w.settled && <Badge tone="neutral">未结项</Badge>}
-                  <WarrantyBadge status={w.rowStatus} />
-                  <span className="text-right">
-                    <Money cents={w.plannedCents} className="font-bold" />
-                    {w.paidCents > 0 && <span className="block text-[12px] text-ink-3">已付 ¥{formatAmount(w.paidCents)}</span>}
+                  <span className="flex flex-wrap items-center gap-2 md:justify-end md:self-center">
+                    {!w.settled && <Badge tone="neutral">未结项</Badge>}
+                    <WarrantyBadge status={w.rowStatus} />
+                    <span className="text-right">
+                      <Money cents={w.plannedCents} className="font-bold" />
+                      {w.paidCents > 0 && <span className="block text-[12px] text-ink-3">已付 ¥{formatAmount(w.paidCents)}</span>}
+                    </span>
                   </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        ))}
     </div>
   );
 }

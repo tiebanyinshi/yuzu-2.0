@@ -33,6 +33,9 @@ import { HotelTypeDialog } from './RoomHotelBlock';
 import { ChildList, countText, NodeDetail, RecodeDialog, secondaryText, type TreeDialog, type TreeSaved } from './RoomTreePanels';
 import { SpaceDialog } from './SpacesSection';
 import { SpaceLedgerBar } from './SpaceLedgerBar';
+import { useSaving } from './useSaving';
+import { optionList } from './formParts';
+import { flipped } from './listOps';
 
 const KEY = ['admin', 'room-categories'] as const;
 
@@ -50,9 +53,8 @@ export function RoomCategoriesCard() {
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const [query, setQuery] = useState('');
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, run } = useSaving();
   const [assigning, setAssigning] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const items = useRef(new Map<string, HTMLLIElement>());
   const detailRef = useRef<HTMLDivElement>(null);
   const tree = useMemo(() => (q.data ? buildRoomTree(q.data) : []), [q.data]);
@@ -87,13 +89,7 @@ export function RoomCategoriesCard() {
     } else if (selected) items.current.get(selected)?.scrollIntoView({ block: 'nearest' });
   }, [selected]);
 
-  const toggle = (id: string) =>
-    setToggled((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggle = (id: string) => setToggled((prev) => flipped(prev, id));
   /** 选中一项，一路的父节点都展开（详情里点下一级、新建以后跳过去） */
   const reveal = (id: string) => {
     const ancestors = roomTreePath(tree, id).slice(0, -1);
@@ -171,18 +167,11 @@ export function RoomCategoriesCard() {
   const ledgerSaved = async (l?: SpaceLedger) => {
     await invalidateSpaces(l);
   };
-  const defaults = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const defaults = () =>
+    run(async () => {
       saved(await api.post<RoomCategoriesAdmin>('/api/admin/room-categories/defaults'));
       toast({ tone: 'success', title: '已按默认建好房型' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   /** 没归到房型的业态加进一个房型（照改房型：带版本号，别的几样不动） */
   const assign = async (type: string, c: RoomCategory) => {
     setAssigning(type);
@@ -245,11 +234,7 @@ export function RoomCategoriesCard() {
                     data-testid={`room-unmapped-assign-${t}`}
                   >
                     <option value="">{fits.length ? '归到房型…' : '没有对得上的房型'}</option>
-                    {fits.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
+                    {optionList(fits, (c) => [c.id, c.name])}
                   </Select>
                   <Button
                     variant="secondary"

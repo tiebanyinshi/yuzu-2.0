@@ -6,10 +6,9 @@
 
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql } from './helpers';
 
 const UP = '943_pay_tx_team_leave.sql';
 const VALIDATE = '944_pay_tx_team_leave_validate.sql';
@@ -17,7 +16,7 @@ const VALIDATE = '944_pay_tx_team_leave_validate.sql';
 // 不这样的话它们先于 943 跑，「升级前」的注释就成了 956 写的，943 的回滚照规矩换回 943 之前的注释，两边对不上
 const LATER = ['956_pay_tx_away_lock.sql', '957_pay_tx_away_lock_validate.sql'];
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
-let sql: Sql;
+const sql = upgradeSql();
 
 /** 三条约束与两列注释此刻的样子 */
 const shape = async () => {
@@ -31,13 +30,6 @@ const shape = async () => {
   return { cons, notes };
 };
 const rollback = async (file: string) => sql.unsafe(await readFile(new URL(file.replace('.sql', '.down.sql'), ROLLBACK), 'utf8'));
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
 
 describe('迁移 943、944 · 团员结账离场扫码收', () => {
   it('只追加、校验得过；回滚换回原样；再升级照样能跑；有被离场用掉的扫码时回滚中止', async () => {

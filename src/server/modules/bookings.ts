@@ -35,7 +35,7 @@ import {
   type BookingSlot,
   type BookingSource,
 } from '@shared/bookings';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
+import { normalizeTagCode } from '@shared/frontdesk';
 import { canServe } from '@shared/technicians';
 import { can } from '@shared/permissions';
 import type { Db, Sql, Tx } from '../db';
@@ -44,7 +44,9 @@ import { writeAudit, type AuditAction } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import type { Actor } from '../lib/context';
+import { derivedKey } from '../lib/derived-key';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { idParam, parse } from '../lib/validate';
 import { nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
@@ -54,7 +56,7 @@ import { loadTechnicianRules, loadTechnicians } from './technicians';
 import { loadPricedItems } from './pricing';
 import { loadUsageRules, openUsageTx } from './usages';
 import { ClaimKey, lockClaim, mpContext, saveClaim } from './mp-entries';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { lockTechnicianBookings } from './booking-guard';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, forEachStore } from '../lib/store-context';
@@ -63,6 +65,7 @@ import { pausedMsAt } from '@shared/clockroom';
 import { TECH_ORDER_STATUS_LABELS, type TechBookingStage, type TechBookingType, type TechConfirmStatus } from '@shared/tech-bookings';
 import { normalizeTechMobileSettings, type TechMobileSettings } from '@shared/tech-mobile';
 import { notify } from './oa';
+import { tagCodeInput, visitOfTag } from './room-tag-guest';
 
 // ───────────────────────── 规则 ─────────────────────────
 
@@ -634,10 +637,7 @@ const BatchInput = z.object({
 });
 
 /** 整批编号推出来的第 i 行的编号（固定：同一个整批编号重提时还是这几个；写成 UUID 的样子，能放进预约单的 client_key） */
-export function batchRowKey(clientKey: string, index: number): string {
-  const h = createHash('sha256').update(`booking-batch:${clientKey}:${index}`).digest('hex');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
+export const batchRowKey = (clientKey: string, index: number) => derivedKey(`booking-batch:${clientKey}:${index}`);
 
 /**
  * 一报多（8.2.2，《技师排班系统需求沟通会》二.2）：一次填几位客人的技师预约（客人姓氏、手牌号、电话、项目、技师、时间），一键提交。
@@ -745,10 +745,7 @@ const ChangeInput = z.discriminatedUnion('action', [
   z.object({
     clientKey: z.uuid(),
     action: z.literal('arrive'),
-    tagCode: z
-      .string('请填写客人的手牌号')
-      .transform((v) => normalizeTagCode(v))
-      .pipe(z.string().min(1, '请填写客人的手牌号').regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+    tagCode: tagCodeInput('请填写客人的手牌号'),
   }),
 ]);
 
@@ -775,7 +772,7 @@ async function changeBookingTx(tx: Tx, deps: Deps, id: number, p: ChangePayload,
   const at = ctx.at ?? new Date();
   const b = await lockBooking(tx, id);
   const audit = (action: AuditAction, detail: Record<string, unknown>) =>
-    writeAudit(tx, { staffId: ctx.actor.id, action, targetType: 'booking', targetId: id, detail: { bookingNo: b.bookingNo, ...detail }, ip: ctx.ip, businessDate: b.businessDate });
+    auditOp(tx, ctx, { action, targetType: 'booking', targetId: id, detail: { bookingNo: b.bookingNo, ...detail }, businessDate: b.businessDate });
   if (p.action === 'confirm') {
     checkVersion(b, p.expectedVersion);
     if (b.status !== 'pending') throw conflict('BOOKING_CLOSED', `预约 ${b.bookingNo} 不是待确认的，请刷新`);
@@ -883,9 +880,7 @@ async function changeBookingTx(tx: Tx, deps: Deps, id: number, p: ChangePayload,
   stillOpen(b);
   // 12.13 预约技师（TO9）：待支付、待接单、待确认的还不能到店；以前的预约（没有这几步）照原来
   if (b.stage && b.stage !== 'ready') throw conflict('BOOKING_STAGE_NOT_READY', `预约 ${b.bookingNo} 还${TECH_ORDER_STATUS_LABELS[b.stage]}，走完前面几步才能到店`);
-  const [v] = await tx<{ id: number }[]>`
-    SELECT v.id FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE h.code = ${p.tagCode} AND v.status = 'open' AND h.store_id = ${currentStoreId()}`;
-  if (!v) throw conflict('TAG_NOT_IN_STORE', `手牌 ${p.tagCode} 没有在店客人：请先接待开手牌，再点到店`);
+  const v = await visitOfTag(tx, p.tagCode, '：请先接待开手牌，再点到店');
   let ref: string | null = null;
   if (b.kind === 'space') {
     // 5e-3a：按价格表收的轰趴房照预约的时长取盖得住的最短一档（待确认的默认做法）

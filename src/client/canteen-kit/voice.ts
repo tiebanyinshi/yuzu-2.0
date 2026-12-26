@@ -6,24 +6,18 @@
 // 扫码后柚子播报（店主 2026-11-10，第 18 节，K21）也用这一套：录音另放（scan-voice.ts），开关另记。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { pickZhVoice, synth, useSystemVoices, type VoiceLike } from '../lib/zhVoice';
+import { readLocal, writeLocal } from '../lib/localValue';
 
 const PREF_KEY = 'yuzu.canteen.voice.v1';
 
 /** 这台手机有没有关掉柚子的声音（默认开）；prefKey 是记开关用的键（开场动画与扫码播报各记各的） */
 export function voicePref(prefKey = PREF_KEY): boolean {
-  try {
-    return localStorage.getItem(prefKey) !== 'off';
-  } catch {
-    return true;
-  }
+  return readLocal(prefKey) !== 'off';
 }
+/** 存不下就下次还是开着 */
 function saveVoicePref(on: boolean, prefKey: string) {
-  try {
-    if (on) localStorage.removeItem(prefKey);
-    else localStorage.setItem(prefKey, 'off');
-  } catch {
-    /* 存不下就下次还是开着 */
-  }
+  writeLocal(prefKey, on ? null : 'off');
 }
 
 // 录好的音频：文件名就是第几句（打包时 Vite 按目录里有的文件生成地址；没有这个目录就是空的）
@@ -34,32 +28,8 @@ for (const [path, url] of Object.entries(RECORDED)) {
   if (Number.isInteger(n) && n >= 1) recordedUrls[n - 1] = url;
 }
 
-type VoiceLike = Pick<SpeechSynthesisVoice, 'lang' | 'name' | 'localService'>;
-
-/** 从系统的声音里挑一个念中文的：普通话优先（台湾国语其次，粤语最后），女声名字优先，本机的优先；没有中文的返回 null */
-export function pickVoice<V extends VoiceLike>(voices: readonly V[]): V | null {
-  let best: V | null = null;
-  let bestScore = -Infinity;
-  for (const v of voices) {
-    const lang = v.lang.replace(/_/g, '-').toLowerCase();
-    let score: number;
-    if (lang === 'zh-cn' || lang === 'zh' || lang.startsWith('zh-hans') || lang.startsWith('cmn')) score = 100;
-    else if (lang === 'zh-tw' || lang.startsWith('zh-hant')) score = 60;
-    else if (lang.startsWith('zh') || lang.startsWith('yue')) score = 40;
-    else continue;
-    const name = v.name.toLowerCase();
-    if (/xiaoxiao|xiaoyi|xiaohan|xiaomo|xiaoxuan|xiaorui|tingting|ting-ting|meijia|huihui|yaoyao|lili|female|女/.test(name)) score += 20;
-    else if (/yunxi|yunjian|yunyang|yunfeng|kangkang|\bmale\b|男/.test(name)) score -= 30;
-    if (v.localService) score += 5;
-    if (score > bestScore) {
-      best = v;
-      bestScore = score;
-    }
-  }
-  return best;
-}
-
-const synth = (): SpeechSynthesis | null => (typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null);
+/** 柚子用哪个声音：女声优先，明写是男声的往后排 */
+export const pickVoice = <V extends VoiceLike>(voices: readonly V[]): V | null => pickZhVoice(voices, { avoidMale: true });
 
 /** 浏览器已经点过（允许出声）：有 userActivation 的按它，没有的（老的 iPhone）当作没点过，先试一下 */
 const activated = () => (navigator as Navigator & { userActivation?: { hasBeenActive: boolean } }).userActivation?.hasBeenActive;
@@ -103,7 +73,7 @@ export function useYuzuVoice(lines: readonly string[], options: YuzuVoiceOptions
   const recorded = options.recorded ?? recordedUrls;
   const prefKey = options.prefKey ?? PREF_KEY;
   const [on, setOn] = useState(() => voicePref(prefKey));
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() => synth()?.getVoices() ?? []);
+  const voices = useSystemVoices();
   const [speaking, setSpeaking] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [broken, setBroken] = useState(false);
@@ -111,19 +81,6 @@ export function useYuzuVoice(lines: readonly string[], options: YuzuVoiceOptions
   const seq = useRef(0);
   const keep = useRef<SpeechSynthesisUtterance | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
-
-  // 系统的声音列表常常要等一会儿才有（安卓 Chrome 要等 voiceschanged，iPhone 有时不发这个事件）
-  useEffect(() => {
-    const s = synth();
-    if (!s) return;
-    const update = () => setVoices(s.getVoices());
-    s.addEventListener?.('voiceschanged', update);
-    const timers = [300, 1200, 3000].map((ms) => setTimeout(update, ms));
-    return () => {
-      s.removeEventListener?.('voiceschanged', update);
-      timers.forEach(clearTimeout);
-    };
-  }, []);
 
   const voice = useMemo(() => pickVoice(voices), [voices]);
   const available = !broken && (recorded.some(Boolean) || (!!synth() && !!voice));

@@ -10,7 +10,9 @@ import type { LocationAdmin, LocationPerson, LocationReportResult, LocationsCurr
 import type { SpaceLedger } from '../src/shared/spaces';
 import { locationChecks } from '../src/server/modules/locations';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, expectAllOk } from './helpers';
+import { checkinTag, seqTag, payInCash, addItem, addTechnician } from './desk-kit';
+import { importSpaces, spaceFields } from './room-kit';
 
 let ctx: TestContext;
 let manager: string; // 客户经理：没有「看实时位置」
@@ -45,31 +47,12 @@ const ledger = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spa
 const spaceId = async (code: string) => (await ledger()).spaces.find((s) => s.code === code)!.id;
 const setZone = async (code: string, zoneName: string) => {
   const s = (await ledger()).spaces.find((x) => x.code === code)!;
-  const r = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/spaces/${s.id}`, {
-    floorId: s.floorId,
-    zoneId: zone[zoneName],
-    businessType: s.businessType,
-    capacity: s.capacity,
-    areaCentiM2: s.areaCentiM2,
-    displayName: s.displayName,
-    nameEn: s.nameEn,
-    sellable: s.sellable,
-    sourceLabel: s.sourceLabel,
-    note: s.note,
-    active: s.active,
-    version: s.version,
-  });
+  const r = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/spaces/${s.id}`, spaceFields(s, { zoneId: zone[zoneName] }));
   expect(r.status, JSON.stringify(r.body)).toBe(200);
 };
 const admin = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/admin/locations')).body as LocationAdmin;
 const rules = (body: Record<string, unknown>, cookie = ctx.owner) => api(ctx.app, cookie, 'PUT', '/api/admin/locations/rules', body);
-const enter = async () => {
-  tagNo += 1;
-  const code = `L${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, tagCode: code };
-};
+const enter = () => checkinTag(ctx, seqTag('L', ++tagNo));
 const post = (visitId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number, extra: Record<string, unknown> = {}, cookie = ctx.clerk) =>
   api(ctx.app, cookie, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines, expectedTotal, ...extra });
 const report = (body: Record<string, unknown>, cookie = ctx.owner) =>
@@ -82,16 +65,7 @@ const track = async (q: string) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as LocationTrackData;
 };
-const pay = async (visitId: number) => {
-  const preview = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: preview.totalAmount,
-    payments: [{ method: 'cash', amount: preview.totalAmount }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
+const pay = (visitId: number) => payInCash(ctx, [visitId]);
 const dispatch = (body: Record<string, unknown>) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', {
     clientKey: randomUUID(),
@@ -105,9 +79,7 @@ const dispatch = (body: Record<string, unknown>) =>
   });
 const sessionOf = async (visitId: number) =>
   ((await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body.sessions as { id: number; visitId: number; status: string; spaceVersion: number }[]).find((s) => s.visitId === visitId)!;
-const allChecksOk = async () => {
-  for (const c of await locationChecks(ctx.sql)) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const allChecksOk = async () => expectAllOk(await locationChecks(ctx.sql));
 const eventCount = async () => (await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM location_events`)[0]!.n;
 
 beforeAll(async () => {
@@ -122,13 +94,7 @@ beforeAll(async () => {
   manager = await login(ctx.app, 'am');
   boss = await login(ctx.app, 'boss');
   duty = await login(ctx.app, 'duty');
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
+  await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV });
   for (const z of (await ledger()).zones) zone[z.name] = z.id;
   await setZone('F301', '合成足浴区');
   await setZone('F302', '合成足浴区');
@@ -141,14 +107,10 @@ beforeAll(async () => {
     ['毛巾', '其他', 500, {}],
     ['足疗', '足疗', 19800, { durationMinutes: 90, technicianRequired: true }],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price, ...extra });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price, ...extra });
   }
   for (const no of ['01', '02']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
+    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/rooms/rules', { enabled: true, checkoutMinute: 720, lateFullMinute: 1080, hourlyGraceMinutes: 15, defaultDeposit: 0 })).status).toBe(200);

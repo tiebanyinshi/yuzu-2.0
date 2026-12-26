@@ -7,6 +7,7 @@ import type { DiningOutlet } from './dining';
 import type { Permission } from './permissions';
 import { isPartyHostType } from './room-center';
 import { ROOM_BUSINESS_TYPE } from './spaces';
+import type { VoidTrail } from './doc-trail';
 
 /** 房态点单能点的出品口：水吧、果吧 */
 export const ROOM_ORDER_OUTLETS = ['water', 'fruit'] as const satisfies readonly DiningOutlet[];
@@ -54,7 +55,7 @@ export interface RoomOrderSummary {
   amount: number;
 }
 
-export interface RoomOrderLineView {
+export interface RoomOrderLineView extends VoidTrail {
   lineId: number;
   name: string;
   quantity: number;
@@ -63,9 +64,6 @@ export interface RoomOrderLineView {
   /** 口味备注（做法、加料也写在这里），印在出品单上 */
   note: string;
   status: 'posted' | 'voided';
-  voidReason: string | null;
-  voidedByName: string | null;
-  voidedAt: string | null;
 }
 
 export interface RoomOrderView {

@@ -4,21 +4,13 @@
 //   · 新约束生效（简介超长、标签超过 6 个、第 2 张指向不存在的照片都被拒绝），709 校验通过。
 // 全部是合成数据。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/server/auth/password';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { photoUrlsOf } from '../src/shared/technician-ranking';
-import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, PASSWORD, schemaBefore, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 708、709 · 名册的对客资料', () => {
   it('旧的单张照片升级后仍是第 1 张（封面）；对客展示默认关；新约束生效', async () => {

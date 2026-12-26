@@ -5,12 +5,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { MEAL_LABELS, MEALS, type CanteenCheckinList, type CanteenCheckinRow, type Meal } from '@shared/canteen';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useSession } from '../../lib/session';
 import { downloadUrl, formatDateTime } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { EmptyState } from '../../components/EmptyState';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 
 export function RecordsTab() {
@@ -26,7 +27,7 @@ export function RecordsTab() {
   const params = new URLSearchParams({ from: f.from, to: f.to, voided: f.voided, ...(f.meal ? { meal: f.meal } : {}), ...(f.q.trim() ? { q: f.q.trim() } : {}) }).toString();
   const list = useQuery({ queryKey: ['canteen', 'checkins', params], queryFn: () => api.get<CanteenCheckinList>(`/api/erp/canteen/checkins?${params}`), enabled: f.from <= f.to });
   const [voiding, setVoiding] = useState<CanteenCheckinRow | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没撤销成', body: errorMessage(e) }));
   return (
     <div className="space-y-4" data-testid="canteen-records">
       <Card className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_auto] lg:items-end">
@@ -39,11 +40,7 @@ export function RecordsTab() {
         <Field label="餐次">
           <Select value={f.meal} onChange={(e) => setF({ ...f, meal: e.target.value as Meal | '' })}>
             <option value="">全部</option>
-            {MEALS.map((m) => (
-              <option key={m} value={m}>
-                {MEAL_LABELS[m]}
-              </option>
-            ))}
+            <Options of={MEALS} label={(m) => MEAL_LABELS[m]} />
           </Select>
         </Field>
         <Field label="工号或姓名">
@@ -147,17 +144,12 @@ export function RecordsTab() {
         onClose={() => setVoiding(null)}
         onConfirm={async (reason) => {
           if (!voiding) return;
-          setBusy(true);
-          try {
+          await submit(async () => {
             await api.post(`/api/erp/canteen/checkins/${voiding.id}/void`, { reason });
             setVoiding(null);
             void qc.invalidateQueries({ queryKey: ['canteen'] });
             toast({ tone: 'success', title: '撤销了' });
-          } catch (e) {
-            toast({ tone: 'error', title: '没撤销成', body: errorMessage(e) });
-          } finally {
-            setBusy(false);
-          }
+          });
         }}
       />
     </div>

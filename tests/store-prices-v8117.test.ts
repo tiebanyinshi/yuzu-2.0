@@ -8,6 +8,7 @@ import { test } from './steps';
 import type { DishPriceChange, DishesBoard } from '../src/shared/dishes';
 import { storePriceChangeText } from '../src/shared/frontdesk-v8117';
 import { api, login, mapItems, setup, type TestContext } from './helpers';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let ft = 0;
@@ -38,8 +39,7 @@ beforeAll(async () => {
   const d = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '本店价牛肉面', category: '面食', price: 3800 });
   dishId = d.body.items.find((i: { name: string }) => i.name === '本店价牛肉面').id;
   await mapItems(ctx, [{ id: dishId, stationId }]);
-  const t = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '本店价毛巾', category: '零售', price: 1500 });
-  towelId = t.body.items.find((i: { name: string }) => i.name === '本店价毛巾').id;
+  towelId = await addItem(ctx, { name: '本店价毛巾', category: '零售', price: 1500 });
 }, 90_000);
 afterAll(async () => ctx.close());
 

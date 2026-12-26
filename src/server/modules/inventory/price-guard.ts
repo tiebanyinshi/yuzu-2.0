@@ -1,12 +1,13 @@
 // 单价保密（8.3.14 FR-08，docs/ERP_V11.md 第 4 节）：看不到单价的人（seesPrices 不成立），接口回的单价、金额一律为空。
 // 挂在路由的 preSerialization 上，按字段名把整份回复里的单价与金额换成空（嵌套的单据行、补货建议的分组一样处理），
 // 比在每个查询里各藏一遍不容易漏：单据的保存、提交、审批等十几个接口回的都是整张单据。
-// 原来有个例外——自己开的、还能改的无采购单收货单照给单价（那时单价是库管自己填的）。店主 2026-12-13：登记收货不出现价格，
-// 没有采购单的行由系统取物料参考价（docs/ERP_SUPPLY_1209.md 第 22 节），库管不再填单价，例外随之去掉：看不到单价的人任何单据上都看不到。
+// 店主 2026-12-25「库管要管入库价格呀」（docs/DEPT_ASSETS.md 第 6 节）改掉 2026-12-13 收货这一半：有「看、核对入库价格」的人，
+// 收货单上的单价、金额和采购单每一行的单价看得到（docPriceGuard、poPriceGuard），别的单据、采购单的合计与已付未付照旧藏。
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { seesPrices } from '@shared/inventory';
 import { can } from '@shared/permissions';
+import { seesReceiptPrices } from '@shared/receipt-price';
 import type { Actor } from '../../lib/context';
 
 export const canSeePrices = (actor: Actor) => seesPrices((p) => can(actor, p));
@@ -31,4 +32,30 @@ export function hidePrices(v: unknown): unknown {
 
 export async function priceGuard(req: FastifyRequest, _reply: FastifyReply, payload: unknown) {
   return req.actor && !canSeePrices(req.actor) ? hidePrices(payload) : payload;
+}
+
+const receiptOnly = (actor: Actor | null | undefined): actor is Actor => !!actor && !canSeePrices(actor) && seesReceiptPrices((p) => can(actor, p));
+const isReceipt = (v: unknown) => typeof v === 'object' && v !== null && (v as { docType?: unknown }).docType === 'receipt';
+
+/** 库存单据：只管入库价格的人，收货单原样给，别的单据照旧藏 */
+function hideExceptReceipts(v: unknown): unknown {
+  if (isReceipt(v)) return v;
+  if (Array.isArray(v)) return v.map(hideExceptReceipts);
+  if (typeof v !== 'object' || v === null) return v;
+  const o = v as Record<string, unknown>;
+  // 单据本身照旧藏；包着单据的（{ doc, docs }）再往里看
+  if ('docType' in o) return hidePrices(o);
+  return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, k === 'doc' || k === 'docs' ? hideExceptReceipts(x) : (hidePrices({ [k]: x }) as Record<string, unknown>)[k]]));
+}
+export async function docPriceGuard(req: FastifyRequest, reply: FastifyReply, payload: unknown) {
+  return receiptOnly(req.actor) ? hideExceptReceipts(payload) : priceGuard(req, reply, payload);
+}
+
+/** 采购单：只管入库价格的人看得到每一行的单价（收货要核对），合计、已收已付照旧藏 */
+export async function poPriceGuard(req: FastifyRequest, reply: FastifyReply, payload: unknown) {
+  const hidden = await priceGuard(req, reply, payload);
+  if (!receiptOnly(req.actor)) return hidden;
+  const raw = payload as { lines?: { priceCents: number | null }[] };
+  const out = hidden as { lines?: { priceCents: number | null }[] };
+  return raw.lines && out.lines ? { ...out, lines: out.lines.map((l, i) => ({ ...l, priceCents: raw.lines![i]!.priceCents })) } : hidden;
 }

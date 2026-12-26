@@ -9,7 +9,7 @@ import type { Actor } from '../../lib/context';
 import { dateIn, clockIn, todayIn } from '../../lib/dates';
 import { forbidden } from '../../lib/errors';
 import { eachIsolated } from '../../lib/throttle';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { notify, NOT_EMPLOYEE_ROLES } from '../oa/index';
 import { loadMembers, rolesOf } from './engine';
@@ -43,8 +43,7 @@ export async function publishQuotaWeeks(sql: Sql, tz: string, view: View, now = 
   await eachIsolated(
     due,
     async ({ id }) => {
-      const sent = await sql.begin(async (tx) => {
-        await setTxTimeouts(tx);
+      const sent = await withTx(sql, async (tx) => {
         await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`gf_quota:${id}`},0))`;
         const [dept] = await tx<{ name: string; headId: number | null }[]>`SELECT name, head_id FROM departments WHERE id=${id} AND active FOR SHARE`;
         if (!dept) return false;

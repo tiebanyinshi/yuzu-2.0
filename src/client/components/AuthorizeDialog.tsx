@@ -6,8 +6,8 @@ import { api, errorMessage } from '../lib/api';
 import { useResetOnOpen } from '../lib/useResetOnOpen';
 import { cn } from '../lib/utils';
 import { useCardReader } from '../features/frontdesk/TagCardInput';
-import { Dialog } from './Overlay';
-import { Button, Field, Input, Notice } from './ui';
+import { Dialog, DialogActions } from './Overlay';
+import { Field, Input, Notice } from './ui';
 
 const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
   vip_tag: { title: '使用 VIP 柜', who: '请值班经理、店总或店主授权' },
@@ -121,14 +121,9 @@ export function AuthorizeDialog<R extends GrantRequest>({
       }
       description={`${TEXT[request.purpose].who}。授权 ${GRANT_TTL_MINUTES} 分钟内有效，只能用于这一次办理。`}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={shown === 'quick' ? !pinReady : !passwordReady} onClick={go} data-testid="authorize-submit">
-            授权
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelDisabled={busy} loading={busy} disabled={shown === 'quick' ? !pinReady : !passwordReady} onClick={go} data-testid="authorize-submit">
+          授权
+        </DialogActions>
       }
     >
       <form

@@ -6,12 +6,13 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { DEFAULT_MEMBER_FORM_RULES, MAX_CARD_DEPOSIT, MEMBER_FORM_FIELD_LABELS, MEMBER_FORM_FIELDS, type MemberFormField, type MemberFormRules } from '@shared/member-form';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { qk, useSettings } from '../../lib/queries';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { useSaving } from './useSaving';
 
 export function MemberFormCard() {
   const settings = useSettings();
@@ -20,8 +21,7 @@ export function MemberFormCard() {
   const toast = useToast();
   const [draft, setDraft] = useState<MemberFormRules['fields'] | null>(null);
   const [deposit, setDeposit] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, run } = useSaving();
   const saved = settings.data ? (settings.data.memberForm ?? DEFAULT_MEMBER_FORM_RULES) : null;
   if (saved && !draft) {
     setDraft(saved.fields);
@@ -39,20 +39,14 @@ export function MemberFormCard() {
 
   const save = async () => {
     if (problem || cents === null) return;
-    setSaving(true);
-    setError(null);
-    try {
+    await run(async () => {
       const next = await api.put<{ memberForm: MemberFormRules }>('/api/settings', { memberForm: { cardDeposit: cents, fields: draft } });
       setDraft(next.memberForm.fields);
       setDeposit(centsToInput(next.memberForm.cardDeposit));
       await qc.invalidateQueries({ queryKey: qk.settings });
       await qc.invalidateQueries({ queryKey: qk.session });
       toast({ tone: 'success', title: '建档表单已保存', body: '新建、编辑会员时按新的设置显示与核对。' });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (

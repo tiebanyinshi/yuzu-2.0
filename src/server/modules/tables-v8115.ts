@@ -23,14 +23,14 @@ import {
 } from '@shared/dining-v8115';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { abandonedError } from './frontdesk/common';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { businessDate } from './frontdesk/common';
 import { loadDiningRules } from './dining';
@@ -145,8 +145,7 @@ const replayOf = async (db: Db, key: string, opType: TableOp, requestHash: strin
 export async function runTableOp(deps: Deps, ctx: OpContext, opts: { key: string; opType: TableOp; requestHash: string }, body: (tx: Tx, at: Date) => Promise<number>) {
   const at = ctx.at ?? new Date();
   try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return await withTx(deps.sql, async (tx) => {
       // 先取编号的咨询锁并核对没被确认作废（与登记作废串行）：作废过的编号原请求再到也整笔不做（Codex 审查 9ef9424）
       await assertNotFenced(tx, opts.key, opts.opType, abandonedError);
       const seen = await replayOf(tx, opts.key, opts.opType, opts.requestHash);
@@ -164,8 +163,20 @@ export async function runTableOp(deps: Deps, ctx: OpContext, opts: { key: string
   }
 }
 
-/** 「结果待确认」按编号查回（frontdesk/visits.ts 的 lookupFrontdeskOp）：编号记下的那一条桌台记录 */
-export const tableActionOf = (db: Db, eventId: number) => actionResult(db, { eventId, replayed: true });
+/**
+ * 「结果待确认」按编号查回（frontdesk/visits.ts 的 lookupFrontdeskOp）：编号记下的那一条桌台记录。先核对那一条确实是这个编号记的（op_key）：
+ * 平板选桌页改人数、换手牌不记桌台记录，编号记的是开台号（emenu/tablet-open.ts 的 tabletEditTable；v8.5.8 以前选桌页清的台也是），
+ * 照开台给回那张桌——原来把开台号当桌台记录号查，报「不存在」或给了别的桌（#661）
+ */
+export async function tableActionOf(db: Db, key: string, refId: number): Promise<TableActionResult> {
+  const [e] = await db<{ id: number }[]>`SELECT id FROM table_events WHERE id = ${refId} AND op_key = ${key}`;
+  if (e) return actionResult(db, { eventId: e.id, replayed: true });
+  const [s] = await db<{ tableId: number; at: string }[]>`
+    SELECT s.table_id, k.created_at AS at FROM idempotency_keys k JOIN table_sessions s ON s.id = k.ref_id
+     WHERE k.key = ${key} AND k.op_type = 'table_state'`;
+  if (!s) throw notFound('这条桌台记录不存在');
+  return { eventId: null, tableId: s.tableId, kind: 'edit', at: new Date(s.at).toISOString(), replayed: true };
+}
 
 export async function actionResult(db: Db, run: { eventId: number; replayed: boolean }): Promise<TableActionResult> {
   const [e] = await db<{ id: number; tableId: number; kind: TableEventKind; createdAt: string }[]>`SELECT id, table_id, kind, created_at FROM table_events WHERE id = ${run.eventId}`;
@@ -232,7 +243,7 @@ export async function clearTable(deps: Deps, tableId: number, raw: unknown, ctx:
     await tx`UPDATE dining_tables SET state = 'available', state_since = ${at}, updated_at = now() WHERE id = ${t.id}`;
     const date = await businessDate(tx, deps, at);
     const eventId = await insertEvent(tx, { tableId: t.id, kind: 'clear' }, { key, actorId: ctx.actor.id, date, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'table_clear', targetType: 'dining_table', targetId: t.id, detail: { table: t.name }, ip: ctx.ip, businessDate: date });
+    await auditOp(tx, ctx, { action: 'table_clear', targetType: 'dining_table', targetId: t.id, detail: { table: t.name }, businessDate: date });
     return eventId;
   });
   return actionResult(deps.sql, run);
@@ -254,13 +265,11 @@ async function clearTagSessionTx(tx: Tx, deps: Deps, ctx: OpContext, t: LockedTa
   await tx`UPDATE table_sessions SET status = 'cancelled', closed_at = ${meta.at}, closed_by = ${ctx.actor.id}, close_reason = '收银清台' WHERE id = ${s.id}`;
   const date = await businessDate(tx, deps, meta.at);
   const eventId = await insertEvent(tx, { tableId: t.id, kind: 'clear', sessionId: s.id }, { key: meta.key, actorId: ctx.actor.id, date, at: meta.at });
-  await writeAudit(tx, {
-    staffId: ctx.actor.id,
+  await auditOp(tx, ctx, {
     action: 'table_cancel',
     targetType: 'table_session',
     targetId: Number(s.id),
     detail: { sessionNo: s.sessionNo, reason: '收银清台', table: t.name, tablet: true },
-    ip: ctx.ip,
     businessDate: date,
   });
   return eventId;
@@ -291,13 +300,11 @@ export async function maintainTable(deps: Deps, tableId: number, raw: unknown, c
       WHERE id = ${t.id}`;
     const date = await businessDate(tx, deps, at);
     const eventId = await insertEvent(tx, { tableId: t.id, kind: 'maintenance', reason: input.reason, expectedBackAt: until }, { key: input.clientKey, actorId: ctx.actor.id, date, at });
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_maintenance',
       targetType: 'dining_table',
       targetId: t.id,
       detail: { table: t.name, from: t.state, reason: input.reason, expectedBackAt: until.toISOString() },
-      ip: ctx.ip,
       businessDate: date,
     });
     return eventId;
@@ -320,7 +327,7 @@ export async function restoreTable(deps: Deps, tableId: number, raw: unknown, ct
     await tx`UPDATE dining_tables SET state = 'available', maintenance_reason = NULL, maintenance_until = NULL, state_since = ${at}, updated_at = now() WHERE id = ${t.id}`;
     const date = await businessDate(tx, deps, at);
     const eventId = await insertEvent(tx, { tableId: t.id, kind: 'restore' }, { key, actorId: ctx.actor.id, date, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'table_restore', targetType: 'dining_table', targetId: t.id, detail: { table: t.name }, ip: ctx.ip, businessDate: date });
+    await auditOp(tx, ctx, { action: 'table_restore', targetType: 'dining_table', targetId: t.id, detail: { table: t.name }, businessDate: date });
     return eventId;
   });
   return actionResult(deps.sql, run);
@@ -409,13 +416,11 @@ export async function mergeTables(deps: Deps, mainId: number, raw: unknown, ctx:
       await insertEvent(tx, { tableId: s.tableId, kind: 'merge', sessionId: s.id, otherTableId: main.tableId, otherSessionId: main.id, role: 'sub' }, meta);
       first ??= e;
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_merge',
       targetType: 'table_session',
       targetId: main.id,
       detail: { main: main.tableName, sessionNo: main.sessionNo, subs: subs.map((id) => locked.get(id)!.tableName) },
-      ip: ctx.ip,
       businessDate: date,
     });
     return first!;
@@ -441,13 +446,11 @@ export async function splitTable(deps: Deps, subId: number, raw: unknown, ctx: O
     const meta = { key, actorId: ctx.actor.id, date, at };
     const e = await insertEvent(tx, { tableId: main.tableId, kind: 'split', sessionId: main.id, otherTableId: sub.tableId, otherSessionId: sub.id, role: 'main' }, meta);
     await insertEvent(tx, { tableId: sub.tableId, kind: 'split', sessionId: sub.id, otherTableId: main.tableId, otherSessionId: main.id, role: 'sub' }, meta);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_split',
       targetType: 'table_session',
       targetId: main.id,
       detail: { main: main.tableName, sessionNo: main.sessionNo, sub: sub.tableName },
-      ip: ctx.ip,
       businessDate: date,
     });
     return e;

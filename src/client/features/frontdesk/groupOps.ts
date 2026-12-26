@@ -6,9 +6,8 @@
 // 本机存储谁都能改（Codex 安全审查 a03730e）：只认下面几种请求的封闭格式（地址、方法、字段都对得上，操作编号就是记录的编号），
 // 别的记录不列、不发；列表上显示的说明按请求内容重新生成，不用存着的 summary。
 
-import { useCallback, useMemo } from 'react';
 import { createLocalOps, type LocalOp } from '../../lib/localOps';
-import { useSession } from '../../lib/session';
+import { useMyOps, useResendOp, useSendOp } from '../../lib/myOps';
 import { uuid } from '../../lib/utils';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -85,17 +84,12 @@ export function closeOp(bookingId: number, teamName: string, action: 'complete' 
 
 // 重提时服务端说「正在保存」（第一次的还没提交完）：不能断定结果，记录留着，过一会儿再原样重提就返回原来那一笔
 const ops = createLocalOps('yuzu.groupOps.v1', { stillRunning: ['IN_PROGRESS'], accept: (op) => groupOpLabel(op) !== null });
-type GroupOpInput = Omit<LocalOp, 'createdAt' | 'staffId'>;
 
 /** 本人没确认的团队接待操作（认不得的记录不列） */
-export function useGroupOps(): LocalOp[] {
-  const me = useSession().staff.id;
-  const all = ops.useOps();
-  return useMemo(() => all.filter((op) => op.staffId === me), [all, me]);
-}
+export const useGroupOps = () => useMyOps(ops);
 
 /** 发一次团队接待的写操作（新的或原样重提），记录带上现在登录的人；认不得的请求不发 */
-export function useGroupOp() {
-  const me = useSession().staff.id;
-  return useCallback(<T = unknown>(op: GroupOpInput) => ops.send<T>({ ...op, staffId: me }), [me]);
-}
+export const useGroupOp = () => useSendOp(ops);
+
+/** 列表上的「原样重提」 */
+export const useResendGroupOp = (onSettled: () => unknown) => useResendOp(ops, groupOpLabel, onSettled);

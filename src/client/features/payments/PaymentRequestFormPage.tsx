@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
-import { ArrowLeft, Send } from 'lucide-react';
+import { Send } from 'lucide-react';
 import { PAYMENT_STAGES, PAYMENT_STAGE_LABELS, type PaymentStage } from '@shared/contracts';
 import { formatAmount, parseYuan } from '@shared/money';
 import { nextPayDay, payDaysLabel, type PaymentRequestDetail } from '@shared/payments';
@@ -21,6 +21,8 @@ import { Button, Card, Field, Input, MoneyInput, Notice, Select, Skeleton, Texta
 import { useErpAccess } from '../erp/access';
 import { ErpPage } from '../erp/ErpHome';
 import { useInvalidatePayments, usePaymentMeta, usePaymentPlan, usePaymentRequest, usePaymentRules, useRequestableItems } from './queries';
+import { ValueOptions, RowOptions, BackLink, MoneyField, TextField } from '../inventory/formParts';
+import { waiting } from '../inventory/listParts';
 
 export function PaymentRequestFormPage() {
   const can = useCan();
@@ -32,19 +34,11 @@ export function PaymentRequestFormPage() {
     <ErpPage
       title={editId ? `改了再提交 ${existing.data?.requestNo ?? ''}` : '发起付款申请'}
       description="提交即走审批中心（财务 → 负责人；超过可付的按「提前付款」多一级店主）；批了以后由对账付款的人登记付款。"
-      actions={
-        <Link to={editId ? `/erp/payments/requests/${editId}` : '/erp/payments'} className="flex items-center gap-1 text-[13px] font-semibold text-ink-3 hover:text-ink">
-          <ArrowLeft className="size-4" />
-          {editId ? '回到申请' : '回到付款'}
-        </Link>
-      }
+      actions={<BackLink to={editId ? `/erp/payments/requests/${editId}` : '/erp/payments'} label={editId ? '回到申请' : '回到付款'} />}
     >
       {editId ? (
-        existing.isPending ? (
-          <Skeleton className="h-80" />
-        ) : existing.error ? (
-          <Notice tone="error" title={errorMessage(existing.error)} />
-        ) : existing.data!.status !== 'returned' ? (
+        (waiting(existing, 'h-80') ??
+        (existing.data!.status !== 'returned' ? (
           <Notice tone="warning" title="这张申请不在「已退回」，不能改了再提交">
             <Link to={`/erp/payments/requests/${editId}`} className="font-semibold text-lake">
               回到申请看状态
@@ -52,7 +46,7 @@ export function PaymentRequestFormPage() {
           </Notice>
         ) : (
           <Form existing={existing.data!} />
-        )
+        )))
       ) : (
         <Form existing={null} />
       )}
@@ -241,11 +235,7 @@ function Form({ existing }: { existing: PaymentRequestDetail | null }) {
             </Field>
             <Field label="付款节点" htmlFor="rq-stage">
               <Select id="rq-stage" value={stage} disabled={!!existing} onChange={(e) => setStage(e.target.value as PaymentStage)} data-testid="request-stage">
-                {PAYMENT_STAGES.map((s) => (
-                  <option key={s} value={s}>
-                    {PAYMENT_STAGE_LABELS[s]}
-                  </option>
-                ))}
+                <ValueOptions values={PAYMENT_STAGES} labels={PAYMENT_STAGE_LABELS} />
               </Select>
             </Field>
           </div>
@@ -275,9 +265,7 @@ function Form({ existing }: { existing: PaymentRequestDetail | null }) {
             </div>
           )}
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="申请金额" htmlFor="rq-amount">
-              <MoneyInput id="rq-amount" value={amount} onChange={(e) => setAmount(e.target.value)} data-testid="request-amount" />
-            </Field>
+            <MoneyField label="申请金额" id="rq-amount" value={amount} onValue={setAmount} data-testid="request-amount" />
             {st && available > 0 && (
               <div className="flex items-end">
                 <Button size="sm" variant="ghost" onClick={() => setAmount((available / 100).toFixed(2))}>
@@ -297,11 +285,7 @@ function Form({ existing }: { existing: PaymentRequestDetail | null }) {
           <Field label="供应商" htmlFor="rq-supplier">
             <Select id="rq-supplier" value={supplierId ?? ''} disabled={!!existing} onChange={(e) => (setSupplierId(Number(e.target.value) || null), setTargets({}))} data-testid="request-supplier">
               <option value="">选择供应商</option>
-              {(meta.data?.suppliers ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
+              <RowOptions rows={meta.data?.suppliers} />
             </Select>
           </Field>
           {supplierId && items.isPending && <Skeleton className="h-24" />}
@@ -370,17 +354,7 @@ function Form({ existing }: { existing: PaymentRequestDetail | null }) {
             </p>
           )}
         </Field>
-        <Field label="用途" htmlFor="rq-purpose">
-          <Input
-            id="rq-purpose"
-            value={purpose}
-            maxLength={200}
-            onChange={(e) => setPurpose(e.target.value)}
-            placeholder="例如：洗浴用品年度采购预付款"
-            className="h-10"
-            data-testid="request-purpose"
-          />
-        </Field>
+        <TextField label="用途" id="rq-purpose" value={purpose} onValue={setPurpose} maxLength={200} placeholder="例如：洗浴用品年度采购预付款" className="h-10" data-testid="request-purpose" />
       </Card>
 
       {error && <Notice tone="error" title={error} />}

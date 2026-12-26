@@ -12,7 +12,6 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf } from '@shared/business-date';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS } from '@shared/labels';
 import { MEMBER_CARD_RE, normalizeCardNo, type MemberCard, type MemberCardLookup, type MemberCardStatus } from '@shared/member-cards';
 import { formatYuan } from '@shared/money';
@@ -28,7 +27,7 @@ import { cents, idParam, parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
 import { assertCardDeposit, assertDepositPay, CardNo, DepositPayInput, heldCardDeposit, insertCardDeposit, memberCardDeposits, type DepositPay } from './member-card-deposits';
 import { activeCardMemberId, getMember } from './members';
-import { loadSettings } from './settings';
+import { businessDay } from './settings';
 import { lockPaymentShift, openShiftOf } from './shifts';
 
 const cardColumns = (db: Db) => db`
@@ -59,10 +58,6 @@ const IssueInput = z.object({
   deposit: DepositPayInput.nullish().transform((v) => v ?? null),
 });
 export type IssueCardInput = z.input<typeof IssueInput>;
-
-async function businessDay(db: Db, deps: Pick<Deps, 'config'>, at: Date): Promise<string> {
-  return businessDateOf(at, deps.config.timezone, (await loadSettings(db)).businessDayStartHour);
-}
 
 /**
  * 在调用方的事务里发一张卡（建档选实体卡、发卡、补卡共用）。调用方已经：取了操作编号的咨询锁、带押金时对班次加了共享锁、
@@ -118,7 +113,7 @@ export async function issueCardInTx(
   const cardId = Number(row!.id);
   // 电子卡发了实体卡以后是实体卡；匿名卡照旧
   await tx`UPDATE members SET card_type = 'physical', updated_at = now() WHERE id = ${o.memberId} AND card_type = 'ecard'`;
-  const date = await businessDay(tx, deps, o.at);
+  const date = await businessDay(tx, deps.config.timezone, o.at);
   await writeAudit(tx, {
     staffId: ctx.actor.id,
     action: 'member_card_issued',
@@ -281,7 +276,7 @@ export async function returnMemberCard(deps: Deps, memberId: number, raw: unknow
       if (held !== input.expectedDeposit) {
         throw conflict('CARD_DEPOSIT_CHANGED', `这位会员押着的押金现在是 ${formatYuan(held)}（页面上是 ${formatYuan(input.expectedDeposit)}），这笔没有办理，请核对后重新确认`, { deposit: held });
       }
-      const date = await businessDay(tx, deps, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       if (current) {
         await tx`
           UPDATE member_cards SET status = 'returned', ended_by = ${ctx.actor.id}, ended_at = ${at}, end_reason = ${input.reason.slice(0, 100)}

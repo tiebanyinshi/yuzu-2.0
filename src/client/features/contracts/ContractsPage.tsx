@@ -6,13 +6,12 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import { CalendarClock, FilePlus2, FileText, ListChecks, Plus, RefreshCw } from 'lucide-react';
 import { CONTRACT_CATEGORIES, CONTRACT_CATEGORY_LABELS, type ContractCategory } from '@shared/contracts';
 import { DOC_ROW } from '../../lib/docRow';
-import { errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Money } from '../../components/Money';
-import { Badge, Button, Card, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Notice, Select } from '../../components/ui';
 import { ErpPage } from '../erp/ErpHome';
 import { ContractStatusBadge, daysLeftText } from './parts';
 import { useContractExpiring, useContracts, type ContractFilter } from './queries';
@@ -20,6 +19,8 @@ import { TemplatesDialog } from './TemplatesDialog';
 import { DocTemplatesDialog } from './DocTemplatesDialog';
 import { CustomFieldInline, useCustomListValues } from '../custom-fields/CustomFieldsCard';
 import { useEntities } from '../../lib/entities';
+import { RowOptions, ValueOptions } from '../inventory/formParts';
+import { waiting, FilterChips } from '../inventory/listParts';
 
 const FILTERS: { value: ContractFilter; label: string }[] = [
   { value: 'all', label: '全部' },
@@ -119,29 +120,11 @@ export function ContractsPage() {
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="状态">
-            {FILTERS.map((f) => (
-              <button
-                key={f.value}
-                type="button"
-                role="radio"
-                aria-checked={filter === f.value}
-                onClick={() => setParams(f.value === 'all' ? {} : { filter: f.value }, { replace: true })}
-                className={cn('tap relative h-8 rounded-full px-3 text-[13px] font-semibold', filter === f.value ? 'bg-ink text-paper' : 'bg-paper-2 text-ink-2 hover:bg-paper-3')}
-                data-testid={`contract-filter-${f.value}`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+          <FilterChips label="状态" value={filter} options={FILTERS} onChange={(v) => setParams(v === 'all' ? {} : { filter: v }, { replace: true })} testId="contract-filter" />
           {(entities.data?.length ?? 0) > 1 && (
             <Select aria-label="公司主体" value={entityId} fullWidth={false} onChange={(e) => setEntityId(e.target.value)} className="h-9 w-44" data-testid="contract-entity-filter">
               <option value="">全部主体</option>
-              {entities.data!.map((en) => (
-                <option key={en.id} value={en.id}>
-                  {en.name}
-                </option>
-              ))}
+              <RowOptions rows={entities.data!} />
             </Select>
           )}
           <Select
@@ -153,11 +136,7 @@ export function ContractsPage() {
             data-testid="contract-category-filter"
           >
             <option value="">全部类型</option>
-            {CONTRACT_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {CONTRACT_CATEGORY_LABELS[c]}
-              </option>
-            ))}
+            <ValueOptions values={CONTRACT_CATEGORIES} labels={CONTRACT_CATEGORY_LABELS} />
           </Select>
           <Input
             aria-label="搜索合同"
@@ -171,64 +150,61 @@ export function ContractsPage() {
           />
         </div>
 
-        {list.isPending ? (
-          <Skeleton className="h-48" />
-        ) : list.error ? (
-          <Notice tone="error" title={errorMessage(list.error)} />
-        ) : list.data!.length === 0 ? (
-          <EmptyState
-            art="search"
-            title={filter === 'all' && !category && !q ? '还没有合同' : '没有符合条件的合同'}
-            description={manage ? '新建合同：选相对方、填四要素和单价表，提交后走审批中心，法务按审查清单逐条审。' : '合同由采购或法务起草。'}
-            action={
-              manage && filter === 'all' && !category && !q ? (
-                <Button variant="secondary" icon={<FilePlus2 className="size-4" />} onClick={() => navigate('/erp/contracts/new')}>
-                  新建合同
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <Card className="overflow-hidden">
-            <ul className="divide-y divide-line/70" data-testid="contract-list">
-              {list.data!.map((c) => (
-                <li key={c.id}>
-                  <Link
-                    to={`/erp/contracts/${c.id}`}
-                    className={cn('grid gap-x-3 gap-y-1 px-4 py-3 hover:bg-paper-2 md:grid-cols-[170px_minmax(0,1fr)_130px_150px]', DOC_ROW.grid)}
-                    data-testid={`contract-row-${c.contractNo}`}
-                  >
-                    <span className="num text-[13.5px] font-bold">
-                      {c.contractNo}
-                      <span className="block font-sans text-[12px] font-medium text-ink-3">
-                        {CONTRACT_CATEGORY_LABELS[c.category]}
-                        {c.currentVersion > 1 && ` · 第 ${c.currentVersion} 版`}
+        {waiting(list, 'h-48') ??
+          (list.data!.length === 0 ? (
+            <EmptyState
+              art="search"
+              title={filter === 'all' && !category && !q ? '还没有合同' : '没有符合条件的合同'}
+              description={manage ? '新建合同：选相对方、填四要素和单价表，提交后走审批中心，法务按审查清单逐条审。' : '合同由采购或法务起草。'}
+              action={
+                manage && filter === 'all' && !category && !q ? (
+                  <Button variant="secondary" icon={<FilePlus2 className="size-4" />} onClick={() => navigate('/erp/contracts/new')}>
+                    新建合同
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <Card className="overflow-hidden">
+              <ul className="divide-y divide-line/70" data-testid="contract-list">
+                {list.data!.map((c) => (
+                  <li key={c.id}>
+                    <Link
+                      to={`/erp/contracts/${c.id}`}
+                      className={cn('grid gap-x-3 gap-y-1 px-4 py-3 hover:bg-paper-2 md:grid-cols-[170px_minmax(0,1fr)_130px_150px]', DOC_ROW.grid)}
+                      data-testid={`contract-row-${c.contractNo}`}
+                    >
+                      <span className="num text-[13.5px] font-bold">
+                        {c.contractNo}
+                        <span className="block font-sans text-[12px] font-medium text-ink-3">
+                          {CONTRACT_CATEGORY_LABELS[c.category]}
+                          {c.currentVersion > 1 && ` · 第 ${c.currentVersion} 版`}
+                        </span>
                       </span>
-                    </span>
-                    <span className={cn('text-[12.5px]', DOC_ROW.summary)}>
-                      <span className="block truncate text-[13.5px] font-semibold">{c.title}</span>
-                      <span className="block truncate text-ink-3">
-                        {c.counterparty}
-                        {c.departmentName && ` · ${c.departmentName}`} · 经办 {c.handlerName}
-                        {c.startDate && ` · ${c.startDate} 至 ${c.endDate ?? '不定期'}`}
+                      <span className={cn('text-[12.5px]', DOC_ROW.summary)}>
+                        <span className="block truncate text-[13.5px] font-semibold">{c.title}</span>
+                        <span className="block truncate text-ink-3">
+                          {c.counterparty}
+                          {c.departmentName && ` · ${c.departmentName}`} · 经办 {c.handlerName}
+                          {c.startDate && ` · ${c.startDate} 至 ${c.endDate ?? '不定期'}`}
+                        </span>
+                        <CustomFieldInline data={custom.data} id={c.id} />
                       </span>
-                      <CustomFieldInline data={custom.data} id={c.id} />
-                    </span>
-                    <span className={cn('md:self-center', DOC_ROW.amount)}>
-                      <Money cents={c.totalCents} className="text-[14px] font-bold" />
-                    </span>
-                    <span className={cn('md:self-center', DOC_ROW.status)}>
-                      {c.openChangeNo && <Badge tone="yuzu">变更中</Badge>}
-                      {c.daysLeft !== null && c.daysLeft <= remindDays && !c.renewal && <Badge tone={c.daysLeft < 0 ? 'clay' : 'ember'}>{daysLeftText(c.daysLeft)}</Badge>}
-                      {c.renewal && <Badge tone="lake">已续签</Badge>}
-                      <ContractStatusBadge status={c.status} />
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </Card>
-        )}
+                      <span className={cn('md:self-center', DOC_ROW.amount)}>
+                        <Money cents={c.totalCents} className="text-[14px] font-bold" />
+                      </span>
+                      <span className={cn('md:self-center', DOC_ROW.status)}>
+                        {c.openChangeNo && <Badge tone="yuzu">变更中</Badge>}
+                        {c.daysLeft !== null && c.daysLeft <= remindDays && !c.renewal && <Badge tone={c.daysLeft < 0 ? 'clay' : 'ember'}>{daysLeftText(c.daysLeft)}</Badge>}
+                        {c.renewal && <Badge tone="lake">已续签</Badge>}
+                        <ContractStatusBadge status={c.status} />
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ))}
       </div>
     </ErpPage>
   );

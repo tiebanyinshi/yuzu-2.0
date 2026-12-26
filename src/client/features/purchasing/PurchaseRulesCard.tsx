@@ -17,6 +17,8 @@ import { useCan } from '../../lib/session';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, Select, Skeleton } from '../../components/ui';
 import { pk, usePurchaseRules } from './queries';
+import { ValueOptions, MoneyField, TextField, CheckLine } from '../inventory/formParts';
+import { useRun } from '../inventory/useRun';
 
 interface Draft {
   quoteThreshold: string;
@@ -37,6 +39,11 @@ interface Draft {
   contractDueDays: string;
   /** 自购店主复核金额（PS5） */
   selfOwnerReview: string;
+  priceAlert: string;
+  /** 部门资产 E 线（DA6、DA7） */
+  stockHoldEnabled: boolean;
+  approvalFreeDays: string;
+  holdRemindDays: string;
 }
 
 const toDraft = (r: PurchaseRules): Draft => ({
@@ -56,6 +63,10 @@ const toDraft = (r: PurchaseRules): Draft => ({
   urgentContractMin: centsToInput(r.urgentContractMinCents),
   contractDueDays: String(r.contractDueDays),
   selfOwnerReview: centsToInput(r.selfOwnerReviewCents),
+  priceAlert: String(r.priceAlertPct),
+  stockHoldEnabled: r.stockHoldEnabled,
+  approvalFreeDays: String(r.approvalFreeDays),
+  holdRemindDays: String(r.holdRemindDays),
 });
 
 export function PurchaseRulesCard() {
@@ -65,8 +76,7 @@ export function PurchaseRulesCard() {
   const editable = can('purchase.rules');
   const rules = usePurchaseRules();
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   useEffect(() => {
     if (rules.data && !draft) setDraft(toDraft(rules.data));
   }, [rules.data, draft]);
@@ -84,6 +94,9 @@ export function PurchaseRulesCard() {
       flowStallDays: Number(draft.flowStallDays),
       stockCheckHours: Number(draft.stockCheckHours),
       contractDueDays: Number(draft.contractDueDays),
+      priceAlertPct: Number(draft.priceAlert),
+      approvalFreeDays: Number(draft.approvalFreeDays),
+      holdRemindDays: Number(draft.holdRemindDays),
     };
     const urgentContractMinCents = draft.urgentContractMin.trim() === '' ? 0 : parseYuan(draft.urgentContractMin);
     if (quoteThresholdCents === null) return setError('询价门槛的金额格式不正确');
@@ -92,9 +105,7 @@ export function PurchaseRulesCard() {
     if (selfOwnerReviewCents === null) return setError('自购店主复核金额的格式不正确');
     if (Object.values(ints).some((n) => !Number.isInteger(n))) return setError('报价家数与天数要填整数');
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.cutoffTime)) return setError('截单时间要写成 17:00 这样（24 小时制）');
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const next = await api.put<PurchaseRules>('/api/inventory/purchase-rules', {
         quoteThresholdCents,
         ...ints,
@@ -103,23 +114,17 @@ export function PurchaseRulesCard() {
         requestPoDirect: draft.requestPoDirect,
         deptConfirm: draft.deptConfirm,
         stockCheckEnabled: draft.stockCheckEnabled,
+        stockHoldEnabled: draft.stockHoldEnabled,
         urgentContractMinCents,
         selfOwnerReviewCents,
       });
       qc.setQueryData(pk.purchaseRules, next);
       setDraft(toDraft(next));
       toast({ tone: 'success', title: '采购规则已保存' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const toggle = (label: string, checked: boolean, onChange: (v: boolean) => void, testId: string) => (
-    <label className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-2">
-      <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={checked} disabled={!editable} onChange={(e) => onChange(e.target.checked)} data-testid={testId} />
-      {label}
-    </label>
+    <CheckLine checked={checked} onChange={onChange} disabled={!editable} className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-2" label={label} testId={testId} />
   );
 
   return (
@@ -177,20 +182,27 @@ export function PurchaseRulesCard() {
             data-testid="pr-quote"
           />
         </Field>
-        <Field
+        <MoneyField
           label="自购合计超过多少加店主复核"
-          htmlFor="pr-self-owner"
+          id="pr-self-owner"
+          value={draft.selfOwnerReview}
+          onValue={(v) => setDraft({ ...draft, selfOwnerReview: v })}
+          disabled={!editable}
+          className="h-10"
+          data-testid="pr-self-owner"
           hint="自购的采购单都要负责人审批，合计超过这个金额的再加一级店主（PS5）。默认 2000 元，填 0 = 每张自购都加店主；改了只管以后提交的，已在审的按提交时的级数走完。审批中心给采购单配了规则的按规则"
-        >
-          <MoneyInput
-            id="pr-self-owner"
-            value={draft.selfOwnerReview}
-            disabled={!editable}
-            onChange={(e) => setDraft({ ...draft, selfOwnerReview: e.target.value })}
-            className="h-10"
-            data-testid="pr-self-owner"
-          />
-        </Field>
+        />
+        <TextField
+          label="入库价贵多少（%）提醒"
+          id="pr-price-alert"
+          inputMode="numeric"
+          value={draft.priceAlert}
+          onValue={(v) => setDraft({ ...draft, priceAlert: v })}
+          disabled={!editable}
+          className="h-10"
+          data-testid="pr-price-alert"
+          hint="收货时比上次进价贵到这个数，提醒采购和财务；默认 10，填 0 不提醒"
+        />
         <Field label="定标至少要几家报价" htmlFor="pr-min" hint="默认 2 家；不够的标单一来源、由负责人定标">
           <Input id="pr-min" inputMode="numeric" value={draft.minQuotes} disabled={!editable} onChange={(e) => setDraft({ ...draft, minQuotes: e.target.value })} className="h-10" />
         </Field>
@@ -200,21 +212,17 @@ export function PurchaseRulesCard() {
         <Field label="建议补到能用几天" htmlFor="pr-target" hint="默认 14 天，要比触发天数长">
           <Input id="pr-target" inputMode="numeric" value={draft.targetDays} disabled={!editable} onChange={(e) => setDraft({ ...draft, targetDays: e.target.value })} className="h-10" />
         </Field>
-        <Field
+        <TextField
           label="领用几天以上才算常用（自动识别）"
-          htmlFor="pr-regular"
+          id="pr-regular"
+          inputMode="numeric"
+          value={draft.regularUseDays}
+          onValue={(v) => setDraft({ ...draft, regularUseDays: v })}
+          disabled={!editable}
+          className="h-10"
+          data-testid="pr-regular"
           hint={`补货方式是「自动识别」、没设提醒、也不是台面日耗品这类消耗品的物料：近 ${REPLENISH_LOOKBACK_DAYS} 天里有领用的天数不到这个数的，看作一次性采购、不提补货（手机这类领一次就完的）。默认 2 天，填 1 = 领过一次就算。单个物料在物料档案里可以直接定成「常备」或「按需采购」`}
-        >
-          <Input
-            id="pr-regular"
-            inputMode="numeric"
-            value={draft.regularUseDays}
-            disabled={!editable}
-            onChange={(e) => setDraft({ ...draft, regularUseDays: e.target.value })}
-            className="h-10"
-            data-testid="pr-regular"
-          />
-        </Field>
+        />
         <Field label="下单后几天没到货算超期" htmlFor="pr-arrival" hint="采购单没填预计到货日时用（账目自检第 9 条），默认 7 天；8.0.1 从费用报销规则挪过来">
           <Input
             id="pr-arrival"
@@ -239,29 +247,53 @@ export function PurchaseRulesCard() {
             className="h-10"
             data-testid="pr-dept-confirm"
           >
-            {DEPT_CONFIRM_RULES.map((v) => (
-              <option key={v} value={v}>
-                {DEPT_CONFIRM_RULE_LABELS[v]}
-              </option>
-            ))}
+            <ValueOptions values={DEPT_CONFIRM_RULES} labels={DEPT_CONFIRM_RULE_LABELS} />
           </Select>
         </Field>
-        <Field
+        <TextField
           label="流程图里一个环节等了几天标红"
-          htmlFor="pr-stall"
+          id="pr-stall"
+          inputMode="numeric"
+          value={draft.flowStallDays}
+          onValue={(v) => setDraft({ ...draft, flowStallDays: v })}
+          disabled={!editable}
+          className="h-10"
+          data-testid="pr-stall"
           hint="采购 → 流程进度（8.0.17）：待审核、询价、定标、待审批、待下单、待入库等了这么多天就标红；默认 2 天，0 = 不标。到货按预计到货日，另算"
-        >
-          <Input
-            id="pr-stall"
-            inputMode="numeric"
-            value={draft.flowStallDays}
-            disabled={!editable}
-            onChange={(e) => setDraft({ ...draft, flowStallDays: e.target.value })}
-            className="h-10"
-            data-testid="pr-stall"
-          />
-        </Field>
+        />
       </div>
+
+      <section className="space-y-3 border-t border-line pt-4" data-testid="pr-request-route">
+        <h3 className="text-[13.5px] font-bold">部门申购：免审批与留货</h3>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="多少天的用量以内不用审批"
+            htmlFor="pr-free-days"
+            hint="部门现有的、在路上的和这次要的加起来，按近 28 天的用量算。没超过就不用主管确认、不用采购审核；超过的写原因，由总经办批。新东西照旧审批。默认 30 天，填 0 = 都照旧审批；改了只管以后的申购"
+          >
+            <Input
+              id="pr-free-days"
+              inputMode="numeric"
+              value={draft.approvalFreeDays}
+              disabled={!editable}
+              onChange={(e) => setDraft({ ...draft, approvalFreeDays: e.target.value })}
+              className="h-10"
+              data-testid="pr-free-days"
+            />
+          </Field>
+          <Field label="备好几天没来领就提醒" htmlFor="pr-remind-days" hint="提醒一次以后，库管可以把留的货放给别的部门。默认 3 天">
+            <Input
+              id="pr-remind-days"
+              inputMode="numeric"
+              value={draft.holdRemindDays}
+              disabled={!editable}
+              onChange={(e) => setDraft({ ...draft, holdRemindDays: e.target.value })}
+              className="h-10"
+            />
+          </Field>
+        </div>
+        {toggle('先提交先留货：申购一提交就按先后留总仓的货，别的部门领不走；关掉以后留着的都放出来', draft.stockHoldEnabled, (v) => setDraft({ ...draft, stockHoldEnabled: v }), 'pr-stock-hold')}
+      </section>
 
       <section className="space-y-3 border-t border-line pt-4" data-testid="pr-8110">
         <h3 className="text-[13.5px] font-bold">提需核库与急采补合同（8.1.10）</h3>
@@ -283,20 +315,16 @@ export function PurchaseRulesCard() {
               data-testid="pr-stock-hours"
             />
           </Field>
-          <Field
+          <MoneyField
             label="急采合计到多少要补合同"
-            htmlFor="pr-urgent-contract"
+            id="pr-urgent-contract"
+            value={draft.urgentContractMin}
+            onValue={(v) => setDraft({ ...draft, urgentContractMin: v })}
+            disabled={!editable}
+            className="h-10"
+            data-testid="pr-urgent-contract"
             hint="急采生效时达到这个金额的，要在补单采购单上补合同，补上之前不能付款。默认 20000 元（会上暂定的 2 万），填 0 不要求；改了只管以后生效的急采"
-          >
-            <MoneyInput
-              id="pr-urgent-contract"
-              value={draft.urgentContractMin}
-              disabled={!editable}
-              onChange={(e) => setDraft({ ...draft, urgentContractMin: e.target.value })}
-              className="h-10"
-              data-testid="pr-urgent-contract"
-            />
-          </Field>
+          />
           <Field label="补合同期限（天）" htmlFor="pr-contract-days" hint="从急采生效那天算，超期的在「急采 → 待补合同」里标红，照样能补。默认 15 天（1–90）">
             <Input
               id="pr-contract-days"

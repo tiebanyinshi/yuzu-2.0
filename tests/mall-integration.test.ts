@@ -10,7 +10,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { requestChecks } from '../src/server/modules/requests';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 const KEY = 'k'.repeat(40);
 let ctx: TestContext;
@@ -24,7 +24,6 @@ let headA: number; // 部门 A 的主管
 let buyer: number; // 采购审核
 let supplierId: number;
 let mat: { id: number };
-const q = (n: number) => Math.round(n * 1000);
 
 type Res = { status: number; body: any };
 async function call(method: 'GET' | 'POST', url: string, opts: { staff?: number; key?: string | null; body?: unknown; headers?: Record<string, string>; app?: FastifyInstance } = {}): Promise<Res> {
@@ -63,10 +62,7 @@ beforeAll(async () => {
   expect((await seedInventoryDemo(ctx.sql, ctx.config)).skipped).toBe(false);
   mall = await buildApp(ctx.sql, { ...ctx.config, mallApiKey: KEY });
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
-  const mk = async (name: string) => {
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('运营部');
   deptB = await mk('水吧');
   headA = await createStaff(ctx.sql, { username: 'head_a', displayName: '运营主管', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });

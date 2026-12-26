@@ -27,11 +27,11 @@ import {
 import type { CallType } from '@shared/technicians';
 import { isUniqueViolation, readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { reportClock, reportPeriod } from './reports';
 
@@ -210,8 +210,7 @@ async function adjustZeroMinuteSessionDuration(deps: Deps, raw: unknown, ctx: Op
   const input = parse(AdjustDurationInput, raw);
   const store = currentStoreId();
   try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return await withTx(deps.sql, async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtext(${`tech_duration_adjust:${input.sessionId}`}))`;
       const replay = await findByClientKey(tx, input.clientKey);
       if (replay) {
@@ -249,8 +248,7 @@ async function adjustZeroMinuteSessionDuration(deps: Deps, raw: unknown, ctx: Op
         INSERT INTO technician_session_duration_adjustments (store_id, session_id, original_minutes, adjusted_minutes, reason, client_key, adjusted_by)
         VALUES (${store}, ${sess.id}, ${0}, ${input.adjustedMinutes}, ${input.reason}, ${input.clientKey}, ${ctx.actor.id})
         RETURNING id::int AS id, created_at`;
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'tech_duration_adjusted',
         targetType: 'technician_session',
         targetId: sess.id,
@@ -265,7 +263,6 @@ async function adjustZeroMinuteSessionDuration(deps: Deps, raw: unknown, ctx: Op
           reason: input.reason,
           summary: `补录漏起钟钟单 ${sess.sessionNo}（${sess.techNo} 号 ${sess.techName}）时长 0 → ${input.adjustedMinutes} 分钟：${input.reason}`,
         },
-        ip: ctx.ip,
       });
       return {
         id: inserted!.id,

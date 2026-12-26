@@ -10,12 +10,11 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { RoomCellPlan, RoomPriceChangeView, RoomPriceTableView } from '../src/shared/room-groups';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 
 const table = async () => (await api<RoomPriceTableView>(ctx.app, ctx.owner, 'GET', '/api/admin/room-price-table')).body;
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const more = { openAsk: 'ask', freeForService: true, corkage: false, capacityBlock: false, orderOutlets: null, revenueItem: '' } as const;
 const head = { department: 'kangmei', dispatchTechnician: true, businessType: '', boardTab: '', productCategoryCode: '' } as const;
 const rowOf = (t: RoomPriceTableView, name: string) => [...t.groups.flatMap((g) => g.rows), ...t.ungrouped].find((r) => r.name === name)!;

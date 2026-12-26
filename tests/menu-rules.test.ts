@@ -10,52 +10,31 @@ import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
 import { minuteOfDay } from '../src/shared/business-date';
 import { DEFAULT_MEAL_PERIODS } from '../src/shared/dining-meals';
-import { slotKey, type DiningMenu, type DiningZonesAdmin } from '../src/shared/dining';
-import type { DishRow, DishesBoard } from '../src/shared/dishes';
-import { api, setup, type TestContext } from './helpers';
+import type { DiningMenu, DiningZonesAdmin } from '../src/shared/dining';
+import type { DishRow } from '../src/shared/dishes';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, openTable } from './desk-kit';
+import { dishKit } from './dish-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 const item: Record<string, number> = {};
 const table: Record<string, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 /** 现在往后挪 delta 分钟（一天里的第几分钟，绕回零点） */
 const at = (delta: number) => (((minuteOfDay(new Date(), ctx.config.timezone) + delta) % 1440) + 1440) % 1440;
 const rulesPut = (body: Record<string, unknown>) => api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', body);
 const zoneId = async (name: string) => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body.zones.find((z) => z.name === name)!.id;
-const open = async (tableId: number) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/tables/open', { clientKey: randomUUID(), tableId, guests: 2 });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body.id as number;
-};
+const open = (tableId: number) => openTable(ctx, tableId);
 const tableOrder = (sessionId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${sessionId}/orders`, { clientKey: randomUUID(), lines, expectedTotal });
 const enter = async () => {
-  tagNo += 1;
-  const tag = `M${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, tag };
+  const v = await checkinTag(ctx, seqTag('M', ++tagNo));
+  return { id: v.id, tag: v.tagCode };
 };
 const wristOrder = (visitId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number, extra: Record<string, unknown> = {}) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines, expectedTotal, ...extra });
-const board = async () => (await api<DishesBoard>(ctx.app, ctx.owner, 'GET', '/api/dining/dishes')).body;
-const dishOf = async (name: string) => (await board()).dishes.find((d) => d.name === name)!;
-const updateDish = (d: DishRow, patch: Record<string, unknown>) =>
-  api(ctx.app, ctx.owner, 'PUT', `/api/dining/dishes/${d.id}`, {
-    clientKey: randomUUID(),
-    rev: d.rev,
-    name: d.name,
-    category: d.category,
-    slot: slotKey(d),
-    stationId: d.stationId,
-    imageId: d.imageId,
-    methods: d.methods,
-    addons: [],
-    combo: [],
-    ...patch,
-  });
+const { dishOf, updateDish } = dishKit(() => ctx);
 const menu = async () => (await api<DiningMenu>(ctx.app, ctx.clerk, 'GET', '/api/dining/menu')).body;
 
 beforeAll(async () => {

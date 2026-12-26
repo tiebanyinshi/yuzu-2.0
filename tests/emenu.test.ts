@@ -15,6 +15,7 @@ import type { DishesBoard } from '../src/shared/dishes';
 import { resetLoginThrottle } from '../src/server/auth/lockout';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, addItem } from './desk-kit';
 
 /** 1×1 的 PNG */
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -45,9 +46,8 @@ const rules = async (patch: Record<string, unknown>) => {
   return api(ctx.app, ctx.owner, 'PUT', '/api/admin/emenu/rules', { rev, ...patch });
 };
 const enter = async (code: string, zone: 'male' | 'female' = 'male') => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  visit[code] = r.body.visits[0].id as number;
+  const v = await checkinTag(ctx, code, { zone });
+  visit[code] = v.id;
   return visit[code]!;
 };
 interface OrderOpts {
@@ -111,8 +111,7 @@ beforeAll(async () => {
     ['小梦若奇白葡萄酒', '酒水', 28800],
     ['搓澡', '洗浴', 6800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '厨房' });
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '厨房').id;
@@ -791,8 +790,7 @@ describe('下单', () => {
     expect(await code(order([{ itemId: item['华夫牛角']!, quantity: 2 }], 7600))).toBe('DISH_SOLD_OUT');
     await api(ctx.app, ctx.owner, 'PUT', `/api/kitchen/limits/${item['华夫牛角']}`, { remaining: null });
     // 进厨房、但不在电子菜单上的菜；不进厨房的项目
-    const off = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '隐藏菜', category: '中式午餐', price: 100 });
-    const offId = off.body.items.find((i: { name: string }) => i.name === '隐藏菜').id as number;
+    const offId = await addItem(ctx, { name: '隐藏菜', category: '中式午餐', price: 100 });
     const stationId = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body.stations[0].id;
     await mapItems(ctx, [{ id: offId, stationId }]);
     expect(await code(order([{ itemId: offId, quantity: 1 }], 100))).toBe('DISH_NOT_ON_MENU');
@@ -1027,8 +1025,7 @@ describe('删菜与每页的图片裁切（店主 2026-12-11，docs/EMENU_STUDIO
     const stationId = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body.stations[0].id;
     const ids: Record<string, number> = {};
     for (const name of ['删菜甲', '删菜乙']) {
-      const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '删菜测试', price: 3600 });
-      ids[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+      ids[name] = await addItem(ctx, { name, category: '删菜测试', price: 3600 });
     }
     await mapItems(
       ctx,

@@ -16,9 +16,13 @@ import { blobKey, type BlobStore } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
 import {
   blobOffloadMode,
+  errorCode,
   hasExternalNoDataConstraint,
+  ident,
   isDomainPurgeSealed,
   registerBlobObject,
+  sha256Hex,
+  unavailableProblem,
   verifyAllBlobObjects,
   withBlobGcSharedLock,
   type BlobOffloadDomain,
@@ -45,16 +49,26 @@ export interface BlobMoveOptions {
   log?: (line: string) => void;
 }
 
+/** 一张表怎么搬：搬多少、什么时候停由 createDomainMover 管 */
+interface TableMover {
+  /** 还剩几份在这一头 */
+  remainingOf(sql: Sql, storage: 'db' | 'external'): Promise<number>;
+  /** 回填；卷用不了、停在半路时返回 true */
+  backfillInto(sql: Sql, store: BlobStore, opts: BlobMoveOptions, report: BlobMoveReport, limit: number): Promise<boolean>;
+  pullBackInto(sql: Sql, store: BlobStore | null, opts: BlobMoveOptions, report: BlobMoveReport, limit: number): Promise<void>;
+}
+
 interface DomainMover {
-  readonly domain: BlobOffloadDomain;
-  readonly label: string;
   backfill(sql: Sql, store: BlobStore, opts: BlobMoveOptions): Promise<BlobMoveReport>;
   pullBack(sql: Sql, store: BlobStore | null, opts: BlobMoveOptions): Promise<BlobMoveReport>;
 }
 
-const errorCode = (error: unknown) => (error instanceof AppError ? error.code : error instanceof Error ? error.message : String(error));
-const sha256Hex = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
-const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
+/** 这一份没搬成：记进报告、打一行日志，下一次照旧会再试 */
+function noteFailed(report: BlobMoveReport, opts: BlobMoveOptions, error: unknown, sha256: string, shown = sha256) {
+  const code = errorCode(error);
+  report.failed.push({ sha256, code });
+  opts.log?.(`✗ ${shown}：${code}`);
+}
 
 function requireWriteMode(mode: string, domain: BlobOffloadDomain) {
   if (mode !== 'write') {
@@ -156,28 +170,17 @@ async function stageTrainingChunksOutsideTx(conn: Sql, store: BlobStore, c: Trai
   }
 }
 
-const trainingMover: DomainMover = {
-  domain: 'training',
-  label: '培训',
-  async backfill(sql, store, opts) {
-    requireWriteMode(await blobOffloadMode(sql, 'training'), 'training');
-    const report: BlobMoveReport = { moved: 0, failed: [], remaining: 0, unavailable: null, verify: null };
-    const limit = opts.limit ?? Number.POSITIVE_INFINITY;
+const trainingTable: TableMover = {
+  remainingOf: trainingRemaining,
+  async backfillInto(sql, store, opts, report, limit) {
     for await (const c of trainingRows(sql, 'db')) {
       if (report.moved + report.failed.length >= limit) break;
-      let stopUnavailable = false;
       await withBlobGcSharedLock(sql, async (conn) => {
         try {
           await store.put('training', c.sha256, dbBlobChunks(conn, c.sha256, c.chunkCount), c.sizeBytes);
         } catch (error) {
-          const code = errorCode(error);
-          if (code === 'BLOB_STORE_UNAVAILABLE') {
-            report.unavailable = String((error as AppError).details?.problem ?? code);
-            stopUnavailable = true;
-            return;
-          }
-          report.failed.push({ sha256: c.sha256, code });
-          opts.log?.(`✗ ${c.sha256}：${code}`);
+          report.unavailable = unavailableProblem(error);
+          if (!report.unavailable) noteFailed(report, opts, error, c.sha256);
           return;
         }
         const moved = await conn.begin(async (tx) => {
@@ -192,7 +195,7 @@ const trainingMover: DomainMover = {
             action: 'blob_backfilled',
             targetType: 'blob',
             targetId: blobKey('training', c.sha256),
-            detail: sealed ? { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, purgedDbCopy: true } : { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes },
+            detail: { domain: 'training', sha256: c.sha256, sizeBytes: c.sizeBytes, ...(sealed ? { purgedDbCopy: true } : {}) },
           });
           return true;
         });
@@ -202,16 +205,11 @@ const trainingMover: DomainMover = {
           opts.log?.(`✓ ${c.sha256}（${c.sizeBytes} 字节）`);
         }
       });
-      if (stopUnavailable) break;
+      if (report.unavailable) return true;
     }
-    report.remaining = await trainingRemaining(sql, 'db');
-    if (!report.remaining && !report.unavailable) report.verify = await verifyAllBlobObjects(sql, store, { domain: 'training' });
-    return report;
+    return false;
   },
-  async pullBack(sql, store, opts) {
-    requireNotWriteMode(await blobOffloadMode(sql, 'training'), 'training');
-    const report: BlobMoveReport = { moved: 0, failed: [], remaining: 0, unavailable: null, verify: null };
-    const limit = opts.limit ?? Number.POSITIVE_INFINITY;
+  async pullBackInto(sql, store, opts, report, limit) {
     for await (const c of trainingRows(sql, 'external')) {
       if (report.moved + report.failed.length >= limit) break;
       await withBlobGcSharedLock(sql, async (conn) => {
@@ -234,9 +232,7 @@ const trainingMover: DomainMover = {
               }
             }
           } catch (error) {
-            const code = errorCode(error);
-            report.failed.push({ sha256: c.sha256, code });
-            opts.log?.(`✗ ${c.sha256}：${code}`);
+            noteFailed(report, opts, error, c.sha256);
             return;
           }
           let result: 'moved' | 'gone' | 'changed';
@@ -272,9 +268,7 @@ const trainingMover: DomainMover = {
               return 'moved' as const;
             });
           } catch (error) {
-            const code = errorCode(error);
-            report.failed.push({ sha256: c.sha256, code });
-            opts.log?.(`✗ ${c.sha256}：${code}`);
+            noteFailed(report, opts, error, c.sha256);
             return;
           }
           if (result === 'moved') {
@@ -290,8 +284,6 @@ const trainingMover: DomainMover = {
         }
       });
     }
-    report.remaining = await trainingRemaining(sql, 'external');
-    return report;
   },
 };
 
@@ -315,7 +307,10 @@ interface ScannedRow {
   sizeBytes: number;
 }
 
-function createTableMoverOps(spec: SingleByteaSpec) {
+/** 扫描时读出来的样子（bigint 主键、长度可能是字符串） */
+type Scanned = { id: string | number; sha256: string | null; sizeBytes: string | number };
+
+function byteaTable(spec: SingleByteaSpec): TableMover {
   const tbl = `public.${ident(spec.table)}`;
   const col = ident(spec.dataColumn);
   const sizeCol = ident(spec.sizeColumn ?? 'size_bytes');
@@ -325,15 +320,12 @@ function createTableMoverOps(spec: SingleByteaSpec) {
   async function* scanIds(sql: Sql, from: 'db' | 'external'): AsyncGenerator<ScannedRow> {
     let after: number | string = pkType === 'text' ? '' : 0;
     for (;;) {
-      let rows: { id: string | number; sha256: string | null; sizeBytes: string | number }[];
+      let rows: Scanned[];
       if (shaMode === 'ciphertext') {
         rows =
           from === 'db'
-            ? await sql.unsafe<{ id: string | number; sha256: string | null; sizeBytes: string | number }[]>(
-                `SELECT id, NULL::text AS sha256, ${sizeCol} AS size_bytes FROM ${tbl} WHERE storage = $1 AND id > $2 ORDER BY id LIMIT 50`,
-                [from, after],
-              )
-            : await sql.unsafe<{ id: string | number; sha256: string | null; sizeBytes: string | number }[]>(
+            ? await sql.unsafe<Scanned[]>(`SELECT id, NULL::text AS sha256, ${sizeCol} AS size_bytes FROM ${tbl} WHERE storage = $1 AND id > $2 ORDER BY id LIMIT 50`, [from, after])
+            : await sql.unsafe<Scanned[]>(
                 `SELECT r.id, o.sha256, coalesce(o.size_bytes, r.${sizeCol}) AS size_bytes
                  FROM ${tbl} r LEFT JOIN public.blob_objects o ON o.id = r.object_id
                  WHERE r.storage = $1 AND r.id > $2 ORDER BY r.id LIMIT 50`,
@@ -341,10 +333,7 @@ function createTableMoverOps(spec: SingleByteaSpec) {
               );
       } else {
         const shaExpr = shaMode === 'id' ? 'id' : 'sha256';
-        rows = await sql.unsafe<{ id: string | number; sha256: string | null; sizeBytes: string | number }[]>(
-          `SELECT id, ${shaExpr} AS sha256, ${sizeCol} AS size_bytes FROM ${tbl} WHERE storage = $1 AND id > $2 ORDER BY id LIMIT 50`,
-          [from, after],
-        );
+        rows = await sql.unsafe<Scanned[]>(`SELECT id, ${shaExpr} AS sha256, ${sizeCol} AS size_bytes FROM ${tbl} WHERE storage = $1 AND id > $2 ORDER BY id LIMIT 50`, [from, after]);
       }
       if (!rows.length) return;
       for (const r of rows) {
@@ -363,7 +352,6 @@ function createTableMoverOps(spec: SingleByteaSpec) {
   async function backfillInto(sql: Sql, store: BlobStore, opts: BlobMoveOptions, report: BlobMoveReport, limit: number): Promise<boolean> {
     for await (const item of scanIds(sql, 'db')) {
       if (report.moved + report.failed.length >= limit) break;
-      let stopUnavailable = false;
       await withBlobGcSharedLock(sql, async (conn) => {
         let targetSha = item.sha256 ?? `${spec.table}#${item.id}`;
         let targetSize = item.sizeBytes;
@@ -381,14 +369,8 @@ function createTableMoverOps(spec: SingleByteaSpec) {
           targetSize = src.body.length;
           await store.put(spec.domain, targetSha, src.body, targetSize);
         } catch (error) {
-          const code = errorCode(error);
-          if (code === 'BLOB_STORE_UNAVAILABLE') {
-            report.unavailable = String((error as AppError).details?.problem ?? code);
-            stopUnavailable = true;
-            return;
-          }
-          report.failed.push({ sha256: targetSha, code });
-          opts.log?.(`✗ ${spec.table}#${item.id}（${targetSha.slice(0, 12)}…）：${code}`);
+          report.unavailable = unavailableProblem(error);
+          if (!report.unavailable) noteFailed(report, opts, error, targetSha, `${spec.table}#${item.id}（${targetSha.slice(0, 12)}…）`);
           return;
         }
         const moved = await conn.begin(async (tx) => {
@@ -407,9 +389,7 @@ function createTableMoverOps(spec: SingleByteaSpec) {
             action: 'blob_backfilled',
             targetType: 'blob',
             targetId: blobKey(spec.domain, targetSha),
-            detail: sealed
-              ? { domain: spec.domain, table: spec.table, rowId: item.id, sha256: targetSha, sizeBytes: targetSize, purgedDbCopy: true }
-              : { domain: spec.domain, table: spec.table, rowId: item.id, sha256: targetSha, sizeBytes: targetSize },
+            detail: { domain: spec.domain, table: spec.table, rowId: item.id, sha256: targetSha, sizeBytes: targetSize, ...(sealed ? { purgedDbCopy: true } : {}) },
           });
           return true;
         });
@@ -419,7 +399,7 @@ function createTableMoverOps(spec: SingleByteaSpec) {
           opts.log?.(`✓ ${spec.table}#${item.id}（${targetSize} 字节）`);
         }
       });
-      if (stopUnavailable) return true;
+      if (report.unavailable) return true;
     }
     return false;
   }
@@ -454,9 +434,7 @@ function createTableMoverOps(spec: SingleByteaSpec) {
             copied = true;
           }
         } catch (error) {
-          const code = errorCode(error);
-          report.failed.push({ sha256: targetSha, code });
-          opts.log?.(`✗ ${spec.table}#${item.id}（${targetSha.slice(0, 12)}…）：${code}`);
+          noteFailed(report, opts, error, targetSha, `${spec.table}#${item.id}（${targetSha.slice(0, 12)}…）`);
           return;
         }
         const result = await conn.begin(async (tx) => {
@@ -490,16 +468,13 @@ function createTableMoverOps(spec: SingleByteaSpec) {
   return { remainingOf, backfillInto, pullBackInto };
 }
 
-function createByteaDomainMover(domain: Exclude<BlobOffloadDomain, 'training'>, label: string, specs: readonly SingleByteaSpec[]): DomainMover {
-  const ops = specs.map(createTableMoverOps);
+function createDomainMover(domain: BlobOffloadDomain, ops: readonly TableMover[]): DomainMover {
   const totalRemaining = async (sql: Sql, storage: 'db' | 'external') => {
     let sum = 0;
     for (const o of ops) sum += await o.remainingOf(sql, storage);
     return sum;
   };
   return {
-    domain,
-    label,
     async backfill(sql, store, opts) {
       requireWriteMode(await blobOffloadMode(sql, domain), domain);
       const report: BlobMoveReport = { moved: 0, failed: [], remaining: 0, unavailable: null, verify: null };
@@ -541,14 +516,16 @@ export const BYTEA_DOMAIN_SPECS: Record<Exclude<BlobOffloadDomain, 'training'>, 
   ],
 };
 
+const byteaDomain = (domain: keyof typeof BYTEA_DOMAIN_SPECS) => createDomainMover(domain, BYTEA_DOMAIN_SPECS[domain].map(byteaTable));
+
 const MOVERS: Record<BlobOffloadDomain, DomainMover> = {
-  training: trainingMover,
-  oa: createByteaDomainMover('oa', 'OA 附件', BYTEA_DOMAIN_SPECS.oa),
-  erp: createByteaDomainMover('erp', 'ERP 文件', BYTEA_DOMAIN_SPECS.erp),
-  govflow: createByteaDomainMover('govflow', 'GovFlow 证据文件', BYTEA_DOMAIN_SPECS.govflow),
-  payroll: createByteaDomainMover('payroll', '工资条原件密文', BYTEA_DOMAIN_SPECS.payroll),
-  design: createByteaDomainMover('design', 'Design 素材', BYTEA_DOMAIN_SPECS.design),
-  media: createByteaDomainMover('media', '媒体图片', BYTEA_DOMAIN_SPECS.media),
+  training: createDomainMover('training', [trainingTable]),
+  oa: byteaDomain('oa'),
+  erp: byteaDomain('erp'),
+  govflow: byteaDomain('govflow'),
+  payroll: byteaDomain('payroll'),
+  design: byteaDomain('design'),
+  media: byteaDomain('media'),
 };
 
 /** 按安全域回填库内已有内容到库外（开关须为 write；全部搬完后对该域库外对象全量读回核对） */

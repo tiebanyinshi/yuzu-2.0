@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { teamPayText, type GroupBookingDetail, type GroupPackage, type VisitTeamCard } from '@shared/group-reception';
 import { api, setup, type TestContext } from './helpers';
+import { checkoutPreview } from './desk-kit';
 
 let ctx: TestContext;
 
@@ -75,7 +76,7 @@ test('团队手牌的套餐与备注', async ({ step }) => {
 });
 
 describe('主手牌最后结（收银需求 12）', () => {
-  const preview = async (ids: number[]) => (await api<{ totalAmount: number; lineDiscountAmount?: number }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
+  const preview = (ids: number[]) => checkoutPreview<{ totalAmount: number; lineDiscountAmount?: number }>(ctx, ids);
   const checkoutOnly = async (ids: number[]) => {
     const p = await preview(ids);
     return api<{ error?: { code: string } }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {

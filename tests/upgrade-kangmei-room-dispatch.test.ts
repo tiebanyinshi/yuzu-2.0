@@ -5,42 +5,21 @@
 //   · 回滚只撤 762 自己加的：762 以前就有的、762 以后店主给别的岗位加的都不动；回滚后再升级照样加回。
 // 拦的是：升级给别的岗位多了权限、回滚把店主自己加的一并去掉、日志写了没加上的权限。
 
-import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql, runRollback, positionLogsSince, lastPositionLogId } from './helpers';
 
 const FILE = '762_kangmei_room_dispatch.sql';
 const NOTE = '康美部在康美养生退房、换房（店主 2026-12-16，迁移 762）';
-let sql: Sql;
+const sql = upgradeSql();
 
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
-
-async function rollback() {
-  const text = await readFile(new URL('../docs/rollback/762_kangmei_room_dispatch.down.sql', import.meta.url), 'utf8');
-  const conn = await sql.reserve();
-  try {
-    await conn.unsafe(text);
-  } finally {
-    conn.release();
-  }
-}
+const rollback = () => runRollback(sql, '762_kangmei_room_dispatch');
 
 const holders = async () => (await sql<{ positionKey: string }[]>`SELECT position_key FROM position_suggestions WHERE permission = 'room.dispatch' ORDER BY position_key`).map((r) => r.positionKey);
 
-const logsSince = async (id: number) =>
-  (
-    await sql<{ positionKey: string; detail: { added: string[]; removed: string[]; note: string } }[]>`
-      SELECT position_key, detail FROM position_config_log WHERE id > ${id} AND action = 'suggestions' ORDER BY id`
-  ).map((r) => ({ key: r.positionKey, added: r.detail.added, removed: r.detail.removed, note: r.detail.note }));
+const logsSince = (id: number) => positionLogsSince(sql, id);
 
-const lastLogId = async () => (await sql<{ id: number }[]>`SELECT coalesce(max(id), 0)::int AS id FROM position_config_log`)[0]!.id;
+const lastLogId = () => lastPositionLogId(sql);
 
 describe('迁移 762 · 康美部在康美养生退房、换房', () => {
   it('补跑 762：三个岗位各加一项，已有的不重复、日志只记加上的；店主改过的别的权限不动；回滚只撤 762 加的，再升级照样加回', async () => {

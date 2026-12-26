@@ -35,6 +35,7 @@ import {
   Search,
   Tag,
   Trash2,
+  X,
 } from 'lucide-react';
 import { DINING_OUTLET_KEYS, DINING_OUTLET_LABELS, type DiningOutlet } from '@shared/dining';
 import {
@@ -44,22 +45,25 @@ import {
   dishDraftHowTo,
   dishDraftText,
   filterDishes,
+  inDishPlace,
   pricesText,
   remainingText,
+  type DishPlace,
   type DishRow,
   type DishSaveResult,
   type DishStatusFilter,
 } from '@shared/dishes';
+import { DISH_SHEET_ROOMS } from '@shared/dish-sheet';
 import { errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, downloadUrl, uuid } from '../../lib/utils';
-import { readDishManageParams } from '../../components/DishManageLink';
+import { DISH_MANAGE_PATH, readDishManageParams } from '../../components/DishManageLink';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Notice, Options, Segmented, Select, Skeleton } from '../../components/ui';
 import { StatusChip } from './DishChips';
 import { DishEditor } from './DishEditor';
 import { isWaterDrink, WaterDrinkEditor } from './WaterDrinkEditor';
@@ -76,6 +80,7 @@ import { OutletFilter } from './slots';
 import { useStableOrder } from './stableOrder';
 
 const NO_DISHES: DishRow[] = [];
+const ANYWHERE: DishPlace = { station: null, zone: null };
 const STATUS_OPTIONS = (['on', 'off', 'soldout', 'all'] as const).map((value) => ({ value, label: DISH_STATUS_LABELS[value] }));
 
 /** 菜品图文在 Design 里（店主 2026-12-14 MU3）：「图文」跳过去、打开这道菜 */
@@ -100,11 +105,14 @@ export function DishesTab() {
   const toast = useToast();
   const refresh = useRefreshDishes();
   const board = useDishes();
-  // 别处「去菜品管理改」跳来的（第 3.1 节）：按 q 筛好、打开 dish 那一道，顶上「← 回到 ‹从哪来›」
+  // 别处「去菜品管理改」跳来的（第 3.1 节）：按 q、档口、出餐位置筛好，打开 dish 那一道，顶上「← 回到 ‹从哪来›」
   const here = useLocation();
   const jump = useMemo(() => readDishManageParams(here.search), [here.search]);
   const [q, setQ] = useState(() => jump.q);
-  const [jumpOpened, setJumpOpened] = useState<number | null>(null);
+  /** 跳来时按哪个档口、哪个出餐位置筛的（没有为空；页面上写一个标签，点一下看全部） */
+  const [at, setAt] = useState<DishPlace>(ANYWHERE);
+  /** 已经照着办过的是哪一次跳转（location.key） */
+  const [jumped, setJumped] = useState<string | null>(null);
   const [outlet, setOutlet] = useState<DiningOutlet | null>(null);
   // 列表只列在用的（LS13）：默认只看上架的
   const [status, setStatus] = useState<DishStatusFilter>('on');
@@ -162,9 +170,10 @@ export function DishesTab() {
     const list = filterDishes(everything, { q, outlet, status: 'all' })
       .filter((d) => status === 'all' || stay.has(d.id) || filterDishes([d], { q: '', outlet: null, status }).length > 0)
       .filter((d) => !stationOffOnly || !d.stationActive)
-      .filter((d) => !lack || LACKS[lack].test(d));
+      .filter((d) => !lack || LACKS[lack].test(d))
+      .filter((d) => inDishPlace(d, at));
     return noRecipeOnly ? list.filter((d) => needsRecipe(d, costOf.get(d.id))) : list;
-  }, [everything, q, outlet, status, stay, noRecipeOnly, stationOffOnly, lack, costOf]);
+  }, [everything, q, outlet, status, stay, noRecipeOnly, stationOffOnly, lack, costOf, at]);
   const counts: Partial<Record<DiningOutlet | 'all', number>> = { all: all.length };
   for (const d of all) counts[d.outlet] = (counts[d.outlet] ?? 0) + 1;
   // 只勾得上能维护、没删除、还在表里的
@@ -346,11 +355,32 @@ export function DishesTab() {
   }
   const data = board.data!;
   const lockedOutlets = DINING_OUTLET_KEYS.filter((o) => !mine.includes(o));
-  if (jump.dish !== null && jumpOpened !== jump.dish) {
-    setJumpOpened(jump.dish);
-    const target = all.find((d) => d.id === jump.dish);
-    if (target) setEditing(target);
+  // 每跳来一次照新的办一次：页签切走只藏不卸，第二次跳来（换一个档口、还是那道菜）也要重新筛、重新打开
+  if (here.pathname === DISH_MANAGE_PATH && here.search && jumped !== here.key) {
+    setJumped(here.key);
+    /** 只照这几样筛，别的筛选都清掉：不然和点过来的「N 道菜」对不上 */
+    const look = (words: string, place: DishPlace, which: DishStatusFilter) => {
+      setQ(words);
+      setAt(place);
+      pickStatus(which);
+      setOutlet(null);
+      setLack('');
+      setNoRecipeOnly(false);
+      setStationOffOnly(false);
+    };
+    if (jump.q || jump.station !== null || jump.zone !== null) look(jump.q, { station: jump.station, zone: jump.zone }, 'on');
+    const target = jump.dish === null ? undefined : all.find((d) => d.id === jump.dish);
+    if (target && canEdit(target)) setEditing(target);
+    // 没有这一处维护权限的（例如只有「维护电子菜单」的设计师）：只在列表里看，不弹存不了的编辑框
+    else if (target) look(target.name, ANYWHERE, 'all');
+    else if (deletedRows.some((d) => d.id === jump.dish)) setDeletedOpen(true);
   }
+  const atText = [
+    at.station === null ? '' : `档口「${data.stations.find((s) => s.id === at.station)?.name ?? at.station}」`,
+    at.zone === null ? '' : `出餐位置「${at.zone === 'rooms' ? DISH_SHEET_ROOMS : (data.zones?.find((z) => z.id === at.zone)?.name ?? at.zone)}」`,
+  ]
+    .filter(Boolean)
+    .join('、');
 
   return (
     <div className="mx-auto max-w-[1480px] space-y-4 p-3 sm:p-5 md:p-7" data-testid="dishes">
@@ -423,6 +453,18 @@ export function DishesTab() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          {atText && (
+            // 档口、位置的名字长时在手持点单机上折行，不撑出屏幕
+            <Button
+              size="sm"
+              className="!h-auto min-h-11 max-w-full border-pine/40 bg-pine-tint py-1.5 text-left !whitespace-normal text-pine"
+              icon={<X className="size-4 shrink-0" />}
+              onClick={() => setAt(ANYWHERE)}
+              data-testid="dishes-at"
+            >
+              只看{atText}的菜，点一下看全部
+            </Button>
+          )}
           <OutletFilter value={outlet} onChange={setOutlet} counts={counts} testPrefix="dishes" />
           {/* 手持点单机上放不下四格时这一排自己左右滑 */}
           <div className="w-full max-w-full overflow-x-auto sm:w-auto">
@@ -436,11 +478,7 @@ export function DishesTab() {
           )}
           <Select aria-label="只看缺的" className="min-h-11 w-auto text-[13.5px]" value={lack} onChange={(e) => setLack(e.target.value as Lack | '')} data-testid="dishes-lack">
             <option value="">缺什么都看</option>
-            {LACK_KEYS.map((k) => (
-              <option key={k} value={k}>
-                只看{LACKS[k].label}（{all.filter(LACKS[k].test).length}）
-              </option>
-            ))}
+            <Options of={LACK_KEYS} label={(k) => `只看${LACKS[k].label}（${all.filter(LACKS[k].test).length}）`} />
           </Select>
           {(stationOffCount > 0 || stationOffOnly) && (
             <label className="inline-flex min-h-11 items-center gap-2 text-[13.5px] font-semibold text-clay" data-testid="dishes-station-off">
@@ -606,21 +644,18 @@ export function DishesTab() {
         title={deleting ? `删除「${deleting.name}」？` : ''}
         description="删除就是下架并从菜品表拿掉：点单页、电子菜单和各处列表上都不再有它；以前的订单、账单、报表照旧。删错了在最底下「已删除的菜」里恢复。"
         footer={
-          <>
-            <Button variant="ghost" className="min-h-11" onClick={() => setDeleting(null)}>
-              不删了
-            </Button>
-            <Button
-              variant="danger"
-              className="min-h-11"
-              icon={<Trash2 className="size-4" />}
-              loading={deleting !== null && busy === deleting.id}
-              onClick={() => deleting && void remove(deleting)}
-              data-testid="dish-delete-confirm"
-            >
-              确认删除
-            </Button>
-          </>
+          <DialogActions
+            onCancel={() => setDeleting(null)}
+            cancelText="不删了"
+            variant="danger"
+            className="min-h-11"
+            icon={<Trash2 className="size-4" />}
+            loading={deleting !== null && busy === deleting.id}
+            onClick={() => deleting && void remove(deleting)}
+            data-testid="dish-delete-confirm"
+          >
+            确认删除
+          </DialogActions>
         }
       >
         {deleting && deleting.usedBy.length > 0 ? (

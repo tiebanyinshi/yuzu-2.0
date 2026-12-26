@@ -6,13 +6,14 @@ import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
 import { DEFAULT_CLOCKROOM_ALERTS, normalizeClockroomAlerts, type CallInList, type CallInRow, type ClockroomAlerts } from '@shared/clockroom-alerts';
 import type { ClockroomBoard } from '@shared/clockroom';
-import type { SpaceLedger } from '@shared/spaces';
 import type { TimeoutReport } from '@shared/technician-timeouts';
 import { TECH_MOBILE_DEVICE_HEADER } from '@shared/tech-mobile';
 import { sweepMobileDispatchTimeouts } from '../src/server/modules/clockroom-mobile-timeout';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 const spaceId: Record<string, number> = {};
@@ -38,13 +39,7 @@ async function mobileApi<T = any>(cookie: string, method: 'GET' | 'POST', url: s
   return { status: res.statusCode, body: res.json() as T };
 }
 
-async function checkin() {
-  tagSeq += 1;
-  const tagCode = `B${String(tagSeq).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return (r.body.visits as { id: number }[])[0]!.id;
-}
+const checkin = async () => (await checkinTag(ctx, seqTag('B', ++tagSeq), { zone: 'female' })).id;
 
 /** 排位：按给的先后把在岗的排好（越前越早） */
 async function order(...ids: number[]) {
@@ -98,14 +93,10 @@ beforeAll(async () => {
   ctx = await setup();
   // 扫检模拟往后几十分钟：营业日切换点挪开，免得跨天以后技师都算没上牌
   await pinBusinessDayAwayFromNow(ctx);
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'B', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
-  const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成SPA六十', category: 'SPA身体', durationMinutes: 60, technicianRequired: true, price: 20000 });
-  expect(it.status, JSON.stringify(it.body)).toBe(200);
-  itemId = it.body.items.find((i: { name: string }) => i.name === '合成SPA六十').id;
+  itemId = await addItem(ctx, { name: '合成SPA六十', category: 'SPA身体', durationMinutes: 60, technicianRequired: true, price: 20000 });
 
   const staffA = await createStaff(ctx.sql, { username: 'b3techa', displayName: '合成技师甲', role: 'clerk', position: 'wellness.staff', password: PASSWORD, mustChangePassword: false });
   const staffB = await createStaff(ctx.sql, { username: 'b3techb', displayName: '合成技师乙', role: 'clerk', position: 'wellness.staff', password: PASSWORD, mustChangePassword: false });
@@ -200,9 +191,7 @@ describe('接单超时（JF3）', () => {
   });
 
   test('第 4 批（JF1）：主工种是按摩、兼做 SPA 的人排在前面，改派给他；派走后各列都到队尾', async () => {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '34', name: '合成丁', gender: 'female', grade: 'professional', kind: '按摩', extraKinds: ['SPA'] });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    const techD = (r.body.technicians as { id: number; techNo: string }[]).find((t) => t.techNo === '34')!.id;
+    const techD = await addTechnician(ctx, { techNo: '34', name: '合成丁', gender: 'female', grade: 'professional', kind: '按摩', extraKinds: ['SPA'] });
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techD}/state`, { action: 'sign_in' })).status).toBe(200);
     try {
       await order(techA, techD, techB, techC);

@@ -6,21 +6,21 @@ import { useState } from 'react';
 import { formatAmount, parseYuan } from '@shared/money';
 import { parsePercentBp } from '@shared/contracts';
 import { threeWayToleranceText } from '@shared/payments';
-import { errorMessage, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { useErpPending } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Field, Input, MoneyInput, Notice, Select } from '../../components/ui';
+import { Field, MoneyInput, Notice, Select } from '../../components/ui';
 import { ThreeWayBadge } from './parts';
-import { InvoiceScanButton, kindFromHint, RecognitionCheck, RecognizedMark, useInvoiceRecognition } from '../invoices/InvoiceScan';
+import { InvoiceScanButton, kindFromHint, RecognitionCheck, useInvoiceRecognition } from '../invoices/InvoiceScan';
 import { totalFromExTax, type RecognizedInvoice } from '@shared/invoice-recognize';
 import { centsToInput } from '@shared/money';
 import { usePaymentMeta, usePaymentRules, useSupplierPos } from './queries';
+import { DialogActions, RowOptions, TextField, MoneyField } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
 
 export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplier }: { open: boolean; onClose: () => void; onDone: () => unknown; supplierId?: number | null }) {
   const session = useSession();
@@ -37,8 +37,7 @@ export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplie
   const [kind, setKind] = useState('vat_special');
   const [note, setNote] = useState('');
   const [split, setSplit] = useState<Record<number, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('supplier_invoice', { onClose, onSettled: onDone });
   const pending = useErpPending(['supplier_invoice']);
   // 8.0.21 发票识别
   const rec = useInvoiceRecognition();
@@ -144,11 +143,8 @@ export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplie
 
   const submit = async () => {
     if (problem) return;
-    setBusy(true);
-    setError(null);
     const supplier = meta.data?.suppliers.find((s) => s.id === supplierId);
     const body = {
-      clientKey: uuid(),
       supplierId,
       invoiceNo: invoiceNo.trim(),
       kind,
@@ -160,26 +156,13 @@ export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplie
       lines: lines.map((l) => ({ poId: l.poId, amountCents: l.cents })),
       entryMethod: rec.entryMethod,
     };
-    try {
-      await sendErpOp({
-        key: body.clientKey,
-        type: 'supplier_invoice',
-        url: '/api/erp/payments/invoices',
-        body,
-        summary: `${supplier?.name ?? '供应商'} 发票 ${body.invoiceNo} ¥${formatAmount(totalCents!)}`,
-        staffName: session.staff.displayName,
-      });
-      toast({ tone: 'success', title: '发票已登记', body: `${body.invoiceNo} · ¥${formatAmount(totalCents!)}` });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'error', title: '发票登记没收到结果', body: '记在「发票」上方的「结果待确认」里，查回或按原内容重新提交' });
-        onClose();
-      } else setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      await onDone();
-    }
+    await send({
+      url: '/api/erp/payments/invoices',
+      body,
+      summary: `${supplier?.name ?? '供应商'} 发票 ${body.invoiceNo} ¥${formatAmount(totalCents!)}`,
+      ok: () => toast({ tone: 'success', title: '发票已登记', body: `${body.invoiceNo} · ¥${formatAmount(totalCents!)}` }),
+      unsure: { tone: 'error', title: '发票登记没收到结果', body: '记在「发票」上方的「结果待确认」里，查回或按原内容重新提交' },
+    });
   };
 
   return (
@@ -189,49 +172,19 @@ export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplie
       title="登记发票"
       description={`供应商开来的发票分到对应的采购单上；采购单的收货与发票差额超过${rules.data ? ` ${threeWayToleranceText(rules.data)}` : '「付款规则」里的门槛'}的会挂起，要财务确认放行。`}
       width="max-w-2xl"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void submit()} data-testid="invoice-confirm">
-            登记发票
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={!!problem} onConfirm={submit} testId="invoice-confirm" confirmLabel="登记发票" />}
     >
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="sm:col-span-3">
           <InvoiceScanButton onResult={applyScan} disabled={busy} />
         </div>
-        <Field
-          label={
-            <>
-              供应商
-              <RecognizedMark on={rec.isRecognized('supplier')} />
-            </>
-          }
-          htmlFor="iv-supplier"
-          className="sm:col-span-3"
-        >
+        <Field label={rec.label('供应商', 'supplier')} htmlFor="iv-supplier" className="sm:col-span-3">
           <Select id="iv-supplier" value={supplierId ?? ''} onChange={(e) => (setSupplierId(Number(e.target.value) || null), setSplit({}))} data-testid="invoice-supplier">
             <option value="">选择供应商</option>
-            {(meta.data?.suppliers ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+            <RowOptions rows={meta.data?.suppliers} />
           </Select>
         </Field>
-        <Field
-          label={
-            <>
-              发票类型
-              <RecognizedMark on={rec.isRecognized('kind')} />
-            </>
-          }
-          htmlFor="iv-kind"
-        >
+        <Field label={rec.label('发票类型', 'kind')} htmlFor="iv-kind">
           <Select id="iv-kind" value={kinds.length === 0 || kindDef ? kind : ''} onChange={(e) => setKind(e.target.value)} data-testid="invoice-kind">
             {kinds.length === 0 && <option value="vat_special">增值税专用发票</option>}
             {kinds.length > 0 && !kindDef && <option value="">选择发票类型</option>}
@@ -242,64 +195,12 @@ export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplie
             ))}
           </Select>
         </Field>
-        <Field
-          label={
-            <>
-              发票号码
-              <RecognizedMark on={rec.isRecognized('no')} />
-            </>
-          }
-          htmlFor="iv-no"
-        >
-          <Input id="iv-no" value={invoiceNo} maxLength={40} onChange={(e) => setInvoiceNo(e.target.value)} className="h-10" data-testid="invoice-no" />
-        </Field>
-        <Field
-          label={
-            <>
-              开票日
-              <RecognizedMark on={rec.isRecognized('date')} />
-            </>
-          }
-          htmlFor="iv-date"
-        >
-          <Input id="iv-date" type="date" value={invoiceDate} max={session.calendarToday} onChange={(e) => setInvoiceDate(e.target.value)} className="h-10" />
-        </Field>
-        <Field
-          label={
-            <>
-              税率（%）
-              <RecognizedMark on={rec.isRecognized('rate')} />
-            </>
-          }
-          htmlFor="iv-rate"
-        >
-          <Input id="iv-rate" value={rate} onChange={(e) => setRate(e.target.value)} className="h-10 text-right" />
-        </Field>
-        <Field
-          label={
-            <>
-              价税合计
-              <RecognizedMark on={rec.isRecognized('total')} />
-            </>
-          }
-          htmlFor="iv-total"
-        >
-          <MoneyInput id="iv-total" value={total} onChange={(e) => setTotal(e.target.value)} data-testid="invoice-total" />
-        </Field>
-        <Field
-          label={
-            <>
-              其中税额
-              <RecognizedMark on={rec.isRecognized('tax')} />
-            </>
-          }
-          htmlFor="iv-tax"
-        >
-          <MoneyInput id="iv-tax" value={tax} onChange={(e) => setTax(e.target.value)} />
-        </Field>
-        <Field label="备注（选填）" htmlFor="iv-note">
-          <Input id="iv-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} className="h-10" />
-        </Field>
+        <TextField label={rec.label('发票号码', 'no')} id="iv-no" value={invoiceNo} onValue={setInvoiceNo} maxLength={40} className="h-10" data-testid="invoice-no" />
+        <TextField label={rec.label('开票日', 'date')} id="iv-date" type="date" value={invoiceDate} onValue={setInvoiceDate} max={session.calendarToday} className="h-10" />
+        <TextField label={rec.label('税率（%）', 'rate')} id="iv-rate" value={rate} onValue={setRate} className="h-10 text-right" />
+        <MoneyField label={rec.label('价税合计', 'total')} id="iv-total" value={total} onValue={setTotal} data-testid="invoice-total" />
+        <MoneyField label={rec.label('其中税额', 'tax')} id="iv-tax" value={tax} onValue={setTax} />
+        <TextField label="备注（选填）" id="iv-note" value={note} onValue={setNote} maxLength={200} className="h-10" />
         <div className="sm:col-span-3">
           <RecognitionCheck rec={rec} hint="供应商与分到哪几张采购单要自己选" />
         </div>

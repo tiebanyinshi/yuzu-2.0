@@ -10,7 +10,8 @@ import { api } from '../../lib/api';
 import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Badge, Card, Input, Select, Skeleton } from '../../components/ui';
+import { Badge, Card, Skeleton } from '../../components/ui';
+import { AttendanceDayFilter } from './AttendanceDayFilter';
 import { PunchTag } from './AttendanceStatus';
 
 export function PunchRecordsTab() {
@@ -24,25 +25,7 @@ export function PunchRecordsTab() {
   return (
     <Card className="p-5" data-testid="att-punches">
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Input
-          type="date"
-          value={date ?? d?.date ?? ''}
-          onChange={(e) => e.target.value && setDate(e.target.value)}
-          fullWidth={false}
-          className="w-44"
-          aria-label="业务日期"
-          data-testid="att-punches-date"
-        />
-        {d && d.groups.length > 0 && (
-          <Select value={groupId ?? ''} onChange={(e) => setGroupId(e.target.value ? Number(e.target.value) : null)} fullWidth={false} className="w-44" aria-label="考勤组">
-            <option value="">全部考勤组</option>
-            {d.groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </Select>
-        )}
+        <AttendanceDayFilter date={date ?? d?.date ?? ''} onDate={setDate} groups={d?.groups} groupId={groupId} onGroup={setGroupId} testId="att-punches-date" />
         <p className="text-[12px] text-ink-3">按业务日期：跨天班的下班卡算在上班那天。</p>
       </div>
       {q.isPending ? (

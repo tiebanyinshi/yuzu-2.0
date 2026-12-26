@@ -33,7 +33,7 @@ import { spaceLabel } from '@shared/spaces';
 import { spokenText } from '@shared/technician-admin';
 import { TECH_BOARD_REFRESH_MS, type TechBoardView } from '@shared/tech-board';
 import { waitingLanes, waitingRulesOf } from '@shared/waiting-screen';
-import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
+import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
 import { useDesignSlot } from '../../lib/design';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
@@ -41,11 +41,12 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, isTypingTarget } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { clockroomKey } from './roomQueries';
-import { AskPanel, useAsk, type AskOpt } from './deskKit';
+import { AskPanel, KeyChip, useAsk, type AskOpt } from './deskKit';
+import { reasonOf, useBusy } from './deskWrite';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { SCREEN_PATHS, screenAt } from './frontlinePaths';
 import { useScreenAnnouncer } from './screenDeskAnnouncer';
-import { useScreenDigitPick } from './screenDeskKeys';
+import { useDigitPick } from './deskDigitPick';
 import {
   findFloor,
   findTech,
@@ -159,8 +160,7 @@ export function ScreenDeskPage() {
   const [text, setText] = useState('');
   const [hint, setHintState] = useState<Hint>({ text: '↑↓ 选一块屏，右边是它的详情和能做的事；Enter 看能做什么', err: false });
   const [recent, setRecent] = useState<Recent[]>([]);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
+  const { busy, busyRef, setBusy } = useBusy();
   const [full, setFull] = useState(false);
   /** 想不想全屏（Esc 按得比浏览器真进全屏还快时，进全屏那一下回来要立刻退掉，见下面 fullscreenchange） */
   const wantFull = useRef(false);
@@ -227,15 +227,6 @@ export function ScreenDeskPage() {
     }
     return false;
   };
-  const begin = () => {
-    busyRef.current = true;
-    setBusy(true);
-  };
-  const end = () => {
-    busyRef.current = false;
-    setBusy(false);
-  };
-  const reason = (e: unknown) => (e instanceof UncertainError ? (e.reason === 'server' ? '服务器出了点问题' : e.message) : errorMessage(e));
 
   const setScreen = (s: ScreenId) => {
     if (kit.ask) kit.done(null);
@@ -294,7 +285,7 @@ export function ScreenDeskPage() {
     const action = mine ? 'release' : 'claim';
     const from = claim && !mine ? claim.label || '另一台终端' : null;
     const what = action === 'release' ? '本机不再播报' : from ? '由本机接管播报' : '由本机播报';
-    begin();
+    setBusy(true);
     try {
       setClock(await ann.send(action));
       if (action === 'claim') {
@@ -310,16 +301,16 @@ export function ScreenDeskPage() {
       if (isRejected(e)) say({ tone: 'err', title: `${what}没成`, sub: e.message });
       else {
         const state = await recheckClock((b) => (b.announcer?.clientId === ann.clientId) === (action === 'claim'));
-        if (state === 'done') say({ tone: 'ok', title: `${action === 'claim' ? '已由本机播报' : '本机已经不念了'}（断网后查回）`, sub: `${reason(e)}；刚重新取了一次，已经是这样了，不用再按 F2` });
+        if (state === 'done') say({ tone: 'ok', title: `${action === 'claim' ? '已由本机播报' : '本机已经不念了'}（断网后查回）`, sub: `${reasonOf(e)}；刚重新取了一次，已经是这样了，不用再按 F2` });
         else
           say({
             tone: 'wait',
             title: `${what}：成没成不确定`,
-            sub: `${reason(e)}；${state === 'unknown' ? RECHECK_UNKNOWN : action === 'claim' ? '刚重新取了一次，还没换到本机，要换再按 F2' : '刚重新取了一次，还是本机在念，要放下再按 F2'}`,
+            sub: `${reasonOf(e)}；${state === 'unknown' ? RECHECK_UNKNOWN : action === 'claim' ? '刚重新取了一次，还没换到本机，要换再按 F2' : '刚重新取了一次，还是本机在念，要放下再按 F2'}`,
           });
       }
     } finally {
-      end();
+      setBusy(false);
     }
   };
   const testVoice = () => {
@@ -369,7 +360,7 @@ export function ScreenDeskPage() {
     const where = s.space ? spaceLabel(s.space.code, s.space.displayName) : '没选房间';
     const before = clock.calls.reduce((m, c) => Math.max(m, c.id), 0);
     const waited = minutesSince(firstCalledAt(clock, s), now);
-    begin();
+    setBusy(true);
     try {
       const b = await api.post<ClockroomBoard>('/api/clockroom/calls', { technicianId: s.technicianId, sessionId: s.id });
       setClock(b);
@@ -380,16 +371,16 @@ export function ScreenDeskPage() {
       if (isRejected(e)) say({ tone: 'err', title: `${label} 没叫成`, sub: e.message });
       else {
         const state = await recheckClock((b) => b.calls.some((x) => x.id > before && x.sessionId === s.id));
-        if (state === 'done') say({ tone: 'ok', title: `已重叫 ${label}（断网后查回）`, sub: `${reason(e)}；刚重新取了一次，这一次已经叫上了（不用再叫）；${whoSpeaks()}` });
+        if (state === 'done') say({ tone: 'ok', title: `已重叫 ${label}（断网后查回）`, sub: `${reasonOf(e)}；刚重新取了一次，这一次已经叫上了（不用再叫）；${whoSpeaks()}` });
         else
           say({
             tone: 'wait',
             title: `重叫 ${label}：叫没叫上不确定`,
-            sub: `${reason(e)}；${state === 'unknown' ? RECHECK_UNKNOWN : '刚重新取了一次，没查到这一次叫号；要叫再输一次技师号'}`,
+            sub: `${reasonOf(e)}；${state === 'unknown' ? RECHECK_UNKNOWN : '刚重新取了一次，没查到这一次叫号；要叫再输一次技师号'}`,
           });
       }
     } finally {
-      end();
+      setBusy(false);
     }
   };
   const recallTech = (t: BoardTechnician) => {
@@ -444,7 +435,7 @@ export function ScreenDeskPage() {
     if (n === seconds) return tell(`已经是每层 ${n} 秒，没改`);
     if (blocked()) return;
     const old = seconds;
-    begin();
+    setBusy(true);
     try {
       await api.put('/api/admin/guide/rules', { carouselSeconds: n });
       await qc.invalidateQueries({ queryKey: guideKey });
@@ -460,16 +451,16 @@ export function ScreenDeskPage() {
         } catch {
           /* 取不回来：照旧不确定 */
         }
-        if (g?.carouselSeconds === n) say({ tone: 'ok', title: `导览每层停 ${old} → ${n} 秒（断网后查回）`, sub: `${reason(e)}；刚重新取了一次，已经是每层 ${n} 秒了，不用再改` });
+        if (g?.carouselSeconds === n) say({ tone: 'ok', title: `导览每层停 ${old} → ${n} 秒（断网后查回）`, sub: `${reasonOf(e)}；刚重新取了一次，已经是每层 ${n} 秒了，不用再改` });
         else
           say({
             tone: 'wait',
             title: `每层 ${n} 秒：改没改上不确定`,
-            sub: `${reason(e)}；${g ? `刚重新取了一次，还是每层 ${g.carouselSeconds} 秒，要改再按 F8` : '现在什么样也没取到，过一会儿看右边「轮播」那一行'}`,
+            sub: `${reasonOf(e)}；${g ? `刚重新取了一次，还是每层 ${g.carouselSeconds} 秒，要改再按 F8` : '现在什么样也没取到，过一会儿看右边「轮播」那一行'}`,
           });
       }
     } finally {
-      end();
+      setBusy(false);
     }
   };
 
@@ -586,8 +577,8 @@ export function ScreenDeskPage() {
     tell('已经在最外层：↑↓ 换屏，Enter 看能做什么');
   };
 
-  // 数字键选项先等一下（screenDeskKeys.ts）
-  const pick = useScreenDigitPick(kit, inputRef);
+  // 数字键选项先等一下（deskDigitPick.ts）
+  const pick = useDigitPick(kit, inputRef);
 
   // ⌥1–⌥3 换屏（排在全局快捷键前面，不跳页）
   useFrontlineAltKeys((k) => {
@@ -922,20 +913,14 @@ export function ScreenDeskPage() {
           {/* 窄屏（商米 V3 没有键盘）照样显示这排键，一行横着滚 */}
           <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0" data-testid="screens-keys">
             {keyList.map((k) => (
-              <button
+              <KeyChip
                 key={k.key}
-                type="button"
+                k={{ ...k, label: KEY_LABEL[k.key] }}
+                tone={k.soon || k.off ? 'text-ink-3' : 'text-ink-2'}
                 onClick={() => pressKey(k.key)}
-                title={k.soon ? SOON : undefined}
-                className={cn(
-                  'flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold hover:border-line-strong',
-                  k.soon || k.off ? 'text-ink-3' : 'text-ink-2',
-                )}
+                className="shrink-0"
                 data-testid={`screens-key-${k.key}`}
-              >
-                <Kbd>{KEY_LABEL[k.key] ?? k.key}</Kbd> {k.name}
-                {k.soon && <span className="text-[12px] font-normal text-ink-4">{SOON}</span>}
-              </button>
+              />
             ))}
           </div>
         </div>

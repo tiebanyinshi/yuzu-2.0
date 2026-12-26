@@ -7,11 +7,12 @@ import type { Db, Tx } from '../../db';
 import { lockSettings } from '../../lib/rule-settings';
 import { currentStoreId } from '../../lib/store-context';
 import { NOT_EMPLOYEE_ROLES, onDuty } from '../oa';
+import { settingRow, upsertSetting } from '../../lib/store-settings';
 
 export const TECH_MOBILE_SETTINGS_KEY = 'tech_mobile_settings';
 
 export async function loadTechMobileSettings(db: Db): Promise<TechMobileSettings> {
-  const [row] = await db<{ value: Partial<TechMobileSettings> }[]>`SELECT value FROM settings WHERE key = ${TECH_MOBILE_SETTINGS_KEY}`;
+  const row = await settingRow<Partial<TechMobileSettings>>(db, TECH_MOBILE_SETTINGS_KEY);
   return normalizeTechMobileSettings(row?.value ?? DEFAULT_TECH_MOBILE_SETTINGS);
 }
 
@@ -19,10 +20,7 @@ export async function saveTechMobileSettings(tx: Tx, patch: Partial<TechMobileSe
   await lockSettings(tx);
   const cur = await loadTechMobileSettings(tx);
   const next = normalizeTechMobileSettings({ ...cur, ...patch });
-  await tx`
-    INSERT INTO settings (key, value, updated_by, updated_at)
-    VALUES (${TECH_MOBILE_SETTINGS_KEY}, ${tx.json(next as never)}, ${staffId}, now())
-    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`;
+  await upsertSetting(tx, TECH_MOBILE_SETTINGS_KEY, next, staffId);
   return next;
 }
 

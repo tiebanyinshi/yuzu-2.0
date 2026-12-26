@@ -2,7 +2,7 @@
 // 模拟网口打印机与模拟桥在测试进程里开（本机端口），应用连过去：
 //   · 测试打印真的到模拟打印机；拔线（关端口）10 秒内页面变离线，插回自动恢复；
 //   · 本机终端：连模拟桥，读卡、扫码、模拟键盘输入进记录；选了终端后替桥上报，读卡器在线、拔掉后离线、桥断开离线；
-//   · 后台：按采购清单导入、登记、修改、停用；按表格导入（店主 2026-12-16）。
+//   · 后台：按采购清单导入、登记、修改、停用；按表格导入（店主 2026-12-16）；出单机配置表的模板、导入与绑出品档口（店主 2026-12-19，#874）。
 // 写数据的只在门店电脑尺寸执行；平板尺寸只核对设备页不横向溢出。
 
 import { randomUUID } from 'node:crypto';
@@ -11,6 +11,8 @@ import { startMockBridge } from '../src/server/devices/mock-bridge';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { startMockPrinter } from '../src/server/devices/mock-printer';
 import type { BridgeReport } from '../src/shared/devices';
+import type { DiningAdmin } from '../src/shared/dining';
+import { PRINTER_CONFIG_COLUMNS, type PrinterConfigKey } from '../src/shared/printer-config';
 import { swipe } from './card-reader';
 import { clickNav } from './nav';
 import { passPortal } from './portal';
@@ -45,6 +47,25 @@ async function disable(request: APIRequestContext, code: string) {
   const d = list.find((x) => x.code === code);
   if (d?.enabled) await request.post(`/api/devices/${d.id}/enabled`, { data: { enabled: false, expectedVersion: d.version } });
 }
+
+/** 出单机配置表：一行一台，只填要写的几格 */
+type ConfigLine = Partial<Record<PrinterConfigKey, string | number>>;
+const configCells = (l: ConfigLine) => PRINTER_CONFIG_COLUMNS.map((c) => l[c.key] ?? '');
+const configHead = PRINTER_CONFIG_COLUMNS.map((c) => c.header);
+const configFile = (name: string, lines: ConfigLine[]) => ({
+  name,
+  mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  buffer: buildWorkbook([{ name: '出单机配置表', widths: configHead.map(() => 14), rows: [{ cells: configHead }, ...lines.map((l) => ({ cells: configCells(l) }))] }]),
+});
+/** 中文 Excel「另存为 CSV」的编码：拿解码表倒着查 */
+function gbk(text: string): Buffer {
+  const table = new Map<string, number[]>();
+  const decoder = new TextDecoder('gbk');
+  for (let a = 0x81; a <= 0xfe; a++) for (let b = 0x40; b <= 0xfe; b++) if (b !== 0x7f) table.set(decoder.decode(Uint8Array.of(a, b)), [a, b]);
+  return Buffer.from([...text].flatMap((ch) => (ch.charCodeAt(0) < 0x80 ? [ch.charCodeAt(0)] : table.get(ch)!)));
+}
+/** 这次跑专用的 MAC：前四段按时间，不撞以前登记的 */
+const macBase = Date.now().toString(16).toUpperCase().slice(-8).padStart(8, '0').match(/../g)!.join('-');
 
 test.describe('设备', () => {
   test('测试打印到模拟打印机；拔线 10 秒内变离线，插回自动恢复', async ({ page }, info) => {
@@ -407,11 +428,159 @@ test.describe('设备', () => {
     await expect(page.getByTestId(`device-row-EQ-M-${run}`)).toContainText(dept);
   });
 
+  test('出单机配置表：下载模板、预览、导入、绑出品档口，再导不变', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '写数据的只在门店电脑尺寸执行一次');
+    await login(page);
+    const station = `配置${run}`;
+    const [first, second] = [`PRN-CFG-${run}`, `PRN-CFG-${run}B`];
+    const admin = await postJson<DiningAdmin>(page.request, '/api/admin/dining/stations', { name: station, sortOrder: 96, active: true });
+    const stationId = admin.stations.find((s) => s.name === station)!.id;
+    const file = configFile(`出单机-${run}.xlsx`, [
+      { station, code: first, name: `配置表一号 ${run}`, brand: '爱普生', model: 'TM-T83III', area: '后厨', mac: `${macBase}-00-01`, ip: '127.0.0.1', port: 9 },
+      { code: second, name: `配置表二号 ${run}`, area: '水吧', mac: `${macBase}-00-02`, ip: '127.0.0.2', port: 9, paper: 58 },
+    ]);
+    const dialog = page.getByRole('dialog', { name: '导入出单机配置表' });
+    try {
+      await page.goto('/admin/devices/import');
+      const card = page.getByTestId('printer-config-card');
+      const link = card.getByTestId('printer-config-template');
+      await expect(link).toHaveAttribute('href', '/api/devices/config-import/template');
+      const template = await page.request.get('/api/devices/config-import/template');
+      expect([template.status(), template.headers()['content-type']]).toEqual([200, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
+
+      // 拿模板原样导：示例行跳过，导入键灰着、写明为什么
+      await card.getByTestId('printer-config-open').click();
+      await expect(dialog.getByTestId('printer-config-why-not')).toHaveText('先选文件、预览');
+      await dialog.getByTestId('printer-config-file').setInputFiles({ name: '出单机配置表.xlsx', mimeType: file.mimeType, buffer: await template.body() });
+      await dialog.getByTestId('printer-config-preview').click();
+      await expect(dialog.getByTestId('printer-config-row')).toContainText('示例行，不导入');
+      await expect(dialog.getByTestId('printer-config-apply')).toBeDisabled();
+      await expect(dialog.getByTestId('printer-config-why-not')).toContainText('没有要改的');
+
+      // 写错一格：列出是哪一行，导入键灰着
+      await dialog.getByTestId('printer-config-file').setInputFiles(configFile('写错的.xlsx', [{ name: '写错的', mac: `${macBase}-00-09`, ip: '127.0.0.999' }]));
+      await dialog.getByTestId('printer-config-preview').click();
+      await expect(dialog.getByTestId('printer-config-issues')).toContainText('第 2 行');
+      await expect(dialog.getByTestId('printer-config-issues')).toContainText('当前 IP「127.0.0.999」不对');
+      await expect(dialog.getByTestId('printer-config-apply')).toBeDisabled();
+
+      await dialog.getByTestId('printer-config-file').setInputFiles(file);
+      await dialog.getByTestId('printer-config-preview').click();
+      await expect(dialog.getByTestId('printer-config-state')).toHaveText('可以导入');
+      await expect(dialog.getByTestId('printer-config-result')).toContainText('新登记 2');
+      await expect(dialog.getByTestId('printer-config-rows')).toContainText(`${station}：出单打印机 没有 → ${first}`);
+      await expect(dialog.getByTestId('printer-config-apply')).toHaveText('导入（新登记 2、更新 0）');
+      await dialog.getByTestId('printer-config-apply').click();
+      await expect(page.getByText('已导入出单机配置表')).toBeVisible();
+      await expect(dialog).toBeHidden();
+
+      // 登记表里搜得到；修改框里看得到 MAC
+      await expect(page).toHaveURL(/\/admin\/devices$/);
+      await page.getByTestId('device-search').fill(first);
+      await expect(page.getByTestId(`device-row-${first}`)).toContainText('127.0.0.1:9');
+      await page.getByTestId(`device-edit-${first}`).click();
+      const edit = page.getByRole('dialog', { name: `修改设备 ${first}` });
+      await expect(edit.getByTestId('device-mac')).toHaveValue(`${macBase}-00-01`);
+      await edit.getByTestId('device-name').fill(`配置表一号 ${run}（改）`);
+      await edit.getByTestId('device-save').click();
+      await expect(page.getByTestId(`device-row-${first}`)).toContainText('（改）');
+
+      // 餐饮设置里这个档口已经配上了
+      await page.goto('/admin/dining');
+      await expect(page.getByTestId(`dining-station-printer-${stationId}`)).toContainText(`配置表一号 ${run}`);
+
+      // 再导一次：空着的格子保持原值（刚改的名称还在），编号空着的按 MAC 认到，两台都不变
+      const again = configFile(`出单机-${run}.xlsx`, [
+        { station, code: first, ip: '127.0.0.1' },
+        { mac: `${macBase}-00-02`, ip: '127.0.0.2' },
+      ]);
+      await page.goto('/admin/devices/import');
+      await page.getByTestId('printer-config-open').click();
+      await dialog.getByTestId('printer-config-file').setInputFiles(again);
+      await dialog.getByTestId('printer-config-preview').click();
+      await expect(dialog.getByTestId('printer-config-state')).toHaveText('没有要改的');
+      await expect(dialog.getByTestId('printer-config-rows')).toContainText('按 MAC 认到的');
+      await expect(dialog.getByTestId('printer-config-apply')).toBeDisabled();
+    } finally {
+      // 解绑、停用：不影响后面点单、打印的用例
+      await page.request.put(`/api/admin/dining/stations/${stationId}`, { data: { name: station, sortOrder: 96, active: false, printerDeviceId: null } });
+      await disable(page.request, first);
+      await disable(page.request, second);
+    }
+  });
+
+  test('出单机配置表：GBK 的 CSV；没收到结果记成待确认，按原内容重提只写一次', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '写数据的只在门店电脑尺寸执行一次');
+    await login(page);
+    const code = `PRN-CSV-${run}`;
+    const csv = [configHead, configCells({ code, name: `断网那台 ${run}`, mac: `${macBase}-00-03`, ip: '127.0.0.3', port: 9 })].map((r) => r.join(',')).join('\r\n');
+    const isApply = (url: URL) => url.pathname === '/api/devices/config-import';
+    const isLookup = (url: URL) => url.pathname.startsWith('/api/erp/ops/');
+    try {
+      await page.goto('/admin/devices/import');
+      await page.getByTestId('printer-config-open').click();
+      const dialog = page.getByRole('dialog', { name: '导入出单机配置表' });
+      await dialog.getByTestId('printer-config-file').setInputFiles({ name: '出单机.csv', mimeType: 'text/csv', buffer: gbk(csv) });
+      await expect(dialog).toContainText('出单机.csv（GBK）');
+      await dialog.getByTestId('printer-config-preview').click();
+      await expect(dialog.getByTestId('printer-config-rows')).toContainText(`断网那台 ${run}`);
+      // 服务端写好了、回复丢了；查回也连不上：留在「结果待确认」，不能另起一笔
+      await page.route(isApply, async (route) => {
+        await route.fetch();
+        await route.abort('internetdisconnected');
+      });
+      await page.route(isLookup, (route) => route.abort('internetdisconnected'));
+      await dialog.getByTestId('printer-config-apply').click();
+      await expect(dialog.getByTestId('printer-config-uncertain')).toBeVisible();
+      await expect(dialog.getByTestId('printer-config-apply')).toBeDisabled();
+      await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
+      const pending = page.getByTestId('erp-pending');
+      await expect(pending).toContainText('出单机配置表导入结果待确认');
+      await expect(page.getByTestId('printer-config-open')).toBeDisabled();
+      await page.unroute(isApply);
+      await pending.getByTestId('erp-pending-resend').click();
+      await expect(pending).toHaveCount(0);
+      await expect(page.getByTestId('printer-config-open')).toBeEnabled();
+      const list = (await (await page.request.get('/api/devices')).json()) as { code: string; name: string; version: number }[];
+      expect(list.filter((d) => d.name === `断网那台 ${run}`).map((d) => [d.code, d.version])).toEqual([[code, 1]]);
+    } finally {
+      await page.unroute(isApply).catch(() => {});
+      await page.unroute(isLookup).catch(() => {});
+      await disable(page.request, code);
+    }
+  });
+
   test('设备页各尺寸不横向溢出', async ({ page }) => {
     await login(page);
     await page.goto('/crm/devices');
     await expect(page.getByTestId('devices-page')).toBeVisible();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    expect(overflow).toBeLessThanOrEqual(1);
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(await overflow()).toBeLessThanOrEqual(1);
+    // 出单机配置表的窗口：最长的真实内容（长名称、几个档口、提醒）在最窄的手机与最矮的电脑上都不撑破
+    await page.goto('/admin/devices/import');
+    await page.getByTestId('printer-config-open').click();
+    await page.getByTestId('printer-config-file').setInputFiles(
+      configFile('一份文件名特别特别长的出单机配置表（两家店一起填的第三版）.xlsx', [
+        { name: '后厨热菜档口靠墙那台爱普生网口出单机', brand: '爱普生', model: 'TM-T83III', mac: `${macBase}-00-05`, ip: '192.168.250.251', port: 9101, note: '示范用的长备注'.repeat(12) },
+        { name: '后厨凉菜档口靠门那台爱普生网口出单机', mac: `${macBase}-00-06`, ip: '192.168.250.251', port: 9102 },
+        { station: '没有这个名字特别长的出品档口、另一个也没有的', name: '写错的', mac: `${macBase}-00-07`, ip: '192.168.250.252' },
+      ]),
+    );
+    await page.getByTestId('printer-config-preview').click();
+    await expect(page.getByTestId('printer-config-row')).toHaveCount(3);
+    for (const [width, height] of [
+      [360, 800],
+      [1280, 720],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      const dialog = page.getByRole('dialog', { name: '导入出单机配置表' });
+      await expect(dialog.getByTestId('printer-config-apply')).toBeInViewport();
+      expect(await overflow()).toBeLessThanOrEqual(1);
+      expect(
+        await dialog.evaluate(
+          (el) => [el, ...el.querySelectorAll('*')].filter((x) => x.scrollWidth - x.clientWidth > 1 && getComputedStyle(x).overflowX !== 'visible' && !x.matches('.truncate, .sr-only')).length,
+        ),
+      ).toBe(0);
+    }
   });
 });

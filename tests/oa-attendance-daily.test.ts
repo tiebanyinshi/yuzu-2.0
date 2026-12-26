@@ -4,17 +4,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, vi } from 'vitest';
 import { test } from './steps';
-import type { AttendanceDay, AttendanceSetup, MyAttendance, NotificationPage } from '../src/shared/oa';
+import type { AttendanceDay, MyAttendance, NotificationPage } from '../src/shared/oa';
 import { shiftDate } from '../src/shared/labels';
 import { runAttendanceSettlement } from '../src/server/modules/oa/attendance-daily';
 import { lockStaffAttendance } from '../src/server/modules/oa/schedule-overlap';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code, hireStaff, addAttendance, publishSchedule, postSchedule } from './helpers';
 
 const D = '2030-04-15';
 const time = (date: string, hhmm: string) => new Date(`${date}T${hhmm}:00+08:00`);
 const at = (date: string, hhmm: string) => vi.setSystemTime(time(date, hhmm));
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string };
@@ -22,33 +21,12 @@ const emp: Record<string, Emp> = {};
 const shifts: Record<string, number> = {};
 let groupId: number;
 
-const hire = async (username: string, position = 'front.staff'): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
-const create = async (path: string, body: object) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', `/api/oa/attendance/${path}`, { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body as AttendanceSetup;
-};
+const hire = (username: string, position = 'front.staff') => hireStaff(ctx, username, position);
+const create = (path: string, body: object) => addAttendance(ctx, path, body);
 const schedule = async (who: Emp, date: string, name: string) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule', {
-    clientKey: randomUUID(),
-    storeId: DEFAULT_STORE_ID,
-    groupId,
-    cells: [{ staffId: who.id, date, shiftIds: [shifts[name]!], consecutive: false, expected: { shiftIds: [], consecutive: false } }],
-  });
+  const r = await postSchedule(ctx, groupId, [{ staffId: who.id, date, shiftIds: [shifts[name]!], consecutive: false, expected: { shiftIds: [], consecutive: false } }]);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
-  const pub = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule/publish', {
-    clientKey: randomUUID(),
-    storeId: DEFAULT_STORE_ID,
-    groupId,
-    from: date,
-    to: date,
-  });
-  expect(pub.status, JSON.stringify(pub.body)).toBe(200);
+  await publishSchedule(ctx, groupId, date);
 };
 const punch = async (who: Emp, date: string, hhmm: string) => {
   at(date, hhmm);
@@ -168,23 +146,11 @@ test('OA-08 考勤结算与异常', async ({ step }) => {
     expect(await run(D2, '20:30')).toBe(1);
     expect(await rowOf(emp.absent!, D2)).toMatchObject({ status: 'absent' });
     at(D2, '20:30');
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule', {
-      clientKey: randomUUID(),
-      storeId: DEFAULT_STORE_ID,
-      groupId,
-      cells: [{ staffId: emp.absent!.id, date: D2, shiftIds: [], consecutive: false, expected: { shiftIds: [shifts['白班']!], consecutive: false } }],
-    });
+    const r = await postSchedule(ctx, groupId, [{ staffId: emp.absent!.id, date: D2, shiftIds: [], consecutive: false, expected: { shiftIds: [shifts['白班']!], consecutive: false } }]);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     // 草稿未发布前原旷工结果仍在；发布删除后结果撤掉且重算不再出来
     expect(await rowOf(emp.absent!, D2)).toMatchObject({ status: 'absent' });
-    const pub = await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/schedule/publish', {
-      clientKey: randomUUID(),
-      storeId: DEFAULT_STORE_ID,
-      groupId,
-      from: D2,
-      to: D2,
-    });
-    expect(pub.status, JSON.stringify(pub.body)).toBe(200);
+    await publishSchedule(ctx, groupId, D2);
     expect(await rowOf(emp.absent!, D2)).toBeUndefined();
     await api(ctx.app, ctx.owner, 'POST', '/api/oa/attendance/daily/settle', { date: D2, storeId: DEFAULT_STORE_ID });
     expect(await rowOf(emp.absent!, D2)).toBeUndefined();

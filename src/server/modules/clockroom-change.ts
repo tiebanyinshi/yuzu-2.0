@@ -20,15 +20,16 @@ import type { FrontdeskRules } from '@shared/frontdesk';
 import type { Tx } from '../db';
 import type { Actor, Deps, OpContext } from '../lib/context';
 import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { NO_REASON, optionalReason, parse, positiveCents } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent, saveKey } from './frontdesk';
 import { assertSessionRoom, clockroomBoard, loadClockroomRules, lockQueue, logEvent, offStatus, signOutIfDone, statusMap, writeStatus, type SessionLine } from './clockroom';
 import { locateSessionEnd, locateSignOut } from './locations';
 import { assertItemsFitRoom, assertItemsFitSpace, takeHeldRoom } from './room-waits';
-import { writeAudit } from '../lib/audit';
 import { endPauseLocked } from './clockroom-pause';
 import { assertNoBookingClash, remainingMinutes } from './room-center-conflicts';
+import { openRefusalFor } from './room-center-cards';
 import { bumpRoomVersion, logRoomEvent } from './room-center-core';
 import { carryFeeRunTx, loadRoomCenterRules } from './room-center-fees';
 import { endIdleFeeRunsTx } from './room-fee-runs-core';
@@ -118,6 +119,61 @@ export const ChangeItemInput = z.object({
   awaitTech: z.boolean().optional(),
 });
 
+/**
+ * 换项目同时换房（两间房已锁、已核对能换）：客人留在原房的别的钟单、登记单、房费计时跟过去，原房没人了转待清，两间房各记一条。
+ * withSession：正在换项目的这张钟单也跟过去；withRegistration：登记单跟过去（转候排的已经另建在目标房间）
+ */
+async function moveGuestAlong(
+  tx: Tx,
+  { from, to }: Record<'from' | 'to', ReturnType<typeof roomOf>>,
+  a: {
+    visitId: number;
+    sessionId: number;
+    sessionNo: string;
+    itemName: string;
+    reason: string;
+    moveReason: string | undefined;
+    actorId: number;
+    at: Date;
+    withSession: boolean;
+    withRegistration: boolean;
+  },
+) {
+  const { at, actorId } = a;
+  const [fromId, toId] = [Number(from.room.space.id), Number(to.room.space.id)];
+  const guest = from.room.guests.find((g) => Number(g.visit.id) === a.visitId)!;
+  const leftGuests = from.room.guests.filter((g) => g !== guest);
+  const otherSessions = guest.sessions.filter((s) => Number(s.id) !== a.sessionId && Number(s.spaceId) === fromId && s.status !== 'done');
+  if (a.withSession) await tx`UPDATE technician_sessions SET space_id = ${toId}, space_version = space_version + 1 WHERE id = ${a.sessionId}`;
+  if (otherSessions.length > 0) {
+    await tx`UPDATE technician_sessions SET space_id = ${toId}, space_version = space_version + 1 WHERE id IN ${tx(otherSessions.map((s) => Number(s.id)))}`;
+  }
+  await endIdleFeeRunsTx(tx, [toId], at, actorId);
+  if (a.withRegistration && guest.registration) await tx`UPDATE room_registrations SET space_id = ${toId} WHERE id = ${Number(guest.registration.id)} AND status = 'open'`;
+  if (!leftGuests.length) {
+    await carryFeeRunTx(tx, {
+      fromSpaceId: fromId,
+      to: { spaceId: toId, room: to.room.space.code, label: to.label, categoryId: to.room.space.roomCategoryId === null ? null : Number(to.room.space.roomCategoryId) },
+      at,
+      staffId: actorId,
+    });
+    if (movedOutDirty(from.room)) {
+      await tx`UPDATE space_room_states SET dirty_at = ${at}, dirty_note = ${`换项目换房到 ${to.label}`.slice(0, 100)} WHERE space_id = ${fromId}`;
+    }
+  }
+  await bumpRoomVersion(tx, [fromId, toId], actorId, at);
+  const detail = {
+    from: from.label,
+    to: to.label,
+    tags: [guest.visit.tagCode],
+    sessions: [a.sessionNo, ...otherSessions.map((s) => s.sessionNo)],
+    note: a.moveReason?.trim() || `换项目为「${a.itemName}」，原房不支持该房型`,
+    reason: a.reason,
+  };
+  await logRoomEvent(tx, { spaceId: fromId, kind: 'move_out', detail, staffId: actorId, at });
+  await logRoomEvent(tx, { spaceId: toId, kind: 'move_in', detail, staffId: actorId, at });
+}
+
 export async function changeSessionItem(deps: Deps, sessionId: number, raw: unknown, ctx: OpContext, expectedSpaceId?: number) {
   const parsed = parse(ChangeItemInput, raw);
   const input = { ...parsed, reason: parsed.reason || NO_REASON };
@@ -128,6 +184,8 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
   const peekFromSpaceId = peek.spaceId === null ? null : Number(peek.spaceId);
   const wantMove = input.toSpaceId !== undefined && peekFromSpaceId !== null && input.toSpaceId !== peekFromSpaceId;
   const { PostInput, postChargesTx } = await loadBills();
+  // 康美部（FT-13）换去的房间被拦时的说法要房号；项目是他自己选的，做不了的说法照原样（openRefusalFor）
+  const dest = { label: '换去的房间' };
   await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
     const at = ctx.at ?? new Date();
     const today = await businessDate(tx, deps, at);
@@ -180,15 +238,10 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
       throw conflict('SESSION_SPACE_STALE', `钟单 ${old!.sessionNo} 的房间刚被改过，请刷新后再换`);
     }
     const targetSpaceId = wantMove ? input.toSpaceId! : oldSpaceId;
-    const moveCtx = roomMove
-      ? (() => {
-          const from = roomOf(roomMove, peekFromSpaceId!);
-          const to = roomOf(roomMove, input.toSpaceId!);
-          return { from, to };
-        })()
-      : null;
+    const moveCtx = roomMove ? { from: roomOf(roomMove, peekFromSpaceId!), to: roomOf(roomMove, input.toSpaceId!) } : null;
     if (moveCtx) {
       const { from, to } = moveCtx;
+      dest.label = to.label;
       const roomRules = await loadRoomCenterRules(tx);
       assertMovable(from, to, roomRules, true);
       const guest = from.room.guests.find((g) => Number(g.visit.id) === Number(peek.visitId));
@@ -229,12 +282,13 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
     const total = lines.reduce((n, l) => n + l.amount, 0);
     await tx`UPDATE bills SET amount_cents = amount_cents - ${total}, line_count = line_count - ${lines.length} WHERE id = ${visit.billId}`;
 
-    if (wantAwaitTech) {
-      // 转候排：原钟单收尾、原技师回排位，登记单改成待派新项目（不终止操作，钟房后续补排）
+    /** 原钟单收尾，原技师回到派这一钟之前的排位（不算被退钟）；to 是换给谁 */
+    const closeOld = async (why: string, to: string, pauseNote: string) => {
       const serving = old!.status === 'serving';
-      if (serving) await endPauseLocked(tx, Number(old!.id), ctx.actor, at, '换项目转候排时结束');
+      // 包房终端暂停计时（迁移 990）：还在暂停的，这一次暂停一并结束
+      if (serving) await endPauseLocked(tx, Number(old!.id), ctx.actor, at, pauseNote);
       await tx`
-        UPDATE technician_sessions SET status = ${serving ? 'rejected' : 'cancelled'}, ended_at = ${at}, ended_by = ${ctx.actor.id}, void_reason = ${`换项目（候排）：${input.reason}`}
+        UPDATE technician_sessions SET status = ${serving ? 'rejected' : 'cancelled'}, ended_at = ${at}, ended_by = ${ctx.actor.id}, void_reason = ${`${why}：${input.reason}`}
         WHERE id = ${old!.id}`;
       const st = (await statusMap(tx, today)).get(oldTech) ?? offStatus;
       if (st.state !== 'off' && old!.queueKeyBefore) await writeStatus(tx, oldTech, today, { ...st, queueKey: new Date(old!.queueKeyBefore) }, ctx.actor.id, at);
@@ -242,14 +296,21 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
         technicianId: oldTech,
         sessionId: old!.id,
         kind: 'change',
-        detail: { item: items.toName, to: '候排', reason: input.reason },
+        detail: { item: items.toName, to, reason: input.reason },
         staffId: ctx.actor.id,
         businessDate: today,
         at,
       });
+      // 技师 12.02：原技师整班下班时记了「下钟后下牌」的，手上的钟都结束了就下牌（下钟即离店）
       const gone = await signOutIfDone(tx, oldTech, today, ctx.actor, at);
       if (serving) await locateSessionEnd(tx, [{ id: old!.id, technicianId: oldTech, spaceId: old!.spaceId, signedOut: gone }], { at, staffId: ctx.actor.id });
       else if (gone) await locateSignOut(tx, oldTech, { at, staffId: ctx.actor.id });
+    };
+    const moved = { visitId: Number(peek.visitId), sessionId, sessionNo: old!.sessionNo, itemName: items.toName, reason: input.reason, moveReason: input.moveReason, actorId: ctx.actor.id, at };
+
+    if (wantAwaitTech) {
+      // 转候排：原钟单收尾、原技师回排位，登记单改成待派新项目（不终止操作，钟房后续补排）
+      await closeOld('换项目（候排）', '候排', '换项目转候排时结束');
       const [reg] = await tx<
         {
           id: number;
@@ -291,34 +352,8 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
       await tx`
         INSERT INTO technician_session_changes (session_id, new_session_id, kind, from_item_id, to_item_id, reason, created_by, created_at)
         VALUES (${old!.id}, NULL, 'item', ${old!.itemId}, ${input.itemId}, ${input.reason}, ${ctx.actor.id}, ${at})`;
-      if (moveCtx) {
-        const { from, to } = moveCtx;
-        const guest = from.room.guests.find((g) => Number(g.visit.id) === Number(peek.visitId))!;
-        const leftGuests = from.room.guests.filter((g) => g !== guest);
-        const otherSessions = guest.sessions.filter((s) => Number(s.id) !== sessionId && Number(s.spaceId) === peekFromSpaceId! && s.status !== 'done');
-        if (otherSessions.length > 0) {
-          await tx`UPDATE technician_sessions SET space_id = ${input.toSpaceId!}, space_version = space_version + 1 WHERE id IN ${tx(otherSessions.map((s) => Number(s.id)))}`;
-        }
-        await endIdleFeeRunsTx(tx, [input.toSpaceId!], at, ctx.actor.id);
-        if (!leftGuests.length) {
-          await carryFeeRunTx(tx, {
-            fromSpaceId: peekFromSpaceId!,
-            to: { spaceId: input.toSpaceId!, room: to.room.space.code, label: to.label, categoryId: to.room.space.roomCategoryId === null ? null : Number(to.room.space.roomCategoryId) },
-            at,
-            staffId: ctx.actor.id,
-          });
-          if (movedOutDirty(from.room)) {
-            await tx`UPDATE space_room_states SET dirty_at = ${at}, dirty_note = ${`换项目换房到 ${to.label}`.slice(0, 100)} WHERE space_id = ${peekFromSpaceId!}`;
-          }
-        }
-        await bumpRoomVersion(tx, [peekFromSpaceId!, input.toSpaceId!], ctx.actor.id, at);
-        const moveNote = input.moveReason?.trim() || `换项目为「${items.toName}」，原房不支持该房型`;
-        const detail = { from: from.label, to: to.label, tags: [guest.visit.tagCode], sessions: [old!.sessionNo, ...otherSessions.map((s) => s.sessionNo)], note: moveNote, reason: input.reason };
-        await logRoomEvent(tx, { spaceId: peekFromSpaceId!, kind: 'move_out', detail, staffId: ctx.actor.id, at });
-        await logRoomEvent(tx, { spaceId: input.toSpaceId!, kind: 'move_in', detail, staffId: ctx.actor.id, at });
-      }
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      if (moveCtx) await moveGuestAlong(tx, moveCtx, { ...moved, withSession: false, withRegistration: false });
+      await auditOp(tx, ctx, {
         action: 'clock_change',
         targetType: 'visit',
         targetId: visit.id,
@@ -332,7 +367,6 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
           posted: 0,
           reason: input.reason,
         },
-        ip: ctx.ip,
         businessDate: today,
       });
       // 转候排不挂新项目（与开房候排 registerAwaiting 一样，补排技师时再挂账派钟），所以不经 postChargesTx；
@@ -346,28 +380,7 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
              (SELECT tech_no || ' 号 ' || name FROM technicians WHERE id = ${newTech}) AS to_label`;
     if (!techs?.toLabel) throw notFound('换给的技师不存在，请刷新');
     if (!sameTech) {
-      // 换工种：原钟单收尾，原技师回到派这一钟之前的排位（不算被退钟）
-      const serving = old!.status === 'serving';
-      // 包房终端暂停计时（迁移 990）：还在暂停的，这一次暂停一并结束
-      if (serving) await endPauseLocked(tx, Number(old!.id), ctx.actor, at, '换工种时结束');
-      await tx`
-        UPDATE technician_sessions SET status = ${serving ? 'rejected' : 'cancelled'}, ended_at = ${at}, ended_by = ${ctx.actor.id}, void_reason = ${`换工种：${input.reason}`}
-        WHERE id = ${old!.id}`;
-      const st = (await statusMap(tx, today)).get(oldTech) ?? offStatus;
-      if (st.state !== 'off' && old!.queueKeyBefore) await writeStatus(tx, oldTech, today, { ...st, queueKey: new Date(old!.queueKeyBefore) }, ctx.actor.id, at);
-      await logEvent(tx, {
-        technicianId: oldTech,
-        sessionId: old!.id,
-        kind: 'change',
-        detail: { item: items.toName, to: techs.toLabel, reason: input.reason },
-        staffId: ctx.actor.id,
-        businessDate: today,
-        at,
-      });
-      // 技师 12.02：原技师整班下班时记了「下钟后下牌」的，手上的钟都结束了就下牌（下钟即离店）
-      const gone = await signOutIfDone(tx, oldTech, today, ctx.actor, at);
-      if (serving) await locateSessionEnd(tx, [{ id: old!.id, technicianId: oldTech, spaceId: old!.spaceId, signedOut: gone }], { at, staffId: ctx.actor.id });
-      else if (gone) await locateSignOut(tx, oldTech, { at, staffId: ctx.actor.id });
+      await closeOld('换工种', techs.toLabel, '换工种时结束');
     }
 
     const post = parse(PostInput, {
@@ -393,45 +406,8 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
             },
           },
     });
-    if (moveCtx) {
-      const { from, to } = moveCtx;
-      const guest = from.room.guests.find((g) => Number(g.visit.id) === Number(peek.visitId))!;
-      const leftGuests = from.room.guests.filter((g) => g !== guest);
-      const otherSessions = guest.sessions.filter((s) => Number(s.id) !== sessionId && Number(s.spaceId) === peekFromSpaceId! && s.status !== 'done');
-      if (sameTech) {
-        await tx`UPDATE technician_sessions SET space_id = ${input.toSpaceId!}, space_version = space_version + 1 WHERE id = ${old!.id}`;
-      }
-      if (otherSessions.length > 0) {
-        await tx`UPDATE technician_sessions SET space_id = ${input.toSpaceId!}, space_version = space_version + 1 WHERE id IN ${tx(otherSessions.map((s) => Number(s.id)))}`;
-      }
-      await endIdleFeeRunsTx(tx, [input.toSpaceId!], at, ctx.actor.id);
-      if (guest.registration) {
-        await tx`UPDATE room_registrations SET space_id = ${input.toSpaceId!} WHERE id = ${Number(guest.registration.id)} AND status = 'open'`;
-      }
-      if (!leftGuests.length) {
-        await carryFeeRunTx(tx, {
-          fromSpaceId: peekFromSpaceId!,
-          to: { spaceId: input.toSpaceId!, room: to.room.space.code, label: to.label, categoryId: to.room.space.roomCategoryId === null ? null : Number(to.room.space.roomCategoryId) },
-          at,
-          staffId: ctx.actor.id,
-        });
-        if (movedOutDirty(from.room)) {
-          await tx`UPDATE space_room_states SET dirty_at = ${at}, dirty_note = ${`换项目换房到 ${to.label}`.slice(0, 100)} WHERE space_id = ${peekFromSpaceId!}`;
-        }
-      }
-      await bumpRoomVersion(tx, [peekFromSpaceId!, input.toSpaceId!], ctx.actor.id, at);
-      const moveNote = input.moveReason?.trim() || `换项目为「${items.toName}」，原房不支持该房型`;
-      const detail = {
-        from: from.label,
-        to: to.label,
-        tags: [guest.visit.tagCode],
-        sessions: [old!.sessionNo, ...otherSessions.map((s) => s.sessionNo)],
-        note: moveNote,
-        reason: input.reason,
-      };
-      await logRoomEvent(tx, { spaceId: peekFromSpaceId!, kind: 'move_out', detail, staffId: ctx.actor.id, at });
-      await logRoomEvent(tx, { spaceId: input.toSpaceId!, kind: 'move_in', detail, staffId: ctx.actor.id, at });
-    }
+    // 原技师接着做的钟单跟着换房；换了技师的，新钟单派的时候已经在目标房间
+    if (moveCtx) await moveGuestAlong(tx, moveCtx, { ...moved, withSession: sameTech, withRegistration: true });
     const [line] = await tx<{ sessionId: number }[]>`SELECT session_id FROM bill_lines WHERE id = ${posted.lines[0]!.lineId}`;
     const newSessionId = sameTech ? null : Number(line!.sessionId);
     await tx`
@@ -448,8 +424,7 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
         at,
       });
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'clock_change',
       targetType: 'visit',
       targetId: visit.id,
@@ -463,10 +438,11 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
         posted: posted.total,
         reason: input.reason,
       },
-      ip: ctx.ip,
       businessDate: today,
     });
     return visit.id;
+  }).catch((e: unknown) => {
+    throw openRefusalFor(ctx.actor, dest.label)(e);
   });
   return clockroomBoard(deps.sql, deps);
 }

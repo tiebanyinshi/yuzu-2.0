@@ -7,9 +7,9 @@ import type { BoardTechnician } from '../src/shared/clockroom';
 import type { RoomCard, RoomGuestLookup } from '../src/shared/room-center';
 import { autoDirtyDue, normalizeRoomCenterRules, roomDepartmentOf } from '../src/shared/room-center-rules';
 import type { TechnicianRules } from '../src/shared/technicians';
-import type { ServiceItem } from '../src/shared/types';
 import { blankRow, planArrange, roomPicks, techByText, techHits, type ArrangeEnv, type ArrangeRow } from '../src/client/features/frontline/roomArrangeModel';
 import { bookingClash, notIdleText } from '../src/client/features/frontline/roomDeskCrm';
+import { arrangeItem, arrangeRoom, idleTech } from './arrange-fixtures';
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-12-08T06:00:00Z');
@@ -74,51 +74,10 @@ test('需求 6、9 页面上的先拦', async ({ step }) => {
 });
 
 test('需求 12「项目安排」逐行核对与轮钟', async ({ step }) => {
-  const item = {
-    id: 1,
-    name: '足疗',
-    category: '足疗',
-    active: true,
-    technicianRequired: true,
-    gender: null,
-    catalogCategory: null,
-    durationMinutes: 90,
-    prices: [{ tier: 'standard', price: 19800 }],
-    roomCategoryIds: [],
-    roomSpaceIds: [],
-  } as unknown as ServiceItem;
+  const item = arrangeItem(1, '足疗');
   const room = (code: string, capacity: number | null, p: Partial<RoomCard> = {}) =>
-    ({
-      key: `s-${code}`,
-      spaceId: Number(code.slice(1)),
-      code,
-      name: null,
-      kind: 'service',
-      businessType: 'SPA',
-      categoryKey: 't:SPA',
-      department: 'kangmei',
-      status: 'free',
-      capacity,
-      guests: [],
-      booking: null,
-      ...p,
-    }) as unknown as RoomCard;
-  const tech = (id: number, position: number, p: Partial<BoardTechnician> = {}) =>
-    ({
-      id,
-      techNo: String(id).padStart(2, '0'),
-      name: `技师${id}`,
-      active: true,
-      listed: true,
-      suspendedAt: null,
-      state: 'on',
-      busy: null,
-      position,
-      grade: 'professional',
-      skills: [],
-      skillItems: [],
-      ...p,
-    }) as unknown as BoardTechnician;
+    ({ ...arrangeRoom(code, capacity, { businessType: 'SPA', categoryKey: 't:SPA' }), name: null, ...p }) as unknown as RoomCard;
+  const tech = (id: number, position: number, p: Partial<BoardTechnician> = {}) => idleTech(id, { position, ...p });
   const guest = (n: number) => ({ visitId: n, tagCode: `F00${n}`, zone: 'female', guest: `女宾散客${n}`, registeredIn: null }) as unknown as RoomGuestLookup;
   const env = (p: Partial<ArrangeEnv> = {}): ArrangeEnv => ({
     items: [item],

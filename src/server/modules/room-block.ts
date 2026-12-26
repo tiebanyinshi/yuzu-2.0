@@ -9,10 +9,10 @@
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import { MAX_BLOCK_REASON, MAX_ROOM_NOTE, ROOM_STATUS_LABELS, type RoomBlock } from '@shared/room-center';
-import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
+import type { Deps, OpContext } from '../lib/context';
 import { conflict } from '../lib/errors';
 import { parse } from '../lib/validate';
-import type { StateRow } from './room-center-core';
+import type { RoomRouteKit, StateRow } from './room-center-core';
 import { changeState, spaceBusy } from './room-center-ops';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -69,17 +69,7 @@ export function blockEventText(kind: 'block' | 'unblock', d: Record<string, unkn
 }
 
 /** 路由：与维修、恢复同一个权限（housekeep：客房打扫、维修，或房间调度） */
-export function registerBlockRoutes(
-  app: FastifyInstance,
-  deps: Deps,
-  h: { housekeep: preHandlerAsyncHookHandler; board: (req: { actor: Actor }) => Promise<unknown>; space: (req: { params: unknown }) => Promise<number> },
-) {
-  app.post('/api/room-center/rooms/:id/block', { preHandler: h.housekeep }, async (req) => {
-    await setBlock(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
-  app.post('/api/room-center/rooms/:id/unblock', { preHandler: h.housekeep }, async (req) => {
-    await unblockRoom(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+export function registerBlockRoutes(app: FastifyInstance, h: RoomRouteKit & { housekeep: preHandlerAsyncHookHandler }) {
+  app.post('/api/room-center/rooms/:id/block', { preHandler: h.housekeep }, h.onRoom(setBlock));
+  app.post('/api/room-center/rooms/:id/unblock', { preHandler: h.housekeep }, h.onRoom(unblockRoom));
 }

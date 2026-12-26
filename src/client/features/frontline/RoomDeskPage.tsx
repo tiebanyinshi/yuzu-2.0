@@ -19,7 +19,7 @@
  * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。旧版房态的目录（room-center/、rooms/）8.3.23 删了。
  * 8.3.42（QM13）：没有房间的钟列在房间卡片上方，选房间、上钟、下钟，输 wf 也行（roomDeskLoose.tsx，docs/FRONTLINE_ROOMS.md 第 2.11 节）。
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { Search } from 'lucide-react';
@@ -46,8 +46,10 @@ import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { clockroomKey, foundPosted, lookupRoomCard, useRefreshRoomCenter, useRoomAction, useRoomCenter } from './roomQueries';
 import { TodayBookings } from './TodayBookings';
-import { AskPanel, useAsk } from './deskKit';
+import { AskPanel, typeIntoInput, useAsk } from './deskKit';
 import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
+import { useAskHold } from './deskDigitPick';
+import { swipePaused } from './deskTagText';
 import { canSeeRooms } from './FrontlineNav';
 import { FRONTLINE_PATHS, LEISURE_ROOMS_PATH } from './frontlinePaths';
 import { LeisureSwitch } from './LeisureSwitch';
@@ -127,7 +129,6 @@ import {
   roomName,
   splitTokens,
   stateHintOf,
-  swipePaused,
   tagAskOf,
   tagLike,
   tagOptionsOf,
@@ -301,7 +302,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const qc = useQueryClient();
   const { forBooking, setForBooking } = useRoomBookingParam({
     bookingSig: params.get('booking'),
-    boardReady: !!board,
+    boardReady: !!board && !catalog.isPending && (!clockOn || !clock.isPending), // 价目、钟房都到了（或取不到）再套用技师预约，不然项目与技师带不进来
     onHotelBooking: (bk) => (f.goHotel(), no(`预约 ${bk.bookingNo} 到店`, '选中一间空闲的客房回车入住（同房型的空房已标出）')),
     onTechBooking: (bk, guest) =>
       openTechBookingInDesk({ bk, guest, rooms, sel, canHost: canHostByHand, setSelKey, no, apply: (b, g, rk) => arrange.applyBooking(b, newOrder(g, rk)), refetchClock: () => void clock.refetch() }),
@@ -903,9 +904,9 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   // 几位客人先问是哪一位的：滴谁的牌就选谁。别的问句（项目、房号、原因、金额……）不读，只提示一句
   const [reader, setReader] = useState<(CardMessage & { at: number }) | null>(null);
   const onReader = (m: CardMessage) => setReader({ ...m, at: Date.now() });
-  /** 就地问一句有选项时敲的单个数字先等一下（createDigitHold）；问一句的输入框里先压着的那个数字 */
+  /** 就地问一句有选项时敲的单个数字先等一下（createDigitHold）；askHold 是问一句的输入框里的那一段 */
   const digitHold = useRef(createDigitHold()).current;
-  const askHeld = useRef<string | null>(null);
+  const askHold = useAskHold(kit, digitHold);
   const swipeTag = async (hit: DeskCardHit): Promise<boolean> => {
     const bad = (text: string) => {
       onReader({ tone: 'error', text });
@@ -964,8 +965,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     check: roomCardProblem,
     snapshot: () => ({ text, askText: kit.text }),
     restore: (x) => {
-      digitHold.cancel();
-      askHeld.current = null;
+      askHold.forget();
       setText(x.text);
       // 放回原来的字（不经 onInput：单个数字放回去不能当成选了那一项）；放回的是自动排房先填好的房号时照样全选着
       if (kit.ask && kit.text !== x.askText && (kit.ask.confirmDigit || !/^[1-9]$/.test(x.askText))) kit.restore(x.askText);
@@ -974,36 +974,6 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     onMessage: onReader,
     accept: (t) => kit.ask?.title !== RANGE_ASK && defaultSwipeTarget(t),
   });
-  /** 问一句的输入框：有选项时敲了单个数字先等一下（卡号以 1–9 开头时不能把选项按下去）；接着又敲了字就连起来当一串 */
-  const onAskInput = (v: string) => {
-    const held = askHeld.current;
-    askHeld.current = null;
-    digitHold.cancel();
-    const value = held !== null && v !== '' ? held + v : v;
-    const a = kit.ask;
-    if (!a?.confirmDigit && a?.options?.length && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
-      askHeld.current = value;
-      return digitHold.defer(() => {
-        askHeld.current = null;
-        kit.onInput(value);
-      });
-    }
-    kit.onInput(value);
-  };
-  const onAskKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (askHeld.current !== null && e.key === 'Enter') {
-      // 人敲了数字马上回车：就是选这一项
-      e.preventDefault();
-      e.stopPropagation();
-      return digitHold.flush();
-    }
-    if (askHeld.current !== null && e.key === 'Escape') {
-      askHeld.current = null;
-      digitHold.cancel();
-    }
-    kit.onInputKey(e);
-  };
-
   // 全页按键（照 demo）：直接敲字进输入框；Enter 确认 / 往下走；Esc 一层层退；方向键选房；Tab 换房型；F 键做动作。
   // 每次渲染换上新的（读的是这一次的选中、输入）；用 useLayoutEffect 和页面同步换：刚选中一间马上回车，不能还按选中之前的那一份走
   useLayoutEffect(() => {
@@ -1078,14 +1048,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) && !text) {
         e.preventDefault();
         move(e.key);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 40));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
+      } else typeIntoInput(e, inputRef, setText, 40);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -1457,10 +1420,10 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
               autoFocus={autoFocusOn()}
               value={kit.ask ? kit.text : text}
               onChange={(e) => {
-                if (kit.ask) return onAskInput(e.target.value);
+                if (kit.ask) return askHold.onInput(e.target.value);
                 setText(e.target.value.slice(0, 40));
               }}
-              onKeyDown={onAskKey}
+              onKeyDown={askHold.onInputKey}
               placeholder={placeholder}
               aria-label={kit.ask ? kit.ask.title : '手牌号、房号、技师工号或项目'}
               autoComplete="off"

@@ -59,9 +59,9 @@ export const DEDUCTION_RULE_LABELS: Record<DeductionRule, { title: string; descr
 };
 
 /** 余额流水的类型；v0.7.26 起还有储值退回、合并转出、合并转入 */
-export type EntryType = 'recharge' | 'consume' | 'reversal' | 'expire' | 'opening' | 'opening_void' | 'refund' | 'merge_out' | 'merge_in';
+export type EntryType = 'recharge' | 'consume' | 'reversal' | 'expire' | 'opening' | 'opening_void' | 'refund' | 'refund_settle' | 'merge_out' | 'merge_in';
 
-export const ENTRY_TYPES = ['recharge', 'consume', 'reversal', 'expire', 'opening', 'opening_void', 'refund', 'merge_out', 'merge_in'] as const satisfies readonly EntryType[];
+export const ENTRY_TYPES = ['recharge', 'consume', 'reversal', 'expire', 'opening', 'opening_void', 'refund', 'refund_settle', 'merge_out', 'merge_in'] as const satisfies readonly EntryType[];
 
 export const ENTRY_TYPE_LABELS: Record<EntryType, string> = {
   recharge: '充值',
@@ -71,6 +71,7 @@ export const ENTRY_TYPE_LABELS: Record<EntryType, string> = {
   opening: '期初导入',
   opening_void: '期初作废',
   refund: '储值退回',
+  refund_settle: '退款结清转收入',
   merge_out: '合并转出',
   merge_in: '合并转入',
 };

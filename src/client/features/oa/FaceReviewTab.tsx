@@ -14,17 +14,17 @@ import { Check, CheckCheck, Undo2, X } from 'lucide-react';
 import { FACE_BATCH_MAX, FACE_PHOTO_LABELS, faceReviewFlag, type FaceEnrollment, type FaceEnrollmentPage, type FaceReviewBatchSaved, type FaceReviewSaved, type FaceServiceStatus } from '@shared/oa';
 import { FACE_THRESHOLD_MAX, FACE_THRESHOLD_MIN, type FaceRules } from '@shared/oa-face';
 import { api, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpRecorded } from '../../lib/erpPending';
+import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useReasons, useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, Segmented, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, OnOff, Segmented, Skeleton } from '../../components/ui';
 
 type Tab = 'pending' | 'approved';
 type Decision = 'approve' | 'reject' | 'revoke';
@@ -385,14 +385,9 @@ function BatchApproveDialog({
       title={`通过 ${list.length} 份人脸录入？`}
       description={ask?.all ? '「一键全部通过」只处理页面上已经加载出来的待审核录入。' : undefined}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={list.length === 0} loading={busy} onClick={() => onConfirm(list)} data-testid="face-batch-confirm">
-            通过 {list.length} 份
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} disabled={list.length === 0} loading={busy} onClick={() => onConfirm(list)} data-testid="face-batch-confirm">
+          通过 {list.length} 份
+        </DialogActions>
       }
     >
       <p className="text-[14px] leading-6 text-ink-2">{list.length ? names(list) : '没有可直接通过的；要通过下面这几份，先勾选「看过照片」。'}</p>
@@ -472,15 +467,7 @@ function FaceRulesForm({ rules }: { rules: FaceRules }) {
       <p className="text-[13px] font-semibold text-ink">刷脸规则</p>
       <p className="mt-1 text-[12px] text-ink-3">先「试运行」两周：对不上、没看清脸的照常打卡，打卡记录里标出来；用真实打卡看准门槛以后再改成「拦」。门槛越高越严（会多拦本人），SFace 推荐 0.363。</p>
       <div className="mt-3 flex flex-wrap items-end gap-3">
-        <Segmented<'trial' | 'enforce'>
-          value={enforce ? 'enforce' : 'trial'}
-          onChange={(v) => setEnforce(v === 'enforce')}
-          ariaLabel="刷脸规则"
-          options={[
-            { value: 'trial', label: '试运行（只记录）' },
-            { value: 'enforce', label: '对不上就拦' },
-          ]}
-        />
+        <OnOff value={enforce} onChange={setEnforce} on="对不上就拦" off="试运行（只记录）" offFirst ariaLabel="刷脸规则" />
         <Field label="比对门槛" htmlFor="face-threshold-input">
           <Input id="face-threshold-input" value={threshold} onChange={(e) => setThreshold(e.target.value)} inputMode="decimal" fullWidth={false} className="w-24" data-testid="face-threshold" />
         </Field>
@@ -503,11 +490,28 @@ function useDecide() {
   const session = useSession();
   const pending = useErpRecorded(REVIEW_TYPES);
   const [busy, setBusy] = useState(false);
+  /** 发一次审核：成了、或没收到结果（记在本机，到页面上方核对）都返回 true，外面收起这一份；被拒绝返回 false */
+  const submit = async (run: () => Promise<void>): Promise<boolean> => {
+    setBusy(true);
+    try {
+      await run();
+      return true;
+    } catch (e) {
+      if (e instanceof UncertainError) {
+        toast({ tone: 'info', title: '审核结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
+        return true;
+      }
+      toast({ tone: 'error', title: errorMessage(e) });
+      return false;
+    } finally {
+      setBusy(false);
+      void qc.invalidateQueries({ queryKey: ['oa', 'face-enrollments'] });
+    }
+  };
   const decide = async (row: FaceEnrollment, decision: Decision, note?: string): Promise<boolean> => {
     if (pending.length) return false;
-    setBusy(true);
     const verb = decision === 'approve' ? '通过' : decision === 'reject' ? '退回' : '停用';
-    try {
+    return submit(async () => {
       const key = uuid();
       await sendErpOp<FaceReviewSaved>({
         key,
@@ -519,24 +523,12 @@ function useDecide() {
         staffId: session.staff.id,
       });
       toast({ tone: 'success', title: `${row.staffName}的人脸录入已${verb}` });
-      return true;
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '审核结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
-        return true;
-      }
-      toast({ tone: 'error', title: e instanceof ErpPendingStoreError ? e.message : errorMessage(e) });
-      return false;
-    } finally {
-      setBusy(false);
-      void qc.invalidateQueries({ queryKey: ['oa', 'face-enrollments'] });
-    }
+    });
   };
   const decideBatch = async (list: readonly FaceEnrollment[], decision: 'approve' | 'reject', note?: string): Promise<boolean> => {
     if (pending.length || list.length === 0) return false;
-    setBusy(true);
     const verb = decision === 'approve' ? '通过' : '退回';
-    try {
+    return submit(async () => {
       const key = uuid();
       const out = await sendErpOp<FaceReviewBatchSaved>({
         key,
@@ -552,18 +544,7 @@ function useDecide() {
       });
       const skipped = out.skipped.length ? `跳过 ${out.skipped.length} 份：${out.skipped.map((x) => `${x.staffName ?? `#${x.id}`}（${x.reason}）`).join('；')}` : undefined;
       toast({ tone: 'success', title: out.replayed ? `这次批量${verb}之前已经提交过` : `${out.done} 份人脸录入已${verb}`, ...(skipped ? { body: skipped } : {}) });
-      return true;
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '审核结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废。' });
-        return true;
-      }
-      toast({ tone: 'error', title: e instanceof ErpPendingStoreError ? e.message : errorMessage(e) });
-      return false;
-    } finally {
-      setBusy(false);
-      void qc.invalidateQueries({ queryKey: ['oa', 'face-enrollments'] });
-    }
+    });
   };
   return { busy, decide, decideBatch, blocked: pending.length > 0 };
 }

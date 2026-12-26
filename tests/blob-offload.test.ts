@@ -2,7 +2,6 @@
 // 培训文件的兼容读（storage = external 的行从库外读，开关关着也读）、读到坏字节与对象丢了、后台核对、健康检查、启动报错。
 // 全部合成数据；库外用 sim 后端写在临时目录里。「把一份培训文件搬到库外」在用例里直接改行（S2 的写库外、回填见 tests/blob-offload-write.test.ts）。
 
-import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +13,7 @@ import { buildXlsx } from '../src/server/lib/xlsx';
 import { blobStoreOf, FsBlobStore, setBlobStoreForTest } from '../src/server/lib/blob-store';
 import { blobOffloadMode, registerBlobObject, runBlobVerify, setBlobOffloadMode, verifyBlobObjects } from '../src/server/modules/blobs';
 import { api, setup, type TestContext } from './helpers';
+import { sha256Hex as sha } from './blob-kit';
 
 let ctx: TestContext;
 let dir: string;
@@ -28,7 +28,6 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 function synthetic(n: number, seed: number): Buffer {
   const b = Buffer.alloc(n);
   let x = seed;

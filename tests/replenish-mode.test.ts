@@ -12,7 +12,7 @@ import { shiftDate } from '../src/shared/labels';
 import { DEFAULT_PURCHASE_RULES, REPLENISH_LOOKBACK_DAYS, replenishSkipWhy } from '../src/shared/purchasing';
 import { coverFor, todayIn } from '../src/server/modules/inventory/common';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, setup, type TestContext } from './helpers';
+import { api, login, setup, type TestContext, milli as q, ok as expectOk } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -20,13 +20,8 @@ let keeper: string; // 物资经办 lixiao
 let buyer: string; // 采购经办 zhouyi（能维护档案）
 let deptId: number;
 let supplierId: number;
-const q = (n: number) => Math.round(n * 1000);
 
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 201): Promise<T> {
-  const r = await res;
-  if (r.status !== status) throw new Error(`${r.status} ${JSON.stringify(r.body)}`);
-  return r.body as T;
-}
+const ok = <T = any>(res: Promise<{ status: number; body: any }>, status = 201) => expectOk<T>(res, status);
 
 interface Line {
   materialId: number;

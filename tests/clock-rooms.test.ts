@@ -2,9 +2,10 @@
 //   超过核定人数默认拦、值班经理以上可放行；房里有别人只提醒；两边同时往一间房排人，后到的数得到先到的。全部是合成数据。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SpaceLedger } from '../src/shared/spaces';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -20,20 +21,12 @@ const SPACES_CSV = [
   'L3,S,S330,SPA,,合成没填人数,,合成 S330,',
 ].join('\r\n');
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `K${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: r.body.visits[0].id as number, tagCode: code };
-};
+const enter = () => checkinTag(ctx, seqTag('K', ++tagNo), { zone: 'female' });
 /** 每次用一位新技师：不和别的用例抢技师 */
 const tech = async () => {
   techNo += 1;
   const no = `K${techNo}`;
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  const id = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id as number;
+  const id = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${id}/state`, { action: 'sign_in' })).status).toBe(200);
   return id;
 };
@@ -89,17 +82,9 @@ beforeAll(async () => {
   ctx = await setup();
   await createStaff(ctx.sql, { username: 'kduty', displayName: '值班老周', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
   duty = await login(ctx.app, 'kduty');
-  for (const [kind, csv] of [
-    ['zones', '楼层,区域名(中文),区域名(英文),备注\r\nL3,合成SPA区,Sample SPA,合成样例'],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { zones: '楼层,区域名(中文),区域名(英文),备注\r\nL3,合成SPA区,Sample SPA,合成样例', spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
-  const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足疗', category: '足疗', durationMinutes: 60, technicianRequired: true, price: 19800 });
-  foot = item.body.items.find((i: { name: string }) => i.name === '足疗').id;
+  foot = await addItem(ctx, { name: '足疗', category: '足疗', durationMinutes: 60, technicianRequired: true, price: 19800 });
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
 }, 60_000);
 afterAll(async () => ctx?.close());

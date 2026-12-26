@@ -11,20 +11,15 @@ import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import type { PrepayQuote } from '../src/shared/tag-deposit';
 import { jobStatuses, runMinuteJobs } from '../src/server/jobs';
 import { sweepAwayLocks } from '../src/server/modules/frontdesk/away-lock';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, frontdeskChecksOk, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 let itemId = 0;
 const HOUR = 3_600_000;
 
-const enter = async () => {
-  tagNo += 1;
-  const tagCode = `P${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0] as { id: number; tagCode: string };
-};
+const enter = () => checkinTag(ctx, seqTag('P', ++tagNo));
 const post = (visitId: number) =>
   api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: 8800 });
 const quote = async (visitId: number) => {
@@ -43,22 +38,17 @@ const prepay = (visitId: number, body: Record<string, unknown>, key = randomUUID
   });
 const lock = (visitId: number, body: Record<string, unknown>, key = randomUUID()) =>
   api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/away-lock`, { clientKey: key, minutes: null, ...body });
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
 const boardVisit = async (tagCode: string) => {
   const b = (await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/board')).body as { tags: BoardTag[] };
   return b.tags.find((t) => t.code === tagCode)!.visit!;
 };
-const checks = async () => {
-  const fd = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
-  for (const c of fd) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-};
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'P', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '椰子水', category: '饮品', price: 8800 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '椰子水').id;
+  itemId = await addItem(ctx, { name: '椰子水', category: '饮品', price: 8800 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 });
 afterAll(async () => {

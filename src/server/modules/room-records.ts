@@ -33,10 +33,10 @@ import {
 } from '@shared/room-center-1211';
 import { guardAny } from '../auth/guard';
 import type { Db } from '../db';
-import { writeAudit } from '../lib/audit';
 import { csvReply, toCsv } from '../lib/csv';
 import type { Deps } from '../lib/context';
 import { unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { dateSchema, parse } from '../lib/validate';
 import { eventText } from './room-center';
@@ -343,12 +343,10 @@ export function registerRoomRecordRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/room-center/records/list', { preHandler: read }, async (req) => roomRecords(deps.sql, deps, req.query));
   app.get('/api/room-center/records/export.csv', { preHandler: read }, async (req, reply) => {
     const r = await roomRecords(deps.sql, deps, req.query);
-    await writeAudit(deps.sql, {
-      staffId: req.actor.id,
+    await auditOp(deps.sql, req, {
       action: 'export',
       targetType: 'room_records',
       detail: { kind: 'room_records', recordKind: r.kind, ...(r.space !== null ? { spaceId: r.space } : {}), from: r.from, to: r.to, rows: r.rows.length },
-      ip: req.ip,
     });
     return csvReply(reply, await exportName(deps.sql, r), recordsCsv(r, deps.config.timezone));
   });

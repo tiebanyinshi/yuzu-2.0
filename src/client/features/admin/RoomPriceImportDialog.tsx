@@ -8,7 +8,7 @@
 // 店主 2026-12-18（JG55，截图：单间设置第 3 行的区域问题挂到了第一张表第 3 行下面，在那儿怎么改也消不掉）：
 //   · 第二张表「单间设置」的问题单独一块「单间设置 · 在这里改」：楼层、区域从空间台账里选（选了别的楼层的区域，楼层跟着改），
 //     是 / 否几格下拉；房号写错、第一张表里没有的，选「这一行不导」（这间房的单间设置照系统里的不动）。
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { NO_ZONE, type RoomPriceImportPreview, type RoomPriceTableView, type RoomSettingsFixColumn, type RoomSettingsFixes, type RoomSkuPlan } from '@shared/room-groups';
 import { MAX_ROOM_PRICE_FIX_CELL, type RoomPriceTableColumn, type RoomPriceTableFixes } from '@shared/room-price-table';
@@ -22,6 +22,8 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, ConfirmCheck, Field, Input, Notice, Select } from '../../components/ui';
 import { useSpaceLedger } from '../spaces/queries';
+import { optionList } from './formParts';
+import { PreviewBlock } from './sheetImport';
 
 const SKU_HOW: Record<RoomSkuPlan['how'], string> = { keep: '沿用', link: '沿用', new: '新发', none: '不进商品库' };
 
@@ -59,14 +61,25 @@ function blockedReason(
   return null;
 }
 
-function Block({ title, tone = 'ink', children, testId }: { title: string; tone?: 'ink' | 'clay' | 'yuzu'; children: ReactNode; testId: string }) {
-  return (
-    <section className="space-y-1" data-testid={testId}>
-      <h3 className={tone === 'clay' ? 'text-[14px] font-bold text-clay' : 'text-[14px] font-bold text-ink'}>{title}</h3>
-      <div className="space-y-0.5 text-[13px] text-ink-2">{children}</div>
-    </section>
+/** 单间设置改了哪几格：原来 → 改成 */
+const SettingChanges = ({ rows }: { rows: NonNullable<RoomPriceImportPreview['roomSettings']> }) =>
+  rows.map((c, k) => (
+    <p key={k}>
+      {c.code} · {c.field}：<span className="text-ink-3 line-through">{c.before || '（空）'}</span> → {c.after || '（空）'}
+    </p>
+  ));
+
+/** 一行还有哪些问题；都改好了写一句 */
+const RowProblems = ({ messages }: { messages: string[] }) =>
+  messages.length > 0 ? (
+    messages.map((m, k) => (
+      <p key={k} className="text-[12.5px] text-clay">
+        {m}
+      </p>
+    ))
+  ) : (
+    <p className="text-[12.5px] text-pine">这一行没问题了</p>
   );
-}
 
 export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (t: RoomPriceTableView) => void }) {
   const session = useSession();
@@ -196,7 +209,7 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
         setError(e.message);
         toTop();
       } else {
-        setError(e instanceof ApiError ? e.message : errorMessage(e));
+        setError(errorMessage(e));
         toTop();
       }
     } finally {
@@ -289,7 +302,7 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
               {p.restoredRooms.length ? `；恢复 ${p.restoredRooms.length} 间` : ''}
             </p>
             {(errors.length > 0 || p.blocked.length > 0) && (
-              <Block title={`要先处理（${errors.length + p.blocked.length} 处）：整份不写`} tone="clay" testId="rpt-import-blocked">
+              <PreviewBlock title={`要先处理（${errors.length + p.blocked.length} 处）：整份不写`} tone="clay" testId="rpt-import-blocked">
                 {errors.map((i, k) => (
                   <p key={`e${k}`}>
                     第 {i.row} 行：{i.message}
@@ -299,10 +312,10 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
                   // 第二张表的原因里已经写着「单间设置」第几行，不再加第一张表的行号（JG55）
                   <p key={`b${k}`}>{b.row && !b.sheet ? `第 ${b.row} 行：${b.reason}` : b.reason}</p>
                 ))}
-              </Block>
+              </PreviewBlock>
             )}
             {p.fixRows.length > 0 && (
-              <Block title={`在这里改（${p.fixRows.length} 行）：改好点「重新预览」，文件不用动`} tone="clay" testId="rpt-import-fix">
+              <PreviewBlock title={`在这里改（${p.fixRows.length} 行）：改好点「重新预览」，文件不用动`} tone="clay" testId="rpt-import-fix">
                 <div className="space-y-3">
                   {p.fixRows.map((r) => {
                     const msgs = [...errors.filter((i) => i.row === r.row).map((i) => i.message), ...p.blocked.filter((b) => !b.sheet && b.row === r.row).map((b) => b.reason)];
@@ -312,15 +325,7 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
                         <legend className="px-1 text-[13px] font-semibold text-ink">
                           第 {r.row} 行{r.cells['房间名称'] ? ` · ${r.cells['房间名称']}` : ''}
                         </legend>
-                        {msgs.length > 0 ? (
-                          msgs.map((m, k) => (
-                            <p key={k} className="text-[12.5px] text-clay">
-                              {m}
-                            </p>
-                          ))
-                        ) : (
-                          <p className="text-[12.5px] text-pine">这一行没问题了</p>
-                        )}
+                        <RowProblems messages={msgs} />
                         <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
                           {p.fixColumns.map((c) => {
                             const id = `rpt-fix-${r.row}-${c}`;
@@ -349,10 +354,10 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
                     );
                   })}
                 </div>
-              </Block>
+              </PreviewBlock>
             )}
             {p.settingsFixRows.length > 0 && (
-              <Block title={`单间设置 · 在这里改（${p.settingsFixRows.length} 行）：改好点「重新预览」，文件不用动`} tone="clay" testId="rpt-import-settings-fix">
+              <PreviewBlock title={`单间设置 · 在这里改（${p.settingsFixRows.length} 行）：改好点「重新预览」，文件不用动`} tone="clay" testId="rpt-import-settings-fix">
                 <div className="space-y-3">
                   {p.settingsFixRows.map((r) => {
                     const msgs = p.blocked.filter((b) => b.sheet && b.row === r.row).map((b) => b.reason);
@@ -369,17 +374,7 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
                         <legend className="px-1 text-[13px] font-semibold text-ink">
                           「单间设置」第 {r.row} 行 · {r.code}
                         </legend>
-                        {skipped ? (
-                          <p className="text-[12.5px] text-ink-3">这一行不导：{r.code} 的单间设置照系统里的不动</p>
-                        ) : msgs.length > 0 ? (
-                          msgs.map((m, k) => (
-                            <p key={k} className="text-[12.5px] text-clay">
-                              {m}
-                            </p>
-                          ))
-                        ) : (
-                          <p className="text-[12.5px] text-pine">这一行没问题了</p>
-                        )}
+                        {skipped ? <p className="text-[12.5px] text-ink-3">这一行不导：{r.code} 的单间设置照系统里的不动</p> : <RowProblems messages={msgs} />}
                         {!skipped && (
                           <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
                             {(['显示名', '几人间'] as const).map((c) => (
@@ -486,19 +481,19 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
                     );
                   })}
                 </div>
-              </Block>
+              </PreviewBlock>
             )}
             {warns.length > 0 && (
-              <Block title={`请核对（${warns.length} 处，照导）`} testId="rpt-import-warns">
+              <PreviewBlock title={`请核对（${warns.length} 处，照导）`} testId="rpt-import-warns">
                 {warns.map((i, k) => (
                   <p key={k} className="rounded bg-yuzu-soft px-1.5 text-ink">
                     第 {i.row} 行：{i.message}
                   </p>
                 ))}
-              </Block>
+              </PreviewBlock>
             )}
             {named.length > 0 && (
-              <Block title="中文房号要给编号（中文留作显示名）" testId="rpt-import-named">
+              <PreviewBlock title="中文房号要给编号（中文留作显示名）" testId="rpt-import-named">
                 <div className="grid gap-2 sm:grid-cols-2">
                   {named.map((n) => (
                     <Field key={n.name} label={`第 ${n.row} 行「${n.name}」`} htmlFor={`rpt-named-${n.name}`}>
@@ -513,30 +508,26 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
                     </Field>
                   ))}
                 </div>
-              </Block>
+              </PreviewBlock>
             )}
             {p.needFloor && (
               <Field label="新建的房放在哪一层" htmlFor="rpt-import-floor" hint="这些房那一行还没有别的房可以照着放、「单间设置」里也没写楼层或区域；写了的照写的放">
                 <Select id="rpt-import-floor" value={floorId ?? ''} onChange={(e) => setFloorId(e.target.value ? Number(e.target.value) : null)} data-testid="rpt-import-floor">
                   <option value="">请选</option>
-                  {floors.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
+                  {optionList(floors, (f) => [f.id, f.name])}
                 </Select>
               </Field>
             )}
             {(p.newGroups.length > 0 || p.newRows.length > 0 || p.newRooms.length > 0 || p.restoredRooms.length > 0) && (
-              <Block title="新建" testId="rpt-import-new">
+              <PreviewBlock title="新建" testId="rpt-import-new">
                 {p.newGroups.length > 0 && <p>房间类型：{p.newGroups.join('、')}</p>}
                 {p.newRows.length > 0 && <p>房型：{p.newRows.map((r) => `${r.group} / ${r.name}`).join('、')}</p>}
                 {p.newRooms.length > 0 && <p>房间：{p.newRooms.map((r) => (r.displayName ? `${r.displayName}（${r.code}）` : r.code)).join('、')}</p>}
                 {p.restoredRooms.length > 0 && <p>恢复原来那一间：{p.restoredRooms.join('、')}</p>}
-              </Block>
+              </PreviewBlock>
             )}
             {(p.changedCells.length > 0 || p.movedRooms.length > 0 || p.renamedRooms.length > 0 || p.filledCapacity.length > 0) && (
-              <Block title="改了哪些格子" testId="rpt-import-changed">
+              <PreviewBlock title="改了哪些格子" testId="rpt-import-changed">
                 {p.changedCells.map((c, k) => (
                   <p key={k}>
                     第 {c.row} 行 {c.group} / {c.name} · {c.field}：<span className="text-ink-3 line-through">{c.before || '（空）'}</span> → {c.after || '（空）'}
@@ -555,50 +546,38 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
                 {p.filledCapacity.length > 0 && (
                   <p data-testid="rpt-import-filled-capacity">补人数（原来空着，已设了的不改）：{p.filledCapacity.map((c) => `${c.code} ${c.capacity} 人间`).join('、')}</p>
                 )}
-              </Block>
+              </PreviewBlock>
             )}
             {p.roomSettings !== null && (
-              <Block title={`单间设置改了哪些（第二张表，${new Set(p.roomSettings.filter((c) => !c.fresh).map((c) => c.code)).size} 间）`} testId="rpt-import-settings">
+              <PreviewBlock title={`单间设置改了哪些（第二张表，${new Set(p.roomSettings.filter((c) => !c.fresh).map((c) => c.code)).size} 间）`} testId="rpt-import-settings">
                 {!p.roomSettings.some((c) => !c.fresh) && <p className="text-ink-3">已有的房，单间设置跟系统里一样，不改。</p>}
-                {p.roomSettings
-                  .filter((c) => !c.fresh)
-                  .map((c, k) => (
-                    <p key={k}>
-                      {c.code} · {c.field}：<span className="text-ink-3 line-through">{c.before || '（空）'}</span> → {c.after || '（空）'}
-                    </p>
-                  ))}
-              </Block>
+                <SettingChanges rows={p.roomSettings.filter((c) => !c.fresh)} />
+              </PreviewBlock>
             )}
             {p.roomSettings?.some((c) => c.fresh) && (
-              <Block title="新建的房：按第二张表设置" testId="rpt-import-settings-new">
-                {p.roomSettings
-                  .filter((c) => c.fresh)
-                  .map((c, k) => (
-                    <p key={k}>
-                      {c.code} · {c.field}：<span className="text-ink-3 line-through">{c.before || '（空）'}</span> → {c.after || '（空）'}
-                    </p>
-                  ))}
-              </Block>
+              <PreviewBlock title="新建的房：按第二张表设置" testId="rpt-import-settings-new">
+                <SettingChanges rows={p.roomSettings.filter((c) => c.fresh)} />
+              </PreviewBlock>
             )}
             {(p.disabledGroups.length > 0 || p.disabledRows.length > 0 || p.disabledRooms.length > 0) && (
-              <Block title="停用并标删除（表里没有）" tone="clay" testId="rpt-import-disabled">
+              <PreviewBlock title="停用并标删除（表里没有）" tone="clay" testId="rpt-import-disabled">
                 {p.disabledGroups.length > 0 && <p>房间类型：{p.disabledGroups.join('、')}</p>}
                 {p.disabledRows.length > 0 && <p>房型：{p.disabledRows.map((r) => `${r.group || '还没归组'} / ${r.name}`).join('、')}</p>}
                 {p.disabledRooms.length > 0 && <p>房间：{p.disabledRooms.map((r) => r.code).join('、')}</p>}
-              </Block>
+              </PreviewBlock>
             )}
             {p.dormantRows && p.dormantRows.length > 0 && (
               // 价格表不列停用着的旧房型，名字却还占着：标删除、名字给表里这一行（原来导入撞名回 500、一直「结果待确认」，店主 2026-12-18）
-              <Block title="停用着的同名旧房型：标删除，名字给表里这一行" testId="rpt-import-dormant">
+              <PreviewBlock title="停用着的同名旧房型：标删除，名字给表里这一行" testId="rpt-import-dormant">
                 {p.dormantRows.map((x) => (
                   <p key={x.name}>
                     {x.name}（第 {x.row} 行用这个名字）
                   </p>
                 ))}
-              </Block>
+              </PreviewBlock>
             )}
             {p.skus.length > 0 && (
-              <Block title="商品库编码" testId="rpt-import-skus">
+              <PreviewBlock title="商品库编码" testId="rpt-import-skus">
                 {p.skus.map((s) => (
                   <p key={`${s.group}/${s.name}`}>
                     {s.group} / {s.name}：{SKU_HOW[s.how]}
@@ -606,16 +585,16 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
                     {s.from ? `（原价目表「${s.from}」）` : ''}
                   </p>
                 ))}
-              </Block>
+              </PreviewBlock>
             )}
             {p.skipped.length > 0 && (
-              <Block title="跳过的行" testId="rpt-import-skipped">
+              <PreviewBlock title="跳过的行" testId="rpt-import-skipped">
                 {p.skipped.map((s) => (
                   <p key={s.row}>
                     第 {s.row} 行 {s.group} / {s.name}：{s.reason}
                   </p>
                 ))}
-              </Block>
+              </PreviewBlock>
             )}
             {p.ok && !needsRepreview && (
               <ConfirmCheck checked={checked} onChange={setChecked}>

@@ -4,33 +4,19 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, payInCash, addItem, addTechnician } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 let item: number;
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `S${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('S', ++tagNo))).id;
 const charge = async (visitId: number, quantity: number) =>
   expect(
     (await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId: item, quantity }], expectedTotal: 5000 * quantity })).status,
   ).toBe(200);
-const pay = async (visitId: number) => {
-  const preview = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: preview.totalAmount,
-    payments: preview.totalAmount > 0 ? [{ method: 'cash', amount: preview.totalAmount }] : [],
-  });
-  expect(r.status).toBe(200);
-  return r.body as { id: number; totalAmount: number };
-};
+const pay = (visitId: number) => payInCash(ctx, [visitId]);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -102,10 +88,8 @@ describe('预约到店一键派钟、入住（A04）', () => {
 
   beforeAll(async () => {
     staffId = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM staff ORDER BY id LIMIT 1`)[0]!.id);
-    const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '预约足疗', category: '足疗', price: 16800, durationMinutes: 60, technicianRequired: true });
-    foot808 = it.body.items.find((i: { name: string }) => i.name === '预约足疗').id;
-    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '31', name: '预约技师', gender: 'female', grade: 'professional' });
-    techId = t.body.technicians.find((x: { techNo: string }) => x.techNo === '31').id;
+    foot808 = await addItem(ctx, { name: '预约足疗', category: '足疗', price: 16800, durationMinutes: 60, technicianRequired: true });
+    techId = await addTechnician(ctx, { techNo: '31', name: '预约技师', gender: 'female', grade: 'professional' });
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/rooms/rules', { enabled: true, checkoutMinute: 720, lateFullMinute: 1080, hourlyGraceMinutes: 15, defaultDeposit: 0 })).status).toBe(200);
@@ -282,14 +266,7 @@ describe('派对房、宠物轰趴房（A03）', () => {
       'L3,P,P302,宠物轰趴房,10,合成宠物轰趴房,,合成宠物轰趴房 P302,',
       'L3,P,P303,娱乐室,6,合成娱乐室,,合成娱乐室 P303,',
     ].join('\r\n');
-    for (const [kind, csv] of [
-      ['zones', zones],
-      ['spaces', spaces],
-    ] as const) {
-      const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-      expect(r.status, JSON.stringify(r.body)).toBe(201);
-    }
-    for (const s of (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body.spaces as { id: number; code: string }[]) sid[s.code] = s.id;
+    Object.assign(sid, await importSpaces(ctx, { zones: zones, spaces: spaces }));
     // 一个计费项目给两种房共用（店里常这么设）：账单名称、部门仍按房间分开
     const add = async (name: string, price: number) => {
       const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '包房', price });

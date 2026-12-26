@@ -9,7 +9,7 @@ import type { AttendanceSetup, LeaveType } from '../src/shared/oa';
 import { shiftDate } from '../src/shared/labels';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
 import { localMinute } from '../src/server/modules/oa/punches';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code, hireStaff } from './helpers';
 
 let ctx: TestContext;
 type Emp = { id: number; cookie: string };
@@ -19,15 +19,9 @@ let shiftId: number;
 let annual: LeaveType;
 let sick: LeaveType;
 let today: string;
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
 
-const hire = async (username: string, position: string): Promise<Emp> => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
 const post = (who: Emp, code: string, form: object) => api<ApprovalSaved>(ctx.app, who.cookie, 'POST', '/api/oa/approvals', { clientKey: randomUUID(), templateId: tpl[code]!.id, form });
 const ok = async (who: Emp, code: string, form: object) => {
   const r = await post(who, code, form);

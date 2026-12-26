@@ -7,7 +7,7 @@ import { dateIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
 import { eachIsolated } from '../../lib/throttle';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { notify } from '../oa/index';
 import { deptHeadOf, gfToday, latestFlow, loadDoc, loadMembers, rolesOf, type DocRow } from './engine';
 import { commitments } from './payment-events';
@@ -178,8 +178,7 @@ export async function runContractReminders(sql: Sql, timezone: string, now: Date
     await eachIsolated(
       tasks,
       (r) =>
-        sql.begin(async (tx) => {
-          await setTxTimeouts(tx);
+        withTx(sql, async (tx) => {
           await remind(tx, await lockedTask(tx, r.specialId), day);
         }),
       (r) => '后补合同 ' + r.specialId,

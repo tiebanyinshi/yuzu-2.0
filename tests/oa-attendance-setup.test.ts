@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { shiftProblem, SHIFT_WINDOW_DEFAULTS, type AttendanceSetup, type AttendanceSetupSaved } from '../src/shared/oa';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, hireStaff, errCode as code } from './helpers';
 
 let ctx: TestContext;
 beforeAll(async () => {
@@ -12,13 +12,7 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx.close());
 
-const hire = async (username: string, position: string) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
 /** 本店（只有一家店时就是默认门店） */
 const STORE = DEFAULT_STORE_ID;
 const night = { startMinute: 0, endMinute: 480, restStartMinute: null, restEndMinute: null, ...SHIFT_WINDOW_DEFAULTS };

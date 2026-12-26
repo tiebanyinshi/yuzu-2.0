@@ -5,7 +5,8 @@ import { shiftDate } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { Button, Card, Input, Notice } from '../../components/ui';
 import { Money } from '../../components/Money';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { bytesToBase64 } from '../../lib/import-file';
 import { useBusinessToday } from '../../lib/revenue';
 import { useSession } from '../../lib/session';
@@ -18,8 +19,7 @@ export function BoardPreviewTab({ submit }: { submit?: (data: BoardTicket, reset
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [result, setResult] = useState<BoardTicket>();
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, error, setError, submit: run } = useSubmit();
   function choose(next?: File) {
     setResult(undefined);
     setError('');
@@ -32,18 +32,12 @@ export function BoardPreviewTab({ submit }: { submit?: (data: BoardTicket, reset
   }
   async function check() {
     if (!file || !day || busy) return;
-    setBusy(true);
-    setError('');
     setResult(undefined);
-    try {
+    await run(async () => {
       const snapshot = await api.post<BoardPreview>('/api/erp/revenue/board-preview', { businessDate: day, storeId: store.id, xlsxBase64: bytesToBase64(await file.arrayBuffer()) });
       if (snapshot.storeId !== store.id || snapshot.businessDate !== day) throw new Error('门店或营业日已变更，请重新选择。');
       setResult(snapshot);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
   return (
     <div className="space-y-5">

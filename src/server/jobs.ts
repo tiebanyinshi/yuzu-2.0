@@ -3,6 +3,7 @@
 // （按新的档阶发，不按过期的档阶发，Codex 自动审查 43d53e9）。
 
 import { purgeExpiredSessions } from './auth/session';
+import { forEachStore } from './lib/store-context';
 import { every } from './lib/throttle';
 import { runHotTableArchive } from './modules/archive';
 import { runContractReminders, remindPayouts, sendPettyWeekly } from './modules/govflow/index';
@@ -11,15 +12,18 @@ import type { AppConfig } from './config';
 import type { Sql } from './db';
 import { runBenefitsDaily, runVisitChallenges } from './modules/benefits';
 import { sweepExpiredBonus } from './modules/bonus';
+import { sweepWalletLots } from './modules/wallet-lots';
 import { sweepBookings } from './modules/bookings';
 import { expireCountCards } from './modules/count-cards';
 import { resumeCampaigns } from './modules/coupon-campaigns';
 import { processGiftOuts } from './modules/gift-outs';
 import { processStockUsage } from './modules/stock-usage';
 import { runAutoReplenish } from './modules/inventory/auto-replenish';
-import { sweepStockAlerts } from './modules/inventory';
+import { sweepCountReminders, sweepStockAlerts } from './modules/inventory';
 import { sweepDrafts } from './modules/request-drafts';
 import { sweepStockChecks } from './modules/request-stock';
+import { sweepHolds } from './modules/request-holds';
+import { runDeptMinimums } from './modules/dept-request';
 import { sendPendingSms } from './modules/sms';
 import { issueBirthdayCoupons } from './modules/coupons';
 import { runMembershipDaily } from './modules/membership';
@@ -113,6 +117,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('赠金到期作废扫描', '赠金到期作废扫描失败，下一分钟重试', async () => {
     const n = await sweepExpiredBonus({ sql, config }, now);
     if (n > 0) log.info(`赠金到期作废：${n} 位会员`);
+  });
+  // 储值按每笔充值分批（docs/WALLET_LOTS.md 第 3 节）：到了启用日把还没分的会员分完（记账时遇到没分的当场分）；没启用什么都不做
+  await step('储值分批', '储值分批失败，下一分钟重试', async () => {
+    const n = await sweepWalletLots({ sql, config }, now);
+    if (n > 0) log.info(`储值分批：${n} 位会员`);
   });
   // 会员到期处理（v0.7.23）：营业日开始后处理周期、补充期已结束的会员（今天跑过、没有到期的就什么都不做）
   await step('会员到期处理', '会员到期处理失败，下一分钟重试', async () => {
@@ -321,6 +330,18 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const r = await sweepStockChecks({ sql }, now);
     if (r.timedOut + r.expired > 0) log.info(`核库：${r.timedOut} 张需求单超时转采购，${r.expired} 行替代没答复、照原来买`);
   });
+  // 申购留货（docs/DEPT_ASSETS.md 第 7 节）：没算成的重算；备好几天没领的提醒一次
+  await step('申购留货', '申购留货没核完，下一分钟重试', async () => {
+    const r = await sweepHolds({ sql }, now);
+    if (r.settled + r.reminded > 0) log.info(`申购留货：重算 ${r.settled} 样物料、提醒 ${r.reminded} 张没领的申购`);
+  });
+  // 部门最低数量（docs/DEPT_ASSETS.md 第 7.2 节）：每天早上算一次，低了的提醒、或自动开一张申购
+  await step('部门最低数量', '部门最低数量没算完，过一阵重试', () =>
+    forEachStore(sql, async () => {
+      const r = await runDeptMinimums({ sql, config }, now);
+      if (r.notified + r.requests > 0) log.info(`部门最低数量：提醒 ${r.notified} 样、自动开了 ${r.requests} 张申购`);
+    }),
+  );
   // 批量发券（8.0.4）：请求断了、进程重启时没发完的发券单接着发（同一个人不会发两次）
   await step('批量发券的续发', '批量发券的续发失败，下一分钟重试', async () => {
     const n = await resumeCampaigns({ sql, config });
@@ -427,6 +448,13 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('虚拟资产到期提醒', '虚拟资产到期提醒失败，下一分钟重试', async () => {
     const n = await sweepVirtualAssetExpiry(sql, todayIn(config.timezone));
     if (n > 0) log.info(`虚拟资产到期提醒：${n} 条`);
+  });
+  // 部门盘点（docs/DEPT_ASSETS.md 第 5.2 节）：到了盘点日，没盘完的部门提醒主管一次
+  await step('部门盘点提醒', '部门盘点提醒失败，下一分钟重试', async () => {
+    await forEachStore(sql, async () => {
+      const n = await sweepCountReminders(sql, config.timezone);
+      if (n > 0) log.info(`部门盘点提醒：${n} 条`);
+    });
   });
   // 商品库（docs/PRODUCT_LIBRARY.md）：各处新建、改名、删掉的商品对进商品库——新来的自动归类、发编码（没有要改的只读不写）
   await step('商品库同步建档', '商品库同步建档失败，下一分钟重试', async () => {

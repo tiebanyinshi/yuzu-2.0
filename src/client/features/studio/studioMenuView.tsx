@@ -7,7 +7,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { EmenuMenu } from '@shared/emenu';
 import type { StudioMenuList } from '@shared/studio';
 import { api } from '../../lib/api';
-import { Select } from '../../components/ui';
+import { Options, Select } from '../../components/ui';
 
 export function useStudioMenuView(isEmenu: boolean) {
   const [menuView, setMenuView] = useState<number | null>(null);
@@ -44,12 +44,7 @@ export function StudioMenuSelect({ list, value, onChange }: { list: StudioMenuLi
       data-testid="studio-menu"
     >
       <option value="">菜单：平板现在用的{tablet ? `（${tablet.name}）` : ''}</option>
-      {list.menus.map((m) => (
-        <option key={m.id} value={m.id}>
-          {m.name}
-          {m.active ? '' : '（停用）'}
-        </option>
-      ))}
+      <Options of={list.menus} label={(m) => `${m.name}${m.active ? '' : '（停用）'}`} />
     </Select>
   );
 }

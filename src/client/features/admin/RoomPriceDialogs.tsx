@@ -34,29 +34,21 @@ import { useToast } from '../../components/Toast';
 import { Button, ConfirmCheck, Field, IconButton, Input, MoneyInput, Notice, Segmented, Select, Textarea } from '../../components/ui';
 import { useSpaceLedger } from '../spaces/queries';
 import { DRAFT_FIELDS, planDraftOf, planOfDraft, tryTimeline, type PlanDraft, type TryScene } from './roomPriceDraft';
+import { optionList } from './formParts';
+import { useSaving } from './useSaving';
 
 type Saved = (t: RoomPriceTableView) => void;
 
 /** 提交：成功回调；没收到结果的提示重新读价格表（不自动重提） */
 function useSubmit() {
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = async (fn: () => Promise<void>, ok: string) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const { run, ...state } = useSaving((e) => (e instanceof UncertainError ? '没收到结果，可能已经保存了。请关掉这个框、刷新价格表看一下再决定要不要重做。' : errorMessage(e)));
+  const submit = (fn: () => Promise<void>, ok: string) =>
+    run(async () => {
       await fn();
       toast({ tone: 'success', title: ok });
-      return true;
-    } catch (e) {
-      setError(e instanceof UncertainError ? '没收到结果，可能已经保存了。请关掉这个框、刷新价格表看一下再决定要不要重做。' : errorMessage(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, error, setError, run };
+    });
+  return { ...state, run: submit };
 }
 
 function Footer({
@@ -189,11 +181,7 @@ function Choice<T extends string>({ id, label, value, onChange, options }: { id:
         <Segmented<T> ariaLabel={label} value={value} onChange={onChange} options={options} />
       </div>
       <Select id={id} className="sm:hidden" value={value} onChange={(e) => onChange(e.target.value as T)} data-testid={id}>
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
+        {optionList(options, (o) => [o.value, o.label])}
       </Select>
     </>
   );
@@ -399,11 +387,7 @@ export function RowDialog({
           <Field label="房间类型" htmlFor="rpt-row-group">
             <Select id="rpt-row-group" value={gid ?? ''} onChange={(e) => setGid(e.target.value ? Number(e.target.value) : null)} data-testid="rpt-row-group">
               {row.groupId === null && <option value="">还没归组</option>}
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
+              {optionList(groups, (g) => [g.id, g.name])}
             </Select>
           </Field>
         )}
@@ -576,11 +560,7 @@ export function RoomCellDialog({ row, onClose, onSaved }: { row: RoomPriceRowVie
               data-testid="rpt-cell-floor"
             >
               <option value="">跟这一行一样</option>
-              {floors.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
+              {optionList(floors, (f) => [f.id, f.name])}
             </Select>
           </Field>
           {floorId !== null && (
@@ -594,11 +574,7 @@ export function RoomCellDialog({ row, onClose, onSaved }: { row: RoomPriceRowVie
                 }}
               >
                 <option value="">不分区域</option>
-                {zones.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    {z.name}
-                  </option>
-                ))}
+                {optionList(zones, (z) => [z.id, z.name])}
               </Select>
             </Field>
           )}
@@ -691,21 +667,13 @@ export function RoomSpaceDialog({ row, room, onClose, onSaved }: { row: RoomPric
                 setZoneId(null);
               }}
             >
-              {floors.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
+              {optionList(floors, (f) => [f.id, f.name])}
             </Select>
           </Field>
           <Field label="区域" htmlFor="rpt-space-zone">
             <Select id="rpt-space-zone" value={zoneId ?? ''} onChange={(e) => setZoneId(e.target.value ? Number(e.target.value) : null)}>
               <option value="">不分区域</option>
-              {zones.map((z) => (
-                <option key={z.id} value={z.id}>
-                  {z.name}
-                </option>
-              ))}
+              {optionList(zones, (z) => [z.id, z.name])}
             </Select>
           </Field>
         </div>
@@ -939,11 +907,7 @@ export function TryDialog({ rows, newRoomFeeEnabled = false, onClose }: { rows: 
           <>
             <Field label="房型" htmlFor="rpt-try-row">
               <Select id="rpt-try-row" value={id ?? ''} onChange={(e) => setId(Number(e.target.value))} data-testid="rpt-try-row">
-                {rows.map((r) => (
-                  <option key={r.categoryId} value={r.categoryId}>
-                    {r.name}（{planText(r.plan)}）
-                  </option>
-                ))}
+                {optionList(rows, (r) => [r.categoryId, `${r.name}（${planText(r.plan)}）`])}
               </Select>
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -956,11 +920,7 @@ export function TryDialog({ rows, newRoomFeeEnabled = false, onClose }: { rows: 
               {plan?.mode === 'package' && (
                 <Field label="开房选的档" htmlFor="rpt-try-tier">
                   <Select id="rpt-try-tier" value={tier} onChange={(e) => set({ tierHours: Number(e.target.value) })}>
-                    {plan.tiers.map((t) => (
-                      <option key={t.hours} value={t.hours}>
-                        {t.hours} 小时 {formatYuan(t.price)}
-                      </option>
-                    ))}
+                    {optionList(plan.tiers, (t) => [t.hours, `${t.hours} 小时 ${formatYuan(t.price)}`])}
                   </Select>
                 </Field>
               )}

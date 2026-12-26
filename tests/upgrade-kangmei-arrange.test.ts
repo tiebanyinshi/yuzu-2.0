@@ -5,32 +5,15 @@
 //   · 回滚只撤 979 自己加的：979 以前就有的、979 以后店主给别的岗位加的都不动；回滚后再升级照样加回。
 // 拦的是：升级给别的岗位多了权限、回滚把店主自己加的一并去掉、日志写了没加上的权限。
 
-import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql, runRollback, positionLogsSince, lastPositionLogId } from './helpers';
 
 const FILE = '979_kangmei_arrange_map.sql';
 const NOTE = '康美部用项目安排与平面图（店主 2026-12-15，迁移 979）';
-let sql: Sql;
+const sql = upgradeSql();
 
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
-
-async function rollback() {
-  const text = await readFile(new URL('../docs/rollback/979_kangmei_arrange_map.down.sql', import.meta.url), 'utf8');
-  const conn = await sql.reserve();
-  try {
-    await conn.unsafe(text);
-  } finally {
-    conn.release();
-  }
-}
+const rollback = () => runRollback(sql, '979_kangmei_arrange_map');
 
 const holders = async () =>
   (
@@ -38,13 +21,9 @@ const holders = async () =>
       SELECT position_key, permission FROM position_suggestions WHERE permission IN ('room.arrange', 'room.map') ORDER BY position_key, permission`
   ).map((r) => `${r.positionKey} ${r.permission}`);
 
-const logsSince = async (id: number) =>
-  (
-    await sql<{ positionKey: string; detail: { added: string[]; removed: string[]; note: string } }[]>`
-      SELECT position_key, detail FROM position_config_log WHERE id > ${id} AND action = 'suggestions' ORDER BY id`
-  ).map((r) => ({ key: r.positionKey, added: r.detail.added, removed: r.detail.removed, note: r.detail.note }));
+const logsSince = (id: number) => positionLogsSince(sql, id);
 
-const lastLogId = async () => (await sql<{ id: number }[]>`SELECT coalesce(max(id), 0)::int AS id FROM position_config_log`)[0]!.id;
+const lastLogId = () => lastPositionLogId(sql);
 
 describe('迁移 979 · 康美部用项目安排、看平面图', () => {
   it('补跑 979：三个岗位各加两项，已有的不重复、日志只记加上的；店主改过的别的权限不动；回滚只撤 979 加的，再升级照样加回', async () => {

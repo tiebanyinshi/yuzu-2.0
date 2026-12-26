@@ -5,11 +5,13 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ArAccount } from '@shared/ar';
 import { centsToInput, parseYuan } from '@shared/money';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Field, Input, MoneyInput, Notice } from '../../components/ui';
+import { Field, MoneyInput, Notice } from '../../components/ui';
+import { DialogActions, TextField } from '../inventory/formParts';
+import { useRun } from '../inventory/useRun';
 
 const KEY = ['erp', 'receivables'] as const;
 
@@ -31,8 +33,7 @@ export function AccountDialog({
   const qc = useQueryClient();
   const toast = useToast();
   const [form, setForm] = useState({ code: '', name: '', contact: '', phone: '', limit: '', active: true, note: '' });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   useResetOnOpen(!!editing, () => {
     const a = editing && editing !== 'new' ? editing : null;
     setForm({
@@ -51,9 +52,7 @@ export function AccountDialog({
     const isNew = !editing || editing === 'new';
     if (isNew && fromCheckout && !form.limit.trim()) return setError('收银台新建的协议单位要填挂账额度');
     if (form.limit.trim() && (limit === null || limit <= 0)) return setError(isNew && fromCheckout ? '额度要填大于 0 的金额' : '额度要填大于 0 的金额，不限就留空');
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const body = { code: form.code.trim(), name: form.name.trim(), contact: form.contact.trim(), phone: form.phone.trim(), creditLimitCents: limit, active: form.active, note: form.note.trim() };
       let saved: ArAccount | null = null;
       if (editing && editing !== 'new') await api.put(`/api/erp/receivables/accounts/${editing.id}`, { ...body, expectedVersion: editing.version });
@@ -64,47 +63,24 @@ export function AccountDialog({
       onSaved?.(saved);
       toast({ tone: 'success', title: '协议单位已保存', body: body.name });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
       open={!!editing}
       onClose={busy ? () => {} : onClose}
       title={editing && editing !== 'new' ? `修改协议单位 · ${editing.name}` : '新增协议单位'}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} onClick={() => void save()} data-testid="ar-account-save">
-            保存
-          </Button>
-        </>
-      }
+      footer={<DialogActions onCancel={onClose} busy={busy} onConfirm={save} testId="ar-account-save" confirmLabel="保存" />}
     >
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="编码" htmlFor="ar-code">
-          <Input id="ar-code" value={form.code} maxLength={16} onChange={(e) => setForm({ ...form, code: e.target.value })} className="h-10" data-testid="ar-code" />
-        </Field>
-        <Field label="名称" htmlFor="ar-name" className="sm:col-span-2">
-          <Input id="ar-name" value={form.name} maxLength={40} onChange={(e) => setForm({ ...form, name: e.target.value })} className="h-10" data-testid="ar-name" />
-        </Field>
-        <Field label="联系人" htmlFor="ar-contact">
-          <Input id="ar-contact" value={form.contact} maxLength={40} onChange={(e) => setForm({ ...form, contact: e.target.value })} className="h-10" />
-        </Field>
-        <Field label="电话" htmlFor="ar-phone">
-          <Input id="ar-phone" value={form.phone} maxLength={32} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="h-10" />
-        </Field>
+        <TextField label="编码" id="ar-code" value={form.code} onValue={(v) => setForm({ ...form, code: v })} maxLength={16} className="h-10" data-testid="ar-code" />
+        <TextField label="名称" id="ar-name" value={form.name} onValue={(v) => setForm({ ...form, name: v })} maxLength={40} className="h-10" data-testid="ar-name" fieldClassName="sm:col-span-2" />
+        <TextField label="联系人" id="ar-contact" value={form.contact} onValue={(v) => setForm({ ...form, contact: v })} maxLength={40} className="h-10" />
+        <TextField label="电话" id="ar-phone" value={form.phone} onValue={(v) => setForm({ ...form, phone: v })} maxLength={32} className="h-10" />
         <Field label={editing === 'new' && fromCheckout ? '挂账额度（元，必填）' : '挂账额度（元，空 = 不限）'} htmlFor="ar-limit">
           <MoneyInput id="ar-limit" value={form.limit} onChange={(e) => setForm({ ...form, limit: e.target.value })} className="h-10" data-testid="ar-limit" />
         </Field>
-        <Field label="备注" htmlFor="ar-note" className="sm:col-span-3">
-          <Input id="ar-note" value={form.note} maxLength={200} onChange={(e) => setForm({ ...form, note: e.target.value })} className="h-10" />
-        </Field>
+        <TextField label="备注" id="ar-note" value={form.note} onValue={(v) => setForm({ ...form, note: v })} maxLength={200} className="h-10" fieldClassName="sm:col-span-3" />
         {editing !== 'new' && (
           <label className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-2 sm:col-span-3">
             <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} />

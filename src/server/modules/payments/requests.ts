@@ -13,21 +13,21 @@
 import { z } from 'zod';
 import { PAYMENT_STAGES, PAYMENT_STAGE_LABELS, type ContractCategory, type PaymentStage } from '@shared/contracts';
 import { formatAmount } from '@shared/money';
-import type { PaymentRequestDetail, PaymentRequestMeta, PaymentRequestStatus, PaymentRequestSummary, PaymentRequestTarget, PayMode, RequestPaymentView, StagePlan } from '@shared/payments';
+import type { PaymentRequestDetail, PaymentRequestMeta, PaymentRequestSummary, PaymentRequestTarget, PayMode, RequestPaymentView, StagePlan } from '@shared/payments';
 import { can } from '@shared/permissions';
-import { PAYMENT_METHODS, type PayMethod } from '@shared/purchasing';
-import { isUniqueViolation, type Db, type Tx } from '../../db';
+import { PAYMENT_METHODS } from '@shared/purchasing';
+import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { dateSchema, parse, positiveCents } from '../../lib/validate';
+import { createOnce, registerOnce, saveErpOp } from '../../lib/op-keys';
+import { ApprovalFence, ApproveInput } from '../../lib/approval-input';
 import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForApproval } from '../approvals/engine';
 import { enabledErpModules, erpModuleDisabled } from '../erp';
-import { erpOpAbandoned } from '../erp-ops';
 import { loadExpenseRules } from '../expenses';
 import { assertNotFuture, assertSameMonth, logApproval } from '../inventory/common';
 import { checkAllocations, confirmPayment, lockSupplier, openItems, reopenPaidRequest, supplierCredits } from '../inventory/payables';
@@ -61,39 +61,11 @@ const ResubmitInput = Common.extend({
 
 // ───────────────────────── 读 ─────────────────────────
 
-interface RequestRow {
-  id: number;
-  requestNo: string;
-  status: PaymentRequestStatus;
-  supplierId: number | null;
-  supplierName: string | null;
-  payee: string;
-  contractId: number | null;
-  contractNo: string | null;
-  contractTitle: string | null;
-  contractCategory: ContractCategory | null;
-  stage: PaymentStage | null;
-  payMode: PayMode;
-  amountCents: number;
-  paidCents: number;
-  early: boolean;
-  earlyReason: string;
-  expectedDate: string;
-  purpose: string;
-  departmentId: number | null;
-  departmentName: string | null;
-  returnedReason: string | null;
-  closedReason: string | null;
-  closedByName: string | null;
-  closedAt: string | null;
-  submittedByName: string;
-  submittedAt: string;
-  approvedAt: string | null;
-  version: number;
-  createdBy: number;
-  createdByName: string;
-  createdAt: string;
-}
+/** 库里的一行：列表与详情共用（详情另外算的那几项不在库里） */
+type RequestRow = Omit<
+  PaymentRequestDetail,
+  'createdById' | 'targets' | 'payments' | 'approval' | 'stagePlan' | 'threeWay' | 'threeWayRequired' | 'threeWayOk' | 'supplierBalanceCents' | 'supplierCreditCents'
+> & { createdBy: number };
 
 const rowSelect = (db: Db) => db`
   SELECT r.id, r.request_no, r.status, r.supplier_id, s.name AS supplier_name, r.payee, r.contract_id, c.contract_no, c.title AS contract_title,
@@ -104,17 +76,6 @@ const rowSelect = (db: Db) => db`
   JOIN staff cb ON cb.id = r.created_by JOIN staff sb ON sb.id = r.submitted_by
   LEFT JOIN suppliers s ON s.id = r.supplier_id LEFT JOIN contracts c ON c.id = r.contract_id
   LEFT JOIN departments d ON d.id = r.department_id LEFT JOIN staff xb ON xb.id = r.closed_by`;
-
-const norm = (r: RequestRow): RequestRow => ({
-  ...r,
-  id: Number(r.id),
-  supplierId: r.supplierId === null ? null : Number(r.supplierId),
-  contractId: r.contractId === null ? null : Number(r.contractId),
-  departmentId: r.departmentId === null ? null : Number(r.departmentId),
-  amountCents: Number(r.amountCents),
-  paidCents: Number(r.paidCents),
-  createdBy: Number(r.createdBy),
-});
 
 function toSummary(r: RequestRow): PaymentRequestSummary {
   return {
@@ -161,18 +122,18 @@ export async function listPaymentRequests(db: Db, actor: Actor, f: { filter?: Re
       ${q ? db`AND (r.request_no ILIKE ${q} OR r.payee ILIKE ${q} OR c.contract_no ILIKE ${q} OR r.purpose ILIKE ${q})` : db``}
     ORDER BY r.id DESC
     LIMIT 300`;
-  return rows.map((r) => toSummary(norm(r)));
+  return rows.map(toSummary);
 }
 
 async function loadRow(db: Db, requestId: number): Promise<RequestRow> {
   const [r] = await db<RequestRow[]>`${rowSelect(db)} WHERE r.id = ${requestId}`;
   if (!r) throw notFound('付款申请不存在');
-  return norm(r);
+  return r;
 }
 
 /** 没挂合同的申请选的收货单、期初未付：申请金额、这张申请已经付到这一笔上的、现在还没结清的 */
 async function targetsOf(db: Db, r: Pick<RequestRow, 'id' | 'supplierId'>): Promise<PaymentRequestTarget[]> {
-  const rows = await db<{ kind: 'receipt' | 'opening'; targetId: number; docNo: string; date: string; amountCents: number; paidCents: number; purchaseOrderNo: string | null }[]>`
+  const rows = await db<Omit<PaymentRequestTarget, 'openCents'>[]>`
     SELECT CASE WHEN t.receipt_doc_id IS NOT NULL THEN 'receipt' ELSE 'opening' END AS kind,
            coalesce(t.receipt_doc_id, t.opening_payable_id) AS target_id, coalesce(d.doc_no, o.doc_no) AS doc_no,
            coalesce(d.doc_date, o.as_of_date)::text AS date, t.amount_cents, po.doc_no AS purchase_order_no,
@@ -184,37 +145,27 @@ async function targetsOf(db: Db, r: Pick<RequestRow, 'id' | 'supplierId'>): Prom
     WHERE t.request_id = ${r.id} ORDER BY t.id`;
   if (rows.length === 0) return [];
   const open = r.supplierId === null ? [] : await openItems(db, r.supplierId);
-  return rows.map((t) => {
-    const item = open.find((i) => i.kind === t.kind && i.id === Number(t.targetId));
-    return {
-      kind: t.kind,
-      targetId: Number(t.targetId),
-      docNo: t.docNo,
-      date: t.date,
-      amountCents: Number(t.amountCents),
-      paidCents: Number(t.paidCents),
-      openCents: item ? item.openCents : 0,
-      purchaseOrderNo: t.purchaseOrderNo,
-    };
-  });
+  return rows.map((t) => ({ ...t, openCents: open.find((i) => i.kind === t.kind && i.id === t.targetId)?.openCents ?? 0 }));
 }
 
+/** 没结束的申请占着这家供应商的哪几笔、各多少（审批中、退回待改、批了没付完的，减去已经付到那一笔上的）；excludeRequestId 是正在改的这一张 */
+export async function heldByRequests(tx: Tx, supplierId: number, excludeRequestId: number | null = null): Promise<(kind: 'receipt' | 'opening', id: number) => number> {
+  const reserved = await tx<{ receiptDocId: number | null; openingPayableId: number | null; cents: string }[]>`
+    SELECT t.receipt_doc_id, t.opening_payable_id,
+           sum(greatest(0, t.amount_cents - coalesce((SELECT sum(pa.amount_cents) FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
+                 WHERE p.payment_request_id = t.request_id AND p.status = 'confirmed'
+                   AND (pa.receipt_doc_id = t.receipt_doc_id OR pa.opening_payable_id = t.opening_payable_id)), 0)))::text AS cents
+    FROM payment_request_targets t JOIN payment_requests r ON r.id = t.request_id
+    WHERE r.supplier_id = ${supplierId} AND r.status IN ('submitted', 'returned', 'approved')
+      ${excludeRequestId === null ? tx`` : tx`AND r.id <> ${excludeRequestId}`}
+    GROUP BY t.receipt_doc_id, t.opening_payable_id`;
+  return (kind, id) => Number(reserved.find((x) => (kind === 'receipt' ? x.receiptDocId : x.openingPayableId) === id)?.cents ?? 0);
+}
+
+type PaidRow = Omit<RequestPaymentView, 'kind' | 'allocations' | 'prepaidCents'>;
+
 async function paymentsOf(db: Db, requestId: number): Promise<RequestPaymentView[]> {
-  const pays = await db<
-    {
-      id: number;
-      docNo: string;
-      payDate: string;
-      amountCents: number;
-      method: PayMethod;
-      evidence: string;
-      note: string;
-      status: string;
-      createdByName: string;
-      createdAt: string;
-      voidReason: string | null;
-    }[]
-  >`
+  const pays = await db<PaidRow[]>`
     SELECT p.id, p.doc_no, p.pay_date, p.amount_cents, p.method, p.evidence, p.note, p.status, cb.display_name AS created_by_name, p.created_at, p.void_reason
     FROM payments p JOIN staff cb ON cb.id = p.created_by WHERE p.payment_request_id = ${requestId} AND p.status IN ('confirmed', 'voided') ORDER BY p.id`;
   const allocs = pays.length
@@ -223,61 +174,15 @@ async function paymentsOf(db: Db, requestId: number): Promise<RequestPaymentView
         FROM payment_allocations pa LEFT JOIN inv_docs d ON d.id = pa.receipt_doc_id LEFT JOIN opening_payables o ON o.id = pa.opening_payable_id
         WHERE pa.payment_id IN ${db(pays.map((p) => Number(p.id)))} ORDER BY pa.id`
     : [];
-  const payouts = await db<
-    {
-      id: number;
-      docNo: string;
-      payDate: string;
-      amountCents: number;
-      method: PayMethod;
-      evidence: string;
-      note: string;
-      status: string;
-      createdByName: string;
-      createdAt: string;
-      voidReason: string | null;
-    }[]
-  >`
+  const payouts = await db<PaidRow[]>`
     SELECT o.id, o.doc_no, o.pay_date, o.amount_cents, o.method, o.evidence, o.note, o.status, cb.display_name AS created_by_name, o.created_at, o.void_reason
     FROM contract_payouts o JOIN staff cb ON cb.id = o.created_by WHERE o.payment_request_id = ${requestId} ORDER BY o.id`;
   const out: RequestPaymentView[] = [];
   for (const p of pays) {
     const mine = allocs.filter((a) => Number(a.paymentId) === Number(p.id)).map((a) => ({ kind: a.kind, docNo: a.docNo, amountCents: Number(a.amountCents) }));
-    out.push({
-      kind: 'payment',
-      id: Number(p.id),
-      docNo: p.docNo,
-      payDate: p.payDate,
-      amountCents: Number(p.amountCents),
-      method: p.method,
-      evidence: p.evidence,
-      note: p.note,
-      status: p.status === 'voided' ? 'voided' : 'confirmed',
-      createdByName: p.createdByName,
-      createdAt: p.createdAt,
-      voidReason: p.voidReason,
-      allocations: mine,
-      prepaidCents: Number(p.amountCents) - mine.reduce((s, a) => s + a.amountCents, 0),
-    });
+    out.push({ kind: 'payment', ...p, allocations: mine, prepaidCents: p.amountCents - mine.reduce((s, a) => s + a.amountCents, 0) });
   }
-  for (const o of payouts) {
-    out.push({
-      kind: 'payout',
-      id: Number(o.id),
-      docNo: o.docNo,
-      payDate: o.payDate,
-      amountCents: Number(o.amountCents),
-      method: o.method,
-      evidence: o.evidence,
-      note: o.note,
-      status: o.status === 'voided' ? 'voided' : 'confirmed',
-      createdByName: o.createdByName,
-      createdAt: o.createdAt,
-      voidReason: o.voidReason,
-      allocations: [],
-      prepaidCents: 0,
-    });
-  }
+  for (const o of payouts) out.push({ kind: 'payout', ...o, allocations: [], prepaidCents: 0 });
   return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
@@ -315,18 +220,10 @@ export async function getPaymentRequest(db: Db, requestId: number, today: string
   let stagePlan: StagePlan | null = null;
   if (r.contractId !== null) stagePlan = (await contractPlan(db, r.contractId, today)).stages.find((s) => s.stage === r.stage) ?? null;
   const balance = r.supplierId === null ? null : await supplierBalanceOf(db, r.supplierId);
+  const { createdBy: createdById, ...row } = r;
   return {
-    ...toSummary(r),
-    departmentId: r.departmentId,
-    earlyReason: r.earlyReason,
-    returnedReason: r.returnedReason,
-    closedReason: r.closedReason,
-    closedByName: r.closedByName,
-    closedAt: r.closedAt,
-    submittedByName: r.submittedByName,
-    version: r.version,
-    contractTitle: r.contractTitle,
-    contractCategory: r.contractCategory,
+    ...row,
+    createdById,
     targets,
     payments: await paymentsOf(db, requestId),
     approval: await approvalBrief(db, 'payment_request', requestId),
@@ -347,8 +244,8 @@ export async function paymentRequestMeta(db: Db, today: string): Promise<Payment
   const rules = await loadExpenseRules(db);
   return {
     today,
-    suppliers: suppliers.map((s) => ({ ...s, id: Number(s.id) })),
-    contracts: contracts.map((c) => ({ ...c, id: Number(c.id), supplierId: c.supplierId === null ? null : Number(c.supplierId) })),
+    suppliers,
+    contracts,
     invoiceKinds: rules.invoiceTypes.filter((t) => t.needsNumber).map((t) => ({ key: t.key, label: t.label, taxRatesBp: t.taxRatesBp })),
   };
 }
@@ -440,20 +337,11 @@ async function checkPayablesRequest(tx: Tx, supplierId: number, targets: TargetI
   }
   // 8.1.10 急采后补合同（CK19）：要补合同、还没补上的急采不能申请付款
   await assertContractNotDue(tx, receiptIds);
-  // 别的没结束的申请占着的（审批中、退回待改、批了没付完的，减去已经付到那一笔上的）
-  const reserved = await tx<{ receiptDocId: number | null; openingPayableId: number | null; cents: string }[]>`
-    SELECT t.receipt_doc_id, t.opening_payable_id,
-           sum(greatest(0, t.amount_cents - coalesce((SELECT sum(pa.amount_cents) FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
-                 WHERE p.payment_request_id = t.request_id AND p.status = 'confirmed'
-                   AND (pa.receipt_doc_id = t.receipt_doc_id OR pa.opening_payable_id = t.opening_payable_id)), 0)))::text AS cents
-    FROM payment_request_targets t JOIN payment_requests r ON r.id = t.request_id
-    WHERE r.supplier_id = ${supplierId} AND r.status IN ('submitted', 'returned', 'approved')
-      ${excludeRequestId === null ? tx`` : tx`AND r.id <> ${excludeRequestId}`}
-    GROUP BY t.receipt_doc_id, t.opening_payable_id`;
+  const heldOn = await heldByRequests(tx, supplierId, excludeRequestId);
   for (const t of targets) {
     const item = items.find((i) => i.kind === t.kind && i.id === t.targetId);
     if (!item) throw unprocessable('ALLOCATION_TARGET_INVALID', '选的货款不属于这家供应商，或还没生效 / 已冲销 / 是现付的');
-    const held = Number(reserved.find((x) => (t.kind === 'receipt' ? Number(x.receiptDocId) === t.targetId : Number(x.openingPayableId) === t.targetId))?.cents ?? 0);
+    const held = heldOn(t.kind, t.targetId);
     const room = item.openCents - held;
     if (t.amountCents > room) {
       throw conflict(
@@ -491,74 +379,55 @@ export async function createPaymentRequest(deps: Deps, raw: unknown, actor: Acto
   if (input.expectedDate < today) throw badRequest('期望付款日不能早于今天');
   if (input.source.kind === 'payables' && input.early) throw badRequest('没挂合同的应付不用按提前付款申请');
   const requestHash = hashRequest({ ...input, clientKey: undefined });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM payment_requests WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张付款申请，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      // 先取操作编号的咨询锁（与「确认作废」串行），确认这笔没有被作废
-      await assertNotFenced(tx, input.clientKey, 'payment_request', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      let head: { supplierId: number | null; payee: string; payMode: PayMode; departmentId: number | null; contractId: number | null; stage: PaymentStage | null; amountCents: number; label: string };
-      if (input.source.kind === 'contract') {
-        const src = input.source;
-        const [c] = await tx<{ id: number }[]>`SELECT id FROM contracts WHERE id = ${src.contractId} FOR NO KEY UPDATE`;
-        if (!c) throw notFound('合同不存在');
-        const chk = await checkContractRequest(tx, today, { ...src, early: input.early, earlyReason: input.earlyReason }, null);
-        head = { ...chk, contractId: src.contractId, stage: src.stage, amountCents: src.amountCents, label: `${chk.contractNo} ${PAYMENT_STAGE_LABELS[src.stage]}` };
-      } else {
-        const src = input.source;
-        const sup = await lockSupplier(tx, src.supplierId);
-        await checkPayablesRequest(tx, src.supplierId, src.targets, null);
-        head = {
-          supplierId: src.supplierId,
-          payee: sup.name,
-          payMode: 'ap',
-          departmentId: null,
-          contractId: null,
-          stage: null,
-          amountCents: src.targets.reduce((s, t) => s + t.amountCents, 0),
-          label: sup.name,
-        };
-      }
-      const requestNo = await nextDocNo(tx, 'payment_request', 'FS', today);
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO payment_requests (request_no, supplier_id, payee, contract_id, stage, pay_mode, amount_cents, early, early_reason, expected_date, purpose,
-                                      department_id, status, submitted_by, client_key, request_hash, created_by, entity_id)
-        VALUES (${requestNo}, ${head.supplierId}, ${head.payee.slice(0, 60)}, ${head.contractId}, ${head.stage}, ${head.payMode}, ${head.amountCents},
-                ${input.early}, ${input.early ? input.earlyReason : ''}, ${input.expectedDate}, ${input.purpose}, ${head.departmentId}, 'submitted', ${actor.id},
-                ${input.clientKey}, ${requestHash}, ${actor.id},
-                -- 公司主体（8.0.22）：挂合同的跟合同，没挂的是当前门店的主体
-                coalesce((SELECT entity_id FROM contracts WHERE id = ${head.contractId}), yuzu_entity()))
-        RETURNING id`;
-      const requestId = Number(row!.id);
-      await lockAccountProfiles(tx, [requestId]);
-      await assertAccountCurrent(tx, requestId);
-      if (input.source.kind === 'payables') await insertTargets(tx, requestId, input.source.targets);
-      const r = await submitForApproval(tx, 'payment_request', requestId, { actor, timeZone: deps.config.timezone }, { fallback: true });
-      if (r.outcome === 'effective') await tx`UPDATE payment_requests SET status = 'approved', approved_at = now() WHERE id = ${requestId}`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'payment_doc',
-        targetType: 'payment_request',
-        targetId: requestId,
-        detail: { op: 'create', requestNo, for: head.label, amountCents: head.amountCents, early: input.early },
-        ip,
-      });
-      return { id: requestId, replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'payment_requests_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
+  return createOnce(deps.sql, 'payment_requests', { key: input.clientKey, type: 'payment_request', requestHash }, '该操作编号已用于另一张付款申请，请刷新页面后重新填写', async (tx) => {
+    let head: { supplierId: number | null; payee: string; payMode: PayMode; departmentId: number | null; contractId: number | null; stage: PaymentStage | null; amountCents: number; label: string };
+    if (input.source.kind === 'contract') {
+      const src = input.source;
+      const [c] = await tx<{ id: number }[]>`SELECT id FROM contracts WHERE id = ${src.contractId} FOR NO KEY UPDATE`;
+      if (!c) throw notFound('合同不存在');
+      const chk = await checkContractRequest(tx, today, { ...src, early: input.early, earlyReason: input.earlyReason }, null);
+      head = { ...chk, contractId: src.contractId, stage: src.stage, amountCents: src.amountCents, label: `${chk.contractNo} ${PAYMENT_STAGE_LABELS[src.stage]}` };
+    } else {
+      const src = input.source;
+      const sup = await lockSupplier(tx, src.supplierId);
+      await checkPayablesRequest(tx, src.supplierId, src.targets, null);
+      head = {
+        supplierId: src.supplierId,
+        payee: sup.name,
+        payMode: 'ap',
+        departmentId: null,
+        contractId: null,
+        stage: null,
+        amountCents: src.targets.reduce((s, t) => s + t.amountCents, 0),
+        label: sup.name,
+      };
     }
-    throw error;
-  }
+    const requestNo = await nextDocNo(tx, 'payment_request', 'FS', today);
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO payment_requests (request_no, supplier_id, payee, contract_id, stage, pay_mode, amount_cents, early, early_reason, expected_date, purpose,
+                                    department_id, status, submitted_by, client_key, request_hash, created_by, entity_id)
+      VALUES (${requestNo}, ${head.supplierId}, ${head.payee.slice(0, 60)}, ${head.contractId}, ${head.stage}, ${head.payMode}, ${head.amountCents},
+              ${input.early}, ${input.early ? input.earlyReason : ''}, ${input.expectedDate}, ${input.purpose}, ${head.departmentId}, 'submitted', ${actor.id},
+              ${input.clientKey}, ${requestHash}, ${actor.id},
+              -- 公司主体（8.0.22）：挂合同的跟合同，没挂的是当前门店的主体
+              coalesce((SELECT entity_id FROM contracts WHERE id = ${head.contractId}), yuzu_entity()))
+      RETURNING id`;
+    const requestId = Number(row!.id);
+    await lockAccountProfiles(tx, [requestId]);
+    await assertAccountCurrent(tx, requestId);
+    if (input.source.kind === 'payables') await insertTargets(tx, requestId, input.source.targets);
+    const r = await submitForApproval(tx, 'payment_request', requestId, { actor, timeZone: deps.config.timezone }, { fallback: true });
+    if (r.outcome === 'effective') await tx`UPDATE payment_requests SET status = 'approved', approved_at = now() WHERE id = ${requestId}`;
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'payment_doc',
+      targetType: 'payment_request',
+      targetId: requestId,
+      detail: { op: 'create', requestNo, for: head.label, amountCents: head.amountCents, early: input.early },
+      ip,
+    });
+    return requestId;
+  });
 }
 
 async function insertTargets(tx: Tx, requestId: number, targets: TargetIn[]) {
@@ -569,20 +438,7 @@ async function insertTargets(tx: Tx, requestId: number, targets: TargetIn[]) {
   }
 }
 
-interface LockedRequest {
-  id: number;
-  requestNo: string;
-  status: PaymentRequestStatus;
-  supplierId: number | null;
-  contractId: number | null;
-  stage: PaymentStage | null;
-  payMode: PayMode;
-  amountCents: number;
-  paidCents: number;
-  early: boolean;
-  version: number;
-  createdBy: number;
-}
+type LockedRequest = Pick<RequestRow, 'id' | 'requestNo' | 'status' | 'supplierId' | 'contractId' | 'stage' | 'payMode' | 'amountCents' | 'paidCents' | 'early' | 'version' | 'createdBy'>;
 
 /**
  * 这张申请正在一批没结束的批量付款里（8.0.21，Codex 审查 beabd59 后补）：只有那一行自己（用它的操作编号 ownKey）能登记付款；
@@ -601,15 +457,7 @@ async function lockRequest(tx: Tx, requestId: number): Promise<LockedRequest> {
     SELECT r.id, r.request_no, r.status, r.supplier_id, r.contract_id, r.stage, r.pay_mode, r.amount_cents, ${requestPaidSql(tx)} AS paid_cents, r.early, r.version, r.created_by
     FROM payment_requests r WHERE r.id = ${requestId} FOR UPDATE`;
   if (!r) throw notFound('付款申请不存在');
-  return {
-    ...r,
-    id: Number(r.id),
-    supplierId: r.supplierId === null ? null : Number(r.supplierId),
-    contractId: r.contractId === null ? null : Number(r.contractId),
-    amountCents: Number(r.amountCents),
-    paidCents: Number(r.paidCents),
-    createdBy: Number(r.createdBy),
-  };
+  return r;
 }
 
 const assertVersion = (r: { version: number }, version: number) => {
@@ -623,8 +471,7 @@ export async function resubmitPaymentRequest(deps: Deps, requestId: number, raw:
   const input = parse(ResubmitInput, raw);
   const today = todayIn(deps.config.timezone);
   if (input.expectedDate < today) throw badRequest('期望付款日不能早于今天');
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [head] = await tx<{ contractId: number | null; supplierId: number | null }[]>`SELECT contract_id, supplier_id FROM payment_requests WHERE id = ${requestId}`;
     if (!head) throw notFound('付款申请不存在');
     // 锁顺序与新建一样：合同（或供应商）→ 申请
@@ -657,12 +504,7 @@ export async function resubmitPaymentRequest(deps: Deps, requestId: number, raw:
         const current = await tx<TargetIn[]>`
           SELECT CASE WHEN receipt_doc_id IS NOT NULL THEN 'receipt' ELSE 'opening' END AS kind, coalesce(receipt_doc_id, opening_payable_id) AS target_id, amount_cents
           FROM payment_request_targets WHERE request_id = ${r.id}`;
-        await checkPayablesRequest(
-          tx,
-          r.supplierId!,
-          current.map((t) => ({ ...t, targetId: Number(t.targetId), amountCents: Number(t.amountCents) })),
-          r.id,
-        );
+        await checkPayablesRequest(tx, r.supplierId!, current, r.id);
       }
     }
     await tx`
@@ -683,8 +525,7 @@ const VersionReason = z.object({ version: z.number('缺少版本号，请刷新�
 /** 撤回（审批中）：回到「已退回」，可以改了再提交或作废 */
 export async function withdrawPaymentRequest(deps: Deps, requestId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(VersionReason, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const r = await lockRequest(tx, requestId);
     if (r.status === 'returned') return;
     assertVersion(r, input.version);
@@ -699,8 +540,7 @@ export async function withdrawPaymentRequest(deps: Deps, requestId: number, raw:
 /** 作废（没付过钱的）：经办、店主店总或登记付款的人 */
 export async function voidPaymentRequest(deps: Deps, requestId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(VersionReason, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const r = await lockRequest(tx, requestId);
     if (r.status === 'voided') return;
     assertVersion(r, input.version);
@@ -720,8 +560,7 @@ export async function voidPaymentRequest(deps: Deps, requestId: number, raw: unk
 /** 结束（付了一部分、剩下的不付了）：登记付款的人 */
 export async function endPaymentRequest(deps: Deps, requestId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(VersionReason, raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const r = await lockRequest(tx, requestId);
     if (r.status === 'ended') return;
     assertVersion(r, input.version);
@@ -742,15 +581,12 @@ export async function endPaymentRequest(deps: Deps, requestId: number, raw: unkn
 
 // ───────────────────────── 审批（审批中心与申请详情共用） ─────────────────────────
 
-const ApprovalFence = z.object({ requestId: id.optional(), level: z.number().int().min(1).max(3).optional(), batch: z.boolean().optional() });
-const ApproveInput = ApprovalFence.extend({ comment: z.string().trim().max(200, '意见最多 200 个字').default('') });
 const ReturnInput = ApprovalFence.extend({ reason: Reason });
 
 /** 同意、退回：最后一级同意后变「待付款」（申请一行 → 审批单一行） */
 export async function actOnPaymentRequest(deps: Deps, requestId: number, action: 'approve' | 'return', raw: unknown, actor: Actor) {
   const ctx = { actor, timeZone: deps.config.timezone };
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const r = await lockRequest(tx, requestId);
     if (action === 'approve') {
       const input = parse(ApproveInput, raw ?? {});
@@ -803,93 +639,75 @@ export async function payFromRequest(deps: Deps, requestId: number, raw: unknown
   assertNotFuture(input.payDate, deps.config.timezone);
   const allocated = input.allocations.reduce((s, a) => s + a.amountCents, 0);
   if (allocated > input.amountCents) throw badRequest(`核销合计 ${yuan(allocated)} 超过付款金额 ${yuan(input.amountCents)}`);
-  const requestHash = hashRequest({ ...input, clientKey: undefined, requestId });
-  const findExisting = async (db: Db) => {
-    const [row] = await db<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.opType !== 'payment' || row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的付款，请刷新页面后重新填写');
-    return Number(row.refId);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const existing = await findExisting(tx);
-      if (existing) return { paymentId: existing, replayed: true };
-      await assertNotFenced(tx, input.clientKey, 'payment', erpOpAbandoned);
-      const [head] = await tx<{ supplierId: number | null }[]>`SELECT supplier_id FROM payment_requests WHERE id = ${requestId}`;
-      if (!head) throw notFound('付款申请不存在');
-      if (head.supplierId === null) throw conflict('PAY_MODE_MISMATCH', '这张申请没有供应商档案，请登记合同付款');
-      const supplierId = Number(head.supplierId);
-      await lockSupplier(tx, supplierId);
-      await lockAccountProfiles(tx, [requestId]);
-      const r = await lockRequest(tx, requestId);
-      await assertAccountCurrent(tx, requestId, todayIn(deps.config.timezone));
-      if (r.payMode !== 'ap') throw conflict('PAY_MODE_MISMATCH', '服务、租赁、其他合同的申请请登记合同付款（不进供应商往来）');
-      await assertNotInBatch(tx, r.id, input.clientKey);
-      if (r.status !== 'approved') throw conflict('INVALID_STATE', r.status === 'paid' ? '这张申请已经付清了' : '只有批过（待付款）的申请可以登记付款');
-      const left = r.amountCents - r.paidCents;
-      if (input.amountCents > left) throw conflict('OVER_REQUEST', `申请 ${yuan(r.amountCents)}，已付 ${yuan(r.paidCents)}，这次最多付 ${yuan(left)}`, { leftCents: left });
-      let note = input.note;
-      if (r.contractId !== null) {
-        await assertNoAcceptanceHold(tx, r.contractId);
-        if (input.allocations.some((a) => a.kind !== 'receipt')) throw badRequest('合同的付款只能核销到这份合同的收货单上');
-        const ids = input.allocations.map((a) => a.targetId);
-        if (ids.length) {
-          const ok = await tx<{ id: number }[]>`
-            SELECT d.id FROM inv_docs d JOIN purchase_orders po ON po.id = d.purchase_order_id WHERE d.id IN ${tx(ids)} AND po.contract_id = ${r.contractId}`;
-          if (ok.length !== new Set(ids).size) throw unprocessable('ALLOCATION_NOT_IN_CONTRACT', '核销的收货单要是这份合同的采购单收的货');
-        }
-        if (allocated < input.amountCents) {
-          if (!input.prepay) throw badRequest('核销合计小于付款金额；其余要记为预付款请勾选「其余记为预付款」');
-          if (note.length < 2) note = `付款申请 ${r.requestNo} 预付`;
-        }
-      } else {
-        if (allocated !== input.amountCents) throw badRequest('没挂合同的付款要全部核销到申请里选的货款上');
-        const targets = await targetsOf(tx, { id: r.id, supplierId });
-        for (const a of input.allocations) {
-          const t = targets.find((x) => x.kind === a.kind && x.targetId === a.targetId);
-          if (!t) throw unprocessable('ALLOCATION_NOT_REQUESTED', '只能核销到申请里选的货款上');
-          if (a.amountCents > t.amountCents - t.paidCents)
-            throw conflict('OVER_REQUEST', `${t.docNo} 申请了 ${yuan(t.amountCents)}，已付 ${yuan(t.paidCents)}，这次最多 ${yuan(t.amountCents - t.paidCents)}`);
-        }
+  const op = { key: input.clientKey, type: 'payment', requestHash: hashRequest({ ...input, clientKey: undefined, requestId }), staffId: actor.id } as const;
+  const { id, replayed } = await registerOnce(deps.sql, 'payments', op, { mismatch: '该操作编号已用于另一笔不同的付款，请刷新页面后重新填写' }, async (tx) => {
+    const [head] = await tx<{ supplierId: number | null }[]>`SELECT supplier_id FROM payment_requests WHERE id = ${requestId}`;
+    if (!head) throw notFound('付款申请不存在');
+    if (head.supplierId === null) throw conflict('PAY_MODE_MISMATCH', '这张申请没有供应商档案，请登记合同付款');
+    const supplierId = Number(head.supplierId);
+    await lockSupplier(tx, supplierId);
+    await lockAccountProfiles(tx, [requestId]);
+    const r = await lockRequest(tx, requestId);
+    await assertAccountCurrent(tx, requestId, todayIn(deps.config.timezone));
+    if (r.payMode !== 'ap') throw conflict('PAY_MODE_MISMATCH', '服务、租赁、其他合同的申请请登记合同付款（不进供应商往来）');
+    await assertNotInBatch(tx, r.id, input.clientKey);
+    if (r.status !== 'approved') throw conflict('INVALID_STATE', r.status === 'paid' ? '这张申请已经付清了' : '只有批过（待付款）的申请可以登记付款');
+    const left = r.amountCents - r.paidCents;
+    if (input.amountCents > left) throw conflict('OVER_REQUEST', `申请 ${yuan(r.amountCents)}，已付 ${yuan(r.paidCents)}，这次最多付 ${yuan(left)}`, { leftCents: left });
+    let note = input.note;
+    if (r.contractId !== null) {
+      await assertNoAcceptanceHold(tx, r.contractId);
+      if (input.allocations.some((a) => a.kind !== 'receipt')) throw badRequest('合同的付款只能核销到这份合同的收货单上');
+      const ids = input.allocations.map((a) => a.targetId);
+      if (ids.length) {
+        const ok = await tx<{ id: number }[]>`
+          SELECT d.id FROM inv_docs d JOIN purchase_orders po ON po.id = d.purchase_order_id WHERE d.id IN ${tx(ids)} AND po.contract_id = ${r.contractId}`;
+        if (ok.length !== new Set(ids).size) throw unprocessable('ALLOCATION_NOT_IN_CONTRACT', '核销的收货单要是这份合同的采购单收的货');
       }
-      await checkAllocations(tx, supplierId, input.allocations, null);
-      const docNo = await nextDocNo(tx, 'payment', 'FK', input.payDate);
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO payments (doc_no, supplier_id, pay_date, amount_cents, method, evidence, note, status, client_key, created_by, payment_request_id, entity_id)
-        VALUES (${docNo}, ${supplierId}, ${input.payDate}, ${input.amountCents}, ${input.method}, ${input.evidence}, ${note}, 'submitted', ${input.clientKey}, ${actor.id}, ${r.id},
-                (SELECT entity_id FROM payment_requests WHERE id = ${r.id}))
-        RETURNING id`;
-      const paymentId = Number(row!.id);
+      if (allocated < input.amountCents) {
+        if (!input.prepay) throw badRequest('核销合计小于付款金额；其余要记为预付款请勾选「其余记为预付款」');
+        if (note.length < 2) note = `付款申请 ${r.requestNo} 预付`;
+      }
+    } else {
+      if (allocated !== input.amountCents) throw badRequest('没挂合同的付款要全部核销到申请里选的货款上');
+      const targets = await targetsOf(tx, { id: r.id, supplierId });
       for (const a of input.allocations) {
-        await tx`
-          INSERT INTO payment_allocations (payment_id, receipt_doc_id, opening_payable_id, amount_cents)
-          VALUES (${paymentId}, ${a.kind === 'receipt' ? a.targetId : null}, ${a.kind === 'opening' ? a.targetId : null}, ${a.amountCents})`;
+        const t = targets.find((x) => x.kind === a.kind && x.targetId === a.targetId);
+        if (!t) throw unprocessable('ALLOCATION_NOT_REQUESTED', '只能核销到申请里选的货款上');
+        if (a.amountCents > t.amountCents - t.paidCents)
+          throw conflict('OVER_REQUEST', `${t.docNo} 申请了 ${yuan(t.amountCents)}，已付 ${yuan(t.paidCents)}，这次最多 ${yuan(t.amountCents - t.paidCents)}`);
       }
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'payment', ${requestHash}, ${paymentId}, ${actor.id})`;
-      await logApproval(tx, 'payment', paymentId, 'create', actor.id);
-      // 申请已经批过：登记即确认（P7），记下按哪张申请
-      await confirmPayment(tx, { id: paymentId, supplierId, amountCents: input.amountCents, payDate: input.payDate }, actor, `按付款申请 ${r.requestNo}（已审批）`);
-      if (r.paidCents + input.amountCents === r.amountCents) await tx`UPDATE payment_requests SET status = 'paid', version = version + 1, updated_at = now() WHERE id = ${r.id}`;
-      else await tx`UPDATE payment_requests SET version = version + 1, updated_at = now() WHERE id = ${r.id}`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'payable_doc',
-        targetType: 'payment',
-        targetId: paymentId,
-        detail: { docNo, amountCents: input.amountCents, paymentRequest: r.requestNo },
-        ip,
-      });
-      return { paymentId, replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'idempotency_keys_pkey') || isUniqueViolation(error, 'payments_client_key_key')) {
-      const existing = await findExisting(deps.sql);
-      if (existing) return { paymentId: existing, replayed: true };
     }
-    throw error;
-  }
+    await checkAllocations(tx, supplierId, input.allocations, null);
+    const docNo = await nextDocNo(tx, 'payment', 'FK', input.payDate);
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO payments (doc_no, supplier_id, pay_date, amount_cents, method, evidence, note, status, client_key, created_by, payment_request_id, entity_id)
+      VALUES (${docNo}, ${supplierId}, ${input.payDate}, ${input.amountCents}, ${input.method}, ${input.evidence}, ${note}, 'submitted', ${input.clientKey}, ${actor.id}, ${r.id},
+              (SELECT entity_id FROM payment_requests WHERE id = ${r.id}))
+      RETURNING id`;
+    const paymentId = Number(row!.id);
+    for (const a of input.allocations) {
+      await tx`
+        INSERT INTO payment_allocations (payment_id, receipt_doc_id, opening_payable_id, amount_cents)
+        VALUES (${paymentId}, ${a.kind === 'receipt' ? a.targetId : null}, ${a.kind === 'opening' ? a.targetId : null}, ${a.amountCents})`;
+    }
+    await saveErpOp(tx, op, paymentId);
+    await logApproval(tx, 'payment', paymentId, 'create', actor.id);
+    // 申请已经批过：登记即确认（P7），记下按哪张申请
+    await confirmPayment(tx, { id: paymentId, supplierId, amountCents: input.amountCents, payDate: input.payDate }, actor, `按付款申请 ${r.requestNo}（已审批）`);
+    if (r.paidCents + input.amountCents === r.amountCents) await tx`UPDATE payment_requests SET status = 'paid', version = version + 1, updated_at = now() WHERE id = ${r.id}`;
+    else await tx`UPDATE payment_requests SET version = version + 1, updated_at = now() WHERE id = ${r.id}`;
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'payable_doc',
+      targetType: 'payment',
+      targetId: paymentId,
+      detail: { docNo, amountCents: input.amountCents, paymentRequest: r.requestNo },
+      ip,
+    });
+    return paymentId;
+  });
+  return { paymentId: id, replayed };
 }
 
 const PayoutInput = PayInput.omit({ allocations: true, prepay: true });
@@ -899,18 +717,12 @@ export async function payoutFromRequest(deps: Deps, requestId: number, raw: unkn
   const input = parse(PayoutInput, raw);
   assertNotFuture(input.payDate, deps.config.timezone);
   const requestHash = hashRequest({ ...input, clientKey: undefined, requestId });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM contract_payouts WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔合同付款，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, input.clientKey, 'contract_payout', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { payoutId: existing, replayed: true };
+  const { id, replayed } = await createOnce(
+    deps.sql,
+    'contract_payouts',
+    { key: input.clientKey, type: 'contract_payout', requestHash },
+    '该操作编号已用于另一笔合同付款，请刷新页面后重新填写',
+    async (tx) => {
       await lockAccountProfiles(tx, [requestId]);
       const r = await lockRequest(tx, requestId);
       await assertAccountCurrent(tx, requestId, todayIn(deps.config.timezone));
@@ -922,10 +734,10 @@ export async function payoutFromRequest(deps: Deps, requestId: number, raw: unkn
       if (input.amountCents > left) throw conflict('OVER_REQUEST', `申请 ${yuan(r.amountCents)}，已付 ${yuan(r.paidCents)}，这次最多付 ${yuan(left)}`, { leftCents: left });
       const docNo = await nextDocNo(tx, 'contract_payout', 'HF', input.payDate);
       const [row] = await tx<{ id: number }[]>`
-        INSERT INTO contract_payouts (doc_no, payment_request_id, pay_date, amount_cents, method, evidence, note, client_key, request_hash, created_by, entity_id)
-        VALUES (${docNo}, ${r.id}, ${input.payDate}, ${input.amountCents}, ${input.method}, ${input.evidence}, ${input.note}, ${input.clientKey}, ${requestHash}, ${actor.id},
-                (SELECT entity_id FROM payment_requests WHERE id = ${r.id}))
-        RETURNING id`;
+      INSERT INTO contract_payouts (doc_no, payment_request_id, pay_date, amount_cents, method, evidence, note, client_key, request_hash, created_by, entity_id)
+      VALUES (${docNo}, ${r.id}, ${input.payDate}, ${input.amountCents}, ${input.method}, ${input.evidence}, ${input.note}, ${input.clientKey}, ${requestHash}, ${actor.id},
+              (SELECT entity_id FROM payment_requests WHERE id = ${r.id}))
+      RETURNING id`;
       const payoutId = Number(row!.id);
       if (r.paidCents + input.amountCents === r.amountCents) await tx`UPDATE payment_requests SET status = 'paid', version = version + 1, updated_at = now() WHERE id = ${r.id}`;
       else await tx`UPDATE payment_requests SET version = version + 1, updated_at = now() WHERE id = ${r.id}`;
@@ -937,22 +749,16 @@ export async function payoutFromRequest(deps: Deps, requestId: number, raw: unkn
         detail: { op: 'create', docNo, amountCents: input.amountCents, paymentRequest: r.requestNo },
         ip,
       });
-      return { payoutId, replayed: false };
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'contract_payouts_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { payoutId: existing, replayed: true };
-    }
-    throw error;
-  }
+      return payoutId;
+    },
+  );
+  return { payoutId: id, replayed };
 }
 
 /** 冲销合同付款（#21：当月、对账付款或成本核算）：申请已付清的回到待付款 */
 export async function voidPayout(deps: Deps, payoutId: number, raw: unknown, actor: Actor, ip?: string) {
   const { reason } = parse(z.object({ reason: Reason }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [head] = await tx<{ requestId: number }[]>`SELECT payment_request_id AS request_id FROM contract_payouts WHERE id = ${payoutId}`;
     if (!head) throw notFound('合同付款不存在');
     // 锁顺序：申请 → 合同付款（与登记一样）

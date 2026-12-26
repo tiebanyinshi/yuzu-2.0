@@ -5,22 +5,14 @@
 //   · 回滚只撤 699 改的，有账号用着库管时中止；697 的回滚把约束收回原样。
 // 拦的是：升级后外联部还留着库管的活、门店自己加的权限被去掉、回滚把门店的也撤了、约束收不回去。
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, expect } from 'vitest';
+import { expect } from 'vitest';
 import { test } from './steps';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, TEST_DB } from './helpers';
+import { schemaWhere, upgradeSql } from './helpers';
 
 const NEW = ['697_position_keeper.sql', '698_position_keeper_validate.sql', '699_dept_access_1216.sql'];
 const rollback = (f: string) => new URL(`../docs/rollback/${f.replace(/\.sql$/, '.down.sql')}`, import.meta.url);
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const perms = async (key: string) => (await sql<{ permission: string }[]>`SELECT permission FROM position_suggestions WHERE position_key = ${key} ORDER BY permission`).map((r) => r.permission);
 const checkOf = async (table: string, name: string) =>

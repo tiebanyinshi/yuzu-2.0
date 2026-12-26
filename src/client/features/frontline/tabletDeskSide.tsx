@@ -6,10 +6,9 @@ import type { ReactNode } from 'react';
 import type { KitchenItem } from '@shared/dining';
 import { cn, formatTime } from '../../lib/utils';
 import { Badge, Kbd } from '../../components/ui';
+import { pressKey } from './deskKit';
+import { RecentEmpty, RecentText, recentTone, SIDE_BOX, SideRow } from './deskSideParts';
 import { SERVE_LIMIT_MIN, sortForDetail, stepText, stuckOf, waitedOf, type DeskRow, type Stuck } from './tabletDeskModel';
-
-const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
-const press = (key: string) => window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
 
 const DOT: Record<DeskRow['tone'], string> = { bad: 'bg-clay', warn: 'bg-yuzu-deep', busy: 'bg-lake', ok: 'bg-pine' };
 
@@ -101,25 +100,10 @@ export type Recent = { title: string; body?: string; rowKey: string | null; labe
 
 /** 「刚刚」：一直留着，写上一次操作的结果；点它选中刚动过的那一桌 */
 export function RecentBox({ recent, onGo }: { recent: Recent | null; onGo: () => void }) {
-  if (!recent) {
-    return (
-      <div className={box} data-testid="tablet-recent">
-        <h2 className="text-[13px] font-bold">刚刚</h2>
-        <p className="mt-0.5 text-[12.5px] text-ink-3">还没有操作。选一桌按 Enter 划菜，或 F2 平板开台；结果写在这里。</p>
-      </div>
-    );
-  }
+  if (!recent) return <RecentEmpty testId="tablet-recent">还没有操作。选一桌按 Enter 划菜，或 F2 平板开台；结果写在这里。</RecentEmpty>;
   return (
-    <button
-      type="button"
-      onClick={onGo}
-      className={cn('tap relative rounded-[14px] border px-4 py-2.5 text-left', recent.tone === 'error' ? 'border-clay bg-clay-soft' : 'border-yuzu bg-yuzu-soft/40')}
-      data-testid="tablet-recent"
-    >
-      <span className={cn('text-[12px] font-semibold', recent.tone === 'error' ? 'text-clay' : 'text-yuzu-deep')}>刚刚 · {formatTime(new Date(recent.at).toISOString())}</span>
-      <span className="mt-0.5 block text-[13.5px] font-bold text-ink">{recent.title}</span>
-      {recent.body && <span className="mt-0.5 block text-[12.5px] whitespace-pre-line text-ink-2">{recent.body}</span>}
-      {recent.label && <span className="mt-1 block text-[12px] font-semibold text-yuzu-deep">点这里选中 {recent.label}</span>}
+    <button type="button" onClick={onGo} className={cn('tap relative rounded-[14px] border px-4 py-2.5 text-left', recentTone(recent.tone))} data-testid="tablet-recent">
+      <RecentText tone={recent.tone} at={recent.at} title={recent.title} body={recent.body} bodyClass="whitespace-pre-line" pick={recent.label} />
     </button>
   );
 }
@@ -127,7 +111,7 @@ export function RecentBox({ recent, onGo }: { recent: Recent | null; onGo: () =>
 /** 通知：退菜审批批了、档口缺料退回（demo 里有，要主线补） */
 export function NoticeBox() {
   return (
-    <div className={box} data-testid="tablet-notices">
+    <div className={SIDE_BOX} data-testid="tablet-notices">
       <h2 className="text-[13px] font-bold">
         通知 <span className="font-normal text-ink-3">暂未开放</span>
       </h2>
@@ -140,7 +124,7 @@ export function NoticeBox() {
 export function StuckBox({ list, all, warnMinutes, onMore, onGo }: { list: (Stuck & { row: DeskRow })[]; all: boolean; warnMinutes: number; onMore: () => void; onGo: (row: DeskRow) => void }) {
   const show = all ? list : list.slice(0, 3);
   return (
-    <div className={cn(box, list.length && 'border-clay/60')} id="tablet-stuck" data-testid="tablet-stuck">
+    <div className={cn(SIDE_BOX, list.length && 'border-clay/60')} id="tablet-stuck" data-testid="tablet-stuck">
       <h2 className="text-[13px] font-bold">
         卡住了（领班看） <span className="num font-normal text-ink-3">{list.length}</span>
       </h2>
@@ -170,15 +154,6 @@ export function StuckBox({ list, all, warnMinutes, onMore, onGo }: { list: (Stuc
         </button>
       )}
     </div>
-  );
-}
-
-function Fact({ k, children }: { k: string; children: ReactNode }) {
-  return (
-    <>
-      <dt className="text-ink-3">{k}</dt>
-      <dd className="min-w-0 text-ink">{children}</dd>
-    </>
   );
 }
 
@@ -214,35 +189,35 @@ function DishLine({ k, now, warnMinutes }: { k: KitchenItem; now: number; warnMi
 export function DetailBox({ row: r, now, warnMinutes, acts }: { row: DeskRow; now: number; warnMinutes: number; acts: { key: string; name: string; dim: boolean; off?: boolean }[] }) {
   const items = sortForDetail(r.items);
   return (
-    <div className={box} data-testid="tablet-detail">
+    <div className={SIDE_BOX} data-testid="tablet-detail">
       <h2 className="flex flex-wrap items-center gap-2">
         <b className="num text-[17px]">{r.label}</b>
         {r.area && <span className="text-[12.5px] text-ink-3">{r.area}</span>}
         <Badge tone={r.stuck.length ? 'clay' : r.open.length ? 'lake' : 'pine'}>{r.open.length ? `还差 ${r.open.length} 道` : '上齐了'}</Badge>
       </h2>
       <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[12.5px]">
-        <Fact k="客人">
+        <SideRow k="客人">
           {r.guests !== null ? `${r.guests} 位 · ` : ''}
           {r.tags.length ? `手牌 ${r.tags.join('、')}` : r.kind === 'table' ? '桌台开的（没挂手牌）' : '—'}
-        </Fact>
+        </SideRow>
         {r.openedAt && (
-          <Fact k="开台">
+          <SideRow k="开台">
             {formatTime(r.openedAt)}（{Math.max(0, Math.floor((now - new Date(r.openedAt).getTime()) / 60_000))} 分钟）
-          </Fact>
+          </SideRow>
         )}
-        <Fact k="整单备注">
+        <SideRow k="整单备注">
           {r.notes.length ? <span className="font-semibold text-yuzu-deep">{r.notes.join('；')}</span> : <span className="text-ink-3">没有</span>}
           <span className="text-ink-4">（下单以后改：暂未开放）</span>
-        </Fact>
+        </SideRow>
         {r.closedTags.length > 0 && (
-          <Fact k="结账">
+          <SideRow k="结账">
             <span className="font-semibold text-yuzu-deep">手牌 {r.closedTags.join('、')} 已结账离店：还没上的菜先和前台确认</span>
-          </Fact>
+          </SideRow>
         )}
         {r.kind === 'table' && (
-          <Fact k="桌上的平板">
+          <SideRow k="桌上的平板">
             <span className="text-ink-2">客人在平板上下单时输手牌、桌号、人数；开台时记住手牌（清台前不用再输）暂未开放</span>
-          </Fact>
+          </SideRow>
         )}
       </dl>
       {items.length ? (
@@ -264,7 +239,7 @@ export function DetailBox({ row: r, now, warnMinutes, acts }: { row: DeskRow; no
           <button
             key={a.key}
             type="button"
-            onClick={() => press(a.key)}
+            onClick={() => pressKey(a.key)}
             className={cn(
               'tap relative flex h-10 items-center gap-1.5 rounded-full border border-line bg-paper-2 px-3 text-[13px] font-semibold',
               a.dim ? 'text-ink-4' : 'text-ink-2 hover:border-line-strong',
@@ -279,8 +254,8 @@ export function DetailBox({ row: r, now, warnMinutes, acts }: { row: DeskRow; no
   );
 }
 
-/** 这一页的规矩：收起来，点开看 */
-const RULES = [
+/** 这一页的规矩 */
+export const TABLET_RULES = [
   '照柚子四步：待做 → 制作中 → 已出餐 → 已上菜。厨房出餐了，送到桌上按 Enter 划掉；一道几份的可以先上几份（问「上了几份」，空着回车是全部）。',
   '划错了按 F7 撤回：一次上齐的菜回到「已出餐」（已上份数清零）；分次上了几份、还没上齐的撤回暂未开放，请厨房在出品屏上撤回。',
   'F3 起菜：这一桌等叫的菜一起进厨房。F4 催菜、F5 加急：这一桌还在等厨房的菜一起标（厨房屏上标出来）。',
@@ -289,17 +264,3 @@ const RULES = [
   '开了点单密码（后台「电子菜单 → 设置」，默认不要）：客人点完，服务员到桌边在平板上输自己的 6 位点单密码才进厨房；只有店长能切换（F10）。',
   '读卡器刷卡等于敲了这个牌号，光标在不在输入框里都认：平时刷卡找这张手牌的菜在哪一桌；平板开台问手牌时刷卡加进这一桌，同一桌再刷同一张只提示「本次已刷」。',
 ];
-export function RulesBox() {
-  return (
-    <details className={box} data-testid="tablet-rules">
-      <summary className="cursor-pointer text-[13px] font-bold">
-        这一页的规矩 <span className="font-normal text-ink-3">{RULES.length} 条，点开看</span>
-      </summary>
-      <ol className="mt-1.5 grid list-decimal gap-1 pl-5 text-[12.5px] text-ink-2">
-        {RULES.map((x) => (
-          <li key={x}>{x}</li>
-        ))}
-      </ol>
-    </details>
-  );
-}

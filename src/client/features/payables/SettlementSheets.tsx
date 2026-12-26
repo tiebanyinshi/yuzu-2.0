@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { ArrowRightLeft, HandCoins, RotateCcw, X } from 'lucide-react';
+import { ArrowRightLeft, HandCoins, RotateCcw } from 'lucide-react';
 import { formatAmount, parseYuan } from '@shared/money';
 import { PAY_METHOD_LABELS, PAYMENT_METHODS, SETTLEMENT_STATUS_LABELS, type ApOffsetDoc, type OpenItem, type PayMethod, type SupplierCredit, type SupplierRefundDoc } from '@shared/purchasing';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
@@ -11,8 +11,11 @@ import { Money } from '../../components/Money';
 import { Dialog, Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, IconButton, Input, MoneyInput, Notice, Select, Spinner, InfoItem as Info } from '../../components/ui';
+import { Badge, Button, Field, MoneyInput, Notice, Select, Spinner, InfoItem as Info } from '../../components/ui';
 import { useCredits, useInvalidateAll, useOffset, useOffsets, useOpenItems, useRefund, useRefunds } from '../purchasing/queries';
+import { DialogActions, ValueOptions, TextField, MoneyField } from '../inventory/formParts';
+import { useErpSubmit } from '../inventory/useErpSubmit';
+import { SheetClose } from '../inventory/sheetParts';
 
 // 可抵扣（预付款、退货余额）的核销与供应商退款（v0.7.12，#25、#20）
 
@@ -114,8 +117,7 @@ export function OffsetDialog({ supplierId, credit, onClose }: { supplierId: numb
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [date, setDate] = useState(session.calendarToday);
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { submit: send, busy, error, setError } = useErpSubmit('ap_offset', { onClose });
   // 结果待确认的核销记在本机（AGENTS.md）：在页面上方查回、按原内容重新提交或作废之前，不能再登记新的一笔
   const pending = useErpPending(['ap_offset']);
   const [last, setLast] = useState<SupplierCredit | null>(null);
@@ -143,36 +145,22 @@ export function OffsetDialog({ supplierId, credit, onClose }: { supplierId: numb
     if (pending.length > 0) return setError('上一笔核销结果待确认：请先在页面上方查回、按原内容重新提交或作废');
     if (lines.length === 0) return setError('请在要核销的货款上填金额');
     if (total > credit.availableCents) return setError(`核销合计 ¥${formatAmount(total)} 超过可抵扣 ¥${formatAmount(credit.availableCents)}`);
-    const body = {
-      clientKey: uuid(),
-      supplierId,
-      offsetDate: date,
-      credit: { kind: credit.kind, id: credit.id },
-      note: note.trim(),
-      lines: lines.map((l) => ({ kind: l.i.kind, targetId: l.i.id, amountCents: l.cents })),
-    };
-    setBusy(true);
-    setError(null);
-    try {
-      await sendErpOp({
-        key: body.clientKey,
-        type: 'ap_offset',
-        url: '/api/payables/offsets',
-        body,
-        summary: `${credit.docNo} 核销 ¥${formatAmount(total)} → ${lines.map((l) => l.i.docNo).join('、')}`,
-        staffName: session.staff.displayName,
-      });
-      await invalidate();
-      toast({ tone: 'success', title: '已核销', body: `${credit.docNo} 抵扣 ¥${formatAmount(total)}` });
-      onClose();
-    } catch (e) {
-      if (e instanceof UncertainError) {
-        toast({ tone: 'info', title: '核销结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要重新填写。' });
-        onClose();
-      } else setError(e instanceof ApiError ? e.message : errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    await send({
+      url: '/api/payables/offsets',
+      body: {
+        supplierId,
+        offsetDate: date,
+        credit: { kind: credit.kind, id: credit.id },
+        note: note.trim(),
+        lines: lines.map((l) => ({ kind: l.i.kind, targetId: l.i.id, amountCents: l.cents })),
+      },
+      summary: `${credit.docNo} 核销 ¥${formatAmount(total)} → ${lines.map((l) => l.i.docNo).join('、')}`,
+      ok: async () => {
+        await invalidate();
+        toast({ tone: 'success', title: '已核销', body: `${credit.docNo} 抵扣 ¥${formatAmount(total)}` });
+      },
+      unsure: { tone: 'info', title: '核销结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要重新填写。' },
+    });
   };
   return (
     <Dialog
@@ -186,12 +174,7 @@ export function OffsetDialog({ supplierId, credit, onClose }: { supplierId: numb
           <span className="mr-auto text-[13px] font-semibold text-ink-2">
             本次核销 <Money cents={total} className="font-bold" />
           </span>
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={pending.length > 0} onClick={save} data-testid="offset-submit">
-            确认核销
-          </Button>
+          <DialogActions onCancel={onClose} cancelVariant="secondary" busy={busy} disabled={pending.length > 0} onConfirm={save} testId="offset-submit" confirmLabel="确认核销" />
         </>
       }
     >
@@ -224,12 +207,8 @@ export function OffsetDialog({ supplierId, credit, onClose }: { supplierId: numb
           </ul>
         )}
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="核销日期" htmlFor="off-date">
-            <Input id="off-date" type="date" value={date} max={session.calendarToday} onChange={(e) => setDate(e.target.value)} />
-          </Field>
-          <Field label="说明" htmlFor="off-note">
-            <Input id="off-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="例如：退货款抵 10 月货款" />
-          </Field>
+          <TextField label="核销日期" id="off-date" type="date" value={date} onValue={setDate} max={session.calendarToday} />
+          <TextField label="说明" id="off-note" value={note} onValue={setNote} maxLength={200} placeholder="例如：退货款抵 10 月货款" />
         </div>
         {error && <Notice tone="error" title={error} />}
       </div>
@@ -324,27 +303,15 @@ export function RefundDialog({ supplierId, credit, onClose }: { supplierId: numb
             请先在页面上方查回、按原内容重新提交或作废，再登记新的退款。
           </Notice>
         )}
-        <Field label="退款金额" htmlFor="rf-amt">
-          <MoneyInput id="rf-amt" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
-        </Field>
-        <Field label="到账日期" htmlFor="rf-date">
-          <Input id="rf-date" type="date" value={form.date} max={session.calendarToday} onChange={(e) => setForm({ ...form, date: e.target.value })} />
-        </Field>
+        <MoneyField label="退款金额" id="rf-amt" value={form.amount} onValue={(v) => setForm({ ...form, amount: v })} />
+        <TextField label="到账日期" id="rf-date" type="date" value={form.date} onValue={(v) => setForm({ ...form, date: v })} max={session.calendarToday} />
         <Field label="方式" htmlFor="rf-method">
           <Select id="rf-method" value={form.method} onChange={(e) => setForm({ ...form, method: e.target.value as PayMethod })}>
-            {PAYMENT_METHODS.map((m) => (
-              <option key={m} value={m}>
-                {PAY_METHOD_LABELS[m]}
-              </option>
-            ))}
+            <ValueOptions values={PAYMENT_METHODS} labels={PAY_METHOD_LABELS} />
           </Select>
         </Field>
-        <Field label="凭据说明" htmlFor="rf-evidence">
-          <Input id="rf-evidence" value={form.evidence} maxLength={200} onChange={(e) => setForm({ ...form, evidence: e.target.value })} placeholder="到账流水号后四位" />
-        </Field>
-        <Field label="说明" htmlFor="rf-note" className="sm:col-span-2">
-          <Input id="rf-note" value={form.note} maxLength={200} onChange={(e) => setForm({ ...form, note: e.target.value })} />
-        </Field>
+        <TextField label="凭据说明" id="rf-evidence" value={form.evidence} onValue={(v) => setForm({ ...form, evidence: v })} maxLength={200} placeholder="到账流水号后四位" />
+        <TextField label="说明" id="rf-note" value={form.note} onValue={(v) => setForm({ ...form, note: v })} maxLength={200} fieldClassName="sm:col-span-2" />
         {error && <Notice tone="error" title={error} className="sm:col-span-2" />}
       </div>
     </Dialog>
@@ -384,9 +351,7 @@ function SheetHeader({ title, docNo, status, synthetic, onClose }: { title: stri
           {synthetic && <Badge tone="ember">合成演示</Badge>}
         </div>
       </div>
-      <IconButton label="关闭" onClick={onClose} className="-mr-2">
-        <X className="size-[18px]" />
-      </IconButton>
+      <SheetClose onClose={onClose} />
     </header>
   );
 }

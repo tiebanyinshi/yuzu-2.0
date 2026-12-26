@@ -4,8 +4,8 @@
 import { PurchasingTabs } from './PurchasingTabs';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, Navigate } from 'react-router';
-import { ArrowLeft, Download } from 'lucide-react';
+import { Navigate } from 'react-router';
+import { Download } from 'lucide-react';
 import { recentQuarters, SCORE_WEIGHTS, SUPPLIER_ADMISSION_LABELS, type SupplierScoreReport } from '@shared/supply';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
@@ -15,6 +15,7 @@ import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
 import { Badge, Notice, Select, Skeleton } from '../../components/ui';
+import { BackTitle } from '../inventory/formParts';
 
 const pct = (bp: number | null) => (bp === null ? '—' : `${(bp / 100).toFixed(1)}%`);
 
@@ -31,14 +32,7 @@ export function ScoresPage() {
     <>
       <PageHeader
         dateMode="calendar"
-        title={
-          <span className="flex items-center gap-2.5">
-            <Link to="/purchasing" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回采购">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            供应商评分
-          </span>
-        }
+        title={<BackTitle to="/purchasing" back="返回采购" title="供应商评分" />}
         subtitle={`按季度：准时率 × ${SCORE_WEIGHTS.onTime} + 合格率 × ${SCORE_WEIGHTS.quality} + 价格分 × ${SCORE_WEIGHTS.price}（待确认）；低于观察线的进观察名单，下采购单时提示`}
       />
       <PurchasingTabs active="scores" />

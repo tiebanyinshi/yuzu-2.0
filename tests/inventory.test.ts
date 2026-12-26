@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q } from './helpers';
 
 let ctx: TestContext;
 /** 物资经办（后勤人员，只有库存职责） */
@@ -18,8 +18,6 @@ let deptId: number;
 let supplierId: number;
 /** 采购经办（收货时一起验收，#17） */
 let buyerId: number;
-
-const q = (n: number) => Math.round(n * 1000);
 
 async function material(code: string, over: Record<string, unknown> = {}) {
   const res = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', {
@@ -115,8 +113,8 @@ describe('核心案例（库存部分）：拖鞋 箱入双出、拒收、领用
     expect(r1.noPo).toBe(false);
     expect(r1.coAcceptor.id).toBe(buyerId);
     expect(r1.warehouse).toMatchObject({ id: 1, kind: 'central' });
-    // 库管看不到金额（8.3.14 FR-08），负责人看得到
-    expect(r1.amountCents).toBeNull();
+    // 库管看得到收货单的金额（店主 2026-12-25，docs/DEPT_ASSETS.md 第 6.1 节），负责人也看得到
+    expect(r1.amountCents).toBe(144000);
     expect((await api(ctx.app, approver, 'GET', `/api/inventory/docs/${r1.id}`)).body.amountCents).toBe(144000);
     expect(r1.lines[0].rejectedMilli).toBe(q(200));
     expect(await stockOf(slipper.id)).toBe(q(900));

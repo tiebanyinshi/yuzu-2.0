@@ -7,7 +7,7 @@
 //   POST /api/gf/seals                     用印证照（已批合同未改动不重审、非合同文件、空白文件、电子证照水印副本、纸质证照借还）
 //   GET/POST /api/gf/licenses              证照台账（章证管理员）
 
-import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { assertInvoiceFree } from './petty-invoice';
 import { z } from 'zod';
 import { addWorkdays, type GfRole } from '@shared/govflow';
@@ -29,21 +29,19 @@ import {
 } from '@shared/govflow-expense';
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../../db';
-import { isUniqueViolation } from '../../db';
-import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { conflict, forbidden, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { NOT_EMPLOYEE_ROLES } from '../oa/org';
-import { insertDoc, latestFlow, loadDoc, registerHooks, rolesOf, submitFlow, type NewDoc } from './engine';
+import { onDuplicate } from '../../lib/duplicate';
+import { staffOnly } from './staff-only';
+import { shiftDate } from '@shared/labels';
+import { createDocOnce } from './doc-key';
+import { insertDoc, latestFlow, loadDoc, registerHooks, rolesOf, submitFlow, type NewDoc, holidaysSince, gfToday } from './engine';
 import { templateFor } from './types';
-import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
 
-let TZ = DEFAULT_STORE_TIMEZONE;
 const uuid = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const monthOf = (day: string) => `${day.slice(0, 7)}-01`;
 const nextMonth = (month: string) => {
@@ -51,15 +49,6 @@ const nextMonth = (month: string) => {
   d.setUTCMonth(d.getUTCMonth() + 1);
   return d.toISOString().slice(0, 10);
 };
-const addDays = (day: string, n: number) => {
-  const d = new Date(`${day}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-};
-async function holidays(db: Db) {
-  const rows = await db<{ day: string; kind: 'holiday' | 'workday' }[]>`SELECT day::text AS day, kind FROM oa_holidays WHERE day >= ${todayIn(TZ)}::date - 60`;
-  return new Map(rows.map((r) => [r.day, r.kind]));
-}
 /** 在途 + 通过的同类事项（没撤回、最近一轮没驳回） */
 const ACTIVE = (db: Db, type: string) => db`d.doc_type = ${type} AND d.withdrawn_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM gf_flows f WHERE f.doc_id = d.id AND f.status = 'rejected' AND f.round = (SELECT max(round) FROM gf_flows g WHERE g.doc_id = d.id))`;
@@ -67,30 +56,14 @@ const ACTIVE = (db: Db, type: string) => db`d.doc_type = ${type} AND d.withdrawn
 /** 新建事项并提交（操作编号幂等：同一编号重提返回原来那个） */
 async function createAndSubmit(deps: Deps, actor: Actor, clientKey: string, payload: unknown, build: (tx: Tx, requestHash: string) => Promise<NewDoc>, after?: (tx: Tx, id: number) => Promise<void>) {
   const requestHash = hashRequest(payload);
-  const existing = async (db: Db) => {
-    const [r] = await db<{ id: number; createdBy: number; requestHash: string }[]>`SELECT id, created_by, request_hash FROM gf_docs WHERE client_key = ${clientKey}`;
-    if (!r) return null;
-    if (Number(r.createdBy) !== actor.id || r.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一个事项，请刷新页面后重新填写');
-    return Number(r.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const found = await existing(tx);
-      if (found) return found;
-      const id = await insertDoc(tx, await build(tx, requestHash), actor, todayIn(TZ));
-      await after?.(tx, id);
-      const doc = await loadDoc(tx, id, true);
-      await submitFlow(tx, doc, await templateFor(tx, doc), actor);
-      return id;
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'gf_docs_client_key_key')) {
-      const found = await existing(deps.sql);
-      if (found) return found;
-    }
-    throw error;
-  }
+  const key = { clientKey, actorId: actor.id, requestHash, mismatch: '该操作编号已用于另一个事项，请刷新页面后重新填写' };
+  return createDocOnce(deps.sql, key, async (tx) => {
+    const id = await insertDoc(tx, await build(tx, requestHash), actor, gfToday());
+    await after?.(tx, id);
+    const doc = await loadDoc(tx, id, true);
+    await submitFlow(tx, doc, await templateFor(tx, doc), actor);
+    return id;
+  });
 }
 
 // ───────────────────────── 出差与差旅预算 ─────────────────────────
@@ -230,18 +203,15 @@ registerHooks('seal_use', {
   },
   beforeExecute: async (tx, doc, step, actor) => {
     const kind = doc.payload.kind as SealKind;
-    const hol = await holidays(tx);
-    const today = todayIn(TZ);
+    const hol = await holidaysSince(tx, 60);
+    const today = gfToday();
     if (kind === 'license_paper') {
       const licenseId = Number(doc.payload.licenseId);
       if (step === 'start') {
-        const due = addDays(today, Number(doc.payload.loanDays ?? 3));
-        try {
-          await tx`INSERT INTO gf_license_loans (license_id, doc_id, borrower_id, lent_by, due_on) VALUES (${licenseId}, ${doc.id}, ${doc.createdBy}, ${actor.id}, ${due})`;
-        } catch (error) {
-          if (isUniqueViolation(error, 'gf_license_loans_open_uq')) throw conflict('GF_LICENSE_OUT', '这份证照已经借出去了，还回来才能再借');
-          throw error;
-        }
+        const due = shiftDate(today, Number(doc.payload.loanDays ?? 3));
+        await tx`INSERT INTO gf_license_loans (license_id, doc_id, borrower_id, lent_by, due_on) VALUES (${licenseId}, ${doc.id}, ${doc.createdBy}, ${actor.id}, ${due})`.catch(
+          onDuplicate({ gf_license_loans_open_uq: () => conflict('GF_LICENSE_OUT', '这份证照已经借出去了，还回来才能再借') }),
+        );
         await tx`UPDATE gf_docs SET due_on = ${due} WHERE id = ${doc.id}`;
       } else if (step === 'complete') {
         await tx`UPDATE gf_license_loans SET returned_at = now(), returned_to = ${actor.id} WHERE doc_id = ${doc.id} AND returned_at IS NULL`;
@@ -276,12 +246,6 @@ async function licenses(db: Db, timeZone: string): Promise<LicenseView[]> {
 
 export function registerExpenseRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  TZ = deps.config.timezone;
-  const signedIn = guard();
-  const staffOnly: preHandlerAsyncHookHandler = async function (req, reply) {
-    await signedIn.call(this, req, reply);
-    if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
-  };
   // 办事（设差旅额度、维护证照台账）只认真实有效的角色授权：权限管理员（gf.roles）不能代行（业财法 V2.0 第 1 批）；
   // 只是看（内控公示类的汇总）的，权限管理员照旧看得到
   // scope：某个部门的事只认管得到这个部门的授权；不给是全局的事（只认不限部门的授权）
@@ -300,8 +264,8 @@ export function registerExpenseRoutes(app: FastifyInstance, deps: Deps) {
         if ((await latestFlow(tx, t.id))?.status !== 'approved') throw conflict('GF_NOT_APPROVED', '出差申请审批通过以后才能报销');
         const [dup] = await tx<{ bizNo: string }[]>`SELECT d.biz_no FROM gf_docs d WHERE ${ACTIVE(tx, 'expense')} AND (d.payload->>'travelDocId')::bigint = ${t.id} LIMIT 1`;
         if (dup) throw conflict('GF_DUPLICATE_CLAIM', `这次出差已经在 ${dup.bizNo} 报销过`);
-        const due = addWorkdays(String(t.payload.endDate), TRAVEL_CLAIM_WORKDAYS, await holidays(tx));
-        lateClaim = todayIn(TZ) > due;
+        const due = addWorkdays(String(t.payload.endDate), TRAVEL_CLAIM_WORKDAYS, await holidaysSince(tx, 60));
+        lateClaim = gfToday() > due;
       }
       return {
         docType: 'expense',
@@ -375,7 +339,7 @@ export function registerExpenseRoutes(app: FastifyInstance, deps: Deps) {
       }),
       req.query ?? {},
     );
-    const m = month ? `${month}-01` : monthOf(todayIn(TZ));
+    const m = month ? `${month}-01` : monthOf(gfToday());
     const oversight = await canOversee(req.actor, ['internal_control', 'finance_chief', 'cfo', 'finance_reviewer', 'chairman']);
     const [me] = await sql<{ departmentId: number | null }[]>`SELECT department_id FROM staff WHERE id = ${req.actor.id}`;
     const depts = await sql<{ id: number; name: string }[]>`
@@ -451,7 +415,7 @@ export function registerExpenseRoutes(app: FastifyInstance, deps: Deps) {
     return { docId };
   });
 
-  app.get('/api/gf/licenses', { preHandler: staffOnly }, async () => licenses(sql, TZ));
+  app.get('/api/gf/licenses', { preHandler: staffOnly }, async () => licenses(sql, deps.config.timezone));
   app.post('/api/gf/licenses', { preHandler: staffOnly }, async (req) => {
     const input = parse(z.object({ name: z.string().trim().min(1).max(60), kind: z.enum(['electronic', 'paper']), entityId: z.number().int().positive().nullable().default(null) }), req.body);
     if (!(await hasRole(req.actor, ['seal_keeper']))) throw forbidden('证照台账由章证管理员维护');

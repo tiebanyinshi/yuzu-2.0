@@ -6,6 +6,7 @@ import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
+import { restoreItemRoomGroupsAfterEach } from './item-room-groups-restore';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -55,6 +56,7 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
 
 test.describe('全品类价目表 ↔ 按摩项目分类 ↔ 房间板块双向同步', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会切换演示库价目表与房间面板，只在门店电脑尺寸执行一次');
+  restoreItemRoomGroupsAfterEach();
 
   test('导入存疑拦截与手改分类 → 生效同步分类与房间面板（保留首选）→ 面板放宽实时双向生效', async ({ page }) => {
     await login(page, 'linlan');

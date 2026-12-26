@@ -28,6 +28,7 @@ import { slimXlsx, ZipReadError } from '../../lib/xlsx-slim';
 import { cn, uuid } from '../../lib/utils';
 import { failText, unsettledText, useCc, useUnsettled } from './cc-context';
 import { Ic, Modal, useHost, yuan } from './cc-kit';
+import { ValueOptions } from '../inventory/formParts';
 
 /** 能选的部门（公司那一项不是部门） */
 const DEPTS = ORG_DEPARTMENTS.filter((d) => d.key !== 'company');
@@ -458,11 +459,7 @@ export function ImportModal() {
         <div className="field">
           <label htmlFor="cc-import-board">导到哪个板块（原料建在这个板块）</label>
           <select id="cc-import-board" value={board} disabled={busy === 'apply'} onChange={(e) => changeBoard(e.target.value as CostBoard)} data-testid="cc-import-board">
-            {COST_BOARDS.map((b) => (
-              <option key={b} value={b}>
-                {COST_BOARD_LABELS[b]}
-              </option>
-            ))}
+            <ValueOptions values={COST_BOARDS} labels={COST_BOARD_LABELS} />
           </select>
         </div>
         <div className="field">

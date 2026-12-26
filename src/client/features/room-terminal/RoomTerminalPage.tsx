@@ -40,7 +40,7 @@ import { useSpeech } from '../../lib/speech';
 import { composing } from '../../lib/keymap';
 import { cn, formatTime } from '../../lib/utils';
 import { Badge, Button, Field, Input, Notice, Spinner } from '../../components/ui';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { DataTable } from '../../components/DataTable';
 import { bindOps, extendBlocked as extendBlockedBy, extendOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
 import { BindPanel } from './BindPanel';
@@ -870,24 +870,20 @@ function PauseDialog({ open, onClose, onConfirm }: { open: boolean; onClose: () 
       title="暂停计时"
       description="暂停期间倒计时停住，暂停的时间不算钟数、不算提成；恢复后接着计时。钟房看得到每一次暂停"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            不暂停
-          </Button>
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={reason.trim().length < 2}
-            onClick={async () => {
-              setBusy(true);
-              await onConfirm(reason.trim());
-              setBusy(false);
-            }}
-            data-testid="rt-pause-confirm"
-          >
-            暂停计时
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          cancelText="不暂停"
+          loading={busy}
+          disabled={reason.trim().length < 2}
+          onClick={async () => {
+            setBusy(true);
+            await onConfirm(reason.trim());
+            setBusy(false);
+          }}
+          data-testid="rt-pause-confirm"
+        >
+          暂停计时
+        </DialogActions>
       }
     >
       <Field label="暂停原因" htmlFor="rt-pause-reason">
@@ -927,24 +923,20 @@ function RequestDialog({
       title="提交给钟房"
       description={`${s.techNo} 号 ${s.techName} · ${s.itemName}：钟房确认后才生效，终端上看得到处理结果`}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            不提交
-          </Button>
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={reason.trim().length < 2}
-            onClick={async () => {
-              setBusy(true);
-              await onConfirm(kind, reason.trim(), detail.trim());
-              setBusy(false);
-            }}
-            data-testid="rt-request-confirm"
-          >
-            提交「{TERMINAL_REQUEST_LABELS[kind]}」
-          </Button>
-        </>
+        <DialogActions
+          onCancel={onClose}
+          cancelText="不提交"
+          loading={busy}
+          disabled={reason.trim().length < 2}
+          onClick={async () => {
+            setBusy(true);
+            await onConfirm(kind, reason.trim(), detail.trim());
+            setBusy(false);
+          }}
+          data-testid="rt-request-confirm"
+        >
+          提交「{TERMINAL_REQUEST_LABELS[kind]}」
+        </DialogActions>
       }
     >
       <div className="space-y-4">

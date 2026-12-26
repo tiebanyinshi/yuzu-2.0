@@ -6,18 +6,19 @@
 //   · 收款时排第一笔、整笔带上；要撤在账单的团购券那一行点「撤掉」，写原因。
 // 原来 F11 只记在本机这一单上（换台、刷新就没了），收款时才变成一笔团购券；登记以后换台、交接都还在。
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { COUPON_CODE_PATTERN, COUPON_PLATFORM_LABELS, COUPON_PLATFORMS, normalizeCouponCode, type CheckoutPreview, type CouponPlatform } from '@shared/checkout';
-import type { FrontdeskOpLookup, VisitDetail } from '@shared/frontdesk';
+import type { VisitDetail } from '@shared/frontdesk';
+import type { TeamLeavePlan } from '@shared/group-reception';
 import { GROUP_BUY_MAX_LINES, GROUP_BUY_MAX_PER_VISIT, withBenefit } from '@shared/group-buy';
 import type { VerificationView, VoucherPreview } from '@shared/integrations';
 import { formatYuan, parseYuan } from '@shared/money';
 import { useToast } from '../../components/Toast';
 import { api, errorMessage } from '../../lib/api';
 import { useReasons, useSession } from '../../lib/session';
-import { useFrontdeskOp } from '../frontdesk/pending';
 import { useVoucherStatus, VoucherVerifyDialog } from '../pay/VoucherVerify';
 import type { Ask, StagedCoupon } from './cashierDeskModel';
+import { useVisitOp } from './visitOps';
 
 /**
  * 通用团购券能抵的基数：应收（不含服务费）减单项打折后，再扣掉不进通用团购券抵扣的团队套餐成交价 / 保底差额（TD10）
@@ -51,7 +52,25 @@ export const stagedHolds = (p: CheckoutPreview | undefined, due?: number | null,
     coverText: h.coverText,
     problem: h.problem,
     verified: h.verificationId !== null,
+    fixed: h.fixed === true,
   }));
+
+/**
+ * 账单上列的团购券：团员结账时（CX100，plan 是离场核对）只抵他自己付的部分，照核对写抵多少；抵不到的写先撤掉。不是团员结账的原样
+ */
+export function couponsShown(list: StagedCoupon[], plan: Pick<TeamLeavePlan, 'splits'> | null): StagedCoupon[] {
+  if (!plan) return list;
+  const self = new Map(plan.splits.flatMap((s) => s.groupBuys ?? []).map((h) => [h.holdId, h.amount]));
+  return list.map((c) => {
+    const amount = self.get(c.holdId);
+    if (amount === undefined) return c;
+    return { ...c, amount, leaving: true, coverText: `${c.coverText}，只抵自己付的`, problem: amount > 0 ? null : '抵不到自己付的部分，先撤掉它再结' };
+  });
+}
+
+/** 账单上这张券后面的一句：用不上的写原因；离场时抵过的写什么时候用；面值多的写不找零 */
+export const couponNote = (c: Pick<StagedCoupon, 'problem' | 'fixed' | 'leaving' | 'amount' | 'faceCents'>): string =>
+  c.problem ?? (c.fixed ? '团员结账时抵的，团队一起结账时照这个数用' : c.amount < c.faceCents ? `面值 ${formatYuan(c.faceCents)}，多的不找零` : c.leaving ? '这次收的已经减掉' : '收款时自动带上');
 
 type Found = { platform: CouponPlatform; faceCents: number; dealName: string; verificationId: number | null };
 
@@ -62,19 +81,10 @@ export function useGroupBuy(o: { v: VisitDetail | null; p: CheckoutPreview | und
   const staffName = useSession().staff.displayName;
   const voucher = useVoucherStatus();
   const visitId = o.v?.id ?? null;
-  const pick = (found: Extract<FrontdeskOpLookup, { found: true }>) => ('visit' in found ? found.visit : null);
-  const holdOp = useFrontdeskOp<VisitDetail>({ type: 'group_buy_hold', visitId, staffName, pick });
-  const removeOp = useFrontdeskOp<VisitDetail>({ type: 'group_buy_hold_remove', visitId, staffName, pick });
+  const holdOp = useVisitOp('group_buy_hold', visitId, staffName, '团购券没登记上');
+  const removeOp = useVisitOp('group_buy_hold_remove', visitId, staffName, '团购券没撤掉');
   // 接了平台验券的：核销那一步用柚子原来的验券框（有自己的「结果待确认」）
   const [verify, setVerify] = useState<{ platform: VoucherPreview['platform']; code: string; done: (v: VerificationView | null) => void } | null>(null);
-  useEffect(() => {
-    if (holdOp.state.phase === 'error') toast({ tone: 'error', title: '团购券没登记上', body: holdOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [holdOp.state]);
-  useEffect(() => {
-    if (removeOp.state.phase === 'error') toast({ tone: 'error', title: '团购券没撤掉', body: removeOp.state.message });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [removeOp.state]);
   const holds = stagedHolds(o.p);
 
   /** 认平台：接了平台验券的问平台（几家都认得的让收银员挑）、核销；没接的或平台不认得的手选平台、填面值 */

@@ -10,12 +10,13 @@ import type { BlacklistEntry } from '@shared/frontdesk-risk';
 import { maskPhone } from '@shared/labels';
 import type { MemberSummary } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useMembers } from '../../lib/queries';
 import { useCan, useReasons } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { ReasonChips } from '../../components/ReasonChips';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
@@ -36,23 +37,15 @@ function AddDialog({ member, onClose, onDone }: { member?: { id: number; name: s
   const [phone, setPhone] = useState('');
   const [name, setName] = useState('');
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, submit: run } = useSubmit();
   const found = useMembers(!member && by === 'member' && !picked ? q.trim() : '');
   const target = member ?? picked;
   const phoneOk = /^1\d{10}$/.test(phone.trim());
   const ok = reason.trim().length >= 2 && (target ? true : by === 'phone' && phoneOk && name.trim().length > 0);
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  const submit = () =>
+    run(async () => {
       onDone(await api.post<BlacklistEntry>('/api/frontdesk/blacklist', target ? { memberId: target.id, reason: reason.trim() } : { phone: phone.trim(), name: name.trim(), reason: reason.trim() }));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <Dialog
       open
@@ -60,14 +53,9 @@ function AddDialog({ member, onClose, onDone }: { member?: { id: number; name: s
       title={member ? `把「${member.name}」加入黑名单` : '加入黑名单'}
       description="加入以后，这位会员发牌时会被拒绝（提示原因与登记人）；确有需要时由值班经理及以上解除。登记与解除都留痕。"
       footer={
-        <>
-          <Button size="lg" variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button size="lg" variant="danger" disabled={!ok} loading={busy} onClick={submit} data-testid="blacklist-add-confirm">
-            加入黑名单
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelDisabled={busy} size="lg" variant="danger" disabled={!ok} loading={busy} onClick={submit} data-testid="blacklist-add-confirm">
+          加入黑名单
+        </DialogActions>
       }
     >
       <div className="space-y-4">
@@ -147,7 +135,7 @@ function AddDialog({ member, onClose, onDone }: { member?: { id: number; name: s
 function useLift(onDone: () => void) {
   const toast = useToast();
   const [lifting, setLifting] = useState<BlacklistEntry | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没有解除', body: errorMessage(e) }));
   const dialog = (
     <ReasonDialog
       open={!!lifting}
@@ -158,19 +146,14 @@ function useLift(onDone: () => void) {
       busy={busy}
       testId="blacklist-lift"
       onClose={() => setLifting(null)}
-      onConfirm={async (reason) => {
-        setBusy(true);
-        try {
+      onConfirm={(reason) =>
+        submit(async () => {
           await api.post(`/api/frontdesk/blacklist/${lifting!.id}/lift`, { reason });
           toast({ tone: 'success', title: `已解除「${lifting!.name}」的黑名单` });
           setLifting(null);
           onDone();
-        } catch (e) {
-          toast({ tone: 'error', title: '没有解除', body: errorMessage(e) });
-        } finally {
-          setBusy(false);
-        }
-      }}
+        })
+      }
     />
   );
   return { open: setLifting, dialog };

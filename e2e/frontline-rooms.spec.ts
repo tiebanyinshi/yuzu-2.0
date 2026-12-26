@@ -19,6 +19,7 @@
 //      点掉写回地址；房间历史带日期、「看全部」；有预订的房间详情里有「去预约看板」（库里此刻有才查）。
 //      改数据的只在门店电脑跑：右键改房态（选了马上生效、说明写「右键设置房态」）、ft 清洁完成、F10 标待清写说明、F11 维修后回车恢复使用写说明、ft 占用后回车取消占用，
 //      房间历史里有这两句说明；专用派对房今天订一场看「去预约看板」（走完取消）；「去处理」里确认作废（会在库里记一条作废的编号）。完整流程里到房核对异常的房号点了选中那间（被状态筛选挡住的放开）。
+//      占用、取消占用另在平板横屏、竖屏用手点走一遍（「改房态」与主按钮「取消占用」）。
 //   ⑧ 8.3.23 第三批（第 2.10 节 R-17 起）：只读的每个尺寸都跑——?view=map 是平面图、写回地址、pm 与「房间卡片 / 平面图」来回换（卡片视图整页一个输入框）；
 //      房号倒序记在这台设备上（刷新还是倒序，点回恢复）；地址上的 ?booking= 对不上的提示并从地址上去掉；
 //      刷卡不按半截卡号误选（v8.3.21 体检）：卡号前几位正好是一张在店客人的牌号，快的（8 毫秒）、慢的（80 毫秒）读卡器在房间卡片、平面图（含平面图的搜索框）
@@ -30,8 +31,10 @@
 //      输 wf（库里还有别的没房间的钟时先敲手牌号选这一个）→ 选房间、敲房号 → 钟出现在那间房里 → F5 下钟、待清、回车清洁完成；走完撤销来访。
 //   ⑩ 补单不填手工单号（8.3.43，只在门店电脑跑）：选中技师房输 bd → 手牌、项目、技师、点钟、0 分钟前 → 手工单号空着回车 → 补上，
 //      房间历史写「单号 BD-月日-时分（没填手工单号）」；走完作废这一笔、撤销来访。
+//   ⑪ #976 补的（只在门店电脑跑）：康美养生的棋牌房开房登记、换主手牌、移出、结束；娱乐部员工账号开派对房；打开「新房费计价」以后
+//      足浴包房只开房、客房选钟点或过夜（E8323）；技师预约带进康美养生、钟房直派。用到的规则、价格表、全店开关收尾时放回去。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
-// 专用的空间（三层 Q381）、项目、技师（R96）、客房（E8322）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
+// 专用的空间（三层 Q381）、项目、技师（R96）、客房（E8322、E8323）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { DiningAdmin } from '../src/shared/dining';
@@ -42,12 +45,16 @@ import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { RoomOrderHistory } from '../src/shared/room-orders';
 import type { RoomBoard, RoomRules, RoomsAdmin, StayDetail } from '../src/shared/rooms';
 import type { SpaceLedger } from '../src/shared/spaces';
+import type { TechBookingRow } from '../src/shared/tech-bookings';
+import type { UsageRules } from '../src/shared/usages';
 import { solidPng } from '../src/server/modules/legacy/samples';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { swipe } from './card-reader';
 import { ensureDish } from './dish-fixture';
 import { expectFits } from './fits';
+import { clickNav } from './nav';
 import { passPortal } from './portal';
+import { dropPriceRow, makePriceRow, priceTag, setNewRoomFee } from './price-room';
 import { logoutByApi } from './session';
 
 // 用例里先给技师上牌、再派钟：跑到一半碰上营业日切换就算「今天还没上牌」（#925），每条用例跑的时候把切换点挪开
@@ -1031,6 +1038,145 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
       await releaseGuest(page, tag);
     }
   });
+
+  // 店主 2026-12-21（docs/CRM_ROOM_FLOW.md 第 75、76 节）：棋牌房归康美养生，只开房计时。「棋牌房」不在默认的开单即占用业态里，
+  // 用例里临时加、用完放回原来的；价格走价格表（起开 1 小时 ¥88），开着换过主手牌的，结束时房费挂新的那位
+  test('康美养生的棋牌房：开房登记 → 加登记第二张手牌 → 设为主手牌 → 移出原来那位 → F6 结束，房费只挂新主手牌', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改规则、价格表，开单、结束，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const s = priceTag();
+    const [group, code] = [`E2E棋牌${s}`, `Q${s}4`];
+    const original = await getJson<UsageRules>(page, '/api/admin/usage-rules');
+    const [a, b] = [await checkin(page, 'E2E 棋牌房 甲'), await checkin(page, 'E2E 棋牌房 乙')];
+    let spaceId: number | null = null;
+    try {
+      await send(page, 'put', '/api/admin/usage-rules', { ...original, businessTypes: [...new Set([...original.businessTypes, '棋牌房'])] });
+      const plan = { mode: 'hourly', startPrice: 8800, startHours: 1, hourPrice: 6000 } as const;
+      spaceId = (await makePriceRow(page.request, { group, row: `E2E棋牌四人${s}`, businessType: '棋牌房', capacity: 4, plan, room: code })).spaceId!;
+
+      // 开房登记：手牌 → 人数 → 主手牌（回车 = 第一位）→ 开房
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('room-desk-title')).toHaveText('康美养生');
+      await page.getByTestId(`room-${code}`).click();
+      const primary = page.getByTestId('room-primary');
+      const recent = page.getByTestId('room-recent');
+      const ask = page.getByTestId('room-ask');
+      await expect(primary).toContainText('开房');
+      await primary.click();
+      await expect(page.getByTestId('open-reg-kind')).toContainText('棋牌房只开房计时');
+      await page.getByTestId('open-reg-tag').fill(a);
+      await page.getByTestId('open-reg-tag').press('Enter');
+      await expect(page.getByTestId(`open-reg-row-${a}`)).toBeVisible();
+      await page.getByTestId('open-reg-tag').press('Enter');
+      await expect(page.getByTestId('open-reg-guests')).toBeFocused();
+      await page.keyboard.type('2');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId(`open-reg-primary-${a}`)).toBeFocused();
+      await page.keyboard.press('Enter');
+      await page.getByTestId('open-reg-go').click();
+      await expect(recent).toContainText(`主手牌 ${a} · 2 位`);
+
+      // 加登记第二张：不是主手牌、不挂房费
+      const roster = page.getByTestId('room-roster');
+      await expect(page.getByTestId(`room-roster-${a}`)).toContainText('主手牌');
+      await page.getByTestId('room-roster-join').click();
+      await expect(ask).toContainText('登记客人');
+      await typeEnter(page, b);
+      const rowB = page.getByTestId(`room-roster-${b}`);
+      await expect(rowB).toBeVisible();
+      await expect(rowB).not.toContainText('挂房费');
+      // 设为主手牌：当场再确认一次；换完排到第一位
+      await page.getByTestId(`room-roster-primary-${b}`).click();
+      await expect(page.getByTestId(`room-roster-confirm-${b}`)).toContainText(`主手牌从 ${a} 换成 ${b}`);
+      await page.getByTestId(`room-roster-confirm-go-${b}`).click();
+      await expect(rowB).toContainText('挂房费');
+      await expect(roster.locator('li').first()).toHaveAttribute('data-testid', `room-roster-${b}`);
+      // 原来那位换下来以后能移出
+      await page.getByTestId(`room-roster-leave-${a}`).click();
+      await expect(page.getByTestId(`room-roster-${a}`)).toHaveCount(0);
+      await expect(roster).toContainText('1 张手牌');
+      const usage = (await cardBySpace(page, spaceId)).usage!;
+      expect(usage.payerTagCode).toBe(b);
+      expect(usage.people!.filter((x) => !x.leftAt).map((x) => x.tagCode)).toEqual([b]);
+
+      // F6 结束：写明挂哪张手牌；房费 ¥88 只在新主手牌的账上
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText(`挂到主手牌 ${b}`);
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('结束计费，转待清');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('待清');
+      await enterClean(page);
+      const amounts = async (tag: string) =>
+        (await getJson<{ lines: { status: string; amount: number }[] }>(page, `/api/frontdesk/visits/${(await visitOf(page, tag))!}`)).lines.filter((l) => l.status === 'active').map((l) => l.amount);
+      expect(await amounts(b)).toEqual([8800]);
+      expect(await amounts(a)).toEqual([]);
+    } finally {
+      try {
+        if (spaceId !== null) {
+          const r = await cardBySpace(page, spaceId);
+          if (r.usage) await send(page, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收尾' });
+          await clearRoom(page, spaceId);
+        }
+        await dropPriceRow(page.request, group);
+        await releaseGuest(page, a);
+        await releaseGuest(page, b);
+      } finally {
+        // 开单即占用的业态是全店的：前面收拾失败也一定放回去
+        await send(page, 'put', '/api/admin/usage-rules', original);
+      }
+    }
+  });
+
+  // RF135（docs/CRM_ROOM_FLOW.md 第 71 节）：娱乐部员工自己开、自己撤派对房，不用找前台
+  test('娱乐部员工账号（RF135）：侧栏「休闲娱乐」→「房间」，空着的派对房点「开房」开上，自己撤单', async ({ page: owner, browser }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '新建岗位账号、开单、撤单，只在门店电脑尺寸跑一次');
+    await login(owner, 'linlan');
+    const spaceId = await ensureParty(owner);
+    const tag = await checkin(owner, '合成客人');
+    const username = 'ent' + randomUUID().replaceAll('-', '').slice(0, 10);
+    const temp = (await send<{ temporaryPassword: string }>(owner, 'post', '/api/staff', { username, displayName: '合成娱乐部员工', position: 'ent.staff' })).temporaryPassword;
+    const ctx = await browser.newContext({ baseURL: BASE, locale: 'zh-CN', viewport: { width: 1500, height: 960 } });
+    const page = await ctx.newPage();
+    try {
+      expect((await page.request.post('/api/auth/login', { data: { username, password: temp } })).ok()).toBe(true);
+      expect((await page.request.post('/api/auth/change-password', { data: { currentPassword: temp, newPassword: temp + '9' } })).ok()).toBe(true);
+      expect((await getJson<{ permissions: string[] }>(page, '/api/auth/me')).permissions).toContain('room.operate');
+      // 照员工自己的走法：门户点 CRM 进门店，再点侧栏
+      await page.goto('/');
+      await page.getByTestId('portal-board-crm').click();
+      await clickNav(page, '休闲娱乐');
+      await page.getByTestId('leisure-switch-rooms').click();
+      await expect(page).toHaveURL(/\/crm\/leisure\/rooms/);
+      await page.getByTestId(`room-${PARTY}`).click();
+      const primary = page.getByTestId('room-primary');
+      await expect(primary).toContainText('开房');
+      await primary.click();
+      await page.getByTestId('open-reg-tag').fill(tag);
+      await page.getByTestId('open-reg-tag').press('Enter');
+      await expect(page.getByTestId(`open-reg-row-${tag}`)).toBeVisible();
+      await page.getByTestId('open-reg-tag').press('Enter');
+      await expect(page.getByTestId('open-reg-guests')).toBeFocused();
+      await page.keyboard.type('2');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId(`open-reg-primary-${tag}`)).toBeFocused();
+      await page.keyboard.press('Enter');
+      await page.getByTestId('open-reg-go').click();
+      const recent = page.getByTestId('room-recent');
+      await expect(recent).toContainText(`主手牌 ${tag} · 2 位`);
+      expect((await cardBySpace(owner, spaceId)).usage?.tagCode).toBe(tag);
+      // 开错了自己撤单（要原因），房间回到空闲
+      await typeEnter(page, 'cf');
+      await expect(page.getByTestId('room-ask')).toContainText(`撤单 · ${PARTY}`);
+      await typeEnter(page, 'E2E开错了');
+      await expect(recent).toContainText('撤单了，回到空闲');
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+    } finally {
+      await ctx.close();
+      const r = await cardBySpace(owner, spaceId);
+      if (r.usage) await send(owner, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收尾' });
+      await releaseGuest(owner, tag);
+    }
+  });
 });
 
 /** 本机「结果待确认」记录（frontdesk/pending.tsx）；用例里放假的编号，只查回、不提交 */
@@ -1273,25 +1419,62 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
       await clearRoom(page, spaceId);
     }
   });
+
+  // 上面那条用键盘走（ft、数字、回车），平板没有键盘：同一件事用手点。平板每条通道有自己的库，用完恢复，不影响门店电脑那条通道
+  test('平板：右栏点「改房态」占用、写原因，点「取消占用」放开', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === '门店电脑', '门店电脑在上面那条里用键盘走过；这条给平板横屏、竖屏用手点');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    await clearRoom(page, spaceId);
+    try {
+      await page.goto(NEW_URL);
+      const card = page.getByTestId(`room-${ROOM}`);
+      await card.click();
+      const ask = page.getByTestId('room-ask');
+      const status = page.getByTestId('room-detail-status');
+      const primary = page.getByTestId('room-primary');
+      await expect(status).toHaveText('空闲');
+      await page.getByTestId('room-act-ft').click();
+      await ask.getByRole('button', { name: /占用…/ }).click();
+      await expect(ask).toContainText(`占用 · ${ROOM}`);
+      await typeEnter(page, 'E2E平板占用');
+      await expect(status).toHaveText('占用');
+      await expect(page.getByTestId('room-detail-blocked')).toContainText('E2E平板占用');
+      await expect(card.getByTestId('rc-blocked')).toContainText('E2E平板占用');
+      await expectFits(page);
+      // 主按钮就是「取消占用」，点了先确认一次
+      await expect(primary).toContainText('取消占用');
+      await primary.click();
+      await expect(ask).toContainText(`取消占用 · ${ROOM}`);
+      await ask.getByRole('button', { name: /取消占用/ }).click();
+      await expect(status).toHaveText('空闲');
+      expect((await cardBySpace(page, spaceId)).status).toBe('free');
+    } finally {
+      await clearRoom(page, spaceId);
+    }
+  });
 });
 
 /** 8.3.23 第三批：这条用例专用的客房（房型、房间都以「E2E 前端线」开头，留在库里下次沿用） */
 const HOTEL_TYPE = { name: 'E2E 前端线大床房', kind: 'daily', price: 18800, blockMinutes: null, sortOrder: 9810, active: true } as const;
 const HOTEL_NO = 'E8322';
+/** 「新房费计价」那条用例专用的客房与房型：价格表的一行接到这个房型上，不动 E8322 */
+const FEE_HOTEL_TYPE = { name: 'E2E 前端线新计价房', kind: 'daily', price: 30000, blockMinutes: null, sortOrder: 9811, active: true } as const;
+const FEE_HOTEL_NO = 'E8323';
 
 /** 专用客房：没有就建（客房功能关着的先打开，返回原来的规则好关回去）；上次中断留下的入住撤掉，打扫好 */
-async function ensureHotel(page: Page): Promise<{ roomId: number; typeId: number; rules: RoomRules | null }> {
+async function ensureHotel(page: Page, type: typeof HOTEL_TYPE | typeof FEE_HOTEL_TYPE = HOTEL_TYPE, roomNo: string = HOTEL_NO): Promise<{ roomId: number; typeId: number; rules: RoomRules | null }> {
   let admin = await getJson<RoomsAdmin>(page, '/api/admin/rooms');
   const rules = admin.rules.enabled ? null : admin.rules;
   if (rules) await send(page, 'put', '/api/admin/rooms/rules', { ...rules, enabled: true });
-  if (!admin.rooms.some((r) => r.roomNo === HOTEL_NO)) {
+  if (!admin.rooms.some((r) => r.roomNo === roomNo)) {
     test.skip(admin.spaceRequired, '台账里有客房空间的库新建客房要选空间，这条用例不借别的房');
-    let typeId = admin.types.find((t) => t.name === HOTEL_TYPE.name)?.id;
-    if (!typeId) typeId = (await send<RoomsAdmin>(page, 'post', '/api/admin/rooms/types', HOTEL_TYPE)).types.find((t) => t.name === HOTEL_TYPE.name)!.id;
-    await send(page, 'post', '/api/admin/rooms/rooms', { roomNo: HOTEL_NO, floor: 'E2E', roomTypeId: typeId, sortOrder: 9810, active: true });
+    let typeId = admin.types.find((t) => t.name === type.name)?.id;
+    if (!typeId) typeId = (await send<RoomsAdmin>(page, 'post', '/api/admin/rooms/types', type)).types.find((t) => t.name === type.name)!.id;
+    await send(page, 'post', '/api/admin/rooms/rooms', { roomNo, floor: 'E2E', roomTypeId: typeId, sortOrder: type.sortOrder, active: true });
     admin = await getJson<RoomsAdmin>(page, '/api/admin/rooms');
   }
-  const room = admin.rooms.find((r) => r.roomNo === HOTEL_NO)!;
+  const room = admin.rooms.find((r) => r.roomNo === roomNo)!;
   await clearHotel(page, room.id);
   return { roomId: room.id, typeId: room.roomTypeId, rules };
 }
@@ -1549,6 +1732,169 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
       if (booking && (booking.status === 'pending' || booking.status === 'confirmed'))
         await send(page, 'post', `/api/bookings/${booking.id}/change`, { clientKey: randomUUID(), action: 'cancel', reason: 'E2E 收尾' });
       if (h.rules) await send(page, 'put', '/api/admin/rooms/rules', h.rules);
+    }
+  });
+});
+
+// 「新房费计价」（docs/ROOM_PRICE_TABLE.md 第 4 节）默认关、是全店的开关：每条用例里打开、收尾时一定关回去（前面收拾失败也关）
+test.describe('前端线 · 房态（新版）· 打开「新房费计价」（用例里开、用完关）', () => {
+  test.setTimeout(150_000);
+
+  /** 这位客人账上有效的几笔金额 */
+  const amountsOf = async (page: Page, tag: string) =>
+    (await getJson<{ lines: { status: string; amount: number }[] }>(page, `/api/frontdesk/visits/${(await visitOf(page, tag))!}`)).lines.filter((l) => l.status === 'active').map((l) => l.amount);
+
+  test('足浴包房：开关关着没有「开房」；打开以后点「开房（回车）」刷手牌开上，接着问开始计费', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改全店开关、价格表，开房计费，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const s = priceTag();
+    const [group, code] = [`E2E足浴${s}`, `Q${s}5`];
+    const tag = await checkin(page, 'E2E 足浴只开房');
+    let spaceId: number | null = null;
+    try {
+      const plan = { mode: 'hourly', startPrice: 18800, startHours: 2, hourPrice: 8800 } as const;
+      spaceId = (await makePriceRow(page.request, { group, row: `E2E足浴双人${s}`, businessType: '足浴', capacity: 2, plan, room: code })).spaceId!;
+      const primary = page.getByTestId('room-primary');
+      const ask = page.getByTestId('room-ask');
+      const recent = page.getByTestId('room-recent');
+      // ① 开关关着：选中这间空房，右栏没有「开房」（刷手牌只能安排项目）
+      await setNewRoomFee(page.request, false);
+      await page.goto(NEW_URL);
+      await page.getByTestId(`room-${code}`).click();
+      await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+      await expect(primary).toHaveCount(0);
+      // ② 打开以后按小时收的足浴包房能只开房：刷手牌开上，接着就问开始计费（起开价照价格表那一行）
+      await setNewRoomFee(page.request, true);
+      await page.reload();
+      await page.getByTestId(`room-${code}`).click();
+      await expect(primary).toContainText('开房（回车）');
+      await primary.click();
+      await expect(ask).toContainText('只开房');
+      await typeEnter(page, tag);
+      await expect(ask).toContainText('开始计费 · ');
+      await expect(ask).toContainText('起开 2 小时 ¥188');
+      await page.keyboard.press('Enter');
+      // 开房那一句里也有「开始计费」四个字，认挂进手牌的这一句
+      await expect(recent).toContainText(`起开 2 小时 ¥188 先挂进手牌 ${tag}`);
+      // ③ 房里登记着这位客人、在计费，起开价挂在他账上
+      const r = await cardBySpace(page, spaceId);
+      expect([r.status, r.fee?.status, r.guests.map((g) => g.tagCode)]).toEqual(['in_use', 'running', [tag]]);
+      expect(await amountsOf(page, tag)).toEqual([18800]);
+      // ④ 撤销计费：起开价作废，回到未计费（计费单挂的房费不能单条作废，收尾也要先走这一步）
+      await typeEnter(page, 'cj');
+      await expect(ask).toContainText('撤销计费 · ');
+      await typeEnter(page, 'E2E收尾');
+      await expect(recent).toContainText('撤销计费');
+      expect((await cardBySpace(page, spaceId)).fee?.status).toBe('off');
+      expect(await amountsOf(page, tag)).toEqual([]);
+    } finally {
+      try {
+        if (spaceId !== null) {
+          const r = await cardBySpace(page, spaceId);
+          if (r.fee?.status === 'running')
+            await send(page, 'post', `/api/room-center/rooms/${spaceId}/fee-revoke`, { clientKey: randomUUID(), expectedVersion: r.version, runId: r.fee.runId, reason: 'E2E 收尾' });
+          await clearRoom(page, spaceId);
+        }
+        await releaseGuest(page, tag);
+        await dropPriceRow(page.request, group);
+      } finally {
+        await setNewRoomFee(page.request, false);
+      }
+    }
+  });
+
+  // 退房补差要住满 3 小时才有，用例改不了入住时刻：补多少的算法由 tests/room-stay-price-table.test.ts 核对，
+  // 这里把退房预览的应补改成 ¥99，只核对页面照预览写补多少、照预览的数提交（提交时换回真的 0，服务端照样核对）
+  test('客房：入住选钟点或过夜，没选不入住；退房照预览写补多少', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改全店开关、价格表，入住、退房，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const h = await ensureHotel(page, FEE_HOTEL_TYPE, FEE_HOTEL_NO);
+    const s = priceTag();
+    const group = `E2E客房${s}`;
+    const tag = await checkin(page, 'E2E 新计价客房');
+    try {
+      // 不放房号：建一间业态「客房」的空间会让台账变成「新建客房要选空间」，别的客房用例就建不了自己的房
+      const plan = { mode: 'hotel', startPrice: 49900, startHours: 3, hourPrice: 9900, overnightPrice: 69900, graceMinutes: 15 } as const;
+      const row = await makePriceRow(page.request, { group, row: `E2E新计价房${s}`, businessType: '', plan });
+      await send(page, 'put', `/api/admin/room-categories/${row.categoryId}/hotel-room-type`, { roomTypeId: h.typeId, version: row.version });
+      await setNewRoomFee(page.request, true);
+      // 拦截在打开页面之前就装好：开着的页面上第一次装拦截、马上按 F6，浏览器偶尔来不及拦到（本机试下来约二十次漏一次）
+      const due = 9900;
+      let sentDue: number | null = null;
+      await page.route('**/api/rooms/stays/*/checkout-preview', async (route) => {
+        const res = await route.fetch();
+        await route.fulfill({ response: res, json: { ...((await res.json()) as object), dueAmount: due } });
+      });
+      await page.route('**/api/rooms/stays/*/close', async (route) => {
+        const body = route.request().postDataJSON() as { expectedDue: number };
+        sentDue = body.expectedDue;
+        await route.continue({ postData: JSON.stringify({ ...body, expectedDue: 0 }) });
+      });
+
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('room-ask');
+      const recent = page.getByTestId('room-recent');
+      const status = page.getByTestId('room-detail-status');
+      const go = page.getByTestId('room-checkin');
+      /** 点「入住」、刷手牌，走到「钟点还是过夜」 */
+      const askStay = async () => {
+        await go.click();
+        await expect(ask).toContainText('入住 · ');
+        await typeEnter(page, tag);
+        await expect(ask).toContainText('钟点还是过夜');
+      };
+      await page.getByTestId(`room-${FEE_HOTEL_NO}`).click();
+      await expect(status).toHaveText('空闲');
+
+      // ① 没选就退出：没入住；接口不带选的那一项也不让入住
+      await askStay();
+      await expect(ask).toContainText('钟点 3 小时');
+      await expect(ask).toContainText('过夜');
+      await page.keyboard.press('Escape');
+      await expect(ask).toBeHidden();
+      await expect(status).toHaveText('空闲');
+      await expect(go).toBeVisible();
+      const bare = await page.request.post('/api/rooms/checkin', { data: { clientKey: randomUUID(), roomId: h.roomId, tagCode: tag, guests: 1, expectedRate: 49900 } });
+      expect(bare.status()).toBe(422);
+      expect(((await bare.json()) as { error: { code: string } }).error.code).toBe('STAY_CHOICE');
+      expect(await amountsOf(page, tag)).toEqual([]);
+
+      // ② 选钟点 3 小时：照价格表 ¥499 挂上
+      await askStay();
+      await ask.getByRole('button', { name: /钟点 3 小时/ }).click();
+      await expect(recent).toContainText('入住（钟点）');
+      await expect(recent).toContainText('¥499');
+      expect(await amountsOf(page, tag)).toEqual([49900]);
+
+      // ③ 退房：照预览写要补 ¥99，提交的应补也是预览的数
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('要补房费 ¥99');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('退房，转待清');
+      await expect(recent).toContainText('补的房费 ¥99');
+      expect(sentDue).toBe(due);
+      await page.unrouteAll({ behavior: 'wait' });
+      await expect(status).toHaveText('待清');
+
+      // ④ 打扫好再入住，选过夜：¥699
+      await send(page, 'put', `/api/rooms/${h.roomId}/housekeeping`, { status: 'clean' });
+      await page.reload();
+      await page.getByTestId(`room-${FEE_HOTEL_NO}`).click();
+      await askStay();
+      await ask.getByRole('button', { name: /过夜/ }).click();
+      await expect(recent).toContainText('入住（过夜）');
+      await expect(recent).toContainText('¥699');
+      expect((await amountsOf(page, tag)).sort((x, y) => x - y)).toEqual([49900, 69900]);
+    } finally {
+      try {
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+        await clearHotel(page, h.roomId);
+        await releaseGuest(page, tag);
+        await dropPriceRow(page.request, group);
+      } finally {
+        await setNewRoomFee(page.request, false);
+        if (h.rules) await send(page, 'put', '/api/admin/rooms/rules', h.rules);
+      }
     }
   });
 });
@@ -2194,6 +2540,123 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       for (const id of ids) await clearRoom(page, id);
       await releaseGuest(page, a);
       await releaseGuest(page, b);
+    }
+  });
+
+  // 技师预约（TB10，docs/TECH_1213.md 第 11 节）：到店以后两个入口各派一次。价目、钟房各有一次故意比房态晚到：
+  // 预约要等这两样都到了再套用，早了项目、技师带不进来、技师邀约记不成扩钟（docs/VERIFICATION.md 第 6 节）
+  test('技师预约（TB10）：点「到店」去康美选房派钟、「钟房直派」各一次，回技师预约页都写「已派钟」', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、下预约、派钟，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    const ids = await preparePair(page);
+    const itemId = await ensureItem(page, ITEM);
+    type Clock = { technicians: { id: number; techNo: string }[]; sessions: { id: number; visitId: number; status: string; sessionNo: string; callType: string }[] };
+    const clockOf = () => getJson<Clock>(page, '/api/clockroom');
+    const techs = (await clockOf()).technicians;
+    const [t1, t2] = [techs.find((t) => t.techNo === TECH.techNo)!.id, techs.find((t) => t.techNo === TECH2.techNo)!.id];
+    const [a, b] = [await checkin(page, 'E2E 技师预约 甲'), await checkin(page, 'E2E 技师预约 乙')];
+    const [va, vb] = [(await visitOf(page, a))!, (await visitOf(page, b))!];
+    const booked: TechBookingRow[] = [];
+    // 订在明天下午 2 点：能约的第一格是 11:00、半小时一格，不随这会儿几点变
+    const { today } = await getJson<{ today: string }>(page, '/api/auth/me');
+    const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+    /** 下一张技师预约，走到「待使用」（到店的：技师接单、钟房确认；技师邀约跳过接单） */
+    const book = async (bookingType: 'store' | 'invite', technicianId: number, guestName: string) => {
+      const slots = await getJson<{ startsAt: string; free: number }[]>(page, `/api/bookings/slots?kind=technician&date=${tomorrow}&itemId=${itemId}&technicianId=${technicianId}`);
+      let row = await send<TechBookingRow>(page, 'post', '/api/tech-bookings', {
+        clientKey: randomUUID(),
+        bookingType,
+        technicianId,
+        itemId,
+        startsAt: slots[6]!.startsAt,
+        guestName,
+        guestPhone: '13900000397',
+      });
+      const at = booked.push(row) - 1;
+      for (const action of bookingType === 'store' ? ['accept', 'confirm'] : ['confirm'])
+        booked[at] = row = await send<TechBookingRow>(page, 'post', `/api/tech-bookings/${row.id}/step`, { clientKey: randomUUID(), action, expectedVersion: row.version });
+      expect(row.stage).toBe('ready');
+      return row;
+    };
+    /** 技师预约页翻到明天 */
+    const openTomorrow = async () => {
+      await page.goto('/crm/tech-bookings');
+      await page.getByRole('button', { name: '后一天' }).click();
+    };
+    try {
+      const store = await book('store', t1, 'E2E 预约到店');
+      const invite = await book('invite', t2, 'E2E 技师邀约');
+
+      // 指定的那一样比房态晚到 1.5 秒；拦截在打开页面之前装好，用到时才拖
+      let late = '';
+      await page.route(/\/api\/(catalog|clockroom)(\?|$)/, async (route) => {
+        if (late && route.request().url().includes(late)) await new Promise((done) => setTimeout(done, 1500));
+        await route.continue();
+      });
+      /** 康美养生「这一单」照预约带好了项目、技师、点钟，只差选房间 */
+      const carried = async () => {
+        await expect(page).toHaveURL(/\/crm\/room-center/);
+        await expect(page.getByTestId('room-order-booking-active')).toContainText(store.bookingNo);
+        await expect(page.getByTestId('room-order-项目')).toContainText(ITEM.name);
+        await expect(page.getByTestId('room-order-技师')).toContainText(`${TECH.techNo} 号`);
+        await expect(page.getByTestId('room-order-技师')).toContainText('点钟');
+      };
+
+      // ① 点「到店」、填手牌，转到康美养生（价目晚到）；退回去再点「去康美选房」（钟房晚到）；两次都带得全，选房派钟
+      await openTomorrow();
+      late = '/api/catalog';
+      await page.getByTestId(`tb-arrive-${store.bookingNo}`).click();
+      await page.getByTestId('tb-arrive-tag').fill(a);
+      await page.getByTestId('tb-action-submit').click();
+      await carried();
+      late = '';
+      await openTomorrow();
+      late = '/api/clockroom';
+      await page.getByTestId(`tb-go-dispatch-${store.bookingNo}`).click();
+      await carried();
+      late = '';
+      await page.unrouteAll({ behavior: 'wait' });
+      await typeEnter(page, PAIR[0]);
+      await expect(page.getByTestId('room-go')).toContainText(`派钟 · 通知 ${TECH.techNo} 号到 ${PAIR[0]}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText('已派钟');
+
+      // ② 「钟房直派」：到店用接口点（页面上点了到店就转去康美养生），第一项就是预约的那位、技师邀约记扩钟
+      await send(page, 'post', `/api/bookings/${invite.id}/change`, { clientKey: randomUUID(), action: 'arrive', tagCode: b });
+      await openTomorrow();
+      await page.getByTestId(`tb-go-clockroom-${invite.bookingNo}`).click();
+      const ask = page.getByTestId('clock-ask');
+      await expect(ask).toContainText(`按预约派钟 · 手牌 ${b}`);
+      const first = ask.getByRole('button', { name: `预约的 ${TECH2.techNo} 号` });
+      await expect(first).toContainText('扩钟');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('clock-recent')).toContainText(`已按预约 ${invite.bookingNo} 派钟`);
+
+      // ③ 技师预约页：两张都写派了哪一钟，不再有「去康美选房」
+      const sessions = (await clockOf()).sessions;
+      await openTomorrow();
+      for (const [row, visitId, callType] of [
+        [store, va, 'designated'],
+        [invite, vb, 'call'],
+      ] as const) {
+        const s = sessions.find((x) => x.visitId === visitId)!;
+        expect(s.callType, `${row.bookingNo} 的上钟方式`).toBe(callType);
+        await expect(page.getByTestId(`tb-session-${row.bookingNo}`)).toHaveText(`已派钟 ${s.sessionNo}`);
+        await expect(page.getByTestId(`tb-go-dispatch-${row.bookingNo}`)).toHaveCount(0);
+      }
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      // 钟房直派的那一钟没有房间，收拾房间收不到它：两位的钟都退掉
+      for (const s of (await clockOf()).sessions.filter((x) => [va, vb].includes(x.visitId) && ['waiting', 'serving'].includes(x.status)))
+        await send(page, 'post', `/api/clockroom/sessions/${s.id}/void`, { reason: 'E2E 收尾' });
+      for (const id of ids) await clearRoom(page, id);
+      await releaseGuest(page, a);
+      await releaseGuest(page, b);
+      // 还没点到店的预约取消，不占技师明天的时段
+      for (const x of booked) {
+        const now = await getJson<BookingDetail>(page, `/api/bookings/${x.id}`);
+        if (now.status === 'pending' || now.status === 'confirmed') await send(page, 'post', `/api/bookings/${x.id}/change`, { clientKey: randomUUID(), action: 'cancel', reason: 'E2E 收尾' });
+      }
     }
   });
 });

@@ -606,11 +606,12 @@ const pillar = (id: string, en: string, zh: string, color: string, page: string)
     [txt(`${id}-en`, '英文', en, en, 10, { font: 'en', weight: 700, letterSpacing: 0.1, color: '$cardInk' }), txt(`${id}-zh`, '中文', zh, zh, 15, { weight: 500, color: '$cardInk' })],
     { fill: color, stroke: null, strokeWidth: 0, layout: flow('column', 6, [18, 12, 18, 12], 'start', 'end'), sizing: { w: 'fill', h: 'fixed' }, action: { action: 'open.page', arg: page } },
   );
-const section = (id: string, name: string, eyebrow: string, title: string, body: StudioNode): StudioFrameNode => ({
+/** 只管排版的容器：没有底色和边框，宽度撑满、高度跟内容 */
+const plainFrame = (id: string, name: string, w: number, layout: StudioLayout, children: StudioNode[]): StudioFrameNode => ({
   type: 'frame',
   id,
   name,
-  ...at(0, 0, 375, 0),
+  ...at(0, 0, w, 0),
   sizing: { w: 'fill', h: 'hug' },
   fill: null,
   stroke: null,
@@ -618,68 +619,42 @@ const section = (id: string, name: string, eyebrow: string, title: string, body:
   radius: 0,
   shadow: 'none',
   clip: false,
-  layout: flow('column', 12, [20, 18, 4, 18]),
-  children: [
+  layout,
+  children,
+});
+const section = (id: string, name: string, eyebrow: string, title: string, body: StudioNode): StudioFrameNode =>
+  plainFrame(id, name, 375, flow('column', 12, [20, 18, 4, 18]), [
     txt(`${id}-eb`, '小标题（英文）', eyebrow, eyebrow, 11, { font: 'en', weight: 700, letterSpacing: 0.2, color: '$muted' }),
     txt(`${id}-h`, '标题', title, title, 18, { weight: 600 }),
     body,
-  ],
-});
+  ]);
+/** 一格一格的入口，排不下换行 */
+const entryGrid = (id: string, entries: StudioNode[]): StudioFrameNode => plainFrame(id, '入口', 339, flow('row', 11, [0, 0, 0, 0], 'start', 'start', true), entries);
 
 function defaultMpDoc(): StudioDoc {
-  const pillars: StudioFrameNode = {
-    type: 'frame',
-    id: 'home-pillars',
-    name: '三块业务',
-    ...at(0, 0, 375, 0),
-    sizing: { w: 'fill', h: 'hug' },
-    fill: null,
-    stroke: null,
-    strokeWidth: 0,
-    radius: 0,
-    shadow: 'none',
-    clip: false,
-    layout: flow('row', 8, [20, 18, 4, 18], 'start'),
-    children: [
-      pillar('home-taste', 'TASTE', '美食餐饮', '$energy', 'food'),
-      pillar('home-wellness', 'WELLNESS', '按摩疗愈', '$relax', 'booking'),
-      pillar('home-exp', 'EXPERIENCE', '日常娱乐', '$organic', 'guide'),
-    ],
-  };
-  const services = section('home-services', '服务', 'SERVICES', '服务', {
-    type: 'frame',
-    id: 'home-services-grid',
-    name: '入口',
-    ...at(0, 0, 339, 0),
-    sizing: { w: 'fill', h: 'hug' },
-    fill: null,
-    stroke: null,
-    strokeWidth: 0,
-    radius: 0,
-    shadow: 'none',
-    clip: false,
-    layout: flow('row', 11, [0, 0, 0, 0], 'start', 'start', true),
-    children: [
+  const pillars = plainFrame('home-pillars', '三块业务', 375, flow('row', 8, [20, 18, 4, 18], 'start'), [
+    pillar('home-taste', 'TASTE', '美食餐饮', '$energy', 'food'),
+    pillar('home-wellness', 'WELLNESS', '按摩疗愈', '$relax', 'booking'),
+    pillar('home-exp', 'EXPERIENCE', '日常娱乐', '$organic', 'guide'),
+  ]);
+  const services = section(
+    'home-services',
+    '服务',
+    'SERVICES',
+    '服务',
+    entryGrid('home-services-grid', [
       entry('home-code', '码', '会员码', 'code'),
       entry('home-prices', '价', '价目表', 'prices'),
       entry('home-guide', '导', '楼层导览', 'guide'),
       entry('home-coupons', '券', '我的券', 'coupons'),
-    ],
-  });
-  const memberEntries = section('member-entries', '我的入口', 'MY TOUCHILL', '我的', {
-    type: 'frame',
-    id: 'member-entries-grid',
-    name: '入口',
-    ...at(0, 0, 339, 0),
-    sizing: { w: 'fill', h: 'hug' },
-    fill: null,
-    stroke: null,
-    strokeWidth: 0,
-    radius: 0,
-    shadow: 'none',
-    clip: false,
-    layout: flow('row', 11, [0, 0, 0, 0], 'start', 'start', true),
-    children: [
+    ]),
+  );
+  const memberEntries = section(
+    'member-entries',
+    '我的入口',
+    'MY TOUCHILL',
+    '我的',
+    entryGrid('member-entries-grid', [
       entry('member-coupons', '券', '我的券', 'coupons'),
       entry('member-benefits', '益', '会员权益', 'benefits'),
       entry('member-ledger', '账', '账单流水', 'ledger'),
@@ -688,8 +663,8 @@ function defaultMpDoc(): StudioDoc {
       entry('member-invite', '邀', '邀请好友', 'invite'),
       entry('member-center', '领', '领券中心', 'coupon-center'),
       entry('member-code', '码', '会员码', 'code'),
-    ],
-  });
+    ]),
+  );
   const activityTitle = txt('activity-title', '活动标题', '活动页还没有排', 'Coming soon', 22, { weight: 600, align: 'center' });
   const activityNote = txt('activity-note', '说明', '在工作台里放海报、文字、按钮，发布以后这里就是新的活动页。', 'Posters, text and buttons go here.', 13, { align: 'center', color: '$muted' });
   const backHome: StudioButtonNode = {

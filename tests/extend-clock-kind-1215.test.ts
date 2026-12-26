@@ -12,9 +12,10 @@ import { test } from './steps';
 import type { ClockroomBoard } from '@shared/clockroom';
 import { productCodeRows, type ProductLibrary } from '@shared/product-library';
 import type { RoomCenterBoard } from '@shared/room-center';
-import type { SpaceLedger } from '@shared/spaces';
 import { readXlsx, type XlsxSheet } from '../src/server/lib/xlsx-read';
 import { api, setup, type TestContext } from './helpers';
+import { addItem as createItem, checkinTag, seqTag } from './desk-kit';
+import { importSpaces } from './room-kit';
 
 let ctx: TestContext;
 const spaceId: Record<string, number> = {};
@@ -27,18 +28,10 @@ const SPACES_CSV = ['楼层,区域字母,编码,业态,容量(人),建议显示�
 const LIB = '/api/admin/product-library';
 
 async function addItem(name: string, minutes: number, clockKind: 'single' | 'double' | null, prices: { standard?: number; professional?: number; premium?: number }) {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: 'SPA身体', durationMinutes: minutes, clockKind, technicianRequired: true, prices });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  itemId[name] = (r.body.items as { id: number; name: string }[]).find((i) => i.name === name)!.id;
+  itemId[name] = await createItem(ctx, { name, category: 'SPA身体', durationMinutes: minutes, clockKind, technicianRequired: true, prices });
 }
 
-async function checkin() {
-  tagSeq += 1;
-  const tagCode = `K${String(tagSeq).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { visitId: (r.body.visits as { id: number }[])[0]!.id, tagCode };
-}
+const checkin = () => checkinTag(ctx, seqTag('K', ++tagSeq), { zone: 'female' });
 
 /** 钟房派钟、立即上钟，返回钟单 */
 async function dispatch(item: string, technicianId: number, expectedTotal: number) {
@@ -71,9 +64,7 @@ const grid = (sheet: XlsxSheet) => [...sheet.rows.entries()].sort(([a], [b]) => 
 
 beforeAll(async () => {
   ctx = await setup();
-  const imp = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv: SPACES_CSV, encoding: 'UTF-8', clientKey: randomUUID() });
-  expect(imp.status, JSON.stringify(imp.body)).toBe(201);
-  for (const s of ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body as SpaceLedger).spaces) spaceId[s.code] = s.id;
+  Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 30, width: 3, zone: 'female' })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
 

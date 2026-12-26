@@ -57,6 +57,7 @@ import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { toCsv, csvReply } from '../lib/csv';
 import { conflict, notFound } from '../lib/errors';
+import { countCheck } from '../lib/self-check';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { lockSettings, sameJson, saveRuleSetting } from '../lib/rule-settings';
 import { setTxTimeouts } from '../lib/tx';
@@ -64,8 +65,9 @@ import { assertNotFenced } from '../lib/fences';
 import { onDueSettled, onGradeChanged, onMembersGraded } from './benefits';
 import { erpOpAbandoned } from './erp-ops';
 import { activeTrialsOf, convertTrials, expireTrials, hasOverdueTrials, trialSummary } from './member-trials';
-import { loadSettings } from './settings';
+import { businessDay, loadSettings } from './settings';
 import { loadVipLockerRules } from './vip-lockers';
+import { settingRow } from '../lib/store-settings';
 
 const RULES_KEY = 'membership_rules';
 /** 已有会员上线定档的标记（只做一次） */
@@ -74,7 +76,7 @@ const LIVE_KEY = 'membership_live';
 // ───────────────────────── 会员规则 ─────────────────────────
 
 export async function loadMembershipRules(db: Db): Promise<MembershipRules> {
-  const [row] = await db<{ value: Partial<MembershipRules> }[]>`SELECT value FROM settings WHERE key = ${RULES_KEY}`;
+  const row = await settingRow<Partial<MembershipRules>>(db, RULES_KEY);
   return { ...DEFAULT_MEMBERSHIP_RULES, ...row?.value };
 }
 
@@ -158,21 +160,15 @@ export async function memberFamily(db: Db, memberId: number): Promise<number[]> 
   return rows.map((r) => Number(r.id));
 }
 
-/** 净储值消费：from 到 to（营业日，含两端）的储值消费；撤销了的（含反结账）不算 */
-async function spendBetween(db: Db, memberId: number, from: string, to: string): Promise<number> {
+/**
+ * 净储值消费：from（营业日，含）以来的储值消费，撤销了的（含反结账）不算；给了 to 的只算到那一天（含）。
+ * 不给 to 时不设上限：消费的营业日不会在今天之后，补录、跨夜结账记在更早的营业日也照算
+ */
+async function netSpend(db: Db, memberId: number, from: string, to?: string): Promise<number> {
   const family = await memberFamily(db, memberId);
   const [r] = await db<{ s: number }[]>`
     SELECT coalesce(sum(total_amount), 0) AS s FROM consumptions
-    WHERE member_id IN ${db(family)} AND status = 'completed' AND business_date BETWEEN ${from} AND ${to}`;
-  return Number(r!.s);
-}
-
-/** 周期开始以来的净储值消费（消费的营业日不会在今天之后；补录、跨夜结账记在更早的营业日也照算） */
-async function spendSince(db: Db, memberId: number, from: string): Promise<number> {
-  const family = await memberFamily(db, memberId);
-  const [r] = await db<{ s: number }[]>`
-    SELECT coalesce(sum(total_amount), 0) AS s FROM consumptions
-    WHERE member_id IN ${db(family)} AND status = 'completed' AND business_date >= ${from}`;
+    WHERE member_id IN ${db(family)} AND status = 'completed' AND business_date >= ${from} ${to ? db`AND business_date <= ${to}` : db``}`;
   return Number(r!.s);
 }
 
@@ -253,7 +249,7 @@ async function projectDue(db: Db, rules: MembershipRules, memberId: number, stat
   for (let i = 0; i < 40; i++) {
     const end = expiryWindowEnd(cur);
     if (cur.grade === 0 || !cur.cycleStart || !end || end >= today) break;
-    const spend = await spendBetween(db, memberId, cur.cycleStart, end);
+    const spend = await netSpend(db, memberId, cur.cycleStart, end);
     const step = expiryStep(rules, cur, spend, today);
     if (!step) break;
     steps.push({ kind: step.kind, from: cur, next: step.next, spend });
@@ -471,7 +467,7 @@ export async function onStoredValueSpend(tx: Tx, o: { memberId: number; consumpt
   if (!current) return;
   const { state } = await settleDue(tx, rules, o.memberId, current.state, o.today);
   if (state.grade === 0 || !state.cycleStart || !state.cycleEnd) return;
-  const spend = await spendSince(tx, o.memberId, state.cycleStart);
+  const spend = await netSpend(tx, o.memberId, state.cycleStart);
   if (state.graceUntil !== null) {
     if (spend >= tierTargets(rules, state.grade).honor) {
       const to: GradeState = { grade: state.grade, tier: 2, ...cycleFrom(rules, shiftDate(state.cycleEnd, 1)), graceUntil: null };
@@ -624,8 +620,6 @@ export async function runMembershipDaily(deps: Pick<Deps, 'sql' | 'config'>, now
 
 // ───────────────────────── 读：等级卡、徽标、看板、名单 ─────────────────────────
 
-const today = async (db: Db, timezone: string, at = new Date()) => businessDateOf(at, timezone, (await loadSettings(db)).businessDayStartHour);
-
 const EVENT_COLUMNS = (db: Db) => db`
   e.id, e.kind, e.business_date, e.from_grade, e.from_tier, e.to_grade, e.to_tier, e.cycle_start, e.cycle_end, e.grace_until,
   e.cycle_spend, e.rolling_recharge, r.doc_no AS recharge_doc_no, c.doc_no AS consumption_doc_no, s.display_name AS staff_name, e.reason, e.created_at`;
@@ -644,7 +638,7 @@ export async function memberGradeInfo(db: Db, memberId: number, todayDate: strin
   const current = await readGrade(db, memberId);
   if (!current) throw notFound('会员不存在');
   const { state } = await projectDue(db, rules, memberId, current.state, todayDate);
-  const spend = state.grade > 0 && state.cycleStart ? await spendSince(db, memberId, state.cycleStart) : 0;
+  const spend = state.grade > 0 && state.cycleStart ? await netSpend(db, memberId, state.cycleStart) : 0;
   const rolling = await rollingRecharge(db, rules, memberId, todayDate);
   // 下一档按现在的档阶算（Codex 自动审查 43d53e9）：滚动累计已经够得上更高档时（上线定档封顶、手动调低、门槛改低），
   // 下一笔充值就升到够得上的那一档，还差 0；不按「充 0 元」推演，否则会跳过这一档、甚至显示「已是最高档」
@@ -738,7 +732,7 @@ export async function membershipOverview(db: Db, todayDate: string): Promise<Mem
     FROM members WHERE grade > 0`;
   const jobs = await db<MembershipJobRun[]>`
     SELECT ${JOB_COLUMNS(db)} FROM membership_job_runs WHERE job = 'daily' ORDER BY business_date DESC LIMIT 14`;
-  const [live] = await db<{ value: MembershipOverview['live'] }[]>`SELECT value FROM settings WHERE key = ${LIVE_KEY}`;
+  const live = await settingRow<MembershipOverview['live']>(db, LIVE_KEY);
   return {
     trials: await trialSummary(db, todayDate),
     today: todayDate,
@@ -847,11 +841,11 @@ export async function adjustMemberGrade(deps: Deps, memberId: number, raw: unkno
         throw conflict('GRADE_CHANGED', '这位会员的档阶刚刚有变化（充值、消费或到期处理），请刷新后再调整', { version: current.version });
       }
       const rules = await loadMembershipRules(tx);
-      const date = await today(tx, deps.config.timezone, at);
+      const date = await businessDay(tx, deps.config.timezone, at);
       const { state } = await settleDue(tx, rules, memberId, current.state, date);
       const grade = asGrade(input.grade);
       const to: GradeState = grade === 0 ? { ...L0_STATE } : { grade, tier: input.tier as Tier, ...cycleFrom(rules, date), graceUntil: null };
-      const spend = state.grade > 0 && state.cycleStart ? await spendSince(tx, memberId, state.cycleStart) : 0;
+      const spend = state.grade > 0 && state.cycleStart ? await netSpend(tx, memberId, state.cycleStart) : 0;
       await changeState(tx, memberId, 'manual', date, state, to, { cycleSpend: spend, staffId: ctx.actor.id, reason: input.reason, clientKey: input.clientKey });
       await writeAudit(tx, {
         staffId: ctx.actor.id,
@@ -872,7 +866,7 @@ export async function adjustMemberGrade(deps: Deps, memberId: number, raw: unkno
     // 同一编号并发提交：后到的一笔撞上唯一约束，按原来那条返回
     if (!(isUniqueViolation(error, 'member_grade_events_client_key_key') && (await replayed(deps.sql)))) throw error;
   }
-  return memberGradeInfo(deps.sql, memberId, await today(deps.sql, deps.config.timezone));
+  return memberGradeInfo(deps.sql, memberId, await businessDay(deps.sql, deps.config.timezone));
 }
 
 /** 建档时手动指定的档阶（8.1.15）：与手动调整同一套取值（只有 L0 没有阶位），要写原因；校验在建档接口（members.ts） */
@@ -920,7 +914,7 @@ export async function lookupMember(deps: Deps, raw: unknown, ctx: OpContext): Pr
   const [m] = await deps.sql<(GradeRow & { id: number; memberNo: string; name: string; phone: string | null; status: 'active' | 'frozen' })[]>`
     SELECT id, member_no, name, phone, status, grade, tier, cycle_start, cycle_end, grace_until, grade_version FROM members
     WHERE ${byPhone ? deps.sql`phone = ${phone}` : deps.sql`upper(member_no) = upper(${q})`}`;
-  const date = await today(deps.sql, deps.config.timezone, ctx.at);
+  const date = await businessDay(deps.sql, deps.config.timezone, ctx.at);
   await writeAudit(deps.sql, {
     staffId: ctx.actor.id,
     action: 'member_lookup',
@@ -990,16 +984,8 @@ export async function membershipChecks(db: Db): Promise<{ label: string; ok: boo
           : `最近一次 ${last.businessDate}，到期的会员都已处理`;
   }
   return [
-    {
-      label: '会员档阶与状态变化记录一致',
-      ok: state!.n === 0,
-      detail: state!.n ? `${state!.n} 位会员的档阶与最后一条状态变化不符` : `${state!.members} 位会员的档阶都是最后一条状态变化的结果`,
-    },
-    {
-      label: '会员状态变化前后相接',
-      ok: chain!.n === 0,
-      detail: chain!.n ? `${chain!.n} 条状态变化的「从」与上一条的「到」不符` : `${chain!.events} 条状态变化逐条相接`,
-    },
+    countCheck('会员档阶与状态变化记录一致', state!.n, `${state!.n} 位会员的档阶与最后一条状态变化不符`, `${state!.members} 位会员的档阶都是最后一条状态变化的结果`),
+    countCheck('会员状态变化前后相接', chain!.n, `${chain!.n} 条状态变化的「从」与上一条的「到」不符`, `${chain!.events} 条状态变化逐条相接`),
     { label: '会员到期处理（每天的自动任务）', ok: jobOk, detail: jobDetail },
   ];
 }
@@ -1010,7 +996,7 @@ const csvDate = (d: string | null) => d ?? '';
 
 export function registerMembershipRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  const todayNow = () => today(sql, deps.config.timezone);
+  const todayNow = () => businessDay(sql, deps.config.timezone);
 
   // 会员规则：前台、充值页、会员详情都要（档名、门槛、比例），登录即可读；改要「修改会员规则」
   app.get('/api/membership/rules', { preHandler: sessionReady }, async () => loadMembershipRules(sql));

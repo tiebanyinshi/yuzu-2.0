@@ -12,19 +12,20 @@ import type { BatchReconItem, MonthlyReconItem, ReconReminders, StocktakeProgres
 import { CENTRAL_WAREHOUSE_ID } from '@shared/inventory';
 import { shiftDate } from '@shared/labels';
 import { can } from '@shared/permissions';
-import { isUniqueViolation, readSnapshot, type Db } from '../../db';
+import { readSnapshot, type Db } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
-import { loadInventorySettings, setTxTimeouts, todayIn } from './common';
+import { loadInventorySettings, todayIn } from './common';
 import { lockSupplier, statementTotals } from './payables';
 import { listWarehouses } from './reports';
-import { latestLink } from './recon-links';
+import { latestLink, totalsOf, type RecordedTotals } from './recon-links';
 import { hashRequest } from '../../lib/idempotency';
+import { registerOnce, saveErpOp } from '../../lib/op-keys';
+import { replyOnce } from '../../lib/replies';
+import { onDuplicate } from '../../lib/duplicate';
 
 // ───────────────────────── 日期 ─────────────────────────
 
@@ -71,6 +72,10 @@ export async function stocktakeProgress(db: Db, warehouses: WarehouseLite[], win
       FROM inv_docs d JOIN inv_doc_lines l ON l.doc_id = d.id
       WHERE d.doc_type = 'count' AND d.status IN ('submitted', 'confirmed') AND d.doc_date BETWEEN ${window.from} AND ${window.to}
         AND coalesce(d.warehouse_id, ${CENTRAL_WAREHOUSE_ID}) IN ${db(ids)}
+      UNION
+      -- 部门按位置盘点（迁移 1108）里对得上的没有单据，按那次盘点的记录算；有差异的在上面按它生成的盘点单算
+      SELECT c.warehouse_id, r.material_id FROM stock_counts c JOIN stock_count_results r ON r.count_id = c.id
+      WHERE c.status = 'submitted' AND r.outcome = 'same' AND c.submitted_on BETWEEN ${window.from} AND ${window.to} AND c.warehouse_id IN ${db(ids)}
     )
     SELECT sb.warehouse_id, sb.material_id, m.code, m.name, sb.qty_after_milli AS book_milli, m.inventory_unit, m.decimals,
            (c.material_id IS NOT NULL) AS counted
@@ -79,6 +84,7 @@ export async function stocktakeProgress(db: Db, warehouses: WarehouseLite[], win
     WHERE sb.qty_after_milli > 0 AND m.tracked AND m.active
       AND NOT (m.counter_use AND sb.warehouse_id <> ${CENTRAL_WAREHOUSE_ID})
     ORDER BY sb.warehouse_id, m.code`;
+  const open = await db<{ warehouseId: number; id: number }[]>`SELECT warehouse_id, id FROM stock_counts WHERE status = 'open' AND warehouse_id IN ${db(ids)}`;
   return warehouses.map((w) => {
     const mine = rows.filter((r) => r.warehouseId === w.id);
     const missing = mine.filter((r) => !r.counted);
@@ -90,6 +96,7 @@ export async function stocktakeProgress(db: Db, warehouses: WarehouseLite[], win
       required: mine.length,
       counted: mine.length - missing.length,
       done: missing.length === 0,
+      openCountId: open.find((o) => o.warehouseId === w.id)?.id ?? null,
       missing: missing.slice(0, 30).map(({ warehouseId: _w, counted: _c, ...m }) => m),
     };
   });
@@ -105,6 +112,12 @@ async function stocktakeWindow(db: Db, timeZone: string) {
   // 月初 0 点（门店时区）
   const [b] = await db<{ at: Date }[]>`SELECT ((${month}::date)::timestamp AT TIME ZONE ${timeZone}) AS at`;
   return { today, month, startDate, dueDate, active: today >= startDate, overdue: today >= dueDate, bookBefore: b!.at };
+}
+
+/** 本月存货盘点的窗口（部门盘点的总览、提醒主管用） */
+export async function deptStocktakeWindow(db: Db, timeZone: string) {
+  const win = await stocktakeWindow(db, timeZone);
+  return { bookBefore: win.bookBefore, from: win.month, to: win.today, active: win.active };
 }
 
 /** 当前账号能看的仓：总仓——仓库、成本核算、负责人；部门小仓——成本核算、负责人（本部门的在「本部门小仓」里看） */
@@ -278,15 +291,7 @@ const VoidInput = z.object({
   reason: z.string().trim().min(2, '请填写撤销原因（至少 2 个字）').max(200),
 });
 
-async function findByKey(db: Db, key: string, requestHash: string, opType: 'supplier_recon' | 'supplier_recon_void' = 'supplier_recon'): Promise<number | null> {
-  const [row] = await db<{ opType: string; requestHash: string; refId: number }[]>`
-    SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${key}`;
-  if (!row) return null;
-  if (row.opType !== opType || row.requestHash !== requestHash) {
-    throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于其他内容，请刷新后重新填写');
-  }
-  return Number(row.refId);
-}
+const RECON_KEY_MISMATCH = '该操作编号已用于其他内容，请刷新后重新填写';
 
 function assertCanKind(actor: Actor, kind: 'month' | 'batch') {
   if (kind === 'month' ? !canMonthly(actor) : !canBatch(actor)) {
@@ -301,83 +306,64 @@ export async function createReconciliation(deps: Deps, raw: unknown, actor: Acto
   const docIds = [...new Set(input.docIds ?? [])].sort((a, b) => a - b);
   if (input.kind === 'batch' && docIds.length !== (input.docIds ?? []).length) throw badRequest('同一张收货单只能选一次');
   const requestHash = hashRequest({ ...input, clientKey: undefined, docIds: input.kind === 'batch' ? docIds : undefined });
-  let reconId: number;
-  let replayed = false;
-  try {
-    const r = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      const existing = await findByKey(tx, input.clientKey, requestHash);
-      if (existing) return { id: existing, replayed: true };
-      await assertNotFenced(tx, input.clientKey, 'supplier_recon', erpOpAbandoned);
-      await lockSupplier(tx, input.supplierId);
-      const [sup] = await tx<{ settlement: string; code: string; name: string }[]>`SELECT settlement, code, name FROM suppliers WHERE id = ${input.supplierId}`;
-      if (sup!.settlement !== 'credit') throw unprocessable('SUPPLIER_CASH', '现付供应商的货款走费用报销，不用对账');
-      let newId: number;
-      if (input.kind === 'month') {
-        const periodMonth = `${input.month!}-01`;
-        if (periodMonth >= monthStartOf(today)) throw unprocessable('MONTH_NOT_ENDED', '只能登记已经过完的月份（这个月还没结束）');
-        const [dup] = await tx<{ id: number }[]>`
+  const op = { key: input.clientKey, type: 'supplier_recon', requestHash, staffId: actor.id } as const;
+  const { id, replayed } = await registerOnce(deps.sql, 'supplier_reconciliations', op, { mismatch: RECON_KEY_MISMATCH }, async (tx) => {
+    await lockSupplier(tx, input.supplierId);
+    const [sup] = await tx<{ settlement: string; code: string; name: string }[]>`SELECT settlement, code, name FROM suppliers WHERE id = ${input.supplierId}`;
+    if (sup!.settlement !== 'credit') throw unprocessable('SUPPLIER_CASH', '现付供应商的货款走费用报销，不用对账');
+    let newId: number;
+    if (input.kind === 'month') {
+      const periodMonth = `${input.month!}-01`;
+      if (periodMonth >= monthStartOf(today)) throw unprocessable('MONTH_NOT_ENDED', '只能登记已经过完的月份（这个月还没结束）');
+      const [dup] = await tx<{ id: number }[]>`
           SELECT id FROM supplier_reconciliations
           WHERE supplier_id = ${input.supplierId} AND kind = 'month' AND period_month = ${periodMonth} AND voided_at IS NULL`;
-        if (dup) throw conflict('RECON_EXISTS', `${sup!.name} ${input.month} 已经登记过对账；要重新登记请先撤销原来的`);
-        const t = await statementTotals(tx, input.supplierId, periodMonth, monthEndOf(periodMonth));
-        const [row] = await tx<{ id: number }[]>`
+      if (dup) throw conflict('RECON_EXISTS', `${sup!.name} ${input.month} 已经登记过对账；要重新登记请先撤销原来的`);
+      const t = await statementTotals(tx, input.supplierId, periodMonth, monthEndOf(periodMonth));
+      const [row] = await tx<{ id: number }[]>`
           INSERT INTO supplier_reconciliations (supplier_id, kind, period_month, begin_cents, opening_cents, received_cents, return_credit_cents,
                                                 paid_cents, refunded_cents, end_cents, total_cents, note, client_key, created_by)
           VALUES (${input.supplierId}, 'month', ${periodMonth}, ${t.beginCents}, ${t.openingCents}, ${t.receivedCents}, ${t.returnCreditCents},
                   ${t.paidCents}, ${t.refundedCents}, ${t.endCents}, ${t.endCents}, ${input.note}, ${input.clientKey}, ${actor.id})
           RETURNING id`;
-        newId = row!.id;
-      } else {
-        // 供应商已锁住：同一供应商的登记串行，一张收货单不会同时被两条登记占用；收货单按 id 升序加共享锁
-        const docs = await tx<{ id: number; docNo: string; docType: string; status: string; supplierId: number | null; settlement: string | null; amountCents: number }[]>`
+      newId = row!.id;
+    } else {
+      // 供应商已锁住：同一供应商的登记串行，一张收货单不会同时被两条登记占用；收货单按 id 升序加共享锁
+      const docs = await tx<{ id: number; docNo: string; docType: string; status: string; supplierId: number | null; settlement: string | null; amountCents: number }[]>`
           SELECT id, doc_no, doc_type, status, supplier_id, settlement, amount_cents FROM inv_docs WHERE id IN ${tx(docIds)} ORDER BY id FOR SHARE`;
-        if (docs.length !== docIds.length) throw notFound('有收货单不存在，请刷新后重试');
-        for (const d of docs) {
-          if (d.docType !== 'receipt' || d.supplierId !== input.supplierId) throw unprocessable('RECON_DOC_INVALID', `${d.docNo} 不是这个供应商的收货单`);
-          if (d.status !== 'confirmed') throw unprocessable('RECON_DOC_INVALID', `${d.docNo} 还没生效或已冲销，不能登记对账`);
-          if ((d.settlement ?? 'credit') !== 'credit') throw unprocessable('RECON_DOC_INVALID', `${d.docNo} 是现付的收货，不用对账`);
-        }
-        const taken = await tx<{ docNo: string }[]>`
+      if (docs.length !== docIds.length) throw notFound('有收货单不存在，请刷新后重试');
+      for (const d of docs) {
+        if (d.docType !== 'receipt' || d.supplierId !== input.supplierId) throw unprocessable('RECON_DOC_INVALID', `${d.docNo} 不是这个供应商的收货单`);
+        if (d.status !== 'confirmed') throw unprocessable('RECON_DOC_INVALID', `${d.docNo} 还没生效或已冲销，不能登记对账`);
+        if ((d.settlement ?? 'credit') !== 'credit') throw unprocessable('RECON_DOC_INVALID', `${d.docNo} 是现付的收货，不用对账`);
+      }
+      const taken = await tx<{ docNo: string }[]>`
           SELECT d.doc_no FROM supplier_reconciliation_docs rd JOIN supplier_reconciliations r ON r.id = rd.reconciliation_id
           JOIN inv_docs d ON d.id = rd.doc_id
           WHERE rd.doc_id IN ${tx(docIds)} AND r.voided_at IS NULL ORDER BY d.id`;
-        if (taken.length > 0) throw conflict('RECON_DOC_TAKEN', `${taken.map((t) => t.docNo).join('、')} 已经登记过对账`);
-        const total = docs.reduce((sum, d) => sum + Number(d.amountCents), 0);
-        const [row] = await tx<{ id: number }[]>`
+      if (taken.length > 0) throw conflict('RECON_DOC_TAKEN', `${taken.map((t) => t.docNo).join('、')} 已经登记过对账`);
+      const total = docs.reduce((sum, d) => sum + Number(d.amountCents), 0);
+      const [row] = await tx<{ id: number }[]>`
           INSERT INTO supplier_reconciliations (supplier_id, kind, total_cents, note, client_key, created_by)
           VALUES (${input.supplierId}, 'batch', ${total}, ${input.note}, ${input.clientKey}, ${actor.id})
           RETURNING id`;
-        newId = row!.id;
-        for (const d of docs) {
-          await tx`INSERT INTO supplier_reconciliation_docs (reconciliation_id, doc_id, amount_cents) VALUES (${newId}, ${d.id}, ${d.amountCents})`;
-        }
+      newId = row!.id;
+      for (const d of docs) {
+        await tx`INSERT INTO supplier_reconciliation_docs (reconciliation_id, doc_id, amount_cents) VALUES (${newId}, ${d.id}, ${d.amountCents})`;
       }
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'supplier_recon', ${requestHash}, ${newId}, ${actor.id})`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'payable_doc',
-        targetType: 'supplier_reconciliation',
-        targetId: newId,
-        detail: { reconciled: true, supplierId: input.supplierId, kind: input.kind, month: input.month ?? null, docIds: input.kind === 'batch' ? docIds : null },
-        ip,
-      });
-      return { id: newId, replayed: false };
+    }
+    await saveErpOp(tx, op, newId);
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'payable_doc',
+      targetType: 'supplier_reconciliation',
+      targetId: newId,
+      detail: { reconciled: true, supplierId: input.supplierId, kind: input.kind, month: input.month ?? null, docIds: input.kind === 'batch' ? docIds : null },
+      ip,
     });
-    reconId = r.id;
-    replayed = r.replayed;
-  } catch (error) {
-    if (isUniqueViolation(error, 'idempotency_keys_pkey') || isUniqueViolation(error, 'supplier_reconciliations_client_key_key')) {
-      const existing = await findByKey(deps.sql, input.clientKey, requestHash);
-      if (!existing) throw error;
-      reconId = existing;
-      replayed = true;
-    } else if (isUniqueViolation(error, 'supplier_recon_month_once')) {
-      throw conflict('RECON_EXISTS', `${input.month} 已经登记过对账；要重新登记请先撤销原来的`);
-    } else throw error;
-  }
-  return { reconciliation: await getReconciliation(deps.sql, reconId), replayed };
+    return newId;
+  }).catch(onDuplicate({ supplier_recon_month_once: () => conflict('RECON_EXISTS', `${input.month} 已经登记过对账；要重新登记请先撤销原来的`) }));
+  return { reconciliation: await getReconciliation(deps.sql, id), replayed };
 }
 
 export async function voidReconciliation(deps: Deps, reconId: number, raw: unknown, actor: Actor, ip?: string) {
@@ -385,29 +371,18 @@ export async function voidReconciliation(deps: Deps, reconId: number, raw: unkno
   const [head] = await deps.sql<{ supplierId: number; kind: 'month' | 'batch' }[]>`SELECT supplier_id, kind FROM supplier_reconciliations WHERE id = ${reconId}`;
   if (!head) throw notFound('对账登记不存在');
   assertCanKind(actor, head.kind);
-  const requestHash = hashRequest({ reconId, reason: input.reason });
-  let replayed = false;
-  try {
-    replayed = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockOpKey(tx, input.clientKey);
-      if (await findByKey(tx, input.clientKey, requestHash, 'supplier_recon_void')) return true;
-      // 页面上确认作废过的编号：原请求晚到也不撤销
-      await assertNotFenced(tx, input.clientKey, 'supplier_recon_void', erpOpAbandoned);
-      await lockSupplier(tx, head.supplierId);
-      const [cur] = await tx<{ voidedAt: string | null }[]>`SELECT voided_at FROM supplier_reconciliations WHERE id = ${reconId} FOR UPDATE`;
-      // 已经被撤销（别的请求）：这一笔也算完成，记下编号
-      if (!cur!.voidedAt) {
-        await tx`UPDATE supplier_reconciliations SET voided_by = ${actor.id}, voided_at = now(), void_reason = ${input.reason} WHERE id = ${reconId}`;
-        await writeAudit(tx, { staffId: actor.id, action: 'payable_doc', targetType: 'supplier_reconciliation', targetId: reconId, detail: { voided: true, reason: input.reason }, ip });
-      }
-      await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${input.clientKey}, 'supplier_recon_void', ${requestHash}, ${reconId}, ${actor.id})`;
-      return false;
-    });
-  } catch (error) {
-    if (!isUniqueViolation(error, 'idempotency_keys_pkey') || !(await findByKey(deps.sql, input.clientKey, requestHash, 'supplier_recon_void'))) throw error;
-    replayed = true;
-  }
+  const op = { key: input.clientKey, type: 'supplier_recon_void', requestHash: hashRequest({ reconId, reason: input.reason }), staffId: actor.id } as const;
+  const { replayed } = await registerOnce(deps.sql, 'supplier_reconciliations', op, { mismatch: RECON_KEY_MISMATCH }, async (tx) => {
+    await lockSupplier(tx, head.supplierId);
+    const [cur] = await tx<{ voidedAt: string | null }[]>`SELECT voided_at FROM supplier_reconciliations WHERE id = ${reconId} FOR UPDATE`;
+    // 已经被撤销（别的请求）：这一笔也算完成，记下编号
+    if (!cur!.voidedAt) {
+      await tx`UPDATE supplier_reconciliations SET voided_by = ${actor.id}, voided_at = now(), void_reason = ${input.reason} WHERE id = ${reconId}`;
+      await writeAudit(tx, { staffId: actor.id, action: 'payable_doc', targetType: 'supplier_reconciliation', targetId: reconId, detail: { voided: true, reason: input.reason }, ip });
+    }
+    await saveErpOp(tx, op, reconId);
+    return reconId;
+  });
   return { reconciliation: await getReconciliation(deps.sql, reconId), replayed };
 }
 
@@ -421,29 +396,13 @@ const RECON_SELECT = (db: Db) => db`
   FROM supplier_reconciliations r JOIN suppliers s ON s.id = r.supplier_id
   JOIN staff cb ON cb.id = r.created_by LEFT JOIN staff vb ON vb.id = r.voided_by`;
 
-interface ReconRow {
-  id: number;
-  supplierId: number;
-  supplierCode: string;
-  supplierName: string;
-  kind: 'month' | 'batch';
-  month: string | null;
-  periodMonth: string | null;
-  beginCents: number | null;
-  openingCents: number | null;
-  receivedCents: number | null;
-  returnCreditCents: number | null;
-  paidCents: number | null;
-  refundedCents: number | null;
-  endCents: number | null;
-  totalCents: number;
-  note: string;
-  createdByName: string;
-  createdAt: string;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
-}
+type ReconRow = RecordedTotals &
+  Omit<SupplierReconciliation, 'snapshot' | 'current' | 'docs' | 'voided' | 'changed' | 'link'> & {
+    periodMonth: string | null;
+    voidedByName: string | null;
+    voidedAt: string | null;
+    voidReason: string | null;
+  };
 
 async function toReconciliation(db: Db, r: ReconRow): Promise<SupplierReconciliation> {
   let snapshot: SupplierReconciliation['snapshot'] = null;
@@ -451,25 +410,8 @@ async function toReconciliation(db: Db, r: ReconRow): Promise<SupplierReconcilia
   let docs: SupplierReconciliation['docs'] = [];
   let changed = false;
   if (r.kind === 'month') {
-    snapshot = {
-      beginCents: Number(r.beginCents),
-      openingCents: Number(r.openingCents),
-      receivedCents: Number(r.receivedCents),
-      returnCreditCents: Number(r.returnCreditCents),
-      paidCents: Number(r.paidCents),
-      refundedCents: Number(r.refundedCents),
-      endCents: Number(r.endCents),
-    };
-    const t = await statementTotals(db, r.supplierId, r.periodMonth!, monthEndOf(r.periodMonth!));
-    current = {
-      beginCents: Number(t.beginCents),
-      openingCents: Number(t.openingCents),
-      receivedCents: Number(t.receivedCents),
-      returnCreditCents: Number(t.returnCreditCents),
-      paidCents: Number(t.paidCents),
-      refundedCents: Number(t.refundedCents),
-      endCents: Number(t.endCents),
-    };
+    snapshot = totalsOf(r);
+    current = await statementTotals(db, r.supplierId, r.periodMonth!, monthEndOf(r.periodMonth!));
     changed = r.voidedAt === null && !sameSnapshot(snapshot, current);
   } else {
     docs = await db<SupplierReconciliation['docs']>`
@@ -561,11 +503,9 @@ export function registerCycleRoutes(app: FastifyInstance, deps: Deps) {
     return readSnapshot(sql, (tx) => listReconciliations(tx, q));
   });
   app.get('/api/payables/reconciliations/:id', { preHandler: guard('payable.read') }, async (req) => readSnapshot(sql, (tx) => getReconciliation(tx, parse(idParam, req.params).id)));
-  app.post('/api/payables/reconciliations', { preHandler: guardAny('payable.manage', 'purchase.manage') }, async (req, reply) => {
-    const r = await createReconciliation(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/payables/reconciliations', { preHandler: guardAny('payable.manage', 'purchase.manage') }, async (req, reply) =>
+    replyOnce(reply, await createReconciliation(deps, req.body, req.actor, req.ip)),
+  );
   app.post('/api/payables/reconciliations/:id/void', { preHandler: guardAny('payable.manage', 'purchase.manage') }, async (req) =>
     voidReconciliation(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip),
   );

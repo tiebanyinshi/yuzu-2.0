@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { announceText, CALL_WINDOW_MS, type AnnouncerClaim, type CallKind, type ClockCall } from '@shared/technician-admin';
 import { arrivalOf } from '@shared/technician-timeouts';
 import type { Db, Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
+import { auditOp } from '../lib/op-audit';
 import { parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 
@@ -96,8 +96,7 @@ export async function setAnnouncer(deps: Deps, raw: unknown, ctx: OpContext): Pr
         UPDATE technician_announcer SET client_id = ${clientId}, label = ${label}, claimed_by = ${ctx.actor.id}, claimed_at = now(), seen_at = now()
         WHERE store_id = ${currentStoreId()}`;
     }
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'clock_announcer',
       targetType: 'clockroom',
       detail: {
@@ -106,7 +105,6 @@ export async function setAnnouncer(deps: Deps, raw: unknown, ctx: OpContext): Pr
         from: before!.clientId ? before!.label || '另一台终端' : null,
         summary: action === 'release' ? `${label || '本机'}不再播报叫号` : `${label || '本机'}负责播报叫号${before!.clientId ? `（从「${before!.label || '另一台终端'}」接管）` : ''}`,
       },
-      ip: ctx.ip,
     });
   });
 }

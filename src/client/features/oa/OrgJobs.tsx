@@ -5,7 +5,7 @@
 // 执行带操作编号（选好文件时生成），发以前把编号存进本机（approvalOps.tsx），没收到结果的在上方查回或确认作废，确认以前不能执行新的；
 // 导入记录里能看到每一批的结果。
 
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, FileUp, Plus, Undo2 } from 'lucide-react';
 import { STAFF_IMPORT_COLUMNS, type OrgOverview } from '@shared/oa';
@@ -22,14 +22,14 @@ import {
   type OverwriteRow,
 } from '@shared/oa-jobs';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { downloadCsvRows, formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { OaOpsPanel, useOaOp, useOaOps } from './approvalOps';
+import { useImportPreview } from './useImportPreview';
 
 export const JOBS_KEY = ['oa', 'job-titles'] as const;
 export const useJobTitles = () => useQuery({ queryKey: JOBS_KEY, queryFn: () => api.get<JobTitle[]>('/api/oa/job-titles') });
@@ -138,12 +138,9 @@ function JobDialog({ job, jobs, org, onClose }: { job: JobTitle | null; jobs: Jo
               删除
             </Button>
           )}
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!name.trim()} onClick={() => void save()} data-testid="org-job-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" loading={busy} disabled={!name.trim()} onClick={() => void save()} data-testid="org-job-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -153,33 +150,19 @@ function JobDialog({ job, jobs, org, onClose }: { job: JobTitle | null; jobs: Jo
         </Field>
         <Field label="类别" hint={`${JOB_CATEGORIES.find((c) => c.key === category)?.hint ?? ''}（只作记录）`}>
           <Select value={category} onChange={(e) => setCategory(e.target.value as JobCategory)} data-testid="org-job-category">
-            {JOB_CATEGORIES.map((c) => (
-              <option key={c.key} value={c.key}>
-                {c.name}
-              </option>
-            ))}
+            <Options of={JOB_CATEGORIES} value={(c) => c.key} label={(c) => c.name} />
           </Select>
         </Field>
         <Field label="上级职位" hint="只作记录；审批找上级看部门主管，不看这里">
           <Select value={parentId} onChange={(e) => setParentId(e.target.value)}>
             <option value="">无</option>
-            {jobs
-              .filter((j) => j.active && j.id !== job?.id)
-              .map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.name}
-                </option>
-              ))}
+            <Options of={jobs.filter((j) => j.active && j.id !== job?.id)} />
           </Select>
         </Field>
         <Field label="所属部门" hint="只作记录；别的部门的员工照样能选这个职位">
           <Select value={department} onChange={(e) => setDepartment(e.target.value)}>
             <option value="">不限</option>
-            {org.departments.map((d) => (
-              <option key={d.key} value={d.key}>
-                {d.name}
-              </option>
-            ))}
+            <Options of={org.departments} value={(d) => d.key} label={(d) => d.name} />
           </Select>
         </Field>
         {job && (
@@ -207,36 +190,20 @@ const BATCHES_KEY = ['oa', 'staff-overwrites'] as const;
 export function StaffOverwriteDialog({ onClose, onOpenImport }: { onClose: () => void; onOpenImport: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const input = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<LoadedTable | null>(null);
   const [clientKey, setClientKey] = useState('');
-  const [preview, setPreview] = useState<OverwritePreview | null>(null);
   const [result, setResult] = useState<OverwriteBatch | null>(null);
-  const [busy, setBusy] = useState<'read' | 'apply' | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'' | OverwriteRow['kind']>('');
   const sendOp = useOaOp();
   const unsettled = useOaOps('overwrite').length > 0;
   const batches = useQuery({ queryKey: BATCHES_KEY, queryFn: () => api.get<OverwriteBatch[]>('/api/oa/staff-overwrites') });
 
-  const choose = async (f: File | undefined) => {
-    if (!f || busy === 'apply') return;
-    setPreview(null);
-    setResult(null);
-    setError(null);
-    setBusy('read');
-    try {
-      const loaded = await loadTableFile(f);
-      setFile(loaded);
+  const { file, preview, busy, setBusy, error, setError, input, choose } = useImportPreview(
+    (f) => {
       setClientKey(uuid());
-      setPreview(await api.post<OverwritePreview>('/api/oa/staff-overwrites/preview', { fileName: loaded.fileName, csv: loaded.csv, xlsxBase64: loaded.xlsxBase64 }));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-      if (input.current) input.current.value = '';
-    }
-  };
+      return api.post<OverwritePreview>('/api/oa/staff-overwrites/preview', { fileName: f.fileName, csv: f.csv, xlsxBase64: f.xlsxBase64 });
+    },
+    () => setResult(null),
+  );
   const apply = async () => {
     if (!file || !preview) return;
     setBusy('apply');

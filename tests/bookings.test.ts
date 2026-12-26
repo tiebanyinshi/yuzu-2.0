@@ -6,14 +6,16 @@
 //   · 每分钟的自动处理：没确认的自动取消、过时间没到店的记爽约、客房过了保留时间记爽约；自检。全部是合成数据。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { test } from './steps';
 import type { BookingBoard, BookingDetail, BookingSlot } from '../src/shared/bookings';
 import type { Deps } from '../src/server/lib/context';
 import { bookingChecks, cancelBookingFromMp, createBookingFromMp, memberBookings, monthDayTime, mpBookingBan, sweepBookings, type MpBookingInput } from '../src/server/modules/bookings';
 import { signInAll } from '../src/server/modules/clockroom-roll';
 import { postCharges } from '../src/server/modules/frontdesk/bills';
-import { api, setup, type TestContext } from './helpers';
+import { pinBusinessDayAwayFromNow } from './business-day-pin';
+import { api, setup, type TestContext, errorOf } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -23,14 +25,6 @@ let itemId = 0;
 let spaceId = 0;
 let roomTypeId = 0;
 
-const errorOf = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    return e as { code: string; status: number; message: string };
-  }
-  throw new Error('应该拒绝');
-};
 const slots = async (q: Record<string, string | number>) =>
   (await api(ctx.app, ctx.clerk, 'GET', `/api/bookings/slots?${new URLSearchParams(Object.entries(q).map(([k, v]) => [k, String(v)]))}`)).body as BookingSlot[];
 const create = (body: Record<string, unknown>, clientKey = randomUUID()) => api(ctx.app, ctx.clerk, 'POST', '/api/bookings', { clientKey, guestName: '电话客人', guestPhone: '13900000001', ...body });
@@ -45,13 +39,7 @@ const member = async (name: string) => {
 };
 const mp = (input: MpBookingInput) => ctx.sql.begin((tx) => createBookingFromMp(tx, deps, input));
 let tagNo = 0;
-const checkIn = async () => {
-  tagNo += 1;
-  const code = `Y${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return code;
-};
+const checkIn = async () => (await checkinTag(ctx, seqTag('Y', ++tagNo))).tagCode;
 
 beforeAll(async () => {
   ctx = await setup();
@@ -62,9 +50,7 @@ beforeAll(async () => {
   const me = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body;
   tomorrow = new Date(Date.parse(`${me.today}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   // 需要技师的项目（60 分钟）与三位技师
-  const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成足疗', category: '足疗', price: 16800, durationMinutes: 60 });
-  expect(it.status, JSON.stringify(it.body)).toBe(200);
-  itemId = it.body.items.find((i: { name: string }) => i.name === '合成足疗').id;
+  itemId = await addItem(ctx, { name: '合成足疗', category: '足疗', price: 16800, durationMinutes: 60 });
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/items', { items: [{ id: itemId, required: true }] })).status).toBe(200);
   for (const [techNo, name] of [
     ['B1', '甲'],
@@ -398,6 +384,12 @@ describe('后台「预约」规则（N4）', () => {
 
 describe('8.1.37：现场开单、现场入住让着已有的预订（对照领浴问题表：客房预定与前厅同步）', () => {
   it('派对房一小时内有预订：现场开单拒绝（SPACE_BOOKED），确认占用的照开并记审计；客房房型今天的房都被预订了：现场入住拒绝（ROOM_TYPE_RESERVED），确认占用的照住', async () => {
+    // 取「今天」以前先把营业日切换点挪开：默认 6 点换日，北京 05:58 起「此刻之后一分钟」就算明天的预订，今天的房没约满（R40）。
+    // 只在这一条里挪、跑完挪回：别的用例按 6 点换日写（上午 10 点上牌、11 点起能约），整份挪到 11、12 点就对不上了
+    onTestFinished(async () => {
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/settings', { businessDayStartHour: 6 })).status).toBe(200);
+    });
+    await pinBusinessDayAwayFromNow(ctx);
     const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/auth/me')).body.today as string;
     // 派对房：今天最早能约的时段（半小时一格，不会晚于一小时）
     const s = await slots({ kind: 'space', date: today, spaceId, durationMinutes: 60 });

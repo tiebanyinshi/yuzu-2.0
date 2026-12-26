@@ -9,7 +9,8 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { buildLedger, ledgerCount, orderedXlsx } from '../src/server/modules/purchase-ledger';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim, milli as q } from './helpers';
+import { postAdvance, postClaim } from './erp-kit';
 
 /** 读 zip（只认本项目写出的格式）：文件名 → 内容，顺便核对 CRC */
 function unzip(buf: Buffer): Map<string, Buffer> {
@@ -92,7 +93,6 @@ let costerId: number;
 let deptA: number;
 let supplierId: number;
 let mat: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 const daysAgo = (n: number) => new Date(Date.parse(`${today}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
 
 beforeAll(async () => {
@@ -116,30 +116,16 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => ctx.close());
 
-const advance = (amountCents: number, date = today) =>
-  api(ctx.app, coster, 'POST', '/api/erp/petty/advances', {
-    clientKey: randomUUID(),
-    departmentId: deptA,
-    handlerId: costerId,
-    advanceDate: date,
-    amountCents,
-    method: 'wechat',
-    evidence: '转账尾号 0001',
-  });
+const advance = (amountCents: number, date = today) => postAdvance(ctx, coster, { departmentId: deptA, handlerId: costerId, advanceDate: date, amountCents });
 
 const claim = async (body: Record<string, unknown>) =>
   confirmSmallClaim(
     ctx.app,
     ctx.owner,
-    await api(ctx.app, coster, 'POST', '/api/erp/expenses', {
-      clientKey: randomUUID(),
+    await postClaim(ctx, coster, {
       expenseDate: today,
       departmentId: deptA,
       handlerId: costerId,
-      purpose: '办公',
-      paySource: 'company',
-      invoiceType: 'receipt',
-      taxRateBp: 0,
       lines: [{ name: '打印纸', category: 'office', unit: '包', boughtMilli: q(2), receivedMilli: q(2), amountCents: 6_000 }],
       ...body,
     }),
@@ -268,17 +254,7 @@ test('v0.7.9 审查修正', async ({ step }) => {
     const [k] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'lixiao'`;
     const keeperId = Number(k!.id);
     const day = daysAgo(20);
-    const adv = (
-      await api(ctx.app, coster, 'POST', '/api/erp/petty/advances', {
-        clientKey: randomUUID(),
-        departmentId: deptB,
-        handlerId: keeperId,
-        advanceDate: day,
-        amountCents: 20_000,
-        method: 'wechat',
-        evidence: '转账尾号 0002',
-      })
-    ).body.advance;
+    const adv = (await postAdvance(ctx, coster, { departmentId: deptB, handlerId: keeperId, advanceDate: day, amountCents: 20_000, evidence: '转账尾号 0002' })).body.advance;
     expect((await claim({ expenseDate: day, departmentId: deptB, handlerId: keeperId, paySource: 'petty', advanceId: adv.id })).status).toBe(201);
     expect(
       (

@@ -12,12 +12,15 @@ import { discountLines } from '../src/shared/benefits';
 import type { CouponLine } from '../src/shared/coupons';
 import type { FloorMapData } from '../src/shared/floormap';
 import { chargedUsageMinutes, usageFee, usageFeeItems, type UsageDetail, type UsageRules } from '../src/shared/usages';
-import type { Deps, OpContext } from '../src/server/lib/context';
+import type { Deps } from '../src/server/lib/context';
 import { couponLines } from '../src/server/modules/coupon-checkout';
 import { previewCheckout } from '../src/server/modules/frontdesk/checkout';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { endUsage } from '../src/server/modules/usages';
 import { api, setup, type TestContext } from './helpers';
+import { checkoutPreview, addItem, enterWithBill, seqTag } from './desk-kit';
+import { importSpaces } from './room-kit';
+import { clerkActor, endUsageAfter } from './usage-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -32,15 +35,7 @@ const SPACES_CSV = [
   'L2,X,X303,娱乐室,6,合成娱乐室,,合成娱乐室 X303,',
 ].join('\r\n');
 
-const enter = async () => {
-  tagNo += 1;
-  const code = `V${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const visitId = r.body.visits[0].id as number;
-  const [v] = await ctx.sql<{ billId: number }[]>`SELECT bill_id FROM visits WHERE id = ${visitId}`;
-  return { visitId, tagCode: code, billId: Number(v!.billId) };
-};
+const enter = () => enterWithBill(ctx, seqTag('V', ++tagNo));
 const sid: Record<string, number> = {};
 const open = async (space: string, tagCode: string) => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: sid[space], tagCode, guests: 4 });
@@ -49,7 +44,7 @@ const open = async (space: string, tagCode: string) => {
 };
 const end = (id: number, clientKey = randomUUID()) => api(ctx.app, ctx.clerk, 'POST', `/api/usages/${id}/end`, { clientKey });
 const rules = (body: Partial<UsageRules>) => api(ctx.app, ctx.owner, 'PUT', '/api/admin/usage-rules', { businessTypes: ['派对房', '宠物轰趴房', '娱乐室'], ...body });
-const preview = async (visitId: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
+const preview = (visitId: number) => checkoutPreview<any>(ctx, [visitId]);
 const pay = async (visitId: number) => {
   const p = await preview(visitId);
   return api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
@@ -59,10 +54,9 @@ const pay = async (visitId: number) => {
     payments: p.totalAmount > 0 ? [{ method: 'cash', amount: p.totalAmount }] : [],
   });
 };
-const actor = () => ({ id: ctx.clerkId, username: 'clerk', displayName: '店员', role: 'clerk' as const, duties: [], mustChangePassword: false });
+const actor = () => clerkActor(ctx);
 /** 开单之后过了 minutes 分钟结束（用操作时刻合成「用了多久」；前台页面按此刻） */
-const endAfter = (u: UsageDetail, minutes: number, clientKey = randomUUID()) =>
-  endUsage(deps, u.id, { clientKey }, { actor: actor(), at: new Date(new Date(u.openedAt).getTime() + minutes * 60_000) } satisfies OpContext);
+const endAfter = (u: UsageDetail, minutes: number, clientKey?: string) => endUsageAfter(ctx, u, minutes, clientKey);
 const linesOf = (billId: number) =>
   ctx.sql<{ name: string; quantity: number; unitPrice: number; amount: number; source: string; category: string }[]>`
     SELECT l.name, l.quantity, l.unit_price, l.amount, l.source, si.category FROM bill_lines l LEFT JOIN service_items si ON si.id = l.item_id
@@ -71,14 +65,7 @@ const linesOf = (billId: number) =>
 beforeAll(async () => {
   ctx = await setup();
   deps = { sql: ctx.sql, config: ctx.config };
-  for (const [kind, csv] of [
-    ['zones', ZONES_CSV],
-    ['spaces', SPACES_CSV],
-  ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind, fileName: `${kind}.csv`, csv, encoding: 'UTF-8', clientKey: randomUUID() });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-  }
-  for (const s of (await api(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body.spaces as { id: number; code: string }[]) sid[s.code] = s.id;
+  Object.assign(sid, await importSpaces(ctx, { zones: ZONES_CSV, spaces: SPACES_CSV }));
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'V', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
   for (const [name, category, price] of [
     ['派对房房费', '派对房', 30000],
@@ -86,9 +73,7 @@ beforeAll(async () => {
     ['停用的房费', '派对房', 10000],
     ['生滚牛肉粥', '餐饮', 3800],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
 });
 afterAll(async () => ctx?.close());
@@ -220,9 +205,7 @@ test('包房房费折扣：派对房只在周一至周四（M44）', async ({ st
       ['包房房费（客房分类）', 30000],
       ['包房开台费（客房分类）', 5000],
     ] as const) {
-      const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '客房', price });
-      expect(r.status, JSON.stringify(r.body)).toBe(200);
-      item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+      item[name] = await addItem(ctx, { name, category: '客房', price });
     }
     const saved = await rules({
       pricing: {

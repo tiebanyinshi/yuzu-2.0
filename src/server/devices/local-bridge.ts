@@ -7,21 +7,14 @@
 // · 只接门店系统那个源的页面：Origin 对不上（别的网站）、没有 Origin、Host 不是本机（DNS 重绑定）一律 403，别的网页读不到卡号；
 // · 页面发来的帧必须带掩码、单帧不超过 64KB；页面只发 hello 与 ping，ping 回 pong，别的不理。
 
-import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
-import { DEVICE_PROTOCOL_VERSION, type BridgeDeviceKind, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
-import { frame, readFrame } from './mock-bridge';
+import { DEVICE_PROTOCOL_VERSION, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
+import { acceptUpgrade, closeBridge, frame, readMessages, type BridgeDevice } from './mock-bridge';
 
-const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+export type LocalBridgeDevice = BridgeDevice;
+
 const MAX_PENDING = 70 * 1024;
-
-export interface LocalBridgeDevice {
-  key: string;
-  kind: BridgeDeviceKind;
-  status: DeviceStatus;
-  code?: DeviceErrorCode;
-}
 
 export interface LocalBridgeOptions {
   port: number;
@@ -101,18 +94,12 @@ export async function startLocalBridge(opts: LocalBridgeOptions): Promise<LocalB
       refuse(socket, '403 Forbidden', '只接门店系统的页面');
       return;
     }
-    const key = req.headers['sec-websocket-key'];
-    if (typeof key !== 'string' || (req.headers.upgrade ?? '').toLowerCase() !== 'websocket') {
+    if (!acceptUpgrade(req, socket, sockets)) {
       refuse(socket, '426 Upgrade Required', '设备服务只接 WebSocket');
       return;
     }
-    const accept = createHash('sha1')
-      .update(key + GUID)
-      .digest('base64');
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-    sockets.add(socket);
     // 升级请求后面紧跟着到的字节（head）是页面的第一帧，不能丢
-    let pending = Buffer.alloc(0);
+    let pending: Buffer = Buffer.alloc(0);
     const onData = (chunk: Buffer) => {
       pending = Buffer.concat([pending, chunk]);
       if (pending.length > MAX_PENDING) {
@@ -120,33 +107,15 @@ export async function startLocalBridge(opts: LocalBridgeOptions): Promise<LocalB
         sockets.delete(socket);
         return;
       }
-      for (;;) {
-        if (pending.length >= 2 && (pending[1]! & 0x80) === 0) {
-          // 页面发的帧必须带掩码
-          socket.destroy();
-          sockets.delete(socket);
-          return;
-        }
-        const f = readFrame(pending);
-        if (!f) break;
-        pending = pending.subarray(f.size);
-        if (f.opcode === 0x8) {
-          socket.end(frame(0x8, Buffer.alloc(0)));
-          sockets.delete(socket);
-          return;
-        }
-        if (f.opcode === 0x9) {
-          socket.write(frame(0xa, f.payload));
-          continue;
-        }
-        if (f.opcode !== 0x1) continue;
+      const onText = (text: string) => {
         try {
-          const data = JSON.parse(f.payload.toString('utf8')) as { type?: unknown };
+          const data = JSON.parse(text) as { type?: unknown };
           if (data.type === 'ping') sendTo(socket, JSON.stringify({ v: DEVICE_PROTOCOL_VERSION, type: 'pong' }));
         } catch {
           // 不认识的报文不理
         }
-      }
+      };
+      pending = readMessages(socket, sockets, pending, onText, true);
     };
     socket.on('data', onData);
     socket.on('close', () => sockets.delete(socket));
@@ -171,11 +140,6 @@ export async function startLocalBridge(opts: LocalBridgeOptions): Promise<LocalB
     sendCard: (key, cardNo) => broadcast({ v: 1, type: 'card', key, cardNo, at: now() }),
     sendStatus: (key, status, code) => broadcast({ v: 1, type: 'status', key, status, ...(code ? { code } : {}) }),
     sendError: (key, code, message) => broadcast({ v: 1, type: 'error', ...(key ? { key } : {}), code, message: message.slice(0, 200), at: now() }),
-    close: () =>
-      new Promise<void>((resolve) => {
-        for (const s of sockets) s.destroy();
-        sockets.clear();
-        server.close(() => resolve());
-      }),
+    close: () => closeBridge(server, sockets),
   };
 }

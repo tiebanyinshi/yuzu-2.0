@@ -27,51 +27,30 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { conflict, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { readSheet } from '../../lib/sheet-read';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
-import { isoDate } from '../request-import';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { replyOnce } from '../../lib/replies';
+import { badRows, oneFile, sheetFile } from '../../lib/sheet-upload';
+import type { Material } from '@shared/inventory';
+import { isoDate, qtyMilliOf } from '../request-import';
 import { loadInventorySettings } from './common';
-import { createImportedReceipt, nextReceiptNo } from './docs';
+import { createImportedDoc, nextReceiptNo } from './docs';
+import { codeNameIndex, supplierMatcher } from './import-match';
 import { priceGuard } from './price-guard';
 
-const FileFields = z.object({
-  fileName: z.string().trim().min(1, '缺少文件名').max(120, '文件名太长'),
-  csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
-  xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
-});
-const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
-const PreviewInput = FileFields.refine(oneFile, { message: '请选择一个 Excel 或 CSV 文件', path: ['csv'] });
-const ApplyInput = FileFields.extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') }).refine(oneFile, {
-  message: '请选择一个 Excel 或 CSV 文件',
-  path: ['csv'],
-});
+const PICK_ONE = { message: '请选择一个 Excel 或 CSV 文件', path: ['csv'] };
+const PreviewInput = sheetFile(120).refine(oneFile, PICK_ONE);
+const ApplyInput = sheetFile(120)
+  .extend({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') })
+  .refine(oneFile, PICK_ONE);
 
 const DATE_COLUMNS = ['入库日期', '生产日期', '到期日'];
 const isHeader = (cells: string[]) => RECEIPT_IMPORT_REQUIRED.every((c) => cells.includes(c));
 
-interface Mat {
-  id: number;
-  code: string;
-  name: string;
-  inventoryUnit: string;
-  purchaseUnit: string;
-  purchaseFactorMilli: number;
-  decimals: number;
-  expiryTracked: boolean;
-  shelfLifeDays: number | null;
-}
-
-/** 数量：大于 0、最多 3 位小数（千分之一） */
-function qtyOf(text: string): number | null {
-  const t = text.replace(/,/g, '').trim();
-  if (!/^\d+(\.\d{1,3})?$/.test(t)) return null;
-  const v = Math.round(Number(t) * 1000);
-  return v > 0 && v <= 1_000_000_000 ? v : null;
-}
+type Mat = Pick<Material, 'id' | 'code' | 'name' | 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals' | 'expiryTracked' | 'shelfLifeDays'>;
 
 /** 逐行核对。返回预览（含要合成的单据）；读不了文件、表头不对的直接报错 */
 async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): Promise<ReceiptImportPreview> {
@@ -90,16 +69,11 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
 
   const today = todayIn(timezone);
   const settings = await loadInventorySettings(db);
-  const suppliers = await db<{ id: number; code: string; name: string }[]>`SELECT id, code, name FROM suppliers WHERE active`;
-  const supByCode = new Map(suppliers.map((s) => [s.code.trim().toUpperCase(), s]));
-  const supByName = new Map<string, (typeof suppliers)[number][]>();
-  for (const s of suppliers) supByName.set(s.name.trim(), [...(supByName.get(s.name.trim()) ?? []), s]);
+  const matchSupplier = await supplierMatcher(db);
   const mats = await db<Mat[]>`
     SELECT id, code, name, inventory_unit, purchase_unit, purchase_factor_milli, decimals, expiry_tracked, shelf_life_days
     FROM materials WHERE active AND tracked`;
-  const matByCode = new Map(mats.map((m) => [m.code.trim().toUpperCase(), m]));
-  const matByName = new Map<string, Mat[]>();
-  for (const m of mats) matByName.set(m.name.trim(), [...(matByName.get(m.name.trim()) ?? []), m]);
+  const byCodeOrName = codeNameIndex(mats);
 
   const out: ReceiptImportRow[] = rows.map((r) => {
     const issues: string[] = [];
@@ -115,31 +89,22 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
     }
     // 供应商：编号或名称
     const supText = cell(r.cells, '供应商');
-    let supplier: (typeof suppliers)[number] | null = null;
+    const supplier = supText ? matchSupplier(supText, issues) : null;
     if (!supText) issues.push('供应商：没填');
-    else {
-      supplier = supByCode.get(supText.toUpperCase()) ?? null;
-      if (!supplier) {
-        const found = supByName.get(supText) ?? [];
-        if (found.length === 1) supplier = found[0]!;
-        else if (found.length > 1) issues.push(`供应商：档案里有 ${found.length} 个「${supText}」，请写供应商编号（${found.map((s) => s.code).join('、')}）`);
-        else issues.push(`供应商：「${supText}」不在供应商档案里（或已停用）`);
-      }
-    }
     // 物品：物料编号优先，其次名称
     const name = cell(r.cells, '物品名称');
     const code = cell(r.cells, '物料编号');
     let material: Mat | null = null;
     if (!name && !code) issues.push('物品名称：没填');
     if (code) {
-      material = matByCode.get(code.toUpperCase()) ?? null;
+      material = byCodeOrName.code(code);
       if (!material) issues.push(`物料编号：「${code}」不在物料档案里（或已停用、不是库存物料）`);
       else if (name && name !== material.name.trim()) {
         issues.push(`物料编号：「${code}」是「${material.name}」，与物品名称「${name}」对不上`);
         material = null;
       }
     } else if (name) {
-      const found = matByName.get(name) ?? [];
+      const found = byCodeOrName.named(name);
       if (found.length === 0) issues.push(`物品名称：「${name}」不在物料档案里；先在库存「物料」里建档`);
       else if (found.length > 1) issues.push(`物品名称：档案里有 ${found.length} 个「${name}」，请在「物料编号」写是哪一个（${found.map((m) => m.code).join('、')}）`);
       else material = found[0]!;
@@ -152,7 +117,7 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
       else issues.push(`单位：「${unit}」不是「${material.name}」的库存单位（${material.inventoryUnit}）或采购单位（${material.purchaseUnit}）`);
     }
     const toBase = (label: string, text: string): number | null => {
-      const q = qtyOf(text);
+      const q = qtyMilliOf(text);
       if (q === null) {
         issues.push(text ? `${label}：「${text}」不对（要大于 0，最多 3 位小数）` : `${label}：没填`);
         return null;
@@ -292,7 +257,7 @@ export async function receiptImportResult(db: Db, importId: number, replayed: bo
     FROM inv_docs d JOIN suppliers s ON s.id = d.supplier_id WHERE d.import_id = ${importId} ORDER BY d.id`;
   return {
     import: { ...imp!, id: Number(imp!.id), amountCents: Number(imp!.amountCents) },
-    docs: docs.map((d) => ({ ...d, id: Number(d.id), amountCents: Number(d.amountCents) })),
+    docs,
     replayed,
   };
 }
@@ -300,31 +265,15 @@ export async function receiptImportResult(db: Db, importId: number, replayed: bo
 export async function applyReceiptImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<ReceiptImportResult> {
   const f = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'receipt_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'receipt_import', erpOpAbandoned);
+  const r = await withTx(deps.sql, async (tx) => {
+    const op = { key: f.clientKey, type: 'receipt_import', requestHash, staffId: actor.id } as const;
+    const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
+    if (done !== null) return { id: done, replayed: true };
     const first = readSheet(f, { dateColumns: DATE_COLUMNS, findHeader: isHeader });
     // 同一份文件串行处理：「以前导入过」的核对与写入不会两边都漏看（文件摘要的唯一约束兜底）
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`receipt_import:${first.sha256}`}, 0))`;
     const p = await plan(tx, f, deps.config.timezone);
-    if (p.issueCount) {
-      const bad = p.rows.filter((x) => x.issues.length);
-      throw unprocessable(
-        'IMPORT_INVALID',
-        `有 ${bad.length} 行要先改好才能导入：${bad
-          .slice(0, 3)
-          .map((x) => `第 ${x.row} 行 ${x.issues[0]}`)
-          .join('；')}`,
-        { rows: bad.map((x) => ({ row: x.row, issues: x.issues })) },
-      );
-    }
+    if (p.issueCount) throw badRows(p.rows, '导入');
     if (p.previous) {
       throw conflict('IMPORT_REPEAT', `这份文件 ${p.previous.createdByName} 已经导入过（生成 ${p.previous.docCount} 张库管入库），同一份文件不能再导入：重复入库会多出库存`, {
         importId: p.previous.id,
@@ -351,7 +300,7 @@ export async function applyReceiptImport(deps: Deps, raw: unknown, actor: Actor,
     const note = `台账导入：${f.fileName}`.slice(0, 200);
     for (const [i, rows] of groups.entries()) {
       const head = rows[0]!;
-      await createImportedReceipt(
+      await createImportedDoc(
         tx,
         deps,
         {
@@ -376,10 +325,10 @@ export async function applyReceiptImport(deps: Deps, raw: unknown, actor: Actor,
           })),
         },
         actor,
-        { docNo: docNos.get(i)!, importId, note },
+        { docNo: docNos.get(i)!, importId, note, refused: '没能直接入库（按审批规则要确认），台账导入整份没写' },
       );
     }
-    await tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'receipt_import', ${requestHash}, ${importId}, ${actor.id})`;
+    await saveErpOp(tx, op, importId);
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'receipt_import',
@@ -403,11 +352,9 @@ export function registerReceiptImportRoutes(app: FastifyInstance, deps: Deps) {
   });
   // 单价保密（8.3.14 FR-08，Codex 审查 404b13f）：旧入库台账导入的预览、导入、查回结果同样按权限藏金额
   app.post('/api/inventory/direct-receipts/import/preview', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req) => previewReceiptImport(deps, req.body));
-  app.post('/api/inventory/direct-receipts/import', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req, reply) => {
-    const r = await applyReceiptImport(deps, req.body, req.actor, req.ip);
-    if (!r.replayed) reply.code(201);
-    return r;
-  });
+  app.post('/api/inventory/direct-receipts/import', { preSerialization: priceGuard, preHandler: operate, bodyLimit }, async (req, reply) =>
+    replyOnce(reply, await applyReceiptImport(deps, req.body, req.actor, req.ip)),
+  );
   app.get('/api/inventory/direct-receipts/imports/:id', { preSerialization: priceGuard, preHandler: guard('inventory.read') }, async (req) => {
     const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
     return receiptImportResult(deps.sql, id, false);

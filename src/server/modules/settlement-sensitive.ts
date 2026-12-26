@@ -151,8 +151,8 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
   }
 
   // 挂账：记到协议单位上的每一笔
-  const charges = await db<{ at: string; checkoutNo: string; amount: number; accountName: string; signer: string; status: string; staffId: number; staffName: string }[]>`
-    SELECT ch.created_at AS at, c.checkout_no, ch.amount_cents AS amount, a.name AS account_name, ch.signer, ch.status, s.id AS staff_id, s.display_name AS staff_name
+  const charges = await db<{ at: string; checkoutNo: string; amount: number; accountName: string; signer: string; note: string; status: string; staffId: number; staffName: string }[]>`
+    SELECT ch.created_at AS at, c.checkout_no, ch.amount_cents AS amount, a.name AS account_name, ch.signer, ch.note, ch.status, s.id AS staff_id, s.display_name AS staff_name
     FROM ar_charges ch JOIN checkouts c ON c.id = ch.checkout_id JOIN ar_accounts a ON a.id = ch.account_id JOIN staff s ON s.id = ch.created_by
     WHERE ch.business_date = ${date} AND c.store_id = ${sid()} ORDER BY ch.created_at, ch.id`;
   for (const ch of charges) {
@@ -165,7 +165,7 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       amount: voided ? null : Number(ch.amount),
       staffId: Number(ch.staffId),
       staffName: ch.staffName,
-      description: `挂「${ch.accountName}」${formatYuan(Number(ch.amount))}${ch.signer ? ` · 签字 ${ch.signer}` : ''} · ${ch.staffName}${voidedNote(voided)}`,
+      description: `挂「${ch.accountName}」${formatYuan(Number(ch.amount))}${ch.signer ? ` · 签字 ${ch.signer}` : ''}${ch.note ? `（${ch.note}）` : ''} · ${ch.staffName}${voidedNote(voided)}`,
     });
   }
 

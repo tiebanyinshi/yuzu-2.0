@@ -6,7 +6,7 @@ import { readSnapshot } from '../../db';
 import type { Deps } from '../../lib/context';
 import { AppError } from '../../lib/errors';
 import { writeAudit } from '../../lib/audit';
-import { readWorkspace, receiptDetail, briefReceipt, requireMember } from './store';
+import { readWorkspace, receiptDetail, briefReceipt, requireMember, auditView } from './store';
 import { can } from '@shared/permissions';
 import { mutate, moduleLock, bumpRevision } from './mutations';
 import { WorkspaceError, text, uuid } from './validation';
@@ -205,19 +205,7 @@ export function registerConciergeRoutes(app: FastifyInstance, deps: Deps) {
       const [a] =
         await sql`SELECT id,staff_id,target_type,target_id,detail,created_at FROM audit_logs WHERE id=${id}::bigint AND action IN ('concierge_record','concierge_upload') AND (${can(req.actor, 'concierge.manage')} OR staff_id=${req.actor.id})`;
       if (!a) throw new WorkspaceError('操作日志不存在', 404);
-      return {
-        id: String(a.id),
-        actorId: String(a.staffId),
-        actorName: a.detail.actorName || '',
-        action: a.detail.label || '',
-        objectType: a.detail.objectType || a.targetType || '',
-        objectId: a.targetId || '',
-        memberId: a.detail.memberId || '',
-        before: JSON.stringify(a.detail.before ?? null),
-        after: JSON.stringify(a.detail.after ?? null),
-        reason: a.detail.reason || '',
-        createdAt: a.createdAt,
-      };
+      return auditView(a);
     }),
   );
   app.post(

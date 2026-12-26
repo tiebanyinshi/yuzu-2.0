@@ -6,7 +6,7 @@ import { test } from './steps';
 import { checkoutReceivedOf } from '../src/shared/checkout';
 import { checkoutRoundOff, leaveRoundOffs } from '../src/shared/frontdesk-billing';
 import type { TeamLeavePlan } from '../src/shared/group-reception';
-import { waivedOf } from '../src/shared/tag-deposit';
+import { countsAtCheckout, waivedOf } from '../src/shared/tag-deposit';
 import { leaveCollectOf, leaveDueNote, leavePayRows, leaveRoundOffText } from '../src/client/features/frontline/cashierDeskTeamLeave';
 import { collectNowOf, settleDeltaNote } from '../src/client/features/frontline/cashierDeskPrepay';
 
@@ -68,6 +68,13 @@ test('checkoutRoundOff 的 waived：团员抹掉的零头算进最后的抹零',
       ]),
     ).toBe(100);
     expect(waivedOf(null)).toBe(0);
+  });
+  await step('CX100 押着的抵不抵应收只有一个判断：储值扣的不抵，照原方式转记的抵（抹掉的零头跟着算）', () => {
+    expect(['cash', 'wechat', 'alipay', 'bank_card'].every((method) => countsAtCheckout({ method }))).toBe(true);
+    expect(countsAtCheckout({ method: 'wallet' })).toBe(false);
+    expect(countsAtCheckout({ method: 'wallet', carried: false })).toBe(false);
+    expect(countsAtCheckout({ method: 'wallet', carried: true })).toBe(true);
+    expect(waivedOf([{ method: 'wallet', status: 'held', roundOff: 40, carried: true }])).toBe(40);
   });
 });
 

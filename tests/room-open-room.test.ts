@@ -7,11 +7,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { RoomCenterBoard } from '../src/shared/room-center';
-import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { RoomCellPlan, RoomGroupView, RoomPriceTableView } from '../src/shared/room-groups';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode } from './helpers';
+import { checkinTag } from './desk-kit';
+import { roomKit } from './room-kit';
 
 let ctx: TestContext;
 let groupId = 0;
@@ -21,22 +21,12 @@ let floorId = 0;
 const head = { name: '足浴包房', department: 'kangmei', dispatchTechnician: false, businessType: '足浴包房', boardTab: '', productCategoryCode: '' } as const;
 const table = async () => (await api<RoomPriceTableView>(ctx.app, ctx.owner, 'GET', '/api/admin/room-price-table')).body;
 const group = async () => (await table()).groups.find((g) => g.id === groupId) as RoomGroupView;
-const room = async (code: string) => ((await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard).rooms.find((r) => r.code === code)!;
-const errCode = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
-const rules = async (patch: Record<string, unknown>) => {
-  const cur = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body as RoomCenterRules;
-  const r = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...cur, ...patch });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-};
+const { room, roomRules: rules } = roomKit(() => ctx);
 const openRoom = async (code: string, tagCode: string) => {
   const r = await room(code);
   return api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${r.spaceId}/open-room`, { clientKey: randomUUID(), expectedVersion: r.version, tagCode });
 };
-const enter = async (tagCode: string) => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return (r.body.visits as { id: number }[])[0]!.id;
-};
+const enter = async (tagCode: string) => (await checkinTag(ctx, tagCode, { zone: 'female' })).id;
 
 beforeAll(async () => {
   ctx = await setup();

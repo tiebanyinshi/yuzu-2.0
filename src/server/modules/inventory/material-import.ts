@@ -37,6 +37,7 @@ import {
   type MaterialImportPreview,
   type MaterialImportQuote,
   type MaterialImportResult,
+  type Material,
 } from '@shared/inventory';
 import { can } from '@shared/permissions';
 import { SHOP_SKU_STATUS_LABELS, type ShopSkuStatus } from '@shared/shop';
@@ -45,19 +46,20 @@ import { parseQty } from '@shared/quantity';
 import type { Db, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
-import { attachment } from '../../lib/csv';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { readSheet, type Sheet } from '../../lib/sheet-read';
+import { encoding, oneFile, sheetFile } from '../../lib/sheet-upload';
 import { parse } from '../../lib/validate';
 import { buildWorkbook } from '../../lib/xlsx';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
+import { withTx } from '../../lib/tx';
+import { replyOnce, replyXlsx } from '../../lib/replies';
+import { toColumns } from '../../lib/columns';
 import { enabledErpModules } from '../erp';
-import { erpOpAbandoned } from '../erp-ops';
 import { loadQuoteRefs, readQuote, type QuoteFields, type QuoteRefs } from '../shop-quote-row';
-import { setTxTimeouts } from './common';
 import { MaterialInput } from './master';
 import {
   choiceProblem,
@@ -73,11 +75,8 @@ import {
   type MaterialSheetFormat,
 } from './material-import-format';
 
-const FileFields = z.object({
-  fileName: z.string().trim().min(1, '缺少文件名').max(200, '文件名太长'),
-  csv: z.string().max(2_000_000, '文件太大，请分批导入').optional(),
-  xlsxBase64: z.string().max(2_800_000, '文件太大，请分批导入').optional(),
-  encoding: z.string().max(16).default(''),
+const FileFields = sheetFile(200).extend({
+  encoding,
   mode: z.enum(MATERIAL_IMPORT_MODES, '导入方式只能选：追加、全部覆盖').default('append'),
   /** 追加时原物品编号已有的：true = 覆盖（原物料改成新编号、按表更新），false = 跳过（店主 2026-12-05「需要提醒是否覆盖」） */
   overwriteOld: z.boolean().default(false),
@@ -93,8 +92,8 @@ const FileFields = z.object({
   /** 一并建的报价建成待审核（同点「提交」）；false 建成草稿（ES28） */
   submitQuotes: z.boolean().default(false),
 });
-const oneFile = (f: { csv?: string; xlsxBase64?: string }) => !!f.csv !== !!f.xlsxBase64;
-const FileInput = FileFields.refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
+const PICK_ONE = { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] };
+const FileInput = FileFields.refine(oneFile, PICK_ONE);
 const ApplyInput = FileFields.extend({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   /** 全部覆盖要页面上再确认一次（会停用表里没有的物料） */
@@ -105,7 +104,7 @@ const ApplyInput = FileFields.extend({
    */
   repeatOf: z.number().int().positive().nullable().default(null),
 })
-  .refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] })
+  .refine(oneFile, PICK_ONE)
   .refine((f) => f.mode !== 'replace' || f.confirmReplace, { message: '全部覆盖会停用表里没有的物料，请先在页面上确认', path: ['confirmReplace'] });
 
 const YES = new Set(['是', '管', 'Y', 'y', 'yes', 'YES', '1', '√', '✓']);
@@ -155,19 +154,7 @@ interface QuoteReady {
 type Ready = { row: number; code: string; name: string; input: z.infer<typeof MaterialInput> };
 /** perInventoryUnit：参考价是按库存单位写的（SCM 表的年采购单价），写入时按换算折成每个采购单位的价 */
 type Upd = { row: number; id: number; code: string; name: string; from: string | null; patch: Patch; perInventoryUnit: boolean };
-interface Existing {
-  id: number;
-  code: string;
-  name: string;
-  active: boolean;
-  inventoryUnit: string;
-  decimals: number;
-  hasMoves: boolean;
-  barcode: string | null;
-  stockMilli: number;
-  tracked: boolean;
-  note: string;
-}
+type Existing = Pick<Material, 'id' | 'code' | 'name' | 'active' | 'inventoryUnit' | 'decimals' | 'hasMoves' | 'barcode' | 'stockMilli' | 'tracked' | 'note'> & { formerCodes: string[] };
 interface Plan {
   sheet: Sheet;
   format: 'scm' | 'plain';
@@ -337,7 +324,7 @@ const dropPendingNote = (note: string) => note.slice(PENDING_CODE_NOTE.length).r
 const loadExisting = (db: Db) => db<Existing[]>`
   SELECT m.id, m.code, m.name, m.active, m.inventory_unit, m.decimals,
          (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves,
-         m.barcode, m.stock_milli, m.tracked, m.note
+         m.barcode, m.stock_milli, m.tracked, m.note, m.former_codes
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
@@ -368,6 +355,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
   }
   const existing = await loadExisting(db);
   const byCode = new Map(existing.map((m) => [m.code, m]));
+  /** 换编码之前用过的旧编码 → 是哪一样：不再给别的物品 */
+  const formerOwner = new Map(existing.flatMap((m) => m.formerCodes.map((c) => [c, m] as const)));
   const barcodeOwner = new Map(existing.filter((m) => m.barcode).map((m) => [m.barcode!, m.id]));
   const supplierByCode = new Map((await db<{ id: number; code: string; active: boolean }[]>`SELECT id, code, active FROM suppliers`).map((s) => [s.code, s]));
   const lines = sheet.rows.map((r) => readLine(r, fmt, supplierByCode));
@@ -469,6 +458,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
   }
   for (const l of live2) {
     const t = target.get(l)?.m ?? null;
+    const former = l.code ? formerOwner.get(l.code) : undefined;
+    if (former && former.id !== t?.id) l.problems.push(`编码 ${l.code} 是「${former.name}」（现在是 ${former.code}）换编码之前用过的，不能再给别的物品`);
     const bc = l.patch.barcode;
     if (bc && barcodeOwner.has(bc) && barcodeOwner.get(bc) !== t?.id) l.problems.push(`条形码 ${bc} 已用在别的物料上`);
     else if (bc && seenBarcodes.has(bc)) l.problems.push(`条形码 ${bc} 与第 ${seenBarcodes.get(bc)} 行重复`);
@@ -688,32 +679,16 @@ async function insertRows(tx: Tx, rows: Ready[], importId: number) {
   const failed: MaterialImportIssue[] = [];
   const ids = new Map<string, number>();
   if (!rows.length) return { created: 0, ids, skipped, failed };
-  const data = rows.map(({ input: m }, ord) => ({
-    ord,
-    code: m.code,
-    name: m.name,
-    category: m.category,
-    specification: m.specification,
-    inventory_unit: m.inventoryUnit,
-    decimals: m.decimals,
-    purchase_unit: m.purchaseUnit,
-    purchase_factor_milli: m.purchaseFactorMilli,
-    ref_price_cents: m.refPriceCents,
-    default_supplier_id: m.defaultSupplierId,
-    low_stock_milli: m.lowStockMilli,
-    expiry_tracked: m.expiryTracked,
-    shelf_life_days: m.shelfLifeDays,
-    note: m.note,
-    location: m.location ?? '',
-    barcode: m.barcode ?? null,
-  }));
+  const data = rows.map(({ input: m }, ord) => ({ ord, ...toColumns(m), location: m.location ?? '', barcode: m.barcode ?? null }));
   const hit = await tx<{ id: number; code: string }[]>`
     INSERT INTO materials (code, name, category, specification, inventory_unit, decimals, purchase_unit, purchase_factor_milli,
                            ref_price_cents, default_supplier_id, low_stock_milli, cover_days, counter_use, weighed, expiry_tracked, shelf_life_days,
-                           replenish_mode, tracked, active, note, location, barcode, import_id)
+                           replenish_mode, tracked, active, note, location, barcode, import_id, category_id)
     SELECT x.code, x.name, x.category, x.specification, x.inventory_unit, x.decimals, x.purchase_unit, x.purchase_factor_milli,
            x.ref_price_cents, x.default_supplier_id, x.low_stock_milli, NULL, false, false, x.expiry_tracked, x.shelf_life_days,
-           'auto', true, true, x.note, x.location, x.barcode, ${importId}
+           'auto', true, true, x.note, x.location, x.barcode, ${importId},
+           -- 分类那段字和某个在用的小类一模一样（「大类/小类」）的，直接归进去
+           (SELECT mc.id FROM material_categories mc WHERE mc.active AND mc.major_name || '/' || mc.name = x.category ORDER BY mc.code LIMIT 1)
     FROM jsonb_to_recordset(${tx.json(data as never)}) AS x(ord int, code text, name text, category text, specification text, inventory_unit text,
          decimals smallint, purchase_unit text, purchase_factor_milli bigint, ref_price_cents bigint, default_supplier_id bigint, low_stock_milli bigint,
          expiry_tracked boolean, shelf_life_days int, note text, location text, barcode text)
@@ -747,19 +722,7 @@ async function insertQuotes(tx: Tx, quotes: QuoteReady[], newIds: Map<string, nu
     else lost.push({ row: q.row, code: q.code, message: '物品没建成，这一行的报价也没建' });
   }
   if (!go.length) return { ids: [] as number[], lost };
-  const data = go.map((q, ord) => ({
-    ord,
-    material_id: q.materialId,
-    supplier_id: q.f.supplier.id,
-    sku_code: q.skuCode,
-    price_cents: q.f.priceCents,
-    tax_rate_bp: q.f.taxRateBp,
-    moq_milli: q.f.moqMilli,
-    lead_days: q.f.leadDays,
-    freight_cents: q.f.freightCents,
-    valid_until: q.f.validUntil,
-    store_ids: q.f.storeIds,
-  }));
+  const data = go.map((q, ord) => ({ ord, ...toColumns(q.f), material_id: q.materialId, supplier_id: q.f.supplier.id, sku_code: q.skuCode }));
   const hit = await tx<{ id: number; skuCode: string }[]>`
     INSERT INTO mall_skus (material_id, supplier_id, sku_code, price_cents, tax_rate_bp, moq_milli, lead_days, freight_cents, valid_until, store_ids, note, created_by,
                            unit, unit_factor_milli, status, submitted_by, submitted_at)
@@ -780,28 +743,12 @@ async function insertQuotes(tx: Tx, quotes: QuoteReady[], newIds: Map<string, nu
 /** 全部覆盖：按表更新已有的（表里没写的保持原样，原物品编号对上的改成新编号），并重新启用 */
 async function updateRows(tx: Tx, rows: Upd[]) {
   if (!rows.length) return;
-  const data = rows.map(({ id, code, name, patch: p, perInventoryUnit }) => ({
-    id,
-    per_inv: perInventoryUnit,
-    code,
-    name,
-    category: p.category,
-    specification: p.specification,
-    inventory_unit: p.inventoryUnit,
-    decimals: p.decimals,
-    purchase_unit: p.purchaseUnit,
-    purchase_factor_milli: p.purchaseFactorMilli,
-    ref_price_cents: p.refPriceCents,
-    default_supplier_id: p.defaultSupplierId,
-    low_stock_milli: p.lowStockMilli,
-    expiry_tracked: p.expiryTracked,
-    shelf_life_days: p.shelfLifeDays,
-    location: p.location,
-    barcode: p.barcode,
-    note: p.note,
-  }));
+  const data = rows.map(({ id, code, name, patch, perInventoryUnit }) => ({ ...toColumns(patch), id, code, name, per_inv: perInventoryUnit }));
   await tx`
-    UPDATE materials m SET code = x.code, name = x.name, category = coalesce(x.category, m.category), specification = coalesce(x.specification, m.specification),
+    UPDATE materials m SET code = x.code, name = x.name,
+           -- 改了编号的，旧编码记下来照样搜得到；已经归到小类的，文字分类由小类决定，表里的那段字不改它
+           former_codes = CASE WHEN m.code = x.code THEN m.former_codes ELSE array_append(array_remove(m.former_codes, x.code), m.code) END,
+           category = CASE WHEN m.category_id IS NULL THEN coalesce(x.category, m.category) ELSE m.category END, specification = coalesce(x.specification, m.specification),
            inventory_unit = coalesce(x.inventory_unit, m.inventory_unit), decimals = coalesce(x.decimals, m.decimals),
            purchase_unit = coalesce(x.purchase_unit, m.purchase_unit), purchase_factor_milli = coalesce(x.purchase_factor_milli, m.purchase_factor_milli),
            -- 参考价按采购单位记；SCM 表的单价是每个库存单位的，按（表里或原有的）换算折成每个采购单位的价，整数四舍五入（Codex 审查 e255fc2）
@@ -827,19 +774,13 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
   const mode = f.mode;
   const requestHash = hashRequest({ ...f, clientKey: undefined, kind: KIND[mode] });
   const ctx = await planCtx(deps, actor);
-  const r = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockOpKey(tx, f.clientKey);
-    const [seen] = await tx<{ opType: string; requestHash: string; refId: number }[]>`
-      SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-    if (seen) {
-      if (seen.opType !== 'erp_import' || seen.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
-      return { id: Number(seen.refId), replayed: true };
-    }
-    await assertNotFenced(tx, f.clientKey, 'erp_import', erpOpAbandoned);
+  const r = await withTx(deps.sql, async (tx) => {
+    const op = { key: f.clientKey, type: 'erp_import', requestHash, staffId: actor.id } as const;
+    const seen = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
+    if (seen !== null) return { id: seen, replayed: true };
     const first = readMaterialSheet(f);
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${KIND[mode]}:${first.sha256}`}, 0))`;
-    const keep = (importId: number) => tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'erp_import', ${requestHash}, ${importId}, ${actor.id})`;
+    const keep = (importId: number) => saveErpOp(tx, op, importId);
     const dup = await duplicateOf(tx, first.sha256, mode);
     let repeatNo = 0;
     if (dup && (mode !== 'replace' || f.repeatOf === null)) {
@@ -971,16 +912,9 @@ export function materialImportTemplate(): Buffer {
 export function registerMaterialImportRoutes(app: FastifyInstance, deps: Deps) {
   const master = guard('inventory.master');
   const bodyLimit = 4 * 1024 * 1024;
-  app.get('/api/inventory/material-imports/template', { preHandler: master }, async (_req, reply) => {
-    attachment(reply, 'SKU物料信息导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(materialImportTemplate());
-  });
+  app.get('/api/inventory/material-imports/template', { preHandler: master }, async (_req, reply) => replyXlsx(reply, 'SKU物料信息导入模板.xlsx', materialImportTemplate()));
   app.get('/api/inventory/material-imports', { preHandler: master }, async () => listMaterialImports(deps.sql));
   app.get('/api/inventory/material-imports/:id', { preHandler: master }, async (req) => getMaterialImport(deps.sql, parse(z.object({ id: z.coerce.number().int().positive() }), req.params).id));
   app.post('/api/inventory/material-imports/preview', { preHandler: master, bodyLimit }, async (req) => previewMaterialImport(deps, req.body, req.actor));
-  app.post('/api/inventory/material-imports', { preHandler: master, bodyLimit }, async (req, reply) => {
-    const r = await applyMaterialImport(deps, req.body, req.actor, req.ip);
-    reply.code(r.replayed ? 200 : 201);
-    return r;
-  });
+  app.post('/api/inventory/material-imports', { preHandler: master, bodyLimit }, async (req, reply) => replyOnce(reply, await applyMaterialImport(deps, req.body, req.actor, req.ip)));
 }

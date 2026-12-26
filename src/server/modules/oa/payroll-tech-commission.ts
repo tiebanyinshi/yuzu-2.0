@@ -34,16 +34,7 @@ interface TechMetaRow {
   storeName: string;
 }
 
-interface ComputedTechCommission {
-  from: string;
-  to: string;
-  matched: PayrollTechCommissionMatched[];
-  unlinked: PayrollTechCommissionUnlinked[];
-  matchedTotalCents: number;
-  unlinkedTotalCents: number;
-  pendingCallCount: number;
-  pendingCallTotalCents: number;
-}
+type ComputedTechCommission = Omit<PayrollTechCommissionPreview, 'batchId' | 'month' | 'moneyFields' | 'recommendedFieldKey'>;
 
 /** 解析批次对应的门店编号集合（全店则取所有门店） */
 async function resolveStoreIds(db: Db, scope: PayrollScope): Promise<number[]> {
@@ -100,7 +91,8 @@ async function computeBatchTechCommission(db: Db, batchId: number, month: string
     const tm = techById.get(tid);
     if (!tm) continue;
     const isZeroNet = agg.clocks === 0 && agg.commissionCents === 0;
-    if (tm.staffId === null) {
+    const person = tm.staffId === null ? undefined : roster.get(tm.staffId);
+    if (tm.staffId === null || !person || person.offRoster) {
       if (isZeroNet) continue;
       unlinked.push({
         technicianId: tid,
@@ -110,22 +102,12 @@ async function computeBatchTechCommission(db: Db, batchId: number, month: string
         clocks: agg.clocks,
         commissionCents: agg.commissionCents,
         pendingCallCents: agg.pendingCallCents,
-        reason: '未绑定 OA 员工账号（请先在技师名册或技师手机端绑定）',
-      });
-      continue;
-    }
-    const person = roster.get(tm.staffId);
-    if (!person || person.offRoster) {
-      if (isZeroNet) continue;
-      unlinked.push({
-        technicianId: tid,
-        techNo: tm.techNo,
-        techName: tm.name,
-        storeName: tm.storeName,
-        clocks: agg.clocks,
-        commissionCents: agg.commissionCents,
-        pendingCallCents: agg.pendingCallCents,
-        reason: person?.offRoster ? `已绑账号「${person.name}」不在本月发薪名单（${person.offRoster}）` : '绑定的 OA 员工账号不在本工资表门店范围内',
+        reason:
+          tm.staffId === null
+            ? '未绑定 OA 员工账号（请先在技师名册或技师手机端绑定）'
+            : person?.offRoster
+              ? `已绑账号「${person.name}」不在本月发薪名单（${person.offRoster}）`
+              : '绑定的 OA 员工账号不在本工资表门店范围内',
       });
       continue;
     }

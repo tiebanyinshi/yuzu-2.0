@@ -195,6 +195,28 @@ test.describe('库存与采购流程', () => {
     expect(await stockOf(page, 'M013')).toBe(book - 2);
   });
 
+  test('总仓盘点：没填的勾一次就按账面一致，勾了以后又带出来的要重新勾', async ({ page }) => {
+    await login(page, 'lixiao', '库存');
+    await page.goto('/inventory/new/count');
+    const picker = page.getByLabel('添加物料');
+    for (const code of ['M013', 'M018']) {
+      await picker.fill(code);
+      await page.getByRole('option').filter({ hasText: code }).click();
+    }
+    const submit = page.getByRole('button', { name: /确认盘点|提交确认/ });
+    await expect(submit).toBeDisabled();
+    const same = page.getByTestId('count-blank-same');
+    await same.check();
+    await expect(submit).toBeEnabled();
+    await picker.fill('M001');
+    await page.getByRole('option').filter({ hasText: 'M001' }).click();
+    await expect(same).not.toBeChecked();
+    await expect(submit).toBeDisabled();
+    await same.check();
+    await submit.click();
+    await expect(page.getByText('盘点已生效')).toBeVisible();
+  });
+
   test('采购 → 负责人确认 → 按单收货（拒收不入库）→ 登记付款', async ({ page }) => {
     await login(page, 'zhouyi', '库存');
     await nav(page, '采购').click();

@@ -19,12 +19,14 @@ import { can } from '@shared/permissions';
 import { MAX_ROOM_TYPE_NAME, MAX_ROOM_TYPES, ROOM_CHARGE_MODES, type DiningRoomType, type ReturnableSession } from '@shared/dining-v8224';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { AppError, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
-import { businessDate, hashRequest, loadCheckout, saveKey, setTxTimeouts } from './frontdesk';
+import { writeThen } from '../lib/write-then';
+import { businessDate, hashRequest, loadCheckout, saveKey } from './frontdesk';
 import { tableChargesOf } from './table-charges';
 import { loadDiningRules } from './dining';
 
@@ -85,7 +87,7 @@ async function saveRoomType(deps: Deps, id: number | null, raw: unknown, ctx: Op
         INSERT INTO dining_room_types (name, charge_mode, min_spend, mid_spend, mid_start_minute, mid_end_minute, mid_max_guests, room_fee, sort_order, active, created_by)
         VALUES (${r.name}, ${r.chargeMode}, ${r.minSpend}, ${r.midSpend}, ${r.midStart}, ${r.midEnd}, ${r.midMaxGuests}, ${r.roomFee}, ${r.sortOrder}, ${r.active}, ${ctx.actor.id})
         RETURNING id`;
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'dining_room_type_saved', targetType: 'dining_room_type', targetId: row!.id, detail: { summary: `新建房型 ${summary}` }, ip: ctx.ip });
+      await auditOp(tx, ctx, { action: 'dining_room_type_saved', targetType: 'dining_room_type', targetId: row!.id, detail: { summary: `新建房型 ${summary}` } });
       return;
     }
     const [cur] = await tx<{ id: number }[]>`SELECT id FROM dining_room_types WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
@@ -95,7 +97,7 @@ async function saveRoomType(deps: Deps, id: number | null, raw: unknown, ctx: Op
              mid_start_minute = ${r.midStart}, mid_end_minute = ${r.midEnd}, mid_max_guests = ${r.midMaxGuests}, room_fee = ${r.roomFee},
              sort_order = ${r.sortOrder}, active = ${r.active}, updated_at = now()
       WHERE id = ${id}`;
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'dining_room_type_saved', targetType: 'dining_room_type', targetId: id, detail: { summary: `修改房型 ${summary}` }, ip: ctx.ip });
+    await auditOp(tx, ctx, { action: 'dining_room_type_saved', targetType: 'dining_room_type', targetId: id, detail: { summary: `修改房型 ${summary}` } });
   });
 }
 
@@ -171,8 +173,7 @@ export async function returnTableSession(deps: Deps, sessionId: number, raw: unk
 }
 
 async function returnParked(deps: Deps, sessionId: number, input: z.output<typeof ReturnInput>, ctx: OpContext) {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     // 操作编号的咨询锁 → 桌台 → 开台
     await tx`SELECT pg_advisory_xact_lock(hashtext(${input.clientKey}))`;
@@ -198,13 +199,11 @@ async function returnParked(deps: Deps, sessionId: number, input: z.output<typeo
       INSERT INTO table_session_returns (session_id, table_id, kind, checkout_id, min_spend, subtotal, reason, client_key, created_by, created_at)
       VALUES (${sessionId}, ${t!.id}, 'parked', NULL, ${c.minSpend}, ${c.subtotal}, ${input.reason}, ${input.clientKey}, ${ctx.actor.id}, ${at})`;
     await saveReturnKey(tx, input.clientKey, sessionId, input.reason, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'table_return',
       targetType: 'table_session',
       targetId: sessionId,
       detail: { sessionNo: s!.sessionNo, table: t!.name, from: 'parked', minSpend: c.minSpend, subtotal: c.subtotal, shortfall: c.shortfall, reason: input.reason },
-      ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
   });
@@ -244,8 +243,7 @@ async function finishSettledReturn(tx: Tx, deps: Deps, a: { sessionId: number; k
     INSERT INTO table_session_returns (session_id, table_id, kind, checkout_id, min_spend, subtotal, reason, client_key, created_by, created_at)
     VALUES (${a.sessionId}, ${s!.tableId}, 'settled', ${a.checkout.id}, ${c.minSpend}, ${c.subtotal}, ${a.reason}, ${a.key}, ${a.ctx.actor.id}, ${a.checkout.at})`;
   await saveReturnKey(tx, a.key, a.sessionId, a.reason, a.ctx.actor.id);
-  await writeAudit(tx, {
-    staffId: a.ctx.actor.id,
+  await auditOp(tx, a.ctx, {
     action: 'table_return',
     targetType: 'table_session',
     targetId: a.sessionId,
@@ -260,7 +258,6 @@ async function finishSettledReturn(tx: Tx, deps: Deps, a: { sessionId: number; k
       voidedCharges: gone,
       reason: a.reason,
     },
-    ip: a.ctx.ip,
     businessDate: await businessDate(tx, deps, a.checkout.at),
   });
 }
@@ -281,14 +278,9 @@ export async function returnableOf(db: Db, tableId: number): Promise<ReturnableS
 
 export function registerTablesV8224Routes(app: FastifyInstance, deps: Deps) {
   app.get('/api/dining/tables/:id/returnable', { preHandler: guard('dining.returnTable') }, async (req) => ({ session: await returnableOf(deps.sql, parse(idParam, req.params).id) }));
-  app.post('/api/admin/dining/room-types', { preHandler: guard('catalog.manage') }, async (req) => {
-    await saveRoomType(deps, null, req.body, ctxOf(req));
-    return { roomTypes: await roomTypesOf(deps.sql) };
-  });
-  app.put('/api/admin/dining/room-types/:id', { preHandler: guard('catalog.manage') }, async (req) => {
-    await saveRoomType(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return { roomTypes: await roomTypesOf(deps.sql) };
-  });
+  const then = writeThen(deps, async () => ({ roomTypes: await roomTypesOf(deps.sql) }));
+  app.post('/api/admin/dining/room-types', { preHandler: guard('catalog.manage') }, then.create(saveRoomType));
+  app.put('/api/admin/dining/room-types/:id', { preHandler: guard('catalog.manage') }, then.byId(saveRoomType));
   app.post('/api/dining/tables/sessions/:id/return', { preHandler: guard('dining.returnTable') }, async (req) => {
     const id = await returnTableSession(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
     const { getTableSession } = await import('./tables');

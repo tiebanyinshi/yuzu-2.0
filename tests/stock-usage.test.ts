@@ -7,7 +7,8 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { processGiftOuts } from '../src/server/modules/gift-outs';
 import { processStockUsage } from '../src/server/modules/stock-usage';
 import { createStaff } from '../src/server/modules/staff';
-import { api, createMember, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
+import { api, createMember, login, mapItems, PASSWORD, setup, type TestContext, milli as q } from './helpers';
+import { checkinTag, seqTag, payInCash, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -16,31 +17,20 @@ let cook: string;
 let tagNo = 0;
 const item: Record<string, number> = {};
 const mat: Record<string, number> = {};
-const q = (n: number) => Math.round(n * 1000);
 
 const enter = async () => {
-  tagNo += 1;
-  const code = `U${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { id: r.body.visits[0].id as number, code };
+  const v = await checkinTag(ctx, seqTag('U', ++tagNo));
+  return { id: v.id, code: v.tagCode };
 };
 const charge = (visitId: number, itemId: number, quantity: number, price: number) =>
   api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity }], expectedTotal: price * quantity });
 const order = (visitId: number, itemId: number, quantity: number, price: number) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines: [{ itemId, quantity }], expectedTotal: price * quantity });
-async function pay(visitId: number) {
-  const preview = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const paid = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: preview.totalAmount,
-    payments: [{ method: 'cash', amount: preview.totalAmount }],
-  });
-  expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+const pay = async (visitId: number) => {
+  await payInCash(ctx, [visitId]);
   const [c] = await ctx.sql<{ id: number }[]>`SELECT checkout_id AS id FROM checkout_bills WHERE visit_id = ${visitId} ORDER BY checkout_id DESC LIMIT 1`;
   return Number(c!.id);
-}
+};
 const doc = (cookie: string, body: Record<string, unknown>) => api(ctx.app, cookie, 'POST', '/api/inventory/docs', { clientKey: randomUUID(), docDate: today, ...body });
 async function opening(materialId: number, qtyMilli: number) {
   const r = await doc(ctx.owner, { docType: 'opening', approveNow: true, lines: [{ materialId, qtyMilli }] });
@@ -68,9 +58,7 @@ beforeAll(async () => {
     ['宫保鸡丁', '热菜', 4800],
     ['没设用料的', '零售', 300],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    expect(r.status).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '热菜' });
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '热菜').id;
@@ -380,8 +368,7 @@ describe('合并前 Codex 审查 35d8b16', () => {
       refPriceCents: 1000,
     });
     if (m.status !== 201) throw new Error(JSON.stringify(m.body));
-    const it = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '带损耗的整瓶饮料', category: '零售', price: 500 });
-    const itemId = it.body.items.find((i: { name: string }) => i.name === '带损耗的整瓶饮料').id;
+    const itemId = await addItem(ctx, { name: '带损耗的整瓶饮料', category: '零售', price: 500 });
     const saved = await recipe(itemId, { expectedVersion: 0, lines: [{ materialId: m.body.id, qtyMilli: q(1), lossBp: 1000 }] });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
     // 参考价 ¥10 / 箱 10 瓶 = ¥1 / 瓶；一份实际扣 2 瓶 → ¥2（不是 ¥1.10）
@@ -404,8 +391,7 @@ describe('合并前 Codex 审查 342941e', () => {
     });
     if (m.status !== 201) throw new Error(JSON.stringify(m.body));
     await opening(m.body.id, q(10));
-    const made = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '买一赠一的瓶装水', category: '零售', price: 500 });
-    const itemId = made.body.items.find((i: { name: string }) => i.name === '买一赠一的瓶装水').id as number;
+    const itemId = await addItem(ctx, { name: '买一赠一的瓶装水', category: '零售', price: 500 });
     expect((await recipe(itemId, { expectedVersion: 0, lines: [{ materialId: m.body.id, qtyMilli: q(1) }] })).status).toBe(200);
     const warehouseId = ((await api(ctx.app, ctx.owner, 'GET', '/api/coupons/meta')).body as { warehouses: { id: number }[] }).warehouses[0]!.id;
     const t = await api(ctx.app, ctx.owner, 'POST', '/api/coupons/templates', {
@@ -467,8 +453,7 @@ describe('合并前 Codex 审查 7dbc313（8.0.21）', () => {
     });
     if (m.status !== 201) throw new Error(JSON.stringify(m.body));
     await opening(m.body.id, q(20));
-    const made = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '买一赠一的果盘', category: '热菜', price: 3000 });
-    const itemId = made.body.items.find((i: { name: string }) => i.name === '买一赠一的果盘').id as number;
+    const itemId = await addItem(ctx, { name: '买一赠一的果盘', category: '热菜', price: 3000 });
     const stations = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body.stations as { id: number; name: string }[];
     await mapItems(ctx, [{ id: itemId, stationId: stations.find((x) => x.name === '热菜')!.id }]);
     expect((await recipe(itemId, { expectedVersion: 0, lines: [{ materialId: m.body.id, qtyMilli: q(1) }] })).status).toBe(200);

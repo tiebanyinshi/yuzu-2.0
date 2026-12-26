@@ -24,7 +24,7 @@ import { Badge } from '../../components/ui';
 import { dayText } from '../../lib/rooms';
 import { STATUS_META, StatusChip } from './roomStatus';
 import { roomName } from './roomDeskModel';
-import { capacityText, doneTechNos, lastEndedAt, occupancyText, seatsLeft, showsHeadcount, techStatusOf } from './roomDeskCrm';
+import { bookedWho, capacityText, doneTechNos, lastEndedAt, occupancyText, seatsLeft, showsHeadcount, techStatusOf } from './roomDeskCrm';
 import { useLongPress } from '../../lib/longPress';
 
 /** 到某个时刻还有几分钟（超了为负） */
@@ -176,7 +176,7 @@ function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAle
           )}
           {/* 房态优化需求 6：VIP 队列的客人 */}
           {room.guests.some((g) => g.vip) && (
-            <span className="shrink-0 rounded bg-ember-soft px-1.5 text-[12px] font-bold text-ember" data-testid="rc-vip">
+            <span className="shrink-0 rounded bg-ember-soft px-1.5 text-[12px] font-bold text-ember-deep" data-testid="rc-vip">
               VIP
             </span>
           )}
@@ -292,7 +292,7 @@ function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAle
   if (room.status === 'booked' && room.booking) {
     return (
       <p className="text-[13px] font-semibold text-ink-2">
-        今天 {formatTime(room.booking.startsAt)} · {room.booking.guest} · {room.booking.guests} 人
+        今天 {formatTime(room.booking.startsAt)} · {bookedWho(room.booking)} · {room.booking.guests} 人
       </p>
     );
   }

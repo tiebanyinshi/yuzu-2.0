@@ -6,16 +6,15 @@
 
 import { z } from 'zod';
 import { ACCEPTANCE_ITEM_MAX_CHARS, ACCEPTANCE_ITEMS_MAX, type ContractStatus } from '@shared/contracts';
-import { isUniqueViolation, type Db, type Tx } from '../../db';
+import type { Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { badRequest, conflict, notFound } from '../../lib/errors';
-import { assertNotFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { setTxTimeouts } from '../../lib/tx';
+import { withTx } from '../../lib/tx';
 import { dateSchema, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { createOnce } from '../../lib/op-keys';
 import { PAYABLE_CONTRACT_STATUSES } from './plan';
 
 const Reason = z.string('请填写原因').trim().min(2, '请填写原因（至少 2 个字）').max(200, '原因最多 200 个字');
@@ -55,49 +54,30 @@ export async function createAcceptance(deps: Deps, contractId: number, raw: unkn
   const input = parse(AcceptanceInput, raw);
   if (input.acceptedOn > todayIn(deps.config.timezone)) throw badRequest('验收日不能晚于今天');
   const requestHash = hashRequest({ ...input, clientKey: undefined, contractId });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM contract_acceptances WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一条验收登记，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, input.clientKey, 'contract_acceptance', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      const c = await lockContractRow(tx, contractId);
-      assertSigned(c);
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO contract_acceptances (contract_id, accepted_on, result, signer, note, items, client_key, request_hash, created_by)
-        VALUES (${contractId}, ${input.acceptedOn}, ${input.result}, ${input.signer}, ${input.note},
-                ${input.items.length ? tx.json(input.items) : null}, ${input.clientKey}, ${requestHash}, ${actor.id})
-        RETURNING id`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'contract_doc',
-        targetType: 'contract',
-        targetId: contractId,
-        detail: { op: 'acceptance', contractNo: c.contractNo, result: input.result, acceptedOn: input.acceptedOn },
-        ip,
-      });
-      return { id: Number(row!.id), replayed: false };
+  return createOnce(deps.sql, 'contract_acceptances', { key: input.clientKey, type: 'contract_acceptance', requestHash }, '该操作编号已用于另一条验收登记，请刷新页面后重新填写', async (tx) => {
+    const c = await lockContractRow(tx, contractId);
+    assertSigned(c);
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO contract_acceptances (contract_id, accepted_on, result, signer, note, items, client_key, request_hash, created_by)
+      VALUES (${contractId}, ${input.acceptedOn}, ${input.result}, ${input.signer}, ${input.note},
+              ${input.items.length ? tx.json(input.items) : null}, ${input.clientKey}, ${requestHash}, ${actor.id})
+      RETURNING id`;
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'contract_doc',
+      targetType: 'contract',
+      targetId: contractId,
+      detail: { op: 'acceptance', contractNo: c.contractNo, result: input.result, acceptedOn: input.acceptedOn },
+      ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'contract_acceptances_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
-    }
-    throw error;
-  }
+    return Number(row!.id);
+  });
 }
 
 /** 作废验收登记（登错了）：写原因 */
 export async function voidAcceptance(deps: Deps, acceptanceId: number, raw: unknown, actor: Actor, ip?: string) {
   const { reason } = parse(z.object({ reason: Reason }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const [a] = await tx<{ contractId: number }[]>`SELECT contract_id FROM contract_acceptances WHERE id = ${acceptanceId}`;
     if (!a) throw notFound('验收登记不存在');
     const c = await lockContractRow(tx, Number(a.contractId));
@@ -126,41 +106,23 @@ export async function createQualityIssue(deps: Deps, contractId: number, raw: un
   const input = parse(IssueInput, raw);
   if (input.foundOn > todayIn(deps.config.timezone)) throw badRequest('发现日不能晚于今天');
   const requestHash = hashRequest({ ...input, clientKey: undefined, contractId });
-  const find = async (db: Db) => {
-    const [row] = await db<{ id: number; requestHash: string }[]>`SELECT id, request_hash FROM contract_quality_issues WHERE client_key = ${input.clientKey}`;
-    if (!row) return null;
-    if (row.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一条质量问题，请刷新页面后重新填写');
-    return Number(row.id);
-  };
-  try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await assertNotFenced(tx, input.clientKey, 'contract_quality', erpOpAbandoned);
-      const existing = await find(tx);
-      if (existing) return { id: existing, replayed: true };
-      const c = await lockContractRow(tx, contractId);
-      assertSigned(c);
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO contract_quality_issues (contract_id, found_on, description, client_key, request_hash, created_by)
-        VALUES (${contractId}, ${input.foundOn}, ${input.description}, ${input.clientKey}, ${requestHash}, ${actor.id})
-        RETURNING id`;
-      await writeAudit(tx, {
-        staffId: actor.id,
-        action: 'contract_doc',
-        targetType: 'contract',
-        targetId: contractId,
-        detail: { op: 'quality_issue', contractNo: c.contractNo, foundOn: input.foundOn },
-        ip,
-      });
-      return { id: Number(row!.id), replayed: false };
+  return createOnce(deps.sql, 'contract_quality_issues', { key: input.clientKey, type: 'contract_quality', requestHash }, '该操作编号已用于另一条质量问题，请刷新页面后重新填写', async (tx) => {
+    const c = await lockContractRow(tx, contractId);
+    assertSigned(c);
+    const [row] = await tx<{ id: number }[]>`
+      INSERT INTO contract_quality_issues (contract_id, found_on, description, client_key, request_hash, created_by)
+      VALUES (${contractId}, ${input.foundOn}, ${input.description}, ${input.clientKey}, ${requestHash}, ${actor.id})
+      RETURNING id`;
+    await writeAudit(tx, {
+      staffId: actor.id,
+      action: 'contract_doc',
+      targetType: 'contract',
+      targetId: contractId,
+      detail: { op: 'quality_issue', contractNo: c.contractNo, foundOn: input.foundOn },
+      ip,
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'contract_quality_issues_client_key_key')) {
-      const existing = await find(deps.sql);
-      if (existing) return { id: existing, replayed: true };
-    }
-    throw error;
-  }
+    return Number(row!.id);
+  });
 }
 
 async function lockIssue(tx: Tx, issueId: number) {
@@ -175,8 +137,7 @@ async function lockIssue(tx: Tx, issueId: number) {
 export async function resolveQualityIssue(deps: Deps, issueId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(z.object({ resolvedOn: dateSchema('处理日'), resolution: z.string('请写处理结果').trim().min(2, '请写处理结果（至少 2 个字）').max(200, '处理结果最多 200 个字') }), raw);
   if (input.resolvedOn > todayIn(deps.config.timezone)) throw badRequest('处理日不能晚于今天');
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const q = await lockIssue(tx, issueId);
     if (q.status === 'resolved') return;
     if (q.status !== 'open') throw conflict('INVALID_STATE', '这条质量问题已作废');
@@ -191,8 +152,7 @@ export async function resolveQualityIssue(deps: Deps, issueId: number, raw: unkn
 /** 作废质量问题（登错了，只有未处理的） */
 export async function voidQualityIssue(deps: Deps, issueId: number, raw: unknown, actor: Actor, ip?: string) {
   const { reason } = parse(z.object({ reason: Reason }), raw);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const q = await lockIssue(tx, issueId);
     if (q.status === 'voided') return;
     if (q.status !== 'open') throw conflict('INVALID_STATE', '已处理的质量问题不能作废');

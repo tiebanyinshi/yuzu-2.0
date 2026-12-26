@@ -10,7 +10,7 @@ import type { PurchaseRequest } from '../src/shared/requests';
 import { todayIn } from '../src/server/lib/dates';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, ok } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -21,13 +21,7 @@ let reqId: number;
 let deptId: number;
 let supplierId: number;
 let towel: number;
-const q = (n: number) => Math.round(n * 1000);
 
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 200): Promise<T> {
-  const r = await res;
-  expect(r.status, JSON.stringify(r.body)).toBe(status);
-  return r.body as T;
-}
 const board = (query = 'tab=all') => ok<DispatchBoard>(api(ctx.app, keeper, 'GET', `/api/inventory/dispatch?${query}`));
 const rowOf = async (lineId: number, query = 'tab=all') => (await board(query)).rows.find((r) => r.lineId === lineId);
 const issue = (lineId: number, qtyMilli: number, key = randomUUID(), cookie = keeper) =>

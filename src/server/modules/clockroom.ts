@@ -19,11 +19,12 @@ import type { BoardSession, BoardTechnician, ClockEventKind, ClockroomBoard, Clo
 import type { ClockSpace } from '@shared/floormap';
 import { spaceLabel, TECHNICIAN_BUSINESS_TYPES } from '@shared/spaces';
 import { isUniqueViolation, type Db, type Tx } from '../db';
-import { writeAudit } from '../lib/audit';
 import type { Actor, Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
+import { withTx } from '../lib/tx';
 import { NO_REASON, optionalReason, parse } from '../lib/validate';
-import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './frontdesk/common';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
 import { assertVisitNotClosedBy } from './frontdesk';
 import { loadPricedItems } from './pricing';
 import { loadTechnicianKinds, loadTechnicianRules, loadTechnicians } from './technicians';
@@ -123,6 +124,12 @@ export async function busySessionOf(tx: Tx, technicianId: number) {
     SELECT s.session_no, s.status FROM technician_sessions s JOIN visits v ON v.id = s.visit_id
     WHERE s.technician_id = ${technicianId} AND s.status IN ('waiting', 'serving') AND v.status = 'open' ORDER BY (s.status = 'serving') DESC, s.id LIMIT 1`;
   return busy ?? null;
+}
+
+/** 手上还有没结束的钟的拒绝；then 写先怎么办、再做什么 */
+async function assertNoClock(tx: Tx, t: { id: number; label: string }, then: string) {
+  const busy = await busySessionOf(tx, t.id);
+  if (busy) throw conflict('TECHNICIAN_BUSY', `${t.label}${busy.status === 'serving' ? '正在钟上' : '还有派了没上的钟'}（${busy.sessionNo}），${then}`);
 }
 
 /**
@@ -331,6 +338,7 @@ export async function attachSessions(
         to: from + addMinutes * 60_000,
         memberId: await visitMember(tx, args.visitId),
         timeZone: deps.config.timezone,
+        actor,
       });
       await tx`UPDATE technician_sessions SET clocks = clocks + ${l.quantity}, minutes = minutes + ${addMinutes} WHERE id = ${s.id}`;
       await logEvent(tx, {
@@ -494,6 +502,7 @@ export async function attachSessions(
         to: from + minutes * 60_000,
         memberId: await visitMember(tx, args.visitId),
         timeZone: deps.config.timezone,
+        actor,
       });
 
     // 客人已离店、还记着在钟上的旧钟单先自动下钟，再上这一钟
@@ -650,8 +659,7 @@ export async function closeStale(tx: Tx, deps: Deps, technicianId: number, actor
 }
 
 export async function startSession(deps: Deps, id: number, ctx: OpContext, expectedSpaceId?: number) {
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
     const s = await lockSession(tx, id);
@@ -738,8 +746,7 @@ export async function finishLocked(tx: Tx, deps: Deps, s: SessionRow, actor: Act
 }
 
 export async function finishSession(deps: Deps, id: number, ctx: OpContext, expectedSpaceId?: number) {
-  const visitId = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  const visitId = await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
     const s = await lockSession(tx, id);
@@ -804,8 +811,7 @@ export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpC
   const { reason: written } = parse(VoidSessionInput, raw);
   const [peek] = await deps.sql<{ visitId: number }[]>`SELECT visit_id FROM technician_sessions WHERE id = ${id}`;
   if (!peek) throw notFound('钟单不存在');
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     // 来访 → 账单 → 明细 → 技师队列 → 钟单
     const visit = (await lockVisits(tx, [peek.visitId])).get(peek.visitId)!;
@@ -832,13 +838,11 @@ export async function voidSession(deps: Deps, id: number, raw: unknown, ctx: OpC
     await lockQueue(tx);
     await syncSessionAfterVoid(tx, deps, id, reason, ctx.actor, at);
     for (const l of lines) {
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
+      await auditOp(tx, ctx, {
         action: 'frontdesk_void',
         targetType: 'visit',
         targetId: visit.id,
         detail: { visitNo: visit.visitNo, lineId: l.id, name: l.name, quantity: l.quantity, amount: l.amount, reason: text },
-        ip: ctx.ip,
         businessDate: await businessDate(tx, deps, at),
       });
     }
@@ -877,13 +881,11 @@ export async function setSessionSpaceTx(
   const [from] = s.spaceId === null ? [] : await tx<{ code: string; displayName: string }[]>`SELECT code, display_name FROM spaces WHERE id = ${s.spaceId}`;
   await tx`UPDATE technician_sessions SET space_id = ${spaceId}, space_version = space_version + 1 WHERE id = ${s.id}`;
   // 8.1.37：换房间也进审计（以前只记在钟房日志里，审计查不到）
-  await writeAudit(tx, {
-    staffId: ctx.actor.id,
+  await auditOp(tx, ctx, {
     action: 'clock_session_room',
     targetType: 'technician_session',
     targetId: s.id,
     detail: { sessionNo: s.sessionNo, from: from ? spaceLabel(from.code, from.displayName) : null, to: to ? spaceLabel(to.code, to.displayName) : null, ...note },
-    ip: ctx.ip,
     businessDate: await businessDate(tx, deps, at),
   });
   await logEvent(tx, {
@@ -1018,13 +1020,11 @@ export async function assignLine(
       options: { dispatch: { startNow: input.startNow, skipReason: input.skipReason, spaceId: input.spaceId, bookingId: input.bookingId, assign: true, fixedTier: lineTier(l.tier) } },
     });
     await tx`UPDATE bill_lines SET technician_id = ${t.id}, call_type = ${input.callType}, session_id = ${sessionId!}, tech_star = ${t.star} WHERE id = ${l.id}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'clock_assign',
       targetType: 'visit',
       targetId: visit.id,
       detail: { visitNo: visit.visitNo, lineId: l.id, name: l.name, quantity: l.quantity, technician: technicianText({ ...t, callType: input.callType }) },
-      ip: ctx.ip,
       businessDate: date,
     });
     // 实时位置（v0.7.17）：马上上钟的，技师与客人在钟单记的房间（业务都写好之后最后记）
@@ -1062,6 +1062,19 @@ export const StateInput = z.object({
 const KEYED_STATE_ACTIONS: readonly string[] = ['leave', 'suspend', 'resume'];
 
 /**
+ * 技师状态类的动作（操作编号记成 technician_state）：同一编号原样重提不再做一遍、换了内容拒绝，确认作废过的迟到也不生效。
+ * request 是算摘要的内容；run 返回编号记在哪位技师上（查回时按技师认）
+ */
+export async function runTechnicianOp(deps: Deps, actor: Pick<Actor, 'id'>, key: string, request: Record<string, unknown>, run: (tx: Tx) => Promise<number>) {
+  const requestHash = hashRequest(request);
+  await runIdempotent(deps, { key, opType: 'technician_state', requestHash }, async (tx) => {
+    const technicianId = await run(tx);
+    await saveKey(tx, key, 'technician_state', requestHash, technicianId, actor.id);
+    return technicianId;
+  });
+}
+
+/**
  * 上牌、休息、回牌、下牌、排到队尾；8.0.8 加休假（只管当天）、停牌（跨天，到复牌为止）、复牌。
  * 锁：技师队列 → 技师一行（停牌、复牌要改这一行时加排他锁）→ 技师状态。
  * 休假、停牌、复牌带操作编号（technician_state）：同一编号原样重提返回第一次的结果（没变化的也记下编号），
@@ -1074,7 +1087,6 @@ export async function changeState(deps: Deps, technicianId: number, raw: unknown
   const keyed = KEYED_STATE_ACTIONS.includes(action);
   if (keyed && !clientKey) throw badRequest('缺少有效的操作编号，请刷新页面后重试');
   const apply = async (tx: Tx) => {
-    await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
     await lockQueue(tx);
     const [t] = await tx<{ id: number; techNo: string; name: string; active: boolean; listed: boolean; suspendedAt: string | null; suspendedReason: string | null }[]>`
@@ -1088,12 +1100,7 @@ export async function changeState(deps: Deps, technicianId: number, raw: unknown
     const rules = await loadClockroomRules(tx);
     const s = (await statusMap(tx, today)).get(t.id) ?? offStatus;
     const inStore = s.state === 'on' || s.state === 'rest';
-    const assertIdle = async (what: string) => {
-      const [busy] = await tx<{ sessionNo: string; status: string }[]>`
-        SELECT s.session_no, s.status FROM technician_sessions s JOIN visits v ON v.id = s.visit_id
-        WHERE s.technician_id = ${t.id} AND s.status IN ('waiting', 'serving') AND v.status = 'open' LIMIT 1`;
-      if (busy) throw conflict('TECHNICIAN_BUSY', `${label}${busy.status === 'serving' ? '正在钟上' : '还有派了没上的钟'}（${busy.sessionNo}），先下钟或转钟再${what}`);
-    };
+    const assertIdle = (what: string) => assertNoClock(tx, { id: t.id, label }, `先下钟或转钟再${what}`);
     if (t.suspendedAt && action !== 'resume' && action !== 'sign_out') {
       throw unprocessable('TECHNICIAN_SUSPENDED', `${label}停牌中（${t.suspendedReason ?? ''}），请先复牌`);
     }
@@ -1160,14 +1167,12 @@ export async function changeState(deps: Deps, technicianId: number, raw: unknown
     if ((action === 'sign_out' || action === 'leave' || action === 'suspend') && inStore) await locateSignOut(tx, t.id, { at, staffId: ctx.actor.id });
   };
   if (keyed) {
-    const requestHash = hashRequest({ technicianId, action, reason: reason ?? null });
-    await runIdempotent(deps, { key: clientKey!, opType: 'technician_state', requestHash }, async (tx) => {
+    await runTechnicianOp(deps, ctx.actor, clientKey!, { technicianId, action, reason: reason ?? null }, async (tx) => {
       await apply(tx);
-      await saveKey(tx, clientKey!, 'technician_state', requestHash, technicianId, ctx.actor.id);
       return technicianId;
     });
   } else {
-    await deps.sql.begin(async (tx) => apply(tx));
+    await withTx(deps.sql, apply);
   }
   return clockroomBoard(deps.sql, deps);
 }
@@ -1186,12 +1191,7 @@ export async function syncLeaveToday(tx: Tx, today: string, t: { id: number; lab
     await logEvent(tx, { technicianId: t.id, kind: 'sign_out', detail: { from: 'leave', reason: `${source} ${leaveId} 销假` }, staffId: staffId, businessDate: today, at });
     return;
   }
-  const [busy] = await tx<{ sessionNo: string; status: string }[]>`
-    SELECT s.session_no, s.status FROM technician_sessions s JOIN visits v ON v.id = s.visit_id
-    WHERE s.technician_id = ${t.id} AND s.status IN ('waiting', 'serving') AND v.status = 'open' LIMIT 1`;
-  if (busy) {
-    throw conflict('TECHNICIAN_BUSY', `${t.label}${busy.status === 'serving' ? '正在钟上' : '还有派了没上的钟'}（${busy.sessionNo}），先下钟或转钟再批准今天开始的休假`);
-  }
+  await assertNoClock(tx, t, '先下钟或转钟再批准今天开始的休假');
   if (s.state === 'on' || s.state === 'rest') {
     await writeStatus(tx, t.id, today, { ...s, state: 'leave', queueKey: s.queueKey ?? at, offAfter: false, overtime: false }, staffId, at);
     await locateSignOut(tx, t.id, { at, staffId: staffId });
@@ -1205,15 +1205,7 @@ export async function syncLeaveToday(tx: Tx, today: string, t: { id: number; lab
  * 他却还占着一个排位号，后面的人号码都往后推一位。在店的算离店，记一条下牌。
  */
 export async function signOutOnDeactivate(tx: Tx, deps: Deps, t: { id: number; label: string }, staffId: number, at: Date, reason: '停用' | '未挂牌' = '停用') {
-  const [busy] = await tx<{ sessionNo: string; status: string }[]>`
-    SELECT s.session_no, s.status FROM technician_sessions s JOIN visits v ON v.id = s.visit_id
-    WHERE s.technician_id = ${t.id} AND s.status IN ('waiting', 'serving') AND v.status = 'open' LIMIT 1`;
-  if (busy) {
-    throw conflict(
-      'TECHNICIAN_BUSY',
-      `${t.label}${busy.status === 'serving' ? '正在钟上' : '还有派了没上的钟'}（${busy.sessionNo}），先下钟、转钟或取消派钟再${reason === '停用' ? '停用' : '设为未挂牌'}`,
-    );
-  }
+  await assertNoClock(tx, t, `先下钟、转钟或取消派钟再${reason === '停用' ? '停用' : '设为未挂牌'}`);
   const today = await businessDate(tx, deps, at);
   const [row] = await tx<{ businessDate: string; state: TechState; queueKey: string; rejectStreak: number }[]>`
     SELECT business_date::text AS business_date, state, queue_key, reject_streak FROM technician_status WHERE technician_id = ${t.id}`;

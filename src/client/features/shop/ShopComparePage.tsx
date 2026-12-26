@@ -35,6 +35,7 @@ import { MilliQtyInput } from '../../components/QtyInput';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, Segmented, Skeleton } from '../../components/ui';
 import { ProductImage } from './ProductImage';
+import { DialogActions } from '../inventory/formParts';
 
 const BASE = '/erp/shop';
 const MAX_QTY_LABEL = formatQty(SHOP_MAX_QTY_MILLI);
@@ -711,25 +712,19 @@ export function ShopComparePage({ materialId, storeId, cart, setCart, onSyncStor
         title="替换采购清单中的供应商"
         width="max-w-md"
         footer={
-          <>
-            <Button variant="ghost" onClick={() => setReplaceTarget(null)}>
-              取消
-            </Button>
-            <Button
-              variant="primary"
-              disabled={pricingStale}
-              onClick={() => {
-                if (replaceTarget && !pricingStale) {
-                  const target = replaceTarget;
-                  setReplaceTarget(null);
-                  commitPick(target, false);
-                }
-              }}
-              data-testid="compare-replace-confirm"
-            >
-              确认替换
-            </Button>
-          </>
+          <DialogActions
+            onCancel={() => setReplaceTarget(null)}
+            disabled={pricingStale}
+            onConfirm={() => {
+              if (replaceTarget && !pricingStale) {
+                const target = replaceTarget;
+                setReplaceTarget(null);
+                commitPick(target, false);
+              }
+            }}
+            testId="compare-replace-confirm"
+            confirmLabel="确认替换"
+          />
         }
       >
         {replaceTarget && (
@@ -785,25 +780,20 @@ export function ShopComparePage({ materialId, storeId, cart, setCart, onSyncStor
         title="采购清单属于另一家门店"
         width="max-w-md"
         footer={
-          <>
-            <Button variant="ghost" onClick={() => setCrossStoreTarget(null)}>
-              取消
-            </Button>
-            <Button
-              variant="danger"
-              disabled={pricingStale}
-              onClick={() => {
-                if (crossStoreTarget && !pricingStale) {
-                  const target = crossStoreTarget;
-                  setCrossStoreTarget(null);
-                  commitPick(target, true);
-                }
-              }}
-              data-testid="compare-cross-store-confirm"
-            >
-              清空原清单并加入
-            </Button>
-          </>
+          <DialogActions
+            onCancel={() => setCrossStoreTarget(null)}
+            disabled={pricingStale}
+            danger
+            onConfirm={() => {
+              if (crossStoreTarget && !pricingStale) {
+                const target = crossStoreTarget;
+                setCrossStoreTarget(null);
+                commitPick(target, true);
+              }
+            }}
+            testId="compare-cross-store-confirm"
+            confirmLabel="清空原清单并加入"
+          />
         }
       >
         <p className="text-[13px] text-ink-2">

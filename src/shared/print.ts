@@ -22,7 +22,7 @@ export interface CheckoutPrintLine {
   discount?: number;
   /**
    * 结账那一刻这一行的单项打折（8.2.1；8.2.8 / 8.2.19 的含餐、自助、水吧赠饮也是）：折后收多少、哪条规则；没打折为 null。
-   * note：按摩礼遇那一句（「按摩礼遇 −¥499（按摩 ¥1,640，满 ¥1,600）」，AY14），别的规则不带
+   * note：按摩礼遇那一句（「按摩礼遇 −¥499（按摩 ¥1,640，满 ¥1,600）」，AY14）、团员离场时打的会员折扣（CX104，哪位会员、几折），别的规则不带
    */
   lineDiscount?: { finalAmount: number; rule: import('./dining-meals').AutoDiscountRule | null; note?: string } | null;
 }
@@ -51,15 +51,18 @@ export function prebillLineView(l: { amount: number; discount: number; discountR
 }
 
 /**
- * 预结单上的门票那一行：按摩礼遇（结账时记成这一行的 massage_gift 折扣，AY14）或门票打折 / 赠送 / 改价（8.3.32，失效的改价按不打折）
- * 照结账单那一行写；note 是按摩礼遇那一句，没有为 null
+ * 预结单上的门票那一行：按摩礼遇（结账时记成这一行的 massage_gift 折扣，AY14）、团员离场时打的会员折扣（CX104）或门票打折 / 赠送 / 改价
+ * （8.3.32，失效的改价按不打折）照结账单那一行写；note 是按摩礼遇、会员折扣那一句，没有为 null
  */
 export function prebillTicketView(t: {
   amount: number;
   discount?: import('./ticket-discount').TicketDiscountView | null;
   gift?: { amount: number; note: string } | null;
+  leaveCut?: { amount: number; note: string } | null;
 }): ReturnType<typeof checkoutLineView> & { note: string | null } {
   if (t.gift && t.gift.amount > 0) return { ...checkoutLineView({ amount: t.amount, lineDiscount: { finalAmount: t.amount - t.gift.amount, rule: 'massage_gift' } }), note: t.gift.note };
+  if (t.leaveCut && t.leaveCut.amount > 0)
+    return { ...checkoutLineView({ amount: t.amount, lineDiscount: { finalAmount: t.amount - t.leaveCut.amount, rule: 'team_member' } }), note: t.leaveCut.note };
   const d = t.discount;
   if (d && !d.stale && d.discount > 0) return { ...checkoutLineView({ amount: t.amount, lineDiscount: { finalAmount: t.amount - d.discount, rule: null } }), note: null };
   return { ...checkoutLineView({ amount: t.amount, lineDiscount: null }), note: null };

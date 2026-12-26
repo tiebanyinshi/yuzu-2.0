@@ -7,11 +7,13 @@ import { useQuery } from '@tanstack/react-query';
 import { ROOM_SOURCE_LABELS, type RoomCategoriesAdmin } from '@shared/room-center';
 import type { FeeConvertPreview, FeeConvertRow, FeeConvertStatus } from '@shared/room-fee-convert';
 import { feePlanText } from '@shared/room-fees';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, ConfirmCheck, Notice } from '../../components/ui';
+import { useSaving } from './useSaving';
+import { marked } from './listOps';
 
 const STATUS: Record<FeeConvertStatus, { label: string; tone: 'moss' | 'yuzu' | 'clay' | 'neutral' }> = {
   ok: { label: '原样换过来', tone: 'moss' },
@@ -29,33 +31,23 @@ export function FeeConvertDialog({ onClose, onSaved }: { onClose: () => void; on
   const q = useQuery({ queryKey: ['admin', 'room-fee-plans', 'convert'], queryFn: () => api.get<FeeConvertPreview>('/api/admin/room-fee-plans/convert'), staleTime: 0, gcTime: 0 });
   const [picked, setPicked] = useState<Set<number> | null>(null);
   const [checked, setChecked] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useSaving();
   const rows = q.data?.rows;
   const chosen = useMemo(() => picked ?? (rows ? initiallyPicked(rows) : new Set<number>()), [picked, rows]);
   const chosenRows = (rows ?? []).filter((r) => chosen.has(r.categoryId) && pickable(r));
   const overwrite = chosenRows.filter((r) => r.current || r.result.status === 'diff');
   const toggle = (id: number, on: boolean) => {
-    const next = new Set(chosen);
-    if (on) next.add(id);
-    else next.delete(id);
-    setPicked(next);
+    setPicked(marked(chosen, [id], on));
     setChecked(false);
   };
   const save = async () => {
     if (!chosenRows.length || (overwrite.length > 0 && !checked)) return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const items = chosenRows.map((r) => ({ categoryId: r.categoryId, ...(r.version === null ? {} : { version: r.version }), ...r.result.plan! }));
       onSaved(await api.put<RoomCategoriesAdmin>('/api/admin/room-fee-plans', { note: '旧设置换算', items }));
       toast({ tone: 'success', title: `${items.length} 个房型的收费已写进去` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const reload = () => {
     setPicked(null);

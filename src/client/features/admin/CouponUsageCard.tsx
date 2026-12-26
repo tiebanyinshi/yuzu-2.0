@@ -14,9 +14,11 @@ import { useSession } from '../../lib/session';
 import { downloadUrl } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { Money } from '../../components/Money';
-import { Button, Card, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Button, Card, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { useCouponMeta } from '../coupons/queries';
 import { useMemberTags } from '../membership/TagPicker';
+import { optionList } from './formParts';
+import { CouponRange } from './CouponRange';
 
 interface Range {
   from: string;
@@ -69,14 +71,6 @@ export function CouponUsageCard() {
   const meta = useCouponMeta();
   const tags = useMemberTags();
   const d = usage.data;
-  const quick = (from: string, label: string, testId: string) => {
-    const on = range.from === from && range.to === session.today;
-    return (
-      <Button size="sm" variant={on ? 'quiet' : 'ghost'} onClick={() => setRange((r) => ({ ...r, from, to: session.today }))} aria-pressed={on} data-testid={testId}>
-        {label}
-      </Button>
-    );
-  };
   const rows: UsageRow[] = d ? d.groups[group] : [];
   return (
     <Card className="space-y-4 p-5" data-testid="coupon-usage">
@@ -97,35 +91,16 @@ export function CouponUsageCard() {
         使用率
       </SectionTitle>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
-          发放从
-          <Input
-            type="date"
-            fullWidth={false}
-            value={range.from}
-            max={range.to || session.today}
-            onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))}
-            className="w-40"
-            data-testid="coupon-usage-from"
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
-          到
-          <Input
-            type="date"
-            fullWidth={false}
-            value={range.to}
-            min={range.from || undefined}
-            max={session.today}
-            onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))}
-            className="w-40"
-            data-testid="coupon-usage-to"
-          />
-        </label>
-        <div className="flex gap-1.5">
-          {quick(monthStart, '本月', 'coupon-usage-month')}
-          {quick(shiftDate(session.today, -89), '近 90 天', 'coupon-usage-90')}
-        </div>
+        <CouponRange
+          range={range}
+          onChange={(patch) => setRange((r) => ({ ...r, ...patch }))}
+          fromLabel="发放从"
+          quick={[
+            { key: 'month', label: '本月', from: monthStart },
+            { key: '90', label: '近 90 天', from: shiftDate(session.today, -89) },
+          ]}
+          testId="coupon-usage"
+        />
         <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
           会员档级
           <Select
@@ -135,11 +110,7 @@ export function CouponUsageCard() {
             data-testid="coupon-usage-grade"
           >
             <option value="">全部（含无记名券）</option>
-            {(meta.data?.levels ?? []).map((l) => (
-              <option key={l.level} value={l.level}>
-                {l.name}
-              </option>
-            ))}
+            {optionList(meta.data?.levels ?? [], (l) => [l.level, l.name])}
           </Select>
         </label>
         <label className="flex flex-col gap-1 text-[12.5px] font-semibold text-ink-3">
@@ -153,12 +124,7 @@ export function CouponUsageCard() {
             <option value="">不按标签</option>
             {groupTags(tags.data ?? []).map((g) => (
               <optgroup key={g.group} label={g.group || '未分组'}>
-                {g.tags.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                    {t.active ? '' : '（已停用）'}
-                  </option>
-                ))}
+                {optionList(g.tags, (t) => [t.id, `${t.name}${t.active ? '' : '（已停用）'}`])}
               </optgroup>
             ))}
           </Select>

@@ -10,7 +10,7 @@ import type { RequestStopLine, RequestStops } from '../src/shared/request-stops'
 import { requestChecks } from '../src/server/modules/requests';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q, ok } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -20,14 +20,8 @@ let barId: number;
 const id: Record<string, number> = {};
 const as: Record<string, string> = {};
 
-const q = (n: number) => Math.round(n * 1000);
 const post = (cookie: string, url: string, body: Record<string, unknown> = {}) => api(ctx.app, cookie, 'POST', url, { clientKey: randomUUID(), ...body });
 const get = async <T>(cookie: string, url: string) => (await api<T>(ctx.app, cookie, 'GET', url)).body;
-async function ok<T = any>(res: Promise<{ status: number; body: any }>, status = 200): Promise<T> {
-  const r = await res;
-  expect(r.status, JSON.stringify(r.body)).toBe(status);
-  return r.body as T;
-}
 const code = async (res: Promise<{ status: number; body: any }>) => (await res).body.error?.code;
 
 let seq = 0;

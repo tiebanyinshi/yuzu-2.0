@@ -39,7 +39,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { HeldMark, useHeldTexts } from '../../components/RecordHold';
 import { SubPane, SubTabPage, type SubTab } from '../../components/SubNav';
-import { Badge, Button, Card, Input, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Input, Options, Select, Skeleton } from '../../components/ui';
 import { TechBatchBookingDialog, TechBookingActionDialog, TechBookingChangeDialog, TechBookingCreateDialog, type TechBookingAction } from './TechBookingDialogs';
 
 const BASE = '/crm/tech-bookings';
@@ -217,11 +217,7 @@ function BookingBoard({ from, to, today, showDate }: { from: string; to: string;
         </div>
         <Select value={groupId} onChange={(e) => setGroupId(e.target.value)} aria-label="组别" className="w-40" data-testid="tb-group">
           <option value="">全部组别</option>
-          {list.groups.map((g) => (
-            <option key={g.id} value={g.id}>
-              {g.name}
-            </option>
-          ))}
+          <Options of={list.groups} />
           <option value="none">未分组</option>
         </Select>
       </div>

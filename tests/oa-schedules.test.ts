@@ -7,7 +7,7 @@ import { scheduleSpan, type AttendanceSetup, type MySchedule, type NotificationP
 import { shiftDate } from '../src/shared/labels';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
 import { overlapProblem } from '../src/server/modules/oa/schedule-overlap';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code, hireStaff, addAttendance } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -17,19 +17,9 @@ let b: { id: number; cookie: string };
 let early: number;
 let night: number;
 let late: number;
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 
-const hire = async (username: string, position: string) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
-  return { id: (r.body as { id: number }).id, cookie: await login(ctx.app, username) };
-};
-const create = async (path: string, body: object) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', `/api/oa/attendance/${path}`, { clientKey: randomUUID(), storeId: DEFAULT_STORE_ID, ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body as AttendanceSetup;
-};
+const hire = (username: string, position: string) => hireStaff(ctx, username, position);
+const create = (path: string, body: object) => addAttendance(ctx, path, body);
 const week = async (cookie = ctx.owner, from: string | undefined = today) => {
   const r = await api(ctx.app, cookie, 'GET', `/api/oa/attendance/schedule?groupId=${groupId}${from ? `&from=${from}` : ''}&days=7`);
   expect(r.status, JSON.stringify(r.body)).toBe(200);

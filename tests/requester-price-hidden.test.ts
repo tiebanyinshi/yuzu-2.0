@@ -12,7 +12,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { shiftDate } from '../src/shared/labels';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
 let boss: string; // 店主 linlan
@@ -29,7 +29,6 @@ let today: string;
 /** 贵的一家（先建、编号小）与便宜的一家 */
 let dear: { id: number };
 let cheap: { id: number };
-const q = (n: number) => Math.round(n * 1000);
 const RULE_URL = '/api/inventory/requester-prices';
 
 /** 整份回复里不是空的金额字段（以 Cents 结尾；定制预算是下单人自己填的，不算） */

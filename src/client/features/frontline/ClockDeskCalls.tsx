@@ -6,7 +6,7 @@
  */
 import { useState } from 'react';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
-import type { CallLog, CallLogRow } from '@shared/technician-timeouts';
+import type { CallLog, CallLogRow, CallLogTech } from '@shared/technician-timeouts';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { cn, formatTime } from '../../lib/utils';
@@ -35,6 +35,13 @@ export function useCallLog(enabled: boolean, tick: number) {
     { intervalMs: 30_000 },
   );
   return { log, failed };
+}
+
+/** 右栏「技师详情」里今天叫号那一句：没到、没取到、没叫过都写一句，这一行的位置不变 */
+export function callsText({ log, failed }: { log: CallLog | null; failed: boolean }, mine: CallLogTech | undefined): string {
+  if (!log) return failed ? '今天叫号：没取到，过一会儿自动再取' : '今天叫号：正在取…';
+  if (!mine) return '今天还没叫过号';
+  return `今天叫号 ${mine.calls} 次，超时 ${mine.late} 次${mine.avgMinutes !== null ? `，平均 ${mine.avgMinutes} 分钟到房` : ''}`;
 }
 
 export function ClockCallsTable({ log, failed, onPickTech }: { log: CallLog | null; failed: boolean; onPickTech: (technicianId: number) => void }) {

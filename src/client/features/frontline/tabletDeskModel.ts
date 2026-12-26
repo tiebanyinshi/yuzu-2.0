@@ -10,6 +10,7 @@
 import { kitchenElapsed, type KitchenItem, type TablesBoard } from '@shared/dining';
 import { mealPeriodAt, mealPeriodRange, MEAL_PERIOD_LABELS, type MealPeriod } from '@shared/dining-meals';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
+import { swipePaused } from './deskTagText';
 
 /** 出餐以后多少分钟还没上算卡住（demo 的数；后台设置要主线补） */
 export const SERVE_LIMIT_MIN = 5;
@@ -322,10 +323,9 @@ export const sortForDetail = (list: readonly KitchenItem[]) => [...list].sort((a
  *   · find：没在问——按手牌找它的菜在哪一桌（同敲牌号回车）
  */
 export type TabletSwipeRoute = { kind: 'fill' } | { kind: 'busy'; text: string } | { kind: 'find' };
-export const tabletSwipePaused = (title: string) => `正在「${title}」这一步，刷卡没有读，卡号也没有打进框里；先回车或 Esc 结束这一步再刷`;
 export function tabletSwipeRoute(s: { askTitle: string | null; askingTags: boolean; busy: string | null }): TabletSwipeRoute {
   if (s.askTitle !== null && s.askingTags) return { kind: 'fill' };
-  if (s.askTitle !== null) return { kind: 'busy', text: tabletSwipePaused(s.askTitle) };
+  if (s.askTitle !== null) return { kind: 'busy', text: swipePaused(s.askTitle) };
   if (s.busy) return { kind: 'busy', text: `正在${s.busy}，刷卡没有读；等这一步做完再刷` };
   return { kind: 'find' };
 }

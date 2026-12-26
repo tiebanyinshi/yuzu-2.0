@@ -19,7 +19,7 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleCheck, Download, FileSearch, FileUp } from 'lucide-react';
+import { CircleCheck, FileSearch, FileUp } from 'lucide-react';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import type { HotelImportResult, SpaceImportPreview, SpaceImportResult } from '@shared/space-import';
 import {
@@ -46,6 +46,8 @@ import { ROOM_PRICE_FILE } from '@shared/room-price-sheet';
 import { TABLE_PRICE_FILE } from '@shared/table-price-sheet';
 import { ROOM_SOURCE_LABELS } from '@shared/room-center';
 import { DEPARTMENT_NAMES } from '@shared/room-center-rules';
+import { DialogActions, ExportLink } from './formParts';
+import { marked } from './listOps';
 
 const STATE_TONE = { new: 'pine', same: 'neutral', moved: 'yuzu', inactive: 'ember' } as const;
 const CHANGE_LABEL = { new: '新建', updated: '更新', unchanged: '未变' } as const;
@@ -214,13 +216,7 @@ export function RoomTypeImportCard() {
   const fileIssues = preview?.issues.filter((i) => !preview.rows.some((r) => r.row === i.row)) ?? [];
   const validRows = preview?.rows.filter((r) => !issuesByRow.has(r.row)) ?? [];
   const newRows = validRows.filter((r) => r.isNew);
-  const toggleNew = (name: string, on: boolean) =>
-    setConfirmNew((cur) => {
-      const next = new Set(cur);
-      if (on) next.add(name);
-      else next.delete(name);
-      return next;
-    });
+  const toggleNew = (name: string, on: boolean) => setConfirmNew((cur) => marked(cur, [name], on));
   const kept = validRows.filter((r) => !r.isNew || confirmNew.has(r.name));
   const replace = preview?.replace;
   const blocked = mode === 'replace' && !!replace?.blockers.length;
@@ -288,7 +284,7 @@ export function RoomTypeImportCard() {
       } else if (e instanceof ErpPendingStoreError) setError(`${e.message} 文件较大时也可以拆成几份分批导入。`);
       else {
         setReplaceOpen(false);
-        setError(e instanceof ApiError ? e.message : errorMessage(e));
+        setError(errorMessage(e));
       }
     } finally {
       setBusy(null);
@@ -302,16 +298,12 @@ export function RoomTypeImportCard() {
       <Card className="space-y-3 p-5" data-testid="room-type-import">
         <div className="flex flex-wrap items-center gap-2">
           <SectionTitle>导入房间、台位</SectionTitle>
-          <a className="ml-auto" href="/api/admin/room-categories/price-sheet" download={ROOM_PRICE_FILE} data-testid="room-price-sheet-export">
-            <Button size="sm" variant="ghost" icon={<Download className="size-4" />}>
-              导出《房间与房价》
-            </Button>
-          </a>
-          <a href="/api/admin/table-prices/sheet" download={TABLE_PRICE_FILE} data-testid="table-price-sheet-export">
-            <Button size="sm" variant="ghost" icon={<Download className="size-4" />}>
-              导出《台位与价格》
-            </Button>
-          </a>
+          <ExportLink className="ml-auto" href="/api/admin/room-categories/price-sheet" file={ROOM_PRICE_FILE} testId="room-price-sheet-export">
+            导出《房间与房价》
+          </ExportLink>
+          <ExportLink href="/api/admin/table-prices/sheet" file={TABLE_PRICE_FILE} testId="table-price-sheet-export">
+            导出《台位与价格》
+          </ExportLink>
         </div>
         <p className="text-[12.5px] text-ink-3">
           按表头认：《房间与房价》一行一个房型（房型、大类、板块、种类、房间号、几人间、收费四列、备注），《台位与价格》一种台位在一个消费分区一行（台位号、收费方式、收费标准、收费项目、开台费），导出那一份改好再导回来，没改的不动；新房间、新台位照写的号建（房间的楼层按房号认，名称、区域在空间台账里改）。《房间列表》、八列的房型台账、《娱乐设备》不收了。桌台在
@@ -563,14 +555,15 @@ export function RoomTypeImportCard() {
           title="以新表为准：删掉表里没有的房型与房间"
           description="删掉以后空间台账、房态房型、停用列表里都不再列；历史单据照旧显示原房号"
           footer={
-            <>
-              <Button variant="ghost" disabled={busy === 'apply'} onClick={() => setReplaceOpen(false)}>
-                取消
-              </Button>
-              <Button variant="danger" disabled={!replaceChecked} loading={busy === 'apply'} onClick={() => void apply()} data-testid="room-type-replace-confirm">
-                确认删除并导入
-              </Button>
-            </>
+            <DialogActions
+              busy={busy === 'apply'}
+              onCancel={() => setReplaceOpen(false)}
+              onConfirm={apply}
+              label="确认删除并导入"
+              danger
+              disabled={!replaceChecked}
+              testId="room-type-replace-confirm"
+            />
           }
         >
           <div className="space-y-3 text-[13.5px]" data-testid="room-type-replace-dialog">

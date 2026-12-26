@@ -28,7 +28,7 @@ import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
-import { cn, isTypingTarget, uuid } from '../../lib/utils';
+import { cn, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
@@ -36,8 +36,13 @@ import { lockerPending } from '../frontdesk/lockerPending';
 import { MasterSwipePendingBanner } from '../frontdesk/MasterSwipePendingBanner';
 import { masterPendingOfStore, masterSwipePending, startMasterSwipe, useMasterSwipePending } from '../frontdesk/masterSwipePending';
 import { fk, useBoard } from '../frontdesk/queries';
+import { readPref, savePref } from './devicePref';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
-import { useAsk } from './deskKit';
+import { useDigitPick } from './deskDigitPick';
+import { useDeskKeys } from './deskKeys';
+import { DeskInput, KeyChip, pressKey, typeIntoInput, useAsk } from './deskKit';
+import { PendingReopen } from './deskSideParts';
+import { swipePaused } from './deskTagText';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { LockerAskPanel, useReasonAsk } from './lockerDeskAsk';
 import { useLockerHardware, type ControllerView } from './lockerDeskHardware';
@@ -50,7 +55,6 @@ import {
   JUST_MS,
   LOCKER_FILTERS,
   LOCKER_TIER_FILTERS,
-  lockerSwipePaused,
   PHONE_FILTER_LABELS,
   PHONE_FILTERS,
   PHONE_ZONE,
@@ -72,28 +76,13 @@ import {
 } from './lockerDeskModel';
 import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, type Act, type Recent } from './lockerDeskSide';
-import { createDigitHold } from './roomDeskModel';
-import { autoFocusField, autoFocusOn } from '../../lib/keysMode';
+import { autoFocusField } from '../../lib/keysMode';
 
 const exKey = ['frontdesk', 'tag-exceptions'] as const;
 const NEED_TAGS = '要「维护手牌池」权限（店长、值班经理）';
 const NOT_SAVED = '本机记不下待核对记录，没有发：浏览器存不了数据（隐私窗口或存满了），换个普通窗口再试';
 const sexText = (z: TagZone) => ZONE_LABELS[z].title;
 const IDLE_SORT_PREF = 'yuzu.lockers.idleSort';
-const readIdleSort = () => {
-  try {
-    return localStorage.getItem(IDLE_SORT_PREF) === '1';
-  } catch {
-    return false;
-  }
-};
-const writeIdleSort = (on: boolean) => {
-  try {
-    localStorage.setItem(IDLE_SORT_PREF, on ? '1' : '0');
-  } catch {
-    // 存不了就算了：下次打开照牌号排
-  }
-};
 
 export function LockerDeskPage() {
   const can = useCan();
@@ -149,7 +138,7 @@ function LockerDesk() {
   const [pfilter, setPfilter] = useState<PhoneFilter>('all');
   const inZone = useMemo(() => (!cur || isPhone ? [] : zoneTags(tags, cur)), [tags, cur, isPhone]);
   // 8.3.36 I10：闲置最久的排前面（推荐先发空得最久的）；本机记着，下次打开照旧
-  const [idleSort, setIdleSort] = useState(() => readIdleSort());
+  const [idleSort, setIdleSort] = useState(() => readPref(IDLE_SORT_PREF) === '1');
   const parity = boardQ.data?.rules.cabinetParity ?? 'none';
   const zoneTierCounts = useMemo(() => countTiers(inZone, parity), [inZone, parity]);
   const hasTierChips = zoneTierCounts.upper + zoneTierCounts.lower + zoneTierCounts.full > 0;
@@ -488,28 +477,16 @@ function LockerDesk() {
     setMsg(m);
     toast({ tone: m.tone === 'ok' ? 'success' : m.tone === 'warn' ? 'info' : 'error', title: m.text });
   };
-  const digitHold = useRef(createDigitHold()).current;
-  const digitHeld = useRef<string | null>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (digitHold.pending() && e.key.length === 1) digitHold.cancel();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [digitHold]);
-  useEffect(() => {
-    digitHeld.current = null;
-    digitHold.cancel();
-  }, [kit.ask, digitHold]);
+  /** 确认那几问敲了单个数字先等一下再选：读卡器打卡号的头几个字不能把选项按下去；写原因的数字留在框里，回车才算（deskDigitPick.ts） */
+  const digits = useDigitPick(kit, inputRef, ra);
   useDeskCardSwipe<{ text: string; askText: string }>({
     active: !!boardQ.data,
-    paused: kit.ask ? lockerSwipePaused(kit.ask.title) : null,
+    paused: kit.ask ? swipePaused(kit.ask.title) : null,
     opKey: `${cur}:${selRef.current ?? ''}`,
     isDuplicate: (c) => swiped.current === c && (selRef.current === c || selRef.current === `P:${holding.get(c)}`),
     snapshot: () => ({ text, askText: kit.text }),
     restore: (x) => {
-      digitHold.cancel();
-      digitHeld.current = null;
+      digits.forget();
       setText(x.text);
       if (kit.ask && kit.text !== x.askText && !(kit.ask.options?.length && /^[1-9]$/.test(x.askText))) kit.onInput(x.askText);
     },
@@ -604,22 +581,6 @@ function LockerDesk() {
     },
     onMessage: onReader,
   });
-  /** 问一句的输入框：确认那几问敲了单个数字先等一下（读卡器卡号的头一个字不能把选项按下去）；写原因的数字留在框里，回车才算 */
-  const onAskInput = (v: string) => {
-    const held = digitHeld.current;
-    digitHeld.current = null;
-    digitHold.cancel();
-    const value = held !== null && v !== '' ? held + v : v;
-    const a = kit.ask;
-    if (a?.options?.length && !kit.text && /^[1-9]$/.test(value) && a.options[Number(value) - 1]) {
-      digitHeld.current = value;
-      return digitHold.defer(() => {
-        digitHeld.current = null;
-        kit.onInput(value);
-      });
-    }
-    kit.onInput(value);
-  };
   const onInputKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (!kit.ask) return;
     if (e.key === 'Tab') {
@@ -627,68 +588,23 @@ function LockerDesk() {
       e.preventDefault();
       return no('先完成右下这一步，或按 Esc 返回');
     }
-    if (digitHold.pending() && e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      return digitHold.flush();
-    }
-    if (e.key === 'Escape') {
-      digitHeld.current = null;
-      digitHold.cancel();
-    }
-    if ((e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') && ra.onKey(e.key)) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    void kit.onInputKey(e);
+    digits.onInputKey(e);
   };
 
   // 全页按键（照 demo）：直接敲字就进输入框；Enter 锁 / 解锁（敲了字是找柜）；F3–F12；方向键选柜；Tab 换区；Esc 一层层退
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"]')) return;
-      const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (/^F([1-9]|1[0-2])$/.test(e.key)) {
-        e.preventDefault();
-        if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
-        return runKey(e.key);
-      }
-      if (kit.ask && digitHeld.current !== null && e.target !== inputRef.current) {
-        if (e.key.length === 1 && plain) {
-          e.preventDefault();
-          const v = digitHeld.current + e.key;
-          digitHeld.current = null;
-          digitHold.cancel();
-          inputRef.current?.focus();
-          return kit.onInput(v);
-        }
-        if (e.key === 'Enter' && digitHold.pending()) {
-          e.preventDefault();
-          return digitHold.flush();
-        }
-        digitHeld.current = null;
-        digitHold.cancel();
-      }
-      if (kit.ask && e.target !== inputRef.current) {
-        if (e.key === 'Tab') {
-          e.preventDefault();
-          return no('先完成右下这一步，或按 Esc 返回');
-        }
-        if ((e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') && ra.onKey(e.key)) return e.preventDefault();
-        const opt = plain && /^[1-9]$/.test(e.key) ? kit.ask.options?.[Number(e.key) - 1] : undefined;
-        if (opt) {
-          e.preventDefault();
-          digitHeld.current = e.key;
-          return digitHold.defer(() => {
-            digitHeld.current = null;
-            kit.done(opt.value);
-          });
-        }
-      }
-      if (kit.onWindowKey(e)) return;
-      if (!plain) return;
-      if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
+  useDeskKeys(kit, inputRef, {
+    digits,
+    fkey: (key) => {
+      if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
+      return runKey(key);
+    },
+    first: (e) => {
+      if (!kit.ask || e.target === inputRef.current || e.key !== 'Tab') return false;
+      e.preventDefault();
+      no('先完成右下这一步，或按 Esc 返回');
+      return true;
+    },
+    key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         enter();
@@ -706,17 +622,8 @@ function LockerDesk() {
       } else if (e.key.startsWith('Arrow') && !text) {
         e.preventDefault();
         moveSel(e.key);
-      } else if (e.key.length === 1 && e.target !== inputRef.current) {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setText((x) => (x + e.key).slice(0, 40));
-      } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
-        e.preventDefault();
-        setText((x) => x.slice(0, -1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+      } else typeIntoInput(e, inputRef, setText, 40);
+    },
   });
   const selKey = isPhone ? selPhone?.no : sel?.code;
   useEffect(() => {
@@ -757,7 +664,7 @@ function LockerDesk() {
    */
   const press = (key: string) => {
     if (kit.ask && key !== 'Escape') return no('先完成右下这一步，或按 Esc 返回', '要选哪一项，点右下那一块里的选项');
-    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    pressKey(key);
   };
   const keys: { key: string; label?: string; name: string }[] = isPhone
     ? [
@@ -900,7 +807,7 @@ function LockerDesk() {
                   aria-pressed={idleSort}
                   onClick={() => {
                     setIdleSort(!idleSort);
-                    writeIdleSort(!idleSort);
+                    savePref(IDLE_SORT_PREF, idleSort ? '0' : '1');
                     setSelCode(null);
                     autoFocusField(inputRef.current);
                   }}
@@ -1041,36 +948,20 @@ function LockerDesk() {
       {/* 底部：左输入框 + 一排键，右「就地问一句」与「结果待确认」 */}
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="locker-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="locker-input-label">
-              {kit.ask ? (ra.live ? '原因' : kit.ask.options?.length ? '确认' : '输入') : isPhone ? '手机柜' : '柜号'}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return onAskInput(e.target.value);
-                setText(e.target.value.slice(0, 40));
-              }}
-              onKeyDown={onInputKey}
-              placeholder={placeholder}
-              aria-label={kit.ask ? kit.ask.title : '柜号、区名'}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="locker-input"
-            />
-          </div>
+          <DeskInput
+            id="locker"
+            kit={kit}
+            keys={{ onInput: digits.onInput, onInputKey }}
+            inputRef={inputRef}
+            label={kit.ask ? (ra.live ? '原因' : kit.ask.options?.length ? '确认' : '输入') : isPhone ? '手机柜' : '柜号'}
+            text={text}
+            onText={(v) => setText(v.slice(0, 40))}
+            placeholder={placeholder}
+            name="柜号、区名"
+          />
           <div className="mt-2 hidden flex-wrap items-center gap-1.5 md:flex" data-testid="locker-keys">
             {keys.map((k) => (
-              <button
-                key={k.key}
-                type="button"
-                onClick={() => press(k.key)}
-                className="tap relative flex h-8 whitespace-nowrap items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
-              >
-                <Kbd>{k.label ?? k.key}</Kbd> {k.name}
-              </button>
+              <KeyChip key={k.key} k={k} onClick={() => press(k.key)} className="tap relative whitespace-nowrap" />
             ))}
           </div>
         </div>
@@ -1105,14 +996,9 @@ function LockerDesk() {
             </div>
           )}
           {!kit.ask && totalPend > 0 && pendHidden && (
-            <button
-              type="button"
-              onClick={() => setPendHidden(false)}
-              className="tap relative w-full rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-3.5 py-2 text-left text-[13px] font-semibold"
-              data-testid="locker-pending-reopen"
-            >
+            <PendingReopen testId="locker-pending-reopen" onClick={() => setPendHidden(false)}>
               还有 {totalPend} 笔结果待确认，点这里处理
-            </button>
+            </PendingReopen>
           )}
           {!kit.ask && !pendShown && (
             <div

@@ -12,6 +12,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { DEVICE_AREA_NAMES, isDeviceSheetHeader, MAX_DEVICE_SHEET_ROWS, planDeviceSheet, type DeviceSheetPreview, type DeviceSheetResult, type ExistingDevice } from '@shared/device-sheet';
+import { isPrinterConfigHeader } from '@shared/printer-config';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
@@ -57,6 +58,10 @@ interface ImportDetail {
 /** 按这家店此刻的设备把文件算一遍（预览与导入同一套；导入时在导入锁里算） */
 export async function planDeviceSheetImport(db: Db | Tx, f: PreviewInput): Promise<DeviceSheetPreview> {
   const sheets = readSheets(f, { findHeader: isDeviceSheetHeader });
+  // 《出单机配置表》也有「设备名称」「型号」两列，不拦的话会当成统计表每行登记一台，IP、MAC、档口全丢（#874）
+  if (sheets.some((s) => isPrinterConfigHeader(s.header))) {
+    throw unprocessable('IMPORT_WRONG_SHEET', '这是《出单机配置表》：请在「设备 → 导入」的「出单机配置表」里导入。在这里导只会登记设备，不填 IP、不绑档口');
+  }
   if (!sheets.some((s) => isDeviceSheetHeader(s.header))) {
     throw unprocessable('IMPORT_COLUMNS', '没找到表头：要有「设备名称」，还要有「台数」或「型号」（门店的《电子设备统计表》：序号、设备名称、设备类别、品牌、型号、台数……）');
   }

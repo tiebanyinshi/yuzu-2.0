@@ -10,8 +10,8 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { AdminPage } from '../admin/AdminShell';
-import { Card, Notice, SectionTitle, Segmented, Skeleton } from '../../components/ui';
-import { Columns, FitText, HBars, yuan } from './charts';
+import { Card, Notice, OnOff, SectionTitle, Skeleton } from '../../components/ui';
+import { Columns, DepartmentBars, FitText } from './charts';
 import { MarketingCostTab } from './MarketingCostTab';
 import { MembersTab } from './MembersTab';
 import { MembershipTab } from '../membership/MembershipTab';
@@ -23,6 +23,7 @@ import { RoomsTab } from './RoomsTab';
 import { TechniciansTab } from './TechniciansTab';
 import { KangmeiSalesTab } from './KangmeiSalesTab';
 import { useReportScope } from '../../lib/reportScope';
+import { readLocal, writeLocal } from '../../lib/localValue';
 import { AskTab } from '../ai/AskTab';
 import { useAiStatus } from '../ai/queries';
 
@@ -52,30 +53,15 @@ const TABS = [
   // 8.0.22 AI 辅助：用一句话问经营数据（只读报表；后台把问数关了就不显示）
   { key: 'ask', label: '问数', perm: 'report.executive' },
 ] as const satisfies readonly { key: string; label: string; perm: Permission }[];
-type TabKey = (typeof TABS)[number]['key'];
 
 /** 每人自己选的默认页（只存在这台设备的浏览器里） */
 const PREF_KEY = 'yuzu.dashboard.default';
-const readPref = (): string | null => {
-  try {
-    return localStorage.getItem(PREF_KEY);
-  } catch {
-    return null;
-  }
-};
-const writePref = (key: TabKey) => {
-  try {
-    localStorage.setItem(PREF_KEY, key);
-  } catch {
-    // 无痕模式等存不了时只是不记住，不影响使用
-  }
-};
 
 export function DashboardPage() {
   const session = useSession();
   const can = useCan();
   const { tab } = useParams();
-  const [pref, setPref] = useState(readPref);
+  const [pref, setPref] = useState(() => readLocal(PREF_KEY));
   const ai = useAiStatus(can('report.executive'));
   const askOff = !!ai.data && (!ai.data.rules.enabled || !ai.data.rules.questions);
   const tabs = TABS.filter(
@@ -92,16 +78,7 @@ export function DashboardPage() {
   // 合并看（8.0.22）：能进几家店的人看这几家店的合计；只有一家店时没有这个开关
   const scopeToggle = scope.multi && current.key !== 'revenue' && current.key !== 'data-center' && current.key !== 'board' && current.key !== 'ask' && (
     <span data-testid="report-scope">
-      <Segmented
-        size="sm"
-        ariaLabel="看哪几家店"
-        value={scope.merged ? 'all' : 'store'}
-        onChange={(v) => scope.set(v === 'all')}
-        options={[
-          { value: 'store', label: `本店（${session.store.name}）` },
-          { value: 'all', label: `合并 ${scope.count} 家` },
-        ]}
-      />
+      <OnOff value={scope.merged} onChange={(on) => scope.set(on)} on={`合并 ${scope.count} 家`} off={`本店（${session.store.name}）`} offFirst size="sm" ariaLabel="看哪几家店" />
     </span>
   );
   const defaultButton = tabs.length > 1 && (
@@ -109,7 +86,7 @@ export function DashboardPage() {
       type="button"
       className={cn('tap relative flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12.5px] font-semibold', pref === current.key ? 'text-yuzu-deep' : 'text-ink-3 hover:text-ink')}
       onClick={() => {
-        writePref(current.key);
+        writeLocal(PREF_KEY, current.key);
         setPref(current.key);
       }}
       title="打开看板时先显示这一页（只记在这台设备上）"
@@ -367,17 +344,7 @@ function DutyCards({ duty, startHour }: { duty: DutyExtras; startHour: number })
         </Card>
         <Card className="p-5">
           <SectionTitle aside={<span className="text-[12px] text-ink-3">结账明细，反结账冲回</span>}>今日部门构成</SectionTitle>
-          <HBars
-            testId="dashboard-departments"
-            format={yuan}
-            empty="今天还没有结账"
-            rows={duty.departments.map((x) => ({
-              key: x.category,
-              label: x.category,
-              value: x.amount,
-              note: `${x.quantity} 项${x.discount ? ` · 优惠 ${yuan(x.discount)}` : ''}${x.refund ? ` · 退款 ${yuan(x.refund)}` : ''}`,
-            }))}
-          />
+          <DepartmentBars testId="dashboard-departments" empty="今天还没有结账" rows={duty.departments} />
         </Card>
       </div>
       {duty.longStays && duty.longStays.length > 0 && (

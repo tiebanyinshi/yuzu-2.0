@@ -10,10 +10,11 @@ import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Button, Field, Input, Notice, Textarea } from '../../components/ui';
+import { Button, Notice } from '../../components/ui';
 import { checklistBody, checklistProblem, LegalChecklistEditor, type ChecklistDraft } from '../contracts/LegalChecklist';
 import { ApprovalResend, useApprovalGate } from './ApprovalProgress';
 import { postDocAction } from './uncertain';
+import { AreaField, TextField } from '../inventory/formParts';
 
 /** 审批单当前这一级我能审时给「审批」按钮；上次没收到结果的只能按原内容重新提交；代理审的去审批中心 */
 export function ReviewActions({ approval, kind, docNo, urlBase, onDone }: { approval: ApprovalBrief | null; kind: ApprovalDocKind; docNo: string; urlBase: string; onDone: () => unknown }) {
@@ -180,13 +181,9 @@ function ApproveDialog({
         )}
         {legal && <LegalChecklistEditor value={checklist} onChange={setChecklist} disabled={!!busy} />}
         {returning ? (
-          <Field label="退回原因" htmlFor="rv-reason">
-            <Textarea id="rv-reason" rows={2} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="要改什么" data-testid="review-return-reason" />
-          </Field>
+          <AreaField label="退回原因" id="rv-reason" rows={2} maxLength={200} value={reason} onValue={setReason} placeholder="要改什么" data-testid="review-return-reason" />
         ) : (
-          <Field label="意见（选填）" htmlFor="rv-comment">
-            <Input id="rv-comment" value={comment} maxLength={200} onChange={(e) => setComment(e.target.value)} className="h-10" />
-          </Field>
+          <TextField label="意见（选填）" id="rv-comment" value={comment} onValue={setComment} maxLength={200} className="h-10" />
         )}
         {(returning ? legal && returnProblem : approveProblem) && (
           <p className="text-[12.5px] font-semibold text-ember">{returning ? returnProblem : `${approveProblem}（退回可以只填有问题的几条）`}</p>

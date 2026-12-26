@@ -23,13 +23,14 @@ import {
   type TechShift,
 } from '@shared/technician-admin';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Notice, OnOff, Options, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { scheduleKey, scheduleUrl, techViewKey, useSchedule, useTechAdminRefresh } from './queries';
 import { RotaCard } from './RotaCard';
 import { ShiftEndToggle } from './ShiftEndToggle';
@@ -104,8 +105,7 @@ function ShiftDialog({ target, onClose }: { target: TechShift | 'new' | null; on
   const [end, setEnd] = useState('18:00');
   const [sortOrder, setSortOrder] = useState('0');
   const [active, setActive] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit } = useSubmit();
   useResetOnOpen(
     !!target,
     () => {
@@ -131,20 +131,14 @@ function ShiftDialog({ target, onClose }: { target: TechShift | 'new' | null; on
           : null;
 
   const save = async () => {
-    setSaving(true);
-    setError(null);
     const body = { name: name.trim(), startMinute, endMinute, sortOrder: Number(sortOrder), active };
-    try {
+    await submit(async () => {
       const next = existing ? await api.put<TechnicianAdminView>(`/api/technician-admin/shifts/${existing.id}`, body) : await api.post<TechnicianAdminView>('/api/technician-admin/shifts', body);
       qc.setQueryData(techViewKey, next);
       refresh();
       toast({ tone: 'success', title: `班次「${body.name}」已保存` });
       onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (
@@ -156,12 +150,9 @@ function ShiftDialog({ target, onClose }: { target: TechShift | 'new' | null; on
       footer={
         <>
           {problem && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-shift-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-shift-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -184,16 +175,7 @@ function ShiftDialog({ target, onClose }: { target: TechShift | 'new' | null; on
         </div>
         {existing && (
           <Field label="状态" hint={active ? undefined : '停用以后不能再排这个班；已经排了的格子照旧显示。'}>
-            <Segmented
-              ariaLabel="班次状态"
-              value={active ? 'on' : 'off'}
-              onChange={(v) => setActive(v === 'on')}
-              className="w-full"
-              options={[
-                { value: 'on', label: '在用' },
-                { value: 'off', label: '停用' },
-              ]}
-            />
+            <OnOff value={active} onChange={setActive} on="在用" off="停用" ariaLabel="班次状态" className="w-full" />
           </Field>
         )}
         {error && <Notice tone="error" title={error} />}
@@ -209,7 +191,7 @@ function ScheduleCard({ view }: { view: TechnicianAdminView }) {
   const [offset, setOffset] = useState(0);
   // 点格子：改那一格；点「临时调班」：在对话框里选技师与日期（一定要写原因）
   const [picking, setPicking] = useState<{ technicianId: number; date: string; adjust: boolean } | null>(null);
-  const [copying, setCopying] = useState(false);
+  const { busy: copying, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
   const from = shiftDate(mondayOf(view.businessDate), offset * DAYS);
   const schedule = useSchedule(from, DAYS);
   const dates = useMemo(() => Array.from({ length: DAYS }, (_, i) => shiftDate(from, i)), [from]);
@@ -226,9 +208,8 @@ function ScheduleCard({ view }: { view: TechnicianAdminView }) {
   };
 
   // 复制上一周：只填这一周里还没排、且不早于今天的格子（已经排了的不动）
-  const copyLastWeek = async () => {
-    setCopying(true);
-    try {
+  const copyLastWeek = () =>
+    submit(async () => {
       const last = await api.get<ScheduleView>(scheduleUrl(shiftDate(from, -DAYS), DAYS));
       const active = new Set(technicians.map((t) => t.id));
       const usable = new Set(view.shifts.filter((s) => s.active).map((s) => s.id));
@@ -241,12 +222,7 @@ function ScheduleCard({ view }: { view: TechnicianAdminView }) {
       }
       apply(await api.put<ScheduleView>(scheduleUrl(from, DAYS), { cells: wanted.map(({ technicianId, date, shiftId, rest }) => ({ technicianId, date, shiftId, rest })) }));
       toast({ tone: 'success', title: `按上一周排了 ${wanted.length} 格` });
-    } catch (e) {
-      toast({ tone: 'error', title: errorMessage(e) });
-    } finally {
-      setCopying(false);
-    }
-  };
+    });
 
   return (
     <Card className="p-5" data-testid="tech-schedule">
@@ -444,8 +420,7 @@ function CellDialog({
   const [choice, setChoice] = useState<string>(choiceOf(current));
   const [swapWith, setSwapWith] = useState('');
   const [reason, setReason] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy: saving, error, setError, submit } = useSubmit();
   /** 换了技师或日期：选中的班回到那一格现在的样子 */
   const pick = (id: number, d: string) => {
     setTechnicianId(id);
@@ -465,10 +440,8 @@ function CellDialog({
   const day = describeDate(date);
   const who = `${technician.techNo} 号 ${technician.name}`;
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
+  const save = () =>
+    submit(async () => {
       // 写了原因的（今天已经排了的、对调的一定有）记成临时调班；没写的是排班
       const result =
         mode === 'swap' || trimmed
@@ -481,12 +454,7 @@ function CellDialog({
           : await api.put<ScheduleView>(scheduleUrl(from, DAYS), { cells: [{ technicianId: technician.id, date, ...next }] });
       toast({ tone: 'success', title: mode === 'swap' ? `${who} ${day.md} 已对调` : `${who} ${day.md}：${describeCell(next, shiftMap)}` });
       onSaved(result);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   return (
     <Dialog
@@ -497,12 +465,9 @@ function CellDialog({
       footer={
         <>
           {problem && problem !== '没有变化' && <span className="mr-auto self-center text-[13px] text-clay">{problem}</span>}
-          <Button variant="secondary" size="lg" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-cell-save">
+          <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" loading={saving} disabled={!!problem} onClick={save} data-testid="tech-cell-save">
             保存
-          </Button>
+          </DialogActions>
         </>
       }
     >
@@ -511,21 +476,12 @@ function CellDialog({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="技师" htmlFor="tc-tech">
               <Select id="tc-tech" className="h-11" value={technicianId} onChange={(e) => pick(Number(e.target.value), date)} data-testid="tech-cell-tech">
-                {technicians.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.techNo} 号 {t.name}
-                  </option>
-                ))}
+                <Options of={technicians} label={(t) => `${t.techNo} 号 ${t.name}`} />
               </Select>
             </Field>
             <Field label="哪一天" htmlFor="tc-date">
               <Select id="tc-date" className="h-11" value={date} onChange={(e) => pick(technicianId, e.target.value)} data-testid="tech-cell-date">
-                {dates.map((d) => (
-                  <option key={d} value={d}>
-                    {describeDate(d).md} {describeDate(d).weekday}
-                    {d === today ? '（今天）' : ''}
-                  </option>
-                ))}
+                <Options of={dates} label={(d) => `${describeDate(d).md} ${describeDate(d).weekday}${d === today ? '（今天）' : ''}`} />
               </Select>
             </Field>
           </div>
@@ -576,11 +532,7 @@ function CellDialog({
           <Field label="和谁对调这一天的班" htmlFor="tc-swap">
             <Select id="tc-swap" className="h-11" value={swapWith} onChange={(e) => setSwapWith(e.target.value)} data-testid="tech-cell-swap">
               <option value="">请选择</option>
-              {others.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.techNo} 号 {t.name}（{describeCell(cells.get(cellKey(t.id, date)) ?? EMPTY, shiftMap)}）
-                </option>
-              ))}
+              <Options of={others} label={(t) => `${t.techNo} 号 ${t.name}（${describeCell(cells.get(cellKey(t.id, date)) ?? EMPTY, shiftMap)}）`} />
             </Select>
           </Field>
         )}

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { NotificationPage, OaAnnouncement, OaAnnouncementList, OaAnnouncementReaders, OaAnnouncementSaved, OaAttachment } from '../src/shared/oa';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 let hrCookie: string;
@@ -20,7 +20,6 @@ let resignedCookie: string;
 let resignedId: number;
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
-const code = (r: { body: unknown }) => (r.body as { error?: { code?: string } }).error?.code;
 
 beforeAll(async () => {
   ctx = await setup();

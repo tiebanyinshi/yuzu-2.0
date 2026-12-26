@@ -28,8 +28,10 @@ import { spaceLabel } from '@shared/spaces';
 import { usageOthers, usagePrimary } from '@shared/usages';
 import { canServe, gradeLabel, gradeTier, tierFor, tierLabelsOf, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
+import { formatDateTime } from '../../lib/utils';
 import { SWIPE_SLOW_GAP_MS } from './deskCard';
 import type { Ask, useAsk } from './deskKit';
+import { noGuestReason } from './deskTagText';
 
 /** 房态页的 F 键（照 demo 的键位）。st：ok 已接上；wait 还没有接口（暂未开放） */
 export type DeskKey = { key: string; name: string; st: 'ok' | 'wait' };
@@ -422,13 +424,36 @@ export async function askTier(kit: ReturnType<typeof useAsk>, item: ServiceItem,
 }
 
 /** 维修预计多久修好的五档（照 demo；房态与休闲娱乐的台位共用） */
-export const REPAIR_CHOICES: readonly { label: string; hours: number }[] = [
+const REPAIR_CHOICES: readonly { label: string; hours: number }[] = [
   { label: '1 小时', hours: 1 },
   { label: '2 小时', hours: 2 },
   { label: '4 小时', hours: 4 },
   { label: '明天这个时候', hours: 24 },
   { label: '3 天', hours: 72 },
 ];
+
+/** 房态页各组操作说话的几样：就地问一句；做成了写「刚刚」（roomKey 是点它跳到的那间），提示一句，没做成写原因 */
+export interface RoomTalk {
+  kit: ReturnType<typeof useAsk>;
+  say: (title: string, body: string | undefined, roomKey: string | null) => void;
+  no: (title: string, body?: string) => void;
+  fail: (title: string, e: unknown) => void;
+}
+
+/** 设维修：问预计多久修好（选一档，或输小时数、天数）。Esc、看不懂的（用 no 提示一句）为 null */
+export async function askRepairUntil(kit: ReturnType<typeof useAsk>, what: string, now: () => number, no: (title: string) => void): Promise<Date | null> {
+  const v = await kit.askFor({
+    title: `预计多久修好 · ${what}`,
+    prompt: '按数字选一档，或输小时数（12）、天数（2天）',
+    options: REPAIR_CHOICES.map((x) => ({ label: x.label, sub: `预计 ${formatDateTime(now() + x.hours * 3_600_000)}`, value: String(x.hours) })),
+    placeholder: '12 或 2天',
+  });
+  const m = v?.trim().match(/^(\d+(?:\.\d+)?)\s*(天|d)?$/i);
+  const hours = m ? Number(m[1]) * (m[2] ? 24 : 1) : 0;
+  if (hours > 0 && hours <= 365 * 24) return new Date(now() + hours * 3_600_000);
+  if (v !== null) no(m ? '预计时间要比现在晚、一年以内' : '输小时数（12）或天数（2天），或按数字选一档');
+  return null;
+}
 
 /**
  * 选填的一句说明、备注（照柚子旧版对话框里选填的「说明」「备注」框，最多 MAX_ROOM_NOTE 个字）：空着回车 = 不写；Esc 为 null（不做了）。
@@ -489,16 +514,7 @@ export function tagOptionsOf(ask: Pick<Ask, 'options'> | null, code: string): { 
 }
 
 /** 按芯片号查到的牌在房态能不能用：要有在店的客人（房态只给在店的客人安排、挂账）；能用为 null */
-export function roomCardProblem(f: TagCardFound): string | null {
-  if (f.visit) return null;
-  const code = f.tag.code;
-  if (f.state === 'inactive') return `手牌 ${code} 已停用，没有在店的客人`;
-  if (f.state === 'locked') return `手牌 ${code} 已锁定（${f.tag.lockReason ?? '原因未填'}），没有在店的客人`;
-  return `手牌 ${code} 没有在店的客人（还没发出去：先在发卡台接待发牌）`;
-}
-
-/** 滴卡没读时给的那句话（问的不是手牌的问句：项目、房号、金额、原因……） */
-export const swipePaused = (title: string) => `正在「${title}」这一步，刷卡没有读，卡号也没有打进框里；先回车或 Esc 结束这一步再刷`;
+export const roomCardProblem = (f: TagCardFound) => (f.visit ? null : noGuestReason(f));
 
 /**
  * 数字键选项先等一下再选：键盘式读卡器打卡号时前三个字（慢的读卡器整串）会先进页面，就地问一句有选项时 1–9 是选哪一项——

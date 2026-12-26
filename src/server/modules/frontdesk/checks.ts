@@ -8,6 +8,7 @@ import { usageCheck } from '../usages';
 import { bookingChecks } from '../bookings';
 import { countCardChecks } from '../count-cards';
 import { platformChecks } from '../platform-redemptions';
+import { REASON_WITH_ROUND_OFF } from '../team-leave-discounts';
 import { conciergeCheck } from '../concierge/checks';
 import { emenuCheck } from '../emenu/checks';
 
@@ -81,15 +82,25 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
   const [paid] = await db<{ checkouts: number; total: number }[]>`
     SELECT count(*) AS checkouts, coalesce(sum(total_amount), 0) AS total FROM checkouts WHERE status = 'completed'`;
 
-  // ⑥ 会员储值支付 = 指向结账单的消费单（有效结账单对应未撤销的消费，反结账后对应已撤销的消费）
+  // ⑥ 会员储值支付 = 指向结账单的消费单（有效结账单对应未撤销的消费，反结账后对应已撤销的消费）。
+  //   团员离场时刷会员卡付的（CX103，押着的预付带 carried）：那张消费单不写结账单编号，从转到结账单的那笔预付认；转过的一定有同一张消费单、
+  //   同一张结账单、同样金额的收款行；还押着的，消费单一定还生效、金额一致
   const walletDiff = await db<{ ref: string }[]>`
     SELECT c.checkout_no AS ref FROM checkout_payments p JOIN checkouts c ON c.id = p.checkout_id
     LEFT JOIN consumptions k ON k.id = p.consumption_id
+    LEFT JOIN tag_deposits d ON d.consumption_id = k.id AND d.carried AND d.status = 'refunded' AND d.refund_reversal_id IS NULL
     WHERE p.method = 'wallet' AND (k.id IS NULL OR k.total_amount <> p.amount OR k.member_id <> p.member_id
-          OR k.checkout_id IS DISTINCT FROM c.id OR (c.status = 'completed') <> (k.status = 'completed'))
+          OR coalesce(k.checkout_id, d.checkout_id) IS DISTINCT FROM c.id OR (c.status = 'completed') <> (k.status = 'completed'))
     UNION ALL
     SELECT k.doc_no FROM consumptions k
-    WHERE k.checkout_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM checkout_payments p WHERE p.consumption_id = k.id)`;
+    WHERE k.checkout_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM checkout_payments p WHERE p.consumption_id = k.id)
+    UNION ALL
+    SELECT d.deposit_no FROM tag_deposits d
+    WHERE d.carried AND d.method = 'wallet' AND d.status = 'refunded' AND d.refund_reversal_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM checkout_payments p WHERE p.consumption_id = d.consumption_id AND p.checkout_id = d.checkout_id AND p.method = 'wallet' AND p.amount = d.amount)
+    UNION ALL
+    SELECT d.deposit_no FROM tag_deposits d JOIN consumptions k ON k.id = d.consumption_id
+    WHERE d.carried AND d.method = 'wallet' AND d.status = 'held' AND (k.status <> 'completed' OR k.total_amount <> d.amount OR k.member_id <> d.member_id)`;
 
   // ⑦ 团购券：有效登记对应有效结账单与金额一致的收款，反结账后登记作废
   const couponDiff = await db<{ code: string }[]>`
@@ -228,6 +239,29 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
     WHERE coalesce(i.amount, 0) <> c.total_amount OR coalesce(i.discount, 0) <> coalesce(d.amount, 0)
     LIMIT 5`;
   const [items] = await db<{ n: number }[]>`SELECT count(DISTINCT checkout_id)::int AS n FROM checkout_items`;
+  // ⑮b 团员结账离场时打过的会员折扣（CX104）：每张结清的单里，这位团员的折扣行合计 = 离场时记的数。离场以后作废了、另外打了折、改由团购券或
+  // 团队套餐抵了的行不再折（只会少）；自动抹零合进来的那一条在原因里写明（只会多）。别的不等、没记录却折了、没结清还挂着的都不对
+  const leaveDiff = await db<{ tagCode: string; visitNo: string }[]>`
+    WITH d AS (
+      SELECT bill_id, sum(list_amount - final_amount) AS off, bool_or(reason LIKE ${`${REASON_WITH_ROUND_OFF}%`}) AS rounded
+      FROM bill_line_discounts WHERE rule = 'team_member' AND status = 'active' GROUP BY bill_id
+    )
+    SELECT h.code AS tag_code, v.visit_no FROM visits v JOIN hand_tags h ON h.id = v.tag_id
+    LEFT JOIN team_leave_discounts t ON t.visit_id = v.id LEFT JOIN d ON d.bill_id = v.bill_id
+    WHERE (t.visit_id IS NOT NULL OR d.bill_id IS NOT NULL) AND CASE
+      WHEN t.visit_id IS NULL OR v.status <> 'settled' THEN d.bill_id IS NOT NULL
+      WHEN coalesce(d.off, 0) > t.amount_cents THEN NOT d.rounded
+      WHEN coalesce(d.off, 0) < t.amount_cents THEN NOT (
+        EXISTS (SELECT 1 FROM jsonb_array_elements(t.lines) x JOIN bill_lines l ON l.id = (x->>'line_id')::bigint
+                WHERE (x->>'hit')::boolean
+                  AND (l.status <> 'active'
+                       OR EXISTS (SELECT 1 FROM bill_line_discounts o WHERE o.line_id = l.id AND o.status = 'active' AND o.rule IS DISTINCT FROM 'team_member')
+                       OR EXISTS (SELECT 1 FROM group_buy_coupons g WHERE g.status = 'active' AND g.bound_line_ids @> ARRAY[l.id]::bigint[])))
+        OR (t.ticket_hit AND NOT EXISTS (SELECT 1 FROM bill_lines l JOIN bill_line_discounts o ON o.line_id = l.id AND o.status = 'active' AND o.rule = 'team_member'
+                                         WHERE l.bill_id = v.bill_id AND l.status = 'active' AND l.ticket_type_id IS NOT NULL AND l.amount >= t.ticket_cents)))
+      ELSE false END
+    ORDER BY h.code LIMIT 5`;
+  const [leaves] = await db<{ n: number; amount: number }[]>`SELECT count(*)::int AS n, coalesce(sum(amount_cents), 0)::bigint AS amount FROM team_leave_discounts`;
   // ⑯ 转单（v0.7.6）：原明细已作废、在原客人的账单上；新明细在目标客人的账单上，来源、项目、名称、档位、数量、金额、技师都相同。
   // 8.0.8：转过来时还没派技师、转过来以后钟房补派了的（记了补派 clock_assign），技师可以不同；钱的字段照旧逐项相同（Codex 审查 b4a83d9）
   const moveDiff = await db<{ ref: string }[]>`
@@ -362,6 +396,14 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
       detail: itemDiff.length
         ? `${itemDiff.length} 张结账单的部门快照与结账金额或优惠不符（如 ${itemDiff.map((d) => d.checkoutNo).join('、')}）`
         : `${items!.n} 张结账单有部门快照，每张的合计 = 结账金额，分摊的优惠 = 这张结账单的优惠 / 免单与券抵扣`,
+    },
+    {
+      key: 'team_leave_discounts',
+      label: '团员离场打的会员折扣与结账单一致',
+      ok: leaveDiff.length === 0,
+      detail: leaveDiff.length
+        ? `${leaveDiff.map((d) => `${d.tagCode}（${d.visitNo}）`).join('、')} 离场时打的会员折扣与结账单上折掉的对不上`
+        : `团员结账离场打过会员折扣 ${leaves!.n} 位共 ${formatYuan(leaves!.amount)}，结清的都照离场时的数记在那几行上，没有再打第二次`,
     },
     {
       key: 'line_moves',

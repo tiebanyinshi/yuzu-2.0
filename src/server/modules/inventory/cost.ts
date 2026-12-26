@@ -28,6 +28,22 @@ export const effectiveCost = (db: Db) => db`
         WHEN m.ref_price_cents IS NOT NULL AND m.purchase_factor_milli > 0 THEN round(m.ref_price_cents::numeric * 10000000 / m.purchase_factor_milli)
         ELSE 0 END)::bigint`;
 
+/**
+ * 这一笔流水算不算耗用、报损（查询里要有 sm = stock_moves、dl = 它的单据行）。「库存 → 成本」与每月使用成本（dept-cost.ts）同一个判断，两边才对得上。
+ * 按流水认，不按单据类型认（合并前 Codex 审查 b850838）：台面日耗品领到部门、急采进部门小仓时，在领料单 / 收货单下面接着记一笔「耗用」流水，
+ * 只看耗用单、报损单会把它们漏掉。作废冲回的那一笔流水类型是 void：同一张单、同一行、同一个仓里冲的是耗用 / 报损的才算（数量为正的那一笔；
+ * 同一行里冲调入、冲收货的是负的，不算）。
+ * 盘点里差异原因记成「耗用」的盘亏也是耗用（与日均用量 usageByMaterial 同一个口径；别的盘点差异不算）。
+ */
+export const consumedMoveSql = (db: Db) => db`
+  (sm.move_type IN ('direct_use', 'damage')
+   OR (sm.move_type = 'count_adjust' AND sm.qty_delta_milli < 0 AND coalesce(dl.diff_reason, '') = 'consumed')
+   OR (sm.move_type = 'void' AND sm.qty_delta_milli > 0 AND EXISTS (
+         SELECT 1 FROM stock_moves o
+         WHERE o.doc_id = sm.doc_id AND o.doc_line_id = sm.doc_line_id AND o.warehouse_id = sm.warehouse_id AND o.material_id = sm.material_id
+           AND (o.move_type IN ('direct_use', 'damage')
+                OR (o.move_type = 'count_adjust' AND o.qty_delta_milli < 0 AND coalesce(dl.diff_reason, '') = 'consumed')))))`;
+
 export async function costReport(db: Db, timezone: string, raw: unknown): Promise<CostReport> {
   const q = parse(Range, raw ?? {});
   // 默认本月（8.2.46）：从营业日所在的月初起，到日历上的今天——凌晨营业日还没切换时，上个营业日（还在上个月）的销售也算进来
@@ -64,17 +80,7 @@ export async function costReport(db: Db, timezone: string, raw: unknown): Promis
     LEFT JOIN stock_usage_batches b ON b.inv_doc_id = d.id
     LEFT JOIN inv_doc_lines dl ON dl.id = sm.doc_line_id
     LEFT JOIN warehouses w ON w.id = sm.warehouse_id LEFT JOIN departments dp ON dp.id = w.department_id
-    -- 按流水认，不按单据类型认（合并前 Codex 审查 b850838）：台面日耗品领到部门、急采进部门小仓时，在领料单 / 收货单下面接着记一笔「耗用」流水，
-    -- 只看耗用单、报损单会把它们漏掉。作废冲回的那一笔流水类型是 void：同一张单、同一行、同一个仓里冲的是耗用 / 报损的才算（数量为正的那一笔；
-    -- 同一行里冲调入、冲收货的是负的，不算）。
-    -- 盘点里差异原因记成「耗用」的盘亏也是耗用（与日均用量 usageByMaterial 同一个口径；别的盘点差异不算）。
-    WHERE (sm.move_type IN ('direct_use', 'damage')
-           OR (sm.move_type = 'count_adjust' AND sm.qty_delta_milli < 0 AND dl.diff_reason = 'consumed')
-           OR (sm.move_type = 'void' AND sm.qty_delta_milli > 0 AND EXISTS (
-                 SELECT 1 FROM stock_moves o
-                 WHERE o.doc_id = sm.doc_id AND o.doc_line_id = sm.doc_line_id AND o.warehouse_id = sm.warehouse_id AND o.material_id = sm.material_id
-                   AND (o.move_type IN ('direct_use', 'damage')
-                        OR (o.move_type = 'count_adjust' AND o.qty_delta_milli < 0 AND dl.diff_reason = 'consumed')))))
+    WHERE ${consumedMoveSql(db)}
       AND sm.doc_date BETWEEN ${from} AND ${to}
     GROUP BY 1, 2 ORDER BY 1, 2`;
   const usage: UsageCostRow[] = usageRows.map((r) => ({ warehouseName: r.warehouseName, label: r.label, costCents: Number(r.cost), moves: r.moves, uncosted: r.uncosted }));

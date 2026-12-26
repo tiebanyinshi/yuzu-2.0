@@ -4,7 +4,7 @@
 // 服务端同编号同内容返回第一次的结果、内容不同拒绝，所以原样重提不会多登记一条、多发一次抄送。
 // 本机存储谁都能改（同 kitchenOps.tsx）：只认这五种请求的封闭格式；列表与确认里显示的说明按请求内容现写，就是要发出去的那些字。
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RotateCw } from 'lucide-react';
 import {
@@ -20,11 +20,10 @@ import {
   type CsStats,
   type CsStatus,
 } from '@shared/cs-reviews';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api } from '../../lib/api';
 import { createLocalOps, type LocalOp } from '../../lib/localOps';
-import { useSession } from '../../lib/session';
-import { Dialog } from '../../components/Overlay';
-import { useToast } from '../../components/Toast';
+import { useMyOps, usePostOp, useResendOp } from '../../lib/myOps';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { Button, Notice } from '../../components/ui';
 
 export const CS_KEY = ['cs-reviews'] as const;
@@ -140,45 +139,17 @@ export function csOpLabel(op: Pick<LocalOp, 'key' | 'method' | 'url' | 'body'>):
 const ops = createLocalOps('yuzu.csReviewOps.v1', { accept: (op) => csOpLabel(op) !== null });
 
 /** 发一次差评的写操作（先存本机再发）；没收到结果时同一个编号原样再发一次，还不确定就留在本机等原样重提 */
-export function useCsOp() {
-  const me = useSession().staff.id;
-  return useCallback(
-    async <T,>(url: string, body: Body & { clientKey: string }): Promise<T> => {
-      const op = { key: body.clientKey, method: 'POST' as const, url, body, summary: csOpLabel({ key: body.clientKey, method: 'POST', url, body }) ?? '', staffId: me };
-      try {
-        return await ops.send<T>(op);
-      } catch (e) {
-        if (!(e instanceof UncertainError)) throw e;
-        return ops.send<T>(op);
-      }
-    },
-    [me],
-  );
-}
+export const useCsOp = () => usePostOp(ops, csOpLabel);
 
 /** 本人没确认的差评操作：页面上方列出来，只能原样重提 */
 export function CsPendingPanel({ className }: { className?: string }) {
-  const me = useSession().staff.id;
-  const all = ops.useOps();
-  const list = useMemo(() => all.filter((op) => op.staffId === me), [all, me]);
-  const toast = useToast();
-  const refresh = useCsRefresh();
-  const [busy, setBusy] = useState<string | null>(null);
+  const list = useMyOps(ops);
+  const { busy, resend } = useResendOp(ops, csOpLabel, useCsRefresh());
   const [confirming, setConfirming] = useState<LocalOp | null>(null);
   if (!list.length) return null;
-  const resend = async (op: LocalOp) => {
-    const label = csOpLabel(op) ?? '这一笔';
+  const confirm = () => {
+    if (confirming) void resend(confirming);
     setConfirming(null);
-    setBusy(op.key);
-    try {
-      await ops.send({ ...op, staffId: me });
-      toast({ tone: 'success', title: `已确认：${label}` });
-    } catch (e) {
-      toast({ tone: 'error', title: `${label}：没确认`, body: errorMessage(e) });
-    } finally {
-      setBusy(null);
-      void refresh();
-    }
   };
   return (
     <Notice tone="warning" title={`有 ${list.length} 笔差评操作没收到结果`} className={className} data-testid="cs-pending-ops">
@@ -200,12 +171,9 @@ export function CsPendingPanel({ className }: { className?: string }) {
         description="看清楚是不是你刚才做的：是的话原样重提（记过的不会多记）；不是你做的不要点，告诉店长。"
         footer={
           <div className="flex w-full justify-end gap-3">
-            <Button variant="ghost" onClick={() => setConfirming(null)}>
-              不是我做的
-            </Button>
-            <Button variant="primary" onClick={() => confirming && void resend(confirming)} data-testid="cs-pending-confirm">
+            <DialogActions onCancel={() => setConfirming(null)} cancelText="不是我做的" onClick={confirm} data-testid="cs-pending-confirm">
               是我做的，原样重提
-            </Button>
+            </DialogActions>
           </div>
         }
       >

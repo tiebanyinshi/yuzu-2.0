@@ -6,23 +6,23 @@
 
 import { useState } from 'react';
 import type { TierPrice } from '@shared/catalog';
-import { DISH_PRICE_SOURCE_LABELS, DISH_PRICE_TIER, keptDishPrice, MAX_PRICE_REASON, priceChangeText, priceDiff, type DishPriceChange, type DishRow, type DishSaveResult } from '@shared/dishes';
+import { DISH_PRICE_SOURCE_LABELS, DISH_PRICE_TIER, keptDishPrice, MAX_PRICE_REASON, priceChangeText, priceDiff, type DishPriceChange, type DishRow } from '@shared/dishes';
 import { centsToInput, parseYuan } from '@shared/money';
-import { ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { useReasons, useSession } from '../../lib/session';
 import { DEFAULT_STORE_ID } from '@shared/stores';
 import { storePriceChangeText, type PriceChangeStoreFilter } from '@shared/frontdesk-v8117';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { ReasonChips } from '../../components/ReasonChips';
-import { Badge, Button, Field, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Input, MoneyInput, Notice, Options, Select, Skeleton } from '../../components/ui';
 import { DishPendingNotice } from './DishPendingNotice';
 import { DishPriceModeSection } from './DishPriceMode';
-import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
+import { pendingOf, useDishPending } from './dishPendingStore';
 import { useDishPriceChanges } from './dishQueries';
+import { useDishSave } from './useDishSave';
 
 /** 现在的售价填进输入框（元） */
 const toInput = (prices: readonly TierPrice[]) => {
@@ -45,17 +45,14 @@ export function DishPriceDialog({
   const reasons = useReasons('dishPriceReasons');
   const [input, setInput] = useState('');
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const session = useSession();
+  const { busy, error, setError, reset, send } = useDishSave(onRejected);
   const pending = useDishPending();
   useResetOnOpen(
     dish !== null,
     () => {
       setInput(toInput(dish?.prices ?? []));
       setReason('');
-      setBusy(false);
-      setError(null);
+      reset();
     },
     [dish?.id, dish?.rev],
   );
@@ -75,28 +72,17 @@ export function DishPriceDialog({
     if (problem || waiting) return;
     // 一道菜一个售价，记在「标准」那一档
     const asObject = (list: readonly TierPrice[]) => ({ [DISH_PRICE_TIER]: keptDishPrice(list) });
-    const key = uuid();
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await sendDishOp<DishSaveResult>({
-        key,
+    await send(
+      {
         type: 'price',
         itemId: dish.id,
         method: 'post',
         url: `/api/dining/dishes/${dish.id}/price`,
-        body: { clientKey: key, prices: asObject(next), expected: asObject(dish.prices), rev: dish.rev, reason: reason.trim() },
+        body: { prices: asObject(next), expected: asObject(dish.prices), rev: dish.rev, reason: reason.trim() },
         summary: `「${dish.name}」改价（${diff.map(priceChangeText).join('；')}）`.slice(0, 120),
-        staffName: session.staff.displayName,
-      });
-      onSaved(r.dish, r.note);
-    } catch (e) {
-      // 没收到结果：记录留在本机，弹窗上方出现「结果待确认」那一条
-      if (!(e instanceof UncertainError)) setError(errorMessage(e));
-      if (e instanceof ApiError) onRejected();
-    } finally {
-      setBusy(false);
-    }
+      },
+      (r) => onSaved(r.dish, r.note),
+    );
   };
 
   return (
@@ -173,11 +159,7 @@ export function PriceHistoryDialog({ open, onClose }: { open: boolean; onClose: 
           >
             <option value="all">全部</option>
             <option value="hq">全公司的价目</option>
-            {others.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}的本店价
-              </option>
-            ))}
+            <Options of={others} label={(s) => `${s.name}的本店价`} />
           </Select>
         </label>
       )}

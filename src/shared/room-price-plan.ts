@@ -9,6 +9,7 @@
 //   · 按人按小时（JG8）：每张手牌从登记到移出各算各的（起开 + 之后每小时），相加。
 import { formatYuan, type Cents } from './money';
 import { businessDateOf, calendarDateOf, clockTextOf, zonedTime } from './business-date';
+import { shiftDate } from './labels';
 import { billedHours } from './room-fee-calc';
 import { feePackagesProblem, MAX_GRACE_MINUTES, MAX_PACKAGE_HOURS, MAX_ROOM_FEE } from './room-fees';
 
@@ -280,12 +281,7 @@ function clockText(at: number, tz: string, from: number | null = null): string {
   if (from === null) return t;
   const [d0, d1] = [calendarDateOf(from, tz), calendarDateOf(at, tz)];
   if (d0 === d1) return t;
-  return d1 === plusDays(d0, 1) ? `次日 ${t}` : `${d1.slice(5)} ${t}`;
-}
-
-function plusDays(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split('-').map(Number) as [number, number, number];
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  return d1 === shiftDate(d0, 1) ? `次日 ${t}` : `${d1.slice(5)} ${t}`;
 }
 
 const span = (a: number, b: number, tz: string) => `${clockText(a, tz)}–${clockText(b, tz, a)}`;
@@ -366,7 +362,7 @@ function massageBillLines(plan: RoomPricePlan, billable: readonly { startMs: num
   const last = segs.at(-1)!.endMs;
   // 哪几晚：某天 0:00–12:00 跟计费的几段有重叠
   const cuts: number[] = [];
-  for (let d = calendarDateOf(first, tz); ; d = plusDays(d, 1)) {
+  for (let d = calendarDateOf(first, tz); ; d = shiftDate(d, 1)) {
     const from = zonedTime(d, 0, 0, tz).getTime();
     if (from >= last) break;
     const noon = zonedTime(d, OVERNIGHT_UNTIL_HOUR, 0, tz).getTime();
@@ -444,7 +440,7 @@ function hourlyQuote(plan: RoomPricePlan, startMs: number, endMs: number, clock:
   // 当天 0 点以后开、没再过 0 点的，没到过夜价不在 12:00 切开（JG53）
   const tz = clock.timeZone;
   const noons: number[] = [];
-  for (let d = calendarDateOf(startMs, tz); ; d = plusDays(d, 1)) {
+  for (let d = calendarDateOf(startMs, tz); ; d = shiftDate(d, 1)) {
     const midnight = zonedTime(d, 0, 0, tz).getTime();
     if (midnight >= endMs) break;
     const noon = zonedTime(d, OVERNIGHT_UNTIL_HOUR, 0, tz).getTime();
@@ -518,7 +514,7 @@ function packageQuote(plan: RoomPricePlan, startMs: number, tierHours: number, e
 /** 入住那一晚管到几点：入住的营业日的次日 12:00（凌晨入住算前一晚，与 @shared/rooms 一样按营业日） */
 function overnightNoon(checkInMs: number, clock: PlanClock): number {
   const night = businessDateOf(new Date(checkInMs), clock.timeZone, clock.businessStartHour);
-  return zonedTime(plusDays(night, 1), OVERNIGHT_UNTIL_HOUR, 0, clock.timeZone).getTime();
+  return zonedTime(shiftDate(night, 1), OVERNIGHT_UNTIL_HOUR, 0, clock.timeZone).getTime();
 }
 
 function hotelQuote(plan: RoomPricePlan, t: Extract<RoomPriceTimeline, { mode: 'hotel' }>, endMs: number, clock: PlanClock): PlanQuote {

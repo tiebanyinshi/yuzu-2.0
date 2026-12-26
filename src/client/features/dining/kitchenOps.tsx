@@ -6,49 +6,29 @@
 // Codex 安全审查 #249（19ab0cb）：经办人编号写在本机、谁都能伪造，所以请求里不带名字之类的说明，列表与「原样重提」前的确认
 // 只用服务端取回的数据现查——原因、托盘 / 菜品 / 原料、名字、数量与单位，备菜是哪一样、哪一批——本人看清是自己记的才发。
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import { formatQty } from '@shared/quantity';
 import { WASTE_REASON_LABELS, WASTE_SUBJECT_LABELS, type PrepItem, type WasteOptions, type WasteReason } from '@shared/kitchen-waste';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api } from '../../lib/api';
 import { createLocalOps, type LocalOp } from '../../lib/localOps';
+import { useMyOps, usePostOp, useResendOp } from '../../lib/myOps';
 import { formatTime } from '../../lib/utils';
 import type { KitchenBoard } from '@shared/dining';
 import type { KitchenTicketAlert } from '@shared/kitchen-print';
 import { CLOSE_URL, DISMISS_URL, kitchenOpLabel, MAKE_URL, REPRINT_URL } from './kitchenOpsFormat';
-import { useSession } from '../../lib/session';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { Button, Notice } from '../../components/ui';
-import { useToast } from '../../components/Toast';
 
 type Body = Record<string, unknown>;
 
 const ops = createLocalOps('yuzu.kitchenOps.v1', { accept: (op) => kitchenOpLabel(op) !== null });
 
 /** 本人没确认的后厨操作 */
-export function useKitchenOps(): LocalOp[] {
-  const me = useSession().staff.id;
-  const all = ops.useOps();
-  return useMemo(() => all.filter((op) => op.staffId === me), [all, me]);
-}
+export const useKitchenOps = () => useMyOps(ops);
 
 /** 发一次后厨的写操作（先存本机再发）；没收到结果时同一个编号自动原样再发一次，还不确定就留在本机等原样重提 */
-export function useKitchenOp() {
-  const me = useSession().staff.id;
-  return useCallback(
-    async <T,>(url: string, body: Body & { clientKey: string }): Promise<T> => {
-      const op = { key: body.clientKey, method: 'POST' as const, url, body, summary: kitchenOpLabel({ key: body.clientKey, method: 'POST', url, body }) ?? '', staffId: me };
-      try {
-        return await ops.send<T>(op);
-      } catch (e) {
-        // ops.send 没收到结果时记录留着；原样再发一次（这一次算重提）
-        if (!(e instanceof UncertainError)) throw e;
-        return ops.send<T>(op);
-      }
-    },
-    [me],
-  );
-}
+export const useKitchenOp = () => usePostOp(ops, kitchenOpLabel);
 
 /** 一笔待重提操作的明细：全部按服务端取回的数据现查（不信本机存着的说明） */
 function useOpDetails(enabled: boolean, withTickets: boolean) {
@@ -124,29 +104,21 @@ function useOpDetails(enabled: boolean, withTickets: boolean) {
 
 /** 没收到结果的后厨操作（本人的）：只能原样重提，生效过的返回原来的结果，不会多记 */
 export function KitchenOpsPanel({ onSettled, className }: { onSettled?: () => void; className?: string }) {
-  const me = useSession().staff.id;
   const list = useKitchenOps();
-  const toast = useToast();
   const detail = useOpDetails(
     list.length > 0,
     list.some((op) => REPRINT_URL.test(op.url) || DISMISS_URL.test(op.url)),
   );
-  const [busy, setBusy] = useState<string | null>(null);
+  const { busy, resend } = useResendOp(
+    ops,
+    (op) => detail(op) ?? kitchenOpLabel(op),
+    () => onSettled?.(),
+  );
   const [confirming, setConfirming] = useState<LocalOp | null>(null);
   if (!list.length) return null;
-  const resend = async (op: LocalOp) => {
-    const label = detail(op) ?? kitchenOpLabel(op) ?? '这一笔';
+  const confirm = () => {
+    if (confirming) void resend(confirming);
     setConfirming(null);
-    setBusy(op.key);
-    try {
-      await ops.send({ ...op, staffId: me });
-      toast({ tone: 'success', title: `已确认：${label}` });
-    } catch (e) {
-      toast({ tone: 'error', title: `${label}：没确认`, body: errorMessage(e) });
-    } finally {
-      setBusy(null);
-      onSettled?.();
-    }
   };
   const shown = confirming ? detail(confirming) : null;
   return (
@@ -169,12 +141,9 @@ export function KitchenOpsPanel({ onSettled, className }: { onSettled?: () => vo
         description="看清楚是不是你刚才记的：是的话原样重提（记过的不会多记）；不是你记的不要点，告诉店长。"
         footer={
           <div className="flex w-full justify-end gap-3">
-            <Button variant="ghost" onClick={() => setConfirming(null)}>
-              不是我记的
-            </Button>
-            <Button variant="primary" disabled={!shown} onClick={() => confirming && void resend(confirming)} data-testid="kitchen-pending-confirm">
+            <DialogActions onCancel={() => setConfirming(null)} cancelText="不是我记的" disabled={!shown} onClick={confirm} data-testid="kitchen-pending-confirm">
               是我记的，原样重提
-            </Button>
+            </DialogActions>
           </div>
         }
       >

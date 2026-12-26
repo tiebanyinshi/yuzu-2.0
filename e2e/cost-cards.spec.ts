@@ -170,6 +170,13 @@ test.describe('成本卡', () => {
     await page.getByTestId('cc-tab-history').click();
     const histCard = page.getByTestId('cc-hist-card').filter({ hasText: cardName });
     await expect(histCard).toContainText('14.52');
+    // 明细里写明菜名、售价在菜品表里改：成本卡没有对接菜品，跳过去按品名搜（docs/DISH_SKU_MATRIX.md 第 3.1 节）
+    await histCard.getByRole('button', { name: '查看明细' }).click();
+    const detail = page.getByTestId('cc-detail');
+    const toDish = detail.getByTestId('dish-manage-link');
+    await expect(toDish).toHaveAttribute('href', /^\/admin\/dining\/dishes\?q=.+&back=/);
+    expect(new URL((await toDish.getAttribute('href'))!, page.url()).searchParams.get('q')).toBe(cardName);
+    await detail.getByRole('button', { name: '关闭' }).click();
     await histCard.getByRole('button', { name: `删除${cardName}` }).click();
     await page.getByTestId('cc-confirm-ok').click();
     await expect(histCard).toHaveCount(0);

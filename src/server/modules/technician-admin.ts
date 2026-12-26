@@ -47,15 +47,17 @@ import {
 } from '@shared/technician-admin';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { daysBetween } from '../lib/dates';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
-import { setTxTimeouts } from '../lib/tx';
+import { takenAs } from '../lib/taken';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
+import { writeThen } from '../lib/write-then';
 import { loadClockroomRules, lockQueue, syncLeaveToday } from './clockroom';
 import { businessDate } from './frontdesk/common';
 import { approvedLeavesOn, groupNames, scheduleOn } from './technician-day';
@@ -170,58 +172,50 @@ async function saveGroup(deps: Deps, id: number | null, raw: unknown, ctx: OpCon
   const g = parse(GroupInput, raw);
   const leaderId = g.active ? g.leaderId : null;
   const memberIds = g.active ? unique([...g.memberIds, ...(leaderId ? [leaderId] : [])]).sort((a, b) => a - b) : [];
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockTechAdmin(tx);
-      let groupId = id;
-      let before: { name: string; leaderId: number | null; active: boolean } | undefined;
-      if (groupId === null) {
-        const [row] = await tx<{ id: number }[]>`
-          INSERT INTO technician_groups (name, sort_order, active, note, created_by) VALUES (${g.name}, ${g.sortOrder}, ${g.active}, ${g.note}, ${ctx.actor.id}) RETURNING id`;
-        groupId = row!.id;
-      } else {
-        [before] = await tx<{ name: string; leaderId: number | null; active: boolean }[]>`
-          SELECT name, leader_id, active FROM technician_groups WHERE id = ${groupId} AND store_id = ${currentStoreId()} FOR NO KEY UPDATE`;
-        if (!before) throw notFound('组别不存在，请刷新');
-      }
-      // 这次要动的技师：名单里的，加上原来在这个组的（id 升序加锁）
-      const rows = await tx<{ id: number; techNo: string; name: string; active: boolean; groupId: number | null }[]>`
-        SELECT id, tech_no, name, active, group_id FROM technicians
-        WHERE store_id = ${currentStoreId()} AND (group_id = ${groupId} ${memberIds.length ? tx`OR id IN ${tx(memberIds)}` : tx``})
-        ORDER BY id FOR NO KEY UPDATE`;
-      const members = rows.filter((r) => memberIds.includes(r.id));
-      if (members.length !== memberIds.length || members.some((m) => !m.active)) throw unprocessable('GROUP_MEMBER_INVALID', '名单里有技师不存在或已停用，请刷新后重新选');
-      const leaving = rows.filter((r) => r.groupId === groupId && !memberIds.includes(r.id)).map((r) => r.id);
-      if (leaving.length) await tx`UPDATE technicians SET group_id = NULL, updated_at = now() WHERE id IN ${tx(leaving)}`;
-      const joining = members.filter((m) => m.groupId !== groupId);
-      if (joining.length) {
-        const ids = joining.map((m) => m.id);
-        await tx`UPDATE technician_groups SET leader_id = NULL, updated_at = now() WHERE leader_id IN ${tx(ids)} AND id <> ${groupId}`;
-        await tx`UPDATE technicians SET group_id = ${groupId}, updated_at = now() WHERE id IN ${tx(ids)}`;
-      }
-      await tx`
-        UPDATE technician_groups SET name = ${g.name}, leader_id = ${leaderId}, sort_order = ${g.sortOrder}, active = ${g.active}, note = ${g.note}, updated_at = now()
-        WHERE id = ${groupId}`;
-      const leader = members.find((m) => m.id === leaderId);
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'technician_group',
-        targetType: 'technician_group',
-        targetId: groupId,
-        detail: {
-          name: g.name,
-          before: before ?? null,
-          after: { ...g, leaderId, memberIds },
-          summary: `${id === null ? '新建' : '修改'}技师组别「${g.name}」：${g.active ? `${memberIds.length} 人${leader ? `，组长 ${leader.techNo} 号 ${leader.name}` : '，没有组长'}` : '已停用'}`,
-        },
-        ip: ctx.ip,
-      });
+  await withTx(deps.sql, async (tx) => {
+    await lockTechAdmin(tx);
+    let groupId = id;
+    let before: { name: string; leaderId: number | null; active: boolean } | undefined;
+    if (groupId === null) {
+      const [row] = await tx<{ id: number }[]>`
+        INSERT INTO technician_groups (name, sort_order, active, note, created_by) VALUES (${g.name}, ${g.sortOrder}, ${g.active}, ${g.note}, ${ctx.actor.id}) RETURNING id`;
+      groupId = row!.id;
+    } else {
+      [before] = await tx<{ name: string; leaderId: number | null; active: boolean }[]>`
+        SELECT name, leader_id, active FROM technician_groups WHERE id = ${groupId} AND store_id = ${currentStoreId()} FOR NO KEY UPDATE`;
+      if (!before) throw notFound('组别不存在，请刷新');
+    }
+    // 这次要动的技师：名单里的，加上原来在这个组的（id 升序加锁）
+    const rows = await tx<{ id: number; techNo: string; name: string; active: boolean; groupId: number | null }[]>`
+      SELECT id, tech_no, name, active, group_id FROM technicians
+      WHERE store_id = ${currentStoreId()} AND (group_id = ${groupId} ${memberIds.length ? tx`OR id IN ${tx(memberIds)}` : tx``})
+      ORDER BY id FOR NO KEY UPDATE`;
+    const members = rows.filter((r) => memberIds.includes(r.id));
+    if (members.length !== memberIds.length || members.some((m) => !m.active)) throw unprocessable('GROUP_MEMBER_INVALID', '名单里有技师不存在或已停用，请刷新后重新选');
+    const leaving = rows.filter((r) => r.groupId === groupId && !memberIds.includes(r.id)).map((r) => r.id);
+    if (leaving.length) await tx`UPDATE technicians SET group_id = NULL, updated_at = now() WHERE id IN ${tx(leaving)}`;
+    const joining = members.filter((m) => m.groupId !== groupId);
+    if (joining.length) {
+      const ids = joining.map((m) => m.id);
+      await tx`UPDATE technician_groups SET leader_id = NULL, updated_at = now() WHERE leader_id IN ${tx(ids)} AND id <> ${groupId}`;
+      await tx`UPDATE technicians SET group_id = ${groupId}, updated_at = now() WHERE id IN ${tx(ids)}`;
+    }
+    await tx`
+      UPDATE technician_groups SET name = ${g.name}, leader_id = ${leaderId}, sort_order = ${g.sortOrder}, active = ${g.active}, note = ${g.note}, updated_at = now()
+      WHERE id = ${groupId}`;
+    const leader = members.find((m) => m.id === leaderId);
+    await auditOp(tx, ctx, {
+      action: 'technician_group',
+      targetType: 'technician_group',
+      targetId: groupId,
+      detail: {
+        name: g.name,
+        before: before ?? null,
+        after: { ...g, leaderId, memberIds },
+        summary: `${id === null ? '新建' : '修改'}技师组别「${g.name}」：${g.active ? `${memberIds.length} 人${leader ? `，组长 ${leader.techNo} 号 ${leader.name}` : '，没有组长'}` : '已停用'}`,
+      },
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'technician_groups_name_uq')) throw conflict('GROUP_NAME_TAKEN', `已经有叫「${g.name}」的组别（停用的也算），请换一个名字`);
-    throw error;
-  }
+  }).catch(takenAs('technician_groups_name_uq', () => conflict('GROUP_NAME_TAKEN', `已经有叫「${g.name}」的组别（停用的也算），请换一个名字`)));
 }
 
 // ───────────────────────── 班次 ─────────────────────────
@@ -240,40 +234,32 @@ const ShiftInput = z
 
 async function saveShift(deps: Deps, id: number | null, raw: unknown, ctx: OpContext): Promise<void> {
   const s = parse(ShiftInput, raw);
-  try {
-    await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      await lockTechAdmin(tx);
-      let shiftId = id;
-      let before: (TechShift & { oaShiftId: number | null }) | undefined;
-      if (shiftId === null) {
-        const [row] = await tx<{ id: number }[]>`
-          INSERT INTO technician_shifts (name, start_minute, end_minute, sort_order, active, created_by)
-          VALUES (${s.name}, ${s.startMinute}, ${s.endMinute}, ${s.sortOrder}, ${s.active}, ${ctx.actor.id}) RETURNING id`;
-        shiftId = row!.id;
-      } else {
-        [before] = await tx<(TechShift & { oaShiftId: number | null })[]>`
-          SELECT id, name, start_minute, end_minute, sort_order, active, oa_shift_id FROM technician_shifts WHERE id = ${shiftId} AND store_id = ${currentStoreId()} FOR NO KEY UPDATE`;
-        if (!before) throw notFound('班次不存在，请刷新');
-        await tx`
-          UPDATE technician_shifts SET name = ${s.name}, start_minute = ${s.startMinute}, end_minute = ${s.endMinute}, sort_order = ${s.sortOrder}, active = ${s.active},
-                 updated_at = now()
-          WHERE id = ${shiftId}`;
-      }
-      await mirrorTechShiftToOa(tx, { id: shiftId, name: s.name, startMinute: s.startMinute, endMinute: s.endMinute, active: s.active, oaShiftId: before?.oaShiftId ?? null }, ctx.actor.id);
-      await writeAudit(tx, {
-        staffId: ctx.actor.id,
-        action: 'technician_shift',
-        targetType: 'technician_shift',
-        targetId: shiftId,
-        detail: { name: s.name, before: before ?? null, after: s, summary: `${id === null ? '新建' : '修改'}技师班次「${s.name}」${shiftTimeText(s)}${s.active ? '' : '（已停用）'}` },
-        ip: ctx.ip,
-      });
+  await withTx(deps.sql, async (tx) => {
+    await lockTechAdmin(tx);
+    let shiftId = id;
+    let before: (TechShift & { oaShiftId: number | null }) | undefined;
+    if (shiftId === null) {
+      const [row] = await tx<{ id: number }[]>`
+        INSERT INTO technician_shifts (name, start_minute, end_minute, sort_order, active, created_by)
+        VALUES (${s.name}, ${s.startMinute}, ${s.endMinute}, ${s.sortOrder}, ${s.active}, ${ctx.actor.id}) RETURNING id`;
+      shiftId = row!.id;
+    } else {
+      [before] = await tx<(TechShift & { oaShiftId: number | null })[]>`
+        SELECT id, name, start_minute, end_minute, sort_order, active, oa_shift_id FROM technician_shifts WHERE id = ${shiftId} AND store_id = ${currentStoreId()} FOR NO KEY UPDATE`;
+      if (!before) throw notFound('班次不存在，请刷新');
+      await tx`
+        UPDATE technician_shifts SET name = ${s.name}, start_minute = ${s.startMinute}, end_minute = ${s.endMinute}, sort_order = ${s.sortOrder}, active = ${s.active},
+               updated_at = now()
+        WHERE id = ${shiftId}`;
+    }
+    await mirrorTechShiftToOa(tx, { id: shiftId, name: s.name, startMinute: s.startMinute, endMinute: s.endMinute, active: s.active, oaShiftId: before?.oaShiftId ?? null }, ctx.actor.id);
+    await auditOp(tx, ctx, {
+      action: 'technician_shift',
+      targetType: 'technician_shift',
+      targetId: shiftId,
+      detail: { name: s.name, before: before ?? null, after: s, summary: `${id === null ? '新建' : '修改'}技师班次「${s.name}」${shiftTimeText(s)}${s.active ? '' : '（已停用）'}` },
     });
-  } catch (error) {
-    if (isUniqueViolation(error, 'technician_shifts_name_uq')) throw conflict('SHIFT_NAME_TAKEN', `已经有叫「${s.name}」的班次（停用的也算），请换一个名字`);
-    throw error;
-  }
+  }).catch(takenAs('technician_shifts_name_uq', () => conflict('SHIFT_NAME_TAKEN', `已经有叫「${s.name}」的班次（停用的也算），请换一个名字`)));
 }
 
 // ───────────────────────── 排班表、临时调班 ─────────────────────────
@@ -383,8 +369,7 @@ async function writePlan(deps: Deps, cells: ScheduleCell[], ctx: OpContext, sour
   const keys = new Set(cells.map((c) => `${c.technicianId}|${c.date}`));
   if (keys.size !== cells.length) throw badRequest('同一位技师同一天提交了两次');
   let changed = 0;
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockTechAdmin(tx);
     const today = await todayOf(tx, deps);
     for (const c of cells) assertSchedulable(c.date, today);
@@ -407,8 +392,7 @@ async function writePlan(deps: Deps, cells: ScheduleCell[], ctx: OpContext, sour
     if (changed === 0) return;
     if (oaMirrors.length) await mirrorTechScheduleToOa(tx, oaMirrors, ctx.actor.id);
     const range = dates[0] === dates.at(-1) ? dates[0] : `${dates[0]} 至 ${dates.at(-1)}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'technician_schedule',
       targetType: 'technician_schedule',
       detail: {
@@ -419,7 +403,6 @@ async function writePlan(deps: Deps, cells: ScheduleCell[], ctx: OpContext, sour
         ...source,
         summary: source ? `按轮班「${source.rotaName}」排班：${range}，${unique(cells.map((c) => c.technicianId)).length} 位技师，改了 ${changed} 格` : `技师排班：${range}，改了 ${changed} 格`,
       },
-      ip: ctx.ip,
     });
   });
   return changed;
@@ -430,8 +413,7 @@ async function adjustSchedule(deps: Deps, raw: unknown, ctx: OpContext): Promise
   const a = parse(AdjustInput, raw);
   const swapWithId = a.swapWithId ?? null;
   if (swapWithId === a.technicianId) throw badRequest('不能和自己对调');
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     await lockTechAdmin(tx);
     assertSchedulable(a.date, await todayOf(tx, deps));
     const ids = swapWithId === null ? [a.technicianId] : [a.technicianId, swapWithId];
@@ -463,13 +445,11 @@ async function adjustSchedule(deps: Deps, raw: unknown, ctx: OpContext): Promise
       summary = `临时调班 ${a.date}：${who(a.technicianId)}改成${next.rest ? '排休' : next.shiftId === null ? '没排' : `「${shifts.get(next.shiftId)}」`}（${a.reason}）`;
     }
     if (oaMirrors.length) await mirrorTechScheduleToOa(tx, oaMirrors, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'technician_schedule',
       targetType: 'technician_schedule',
       targetId: a.technicianId,
       detail: { kind: swapWithId === null ? 'adjust' : 'swap', date: a.date, swapWithId, reason: a.reason, summary },
-      ip: ctx.ip,
     });
   });
 }
@@ -528,8 +508,7 @@ async function applyLeave(deps: Deps, raw: unknown, ctx: OpContext): Promise<Tec
   };
   let id: number;
   try {
-    id = await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    id = await withTx(deps.sql, async (tx) => {
       const t = await lockTechnician(tx, a.technicianId);
       if (!t) throw notFound('技师不存在，请刷新后重新选');
       const dup = await existing(tx);
@@ -561,7 +540,7 @@ async function applyLeave(deps: Deps, raw: unknown, ctx: OpContext): Promise<Tec
 }
 
 const auditLeave = (tx: Tx, ctx: OpContext, leaveId: number, action: string, summary: string, extra: Record<string, unknown> = {}) =>
-  writeAudit(tx, { staffId: ctx.actor.id, action: 'technician_leave', targetType: 'technician_leave', targetId: leaveId, detail: { action, ...extra, summary }, ip: ctx.ip });
+  auditOp(tx, ctx, { action: 'technician_leave', targetType: 'technician_leave', targetId: leaveId, detail: { action, ...extra, summary } });
 
 interface LockedLeave {
   id: number;
@@ -588,8 +567,7 @@ async function changeLeave(
     WHERE l.id = ${id} AND l.store_id = ${currentStoreId()}`;
   if (!peek) throw notFound('休假单不存在');
   const peekStaffId = peek.staffId === null ? null : Number(peek.staffId);
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     if (peekStaffId !== null) await lockStaffAttendance(tx, [peekStaffId]);
     await lockQueue(tx);
@@ -677,13 +655,11 @@ export function registerTechnicianAdminRoutes(app: FastifyInstance, deps: Deps) 
     const { id } = parse(idParam, req.params);
     const [t] = await sql<{ techNo: string; name: string; phone: string }[]>`SELECT tech_no, name, phone FROM technicians WHERE id = ${id} AND store_id = ${currentStoreId()}`;
     if (!t) throw notFound('技师不存在');
-    await writeAudit(sql, {
-      staffId: req.actor.id,
+    await auditOp(sql, req, {
       action: 'technician_phone_viewed',
       targetType: 'technician',
       targetId: String(id),
       detail: { summary: `看 ${t.techNo} 号 ${t.name}的手机号` },
-      ip: req.ip,
     });
     return { phone: t.phone };
   });
@@ -693,25 +669,17 @@ export function registerTechnicianAdminRoutes(app: FastifyInstance, deps: Deps) 
     return view(req);
   });
 
-  app.post('/api/technician-admin/groups', manage, async (req) => {
-    await saveGroup(deps, null, req.body, ctxOf(req));
-    return view(req);
-  });
-  app.put('/api/technician-admin/groups/:id', manage, async (req) => {
-    await saveGroup(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    return view(req);
-  });
+  const then = writeThen(deps, view);
+  app.post('/api/technician-admin/groups', manage, then.create(saveGroup));
+  app.put('/api/technician-admin/groups/:id', manage, then.byId(saveGroup));
 
-  app.post('/api/technician-admin/shifts', manage, async (req) => {
-    await saveShift(deps, null, req.body, ctxOf(req));
+  // 改了班次，对客按摩屏上「马上要上班」的名单跟着变
+  const thenShifts = writeThen(deps, (req) => {
     wakeGuestMassageCatalogWatchers();
     return view(req);
   });
-  app.put('/api/technician-admin/shifts/:id', manage, async (req) => {
-    await saveShift(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
-    wakeGuestMassageCatalogWatchers();
-    return view(req);
-  });
+  app.post('/api/technician-admin/shifts', manage, thenShifts.create(saveShift));
+  app.put('/api/technician-admin/shifts/:id', manage, thenShifts.byId(saveShift));
 
   const ScheduleQuery = z.object({ from: dateInput('开始日期'), days: z.coerce.number().int().min(1).max(SCHEDULE_MAX_DAYS, `一次最多看 ${SCHEDULE_MAX_DAYS} 天`).default(7) });
   app.get('/api/technician-admin/schedule', read, async (req) => {

@@ -17,7 +17,8 @@ import type { TechnicianReport } from '@shared/technicians';
 import { readSheet } from '../src/server/lib/sheet-read';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, seqTag, payInCash, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let spa = 0;
@@ -28,7 +29,6 @@ let hrLeadCookie = '';
 let staffAId = 0;
 const tech: Record<string, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error: { code: string } }).error.code;
 const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body;
 
 const hire = async (username: string, position: string, empNo?: string) => {
@@ -46,15 +46,7 @@ const hire = async (username: string, position: string, empNo?: string) => {
   return { id, cookie };
 };
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: [{ tagCode: `D${String(tagNo).padStart(3, '0')}`, zone: 'female' }],
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('D', ++tagNo), { zone: 'female' })).id;
 
 const dispatch = (body: Record<string, unknown>) => api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', { clientKey: randomUUID(), quantity: 1, ...body });
 
@@ -62,18 +54,7 @@ const sessionOf = async (visitId: number) => ((await board()).sessions as { id: 
 
 const served = (sessionId: number, minutes: number) => ctx.sql`UPDATE technician_sessions SET started_at = now() - make_interval(mins => ${minutes}) WHERE id = ${sessionId}`;
 
-const pay = async (visitId: number, confirmUnstarted?: string[]) => {
-  const preview = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
-    clientKey: randomUUID(),
-    visitIds: [visitId],
-    expectedTotal: preview.totalAmount,
-    payments: [{ method: 'cash', amount: preview.totalAmount }],
-    ...(confirmUnstarted ? { confirmUnstarted } : {}),
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as { id: number; checkoutNo: string };
-};
+const pay = (visitId: number, confirmUnstarted?: string[]) => payInCash(ctx, [visitId], confirmUnstarted ? { confirmUnstarted } : {});
 
 const addTech = async (no: string, extra: Record<string, unknown> = {}) => {
   const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', ...extra });
@@ -97,15 +78,13 @@ beforeAll(async () => {
   ctx = await setup();
   await pinBusinessDayAwayFromNow(ctx);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'D', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
-  const itemRes = await api(ctx.app, ctx.owner, 'POST', '/api/items', {
+  spa = await addItem(ctx, {
     technicianRequired: true,
     name: '经络舒缓SPA',
     category: 'SPA身体',
     durationMinutes: 60,
     price: 39800,
   });
-  expect(itemRes.status, JSON.stringify(itemRes.body)).toBe(200);
-  spa = itemRes.body.items.find((i: { name: string }) => i.name === '经络舒缓SPA').id;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect(
     (

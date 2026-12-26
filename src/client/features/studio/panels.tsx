@@ -41,7 +41,7 @@ import {
   type StudioPropDef,
   type StudioSurfaceDef,
 } from '@shared/studio';
-import { Button } from '../../components/ui';
+import { Button, Options } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { CanvasImageFocus, FocusField } from './focusField';
 import { ImagePlacement, PagePlacement, type ImageOps } from './imagePanels';
@@ -626,11 +626,7 @@ export function ThemePanel({ doc, surface, onChange }: { doc: StudioDoc; surface
                 onChange={(e) => onChange((d) => ({ ...d, theme: { ...d.theme, fonts: { ...d.theme.fonts, [k]: e.target.value } } }))}
                 data-testid={`studio-font-${k}`}
               >
-                {surface.fonts[k].map((f) => (
-                  <option key={f.key} value={f.key}>
-                    {f.label}
-                  </option>
-                ))}
+                <Options of={surface.fonts[k]} value={(f) => f.key} label={(f) => f.label} />
               </select>
             </Row>
           ))}
@@ -667,11 +663,7 @@ function BlockPropField({ def, value, onChange, surface, doc }: { def: StudioPro
     case 'select':
       return (
         <select className={inputCls} value={String(value ?? def.default)} onChange={(e) => onChange(e.target.value)}>
-          {def.options?.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
+          <Options of={def.options} value={(o) => o.value} label={(o) => o.label} />
         </select>
       );
   }
@@ -801,21 +793,13 @@ function ActionEditor({ value, surface, onChange }: { value: StudioAction | unde
           data-testid="studio-action-kind"
         >
           <option value="">什么都不做（只是样子）</option>
-          {surface.actions.map((a) => (
-            <option key={a.key} value={a.key}>
-              {a.label}
-            </option>
-          ))}
+          <Options of={surface.actions} value={(a) => a.key} label={(a) => a.label} />
         </select>
       </Row>
       {value && def?.args && (
         <Row label="打开">
           <select className={inputCls} value={value.arg} onChange={(e) => onChange({ ...value, arg: e.target.value })} data-testid="studio-action-arg">
-            {def.args.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
+            <Options of={def.args} value={(o) => o.value} label={(o) => o.label} />
           </select>
         </Row>
       )}
@@ -864,11 +848,7 @@ function TextStyleRows({ n, set, surface, doc }: { n: TextLike; set: (patch: Par
         </Row>
         <Row label="粗细" narrow>
           <select className={inputCls} value={n.weight} onChange={(e) => set({ weight: Number(e.target.value) as 400 }, 'weight')}>
-            {[300, 400, 500, 600, 700, 900].map((w) => (
-              <option key={w} value={w}>
-                {w}
-              </option>
-            ))}
+            <Options of={[300, 400, 500, 600, 700, 900]} />
           </select>
         </Row>
         <Row label="行高" narrow>
@@ -1046,6 +1026,12 @@ export function PropsPanel({
       return next;
     }, `${n.id}.${key}`);
   const ratio = n.h > 0 ? n.w / n.h : 1;
+  const opacityRow = (
+    <Row label="不透明">
+      <input type="range" className="min-w-0 flex-1 accent-[var(--color-pine)]" min={0} max={1} step={0.05} value={n.opacity} onChange={(e) => set({ opacity: Number(e.target.value) }, 'opacity')} />
+      <span className="w-9 shrink-0 text-right text-[12px] tabular-nums text-ink-3">{Math.round(n.opacity * 100)}%</span>
+    </Row>
+  );
   return (
     <div className="space-y-4" data-testid="studio-props">
       <div>
@@ -1103,18 +1089,7 @@ export function PropsPanel({
           ) : (
             <SizingRows node={n} onChange={(patch) => set(patch, 'sizing')} />
           )}
-          <Row label="不透明">
-            <input
-              type="range"
-              className="min-w-0 flex-1 accent-[var(--color-pine)]"
-              min={0}
-              max={1}
-              step={0.05}
-              value={n.opacity}
-              onChange={(e) => set({ opacity: Number(e.target.value) }, 'opacity')}
-            />
-            <span className="w-9 shrink-0 text-right text-[12px] tabular-nums text-ink-3">{Math.round(n.opacity * 100)}%</span>
-          </Row>
+          {opacityRow}
         </div>
       ) : (
         <div className="space-y-1.5">
@@ -1139,18 +1114,7 @@ export function PropsPanel({
               <NumberInput value={n.rotate} min={-360} max={360} onChange={(v) => set({ rotate: v }, 'rotate')} />
             </Row>
           )}
-          <Row label="不透明">
-            <input
-              type="range"
-              className="min-w-0 flex-1 accent-[var(--color-pine)]"
-              min={0}
-              max={1}
-              step={0.05}
-              value={n.opacity}
-              onChange={(e) => set({ opacity: Number(e.target.value) }, 'opacity')}
-            />
-            <span className="w-9 shrink-0 text-right text-[12px] tabular-nums text-ink-3">{Math.round(n.opacity * 100)}%</span>
-          </Row>
+          {opacityRow}
         </div>
       )}
 
@@ -1218,11 +1182,7 @@ export function PropsPanel({
           <PanelTitle>显示哪一项数据</PanelTitle>
           <Row label="数据">
             <select className={inputCls} value={n.field} onChange={(e) => set({ field: e.target.value }, 'field')} data-testid="studio-field-key">
-              {surface.fields.map((x) => (
-                <option key={x.key} value={x.key}>
-                  {x.label}（例：{x.sample.zh}）
-                </option>
-              ))}
+              <Options of={surface.fields} value={(x) => x.key} label={(x) => `${x.label}（例：${x.sample.zh}）`} />
             </select>
           </Row>
           <div className="grid grid-cols-2 gap-1.5">

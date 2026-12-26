@@ -8,8 +8,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CircleCheck } from 'lucide-react';
 import type { DeviceImportResult, DevicePreview } from '@shared/space-import';
 import type { TableFeePreview } from '@shared/table-price-sheet';
-import { ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
+import { errorMessage, UncertainError } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import type { LoadedTable } from '../../lib/import-file';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
@@ -85,8 +85,7 @@ export function DeviceListPreview({ file, preview, fees, onDone }: { file: Loade
   const [skipInvalid, setSkipInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const written = () => true;
-  const missing = missingZones(preview.zones, picks, written);
+  const missing = missingZones(preview.zones, picks);
   const hasIssues = preview.issues.length > 0;
   const s = preview.summary;
   const label = '台位与价格';
@@ -110,7 +109,7 @@ export function DeviceListPreview({ file, preview, fees, onDone }: { file: Loade
         key: clientKey,
         type: 'space_import',
         url: '/api/admin/spaces/devices/imports',
-        body: { ...fileBody(file), skipInvalid: hasIssues && skipInvalid, zones: zoneChoicesOf(preview.zones, picks, written), clientKey, storeId: session.store.id },
+        body: { ...fileBody(file), skipInvalid: hasIssues && skipInvalid, zones: zoneChoicesOf(preview.zones, picks), clientKey, storeId: session.store.id },
         summary: `${label} · ${file.fileName} · ${s.total} 台${feeChanges ? `、改收费 ${feeChanges} 种` : ''}`,
         staffName: session.staff.displayName,
       });
@@ -139,8 +138,7 @@ export function DeviceListPreview({ file, preview, fees, onDone }: { file: Loade
       if (e instanceof UncertainError) {
         toast({ tone: 'info', title: '导入结果待确认', body: '已记在本机：请在页面上方查回、按原内容重新提交或作废，不要改了文件再导入。' });
         onDone();
-      } else if (e instanceof ErpPendingStoreError) setError(e.message);
-      else setError(e instanceof ApiError ? e.message : errorMessage(e));
+      } else setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -178,7 +176,7 @@ export function DeviceListPreview({ file, preview, fees, onDone }: { file: Loade
             </ConfirmCheck>
           </div>
         )}
-        <SpaceImportZones groups={preview.zones} picks={picks} onChange={setPicks} written={written} disabled={busy} unit="台" />
+        <SpaceImportZones groups={preview.zones} picks={picks} onChange={setPicks} disabled={busy} />
         <Button variant="primary" disabled={!!whyNot} loading={busy} icon={<CircleCheck className="size-4" />} onClick={() => void apply()} data-testid="space-import-devices-apply">
           导入 {s.created + s.updated} 台（新建 {s.created}、更新 {s.updated}）{feeChanges > 0 && `，改收费 ${feeChanges} 种`}
         </Button>

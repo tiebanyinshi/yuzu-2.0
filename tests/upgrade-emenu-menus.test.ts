@@ -4,20 +4,12 @@
 //   · 没有分类的库（新装）不建菜单。
 // 拦的是：升级后分类没挂上菜单（平板一道菜都看不到），或旧的「全部不能重名」索引还在、几份菜单建不了同名分类。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '897_emenu_menus.sql';
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 describe('迁移 897 · 现有分类挂到「现在的菜单」', () => {
   it('有分类的库：建一份全勾的「现在的菜单」，分类全挂上；同一份菜单里不重名，几份之间可以', async () => {

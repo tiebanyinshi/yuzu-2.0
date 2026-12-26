@@ -222,10 +222,6 @@ async function loadRows(db: Db, timeZone: string, where: Fragment): Promise<Atte
     // AT5：上班卡都打在下班打卡时段里（与 attendance-link.ts 的 inCardState 同一口径：最早一张也不早于 outFrom）
     inCardInOutWindow:
       firstInMinute !== null && Number(firstInMinute) >= punchWindows(r.businessDate, { ...r, inAdvanceMinutes, lateGraceMinutes, inAfterMinutes, outBeforeMinutes, outDelayMinutes }).outFrom,
-    id: Number(r.id),
-    staffId: Number(r.staffId),
-    shiftId: Number(r.shiftId),
-    coverApprovalId: r.coverApprovalId === null ? null : Number(r.coverApprovalId),
     inAt: inDate && inTime ? { date: inDate, time: inTime } : null,
     outAt: outDate && outTime ? { date: outDate, time: outTime } : null,
     settledAt: new Date(settledAt).toISOString(),

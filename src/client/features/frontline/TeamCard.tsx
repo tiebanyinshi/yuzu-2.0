@@ -3,7 +3,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Users } from 'lucide-react';
-import { discountRateText, GROUP_PAY_MODE_LABELS, packageListCents, quotaText, teamPayText, type TeamSplit, type VisitTeamCard } from '@shared/group-reception';
+import { discountRateText, GROUP_PAY_MODE_LABELS, packageListCents, quotaText, selfNetOf, teamPayText, type TeamSplit, type VisitTeamCard } from '@shared/group-reception';
 import { formatYuan } from '@shared/money';
 import { Money } from '../../components/Money';
 import { api } from '../../lib/api';
@@ -132,7 +132,13 @@ export function TeamSelfDue({ visitId, stamp }: { visitId: number; stamp: string
             </span>
           )}
         </span>
-        <Money cents={s.selfAmount} className="text-[22px] leading-none font-bold text-ink" />
+        {/* CX104：大字写折后的，省了多少另起一行（写进括号里窄屏会撑出去） */}
+        <Money cents={selfNetOf(s)} className="text-[22px] leading-none font-bold text-ink" />
+        {s.memberDiscount && (
+          <span className="mt-1 block text-[12.5px] text-ink-3" data-testid="team-self-member">
+            已减会员折扣 <Money cents={s.memberDiscount.amount} />
+          </span>
+        )}
       </span>
     </div>
   );

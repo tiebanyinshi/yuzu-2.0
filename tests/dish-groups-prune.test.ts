@@ -14,12 +14,11 @@ import type { DishesBoard } from '../src/shared/dishes';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { loadDiningOutlets } from '../src/server/modules/dining-v8139';
-import { api, patchDiningRules, setup, type TestContext } from './helpers';
+import { api, patchDiningRules, setup, type TestContext, errCode as code } from './helpers';
 
 let ctx: TestContext;
 const station: Record<string, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const board = async () => (await api<DishesBoard>(ctx.app, ctx.owner, 'GET', '/api/dining/dishes')).body;
 const dishOf = async (name: string) => (await board()).dishes.find((d) => d.name === name)!;
 const groupsOf = async (outlet: 'restaurant' | 'water') => (await loadDiningOutlets(ctx.sql)).find((o) => o.key === outlet)!.groups;

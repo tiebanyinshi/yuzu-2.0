@@ -32,7 +32,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { Dialog } from '../../components/Overlay';
 import { HeldMark, useHeldTexts } from '../../components/RecordHold';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Input, Notice, Options, Segmented, Select, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { OtaOrdersPanel } from '../ota/OtaPanels';
 import { BookingActionDialog, bookingBoardKey, SlotPicker, useSlots, type BookingAction } from './BookingActionDialog';
@@ -481,20 +481,12 @@ function CreateBookingDialog({
           <div className="grid grid-cols-2 gap-2">
             <Field label="房间" htmlFor="booking-space">
               <Select id="booking-space" value={spaceId ?? ''} onChange={(e) => pick(setSpaceId)(Number(e.target.value) || null)} data-testid="booking-space">
-                {board.spaces.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} {s.name}（{s.businessType}）
-                  </option>
-                ))}
+                <Options of={board.spaces} label={(s) => `${s.code} ${s.name}（${s.businessType}）`} />
               </Select>
             </Field>
             <Field label="时长" htmlFor="booking-duration">
               <Select id="booking-duration" value={duration} onChange={(e) => pick(setDuration)(Number(e.target.value))}>
-                {board.rules.spaceDurations.map((m) => (
-                  <option key={m} value={m}>
-                    {m / 60} 小时
-                  </option>
-                ))}
+                <Options of={board.rules.spaceDurations} label={(m) => `${m / 60} 小时`} />
               </Select>
             </Field>
           </div>
@@ -502,11 +494,7 @@ function CreateBookingDialog({
         {kind === 'room' && (
           <Field label="房型" htmlFor="booking-room-type">
             <Select id="booking-room-type" value={roomTypeId ?? ''} onChange={(e) => pick(setRoomTypeId)(Number(e.target.value) || null)}>
-              {board.roomTypes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}（{r.rooms} 间）
-                </option>
-              ))}
+              <Options of={board.roomTypes} label={(r) => `${r.name}（${r.rooms} 间）`} />
             </Select>
           </Field>
         )}

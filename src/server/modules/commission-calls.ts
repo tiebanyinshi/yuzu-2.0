@@ -7,11 +7,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CheckoutCommissionLine, CommissionCallHistory, CommissionCallList, CommissionCallRow } from '@shared/clockroom';
 import { can } from '@shared/permissions';
-import { isUniqueViolation, readSnapshot, type Db } from '../db';
+import { readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { badRequest, conflict, notFound } from '../lib/errors';
+import { replayOnClash } from '../lib/op-keys';
 import { cents, parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { settledTechnicianLines, withCommission } from './commission';
@@ -143,7 +144,7 @@ export function registerCommissionCallRoutes(app: FastifyInstance, deps: Deps) {
     const write = sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`commission_call:${lineId}`}, 0))`;
       const again = await replay(tx);
-      if (again) return again.id;
+      if (again) return again;
       const [last] = await tx<{ id: number }[]>`SELECT id FROM commission_call_reviews WHERE bill_line_id = ${lineId} ORDER BY id DESC LIMIT 1`;
       const lastId = last ? Number(last.id) : null;
       if (lastId !== input.previousId) throw conflict('COMMISSION_CALL_STALE', '这条扩钟提成刚被别人确认过，请刷新后再看');
@@ -165,14 +166,9 @@ export function registerCommissionCallRoutes(app: FastifyInstance, deps: Deps) {
         },
         ip: req.ip,
       });
-      return Number(row!.id);
+      return { id: Number(row!.id) };
     });
     // 同一个编号同时提给两条明细（两把不同的锁）：唯一索引拦下后一笔，再按内容核对一次（不一样的 409）
-    const id = await write.catch(async (e: unknown) => {
-      const prior = isUniqueViolation(e, 'commission_call_reviews_client_key_uq') ? await replay(sql) : null;
-      if (prior) return prior.id;
-      throw e;
-    });
-    return { id };
+    return replayOnClash(write, ['commission_call_reviews_client_key_uq'], () => replay(sql));
   });
 }

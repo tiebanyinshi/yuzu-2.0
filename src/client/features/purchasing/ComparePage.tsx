@@ -5,8 +5,7 @@
 import { PurchasingTabs } from './PurchasingTabs';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, Navigate } from 'react-router';
-import { ArrowLeft } from 'lucide-react';
+import { Navigate } from 'react-router';
 import { COMPARE_DEFAULT_DAYS, type SupplierCompare, type SupplierCompareRow } from '@shared/purchasing';
 import { shiftDate } from '@shared/labels';
 import { formatQty } from '@shared/quantity';
@@ -18,6 +17,7 @@ import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
 import { Card, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { ValueOptions, BackTitle } from '../inventory/formParts';
 
 function Change({ pct }: { pct: number | null }) {
   if (pct === null) return <span className="text-ink-4">—</span>;
@@ -44,14 +44,7 @@ export function ComparePage() {
     <>
       <PageHeader
         dateMode="calendar"
-        title={
-          <span className="flex items-center gap-2.5">
-            <Link to="/purchasing" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回采购">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            供应商比价
-          </span>
-        }
+        title={<BackTitle to="/purchasing" back="返回采购" title="供应商比价" />}
         subtitle="同一物料不同供应商的价格波动、品质（退货、质量问题）与耗用；单价按物料现在的采购单位折算"
       />
       <PurchasingTabs active="compare" />
@@ -64,11 +57,7 @@ export function ComparePage() {
         </label>
         <Select fullWidth={false} value={category} onChange={(e) => setCategory(e.target.value)} className="h-9 min-w-[140px] text-[13px]" aria-label="品类" data-testid="compare-category">
           <option value="">全部品类</option>
-          {data.data?.categories.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
+          <ValueOptions values={data.data?.categories} />
         </Select>
         {data.data && (
           <span className="text-[12.5px] text-ink-3">

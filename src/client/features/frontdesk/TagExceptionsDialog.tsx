@@ -2,15 +2,15 @@
 // 然后是手动锁定、维修中、暂停使用。↑↓ 选一行、回车 = 找回 / 解锁（值班经理、店总、店主）；「登记未交回」打开锁牌对话框。
 // 用得少，按需加载。
 
-import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { LockOpen, Plus } from 'lucide-react';
 import { TAG_EXCEPTION_LABELS, type TagException, type TagExceptionKind } from '@shared/frontdesk';
-import { api, errorMessage } from '../../lib/api';
+import { api } from '../../lib/api';
+import { useKeyedSubmit } from '../../lib/useSubmit';
 import { useListKeys } from '../../lib/keymap';
 import { useCan } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
-import { Dialog } from '../../components/Overlay';
+import { Dialog, DialogActions } from '../../components/Overlay';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { ZoneChip } from './parts';
 
@@ -29,22 +29,15 @@ export function TagExceptionsDialog({ open, onClose, onRegister, onDone }: { ope
   const qc = useQueryClient();
   const q = useQuery({ queryKey: tagExceptionsKey, queryFn: () => api.get<{ tags: TagException[] }>('/api/frontdesk/tag-exceptions'), enabled: open });
   const list = q.data?.tags ?? [];
-  const [busy, setBusy] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, submit } = useKeyedSubmit<number>();
   const unlockable = (t: TagException) => t.kind !== 'paused' && t.kind !== 'repair' && can('frontdesk.tags');
   const recover = async (t: TagException) => {
     if (!unlockable(t) || busy !== null) return;
-    setBusy(t.tagId);
-    setError(null);
-    try {
+    await submit(t.tagId, async () => {
       await api.post(`/api/frontdesk/tags/${t.tagId}/unlock`, {});
       await qc.invalidateQueries({ queryKey: tagExceptionsKey });
       onDone(t.kind === 'locked' ? `手牌 ${t.code} 已解锁` : `手牌 ${t.code} 已找回，可以再发`);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
+    });
   };
   const keys = useListKeys(list.length, (i) => void recover(list[i]!));
   const counts = { lost: list.filter((t) => t.kind === 'lost').length, unreturned: list.filter((t) => t.kind === 'unreturned').length };
@@ -56,14 +49,9 @@ export function TagExceptionsDialog({ open, onClose, onRegister, onDone }: { ope
       title="异常手牌"
       description={`挂失 ${counts.lost} 张 · 未交回 ${counts.unreturned} 张；↑↓ 选、回车找回（解锁）。交班时请一并交接`}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            关闭
-          </Button>
-          <Button variant="primary" icon={<Plus className="size-4" />} onClick={onRegister} data-testid="tag-exceptions-register">
-            登记未交回 / 挂失
-          </Button>
-        </>
+        <DialogActions onCancel={onClose} cancelText="关闭" icon={<Plus className="size-4" />} onClick={onRegister} data-testid="tag-exceptions-register">
+          登记未交回 / 挂失
+        </DialogActions>
       }
     >
       <div tabIndex={0} onKeyDown={keys.onKeyDown} className="outline-none" data-autofocus data-testid="tag-exceptions">

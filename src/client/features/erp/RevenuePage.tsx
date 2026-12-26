@@ -12,7 +12,7 @@ import { formatDateTime } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { Money } from '../../components/Money';
 import { Badge, Card, Notice, SectionTitle, Skeleton } from '../../components/ui';
-import { HBars, Kpi, PeriodPicker, presetRange, yuan, type Period } from '../dashboard/charts';
+import { DepartmentBars, HBars, Kpi, type Period, PeriodPicker, presetRange, yuan } from '../dashboard/charts';
 
 /** 数据看板「营业数据」页签的内容（8.0.18 起；原来是 ERP 的一页） */
 export function RevenuePage() {
@@ -115,17 +115,7 @@ export function RevenuePage() {
                 </Card>
                 <Card className="p-4">
                   <SectionTitle>部门构成（结账那一刻的明细）</SectionTitle>
-                  <HBars
-                    testId="erp-revenue-departments"
-                    format={yuan}
-                    empty="这段时间没有结账"
-                    rows={d.departments.map((x) => ({
-                      key: x.category,
-                      label: x.category,
-                      value: x.amount,
-                      note: `${x.quantity} 项${x.discount ? ` · 优惠 ${yuan(x.discount)}` : ''}${x.refund ? ` · 退款 ${yuan(x.refund)}` : ''}`,
-                    }))}
-                  />
+                  <DepartmentBars testId="erp-revenue-departments" empty="这段时间没有结账" rows={d.departments} />
                 </Card>
               </div>
             </>

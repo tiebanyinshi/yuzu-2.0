@@ -119,6 +119,9 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'consume.create': 'entry',
   'consume.customAmount': 'entry',
   'member.refund': 'entry',
+  // 退储值审批（店主 2026-12-24）：财务的账务录入；批准只有总裁
+  'memberRefund.review': 'entry',
+  'memberRefund.approve': 'approve',
   'member.card': 'entry',
   'countcard.sell': 'entry',
   'platform.redeem': 'entry',
@@ -130,6 +133,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   // 查看库存与物资单据：入库、采购、领料要先看得到库存（ERP 的库存、采购页都要它），算业务录入
   'inventory.read': 'entry',
   'inventory.operate': 'entry',
+  'inventory.receiptPrice': 'entry',
   'purchase.manage': 'entry',
   'supplierReturn.create': 'entry',
   'supplierReturn.answer': 'entry',
@@ -224,6 +228,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'report.executive': 'cross',
   'report.commission': 'cross',
   'inventory.cost': 'cross',
+  'deptCost.read': 'cross',
   'deptStock.audit': 'cross',
   'audit.read': 'cross',
   'location.view': 'cross',
@@ -295,6 +300,8 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'dish.import': 'base',
   'technician.manage': 'base',
   'inventory.master': 'base',
+  'inventory.category': 'base',
+  'inventory.department': 'base',
   'purchase.rules': 'base',
   'budget.manage': 'base',
   'device.manage': 'base',
@@ -643,10 +650,12 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'report.commission',
     'report.technicians',
     'inventory.cost',
+    'deptCost.read',
     'deptStock.audit',
     'expense.manage',
     'petty.manage',
     'payable.manage',
+    'memberRefund.review',
     'invoice.manage',
     'invoice.issue',
     'ar.manage',
@@ -669,14 +678,27 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'expense.manage',
     'petty.manage',
     'payable.manage',
+    'memberRefund.review',
     'invoice.manage',
     'invoice.issue',
     'ar.manage',
   ],
   // 库管（店主 2026-12-16「库管这个角色仍然属于财务部……只需要上面我说的这些权限，额外普通财务员工的权限不必配有」）：
   // 总仓的库存（看、收货、领料、退回、盘点录入）、发起退供应商、需求单核库、布草、资产、所有部门的小仓（查看、盘点、登记耗用）；
-  // 不看成本金额（店主 2026-12-13 库管不看价格），不冲销、不导出、不采购、不付款，没有财务部员工的账务
-  'finance.keeper': [...BASE_OWN, 'inventory.read', 'inventory.operate', 'supplierReturn.create', 'request.stock', 'linen.read', 'linen.manage', 'asset.read', 'asset.manage', 'deptStock.audit'],
+  // 看、核对入库价格（店主 2026-12-25「库管要管入库价格呀」，改掉 2026-12-13 不看价格里收货这一半），看不到成本与应付；不冲销、不导出、不采购、不付款，没有财务部员工的账务
+  'finance.keeper': [
+    ...BASE_OWN,
+    'inventory.read',
+    'inventory.operate',
+    'inventory.receiptPrice',
+    'supplierReturn.create',
+    'request.stock',
+    'linen.read',
+    'linen.manage',
+    'asset.read',
+    'asset.manage',
+    'deptStock.audit',
+  ],
   // 库管分出去以后外联部只做采购（店主 2026-12-16，docs/POSITIONS_V8118.md 第 6 节，迁移 699）：
   // 总仓的收货、领料、盘点录入，发起退供应商，布草，资产，所有部门的小仓，冲销库存单据都归库管；
   // 「查看库存与物资单据」留着（ERP 的采购页要它）；「需求单核库」照店主 2026-12-12 ES39「核库是采购做的」留着，库管也有
@@ -688,7 +710,7 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'payable.read',
     'contract.read',
     'expense.read',
-    'inventory.cost',
+    // 「看成本」2026-12-25 收回（DA24）：采购价由「编制与提交采购单」看得到
     'purchase.manage',
     'supplierReturn.answer',
     'request.stock',
@@ -763,6 +785,8 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
         ...perms,
         ...(inDepartments(key, COSTCARD_DAILY_DEPARTMENTS) ? (['costcard.daily'] as const) : []),
         ...(inDepartments(key, DEPT_STOCK_DEPARTMENTS) ? (['deptStock.operate'] as const) : []),
+        // 提申购（店主 2026-12-25 DA18，迁移 1119）：有小仓的部门负责人与员工都有，只能给自己部门提；库管、保安部、客服部不加
+        ...(inDepartments(key, DEPT_STOCK_DEPARTMENTS) ? (['request.create'] as const) : []),
       ]),
     ],
   ]),
@@ -773,8 +797,8 @@ export const POSITION_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>,
  * 员工只有人人都有的几项与本部门小仓（店主 2026-12-16，迁移 699）；负责人另有审批、本部门员工的账号、排班考勤与带教签核（不含当日流水）
  */
 export const CUSTOM_DEFAULTS: Record<'lead' | 'staff', readonly Permission[]> = {
-  lead: [...BASE_OWN, 'deptStock.operate', 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach'],
-  staff: [...BASE_OWN, 'deptStock.operate'],
+  lead: [...BASE_OWN, 'deptStock.operate', 'request.create', 'approval.act', 'staff.dept', 'hr.attendanceDept', 'academy.coach'],
+  staff: [...BASE_OWN, 'deptStock.operate', 'request.create'],
 };
 
 const LEAD_NOTES: Partial<Record<LinedDepartment, Partial<Record<PermissionColumn, string>>>> = {
@@ -786,7 +810,7 @@ const LEAD_NOTES: Partial<Record<LinedDepartment, Partial<Record<PermissionColum
   wellness: { member: '保健项目权益', account: '本部门员工' },
   eng: { cross: '维修 / 资产范围', account: '本部门员工' },
   finance: { cross: '全店财务数据', approve: '财务审核' },
-  outreach: { cross: '供应商 / 采购范围', approve: '采购审核', account: '本部门员工' },
+  outreach: { approve: '采购审核', account: '本部门员工' },
   vip: { cross: '大客户 / 会员范围', member: '大客户权益', account: '本部门员工' },
 };
 const STAFF_NOTES: Partial<Record<LinedDepartment, Partial<Record<PermissionColumn, string>>>> = {
@@ -815,7 +839,8 @@ const LEAD_COLUMNS: Record<LinedDepartment, PermissionColumn[]> = {
   wellness: ['own', 'dept', 'entry', 'approve', 'member', 'account'],
   eng: ['own', 'dept', 'cross', 'entry', 'approve', 'account'],
   finance: ['own', 'dept', 'cross', 'entry', 'approve', 'member'],
-  outreach: ['own', 'dept', 'cross', 'entry', 'approve', 'account'],
+  // 外联部负责人的「跨部门数据」只有「看成本」一项，店主 2026-12-25 收回（DA24）：采购价照旧看得到
+  outreach: ['own', 'dept', 'entry', 'approve', 'account'],
   vip: ['own', 'dept', 'cross', 'entry', 'approve', 'member', 'account'],
   // 保安部负责人：只看巡场记录（算「本部门台账」）
   security: ['dept'],
@@ -967,8 +992,18 @@ export function positionsOfDepartment(dept: PositionDepartment): PositionKey[] {
   return [`${dept}.lead`, `${dept}.staff`, ...(EXTRA_POSITIONS[dept as LinedDepartment] ?? [])] as PositionKey[];
 }
 
-/** 总经办按列取默认权限时，排除专用账号权限和需单独授予的董事会看板权限。 */
-const GMO_EXCLUDE: readonly Permission[] = ['member.lookup', 'studio.edit', 'location.report', 'technician.roomTerminal', 'board.read', 'board.submit', 'board.review'];
+/** 总经办按列取默认权限时，排除专用账号权限、需单独授予的董事会看板权限，以及只给财务与店主的退储值审批（CZT7）。 */
+const GMO_EXCLUDE: readonly Permission[] = [
+  'member.lookup',
+  'studio.edit',
+  'location.report',
+  'technician.roomTerminal',
+  'board.read',
+  'board.submit',
+  'board.review',
+  'memberRefund.review',
+  'memberRefund.approve',
+];
 function gmoDefaults(all: readonly Permission[]): Permission[] {
   const cols = positionOf('gmo').columns;
   return all.filter((p) => cols.includes(PERMISSION_COLUMN[p]) && !GMO_EXCLUDE.includes(p));
@@ -978,11 +1013,16 @@ function gmoDefaults(all: readonly Permission[]): Permission[] {
  * 表 3 以外、店主另定的岗位默认权限：表 3 里「基础数据 / 价格配置」那一列没有岗位默认有，下面这几项是店主点名给的例外
  * （tests/positions.test.ts 只放过这里列的）。
  *   · 导入菜品表（dish.import）：店主 2026-12-13 LS2「出品部负责人及以上岗位有权限更改」（总裁本来全有）；
+ *   · 维护 SKU 与供应商（inventory.master）给外联部，维护物品分类（inventory.category）给财务部负责人：店主 2026-12-25 DA3
+ *     「财务维护分类表，采购建 SKU，库管只补条码和库位」（迁移 1099）；部门档案仍只有总裁、技术支持部；
  *   · 维护技师名册（technician.manage）：店主 2026-12-22 技师板块 0→1 断点 1 方案 A，默认纳入保健部负责人与总经办（迁移 1072）。
  */
 export const OWNER_GRANTS: Partial<Record<BuiltinPositionKey, readonly Permission[]>> = {
   'kitchen.lead': ['dish.import'],
   'wellness.lead': ['technician.manage'],
+  'finance.lead': ['inventory.category'],
+  'outreach.lead': ['inventory.master'],
+  'outreach.staff': ['inventory.master'],
   gmo: ['dish.import', 'technician.manage'],
 };
 

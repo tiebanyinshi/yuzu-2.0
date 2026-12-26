@@ -15,7 +15,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { shiftDate } from '../src/shared/labels';
-import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -32,7 +32,6 @@ let reqB: string; // 水吧申购
 const ids: Record<string, number> = {};
 let s1: { id: number };
 let mat: { id: number; name: string };
-const q = (n: number) => Math.round(n * 1000);
 
 const supplier = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/suppliers?all=1')).body.find((s: { code: string }) => s.code === code);
 const material = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/materials?all=1')).body.find((m: { code: string }) => m.code === code);
@@ -117,10 +116,7 @@ beforeAll(async () => {
   mgrB = await staff('mgr_b', '负责人乙', 'backoffice', ['approve']);
   shopBoss = await staff('shop_boss', '店总丙', 'store_manager', []);
   coster = await staff('fin_cost', '成本丁', 'backoffice', ['cost']);
-  const dept = async (name: string) => {
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name });
-    return ((await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === name)!.id;
-  };
+  const dept = (name: string) => addDepartment(ctx, name, boss);
   ids.rooms = await dept('客房部');
   ids.bar = await dept('水吧');
   reqA = await staff('req_rooms', '客房申购', 'backoffice', ['request'], ids.rooms);

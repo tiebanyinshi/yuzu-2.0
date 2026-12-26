@@ -11,19 +11,14 @@ import { kitchenTicketDoc } from '../src/server/modules/kitchen-print';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import { prebillLineView } from '../src/shared/print';
 import { api, mapItems, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
 const item: Record<string, number> = {};
 let stationId = 0;
 
-const checkin = async () => {
-  tagNo += 1;
-  const tagCode = `W${String(tagNo).padStart(3, '0')}`;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const checkin = async () => (await checkinTag(ctx, seqTag('W', ++tagNo))).id;
 const order = (visitId: number, lines: Record<string, unknown>[], expectedTotal: number) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines, expectedTotal });
 const lines = async (id: number) => (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body.lines.filter((l) => l.status === 'active');
@@ -39,8 +34,7 @@ beforeAll(async () => {
     ['双皮奶', 2800, 'water:糖水'],
     ['炒饭', 4800, 'restaurant:餐饮'],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category: '饮品', price });
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category: '饮品', price });
     await mapItems(ctx, [{ id: item[name]!, stationId, slot }]);
   }
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'W', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);

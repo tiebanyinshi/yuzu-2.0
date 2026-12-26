@@ -17,7 +17,7 @@ import { memberMergeChecks } from '../src/server/modules/member-admin';
 import { consume } from '../src/server/modules/wallet';
 import { rechargeOnline } from '../src/server/modules/wallet-online';
 import { consistencyChecks } from '../src/server/ops/consistency';
-import { api, balanceOf, consumeBody, createMember, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
+import { api, balanceOf, consumeBody, createMember, PASSWORD, rechargeBody, setup, type TestContext, waitForLockWaiters as lockWaiters } from './helpers';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -246,15 +246,7 @@ async function hold(statement: string) {
 }
 
 /** 等到有 n 个会话在等锁，证明请求确实卡在预期的位置 */
-async function waitForLockWaiters(n: number) {
-  for (let i = 0; i < 200; i++) {
-    const [row] = await ctx.sql<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-    if (row!.n >= n) return;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  throw new Error(`等待 ${n} 个锁等待者超时`);
-}
+const waitForLockWaiters = (n: number) => lockWaiters(ctx.sql, n);
 
 const groupCheckin = (memberId: number, codes: [string, string]) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {

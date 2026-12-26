@@ -3,7 +3,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { PackageCheck, Plus, Undo2, X } from 'lucide-react';
+import { PackageCheck, Plus, Undo2 } from 'lucide-react';
 import { DEPT_RETURN_MAX_LINES, DEPT_RETURN_NEXT_LABELS, DEPT_RETURN_STATUS_LABELS, type DeptReturn, type DeptReturnNextStep } from '@shared/dept-items';
 import { formatQty, parseQty } from '@shared/quantity';
 import { errorMessage } from '../../lib/api';
@@ -15,10 +15,13 @@ import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog, Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
-import { Badge, Button, Card, Field, IconButton, InfoItem, Input, Notice, Segmented, Skeleton, Spinner, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, InfoItem, Input, Notice, Segmented, Skeleton } from '../../components/ui';
 import { useDeptStock } from '../dept-stock/queries';
 import { useDeptReturn, useDeptReturns, useSupplierHints } from './queries';
-import { useErpSubmit } from './useErpSubmit';
+import { useDeptSubmit } from './useDeptSubmit';
+import { DialogActions, TextField, AreaField } from '../inventory/formParts';
+import { waiting } from '../inventory/listParts';
+import { SheetClose, waitingSheet } from '../inventory/sheetParts';
 
 const URL = '/api/erp/dept-returns';
 const STATUS_TONE = { submitted: 'yuzu', received: 'pine', rejected: 'clay', cancelled: 'neutral' } as const;
@@ -105,7 +108,7 @@ export function DeptReturnsView({ dept, canOperate, onOpen }: { dept: { id: numb
 /** 申请退库：从小仓结存里勾要退的、填数量；从领料单上点的（issue）先勾好那张单的东西 */
 export function ReturnForm({ open, onClose, deptId, issue }: { open: boolean; onClose: () => void; deptId: number; issue?: { id: number; docNo: string; materialIds: number[] } }) {
   const stock = useDeptStock(open ? deptId : null);
-  const { submit, busy, error, clearError } = useErpSubmit('dept_return');
+  const { submit, busy, error, clearError } = useDeptSubmit('dept_return');
   const pending = useErpPending(['dept_return']);
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState<Record<number, string>>({});
@@ -159,72 +162,62 @@ export function ReturnForm({ open, onClose, deptId, issue }: { open: boolean; on
       footer={
         <>
           {problem && <p className="min-w-0 basis-full self-center text-[12.5px] sm:flex-1 sm:basis-40 text-ink-2">{problem}</p>}
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void save()} data-testid="return-submit">
-            申请退库
-          </Button>
+          <DialogActions onCancel={onClose} busy={busy} disabled={!!problem} onConfirm={save} testId="return-submit" confirmLabel="申请退库" />
         </>
       }
     >
       <div className="space-y-3">
         {!issue && <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜名称、编码" aria-label="搜要退的东西" data-testid="return-search" />}
-        {stock.isPending ? (
-          <Skeleton className="h-40" />
-        ) : stock.error ? (
-          <Notice tone="error" title={errorMessage(stock.error)} />
-        ) : rows.length === 0 ? (
-          <p className="py-6 text-center text-[13px] text-ink-3">{all.length === 0 ? '本部门没有可以退的结存' : '没有找到，换个词试试'}</p>
-        ) : (
-          <ul className="scroll-thin max-h-[42dvh] divide-y divide-line/70 overflow-y-auto rounded-lg border border-line">
-            {rows.map((r) => {
-              const on = r.materialId in picked;
-              return (
-                <li key={r.materialId} className="flex min-h-12 items-center gap-3 px-3 py-2">
-                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
-                    <input
-                      type="checkbox"
-                      className="size-5 shrink-0 accent-pine"
-                      checked={on}
-                      onChange={() =>
-                        setPicked((p) => {
-                          const { [r.materialId]: _gone, ...rest } = p;
-                          return on ? rest : { ...p, [r.materialId]: formatQty(r.stockMilli).replaceAll(',', '') };
-                        })
-                      }
-                      data-testid={`return-pick-${r.code}`}
-                    />
-                    <span className="min-w-0">
-                      <span className="block truncate text-[13.5px] font-bold">{r.name}</span>
-                      <span className="num block truncate text-[12px] text-ink-3">
-                        现有 {formatQty(r.stockMilli)} {r.inventoryUnit} · {r.code}
-                        {r.specification && ` · ${r.specification}`}
-                      </span>
-                    </span>
-                  </label>
-                  {on && (
-                    <span className="flex shrink-0 items-center gap-1.5 text-[13px]">
-                      <Input
-                        value={picked[r.materialId]}
-                        inputMode="decimal"
-                        fullWidth={false}
-                        className="num h-10 w-20 text-right"
-                        aria-label={`${r.name}退多少`}
-                        onChange={(e) => setPicked((p) => ({ ...p, [r.materialId]: e.target.value }))}
-                        data-testid={`return-qty-${r.code}`}
+        {waiting(stock, 'h-40') ??
+          (rows.length === 0 ? (
+            <p className="py-6 text-center text-[13px] text-ink-3">{all.length === 0 ? '本部门没有可以退的结存' : '没有找到，换个词试试'}</p>
+          ) : (
+            <ul className="scroll-thin max-h-[42dvh] divide-y divide-line/70 overflow-y-auto rounded-lg border border-line">
+              {rows.map((r) => {
+                const on = r.materialId in picked;
+                return (
+                  <li key={r.materialId} className="flex min-h-12 items-center gap-3 px-3 py-2">
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                      <input
+                        type="checkbox"
+                        className="size-5 shrink-0 accent-pine"
+                        checked={on}
+                        onChange={() =>
+                          setPicked((p) => {
+                            const { [r.materialId]: _gone, ...rest } = p;
+                            return on ? rest : { ...p, [r.materialId]: formatQty(r.stockMilli).replaceAll(',', '') };
+                          })
+                        }
+                        data-testid={`return-pick-${r.code}`}
                       />
-                      {r.inventoryUnit}
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <Field label="退库原因" htmlFor="ret-reason">
-          <Input id="ret-reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder="例如：买多了、用不上、送错了" data-testid="return-reason" />
-        </Field>
+                      <span className="min-w-0">
+                        <span className="block truncate text-[13.5px] font-bold">{r.name}</span>
+                        <span className="num block truncate text-[12px] text-ink-3">
+                          现有 {formatQty(r.stockMilli)} {r.inventoryUnit} · {r.code}
+                          {r.specification && ` · ${r.specification}`}
+                        </span>
+                      </span>
+                    </label>
+                    {on && (
+                      <span className="flex shrink-0 items-center gap-1.5 text-[13px]">
+                        <Input
+                          value={picked[r.materialId]}
+                          inputMode="decimal"
+                          fullWidth={false}
+                          className="num h-10 w-20 text-right"
+                          aria-label={`${r.name}退多少`}
+                          onChange={(e) => setPicked((p) => ({ ...p, [r.materialId]: e.target.value }))}
+                          data-testid={`return-qty-${r.code}`}
+                        />
+                        {r.inventoryUnit}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ))}
+        <TextField label="退库原因" id="ret-reason" value={reason} onValue={setReason} maxLength={200} placeholder="例如：买多了、用不上、送错了" data-testid="return-reason" />
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>
@@ -241,19 +234,12 @@ export function ReturnSheet({ id, onClose }: { id: number | null; onClose: () =>
 
 function ReturnDetail({ id, onClose }: { id: number; onClose: () => void }) {
   const q = useDeptReturn(id);
-  if (q.error) return <Notice tone="error" title={errorMessage(q.error)} className="m-5" />;
-  if (!q.data)
-    return (
-      <div className="flex flex-1 items-center justify-center">
-        <Spinner />
-      </div>
-    );
-  return <ReturnBody r={q.data} onClose={onClose} />;
+  return waitingSheet(q) ?? <ReturnBody r={q.data!} onClose={onClose} />;
 }
 
 function ReturnBody({ r, onClose }: { r: DeptReturn; onClose: () => void }) {
   const can = useCan();
-  const { submit, busy, error } = useErpSubmit('dept_return');
+  const { submit, busy, error } = useDeptSubmit('dept_return');
   const [rejecting, setRejecting] = useState(false);
   const receive = useReceive(r);
   const act = (body: Record<string, unknown>, label: string, done: string) => submit({ url: `${URL}/${r.id}/act`, body, summary: `${label} ${r.returnNo}`, done });
@@ -269,9 +255,7 @@ function ReturnBody({ r, onClose }: { r: DeptReturn; onClose: () => void }) {
             </Badge>
           </div>
         </div>
-        <IconButton label="关闭" onClick={onClose} className="-mt-1 -mr-2">
-          <X className="size-[18px]" />
-        </IconButton>
+        <SheetClose onClose={onClose} className="-mt-1 -mr-2" />
       </header>
       <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
         <ErpPendingPanel types={['dept_return']} />
@@ -427,9 +411,7 @@ function ReceiveFields({ r, receive }: { r: DeptReturn; receive: ReturnType<type
           ]}
         />
       </Field>
-      <Field label={receive.short ? '差在哪里' : '说明（选填）'} htmlFor="ret-note">
-        <Textarea id="ret-note" rows={2} maxLength={200} value={receive.note} onChange={(e) => receive.setNote(e.target.value)} data-testid="return-note" />
-      </Field>
+      <AreaField label={receive.short ? '差在哪里' : '说明（选填）'} id="ret-note" rows={2} maxLength={200} value={receive.note} onValue={(v) => receive.setNote(v)} data-testid="return-note" />
     </section>
   );
 }

@@ -7,21 +7,13 @@
 // 全部是合成数据。
 
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSql, type Sql } from '../src/server/db';
+import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
 
 const FILE = '1041_dish_old_settings_drop.sql';
 const ROLLBACK = new URL('../docs/rollback/1041_dish_old_settings_drop.down.sql', import.meta.url);
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 const json = (v: unknown) => sql.json(v as never);
 const regclass = async (name: string) => (await sql<{ r: string | null }[]>`SELECT to_regclass(${name})::text AS r`)[0]!.r;

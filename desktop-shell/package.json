@@ -1,7 +1,7 @@
 {
   "name": "yuzu-store-desktop",
   "productName": "柚子门店",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "柚子门店 Windows 外壳（docs/STORE_APPS.md 第 4 节）",
   "author": "Yuzu",

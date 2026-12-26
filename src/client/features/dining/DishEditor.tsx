@@ -32,26 +32,24 @@ import {
   type DishBody,
   type DishMethodOption,
   type DishRow,
-  type DishSaveResult,
   type DishesBoard,
 } from '@shared/dishes';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { ApiError, errorMessage, UncertainError } from '../../lib/api';
-import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { cn, uuid } from '../../lib/utils';
+import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { QtyInput } from '../../components/QtyInput';
-import { Button, Field, Input, MoneyInput, Notice, Select } from '../../components/ui';
+import { Button, Field, Input, MoneyInput, Notice, Options, Select } from '../../components/ui';
 import { StatusChip } from './DishChips';
 import { DishPendingNotice } from './DishPendingNotice';
-import { pendingOf, sendDishOp, useDishPending } from './dishPendingStore';
+import { pendingOf, useDishPending } from './dishPendingStore';
 import { DishMealFields, DishStationWindowsField, stationDraftOf, stationWindowsFromDraft, type StationWindowDraft } from './DishTimeFields';
 import { DishPrintStationsField, printStationsFromDraft, type PrintStationDraft } from './DishPrintStationsField';
 import { DishLocationsField, useDishLocZones } from './DishLocationsField';
 import { DishFacts } from './DishFacts';
 import type { SalePeriod } from '@shared/menu-rules';
 import { useDiningOutlets } from './queries';
+import { useDishSave } from './useDishSave';
 
 /** 常用的做法，点一下加进去 */
 const QUICK_METHODS = ['不辣', '微辣', '中辣', '特辣', '免葱', '免蒜', '免香菜', '去冰', '少冰', '热', '少糖', '无糖'];
@@ -166,10 +164,8 @@ export function DishEditor({
   const [f, setF] = useState<Draft>(() => emptyDraft());
   const [method, setMethod] = useState('');
   const [groupName, setGroupName] = useState('');
-  const [busy, setBusy] = useState<'save' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, reset, saveDish } = useDishSave(onRejected);
   const [qtyHint, setQtyHint] = useState<string | null>(null);
-  const session = useSession();
   // 这道菜（新增：任何一笔新增）上一笔保存的结果待确认：处理好之前不能再保存
   const waiting = pendingOf(useDishPending(), dish ? 'update' : 'create', dish?.id ?? null);
   useResetOnOpen(
@@ -178,8 +174,7 @@ export function DishEditor({
       setF(dish ? draftOf(dish) : emptyDraft());
       setMethod('');
       setGroupName('');
-      setBusy(null);
-      setError(null);
+      reset();
       setQtyHint(null);
     },
     [dish?.id ?? 'new'],
@@ -293,28 +288,7 @@ export function DishEditor({
       extra = { prices: { [DISH_PRICE_TIER]: cents }, active: f.active };
     }
     if (waiting) return;
-    const key = uuid();
-    setBusy('save');
-    setError(null);
-    try {
-      const r = await sendDishOp<DishSaveResult>({
-        key,
-        type: dish ? 'update' : 'create',
-        itemId: dish?.id ?? null,
-        method: dish ? 'put' : 'post',
-        url: dish ? `/api/dining/dishes/${dish.id}` : '/api/dining/dishes',
-        body: { clientKey: key, ...body, ...extra },
-        summary: dish ? `编辑「${dish.name}」` : `新增「${name}」`,
-        staffName: session.staff.displayName,
-      });
-      onSaved(r.dish, !dish);
-    } catch (e) {
-      // 没收到结果：记录留在本机，弹窗里出现「结果待确认」那一条（查回、按原内容重新提交、确认作废）
-      if (!(e instanceof UncertainError)) setError(errorMessage(e));
-      if (e instanceof ApiError) onRejected();
-    } finally {
-      setBusy(null);
-    }
+    await saveDish(dish, body, extra, dish ? `编辑「${dish.name}」` : `新增「${name}」`, onSaved);
   };
 
   return (
@@ -327,14 +301,14 @@ export function DishEditor({
       footer={
         <>
           {dish && onDelete && (
-            <Button variant="danger" className="mr-auto min-h-11" icon={<Trash2 className="size-4" />} disabled={busy !== null} onClick={() => onDelete(dish)} data-testid="dish-delete">
+            <Button variant="danger" className="mr-auto min-h-11" icon={<Trash2 className="size-4" />} disabled={busy} onClick={() => onDelete(dish)} data-testid="dish-delete">
               删除
             </Button>
           )}
           <Button variant="ghost" className="min-h-11" onClick={onClose}>
             取消
           </Button>
-          <Button variant="primary" className="min-h-11 min-w-[112px]" loading={busy === 'save'} disabled={!!waiting} onClick={() => void save()} data-testid="dish-save">
+          <Button variant="primary" className="min-h-11 min-w-[112px]" loading={busy} disabled={!!waiting} onClick={() => void save()} data-testid="dish-save">
             {dish ? '保存' : '新增'}
           </Button>
         </>
@@ -484,11 +458,7 @@ export function DishEditor({
                   data-testid={`dish-method-group-${m.name}`}
                 >
                   <option value="">不分组</option>
-                  {f.groups.map((g) => (
-                    <option key={g.name} value={g.name}>
-                      {g.name}
-                    </option>
-                  ))}
+                  <Options of={f.groups} value={(g) => g.name} label={(g) => g.name} />
                 </Select>
                 <span className="w-28">
                   <MoneyInput

@@ -8,13 +8,14 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
-import { slotKey, type DiningMenu, type DiningZonesAdmin, type KitchenBoard } from '../src/shared/dining';
-import type { DishRow, DishesBoard } from '../src/shared/dishes';
+import type { DiningMenu, DiningZonesAdmin, KitchenBoard } from '../src/shared/dining';
+import type { DishRow } from '../src/shared/dishes';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devices';
 import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { dishKit } from './dish-kit';
 
 let ctx: TestContext;
 const item: Record<string, number> = {};
@@ -22,21 +23,7 @@ const station: Record<string, number> = {};
 
 const zones = async () => (await api<DiningZonesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining/zones')).body.zones;
 const zoneId = async (name: string) => (await zones()).find((z) => z.name === name)!.id;
-const dishOf = async (name: string) => (await api<DishesBoard>(ctx.app, ctx.owner, 'GET', '/api/dining/dishes')).body.dishes.find((d) => d.name === name)!;
-const updateDish = (d: DishRow, patch: Record<string, unknown>) =>
-  api(ctx.app, ctx.owner, 'PUT', `/api/dining/dishes/${d.id}`, {
-    clientKey: randomUUID(),
-    rev: d.rev,
-    name: d.name,
-    category: d.category,
-    slot: slotKey(d),
-    stationId: d.stationId,
-    imageId: d.imageId,
-    methods: d.methods,
-    addons: [],
-    combo: [],
-    ...patch,
-  });
+const { dishOf, updateDish } = dishKit(() => ctx);
 const menu = async () => {
   const r = await api<DiningMenu>(ctx.app, ctx.clerk, 'GET', '/api/dining/menu');
   expect(r.status, JSON.stringify(r.body)).toBe(200);

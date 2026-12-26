@@ -148,6 +148,35 @@ test('一键导入（MU1、MU25）', async ({ step }) => {
     expect(veg.pages.map((p) => p.layout)).toEqual(['trio_row']);
     expect((await work(m.id)).todos.filter((t) => t.kind === 'swap')).toEqual([]);
   });
+  await step('照「文字陈列」复制的自定义版式也算文字页：补了照片一样提示换版；新起的图文页排在它前面', async () => {
+    const m = await menuOf('自助午餐');
+    const card = async (name: string) => {
+      const r = await api<EmenuAdmin & { dishId: number }>(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/dishes/from-item', { itemId: item[name] });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return r.body.dishId;
+    };
+    const [pork, congee] = [await card('红烧肉'), await card('白粥')];
+    const added = await api(ctx.app, ctx.owner, 'POST', '/api/admin/emenu/categories', { menuId: m.id, name: '手排', sortOrder: 999 });
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+    const cat = async () => (await catsOf(m.id)).find((c) => c.name === '手排')!;
+    const laid = await cat();
+    const saved = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/categories/${laid.id}/pages`, {
+      version: laid.version,
+      pages: [{ layout: 'var_list_text_u1234abcd', dishIds: [pork, congee] }],
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const swaps = async () => (await work(m.id)).todos.filter((t) => t.kind === 'swap').map((t) => t.name);
+    expect(await swaps()).toEqual([]);
+    const img = (await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/images', { mime: 'image/png', data: PNG })).body.id as number;
+    await media('红烧肉', { imageId: img });
+    expect(await swaps()).toEqual(['红烧肉']);
+    expect((await op('自助午餐', 'swap', { itemId: item['红烧肉'] })).body).toMatchObject({ moved: 1 });
+    expect((await cat()).pages.map((p) => [p.layout, p.dishIds])).toEqual([
+      ['trio_row', [pork]],
+      ['var_list_text_u1234abcd', [null, congee]],
+    ]);
+    expect(await swaps()).toEqual([]);
+  });
   await step('版本旧了拒绝（别人刚改过这份菜单）', async () => {
     const m = await menuOf('自助午餐');
     const r = await api(ctx.app, ctx.owner, 'POST', `/api/admin/emenu/menus/${m.id}/fill`, { version: m.version - 1 });
@@ -304,6 +333,9 @@ describe('第二家店（#603 安全审查 P1：菜单按店分）', () => {
     const hq = await menus();
     const hqCat = (await catsOf(mine.id))[0]!;
     const hqCode = (await api<{ code: string }>(ctx.app, ctx.owner, 'POST', '/api/studio/emenu/preview-code', { doc: defaultStudioDoc('emenu') })).body.code;
+    const hqMpCode = (await api<{ code: string }>(ctx.app, ctx.owner, 'POST', '/api/studio/mp/preview-code', { doc: defaultStudioDoc('mp') })).body.code;
+    // 凭码取整份草稿：本店取得到（平板菜单、小程序都是）
+    for (const c of [hqCode, hqMpCode]) expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${c}`)).status).toBe(200);
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: store.body.id })).status).toBe(200);
     try {
       const there = await menus();
@@ -324,6 +356,9 @@ describe('第二家店（#603 安全审查 P1：菜单按店分）', () => {
       // 工作台预览（2026-12-17）：本店的预览码在别家店取不到菜单
       expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${hqCode}/menu`)).status).toBe(404);
       expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${hqCode}/menus`)).status).toBe(404);
+      // 整份草稿也一样（没发布的版面不给别家店看）：平板菜单、小程序的码都当不存在
+      expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${hqCode}`)).status).toBe(404);
+      expect((await api(ctx.app, ctx.owner, 'GET', `/api/studio/preview/${hqMpCode}`)).status).toBe(404);
       // 平板：这家店还没建菜单，照旧用本店那一份
       expect(there.tabletMenuId).toBe(hq.tabletMenuId);
       // 这家店建了自己的菜单（同名也行）以后，平板用自己的

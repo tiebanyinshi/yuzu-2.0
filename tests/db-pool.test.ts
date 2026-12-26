@@ -1,0 +1,109 @@
+// 连接池（src/server/db.ts，docs/CAPACITY.md 第 3.1 节）：查询在每条连接上排满 100 条时开事务，原来 BEGIN 落在没独占的连接上，
+// 那条连接留在没提交的事务里，后面不开事务的直接写入「成功」了却没提交，连接一断全丢。
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createSql, isPool, type Sql } from '../src/server/db';
+import { settingRow } from '../src/server/lib/store-settings';
+import { setup, TEST_DB, type TestContext } from './helpers';
+
+let ctx: TestContext;
+beforeAll(async () => {
+  ctx = await setup();
+  await ctx.sql`CREATE TABLE pool_probe (id int)`;
+});
+afterAll(async () => ctx.close());
+
+const many = <T>(n: number, fn: (i: number) => T) => Array.from({ length: n }, (_, i) => fn(i));
+async function withPool<T>(options: Parameters<typeof createSql>[1], fn: (sql: Sql) => Promise<T>): Promise<T> {
+  const sql = createSql(TEST_DB, options);
+  try {
+    return await fn(sql);
+  } finally {
+    await sql.end({ timeout: 1 });
+  }
+}
+
+describe('连接池', () => {
+  it('不管总共给几条连接，直接查询、事务、独占连接都有得用', async () => {
+    for (const max of [1, 2, 4, 5, 6, 7, 10]) {
+      await withPool({ max, poolWaitMs: 2000 }, async (sql) => {
+        const one = (db: Pick<Sql, 'unsafe'>) => db.unsafe('SELECT 1 AS one').then((r) => r[0]!.one);
+        const own = async () => {
+          const conn = await sql.reserve();
+          return one(conn).finally(() => conn.release());
+        };
+        expect(await one(sql), `max=${max}`).toBe(1);
+        expect(await Promise.all([one(sql), sql.begin((tx) => one(tx as unknown as Sql)), own()]), `max=${max}`).toEqual([1, 1, 1]);
+      });
+    }
+  });
+
+  it('每条连接都排满查询时开事务：事务照常成功，不开事务的写入真的写进去了', async () => {
+    const acked = await withPool({ max: 10 }, async (sql) => {
+      const read = (i: number) => sql`SELECT ${i}::int AS a`.execute();
+      // 语句先在每条连接上准备好：没准备过的要先问一次类型，排不满
+      for (let k = 0; k < 20; k++) await Promise.all(many(10, read));
+      const reads = many(1000, read);
+      await new Promise((r) => setImmediate(r));
+      const txs = many(10, () => sql.begin(async (tx) => tx`SELECT 1`));
+      await Promise.all([...reads, ...txs]);
+      await Promise.all(many(50, (i) => sql`INSERT INTO pool_probe VALUES (${i})`));
+      return 50;
+    });
+    const [row] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pool_probe`;
+    expect(row!.n).toBe(acked);
+  });
+
+  it('事务的连接都占着时排队等，先来先得；等太久回 DB_BUSY，占着的放开以后照常', async () => {
+    await withPool({ max: 2, poolWaitMs: 200 }, async (sql) => {
+      const release: (() => void)[] = [];
+      const holding = many(2, () => sql.begin(() => new Promise<void>((r) => release.push(r))));
+      await expect(sql.begin(async (tx) => tx`SELECT 1`)).rejects.toMatchObject({ status: 503, code: 'DB_BUSY' });
+      // 直接查询有自己的连接，不受影响
+      expect((await sql`SELECT 1 AS one`)[0]!.one).toBe(1);
+      const order: number[] = [];
+      const queued = many(3, (i) => sql.begin(async () => void order.push(i)));
+      release[0]!(); // 只放开一个：排队的一个接一个轮流用它
+      await Promise.all(queued);
+      expect(order).toEqual([0, 1, 2]);
+      release[1]!();
+      await Promise.all(holding);
+    });
+  });
+
+  it('独占连接上的 begin 用的是同一条连接；拿着独占连接不占事务的名额', async () => {
+    await withPool({ max: 2, poolWaitMs: 200 }, async (sql) => {
+      const conns = await Promise.all(many(2, () => sql.reserve()));
+      const pid = async (db: Sql) => (await db<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid;
+      const [conn] = conns;
+      const own = await pid(conn!);
+      expect(await conn!.begin(async (tx) => pid(tx as unknown as Sql))).toBe(own);
+      await expect(conn!.begin(async (tx) => tx`SELECT 1/0`)).rejects.toMatchObject({ code: '22012' });
+      expect(await pid(conn!)).toBe(own); // 出错回滚以后还能接着用
+      await sql.begin(async (tx) => tx`SELECT 1`);
+      for (const c of conns) c.release();
+      conns[0]!.release(); // 多放一次不多给名额
+      const again = await Promise.all(many(2, () => sql.reserve()));
+      await expect(sql.reserve()).rejects.toMatchObject({ code: 'DB_BUSY' });
+      for (const c of again) c.release();
+    });
+  });
+});
+
+describe('设置合批读取', () => {
+  it('同时读的拼成一次查；保存以后马上读到新的；事务里读的是自己改过的', async () => {
+    const { sql } = ctx;
+    await sql`INSERT INTO settings (key, value) VALUES ('probe_a', '1'::jsonb), ('probe_b', 'null'::jsonb)`;
+    expect(isPool(sql)).toBe(true);
+    const read = (key: string) => settingRow<number | null>(sql, key);
+    expect(await Promise.all([read('probe_a'), read('probe_b'), read('probe_none'), read('probe_a')])).toEqual([{ value: 1 }, { value: null }, undefined, { value: 1 }]);
+    const before = read('probe_a'); // 已经在读的那一批
+    await sql`UPDATE settings SET value = '2'::jsonb WHERE key = 'probe_a'`;
+    expect((await Promise.all([before, read('probe_a')]))[1]).toEqual({ value: 2 });
+    await sql.begin(async (tx) => {
+      await tx`UPDATE settings SET value = '3'::jsonb WHERE key = 'probe_a'`;
+      expect(await settingRow(tx, 'probe_a')).toEqual({ value: 3 });
+      expect(await read('probe_a')).toEqual({ value: 2 });
+    });
+    expect(await read('probe_a')).toEqual({ value: 3 });
+  });
+});

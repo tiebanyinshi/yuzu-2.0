@@ -10,8 +10,10 @@ import { invoiceTypeCertifies, taxRateText, type ExpenseRules, type InvoiceTypeD
 import { centsToInput, parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, Skeleton, Textarea } from '../../components/ui';
+import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, Skeleton } from '../../components/ui';
 import { ek, useExpenseRules } from './queries';
+import { useRun } from '../inventory/useRun';
+import { AreaField, CheckLine } from '../inventory/formParts';
 
 interface Draft {
   threshold: string;
@@ -58,8 +60,7 @@ export function ExpenseRulesCard() {
   const toast = useToast();
   const rules = useExpenseRules();
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { run, busy, error, setError } = useRun();
   useEffect(() => {
     if (rules.data && !draft) setDraft(toDraft(rules.data));
   }, [rules.data, draft]);
@@ -86,9 +87,7 @@ export function ExpenseRulesCard() {
     if (invoiceTaxToleranceCents === null || invoiceTaxToleranceCents < 0 || invoiceTaxToleranceCents > 100_000) return setError('税额容差要填 0 到 1000 元');
     const bad = invoiceTypes.find((t) => !t.taxRatesBp);
     if (bad) return setError(`「${bad.label || '新的发票类型'}」的税点格式不正确，例如 13%、9%、0`);
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       const next = await api.put<ExpenseRules>('/api/erp/expenses/rules', {
         approvalThresholdCents: threshold,
         overdueDays,
@@ -102,11 +101,7 @@ export function ExpenseRulesCard() {
       qc.setQueryData(ek.rules, next);
       setDraft(toDraft(next));
       toast({ tone: 'success', title: '费用报销规则已保存' });
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   const setType = (i: number, patch: Partial<Draft['invoiceTypes'][number]>) => setDraft((d) => d && { ...d, invoiceTypes: d.invoiceTypes.map((t, j) => (j === i ? { ...t, ...patch } : t)) });
 
@@ -139,9 +134,7 @@ export function ExpenseRulesCard() {
         <Field label="税额与按税率算的相差超过多少标「税额不符」" htmlFor="er-tolerance" hint="默认 1 元">
           <MoneyInput id="er-tolerance" value={draft.tolerance} onChange={(e) => setDraft({ ...draft, tolerance: e.target.value })} className="h-10" />
         </Field>
-        <Field label="用途（每行一个）" htmlFor="er-purposes" className="sm:col-span-2">
-          <Textarea id="er-purposes" rows={4} value={draft.purposes} onChange={(e) => setDraft({ ...draft, purposes: e.target.value })} />
-        </Field>
+        <AreaField label="用途（每行一个）" id="er-purposes" rows={4} value={draft.purposes} onValue={(v) => setDraft({ ...draft, purposes: v })} fieldClassName="sm:col-span-2" />
       </div>
       <div>
         <p className="text-[13px] font-semibold text-ink-2">发票类型与允许的税点</p>
@@ -151,10 +144,7 @@ export function ExpenseRulesCard() {
             <li key={t.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2 md:grid-cols-[180px_minmax(0,1fr)_auto_auto_auto]">
               <Input aria-label="发票类型名称" value={t.label} maxLength={20} onChange={(e) => setType(i, { label: e.target.value })} className="h-9" />
               <Input aria-label={`${t.label}的税点`} value={t.rates} onChange={(e) => setType(i, { rates: e.target.value })} placeholder="例如 13%、9%、0" className="h-9" />
-              <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-2">
-                <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={t.needsNumber} onChange={(e) => setType(i, { needsNumber: e.target.checked })} />
-                必须填发票号
-              </label>
+              <CheckLine checked={t.needsNumber} onChange={(on) => setType(i, { needsNumber: on })} className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-2" label="必须填发票号" />
               <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-2" title="进项发票台账：要认证的发票记待认证、算认证期限">
                 <input
                   type="checkbox"

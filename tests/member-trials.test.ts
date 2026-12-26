@@ -9,13 +9,14 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { Benefit, BenefitCatalog, MemberBenefits } from '../src/shared/benefits';
+import type { Benefit, MemberBenefits } from '../src/shared/benefits';
 import { shiftDate } from '../src/shared/labels';
-import { rechargeOutcome, type MemberGradeBadge, type MemberGradeInfo, type MembershipRules } from '../src/shared/membership';
+import type { MemberGradeBadge } from '../src/shared/membership';
 import { inviteeAgainFrom, trialEndsOn, type MemberTrials, type TrialOptions, type TrialRow } from '../src/shared/trials';
 import { membershipChecks, runMembershipDaily } from '../src/server/modules/membership';
 import { trialChecks, trialOptions } from '../src/server/modules/member-trials';
 import { api, setup, type TestContext } from './helpers';
+import { benefitKit } from './benefit-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -24,55 +25,12 @@ let guest: number;
 
 const yuan = (n: number) => Math.round(n * 100);
 
-const catalog = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/benefits')).body as BenefitCatalog;
-const byCode = async (code: string) => (await catalog()).items.find((b) => b.code === code)!;
-const edit = async (code: string, patch: Partial<Benefit>) => {
-  const b = await byCode(code);
-  const { id, version, name, category, startGrade, startTier, period, quantity, tierQuantities, templateId, events, festivalDates, discountTarget, weekdays, monthDays, content, conditions } = b;
-  const r = await api(ctx.app, ctx.owner, 'PUT', `/api/benefits/${id}`, {
-    expectedVersion: version,
-    name,
-    category,
-    startGrade,
-    startTier,
-    period,
-    quantity,
-    tierQuantities,
-    templateId,
-    events,
-    festivalDates,
-    discountTarget,
-    weekdays,
-    monthDays,
-    content,
-    conditions,
-    ...patch,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as Benefit;
-};
+const { byCode, edit, rules, gradeOf, recharge } = benefitKit(() => ctx);
 const publish = async (code: string) => {
   const b = await byCode(code);
   const r = await api(ctx.app, ctx.owner, 'POST', `/api/benefits/${b.id}/status`, { expectedVersion: b.version, status: 'published' });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body as Benefit;
-};
-const rules = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/membership/rules')).body as MembershipRules;
-const gradeOf = async (memberId: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/grade`)).body as MemberGradeInfo;
-const recharge = async (memberId: number, paid: number) => {
-  const info = await gradeOf(memberId);
-  const bonus = rechargeOutcome(await rules(), info.state.grade, info.rollingRechargeCents, paid).bonusCents;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/recharges', {
-    idempotencyKey: randomUUID(),
-    memberId,
-    planId: null,
-    paidAmount: paid,
-    bonusAmount: bonus,
-    paymentMethod: 'wechat',
-    paymentConfirmed: true,
-    bonusMode: 'auto',
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
 };
 let phoneNo = 0;
 const phones = new Map<number, string>();

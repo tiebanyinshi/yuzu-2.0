@@ -14,15 +14,16 @@ import { loadRoleOverrides, staffSubject } from '../auth/role-permissions';
 import { guard } from '../auth/guard';
 import type { Db, Sql, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
-import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
+import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
-import { currentStoreId, forEachStore } from '../lib/store-context';
-import { eachIsolated } from '../lib/throttle';
-import { setTxTimeouts } from '../lib/tx';
+import { auditOp } from '../lib/op-audit';
+import { currentStoreId } from '../lib/store-context';
+import { countIsolated, sumStores } from '../lib/store-sweep';
+import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { notify } from './oa/index';
-import { loadRoomFacts, lockRoomStates, logRoomEvent } from './room-center-core';
+import { loadRoomFacts, lockRoomStates, logRoomEvent, type RoomRouteKit } from './room-center-core';
 import { runRoomOp } from './room-center-ops';
 import { systemAutoStaffId } from './system-staff';
 
@@ -146,13 +147,11 @@ export async function createReminder(deps: Deps, spaceId: number, raw: unknown, 
       INSERT INTO room_reminders (client_key, space_id, visit_id, tag_code, remind_at, content, created_by, created_at)
       VALUES (${key}, ${spaceId}, ${input.visitId}, ${guest.tagCode}, ${remindAt}, ${input.content}, ${ctx.actor.id}, ${at})
       RETURNING id`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_reminder',
       targetType: 'visit',
       targetId: input.visitId,
       detail: { op: 'create', reminderId: Number(row!.id), spaceId, tagCode: guest.tagCode, remindAt: remindAt.toISOString(), content: input.content },
-      ip: ctx.ip,
       businessDate: today,
     });
     return logRoomEvent(tx, {
@@ -180,13 +179,11 @@ export async function endReminder(deps: Deps, reminderId: number, status: 'done'
       throw conflict('REMIND_CLOSED', `这条提醒已经${REMINDER_STATUS_LABELS[r.status]}，请刷新`);
     }
     await tx`UPDATE room_reminders SET status = ${status}, ended_by = ${ctx.actor.id}, ended_at = ${at}, end_note = ${input.note} WHERE id = ${reminderId}`;
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'room_reminder',
       targetType: 'visit',
       targetId: Number(r.visitId),
       detail: { op: status, reminderId, tagCode: r.tagCode, content: r.content, note: input.note },
-      ip: ctx.ip,
       businessDate: today,
     });
     return logRoomEvent(tx, { spaceId, kind: 'remind_end', detail: { reminderId, tag: r.tagCode, content: r.content, status, note: input.note }, staffId: ctx.actor.id, at });
@@ -213,12 +210,10 @@ async function sweepStore(deps: Pick<Deps, 'sql' | 'config'>, now: Date): Promis
   const due = await db<{ id: number }[]>`
     SELECT id FROM room_reminders WHERE store_id = ${currentStoreId()} AND status = 'scheduled' AND remind_at <= ${now} ORDER BY remind_at, id LIMIT 200`;
   if (!due.length) return 0;
-  let n = 0;
-  await eachIsolated(
+  return countIsolated(
     due,
-    async (d) => {
-      const sent = await db.begin(async (tx) => {
-        await setTxTimeouts(tx);
+    (d) =>
+      withTx(db, async (tx) => {
         const [r] = await tx<{ id: number; spaceId: number; room: string; visitId: number; tagCode: string; content: string; remindAt: Date; status: string; open: boolean }[]>`
           SELECT r.id, r.space_id, coalesce(sp.bed_no, sp.code) AS room, r.visit_id, r.tag_code, r.content, r.remind_at, r.status, (v.status = 'open') AS open
           FROM room_reminders r JOIN spaces sp ON sp.id = r.space_id JOIN visits v ON v.id = r.visit_id WHERE r.id = ${d.id} FOR UPDATE OF r`;
@@ -249,30 +244,18 @@ async function sweepStore(deps: Pick<Deps, 'sql' | 'config'>, now: Date): Promis
           },
         );
         return true;
-      });
-      if (sent) n += 1;
-    },
+      }),
     (d) => `提醒 ${d.id}`,
   );
-  return n;
 }
 
 /** 每分钟的任务：各店到点的提醒 */
-export async function sweepRoomReminders(deps: Pick<Deps, 'sql' | 'config'>, now = new Date()): Promise<number> {
-  let n = 0;
-  await forEachStore(deps.sql as Sql, async () => {
-    n += await sweepStore(deps, now);
-  });
-  return n;
-}
+export const sweepRoomReminders = (deps: Pick<Deps, 'sql' | 'config'>, now = new Date()) => sumStores(deps.sql, () => sweepStore(deps, now));
 
 /** 路由（房态中心 registerRoomCenterRoutes 里调）：设、处理、取消都是钟房的调度（space_dispatch，查回、作废要「钟房派钟」） */
-export function registerReminderRoutes(app: FastifyInstance, deps: Deps, h: { board: (req: { actor: Actor }) => Promise<unknown>; space: (req: { params: unknown }) => Promise<number> }) {
+export function registerReminderRoutes(app: FastifyInstance, deps: Deps, { board, onRoom }: RoomRouteKit) {
   const dispatch = guard('technician.dispatch');
-  app.post('/api/room-center/rooms/:id/reminders', { preHandler: dispatch }, async (req) => {
-    await createReminder(deps, await h.space(req), req.body, ctxOf(req));
-    return h.board(req);
-  });
+  app.post('/api/room-center/rooms/:id/reminders', { preHandler: dispatch }, onRoom(createReminder));
   const ReminderParams = z.object({ id: idParam.shape.id, rid: idParam.shape.id });
   for (const [action, status] of [
     ['done', 'done'],
@@ -284,7 +267,7 @@ export function registerReminderRoutes(app: FastifyInstance, deps: Deps, h: { bo
       const [r] = await deps.sql`SELECT 1 FROM room_reminders WHERE id = ${rid} AND space_id = ${id} AND store_id = ${currentStoreId()}`;
       if (!r) throw notFound('这条提醒不在这间房，请刷新');
       await endReminder(deps, rid, status, req.body, ctxOf(req));
-      return h.board(req);
+      return board(req);
     });
   }
 }

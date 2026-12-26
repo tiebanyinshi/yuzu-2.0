@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Ellipsis, Maximize2, Minus, Plus } from 'lucide-react';
 import { deviceLabel, deviceStage, EMENU_DEVICES, emenuDevice, type EmenuDevice } from '@shared/studio';
 import { cn } from '../../lib/utils';
-import { Select } from '../../components/ui';
+import { readLocal, writeLocal } from '../../lib/localValue';
+import { Options, Select } from '../../components/ui';
 
 export function ToolButton({ title, onClick, disabled, children, active, testId }: { title: string; onClick: () => void; disabled?: boolean; children: ReactNode; active?: boolean; testId?: string }) {
   return (
@@ -79,13 +80,7 @@ export function MoreMenu({ items }: { items: { key: string; label: string; hint:
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5] as const;
 /** 目标设备记在这台电脑上，下次打开还是这一台 */
 const DEVICE_KEY = 'yuzu.studio.emenu.device';
-const readDevice = (): EmenuDevice => {
-  try {
-    return emenuDevice(window.localStorage.getItem(DEVICE_KEY));
-  } catch {
-    return emenuDevice(null);
-  }
-};
+const readDevice = (): EmenuDevice => emenuDevice(readLocal(DEVICE_KEY));
 
 /** 平板菜单按哪台目标设备画（默认 11 寸 2388 × 1668、264 ppi）与这台设备上舞台怎么摆 */
 export function useTargetDevice() {
@@ -93,11 +88,8 @@ export function useTargetDevice() {
   const setDevice = (key: string) => {
     const d = emenuDevice(key);
     setDeviceRaw(d);
-    try {
-      window.localStorage.setItem(DEVICE_KEY, d.key);
-    } catch {
-      // 存不了（隐私模式）：这一次照样换
-    }
+    // 存不了（隐私模式）：这一次照样换
+    writeLocal(DEVICE_KEY, d.key);
   };
   const devStage = useMemo(() => deviceStage(device), [device]);
   return { device, setDevice, devStage };
@@ -135,11 +127,7 @@ export function ZoomControls({
           title={`目标设备：画布按这台平板的整块屏幕画（${deviceLabel(device)}）。设计稿仍是 1024 × 768 的坐标，两边是这台平板多出来的部分；缩放只改看的大小，不改位置与实际像素`}
           data-testid="studio-device"
         >
-          {EMENU_DEVICES.map((d) => (
-            <option key={d.key} value={d.key}>
-              {d.label} {d.px.w}×{d.px.h} · {d.ppi}ppi
-            </option>
-          ))}
+          <Options of={EMENU_DEVICES} value={(d) => d.key} label={(d) => `${d.label} ${d.px.w}×${d.px.h} · ${d.ppi}ppi`} />
         </Select>
       )}
       <ToolButton title="缩小" onClick={() => onZoom(ZOOMS.filter((z) => z < scale - 0.01).at(-1) ?? 0.5)}>

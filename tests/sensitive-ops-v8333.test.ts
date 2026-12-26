@@ -13,6 +13,7 @@ import type { SensitiveOpsReport } from '../src/shared/sensitive-ops';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import { runWecomDailySensitive } from '../src/server/modules/wecom';
 import { api, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let server: Server;
@@ -28,10 +29,7 @@ const pushes = () => ctx.sql<{ periodKey: string; status: string; attempts: numb
   SELECT period_key::text AS period_key, status, attempts, content FROM wecom_pushes WHERE kind = 'daily_sensitive' ORDER BY period_key`;
 
 const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `S${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  const id = r.body.visits[0].id as number;
+  const { id } = await checkinTag(ctx, seqTag('S', ++tagNo));
   const p = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: 10000 });
   expect(p.status, JSON.stringify(p.body)).toBe(200);
   return { id, lineId: p.body.lines[0]!.id };
@@ -53,8 +51,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'S', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '敏感果盘', category: '饮品', price: 10000 });
-  itemId = a.body.items.find((i: { name: string }) => i.name === '敏感果盘').id;
+  itemId = await addItem(ctx, { name: '敏感果盘', category: '饮品', price: 10000 });
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
 }, 60_000);
 afterAll(async () => {

@@ -4,9 +4,11 @@ import { Printer } from 'lucide-react';
 import { DEVICE_ERROR_LABELS, DEVICE_STATUS_LABELS, type DeviceErrorCode, type DeviceJob } from '@shared/devices';
 import { PRINT_DOC_LABELS, printerKindOf, type PrintDoc, type PrintPrinter, type PrintPrinterKind } from '@shared/print';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useKeyedSubmit } from '../../lib/useSubmit';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
+import { readLocal, writeLocal } from '../../lib/localValue';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -19,20 +21,11 @@ import { Badge, Button, Notice, Skeleton } from '../../components/ui';
 
 const PRINTER_KEYS: Record<PrintPrinterKind, string> = { printer: 'yuzu.netprint.printer', label_printer: 'yuzu.netprint.label' };
 const readPrinter = (kind: PrintPrinterKind): number | null => {
-  try {
-    const v = Number(localStorage.getItem(PRINTER_KEYS[kind]));
-    return Number.isInteger(v) && v > 0 ? v : null;
-  } catch {
-    return null;
-  }
+  const v = Number(readLocal(PRINTER_KEYS[kind]));
+  return Number.isInteger(v) && v > 0 ? v : null;
 };
-const rememberPrinter = (kind: PrintPrinterKind, id: number) => {
-  try {
-    localStorage.setItem(PRINTER_KEYS[kind], String(id));
-  } catch {
-    // 记不住只是下次要重新选，不影响打印
-  }
-};
+/** 记不住只是下次要重新选，不影响打印 */
+const rememberPrinter = (kind: PrintPrinterKind, id: number) => writeLocal(PRINTER_KEYS[kind], String(id));
 /** 能选的打印机（小票机或标签机），对话框与杯贴页共用一份 */
 export const printersQuery = (kind: PrintPrinterKind) => ({
   queryKey: ['print', 'printers', kind],
@@ -241,19 +234,14 @@ export function PrintQueueCard() {
   const toast = useToast();
   const qc = useQueryClient();
   const queue = useQuery({ queryKey: ['print', 'queue'], queryFn: () => api.get<DeviceJob[]>('/api/print/queue'), refetchInterval: 2_000, enabled: can('print.network') });
-  const [canceling, setCanceling] = useState<number | null>(null);
+  const { busy: canceling, submit } = useKeyedSubmit<number>((e) => toast({ tone: 'error', title: '没取消成功', body: errorMessage(e) }));
   if (!can('print.network') || !queue.data || queue.data.length === 0) return null;
   const cancel = async (j: DeviceJob) => {
-    setCanceling(j.id);
-    try {
+    await submit(j.id, async () => {
       await api.post(`/api/print/jobs/${j.id}/cancel`, {});
       toast({ tone: 'success', title: `已取消：${j.docLabel ?? `打印任务 #${j.id}`}` });
-    } catch (e) {
-      toast({ tone: 'error', title: '没取消成功', body: errorMessage(e) });
-    } finally {
-      setCanceling(null);
-      void qc.invalidateQueries({ queryKey: ['print'] });
-    }
+    });
+    void qc.invalidateQueries({ queryKey: ['print'] });
   };
   return (
     <div className="rounded-lg border border-line bg-card p-4" data-testid="print-queue">

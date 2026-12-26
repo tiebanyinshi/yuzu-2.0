@@ -7,6 +7,7 @@
  */
 
 import { normalizeTagCode } from './frontdesk';
+import type { VoidTrail } from './doc-trail';
 
 /** 已登记 / 已完成（做单）/ 已撤销 */
 export type TeamPreauthStatus = 'registered' | 'completed' | 'voided';
@@ -18,7 +19,7 @@ export const PREAUTH_REMIND_HOURS = 24;
 export const normalizePreauthRef = (ref: string) => normalizeTagCode(ref);
 export const PREAUTH_REF_PATTERN = /^[0-9A-Z]{4,32}$/;
 
-export interface TeamPreauth {
+export interface TeamPreauth extends VoidTrail {
   id: number;
   preauthNo: string;
   groupId: number;
@@ -38,9 +39,6 @@ export interface TeamPreauth {
   completedAmount: number | null;
   completedByName: string | null;
   completedAt: string | null;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
   /** 还登记着、离到期不到 PREAUTH_REMIND_HOURS（含已过期的）：收银台提醒做单或撤销 */
   dueSoon: boolean;
   /** 还登记着、已经过了有效期（银行可能已释放） */

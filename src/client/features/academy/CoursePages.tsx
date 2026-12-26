@@ -20,6 +20,7 @@ import {
 } from '@shared/academy';
 import { ACADEMY_QUESTION_KIND_LABELS, parseAcademyMarkup } from '@shared/academy-markup';
 import { api, errorMessage } from '../../lib/api';
+import { useSubmit } from '../../lib/useSubmit';
 import { useLivePoll } from '../../lib/livePoll';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
@@ -107,7 +108,7 @@ function RateCourse({ course }: { course: AcademyCourseDetail }) {
   const sendAcademyOp = useAcademyOp();
   const [rating, setRating] = useState(course.myFeedback?.rating ?? 0);
   const [comment, setComment] = useState(course.myFeedback?.comment ?? '');
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '评分没确认', body: errorMessage(e) }));
   const key = useRef(uuid());
   const pending = useOpPending(key.current);
   const toast = useToast();
@@ -131,19 +132,14 @@ function RateCourse({ course }: { course: AcademyCourseDetail }) {
         variant="primary"
         disabled={!rating}
         loading={busy}
-        onClick={async () => {
-          setBusy(true);
-          try {
+        onClick={() =>
+          submit(async () => {
             await sendAcademyOp({ key: key.current, method: 'POST', url: `/api/academy/courses/${course.id}/feedback`, body: { rating, comment }, summary: `给「${course.title}」评分` });
             key.current = uuid();
             toast({ tone: 'success', title: '谢谢你的评分' });
             await qc.invalidateQueries({ queryKey: academyKeys.course(course.id) });
-          } catch (e) {
-            toast({ tone: 'error', title: '评分没确认', body: errorMessage(e) });
-          } finally {
-            setBusy(false);
-          }
-        }}
+          })
+        }
       >
         {pending ? '按原内容重新提交' : course.myFeedback ? '改评分' : '交评分'}
       </Button>
@@ -165,7 +161,7 @@ function Tutor({ courseId }: { courseId: number }) {
     { intervalMs: answering ? 3000 : undefined },
   );
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '柚子没答上', body: errorMessage(e) }));
   const toast = useToast();
   const qc = useQueryClient();
   const keyRef = useRef<{ key: string; text: string } | null>(null);
@@ -175,23 +171,19 @@ function Tutor({ courseId }: { courseId: number }) {
     if (question.length < 2) return;
     // 同一个问题没收到结果原样重提用同一个编号（不再问一次模型）
     if (!keyRef.current || keyRef.current.text !== question) keyRef.current = { key: uuid(), text: question };
-    setBusy(true);
-    try {
+    const { key } = keyRef.current;
+    await submit(async () => {
       await sendAcademyOp<AcademyTutorAnswer>({
-        key: keyRef.current.key,
+        key,
         method: 'POST',
         url: `/api/academy/courses/${courseId}/tutor`,
-        body: { clientKey: keyRef.current.key, question },
+        body: { clientKey: key, question },
         summary: `问柚子「${question.slice(0, 20)}」`,
       });
       keyRef.current = null;
       setText('');
       await qc.invalidateQueries({ queryKey: academyKeys.tutor(courseId) });
-    } catch (e) {
-      toast({ tone: 'error', title: '柚子没答上', body: errorMessage(e) });
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Card className="p-4" data-testid="academy-tutor">
@@ -298,7 +290,7 @@ export function LessonPage({ id }: { id: number }) {
 function DoneButton({ view, label = '学完了' }: { view: AcademyLessonView; label?: string }) {
   const sendAcademyOp = useAcademyOp();
   const [key] = useState(() => uuid());
-  const [busy, setBusy] = useState(false);
+  const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: '没记上', body: errorMessage(e) }));
   const toast = useToast();
   const celebrate = useCompletionToast();
   const refresh = useAcademyRefresh();
@@ -310,17 +302,12 @@ function DoneButton({ view, label = '学完了' }: { view: AcademyLessonView; la
       className="w-full"
       loading={busy}
       data-testid="academy-lesson-done"
-      onClick={async () => {
-        setBusy(true);
-        try {
+      onClick={() =>
+        submit(async () => {
           celebrate(await sendAcademyOp<AcademyCompletion>({ key, method: 'POST', url: `/api/academy/lessons/${view.lesson.id}/complete`, body: {}, summary: `学完「${view.lesson.title}」` }));
           await refresh();
-        } catch (e) {
-          toast({ tone: 'error', title: '没记上', body: errorMessage(e) });
-        } finally {
-          setBusy(false);
-        }
-      }}
+        })
+      }
     >
       {label}
     </Button>

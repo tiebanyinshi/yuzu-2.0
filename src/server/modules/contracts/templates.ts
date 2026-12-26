@@ -6,12 +6,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ACCEPTANCE_ITEM_MAX_CHARS, ACCEPTANCE_ITEMS_MAX, type AcceptanceTemplate } from '@shared/contracts';
-import { isUniqueViolation, type Db } from '../../db';
+import type { Db } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
+import { onDuplicate } from '../../lib/duplicate';
 
 const Items = z
   .array(z.string().trim().min(1, '验收标准不能有空行').max(ACCEPTANCE_ITEM_MAX_CHARS, `每条验收标准最多 ${ACCEPTANCE_ITEM_MAX_CHARS} 个字`), '请填写验收标准')
@@ -35,29 +36,26 @@ export async function listTemplates(db: Db, includeInactive: boolean): Promise<A
 
 export async function createTemplate(db: Db, raw: unknown, actor: Actor, ip?: string): Promise<number> {
   const input = parse(TemplateInput, raw);
-  try {
-    const [row] = await db<{ id: number }[]>`
-      INSERT INTO acceptance_templates (name, items, created_by, updated_by)
-      VALUES (${input.name}, ${db.json(input.items)}, ${actor.id}, ${actor.id}) RETURNING id`;
-    await writeAudit(db, {
-      staffId: actor.id,
-      action: 'acceptance_template',
-      targetType: 'acceptance_template',
-      targetId: row!.id,
-      detail: { op: 'create', name: input.name, items: input.items.length },
-      ip,
-    });
-    return Number(row!.id);
-  } catch (error) {
-    if (isUniqueViolation(error, 'acceptance_templates_name_key')) throw conflict('NAME_EXISTS', `已经有叫「${input.name}」的模板`);
-    throw error;
-  }
+  const [row] = await db<{ id: number }[]>`
+    INSERT INTO acceptance_templates (name, items, created_by, updated_by)
+    VALUES (${input.name}, ${db.json(input.items)}, ${actor.id}, ${actor.id}) RETURNING id`.catch(
+    onDuplicate({ acceptance_templates_name_key: () => conflict('NAME_EXISTS', `已经有叫「${input.name}」的模板`) }),
+  );
+  await writeAudit(db, {
+    staffId: actor.id,
+    action: 'acceptance_template',
+    targetType: 'acceptance_template',
+    targetId: row!.id,
+    detail: { op: 'create', name: input.name, items: input.items.length },
+    ip,
+  });
+  return Number(row!.id);
 }
 
 export async function updateTemplate(db: Deps['sql'], id: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(UpdateInput, raw);
-  try {
-    await db.begin(async (tx) => {
+  await db
+    .begin(async (tx) => {
       const [cur] = await tx<{ version: number }[]>`SELECT version FROM acceptance_templates WHERE id = ${id} FOR UPDATE`;
       if (!cur) throw notFound('模板不存在');
       if (cur.version !== input.expectedVersion) throw conflict('VERSION_CONFLICT', '模板刚被别人改过，请刷新后再改');
@@ -73,11 +71,8 @@ export async function updateTemplate(db: Deps['sql'], id: number, raw: unknown, 
         detail: { op: 'update', name: input.name, items: input.items.length, active: input.active },
         ip,
       });
-    });
-  } catch (error) {
-    if (isUniqueViolation(error, 'acceptance_templates_name_key')) throw conflict('NAME_EXISTS', `已经有叫「${input.name}」的模板`);
-    throw error;
-  }
+    })
+    .catch(onDuplicate({ acceptance_templates_name_key: () => conflict('NAME_EXISTS', `已经有叫「${input.name}」的模板`) }));
 }
 
 export function registerTemplateRoutes(app: FastifyInstance, { sql }: Deps) {

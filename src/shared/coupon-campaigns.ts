@@ -38,6 +38,9 @@ export interface CampaignPreview {
     coupons: number;
     maxTotal: number | null;
     useRate: number | null;
+    /** 核销率是拿多少张算出来的：这个券一共发过几张、用掉几张。张数少的时候核销率跳得很厉害（发 3 张没人用就是 0%），页面连张数一起写 */
+    issuedCount: number;
+    usedCount: number;
     expectedCost: number | null;
     uncappedWhy?: string;
     /** 兑换、买一赠一没设「最多抵」：没有上限，按现在价目最贵的一份给个参考（不是上限） */

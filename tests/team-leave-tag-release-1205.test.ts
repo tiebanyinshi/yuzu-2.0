@@ -6,13 +6,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '@shared/checkout';
 import type { DiningGuest } from '@shared/dining';
 import { matchByDigits } from '@shared/emenu';
 import { matchTags, uniqueTagMatch, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import type { TagByCard } from '@shared/frontdesk-risk';
-import type { GroupBookingDetail, GroupPackage, TeamSplit } from '@shared/group-reception';
-import { api, setup, type TestContext } from './helpers';
+import type { GroupPackage } from '@shared/group-reception';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkinTag, checkoutPreview, arriveTeam, teamSplit } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -20,38 +20,15 @@ let fruit = 0;
 let scrub = 0;
 let packageId = 0;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
-const team = async (body: object, codes: string[]) => {
-  const b = await api<GroupBookingDetail>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', { clientKey: randomUUID(), businessDate: today, leaderName: '负责人', ...body });
-  expect(b.status, JSON.stringify(b.body)).toBe(200);
-  const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: codes.map((tagCode) => ({ tagCode, zone: 'male' })),
-    groupBookingId: b.body.id,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return Object.fromEntries(r.body.visits.map((v) => [v.tagCode, v.id])) as Record<string, number>;
-};
-const single = async (tagCode: string) => {
-  const r = await api<{ visits: { id: number }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0]!.id;
-};
+const team = async (body: object, codes: string[]) => (await arriveTeam(ctx, { businessDate: today, ...body }, codes)).visits;
+const single = async (tagCode: string) => (await checkinTag(ctx, tagCode)).id;
 const post = (visitId: number, itemId: number, expectedTotal: number) =>
   api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal });
-const split = async (visitId: number) => {
-  const r = await api<{ split: TeamSplit | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body.split;
-};
+const split = (visitId: number) => teamSplit(ctx, visitId);
 const leave = (visitId: number, key = randomUUID()) => api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/team-leave`, { clientKey: key });
 const prepay = (visitId: number, amount: number, kind = 'current_bill_prepay') =>
   api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/deposits`, { clientKey: randomUUID(), method: 'cash', reason: '预付当前消费', ref: '', amount, kind });
-const preview = async (ids: number[]) => {
-  const r = await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body;
-};
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 const settle = async (ids: number[]) => {
   const p = await preview(ids);
   const r = await api<{ id: number; totalAmount: number }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {

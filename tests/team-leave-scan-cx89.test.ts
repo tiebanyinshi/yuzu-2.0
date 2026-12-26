@@ -11,8 +11,9 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { CheckoutPreview } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
-import type { GroupBookingDetail, GroupPackage, TeamLeavePlan, TeamSplit } from '@shared/group-reception';
-import { api, setup, type TestContext } from './helpers';
+import type { GroupPackage, TeamLeavePlan } from '@shared/group-reception';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { arriveTeam, teamSplit, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -21,24 +22,12 @@ let scrub = 0;
 let seq = 0;
 const PRICE: Record<number, number> = {};
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
-const team = async (body: object, codes: string[]) => {
-  const b = await api<GroupBookingDetail>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', { clientKey: randomUUID(), businessDate: today, leaderName: '负责人', ...body });
-  expect(b.status, JSON.stringify(b.body)).toBe(200);
-  const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: codes.map((tagCode) => ({ tagCode, zone: 'male' })),
-    groupBookingId: b.body.id,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return Object.fromEntries(r.body.visits.map((v) => [v.tagCode, v.id])) as Record<string, number>;
-};
+const team = async (body: object, codes: string[]) => (await arriveTeam(ctx, { businessDate: today, ...body }, codes)).visits;
 let packageId = 0;
 const post = async (visitId: number, itemId: number) => {
-  const r = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: PRICE[itemId] });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId, quantity: 1 }], PRICE[itemId]!);
 };
-const split = async (visitId: number) => (await api<{ split: TeamSplit }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`)).body.split;
+const split = async (visitId: number) => (await teamSplit(ctx, visitId))!;
 const plan = async (ids: number[]) => (await api<{ plan: TeamLeavePlan }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/team-leave-plan?ids=${ids.join(',')}`)).body.plan;
 /** 团员结账离场：照收银台页面发的（一张不带 with） */
 const leave = (p: TeamLeavePlan, payments: unknown[], key = randomUUID()) => {
@@ -88,8 +77,7 @@ beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'S', from: 1, to: 99, width: 3, zone: 'male' })).status).toBe(200);
   const item = async (name: string, category: string, price: number) => {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    const id = r.body.items.find((i: { name: string }) => i.name === name).id as number;
+    const id = await addItem(ctx, { name, category, price });
     PRICE[id] = price;
     return id;
   };
@@ -246,5 +234,27 @@ test('CX89 团员结账离场扫码收', async ({ step }) => {
     expect(await deposits(lost)).toEqual([]);
     expect(await deposits(won)).toHaveLength(1);
     expect((await txOf(t.id)).consumed).toMatchObject({ kind: 'team_leave', id: won });
+  });
+  await step('11 位团员各自付了先走，主手牌最后一起结：11 笔预付抵扣不占「收款最多 10 笔」；新收的照旧最多 10 笔', async () => {
+    const codes = Array.from({ length: 12 }, (_, i) => `S${String(51 + i).padStart(3, '0')}`);
+    const v = await team({ teamName: '扫码团六', expectedCount: 12, packageId }, codes);
+    const [lead, ...rest] = codes.map((c) => v[c]!);
+    for (const id of rest) {
+      await post(id, fruit);
+      expect((await leave((await plan([id]))!, [{ method: 'cash', amount: 8800, ref: '' }])).status).toBe(200);
+    }
+    const ids = [lead!, ...rest];
+    const p = (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).body;
+    const due = p.totalAmount - (p.lineDiscountAmount ?? 0);
+    const offsets = (p.deposits ?? []).map((d) => ({ method: d.method, amount: d.amount, ref: `预付 ${d.depositNo} 抵扣`, depositNo: d.depositNo }));
+    expect(offsets).toHaveLength(11);
+    // 不带押金单号的是新收的钱：照旧最多 10 笔
+    const many = await checkoutAll(ids, [...offsets.map(({ depositNo: _no, ...x }) => x), { method: 'cash', amount: due - 11 * 8800 }]);
+    expect(many.status).toBe(400);
+    expect(JSON.stringify(many.body)).toContain('收款最多 10 笔');
+    // 原来连抵扣一起数，整团结不了账
+    const r = await checkoutAll(ids, [...offsets, { method: 'cash', amount: due - 11 * 8800 }]);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    for (const id of rest) expect((await deposits(id)).map((d) => d.status)).toEqual(['refunded']);
   });
 });

@@ -7,9 +7,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import type { VisitDetail } from '@shared/frontdesk';
-import type { GroupBookingDetail, GroupPackage, GroupPackageOptions, TeamSplit, VisitTeamCard } from '@shared/group-reception';
-import { api, setup, type TestContext } from './helpers';
+import type { GroupBookingDetail, GroupPackage, GroupPackageOptions, VisitTeamCard } from '@shared/group-reception';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { teamSplit, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -18,7 +18,6 @@ let spa = 0;
 let fruit = 0;
 let ticket = { id: 0, price: 0, name: '' };
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const savePkg = (body: object, id?: number) => api<GroupPackage[]>(ctx.app, ctx.owner, id ? 'PUT' : 'POST', id ? `/api/group-packages/${id}` : '/api/group-packages', body);
 const book = async (body: object) => {
   const b = await api<GroupBookingDetail>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', { clientKey: randomUUID(), businessDate: today, leaderName: '负责人', ...body });
@@ -35,25 +34,16 @@ const checkin = async (bookingId: number, codes: string[]) => {
   return Object.fromEntries(r.body.visits.map((v) => [v.tagCode, v.id])) as Record<string, number>;
 };
 const charge = async (visitId: number, line: object, expectedTotal: number) => {
-  const r = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [line], expectedTotal });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [line], expectedTotal);
 };
-const split = async (visitId: number) => {
-  const r = await api<{ split: TeamSplit | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body.split!;
-};
+const split = async (visitId: number) => (await teamSplit(ctx, visitId))!;
 
 beforeAll(async () => {
   ctx = await setup();
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'P', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
-  const a = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '足底', category: '足疗', price: 9800 });
-  foot = a.body.items.find((i: { name: string }) => i.name === '足底').id;
-  const b = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '精油 SPA', category: 'SPA', prices: { professional: 29800, premium: 39800 } });
-  expect(b.status, JSON.stringify(b.body)).toBe(200);
-  spa = b.body.items.find((i: { name: string }) => i.name === '精油 SPA').id;
-  const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '水果拼盘', category: '饮品', price: 6800 });
-  fruit = c.body.items.find((i: { name: string }) => i.name === '水果拼盘').id;
+  foot = await addItem(ctx, { name: '足底', category: '足疗', price: 9800 });
+  spa = await addItem(ctx, { name: '精油 SPA', category: 'SPA', prices: { professional: 29800, premium: 39800 } });
+  fruit = await addItem(ctx, { name: '水果拼盘', category: '饮品', price: 6800 });
   const opts = (await api<GroupPackageOptions>(ctx.app, ctx.owner, 'GET', '/api/group-packages/options')).body;
   const t = opts.ticketTypes[0]!;
   ticket = { id: t.id, price: t.price12h!, name: t.name };

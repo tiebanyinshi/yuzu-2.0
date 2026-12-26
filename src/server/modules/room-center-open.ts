@@ -7,13 +7,12 @@
 // （docs/LOCKING.md「房态中心」）。操作编号记成调度一类 space_dispatch，ref 是房间事件。
 
 import { z } from 'zod';
-import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { MAX_ROOM_NOTE } from '@shared/room-center';
 import { newRoomFeeApplies } from '@shared/room-center-rules';
-import { writeAudit } from '../lib/audit';
+import type { Tx } from '../db';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
-import { currentStoreId } from '../lib/store-context';
+import { auditOp } from '../lib/op-audit';
 import { parse } from '../lib/validate';
 import { assertOpen, hashRequest, lockVisits } from './frontdesk';
 import { assertRoomVersion, bumpRoomVersion, logRoomEvent } from './room-center-core';
@@ -21,19 +20,36 @@ import { loadRoomCenterRules } from './room-center-fees';
 import { assertNotRegistered, assertOpenable, assertRoomCapacity, openRooms, roomCategoryOf, roomOf, runRoomOp } from './room-center-ops';
 import { feePlansByCategory, feeSourceOf, pricePlansByCategory } from './room-fee-plans';
 import { endIdleFeeRunsTx } from './room-fee-runs-core';
+import { tagCodeInput, visitOfTag } from './room-tag-guest';
 import { takeHeldRoom } from './room-waits';
 
 export const OpenRoomInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   expectedVersion: z.number('缺少房态版本号，请刷新页面后重试').int().min(0),
-  tagCode: z
-    .string('请填写手牌号')
-    .transform((v) => normalizeTagCode(v))
-    .pipe(z.string().min(1, '请填写手牌号').regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）')),
+  tagCode: tagCodeInput('请填写手牌号'),
   /** 同房加人：这间房已经有人，再加一位只用房的 */
   join: z.boolean().default(false),
   note: z.string().trim().max(MAX_ROOM_NOTE, `备注最多 ${MAX_ROOM_NOTE} 字`).default(''),
 });
+
+/** 不挂项目的登记（只开房 room、大厅床位休息 rest）：建登记单、记事件与审计，返回事件编号。没有出单员，记经办人 */
+export async function registerWithoutItem(
+  tx: Tx,
+  ctx: OpContext,
+  a: { spaceId: number; label: string; visitId: number; tagCode: string; note: string; key: string; kind: 'room' | 'rest'; at: Date; today: string },
+): Promise<number> {
+  const { spaceId, at } = a;
+  const seller = ctx.actor.displayName || ctx.actor.username;
+  const [reg] = await tx<{ id: number }[]>`
+    INSERT INTO room_registrations (space_id, visit_id, session_id, seller_no, seller_name, note, opened_at, opened_by, open_key, overnight, kind)
+    VALUES (${spaceId}, ${a.visitId}, NULL, ${ctx.actor.username.slice(0, 32)}, ${seller.slice(0, 32)}, ${a.note}, ${at}, ${ctx.actor.id}, ${a.key}, false, ${a.kind})
+    RETURNING id`;
+  await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
+  const detail = { room: a.label, tag: a.tagCode, ...(a.kind === 'room' ? { roomOnly: true } : { rest: true }), seller, ...(a.note ? { note: a.note } : {}) };
+  const eventId = await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
+  await auditOp(tx, ctx, { action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, businessDate: a.today });
+  return eventId;
+}
 
 /** 只开房：客人不做项目、只用房（按小时 / 只卖套餐的房）。开没开始计费另由前台点（FJ6） */
 export async function openRoomOnly(deps: Deps, spaceId: number, raw: unknown, ctx: OpContext): Promise<void> {
@@ -55,10 +71,7 @@ export async function openRoomOnly(deps: Deps, spaceId: number, raw: unknown, ct
     }
     assertOpenable(x, input.join, deps.config.timezone);
     if (input.join && x.room.guests.length === 0) throw conflict('ROOM_EMPTY', `${x.label} 现在没有客人：直接开房，不用「同房加人」`);
-    const [guest] = await tx<{ id: number }[]>`
-      SELECT v.id FROM visits v JOIN hand_tags t ON t.id = v.tag_id
-      WHERE t.code = ${input.tagCode} AND v.status = 'open' AND t.store_id = ${currentStoreId()}`;
-    if (!guest) throw conflict('TAG_NOT_IN_STORE', `手牌 ${input.tagCode} 没有在店客人，请核对牌号；客人要先在发卡台接待、领手牌`);
+    const guest = await visitOfTag(tx, input.tagCode, '，请核对牌号；客人要先在发卡台接待、领手牌');
     const visitId = Number(guest.id);
     assertRoomCapacity(x, [visitId], rules);
     await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
@@ -66,15 +79,6 @@ export async function openRoomOnly(deps: Deps, spaceId: number, raw: unknown, ct
     assertOpen((await lockVisits(tx, [visitId])).get(visitId)!);
     // 从没人到有人：别的路径空出这间房、没收尾的旧计费单先收尾，新开的房不接着它算（与登记一样）
     if (x.room.guests.length === 0) await endIdleFeeRunsTx(tx, [spaceId], at, ctx.actor.id);
-    const [reg] = await tx<{ id: number }[]>`
-      INSERT INTO room_registrations (space_id, visit_id, session_id, seller_no, seller_name, note, opened_at, opened_by, open_key, overnight, kind)
-      VALUES (${spaceId}, ${visitId}, NULL, ${ctx.actor.username.slice(0, 32)}, ${(ctx.actor.displayName || ctx.actor.username).slice(0, 32)}, ${input.note},
-              ${at}, ${ctx.actor.id}, ${key}, false, 'room')
-      RETURNING id`;
-    await bumpRoomVersion(tx, [spaceId], ctx.actor.id, at);
-    const detail = { room: x.label, tag: input.tagCode, roomOnly: true, seller: ctx.actor.displayName || ctx.actor.username, ...(input.note ? { note: input.note } : {}) };
-    const eventId = await logRoomEvent(tx, { spaceId, kind: 'register', registrationId: Number(reg!.id), detail, staffId: ctx.actor.id, at });
-    await writeAudit(tx, { staffId: ctx.actor.id, action: 'room_center_register', targetType: 'space', targetId: spaceId, detail, ip: ctx.ip, businessDate: today });
-    return eventId;
+    return registerWithoutItem(tx, ctx, { spaceId, label: x.label, visitId, tagCode: input.tagCode, note: input.note, key, kind: 'room', at, today });
   });
 }

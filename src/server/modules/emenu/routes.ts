@@ -14,6 +14,7 @@ import { ctxOf, type Deps } from '../../lib/context';
 import { conflict, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
+import { replyCreated } from '../../lib/replies';
 import {
   createEmenuCategory,
   createEmenuDish,
@@ -177,22 +178,16 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
   // 删菜（店主 2026-12-11）：只打删除标记、停用，从各页撤下；带菜的版本号（admin.ts deleteEmenuDish）
   app.post('/api/admin/emenu/dishes/:id/delete', { preHandler: manage }, async (req) => deleteEmenuDish(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   // 图片：原图 Base64 直传，单张最大 10 MB
-  app.post('/api/admin/emenu/images', { preHandler: manage, bodyLimit: EMENU_IMAGE_BODY_LIMIT }, async (req, reply) => {
-    const img = await saveEmenuImage(sql, deps.config, req.body, req.actor);
-    reply.code(201);
-    return img;
-  });
+  app.post('/api/admin/emenu/images', { preHandler: manage, bodyLimit: EMENU_IMAGE_BODY_LIMIT }, async (req, reply) =>
+    replyCreated(reply, await saveEmenuImage(sql, deps.config, req.body, req.actor)),
+  );
   app.post('/api/admin/emenu/draft', { preHandler: manage }, async (req) => generateEmenuDraft(deps, ctxOf(req)));
   // 电子菜单第 E2 批「菜单」（docs/EMENU_MENUS.md 第 6 节）：菜单的列表与能勾的位置、这份菜单要做的事、新建 / 修改 / 复制、一键导入、待上平板补进、换到图文页
   app.get('/api/admin/emenu/menus', { preHandler: manage }, async () =>
     readSnapshot(sql, async (tx) => ({ menus: await loadMenus(tx), zones: await menuZones(tx), tabletMenuId: await tabletMenuId(tx, deps) })),
   );
   app.get('/api/admin/emenu/menus/:id/work', { preHandler: manage }, async (req) => readSnapshot(sql, (tx) => menuWork(tx, parse(idParam, req.params).id)));
-  app.post('/api/admin/emenu/menus', { preHandler: manage }, async (req, reply) => {
-    const made = await createMenu(deps, req.body, ctxOf(req));
-    reply.code(201);
-    return made;
-  });
+  app.post('/api/admin/emenu/menus', { preHandler: manage }, async (req, reply) => replyCreated(reply, await createMenu(deps, req.body, ctxOf(req))));
   app.put('/api/admin/emenu/menus/:id', { preHandler: manage }, async (req) => {
     await updateMenu(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
     return { ok: true };

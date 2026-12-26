@@ -32,23 +32,22 @@ import {
 } from '@shared/drink-card';
 import type { Db, Tx } from '../db';
 import { guard } from '../auth/guard';
-import { writeAudit } from '../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
-import { attachment } from '../lib/csv';
 import { badRequest, conflict, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
+import { auditOp } from '../lib/op-audit';
 import { lockSettings, sameJson } from '../lib/rule-settings';
 import { readSheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
-import { upsertSetting } from '../lib/store-settings';
-import { setTxTimeouts } from '../lib/tx';
+import { settingRow, upsertSetting } from '../lib/store-settings';
+import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { buildWorkbook, colName } from '../lib/xlsx';
+import { xlsxReply } from '../lib/xlsx-reply';
 import { cardKey, detailsSchema, https, ORIGIN_HINT, publishedLink, publishIssue, validOrigin, waterDrinks } from './drink-cards';
 import { publicationFields, publicationOp } from './print-operation';
 import { skuCodesOf } from './product-sku-codes';
 
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const recordKey = (storeId: number) => 'drink_card_import:' + storeId;
 
 const fileFields = {
@@ -332,7 +331,7 @@ export async function previewDrinkImport(deps: Deps, raw: unknown): Promise<Drin
 }
 
 async function loadRecord(db: Db | Tx, store: number): Promise<DrinkImportRecord> {
-  const [row] = await db<{ value: DrinkImportRecord }[]>`SELECT value FROM settings WHERE key = ${recordKey(store)}`;
+  const row = await settingRow<DrinkImportRecord>(db, recordKey(store));
   return row?.value ?? { version: 0, last: null };
 }
 
@@ -341,8 +340,7 @@ export async function applyDrinkImport(deps: Deps, raw: unknown, ctx: OpContext)
   const store = currentStoreId();
   if (f.storeId !== store) throw conflict('VERSION_CONFLICT', '门店已切换，请刷新');
   const sheet = f.cancel ? null : readDrinkSheet(f);
-  return deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
+  return withTx(deps.sql, async (tx) => {
     await lockSettings(tx);
     const before = await loadRecord(tx, store);
     const operation = publicationOp(before, f);
@@ -351,7 +349,7 @@ export async function applyDrinkImport(deps: Deps, raw: unknown, ctx: OpContext)
     if (operation.cancelled) {
       const after: DrinkImportRecord = { ...before, version: before.version + 1, operation };
       await upsertSetting(tx, recordKey(store), after, ctx.actor.id);
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'settings_updated', targetType: 'settings', detail: { key: recordKey(store), before, after }, ip: ctx.ip });
+      await auditOp(tx, ctx, { action: 'settings_updated', targetType: 'settings', detail: { key: recordKey(store), before, after } });
       return after;
     }
     const { preview, writes } = await planDrinkImport(tx, sheet!, f.fileName);
@@ -372,7 +370,7 @@ export async function applyDrinkImport(deps: Deps, raw: unknown, ctx: OpContext)
         ? { ...w.before, version: w.before.version + 1, details: w.details }
         : { ...w.before, version: w.before.version + 1, details: w.details, origin: f.origin, link: publishedLink(w.before, f.origin, store, w.itemId) };
       await upsertSetting(tx, key, card, ctx.actor.id);
-      await writeAudit(tx, { staffId: ctx.actor.id, action: 'settings_updated', targetType: 'settings', detail: { key, before: w.before, after: card, importFile: f.fileName }, ip: ctx.ip });
+      await auditOp(tx, ctx, { action: 'settings_updated', targetType: 'settings', detail: { key, before: w.before, after: card, importFile: f.fileName } });
     }
     const published = writes.filter((w) => !w.published).map((w) => w.menuName);
     const updated = writes.filter((w) => w.published).map((w) => w.menuName);
@@ -391,8 +389,7 @@ export async function applyDrinkImport(deps: Deps, raw: unknown, ctx: OpContext)
       },
     };
     await upsertSetting(tx, recordKey(store), after, ctx.actor.id);
-    await writeAudit(tx, {
-      staffId: ctx.actor.id,
+    await auditOp(tx, ctx, {
       action: 'drink_cards_imported',
       targetType: 'settings',
       detail: {
@@ -405,7 +402,6 @@ export async function applyDrinkImport(deps: Deps, raw: unknown, ctx: OpContext)
         unchanged: preview.unchangedCount,
         skippedRows: preview.issues.map((i) => i.row),
       },
-      ip: ctx.ip,
     });
     return after;
   });
@@ -476,10 +472,7 @@ export function registerDrinkCardImport(app: FastifyInstance, deps: Deps) {
   // 与单款饮品资料同一权限
   const preHandler = guard('settings.manage');
   const bodyLimit = 3 * 1024 * 1024;
-  app.get('/api/admin/dining/drinks/import/template', { preHandler }, async (_req, reply) => {
-    attachment(reply, DRINK_IMPORT_TEMPLATE_FILE, XLSX_TYPE);
-    return reply.send(await drinkImportTemplate(deps.sql));
-  });
+  app.get('/api/admin/dining/drinks/import/template', { preHandler }, async (_req, reply) => xlsxReply(reply, DRINK_IMPORT_TEMPLATE_FILE, await drinkImportTemplate(deps.sql)));
   app.post('/api/admin/dining/drinks/import/preview', { preHandler, bodyLimit }, async (req) => previewDrinkImport(deps, req.body));
   // 导入记录（版本与最近一次的操作编号）：页面导入前取版本，「结果待确认」时查回
   app.get('/api/admin/dining/drinks/import', { preHandler }, async () => loadRecord(deps.sql, currentStoreId()));

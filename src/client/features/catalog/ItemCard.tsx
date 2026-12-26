@@ -55,7 +55,7 @@ function TierMoney({ cents }: { cents: number }) {
 
 const TONES = {
   pine: { on: 'border-pine bg-pine-tint', badge: 'bg-pine text-paper' },
-  yuzu: { on: 'border-yuzu-deep/60 bg-yuzu-tint shadow-[0_0_0_3px_rgb(242_194_48/0.25)]', badge: 'bg-ink text-yuzu' },
+  yuzu: { on: 'border-yuzu-deep/60 bg-yuzu-tint shadow-[0_0_0_3px_rgb(242_194_48/0.25)]', badge: 'bg-on-bright text-yuzu' },
 } as const;
 
 export function ItemCard({

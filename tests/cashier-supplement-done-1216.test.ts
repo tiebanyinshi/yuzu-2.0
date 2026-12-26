@@ -14,6 +14,7 @@ import { minuteOfDay } from '../src/shared/business-date';
 import type { DishRow, DishesBoard } from '../src/shared/dishes';
 import type { VisitDetail } from '../src/shared/frontdesk';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
 let foot: number; // 足疗：60 分钟、一档 128，要技师
@@ -21,12 +22,7 @@ let tech11: number; // 上了牌
 let tech12: number; // 没上牌
 let tagNo = 0;
 
-const enter = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `S${String(tagNo).padStart(3, '0')}`, zone: 'female' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const enter = async () => (await checkinTag(ctx, seqTag('S', ++tagNo), { zone: 'female' })).id;
 const post = (who: string, visitId: number, body: Record<string, unknown>) =>
   api(ctx.app, who, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), customLines: [], ...body });
 /** 这位客人的钟单（时刻换成毫秒，库里的时间戳按字符串取回） */

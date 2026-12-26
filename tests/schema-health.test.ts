@@ -35,7 +35,7 @@ const ID_WITHOUT_FK_ALLOWED = new Set(
   mp_food_orders.member_id mp_recharge_orders.prepay_id mp_recharge_orders.transaction_id mp_refund_orders.transaction_id
   mp_refund_orders.wx_refund_id mp_reminder_consents.template_id oa_attachments.ref_id oa_im_members.last_read_message_id oa_im_members.cleared_message_id oa_im_members.hidden_message_id oa_leave_entries.ref_id
   oa_face_features.key_id oa_notifications.ref_id oa_payroll_files.key_id pay_transactions.consumed_id pay_tx_events.target_id payment_batch_items.payment_id
-  price_catalog_set_ops.from_set_id price_catalog_set_ops.to_set_id stock_usage_batches.warehouse_id stock_usage_events.bill_line_id
+  price_catalog_set_ops.from_set_id price_catalog_set_ops.to_set_id request_hold_events.request_id request_hold_events.request_line_id stock_usage_batches.warehouse_id stock_usage_events.bill_line_id
   stock_usage_events.item_id stock_usage_events.material_id stock_usage_events.warehouse_id studio_comments.node_id technician_announcer.client_id
   visit_signatures.target_id warehouse_stock.last_move_id`.split(/\s+/),
 );

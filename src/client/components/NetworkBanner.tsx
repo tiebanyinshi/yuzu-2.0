@@ -117,7 +117,7 @@ export function NetworkBanner({ path, openNetwork }: { path: string; openNetwork
           type="button"
           onClick={() => window.location.reload()}
           data-testid="network-reload"
-          className="tap relative flex h-7 items-center rounded-full bg-yuzu px-3 text-[12.5px] font-bold text-ink hover:bg-yuzu-hover"
+          className="tap relative flex h-7 items-center rounded-full bg-yuzu px-3 text-[12.5px] font-bold text-on-bright hover:bg-yuzu-hover"
         >
           刷新
         </button>

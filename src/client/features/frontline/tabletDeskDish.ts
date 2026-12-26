@@ -52,6 +52,19 @@ export function dishErr(e: unknown): string {
 
 const names = (list: readonly KitchenItem[]) => list.map((k) => k.name).join('、');
 
+/** 做一步写操作：做的时候记着「正在做什么」，做完（成没成）都收掉、重新取一次；没成的「刚刚」写 failed 和原因 */
+async function doing(c: DishCtx, r: DeskRow, what: string, failed: string, run: () => Promise<void>) {
+  c.setBusy(what);
+  try {
+    await run();
+  } catch (e) {
+    c.say(`${r.label} ${failed}`, dishErr(e), r, 'error');
+  } finally {
+    c.setBusy(null);
+    c.refresh();
+  }
+}
+
 /** Enter 划菜：只有一道一份的直接划；别的问哪些放到桌上了（第一项「全部」），多份的再问上了几份 */
 export async function serveFlow(c: DishCtx, r: DeskRow) {
   if (!r.ready.length) {
@@ -132,32 +145,20 @@ export async function undoFlow(c: DishCtx, r: DeskRow) {
   if (v.startsWith('p#')) return c.no('分次上的撤回暂未开放', '服务员只能撤回已经上齐的；还没上齐的请厨房在出品屏上撤回');
   const k = served.find((x) => `#${x.id}` === v);
   if (!k) return c.no(`没看懂「${v}」`, '按数字键选，或 ↑↓ 再回车');
-  c.setBusy(`撤回 ${r.label} 的划菜`);
-  try {
+  await doing(c, r, `撤回 ${r.label} 的划菜`, `撤回没成：${k.name}`, async () => {
     c.setBoard(await api.post<KitchenBoard>(`/api/kitchen/items/${k.id}/undo`, { from: 'served', servedQty: k.servedQty ?? k.quantity }));
     c.say(`${r.label} 撤回了划菜：${k.name} ×${k.quantity} 回到「已出餐」`, '送到桌上以后再按 Enter 划掉', r);
-  } catch (e) {
-    c.say(`${r.label} 撤回没成：${k.name}`, dishErr(e), r, 'error');
-  } finally {
-    c.setBusy(null);
-    c.refresh();
-  }
+  });
 }
 
 /** F3 起菜：这一桌等叫的一起进厨房 */
 export async function fireFlow(c: DishCtx, r: DeskRow) {
   const list = r.hold;
   if (!list.length) return c.no(`${r.label} 没有等叫的菜`);
-  c.setBusy(`给 ${r.label} 起菜`);
-  try {
+  await doing(c, r, `给 ${r.label} 起菜`, '起菜没成', async () => {
     await api.post('/api/dining/items/flags', { ids: list.map((k) => k.id), hold: false });
     c.say(`${r.label} 起菜：${names(list)} 进厨房了`, '厨房屏上不再标「等叫」', r);
-  } catch (e) {
-    c.say(`${r.label} 起菜没成`, dishErr(e), r, 'error');
-  } finally {
-    c.setBusy(null);
-    c.refresh();
-  }
+  });
 }
 
 /** F4 催菜（需求方 4 A：整桌一起）：还在等厨房的（待做、制作中，不含等叫）逐道调催单；厨房屏停用时餐厅的菜出了单还没上的也催（打「催单」，SM22） */
@@ -191,16 +192,10 @@ export async function urgentFlow(c: DishCtx, r: DeskRow) {
   const list = wait.filter((k) => !k.urgent);
   if (!wait.length) return c.no(`${r.label} 没有在等厨房的菜`);
   if (!list.length) return c.no(`${r.label} 在等厨房的菜都已经加急了`);
-  c.setBusy(`给 ${r.label} 加急`);
-  try {
+  await doing(c, r, `给 ${r.label} 加急`, '加急没成', async () => {
     await api.post('/api/dining/items/flags', { ids: list.map((k) => k.id), urgent: true });
     c.say(`${r.label} 加急：${names(list)}`, '厨房屏上标「加急」；按加急排到前面暂未开放', r);
-  } catch (e) {
-    c.say(`${r.label} 加急没成`, dishErr(e), r, 'error');
-  } finally {
-    c.setBusy(null);
-    c.refresh();
-  }
+  });
 }
 
 /** 这道菜在账单上的那一行（出品单不带明细编号）：桌台的读开台详情，手牌的按手牌读点过、还没上的 */

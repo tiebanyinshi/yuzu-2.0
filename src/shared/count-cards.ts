@@ -153,17 +153,8 @@ export function allocateCountCards(cards: { cardId: number; itemIds: number[]; t
 }
 
 /** 结账前核对给的：这几位会员能用的次卡，与这张卡在这次结账里最多能抵几份 */
-export interface CheckoutCountCardOption {
+export interface CheckoutCountCardOption extends Pick<CountCard, 'cardNo' | 'memberId' | 'memberName' | 'name' | 'remaining' | 'expiresOn' | 'itemIds' | 'ticketTypeIds' | 'targetNames'> {
   cardId: number;
-  cardNo: string;
-  memberId: number;
-  memberName: string;
-  name: string;
-  remaining: number;
-  expiresOn: string | null;
-  itemIds: number[];
-  ticketTypeIds: number[];
-  targetNames: string[];
   /** 这次结账里能抵的份数（不算别的卡）；0 时 reason 写原因 */
   coverable: number;
   reason: string | null;

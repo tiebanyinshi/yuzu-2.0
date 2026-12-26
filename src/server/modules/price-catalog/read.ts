@@ -4,20 +4,9 @@ import { PRICE_MOVED_KINDS, PRICE_SHEETS, priceCounts, type PriceCatalogEntry, t
 import type { Db, Tx } from '../../db';
 import { notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
+import { toColumns } from '../../lib/columns';
 
-interface SetRow {
-  id: number;
-  status: 'draft' | 'active' | 'retired';
-  title: string;
-  fileName: string | null;
-  notes: Record<string, string>;
-  createdAt: string;
-  createdByName: string;
-  activatedAt: string | null;
-  activatedByName: string | null;
-  retiredAt: string | null;
-  replaceRooms: boolean;
-}
+type SetRow = Omit<PriceCatalogSetSummary, 'counts' | 'total'>;
 
 export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
   extra_price_cents, extra_minutes, cap_cents, units_count, room_numbers, window_start, window_end, includes_meal, venues, gender,
@@ -30,49 +19,8 @@ export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_cod
  */
 export const PRICE_LIVE_ENTRY = `deleted_at IS NULL AND sheet NOT IN ('dish', 'room')`;
 
-const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
-export function entryOf(r: Record<string, unknown>): PriceCatalogEntry {
-  return {
-    id: Number(r.id),
-    version: Number(r.version),
-    sheet: r.sheet as PriceCatalogEntry['sheet'],
-    kind: r.kind as PriceCatalogEntry['kind'],
-    section: String(r.section),
-    category: String(r.category),
-    code: String(r.code),
-    itemCode: r.itemCode == null ? null : String(r.itemCode),
-    name: String(r.name),
-    priceMode: r.priceMode as PriceCatalogEntry['priceMode'],
-    priceCents: num(r.priceCents),
-    price2Cents: num(r.price2Cents),
-    rateBp: num(r.rateBp),
-    unit: String(r.unit),
-    durationMinutes: num(r.durationMinutes),
-    extraPriceCents: num(r.extraPriceCents),
-    extraMinutes: num(r.extraMinutes),
-    capCents: num(r.capCents),
-    unitsCount: num(r.unitsCount),
-    roomNumbers: (r.roomNumbers as string[]) ?? [],
-    windowStart: num(r.windowStart),
-    windowEnd: num(r.windowEnd),
-    includesMeal: r.includesMeal === null ? null : Boolean(r.includesMeal),
-    venues: (r.venues as PriceCatalogEntry['venues']) ?? [],
-    gender: (r.gender as PriceCatalogEntry['gender']) ?? null,
-    audience: String(r.audience),
-    content: String(r.content),
-    highlight: String(r.highlight),
-    note: String(r.note),
-    variants: (r.variants as PriceCatalogEntry['variants']) ?? [],
-    orderable: Boolean(r.orderable),
-    ...(r.massageRoomTypes ? { massageRoomTypes: r.massageRoomTypes as string[] } : {}),
-    roomArea: String(r.roomArea ?? ''),
-    roomModule: String(r.roomModule ?? ''),
-    roomNote: String(r.roomNote ?? ''),
-    active: Boolean(r.active),
-    sourceRow: num(r.sourceRow),
-    sortOrder: Number(r.sortOrder),
-  };
-}
+/** 库里的一行 → 条目：没逐项设过技师房业态的不带这一项（导入预览里的条目也没有，两边才比得上） */
+export const entryOf = ({ massageRoomTypes, ...e }: PriceCatalogEntry): PriceCatalogEntry => (massageRoomTypes ? { ...e, massageRoomTypes } : e);
 
 async function setRows(db: Db | Tx, where: { id?: number; status?: 'draft' | 'active' | 'retired' }): Promise<SetRow[]> {
   return db<SetRow[]>`
@@ -91,7 +39,7 @@ async function setRows(db: Db | Tx, where: { id?: number; status?: 'draft' | 'ac
  * 以前导进来的零点菜品（sheet = 'dish'）菜品 SKU 表第 3 批 3c 起不在价目表里管，同样在这里略过（PRICE_LIVE_ENTRY）
  */
 export async function entriesOf(db: Db | Tx, setId: number): Promise<PriceCatalogEntry[]> {
-  const rows = await db<Record<string, unknown>[]>`
+  const rows = await db<PriceCatalogEntry[]>`
     SELECT ${db.unsafe(ENTRY_COLUMNS)} FROM price_catalog_entries
     WHERE set_id = ${setId} AND kind <> ALL(${[...PRICE_MOVED_KINDS]}::text[]) AND ${db.unsafe(PRICE_LIVE_ENTRY)}
     ORDER BY array_position(${[...PRICE_SHEETS]}::text[], sheet), sort_order, id`;
@@ -102,21 +50,7 @@ async function summaryOf(db: Db | Tx, s: SetRow): Promise<PriceCatalogSetSummary
   const rows = await db<{ sheet: PriceCatalogEntry['sheet']; kind: PriceCatalogEntry['kind']; section: string; active: boolean }[]>`
     SELECT sheet, kind, section, active FROM price_catalog_entries WHERE set_id = ${s.id} AND ${db.unsafe(PRICE_LIVE_ENTRY)}`;
   const { counts, total } = priceCounts(rows);
-  return {
-    id: Number(s.id),
-    status: s.status,
-    title: s.title,
-    fileName: s.fileName,
-    createdAt: s.createdAt,
-    createdByName: s.createdByName,
-    activatedAt: s.activatedAt,
-    activatedByName: s.activatedByName,
-    retiredAt: s.retiredAt,
-    counts,
-    total,
-    notes: s.notes ?? {},
-    replaceRooms: Boolean(s.replaceRooms),
-  };
+  return { ...s, counts, total, notes: s.notes ?? {} };
 }
 
 export async function priceCatalogOverview(db: Db | Tx): Promise<PriceCatalogOverview> {
@@ -138,40 +72,10 @@ export async function priceCatalogSet(db: Db | Tx, id: number): Promise<PriceCat
 }
 
 /** 条目 → 表里的一行（导入、新增用；postgres.js 插入要写列名） */
-export const rowOf = (setId: number, e: PriceCatalogEntry) => ({
+export const rowOf = (setId: number, { id: _id, version: _v, ...e }: PriceCatalogEntry): Record<string, unknown> => ({
   set_id: setId,
-  sheet: e.sheet,
-  kind: e.kind,
-  section: e.section,
-  category: e.category,
-  code: e.code,
+  ...toColumns(e),
   item_code: e.itemCode ?? null,
-  name: e.name,
-  price_mode: e.priceMode,
-  price_cents: e.priceCents,
-  price2_cents: e.price2Cents,
-  rate_bp: e.rateBp,
-  unit: e.unit,
-  duration_minutes: e.durationMinutes,
-  extra_price_cents: e.extraPriceCents,
-  extra_minutes: e.extraMinutes,
-  cap_cents: e.capCents,
-  units_count: e.unitsCount,
-  room_numbers: e.roomNumbers,
-  window_start: e.windowStart,
-  window_end: e.windowEnd,
-  includes_meal: e.includesMeal,
-  venues: e.venues,
-  gender: e.gender,
-  audience: e.audience,
-  content: e.content,
-  highlight: e.highlight,
-  note: e.note,
-  variants: e.variants,
-  orderable: e.orderable,
-  active: e.active,
-  source_row: e.sourceRow,
-  sort_order: e.sortOrder,
   massage_room_types: e.massageRoomTypes ?? null,
   room_area: e.roomArea ?? '',
   room_module: e.roomModule ?? '',

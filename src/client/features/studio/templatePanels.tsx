@@ -307,7 +307,7 @@ export function TemplatesPanel({
       </div>
       <div>
         <PanelTitle>菜的几种样子（变体）</PanelTitle>
-        <p className="mb-1.5 text-[12px] text-ink-3">卖完了、不在供应时段、下架了的菜在菜单页上怎么显示（所有版式通用）。选一种，画布上这一页的菜都变成这个样子。</p>
+        <p className="mb-1.5 text-[12px] text-ink-3">卖完了、不在出餐时间、下架了的菜在菜单页上怎么显示（所有版式通用）。选一种，画布上这一页的菜都变成这个样子。</p>
         <div className="space-y-0.5">
           {DISH_STATES.map((k) => (
             <button
@@ -344,7 +344,7 @@ export function DishStatePanel({ doc, state, onChange }: { doc: StudioDoc; state
       <div>
         <PanelTitle>{DISH_STATE_LABELS[state]}</PanelTitle>
         <p className="text-[12px] leading-relaxed text-ink-3">
-          {state === 'sold_out' ? '厨房沽清、今天卖完了的菜。' : state === 'closed' ? '分类不在供应时段时，这一页的菜都是这个样子。' : '后台下架了、还排在页上的菜。'}
+          {state === 'sold_out' ? '厨房沽清、今天卖完了的菜。' : state === 'closed' ? '现在不在 SKU 表的出餐时间的菜，平板上灰显、写几点开卖。' : '后台下架了、还排在页上的菜。'}
           所有版式通用；客人点不了，点了会说明原因。
         </p>
       </div>

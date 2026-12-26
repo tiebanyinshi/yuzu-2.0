@@ -85,35 +85,22 @@ export interface SeatSnapshot {
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
-export function docOf(r: Record<string, unknown>): DocRow {
-  const d = r as unknown as DocRow;
-  return {
-    ...d,
-    id: Number(d.id),
-    entityId: num(d.entityId),
-    departmentId: num(d.departmentId),
-    amountCents: num(d.amountCents),
-    performerId: num(d.performerId),
-    subjectStaffId: num(d.subjectStaffId),
-    createdBy: Number(d.createdBy),
-    dueOn: d.dueOn ? String(d.dueOn).slice(0, 10) : null,
-  };
-}
-const flowOf = (r: FlowRow): FlowRow => ({ ...r, id: Number(r.id), docId: Number(r.docId), submittedBy: Number(r.submittedBy) });
+/** gf_docs 整行（没给类型的查询读出来的）当事项用 */
+export const docOf = (r: Record<string, unknown>) => r as unknown as DocRow;
 
 // 47。内控裁决必须能锁住暂停中的原单。其余所有写入口在读到行锁后再检查内控状态。
 export async function loadDoc(db: Db, id: number, lock: boolean | 'control' = false): Promise<DocRow> {
-  const [r] = lock ? await db`SELECT * FROM gf_docs WHERE id = ${id} FOR UPDATE` : await db`SELECT * FROM gf_docs WHERE id = ${id}`;
+  const [r] = lock ? await db<DocRow[]>`SELECT * FROM gf_docs WHERE id = ${id} FOR UPDATE` : await db<DocRow[]>`SELECT * FROM gf_docs WHERE id = ${id}`;
   if (!r) throw notFound('没有这个事项');
   if (lock === true) await assertNotPaused(db, id);
-  return docOf(r);
+  return r;
 }
 
 export async function latestFlow(db: Db, docId: number, lock = false): Promise<FlowRow | null> {
   const rows = lock
     ? await db<FlowRow[]>`SELECT * FROM gf_flows WHERE doc_id = ${docId} ORDER BY round DESC LIMIT 1 FOR UPDATE`
     : await db<FlowRow[]>`SELECT * FROM gf_flows WHERE doc_id = ${docId} ORDER BY round DESC LIMIT 1`;
-  return rows[0] ? flowOf(rows[0]) : null;
+  return rows[0] ?? null;
 }
 
 // ───────────────────────── 各类事项的钩子（P02 起） ─────────────────────────
@@ -185,6 +172,12 @@ export const setGfTimezone = (tz: string) => {
   GF_TZ = tz;
 };
 export const gfToday = () => todayIn(GF_TZ);
+
+/** 从今天往前 back 天起的法定假日与调休上班日：算工作日期限用（门店的今天，不用数据库会话时区的 current_date，docs/CONVENTIONS.md 第 7 节） */
+export async function holidaysSince(db: Db, back: number): Promise<Map<string, 'holiday' | 'workday'>> {
+  const rows = await db<{ day: string; kind: 'holiday' | 'workday' }[]>`SELECT day::text AS day, kind FROM oa_holidays WHERE day >= ${gfToday()}::date - ${back}::int`;
+  return new Map(rows.map((r) => [r.day, r.kind]));
+}
 
 /**
  * 一条授权今天算不算数（m = gf_role_members，s = staff）：账号在用；在有效期内（门店日期，两头都含）；
@@ -588,7 +581,7 @@ export async function submitFlow(tx: Tx, doc: DocRow, template: GfNode[], actor:
     INSERT INTO gf_flows (doc_id, round, nodes, notes, submitted_by, seat_snapshot, config_version)
     VALUES (${doc.id}, ${round}, ${tx.json(plan.nodes as never)}, ${plan.notes}, ${actor.id}, ${tx.json({ members, deptHeadId, homeDepartmentId, homeHeadId: ctx.homeHeadId, ...snapshot } as never)}, ${configVersion})
     RETURNING *`;
-  const flow = flowOf(row!);
+  const flow = row!;
   const r = await advance(tx, doc, flow, ctx, actor.id);
   if (r === 'approved') await onApproved(tx, doc, flow, actor);
   else if (!opts.wechatEvidence) await notifyTodo(tx, doc, flow, ctx);

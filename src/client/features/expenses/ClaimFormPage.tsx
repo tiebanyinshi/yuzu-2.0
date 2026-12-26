@@ -8,8 +8,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
-import { ArrowLeft, CircleAlert, CircleCheck, Plus, ReceiptText, Trash2 } from 'lucide-react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { CircleAlert, CircleCheck, Plus, ReceiptText, Trash2 } from 'lucide-react';
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_LABELS, PAY_SOURCE_LABELS, taxRateText, type ExpenseCategory, type ExpenseClaim, type PaySource } from '@shared/expenses';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
 import { channelText } from '@shared/purchasing';
@@ -31,10 +31,11 @@ import { usePurchaseRules } from '../purchasing/queries';
 import { useAdvances, useClaimPrefill, useExpenseRules, useHandlers, useInvalidateExpenses, usePoCandidates, usePoForClaim } from './queries';
 import { useInvoiceLookup } from '../invoices/queries';
 import { BudgetHint, invoiceBlocking, InvoiceLedgerFields, useClaimOverBudget, type CategoryAmounts, type InvoiceExtras } from './ClaimExtras';
-import { InvoiceScanButton, kindFromHint, RecognitionCheck, RecognizedMark, useInvoiceRecognition } from '../invoices/InvoiceScan';
+import { InvoiceScanButton, kindFromHint, RecognitionCheck, useInvoiceRecognition } from '../invoices/InvoiceScan';
 import { totalFromExTax } from '@shared/invoice-recognize';
 import { PETTY_BACKFILL_LABELS, type PettyUseForClaim } from '@shared/petty-uses';
 import { api } from '../../lib/api';
+import { RowOptions, ValueOptions, BackTitle, TextField, CheckLine } from '../inventory/formParts';
 
 interface AdhocLine {
   key: string;
@@ -344,15 +345,18 @@ export function ClaimFormPage() {
       <PageHeader
         dateMode="calendar"
         title={
-          <span className="flex items-center gap-2.5">
-            <Link to="/erp/expenses" className="tap relative -ml-1 flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink" aria-label="返回费用报销">
-              <ArrowLeft className="size-[18px]" />
-            </Link>
-            <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
-              <ReceiptText className="size-4" />
-            </span>
-            登记报销
-          </span>
+          <BackTitle
+            to="/erp/expenses"
+            back="返回费用报销"
+            title={
+              <>
+                <span className="flex size-8 items-center justify-center rounded-full bg-lake-soft text-lake">
+                  <ReceiptText className="size-4" />
+                </span>
+                登记报销
+              </>
+            }
+          />
         }
         subtitle="一次支出登记成一张；按现付供应商的采购单报销时，购买与到货数量取系统里的"
       />
@@ -386,9 +390,7 @@ export function ClaimFormPage() {
             ]}
           />
           <section className="grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="支出日期" htmlFor="ex-date">
-              <Input id="ex-date" type="date" value={expenseDate} max={session.calendarToday} disabled={locked} onChange={(e) => setExpenseDate(e.target.value)} className="h-10" />
-            </Field>
+            <TextField label="支出日期" id="ex-date" type="date" value={expenseDate} onValue={setExpenseDate} max={session.calendarToday} disabled={locked} className="h-10" />
             <Field label="部门" htmlFor="ex-dept">
               <Select
                 id="ex-dept"
@@ -402,11 +404,7 @@ export function ClaimFormPage() {
                 data-testid="ex-dept"
               >
                 <option value="">选择部门</option>
-                {departments.data?.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
+                <RowOptions rows={departments.data} />
               </Select>
             </Field>
             <Field label="经办人" htmlFor="ex-handler">
@@ -421,11 +419,7 @@ export function ClaimFormPage() {
                 data-testid="ex-handler"
               >
                 <option value="">选择经办人</option>
-                {handlers.data?.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.name}
-                  </option>
-                ))}
+                <RowOptions rows={handlers.data} />
               </Select>
             </Field>
             <Field label="用途" htmlFor="ex-purpose">
@@ -440,11 +434,7 @@ export function ClaimFormPage() {
                 data-testid="ex-purpose"
               >
                 <option value="">选择用途</option>
-                {rules.data?.purposes.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
+                <ValueOptions values={rules.data?.purposes} />
               </Select>
             </Field>
             <Field label="钱从哪来" className="sm:col-span-2">
@@ -568,15 +558,7 @@ export function ClaimFormPage() {
                 />
               </div>
             )}
-            <Field
-              label={
-                <>
-                  发票类型
-                  <RecognizedMark on={rec.isRecognized('kind')} />
-                </>
-              }
-              htmlFor="ex-inv"
-            >
+            <Field label={rec.label('发票类型', 'kind')} htmlFor="ex-inv">
               <Select
                 id="ex-inv"
                 value={invoiceType}
@@ -597,15 +579,7 @@ export function ClaimFormPage() {
                 ))}
               </Select>
             </Field>
-            <Field
-              label={
-                <>
-                  税点
-                  <RecognizedMark on={rec.isRecognized('rate')} />
-                </>
-              }
-              htmlFor="ex-tax"
-            >
+            <Field label={rec.label('税点', 'rate')} htmlFor="ex-tax">
               <Select
                 id="ex-tax"
                 value={taxRateBp ?? ''}
@@ -617,36 +591,23 @@ export function ClaimFormPage() {
                 data-testid="ex-tax"
               >
                 <option value="">{inv ? '选择税点' : '先选发票类型'}</option>
-                {inv?.taxRatesBp.map((bp) => (
-                  <option key={bp} value={bp}>
-                    {taxRateText(bp)}
-                  </option>
-                ))}
+                <ValueOptions values={inv?.taxRatesBp} labels={taxRateText} />
               </Select>
             </Field>
-            <Field
-              label={
-                <>
-                  发票号码
-                  <RecognizedMark on={rec.isRecognized('no')} />
-                </>
-              }
-              htmlFor="ex-invno"
+            <TextField
+              label={rec.label('发票号码', 'no')}
+              id="ex-invno"
+              value={invoiceNo}
+              onValue={(v) => {
+                setInvoiceNo(v);
+                setInvExtras((x) => ({ ...x, invoiceId: null }));
+              }}
+              maxLength={40}
+              disabled={locked}
+              className="h-10"
+              data-testid="ex-invoice-no"
               hint={inv?.needsNumber ? '有发票必须填' : '没有发票可以不填'}
-            >
-              <Input
-                id="ex-invno"
-                value={invoiceNo}
-                maxLength={40}
-                disabled={locked}
-                onChange={(e) => {
-                  setInvoiceNo(e.target.value);
-                  setInvExtras((x) => ({ ...x, invoiceId: null }));
-                }}
-                className="h-10"
-                data-testid="ex-invoice-no"
-              />
-            </Field>
+            />
             {ledgerInvoice && inv && (
               <InvoiceLedgerFields
                 invoiceNo={invoiceNo}
@@ -673,9 +634,7 @@ export function ClaimFormPage() {
                 />
               </div>
             )}
-            <Field label="备注" htmlFor="ex-note">
-              <Input id="ex-note" value={note} maxLength={200} disabled={locked} onChange={(e) => setNote(e.target.value)} placeholder="可选" className="h-10" />
-            </Field>
+            <TextField label="备注" id="ex-note" value={note} onValue={setNote} maxLength={200} disabled={locked} placeholder="可选" className="h-10" />
             {pickChannel ? (
               <>
                 <Field label="采购途径" htmlFor="ex-channel" hint={mode === 'adhoc' ? '在哪买的' : '这张采购单没记，可以补选'}>
@@ -749,11 +708,7 @@ export function ClaimFormPage() {
                       data-testid={`line-cat-${i}`}
                     >
                       <option value="">费用科目</option>
-                      {EXPENSE_CATEGORIES.map((c) => (
-                        <option key={c} value={c}>
-                          {EXPENSE_CATEGORY_LABELS[c]}
-                        </option>
-                      ))}
+                      <ValueOptions values={EXPENSE_CATEGORIES} labels={EXPENSE_CATEGORY_LABELS} />
                     </Select>
                     <Input
                       aria-label={`第 ${i + 1} 行单位`}
@@ -906,11 +861,7 @@ export function ClaimFormPage() {
                         className="col-start-2 md:col-start-auto"
                       >
                         <option value="">费用科目</option>
-                        {EXPENSE_CATEGORIES.filter((c) => c !== 'freight').map((c) => (
-                          <option key={c} value={c}>
-                            {EXPENSE_CATEGORY_LABELS[c]}
-                          </option>
-                        ))}
+                        <ValueOptions values={EXPENSE_CATEGORIES.filter((c) => c !== 'freight')} labels={EXPENSE_CATEGORY_LABELS} />
                       </Select>
                       <MoneyInput
                         aria-label={`${pl.name} 实付金额`}
@@ -935,17 +886,14 @@ export function ClaimFormPage() {
                     </li>
                   ))}
                   <li className={cn('flex flex-wrap items-center gap-3 px-5 py-3', freightOn && 'bg-pine-tint/40')}>
-                    <label className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold">
-                      <input
-                        type="checkbox"
-                        className="size-4 accent-[var(--color-pine)]"
-                        checked={freightOn}
-                        disabled={locked}
-                        onChange={(e) => setFreightOn(e.target.checked)}
-                        data-testid="claim-freight"
-                      />
-                      另有运费
-                    </label>
+                    <CheckLine
+                      checked={freightOn}
+                      onChange={setFreightOn}
+                      disabled={locked}
+                      className="flex cursor-pointer items-center gap-2 text-[13px] font-semibold"
+                      label="另有运费"
+                      testId="claim-freight"
+                    />
                     <span className="flex-1 text-[12px] text-ink-3">单独一行记「运费」科目，不进物料成本</span>
                     {freightOn && <MoneyInput aria-label="运费金额" value={freightText} disabled={locked} onChange={(e) => setFreightText(e.target.value)} className="h-10 w-[150px] text-right" />}
                   </li>

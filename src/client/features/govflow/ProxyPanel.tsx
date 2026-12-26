@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { GF_ROLE_SHORT, type GfMeta, type GfRoleMember } from '@shared/govflow';
 import type { ProxyView } from '@shared/govflow-control';
-import { Button, Field, Input, Select } from '../../components/ui';
+import { Button, Field, Input, Options, Select } from '../../components/ui';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { api, errorMessage } from '../../lib/api';
@@ -92,25 +92,16 @@ export function ProxyPanel({ members, meta }: { members: GfRoleMember[]; meta: G
               }}
             >
               <option value="">请选择</option>
-              {members
-                .filter((m) => !['internal_control', 'performer', 'cashier', 'seal_keeper'].includes(m.role))
-                .map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.staffName} · {GF_ROLE_SHORT[m.role]} · {m.entityName ?? '全部主体'} · {m.scopeDepartmentName ?? '全部部门'}
-                  </option>
-                ))}
+              <Options
+                of={members.filter((m) => !['internal_control', 'performer', 'cashier', 'seal_keeper'].includes(m.role))}
+                label={(m) => `${m.staffName} · ${GF_ROLE_SHORT[m.role]} · ${m.entityName ?? '全部主体'} · ${m.scopeDepartmentName ?? '全部部门'}`}
+              />
             </Select>
           </Field>
           <Field label="代理人" htmlFor="gf-proxy-agent">
             <Select id="gf-proxy-agent" value={agentId} onChange={(e) => agent(e.target.value)}>
               <option value="">请选择</option>
-              {meta.staff
-                .filter((s) => s.id !== source?.staffId && s.id !== session.staff.id)
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
+              <Options of={meta.staff.filter((s) => s.id !== source?.staffId && s.id !== session.staff.id)} />
             </Select>
           </Field>
           <Field label="开始日" htmlFor="gf-proxy-from">

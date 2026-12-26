@@ -55,8 +55,8 @@ test.describe('库存入库优化（2026-12-07）', () => {
     await expect(qty.first()).toHaveValue('3');
     await expect(qty.nth(1)).toBeFocused();
     await qty.nth(1).fill('1');
-    // 登记收货不填价（店主 2026-12-13）：按物料参考价入账，页面上没有单价
-    await expect(page.getByLabel(/^单价（元\//)).toHaveCount(0);
+    // 单价空着：按物料参考价入账
+    await expect(page.getByLabel(/^单价（元\//)).toHaveCount(2);
     await addReceiptPhoto(page);
 
     // ② 货架位置选填：没填也能提交；勾选两行批量填，再单独改第 2 行
@@ -91,7 +91,7 @@ test.describe('库存入库优化（2026-12-07）', () => {
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const supplier = (await getJson<{ id: number; code: string }[]>(page, '/api/inventory/suppliers')).find((s) => s.code === 'S001')!;
     const mats = await getJson<{ id: number; code: string }[]>(page, '/api/inventory/materials');
-    // 单价 12.5 / 20 元（① 2026-12-13 起不填价、按参考价入账）；只用 M006、M007，不改别的用例要看的「上次价格」
+    // 单价 12.5 / 20 元（① 没填价、按参考价入账）；只用 M006、M007，不改别的用例要看的「上次价格」
     const makePo = async (code: string, priceCents: number) => {
       const res = await page.request.post('/api/purchase-orders', {
         data: {

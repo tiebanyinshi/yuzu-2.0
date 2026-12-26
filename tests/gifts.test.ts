@@ -16,6 +16,7 @@ import type { Actor, Deps } from '../src/server/lib/context';
 import { giftLedgerCsv, issueGift } from '../src/server/modules/gifts';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, checkoutPreview, postCheckout, frontdeskChecksOk, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let am: string; // 客户经理：发放、看台账；不能做授权人
@@ -39,23 +40,13 @@ const ledger = async (query = '', cookie = ctx.owner) => {
 };
 /** 接待一位会员客人、挂一个项目，返回来访 id */
 const enter = async (memberId: number, itemId: number, price: number) => {
-  tagNo += 1;
-  const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `S${String(tagNo).padStart(3, '0')}`, zone: 'male', memberId }] });
-  expect(v.status, JSON.stringify(v.body)).toBe(201);
-  const id = v.body.visits[0].id as number;
-  const p = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: price });
-  expect(p.status, JSON.stringify(p.body)).toBe(200);
+  const { id } = await checkinTag(ctx, seqTag('S', ++tagNo), { memberId });
+  await chargeVisit(ctx, id, [{ itemId, quantity: 1 }], price);
   return id;
 };
-const preview = async (visitId: number) =>
-  (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body as { totalAmount: number; storeCoupons: CheckoutCouponOption[] };
-const pay = (visitId: number, total: number, payments: Record<string, unknown>[]) =>
-  api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [visitId], expectedTotal: total, payments });
-const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) {
-    expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  }
-};
+const preview = (visitId: number) => checkoutPreview<{ totalAmount: number; storeCoupons: CheckoutCouponOption[] }>(ctx, [visitId]);
+const pay = (visitId: number, total: number, payments: Record<string, unknown>[]) => postCheckout(ctx, [visitId], total, payments);
+const checks = () => frontdeskChecksOk(ctx);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -67,9 +58,7 @@ beforeAll(async () => {
   butler = await login(ctx.app, 'gbutler');
   today = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.today;
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'S', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '签赠搓澡', category: '签赠洗浴', price: 6800 });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  rubId = r.body.items.find((i: { name: string }) => i.name === '签赠搓澡').id;
+  rubId = await addItem(ctx, { name: '签赠搓澡', category: '签赠洗浴', price: 6800 });
 });
 afterAll(async () => {
   await ctx?.close();

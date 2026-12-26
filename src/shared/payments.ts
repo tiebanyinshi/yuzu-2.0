@@ -6,6 +6,8 @@ import type { ApprovalBrief } from './approvals';
 import { formatPercentBp, type ContractCategory, type ContractStatus, type PaymentStage, type WarrantyBasis } from './contracts';
 import { centsToInput } from './money';
 import type { PayMethod } from './purchasing';
+import type { VoidTrail } from './doc-trail';
+import type { InputInvoice } from './invoices';
 
 export const PAYMENT_REQUEST_STATUSES = ['submitted', 'returned', 'approved', 'paid', 'ended', 'voided'] as const;
 export type PaymentRequestStatus = (typeof PAYMENT_REQUEST_STATUSES)[number];
@@ -143,7 +145,7 @@ export function addMonths(date: string, months: number): string {
 export type AcceptanceResult = 'pass' | 'fail';
 export const ACCEPTANCE_RESULT_LABELS: Record<AcceptanceResult, string> = { pass: '合格', fail: '不合格' };
 
-export interface AcceptanceView {
+export interface AcceptanceView extends VoidTrail {
   id: number;
   acceptedOn: string;
   result: AcceptanceResult;
@@ -151,9 +153,6 @@ export interface AcceptanceView {
   note: string;
   createdByName: string;
   createdAt: string;
-  voidedAt: string | null;
-  voidedByName: string | null;
-  voidReason: string | null;
   /** 逐条结果（8.0.7 2.5，按合同里的验收标准打勾）；之前的登记、没有逐条标准的为空 */
   items: { item: string; pass: boolean }[] | null;
 }
@@ -383,23 +382,11 @@ export interface PaymentRequestMeta {
 
 // ───────────────────────── 发票 ─────────────────────────
 
-export interface SupplierInvoiceView {
-  id: number;
-  invoiceNo: string;
+export interface SupplierInvoiceView
+  extends VoidTrail, Pick<InputInvoice, 'id' | 'invoiceNo' | 'invoiceDate' | 'totalCents' | 'taxCents' | 'taxRateBp' | 'note' | 'status' | 'createdByName' | 'createdAt'> {
   supplierId: number;
   supplierName: string;
-  invoiceDate: string;
-  totalCents: number;
-  taxCents: number;
-  taxRateBp: number;
-  note: string;
-  status: 'valid' | 'voided';
   lines: { poId: number; poNo: string; amountCents: number }[];
-  createdByName: string;
-  createdAt: string;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
 }
 
 // ───────────────────────── 质保金台账、本周应付、待办 ─────────────────────────

@@ -114,6 +114,13 @@ npm run typecheck && npm test && npm run build                  # 交 PR 前
 E2E_MP_PORT=<小程序端口> E2E_MP_GATEWAY_KEY=<网关密钥> E2E_BASE_URL=http://127.0.0.1:<端口> npx playwright test e2e/member-refund-online.spec.ts --project=门店电脑
 ```
 
+储值按每笔充值分开扣、分开退「启用以后」的浏览器用例（`e2e/wallet-lots.spec.ts`，[设计](WALLET_LOTS.md)）：收银台、桌台各用储值结一张跨两笔充值的账，再在会员页退最近一笔、全部结清，核对页面金额、扣款单与每笔剩余。启用不能撤回，启用以后每分钟的处理会给全部会员分批，所以只在一次性库上跑，**CI 的浏览器验收不收这个文件**，动了储值扣款、退储值或收款页面的在本机跑一遍。Playwright 只在设了 `E2E_WALLET_LOTS_DB` 时收它；库名不是 `yuzu_verify_run_` 开头、不在本机的直接失败。
+
+```bash
+npm run verify -- --serve     # 起一次性库与应用，记下它写的端口与库名；用完 Ctrl-C，库一起删
+E2E_WALLET_LOTS_DB=postgres://<用户>:<密码>@127.0.0.1:<库端口>/<库名> E2E_BASE_URL=http://127.0.0.1:<端口> npx playwright test e2e/wallet-lots.spec.ts --project=门店电脑
+```
+
 ## 5. 验证（实测）
 
 优化前：PR #33 `92d2ab1`（[运行记录 41391566365](https://github.com/Venture-VV/yuzu/actions/runs/41391566365)）；优化后：PR #34 `c7f5a5d`（[运行记录 41406793109](https://github.com/Venture-VV/yuzu/actions/runs/41406793109)，只改了 CI 与测试，还没有演示数据 job）。

@@ -33,6 +33,7 @@ import { parse } from '../lib/validate';
 import { shiftDate } from '@shared/labels';
 import { approvalBrief } from './approvals/engine';
 import { poSettlement, requestLineStoppedSql } from './inventory/common';
+import { requestLineHeldSql, requestLineIssuedSql } from './inventory';
 import { loadPurchaseRules } from './inventory/purchase-rules';
 import { poMoney } from './inventory/purchasing';
 import { loadPaymentRules } from './payments/rules';
@@ -84,12 +85,17 @@ const ORDERED = (db: Db) => db`
 /** 需求行还没下单、也没终止（docs/DEPT_ITEMS.md 第 4 节） */
 const UNORDERED = (db: Db) => db`NOT ${ORDERED(db)} AND ${requestLineStoppedSql(db)} = 0`;
 
-function requestFact(c: Ctx, id: number) {
-  let p = c.requests.get(id);
-  if (!p) {
-    p = (async () => {
-      const { db } = c;
-      const [r] = await db<Record<string, unknown>[]>`
+/** 同一张单在一次请求里只查一次（同时要的等同一个结果） */
+function once<T>(seen: Map<number, Promise<T>>, id: number, load: () => Promise<T>): Promise<T> {
+  let p = seen.get(id);
+  if (!p) seen.set(id, (p = load()));
+  return p;
+}
+
+const requestFact = (c: Ctx, id: number) =>
+  once(c.requests, id, async () => {
+    const { db } = c;
+    const [r] = await db<Record<string, unknown>[]>`
         SELECT r.id, r.doc_no, r.status, r.priority, r.department_id, d.name AS department_name, r.requester_id, s.display_name AS requester_name,
                r.submitted_at, r.reviewed_at, rb.display_name AS reviewed_by_name, r.reason, r.approvable_on,
                r.dept_confirm, r.dept_head_id, hd.display_name AS dept_head_name, cf.display_name AS dept_confirmed_by_name, r.dept_confirmed_at,
@@ -98,6 +104,11 @@ function requestFact(c: Ctx, id: number) {
                coalesce((SELECT string_agg(l.name, '、' ORDER BY l.line_no) FROM purchase_request_lines l WHERE l.request_id = r.id AND l.line_no <= 3), '') AS summary,
                (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id AND ${UNORDERED(db)}) AS unordered_lines,
                NOT EXISTS (SELECT 1 FROM purchase_request_lines l WHERE l.request_id = r.id AND ${requestLineStoppedSql(db)} < l.qty_milli) AS all_stopped,
+               r.review_route = 'gmo' AS over_limit,
+               -- 每一行都从总仓发（留好的加已经发的够了）：不用买
+               (SELECT CASE WHEN bool_and(${requestLineIssuedSql(db)} + ${requestLineStoppedSql(db)} >= l.qty_milli) THEN 'issued'
+                            WHEN bool_and(${requestLineIssuedSql(db)} + ${requestLineStoppedSql(db)} + ${requestLineHeldSql(db)} >= l.qty_milli) THEN 'held' END
+                FROM purchase_request_lines l WHERE l.request_id = r.id) AS from_stock,
                coalesce((SELECT sum(round(l.qty_milli::numeric * l.ref_price_cents / 1000)) FROM purchase_request_lines l
                          WHERE l.request_id = r.id AND l.ref_price_cents IS NOT NULL), 0)::float8 AS estimate_cents,
                (SELECT count(*)::int FROM purchase_request_lines l WHERE l.request_id = r.id AND l.ref_price_cents IS NOT NULL) AS priced_lines,
@@ -110,55 +121,51 @@ function requestFact(c: Ctx, id: number) {
         FROM purchase_requests r JOIN departments d ON d.id = r.department_id JOIN staff s ON s.id = r.requester_id
         LEFT JOIN staff rb ON rb.id = r.reviewed_by LEFT JOIN staff hd ON hd.id = r.dept_head_id LEFT JOIN staff cf ON cf.id = r.dept_confirmed_by
         WHERE r.id = ${id}`;
-      if (!r) return null;
-      const status = r.status as RequestStatus;
-      const approvableOn = day(r.approvableOn);
-      const lineCount = Number(r.lineCount);
-      return {
-        id: Number(r.id),
-        docNo: String(r.docNo),
-        status,
-        priority: r.priority as RequestPriority,
-        departmentId: Number(r.departmentId),
-        departmentName: String(r.departmentName),
-        requesterId: Number(r.requesterId),
-        requesterName: String(r.requesterName),
-        submittedAt: iso(r.submittedAt)!,
-        reviewedAt: iso(r.reviewedAt),
-        reviewedByName: (r.reviewedByName as string | null) ?? null,
-        reason: (r.reason as string | null) ?? null,
-        lockedToday: c.cutoffEnabled && status === 'submitted' && approvableOn !== null && approvableOn > c.today,
-        deptConfirm: {
-          state: r.deptConfirm as 'none' | 'pending' | 'confirmed',
-          headName: (r.deptHeadName as string | null) ?? null,
-          confirmedByName: (r.deptConfirmedByName as string | null) ?? null,
-          confirmedAt: iso(r.deptConfirmedAt),
-        },
-        deptHeadId: r.deptHeadId == null ? null : Number(r.deptHeadId),
-        stockCheck: r.stockCheck as StockCheckState,
-        stockCheckSince: iso(r.stockCheckSince),
-        stockCheckedAt: iso(r.stockCheckedAt),
-        lineCount,
-        summary: lineCount > 3 ? `${String(r.summary)} 等 ${lineCount} 项` : String(r.summary),
-        unorderedLines: Number(r.unorderedLines),
-        allStopped: status === 'approved' && r.allStopped === true,
-        estimateCents: Math.round(Number(r.estimateCents)),
-        pricedLines: Number(r.pricedLines),
-        poIds: ids(r.poIds),
-        sourcingIds: ids(r.sourcingIds),
-      };
-    })();
-    c.requests.set(id, p);
-  }
-  return p;
-}
+    if (!r) return null;
+    const status = r.status as RequestStatus;
+    const approvableOn = day(r.approvableOn);
+    const lineCount = Number(r.lineCount);
+    return {
+      id: Number(r.id),
+      docNo: String(r.docNo),
+      status,
+      priority: r.priority as RequestPriority,
+      departmentId: Number(r.departmentId),
+      departmentName: String(r.departmentName),
+      requesterId: Number(r.requesterId),
+      requesterName: String(r.requesterName),
+      submittedAt: iso(r.submittedAt)!,
+      reviewedAt: iso(r.reviewedAt),
+      reviewedByName: (r.reviewedByName as string | null) ?? null,
+      reason: (r.reason as string | null) ?? null,
+      lockedToday: c.cutoffEnabled && status === 'submitted' && approvableOn !== null && approvableOn > c.today,
+      deptConfirm: {
+        state: r.deptConfirm as 'none' | 'pending' | 'confirmed',
+        headName: (r.deptHeadName as string | null) ?? null,
+        confirmedByName: (r.deptConfirmedByName as string | null) ?? null,
+        confirmedAt: iso(r.deptConfirmedAt),
+      },
+      deptHeadId: r.deptHeadId == null ? null : Number(r.deptHeadId),
+      stockCheck: r.stockCheck as StockCheckState,
+      stockCheckSince: iso(r.stockCheckSince),
+      stockCheckedAt: iso(r.stockCheckedAt),
+      lineCount,
+      summary: lineCount > 3 ? `${String(r.summary)} 等 ${lineCount} 项` : String(r.summary),
+      unorderedLines: Number(r.unorderedLines),
+      allStopped: status === 'approved' && r.allStopped === true,
+      overLimit: r.overLimit === true,
+      fromStock: status === 'approved' ? ((r.fromStock as 'held' | 'issued' | null) ?? null) : null,
+      estimateCents: Math.round(Number(r.estimateCents)),
+      pricedLines: Number(r.pricedLines),
+      poIds: ids(r.poIds),
+      sourcingIds: ids(r.sourcingIds),
+    };
+  });
 
-function poFact(c: Ctx, id: number) {
-  let p = c.pos.get(id);
-  if (!p) {
-    p = (async () => {
-      const { db } = c;
-      const [po] = await db<Record<string, unknown>[]>`
+const poFact = (c: Ctx, id: number) =>
+  once(c.pos, id, async () => {
+    const { db } = c;
+    const [po] = await db<Record<string, unknown>[]>`
         SELECT po.id, po.doc_no, po.status, coalesce(s.name, '自购 · ' || po.self_channel) AS supplier_name, po.total_cents, po.order_date,
                -- 供应商在订单确认链接里承诺的到货日（8.0.21 供应商门户）优先
                coalesce((SELECT c.promised_date FROM po_supplier_confirmations c WHERE c.purchase_order_id = po.id AND c.po_revision = po.revision), po.expected_date) AS expected_date, po.created_at,
@@ -178,73 +185,67 @@ function poFact(c: Ctx, id: number) {
         FROM purchase_orders po LEFT JOIN suppliers s ON s.id = po.supplier_id JOIN staff cb ON cb.id = po.created_by
         LEFT JOIN staff ab ON ab.id = po.approved_by
         WHERE po.id = ${id}`;
-      if (!po || po.status === 'cancelled') return null;
-      // 每行订了多少、合格实收多少（与采购单详情同一口径：已生效的单据）
-      const lines = await db<{ base: number; received: number }[]>`
+    if (!po || po.status === 'cancelled') return null;
+    // 每行订了多少、合格实收多少（与采购单详情同一口径：已生效的单据）
+    const lines = await db<{ base: number; received: number }[]>`
         SELECT pl.base_qty_milli - pl.stopped_milli AS base,
                coalesce((SELECT sum(l.qty_milli) FROM inv_doc_lines l JOIN inv_docs d ON d.id = l.doc_id WHERE l.po_line_id = pl.id AND d.status = 'confirmed'), 0) AS received
         FROM purchase_order_lines pl WHERE pl.po_id = ${id} AND pl.stopped_milli < pl.base_qty_milli`;
-      const receivedLines = lines.filter((l) => Number(l.received) >= Number(l.base)).length;
-      const anyReceived = lines.some((l) => Number(l.received) > 0);
-      const receiving: ReceivingState = !anyReceived ? 'none' : receivedLines === lines.length ? 'full' : 'partial';
-      const receipts = await db<{ id: number; docNo: string; status: InvDocStatus; docDate: unknown }[]>`
+    const receivedLines = lines.filter((l) => Number(l.received) >= Number(l.base)).length;
+    const anyReceived = lines.some((l) => Number(l.received) > 0);
+    const receiving: ReceivingState = !anyReceived ? 'none' : receivedLines === lines.length ? 'full' : 'partial';
+    const receipts = await db<{ id: number; docNo: string; status: InvDocStatus; docDate: unknown }[]>`
         SELECT id, doc_no, status, doc_date FROM inv_docs
         WHERE purchase_order_id = ${id} AND doc_type = 'receipt' AND status NOT IN ('cancelled', 'voided') ORDER BY doc_date, id`;
-      const money = await poMoney(db, id);
-      const brief = await approvalBrief(db, 'purchase_order', id);
-      const lineCount = Number(po.lineCount);
-      return {
-        id: Number(po.id),
-        docNo: String(po.docNo),
-        status: po.status as PoStatus,
-        supplierName: String(po.supplierName),
-        summary: lineCount > 3 ? `${String(po.summary)} 等 ${lineCount} 项` : String(po.summary),
-        lineCount,
-        receivedLines,
-        totalCents: Number(po.totalCents),
-        orderDate: day(po.orderDate)!,
-        expectedDate: day(po.expectedDate),
-        createdAt: iso(po.createdAt)!,
-        createdByName: String(po.createdByName),
-        submittedAt: iso(po.submittedAt),
-        approvedAt: iso(po.approvedAt),
-        approvedByName: (po.approvedByName as string | null) ?? null,
-        returnedReason: (po.returnedReason as string | null) ?? null,
-        closeReason: (po.closeReason as string | null) ?? null,
-        approval: brief
-          ? {
-              requestId: brief.requestId,
-              status: brief.status,
-              currentLevel: brief.currentLevel,
-              levels: brief.levels,
-              currentLabel: brief.stepLabels[brief.currentLevel - 1] ?? '负责人',
-              levelStartedAt: iso(brief.levelStartedAt)!,
-              overdue: brief.overdue,
-            }
-          : null,
-        receiving,
-        receivedCents: money.receivedCents,
-        paidCents: money.paidCents,
-        unpaidCents: money.unpaidCents,
-        receipts: receipts.map((r) => ({ id: Number(r.id), docNo: r.docNo, status: r.status, docDate: day(r.docDate)! })),
-        settlement: await poSettlement(db, id),
-        unclaimedLines: Number(po.unclaimedLines),
-        claimsPending: Number(po.claimsPending),
-        requestIds: ids(po.requestIds),
-        sourcingId: po.sourcingEventId == null ? null : Number(po.sourcingEventId),
-      };
-    })();
-    c.pos.set(id, p);
-  }
-  return p;
-}
+    const money = await poMoney(db, id);
+    const brief = await approvalBrief(db, 'purchase_order', id);
+    const lineCount = Number(po.lineCount);
+    return {
+      id: Number(po.id),
+      docNo: String(po.docNo),
+      status: po.status as PoStatus,
+      supplierName: String(po.supplierName),
+      summary: lineCount > 3 ? `${String(po.summary)} 等 ${lineCount} 项` : String(po.summary),
+      lineCount,
+      receivedLines,
+      totalCents: Number(po.totalCents),
+      orderDate: day(po.orderDate)!,
+      expectedDate: day(po.expectedDate),
+      createdAt: iso(po.createdAt)!,
+      createdByName: String(po.createdByName),
+      submittedAt: iso(po.submittedAt),
+      approvedAt: iso(po.approvedAt),
+      approvedByName: (po.approvedByName as string | null) ?? null,
+      returnedReason: (po.returnedReason as string | null) ?? null,
+      closeReason: (po.closeReason as string | null) ?? null,
+      approval: brief
+        ? {
+            requestId: brief.requestId,
+            status: brief.status,
+            currentLevel: brief.currentLevel,
+            levels: brief.levels,
+            currentLabel: brief.stepLabels[brief.currentLevel - 1] ?? '负责人',
+            levelStartedAt: iso(brief.levelStartedAt)!,
+            overdue: brief.overdue,
+          }
+        : null,
+      receiving,
+      receivedCents: money.receivedCents,
+      paidCents: money.paidCents,
+      unpaidCents: money.unpaidCents,
+      receipts: receipts.map((r) => ({ id: Number(r.id), docNo: r.docNo, status: r.status, docDate: day(r.docDate)! })),
+      settlement: await poSettlement(db, id),
+      unclaimedLines: Number(po.unclaimedLines),
+      claimsPending: Number(po.claimsPending),
+      requestIds: ids(po.requestIds),
+      sourcingId: po.sourcingEventId == null ? null : Number(po.sourcingEventId),
+    };
+  });
 
-function sourcingFact(c: Ctx, id: number) {
-  let p = c.sourcings.get(id);
-  if (!p) {
-    p = (async () => {
-      const { db } = c;
-      const [e] = await db<Record<string, unknown>[]>`
+const sourcingFact = (c: Ctx, id: number) =>
+  once(c.sourcings, id, async () => {
+    const { db } = c;
+    const [e] = await db<Record<string, unknown>[]>`
         SELECT e.id, e.doc_no, e.status, e.title, e.created_at, cb.display_name AS created_by_name, e.single_source, e.awarded_at,
                ab.display_name AS awarded_by_name,
                (SELECT sp.name FROM sourcing_quotes q JOIN suppliers sp ON sp.id = q.supplier_id WHERE q.id = e.awarded_quote_id) AS awarded_supplier_name,
@@ -257,29 +258,25 @@ function sourcingFact(c: Ctx, id: number) {
                coalesce((SELECT array_agg(po.id ORDER BY po.id) FROM purchase_orders po WHERE po.sourcing_event_id = e.id AND po.status <> 'cancelled'), '{}') AS po_ids
         FROM sourcing_events e JOIN staff cb ON cb.id = e.created_by LEFT JOIN staff ab ON ab.id = e.awarded_by
         WHERE e.id = ${id}`;
-      if (!e) return null;
-      return {
-        id: Number(e.id),
-        docNo: String(e.docNo),
-        status: e.status as SourcingStatus,
-        title: String(e.title),
-        createdAt: iso(e.createdAt)!,
-        createdByName: String(e.createdByName),
-        activeQuotes: Number(e.activeQuotes),
-        lastQuoteAt: iso(e.lastQuoteAt),
-        lowestLandedCents: e.lowestLandedCents == null ? null : Math.round(Number(e.lowestLandedCents)),
-        singleSource: Boolean(e.singleSource),
-        awardedAt: iso(e.awardedAt),
-        awardedByName: (e.awardedByName as string | null) ?? null,
-        awardedSupplierName: (e.awardedSupplierName as string | null) ?? null,
-        requestIds: ids(e.requestIds),
-        poIds: ids(e.poIds),
-      };
-    })();
-    c.sourcings.set(id, p);
-  }
-  return p;
-}
+    if (!e) return null;
+    return {
+      id: Number(e.id),
+      docNo: String(e.docNo),
+      status: e.status as SourcingStatus,
+      title: String(e.title),
+      createdAt: iso(e.createdAt)!,
+      createdByName: String(e.createdByName),
+      activeQuotes: Number(e.activeQuotes),
+      lastQuoteAt: iso(e.lastQuoteAt),
+      lowestLandedCents: e.lowestLandedCents == null ? null : Math.round(Number(e.lowestLandedCents)),
+      singleSource: Boolean(e.singleSource),
+      awardedAt: iso(e.awardedAt),
+      awardedByName: (e.awardedByName as string | null) ?? null,
+      awardedSupplierName: (e.awardedSupplierName as string | null) ?? null,
+      requestIds: ids(e.requestIds),
+      poIds: ids(e.poIds),
+    };
+  });
 
 const present = <T>(xs: (T | null)[]): T[] => xs.filter((x): x is T => x !== null);
 /** 几张询价单里用哪张：还在询价的优先，再是最近的 */

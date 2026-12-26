@@ -101,7 +101,7 @@ export async function acceptStock(tx: Tx, doc: DocRow, input: Input, actor: Acto
   const receiptId = receipt!.id;
   await attachReceiptPhotos(tx, receiptId, input.photoImageIds, actor);
   const ids = lines.map((l) => l.materialId);
-  const mats = await lockMaterials(tx, ids);
+  const mats = await lockMaterials(tx, lines);
   await lockDeptWarehouse(tx, wh.id);
   const extra = await tx<{ id: number; purchaseUnit: string; expiryTracked: boolean }[]>`SELECT id,purchase_unit,expiry_tracked FROM materials WHERE id IN ${tx(ids)}`;
   const received = [];

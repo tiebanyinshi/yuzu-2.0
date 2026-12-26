@@ -11,6 +11,7 @@ import { checkout, previewCheckout } from '../src/server/modules/frontdesk/check
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { frontdeskChecksOk, settlementChecksOk, checkinTag, checkoutPreview, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -19,30 +20,19 @@ let today: string;
 const item: Record<string, number> = {};
 
 const checks = async () => {
-  for (const c of (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { ok: boolean; label: string; detail: string }[]) {
-    expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
-  }
-  const st = (await api(ctx.app, ctx.owner, 'GET', `/api/settlements/${today}`)).body;
-  for (const c of st.checks as { ok: boolean; label: string; detail: string }[]) expect(c.ok, `${c.label}：${c.detail}`).toBe(true);
+  await frontdeskChecksOk(ctx);
+  await settlementChecksOk(ctx, today);
 };
 /** 接待一位客人（默认票种），返回来访 id */
-const enter = async (tagCode: string, zone: 'male' | 'female' = 'male') => {
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode, zone }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
-const post = async (visitId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number, cookie = ctx.clerk) => {
-  const r = await api(ctx.app, cookie, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines, expectedTotal });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as { lines: { id: number; name: string; status: string; amount: number }[]; bill: { amountCents: number } };
-};
+const enter = async (tagCode: string, zone: 'male' | 'female' = 'male') => (await checkinTag(ctx, tagCode, { zone })).id;
+const post = (visitId: number, lines: { itemId: number; quantity: number }[], expectedTotal: number, cookie = ctx.clerk) => chargeVisit(ctx, visitId, lines, expectedTotal, cookie);
 const visit = async (id: number) =>
   (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body as {
     status: string;
     bill: { amountCents: number };
     lines: { id: number; name: string; status: string; amount: number; voidReason: string | null; postedByName: string }[];
   };
-const preview = async (visitIds: number[]) => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitIds.join(',')}`)).body as { totalAmount: number };
+const preview = (visitIds: number[]) => checkoutPreview<{ totalAmount: number }>(ctx, visitIds);
 const items = async (checkoutId: number) =>
   ctx.sql<{ category: string; quantity: number; amount: number; discount: number }[]>`
     SELECT category, quantity, amount::int AS amount, discount::int AS discount FROM checkout_items WHERE checkout_id = ${checkoutId} ORDER BY category COLLATE "C", name COLLATE "C"`;
@@ -68,9 +58,7 @@ beforeAll(async () => {
     ['快照修脚', '快照足疗', 5000, null],
     ['快照私汤', '快照洗浴', 8800, 'female'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price, gender });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
-    item[name] = r.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price, gender });
   }
 });
 afterAll(async () => ctx.close());

@@ -3,24 +3,16 @@
 //   · 券模板的限定等级、发券规则的等级按对应表换成档级（发过券的模板、规则也换，换完保护照常）；
 //   · 岗位约束收「他店查询」；自检全 ✓。
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { businessDateOf } from '../src/shared/business-date';
 import { shiftDate } from '../src/shared/labels';
 import { hashPassword } from '../src/server/auth/password';
 import { loadConfig } from '../src/server/config';
-import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { ensureMembershipLive, membershipChecks } from '../src/server/modules/membership';
-import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB } from './helpers';
+import { migrationsFrom, PASSWORD, schemaBefore, TEST_DB, upgradeSql } from './helpers';
 
-let sql: Sql;
-
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 4 });
-});
-afterAll(async () => {
-  await sql.end({ timeout: 5 });
-});
+const sql = upgradeSql();
 
 /** 新建一个迁移到 039 的库 */
 async function schemaAt039() {

@@ -12,13 +12,14 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { APP_SHORT_NAMES } from '@shared/app-manifest';
 import { INSTANCE_LABELS, type InstanceKind } from '@shared/instance';
 import { qrShape, QR_COLORS } from '@shared/qr-svg';
 
 /** 清单文件最大读多少（字节）：正常的只有几百字节 */
 const MAX_MANIFEST_BYTES = 64 * 1024;
-/** 只有样式，没有脚本、外部图片、字体 */
-const CSP = ["default-src 'none'", "style-src 'unsafe-inline'", "img-src 'self' data:", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"].join('; ');
+/** 只有样式，没有脚本、外部图片、字体；应用清单只认本站的（装成 PWA 的设备在这一页添加到主屏幕时读，见 headLinks） */
+const CSP = ["default-src 'none'", "style-src 'unsafe-inline'", "img-src 'self' data:", "manifest-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"].join('; ');
 
 /** 安装包文件名：一层、普通字符，不带路径 */
 const SAFE_FILE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,159}$/;
@@ -222,30 +223,51 @@ function windowsCard(w: WindowsRelease | null): string {
   return card('windows', 'Windows 电脑', '前台收银电脑、后台电脑', body);
 }
 
+/** 「打开门店系统」写成链接：要在门店系统的页面上装，不是在这个下载页上（店主 2026-12-25 现场，见 headLinks） */
+const OPEN_STORE = '<a href="/">打开门店系统</a>';
+
 function macCard(): string {
   return card(
     'mac',
     'Mac',
     '不用下载，装成应用',
     `<ol class="steps">
-  <li><b>Chrome 或 Edge</b>：打开门店系统，点地址栏右边的「安装柚子」图标（或菜单 →「投放、保存和分享」→「安装柚子」）。</li>
-  <li><b>Safari 17 以上</b>：打开门店系统，菜单「文件」→「添加到程序坞」。</li>
+  <li><b>Chrome 或 Edge</b>：先${OPEN_STORE}，再点地址栏右边的「安装柚子」图标（或菜单 →「投放、保存和分享」→「安装柚子」）。</li>
+  <li><b>Safari 17 以上</b>：先${OPEN_STORE}，再点菜单「文件」→「添加到程序坞」。</li>
   <li>装好以后从程序坞或启动台打开，是一个单独的窗口。系统更新后空闲时自己换成新版。</li>
 </ol>`,
   );
 }
 
-function iosCard(): string {
+function iosCard(appName: string): string {
   return card(
     'ios',
     'iPhone / iPad',
     '不用下载，添加到主屏幕',
     `<ol class="steps">
-  <li>用 <b>Safari</b> 打开门店系统（别的浏览器不行）。</li>
+  <li>先用 <b>Safari</b> ${OPEN_STORE}（别的浏览器不行）。要在门店系统的页面上添加，不是这个下载页。</li>
   <li>点底部或右上角的「分享」按钮 →「添加到主屏幕」→「添加」。</li>
-  <li>从主屏幕的「柚子」图标打开，全屏没有地址栏。iPad 暂不支持接串口读卡器。</li>
+  <li>从主屏幕的「${esc(appName)}」图标打开，全屏没有地址栏。iPad 暂不支持接串口读卡器。</li>
 </ol>`,
   );
+}
+
+/**
+ * 图标与应用清单（店主 2026-12-25 现场：iPad 在这一页点了「添加到主屏幕」，桌面上不是柚子图标、是个「下」字。
+ * 这一页原来不带图标，苹果拿标题「下载门店应用」的第一个字顶上，点开也还是下载页）。
+ * · 每种设备都带柚子图标。
+ * · 装成 PWA 的设备（iPhone / iPad、Mac）再带门店系统的应用清单：在这一页点了添加到主屏幕、程序坞，
+ *   装上的也是门店系统本身（清单的 start_url 是 /），名字按实例取。
+ * · 安卓、Windows 不带清单：它们装外壳，免得浏览器在这一页另外提示「安装柚子」。
+ */
+export function headLinks(instance: InstanceKind, platform: DevicePlatform): string {
+  const icons = `<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">`;
+  if (platform !== 'ios' && platform !== 'mac') return icons;
+  return `${icons}
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="${esc(APP_SHORT_NAMES[instance])}">`;
 }
 
 function card(id: Exclude<DevicePlatform, null>, title: string, hint: string, body: string): string {
@@ -263,7 +285,7 @@ export function downloadPage(input: DownloadPageInput): string {
     android: androidCard(input.android, input.origin),
     windows: windowsCard(input.windows),
     mac: macCard(),
-    ios: iosCard(),
+    ios: iosCard(APP_SHORT_NAMES[instance]),
   };
   const order: Exclude<DevicePlatform, null>[] = ['android', 'windows', 'mac', 'ios'];
   if (platform) order.sort((a, b) => (a === platform ? -1 : b === platform ? 1 : 0));
@@ -277,6 +299,7 @@ export function downloadPage(input: DownloadPageInput): string {
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#F6F3EC">
+${headLinks(instance, platform)}
 <title>下载门店应用 · 柚子${official ? '' : `（${esc(label)}）`}</title>
 <style>
   :root { color-scheme: light dark; --paper: #f6f3ec; --card: #fffdf8; --line: #e4ded1; --ink: #1c231f; --ink2: #4a524c; --ink3: #616761; --pine: #24493a; --pine-soft: #dfe9e2; --yuzu: #f2c230; --yuzu-soft: #fcf0c8; --clay: #a54b37; --clay-soft: #f6e0d8; }
@@ -317,6 +340,8 @@ export function downloadPage(input: DownloadPageInput): string {
   .steps { margin: 14px 0 0; padding-left: 1.3em; color: var(--ink2); }
   .steps li { margin: 4px 0; }
   .steps b { color: var(--ink); }
+  .steps a { color: var(--pine); font-weight: 700; text-underline-offset: 3px; }
+  .steps a:focus-visible { outline: 3px solid var(--pine); outline-offset: 2px; border-radius: 4px; }
   .missing { margin: 4px 0; color: var(--ink3); }
   footer { margin-top: 20px; color: var(--ink3); font-size: 12.5px; }
   @media (max-width: 420px) { .qr-box { display: none; } }

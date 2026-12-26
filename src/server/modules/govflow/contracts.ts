@@ -6,7 +6,7 @@
 //   POST /api/gf/contracts/:id/change     变更：只减金额且其他不变保留原审批留记录；核心变更原审批作废、新事项重新路由
 // 签署（开始执行）、用印（完成，1 个工作日内归档）、归档走事项的「执行」接口，这里用钩子把关。
 
-import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { addWorkdays, GF_FLAGS } from '@shared/govflow';
 import {
@@ -24,22 +24,19 @@ import { formatAmount } from '@shared/money';
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../../db';
 import { isUniqueViolation } from '../../db';
-import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { nextDocNo, setTxTimeouts } from '../../lib/tx';
+import { nextDocNo, withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { NOT_EMPLOYEE_ROLES } from '../oa/org';
-import { docScope, insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, type DocRow } from './engine';
+import { staffOnly } from './staff-only';
+import { docByKey } from './doc-key';
+import { docScope, insertDoc, latestFlow, loadDoc, loadMembers, registerHooks, rolesOf, submitFlow, type DocRow, holidaysSince, gfToday } from './engine';
 import { currentEntity } from './contract-tasks';
 import { inLibrary } from './supply';
 import { templateFor } from './types';
-import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
 
-let TZ = DEFAULT_STORE_TIMEZONE;
 const uuid = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const yuan = (c: number) => `¥${formatAmount(c)}`;
 
@@ -140,13 +137,10 @@ async function prepare(tx: Tx, input: ContractInputT) {
 async function createContract(deps: Deps, input: ContractInputT, actor: Actor, opts: { relatedDocId?: number; version?: number; tx?: Tx; requestHash?: string } = {}) {
   const requestHash = opts.requestHash ?? hashRequest({ ...input, clientKey: undefined });
   const run = async (tx: Tx) => {
-    const [dup] = await tx<{ id: number; createdBy: number; requestHash: string }[]>`SELECT id, created_by, request_hash FROM gf_docs WHERE client_key = ${input.clientKey}`;
-    if (dup) {
-      if (Number(dup.createdBy) !== actor.id || dup.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一份合同，请刷新页面后重新填写');
-      return Number(dup.id);
-    }
+    const dup = await docByKey(tx, { clientKey: input.clientKey, actorId: actor.id, requestHash, mismatch: '该操作编号已用于另一份合同，请刷新页面后重新填写' });
+    if (dup) return dup;
     const p = await prepare(tx, input);
-    const today = todayIn(TZ);
+    const today = gfToday();
     const contractNo = await nextDocNo(tx, 'gf_contract', 'HT', today);
     const id = await insertDoc(
       tx,
@@ -194,8 +188,7 @@ async function createContract(deps: Deps, input: ContractInputT, actor: Actor, o
   };
   if (opts.tx) return run(opts.tx);
   try {
-    return await deps.sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    return await withTx(deps.sql, async (tx) => {
       return run(tx);
     });
   } catch (error) {
@@ -226,10 +219,7 @@ registerHooks('contract', {
       await tx`UPDATE gf_docs SET payload = payload || ${tx.json({ signedAt: new Date().toISOString() } as never)} WHERE id = ${doc.id}`;
     } else if (step === 'complete') {
       // 用印：1 个工作日内扫描归档（没归档前是「后补待完成」，过期算逾期）
-      const holidays = new Map(
-        (await tx<{ day: string; kind: 'holiday' | 'workday' }[]>`SELECT day::text AS day, kind FROM oa_holidays WHERE day >= ${todayIn(TZ)}::date - 7`).map((h) => [h.day, h.kind]),
-      );
-      const due = addWorkdays(todayIn(TZ), 1, holidays);
+      const due = addWorkdays(gfToday(), 1, await holidaysSince(tx, 7));
       await tx`UPDATE gf_docs SET due_on = ${due}, backfill_open = true, payload = payload || ${tx.json({ sealedAt: new Date().toISOString() } as never)} WHERE id = ${doc.id}`;
     } else {
       await tx`UPDATE gf_docs SET backfill_open = false WHERE id = ${doc.id}`;
@@ -276,12 +266,6 @@ const ChangeInput = Amounts.extend({
 
 export function registerContractRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  TZ = deps.config.timezone;
-  const signedIn = guard();
-  const staffOnly: preHandlerAsyncHookHandler = async function (req, reply) {
-    await signedIn.call(this, req, reply);
-    if ((NOT_EMPLOYEE_ROLES as readonly string[]).includes(req.actor.role)) throw forbidden('这个账号不能用业财法审批');
-  };
 
   app.post('/api/gf/contracts/classify', { preHandler: staffOnly }, async (req) => classifyContract(parse(Substance, req.body)));
   app.post('/api/gf/contracts', { preHandler: staffOnly }, async (req) => {
@@ -319,8 +303,7 @@ export function registerContractRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/gf/contracts/:id/change', { preHandler: staffOnly }, async (req) => {
     const { id } = parse(idParam, req.params);
     const input = parse(ChangeInput, req.body);
-    const result = await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
+    const result = await withTx(sql, async (tx) => {
       const doc = await loadDoc(tx, id, true);
       if (doc.docType !== 'contract') throw notFound('不是合同');
       if (doc.createdBy !== req.actor.id && doc.performerId !== req.actor.id && !can(req.actor, 'gf.roles')) throw forbidden('只有发起人或履约执行人能发起变更');

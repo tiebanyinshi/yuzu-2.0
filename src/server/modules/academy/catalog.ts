@@ -11,14 +11,12 @@ import {
   type AcademyCourseSummary,
   type AcademyCover,
   type AcademyHome,
-  type AcademyLessonKind,
   type AcademyLessonState,
   type AcademyLessonSummary,
   type AcademyLessonView,
   type AcademyMe,
   type AcademyPathDetail,
   type AcademyPathSummary,
-  type AcademyStatus,
 } from '@shared/academy';
 import type { Db, Fragment } from '../../db';
 import { forbidden, notFound } from '../../lib/errors';
@@ -27,25 +25,7 @@ import { assertCourseOpen, assignmentMatches, courseListed, type Learner } from 
 
 // ───────────────────────── 课程 ─────────────────────────
 
-interface CourseRow {
-  id: number;
-  code: string | null;
-  title: string;
-  summary: string;
-  category: AcademyCategory;
-  departmentKey: string | null;
-  deptOnly: boolean;
-  cover: AcademyCover;
-  status: AcademyStatus;
-  sort: number;
-  version: number;
-  lessonCount: number;
-  doneCount: number;
-  minutes: number;
-  credits: number;
-  ratingAvg: number | null;
-  ratingCount: number;
-}
+type CourseRow = Omit<AcademyCourseSummary, 'rating'> & { ratingAvg: number | null; ratingCount: number };
 
 /** 课程列表的一行：上架课时数、我完成的数、时长、学分、评分（staffId 为空时不算「我完成的」） */
 export const courseSelect = (db: Db, staffId: number | null, extra: Fragment = db``) => db`
@@ -61,23 +41,9 @@ export const courseSelect = (db: Db, staffId: number | null, extra: Fragment = d
     SELECT round(avg(f.rating)::numeric, 1)::float8 AS rating_avg, count(*)::int AS rating_count
     FROM academy_feedback f WHERE f.course_id = c.id) fb ON true`;
 
-export const toCourse = (r: CourseRow): AcademyCourseSummary => ({
-  id: Number(r.id),
-  code: r.code,
-  title: r.title,
-  summary: r.summary,
-  category: r.category,
-  departmentKey: r.departmentKey,
-  deptOnly: r.deptOnly,
-  cover: r.cover,
-  status: r.status,
-  sort: r.sort,
-  lessonCount: r.lessonCount,
-  doneCount: r.doneCount,
-  minutes: r.minutes,
-  credits: r.credits,
-  rating: r.ratingCount ? { avg: Number(r.ratingAvg), count: r.ratingCount } : null,
-  version: r.version,
+export const toCourse = ({ ratingAvg, ratingCount, ...r }: CourseRow): AcademyCourseSummary => ({
+  ...r,
+  rating: ratingCount ? { avg: Number(ratingAvg), count: ratingCount } : null,
 });
 
 export async function listCourses(db: Db, l: Learner, filter: { category?: AcademyCategory; q?: string }): Promise<AcademyCourseSummary[]> {
@@ -91,21 +57,7 @@ export async function listCourses(db: Db, l: Learner, filter: { category?: Acade
   return rows.map(toCourse);
 }
 
-interface LessonRow {
-  id: number;
-  courseId: number;
-  seq: number;
-  title: string;
-  kind: AcademyLessonKind;
-  minutes: number;
-  credits: number;
-  active: boolean;
-  quizCount: number | null;
-  quizPass: number | null;
-  fileId: number | null;
-  startedAt: string | null;
-  completedAt: string | null;
-}
+type LessonRow = Omit<AcademyLessonSummary, 'state' | 'quiz'> & { quizCount: number | null; quizPass: number | null; startedAt: string | null; completedAt: string | null };
 
 export const lessonSelect = (db: Db, staffId: number | null, extra: Fragment = db``) => db`
   l.id, l.course_id, l.seq, l.title, l.kind, l.minutes, l.credits, l.active, l.quiz_count, l.quiz_pass, l.file_id,
@@ -170,21 +122,6 @@ export async function lessonView(db: Db, l: Learner, lessonId: number): Promise<
 
 // ───────────────────────── 学习地图 ─────────────────────────
 
-interface PathRow {
-  id: number;
-  code: string | null;
-  title: string;
-  summary: string;
-  cover: AcademyCover;
-  status: AcademyStatus;
-  sort: number;
-  credits: number;
-  validMonths: number | null;
-  version: number;
-  courseCount: number;
-  doneCount: number;
-}
-
 /** 一门课（地图阶段 pc 的课）我完成了没有：上架课时 > 0 且都完成 */
 export const courseDone = (db: Db, staffId: number | null) => db`(
   SELECT count(*) > 0 AND count(*) = count(pr.completed_at)
@@ -200,28 +137,12 @@ export const pathSelect = (db: Db, staffId: number | null, extra: Fragment = db`
    WHERE pc.path_id = p.id AND sc.status = 'published' AND ${courseDone(db, staffId)}) AS done_count ${extra}
   FROM academy_paths p`;
 
-export const toPath = (r: PathRow): AcademyPathSummary => ({
-  id: Number(r.id),
-  code: r.code,
-  title: r.title,
-  summary: r.summary,
-  cover: r.cover,
-  status: r.status,
-  sort: r.sort,
-  credits: r.credits,
-  validMonths: r.validMonths,
-  courseCount: r.courseCount,
-  doneCount: r.doneCount,
-  version: r.version,
-});
-
 export async function listPaths(db: Db, l: Learner): Promise<AcademyPathSummary[]> {
-  const rows = await db<PathRow[]>`SELECT ${pathSelect(db, l.id)} WHERE p.status = 'published' ORDER BY p.sort, p.id`;
-  return rows.map(toPath);
+  return db<AcademyPathSummary[]>`SELECT ${pathSelect(db, l.id)} WHERE p.status = 'published' ORDER BY p.sort, p.id`;
 }
 
 export async function pathDetail(db: Db, l: Learner, id: number): Promise<AcademyPathDetail> {
-  const [row] = await db<PathRow[]>`SELECT ${pathSelect(db, l.id)} WHERE p.id = ${id}`;
+  const [row] = await db<AcademyPathSummary[]>`SELECT ${pathSelect(db, l.id)} WHERE p.id = ${id}`;
   if (!row) throw notFound('没有这张学习地图');
   if (row.status !== 'published' && !l.canManage) throw forbidden('这张学习地图还没上架');
   // 地图里的课按课程列表同一个条件给员工看（XT02，Codex 审查 1f57180）：被指派到地图就算被指派到它的课，
@@ -229,7 +150,7 @@ export async function pathDetail(db: Db, l: Learner, id: number): Promise<Academ
   const stages = await db<CourseRow[]>`
     SELECT ${courseSelect(db, l.id)} JOIN academy_path_courses pc ON pc.course_id = c.id AND pc.path_id = ${id}
     WHERE ${l.canManage ? db`TRUE` : courseListed(db, l)} ORDER BY pc.seq`;
-  return { ...toPath(row), stages: stages.map(toCourse) };
+  return { ...row, stages: stages.map(toCourse) };
 }
 
 // ───────────────────────── 我的必修与推荐 ─────────────────────────
@@ -270,7 +191,7 @@ export async function myAssigned(db: Db, l: Learner, today: string): Promise<{ r
   const items = [...byTarget.values()];
   const pathIds = items.filter((i) => i.kind === 'path').map((i) => i.id);
   const courseIds = items.filter((i) => i.kind === 'course').map((i) => i.id);
-  const pathStats = pathIds.length ? await db<PathRow[]>`SELECT ${pathSelect(db, l.id)} WHERE p.id IN ${db(pathIds)}` : [];
+  const pathStats = pathIds.length ? await db<AcademyPathSummary[]>`SELECT ${pathSelect(db, l.id)} WHERE p.id IN ${db(pathIds)}` : [];
   const courseStats = courseIds.length ? await db<CourseRow[]>`SELECT ${courseSelect(db, l.id)} WHERE c.id IN ${db(courseIds)}` : [];
   for (const i of items) {
     if (i.kind === 'path') {
@@ -300,18 +221,7 @@ export const staffStoreName = (db: Db) => db`COALESCE((
 
 export async function myProfile(db: Db, l: Learner, today: string): Promise<AcademyMe> {
   const monthStart = `${today.slice(0, 7)}-01`;
-  const [r] = await db<
-    {
-      name: string;
-      storeName: string | null;
-      departmentName: string | null;
-      positionTitle: string | null;
-      credits: number;
-      seconds: number;
-      monthSeconds: number;
-      completedLessons: number;
-    }[]
-  >`
+  const [r] = await db<Omit<AcademyMe, 'staffId' | 'level' | 'nextLevel'>[]>`
     SELECT s.display_name AS name, ${staffStoreName(db)} AS store_name, d.name AS department_name, pc.title AS position_title,
       (SELECT COALESCE(sum(points), 0)::int FROM academy_credits WHERE staff_id = s.id) AS credits,
       (SELECT COALESCE(sum(seconds), 0)::int FROM academy_study_days WHERE staff_id = s.id) AS seconds,
@@ -320,19 +230,7 @@ export async function myProfile(db: Db, l: Learner, today: string): Promise<Acad
     FROM staff s LEFT JOIN position_catalog pc ON pc.key = s.position LEFT JOIN org_departments d ON d.key = pc.department
     WHERE s.id = ${l.id}`;
   const level = academyLevelOf(r!.credits);
-  return {
-    staffId: l.id,
-    name: r!.name,
-    storeName: r!.storeName,
-    departmentName: r!.departmentName,
-    positionTitle: r!.positionTitle,
-    credits: r!.credits,
-    level: level.current,
-    nextLevel: level.next,
-    seconds: r!.seconds,
-    monthSeconds: r!.monthSeconds,
-    completedLessons: r!.completedLessons,
-  };
+  return { staffId: l.id, ...r!, level: level.current, nextLevel: level.next };
 }
 
 export async function home(db: Db, l: Learner, today: string): Promise<AcademyHome> {

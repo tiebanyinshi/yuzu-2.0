@@ -32,7 +32,6 @@ import {
   type ScheduleGrantPerm,
   type ScheduleGrantSaved,
   type ScheduleGrantStatus,
-  type ScheduleScopeType,
 } from '@shared/oa';
 import { shiftDate } from '@shared/labels';
 import { can, type Duty, type Role } from '@shared/permissions';
@@ -44,11 +43,10 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { daysBetween, todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { dateSchema, idParam, parse } from '../../lib/validate';
-import { erpOpAbandoned } from '../erp-ops';
+import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { storeEmployee } from './attendance-setup';
 import { notify } from './notifications';
 import { NOT_EMPLOYEE_ROLES } from './org';
@@ -109,8 +107,7 @@ function expandDeptTree(depts: readonly DeptRow[], roots: readonly PositionDepar
 }
 
 async function loadDepts(db: Db): Promise<DeptRow[]> {
-  const rows = await db<DeptRow[]>`SELECT key, parent_key, head_staff_id FROM org_departments ORDER BY sort, key`;
-  return rows.map((r) => ({ ...r, headStaffId: r.headStaffId === null ? null : Number(r.headStaffId) }));
+  return db<DeptRow[]>`SELECT key, parent_key, head_staff_id FROM org_departments ORDER BY sort, key`;
 }
 
 /**
@@ -144,16 +141,7 @@ async function resolveBuiltIn(db: Db, actor: Actor, depts: readonly DeptRow[], l
   return { role: 'none', depts: [], viewOnlyDept, livePosition: me.position, active: true };
 }
 
-interface RawActiveGrant {
-  id: number;
-  permissions: ScheduleGrantPerm[];
-  scopeType: ScheduleScopeType;
-  scopeGroupId: number | null;
-  scopeDeptKey: PositionDepartment | null;
-  scopeStaffIds: number[] | null;
-  scopeCapDepts: PositionDepartment[] | null;
-  granteePosition: PositionKey;
-}
+type RawActiveGrant = Pick<ScheduleGrant, 'id' | 'permissions' | 'scopeType' | 'scopeGroupId' | 'scopeDeptKey' | 'scopeStaffIds' | 'scopeCapDepts' | 'granteePosition'>;
 
 /**
  * 服务端统一的排班权限与范围校验：
@@ -311,31 +299,7 @@ export async function resolveScheduleAccess(db: Db, actor: Actor, today: string,
   };
 }
 
-interface GrantListRow {
-  id: number;
-  grantorStaffId: number;
-  grantorName: string;
-  granteeStaffId: number;
-  granteeName: string;
-  granteePosition: PositionKey;
-  granteeCurrentPosition: PositionKey | null;
-  granteeActive: boolean;
-  granteeEmploymentStatus: string;
-  permissions: ScheduleGrantPerm[];
-  scopeType: ScheduleScopeType;
-  scopeGroupId: number | null;
-  scopeGroupName: string | null;
-  scopeDeptKey: PositionDepartment | null;
-  scopeStaffIds: number[] | null;
-  scopeCapDepts: PositionDepartment[] | null;
-  validFrom: string;
-  validTo: string;
-  note: string;
-  createdAt: Date;
-  revokedAt: Date | null;
-  revokedByName: string | null;
-  revokeReason: string | null;
-}
+type GrantListRow = Omit<ScheduleGrant, 'scopeDeptName' | 'scopeStaffNames' | 'status' | 'canRevoke'> & { granteeActive: boolean; granteeEmploymentStatus: string };
 
 function grantStatusOf(r: GrantListRow, today: string): ScheduleGrantStatus {
   if (r.revokedAt) return 'revoked';
@@ -353,34 +317,15 @@ async function hydrateGrants(db: Db, rows: GrantListRow[], today: string, actorI
     for (const s of sRows) staffNames.set(Number(s.id), s.displayName);
   }
   return rows.map((r) => {
+    const { granteeActive: _a, granteeEmploymentStatus: _e, ...grant } = r;
     const sids = r.scopeStaffIds ? r.scopeStaffIds.map(Number) : null;
-    const status = grantStatusOf(r, today);
     return {
-      id: Number(r.id),
-      grantorStaffId: Number(r.grantorStaffId),
-      grantorName: r.grantorName,
-      granteeStaffId: Number(r.granteeStaffId),
-      granteeName: r.granteeName,
-      granteePosition: r.granteePosition,
-      granteeCurrentPosition: r.granteeCurrentPosition,
-      permissions: r.permissions,
-      scopeType: r.scopeType,
-      scopeGroupId: r.scopeGroupId === null ? null : Number(r.scopeGroupId),
-      scopeGroupName: r.scopeGroupName,
-      scopeDeptKey: r.scopeDeptKey,
+      ...grant,
       scopeDeptName: r.scopeDeptKey ? departmentName(r.scopeDeptKey) : null,
       scopeStaffIds: sids,
       scopeStaffNames: sids ? sids.map((id) => staffNames.get(id) ?? `#${id}`) : [],
-      scopeCapDepts: r.scopeCapDepts,
-      validFrom: r.validFrom,
-      validTo: r.validTo,
-      note: r.note,
-      status,
-      createdAt: new Date(r.createdAt).toISOString(),
-      revokedAt: r.revokedAt ? new Date(r.revokedAt).toISOString() : null,
-      revokedByName: r.revokedByName,
-      revokeReason: r.revokeReason,
-      canRevoke: !r.revokedAt && (isHr || Number(r.grantorStaffId) === actorId),
+      status: grantStatusOf(r, today),
+      canRevoke: !r.revokedAt && (isHr || r.grantorStaffId === actorId),
     };
   });
 }
@@ -536,17 +481,9 @@ export function registerOaScheduleGrantRoutes(app: FastifyInstance, deps: Deps) 
     });
 
     const out = await sql.begin(async (tx): Promise<{ id: number; replayed: boolean; isHr: boolean }> => {
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (Number(seen.staffId) !== req.actor.id && !can(req.actor, 'hr.attendance')) throw forbidden('该操作编号属于他人，不能重提');
-        if (seen.opType !== 'oa_schedule_grant' || seen.requestHash !== hash) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重试');
-        }
-        return { id: Number(seen.refId), replayed: true, isHr: can(req.actor, 'hr.attendance') };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_schedule_grant', erpOpAbandoned);
+      const op = { key: input.clientKey, type: 'oa_schedule_grant', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重试', foreign: can(req.actor, 'hr.attendance') ? undefined : '该操作编号属于他人，不能重提' });
+      if (done !== null) return { id: done, replayed: true, isHr: can(req.actor, 'hr.attendance') };
 
       // 先锁 owner 再锁非 owner、同组按 id 升序（FOR SHARE），与 PUT /api/staff/:id、oa/org.ts、oa/attendance-setup.ts 一致，杜绝成环死锁
       const pair = [req.actor.id, input.granteeStaffId].sort((a, b) => a - b);
@@ -622,9 +559,7 @@ export function registerOaScheduleGrantRoutes(app: FastifyInstance, deps: Deps) 
            ${validFrom}::date, ${validTo}::date, ${grantee.position}, ${input.note}, ${input.clientKey})
         RETURNING id`;
       const id = Number(inserted!.id);
-      await tx`
-        INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
-        VALUES (${input.clientKey}, 'oa_schedule_grant', ${hash}, ${id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, id);
 
       const permText = perms.map((p) => SCHEDULE_GRANT_PERM_LABELS[p]).join('、');
       const [hydrated] = await hydrateGrants(tx, await queryGrantRows(tx, tx`g.id = ${id}`), today, req.actor.id, isHr);
@@ -677,17 +612,9 @@ export function registerOaScheduleGrantRoutes(app: FastifyInstance, deps: Deps) 
     const hash = hashRequest({ op: 'revoke', staffId: req.actor.id, storeId: store, grantId: id, reason: input.reason });
 
     const out = await sql.begin(async (tx): Promise<{ replayed: boolean; isHr: boolean }> => {
-      await lockOpKey(tx, input.clientKey);
-      const [seen] = await tx<{ opType: string; requestHash: string; refId: number; staffId: number }[]>`
-        SELECT op_type, request_hash, ref_id, staff_id FROM idempotency_keys WHERE key = ${input.clientKey}`;
-      if (seen) {
-        if (Number(seen.staffId) !== req.actor.id && !can(req.actor, 'hr.attendance')) throw forbidden('该操作编号属于他人，不能重提');
-        if (seen.opType !== 'oa_schedule_grant' || seen.requestHash !== hash) {
-          throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重试');
-        }
-        return { replayed: true, isHr: can(req.actor, 'hr.attendance') };
-      }
-      await assertNotFenced(tx, input.clientKey, 'oa_schedule_grant', erpOpAbandoned);
+      const op = { key: input.clientKey, type: 'oa_schedule_grant', requestHash: hash, staffId: req.actor.id } as const;
+      const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重试', foreign: can(req.actor, 'hr.attendance') ? undefined : '该操作编号属于他人，不能重提' });
+      if (done !== null) return { replayed: true, isHr: can(req.actor, 'hr.attendance') };
 
       const depts = await loadDepts(tx);
       const builtIn = await resolveBuiltIn(tx, req.actor, depts, true);
@@ -707,9 +634,7 @@ export function registerOaScheduleGrantRoutes(app: FastifyInstance, deps: Deps) 
         UPDATE oa_schedule_grants
         SET revoked_at = now(), revoked_by = ${req.actor.id}, revoke_reason = ${input.reason || null}
         WHERE id = ${id}`;
-      await tx`
-        INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id)
-        VALUES (${input.clientKey}, 'oa_schedule_grant', ${hash}, ${id}, ${req.actor.id})`;
+      await saveErpOp(tx, op, id);
       const [grantee] = await tx<{ displayName: string }[]>`SELECT display_name FROM staff WHERE id = ${row.granteeStaffId}`;
       await writeAudit(tx, {
         staffId: req.actor.id,

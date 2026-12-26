@@ -3,6 +3,7 @@
 
 import type { ApprovalBrief } from './approvals';
 import type { PayMethod } from './purchasing';
+import type { DocTrail, VoidTrail } from './doc-trail';
 
 export const EXPENSE_CATEGORIES = ['office', 'fixed_asset', 'low_value', 'freight'] as const;
 export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
@@ -147,16 +148,7 @@ export interface ExpenseClaimSummary {
   createdAt: string;
 }
 
-export interface ExpenseClaim extends ExpenseClaimSummary {
-  note: string;
-  createdBy: number;
-  confirmedByName: string | null;
-  confirmedAt: string | null;
-  returnedReason: string | null;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
-  isSynthetic: boolean;
+export interface ExpenseClaim extends ExpenseClaimSummary, DocTrail {
   lines: ExpenseClaimLine[];
   approvals: { id: number; action: string; actorName: string; reason: string; createdAt: string }[];
   /** 审批中心（v0.7.30）：在审的审批单，没有在审的取最近一张；从没走过审批中心的为空 */
@@ -224,13 +216,10 @@ export interface PettySettlement {
   voidReason: string | null;
 }
 
-export interface PettyAdvance extends PettyAdvanceSummary {
+export interface PettyAdvance extends PettyAdvanceSummary, VoidTrail {
   note: string;
   createdByName: string;
   createdAt: string;
-  voidedByName: string | null;
-  voidedAt: string | null;
-  voidReason: string | null;
   isSynthetic: boolean;
   claims: ExpenseClaimSummary[];
   settlements: PettySettlement[];

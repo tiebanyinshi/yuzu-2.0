@@ -59,10 +59,9 @@ import { loadPatrolSettings } from './patrol/core';
 import { guardAny } from '../auth/guard';
 import { loadRoleOverrides } from '../auth/role-permissions';
 import { applyAdjust, hasAllPermissions, isCustomPosition, POSITION_KEYS, positionLabel, type PositionOverrides } from '@shared/positions';
-import { writeAudit } from '../lib/audit';
-import type { Actor, Deps } from '../lib/context';
+import { ctxOf, type Actor, type Deps } from '../lib/context';
 import { badRequest } from '../lib/errors';
-import { sameJson } from '../lib/rule-settings';
+import { sameJson, saveRuleSetting } from '../lib/rule-settings';
 import { parse } from '../lib/validate';
 import { loadFrontdeskRules } from './frontdesk/common';
 import { loadRiskRules, RISK_RULES_KEY } from './frontdesk/risk';
@@ -90,7 +89,6 @@ import { DEFAULT_BOOKING_RULES, type BookingRules } from '@shared/bookings';
 import { DEFAULT_USAGE_RULES } from '@shared/usages';
 import { loadGuideRules } from './guide';
 import { DEFAULT_GUIDE_RULES } from '@shared/guide';
-import { lockSettings } from '../lib/rule-settings';
 import { currentStoreId } from '../lib/store-context';
 
 // 存进 jsonb 的对象键会重新排序（例如会员规则的各档），比较前按键名排好
@@ -114,279 +112,105 @@ async function settingsMeta(db: Db): Promise<Map<string, Meta>> {
   return new Map(rows.filter((r) => r.updatedBy).map((r) => [r.key, { updatedAt: new Date(r.updatedAt).toISOString(), updatedBy: r.updatedBy }]));
 }
 
+/**
+ * 一条规则除了名字与取值以外的几项。pending 不写按「店主还没签认、先按推荐做的默认做法」；
+ * defaultValue 只在默认值不按 text 说的写（功能开关的默认值写「关闭」，出厂是开着的也这样写）
+ */
+type RuleMore = Partial<Pick<RuleEntry, 'pending' | 'tab' | 'href' | 'hint' | 'defaultValue'>>;
+
 /** 规则总表：各项设置的当前值与默认值；pending 为店主还没签认、先按推荐做的默认做法 */
 export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
   const s = await loadSettings(db);
   const d = DEFAULT_SETTINGS;
   const fd = await loadFrontdeskRules(db);
-  const fdd: FrontdeskRules = DEFAULT_FRONTDESK_RULES;
   const inv = await loadInventorySettings(db);
   const pr = await loadPurchaseRules(db);
   const ar = await loadAutoReplenish(db);
   const sur = await loadStockUsageRules(db);
   const tech = await loadTechnicianRules(db);
-  const techd = DEFAULT_TECHNICIAN_RULES;
   const overrides = await loadRoleOverrides(db);
   const meta = await settingsMeta(db);
   const none: Meta = { updatedAt: null, updatedBy: null };
-  const m = (key: string) => meta.get(key) ?? none;
   const k = SETTINGS_KEYS;
-  const sk = (prop: (typeof k)[keyof typeof k]) => Object.keys(k).find((x) => k[x as keyof typeof k] === prop)!;
 
   const entries: RuleEntry[] = [];
   const add = (e: Omit<RuleEntry, 'isDefault' | 'updatedAt' | 'updatedBy'> & { current: unknown; dflt: unknown; metaKey: string }) => {
     const { current, dflt, metaKey, ...rest } = e;
-    entries.push({ ...rest, isDefault: same(current, dflt), ...m(metaKey) });
+    entries.push({ ...rest, isDefault: same(current, dflt), ...(meta.get(metaKey) ?? none) });
   };
-  const hours = (h: number) => `每天 ${String(h).padStart(2, '0')}:00`;
-  const window = (h: number | null) => (h === null ? '不限' : `消费 / 结账后 ${describeHours(h)}内`);
+  /**
+   * 同一份设置里的几条规则：现在的值与默认值用同一个 text 说成一句话；fields 是这一条看的字段，有一个和默认不同就算改过。
+   * metaKey 是这份设置在库里的键（按它找最近谁改的），不写就是这一条的 key
+   */
+  const sheet =
+    <R extends object>(cur: R, dflt: R, base: Pick<RuleEntry, 'group' | 'section'> & RuleMore & { metaKey?: string }) =>
+    (key: string, label: string, fields: (keyof R)[], text: (r: R) => string, more: RuleMore = {}) =>
+      add({ key, label, pending: true, metaKey: key, value: text(cur), defaultValue: text(dflt), ...base, ...more, current: fields.map((f) => cur[f]), dflt: fields.map((f) => dflt[f]) });
   const days = (n: number | null) => (n === null ? '长期有效' : `${n} 天`);
+  const pad = (n: number) => String(n).padStart(2, '0');
+
+  // ── 门店与营业 ──
+  const store = sheet(s, d, { group: 'store', section: 'rules' });
+  store('store_name', '门店名称', ['storeName'], (r) => r.storeName, { pending: false });
+  store('business_day_start_hour', '营业日切换时间', ['businessDayStartHour'], (r) => `每天 ${pad(r.businessDayStartHour)}:00`, { hint: '凌晨的业务记入前一个营业日' });
+  store('business_hours', '营业时间', ['businessHours'], (r) => describeBusinessHours(r.businessHours), { hint: '只用于显示与提醒' });
+  store('hide_pending_marks', '「待确认」标记', ['hidePendingMarks'], (r) => onOff(r.hidePendingMarks, '隐藏（店主已签认）', '显示'), { pending: false });
+  // ── 储值与收款 ──
+  const wallet = sheet(s, d, { group: 'wallet', section: 'rules' });
+  wallet('deduction_rule', '本金与赠金的扣款顺序', ['deductionRule'], (r) => DEDUCTION_RULE_LABELS[r.deductionRule].title);
+  // 储值按每笔充值分开扣、分开退（docs/WALLET_LOTS.md，CZT12）
+  wallet('wallet_lots_from', '新扣款与退款规则的启用日期', ['walletLotsFrom'], (r) => r.walletLotsFrom ?? '没启用', {
+    pending: false,
+    hint: '到了这一天，储值按每笔充值分开扣、分开退；只有店主能改，启用以后不能改回',
+  });
+  wallet('max_recharge_cents', '单笔充值上限', ['maxRechargeCents'], (r) => formatYuan(r.maxRechargeCents), { pending: false, hint: '超过需店主或店总当场授权' });
+  wallet('max_consume_cents', '单笔消费上限', ['maxConsumeCents'], (r) => formatYuan(r.maxConsumeCents), { pending: false, hint: '超过需店主或店总当场授权' });
+  // 充值当日的储值消费比例（8.0.4 需求表 04，HY01）
+  wallet('recharge_spend_pct', '充值当日的储值消费上限', ['rechargeSpendPct'], (r) => (r.rechargeSpendPct === null ? '不限' : `当天第一笔充值前的余额 + 当天充值 × ${r.rechargeSpendPct}%`), {
+    hint: '超过的储值支付直接拒绝并显示剩余额度；没充值的日子不限',
+  });
+  // 8.3.37（PRD D3）：当天充值按什么算
+  wallet('recharge_spend_base', '充值当日的消费上限按什么算', ['rechargeSpendBase'], (r) => RECHARGE_SPEND_BASE_LABELS[r.rechargeSpendBase], {
+    pending: false,
+    hint: '「当天充值」算实收加赠金（店主定版默认），或只算实收；收银台推荐最低充值用同一个算法',
+  });
+  wallet('reversal_window_hours', '撤销与反结账时限', ['reversalWindowHours'], (r) => (r.reversalWindowHours === null ? '不限' : `消费 / 结账后 ${describeHours(r.reversalWindowHours)}内`), {
+    pending: false,
+    hint: '超过后只有店主可以',
+  });
+  wallet('require_open_shift', '收款前必须先开班', ['requireOpenShift'], (r) => onOff(r.requireOpenShift, '必须先开班', '不要求'), { pending: false });
+  // 交班方式（v0.7.28 ⑨，N11 待确认）
+  wallet('shift_mode', '交班方式', ['shiftMode'], (r) => SHIFT_MODE_LABELS[r.shiftMode], { hint: '按钱箱交班：同一个钱箱的人在同一个班次上，交班时点这个钱箱的钱' });
+  wallet(
+    'cash_drawers',
+    '钱箱',
+    ['cashDrawers'],
+    (r) =>
+      r.cashDrawers
+        .filter((x) => x.active)
+        .map((x) => x.label)
+        .join('、') || '没有启用的钱箱',
+    { hint: '按钱箱交班时开班选钱箱' },
+  );
+  wallet('custom_bonus_valid_days', '自定义赠金有效期', ['customBonusValidDays'], (r) => days(r.customBonusValidDays), { hint: '套餐的赠金有效期在「价目与套餐」里设置' });
+  // ── 会员与渠道 ──
   const channels = (list: typeof s.memberChannels) => {
     const on = list.filter((c) => c.active).map((c) => c.label);
     return `${on.join('、') || '没有启用的渠道'}${list.length > on.length ? `（另有 ${list.length - on.length} 个已停用）` : ''}`;
   };
-
-  // ── 门店与营业 ──
-  add({
-    key: 'store_name',
-    group: 'store',
-    label: '门店名称',
-    value: s.storeName,
-    defaultValue: d.storeName,
-    pending: false,
-    section: 'rules',
-    current: s.storeName,
-    dflt: d.storeName,
-    metaKey: sk('storeName'),
-  });
-  add({
-    key: 'business_day_start_hour',
-    group: 'store',
-    label: '营业日切换时间',
-    value: hours(s.businessDayStartHour),
-    defaultValue: hours(d.businessDayStartHour),
-    pending: true,
-    section: 'rules',
-    hint: '凌晨的业务记入前一个营业日',
-    current: s.businessDayStartHour,
-    dflt: d.businessDayStartHour,
-    metaKey: sk('businessDayStartHour'),
-  });
-  add({
-    key: 'business_hours',
-    group: 'store',
-    label: '营业时间',
-    value: describeBusinessHours(s.businessHours),
-    defaultValue: describeBusinessHours(d.businessHours),
-    pending: true,
-    section: 'rules',
-    hint: '只用于显示与提醒',
-    current: s.businessHours,
-    dflt: d.businessHours,
-    metaKey: sk('businessHours'),
-  });
-  add({
-    key: 'hide_pending_marks',
-    group: 'store',
-    label: '「待确认」标记',
-    value: onOff(s.hidePendingMarks, '隐藏（店主已签认）', '显示'),
-    defaultValue: '显示',
-    pending: false,
-    section: 'rules',
-    current: s.hidePendingMarks,
-    dflt: d.hidePendingMarks,
-    metaKey: sk('hidePendingMarks'),
-  });
-  // ── 储值与收款 ──
-  add({
-    key: 'deduction_rule',
-    group: 'wallet',
-    label: '本金与赠金的扣款顺序',
-    value: DEDUCTION_RULE_LABELS[s.deductionRule].title,
-    defaultValue: DEDUCTION_RULE_LABELS[d.deductionRule].title,
-    pending: true,
-    section: 'rules',
-    current: s.deductionRule,
-    dflt: d.deductionRule,
-    metaKey: sk('deductionRule'),
-  });
-  add({
-    key: 'max_recharge_cents',
-    group: 'wallet',
-    label: '单笔充值上限',
-    value: formatYuan(s.maxRechargeCents),
-    defaultValue: formatYuan(d.maxRechargeCents),
-    pending: false,
-    section: 'rules',
-    hint: '超过需店主或店总当场授权',
-    current: s.maxRechargeCents,
-    dflt: d.maxRechargeCents,
-    metaKey: sk('maxRechargeCents'),
-  });
-  add({
-    key: 'max_consume_cents',
-    group: 'wallet',
-    label: '单笔消费上限',
-    value: formatYuan(s.maxConsumeCents),
-    defaultValue: formatYuan(d.maxConsumeCents),
-    pending: false,
-    section: 'rules',
-    hint: '超过需店主或店总当场授权',
-    current: s.maxConsumeCents,
-    dflt: d.maxConsumeCents,
-    metaKey: sk('maxConsumeCents'),
-  });
-  // 充值当日的储值消费比例（8.0.4 需求表 04，HY01）
-  const spendPct = (p: number | null) => (p === null ? '不限' : `当天第一笔充值前的余额 + 当天充值 × ${p}%`);
-  add({
-    key: 'recharge_spend_pct',
-    group: 'wallet',
-    label: '充值当日的储值消费上限',
-    value: spendPct(s.rechargeSpendPct),
-    defaultValue: spendPct(d.rechargeSpendPct),
-    pending: true,
-    section: 'rules',
-    hint: '超过的储值支付直接拒绝并显示剩余额度；没充值的日子不限',
-    current: s.rechargeSpendPct,
-    dflt: d.rechargeSpendPct,
-    metaKey: sk('rechargeSpendPct'),
-  });
-  // 8.3.37（PRD D3）：当天充值按什么算
-  add({
-    key: 'recharge_spend_base',
-    group: 'wallet',
-    label: '充值当日的消费上限按什么算',
-    value: RECHARGE_SPEND_BASE_LABELS[s.rechargeSpendBase],
-    defaultValue: RECHARGE_SPEND_BASE_LABELS[d.rechargeSpendBase],
-    pending: false,
-    section: 'rules',
-    hint: '「当天充值」算实收加赠金（店主定版默认），或只算实收；收银台推荐最低充值用同一个算法',
-    current: s.rechargeSpendBase,
-    dflt: d.rechargeSpendBase,
-    metaKey: sk('rechargeSpendBase'),
-  });
-  add({
-    key: 'reversal_window_hours',
-    group: 'wallet',
-    label: '撤销与反结账时限',
-    value: window(s.reversalWindowHours),
-    defaultValue: window(d.reversalWindowHours),
-    pending: false,
-    section: 'rules',
-    hint: '超过后只有店主可以',
-    current: s.reversalWindowHours,
-    dflt: d.reversalWindowHours,
-    metaKey: sk('reversalWindowHours'),
-  });
-  add({
-    key: 'require_open_shift',
-    group: 'wallet',
-    label: '收款前必须先开班',
-    value: onOff(s.requireOpenShift, '必须先开班', '不要求'),
-    defaultValue: '必须先开班',
-    pending: false,
-    section: 'rules',
-    current: s.requireOpenShift,
-    dflt: d.requireOpenShift,
-    metaKey: sk('requireOpenShift'),
-  });
-  // 交班方式（v0.7.28 ⑨，N11 待确认）
-  const drawers = (list: typeof s.cashDrawers) =>
-    list
-      .filter((d) => d.active)
-      .map((d) => d.label)
-      .join('、') || '没有启用的钱箱';
-  add({
-    key: 'shift_mode',
-    group: 'wallet',
-    label: '交班方式',
-    value: SHIFT_MODE_LABELS[s.shiftMode],
-    defaultValue: SHIFT_MODE_LABELS[d.shiftMode],
-    pending: true,
-    section: 'rules',
-    hint: '按钱箱交班：同一个钱箱的人在同一个班次上，交班时点这个钱箱的钱',
-    current: s.shiftMode,
-    dflt: d.shiftMode,
-    metaKey: sk('shiftMode'),
-  });
-  add({
-    key: 'cash_drawers',
-    group: 'wallet',
-    label: '钱箱',
-    value: drawers(s.cashDrawers),
-    defaultValue: drawers(d.cashDrawers),
-    pending: true,
-    section: 'rules',
-    hint: '按钱箱交班时开班选钱箱',
-    current: s.cashDrawers,
-    dflt: d.cashDrawers,
-    metaKey: sk('cashDrawers'),
-  });
-  add({
-    key: 'custom_bonus_valid_days',
-    group: 'wallet',
-    label: '自定义赠金有效期',
-    value: days(s.customBonusValidDays),
-    defaultValue: days(d.customBonusValidDays),
-    pending: true,
-    section: 'rules',
-    hint: '套餐的赠金有效期在「价目与套餐」里设置',
-    current: s.customBonusValidDays,
-    dflt: d.customBonusValidDays,
-    metaKey: sk('customBonusValidDays'),
-  });
-  // ── 会员与渠道 ──
-  add({
-    key: 'member_channels',
-    group: 'members',
-    label: '渠道来源',
-    value: channels(s.memberChannels),
-    defaultValue: channels(d.memberChannels),
-    pending: true,
-    section: 'membership',
-    tab: 'channels',
-    current: s.memberChannels,
-    dflt: d.memberChannels,
-    metaKey: sk('memberChannels'),
-  });
+  sheet(s, d, { group: 'members', section: 'membership', tab: 'channels' })('member_channels', '渠道来源', ['memberChannels'], (r) => channels(r.memberChannels));
   // 建档表单与实体卡押金（8.1.15，docs/MEMBERS_V8115.md；按门店）
-  const formFields = (r: typeof s.memberForm) => {
-    const hidden = MEMBER_FORM_FIELDS.filter((f) => !r.fields[f].show).map((f) => MEMBER_FORM_FIELD_LABELS[f]);
-    const required = MEMBER_FORM_FIELDS.filter((f) => r.fields[f].required).map((f) => MEMBER_FORM_FIELD_LABELS[f]);
+  const form = sheet(s.memberForm, d.memberForm, { group: 'members', section: 'membership', tab: 'channels', metaKey: 'member_form_rules' });
+  const formFields = ({ fields }: typeof s.memberForm) => {
+    const hidden = MEMBER_FORM_FIELDS.filter((f) => !fields[f].show).map((f) => MEMBER_FORM_FIELD_LABELS[f]);
+    const required = MEMBER_FORM_FIELDS.filter((f) => fields[f].required).map((f) => MEMBER_FORM_FIELD_LABELS[f]);
     return `${hidden.length ? `不显示：${hidden.join('、')}` : '选填项都显示'}；${required.length ? `必填：${required.join('、')}` : '都不必填'}`;
   };
-  add({
-    key: 'member_form_fields',
-    group: 'members',
-    label: '建档表单的选填项',
-    value: formFields(s.memberForm),
-    defaultValue: formFields(d.memberForm),
-    pending: true,
-    section: 'membership',
-    tab: 'channels',
-    hint: '姓名、手机号（匿名卡除外）、卡类型、会员等级固定必填',
-    current: s.memberForm.fields,
-    dflt: d.memberForm.fields,
-    metaKey: sk('memberForm'),
-  });
-  add({
-    key: 'member_card_deposit',
-    group: 'members',
-    label: '实体卡押金',
-    value: s.memberForm.cardDeposit ? formatYuan(s.memberForm.cardDeposit) : '不收押金',
-    defaultValue: formatYuan(d.memberForm.cardDeposit),
-    pending: true,
-    section: 'membership',
-    tab: 'channels',
-    hint: '押金是负债：不进储值、不算营业额；退卡时全额退',
-    current: s.memberForm.cardDeposit,
-    dflt: d.memberForm.cardDeposit,
-    metaKey: sk('memberForm'),
-  });
+  form('member_form_fields', '建档表单的选填项', ['fields'], formFields, { hint: '姓名、手机号（匿名卡除外）、卡类型、会员等级固定必填' });
+  form('member_card_deposit', '实体卡押金', ['cardDeposit'], (r) => (r.cardDeposit ? formatYuan(r.cardDeposit) : '不收押金'), { hint: '押金是负债：不进储值、不算营业额；退卡时全额退' });
   // 会员自定义字段 8.0.4 起改成会员标签（数据，不是规则；在「会员与渠道 → 会员标签」维护），不在规则总表里
   // ── 会员体系 v2（v0.7.23，后台「会员体系 → 会员规则」）──
-  const mr = await loadMembershipRules(db);
-  const mrd = DEFAULT_MEMBERSHIP_RULES;
+  const membership = sheet(await loadMembershipRules(db), DEFAULT_MEMBERSHIP_RULES, { group: 'members', section: 'membership', tab: 'rules', metaKey: 'membership_rules' });
   const ladder = (r: MembershipRules) =>
     r.grades
       .slice(1)
@@ -394,416 +218,89 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
       .join('，');
   const cycle = (r: MembershipRules) => `周期 ${r.cycleDays} 天；享阶 ${r.enjoyPct}%、尊阶（保级）${r.honorPct}%；补充期 ${r.graceDays} 天`;
   const mins = (r: MembershipRules) => `首充 ${r.firstRechargeMinCents ? formatYuan(r.firstRechargeMinCents) : '不限'}，续充 ${r.topUpMinCents ? formatYuan(r.topUpMinCents) : '不限'}`;
-  add({
-    key: 'membership_rules.grades',
-    group: 'members',
-    label: '档级：门槛 / 赠送比例',
-    value: ladder(mr),
-    defaultValue: ladder(mrd),
-    pending: true,
-    section: 'membership',
-    tab: 'rules',
-    hint: '按滚动 365 天累计充值升档',
-    current: mr.grades,
-    dflt: mrd.grades,
-    metaKey: 'membership_rules',
-  });
-  add({
-    key: 'membership_rules.cycle',
-    group: 'members',
-    label: '阶位与会籍周期',
-    value: cycle(mr),
-    defaultValue: cycle(mrd),
-    pending: true,
-    section: 'membership',
-    tab: 'rules',
-    current: [mr.cycleDays, mr.enjoyPct, mr.honorPct, mr.graceDays],
-    dflt: [mrd.cycleDays, mrd.enjoyPct, mrd.honorPct, mrd.graceDays],
-    metaKey: 'membership_rules',
-  });
-  add({
-    key: 'membership_rules.minimum',
-    group: 'members',
-    label: '单笔最低充值',
-    value: mins(mr),
-    defaultValue: mins(mrd),
-    pending: true,
-    section: 'membership',
-    tab: 'rules',
-    hint: '建议续充改成 1,000 或不限（M4）',
-    current: [mr.firstRechargeMinCents, mr.topUpMinCents],
-    dflt: [mrd.firstRechargeMinCents, mrd.topUpMinCents],
-    metaKey: 'membership_rules',
-  });
-  add({
-    key: 'membership_rules.reminderDays',
-    group: 'members',
-    label: '到期提醒',
-    value: mr.reminderDays.map((d) => `${d} 天`).join('、'),
-    defaultValue: mrd.reminderDays.map((d) => `${d} 天`).join('、'),
-    pending: true,
-    section: 'membership',
-    tab: 'rules',
-    current: mr.reminderDays,
-    dflt: mrd.reminderDays,
-    metaKey: 'membership_rules',
-  });
+  membership('membership_rules.grades', '档级：门槛 / 赠送比例', ['grades'], ladder, { hint: '按滚动 365 天累计充值升档' });
+  membership('membership_rules.cycle', '阶位与会籍周期', ['cycleDays', 'enjoyPct', 'honorPct', 'graceDays'], cycle);
+  membership('membership_rules.minimum', '单笔最低充值', ['firstRechargeMinCents', 'topUpMinCents'], mins, { hint: '建议续充改成 1,000 或不限（M4）' });
+  membership('membership_rules.reminderDays', '到期提醒', ['reminderDays'], (r) => r.reminderDays.map((x) => `${x} 天`).join('、'));
   // 生日礼提前几天到账（8.0.4，HY13）；VIP 柜 8.0.4 起归「会员权益」，不在规则总表里
-  const lead = (d: number) => (d === 0 ? '生日当天' : `生日前 ${d} 天`);
-  add({
-    key: 'membership_rules.birthdayLeadDays',
-    group: 'members',
-    label: '生日礼到账',
-    value: lead(mr.birthdayLeadDays),
-    defaultValue: lead(mrd.birthdayLeadDays),
-    pending: true,
-    section: 'membership',
-    tab: 'rules',
+  membership('membership_rules.birthdayLeadDays', '生日礼到账', ['birthdayLeadDays'], (r) => (r.birthdayLeadDays === 0 ? '生日当天' : `生日前 ${r.birthdayLeadDays} 天`), {
     hint: '发券规则的生日礼、权益清单的生日礼遇都按它',
-    current: mr.birthdayLeadDays,
-    dflt: mrd.birthdayLeadDays,
-    metaKey: 'membership_rules',
   });
   // ── 前台与结账 ──
-  add({
-    key: 'frontdesk_rules.selfVoidMinutes',
-    group: 'frontdesk',
-    label: '店员自行更正时限',
-    value: `${fd.selfVoidMinutes} 分钟`,
-    defaultValue: `${fdd.selfVoidMinutes} 分钟`,
-    pending: false,
-    section: 'tags',
-    hint: '超时或他人登记的由值班经理及以上处理',
-    current: fd.selfVoidMinutes,
-    dflt: fdd.selfVoidMinutes,
-    metaKey: 'frontdesk_rules',
-  });
-  add({
-    key: 'frontdesk_rules.lostTagFeeCents',
-    group: 'frontdesk',
-    label: '丢牌赔偿',
-    value: fd.lostTagFeeCents ? formatYuan(fd.lostTagFeeCents) : '不收',
-    defaultValue: formatYuan(fdd.lostTagFeeCents),
-    pending: false,
-    section: 'tags',
-    current: fd.lostTagFeeCents,
-    dflt: fdd.lostTagFeeCents,
-    metaKey: 'frontdesk_rules',
-  });
-  add({
-    key: 'frontdesk_rules.overtimeGraceMinutes',
-    group: 'frontdesk',
-    label: '门票跳档宽限',
-    value: `${fd.overtimeGraceMinutes} 分钟`,
-    defaultValue: `${fdd.overtimeGraceMinutes} 分钟`,
-    pending: false,
-    section: 'tags',
-    hint: '12 小时分界点之后多少分钟内不跳档',
-    current: fd.overtimeGraceMinutes,
-    dflt: fdd.overtimeGraceMinutes,
-    metaKey: 'frontdesk_rules',
-  });
+  const tags = sheet(fd, DEFAULT_FRONTDESK_RULES, { group: 'frontdesk', section: 'tags', pending: false, metaKey: 'frontdesk_rules' });
+  tags('frontdesk_rules.selfVoidMinutes', '店员自行更正时限', ['selfVoidMinutes'], (r) => `${r.selfVoidMinutes} 分钟`, { hint: '超时或他人登记的由值班经理及以上处理' });
+  tags('frontdesk_rules.lostTagFeeCents', '丢牌赔偿', ['lostTagFeeCents'], (r) => (r.lostTagFeeCents ? formatYuan(r.lostTagFeeCents) : '不收'));
+  tags('frontdesk_rules.overtimeGraceMinutes', '门票跳档宽限', ['overtimeGraceMinutes'], (r) => `${r.overtimeGraceMinutes} 分钟`, { hint: '12 小时分界点之后多少分钟内不跳档' });
+  const desk = sheet(fd, DEFAULT_FRONTDESK_RULES, { group: 'frontdesk', section: 'tags', tab: 'rules', pending: false, metaKey: 'frontdesk_rules' });
   // 门店需求 1205-00 / 1205-18：手牌结账的服务费与自动抹零（默认不收、不抹，待店主确认）
-  const feeText = (bp: number) => (bp > 0 ? serviceFeeText(bp) : '不收');
-  add({
-    key: 'frontdesk_rules.serviceFeeBp',
-    group: 'frontdesk',
-    label: '手牌结账服务费',
-    value: feeText(fd.serviceFeeBp),
-    defaultValue: feeText(fdd.serviceFeeBp),
+  desk('frontdesk_rules.serviceFeeBp', '手牌结账服务费', ['serviceFeeBp'], (r) => (r.serviceFeeBp > 0 ? serviceFeeText(r.serviceFeeBp) : '不收'), {
     pending: true,
-    section: 'tags',
-    tab: 'rules',
     hint: '每位客人结账时按消费（扣掉打折）加一行服务费；桌台结账用桌台自己的服务费',
-    current: fd.serviceFeeBp,
-    dflt: fdd.serviceFeeBp,
-    metaKey: 'frontdesk_rules',
   });
   // 防并发 BK7（店主 2026-12-22）：重复下单提醒
-  const repeatText = (m: number) => (m > 0 ? `往回看 ${m} 分钟` : '关');
-  add({
-    key: 'frontdesk_rules.repeatOrderMinutes',
-    group: 'frontdesk',
-    label: '重复下单提醒',
-    value: repeatText(fd.repeatOrderMinutes),
-    defaultValue: repeatText(fdd.repeatOrderMinutes),
-    pending: false,
-    section: 'tags',
-    tab: 'rules',
+  desk('frontdesk_rules.repeatOrderMinutes', '重复下单提醒', ['repeatOrderMinutes'], (r) => (r.repeatOrderMinutes > 0 ? `往回看 ${r.repeatOrderMinutes} 分钟` : '关'), {
     hint: '同一张手牌（一桌）几分钟内别人或另一处登录刚点过同样的，提交时先问一句，可以继续',
-    current: fd.repeatOrderMinutes,
-    dflt: fdd.repeatOrderMinutes,
-    metaKey: 'frontdesk_rules',
   });
   // 防并发 BK12（第二期）：正在操作标签
-  add({
-    key: 'frontdesk_rules.deskPresence',
-    group: 'frontdesk',
-    label: '正在操作标签',
-    value: fd.deskPresence ? '开' : '关',
-    defaultValue: fdd.deskPresence ? '开' : '关',
-    pending: false,
-    section: 'tags',
-    tab: 'rules',
+  desk('frontdesk_rules.deskPresence', '正在操作标签', ['deskPresence'], (r) => onOff(r.deskPresence, '开', '关'), {
     hint: '显示谁正在给哪张手牌（哪一桌）结账、加单；别处正在结账时加单先问一句，可以继续',
-    current: fd.deskPresence,
-    dflt: fdd.deskPresence,
-    metaKey: 'frontdesk_rules',
   });
   // 防并发 BK19（第三期）：先占住
-  add({
-    key: 'frontdesk_rules.deskHold',
-    group: 'frontdesk',
-    label: '先占住',
-    value: fd.deskHold ? '开' : '关',
-    defaultValue: fdd.deskHold ? '开' : '关',
-    pending: false,
-    section: 'tags',
-    tab: 'rules',
-    hint: '谁先选中一间房、一张手牌就先替谁占着，别人点到时当场说、能换一个也能接手',
-    current: fd.deskHold,
-    dflt: fdd.deskHold,
-    metaKey: 'frontdesk_rules',
-  });
+  desk('frontdesk_rules.deskHold', '先占住', ['deskHold'], (r) => onOff(r.deskHold, '开', '关'), { hint: '谁先选中一间房、一张手牌就先替谁占着，别人点到时当场说、能换一个也能接手' });
   // 防并发 BK16（第二期）：没加上的单一直提醒
-  add({
-    key: 'frontdesk_rules.unplacedReminder',
-    group: 'frontdesk',
-    label: '没加上的单一直提醒',
-    value: fd.unplacedReminder ? '开' : '关',
-    defaultValue: fdd.unplacedReminder ? '开' : '关',
-    pending: false,
-    section: 'tags',
-    tab: 'rules',
+  desk('frontdesk_rules.unplacedReminder', '没加上的单一直提醒', ['unplacedReminder'], (r) => onOff(r.unplacedReminder, '开', '关'), {
     hint: '加项目、点单、加钟被拒绝以后，那台设备顶上一直列着，直到加上了或员工点「不用加了」',
-    current: fd.unplacedReminder,
-    dflt: fdd.unplacedReminder,
-    metaKey: 'frontdesk_rules',
   });
-  add({
-    key: 'frontdesk_rules.roundOff',
-    group: 'frontdesk',
-    label: '手牌结账自动抹零',
-    value: ROUND_OFF_LABELS[fd.roundOff] ?? fd.roundOff,
-    defaultValue: ROUND_OFF_LABELS[fdd.roundOff],
+  desk('frontdesk_rules.roundOff', '手牌结账自动抹零', ['roundOff'], (r) => ROUND_OFF_LABELS[r.roundOff] ?? r.roundOff, {
     pending: true,
-    section: 'tags',
-    tab: 'rules',
     hint: '扣掉会员折扣、券、优惠以后的零头自动记成优惠（自动抹零），不用授权',
-    current: fd.roundOff,
-    dflt: fdd.roundOff,
-    metaKey: 'frontdesk_rules',
   });
   // 按摩礼遇（店主 2026-12-12 至 12-13，AY15，docs/CASHIER_GIFTS.md）
-  const giftText = (g: typeof fd.massageGift) =>
+  const giftText = ({ massageGift: g }: FrontdeskRules) =>
     g.enabled ? `会员每满 ${formatYuan(g.memberEvery)}、非会员每满 ${formatYuan(g.guestEvery)} 减一张裸票（按门票价：12 小时 ${g.bare12hCode ?? '自动'}、24 小时 ${g.bare24hCode ?? '自动'}）` : '不送';
-  add({
-    key: 'frontdesk_rules.massageGift',
-    group: 'frontdesk',
-    label: '按摩礼遇',
-    value: giftText(fd.massageGift),
-    defaultValue: giftText(fdd.massageGift),
-    pending: true,
-    section: 'tags',
-    tab: 'rules',
-    hint: '先减本牌的票，多的减同一张结账单里同行的；按摩用了次卡或券就不送',
-    current: fd.massageGift,
-    dflt: fdd.massageGift,
-    metaKey: 'frontdesk_rules',
-  });
+  desk('frontdesk_rules.massageGift', '按摩礼遇', ['massageGift'], giftText, { pending: true, hint: '先减本牌的票，多的减同一张结账单里同行的；按摩用了次卡或券就不送' });
   // ── 技师（v0.7.0）──
-  add({
-    key: 'technician_rules.enabled',
-    group: 'technicians',
-    label: '技师功能',
-    value: onOff(tech.enabled, '开启（挂需要技师的项目时选技师）', '关闭（与升级前一样）'),
-    defaultValue: '关闭（与升级前一样）',
+  const technician = sheet(tech, DEFAULT_TECHNICIAN_RULES, { group: 'technicians', section: 'technicians', metaKey: 'technician_rules' });
+  technician('technician_rules.enabled', '技师功能', ['enabled'], (r) => onOff(r.enabled, '开启（挂需要技师的项目时选技师）', '关闭（与升级前一样）'), {
     pending: false,
-    section: 'technicians',
-    current: tech.enabled,
-    dflt: techd.enabled,
-    metaKey: 'technician_rules',
+    defaultValue: '关闭（与升级前一样）',
   });
-  add({
-    key: 'technician_rules.requireTechnician',
-    group: 'technicians',
-    label: '挂技师项目必须选技师',
-    value: onOff(tech.requireTechnician, '必须选', '可以暂不指定'),
-    defaultValue: '必须选',
-    pending: true,
-    section: 'technicians',
-    current: tech.requireTechnician,
-    dflt: techd.requireTechnician,
-    metaKey: 'technician_rules',
-  });
-  add({
-    key: 'technician_rules.tierByGrade',
-    group: 'technicians',
-    label: '价格跟技师等级',
-    value: onOff(tech.tierByGrade, '按技师等级取价（专业 / 资深）', '前台自选价格档'),
-    defaultValue: '按技师等级取价（专业 / 资深）',
-    pending: true,
-    section: 'technicians',
-    hint: '只有一档价格的项目不分等级',
-    current: tech.tierByGrade,
-    dflt: techd.tierByGrade,
-    metaKey: 'technician_rules',
-  });
-  add({
-    key: 'technician_rules.defaultCallType',
-    group: 'technicians',
-    label: '默认上钟方式',
-    value: CALL_TYPE_LABELS[tech.defaultCallType],
-    defaultValue: CALL_TYPE_LABELS[techd.defaultCallType],
-    pending: true,
-    section: 'technicians',
-    hint: '客人点名的改成点钟',
-    current: tech.defaultCallType,
-    dflt: techd.defaultCallType,
-    metaKey: 'technician_rules',
-  });
+  technician('technician_rules.requireTechnician', '挂技师项目必须选技师', ['requireTechnician'], (r) => onOff(r.requireTechnician, '必须选', '可以暂不指定'));
+  technician('technician_rules.tierByGrade', '价格跟技师等级', ['tierByGrade'], (r) => onOff(r.tierByGrade, '按技师等级取价（专业 / 资深）', '前台自选价格档'), { hint: '只有一档价格的项目不分等级' });
+  technician('technician_rules.defaultCallType', '默认上钟方式', ['defaultCallType'], (r) => CALL_TYPE_LABELS[r.defaultCallType], { hint: '客人点名的改成点钟' });
   // ── 钟房与提成（v0.7.1）──
   const cr = await loadClockroomRules(db);
-  const crd = DEFAULT_CLOCKROOM_RULES;
-  const rejectText = (r: typeof cr) => `${r.rejectKeepsPlace ? '回到原位' : '不回原位'}${r.rejectEndAfter ? `，连续 ${r.rejectEndAfter} 次排到队尾` : ''}`;
-  add({
-    key: 'clockroom_rules.afterRotation',
-    group: 'technicians',
-    label: '轮钟排尾',
-    value: AFTER_ROTATION_LABELS[cr.afterRotation],
-    defaultValue: AFTER_ROTATION_LABELS[crd.afterRotation],
-    pending: true,
-    section: 'technicians',
-    current: cr.afterRotation,
-    dflt: crd.afterRotation,
-    metaKey: 'clockroom_rules',
-  });
-  add({
-    key: 'clockroom_rules.afterDesignated',
-    group: 'technicians',
-    label: '点钟后的排位',
-    value: AFTER_DESIGNATED_LABELS[cr.afterDesignated],
-    defaultValue: AFTER_DESIGNATED_LABELS[crd.afterDesignated],
-    pending: true,
-    section: 'technicians',
-    current: cr.afterDesignated,
-    dflt: crd.afterDesignated,
-    metaKey: 'clockroom_rules',
-  });
-  add({
-    key: 'clockroom_rules.reject',
-    group: 'technicians',
-    label: '被退钟、取消派钟',
-    value: rejectText(cr),
-    defaultValue: rejectText(crd),
-    pending: true,
-    section: 'technicians',
-    current: [cr.rejectKeepsPlace, cr.rejectEndAfter],
-    dflt: [crd.rejectKeepsPlace, crd.rejectEndAfter],
-    metaKey: 'clockroom_rules',
-  });
-  add({
-    key: 'clockroom_rules.backToEnd',
-    group: 'technicians',
-    label: '休息回牌',
-    value: onOff(cr.backToEnd, '排到队尾', '回到原位'),
-    defaultValue: '排到队尾',
-    pending: true,
-    section: 'technicians',
-    current: cr.backToEnd,
-    dflt: crd.backToEnd,
-    metaKey: 'clockroom_rules',
-  });
-  add({
-    key: 'clockroom_rules.skipNeedsReason',
-    group: 'technicians',
-    label: '轮钟跳过排第一的技师',
-    value: onOff(cr.skipNeedsReason, '必须写原因（记钟房日志）', '不用写原因'),
-    defaultValue: '必须写原因（记钟房日志）',
-    pending: true,
-    section: 'technicians',
-    current: cr.skipNeedsReason,
-    dflt: crd.skipNeedsReason,
-    metaKey: 'clockroom_rules',
-  });
-  add({
-    key: 'clockroom_rules.askQueued',
-    group: 'technicians',
-    label: '点钟选了正忙的技师',
-    value: onOff(cr.askQueued, '先说前面还有几位，确认要等才排上', '直接排在后面'),
-    defaultValue: '先说前面还有几位，确认要等才排上',
-    pending: false,
-    section: 'technicians',
-    current: cr.askQueued,
-    dflt: crd.askQueued,
-    metaKey: 'clockroom_rules',
-  });
-  add({
-    key: 'clockroom_rules.extensionAsDesignated',
-    group: 'technicians',
-    label: '加钟',
-    value: onOff(cr.extensionAsDesignated, '原技师继续，记为点钟', '原技师继续，按原上钟方式'),
+  const clockroom = sheet(cr, DEFAULT_CLOCKROOM_RULES, { group: 'technicians', section: 'technicians', metaKey: 'clockroom_rules' });
+  clockroom('clockroom_rules.afterRotation', '轮钟排尾', ['afterRotation'], (r) => AFTER_ROTATION_LABELS[r.afterRotation]);
+  clockroom('clockroom_rules.afterDesignated', '点钟后的排位', ['afterDesignated'], (r) => AFTER_DESIGNATED_LABELS[r.afterDesignated]);
+  clockroom(
+    'clockroom_rules.reject',
+    '被退钟、取消派钟',
+    ['rejectKeepsPlace', 'rejectEndAfter'],
+    (r) => `${r.rejectKeepsPlace ? '回到原位' : '不回原位'}${r.rejectEndAfter ? `，连续 ${r.rejectEndAfter} 次排到队尾` : ''}`,
+  );
+  clockroom('clockroom_rules.backToEnd', '休息回牌', ['backToEnd'], (r) => onOff(r.backToEnd, '排到队尾', '回到原位'));
+  clockroom('clockroom_rules.skipNeedsReason', '轮钟跳过排第一的技师', ['skipNeedsReason'], (r) => onOff(r.skipNeedsReason, '必须写原因（记钟房日志）', '不用写原因'));
+  clockroom('clockroom_rules.askQueued', '点钟选了正忙的技师', ['askQueued'], (r) => onOff(r.askQueued, '先说前面还有几位，确认要等才排上', '直接排在后面'), { pending: false });
+  clockroom('clockroom_rules.extensionAsDesignated', '加钟', ['extensionAsDesignated'], (r) => onOff(r.extensionAsDesignated, '原技师继续，记为点钟', '原技师继续，按原上钟方式'), {
     defaultValue: '原技师继续，记为点钟',
-    pending: true,
-    section: 'technicians',
-    current: cr.extensionAsDesignated,
-    dflt: crd.extensionAsDesignated,
-    metaKey: 'clockroom_rules',
   });
-  add({
-    key: 'clockroom_rules.minutes',
-    group: 'technicians',
-    label: '上钟计时',
-    value: `没写时长的项目一钟 ${cr.defaultMinutes} 分钟；提前 ${cr.remindMinutes} 分钟提醒快到钟`,
-    defaultValue: `没写时长的项目一钟 ${crd.defaultMinutes} 分钟；提前 ${crd.remindMinutes} 分钟提醒快到钟`,
-    pending: true,
-    section: 'technicians',
-    current: [cr.defaultMinutes, cr.remindMinutes],
-    dflt: [crd.defaultMinutes, crd.remindMinutes],
-    metaKey: 'clockroom_rules',
-  });
+  clockroom('clockroom_rules.minutes', '上钟计时', ['defaultMinutes', 'remindMinutes'], (r) => `没写时长的项目一钟 ${r.defaultMinutes} 分钟；提前 ${r.remindMinutes} 分钟提醒快到钟`);
   // 12.08 第 2 批：泡池准备期（TK12）
   const prepText = (r: typeof cr) =>
     r.prepEnabled
       ? `泡池派钟先准备 ${r.prepMinutes} 分钟${r.prepMaleMinutes !== null ? `（男宾区 ${r.prepMaleMinutes}）` : ''}${r.prepFemaleMinutes !== null ? `（女宾区 ${r.prepFemaleMinutes}）` : ''}，到岗确认才上钟；超时${PREP_OVERDUE_LABELS[r.prepOverdue]}`
       : '泡池派了就上钟（不设准备期）';
-  add({
-    key: 'clockroom_rules.prep',
-    group: 'technicians',
-    label: '泡池准备期',
-    value: prepText(cr),
-    defaultValue: prepText(crd),
-    pending: true,
-    section: 'technicians',
-    current: [cr.prepEnabled, cr.prepMinutes, cr.prepMaleMinutes, cr.prepFemaleMinutes, cr.prepOverdue],
-    dflt: [crd.prepEnabled, crd.prepMinutes, crd.prepMaleMinutes, crd.prepFemaleMinutes, crd.prepOverdue],
-    metaKey: 'clockroom_rules',
-  });
+  clockroom('clockroom_rules.prep', '泡池准备期', ['prepEnabled', 'prepMinutes', 'prepMaleMinutes', 'prepFemaleMinutes', 'prepOverdue'], prepText);
   // 12.13 第 6 条：班次结束自动下牌（默认关；有「技师提成绩效」的也能在技师管理 → 技师班次开关）
-  add({
-    key: 'clockroom_rules.shiftEndAutoOff',
-    group: 'technicians',
-    label: '班次结束自动下牌',
-    value: onOff(cr.shiftEndAutoOff, '自动下牌（还在钟上的下钟后下；跨进下一个班次的人工下牌）', '人工下牌'),
-    defaultValue: '人工下牌',
-    pending: true,
-    section: 'technicians',
-    current: cr.shiftEndAutoOff,
-    dflt: crd.shiftEndAutoOff,
-    metaKey: 'clockroom_rules',
-  });
-  add({
-    key: 'clockroom_rules.singleClockMaxMinutes',
-    group: 'technicians',
-    label: '单双钟加钟分界',
-    value: `项目标了钟型的按标的；没标的 ≤ ${cr.singleClockMaxMinutes} 分钟为单钟（整个加，原价原时长）、> ${cr.singleClockMaxMinutes} 分钟为双钟（加单钟半价半时长 / 加双钟原价全时长）`,
-    defaultValue: `项目标了钟型的按标的；没标的 ≤ ${crd.singleClockMaxMinutes} 分钟为单钟（整个加，原价原时长）、> ${crd.singleClockMaxMinutes} 分钟为双钟（加单钟半价半时长 / 加双钟原价全时长）`,
-    pending: false,
-    section: 'technicians',
-    current: cr.singleClockMaxMinutes,
-    dflt: crd.singleClockMaxMinutes,
-    metaKey: 'clockroom_rules',
-  });
+  clockroom('clockroom_rules.shiftEndAutoOff', '班次结束自动下牌', ['shiftEndAutoOff'], (r) => onOff(r.shiftEndAutoOff, '自动下牌（还在钟上的下钟后下；跨进下一个班次的人工下牌）', '人工下牌'));
+  clockroom(
+    'clockroom_rules.singleClockMaxMinutes',
+    '单双钟加钟分界',
+    ['singleClockMaxMinutes'],
+    (r) => `项目标了钟型的按标的；没标的 ≤ ${r.singleClockMaxMinutes} 分钟为单钟（整个加，原价原时长）、> ${r.singleClockMaxMinutes} 分钟为双钟（加单钟半价半时长 / 加双钟原价全时长）`,
+    { pending: false },
+  );
   // 技师板块第 3 批：钟房提醒（接单、起钟时限，超时改派，白板、即将上班、暂离、播报）
   const ca = await loadClockroomAlerts(db);
   add({
@@ -837,124 +334,20 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     updatedBy: cs.current.createdByName,
   });
   // ── 餐饮（S5 第一步）──
-  const dn = await loadDiningRules(db);
-  const dnd = DEFAULT_DINING_RULES;
-  add({
-    key: 'dining_rules.enabled',
-    group: 'dining',
-    label: '餐饮功能',
-    value: onOff(dn.enabled, '开启（点单、厨房出品屏、沽清）', '关闭（与升级前一样）'),
-    defaultValue: '关闭（与升级前一样）',
-    pending: false,
-    section: 'dining',
-    current: dn.enabled,
-    dflt: dnd.enabled,
-    metaKey: 'dining_rules',
-  });
-  add({
-    key: 'dining_rules.trackServed',
-    group: 'dining',
-    label: '上菜确认',
-    value: onOff(dn.trackServed, '出餐后服务员点「上菜」', '出餐即算上菜'),
-    defaultValue: '出餐后服务员点「上菜」',
-    pending: true,
-    section: 'dining',
-    current: dn.trackServed,
-    dflt: dnd.trackServed,
-    metaKey: 'dining_rules',
-  });
-  add({
-    key: 'dining_rules.warnMinutes',
-    group: 'dining',
-    label: '出品超时提醒',
-    value: `下单 ${dn.warnMinutes} 分钟还没出餐标红`,
-    defaultValue: `下单 ${dnd.warnMinutes} 分钟还没出餐标红`,
-    pending: true,
-    section: 'dining',
-    current: dn.warnMinutes,
-    dflt: dnd.warnMinutes,
-    metaKey: 'dining_rules',
-  });
+  const dining = sheet(await loadDiningRules(db), DEFAULT_DINING_RULES, { group: 'dining', section: 'dining', metaKey: 'dining_rules' });
+  dining('dining_rules.enabled', '餐饮功能', ['enabled'], (r) => onOff(r.enabled, '开启（点单、厨房出品屏、沽清）', '关闭（与升级前一样）'), { pending: false, defaultValue: '关闭（与升级前一样）' });
+  dining('dining_rules.trackServed', '上菜确认', ['trackServed'], (r) => onOff(r.trackServed, '出餐后服务员点「上菜」', '出餐即算上菜'));
+  dining('dining_rules.warnMinutes', '出品超时提醒', ['warnMinutes'], (r) => `下单 ${r.warnMinutes} 分钟还没出餐标红`);
   // ── 点餐系统 · 平板电子菜单（8.0.10，docs/EMENU.md）──
-  const em = await loadEmenuRules(db);
-  const emd = DEFAULT_EMENU_RULES;
-  const idleText = (m: number) => (m === 0 ? '不自动锁' : `${m} 分钟没人动锁回选桌页、没下单的菜按桌留在平板上`);
-  add({
-    key: 'emenu_rules.enabled',
-    group: 'emenu',
-    label: '平板点餐',
-    value: onOff(em.enabled, '开启（餐桌平板翻菜单、下单）', '关闭（与升级前一样）'),
-    defaultValue: '关闭（与升级前一样）',
-    pending: false,
-    section: 'emenu',
-    current: em.enabled,
-    dflt: emd.enabled,
-    metaKey: 'emenu_rules',
-  });
-  const pinText = (on: boolean) => (on ? '要（下单、重新提交、作废都要服务员输 6 位点单密码）' : '不要（核对手牌与桌号后直接下单，经办人记平板的账号）');
-  const sizeText = (v: string) => (v === 'design' ? '设计稿原样' : '放大');
-  add({
-    key: 'emenu_rules.requirePin',
-    group: 'emenu',
-    label: '点单密码',
-    value: pinText(em.requirePin),
-    defaultValue: pinText(emd.requirePin),
-    pending: true,
-    section: 'emenu',
-    current: em.requirePin,
-    dflt: emd.requirePin,
-    metaKey: 'emenu_rules',
-  });
-  add({
-    key: 'emenu_rules.textSize',
-    group: 'emenu',
-    label: '平板上字与按钮的大小',
-    value: sizeText(em.textSize),
-    defaultValue: sizeText(emd.textSize),
-    pending: true,
-    section: 'emenu',
-    current: em.textSize,
-    dflt: emd.textSize,
-    metaKey: 'emenu_rules',
-  });
-  add({
-    key: 'emenu_rules.avoidOptions',
-    group: 'emenu',
-    label: '忌口选项',
-    value: em.avoidOptions.join('、') || '没有',
-    defaultValue: emd.avoidOptions.join('、'),
-    pending: true,
-    section: 'emenu',
-    hint: '多选，写在这一单每道菜的口味备注上',
-    current: em.avoidOptions,
-    dflt: emd.avoidOptions,
-    metaKey: 'emenu_rules',
-  });
-  add({
-    key: 'emenu_rules.serveOptions',
-    group: 'emenu',
-    label: '起菜方式',
-    value: em.serveOptions.join('、') || '没有',
-    defaultValue: emd.serveOptions.join('、'),
-    pending: true,
-    section: 'emenu',
-    hint: '单选，可以不选',
-    current: em.serveOptions,
-    dflt: emd.serveOptions,
-    metaKey: 'emenu_rules',
-  });
-  add({
-    key: 'emenu_rules.idleMinutes',
-    group: 'emenu',
-    label: '没人动多久锁回选桌页',
-    value: idleText(em.idleMinutes),
-    defaultValue: idleText(emd.idleMinutes),
-    pending: true,
-    section: 'emenu',
-    current: em.idleMinutes,
-    dflt: emd.idleMinutes,
-    metaKey: 'emenu_rules',
-  });
+  const emenu = sheet(await loadEmenuRules(db), DEFAULT_EMENU_RULES, { group: 'emenu', section: 'emenu', metaKey: 'emenu_rules' });
+  emenu('emenu_rules.enabled', '平板点餐', ['enabled'], (r) => onOff(r.enabled, '开启（餐桌平板翻菜单、下单）', '关闭（与升级前一样）'), { pending: false, defaultValue: '关闭（与升级前一样）' });
+  emenu('emenu_rules.requirePin', '点单密码', ['requirePin'], (r) =>
+    onOff(r.requirePin, '要（下单、重新提交、作废都要服务员输 6 位点单密码）', '不要（核对手牌与桌号后直接下单，经办人记平板的账号）'),
+  );
+  emenu('emenu_rules.textSize', '平板上字与按钮的大小', ['textSize'], (r) => (r.textSize === 'design' ? '设计稿原样' : '放大'));
+  emenu('emenu_rules.avoidOptions', '忌口选项', ['avoidOptions'], (r) => r.avoidOptions.join('、') || '没有', { hint: '多选，写在这一单每道菜的口味备注上' });
+  emenu('emenu_rules.serveOptions', '起菜方式', ['serveOptions'], (r) => r.serveOptions.join('、') || '没有', { hint: '单选，可以不选' });
+  emenu('emenu_rules.idleMinutes', '没人动多久锁回选桌页', ['idleMinutes'], (r) => (r.idleMinutes === 0 ? '不自动锁' : `${r.idleMinutes} 分钟没人动锁回选桌页、没下单的菜按桌留在平板上`));
   // 自助餐区（餐厅第 3 批的全店开关与勾的区域；菜单配置第 2 批起是分区上的开关，MC10）：开了自助、没停用的分区
   const buffetZones = await db<{ name: string }[]>`
     SELECT name FROM dining_zones WHERE store_id = ${currentStoreId()} AND buffet AND active ORDER BY sort_order, id`;
@@ -975,511 +368,174 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     updatedBy: zoneMeta?.updatedBy ?? null,
   });
   // ── 客房（S7，v0.7.4）──
-  const rm = await loadRoomRules(db);
-  const rmd = DEFAULT_ROOM_RULES;
-  const clock = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
-  const lateText = (r: typeof rm) => `${clock(r.checkoutMinute)} 退房；${clock(r.checkoutMinute)}–${clock(r.lateFullMinute)} 加收半天，${clock(r.lateFullMinute)} 以后加收一晚`;
-  add({
-    key: 'room_rules.enabled',
-    group: 'rooms',
-    label: '客房功能',
-    value: onOff(rm.enabled, '开启（房态、入住、押金、夜审）', '关闭（与升级前一样）'),
-    defaultValue: '关闭（与升级前一样）',
-    pending: false,
-    section: 'rooms',
-    tab: 'rules',
-    current: rm.enabled,
-    dflt: rmd.enabled,
-    metaKey: 'room_rules',
-  });
-  add({
-    key: 'room_rules.checkout',
-    group: 'rooms',
-    label: '全天房退房时间',
-    value: lateText(rm),
-    defaultValue: lateText(rmd),
-    pending: true,
-    section: 'rooms',
-    tab: 'rules',
-    hint: '夜审也在加收一晚的时刻以后做',
-    current: [rm.checkoutMinute, rm.lateFullMinute],
-    dflt: [rmd.checkoutMinute, rmd.lateFullMinute],
-    metaKey: 'room_rules',
-  });
-  add({
-    key: 'room_rules.hourlyGraceMinutes',
-    group: 'rooms',
-    label: '钟点房超时宽限',
-    value: `${rm.hourlyGraceMinutes} 分钟`,
-    defaultValue: `${rmd.hourlyGraceMinutes} 分钟`,
-    pending: true,
-    section: 'rooms',
-    tab: 'rules',
-    hint: '超过已付时段加宽限才按段补',
-    current: rm.hourlyGraceMinutes,
-    dflt: rmd.hourlyGraceMinutes,
-    metaKey: 'room_rules',
-  });
-  add({
-    key: 'room_rules.defaultDeposit',
-    group: 'rooms',
-    label: '入住默认押金',
-    value: rm.defaultDeposit ? `默认收 ${formatYuan(rm.defaultDeposit)}` : '默认不收',
-    defaultValue: '默认不收',
-    pending: true,
-    section: 'rooms',
-    tab: 'rules',
+  const room = sheet(await loadRoomRules(db), DEFAULT_ROOM_RULES, { group: 'rooms', section: 'rooms', tab: 'rules', metaKey: 'room_rules' });
+  const clock = (minute: number) => `${pad(Math.floor(minute / 60))}:${pad(minute % 60)}`;
+  room('room_rules.enabled', '客房功能', ['enabled'], (r) => onOff(r.enabled, '开启（房态、入住、押金、夜审）', '关闭（与升级前一样）'), { pending: false, defaultValue: '关闭（与升级前一样）' });
+  room(
+    'room_rules.checkout',
+    '全天房退房时间',
+    ['checkoutMinute', 'lateFullMinute'],
+    (r) => `${clock(r.checkoutMinute)} 退房；${clock(r.checkoutMinute)}–${clock(r.lateFullMinute)} 加收半天，${clock(r.lateFullMinute)} 以后加收一晚`,
+    { hint: '夜审也在加收一晚的时刻以后做' },
+  );
+  room('room_rules.hourlyGraceMinutes', '钟点房超时宽限', ['hourlyGraceMinutes'], (r) => `${r.hourlyGraceMinutes} 分钟`, { hint: '超过已付时段加宽限才按段补' });
+  room('room_rules.defaultDeposit', '入住默认押金', ['defaultDeposit'], (r) => (r.defaultDeposit ? `默认收 ${formatYuan(r.defaultDeposit)}` : '默认不收'), {
     hint: '新版入住不收押金，到收银台用「押金」命令收；住客都有手牌、离店前在前台结清',
-    current: rm.defaultDeposit,
-    dflt: rmd.defaultDeposit,
-    metaKey: 'room_rules',
   });
   // ── 预约（v0.7.28 ③，N4）──
-  const bk = await loadBookingRules(db);
-  const bkd = DEFAULT_BOOKING_RULES;
+  const booking = sheet(await loadBookingRules(db), DEFAULT_BOOKING_RULES, { group: 'bookings', section: 'bookings', metaKey: 'booking_rules' });
   const windowText = (r: BookingRules) => `${r.openTime}–${r.closeTime}，每 ${r.slotMinutes} 分钟一格，最远约 ${r.maxDaysAhead} 天后`;
   const mpText = (r: BookingRules) => `每人同时最多 ${r.mpMaxOpen} 个；开始前 ${r.confirmLeadMinutes} 分钟还没确认自动取消；开始前 ${r.mpCancelLeadMinutes} 分钟以前可以自己取消`;
   const noShowText = (r: BookingRules) =>
     `过了开始 ${r.noShowMinutes} 分钟没到店记爽约；${r.noShowWindowDays} 天内爽约 ${r.noShowLimit} 次${r.noShowBanDays ? `，之后 ${r.noShowBanDays} 天不能在小程序预约` : '，不限制'}`;
   const lengthText = (r: BookingRules) =>
     `派对房等可约 ${r.spaceDurations.map((m) => `${m / 60} 小时`).join('、')}；技师项目没写时长按 ${r.defaultServiceMinutes} 分钟；客房电话预订保留到预计到店后 ${r.roomHoldMinutes} 分钟；技师预约开始前 ${r.technicianHoldMinutes} 分钟锁定技师`;
-  const pick = <K extends keyof BookingRules>(r: BookingRules, keys: K[]) => keys.map((x) => r[x]);
-  const bookingEntry = (key: string, label: string, text: (r: BookingRules) => string, keys: (keyof BookingRules)[], hint?: string) =>
-    add({
-      key: `booking_rules.${key}`,
-      group: 'bookings',
-      label,
-      value: text(bk),
-      defaultValue: text(bkd),
-      pending: true,
-      section: 'bookings',
-      hint,
-      current: pick(bk, keys),
-      dflt: pick(bkd, keys),
-      metaKey: 'booking_rules',
-    });
-  bookingEntry('window', '能约的时段', windowText, ['openTime', 'closeTime', 'slotMinutes', 'maxDaysAhead'], '前台、电话、小程序都按这个时段约');
-  bookingEntry('mp', '小程序预约', mpText, ['mpMaxOpen', 'confirmLeadMinutes', 'mpCancelLeadMinutes'], '小程序的预约先「待确认」，前台确认');
-  bookingEntry('noShow', '爽约', noShowText, ['noShowMinutes', 'noShowWindowDays', 'noShowLimit', 'noShowBanDays']);
-  bookingEntry('lengths', '时长与保留', lengthText, ['spaceDurations', 'defaultServiceMinutes', 'roomHoldMinutes', 'technicianHoldMinutes']);
+  booking('booking_rules.window', '能约的时段', ['openTime', 'closeTime', 'slotMinutes', 'maxDaysAhead'], windowText, { hint: '前台、电话、小程序都按这个时段约' });
+  booking('booking_rules.mp', '小程序预约', ['mpMaxOpen', 'confirmLeadMinutes', 'mpCancelLeadMinutes'], mpText, { hint: '小程序的预约先「待确认」，前台确认' });
+  booking('booking_rules.noShow', '爽约', ['noShowMinutes', 'noShowWindowDays', 'noShowLimit', 'noShowBanDays'], noShowText);
+  booking('booking_rules.lengths', '时长与保留', ['spaceDurations', 'defaultServiceMinutes', 'roomHoldMinutes', 'technicianHoldMinutes'], lengthText);
   // ── 平面图收尾（v0.7.19）：开单即占用的业态 ──
-  const ur = await loadUsageRules(db);
+  // 店主 2026-12-15（FJ1）：开单即占用的设置在后台「房间 → 规则 → 开房与计费」
+  const usage = sheet(await loadUsageRules(db), DEFAULT_USAGE_RULES, { group: 'floormap', section: 'rooms', tab: 'rules', metaKey: 'usage_rules' });
   const usageText = (types: string[]) => (types.length ? `${types.join('、')}：有开着的使用单算使用中` : '没有（派对房等只显示业态）');
-  add({
-    key: 'usage_rules.businessTypes',
-    group: 'floormap',
-    label: '开单即占用的业态',
-    value: usageText(ur.businessTypes),
-    defaultValue: usageText(DEFAULT_USAGE_RULES.businessTypes),
-    pending: true,
-    // 店主 2026-12-15（FJ1）：开单即占用的设置在后台「房间 → 规则 → 开房与计费」
-    section: 'rooms',
-    tab: 'rules',
+  usage('usage_rules.businessTypes', '开单即占用的业态', ['businessTypes'], (r) => usageText(r.businessTypes), {
     hint: '这些业态的房间不派技师，开单即「使用中」，结束、使用人结账或撤单后空闲',
-    current: ur.businessTypes,
-    dflt: DEFAULT_USAGE_RULES.businessTypes,
-    metaKey: 'usage_rules',
   });
-  const gr = await loadGuideRules(db);
-  add({
-    key: 'guide_rules.carouselSeconds',
-    group: 'floormap',
-    label: '对客导览大屏轮播',
-    value: `每层停 ${gr.carouselSeconds} 秒`,
-    defaultValue: `每层停 ${DEFAULT_GUIDE_RULES.carouselSeconds} 秒`,
-    pending: true,
-    section: 'spaces',
-    hint: '门店大屏打开「对客导览 → 大屏模式」按楼层轮播',
-    current: gr.carouselSeconds,
-    dflt: DEFAULT_GUIDE_RULES.carouselSeconds,
-    metaKey: 'guide_rules',
-  });
+  const guide = sheet(await loadGuideRules(db), DEFAULT_GUIDE_RULES, { group: 'floormap', section: 'spaces', metaKey: 'guide_rules' });
+  guide('guide_rules.carouselSeconds', '对客导览大屏轮播', ['carouselSeconds'], (r) => `每层停 ${r.carouselSeconds} 秒`, { hint: '门店大屏打开「对客导览 → 大屏模式」按楼层轮播' });
   // ── 第一级实时位置（RQ-004，v0.7.17）──
   const lr = await loadLocationRules(db);
   const zoneNames = new Map((await db<{ id: number; name: string }[]>`SELECT id, name FROM zones WHERE id IN ${db([lr.checkinZoneId ?? 0, lr.restZoneId ?? 0])}`).map((z) => [z.id, z.name]));
   const zoneText = (r: typeof lr) =>
     `接待区：${r.checkinZoneId ? (zoneNames.get(r.checkinZoneId) ?? '已删除的区域') : '不推导'}；技师休息区：${r.restZoneId ? (zoneNames.get(r.restZoneId) ?? '已删除的区域') : '不推导（下钟后位置不明）'}`;
-  add({
-    key: 'location_rules.enabled',
-    group: 'locations',
-    label: '实时位置',
-    value: onOff(lr.enabled, '开启（刷卡与业务动作推导客人、技师在哪）', '关闭'),
+  const location = sheet(lr, DEFAULT_LOCATION_RULES, { group: 'locations', section: 'spaces', tab: 'locations', metaKey: 'location_rules' });
+  location('location_rules.enabled', '实时位置', ['enabled'], (r) => onOff(r.enabled, '开启（刷卡与业务动作推导客人、技师在哪）', '关闭'), {
     defaultValue: '关闭',
-    pending: true,
-    section: 'spaces',
-    tab: 'locations',
     hint: '关着时不推导、刷卡上报拒绝；离店照样清掉已有的位置',
-    current: lr.enabled,
-    dflt: DEFAULT_LOCATION_RULES.enabled,
-    metaKey: 'location_rules',
   });
-  add({
-    key: 'location_rules.zones',
-    group: 'locations',
-    label: '接待区与技师休息区',
-    value: zoneText(lr),
-    defaultValue: zoneText(DEFAULT_LOCATION_RULES),
-    pending: true,
-    section: 'spaces',
-    tab: 'locations',
-    hint: '发手牌后客人在接待区；技师上牌、下钟后在休息区',
-    current: [lr.checkinZoneId, lr.restZoneId],
-    dflt: [null, null],
-    metaKey: 'location_rules',
-  });
+  location('location_rules.zones', '接待区与技师休息区', ['checkinZoneId', 'restZoneId'], zoneText, { hint: '发手牌后客人在接待区；技师上牌、下钟后在休息区' });
   // ── 库存与采购 ──
-  add({
-    key: 'inventory_scope_name',
-    group: 'inventory',
-    label: '库存范围',
-    value: inv.scopeName,
-    defaultValue: '后勤总库',
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
-    current: inv.scopeName,
-    dflt: '后勤总库',
-    metaKey: 'inventory_scope_name',
-  });
-  // 迁移 002 写入的初始口径
-  const basis = '含税到货价（模拟口径，待确认）';
-  add({
-    key: 'inventory_price_basis',
-    group: 'inventory',
-    label: '价格口径',
-    value: inv.priceBasis,
-    defaultValue: basis,
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
-    current: inv.priceBasis,
-    dflt: basis,
-    metaKey: 'inventory_price_basis',
-  });
-  add({
-    key: 'inventory_urgent_cap_cents',
-    group: 'inventory',
-    label: '急采上限',
-    value: `每张急采单不超过 ${formatYuan(inv.urgentCapCents)}`,
-    defaultValue: `每张急采单不超过 ${formatYuan(DEFAULT_URGENT_CAP_CENTS)}`,
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
-    hint: '8.0.1 起由采购在「采购 → 急采」登记，按金额分级审批后仓库验收、采购补单；上限就是「采购规则」里急采分级的最高一档，在那里改',
-    current: inv.urgentCapCents,
-    dflt: DEFAULT_URGENT_CAP_CENTS,
-    metaKey: 'purchase_rules',
-  });
-  add({
-    key: 'inventory_approval_rules',
-    group: 'inventory',
-    label: '需要负责人确认的单据',
-    value: approvals(inv.approvalRules),
-    defaultValue: approvals(DEFAULT_APPROVAL_RULES),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
-    current: inv.approvalRules,
-    dflt: DEFAULT_APPROVAL_RULES,
-    metaKey: 'inventory_approval_rules',
-  });
-  const threshold = (c: number) => (c > 0 ? `${formatYuan(c)} 以内不用负责人确认` : '全部要负责人确认');
-  add({
-    key: 'inventory_approval_threshold_cents',
-    group: 'inventory',
-    label: '免确认门槛',
-    value: threshold(inv.approvalThresholdCents),
-    defaultValue: threshold(DEFAULT_APPROVAL_THRESHOLD_CENTS),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
-    hint: '采购单、报损、退供应商、付款、期初在设为需要确认时，金额不超过门槛的提交即生效；总仓盘点调整照旧要确认',
-    current: inv.approvalThresholdCents,
-    dflt: DEFAULT_APPROVAL_THRESHOLD_CENTS,
-    metaKey: 'inventory_approval_threshold_cents',
-  });
-  add({
-    key: 'inventory_usage_window_days',
-    group: 'inventory',
-    label: '可用天数的用量统计',
-    value: `按近 ${inv.usageWindowDays} 天的用量`,
-    defaultValue: `按近 ${DEFAULT_USAGE_WINDOW_DAYS} 天的用量`,
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
+  const invd = {
+    scopeName: '后勤总库',
+    // 迁移 002 写入的初始口径
+    priceBasis: '含税到货价（模拟口径，待确认）',
+    urgentCapCents: DEFAULT_URGENT_CAP_CENTS,
+    approvalRules: DEFAULT_APPROVAL_RULES,
+    approvalThresholdCents: DEFAULT_APPROVAL_THRESHOLD_CENTS,
+    usageWindowDays: DEFAULT_USAGE_WINDOW_DAYS,
+    ...DEFAULT_CYCLE_RULES,
+  };
+  const inventoryBase = { group: 'inventory', section: 'rules', href: '/erp/settings/inventory' } as const;
+  const inventory = sheet<typeof invd>(inv, invd, inventoryBase);
+  inventory('inventory_scope_name', '库存范围', ['scopeName'], (r) => r.scopeName);
+  inventory('inventory_price_basis', '价格口径', ['priceBasis'], (r) => r.priceBasis);
+  sheet<typeof invd>(inv, invd, { ...inventoryBase, metaKey: 'purchase_rules' })(
+    'inventory_urgent_cap_cents',
+    '急采上限',
+    ['urgentCapCents'],
+    (r) => `每张急采单不超过 ${formatYuan(r.urgentCapCents)}`,
+    { hint: '8.0.1 起由采购在「采购 → 急采」登记，按金额分级审批后仓库验收、采购补单；上限就是「采购规则」里急采分级的最高一档，在那里改' },
+  );
+  inventory('inventory_approval_rules', '需要负责人确认的单据', ['approvalRules'], (r) => approvals(r.approvalRules));
+  inventory(
+    'inventory_approval_threshold_cents',
+    '免确认门槛',
+    ['approvalThresholdCents'],
+    (r) => (r.approvalThresholdCents > 0 ? `${formatYuan(r.approvalThresholdCents)} 以内不用负责人确认` : '全部要负责人确认'),
+    { hint: '采购单、报损、退供应商、付款、期初在设为需要确认时，金额不超过门槛的提交即生效；总仓盘点调整照旧要确认' },
+  );
+  inventory('inventory_usage_window_days', '可用天数的用量统计', ['usageWindowDays'], (r) => `按近 ${r.usageWindowDays} 天的用量`, {
     hint: '物料设了提醒天数时，可用天数 = 结存 ÷ 这段时间的日均用量，少于提醒天数就提醒',
-    current: inv.usageWindowDays,
-    dflt: DEFAULT_USAGE_WINDOW_DAYS,
-    metaKey: 'inventory_usage_window_days',
   });
   // 称重与盘点、对账提醒（#14、#23，v0.7.13）：存成一条 inventory_cycle_rules
-  const cyc = DEFAULT_CYCLE_RULES;
-  add({
-    key: 'inventory_cycle_rules.weighTolerancePct',
-    group: 'inventory',
-    label: '称重收货容差',
-    value: `可以比采购单多 ${inv.weighTolerancePct}%`,
-    defaultValue: `可以比采购单多 ${cyc.weighTolerancePct}%`,
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
+  const cycles = sheet<typeof invd>(inv, invd, { ...inventoryBase, metaKey: 'inventory_cycle_rules' });
+  cycles('inventory_cycle_rules.weighTolerancePct', '称重收货容差', ['weighTolerancePct'], (r) => `可以比采购单多 ${r.weighTolerancePct}%`, {
     hint: '物料设为称重的，按实际称重收货，可以比采购单这一行的订购数量多出这么多；货款按实收重量算',
-    current: inv.weighTolerancePct,
-    dflt: cyc.weighTolerancePct,
-    metaKey: 'inventory_cycle_rules',
   });
-  const stText = (d: number, g: number) => `每月 ${d} 号起提醒，过 ${g} 天没盘完标红`;
-  add({
-    key: 'inventory_cycle_rules.stocktake',
-    group: 'inventory',
-    label: '每月盘点提醒',
-    value: stText(inv.stocktakeDay, inv.stocktakeGraceDays),
-    defaultValue: stText(cyc.stocktakeDay, cyc.stocktakeGraceDays),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
+  cycles('inventory_cycle_rules.stocktake', '每月盘点提醒', ['stocktakeDay', 'stocktakeGraceDays'], (r) => `每月 ${r.stocktakeDay} 号起提醒，过 ${r.stocktakeGraceDays} 天没盘完标红`, {
     hint: '每个仓按「月初有结存的物料本月都在盘点单里盘到」算盘完；部门小仓的台面日耗品不用清点',
-    current: [inv.stocktakeDay, inv.stocktakeGraceDays],
-    dflt: [cyc.stocktakeDay, cyc.stocktakeGraceDays],
-    metaKey: 'inventory_cycle_rules',
   });
-  const rcText = (d: number, g: number, b: number) => `月结：每月 ${d} 号起提醒对上个月的账，过 ${g} 天标红；按批次：收货后 ${b} 天标红`;
-  add({
-    key: 'inventory_cycle_rules.recon',
-    group: 'inventory',
-    label: '供应商对账提醒',
-    value: rcText(inv.monthlyReconDay, inv.monthlyReconGraceDays, inv.batchReconGraceDays),
-    defaultValue: rcText(cyc.monthlyReconDay, cyc.monthlyReconGraceDays, cyc.batchReconGraceDays),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
-    hint: '挂账供应商在档案里选「月结」或「按批次」；对完账在「货款 → 对账」登记',
-    current: [inv.monthlyReconDay, inv.monthlyReconGraceDays, inv.batchReconGraceDays],
-    dflt: [cyc.monthlyReconDay, cyc.monthlyReconGraceDays, cyc.batchReconGraceDays],
-    metaKey: 'inventory_cycle_rules',
-  });
+  cycles(
+    'inventory_cycle_rules.recon',
+    '供应商对账提醒',
+    ['monthlyReconDay', 'monthlyReconGraceDays', 'batchReconGraceDays'],
+    (r) => `月结：每月 ${r.monthlyReconDay} 号起提醒对上个月的账，过 ${r.monthlyReconGraceDays} 天标红；按批次：收货后 ${r.batchReconGraceDays} 天标红`,
+    { hint: '挂账供应商在档案里选「月结」或「按批次」；对完账在「货款 → 对账」登记' },
+  );
   // 采购规则（v0.7.29 ERP 采购五项，docs/ERP_PURCHASING.md）：存成一条 purchase_rules
-  const prd = DEFAULT_PURCHASE_RULES;
+  const purchaseBase = { group: 'inventory', section: 'rules', href: '/erp/settings/purchase' } as const;
+  const purchase = sheet(pr, DEFAULT_PURCHASE_RULES, { ...purchaseBase, metaKey: 'purchase_rules' });
   const channelText = (r: typeof pr) => r.channels.map((c) => (c.needsNote ? `${c.label}（写说明）` : c.label)).join('、');
-  add({
-    key: 'purchase_rules.channels',
-    group: 'inventory',
-    label: '采购途径',
-    value: channelText(pr),
-    defaultValue: channelText(prd),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/purchase',
-    hint: '采购单、报销单记在哪买的；供应商档案可设默认途径。在「ERP 设置 → 采购规则」里改',
-    current: pr.channels,
-    dflt: prd.channels,
-    metaKey: 'purchase_rules',
-  });
-  const quoteText = (r: typeof pr) => (r.quoteThresholdCents > 0 ? `${formatYuan(r.quoteThresholdCents)} 及以上要询价比价，至少 ${r.minQuotes} 家报价` : '不要求询价比价');
-  add({
-    key: 'purchase_rules.quotes',
-    group: 'inventory',
-    label: '询价比价门槛',
-    value: quoteText(pr),
-    defaultValue: quoteText(prd),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/purchase',
-    hint: '合计到门槛的采购单第一次提交时要来自已定标的询价单；只有一家报价的标单一来源、由负责人定标；补单与改版不拦',
-    current: [pr.quoteThresholdCents, pr.minQuotes],
-    dflt: [prd.quoteThresholdCents, prd.minQuotes],
-    metaKey: 'purchase_rules',
-  });
+  purchase('purchase_rules.channels', '采购途径', ['channels'], channelText, { hint: '采购单、报销单记在哪买的；供应商档案可设默认途径。在「ERP 设置 → 采购规则」里改' });
+  purchase(
+    'purchase_rules.quotes',
+    '询价比价门槛',
+    ['quoteThresholdCents', 'minQuotes'],
+    (r) => (r.quoteThresholdCents > 0 ? `${formatYuan(r.quoteThresholdCents)} 及以上要询价比价，至少 ${r.minQuotes} 家报价` : '不要求询价比价'),
+    { hint: '合计到门槛的采购单第一次提交时要来自已定标的询价单；只有一家报价的标单一来源、由负责人定标；补单与改版不拦' },
+  );
   const replText = (r: typeof pr) =>
     `可用天数少于 ${r.reorderDays} 天（物料设了提醒天数按物料的）就建议补，补到 ${r.targetDays} 天；` +
     (r.regularUseDays > 1 ? `近 ${REPLENISH_LOOKBACK_DAYS} 天有领用的天数不到 ${r.regularUseDays} 天的看作一次性采购、不提` : '领过一次就算常用');
-  add({
-    key: 'purchase_rules.replenish',
-    group: 'inventory',
-    label: '补货建议',
-    value: replText(pr),
-    defaultValue: replText(prd),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/purchase',
+  purchase('purchase_rules.replenish', '补货建议', ['reorderDays', 'targetDays', 'regularUseDays'], replText, {
     hint: '只看总仓；在途（没到的采购单）算进去；按采购单位向上取整。物料档案里的补货方式是「按需采购」的不提，「常备」的一直提，「自动识别」的按领用次数与资产卡片认',
-    current: [pr.reorderDays, pr.targetDays, pr.regularUseDays],
-    dflt: [prd.reorderDays, prd.targetDays, prd.regularUseDays],
-    metaKey: 'purchase_rules',
   });
   // 8.0.20（docs/ERP_V8020.md 第 2、3 节）：两个新开关在「ERP 设置」里改
-  const autoText = (r: typeof ar) => (r.enabled ? `开着：每天 ${r.time} 以后按补货建议给每家供应商建一张采购单草稿（不提交）` : '关着');
-  add({
-    key: 'auto_replenish',
-    group: 'inventory',
-    label: '自动补货',
-    value: autoText(ar),
-    defaultValue: autoText(DEFAULT_AUTO_REPLENISH),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/purchase',
-    hint: '只给补货建议里真正建议、有供应商的行建草稿；草稿算在途、不重复建，删掉的第二天会再建——不想再提的物料在建议行点「不用备货」',
-    current: [ar.enabled, ar.time],
-    dflt: [DEFAULT_AUTO_REPLENISH.enabled, DEFAULT_AUTO_REPLENISH.time],
-    metaKey: 'auto_replenish',
-  });
-  const stockUsageText = (r: typeof sur) => (r.enabled ? '开着：进厨房 / 水吧的出品完成时扣，不进的结账时扣；没设用料的项目不扣' : '关着');
-  add({
-    key: 'stock_usage_rules',
-    group: 'inventory',
-    label: '结账、出品时按用料扣库存',
-    value: stockUsageText(sur),
-    defaultValue: stockUsageText(DEFAULT_STOCK_USAGE_RULES),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/inventory',
-    hint: '库存不够不拦结账与出品，欠着的列在 ERP「用料与扣料」的待扣料里，补货后自动扣；从哪个仓扣也在那里设',
-    current: [sur.enabled],
-    dflt: [DEFAULT_STOCK_USAGE_RULES.enabled],
-    metaKey: 'stock_usage_rules',
-  });
+  sheet(ar, DEFAULT_AUTO_REPLENISH, purchaseBase)(
+    'auto_replenish',
+    '自动补货',
+    ['enabled', 'time'],
+    (r) => (r.enabled ? `开着：每天 ${r.time} 以后按补货建议给每家供应商建一张采购单草稿（不提交）` : '关着'),
+    { hint: '只给补货建议里真正建议、有供应商的行建草稿；草稿算在途、不重复建，删掉的第二天会再建——不想再提的物料在建议行点「不用备货」' },
+  );
+  sheet(sur, DEFAULT_STOCK_USAGE_RULES, inventoryBase)(
+    'stock_usage_rules',
+    '结账、出品时按用料扣库存',
+    ['enabled'],
+    (r) => onOff(r.enabled, '开着：进厨房 / 水吧的出品完成时扣，不进的结账时扣；没设用料的项目不扣', '关着'),
+    { hint: '库存不够不拦结账与出品，欠着的列在 ERP「用料与扣料」的待扣料里，补货后自动扣；从哪个仓扣也在那里设' },
+  );
   // 8.0.18 规则总表补全（docs/IA_V8017.md 第 3.3 节）：8.0.17 加的两项采购规则，付款、报销、员工食堂、安保巡场的规则原来不在总表里
-  add({
-    key: 'purchase_rules.deptConfirm',
-    group: 'inventory',
-    label: '部门主管确认',
-    value: DEPT_CONFIRM_RULE_LABELS[pr.deptConfirm],
-    defaultValue: DEPT_CONFIRM_RULE_LABELS[prd.deptConfirm],
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/purchase',
+  purchase('purchase_rules.deptConfirm', '部门主管确认', ['deptConfirm'], (r) => DEPT_CONFIRM_RULE_LABELS[r.deptConfirm], {
     hint: '哪些需求单要部门主管先确认，采购才能审核通过；部门没设主管、提单人就是主管、店主提的不拦',
-    current: pr.deptConfirm,
-    dflt: prd.deptConfirm,
-    metaKey: 'purchase_rules',
   });
-  add({
-    key: 'purchase_rules.flowStall',
-    group: 'inventory',
-    label: '流程图里一个环节等了几天标红',
-    value: `${pr.flowStallDays} 天`,
-    defaultValue: `${prd.flowStallDays} 天`,
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/purchase',
-    hint: '采购流程图；到货按预计到货日另算',
-    current: pr.flowStallDays,
-    dflt: prd.flowStallDays,
-    metaKey: 'purchase_rules',
-  });
+  purchase('purchase_rules.flowStall', '流程图里一个环节等了几天标红', ['flowStallDays'], (r) => `${r.flowStallDays} 天`, { hint: '采购流程图；到货按预计到货日另算' });
   // 自购店主复核（PS5）：8.2.13 是常量，之后（不改版本号）在采购规则里可改
-  const selfReviewText = (r: typeof pr) => (r.selfOwnerReviewCents > 0 ? `合计超过 ${formatYuan(r.selfOwnerReviewCents)} 的自购，负责人之后加一级店主复核` : '每张自购都在负责人之后加一级店主复核');
-  add({
-    key: 'purchase_rules.selfOwnerReview',
-    group: 'inventory',
-    label: '自购店主复核',
-    value: selfReviewText(pr),
-    defaultValue: selfReviewText(prd),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/purchase',
-    hint: '自购的采购单都要负责人审批、提交人不能审；审批中心给采购单配了规则的按规则。改了只管以后提交的',
-    current: pr.selfOwnerReviewCents,
-    dflt: prd.selfOwnerReviewCents,
-    metaKey: 'purchase_rules',
-  });
-  const pay = await loadPaymentRules(db);
-  const payd = DEFAULT_PAYMENT_RULES;
-  const payDaysText = (r: typeof pay) => payDaysLabel(r.payDays) || '没有固定付款日';
-  add({
-    key: 'payment_rules.payDays',
-    group: 'erp',
-    label: '固定付款日',
-    value: payDaysText(pay),
-    defaultValue: payDaysText(payd),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/payments',
+  purchase(
+    'purchase_rules.selfOwnerReview',
+    '自购店主复核',
+    ['selfOwnerReviewCents'],
+    (r) => (r.selfOwnerReviewCents > 0 ? `合计超过 ${formatYuan(r.selfOwnerReviewCents)} 的自购，负责人之后加一级店主复核` : '每张自购都在负责人之后加一级店主复核'),
+    { hint: '自购的采购单都要负责人审批、提交人不能审；审批中心给采购单配了规则的按规则。改了只管以后提交的' },
+  );
+  const payment = sheet(await loadPaymentRules(db), DEFAULT_PAYMENT_RULES, { group: 'erp', section: 'rules', href: '/erp/settings/payments', metaKey: PAYMENT_RULES_KEY });
+  payment('payment_rules.payDays', '固定付款日', ['payDays'], (r) => payDaysLabel(r.payDays) || '没有固定付款日', {
     hint: '只是日子：新建付款申请默认取下一个付款日，流程图的付款环节按它提示',
-    current: pay.payDays,
-    dflt: payd.payDays,
-    metaKey: PAYMENT_RULES_KEY,
   });
-  const threeWayText = (r: typeof pay) => `差额不超过收货金额的 ${r.threeWayPctBp / 100}% 且不超过 ${formatYuan(r.threeWayCapCents)}`;
-  add({
-    key: 'payment_rules.threeWay',
-    group: 'erp',
-    label: '三单比对的容差',
-    value: threeWayText(pay),
-    defaultValue: threeWayText(payd),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/payments',
+  payment('payment_rules.threeWay', '三单比对的容差', ['threeWayPctBp', 'threeWayCapCents'], (r) => `差额不超过收货金额的 ${r.threeWayPctBp / 100}% 且不超过 ${formatYuan(r.threeWayCapCents)}`, {
     hint: '采购单、收货、发票三个金额；超过的挂起、财务放行',
-    current: [pay.threeWayPctBp, pay.threeWayCapCents],
-    dflt: [payd.threeWayPctBp, payd.threeWayCapCents],
-    metaKey: PAYMENT_RULES_KEY,
   });
-  const contractGoodsText = (r: typeof pay) => (r.requireRequestForContractGoods ? '要先提付款申请' : '可以直接登记付款');
-  add({
-    key: 'payment_rules.contractGoods',
-    group: 'erp',
-    label: '挂合同的货款',
-    value: contractGoodsText(pay),
-    defaultValue: contractGoodsText(payd),
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/payments',
-    current: pay.requireRequestForContractGoods,
-    dflt: payd.requireRequestForContractGoods,
-    metaKey: PAYMENT_RULES_KEY,
-  });
-  const exp = await loadExpenseRules(db);
-  const expd = DEFAULT_EXPENSE_RULES;
-  add({
-    key: 'expense_rules.threshold',
-    group: 'erp',
-    label: '报销要负责人确认的门槛',
-    // 8.2.12（B1）：门槛以内自动确认默认关，全部报销都要审批；门槛只在打开时才有用
-    value: exp.autoConfirmBelowThreshold ? `单笔超过 ${formatYuan(exp.approvalThresholdCents)}` : '全部要审批（门槛以内自动确认已关）',
-    defaultValue: '全部要审批（门槛以内自动确认已关）',
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/expenses',
-    current: exp.approvalThresholdCents,
-    dflt: expd.approvalThresholdCents,
-    metaKey: 'expense_rules',
-  });
-  add({
-    key: 'expense_rules.overdue',
-    group: 'erp',
-    label: '备用金多久没平账标红',
-    value: `打款后超过 ${exp.overdueDays} 天`,
-    defaultValue: `打款后超过 ${expd.overdueDays} 天`,
-    pending: true,
-    section: 'rules',
-    href: '/erp/settings/expenses',
-    current: exp.overdueDays,
-    dflt: expd.overdueDays,
-    metaKey: 'expense_rules',
-  });
+  payment('payment_rules.contractGoods', '挂合同的货款', ['requireRequestForContractGoods'], (r) => onOff(r.requireRequestForContractGoods, '要先提付款申请', '可以直接登记付款'));
+  const expense = sheet(await loadExpenseRules(db), DEFAULT_EXPENSE_RULES, { group: 'erp', section: 'rules', href: '/erp/settings/expenses', metaKey: 'expense_rules' });
+  // 8.2.12（B1）：门槛以内自动确认默认关，全部报销都要审批；门槛只在打开时才有用
+  expense('expense_rules.threshold', '报销要负责人确认的门槛', ['approvalThresholdCents'], (r) =>
+    r.autoConfirmBelowThreshold ? `单笔超过 ${formatYuan(r.approvalThresholdCents)}` : '全部要审批（门槛以内自动确认已关）',
+  );
+  expense('expense_rules.overdue', '备用金多久没平账标红', ['overdueDays'], (r) => `打款后超过 ${r.overdueDays} 天`);
   // 人员与行政：员工食堂的开饭时间、安保巡场的间隔（页面在后台「人员与行政」，8.0.18）
-  const canteen = await loadCanteenSettings(db);
-  const mealsText = (list: typeof canteen.meals) => list.map(mealWindowText).join('、');
-  add({
-    key: 'canteen.meals',
+  const canteen = sheet<Pick<typeof DEFAULT_CANTEEN_SETTINGS, 'meals'>>(await loadCanteenSettings(db), DEFAULT_CANTEEN_SETTINGS, {
     group: 'workplace',
-    label: '开饭时间',
-    value: mealsText(canteen.meals),
-    defaultValue: mealsText(DEFAULT_CANTEEN_SETTINGS.meals),
-    pending: false,
     section: 'canteen',
-    hint: '员工食堂 → 设置；打卡按它算哪一餐',
-    current: canteen.meals,
-    dflt: DEFAULT_CANTEEN_SETTINGS.meals,
+    pending: false,
     metaKey: 'canteen',
   });
+  canteen('canteen.meals', '开饭时间', ['meals'], (r) => r.meals.map(mealWindowText).join('、'), { hint: '员工食堂 → 设置；打卡按它算哪一餐' });
   const patrol = await loadPatrolSettings(db);
   add({
     key: 'patrol.round',
     group: 'workplace',
     label: '巡场间隔',
-    value: `每 ${patrol.roundMinutes} 分钟一轮${patrol.startHour === null ? '' : `，从 ${String(patrol.startHour).padStart(2, '0')}:00 起`}`,
+    value: `每 ${patrol.roundMinutes} 分钟一轮${patrol.startHour === null ? '' : `，从 ${pad(patrol.startHour)}:00 起`}`,
     defaultValue: `每 ${PATROL_ROUND_DEFAULT_MINUTES} 分钟一轮`,
     pending: false,
     section: 'patrol',
@@ -1556,86 +612,40 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     metaKey: 'role_permissions',
   });
   // ── 前台风控（8.1.15，docs/FRONTDESK_RISK_V8115.md；FK2 待确认）──
-  const risk = await loadRiskRules(db);
-  add({
-    key: 'frontdesk_risk_rules.enabled',
-    group: 'frontdesk',
-    label: '发牌前风控',
-    value: risk.enabled ? '开启' : '关闭',
-    defaultValue: DEFAULT_FRONTDESK_RISK_RULES.enabled ? '开启' : '关闭',
-    pending: true,
-    section: 'tags',
-    tab: 'rules',
+  const risk = sheet(await loadRiskRules(db), DEFAULT_FRONTDESK_RISK_RULES, { group: 'frontdesk', section: 'tags', tab: 'rules', metaKey: RISK_RULES_KEY });
+  risk('frontdesk_risk_rules.enabled', '发牌前风控', ['enabled'], (r) => onOff(r.enabled, '开启', '关闭'), {
     hint: '黑名单拒绝、未结离店要当场授权、当日重复到店提示、预约带出并核销；关了发牌与以前一样',
-    current: risk.enabled,
-    dflt: DEFAULT_FRONTDESK_RISK_RULES.enabled,
-    metaKey: RISK_RULES_KEY,
   });
   return entries;
 }
 
-const CHANGE_ACTIONS = [
-  'settings_updated',
-  'inventory_settings_updated',
-  'plan_saved',
-  'item_saved',
-  'item_deleted',
-  'item_restored',
-  'price_list_imported',
-  'price_catalog',
-  'product_library',
-  'ticket_type_saved',
-  'staff_created',
-  'staff_updated',
-  'hand_tags_created',
-  'hand_tags_imported',
-  'opening_imported',
-  'opening_voided',
-  'technician_saved',
-  'commission_call_confirmed',
-  'technicians_imported',
-  'items_technician_updated',
-  'kitchen_station_saved',
-  'kitchen_pass_saved',
-  'dining_zone_saved',
-  'dining_zone_deleted',
-  'item_room_group_saved',
-  'item_room_group_deleted',
-  'item_room_group_assigned',
-  'dining_category_rules_saved',
-  'items_station_updated',
-  'items_slot_updated',
-  'room_type_saved',
-  'room_saved',
-  'space_saved',
-  'space_zone_saved',
-  'space_import',
-  'training_folder_saved',
-  'training_file_saved',
-  'academy_course_saved',
-  'academy_path_saved',
-  'academy_assignment_saved',
-  'academy_question_saved',
-  'academy_certificate_revoked',
-  'academy_pack_imported',
-  'academy_questions_imported',
-  'location_reader_saved',
-  'items_zone_updated',
-  // 8.1.15 菜品管理
-  'dish_saved',
-  'dish_active_set',
-  'dish_price_changed',
-  'dishes_imported',
-  'dish_price_mode',
-  // 店主 2026-12-15 房间第 2 批：房型的收费方案
-  'room_fee_plan',
-  // 店主 2026-12-16 房间价格表 5d
-  'room_price_table',
-];
+/** 「最近改动」里 settings_updated 按改的是哪一条设置说 */
+const SETTINGS_CHANGES: Record<string, string> = {
+  frontdesk_rules: '修改了前台规则',
+  frontdesk_risk_rules: '修改了发牌前风控的开关',
+  vip_locker_rules: '修改了 VIP 柜设置（会员权益）',
+  role_permissions: '调整了岗位权限',
+  technician_rules: '修改了技师规则',
+  technician_kinds: '修改了技师类型的清单',
+  technician_rotas: '修改了技师的轮班周期',
+  clockroom_rules: '修改了钟房与轮钟规则',
+  commission_rules: '修改了技师提成规则',
+  item_category_keys: '修改了项目分类的数字快捷键',
+  dining_rules: '修改了餐饮规则',
+  room_rules: '修改了客房规则',
+  location_rules: '修改了实时位置的开关与区域',
+  usage_rules: '修改了开单即占用的业态',
+  play_pass_rules: '修改了畅玩券规则',
+  booking_rules: '修改了预约规则',
+  guide_rules: '修改了对客导览的设置',
+  einvoice_rules: '修改了通联开票设置（开票内容、税率、印码、自动交）',
+};
 
 const SETTING_LABELS: Record<string, string> = {
   storeName: '门店名称',
   deductionRule: '扣款顺序',
+  walletLotsFrom: '新扣款与退款规则的启用日期',
+  walletRefundPolicy: '退款设置',
   businessDayStartHour: '营业日切换时间',
   maxRechargeCents: '单笔充值上限',
   maxConsumeCents: '单笔消费上限',
@@ -1653,144 +663,85 @@ const SETTING_LABELS: Record<string, string> = {
   memberForm: '建档表单与实体卡押金',
 };
 
+function settingsChange(detail: Record<string, unknown>): string {
+  const known = SETTINGS_CHANGES[String(detail.key)];
+  if (known) return known;
+  const keys = Object.keys((detail.after ?? {}) as Record<string, unknown>).map((x) => SETTING_LABELS[x] ?? x);
+  return keys.length ? `修改了${keys.join('、')}` : '修改了经营规则';
+}
+
+/** 一条改动怎么说；name 是「名称」（审计里没有名称的为空） */
+type ChangeText = (name: string, detail: Record<string, unknown>) => string;
+
+/** 审计里带了一句话说明（summary）的照那一句，没带的按 text 说 */
+const summed =
+  (text: (name: string) => string): ChangeText =>
+  (name, detail) =>
+    typeof detail.summary === 'string' ? detail.summary : text(name);
+
+/** 后台首页「最近改动」列哪些审计动作、各怎么说 */
+const CHANGES: Record<string, ChangeText> = {
+  settings_updated: (_name, detail) => settingsChange(detail),
+  inventory_settings_updated: () => '修改了库存与采购规则',
+  plan_saved: (name) => `保存了充值套餐${name}`,
+  item_saved: (name) => `保存了项目${name}`,
+  item_deleted: (name) => `删除了项目${name}（停用并隐藏）`,
+  item_restored: (name) => `恢复了项目${name}（仍是停用）`,
+  price_list_imported: () => '导入了价目表',
+  price_catalog: (_name, detail) => `价目表：${String(detail.label ?? '改动')}`,
+  product_library: (_name, detail) => String(detail.label ?? '商品库有改动'),
+  ticket_type_saved: (name) => `保存了票种${name}`,
+  staff_created: (name) => `新建员工账号${name}`,
+  staff_updated: (name) => `修改了员工账号${name}`,
+  hand_tags_created: () => '按号段建了手牌',
+  hand_tags_imported: () => '导入了柜号清单',
+  opening_imported: () => '导入了期初余额',
+  opening_voided: () => '作废了期初余额',
+  technician_saved: summed((name) => `保存了技师${name}`),
+  commission_call_confirmed: summed(() => '确认了扩钟提成'),
+  technicians_imported: summed(() => '导入了技师名册'),
+  items_technician_updated: () => '调整了需要技师的项目',
+  kitchen_station_saved: summed(() => '保存了出品档口'),
+  kitchen_pass_saved: summed(() => '保存了传菜方案'),
+  dining_zone_saved: summed(() => '保存了分区'),
+  dining_zone_deleted: summed(() => '删除了分区'),
+  item_room_group_saved: summed(() => '保存了按摩项目分类'),
+  item_room_group_deleted: summed(() => '删除了按摩项目分类'),
+  item_room_group_assigned: summed(() => '调整了项目归哪个按摩项目分类'),
+  dining_category_rules_saved: summed(() => '保存了分类在哪能点'),
+  items_station_updated: () => '调整了菜品的出品档口',
+  items_slot_updated: () => '调整了菜品的点单分类',
+  room_type_saved: summed(() => '保存了房型'),
+  room_saved: summed(() => '保存了房间'),
+  space_saved: summed(() => '修改了空间台账'),
+  space_zone_saved: summed(() => '修改了楼层或区域'),
+  space_import: summed(() => '导入了空间台账'),
+  training_folder_saved: summed(() => '修改了培训文件夹'),
+  training_file_saved: summed(() => '修改了培训文件'),
+  academy_course_saved: summed(() => '修改了学堂课程'),
+  academy_path_saved: summed(() => '修改了学习地图'),
+  academy_assignment_saved: summed(() => '修改了学堂指派'),
+  academy_question_saved: summed(() => '修改了学堂题库'),
+  academy_certificate_revoked: summed(() => '撤销了学堂证书'),
+  academy_pack_imported: summed(() => '导入了学堂内置课程包'),
+  academy_questions_imported: summed(() => '导入了学堂题库'),
+  location_reader_saved: summed(() => '保存了刷卡点'),
+  items_zone_updated: () => '调整了项目所在区域（实时位置）',
+  // 8.1.15 菜品管理
+  dish_saved: summed((name) => `保存了菜品${name}`),
+  dish_active_set: summed(() => '菜品上架 / 下架'),
+  dish_price_changed: summed((name) => `菜品${name}改价`),
+  dishes_imported: summed(() => '导入了菜品'),
+  dish_price_mode: summed((name) => `菜品${name}改了计价方式`),
+  // 店主 2026-12-15 房间第 2 批：房型的收费方案
+  room_fee_plan: summed((name) => `改了房型${name}的收费`),
+  // 店主 2026-12-16 房间价格表 5d
+  room_price_table: summed(() => '改了房间价格表'),
+};
+
 function describeChange(action: string, detail: Record<string, unknown>): string {
-  const name = (detail.name ?? detail.displayName ?? detail.username) as string | undefined;
-  switch (action) {
-    case 'settings_updated': {
-      if (detail.key === 'frontdesk_rules') return '修改了前台规则';
-      if (detail.key === 'frontdesk_risk_rules') return '修改了发牌前风控的开关';
-      if (detail.key === 'vip_locker_rules') return '修改了 VIP 柜设置（会员权益）';
-      if (detail.key === 'role_permissions') return '调整了岗位权限';
-      if (detail.key === 'technician_rules') return '修改了技师规则';
-      if (detail.key === 'technician_kinds') return '修改了技师类型的清单';
-      if (detail.key === 'technician_rotas') return '修改了技师的轮班周期';
-      if (detail.key === 'clockroom_rules') return '修改了钟房与轮钟规则';
-      if (detail.key === 'commission_rules') return '修改了技师提成规则';
-      if (detail.key === 'item_category_keys') return '修改了项目分类的数字快捷键';
-      if (detail.key === 'dining_rules') return '修改了餐饮规则';
-      if (detail.key === 'room_rules') return '修改了客房规则';
-      if (detail.key === 'location_rules') return '修改了实时位置的开关与区域';
-      if (detail.key === 'usage_rules') return '修改了开单即占用的业态';
-      if (detail.key === 'play_pass_rules') return '修改了畅玩券规则';
-      if (detail.key === 'booking_rules') return '修改了预约规则';
-      if (detail.key === 'guide_rules') return '修改了对客导览的设置';
-      if (detail.key === 'einvoice_rules') return '修改了通联开票设置（开票内容、税率、印码、自动交）';
-      const after = (detail.after ?? {}) as Record<string, unknown>;
-      const keys = Object.keys(after).map((x) => SETTING_LABELS[x] ?? x);
-      return keys.length ? `修改了${keys.join('、')}` : '修改了经营规则';
-    }
-    case 'inventory_settings_updated':
-      return '修改了库存与采购规则';
-    case 'plan_saved':
-      return `保存了充值套餐${name ? `「${name}」` : ''}`;
-    case 'item_saved':
-      return `保存了项目${name ? `「${name}」` : ''}`;
-    case 'item_deleted':
-      return `删除了项目${name ? `「${name}」` : ''}（停用并隐藏）`;
-    case 'item_restored':
-      return `恢复了项目${name ? `「${name}」` : ''}（仍是停用）`;
-    case 'price_list_imported':
-      return '导入了价目表';
-    case 'price_catalog':
-      return `价目表：${String((detail as { label?: unknown } | null)?.label ?? '改动')}`;
-    case 'product_library':
-      return String((detail as { label?: unknown } | null)?.label ?? '商品库有改动');
-    case 'ticket_type_saved':
-      return `保存了票种${name ? `「${name}」` : ''}`;
-    case 'staff_created':
-      return `新建员工账号${name ? `「${name}」` : ''}`;
-    case 'staff_updated':
-      return `修改了员工账号${name ? `「${name}」` : ''}`;
-    case 'hand_tags_created':
-      return '按号段建了手牌';
-    case 'hand_tag_updated':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了手牌';
-    case 'hand_tags_imported':
-      return '导入了柜号清单';
-    case 'opening_imported':
-      return '导入了期初余额';
-    case 'opening_voided':
-      return '作废了期初余额';
-    case 'technician_saved':
-      return typeof detail.summary === 'string' ? detail.summary : `保存了技师${name ? `「${name}」` : ''}`;
-    case 'commission_call_confirmed':
-      return typeof detail.summary === 'string' ? detail.summary : '确认了扩钟提成';
-    case 'technicians_imported':
-      return typeof detail.summary === 'string' ? detail.summary : '导入了技师名册';
-    case 'items_technician_updated':
-      return '调整了需要技师的项目';
-    case 'kitchen_station_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '保存了出品档口';
-    case 'kitchen_pass_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '保存了传菜方案';
-    case 'dining_zone_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '保存了分区';
-    case 'dining_zone_deleted':
-      return typeof detail.summary === 'string' ? detail.summary : '删除了分区';
-    case 'item_room_group_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '保存了按摩项目分类';
-    case 'item_room_group_deleted':
-      return typeof detail.summary === 'string' ? detail.summary : '删除了按摩项目分类';
-    case 'item_room_group_assigned':
-      return typeof detail.summary === 'string' ? detail.summary : '调整了项目归哪个按摩项目分类';
-    case 'dining_category_rules_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '保存了分类在哪能点';
-    case 'items_station_updated':
-      return '调整了菜品的出品档口';
-    case 'items_slot_updated':
-      return '调整了菜品的点单分类';
-    case 'room_type_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '保存了房型';
-    case 'room_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '保存了房间';
-    case 'space_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了空间台账';
-    case 'space_zone_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了楼层或区域';
-    case 'training_folder_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了培训文件夹';
-    case 'training_file_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了培训文件';
-    case 'academy_course_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了学堂课程';
-    case 'academy_path_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了学习地图';
-    case 'academy_assignment_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了学堂指派';
-    case 'academy_question_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '修改了学堂题库';
-    case 'academy_signoff':
-      return typeof detail.summary === 'string' ? detail.summary : '签了实操考核';
-    case 'academy_certificate_revoked':
-      return typeof detail.summary === 'string' ? detail.summary : '撤销了学堂证书';
-    case 'academy_pack_imported':
-      return typeof detail.summary === 'string' ? detail.summary : '导入了学堂内置课程包';
-    case 'academy_questions_imported':
-      return typeof detail.summary === 'string' ? detail.summary : '导入了学堂题库';
-    case 'space_import':
-      return typeof detail.summary === 'string' ? detail.summary : '导入了空间台账';
-    case 'location_reader_saved':
-      return typeof detail.summary === 'string' ? detail.summary : '保存了刷卡点';
-    case 'items_zone_updated':
-      return '调整了项目所在区域（实时位置）';
-    // 8.1.15 菜品管理
-    case 'dish_saved':
-      return typeof detail.summary === 'string' ? detail.summary : `保存了菜品${name ? `「${name}」` : ''}`;
-    case 'dish_active_set':
-      return typeof detail.summary === 'string' ? detail.summary : '菜品上架 / 下架';
-    case 'dish_price_changed':
-      return typeof detail.summary === 'string' ? detail.summary : `菜品${name ? `「${name}」` : ''}改价`;
-    case 'dishes_imported':
-      return typeof detail.summary === 'string' ? detail.summary : '导入了菜品';
-    case 'dish_price_mode':
-      return typeof detail.summary === 'string' ? detail.summary : `菜品${name ? `「${name}」` : ''}改了计价方式`;
-    case 'room_fee_plan':
-      return typeof detail.summary === 'string' ? detail.summary : `改了房型${name ? `「${name}」` : ''}的收费`;
-    case 'room_price_table':
-      return typeof detail.summary === 'string' ? detail.summary : '改了房间价格表';
-    default:
-      return action;
-  }
+  const name = detail.name ?? detail.displayName ?? detail.username;
+  return CHANGES[action]?.(name ? `「${String(name)}」` : '', detail) ?? action;
 }
 
 export async function adminOverview(db: Db, deps: Deps, actor: Actor): Promise<AdminOverview> {
@@ -1826,7 +777,7 @@ export async function adminOverview(db: Db, deps: Deps, actor: Actor): Promise<A
     const rows = await db<{ createdAt: string; staffName: string | null; action: string; detail: Record<string, unknown> }[]>`
       SELECT a.created_at, s.display_name AS staff_name, a.action, a.detail
       FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
-      WHERE a.action IN ${db(CHANGE_ACTIONS)} ORDER BY a.id DESC LIMIT 8`;
+      WHERE a.action IN ${db(Object.keys(CHANGES))} ORDER BY a.id DESC LIMIT 8`;
     recentChanges = rows.map((r) => ({ at: new Date(r.createdAt).toISOString(), staffName: r.staffName, action: r.action, summary: describeChange(r.action, r.detail ?? {}) }));
   }
   return {
@@ -1921,25 +872,16 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps) {
       const locked = list?.find((p) => LOCKED_PERMISSIONS.includes(p));
       if (locked) throw badRequest(`「${PERMISSION_LABELS[locked]}」只属于店主，不能授给${ROLE_LABELS[role as Role]}`);
     }
-    await sql.begin(async (tx) => {
-      await lockSettings(tx);
-      const before = await loadRoleOverrides(tx);
-      const target = Object.fromEntries(EDITABLE_ROLES.map((r) => [r, roles[r] ?? ALL_PERMISSIONS.filter((p) => roleHas(r, p, before.roles))])) as Record<
-        (typeof EDITABLE_ROLES)[number],
-        Permission[]
-      >;
-      const after = overridesFrom(target);
-      await tx`
-        INSERT INTO settings (key, value, updated_at, updated_by) VALUES ('role_permissions', ${tx.json(after as never)}, now(), ${req.actor.id})
-        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(), updated_by = EXCLUDED.updated_by`;
-      await writeAudit(tx, {
-        staffId: req.actor.id,
-        action: 'settings_updated',
-        targetType: 'settings',
-        detail: { key: 'role_permissions', before: before.roles, after },
-        ip: req.ip,
-      });
-    });
+    await saveRuleSetting(
+      sql,
+      'role_permissions',
+      async (tx) => (await loadRoleOverrides(tx)).roles,
+      (before) => {
+        const target = Object.fromEntries(EDITABLE_ROLES.map((r) => [r, roles[r] ?? ALL_PERMISSIONS.filter((p) => roleHas(r, p, before))])) as Record<(typeof EDITABLE_ROLES)[number], Permission[]>;
+        return overridesFrom(target);
+      },
+      ctxOf(req),
+    );
     return permissionMatrix(sql);
   });
 
@@ -1950,29 +892,24 @@ export function registerAdminRoutes(app: FastifyInstance, deps: Deps) {
       const locked = list?.find((p) => LOCKED_PERMISSIONS.includes(p));
       if (locked) throw badRequest(`「${PERMISSION_LABELS[locked]}」只属于总裁，不能授给${positionLabel(key as EditablePosition)}`);
     }
-    await sql.begin(async (tx) => {
-      await lockSettings(tx);
-      const loaded = await loadRoleOverrides(tx);
-      const before = loaded.positions;
-      const after: PositionOverrides = {};
-      for (const key of EDITABLE_POSITION_KEYS) {
-        const want = positions[key] ?? positionPermissions(key, loaded);
-        const dflt = suggestedOf(key, loaded);
-        const add = ALL_PERMISSIONS.filter((p) => want.includes(p) && !dflt.includes(p));
-        const remove = ALL_PERMISSIONS.filter((p) => !want.includes(p) && dflt.includes(p));
-        if (add.length || remove.length) after[key] = { add, remove };
-      }
-      await tx`
-        INSERT INTO settings (key, value, updated_at, updated_by) VALUES ('position_permissions', ${tx.json(after as never)}, now(), ${req.actor.id})
-        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(), updated_by = EXCLUDED.updated_by`;
-      await writeAudit(tx, {
-        staffId: req.actor.id,
-        action: 'settings_updated',
-        targetType: 'settings',
-        detail: { key: 'position_permissions', before, after },
-        ip: req.ip,
-      });
-    });
+    let loaded!: PermissionOverrides;
+    await saveRuleSetting(
+      sql,
+      'position_permissions',
+      async (tx) => (loaded = await loadRoleOverrides(tx)).positions,
+      () => {
+        const after: PositionOverrides = {};
+        for (const key of EDITABLE_POSITION_KEYS) {
+          const want = positions[key] ?? positionPermissions(key, loaded);
+          const dflt = suggestedOf(key, loaded);
+          const add = ALL_PERMISSIONS.filter((p) => want.includes(p) && !dflt.includes(p));
+          const remove = ALL_PERMISSIONS.filter((p) => !want.includes(p) && dflt.includes(p));
+          if (add.length || remove.length) after[key] = { add, remove };
+        }
+        return after;
+      },
+      ctxOf(req),
+    );
     return permissionMatrix(sql);
   });
 }

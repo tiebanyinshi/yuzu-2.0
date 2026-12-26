@@ -5,14 +5,14 @@
 //   · 只读判断 mpClaimEligibility（领券中心的列表用）与发券同一套规则：能领的、各种领不了的原因一样，不写任何东西；
 //   · 会员的券里照常显示、标「小程序领取」；自检照常全过。
 
-import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { CouponTemplate, MemberCoupons } from '../src/shared/coupons';
 import type { Deps } from '../src/server/lib/context';
 import { issueMpClaimCoupon, mpClaimEligibility, type MpClaimInput } from '../src/server/modules/coupons';
 import { consistencyChecks } from '../src/server/ops/consistency';
-import { api, createMember, setup, type TestContext } from './helpers';
+import { api, createMember, setup, type TestContext, errorOf } from './helpers';
+import { addCouponTemplate } from './desk-kit';
 
 let ctx: TestContext;
 let deps: Deps;
@@ -23,20 +23,8 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx?.close());
 
-const template = async (body: Record<string, unknown>) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/coupons/templates', { clientKey: randomUUID(), validity: 'days', validDays: 30, ...body });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body as CouponTemplate;
-};
+const template = (body: Record<string, unknown>) => addCouponTemplate(ctx, body);
 const claim = (input: MpClaimInput) => ctx.sql.begin((tx) => issueMpClaimCoupon(tx, deps, input));
-const errorOf = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    return e as { code: string; status: number; message: string };
-  }
-  throw new Error('应该拒绝');
-};
 const eligible = (templateId: number, memberId: number) => mpClaimEligibility(ctx.sql, deps, { templateId, memberId });
 const couponsOf = async (memberId: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/members/${memberId}/coupons`)).body as MemberCoupons;
 const issuesOf = (memberId: number) =>

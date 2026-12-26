@@ -11,10 +11,10 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '@shared/checkout';
 import { checkoutServiceFee } from '@shared/frontdesk-billing';
-import type { GroupBookingDetail, GroupPackage, GroupPackageOptions, TeamSplit } from '@shared/group-reception';
-import { api, setup, type TestContext } from './helpers';
+import type { GroupBookingDetail, GroupPackage, GroupPackageOptions } from '@shared/group-reception';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkoutPreview, arriveTeam, teamSplit, addItem, chargeVisit } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -24,42 +24,27 @@ let ticket = { id: 0, price: 0 };
 let pkgId = 0;
 const DEAL = 10000;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const message = (r: { body: unknown }) => (r.body as { error?: { message: string } }).error?.message ?? '';
 /** 建预订并按预订发牌，返回 手牌号 → 来访编号 */
 const team = async (body: object, codes: string[]) => {
-  const b = await api<GroupBookingDetail>(ctx.app, ctx.owner, 'POST', '/api/group-bookings', {
-    clientKey: randomUUID(),
-    businessDate: today,
-    leaderName: '负责人',
-    packageId: pkgId,
-    ticketTypeId: ticket.id,
-    payMode: 'all_master',
-    ...body,
-  });
-  expect(b.status, JSON.stringify(b.body)).toBe(200);
-  const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
-    clientKey: randomUUID(),
-    guests: codes.map((tagCode) => ({ tagCode, zone: 'male' })),
-    groupBookingId: b.body.id,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return { booking: b.body, v: Object.fromEntries(r.body.visits.map((x) => [x.tagCode, x.id])) as Record<string, number> };
+  const { booking, visits } = await arriveTeam(
+    ctx,
+    {
+      businessDate: today,
+      packageId: pkgId,
+      ticketTypeId: ticket.id,
+      payMode: 'all_master',
+      ...body,
+    },
+    codes,
+  );
+  return { booking: booking, v: visits };
 };
 const post = async (visitId: number, itemId: number, quantity = 1) => {
   const price = itemId === foot ? 9800 : 8800;
-  const r = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visitId}/charges`, {
-    clientKey: randomUUID(),
-    lines: [{ itemId, quantity }],
-    expectedTotal: price * quantity,
-  });
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await chargeVisit(ctx, visitId, [{ itemId, quantity }], price * quantity);
 };
-const preview = async (ids: number[]) => {
-  const r = await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body;
-};
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 /** 照核对收（服务费按收款算，CX03）：应收全用现金收 */
 const settle = async (ids: number[]) => {
   const p = await preview(ids);
@@ -216,11 +201,7 @@ test('结账按成交价收（TD7）', async ({ step }) => {
   });
 });
 
-const split = async (visitId: number) => {
-  const r = await api<{ split: TeamSplit | null }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visitId}/team-split`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body.split!;
-};
+const split = async (visitId: number) => (await teamSplit(ctx, visitId))!;
 
 test('分账、发牌与改价、打折入口', async ({ step }) => {
   await step('团员分账：1 份成交价挂主手牌、套餐外的部分自付；负责人先走的定金按成交价 × 保底', async () => {
@@ -316,15 +297,13 @@ describe('清单里的菜不按档位对（菜品 SKU 表第 3 批 3d，SM11）'
       WHERE id = (SELECT group_id FROM visits WHERE id = ${visitId})`;
   };
   const postDish = async (visitId: number) => {
-    const r = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), lines: [{ itemId: dish, quantity: 1 }], expectedTotal: 2000 });
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    await chargeVisit(ctx, visitId, [{ itemId: dish, quantity: 1 }], 2000, ctx.owner);
   };
   beforeAll(async () => {
     const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '热菜' });
     expect(st.status, JSON.stringify(st.body)).toBe(200);
     const stationId = st.body.stations.find((s: { name: string }) => s.name === '热菜').id;
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '红烧肉', category: '餐饮', price: 2000 });
-    dish = c.body.items.find((i: { name: string }) => i.name === '红烧肉').id;
+    dish = await addItem(ctx, { name: '红烧肉', category: '餐饮', price: 2000 });
     await ctx.sql`UPDATE service_items SET station_id = ${stationId}, dining_outlet = 'water', dining_group = '餐饮' WHERE id = ${dish}`;
     // 按清单份数分账（team-leave 的 quotaCover）用的套餐
     const p = await api<GroupPackage[]>(ctx.app, ctx.owner, 'POST', '/api/group-packages', {

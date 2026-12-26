@@ -3,11 +3,16 @@
 //   工作台画布顶上的「菜单」下拉里有这一份，选了画布照常。
 // 会写演示库的电子菜单（一份专用的菜单，用完停用；菜单不能删，再跑一轮把它开回来）。可重复执行。只在独立演示库。
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import type { EmenuMenuAdmin } from '../src/shared/emenu-menus';
+import { diningTest } from './dining-setup';
+import { ensureDish, ensureStation, offDish, offStation } from './dish-fixture';
+import { expectFits } from './fits';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
+// 点到菜品管理去的那一条要餐饮功能开着（用完照原样还回去）
+const test = diningTest();
 const MENU = 'E2E 午餐菜单';
 
 async function login(page: Page) {
@@ -68,5 +73,31 @@ test.describe('电子菜单第 E2 批：菜单', () => {
     await page.goto('/admin/emenu/pages');
     await expect(page.getByTestId('emenu-admin-menu-picker')).toBeVisible();
     await expect(page.getByTestId('emenu-admin-menu-picker')).not.toHaveValue(String(stopped.id));
+  });
+
+  test('菜品图文每道菜的菜名后面「去菜品管理改」：打开那道菜，能一下回到菜品图文', async ({ page, diningOwner }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建菜，只在门店电脑这一组执行一次');
+    await login(page);
+    const DISH = 'E2E 图文跳转试菜';
+    const STATION = 'E2E 图文跳转档口';
+    try {
+      const itemId = await ensureDish(diningOwner, { name: DISH, stationId: await ensureStation(diningOwner, STATION), slot: 'restaurant:餐饮', price: 2600 });
+      await page.goto('/admin/emenu/dishes');
+      await page.getByTestId('dish-media-search').fill(DISH);
+      const link = page.getByTestId('dish-media-tab').getByTestId('dish-manage-link');
+      await expect(link).toHaveAttribute('href', new RegExp(`^/admin/dining/dishes\\?dish=${itemId}&.*back=%2Fadmin%2Femenu%2Fdishes$`));
+      await link.click();
+      await expect(page.getByRole('dialog', { name: `编辑菜品 · ${DISH}` })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('dishes-jump-back')).toHaveText('← 回到菜品图文');
+      await page.getByTestId('dishes-jump-back').click();
+      await expect(page.getByTestId('dish-media-tab')).toBeVisible();
+      // 手持点单机宽度：筛选那一排自己滑，页面不横向溢出
+      await page.setViewportSize({ width: 360, height: 800 });
+      await expectFits(page);
+    } finally {
+      await offDish(diningOwner, DISH);
+      await offStation(diningOwner, STATION);
+    }
   });
 });

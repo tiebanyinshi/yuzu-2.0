@@ -8,6 +8,7 @@ import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { createStaff } from '../src/server/modules/staff';
 import { tableRuleOf, usesMidSpend } from '../src/shared/dining-v8224';
 import { api, login, mapItems, PASSWORD, patchDiningRules, setup, type TestContext } from './helpers';
+import { checkinTag, seqTag, addItem } from './desk-kit';
 
 let ctx: TestContext;
 let boss: string;
@@ -20,12 +21,7 @@ let tagNo = 0;
 type Line = { id: number; name: string; amount: number; status: string; source: string };
 type Detail = { id: number; status: string; amount: number; parkedAt: string | null; lines: Line[] };
 
-const checkin = async () => {
-  tagNo += 1;
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: `D${String(tagNo).padStart(3, '0')}`, zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  return r.body.visits[0].id as number;
-};
+const checkin = async () => (await checkinTag(ctx, seqTag('D', ++tagNo))).id;
 const wristOrder = (visitId: number, lines: Record<string, unknown>[], expectedTotal: number, extra: Record<string, unknown> = {}) =>
   api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId, lines, expectedTotal, ...extra });
 const open = async (tableId: number, guests = 4) => {
@@ -67,8 +63,7 @@ beforeAll(async () => {
     ['虾饼', '点心', 4200],
     ['小炒肉', '热菜', 5800],
   ] as const) {
-    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name, category, price });
-    item[name] = c.body.items.find((i: { name: string }) => i.name === name).id;
+    item[name] = await addItem(ctx, { name, category, price });
   }
   // 餐厅的小分类加上「点心」（第 3 批起只由菜品表定，这里直接写进餐饮规则），三道菜都先挂在中厨
   const rules = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true, clearAfterCheckout: true });

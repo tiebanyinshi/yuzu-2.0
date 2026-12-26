@@ -11,6 +11,7 @@
 import { useSyncExternalStore } from 'react';
 import type { DishOpLookup, DishOpType, DishRow } from '@shared/dishes';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
+import { readLocal, writeLocal } from '../../lib/localValue';
 
 export interface DishPendingOp {
   /** 操作编号（请求里的 clientKey） */
@@ -40,13 +41,8 @@ const sending = new Set<string>();
 const gone = new Set<string>();
 let snap: { raw: string | null; list: DishPendingOp[] } | null = null;
 
-function rawNow(): string | null {
-  try {
-    return localStorage.getItem(STORE_KEY);
-  } catch {
-    return null; // 存储用不了：写也写不进，提交前就拦下了，不会有记录
-  }
-}
+/** 存储用不了时是 null：写也写不进，提交前就拦下了，不会有记录 */
+const rawNow = () => readLocal(STORE_KEY);
 
 /** 本机全部的记录（含正在发的） */
 function stored(): DishPendingOp[] {
@@ -61,16 +57,7 @@ function stored(): DishPendingOp[] {
 }
 
 /** 整份写回并读回核对：被拒绝（存储满了、被禁用）或悄悄没写进去都算失败 */
-function store(list: DishPendingOp[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(STORE_KEY);
-    else localStorage.setItem(STORE_KEY, raw);
-    return rawNow() === raw;
-  } catch {
-    return false;
-  }
-}
+const store = (list: DishPendingOp[]): boolean => writeLocal(STORE_KEY, list.length ? JSON.stringify(list) : null);
 
 function emit() {
   snap = null;

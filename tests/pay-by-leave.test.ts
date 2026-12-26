@@ -7,17 +7,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { CheckoutPreview } from '@shared/checkout';
 import type { BoardTag, PayByLeavePlan, VisitDetail } from '@shared/frontdesk';
 import type { GroupBookingDetail } from '@shared/group-reception';
 import type { PrepayQuote } from '@shared/tag-deposit';
-import { api, setup, type TestContext } from './helpers';
+import { api, setup, type TestContext, errCode as code } from './helpers';
+import { checkoutPreview } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
 let fruit = 0;
 
-const code = (r: { body: unknown }) => (r.body as { error?: { code: string } }).error?.code;
 const message = (r: { body: unknown }) => (r.body as { error?: { message: string } }).error?.message ?? '';
 const enter = async (...tagCodes: string[]) => {
   const r = await api<{ visits: { id: number; tagCode: string }[] }>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', {
@@ -63,11 +62,7 @@ const visitTag = async (visitId: number) =>
     await ctx.sql<{ code: string; status: string; ticketEndAt: Date | null; billLockedAt: Date | null }[]>`
     SELECT t.code, v.status, v.ticket_end_at, v.bill_locked_at FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.id = ${visitId}`
   )[0]!;
-const preview = async (ids: number[]) => {
-  const r = await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
-  return r.body;
-};
+const preview = (ids: number[]) => checkoutPreview(ctx, ids);
 const checkout = async (ids: number[], extra: { stays?: { visitId: number; amount: number }[] } = {}) => {
   const p = await preview(ids);
   const due = p.totalAmount - (p.lineDiscountAmount ?? 0) + (extra.stays ?? []).reduce((n, s) => n + s.amount, 0);
