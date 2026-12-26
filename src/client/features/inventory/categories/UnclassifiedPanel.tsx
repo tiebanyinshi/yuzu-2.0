@@ -124,7 +124,7 @@ export function UnclassifiedPanel({ categories, onBack }: { categories: readonly
             ))}
           </ul>
           <div className="sticky bottom-0 z-10 -mx-1 mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-card px-4 py-3 shadow-pop">
-            <p className="min-w-0 flex-1 text-[13.5px]" data-testid="unclassified-total">
+            <p className="min-w-0 flex-1 basis-full text-[13.5px] sm:basis-0" data-testid="unclassified-total">
               {chosen.length ? (
                 <>
                   核对过 {chosen.length} 个小类，共 <b className="num">{total}</b> 样
