@@ -13,11 +13,32 @@ export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_cod
   audience, content, highlight, note, variants, orderable, active, source_row, sort_order, version,
   room_area, room_module, room_note, massage_room_types`;
 
+/** 价目表里还管着的几张表（SQL 条件）：不是以前导进来的零点菜品（3c）、房间价格（2026-12-19 整合到价格表）。搬走的去处登记在 scripts/data-consumers.config.mjs 的 RETIRED */
+export const PRICE_MANAGED_SHEETS = `sheet NOT IN ('dish', 'room')`;
 /**
- * 价目表里还管着的条目（SQL 条件，表别名可选前缀）：没删（迁移 927 的 deleted_at），也不是以前导进来的零点菜品（3c）或房间价格（2026-12-19 整合到价格表）。
- * 读条目、条数、编码、对接、商品库都用这一句，不各写各的
+ * 价目表里还管着的条目（SQL 条件）：没删（迁移 927 的 deleted_at），也不是搬走的那两张。
+ * 读条目、条数、编码、对接、商品库都用这一句，不各写各的（`npm run check:code` 第 15 条）
  */
-export const PRICE_LIVE_ENTRY = `deleted_at IS NULL AND sheet NOT IN ('dish', 'room')`;
+export const PRICE_LIVE_ENTRY = `deleted_at IS NULL AND ${PRICE_MANAGED_SHEETS}`;
+
+/** 名字对名字：不分大小写、全半角，不管空格 */
+export const roomEntryKey = (name: string) => name.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+
+/**
+ * 以前在价目表里发过编码的房型、轰趴房（同名取先建的那一条）：价格表的房型沿用这个编码（JG27，docs/ROOM_PRICE_TABLE.md 第 6.3 节）。
+ * 只给编码与原来的名字，不给价——房价只看价格表（第 4.7 节）
+ */
+export async function retiredRoomCodes(db: Db | Tx): Promise<Map<string, { code: string; name: string }>> {
+  const out = new Map<string, { code: string; name: string }>();
+  for (const e of await db<{ itemCode: string; name: string }[]>`
+    SELECT e.item_code, e.name FROM price_catalog_entries e JOIN price_catalog_sets s ON s.id = e.set_id
+    WHERE s.status = 'active' AND e.item_code IS NOT NULL AND e.deleted_at IS NULL AND e.kind IN ('room_type', 'party_room')
+    ORDER BY e.id`) {
+    const k = roomEntryKey(e.name);
+    if (!out.has(k)) out.set(k, { code: e.itemCode, name: e.name });
+  }
+  return out;
+}
 
 /** 库里的一行 → 条目：没逐项设过技师房业态的不带这一项（导入预览里的条目也没有，两边才比得上） */
 export const entryOf = ({ massageRoomTypes, ...e }: PriceCatalogEntry): PriceCatalogEntry => (massageRoomTypes ? { ...e, massageRoomTypes } : e);

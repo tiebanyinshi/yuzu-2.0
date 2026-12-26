@@ -1,7 +1,7 @@
 // 一样商品的档案抽屉：编码（含分档编码、以前的编码）、类目、档案在哪、建档备注、这样商品的改动记录。
 
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, X } from 'lucide-react';
 import { Link } from 'react-router';
 import { categoryPath, PRODUCT_CHANGE_LABELS, PRODUCT_NOTE_MAX, PRODUCT_SOURCE_LABELS, productCodeRows, type LibraryCategory, type LibraryProduct, type ProductChange } from '@shared/product-library';
@@ -26,7 +26,6 @@ function Fact({ label, children, wide }: { label: string; children: ReactNode; w
 }
 
 export function ProductSheet({ product, categories, onClose, onFile }: { product: LibraryProduct; categories: LibraryCategory[]; onClose: () => void; onFile: () => void }) {
-  const qc = useQueryClient();
   const refresh = useLibraryRefresh();
   const [note, setNote] = useState(product.note);
   /** 分档编码（几档价各一个；双钟项目多出加单钟的 -4、-5、-6，店主 2026-12-15） */
@@ -46,7 +45,6 @@ export function ProductSheet({ product, categories, onClose, onFile }: { product
     try {
       await api.put(`${LIBRARY_API}/products/${product.id}`, { note: note.trim(), version: product.version });
       await refresh();
-      await qc.invalidateQueries({ queryKey: changesKey });
     } catch (e) {
       setError(writeErrorText(e));
       // 没收到结果、或这样商品在别处变过：重新读（版本变了抽屉会换成最新的）

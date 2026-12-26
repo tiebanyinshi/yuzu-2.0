@@ -38,7 +38,7 @@ import { registerPriceCatalogEditRoutes } from './edit';
 import { lockStoreCatalog, registerPriceLinkRoutes } from './links';
 import { parsePriceCatalog, PriceFileError } from './parse';
 import { priceSheet, priceSheets } from './sheet-io';
-import { activePriceCatalog, entriesOf, priceCatalogOverview, priceCatalogSet, rowOf } from './read';
+import { activePriceCatalog, entriesOf, PRICE_LIVE_ENTRY, priceCatalogOverview, priceCatalogSet, retiredRoomCodes, roomEntryKey, rowOf } from './read';
 import { backfillStoreLinkedCodes, storeLinkedRows } from './store-linked';
 import { alignPriceItemCategories } from './materialize';
 import { buildImportRoomSyncPreview, diffTouchedMatrixGroups } from './room-sync';
@@ -48,6 +48,8 @@ import { usageItemIds } from './audit';
 // 商品库（modules/product-library）读门票、餐段连同它们的门店编码用 storeLinkedRows
 export { activePriceCatalog, alignPriceItemCategories, backfillPriceItemCodes, backfillStoreLinkedCodes, storeLinkedRows };
 // 按摩项目分类（modules/item-room-groups，XF7）认价目表里的项目、停用不在价目表里的：读条目、门店锁、「开单即占用」在用的项目；双向同步支持房型
+// 商品库、价格表导入：还管着的条目用同一句条件；房型沿用以前在价目表里发的编码
+export { PRICE_LIVE_ENTRY, retiredRoomCodes, roomEntryKey };
 export { diffTouchedMatrixGroups, entriesOf, lockStoreCatalog, runLeisureSync, runMassageTypesSync, usageItemIds };
 
 const FileFields = z.object({

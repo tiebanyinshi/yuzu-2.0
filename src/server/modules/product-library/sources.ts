@@ -16,7 +16,7 @@ import { defaultProductCategory, planText } from '@shared/room-groups';
 import type { Db } from '../../db';
 import { DEFAULT_STORE_ID, runInStore } from '../../lib/store-context';
 import { settingRow } from '../../lib/store-settings';
-import { storeLinkedRows } from '../price-catalog';
+import { PRICE_LIVE_ENTRY, retiredRoomCodes, roomEntryKey, storeLinkedRows } from '../price-catalog';
 
 export interface SourceProduct {
   kind: ProductSourceKind;
@@ -183,10 +183,10 @@ async function readSources(db: Db): Promise<SourceProduct[]> {
   const entries = await db<EntryRow[]>`
     SELECT e.item_code, e.sheet, e.kind, e.section, e.category, e.name, e.price_mode, e.price_cents, e.price2_cents, e.rate_bp, e.unit, e.duration_minutes, e.active
     FROM price_catalog_entries e JOIN price_catalog_sets s ON s.id = e.set_id
-    WHERE s.status = 'active' AND e.item_code IS NOT NULL AND e.kind <> ALL(${[...PRICE_MOVED_KINDS]}::text[]) AND e.deleted_at IS NULL
+    WHERE s.status = 'active' AND e.item_code IS NOT NULL AND e.kind <> ALL(${[...PRICE_MOVED_KINDS]}::text[])
       -- 菜品 SKU 表第 3 批（3c）：价目表不再管菜，零点菜品那几行不再是商品档案；
       -- 2026-12-19：房间价格整合到「CRM 设置 → 房间 → 价格表」，旧 room 条目也不再单独作为 price_entry 来源
-      AND e.sheet NOT IN ('dish', 'room')
+      AND ${db.unsafe(PRICE_LIVE_ENTRY)}
     ORDER BY s.store_id, e.id`;
   for (const e of entries) {
     if (claimed.has(e.itemCode)) continue;
@@ -271,13 +271,7 @@ async function readSources(db: Db): Promise<SourceProduct[]> {
   // 价格表的房型（店主 2026-12-16 JG27，docs/ROOM_PRICE_TABLE.md 第 6.3 节）：一个房型一个编码，起开、套餐档、过夜价都是这个编码的价钱；
   // 具体哪一间不发码；不收钱的（收法「不收」）不进商品库。类目跟组头（没设的照默认）。价目表里同名的旧房型、轰趴房条目已有编码的，
   // 带上它的编码（priceCode）：同步时「对上档案」沿用，旧条目的那一行改挂到房型上（sync.ts 的 repoint），编码不换。删了的房型标「档案已删」、编码留档
-  const roomEntries = new Map<string, string>();
-  for (const e of await db<{ itemCode: string; name: string }[]>`
-    SELECT e.item_code, e.name FROM price_catalog_entries e JOIN price_catalog_sets s ON s.id = e.set_id
-    WHERE s.status = 'active' AND e.item_code IS NOT NULL AND e.deleted_at IS NULL AND e.kind IN ('room_type', 'party_room') ORDER BY e.id`) {
-    const k = e.name.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-    if (!roomEntries.has(k)) roomEntries.set(k, e.itemCode);
-  }
+  const roomEntries = await retiredRoomCodes(db);
   for (const r of await db<{ id: number; name: string; groupName: string | null; productCategoryCode: string | null; active: boolean; deleted: boolean; plan: RoomPricePlanFull }[]>`
     SELECT c.id, c.name, g.name AS group_name, g.product_category_code, c.active, c.deleted_at IS NOT NULL AS deleted,
            json_build_object('mode', p.price_mode, 'freeMinutes', p.free_minutes, 'hourPrice', p.plan_hour_price, 'startPrice', p.start_price, 'startHours', p.start_hours,
@@ -286,7 +280,7 @@ async function readSources(db: Db): Promise<SourceProduct[]> {
     WHERE c.store_id = ${DEFAULT_STORE_ID} AND p.price_mode IS NOT NULL AND p.price_mode <> 'free'
     ORDER BY c.id`) {
     const plan = fullPricePlan(r.plan);
-    const linked = roomEntries.get(r.name.normalize('NFKC').replace(/\s+/g, '').toLowerCase()) ?? null;
+    const linked = roomEntries.get(roomEntryKey(r.name))?.code ?? null;
     out.push({
       kind: 'room_category',
       key: String(r.id),

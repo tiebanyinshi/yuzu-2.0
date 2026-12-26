@@ -63,6 +63,7 @@ import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { buildWorkbook, type WbCell } from '../lib/xlsx';
 import { xlsxReply } from '../lib/xlsx-reply';
+import { retiredRoomCodes, roomEntryKey } from './price-catalog';
 import { productWrite } from './product-library-hook';
 import { erpOpAbandoned } from './erp-ops';
 import { lockSettings } from '../lib/rule-settings';
@@ -200,12 +201,7 @@ async function loadState(deps: Deps, db: Db, parsed: RoomPriceTableParse): Promi
         SELECT id, coalesce(bed_no, code) AS code, active, floor_id, zone_id, business_type, display_name, capacity
         FROM spaces WHERE ${roomNoIn(db, codes)}`
     : [];
-  const entries = new Map<string, { code: string; name: string }>();
-  for (const e of await db<{ itemCode: string; name: string }[]>`
-    SELECT e.item_code, e.name FROM price_catalog_entries e JOIN price_catalog_sets s ON s.id = e.set_id
-    WHERE s.status = 'active' AND e.item_code IS NOT NULL AND e.deleted_at IS NULL AND e.kind IN ('room_type', 'party_room')
-    ORDER BY e.id`)
-    if (!entries.has(norm(e.name))) entries.set(norm(e.name), { code: e.itemCode, name: e.name });
+  const entries = await retiredRoomCodes(db);
   return { table, snapshot: { groups: groups.filter((g) => g.name || g.rows.length), inUse }, categoryOf, skuOf, spaces: new Map(spaceRows.map((s) => [s.code, s])), entries };
 }
 
@@ -444,7 +440,7 @@ async function computePreview(
       const kept = id === undefined ? undefined : state.skuOf.get(id);
       if (kept) skus.push({ group: g.name, name: r.name, row: r.row, how: 'keep', code: kept });
       else {
-        const e = state.entries.get(norm(r.name)) ?? state.entries.get(norm(r.rawName));
+        const e = state.entries.get(roomEntryKey(r.name)) ?? state.entries.get(roomEntryKey(r.rawName));
         skus.push(e ? { group: g.name, name: r.name, row: r.row, how: 'link', code: e.code, from: e.name } : { group: g.name, name: r.name, row: r.row, how: 'new', code: null });
       }
     }
