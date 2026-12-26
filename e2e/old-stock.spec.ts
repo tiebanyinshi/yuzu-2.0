@@ -118,7 +118,8 @@ test.describe('旧货入库', () => {
   test('库管导入出库单：选部门、认不出的部门选一次、总仓不够的留着；出到部门小仓；同一张单再导先提醒', async ({ browser }) => {
     test.setTimeout(120_000);
     const keeper = await as(browser, 'lixiao');
-    const [towel, beef] = [`验收浴巾${stamp()}`, `验收牛肉${stamp()}`];
+    // 随机码放前面：小类按名称末尾的品名猜，「牛肉a64f11」这样以字母接着的认不出是食材
+    const [towel, beef] = [`${stamp()}验收浴巾`, `${stamp()}验收牛肉`];
     // 先照进货表录进来：同一样分两天、两行写，数量加在一起
     await keeper.goto('/inventory/old-stock');
     await keeper.getByTestId('old-file').setInputFiles({

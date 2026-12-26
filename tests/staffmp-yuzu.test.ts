@@ -55,7 +55,7 @@ beforeAll(async () => {
   staffApp = await buildStaffMpApp(ctx.sql, config, { code2session: async (c) => `openid-${c}`, openCacheMs: 0 });
   expect((await admin('PUT', '/api/erp/modules', { modules: { canteen: true, patrol: true } })).status).toBe(200);
   // 厨师、负责人要在食堂部门里：先选好食堂部门
-  canteenDept = Number((await ctx.sql<{ id: number }[]>`INSERT INTO departments (name) VALUES ('员工食堂') RETURNING id`)[0]!.id);
+  canteenDept = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE name = '员工食堂' AND active`)[0]!.id);
   const s0 = (await admin('GET', '/api/erp/canteen/overview')).body.settings;
   expect((await admin('PUT', '/api/erp/canteen/settings', { ...s0, departmentId: canteenDept })).status).toBe(200);
   eater = await person('yz_eater', 'Y001', '吃饭的人', 'staff');

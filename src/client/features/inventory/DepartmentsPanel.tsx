@@ -1,5 +1,5 @@
 // 信息管理 → 部门档案（docs/DEPT_ORG.md，店主 2026-12-26「每一个部门一个小仓」）：部门跟着组织架构走，新建、改名都在组织架构里；
-// 这里定主管、看成员、停用不需要小仓的部门。不在组织架构里的标出来，停用了的收在下面。
+// 这里定主管、看成员、停用不需要小仓的部门。员工食堂是单独的小仓；别的不在组织架构里的标出来，停用了的收在下面。
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -45,7 +45,8 @@ export function DepartmentsPanel({ editable }: { editable: boolean }) {
         <span className="min-w-0 text-[14px] leading-snug font-semibold [overflow-wrap:anywhere] break-words" data-testid="department-name">
           {d.name}
         </span>
-        {d.active && d.orgKey === null && <Badge tone="yuzu">不在组织架构里</Badge>}
+        {d.active && d.canteen && <Badge>员工餐用</Badge>}
+        {d.active && !d.canteen && d.orgKey === null && <Badge tone="yuzu">不在组织架构里</Badge>}
         {d.head && !d.head.active && <Badge tone="clay">主管已停用</Badge>}
         {!d.active && <Badge>已停用</Badge>}
       </div>
@@ -110,7 +111,7 @@ export function DepartmentsPanel({ editable }: { editable: boolean }) {
         ) : (
           '新建、改名请在「管理后台 → 组织架构」里做'
         )}
-        ，这里和小仓自动跟着变。仓库登记领料进部门小仓，部门在「部门资产」签收、耗用、盘点。
+        ，这里和小仓自动跟着变。员工餐的食材单独领到「员工食堂」，不算进出品部的成本。仓库登记领料进部门小仓，部门在「部门资产」签收、耗用、盘点。
       </p>
       <p className="mb-3 text-[12.5px] leading-relaxed text-ink-3" data-testid="department-head-hint">
         部门主管：需求单要主管先确认时（「ERP 设置 →

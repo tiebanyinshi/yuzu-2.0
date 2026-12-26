@@ -13,7 +13,7 @@ async function login(page: Page) {
   await expect(page.getByRole('heading', { name: '会员工作台' })).toBeVisible({ timeout: 30_000 });
 }
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
-type Dept = { id: number; name: string; active: boolean; orgKey: string | null };
+type Dept = { id: number; name: string; active: boolean; orgKey: string | null; canteen: boolean };
 type Org = { departments: { key: string; name: string; version: number }[] };
 
 test.describe('每个部门一个小仓', () => {
@@ -38,6 +38,11 @@ test.describe('每个部门一个小仓', () => {
       const row = page.getByTestId(`department-row-${dept.id}`);
       await expect(row).toContainText(name);
       await expect(row).not.toContainText('不在组织架构里');
+      // 员工食堂不在组织架构里，是单独的小仓，不当成没收尾的旧部门
+      const canteen = (await getJson<Dept[]>(page, '/api/inventory/departments')).find((d) => d.canteen)!;
+      const canteenRow = page.getByTestId(`department-row-${canteen.id}`);
+      await expect(canteenRow).toContainText('员工餐用');
+      await expect(canteenRow).not.toContainText('不在组织架构里');
       const houses = await getJson<{ name: string; departmentId: number | null }[]>(page, '/api/inventory/warehouses');
       expect(houses.find((w) => w.departmentId === dept.id)?.name).toBe(`${name}小仓`);
 

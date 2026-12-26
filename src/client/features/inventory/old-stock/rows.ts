@@ -89,11 +89,16 @@ export const isBlankRow = (r: OldRow) => !(r.name.trim() || r.spec.trim() || r.u
 export const sameWriting = (a: OldRow, b: OldRow) => a.name === b.name && a.spec === b.spec && a.code === b.code;
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
-/** 「男宾部」「男宾」都认成男宾部；对不上的不猜 */
-export function matchDepartment<T extends { name: string }>(text: string, departments: readonly T[]): T | null {
+/** 「男宾部」「男宾」都认成男宾部，「员工餐」「食堂」「饭堂」认成员工食堂；对不上的不猜 */
+export function matchDepartment<T extends { name: string; canteen?: boolean }>(text: string, departments: readonly T[]): T | null {
   const t = tidyName(text).replace(/小仓$/, '');
   const short = (n: string) => tidyName(n).replace(/部$/, '');
-  return departments.find((d) => tidyName(d.name) === t) ?? departments.find((d) => short(d.name) === short(t)) ?? null;
+  return (
+    departments.find((d) => tidyName(d.name) === t) ??
+    departments.find((d) => short(d.name) === short(t)) ??
+    (/^((员工|职工)(餐|餐厅|厨房)|(员工|职工)?(食堂|饭堂))$/.test(t) ? departments.find((d) => d.canteen) : undefined) ??
+    null
+  );
 }
 
 export type ColumnMap = Record<OldStockCol, number | null>;
