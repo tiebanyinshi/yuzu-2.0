@@ -54,7 +54,7 @@ test.describe('每个部门一个小仓', () => {
 
       // 建账号：选了部门，领料小仓跟着
       await page.goto('/admin/staff');
-      await page.getByRole('button', { name: '新建员工' }).click();
+      await page.getByRole('button', { name: '添加员工' }).click();
       await page.getByTestId('staff-org-dept').selectOption({ label: '男宾部' });
       await expect(page.getByTestId('staff-dept').locator('option:checked')).toHaveText('男宾部');
       await page.getByTestId('staff-org-dept').selectOption({ label: '女宾部' });
