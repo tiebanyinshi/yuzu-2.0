@@ -69,6 +69,9 @@ export function runRoomsSync(
   );
 }
 
+const activeSetId = async ({ sql }: SyncDeps): Promise<number | null> =>
+  (await sql<{ id: number }[]>`SELECT id::int AS id FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status = 'active'`)[0]?.id ?? null;
+
 const massageRedo = (r: Partial<Omit<RedoOf<'massage_types'>, 'kind'>>): RedoOf<'massage_types'> => ({
   kind: 'massage_types',
   touchedGroups: [],
@@ -85,8 +88,9 @@ async function redoMassageTypes(deps: SyncDeps, ctx: OpContext, r: RedoOf<'massa
 }
 
 /** 反向：「项目与房间」存了、单个项目单独设了、改了归类 → 价目表与收银项目的支持房型 */
-export function runMassageTypesSync(deps: SyncDeps, ctx: OpContext, source: string, what: Partial<Omit<RedoOf<'massage_types'>, 'kind'>>): Promise<CatalogSyncOutcome<void>> {
-  const redo = massageRedo(what);
+export async function runMassageTypesSync(deps: SyncDeps, ctx: OpContext, source: string, what: Partial<Omit<RedoOf<'massage_types'>, 'kind'>>): Promise<CatalogSyncOutcome<void>> {
+  const setId = what.setId ?? (await activeSetId(deps).catch(() => null));
+  const redo = massageRedo({ ...what, setId });
   return runCatalogSync(deps, ctx, { source, redo }, () => redoMassageTypes(deps, ctx, redo));
 }
 

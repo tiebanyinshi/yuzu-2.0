@@ -11,7 +11,7 @@ import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { UsageRules } from '../src/shared/usages';
 import type { ItemRoomGroupsAdmin } from '../src/shared/item-room-groups';
 import type { Catalog } from '../src/shared/types';
-import { coversSync, runCatalogSync } from '../src/server/modules/price-sync-status';
+import { coversSync, runCatalogSync, supersededBy } from '../src/server/modules/price-sync-status';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, ok, PASSWORD, setup, type TestContext } from './helpers';
 import { priceSheet, priceWorkbook, type Row } from './price-workbook';
@@ -195,6 +195,57 @@ describe('同步没做成：主操作算成、留痕、能重做', () => {
     expect(after.itemCategories[String(foot.id)]).toContain(spa);
   });
 
+  it('面板没写回价目表时，整份同步又没做成（切换原样重提）：两条都留着，重新同步先写回、再重设，面板不被盖；换了一份的才照新的那份来', async () => {
+    const rooms = () => ok<RoomCategoriesAdmin>(api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories'));
+    const foot = (await rooms()).categories.find((c) => c.businessTypes.includes('足浴'))!;
+    const canDo = async () => (await rooms()).itemCategories[String(foot.id)] ?? [];
+    const types = async () => (await entry('合成精油一')).massageRoomTypes ?? [];
+    const BACK = `NEW.detail->>'action' = 'matrix_sync_back'`;
+    const savePanel = (categories: string[]) => failing(BACK, () => api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: foot.id, categories, preferred: [] }] }));
+    const kinds = async () => (await status()).map((f) => f.kind).sort();
+
+    // 上一条用例让足浴房能做这一类了，先改回不能做
+    const spa = (await groupOf('合成精油一'))!;
+    await ok(api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: foot.id, categories: (await canDo()).filter((g) => g !== spa), preferred: [] }] }));
+    expect(await status()).toEqual([]);
+    // 切换生效时排房没同步成；接着面板上改了、也没写回价目表；再把那次切换原样提交一遍，还是没同步成
+    const body = { draftId: await draftOf(book({ price: '49/2h', extra: '25' }), '合成五版'), opKey: randomUUID(), countReason: '用例：合成的小表' };
+    const first = await failing(ROOMS, () => api<PriceActivateResult>(ctx.app, ctx.owner, 'POST', `${URL}/activate`, body));
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(await kinds()).toEqual(['rooms']);
+    const before = await types();
+    expect(before).not.toContain('足浴');
+    await savePanel([...new Set([...(await canDo()), spa])]);
+    expect(await kinds()).toEqual(['massage_types', 'rooms']);
+    expect((await failing(ROOMS, () => api(ctx.app, ctx.owner, 'POST', `${URL}/activate`, body))).status).toBe(200);
+    expect(await kinds()).toEqual(['massage_types', 'rooms']);
+    expect(await retry((await status()).map((f) => f.id))).toMatchObject({ failures: [], done: 2 });
+    expect(await canDo()).toContain(spa);
+    expect(await types()).not.toEqual(before);
+
+    // 面板又改了没写回，这时换了一份价目表、排房没同步成：面板该照新的那份来，旧面板不再写进新表
+    await savePanel((await canDo()).filter((g) => g !== spa));
+    expect(await kinds()).toEqual(['massage_types']);
+    const next = await draftOf(book({ price: '49/2h', extra: '25' }), '合成六版');
+    await failing(ROOMS, () => activate(next));
+    expect(await kinds()).toEqual(['rooms']);
+
+    // 晚到的旧切换重提：那份已经不生效了，什么都没做，不能把还没写回的面板改动清掉
+    await retry((await status()).map((f) => f.id));
+    expect(await status()).toEqual([]);
+    const late = { draftId: await draftOf(book({ price: '49/2h', extra: '25' }), '合成七版'), opKey: randomUUID(), countReason: '用例：合成的小表' };
+    await failing(ROOMS, () => api(ctx.app, ctx.owner, 'POST', `${URL}/activate`, late));
+    await ok(activate(await draftOf(book({ price: '49/2h', extra: '25' }), '合成八版')));
+    expect(await status()).toEqual([]);
+    const now = await canDo();
+    await savePanel(now.includes(spa) ? now.filter((g) => g !== spa) : [...now, spa]);
+    expect(await kinds()).toEqual(['massage_types']);
+    expect((await api(ctx.app, ctx.owner, 'POST', `${URL}/activate`, late)).status).toBe(200);
+    expect(await kinds()).toEqual(['massage_types']);
+    await retry((await status()).map((f) => f.id));
+    expect(await status()).toEqual([]);
+  });
+
   it('没有管价目或系统设置权限的看不到、点不了', async () => {
     expect((await api(ctx.app, ctx.clerk, 'GET', `${URL}/sync-status`)).status).toBe(403);
     expect((await api(ctx.app, ctx.clerk, 'POST', `${URL}/sync-status/retry`, { ids: ['x'] })).status).toBe(403);
@@ -217,6 +268,32 @@ describe('哪次做成能清掉哪条旧记录', () => {
     expect(coversSync(rooms(1, null), massage(['SPA']))).toBe(false);
     expect(coversSync(massage(['SPA'], [1]), massage(['SPA', '足疗'], [1, 2]))).toBe(true);
     expect(coversSync(massage(['SPA'], [3]), massage(['SPA'], [1]))).toBe(false);
+  });
+
+  it('又没做成的时候，只顶掉同一个方向的旧记录；面板没写回的，换了一份价目表才顶掉', () => {
+    const panel = { ...massage(['SPA']), setId: 1 };
+    expect(supersededBy(panel, rooms(1, null))).toBe(false);
+    expect(supersededBy(panel, rooms(2, null))).toBe(true);
+    expect(supersededBy(panel, rooms(2, ['a']))).toBe(false);
+    expect(supersededBy(massage(['SPA']), rooms(2, null))).toBe(false);
+    expect(supersededBy(rooms(1, ['a']), rooms(1, null))).toBe(true);
+    expect(supersededBy(rooms(1, null), panel)).toBe(false);
+  });
+
+  it('同一份价目表排房接连没做成：先前抄下的人工确认分类留着，不因为草稿方案被换掉就丢了', async () => {
+    const setId = (await overview()).active!.id;
+    const op = { actor: { id: (await ctx.sql<{ id: number }[]>`SELECT id::int AS id FROM staff WHERE username = 'boss'`)[0]!.id } as never, ip: '127.0.0.1' };
+    const fail = async (redo: Parameters<typeof runCatalogSync>[2]['redo']) => {
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await runCatalogSync({ sql: ctx.sql }, op, { source: '用例', redo }, () => Promise.reject(new Error('坏了')));
+      quiet.mockRestore();
+    };
+    await fail({ ...rooms(setId, null), assignments: { k: 'SPA' } });
+    await fail(rooms(setId, null));
+    const [row] = await ctx.sql<{ value: { redo: { assignments?: Record<string, string> } }[] }[]>`SELECT value FROM settings WHERE key LIKE 'price_sync_failures_%'`;
+    expect(row!.value).toHaveLength(1);
+    expect(row!.value[0]!.redo.assignments).toEqual({ k: 'SPA' });
+    await ctx.sql`DELETE FROM settings WHERE key LIKE 'price_sync_failures_%'`;
   });
 
   it('先开始、后做完的那次成功，清不掉它开始以后才记下的新失败', async () => {

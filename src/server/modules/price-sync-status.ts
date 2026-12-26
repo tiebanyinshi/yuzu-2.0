@@ -21,7 +21,15 @@ import { withTx } from '../lib/tx';
 export type PriceSyncRedo =
   | { kind: 'leisure'; types: string[] | null }
   | { kind: 'rooms'; setId: number; onlyEntryKeys: string[] | null; opKey?: string; assignments?: Record<string, string> }
-  | { kind: 'massage_types'; touchedGroups: string[]; newlyConfiguredCategoryIds: number[]; itemIds: number[]; itemRooms: number[] }
+  | {
+      kind: 'massage_types';
+      touchedGroups: string[];
+      newlyConfiguredCategoryIds: number[];
+      itemIds: number[];
+      itemRooms: number[];
+      /** 存面板那一刻生效的是哪一份价目表：换了一份以后，面板该照新的那份来，不再拿旧面板去改它 */
+      setId?: number | null;
+    }
   | { kind: 'draft_plan'; setId: number; replacedDraftId: number | null; carryExisting: boolean; validEntryKeys: string[]; assignments?: Record<string, string> };
 
 export interface StoredSyncFailure {
@@ -65,6 +73,16 @@ export function coversSync(f: PriceSyncRedo, by: PriceSyncRedo): boolean {
   return f.kind === 'draft_plan' && by.kind === 'draft_plan';
 }
 
+/**
+ * 这次又没做成（by），先前没成的那条（f）还用不用留：同一个方向、补的时候盖得住的只留新的一条。
+ * 正向的没做成，面板就没被重设，刚存在面板上、还没写回价目表的不能删——删了以后「重新同步」只剩正向那条，会拿旧的价目表盖掉面板
+ * （Codex 审查 #1028）。只有已经换了一份价目表的，面板本来就要照新的那份重设，旧面板不再写进新表
+ */
+export function supersededBy(f: PriceSyncRedo, by: PriceSyncRedo): boolean {
+  if (f.kind === by.kind) return coversSync(f, by);
+  return f.kind === 'massage_types' && by.kind === 'rooms' && by.onlyEntryKeys === null && f.setId !== undefined && f.setId !== null && f.setId !== by.setId;
+}
+
 /** 记下的没同步的；换掉的那份价目表的正向同步不用再补，不列 */
 export async function storedSyncFailures(db: Db): Promise<StoredSyncFailure[]> {
   const row = await settingRow<StoredSyncFailure[]>(db, failuresKey());
@@ -97,14 +115,19 @@ async function recordFailure(deps: Pick<Deps, 'sql'>, ctx: OpContext, source: st
     await lockSettings(tx);
     const at = await dbNow(tx);
     // 同一样东西又没成的只留最新一条：横条上不会一条变十条
-    const rest = (await storedSyncFailures(tx)).filter((f) => !coversSync(f.redo, redo));
-    await saveFailures(tx, [...rest, { id: randomUUID(), source, reason, at, staffId: ctx.actor.id, redo }], ctx.actor.id);
+    const list = await storedSyncFailures(tx);
+    // 人工确认的分类每店只存一份，再导一次草稿就换掉：这次抄不到的，沿用先前那条抄下来的
+    const saved =
+      redo.kind === 'rooms' && !redo.assignments ? list.flatMap((f) => (f.redo.kind === 'rooms' && f.redo.setId === redo.setId && f.redo.assignments ? [f.redo.assignments] : [])).at(-1) : undefined;
+    const kept: PriceSyncRedo = saved ? { ...(redo as Extract<PriceSyncRedo, { kind: 'rooms' }>), assignments: saved } : redo;
+    const rest = list.filter((f) => !supersededBy(f.redo, kept));
+    await saveFailures(tx, [...rest, { id: randomUUID(), source, reason, at, staffId: ctx.actor.id, redo: kept }], ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,
       action: 'price_sync_failed',
       targetType: 'price_sync',
       targetId: redo.kind,
-      detail: { label: `${PRICE_SYNC_LABELS[redo.kind]}（${source}）：${reason}`, kind: redo.kind, source, reason, redo },
+      detail: { label: `${PRICE_SYNC_LABELS[redo.kind]}（${source}）：${reason}`, kind: redo.kind, source, reason, redo: kept },
       ip: ctx.ip,
     });
   });

@@ -255,7 +255,7 @@ export async function syncPriceCatalogRooms(
     opKey?: string;
     /** 重新同步：不看这个编号做没做过，照做一遍再记上 */
     redo?: boolean;
-    /** 拿回的是第一次的结果、这次什么都没做 */
+    /** 这次什么都没做：拿回的是第一次的结果，或者那份价目表已经不生效了 */
     onReplay?: () => void;
   },
 ): Promise<PriceRoomSyncResult | null> {
@@ -279,7 +279,10 @@ export async function syncPriceCatalogRooms(
     // 仅同步当前仍处于生效中的这一版价目表，防止晚到重提误写新版本
     const [activeSet] = await tx<{ id: number }[]>`
       SELECT id::int AS id FROM price_catalog_sets WHERE id = ${opts.setId} AND store_id = ${storeId} AND status = 'active'`;
-    if (!activeSet) return null;
+    if (!activeSet) {
+      opts.onReplay?.();
+      return null;
+    }
 
     const entries = (await entriesOf(tx, opts.setId)).filter((e) => e.sheet === 'massage' && e.active);
     if (entries.length === 0) return null;
