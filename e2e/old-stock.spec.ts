@@ -103,7 +103,7 @@ test.describe('旧货入库', () => {
     await fits(keeper);
     await keeper.setViewportSize({ width: 1280, height: 720 });
     // 改好一行，那一行的提示就没了
-    await keeper.getByTestId('old-row').nth(1).getByLabel('第 2 行名称').fill(bad);
+    await keeper.getByTestId('old-row').nth(1).getByLabel('第 3 行名称').fill(bad);
     await expect(notice).toContainText('品名 · 1 行');
     await expect(keeper.getByTestId('old-ready')).toContainText('可以入库 2 行');
     await submit(keeper);
