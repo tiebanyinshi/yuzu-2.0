@@ -186,6 +186,7 @@
 - [`OA.md`](OA.md)：OA 办公：考勤打卡、审批、即时通讯、工资条（店主 2026-11-22）
 - [`OA_APPROVAL_V2.md`](OA_APPROVAL_V2.md)：OA 审批流程管理 2.0（8.3.64）
 - [`OA_MOBILE.md`](OA_MOBILE.md)：员工办公 v1.1（PC + 手机 H5）
+- [`OLD_STOCK.md`](OLD_STOCK.md)：旧货入库（临时入口）与待补资料
 - [`ORDERS_V8015.md`](ORDERS_V8015.md)：订单查询与部门项目明细（8.0.15）
 - [`PATROL_V809.md`](PATROL_V809.md)：安保巡场与员工工作台（8.0.9）
 - [`PAYMENTS.md`](PAYMENTS.md)：付款流（v0.7.32）

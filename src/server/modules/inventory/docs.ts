@@ -73,6 +73,7 @@ import { docProcurement } from '../request-reissue';
 import { manageModeSql } from './categories';
 import { urgentPlan } from './urgent';
 import { lockDirectLines, lockStock, recordDirectReceipt, resumeBoughtHolds, settleHolds } from './holds';
+import { retireVoided } from './old-stock';
 import { docPriceGuard as priceGuard } from './price-guard';
 import { afterDocVoided, afterReceiptConfirmed, assertCanFillPrices, assertReturnPrices, priceVoidBlock, withPriceDiffs } from './receipt-price';
 import { attachReceiptPhotos, receiptAttachments } from './attachments';
@@ -568,6 +569,11 @@ export async function listDocs(
 async function voidability(db: Db, doc: InvDoc, timeZone?: string): Promise<InvDoc['voidable']> {
   if (doc.status !== 'confirmed') return { ok: false, reason: '只有已生效的单据可以冲销' };
   if (doc.docType === 'count') return { ok: false, reason: '盘点调整不能冲销，如有错误请重新盘点' };
+  // 物品合并生成的调出、调入（docs/OLD_STOCK.md 第 4 节）：一出一进是一回事，单独冲销会凭空多出或少掉
+  if (doc.docType === 'transfer_out' || doc.docType === 'transfer_in') {
+    const [merged] = await db`SELECT 1 FROM inv_docs WHERE id = ${doc.id} AND material_merge_id IS NOT NULL`;
+    if (merged) return { ok: false, reason: '两样物品合并时生成的单据，不能冲销；数量有差请用盘点调整' };
+  }
   // 调拨生成的调出、调入（8.0.22）：在途的在「调拨」里撤回；调入以后要退回，另开一张反方向的调拨单
   if (doc.docType === 'transfer_out' || doc.docType === 'transfer_in') return { ok: false, reason: '调拨生成的单据不能单独冲销：在途的到「调拨」里撤回，调入以后要退回请另开一张反方向的调拨单' };
   // 退供应商按供应商同意（生效）那天算月份（v0.7.12）
@@ -2471,6 +2477,7 @@ async function voidDocLocked(tx: Tx, doc: Awaited<ReturnType<typeof lockDoc>>, r
   await tx`UPDATE inv_docs SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason}, updated_at = now() WHERE id = ${docId}`;
   await logApproval(tx, 'inv_doc', docId, 'void', actor.id, reason);
   await afterDocVoided(tx, docId, actor);
+  if (doc.docType === 'opening') await retireVoided(tx, docId);
   // 冲销领料单、直接送到部门的收货单：那几行申购又差着了，照原来的排队号重新留（docs/DEPT_ASSETS.md 第 7 节）
   const issuedLines = await tx<{ id: number }[]>`SELECT request_line_id AS id FROM request_line_issues WHERE inv_doc_id = ${docId}`;
   await settleHolds(

@@ -1,0 +1,193 @@
+// 旧货入库（店主 2026-12-24、2026-12-26，docs/OLD_STOCK.md）：库管按钮进来、导入自己的登记表、有问题的留着改不挡别的先入、断网不多录一遍；
+// 采购补资料换正式编码、并到已有的；店主关掉以后入口没了、库存还在。
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { passPortal } from './portal';
+
+const PHONE = { width: 360, height: 800 };
+const stamp = () => randomUUID().slice(0, 6);
+type Mat = { id: number; code: string; name: string; stockMilli: number; active: boolean; inventoryUnit: string; refPriceCents: number | null; formerCodes: string[]; infoPending: boolean };
+
+async function as(browser: Browser, username: string): Promise<Page> {
+  const page = await (await browser.newContext()).newPage();
+  await page.goto('/login');
+  await page.fill('#username', username);
+  await page.fill('#password', 'yuzu2026');
+  await page.getByRole('button', { name: '登录' }).click();
+  await passPortal(page);
+  await expect(page).not.toHaveURL(/login/);
+  return page;
+}
+const mats = async (page: Page) => (await (await page.request.get('/api/inventory/materials')).json()) as Mat[];
+const all = async (page: Page) => (await (await page.request.get('/api/inventory/materials?all=1')).json()) as Mat[];
+const upload = (page: Page, lines: string[]) =>
+  page.getByTestId('old-file').setInputFiles({ name: 'old.csv', mimeType: 'text/csv', buffer: Buffer.from(`\ufeff${['序号,品名,规格,单位,数量,库位', ...lines].join('\n')}`) });
+const rowOf = (page: Page, name: string) => page.getByTestId('old-row').filter({ has: page.locator(`input[value="${name}"]`) });
+const submit = async (page: Page) => {
+  await page.getByTestId('old-submit').click();
+  await page.getByTestId('old-confirm').click();
+};
+const fits = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PHONE.width);
+
+test.describe('旧货入库', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会录库存的流程只在门店电脑尺寸执行一次');
+
+  test('库管导入自己的登记表：已有的加数量，没有的自动建，差数量的留着改；同一份表再导先提醒；手机宽度也放得下', async ({ browser }) => {
+    test.setTimeout(120_000);
+    // 自己建一样系统里已有的：共用的演示物料别的用例也会录，重跑时会变成「之前录过」
+    const buyer = await as(browser, 'zhouyi');
+    const existing = await buyer.request.post('/api/inventory/materials', {
+      data: { code: `E2E${stamp()}`, name: `验收梳子${stamp()}`, category: '', inventoryUnit: '把', purchaseUnit: '箱', purchaseFactorMilli: 300_000 },
+    });
+    expect(existing.ok(), await existing.text()).toBe(true);
+    const known = (await existing.json()) as Mat;
+    const keeper = await as(browser, 'lixiao');
+    const [soap, odd, warm] = [`验收沐浴露${stamp()}`, `验收${stamp()}`, `验收暖贴${stamp()}`];
+    await keeper.goto('/inventory');
+    await keeper.getByTestId('inv-old-stock').click();
+    await expect(keeper.getByTestId('old-file')).toBeAttached();
+    const lines = [`1,${known.name},,箱,2,`, `2,${soap},1L,瓶,30,A-01`, `3,${odd},,件,3,`, `4,${warm},,片,,C-03`, '合计,,,,35,'];
+    await upload(keeper, lines);
+    await expect(keeper.getByTestId('old-row')).toHaveCount(4);
+    // 写的是箱：一键换算成系统的单位
+    await rowOf(keeper, known.name).getByTestId('old-convert').click();
+    await expect(rowOf(keeper, known.name).getByTestId('old-convert')).toHaveCount(0);
+    await expect(rowOf(keeper, warm)).toContainText('数量没填');
+    await expect(keeper.getByTestId('old-ready')).toContainText('可以入库 3 样');
+
+    await keeper.setViewportSize(PHONE);
+    await fits(keeper);
+    await keeper.setViewportSize({ width: 1280, height: 720 });
+    await expect(keeper.getByTestId('old-submit')).toBeInViewport();
+
+    await submit(keeper);
+    await expect(keeper.getByTestId('old-done')).toContainText('已入库 3 样');
+    await expect(keeper.getByTestId('old-row')).toHaveCount(1);
+    await expect(rowOf(keeper, warm)).toBeVisible();
+    const now = await mats(keeper);
+    expect(now.find((m) => m.id === known.id)!.stockMilli).toBe(600_000);
+    expect(now.find((m) => m.name === soap)).toMatchObject({ stockMilli: 30_000, infoPending: true, code: expect.stringMatching(/^\d{8}$/) });
+    expect(now.find((m) => m.name === odd)).toMatchObject({ stockMilli: 3000, infoPending: true, code: expect.stringMatching(/^LS-\d{4,}$/) });
+
+    // 同一份表又导一遍：录过的先问，一次都去掉
+    await upload(keeper, lines);
+    await expect(rowOf(keeper, soap)).toContainText('之前录过 30 瓶');
+    await keeper.getByTestId('old-drop-again').click();
+    await expect(rowOf(keeper, soap)).toHaveCount(0);
+  });
+
+  test('断网没收到结果：在页面上查回，只录了一次，录好的那几行去掉', async ({ browser }) => {
+    const keeper = await as(browser, 'lixiao');
+    const name = `断网旧货${stamp()}`;
+    await keeper.goto('/inventory/old-stock');
+    await upload(keeper, [`1,${name},,个,7,`]);
+    await expect(keeper.getByTestId('old-row')).toHaveCount(1);
+    // 服务端写进去了、回答丢在路上
+    await keeper.route('**/api/inventory/old-stock', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await route.fetch();
+      await route.abort('connectionreset');
+    });
+    // 进页面会自动查一次：先让它也查不到，看得见「待确认」时明细锁着
+    await keeper.route('**/api/erp/ops/**', (route) => route.abort('connectionreset'));
+    await submit(keeper);
+    await expect(keeper.getByText('旧货入库结果待确认')).toBeVisible();
+    await expect(keeper.getByTestId('old-row').locator('input').first()).toBeDisabled();
+    await expect(keeper.getByTestId('old-submit')).toBeDisabled();
+    await keeper.unroute('**/api/inventory/old-stock');
+    await keeper.unroute('**/api/erp/ops/**');
+    await keeper.getByRole('button', { name: '查回结果' }).click();
+    await expect(keeper.getByTestId('old-done')).toContainText('已入库 1 样');
+    await expect(keeper.getByTestId('old-row')).toHaveCount(0);
+    const list = (await mats(keeper)).filter((m) => m.name === name);
+    expect(list).toMatchObject([{ stockMilli: 7000 }]);
+  });
+
+  test('采购补资料：新物品补齐换正式编码；其实已有的并过去，数量跟着走', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const keeper = await as(browser, 'lixiao');
+    const [fresh, twin] = [`验收${stamp()}`, `验收重的${stamp()}`];
+    const base = (await mats(keeper)).find((m) => m.code === 'M003')!;
+    const made = await keeper.request.post('/api/inventory/old-stock', {
+      data: {
+        clientKey: randomUUID(),
+        fileName: '',
+        rows: [
+          { row: 1, materialId: null, name: fresh, spec: '', unit: '件', qtyMilli: 3000, categoryId: null, location: '', again: false },
+          { row: 2, materialId: null, name: twin, spec: '', unit: base.inventoryUnit, qtyMilli: 20_000, categoryId: null, location: '', again: false },
+        ],
+      },
+    });
+    expect(made.ok(), await made.text()).toBe(true);
+
+    const buyer = await as(browser, 'zhouyi');
+    await buyer.goto('/erp/info');
+    await buyer.getByTestId('material-fill-filter').click();
+    await buyer
+      .getByRole('row', { name: new RegExp(fresh) })
+      .getByRole('button', { name: '补资料' })
+      .click();
+    const dialog = buyer.getByTestId('fill-dialog');
+    await dialog.getByTestId('fill-category').click();
+    await dialog.getByTestId('fill-category-0407').click();
+    await dialog.getByRole('textbox', { name: /参考价/ }).fill('12.5');
+    // 先补一部分也能存，说清还缺什么
+    await buyer.getByTestId('fill-save').click();
+    await expect(buyer.getByText('已保存，还缺供应商')).toBeVisible();
+    await buyer
+      .getByRole('row', { name: new RegExp(fresh) })
+      .getByRole('button', { name: '补资料' })
+      .click();
+    await dialog.getByRole('combobox', { name: '供应商' }).selectOption({ index: 1 });
+    await buyer.getByTestId('fill-save').click();
+    await expect(buyer.getByRole('row', { name: new RegExp(fresh) })).toHaveCount(0);
+    expect((await mats(buyer)).find((m) => m.name === fresh)).toMatchObject({
+      code: expect.stringMatching(/^0407\d{4}$/),
+      refPriceCents: 1250,
+      infoPending: false,
+      stockMilli: 3000,
+      formerCodes: [expect.stringMatching(/^LS-/)],
+    });
+
+    const before = (await mats(buyer)).find((m) => m.id === base.id)!;
+    await buyer
+      .getByRole('row', { name: new RegExp(twin) })
+      .getByRole('button', { name: '补资料' })
+      .click();
+    await dialog.getByRole('radio', { name: '其实已有，合并过去' }).click();
+    await dialog.getByTestId('fill-into-search').fill(base.code);
+    await dialog.getByTestId(`fill-into-${base.id}`).click();
+    await buyer.setViewportSize(PHONE);
+    await fits(buyer);
+    await buyer.setViewportSize({ width: 1280, height: 720 });
+    await buyer.getByTestId('fill-save').click();
+    await expect(buyer.getByText(`已并到「${base.name}」`)).toBeVisible();
+    const after = await all(buyer);
+    expect(after.find((m) => m.id === base.id)!.stockMilli).toBe(before.stockMilli + 20_000);
+    expect(after.find((m) => m.name === twin)).toMatchObject({ active: false, stockMilli: 0 });
+  });
+
+  test('店主关掉：入口没了、页面录不了；再打开又有', async ({ browser }) => {
+    const owner = await as(browser, 'linlan');
+    const set = async (on: boolean) => {
+      await owner.goto('/erp/settings/inventory');
+      await owner.getByTestId('inv-old-stock-switch').getByRole('checkbox').setChecked(on);
+      const saved = owner.waitForResponse((r) => r.url().endsWith('/api/inventory/settings') && r.request().method() === 'PUT');
+      await owner.getByRole('button', { name: '保存库存规则' }).click();
+      expect((await saved).ok()).toBe(true);
+    };
+    try {
+      await set(false);
+      await owner.goto('/inventory');
+      await expect(owner.getByRole('link', { name: '收货入库' })).toBeVisible();
+      await expect(owner.getByTestId('inv-old-stock')).toHaveCount(0);
+      await owner.goto('/inventory/old-stock');
+      await expect(owner.getByTestId('old-off')).toBeVisible();
+      await expect(owner.getByTestId('old-file')).toHaveCount(0);
+    } finally {
+      await set(true);
+    }
+    await owner.goto('/inventory');
+    await expect(owner.getByTestId('inv-old-stock')).toBeVisible();
+  });
+});

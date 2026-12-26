@@ -267,6 +267,8 @@ export interface InventorySettings {
   approvalRules: ApprovalRules;
   /** 库管入库（8.1.9，KR6）：不选采购单的收货入口，默认开；关掉以后入口隐藏、接口拒绝，已经入的照旧 */
   directReceipt: boolean;
+  /** 旧货入库的临时入口（docs/OLD_STOCK.md）：正式营业时关掉 */
+  oldStock: boolean;
 }
 
 /** 盘点大差异（v0.7.30，A8）的默认：差异超过账面的 2%，或差异金额超过 ¥500 */
@@ -454,6 +456,11 @@ export interface Material {
   effectiveMode?: ManageMode;
   /** 换过的旧编码：按旧编码照样搜得到 */
   formerCodes?: string[];
+  /** 旧货入库时新建的（docs/OLD_STOCK.md）；infoPending = 小类、参考价、供应商还没填齐，等采购补 */
+  fromOldStock?: boolean;
+  infoPending?: boolean;
+  /** 并到了哪一样：并过的停用，不能再启用 */
+  mergedIntoId?: number | null;
 }
 
 export interface Ref {

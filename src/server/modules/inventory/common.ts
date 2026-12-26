@@ -35,7 +35,7 @@ export async function loadInventorySettings(db: Db): Promise<InventorySettings> 
   const rows = await db<{ key: string; value: unknown }[]>`
     SELECT key, value FROM settings
     WHERE key IN ('inventory_scope_name', 'inventory_price_basis', 'inventory_urgent_cap_cents', 'inventory_approval_rules',
-                  'inventory_approval_threshold_cents', 'inventory_usage_window_days', 'inventory_cycle_rules', 'inventory_direct_receipt')`;
+                  'inventory_approval_threshold_cents', 'inventory_usage_window_days', 'inventory_cycle_rules', 'inventory_direct_receipt', 'inventory_old_stock')`;
   const map = new Map(rows.map((r) => [r.key, r.value]));
   return {
     scopeName: (map.get('inventory_scope_name') as string) ?? '后勤总库',
@@ -49,8 +49,14 @@ export async function loadInventorySettings(db: Db): Promise<InventorySettings> 
     approvalRules: { ...DEFAULT_APPROVAL_RULES, ...(map.get('inventory_approval_rules') as Partial<ApprovalRules> | undefined) },
     // 库管入库（8.1.9，KR6）：功能开关默认开
     directReceipt: map.get('inventory_direct_receipt') !== false,
+    // 旧货入库的临时入口（docs/OLD_STOCK.md）：默认开着，正式营业时店主关掉
+    oldStock: map.get('inventory_old_stock') !== false,
   };
 }
+
+/** 待补资料（docs/OLD_STOCK.md）：旧货入库新建的，小类、参考价、供应商还没填齐；补齐了自动移出，不另存状态。物料的别名是 m */
+export const infoPendingSql = (db: Db) => db`
+  (m.old_stock_id IS NOT NULL AND m.active AND m.merged_into_id IS NULL AND (m.category_id IS NULL OR m.ref_price_cents IS NULL OR m.default_supplier_id IS NULL))`;
 
 /** 急采上限的默认（8.0.1 起 = 采购规则里急采分级默认的最高一档，CG05；原来 #19 是 2000 元） */
 export const DEFAULT_URGENT_CAP_CENTS = 3_000_000;

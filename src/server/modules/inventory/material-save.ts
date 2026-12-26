@@ -62,7 +62,7 @@ async function materialOp(deps: Db1, key: string, payload: unknown, actor: Actor
 
 /** 名称相同或很相近的（连停用的一起看：停用的多半该重新启用，不是再建一个） */
 export async function similarMaterials(db: Db, name: string): Promise<SimilarMaterial[]> {
-  const rows = await db<SimilarMaterial[]>`SELECT id, code, name, specification, active FROM materials ORDER BY active DESC, code`;
+  const rows = await db<SimilarMaterial[]>`SELECT id, code, name, specification, active FROM materials WHERE merged_into_id IS NULL ORDER BY active DESC, code`;
   return similarByName(name, rows).map((r) => ({ ...r, id: Number(r.id) }));
 }
 

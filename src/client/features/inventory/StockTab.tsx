@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { ArrowRight, Download, Hourglass, PackageOpen, TriangleAlert } from 'lucide-react';
+import { Archive, ArrowRight, Download, Hourglass, PackageOpen, TriangleAlert } from 'lucide-react';
 import {
   CENTRAL_WAREHOUSE_ID,
   INV_DOC_META,
@@ -108,6 +108,8 @@ export function StockTab() {
   // 库管入库（8.1.9，KR1、KR6）：库存设置里开着、有收货权限才显示
   const invSettings = useInvSettings(can('inventory.operate'));
   const directOn = can('inventory.operate') && invSettings.data?.directReceipt === true;
+  // 旧货入库（店主 2026-12-24，docs/OLD_STOCK.md）：正式营业前的临时入口，关掉以后不显示
+  const oldStockOn = can('inventory.operate') && invSettings.data?.oldStock === true;
 
   const detail = selectedId ? <MaterialDetail key={`${selectedId}-${warehouseId}`} id={selectedId} warehouseId={warehouseId} onClose={() => select(null)} closable={!wide} /> : null;
   // 到货待补发（8.2.32 R1）：采购到了货、还没补发给申请部门的需求行
@@ -210,6 +212,17 @@ export function StockTab() {
                     库管入库
                   </Link>
                 </>
+              )}
+              {oldStockOn && (
+                <Link
+                  to="/inventory/old-stock"
+                  className="tap relative flex h-10 items-center gap-2 rounded-md border border-yuzu bg-yuzu-soft px-3.5 text-[13.5px] font-bold text-yuzu-deep hover:bg-yuzu-tint"
+                  data-testid="inv-old-stock"
+                >
+                  <Archive className="size-4" />
+                  旧货入库
+                  <span className="text-[12px] font-semibold">临时</span>
+                </Link>
               )}
             </div>
           )}
@@ -393,6 +406,7 @@ function MaterialRow({ m, shelfQty, selected, onSelect }: { m: Material; shelfQt
             </span>
             {m.isLow && <Badge tone="clay">低库存</Badge>}
             {!m.hasMoves && <Badge tone="yuzu">未录初始库存</Badge>}
+            {m.infoPending && <Badge tone="yuzu">资料待补</Badge>}
           </span>
           <span className="block truncate text-[12px] text-ink-3">
             {m.specification || '—'} · {conversionText(m.purchaseUnit, m.purchaseFactorMilli, m.inventoryUnit)}

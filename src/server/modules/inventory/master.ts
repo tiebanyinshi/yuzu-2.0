@@ -19,7 +19,7 @@ import { isIssuedCode, type ManageMode } from '@shared/material-categories';
 import type { Duty, Role } from '@shared/permissions';
 import { isPositionKey, positionLabel } from '@shared/positions';
 import { assertCodeNotFormer, categoryCodes, inactiveCategory, type LockedCategory } from './category-write';
-import { coverFor, loadInventorySettings, todayIn, usageByMaterial, usageSince } from './common';
+import { coverFor, infoPendingSql, loadInventorySettings, todayIn, usageByMaterial, usageSince } from './common';
 import { assertChannelKey, ChannelKey } from './purchase-rules';
 import {
   CREDIT_CODE_REQUIRED,
@@ -51,7 +51,7 @@ const MATERIAL_COLUMNS = (db: Db) => db`
   (m.last_move_id IS NOT NULL) AS has_moves,
   (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves sm WHERE sm.material_id = m.id)) AS any_moves,
   (SELECT created_at FROM stock_moves WHERE id = m.last_move_id) AS last_move_at,
-  m.note, m.is_synthetic, m.category_id, m.manage_mode, m.former_codes,
+  m.note, m.is_synthetic, m.category_id, m.manage_mode, m.former_codes, (m.old_stock_id IS NOT NULL) AS from_old_stock, ${infoPendingSql(db)} AS info_pending, m.merged_into_id,
   coalesce(m.manage_mode, (SELECT mc.manage_mode FROM material_categories mc WHERE mc.id = m.category_id), 'consume') AS effective_mode`;
 
 /**
@@ -367,6 +367,9 @@ export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInpu
   }
 }
 
+/** 并到别的物品的（docs/OLD_STOCK.md 第 4 节）不能再启用：它的库存已经在那一样上 */
+export const mergedMaterial = (name: string) => conflict('MATERIAL_MERGED', `「${name}」已经并到别的物品了，不能再启用`);
+
 export function materialError(error: unknown): unknown {
   if (isUniqueViolation(error, 'materials_code_key')) return conflict('CODE_EXISTS', '物料编码已存在');
   if (isUniqueViolation(error, 'materials_barcode_uq')) return conflict('BARCODE_EXISTS', '这个条形码已经用在别的物料上了');
@@ -392,12 +395,24 @@ export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra:
   // 锁物料行：与库存收发串行（改成台面日耗品时核对的部门小仓结存不会在核对后又变）
   // 任何一个仓有流水都算（部门小仓的初始库存、急采也会先于总仓有流水，v0.7.11）
   const [before] = await tx<
-    { inventoryUnit: string; decimals: number; hasMoves: boolean; tracked: boolean; counterUse: boolean; replenishMode: string; code: string; category: string; categoryId: number | null }[]
+    {
+      inventoryUnit: string;
+      decimals: number;
+      hasMoves: boolean;
+      tracked: boolean;
+      counterUse: boolean;
+      replenishMode: string;
+      code: string;
+      category: string;
+      categoryId: number | null;
+      mergedIntoId: number | null;
+    }[]
   >`
     SELECT code, category, category_id, inventory_unit, decimals, (last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves WHERE material_id = ${id})) AS has_moves,
-           tracked, counter_use, replenish_mode
+           tracked, counter_use, replenish_mode, merged_into_id
     FROM materials WHERE id = ${id} FOR UPDATE`;
   if (!before) throw notFound('物料不存在');
+  if (before.mergedIntoId !== null && m.active) throw mergedMaterial(m.name);
   // 已有流水的物料不能改库存单位、不能减少小数位，否则会改写历史数量的含义；增加小数位不影响历史（例如改成称重，v0.7.13）
   if (before.hasMoves && (before.inventoryUnit !== m.inventoryUnit || m.decimals < before.decimals)) {
     throw unprocessable('UNIT_LOCKED', '该物料已有库存流水，库存单位不能再改、小数位只能增加；包装变化请修改采购单位与换算');
@@ -537,6 +552,7 @@ const SettingsInput = z.object({
   countBigCents: z.number().int().min(100, '大差异的金额至少 ¥1').max(10_000_000, '大差异的金额最多 ¥10 万').optional(),
   /** 库管入库（8.1.9，KR6）：不传的保持原样 */
   directReceipt: z.boolean().optional(),
+  oldStock: z.boolean().optional(),
   approvalRules: z.object({
     purchase_order: z.boolean(),
     damage: z.boolean(),
@@ -617,6 +633,7 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
         ['inventory_usage_window_days', s.usageWindowDays],
         ['inventory_approval_rules', s.approvalRules],
         ['inventory_direct_receipt', s.directReceipt ?? before.directReceipt],
+        ['inventory_old_stock', s.oldStock ?? before.oldStock],
         [
           'inventory_cycle_rules',
           {

@@ -156,7 +156,10 @@ interface QuoteReady {
 type Ready = { row: number; code: string; name: string; input: z.infer<typeof MaterialInput> };
 /** perInventoryUnit：参考价是按库存单位写的（SCM 表的年采购单价），写入时按换算折成每个采购单位的价 */
 type Upd = { row: number; id: number; code: string; name: string; from: string | null; patch: Patch; perInventoryUnit: boolean };
-type Existing = Pick<Material, 'id' | 'code' | 'name' | 'active' | 'inventoryUnit' | 'decimals' | 'hasMoves' | 'barcode' | 'stockMilli' | 'tracked' | 'note'> & { formerCodes: string[] };
+type Existing = Pick<Material, 'id' | 'code' | 'name' | 'active' | 'inventoryUnit' | 'decimals' | 'hasMoves' | 'barcode' | 'stockMilli' | 'tracked' | 'note'> & {
+  formerCodes: string[];
+  mergedIntoId: number | null;
+};
 interface Plan {
   sheet: Sheet;
   format: 'scm' | 'plain';
@@ -326,7 +329,7 @@ const dropPendingNote = (note: string) => note.slice(PENDING_CODE_NOTE.length).r
 const loadExisting = (db: Db) => db<Existing[]>`
   SELECT m.id, m.code, m.name, m.active, m.inventory_unit, m.decimals,
          (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves,
-         m.barcode, m.stock_milli, m.tracked, m.note, m.former_codes
+         m.barcode, m.stock_milli, m.tracked, m.note, m.former_codes, m.merged_into_id
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
@@ -480,6 +483,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string; columns?: Ma
     else if (bc && seenBarcodes.has(bc)) l.problems.push(`条形码 ${bc} 与第 ${seenBarcodes.get(bc)} 行重复`);
     if (bc) seenBarcodes.set(bc, l.row);
     if (t) {
+      if (t.mergedIntoId !== null) l.problems.push(`「${t.name}」（${t.code}）已经并到别的物品了，不能再启用`);
       const fileUnit = l.patch.inventoryUnit;
       // 已有库存流水的不能改库存单位、不能减少小数位（同手工改物料，master.ts）
       if (t.hasMoves && l.patch.inventoryUnit && l.patch.inventoryUnit !== t.inventoryUnit) {

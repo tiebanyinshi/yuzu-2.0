@@ -196,6 +196,7 @@ const PriceDiffsPage = lazyPage(() => import('./features/inventory/PriceDiffs').
 const ScoresPage = lazyPage(() => import('./features/purchasing/ScoresPage').then((m) => m.ScoresPage));
 const UrgentDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.UrgentDocFormPage));
 const DirectDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DirectDocFormPage));
+const OldStockPage = lazyPage(() => import('./features/inventory/old-stock/OldStockPage').then((m) => m.OldStockPage));
 const LedgerImportPage = lazyPage(() => import('./features/inventory/LedgerImportPage').then((m) => m.LedgerImportPage));
 const MaterialImportPage = lazyPage(() => import('./features/inventory/MaterialImportPage').then((m) => m.MaterialImportPage));
 const SupplierImportPage = lazyPage(() => import('./features/inventory/SupplierImportPage').then((m) => m.SupplierImportPage));
@@ -660,6 +661,7 @@ const router = createBrowserRouter([
       // 库管入库与台账导入（8.1.9）
       { path: 'inventory/direct/new', element: <DirectDocFormPage /> },
       { path: 'inventory/direct/import', element: <LedgerImportPage /> },
+      { path: 'inventory/old-stock', element: <OldStockPage /> },
       // 物料批量导入（8.3.14 FR-04）
       { path: 'inventory/materials/import', element: <MaterialImportPage /> },
       // 供应商按模板导入（需求 10，2026-12-10）：信息管理 → 供应商档案的「按模板导入」

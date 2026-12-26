@@ -20,7 +20,7 @@ export const useUnclassified = (enabled: boolean) =>
 export type WriteOutcome<T> = { status: 'ok'; result: T } | { status: 'uncertain' } | { status: 'error'; error: unknown };
 
 /** 分类、SKU 归类的写入：上一笔没结论之前不发新的（blocked） */
-export function useCategoryWrite(type: Extract<ErpOpType, 'material_category' | 'material_save'>) {
+export function useCategoryWrite(type: Extract<ErpOpType, 'material_category' | 'material_save' | 'material_merge'>) {
   const session = useSession();
   const toast = useToast();
   const invalidate = useInvalidateInventory();
