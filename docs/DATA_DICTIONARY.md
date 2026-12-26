@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 661 张表、7989 列。
+共 661 张表、7990 列。
 
 ## 目录
 
@@ -2269,6 +2269,7 @@ v0.7.28 ④（主线）：次卡（设计见 docs/SCHEDULE_FINISH.md 第 5 节�
 | staff_id | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | owner_staff_ids | bigint[] |  |  | '{}'::bigint[] |  | 这一步评查多选的责任人员工编号列表（迁移 968，默认空数组） |
+| request_hash | text |  | 是 |  |  | 原写请求归一化后的 SHA-256 摘要（迁移 1157）：用于 submit/edit 结果待确认重放时按不可变操作快照校验幂等，不受后续编辑或人员变更影响 |
 
 ### cs_review_recipients
 

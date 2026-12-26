@@ -91,7 +91,10 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- ───────────── ④ 流水与发送种类追加 edit ─────────────
+-- ───────────── ④ 流水与发送种类追加 edit，流水补存不可变请求摘要 ─────────────
+
+ALTER TABLE cs_review_events ADD COLUMN request_hash text;
+COMMENT ON COLUMN cs_review_events.request_hash IS '原写请求归一化后的 SHA-256 摘要（迁移 1157）：用于 submit/edit 结果待确认重放时按不可变操作快照校验幂等，不受后续编辑或人员变更影响';
 
 ALTER TABLE cs_review_events DROP CONSTRAINT cs_review_events_kind_check;
 ALTER TABLE cs_review_events ADD CONSTRAINT cs_review_events_kind_check

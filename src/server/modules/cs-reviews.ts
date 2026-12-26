@@ -77,6 +77,7 @@ import { csvReply, toCsv } from '../lib/csv';
 import { todayIn } from '../lib/dates';
 import { AppError, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
+import { hashRequest } from '../lib/idempotency';
 import { likeContains } from '../lib/like';
 import { lockSettings } from '../lib/rule-settings';
 import { currentStoreId } from '../lib/store-context';
@@ -735,19 +736,32 @@ export async function submitReview(deps: Deps, actor: Actor, raw: unknown, ip?: 
   const b = parse(SubmitInput, raw);
   const deptKeys = [...new Set(b.deptKeys?.length ? b.deptKeys : b.deptKey ? [b.deptKey] : [])];
   if (b.occurredOn > todayIn(deps.config.timezone)) throw unprocessable('DATE_IN_FUTURE', '差评日期不能晚于今天');
+  const requestHash = hashRequest({
+    op: 'submit',
+    occurredOn: b.occurredOn,
+    deptKeys,
+    ccStaff: ccStaffKey(b.ccStaff),
+    ccStaffIds: [...new Set(b.ccStaffIds)].sort((x, y) => x - y),
+    content: b.content,
+    summary: b.summary,
+    imageIds: [...new Set(b.imageIds)].sort((x, y) => x - y),
+  });
   return deps.sql.begin(async (tx) => {
     await lockOpKey(tx, `cs_review:${b.clientKey}`);
     const [seen] = await tx<{ id: number; occurredOn: string; deptKey: string; content: string; summary: string }[]>`
       SELECT id, occurred_on::text AS occurred_on, dept_key, content, summary FROM cs_reviews WHERE client_key = ${b.clientKey}`;
     if (seen) {
+      const [seenEv] = await tx<{ requestHash: string | null }[]>`
+        SELECT request_hash FROM cs_review_events WHERE client_key = ${b.clientKey} AND kind = 'submit'`;
+      if (seenEv?.requestHash) {
+        if (seenEv.requestHash !== requestHash) throw IDEMPOTENCY_CONFLICT();
+        return { id: Number(seen.id) };
+      }
+      // 兼容迁移 1157 之前的历史无摘要行
       const seenDepts = (await tx<{ deptKey: string }[]>`SELECT dept_key FROM cs_review_departments WHERE review_id = ${seen.id} ORDER BY dept_key`).map((d) => d.deptKey);
       const wantDepts = [...deptKeys].sort();
       const sameDepts = seenDepts.length === wantDepts.length && seenDepts.every((k, i) => k === wantDepts[i]);
       if (seen.occurredOn !== b.occurredOn || !sameDepts || seen.content !== b.content || seen.summary !== b.summary) throw IDEMPOTENCY_CONFLICT();
-      const seenCc = await tx<{ deptKey: string; staffId: number }[]>`
-        SELECT dept_key, staff_id FROM cs_review_cc_staff WHERE review_id = ${seen.id} ORDER BY dept_key, staff_id`;
-      const resolved = await resolveCcStaff(tx, deptKeys, b.ccStaff, b.ccStaffIds);
-      if (ccStaffKey(seenCc.map((x) => ({ deptKey: x.deptKey, staffId: Number(x.staffId) }))) !== ccStaffKey(resolved.entries)) throw IDEMPOTENCY_CONFLICT();
       return { id: Number(seen.id) };
     }
     const orgDepts = await tx<{ key: string; name: string }[]>`
@@ -769,8 +783,8 @@ export async function submitReview(deps: Deps, actor: Actor, raw: unknown, ip?: 
     }
     await bindImages(tx, actor, { type: IMAGE_REF, id }, b.imageIds, '差评只能传图片');
     const send = await recordSend(tx, actor, { clientKey: b.clientKey, kind: 'submit', note: '', dueAt: null, reviews: [{ id, deptKeys }], to: toRecipients });
-    await tx`INSERT INTO cs_review_events (review_id, client_key, kind, status, note, owner_name, send_id, staff_id)
-      VALUES (${id}, ${b.clientKey}, 'submit', 'pending', '登记差评', ${actor.displayName.slice(0, CS_MAX_OWNER)}, ${send.sendId}, ${actor.id})`;
+    await tx`INSERT INTO cs_review_events (review_id, client_key, kind, status, note, owner_name, send_id, staff_id, request_hash)
+      VALUES (${id}, ${b.clientKey}, 'submit', 'pending', '登记差评', ${actor.displayName.slice(0, CS_MAX_OWNER)}, ${send.sendId}, ${actor.id}, ${requestHash})`;
     const deptNames = deptKeys.map((k) => nameByKey.get(k)!).join('、');
     await notifySend(tx, send, `${clip(deptNames, 30)}有一条新差评`, `${b.occurredOn}：${clip(b.content, 60)}`, [id], { toCanReply: true, ccCanReply: true });
     await writeAudit(tx, {
@@ -804,21 +818,24 @@ export async function editReview(deps: Deps, actor: Actor, id: number, raw: unkn
   const deptKeys = [...new Set(b.deptKeys)];
   const addImageIds = [...new Set(b.addImageIds)];
   if (b.occurredOn > todayIn(deps.config.timezone)) throw unprocessable('DATE_IN_FUTURE', '差评日期不能晚于今天');
+  const requestHash = hashRequest({
+    op: 'edit',
+    reviewId: id,
+    version: b.version,
+    occurredOn: b.occurredOn,
+    deptKeys,
+    ccStaff: ccStaffKey(b.ccStaff),
+    ccStaffIds: [...new Set(b.ccStaffIds)].sort((x, y) => x - y),
+    content: b.content,
+    summary: b.summary,
+    addImageIds: [...addImageIds].sort((x, y) => x - y),
+  });
   await deps.sql.begin(async (tx) => {
     await lockOpKey(tx, `cs_review:${b.clientKey}`);
-    const [seen] = await tx<{ reviewId: number; kind: string }[]>`
-      SELECT review_id, kind FROM cs_review_events WHERE client_key = ${b.clientKey}`;
+    const [seen] = await tx<{ reviewId: number; kind: string; requestHash: string | null }[]>`
+      SELECT review_id, kind, request_hash FROM cs_review_events WHERE client_key = ${b.clientKey}`;
     if (seen) {
-      if (seen.kind !== 'edit' || Number(seen.reviewId) !== id) throw IDEMPOTENCY_CONFLICT();
-      const [cur] = await tx<{ occurredOn: string; content: string; summary: string }[]>`
-        SELECT occurred_on::text AS occurred_on, content, summary FROM cs_reviews WHERE id = ${id} AND store_id = ${currentStoreId()}`;
-      const curDepts = (await tx<{ deptKey: string }[]>`SELECT dept_key FROM cs_review_departments WHERE review_id = ${id} ORDER BY dept_key`).map((d) => d.deptKey);
-      const curCc = await tx<{ deptKey: string; staffId: number }[]>`SELECT dept_key, staff_id FROM cs_review_cc_staff WHERE review_id = ${id} ORDER BY dept_key, staff_id`;
-      const wantDepts = [...deptKeys].sort();
-      const sameDeptsReplay = curDepts.length === wantDepts.length && curDepts.every((k, i) => k === wantDepts[i]);
-      const resolvedReplay = await resolveCcStaff(tx, deptKeys, b.ccStaff, b.ccStaffIds);
-      const sameCcReplay = ccStaffKey(curCc.map((x) => ({ deptKey: x.deptKey, staffId: Number(x.staffId) }))) === ccStaffKey(resolvedReplay.entries);
-      if (!cur || cur.occurredOn !== b.occurredOn || cur.content !== b.content || cur.summary !== b.summary || !sameDeptsReplay || !sameCcReplay) {
+      if (seen.kind !== 'edit' || Number(seen.reviewId) !== id || seen.requestHash !== requestHash) {
         throw IDEMPOTENCY_CONFLICT();
       }
       return;
@@ -900,8 +917,8 @@ export async function editReview(deps: Deps, actor: Actor, id: number, raw: unkn
     if (r.summary !== b.summary) changeParts.push('修改了问题总结');
     if (addImageIds.length) changeParts.push(`补充图片 ${addImageIds.length} 张`);
     await tx`
-      INSERT INTO cs_review_events (review_id, client_key, kind, note, send_id, staff_id)
-      VALUES (${id}, ${b.clientKey}, 'edit', ${changeParts.join('；') || '修改差评信息'}, ${sendId}, ${actor.id})`;
+      INSERT INTO cs_review_events (review_id, client_key, kind, note, send_id, staff_id, request_hash)
+      VALUES (${id}, ${b.clientKey}, 'edit', ${changeParts.join('；') || '修改差评信息'}, ${sendId}, ${actor.id}, ${requestHash})`;
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'cs_review_edit',

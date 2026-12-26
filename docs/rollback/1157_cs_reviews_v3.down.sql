@@ -47,6 +47,7 @@ $$ LANGUAGE plpgsql;
 ALTER TABLE cs_review_events DROP CONSTRAINT IF EXISTS cs_review_events_kind_check;
 ALTER TABLE cs_review_events ADD CONSTRAINT cs_review_events_kind_check
   CHECK (kind IN ('submit', 'review', 'forward', 'reply'));
+ALTER TABLE cs_review_events DROP COLUMN IF EXISTS request_hash;
 
 ALTER TABLE cs_review_sends DROP CONSTRAINT IF EXISTS cs_review_sends_kind_check;
 ALTER TABLE cs_review_sends ADD CONSTRAINT cs_review_sends_kind_check

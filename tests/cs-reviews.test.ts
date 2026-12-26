@@ -710,20 +710,21 @@ describe('差评公示三步闭环与修改权（2026-12-26 拍板 KF25–KF30�
     const k2 = await account('ks2', '厨房二号员', 'kitchen.staff');
     const f1 = await account('fs_cc', '前厅抄送员', 'front.staff');
     let reviewId = 0;
+    const submitPayload = {
+      clientKey: randomUUID(),
+      occurredOn: today(),
+      deptKeys: ['kitchen', 'front'],
+      ccStaff: [
+        { deptKey: 'kitchen', staffId: kitchenStaffId },
+        { deptKey: 'front', staffId: f1.id },
+      ],
+      content: '三步闭环全链路测试：出品偏慢且前台未及时致歉',
+      summary: '验证展开勾选员工与三步流转',
+      imageIds: [],
+    };
 
     await step('1A：登记多选部门并展开勾选部门员工，负责人与被勾选员工均进入第 1 步强制弹窗队列且享有回复权', async () => {
-      const created = await api<{ id: number }>(ctx.app, cs, 'POST', '/api/cs-reviews', {
-        clientKey: randomUUID(),
-        occurredOn: today(),
-        deptKeys: ['kitchen', 'front'],
-        ccStaff: [
-          { deptKey: 'kitchen', staffId: kitchenStaffId },
-          { deptKey: 'front', staffId: f1.id },
-        ],
-        content: '三步闭环全链路测试：出品偏慢且前台未及时致歉',
-        summary: '验证展开勾选员工与三步流转',
-        imageIds: [],
-      });
+      const created = await api<{ id: number }>(ctx.app, cs, 'POST', '/api/cs-reviews', submitPayload);
       expect(created.status, JSON.stringify(created.body)).toBe(200);
       reviewId = created.body.id;
 
@@ -799,9 +800,35 @@ describe('差评公示三步闭环与修改权（2026-12-26 拍板 KF25–KF30�
       const k2MeAfter = (await api<CsMe>(ctx.app, k2.cookie, 'GET', '/api/cs-reviews/me')).body;
       expect(k2MeAfter.pendingAlerts.some((a) => a.reviewId === reviewId && a.kind === 'edit')).toBe(true);
 
+      // 后续另一位管理员再次修改了内容与抄送后，最初登记与首次编辑带原 clientKey 原样重放仍必须按不可变快照幂等返回（结果待确认回归，Codex P1）
+      const secondEdit = await api<CsReviewDetail>(ctx.app, cs, 'POST', `/api/cs-reviews/${reviewId}/edit`, {
+        clientKey: randomUUID(),
+        version: edited.body.version,
+        occurredOn: edited.body.occurredOn,
+        deptKeys: ['kitchen', 'front'],
+        ccStaff: [
+          { deptKey: 'kitchen', staffId: kitchenStaffId },
+          { deptKey: 'kitchen', staffId: k2.id },
+        ],
+        content: '三步闭环全链路测试（第二轮管理员继续补充）',
+        summary: edited.body.summary,
+        addImageIds: [],
+      });
+      expect(secondEdit.status, JSON.stringify(secondEdit.body)).toBe(200);
+      const submitLateReplay = await api<{ id: number }>(ctx.app, cs, 'POST', '/api/cs-reviews', submitPayload);
+      expect(submitLateReplay.status, JSON.stringify(submitLateReplay.body)).toBe(200);
+      expect(submitLateReplay.body.id).toBe(reviewId);
+      const submitLateConflict = await api(ctx.app, cs, 'POST', '/api/cs-reviews', { ...submitPayload, content: '篡改过的原登记' });
+      expect(code(submitLateConflict)).toBe('IDEMPOTENCY_CONFLICT');
+      const editLateReplay = await api<CsReviewDetail>(ctx.app, cs, 'POST', `/api/cs-reviews/${reviewId}/edit`, editPayload);
+      expect(editLateReplay.status, JSON.stringify(editLateReplay.body)).toBe(200);
+      expect(editLateReplay.body.content).toBe('三步闭环全链路测试（第二轮管理员继续补充）');
+      const editLateConflict = await api(ctx.app, cs, 'POST', `/api/cs-reviews/${reviewId}/edit`, { ...editPayload, content: '篡改过的首次编辑' });
+      expect(code(editLateConflict)).toBe('IDEMPOTENCY_CONFLICT');
+
       // 第 3 步填好「对客回复」保存抄送负责人一步闭环
       const closed = await review(cs, reviewId, {
-        version: edited.body.version,
+        version: secondEdit.body.version,
         status: 'closed',
         note: '已联系客人致歉并赠送果盘，客人表示满意',
         ownerStaffIds: [k2.id],
