@@ -11,6 +11,7 @@ import { api } from '../../lib/api';
 import { qk } from '../../lib/queries';
 import { useCan } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Input, Notice, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
 import { OnOffSwitch } from './formParts';
@@ -54,7 +55,7 @@ export function TabletOpsCard() {
       setDraft(saved.rules);
       setRev(saved.rulesRev);
       await qc.invalidateQueries({ queryKey: qk.session });
-      await qc.invalidateQueries({ queryKey: ['admin', 'emenu'] });
+      await invalidateDomain(qc, 'emenu');
       toast({ tone: 'success', title: '平板点餐的设置已保存', body: saved.rules.enabled ? '平板点餐开着：点餐平板账号登录后直接进点餐页。' : '平板点餐已关闭，点餐页提示没有开启。' });
     });
 

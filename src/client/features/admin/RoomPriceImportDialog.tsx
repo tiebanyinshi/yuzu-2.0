@@ -18,6 +18,7 @@ import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, ConfirmCheck, Field, Input, Notice, Select } from '../../components/ui';
@@ -170,8 +171,7 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
 
   // 没收到结果的那一笔在框里查回了（或按原内容重提成了）：价格表已经变了，按现在的再预览一遍
   const found = () => {
-    void qc.invalidateQueries({ queryKey: ['admin', 'room-price-table'] });
-    void qc.invalidateQueries({ queryKey: ['room-center'] });
+    void invalidateDomain(qc, 'rooms');
     if (file && preview) void run(inputs);
   };
 
@@ -196,7 +196,6 @@ export function RoomPriceImportDialog({ onClose, onSaved }: { onClose: () => voi
         timeoutMs: 60_000,
       });
       onSaved(r.table);
-      await qc.invalidateQueries({ queryKey: ['room-center'] });
       toast({ tone: 'success', title: r.replayed ? '这份之前已经导入过了' : `已按《${file.fileName}》导入` });
       onClose();
     } catch (e) {

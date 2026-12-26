@@ -15,6 +15,7 @@ import { MAX_CLEAN_WINDOWS, MAX_RULE_MINUTES, ROOM_FEE_STEP_OPTIONS, type RoomCe
 import { api, errorMessage } from '../../lib/api';
 import { formatDateTime } from '../../lib/utils';
 import { useCatalog } from '../../lib/queries';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
@@ -126,7 +127,7 @@ function useRulesCard<D>(pick: (r: RoomCenterRules) => D, saved: string) {
       setSeen(next);
       setDraft((cur) => (cur === sent ? pick(next) : cur));
       qc.setQueryData(KEY, next);
-      void qc.invalidateQueries({ queryKey: ['room-center'] });
+      void invalidateDomain(qc, 'rooms', { keep: KEY });
       toast({ tone: 'success', title: saved });
     } catch (e) {
       setError(errorMessage(e));

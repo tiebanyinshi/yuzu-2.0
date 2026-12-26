@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { REVENUE_REFRESH_MS } from './revenue';
-import { useQuery, keepPreviousData } from '@tanstack/react-query';
+import { useQuery, useQueryClient, keepPreviousData, type QueryKey } from '@tanstack/react-query';
 import type { AuditRecord, Catalog, LedgerRow, MemberDetail, MemberSummary, SessionInfo, SettlementSummary, StaffRecord } from '@shared/types';
 import type { StoreRules } from '@shared/types';
 import { MP_CODE, type MpCodeLookup } from '@shared/mp';
 import { api, shouldRetryQuery } from './api';
+import { useLivePoll } from './livePoll';
 
 export const qk = {
   session: ['session'] as const,
@@ -80,12 +81,32 @@ export const useMember = (id: number | null) =>
     enabled: !!id,
   });
 
-export const useCatalog = (all = false) =>
-  useQuery({
+/** 多久看一眼过期没有；过期的才真的取 */
+const STALE_CHECK_MS = 30_000;
+
+/**
+ * 收银目录、票种一分钟内不重取，前台的页面又整天开着不切走：别的电脑改了价，这边原来要等重新打开才跟上（失效只管改价的那一台）。
+ * 每半分钟看一眼，过期了的才取；点回窗口、重新联网也看一眼。后台在改的那几页不用（on 传 false）
+ */
+export function useStaleRefetch(queryKey: QueryKey, on: boolean): void {
+  const qc = useQueryClient();
+  useLivePoll(
+    async () => {
+      if (on) await qc.refetchQueries({ queryKey, type: 'active', stale: true }, { cancelRefetch: false });
+    },
+    [on],
+    on ? { delayMs: STALE_CHECK_MS, intervalMs: STALE_CHECK_MS } : {},
+  );
+}
+
+export function useCatalog(all = false) {
+  useStaleRefetch(qk.catalog(all), !all);
+  return useQuery({
     queryKey: qk.catalog(all),
     queryFn: () => api.get<Catalog>(`/api/catalog${all ? '?all=1' : ''}`),
     staleTime: 60_000,
   });
+}
 
 /** live（8.0.8，A02）：看的是今天时每 15 秒自动刷新，别的电脑收的款也能出来 */
 export const useLedger = (params: { date?: string; type?: string; staffId?: string; q?: string }, live = false) => {

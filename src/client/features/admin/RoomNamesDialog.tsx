@@ -8,7 +8,6 @@
 // 有一间刚被别人改过整批拒绝；docs/CRM_ROOM_FLOW.md 第 31 节）。
 
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import type { RoomCategory } from '@shared/room-center';
 import { MAX_CAPACITY, MAX_DISPLAY_NAME, type Space, type SpaceBulkCapacityResult, type SpaceLedger } from '@shared/spaces';
 import { api, errorMessage } from '../../lib/api';
@@ -128,7 +127,6 @@ function CapacityBar({ rooms, picked, setPicked }: { rooms: Space[]; picked: Set
 }
 
 function RoomNameRow({ space, picked, onPick }: { space: Space; picked: boolean; onPick: () => void }) {
-  const qc = useQueryClient();
   const toast = useToast();
   const invalidate = useInvalidateSpaces();
   /** 正在改的草稿：开始改时看到的名字与版本号；没在改为 null（显示台账里最新的名字） */
@@ -160,8 +158,6 @@ function RoomNameRow({ space, picked, onPick }: { space: Space; picked: boolean;
         version: draft.version,
       });
       await invalidate(ledger);
-      await qc.invalidateQueries({ queryKey: ['admin', 'room-categories'] });
-      await qc.invalidateQueries({ queryKey: ['room-center'] });
       setDraft(null);
       toast({ tone: 'success', title: `房间 ${space.code} 改名为「${next}」` });
     });

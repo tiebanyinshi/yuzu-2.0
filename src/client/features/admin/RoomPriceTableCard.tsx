@@ -15,6 +15,7 @@ import { ROOM_PRICE_TABLE_FILE, type RoomGroupView, type RoomPriceRoomView, type
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Badge, Button, Card, Notice, SectionTitle } from '../../components/ui';
 import { RoomPriceImportDialog } from './RoomPriceImportDialog';
@@ -49,7 +50,11 @@ export function RoomPriceTableCard() {
   const newRoomFeeEnabled = Boolean(rulesQ.data?.newRoomFee?.enabled);
   const [open, setOpen] = useState<Open>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const saved = (t: RoomPriceTableView) => qc.setQueryData(ROOM_PRICE_TABLE_KEY, t);
+  /** 每一种保存（分组、改行、删行、改格、单间、批量、撤回、导入）都走这里：表用回包，房态、房型、台位、改动记录这些跟着刷新 */
+  const saved = (t: RoomPriceTableView) => {
+    qc.setQueryData(ROOM_PRICE_TABLE_KEY, t);
+    void invalidateDomain(qc, 'rooms', { keep: ROOM_PRICE_TABLE_KEY });
+  };
   /** 「改」框里点「删这一行」：关掉改的框，打开删的确认 */
   const editingRow = open?.kind === 'row' ? open.row : null;
   const allRows = useMemo(() => (q.data ? [...q.data.groups.flatMap((g) => g.rows), ...q.data.ungrouped] : []), [q.data]);

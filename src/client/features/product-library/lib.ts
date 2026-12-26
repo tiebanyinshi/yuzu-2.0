@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { categoryPath, type LibraryCategory, type LibraryProduct, type ProductLibrary } from '@shared/product-library';
 import { api, errorMessage, isRejected, UncertainError } from '../../lib/api';
+import { invalidateDomain } from '../../lib/queryDomains';
 
 export const LIBRARY_API = '/api/admin/product-library';
 export const libraryKey = ['admin', 'product-library'] as const;
@@ -10,10 +11,10 @@ export const changesKey = ['admin', 'product-library', 'changes'] as const;
 
 export const useLibrary = () => useQuery({ queryKey: libraryKey, queryFn: () => api.get<ProductLibrary>(LIBRARY_API) });
 
-/** 改了类目、归了类以后：清单与改动记录都重新取 */
+/** 改了类目、归了类以后：清单与改动记录重新取，收银目录、菜品图文上写着的编码也跟着 */
 export function useLibraryRefresh() {
   const qc = useQueryClient();
-  return () => qc.invalidateQueries({ queryKey: libraryKey });
+  return () => invalidateDomain(qc, 'library');
 }
 
 /**

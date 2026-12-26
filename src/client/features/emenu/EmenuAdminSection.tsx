@@ -67,6 +67,7 @@ import { MenuPicker, MenusTab, useEmenuMenus } from './menus';
 import { DishMediaTab } from './dishMedia';
 import { useLivePoll } from '../../lib/livePoll';
 import { onTabSignal } from '../../lib/tabSignal';
+import { invalidateDomain } from '../../lib/queryDomains';
 import './emenu.css';
 import { SubPane, useGoSubTab } from '../../components/SubNav';
 
@@ -103,7 +104,7 @@ export function EmenuAdminSection() {
   ];
   const apply: Apply = (next) => {
     qc.setQueryData(adminKey, next);
-    void qc.invalidateQueries({ queryKey: ['emenu'] });
+    void invalidateDomain(qc, 'emenu', { keep: adminKey });
   };
   return (
     <AdminPage
@@ -363,7 +364,7 @@ function pageProblem(p: EmenuPageAdmin): string | null {
   return null;
 }
 
-/** 「分类与版面」开着时多久再取一次（菜品管理在别的电脑上上下架，这边跟上；同一台电脑的别的标签页改了马上取，tabSignal.ts） */
+/** 「分类与版面」开着时多久再取一次（菜品管理在别的电脑上上下架，这边跟上；同一台电脑的别的标签页改了菜马上取，lib/queryDomains.ts） */
 const POOL_REFRESH_MS = 15_000;
 
 function PagesTab({ data: all, apply, menuId: picked, onMenu, onOpenMenus }: { data: EmenuAdmin; apply: Apply; menuId: number | null; onMenu: (id: number) => void; onOpenMenus: () => void }) {
@@ -390,14 +391,7 @@ function PagesTab({ data: all, apply, menuId: picked, onMenu, onOpenMenus }: { d
     {
       delayMs: POOL_REFRESH_MS,
       intervalMs: POOL_REFRESH_MS,
-      subscribe: (wake) => {
-        const offDishes = onTabSignal('dishes', wake);
-        const offStudio = onTabSignal('studio', wake);
-        return () => {
-          offDishes();
-          offStudio();
-        };
-      },
+      subscribe: (wake) => onTabSignal('studio', wake),
     },
   );
   const [selectedId, setSelectedId] = useState<number | null>(null);

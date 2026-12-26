@@ -26,6 +26,7 @@ import { useCatalog } from '../../lib/queries';
 import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE, SPACE_BUSINESS_TYPES } from '@shared/spaces';
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Input, Notice, PendingBadge, SectionTitle, Select, Skeleton } from '../../components/ui';
@@ -78,11 +79,10 @@ export function UsageRulesCard() {
         pricing: Object.fromEntries(Object.entries(pricing).filter(([t]) => current.includes(t))),
       });
       qc.setQueryData(key, next);
-      void qc.invalidateQueries({ queryKey: pricesKey });
       setDraft(null);
       setPricingDraft(null);
       setPriceText({});
-      await qc.invalidateQueries({ queryKey: ['rooms'] });
+      await invalidateDomain(qc, 'rooms', { keep: key });
       toast({ tone: 'success', title: '开单即占用的业态与计费已保存' });
     });
   return (

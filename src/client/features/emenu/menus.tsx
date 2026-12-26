@@ -25,6 +25,7 @@ import { api, errorMessage } from '../../lib/api';
 import { useSubmit } from '../../lib/useSubmit';
 import { cn } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { DishManageLink } from '../../components/DishManageLink';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog, DialogActions } from '../../components/Overlay';
@@ -45,7 +46,7 @@ const useMenuWork = (id: number | null) => useQuery({ queryKey: workKey(id ?? 0)
 /** 写完以后：菜单、分类与版面、这份菜单的待上平板都再取一次 */
 function useRefreshMenus() {
   const qc = useQueryClient();
-  return () => Promise.all([qc.invalidateQueries({ queryKey: menusKey }), qc.invalidateQueries({ queryKey: ['admin', 'emenu'] }), qc.invalidateQueries({ queryKey: ['emenu'] })]);
+  return () => invalidateDomain(qc, 'emenu');
 }
 
 /** 「分类与版面」顶上选哪一份菜单：默认平板现在用的那一份 */

@@ -54,7 +54,7 @@
 ## 4. 上架、下架以后不用刷新（DP6）
 
 - 「分类与版面」开着的时候每 15 秒在后台再取一次（`useLivePoll`，标签页藏起来时停，回来马上取一次）；取回来只换菜池，页面上没保存的排版不动。
-- 同一台电脑上别的标签页在「餐饮 → 菜品管理」里上架、下架、改了菜（`useRefreshDishes`），用浏览器的标签页广播（`src/client/lib/tabSignal.ts`，频道 `yuzu.tab-signal`）叫这边马上取一次；同一个标签页里切回来本来就会重新取。浏览器不支持广播的照 15 秒走。
+- 同一台电脑上别的标签页在「餐饮 → 菜品管理」里上架、下架、改了菜（`useRefreshDishes`），用浏览器的标签页广播（`src/client/lib/tabSignal.ts`，频道 `yuzu.tab-signal`；2026-12-26 起由 `src/client/lib/queryDomains.ts` 统一发，见[开发约定](CONVENTIONS.md)第 5 节）叫这边马上取一次；同一个标签页里切回来本来就会重新取。浏览器不支持广播的照 15 秒走。
 - Design 工作台（平板电子菜单）开着时收到同样的广播也重新读菜单，画布上的菜跟着上下架。
 - 只读多了一次「后台数据」的请求（没有新的轮询接口）；治理基线里的轮询数不变（`useLivePoll` 不算 `refetchInterval`）。
 

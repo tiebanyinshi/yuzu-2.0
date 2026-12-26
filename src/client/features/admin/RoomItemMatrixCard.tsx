@@ -19,6 +19,7 @@ import { api, errorMessage } from '../../lib/api';
 import { qk, useCatalog } from '../../lib/queries';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
@@ -179,10 +180,7 @@ export function RoomItemMatrixCard() {
       const body = { types: changed.flatMap((t) => t.ids.map((categoryId) => ({ categoryId, categories: col(t).limited ? col(t).allowed : null, preferred: col(t).preferred }))) };
       const next = await api.put<RoomCategoriesAdmin>('/api/admin/room-item-matrix', body);
       qc.setQueryData(KEY, next);
-      void qc.invalidateQueries({ queryKey: ['room-center'] });
-      void qc.invalidateQueries({ queryKey: ['catalog'] });
-      void qc.invalidateQueries({ queryKey: ['admin', 'price-catalog'] });
-      void qc.invalidateQueries({ queryKey: ['price-catalog'] });
+      void invalidateDomain(qc, 'prices', { keep: KEY });
       setEdits((e) => Object.fromEntries(Object.entries(e).filter(([k, c]) => sent.get(k) !== c)));
       setHint(null);
       toast({ tone: 'success', title: `项目与房间已保存（${sent.size} 列）` });
@@ -348,10 +346,7 @@ function ItemRoomsDialog({ item, onClose }: { item: ServiceItem; onClose: () => 
     run(async () => {
       const next = await api.put<Catalog>(`/api/items/${item.id}/rooms`, rooms);
       qc.setQueryData(qk.catalog(true), next);
-      void qc.invalidateQueries({ queryKey: ['catalog'] });
-      void qc.invalidateQueries({ queryKey: ['room-center'] });
-      void qc.invalidateQueries({ queryKey: ['admin', 'price-catalog'] });
-      void qc.invalidateQueries({ queryKey: ['price-catalog'] });
+      void invalidateDomain(qc, 'prices', { keep: qk.catalog(true) });
       toast({ tone: 'success', title: none ? `「${item.name}」改回跟分类` : `「${item.name}」能在哪些房间做已保存` });
       onClose();
     });

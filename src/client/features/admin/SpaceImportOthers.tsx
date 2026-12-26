@@ -4,7 +4,6 @@
 // 《桌台列表》店主 2026-12-13（第三次，TZ16）起不在空间台账导，挪到「餐饮 → 桌台」的批量导入（TableImportDialog.tsx）。
 
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { CircleCheck } from 'lucide-react';
 import type { DeviceImportResult, DevicePreview } from '@shared/space-import';
 import type { TableFeePreview } from '@shared/table-price-sheet';
@@ -78,7 +77,6 @@ function FeeList({ fees }: { fees: TableFeePreview[] }) {
 export function DeviceListPreview({ file, preview, fees, onDone }: { file: LoadedTable; preview: DevicePreview; fees: TableFeePreview[]; onDone: () => void }) {
   const session = useSession();
   const toast = useToast();
-  const qc = useQueryClient();
   const invalidateSpaces = useInvalidateSpaces();
   const pending = useErpPending(['space_import']);
   const [picks, setPicks] = useState<ZonePicks>({});
@@ -113,12 +111,7 @@ export function DeviceListPreview({ file, preview, fees, onDone }: { file: Loade
         summary: `${label} · ${file.fileName} · ${s.total} 台${feeChanges ? `、改收费 ${feeChanges} 种` : ''}`,
         staffName: session.staff.displayName,
       });
-      await Promise.all([
-        invalidateSpaces(),
-        qc.invalidateQueries({ queryKey: ['admin', 'usage-rules'] }),
-        qc.invalidateQueries({ queryKey: ['room-center'] }),
-        qc.invalidateQueries({ queryKey: ['usages'] }),
-      ]);
+      await invalidateSpaces();
       const blocked = r.pricing?.blocked ?? [];
       toast({
         tone: blocked.length ? 'info' : 'success',

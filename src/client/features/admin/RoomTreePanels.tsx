@@ -19,6 +19,7 @@ import { api, errorMessage, isRejected } from '../../lib/api';
 import { composing } from '../../lib/keymap';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, InfoItem, Input, Notice, Select } from '../../components/ui';
@@ -49,7 +50,7 @@ export type TreeDialog =
   | { kind: 'recode'; space: TreeSpace };
 
 /** 写完以后：房型接口的结果（树跟着变）；spaces 是空间的版本号也变了（台账要重取），tables 是台位的业态变了 */
-export type TreeSaved = (d: RoomCategoriesAdmin, also?: 'spaces' | 'tables') => void;
+export type TreeSaved = (d: RoomCategoriesAdmin) => void;
 
 export interface PanelProps {
   d: RoomCategoriesAdmin;
@@ -226,7 +227,7 @@ function InactivePanel({ node, onSelect, onSaved }: PanelProps & { node: NodeOf<
       <DeletePicker
         items={items}
         onDelete={async (categories) => onSaved(await api.post<RoomCategoriesAdmin>('/api/admin/room-categories/delete', { categories }))}
-        onUncertain={() => void qc.invalidateQueries({ queryKey: ['admin', 'room-categories'] })}
+        onUncertain={() => void invalidateDomain(qc, 'rooms')}
       >
         <ChildList title="房型" nodes={node.children} onSelect={onSelect} empty="没有" />
       </DeletePicker>
@@ -573,7 +574,7 @@ function TablesPanel({ d, node, onSelect, onSaved }: PanelProps & { node: NodeOf
               variant="secondary"
               loading={busy === 'tables'}
               disabled={!changed}
-              onClick={() => void run('tables', async () => onSaved(await api.put<RoomCategoriesAdmin>('/api/admin/room-categories/table-types', { types: picked }), 'tables'), '台位的业态已保存')}
+              onClick={() => void run('tables', async () => onSaved(await api.put<RoomCategoriesAdmin>('/api/admin/room-categories/table-types', { types: picked })), '台位的业态已保存')}
               data-testid="room-tree-tables-save"
             >
               保存
@@ -601,7 +602,7 @@ function TableTypePanel({ d, node, open, onSelect, onSaved }: PanelProps & { nod
   const remove = async () => {
     const ok = await run(
       'remove',
-      async () => onSaved(await api.put<RoomCategoriesAdmin>('/api/admin/room-categories/table-types', { types: d.tableTypes.filter((t) => t !== node.type) }), 'tables'),
+      async () => onSaved(await api.put<RoomCategoriesAdmin>('/api/admin/room-categories/table-types', { types: d.tableTypes.filter((t) => t !== node.type) })),
       `「${node.type}」不再算台位`,
     );
     if (ok) onSelect('tables');
@@ -681,7 +682,7 @@ function SpacePanel({ d, node, ledger, open, onSaved, onLedger }: PanelProps & {
   const assign = () =>
     run(
       'assign',
-      async () => onSaved(await api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/spaces/${s.spaceId}/category`, { categoryId: cat ? Number(cat) : null, version: sp!.version }), 'spaces'),
+      async () => onSaved(await api.put<RoomCategoriesAdmin>(`/api/admin/room-categories/spaces/${s.spaceId}/category`, { categoryId: cat ? Number(cat) : null, version: sp!.version })),
       cat ? `${s.code} 归到了房型「${d.categories.find((c) => String(c.id) === cat)?.name ?? ''}」` : `${s.code} 改回按业态归`,
     );
   const stop = async () => {
@@ -784,7 +785,7 @@ function AutoArrangeSwitch({ spaceId, code }: { spaceId: number; code: string })
     run(async () => {
       const saved = await api.put<RoomCenterRules>(`/api/admin/room-center-rules/auto-excluded/${spaceId}`, { excluded: next });
       qc.setQueryData(RULES_KEY, saved);
-      void qc.invalidateQueries({ queryKey: ['room-center'] });
+      void invalidateDomain(qc, 'rooms', { keep: RULES_KEY });
       toast({ tone: 'success', title: next ? `${code} 不再参加自动排房` : `${code} 参加自动排房` });
     });
   return (

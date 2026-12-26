@@ -3,6 +3,7 @@
 // 发过券以后送什么、有效期不能改（与券一样）；名称、板块、内容、规则、停用随时能改。
 
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { BookOpen, PenLine, Plus } from 'lucide-react';
 import { GIFT_KIND_LABELS, type GiftKind, type GiftType } from '@shared/gifts';
 import { formatYuan, parseYuan } from '@shared/money';
@@ -10,24 +11,25 @@ import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Options, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
-import { useGiftMeta, useGiftRules, useGiftTypes, useInvalidateGifts, type GiftMeta } from './queries';
+import { useGiftMeta, useGiftRules, useGiftTypes, type GiftMeta } from './queries';
 
 export function GiftTypesTab() {
   const can = useCan();
   const types = useGiftTypes();
-  const invalidate = useInvalidateGifts();
+  const qc = useQueryClient();
   const manage = can('gift.manage');
   const [editing, setEditing] = useState<GiftType | 'new' | null>(null);
   const list = types.data ?? [];
   return (
     <div className="space-y-3" data-testid="gift-types">
-      {manage && <ErpPendingPanel types={['gift_type']} onFound={() => void invalidate()} />}
+      {manage && <ErpPendingPanel types={['gift_type']} onFound={() => void invalidateDomain(qc, 'packages')} />}
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-[13px] text-ink-3">送什么、有效期，以及板块、权益内容、规则说明。全公司一套；发放、前台结账、台账都按这里的。</p>
         {manage && (
@@ -86,7 +88,7 @@ export function GiftTypesTab() {
           ))}
         </div>
       )}
-      {editing && <GiftTypeDialog type={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDone={() => invalidate()} />}
+      {editing && <GiftTypeDialog type={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onDone={() => invalidateDomain(qc, 'packages')} />}
     </div>
   );
 }

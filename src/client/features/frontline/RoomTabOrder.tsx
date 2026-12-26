@@ -5,21 +5,22 @@
  * 房态页整页接管了 Tab、方向键与回车，所以排在弹窗里（弹窗开着时那几个键不归房态页）。设计见 docs/CRM_ROOM_FLOW.md 第 38 节。
  */
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeftRight, ArrowUp, GripVertical } from 'lucide-react';
 import { DEPARTMENT_NAMES, type RoomDepartment } from '@shared/room-center-rules';
 import { api, errorMessage } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { Dialog } from '../../components/Overlay';
 import { Button, IconButton, Notice } from '../../components/ui';
-import { useRefreshRoomCenter } from './roomQueries';
 import { moveItem, tabOrderIds } from './roomDeskMerge';
 
 type Tab = { key: string; name: string; n: number; members: readonly { id: number | null; name: string }[] };
 
 export function RoomTabOrder({ groups, cats, dept }: { groups: readonly Tab[]; cats: readonly { key: string; id: number | null }[]; dept: RoomDepartment }) {
   const can = useCan();
-  const refresh = useRefreshRoomCenter();
+  const qc = useQueryClient();
   const [draft, setDraft] = useState<Tab[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +45,7 @@ export function RoomTabOrder({ groups, cats, dept }: { groups: readonly Tab[]; c
     setError(null);
     try {
       await api.put('/api/admin/room-categories/order', { ids });
-      refresh();
+      void invalidateDomain(qc, 'rooms');
       setDraft(null);
     } catch (e) {
       // 先后是整份给的：没收到结果、被拒都可以照这一份再保存一次

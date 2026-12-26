@@ -61,6 +61,11 @@
   - 会话里有 `miniProgram`（小程序开没开），主线的页面要按它显示隐藏时读这一项，不改小程序线的文件。
 - 商品库（店主 2026-12-11，`docs/PRODUCT_LIBRARY.md`）是所有能卖的东西共同的登记处：每样一个 SKU 编码、一个类目，各处新建、导入的商品由它自动建档。新的导入只要写进已有的档案（消费项目、票种、价目表、充值套餐、次卡、券、管家套餐）就不用另外对接；
   - **新加一种能卖的档案（新表）时三处都要加**：`src/server/modules/product-library/sources.ts` 读它、`src/shared/product-library.ts` 的 `PRODUCT_SOURCE_KINDS` 加一种来源、`classifyProduct` 写它归到哪一格。模块里不另发编码、不另建一套分类；要新的一级类目在 `PRODUCT_ROOTS` 加（前缀不与已有的、系统单号的撞，`tests/product-library-rules.test.ts` 核对）。
+- 页面缓存按领域失效（店主 2026-12-26）：改了价格、名称、上下架、房型、票种，写完调 `invalidateDomain(qc, 'prices')`，不在各页自己列键。哪一类数据连着哪些缓存只写在 `src/client/lib/queryDomains.ts` 的 `QUERY_DOMAINS` 一张表里；
+  - 领域有 `prices`（价目表、消费项目、本店价）、`tickets`（票种）、`dishes`（菜品）、`soldout`（沽清）、`emenu`（电子菜单版面）、`meals`（餐段餐价）、`rooms`（房间价格表、房型、台位、空间台账）、`packages`（充值套餐、券、签赠、套餐）、`library`（商品归类）。一次改了几类就给数组；
+  - 刚用保存的回包 `setQueryData` 写好的那个键放进 `keep`，不再取一遍，它下面的（改动记录这些）照常刷新；
+  - 同一个浏览器的别的标签页自动跟着刷。别的电脑：收银目录与票种每半分钟看一眼、过期了才取（`useStaleRefetch`），其余靠各页自己的定时取数；
+  - **新加一处读这些数据的查询**，把它的键补进对应的领域，`tests/query-domains.test.ts` 里加一行。
 - 门店主导航（8.1.15，《浴族系统需求汇总》系统整体）按业务域分七组——前台、餐饮、房态、技师、会员、财务、设置，在 `src/client/components/storeNav.ts` 的 `STORE_NAV` 登记：新页面加在对应组 `items` 的末尾，不另开组（`tests/store-nav.test.ts` 核对七组的顺序与每页在哪一组）；展开的侧栏、收起时的一列图标与弹出的二级入口在 `StoreRail.tsx`。
   - 浏览器用例点主导航用 `e2e/nav.ts` 的 `clickNav` / `navLink`（入口所在的组折着、或收起时在弹出层里，先打开那一组），查有没有某个入口用 `navItem`（折着也算）；不直接写 `getByRole('navigation', { name: '主导航' }).getByRole('link', …)`。
 - ERP（库存、采购、应付货款、审批待办、营业数据……）是单独的工作区（v0.7.3）：模块在 `src/shared/erp.ts` 的注册表里登记（页面、接口前缀、权限、默认开关、依赖），导航、页面拦截与接口拦截都按它来；

@@ -7,6 +7,7 @@ import { PLAY_PASS_RULE_TEXTS, PLAY_PASS_SOURCE_LABELS, type PlayPassRules, type
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { DataTable } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
@@ -42,7 +43,7 @@ export function PlayPassCard() {
     run(async () => {
       const next = await api.put<PlayPassView>('/api/admin/play-pass', draft);
       qc.setQueryData(KEY, next);
-      void qc.invalidateQueries({ queryKey: ['admin', 'play-pass', 'stats'] });
+      void invalidateDomain(qc, 'rooms', { keep: KEY });
       toast({ tone: 'success', title: '已保存畅玩券规则', body: '之后结账、结束娱乐、录新生乐园门票都按新规则' });
     });
   const itemOptions = <>{optionList(v.items, (i) => [i.id, `${i.category} · ${i.name}（${formatYuan(i.price)}）`])}</>;

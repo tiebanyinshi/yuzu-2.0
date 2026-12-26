@@ -24,6 +24,7 @@ import { AddButton, DialogActions } from './formParts';
 import { useSaving } from './useSaving';
 import { timeInputMinute } from './listOps';
 import { minuteText } from '../../lib/rooms';
+import { invalidateDomain } from '../../lib/queryDomains';
 
 /** 含餐自助（店主 2026-12-10，docs/PENDING_DECISIONS.md ZS4、WQ13）：「含几餐」留着，只看是不是 0；没勾的餐段照价收 */
 const MEALS_HINT = '0 = 不含餐，吃了都照价收。不是 0 = 含下面勾的那几段：早餐、午餐、夜宵吃几顿都含，晚餐每张票含一顿；没勾的照价收';
@@ -216,7 +217,7 @@ function TicketTypeDialog({ editing, onClose }: { editing: TicketType | 'new'; o
       };
       if (t) await api.put(`/api/frontdesk/ticket-types/${t.id}`, body);
       else await api.post('/api/frontdesk/ticket-types', body);
-      void qc.invalidateQueries({ queryKey: ['frontdesk', 'ticket-types'] });
+      void invalidateDomain(qc, 'tickets');
       toast({ tone: 'success', title: `已保存票种「${body.name}」`, body: '改价只影响之后选定这一票种的客人' });
       onClose();
     });
@@ -412,9 +413,7 @@ function RulesPresetDialog({ types, onClose }: { types: TicketType[]; onClose: (
       setError(`第 ${ok.length + 1} 项没改成：${errorMessage(e)}。${ok.length ? `前 ${ok.length} 项已经改好；` : ''}处理后再按一次「按 2026-12-05 新规则设置」，只改剩下的`);
     } finally {
       setBusy(false);
-      void qc.invalidateQueries({ queryKey: ['frontdesk', 'ticket-types'] });
-      void qc.invalidateQueries({ queryKey: ['frontdesk', 'rules'] });
-      void qc.invalidateQueries({ queryKey: ['admin', 'dining'] });
+      void invalidateDomain(qc, ['tickets', 'meals']);
     }
   };
   const count = plan?.steps.length ?? 0;

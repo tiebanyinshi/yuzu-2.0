@@ -43,7 +43,7 @@ export function useRoomCenter() {
 export const useRoomHistory = (spaceId: number | null) =>
   useQuery({ queryKey: historyKey(spaceId), queryFn: () => api.get<RoomHistory>(`/api/room-center/rooms/${spaceId}/history`), enabled: spaceId !== null });
 
-/** 房态中心动过以后别的页面也要跟着变的几份数据：钟房看板、客房看板与平面图、派对房看板 */
+/** 房态中心动过以后别的页面也要跟着变的几份数据：钟房看板、客房看板与平面图（都在 ['rooms'] 下）、派对房看板 */
 export function useRefreshRoomCenter() {
   const qc = useQueryClient();
   return (board?: RoomCenterBoard | null) => {
@@ -53,7 +53,6 @@ export function useRefreshRoomCenter() {
     void qc.invalidateQueries({ queryKey: clockroomKey });
     void qc.invalidateQueries({ queryKey: roomsKey });
     void qc.invalidateQueries({ queryKey: ['usages'] });
-    void qc.invalidateQueries({ queryKey: ['floormap'] });
   };
 }
 

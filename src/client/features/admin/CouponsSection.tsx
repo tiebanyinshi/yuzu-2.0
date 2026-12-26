@@ -39,6 +39,7 @@ import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useCan, useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
@@ -571,7 +572,6 @@ function TemplateDialog({
   const session = useSession();
   const qc = useQueryClient();
   const toast = useToast();
-  const invalidate = useInvalidateCoupons();
   const [opened, setOpened] = useState<TemplateTarget>(null);
   /** 编辑时载入的那一版（提交时带它的版本号） */
   const [base, setBase] = useState<CouponTemplate | null>(null);
@@ -615,7 +615,7 @@ function TemplateDialog({
               staffName: session.staff.displayName,
             });
       qc.setQueryData<CouponTemplate[]>(couponKeys.templates, (list) => list && (editing ? list.map((x) => (x.id === saved.id ? saved : x)) : [saved, ...list.filter((x) => x.id !== saved.id)]));
-      void invalidate();
+      void invalidateDomain(qc, 'packages', { keep: couponKeys.templates });
       toast({ tone: 'success', title: editing ? `已保存「${saved.name}」` : `已新建券模板「${saved.name}」`, body: saved.summary });
       onClose();
     } catch (e) {

@@ -21,6 +21,7 @@ import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { loadTableFile, type LoadedTable } from '../../lib/import-file';
 import { useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
+import { invalidateDomain } from '../../lib/queryDomains';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
 import { Button, Card, ConfirmCheck, Field, Notice, SectionTitle, Segmented } from '../../components/ui';
@@ -111,9 +112,7 @@ export function SpaceLedgerImportCard() {
         staffName: session.staff.displayName,
         timeoutMs: 60_000,
       });
-      await qc.invalidateQueries({ queryKey: ['admin', 'room-price-table'] });
-      await qc.invalidateQueries({ queryKey: ['room-center'] });
-      await qc.invalidateQueries({ queryKey: ['admin', 'spaces'] });
+      await invalidateDomain(qc, 'rooms');
       toast({ tone: 'success', title: r.replayed ? '这份之前已经导入过了' : `已导入《${file.fileName}》`, body: r.summary });
       setFile(null);
       setPreview(null);
@@ -158,9 +157,7 @@ export function SpaceLedgerImportCard() {
           <ErpPendingPanel
             types={['space_import']}
             onFound={() => {
-              void qc.invalidateQueries({ queryKey: ['admin', 'room-price-table'] });
-              void qc.invalidateQueries({ queryKey: ['room-center'] });
-              void qc.invalidateQueries({ queryKey: ['admin', 'spaces'] });
+              void invalidateDomain(qc, 'rooms');
               if (file) void runPreview(file, mode, scope);
             }}
           />
