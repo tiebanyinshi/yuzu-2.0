@@ -879,6 +879,14 @@ export interface MaterialImportIssue {
   name?: string;
 }
 
+/** 表里公式坏了的一列（#REF!、#N/A……）：rows 是坏了几行，blocks 是这几行不导（false = 当没填、照导） */
+export interface MaterialImportFormulaError {
+  column: string;
+  error: string;
+  rows: number;
+  blocks: boolean;
+}
+
 /** 全部覆盖时按表更新的一样：from 有值 = 原物品编号改成新编号 */
 export interface MaterialImportUpdate {
   row: number;
@@ -988,6 +996,8 @@ export interface MaterialImportPreview {
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
   warnings: MaterialImportIssue[];
+  /** 公式坏了的列，页面上统一写怎么改（逐行的在 failed、warnings 里） */
+  formulaErrors: MaterialImportFormulaError[];
   /** 追加时原物品编号已有的行（不管勾没勾覆盖都列出来，页面上问要不要覆盖） */
   oldMatches: MaterialImportOldMatch[];
   /** 这次预览是不是按「覆盖原编号的物料」算的 */

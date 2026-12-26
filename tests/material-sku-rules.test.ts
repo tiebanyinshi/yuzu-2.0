@@ -249,6 +249,38 @@ describe('按《SKU 录入》表导入', () => {
     expect(await get('09070204')).toMatchObject({ refPriceCents: 935 });
     expect(await get('09070205')).toMatchObject({ decimals: 3, purchaseFactorMilli: 2500, issueUnit: '克', issueFactorMilli: 1 });
   });
+  it('公式坏了（#REF!、#N/A）：写明是哪一列、不重复报别的；名称坏了的不建成「#REF!」；品牌这类当没填照导', async () => {
+    const rows = [
+      line('示例坏价格', 801, { 参考采购价: '#REF!', 规格型号: null }), // 第 4 行：别的问题照旧一起说
+      line('#REF!', 802), // 5
+      line('#REF!', 803), // 6：和上一行都是「#REF!」，不算同一样
+      line('示例坏换算', 804, { 采购换算: '#DIV/0!', 建档小类: ' #n/a ' }), // 7
+      line('示例坏品牌', 805, { 品牌: '#N/A', 默认供应商: '#N/A', 常用部门: '#REF!', 参考采购价: 5 }), // 8
+      line('示例没坏', 806, { 备注: '尺寸写在 #REF! 旁边' }), // 9：整格才算
+    ];
+    const f = book(rows);
+    const p = await preview(f);
+    expect(p.ready.map((r) => r.row)).toEqual([8, 9]);
+    expect(p.failed.map((x) => x.row)).toEqual([4, 5, 6, 7]);
+    expect(said(p.failed, 4)).toBe('参考采购价的公式坏了，表里是 #REF!；没填规格型号（不限规格的写「通用」）');
+    for (const row of [5, 6]) expect(p.failed.find((x) => x.row === row)).toMatchObject({ name: '', message: '商品名称的公式坏了，表里是 #REF!' });
+    expect(said(p.failed, 7).split('；').sort()).toEqual(['建档小类的公式坏了，表里是 #N/A', '采购换算的公式坏了，表里是 #DIV/0!']);
+    for (const w of ['品牌', '默认供应商', '常用部门']) expect(p.warnings.map((x) => x.message).join()).toContain(`${w}的公式坏了`);
+    expect(p.formulaErrors).toEqual(
+      expect.arrayContaining([
+        { column: '参考采购价', error: '#REF!', rows: 1, blocks: true },
+        { column: '商品名称', error: '#REF!', rows: 2, blocks: true },
+        { column: '品牌', error: '#N/A', rows: 1, blocks: false },
+      ]),
+    );
+    expect((await apply(f)).status).toBe(201);
+    expect(await get('09070805')).toMatchObject({ brand: '', note: '', defaultSupplierId: null, refPriceCents: 500 });
+    expect(await get('09070806')).toMatchObject({ note: '尺寸写在 #REF! 旁边' });
+    expect(await ctx.sql`SELECT 1 FROM materials WHERE name LIKE '#%'`).toHaveLength(0);
+    // 已经建好的那几行再导是跳过，坏了的格子不再提
+    const again = await preview(book([line('示例坏品牌', 805, { 参考采购价: '#REF!' })]));
+    expect(again).toMatchObject({ failed: [], formulaErrors: [], skipped: [{ row: 4 }] });
+  });
   it('同一份再导全部跳过；编码给了别的东西的要提醒并给出能用的号', async () => {
     const f = book([line('先来的', 301), line('先来的二', 302)]);
     expect((await apply(f)).status).toBe(201);

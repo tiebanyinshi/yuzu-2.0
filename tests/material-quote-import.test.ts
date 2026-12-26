@@ -96,6 +96,19 @@ test('SKU 物料信息导入：一张表建物品与报价', async ({ step }) =>
     expect(ap.body.import).toMatchObject({ createdCount: 1, quoteCount: 1, quoteSubmitted: false });
     expect(await skuOf(`${n}1-${other.code}`)).toMatchObject({ status: 'draft' });
   });
+  await step('报价那几列的公式坏了：新物品那一行不建；已有的物品不改、报价不建，都写明是公式坏了', async () => {
+    const n = `F${Date.now() % 1_000_000_000}`;
+    const rows = [`${n}1,报价坏了,个,,,${sup.code},#REF!,,,${valid}`, `${mat.code},,,,,${sup.code},#REF!,,,#N/A`];
+    const pv = await api(ctx.app, buyer, 'POST', '/api/inventory/material-imports/preview', csv(rows, 'f.csv'));
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect([pv.body.ready, pv.body.quotes, pv.body.skipped]).toEqual([[], [], []]);
+    const said = pv.body.failed.map((f: { message: string }) => f.message);
+    expect(said[0]).toBe('未税单价（元）的公式坏了，表里是 #REF!');
+    expect(said[1]).toMatch(/资料不改；未税单价（元）的公式坏了，表里是 #REF!；价格有效期至的公式坏了，表里是 #N\/A$/);
+    // 没有单价那一列的不算带报价：供应商那几列坏了也不管
+    const plain = await api(ctx.app, buyer, 'POST', '/api/inventory/material-imports/preview', { ...csv([]), csv: `编码,名称,库存单位,供应商名称\n${n}2,不带报价,个,#N/A` });
+    expect(plain.body).toMatchObject({ failed: [], formulaErrors: [], ready: [{ code: `${n}2` }] });
+  });
   await step('ERP 没开采购商城：带报价的表整份拒绝，删掉报价几列照常导物品', async () => {
     const [before] = await ctx.sql<{ value: Record<string, boolean> }[]>`SELECT value FROM settings WHERE key = 'erp_modules'`;
     await ctx.sql`UPDATE settings SET value = ${ctx.sql.json({ ...before!.value, shop: false })} WHERE key = 'erp_modules'`;
