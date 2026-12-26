@@ -79,8 +79,8 @@ afterAll(async () => ctx?.close());
 describe('和「库存 → 成本」对得上', () => {
   let shoe = 0;
   it('耗用、报损、台面日耗、盘点、作废都算对：领到部门不算；作废按作废那天冲回', async () => {
-    shoe = await material('DC-1', '0202', 250);
-    const brush = await material('DC-2', '0202', 100, { counterUse: true });
+    shoe = await material('DC-1', '0406', 250);
+    const brush = await material('DC-2', '0406', 100, { counterUse: true });
     await doc({ docType: 'opening', lines: [shoe, brush].map((materialId) => ({ materialId, qtyMilli: q(100) })) });
     const issue = (materialId: number, n: number, docDate = today) => doc({ docType: 'issue', docDate, departmentId: bathId, handler: '浴区', lines: [{ materialId, qtyMilli: q(n) }] });
     await issue(shoe, 40);
@@ -122,8 +122,8 @@ describe('和「库存 → 成本」对得上', () => {
   });
 
   it('卖出的商品、总仓自动扣的料单列，不进合计；总仓自己的报损算在总仓那一行', async () => {
-    const wine = await material('DC-3', '0302', 5_000);
-    const rice = await material('DC-4', '0104', 300);
+    const wine = await material('DC-3', '0210', 5_000);
+    const rice = await material('DC-4', '0106', 300);
     await doc({ docType: 'opening', lines: [wine, rice].map((materialId) => ({ materialId, qtyMilli: q(50) })) });
     const before = (await summary()).company!;
     const batch = async (kind: string, materialId: number, n: number) => {
@@ -150,7 +150,7 @@ describe('和「库存 → 成本」对得上', () => {
   it('点进去：大类、每样东西、每张单加起来都等于上一层', async () => {
     const d = (await get<DeptCostDetail>(ctx.owner, `/${bathId}`)).body;
     expect(d.materials.reduce((n, m) => n + m.totalCents, 0) + d.virtuals.reduce((n, v) => n + v.cents, 0)).toBe(d.row.totalCents);
-    expect(d.materials.find((m) => m.code === 'DC-1')!.major).toBe('日常消耗品');
+    expect(d.materials.find((m) => m.code === 'DC-1')!.major).toBe('客用消耗品');
     expect(d.materials.find((m) => m.code === 'DC-5')!.major).toBe('没归类');
     const m = d.materials.find((x) => x.code === 'DC-1')!;
     const docs = (await get<DeptCostDoc[]>(ctx.owner, `/${bathId}/materials/${m.materialId}`)).body;

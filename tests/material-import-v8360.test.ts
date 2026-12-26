@@ -105,7 +105,7 @@ test('导入', async ({ step }) => {
     const pv = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', upload('物料导入模板.xlsx', t.rawPayload.toString('base64'), 'append'));
     expect(pv.status, JSON.stringify(pv.body)).toBe(200);
     expect(pv.body.format).toBe('scm');
-    expect(pv.body.ready.map((r: { code: string }) => r.code)).toEqual(['0101000002', '0411000866']);
+    expect(pv.body.ready.map((r: { code: string }) => r.code)).toEqual(['01010001', '09070001']);
     expect(pv.body.failed).toEqual([]);
   });
   await step('物资编码总表（第一列空、两张表）追加：只读第一张，分类、备注照拼，单位空的按「个」建并提醒，已有编码跳过', async () => {

@@ -1,23 +1,24 @@
 // 「信息管理 → 分类与编码」（店主 2026-12-25，docs/DEPT_ASSETS.md 第 3.1 节）：小类的增改停用、导入分类表、把还没归类的 SKU 整批归到小类。
-// 归类只记「属于哪个小类」并把文字分类写成「大类/小类」，编码不变；库存、流水、单据都按物料编号走，一条不动。
-// 谁、什么时候、把哪一组归到哪个小类记在审计里（material_category_saved），连原来的文字分类与物料编号一起，要改回来查得到。
+// 归类记下「属于哪个小类」、把文字分类写成「大类/小类」，还不是八位新编码的一起换成新编码（店主 2026-12-26）；库存、流水、单据都按物料编号走，一条不动。
+// 谁、什么时候、把哪几样归到哪个小类记在审计里（material_category_saved），连原来的文字分类、物料编号与换掉的编码一起，要改回来查得到。
 // 加锁见 category-write.ts 开头与 docs/LOCKING.md「物品分类与编码」。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  ASSIGN_MAX_ITEMS,
   CATEGORY_CODE_RE,
   CATEGORY_IMPORT_TEMPLATE_FILE,
+  isIssuedCode,
   MANAGE_MODES,
   majorCodeOf,
   type CategoryImportPreview,
   type MaterialCategoryList,
   type MaterialCategoryOpResult,
   type MaterialCategoryRow,
-  type UnclassifiedGroup,
   type UnclassifiedItem,
 } from '@shared/material-categories';
-import type { Db, Tx } from '../../db';
+import { isUniqueViolation, type Db, type Tx } from '../../db';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
@@ -27,8 +28,9 @@ import { hashRequest } from '../../lib/idempotency';
 import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { listMaterialCategories } from './categories';
+import { guessCategoryCode } from './category-guess';
 import { categoryWorkbook, planCategoryImport } from './category-import';
-import { categoryTextProblem, inactiveCategory, keepKey, lockCategories, replayOf, syncCategoryText } from './category-write';
+import { categoryCodes, categoryTextProblem, inactiveCategory, keepKey, lockCategories, nextMaterialCodes, replayOf, syncCategoryText } from './category-write';
 
 const Key = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const name = (label: string) =>
@@ -64,19 +66,18 @@ const Id = z.number().int().positive();
 const AssignInput = z
   .object({
     clientKey: Key,
-    /** 整组归：原来的文字分类 → 小类；exceptIds 是这一组里先不归的 */
     groups: z
-      .array(z.object({ text: z.string().max(16), categoryId: Id, exceptIds: z.array(Id).max(5000).default([]) }))
-      .max(500, '一次最多归 500 组')
-      .default([]),
-    /** 勾了几样一起归（已经归过的也能换）：编码照旧不变 */
-    picked: z
-      .object({ materialIds: z.array(Id).min(1).max(5000, '一次最多 5000 样'), categoryId: Id })
-      .nullable()
-      .default(null),
+      .array(z.object({ categoryId: Id, materialIds: z.array(Id).min(1) }))
+      .min(1, '请选要归类的 SKU 和小类')
+      .max(500, '一次最多归 500 组'),
+    /** 已经归过的也换（SKU 列表里勾了几样改小类）；不带的只归还没归类的 */
+    reassign: z.boolean().default(false),
   })
-  .refine((v) => v.groups.length > 0 !== !!v.picked, { message: '请选要归类的 SKU 和小类', path: ['groups'] })
-  .refine((v) => new Set(v.groups.map((g) => g.text)).size === v.groups.length, { message: '同一组选了两次，请刷新后重选', path: ['groups'] });
+  .refine((v) => v.groups.reduce((n, g) => n + g.materialIds.length, 0) <= ASSIGN_MAX_ITEMS, { message: `一次最多归 ${ASSIGN_MAX_ITEMS} 样，请分几次`, path: ['groups'] })
+  .refine((v) => new Set(v.groups.flatMap((g) => g.materialIds)).size === v.groups.reduce((n, g) => n + g.materialIds.length, 0), {
+    message: '同一样 SKU 选了两次，请刷新后重选',
+    path: ['groups'],
+  });
 
 /** 分类表的增改与导入一次只有一个：大类名字要几行一起改，新建要看编码有没有 */
 const lockTable = (tx: Tx) => tx`SELECT pg_advisory_xact_lock(hashtextextended('material_categories', 0))`;
@@ -90,22 +91,17 @@ export async function categoryList(db: Db): Promise<MaterialCategoryList> {
   return { rows, unclassified: { active: by.get(0)?.active ?? 0, total: by.get(0)?.total ?? 0 } };
 }
 
-async function unclassifiedGroups(db: Db): Promise<UnclassifiedGroup[]> {
-  const rows = await db<{ text: string; active: number; total: number; samples: string[] }[]>`
-    SELECT category AS text, count(*) FILTER (WHERE active)::int AS active, count(*)::int AS total, (array_agg(name ORDER BY active DESC, code))[1:4] AS samples
-    FROM materials WHERE category_id IS NULL GROUP BY category ORDER BY count(*) DESC, category`;
+/**
+ * 还没归类的 SKU，每样带一个建议的小类：原来的文字分类就是「大类/小类」的照它，别的按名称猜（category-guess.ts）。
+ * 只是建议，页面上人核对过才写；停用了的小类不建议。停用的 SKU 不列（docs/CONVENTIONS.md「列表只列在用的」），重新启用以后再归
+ */
+export async function unclassifiedItems(db: Db): Promise<UnclassifiedItem[]> {
   const list = await listMaterialCategories(db);
-  // 只认名字一模一样、而且只有一个的：「大类/小类」整段一样，或最后一级就是小类名（可以差一个「类」字）
-  const plain = (s: string) => s.replace(/类$/, '');
-  const suggest = (text: string): number | null => {
-    if (!text) return null;
-    const full = list.filter((c) => `${c.majorName}/${c.name}` === text);
-    if (full.length === 1) return full[0]!.id;
-    const last = plain(text.split('/').at(-1)!.trim());
-    const hits = list.filter((c) => plain(c.name) === last);
-    return last && hits.length === 1 ? hits[0]!.id : null;
-  };
-  return rows.map((r) => ({ ...r, suggestedId: suggest(r.text) }));
+  const byCode = new Map(list.map((c) => [c.code, c.id]));
+  const byText = new Map(list.map((c) => [`${c.majorName}/${c.name}`, c.id]));
+  const rows = await db<Omit<UnclassifiedItem, 'suggestedId'>[]>`
+    SELECT id, code, name, specification, category FROM materials WHERE category_id IS NULL AND active ORDER BY code, id`;
+  return rows.map((r) => ({ ...r, id: Number(r.id), suggestedId: byText.get(r.category) ?? byCode.get(guessCategoryCode(r.name, r.category) ?? '') ?? null }));
 }
 
 /** 编码能不能改、大类叫什么：新建与修改共用。同一个大类编码只有一个名字，新建时要和已有的一样 */
@@ -133,27 +129,38 @@ async function categoryOp(
   key: string,
   payload: unknown,
   { actor, ip }: Ctx,
-  run: (tx: Tx) => Promise<{ categories: number; materials: number; targetId?: number; detail: Record<string, unknown> }>,
+  run: (tx: Tx) => Promise<{ categories: number; materials: number; recoded?: number; targetId?: number; detail: Record<string, unknown> }>,
 ): Promise<MaterialCategoryOpResult> {
   const requestHash = hashRequest(payload);
-  return withTx(deps.sql, async (tx) => {
-    const seen = await replayOf(tx, key, 'material_category', requestHash, actor);
-    if (seen !== null) {
-      const [a] = await tx<{ detail: { categories?: number; materials?: number } }[]>`SELECT detail FROM audit_logs WHERE id = ${seen}`;
-      return { opId: seen, categories: a?.detail.categories ?? 0, materials: a?.detail.materials ?? 0 };
-    }
-    const r = await run(tx);
-    const opId = await writeAudit(tx, {
-      staffId: actor.id,
-      action: 'material_category_saved',
-      targetType: 'material_category',
-      targetId: r.targetId,
-      detail: { ...r.detail, categories: r.categories, materials: r.materials },
-      ip,
+  const once = () =>
+    withTx(deps.sql, async (tx) => {
+      const seen = await replayOf(tx, key, 'material_category', requestHash, actor);
+      if (seen !== null) {
+        const [a] = await tx<{ detail: { categories?: number; materials?: number; recoded?: number } }[]>`SELECT detail FROM audit_logs WHERE id = ${seen}`;
+        return { opId: seen, categories: a?.detail.categories ?? 0, materials: a?.detail.materials ?? 0, recoded: a?.detail.recoded ?? 0 };
+      }
+      const r = await run(tx);
+      const counts = { categories: r.categories, materials: r.materials, recoded: r.recoded ?? 0 };
+      const opId = await writeAudit(tx, {
+        staffId: actor.id,
+        action: 'material_category_saved',
+        targetType: 'material_category',
+        targetId: r.targetId,
+        detail: { ...r.detail, ...counts },
+        ip,
+      });
+      await keepKey(tx, key, 'material_category', requestHash, opId, actor);
+      return { opId, ...counts };
     });
-    await keepKey(tx, key, 'material_category', requestHash, opId, actor);
-    return { opId, categories: r.categories, materials: r.materials };
-  });
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await once();
+    } catch (error) {
+      // 自动编的号刚好被别处（导入、手填）同时用掉：整笔没写，换下一批号再来，最多三次
+      if (!isUniqueViolation(error, 'materials_code_key')) throw error;
+      if (tries >= 3) throw conflict('CODE_TAKEN', '编新编码时有人同时在建 SKU，这次没有写入，请再点一次');
+    }
+  }
 }
 
 async function createCategory(deps: Deps, raw: unknown, ctx: Ctx) {
@@ -252,35 +259,51 @@ async function importCategories(deps: Deps, raw: unknown, ctx: Ctx) {
   });
 }
 
+/**
+ * 归类（店主 2026-12-26「旧编码也换」）：记下属于哪个小类，还不是八位新编码的一起换成新的，旧编码留在 former_codes 里搜得到。
+ * 已经发过的八位编码不变，改到别的小类也不换。库存、流水、单据按物料编号（id）走，不动
+ */
 async function assignCategories(deps: Deps, raw: unknown, ctx: Ctx) {
-  const { clientKey, groups, picked } = parse(AssignInput, raw);
-  return categoryOp(deps, clientKey, { op: 'assign', groups, picked }, ctx, async (tx) => {
-    const cats = await lockCategories(tx, picked ? [picked.categoryId] : groups.map((g) => g.categoryId));
+  const { clientKey, groups, reassign } = parse(AssignInput, raw);
+  return categoryOp(deps, clientKey, { op: 'assign', groups, reassign }, ctx, async (tx) => {
+    const cats = await lockCategories(
+      tx,
+      groups.map((g) => g.categoryId),
+      true,
+    );
     for (const c of cats.values()) if (!c.active) throw inactiveCategory(c);
-    // 按 id 升序锁物料（与库存收发同一个顺序）；锁到以后 WHERE 会重新判断，这期间被别人归过的不再动
-    const except = new Set(groups.flatMap((g) => g.exceptIds));
-    const rows = picked
-      ? await tx<{ id: number; category: string; categoryId: number | null }[]>`
-          SELECT id, category, category_id FROM materials WHERE id = ANY(${picked.materialIds}::bigint[]) AND category_id IS DISTINCT FROM ${picked.categoryId} ORDER BY id FOR NO KEY UPDATE`
-      : await tx<{ id: number; category: string; categoryId: number | null }[]>`
-          SELECT id, category, category_id FROM materials WHERE category_id IS NULL AND category = ANY(${groups.map((g) => g.text)}::text[]) ORDER BY id FOR NO KEY UPDATE`;
-    const byText = new Map(groups.map((g) => [g.text, g.categoryId]));
-    const todo = rows.filter((r) => !except.has(Number(r.id))).map((r) => ({ id: Number(r.id), from: r.category, to: picked ? picked.categoryId : byText.get(r.category)! }));
+    const target = new Map(groups.flatMap((g) => g.materialIds.map((id) => [id, g.categoryId] as const)));
+    // 按 id 升序锁物料（与库存收发同一个顺序），锁到以后再看归没归过：这期间被别人归过的不再动
+    const locked = await tx<{ id: number; code: string; category: string; categoryId: number | null }[]>`
+      SELECT id, code, category, category_id FROM materials WHERE id = ANY(${[...target.keys()]}::bigint[]) ORDER BY id FOR NO KEY UPDATE`;
+    const codes = await categoryCodes(tx);
+    const rows = locked.map((r) => ({ ...r, id: Number(r.id), to: target.get(Number(r.id))!, issued: isIssuedCode(r.code, codes) }));
+    const todo = rows.filter((r) => r.categoryId === null || (reassign && (Number(r.categoryId) !== r.to || !r.issued)));
     if (!todo.length) throw unprocessable('ASSIGN_NOTHING', '没有要归的：选的这些已经归过类了，请刷新后再看');
+    const next = new Map<number, string>();
+    for (const c of cats.values()) {
+      // 照旧编码的先后编新号：原来挨着的还挨着
+      const own = todo.filter((r) => r.to === c.id && !r.issued).sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : a.id - b.id));
+      if (!own.length) continue;
+      const fresh = await nextMaterialCodes(tx, c, own.length);
+      own.forEach((r, i) => next.set(r.id, fresh[i]!));
+    }
     await tx`
-      UPDATE materials m SET category_id = c.id, category = c.major_name || '/' || c.name, updated_at = now()
-      FROM unnest(${todo.map((t) => t.id)}::bigint[], ${todo.map((t) => t.to)}::bigint[]) AS x (id, category_id)
+      UPDATE materials m SET category_id = c.id, category = c.major_name || '/' || c.name, code = x.code,
+             former_codes = CASE WHEN m.code = x.code THEN m.former_codes ELSE array_append(array_remove(m.former_codes, x.code), m.code) END, updated_at = now()
+      FROM unnest(${todo.map((t) => t.id)}::bigint[], ${todo.map((t) => t.to)}::bigint[], ${todo.map((t) => next.get(t.id) ?? t.code)}::text[]) AS x (id, category_id, code)
       JOIN material_categories c ON c.id = x.category_id WHERE m.id = x.id`;
-    // 审计按「原来的分类 → 小类」分组记，带物料编号：要改回来查得到
-    const log = new Map<string, { from: string; to: string; materialIds: number[] }>();
+    // 审计按「原来的分类 → 小类」分组记，带物料编号和换过的编码：要改回来查得到
+    const log = new Map<string, { from: string; to: string; materialIds: number[]; codes: [string, string][] }>();
     for (const t of todo) {
       const c = cats.get(t.to)!;
-      const k = `${t.from}\n${t.to}`;
-      const e = log.get(k) ?? { from: t.from, to: `${c.code} ${c.text}`, materialIds: [] };
+      const k = `${t.category}\n${t.to}`;
+      const e = log.get(k) ?? { from: t.category, to: `${c.code} ${c.text}`, materialIds: [], codes: [] };
       e.materialIds.push(t.id);
+      if (next.has(t.id)) e.codes.push([t.code, next.get(t.id)!]);
       log.set(k, e);
     }
-    return { categories: 0, materials: todo.length, detail: { op: 'assign', groups: [...log.values()] } };
+    return { categories: 0, materials: todo.length, recoded: next.size, detail: { op: 'assign', groups: [...log.values()] } };
   });
 }
 
@@ -301,12 +324,6 @@ export function registerMaterialCategoryRoutes(app: FastifyInstance, deps: Deps)
   });
   app.post(`${P}/import/preview`, { preHandler: manage, bodyLimit }, async (req) => previewCategoryImport(deps, req.body));
   app.post(`${P}/import`, { preHandler: manage, bodyLimit }, async (req) => importCategories(deps, req.body, ctxOf(req)));
-  app.get(`${P}/unclassified`, { preHandler: assign }, async () => unclassifiedGroups(deps.sql));
-  app.get(`${P}/unclassified/items`, { preHandler: assign }, async (req): Promise<UnclassifiedItem[]> => {
-    const { text } = parse(z.object({ text: z.string().max(16).default('') }), req.query);
-    const rows = await deps.sql<UnclassifiedItem[]>`
-      SELECT id, code, name, specification, active FROM materials WHERE category_id IS NULL AND category = ${text} ORDER BY active DESC, code`;
-    return rows.map((r) => ({ ...r, id: Number(r.id) }));
-  });
-  app.post(`${P}/assign`, { preHandler: assign }, async (req) => assignCategories(deps, req.body, ctxOf(req)));
+  app.get(`${P}/unclassified`, { preHandler: assign }, async () => unclassifiedItems(deps.sql));
+  app.post(`${P}/assign`, { preHandler: assign, bodyLimit }, async (req) => assignCategories(deps, req.body, ctxOf(req)));
 }

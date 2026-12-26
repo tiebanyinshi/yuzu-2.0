@@ -108,7 +108,7 @@ export function CategoryImportDialog({ open, onClose }: { open: boolean; onClose
             下载现在的分类表
           </a>
         </div>
-        <p className="text-[12.5px] leading-relaxed text-ink-3">认门店的《存货分类及对应会计科目指引》，也认这里下载的表。多一列「管法」（消耗、耐用、商品、布草）的一起改，没有这一列的保持原样。</p>
+        <p className="text-[12.5px] leading-relaxed text-ink-3">认门店《SKU 录入》表里的「分类字典」，也认这里下载的表。多一列「管法」（消耗、耐用、商品、布草）的一起改，没有这一列的保持原样。</p>
         {(t.error || write.error) && <Notice tone="error" title={t.error ?? write.error} data-testid="category-import-error" />}
         {p && (
           <>

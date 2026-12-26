@@ -352,7 +352,9 @@ function Home({ c, setStore, updatedAt, cart, setCart }: { c: ShopCatalog; setSt
   const items = useMemo(() => {
     const k = kw.trim().toLowerCase();
     return c.items.filter(
-      (i) => (!cat || (i.material.category || '未分类') === cat) && (!k || `${i.material.name} ${i.material.code} ${i.material.specification} ${i.material.category}`.toLowerCase().includes(k)),
+      (i) =>
+        (!cat || (i.material.category || '未分类') === cat) &&
+        (!k || `${i.material.name} ${i.material.code} ${i.material.formerCodes?.join(' ') ?? ''} ${i.material.specification} ${i.material.category}`.toLowerCase().includes(k)),
     );
   }, [c.items, cat, kw]);
   const visible = items.slice(0, shown);

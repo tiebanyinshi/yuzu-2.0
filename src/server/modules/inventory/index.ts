@@ -22,6 +22,7 @@ export { registerDeptPlaceRoutes } from './places';
 export { registerRequestStopRoutes } from './request-stops';
 export { registerMaterialCategoryRoutes } from './category-admin';
 export { registerMaterialSaveRoutes } from './material-save';
+export { byMaterialCode } from './import-match';
 export { registerDeptInboundRoutes } from './dept-inbounds';
 export { registerReceiptPriceRoutes } from './receipt-price-routes';
 // 申购留货（docs/DEPT_ASSETS.md 第 7 节）

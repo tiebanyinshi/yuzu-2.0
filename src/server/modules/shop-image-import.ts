@@ -18,6 +18,7 @@ import { unprocessable } from '../lib/errors';
 import { setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { dispImgId, readXlsx, XlsxReadError, type XlsxSheet } from '../lib/xlsx-read';
+import { byMaterialCode } from './inventory';
 import { sniffImage } from './requests';
 
 const Input = z.object({
@@ -90,13 +91,14 @@ function readRows(sheet: XlsxSheet, cellImages: Map<string, { data: Buffer; ext:
 interface MaterialRef {
   id: number;
   code: string;
+  formerCodes: string[];
   name: string;
 }
 
 async function plan(db: Db, rows: Parsed[], mode: 'append' | 'replace', lock: boolean) {
   const mats = await db<MaterialRef[]>`
-    SELECT id, code, name FROM materials WHERE tracked ORDER BY id ${lock ? db`FOR UPDATE` : db``}`;
-  const byCode = new Map(mats.map((m) => [m.code.toLowerCase(), m]));
+    SELECT id, code, former_codes, name FROM materials WHERE tracked ORDER BY id ${lock ? db`FOR UPDATE` : db``}`;
+  const byCode = byMaterialCode(mats);
   const byName = new Map<string, MaterialRef[]>();
   for (const m of mats) byName.set(m.name, [...(byName.get(m.name) ?? []), m]);
   const existing = new Map<number, { imageId: number; sha: string }[]>();
@@ -110,7 +112,7 @@ async function plan(db: Db, rows: Parsed[], mode: 'append' | 'replace', lock: bo
     const issues = [...p.issues];
     let m: MaterialRef | undefined;
     if (p.code) {
-      m = byCode.get(p.code.toLowerCase());
+      m = byCode.get(p.code.toUpperCase());
       if (!m) issues.push(`物料编码「${p.code}」不在物料主档里`);
     } else if (p.name) {
       const hits = byName.get(p.name) ?? [];

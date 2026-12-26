@@ -53,8 +53,14 @@ export interface MaterialCategory {
 
 /** 物料的文字分类最多 16 个字：「大类/小类」要放得下 */
 export const CATEGORY_TEXT_MAX = 16;
-/** 新 SKU 的编码 = 小类四位 + 流水六位 */
-export const MATERIAL_SERIAL_DIGITS = 6;
+/** SKU 编码 = 小类四位 + 流水四位（店主 2026-12-26，门店《SKU 录入》表）：1–9999，同一个小类里不重复 */
+export const MATERIAL_SERIAL_DIGITS = 4;
+const ISSUED_CODE_RE = /^[0-9]{8}$/;
+/**
+ * 是不是已经按现在的规则发过的编码：八位数字，前四位是分类表里有的小类（停用的也算）。
+ * 发过的不再变，改到别的小类也不换；不是的（原来十位的、手填的）归类时换成八位，旧的留着搜得到
+ */
+export const isIssuedCode = (code: string, categoryCodes: ReadonlySet<string>): boolean => ISSUED_CODE_RE.test(code) && categoryCodes.has(code.slice(0, 4));
 
 /** 「分类与编码」页的一行：多带有几样 SKU（有 SKU 的小类编码不能改） */
 export interface MaterialCategoryRow extends MaterialCategory {
@@ -70,25 +76,20 @@ export interface MaterialCategoryList {
   unclassified: { active: number; total: number };
 }
 
-/** 还没归类的 SKU，按原来的文字分类分的一组 */
-export interface UnclassifiedGroup {
-  /** 原来的文字分类，'' = 没填分类 */
-  text: string;
-  active: number;
-  total: number;
-  /** 举几样名字，不展开也大概知道是什么 */
-  samples: string[];
-  /** 名字和某个小类一模一样的，先替人选上（要人确认才写） */
-  suggestedId: number | null;
-}
-
+/** 还没归类的一样 SKU（只列在用的） */
 export interface UnclassifiedItem {
   id: number;
   code: string;
   name: string;
   specification: string;
-  active: boolean;
+  /** 原来的文字分类，'' = 没填 */
+  category: string;
+  /** 按名称和原来的分类猜的小类，要人核对过才写；没把握的是 null */
+  suggestedId: number | null;
 }
+
+/** 一次最多归多少样 */
+export const ASSIGN_MAX_ITEMS = 10_000;
 
 /** 分类操作（增改、导入、归类）的结果：opId 是那条审计记录 */
 export interface MaterialCategoryOpResult {
@@ -97,6 +98,8 @@ export interface MaterialCategoryOpResult {
   categories: number;
   /** 跟着改到的 SKU 几样 */
   materials: number;
+  /** 归类时一起换了新编码的几样（增改、导入小类时是 0） */
+  recoded: number;
 }
 
 export const CATEGORY_IMPORT_MAX_ROWS = 500;

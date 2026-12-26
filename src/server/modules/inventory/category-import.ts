@@ -1,5 +1,8 @@
-// 导入物品分类表（店主 2026-12-25，docs/DEPT_ASSETS.md 第 3.1 节）：认门店的《存货分类及对应会计科目指引》——第 1 行标题，第 2–3 行合并表头
-// （大类编码、大类名称、小类编码、小类名称、具体释义、包含内容），编码前常有不换行空格，数字格式的丢了前面的 0，大类只在第一行写、下面合并着。
+// 导入物品分类表（docs/DEPT_ASSETS.md 第 3.1 节）。认两种版式：
+//   · 门店《SKU 录入》表里的「分类字典」（店主 2026-12-26，现在的规则）：大类写成「01 餐饮食材」一格，小类码、小类名称、常见物品、归类说明；
+//     小类名称空着的是留着以后用的备用码，跳过；文件里前面还有「SKU录入」等别的表，按表头找到分类那张；
+//   · 两行合并表头的（大类编码、大类名称、小类编码、小类名称、具体释义、包含内容）：也是下载模板的版式。
+// 编码前常有不换行空格，数字格式的丢了前面的 0，大类只在第一行写、下面合并着，都认。
 // 预览只读；写入时在锁里照同一份代码重算，摘要对不上回 IMPORT_CHANGED，一行都不用改回 IMPORT_NOTHING。按编码更新或新建，表里没有的不动，不删。
 // 下载的模板就是现在的分类表（多一列「管法」），改完直接导回来。
 
@@ -31,11 +34,13 @@ const tidy = (s: string) => s.replace(/[\u00a0\u200b\ufeff]/g, ' ').trim();
 
 function fieldOf(label: string): Field | null {
   const t = squeeze(label);
-  const isCode = /编码|代码|编号/.test(t);
+  // 表头上面的说明文字也会提到「大类」「编码」，长的不是列名
+  if (t.length > 12) return null;
+  const isCode = /编码|代码|编号|码$/.test(t);
   if (/大类/.test(t)) return isCode ? 'majorCode' : /名称/.test(t) || t.endsWith('大类') ? 'majorName' : null;
   if (/小类|子类/.test(t)) return isCode ? 'code' : /名称/.test(t) || /[小子]类$/.test(t) ? 'name' : null;
-  if (/释义|定义/.test(t)) return 'definition';
-  if (/包含|内容/.test(t)) return 'contents';
+  if (/释义|定义|归类说明/.test(t)) return 'definition';
+  if (/包含|内容|常见物品/.test(t)) return 'contents';
   if (/管法/.test(t)) return 'mode';
   return null;
 }
@@ -82,24 +87,34 @@ interface Line {
   problems: string[];
 }
 
-function readLines(sheet: Sheet): Line[] {
+/** 大类编码和名称写在一格里的：「01 餐饮食材」 */
+const MAJOR_IN_ONE = /^(\d{2})[\s、.．-]*(\D.*)$/;
+
+function readLines(sheet: Sheet): { lines: Line[]; spare: number } {
   const { col, rows } = columnsOf(sheet);
   let major = '';
   let majorName = '';
   const out: Line[] = [];
+  /** 只有编码、别的都空着的：留着以后用的备用码 */
+  let spare = 0;
   for (const r of rows) {
     const cell = (f: Field) => (col.has(f) ? tidy(r.cells[col.get(f)!] ?? '') : '');
-    const rawMajor = squeeze(cell('majorCode'));
+    const inOne = col.has('majorCode') ? null : MAJOR_IN_ONE.exec(cell('majorName'));
+    const rawMajor = inOne ? inOne[1]! : squeeze(cell('majorCode'));
     // 换了大类：名称这一行没写就先空着，不沿用上一个大类的
     if (rawMajor && rawMajor.padStart(2, '0') !== major) {
       major = rawMajor.padStart(2, '0');
       majorName = '';
     }
-    if (cell('majorName')) majorName = cell('majorName');
+    if (cell('majorName')) majorName = inOne ? inOne[2]!.trim() : cell('majorName');
     const rawCode = squeeze(cell('code'));
     const name = cell('name');
     // 表尾的备注、只写了大类的行：不是小类，不算
     if (!rawCode && !name) continue;
+    if (!name && !cell('definition') && !cell('contents')) {
+      spare += 1;
+      continue;
+    }
     const problems: string[] = [];
     // 0101 存成数字是 101；小类编码只写后两位的接在大类后面
     const code = /^\d{1,2}$/.test(rawCode) && major ? `${major}${rawCode.padStart(2, '0')}` : rawCode.padStart(4, '0');
@@ -117,7 +132,7 @@ function readLines(sheet: Sheet): Line[] {
     if (modeText && !mode) problems.push(`管法「${modeText}」只能写 ${MANAGE_MODES.map((m) => MANAGE_MODE_LABELS[m]).join('、')}`);
     out.push({ row: r.row, code, majorName, name, definition, contents, mode, problems });
   }
-  return out;
+  return { lines: out, spare };
 }
 
 export interface CategoryWrite {
@@ -135,12 +150,14 @@ export interface CategoryPlan {
   writes: CategoryWrite[];
 }
 
-const isHeader = (cells: string[]) => cells.some((c) => fieldOf(c) === 'code' || fieldOf(c) === 'majorCode' || /^(存货)?[大小]类$/.test(squeeze(c)));
+/** 有大类、小类列的那一行；同一份文件里一行一样东西的表（SKU 录入）也有这几列，不是分类表 */
+const isHeader = (cells: string[]) =>
+  cells.some((c) => fieldOf(c) === 'code' || fieldOf(c) === 'majorCode' || /^(存货)?[大小]类$/.test(squeeze(c))) && !cells.some((c) => /^(SKU编码|(商品|物品|物料)名称|品名)$/i.test(squeeze(c)));
 
 /** 预览与写入用同一份：写入时在锁里再算一次 */
 export async function planCategoryImport(db: Db, f: { csv?: string; xlsxBase64?: string }): Promise<CategoryPlan> {
   const sheet = readSheet(f, { findHeader: isHeader, headerScan: 12, anySheet: true });
-  const lines = readLines(sheet);
+  const { lines, spare } = readLines(sheet);
   if (!lines.length) throw unprocessable('IMPORT_EMPTY', '文件里没有要导入的小类');
   if (lines.length > CATEGORY_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一份文件最多 ${CATEGORY_IMPORT_MAX_ROWS} 行`);
   const existing = await listMaterialCategories(db, { withInactive: true });
@@ -173,7 +190,7 @@ export async function planCategoryImport(db: Db, f: { csv?: string; xlsxBase64?:
   const issues: CategoryImportPreview['issues'] = [];
   const writes: CategoryWrite[] = [];
   const planned = new Set<string>();
-  const notices: string[] = [];
+  const notices: string[] = spare ? [`有 ${spare} 个小类码还没写名称（备用的），先跳过；要用时在表里写上名称再导，或点「新增小类」`] : [];
   const short = (s: string) => (s.length > 12 ? `${s.slice(0, 12)}…` : s || '空着');
   for (const l of lines) {
     const majorName = nameOfMajor(l.code);

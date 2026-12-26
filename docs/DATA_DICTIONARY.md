@@ -4625,7 +4625,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | id | bigint | PK |  | nextval('material_categories_id_seq'::regclass) |  |  |
-| code | text |  |  |  |  | 小类编码，四位数字，前两位是大类编码；新 SKU 的编码 = 它 + 六位流水号 |
+| code | text |  |  |  |  | 小类编码，四位数字，前两位是大类编码；新 SKU 的编码 = 它 + 四位流水号，共 8 位（1144 之前是六位流水、共 10 位） |
 | major_name | text |  |  |  |  | 大类名称；同一个大类编码下的各行一样 |
 | name | text |  |  |  |  |  |
 | definition | text |  |  | ''::text |  | 具体释义，门店导入自己的分类表时带进来 |
@@ -4720,7 +4720,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | expiry_remind_days | integer |  | 是 |  |  | 保质期提前几天提醒（8.3.16 FR-10）：空 = 按全店默认（门店规则的临期天数） |
 | category_id | bigint |  | 是 |  | material_categories | 归到哪个小类（material_categories）；空 = 还没归类。归类后文字分类 category 写成「大类/小类」 |
 | manage_mode | text |  | 是 |  |  | 这一样单独改的管法，空 = 照小类的；都没有按消耗。读的时候用 manageModeSql，不自己拼 |
-| former_codes | text[] |  |  | '{}'::text[] |  | 换过的旧编码：按旧编码照样搜得到，也不再发给别的物料 |
+| former_codes | text[] |  |  | '{}'::text[] |  | 换过的旧编码：按旧编码照样搜得到、导入也认得，不再发给别的物料 |
 | request_free_days | integer |  | 是 |  |  | 这一样申购多少天的用量以内不用审批；空 = 照采购规则里的免审批天数 |
 
 ### meal_entries

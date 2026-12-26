@@ -49,8 +49,8 @@ import { profileForm, profilePayload, SupplierProfileFields, SupplierProfileSumm
 import { usePurchaseRules } from '../purchasing/queries';
 import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar } from './MaterialExtras';
 import { BatchClassifyButton, classifyForm, ClassifyFields, MaterialPartsDialog, similarOf, SimilarNotice, type ClassifyForm } from './categories/MaterialClassify';
-import { useCategoryWrite } from './categories/useCategories';
-import { MANAGE_MODE_LABELS } from '@shared/material-categories';
+import { useCategoryWrite, useMaterialCategories } from './categories/useCategories';
+import { isIssuedCode, MANAGE_MODE_LABELS } from '@shared/material-categories';
 import type { SimilarMaterial } from '@shared/material-similar';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { matchesMaterial } from './inputs';
@@ -392,6 +392,8 @@ export function MaterialDialog({
   const unitLocked = !!m?.anyMoves;
   const minDecimals = unitLocked && m ? m.decimals : 0;
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
+  const categories = useMaterialCategories();
+  const issued = !!m && isIssuedCode(m.code, new Set(categories.data?.rows.map((c) => c.code)));
   const decimals = Number(form.decimals);
   const factor = parseQty(form.factor, decimals);
   const low = form.low.trim() ? parseQty(form.low, decimals) : null;
@@ -500,12 +502,17 @@ export function MaterialDialog({
           />
         </Field>
         <ClassifyFields material={m} form={classify} onChange={(p) => setClassify((c) => ({ ...c, ...p }))} className="sm:col-span-3" />
-        <Field label="编码" htmlFor="m-code" className="sm:col-span-3" hint={m ? (classify.recode ? '保存时按小类换新编码' : '改了编码，旧编码照样搜得到') : '空着就行，保存时按小类自动编'}>
+        <Field
+          label="编码"
+          htmlFor="m-code"
+          className="sm:col-span-3"
+          hint={!m ? '空着就行，保存时按小类自动编' : classify.recode ? '保存时按小类换新编码' : issued ? '新编码发了以后不再变' : '改了编码，旧编码照样搜得到'}
+        >
           <Input
             id="m-code"
             value={classify.recode ? '' : form.code}
             maxLength={16}
-            disabled={classify.recode}
+            disabled={classify.recode || issued}
             onChange={(e) => set({ code: e.target.value })}
             placeholder={m && !classify.recode ? undefined : '自动编号'}
             className="num"

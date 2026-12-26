@@ -1,5 +1,5 @@
-// 信息管理 → 分类与编码（店主 2026-12-25，docs/DEPT_ASSETS.md 第 3.1 节）：选小类自动编号、名称相近先提醒、换小类换编码旧编码搜得到、
-// 没归类的整批归、没收到结果的不会建出两样。
+// 信息管理 → 分类与编码（店主 2026-12-25、2026-12-26，docs/DEPT_ASSETS.md 第 3.1 节）：选小类自动编 8 位编码、名称相近先提醒、发过的编码改小类不变、
+// 没归类的按名称先分好、人核对以后归类换编码、没收到结果的不会建出两样。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 
@@ -36,39 +36,41 @@ const save = (page: Page) => page.getByRole('dialog').getByRole('button', { name
 test.describe('分类与编码', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会建 SKU 的流程只在门店电脑尺寸执行一次');
 
-  test('选小类自动编号；相近的先提醒；换小类换编码，旧编码搜得到', async ({ page }) => {
+  test('选小类自动编号；相近的先提醒；改到别的小类，发过的编码不变', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const name = `验收纸巾${stamp()}`;
-    let dialog = await openNew(page, name, '0204');
+    let dialog = await openNew(page, name, '0407');
     await save(page);
     await expect(dialog).toBeHidden();
     const row = page.getByRole('row', { name: new RegExp(name) });
-    await expect(row).toContainText(/0204\d{6}/);
-    await expect(row).toContainText('日常消耗品/纸制品');
-    const code = /0204\d{6}/.exec(await row.innerText())![0];
+    await expect(row).toContainText(/0407\d{4}/);
+    await expect(row).toContainText('客用消耗品/卫生纸品');
+    const code = /0407\d{4}/.exec(await row.innerText())![0];
 
     // 名字几乎一样：先提醒，写明是哪一样；确认不是同一样才建
-    dialog = await openNew(page, `${name}。`, '0204');
+    dialog = await openNew(page, `${name}。`, '0407');
     await save(page);
     await expect(dialog.getByTestId('material-similar')).toContainText(code);
     await dialog.getByRole('button', { name: '取消' }).click();
 
-    // 换到另一个小类：默认一起换编码
+    // 换到另一个小类：编码不变，也不给改
     await row.click();
     dialog = page.getByRole('dialog', { name: `编辑物料 · ${name}` });
     await dialog.getByTestId('material-category').click();
-    await dialog.getByTestId('material-category-0704').click();
-    await expect(dialog.getByTestId('material-recode')).toContainText(code);
+    await dialog.getByTestId('material-category-0907').click();
+    await expect(dialog.getByTestId('material-recode')).toHaveCount(0);
+    await expect(dialog.getByRole('textbox', { name: '编码', exact: true })).toBeDisabled();
+    await expect(dialog).toContainText(`编码 ${code} 不变`);
     await save(page);
     await expect(dialog).toBeHidden();
     await page.getByLabel('搜索物品资料').fill(code);
-    await expect(page.getByRole('row', { name: new RegExp(name) })).toContainText(/0704\d{6}/);
+    await expect(page.getByRole('row', { name: new RegExp(name) })).toContainText('运营器具及设备/清洁工具及容器');
   });
 
   test('断网没收到结果：留在窗口里查回，只建了一样', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const name = `断网验收${stamp()}`;
-    const dialog = await openNew(page, name, '0205');
+    const dialog = await openNew(page, name, '0701');
     // 服务端写进去了、回答丢在路上
     await page.route('**/api/inventory/materials', async (route) => {
       if (route.request().method() !== 'POST') return route.fallback();
@@ -81,30 +83,49 @@ test.describe('分类与编码', () => {
     expect(list.filter((m) => m.name === name)).toHaveLength(1);
   });
 
-  test('没归类的按原来的分类整批归，编码不变；手机宽度也放得下', async ({ page }) => {
+  test('没归类的按名称先分好：核对、改到别的小类、确认以后换成新编码，旧编码搜得到；手机宽度也放得下', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
-    const text = `旧类${stamp()}`;
-    const code = `OLD${stamp()}`;
-    const made = await page.request.post('/api/inventory/materials', { data: { code, name: `归类${code}`, category: text, inventoryUnit: '个', purchaseUnit: '个', purchaseFactorMilli: 1000 } });
-    expect(made.ok()).toBe(true);
+    const mark = stamp();
+    const make = async (name: string) => {
+      const code = `OLD${stamp()}`;
+      const made = await page.request.post('/api/inventory/materials', { data: { code, name, category: '旧类', inventoryUnit: '个', purchaseUnit: '个', purchaseFactorMilli: 1000 } });
+      expect(made.ok()).toBe(true);
+      return { id: ((await made.json()) as { id: number }).id, code };
+    };
+    const mop = await make(`验收${mark}平板拖把`);
+    const odd = await make(`验收${mark}说不清`);
+    const fits = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PHONE.width);
     await page.setViewportSize(PHONE);
     await page.goto('/erp/info/categories');
     await expect(page.getByTestId('category-row-0202')).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PHONE.width);
+    await fits();
     await page.getByTestId('unclassified-start').click();
-    const pick = page.getByTestId(`unclassified-pick-${text}`);
-    await pick.click();
-    await page.getByTestId(`unclassified-pick-${text}-0801`).click();
-    await expect(pick).toContainText('0801');
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PHONE.width);
-    // 演示库里别的组可能带着建议：这条用例只写自己那一组
+    await page.getByTestId('unclassified-search').fill(mark);
+    await expect(page.getByTestId('unclassified-0907')).toContainText('平板拖把');
+    // 没把握的改到人选的小类
+    await page.getByTestId(`unclassified-item-${odd.id}`).check();
+    await page.getByTestId('unclassified-move-none').click();
+    await page.getByTestId('unclassified-move-none-0801').click();
+    await expect(page.getByTestId('unclassified-0801')).toContainText('说不清');
+    await fits();
+    await page.getByTestId('unclassified-check-0907').check();
+    await page.getByTestId('unclassified-check-0801').check();
+    // 演示库里别的 SKU 可能也分在这两组：这条用例只写自己那两样
     await page.route('**/material-categories/assign', async (route) => {
-      const body = route.request().postDataJSON() as { groups: { text: string }[] };
-      await route.continue({ postData: JSON.stringify({ ...body, groups: body.groups.filter((g) => g.text === text) }) });
+      const body = route.request().postDataJSON() as { groups: { categoryId: number; materialIds: number[] }[] };
+      const groups = body.groups.map((g) => ({ ...g, materialIds: g.materialIds.filter((id) => id === mop.id || id === odd.id) })).filter((g) => g.materialIds.length);
+      await route.continue({ postData: JSON.stringify({ ...body, groups }) });
     });
     await page.getByTestId('unclassified-save').click();
-    await expect(page.getByTestId(`unclassified-${text}`)).toHaveCount(0);
-    const list = (await (await page.request.get('/api/inventory/materials')).json()) as { code: string; category: string }[];
-    expect(list.find((m) => m.code === code)?.category).toBe('办公用品/办公用具类');
+    await page.getByTestId('unclassified-confirm').click();
+    await expect(page.getByTestId(`unclassified-item-${mop.id}`)).toHaveCount(0);
+    const list = (await (await page.request.get('/api/inventory/materials')).json()) as { id: number; code: string; category: string; formerCodes: string[] }[];
+    const of = (id: number) => list.find((m) => m.id === id)!;
+    expect(of(mop.id)).toMatchObject({ category: '运营器具及设备/清洁工具及容器', formerCodes: [mop.code] });
+    expect(of(mop.id).code).toMatch(/^0907\d{4}$/);
+    expect(of(odd.id).code).toMatch(/^0801\d{4}$/);
+    await page.goto('/erp/info');
+    await page.getByLabel('搜索物品资料').fill(mop.code);
+    await expect(page.getByText(of(mop.id).code).first()).toBeVisible();
   });
 });

@@ -29,7 +29,7 @@ beforeAll(async () => {
   await mk('da-staff', dept.id);
   await mk('da-other', depts.find((d) => d.name === '水吧')!.id);
   [staff, other] = (await Promise.all(['da-staff', 'da-other'].map((u) => login(ctx.app, u)))) as [string, string];
-  for (const [key, code] of Object.entries({ towel: '0204', broom: '0704', wine: '0303', sheet: '0401' }) as [keyof typeof m, string][]) {
+  for (const [key, code] of Object.entries({ towel: '0407', broom: '0907', wine: '0210', sheet: '0604' }) as [keyof typeof m, string][]) {
     const [row] = await ctx.sql<{ id: number }[]>`
       INSERT INTO materials (code, name, inventory_unit, purchase_unit, purchase_factor_milli, category_id, former_codes)
       VALUES (${`DAS-${key}`}, ${`资产页 ${key}`}, '个', '箱', 10000, (SELECT id FROM material_categories WHERE code = ${code}), ${[`OLD-${key}`]}) RETURNING id`;
@@ -44,7 +44,7 @@ describe('部门资产页', () => {
   it('结存带实际的管法、小类编码与旧编码', async () => {
     expect((await stock()).find((r) => r.materialId === m.broom)).toMatchObject({
       manageMode: 'durable',
-      categoryCode: '0704',
+      categoryCode: '0907',
       formerCodes: ['OLD-broom'],
       purchaseUnit: '箱',
       purchaseFactorMilli: 10_000,

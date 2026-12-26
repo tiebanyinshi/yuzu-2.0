@@ -88,8 +88,8 @@ export interface ShopOffer extends ShopQuote {
 }
 
 export interface ShopItem {
-  /** imageIds：商品图（8.1.50，最多 6 张，第 1 张是封面；地址 shopImageUrl(id)，没有为空） */
-  material: { id: number; code: string; name: string; category: string; specification: string; unit: string; note: string; imageIds: number[] };
+  /** imageIds：商品图（8.1.50，最多 6 张，第 1 张是封面；地址 shopImageUrl(id)，没有为空）；formerCodes：换过的旧编码，搜索用 */
+  material: { id: number; code: string; formerCodes?: string[]; name: string; category: string; specification: string; unit: string; note: string; imageIds: number[] };
   offers: ShopOffer[];
   /** 可采购的报价里最低的含税单价（没有可采购的为空） */
   fromGrossCents: number | null;

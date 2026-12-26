@@ -1,7 +1,7 @@
 // 物品分类与 SKU 归类的共用写法（店主 2026-12-25，docs/DEPT_ASSETS.md 第 3.1 节）：操作编号、锁小类、取新编码、按 id 锁物料。
 //
 // 加锁（docs/LOCKING.md「物品分类与编码」）：操作编号的咨询锁 → 分类表的咨询锁（只有增改、导入小类要）→ 小类行（id 升序）→ 物料行（id 升序）。
-// 库存收发只锁物料、不锁小类，所以小类一律排在物料前面。取新编码锁小类一行 FOR NO KEY UPDATE：两个人同时在一个小类里建 SKU 排队取号，
+// 库存收发只锁物料、不锁小类，所以小类一律排在物料前面。取新编码锁小类一行 FOR NO KEY UPDATE（整批归类换编码的锁好几行，也按 id 升序）：两个人同时在一个小类里建 SKU 排队取号，
 // 又不挡别的物料写入时外键要的 KEY SHARE。
 
 import { CATEGORY_TEXT_MAX, categoryText, MATERIAL_SERIAL_DIGITS, type ManageMode } from '@shared/material-categories';
@@ -58,26 +58,29 @@ export const categoryTextProblem = (majorName: string, name: string): string | n
   [...categoryText({ majorName, name })].length > CATEGORY_TEXT_MAX ? `大类和小类的名称加起来最多 ${CATEGORY_TEXT_MAX - 1} 个字` : null;
 
 /**
- * 这个小类的下一个编码：接着用过的最大流水往下编，换过的旧编码也算用过。调用前已经锁住小类一行。
- * 流水到头了（旧表里可能有 999999 这样的号）就找中间最小的空号
+ * 这个小类接下来的 count 个编码：接着用过的最大流水往下编，停用的、换过的旧编码都算用过。调用前已经锁住小类一行。
+ * 只看八位的，原来十位的不算；流水编到头了从头找空号
  */
-export async function nextMaterialCode(tx: Tx, category: LockedCategory): Promise<string> {
+export async function nextMaterialCodes(tx: Tx, category: LockedCategory, count: number): Promise<string[]> {
   const pattern = `^${category.code}[0-9]{${MATERIAL_SERIAL_DIGITS}}$`;
+  const rows = await tx<{ n: number }[]>`
+    SELECT right(u.code, ${MATERIAL_SERIAL_DIGITS})::int AS n FROM (
+      SELECT code FROM materials WHERE code ~ ${pattern}
+      UNION SELECT f.code FROM materials m CROSS JOIN LATERAL unnest(m.former_codes) AS f (code) WHERE m.former_codes <> '{}' AND f.code ~ ${pattern}
+    ) AS u`;
+  const used = new Set(rows.map((r) => Number(r.n)));
   const limit = 10 ** MATERIAL_SERIAL_DIGITS - 1;
-  const used = tx`
-    SELECT code FROM materials WHERE code ~ ${pattern}
-    UNION SELECT f.code FROM materials m CROSS JOIN LATERAL unnest(m.former_codes) AS f (code) WHERE m.former_codes <> '{}' AND f.code ~ ${pattern}`;
-  const [top] = await tx<{ n: number }[]>`SELECT coalesce(max(right(u.code, ${MATERIAL_SERIAL_DIGITS})::int), 0) AS n FROM (${used}) AS u`;
-  let next = Number(top!.n) + 1;
-  if (next > limit) {
-    const [gap] = await tx<{ n: number }[]>`
-      SELECT n FROM generate_series(1, ${limit}) AS n
-      WHERE NOT EXISTS (SELECT 1 FROM (${used}) AS u WHERE right(u.code, ${MATERIAL_SERIAL_DIGITS})::int = n) ORDER BY n LIMIT 1`;
-    if (!gap) throw unprocessable('CATEGORY_CODES_FULL', `小类「${category.code} ${category.name}」的流水号用完了，请另建一个小类`);
-    next = Number(gap.n);
-  }
-  return `${category.code}${String(next).padStart(MATERIAL_SERIAL_DIGITS, '0')}`;
+  const top = Math.max(0, ...used);
+  const free: number[] = [];
+  for (let n = top + 1; n <= limit && free.length < count; n += 1) free.push(n);
+  for (let n = 1; n < top && free.length < count; n += 1) if (!used.has(n)) free.push(n);
+  if (free.length < count) throw unprocessable('CATEGORY_CODES_FULL', `小类「${category.code} ${category.name}」的流水号不够用了，请另建一个小类`);
+  return free.map((n) => `${category.code}${String(n).padStart(MATERIAL_SERIAL_DIGITS, '0')}`);
 }
+export const nextMaterialCode = async (tx: Tx, category: LockedCategory): Promise<string> => (await nextMaterialCodes(tx, category, 1))[0]!;
+
+/** 分类表里有哪些小类编码（连停用的）：判断一个编码是不是已经按现在的规则发过（isIssuedCode） */
+export const categoryCodes = async (db: Db): Promise<ReadonlySet<string>> => new Set((await db<{ code: string }[]>`SELECT code FROM material_categories`).map((c) => c.code));
 
 /** 换编码之前用过的旧编码不再给别的物品：不然按旧编码搜会搜出两样 */
 export async function assertCodeNotFormer(db: Db, code: string, selfId: number | null) {

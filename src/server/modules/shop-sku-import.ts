@@ -37,6 +37,7 @@ import { hashRequest } from '../lib/idempotency';
 import { readSheet, type Sheet } from '../lib/sheet-read';
 import { idParam, parse } from '../lib/validate';
 import { buildXlsx } from '../lib/xlsx';
+import { byMaterialCode } from './inventory';
 import { loadQuoteRefs, readQuote } from './shop-quote-row';
 
 const FileFields = z.object({
@@ -151,8 +152,8 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
   if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里只有表头，没有要导入的行');
   if (sheet.rows.length > SHOP_SKU_IMPORT_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一份文件最多 ${SHOP_SKU_IMPORT_MAX_ROWS} 行，请分批导入`);
 
-  const materials = await db<{ id: number; code: string; name: string; unit: string; active: boolean; tracked: boolean }[]>`
-    SELECT id, code, name, purchase_unit AS unit, active, tracked FROM materials`;
+  const materials = await db<{ id: number; code: string; formerCodes: string[]; name: string; unit: string; active: boolean; tracked: boolean }[]>`
+    SELECT id, code, former_codes, name, purchase_unit AS unit, active, tracked FROM materials`;
   const refs = await loadQuoteRefs(db);
   const skus = new Map(
     (
@@ -162,7 +163,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
         FROM mall_skus k JOIN materials m ON m.id = k.material_id JOIN suppliers sp ON sp.id = k.supplier_id`
     ).map((k) => [k.skuCode, k]),
   );
-  const matByCode = new Map(materials.map((m) => [m.code, m]));
+  const matByCode = byMaterialCode(materials);
   const byName = <T extends { name: string }>(list: T[], name: string) => list.filter((x) => x.name === name);
 
   const ready: Ready[] = [];
@@ -194,7 +195,7 @@ async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: str
 
     const mCode = cell('物料编码');
     const mName = cell('物料名称');
-    const mHits = mCode ? [matByCode.get(mCode)].filter((x) => !!x) : mName ? byName(materials, mName) : [];
+    const mHits = mCode ? [matByCode.get(mCode.toUpperCase())].filter((x) => !!x) : mName ? byName(materials, mName) : [];
     const material = mHits.length === 1 ? mHits[0]! : null;
     if (!mCode && !mName) p.push('物料编码空着');
     else if (mHits.length > 1) p.push(`叫「${mName}」的物料有 ${mHits.length} 样，请写物料编码`);

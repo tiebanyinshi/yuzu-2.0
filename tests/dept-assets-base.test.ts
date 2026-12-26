@@ -38,13 +38,13 @@ const newMaterial = async (code: string, extra: { categoryCode?: string; mode?: 
 };
 
 describe('物品分类与管法', () => {
-  it('内置 9 个大类、46 个小类；同一个大类编码只有一个名字；四种管法都用上', async () => {
+  it('内置 12 个大类、122 个小类；同一个大类编码只有一个名字；四种管法都用上', async () => {
     const list = await listMaterialCategories(ctx.sql);
-    expect(list).toHaveLength(46);
+    expect(list).toHaveLength(122);
     const majors = new Map<string, Set<string>>();
     for (const c of list) majors.set(majorCodeOf(c.code), (majors.get(majorCodeOf(c.code)) ?? new Set()).add(c.majorName));
     expect(list.every((c) => CATEGORY_CODE_RE.test(c.code))).toBe(true);
-    expect(majors.size).toBe(9);
+    expect(majors.size).toBe(12);
     expect([...majors.values()].every((names) => names.size === 1)).toBe(true);
     expect(new Set(list.map((c) => c.manageMode))).toEqual(new Set(MANAGE_MODES));
     expect(MANAGE_MODES.map((m) => MANAGE_MODE_LABELS[m])).toEqual(['消耗', '耐用', '商品', '布草']);
@@ -55,8 +55,8 @@ describe('物品分类与管法', () => {
 
   it('实际管法：单独改的 → 小类的 → 消耗；数据库里算的和前后端共用的规则一样', async () => {
     const plain = await newMaterial('DA-1');
-    const tool = await newMaterial('DA-2', { categoryCode: '0602' });
-    const broom = await newMaterial('DA-3', { categoryCode: '0205', mode: 'durable' });
+    const tool = await newMaterial('DA-2', { categoryCode: '0811' });
+    const broom = await newMaterial('DA-3', { categoryCode: '0701', mode: 'durable' });
     const modes = await manageModesOf(ctx.sql, [plain, tool, broom, broom, 999_999_999]);
     expect(modes).toEqual(
       new Map([
@@ -103,9 +103,9 @@ describe('仓里的位置', () => {
 });
 
 describe('选料的搜索', () => {
-  const m = { code: '0202000012', barcode: null, name: '一次性拖鞋', specification: '', category: '日常消耗品/一次性用品', location: '' } as unknown as Material;
+  const m = { code: '04060012', barcode: null, name: '一次性拖鞋', specification: '', category: '客用消耗品/一次性浴用及穿戴品', location: '' } as unknown as Material;
   it('中文、编码、拼音首字母都能搜；几段都要对得上', () => {
-    for (const q of ['拖鞋', '0202', 'tx', 'YCX', '拖鞋 0202']) expect(matchesMaterial(m, q), q).toBe(true);
+    for (const q of ['拖鞋', '0406', 'tx', 'YCX', '拖鞋 0406']) expect(matchesMaterial(m, q), q).toBe(true);
     for (const q of ['tuoxie', '拖鞋 0303', 'mj']) expect(matchesMaterial(m, q), q).toBe(false);
   });
 });
