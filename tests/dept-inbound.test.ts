@@ -32,8 +32,11 @@ const bad = async (p: Promise<Res>, status: number, code?: string) => {
 const get = (u: string, url: string) => api(ctx.app, who[u]!, 'GET', url) as Promise<Res>;
 const post = (u: string, url: string, body: Record<string, unknown>) => api(ctx.app, who[u]!, 'POST', url, { clientKey: randomUUID(), ...body }) as Promise<Res>;
 const URL = '/api/erp/dept-inbounds';
-const material = async (code: string, refPriceCents: number | null = null) =>
-  Number((await ok(post('owner', '/api/inventory/materials', { code, name: `入库物料${code}`, inventoryUnit: '个', purchaseUnit: '箱', purchaseFactorMilli: q(10), refPriceCents }), 201)).id);
+const material = async (tag: string, refPriceCents: number | null = null) => {
+  const units = { inventoryUnit: '个', purchaseUnit: '箱', purchaseFactorMilli: q(10), issueUnit: '个', issueFactorMilli: q(1) };
+  const categoryId = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM material_categories WHERE code = '0806'`)[0]!.id);
+  return Number((await ok(post('owner', '/api/inventory/materials', { categoryId, name: `入库物料${tag}`, specification: '通用', ...units, refPriceCents }), 201)).id);
+};
 /** 每次一张不一样的图：在 PNG 后面补几个字节 */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 let shot = 0;

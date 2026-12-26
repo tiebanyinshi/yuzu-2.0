@@ -28,7 +28,9 @@ let seq = 0;
 /** 一箱 10 个的新物料 */
 async function material(): Promise<number> {
   seq += 1;
-  return (await ok(post(as.owner!, '/api/inventory/materials', { code: `RS${seq}`, name: `终止物料${seq}`, inventoryUnit: '个', purchaseUnit: '箱', purchaseFactorMilli: q(10) }), 201)).id;
+  const units = { inventoryUnit: '个', purchaseUnit: '箱', purchaseFactorMilli: q(10), issueUnit: '个', issueFactorMilli: q(1) };
+  const categoryId = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM material_categories WHERE code = '0806'`)[0]!.id);
+  return (await ok(post(as.owner!, '/api/inventory/materials', { categoryId, name: `终止物料${seq}`, specification: '通用', ...units }), 201)).id;
 }
 /** 提一张已通过的需求单：每行 [物料, 数量, 单位] */
 async function request(cookie: string, lines: [number, number, string?][]): Promise<PurchaseRequest> {
