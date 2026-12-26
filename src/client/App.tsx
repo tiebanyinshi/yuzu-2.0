@@ -661,7 +661,9 @@ const router = createBrowserRouter([
       // 库管入库与台账导入（8.1.9）
       { path: 'inventory/direct/new', element: <DirectDocFormPage /> },
       { path: 'inventory/direct/import', element: <LedgerImportPage /> },
-      { path: 'inventory/old-stock', element: <OldStockPage /> },
+      // key 不同：从入库切到出库是另一页，填的内容不串
+      { path: 'inventory/old-stock', element: <OldStockPage key="in" way="in" /> },
+      { path: 'inventory/old-stock/out', element: <OldStockPage key="out" way="out" /> },
       // 物料批量导入（8.3.14 FR-04）
       { path: 'inventory/materials/import', element: <MaterialImportPage /> },
       // 供应商按模板导入（需求 10，2026-12-10）：信息管理 → 供应商档案的「按模板导入」

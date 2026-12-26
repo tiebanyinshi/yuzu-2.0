@@ -125,7 +125,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
   const [pendingOnly, setPendingOnly] = useState(false);
   const pendingCount = pool.filter((m) => hasPendingCode(m.note)).length;
   const pendingOn = pendingOnly && pendingCount > 0;
-  // 待补资料（docs/OLD_STOCK.md 第 3 节）：旧货入库时自动新建的，小类、参考价、供应商还没填齐
+  // 待补资料（docs/OLD_STOCK.md 第 4 节）：旧货入库时自动新建的，小类、参考价、供应商还没填齐
   const [fillOnly, setFillOnly] = useState(false);
   const [filling, setFilling] = useState<Material | null>(null);
   const fillCount = pool.filter((m) => m.infoPending).length;

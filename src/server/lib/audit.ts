@@ -123,7 +123,7 @@ export type AuditAction =
   | 'inventory_master_saved'
   // 部门资产 A 线：物品分类的增改、导入、把 SKU 归类（谁、什么时候、归到哪个小类都在里面）
   | 'material_category_saved'
-  // 旧货入库、新建的并到已有物品（detail.op 写是哪一样；docs/OLD_STOCK.md）
+  // 旧货入库、出库、新建的并到已有物品（detail.op 写是哪一样；docs/OLD_STOCK.md）
   | 'old_stock'
   // 每月使用成本从哪个月开始算
   | 'dept_cost_start'

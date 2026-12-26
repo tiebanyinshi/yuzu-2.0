@@ -296,7 +296,7 @@ export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInpu
   }
 }
 
-/** 并到别的物品的（docs/OLD_STOCK.md 第 4 节）不能再启用：它的库存已经在那一样上 */
+/** 并到别的物品的（docs/OLD_STOCK.md 第 5 节）不能再启用：它的库存已经在那一样上 */
 export const mergedMaterial = (name: string) => conflict('MATERIAL_MERGED', `「${name}」已经并到别的物品了，不能再启用`);
 
 export function materialError(error: unknown): unknown {

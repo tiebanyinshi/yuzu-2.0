@@ -1,4 +1,4 @@
-// 补资料（docs/OLD_STOCK.md 第 3、4 节）：旧货入库时自动新建的，采购在「SKU 维护 → 待补资料」里两选一——
+// 补资料（docs/OLD_STOCK.md 第 4、5 节）：旧货入库时自动新建的，采购在「SKU 维护 → 待补资料」里两选一——
 //   新物品：补小类、参考价、供应商，走平时的「编辑物料」（material_save），填齐就不在待补里；临时编号换成小类的正式编码；
 //   其实已有：并到原来那一样（material_merge），各仓的数量一起转过去，这一样停用。
 import { useMemo, useState } from 'react';

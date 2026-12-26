@@ -603,6 +603,8 @@ export interface InvDoc extends DocTrail {
   priceDiffs?: import('./receipt-price').ReceiptPriceDiff[];
   /** 领料：部门签收（#17 第二次验收）；没签收为空 */
   deptSign: DeptSign | null;
+  /** 旧货入库、旧货出库补录的（docs/OLD_STOCK.md）：领料单不用部门签收，冲销看录进来的那个月 */
+  fromOldStock: boolean;
   /** 退供应商：供应商的答复（#20，v0.7.12）；还没答复为空 */
   supplierAnswer: SupplierAnswer | null;
   /** 退供应商（已生效）：退货扣款抵了原收货单多少、退货余额核销与退款的情况（v0.7.12） */

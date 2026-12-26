@@ -1,4 +1,4 @@
-// 迁移 1090、1091（docs/OLD_STOCK.md 第 6 节）：旧货入库与待补资料的升级与回滚。
+// 迁移 1090、1091（docs/OLD_STOCK.md 第 7 节）：旧货入库与待补资料的升级与回滚。
 // 拦的是：升级动了原有物料、单据；回滚把录进去的库存、新建的物料一起删掉；别的操作编号类型跟着回滚丢了；再升一次升不上去。
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';

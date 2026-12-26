@@ -1,10 +1,24 @@
-// 旧货入库：表格的列怎么认、名称怎么对上系统里的物品、页面上每一行说什么（docs/OLD_STOCK.md 第 2 节）。不连数据库。
-// 拦的是：把「小类编码」当成小类、「默认仓库」当成库存；同名不同规格的当成同一样；写箱的当成瓶加进去；同一样写两行录两次。
+// 旧货入库、旧货出库：表格的列和日期怎么认、名称怎么对上系统里的物品、页面上每一行说什么（docs/OLD_STOCK.md 第 2、3 节）。不连数据库。
+// 拦的是：把「小类编码」当成小类、「应发数量」当成实发；同名不同规格的当成同一样；写箱的当成瓶加进去；一份表录两遍；出得比总仓有的还多。
 import { describe, expect, it } from 'vitest';
-import type { Material } from '../src/shared/inventory';
+import type { Department, Material } from '../src/shared/inventory';
 import type { MaterialCategory } from '../src/shared/material-categories';
-import { buildMatchIndex, guessColumns, isTotalRow, looksLikeHeader, matchCategory, matchOldStock, sameUnit, type OldStockContext } from '../src/shared/old-stock';
-import { blankRow, judgeAll, makeJudge, mergedQty, rowsFromSheet, toInput, type OldRow } from '../src/client/features/inventory/old-stock/rows';
+import {
+  buildMatchIndex,
+  guessColumns,
+  isTotalRow,
+  looksLikeHeader,
+  matchCategory,
+  matchOldStock,
+  oldDateProblem,
+  parseOldDate,
+  parseOldPrice,
+  recordedBefore,
+  sameUnit,
+  usedOnTake,
+  type OldStockContext,
+} from '../src/shared/old-stock';
+import { blankRow, judgeAll, makeJudge, makeMatcher, matchDepartment, rowsFromSheet, toInput, toOutInput, type JudgeOptions, type OldRow } from '../src/client/features/inventory/old-stock/rows';
 
 const cats = [
   { id: 1, code: '0201', majorName: '酒水饮料', name: '饮用水', active: true },
@@ -19,6 +33,7 @@ const mat = (id: number, name: string, over: Partial<Material> = {}) =>
     code: `0201${String(id).padStart(4, '0')}`,
     name,
     specification: '',
+    category: '',
     inventoryUnit: '瓶',
     purchaseUnit: '箱',
     purchaseFactorMilli: 24_000,
@@ -37,7 +52,18 @@ const mats = [
   mat(6, '并走的水', { active: false, fromOldStock: true, mergedIntoId: 3 }),
   mat(7, '冲销过的水', { active: false, fromOldStock: true }),
 ];
-const context: OldStockContext = { on: true, recorded: [{ materialId: 3, qtyMilli: 5000, lastOn: '2026-12-26' }], aliases: [{ key: '老名称茶', materialId: 3 }] };
+const context: OldStockContext = {
+  on: true,
+  recorded: [{ materialId: 3, date: '2026-12-20', qtyMilli: 5000 }],
+  issued: [{ materialId: 3, departmentId: 1, date: '2026-12-21', qtyMilli: 2000 }],
+  aliases: [{ key: '老名称茶', materialId: 3 }],
+};
+const TODAY = '2026-12-26';
+const depts = [
+  { id: 1, name: '男宾部' },
+  { id: 2, name: '出品部' },
+] as Department[];
+const options = (over: Partial<JudgeOptions> = {}): JudgeOptions => ({ way: 'in', context, today: TODAY, departments: depts, departmentId: null, ...over });
 
 describe('认列', () => {
   it('《SKU 录入》表的三十几列里只认该认的那几列', () => {
@@ -60,7 +86,7 @@ describe('认列', () => {
       '现有数量',
       '备注',
     ];
-    expect(guessColumns(header)).toEqual({ code: 0, name: 1, spec: 2, category: 4, unit: 6, qty: 15, location: null });
+    expect(guessColumns(header)).toEqual({ code: 0, name: 1, spec: 2, category: 4, unit: 6, qty: 15, location: null, price: null, date: null, dept: null, note: null });
   });
   it('没有「现有数量」就空着：不拿库存单位、安全库存、库存单位成本顶；一列不当两样用', () => {
     const sku = ['SKU编码', '商品名称', '规格型号', '建档小类', '流水号', '库存单位', '采购单位', '采购换算', '库存单位成本', '安全库存', '库存上限', '最小采购量'];
@@ -75,9 +101,32 @@ describe('认列', () => {
     // 「规格及单位」一列里写的是单位（件、盒、斤）；另有「单位」的照旧
     expect(guessColumns(['序号', '日期', '名称', '规格及单位', '数量', '单价'])).toMatchObject({ name: 2, unit: 3, qty: 4, spec: null });
     expect(guessColumns(['名称', '规格', '单位', '数量'])).toMatchObject({ spec: 1, unit: 2 });
+    // 门店的入库明细表：「供应商/部门」不是领用部门，「总价」「小计」不是单价
+    expect(guessColumns(['序号', '日期', '供应商/部门', '名称', '规格及单位', '数量', '单价', '总价', '备注', '小计'])).toMatchObject({ date: 1, name: 3, unit: 4, qty: 5, price: 6, dept: null });
+    // 进货表里又有入库数量、又有结存的，取入库的
+    expect(guessColumns(['名称', '单位', '结存数量', '入库数量'])).toMatchObject({ qty: 3 });
     expect(looksLikeHeader(['说明：蓝色的填', ''])).toBe(false);
     expect(looksLikeHeader(['品名', '单位'])).toBe(true);
     expect([isTotalRow('合 计：'), isTotalRow('合计器')]).toEqual([true, false]);
+  });
+  it('门店的出库单：以实发数量为准，不拿应发数量顶；部门、日期自己加的两列也认', () => {
+    const bill = ['序号', '商品编码', '商品名称', '规格型号', '单位', '应发数量', '实发数量', '单价', '金额', '备注'];
+    expect(guessColumns(bill, 'out')).toEqual({ code: 1, name: 2, spec: 3, unit: 4, qty: 6, note: 9, dept: null, date: null, price: null, category: null, location: null });
+    expect(guessColumns(['日期', '领用部门', '商品名称', '单位', '实发数量'], 'out')).toMatchObject({ date: 0, dept: 1, name: 2, unit: 3, qty: 4 });
+    expect(guessColumns(['商品名称', '单位', '应发数量'], 'out').qty).toBeNull();
+  });
+  it('日期的几种写法；晚于今天、年份写错的说出来；单价去掉货币符号', () => {
+    const on = (t: string) => parseOldDate(t, TODAY);
+    expect(['2026-12-20', '2026/12/20', '2026年12月20日', '26.12.20', '46376', '12月20日', '12/20', '2026-12-20 00:00:00'].map(on)).toEqual(Array(8).fill('2026-12-20'));
+    // 没写年份、今年还没到的算去年；「12.1」说不清是 1 日还是 10 日
+    expect(parseOldDate('12月28日', TODAY)).toBe('2025-12-28');
+    expect(['12.1', '上周', '2026-13-01', '2026-02-30', ''].map(on)).toEqual([null, null, null, null, null]);
+    expect([oldDateProblem('2026-12-27', TODAY), oldDateProblem('2016-12-20', TODAY), oldDateProblem(TODAY, TODAY)]).toEqual([
+      expect.stringContaining('晚于今天'),
+      expect.stringContaining('太早'),
+      null,
+    ]);
+    expect(['¥1,200.5', '3.25元', '0', '面议', ''].map(parseOldPrice)).toEqual([12_005_000, 32_500, null, null, null]);
   });
   it('小类：编码、名称、大类/名称都认；同名的要写清楚', () => {
     expect(matchCategory('0201 饮用水', cats)?.id).toBe(1);
@@ -114,7 +163,8 @@ describe('对上系统里的哪一样', () => {
 });
 
 describe('页面上每一行', () => {
-  const judge = makeJudge(mats, cats, context);
+  const matcher = makeMatcher(mats, cats, context);
+  const judge = makeJudge(matcher, options());
   const row = (over: Partial<OldRow>) => blankRow(1, { name: '新来的', unit: '个', qty: '3', ...over });
   const issue = (over: Partial<OldRow>) => judge(row(over)).issue;
   it('差什么说什么', () => {
@@ -135,12 +185,19 @@ describe('页面上每一行', () => {
   it('写箱的要换算成瓶，能换算的给出换好的数；整数记的不能填小数', () => {
     const j = judge(row({ name: '甲牌矿泉水', spec: '550ml', unit: '箱', qty: '2' }));
     expect(j).toMatchObject({ issue: { kind: 'unit' }, convert: { unit: '瓶', qty: '48' } });
+    // 单价也跟着换成每瓶的
+    expect(judge(row({ name: '甲牌矿泉水', spec: '550ml', unit: '箱', qty: '2', price: '48' })).convert).toEqual({ unit: '瓶', qty: '48', price: '2' });
     expect(judge(row({ name: '甲牌矿泉水', spec: '550ml', unit: '桶' })).convert).toBeNull();
     expect(issue({ name: '甲牌矿泉水', spec: '550ml', unit: '瓶', qty: '1.5' })?.kind).toBe('qty');
   });
-  it('以前录过的先问；说是另一批就能入', () => {
-    expect(issue({ name: '绿茶（盒装）', unit: '瓶' })?.text).toContain('之前录过 5 瓶');
+  it('以前录过的先问；说是另一批就能入；写了日期的只比同一天', () => {
+    expect(issue({ name: '绿茶（盒装）', unit: '瓶' })?.text).toContain('录过 5 瓶');
     expect(issue({ name: '绿茶（盒装）', unit: '瓶', again: true })).toBeNull();
+    expect(issue({ name: '绿茶（盒装）', unit: '瓶', date: '2026-12-20' })?.kind).toBe('again');
+    expect(issue({ name: '绿茶（盒装）', unit: '瓶', date: '2026-12-22' })).toBeNull();
+    expect(recordedBefore(undefined, null)).toBeNull();
+    expect(issue({ date: '上周三' })?.text).toContain('没认出来');
+    expect(issue({ date: '2026-12-30' })?.text).toContain('晚于今天');
   });
   it('新物品：表里写了小类照表里的，没写按名称猜；库管说分不清就空着', () => {
     expect(judge(row({ categoryText: '0202 茶叶及茶包' }))).toMatchObject({ category: { id: 2 }, guessed: false });
@@ -148,7 +205,7 @@ describe('页面上每一行', () => {
     expect(judge(row({ name: '桶装饮用水', categoryId: null })).category).toBeNull();
     expect(judge(row({ categoryText: '0203' })).category).toBeNull();
   });
-  it('同一样写了两行：第二行不给入，数量能加到上面', () => {
+  it('同一样写了几行的都录，标出和第几行是同一样；新物品单位不一样的要改', () => {
     const rows = [
       row({ name: '甲牌矿泉水', spec: '550ml', unit: '瓶', qty: '1,000' }),
       { ...row({ name: '甲牌矿泉水550ML', unit: '瓶', qty: '24' }), no: 2 },
@@ -156,16 +213,15 @@ describe('页面上每一行', () => {
       { ...row({ name: '新来的' }), no: 4 },
       { ...row({ name: '新 来 的', unit: '箱' }), no: 5 },
     ];
-    const all = judgeAll(rows, judge);
-    expect(all.map((j) => [j.row.no, j.ready, j.dupOf?.no ?? null])).toEqual([
+    const all = judgeAll(rows, judge, 'in');
+    expect(all.map((j) => [j.row.no, j.ready, j.sameAs?.no ?? null])).toEqual([
       [1, true, null],
-      [2, false, 1],
+      [2, true, 1],
       [4, true, null],
       [5, false, 4],
     ]);
-    expect(mergedQty(rows[0]!, rows[1]!)).toBe('1,024');
-    expect(mergedQty(rows[3]!, rows[4]!)).toBeNull();
-    expect(toInput(all[0]!)).toMatchObject({ row: 1, materialId: 1, qtyMilli: 1_000_000, categoryId: null });
+    expect(all[3]!.judged.issue?.text).toContain('单位要一样');
+    expect(toInput(all[0]!)).toMatchObject({ row: 1, materialId: 1, qtyMilli: 1_000_000, categoryId: null, date: null, priceE4: null });
   });
   it('表格按选的列变成一行行，空行不要', () => {
     const sheet = {
@@ -178,6 +234,59 @@ describe('页面上每一行', () => {
       ],
     };
     expect(sheet.guess.qty).toBeNull();
-    expect(rowsFromSheet(sheet, { ...sheet.guess, qty: 1 })).toMatchObject([{ no: 2, name: '甲', qty: '3', unit: '个', code: '' }]);
+    expect(rowsFromSheet(sheet, { ...sheet.guess, qty: 1 }, options())).toMatchObject([{ no: 2, name: '甲', qty: '3', unit: '个', code: '' }]);
+  });
+  it('日期、部门只写在每组第一行的，下面的跟着；只写了编码的出库行按编码对', () => {
+    const header = ['日期', '部门', '商品编码', '商品名称', '单位', '实发数量'];
+    const sheet = {
+      name: '',
+      header,
+      guess: guessColumns(header, 'out'),
+      rows: [
+        { row: 2, cells: ['46376', '男宾', '', '甲', '瓶', '1'] },
+        { row: 3, cells: ['', '同上', '02010003', '', '瓶', '2'] },
+        { row: 4, cells: ['12月21日', '后厨', '', '乙', '瓶', '3'] },
+      ],
+    };
+    expect(rowsFromSheet(sheet, sheet.guess, options({ way: 'out' })).map((r) => [r.date, r.dept, r.deptText, r.name])).toEqual([
+      ['2026-12-20', 1, '男宾', '甲'],
+      ['2026-12-20', 1, '男宾', '02010003'],
+      ['2026-12-21', null, '后厨', '乙'],
+    ]);
+    expect([matchDepartment('男宾部小仓', depts)?.id, matchDepartment('宾', depts)]).toEqual([1, null]);
+  });
+});
+
+describe('出库的每一行', () => {
+  const stocked = mats.map((m) => (m.id === 3 ? { ...m, stockMilli: 10_000 } : m.id === 1 ? { ...m, stockMilli: 5000, counterUse: true } : m));
+  const matcher = makeMatcher([...stocked, mat(8, '青菜', { inventoryUnit: '斤', stockMilli: 9000 })], cats, context);
+  const judge = makeJudge(matcher, options({ way: 'out', departmentId: 2 }));
+  const row = (over: Partial<OldRow>, no = 1) => blankRow(no, { name: '绿茶（盒装）', unit: '瓶', qty: '3', ...over });
+  it('没写部门的按整张选的；认不出的部门要选；系统里没有的不能新建', () => {
+    expect(judge(row({}))).toMatchObject({ issue: null, dept: { id: 2 }, used: false });
+    expect(judge(row({ deptText: '后厨' })).issue).toMatchObject({ kind: 'dept', text: expect.stringContaining('后厨') });
+    expect(makeJudge(matcher, options({ way: 'out' }))(row({})).issue?.kind).toBe('dept');
+    expect(judge(row({ name: '没见过的' })).issue?.kind).toBe('missing');
+    expect(judge(row({ name: '没见过的', pick: 3 })).issue).toBeNull();
+  });
+  it('同一个部门录过的先问，别的部门的不问', () => {
+    expect(judge(row({ dept: 1 })).issue?.text).toContain('给男宾部录过 2 瓶');
+    expect(judge(row({ dept: 1, date: '2026-12-22' })).issue).toBeNull();
+  });
+  it('台面日耗品和食材领走就算用掉，能改；台面日耗品改不了', () => {
+    expect(judge(row({ name: '青菜', unit: '斤' })).used).toBe(true);
+    expect(judge(row({ name: '青菜', unit: '斤', used: false })).used).toBe(false);
+    expect(judge(row({ name: '甲牌矿泉水', spec: '550ml', used: false })).used).toBe(true);
+    expect(usedOnTake({ name: '毛巾', category: '', counterUse: false }, '0501')).toBe(false);
+  });
+  it('几行出同一样：总仓按顺序往下减，不够的那行留着，不占后面的数', () => {
+    const all = judgeAll([row({ qty: '6' }), row({ qty: '5' }, 2), row({ qty: '4', dept: 1, again: true, note: '急用' }, 3)], judge, 'out');
+    expect(all.map((j) => [j.ready, j.judged.issue?.kind ?? null])).toEqual([
+      [true, null],
+      [false, 'short'],
+      [true, null],
+    ]);
+    expect(all[1]!.judged.issue!.text).toContain('只剩 4 瓶');
+    expect(toOutInput(all[2]!)).toEqual({ row: 3, name: '绿茶（盒装）', spec: '', unit: '瓶', qtyMilli: 4000, date: null, again: true, materialId: 3, departmentId: 1, used: false, note: '急用' });
   });
 });

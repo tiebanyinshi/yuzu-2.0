@@ -4012,7 +4012,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | receipt_group | uuid |  | 是 |  |  | 同一次验收一起生成的几张收货单（2026-12-12：几张采购单一起验收、逐行选仓，按采购单 × 仓拆单）记同一个值（那次的操作编号）；以前的单据与只生成一张的为空 |
 | gf_delivery_id | bigint |  | 是 |  | gf_petty_deliveries | 业财法负责人自购验收指派。仅供小仓现付收货，不能单独冲销或另补采购单 |
 | dept_return_id | bigint |  | 是 |  | dept_returns | 由哪张部门退库申请开出的领料退回单（没有原领料单，数量按库管实收） |
-| old_stock_id | bigint |  | 是 |  | old_stock_imports | 旧货入库生成的初始库存单（只进总仓，已有库存的物料也能加；库管确认即生效） |
+| old_stock_id | bigint |  | 是 |  | old_stock_imports | 旧货入库生成的初始库存单（只进总仓，已有库存的物料也能加）、旧货出库生成的部门领料单；库管确认即生效，领料单不用部门签收 |
 | material_merge_id | bigint |  | 是 |  | material_merges | 把旧货入库新建的物料并到已有物料时生成的调出、调入单（同一个仓一出一进） |
 | price_fix_of | bigint |  | 是 |  | inv_docs | 入库差价单：补的是哪张收货单的价。涨了是收货单、降了是退货单，数量都是 0，只动货款和成本 |
 | dept_inbound_id | bigint |  | 是 |  | dept_inbounds | 由哪张部门入库登记开出的收货单；自己买的没有供应商，按现付，不记应付 |
@@ -5161,7 +5161,7 @@ v0.7.28 ⑩（主线）：旧 EBC 逐笔流水只读导入（N12，设计见 doc
 
 ### old_stock_imports
 
-旧货入库（临时入口）：库管每次确认入库一行，只追加；只记数量，不记货款
+旧货入库、旧货出库（临时入口）：库管每次确认一行，只追加；只记数量，不记货款。是入是出看它生成的单据
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -5169,9 +5169,9 @@ v0.7.28 ⑩（主线）：旧 EBC 逐笔流水只读导入（N12，设计见 doc
 | store_id | bigint |  |  | yuzu_store() | stores |  |
 | client_key | uuid |  |  |  |  |  |
 | file_name | text |  |  | ''::text |  | 从表格导入时的文件名；逐样录入的为空 |
-| row_count | integer |  |  |  |  | 这次入库几样 |
-| new_count | integer |  |  |  |  | 其中系统里没有、自动新建的几样 |
-| doc_count | integer |  |  |  |  | 生成了几张初始库存单（一张最多 100 行） |
+| row_count | integer |  |  |  |  | 这次录了几行 |
+| new_count | integer |  |  |  |  | 其中系统里没有、自动新建的几样；旧货出库不新建，是 0 |
+| doc_count | integer |  |  |  |  | 生成了几张单：入库一天一张，出库一天一个部门一张，每张最多 100 行 |
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 

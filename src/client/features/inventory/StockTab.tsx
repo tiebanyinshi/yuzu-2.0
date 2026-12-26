@@ -35,6 +35,11 @@ import { SheetClose, waitingSheet } from './sheetParts';
 
 /** 工作台上的快捷入口（顺序即日常频率） */
 const ACTIONS: InvDocType[] = ['receipt', 'issue', 'issue_return', 'direct_use', 'damage', 'count', 'supplier_return', 'opening'];
+/** 临时入口（docs/OLD_STOCK.md）：正式营业那天在「ERP 设置」里一起关掉 */
+const OLD_STOCK_LINKS = [
+  { to: '/inventory/old-stock', label: '旧货入库', testId: 'inv-old-stock' },
+  { to: '/inventory/old-stock/out', label: '旧货出库', testId: 'inv-old-stock-out' },
+];
 
 export function StockTab() {
   const can = useCan();
@@ -213,17 +218,19 @@ export function StockTab() {
                   </Link>
                 </>
               )}
-              {oldStockOn && (
-                <Link
-                  to="/inventory/old-stock"
-                  className="tap relative flex h-10 items-center gap-2 rounded-md border border-yuzu bg-yuzu-soft px-3.5 text-[13.5px] font-bold text-yuzu-deep hover:bg-yuzu-tint"
-                  data-testid="inv-old-stock"
-                >
-                  <Archive className="size-4" />
-                  旧货入库
-                  <span className="text-[12px] font-semibold">临时</span>
-                </Link>
-              )}
+              {oldStockOn &&
+                OLD_STOCK_LINKS.map((l) => (
+                  <Link
+                    key={l.to}
+                    to={l.to}
+                    className="tap relative flex h-10 items-center gap-2 rounded-md border border-yuzu bg-yuzu-soft px-3.5 text-[13.5px] font-bold text-yuzu-deep hover:bg-yuzu-tint"
+                    data-testid={l.testId}
+                  >
+                    <Archive className="size-4" />
+                    {l.label}
+                    <span className="text-[12px] font-semibold">临时</span>
+                  </Link>
+                ))}
             </div>
           )}
         </div>

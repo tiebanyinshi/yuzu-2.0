@@ -73,7 +73,7 @@ import { docProcurement } from '../request-reissue';
 import { manageModeSql } from './categories';
 import { urgentPlan } from './urgent';
 import { lockDirectLines, lockStock, recordDirectReceipt, resumeBoughtHolds, settleHolds } from './holds';
-import { retireVoided } from './old-stock';
+import { oldStockEnteredOn, retireVoided } from './old-stock';
 import { docPriceGuard as priceGuard } from './price-guard';
 import { afterDocVoided, afterReceiptConfirmed, assertCanFillPrices, assertReturnPrices, priceVoidBlock, withPriceDiffs } from './receipt-price';
 import { attachReceiptPhotos, receiptAttachments } from './attachments';
@@ -393,7 +393,7 @@ export async function getDoc(db: Db, docId: number, timeZone?: string): Promise<
     SELECT d.id, d.doc_no, d.doc_type, d.status, d.doc_date, d.arrived_on::text AS arrived_on, d.handler, d.note, d.amount_cents, d.no_po, d.is_synthetic, d.created_by,
            d.created_at, d.submitted_at, d.confirmed_at, d.returned_reason, d.voided_at, d.void_reason,
            d.warehouse_id, d.urgent, d.urgent_cap_cents, d.urgent_approved_at, d.use_purpose, d.direct, d.import_id, d.count_locations,
-           d.receipt_group::text AS receipt_group_key,
+           d.receipt_group::text AS receipt_group_key, d.old_stock_id IS NOT NULL AS from_old_stock,
            CASE WHEN d.price_fix_of IS NULL THEN NULL ELSE json_build_object('id', src.id, 'docNo', src.doc_no) END AS price_fix_of,
            CASE WHEN uh.id IS NULL THEN NULL ELSE json_build_object('id', uh.id, 'name', uh.display_name) END AS use_handler,
            CASE WHEN w.id IS NULL THEN NULL ELSE json_build_object('id', w.id, 'name', ${WAREHOUSE_NAME_SQL(db)}, 'kind', w.kind) END AS warehouse,
@@ -530,7 +530,7 @@ export async function listDocs(
     SELECT d.id, d.doc_no, d.doc_type, d.status, d.doc_date, d.amount_cents, d.no_po, d.created_at, d.urgent, d.direct, (d.price_fix_of IS NOT NULL) AS price_fix,
            coalesce(s.name, dep.name) AS party_name, cb.display_name AS created_by_name,
            CASE WHEN w.id IS NULL THEN NULL ELSE ${WAREHOUSE_NAME_SQL(db)} END AS warehouse_name,
-           CASE WHEN d.doc_type = 'issue' AND d.warehouse_id IS NOT NULL THEN d.dept_signed_at IS NOT NULL END AS dept_signed,
+           CASE WHEN d.doc_type = 'issue' AND d.warehouse_id IS NOT NULL AND d.old_stock_id IS NULL THEN d.dept_signed_at IS NOT NULL END AS dept_signed,
            (d.urgent AND d.status = 'confirmed' AND d.purchase_order_id IS NULL) AS needs_backfill,
            (d.urgent_approved_at IS NOT NULL) AS urgent_approved,
            (SELECT count(*) FROM inv_doc_lines WHERE doc_id = d.id) AS line_count,
@@ -553,7 +553,7 @@ export async function listDocs(
               db`AND (d.warehouse_id IS NULL OR d.warehouse_id = ${CENTRAL_WAREHOUSE_ID} OR d.doc_type IN ('issue', 'issue_return'))`
             : db`AND d.warehouse_id = ${f.warehouseId}`
       }
-      ${f.unsigned ? db`AND d.doc_type = 'issue' AND d.status = 'confirmed' AND d.warehouse_id IS NOT NULL AND d.dept_signed_at IS NULL` : db``}
+      ${f.unsigned ? db`AND d.doc_type = 'issue' AND d.status = 'confirmed' AND d.warehouse_id IS NOT NULL AND d.old_stock_id IS NULL AND d.dept_signed_at IS NULL` : db``}
       ${f.urgent !== undefined ? db`AND d.urgent = ${f.urgent}` : db``}
       ${f.status ? db`AND d.status = ${f.status}` : db``}
       ${f.from ? db`AND d.doc_date >= ${f.from}` : db``}
@@ -569,15 +569,15 @@ export async function listDocs(
 async function voidability(db: Db, doc: InvDoc, timeZone?: string): Promise<InvDoc['voidable']> {
   if (doc.status !== 'confirmed') return { ok: false, reason: '只有已生效的单据可以冲销' };
   if (doc.docType === 'count') return { ok: false, reason: '盘点调整不能冲销，如有错误请重新盘点' };
-  // 物品合并生成的调出、调入（docs/OLD_STOCK.md 第 4 节）：一出一进是一回事，单独冲销会凭空多出或少掉
+  // 物品合并生成的调出、调入（docs/OLD_STOCK.md 第 5 节）：一出一进是一回事，单独冲销会凭空多出或少掉
   if (doc.docType === 'transfer_out' || doc.docType === 'transfer_in') {
     const [merged] = await db`SELECT 1 FROM inv_docs WHERE id = ${doc.id} AND material_merge_id IS NOT NULL`;
     if (merged) return { ok: false, reason: '两样物品合并时生成的单据，不能冲销；数量有差请用盘点调整' };
   }
   // 调拨生成的调出、调入（8.0.22）：在途的在「调拨」里撤回；调入以后要退回，另开一张反方向的调拨单
   if (doc.docType === 'transfer_out' || doc.docType === 'transfer_in') return { ok: false, reason: '调拨生成的单据不能单独冲销：在途的到「调拨」里撤回，调入以后要退回请另开一张反方向的调拨单' };
-  // 退供应商按供应商同意（生效）那天算月份（v0.7.12）
-  const effectiveDate = effectiveDateOf(doc);
+  // 退供应商按供应商同意（生效）那天算月份（v0.7.12）；旧货入库、出库是补录的，按录进来那天（docs/OLD_STOCK.md）
+  const effectiveDate = (timeZone && (await oldStockEnteredOn(db, doc.id, timeZone))) || effectiveDateOf(doc);
   // 「当月」按营业日算（8.2.46）
   if (timeZone && !(await currentMonths(db, timeZone)).has(effectiveDate.slice(0, 7))) {
     return { ok: false, reason: `单据日期在 ${Number(effectiveDate.slice(5, 7))} 月，跨月不能冲销；请用本月的单据更正` };
@@ -2423,7 +2423,8 @@ async function voidDocLocked(tx: Tx, doc: Awaited<ReturnType<typeof lockDoc>>, r
   const docId = doc.id;
   if (doc.status === 'voided') return;
   // #21：当月发生的当月冲销完，跨月不能冲销；退供应商按供应商同意（生效）的日期算（v0.7.12）
-  await assertSameMonth(tx, doc.docType === 'supplier_return' && doc.supplierAnswerDate ? doc.supplierAnswerDate : doc.docDate, timeZone);
+  const voidBy = doc.docType === 'supplier_return' && doc.supplierAnswerDate ? doc.supplierAnswerDate : doc.docDate;
+  await assertSameMonth(tx, (await oldStockEnteredOn(tx, docId, timeZone)) ?? voidBy, timeZone);
   // 退供应商、入库差价单：锁住原收货单再核对，与采购确认入库价格、退货出库串行
   if (doc.docType === 'supplier_return' || doc.docType === 'receipt') await tx`SELECT id FROM inv_docs WHERE id = ${doc.sourceDocId} FOR UPDATE`;
   // 锁顺序：单据 → 原收货单 → 采购单 → 物料；锁住采购单再查报销，与「按采购单报销」（采购单 → 报销单）串行
@@ -2585,6 +2586,7 @@ export async function signIssue(deps: Deps, docId: number, raw: unknown, actor: 
     if (cur?.signedAt) return; // 幂等
     if (doc.status !== 'confirmed') throw conflict('INVALID_STATE', '领料单还没生效或已冲销，不能签收');
     if (doc.warehouseId === null) throw conflict('INVALID_STATE', '迁移前的领料没有进部门小仓，不用签收');
+    if (await oldStockEnteredOn(tx, docId, deps.config.timezone)) throw conflict('INVALID_STATE', '旧货出库是补录以前领走的，不用签收');
     if (!(await canOperateDept(tx, actor, doc.departmentId, doc.warehouseId))) throw forbidden('只有领料部门的部门申购可以签收');
     await tx`
       UPDATE inv_docs SET dept_signed_by = ${actor.id}, dept_signed_at = now(), dept_sign_note = ${signNote}, updated_at = now()

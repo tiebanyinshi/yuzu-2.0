@@ -24,6 +24,8 @@ const row = (over: Partial<OldStockRowInput> & { name: string }, n = 1): OldStoc
   qtyMilli: q(10),
   categoryId: null,
   location: '',
+  date: null,
+  priceE4: null,
   again: false,
   ...over,
 });
@@ -140,7 +142,7 @@ describe('录入', () => {
     expect((await get(id)).stockMilli).toBe(q(15));
   });
 
-  it('有一行不对整份不录：单位不一样、小数太多、同名写了两行、停用的、候选的、小类停用的', async () => {
+  it('有一行不对整份不录：单位不一样、小数太多、同一样新物品两行单位不同、日期不对、停用的、候选的、小类停用的', async () => {
     const had = await sku();
     const off = await sku();
     const maybe = await sku();
@@ -150,9 +152,10 @@ describe('录入', () => {
     const r = await put([
       row({ name: had.name, materialId: had.id, unit: '箱' }, 1),
       row({ name: twin, unit: '个' }, 2),
-      row({ name: twin, unit: '个' }, 3),
+      row({ name: twin, unit: '盒' }, 3),
       row({ name: off.name }, 4),
       row({ name: maybe.name }, 5),
+      row({ name: uniq('以后的'), date: '2099-01-01' }, 6),
     ]);
     const e = errorOf(r);
     expect(r.status).toBe(422);
@@ -161,6 +164,7 @@ describe('录入', () => {
       [3, 'invalid'],
       [4, 'stopped'],
       [5, 'stopped'],
+      [6, 'invalid'],
     ]);
     expect(e.message).toContain('请换算成瓶再填');
     expect(errorOf(await put([row({ name: had.name, materialId: had.id, qtyMilli: 1500 })])).message).toContain('小数');
@@ -170,6 +174,46 @@ describe('录入', () => {
     await ctx.sql`UPDATE material_categories SET active = false WHERE id = ${stopped.id}`;
     expect(errorOf(await put([row({ name: uniq('停用小类'), categoryId: stopped.id })])).message).toContain('已经停用');
     await ctx.sql`UPDATE material_categories SET active = true WHERE id = ${stopped.id}`;
+  });
+
+  it('照进货表录：一天一张单，同一样写几行的加在一起、新物品只建一样；单价只带给没有参考价的', async () => {
+    const [priced, blank] = [await sku(), await sku({ refPriceCents: null })];
+    const name = uniq('分几天进的');
+    const at = { a: '2026-11-03', b: '2026-11-05' };
+    const r = await put([
+      row({ name, date: at.b, priceE4: 32_500 }, 1),
+      row({ name: ` ${name}`, date: at.a, qtyMilli: q(4), categoryId: (await cat('0201')).id }, 2),
+      row({ name: priced.name, materialId: priced.id, date: at.a, priceE4: 99_000 }, 3),
+      row({ name: blank.name, materialId: blank.id, date: at.a, qtyMilli: q(24), priceE4: 20_000 }, 4),
+      row({ name: blank.name, materialId: blank.id, date: at.a, qtyMilli: q(6), priceE4: 30_000 }, 5),
+    ]);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.docs.map((d) => [d.docDate, d.lines])).toEqual([
+      [at.a, 4],
+      [at.b, 1],
+    ]);
+    expect(r.body.made.map((m) => [m.name, m.qtyMilli, m.code.slice(0, 4)])).toEqual([[name, q(14), '0201']]);
+    expect(await get(r.body.made[0]!.id)).toMatchObject({ refPriceCents: 325, stockMilli: q(14) });
+    expect((await get(priced.id)).refPriceCents).toBe(4800);
+    // 表里的单价是每瓶的，参考价是每箱（24 瓶）的；两行价不一样取前面那行
+    expect(await get(blank.id)).toMatchObject({ refPriceCents: 4800, stockMilli: q(30) });
+    // 流水的成本照带上的参考价起算
+    const [cost] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM stock_moves WHERE material_id = ${blank.id} AND move_type = 'opening'`;
+    expect(cost!.n).toBe(2);
+    // 同一天的先问，另一天的是另一笔
+    const again = (date: string) => put([row({ name: blank.name, materialId: blank.id, date })]);
+    expect(errorOf(await again(at.a)).details!.rows![0]!.code).toBe('again');
+    expect((await again('2026-11-09')).status).toBe(201);
+  });
+
+  it('补录以前月份的单，当月录错当月能冲', async () => {
+    const name = uniq('上个月的');
+    const r = await put([row({ name })], { date: '2026-10-08' });
+    expect(r.body.docs[0]!.docDate).toBe('2026-10-08');
+    const id = r.body.docs[0]!.id;
+    expect((await api<{ fromOldStock: boolean }>(ctx.app, keeper, 'GET', `/api/inventory/docs/${id}`)).body.fromOldStock).toBe(true);
+    const v = await api(ctx.app, ctx.owner, 'POST', `/api/inventory/docs/${id}/void`, { reason: '录错了' });
+    expect(v.status, JSON.stringify(v.body)).toBe(200);
   });
 
   it('两个人同时录同一样新东西，只建出一样；同时录同一个小类，编码不撞', async () => {
@@ -205,7 +249,7 @@ describe('开关与权限', () => {
     try {
       expect(errorOf(await put([row({ name: uniq('关以后') })])).code).toBe('OLD_STOCK_OFF');
       expect(errorOf(await api(ctx.app, keeper, 'POST', `${P}/read`, { fileName: 'a.csv', csv: '名称,单位,数量\n水,瓶,1' })).code).toBe('OLD_STOCK_OFF');
-      expect(await context()).toEqual({ on: false, recorded: [], aliases: [] });
+      expect(await context()).toEqual({ on: false, recorded: [], issued: [], aliases: [] });
       expect((await get(id)).stockMilli).toBe(q(10));
       // 旧页面不带这一项的保存不会把它打开
       const { oldStock: _, ...older } = await settings();
