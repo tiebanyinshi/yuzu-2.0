@@ -16,7 +16,8 @@ ALTER TABLE departments ADD CONSTRAINT departments_name_check CHECK (char_length
 COMMENT ON COLUMN departments.org_key IS '对应组织架构里的哪个部门（org_departments.key）：名称、顺序跟着它；为空的是不在组织架构里的（系统自带的旧部门、员工食堂这类单独的小仓）';
 
 -- ───────────── ① 对上与新建 ─────────────
--- 不在组织架构里的排到后面
+-- 不在组织架构里的排到后面：先全部往后挪 1000，对得上的在下一句换成组织架构里的顺序
+-- 风险已知：整表改写，但 departments 只有几十行、只改显示顺序这一列；和下面几句在同一个事务里，中途失败整份退回
 UPDATE departments SET sort_order = sort_order + 1000;
 WITH pairs AS (
   SELECT DISTINCT ON (o.key) o.key, o.sort, d.id, h.id AS head_id
