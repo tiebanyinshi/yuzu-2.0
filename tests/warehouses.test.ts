@@ -85,10 +85,10 @@ beforeAll(async () => {
   lastMonth = d.toISOString().slice(0, 10);
   const depts = await ctx.sql<{ id: number; name: string; warehouseId: number }[]>`
     SELECT d.id, d.name, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id`;
-  bathId = depts.find((x) => x.name === '浴区')!.id;
-  barId = depts.find((x) => x.name === '水吧')!.id;
-  bathWh = depts.find((x) => x.name === '浴区')!.warehouseId;
-  barWh = depts.find((x) => x.name === '水吧')!.warehouseId;
+  bathId = depts.find((x) => x.name === '男宾部')!.id;
+  barId = depts.find((x) => x.name === '餐饮部')!.id;
+  bathWh = depts.find((x) => x.name === '男宾部')!.warehouseId;
+  barWh = depts.find((x) => x.name === '餐饮部')!.warehouseId;
   const mk = (username: string, displayName: string, duties: string[], departmentId: number | null = null) =>
     createStaff(ctx.sql, { username, displayName, role: 'backoffice', duties: duties as never, departmentId, password: PASSWORD, mustChangePassword: false });
   keeperId = await mk('wh-keeper', '仓库小林', ['stock']);
@@ -114,7 +114,7 @@ describe('迁移 029：仓库', () => {
   it('一个总仓 + 每个部门一个小仓；新建部门自动有小仓', async () => {
     const list = (await api(ctx.app, keeper, 'GET', '/api/inventory/warehouses')).body as { id: number; kind: string; name: string }[];
     expect(list[0]).toMatchObject({ id: 1, kind: 'central', name: '后勤总库' });
-    expect(list.filter((w) => w.kind === 'department').map((w) => w.name)).toEqual(expect.arrayContaining(['浴区小仓', '水吧小仓', '保洁小仓']));
+    expect(list.filter((w) => w.kind === 'department').map((w) => w.name)).toEqual(expect.arrayContaining(['男宾部小仓', '餐饮部小仓', '女宾部小仓']));
     await api(ctx.app, ctx.owner, 'POST', '/api/inventory/departments', { name: '健身房', sortOrder: 9 });
     const after = (await api(ctx.app, keeper, 'GET', '/api/inventory/warehouses')).body as { name: string }[];
     expect(after.map((w) => w.name)).toContain('健身房小仓');
@@ -132,7 +132,7 @@ test('领料：总仓出、部门小仓进；部门签收（#17）', async ({ st
     m = await material('W001', { name: '一次性拖鞋', inventoryUnit: '双', purchaseUnit: '箱', purchaseFactorMilli: q(100) });
     await opening(m.id, q(100));
     issued = await issue(m.id, q(30));
-    expect(issued).toMatchObject({ status: 'confirmed', warehouse: { id: bathWh, kind: 'department', name: '浴区小仓' }, deptSign: null });
+    expect(issued).toMatchObject({ status: 'confirmed', warehouse: { id: bathWh, kind: 'department', name: '男宾部小仓' }, deptSign: null });
     expect(await central(m.id)).toBe(q(70));
     expect(await deptStock(bathWh, m.id)).toBe(q(30));
     const mat = (await api(ctx.app, keeper, 'GET', `/api/inventory/materials/${m.id}`)).body;
@@ -146,7 +146,7 @@ test('领料：总仓出、部门小仓进；部门签收（#17）', async ({ st
     ]);
     expect(card.balances).toEqual([
       { warehouseId: 1, name: '后勤总库', kind: 'central', stockMilli: q(70) },
-      { warehouseId: bathWh, name: '浴区小仓', kind: 'department', stockMilli: q(30) },
+      { warehouseId: bathWh, name: '男宾部小仓', kind: 'department', stockMilli: q(30) },
     ]);
     const deptCard = (await api(ctx.app, keeper, 'GET', `/api/inventory/materials/${m.id}/card?warehouse=${bathWh}`)).body;
     expect(deptCard.moves.map((x: { moveType: string; qtyDeltaMilli: number; qtyAfterMilli: number }) => [x.moveType, x.qtyDeltaMilli, x.qtyAfterMilli])).toEqual([['issue', q(30), q(30)]]);
@@ -159,7 +159,7 @@ test('领料：总仓出、部门小仓进；部门签收（#17）', async ({ st
     expect((await api(ctx.app, bath, 'GET', '/api/inventory/materials')).status).toBe(403);
     expect((await api(ctx.app, bath, 'GET', `/api/inventory/warehouses/${bathWh}/stock`)).status).toBe(403);
     const meta = (await api(ctx.app, bath, 'GET', '/api/erp/dept-stock/meta')).body;
-    expect(meta).toMatchObject({ myDepartmentId: bathId, canOperate: true, canAudit: false, urgentCapCents: 3_000_000, departments: [{ id: bathId, name: '浴区', warehouseId: bathWh }] });
+    expect(meta).toMatchObject({ myDepartmentId: bathId, canOperate: true, canAudit: false, urgentCapCents: 3_000_000, departments: [{ id: bathId, name: '男宾部', warehouseId: bathWh }] });
     expect(meta.materials[0]).not.toHaveProperty('refPriceCents');
     // 成本岗能看所有部门
     const all = (await api(ctx.app, coster, 'GET', '/api/erp/dept-stock/meta')).body;
@@ -169,8 +169,8 @@ test('领料：总仓出、部门小仓进；部门签收（#17）', async ({ st
   await step('部门签收：只有本部门能签，只签一次，写明差异；签收后不能改', async () => {
     const unsigned = await api(ctx.app, bath, 'GET', `/api/erp/dept-stock/${bathId}/docs?unsigned=1`);
     expect(unsigned.body.map((x: { id: number }) => x.id)).toContain(issued.id);
-    expect(unsigned.body.find((x: { id: number }) => x.id === issued.id)).toMatchObject({ deptSigned: false, warehouseName: '浴区小仓' });
-    // 库存页按仓筛单据：领料一头是总仓，按总仓、按浴区小仓都列出；水吧小仓不列
+    expect(unsigned.body.find((x: { id: number }) => x.id === issued.id)).toMatchObject({ deptSigned: false, warehouseName: '男宾部小仓' });
+    // 库存页按仓筛单据：领料一头是总仓，按总仓、按男宾部小仓都列出；餐饮部小仓不列
     const byWh = async (w: number) => (await api(ctx.app, keeper, 'GET', `/api/inventory/docs?warehouseId=${w}`)).body.map((x: { id: number }) => x.id);
     expect(await byWh(1)).toContain(issued.id);
     expect(await byWh(bathWh)).toContain(issued.id);
@@ -205,7 +205,7 @@ test('领料：总仓出、部门小仓进；部门签收（#17）', async ({ st
     const short = await doc(keeper, { docType: 'issue_return', sourceDocId: issued.id, lines: [{ sourceLineId: issued.lines[0]!.id, qtyMilli: q(10) }] });
     expect(short.status).toBe(422);
     expect(short.body.error.code).toBe('INSUFFICIENT_STOCK');
-    expect(short.body.error.message).toContain('浴区小仓');
+    expect(short.body.error.message).toContain('男宾部小仓');
     expect(await central(m.id)).toBe(q(80));
     expect(await deptStock(bathWh, m.id)).toBe(q(4));
   });
@@ -277,7 +277,7 @@ test('部门小仓的盘点、耗用、报损与初始库存', async ({ step }) 
     expect(await deptStock(bathWh, m.id)).toBe(q(176));
     // 部门列表里的「对象」是部门
     const list = (await api(ctx.app, bath, 'GET', `/api/erp/dept-stock/${bathId}/docs`)).body;
-    expect(list.find((x: { id: number }) => x.id === dmg.id)).toMatchObject({ partyName: '浴区', warehouseName: '浴区小仓' });
+    expect(list.find((x: { id: number }) => x.id === dmg.id)).toMatchObject({ partyName: '男宾部', warehouseName: '男宾部小仓' });
   });
   await step('部门小仓的初始库存：每个仓每个物料只能一次，要负责人确认', async () => {
     const m = await material('W003', { name: '柠檬片' });
@@ -367,7 +367,7 @@ test('急采（#19；8.0.1 收拢到采购、按金额分级审批，CG05）', a
     // 审批中的不算「急采待仓库验收」
     expect((await api(ctx.app, keeper, 'GET', '/api/inventory/overview')).body.urgentToVerify).toBe(0);
     expect((await api(ctx.app, ctx.owner, 'GET', `/api/approvals?tab=all&docType=urgent_purchase`)).body).toEqual(
-      expect.arrayContaining([expect.objectContaining({ docId: rc.id, docType: 'urgent_purchase', amountCents: 30_000, departmentName: '浴区' })]),
+      expect.arrayContaining([expect.objectContaining({ docId: rc.id, docType: 'urgent_purchase', amountCents: 30_000, departmentName: '男宾部' })]),
     );
     // 采购规则里没指定审批人 A、B 时由负责人审
     const approved = await api(ctx.app, approver, 'POST', `/api/inventory/docs/${rc.id}/approve`, {});
@@ -579,7 +579,7 @@ test('按仓的收发汇总与自检', async ({ step }) => {
       ((await api(ctx.app, keeper, 'GET', `/api/inventory/summary?from=${today}&to=${today}&warehouse=${warehouse}`)).body as { materialId: number }[]).find((r) => r.materialId === m!.id);
     // 总仓：初始库存 100 − 领料 30 + 退回 10 = 80
     expect(await row('1')).toMatchObject({ opening: q(100), issued: q(30), issueReturned: q(10), closing: q(80) });
-    // 浴区小仓：领进 30 − 耗用 1 − 退回 10 − 耗用 15 = 4（部门小仓的领料是进、退回是出）
+    // 男宾部小仓：领进 30 − 耗用 1 − 退回 10 − 耗用 15 = 4（部门小仓的领料是进、退回是出）
     expect(await row(String(bathWh))).toMatchObject({ begin: 0, issued: q(30), issueReturned: q(10), directUsed: q(16), closing: q(4) });
     // 全部合计：领料、退回是调拨，一出一进抵消
     expect(await row('all')).toMatchObject({ opening: q(100), issued: 0, issueReturned: 0, directUsed: q(16), closing: q(84) });
@@ -588,7 +588,7 @@ test('按仓的收发汇总与自检', async ({ step }) => {
     expect(bar.some((r) => r.code === 'W003')).toBe(false);
     const csv = await api(ctx.app, keeper, 'GET', `/api/inventory/summary/export?from=${today}&to=${today}&warehouse=${bathWh}`);
     expect(String(csv.body)).toContain('从总仓领料（进）');
-    expect(String(csv.body)).toContain('浴区小仓 收发汇总');
+    expect(String(csv.body)).toContain('男宾部小仓 收发汇总');
 
     const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/checks')).body as { key: string; ok: boolean; detail: string }[];
     expect(checks.map((c) => c.key)).toEqual(expect.arrayContaining(['stock_equals_moves', 'dept_stock_equals_moves', 'move_chain', 'move_warehouse', 'receipt_po', 'dept_warehouses']));
@@ -600,7 +600,7 @@ test('按仓的收发汇总与自检', async ({ step }) => {
     const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/checks')).body as { key: string; ok: boolean; detail: string }[];
     const bad = checks.find((c) => c.key === 'dept_stock_equals_moves')!;
     expect(bad.ok).toBe(false);
-    expect(bad.detail).toContain('浴区小仓');
+    expect(bad.detail).toContain('男宾部小仓');
     await ctx.sql`UPDATE warehouse_stock SET stock_milli = stock_milli - 1000 WHERE warehouse_id = ${bathWh} AND material_id = ${m!.id}`;
   });
 });

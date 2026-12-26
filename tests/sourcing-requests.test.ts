@@ -56,7 +56,7 @@ beforeAll(async () => {
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
   const dept = (name: string) => addDepartment(ctx, name, boss);
   const rooms = await dept('客房部');
-  const bar = await dept('水吧');
+  const bar = await dept('餐饮部');
   await createStaff(ctx.sql, { username: 'req_rooms', displayName: '客房申购', role: 'backoffice', duties: ['request'], departmentId: rooms, password: PASSWORD, mustChangePassword: false });
   await createStaff(ctx.sql, { username: 'req_bar', displayName: '水吧申购', role: 'backoffice', duties: ['request'], departmentId: bar, password: PASSWORD, mustChangePassword: false });
   reqA = await login(ctx.app, 'req_rooms');
@@ -94,7 +94,7 @@ test('询价接上需求单（v0.7.29 的已知问题）', async ({ step }) => {
     expect(ev.lines[0].requests.map((r: { lineId: number; requestNo: string; departmentName: string }) => [r.lineId, r.requestNo, r.departmentName]).sort()).toEqual(
       [
         [la, ra.docNo, '客房部'],
-        [lb, rb.docNo, '水吧'],
+        [lb, rb.docNo, '餐饮部'],
       ].sort(),
     );
     // 需求单：询价中（带询价单号）；部门申购自己也看得到；不在待转采购单里

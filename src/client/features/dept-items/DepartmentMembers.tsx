@@ -1,4 +1,4 @@
-// 信息管理 → 部门档案 → 成员（店主 2026-12-23，docs/DEPT_ITEMS.md 第 1 节）：谁能用这个部门的小仓，同名组织部门里谁还没设。
+// 信息管理 → 部门档案 → 成员（店主 2026-12-23，docs/DEPT_ITEMS.md 第 1 节）：谁能用这个部门的小仓，组织架构里这个部门谁的领料小仓设成了别的。
 
 import { errorMessage } from '../../lib/api';
 import { Badge, Notice, Skeleton } from '../../components/ui';
@@ -33,7 +33,7 @@ export function DepartmentMemberList({ id, name }: { id: number; name: string })
           标黄的 {missing} 人还不能用{name}小仓：到「管理后台 → 员工账号」里改「领料小仓」。
         </p>
       )}
-      {!orgMatched && <p className="text-[12.5px] text-ink-3">组织架构里没有叫「{name}」的部门，这里只列出领料小仓设成它的人和主管。</p>}
+      {!orgMatched && <p className="text-[12.5px] text-ink-3">「{name}」不在组织架构里，这里只列出领料小仓设成它的人和主管。</p>}
     </div>
   );
 }

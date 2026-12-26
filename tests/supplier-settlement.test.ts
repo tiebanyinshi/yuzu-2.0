@@ -130,7 +130,7 @@ beforeAll(async () => {
   const list2 = (await api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code: 'SS02', name: '现付测试供应商', settlement: 'cash' })).body;
   cashSupplierId = list2.find((x: { code: string }) => x.code === 'SS02').id;
   const [bath] = await ctx.sql<{ id: number; warehouseId: number }[]>`
-    SELECT d.id, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '浴区'`;
+    SELECT d.id, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '男宾部'`;
   bathId = bath!.id;
   bathWh = bath!.warehouseId;
 }, 60_000);
@@ -506,11 +506,11 @@ describe('按可用天数提醒（#22）', () => {
     let mat = (await api(ctx.app, keeper, 'GET', `/api/inventory/materials/${m.id}`)).body;
     expect(mat).toMatchObject({ coverDays: 7, dailyUsageMilli: 0, daysOfCover: null, isLow: false });
     // 领料 56 个：日均 2 个，结存 44 个可用 22 天
-    await ok(doc(keeper, { docType: 'issue', departmentId: bathId, handler: '浴区', lines: [{ materialId: m.id, qtyMilli: q(56) }] }));
+    await ok(doc(keeper, { docType: 'issue', departmentId: bathId, handler: '男宾部', lines: [{ materialId: m.id, qtyMilli: q(56) }] }));
     mat = (await api(ctx.app, keeper, 'GET', `/api/inventory/materials/${m.id}`)).body;
     expect(mat).toMatchObject({ dailyUsageMilli: q(2), daysOfCover: 22, isLow: false });
     // 再领 30 个：近 28 天用了 86 个，结存 14 个只够 4.5 天，少于 7 天
-    await ok(doc(keeper, { docType: 'issue', departmentId: bathId, handler: '浴区', lines: [{ materialId: m.id, qtyMilli: q(30) }] }));
+    await ok(doc(keeper, { docType: 'issue', departmentId: bathId, handler: '男宾部', lines: [{ materialId: m.id, qtyMilli: q(30) }] }));
     mat = (await api(ctx.app, keeper, 'GET', `/api/inventory/materials/${m.id}`)).body;
     expect(mat).toMatchObject({ daysOfCover: 4.5, isLow: true });
     expect((await api(ctx.app, keeper, 'GET', '/api/inventory/overview')).body.lowCount).toBeGreaterThanOrEqual(1);

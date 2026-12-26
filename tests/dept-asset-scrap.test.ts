@@ -41,8 +41,8 @@ const mine = async (cookie: string) => (await api(ctx.app, cookie, 'GET', '/api/
 beforeAll(async () => {
   ctx = await setup();
   const depts = await ctx.sql<{ id: number; name: string; wh: number }[]>`SELECT d.id, d.name, w.id AS wh FROM departments d JOIN warehouses w ON w.department_id = d.id`;
-  dept = depts.find((d) => d.name === '浴区')!;
-  barId = depts.find((d) => d.name === '水吧')!.id;
+  dept = depts.find((d) => d.name === '男宾部')!;
+  barId = depts.find((d) => d.name === '餐饮部')!.id;
   const mk = (username: string, departmentId: number | null, duties: string[]) =>
     createStaff(ctx.sql, { username, displayName: username, role: 'backoffice', duties: duties as never, departmentId, password: PASSWORD, mustChangePassword: false });
   const headId = await mk('ds-head', dept.id, ['request']);

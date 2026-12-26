@@ -10,6 +10,7 @@ import type { SessionInfo } from '@shared/types';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
 import { AppError, badRequest, unauthorized, unprocessable } from '../lib/errors';
+import { homeDepartmentSql } from '../lib/dept-warehouse';
 import { parse } from '../lib/validate';
 import { loadSettings, loadSettingsWith } from '../modules/settings';
 import { loadTechnicianRules } from '../modules/technicians';
@@ -226,6 +227,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: Deps) {
       if (!before?.needsPosition) return false;
       await tx`
         UPDATE staff SET position = ${position}, role = ${def.legacyRole}, duties = ${[...def.duties].sort()},
+               department_id = coalesce(department_id, ${homeDepartmentSql(tx, position)}),
                needs_position = false, position_chosen_at = now(), updated_at = now()
         WHERE id = ${req.actor.id}`;
       await writeAudit(tx, {

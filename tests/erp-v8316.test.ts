@@ -36,7 +36,7 @@ async function stockIn(materialId: number, qty: number, expiresOn?: string) {
 }
 
 async function issue(materialId: number, qty: number) {
-  const [dept] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments ORDER BY id LIMIT 1`;
+  const [dept] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active ORDER BY id LIMIT 1`;
   const r = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
     clientKey: randomUUID(),
     docDate: today,

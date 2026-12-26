@@ -58,7 +58,7 @@ test.describe('8.0.1 采购组整改的新页面', () => {
   test('集采导入：下载模板、选文件、预览、导入，合成已通过的需求单，进待转采购单', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const depts = await getJson<{ name: string }[]>(page, '/api/inventory/departments');
-    const dept = depts.find((d) => d.name === '水吧') ?? depts[0]!;
+    const dept = depts.find((d) => d.name === '餐饮部') ?? depts[0]!;
     const tag = Date.now().toString(36);
     const csv = [
       '序号,申请部门,申请人,物品名称,单位,数量,采购优先级,期望到货日期,采购途径,供应商名称,备注',

@@ -114,7 +114,7 @@ beforeAll(async () => {
   ctx = await setup();
   today = todayIn(ctx.config.timezone);
   const [b] = await ctx.sql<{ id: number; warehouseId: number }[]>`
-    SELECT d.id, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '浴区'`;
+    SELECT d.id, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '男宾部'`;
   bathId = b!.id;
   bathWh = b!.warehouseId;
   const mk = (username: string, displayName: string, duties: string[], departmentId: number | null = null) =>
@@ -229,7 +229,7 @@ test('台面日耗品（#14）', async ({ step }) => {
     const bad = await updateMaterial(m.id, { counterUse: true });
     expect(bad.status).toBe(422);
     expect(bad.body.error.code).toBe('COUNTER_USE_DEPT_STOCK');
-    expect(bad.body.error.message).toContain('浴区');
+    expect(bad.body.error.message).toContain('男宾部');
     // 部门登记耗用清零后可以
     await ok(deptDoc(bath, { docType: 'direct_use', warehouseId: bathWh, note: '客用', lines: [{ materialId: m.id, qtyMilli: q(6) }] }));
     expect((await updateMaterial(m.id, { counterUse: true })).status).toBe(200);
@@ -348,7 +348,7 @@ test('每月盘点提醒（#23）', async ({ step }) => {
     // 「月初」取现在：上面这些结存都算月初有的
     const at = (await ctx.sql<{ at: Date }[]>`SELECT now() AS at`)[0]!.at;
     const central = { id: 1, name: '总仓', kind: 'central' as const, departmentId: null };
-    const dept = { id: bathWh, name: '浴区小仓', kind: 'department' as const, departmentId: bathId };
+    const dept = { id: bathWh, name: '男宾部小仓', kind: 'department' as const, departmentId: bathId };
     const before = await stocktakeProgress(ctx.sql, [central, dept], { bookBefore: at, from: today, to: today });
     const mine = (w: number, ids: number[]) =>
       before
@@ -359,7 +359,7 @@ test('每月盘点提醒（#23）', async ({ step }) => {
     // 部门小仓：只有 a（c 是台面日耗品，没有结存）
     expect(mine(bathWh, [a.id, b.id, c.id])).toEqual([a.id]);
 
-    // 部门盘点 a：部门小仓盘完（这个测试库里浴区小仓别的物料也要看，所以只核对 a 不在缺的里）
+    // 部门盘点 a：部门小仓盘完（这个测试库里男宾部小仓别的物料也要看，所以只核对 a 不在缺的里）
     const book = await deptStock(a.id);
     await ok(deptDoc(bath, { docType: 'count', warehouseId: bathWh, lines: [{ materialId: a.id, countedMilli: book, expectedBookMilli: book }] }));
     const after = await stocktakeProgress(ctx.sql, [central, dept], { bookBefore: at, from: today, to: today });

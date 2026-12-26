@@ -15,7 +15,7 @@ beforeAll(async () => {
   ctx = await setup();
   today = todayIn(ctx.config.timezone);
   buyerId = await createStaff(ctx.sql, { username: 'rv-buyer', displayName: '复审采购', role: 'backoffice', duties: ['purchase'], password: PASSWORD, mustChangePassword: false });
-  deptId = (await ctx.sql<{ id: number }[]>`SELECT id FROM departments ORDER BY id LIMIT 1`)[0]!.id;
+  deptId = (await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active ORDER BY id LIMIT 1`)[0]!.id;
 });
 afterAll(async () => ctx?.close());
 

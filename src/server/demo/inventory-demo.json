@@ -1311,7 +1311,7 @@
     {
       "id": "IS-001",
       "date": "2026-10-24",
-      "department": "浴区",
+      "department": "男宾部",
       "status": "confirmed",
       "actor": "浴区领用经办（模拟）",
       "lines": [
@@ -1371,7 +1371,7 @@
     {
       "id": "IS-002",
       "date": "2026-10-24",
-      "department": "保洁",
+      "department": "女宾部",
       "status": "confirmed",
       "actor": "保洁领用经办（模拟）",
       "lines": [
@@ -1406,7 +1406,7 @@
     {
       "id": "IS-003",
       "date": "2026-10-24",
-      "department": "SPA",
+      "department": "康美部",
       "status": "confirmed",
       "actor": "SPA领用经办（模拟）",
       "lines": [
@@ -1426,7 +1426,7 @@
     {
       "id": "IS-004",
       "date": "2026-10-24",
-      "department": "水吧",
+      "department": "餐饮部",
       "status": "confirmed",
       "actor": "水吧领用经办（模拟）",
       "lines": [

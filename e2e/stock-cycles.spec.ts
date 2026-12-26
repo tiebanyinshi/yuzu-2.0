@@ -81,7 +81,7 @@ test.describe('台面日耗品、称重与对账（v0.7.13）', () => {
     expect(mat.counterUse).toBe(true);
     const sup = (await getJson<{ id: number; code: string }[]>(page, '/api/inventory/suppliers')).find((s) => s.code === 'S003')!;
     await receiveViaPo(page, sup.id, mat.id, 1000, 3_000); // 1 盒 = 100 支
-    const dept = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '浴区')!;
+    const dept = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '男宾部')!;
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const issue = (
       await send(page, 'POST', '/api/inventory/docs', {

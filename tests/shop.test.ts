@@ -75,7 +75,7 @@ beforeAll(async () => {
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
   const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('运营部');
-  const deptB = await mk('水吧');
+  const deptB = await mk('餐饮部');
   await createStaff(ctx.sql, { username: 'shop_a', displayName: '运营部申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });
   await createStaff(ctx.sql, { username: 'shop_b', displayName: '水吧申购', role: 'backoffice', duties: ['request'], departmentId: deptB, password: PASSWORD, mustChangePassword: false });
   reqA = await login(ctx.app, 'shop_a');
@@ -907,7 +907,7 @@ describe('部门日额度（8.1.55，店主 K27-4「用 1 万」）', () => {
     expect(over.body.error.message).toContain('10,000');
     expect(over.body.error.message).not.toContain('6,000');
     // 看得到价的人（店主替水吧提同样的一单）：数额照旧写明
-    const deptB = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE name = '水吧'`)[0]!.id);
+    const deptB = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE name = '餐饮部'`)[0]!.id);
     const seen = await api(ctx.app, boss, 'POST', '/api/erp/shop/requests', { ...header({ paymentIntent: 'dept_petty', departmentId: deptB }), kind: 'catalog', lines });
     expect(seen.status).toBe(422);
     expect(seen.body.error).toMatchObject({ code: 'DEPT_DAILY_QUOTA', details: { limitCents: 1_000_000, takenCents: 600_000, requestCents: 600_000 } });

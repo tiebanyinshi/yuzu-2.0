@@ -90,7 +90,7 @@ beforeAll(async () => {
   keeper = await login(ctx.app, 'keeper');
   approver = await login(ctx.app, 'boss2');
   const deps = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/departments');
-  deptId = deps.body.find((d: { name: string }) => d.name === '浴区').id;
+  deptId = deps.body.find((d: { name: string }) => d.name === '男宾部').id;
   const s = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code: 'S001', name: '合成洗浴用品供应商' });
   supplierId = s.body.find((x: { code: string }) => x.code === 'S001').id;
 });
@@ -200,18 +200,18 @@ test('包装换算与退回', async ({ step }) => {
     const bad = await doc(keeper, {
       docType: 'issue',
       departmentId: deptId,
-      handler: '水吧',
+      handler: '餐饮部',
       lines: [{ materialId: water.id, qtyMilli: q(9), enteredQtyMilli: q(9), enteredUnit: '箱' }],
     });
     expect(bad.status).toBe(400);
     const issue = await okDoc(keeper, {
       docType: 'issue',
       departmentId: deptId,
-      handler: '水吧',
+      handler: '餐饮部',
       lines: [{ materialId: water.id, qtyMilli: q(216), enteredQtyMilli: q(9), enteredUnit: '箱' }],
     });
     expect(issue.lines[0].enteredUnit).toBe('箱');
-    const issue2 = await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '水吧', lines: [{ materialId: water.id, qtyMilli: q(4) }] });
+    const issue2 = await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '餐饮部', lines: [{ materialId: water.id, qtyMilli: q(4) }] });
     expect(await stockOf(water.id)).toBe(q(68));
 
     // 退回不能超过原领用
@@ -261,7 +261,7 @@ describe('初始库存、库存不足与冲销', () => {
     expect(again.status).toBe(409);
     expect(again.body.error.code).toBe('OPENING_EXISTS');
 
-    const short = await doc(keeper, { docType: 'issue', departmentId: deptId, handler: '浴区', lines: [{ materialId: m.id, qtyMilli: q(11) }] });
+    const short = await doc(keeper, { docType: 'issue', departmentId: deptId, handler: '男宾部', lines: [{ materialId: m.id, qtyMilli: q(11) }] });
     expect(short.status).toBe(422);
     expect(short.body.error.code).toBe('INSUFFICIENT_STOCK');
     expect(await stockOf(m.id)).toBe(q(10));
@@ -269,7 +269,7 @@ describe('初始库存、库存不足与冲销', () => {
     const [cnt] = await ctx.sql<{ n: number }[]>`SELECT count(*) AS n FROM inv_docs d JOIN inv_doc_lines l ON l.doc_id = d.id WHERE l.material_id = ${m.id}`;
     expect(cnt!.n).toBe(1);
 
-    const issue = await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '浴区', lines: [{ materialId: m.id, qtyMilli: q(6) }] });
+    const issue = await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '男宾部', lines: [{ materialId: m.id, qtyMilli: q(6) }] });
     expect(await stockOf(m.id)).toBe(q(4));
     // #21：库存冲销由仓库（物资经办）或财务成本岗做，负责人不再冲销（v0.7.11）
     const denied = await api(ctx.app, approver, 'POST', `/api/inventory/docs/${issue.id}/void`, { reason: '部门选错' });
@@ -295,7 +295,7 @@ test('盘点期间有新收发', async ({ step }) => {
     await opening(m.id, q(90));
     const count = await okDoc(keeper, { docType: 'count', action: 'save', lines: [{ materialId: m.id, countedMilli: q(89) }] });
     expect(count.status).toBe('draft');
-    await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '保洁', lines: [{ materialId: m.id, qtyMilli: q(10) }] });
+    await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '女宾部', lines: [{ materialId: m.id, qtyMilli: q(10) }] });
 
     const detail = await api(ctx.app, keeper, 'GET', `/api/inventory/docs/${count.id}`);
     expect(detail.body.lines[0].stale).toBe(true);
@@ -326,7 +326,7 @@ test('盘点期间有新收发', async ({ step }) => {
     // 待确认期间又有收发：负责人确认时也会拦截
     const resubmit = await api(ctx.app, keeper, 'POST', `/api/inventory/docs/${count.id}/submit`, {});
     expect(resubmit.body.status).toBe('submitted');
-    await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '保洁', lines: [{ materialId: m.id, qtyMilli: q(1) }] });
+    await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '女宾部', lines: [{ materialId: m.id, qtyMilli: q(1) }] });
     const late = await api(ctx.app, approver, 'POST', `/api/inventory/docs/${count.id}/approve`, {});
     expect(late.status).toBe(409);
     expect(late.body.error.code).toBe('COUNT_STALE');
@@ -336,7 +336,7 @@ test('盘点期间有新收发', async ({ step }) => {
     const m = await material('M015', { name: '丁腈手套', inventoryUnit: '盒', purchaseUnit: '箱', purchaseFactorMilli: q(10) });
     await opening(m.id, q(4));
     // 员工看到账面 4 盒时开始数，期间别人领走 1 盒
-    await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: 'SPA', lines: [{ materialId: m.id, qtyMilli: q(1) }] });
+    await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '康美部', lines: [{ materialId: m.id, qtyMilli: q(1) }] });
     const res = await doc(keeper, { docType: 'count', lines: [{ materialId: m.id, countedMilli: q(4), expectedBookMilli: q(4) }] });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('COUNT_STALE');
@@ -381,7 +381,7 @@ test('重复提交与并发', async ({ step }) => {
   await step('并发领用不会产生负库存', async () => {
     const m = await material('M061', { name: '一次性梳子', inventoryUnit: '把' });
     await opening(m.id, q(10));
-    const results = await Promise.all(Array.from({ length: 6 }, () => doc(keeper, { docType: 'issue', departmentId: deptId, handler: '浴区', lines: [{ materialId: m.id, qtyMilli: q(3) }] })));
+    const results = await Promise.all(Array.from({ length: 6 }, () => doc(keeper, { docType: 'issue', departmentId: deptId, handler: '男宾部', lines: [{ materialId: m.id, qtyMilli: q(3) }] })));
     const ok = results.filter((r) => r.status === 201);
     expect(ok).toHaveLength(3);
     expect(results.filter((r) => r.status === 422).every((r) => r.body.error.code === 'INSUFFICIENT_STOCK')).toBe(true);
@@ -393,7 +393,7 @@ test('重复提交与并发', async ({ step }) => {
     const res = await doc(keeper, {
       docType: 'issue',
       departmentId: deptId,
-      handler: '浴区',
+      handler: '男宾部',
       lines: [
         { materialId: m.id, qtyMilli: q(3) },
         { materialId: m.id, qtyMilli: q(3) },

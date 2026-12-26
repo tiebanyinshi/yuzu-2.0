@@ -27,7 +27,7 @@ test.describe('部门入库', () => {
   test('自己买的、系统里没有的：先交上去 → 采购补物料 → 库管签字进小仓', async ({ browser }) => {
     test.setTimeout(150_000);
     const owner = await as(browser, 'linlan');
-    const bar = (await json<{ id: number; name: string }[]>(owner, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const bar = (await json<{ id: number; name: string }[]>(owner, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     const stock = async () => (await json<{ code: string; stockMilli: number }[]>(owner, `/api/erp/dept-stock/${bar.id}/stock`)).find((r) => r.code === 'M001')?.stockMilli ?? 0;
     const before = await stock();
     const name = `E2E 小店拖鞋 ${Date.now()}`;
@@ -72,7 +72,7 @@ test.describe('部门入库', () => {
   test('直接送到部门：库管写原因、填票据上的价才能签字', async ({ browser }) => {
     test.setTimeout(120_000);
     const owner = await as(browser, 'linlan');
-    const bar = (await json<{ id: number; name: string }[]>(owner, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const bar = (await json<{ id: number; name: string }[]>(owner, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     await owner.goto(`/erp/dept-inbound/new/direct?dept=${bar.id}`);
     await owner.getByTestId('inbound-supplier').selectOption({ index: 1 });
     await owner.getByPlaceholder(/搜收到的东西/).fill('M001');

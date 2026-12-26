@@ -12,6 +12,8 @@ import { oldSchema, schemaWhere, TEST_DB } from './helpers';
 
 const MIGRATIONS = new URL('../src/server/migrations/', import.meta.url);
 const NEW = ['124_quote_threshold_default.sql', '125_dept_head_confirm.sql'];
+/** 后来的迁移里要用到 125 加的部门主管那一列的（docs/DEPT_ORG.md）：跟着一起留到后面执行 */
+const AFTER = ['1145_dept_org_link.sql', '1146_dept_org_link_validate.sql'];
 let sql: Sql;
 
 beforeAll(() => {
@@ -23,7 +25,7 @@ afterAll(async () => {
 
 /** 8.0.16 的库：除了这次新加的两个迁移都执行过。两条用例共用一份：第一次建好存成快照、以后整库复制（测试瘦身） */
 async function schemaAt8016() {
-  sql = await oldSchema(sql, '8.0.16', (s) => schemaWhere(s, (x) => !NEW.includes(x)));
+  sql = await oldSchema(sql, '8.0.16', (s) => schemaWhere(s, (x) => !NEW.includes(x) && !AFTER.includes(x)));
 }
 const threshold = async () => (await sql<{ value: { quoteThresholdCents?: number } }[]>`SELECT value FROM settings WHERE key = 'purchase_rules'`)[0]?.value.quoteThresholdCents;
 
@@ -32,7 +34,7 @@ describe('8.0.16 → 8.0.17', () => {
     // 8.0.16 的库只建一次（建一次要几秒，CI 上更慢）：先按真的升级跑一遍，其余几种情形直接执行迁移 124 的 SQL
     await schemaAt8016();
     await sql`INSERT INTO settings (key, value) VALUES ('purchase_rules', ${sql.json({ quoteThresholdCents: 500_000, minQuotes: 3, cutoffEnabled: true })})`;
-    expect(await migrate(sql)).toEqual(NEW);
+    expect(await migrate(sql)).toEqual([...NEW, ...AFTER]);
     expect(await threshold()).toBe(100_000);
     // 别的规则不动；8.0.17 新加的几项没存过，按默认
     expect(await loadPurchaseRules(sql)).toMatchObject({ quoteThresholdCents: 100_000, minQuotes: 3, cutoffEnabled: true, flowStallDays: 2, deptConfirm: 'threshold' });
@@ -77,7 +79,7 @@ describe('8.0.16 → 8.0.17', () => {
         VALUES (${no}, ${dept!.id}, ${staff!.id}, ${status}, ${status === 'approved' || status === 'rejected' ? staff!.id : null},
                 ${status === 'approved' || status === 'rejected' ? '2026-11-02 10:00:00+08' : null})`;
     }
-    expect(await migrate(sql)).toEqual(NEW);
+    expect(await migrate(sql)).toEqual([...NEW, ...AFTER]);
     expect((await sql<{ headId: number | null }[]>`SELECT head_id FROM departments`).every((d) => d.headId === null)).toBe(true);
     const rows = await sql<
       { docNo: string; status: string; deptConfirm: string; deptHeadId: number | null }[]

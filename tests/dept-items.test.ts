@@ -56,9 +56,9 @@ beforeAll(async () => {
   today = todayIn(ctx.config.timezone);
   const depts = await ctx.sql<{ id: number; name: string; warehouseId: number }[]>`
     SELECT d.id, d.name, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id`;
-  bathId = depts.find((x) => x.name === '浴区')!.id;
-  bathWh = depts.find((x) => x.name === '浴区')!.warehouseId;
-  barId = depts.find((x) => x.name === '水吧')!.id;
+  bathId = depts.find((x) => x.name === '男宾部')!.id;
+  bathWh = depts.find((x) => x.name === '男宾部')!.warehouseId;
+  barId = depts.find((x) => x.name === '餐饮部')!.id;
   const mk = (username: string, displayName: string, duties: string[], departmentId: number | null = null) =>
     createStaff(ctx.sql, { username, displayName, role: 'backoffice', duties: duties as never, departmentId, password: PASSWORD, mustChangePassword: false });
   // 库管用真岗位（看不到价格、能看所有部门的小仓）；库管小赵是没选新岗位、按职责给权限的老账号
@@ -74,17 +74,11 @@ beforeAll(async () => {
 });
 
 describe('部门成员', () => {
-  it('列出领料小仓在这个部门的人，主管排第一；同名组织部门里没设、设成别处的标出来', async () => {
-    // 组织架构里放一个同名部门，挂一个没设领料小仓的、一个设成水吧的
-    await ctx.sql`INSERT INTO org_departments (key, name, sort) VALUES ('xditestaaa', '浴区', 99) ON CONFLICT DO NOTHING`;
-    const [pos] = await ctx.sql<{ key: string }[]>`SELECT key FROM position_catalog ORDER BY key LIMIT 1`;
+  it('列出领料小仓在这个部门的人，主管排第一；组织架构里这个部门的人没设、设成别处的标出来', async () => {
     const mk = (username: string, displayName: string, departmentId: number | null) =>
-      createStaff(ctx.sql, { username, displayName, role: 'backoffice', duties: ['request'] as never, departmentId, password: PASSWORD, mustChangePassword: false });
+      createStaff(ctx.sql, { username, displayName, role: 'backoffice', position: 'male.staff', departmentId, password: PASSWORD, mustChangePassword: false });
     const none = await mk('di-none', '没设小仓的', null);
-    const other = await mk('di-other', '设成水吧的', barId);
-    const [before] = await ctx.sql<{ department: string }[]>`SELECT department FROM position_catalog WHERE key = ${pos!.key}`;
-    await ctx.sql`UPDATE position_catalog SET department = 'xditestaaa' WHERE key = ${pos!.key}`;
-    await ctx.sql`UPDATE staff SET position = ${pos!.key} WHERE id IN ${ctx.sql([none, other])}`;
+    const other = await mk('di-other', '设成别处的', barId);
     try {
       const r = await api(ctx.app, keeper, 'GET', `/api/inventory/departments/${bathId}/members`);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -93,17 +87,26 @@ describe('部门成员', () => {
       const by = new Map(r.body.members.map((m: { id: number }) => [m.id, m]));
       expect(by.get(bathStaffId)).toMatchObject({ usesWarehouse: true, isHead: false });
       expect(by.get(none)).toMatchObject({ usesWarehouse: false, otherWarehouse: null });
-      expect(by.get(other)).toMatchObject({ usesWarehouse: false, otherWarehouse: '水吧' });
+      expect(by.get(other)).toMatchObject({ usesWarehouse: false, otherWarehouse: '餐饮部' });
       expect(by.has(keeperId)).toBe(false);
     } finally {
-      await ctx.sql`UPDATE staff SET position = NULL WHERE id IN ${ctx.sql([none, other])}`;
-      await ctx.sql`UPDATE position_catalog SET department = ${before!.department} WHERE key = ${pos!.key}`;
-      await ctx.sql`DELETE FROM org_departments WHERE key = 'xditestaaa'`;
+      await ctx.sql`UPDATE staff SET active = false WHERE id IN ${ctx.sql([none, other])}`;
     }
   });
-  it('没有同名组织部门的只列领料小仓的人；部门不存在 404；没有权限 403', async () => {
-    const r = await api(ctx.app, keeper, 'GET', `/api/inventory/departments/${barId}/members`);
-    expect(r.body.members.map((m: { name: string }) => m.name)).toContain('水吧小李');
+  it('不在组织架构里的只列领料小仓的人；部门不存在 404；没有权限 403', async () => {
+    const [d] = await ctx.sql<{ id: number }[]>`INSERT INTO departments (name) VALUES ('单独小仓') RETURNING id`;
+    const alone = await createStaff(ctx.sql, {
+      username: 'di-alone',
+      displayName: '单独的人',
+      role: 'backoffice',
+      duties: ['request'],
+      departmentId: d!.id,
+      password: PASSWORD,
+      mustChangePassword: false,
+    });
+    const r = await api(ctx.app, keeper, 'GET', `/api/inventory/departments/${d!.id}/members`);
+    expect(r.body.orgMatched).toBe(false);
+    expect(r.body.members.map((m: { id: number }) => m.id)).toEqual([alone]);
     expect((await api(ctx.app, keeper, 'GET', '/api/inventory/departments/999999/members')).status).toBe(404);
     expect((await api(ctx.app, bath, 'GET', `/api/inventory/departments/${bathId}/members`)).status).toBe(403);
   });
@@ -348,7 +351,7 @@ describe('部门退库', () => {
     const po = await post(ctx.owner, '/api/purchase-orders', { supplierId, orderDate: today, approveNow: true, lines: [{ materialId: m, purchaseQtyMilli: q(1), priceCents: 5000 }] });
     const line = po.body.po.lines[0];
     const rc = await doc(keeper, { docType: 'receipt', supplierId, purchaseOrderId: po.body.po.id, lines: [{ materialId: m, poLineId: line.id, deliveredMilli: q(10), acceptedMilli: q(10) }] });
-    await doc(keeper, { docType: 'issue', departmentId: bathId, handler: '浴区', lines: [{ materialId: m, qtyMilli: q(4) }] });
+    await doc(keeper, { docType: 'issue', departmentId: bathId, handler: '男宾部', lines: [{ materialId: m, qtyMilli: q(4) }] });
     const ret = (await ask(bath, [{ materialId: m, qtyMilli: q(4) }])).body.deptReturn as DeptReturn;
     const h = await api(ctx.app, keeper, 'GET', `/api/erp/dept-returns/${ret.id}/supplier-hints`);
     expect(h.body).toEqual([{ materialId: m, receipts: [{ docId: rc.id, docNo: rc.docNo, docDate: today, supplierName: '部门物品测试供应商', returnableMilli: q(10), inCentral: true }] }]);

@@ -112,8 +112,9 @@ test('库管入库', async ({ step }) => {
     expect(Number(priced!.price)).toBe(Number(priced!.ref));
     expect((await direct({ purchaseOrderId: 1 })).status).toBe(400);
     // 急采只有采购能登记（物资经办直接 403）；店主带上急采也拒绝
-    expect((await direct({ urgent: true, departmentId: 1 })).status).toBe(403);
-    expect((await direct({ urgent: true, departmentId: 1 }, boss)).status).toBe(400);
+    const [dept] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active ORDER BY id LIMIT 1`;
+    expect((await direct({ urgent: true, departmentId: Number(dept!.id) })).status).toBe(403);
+    expect((await direct({ urgent: true, departmentId: Number(dept!.id) }, boss)).status).toBe(400);
     expect((await direct({ direct: false })).body.error.code).toBe('PO_REQUIRED');
     // 拒收要写原因
     expect((await direct({ lines: [{ materialId: mat.id, deliveredMilli: q(5), acceptedMilli: q(4) }] })).status).toBe(400);

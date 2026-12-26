@@ -88,7 +88,7 @@ beforeAll(async () => {
     return list.body.find((d: { name: string }) => d.name === name).id as number;
   };
   deptA = await mk('采购部');
-  deptB = await mk('水吧');
+  deptB = await mk('餐饮部');
 }, 120_000);
 afterAll(async () => ctx.close());
 

@@ -80,6 +80,7 @@
 - [`DB_REVIEW_V8147.md`](DB_REVIEW_V8147.md)：数据库 Schema 评估与整改（8.1.47）
 - [`DEPT_ASSETS.md`](DEPT_ASSETS.md)：部门资产：分类、位置、入库、申购、盘点、每月成本
 - [`DEPT_ITEMS.md`](DEPT_ITEMS.md)：部门自己的东西：看成员、虚拟资产、退库、终止
+- [`DEPT_ORG.md`](DEPT_ORG.md)：每个部门一个小仓：部门档案跟着组织架构
 - [`DESKS_V8115.md`](DESKS_V8115.md)：8.1.15 · 前台拆成发卡台与收银台
 - [`DINING_BUFFET_ROOM.md`](DINING_BUFFET_ROOM.md)：餐厅：自助餐与包房点餐、厨房打印与防漏单（店主 2026-12-06）
 - [`DINING_ROOM_SETS.md`](DINING_ROOM_SETS.md)：餐饮菜单与包房套餐：三餐分级、楼层隔离、包房菜品管理、拆分等叫（店主 2026-12-12）

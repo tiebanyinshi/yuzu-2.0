@@ -22,6 +22,7 @@ export { registerDeptPlaceRoutes } from './places';
 export { registerRequestStopRoutes } from './request-stops';
 export { registerMaterialCategoryRoutes } from './category-admin';
 export { mergedMaterial } from './master';
+export { registerDepartmentRoutes } from './departments';
 export { registerMaterialSaveRoutes } from './material-save';
 export { registerOldStockRoutes } from './old-stock';
 export { registerMaterialMergeRoutes } from './material-merge';

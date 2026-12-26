@@ -64,7 +64,7 @@ beforeAll(async () => {
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
   const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('运营部');
-  deptB = await mk('水吧');
+  deptB = await mk('餐饮部');
   headA = await createStaff(ctx.sql, { username: 'head_a', displayName: '运营主管', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });
   await ctx.sql`UPDATE departments SET head_id = ${headA} WHERE id = ${deptA}`;
   reqA = await createStaff(ctx.sql, { username: 'mall_a', displayName: '运营部申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });

@@ -60,7 +60,7 @@ beforeAll(async () => {
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
   const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('客房部');
-  const deptB = await mk('水吧');
+  const deptB = await mk('餐饮部');
   reqAId = await createStaff(ctx.sql, { username: 'draft_a', displayName: '客房申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });
   await createStaff(ctx.sql, { username: 'draft_b', displayName: '水吧申购', role: 'backoffice', duties: ['request'], departmentId: deptB, password: PASSWORD, mustChangePassword: false });
   reqA = await login(ctx.app, 'draft_a');

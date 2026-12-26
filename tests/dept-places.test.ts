@@ -29,8 +29,8 @@ const at = (p: DeptPlaces, materialId: number) => p.materials.filter((m) => m.ma
 beforeAll(async () => {
   ctx = await setup();
   const depts = await ctx.sql<{ id: number; name: string; wh: number }[]>`SELECT d.id, d.name, w.id AS wh FROM departments d JOIN warehouses w ON w.department_id = d.id`;
-  bath = depts.find((d) => d.name === '浴区')!;
-  bar = depts.find((d) => d.name === '水吧')!;
+  bath = depts.find((d) => d.name === '男宾部')!;
+  bar = depts.find((d) => d.name === '餐饮部')!;
   const mk = (username: string, departmentId: number | null, duties: string[]) =>
     createStaff(ctx.sql, { username, displayName: username, role: 'backoffice', duties: duties as never, departmentId, password: PASSWORD, mustChangePassword: false });
   const headId = await mk('dp-head', bath.id, ['request']);

@@ -32,7 +32,7 @@ const ok = async <T = any>(p: ReturnType<typeof api>): Promise<T> => {
 };
 const stock = async (m: number) => Number((await ctx.sql<{ s: number }[]>`SELECT stock_milli AS s FROM warehouse_stock WHERE warehouse_id = ${wh} AND material_id = ${m}`)[0]?.s ?? 0);
 
-/** 建一样物料，给浴区小仓 n 个（直接记初始库存） */
+/** 建一样物料，给男宾部小仓 n 个（直接记初始库存） */
 async function material(n: number, over: Record<string, unknown> = {}) {
   seq += 1;
   const code = `PC${String(seq).padStart(4, '0')}`;
@@ -71,14 +71,14 @@ beforeAll(async () => {
   ctx = await setup();
   today = todayIn(ctx.config.timezone);
   const depts = await ctx.sql<{ id: number; name: string; warehouseId: number }[]>`SELECT d.id, d.name, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id`;
-  const bath = depts.find((d) => d.name === '浴区')!;
+  const bath = depts.find((d) => d.name === '男宾部')!;
   bathId = bath.id;
   wh = bath.warehouseId;
   const mk = (username: string, displayName: string, duties: string[], departmentId: number | null) =>
     createStaff(ctx.sql, { username, displayName, role: 'backoffice', duties: duties as never, departmentId, password: PASSWORD, mustChangePassword: false });
   await mk('pc-mei', '浴区阿梅', ['request'], bathId);
   await mk('pc-lan', '浴区阿兰', ['request'], bathId);
-  await mk('pc-bar', '水吧小李', ['request'], depts.find((d) => d.name === '水吧')!.id);
+  await mk('pc-bar', '水吧小李', ['request'], depts.find((d) => d.name === '餐饮部')!.id);
   await mk('pc-cost', '成本小周', ['cost'], null);
   [mei, lan, bar, coster] = (await Promise.all(['pc-mei', 'pc-lan', 'pc-bar', 'pc-cost'].map((u) => login(ctx.app, u)))) as [string, string, string, string];
 });
@@ -143,7 +143,7 @@ describe('按位置盘点', () => {
     const no = await submit(id, { leaveOut: [b] });
     expect(no.body.error.code, JSON.stringify(no.body)).toBe('COUNT_SPOTS_LEFT');
     await ok(submit(id));
-    const [p] = await stocktakeProgress(ctx.sql, [{ id: wh, name: '浴区小仓', kind: 'department', departmentId: bathId }], { bookBefore: new Date(Date.now() + 60_000), from: today, to: today });
+    const [p] = await stocktakeProgress(ctx.sql, [{ id: wh, name: '男宾部小仓', kind: 'department', departmentId: bathId }], { bookBefore: new Date(Date.now() + 60_000), from: today, to: today });
     expect(p!.missing.map((x) => x.materialId).sort()).toEqual([m2, m3].sort());
     expect([await stock(m1), await stock(m2), await stock(m3)]).toEqual([q(5), q(6), q(7)]);
   });
@@ -403,7 +403,7 @@ describe('设备和虚拟资产一起盘', () => {
   };
   const clear = async () => {
     await ctx.sql`UPDATE asset_cards SET status = 'scrapped' WHERE status <> 'scrapped'`;
-    await ctx.sql`UPDATE virtual_assets SET department_id = (SELECT id FROM departments WHERE name = '水吧')`;
+    await ctx.sql`UPDATE virtual_assets SET department_id = (SELECT id FROM departments WHERE name = '餐饮部')`;
   };
   beforeEach(clear);
   const seen = (kind: 'fixed' | 'virtual', id: number, state: string, note = '') => ({ kind, id, state, note });
@@ -482,15 +482,15 @@ describe('设备和虚拟资产一起盘', () => {
   });
 
   it('扫到别的部门的设备：记下来、不改它的卡片，也不算进本部门的数', async () => {
-    const other = await card('水吧冰箱', null, (await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE name = '水吧'`)[0]!.id);
+    const other = await card('水吧冰箱', null, (await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE name = '餐饮部'`)[0]!.id);
     const mine = await card('体重秤');
     const id = await start(mei, true);
-    expect(await ok(api(ctx.app, mei, 'GET', `${URL}/find-asset?no=${other.no.toLowerCase()}`))).toMatchObject({ id: other.id, departmentName: '水吧' });
+    expect(await ok(api(ctx.app, mei, 'GET', `${URL}/find-asset?no=${other.no.toLowerCase()}`))).toMatchObject({ id: other.id, departmentName: '餐饮部' });
     const d = await open(id, 0);
     await ok(save(id, 0, { version: d.spot.version, assets: [seen('fixed', mine.id, 'here'), seen('fixed', other.id, 'here')] }));
     const r = await result(id);
     expect(r.groups).toEqual([{ name: '设备', total: 1, same: 1, diff: 0, left: 0 }]);
-    expect(r.assets.find((a) => a.id === other.id)!.otherDepartment).toBe('水吧');
+    expect(r.assets.find((a) => a.id === other.id)!.otherDepartment).toBe('餐饮部');
     expect(await ctx.sql`SELECT version FROM asset_cards WHERE id = ${other.id}`).toMatchObject([{ version: 1 }]);
   });
 
@@ -511,7 +511,7 @@ describe('设备和虚拟资产一起盘', () => {
     await ctx.sql`UPDATE settings SET value = value || '{"stocktakeDay":1}'::jsonb WHERE key = 'inventory_cycle_rules'`;
     await sweepCountReminders(ctx.sql, ctx.config.timezone);
     expect(await sweepCountReminders(ctx.sql, ctx.config.timezone)).toBe(0);
-    const told = await ctx.sql`SELECT 1 FROM oa_notifications WHERE staff_id = ${head[0]!.id} AND title = '浴区的设备和账号该盘点了'`;
+    const told = await ctx.sql`SELECT 1 FROM oa_notifications WHERE staff_id = ${head[0]!.id} AND title = '男宾部的设备和账号该盘点了'`;
     expect(told).toHaveLength(1);
 
     const r = await ok(post(mei, URL, { departmentId: bathId }));

@@ -1027,6 +1027,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1141_team_leave_wallet_carry.sql',
   '1142_team_leave_wallet_carry_validate.sql',
   '1144_material_categories_v2.sql',
+  '1145_dept_org_link.sql',
+  '1146_dept_org_link_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

@@ -58,7 +58,7 @@ beforeAll(async () => {
   approver = await login(ctx.app, 'appr');
   const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('采购部');
-  deptB = await mk('水吧');
+  deptB = await mk('餐饮部');
   reqAId = await createStaff(ctx.sql, { username: 'req_a', displayName: '采购部申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });
   await createStaff(ctx.sql, { username: 'req_none', displayName: '没部门', role: 'backoffice', duties: ['request'], password: PASSWORD, mustChangePassword: false });
   await createStaff(ctx.sql, { username: 'req_b', displayName: '水吧申购', role: 'backoffice', duties: ['request'], departmentId: deptB, password: PASSWORD, mustChangePassword: false });
@@ -286,7 +286,7 @@ test('审核、转采购单、进度回写', async ({ step }) => {
     });
     expect(merged.status).toBe(201);
     const po = merged.body.po;
-    expect(po.lines[0].requests.map((r: { departmentName: string }) => r.departmentName)).toEqual(['采购部', '水吧']);
+    expect(po.lines[0].requests.map((r: { departmentName: string }) => r.departmentName)).toEqual(['采购部', '餐饮部']);
     for (const r of [a, b]) {
       const d = (await api(ctx.app, buyer, 'GET', `/api/erp/requests/${r.id}`)).body;
       expect(d.lines[0].progress).toMatchObject({ state: 'ordered', po: { id: po.id }, mergedLines: 2 });
@@ -393,7 +393,7 @@ describe('员工所属部门', () => {
     const put = (body: Record<string, unknown>) => api(ctx.app, boss, 'PUT', `/api/staff/${none.id}`, { displayName: none.displayName, role: none.role, duties: none.duties, active: true, ...body });
     expect((await put({ departmentId: 999_999 })).body.error.code).toBe('DEPARTMENT_INVALID');
     const set = (await put({ departmentId: deptB })).body.find((s: { id: number }) => s.id === none.id);
-    expect(set).toMatchObject({ departmentId: deptB, departmentName: '水吧' });
+    expect(set).toMatchObject({ departmentId: deptB, departmentName: '餐饮部' });
     expect((await put({})).body.find((s: { id: number }) => s.id === none.id).departmentId).toBe(deptB);
     const img = await upload(reqNoDept, 'now');
     expect((await submit(reqNoDept, [newLine({ imageIds: [img.id] })])).body.request.department.id).toBe(deptB);
