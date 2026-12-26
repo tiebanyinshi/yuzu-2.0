@@ -767,6 +767,19 @@ export interface EmenuGridChoice {
   published: boolean;
 }
 
+/** 电子菜单与菜品图片单张上限（10 MB，迁移 1092 放宽以原样直传高清原图，历史旧图不动） */
+export const EMENU_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** 单张图片 Base64 最大字符数（10 MB 经 Base64 编码后约 13.98 MB，留少量余量） */
+export const EMENU_IMAGE_BASE64_MAX = Math.ceil((EMENU_MAX_IMAGE_BYTES * 4) / 3) + 64;
+/** 电子菜单与菜品图片上传接口的请求体上限（JSON 包装 + Base64） */
+export const EMENU_IMAGE_BODY_LIMIT = 15_000_000;
+/** 单边最大像素与总像素上限（防止超大解压炸弹撑爆平板内存，同时放行高清相机原图） */
+export const EMENU_IMAGE_MAX_SIDE = 16_384;
+export const EMENU_IMAGE_MAX_PIXELS = 50_000_000;
+/** 电子菜单图片接口原样接收的图片格式 */
+export const EMENU_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export type EmenuImageMime = (typeof EMENU_IMAGE_MIMES)[number];
+
 /** 图片地址（要登录、要能打开平板点餐或维护电子菜单） */
 export const emenuImageUrl = (id: number | null | undefined) => (id ? `/api/emenu/images/${id}` : null);
 

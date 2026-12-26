@@ -15,7 +15,7 @@ import { api, errorMessage, isRejected } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn, downloadCsvRows, uuid } from '../../lib/utils';
 import { DishManageLink } from '../../components/DishManageLink';
-import { imagePayload } from '../../components/Images';
+import { dishImagePayload } from './dishImagePrep';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
@@ -147,7 +147,7 @@ export function DishMediaTab() {
     if (pendingOf(pending, 'media', d.id)) return toast({ tone: 'error', title: `「${d.name}」上一次保存还没有结果，先在上面处理` });
     setDropping(d.id);
     try {
-      const img = await api.post<{ id: number; url: string }>('/api/dining/dishes/images', await imagePayload(file), { timeoutMs: 30_000 });
+      const img = await api.post<{ id: number; url: string }>('/api/dining/dishes/images', await dishImagePayload(file), { timeoutMs: 60_000 });
       const key = uuid();
       await sendDishOp<DishSaveResult>({
         key,

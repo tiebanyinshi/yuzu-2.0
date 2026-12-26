@@ -28,12 +28,28 @@ export function OrderIcon({ color = INK }: { color?: string }) {
   );
 }
 
-/** 卡其色圆里的加号（设计稿直径 12.6） */
+/**
+ * 品牌部原图加号矢量（店主 2026-12-24，PENDING_DECISIONS.md BQ3）：
+ * 150×150 画布内直径 138 的圆（四边各留 6 安全边距，避免工作台与平板嵌套缩放时 SVG 裁切边缘），
+ * 内部加号采用单一闭合实心路径代替 0.6 细描边，避免分数倍缩放下的笔画割裂与断线。
+ */
+export const PLUS_DOT_VIEWBOX = '0 0 150 150';
+export const PLUS_DOT_PATH = 'M72.25 42.85H77.75V72.25H107.15V77.75H77.75V107.15H72.25V77.75H42.85V72.25H72.25Z';
+
+/** 卡其色圆里的加号（设计稿直径 12.6，按品牌部 SVG 原图等比还原） */
 export function PlusDot({ size = 12.6, muted = false }: { size?: number; muted?: boolean }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 12.6 12.6" aria-hidden style={{ display: 'block', opacity: muted ? 0.35 : 1 }}>
-      <circle cx="6.3" cy="6.3" r="6.3" fill={TAN} />
-      <path d="M3.35 6.3h5.9M6.3 3.35v5.9" stroke={LIGHT} strokeWidth="0.6" />
+    <svg
+      width={size}
+      height={size}
+      viewBox={PLUS_DOT_VIEWBOX}
+      preserveAspectRatio="xMidYMid meet"
+      shapeRendering="geometricPrecision"
+      aria-hidden
+      style={{ display: 'block', width: size, height: size, overflow: 'visible', opacity: muted ? 0.35 : 1 }}
+    >
+      <circle cx="75" cy="75" r="69" fill={TAN} />
+      <path d={PLUS_DOT_PATH} fill={LIGHT} />
     </svg>
   );
 }

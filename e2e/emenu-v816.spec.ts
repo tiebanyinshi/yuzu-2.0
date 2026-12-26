@@ -197,8 +197,10 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       await page.mouse.click(20, 600);
       await expect(page.getByTestId('emenu-drawer')).toHaveCount(0);
 
-      // 菜品大图：铺到屏幕边；顶栏的中英切换、搜索照常能点
+      // 菜品大图（BQ2：点击图片不再放大详情，由菜名打开）：铺到屏幕边；顶栏的中英切换、搜索照常能点
       await page.getByTestId('emenu-photo-1').click();
+      await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
+      await page.getByTestId('emenu-name-1').click();
       const photo = (await page.getByTestId('emenu-detail-photo').boundingBox())!;
       expect(photo.x).toBeLessThanOrEqual(0.5);
       expect(photo.x + photo.width).toBeGreaterThanOrEqual(XIAOMI.width - 0.5);
@@ -289,8 +291,10 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       const at = { x: d.x + d.width / 2, y: d.y + d.height / 2 };
       // 没开大图时装饰在最上面
       expect(await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.textContent === 'E2E 装饰', [at.x, at.y])).toBe(true);
-      // 开着大图：同一点上是大图，装饰被盖住
+      // 开着大图（BQ2：点图不再放大，点菜名打开）：同一点上是大图，装饰被盖住
       await page.getByTestId('emenu-photo-1').click();
+      await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
+      await page.getByTestId('emenu-name-1').click();
       await expect(page.getByTestId('emenu-detail')).toBeVisible();
       expect(await within(page, at.x, at.y, 'emenu-detail')).toBe(true);
     } finally {
@@ -314,6 +318,8 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
         await handTable(page);
         await tapWelcome(page);
         await page.getByTestId('emenu-photo-1').click();
+        await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
+        await page.getByTestId('emenu-name-1').click();
         await expect(page.getByTestId('emenu-detail')).toBeVisible();
 
         // 全屏背景照旧铺满整个屏幕宽度

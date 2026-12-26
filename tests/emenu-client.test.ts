@@ -520,3 +520,112 @@ describe('封面标题右下角的手绘圆环', async () => {
     });
   });
 });
+
+// 2026-12-24 品牌部工作台与平板电子菜单优化（BQ1–BQ3）：
+//   · BQ1：10 MB 内 JPG/PNG/WebP 原图直传（不降分辨率、不二次有损编码）；
+//   · BQ2：取消点击菜品图片放大菜品详情（保留点菜名查看详情）；
+//   · BQ3：按品牌部原图替换加号矢量（150×150 安全边距 + 单一闭合实心路径），并避免固定高文字块裁切加号顶部。
+describe('品牌部工作台与平板电子菜单优化（BQ1–BQ3）', async () => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { EMENU_IMAGE_MAX_PIXELS, EMENU_IMAGE_MAX_SIDE, EMENU_MAX_IMAGE_BYTES } = await import('../src/shared/emenu');
+  const { dishImagePayload, fitDishImageDims, shouldPassThroughDishImage, sniffImageBytes } = await import('../src/client/features/emenu/dishImagePrep');
+  const { PLUS_DOT_PATH, PLUS_DOT_VIEWBOX, PlusDot } = await import('../src/client/features/emenu/icons');
+  const { DishText, Photo } = await import('../src/client/features/emenu/pages');
+
+  test('BQ1：菜品图片魔数识别、10 MB 内原图逐字节直传与超大像素保护', async ({ step }) => {
+    await step('按文件头识别 JPEG / PNG / WebP，拒绝未知格式', () => {
+      expect(sniffImageBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg');
+      expect(sniffImageBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe('image/png');
+      expect(sniffImageBytes(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]))).toBe('image/webp');
+      expect(sniffImageBytes(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]))).toBeNull();
+    });
+    await step('10 MB 边界判断准确', () => {
+      expect(EMENU_MAX_IMAGE_BYTES).toBe(10 * 1024 * 1024);
+      expect(shouldPassThroughDishImage('image/jpeg', 1)).toBe(true);
+      expect(shouldPassThroughDishImage('image/png', EMENU_MAX_IMAGE_BYTES)).toBe(true);
+      expect(shouldPassThroughDishImage('image/webp', EMENU_MAX_IMAGE_BYTES + 1)).toBe(false);
+      expect(shouldPassThroughDishImage('image/jpeg', 0)).toBe(false);
+      expect(shouldPassThroughDishImage(null, 1024)).toBe(false);
+    });
+    await step('大于 1 MB 且不超过 10 MB 的高清 PNG 原图逐字节直传，不被二次压缩', async () => {
+      // 构造 2.4 MB 合法 PNG 头部数据（高于旧 1 MB 限制，低于新 10 MB 上限）
+      const raw = new Uint8Array(2_400_000);
+      raw.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x0a, 0x00], 0);
+      raw.fill(0x5a, 24);
+      const file = new File([raw], 'hero-4k.png', { type: 'image/png' });
+      const payload = await dishImagePayload(file);
+      expect(payload.mime).toBe('image/png');
+      const decoded = Buffer.from(payload.data, 'base64');
+      expect(decoded.length).toBe(raw.length);
+      expect(decoded.equals(Buffer.from(raw))).toBe(true);
+    });
+    await step('正常 4K / 8K 相机原图不缩分辨率，仅超大解压炸弹才收敛', () => {
+      expect(fitDishImageDims(4000, 3000)).toEqual({ w: 4000, h: 3000 });
+      expect(fitDishImageDims(7680, 4320)).toEqual({ w: 7680, h: 4320 });
+      const capped = fitDishImageDims(30_000, 30_000);
+      expect(capped.w).toBeLessThanOrEqual(EMENU_IMAGE_MAX_SIDE);
+      expect(capped.h).toBeLessThanOrEqual(EMENU_IMAGE_MAX_SIDE);
+      expect(capped.w * capped.h).toBeLessThanOrEqual(EMENU_IMAGE_MAX_PIXELS);
+    });
+  });
+
+  test('BQ2：菜品图片不带点击详情交互与浮起类，菜名保留点击查看详情', async ({ step }) => {
+    const sampleDish = {
+      id: 11,
+      name: '香煎鹅肝',
+      nameEn: 'Pan-Seared Foie Gras',
+      tagline: '',
+      taglineEn: '',
+      description: '外酥里嫩',
+      descriptionEn: '',
+      attrs: [],
+      attrsEn: [],
+      unit: '份',
+      unitEn: 'portion',
+      imageUrl: '/api/emenu/images/1',
+      detailUrl: '/api/emenu/images/2',
+      specs: [{ itemId: 101, label: '', labelEn: '', price: 9800, state: 'ok' as const, remaining: null }],
+    };
+    const ctx = { categoryName: '西式', open: true, onOpen: () => {}, onAdd: () => {} };
+    await step('Photo 组件不再输出 role="button"、em-lift 与 pointer 手型', () => {
+      const html = renderToStaticMarkup(createElement(Photo, { url: sampleDish.imageUrl, x: 40, y: 133.8, w: 428.5, h: 594.2, dish: sampleDish, ctx, label: '餐品展示' }));
+      expect(html).toContain('data-testid="emenu-photo-11"');
+      expect(html).not.toContain('role="button"');
+      expect(html).not.toContain('em-lift');
+      expect(html).not.toContain('cursor:pointer');
+    });
+    await step('DishText 菜名仍保留点击打开详情，且 fixedH 用 em-fixed-h 类而非内联 overflow:hidden', () => {
+      const cfg = {
+        def: { key: 'd0', label: '第 1 道', kind: 'text' as const, dish: 0, x: 636.9, y: 257.7, w: 170, h: 56, desc: 'none' as const, plus: 'text' as const },
+        x: 636.9,
+        y: 257.7,
+        w: 170,
+        h: 56,
+        hidden: false,
+        locked: false,
+        fixedH: true,
+      };
+      const html = renderToStaticMarkup(createElement(DishText, { dish: sampleDish, x: 636.9, y: 257.7, w: 170, ctx, cfg }));
+      expect(html).toContain('data-testid="emenu-name-11"');
+      expect(html).toContain('role="button"');
+      expect(html).toContain('class="em-fixed-h"');
+      expect(html).not.toContain('overflow:hidden');
+    });
+  });
+
+  test('BQ3：加号矢量按品牌部原图绘制（150×150 安全边距 + 单一实心闭合十字，无细描边）', async ({ step }) => {
+    await step('viewBox 与几何留白确保分数倍缩放不裁切圆边，十字实心闭合不割裂', () => {
+      expect(PLUS_DOT_VIEWBOX).toBe('0 0 150 150');
+      expect(PLUS_DOT_PATH.endsWith('Z')).toBe(true);
+      const html = renderToStaticMarkup(createElement(PlusDot, { size: 12.6 }));
+      expect(html).toContain('viewBox="0 0 150 150"');
+      expect(html).toContain('preserveAspectRatio="xMidYMid meet"');
+      expect(html).toContain('shape-rendering="geometricPrecision"');
+      expect(html).toContain('overflow:visible');
+      expect(html).toContain('<circle cx="75" cy="75" r="69" fill="var(--em-tan)"></circle>');
+      expect(html).toContain(`<path d="${PLUS_DOT_PATH}" fill="var(--em-light)"></path>`);
+      expect(html).not.toContain('stroke-width');
+    });
+  });
+});

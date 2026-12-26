@@ -36,14 +36,69 @@ export const MenuStrip = forwardRef<StripHandle, { count: number; index: number;
     const pos = useRef(index * STAGE_W);
     const drag = useRef<Drag | null>(null);
     const swallowClick = useRef(false);
+    const settleTimer = useRef(0);
+    const transitioning = useRef(false);
     const [zoom, setZoom] = useState<{ index: number; n: number } | null>(null);
+
+    const clearSettle = () => {
+      if (settleTimer.current) {
+        window.clearTimeout(settleTimer.current);
+        settleTimer.current = 0;
+      }
+    };
+
+    /**
+     * 停稳后回到普通定位（left，去掉 translate3d 与 will-change: transform）：
+     * 避免十几页宽的整条轨道在舞台缩放（Stage transform: scale）下长期占着超大 GPU 合成层，
+     * 导致平板高清屏把菜品照片按 1x 逻辑像素栅格化后再拉伸发糊。
+     */
+    const settleToLeft = (x: number) => {
+      const el = track.current;
+      clearSettle();
+      transitioning.current = false;
+      pos.current = x;
+      if (!el) return;
+      el.style.transition = 'none';
+      el.style.transform = '';
+      el.style.willChange = '';
+      el.style.left = `${-x}px`;
+    };
+
+    const applyDrag = (x: number) => {
+      const el = track.current;
+      clearSettle();
+      transitioning.current = false;
+      pos.current = x;
+      if (!el) return;
+      el.style.willChange = 'transform';
+      el.style.transition = 'none';
+      el.style.left = '0px';
+      el.style.transform = `translate3d(${-x}px, 0, 0)`;
+    };
 
     const apply = (x: number, animate: boolean) => {
       const el = track.current;
+      const from = pos.current;
       pos.current = x;
       if (!el) return;
-      el.style.transition = animate && live.current.animated ? 'transform var(--em-page) var(--em-ease)' : 'none';
+      if (!animate || !live.current.animated || x === from) {
+        settleToLeft(x);
+        return;
+      }
+      clearSettle();
+      if (!el.style.transform || el.style.transform === 'none') {
+        el.style.willChange = 'transform';
+        el.style.transition = 'none';
+        el.style.left = '0px';
+        el.style.transform = `translate3d(${-from}px, 0, 0)`;
+        void el.offsetWidth;
+      } else {
+        el.style.willChange = 'transform';
+      }
+      transitioning.current = true;
+      el.style.transition = 'transform var(--em-page) var(--em-ease)';
       el.style.transform = `translate3d(${-x}px, 0, 0)`;
+      settleTimer.current = window.setTimeout(() => settleToLeft(pos.current), 900);
     };
 
     useImperativeHandle(ref, () => ({
@@ -105,9 +160,12 @@ export const MenuStrip = forwardRef<StripHandle, { count: number; index: number;
       };
       const onDown = (e: PointerEvent) => {
         if (drag.current || (e.pointerType === 'mouse' && e.button !== 0)) return;
-        // 正在滑的时候按住：从现在滑到的地方接着拖
-        const m = new DOMMatrixReadOnly(getComputedStyle(rail).transform);
-        const base = Number.isFinite(m.m41) ? -m.m41 : pos.current;
+        // 正在滑的时候按住：从现在滑到的地方接着拖；停稳在静态定位时直接取 pos
+        let base = pos.current;
+        if (rail.style.transform && rail.style.transform !== 'none') {
+          const m = new DOMMatrixReadOnly(getComputedStyle(rail).transform);
+          if (Number.isFinite(m.m41)) base = -m.m41;
+        }
         drag.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, base, active: false, samples: [{ t: performance.now(), x: e.clientX }] };
       };
       const onMove = (e: PointerEvent) => {
@@ -124,7 +182,7 @@ export const MenuStrip = forwardRef<StripHandle, { count: number; index: number;
           }
           d.active = true;
           d.x0 = e.clientX;
-          apply(d.base, false);
+          applyDrag(d.base);
           try {
             el.setPointerCapture(d.id);
           } catch {
@@ -134,7 +192,11 @@ export const MenuStrip = forwardRef<StripHandle, { count: number; index: number;
         }
         d.samples.push({ t: performance.now(), x: e.clientX });
         if (d.samples.length > 12) d.samples.shift();
-        apply(dragPosition(d.base, dx / live.current.scale, live.current.count), false);
+        applyDrag(dragPosition(d.base, dx / live.current.scale, live.current.count));
+      };
+      const onTransitionEnd = (e: TransitionEvent) => {
+        if (e.target !== rail || e.propertyName !== 'transform' || !transitioning.current) return;
+        settleToLeft(pos.current);
       };
       // 拖完松手带出来的那一下点击不算（不然会点开手指底下的菜）
       const onClick = (e: MouseEvent) => {
@@ -160,20 +222,23 @@ export const MenuStrip = forwardRef<StripHandle, { count: number; index: number;
       el.addEventListener('pointercancel', end);
       el.addEventListener('click', onClick, true);
       el.addEventListener('wheel', onWheel, { passive: true });
+      rail.addEventListener('transitionend', onTransitionEnd);
       return () => {
+        clearSettle();
         el.removeEventListener('pointerdown', onDown);
         el.removeEventListener('pointermove', onMove);
         el.removeEventListener('pointerup', end);
         el.removeEventListener('pointercancel', end);
         el.removeEventListener('click', onClick, true);
         el.removeEventListener('wheel', onWheel);
+        rail.removeEventListener('transitionend', onTransitionEnd);
       };
     }, []);
 
     return (
       // 只在设计稿那一块里露出来（8.1.6：舞台铺到屏幕边、不再在 1024 处裁，左右翻时两边不露出相邻的页）
       <div ref={viewport} className="emenu-strip" style={{ ...box(0, 0, STAGE_W, STAGE_H), overflow: 'hidden' }} data-testid="emenu-strip">
-        <div ref={track} style={{ display: 'flex', width: count * STAGE_W, height: STAGE_H, willChange: 'transform' }}>
+        <div ref={track} style={{ position: 'relative', display: 'flex', width: count * STAGE_W, height: STAGE_H }}>
           {Array.from({ length: count }, (_, i) => (
             <div key={pageKey(i)} style={{ width: STAGE_W, height: STAGE_H, flex: 'none' }} data-page={i}>
               {Math.abs(i - index) <= 2 && (

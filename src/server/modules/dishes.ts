@@ -18,6 +18,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { defaultTier, sortTiers, tierPrice, type TierPrice } from '@shared/catalog';
+import { EMENU_IMAGE_BODY_LIMIT } from '@shared/emenu';
 import { DINING_OUTLET_LABELS, dishSlotOf, isDiningOutlet, MAX_DINING_ZONES, parseSlotKey, slotLabel, splitSlotKey, type DiningOutlet, type DiningOutletDef, type DiningSlot } from '@shared/dining';
 import {
   DISH_OP_LABELS,
@@ -1325,8 +1326,8 @@ export function registerDishRoutes(app: FastifyInstance, deps: Deps) {
     return xlsxReply(reply, file.fileName, file.buffer);
   });
 
-  // 图片：压缩后的 Base64，单张不超过 1 MB；存在电子菜单的图片表里（按内容去重、只追加）
-  app.post('/api/dining/dishes/images', { preHandler: mediaToo, bodyLimit: 1_600_000 }, async (req, reply) => {
+  // 图片：原图 Base64 直传，单张最大 10 MB；存在电子菜单的图片表里（按内容去重、只追加）
+  app.post('/api/dining/dishes/images', { preHandler: mediaToo, bodyLimit: EMENU_IMAGE_BODY_LIMIT }, async (req, reply) => {
     const img = await saveEmenuImage(sql, deps.config, req.body, req.actor);
     reply.code(201);
     return { id: img.id, url: dishImageUrl(img.id)! };
