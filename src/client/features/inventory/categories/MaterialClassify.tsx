@@ -31,7 +31,13 @@ export function ClassifyFields({ material, form, onChange, className }: { materi
   const ofCategory = cat?.manageMode ?? DEFAULT_MANAGE_MODE;
   return (
     <>
-      <Field label="小类" htmlFor="m-category" className={className} hint={material && !material.categoryId ? `原来的分类：${material.category || '没填'}` : '选项下面写着包含哪些东西'}>
+      <Field
+        label="小类"
+        htmlFor="m-category"
+        className={className}
+        aside={!material && <span className="text-[12px] font-semibold text-clay">必填</span>}
+        hint={material && !material.categoryId ? `原来的分类：${material.category || '没填'}` : '选项下面写着包含哪些东西'}
+      >
         <CategoryPicker
           id="m-category"
           categories={cats}

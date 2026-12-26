@@ -21,7 +21,17 @@ const post = (cookie: string, url: string, body: Body) => api(ctx.app, cookie, '
 const put = (cookie: string, url: string, body: Body) => api(ctx.app, cookie, 'PUT', url, { clientKey: randomUUID(), ...body });
 const list = async () => (await api<MaterialCategoryList>(ctx.app, ctx.owner, 'GET', P)).body;
 const cat = async (code: string): Promise<MaterialCategoryRow> => (await list()).rows.find((c) => c.code === code)!;
-const sku = (over: Body = {}): Body => ({ name: `分类物品${randomUUID().slice(0, 8)}`, inventoryUnit: '个', purchaseUnit: '个', purchaseFactorMilli: 1000, confirmSimilar: true, ...over });
+const sku = (over: Body = {}): Body => ({
+  name: `分类物品${randomUUID().slice(0, 8)}`,
+  specification: '通用',
+  inventoryUnit: '个',
+  purchaseUnit: '个',
+  purchaseFactorMilli: 1000,
+  issueUnit: '个',
+  issueFactorMilli: 1000,
+  confirmSimilar: true,
+  ...over,
+});
 const old = async (code: string, category = '', name = `旧物品${code}`) =>
   Number(
     (
@@ -99,7 +109,7 @@ describe('自动编号', () => {
     expect((await post(buyer, '/api/inventory/materials', { ...body, confirmSimilar: true })).status).toBe(201);
     // 别处的旧调用不带这一项：照旧直接建，不突然被拒
     const { confirmSimilar: _omit, ...plain } = body;
-    expect((await post(buyer, '/api/inventory/materials', { ...plain, code: 'SIM-2' })).status).toBe(201);
+    expect((await post(buyer, '/api/inventory/materials', { ...plain, code: '02040088' })).status).toBe(201);
   });
 });
 
@@ -301,6 +311,8 @@ describe('门店《SKU 录入》表', () => {
             '库存单位',
             '采购单位',
             '采购换算',
+            '领用单位',
+            '领用换算',
             '参考采购价',
             '商品条码',
             '管理效期',
@@ -347,7 +359,10 @@ describe('门店《SKU 录入》表', () => {
     expect(await cat('0118')).toBeUndefined();
   });
   it('SKU 录入那张从「SKU 物料信息导入」导：规格、换算、参考价、小类都读得到', async () => {
-    const f = book([['01070055', '示例老豆腐', '400g/盒', '01 餐饮食材', '0107 豆制品', 55, '盒', '箱', 24, 48.5, '6900000000017', '是', 7, 10, '01', '餐饮食材', '0107', '豆制品', null]], []);
+    const f = book(
+      [['01070055', '示例老豆腐', '400g/盒', '01 餐饮食材', '0107 豆制品', 55, '盒', '箱', 24, '盒', 1, 48.5, '6900000000017', '是', 7, 10, '01', '餐饮食材', '0107', '豆制品', null]],
+      [],
+    );
     const url = '/api/inventory/material-imports';
     const p = await api(ctx.app, buyer, 'POST', `${url}/preview`, { ...f, mode: 'append' });
     expect(p.status, JSON.stringify(p.body)).toBe(200);

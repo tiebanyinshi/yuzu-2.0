@@ -69,6 +69,12 @@ export const sameItemKey = (s: string): string =>
     .replace(/(\d)\s*[x×✕]\s*(?=\d)/g, '$1*')
     .replace(/[^\p{L}\p{N}]+/gu, (m, at: number, all: string) => (/\d/.test(all[at - 1] ?? '') && /\d/.test(all[at + m.length] ?? '') ? (m.trim()[0] ?? ' ') : ''));
 
+/** 「通用」就是不限规格（门店《SKU 录入》表的写法），和没写规格一样看 */
+export const specKey = (s: string) => {
+  const key = sameItemKey(s);
+  return key === '通用' ? '' : key;
+};
+
 interface SameEntry<T> {
   item: T;
   spec: string;
@@ -86,7 +92,8 @@ export class SameItemIndex<T> {
   add(name: string, specification: string, item: T): void {
     const key = sameItemKey(name);
     if (!key) return;
-    const e: SameEntry<T> = { item, spec: sameItemKey(specification), full: sameItemKey(`${name} ${specification}`) };
+    const spec = specKey(specification);
+    const e: SameEntry<T> = { item, spec, full: spec ? sameItemKey(`${name} ${specification}`) : key };
     for (const [map, k] of [
       [this.byName, key],
       [this.byFull, e.full],
@@ -101,8 +108,8 @@ export class SameItemIndex<T> {
   find(name: string, specification: string): T[] {
     const key = sameItemKey(name);
     if (!key) return [];
-    const spec = sameItemKey(specification);
-    const exact = this.byFull.get(sameItemKey(`${name} ${specification}`)) ?? [];
+    const spec = specKey(specification);
+    const exact = this.byFull.get(spec ? sameItemKey(`${name} ${specification}`) : key) ?? [];
     const loose = (this.byName.get(key) ?? []).filter((e) => e.spec === spec || !e.spec || !spec);
     return [...new Set([...exact, ...loose].map((e) => e.item))];
   }

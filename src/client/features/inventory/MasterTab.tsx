@@ -51,6 +51,7 @@ import { BatchClassifyButton, classifyForm, ClassifyFields, MaterialPartsDialog,
 import { useCategoryWrite, useMaterialCategories } from './categories/useCategories';
 import { FillDialog } from './old-stock/FillDialog';
 import { isIssuedCode, MANAGE_MODE_LABELS } from '@shared/material-categories';
+import { skuProblems } from '@shared/material-rules';
 import type { SimilarMaterial } from '@shared/material-similar';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { matchesMaterial } from './inputs';
@@ -276,6 +277,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                 <p className="font-bold">{m.name}</p>
                 <p className="text-[12px] text-ink-3">
                   {m.specification || '—'}
+                  {m.brand && <span className="ml-2">品牌 {m.brand}</span>}
                   {m.location && <span className="ml-2">库位 {m.location}</span>}
                   {m.barcode && <span className="num ml-2">条码 {m.barcode}</span>}
                 </p>
@@ -302,7 +304,14 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             header: '包装换算',
             headerClassName: 'w-[150px]',
             cellClassName: 'num text-ink-2',
-            cell: (m) => conversionText(m.purchaseUnit, m.purchaseFactorMilli, m.inventoryUnit),
+            cell: (m) => (
+              <>
+                {conversionText(m.purchaseUnit, m.purchaseFactorMilli, m.inventoryUnit)}
+                {m.issueUnit && m.issueUnit !== m.inventoryUnit && (
+                  <span className="block text-[12px] text-ink-3">领用：{conversionText(m.issueUnit, m.issueFactorMilli ?? 1000, m.inventoryUnit)}</span>
+                )}
+              </>
+            ),
           },
           {
             key: 'refPrice',
@@ -439,14 +448,28 @@ export function MaterialDialog({
   const low = form.low.trim() ? parseQty(form.low, decimals) : null;
   const price = form.price.trim() ? parseYuan(form.price) : null;
 
+  // 采购单位与库存单位相同时换算固定为 1（输入框显示 1、不可改）
+  const same = form.purchaseUnit.trim() !== '' && form.purchaseUnit.trim() === form.inventoryUnit.trim();
+  // 领用单位没动过就跟着库存单位；和库存单位一样换算是 1，和采购单位一样跟采购换算
+  const issueUnit = (form.issueUnit ?? form.inventoryUnit).trim();
+  const issueSame = !issueUnit || issueUnit === form.inventoryUnit.trim();
+  const issueFixed = issueSame || issueUnit === form.purchaseUnit.trim();
+  const issueFactor = issueSame ? 1000 : issueFixed ? factor : parseQty(form.issueFactor, decimals);
+  const must = m ? undefined : <span className="text-[12px] font-semibold text-clay">必填</span>;
+
   const save = async (confirmSimilar = false) => {
     if (!form.name.trim()) return setError('请填写名称');
     if (!m && !classify.categoryId) return setError('请选小类：编码按小类自动编');
     if (m && !form.code.trim() && !classify.recode) return setError('请填写编码');
-    if (!form.inventoryUnit.trim() || !form.purchaseUnit.trim()) return setError('请填写库存单位和采购单位');
-    // 采购单位与库存单位相同时换算固定为 1（输入框显示 1、不可改）
-    const sameUnits = form.purchaseUnit.trim() === form.inventoryUnit.trim();
-    if (!sameUnits && !factor) return setError(`换算数量格式不正确（最多 ${decimals} 位小数）`);
+    if (m && (!form.inventoryUnit.trim() || !form.purchaseUnit.trim())) return setError('请填写库存单位和采购单位');
+    if (m && !issueFactor) return setError('请填写领用换算');
+    if (!same && form.factor.trim() && !factor) return setError(`换算数量格式不正确（最多 ${decimals} 位小数）`);
+    if (!issueFixed && form.issueFactor.trim() && !issueFactor) return setError(`领用换算格式不正确（最多 ${decimals} 位小数）`);
+    // 新建要填齐（店主 2026-12-26，@shared/material-rules）：和服务端、导入同一份规则，缺的一次说全。修改以前建的不拦
+    const shelfLifeDays = form.expiryTracked && form.shelfLifeDays.trim() ? Number(form.shelfLifeDays) : null;
+    const problems = m ? [] : skuProblems({ ...form, purchaseFactorMilli: same ? 1000 : factor, issueUnit, issueFactorMilli: issueFactor, expiryTracked: form.expiryTracked, shelfLifeDays });
+    if (problems.length) return setError(problems.join('；'));
+    if (!same && !factor) return setError(`换算数量格式不正确（最多 ${decimals} 位小数）`);
     if (form.low.trim() && low === null) return setError('提醒线格式不正确');
     const coverDays = form.coverDays.trim() ? Number(form.coverDays) : null;
     if (coverDays !== null && (!Number.isInteger(coverDays) || coverDays < 1 || coverDays > 90)) return setError('提醒天数要是 1 到 90 的整数');
@@ -469,7 +492,10 @@ export function MaterialDialog({
       inventoryUnit: form.inventoryUnit.trim(),
       decimals,
       purchaseUnit: form.purchaseUnit.trim(),
-      purchaseFactorMilli: sameUnits ? 1000 : factor,
+      purchaseFactorMilli: same ? 1000 : factor,
+      brand: form.brand.trim(),
+      // 没动过领用单位的老物料不带：保持原样
+      ...(m && form.issueUnit === null ? {} : { issueUnit, issueFactorMilli: issueFactor }),
       refPriceCents: price,
       defaultSupplierId: Number(form.supplierId) || null,
       lowStockMilli: low,
@@ -477,7 +503,7 @@ export function MaterialDialog({
       counterUse: form.counterUse,
       weighed: form.weighed,
       expiryTracked: form.expiryTracked,
-      shelfLifeDays: form.shelfLifeDays.trim() ? Number(form.shelfLifeDays) : null,
+      shelfLifeDays: m && !form.expiryTracked && form.shelfLifeDays.trim() ? Number(form.shelfLifeDays) : shelfLifeDays,
       lowStockRemindAt: form.remindAt,
       expiryRemindDays,
       replenishMode: form.replenishMode,
@@ -515,7 +541,6 @@ export function MaterialDialog({
     onClose();
   };
 
-  const same = form.purchaseUnit.trim() !== '' && form.purchaseUnit.trim() === form.inventoryUnit.trim();
   // 按需采购（迁移 161）：不提补货、不做低库存提醒，两个提醒填了也不用（留着，改回来还在）
   const onDemand = form.replenishMode === 'on_demand';
   return (
@@ -525,11 +550,17 @@ export function MaterialDialog({
       width="max-w-2xl"
       title={m ? `编辑物料 · ${m.name}` : '新增物料'}
       description="相似名称、不同规格的物资请分开建档，不能直接合并比价。"
-      footer={<DialogActions onCancel={onClose} cancelVariant="secondary" keepCancel busy={saving} disabled={write.blocked} onConfirm={() => save()} confirmLabel="保存" />}
+      footer={
+        <>
+          {/* 表单长，缺什么写在按钮上面：不用滚到底才看得见 */}
+          {error && <Notice tone="error" title={error} className="w-full" />}
+          <DialogActions onCancel={onClose} cancelVariant="secondary" keepCancel busy={saving} disabled={write.blocked} onConfirm={() => save()} confirmLabel="保存" />
+        </>
+      }
     >
       <ErpPendingPanel types={['material_save']} filter={(op) => op.staffId === session.staff.id} onFound={(_op, ref) => void found(ref.refId)} className="mb-3 space-y-2" />
       <div className="grid gap-4 sm:grid-cols-6">
-        <Field label="名称" htmlFor="m-name" className="sm:col-span-6">
+        <Field label="名称" htmlFor="m-name" className="sm:col-span-6" aside={must}>
           <Input
             id="m-name"
             value={form.name}
@@ -558,8 +589,11 @@ export function MaterialDialog({
             className="num"
           />
         </Field>
-        <Field label="规格" htmlFor="m-spec" className="sm:col-span-6" hint="如 500ml × 24 瓶 / 均码独立包装">
-          <Input id="m-spec" value={form.specification} maxLength={80} onChange={(e) => set({ specification: e.target.value })} />
+        <Field label="规格" htmlFor="m-spec" className="sm:col-span-4" aside={must} hint="如 500ml × 24 瓶、均码独立包装；不限规格的写「通用」">
+          <Input id="m-spec" value={form.specification} maxLength={80} onChange={(e) => set({ specification: e.target.value })} data-testid="material-spec" />
+        </Field>
+        <Field label="品牌（选填）" htmlFor="m-brand" className="sm:col-span-2">
+          <Input id="m-brand" value={form.brand} maxLength={40} onChange={(e) => set({ brand: e.target.value })} data-testid="material-brand" />
         </Field>
         <Field label="库位" htmlFor="m-loc" className="sm:col-span-3" hint="放在仓库哪个架位，出入库台账导入时也会写">
           <Input id="m-loc" value={form.location} maxLength={20} onChange={(e) => set({ location: e.target.value })} placeholder="如 J-2" data-testid="material-location" />
@@ -584,7 +618,7 @@ export function MaterialDialog({
         <div className="rounded-lg border border-line bg-paper-2/50 p-4 sm:col-span-6">
           <p className="mb-3 text-[13px] font-bold text-ink-2">单位与换算</p>
           <div className="grid gap-4 sm:grid-cols-4">
-            <Field label="库存单位" htmlFor="m-unit" hint={unitLocked ? '已有流水，不能修改' : '按实际可盘点的颗粒度'}>
+            <Field label="库存单位" htmlFor="m-unit" aside={must} hint={unitLocked ? '已有流水，不能修改' : '按实际可盘点的颗粒度'}>
               <Input id="m-unit" value={form.inventoryUnit} maxLength={8} disabled={unitLocked} onChange={(e) => set({ inventoryUnit: e.target.value })} placeholder="双 / 瓶 / 卷" />
             </Field>
             <Field label="小数位" htmlFor="m-dec" hint={unitLocked ? '已有流水，只能增加' : '称重类可用小数'}>
@@ -596,9 +630,31 @@ export function MaterialDialog({
                 ))}
               </Select>
             </Field>
-            <TextField label="采购单位" id="m-punit" value={form.purchaseUnit} onValue={(v) => set({ purchaseUnit: v })} maxLength={8} placeholder="箱 / 提 / 桶" />
-            <Field label={`1 ${form.purchaseUnit || '采购单位'} =`} htmlFor="m-factor" hint={same ? '与库存单位相同' : form.inventoryUnit || '库存单位'}>
+            <Field label="采购单位" htmlFor="m-punit" aside={must}>
+              <Input id="m-punit" value={form.purchaseUnit} onChange={(e) => set({ purchaseUnit: e.target.value })} maxLength={8} placeholder="箱 / 提 / 桶" />
+            </Field>
+            <Field label={`1 ${form.purchaseUnit || '采购单位'} =`} htmlFor="m-factor" aside={must} hint={same ? '与库存单位相同' : form.inventoryUnit || '库存单位'}>
               <Input id="m-factor" value={same ? '1' : form.factor} disabled={same} inputMode="decimal" onChange={(e) => set({ factor: e.target.value })} className="num text-right" />
+            </Field>
+            <Field label="领用单位" htmlFor="m-iunit" aside={must} className="sm:col-span-2" hint="部门领的时候说的单位；和库存单位一样就不用改">
+              <Input id="m-iunit" value={form.issueUnit ?? form.inventoryUnit} maxLength={8} onChange={(e) => set({ issueUnit: e.target.value })} data-testid="material-issue-unit" />
+            </Field>
+            <Field
+              label="领用换算"
+              htmlFor="m-ifactor"
+              aside={must}
+              className="sm:col-span-2"
+              hint={issueSame ? '与库存单位相同' : issueFixed ? '与采购单位相同，跟采购换算' : `1 ${issueUnit} 合多少${form.inventoryUnit || '库存单位'}`}
+            >
+              <Input
+                id="m-ifactor"
+                value={issueSame ? '1' : issueFixed ? form.factor : form.issueFactor}
+                disabled={issueFixed}
+                inputMode="decimal"
+                onChange={(e) => set({ issueFactor: e.target.value })}
+                className="num text-right"
+                data-testid="material-issue-factor"
+              />
             </Field>
           </div>
           {factor && !same && (
@@ -712,7 +768,7 @@ export function MaterialDialog({
                 <span className="mt-1 flex items-center gap-1.5">
                   保质期
                   <Input fullWidth={false} inputMode="numeric" value={form.shelfLifeDays} onChange={(e) => set({ shelfLifeDays: e.target.value })} className="h-8 w-20" aria-label="保质期天数" />
-                  天（选填：填了的收货时只填生产日期也行）
+                  天（{m ? '选填' : '必填'}：填了的收货时只填生产日期也行）
                 </span>
               )}
               <span className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -768,7 +824,6 @@ export function MaterialDialog({
             />
           </div>
         )}
-        {error && <Notice tone="error" title={error} className="sm:col-span-6" />}
         {/* 自定义字段（8.0.21）：单独保存，不动物料本身 */}
         {m && <CustomFieldsCard entity="material" entityId={m.id} bare className="border-t border-line pt-3 sm:col-span-6" />}
         {/* 商品图（2026-12-09 需求 1，从采购商城「物料主档」挪过来）：单独保存 */}
@@ -789,6 +844,10 @@ function toForm(m: Material | null) {
     decimals: String(m?.decimals ?? 0),
     purchaseUnit: m?.purchaseUnit ?? '',
     factor: m ? formatQty(m.purchaseFactorMilli).replace(/,/g, '') : '',
+    brand: m?.brand ?? '',
+    /** null = 跟着库存单位 */
+    issueUnit: m?.issueUnit && m.issueUnit !== m.inventoryUnit ? m.issueUnit : (null as string | null),
+    issueFactor: m?.issueFactorMilli ? formatQty(m.issueFactorMilli).replace(/,/g, '') : '',
     price: m?.refPriceCents != null ? centsToInput(m.refPriceCents) : '',
     supplierId: m?.defaultSupplierId ? String(m.defaultSupplierId) : '',
     low: m?.lowStockMilli != null ? formatQty(m.lowStockMilli).replace(/,/g, '') : '',

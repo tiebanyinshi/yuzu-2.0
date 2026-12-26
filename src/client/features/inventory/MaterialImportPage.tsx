@@ -14,6 +14,7 @@ import {
   type MaterialImportResult,
   type MaterialImportSamePick,
 } from '@shared/inventory';
+import { SKU_SHEET_REQUIRED } from '@shared/material-rules';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
@@ -38,6 +39,7 @@ import { sameLeft, SameNames } from './MaterialImportSameNames';
 // 店主 2026-12-26（「加上同名提醒」，ES51）：名称和规格与已有的相同、编码不同的，预览里逐行选是不是同一样，选完自动再核对一次，没选完不能写入。
 
 const TEMPLATE_URL = '/api/inventory/material-imports/template';
+const SHEET_KIND_LABELS: Record<MaterialImportPreview['format'], string> = { sku: '《SKU 录入》表', scm: 'SCM 明细 / 编码总表', plain: '原来的模板' };
 const useMaterialImports = (enabled: boolean) => useQuery({ queryKey: ['inv', 'material-imports'], queryFn: () => api.get<MaterialImportResult[]>('/api/inventory/material-imports'), enabled });
 
 export function MaterialImportPage() {
@@ -165,11 +167,18 @@ export function MaterialImportPage() {
           <section className="space-y-3 rounded-lg border border-line bg-card p-5 shadow-card">
             <div className="flex flex-wrap items-center gap-3">
               <SheetLink href={TEMPLATE_URL} download="SKU物料信息导入模板.xlsx" testId="material-import-template" />
-              <span className="text-[12.5px] text-ink-3">SCM 商品分类明细的样式，后面几列是供应商报价（选填）；带两行示例，导入前删掉</span>
+              <span className="text-[12.5px] text-ink-3">门店《SKU 录入》表的样式，标色的 {SKU_SHEET_REQUIRED.length} 列必填；后面几列是供应商报价（选填）</span>
             </div>
             <p className="text-[12.5px] leading-relaxed text-ink-3">
-              认得三种表：下载的模板（SCM 商品分类明细）、物资编码总表、SKU 编码清单，以及原来的模板（编码、名称、库存单位……）。表头在前 12 行里自动找，多张工作表用第一张认得出表头的。
-              分类按「物资大类/物资子类」记，使用对象（B 员工用、C 顾客用）、采购状态、区域、用途记进备注；单位空着的暂按「个」建；年采购单价记成参考价。一份最多 {MATERIAL_IMPORT_MAX_ROWS} 行。
+              <b className="text-ink-2">门店《SKU 录入》表</b>直接选文件就能导，逐行按必填、选填核对，缺了、对不上的写明原因，不导那一行。必填：{SKU_SHEET_REQUIRED.join('、')}
+              。规格不限写「通用」；单位一样换算填 1；编码按小类加流水号，编码给了别的东西会提醒。系统没有单独一栏的（常用部门、默认仓库、最小采购量这些）记进备注。一份最多 {
+                MATERIAL_IMPORT_MAX_ROWS
+              }{' '}
+              行。
+            </p>
+            <p className="text-[12.5px] leading-relaxed text-ink-3">
+              以前的三种表也还认：SCM 商品分类明细、物资编码总表（SKU 编码清单）、原来的模板（编码、名称、库存单位……）。它们没有领用单位这些必填的列，新建的导完要到 SKU 维护补齐。表头在前 12
+              行里自动找，多张工作表用第一张认得出表头的。
             </p>
             <p className="text-[12.5px] leading-relaxed text-ink-3" data-testid="material-import-quote-hint">
               <b className="text-ink-2">供应商报价</b>
@@ -260,7 +269,7 @@ export function MaterialImportPage() {
             <section className="space-y-3" data-testid="material-import-preview-result">
               <div className="flex flex-wrap items-center gap-2 text-[13px]">
                 <span className="font-bold">共 {preview.rowCount} 行</span>
-                <Badge tone="neutral">{preview.format === 'scm' ? 'SCM 明细 / 编码总表' : '原来的模板'}</Badge>
+                <Badge tone="neutral">{SHEET_KIND_LABELS[preview.format]}</Badge>
                 <Badge tone="pine">能建 {preview.ready.length}</Badge>
                 {replace && (
                   <Badge tone="lake">
@@ -269,7 +278,7 @@ export function MaterialImportPage() {
                   </Badge>
                 )}
                 {replace && <Badge tone="ember">停用 {preview.deactivate.length}</Badge>}
-                {!replace && preview.updates.length > 0 && <Badge tone="lake">覆盖原编号 {preview.updates.length}</Badge>}
+                {!replace && preview.updates.length > 0 && <Badge tone="lake">按表更新 {preview.updates.length}</Badge>}
                 {preview.skipped.length > 0 && <Badge tone="lake">已存在、跳过 {preview.skipped.length}</Badge>}
                 {undecided > 0 && <Badge tone="yuzu">同名待选 {undecided}</Badge>}
                 {preview.failed.length > 0 && <Badge tone="clay">有问题 {preview.failed.length}</Badge>}
@@ -285,6 +294,11 @@ export function MaterialImportPage() {
                 </Notice>
               )}
               {preview.sameNames.length > 0 && (!preview.duplicateOf || repeatable) && <SameNames preview={preview} picks={same} busy={busy !== null} onPick={pickSame} />}
+              {preview.format !== 'sku' && preview.ready.length > 0 && (
+                <Notice tone="warning" title={`这份不是《SKU 录入》表：要新建的 ${preview.ready.length} 样没核对必填的几列`} data-testid="material-import-not-sku">
+                  规格、小类、领用单位这些表里没有或没写的不会拦，导完请到 SKU 维护补齐；要一次填齐，请用上面下载的模板。
+                </Notice>
+              )}
               {preview.failed.length > 0 && <IssueList title="有问题的行（物品和报价都不写，改好后可以另存一份再导入）" tone="clay" items={preview.failed} testId="material-import-failed" />}
               {!replace && preview.oldMatches.length > 0 && (
                 <div className="space-y-2 rounded-lg border border-yuzu/50 bg-yuzu-soft/40 p-4" data-testid="material-import-old-matches">
@@ -313,7 +327,7 @@ export function MaterialImportPage() {
                   testId="material-import-deactivate"
                 />
               )}
-              {replace && preview.updates.length > 0 && (
+              {preview.updates.length > 0 && (
                 <NameList
                   title={`按表更新的物料（${preview.updates.length} 样）`}
                   items={preview.updates.map((u) => (u.from ? `${u.from} → ${u.code} ${u.name}` : `${u.code} ${u.name}`))}

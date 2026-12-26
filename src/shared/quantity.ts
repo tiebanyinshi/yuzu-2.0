@@ -29,6 +29,9 @@ export function formatQty(milli: Milli): string {
   return `${sign}${int.toLocaleString('en-US')}${frac ? `.${frac}` : ''}`;
 }
 
+/** 这个数量用到几位小数 */
+export const qtyDecimals = (milli: Milli): number => (milli % 1000 === 0 ? 0 : milli % 100 === 0 ? 1 : milli % 10 === 0 ? 2 : 3);
+
 /** 数量是否符合物料允许的小数位 */
 export function fitsDecimals(milli: Milli, decimals: number): boolean {
   return milli % 10 ** (3 - decimals) === 0;

@@ -65,10 +65,10 @@ test.describe('台面日耗品、称重与对账（v0.7.13）', () => {
     await page.goto('/inventory/master');
     await page.getByRole('button', { name: '新增物料' }).click();
     const dialog = page.getByRole('dialog', { name: '新增物料' });
-    await dialog.getByRole('textbox', { name: '编码', exact: true }).fill(code);
     await dialog.getByRole('textbox', { name: '名称', exact: true }).fill(`E2E 一次性牙刷 ${code}`);
     await dialog.getByTestId('material-category').click();
     await dialog.getByTestId('material-category-0202').click();
+    await dialog.getByTestId('material-spec').fill('独立包装');
     await dialog.getByRole('textbox', { name: '库存单位', exact: true }).fill('支');
     await dialog.getByRole('textbox', { name: '采购单位', exact: true }).fill('盒');
     await dialog.getByRole('textbox', { name: '1 盒 =', exact: true }).fill('100');
@@ -77,7 +77,7 @@ test.describe('台面日耗品、称重与对账（v0.7.13）', () => {
     await expect(dialog).toBeHidden();
     await expect(page.getByRole('row', { name: new RegExp(code) }).getByText('台面日耗品')).toBeVisible();
 
-    const mat = (await getJson<{ id: number; code: string; counterUse: boolean }[]>(page, '/api/inventory/materials')).find((m) => m.code === code)!;
+    const mat = (await getJson<{ id: number; name: string; counterUse: boolean }[]>(page, '/api/inventory/materials')).find((m) => m.name === `E2E 一次性牙刷 ${code}`)!;
     expect(mat.counterUse).toBe(true);
     const sup = (await getJson<{ id: number; code: string }[]>(page, '/api/inventory/suppliers')).find((s) => s.code === 'S003')!;
     await receiveViaPo(page, sup.id, mat.id, 1000, 3_000); // 1 盒 = 100 支

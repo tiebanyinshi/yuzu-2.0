@@ -1,7 +1,7 @@
 // 物料导入认哪几种表（8.3.60，店主 2026-12-05「导入需要支持我上面发的三种表格的导入识别」，docs/ERP_V11.md 第 4.3 节）：
 //   · 原来的模板（编码、名称、库存单位……一行表头）；
 //   · SCM 商品分类明细（标题、说明两行在上，表头「新物品编号、物资大类、物资子类、原物品编号、物品名称、单位、年采购单价……」）；
-//   · 门店《SKU 录入》表（店主 2026-12-26）：一行表头，建档小类写成「四位编码 + 名称」，采购换算、参考采购价按采购单位；
+//   · 门店《SKU 录入》表（店主 2026-12-26，现在的模板）：有「建档小类」和「流水号」（或「领用单位」）的，按它的必填选填逐行核对（material-import-sku.ts）；
 //   · 物资编码总表 / SKU 编码清单（标题在上、第一列空着，表头「SCM物品编号、物品名称、单位、采购状态、物资大类、物资子类、使用对象……」）。
 // 表头按别名认（全角半角括号、斜杠、空格不计较），在每张工作表的前 12 行里找「编码 + 名称」都有的那一行；
 // 有「物资大类 / 物资子类」的按 SCM 格式读：分类 = 大类/子类，备注拼上使用对象、采购状态、区域、用途，编码是数字（Excel 吃掉了前面的 0 就补回来）。
@@ -10,7 +10,47 @@
 // 店主 2026-12-11（ES28「SKU 物料信息导入」）：表里还可以带供应商报价几列，同一行一并建报价（material-import.ts）。
 // 只做纯函数，不碰数据库。
 
-import type { MaterialCodeChoice, MaterialCodeColumn, MaterialCodeRole } from '@shared/inventory';
+import type { MaterialCodeChoice, MaterialCodeColumn, MaterialCodeRole, MaterialSheetKind } from '@shared/inventory';
+import type { ManageMode } from '@shared/material-categories';
+
+/** 文件里一行能改到物料上的值；null = 文件里没写，建新物料按默认、更新已有的保持原样 */
+export interface ImportPatch {
+  category: string | null;
+  specification: string | null;
+  inventoryUnit: string | null;
+  decimals: number | null;
+  purchaseUnit: string | null;
+  purchaseFactorMilli: number | null;
+  refPriceCents: number | null;
+  defaultSupplierId: number | null;
+  lowStockMilli: number | null;
+  expiryTracked: boolean | null;
+  shelfLifeDays: number | null;
+  location: string | null;
+  barcode: string | null;
+  note: string | null;
+  // 下面几项只有《SKU 录入》表有
+  brand: string | null;
+  issueUnit: string | null;
+  issueFactorMilli: number | null;
+  categoryId: number | null;
+  /** undefined = 没写；null = 写了、和小类的管法一样 */
+  manageMode: ManageMode | null | undefined;
+  active: boolean | null;
+}
+export interface ImportLine {
+  row: number;
+  code: string;
+  oldCode: string;
+  name: string;
+  patch: ImportPatch;
+  problems: string[];
+  warnings: string[];
+  /** 这一行写了报价（供应商、单价等任一格）：按规范名取格子；没写的为 null（ES28） */
+  quoteCell: ((name: string) => string) | null;
+  /** SCM 表「处理结果：待确认」、新编号还没定、先用原物品编号导入的行（店主 2026-12-11，ES35）：备注记「新编号待确认」 */
+  pendingCode: boolean;
+}
 
 /** 规范名 → 表头里可能的写法 */
 const ALIASES: Record<string, string[]> = {
@@ -27,6 +67,25 @@ const ALIASES: Record<string, string[]> = {
   用途: ['用途及复核事项', '用途'],
   处理结果: ['处理结果', '编码处理'],
   分类: ['分类', '建档小类'],
+  // 门店《SKU 录入》表（material-import-sku.ts）
+  建档大类: ['建档大类'],
+  建档小类: ['建档小类'],
+  流水号: ['流水号'],
+  领用单位: ['领用单位'],
+  领用换算: ['领用换算'],
+  品牌: ['品牌'],
+  管理类型: ['管理类型'],
+  启用状态: ['启用状态'],
+  默认供应商: ['默认供应商'],
+  常用部门: ['常用部门'],
+  默认仓库: ['默认仓库'],
+  是否可售: ['是否可售'],
+  库存上限: ['库存上限'],
+  '采购周期（天）': ['采购周期（天）', '采购周期'],
+  最小采购量: ['最小采购量'],
+  会计科目: ['会计科目'],
+  调整大类: ['调整大类'],
+  调整小类: ['调整小类'],
   规格: ['规格', '规格型号'],
   小数位: ['小数位'],
   采购单位: ['采购单位'],
@@ -62,15 +121,17 @@ export const normHeader = (s: string) =>
 
 const NORM_ALIASES = Object.fromEntries(Object.entries(ALIASES).map(([k, v]) => [k, v.map(normHeader)]));
 
-/** 这一行是不是表头：编码、名称两列都认得出 */
+/** 这一行是不是表头：名称和编码（或建档小类）两列都认得出 */
 export const isMaterialHeader = (cells: string[]) => {
   const set = new Set(cells.map(normHeader));
-  return NORM_ALIASES['编码']!.some((a) => set.has(a)) && NORM_ALIASES['名称']!.some((a) => set.has(a));
+  const has = (name: string) => NORM_ALIASES[name]!.some((a) => set.has(a));
+  // 《SKU 录入》表的编码能按小类和流水号算，没有编码那一列也认
+  return has('名称') && (has('编码') || has('建档小类'));
 };
 
 export interface MaterialSheetFormat {
-  /** scm：带物资大类 / 子类的三种表；plain：原来的模板 */
-  kind: 'scm' | 'plain';
+  /** sku：门店《SKU 录入》表；scm：带物资大类 / 子类的三种表；plain：原来的模板 */
+  kind: MaterialSheetKind;
   /** 规范名 → 列号（没有的不在里面） */
   col: Map<string, number>;
   /** 这一列在文件里有没有 */
@@ -138,7 +199,7 @@ export function materialFormat(header: string[], choice?: MaterialCodeChoice | n
       else col.set(ROLE_NAME[role], i);
     }
   }
-  const kind = col.has('大类') || col.has('子类') ? 'scm' : 'plain';
+  const kind = col.has('建档小类') && (col.has('流水号') || col.has('领用单位')) ? 'sku' : col.has('大类') || col.has('子类') ? 'scm' : 'plain';
   // SCM 明细表的「分类」列写的是 B / C（员工用 / 顾客用），不是物料分类
   if (kind === 'scm' && !col.has('使用对象') && col.has('分类')) col.set('使用对象', col.get('分类')!);
   if (kind === 'scm') col.delete('分类');

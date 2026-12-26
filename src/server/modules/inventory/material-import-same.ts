@@ -4,13 +4,13 @@
 // 只做纯函数，不碰数据库；预览与写入（锁里）用同一份。
 
 import { samePickFits, type MaterialImportMode, type MaterialImportSameMatch, type MaterialImportSameName, type MaterialImportSamePick } from '@shared/inventory';
-import { SameItemIndex, SIMILAR_LIMIT } from '@shared/material-similar';
+import { nameKey, SameItemIndex, SIMILAR_LIMIT } from '@shared/material-similar';
 
 interface SameLine {
   row: number;
   code: string;
   name: string;
-  patch: { specification: string | null; inventoryUnit: string | null };
+  patch: { specification: string | null; inventoryUnit: string | null; brand: string | null };
 }
 interface SameMaterial {
   id: number;
@@ -19,6 +19,7 @@ interface SameMaterial {
   specification: string;
   inventoryUnit: string;
   active: boolean;
+  brand: string;
 }
 
 export interface SameResult<L, M> {
@@ -28,7 +29,7 @@ export interface SameResult<L, M> {
   waiting: Map<L, M[]>;
   /** 选了是同一样、不新建也不改资料的行 → 是哪一样已有物料 */
   stays: Map<L, M>;
-  /** 全部覆盖时选了是同一样、按这一行更新的 → 哪一样 */
+  /** 选了是同一样、按这一行更新的 → 哪一样：全部覆盖，或《SKU 录入》表里那一样还没换成八位新编码 */
   adopts: Map<L, M>;
   /** 选了和表里前面一行（也要新建）是同一样的 → 那一行 */
   joins: Map<L, L>;
@@ -57,8 +58,14 @@ export function matchSameNames<L extends SameLine, M extends SameMaterial>(input
   fresh: readonly L[];
   claimed: Set<number>;
   picks: readonly MaterialImportSamePick[];
+  /** 表里前后重名的要不要问 */
+  withinSheet: boolean;
+  /** 追加时，选了是同一样的哪些按这一行更新；不给就都不改 */
+  adoptable?: (m: M) => boolean;
 }): SameResult<L, M> {
-  const { mode, existing, landed, fresh, claimed } = input;
+  const { mode, existing, landed, fresh, claimed, withinSheet, adoptable } = input;
+  /** 两边都写了品牌、又不一样的，是两样 */
+  const otherBrand = (a: string | null, b: string | null) => !!a && !!b && nameKey(a) !== nameKey(b);
   const picks = new Map(input.picks.map((p) => [p.row, p]));
   const out: SameResult<L, M> = { asks: new Map(), waiting: new Map(), stays: new Map(), adopts: new Map(), joins: new Map(), stale: [] };
   const known = new SameItemIndex<M>();
@@ -72,8 +79,11 @@ export function matchSameNames<L extends SameLine, M extends SameMaterial>(input
   const earlier = new SameItemIndex<L>();
   for (const l of fresh) {
     const spec = l.patch.specification ?? '';
-    const found = known.find(l.name, spec).slice(0, SIMILAR_LIMIT);
-    const first = found.length ? undefined : earlier.find(l.name, spec)[0];
+    const found = known
+      .find(l.name, spec)
+      .filter((m) => !otherBrand(m.brand, l.patch.brand))
+      .slice(0, SIMILAR_LIMIT);
+    const first = found.length || !withinSheet ? undefined : earlier.find(l.name, spec)[0];
     earlier.add(l.name, spec, l);
     const matches = first
       ? [{ code: first.code, name: first.name, specification: first.patch.specification ?? '', unit: first.patch.inventoryUnit ?? '', active: true, existing: false, row: first.row }]
@@ -91,7 +101,7 @@ export function matchSameNames<L extends SameLine, M extends SameMaterial>(input
     const lead = first && (out.joins.get(first) ?? first);
     const m = lead ? (out.adopts.get(lead) ?? out.stays.get(lead)) : found.find((x) => x.code === pick.same);
     if (!m) out.joins.set(l, lead!);
-    else if (mode === 'replace' && !claimed.has(m.id)) {
+    else if ((mode === 'replace' || adoptable?.(m)) && !claimed.has(m.id)) {
       claimed.add(m.id);
       rowOf.set(m.id, l.row);
       out.adopts.set(l, m);

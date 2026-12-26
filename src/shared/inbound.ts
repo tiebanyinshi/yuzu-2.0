@@ -37,7 +37,7 @@ export function searchMaterials(materials: readonly Material[], q: string, limit
   const parts = query.split(/\s+/).filter(Boolean);
   const fuzzy = usable.filter((m) => {
     if (exact.includes(m)) return false;
-    const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location} ${m.formerCodes?.join(' ') ?? ''}`.toLowerCase();
+    const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.brand ?? ''} ${m.category} ${m.location} ${m.formerCodes?.join(' ') ?? ''}`.toLowerCase();
     return parts.every((p) => text.includes(p));
   });
   return { exact, list: [...exact, ...fuzzy].slice(0, limit) };
