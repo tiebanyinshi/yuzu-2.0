@@ -495,7 +495,7 @@ describe('收货附件推送到财务待报销（11）', () => {
     const pl = forClaim.lines[0];
     const claim = await postClaim(ctx, coster, {
       expenseDate: today,
-      departmentId: (await ctx.sql<{ id: number }[]>`SELECT id FROM departments ORDER BY id LIMIT 1`)[0]!.id,
+      departmentId: (await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active ORDER BY id LIMIT 1`)[0]!.id,
       handlerId: buyerId,
       purpose: '客用消耗',
       purchaseOrderId: order.id,
@@ -615,7 +615,7 @@ describe('供应商比价看板（07）', () => {
     const a = sups.find((x) => x.code === 'S001')!;
     const b = sups.find((x) => x.code === 'S002')!;
     const ownerId = (await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'linlan'`)[0]!.id;
-    const deptId = (await ctx.sql<{ id: number }[]>`SELECT id FROM departments ORDER BY id LIMIT 1`)[0]!.id;
+    const deptId = (await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active ORDER BY id LIMIT 1`)[0]!.id;
     let n = 0;
     // 直接写已生效的单据（看板只读单据与明细；单价、换算、日期可控）
     const doc = async (type: string, date: string, line: { qty: number; price?: number; factor?: number }, extra: Record<string, unknown> = {}) => {

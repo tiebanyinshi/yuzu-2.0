@@ -118,7 +118,7 @@ beforeAll(async () => {
   coster = await staff('fin_cost', '成本丁', 'backoffice', ['cost']);
   const dept = (name: string) => addDepartment(ctx, name, boss);
   ids.rooms = await dept('客房部');
-  ids.bar = await dept('水吧');
+  ids.bar = await dept('餐饮部');
   reqA = await staff('req_rooms', '客房申购', 'backoffice', ['request'], ids.rooms);
   reqB = await staff('req_bar', '水吧申购', 'backoffice', ['request'], ids.bar);
   s1 = await supplier('S001');

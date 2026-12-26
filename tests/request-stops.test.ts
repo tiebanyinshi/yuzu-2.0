@@ -82,8 +82,8 @@ beforeAll(async () => {
   as.owner = ctx.owner;
   today = todayIn(ctx.config.timezone);
   const depts = await ctx.sql<{ id: number; name: string }[]>`SELECT id, name FROM departments`;
-  bathId = depts.find((d) => d.name === '浴区')!.id;
-  barId = depts.find((d) => d.name === '水吧')!.id;
+  bathId = depts.find((d) => d.name === '男宾部')!.id;
+  barId = depts.find((d) => d.name === '餐饮部')!.id;
   const mk = async (key: string, displayName: string, duties: string[], departmentId: number | null = null) => {
     id[key] = await createStaff(ctx.sql, { username: `rs-${key}`, displayName, role: 'backoffice', duties: duties as never, departmentId, password: PASSWORD, mustChangePassword: false });
     as[key] = await login(ctx.app, `rs-${key}`);
@@ -115,7 +115,7 @@ describe('还没下单', () => {
     const asked = await ok<{ stops: RequestStops }>(ask(as.bath!, r), 201);
     const l = asked.stops.lines[0]!;
     expect(l).toMatchObject({ stop: { status: 'pending', reason: '不需要了' }, plan: { stage: 'unordered', qtyMilli: q(3), baseMilli: null }, can: { request: false, decide: false, withdraw: true } });
-    expect(await told('head', '浴区申请终止 1 样')).toHaveLength(1);
+    expect(await told('head', '男宾部申请终止 1 样')).toHaveLength(1);
     expect(await reqOf(r.id)).toMatchObject({ pendingStops: 1, stoppedLines: 0, openLineIds: [r.lines[1]!.id] });
     expect(await openLineIds()).not.toContain(r.lines[0]!.id);
     expect(
@@ -178,7 +178,7 @@ describe('已下单、还没到货', () => {
     const r = await request(as.bath!, [[m, 2]]);
     const po = await order([[m, 2, [r.lines[0]!.id]]]);
     await ok(ask(as.head!, r), 201);
-    expect(await told('buyer', '浴区申请终止')).not.toHaveLength(0);
+    expect(await told('buyer', '男宾部申请终止')).not.toHaveLength(0);
     expect((await poOf(po.id)).lines[0]!.requests[0]!.stop).toMatchObject({ status: 'pending' });
     const l = (await stopsOf(as.buyer!, r.id))[0]!;
     expect(l.plan).toMatchObject({ stage: 'ordered', qtyMilli: q(2), baseMilli: q(20), extraMilli: 0, closesPo: true, po: { id: po.id } });

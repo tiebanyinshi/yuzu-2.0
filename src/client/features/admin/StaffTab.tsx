@@ -439,7 +439,8 @@ function StaffDialog({
   const [showAdjust, setShowAdjust] = useState(false);
   // 领料小仓（原「所属部门」，v0.7.8）：部门申购只能给它提需求单；读不到部门列表时不改原来的设置
   const departments = useDepartments(true);
-  const [departmentId, setDepartmentId] = useState<number | null>(null);
+  // 没动过的跟着岗位走（docs/DEPT_ORG.md，和服务端同一条规则）：新账号是岗位所在部门的小仓；改了岗位、原来用的就是原部门的（或没设）跟着换
+  const [pickedDept, setPickedDept] = useState<number | null | undefined>(undefined);
   const [active, setActive] = useState(true);
   // 挂哪几家门店（8.0.22）：只有一家店时不显示；总裁不用挂（所有门店都能进）
   const storesQ = useQuery({
@@ -470,7 +471,7 @@ function StaffDialog({
     setAdjust(existing?.permissionAdjust ?? { add: [], remove: [] });
     setShowAdjust(false);
     setAskSwitch(null);
-    setDepartmentId(existing?.departmentId ?? null);
+    setPickedDept(undefined);
     setActive(existing?.active ?? true);
     setStoreIds(null);
     setError(null);
@@ -507,6 +508,12 @@ function StaffDialog({
     }));
   };
 
+  const homeOf = (p: PositionKey | null) => (p && departments.data?.find((d) => d.active && d.orgKey === positionOf(p).department)?.id) || null;
+  const nextPosition = kind === 'special' ? null : position;
+  const kept = existing?.departmentId ?? null;
+  const followsPosition = !existing || (nextPosition !== existing.position && (kept === null || kept === homeOf(existing.position)));
+  const departmentId = pickedDept !== undefined ? pickedDept : followsPosition ? homeOf(nextPosition) : kept;
+
   const body = () => {
     if (kind === 'special') return { role: special, duties: [] };
     if (!position) throw new Error('请选择部门与岗位');
@@ -529,7 +536,7 @@ function StaffDialog({
           ...(kind === 'special' ? { username } : profileBody()),
           displayName: name,
           ...body(),
-          departmentId: departments.data ? departmentId : null,
+          ...(pickedDept !== undefined ? { departmentId: pickedDept } : {}),
         });
         onCreated(name, r.temporaryPassword);
       } else if (existing) {
@@ -540,7 +547,7 @@ function StaffDialog({
           displayName: name,
           ...body(),
           active,
-          ...(departments.data ? { departmentId } : {}),
+          ...(pickedDept !== undefined ? { departmentId: pickedDept } : {}),
           ...(profileChanged ? { ...profile, profileVersion: existing.profileVersion } : {}),
         });
         if (shownStores && storeIds && storeIds.join(',') !== storesQ.data!.storeIds.join(',')) {
@@ -731,8 +738,8 @@ function StaffDialog({
           </>
         )}
         {departments.data && (
-          <Field label="领料小仓" htmlFor="s-dept" hint="部门申购、本部门小仓用：只能给这个小仓提采购需求单、签收领料">
-            <Select id="s-dept" value={departmentId ?? ''} onChange={(e) => setDepartmentId(Number(e.target.value) || null)} data-testid="staff-dept">
+          <Field label="领料小仓" htmlFor="s-dept" hint="一般就是自己部门的，跟着岗位走，不用改；只能给这个小仓提采购需求单、签收领料">
+            <Select id="s-dept" value={departmentId ?? ''} onChange={(e) => setPickedDept(Number(e.target.value) || null)} data-testid="staff-dept">
               <option value="">不设置</option>
               {optionList(
                 departments.data.filter((d) => d.active || d.id === departmentId),

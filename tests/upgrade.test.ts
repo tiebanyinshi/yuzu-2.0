@@ -189,7 +189,7 @@ describe('升级后', () => {
   it('库存模块可用：默认部门与规则已就绪，店主可建档与录入初始库存', async () => {
     const owner = await login(app, 'owner');
     const deps = await api(app, owner, 'GET', '/api/inventory/departments');
-    expect(deps.body.map((d: { name: string }) => d.name)).toContain('浴区');
+    expect(deps.body.map((d: { name: string }) => d.name)).toContain('男宾部');
     const settings = await api(app, owner, 'GET', '/api/inventory/settings');
     expect(settings.body.approvalRules).toMatchObject({ purchase_order: true, payment: true });
     const m = await api(app, owner, 'POST', '/api/inventory/materials', { code: 'U001', name: '升级后物料', inventoryUnit: '包', purchaseUnit: '箱', purchaseFactorMilli: 20000 });

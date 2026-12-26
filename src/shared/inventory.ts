@@ -307,6 +307,10 @@ export interface Department {
   sortOrder: number;
   /** 部门主管（8.0.17，LC1）：需求单要主管确认时由他确认；没设为空 */
   head: { id: number; name: string; active: boolean } | null;
+  /** 对应组织架构里的哪个部门（docs/DEPT_ORG.md）：名称、顺序跟着它；null = 不在组织架构里 */
+  orgKey: string | null;
+  /** 组织架构里设的主管和这里不一样时：那边是谁 */
+  orgHead: { id: number; name: string } | null;
 }
 
 export interface Supplier {

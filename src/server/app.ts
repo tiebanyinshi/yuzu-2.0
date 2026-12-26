@@ -45,6 +45,7 @@ import { registerDeptStockRoutes } from './modules/inventory/dept-stock';
 import { registerDocRoutes } from './modules/inventory/docs';
 import {
   registerCountRoutes,
+  registerDepartmentRoutes,
   registerDeptAssetRoutes,
   registerDeptCostRoutes,
   registerDeptInboundRoutes,
@@ -615,6 +616,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerProductLibraryRoutes(app, deps);
   registerTechBoardRoutes(app, deps);
   registerMasterRoutes(app, deps);
+  registerDepartmentRoutes(app, deps);
   registerMaterialSaveRoutes(app, deps);
   registerMaterialCategoryRoutes(app, deps);
   registerOldStockRoutes(app, deps);

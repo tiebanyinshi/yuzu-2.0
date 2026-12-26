@@ -2,18 +2,17 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { REPLENISH_MODE_LABELS, REPLENISH_MODES, type Department, type Material, type Supplier } from '@shared/inventory';
+import { REPLENISH_MODE_LABELS, REPLENISH_MODES, type Material, type Supplier } from '@shared/inventory';
 import { fitsDecimals, formatQty } from '@shared/quantity';
 import { notifyErpReview } from '../govflow/index';
 import { isUniqueViolation, type Db, type Sql, type Tx } from '../../db';
-import { guard, guardAny } from '../../auth/guard';
+import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { sharedRead } from '../../lib/shared-read';
 import { idParam, parse } from '../../lib/validate';
 import { CENTRAL_WAREHOUSE_ID, type CoAcceptor } from '@shared/inventory';
-import type { DepartmentMembers } from '@shared/dept-items';
 import { ROLE_LABELS } from '@shared/labels';
 import { isIssuedCode, type ManageMode } from '@shared/material-categories';
 import type { Duty, Role } from '@shared/permissions';
@@ -39,7 +38,6 @@ import { lockSettings } from '../../lib/rule-settings';
 import { priceGuard } from './price-guard';
 import { storeTimeZone } from '../../lib/dates';
 import { withTx } from '../../lib/tx';
-import { onDuplicate } from '../../lib/duplicate';
 
 const MATERIAL_COLUMNS = (db: Db) => db`
   m.id, m.code, m.name, m.category, m.specification, m.inventory_unit, m.decimals, m.purchase_unit,
@@ -110,39 +108,6 @@ export const listSuppliers = (db: Db, includeInactive = false) =>
            ${SUPPLIER_PROFILE_JSON(db)} AS profile,
            active, is_synthetic FROM suppliers
     ${includeInactive ? db`` : db`WHERE active`} ORDER BY active DESC, code`;
-
-export const listDepartments = (db: Db, includeInactive = false) =>
-  db<Department[]>`
-    SELECT d.id, d.name, d.active, d.sort_order,
-           CASE WHEN h.id IS NULL THEN NULL ELSE json_build_object('id', h.id, 'name', h.display_name, 'active', h.active) END AS head
-    FROM departments d LEFT JOIN staff h ON h.id = d.head_id
-    ${includeInactive ? db`` : db`WHERE d.active`} ORDER BY d.active DESC, d.sort_order, d.id`;
-
-/**
- * 部门成员（店主 2026-12-23，docs/DEPT_ITEMS.md 第 1 节）：领料小仓设成这个部门的人、这个部门的主管，加上组织架构里同名部门的人。
- * 两份部门名单各管各的（部门档案管小仓，组织架构管岗位），只能按名称对上；没设或设成别的部门的标出来，去「员工账号」里改。
- */
-export async function departmentMembers(db: Db, id: number): Promise<DepartmentMembers> {
-  const [d] = await db<{ headId: number | null; orgKey: string | null }[]>`
-    SELECT d.head_id, (SELECT o.key FROM org_departments o WHERE trim(o.name) = trim(d.name) ORDER BY o.id LIMIT 1) AS org_key FROM departments d WHERE d.id = ${id}`;
-  if (!d) throw notFound('部门不存在');
-  const rows = await db<{ id: number; name: string; position: string | null; departmentId: number | null; departmentName: string | null }[]>`
-    SELECT s.id, s.display_name AS name, s.position, s.department_id, w.name AS department_name
-    FROM staff s LEFT JOIN departments w ON w.id = s.department_id LEFT JOIN position_catalog pc ON pc.key = s.position
-    WHERE s.active AND NOT s.system AND (s.department_id = ${id} OR s.id = ${d.headId} OR pc.department = ${d.orgKey})
-    ORDER BY (s.id = ${d.headId}) DESC NULLS LAST, (s.department_id = ${id}) DESC NULLS LAST, s.display_name, s.id`;
-  return {
-    members: rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      positionLabel: isPositionKey(r.position) ? positionLabel(r.position) : '',
-      usesWarehouse: r.departmentId === id,
-      otherWarehouse: r.departmentId === id ? null : r.departmentName,
-      isHead: r.id === d.headId,
-    })),
-    orgMatched: d.orgKey !== null,
-  };
-}
 
 const text = (max: number, label: string) => z.string().trim().max(max, `${label}最多 ${max} 个字`);
 const required = (max: number, label: string) => text(max, label).min(1, `请填写${label}`);
@@ -309,42 +274,6 @@ const BankInput = z.object({
     .default(''),
 });
 export type SupplierInputData = z.input<typeof SupplierInput>;
-
-const DepartmentInput = z.object({
-  name: required(16, '部门名称'),
-  active: z.boolean().default(true),
-  sortOrder: z.number().int().default(0),
-  // 部门主管（8.0.17，LC1）：没带这一项的保持原样（旧页面、别处的调用）；null = 不设
-  headId: z.number().int().positive().nullable().optional(),
-});
-
-/** 主管要是在职的员工 */
-async function assertHead(db: Db, headId: number | null | undefined) {
-  if (headId == null) return;
-  const [s] = await db<{ active: boolean }[]>`SELECT active FROM staff WHERE id = ${headId}`;
-  if (!s?.active) throw unprocessable('HEAD_INVALID', '选的部门主管不存在或已停用，请重新选择');
-}
-
-/** 停用部门前：它的小仓没有存货、没有待确认的单据 */
-async function assertDeptWarehouseEmpty(tx: Tx, departmentId: number) {
-  const left = await tx<{ name: string; stockMilli: number; inventoryUnit: string }[]>`
-    SELECT m.name, ws.stock_milli, m.inventory_unit FROM warehouse_stock ws
-    JOIN warehouses w ON w.id = ws.warehouse_id JOIN materials m ON m.id = ws.material_id
-    WHERE w.department_id = ${departmentId} AND ws.stock_milli > 0 ORDER BY m.code LIMIT 6`;
-  if (left.length > 0) {
-    throw unprocessable(
-      'DEPT_STOCK_NOT_EMPTY',
-      `这个部门的小仓还有存货（${left
-        .slice(0, 5)
-        .map((r) => `${r.name} ${formatQty(r.stockMilli)} ${r.inventoryUnit}`)
-        .join('、')}${left.length > 5 ? ' 等' : ''}），请先退回总仓或盘点到 0 再停用`,
-    );
-  }
-  const [pending] = await tx<{ docNo: string }[]>`
-    SELECT d.doc_no FROM inv_docs d JOIN warehouses w ON w.id = d.warehouse_id
-    WHERE w.department_id = ${departmentId} AND d.status IN ('submitted', 'awaiting_supplier') ORDER BY d.id LIMIT 1`;
-  if (pending) throw unprocessable('DEPT_DOCS_PENDING', `这个部门的小仓还有待确认的单据 ${pending.docNo}，请先确认或退回再停用`);
-}
 
 /** 归类与管法（docs/DEPT_ASSETS.md 第 3.1 节）：没带的保持原样。category 是已经锁住的小类，null = 不归类 */
 export interface MaterialClassify {
@@ -747,44 +676,5 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
         receiving: duties.includes('purchase') || duties.includes('stock') || !!position?.startsWith('outreach.'),
       };
     });
-  });
-
-  // 选部门主管用的名单（8.0.17，LC1）：在职的员工
-  app.get(
-    '/api/inventory/department-head-options',
-    { preHandler: guard('inventory.department') },
-    async () => sql<{ id: number; name: string }[]>`SELECT id, display_name AS name FROM staff WHERE active ORDER BY role = 'owner' DESC, display_name, id`,
-  );
-
-  // 部门：库存之外，费用报销（只有费用职责的员工也要选部门）与需求单也要用
-  app.get('/api/inventory/departments', { preHandler: guardAny('inventory.read', 'expense.read', 'request.create', 'request.review') }, async (req) => listDepartments(sql, all(req.query)));
-  // 部门成员：员工通讯录在职员工都能看，这里只多出领料小仓，与部门列表同一组权限
-  app.get('/api/inventory/departments/:id/members', { preHandler: guardAny('inventory.read', 'inventory.department') }, async (req) => departmentMembers(sql, parse(idParam, req.params).id));
-  app.post('/api/inventory/departments', { preHandler: guard('inventory.department') }, async (req) => {
-    const d = parse(DepartmentInput, req.body);
-    await assertHead(sql, d.headId);
-    const [row] = await sql<{ id: number }[]>`
-        INSERT INTO departments (name, active, sort_order, head_id) VALUES (${d.name}, ${d.active}, ${d.sortOrder}, ${d.headId ?? null}) RETURNING id`.catch(
-      onDuplicate(() => conflict('NAME_EXISTS', '部门名称已存在')),
-    );
-    await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'department', targetId: row!.id, detail: d, ip: req.ip });
-    return listDepartments(sql, true);
-  });
-  app.put('/api/inventory/departments/:id', { preHandler: guard('inventory.department') }, async (req) => {
-    const { id } = parse(idParam, req.params);
-    const d = parse(DepartmentInput, req.body);
-    await sql
-      .begin(async (tx) => {
-        // 停用前小仓要清空、没有待确认的单据（v0.7.11）；部门行排他锁与收发时的共享锁串行
-        const [cur] = await tx<{ active: boolean }[]>`SELECT active FROM departments WHERE id = ${id} FOR UPDATE`;
-        if (!cur) throw notFound('部门不存在');
-        if (cur.active && !d.active) await assertDeptWarehouseEmpty(tx, id);
-        await assertHead(tx, d.headId);
-        // 主管：没带这一项的保持原样；改主管只锁部门这一行，已经提交的需求单记着当时的主管（新主管也能确认，见 requests.ts）
-        await tx`UPDATE departments SET name = ${d.name}, active = ${d.active}, sort_order = ${d.sortOrder}${d.headId === undefined ? tx`` : tx`, head_id = ${d.headId}`} WHERE id = ${id}`;
-      })
-      .catch(onDuplicate(() => conflict('NAME_EXISTS', '部门名称已存在')));
-    await writeAudit(sql, { staffId: req.actor.id, action: 'inventory_master_saved', targetType: 'department', targetId: id, detail: d, ip: req.ip });
-    return listDepartments(sql, true);
   });
 }

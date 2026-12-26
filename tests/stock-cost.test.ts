@@ -127,7 +127,7 @@ test('随单据走', async ({ step }) => {
   await step('仓与仓之间挪动（领料到部门小仓）不改成本；两边流水金额一正一负', async () => {
     const m = await material('C003', { refPriceCents: 3000 });
     await ok(doc(ctx.owner, { docType: 'opening', approveNow: true, lines: [{ materialId: m.id, qtyMilli: q(10) }] }));
-    const [dept] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments ORDER BY id LIMIT 1`;
+    const [dept] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active ORDER BY id LIMIT 1`;
     const issued = await ok(doc(keeper, { docType: 'issue', departmentId: dept!.id, handler: '部门同事', lines: [{ materialId: m.id, qtyMilli: q(4) }] }));
     expect(['confirmed', 'submitted']).toContain(issued.status);
     expect(await cost(m.id)).toMatchObject({ avg: 3_000_000 });
@@ -154,7 +154,7 @@ test('随单据走', async ({ step }) => {
   await step('台面日耗品领到部门：领料单下面那笔「耗用」流水算进耗用成本；作废领料冲回（合并前 Codex 审查 b850838）', async () => {
     const m = await material('C005', { refPriceCents: 2000, counterUse: true });
     await ok(doc(ctx.owner, { docType: 'opening', approveNow: true, lines: [{ materialId: m.id, qtyMilli: q(10) }] }));
-    const [dept] = await ctx.sql<{ id: number; name: string }[]>`SELECT id, name FROM departments ORDER BY id DESC LIMIT 1`;
+    const [dept] = await ctx.sql<{ id: number; name: string }[]>`SELECT id, name FROM departments WHERE active ORDER BY id DESC LIMIT 1`;
     const usageOf = async () => {
       const r = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/cost');
       return (r.body.usage.rows as { warehouseName: string; label: string; costCents: number }[]).find((u) => u.warehouseName === dept!.name && u.label === '耗用')?.costCents ?? 0;

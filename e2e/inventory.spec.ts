@@ -136,7 +136,7 @@ test.describe('库存与采购流程', () => {
     if ((await stockOf(page, 'M018')) < 24) await topUp(baseURL!, 'M018', 'S005', 2);
     const before = await stockOf(page, 'M018');
     await page.getByRole('link', { name: '部门领料' }).first().click();
-    await page.getByRole('radio', { name: '水吧' }).click();
+    await page.getByRole('radio', { name: '餐饮部' }).click();
     await page.fill('#handler', '水吧小吴');
     await pickQuantity(page, '饮用水', 'M018', '领料数量', '24');
     // 「10 箱」与「10 瓶」一眼可辨：填了数再切到箱，先问换不换算（8.2.32 R9），换算后写清楚
@@ -148,7 +148,7 @@ test.describe('库存与采购流程', () => {
     await expect(page.getByText('部门领料已生效')).toBeVisible();
     expect(await stockOf(page, 'M018')).toBe(before - 24);
 
-    // 从单据详情发起领料退回（水吧小仓出、总仓进），最多退回原领料数量
+    // 从单据详情发起领料退回（餐饮部小仓出、总仓进），最多退回原领料数量
     await page.getByRole('button', { name: '查看单据' }).click();
     await expect(page.getByRole('dialog', { name: '库存单据详情' }).getByText('部门待签收')).toBeVisible();
     await page.getByRole('dialog', { name: '库存单据详情' }).getByRole('button', { name: '领料退回' }).click();

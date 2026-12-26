@@ -24,12 +24,12 @@ test.describe('每月使用成本', () => {
       return r.json();
     };
     const me = await get<{ calendarToday: string }>('/api/auth/me');
-    const dept = (await get<{ departments: { id: number; name: string; warehouseId: number }[] }>('/api/erp/dept-stock/meta')).departments.find((d) => d.name === '浴区')!;
+    const dept = (await get<{ departments: { id: number; name: string; warehouseId: number }[] }>('/api/erp/dept-stock/meta')).departments.find((d) => d.name === '男宾部')!;
     const code = `DC${Date.now() % 10_000_000}`;
     const m = await post('/api/inventory/materials', { code, name: `成本验收${code}`, inventoryUnit: '个', purchaseUnit: '个', purchaseFactorMilli: 1000, refPriceCents: 1234 });
     const doc = (body: object) => post('/api/inventory/docs', { clientKey: crypto.randomUUID(), docDate: me.calendarToday, approveNow: true, ...body });
     await doc({ docType: 'opening', lines: [{ materialId: m.id, qtyMilli: 10_000 }] });
-    await doc({ docType: 'issue', departmentId: dept.id, handler: '浴区', lines: [{ materialId: m.id, qtyMilli: 5_000 }] });
+    await doc({ docType: 'issue', departmentId: dept.id, handler: '男宾部', lines: [{ materialId: m.id, qtyMilli: 5_000 }] });
     const used = await doc({ docType: 'direct_use', warehouseId: dept.warehouseId, purpose: '客用消耗', note: '验收', lines: [{ materialId: m.id, qtyMilli: 2_000 }] });
 
     await page.goto('/erp/dept-cost');
@@ -43,7 +43,7 @@ test.describe('每月使用成本', () => {
     await page.setViewportSize({ width: 360, height: 800 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
     await page.getByRole('button', { name: '所有部门' }).click();
-    await expect(page.getByTestId('dept-cost-cards')).toContainText('浴区');
+    await expect(page.getByTestId('dept-cost-cards')).toContainText('男宾部');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 
     // 库管（物资经办）看不到部门成本：导航没有、直接打开送回 ERP 首页、接口拒绝

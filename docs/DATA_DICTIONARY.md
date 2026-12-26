@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 660 张表、7981 列。
+共 660 张表、7982 列。
 
 ## 目录
 
@@ -2576,6 +2576,7 @@ v0.7.28 ④（主线）：次卡（设计见 docs/SCHEDULE_FINISH.md 第 5 节�
 | sort_order | integer |  |  | 0 |  |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | head_id | bigint |  | 是 |  | staff |  |
+| org_key | text |  | 是 |  | org_departments | 对应组织架构里的哪个部门（org_departments.key）：名称、顺序跟着它；为空的是不在组织架构里的（系统自带的旧部门、员工食堂这类单独的小仓） |
 
 ### dept_inbound_lines
 

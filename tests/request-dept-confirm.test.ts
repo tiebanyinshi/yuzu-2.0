@@ -49,8 +49,8 @@ beforeAll(async () => {
   boss = await login(ctx.app, 'linlan', 'yuzu2026');
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
   const mk = (name: string) => addDepartment(ctx, name, boss);
-  deptA = await mk('浴区');
-  deptB = await mk('水吧');
+  deptA = await mk('浴区一组');
+  deptB = await mk('水吧一组');
   const staff = (username: string, displayName: string, departmentId: number | null) =>
     createStaff(ctx.sql, { username, displayName, role: 'backoffice', duties: ['request'], departmentId: departmentId ?? undefined, password: PASSWORD, mustChangePassword: false });
   await staff('req_a', '浴区申购', deptA);
@@ -76,13 +76,13 @@ describe('部门档案：主管', () => {
     expect(saved.status).toBe(200);
     expect(saved.body.find((d: { id: number }) => d.id === deptA).head).toEqual({ id: headAId, name: '王主管', active: true });
     // 旧页面不带 headId：主管不动
-    await api(ctx.app, boss, 'PUT', `/api/inventory/departments/${deptA}`, { name: '浴区', active: true, sortOrder: 3 });
+    await api(ctx.app, boss, 'PUT', `/api/inventory/departments/${deptA}`, { name: '浴区一组', active: true, sortOrder: 3 });
     expect((await api(ctx.app, boss, 'GET', '/api/inventory/departments')).body.find((d: { id: number }) => d.id === deptA)).toMatchObject({ sortOrder: 3, head: { id: headAId } });
     expect((await setHead(deptA, 999_999)).body.error.code).toBe('HEAD_INVALID');
     await ctx.sql`UPDATE staff SET active = false WHERE id = ${head2Id}`;
     expect((await setHead(deptA, head2Id)).body.error.code).toBe('HEAD_INVALID');
     await ctx.sql`UPDATE staff SET active = true WHERE id = ${head2Id}`;
-    expect((await api(ctx.app, reqA, 'PUT', `/api/inventory/departments/${deptA}`, { name: '浴区', active: true, sortOrder: 3, headId: null })).status).toBe(403);
+    expect((await api(ctx.app, reqA, 'PUT', `/api/inventory/departments/${deptA}`, { name: '浴区一组', active: true, sortOrder: 3, headId: null })).status).toBe(403);
   });
 });
 

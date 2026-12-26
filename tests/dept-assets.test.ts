@@ -23,11 +23,11 @@ beforeAll(async () => {
   ctx = await setup();
   today = todayIn(ctx.config.timezone);
   const depts = await ctx.sql<{ id: number; name: string; wh: number }[]>`SELECT d.id, d.name, w.id AS wh FROM departments d JOIN warehouses w ON w.department_id = d.id`;
-  dept = depts.find((d) => d.name === '浴区')!;
+  dept = depts.find((d) => d.name === '男宾部')!;
   const mk = (username: string, departmentId: number) =>
     createStaff(ctx.sql, { username, displayName: username, role: 'backoffice', duties: ['request'] as never, departmentId, password: PASSWORD, mustChangePassword: false });
   await mk('da-staff', dept.id);
-  await mk('da-other', depts.find((d) => d.name === '水吧')!.id);
+  await mk('da-other', depts.find((d) => d.name === '餐饮部')!.id);
   [staff, other] = (await Promise.all(['da-staff', 'da-other'].map((u) => login(ctx.app, u)))) as [string, string];
   for (const [key, code] of Object.entries({ towel: '0407', broom: '0907', wine: '0210', sheet: '0604' }) as [keyof typeof m, string][]) {
     const [row] = await ctx.sql<{ id: number }[]>`

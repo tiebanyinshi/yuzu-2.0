@@ -289,8 +289,8 @@ describe('② 采购单一键转报销（E2）', () => {
 describe('③ 部门备用金台账（E3）', () => {
   it('看板：余额、在手、待补付、待确认、本月支出、建议补足；台账逐笔带余额、期初期末、明细与途径；设置带版本号；自检一致', async () => {
     const { pettyAccountChecks } = await import('../src/server/modules/petty-accounts');
-    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name: '水吧' });
-    const deptB = (await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body.find((d: { name: string }) => d.name === '水吧').id as number;
+    await api(ctx.app, boss, 'POST', '/api/inventory/departments', { name: '餐饮部' });
+    const deptB = (await api(ctx.app, boss, 'GET', '/api/inventory/departments?all=1')).body.find((d: { name: string }) => d.name === '餐饮部').id as number;
     const daysAgo = (n: number) => new Date(Date.parse(`${today}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
 
     // 设置：只有能登记打款的人能改；版本号对不上的拒绝

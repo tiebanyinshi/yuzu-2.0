@@ -50,7 +50,7 @@ beforeAll(async () => {
   keeper = await login(ctx.app, 'lixiao', 'yuzu2026');
   payer = await login(ctx.app, 'qianfen', 'yuzu2026');
   const [bath] = await ctx.sql<{ id: number; warehouseId: number }[]>`
-    SELECT d.id, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '浴区'`;
+    SELECT d.id, w.id AS warehouse_id FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '男宾部'`;
   bathId = Number(bath!.id);
   bathWh = Number(bath!.warehouseId);
   const staff = async (username: string, displayName: string, duties: ('approve' | 'legal' | 'cost' | 'request')[], departmentId: number | null = null) => {

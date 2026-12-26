@@ -21,7 +21,7 @@ test.describe('部门自己的东西', () => {
 
   test('看部门成员；登记虚拟资产、续费、停用', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
-    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     await page.goto('/erp/info/departments');
     await page.getByTestId(`department-members-toggle-${bar.id}`).click();
     await expect(page.getByTestId(`department-members-${bar.id}`)).toBeVisible();
@@ -53,7 +53,7 @@ test.describe('部门自己的东西', () => {
   test('从领料单申请退库 → 库管少收一个、写明原因 → 部门减、总仓加', async ({ page }) => {
     await login(page, 'lixiao', '库存');
     const slipper = (await getJson<{ id: number; code: string }[]>(page, '/api/inventory/materials')).find((m) => m.code === 'M001')!;
-    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const res = await page.request.post('/api/inventory/docs', {
       data: { clientKey: crypto.randomUUID(), docType: 'issue', docDate: me.calendarToday, departmentId: bar.id, handler: 'E2E 水吧', lines: [{ materialId: slipper.id, qtyMilli: 5000 }] },
@@ -98,7 +98,7 @@ test.describe('部门自己的东西', () => {
     await login(page, 'linlan', '会员工作台');
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const slipper = (await getJson<{ id: number; code: string; name: string; purchaseUnit: string }[]>(page, '/api/inventory/materials')).find((m) => m.code === 'M001')!;
-    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     const supplier = (await getJson<{ id: number; active: boolean }[]>(page, '/api/inventory/suppliers')).find((s) => s.active)!;
     const post = async <T>(url: string, data: Record<string, unknown>) => {
       const r = await page.request.post(url, { data: { clientKey: crypto.randomUUID(), ...data } });

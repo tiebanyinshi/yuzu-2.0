@@ -83,7 +83,7 @@ beforeAll(async () => {
   };
   lawyer = await staff('legal_wu', '法务吴', ['legal']);
   mgr = await staff('mgr_c', '负责人丙', ['approve']);
-  const [d] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments ORDER BY id LIMIT 1`;
+  const [d] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active ORDER BY id LIMIT 1`;
   dept = await staff('dept_d', '部门丁', ['request'], Number(d!.id));
   const suppliers = (await api(ctx.app, boss, 'GET', '/api/inventory/suppliers?all=1')).body as { id: number; active: boolean }[];
   supplierId = suppliers.find((s) => s.active)!.id;

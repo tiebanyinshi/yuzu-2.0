@@ -14,6 +14,7 @@ import { writeAudit } from '../lib/audit';
 import { likeContains } from '../lib/like';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { assertFundsHandedOver } from './advance-controls';
+import { homeDepartmentSql } from '../lib/dept-warehouse';
 import { allowedStores } from './stores';
 import type { Deps } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
@@ -58,7 +59,8 @@ const CreateInput = z.object({
   /** 个人微调（只有超级管理员能给，GW8） */
   permissionAdjust: AdjustInput.optional(),
   /** 所属部门（v0.7.8：部门申购只能给自己的部门提需求单） */
-  departmentId: z.number().int().positive().nullable().default(null),
+  // 不给就是岗位所在的部门（docs/DEPT_ORG.md）；null = 不设
+  departmentId: z.number().int().positive().nullable().optional(),
   /** 不填则自动生成临时密码；员工首次登录必须修改 */
   password: z.string().optional(),
 });
@@ -198,7 +200,7 @@ const ListQuery = z.object({
  * all：全部部门、全部岗位（总裁、技术支持部碰不了的另见 assertTopAccount）。stores：有「管理员工账号」的人事（8.2.44）只管
  * 挂的门店都在自己能进的门店里的员工（多门店隔离照旧，Codex 安全审查 49a64d0）；总裁、技术支持部没有这个限制。
  */
-type StaffScope = { all: true; stores?: number[] } | { all: false; position: PositionKey; stores: number[]; departmentId: number | null };
+type StaffScope = { all: true; stores?: number[] } | { all: false; position: PositionKey; stores: number[]; departmentIds: number[] };
 /**
  * 多门店（Codex 安全审查 49a64d0）：负责人只管挂的门店都在自己能进的门店里的员工——
  * 不然登录店 A 的负责人能重置只挂店 B 的同部门员工的密码，再拿这个账号进店 B。没挂门店的员工按本店算。
@@ -211,9 +213,10 @@ async function staffScope(db: Db, actor: Actor): Promise<StaffScope> {
   if (can(actor, 'staff.dept') && actor.position && actor.position !== 'president' && actor.position !== 'gmo') {
     const dept = positionOf(actor.position).department;
     const stores = (await allowedStores(db, actor)).map((x) => Number(x.id));
-    // 领料小仓（Codex 安全审查 4e118c1）：负责人只能给员工配自己档案里的那个小仓（或不配），别的部门的小仓只有总裁能配
-    const [me] = await db<{ departmentId: number | null }[]>`SELECT department_id FROM staff WHERE id = ${actor.id}`;
-    return { all: false, position: `${dept}.staff` as PositionKey, stores, departmentId: me?.departmentId == null ? null : Number(me.departmentId) };
+    // 领料小仓（Codex 安全审查 4e118c1）：负责人只能给员工配本部门的小仓、自己档案里的那个小仓（或不配），别的部门的小仓只有总裁能配
+    const own = await db<{ id: number }[]>`
+      SELECT id FROM departments WHERE org_key = ${dept} UNION SELECT department_id FROM staff WHERE id = ${actor.id} AND department_id IS NOT NULL`;
+    return { all: false, position: `${dept}.staff` as PositionKey, stores, departmentIds: own.map((d) => d.id) };
   }
   throw forbidden('只能管理本部门员工的账号；您还没有部门岗位，请联系总裁');
 }
@@ -241,10 +244,10 @@ export async function assertStaffManageTarget(tx: Db, actor: Actor, staffId: num
   if (rows.length === 0) throw forbidden(scope.all ? '只能管理自己能进的门店的员工' : '负责人只能管理本部门「员工」岗位、本门店的账号');
 }
 
-/** 负责人给员工配的领料小仓：只能是自己的那个或不配 */
+/** 负责人给员工配的领料小仓：只能是本部门的、自己的那个或不配 */
 function assertDeptStock(scope: StaffScope, departmentId: number | null | undefined) {
   if (scope.all || departmentId === undefined || departmentId === null) return;
-  if (departmentId !== scope.departmentId) throw forbidden('负责人只能给员工配本部门的领料小仓；别的部门的小仓请总裁配');
+  if (!scope.departmentIds.includes(departmentId)) throw forbidden('负责人只能给员工配本部门的领料小仓；别的部门的小仓请总裁配');
 }
 
 /** 负责人范围内的员工（本部门员工岗位、挂的门店都在负责人能进的门店里、没有总裁给的个人加权与别的部门小仓）的条件；s 是 staff 表 */
@@ -257,7 +260,7 @@ function scopeCond(db: Db, scope: StaffScope) {
   // 总裁单独加过权限、或配了别的部门小仓的员工也不归负责人管：不然负责人重置密码就能用上总裁给的例外（Codex 安全审查 6dfff92）
   return db`(s.position = ${scope.position}
     AND coalesce(jsonb_array_length(s.permission_adjust->'add'), 0) = 0
-    AND (s.department_id IS NULL OR s.department_id = ${scope.departmentId}::bigint)
+    AND (s.department_id IS NULL OR s.department_id = ANY(${scope.departmentIds}::bigint[]))
     AND NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND NOT (x.store_id = ANY(${scope.stores}::bigint[])))
     AND (EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) OR ${DEFAULT_STORE_ID}::bigint = ANY(${scope.stores}::bigint[])))`;
 }
@@ -316,6 +319,7 @@ export async function createStaff(
     displayName: string;
     role: Role;
     duties?: Duty[];
+    /** 领料小仓；不给就是岗位所在的部门（docs/DEPT_ORG.md），null = 不设 */
     departmentId?: number | null;
     password: string;
     /** 事先算好的散列（OA-02 批量开通：几百个账号的散列在事务外先算，事务里不做长时间的计算）；给了就不再用 password 算 */
@@ -330,7 +334,7 @@ export async function createStaff(
   try {
     const [row] = await db<{ id: number }[]>`
       INSERT INTO staff (username, display_name, role, duties, department_id, password_hash, must_change_password, position, permission_adjust)
-      VALUES (${input.username}, ${input.displayName}, ${r.role}, ${uniqueDuties(r.duties)}, ${input.departmentId ?? null},
+      VALUES (${input.username}, ${input.displayName}, ${r.role}, ${uniqueDuties(r.duties)}, ${input.departmentId === undefined ? homeDepartmentSql(db, r.position) : input.departmentId},
               ${input.passwordHash ?? (await hashPassword(input.password))}, ${input.mustChangePassword}, ${r.position}, ${db.json((input.permissionAdjust ?? {}) as never)})
       RETURNING id`;
     return row!.id;
@@ -477,7 +481,14 @@ export function registerStaffRoutes(app: FastifyInstance, { sql }: Deps) {
         }
         await tx`
         UPDATE staff SET display_name = ${input.displayName}, role = ${resolved.role}, duties = ${uniqueDuties(resolved.duties)},
-               department_id = ${input.departmentId === undefined ? tx`department_id` : input.departmentId},
+               -- 没说改成哪个小仓的：换了岗位、原来用的是原岗位的部门（或没设），跟着换成新岗位的部门
+               department_id = ${
+                 input.departmentId !== undefined
+                   ? input.departmentId
+                   : positionChanged
+                     ? tx`CASE WHEN department_id IS NULL OR department_id = ${homeDepartmentSql(tx, beforePosition)} THEN ${homeDepartmentSql(tx, resolved.position)} ELSE department_id END`
+                     : tx`department_id`
+               },
                position = ${resolved.position},
                -- 改成专用账号（点餐平板、他店查询、设计师）清掉个人微调：专用账号的编辑框不显示微调，留着就是看不见的加权（Codex 审查 072a6e3）
                permission_adjust = ${isSpecialRole(resolved.role) ? tx.json(EMPTY_ADJUST as never) : permissionAdjust ? tx.json(permissionAdjust as never) : tx`permission_adjust`},

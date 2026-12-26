@@ -278,12 +278,45 @@ describe('待补资料', () => {
   });
 });
 
+describe('录完在采购商城里（docs/OLD_STOCK.md，ES37、ES38）', () => {
+  it('新建的物品部门当场看得到；没有供应商、没有参考价也能提交申请，先核库', async () => {
+    // 用例库默认关着核库，这里照正式的默认打开
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/inventory/purchase-rules', { stockCheckEnabled: true })).status).toBe(200);
+    const name = uniq('商城看得到');
+    const made = (await put([row({ name, qtyMilli: q(6) })])).body.made[0]!;
+    expect(await get(made.id)).toMatchObject({ infoPending: true, refPriceCents: null });
+    const catalog = await api<{ storeId: number; entities: { id: number }[]; items: { material: { id: number; name: string }; offers: unknown[]; purchasable: number }[] }>(
+      ctx.app,
+      bath,
+      'GET',
+      '/api/erp/shop/catalog',
+    );
+    expect(catalog.status).toBe(200);
+    expect(catalog.body.items.find((i) => i.material.id === made.id)).toMatchObject({ material: { name }, offers: [], purchasable: 0 });
+    const order = await api<{ request: { stockCheck: string; lines: { materialId: number; supplier: unknown; refPriceCents: number | null }[] } }>(ctx.app, bath, 'POST', '/api/erp/shop/requests', {
+      clientKey: randomUUID(),
+      storeId: catalog.body.storeId,
+      entityId: catalog.body.entities[0]!.id,
+      kind: 'catalog',
+      contactName: '男宾部小周',
+      budgetProject: '客用消耗',
+      needBy: '2099-01-01',
+      deliveryAddress: '男宾部布草间',
+      paymentIntent: 'company_direct',
+      priority: 'normal',
+      lines: [{ materialId: made.id, qtyMilli: q(2) }],
+    });
+    expect(order.status, JSON.stringify(order.body)).toBe(201);
+    expect(order.body.request).toMatchObject({ stockCheck: 'pending', lines: [{ materialId: made.id, supplier: null, refPriceCents: null }] });
+  });
+});
+
 describe('并到已有物品', () => {
   it('总仓和部门小仓的数量一起转过去；原来那样停用、不能再启用；同一份表再录对得上那一样', async () => {
     const into = await sku();
     const name = uniq('其实已有');
     const from = (await put([row({ name, location: 'K-9' })])).body.made[0]!;
-    const [w] = await ctx.sql<{ id: number; departmentId: number }[]>`SELECT id, department_id FROM warehouses WHERE department_id IS NOT NULL ORDER BY id LIMIT 1`;
+    const [w] = await ctx.sql<{ id: number; departmentId: number }[]>`SELECT w.id, w.department_id FROM warehouses w JOIN departments d ON d.id = w.department_id AND d.active ORDER BY w.id LIMIT 1`;
     const issue = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
       clientKey: randomUUID(),
       docType: 'issue',

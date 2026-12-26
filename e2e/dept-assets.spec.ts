@@ -17,7 +17,7 @@ const getJson = async <T>(page: Page, url: string) => (await (await page.request
 /** 建几样自己的东西、补录进水吧：别的用例改不到 */
 async function prepare(page: Page, names: string[]) {
   const tag = String(Date.now()).slice(-8);
-  const bar = (await getJson<{ departments: { id: number; name: string; warehouseId: number }[] }>(page, '/api/erp/dept-stock/meta')).departments.find((d) => d.name === '水吧')!;
+  const bar = (await getJson<{ departments: { id: number; name: string; warehouseId: number }[] }>(page, '/api/erp/dept-stock/meta')).departments.find((d) => d.name === '餐饮部')!;
   const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
   const items: { id: number; code: string; name: string }[] = [];
   for (const [i, n] of names.entries()) {
@@ -242,7 +242,7 @@ test.describe('部门资产', () => {
 
   test('设备：换保管人；报损批准以后卡片报废、从列表去掉', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
-    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const made = await page.request.post('/api/erp/assets', {
       data: { clientKey: crypto.randomUUID(), name: `E2E 冰箱${Date.now()}`, category: 'fixed', departmentId: bar.id, originalCents: 200_000, acquiredOn: me.calendarToday },
@@ -269,7 +269,7 @@ test.describe('部门资产', () => {
 
 test('部门资产在各种宽度都不横向溢出', async ({ page }) => {
   await login(page, 'linlan', '会员工作台');
-  const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+  const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
   const at = `/erp/dept-assets?dept=${bar.id}`;
   for (const url of [
     at,

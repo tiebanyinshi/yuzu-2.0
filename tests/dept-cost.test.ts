@@ -59,7 +59,7 @@ beforeAll(async () => {
   month = monthOf(today);
   last = addMonths(month, -1);
   lastDay = monthEnd(last);
-  const [d] = await ctx.sql<{ id: number; wh: number }[]>`SELECT d.id, w.id AS wh FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '浴区'`;
+  const [d] = await ctx.sql<{ id: number; wh: number }[]>`SELECT d.id, w.id AS wh FROM departments d JOIN warehouses w ON w.department_id = d.id WHERE d.name = '男宾部'`;
   bathId = Number(d!.id);
   bathWh = Number(d!.wh);
   const mk = async (username: string, over: Record<string, unknown>) => {
@@ -82,7 +82,7 @@ describe('和「库存 → 成本」对得上', () => {
     shoe = await material('DC-1', '0406', 250);
     const brush = await material('DC-2', '0406', 100, { counterUse: true });
     await doc({ docType: 'opening', lines: [shoe, brush].map((materialId) => ({ materialId, qtyMilli: q(100) })) });
-    const issue = (materialId: number, n: number, docDate = today) => doc({ docType: 'issue', docDate, departmentId: bathId, handler: '浴区', lines: [{ materialId, qtyMilli: q(n) }] });
+    const issue = (materialId: number, n: number, docDate = today) => doc({ docType: 'issue', docDate, departmentId: bathId, handler: '男宾部', lines: [{ materialId, qtyMilli: q(n) }] });
     await issue(shoe, 40);
     expect(await bath()).toMatchObject({ totalCents: 0 });
     // 台面日耗品领到部门就算用掉
@@ -142,7 +142,7 @@ describe('和「库存 → 成本」对得上', () => {
   it('没有成本、按 0 算的列出来；有成本的不列', async () => {
     const mystery = await material('DC-5', null, null);
     await doc({ docType: 'opening', lines: [{ materialId: mystery, qtyMilli: q(5) }] });
-    await doc({ docType: 'issue', departmentId: bathId, handler: '浴区', lines: [{ materialId: mystery, qtyMilli: q(5) }] });
+    await doc({ docType: 'issue', departmentId: bathId, handler: '男宾部', lines: [{ materialId: mystery, qtyMilli: q(5) }] });
     await doc({ docType: 'direct_use', warehouseId: bathWh, purpose: '客用消耗', note: '合成', lines: [{ materialId: mystery, qtyMilli: q(1) }] });
     expect((await summary()).unpriced.map((u) => u.code)).toEqual(['DC-5']);
   });
@@ -199,7 +199,7 @@ describe('谁能看', () => {
     expect(s.rows.map((r) => r.departmentId)).toEqual([bathId]);
     expect(s.unpriced.map((u) => u.code)).toEqual(['DC-5']);
     expect((await get(head, `/${bathId}`)).status).toBe(200);
-    const [other] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE id <> ${bathId} ORDER BY id LIMIT 1`;
+    const [other] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active AND id <> ${bathId} ORDER BY id LIMIT 1`;
     for (const path of [`/${other!.id}`, '/0', `/${other!.id}/materials/1`, '/0/materials/1']) expect((await get(head, path)).status, path).toBe(403);
     expect((await get<string>(head, '/export')).body).not.toContain('全公司');
     expect((await get(finance)).status).toBe(200);

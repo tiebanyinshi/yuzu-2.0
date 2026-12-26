@@ -40,7 +40,7 @@ beforeAll(async () => {
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
   const mk = (name: string) => addDepartment(ctx, name, boss);
   deptA = await mk('客房部');
-  deptB = await mk('水吧');
+  deptB = await mk('餐饮部');
   await createStaff(ctx.sql, { username: 'sheet_a', displayName: '客房申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });
   reqA = await login(ctx.app, 'sheet_a');
   mats = (await api(ctx.app, reqA, 'GET', '/api/erp/requests/meta')).body.materials;
@@ -64,7 +64,7 @@ test('部门表格导入（02）', async ({ step }) => {
         .filter((r) => r > 1)
         .map((r) => opts.get(r)?.get(c)?.value)
         .filter(Boolean);
-    expect(column(0)).toEqual(expect.arrayContaining(['客房部', '水吧']));
+    expect(column(0)).toEqual(expect.arrayContaining(['客房部', '餐饮部']));
     expect(column(1)).toContain('客用消耗');
     expect(column(3)).toContain(mats[0]!.code);
     // 下拉与提示写在需求表的数据验证里，部门、物品、用途引用选项表
@@ -86,7 +86,7 @@ test('部门表格导入（02）', async ({ step }) => {
     const later = shiftDate(today, 5);
     const csv = csvOf(DEPT_SHEET_COLUMNS, [
       deptRow({ 序号: 1, 物品名称: m1!.name, 用途: '客用消耗', 数量: 20, 期望到货日期: later, 参考单价: '35.5', 参考链接: 'https://example.com/a' }),
-      deptRow({ 序号: 2, 申请部门: '水吧', 物品名称: m2!.name, 用途: '客用消耗', 数量: 1 }),
+      deptRow({ 序号: 2, 申请部门: '餐饮部', 物品名称: m2!.name, 用途: '客用消耗', 数量: 1 }),
       deptRow({ 序号: 3, 物品名称: '没有这种东西', 用途: '客用消耗', 数量: 1 }),
       deptRow({ 序号: 4, 物品名称: m1!.name, 用途: '买着玩', 数量: 1 }),
       deptRow({ 序号: 5, 物品名称: m1!.name, 用途: '客用消耗', 数量: 'abc' }),
@@ -238,7 +238,7 @@ test('部门表格导入（02）', async ({ step }) => {
           {
             cells: DEPT_SHEET_COLUMNS.map((c) =>
               c === '申请部门'
-                ? '水吧'
+                ? '餐饮部'
                 : c === '物品名称'
                   ? mats[4]!.name
                   : c === '物料编号'
@@ -259,10 +259,10 @@ test('部门表格导入（02）', async ({ step }) => {
     ]);
     const p = await api(ctx.app, boss, 'POST', '/api/erp/requests/sheet/preview', { fileName: '水吧.xlsx', xlsxBase64: book.toString('base64') });
     expect(p.status, JSON.stringify(p.body)).toBe(200);
-    expect(p.body.rows[0]).toMatchObject({ issues: [], department: { id: deptB, name: '水吧' }, qtyMilli: q(2.5), needBy: shiftDate(today, 10), link: 'https://item.example.com/x?id=1' });
+    expect(p.body.rows[0]).toMatchObject({ issues: [], department: { id: deptB, name: '餐饮部' }, qtyMilli: q(2.5), needBy: shiftDate(today, 10), link: 'https://item.example.com/x?id=1' });
     const done = await api(ctx.app, boss, 'POST', '/api/erp/requests/sheet/import', { fileName: '水吧.xlsx', xlsxBase64: book.toString('base64'), clientKey: randomUUID() });
     expect(done.status).toBe(201);
-    expect(done.body.requests[0]).toMatchObject({ department: '水吧', lineCount: 1 });
+    expect(done.body.requests[0]).toMatchObject({ department: '餐饮部', lineCount: 1 });
     // 部门申购看不到别的部门的需求单：自己导入的这张也照样只在本部门
     expect((await api(ctx.app, reqA, 'GET', `/api/erp/requests/${done.body.request.id}`)).status).toBe(404);
   });

@@ -33,7 +33,7 @@ test.describe('两级库存：总仓 + 部门小仓', () => {
     await login(page, 'lixiao', '库存');
     const materials = await getJson<{ id: number; code: string }[]>(page, '/api/inventory/materials');
     const slipper = materials.find((m) => m.code === 'M001')!;
-    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const res = await page.request.post('/api/inventory/docs', {
       data: { clientKey: crypto.randomUUID(), docType: 'issue', docDate: me.calendarToday, departmentId: bar.id, handler: 'E2E 水吧', lines: [{ materialId: slipper.id, qtyMilli: 5000 }] },
@@ -41,9 +41,9 @@ test.describe('两级库存：总仓 + 部门小仓', () => {
     expect(res.status()).toBe(201);
     const issued = (await res.json()).doc as { id: number; docNo: string };
 
-    // 库存页按仓查看：水吧小仓里有拖鞋
+    // 库存页按仓查看：餐饮部小仓里有拖鞋
     await page.goto('/inventory');
-    await page.getByTestId('warehouse-select').selectOption({ label: '水吧小仓' });
+    await page.getByTestId('warehouse-select').selectOption({ label: '餐饮部小仓' });
     await expect(page.getByRole('list', { name: '部门小仓结存' }).getByText('宾客一次性拖鞋')).toBeVisible();
     // 领料单详情：部门待签收
     await page.goto(`/inventory/docs?doc=${issued.id}`);
@@ -124,7 +124,7 @@ test.describe('两级库存：总仓 + 部门小仓', () => {
     await page.getByTestId('urgent-link').click();
     await page.getByTestId('urgent-new').click();
     await expect(page.getByText(/急采：合计不超过/)).toBeVisible();
-    await page.getByTestId('urgent-dept').selectOption({ label: '水吧' });
+    await page.getByTestId('urgent-dept').selectOption({ label: '餐饮部' });
     await page.selectOption('#supplier', { label: `${s005.code} · ${s005.name}` });
     await page.getByLabel('添加物料').fill('饮用水');
     await page.keyboard.press('Enter');
@@ -151,7 +151,7 @@ test.describe('两级库存：总仓 + 部门小仓', () => {
     expect(await stockOf('M018')).toBe(waterBefore);
     await logout(page);
 
-    // ── 仓库到部门验收确认：进水吧小仓 ──
+    // ── 仓库到部门验收确认：进餐饮部小仓 ──
     await login(page, 'lixiao', '库存');
     await page.goto('/purchasing/urgent?view=verifying');
     await page.getByTestId(`urgent-row-${urgent.id}`).click();
@@ -180,7 +180,7 @@ test.describe('两级库存：总仓 + 部门小仓', () => {
 test.describe('平板布局', () => {
   test('本部门小仓与急采录入页面无横向溢出', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
-    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '水吧')!;
+    const bar = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     for (const url of [`/erp/dept-stock?dept=${bar.id}`, `/erp/dept-stock?dept=${bar.id}&view=docs`, '/purchasing/urgent', '/purchasing/urgent/new', `/erp/dept-count?dept=${bar.id}`]) {
       await page.goto(url);
       await page.waitForLoadState('networkidle');

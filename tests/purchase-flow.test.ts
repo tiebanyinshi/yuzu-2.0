@@ -25,7 +25,7 @@ const req = (over: Partial<FlowRequestFact> = {}): FlowRequestFact => ({
   id: 1,
   docNo: 'XQ-0001',
   status: 'approved',
-  departmentName: '浴区',
+  departmentName: '男宾部',
   requesterName: '林岚',
   submittedAt: hoursAgo(30),
   reviewedAt: hoursAgo(29),
@@ -116,7 +116,7 @@ describe('采购流程图 · 推算函数', () => {
       // 不用人审的采购单：没有「采购单审批」这一环
       expect(keys(f)).toEqual(['request', 'review', 'order', 'receive', 'stockin', 'pay']);
       expect(states(f)).toBe('dddcpp');
-      expect(node(f, 'request')).toMatchObject({ glyph: '部', role: '浴区 · 林岚', text: '已提交', link: { kind: 'request', id: 1 } });
+      expect(node(f, 'request')).toMatchObject({ glyph: '部', role: '男宾部 · 林岚', text: '已提交', link: { kind: 'request', id: 1 } });
       expect(node(f, 'review')).toMatchObject({ text: '已通过', role: '采购主管' });
       expect(node(f, 'order')).toMatchObject({ title: '采购下单', role: '采购 → 清野饮品', text: 'CG-0010 已下单', link: { kind: 'po', id: 10 } });
       // 11/6 下单，没填预计到货日：按 7 天算到 11/13，今天还不算超期
@@ -186,7 +186,7 @@ describe('采购流程图 · 推算函数', () => {
       const locked = buildPurchaseFlow(facts({ requests: [req({ status: 'submitted', reviewedAt: null, lockedToday: true })] }));
       expect(node(locked, 'review').text).toBe('截单后提交，明天起可审核');
       const back = buildPurchaseFlow(facts({ requests: [req({ status: 'returned', reason: '请补规格' })] }));
-      expect(node(back, 'review')).toMatchObject({ state: 'current', alert: '已退回：请补规格', role: '浴区 · 林岚' });
+      expect(node(back, 'review')).toMatchObject({ state: 'current', alert: '已退回：请补规格', role: '男宾部 · 林岚' });
       const no = buildPurchaseFlow(facts({ requests: [req({ status: 'rejected', reason: '库里还有' })] }));
       expect(no).toMatchObject({ end: 'rejected', stage: null, alert: false });
       expect(node(no, 'review').alert).toBe('不采购：库里还有');
@@ -394,11 +394,11 @@ describe('采购流程图 · 推算函数', () => {
       const merged = buildPurchaseFlow(
         facts({
           anchor: { kind: 'po', id: 10, docNo: 'CG-0010' },
-          requests: [req(), req({ id: 2, docNo: 'XQ-0002', departmentName: 'IT' }), req({ id: 3, docNo: 'XQ-0003', departmentName: '水吧', unorderedLines: 2 })],
+          requests: [req(), req({ id: 2, docNo: 'XQ-0002', departmentName: 'IT' }), req({ id: 3, docNo: 'XQ-0003', departmentName: '餐饮部', unorderedLines: 2 })],
           pos: [po()],
         }),
       );
-      expect(node(merged, 'request')).toMatchObject({ text: '3 张需求单', role: '浴区、IT、水吧' });
+      expect(node(merged, 'request')).toMatchObject({ text: '3 张需求单', role: '男宾部、IT、餐饮部' });
       // 从采购单看不管别的需求行下没下单
       expect(node(merged, 'order')).toMatchObject({ state: 'done', text: 'CG-0010 已下单' });
     });
@@ -458,8 +458,8 @@ describe('采购流程图 · 接口', () => {
     await createStaff(ctx.sql, { username: 'appr', displayName: '负责人', role: 'backoffice', duties: ['approve'], password: PASSWORD, mustChangePassword: false });
     approver = await login(ctx.app, 'appr');
     const mk = (name: string) => addDepartment(ctx, name, boss);
-    const deptA = await mk('浴区');
-    const deptB = await mk('水吧');
+    const deptA = await mk('男宾部');
+    const deptB = await mk('餐饮部');
     await createStaff(ctx.sql, { username: 'req_a', displayName: '浴区申购', role: 'backoffice', duties: ['request'], departmentId: deptA, password: PASSWORD, mustChangePassword: false });
     await createStaff(ctx.sql, { username: 'req_b', displayName: '水吧申购', role: 'backoffice', duties: ['request'], departmentId: deptB, password: PASSWORD, mustChangePassword: false });
     reqA = await login(ctx.app, 'req_a');
@@ -503,7 +503,7 @@ describe('采购流程图 · 接口', () => {
       expect(mine.status).toBe(200);
       expect(mine.body).toMatchObject({ anchor: { kind: 'request', id: created.id, docNo: created.docNo }, variant: 'A', stage: 'review', amountCents: null, end: null });
       expect((mine.body as PurchaseFlow).nodes.map((n) => `${n.key}:${n.state}`)).toEqual(['request:done', 'review:current', 'order:pending', 'receive:pending', 'stockin:pending', 'pay:pending']);
-      expect((mine.body as PurchaseFlow).nodes[0]).toMatchObject({ role: '浴区 · 浴区申购', text: '已提交' });
+      expect((mine.body as PurchaseFlow).nodes[0]).toMatchObject({ role: '男宾部 · 浴区申购', text: '已提交' });
       // 采购看得到金额（按参考价估：2 箱 × ¥450）
       expect((await one(buyer, 'request', created.id)).body).toMatchObject({ amountCents: 90_000, amountEstimated: true, variantText: '< ¥1,000 · 免比价' });
       // 别的部门的同事看不到这张；店员没有权限；部门同事不能直接看采购单、询价单的流程，也没有列表
@@ -538,7 +538,7 @@ describe('采购流程图 · 接口', () => {
       expect(p.status).toBe('approved');
       const byPo = (await one(buyer, 'po', p.id)).body as PurchaseFlow;
       expect(byPo).toMatchObject({ anchor: { kind: 'po', id: p.id }, variant: 'A', stage: 'receive', amountCents: 90_000, amountEstimated: false });
-      expect(byPo.nodes.find((n) => n.key === 'request')).toMatchObject({ state: 'done', role: '浴区 · 浴区申购', link: { kind: 'request', id: created.id } });
+      expect(byPo.nodes.find((n) => n.key === 'request')).toMatchObject({ state: 'done', role: '男宾部 · 浴区申购', link: { kind: 'request', id: created.id } });
       expect(byPo.nodes.find((n) => n.key === 'order')).toMatchObject({ state: 'done', text: `${p.docNo} 已下单`, link: { kind: 'po', id: p.id } });
       expect(byPo.nodes.find((n) => n.key === 'receive')).toMatchObject({ state: 'current', text: '供应商送货中', alert: null });
       mine = await one(reqA, 'request', created.id);
@@ -639,7 +639,7 @@ describe('采购流程图 · 接口', () => {
       expect(mine.title).toBe(mat.name);
       const text = JSON.stringify(mine);
       expect(text).not.toContain(other.name);
-      expect(text).not.toContain('水吧');
+      expect(text).not.toContain('餐饮部');
       expect(text).not.toContain(b.docNo);
       expect(mine.amountCents).toBeNull();
       // 采购从采购单看：两样都在

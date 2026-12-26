@@ -37,6 +37,7 @@ import { hashRequest } from '../../lib/idempotency';
 import { likeContains } from '../../lib/like';
 import { currentStoreId, DEFAULT_STORE_ID, inRowStore } from '../../lib/store-context';
 import { dateSchema, idParam, parse } from '../../lib/validate';
+import { closeOrgDepartment } from '../../lib/dept-warehouse';
 import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { onDuplicate } from '../../lib/duplicate';
 import { allowedStores } from '../stores';
@@ -438,6 +439,8 @@ export function registerOaOrgRoutes(app: FastifyInstance, deps: Deps) {
           WHERE pc.department = ${key} AND NOT s.system`;
         if (members!.onDuty > 0) throw conflict('DEPT_HAS_MEMBERS', `「${before.name}」还有 ${members!.onDuty} 位在职员工，先把他们转到别的部门（在「员工账号」里改岗位）再删`);
         if (members!.n > 0) throw conflict('DEPT_HAS_MEMBERS', `「${before.name}」的岗位还挂着 ${members!.n} 个停用或离职的账号，先在「员工账号」里把他们改到别的岗位再删；不用了也可以改名或换上级`);
+        // 部门档案与它的小仓（docs/DEPT_ORG.md）：小仓里还有东西、有没确认的单据的先清；清了以后停用，历史单据还查得到
+        await closeOrgDepartment(tx, key);
         await tx`DELETE FROM position_suggestions WHERE position_key IN (SELECT key FROM position_catalog WHERE department = ${key})`;
         await tx`DELETE FROM position_catalog WHERE department = ${key}`;
         await tx`DELETE FROM org_departments WHERE key = ${key}`;

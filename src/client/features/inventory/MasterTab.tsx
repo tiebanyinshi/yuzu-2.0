@@ -10,7 +10,6 @@ import {
   REPLENISH_MODE_LABELS,
   REPLENISH_MODES,
   hasPendingCode,
-  type Department,
   type Material,
   type ReconcileCycle,
   type ReplenishMode,
@@ -30,8 +29,8 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Field, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { SimRule } from './parts';
-import { DepartmentMemberList } from '../dept-items/DepartmentMembers';
-import { useDepartments, useInvalidateInventory, useMaterials, useSuppliers } from './queries';
+import { DepartmentsPanel } from './DepartmentsPanel';
+import { useInvalidateInventory, useMaterials, useSuppliers } from './queries';
 import { SUPPLIER_FILTERS, suppliersInView, type SupplierFilter } from './supplierFilters';
 import {
   AdmissionBadges,
@@ -85,7 +84,7 @@ export function MasterSection({ section, extra, quotes }: { section: MasterSecti
       {extra}
       {section === 'materials' && <Materials editable={editable} quotes={quotes} />}
       {section === 'suppliers' && <Suppliers editable={editable} />}
-      {section === 'departments' && <Departments editable={editable} />}
+      {section === 'departments' && <DepartmentsPanel editable={editable} />}
     </div>
   );
 }
@@ -1270,112 +1269,5 @@ function ContractFiles({ supplier, pendingContracted }: { supplier: Supplier; pe
       )}
       {error && <Notice tone="error" title={error} />}
     </section>
-  );
-}
-
-// ───────────────────────── 部门 ─────────────────────────
-
-function Departments({ editable }: { editable: boolean }) {
-  const departments = useDepartments(true);
-  const invalidate = useInvalidateInventory();
-  const [name, setName] = useState('');
-  const { run, busy } = useRun({ toastErrors: true });
-  // 点开看成员（店主 2026-12-23）：一次只展开一个部门
-  const [openId, setOpenId] = useState<number | null>(null);
-  // 部门主管（8.0.17，LC1）：需求单要主管确认时由他确认。名单只有能维护档案的人取得到
-  const heads = useQuery({ queryKey: ['inv', 'department-head-options'], queryFn: () => api.get<{ id: number; name: string }[]>('/api/inventory/department-head-options'), enabled: editable });
-  const save = (d: Department | null, body: { name: string; active: boolean; sortOrder: number; headId?: number | null }) =>
-    run(async () => {
-      if (d) await api.put(`/api/inventory/departments/${d.id}`, body);
-      else await api.post('/api/inventory/departments', body);
-      await invalidate();
-      if (!d) setName('');
-    });
-  // 2026-12-09《ERP 供应链模块优化》需求 9：名称一栏占满剩下的宽度、长名称自动换行（不截断、不被右边的主管与按钮挤成一列）；
-  // 窄屏上主管与操作折到名称下面一行。只改排版，不改部门的数据与功能
-  return (
-    <div className="max-w-3xl" data-testid="departments">
-      <p className="mb-2 text-[12.5px] leading-relaxed text-ink-3" data-testid="department-head-hint">
-        部门主管：需求单要主管先确认时（「ERP 设置 → 采购规则」里定哪些要确认）由他确认，确认以后采购才能审核通过。没设主管的部门不拦。
-      </p>
-      <p className="mb-3 text-[12.5px] leading-relaxed text-ink-3">
-        每个部门有一个小仓（新建部门时自动建）：仓库登记领料进部门小仓，部门在「部门资产」签收、耗用、盘点。停用部门前要先把它的小仓清空（退回总仓或盘点到 0）。
-      </p>
-      <div className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
-        <div className="hidden grid-cols-[minmax(0,1fr)_11rem_9.5rem] gap-3 border-b border-line bg-paper-2/60 px-4 py-2 text-[12.5px] font-semibold text-ink-3 sm:grid">
-          <span>部门</span>
-          <span>主管</span>
-          <span className="text-right">操作</span>
-        </div>
-        <ul className="divide-y divide-line/70">
-          {departments.data?.map((d) => (
-            <li
-              key={d.id}
-              className={cn('grid grid-cols-1 items-center gap-x-3 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_11rem_9.5rem]', !d.active && 'opacity-55')}
-              data-testid={`department-row-${d.id}`}
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="min-w-0 text-[14px] leading-snug font-semibold [overflow-wrap:anywhere] break-words" data-testid="department-name">
-                  {d.name}
-                </span>
-                {d.head && !d.head.active && <Badge tone="clay">主管已停用</Badge>}
-                {!d.active && <Badge>已停用</Badge>}
-              </div>
-              {editable ? (
-                <Select
-                  value={d.head ? String(d.head.id) : ''}
-                  disabled={busy}
-                  onChange={(e) => void save(d, { name: d.name, active: d.active, sortOrder: d.sortOrder, headId: e.target.value ? Number(e.target.value) : null })}
-                  className="h-9 w-full text-[13px]"
-                  aria-label={`${d.name}的主管`}
-                  data-testid={`department-head-${d.name}`}
-                >
-                  <option value="">没设主管</option>
-                  {/* 现在的主管停用了、不在名单里：照样列出来，免得一打开就像是没设 */}
-                  {d.head && !heads.data?.some((h) => h.id === d.head!.id) && (
-                    <option value={d.head.id}>
-                      {d.head.name}
-                      {d.head.active ? '' : '（已停用）'}
-                    </option>
-                  )}
-                  <RowOptions rows={heads.data} />
-                </Select>
-              ) : (
-                <span className="text-[12.5px] text-ink-3">{d.head ? `主管 ${d.head.name}` : '没设主管'}</span>
-              )}
-              <div className="flex sm:justify-end">
-                <Button size="sm" variant="ghost" aria-expanded={openId === d.id} onClick={() => setOpenId(openId === d.id ? null : d.id)} data-testid={`department-members-toggle-${d.id}`}>
-                  {openId === d.id ? '收起' : '成员'}
-                </Button>
-                {editable && (
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => save(d, { name: d.name, active: !d.active, sortOrder: d.sortOrder })}>
-                    {d.active ? '停用' : '启用'}
-                  </Button>
-                )}
-              </div>
-              {openId === d.id && (
-                <div className="col-span-full">
-                  <DepartmentMemberList id={d.id} name={d.name} />
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      </div>
-      {editable && (
-        <form
-          className="mt-3 flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (name.trim()) void save(null, { name: name.trim(), active: true, sortOrder: (departments.data?.length ?? 0) + 1 });
-          }}
-        >
-          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={16} placeholder="新部门名称" aria-label="新部门名称" className="h-10" />
-          <Button type="submit" variant="secondary" loading={busy} icon={<Plus className="size-4" />}>
-            添加
-          </Button>
-        </form>
-      )}
-    </div>
   );
 }

@@ -455,7 +455,7 @@ test.describe('8.2.32 采购链路：到货补发闭环与采购单数量拆解'
     const name = `E2E 换单位${tag}`;
     const m = await material(page, c, code, name, '包', '箱', 20_000, 40_000);
     await page.goto('/inventory/new/issue');
-    await page.getByRole('radio', { name: '水吧' }).click();
+    await page.getByRole('radio', { name: '餐饮部' }).click();
     await page.fill('#handler', '水吧小吴');
     await page.getByLabel('添加物料').fill(code);
     await page.keyboard.press('Enter');

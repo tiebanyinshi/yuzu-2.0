@@ -130,7 +130,7 @@ beforeAll(async () => {
   };
   lawyer = await staff('uc_legal', '法务甲', ['legal']);
   mgr = await staff('uc_mgr', '负责人乙', ['approve']);
-  deptId = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM departments ORDER BY id LIMIT 1`)[0]!.id);
+  deptId = Number((await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE active ORDER BY id LIMIT 1`)[0]!.id);
   const add = async (code: string, name: string) => {
     const list = (await api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code, name })).body as { id: number; code: string }[];
     return list.find((x) => x.code === code)!.id;

@@ -97,8 +97,8 @@ beforeAll(async () => {
   await ok(api(ctx.app, ctx.owner, 'PUT', '/api/inventory/purchase-rules', { stockCheckEnabled: true }));
   keeper = await login(ctx.app, 'lixiao', 'yuzu2026');
   buyer = await login(ctx.app, 'zhouyi', 'yuzu2026');
-  await api(ctx.app, ctx.owner, 'POST', '/api/inventory/departments', { name: '浴区' });
-  deptId = ((await api(ctx.app, ctx.owner, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === '浴区')!.id;
+  await api(ctx.app, ctx.owner, 'POST', '/api/inventory/departments', { name: '男宾部' });
+  deptId = ((await api(ctx.app, ctx.owner, 'GET', '/api/inventory/departments?all=1')).body as { id: number; name: string }[]).find((d) => d.name === '男宾部')!.id;
   await createStaff(ctx.sql, { username: 'pc_req', displayName: '浴区小周', role: 'backoffice', duties: ['request'], departmentId: deptId, password: PASSWORD, mustChangePassword: false });
   req = await login(ctx.app, 'pc_req');
   const list = (await api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code: 'PC01', name: '采购链路供应商' })).body as { id: number; code: string }[];
@@ -244,7 +244,7 @@ test('R1 采购到货后补发闭环', async ({ step }) => {
     // ③ 收货单详情：来源需求单与待补发；采购单行：到货待补发 1 箱
     const rkDoc = await getDoc(rk.id);
     expect(rkDoc.procurement!.requests).toEqual([expect.objectContaining({ lineId, requestId: r.id, docNo: r.docNo, pendingMilli: q(1), unit: '箱' })]);
-    expect((await getPo(poId)).lines[0]!.pendingReissue).toEqual([{ lineId, requestId: r.id, requestNo: r.docNo, departmentName: '浴区', pendingMilli: q(1), unit: '箱' }]);
+    expect((await getPo(poId)).lines[0]!.pendingReissue).toEqual([{ lineId, requestId: r.id, requestNo: r.docNo, departmentName: '男宾部', pendingMilli: q(1), unit: '箱' }]);
     // ⑤ 库管待办「到货待补发」有这一行
     expect((await pendingList()).map((x) => x.lineId)).toContain(lineId);
 
@@ -259,7 +259,7 @@ test('R1 采购到货后补发闭环', async ({ step }) => {
     expect(res.line).toMatchObject({ reissuedMilli: q(1), issuedMilli: q(2), pendingMilli: 0, completed: false, unsignedCount: 2 });
     expect(await centralOf(tissue)).toBe(before - q(20));
     const ly = await getDoc(res.doc.id);
-    expect(ly).toMatchObject({ docType: 'issue', status: 'confirmed', department: { id: deptId, name: '浴区' }, deptSign: null });
+    expect(ly).toMatchObject({ docType: 'issue', status: 'confirmed', department: { id: deptId, name: '男宾部' }, deptSign: null });
     expect(ly.lines.map((l) => [l.materialId, l.qtyMilli, l.enteredQtyMilli, l.enteredUnit])).toEqual([[tissue, q(20), q(1), '箱']]);
     expect(ly.procurement!.issueSource).toEqual({ type: 'arrival_reissue', request: { id: r.id, docNo: r.docNo }, receipt: { id: rk.id, docNo: rk.docNo } });
     const [src] = await ctx.sql<{ requestLineId: number }[]>`SELECT request_line_id FROM inv_issue_sources WHERE inv_doc_id = ${res.doc.id}`;

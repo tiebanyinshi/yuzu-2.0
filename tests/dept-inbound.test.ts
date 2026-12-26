@@ -51,8 +51,8 @@ beforeAll(async () => {
   today = todayIn(ctx.config.timezone);
   who.owner = ctx.owner;
   const depts = await ctx.sql<{ id: number; name: string; wh: number }[]>`SELECT d.id, d.name, w.id AS wh FROM departments d JOIN warehouses w ON w.department_id = d.id AND w.store_id = 1`;
-  bath = depts.find((d) => d.name === '浴区')!;
-  spa = depts.find((d) => d.name === 'SPA')!;
+  bath = depts.find((d) => d.name === '男宾部')!;
+  spa = depts.find((d) => d.name === '康美部')!;
   for (const [u, duties, dept] of [
     ['di_keeper', ['stock'], null],
     ['di_keeper2', ['stock'], bath.id],

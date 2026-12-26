@@ -275,7 +275,7 @@ describe('采购单', () => {
       });
       expect(direct.status).toBe(422);
       expect(direct.body.error.code).toBe('PO_REQUIRED');
-      const [dept] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE name = '浴区'`;
+      const [dept] = await ctx.sql<{ id: number }[]>`SELECT id FROM departments WHERE name = '男宾部'`;
       const urgent = {
         docType: 'receipt',
         docDate: today,

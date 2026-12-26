@@ -23,7 +23,7 @@ test.describe('部门盘点', () => {
 
   test('设备和软件账号一起盘；存一处时断网，自动查回、只存一次；找不到的设备查到了', async ({ page }) => {
     await login(page);
-    const dept = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '浴区')!;
+    const dept = (await getJson<{ id: number; name: string }[]>(page, '/api/inventory/departments')).find((d) => d.name === '男宾部')!;
     const me = await getJson<{ calendarToday: string; staff: { id: number } }>(page, '/api/auth/me');
     const tag = Date.now();
     const { card } = await post<{ card: { id: number; assetNo: string } }>(page, '/api/erp/assets', {
