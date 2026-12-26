@@ -106,6 +106,40 @@ describe('页面缓存（第 13 条）', () => {
     it('弹窗存好了没告诉外面，打开它的刷过别的也不算', () => {
       expect(cache({ 'd.tsx': dialog(), 'p.tsx': `import { PriceDialog } from './d';\nexport function P() { const x = () => ${flush} return <PriceDialog onSaved={x} />; }` })).toHaveLength(1);
     });
+    it('弹窗在别的文件里：只看打开它的那一处传进去的，那个页面、更外层别处刷过都不算', () => {
+      const other = `export function Other() { return <a onClick={() => ${flush.slice(0, -1)}} />; }`;
+      const top = `import { Page } from './p';\nexport function Top() { const x = () => ${flush} return <><Page /><a onClick={x} /></>; }`;
+      expect(texts(cache({ 'd.tsx': dialog('onSaved();'), 'p.tsx': `${opener('onSaved={close}')}\n${other}`, 'top.tsx': top }))).toEqual([expect.stringContaining('从 src/client/p.tsx:2 打开')]);
+      // 打开两次，只有一次接着刷
+      const twice = `import { PriceDialog } from './d';\nexport function Page() { const saved = () => ${flush}\nreturn <><PriceDialog onSaved={saved} />\n<PriceDialog onSaved={close} /></>; }`;
+      expect(texts(cache({ 'd.tsx': dialog('onSaved();'), 'p.tsx': twice }))).toEqual([expect.stringContaining('从 src/client/p.tsx:4 打开')]);
+    });
+    it('隔着只传属性的文件、给别处调的保存函数、对象里的方法，都一路看到刷新的那一处', () => {
+      const files = (last: string) => ({
+        'd.tsx': dialog('onSaved();'),
+        'm.tsx': `import { PriceDialog as D } from './d';\nexport const Middle = memo(function Middle({ onSaved }) { return <D onSaved={onSaved} />; });`,
+        'p.tsx': `import { Middle } from './m';\nexport function Page() { const saved = () => { ${last} }; return <Middle onSaved={saved} />; }`,
+      });
+      expect(cache(files(flush))).toEqual([]);
+      expect(texts(cache(files('close();')))).toEqual([expect.stringContaining('从 src/client/m.tsx:2 ← src/client/p.tsx:2 打开')]);
+      const via = (api: string, call: string, done: string) => ({
+        'ops.ts': api,
+        'p.tsx': `import { ${call.split('.')[0]} } from './ops';\nexport function P() { const go = async () => { await ${call}(1); ${done} }; return <a onClick={go} />; }`,
+      });
+      for (const [api, call] of [
+        [`export const savePrice = (id) => api.put('/api/items/1', id);`, 'savePrice'],
+        [`export const itemsApi = { list: () => api.get('/api/items/1'), save: (id) => api.put('/api/items/1', id) };`, 'itemsApi.save'],
+      ] as const) {
+        expect(cache(via(api, call, flush))).toEqual([]);
+        expect(texts(cache(via(api, call, 'close();')))).toEqual([expect.stringContaining('从 src/client/p.tsx:2 打开')]);
+      }
+      expect(
+        cache({
+          ...via(`export const itemsApi = { list: () => api.get('/api/items/1'), save: (id) => api.put('/api/items/1', id) };`, 'itemsApi.save', flush),
+          'r.tsx': `import { itemsApi } from './ops';\nexport function R() { itemsApi.list(); return null; }`,
+        }),
+      ).toEqual([]);
+    });
     it('同一个文件里一层层传进去的刷新认得；本地函数、调它的按钮里刷的也认', () => {
       const chain = `function Inner({ apply }) { const save = async () => { apply(await api.put('/api/items/1', x)); }; return <a onClick={save} />; }
         function Middle(p) { return <Inner {...p} />; }
@@ -124,6 +158,31 @@ describe('页面缓存（第 13 条）', () => {
       expect(cache({ 'd.tsx': file('`${URL}/preview`') })).toEqual([]);
       expect(cache({ 'd.tsx': file('URL') }).map((p) => p.line)).toEqual([2]);
       expect(cache({ 'd.tsx': file('`${URL}/${id}`', flush) })).toEqual([]);
+    });
+    it('地址常量从别的文件导入的，看导入了去用的每一处；改了名导入的也认', () => {
+      const lib = { 'lib.ts': `export const ITEMS_API = '/api/items';\nexport const useItems = () => useQuery({ queryKey: ['x'], queryFn: () => api.get(ITEMS_API) });` };
+      const page = (done: string) =>
+        `import { ITEMS_API as URL } from './lib';\nexport function A() { const save = async () => { await api.post(\`\${URL}/import\`, x); ${done} }; return <a onClick={save} />; }`;
+      expect(cache({ ...lib, 'p.tsx': page(flush) })).toEqual([]);
+      expect(cache({ ...lib, 'p.tsx': page('') }).map((p) => `${p.rel}:${p.line}`)).toEqual(['src/client/p.tsx:2']);
+    });
+    it('出错、超时那条路上刷的，不顶存好以后漏刷的', () => {
+      const file = (ok: string, bad: string) =>
+        `export function A() { const save = async () => { try { await api.put('/api/items/1', x); ${ok} } catch (e) { ${bad} } }; return <a onClick={save} />; }`;
+      expect(cache({ 'd.tsx': file('', flush) })).toHaveLength(1);
+      expect(cache({ 'd.tsx': file(flush, flush) })).toEqual([]);
+      const hook = (ok: string) =>
+        `export function A() { const fail = () => ${flush} const { run } = useTaggedSaving((e) => fail(e)); const save = () => run(async () => { await api.put('/api/items/1', x); ${ok} }); return <a onClick={save} />; }`;
+      expect(cache({ 'd.tsx': hook('') })).toHaveLength(1);
+      expect(cache({ 'd.tsx': hook(flush) })).toEqual([]);
+      const arrow = `() => ${flush.slice(0, -1)}`;
+      expect(cache({ 'd.tsx': dialog('onSaved();'), 'p.tsx': opener(`onSaved={close} onUncertain={${arrow}}`) })).toHaveLength(1);
+      expect(cache({ 'd.tsx': dialog('onSaved();'), 'p.tsx': opener(`onSaved={${arrow}} onUncertain={${arrow}}`) })).toEqual([]);
+    });
+    it('一次写入动到几个领域的，每个都要失效', () => {
+      const both = { PRICE_WRITES: [{ url: '/api/items/*', domain: ['prices', 'rooms'] }] } as unknown as Partial<typeof CACHE>;
+      expect(cache({ 'd.tsx': dialog(`invalidateDomain(qc, ['prices', 'rooms']);`) }, both)).toEqual([]);
+      expect(texts(cache({ 'd.tsx': dialog(flush) }, both))).toEqual([expect.stringContaining('没有失效「rooms」')]);
     });
     it('引用了公共刷新函数却没调，不算；失效错了领域也不算', () => {
       const ops = { 'ops.ts': `export const refreshPrices = (qc) => ${flush}` };

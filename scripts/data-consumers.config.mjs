@@ -103,13 +103,14 @@ export const UNSEEN_KEYS = [
   ['mp', 'admin'],
 ];
 
-/** 改价格、名称、上下架的接口 → 保存成功以后失效哪个领域。从上往下先对上的算；domain: null 是不改这些的，写明为什么 */
+/** 改价格、名称、上下架的接口 → 保存成功以后失效哪个领域。从上往下先对上的算；动到几个领域的写成一组，每个都要失效；domain: null 是不改这些的，写明为什么 */
 export const PRICE_WRITES = [
   { url: '/api/admin/price-catalog/import/preview', domain: null, why: '只预览，不写' },
   { url: '/api/admin/price-catalog/*', domain: 'prices' },
   { url: '/api/admin/catalog/*', domain: 'prices' },
   { url: '/api/admin/item-room-groups/*', domain: 'prices' },
   { url: '/api/admin/service-fee-exempt', domain: 'prices' },
+  { url: '/api/admin/room-item-matrix', domain: 'prices' },
   { url: '/api/admin/technicians/items', domain: 'prices' },
   { url: '/api/items/*', domain: 'prices' },
   { url: '/api/frontdesk/ticket-types/*', domain: 'tickets' },
@@ -120,6 +121,7 @@ export const PRICE_WRITES = [
   { url: '/api/dining/dishes/sheet/rollback/preview', domain: null, why: '只预览，不写' },
   { url: '/api/dining/dishes/ops/*/abandon', domain: null, why: '作废一次没提交成的保存，没改菜' },
   { url: '/api/dining/dishes/*', domain: 'dishes' },
+  { url: '/api/kitchen/limits/*', domain: 'soldout' },
   { url: '/api/admin/emenu/images', domain: null, why: '只上传图片' },
   { url: '/api/admin/emenu/rules', domain: null, why: '点单平板的开关，不动菜和版面' },
   { url: '/api/admin/emenu/*', domain: 'emenu' },
@@ -137,10 +139,14 @@ export const PRICE_WRITES = [
   { url: '/api/admin/rooms/*', domain: 'rooms' },
   { url: '/api/admin/spaces/import/preview', domain: null, why: '只预览，不写' },
   { url: '/api/admin/spaces/*', domain: 'rooms' },
+  { url: '/api/plans/*', domain: 'packages' },
   { url: '/api/coupons/templates/*', domain: 'packages' },
   { url: '/api/gifts/types/*', domain: 'packages' },
   { url: '/api/count-card-types/*', domain: 'packages' },
   { url: '/api/group-packages/*', domain: 'packages' },
+  { url: '/api/admin/product-library/import/preview', domain: null, why: '只预览，不写' },
+  // 导入会新建、改名、改价、启停收银项目和菜品，不只是商品库自己
+  { url: '/api/admin/product-library/import', domain: ['prices', 'library'] },
   { url: '/api/admin/product-library/*', domain: 'library' },
 ];
 

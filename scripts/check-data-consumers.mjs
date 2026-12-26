@@ -30,6 +30,13 @@ function bare(node) {
   return n;
 }
 
+/** 往外走，跳过 as const、satisfies、括号 */
+function bareUp(node) {
+  let n = node.parent;
+  while (n && (ts.isAsExpression(n) || ts.isParenthesizedExpression(n) || ts.isSatisfiesExpression(n))) n = n.parent;
+  return n;
+}
+
 /** 字符串或模板的文字；模板里插的表达式写成 §表达式§，好认得出插的是哪个公共条件 */
 function textOf(node, src) {
   if (ts.isStringLiteralLike(node)) return node.text;
@@ -69,10 +76,21 @@ export function domainsOf(code) {
 
 const INVALIDATE = /^(?:invalidateQueries|refetchQueries|resetQueries|removeQueries)$/;
 const READ_CALL = /^(?:get|open|downloadUrl)$/;
+/** 出错、超时才走的那条路：在这里刷了不算存好以后刷过 */
+const FAILURE = /^on(?:Error|Uncertain|MaybeApplied|Found)$/;
+const onFailure = (n) => {
+  if (ts.isCatchClause(n)) return true;
+  if (ts.isJsxAttribute(n) || ts.isPropertyAssignment(n)) return FAILURE.test(n.name.getText());
+  if (!ts.isArrowFunction(n) || !ts.isCallExpression(n.parent)) return false;
+  // save().catch((e) => …)；公共的保存钩子 useTaggedSaving((e) => …)，出错怎么办当参数传进去
+  const to = n.parent.expression.getText();
+  return to.endsWith('.catch') || (/^use[A-Z]\w*$/.test(to) && /^(?:e|err|error)$/.test(n.parameters[0]?.name.getText() ?? ''));
+};
 
 /**
  * 一处保存做完，刷了哪些领域：只看这一处的处理函数（和它用到的本地函数、谁调它），同一个文件里别处保存刷过不算。
- * 弹窗把「存好了」交给外面的（onSaved()），返回 up: true，由打开它的地方接着看；同一个文件里打开它的，看传进来的那几个属性。
+ * 弹窗把「存好了」交给外面的（onSaved()）、或本来就是给别处调的函数，返回 up: true 和自己的名字 outs，由用它的地方接着看：
+ * after(node) 看一处保存，after.opened(name) 看这个文件里用到 name 的每一处——打开组件的只看传给它的那几个属性。
  */
 function flushScope(src, imports, flushers) {
   const isFn = (n) => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n);
@@ -97,6 +115,7 @@ function flushScope(src, imports, flushers) {
     if (seen.has(node)) return out;
     seen.add(node);
     const visit = (n) => {
+      if (onFailure(n)) return;
       if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
         const name = n.expression.text;
         if (name === 'invalidateDomain' && n.arguments[1]) for (const m of n.arguments[1].getText(src).matchAll(/'(\w+)'/g)) out.domains.add(m[1]);
@@ -158,11 +177,20 @@ function flushScope(src, imports, flushers) {
     for (const v of b.domains) a.domains.add(v);
     a.up ||= b.up;
   };
+  const nameOf = (t) => (isFn(t) ? t.name?.text : ts.isVariableStatement(t) ? t.declarationList.declarations[0].name.getText(src) : null);
+  /** 给别处调的函数：名字交出去。对象里的一个方法（xxApi.save）连方法名一起 */
+  const handOut = (domains, node) => {
+    const top = topOf(node);
+    let name = nameOf(top);
+    for (let n = node; name && n !== top; n = n.parent)
+      if (ts.isPropertyAssignment(n) && ts.isObjectLiteralExpression(n.parent) && ts.isVariableDeclaration(bareUp(n.parent))) name = `${name}.${n.name.getText(src)}`;
+    return { domains, up: true, outs: name ? [name] : [] };
+  };
   const after = (node) => {
     const top = topOf(node);
     const fn = fnOf(top);
     const body = fn?.body;
-    if (!body || !ts.isBlock(body) || node.pos < body.pos) return { ...flushed(top, null), up: true };
+    if (!body || !ts.isBlock(body) || node.pos < body.pos) return handOut(flushed(top, null).domains, node);
     const out = { domains: new Set(), up: false };
     // 顺着「谁用了它」往外找：save 自己没刷，调 save 的那个按钮刷了也算
     const seen = new Set();
@@ -175,30 +203,39 @@ function flushScope(src, imports, flushers) {
       const own = ts.isVariableDeclaration(seg) ? names(seg.name) : ts.isFunctionDeclaration(seg) && seg.name ? [seg.name.text] : [];
       for (const name of own) for (const u of usesOf(name, body, seg)) if (!ts.isReturnStatement(segment(u, body))) queue.push(segment(u, body));
     }
-    // 交给外面的：同一个文件里打开它的，看传给它的属性；那一层也是往外交的，再往外一层
-    const nameOf = (t) => (isFn(t) ? t.name?.text : ts.isVariableStatement(t) ? t.declarationList.declarations[0].name.getText(src) : null);
-    if (!/^[A-Z]/.test(nameOf(top) ?? '')) return { ...out, up: true };
-    const levels = out.up ? [top] : [];
-    const visited = new Set();
-    let outside = false;
-    while (levels.length) {
-      const t = levels.shift();
-      if (visited.has(t)) continue;
-      visited.add(t);
-      if (ts.canHaveModifiers(t) && ts.getModifiers(t)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) outside = true;
-      for (const u of usesOf(nameOf(t), src, t)) {
-        if (!ts.isJsxOpeningLikeElement(u.parent)) continue;
-        const parent = topOf(u);
-        const x = flushed(u.parent.attributes, fnOf(parent));
-        for (const v of x.domains) out.domains.add(v);
-        if (x.up) levels.push(parent);
-      }
-    }
-    out.up = outside;
-    return out;
+    if (!/^[A-Z]/.test(nameOf(top) ?? '')) return handOut(out.domains, node);
+    return { ...out, outs: out.up ? [nameOf(top)] : [] };
   };
   after.uses = (name, not) => usesOf(name, src, not);
+  after.opened = (name) => {
+    const [head, member] = name.split('.');
+    const own = src.statements.find((st) => nameOf(st) === head);
+    const out = [];
+    for (const u of usesOf(head, src, own)) {
+      const line = lineOf(src, u);
+      const top = topOf(u);
+      if (ts.isImportDeclaration(top) || ts.isExportDeclaration(top) || ts.isTypeQueryNode(u.parent) || ts.isJsxClosingElement(u.parent)) continue;
+      if (ts.isJsxOpeningLikeElement(u.parent)) {
+        const x = flushed(u.parent.attributes, fnOf(top));
+        out.push({ line, ...x, outs: x.up && nameOf(top) ? [nameOf(top)] : [] });
+      } else if (member) {
+        if (ts.isPropertyAccessExpression(u.parent) && u.parent.name.text === member) out.push({ line, ...after(u) });
+      } else if (/^[a-z]/.test(head)) out.push({ line, ...after(u) });
+      // 组件当值传（路由表、memo(X)）：看不出传了什么属性，退回看整个文件刷过没有
+      else out.push({ line, whole: true, domains: new Set(), up: false, outs: [] });
+    }
+    return out;
+  };
   return after;
+}
+
+/** 导入的名字：{ 这里叫什么: 那边叫什么 } */
+function importsOf(src) {
+  const out = new Map();
+  for (const s of src.statements)
+    if (ts.isImportDeclaration(s) && s.importClause?.namedBindings && ts.isNamedImports(s.importClause.namedBindings))
+      for (const e of s.importClause.namedBindings.elements) out.set(e.name.text, (e.propertyName ?? e.name).text);
+  return out;
 }
 
 /**
@@ -221,7 +258,7 @@ export function clientFacts(files) {
     if (!/queryKey|\/api\/|invalidateDomain|[kK]eys?\b|KEY\b|\bas const\b/.test(code)) continue;
     const src = parse(rel, code);
     const local = new Map();
-    const imports = new Map();
+    const imports = importsOf(src);
     const collect = (n) => {
       if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
         const init = bare(n.initializer);
@@ -233,8 +270,6 @@ export function clientFacts(files) {
     };
     collect(src);
     for (const s of src.statements) {
-      if (ts.isImportDeclaration(s) && s.importClause?.namedBindings && ts.isNamedImports(s.importClause.namedBindings))
-        for (const e of s.importClause.namedBindings.elements) imports.set(e.name.text, (e.propertyName ?? e.name).text);
       if (ts.isVariableStatement(s) && s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword))
         for (const d of s.declarationList.declarations)
           if (ts.isIdentifier(d.name)) for (const [k, v] of local) if (k === d.name.text || k.startsWith(`${d.name.text}.`)) exported.set(k, { v, local, imports, src });
@@ -262,12 +297,18 @@ export function clientFacts(files) {
     if (ts.isArrowFunction(n)) return ts.isBlock(n.body) ? null : keyOf(n.body, scope, depth + 1);
     return null;
   };
-  const calleeName = (call, src) => (call ? call.expression.getText(src).split('.').pop().replace(/<.*/s, '') : '');
+  /** 调的是哪个函数：a.b.c() 取 c。从语法树取，不拿代码文本切 */
+  const calleeName = (call) => {
+    const e = call && bare(call.expression);
+    if (!e) return '';
+    if (ts.isIdentifier(e)) return e.text;
+    return ts.isPropertyAccessExpression(e) ? e.name.text : '';
+  };
   // 包了一层的公共刷新（invalidatePriceCaches、useInvalidateSpaces、useRefreshDishes）：调了它就算失效了它里面的领域。组件（大写开头）不算
   const domainsIn = (node, src) => {
     const found = new Set();
     const visit = (n) => {
-      if (ts.isCallExpression(n) && calleeName(n, src) === 'invalidateDomain' && n.arguments[1]) for (const m of n.arguments[1].getText(src).matchAll(/'(\w+)'/g)) found.add(m[1]);
+      if (ts.isCallExpression(n) && calleeName(n) === 'invalidateDomain' && n.arguments[1]) for (const m of n.arguments[1].getText(src).matchAll(/'(\w+)'/g)) found.add(m[1]);
       ts.forEachChild(n, visit);
     };
     visit(node);
@@ -305,14 +346,38 @@ export function clientFacts(files) {
   const direct = [];
   const domains = new Map();
   const writes = [];
+  // 没有查询键、没有接口地址、只往下传属性的文件上面没读过，用到才读
+  const scopes = new Map();
+  const codeOf = new Map(files.map((f) => [f.rel, f.code]));
+  const scopeOf = (rel) => {
+    if (!scopes.has(rel)) {
+      const src = parsed.find((x) => x.rel === rel)?.src ?? parse(rel, codeOf.get(rel));
+      const imports = importsOf(src);
+      scopes.set(rel, { src, imports, after: flushScope(src, imports, flushers) });
+    }
+    return scopes.get(rel);
+  };
+  /** rel 导出的 name，在引用它的文件里各叫什么：[[文件, 名字]] */
+  const importedAs = (rel, name) => [...(importers.get(rel) ?? [])].flatMap((f) => [...scopeOf(f).imports].filter(([, real]) => real === name).map(([local]) => [f, local]));
+  const topConst = (n) => {
+    const d = bareUp(n);
+    return ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && ts.isSourceFile(d.parent.parent.parent) ? d.name.text : null;
+  };
+  const wrote = (rel, at, url) => {
+    if (ts.isImportSpecifier(at.parent)) return;
+    let up = at.parent;
+    while (up && !ts.isCallExpression(up) && !ts.isJsxAttribute(up) && !ts.isStatement(up)) up = up.parent;
+    if (up && (ts.isJsxAttribute(up) || (ts.isCallExpression(up) && READ_CALL.test(calleeName(up))))) return;
+    const { src, after } = scopeOf(rel);
+    writes.push({ rel, line: lineOf(src, at), url, ...after(at) });
+  };
   for (const scope of parsed) {
     const { rel, src } = scope;
     const own = domainsIn(src, src);
     if (own.size) domains.set(rel, own);
-    const after = flushScope(src, scope.imports, flushers);
     const visit = (n) => {
       if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && n.name.getText(src) === 'queryKey') {
-        const callee = calleeName(upCall(n), src);
+        const callee = calleeName(upCall(n));
         const key = keyOf(ts.isPropertyAssignment(n) ? n.initializer : n.name, scope);
         const line = lineOf(src, n);
         if (INVALIDATE.test(callee)) direct.push({ rel, line, key });
@@ -328,22 +393,40 @@ export function clientFacts(files) {
       const text = textOf(n, src);
       if (text?.startsWith('/api/')) {
         const url = text.split('?')[0].replace(/§[^§]*§/g, '*');
-        const wrote = (at, url) => {
-          let up = at.parent;
-          while (up && !ts.isCallExpression(up) && !ts.isJsxAttribute(up) && !ts.isStatement(up)) up = up.parent;
-          const read = up && (ts.isJsxAttribute(up) || (ts.isCallExpression(up) && READ_CALL.test(calleeName(up, src))));
-          if (!read) writes.push({ rel, line: lineOf(src, at), url, ...after(at) });
-        };
-        // 地址先写成文件顶上的常量（const URL = '/api/…'）：看用它的每一处
-        const d = n.parent;
-        if (ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && ts.isSourceFile(d.parent.parent.parent)) for (const at of after.uses(d.name.text, d)) wrote(at, joined(at, url));
-        else wrote(n, url);
+        const top = topConst(n);
+        // 地址先写成文件顶上的常量（const URL = '/api/…'）：看用它的每一处，别的文件导入了去用的也看
+        if (top) for (const [f, local] of [[rel, top], ...importedAs(rel, top)]) for (const at of scopeOf(f).after.uses(local)) wrote(f, at, joined(at, url));
+        else wrote(rel, n, url);
       }
       ts.forEachChild(n, visit);
     };
     visit(src);
   }
-  return { queries, direct, domains, writes, importers };
+
+  const seen = new Map();
+  const openings = (rel, name) => {
+    const id = `${rel} ${name}`;
+    if (seen.has(id)) return seen.get(id);
+    const [head, ...rest] = name.split('.');
+    const list = scopeOf(rel)
+      .after.opened(name)
+      .map((x) => ({ rel, ...x }));
+    for (const f of importers.get(rel) ?? []) {
+      const { src, imports, after } = scopeOf(f);
+      const locals = new Set([...imports].filter(([, real]) => real === head).map(([local]) => local));
+      // 按需加载的页面：const X = lazyPage(() => import('./x').then((m) => m.X))
+      const lazy = (n) => {
+        if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer?.getText(src).includes('import(') && new RegExp(`\\b${head}\\b`).test(n.initializer.getText(src)))
+          locals.add(n.name.text);
+        ts.forEachChild(n, lazy);
+      };
+      lazy(src);
+      for (const local of locals) for (const x of after.opened([local, ...rest].join('.'))) list.push({ rel: f, ...x, domains: x.whole ? (domains.get(f) ?? x.domains) : x.domains });
+    }
+    seen.set(id, list);
+    return list;
+  };
+  return { queries, direct, writes, openings };
 }
 
 /** 地址对不对得上登记的写法：结尾带 /* 的连下级一起算，中间的 * 顶一段 */
@@ -387,35 +470,33 @@ export function cacheProblems(facts, domainTable, cfg) {
       if (!facts.queries.some((q) => q.key && under(q.key, p)) && !cfg.UNSEEN_KEYS.some((k) => same(k, p)))
         add('src/client/lib/queryDomains.ts', 1, `领域 ${name} 里的 ${show(p)} 没有任何查询在用：键改名了就跟着改，没了就删`);
 
-  // 写价格类接口的页面：自己失效，或者每一处打开它的上层文件都失效对应的领域
-  const missing = (rel, domain, seen = new Set()) => {
-    if (facts.domains.get(rel)?.has(domain)) return null;
-    if (seen.has(rel)) return null;
-    seen.add(rel);
-    const up = [...(facts.importers.get(rel) ?? [])];
-    if (!up.length) return [rel];
-    for (const f of up) {
-      const path = missing(f, domain, seen);
-      if (path) return [rel, ...path];
+  // 写价格类接口的那一处：自己失效，或者打开它的每一处都接着失效对应的领域（只看传给它的属性，那个页面别处刷过不算）
+  const lostVia = (rel, names, domain, seen) => {
+    let opened = false;
+    for (const o of names.flatMap((name) => facts.openings(rel, name))) {
+      opened = true;
+      if (o.domains.has(domain)) continue;
+      const at = `${o.rel}:${o.line}`;
+      if (!o.up || !o.outs.length) return [at];
+      if (seen.has(at)) continue;
+      seen.add(at);
+      const path = lostVia(o.rel, o.outs, domain, seen);
+      if (path) return [at, ...path];
     }
-    return null;
+    return opened ? null : [];
   };
   for (const w of facts.writes) {
     const route = cfg.PRICE_WRITES.find((r) => urlMatches(w.url, r.url));
     if (!route || route.domain === null) continue;
-    if (w.domains.has(route.domain)) continue;
-    // 这一处自己没刷：只有把「存好了」交给外面的（onSaved）、或本来就是给别处调的函数，才往上找打开它的文件
-    const up = [...(facts.importers.get(w.rel) ?? [])];
-    const lost = w.up && up.length ? up.map((f) => missing(f, route.domain, new Set([w.rel]))).find(Boolean) : [];
-    const path = lost ? [w.rel, ...lost] : null;
-    if (path)
-      add(
-        w.rel,
-        w.line,
-        `写 ${w.url} 以后没有失效「${route.domain}」：保存成功后 invalidateDomain(qc, '${route.domain}')${path.length > 1 ? `；从 ${path.slice(1).join(' ← ')} 打开的这一路，上层也没有` : ''}`,
-      );
+    // 一次写入动到几个领域的，逐个看
+    for (const domain of [route.domain].flat()) {
+      if (w.domains.has(domain)) continue;
+      // 这一处自己没刷：只有把「存好了」交给外面的（onSaved）、或本来就是给别处调的函数，才往上找打开它的
+      const path = w.up ? lostVia(w.rel, w.outs, domain, new Set()) : [];
+      if (path) add(w.rel, w.line, `写 ${w.url} 以后没有失效「${domain}」：保存成功后 invalidateDomain(qc, '${domain}')${path.length ? `；从 ${path.join(' ← ')} 打开的这一路，上层也没有` : ''}`);
+    }
   }
-  for (const r of cfg.PRICE_WRITES) if (r.domain !== null && !domainTable[r.domain]) add('scripts/data-consumers.config.mjs', 1, `PRICE_WRITES 里的领域「${r.domain}」不在 QUERY_DOMAINS 里`);
+  for (const r of cfg.PRICE_WRITES) for (const d of [r.domain ?? []].flat()) if (!domainTable[d]) add('scripts/data-consumers.config.mjs', 1, `PRICE_WRITES 里的领域「${d}」不在 QUERY_DOMAINS 里`);
   return out;
 }
 
