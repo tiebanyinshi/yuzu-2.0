@@ -112,9 +112,11 @@ test('价格表导入撞名、撞号', async ({ step }) => {
       [a!.categoryId, 'ZQ7301'],
       [b!.categoryId, 'ZQ7302'],
     ] as const)
+      // 导入时商品库已经给它们建了档（保存后马上同步），这里换成两个认得出的编码
       await ctx.sql`
         INSERT INTO product_skus (source_kind, source_key, sku_code, code_origin, category_id, name, coded_at)
-        VALUES ('room_category', ${String(cat)}, ${sku}, 'library', ${pc!.id}, ${`合成${sku}`}, now())`;
+        VALUES ('room_category', ${String(cat)}, ${sku}, 'library', ${pc!.id}, ${`合成${sku}`}, now())
+        ON CONFLICT (source_kind, source_key) DO UPDATE SET sku_code = EXCLUDED.sku_code, category_id = EXCLUDED.category_id`;
     // 在 Excel 里把两行的名字对调（SKU 编码、房号跟着各自的行不动）
     const header = [...HEADER, 'SKU编码'];
     const csv = csvOf([row('合成包房', '合成乙房', 'K301', 'ZQ7301'), row('', '合成甲房', 'K302', 'ZQ7302')], header);

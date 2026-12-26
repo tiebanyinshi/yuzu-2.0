@@ -28,6 +28,7 @@ import type { ClockroomBoard } from '@shared/clockroom';
 import type { ServiceItem } from '@shared/types';
 import { formatYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
+import { ROOM_SYNC_KINDS } from '@shared/price-sync';
 import type { RoomOrderOutlet } from '@shared/room-orders';
 import { ROOM_STATUS_LABELS, type RoomCard as Room, type RoomCenterBoard, type RoomGuestLookup, type RoomGuestView, type RoomSellerLookup, type RoomTagAlert } from '@shared/room-center';
 import { normalizeTagCode } from '@shared/frontdesk';
@@ -41,6 +42,7 @@ import { autoFocusField, autoFocusOn, keyed, noKeys } from '../../lib/keysMode';
 import { useCan, useSession } from '../../lib/session';
 import { cn, isTypingTarget } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
+import { PriceSyncNotice } from '../../components/PriceSyncNotice';
 import { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
@@ -1183,6 +1185,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
         {/* 左：房型页签、状态小块、房间卡片 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="room-main">
           <RoomFilterBars f={f} board={board} showMoney={showMoney} below={d12.assignBar(f.status)} />
+          <PriceSyncNotice kinds={ROOM_SYNC_KINDS} className="shrink-0 px-3 pt-2" />
           {f.view === 'map' ? (
             <div className="min-h-0 flex-1 overflow-y-auto p-3" data-testid="room-map">
               <FloorMapView board={hotelBoard} onAction={mapAction} onSelect={mapPick} simpleStay />

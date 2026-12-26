@@ -147,11 +147,10 @@ describe('商品库：统一建档与 SKU 编码（店主 2026-12-11）', () => 
       const ov = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog')).body as PriceCatalogOverview;
       const act = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/activate', { draftId: ov.draft!.id, opKey: randomUUID(), countReason: '用例：合成的表格条数与原表不同' });
       expect(act.status, JSON.stringify(act.body)).toBe(200);
-      const res = await sync();
-      expect(res.coded).toBeGreaterThan(10);
-      expect(res.pending).toBe(0);
-
+      // 切换生效时商品库当场跟上（店主 2026-12-26）：回包回来编码就在，再同步没有剩下的
       const lib = await library();
+      expect(lib.products.filter((x) => x.codeOrigin === 'price').length).toBeGreaterThan(10);
+      expect(await sync()).toMatchObject({ coded: 0, pending: 0 });
       const active = ((await api(ctx.app, ctx.owner, 'GET', `/api/admin/price-catalog/sets/${draft.id}`)).body as PriceCatalogSet).entries.filter((e) => e.itemCode);
       expect(active.length).toBeGreaterThan(15);
       for (const e of active) {

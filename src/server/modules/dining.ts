@@ -58,6 +58,7 @@ import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { businessDate, loadFrontdeskRules, nextDocNo } from './frontdesk/common';
 import { pricesColumn } from './pricing';
+import { productWrite } from './product-library-hook';
 import { ctxOf } from '../lib/context';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { recordPartUsage, recordRecipeUsage, reversePartUsage, reverseRecipeUsage } from './stock-usage';
@@ -1046,7 +1047,7 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
   // 后台「餐饮 → 餐饮设置」：规则（店主；菜单配置第 1 批起「餐饮设置」也能改不碰钱的那些项）、出品档口与菜品的档口（管理价目或餐饮设置）
   app.get('/api/admin/dining', { preHandler: guardAny('settings.manage', 'catalog.manage', 'dining.settings') }, async () => diningAdmin(sql));
 
-  app.put('/api/admin/dining/rules', { preHandler: guardAny('settings.manage', 'dining.settings') }, async (req) => {
+  app.put('/api/admin/dining/rules', { preHandler: guardAny('settings.manage', 'dining.settings'), ...productWrite(deps, '改餐段与餐价') }, async (req) => {
     const ownerOnly = !can(req.actor, 'settings.manage');
     await saveRuleSetting(
       sql,

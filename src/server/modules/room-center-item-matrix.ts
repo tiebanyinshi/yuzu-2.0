@@ -10,7 +10,7 @@ import { saveRuleSetting } from '../lib/rule-settings';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { itemCategoryOptions } from './item-room-groups';
-import { diffTouchedMatrixGroups, syncMatrixToMassageItems } from './price-catalog';
+import { diffTouchedMatrixGroups, runMassageTypesSync } from './price-catalog';
 import { loadStoredRoomCenterRules } from './room-center-fees';
 
 /** 这几种房型的设置回写价目表的支持房型（与 price-catalog/room-sync.ts 的 loadRoomMatrixColumns 同一范围） */
@@ -76,7 +76,7 @@ export async function saveRoomItemMatrixRules(deps: Deps, raw: unknown, ctx: OpC
     },
     ctx,
   );
-  if (diff.touchedGroups.length > 0) await syncMatrixToMassageItems(deps, ctx, diff);
+  if (diff.touchedGroups.length > 0) await runMassageTypesSync(deps, ctx, '存「项目与房间」', diff);
 }
 
 /**
@@ -105,5 +105,5 @@ export async function saveRoomItemCategoriesRules(deps: Deps, categoryId: number
     },
     ctx,
   );
-  if (diff.touchedGroups.length > 0) await syncMatrixToMassageItems(deps, ctx, diff);
+  if (diff.touchedGroups.length > 0) await runMassageTypesSync(deps, ctx, '存「项目与房间」', diff);
 }

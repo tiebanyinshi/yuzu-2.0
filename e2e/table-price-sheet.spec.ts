@@ -45,3 +45,37 @@ test('《台位与价格》：台位页签导出、导入预览写出台数与�
   await expect(page.getByTestId('space-import-devices-apply')).toContainText('导入 2 台（新建 2、更新 0）');
   await expect(page.getByTestId('space-import-devices-why-not')).toContainText('有问题的行');
 });
+
+// 价目表切换生效以后台位、排房没跟上的提示（店主 2026-12-26，docs/PRICE_CATALOG.md 第 18 节）：同步真失败由 tests/price-sync-status.test.ts 验，
+// 这里只核对页面：哪几页亮、台位页只说台位的事、点「重新同步」把看到的几条都交上去、做成了提示就没了。接口在浏览器里替掉，不写库
+test('没同步上的提示：后台「房间」与台位页都亮，重新同步以后消失', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '接口在浏览器里替掉，只在门店电脑尺寸跑一次');
+  const at = new Date().toISOString();
+  let failures = [
+    { id: 'f-table', kind: 'leisure', source: '切换生效「合成价目表」', reason: '服务器出错', at, staffName: '林岚' },
+    { id: 'f-rooms', kind: 'rooms', source: '切换生效「合成价目表」', reason: '服务器出错', at, staffName: '林岚' },
+  ];
+  const sent: unknown[] = [];
+  await page.route('**/api/admin/price-catalog/sync-status', (r) => r.fulfill({ json: { failures } }));
+  await page.route('**/api/admin/price-catalog/sync-status/retry', (r) => {
+    sent.push(r.request().postDataJSON());
+    failures = [];
+    return r.fulfill({ json: { failures, done: 2, skipped: [] } });
+  });
+  await login(page);
+
+  await page.goto('/crm/leisure');
+  const notice = page.getByTestId('price-sync-notice');
+  await expect(notice).toContainText('没同步上：台位计费没跟上价目表');
+  await expect(notice).not.toContainText('按摩项目分类');
+
+  await page.goto('/admin/rooms/items');
+  await expect(notice).toContainText('有 2 样没同步上');
+  await expect(notice).toContainText('林岚 切换生效「合成价目表」以后没做成，服务器出错');
+  await notice.getByTestId('price-sync-retry').click();
+  const dialog = page.getByRole('dialog', { name: '重新同步' });
+  await expect(dialog).toContainText('手工改过的会被盖掉');
+  await dialog.getByTestId('price-sync-confirm').click();
+  await expect(notice).toHaveCount(0);
+  expect(sent).toEqual([{ ids: ['f-table', 'f-rooms'] }]);
+});

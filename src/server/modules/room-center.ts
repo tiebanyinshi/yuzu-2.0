@@ -67,6 +67,7 @@ import { takenAs } from '../lib/taken';
 import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { writeThen } from '../lib/write-then';
+import { productWrite } from './product-library-hook';
 import { monthDayTime, readBookings } from './bookings';
 import { openCleanTasks, registerCleanRoutes } from './room-clean';
 import { findGuestPendingBookings } from './room-center-bookings';
@@ -1327,9 +1328,9 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
   // 后台：房型（与空间台账同一组岗位）
   const admin = guardAny('settings.manage', 'catalog.manage');
   app.get('/api/admin/room-categories', { preHandler: admin }, async () => roomCategoriesAdmin(sql));
-  app.post('/api/admin/room-categories', { preHandler: admin }, async (req) => saveCategory(deps, null, req.body, ctxOf(req)));
-  app.put('/api/admin/room-categories/:id', { preHandler: admin }, async (req) => saveCategory(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
-  app.post('/api/admin/room-categories/defaults', { preHandler: admin }, async (req) => createDefaultCategories(deps, ctxOf(req)));
+  app.post('/api/admin/room-categories', { preHandler: admin, ...productWrite(deps, '新建房型') }, async (req) => saveCategory(deps, null, req.body, ctxOf(req)));
+  app.put('/api/admin/room-categories/:id', { preHandler: admin, ...productWrite(deps, '改房型') }, async (req) => saveCategory(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  app.post('/api/admin/room-categories/defaults', { preHandler: admin, ...productWrite(deps, '建默认房型') }, async (req) => createDefaultCategories(deps, ctxOf(req)));
   const thenCategories = writeThen(deps, () => roomCategoriesAdmin(sql));
   // 房间点单能力开关（8.2.37 第六项）：按房型批量设、单间覆盖；与房型的其他设置分开存，不动房型的版本号
   app.put('/api/admin/room-categories/:id/item-categories', { preHandler: guard('settings.manage') }, thenCategories.byId(saveRoomItemCategoriesRules));

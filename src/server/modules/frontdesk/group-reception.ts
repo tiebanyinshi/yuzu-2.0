@@ -52,6 +52,7 @@ import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } fr
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
 import { hashRequest } from '../../lib/idempotency';
+import { productWrite } from '../product-library-hook';
 import { businessDate, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { derivedKey } from './guest-tx';
 import { teamCardOf } from './group-team-card';
@@ -1172,8 +1173,8 @@ export function registerGroupRoutes(app: FastifyInstance, deps: Deps) {
     return listPackages(sql, all);
   });
   app.get('/api/group-packages/options', { preHandler: guard('group.manage') }, async () => packageOptions(sql));
-  app.post('/api/group-packages', { preHandler: guard('group.manage') }, async (req) => savePackage(deps, null, req.body, ctxOf(req)));
-  app.put('/api/group-packages/:id', { preHandler: guard('group.manage') }, async (req) => {
+  app.post('/api/group-packages', { preHandler: guard('group.manage'), ...productWrite(deps, '新建团队套餐') }, async (req) => savePackage(deps, null, req.body, ctxOf(req)));
+  app.put('/api/group-packages/:id', { preHandler: guard('group.manage'), ...productWrite(deps, '改团队套餐') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return savePackage(deps, id, req.body, ctxOf(req));
   });

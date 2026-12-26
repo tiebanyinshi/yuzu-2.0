@@ -39,7 +39,7 @@ import { auditOp } from '../lib/op-audit';
 import { lockSettings } from '../lib/rule-settings';
 import { DEFAULT_STORE_ID, runInStore } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
-import { entriesOf, lockStoreCatalog, syncGroupAssignToMassageTypes, usageItemIds } from './price-catalog';
+import { entriesOf, lockStoreCatalog, runMassageTypesSync, usageItemIds } from './price-catalog';
 
 /** 项目分类的保存（加、改名、排序、删除、归类）串行：全公司一把 */
 const lockGroups = (tx: Tx) => tx`SELECT pg_advisory_xact_lock(hashtext('item_room_groups'))`;
@@ -362,7 +362,7 @@ async function assignItems(deps: Deps, raw: unknown, ctx: OpContext) {
       },
     });
   });
-  await syncGroupAssignToMassageTypes(deps, ctx, itemIds);
+  await runMassageTypesSync(deps, ctx, '改按摩项目归类', { itemIds });
 }
 
 /**

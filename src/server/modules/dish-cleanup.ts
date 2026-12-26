@@ -19,6 +19,7 @@ import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { isDishState, lockItems, readItems, runDishOp, slotOfState } from './dishes';
 import { businessDate } from './frontdesk';
 
@@ -118,5 +119,5 @@ export async function cleanupDishes(deps: Deps, raw: unknown, ctx: OpContext): P
 export function registerDishCleanupRoutes(app: FastifyInstance, deps: Deps) {
   const manage = guard(CLEANUP_PERMISSION);
   app.get('/api/dining/dishes/cleanup', { preHandler: manage }, async () => dishCleanupList(deps));
-  app.post('/api/dining/dishes/cleanup', { preHandler: manage }, async (req) => cleanupDishes(deps, req.body, ctxOf(req)));
+  app.post('/api/dining/dishes/cleanup', { preHandler: manage, ...productWrite(deps, '清理菜品') }, async (req) => cleanupDishes(deps, req.body, ctxOf(req)));
 }

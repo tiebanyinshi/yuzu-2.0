@@ -10,7 +10,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { constants, gzip } from 'node:zlib';
 import type { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from 'fastify';
-import { AppError } from './errors';
+import { AppError, isBusyError } from './errors';
 
 export const REQUEST_ID_HEADER = 'x-request-id';
 /** 上游带来的编号只认这种：字母数字与 ._-，8–64 位（防止往日志里塞换行、超长串） */
@@ -61,8 +61,6 @@ export function installCompression(app: FastifyInstance): void {
   });
 }
 
-const BUSY_CODES = new Set(['55P03', '57014', '40P01', '40001']);
-
 export interface ErrorTexts {
   /** 等锁、超时、死锁、串行化冲突（事务已回滚，确定没生效）时对谁说什么 */
   busy: (req: FastifyRequest) => string;
@@ -89,7 +87,7 @@ export function installErrorHandler(app: FastifyInstance, t: ErrorTexts): void {
       reply.status(422).send({ error: { code: 'CONSTRAINT', message: '数据校验未通过，操作未生效，请核对后重试' } });
       return;
     }
-    if (e.code && BUSY_CODES.has(e.code)) {
+    if (isBusyError(error)) {
       req.log.warn({ err: error }, e.code === '40P01' ? '死锁，事务已回滚' : e.code === '40001' ? '串行化冲突，事务已回滚' : '记账等待超时');
       reply.status(409).send({ error: { code: 'BUSY', message: t.busy(req) } });
       return;

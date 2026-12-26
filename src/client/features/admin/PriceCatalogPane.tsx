@@ -53,6 +53,7 @@ import { ReasonDialog } from '../../components/ReasonDialog';
 import { Badge, Button, Card, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { DishManageLink } from '../../components/DishManageLink';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { PriceSyncNotice } from '../../components/PriceSyncNotice';
 import { ChangeLines, PriceEntryDialog, PriceEntryHistory } from './PriceEntryDialog';
 import { PriceCategoryChecks } from './PriceCategoryChecks';
 import { PriceLinksCard } from './PriceLinksCard';
@@ -93,6 +94,7 @@ export function PriceCatalogPane() {
 
   return (
     <div className="space-y-4" data-testid="price-catalog">
+      <PriceSyncNotice />
       {/* 导入、整体回滚结果不确定时（断网、超时）：查回、按原内容重新提交（同一编号）或确认作废，不另起一笔 */}
       <ErpPendingPanel types={PENDING_TYPES} className="space-y-2" onFound={() => void invalidatePriceCaches(qc)} />
       <ImportCard initial={moduleSheet} onImported={() => setWhich('draft')} />

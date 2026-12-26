@@ -26,6 +26,7 @@ import type { Actor, Deps } from '../lib/context';
 import { AppError, unprocessable } from '../lib/errors';
 import { readSheet, type Sheet } from '../lib/sheet-read';
 import { parse } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { applyRoomTypeImport, previewOfPlan, type Plan } from './room-types';
 import { previewTablePrices, registerDeviceImportRoutes } from './space-device-import';
 import { placeImportedHotelRooms, planRoomPrices } from './room-price-sheet';
@@ -106,7 +107,7 @@ export function registerSpaceImportRoutes(app: FastifyInstance, deps: Deps) {
   const bodyLimit = 4 * 1024 * 1024;
   // 模版下载（GET /api/admin/spaces/import/template、/api/admin/spaces/room-types/template）第 4 批起去掉（FJ25）：导出《房间与房价》《台位与价格》改了再导
   app.post('/api/admin/spaces/import/preview', { preHandler: admin, bodyLimit }, async (req) => previewSpaceImport(deps, req.body, req.actor));
-  app.post('/api/admin/spaces/room-types/imports', { preHandler: admin, bodyLimit }, async (req, reply) => {
+  app.post('/api/admin/spaces/room-types/imports', { preHandler: admin, bodyLimit, ...productWrite(deps, '导入《房间与房价》') }, async (req, reply) => {
     const r = await applySpaceImport(deps, req.body, req.actor, req.ip);
     reply.code(r.replayed ? 200 : 201);
     return r;

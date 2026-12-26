@@ -27,6 +27,7 @@ import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
+import { productWrite } from '../product-library-hook';
 import { recordStorePriceChange } from '../dish-prices';
 import { erpOpAbandoned } from '../erp-ops';
 import { materializeCatalog } from './materialize';
@@ -356,6 +357,6 @@ export async function autoPriceLinks(deps: Deps, raw: unknown, ctx: OpContext): 
 export function registerPriceLinkRoutes(app: FastifyInstance, deps: Deps) {
   const manage = guard('catalog.manage');
   app.get('/api/admin/price-catalog/links', { preHandler: manage }, async () => priceLinks(deps.sql));
-  app.post('/api/admin/price-catalog/links', { preHandler: manage }, async (req) => setPriceLink(deps, req.body, ctxOf(req)));
-  app.post('/api/admin/price-catalog/links/auto', { preHandler: manage }, async (req) => autoPriceLinks(deps, req.body, ctxOf(req)));
+  app.post('/api/admin/price-catalog/links', { preHandler: manage, ...productWrite(deps, '对接收银项目') }, async (req) => setPriceLink(deps, req.body, ctxOf(req)));
+  app.post('/api/admin/price-catalog/links/auto', { preHandler: manage, ...productWrite(deps, '自动对接收银项目') }, async (req) => autoPriceLinks(deps, req.body, ctxOf(req)));
 }

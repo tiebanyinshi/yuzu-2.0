@@ -44,6 +44,7 @@ import { birthdayMonthDaysDue, MAX_GRADE } from '@shared/membership';
 import { can } from '@shared/permissions';
 import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../db';
 import { assertNotFenced } from '../lib/fences';
+import { productWrite } from './product-library-hook';
 import { erpOpAbandoned } from './erp-ops';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
@@ -1287,8 +1288,10 @@ export function registerCouponRoutes(app: FastifyInstance, deps: Deps) {
     if (!can(req.actor, 'coupon.manage') && !can(req.actor, 'coupon.issue')) throw forbidden('没有查看券模板的权限');
     return listTemplates(sql);
   });
-  app.post('/api/coupons/templates', { preHandler: guard('coupon.manage') }, async (req) => createTemplate(deps, req.body, ctxOf(req)));
-  app.put('/api/coupons/templates/:id', { preHandler: guard('coupon.manage') }, async (req) => updateTemplate(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  app.post('/api/coupons/templates', { preHandler: guard('coupon.manage'), ...productWrite(deps, '新建券模板') }, async (req) => createTemplate(deps, req.body, ctxOf(req)));
+  app.put('/api/coupons/templates/:id', { preHandler: guard('coupon.manage'), ...productWrite(deps, '改券模板') }, async (req) =>
+    updateTemplate(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
+  );
 
   app.get('/api/coupons/rules', { preHandler: guard('coupon.manage') }, async () => listRules(sql));
   app.post('/api/coupons/rules', { preHandler: guard('coupon.manage') }, async (req) => createRule(deps, req.body, ctxOf(req)));

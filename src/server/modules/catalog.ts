@@ -19,12 +19,13 @@ import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
+import { afterProductWrite } from './product-library-hook';
 import { pricesColumn } from './pricing';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { dishPriceState, recordPriceChanges, recordStorePriceChange } from './dish-prices';
 import { assertDraftComplete } from './dish-drafts';
 import { assertNotPriceLinked } from './price-catalog/linked';
-import { syncItemRoomsToMassageTypes } from './price-catalog';
+import { runMassageTypesSync } from './price-catalog';
 import { MAX_STORE_PRICE_REASON } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { MAX_ITEM_ROOMS } from '@shared/room-waits';
@@ -246,7 +247,13 @@ export async function loadCategoryKeys(db: Db): Promise<CategoryHotkeys> {
   return (await settingRow<CategoryHotkeys>(db, 'item_category_keys'))?.value ?? {};
 }
 
-export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
+export function registerCatalogRoutes(app: FastifyInstance, deps: Deps) {
+  const { sql } = deps;
+  /** 商品库先跟上再回整份价目：新项目的编码当场就在里面 */
+  const saved = async (req: FastifyRequest, what: string) => {
+    await afterProductWrite(deps, ctxOf(req), what);
+    return loadCatalog(sql, true);
+  };
   app.put('/api/admin/catalog/category-keys', { preHandler: guard('catalog.manage') }, async (req) => ({
     categoryKeys: await saveRuleSetting(sql, 'item_category_keys', loadCategoryKeys, () => parse(CategoryKeysInput, req.body ?? {}), ctxOf(req)),
   }));
@@ -264,7 +271,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
       INSERT INTO recharge_plans (name, pay_amount, bonus_amount, bonus_valid_days, note, active, sort_order)
       VALUES (${p.name}, ${p.payAmount}, ${p.bonusAmount}, ${p.bonusValidDays ?? null}, ${p.note}, ${p.active}, ${p.sortOrder}) RETURNING id`;
     await writeAudit(sql, { staffId: req.actor.id, action: 'plan_saved', targetType: 'plan', targetId: row!.id, detail: p, ip: req.ip });
-    return loadCatalog(sql, true);
+    return saved(req, '新建充值套餐');
   });
 
   app.put('/api/plans/:id', { preHandler: guard('catalog.manage') }, async (req) => {
@@ -277,13 +284,13 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
       WHERE id = ${id} RETURNING id`;
     if (rows.length === 0) throw notFound('套餐不存在');
     await writeAudit(sql, { staffId: req.actor.id, action: 'plan_saved', targetType: 'plan', targetId: id, detail: p, ip: req.ip });
-    return loadCatalog(sql, true);
+    return saved(req, '改充值套餐');
   });
 
   app.post('/api/items', { preHandler: guard('catalog.manage') }, async (req) => {
     const i = parse(ItemInput, req.body);
     await sql.begin(async (tx) => createItemTx(tx, i, { staffId: req.actor.id, ip: req.ip }));
-    return loadCatalog(sql, true);
+    return saved(req, '新建消费项目');
   });
 
   app.put('/api/items/:id', { preHandler: guard('catalog.manage') }, async (req) => {
@@ -293,7 +300,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
       await assertNotDish(tx, id);
       await updateItemTx(tx, id, i, { staffId: req.actor.id, ip: req.ip, reason: '在后台价目里修改' });
     });
-    return loadCatalog(sql, true);
+    return saved(req, '改消费项目');
   });
 
   /**
@@ -311,7 +318,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
       await tx`UPDATE service_items SET room_category_ids = ${rooms.roomCategoryIds}::bigint[], room_space_ids = ${rooms.roomSpaceIds}::bigint[], updated_at = now() WHERE id = ${id}`;
       await writeAudit(tx, { staffId: req.actor.id, action: 'item_saved', targetType: 'item', targetId: id, detail: { name: cur.name, ...rooms }, ip: req.ip });
     });
-    await syncItemRoomsToMassageTypes({ sql }, ctxOf(req), id);
+    await runMassageTypesSync(deps, ctxOf(req), '给单个项目设房间', { itemRooms: [id] });
     return loadCatalog(sql, true);
   });
 
@@ -358,7 +365,7 @@ export function registerCatalogRoutes(app: FastifyInstance, { sql }: Deps) {
       });
     });
     wakeGuestMassageCatalogWatchers();
-    return loadCatalog(sql, true);
+    return saved(req, deleted ? '删除消费项目' : '恢复消费项目');
   };
   app.post('/api/items/:id/delete', { preHandler: guard('catalog.manage') }, (req) => setDeleted(req, true));
   app.post('/api/items/:id/restore', { preHandler: guard('catalog.manage') }, (req) => setDeleted(req, false));

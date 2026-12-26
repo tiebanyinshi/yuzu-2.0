@@ -16,12 +16,14 @@ import {
   type ItemRoomGroupOutsideItem,
   type ItemRoomGroupsAdmin,
 } from '@shared/item-room-groups';
+import { ROOM_SYNC_KINDS } from '@shared/price-sync';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn, formatDate } from '../../lib/utils';
 import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
+import { PriceSyncNotice } from '../../components/PriceSyncNotice';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { DialogActions, NameInput, OrderButtons, optionList } from './formParts';
 import { useSaving, useTaggedSaving } from './useSaving';
@@ -69,6 +71,7 @@ export function ItemRoomGroupsPane() {
   if (!q.data) return <Skeleton className="h-64" />;
   return (
     <div className="space-y-4" data-testid="item-groups">
+      <PriceSyncNotice kinds={ROOM_SYNC_KINDS} />
       <GroupsCard data={q.data} editable={editable} />
       <ItemsCard data={q.data} editable={editable} />
       {q.data.priceList && q.data.outside.length > 0 && <OutsideCard data={q.data} />}

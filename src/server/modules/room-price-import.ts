@@ -63,6 +63,7 @@ import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { buildWorkbook, type WbCell } from '../lib/xlsx';
 import { xlsxReply } from '../lib/xlsx-reply';
+import { productWrite } from './product-library-hook';
 import { erpOpAbandoned } from './erp-ops';
 import { lockSettings } from '../lib/rule-settings';
 import {
@@ -856,7 +857,7 @@ export function registerRoomPriceImportRoutes(app: FastifyInstance, deps: Deps):
   const bodyLimit = 4 * 1024 * 1024;
   app.get('/api/admin/room-price-table/export', { preHandler: admin }, async (_req, reply) => xlsxReply(reply, ROOM_PRICE_TABLE_FILE, await exportRoomPriceTableXlsx(deps)));
   app.post('/api/admin/room-price-table/import/preview', { preHandler: admin, bodyLimit }, async (req) => previewRoomPriceImport(deps, req.body, can(req.actor, 'settings.manage')));
-  app.post('/api/admin/room-price-table/import', { preHandler: admin, bodyLimit }, async (req, reply) => {
+  app.post('/api/admin/room-price-table/import', { preHandler: admin, bodyLimit, ...productWrite(deps, '导入房间价格表') }, async (req, reply) => {
     const r = await applyRoomPriceImport(deps, req.body, ctxOf(req));
     reply.code(r.replayed ? 200 : 201);
     return { ...r, table: await loadRoomPriceTable(deps) };

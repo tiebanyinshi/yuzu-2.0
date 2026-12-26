@@ -29,6 +29,7 @@ import type { Deps, OpContext } from '../../lib/context';
 import { lockSettings } from '../../lib/rule-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
 import { settingRow, upsertSetting } from '../../lib/store-settings';
+import { withTx } from '../../lib/tx';
 import { loadStoredRoomCenterRules } from '../room-center-fees';
 import { lockStoreCatalog } from './links';
 import { entriesOf } from './read';
@@ -195,7 +196,7 @@ export async function updateDraftRoomSyncPlan(
   },
 ): Promise<void> {
   const valid = new Set(opts.validEntryKeys);
-  await sql.begin(async (tx) => {
+  await withTx(sql, async (tx) => {
     await lockSettings(tx);
     // 导入提交以后才来记：这中间另一次导入已经把这份草稿换掉的，不记也不删（新草稿的确认方案由那一次自己记）
     const [still] = await tx<{ id: number }[]>`SELECT id FROM price_catalog_sets WHERE id = ${opts.setId} AND status = 'draft'`;
@@ -220,9 +221,15 @@ export async function updateDraftRoomSyncPlan(
   });
 }
 
+/** 这份价目表导入时人工确认过的分类（按数据集编号记，换了草稿就取不到） */
+export async function savedRoomAssignments(db: Db, setId: number): Promise<Record<string, string> | undefined> {
+  const row = await settingRow<DraftRoomSyncPlan>(db, draftPlanKey());
+  return row?.value?.setId === setId ? row.value.assignments : undefined;
+}
+
 /** 放弃草稿或导入无按摩项时清理暂存方案 */
 export async function clearDraftRoomSyncPlan(sql: Sql, setId?: number): Promise<void> {
-  await sql.begin(async (tx) => {
+  await withTx(sql, async (tx) => {
     await lockSettings(tx);
     const row = await settingRow<DraftRoomSyncPlan>(tx, draftPlanKey());
     if (!row?.value) return;
@@ -239,12 +246,23 @@ export async function clearDraftRoomSyncPlan(sql: Sql, setId?: number): Promise<
 export async function syncPriceCatalogRooms(
   deps: Deps,
   ctx: OpContext,
-  opts: { setId: number; useSavedDraftPlan?: boolean; onlyEntryKeys?: readonly string[]; opKey?: string },
+  opts: {
+    setId: number;
+    useSavedDraftPlan?: boolean;
+    /** 重新同步用：上一次没成时抄下来的人工确认分类（草稿方案每店只有一份，再导一次就被换掉） */
+    assignments?: Record<string, string>;
+    onlyEntryKeys?: readonly string[];
+    opKey?: string;
+    /** 重新同步：不看这个编号做没做过，照做一遍再记上 */
+    redo?: boolean;
+    /** 拿回的是第一次的结果、这次什么都没做 */
+    onReplay?: () => void;
+  },
 ): Promise<PriceRoomSyncResult | null> {
   const storeId = currentStoreId();
   const onlyKeys = opts.onlyEntryKeys ? new Set(opts.onlyEntryKeys) : null;
 
-  return deps.sql.begin(async (tx) => {
+  return withTx(deps.sql, async (tx) => {
     await lockGroups(tx);
 
     // 同一 opKey 原样重提直接返回首次结果，绝不重跑自动匹配覆盖已确认分类或后续人工改过的面板
@@ -252,7 +270,10 @@ export async function syncPriceCatalogRooms(
     const recorded = Array.isArray(opsRow?.value) ? opsRow.value : [];
     if (opts.opKey) {
       const hit = recorded.find((r) => r.opKey === opts.opKey);
-      if (hit) return hit.result;
+      if (hit && !opts.redo) {
+        opts.onReplay?.();
+        return hit.result;
+      }
     }
 
     // 仅同步当前仍处于生效中的这一版价目表，防止晚到重提误写新版本
@@ -263,8 +284,7 @@ export async function syncPriceCatalogRooms(
     const entries = (await entriesOf(tx, opts.setId)).filter((e) => e.sheet === 'massage' && e.active);
     if (entries.length === 0) return null;
 
-    const savedPlanRow = opts.useSavedDraftPlan ? await settingRow<DraftRoomSyncPlan>(tx, draftPlanKey()) : undefined;
-    const savedAssignments = savedPlanRow?.value?.setId === opts.setId ? savedPlanRow.value.assignments : {};
+    const savedAssignments = opts.assignments ?? (opts.useSavedDraftPlan ? await savedRoomAssignments(tx, opts.setId) : undefined) ?? {};
 
     const groupRows = await tx<{ id: number; name: string; sortOrder: number }[]>`SELECT id::int AS id, name, sort_order FROM item_room_groups ORDER BY sort_order, id`;
     const groupByName = new Map(groupRows.map((g) => [g.name, g.id]));
@@ -310,6 +330,7 @@ export async function syncPriceCatalogRooms(
     const activeGroupNames = new Set(onlyKeys ? targetEntries.filter((t) => onlyKeys.has(t.key)).map((t) => t.groupName) : targetEntries.map((t) => t.groupName));
 
     const createdGroups: string[] = [];
+    const skippedGroups: string[] = [];
     let assignedItems = 0;
     const exceptionItems: string[] = [];
 
@@ -317,7 +338,10 @@ export async function syncPriceCatalogRooms(
       // 1. 创建尚未存在的按摩项目分类（守住上限 40）
       for (const name of activeGroupNames) {
         if (!name || groupByName.has(name)) continue;
-        if (groupByName.size >= MAX_ITEM_ROOM_GROUPS) continue;
+        if (groupByName.size >= MAX_ITEM_ROOM_GROUPS) {
+          skippedGroups.push(name);
+          continue;
+        }
         const [ins] = await tx<{ id: number }[]>`INSERT INTO item_room_groups (name, sort_order) VALUES (${name}, ${nextSort++}) RETURNING id::int AS id`;
         groupByName.set(name, ins!.id);
         groupById.set(ins!.id, name);
@@ -414,7 +438,7 @@ export async function syncPriceCatalogRooms(
       syncedColumns.push(col.name);
     }
 
-    const result: PriceRoomSyncResult = { createdGroups, assignedItems, syncedColumns, preservedPreferred, exceptionItems };
+    const result: PriceRoomSyncResult = { createdGroups, assignedItems, syncedColumns, preservedPreferred, exceptionItems, ...(skippedGroups.length ? { skippedGroups } : {}) };
     if (syncedColumns.length > 0) {
       const nextRules = normalizeRoomCenterRules({ ...beforeRules, itemCategories: nextAllowed, itemPreferred: nextPreferred });
       await upsertSetting(tx, ROOM_CENTER_RULES_KEY, nextRules, ctx.actor.id);
@@ -492,7 +516,7 @@ export async function syncMatrixToMassageItems(
   const newlyConfiguredCats = opts?.newlyConfiguredCategoryIds ? new Set(opts.newlyConfiguredCategoryIds) : null;
   if (touched && touched.size === 0) return 0;
   if (onlyItems && onlyItems.size === 0) return 0;
-  return deps.sql.begin(async (tx) => {
+  return withTx(deps.sql, async (tx) => {
     await lockStoreCatalog(tx);
     const [active] = await tx<{ id: number }[]>`SELECT id::int AS id FROM price_catalog_sets WHERE store_id = ${DEFAULT_STORE_ID} AND status = 'active' FOR SHARE`;
     if (!active) return 0;
@@ -558,7 +582,7 @@ export async function syncMatrixToMassageItems(
  */
 export async function syncItemRoomsToMassageTypes(deps: Pick<Deps, 'sql'>, ctx: OpContext, itemId: number): Promise<void> {
   if (currentStoreId() !== DEFAULT_STORE_ID) return;
-  await deps.sql.begin(async (tx) => {
+  await withTx(deps.sql, async (tx) => {
     await lockStoreCatalog(tx);
     const [active] = await tx<{ id: number }[]>`SELECT id::int AS id FROM price_catalog_sets WHERE store_id = ${DEFAULT_STORE_ID} AND status = 'active' FOR SHARE`;
     if (!active) return;
@@ -609,7 +633,14 @@ export async function syncItemRoomsToMassageTypes(deps: Pick<Deps, 'sql'>, ctx: 
     await tx`SELECT id FROM service_items WHERE id = ${row.itemId} FOR NO KEY UPDATE`;
     await tx`UPDATE price_catalog_entries SET massage_room_types = ${nextTypes}::text[], version = version + 1, updated_at = clock_timestamp() WHERE id = ${entry.id}`;
     await tx`UPDATE service_items SET massage_room_types = ${nextTypes}::text[], updated_at = clock_timestamp() WHERE id = ${row.itemId}`;
-    void ctx;
+    await writeAudit(tx, {
+      staffId: ctx.actor.id,
+      action: 'price_catalog',
+      targetType: 'price_catalog_set',
+      targetId: String(active.id),
+      detail: { action: 'item_rooms_sync_back', label: `「${entry.name}」单独设的房间写回价目表的支持房型`, itemId: row.itemId, before: entry.massageRoomTypes ?? null, after: nextTypes },
+      ip: ctx.ip,
+    });
   });
 }
 

@@ -70,6 +70,7 @@ import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { buildWorkbook, colName, type WbCell, type WbSheet } from '../lib/xlsx';
 import { xlsxReply } from '../lib/xlsx-reply';
+import { afterProductWrite, productWrite } from './product-library-hook';
 import { lockZones } from './dining-zones';
 import { writeDishDrafts } from './dish-drafts';
 import { writeDishLocations } from './dish-locations';
@@ -77,7 +78,6 @@ import { writePrintStations } from './dish-print-stations';
 import { writeSalePeriods } from './dish-sale-fields';
 import { saveOutletGroups } from './dish-sheet-fields';
 import { assertOutlet, changeDishPriceTx, createDishTx, lockItems, replaceDishMethodsTx, runDishOp, setDishActiveTx, type MethodSet } from './dishes';
-import { syncProductLibrary } from './product-library';
 import { loadSheetState, type DishNow, type SheetState } from './dish-sheet-state';
 
 /** 表里一行的样子（现在的设置） */
@@ -1053,8 +1053,6 @@ async function applyUpload(deps: Deps, raw: unknown, ctx: OpContext): Promise<Di
     });
     return { itemId: null, result: { uploadId: Number(up!.id), changed: done.changed, counts: done.counts } };
   });
-  // 新菜马上发 SKU 编码（商品库每分钟也会同步；失败不影响已经生效的表）
-  if (!run.replayed) await syncProductLibrary(deps.sql).catch(() => undefined);
   return { ...(run.result as unknown as DishSheetApplyResult), replayed: run.replayed };
 }
 
@@ -1147,14 +1145,14 @@ export function registerDishSheetRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/dining/dishes/sheet.xlsx', { preHandler: sheet }, async (req, reply) => {
     // ?outlet=water：只导水吧的饮品（「水吧饮品表」，温度、糖度成批填，docs/WATER_DRINKS.md）
     const { outlet } = parse(ExportQuery, req.query ?? {});
-    // 先让商品库给刚建的菜发号（和每分钟的任务同一个；没有要发的只读不写），导出的表里尽量都有编码
-    await syncProductLibrary(sql).catch(() => undefined);
+    // 先让商品库给刚建的菜发号（没有要发的只读不写），导出的表里尽量都有编码
+    await afterProductWrite(deps, ctxOf(req), '导出菜品表');
     const { buffer, fileName } = await dishSheetXlsx(sql, { outlet });
     return xlsxReply(reply, fileName, buffer);
   });
   app.post('/api/dining/dishes/sheet/preview', { preHandler: sheet }, async (req) => previewUpload(sql, req.body, ctxOf(req)));
-  app.post('/api/dining/dishes/sheet', { preHandler: sheet }, async (req) => applyUpload(deps, req.body, ctxOf(req)));
+  app.post('/api/dining/dishes/sheet', { preHandler: sheet, ...productWrite(deps, '上传菜品表') }, async (req) => applyUpload(deps, req.body, ctxOf(req)));
   app.get('/api/dining/dishes/sheet/uploads', { preHandler: sheet }, async () => ({ uploads: await uploadsOf(sql) }));
   app.post('/api/dining/dishes/sheet/rollback/preview', { preHandler: sheet }, async (req) => previewRollback(sql, req.body, ctxOf(req)));
-  app.post('/api/dining/dishes/sheet/rollback', { preHandler: sheet }, async (req) => applyRollback(deps, req.body, ctxOf(req)));
+  app.post('/api/dining/dishes/sheet/rollback', { preHandler: sheet, ...productWrite(deps, '退回菜品表') }, async (req) => applyRollback(deps, req.body, ctxOf(req)));
 }

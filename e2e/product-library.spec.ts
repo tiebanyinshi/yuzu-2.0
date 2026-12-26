@@ -68,7 +68,6 @@ test.describe('商品库', () => {
     const STATION = 'E2E 商品库档口';
     try {
       const itemId = await ensureDish(diningOwner, { name: NAME, stationId: await ensureStation(diningOwner, STATION), slot: 'restaurant:餐饮', price: 1900 });
-      // 新建的菜要同步一次才进商品库（平时每分钟的任务做）
       expect((await diningOwner.post('/api/admin/product-library/sync')).ok()).toBe(true);
       await page.goto('/admin/products');
       const library = (await (await page.request.get('/api/admin/product-library')).json()) as ProductLibrary;

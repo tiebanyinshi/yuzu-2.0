@@ -18,6 +18,7 @@ import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { roomCategoriesAdmin } from './room-center';
 import { busySpaceIds } from './room-types';
 import { lockCategories } from './table-types';
@@ -122,5 +123,5 @@ export function registerSpaceDeleteRoutes(app: FastifyInstance, deps: Deps) {
   // 与空间台账、房态房型同一组权限
   const admin = guardAny('settings.manage', 'catalog.manage');
   app.post('/api/admin/spaces/delete', { preHandler: admin }, async (req) => deleteSpaces(deps, req.body, ctxOf(req)));
-  app.post('/api/admin/room-categories/delete', { preHandler: admin }, async (req) => deleteRoomCategories(deps, req.body, ctxOf(req)));
+  app.post('/api/admin/room-categories/delete', { preHandler: admin, ...productWrite(deps, '删房型') }, async (req) => deleteRoomCategories(deps, req.body, ctxOf(req)));
 }

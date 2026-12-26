@@ -54,6 +54,8 @@ export interface PriceRoomSyncResult {
   syncedColumns: string[];
   preservedPreferred: number;
   exceptionItems: string[];
+  /** 分类已经满了、没建成的：这几类的项目没归类（按「没同步全」提示） */
+  skippedGroups?: string[];
   skippedAll?: string;
 }
 

@@ -19,6 +19,7 @@ import { conflict } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { settingRow, upsertSetting } from '../lib/store-settings';
 import { parse } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { writeItem } from './catalog';
 import { setTxTimeouts } from './frontdesk';
 
@@ -162,5 +163,5 @@ export async function applyOfficialPlan(deps: Pick<Deps, 'sql'>, raw: unknown, c
 
 export function registerCatalogOfficialRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/admin/catalog/official', { preHandler: guard('catalog.manage') }, async () => officialPlan(deps.sql));
-  app.post('/api/admin/catalog/official', { preHandler: guard('catalog.manage') }, async (req) => applyOfficialPlan(deps, req.body, ctxOf(req)));
+  app.post('/api/admin/catalog/official', { preHandler: guard('catalog.manage'), ...productWrite(deps, '套用技师项目正式表') }, async (req) => applyOfficialPlan(deps, req.body, ctxOf(req)));
 }
