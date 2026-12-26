@@ -194,13 +194,13 @@ describe('按《SKU 录入》表导入', () => {
     expect(r.status).toBe(422);
     expect(JSON.stringify(r.body)).toContain('规格型号」「领用换算');
     // 「SKU编码」那一列可以没有：按小类和流水号算
-    const p = await preview(
-      book(
-        [line('没有编码列', 6)],
-        HEAD.filter((h) => h !== 'SKU编码'),
-      ),
+    const bare = book(
+      [line('没有编码列', 6)],
+      HEAD.filter((h) => h !== 'SKU编码'),
     );
-    expect(p.ready).toMatchObject([{ code: '09070006' }]);
+    expect(await preview(bare)).toMatchObject({ needsCodeChoice: false, ready: [{ code: '09070006' }] });
+    expect((await apply(bare)).status).toBe(201);
+    expect(await get('09070006')).toMatchObject({ name: '没有编码列' });
   });
   it('逐行核对：缺的、对不上的写明原因，好的那几行照导', async () => {
     const rows = [

@@ -343,6 +343,9 @@ const loadExisting = (db: Db) => db<Existing[]>`
   FROM materials m ORDER BY m.id`;
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
+/** 两列以上像 SKU 编码、还没选。《SKU 录入》表没有编码那一列的不算：编码按小类和流水号算 */
+const noCodePicked = (p: Pick<Plan, 'codeChoice' | 'codeColumns'>) => p.codeChoice === null && codeChoiceNeeded(p.codeColumns);
+
 type PlanInput = { csv?: string; xlsxBase64?: string; columns?: MaterialCodeChoice | null; sameNames: MaterialImportSamePick[] };
 async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld: boolean, ctx: PlanCtx): Promise<Plan> {
   const sheet = readMaterialSheet(f);
@@ -735,7 +738,7 @@ export async function previewMaterialImport(deps: Deps, raw: unknown, actor: Act
     sameNames: p.sameNames,
     codeColumns: p.codeColumns,
     codeChoice: p.codeChoice,
-    needsCodeChoice: p.codeChoice === null,
+    needsCodeChoice: noCodePicked(p),
     quoteMode: p.quoteMode,
     quotes: p.quotes.map(quoteView),
     submitQuotes: f.submitQuotes,
@@ -964,7 +967,7 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
       await lockIds(unlocked);
       p = await plan(tx, f, mode, f.overwriteOld, ctx);
     }
-    if (!p.codeChoice) throw unprocessable('CODE_COLUMN_REQUIRED', '表里有两列以上像编码，请在预览里选哪一列当 SKU 编码');
+    if (noCodePicked(p)) throw unprocessable('CODE_COLUMN_REQUIRED', '表里有两列以上像编码，请在预览里选哪一列当 SKU 编码');
     assertSamePicked(p);
     if (!p.ready.length && !p.updates.length && !p.quotes.length) {
       throw unprocessable('IMPORT_NOTHING', `没有能导入的物料${p.quoteMode ? '和报价' : ''}：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, {
