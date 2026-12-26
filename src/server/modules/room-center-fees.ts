@@ -206,12 +206,6 @@ function lessCharged(q: RoomFeeQuote, charged: number): RoomFeeQuote {
   return charged > 0 ? { ...q, amount: Math.max(0, q.amount - charged), alreadyCharged: charged } : q;
 }
 
-/** 这间房按导入价格计费的价（开着「按导入的房间价格」、在价目表里对得上的）；没有为 null */
-export async function catalogPriceOfRoom(db: Db, spaceId: number, rules: RoomCenterRules): Promise<CatalogRoomPrice | null> {
-  if (!rules.roomPrice.enabled) return null;
-  return (await catalogRoomPrices(db, [spaceId])).get(spaceId) ?? null;
-}
-
 /** 这间房按现在（at）结束要收多少房费；没有计费、没有登记的客人为 null */
 export async function quoteRoomFee(db: Db, room: RoomFacts, at: Date, rules?: RoomCenterRules): Promise<RoomFeeQuote | null> {
   const r = rules ?? (await loadRoomCenterRules(db));
@@ -234,7 +228,7 @@ export async function quoteRoomFee(db: Db, room: RoomFacts, at: Date, rules?: Ro
   }
   if (newRoomFeeApplies(r, seg.start)) return null;
   // 按导入的房间价格：从这间房这一段最早登记的那位开房起算（同房加人的不另算；先结账走了的也算在这一段里，收过的扣掉）
-  const catalog = await catalogPriceOfRoom(db, Number(room.space.id), r);
+  const catalog = (await catalogRoomPrices(db, [{ spaceId: Number(room.space.id), since: seg.start }], r)).get(Number(room.space.id));
   if (catalog) return lessCharged(catalogQuote(catalog, seg.start, at, r.roomPrice.graceMinutes, guest), seg.charged);
   const rule = roomFeeRuleOf(r, room.space.businessType);
   if (!rule) return null;
@@ -359,12 +353,12 @@ export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Pro
     for (const id of seg.ids) if (id !== Number(r.id)) covered.add(id);
   }
   const out: CashierRoomFee[] = [];
-  const catalog = rules.roomPrice.enabled
-    ? await catalogRoomPrices(
-        db,
-        regs.map((r) => Number(r.spaceId)),
-      )
-    : new Map<number, CatalogRoomPrice>();
+  // 旧「房间价格」只给「新房费计价」打开以前开的那几段（room-price.ts 里拦），下面逐段再看一次
+  const catalog = await catalogRoomPrices(
+    db,
+    regs.map((r) => ({ spaceId: Number(r.spaceId), since: ending.get(Number(r.spaceId))?.regId === Number(r.id) ? ending.get(Number(r.spaceId))!.start : new Date(r.openedAt) })),
+    rules,
+  );
   for (const r of regs) {
     if (covered.has(Number(r.id))) continue;
     const seg = ending.get(Number(r.spaceId));

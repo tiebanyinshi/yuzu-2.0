@@ -66,7 +66,7 @@ import { assertBillUnlocked, assertCanFix, businessDate, hashRequest, type Locke
 import { assertVisitWritable } from './frontdesk/index';
 import { loadPricedItems } from './pricing';
 import { loadRoomCenterRules } from './room-center-fees';
-import { catalogPartyRoomPrices } from './room-price';
+import { catalogPartyRoomPrices, type LegacyPartyUse } from './room-price';
 import { leisureExclusiveTypesOf, loadPlayPass, zeroForPlayPass } from './play-pass-data';
 import { leaveUsages, locateUsage } from './locations';
 import { ctxOf } from '../lib/context';
@@ -233,20 +233,23 @@ export async function usageFeeViews(db: Db, usages: readonly { spaceId: number }
   const catalog = await partyRoomViews(
     db,
     usages.map((u) => Number(u.spaceId)),
+    'running',
+    rules,
   );
   return { rules, views, catalog };
 }
 
 /**
  * 价目表「轰趴房」写了房号的这几间（空间编号 → 几档与宽限）：开关与宽限用房态中心规则里「按导入的房间价格」那一项（RF52 已定），关着的为空。
- * 页面估算（读使用单、看板、平面图、结账预览）与结束时记账、结账前核对都从这里取，同一个口径
+ * 页面估算（读使用单、看板、平面图、结账预览）与结束时记账、结账前核对都从这里取，同一个口径。
+ * 已纳入价格表的房不再读（店主 2026-12-26）：use 是「现在开单」还是「开着的单收尾」，规矩在 catalogPartyRoomPrices
  */
-async function partyRoomViews(db: Db, spaceIds: readonly number[]): Promise<Map<number, PartyRoomPriceView>> {
+async function partyRoomViews(db: Db, spaceIds: readonly number[], use: LegacyPartyUse, usage: Pick<UsageRules, 'leisureTypes'>): Promise<Map<number, PartyRoomPriceView>> {
   const out = new Map<number, PartyRoomPriceView>();
   if (!spaceIds.length) return out;
   const rules = await loadRoomCenterRules(db);
-  if (!rules.roomPrice.enabled) return out;
-  for (const [id, p] of await catalogPartyRoomPrices(db, spaceIds)) out.set(id, { name: p.name, tiers: p.tiers, graceMinutes: rules.roomPrice.graceMinutes });
+  const found = await catalogPartyRoomPrices(db, spaceIds, { use, tableTypes: usage.leisureTypes ?? [], rules });
+  for (const [id, p] of found) out.set(id, { name: p.name, tiers: p.tiers, graceMinutes: rules.roomPrice.graceMinutes });
   return out;
 }
 
@@ -357,6 +360,8 @@ export async function usageBoard(db: Db): Promise<UsageBoard> {
   const catalog = await partyRoomViews(
     db,
     spaces.map((sp) => Number(sp.id)),
+    'open',
+    rules,
   );
   // 现在开单照价格表收的（JG59，不看「新房费计价」开关）：不再看价目表那几档、业态计费；只卖套餐的开单要选档（5e-3a）
   const party = await partyPlansOf(
@@ -631,9 +636,10 @@ export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpCont
     const charged = snapshot !== null && chargedSnapshot(snapshot.price);
     // 5e-3b：按人按小时的挂付费人（能改，不一定是开单的那位）；店主 2026-12-20 起开房计时房挂主手牌（能换，没加过人的是开单的那位）
     const payer = (await payerOf(tx, id)) ?? Number(peek.visitId);
-    const pricing = snapshot || person ? null : pricingOf(await loadUsageRules(tx), peek.businessType);
-    // 价目表「轰趴房」写了这间的房号的，按那几档算，在业态计费之前（只读价目表，不加锁）
-    const catalog = snapshot || person ? null : ((await partyRoomViews(tx, [Number(peek.spaceId)])).get(Number(peek.spaceId)) ?? null);
+    const usageRules = snapshot || person ? null : await loadUsageRules(tx);
+    const pricing = usageRules && pricingOf(usageRules, peek.businessType);
+    // 价目表「轰趴房」写了这间的房号的，按那几档算，在业态计费之前（只读价目表，不加锁）；已纳入价格表的只收尾改动以前开的
+    const catalog = usageRules && ((await partyRoomViews(tx, [Number(peek.spaceId)], 'running', usageRules)).get(Number(peek.spaceId)) ?? null);
     let billId: number | null = null;
     let visit: LockedVisit | null = null;
     // 5e-3b-2（JG44）：按人按小时的每一段挂自己或付费人——锁付费人与要挂自己的那几位（来访 id 升序，再账单 id 升序）
@@ -1008,6 +1014,8 @@ export async function closeUsagesOfVisits(tx: Tx, visitIds: number[], kind: 'che
     const catalog = await partyRoomViews(
       tx,
       rows.map((r) => r.spaceId),
+      'running',
+      rules,
     );
     const priced = rows.filter((r) => (r.snapshot ? r.charged : pricingOf(rules, r.businessType) !== null || catalog.has(r.spaceId)));
     if (priced.length > 0) {

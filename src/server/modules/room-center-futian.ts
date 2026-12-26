@@ -530,6 +530,8 @@ export function registerRoomCenterRulesRoutes(app: FastifyInstance, deps: Deps) 
     await saveAutoExcluded(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
     return loadRoomCenterRules(deps.sql);
   });
-  // 店主 2026-12-15 需求 2：技师房里在「房间价格」对不上价的（房费照旧规则算，可能是 0），后台列出来提醒补价
-  app.get('/api/admin/room-center-rules/unpriced-rooms', { preHandler: guardAny('settings.manage', 'catalog.manage') }, async () => unpricedServiceRooms(deps.sql));
+  // 店主 2026-12-15 需求 2：技师房里定不出房费的（照旧规则算，可能是 0），后台列出来提醒设价
+  app.get('/api/admin/room-center-rules/unpriced-rooms', { preHandler: guardAny('settings.manage', 'catalog.manage') }, async () =>
+    unpricedServiceRooms(deps.sql, await loadRoomCenterRules(deps.sql), new Date()),
+  );
 }

@@ -21,7 +21,7 @@ interface ActiveCatalog {
 }
 type Pick = Omit<QuotePick, 'entry'> & { key: number; entry: PriceCatalogEntry };
 
-/** 计时的项目（娱乐、起开价 + 超时的房间）：可以填用了多久 */
+/** 计时的项目（娱乐）：可以填用了多久。房费不在这里算：房间的价在「房间价格表」 */
 const timed = (e: PriceCatalogEntry) => e.extraPriceCents !== null && !!e.extraMinutes;
 
 export function PriceTrialDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -61,7 +61,7 @@ export function PriceTrialDialog({ open, onClose }: { open: boolean; onClose: ()
       ) : (
         <div className="space-y-4" data-testid="price-trial">
           <div className="relative">
-            <Input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="搜项目名称、编号、房号，例如 spa房、康疗、门票" aria-label="搜价目" data-testid="price-trial-search" />
+            <Input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="搜项目名称、编号，例如 康疗、台球、门票" aria-label="搜价目" data-testid="price-trial-search" />
             {found.length > 0 && (
               <ul className="absolute inset-x-0 top-full z-10 mt-1 max-h-72 overflow-auto rounded-lg border border-line bg-surface shadow-lg">
                 {found.map((e) => (
@@ -79,7 +79,7 @@ export function PriceTrialDialog({ open, onClose }: { open: boolean; onClose: ()
             )}
           </div>
           {picks.length === 0 ? (
-            <p className="text-sm text-ink-3">搜出项目点一下加进来；房间、娱乐可以填用了多久，按摩项目选专业价或资深价。</p>
+            <p className="text-sm text-ink-3">搜出项目点一下加进来；娱乐可以填用了多久，按摩项目选专业价或资深价。房费不在这里算，看「房间价格表」。</p>
           ) : (
             <ul className="divide-y divide-line rounded-lg border border-line">
               {picks.map((p) => {
@@ -118,7 +118,7 @@ export function PriceTrialDialog({ open, onClose }: { open: boolean; onClose: ()
                             set(p.key, { variant, minutes: timed(e) ? ((variant === undefined ? e.durationMinutes : e.variants[variant]?.minutes) ?? undefined) : undefined });
                           }}
                         >
-                          <option value="">{e.kind === 'room_type' && e.durationMinutes ? `起开价 ${priceText(e, formatYuan)}` : `主价格 ${priceText(e, formatYuan)}`}</option>
+                          <option value="">{`主价格 ${priceText(e, formatYuan)}`}</option>
                           {e.variants.map((v, i) => (
                             <option key={i} value={i}>
                               {v.label} {v.priceCents === null ? '待定价' : formatYuan(v.priceCents)}

@@ -36,6 +36,7 @@ import-hand-tags <清单.csv> | --store-list [--apply] [--deactivate-missing]
     --store-list 使用店主 2026-10-27 的 747 个真实柜号；--deactivate-missing 同时停用清单外的空闲手牌
 price-audit [--apply]                  8.1.34 价目核对：收银项目与全品类价目表对不上、看着奇怪的地方（默认只读；--apply 停用门票项目、
     与已对接项目同名的两类，不删；docs/PRICE_V8134.md）
+room-legacy-prices                     哪些房还按旧「房间价格」收房费：每家店逐间列价格表的收法、旧价、现在照哪处收、要改什么（只读；docs/ROOM_PRICE_TABLE.md 第 4.7 节）
 import-opening <余额.csv> --operator <店主账号> [--control 人数,本金,赠金,累计充值] [--exclude <排除清单.csv>]
     [--source EBC] [--note 备注] [--apply]
     导入旧系统（EBC）会员余额作为期初（真实业务数据，默认只预览，加 --apply 才写入）；

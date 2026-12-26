@@ -2,6 +2,7 @@
 // 照结账时实际用的那一处，逐间读出房间现在怎么收房费——
 //   · 开单即占用的房间：价目表「轰趴房」写了房号的几档（「按导入的房间价格」开着时），否则按业态的计费；
 //   · 房态中心的房间：价目表「房间价格」（同一个开关开着时），否则房态中心规则里按业态的房费；
+//   · 已经在价格表设了收法的房型不换算（店主 2026-12-26）：价只在价格表改，换出来的旧方案也用不上；
 //   · 客房：房间挂的客房房型（全天房、钟点房）；
 //   · 虫洞位（2d）：入住时挂的虫洞费（「房间 → 规则」里设的项目）。
 // 再按房型交给 @shared/room-fee-convert 换。只读、不加锁：店主勾选确认后由 saveFeePlans 在锁里按版本号写。
@@ -11,10 +12,12 @@ import { roomKindOf, type RoomCategoriesAdmin } from '@shared/room-center';
 import { isWormholeType, roomFeeRuleOf } from '@shared/room-center-rules';
 import { convertOldPrices, type FeeConvertRoom, type FeeConvertPreview, type OldRoomPrice } from '@shared/room-fee-convert';
 import type { RoomFeePlan } from '@shared/room-fees';
+import { planText } from '@shared/room-groups';
 import type { Db } from '../db';
 import { loadPricedItems } from './pricing';
 import { loadRoomCenterRules } from './room-center-fees';
-import { catalogPartyRoomPrices, catalogRoomPrices } from './room-price';
+import { pricePlansByCategory } from './room-fee-plans';
+import { legacyRoomMatches } from './room-price';
 import { loadUsageRules, pricingOf, usagePricingViews } from './usages';
 
 const planPart = ({ categoryId: _c, version: _v, updatedAt: _u, updatedByName: _n, ...plan }: RoomCategoriesAdmin['feePlans'][number]): RoomFeePlan => plan;
@@ -26,10 +29,9 @@ export async function feeConvertPreview(db: Db, admin: RoomCategoriesAdmin): Pro
   const usageViews = await usagePricingViews(db, usage);
   const catalogOn = rules.roomPrice.enabled;
   const grace = rules.roomPrice.graceMinutes;
-  const spaces = admin.spaces.filter((s) => !s.table && s.categoryId !== null);
-  const ids = spaces.map((s) => s.spaceId);
-  const roomPrices = catalogOn ? await catalogRoomPrices(db, ids) : new Map();
-  const partyPrices = catalogOn ? await catalogPartyRoomPrices(db, ids) : new Map();
+  const tabled = await pricePlansByCategory(db);
+  const spaces = admin.spaces.filter((s) => !s.table && s.categoryId !== null && !tabled.has(s.categoryId));
+  const legacy = await legacyRoomMatches(db, catalogOn ? spaces.map((s) => s.spaceId) : []);
   // 按业态的房费记在收银项目上：项目的价就是每小时价
   const ruleItems = await loadPricedItems(db, [...rules.roomFees.flatMap((f) => (f.enabled && f.feeItemId ? [f.feeItemId] : [])), ...(rules.wormhole.feeItemId ? [rules.wormhole.feeItemId] : [])]);
   const wormholeOld = (): OldRoomPrice => {
@@ -73,10 +75,10 @@ export async function feeConvertPreview(db: Db, admin: RoomCategoriesAdmin): Pro
     if (isWormholeType(rules, s.businessType)) {
       old = wormholeOld();
     } else if (roomKindOf(s.businessType, usage.businessTypes) === 'party') {
-      const p = partyPrices.get(s.spaceId);
+      const p = legacy.party.get(s.spaceId);
       old = p ? { kind: 'party', name: p.name, tiers: p.tiers, graceMinutes: grace } : usageOld(s.businessType);
     } else {
-      const p = roomPrices.get(s.spaceId);
+      const p = legacy.service.get(s.spaceId)?.price;
       old = p
         ? {
             kind: 'catalog',
@@ -120,6 +122,11 @@ export async function feeConvertPreview(db: Db, admin: RoomCategoriesAdmin): Pro
     .map((c) => {
       const view = plans.get(c.id) ?? null;
       const current = view ? planPart(view) : null;
+      const price = tabled.get(c.id);
+      if (price) {
+        const result = { status: 'none' as const, plan: null, olds: [], notes: [`已经在价格表设了收法（${planText(price.plan)}），不用从旧设置换算`] };
+        return { categoryId: c.id, name: c.name, source: c.source, version: view?.version ?? null, current, result };
+      }
       return { categoryId: c.id, name: c.name, source: c.source, version: view?.version ?? null, current, result: convertOldPrices(c.source, roomsOf.get(c.id) ?? [], current) };
     });
   return { rows, catalogOn, graceMinutes: grace, notes };

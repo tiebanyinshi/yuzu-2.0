@@ -94,11 +94,11 @@ export function RoomPriceRules({ draft, onChange }: { draft: PriceDraft; onChang
     <div className="space-y-3 border-t border-line pt-4" data-testid="rc-rule-room-price">
       <h3 className="text-[14px] font-bold text-ink">按导入的房间价格结房费</h3>
       <ConfirmCheck checked={draft.priceEnabled} onChange={(v) => set({ priceEnabled: v })}>
-        房间结束（退房、自动转待清）时按价目表「房间价格」里这类房的价结房费：从开房到结束算时间，起步价含的时间以内收起步价，超时按超时价一段一段加、有封顶的不超封顶；
-        退房时先把房费给前台看、确认了才退，房费记进先登记的那位客人的消费里。价目表里没有这类房间价格的，照下面「房间按时间计费」的规则（默认开）
+        「新房费计价」打开以前开的房，结束（退房、自动转待清）时按以前导入的「房间价格」结房费：从开房到结束算时间，起步价含的时间以内收起步价，超时按超时价一段一段加、有封顶的不超封顶；
+        退房时先把房费给前台看、确认了才退，房费记进先登记的那位客人的消费里。以前没导入过这类房的价的，照下面「房间按时间计费」的规则（默认开）。「新房费计价」打开以后开的房照价格表，不看这一项
       </ConfirmCheck>
       <p className="text-[12.5px] text-ink-3" data-testid="rc-rule-party-price">
-        开单即占用的轰趴房、派对房，价格表里设了收法的照价格表，没设的才看这一项：房号写在价目表「轰趴房」里的，结束使用时按那几档（6 小时、12
+        开单即占用的轰趴房、派对房，价格表里设了收法的照价格表、不看这一项；没设的才看：房号写在以前导入的「轰趴房」里的，结束使用时按那几档（6 小时、12
         小时、包天）收一条房费——盖得住用的时间的几档里收最便宜的一档，包天算 24 小时，超出最长一档的一档一档收，宽限用下面这个分钟数
       </p>
       <Field label="超时宽限（分钟）" htmlFor="rc-rule-price-grace" hint="超出起步价含的时间不到这么多分钟不加收；超了的从起步时间满了开始算（默认 10）" className="max-w-xs">
@@ -126,16 +126,23 @@ export function OvernightRules({ draft, onChange }: { draft: PriceDraft; onChang
   );
 }
 
-/** 需求 2：技师房里在「房间价格」对不上价的（房费照旧规则算，没设的不收），提醒店主补价 */
+/** 需求 2：技师房里定不出房费的，提醒店主到价格表设收法（旧「房间价格」已停用，不能再往那里补） */
 function UnpricedRooms() {
   const q = useQuery({
     queryKey: ['admin', 'room-center-rules', 'unpriced-rooms'],
-    queryFn: () => api.get<{ spaceId: number; code: string; category: string }[]>('/api/admin/room-center-rules/unpriced-rooms'),
+    queryFn: () => api.get<{ spaceId: number; code: string; category: string; tabled: boolean }[]>('/api/admin/room-center-rules/unpriced-rooms'),
   });
   if (!q.data?.length) return null;
+  const list = (tabled: boolean) =>
+    q.data
+      .filter((r) => r.tabled === tabled)
+      .map((r) => `${r.code}（${r.category}）`)
+      .join('、');
+  const [waiting, missing] = [list(true), list(false)];
   return (
-    <Notice tone="warning" title={`${q.data.length} 间技师房在「房间价格」里对不上价`} data-testid="rc-rule-unpriced">
-      {q.data.map((r) => `${r.code}（${r.category}）`).join('、')}：这些房退房时照「房间按时间计费」的规则收，没设的不收房费。请在价目表「房间价格」里补上这类房的价（房号或房型名对上就行）。
+    <Notice tone="warning" title={`${q.data.length} 间技师房定不出房费`} data-testid="rc-rule-unpriced">
+      {waiting && <p>{waiting}：价格表里定了价，打开「新房费计价」以后开的房才照它收；现在照「房间按时间计费」的规则收，没设的不收房费。</p>}
+      {missing && <p>{missing}：价格表里还没设收法，房费可能收不到，请到「房间 → 价格表」设好。</p>}
     </Notice>
   );
 }

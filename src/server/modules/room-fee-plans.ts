@@ -243,6 +243,38 @@ export async function pricePlansByCategory(db: Db): Promise<Map<number, Category
   return new Map(rows.map((r) => [Number(r.categoryId), { plan: fullPricePlan(r.plan), department: r.department.slice(0, 12).trim() }]));
 }
 
+/**
+ * 这几间房在价格表里归哪一行（空间编号 → 房型编号；归不上的不在里面）。tableTypes 是台位的业态（开单即占用规则的 leisureTypes）：台位只认直接指定的
+ */
+export async function priceRowsOfSpaces(db: Db, spaceIds: readonly number[], tableTypes: readonly string[]): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  if (!spaceIds.length) return out;
+  const rows = await db<{ id: number; categoryId: number | null }[]>`
+    SELECT sp.id,
+           coalesce((SELECT c.id FROM room_categories c WHERE c.id = sp.room_category_id AND c.active AND c.deleted_at IS NULL),
+                    CASE WHEN sp.business_type = ANY(${[...tableTypes]}::text[]) THEN NULL ELSE
+                    (SELECT c.id FROM room_categories c WHERE c.store_id = sp.store_id AND c.active AND c.deleted_at IS NULL AND sp.business_type = ANY(c.business_types)
+                     ORDER BY c.sort_order, c.id LIMIT 1) END) AS category_id
+    FROM spaces sp WHERE sp.id IN ${db([...new Set(spaceIds)])} AND sp.store_id = ${currentStoreId()}`;
+  for (const r of rows) if (r.categoryId !== null) out.set(Number(r.id), Number(r.categoryId));
+  return out;
+}
+
+/**
+ * 这几间房里哪几间「已纳入价格表」：归到的那一行设过收法（只归了组、还没设收法的不算，JG35）。空间编号 → 那一行。
+ * 旧「房间价格」还能不能读只看这一处（room-price.ts），别处不另写判断
+ */
+export async function pricedRowsOfSpaces(db: Db, spaceIds: readonly number[], tableTypes: readonly string[]): Promise<Map<number, CategoryPrice & { categoryId: number }>> {
+  const homes = await priceRowsOfSpaces(db, spaceIds, tableTypes);
+  const prices = homes.size ? await pricePlansByCategory(db) : new Map<number, CategoryPrice>();
+  return new Map(
+    [...homes].flatMap(([spaceId, categoryId]) => {
+      const price = prices.get(categoryId);
+      return price ? [[spaceId, { ...price, categoryId }] as const] : [];
+    }),
+  );
+}
+
 /** 一个房型开始计费照什么收：价格表的收法（price）或第 3 批的旧收费方案（legacy）；都没有为 null */
 export type FeeSource = { kind: 'price'; price: CategoryPrice } | { kind: 'legacy'; plan: RoomFeePlan } | null;
 
