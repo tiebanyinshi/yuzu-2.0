@@ -61,13 +61,12 @@ export function CsBoardPage() {
   useLivePoll(async () => void (await refresh()), [refresh], { intervalMs: 60_000 });
 
   const rows = list.data?.pages.flatMap((p) => p.items) ?? [];
-  const headOfShown = !!me.data?.headOf.includes(dept);
-  const waiting = shownView === 'mine' && headOfShown ? rows.filter((r) => r.myNeedsReply) : [];
+  const waiting = shownView === 'mine' ? rows.filter((r) => r.myNeedsReply) : [];
   const late = waiting.filter((r) => r.replyOverdue);
 
   return (
     <div className="flex flex-col gap-5 px-4 py-5 sm:px-8 sm:py-7">
-      <PageHeader title="差评公示" subtitle="各部门差评与评查结果实时同步至汤崎 WCP 员工小程序；部门负责人回复整改后自动更新消息状态" />
+      <PageHeader title="差评公示" subtitle="各部门差评实时同步至汤崎 WCP 员工小程序；部门负责人及被抄送员工提交部门回复后自动抄送回大客户部审核" />
       <CsPendingPanel />
       {closed ? (
         <Notice tone="warning" title="差评公示应用当前已关闭" data-testid="cs-board-closed">
@@ -94,8 +93,8 @@ export function CsBoardPage() {
             )}
           </div>
           {waiting.length > 0 && (
-            <Notice tone={late.length ? 'error' : 'warning'} title={`有 ${waiting.length} 条差评等你回复整改${late.length ? `，其中 ${late.length} 条已过反馈时限` : ''}`}>
-              点开差评填写整改措施，提交后消息状态自动变为「已回复 · 待复核」并同步通知管理端。标红的是超时的。
+            <Notice tone={late.length ? 'error' : 'warning'} title={`有 ${waiting.length} 条差评等你提交部门回复${late.length ? `，其中 ${late.length} 条已过反馈时限` : ''}`}>
+              点开差评填写部门回复并可勾选涉及部门员工，提交后自动抄送回大客户部审核。标红的是超时的。
             </Notice>
           )}
           <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">

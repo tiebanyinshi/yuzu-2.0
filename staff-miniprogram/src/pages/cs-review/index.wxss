@@ -171,3 +171,45 @@
 .ev-cc {
   margin-top: 8rpx;
 }
+.cc-staff-block {
+  align-items: flex-start;
+}
+.cc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 10rpx;
+}
+.cc-chip-item {
+  margin: 0 10rpx 10rpx 0;
+}
+.mention-grid {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 8rpx;
+}
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 64rpx;
+  padding: 0 20rpx;
+  margin: 0 12rpx 12rpx 0;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line-strong);
+  background-color: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  box-sizing: border-box;
+}
+.mention-chip.on {
+  border-color: var(--ink);
+  background-color: var(--wood-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+.mention-tick {
+  font-weight: 700;
+}
+.mention-dept {
+  color: var(--ink-3);
+  font-weight: 400;
+}

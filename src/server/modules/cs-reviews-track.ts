@@ -1,10 +1,13 @@
-// 差评公示 · 多部门独立查看留痕、独立整改留痕与跨页强制提醒队列（无迁移增量模块）：
+// 差评公示 · 多部门独立查看留痕、展开勾选员工回复追踪与第 1 步全屏强制提醒队列（迁移 1157）：
 //   · 批量转发（单次 cs_review_sends 挂多条差评）通过 audit_logs.cs_review_seen 做逐条隔离留痕，
 //     打开 1 条绝不连带误标同批次其他差评为已读；全部涉及差评逐条留痕后才收口整批抄送与通知；
-//   · 多部门联动差评按部门维度分别追踪查看（readAt）与整改回复（repliedAt），一方回复绝不抵消其他涉及部门负责人的待办；
-//   · pendingAlertsOf 为员工小程序跨页 / 当页强制提醒弹窗提供实时未确认队列（每方均须勾选「我已知晓」或「立即整改」后落库留痕）。
+//   · 多部门联动差评按部门维度分别追踪查看（readAt）与部门回复（repliedAt）：
+//     同部门内任意 1 位有权限人（负责人或 cs_review_cc_staff 展开勾选员工）提交部门回复，该部门即标为已回复（拍板 1A）；
+//     多部门时仍要求各涉及部门各自独立完成回复，一方回复绝不抵消其他涉及部门待办；
+//   · pendingAlertsOf 仅为第 1 步抄送（kind IN submit/forward/edit）的涉及部门负责人（cc）与展开勾选/转发收件员工（to）
+//     提供未确认强弹窗队列；第 2 步部门回复与第 3 步闭环回执（review）均仅走站内消息提示，不进强制弹窗队列（拍板 5A）。
 
-import type { CsDepartment, CsDeptTrack, CsHeadCc, CsPendingAlert, CsReviewDept, CsSeenAction, CsSendKind } from '@shared/cs-reviews';
+import type { CsCcStaff, CsDepartment, CsDeptTrack, CsHeadCc, CsPendingAlert, CsReviewDept, CsSeenAction, CsSendKind } from '@shared/cs-reviews';
 import type { Db } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Actor } from '../lib/context';
@@ -92,6 +95,55 @@ function seenAtForSend(audited: Map<string, SeenAuditEntry>, reviewId: number, s
   return entry.latestAt.getTime() > new Date(sendCreatedAt).getTime() ? entry.latestAt : null;
 }
 
+/** 批量查每条差评登记/编辑时按涉及部门展开勾选的抄送员工及已读状态（迁移 1157） */
+export async function ccStaffOfReviews(db: Db, ids: readonly number[], deptsMap: Map<number, CsReviewDept[]>): Promise<Map<number, CsCcStaff[]>> {
+  const out = new Map<number, CsCcStaff[]>();
+  if (!ids.length) return out;
+  for (const rid of ids) out.set(rid, []);
+  const rows = await db<{ reviewId: number; deptKey: string; staffId: number; name: string }[]>`
+    SELECT c.review_id, c.dept_key, c.staff_id, s.display_name AS name
+    FROM cs_review_cc_staff c
+    JOIN staff s ON s.id = c.staff_id
+    WHERE c.review_id IN ${db([...ids])}
+    ORDER BY c.review_id, c.dept_key, c.staff_id`;
+  if (!rows.length) return out;
+  const staffIds = [...new Set(rows.map((r) => Number(r.staffId)))];
+  const recRows = await db<{ reviewId: number; sendId: number; staffId: number; readAt: Date | null; sendCreatedAt: Date; itemCount: number }[]>`
+    SELECT DISTINCT ON (i.review_id, rc.staff_id)
+           i.review_id, i.send_id, rc.staff_id, rc.read_at, sd.created_at AS send_created_at,
+           (SELECT count(*)::int FROM cs_review_send_items x WHERE x.send_id = i.send_id) AS item_count
+    FROM cs_review_send_items i
+    JOIN cs_review_sends sd ON sd.id = i.send_id
+    JOIN cs_review_recipients rc ON rc.send_id = i.send_id
+    WHERE i.review_id IN ${db([...ids])} AND rc.staff_id IN ${db(staffIds)} AND sd.kind IN ('submit', 'edit', 'forward')
+    ORDER BY i.review_id, rc.staff_id, i.send_id DESC`;
+  const batchIds = [...new Set(recRows.filter((r) => r.itemCount > 1 && r.readAt === null).map((r) => Number(r.reviewId)))];
+  const seenAudit = await reviewSeenAuditMap(db, batchIds, staffIds);
+  const readByReviewStaff = new Map<string, string | null>();
+  for (const r of recRows) {
+    const rid = Number(r.reviewId);
+    const sid = Number(r.staffId);
+    let effectiveRead: Date | null = r.readAt;
+    if (!effectiveRead && r.itemCount > 1) {
+      effectiveRead = seenAtForSend(seenAudit, rid, sid, Number(r.sendId), r.sendCreatedAt);
+    }
+    readByReviewStaff.set(`${rid}:${sid}`, iso(effectiveRead));
+  }
+  for (const r of rows) {
+    const rid = Number(r.reviewId);
+    const sid = Number(r.staffId);
+    const deptName = deptsMap.get(rid)?.find((d) => d.key === r.deptKey)?.name ?? r.deptKey;
+    out.get(rid)!.push({
+      deptKey: r.deptKey,
+      deptName,
+      staffId: sid,
+      name: r.name,
+      readAt: readByReviewStaff.get(`${rid}:${sid}`) ?? null,
+    });
+  }
+  return out;
+}
+
 /** 批量查每条差评涉及的各部门最近一次抄送状态（批量转发多条差评时按逐条留痕隔离，避免看一条误标全批已读） */
 export async function headCcsOfReviews(db: Db, ids: readonly number[], deptsMap: Map<number, CsReviewDept[]>): Promise<Map<number, CsHeadCc[]>> {
   const out = new Map<number, CsHeadCc[]>();
@@ -138,13 +190,14 @@ export async function headCcsOfReviews(db: Db, ids: readonly number[], deptsMap:
   return out;
 }
 
-/** 批量查每条差评涉及的各部门独立查看与整改留痕（每方独立追踪，一方回复绝不抵消其他部门待办） */
+/** 批量查每条差评涉及的各部门独立查看与部门回复留痕（同部门任一有权限人回复即算该部门已回复，多部门互不抵消） */
 export async function deptTracksOfReviews(
   db: Db,
   rows: readonly CsTrackRowBase[],
   deptsMap: Map<number, CsReviewDept[]>,
   headCcsMap: Map<number, CsHeadCc[]>,
   orgDepts: readonly CsDepartment[],
+  ccStaffMap?: Map<number, CsCcStaff[]>,
 ): Promise<Map<number, CsDeptTrack[]>> {
   const out = new Map<number, CsDeptTrack[]>();
   if (!rows.length) return out;
@@ -186,14 +239,18 @@ export async function deptTracksOfReviews(
     const rid = Number(r.id);
     const depts = deptsMap.get(rid)!;
     const ccs = headCcsMap.get(rid) ?? [];
+    const ccStaffList = ccStaffMap?.get(rid) ?? [];
     const replies = repliesByReview.get(rid) ?? [];
     const lastFwId = lastFwByReview.get(rid) ?? null;
     const tracks: CsDeptTrack[] = depts.map((d) => {
       const head = orgByKey.get(d.key)?.head ?? null;
       const cc = ccs.find((c) => c.deptKey === d.key);
+      const deptCcStaff = ccStaffList.filter((c) => c.deptKey === d.key);
       const hasHead = !!(head || cc?.hasHead);
+      const hasResponder = hasHead || deptCcStaff.length > 0;
       const staffSet = new Set<number>(histByReviewDept.get(`${rid}:${d.key}`) ?? []);
       if (head) staffSet.add(head.id);
+      for (const s of deptCcStaff) staffSet.add(s.staffId);
       const matchedReply = replies.find((ev) => (lastFwId === null || ev.id > lastFwId) && (staffSet.has(ev.staffId) || (depts.length === 1 && staffSet.size === 0)));
       return {
         deptKey: d.key,
@@ -201,6 +258,8 @@ export async function deptTracksOfReviews(
         headId: head?.id ?? null,
         headName: head ? head.name : cc?.hasHead ? cc.name : '没有负责人',
         hasHead,
+        hasResponder,
+        ccStaffCount: deptCcStaff.length,
         readAt: cc?.readAt ?? null,
         repliedAt: matchedReply?.iso ?? null,
         repliedByName: matchedReply?.staffName ?? null,
@@ -236,7 +295,11 @@ export async function myUnreadReviewIds(db: Db, actorId: number, ids: readonly n
   return out;
 }
 
-/** 当前负责人尚未查看确认留痕的未闭环差评提醒队列（供跨页/当页强制弹窗，每方独立留痕互不过滤） */
+/**
+ * 第 1 步（登记 / 转发 / 修改补送）尚未查看确认留痕的未闭环差评提醒队列（拍板 5A）：
+ *   · 同时覆盖涉及部门负责人（role = 'cc'）与展开勾选抄送/转发收件员工（role = 'to'）；
+ *   · 严格限定 sd.kind IN ('submit', 'forward', 'edit')：第 2 步部门回复与第 3 步对客回复闭环均仅走站内消息，绝不弹占屏弹窗。
+ */
 export async function pendingAlertsOf(db: Db, staffId: number): Promise<CsPendingAlert[]> {
   const storeId = currentStoreId();
   const rows = await db<
@@ -245,7 +308,8 @@ export async function pendingAlertsOf(db: Db, staffId: number): Promise<CsPendin
       sendId: number;
       deptKey: string;
       deptName: string;
-      ccDeptKey: string;
+      role: 'cc' | 'to';
+      ccDeptKey: string | null;
       content: string;
       occurredOn: string;
       sendKind: CsSendKind;
@@ -253,7 +317,7 @@ export async function pendingAlertsOf(db: Db, staffId: number): Promise<CsPendin
       itemCount: number;
     }[]
   >`
-    SELECT r.id AS review_id, sd.id AS send_id, r.dept_key, r.dept_name, rc.dept_key AS cc_dept_key,
+    SELECT r.id AS review_id, sd.id AS send_id, r.dept_key, r.dept_name, rc.role, rc.dept_key AS cc_dept_key,
            r.content, r.occurred_on::text AS occurred_on, sd.kind AS send_kind, sd.created_at AS send_created_at,
            (SELECT count(*)::int FROM cs_review_send_items x WHERE x.send_id = sd.id) AS item_count
     FROM cs_review_recipients rc
@@ -261,8 +325,12 @@ export async function pendingAlertsOf(db: Db, staffId: number): Promise<CsPendin
     JOIN cs_review_send_items i ON i.send_id = sd.id
     JOIN cs_reviews r ON r.id = i.review_id
     WHERE r.store_id = ${storeId} AND r.status <> 'closed'
-      AND rc.role = 'cc' AND rc.staff_id = ${staffId} AND rc.read_at IS NULL AND rc.dept_key IS NOT NULL
-      AND EXISTS (SELECT 1 FROM cs_review_departments rd WHERE rd.review_id = r.id AND rd.dept_key = rc.dept_key)
+      AND sd.kind IN ('submit', 'forward', 'edit')
+      AND rc.staff_id = ${staffId} AND rc.read_at IS NULL
+      AND (
+        (rc.role = 'cc' AND rc.dept_key IS NOT NULL AND EXISTS (SELECT 1 FROM cs_review_departments rd WHERE rd.review_id = r.id AND rd.dept_key = rc.dept_key))
+        OR rc.role = 'to'
+      )
       AND NOT (
         (SELECT count(*)::int FROM cs_review_send_items x WHERE x.send_id = sd.id) > 1
         AND EXISTS (
@@ -291,27 +359,41 @@ export async function pendingAlertsOf(db: Db, staffId: number): Promise<CsPendin
     const rid = Number(r.reviewId);
     if (!uniqueReviews.has(rid)) uniqueReviews.set(rid, { id: rid, deptKey: r.deptKey, deptName: r.deptName });
   }
-  const deptsMap = await departmentsOfReviews(db, [...uniqueReviews.values()]);
+  const uniqueIds = [...uniqueReviews.keys()];
+  const [deptsMap, myCcRows] = await Promise.all([
+    departmentsOfReviews(db, [...uniqueReviews.values()]),
+    db<{ reviewId: number; deptKey: string }[]>`
+      SELECT review_id, dept_key FROM cs_review_cc_staff WHERE review_id IN ${db(uniqueIds)} AND staff_id = ${staffId}`,
+  ]);
+  const myCcDeptByReview = new Map<number, string[]>();
+  for (const c of myCcRows) {
+    const rid = Number(c.reviewId);
+    const list = myCcDeptByReview.get(rid) ?? [];
+    if (!list.includes(c.deptKey)) list.push(c.deptKey);
+    myCcDeptByReview.set(rid, list);
+  }
   const byReview = new Map<number, { row: (typeof live)[number]; myKeys: string[] }>();
   for (const r of live) {
     const rid = Number(r.reviewId);
+    const keysToAdd = r.role === 'cc' && r.ccDeptKey ? [r.ccDeptKey] : (myCcDeptByReview.get(rid) ?? []);
     const cur = byReview.get(rid);
     if (!cur) {
-      byReview.set(rid, { row: r, myKeys: [r.ccDeptKey] });
-    } else if (Number(r.sendId) === Number(cur.row.sendId) && !cur.myKeys.includes(r.ccDeptKey)) {
-      cur.myKeys.push(r.ccDeptKey);
+      byReview.set(rid, { row: r, myKeys: [...keysToAdd] });
+    } else if (Number(r.sendId) === Number(cur.row.sendId)) {
+      for (const k of keysToAdd) if (!cur.myKeys.includes(k)) cur.myKeys.push(k);
     }
   }
   const alerts: CsPendingAlert[] = [];
   for (const [rid, { row, myKeys }] of byReview) {
     const depts = deptsMap.get(rid) ?? [{ key: row.deptKey, name: row.deptName }];
+    const allDeptNames = depts.map((d) => d.name).join('、') || row.deptName;
     const myNames = depts.filter((d) => myKeys.includes(d.key)).map((d) => d.name);
     const compact = row.content.replace(/\s+/g, ' ').trim();
     alerts.push({
       reviewId: rid,
       sendId: Number(row.sendId),
-      deptNames: depts.map((d) => d.name).join('、') || row.deptName,
-      myDeptNames: myNames.join('、') || row.deptName,
+      deptNames: allDeptNames,
+      myDeptNames: myNames.length ? myNames.join('、') : allDeptNames,
       excerpt: clip(compact, 80),
       occurredOn: row.occurredOn,
       createdAt: iso(row.sendCreatedAt)!,
@@ -322,7 +404,7 @@ export async function pendingAlertsOf(db: Db, staffId: number): Promise<CsPendin
   return alerts;
 }
 
-/** 打开这条差评、强制弹窗确认（「我已知晓」/「立即整改」）或回复整改均独立留痕（KF10）：只标本人、多条批量转发逐条隔离 */
+/** 打开这条差评、强制弹窗确认（「我已知晓」/「立即回复」）或部门回复均独立留痕（KF10）：只标本人、多条批量转发逐条隔离 */
 export async function markReviewSeen(db: Db, actor: Actor, id: number, opts: { sendId?: number; action?: CsSeenAction; ip?: string } = {}): Promise<number> {
   const storeId = currentStoreId();
   const [exists] = await db<{ id: number }[]>`SELECT id FROM cs_reviews WHERE id = ${id} AND store_id = ${storeId}`;
@@ -400,7 +482,7 @@ export async function markReviewSeen(db: Db, actor: Actor, id: number, opts: { s
         ))
         ${completedBatchSendIds.length ? db`OR (ref_type = 'cs_review_send' AND ref_id IN ${db(completedBatchSendIds)})` : db``}
         OR (ref_type = 'cs_review_reply' AND ref_id = ${id})
-        OR (ref_type = 'cs_review_reply_event' AND ref_id IN (
+        OR (ref_type IN ('cs_review_reply_event', 'cs_review_reply_mention') AND ref_id IN (
           SELECT e.id FROM cs_review_events e WHERE e.review_id = ${id} AND e.kind = 'reply'
         ))
       )`;

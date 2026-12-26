@@ -181,8 +181,8 @@ export function todoRows(t: TodoInput): TodoRow[] {
     rows.push({
       key: 'csReply',
       icon: 'csReviews',
-      text: `${csPending} 条本部门差评待你整改回复`,
-      sub: '回复后自动更改消息状态并回传复核',
+      text: `${csPending} 条差评待你部门回复`,
+      sub: '提交部门回复后自动抄送回大客户部审核',
       page: '/pages/cs-board/index?scope=mine&only=pending',
       urgent: true,
     });

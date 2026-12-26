@@ -163,11 +163,10 @@ test('登记与抄送', async ({ step }) => {
   });
 });
 
-test('评查状态按顺序走（KF4）', async ({ step }) => {
-  await step('待评查不能直接闭环；要填结论；版本不对拒绝；闭环后不能再改', async () => {
+test('三步闭环状态推进与闭环后修改对客回复（KF4 / KF27 / KF28）', async ({ step }) => {
+  await step('支持填好对客回复一步闭环；必填对客回复；禁止状态倒退与闭环退回；闭环后仅允许修改对客回复', async () => {
     const { id } = await submit(cs, 'kitchen', '汤是凉的');
     let d = await detail(cs, id);
-    expect(code(await review(cs, id, { version: d.version, status: 'closed', note: '已处理' }))).toBe('STATUS_ORDER');
     expect(code(await review(cs, id, { version: d.version, status: 'checking', note: '' }))).toBe('NOTE_REQUIRED');
     const ok = await review(cs, id, { version: d.version, status: 'checking', note: '核实属实', ownerName: '张师傅' });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
@@ -176,11 +175,30 @@ test('评查状态按顺序走（KF4）', async ({ step }) => {
     expect(code(await review(cs, id, { version: d.version, status: 'pending', note: '' }))).toBe('STATUS_ORDER');
     const closed = await review(cs, id, { version: d.version, status: 'closed', note: '已道歉并赠送甜品' });
     expect(closed.body.status).toBe('closed');
-    expect(code(await review(cs, id, { version: closed.body.version, status: 'closed', note: '再改' }))).toBe('REVIEW_CLOSED');
-    expect(closed.body.events.map((e) => e.kind)).toEqual(['submit', 'review', 'review']);
-    // 数据库也守着顺序与闭环
+    // 已闭环不可退回未闭环，但允许继续修改最后一步「对客回复」
+    expect(code(await review(cs, id, { version: closed.body.version, status: 'checking', note: '退回' }))).toBe('REVIEW_CLOSED');
+    const revised = await review(cs, id, { version: closed.body.version, status: 'closed', note: '已电话致歉并回访确认满意', notifyHeads: false });
+    expect(revised.status, JSON.stringify(revised.body)).toBe(200);
+    expect(revised.body.note).toBe('已电话致歉并回访确认满意');
+    expect(revised.body.events.map((e) => e.kind)).toEqual(['submit', 'review', 'review', 'review']);
+    // 数据库守卫同样禁止退回未闭环、禁止闭环后篡改原始差评、禁止删除
     await expect(ctx.sql`UPDATE cs_reviews SET status = 'pending' WHERE id = ${id}`).rejects.toThrow();
+    await expect(ctx.sql`UPDATE cs_reviews SET content = '篡改原话' WHERE id = ${id}`).rejects.toThrow();
     await expect(ctx.sql`DELETE FROM cs_reviews WHERE id = ${id}`).rejects.toThrow();
+  });
+  await step('未闭环 pending 填好对客回复可一步直接闭环（3A），且闭环通知仅走站内消息不进强制弹窗队列（5A）', async () => {
+    const { id } = await submit(cs, 'front', '一步闭环测试：更衣柜编号模糊');
+    // 先消掉登记时的第 1 步强制弹窗
+    await api(ctx.app, frontLead, 'POST', `/api/cs-reviews/${id}/seen`, { action: 'ack' });
+    const d = await detail(cs, id);
+    const closed = await review(cs, id, { version: d.version, status: 'closed', note: '已更换清晰柜号牌并向客人致歉', notifyHeads: true });
+    expect(closed.status, JSON.stringify(closed.body)).toBe(200);
+    expect(closed.body.status).toBe('closed');
+    expect(closed.body.stage).toBe('closed');
+    // 闭环抄送给负责人只发站内消息，绝不进 pendingAlerts 占屏弹窗队列
+    const leadMe = (await api<CsMe>(ctx.app, frontLead, 'GET', '/api/cs-reviews/me')).body;
+    expect(leadMe.pendingAlerts.some((a) => a.reviewId === id)).toBe(false);
+    expect((await notices(frontLeadId)).at(-1)?.title).toContain('已闭环');
   });
   await step('评查结果原样重提只算一次', async () => {
     const { id } = await submit(cs, 'front', '前台没人接电话');
@@ -192,20 +210,19 @@ test('评查状态按顺序走（KF4）', async ({ step }) => {
     expect(b.status).toBe(200);
     expect(b.body.events.filter((e) => e.kind === 'review')).toHaveLength(1);
   });
-  await step('批量闭环跳过待评查和已闭环的，原样重提回答一样', async () => {
+  await step('批量闭环一步闭环所有未闭环差评，跳过已闭环的，原样重提回答一样', async () => {
     const p = await submit(cs, 'kitchen', '筷子不干净');
     const c = await submit(cs, 'kitchen', '服务员态度差');
     const cd = await detail(cs, c.id);
-    await review(cs, c.id, { version: cd.version, status: 'checking', note: '属实' });
+    await review(cs, c.id, { version: cd.version, status: 'closed', note: '已提前闭环' });
     const body = { clientKey: randomUUID(), ids: [p.id, c.id] };
     const r = await api<CsBatchResult>(ctx.app, cs, 'POST', '/api/cs-reviews/batch-close', body);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body.closed).toEqual([c.id]);
-    expect(r.body.skipped).toEqual([{ id: p.id, reason: expect.stringContaining('待评查') }]);
+    expect(r.body.closed).toEqual([p.id]);
+    expect(r.body.skipped).toEqual([{ id: c.id, reason: '已经闭环' }]);
     const again = await api<CsBatchResult>(ctx.app, cs, 'POST', '/api/cs-reviews/batch-close', body);
-    expect(again.body.closed).toEqual([c.id]);
-    expect((await detail(cs, c.id)).status).toBe('closed');
-    expect((await detail(cs, p.id)).status).toBe('pending');
+    expect(again.body.closed).toEqual([p.id]);
+    expect((await detail(cs, p.id)).status).toBe('closed');
     const none = await api(ctx.app, cs, 'POST', '/api/cs-reviews/batch-close', { clientKey: randomUUID(), ids: [p.id] });
     expect(code(none)).toBe('NOTHING_TO_CLOSE');
   });
@@ -245,7 +262,7 @@ test('转发、回复与看过', async ({ step }) => {
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     expect(ok.body).toMatchObject({ needsReply: false, replyOverdue: false, replyToCheck: true });
     expect(ok.body.headCc?.readAt).not.toBeNull();
-    expect((await notices(csId)).at(-1)).toMatchObject({ title: '出品部回复了整改', link: `/admin/cs-reviews/review?review=${id}` });
+    expect((await notices(csId)).at(-1)).toMatchObject({ title: '出品部提交了部门回复', link: `/admin/cs-reviews/review?review=${id}` });
     // 回复整改同步把负责人名下该条差评的站内通知标为已读（KF24）
     const leadNotices = await notices(kitchenLeadId);
     expect(leadNotices.every((n) => !n.link.includes(`review=${id}`) || n.readAt !== null)).toBe(true);
@@ -626,14 +643,14 @@ describe('多部门联动、多选责任人、评查导图与应用总开关（K
           .sort(),
       ).toEqual([kitchenStaffId, frontLeadId].sort());
       expect(ev.recipients.filter((r) => r.role === 'cc').map((r) => r.staffId)).toEqual([kitchenLeadId]);
-      // 部门负责人收到的通知提示「回复整改」，普通责任人收到的通知仅提示「查看详情」不误导其提交回复
+      // 未闭环评查：部门负责人收到的通知提示「部门回复」，普通责任人收到的通知仅提示「查看详情」
       const leadNotice = (await notices(kitchenLeadId)).at(-1);
       const staffNotice = (await notices(kitchenStaffId)).at(-1);
       expect(leadNotice?.body).toContain('责任人：');
-      expect(leadNotice?.body).toContain('回复整改');
+      expect(leadNotice?.body).toContain('部门回复');
       expect(staffNotice?.title).toContain('已核实');
       expect(staffNotice?.body).toContain('查看详情');
-      expect(staffNotice?.body).not.toContain('回复整改');
+      expect(staffNotice?.body).not.toContain('部门回复');
       // 评查图本店员工可读
       expect((await ctx.app.inject({ method: 'GET', url: `/api/oa/attachments/${reviewImg}`, headers: { cookie: kitchenStaff } })).statusCode).toBe(200);
 
@@ -684,6 +701,140 @@ describe('多部门联动、多选责任人、评查导图与应用总开关（K
       expect(restoredNotifs.items.some((n) => n.kind === 'cs_review')).toBe(true);
       const audits = await ctx.sql<{ action: string }[]>`SELECT action FROM audit_logs WHERE action = 'cs_reviews_settings_saved'`;
       expect(audits.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+});
+
+describe('差评公示三步闭环与修改权（2026-12-26 拍板 KF25–KF30）', () => {
+  test('1A 展开勾选部门员工抄送与回复权 + 2A 勾选涉及员工抄送回大客户部（仅站内消息）+ 4A 未闭环编辑与闭环后改对客回复', async ({ step }) => {
+    const k2 = await account('ks2', '厨房二号员', 'kitchen.staff');
+    const f1 = await account('fs_cc', '前厅抄送员', 'front.staff');
+    let reviewId = 0;
+
+    await step('1A：登记多选部门并展开勾选部门员工，负责人与被勾选员工均进入第 1 步强制弹窗队列且享有回复权', async () => {
+      const created = await api<{ id: number }>(ctx.app, cs, 'POST', '/api/cs-reviews', {
+        clientKey: randomUUID(),
+        occurredOn: today(),
+        deptKeys: ['kitchen', 'front'],
+        ccStaff: [
+          { deptKey: 'kitchen', staffId: kitchenStaffId },
+          { deptKey: 'front', staffId: f1.id },
+        ],
+        content: '三步闭环全链路测试：出品偏慢且前台未及时致歉',
+        summary: '验证展开勾选员工与三步流转',
+        imageIds: [],
+      });
+      expect(created.status, JSON.stringify(created.body)).toBe(200);
+      reviewId = created.body.id;
+
+      const d = await detail(cs, reviewId);
+      expect(d.stage).toBe('awaiting_dept');
+      expect(d.ccStaff.map((c) => `${c.deptKey}:${c.staffId}`).sort()).toEqual([`front:${f1.id}`, `kitchen:${kitchenStaffId}`].sort());
+      expect(d.involvedStaff.some((s) => s.id === k2.id)).toBe(true);
+      // 展开勾选的员工有回复权且进入第 1 步 pendingAlerts；未勾选的同部门普通员工无回复权也不进弹窗
+      expect((await detail(kitchenStaff, reviewId)).canReply).toBe(true);
+      expect((await detail(f1.cookie, reviewId)).canReply).toBe(true);
+      expect((await detail(k2.cookie, reviewId)).canReply).toBe(false);
+      const ksMe = (await api<CsMe>(ctx.app, kitchenStaff, 'GET', '/api/cs-reviews/me')).body;
+      expect(ksMe.pendingAlerts.some((a) => a.reviewId === reviewId && a.myDeptNames === '出品部')).toBe(true);
+      expect(ksMe.pendingReplyCount).toBeGreaterThanOrEqual(1);
+      const k2Me = (await api<CsMe>(ctx.app, k2.cookie, 'GET', '/api/cs-reviews/me')).body;
+      expect(k2Me.pendingAlerts.some((a) => a.reviewId === reviewId)).toBe(false);
+    });
+
+    await step('1A + 2A + 5A：被勾选员工提交部门回复并勾选涉及员工抄送回大客户部（同部门任一人回复即算该部门已回复；大客户部仅收站内消息不弹占屏弹窗）', async () => {
+      const replied = await api<CsReviewDetail>(ctx.app, kitchenStaff, 'POST', `/api/cs-reviews/${reviewId}/reply`, {
+        clientKey: randomUUID(),
+        note: '出品部已核查出餐记录，调整备餐节奏',
+        planDate: null,
+        imageIds: [],
+        mentionStaffIds: [k2.id],
+      });
+      expect(replied.status, JSON.stringify(replied.body)).toBe(200);
+      expect(replied.body.stage).toBe('awaiting_vip');
+      // 出品部任意 1 位有权限人回复即算出品部已回复；前厅部仍待回复
+      expect(replied.body.deptTracks.find((t) => t.deptKey === 'kitchen')?.repliedAt).not.toBeNull();
+      expect(replied.body.deptTracks.find((t) => t.deptKey === 'front')?.repliedAt).toBeNull();
+      expect(replied.body.needsReply).toBe(true);
+      const replyEv = replied.body.events.find((e) => e.kind === 'reply')!;
+      expect(replyEv.ownerStaffIds).toEqual([k2.id]);
+      expect(replyEv.ownerName).toBe('厨房二号员');
+      // 大客户部负责人与原登记人收到站内消息，但绝不进入 pendingAlerts 占屏弹窗队列（5A）
+      const vipLeadInfo = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'vip_lead1'`;
+      const vipLeadId = Number(vipLeadInfo[0]!.id);
+      expect((await notices(vipLeadId)).some((n) => n.link === `/admin/cs-reviews/review?review=${reviewId}` && n.body.includes('厨房二号员'))).toBe(true);
+      expect((await notices(k2.id)).some((n) => n.link === `/crm/cs-board?review=${reviewId}`)).toBe(true);
+      const vipMe = (await api<CsMe>(ctx.app, vipLeadCookie, 'GET', '/api/cs-reviews/me')).body;
+      expect(vipMe.pendingAlerts.some((a) => a.reviewId === reviewId)).toBe(false);
+    });
+
+    await step('4A 未闭环编辑差评：大客户部可修改登记内容并新增抄送员工（仅新增员工收到补送强制弹窗）；同编号重放幂等、改内容拒收；已闭环后禁止调 /edit', async () => {
+      const before = await detail(cs, reviewId);
+      const editKey = randomUUID();
+      const editPayload = {
+        clientKey: editKey,
+        version: before.version,
+        occurredOn: before.occurredOn,
+        deptKeys: ['kitchen', 'front'],
+        ccStaff: [
+          { deptKey: 'kitchen', staffId: kitchenStaffId },
+          { deptKey: 'kitchen', staffId: k2.id },
+          { deptKey: 'front', staffId: f1.id },
+        ],
+        content: '三步闭环全链路测试（大客户部补充核实细节）',
+        summary: before.summary,
+        addImageIds: [],
+      };
+      const edited = await api<CsReviewDetail>(ctx.app, cs, 'POST', `/api/cs-reviews/${reviewId}/edit`, editPayload);
+      expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+      expect(edited.body.content).toBe('三步闭环全链路测试（大客户部补充核实细节）');
+      expect(edited.body.events.some((e) => e.kind === 'edit')).toBe(true);
+      // 同一 clientKey 原样重放幂等，改内容则报 IDEMPOTENCY_CONFLICT
+      const editReplay = await api<CsReviewDetail>(ctx.app, cs, 'POST', `/api/cs-reviews/${reviewId}/edit`, editPayload);
+      expect(editReplay.status, JSON.stringify(editReplay.body)).toBe(200);
+      const editConflict = await api(ctx.app, cs, 'POST', `/api/cs-reviews/${reviewId}/edit`, { ...editPayload, content: '换了另一句内容' });
+      expect(code(editConflict)).toBe('IDEMPOTENCY_CONFLICT');
+      // 新增勾选的 k2 进入第 1 步补送强制弹窗并获得回复权
+      expect((await detail(k2.cookie, reviewId)).canReply).toBe(true);
+      const k2MeAfter = (await api<CsMe>(ctx.app, k2.cookie, 'GET', '/api/cs-reviews/me')).body;
+      expect(k2MeAfter.pendingAlerts.some((a) => a.reviewId === reviewId && a.kind === 'edit')).toBe(true);
+
+      // 第 3 步填好「对客回复」保存抄送负责人一步闭环
+      const closed = await review(cs, reviewId, {
+        version: edited.body.version,
+        status: 'closed',
+        note: '已联系客人致歉并赠送果盘，客人表示满意',
+        ownerStaffIds: [k2.id],
+        notifyHeads: true,
+      });
+      expect(closed.status, JSON.stringify(closed.body)).toBe(200);
+      expect(closed.body.status).toBe('closed');
+      expect(closed.body.stage).toBe('closed');
+      // 已闭环后禁止调 /edit 改原始登记信息，但可调 /review 修改对客回复
+      const editAfterClose = await api(ctx.app, cs, 'POST', `/api/cs-reviews/${reviewId}/edit`, {
+        clientKey: randomUUID(),
+        version: closed.body.version,
+        occurredOn: closed.body.occurredOn,
+        deptKeys: ['kitchen'],
+        ccStaff: [],
+        content: '试图闭环后修改原差评',
+        summary: '',
+        addImageIds: [],
+      });
+      expect(code(editAfterClose)).toBe('REVIEW_CLOSED');
+
+      const updatedAfterClose = await review(cs, reviewId, {
+        version: closed.body.version,
+        status: 'closed',
+        note: '已再次回访确认客人体验满意并归档',
+        ownerStaffIds: [k2.id],
+        notifyHeads: true,
+      });
+      expect(updatedAfterClose.status, JSON.stringify(updatedAfterClose.body)).toBe(200);
+      expect(updatedAfterClose.body.note).toBe('已再次回访确认客人体验满意并归档');
+      // 闭环后修改再次抄送仅站内消息回执，绝不触发强制弹窗
+      const flMe = (await api<CsMe>(ctx.app, frontLead, 'GET', '/api/cs-reviews/me')).body;
+      expect(flMe.pendingAlerts.some((a) => a.reviewId === reviewId)).toBe(false);
     });
   });
 });

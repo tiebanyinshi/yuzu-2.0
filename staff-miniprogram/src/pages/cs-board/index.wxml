@@ -3,8 +3,8 @@
   <state-view wx:if="{{state !== 'ready'}}" state="{{state}}" title="{{closed ? '差评公示已关闭' : ''}}" message="{{error}}" bindretry="onRetry" />
   <view wx:else class="gutter">
     <view wx:if="{{pendingReplyCount > 0}}" class="notice warn urgent-bar" hover-class="pressed" hover-stay-time="120" bindtap="onJumpPending" aria-role="button">
-      <view class="urgent-title">你有 {{pendingReplyCount}} 条本部门差评待整改回复</view>
-      <view class="t-caption urgent-sub">点击立即筛出待回复差评，提交整改后自动更新消息状态</view>
+      <view class="urgent-title">你有 {{pendingReplyCount}} 条差评待部门回复</view>
+      <view class="t-caption urgent-sub">点击立即筛出待回复差评，提交部门回复后自动抄送回大客户部审核</view>
     </view>
 
     <view wx:if="{{stats}}" class="card card-pad stats-card">
@@ -22,7 +22,7 @@
           <view class="t-title-s num {{stats.overdue ? 'tone-danger' : ''}}">{{stats.overdue}}</view>
         </view>
         <view class="stat-cell">
-          <view class="t-caption">待复核</view>
+          <view class="t-caption">待审核</view>
           <view class="t-title-s num {{stats.replyToCheck ? 'tone-info' : ''}}">{{stats.replyToCheck}}</view>
         </view>
       </view>
@@ -62,7 +62,7 @@
         </view>
         <view class="chips">
           <view class="chip {{statusFilter === 'all' ? 'on' : ''}}" data-status="all" bindtap="onStatus">全部</view>
-          <view class="chip {{statusFilter === 'pendingReply' ? 'on' : ''}}" data-status="pendingReply" bindtap="onStatus">待整改回复</view>
+          <view class="chip {{statusFilter === 'pendingReply' ? 'on' : ''}}" data-status="pendingReply" bindtap="onStatus">待部门回复</view>
           <view class="chip {{statusFilter === 'open' ? 'on' : ''}}" data-status="open" bindtap="onStatus">未闭环</view>
           <view class="chip {{statusFilter === 'closed' ? 'on' : ''}}" data-status="closed" bindtap="onStatus">已闭环</view>
         </view>

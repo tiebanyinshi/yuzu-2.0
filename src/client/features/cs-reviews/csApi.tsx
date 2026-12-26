@@ -105,7 +105,7 @@ export function listQuery(f: CsFilter, extra: Record<string, string> = {}): stri
 // ───────────────────────── 结果待确认 ─────────────────────────
 
 type Body = Record<string, unknown>;
-const ID_URL = /^\/api\/cs-reviews\/(\d+)\/(review|reply)$/;
+const ID_URL = /^\/api\/cs-reviews\/(\d+)\/(review|reply|edit)$/;
 const isUuid = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const str = (v: unknown, max = 1000) => typeof v === 'string' && [...v].length <= max;
 const ids = (v: unknown) => Array.isArray(v) && v.length > 0 && v.length <= 200 && v.every((x) => Number.isInteger(x) && x > 0);
@@ -128,12 +128,16 @@ export function csOpLabel(op: Pick<LocalOp, 'key' | 'method' | 'url' | 'body'>):
   }
   const m = ID_URL.exec(op.url);
   if (!m) return null;
+  if (m[2] === 'edit') {
+    if (!str(b.content) || !Array.isArray(b.deptKeys) || b.deptKeys.length === 0) return null;
+    return `修改差评 #${m[1]}：${clip(String(b.content), 36)}`;
+  }
   if (m[2] === 'review') {
     if (!(CS_STATUSES as readonly unknown[]).includes(b.status) || !str(b.note ?? '')) return null;
-    return `差评 #${m[1]} 评查为「${CS_STATUS_LABELS[b.status as CsStatus]}」${b.note ? `：${clip(String(b.note), 30)}` : ''}`;
+    return `差评 #${m[1]} 对客回复（${CS_STATUS_LABELS[b.status as CsStatus]}）${b.note ? `：${clip(String(b.note), 30)}` : ''}`;
   }
   if (!str(b.note)) return null;
-  return `回复差评 #${m[1]} 的整改：${clip(String(b.note), 40)}`;
+  return `差评 #${m[1]} 部门回复：${clip(String(b.note), 40)}`;
 }
 
 const ops = createLocalOps('yuzu.csReviewOps.v1', { accept: (op) => csOpLabel(op) !== null });

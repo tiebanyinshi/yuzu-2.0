@@ -78,7 +78,7 @@ export function CsReviewsPrintPage() {
 
                 {r.summary && <p className="text-[11px] break-words">总结：{r.summary}</p>}
                 <p className="mt-0.5 text-[11px] break-words">
-                  <b>评查结论：</b>
+                  <b>对客回复：</b>
                   {r.note || '—'} · <b>责任人：</b>
                   {r.ownerName || '—'}
                   {r.headCcs.length

@@ -9,7 +9,7 @@ import { Card, Skeleton } from '../../components/ui';
 import { useCsActivity } from './csApi';
 import { RecipientBadges, StatusBadge } from './csParts';
 
-const DOT: Record<CsActivity['kind'], string> = { submit: 'bg-ember', review: 'bg-pine', forward: 'bg-lake', reply: 'bg-moss' };
+const DOT: Record<CsActivity['kind'], string> = { submit: 'bg-ember', review: 'bg-pine', forward: 'bg-lake', reply: 'bg-moss', edit: 'bg-yuzu' };
 
 export function CsActivityFeed({ onOpen }: { onOpen: (id: number) => void }) {
   const q = useCsActivity();
@@ -18,7 +18,7 @@ export function CsActivityFeed({ onOpen }: { onOpen: (id: number) => void }) {
     <Card className="flex flex-col gap-3 p-4" data-testid="cs-activity">
       <div className="flex items-baseline gap-3">
         <h2 className="text-[15px] font-semibold">实时动态</h2>
-        <span className="text-[12.5px] text-ink-3">登记、评查、转发、部门回复，新的在前；每分钟刷新</span>
+        <span className="text-[12.5px] text-ink-3">登记、部门回复、对客回复、转发、修改，新的在前；每分钟刷新</span>
         {items && <span className="num ml-auto text-[12.5px] text-ink-3">{items.length} 条</span>}
       </div>
       {q.error && !items ? (
