@@ -39,6 +39,7 @@ import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { erpOpAbandoned } from './erp-ops';
 import { businessDay, loadSettings } from './settings';
 import { lockPaymentShift, openShiftOf } from './shifts';
@@ -704,8 +705,8 @@ export async function countCardChecks(db: Db): Promise<{ key: string; label: str
 export function registerCountCardRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   app.get('/api/count-card-types', { preHandler: guardAny('countcard.sell', 'catalog.manage', 'member.read') }, async () => listCountCardTypes(sql));
-  app.post('/api/admin/count-card-types', { preHandler: guard('catalog.manage') }, async (req) => saveCountCardType(deps, null, req.body, ctxOf(req)));
-  app.put('/api/admin/count-card-types/:id', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.post('/api/admin/count-card-types', { preHandler: guard('catalog.manage'), ...productWrite(deps, '新建次卡') }, async (req) => saveCountCardType(deps, null, req.body, ctxOf(req)));
+  app.put('/api/admin/count-card-types/:id', { preHandler: guard('catalog.manage'), ...productWrite(deps, '改次卡') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return saveCountCardType(deps, id, req.body, ctxOf(req));
   });

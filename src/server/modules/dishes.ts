@@ -73,6 +73,7 @@ import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
 import { withTx } from '../lib/tx';
 import { idParam, parse, positiveCents } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { recordPriceChanges } from './dish-prices';
 import { emenuImage, saveEmenuImage } from './emenu/core';
 import { abandonedError, businessDate } from './frontdesk/common';
@@ -1293,12 +1294,12 @@ export function registerDishRoutes(app: FastifyInstance, deps: Deps) {
     const filtered = q.q.trim() !== '' || q.outlet !== undefined || q.status !== 'all' || q.deleted !== undefined;
     return dishesBoard(sql, deps, filtered ? { q: q.q, outlet: q.outlet ?? null, status: q.status as DishFilter['status'], showDeleted: q.deleted === '1' } : undefined);
   });
-  app.post('/api/dining/dishes', { preHandler: manage }, async (req, reply) => {
+  app.post('/api/dining/dishes', { preHandler: manage, ...productWrite(deps, '新建菜品') }, async (req, reply) => {
     const r = await createDish(deps, req.body, ctxOf(req));
     reply.code(r.replayed ? 200 : 201);
     return r;
   });
-  app.put('/api/dining/dishes/:id', { preHandler: manage }, async (req) => updateDish(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  app.put('/api/dining/dishes/:id', { preHandler: manage, ...productWrite(deps, '改菜品') }, async (req) => updateDish(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.post('/api/dining/dishes/:id/active', { preHandler: manage }, async (req) => setDishActive(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.post('/api/dining/dishes/one-price-notice/ack', { preHandler: guard(DISH_PRICE_PERMISSION) }, async (req) => ackOnePriceNotice(deps, ctxOf(req)));
   app.post('/api/dining/dishes/:id/price', { preHandler: guard(DISH_PRICE_PERMISSION) }, async (req) => changeDishPrice(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
@@ -1306,8 +1307,10 @@ export function registerDishRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/dining/dishes/:id/price-mode', { preHandler: guard(DISH_PRICE_PERMISSION) }, async (req) => setDishPriceMode(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   // 8.1.17（BW10）：批量上下架、删除（下架并隐藏）与恢复；排序、批量改档口餐段分区在菜品 SKU 表第 3 批删掉（表里行的先后、上传菜品表，SM15）
   app.post('/api/dining/dishes/active-bulk', { preHandler: manage }, async (req) => setDishesActive(deps, req.body, ctxOf(req)));
-  app.post('/api/dining/dishes/:id/delete', { preHandler: manage }, async (req) => setDishDeleted(deps, parse(idParam, req.params).id, req.body, ctxOf(req), true));
-  app.post('/api/dining/dishes/:id/restore', { preHandler: manage }, async (req) => setDishDeleted(deps, parse(idParam, req.params).id, req.body, ctxOf(req), false));
+  app.post('/api/dining/dishes/:id/delete', { preHandler: manage, ...productWrite(deps, '删除菜品') }, async (req) => setDishDeleted(deps, parse(idParam, req.params).id, req.body, ctxOf(req), true));
+  app.post('/api/dining/dishes/:id/restore', { preHandler: manage, ...productWrite(deps, '恢复菜品') }, async (req) =>
+    setDishDeleted(deps, parse(idParam, req.params).id, req.body, ctxOf(req), false),
+  );
   app.get('/api/dining/dishes/price-changes', { preHandler: view }, async (req) => dishPriceChanges(sql, req.query));
   // 结果待确认（8.1.16）：按编号查回（看得到菜品的都能查）、确认作废（按声明的类型核对权限）
   app.get('/api/dining/dishes/ops/:key', { preHandler: view }, async (req) => {

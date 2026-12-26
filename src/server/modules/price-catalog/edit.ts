@@ -11,7 +11,7 @@
 // 操作编号：单条新增、修改、停用 / 启用记在改动留痕上（迁移 235）；切换生效、放弃草稿、整体回滚记在 price_catalog_set_ops
 // （迁移 233、236）。页面提交前存本机，结果不确定时查回、按原内容重新提交或确认作废（/api/erp/ops）。
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   PRICE_ROOM_NUMBERS_MAX,
@@ -39,23 +39,22 @@ import {
   type PriceSameNameItem,
   type PriceSheet,
 } from '@shared/price-catalog';
-import type { LeisureSyncResult } from '@shared/leisure';
-import type { PriceRoomSyncResult } from '@shared/price-room-sync';
 import type { Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
-import { AppError, conflict, notFound, unprocessable } from '../../lib/errors';
+import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
+import { productWrite } from '../product-library-hook';
 import { erpOpAbandoned } from '../erp-ops';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { replyCreated } from '../../lib/replies';
 import { assignItemCodes, registerRenamedItemCode, usedItemCodes } from './item-codes';
-import { syncLeisureTables } from '../leisure';
 import { lockStoreCatalog, syncLinkedPrices } from './links';
-import { clearDraftRoomSyncPlan, syncPriceCatalogRooms } from './room-sync';
+import { clearDraftRoomSyncPlan } from './room-sync';
 import { ENTRY_COLUMNS, entriesOf, entryOf, PRICE_LIVE_ENTRY, priceCatalogOverview, rowOf } from './read';
+import { syncAfterEntry, syncAfterSwitch } from './sync-run';
 
 const KINDS = ['ticket', 'night_ticket', 'meal_ticket', 'service_fee', 'play_pass', 'entertainment', 'room_type', 'party_room', 'dining_room', 'massage'] as const satisfies readonly PriceKind[];
 const int = z.number().int('要是整数').nullable().default(null);
@@ -486,91 +485,55 @@ export async function discardPriceDraft(deps: Deps, raw: unknown, ctx: OpContext
 export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps) {
   const manage = guard('catalog.manage');
   const Id = z.object({ id: z.coerce.number().int().positive() });
-  app.post('/api/admin/price-catalog/sets/:id/entries', { preHandler: manage }, async (req, reply) =>
-    replyCreated(reply, await createPriceEntry(deps, parse(Id, req.params).id, req.body, ctxOf(req))),
-  );
   const OpKeyBody = z.object({ opKey: OpKey });
+  /** 改完一项（事务已提交）再同步房间与台位：没成的留痕亮提示，不影响这一次的结果 */
+  const entrySaved = async (req: FastifyRequest, work: Promise<PriceCatalogEntry>) => {
+    const entry = await work;
+    await syncAfterEntry(deps, ctxOf(req), parse(OpKeyBody, req.body).opKey).catch((err) => req.log.error({ err }, 'price catalog entry: follow-up sync not started'));
+    return entry;
+  };
+  app.post('/api/admin/price-catalog/sets/:id/entries', { preHandler: manage, ...productWrite(deps, '价目表新增一项') }, async (req, reply) =>
+    replyCreated(reply, await entrySaved(req, createPriceEntry(deps, parse(Id, req.params).id, req.body, ctxOf(req)))),
+  );
   // 修改用 POST（页面走「结果待确认」的 sendErpOp，只发 POST）
-  app.post('/api/admin/price-catalog/entries/:id', { preHandler: manage }, async (req) => {
-    const ctx = ctxOf(req);
-    const updated = await updatePriceEntry(deps, parse(Id, req.params).id, req.body, ctx);
-    if (updated.sheet === 'massage' && updated.id !== undefined) {
-      const { opKey } = parse(OpKeyBody, req.body);
-      // 仅当本次确实修改了生效中按摩项目的板块或支持房型时才同步房间与分类，纯改价/改名/改备注不动人工单项房间限制
-      const [chg] = await deps.sql<{ setId: number; before: PriceCatalogEntry | null; after: PriceCatalogEntry }[]>`
-        SELECT c.set_id::int AS set_id, c.before, c.after
-        FROM price_catalog_changes c
-        JOIN price_catalog_sets s ON s.id = c.set_id
-        WHERE c.op_key = ${opKey} AND s.store_id = ${currentStoreId()} AND s.status = 'active'
-        LIMIT 1`;
-      const sameTypes = (a: readonly string[] | null | undefined, b: readonly string[] | null | undefined) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-      const scopeChanged = Boolean(chg?.before && (chg.before.section !== chg.after.section || !sameTypes(chg.before.massageRoomTypes, chg.after.massageRoomTypes)));
-      if (chg && scopeChanged) {
-        await syncPriceCatalogRooms(deps, ctx, { setId: chg.setId, onlyEntryKeys: [priceNameKey(updated)], opKey });
-      }
-    }
-    return updated;
-  });
-  app.post('/api/admin/price-catalog/entries/:id/active', { preHandler: manage }, async (req) => setPriceEntryActive(deps, parse(Id, req.params).id, req.body, ctxOf(req)));
+  app.post('/api/admin/price-catalog/entries/:id', { preHandler: manage, ...productWrite(deps, '改价目表') }, async (req) =>
+    entrySaved(req, updatePriceEntry(deps, parse(Id, req.params).id, req.body, ctxOf(req))),
+  );
+  app.post('/api/admin/price-catalog/entries/:id/active', { preHandler: manage, ...productWrite(deps, '停用、启用价目表的一项') }, async (req) =>
+    entrySaved(req, setPriceEntryActive(deps, parse(Id, req.params).id, req.body, ctxOf(req))),
+  );
   app.get('/api/admin/price-catalog/sets/:id/changes', { preHandler: manage }, async (req) => {
     const q = parse(z.object({ entryId: z.coerce.number().int().positive().optional(), priceOnly: z.enum(['1', '0']).optional() }), req.query);
     return priceChanges(deps, parse(Id, req.params).id, { entryId: q.entryId, priceOnly: q.priceOnly === '1' });
   });
-  // 切换生效以后还没设价的台位按「娱乐价格」设上（第 3 批 FJ49 起已经设了价的不改；另起一个事务，没成不影响已经生效的价目表，回一句原因）
-  app.post('/api/admin/price-catalog/activate', { preHandler: manage }, async (req): Promise<PriceActivateResult> => {
+  // 店主 2026-12-13（TZ2、TZ12，docs/PRICE_CATALOG.md 第 15 节）：价目表只管价格——切换生效不再建房型、房间、客房房间、
+  // 休息大厅分区、餐饮包房的桌台与台位（这些在「房间 → 导入导出」导入《房间列表》《台位与价格》、在「餐饮 → 桌台」导入《桌台列表》）；
+  // 台位的计费照「娱乐价格」同名的那一行，只给台账里已有台位的业态设，单独设了价的不改（第 3 批 FJ49）。
+  // 台位计费、按摩分类与房间面板都另起事务（sync-run.ts）：没成不影响已经生效的价目表，留痕、亮提示、能重新同步
+  app.post('/api/admin/price-catalog/activate', { preHandler: manage, ...productWrite(deps, '切换生效价目表') }, async (req): Promise<PriceActivateResult> => {
     const ctx = ctxOf(req);
     const overview = await activatePriceCatalog(deps, req.body, ctx);
-    const why = (e: unknown) => (e instanceof AppError ? e.message : '服务器出错');
-    // 店主 2026-12-13（TZ2、TZ12，docs/PRICE_CATALOG.md 第 15 节）：价目表只管价格——切换生效不再建房型、房间、客房房间、
-    // 休息大厅分区、餐饮包房的桌台与台位（这些在「房间 → 导入导出」导入《房间列表》《台位与价格》、在「餐饮 → 桌台」导入《桌台列表》）；
-    // 台位的计费照「娱乐价格」同名的那一行，只给台账里已有台位、还没设价的业态设（第 3 批 FJ49：设了价的在「房间 → 台位」改）（另起一个事务，没写成不影响已经生效的价目表）
-    let leisure: LeisureSyncResult | null;
-    try {
-      leisure = await syncLeisureTables(deps, ctx, { pricingOnly: true });
-    } catch (e) {
-      req.log.error({ err: e }, 'price catalog activate: leisure pricing failed');
-      leisure = { types: [], created: [], blocked: [], skippedAll: `台位计费没跟着价目表改（${why(e)}）：请到休闲娱乐的台位里核对` };
-    }
     const { opKey } = parse(OpKeyBody, req.body);
-    let roomSync: PriceRoomSyncResult | null = null;
-    const [setOp] = await deps.sql<{ toSetId: number | null }[]>`SELECT to_set_id::int AS to_set_id FROM price_catalog_set_ops WHERE op_key = ${opKey}`;
-    const syncSetId = setOp?.toSetId ?? overview.active?.id ?? null;
-    if (syncSetId !== null) {
-      try {
-        roomSync = await syncPriceCatalogRooms(deps, ctx, { setId: syncSetId, useSavedDraftPlan: true, opKey });
-      } catch (e) {
-        req.log.error({ err: e }, 'price catalog activate: room sync failed');
-        roomSync = {
-          createdGroups: [],
-          assignedItems: 0,
-          syncedColumns: [],
-          preservedPreferred: 0,
-          exceptionItems: [],
-          skippedAll: `按摩项目分类与「房间 → 项目与房间」未自动同步（${why(e)}）：请到对应页面核对`,
-        };
-      }
-    }
-    return { ...overview, leisure, roomSync };
+    return {
+      ...overview,
+      ...(await syncAfterSwitch(deps, ctx, { source: `切换生效${overview.active ? `「${overview.active.title}」` : ''}`, opKey, activeId: overview.active?.id ?? null, useSavedDraftPlan: true })),
+    };
   });
-  app.post('/api/admin/price-catalog/rollback', { preHandler: manage }, async (req) => {
+  // 整体回滚与切换生效一样，整份换了生效的价：台位计费、房间面板同样对一遍，不然收银项目回到旧价、起步时长与加钟还是新的
+  app.post('/api/admin/price-catalog/rollback', { preHandler: manage, ...productWrite(deps, '回滚价目表') }, async (req): Promise<PriceActivateResult> => {
     const ctx = ctxOf(req);
     const overview = await rollbackPriceCatalog(deps, req.body, ctx);
     const { opKey } = parse(OpKeyBody, req.body);
-    const [setOp] = await deps.sql<{ toSetId: number | null }[]>`SELECT to_set_id::int AS to_set_id FROM price_catalog_set_ops WHERE op_key = ${opKey}`;
-    const syncSetId = setOp?.toSetId ?? overview.active?.id ?? null;
-    if (syncSetId !== null) {
-      try {
-        await syncPriceCatalogRooms(deps, ctx, { setId: syncSetId, useSavedDraftPlan: false, opKey });
-      } catch (e) {
-        req.log.error({ err: e }, 'price catalog rollback: room sync failed');
-      }
-    }
-    return overview;
+    return {
+      ...overview,
+      ...(await syncAfterSwitch(deps, ctx, { source: `回滚到${overview.active ? `「${overview.active.title}」` : '上一版'}`, opKey, activeId: overview.active?.id ?? null, useSavedDraftPlan: false })),
+    };
   });
   app.post('/api/admin/price-catalog/discard', { preHandler: manage }, async (req) => {
     const overview = await discardPriceDraft(deps, req.body, ctxOf(req));
     const { draftId } = parse(DiscardInput, req.body);
-    await clearDraftRoomSyncPlan(deps.sql, draftId);
+    // 草稿已经放弃了：暂存的分类清不掉也不影响（按数据集编号认，下一份草稿用不到）
+    await clearDraftRoomSyncPlan(deps.sql, draftId).catch((err) => req.log.error({ err }, 'price catalog discard: draft plan not cleared'));
     return overview;
   });
 }

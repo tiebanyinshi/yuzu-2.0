@@ -34,6 +34,7 @@ import { guard, guardAny } from '../auth/guard';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
 import { badRequest, conflict, notFound } from '../lib/errors';
+import { productWrite } from './product-library-hook';
 import { pricesColumn } from './pricing';
 import { auditOp } from '../lib/op-audit';
 import { idParam, parse } from '../lib/validate';
@@ -535,7 +536,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   // 需要技师的项目：只提交要改的项目（与同时进行的项目编辑按项目 id 升序加锁，串行）
-  app.put('/api/admin/technicians/items', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.put('/api/admin/technicians/items', { preHandler: guard('catalog.manage'), ...productWrite(deps, '设要不要技师') }, async (req) => {
     const { items } = parse(ItemsInput, req.body);
     const ids = [...new Set(items.map((i) => i.id))];
     if (ids.length !== items.length) throw badRequest('同一个项目提交了两次');

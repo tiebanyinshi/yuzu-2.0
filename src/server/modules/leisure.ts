@@ -28,6 +28,8 @@ import { assertNewTableTypes } from './table-types';
 import { loadUsageRules } from './usages';
 
 const MAX_NAME = 8;
+/** 价目表「娱乐价格」一行对应的业态名：去掉空格、最多 8 个字 */
+export const leisureTypeName = (name: string): string => name.replace(/\s+/g, '').slice(0, MAX_NAME);
 
 /** 生效中的价目表里按时长收费的娱乐 → 建台位与计费的计划 */
 export async function leisurePlan(db: Db | Tx): Promise<LeisurePlan> {
@@ -45,7 +47,7 @@ export async function leisurePlan(db: Db | Tx): Promise<LeisurePlan> {
     SELECT business_type, count(*)::int AS n FROM spaces WHERE active AND store_id = ${currentStoreId()} GROUP BY business_type`;
   const countOf = new Map(counts.map((c) => [c.businessType, Number(c.n)]));
   const rows = entries.map((e, i): LeisurePlanRow => {
-    const name = e.name.replace(/\s+/g, '').slice(0, MAX_NAME);
+    const name = leisureTypeName(e.name);
     const link = linkOf.get(priceNameKey(e));
     const minMinutes = e.durationMinutes!;
     const stepMinutes = e.extraMinutes ?? 60;
@@ -207,12 +209,6 @@ export async function syncLeisureTables(deps: Deps, ctx: OpContext, opts: { pric
   const only = opts.types ? new Set(opts.types) : null;
   if (only) plan.rows = plan.rows.filter((r) => only.has(r.name));
   if (plan.rows.length === 0) return out;
-  if (!can(ctx.actor, 'settings.manage')) {
-    out.skippedAll = opts.pricingOnly
-      ? '台位计费没跟着价目表改：要「系统设置」权限（改的是开单即占用的规则）。请店长到休闲娱乐的台位里核对'
-      : '台位没自动建：要「系统设置」权限（改的是开单即占用的规则）。请店长到休闲娱乐点「按价目表一键建」';
-    return out;
-  }
   /** 台账里有在用台位（这个业态的空间）的业态：pricingOnly 只给这些设 */
   const placed = new Set(
     opts.pricingOnly
@@ -250,6 +246,13 @@ export async function syncLeisureTables(deps: Deps, ctx: OpContext, opts: { pric
       (!opts.pricingOnly || placed.has(r.name)) &&
       (!(before.leisureTypes ?? []).includes(r.name) || (!keepPrice(before.pricing[r.name]) && !samePricing(before.pricing[r.name], r)) || (!opts.pricingOnly && short(r))),
   );
+  if (!can(ctx.actor, 'settings.manage')) {
+    out.skippedAll = opts.pricingOnly
+      ? '台位计费没跟着价目表改：要「系统设置」权限（改的是开单即占用的规则）。请店长到休闲娱乐的台位里核对'
+      : '台位没自动建：要「系统设置」权限（改的是开单即占用的规则）。请店长到休闲娱乐点「按价目表一键建」';
+    out.pending = todo.map((r) => r.name);
+    return out;
+  }
   if (todo.length === 0) {
     out.blocked = plan.rows.filter((r) => r.problem).map((r) => ({ name: r.name, reason: r.problem! }));
     if (opts.pricingOnly) for (const r of plan.rows.filter((x) => !x.problem && !placed.has(x.name))) out.blocked.push({ name: r.name, reason: noTables(r.name) });

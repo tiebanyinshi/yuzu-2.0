@@ -47,6 +47,7 @@ import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib
 import { saveRuleSetting } from '../lib/rule-settings';
 import { submitOnce } from '../lib/op-keys';
 import { idParam, parse } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { couponsOfIssue, createTemplate, getTemplate, listTemplates, lockTemplate, updateTemplate, voidCoupon, writeIssue } from './coupons';
 import { maskCustomerPhones } from './customer/routes';
 import { searchMembers } from './members';
@@ -540,12 +541,12 @@ export function registerSignGiftRoutes(app: FastifyInstance, deps: Deps) {
     const categories = ['门票', '客房', ...(await roomFeeDepartments(sql)), ...new Set(items.map((i) => i.category).filter((c) => c !== '未分类')), '未分类'];
     return { items, ticketTypes, categories: [...new Set(categories)] };
   });
-  app.post('/api/gifts/types', { preHandler: guard('gift.manage') }, async (req, reply) => {
+  app.post('/api/gifts/types', { preHandler: guard('gift.manage'), ...productWrite(deps, '新建签赠项目') }, async (req, reply) => {
     const t = await createGiftType(deps, req.body, ctxOf(req));
     reply.code(201);
     return t;
   });
-  app.put('/api/gifts/types/:id', { preHandler: guard('gift.manage') }, async (req) => updateGiftType(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  app.put('/api/gifts/types/:id', { preHandler: guard('gift.manage'), ...productWrite(deps, '改签赠项目') }, async (req) => updateGiftType(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
 
   // 发放
   app.get('/api/gifts/authorizers', { preHandler: guard('gift.issue') }, async () => giftAuthorizers(sql));

@@ -2,7 +2,7 @@
 //   · 菜品导出、账单明细、营业报表、点单与前台的搜索带上 SKU 编码。
 // 单独放在 modules/ 下、只依赖共用的类型与数据库：桌台、来访、打印、报表、消费项目、菜品都引它，
 // 从商品库的入口引会把商品库的导入（它又引消费项目）带进这些模块，形成循环引用，模块顶层用到的东西（如桌台结账的收款格式）还没初始化。
-// 商品库的行只有拿着商品库咨询锁的事务会写（product-library/sync.ts）；这里读到的是最近一次提交的样子，晚一分钟登记的新商品暂时没有编码（照常可用）。
+// 商品库的行只有拿着商品库咨询锁的事务会写（product-library/sync.ts）；这里读到的是最近一次提交的样子，还没登记上的新商品暂时没有编码（照常可用，平时保存后就登记）。
 
 import { SURCHARGE_LINE_NAME } from '@shared/frontdesk-risk';
 import type { ProductSourceKind } from '@shared/product-library';

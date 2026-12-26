@@ -29,7 +29,7 @@ import { currentStoreId } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
-import { syncLeisureTables } from './leisure';
+import { runLeisureSync } from './price-catalog';
 import { readSpaceSheet } from './space-import';
 import { assertImportStore, priorSpaceImport, refuseImportIssues } from './space-import-op';
 import { planTableFees, type TableFeeChange, type TableFeePlan } from './table-price-sheet';
@@ -392,12 +392,10 @@ export async function applyDeviceImport(deps: Deps, raw: unknown, actor: Actor, 
   });
   let pricing: DeviceImportResult['pricing'] = null;
   if (!r.replayed && r.types.length) {
-    try {
-      const s = await syncLeisureTables(deps, { actor, ip }, { pricingOnly: true, types: r.types });
-      pricing = { types: s.types, blocked: s.skippedAll ? [{ name: '台位计费', reason: s.skippedAll }] : s.blocked };
-    } catch (e) {
-      pricing = { types: [], blocked: [{ name: '台位计费', reason: `没跟着价目表设（${e instanceof AppError ? e.message : '服务器出错'}）：到休闲娱乐的台位里核对` }] };
-    }
+    const s = await runLeisureSync(deps, { actor, ip }, '导入《台位与价格》', r.types);
+    pricing = s.result
+      ? { types: s.result.types, blocked: s.result.skippedAll ? [{ name: '台位计费', reason: s.result.skippedAll }] : s.result.blocked }
+      : { types: [], blocked: [{ name: '台位计费', reason: `没跟着价目表设（${s.ok ? '' : s.reason}）：在「房间」页上面点「重新同步」` }] };
   }
   return { importId: r.importId, replayed: r.replayed, created: r.created, updated: r.updated, newTypes: r.newTypes, pricing, fees: r.fees };
 }

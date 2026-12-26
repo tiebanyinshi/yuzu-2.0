@@ -22,6 +22,7 @@ import { currentStoreId } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import type { Db } from '../db';
 import { idParam, parse } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { roomCategoriesAdmin } from './room-center';
 import { bedCodeReason, bedCodesTaken, roomNoIn } from './room-codes';
 import { loadRoomPriceTable, lockRows, planOfCols, priceTableSpaces, recordRoomPriceChange } from './room-price-table';
@@ -400,7 +401,7 @@ export function registerRoomPriceRoomRoutes(app: FastifyInstance, deps: Deps): v
     return { plan, table: await loadRoomPriceTable(deps) };
   });
   app.post('/api/admin/room-price-table/rows/:id/delete/preview', { preHandler: admin }, async (req) => previewRowDelete(deps, parse(idParam, req.params).id));
-  app.post('/api/admin/room-price-table/rows/:id/delete', { preHandler: admin }, async (req) => {
+  app.post('/api/admin/room-price-table/rows/:id/delete', { preHandler: admin, ...productWrite(deps, '删房间价格表的一行') }, async (req) => {
     const plan = await deleteRoomPriceRow(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
     return { plan, table: await loadRoomPriceTable(deps) };
   });

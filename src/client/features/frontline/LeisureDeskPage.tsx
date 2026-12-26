@@ -21,6 +21,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, NavLink } from 'react-router';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
+import { TABLE_SYNC_KINDS } from '@shared/price-sync';
 import type { RoomCard } from '@shared/room-center';
 import { pricingText, usageMinutes, type UsageBoard, type UsageDetail } from '@shared/usages';
 import { api } from '../../lib/api';
@@ -29,6 +30,7 @@ import { serverNowMs, useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
+import { PriceSyncNotice } from '../../components/PriceSyncNotice';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
@@ -796,6 +798,7 @@ export function LeisureDeskPage() {
               </span>
             </div>
           )}
+          <PriceSyncNotice kinds={TABLE_SYNC_KINDS} className="shrink-0 px-3 pt-3" />
           {full && (
             <p className="shrink-0 border-b border-line bg-clay-soft px-4 py-1.5 text-[12.5px] font-semibold text-clay" data-testid="leisure-full">
               {current}都在用，换一类或等人结束

@@ -11,6 +11,7 @@ import { guard } from '../../auth/guard';
 import { ctxOf, type Deps } from '../../lib/context';
 import { idParam, parse } from '../../lib/validate';
 import { replyXlsx } from '../../lib/replies';
+import { setProductSync } from '../product-library-hook';
 import { applyProductImport, previewProductImport } from './import';
 import { createCategory, fileProducts, setProductNote, updateCategory } from './ops';
 import { exportLibrary, listChanges, loadLibrary } from './read';
@@ -48,8 +49,10 @@ const ChangesQuery = z.object({
 
 export function registerProductLibraryRoutes(app: FastifyInstance, deps: Deps) {
   const manage = guard('catalog.manage');
+  // 别处改了商品档案，写完马上对一遍（../product-library-hook.ts）
+  setProductSync(syncProductLibrary);
   app.get('/api/admin/product-library', { preHandler: manage }, async () => loadLibrary(deps.sql));
-  // 打开页面、点「同步」时：把各处新建、改名、删掉的商品对进商品库（平时每分钟自动对一次）
+  // 打开页面、点「同步」时：把各处新建、改名、删掉的商品对进商品库（平时保存后自动对一次，每分钟的任务兜底）
   app.post('/api/admin/product-library/sync', { preHandler: manage }, async () => syncProductLibrary(deps.sql));
   app.post('/api/admin/product-library/categories', { preHandler: manage }, async (req, reply) => {
     const created = await createCategory(deps, ctxOf(req), parse(CategoryCreate, req.body));

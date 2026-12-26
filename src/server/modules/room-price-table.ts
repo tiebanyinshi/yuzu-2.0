@@ -50,6 +50,7 @@ import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
+import { productWrite } from './product-library-hook';
 import { roomCategoriesAdmin } from './room-center';
 import { loadRoomCenterRules, loadStoredRoomCenterRules } from './room-center-fees';
 import { saveRuleSetting } from '../lib/rule-settings';
@@ -907,15 +908,17 @@ const idParam = z.object({ id: z.coerce.number().int().positive() });
 /** 权限照现在（第 3 节）：房型、房价由能管价目的岗位改，与「房间」后台的房型、收费方案同一道门（settings.manage 或 catalog.manage）；不新增、不放宽 */
 export function registerRoomPriceTableRoutes(app: FastifyInstance, deps: Deps): void {
   const admin = guardAny('settings.manage', 'catalog.manage');
+  // 房间类型、房型也是商品库的来源
+  const write = { preHandler: admin, ...productWrite(deps, '改房间价格表') };
   app.get('/api/admin/room-price-table', { preHandler: admin }, async () => loadRoomPriceTable(deps));
-  app.post('/api/admin/room-price-table/groups', { preHandler: admin }, async (req) => {
+  app.post('/api/admin/room-price-table/groups', write, async (req) => {
     const id = await saveRoomGroup(deps, null, req.body, ctxOf(req));
     return { id, table: await loadRoomPriceTable(deps) };
   });
   const thenTable = writeThen(deps, () => loadRoomPriceTable(deps));
-  app.put('/api/admin/room-price-table/groups/:id', { preHandler: admin }, thenTable.byId(saveRoomGroup));
-  app.post('/api/admin/room-price-table/groups/:id/delete', { preHandler: admin }, thenTable.byId(deleteRoomGroup));
-  app.post('/api/admin/room-price-table/rows', { preHandler: admin }, async (req) => {
+  app.put('/api/admin/room-price-table/groups/:id', write, thenTable.byId(saveRoomGroup));
+  app.post('/api/admin/room-price-table/groups/:id/delete', write, thenTable.byId(deleteRoomGroup));
+  app.post('/api/admin/room-price-table/rows', write, async (req) => {
     const id = await createRoomPriceRow(deps, req.body, ctxOf(req));
     try {
       await followGroupItems(deps, id, ctxOf(req));
@@ -924,13 +927,13 @@ export function registerRoomPriceTableRoutes(app: FastifyInstance, deps: Deps): 
     }
     return { id, table: await loadRoomPriceTable(deps) };
   });
-  app.put('/api/admin/room-price-table/rows/:id', { preHandler: admin }, thenTable.byId(saveRoomPriceRow));
-  app.put('/api/admin/room-price-table/batch', { preHandler: admin }, async (req) => {
+  app.put('/api/admin/room-price-table/rows/:id', write, thenTable.byId(saveRoomPriceRow));
+  app.put('/api/admin/room-price-table/batch', write, async (req) => {
     const changed = await batchRoomPriceRows(deps, req.body, ctxOf(req));
     return { changed, table: await loadRoomPriceTable(deps) };
   });
   app.get('/api/admin/room-price-table/changes', { preHandler: admin }, async (req) => listRoomPriceChanges(deps.sql, req.query));
-  app.post('/api/admin/room-price-table/changes/:id/revert', { preHandler: admin }, async (req) => {
+  app.post('/api/admin/room-price-table/changes/:id/revert', write, async (req) => {
     await revertRoomPriceChange(deps, parse(idParam, req.params).id, ctxOf(req));
     return loadRoomPriceTable(deps);
   });

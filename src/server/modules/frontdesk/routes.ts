@@ -7,6 +7,7 @@ import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v
 import { readSnapshot, type Tx } from '../../db';
 import { CABINET_PARITIES, MAX_BATCH_VISITS, MAX_CHECKIN_GUESTS } from '@shared/frontdesk';
 import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invoices';
+import { productWrite } from '../product-library-hook';
 import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
@@ -456,9 +457,11 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     return listTicketTypes(sql, all === '1');
   });
 
-  app.post('/api/frontdesk/ticket-types', { preHandler: guard('catalog.manage') }, async (req) => saveTicketType(sql, null, req.body as TicketTypeInputData, ctxOf(req)));
+  app.post('/api/frontdesk/ticket-types', { preHandler: guard('catalog.manage'), ...productWrite(deps, '新建票种') }, async (req) =>
+    saveTicketType(sql, null, req.body as TicketTypeInputData, ctxOf(req)),
+  );
 
-  app.put('/api/frontdesk/ticket-types/:id', { preHandler: guard('catalog.manage') }, async (req) => {
+  app.put('/api/frontdesk/ticket-types/:id', { preHandler: guard('catalog.manage'), ...productWrite(deps, '改票种') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return saveTicketType(sql, id, req.body as TicketTypeInputData, ctxOf(req));
   });

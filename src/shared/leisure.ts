@@ -50,6 +50,8 @@ export interface LeisureSyncResult {
   blocked: { name: string; reason: string }[];
   /** 整个没做的原因（经办人没有「系统设置」权限、出错了）；做了或不用做为 null */
   skippedAll: string | null;
+  /** 没权限没做成、又确实有要改的：哪几种台位（没有要改的不算没同步） */
+  pending?: string[];
 }
 
 /** 常见娱乐的编码前缀；别的按 E + 序号字母 */

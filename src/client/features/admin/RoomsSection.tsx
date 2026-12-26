@@ -35,6 +35,7 @@ import { useCan } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
+import { PriceSyncNotice } from '../../components/PriceSyncNotice';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { minuteText, rateText, roomsAdminKey as adminKey, useRoomsAdmin } from '../../lib/rooms';
@@ -93,6 +94,7 @@ export function RoomsSection() {
   if (tab && LEGACY_ROOM_TABS[tab]) return <Navigate to={`${ADMIN_SECTIONS.rooms.path}/${LEGACY_ROOM_TABS[tab]}`} replace />;
   return (
     <AdminPage section="rooms" wide description="所有房间、床位、台位在这里配：房型、房间、房价、开房与排房规则；楼层与区域在「空间台账」。" tabs={ROOM_TABS}>
+      <PriceSyncNotice className="mb-5" />
       <SubPane tab="types" className="space-y-6">
         <RoomPriceTableCard />
         <RuleGroup title="原来的配置" hint="价格表接管以前的配置，结账照旧按这里；导入店里的价格表、门店打开「新房费计价」以后不再用" testId="room-legacy-types">
