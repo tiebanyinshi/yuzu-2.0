@@ -3,12 +3,14 @@
 // 改房号先预览再确认（新建两间、放在演示库的第一层）；点房号开单间设置改显示名，房号旁带小点；
 // 试算 3 小时 15 分收 ¥364；改一行再从改动记录改回去；在「改」里删这一行（确认框列出一起停用的两间，店主 2026-12-18）。做完删掉房间类型。
 // 5d-5：导出的第二张「单间设置」改了再导回，预览列出改了哪些（只预览，1920、1280）。
+// 房费没照价格表收的房顶上列出来（2026-12-26，第 4.7 节）：「新房费计价」没开时技师房在列，打开以后不在。
 // 账号：店主 linlan，密码 yuzu2026（仅独立演示库）。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import type { RoomPriceTableView } from '../src/shared/room-groups';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { passPortal } from './portal';
+import { dropPriceRow, makePriceRow, priceTag, setNewRoomFee } from './price-room';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 
@@ -376,5 +378,35 @@ test('价格表导入：第二张「单间设置」改了的在预览里列出�
     }
     const g = (await call<RoomPriceTableView>(page, 'get', '/api/admin/room-price-table')).groups.find((x) => x.name === group);
     if (g) await call(page, 'post', `/api/admin/room-price-table/groups/${g.id}/delete`, { version: g.version });
+  }
+});
+
+test('价格表：定了价、房费还没照价格表收的技师房顶上列出来，打开「新房费计价」以后没有', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会建一个房间类型、开关「新房费计价」（做完改回），只在门店电脑尺寸跑一次');
+  await login(page);
+  const s = priceTag();
+  const def = { group: `E2E旧价${s}`, row: `E2E踩背房${s}`, businessType: '踩背', room: `V${s}1`, plan: { mode: 'hourly', startPrice: 18800, startHours: 2, hourPrice: 8800 } as const };
+  const ctx = page.request;
+  try {
+    await setNewRoomFee(ctx, false);
+    await makePriceRow(ctx, def);
+    await page.goto('/admin/rooms/types');
+    const notice = page.getByTestId('rpt-legacy');
+    await expect(notice).toContainText('的房费没照价格表收');
+    await notice.getByTestId('rpt-legacy-open').click();
+    const mine = page.getByRole('dialog', { name: '房费没照价格表收的房' }).getByRole('row').filter({ hasText: def.row });
+    await expect(mine).toContainText(def.room);
+    await expect(mine).toContainText('在「房间 → 规则」打开「新房费计价」');
+    await page.keyboard.press('Escape');
+
+    await setNewRoomFee(ctx, true);
+    await page.reload();
+    await expect(page.getByTestId(`rpt-row-${def.row}`)).toBeVisible();
+    // 演示库里别的房可能还在列；这一间不在了
+    const scan = await call<{ rows: { code: string }[] }>(page, 'get', '/api/admin/room-price-table/legacy-fallback');
+    expect(scan.rows.map((r) => r.code)).not.toContain(def.room);
+  } finally {
+    await setNewRoomFee(ctx, false);
+    await dropPriceRow(ctx, def.group);
   }
 });

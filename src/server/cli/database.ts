@@ -69,6 +69,7 @@ export const databaseCommands: ReadonlyMap<string, Action> = new Map<string, Act
   ['blob-gc-restore', async (ctx) => (await import('./blobs')).handleBlobGcRestore(ctx)],
   ['blob-gc-mode', async (ctx) => (await import('./blobs')).handleBlobGcMode(ctx)],
   ['price-audit', async (ctx) => (await import('./reports')).handlePriceAudit(ctx)],
+  ['room-legacy-prices', async (ctx) => (await import('./reports')).handleRoomLegacyPrices(ctx)],
   ['db-report', async (ctx) => (await import('./reports')).handleDbReport(ctx)],
   ['probe-report', async (ctx) => (await import('./reports')).handleProbeReport(ctx)],
   ['check', async (ctx) => (await import('./reports')).handleCheck(ctx)],

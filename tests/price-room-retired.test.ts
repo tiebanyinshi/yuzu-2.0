@@ -1,11 +1,13 @@
 // 店主 2026-12-19：全品类价目表不再管「房间价格」（整合到「CRM 设置 → 房间 → 价格表」）：
 //   · 以前导进来的房间价格（sheet = 'room'）列表、条数、导出、分类核对都略过，不能在价目表里改价或停用；
 //   · 旧文件里带着「房间价格」工作表时整张跳过并提示去「房间 → 价格表」；sheet=room 回 400；
-//   · 旧计费回退（catalogRoomPrices）仍能读到生效中 sheet='room' 的历史记录。
+//   · 还没纳入「房间 → 价格表」的房（这里两间都没设收法）旧计费仍能读到 sheet='room' 的历史记录；
+//     已纳入的不许再回退到这里（店主 2026-12-26），见 tests/room-legacy-price.test.ts。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { PriceCatalogOverview, PriceCatalogSet, PriceCategoryCheck, PriceImportPreview } from '../src/shared/price-catalog';
+import { DEFAULT_ROOM_CENTER_RULES } from '../src/shared/room-center-rules';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { catalogPartyRoomPrices, catalogRoomPrices } from '../src/server/modules/room-price';
 import { massageWorkbook, OLD_ROOM_SHEET, priceSheet, priceWorkbook } from './price-workbook';
@@ -17,6 +19,11 @@ let spaSpaceId = 0;
 let partySpaceId = 0;
 
 const setOf = async (id: number) => (await api(ctx.app, ctx.owner, 'GET', `/api/admin/price-catalog/sets/${id}`)).body as PriceCatalogSet;
+
+/** 「新房费计价」没开、「按导入的房间价格」开着（默认）时，这两间读到的旧价 */
+const RULES = { ...DEFAULT_ROOM_CENTER_RULES, newRoomFee: { enabled: false, since: null, periods: [] } };
+const servicePrices = () => catalogRoomPrices(ctx.sql, [{ spaceId: spaSpaceId, since: new Date() }], RULES);
+const partyPrices = () => catalogPartyRoomPrices(ctx.sql, [partySpaceId], { use: 'open', tableTypes: [], rules: RULES });
 
 async function importAndActivate(xlsxBase64: string, extra: Record<string, unknown> = {}): Promise<PriceCatalogSet> {
   const p = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', { fileName: '价目表.xlsx', xlsxBase64, ...extra });
@@ -94,9 +101,9 @@ test('全品类价目表不再管「房间价格」', async ({ step }) => {
   });
 
   await step('兼容旧计费：catalogRoomPrices 仍能直接读到生效中 sheet=room 的价格', async () => {
-    const map = await catalogRoomPrices(ctx.sql, [spaSpaceId]);
+    const map = await servicePrices();
     expect(map.get(spaSpaceId)).toMatchObject({ name: 'spa房', priceCents: 39900, durationMinutes: 120, extraPriceCents: 19900, capCents: 99900 });
-    const party = await catalogPartyRoomPrices(ctx.sql, [partySpaceId]);
+    const party = await partyPrices();
     expect(party.get(partySpaceId)?.tiers[0]).toMatchObject({ label: '70平 6小时', minutes: 360, priceCents: 299900 });
   });
 
@@ -109,18 +116,18 @@ test('全品类价目表不再管「房间价格」', async ({ step }) => {
       }),
     );
     expect(s2.id).toBeGreaterThan(activeId);
-    const mapAfterFull = await catalogRoomPrices(ctx.sql, [spaSpaceId]);
+    const mapAfterFull = await servicePrices();
     expect(mapAfterFull.get(spaSpaceId)?.priceCents).toBe(39900);
-    const partyAfterFull = await catalogPartyRoomPrices(ctx.sql, [partySpaceId]);
+    const partyAfterFull = await partyPrices();
     expect(partyAfterFull.get(partySpaceId)?.tiers[0]?.priceCents).toBe(299900);
 
     // 2) 单条按摩追加激活，仍应回退读到 S1 的房费与轰趴房档位
     const appendXlsx = massageWorkbook([['康疗', '房间', '']]).toString('base64');
     const s3 = await importAndActivate(appendXlsx, { mode: 'append', sheet: 'massage' });
     expect(s3.id).toBeGreaterThan(s2.id);
-    const mapAfterAppend = await catalogRoomPrices(ctx.sql, [spaSpaceId]);
+    const mapAfterAppend = await servicePrices();
     expect(mapAfterAppend.get(spaSpaceId)?.priceCents).toBe(39900);
-    const partyAfterAppend = await catalogPartyRoomPrices(ctx.sql, [partySpaceId]);
+    const partyAfterAppend = await partyPrices();
     expect(partyAfterAppend.get(partySpaceId)?.tiers[0]?.priceCents).toBe(299900);
 
     // 3) 未激活的 draft 价目表即便含 sheet='room' 也不得覆盖旧回退价
@@ -131,7 +138,7 @@ test('全品类价目表不再管「房间价格」', async ({ step }) => {
     await ctx.sql`
       INSERT INTO price_catalog_entries (set_id, sheet, kind, section, category, name, price_mode, price_cents, duration_minutes, room_numbers, variants, active, item_code, sort_order)
       VALUES (${draft!.id}, 'room', 'room_type', '', '', 'spa房', 'single', 88800, 120, ${['S399']}, ${ctx.sql.json([])}, true, 'FX0999', 1)`;
-    expect((await catalogRoomPrices(ctx.sql, [spaSpaceId])).get(spaSpaceId)?.priceCents).toBe(39900);
+    expect((await servicePrices()).get(spaSpaceId)?.priceCents).toBe(39900);
 
     // 4) 若在最新含未删 room 行的历史表（S1）里停用某房型，不得从更早的历史表（S0）把已停用项复活
     const [s0] = await ctx.sql<{ id: number }[]>`
@@ -142,7 +149,7 @@ test('全品类价目表不再管「房间价格」', async ({ step }) => {
       INSERT INTO price_catalog_entries (set_id, sheet, kind, section, category, name, price_mode, price_cents, duration_minutes, room_numbers, variants, active, item_code, sort_order)
       VALUES (${s0!.id}, 'room', 'room_type', '', '', 'spa房', 'single', 19900, 120, ${['S399']}, ${ctx.sql.json([])}, true, 'FX0900', 1)`;
     await ctx.sql`UPDATE price_catalog_entries SET active = false WHERE set_id = ${activeId} AND sheet = 'room' AND kind = 'room_type'`;
-    expect((await catalogRoomPrices(ctx.sql, [spaSpaceId])).get(spaSpaceId)).toBeUndefined();
-    expect((await catalogPartyRoomPrices(ctx.sql, [partySpaceId])).get(partySpaceId)?.tiers[0]?.priceCents).toBe(299900);
+    expect((await servicePrices()).get(spaSpaceId)).toBeUndefined();
+    expect((await partyPrices()).get(partySpaceId)?.tiers[0]?.priceCents).toBe(299900);
   });
 });

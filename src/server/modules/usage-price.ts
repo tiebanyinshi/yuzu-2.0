@@ -14,7 +14,7 @@ import { ROOM_PRICE_MODE_LABELS, roomPriceQuote, type PlanQuote, type RoomPriceM
 import type { UsageRulePriceRow, UsageRulePrices } from '@shared/usages';
 import type { Db } from '../db';
 import { currentStoreId } from '../lib/store-context';
-import { feePlansByCategory, feeSourceOf, pricePlansByCategory } from './room-fee-plans';
+import { feePlansByCategory, feeSourceOf, pricePlansByCategory, priceRowsOfSpaces } from './room-fee-plans';
 import { feeClock } from './room-fee-runs-core';
 
 /** 使用单上的快照（space_usages.price）：开单那一刻价格表那一行 */
@@ -37,29 +37,12 @@ export const usablePlan = (plan: RoomPricePlanFull | null | undefined): plan is 
 export const chargedSnapshot = (s: { plan: { mode: string } } | null | undefined): boolean => !!s && s.plan.mode !== 'free';
 
 /**
- * 这几间房在价格表里归哪一行（空间编号 → 房型编号；归不上的不在里面）。tableTypes 是台位的业态（开单即占用规则的 leisureTypes）：台位只认直接指定的
- */
-async function priceRowsOf(db: Db, spaceIds: readonly number[], tableTypes: readonly string[]): Promise<Map<number, number>> {
-  const out = new Map<number, number>();
-  if (!spaceIds.length) return out;
-  const rows = await db<{ id: number; categoryId: number | null }[]>`
-    SELECT sp.id,
-           coalesce((SELECT c.id FROM room_categories c WHERE c.id = sp.room_category_id AND c.active AND c.deleted_at IS NULL),
-                    CASE WHEN sp.business_type = ANY(${[...tableTypes]}::text[]) THEN NULL ELSE
-                    (SELECT c.id FROM room_categories c WHERE c.store_id = sp.store_id AND c.active AND c.deleted_at IS NULL AND sp.business_type = ANY(c.business_types)
-                     ORDER BY c.sort_order, c.id LIMIT 1) END) AS category_id
-    FROM spaces sp WHERE sp.id IN ${db([...new Set(spaceIds)])} AND sp.store_id = ${currentStoreId()}`;
-  for (const r of rows) if (r.categoryId !== null) out.set(Number(r.id), Number(r.categoryId));
-  return out;
-}
-
-/**
  * 这几间房现在开单照价格表收（JG59，不看「新房费计价」开关）：空间编号 → 那一行的快照。
  * 价格表那一行设了按小时、只卖套餐（有档）、按人按小时、不收的才在里面；别的照旧按价目表或业态计费
  */
 export async function partyPlansOf(db: Db, spaceIds: readonly number[], tableTypes: readonly string[]): Promise<Map<number, UsagePriceSnapshot>> {
   const out = new Map<number, UsagePriceSnapshot>();
-  const homes = await priceRowsOf(db, spaceIds, tableTypes);
+  const homes = await priceRowsOfSpaces(db, spaceIds, tableTypes);
   if (!homes.size) return out;
   const [prices, plans] = await Promise.all([pricePlansByCategory(db), feePlansByCategory(db)]);
   for (const [spaceId, categoryId] of homes) {
@@ -79,7 +62,7 @@ export async function usageRulePrices(db: Db, businessTypes: readonly string[], 
     SELECT id, coalesce(bed_no, code) AS code, business_type FROM spaces
     WHERE active AND sellable AND deleted_at IS NULL AND store_id = ${currentStoreId()} AND business_type IN ${db([...businessTypes])}
     ORDER BY coalesce(bed_no, code)`;
-  const homes = await priceRowsOf(
+  const homes = await priceRowsOfSpaces(
     db,
     spaces.map((s) => Number(s.id)),
     tableTypes,

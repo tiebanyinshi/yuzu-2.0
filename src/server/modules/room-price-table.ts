@@ -58,6 +58,7 @@ import { takenAs } from '../lib/taken';
 import { writeThen } from '../lib/write-then';
 import { busySpaceIds } from './room-types';
 import { lockCategories } from './table-types';
+import { scanLegacyRoomPrices } from './room-legacy-scan';
 import { lockLedger } from './spaces';
 import { assertSessionsKept, groupDispatchIds } from './room-dispatch';
 import { loadUsageRules } from './usages';
@@ -932,6 +933,8 @@ export function registerRoomPriceTableRoutes(app: FastifyInstance, deps: Deps): 
     const changed = await batchRoomPriceRows(deps, req.body, ctxOf(req));
     return { changed, table: await loadRoomPriceTable(deps) };
   });
+  // 店主 2026-12-26：哪些房还按旧「房间价格」收（只读；命令行 room-legacy-prices 是同一份）
+  app.get('/api/admin/room-price-table/legacy-fallback', { preHandler: admin }, async () => scanLegacyRoomPrices(deps.sql));
   app.get('/api/admin/room-price-table/changes', { preHandler: admin }, async (req) => listRoomPriceChanges(deps.sql, req.query));
   app.post('/api/admin/room-price-table/changes/:id/revert', write, async (req) => {
     await revertRoomPriceChange(deps, parse(idParam, req.params).id, ctxOf(req));

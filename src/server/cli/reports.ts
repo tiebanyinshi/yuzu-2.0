@@ -12,7 +12,9 @@ import { changesSince, changesSinceLines } from '../ops/changes-since';
 import { consistencyChecks } from '../ops/consistency';
 import { computeFingerprint, FINGERPRINT_ALGORITHM, isSupportedFingerprintAlgorithm } from '../ops/fingerprint';
 import { buildDailyRecon } from '../ops/recon';
-import { DEFAULT_STORE_ID, runInStore } from '../lib/store-context';
+import { groupLegacyRooms, LEGACY_ISSUE_LABELS, LEGACY_MATCHED_LABELS, legacyIssueFix, ROOM_PRICE_SOURCE_LABELS } from '@shared/room-legacy-price';
+import { DEFAULT_STORE_ID, forEachStore, runInStore } from '../lib/store-context';
+import { scanLegacyRoomPrices } from '../modules/room-legacy-scan';
 import { flag } from './arguments';
 import type { DatabaseCommand } from './database';
 import { prepareDb } from './prepare';
@@ -38,6 +40,25 @@ export async function handlePriceAudit({ sql, config, args }: DatabaseCommand): 
   list('价目表里在用、收银项目却停用了', r.linkedButInactive);
   if (r.protectedIds.length) console.log(`开单即占用规则在用的项目（不停用）：${r.protectedIds.map((x) => `#${x}`).join('、')}`);
   console.log(apply ? `✓ 已停用 ${r.deactivated} 个，记了审计。` : '以上为核对结果，没有写入。确认上面两类都该停用后加 --apply。');
+}
+
+export async function handleRoomLegacyPrices({ sql, config }: DatabaseCommand): Promise<void> {
+  // 店主 2026-12-26（docs/ROOM_PRICE_TABLE.md 第 4.7 节）：哪些房还按旧「房间价格」收；只读，不跑迁移
+  const names = new Map((await sql<{ id: number; name: string }[]>`SELECT id, name FROM stores`).map((s) => [Number(s.id), s.name]));
+  const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: config.timezone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  await forEachStore(sql, async (storeId) => {
+    const r = await scanLegacyRoomPrices(sql);
+    console.log(`— ${names.get(storeId) ?? `门店 ${storeId}`}：看了 ${r.scanned} 间；「新房费计价」${r.newRoomFee ? '开着' : '没开'}；「按导入的房间价格」${r.catalogOn ? '开着' : '关着'} —`);
+    const groups = groupLegacyRooms(r.rows);
+    if (!groups.length) console.log('  ✓ 没有房还按旧价目表收，也没有收不到房费的');
+    for (const g of groups) {
+      console.log(`  ${g.issue ? `✗ ${LEGACY_ISSUE_LABELS[g.issue]}` : '· 只剩开着的单'}｜${g.category || '没归房型'}（${g.codes.length} 间）：${g.codes.join('、')}`);
+      const by = g.legacyBy ? `（按${LEGACY_MATCHED_LABELS[g.legacyBy]}对上）` : '';
+      console.log(`      价格表：${g.tableText ?? '还没设'}；旧价：${g.legacyText ?? '没有'}${by}；${ROOM_PRICE_SOURCE_LABELS[g.now]}`);
+      if (g.issue) console.log(`      怎么改：${legacyIssueFix(g, r.newRoomFee)}`);
+      for (const x of g.running) console.log(`      ${x.code} ${clock.format(new Date(x.since))} 开的${x.usageNo ? `（${x.usageNo}）` : ''}，照旧价收完`);
+    }
+  });
 }
 
 export async function handleDbReport({ sql }: DatabaseCommand): Promise<void> {
