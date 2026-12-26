@@ -24,7 +24,7 @@ import { nextDocNo, withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { applyMove, loadInventorySettings, lockDeptWarehouse, lockMaterials, type LockedMaterial } from './common';
 import { settleHolds } from './holds';
-import { byMaterial, insertOldDoc, issuedRows, lineProblem, LineInput, mustCheck, offError, oldStockResult, planDocs, rowsOf, SheetInput, wroteNote, type RowIssue } from './old-stock';
+import { byMaterial, formulaProblem, insertOldDoc, issuedRows, lineProblem, LineInput, mustCheck, offError, oldStockResult, planDocs, rowsOf, SheetInput, wroteNote, type RowIssue } from './old-stock';
 
 const OutRowInput = LineInput.extend({
   materialId: z.number('要选系统里的一样').int().positive(),
@@ -50,7 +50,7 @@ function checkOut(rows: OutRow[], mats: Map<number, LockedMaterial>, depts: Map<
     const say = (code: RowIssue['code'], message: string) => issues.push({ row: x.row, code, message });
     const m = mats.get(x.materialId)!;
     const dept = depts.get(x.departmentId);
-    const problem = oldDateProblem(x.date, today) ?? (dept?.active ? null : dept ? `「${dept.name}」已停用，换一个部门` : '领用部门不存在，请重新选') ?? lineProblem(x, m);
+    const problem = formulaProblem(x) ?? oldDateProblem(x.date, today) ?? (dept?.active ? null : dept ? `「${dept.name}」已停用，换一个部门` : '领用部门不存在，请重新选') ?? lineProblem(x, m);
     if (problem) {
       say('invalid', problem);
       continue;

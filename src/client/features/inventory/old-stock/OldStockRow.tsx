@@ -3,12 +3,13 @@ import { memo, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import type { Department, Material } from '@shared/inventory';
 import type { MaterialCategory } from '@shared/material-categories';
-import type { OldStockWay } from '@shared/old-stock';
+import type { OldStockCol, OldStockWay } from '@shared/old-stock';
 import { formatQty } from '@shared/quantity';
 import { cn } from '../../../lib/utils';
 import { Badge, Button, IconButton, Input, Select } from '../../../components/ui';
 import { CategoryPicker } from '../categories/CategoryPicker';
 import { MaterialPicker } from '../inputs';
+import { sayBroken } from './formulas';
 import type { Judged, OldRow } from './rows';
 
 export const ROW_GRID: Record<OldStockWay, string> = {
@@ -49,6 +50,7 @@ export const OldStockRow = memo(function OldStockRow({ row, judged: j, sameNo, s
   const kind = show ? j?.issue?.kind : undefined;
   const near = show && kind === 'near' ? j!.near : [];
   const bad = show && !!j?.issue && !near.length;
+  const broken = (col: OldStockCol) => show && !!j?.broken.some((c) => c.blocks && c.col === col);
   return (
     <li
       className={cn('scroll-mt-4 border-b border-line/70 px-5 py-3 last:border-0', bad && 'bg-clay-soft/40', near.length > 0 && 'bg-yuzu-soft/50')}
@@ -62,7 +64,7 @@ export const OldStockRow = memo(function OldStockRow({ row, judged: j, sameNo, s
           onChange={(e) => set({ name: e.target.value })}
           aria-label={`第 ${row.no} 行名称`}
           placeholder="名称"
-          invalid={kind === 'name'}
+          invalid={kind === 'name' || broken('name')}
           className="col-span-2 h-10 px-3 text-[14px] font-semibold md:col-span-1"
         />
         <Input
@@ -71,7 +73,7 @@ export const OldStockRow = memo(function OldStockRow({ row, judged: j, sameNo, s
           onChange={(e) => set({ spec: e.target.value })}
           aria-label="规格"
           placeholder="规格"
-          invalid={kind === 'spec'}
+          invalid={kind === 'spec' || broken('spec')}
           className="col-span-2 h-10 px-3 text-[13px] md:col-span-1"
         />
         <Input
@@ -81,7 +83,7 @@ export const OldStockRow = memo(function OldStockRow({ row, judged: j, sameNo, s
           aria-label="单位"
           placeholder="单位"
           list="old-units"
-          invalid={kind === 'unit'}
+          invalid={kind === 'unit' || broken('unit')}
           className="h-10 px-3 text-[13px]"
         />
         <Input
@@ -91,7 +93,7 @@ export const OldStockRow = memo(function OldStockRow({ row, judged: j, sameNo, s
           aria-label={way === 'in' ? '入库数量' : '实发数量'}
           placeholder="数量"
           inputMode="decimal"
-          invalid={kind === 'qty' || kind === 'short'}
+          invalid={kind === 'qty' || kind === 'short' || broken('qty')}
           className="num h-10 px-3 text-right text-[15px] font-bold"
         />
         {way === 'in' ? (
@@ -120,7 +122,7 @@ export const OldStockRow = memo(function OldStockRow({ row, judged: j, sameNo, s
             value={j?.dept?.id ?? row.dept ?? ''}
             onChange={(e) => set({ dept: e.target.value === '' ? null : Number(e.target.value) })}
             aria-label="领用部门"
-            aria-invalid={kind === 'dept'}
+            aria-invalid={kind === 'dept' || broken('dept')}
             className="text-[13px]"
           >
             <option value="">选部门</option>
@@ -196,7 +198,9 @@ interface LineProps {
 function Line({ row, j, sameNo, set, shared }: LineProps) {
   const { way, categories, materials } = shared;
   const { material: m, issue } = j;
-  const named = issue?.kind !== 'name' && issue?.kind !== 'stopped';
+  const broken = (...cols: OldStockCol[]) => j.broken.some((c) => cols.includes(c.col));
+  const named = issue?.kind !== 'name' && issue?.kind !== 'stopped' && !broken('name', 'spec');
+  const dropped = j.broken.filter((c) => !c.blocks);
   const isNew = way === 'in' && !m && named;
   return (
     <>
@@ -213,7 +217,7 @@ function Line({ row, j, sameNo, set, shared }: LineProps) {
           {typeof row.pick === 'number' ? '不是这一样' : '重新选'}
         </button>
       )}
-      {row.date && issue?.kind !== 'date' && <span className="num whitespace-nowrap text-ink-3">{row.date}</span>}
+      {row.date && issue?.kind !== 'date' && !broken('date') && <span className="num whitespace-nowrap text-ink-3">{row.date}</span>}
       {sameNo > 0 && named && <span className="text-ink-3">和第 {sameNo} 行是同一样，数量会加在一起</span>}
       {issue && <Problem row={row} j={j} set={set} shared={shared} />}
       {!issue && m && way === 'in' && m.stockMilli > 0 && (
@@ -221,7 +225,8 @@ function Line({ row, j, sameNo, set, shared }: LineProps) {
           系统里已有 {formatQty(m.stockMilli)} {m.inventoryUnit}；这批要是已经算在里面，就删掉这一行
         </span>
       )}
-      {way === 'in' && row.price.trim() && j.priceE4 === null && named && <span className="text-ink-3">单价没认出来，先不带</span>}
+      {dropped.length > 0 && <span className="min-w-0 text-ink-3">{sayBroken(dropped)}，当没填</span>}
+      {way === 'in' && row.price.trim() && j.priceE4 === null && named && !broken('price') && <span className="text-ink-3">单价没认出来，先不带</span>}
       {!issue && m && way === 'out' && <Goes j={j} material={m} set={set} />}
       {!issue && isNew && PACKS.includes(row.unit.trim()) && <span className="min-w-0 font-semibold text-yuzu-deep">入库以后单位不能改：拆开来领的，改成最小的单位再填数量</span>}
       {isNew && !sameNo && (
@@ -251,6 +256,7 @@ function Problem({ row, j, set, shared }: Omit<LineProps, 'sameNo'>) {
   const { today, materials, way } = shared;
   const issue = j.issue!;
   const m = j.material;
+  const broken = (col: OldStockCol) => j.broken.some((c) => c.col === col);
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 font-semibold text-clay">
       <span className="flex min-w-0 items-start gap-1.5">
@@ -262,12 +268,17 @@ function Problem({ row, j, set, shared }: Omit<LineProps, 'sameNo'>) {
           换成 {j.convert.qty} {j.convert.unit}
         </Button>
       )}
-      {issue.kind === 'unit' && !row.unit.trim() && m && (
+      {broken('spec') && (
+        <button type="button" className={LINK} onClick={() => set({ spec: '' })} data-testid="old-no-spec">
+          没有规格
+        </button>
+      )}
+      {((issue.kind === 'unit' && !row.unit.trim()) || broken('unit')) && m && (
         <Button size="sm" onClick={() => set({ unit: m.inventoryUnit })}>
           就按{m.inventoryUnit}
         </Button>
       )}
-      {issue.kind === 'date' && (
+      {(issue.kind === 'date' || broken('date')) && (
         <>
           <Input
             type="date"

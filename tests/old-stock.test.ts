@@ -242,6 +242,20 @@ describe('录入', () => {
   }, 40_000);
 });
 
+describe('表里的公式坏了', () => {
+  it('名称、规格、单位还是 #REF! 的服务端也不收：不建出一样叫 #REF! 的', async () => {
+    const r = await put([row({ name: '#REF!' }, 1), row({ name: uniq('坏规格'), spec: '#N/A' }, 2), row({ name: uniq('坏单位'), unit: '#REF!' }, 3), row({ name: uniq('好的') }, 4)]);
+    expect(r.status).toBe(422);
+    expect(errorOf(r).details!.rows!.map((x) => [x.row, x.code])).toEqual([
+      [1, 'invalid'],
+      [2, 'invalid'],
+      [3, 'invalid'],
+    ]);
+    expect(errorOf(r).message).toContain('名称的公式坏了，表里是 #REF!');
+    expect(await ctx.sql`SELECT 1 FROM materials WHERE name LIKE '#%' OR inventory_unit LIKE '#%'`).toHaveLength(0);
+  });
+});
+
 describe('开关与权限', () => {
   it('店主关掉以后不能录、读不了表，录好的还在；没有录库存权限的进不来', async () => {
     const name = uniq('关之前');

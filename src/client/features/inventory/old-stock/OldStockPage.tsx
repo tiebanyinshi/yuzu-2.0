@@ -32,6 +32,8 @@ import { useMaterialCategories } from '../categories/useCategories';
 import { BackTitle, DialogActions } from '../formParts';
 import { fileBody, ImportFilePicker, SheetLink } from '../importParts';
 import { useDepartments, useInvalidateInventory, useMaterials } from '../queries';
+import { FormulaErrors } from '../FormulaErrors';
+import { sumBroken, unlessBroken } from './formulas';
 import { Columns, Made } from './OldStockParts';
 import { OldStockRow, ROW_GRID, type RowActions, type RowShared } from './OldStockRow';
 import { blankRow, isBlankRow, judgeAll, makeJudge, makeMatcher, rowsFromSheet, sameWriting, toInput, toOutInput, type ColumnMap, type JudgedRow, type OldRow } from './rows';
@@ -132,6 +134,9 @@ export function OldStockPage({ way: dir }: { way: OldStockWay }) {
   const stuck = judged.length - judged.filter((j) => j.ready).length;
   const noQty = judged.filter((j) => j.judged.issue?.kind === 'qty' && (!j.row.qty.trim() || j.judged.qtyMilli === 0));
   const again = judged.filter((j) => j.judged.issue?.kind === 'again');
+  const broken = useMemo(() => (way === 'sheet' && table && map ? sumBroken(judged, table.sheets[sheetAt]!.header, map) : []), [way, table, map, judged, sheetAt]);
+  /** 整列都坏了还能按整张选一个的 */
+  const wholeSheet = (['date', 'dept'] as const).filter((c) => broken.some((b) => b.col === c)).map((c) => OLD_STOCK_COL_LABELS[c]);
 
   const actions = useMemo<RowActions>(
     () => ({
@@ -143,7 +148,8 @@ export function OldStockPage({ way: dir }: { way: OldStockWay }) {
           const together = (r: OldRow) =>
             r.key === key ||
             ((p.pick !== undefined || p.categoryId !== undefined || p.used !== undefined) && sameWriting(r, from)) ||
-            (p.dept !== undefined && from.dept === null && !!from.deptText && r.dept === null && r.deptText === from.deptText);
+            // 公式坏了的部门都写着 #REF!，不是同一个部门
+            (p.dept !== undefined && from.dept === null && !!unlessBroken(from.deptText) && r.dept === null && r.deptText === from.deptText);
           return rs.map((r) => {
             if (!together(r)) return r;
             const next: OldRow = { ...r, ...p, rejected: null };
@@ -152,7 +158,7 @@ export function OldStockPage({ way: dir }: { way: OldStockWay }) {
             // 换了部门、日期，「是另一次」要重新认
             if (p.dept !== undefined || p.date !== undefined) next.again = false;
             if (p.unit !== undefined) next.autoUnit = false;
-            else if ((p.name !== undefined || p.pick !== undefined) && (next.autoUnit || !next.unit.trim())) {
+            else if ((p.name !== undefined || p.pick !== undefined) && (next.autoUnit || !unlessBroken(next.unit))) {
               const unit = judge(next).material?.inventoryUnit;
               next.unit = unit ?? '';
               next.autoUnit = !!unit;
@@ -444,6 +450,11 @@ export function OldStockPage({ way: dir }: { way: OldStockWay }) {
               </section>
 
               {made && <Made way={dir} result={made} left={judged.length} />}
+
+              <FormulaErrors items={broken} testId="old-formula-errors">
+                没有原表的，直接在下面那几行改。
+                {wholeSheet.length > 0 && `${wholeSheet.join('、')}要是整列都坏了，也可以点「不对，改列」选「没有这一列」，整张按上面选的算。`}
+              </FormulaErrors>
 
               {rows.length > 0 && (
                 // 上一次的结果没确认之前不让改：查到已经入库的那几行会整行去掉

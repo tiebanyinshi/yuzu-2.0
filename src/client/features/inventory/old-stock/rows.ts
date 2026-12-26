@@ -25,6 +25,7 @@ import {
   type OldStockWay,
 } from '@shared/old-stock';
 import { fitsDecimals, formatQty, parseQty, toBaseQty } from '@shared/quantity';
+import { brokenCells, sayBroken, unlessBroken, type BrokenCell } from './formulas';
 
 export interface OldRow {
   key: number;
@@ -84,6 +85,8 @@ export const blankRow = (no: number, over: Partial<OldRow> = {}): OldRow => ({
   rejected: null,
   ...over,
 });
+/** 只有公式、没填东西的行：公式往下多拉了几行，算出来的都是 #N/A，不是要录的货 */
+const isUnusedRow = (r: OldRow) => !r.name.trim() && ![r.spec, r.unit, r.qty, r.location].some(unlessBroken);
 export const isBlankRow = (r: OldRow) => !(r.name.trim() || r.spec.trim() || r.unit.trim() || r.qty.trim() || r.location.trim());
 /** 同一份表里写法一样的行：点一次「是哪一样」「哪个小类」，一起改 */
 export const sameWriting = (a: OldRow, b: OldRow) => a.name === b.name && a.spec === b.spec && a.code === b.code;
@@ -116,7 +119,7 @@ export function rowsFromSheet(sheet: OldStockSheet, map: ColumnMap, o: Pick<Judg
       const [date, deptText] = [down('date'), down('dept')];
       return blankRow(r.row, {
         // 出库单只写了编码、没写名称的，按编码对
-        name: at('name') || (o.way === 'out' ? at('code') : ''),
+        name: at('name') || (o.way === 'out' ? unlessBroken(at('code')) : ''),
         spec: at('spec'),
         unit: at('unit'),
         qty: at('qty'),
@@ -130,10 +133,10 @@ export function rowsFromSheet(sheet: OldStockSheet, map: ColumnMap, o: Pick<Judg
         categoryText: at('category'),
       });
     })
-    .filter((r) => !isBlankRow(r));
+    .filter((r) => !isUnusedRow(r));
 }
 
-export type IssueKind = 'name' | 'spec' | 'unit' | 'qty' | 'location' | 'date' | 'dept' | 'near' | 'missing' | 'stopped' | 'again' | 'short' | 'server';
+export type IssueKind = 'formula' | 'name' | 'spec' | 'unit' | 'qty' | 'location' | 'date' | 'dept' | 'near' | 'missing' | 'stopped' | 'again' | 'short' | 'server';
 export interface Judged {
   /** 对上了系统里的哪一样；null = 新物品（入库）、还没对上（出库） */
   material: Material | null;
@@ -151,6 +154,8 @@ export interface Judged {
   /** 写的是采购单位（箱），能换算成库存单位（瓶）的；单价跟着换 */
   convert: { unit: string; qty: string; price: string } | null;
   before: { qtyMilli: number; lastOn: string } | null;
+  /** 表里公式坏了的格子 */
+  broken: BrokenCell[];
 }
 export type Judge = (row: OldRow) => Judged;
 
@@ -221,8 +226,25 @@ export function makeJudge(matcher: Matcher, o: JudgeOptions): Judge {
   const done = new WeakMap<OldRow, Judged>();
 
   const judge = (r: OldRow): Judged => {
-    const none: Judged = { material: null, near: [], category: null, guessed: false, qtyMilli: null, priceE4: null, dept: null, used: false, issue: null, convert: null, before: null };
+    const none: Judged = {
+      material: null,
+      near: [],
+      category: null,
+      guessed: false,
+      qtyMilli: null,
+      priceE4: null,
+      dept: null,
+      used: false,
+      issue: null,
+      convert: null,
+      before: null,
+      broken: brokenCells(r, o.way),
+    };
     const name = r.name.trim();
+    const bad = none.broken.filter((c) => c.blocks);
+    const formula = bad.length ? { kind: 'formula' as const, text: `${sayBroken(bad)}：改成对的内容` } : null;
+    // 名称、规格不知道是什么，就没法说是系统里的哪一样
+    if (bad.some((c) => c.col === 'name' || c.col === 'spec')) return { ...none, issue: formula };
     if (!name) return { ...none, issue: { kind: 'name', text: '名称没填' } };
     const m = matcher.match(r);
     const material = m.exact ?? (typeof r.pick === 'number' ? matcher.byId(r.pick) : null);
@@ -234,9 +256,10 @@ export function makeJudge(matcher: Matcher, o: JudgeOptions): Judge {
     const before = material && (!out || dept) ? recordedBefore(seen.get(seenKey(material.id, dept?.id ?? null)), r.date || null) : null;
     const used = out && !!material && (material.counterUse || (r.used ?? usedOnTake(material, matcher.codeOf(material.categoryId ?? null))));
     const unit = r.unit.trim();
-    const base: Judged = { material, near, category, guessed, qtyMilli, priceE4: parseOldPrice(r.price), dept, used, issue: null, convert: null, before };
+    const base: Judged = { material, near, category, guessed, qtyMilli, priceE4: parseOldPrice(r.price), dept, used, issue: null, convert: null, before, broken: none.broken };
     const stop = (kind: IssueKind, text: string, more: Partial<Judged> = {}): Judged => ({ ...base, ...more, issue: { kind, text } });
 
+    if (formula) return { ...base, issue: formula };
     if (!material && m.stopped) return stop('stopped', `系统里有「${m.stopped.name}」（${m.stopped.code}），但${m.stopped.active ? '还是候选、没纳入库存' : '已经停用'}：请采购先启用，再录`);
     if (near.length) return stop('near', '系统里有名称相近的，点一下是哪一样');
     if (out && !material) return stop('missing', '系统里没有对上：在这里找一下是哪一样；以前没录过进货的，先到「旧货入库」录');
@@ -296,7 +319,9 @@ export function judgeAll(rows: readonly OldRow[], judge: Judge, way: OldStockWay
       let judged = judge(row);
       const m = judged.material;
       let sameAs: OldRow | null = null;
-      if (row.name.trim() && !judged.near.length && judged.issue?.kind !== 'stopped' && (m || way === 'in')) {
+      // 名称、规格、单位还不知道是什么的，不拿来和别的行比
+      const unknown = judged.broken.some((c) => c.col === 'name' || c.col === 'spec' || c.col === 'unit');
+      if (row.name.trim() && !unknown && !judged.near.length && judged.issue?.kind !== 'stopped' && (m || way === 'in')) {
         const key = m ? `m:${m.id}` : `n:${oldStockKey(row.name, row.spec)}`;
         sameAs = seen.get(key) ?? null;
         if (!sameAs) seen.set(key, row);
@@ -328,7 +353,7 @@ export const toInput = (x: JudgedRow): OldStockRowInput => ({
   ...line(x),
   materialId: x.judged.material?.id ?? null,
   categoryId: x.judged.material ? null : (x.judged.category?.id ?? null),
-  location: x.row.location.trim(),
+  location: unlessBroken(x.row.location),
   priceE4: x.judged.priceE4,
 });
 export const toOutInput = (x: JudgedRow): OldStockOutRowInput => ({
@@ -336,5 +361,5 @@ export const toOutInput = (x: JudgedRow): OldStockOutRowInput => ({
   materialId: x.judged.material!.id,
   departmentId: x.judged.dept!.id,
   used: x.judged.used,
-  note: x.row.note.trim().slice(0, 200),
+  note: unlessBroken(x.row.note).slice(0, 200),
 });
