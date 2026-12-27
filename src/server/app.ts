@@ -359,7 +359,9 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
 
   // 防护（8.1.3，docs/RESILIENCE_V813.md 第 3.5 节）：访问网段与过载保护在读会话之前（忙的时候不再多查一次库），
   // 频率限制在读完会话之后（登录了的按会话算）。拒绝都发生在处理之前，页面据此原样自动重发
-  const protection = createProtection(config.protection);
+  // 防护在进入业务前直接回复，不经过 onError。和后面的错误共用一个按请求查的错误码。
+  const probeCode = new WeakMap<FastifyRequest, string>();
+  const protection = createProtection(config.protection, probeCode);
   app.addHook('onRequest', protection.gate);
   app.addHook('onResponse', protection.done);
   app.addHook('onRequestAbort', protection.done);
@@ -367,7 +369,6 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
 
   // 操作探针（进化线 E18，ops/probe-metrics.ts）：每个接口请求按路由记次数、耗时、错误码，只在内存里（不进库、不记内容）。
   // 出错时先记下错误码（AppError 的 code），回完以后一起记；记数出错不影响请求
-  const probeCode = new WeakMap<FastifyRequest, string>();
   app.addHook('onError', async (req, _reply, error) => {
     const code = error instanceof AppError ? error.code : (error as { code?: unknown }).code;
     if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(code)) probeCode.set(req, code);

@@ -7,7 +7,7 @@
 
 import { maskText } from '@shared/mask';
 
-/** 耗时分档（毫秒）：最慢 5% 取所在那一档的上限；超过最后一档记成最后一档的两倍 */
+/** 耗时分档（毫秒）：P95 取所在档的上限。溢出档沿用两倍的排序值，报告只能写超过末档，不能当成上限 */
 export const LATENCY_BOUNDS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000] as const;
 const KEEP_HOURS = 48;
 const MAX_ROUTES_PER_HOUR = 600;
@@ -19,6 +19,7 @@ interface RouteStat {
   hist: number[];
   codes4xx: Map<string, number>;
   count5xx: number;
+  unavailable?: Map<string, number>;
   resubmits: number;
 }
 interface HourBucket {
@@ -78,8 +79,14 @@ export function recordResponse(s: ResponseSample, now = Date.now()): void {
   let i = LATENCY_BOUNDS.findIndex((x) => s.ms <= x);
   if (i < 0) i = LATENCY_BOUNDS.length;
   r.hist[i]! += 1;
-  if (s.status >= 500) r.count5xx += 1;
-  else if (s.status >= 400) {
+  if (s.status >= 500) {
+    r.count5xx += 1;
+    if (s.status === 503) {
+      const code = s.code && /^[A-Z][A-Z0-9_]{1,40}$/.test(s.code) ? s.code : 'HTTP_503';
+      const counts = (r.unavailable ??= new Map());
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+    }
+  } else if (s.status >= 400) {
     const code = s.code || (s.status === 409 ? 'BUSY' : `HTTP_${s.status}`);
     r.codes4xx.set(code, (r.codes4xx.get(code) ?? 0) + 1);
   }
@@ -123,6 +130,8 @@ export interface OpsMemorySummary {
   slowest: RouteSummary[];
   codes4xx: { code: string; count: number; routes: string[] }[];
   routes5xx: { route: string; count: number }[];
+  /** 5xx 的子集。只记服务暂时不可用的路由、错误码和次数。 */
+  unavailable: { route: string; code: string; count: number }[];
   /** 改设置类的接口（/api/admin/… 与路径里带 settings / rules / config 的写请求）保存失败 */
   configSaveFailures: { route: string; code: string; count: number }[];
   /** 「结果待确认」以后用原编号查回结果的次数（GET …/ops/:key、…/by-key/:key 这一类） */
@@ -147,7 +156,9 @@ const isConfigWrite = (key: string) => {
   const [method, path = ''] = key.split(' ');
   return method !== 'GET' && method !== 'HEAD' && (path.startsWith('/api/admin/') || /settings|rules|config/i.test(path));
 };
-const isPendingLookup = (key: string) => key.startsWith('GET ') && /\/(ops|by-key|meal-entry-ops|wait-ops|order-ops|operations)\/.*:key/.test(key);
+const isPendingLookup = (key: string) =>
+  key.startsWith('GET ') &&
+  (/\/(ops|by-key|meal-entry-ops|wait-ops|bill-ops|order-ops|operations)\/.*:key$/.test(key) || key === 'GET /api/concierge/ops/:id' || key === 'GET /api/frontdesk/master-tags/ops/:eventKey');
 
 const top = <T>(list: T[], n: number, by: (x: T) => number) => [...list].sort((a, b) => by(b) - by(a)).slice(0, n);
 
@@ -165,6 +176,10 @@ export function opsMemorySummary(hours = 24, now = Date.now(), n = 10): OpsMemor
       r.hist.forEach((v, i) => (m!.hist[i]! += v));
       for (const [c, v] of r.codes4xx) m.codes4xx.set(c, (m.codes4xx.get(c) ?? 0) + v);
       m.count5xx += r.count5xx;
+      if (r.unavailable) {
+        const counts = (m.unavailable ??= new Map());
+        for (const [code, count] of r.unavailable) counts.set(code, (counts.get(code) ?? 0) + count);
+      }
       m.resubmits += r.resubmits;
     }
     for (const [k, e] of b.clientErrors) {
@@ -176,8 +191,10 @@ export function opsMemorySummary(hours = 24, now = Date.now(), n = 10): OpsMemor
   const sum = (r: RouteStat) => [...r.codes4xx.values()].reduce((a, b) => a + b, 0);
   const list: RouteSummary[] = [...routes.entries()].map(([route, r]) => ({ route, count: r.count, p95Ms: p95(r.hist), errors4xx: sum(r), errors5xx: r.count5xx, resubmits: r.resubmits }));
   const codes = new Map<string, { count: number; routes: Map<string, number> }>();
+  const unavailable: OpsMemorySummary['unavailable'] = [];
   const configFails: { route: string; code: string; count: number }[] = [];
   for (const [route, r] of routes) {
+    for (const [code, count] of r.unavailable ?? []) unavailable.push({ route, code, count });
     for (const [c, v] of r.codes4xx) {
       if (!codes.has(c)) codes.set(c, { count: 0, routes: new Map() });
       const e = codes.get(c)!;
@@ -213,6 +230,7 @@ export function opsMemorySummary(hours = 24, now = Date.now(), n = 10): OpsMemor
       n,
       (x) => x.count,
     ),
+    unavailable: top(unavailable, n, (x) => x.count),
     configSaveFailures: top(configFails, n * 2, (x) => x.count),
     pendingLookups: top(
       list.filter((r) => isPendingLookup(r.route)).map((r) => ({ route: r.route, count: r.count })),

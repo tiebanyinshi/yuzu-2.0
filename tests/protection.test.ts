@@ -5,6 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { FastifyInstance } from 'fastify';
+import { opsMemorySummary } from '../src/server/ops/probe-metrics';
 import { buildApp } from '../src/server/app';
 import { loadConfig } from '../src/server/config';
 import { createSql } from '../src/server/db';
@@ -110,6 +111,7 @@ test('过载保护（WL8）', async ({ step }) => {
     expect((await app.inject({ method: 'GET', url: '/api/ping' })).statusCode).toBe(200);
     release();
     expect((await slow).statusCode).toBe(200);
+    expect(opsMemorySummary().unavailable).toContainEqual({ route: 'POST /api/members', code: 'OVERLOADED', count: 1 });
     const after = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: owner } });
     expect(after.statusCode).toBe(200);
   });
@@ -161,6 +163,7 @@ test('频率限制（WL9）', async ({ step }) => {
     const limited = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: owner } });
     expect(limited.statusCode).toBe(429);
     expect(limited.json().error.code).toBe('RATE_LIMITED');
+    expect(opsMemorySummary().codes4xx).toContainEqual(expect.objectContaining({ code: 'RATE_LIMITED', routes: expect.arrayContaining(['GET /api/auth/me']) }));
     expect(Number(limited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
     expect((await api(app, clerk, 'GET', '/api/auth/me')).status).toBe(200);
     // 问「连不连得上」不算次数
