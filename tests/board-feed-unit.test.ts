@@ -89,3 +89,29 @@ it('团队按同单不同手牌，分层合并同人次净额，品类按各自�
   expect(parts[0]?.tiers.map((t) => t.visits)).toEqual([1, 9, 1]);
   expect(parts[0]?.categories?.[0]).toEqual({ name: '康体', revenue: 550000, visits: 10 });
 });
+
+it('日期必须实际存在，平年二月末不会滚入三月或把三月数据算两遍', () => {
+  const days = projectBoard(monthRows(), 1, '2026-03-01').days;
+  expect(boardPeriod(days, '2026', '2026-01-02', 'sameDate')).toBeNull();
+  expect(boardPeriod(days, '2026-02-29', '2026-03-01', 'sameDate')).toBeNull();
+  expect(boardPeriod(days, '2026-02-28', '2026-02-30', 'weekday')).toBeNull();
+  expect(boardPeriod(days, '2024-02-29', '2024-02-29', 'weekday')?.dates).toEqual(['2024-02-29']);
+});
+
+it('人次变动乘基期实收再除以基期人数，正负半分沿用原来的取整方向，拆解与总差额对到分', () => {
+  const row = projectBoard(monthRows(), 1, '2026-03-01').days[0]!;
+  const compare = (visits: number, prevVisits: number, prevRevenue: number) =>
+    boardPeriod(
+      [
+        { ...row, businessDate: '2026-03-01', visits, revenue: 80000 },
+        { ...row, businessDate: '2026-02-01', visits: prevVisits, revenue: prevRevenue },
+      ],
+      '2026-03-01',
+      '2026-03-01',
+      'fourWeeks',
+    );
+  // 51 × 7409 ÷ 6 = 62976.5 分。先除再乘会变成 62976.49999999999。
+  expect(compare(57, 6, 7409)?.drivers).toEqual({ volume: 62977, spend: 9614 });
+  expect(compare(3, 6, 7409)?.drivers).toEqual({ volume: -3704, spend: 76295 });
+  expect(compare(57, 0, 0)?.drivers).toBeNull();
+});
