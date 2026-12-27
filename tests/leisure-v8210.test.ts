@@ -11,6 +11,9 @@ import type { Deps } from '../src/server/lib/context';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { couponLines } from '../src/server/modules/coupon-checkout';
 import { previewCheckout } from '../src/server/modules/frontdesk/checkout';
+import { runInStore } from '../src/server/lib/store-context';
+import { readSnapshot } from '../src/server/db';
+import { readNetcafeSeat } from '../src/server/modules/netcafe-seat';
 import { syncLeisureTables } from '../src/server/modules/leisure';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -167,7 +170,17 @@ describe('刷手牌计时', () => {
     // 收银台结账框的「房费约」也按基础价 + 加钟估（8.3.72：原来按每小时价算成 4 × ¥39 = ¥156）
     const at185 = new Date(new Date(open.body.openedAt).getTime() + 185 * 60_000);
     expect((await previewCheckout(deps, [g.visitId], at185)).usages).toEqual([expect.objectContaining({ spaceCode: 'NB01', priced: true, minutes: 185, estimate: 7880 })]);
-    const done = await endAfter(open.body, 185);
+    // 网吧 N1：在同一时刻，绑定电脑、结账预览、真实挂账必须一致。另一台空闲，不能读到本台客人的信息。
+    const poll = (id: number | null) => readSnapshot(ctx.sql, (tx) => readNetcafeSeat(tx, id, at185));
+    expect(await poll(null)).toEqual({ status: 'unbound', serverTime: at185.toISOString() });
+    expect(await poll(sid('NB02'))).toEqual({ status: 'locked', spaceCode: 'NB02', serverTime: at185.toISOString() });
+    expect(await runInStore(2, () => poll(sid('NB01')))).toEqual({ status: 'unbound', serverTime: at185.toISOString() });
+    const playing = await poll(sid('NB01'));
+    expect(playing).toMatchObject({ status: 'active', usageId: open.body.id, tagCode: g.tagCode, minutes: 185, estimate: 7880 });
+    const endKey = randomUUID();
+    const done = await endUsageAfter(ctx, open.body, 185, endKey);
+    expect((await endUsageAfter(ctx, open.body, 185, endKey)).fee).toEqual(done.fee);
+    expect(await poll(sid('NB01'))).toEqual({ status: 'locked', spaceCode: 'NB01', serverTime: at185.toISOString() });
     expect(done.fee).toEqual({ amount: 7880, chargedMinutes: 240, openFee: 0 });
     expect(await linesOf(g.billId)).toEqual([
       { name: '网吧 NB01 2 小时', quantity: 1, unitPrice: 3900, amount: 3900, category: '娱乐' },

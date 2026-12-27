@@ -15,6 +15,8 @@ import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { UsageBoard, UsageDetail, UsageRulePrices, UsageRules } from '../src/shared/usages';
 import type { Deps } from '../src/server/lib/context';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
+import { readSnapshot } from '../src/server/db';
+import { readNetcafeSeat } from '../src/server/modules/netcafe-seat';
 import { endUsage } from '../src/server/modules/usages';
 import { api, setup, type TestContext, expectAllOk, errCode } from './helpers';
 import { checkoutPreview, postCheckout, cash, addItem, enterWithBill, seqTag } from './desk-kit';
@@ -164,6 +166,11 @@ test('开单即占用照价格表收（JG58、JG59）', async ({ step }) => {
     const a = await enter();
     const ua = await open('T101', a.tagCode);
     expect(ua.price?.mode).toBe('hourly');
+    // 机位报到时按同一刻取整分钟与价格表快照，不能拿发查询时的钟算钱。改作房间的绑定不再有效。
+    const at = new Date(Date.parse(ua.openedAt) + 75 * 60_000);
+    const read = (id: number) => readSnapshot(ctx.sql, (tx) => readNetcafeSeat(tx, id, at));
+    expect(await read(ua.spaceId)).toMatchObject({ status: 'active', minutes: 75, estimate: 6000, nextExtraAt: null });
+    expect(await read(sid.Q101!)).toEqual({ status: 'unbound', serverTime: at.toISOString() });
     expect((await endAfter(ua, 75)).fee?.amount).toBe(6000);
     const b = await enter();
     const ub = await open('T102', b.tagCode);

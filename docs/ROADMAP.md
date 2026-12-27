@@ -158,6 +158,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8092120549) · 差评公示三步流程改造与修改权升级（店主 2026-12-26，[设计](CS_REVIEWS.md) 第 10 节，KF25–KF30，#1027），`1157_cs_reviews_v3.sql`、`1158_cs_reviews_v3_validate.sql`：新增 `cs_review_cc_staff` 记录登记/编辑时按涉及部门展开勾选抄送且享有部门回复权限的员工；更新 `yuzu_cs_review_guard()` 支持未闭环受控编辑、一步闭环与闭环后修改对客回复（原始事实只读、严禁删除）；`cs_review_departments` 改为未闭环可调、闭环锁死；`cs_review_events.kind` / `cs_review_sends.kind` 追加 `edit`；外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有数据。回滚见 [1158](rollback/1158_cs_reviews_v3_validate.down.sql)、[1157](rollback/1157_cs_reviews_v3.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8114764564) · 旧部门归并修好，旧部门收掉（店主 2026-12-27，[设计](DEPT_ORG.md) 第 7 节，OG3、OG12、OG18），`1159_old_departments_quota.sql`：每周备用金额度公示不再算部门用过，换 `yuzu_drop_department`，`gf_quota_weeks` 的禁删触发器只在删整个没用过的部门时放行；自带的旧部门没用过的删掉，用过的前台归前厅部、餐饮归餐饮部、水吧归娱乐部，浴区停用。不动表结构、库存、单据、金额。回滚见 [1159](rollback/1159_old_departments_quota.down.sql)。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8115107296) · 物料全部覆盖导入能退回（店主 2026-12-27，[设计](ERP_V11.md)第 4.8 节，ES85–ES91），`1162_material_import_undo.sql`、`1163_material_import_undo_validate.sql`：加两张只追加的表 `material_import_snapshots`（每次全部覆盖留的底）、`material_import_reverts`（谁退回了哪一次）；外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有数据。回滚见 [1163](rollback/1163_material_import_undo_validate.down.sql)、[1162](rollback/1162_material_import_undo.down.sql)，回滚后以前的全部覆盖不能再退
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8116672818) · 网吧管理系统 N1、N2（店主 2026-12-27，[设计](NETCAFE.md) 第 11 节），已预留 `1164_netcafe.sql`、`1165_netcafe_validate.sql`，用于机位、游戏库和只追加的启动记录。本批只做状态读取，迁移另批提交。
 
 ## 8. 店主决策（2026-10-29 已签认）
 
@@ -305,7 +306,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - 设计稿：[`docs/NETCAFE.md`](NETCAFE.md)；店主定的 WK1、WK2 与默认做法 WK3–WK16 在 `docs/PENDING_DECISIONS.md`「网吧管理系统」。
 - 归主线。计费沿用休闲娱乐的使用单（8.2.20），补「台位绑电脑」与电脑这一头；外壳在新目录 `netcafe-shell/`，单独打包。
 - 分期：N0 现场选无盘、分网段、问合规（不写代码）；N1 台位绑电脑、锁屏与计时条、看板上的电脑状态；N2 游戏库与游戏菜单；N3 汤崎界面精修；N4 自助上机、机位点餐、换机、远程开关机另排。N1、N2 要迁移，开工时占号。
-- **进度**：2026-12-27 设计稿第 1 稿，未开发；等店主定 WK4（第一版怎么开台）与 WK3（无盘选哪一家）。
+- **进度**：2026-12-27 N1 第一批完成机位只读状态、费用估算和断网换客保护的逻辑（设计稿 §3.4）。未接入客机，未改计费。机位绑定、下机写入、看板和外壳待做。WK3（无盘选型）、WK4（怎么开台）与现场合规仍待确认。
 
 ## 更新记录
 
