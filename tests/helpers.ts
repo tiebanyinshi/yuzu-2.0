@@ -1044,6 +1044,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1161_guest_pending_validate.sql',
   '1162_material_import_undo.sql',
   '1163_material_import_undo_validate.sql',
+  '1166_hr_import_cross_dept.sql',
   '1167_taige_locker_sync.sql',
   '1168_taige_locker_sync_validate.sql',
 ];
