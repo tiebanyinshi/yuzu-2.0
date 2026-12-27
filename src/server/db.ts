@@ -32,15 +32,14 @@ function poolSizes(max: number): { direct: number; tx: number; reserved: number 
 /** 先来先得的名额；等太久抛 DB_BUSY（503：写请求在页面上照旧按「结果待确认」查回，一次请求里可能前面的事务已经提交，不能说成没处理） */
 function createGate(slots: number, waitMs: number) {
   let free = slots;
-  const waiting = new Set<() => void>();
+  const waiting = new Set<() => boolean>();
   const release = () => {
-    const [next] = waiting;
-    if (!next) {
-      free += 1;
-      return;
+    // 事件循环忙时，释放连接可能比已到期的定时器先执行。把名额交给第一个仍有效的请求。
+    for (const grant of waiting) {
+      waiting.delete(grant);
+      if (grant()) return;
     }
-    waiting.delete(next);
-    next();
+    free += 1;
   };
   const acquire = () =>
     new Promise<void>((resolve, reject) => {
@@ -49,13 +48,19 @@ function createGate(slots: number, waitMs: number) {
         resolve();
         return;
       }
+      const deadline = performance.now() + waitMs;
+      const expire = () => reject(new AppError(503, 'DB_BUSY', '系统正忙，请稍后刷新核对后再试'));
       const grant = () => {
         clearTimeout(timer);
+        if (performance.now() >= deadline) {
+          expire();
+          return false;
+        }
         resolve();
+        return true;
       };
       const timer = setTimeout(() => {
-        waiting.delete(grant);
-        reject(new AppError(503, 'DB_BUSY', '系统正忙，请稍后刷新核对后再试'));
+        if (waiting.delete(grant)) expire();
       }, waitMs);
       waiting.add(grant);
     });

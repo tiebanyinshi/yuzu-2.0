@@ -99,7 +99,10 @@ export async function request<T>(
       return await requestOnce<T>(method, url, body, options);
     } catch (error) {
       if (!isNotApplied(error) || attempt >= MAX_RESENDS) throw error;
-      const wait = error.retryAfterMs ?? Math.round(500 * 2 ** attempt * (0.5 + Math.random()));
+      const floor = error.retryAfterMs;
+      // 重启时整批首屏读取一起收到 2 秒后再试。下限之后再把这些读请求分散开，写入、限频和普通锁冲突沿用原来的节奏。
+      const spread = method === 'GET' && error.code === 'OVERLOADED' && floor !== undefined ? Math.min(1000, floor / 2) : 0;
+      const wait = floor === undefined ? Math.round(500 * 2 ** attempt * (0.5 + Math.random())) : floor + (spread ? Math.round(spread * Math.random()) : 0);
       if (Date.now() - started + wait > RESEND_BUDGET_MS) throw error;
       noteProblem('retry', `${error.message}（${url.split('?')[0]}，${(wait / 1000).toFixed(1)} 秒后自动重发）`);
       await new Promise((r) => setTimeout(r, wait));

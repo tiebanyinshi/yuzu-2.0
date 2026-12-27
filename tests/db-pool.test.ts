@@ -1,6 +1,6 @@
 // 连接池（src/server/db.ts，docs/CAPACITY.md 第 3.1 节）：查询在每条连接上排满 100 条时开事务，原来 BEGIN 落在没独占的连接上，
 // 那条连接留在没提交的事务里，后面不开事务的直接写入「成功」了却没提交，连接一断全丢。
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSql, isPool, type Sql } from '../src/server/db';
 import { settingRow } from '../src/server/lib/store-settings';
 import { setup, TEST_DB, type TestContext } from './helpers';
@@ -67,6 +67,38 @@ describe('连接池', () => {
       expect(order).toEqual([0, 1, 2]);
       release[1]!();
       await Promise.all(holding);
+    });
+  });
+
+  it('计时器还没来得及执行时也不能让过期的请求拿走名额，后面有效的请求能接着用', async () => {
+    await withPool({ max: 2, poolWaitMs: 5_000 }, async (sql) => {
+      const [a, b] = await Promise.all([sql.reserve(), sql.reserve()]);
+      // 只移动单调时钟。模拟事件循环正忙，5 秒排队期限已过，定时器还没轮到。
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+      try {
+        const first = sql.reserve().then(
+          (conn) => {
+            conn.release();
+            return '过期请求拿到了连接';
+          },
+          (error: unknown) => error,
+        );
+        clock.mockReturnValue(5_101);
+        const next = sql.reserve().then((conn) => {
+          conn.release();
+          return '已归还';
+        });
+        a.release();
+        const [expired, active] = await Promise.all([first, next]);
+        expect(expired).toMatchObject({ code: 'DB_BUSY', status: 503 });
+        expect(active).toBe('已归还');
+      } finally {
+        clock.mockRestore();
+        a.release();
+        b.release();
+      }
+      const both = await Promise.all([sql.reserve(), sql.reserve()]);
+      for (const c of both) c.release();
     });
   });
 

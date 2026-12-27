@@ -74,6 +74,25 @@ test('历史账单：实付、此前先付、抹零分开带', async ({ step }) 
     // 先付那一行对得上单据上的一笔收款
     expect(detail.payments.find((x) => x.id === detail.prepaid![0]!.paymentId)).toMatchObject({ method: 'cash', amount: 6000 });
   });
+  await step('两张手牌与多行收款各算一遍，列表不重复金额，手牌排序，收款方式去重', async () => {
+    const ids = [await enter('M005', '果盘', 10000), await enter('M003', '果盘', 10000)];
+    const p = await preview(ids);
+    const due = p.totalAmount - (p.lineDiscountAmount ?? 0);
+    const r = await api<CheckoutDetail>(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
+      clientKey: randomUUID(),
+      visitIds: ids,
+      expectedTotal: p.totalAmount,
+      expectedLineDiscount: p.lineDiscountAmount,
+      payments: [
+        { method: 'cash', amount: 6000 },
+        { method: 'wechat', amount: 1000, ref: 'SPLIT0001' },
+        { method: 'cash', amount: due - 7000 },
+      ],
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await rowOf(r.body)).toMatchObject({ tagCodes: ['M003', 'M005'], tableNames: [], methods: ['cash', 'wechat'], receivedAmount: due, prepaidAmount: 0, packageAmount: 0, roundOffAmount: 0 });
+  });
+
   await step('开了服务费、自动抹零：抹掉的零头不算实付，单列', async () => {
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { serviceFeeBp: 1000, roundOff: 'jiao' })).status).toBe(200);
     try {
