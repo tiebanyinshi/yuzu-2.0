@@ -16,11 +16,13 @@ import { ticketDiscountNow, type TicketDiscountMode } from '@shared/ticket-disco
 import type { Db } from '../../db';
 import { currentStoreId } from '../../lib/store-context';
 import { dealPlanOf, passAmountsOf } from '../group-deal';
-import { cashierRoomFees } from '../room-center-fees';
+import { cashierRoomFees, loadRoomCenterRules } from '../room-center-fees';
+import { cashierStayDues } from '../rooms';
 import { loadSettings } from '../settings';
 import { tableChargesOf } from '../table-charges';
 import { leaveDiscountsOf } from '../team-leave-discounts';
 import { memberTicketExtensions } from '../ticket-extensions';
+import { cashierUsageDues } from '../usages';
 import { loadFrontdeskRules } from './common';
 import { giftRoomOf, groupBuyHoldsOf, lineNetsOf } from './group-buy-holds';
 import { giftCutOf, massageGiftOf } from './massage-gift';
@@ -144,8 +146,10 @@ export interface VisitPoolOptions {
   includeBillAdjustments?: boolean;
   /** 按摩礼遇开关（默认 true） */
   massageGift?: boolean;
-  /** 一步退房/结束使用要挂的房费合计（分，默认 0） */
+  /** 一步退房/结束使用要挂的房费合计（分，默认 0；与自动核算的待挂房费相加） */
   extraRoomFeesCents?: number;
+  /** 是否自动把「新房费计价」开启时可一步「退房并结账 / 结束并结账」的待挂房费算进基数（默认 true，与 checkout-preview.ts / checkout.ts 同口径） */
+  includePendingRoomCheckout?: boolean;
   /** 可同享券/会员折扣已命中的项目原价合计（分，默认 0） */
   perkCoveredBaseCents?: number;
   /** 未预先登记的手工团购券收款合计（分，默认 0） */
@@ -338,11 +342,21 @@ export async function computeVisitDiscountPool(db: Db, timezone: string, visitId
     { holdLineIds: new Set(holds.flatMap((h) => h.lineIds ?? [])), off: opts.massageGift === false },
   );
 
-  const grossPreFeeWithoutDeal = visitsPriced.reduce((s, v) => s + v.linesGross + (v.pick?.amount ?? 0) + v.feeAmount, 0) + (opts.extraRoomFeesCents ?? 0);
+  // 5e-4a（JG45）：门店打开「新房费计价」以后，收银台一步「退房并结账」（无押金入住单）与「结束并结账」（价格表轰趴/棋牌等）
+  // 要补挂的房费与 checkout-preview.ts / checkout.ts 同口径计入可人工优惠原价总额（但按 JG52 不进团购券抵扣上限）
+  let pendingRoomCheckoutCents = opts.extraRoomFeesCents ?? 0;
+  if (opts.includePendingRoomCheckout !== false && (await loadRoomCenterRules(db)).newRoomFee.enabled) {
+    const stayDues = await cashierStayDues(db, { config: { timezone } }, openIds, at);
+    const oneStepStayCents = stayDues.filter((d) => d.depositBalance === 0).reduce((n, d) => n + d.dueAmount, 0);
+    const usageDues = await cashierUsageDues(db, openIds, at);
+    const usageCents = usageDues.reduce((n, d) => n + d.amount, 0);
+    pendingRoomCheckoutCents += oneStepStayCents + usageCents;
+  }
+
+  const grossPreFeeWithoutDeal = visitsPriced.reduce((s, v) => s + v.linesGross + (v.pick?.amount ?? 0) + v.feeAmount, 0) + pendingRoomCheckoutCents;
   const ticketUsedCentsAll = visitsPriced.reduce((s, v) => s + v.ticketDiscountCents, 0);
   const ticketNet = new Map(visitsPriced.map((v) => [v.visitId, v.pick ? v.pick.ticketAmount - v.ticketDiscountCents - giftCutOf(gift, v.visitId) : 0]));
-  const dueForGroupBuys =
-    grossPreFeeWithoutDeal - (opts.extraRoomFeesCents ?? 0) - lineDisc.manualTotal - lineDisc.autoOrWaiverTotal - ticketUsedCentsAll - dealCoveredTotal - gift.plan.total - leave.total;
+  const dueForGroupBuys = grossPreFeeWithoutDeal - pendingRoomCheckoutCents - lineDisc.manualTotal - lineDisc.autoOrWaiverTotal - ticketUsedCentsAll - dealCoveredTotal - gift.plan.total - leave.total;
   const groupBuys = applyGroupBuys(holds, { lineNet, ticketNet, due: Math.max(0, dueForGroupBuys) });
 
   let adjustmentUsedCents = 0;

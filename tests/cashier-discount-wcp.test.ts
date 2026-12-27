@@ -14,6 +14,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { CheckoutDetail, CheckoutPreview } from '../src/shared/checkout';
 import type { CouponTemplate } from '../src/shared/coupons';
 import type { FrontdeskRules, VisitDetail } from '../src/shared/frontdesk';
+import type { StayDetail } from '../src/shared/rooms';
+import type { UsageDetail } from '../src/shared/usages';
 import { DEFAULT_WCP_DISCOUNT_POLICY, type WcpDiscountPolicy } from '../src/shared/line-discount';
 import { resetLoginThrottle } from '../src/server/auth/lockout';
 import { listApprovers } from '../src/server/auth/auth-quick';
@@ -22,6 +24,8 @@ import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, mapItems, PASSWORD, rechargeBody, setup, type TestContext, errCode as code } from './helpers';
 import { addCouponTemplate, addItem, chargeVisit, checkinTag, checkoutPreview, frontdeskChecksOk, postCheckout, seqTag } from './desk-kit';
 import { benefitKit } from './benefit-kit';
+import { roomKit } from './room-kit';
+import { ageUsage, setupPartyRoom } from './usage-kit';
 
 let ctx: TestContext;
 let tagNo = 0;
@@ -592,5 +596,144 @@ describe('7. 自动折扣不占人工池额度', () => {
     // 可人工优惠原价 = 门票 49900 + 保健 30000 = 79900（已刨除自动免掉的饮品 20000）；人工已用 = 0
     expect(p.manualDiscountPool).toMatchObject({ baseCents: 79900, usedCents: 0, hasManualDiscount: false });
     await setPolicy(DEFAULT_WCP_DISCOUNT_POLICY);
+  });
+});
+
+describe('8. 一步「退房并结账」与「结束并结账」待挂房费计入优惠授权与整单调整基数（Codex P1 回归）', () => {
+  it('开启新房费计价后，一步退房并结账与结束并结账的待挂房费同步计入 checkout_discount 授权、F4 整单调整与最终结账池；有押金的入住单不计入一步基数', async () => {
+    const { roomRules } = roomKit(() => ctx);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/rooms/rules', { enabled: true, checkoutMinute: 720, lateFullMinute: 1080, hourlyGraceMinutes: 15, defaultDeposit: 0 })).status).toBe(200);
+    const rt = await api(ctx.app, ctx.owner, 'POST', '/api/admin/rooms/types', { name: 'WCP大床房', kind: 'daily', price: 30000 });
+    expect(rt.status, JSON.stringify(rt.body)).toBe(200);
+    const typeId = rt.body.types.find((x: { name: string }) => x.name === 'WCP大床房').id as number;
+    const roomIds: Record<string, number> = {};
+    for (const roomNo of ['W801', 'W802', 'W803']) {
+      const rm = await api(ctx.app, ctx.owner, 'POST', '/api/admin/rooms/rooms', { roomNo, floor: '8', roomTypeId: typeId });
+      expect(rm.status, JSON.stringify(rm.body)).toBe(200);
+      roomIds[roomNo] = rm.body.rooms.find((x: { roomNo: string }) => x.roomNo === roomNo).id as number;
+    }
+    const [owner] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'owner'`;
+    const [rg] = await ctx.sql<{ id: number }[]>`INSERT INTO room_groups (name, department, created_by, updated_by) VALUES ('WCP客房', 'leisure', ${owner!.id}, ${owner!.id}) RETURNING id`;
+    const [rc] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO room_categories (name, source, sort_order, group_id, hotel_room_type_id, created_by, updated_by)
+      VALUES ('WCP大床房', 'hotel', 95, ${rg!.id}, ${typeId}, ${owner!.id}, ${owner!.id}) RETURNING id`;
+    await ctx.sql`
+      INSERT INTO room_category_fee_plans (category_id, updated_by, price_mode, start_price, start_hours, plan_hour_price, overnight_price, plan_grace_minutes)
+      VALUES (${rc!.id}, ${owner!.id}, 'hotel', 49900, 3, 9900, 69900, 15)`;
+    const party = await setupPartyRoom(ctx);
+
+    const ageStay = (stayId: number, minutes: number) =>
+      ctx.sql.begin(async (tx) => {
+        await tx`ALTER TABLE room_stays DISABLE TRIGGER USER`;
+        await tx`UPDATE room_stays SET checked_in_at = checked_in_at - make_interval(mins => ${minutes}) WHERE id = ${stayId}`;
+        await tx`ALTER TABLE room_stays ENABLE TRIGGER USER`;
+      });
+
+    await roomRules({ newRoomFee: { enabled: true } });
+    await ctx.sql`UPDATE settings SET value = jsonb_set(value, '{newRoomFee,since}', to_jsonb((now() - interval '1 minute')::text)) WHERE key = 'room_center_rules'`;
+    try {
+      // ① 退房并结账全单免单：门票 ¥499 + 已挂钟点房费 ¥499 + 超时待挂房费 ¥99 = ¥1097
+      const v1 = await enter();
+      const s1Res = await api<StayDetail>(ctx.app, ctx.clerk, 'POST', '/api/rooms/checkin', {
+        clientKey: randomUUID(),
+        roomId: roomIds.W801,
+        expectedRate: 49900,
+        tagCode: v1.tagCode,
+        guests: 1,
+        stay: 'clock',
+      });
+      expect(s1Res.status, JSON.stringify(s1Res.body)).toBe(200);
+      await ageStay(s1Res.body.id, 200);
+      const p1 = await checkoutPreview<CheckoutPreview>(ctx, [v1.id]);
+      expect(p1.visits[0]!.stayFees).toEqual([expect.objectContaining({ stayId: s1Res.body.id, amount: 9900 })]);
+      expect(p1.totalAmount).toBe(109700);
+      expect(p1.manualDiscountPool?.baseCents).toBe(109700);
+      // 总裁全单免单 ¥1097：签发 checkout_discount 授权不再因漏算待挂房费报 DISCOUNT_EXCEEDS_BASE，结账同步成功
+      const fullGrant = await authz('checkout_discount', { visitIds: [v1.id], amount: 109700, reason: '退房并结账全免' }, 'owner');
+      expect(fullGrant.status, JSON.stringify(fullGrant.body)).toBe(200);
+      const pay1 = await postCheckout(ctx, [v1.id], 109700, [{ method: 'discount', amount: 109700, grantId: fullGrant.body.grantId }], {
+        roomCheckouts: [{ stayId: s1Res.body.id, expectedDue: 9900 }],
+      });
+      expect(pay1.status, JSON.stringify(pay1.body)).toBe(200);
+
+      // ② 退房并结账 + F4 整单减免（¥1000，高于不含待挂房费的 ¥998，低于含待挂房费的 ¥1097）：记调整与结账双双通过
+      const v2 = await enter();
+      const s2Res = await api<StayDetail>(ctx.app, ctx.clerk, 'POST', '/api/rooms/checkin', {
+        clientKey: randomUUID(),
+        roomId: roomIds.W802,
+        expectedRate: 49900,
+        tagCode: v2.tagCode,
+        guests: 1,
+        stay: 'clock',
+      });
+      expect(s2Res.status, JSON.stringify(s2Res.body)).toBe(200);
+      await ageStay(s2Res.body.id, 200);
+      const adjGrant = await authz('checkout_discount', { visitIds: [v2.id], amount: 100000, reason: '退房并结账减免' }, 'owner');
+      expect(adjGrant.status, JSON.stringify(adjGrant.body)).toBe(200);
+      const adj = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/bill-adjustments', {
+        clientKey: randomUUID(),
+        visitIds: [v2.id],
+        kind: 'bill_waiver',
+        base: 109700,
+        amount: 100000,
+        grantId: adjGrant.body.grantId,
+      });
+      expect(adj.status, JSON.stringify(adj.body)).toBe(200);
+      const p2 = await checkoutPreview<CheckoutPreview>(ctx, [v2.id]);
+      const adjId = p2.billAdjustments![0]!.id;
+      const pay2 = await postCheckout(
+        ctx,
+        [v2.id],
+        109700,
+        [
+          { method: 'discount', amount: 100000, adjustmentId: adjId },
+          { method: 'cash', amount: 9700 },
+        ],
+        { roomCheckouts: [{ stayId: s2Res.body.id, expectedDue: 9900 }] },
+      );
+      expect(pay2.status, JSON.stringify(pay2.body)).toBe(200);
+
+      // ③ 有押金的在住客房不能一步退房，其待挂超时房费不计入一步基数（申请覆盖它的金额仍报 DISCOUNT_EXCEEDS_BASE）
+      const v3 = await enter();
+      const s3Res = await api<StayDetail>(ctx.app, ctx.clerk, 'POST', '/api/rooms/checkin', {
+        clientKey: randomUUID(),
+        roomId: roomIds.W803,
+        expectedRate: 49900,
+        tagCode: v3.tagCode,
+        guests: 1,
+        stay: 'clock',
+        deposit: { method: 'cash', amount: 20000 },
+      });
+      expect(s3Res.status, JSON.stringify(s3Res.body)).toBe(200);
+      await ageStay(s3Res.body.id, 200);
+      const p3 = await checkoutPreview<CheckoutPreview>(ctx, [v3.id]);
+      expect(p3.totalAmount).toBe(99800);
+      expect(code(await authz('checkout_discount', { visitIds: [v3.id], amount: 109700, reason: '超有押金基数' }, 'owner'))).toBe('DISCOUNT_EXCEEDS_BASE');
+
+      // ④ 结束并结账（价格表轰趴房）：门票 ¥499 + 待挂轰趴房费 ¥1599 = ¥2098，总裁全免授权与结账同步通过
+      const v4 = await enter();
+      const uRes = await api<UsageDetail>(ctx.app, ctx.clerk, 'POST', '/api/usages', {
+        clientKey: randomUUID(),
+        spaceId: party.spaceId,
+        tagCode: v4.tagCode,
+        guests: 8,
+        tierHours: 4,
+      });
+      expect(uRes.status, JSON.stringify(uRes.body)).toBe(200);
+      await ageUsage(ctx, uRes.body.id, 5 * 60);
+      const p4 = await checkoutPreview<CheckoutPreview>(ctx, [v4.id]);
+      expect(p4.visits[0]!.usageFees).toEqual([expect.objectContaining({ usageId: uRes.body.id, amount: 159900 })]);
+      expect(p4.totalAmount).toBe(209800);
+      expect(p4.manualDiscountPool?.baseCents).toBe(209800);
+      const uGrant = await authz('checkout_discount', { visitIds: [v4.id], amount: 209800, reason: '结束并结账全免' }, 'owner');
+      expect(uGrant.status, JSON.stringify(uGrant.body)).toBe(200);
+      const pay4 = await postCheckout(ctx, [v4.id], 209800, [{ method: 'discount', amount: 209800, grantId: uGrant.body.grantId }], {
+        usageCheckouts: [{ usageId: uRes.body.id, expectedFee: 159900 }],
+      });
+      expect(pay4.status, JSON.stringify(pay4.body)).toBe(200);
+      await allChecksOk();
+    } finally {
+      await roomRules({ newRoomFee: { enabled: false } });
+    }
   });
 });

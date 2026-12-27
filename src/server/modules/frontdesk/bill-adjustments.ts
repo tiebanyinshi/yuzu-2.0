@@ -34,6 +34,7 @@ export const CreateAdjustmentInput = z.object({
   base: cents('应收'),
   amount: cents('减免金额'),
   grantId: z.uuid('整单打折、减免要请有授权权限的部门负责人、总经办成员或总裁当场授权'),
+  massageGift: z.boolean().optional(),
 });
 
 export const RevokeAdjustmentInput = z.object({
@@ -77,7 +78,10 @@ export async function createAdjustment(deps: Deps, raw: unknown, ctx: OpContext)
     const clash = await tx<{ id: number; reason: string }[]>`
       SELECT id, reason FROM visit_bill_adjustments WHERE status = 'active' AND visit_ids && ${ids}::bigint[] ORDER BY id FOR UPDATE`;
     if (clash.length) throw conflict('ADJUSTMENT_EXISTS', `这几张手牌已经有整单调整（${clash[0]!.reason}），先撤销那一条再记`);
-    const { pool } = await computeVisitDiscountPool(tx, deps.config.timezone, ids, at, { includeBillAdjustments: false });
+    const { pool } = await computeVisitDiscountPool(tx, deps.config.timezone, ids, at, {
+      includeBillAdjustments: false,
+      ...(input.massageGift === false ? { massageGift: false } : {}),
+    });
     if (pool.baseCents <= 0) throw unprocessable('DISCOUNT_BASE_ZERO', '这几张手牌没有可人工优惠的原价消费，不能记整单调整');
     const totalManualDiscountCents = pool.lineUsedCents + pool.ticketUsedCents + input.amount;
     if (totalManualDiscountCents > pool.baseCents) {

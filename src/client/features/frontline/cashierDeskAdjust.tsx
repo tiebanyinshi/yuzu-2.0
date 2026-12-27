@@ -56,7 +56,16 @@ export function useBillAdjust(o: {
     setDraft(null);
     const done = await addOp.submit((key) => ({
       url: '/api/frontdesk/bill-adjustments',
-      body: { clientKey: key, visitIds: d.visitIds, kind: d.rateBp === null ? 'bill_waiver' : 'bill_discount', rateBp: d.rateBp, base: d.base, amount: d.amount, grantId },
+      body: {
+        clientKey: key,
+        visitIds: d.visitIds,
+        kind: d.rateBp === null ? 'bill_waiver' : 'bill_discount',
+        rateBp: d.rateBp,
+        base: d.base,
+        amount: d.amount,
+        grantId,
+        ...(o.p?.massageGift?.off ? { massageGift: false } : {}),
+      },
       tagCodes: d.tagCodes,
       visitIds: d.visitIds,
       summary: `整单调整 ${d.reason} ${formatYuan(d.amount)}`,
@@ -89,7 +98,10 @@ export function useBillAdjust(o: {
   const dialog = draft && (
     <AuthorizeDialog<DiscountGrantRequest>
       open
-      request={{ purpose: 'checkout_discount', scope: { visitIds: draft.visitIds, amount: draft.amount, reason: draft.reason } }}
+      request={{
+        purpose: 'checkout_discount',
+        scope: { visitIds: draft.visitIds, amount: draft.amount, reason: draft.reason, ...(o.p?.massageGift?.off ? { massageGift: false } : {}) },
+      }}
       lines={draft.lines ?? [`手牌 ${draft.tagCodes.join('、')} · 应收 ${formatYuan(draft.base)}`, `${draft.reason}：减 ${formatYuan(draft.amount)}`]}
       onClose={() => setDraft(null)}
       onGranted={(g) => void submit(draft, g.grantId)}

@@ -84,7 +84,7 @@ async function assertRoomsEnabled(db: Db) {
 }
 
 /** 门店时区与营业日切换时刻（房费按营业日算） */
-async function roomClock(db: Db, deps: Deps) {
+async function roomClock(db: Db, deps: { config: Pick<Deps['config'], 'timezone'> }) {
   return { timeZone: deps.config.timezone, startHour: (await loadSettings(db)).businessDayStartHour };
 }
 
@@ -591,7 +591,7 @@ async function chargedOf(db: Db, stayId: number) {
 }
 
 /** 此刻退房要补挂的房费 */
-async function duesNow(db: Db, deps: Deps, stay: LockedStay, at: Date): Promise<RoomDue[]> {
+async function duesNow(db: Db, deps: { config: Pick<Deps['config'], 'timezone'> }, stay: LockedStay, at: Date): Promise<RoomDue[]> {
   // 5e-3c：按价格表的钟点入住照快照补差额（过夜照全天房，与原来一样）
   if (stay.price?.stay === 'clock') {
     const [rules, clock] = [await loadRoomRules(db), await roomClock(db, deps)];
@@ -1186,7 +1186,7 @@ export interface CashierStayDue {
   depositBalance: number;
 }
 
-export async function cashierStayDues(db: Db, deps: Deps, visitIds: number[], at: Date): Promise<CashierStayDue[]> {
+export async function cashierStayDues(db: Db, deps: { config: Pick<Deps['config'], 'timezone'> }, visitIds: number[], at: Date): Promise<CashierStayDue[]> {
   if (visitIds.length === 0) return [];
   const stays = await db<(LockedStay & { roomNo: string })[]>`
     SELECT s.id, s.stay_no, s.room_id, s.kind, s.rate, s.block_minutes, s.bill_id, s.visit_id, s.guests, s.status, s.business_date, s.checked_in_at,

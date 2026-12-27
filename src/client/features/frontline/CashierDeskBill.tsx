@@ -554,7 +554,10 @@ export function CashierDeskBill({
                     const totalManual = (effPool ? effPool.lineUsedCents + effPool.ticketUsedCents : 0) + amount;
                     const policy = resolveDiscountPolicy(board.data?.rules);
                     return {
-                      request: { purpose: 'checkout_discount', scope: { visitIds: sortedVisitIds(visitIds), amount, reason } },
+                      request: {
+                        purpose: 'checkout_discount',
+                        scope: { visitIds: sortedVisitIds(visitIds), amount, reason, ...(p?.massageGift?.off ? { massageGift: false } : {}) },
+                      },
                       lines: [
                         `手牌 ${(p?.visits ?? []).map((x) => x.tagCode).join('、')} · 应收 ${total !== null ? formatYuan(total) : ''}`,
                         `${CHECKOUT_METHOD_LABELS.discount} ${formatYuan(amount)}（可优惠原价总额 ${formatYuan(baseCents)}，${effectiveDiscountRateText(baseCents, totalManual)}）`,

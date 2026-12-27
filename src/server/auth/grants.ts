@@ -121,6 +121,7 @@ const DiscountScopeInput = z
     tableSessionIds: z.array(z.number().int().positive()).max(10, '一次最多合并 10 桌').default([]),
     amount: positiveCents('优惠金额'),
     reason: z.string('请填写优惠原因').trim().min(2, '请填写优惠原因（至少 2 个字）').max(64, '优惠原因最多 64 字'),
+    massageGift: z.boolean().optional(),
   })
   .refine((d) => d.visitIds.length > 0 !== d.tableSessionIds.length > 0, '请说明授权哪次结账');
 
@@ -377,7 +378,10 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
         scope = { visitIds: [], tableSessionIds: sessionIds, amount: d.amount, reason: d.reason };
       } else {
         const visitIds = sortedVisitIds(d.visitIds);
-        const res = await computeVisitDiscountPool(sql, deps.config.timezone, visitIds, new Date(), { includeBillAdjustments: false });
+        const res = await computeVisitDiscountPool(sql, deps.config.timezone, visitIds, new Date(), {
+          includeBillAdjustments: false,
+          ...(d.massageGift === false ? { massageGift: false } : {}),
+        });
         if (res.visitsFound !== visitIds.length || res.openCount !== visitIds.length) {
           throw conflict('VISIT_CLOSED', '所选手牌不存在或已结账离店，请刷新后重试');
         }
