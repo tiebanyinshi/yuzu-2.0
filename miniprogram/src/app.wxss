@@ -9,23 +9,28 @@ page {
   --surface: #FCFAF6;
   --ink: #1C1A17;
   --muted: #776C60;
-  --line: #E0D7C9;
+  --line: #E5DCCF;
   --wood: #937051;
+  --wood-deep: #3F2E21;
+  --wood-dark: #241A13;
   --wood-2: #AD8E69;
   --wood-3: #C4A67E;
   --wood-4: #D2B993;
   --wood-5: #E4D0B3;
-  --wood-6: #EBDECA;
+  --wood-6: #EFE7DA;
   --organic: #5D6B3B;
   --relax: #4E6B82;
   --energy: #B5532F;
   --danger: #A6452F;
-  --card-a: #5B4432;
-  --card-b: #937051;
+  --card-a: #2C2118;
+  --card-b: #4B3829;
   --card-ink: #FBF6EE;
   --card-muted: #E2CFB2;
-  --card-track: rgba(251, 246, 238, 0.24);
+  --card-track: rgba(251, 246, 238, 0.22);
+  --shadow-soft: 0 8rpx 28rpx rgba(36, 26, 19, 0.05);
+  --shadow-wood: 0 18rpx 44rpx rgba(36, 26, 19, 0.22);
   --font-zh: "HarmonyOS Sans SC", "HarmonyOS Sans", "PingFang SC", -apple-system, "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  --font-serif: "Songti SC", "STSong", "PingFang SC", Georgia, serif;
   --font-en: "Helvetica Neue", Helvetica, Arial, sans-serif;
   background-color: var(--bg);
   color: var(--ink);
@@ -64,20 +69,22 @@ button::after {
   height: 84rpx;
   margin: 0 !important;
   padding: 0 32rpx !important;
-  border-radius: 8rpx;
+  border-radius: 16rpx;
   font-size: 28rpx;
   font-weight: 600 !important;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   line-height: 1;
   box-sizing: border-box;
 }
 .btn.primary {
-  background-color: var(--wood);
-  color: #FFFFFF;
+  background: linear-gradient(135deg, #9C7858 0%, #7C5C40 100%);
+  color: #FBF6EE;
+  box-shadow: 0 8rpx 20rpx rgba(124, 92, 64, 0.22);
 }
 .btn.ghost {
-  border: 1px solid var(--ink);
-  color: var(--ink);
+  background-color: var(--surface);
+  border: 1px solid #D8CCB9;
+  color: #2C251E;
 }
 .btn.quiet {
   border: 1px solid var(--line);
@@ -102,15 +109,16 @@ button::after {
   font-family: var(--font-en);
   font-size: 20rpx;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.18em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--wood);
 }
 .h3 {
   display: block;
-  font-size: 34rpx;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-family: var(--font-serif);
+  font-size: 36rpx;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   line-height: 1.35;
 }
 .sub {
@@ -146,8 +154,9 @@ button::after {
 .panel {
   background-color: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8rpx;
-  padding: 28rpx;
+  border-radius: 24rpx;
+  padding: 32rpx;
+  box-shadow: var(--shadow-soft);
 }
 .rule {
   height: 1px;
@@ -170,10 +179,10 @@ button::after {
 }
 .tabs .tab.on {
   color: var(--ink);
-  border-bottom-color: var(--ink);
+  border-bottom-color: var(--wood);
 }
 
-/* 方块标签：价目分类 */
+/* 胶囊标签：价目分类（隐奢木邸） */
 .chips {
   white-space: nowrap;
   margin: 0 -36rpx 28rpx;
@@ -183,14 +192,16 @@ button::after {
 }
 .chip {
   display: inline-block;
-  height: 60rpx;
-  line-height: 58rpx;
-  padding: 0 24rpx;
-  margin-right: 12rpx;
-  border-radius: 6rpx;
+  height: 64rpx;
+  line-height: 62rpx;
+  padding: 0 30rpx;
+  margin-right: 16rpx;
+  border-radius: 999rpx;
   border: 1px solid var(--line);
   background-color: var(--surface);
+  color: #5D5348;
   font-size: 26rpx;
+  font-weight: 500;
   box-sizing: border-box;
 }
 .chip.on {

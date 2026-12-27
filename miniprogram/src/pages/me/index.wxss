@@ -16,10 +16,11 @@
 }
 .ghostcard {
   width: 100%;
-  height: 200rpx;
+  height: 220rpx;
   margin-bottom: 28rpx;
-  border: 1px dashed var(--wood-3);
-  border-radius: 12rpx;
+  border: 1px solid rgba(196, 166, 126, 0.36);
+  border-radius: 24rpx;
+  background: radial-gradient(90% 100% at 90% 10%, rgba(235, 222, 202, 0.55) 0%, rgba(245, 241, 234, 0.25) 65%), #F7F2E9;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -70,13 +71,17 @@
   letter-spacing: 0.06em;
 }
 
-/* 会员卡：深木色卡面 */
+/* 会员卡：隐奢黑胡桃木卡面 */
 .mcard {
   position: relative;
-  padding: 36rpx 32rpx 32rpx;
-  border-radius: 12rpx;
+  padding: 40rpx 36rpx 36rpx;
+  border-radius: 28rpx;
   color: var(--card-ink);
-  background: radial-gradient(120% 90% at 100% 0%, rgba(235, 222, 202, 0.36) 0%, rgba(235, 222, 202, 0) 55%), linear-gradient(150deg, var(--card-b), var(--card-a));
+  background:
+    radial-gradient(110% 90% at 96% 0%, rgba(235, 212, 178, 0.3) 0%, rgba(235, 212, 178, 0) 56%),
+    linear-gradient(135deg, var(--card-b) 0%, var(--card-a) 100%);
+  border: 1px solid rgba(196, 166, 126, 0.28);
+  box-shadow: var(--shadow-wood);
 }
 .mc-top {
   display: flex;
@@ -227,12 +232,17 @@
   color: var(--card-muted);
 }
 
-/* 余额 */
+/* 余额卡片 */
 .bal {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  margin-top: 40rpx;
+  margin-top: 28rpx;
+  padding: 28rpx 32rpx;
+  border-radius: 24rpx;
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
 }
 .k {
   display: block;
@@ -241,10 +251,11 @@
 }
 .v {
   display: block;
-  font-size: 52rpx;
+  font-size: 50rpx;
   font-weight: 700;
   letter-spacing: -0.01em;
   line-height: 1.2;
+  color: var(--ink);
 }
 .bal-split {
   display: flex;
@@ -256,26 +267,36 @@
 .nv {
   display: block;
   font-weight: 700;
+  color: #3C342C;
 }
 .upsell {
   display: block;
-  margin-top: 24rpx;
-  padding-top: 20rpx;
-  border-top: 1px solid var(--line);
-  font-size: 26rpx;
+  margin-top: 20rpx;
+  padding: 20rpx 24rpx;
+  border-radius: 16rpx;
+  background-color: var(--wood-6);
+  color: #4B3829;
+  font-size: 24rpx;
 }
 
-/* 菜单 */
+/* 菜单：雅致暖白卡片容器 */
 .menu {
-  margin-top: 40rpx;
-  border-top: 1px solid var(--line);
+  margin-top: 28rpx;
+  padding: 0 32rpx;
+  border-radius: 24rpx;
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
 }
 .mi {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 30rpx 4rpx;
-  border-bottom: 1px solid var(--line);
+  padding: 30rpx 0;
+  border-bottom: 1px solid #EFE8DC;
+}
+.mi:last-child {
+  border-bottom: none;
 }
 .mv {
   font-size: 26rpx;

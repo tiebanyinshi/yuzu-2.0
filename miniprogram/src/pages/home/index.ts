@@ -15,7 +15,7 @@ import { prepareScreenRender, runMpStudioAction, screenUsesMemberField } from '.
 import type { RenderScreen } from '../../utils/studio-style';
 
 type Banner = MpBanner & { src: string };
-const HERO_RPX = 600;
+const HERO_RPX = 640;
 
 Page({
   data: {
@@ -328,6 +328,18 @@ Page({
 
   onCode() {
     wx.navigateTo({ url: '/pages/code/index' });
+  },
+
+  onMe() {
+    wx.switchTab({ url: '/pages/me/index' });
+  },
+
+  onBookings() {
+    wx.navigateTo({ url: '/pages/bookings/index' });
+  },
+
+  onFood() {
+    wx.navigateTo({ url: '/pages/food/index' });
   },
 
   onPrices() {
