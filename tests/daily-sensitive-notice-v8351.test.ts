@@ -57,7 +57,7 @@ beforeAll(async () => {
     expectedTotal: 10000,
   });
   expect(p.status, JSON.stringify(p.body)).toBe(200);
-  const d = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${p.body.lines[0]!.id}/discount`, { clientKey: randomUUID(), reason: '老客', rate: 90 });
+  const d = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/lines/${p.body.lines[0]!.id}/discount`, { clientKey: randomUUID(), reason: '老客', rate: 90 });
   expect(d.status, JSON.stringify(d.body)).toBe(200);
 }, 60_000);
 afterAll(async () => ctx?.close());
