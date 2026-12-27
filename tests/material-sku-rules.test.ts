@@ -488,15 +488,17 @@ describe('系统接着编号（ES79）', () => {
     expect(await ctx.sql`SELECT 1 FROM erp_imports WHERE id = ${r.body.import.id}`).toHaveLength(1);
   });
   it('号编到头了：写明是哪个小类，一样都不建', async () => {
-    await old('08019999', '占到头的');
-    await ctx.sql`INSERT INTO materials (code, name, category, inventory_unit, purchase_unit, purchase_factor_milli)
-      SELECT '0801' || lpad(n::text, 4, '0'), '占号' || n, '', '个', '个', 1000 FROM generate_series(1, 9997) AS n`;
+    // 现用和曾用的号都不能重发。保留第 9998 号这一处空档，不为占号单独建、删近万条物料。
+    const former = Array.from({ length: 9997 }, (_, i) => '0801' + String(i + 1).padStart(4, '0'));
+    const id = await old('08019999', '占到头的', { former_codes: former });
     const at = { 建档大类: '08 工程物资', 建档小类: '0801' };
     expect((await preview(book([line('最后一个空号', at)]))).ready).toMatchObject([{ code: '08019998' }]);
     const full = await api(ctx.app, ctx.owner, 'POST', `${URL}/preview`, book([line('最后一个空号', at), line('放不下了', at)]));
     expect([full.status, full.body.error.code]).toEqual([422, 'CATEGORY_CODES_FULL']);
     expect(full.body.error.message).toContain('0801');
-    await ctx.sql`DELETE FROM materials WHERE code LIKE '0801%'`;
+    expect(await named('最后一个空号')).toBeNull();
+    expect(await named('放不下了')).toBeNull();
+    await ctx.sql`DELETE FROM materials WHERE id = ${id}`;
   });
 });
 
