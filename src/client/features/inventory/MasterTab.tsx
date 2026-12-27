@@ -54,11 +54,12 @@ import { isIssuedCode, MANAGE_MODE_LABELS } from '@shared/material-categories';
 import { skuProblems } from '@shared/material-rules';
 import type { SimilarMaterial } from '@shared/material-similar';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { matchesMaterial } from './inputs';
 import { CategoryCascader } from './CategoryCascader';
 import { categoryTree, inCategory, materialsInView, validPick, type CategoryPick } from './materialCategories';
 import { SupplierShopSection, useShopQuoteAccess, useShopSupplierRows } from '../shop/SupplierShopSection';
-import { DialogActions, RowOptions, TextField, MoneyField } from './formParts';
+import { DialogActions, TextField, MoneyField } from './formParts';
 import { SearchBox } from './listParts';
 import { useRun } from './useRun';
 import { fileBase64 } from './fileBase64';
@@ -663,10 +664,7 @@ export function MaterialDialog({
 
         <MoneyField label={`参考价（元/${form.purchaseUnit || '采购单位'}）`} id="m-price" value={form.price} onValue={(v) => set({ price: v })} fieldClassName="sm:col-span-3" />
         <Field label="常用供应商" htmlFor="m-sup" className="sm:col-span-3">
-          <Select id="m-sup" value={form.supplierId} onChange={(e) => set({ supplierId: e.target.value })}>
-            <option value="">不指定</option>
-            <RowOptions rows={suppliers.data} />
-          </Select>
+          <SupplierSelect id="m-sup" value={form.supplierId} items={suppliers.data} onChange={(id) => set({ supplierId: id ? String(id) : '' })} emptyText="不指定" testId="material-supplier" />
         </Field>
         {/* 补货方式（迁移 161）在前：它管下面两个提醒用不用 */}
         <Field label="补货方式" className="sm:col-span-6" hint={REPLENISH_MODE_LABELS[form.replenishMode].hint}>

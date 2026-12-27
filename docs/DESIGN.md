@@ -113,6 +113,8 @@
 | 确认勾选                       | `ConfirmCheck`                                              | 核对页「我已核对」                                                           |
 | 选员工                         | `StaffPicker`（选一位）、`StaffMultiPicker`（选几位）       | 点开是弹窗：搜姓名、拼音首字母、部门、岗位，左边照组织架构排部门（店主 2026-12-06、12-27）；名单只给编号与姓名，部门岗位自己取；筛选用的给 `emptyText`，编号不是员工账号的给 `noOrg` |
 | 弹窗里直接列员工               | `StaffBrowser`                                              | 建群、考勤组成员这类本来就开着弹窗的；上面两个里面也是它。不用原生下拉把全店员工一个个列出来 |
+| 选物料、选供应商 | `ItemPicker` 的 `MaterialSelect`、`SupplierSelect` | 点开是弹窗：搜编码、名称、规格、条形码、旧编码、拼音首字母，不搜就一级一级点：先只出大类，再出这个大类的小类，最后出名单，不把全部分类铺开（店主 2026-12-27）；大小类由 `lib/pickGroups` 统一取，名单只要给编号与名称；不能选的写原因给 `reasonOf`，靠右写现有多少给 `extraOf`，编号不是档案编号的给 `own` |
+| 物料搜索框旁边按分类找 | `inventory/inputs` 的 `PickByCategory` | `MaterialPicker`、`InboundPicker` 自带；供应链里不用原生下拉把物料、供应商一样样列出来 |
 | 加载中                         | `Skeleton`、`Spinner`                                       | 列表用骨架屏                                                                 |
 | 没取回来                       | `LoadFailed`                                                | 写明加载失败 + 重试；不要显示成「还没有」                                    |
 | 真的一条都没有                 | `EmptyState`                                                | 线描小图 + 一句话 + 可选操作                                                 |

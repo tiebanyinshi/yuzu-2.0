@@ -20,14 +20,15 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Input, MoneyInput, Notice, Select } from '../../components/ui';
+import { Badge, Button, Card, Input, MoneyInput, Notice } from '../../components/ui';
 import { useMaterials, useSuppliers } from '../inventory/queries';
 import { useKeyedCreate } from './useKeyedCreate';
 import { useInvalidateAll, usePurchaseRules, useSuggestions } from './queries';
 import { SourcingCreateDialog, type SourcingDraft } from './SourcingPage';
-import { RowOptions, codeAndName, BackTitle } from '../inventory/formParts';
+import { BackTitle } from '../inventory/formParts';
 import { waiting } from '../inventory/listParts';
 
 export function SuggestionsPage() {
@@ -301,10 +302,15 @@ function GroupCard({ group, canCreate, canMode, mode }: { group: ReplenishGroup;
         {group.supplier ? (
           <h2 className="text-[14.5px] font-bold">{group.supplier.name}</h2>
         ) : (
-          <Select fullWidth={false} aria-label="选供应商" value={supplierId ?? ''} onChange={(e) => setSupplierId(Number(e.target.value) || null)} className="h-9 w-56" data-testid="suggest-supplier">
-            <option value="">未定供应商：先选一家</option>
-            <RowOptions rows={suppliers.data} text={codeAndName} />
-          </Select>
+          <SupplierSelect
+            label="选供应商"
+            value={supplierId}
+            items={suppliers.data}
+            onChange={(id) => setSupplierId(id || null)}
+            placeholder="未定供应商：先选一家"
+            className="w-56"
+            testId="suggest-supplier"
+          />
         )}
         <Badge tone="yuzu">{group.lines.length} 种</Badge>
         <span className="text-[12.5px] text-ink-3">

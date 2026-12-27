@@ -2,6 +2,7 @@
 // 自主申请；没有报价的物品按物品下单（ES38）；SKU 维护页（店主 2026-12-10 起在信息管理，/erp/shop/skus 跳过去）；SKU 批量导入（8.3.60）。只在门店电脑尺寸跑一次（会写数据：SKU 与需求单）。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { pickNth } from './pick-item';
 
 async function login(page: Page) {
   await page.goto('/login');
@@ -262,7 +263,7 @@ test.describe('采购商城', () => {
     await page.getByTestId('shop-claim').click();
     await expect(page.getByTestId('shop-sourcing-owner')).toContainText('在跟进');
     await page.getByTestId('shop-quote-add').click();
-    await page.locator('#qf-sup').selectOption({ index: 1 });
+    await pickNth(page, 'shop-quote-supplier');
     await page.locator('#qf-price').fill('120');
     await page.locator('#qf-lead').fill('5');
     await page.locator('#qf-plan').fill('PP 合成纸 + 铝合金架，先出一张样');

@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { pickItem } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 const tag = String(Date.now()).slice(-6);
@@ -64,7 +65,7 @@ test.describe('8.0.21 供应商门户', () => {
 
     await page.goto(`/purchasing/sourcing/${ev.id}`);
     const card = page.getByTestId('sourcing-supplier-links');
-    await card.getByTestId('supplier-link-supplier').selectOption(String(sup.id));
+    await pickItem(card, 'supplier-link-supplier', sup.id);
     await card.getByTestId('supplier-link-create').click();
     const url = (await card.getByTestId('supplier-link-url').textContent())!.trim();
     expect(url).toMatch(/\/s\/[A-Za-z0-9_-]+$/);

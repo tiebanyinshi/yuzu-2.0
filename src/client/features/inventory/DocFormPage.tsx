@@ -36,6 +36,7 @@ import { cn, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { ImagePicker, ImageThumbs } from '../../components/Images';
+import { SupplierSelect } from '../../components/ItemPicker';
 import type { ImageRef } from '@shared/requests';
 import { Money } from '../../components/Money';
 import { StaffPicker } from '../../components/StaffPicker';
@@ -59,7 +60,7 @@ import { consumptionNoteMissing } from '@shared/supply';
 import { ReceiptPriceRow, type PriceMode } from './ReceiptPriceRow';
 import { useReceiptPriceHints } from './receipt-price-queries';
 import { seesReceiptPrices, type ReceiptPriceHint } from '@shared/receipt-price';
-import { RowOptions, codeAndName, ValueOptions, TextField, CheckLine } from './formParts';
+import { RowOptions, ValueOptions, TextField, CheckLine } from './formParts';
 
 // ───────────────────────── 表单状态 ─────────────────────────
 
@@ -792,6 +793,12 @@ function DocForm({
   const posReady = poIds.length > 0 && pos.length === poIds.length;
   const [selfMode, setSelfMode] = useState(false);
   const selfReceipt = selfMode || pos[0]?.purchaseMethod === 'self';
+  /** 换供应商（或改成自购）：带着的采购单与它的明细不再作数 */
+  const pickSupplier = (supplierId: number | null, self: boolean) => {
+    setSelfMode(self);
+    if (poIds.length) filledPos.current.clear();
+    patch({ supplierId, ...(poIds.length ? { purchaseOrderId: null, purchaseOrderIds: [], lines: [] } : {}) });
+  };
   // 采购方式在服务端筛（8.2.13 Codex 审查后补）：不在取回的前 300 张里再筛，自购的单不会被挤掉
   const openPos = usePos(
     { open: '1', method: selfReceipt ? 'self' : 'supplier', supplierId: form.supplierId ? String(form.supplierId) : undefined },
@@ -1395,20 +1402,16 @@ function DocForm({
             {type === 'receipt' && (
               <>
                 <Field label="供应商" htmlFor="supplier">
-                  <Select
+                  <SupplierSelect
                     id="supplier"
-                    value={selfReceipt ? 'self' : (form.supplierId ?? '')}
+                    value={form.supplierId}
+                    items={data.suppliers}
                     disabled={locked}
-                    onChange={(e) => {
-                      setSelfMode(e.target.value === 'self');
-                      if (poIds.length) filledPos.current.clear();
-                      patch({ supplierId: Number(e.target.value) || null, ...(poIds.length ? { purchaseOrderId: null, purchaseOrderIds: [], lines: [] } : {}) });
-                    }}
-                  >
-                    <option value="">选择供应商</option>
-                    {central && <option value="self">自购（不选供应商）</option>}
-                    <RowOptions rows={data.suppliers} text={codeAndName} />
-                  </Select>
+                    onChange={(id) => pickSupplier(id || null, false)}
+                    other={central ? { text: '自购（不选供应商）', on: selfReceipt, onPick: () => pickSupplier(null, true) } : undefined}
+                    placeholder="选择供应商"
+                    testId="receipt-supplier"
+                  />
                 </Field>
                 {central && (
                   <ReceiptPoPicker

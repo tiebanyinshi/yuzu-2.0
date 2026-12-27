@@ -1030,8 +1030,8 @@ export function registerShopRoutes(app: FastifyInstance, deps: Deps) {
   // 维护 SKU 选物料、供应商用（Codex 审查）：只有「采购管理」没有「库存查看」的人也要能选；只给在用的、选得着的几项
   app.get(`${P}/master`, { preHandler: skuRead }, async () => ({
     materials: (
-      await sql<{ id: number; code: string; name: string; unit: string }[]>`
-      SELECT id, code, name, purchase_unit AS unit FROM materials WHERE active AND tracked ORDER BY code`
+      await sql<{ id: number; code: string; name: string; specification: string; unit: string }[]>`
+      SELECT id, code, name, specification, purchase_unit AS unit FROM materials WHERE active AND tracked ORDER BY code`
     ).map((m) => ({ ...m, id: Number(m.id) })),
     suppliers: (
       await sql<{ id: number; code: string; name: string; admission: string }[]>`

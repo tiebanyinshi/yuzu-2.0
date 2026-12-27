@@ -6,6 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
 import { logoutByApi as logout } from './session';
+import { pickItem } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 
@@ -125,7 +126,7 @@ test.describe('两级库存：总仓 + 部门小仓', () => {
     await page.getByTestId('urgent-new').click();
     await expect(page.getByText(/急采：合计不超过/)).toBeVisible();
     await page.getByTestId('urgent-dept').selectOption({ label: '餐饮部' });
-    await page.selectOption('#supplier', { label: `${s005.code} · ${s005.name}` });
+    await pickItem(page, 'receipt-supplier', s005.name);
     await page.getByLabel('添加物料').fill('饮用水');
     await page.keyboard.press('Enter');
     await page.keyboard.type('1');

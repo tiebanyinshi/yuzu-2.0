@@ -122,8 +122,8 @@ export function registerDeliveryRoutes(app: FastifyInstance, deps: Deps, staffOn
     const doc = await loadDoc(sql, parse(idParam, req.params).id);
     await currentDelivery(sql, doc, req.actor.id);
     await executable(sql, doc);
-    return sql`SELECT id,code,name,inventory_unit,counter_use,expiry_tracked FROM materials
-      WHERE active AND tracked AND (name ILIKE ${`%${q}%`} OR code ILIKE ${`%${q}%`}) ORDER BY code LIMIT 80`;
+    return sql`SELECT id,code,name,specification,inventory_unit,counter_use,expiry_tracked FROM materials
+      WHERE active AND tracked AND (name ILIKE ${`%${q}%`} OR code ILIKE ${`%${q}%`}) ORDER BY code`;
   });
   app.post('/api/gf/petty/:id/photos', { preHandler: staffOnly, bodyLimit: 1_600_000 }, async (req, reply) => {
     const doc = await loadDoc(sql, parse(idParam, req.params).id);

@@ -137,9 +137,6 @@ export function RowOptions<T extends { id: number; name: string }>({ rows = [], 
   ));
 }
 
-/** RowOptions 的 text：编码 · 名称 */
-export const codeAndName = (r: { code: string; name: string }) => `${r.code} · ${r.name}`;
-
 /** 下拉选项：一组固定的值（付款方式、单据状态），名称在 labels 里查；不给 labels 就显示值本身 */
 export function ValueOptions<K extends string | number>({ values = [], labels }: { values?: readonly K[]; labels?: Readonly<Record<K, string>> | ((value: K) => string) }) {
   return values.map((v) => (

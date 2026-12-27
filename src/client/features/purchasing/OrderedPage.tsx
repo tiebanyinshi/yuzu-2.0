@@ -13,11 +13,12 @@ import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { ImageThumbs } from '../../components/Images';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
-import { Badge, Button, Input, Segmented, Select } from '../../components/ui';
+import { Badge, Button, Input, Segmented } from '../../components/ui';
 import { useSuppliers } from '../inventory/queries';
 import { minusDays, search, useOrderedLines } from '../purchase-ledger/queries';
-import { RowOptions, BackTitle } from '../inventory/formParts';
+import { BackTitle } from '../inventory/formParts';
 import { waiting } from '../inventory/listParts';
 
 type StateFilter = 'all' | 'open' | 'overdue' | 'received';
@@ -92,10 +93,15 @@ export function OrderedPage() {
           到
           <Input type="date" fullWidth={false} value={range.to} max={session.calendarToday} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} className="h-9 w-40" />
         </label>
-        <Select fullWidth={false} aria-label="供应商" value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className="h-9 w-44">
-          <option value="">全部供应商</option>
-          <RowOptions rows={suppliers.data} />
-        </Select>
+        <SupplierSelect
+          label="供应商"
+          value={supplierId}
+          items={suppliers.data}
+          onChange={(id) => setSupplierId(id ? String(id) : '')}
+          emptyText="全部供应商"
+          className="w-44"
+          testId="ordered-supplier"
+        />
         {list.data && (
           <span className="ml-auto text-[12.5px] text-ink-3">
             {lines.length} 行{list.data.truncated ? '（只显示前 2000 行）' : ''}

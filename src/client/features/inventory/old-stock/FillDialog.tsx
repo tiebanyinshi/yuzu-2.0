@@ -9,14 +9,15 @@ import { centsToInput, parseYuan } from '@shared/money';
 import { formatQty, parseQty } from '@shared/quantity';
 import { cn } from '../../../lib/utils';
 import { useResetOnOpen } from '../../../lib/useResetOnOpen';
+import { SupplierSelect } from '../../../components/ItemPicker';
 import { Dialog } from '../../../components/Overlay';
 import { useToast } from '../../../components/Toast';
-import { Badge, Button, Field, Input, Notice, Segmented, Select } from '../../../components/ui';
+import { Badge, Button, Field, Input, Notice, Segmented } from '../../../components/ui';
 import { CategoryPicker } from '../categories/CategoryPicker';
 import { similarOf, SimilarNotice } from '../categories/MaterialClassify';
 import { useCategoryWrite, useMaterialCategories } from '../categories/useCategories';
-import { DialogActions, MoneyField, RowOptions, TextField } from '../formParts';
-import { matchesMaterial } from '../inputs';
+import { DialogActions, MoneyField, TextField } from '../formParts';
+import { matchesMaterial, PickByCategory, stockText } from '../inputs';
 import { useMaterials, useSuppliers } from '../queries';
 import type { SimilarMaterial } from '@shared/material-similar';
 
@@ -62,13 +63,13 @@ export function FillDialog({ item, onClose }: { item: Material | null; onClose: 
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
 
   // 能并过去的：在用、记库存、库存单位一样，不是另一样待补的。什么都没搜时先列名称像的
+  const usable = useMemo(() => (item ? (materials.data ?? []).filter((m) => m.id !== item.id && m.active && m.tracked && sameUnit(m.inventoryUnit, item.inventoryUnit)) : []), [materials.data, item]);
   const hits = useMemo(() => {
     if (!item) return [];
-    const usable = (materials.data ?? []).filter((m) => m.id !== item.id && m.active && m.tracked && sameUnit(m.inventoryUnit, item.inventoryUnit));
     if (q.trim()) return usable.filter((m) => matchesMaterial(m, q));
     const name = tidyName(item.name);
     return usable.filter((m) => !m.infoPending && alike(name, tidyName(m.name)));
-  }, [materials.data, item, q]);
+  }, [usable, item, q]);
   if (!item) return null;
   const into = (materials.data ?? []).find((m) => m.id === intoId) ?? null;
   const write = way === 'new' ? save : merge;
@@ -197,10 +198,7 @@ export function FillDialog({ item, onClose }: { item: Material | null; onClose: 
             </Field>
             <MoneyField label={`参考价（元/${form.purchaseUnit.trim() || '采购单位'}）`} id="f-price" value={form.price} onValue={(price) => set({ price })} />
             <Field label="供应商" htmlFor="f-sup" className="sm:col-span-2" hint="没有这一家的，先到「供应商」里建">
-              <Select id="f-sup" value={form.supplierId} onChange={(e) => set({ supplierId: e.target.value })}>
-                <option value="">还没定</option>
-                <RowOptions rows={suppliers.data} />
-              </Select>
+              <SupplierSelect id="f-sup" value={form.supplierId} items={suppliers.data} onChange={(id) => set({ supplierId: id ? String(id) : '' })} emptyText="还没定" testId="fill-supplier" />
             </Field>
             {similar && (
               <div className="sm:col-span-2">
@@ -218,16 +216,26 @@ export function FillDialog({ item, onClose }: { item: Material | null; onClose: 
         ) : (
           <>
             <Field label="并到哪一样" htmlFor="f-into" hint={`只列库存单位也是「${item.inventoryUnit}」的`}>
-              <Input
-                id="f-into"
-                value={q}
-                onChange={(e) => {
-                  setQ(e.target.value);
-                  setIntoId(null);
-                }}
-                placeholder="搜编码、名称、拼音首字母"
-                data-testid="fill-into-search"
-              />
+              <div className="flex gap-2">
+                <Input
+                  id="f-into"
+                  value={q}
+                  onChange={(e) => {
+                    setQ(e.target.value);
+                    setIntoId(null);
+                  }}
+                  placeholder="搜编码、名称、拼音首字母"
+                  data-testid="fill-into-search"
+                />
+                <PickByCategory
+                  materials={usable}
+                  onPick={(m) => {
+                    setQ(m.code);
+                    setIntoId(m.id);
+                  }}
+                  extraOf={stockText}
+                />
+              </div>
             </Field>
             {hits.length > 0 ? (
               <ul className="divide-y divide-line/70 overflow-hidden rounded-md border border-line" role="radiogroup" aria-label="找到的物品">

@@ -14,6 +14,7 @@ import { cn, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { ImagePicker, ImageThumbs } from '../../components/Images';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Button, Field, IconButton, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
@@ -28,7 +29,7 @@ import { useContractOptions } from '../contracts/queries';
 import { SourcingCreateDialog, type SourcingDraft } from './SourcingPage';
 import { useBaseline, useInvalidateAll, usePo, usePurchaseRules } from './queries';
 import { SelfPurchaseFields, selfBody, selfProblem, selfStateFrom, type SelfState } from './SelfPurchaseFields';
-import { ValueOptions, RowOptions, codeAndName, TextField, CheckLine } from '../inventory/formParts';
+import { ValueOptions, TextField, CheckLine } from '../inventory/formParts';
 
 interface Line {
   key: string;
@@ -527,10 +528,15 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
             </Field>
             {method === 'supplier' && (
               <Field label="供应商" htmlFor="po-sup" hint={hasReceipts ? '已有收货，不能更换' : undefined}>
-                <Select id="po-sup" value={supplierId ?? ''} disabled={locked || hasReceipts} onChange={(e) => setSupplierId(Number(e.target.value) || null)}>
-                  <option value="">选择供应商</option>
-                  <RowOptions rows={suppliers.data} text={codeAndName} />
-                </Select>
+                <SupplierSelect
+                  id="po-sup"
+                  value={supplierId}
+                  items={suppliers.data}
+                  disabled={locked || hasReceipts}
+                  onChange={(id) => setSupplierId(id || null)}
+                  placeholder="选择供应商"
+                  testId="po-supplier"
+                />
               </Field>
             )}
             <TextField label="下单日期" id="po-date" type="date" value={orderDate} onValue={setOrderDate} max={session.calendarToday} disabled={locked} className="h-10" />

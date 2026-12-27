@@ -10,13 +10,14 @@ import { cn, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Button, Field, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
 import { SimRule } from '../inventory/parts';
 import { useInvSettings, useSuppliers } from '../inventory/queries';
 import { useInvalidateAll, useOpenItems } from '../purchasing/queries';
-import { RowOptions, codeAndName, ValueOptions, BackTitle, TextField, CheckLine } from '../inventory/formParts';
+import { ValueOptions, BackTitle, TextField, CheckLine } from '../inventory/formParts';
 
 /** 登记付款：只登记线下已经完成的付款，全额核销到具体货款（首版不登记预付款） */
 export function PaymentFormPage() {
@@ -145,18 +146,18 @@ export function PaymentFormPage() {
           <ErpPendingPanel types={['payment']} className="space-y-2" onFound={(_, ref) => navigate(`/payables?view=payments&payment=${ref.refId}`)} />
           <section className="grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 lg:grid-cols-4">
             <Field label="供应商" htmlFor="pay-sup">
-              <Select
+              <SupplierSelect
                 id="pay-sup"
-                value={supplierId ?? ''}
+                value={supplierId}
+                items={suppliers.data}
                 disabled={busy}
-                onChange={(e) => {
-                  setSupplierId(Number(e.target.value) || null);
+                onChange={(id) => {
+                  setSupplierId(id || null);
                   setAlloc({});
                 }}
-              >
-                <option value="">选择供应商</option>
-                <RowOptions rows={suppliers.data} text={codeAndName} />
-              </Select>
+                placeholder="选择供应商"
+                testId="payment-supplier"
+              />
             </Field>
             <TextField label="付款日期" id="pay-date" type="date" value={payDate} onValue={setPayDate} max={session.calendarToday} disabled={busy} className="h-10" />
             <Field label="付款方式" htmlFor="pay-method">

@@ -12,6 +12,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { LEGAL_ITEM_KEYS } from '../src/shared/contracts';
 import { DEFAULT_PAYMENT_RULES } from '../src/shared/payments';
 import { passPortal } from './portal';
+import { pickItem } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 
@@ -182,7 +183,7 @@ test.describe('付款流（v0.7.32）', () => {
     const poNo = (await po.json()).po.docNo as string;
     await page.goto('/erp/payments?tab=invoices');
     await page.getByTestId('invoice-new').click();
-    await page.getByTestId('invoice-supplier').selectOption(String(supplier.id));
+    await pickItem(page, 'invoice-supplier', supplier.id);
     const invoiceNo = `FP${tag}`;
     await page.getByTestId('invoice-no').fill(invoiceNo);
     await page.getByTestId('invoice-total').fill('100');

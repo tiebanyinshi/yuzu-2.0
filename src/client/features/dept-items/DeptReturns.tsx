@@ -19,8 +19,11 @@ import { Badge, Button, Card, Field, InfoItem, Input, Notice, Segmented, Skeleto
 import { useDeptStock } from '../dept-stock/queries';
 import { useDeptReturn, useDeptReturns, useSupplierHints } from './queries';
 import { useDeptSubmit } from './useDeptSubmit';
+import { CategoryCascader } from '../inventory/CategoryCascader';
 import { DialogActions, TextField, AreaField } from '../inventory/formParts';
+import { matchesMaterial } from '../inventory/inputs';
 import { waiting } from '../inventory/listParts';
+import { categoryTree, inCategory, type CategoryPick } from '../inventory/materialCategories';
 import { SheetClose, waitingSheet } from '../inventory/sheetParts';
 
 const URL = '/api/erp/dept-returns';
@@ -111,20 +114,20 @@ export function ReturnForm({ open, onClose, deptId, issue }: { open: boolean; on
   const { submit, busy, error, clearError } = useDeptSubmit('dept_return');
   const pending = useErpPending(['dept_return']);
   const [q, setQ] = useState('');
+  const [cat, setCat] = useState<CategoryPick>('');
   const [picked, setPicked] = useState<Record<number, string>>({});
   const [reason, setReason] = useState('');
   useResetOnOpen(open, () => {
     clearError();
     setQ('');
+    setCat('');
     setPicked({});
     setReason('');
   });
   // 台面日耗品领到就算用掉、没有结存，不能退
   const all = useMemo(() => (stock.data ?? []).filter((r) => r.stockMilli > 0 && !r.counterUse && (!issue || issue.materialIds.includes(r.materialId))), [stock.data, issue]);
-  const rows = useMemo(() => {
-    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return all.filter((r) => r.materialId in picked || words.every((w) => `${r.code} ${r.name} ${r.specification}`.toLowerCase().includes(w)));
-  }, [all, q, picked]);
+  const tree = useMemo(() => categoryTree(all), [all]);
+  const rows = useMemo(() => all.filter((r) => r.materialId in picked || (inCategory(r.category, cat) && matchesMaterial(r, q))), [all, q, cat, picked]);
   const chosen = all.filter((r) => r.materialId in picked).map((r) => ({ row: r, milli: parseQty(picked[r.materialId]!, r.decimals) }));
   const bad = chosen.find((c) => !c.milli || c.milli <= 0 || c.milli > c.row.stockMilli);
   const problem =
@@ -167,7 +170,20 @@ export function ReturnForm({ open, onClose, deptId, issue }: { open: boolean; on
       }
     >
       <div className="space-y-3">
-        {!issue && <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜名称、编码" aria-label="搜要退的东西" data-testid="return-search" />}
+        {!issue && (
+          <div className="flex flex-wrap gap-2">
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜名称、编码、拼音首字母"
+              aria-label="搜要退的东西"
+              fullWidth={false}
+              className="min-w-0 flex-1 basis-56"
+              data-testid="return-search"
+            />
+            <CategoryCascader tree={tree} total={all.length} value={cat} onChange={setCat} className="w-48 max-sm:w-full" testId="return-category" />
+          </div>
+        )}
         {waiting(stock, 'h-40') ??
           (rows.length === 0 ? (
             <p className="py-6 text-center text-[13px] text-ink-3">{all.length === 0 ? '本部门没有可以退的结存' : '没有找到，换个词试试'}</p>

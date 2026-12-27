@@ -17,6 +17,7 @@ import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Dialog, DialogActions } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
@@ -396,10 +397,16 @@ function DocDialog({
         <div className="grid gap-3 md:grid-cols-2">
           {needsSupplier && (
             <Field label="洗涤厂" htmlFor="linen-supplier" hint="在「信息管理 → 供应商档案」里维护">
-              <Select id="linen-supplier" value={supplierId} disabled={uncertain} onChange={(e) => setSupplierId(e.target.value === '' ? '' : Number(e.target.value))} data-testid="linen-doc-supplier">
-                <option value="">请选择</option>
-                <Options of={suppliers} />
-              </Select>
+              <SupplierSelect
+                id="linen-supplier"
+                value={supplierId}
+                items={suppliers}
+                disabled={uncertain}
+                onChange={(id) => setSupplierId(id || '')}
+                placeholder="请选择"
+                title="选洗涤厂"
+                testId="linen-doc-supplier"
+              />
             </Field>
           )}
           <Field label="日期" htmlFor="linen-date">

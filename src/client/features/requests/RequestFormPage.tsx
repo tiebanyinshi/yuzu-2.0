@@ -32,13 +32,14 @@ import { cn, formatDateTime, formatTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ImagePicker } from '../../components/Images';
+import { MaterialSelect, SupplierSelect } from '../../components/ItemPicker';
 import { useToast } from '../../components/Toast';
 import { Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { DraftBox, draftLabel } from './DraftBox';
 import { deleteDraft, DRAFT_KEY, fetchDraft, useDraft, useDraftAutosave, useDrafts, useInvalidateDrafts, type DraftStatus } from './drafts';
 import { PriorityDot } from './parts';
 import { useInvalidateRequests, useRequest, useRequestMeta } from './queries';
-import { RowOptions, ValueOptions, codeAndName, TextField } from '../inventory/formParts';
+import { RowOptions, ValueOptions, TextField } from '../inventory/formParts';
 
 interface FormLine {
   key: string;
@@ -330,7 +331,6 @@ function RequestForm({
       else next.delete(key);
       return next;
     });
-  const materials = new Map(meta.materials.map((m) => [m.id, m]));
   // 下单人暂时看不到价格（2026-12-09 需求 1）：不出「参考单价」一栏，也不带草稿里以前填过的参考价；参考价由服务端按物料档案补
   const seesPrices = meta.me.seesPrices;
 
@@ -669,24 +669,15 @@ function RequestForm({
                 <div className="grid gap-3 sm:grid-cols-6">
                   {l.kind === 'material' ? (
                     <Field label="物料" className="sm:col-span-3">
-                      <Select
-                        aria-label={`第 ${i + 1} 行物料`}
-                        value={l.materialId ?? ''}
+                      <MaterialSelect
+                        label={`第 ${i + 1} 行物料`}
+                        value={l.materialId}
+                        items={meta.materials}
                         disabled={busy}
-                        onChange={(e) => {
-                          const m = materials.get(Number(e.target.value));
-                          setLine(l.key, { materialId: m?.id ?? null, name: m ? m.name.slice(0, 40) : l.name, unit: m && !l.unit.trim() ? m.purchaseUnit.slice(0, 8) : l.unit });
-                        }}
-                        data-testid={`rq-material-${i}`}
-                      >
-                        <option value="">选择物料</option>
-                        {meta.materials.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.code} · {m.name}
-                            {m.specification ? ` · ${m.specification}` : ''}
-                          </option>
-                        ))}
-                      </Select>
+                        onChange={(_, m) => setLine(l.key, { materialId: m?.id ?? null, name: m ? m.name.slice(0, 40) : l.name, unit: m && !l.unit.trim() ? m.purchaseUnit.slice(0, 8) : l.unit })}
+                        placeholder="选择物料"
+                        testId={`rq-material-${i}`}
+                      />
                     </Field>
                   ) : (
                     <Field label="产品名" className="sm:col-span-3">
@@ -771,16 +762,15 @@ function RequestForm({
                   </Field>
                   {/* 供应商由申请人写（2026-12-09 需求 5）：随需求单走到审核、询价、转采购单，后面的环节直接看，不用再问 */}
                   <Field label="供应商" hint="选填；档案里有的从这里选" className="sm:col-span-2">
-                    <Select
-                      aria-label={`第 ${i + 1} 行供应商`}
-                      value={l.supplierId ?? ''}
+                    <SupplierSelect
+                      label={`第 ${i + 1} 行供应商`}
+                      value={l.supplierId}
+                      items={meta.suppliers}
                       disabled={busy}
-                      onChange={(e) => setLine(l.key, { supplierId: Number(e.target.value) || null })}
-                      data-testid={`rq-supplier-${i}`}
-                    >
-                      <option value="">不选</option>
-                      <RowOptions rows={meta.suppliers} text={codeAndName} />
-                    </Select>
+                      onChange={(id) => setLine(l.key, { supplierId: id || null })}
+                      emptyText="不选"
+                      testId={`rq-supplier-${i}`}
+                    />
                   </Field>
                   <Field label="供应商信息" hint="选填；档案里没有的写名称、联系人、电话" className="sm:col-span-4">
                     <Input

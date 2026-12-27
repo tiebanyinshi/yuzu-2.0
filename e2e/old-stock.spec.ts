@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { pickNth } from './pick-item';
 
 const PHONE = { width: 360, height: 800 };
 const stamp = () => randomUUID().slice(0, 6);
@@ -257,7 +258,7 @@ test.describe('旧货入库', () => {
       .getByRole('row', { name: new RegExp(fresh) })
       .getByRole('button', { name: '补资料' })
       .click();
-    await dialog.getByRole('combobox', { name: '供应商' }).selectOption({ index: 1 });
+    await pickNth(dialog, 'fill-supplier');
     await buyer.getByTestId('fill-save').click();
     await expect(buyer.getByRole('row', { name: new RegExp(fresh) })).toHaveCount(0);
     expect((await mats(buyer)).find((m) => m.name === fresh)).toMatchObject({

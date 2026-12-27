@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 import { pickStaff } from './pick-staff';
+import { pickItem } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 
@@ -77,7 +78,7 @@ test.describe('ERP 采购五项（v0.7.29）', () => {
     const mat = await newMaterial(page, tag);
 
     await page.goto('/purchasing/new');
-    await page.locator('#po-sup').selectOption(String(sup.id));
+    await pickItem(page, 'po-supplier', sup.id);
     // 按供应商的默认途径带出；选的是这家供应商的默认途径，说明选填
     await expect(page.getByTestId('po-channel')).toHaveValue('self');
     await expect(page.getByText('采购途径选了「自采（现采/零采）」，请写明在哪买的')).toHaveCount(0);
@@ -227,7 +228,7 @@ test.describe('ERP 采购五项（v0.7.29）', () => {
 
     const quote = async (supplierId: number, price: string, terms: string) => {
       await page.getByTestId('quote-new').click();
-      await page.getByTestId('qt-supplier').selectOption(String(supplierId));
+      await pickItem(page, 'qt-supplier', supplierId);
       await page.getByTestId(`qt-price-${lineId}`).fill(price);
       await page.getByTestId('qt-terms').fill(terms);
       await page.getByTestId('quote-save').click();

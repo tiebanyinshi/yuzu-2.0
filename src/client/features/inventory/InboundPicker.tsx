@@ -12,6 +12,7 @@ import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import type { Material } from '@shared/inventory';
 import { feedScanKey, searchMaterials, type ScanBurst } from '@shared/inbound';
 import { cn } from '../../lib/utils';
+import { PickByCategory } from './inputs';
 import { useMaterialCombo } from './useMaterialCombo';
 
 /** 去建档以前搜索框里的字（回来时放回去，IB10） */
@@ -105,78 +106,81 @@ export const InboundPicker = forwardRef<
   }));
 
   return (
-    <div ref={combo.wrap} className={cn('relative', className)}>
-      <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-      <input
-        ref={input}
-        {...combo.input}
-        data-inbound-picker=""
-        data-testid="inbound-picker"
-        autoComplete="off"
-        placeholder="输入物品名称 / 编号查找，或直接扫条形码"
-        className="h-11 w-full rounded-md border border-dashed border-line-strong bg-card pr-10 pl-9 text-[14px] outline-none transition-colors placeholder:text-ink-4 hover:border-ink-4 focus:border-solid focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
-      />
-      <ScanLine className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
-      {combo.open && (notFound || list.length > 0) && (
-        <div {...combo.list}>
-          {notFound ? (
-            <div className="px-3 py-4 text-center" data-testid="inbound-not-found">
-              <p className="text-[14px] font-bold text-clay">物品未建档，请先到物品档案建档</p>
-              <p className="mt-1 text-[12.5px] text-ink-3">物料档案里没有「{q.trim()}」；入库只能选档案里的物品，不能临时新建。</p>
-              {canCreate ? (
-                <Link
-                  to={createMaterialLink(q, returnTo)}
-                  onClick={() => writePendingQuery(q.trim())}
-                  className="tap relative mt-2.5 inline-flex h-9 items-center gap-1.5 rounded-md bg-pine px-3 text-[13px] font-bold text-paper hover:bg-pine-hover"
-                  data-testid="inbound-create-material"
-                >
-                  <FilePlus2 className="size-4" />
-                  去建档（建好自动回到这里）
-                </Link>
-              ) : (
-                <p className="mt-2 text-[12.5px] font-semibold text-ink-2">请找采购经办（维护档案的同事）建档后再录入。</p>
-              )}
-            </div>
-          ) : (
-            <ul>
-              {list.map((m, i) => {
-                const n = countOf?.(m.id) ?? 0;
-                return (
-                  <li
-                    key={m.id}
-                    role="option"
-                    aria-selected={i === cursor}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => pick(m, null)}
-                    onPointerMove={() => setCursor(i)}
-                    className={cn('flex cursor-pointer items-center gap-3 rounded-md px-3 py-2', i === cursor && 'bg-pine-tint')}
-                    data-testid="inbound-option"
+    <div className={cn('flex gap-2', className)}>
+      <div ref={combo.wrap} className="relative min-w-0 flex-1">
+        <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
+        <input
+          ref={input}
+          {...combo.input}
+          data-inbound-picker=""
+          data-testid="inbound-picker"
+          autoComplete="off"
+          placeholder="输入物品名称 / 编号查找，或直接扫条形码"
+          className="h-11 w-full rounded-md border border-dashed border-line-strong bg-card pr-10 pl-9 text-[14px] outline-none transition-colors placeholder:text-ink-4 hover:border-ink-4 focus:border-solid focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
+        />
+        <ScanLine className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
+        {combo.open && (notFound || list.length > 0) && (
+          <div {...combo.list}>
+            {notFound ? (
+              <div className="px-3 py-4 text-center" data-testid="inbound-not-found">
+                <p className="text-[14px] font-bold text-clay">物品未建档，请先到物品档案建档</p>
+                <p className="mt-1 text-[12.5px] text-ink-3">物料档案里没有「{q.trim()}」；入库只能选档案里的物品，不能临时新建。</p>
+                {canCreate ? (
+                  <Link
+                    to={createMaterialLink(q, returnTo)}
+                    onClick={() => writePendingQuery(q.trim())}
+                    className="tap relative mt-2.5 inline-flex h-9 items-center gap-1.5 rounded-md bg-pine px-3 text-[13px] font-bold text-paper hover:bg-pine-hover"
+                    data-testid="inbound-create-material"
                   >
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[14px] font-semibold">{m.name}</span>
-                      <span className="block truncate text-[12px] text-ink-3">
-                        <span className="num font-semibold">{m.code}</span>
-                        {m.specification && <> · {m.specification}</>}
-                        {m.barcode && (
-                          <>
-                            {' '}
-                            · 条码 <span className="num">{m.barcode}</span>
-                          </>
-                        )}
+                    <FilePlus2 className="size-4" />
+                    去建档（建好自动回到这里）
+                  </Link>
+                ) : (
+                  <p className="mt-2 text-[12.5px] font-semibold text-ink-2">请找采购经办（维护档案的同事）建档后再录入。</p>
+                )}
+              </div>
+            ) : (
+              <ul>
+                {list.map((m, i) => {
+                  const n = countOf?.(m.id) ?? 0;
+                  return (
+                    <li
+                      key={m.id}
+                      role="option"
+                      aria-selected={i === cursor}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => pick(m, null)}
+                      onPointerMove={() => setCursor(i)}
+                      className={cn('flex cursor-pointer items-center gap-3 rounded-md px-3 py-2', i === cursor && 'bg-pine-tint')}
+                      data-testid="inbound-option"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[14px] font-semibold">{m.name}</span>
+                        <span className="block truncate text-[12px] text-ink-3">
+                          <span className="num font-semibold">{m.code}</span>
+                          {m.specification && <> · {m.specification}</>}
+                          {m.barcode && (
+                            <>
+                              {' '}
+                              · 条码 <span className="num">{m.barcode}</span>
+                            </>
+                          )}
+                        </span>
                       </span>
-                    </span>
-                    <span className="shrink-0 text-right text-[12px] text-ink-3">
-                      <span className="block font-semibold text-ink-2">{m.purchaseUnit !== m.inventoryUnit ? `${m.purchaseUnit} / ${m.inventoryUnit}` : m.inventoryUnit}</span>
-                      {n > 0 && <span className="block">已有 {n} 行，再加一行</span>}
-                    </span>
-                    {i === cursor && <Plus className="size-4 shrink-0 text-pine" />}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
+                      <span className="shrink-0 text-right text-[12px] text-ink-3">
+                        <span className="block font-semibold text-ink-2">{m.purchaseUnit !== m.inventoryUnit ? `${m.purchaseUnit} / ${m.inventoryUnit}` : m.inventoryUnit}</span>
+                        {n > 0 && <span className="block">已有 {n} 行，再加一行</span>}
+                      </span>
+                      {i === cursor && <Plus className="size-4 shrink-0 text-pine" />}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+      <PickByCategory materials={materials} onPick={(m) => onPick(m, { barcode: null })} extraOf={(m) => (countOf?.(m.id) ? `已有 ${countOf(m.id)} 行，再加一行` : null)} />
     </div>
   );
 });
@@ -184,7 +188,7 @@ export const InboundPicker = forwardRef<
 /**
  * 扫码防串（IB11）：在页面上监听按键（捕获阶段），认出扫码枪的一串（间隔很短、以回车结束）；
  * 焦点在别的输入框时把这一串打进去的字撤回成扫之前的样子，回车不交给那个框，改把码交给 onScan。
- * 焦点就在物品输入栏（data-inbound-picker）时不管，由它自己按回车查。
+ * 焦点就在物品输入栏（data-inbound-picker）、或「按分类选」弹窗的搜索框（data-scan-search）时不管，由它们自己按回车查。
  */
 export function useScanCapture(onScan: (code: string) => void, enabled = true) {
   const latest = useRef(onScan);
@@ -196,7 +200,7 @@ export function useScanCapture(onScan: (code: string) => void, enabled = true) {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-inbound-picker]')) {
+      if (target?.closest('[data-inbound-picker], [data-scan-search]')) {
         burst = null;
         snapshot = null;
         return;

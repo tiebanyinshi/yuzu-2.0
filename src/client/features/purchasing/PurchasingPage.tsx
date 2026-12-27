@@ -11,15 +11,15 @@ import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
-import { Badge, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Notice, Skeleton } from '../../components/ui';
 import { useSuppliers } from '../inventory/queries';
 import { PoSheet } from './PoSheet';
 import { PoStatusChip, ReceivingChip } from './parts';
 import { usePos } from './queries';
 import { DocLookup } from './DocLookup';
 import { SortBar, sortFromParams } from './SortBar';
-import { RowOptions } from '../inventory/formParts';
 import { SearchBox, useUrlPatch } from '../inventory/listParts';
 
 const FILTERS: { value: string; label: string }[] = [
@@ -108,10 +108,15 @@ export function PurchasingPage() {
             </button>
           ))}
         </div>
-        <Select fullWidth={false} value={supplierId} onChange={(e) => update({ supplier: e.target.value || null, page: null })} className="h-9 min-w-[150px] text-[13px]" aria-label="供应商">
-          <option value="">全部供应商</option>
-          <RowOptions rows={suppliers.data} />
-        </Select>
+        <SupplierSelect
+          label="供应商"
+          value={supplierId}
+          items={suppliers.data}
+          onChange={(id) => update({ supplier: id ? String(id) : null, page: null })}
+          emptyText="全部供应商"
+          className="w-44"
+          testId="po-list-supplier"
+        />
         <DocLookup className="min-w-[240px] flex-1 md:max-w-sm" />
         <SearchBox value={q} onChange={setQ} placeholder="筛选：单号 / 供应商 / 备注" label="搜索采购单" />
         <SortBar keys={PO_SORTS} labels={PO_SORT_LABELS} value={sort} defaultLabel="下单日期新的在前" onChange={(n) => update({ sort: n.key, dir: n.key ? n.dir : null, page: null })} />

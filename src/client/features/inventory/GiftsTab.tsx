@@ -12,12 +12,13 @@ import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
+import { MaterialSelect, SupplierSelect } from '../../components/ItemPicker';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Field, Input, Notice, Skeleton } from '../../components/ui';
 import { useMaterials, useSuppliers } from './queries';
-import { DialogActions, RowOptions, codeAndName, TextField } from './formParts';
+import { DialogActions, TextField } from './formParts';
 import { useRun } from './useRun';
 
 const giftsKey = (from: string, to: string) => ['inv', 'gifts', from, to] as const;
@@ -151,10 +152,6 @@ function GiftDialog({ open, onClose, onDone }: { open: boolean; onClose: () => v
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = (patch: Partial<ReturnType<typeof blank>>) => setForm((f) => ({ ...f, ...patch }));
-  const pickMaterial = (value: string) => {
-    const m = materials.data?.find((x) => String(x.id) === value);
-    set({ materialId: value, ...(m ? { name: m.name, unit: m.inventoryUnit } : {}) });
-  };
   const save = async () => {
     const qty = parseQty(form.qty, 3);
     if (!form.name.trim()) return setError('请写赠品名称');
@@ -193,20 +190,21 @@ function GiftDialog({ open, onClose, onDone }: { open: boolean; onClose: () => v
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="从物料里选（选填）" htmlFor="g-mat" className="sm:col-span-2">
-          <Select id="g-mat" value={form.materialId} onChange={(e) => pickMaterial(e.target.value)} data-testid="gift-material">
-            <option value="">不是物料档案里的东西</option>
-            <RowOptions rows={materials.data} text={codeAndName} />
-          </Select>
+          <MaterialSelect
+            id="g-mat"
+            value={form.materialId}
+            items={materials.data}
+            onChange={(id, m) => set({ materialId: id ? String(id) : '', ...(m ? { name: m.name, unit: m.inventoryUnit } : {}) })}
+            emptyText="不是物料档案里的东西"
+            testId="gift-material"
+          />
         </Field>
         <TextField label="赠品名称" id="g-name" value={form.name} onValue={(v) => set({ name: v })} maxLength={40} data-testid="gift-name" />
         <TextField label="收到日期" id="g-date" type="date" value={form.receivedOn} onValue={(v) => set({ receivedOn: v })} max={session.calendarToday} />
         <TextField label="数量" id="g-qty" inputMode="decimal" value={form.qty} onValue={(v) => set({ qty: v })} data-testid="gift-qty" />
         <TextField label="单位" id="g-unit" value={form.unit} onValue={(v) => set({ unit: v })} maxLength={8} data-testid="gift-unit" />
         <Field label="供应商（选填）" htmlFor="g-sup" className="sm:col-span-2">
-          <Select id="g-sup" value={form.supplierId} onChange={(e) => set({ supplierId: e.target.value })}>
-            <option value="">不填</option>
-            <RowOptions rows={suppliers.data} text={codeAndName} />
-          </Select>
+          <SupplierSelect id="g-sup" value={form.supplierId} items={suppliers.data} onChange={(id) => set({ supplierId: id ? String(id) : '' })} emptyText="不填" testId="gift-supplier" />
         </Field>
         <TextField label="备注" id="g-note" value={form.note} onValue={(v) => set({ note: v })} maxLength={200} placeholder="例如：满 20 箱送 2 箱" fieldClassName="sm:col-span-2" />
         {error && <Notice tone="error" title={error} className="sm:col-span-2" />}

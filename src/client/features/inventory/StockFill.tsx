@@ -8,7 +8,8 @@ import { DEFAULT_MANAGE_MODE, takesConsumption, takesDamage } from '@shared/mate
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { Button, Input } from '../../components/ui';
-import { emptyQty, matchesMaterial, noMaterialText, QtyInput, useImeSearch, type QtyEntry } from './inputs';
+import { useImeSearch } from '../../lib/imeSearch';
+import { emptyQty, matchesMaterial, noMaterialText, QtyInput, type QtyEntry } from './inputs';
 import { Qty } from './parts';
 
 export interface FillLine {

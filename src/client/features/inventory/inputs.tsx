@@ -1,11 +1,14 @@
-import { forwardRef, useMemo, useState, type ChangeEvent, type CompositionEvent } from 'react';
-import { Plus, Search } from 'lucide-react';
+import { forwardRef, useMemo, useState, type ComponentProps } from 'react';
+import { LayoutList, Plus, Search } from 'lucide-react';
 import type { Material } from '@shared/inventory';
 import { formatQty, packText, parseQty, planQtyUnitSwitch, toBaseQty, toPurchaseQty, type QtyUnitSwitch } from '@shared/quantity';
 import { pinyinInitials } from '@shared/pinyin-initials';
+import { useImeSearch } from '../../lib/imeSearch';
 import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
 import { Qty } from './parts';
+import { ItemPickDialog } from '../../components/ItemPicker';
+import { Button } from '../../components/ui';
 import { autoFocusOn } from '../../lib/keysMode';
 import { useMaterialCombo } from './useMaterialCombo';
 
@@ -24,29 +27,31 @@ export function matchesMaterial(m: Pick<Material, 'code' | 'barcode' | 'name' | 
 /** 搜不到时怎么写：打的是全拼的，提醒换中文或首字母 */
 export const noMaterialText = (q: string) => (/^[a-z' ]{2,}$/i.test(q.trim()) ? '没有匹配的库存物料。请输中文、编码，或拼音首字母（拖鞋输 tx）' : '没有匹配的库存物料');
 
-/** 搜索框的字：输入法还在选字时先不拿去搜（拼音字母搜不到东西，会闪一下「没有匹配」），选定了再搜 */
-export function useImeSearch() {
-  const [text, setText] = useState('');
-  const [query, setQuery] = useState('');
-  return {
-    query: query.trim(),
-    set: (v: string) => {
-      setText(v);
-      setQuery(v);
-    },
-    bind: {
-      value: text,
-      onChange: (e: ChangeEvent<HTMLInputElement>) => {
-        setText(e.target.value);
-        if (!(e.nativeEvent as InputEvent).isComposing) setQuery(e.target.value);
-      },
-      onCompositionEnd: (e: CompositionEvent<HTMLInputElement>) => setQuery(e.currentTarget.value),
-    },
-  };
+/** 搜索框旁边的「按分类选」：不知道叫什么的，点开先选大类再选小类（店主 2026-12-27） */
+export function PickByCategory({
+  materials,
+  onPick,
+  reasonOf,
+  extraOf,
+  disabled,
+}: Pick<ComponentProps<typeof ItemPickDialog<Material>>, 'onPick' | 'reasonOf' | 'extraOf'> & { materials: readonly Material[]; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const usable = useMemo(() => (open ? materials.filter((m) => m.tracked && m.active) : []), [open, materials]);
+  return (
+    <>
+      <Button variant="secondary" icon={<LayoutList className="size-4" aria-hidden />} disabled={disabled} onClick={() => setOpen(true)} className="h-11 shrink-0" data-testid="pick-by-category">
+        按分类选
+      </Button>
+      <ItemPickDialog kind="materials" open={open} onClose={() => setOpen(false)} items={usable} onPick={onPick} reasonOf={reasonOf} extraOf={extraOf} testId="by-category" />
+    </>
+  );
 }
 
+/** 现有多少 */
+export const stockText = (m: Material) => `现有 ${formatQty(m.stockMilli)} ${m.inventoryUnit}`;
+
 /**
- * 物料搜索框：输入编码、名称、规格或分类筛选，↑↓ 选择，回车加入。
+ * 物料搜索框：输入编码、名称、规格或分类筛选，↑↓ 选择，回车加入；右边「按分类选」一级一级点着找。
  * 选中后清空，焦点交给调用方（通常是该行的数量框），便于连续录入多行。
  */
 export const MaterialPicker = forwardRef<
@@ -77,62 +82,65 @@ export const MaterialPicker = forwardRef<
   const { cursor, setCursor } = combo;
 
   return (
-    <div ref={combo.wrap} className={cn('relative', className)}>
-      <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-      <input
-        ref={ref}
-        {...combo.input}
-        {...search.bind}
-        onChange={(e) => {
-          search.bind.onChange(e);
-          combo.setOpen(true);
-        }}
-        onKeyDown={(e) => {
-          if (!composing(e)) combo.input.onKeyDown(e);
-        }}
-        placeholder={placeholder}
-        className="h-11 w-full rounded-md border border-dashed border-line-strong bg-card pr-3 pl-9 text-[14px] outline-none transition-colors placeholder:text-ink-4 hover:border-ink-4 focus:border-solid focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
-      />
-      {combo.open && (
-        <ul {...combo.list}>
-          {list.length === 0 && <li className="px-3 py-6 text-center text-[13px] text-ink-3">{noMaterialText(q)}</li>}
-          {list.map((m, i) => {
-            const reason = reasonOf(m);
-            return (
-              <li
-                key={m.id}
-                role="option"
-                aria-selected={i === cursor}
-                aria-disabled={!!reason}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => pick(m)}
-                onPointerMove={() => setCursor(i)}
-                className={cn('flex cursor-pointer items-center gap-3 rounded-md px-3 py-2', i === cursor && !reason && 'bg-pine-tint', reason && 'cursor-not-allowed opacity-55')}
-              >
-                {/* 编码长短不一（M001、供应链的 10 位，最长 16 位）：和收货页的物品栏一样放在名称下面，不给它单独留一列固定宽 */}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] font-semibold" title={m.name}>
-                    {m.name}
+    <div className={cn('flex gap-2', className)}>
+      <div ref={combo.wrap} className="relative min-w-0 flex-1">
+        <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
+        <input
+          ref={ref}
+          {...combo.input}
+          {...search.bind}
+          onChange={(e) => {
+            search.bind.onChange(e);
+            combo.setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (!composing(e)) combo.input.onKeyDown(e);
+          }}
+          placeholder={placeholder}
+          className="h-11 w-full rounded-md border border-dashed border-line-strong bg-card pr-3 pl-9 text-[14px] outline-none transition-colors placeholder:text-ink-4 hover:border-ink-4 focus:border-solid focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
+        />
+        {combo.open && (
+          <ul {...combo.list}>
+            {list.length === 0 && <li className="px-3 py-6 text-center text-[13px] text-ink-3">{noMaterialText(q)}</li>}
+            {list.map((m, i) => {
+              const reason = reasonOf(m);
+              return (
+                <li
+                  key={m.id}
+                  role="option"
+                  aria-selected={i === cursor}
+                  aria-disabled={!!reason}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pick(m)}
+                  onPointerMove={() => setCursor(i)}
+                  className={cn('flex cursor-pointer items-center gap-3 rounded-md px-3 py-2', i === cursor && !reason && 'bg-pine-tint', reason && 'cursor-not-allowed opacity-55')}
+                >
+                  {/* 编码长短不一（M001、供应链的 10 位，最长 16 位）：和收货页的物品栏一样放在名称下面，不给它单独留一列固定宽 */}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[14px] font-semibold" title={m.name}>
+                      {m.name}
+                    </span>
+                    <span className="block truncate text-[12px] text-ink-3">
+                      <span className="num font-semibold">{m.code}</span>
+                      {(m.specification || m.category) && <> · {m.specification || m.category}</>}
+                    </span>
                   </span>
-                  <span className="block truncate text-[12px] text-ink-3">
-                    <span className="num font-semibold">{m.code}</span>
-                    {(m.specification || m.category) && <> · {m.specification || m.category}</>}
-                  </span>
-                </span>
-                {reason ? (
-                  <span className="shrink-0 text-[12px] text-ink-3">{reason}</span>
-                ) : (
-                  <span className="shrink-0 text-right">
-                    <Qty milli={m.stockMilli} unit={m.inventoryUnit} className={cn('text-[13px] font-bold', m.isLow && 'text-clay')} />
-                    {m.isLow && <span className="block text-[12px] font-semibold text-clay">低于提醒</span>}
-                  </span>
-                )}
-                {!reason && i === cursor && <Plus className="size-4 shrink-0 text-pine" />}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                  {reason ? (
+                    <span className="shrink-0 text-[12px] text-ink-3">{reason}</span>
+                  ) : (
+                    <span className="shrink-0 text-right">
+                      <Qty milli={m.stockMilli} unit={m.inventoryUnit} className={cn('text-[13px] font-bold', m.isLow && 'text-clay')} />
+                      {m.isLow && <span className="block text-[12px] font-semibold text-clay">低于提醒</span>}
+                    </span>
+                  )}
+                  {!reason && i === cursor && <Plus className="size-4 shrink-0 text-pine" />}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      <PickByCategory materials={materials} onPick={onPick} reasonOf={reasonOf} extraOf={stockText} />
     </div>
   );
 });

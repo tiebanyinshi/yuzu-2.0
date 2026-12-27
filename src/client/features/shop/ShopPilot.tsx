@@ -17,11 +17,12 @@ import { useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { ImagePicker, ImageThumbs } from '../../components/Images';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Textarea } from '../../components/ui';
 import { FixModeFields, fixModeBody, fixValuesProblem, initialFixValues, openFixItems, TerminateButton, type FixValue } from './ShopFix';
-import { DialogActions, ValueOptions, RowOptions, TextField } from '../inventory/formParts';
+import { DialogActions, ValueOptions, TextField } from '../inventory/formParts';
 import { useErpSubmit } from '../inventory/useErpSubmit';
 
 const imageRef = (id: number): ImageRef => ({ id, url: `/api/erp/images/${id}` });
@@ -859,10 +860,14 @@ function QuoteDialog({ r, onClose, onDone }: { r: MallRequest; onClose: () => vo
           </Field>
         )}
         <Field label="供应商（已建档）" htmlFor="qf-sup">
-          <Select id="qf-sup" value={f.supplierId} onChange={(e) => setF({ ...f, supplierId: e.target.value })}>
-            <option value="">还没建档，写名称</option>
-            <RowOptions rows={(suppliers.data ?? []).filter((s) => s.active)} />
-          </Select>
+          <SupplierSelect
+            id="qf-sup"
+            value={f.supplierId}
+            items={suppliers.data?.filter((s) => s.active)}
+            onChange={(id) => setF({ ...f, supplierId: id ? String(id) : '' })}
+            emptyText="还没建档，写名称"
+            testId="shop-quote-supplier"
+          />
         </Field>
         <TextField label="供应商名称（没建档的）" id="qf-supname" maxLength={80} disabled={!!f.supplierId} value={f.supplierName} onValue={(v) => setF({ ...f, supplierName: v })} />
         <Field label={`含税单价（元 / ${line?.unit ?? '单位'}）`} htmlFor="qf-price">

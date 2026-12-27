@@ -5,6 +5,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 import { RECEIPT_PNG } from './receipt-photo';
+import { pickNth } from './pick-item';
 
 async function as(browser: Browser, username: string): Promise<Page> {
   const page = await (await browser.newContext()).newPage();
@@ -74,7 +75,7 @@ test.describe('部门入库', () => {
     const owner = await as(browser, 'linlan');
     const bar = (await json<{ id: number; name: string }[]>(owner, '/api/inventory/departments')).find((d) => d.name === '餐饮部')!;
     await owner.goto(`/erp/dept-inbound/new/direct?dept=${bar.id}`);
-    await owner.getByTestId('inbound-supplier').selectOption({ index: 1 });
+    await pickNth(owner, 'inbound-supplier');
     await owner.getByPlaceholder(/搜收到的东西/).fill('M001');
     await owner.getByRole('listbox').getByRole('option').first().click();
     await owner.getByTestId('inbound-qty').fill('3');

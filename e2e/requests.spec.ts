@@ -9,6 +9,7 @@
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。只在门店电脑尺寸执行。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { pickItem, pickNth } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 // 1×1 的 PNG：浏览器上传前会压缩成 JPEG
@@ -58,7 +59,7 @@ test.describe('部门采购需求单', () => {
     // 第 2 行：已有物料，单位默认带采购单位
     await page.getByTestId('rq-add-line').click();
     await page.getByTestId('rq-line-1').getByRole('radio', { name: '已有物料' }).click();
-    await page.getByTestId('rq-material-1').selectOption(String(sheetMat.id));
+    await pickItem(page, 'rq-material-1', sheetMat.id);
     await expect(page.getByTestId('rq-unit-1')).toHaveValue('箱');
     await page.getByTestId('rq-purpose-1').selectOption('客用消耗');
     await page.getByTestId('rq-qty-1').fill('2');
@@ -101,7 +102,7 @@ test.describe('部门采购需求单', () => {
     await expect(page.getByTestId(`po-unmatched-${newLineId}`)).toHaveCount(0);
     await expect(page.getByTestId('po-line-requests')).toHaveCount(2);
 
-    await page.locator('#po-sup').selectOption({ index: 1 });
+    await pickNth(page, 'po-supplier');
     // 合计 10 个 × ¥5 + 2 箱 × ¥450 = ¥950：不到询价门槛（8.0.17 起默认 ¥1,000，原来写的是 ¥15，合计 ¥1,050 就要先询价了）
     await page.getByLabel('单价（元/个）').fill('5');
     const priceBox = page.getByLabel('单价（元/箱）');

@@ -50,15 +50,21 @@ it('41 经办人可改派，收货人可录实物。验收后仅经办人或授�
     render(cookie, async (cache, user, store) => {
       const doc = await get(cookie, `/api/gf/docs/${id}`);
       if (!doc.payload.acceptance && cookie === buyer) cache.setQueryData(['gf', 'delivery-options', id, user, store, doc.version], await get(cookie, url + '/delivery-options'));
-      if (!doc.payload.acceptance && cookie === receiver) cache.setQueryData(['gf', 'receipt-materials', id, doc.payload.delivery.id, user, store, ''], await get(cookie, url + '/materials'));
+      if (!doc.payload.acceptance && cookie === receiver) cache.setQueryData(['gf', 'receipt-materials', id, doc.payload.delivery.id, user, store], await get(cookie, url + '/materials'));
       return el(PettyActions, { doc, onDone: () => {} });
     });
   const assignment = await html(buyer);
   expect(assignment).toContain('改派并通知验收');
   expect(assignment).not.toContain('验收并入部门小仓');
+  expect(assignment).not.toContain('petty-material');
   const form = await html(receiver);
   expect(form).toContain('验收并入部门小仓');
-  expect(form).toContain('合成纸');
+  // 实收物料点开弹窗才列（components/ItemPicker）：名单取到了按钮才点得开，名单里有这样东西
+  const picker = /<button[^>]*data-testid="petty-material"[^>]*>/.exec(form)?.[0];
+  expect(picker).toBeDefined();
+  expect(picker).not.toMatch(/ disabled=/);
+  expect(form).toContain('请选择物料');
+  expect((await get(receiver, url + '/materials')).map((m: { name: string }) => m.name)).toContainEqual(expect.stringContaining('合成纸'));
   expect(form).not.toContain('改派并通知验收');
   expect((await api(ctx.app, receiver, 'POST', url + '/accept', payload)).status).toBe(200);
   expect(await html(buyer)).toContain('补发票');

@@ -6,10 +6,10 @@
 // 全系统选员工都用它们，不用原生下拉把全店员工列出来（docs/DESIGN.md「公共部件」）。
 
 import { useMemo, useState } from 'react';
-import { ChevronDown, UserPlus, X } from 'lucide-react';
+import { UserPlus, X } from 'lucide-react';
 import { useStaffOrg } from '../lib/staffOrg';
-import { cn } from '../lib/utils';
 import { Dialog } from './Overlay';
+import { PickButton, PickedBar, type PickButtonProps } from './PickButton';
 import { StaffBrowser, type PickablePerson } from './StaffBrowser';
 import { Button, IconButton } from './ui';
 
@@ -23,17 +23,13 @@ export function StaffPicker({
   emptyText,
   title = '选员工',
   testId,
-  className,
   disabled,
   loading,
   startDept,
   missingText,
-  label,
-  id,
-  name,
-  required,
   noOrg,
-}: {
+  ...button
+}: PickButtonProps & {
   /** 选中的员工编号；0 或空为没选 */
   value: number | '' | null | undefined;
   /** undefined = 名单还没取到 */
@@ -46,22 +42,12 @@ export function StaffPicker({
   emptyText?: string;
   /** 弹窗标题 */
   title?: string;
-  testId?: string;
-  className?: string;
-  disabled?: boolean;
   /** 名单还在取：按钮上写「正在取员工…」 */
   loading?: boolean;
   /** 打开时先停在哪个部门；那个部门没人就停在「全部」 */
   startDept?: string;
   /** 选中的人不在名单里（停用了）时按钮上写什么 */
   missingText?: string;
-  /** 读屏念的名称；外面有 <label htmlFor> 的给 id 就行 */
-  label?: string;
-  id?: string;
-  /** 放在 <form> 里、提交时照 FormData 取的 */
-  name?: string;
-  /** 放在 <form> 里、没选不让提交的 */
-  required?: boolean;
   /** 名单里的编号不是员工账号的编号（食堂员工、只有名字的）：不去组织架构里查部门 */
   noOrg?: boolean;
 }) {
@@ -82,54 +68,19 @@ export function StaffPicker({
 
   return (
     <>
-      <button
-        type="button"
-        id={id}
+      <PickButton
+        {...button}
+        shown={shown}
+        sub={!loading && department}
+        faint={!loading && !chosenText && !!(placeholder || !emptyText)}
+        value={value || ''}
+        onOpen={() => setOpen(true)}
         disabled={disabled || loading}
-        onClick={() => setOpen(true)}
-        aria-haspopup="dialog"
-        aria-label={label && `${label}：${shown}`}
-        aria-describedby={id && `${id}-chosen`}
-        className={cn(
-          'tap relative flex h-10 min-w-0 items-center gap-2 rounded-md border border-line-strong bg-card px-3.5 text-left text-[14px] text-ink transition-[border-color] hover:border-ink-4 disabled:bg-paper-2 disabled:text-ink-3',
-          className,
-        )}
-        data-testid={testId}
-        data-value={value || ''}
-      >
-        <span id={id && `${id}-chosen`} className={cn('min-w-0 flex-1 truncate', !loading && !chosenText && (placeholder || !emptyText) && 'text-ink-4')}>
-          {shown}
-          {!loading && department && <span className="ml-1 text-[12.5px] text-ink-3">{department}</span>}
-        </span>
-        <ChevronDown className="size-4 shrink-0 text-ink-3" aria-hidden />
-      </button>
-      {/* 表单取值、「没选不让提交」靠这个看不见的框，和原生下拉一样由浏览器提示 */}
-      {(name || required) && (
-        <input
-          name={name}
-          value={value || ''}
-          required={required}
-          disabled={disabled}
-          onChange={() => undefined}
-          tabIndex={-1}
-          aria-hidden
-          className="pointer-events-none absolute size-px! border-0! p-0! opacity-0"
-        />
-      )}
-
+        testId={testId}
+      />
       <Dialog open={open} onClose={close} title={title} description={HOW} width="max-w-2xl">
         <div className="space-y-3" data-testid={testId && `${testId}-dialog`}>
-          {emptyText && chosenText && (
-            <div className="flex items-center gap-3 rounded-lg bg-paper-2 py-1.5 pr-1.5 pl-4 text-[13.5px]">
-              <span className="min-w-0 flex-1 truncate text-ink-2">
-                现在是 <span className="font-semibold text-ink">{chosenText}</span>
-                {department && <span className="ml-1.5 text-[12.5px] text-ink-3">{department}</span>}
-              </span>
-              <Button size="sm" variant="ghost" onClick={() => pick(0)} data-testid={testId && `${testId}-clear`}>
-                {emptyText}
-              </Button>
-            </div>
-          )}
+          {emptyText && chosenText && <PickedBar text={chosenText} sub={department} clearText={emptyText} onClear={() => pick(0)} testId={testId && `${testId}-clear`} />}
           <StaffBrowser focusSearch people={people} value={value || null} onPick={pick} startDept={startDept} noOrg={noOrg} testId={testId} />
         </div>
       </Dialog>

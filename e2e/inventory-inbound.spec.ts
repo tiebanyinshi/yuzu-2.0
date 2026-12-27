@@ -13,6 +13,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { swipe } from './card-reader';
 import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
+import { pickNth } from './pick-item';
 
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
 
@@ -35,7 +36,7 @@ test.describe('库存入库优化（2026-12-07）', () => {
     await login(page);
     // ① 收货：不关联采购单
     await page.goto('/inventory/new/receipt');
-    await page.locator('#supplier').selectOption({ index: 2 });
+    await pickNth(page, 'receipt-supplier', 1);
     await expect(page.getByTestId('receipt-po')).toHaveValue('');
     await expect(page.getByTestId('receipt-po').locator('option').first()).toHaveText('不关联采购单');
     const picker = page.getByLabel('添加物料');

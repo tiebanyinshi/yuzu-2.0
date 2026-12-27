@@ -19,11 +19,12 @@ import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Field, Input, KeepParens, MoneyInput, Notice, Select, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, KeepParens, MoneyInput, Notice, Textarea } from '../../components/ui';
 import { MaterialPicker } from '../inventory/inputs';
 import { useMaterials, useSuppliers } from '../inventory/queries';
 import { PriceHistoryButton } from './PriceHistory';
@@ -691,15 +692,15 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="供应商" htmlFor="qt-supplier">
-          <Select id="qt-supplier" value={supplierId} onChange={(e) => setSupplierId(e.target.value)} data-testid="qt-supplier">
-            <option value="">选供应商</option>
-            {suppliers.data?.map((s) => (
-              <option key={s.id} value={s.id} disabled={taken.has(s.id)}>
-                {s.code} · {s.name}
-                {taken.has(s.id) ? '（已报价）' : ''}
-              </option>
-            ))}
-          </Select>
+          <SupplierSelect
+            id="qt-supplier"
+            value={supplierId}
+            items={suppliers.data}
+            onChange={(id) => setSupplierId(String(id))}
+            reasonOf={(s) => (taken.has(s.id) ? '已报价' : null)}
+            placeholder="选供应商"
+            testId="qt-supplier"
+          />
         </Field>
         <MoneyField label="运费" id="qt-freight" value={freight} onValue={setFreight} className="h-10" data-testid="qt-freight" hint="含在单价里的不填" />
       </div>

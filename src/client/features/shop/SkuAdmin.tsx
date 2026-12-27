@@ -14,6 +14,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Notice, Select, Skeleton } from '../../components/ui';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { MaterialSelect, SupplierSelect } from '../../components/ItemPicker';
 import { SkuImportButton } from './SkuImport';
 import { ValueOptions, TextField } from '../inventory/formParts';
 import { useRun } from '../inventory/useRun';
@@ -259,7 +260,9 @@ function SkuDialog({ catalog, sku, materialId, onClose }: { catalog: ShopCatalog
   const master = useQuery({
     queryKey: ['shop', 'master'],
     queryFn: () =>
-      api.get<{ materials: { id: number; code: string; name: string; unit: string }[]; suppliers: { id: number; code: string; name: string; admission: string }[] }>('/api/erp/shop/master'),
+      api.get<{ materials: { id: number; code: string; name: string; specification: string; unit: string }[]; suppliers: { id: number; code: string; name: string; admission: string }[] }>(
+        '/api/erp/shop/master',
+      ),
   });
   const draft = !sku || sku.status === 'draft';
   const save = async () => {
@@ -290,24 +293,28 @@ function SkuDialog({ catalog, sku, materialId, onClose }: { catalog: ShopCatalog
       {master.error && <LoadFailed title="物料、供应商没有取回来，暂时选不了" onRetry={() => void master.refetch()} retrying={master.isFetching} className="mb-3" />}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="物料" htmlFor="sku-mat">
-          <Select id="sku-mat" value={f.materialId} disabled={!draft} onChange={(e) => setF({ ...f, materialId: e.target.value })}>
-            <option value="">请选择</option>
-            {(master.data?.materials ?? []).map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.code} {m.name}
-              </option>
-            ))}
-          </Select>
+          <MaterialSelect
+            id="sku-mat"
+            value={f.materialId}
+            items={master.data?.materials}
+            onChange={(id) => setF({ ...f, materialId: String(id) })}
+            missingText={sku?.material.name}
+            placeholder="请选择"
+            disabled={!draft}
+            testId="shop-sku-material"
+          />
         </Field>
         <Field label="供应商" htmlFor="sku-sup">
-          <Select id="sku-sup" value={f.supplierId} disabled={!draft} onChange={(e) => setF({ ...f, supplierId: e.target.value })}>
-            <option value="">请选择</option>
-            {(master.data?.suppliers ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.code} {s.name}
-              </option>
-            ))}
-          </Select>
+          <SupplierSelect
+            id="sku-sup"
+            value={f.supplierId}
+            items={master.data?.suppliers}
+            onChange={(id) => setF({ ...f, supplierId: String(id) })}
+            missingText={sku?.supplier.name}
+            placeholder="请选择"
+            disabled={!draft}
+            testId="shop-sku-supplier"
+          />
         </Field>
         <TextField label="SKU 编码" id="sku-code" maxLength={40} value={f.skuCode} onValue={(v) => setF({ ...f, skuCode: v })} disabled={!draft} />
         <TextField label="交期（天）" id="sku-lead" inputMode="numeric" value={f.leadDays} onValue={(v) => setF({ ...f, leadDays: v })} />

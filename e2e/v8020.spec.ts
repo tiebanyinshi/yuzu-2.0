@@ -10,6 +10,7 @@ import { diningSlotOf } from '../src/shared/dining';
 import { ensureDish } from './dish-fixture';
 import { useKitchenScreen } from './kitchen-screen';
 import { passPortal } from './portal';
+import { pickItem } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 const stamp = String(Date.now()).slice(-7);
@@ -77,7 +78,7 @@ test.describe('8.0.20 进销存做深与客房', () => {
       await expect(row.getByTestId('dish-manage-link')).toHaveAttribute('href', new RegExp(`dish=${itemId}&.*back=`));
       await page.getByTestId(`usage-edit-${itemId}`).click();
       const dialog = page.getByTestId('recipe-dialog');
-      await dialog.getByTestId('recipe-material-0').selectOption(String(material.id));
+      await pickItem(dialog, 'recipe-material-0', material.id);
       await dialog.getByTestId('recipe-qty-0').fill('0.2');
       await dialog.getByTestId('recipe-loss-0').fill('5');
       await page.getByTestId('recipe-save').click();
@@ -175,7 +176,7 @@ test.describe('8.0.20 进销存做深与客房', () => {
     const openDoc = async (kind: 'add' | 'send' | 'return', fill: () => Promise<void>) => {
       await page.getByTestId(`linen-new-${kind}`).click();
       const dialog = page.getByTestId('linen-doc-dialog');
-      if (kind !== 'add') await dialog.getByTestId('linen-doc-supplier').selectOption(String(laundry.id));
+      if (kind !== 'add') await pickItem(dialog, 'linen-doc-supplier', laundry.id);
       await dialog.getByTestId('linen-doc-item-0').selectOption({ label: name });
       await fill();
       await page.getByTestId('linen-doc-save').click();

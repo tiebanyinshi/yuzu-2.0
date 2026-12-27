@@ -1347,7 +1347,12 @@ export const SCENARIOS: Scenario[] = [
           .first()
           .click(),
       );
-      await c.step('供应商选「净序纸品清洁」', () => p.getByLabel('供应商', { exact: true }).selectOption({ label: 'S003 · 净序纸品清洁（模拟）' }));
+      await c.step('供应商点开，搜「净序」，点「净序纸品清洁」', async () => {
+        await p.getByLabel('供应商', { exact: true }).click();
+        const list = p.getByRole('dialog', { name: '选供应商' });
+        await list.getByLabel('搜供应商').fill('净序');
+        await list.getByRole('button', { name: /净序纸品清洁/ }).click();
+      });
       await c.step('「添加物料」敲「卷纸」回车', async () => {
         const box = p.getByLabel('添加物料');
         await box.fill('卷纸');

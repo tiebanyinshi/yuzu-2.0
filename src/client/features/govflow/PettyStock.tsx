@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { GfDocDetail } from '@shared/govflow';
 import type { ImageRef } from '@shared/requests';
 import { ImagePicker } from '../../components/Images';
+import { MaterialSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { StaffPicker } from '../../components/StaffPicker';
 import { Button, Card, Field, Input, Options, Select } from '../../components/ui';
@@ -27,6 +28,7 @@ interface Material {
   id: number;
   code: string;
   name: string;
+  specification: string;
   inventoryUnit: string;
   counterUse: boolean;
   expiryTracked: boolean;
@@ -111,14 +113,13 @@ function Assign({ doc, write, current }: { doc: GfDocDetail; write: Write; curre
 
 function StockForm({ doc, write, delivery }: { doc: GfDocDetail; write: Write; delivery: Delivery }) {
   const { rules, staff, store } = useSession();
-  const [search, setSearch] = useState('');
   const [items, setItems] = useState<Item[]>([]);
   const [photos, setPhotos] = useState<ImageRef[]>([]);
   const [uploading, setUploading] = useState(false);
   const [invoice, setInvoice] = useState('');
   const q = useQuery({
-    queryKey: ['gf', 'receipt-materials', doc.id, delivery.id, staff.id, store.id, search],
-    queryFn: () => api.get<Material[]>(`/api/gf/petty/${doc.id}/materials?q=${encodeURIComponent(search)}`),
+    queryKey: ['gf', 'receipt-materials', doc.id, delivery.id, staff.id, store.id],
+    queryFn: () => api.get<Material[]>(`/api/gf/petty/${doc.id}/materials`),
   });
   const patch = (id: number, v: Partial<Item>) => setItems((rows) => rows.map((row) => (row.material.id === id ? { ...row, ...v } : row)));
   const lines = items.map((x) => ({
@@ -146,22 +147,19 @@ function StockForm({ doc, write, delivery }: { doc: GfDocDetail; write: Write; d
     <div className="space-y-3" data-testid="gf-petty-accept">
       <p>只填实收数量和含税实付金额。勾选直耗后，系统会在入库后立即登记耗用。</p>
       <div className="grid gap-2 sm:grid-cols-2">
-        <Field label="查找物料" htmlFor="petty-find">
-          <Input id="petty-find" placeholder="名称或编码" maxLength={80} value={search} onChange={(e) => setSearch(e.target.value)} />
-        </Field>
-        <Field label="添加实收物料" htmlFor="petty-material">
-          <Select
+        <Field label="添加实收物料" htmlFor="petty-material" className="sm:col-span-2">
+          <MaterialSelect
             id="petty-material"
             disabled={!q.data || items.length >= 100}
-            value=""
-            onChange={(e) => {
-              const material = q.data?.find((x) => x.id === Number(e.target.value));
-              if (material) setItems((rows) => [...rows, { material, qty: '', amount: '', directUse: material.counterUse, expiresOn: '' }]);
-            }}
-          >
-            <option value="">{q.isPending ? '读取中…' : q.data?.length ? '请选择物料' : '没有匹配的物料'}</option>
-            <Options of={q.data?.filter((x) => !items.some((i) => i.material.id === x.id))} label={(x) => `${x.code} · ${x.name}（${x.inventoryUnit}）`} />
-          </Select>
+            value={null}
+            items={q.data}
+            onChange={(_, material) => material && setItems((rows) => [...rows, { material, qty: '', amount: '', directUse: material.counterUse, expiresOn: '' }])}
+            reasonOf={(x) => (items.some((i) => i.material.id === x.id) ? '已加上' : null)}
+            extraOf={(x) => x.inventoryUnit}
+            placeholder={q.isPending ? '读取中…' : '请选择物料'}
+            title="选实收物料"
+            testId="petty-material"
+          />
         </Field>
       </div>
       {q.isError && (

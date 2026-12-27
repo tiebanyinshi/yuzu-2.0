@@ -2,7 +2,7 @@
 //   /oa/gov?box=contracts   发起合同：按经济实质判定类型（混合合同提示拆分）、不含税 / 全合同期口径、选库内供应商与有效 SKU（单价带协议价）
 // 事项详情里（ContractPanel）：合同号、版本、「其他」类财法确认归属、变更（只减金额保留原审批；核心变更重新路由）。
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { GF_FLAG_LABELS, GF_FLAGS, type GfDocDetail, type GfFlag, type GfMeta } from '@shared/govflow';
 import {
@@ -18,9 +18,10 @@ import {
   type ContractType,
   type ContractView,
 } from '@shared/govflow-contract';
-import type { GfSkuView } from '@shared/govflow-supply';
+import { SUPPLY_CATEGORY_LABELS, type GfSkuView, type SupplyCategory } from '@shared/govflow-supply';
 import { api, errorMessage } from '../../lib/api';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { MaterialSelect, SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { Dialog, DialogActions } from '../../components/Overlay';
 import { StaffPicker } from '../../components/StaffPicker';
@@ -90,7 +91,11 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
   const [flags, setFlags] = useState<GfFlag[]>([]);
   const [supplierId, setSupplierId] = useState<number | ''>('');
   const [lines, setLines] = useState<{ skuId: number; qty: string }[]>([]);
-  const suppliers = useQuery({ queryKey: ['gf', 'selector'], queryFn: () => api.get<{ id: number; name: string; changePending: boolean }[]>('/api/gf/selector/suppliers') });
+  const suppliers = useQuery({
+    queryKey: ['gf', 'selector'],
+    queryFn: () => api.get<{ id: number; supplierNo: string; name: string; categories: SupplyCategory[]; changePending: boolean }[]>('/api/gf/selector/suppliers'),
+  });
+  const supplierItems = useMemo(() => suppliers.data?.map((s) => ({ ...s, code: s.supplierNo, category: s.categories.map((c) => SUPPLY_CATEGORY_LABELS[c]) })), [suppliers.data]);
   const skus = useQuery({
     queryKey: ['gf', 'selector', supplierId],
     queryFn: () => api.get<{ changePending: boolean; skus: GfSkuView[] }>(`/api/gf/selector/suppliers/${supplierId}/skus`),
@@ -105,6 +110,7 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
     }, 300);
     return () => clearTimeout(t);
   }, [sub]);
+  const skuItems = useMemo(() => skus.data?.skus.map((k) => ({ id: k.id, code: k.skuCode, name: k.name, specification: k.spec, priceCents: k.priceCents })), [skus.data]);
   const skuOf = (id: number) => skus.data?.skus.find((k) => k.id === id);
   const lineTotal = lines.reduce((a, l) => a + (skuOf(l.skuId)?.priceCents ?? 0) * (Number(l.qty) || 0), 0);
   const periodBased = PERIOD_BASED.includes(type);
@@ -197,16 +203,20 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
             />
           </Field>
           <Field label="库内供应商（选了才能免重复准入）">
-            <Select
+            <SupplierSelect
+              own
+              label="库内供应商"
               value={supplierId}
-              onChange={(e) => {
-                setSupplierId(e.target.value ? Number(e.target.value) : '');
+              items={supplierItems}
+              onChange={(id) => {
+                setSupplierId(id || '');
                 setLines([]);
               }}
-            >
-              <option value="">不选（库外相对方，要先入库才能签署）</option>
-              <Options of={suppliers.data} label={(s) => `${s.name}${s.changePending ? '（变更审核中，不按库内简化）' : ''}`} />
-            </Select>
+              extraOf={(s) => s.changePending && '变更审核中，不按库内简化'}
+              emptyText="不选（库外相对方，要先入库才能签署）"
+              title="选库内供应商"
+              testId="gf-contract-supplier"
+            />
           </Field>
           {!lines.length &&
             (periodBased ? (
@@ -245,10 +255,17 @@ function ContractDialog({ meta, onClose }: { meta: GfMeta; onClose: () => void }
                   </div>
                 );
               })}
-              <Select value="" onChange={(e) => e.target.value && setLines([...lines, { skuId: Number(e.target.value), qty: '1' }])}>
-                <option value="">加一个有效 SKU</option>
-                <Options of={skus.data?.skus} label={(k) => `${k.skuCode} ${k.name} ¥${(k.priceCents / 100).toFixed(2)}`} />
-              </Select>
+              <MaterialSelect
+                own
+                label="加一个有效 SKU"
+                value={null}
+                items={skuItems}
+                onChange={(skuId) => setLines([...lines, { skuId, qty: '1' }])}
+                extraOf={(k) => `¥${(k.priceCents / 100).toFixed(2)}`}
+                placeholder="加一个有效 SKU"
+                title="选 SKU"
+                testId="gf-contract-sku"
+              />
               {lines.length > 0 && (
                 <p className="text-[13px] text-ink-2">
                   明细合计（不含税）

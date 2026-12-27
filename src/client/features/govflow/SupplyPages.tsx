@@ -3,7 +3,7 @@
 //   /oa/gov/suppliers/:id       供应商详情：资料、资质缺什么、提交入库、变更、SKU 与协议价版本、SKU 批量提报
 // 董事长批 SKU 的差异摘要（异常的逐个给结论）在事项详情里（SkuBatchReviewPanel）。
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, Plus } from 'lucide-react';
@@ -27,6 +27,7 @@ import {
 import { api, errorMessage } from '../../lib/api';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
+import { MaterialSelect } from '../../components/ItemPicker';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { Dialog, DialogActions } from '../../components/Overlay';
@@ -402,6 +403,7 @@ interface Line {
 function BatchDialog({ supplierId, onClose }: { supplierId: number; onClose: () => void }) {
   const [clientKey] = useState(uuid);
   const mats = useQuery({ queryKey: ['gf', 'materials'], queryFn: () => api.get<GfMaterial[]>('/api/gf/materials') });
+  const groupMaterials = useMemo(() => mats.data?.filter((x) => x.active).map((x) => ({ id: x.id, code: x.code, name: x.name, category: SUPPLY_CATEGORY_LABELS[x.category] })), [mats.data]);
   const [lines, setLines] = useState<Line[]>([{ materialId: '', name: '', spec: '', unit: '', price: '' }]);
   const ok = lines.every((l) => l.materialId && l.name.trim() && l.unit.trim() && yuanToCents(l.price) !== null);
   const m = useStartDoc(
@@ -431,10 +433,16 @@ function BatchDialog({ supplierId, onClose }: { supplierId: number; onClose: () 
       <div className="space-y-2">
         {lines.map((l, i) => (
           <div key={i} className="grid gap-2 sm:grid-cols-[1.2fr_1fr_0.8fr_0.6fr_0.8fr_auto]">
-            <Select value={l.materialId} onChange={(e) => set(i, { materialId: e.target.value ? Number(e.target.value) : '' })}>
-              <option value="">集团物料</option>
-              <Options of={(mats.data ?? []).filter((x) => x.active)} label={(x) => `${x.code} ${x.name}`} />
-            </Select>
+            <MaterialSelect
+              own
+              label={`第 ${i + 1} 个的集团物料`}
+              value={l.materialId}
+              items={groupMaterials}
+              onChange={(id) => set(i, { materialId: id || '' })}
+              placeholder="集团物料"
+              title="选集团物料"
+              testId={`gf-sku-material-${i}`}
+            />
             <Input placeholder="SKU 名称" value={l.name} onChange={(e) => set(i, { name: e.target.value })} />
             <Input placeholder="规格" value={l.spec} onChange={(e) => set(i, { spec: e.target.value })} />
             <Input placeholder="单位" value={l.unit} onChange={(e) => set(i, { unit: e.target.value })} />

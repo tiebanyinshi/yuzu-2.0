@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Minus, Plus, RotateCcw, Search, SendHorizontal } from 'lucide-react';
 import { requestUnitOf, runningLow, suggestedQtyMilli, type DeptRequestItem, type DeptRequestOptions } from '@shared/dept-request';
 import { shiftDate } from '@shared/labels';
+import { pinyinInitials } from '@shared/pinyin-initials';
 import { formatQty, parseQty } from '@shared/quantity';
 import type { PurchaseRequest } from '@shared/requests';
 import { api, errorMessage, UncertainError } from '../../lib/api';
@@ -21,6 +22,8 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, IconButton, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
 import { useInvalidateDeptItems } from '../dept-items/queries';
 import { ErpPage } from '../erp/ErpHome';
+import { CategoryCascader } from '../inventory/CategoryCascader';
+import { categoryTree, inCategory, type CategoryPick } from '../inventory/materialCategories';
 import { MinimumDialog } from './MinimumDialog';
 import { RouteNotice, useRoutePreview } from './RouteNotice';
 
@@ -98,6 +101,8 @@ function RequestForm({ o, first }: { o: DeptRequestOptions; first: number | null
   const used = useMemo(() => o.items.filter((i) => i.dailyMilli || i.onHandMilli > 0 || i.minimum), [o.items]);
   const [view, setView] = useState<View>(picked.size ? 'picked' : low.length ? 'low' : used.length ? 'used' : 'all');
   const [search, setSearch] = useState('');
+  const [cat, setCat] = useState<CategoryPick>('');
+  const tree = useMemo(() => categoryTree(o.items), [o.items]);
   const [purpose, setPurpose] = useState(o.defaults.purpose);
   const [needBy, setNeedBy] = useState(o.defaults.needByDays === null ? '' : shiftDate(session.calendarToday, o.defaults.needByDays));
   const [address, setAddress] = useState(o.defaults.deliveryAddress);
@@ -120,7 +125,10 @@ function RequestForm({ o, first }: { o: DeptRequestOptions; first: number | null
 
   const words = search.trim().toLowerCase();
   const source = words ? o.items : view === 'low' ? low : view === 'used' ? used : view === 'picked' ? o.items.filter((i) => picked.has(i.materialId)) : o.items;
-  const found = words ? source.filter((i) => [i.name, i.code, i.specification, i.category, ...i.formerCodes].some((t) => t.toLowerCase().includes(words))) : source;
+  const found = source.filter(
+    (i) =>
+      inCategory(i.category, cat) && (!words || [i.name, i.code, i.specification, i.category, ...i.formerCodes].some((t) => t.toLowerCase().includes(words)) || pinyinInitials(i.name).includes(words)),
+  );
 
   const lines = [...picked].flatMap(([materialId, v]) => {
     const i = byId.get(materialId);
@@ -202,15 +210,32 @@ function RequestForm({ o, first }: { o: DeptRequestOptions; first: number | null
             ))}
           </div>
         )}
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
-          <Input className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜名称或编码" aria-label="搜名称或编码" data-testid="dept-request-search" />
+        <div className="flex flex-wrap gap-2">
+          <div className="relative min-w-0 flex-1 basis-56">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
+            <Input className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜名称或编码" aria-label="搜名称或编码" data-testid="dept-request-search" />
+          </div>
+          {/* 按分类找的是全部东西，不只是快用完的、常用的 */}
+          <CategoryCascader
+            tree={tree}
+            total={o.items.length}
+            value={cat}
+            onChange={(c) => {
+              setCat(c);
+              setView('all');
+            }}
+            className="w-48 max-sm:w-full"
+            testId="dept-request-category"
+          />
         </div>
         {!words && (
           <Segmented
             ariaLabel="看哪些"
             value={view}
-            onChange={setView}
+            onChange={(v) => {
+              setView(v);
+              setCat('');
+            }}
             options={[
               { value: 'low', label: `快用完 ${low.length}` },
               { value: 'used', label: '常用' },
@@ -228,7 +253,7 @@ function RequestForm({ o, first }: { o: DeptRequestOptions; first: number | null
             ))}
           </ul>
         )}
-        {found.length > SHOW && <p className="text-[12.5px] text-ink-3">还有 {found.length - SHOW} 样没列出来，搜名称或编码找。</p>}
+        {found.length > SHOW && <p className="text-[12.5px] text-ink-3">还有 {found.length - SHOW} 样没列出来，搜名称或编码，或选个分类找。</p>}
         {/* 窄屏上表单在列表下面：贴底给一个直接过去的按钮 */}
         {picked.size > 0 && (
           <div className="sticky bottom-0 -mx-4 -mb-4 border-t border-line bg-card px-4 py-3 lg:hidden">

@@ -6,18 +6,19 @@ import { formatAmount, parseYuan } from '@shared/money';
 import { useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { Dialog, Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { ApprovalProgress, ApprovalResend, useApprovalGate } from '../approvals/ApprovalProgress';
 import type { ApprovalBrief } from '@shared/approvals';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Field, Notice, Select, InfoItem as Info } from '../../components/ui';
+import { Badge, Button, Field, Notice, InfoItem as Info } from '../../components/ui';
 import { SimRule } from '../inventory/parts';
 import { useInvSettings, useSuppliers } from '../inventory/queries';
 import { PayableStatusChip } from '../purchasing/parts';
 import { useInvalidateAll, usePayment } from '../purchasing/queries';
-import { DialogActions, RowOptions, codeAndName, MoneyField, TextField, CheckLine } from '../inventory/formParts';
+import { DialogActions, MoneyField, TextField, CheckLine } from '../inventory/formParts';
 import { useErpSubmit } from '../inventory/useErpSubmit';
 import { useDocAction } from '../approvals/docActions';
 import { SheetClose, waitingSheet, DocTimeline } from '../inventory/sheetParts';
@@ -391,10 +392,14 @@ export function OpeningDialog({ open, onClose, supplierId }: { open: boolean; on
           </Notice>
         )}
         <Field label="供应商" htmlFor="op-sup" className="sm:col-span-2">
-          <Select id="op-sup" value={form.supplierId} onChange={(e) => setForm({ ...form, supplierId: e.target.value })}>
-            <option value="">选择供应商</option>
-            <RowOptions rows={suppliers.data} text={codeAndName} />
-          </Select>
+          <SupplierSelect
+            id="op-sup"
+            value={form.supplierId}
+            items={suppliers.data}
+            onChange={(id) => setForm({ ...form, supplierId: String(id) })}
+            placeholder="选择供应商"
+            testId="opening-supplier"
+          />
         </Field>
         <MoneyField label="金额" id="op-amt" value={form.amount} onValue={(v) => setForm({ ...form, amount: v })} />
         <TextField label="截至日期" id="op-date" type="date" value={form.date} onValue={(v) => setForm({ ...form, date: v })} max={session.calendarToday} />

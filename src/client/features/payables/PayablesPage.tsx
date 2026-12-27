@@ -10,15 +10,15 @@ import { PageHeader } from '../../components/AppShell';
 import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
-import { Badge, Button, Input, Notice, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Input, Notice, Segmented, Skeleton } from '../../components/ui';
 import { useSuppliers } from '../inventory/queries';
 import { PayableStatusChip } from '../purchasing/parts';
 import { useOffsets, useOpenings, usePayablesOverview, usePayments, useRefunds, useStatement } from '../purchasing/queries';
 import { OpeningDialog, OpeningSheet, PaymentSheet } from './PayableSheets';
 import { CreditsSection, OffsetSheet, RefundSheet } from './SettlementSheets';
 import { ReconView } from './ReconView';
-import { RowOptions, codeAndName } from '../inventory/formParts';
 import { useUrlPatch } from '../inventory/listParts';
 
 type View = 'suppliers' | 'statement' | 'payments' | 'openings' | 'settlements' | 'recon';
@@ -254,10 +254,15 @@ function StatementView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Select fullWidth={false} value={supplierId ?? ''} onChange={(e) => onSupplier(Number(e.target.value) || null)} className="h-9 min-w-[200px] text-[13px]" aria-label="供应商">
-          <option value="">选择供应商</option>
-          <RowOptions rows={suppliers.data} text={codeAndName} />
-        </Select>
+        <SupplierSelect
+          label="供应商"
+          value={supplierId}
+          items={suppliers.data}
+          onChange={(id) => onSupplier(id || null)}
+          placeholder="选择供应商"
+          className="w-60 max-w-full"
+          testId="payables-supplier"
+        />
         <span className="flex items-center gap-1.5 text-[13px] text-ink-3">
           <Input
             fullWidth={false}

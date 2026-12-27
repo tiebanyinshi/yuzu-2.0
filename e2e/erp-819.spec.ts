@@ -11,6 +11,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { deputyApproveClaim, makeDeputy } from './deputy';
 import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
+import { pickNth } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 
@@ -123,7 +124,7 @@ test.describe('8.1.9 ERP 供应链', () => {
     await expect(page).toHaveURL(/\/inventory\/direct\/new/);
     await expect(page.getByRole('heading', { name: /库管入库/ })).toBeVisible();
     await expect(page.getByLabel('采购单')).toHaveCount(0);
-    await page.locator('#supplier').selectOption({ index: 1 });
+    await pickNth(page, 'receipt-supplier', 0);
     await page.getByLabel('添加物料').fill('抽纸');
     await page.keyboard.press('Enter');
     await page.keyboard.type('3');

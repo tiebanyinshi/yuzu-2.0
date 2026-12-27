@@ -13,6 +13,7 @@ import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { ImagePicker } from '../../components/Images';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Button, Card, Field, IconButton, Input, MoneyInput, Notice, Select, Skeleton } from '../../components/ui';
 import { useDeptMeta } from '../dept-stock/queries';
 import { useDeptSubmit } from '../dept-items/useDeptSubmit';
@@ -176,14 +177,16 @@ function Form({ kind, dept }: { kind: DeptInboundKind; dept: { id: number; name:
               </Field>
             )}
             <Field label="供应商" htmlFor="in-supplier">
-              <Select id="in-supplier" value={supplierId ?? ''} disabled={!!po} onChange={(e) => setSupplierId(Number(e.target.value) || null)} data-testid="inbound-supplier">
-                <option value="">选择供应商</option>
-                {meta.suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </Select>
+              <SupplierSelect
+                id="in-supplier"
+                value={supplierId}
+                items={meta.suppliers}
+                disabled={!!po}
+                onChange={(id) => setSupplierId(id || null)}
+                placeholder="选择供应商"
+                missingText={po?.supplier.name}
+                testId="inbound-supplier"
+              />
             </Field>
           </>
         )}

@@ -26,6 +26,7 @@ import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { cn, formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { Dialog, Sheet } from '../../components/Overlay';
 import { ReasonDialog } from '../../components/ReasonDialog';
@@ -36,7 +37,7 @@ import { ErpPage } from '../erp/ErpHome';
 import { search, useInputInvoice, useInvalidateInvoices, useInvoiceLedger, useInvoiceMeta } from './queries';
 import { InvoiceScanButton, kindFromHint, RecognitionCheck, useInvoiceRecognition } from './InvoiceScan';
 import { INVOICE_ENTRY_LABELS, totalFromExTax, type RecognizedInvoice } from '@shared/invoice-recognize';
-import { DialogActions, ValueOptions, RowOptions, TextField, CheckLine } from '../inventory/formParts';
+import { DialogActions, ValueOptions, TextField, CheckLine } from '../inventory/formParts';
 import { useErpSubmit } from '../inventory/useErpSubmit';
 import { waiting, useUrlPatch } from '../inventory/listParts';
 import { useRun } from '../inventory/useRun';
@@ -628,10 +629,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
         </Field>
         <TextField label={rec.label('发票号码', 'no')} id="inv-no" value={invoiceNo} onValue={setInvoiceNo} maxLength={40} className="h-10" data-testid="inv-no" />
         <Field label={rec.label('供应商', 'supplier')} htmlFor="inv-supplier" hint="不是档案里的供应商就填开票方">
-          <Select id="inv-supplier" value={supplierId ?? ''} onChange={(e) => setSupplierId(Number(e.target.value) || null)} data-testid="inv-supplier">
-            <option value="">不是档案里的供应商</option>
-            <RowOptions rows={meta.data?.suppliers} />
-          </Select>
+          <SupplierSelect id="inv-supplier" value={supplierId} items={meta.data?.suppliers} onChange={(id) => setSupplierId(id || null)} emptyText="不是档案里的供应商" testId="inv-supplier" />
         </Field>
         <Field label={rec.label('开票方', 'issuer')} htmlFor="inv-issuer">
           <Input

@@ -8,6 +8,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { Check, PackageSearch, Warehouse, X } from 'lucide-react';
+import { splitCategory } from '@shared/pick-groups';
 import { formatQty, parseQty } from '@shared/quantity';
 import { stockCheckSubmitLabel, stockIssueHint } from '@shared/stock-check';
 import type { PurchaseRequest, RequestLine, StockCheckLineInput, StockMaterialOption, SubstituteAnswerResult } from '@shared/requests';
@@ -15,10 +16,11 @@ import { errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
+import { MaterialSelect } from '../../components/ItemPicker';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Input, Notice, Segmented, Select } from '../../components/ui';
+import { Badge, Button, Input, Notice, Segmented } from '../../components/ui';
 import { useInvalidateRequests, useStockMaterials } from './queries';
 
 /** 需求行上的总仓结存与核库结果 */
@@ -381,24 +383,18 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
                     ) : materials.isError && !materials.data ? (
                       <LoadFailed title="总仓有货的物料没取回来" onRetry={() => void materials.refetch()} retrying={materials.isFetching} />
                     ) : (
-                      <Select aria-label={`第 ${l.lineNo} 行的替代品`} value={d.materialId} onChange={(e) => set(l.id, { materialId: e.target.value })} data-testid={`stock-sub-material-${l.lineNo}`}>
-                        <option value="">选替代的物料（总仓有货的）</option>
-                        {/* 平替推荐（ES38）：同类、有货的排前面单列一组，其余有货的在后面 */}
-                        {sameCat(l).length > 0 && (
-                          <optgroup label={`同类「${l.centralStock?.category}」· 推荐平替`}>
-                            {sameCat(l).map((m) => (
-                              <SubOption key={m.id} m={m} />
-                            ))}
-                          </optgroup>
-                        )}
-                        <optgroup label={sameCat(l).length > 0 ? '其他有货的' : '总仓有货的'}>
-                          {(materials.data ?? [])
-                            .filter((m) => m.id !== l.materialId && !sameCat(l).includes(m))
-                            .map((m) => (
-                              <SubOption key={m.id} m={m} />
-                            ))}
-                        </optgroup>
-                      </Select>
+                      <MaterialSelect
+                        label={`第 ${l.lineNo} 行的替代品`}
+                        value={d.materialId}
+                        items={(materials.data ?? []).filter((m) => m.id !== l.materialId)}
+                        onChange={(id) => set(l.id, { materialId: id ? String(id) : '' })}
+                        // 平替推荐（ES38）：打开时先停在同一个小类，那里就是能平替的
+                        start={sameCat(l).length > 0 ? splitCategory(l.centralStock!.category ?? '') : null}
+                        extraOf={(m) => `现有 ${formatQty(m.stockMilli)} ${m.inventoryUnit}`}
+                        placeholder="选替代的物料（总仓有货的）"
+                        title="选替代的物料"
+                        testId={`stock-sub-material-${l.lineNo}`}
+                      />
                     )}
                     <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
                       <Input
@@ -422,14 +418,5 @@ export function StockCheckDialog({ request, onClose }: { request: PurchaseReques
         {error && <Notice tone="error" title={error} data-testid="stock-check-error" />}
       </div>
     </Dialog>
-  );
-}
-
-function SubOption({ m }: { m: StockMaterialOption }) {
-  return (
-    <option value={m.id}>
-      {m.code} {m.name}
-      {m.specification ? ` · ${m.specification}` : ''}（现有 {formatQty(m.stockMilli)} {m.inventoryUnit}）
-    </option>
   );
 }

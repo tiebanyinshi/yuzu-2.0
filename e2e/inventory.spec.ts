@@ -8,6 +8,7 @@ import { passPortal } from './portal';
 import { addReceiptPhoto, receiptPhotoIds } from './receipt-photo';
 import { logoutByApi as logout } from './session';
 import { pickStaff } from './pick-staff';
+import { pickItem } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 
@@ -222,7 +223,7 @@ test.describe('库存与采购流程', () => {
     await login(page, 'zhouyi', '库存');
     await nav(page, '采购').click();
     await page.getByRole('link', { name: '新建采购单' }).click();
-    await page.selectOption('#po-sup', { label: 'S004 · 栖谷护理用品（模拟）' });
+    await pickItem(page, 'po-supplier', '栖谷护理用品（模拟）');
     await pickQuantity(page, '护理床单', 'M016', '采购数量', '2');
     await expect(page.getByText('= 1,000 张')).toBeVisible();
     await expect(page.getByText('持平')).toBeVisible();

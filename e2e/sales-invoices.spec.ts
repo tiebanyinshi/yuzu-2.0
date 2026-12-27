@@ -226,11 +226,17 @@ test('开票防错：充值申请后流水上写「开票申请中」，对账�
   test.skip(info.project.name !== '门店电脑', '两个宽度在这里各看一次');
   await page.setViewportSize({ width: 1280, height: 720 });
   await signIn(page);
-  // 演示库里找一笔今天还没开票的充值，申请开票
+  // 演示库里找一笔今天还没开票、也没退过储值的充值，申请开票（同一条通道里先跑的用例会退掉几笔的一部分，那几笔开不了全额）
   type Row = { rechargeId: number; docNo: string; paidAmount: number; invoice?: { state: string } | null };
   const rows = (await (await page.request.get('/api/ledger?type=recharge')).json()) as Row[];
-  const target = rows.find((r) => r.invoice?.state === 'none');
-  expect(target, '演示库今天要有一笔没开票的充值').toBeTruthy();
+  let target: Row | undefined;
+  for (const r of rows.filter((x) => x.invoice?.state === 'none')) {
+    const source = (await (await page.request.get(`/api/invoice-requests/source?type=recharge&id=${r.rechargeId}`)).json()) as { invoiceableCents: number };
+    if (source.invoiceableCents !== r.paidAmount) continue;
+    target = r;
+    break;
+  }
+  expect(target, '演示库今天要有一笔没开票、没退过的充值').toBeTruthy();
   const asked = await page.request.post('/api/invoice-requests', {
     data: { clientKey: crypto.randomUUID(), sourceType: 'recharge', sourceId: target!.rechargeId, amountCents: target!.paidAmount, titleType: 'personal', title: 'E2E 开票' },
   });

@@ -15,13 +15,14 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Button, Card, Field, Input, MoneyInput, Notice, Select, Skeleton, Textarea } from '../../components/ui';
 import { useErpAccess } from '../erp/access';
 import { ErpPage } from '../erp/ErpHome';
 import { useInvalidatePayments, usePaymentMeta, usePaymentPlan, usePaymentRequest, usePaymentRules, useRequestableItems } from './queries';
-import { ValueOptions, RowOptions, BackLink, MoneyField, TextField } from '../inventory/formParts';
+import { ValueOptions, BackLink, MoneyField, TextField } from '../inventory/formParts';
 import { waiting } from '../inventory/listParts';
 
 export function PaymentRequestFormPage() {
@@ -283,10 +284,15 @@ function Form({ existing }: { existing: PaymentRequestDetail | null }) {
       ) : (
         <Card className="space-y-3 p-5">
           <Field label="供应商" htmlFor="rq-supplier">
-            <Select id="rq-supplier" value={supplierId ?? ''} disabled={!!existing} onChange={(e) => (setSupplierId(Number(e.target.value) || null), setTargets({}))} data-testid="request-supplier">
-              <option value="">选择供应商</option>
-              <RowOptions rows={meta.data?.suppliers} />
-            </Select>
+            <SupplierSelect
+              id="rq-supplier"
+              value={supplierId}
+              items={meta.data?.suppliers}
+              disabled={!!existing}
+              onChange={(id) => (setSupplierId(id || null), setTargets({}))}
+              placeholder="选择供应商"
+              testId="request-supplier"
+            />
           </Field>
           {supplierId && items.isPending && <Skeleton className="h-24" />}
           {supplierId && items.data && (

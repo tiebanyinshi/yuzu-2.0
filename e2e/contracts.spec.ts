@@ -13,6 +13,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { DEFAULT_PAYMENT_TERMS } from '../src/shared/contracts';
 import { passPortal } from './portal';
 import { logoutByApi } from './session';
+import { pickItem } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 
@@ -73,7 +74,7 @@ test.describe('合同与法务审查（v0.7.31）', () => {
     await page.goto('/erp/contracts');
     await page.getByTestId('contract-new').click();
     await expect(page).toHaveURL(/\/erp\/contracts\/new$/);
-    await page.getByTestId('contract-supplier').selectOption(String(supplier.id));
+    await pickItem(page, 'contract-supplier', supplier.id);
     const title = `E2E 毛巾采购合同${tag}`;
     await page.getByTestId('contract-title').fill(title);
     await page.getByTestId('contract-start').fill(today);
@@ -81,7 +82,7 @@ test.describe('合同与法务审查（v0.7.31）', () => {
     await page.getByTestId('contract-total').fill('1000');
     await expect(page.getByTestId('contract-terms-sum')).toHaveText('合计 100%');
     await page.getByTestId('contract-line-add').click();
-    await page.getByTestId('contract-line-material-0').selectOption(String(material.id));
+    await pickItem(page, 'contract-line-material-0', material.id);
     await page.getByTestId('contract-line-price-0').fill('50');
     await page.getByTestId('contract-line-qty-0').fill('20');
     // 付款节点加起来不是 100% 时只能存草稿
@@ -241,11 +242,11 @@ test.describe('合同与法务审查（v0.7.31）', () => {
     await expect(page).toHaveURL(new RegExp(`/erp/contracts/new\\?renew=${contractId}$`));
     await expect(page.getByTestId('contract-title')).toHaveValue(title);
     await expect(page.getByTestId('contract-start')).toHaveValue(addDays(today, 31));
-    await expect(page.getByTestId('contract-supplier')).toHaveValue(String(supplier.id));
+    await expect(page.getByTestId('contract-supplier')).toHaveAttribute('data-value', String(supplier.id));
 
     // ⑤ 采购单挂合同：超价、超量标出来，要写原因
     await page.goto('/purchasing/new');
-    await page.locator('#po-sup').selectOption(String(supplier.id));
+    await pickItem(page, 'po-supplier', supplier.id);
     await page.getByTestId('po-contract').selectOption(String(contractId));
     await page.getByPlaceholder('搜索物料：编码 / 名称 / 规格，回车加入').fill(material.code);
     await page.getByPlaceholder('搜索物料：编码 / 名称 / 规格，回车加入').press('Enter');

@@ -21,6 +21,7 @@ export { registerDeptAssetRoutes, actOnAssetScrap } from './dept-assets';
 export { registerDeptPlaceRoutes } from './places';
 export { registerRequestStopRoutes } from './request-stops';
 export { registerMaterialCategoryRoutes } from './category-admin';
+export { registerPickGroupRoutes } from './pick-groups';
 export { mergedMaterial } from './master';
 export { registerDepartmentRoutes } from './departments';
 export { registerMaterialSaveRoutes } from './material-save';

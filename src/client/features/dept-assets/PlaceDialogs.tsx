@@ -5,11 +5,14 @@ import type { WarehouseStockRow } from '@shared/inventory';
 import type { DeptPlaces } from '@shared/dept-places';
 import { formatQty, parseQty } from '@shared/quantity';
 import { useErpPending } from '../../lib/erpPending';
+import { useImeSearch } from '../../lib/imeSearch';
 import { cn } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { Button, Input, Notice, Segmented } from '../../components/ui';
 import { useDeptSubmit } from '../dept-items/useDeptSubmit';
-import { matchesMaterial, useImeSearch } from '../inventory/inputs';
+import { CategoryCascader } from '../inventory/CategoryCascader';
+import { matchesMaterial } from '../inventory/inputs';
+import { categoryTree, inCategory, type CategoryPick } from '../inventory/materialCategories';
 import { placesUrl } from './PlacesSheet';
 
 const WAIT = '上一次的结果待确认，请先在页面上方处理';
@@ -161,6 +164,7 @@ export function AddHereDialog({ placeId, stock, data, onClose }: { placeId: numb
   const { submit, busy, error } = useDeptSubmit('dept_place');
   const waiting = useErpPending(['dept_place']).length > 0;
   const search = useImeSearch();
+  const [cat, setCat] = useState<CategoryPick>('');
   const [picked, setPicked] = useState<Set<number>>(() => new Set());
   const rest = useMemo(() => {
     const placed = new Map<number, number[]>();
@@ -171,7 +175,8 @@ export function AddHereDialog({ placeId, stock, data, onClose }: { placeId: numb
       .map((r) => ({ r, at: (placed.get(r.materialId) ?? []).map((p) => placeName(data, p)) }))
       .sort((a, b) => a.at.length - b.at.length || a.r.code.localeCompare(b.r.code));
   }, [stock, data, placeId]);
-  const rows = rest.filter(({ r }) => picked.has(r.materialId) || matchesMaterial(r, search.query)).slice(0, 200);
+  const tree = useMemo(() => categoryTree(rest.map((x) => x.r)), [rest]);
+  const rows = rest.filter(({ r }) => picked.has(r.materialId) || (inCategory(r.category, cat) && matchesMaterial(r, search.query))).slice(0, 200);
   const save = async () => {
     const ok = await submit({
       url: placesUrl(data.departmentId),
@@ -201,7 +206,10 @@ export function AddHereDialog({ placeId, stock, data, onClose }: { placeId: numb
       }
     >
       <div className="space-y-3">
-        <Input {...search.bind} placeholder="搜名称、编码、拼音首字母" aria-label="搜东西" />
+        <div className="flex flex-wrap gap-2">
+          <Input {...search.bind} placeholder="搜名称、编码、拼音首字母" aria-label="搜东西" fullWidth={false} className="min-w-0 flex-1 basis-56" />
+          <CategoryCascader tree={tree} total={rest.length} value={cat} onChange={setCat} className="w-48 max-sm:w-full" testId="here-category" />
+        </div>
         {rows.length === 0 ? (
           <p className="py-6 text-center text-[13px] text-ink-3">{rest.length === 0 ? '本部门的东西都标在这里了' : '没有找到，换个词试试'}</p>
         ) : (

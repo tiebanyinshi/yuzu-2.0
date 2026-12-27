@@ -13,12 +13,12 @@ import { SUPPLIER_LINK_LABELS, type DeliveryNotice, type PoSupplierPortal, type 
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { formatDateTime } from '../../lib/utils';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, Notice, Select } from '../../components/ui';
+import { Badge, Button, Card, Notice } from '../../components/ui';
 import { useSuppliers } from '../inventory/queries';
 import { pk } from './queries';
-import { RowOptions } from '../inventory/formParts';
 import { useRun } from '../inventory/useRun';
 
 const linksKey = (what: 'event' | 'po', id: number) => [...pk.all, 'supplier-links', what, id] as const;
@@ -125,17 +125,15 @@ export function SourcingSupplierLinks({ eventId, open }: { eventId: number; open
       )}
       {open && can('purchase.manage') && !(suppliers.isError && !suppliers.data) && (
         <div className="flex flex-wrap items-center gap-2">
-          <Select
-            value={supplierId ?? ''}
-            fullWidth={false}
-            className="h-9 w-56"
-            onChange={(e) => setSupplierId(Number(e.target.value) || null)}
-            aria-label="发给哪家供应商"
-            data-testid="supplier-link-supplier"
-          >
-            <option value="">选供应商</option>
-            <RowOptions rows={suppliers.data} />
-          </Select>
+          <SupplierSelect
+            label="发给哪家供应商"
+            value={supplierId}
+            items={suppliers.data}
+            onChange={(id) => setSupplierId(id || null)}
+            placeholder="选供应商"
+            className="w-56"
+            testId="supplier-link-supplier"
+          />
           <Button
             size="sm"
             variant="secondary"

@@ -9,7 +9,7 @@ import { EmptyState } from '../../../components/EmptyState';
 import { Dialog } from '../../../components/Overlay';
 import { useToast } from '../../../components/Toast';
 import { Button, Notice, Skeleton } from '../../../components/ui';
-import { useImeSearch } from '../inputs';
+import { useImeSearch } from '../../../lib/imeSearch';
 import { CategoryPicker } from './CategoryPicker';
 import { CATEGORY_API, useCategoryWrite, useUnclassified } from './useCategories';
 

@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { pickItem } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 
@@ -91,7 +92,7 @@ test.describe('8.1.13 ERP 采购', () => {
     await expect(dialog.getByTestId('stock-qty-1')).toHaveValue('3');
     await dialog.getByTestId('stock-qty-1').fill('2');
     await dialog.getByTestId('stock-line-2').getByRole('radio', { name: '替代' }).click();
-    await dialog.getByTestId('stock-sub-material-2').selectOption(String(spare));
+    await pickItem(dialog, 'stock-sub-material-2', spare);
     await dialog.getByTestId('stock-sub-qty-2').fill('5');
     await page.getByTestId('stock-check-submit').click();
     await expect(dialog).toHaveCount(0);

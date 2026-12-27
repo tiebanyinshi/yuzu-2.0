@@ -17,6 +17,7 @@ import { useCan } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
 import { DishManageLink } from '../../components/DishManageLink';
 import { EmptyState } from '../../components/EmptyState';
+import { MaterialSelect } from '../../components/ItemPicker';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../../components/ui';
@@ -324,19 +325,16 @@ function RecipeDialog({ recipe, onClose, onDone }: { recipe: ItemRecipe; onClose
             return (
               <li key={l.key} className="grid grid-cols-[minmax(0,1fr)_110px_90px_auto] items-end gap-2">
                 <Field label={index === 0 ? '物料' : ''} htmlFor={`recipe-m-${l.key}`}>
-                  <Select
+                  <MaterialSelect
                     id={`recipe-m-${l.key}`}
+                    label={`第 ${index + 1} 样物料`}
                     value={l.materialId}
-                    onChange={(e) => set(l.key, { materialId: e.target.value === '' ? '' : Number(e.target.value) })}
-                    data-testid={`recipe-material-${index}`}
-                  >
-                    <option value="">请选择</option>
-                    {usable.map((x) => (
-                      <option key={x.id} value={x.id}>
-                        {x.name}（{x.code} · {x.inventoryUnit}）
-                      </option>
-                    ))}
-                  </Select>
+                    items={usable}
+                    onChange={(id) => set(l.key, { materialId: id || '' })}
+                    extraOf={(x) => x.inventoryUnit}
+                    placeholder="请选择"
+                    testId={`recipe-material-${index}`}
+                  />
                 </Field>
                 <Field label={index === 0 ? `一份用量${m ? `（${m.inventoryUnit}）` : ''}` : ''} htmlFor={`recipe-q-${l.key}`}>
                   <Input id={`recipe-q-${l.key}`} inputMode="decimal" value={l.qty} onChange={(e) => set(l.key, { qty: e.target.value })} data-testid={`recipe-qty-${index}`} />

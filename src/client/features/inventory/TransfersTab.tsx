@@ -16,6 +16,7 @@ import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { MaterialSelect } from '../../components/ItemPicker';
 import { Badge, Button, Card, Field, Input, Segmented, Select, Skeleton } from '../../components/ui';
 import { useMaterials, useWarehouses } from './queries';
 import { DialogActions } from './formParts';
@@ -211,18 +212,15 @@ function CreateDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
             return (
               <div key={i} className="grid grid-cols-[minmax(0,1fr)_140px_36px] items-end gap-2">
                 <Field label={i === 0 ? '物料' : undefined}>
-                  <Select
-                    value={l.materialId ?? ''}
-                    onChange={(e) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, materialId: Number(e.target.value) || null } : x)))}
-                    data-testid={`transfer-material-${i}`}
-                  >
-                    <option value="">请选择</option>
-                    {mats.map((x) => (
-                      <option key={x.id} value={x.id} disabled={lines.some((o, j) => j !== i && o.materialId === x.id)}>
-                        {x.code} {x.name}
-                      </option>
-                    ))}
-                  </Select>
+                  <MaterialSelect
+                    label={`第 ${i + 1} 样物料`}
+                    value={l.materialId}
+                    items={mats}
+                    onChange={(id) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, materialId: id || null } : x)))}
+                    reasonOf={(x) => (lines.some((o, j) => j !== i && o.materialId === x.id) ? '已在这张单里' : null)}
+                    placeholder="请选择"
+                    testId={`transfer-material-${i}`}
+                  />
                 </Field>
                 <Field label={i === 0 ? '数量' : undefined}>
                   <Input

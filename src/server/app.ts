@@ -58,6 +58,7 @@ import {
   registerOldStockRoutes,
   registerOldStockOutRoutes,
   registerMaterialSaveRoutes,
+  registerPickGroupRoutes,
   registerReceiptPriceRoutes,
   registerRequestStopRoutes,
 } from './modules/inventory';
@@ -627,6 +628,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerMasterRoutes(app, deps);
   registerDepartmentRoutes(app, deps);
   registerMaterialSaveRoutes(app, deps);
+  registerPickGroupRoutes(app, deps);
   registerMaterialCategoryRoutes(app, deps);
   registerOldStockRoutes(app, deps);
   registerOldStockOutRoutes(app, deps);

@@ -39,6 +39,7 @@ import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
+import { MaterialSelect, SupplierSelect } from '../../components/ItemPicker';
 import { StaffPicker } from '../../components/StaffPicker';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, MoneyInput, Notice, Select, Skeleton, Textarea } from '../../components/ui';
@@ -520,16 +521,16 @@ function ContractForm({ mode, meta, contract, change, renew }: { mode: ContractF
               </Select>
             </Field>
             <Field label="供应商" htmlFor="ct-supplier" hint={header.category === 'purchase' ? '采购合同从供应商档案里选' : '不是供应商的写在「相对方」'}>
-              <Select
+              <SupplierSelect
                 id="ct-supplier"
-                value={header.supplierId ?? ''}
+                value={header.supplierId}
+                items={meta.suppliers}
                 disabled={fieldsDisabled}
-                onChange={(e) => setHeader((h) => ({ ...h, supplierId: Number(e.target.value) || null }))}
-                data-testid="contract-supplier"
-              >
-                <option value="">{header.category === 'purchase' ? '选择供应商' : '不是供应商'}</option>
-                <RowOptions rows={meta.suppliers} />
-              </Select>
+                onChange={(id) => setHeader((h) => ({ ...h, supplierId: id || null }))}
+                placeholder={header.category === 'purchase' ? '选择供应商' : undefined}
+                emptyText={header.category === 'purchase' ? '先不选' : '不是供应商'}
+                testId="contract-supplier"
+              />
             </Field>
             <Field label="相对方" htmlFor="ct-party" hint={header.supplierId ? `空着就用「${supplierName(header.supplierId)}」` : '合同另一方的全称'}>
               <Input
@@ -778,28 +779,21 @@ function ContractForm({ mode, meta, contract, change, renew }: { mode: ContractF
                 <li key={l.key} className="rounded-lg border border-line p-3" data-testid={`contract-line-${i}`}>
                   <div className="grid gap-2 sm:grid-cols-6 lg:grid-cols-12">
                     <Field label={`第 ${i + 1} 行 · 物料`} className="sm:col-span-3 lg:col-span-4">
-                      <Select
-                        aria-label={`第 ${i + 1} 行物料`}
-                        value={l.materialId ?? ''}
+                      <MaterialSelect
+                        label={`第 ${i + 1} 行物料`}
+                        value={l.materialId}
+                        items={meta.materials}
                         disabled={fieldsDisabled}
-                        onChange={(e) => {
-                          const next = materials.get(Number(e.target.value));
+                        onChange={(_, next) =>
                           setLine(l.key, {
                             materialId: next?.id ?? null,
                             unit: next && !l.unit.trim() ? next.purchaseUnit.slice(0, 8) : l.unit,
                             spec: next && !l.spec.trim() ? next.specification.slice(0, 80) : l.spec,
-                          });
-                        }}
-                        data-testid={`contract-line-material-${i}`}
-                      >
-                        <option value="">不选物料（写品名）</option>
-                        {meta.materials.map((x) => (
-                          <option key={x.id} value={x.id}>
-                            {x.code} · {x.name}
-                            {x.specification ? ` · ${x.specification}` : ''}
-                          </option>
-                        ))}
-                      </Select>
+                          })
+                        }
+                        emptyText="不选物料（写品名）"
+                        testId={`contract-line-material-${i}`}
+                      />
                     </Field>
                     <Field label="品名" className="sm:col-span-3 lg:col-span-3">
                       <Input

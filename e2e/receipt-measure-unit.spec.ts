@@ -10,6 +10,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
+import { pickNth } from './pick-item';
 
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
 
@@ -33,7 +34,7 @@ test.describe('收货怎么点数（2026-12-13）', () => {
 
     await page.goto('/inventory/direct/new');
     await expect(page.getByRole('heading', { name: /库管入库/ })).toBeVisible();
-    await page.locator('#supplier').selectOption({ index: 1 });
+    await pickNth(page, 'receipt-supplier', 0);
     await page.getByLabel('添加物料').fill('一次性内裤');
     await expect(page.getByTestId('inbound-option').first()).toContainText('M007');
     await page.keyboard.press('Enter');

@@ -10,6 +10,7 @@ import { useErpPending } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { DataTable } from '../../components/DataTable';
+import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -19,7 +20,7 @@ import { InvoiceScanButton, kindFromHint, RecognitionCheck, useInvoiceRecognitio
 import { totalFromExTax, type RecognizedInvoice } from '@shared/invoice-recognize';
 import { centsToInput } from '@shared/money';
 import { usePaymentMeta, usePaymentRules, useSupplierPos } from './queries';
-import { DialogActions, RowOptions, TextField, MoneyField } from '../inventory/formParts';
+import { DialogActions, TextField, MoneyField } from '../inventory/formParts';
 import { useErpSubmit } from '../inventory/useErpSubmit';
 
 export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplier }: { open: boolean; onClose: () => void; onDone: () => unknown; supplierId?: number | null }) {
@@ -179,10 +180,14 @@ export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplie
           <InvoiceScanButton onResult={applyScan} disabled={busy} />
         </div>
         <Field label={rec.label('供应商', 'supplier')} htmlFor="iv-supplier" className="sm:col-span-3">
-          <Select id="iv-supplier" value={supplierId ?? ''} onChange={(e) => (setSupplierId(Number(e.target.value) || null), setSplit({}))} data-testid="invoice-supplier">
-            <option value="">选择供应商</option>
-            <RowOptions rows={meta.data?.suppliers} />
-          </Select>
+          <SupplierSelect
+            id="iv-supplier"
+            value={supplierId}
+            items={meta.data?.suppliers}
+            onChange={(id) => (setSupplierId(id || null), setSplit({}))}
+            placeholder="选择供应商"
+            testId="invoice-supplier"
+          />
         </Field>
         <Field label={rec.label('发票类型', 'kind')} htmlFor="iv-kind">
           <Select id="iv-kind" value={kinds.length === 0 || kindDef ? kind : ''} onChange={(e) => setKind(e.target.value)} data-testid="invoice-kind">

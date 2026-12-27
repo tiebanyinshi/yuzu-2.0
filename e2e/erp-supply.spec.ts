@@ -10,6 +10,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
+import { pickItem, pickNth } from './pick-item';
 
 async function login(page: Page) {
   await page.goto('/login');
@@ -39,7 +40,7 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     const shelf = `P03${tag} 吧台下柜`;
     await login(page);
     await page.goto('/inventory/new/receipt');
-    await page.locator('#supplier').selectOption({ index: 2 });
+    await pickNth(page, 'receipt-supplier', 1);
     const wh = page.getByTestId('receipt-doc-warehouse');
     await expect(wh).toHaveValue('1');
     await expect(wh.locator('option').first()).toHaveText('总仓');
@@ -89,10 +90,10 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     await expect(page.getByTestId('request-form')).toBeVisible();
     await page.getByTestId('rq-dept').selectOption(String(dept.id));
     await page.getByTestId('rq-line-0').getByRole('radio', { name: '已有物料' }).click();
-    await page.getByTestId('rq-material-0').selectOption(String(mat.id));
+    await pickItem(page, 'rq-material-0', mat.id);
     await page.getByTestId('rq-purpose-0').selectOption('客用消耗');
     await page.getByTestId('rq-qty-0').fill('2');
-    await page.getByTestId('rq-supplier-0').selectOption(String(supplier.id));
+    await pickItem(page, 'rq-supplier-0', supplier.id);
     await page.getByTestId('rq-supplier-info-0').fill(`  ${supplierInfo}  `);
     await page.getByTestId('rq-submit').click();
 
@@ -115,7 +116,7 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     const lineId = created.lines[0]!.id;
     await page.goto(`/purchasing/new?requestLines=${lineId}`);
     await expect(page.getByTestId('po-applicant-suppliers')).toContainText(supplierInfo);
-    await expect(page.locator('#po-sup')).toHaveValue(String(supplier.id));
+    await expect(page.getByTestId('po-supplier')).toHaveAttribute('data-value', String(supplier.id));
 
     // 下单（接口下，预计到货是今天起第 3 天），不收货：留在在途里
     const res = await page.request.post('/api/purchase-orders', {

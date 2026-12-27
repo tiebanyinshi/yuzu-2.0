@@ -8,7 +8,7 @@ import { useDropPlacement } from '../../../lib/dropPlacement';
 import { autoFocusOn } from '../../../lib/keysMode';
 import { cn } from '../../../lib/utils';
 import { useDismissable } from '../../../components/UserMenu';
-import { useImeSearch } from '../inputs';
+import { useImeSearch } from '../../../lib/imeSearch';
 
 export function CategoryPicker({
   categories,
