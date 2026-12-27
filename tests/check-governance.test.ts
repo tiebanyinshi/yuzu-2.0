@@ -205,6 +205,15 @@ describe('约定检查（docs/CONVENTIONS.md 里能查的几条）', () => {
 });
 
 describe('打包体积', () => {
+  it('主进程不再带同步读写表格的实现，表格进程要能读新旧表和生成工作簿', () => {
+    const { spreadsheetBundleProblem } = bundle as { spreadsheetBundleProblem: (server: string, worker: string) => string | null };
+    const worker = ['readXlsx', 'readXls', 'buildXlsx', 'buildWorkbook'].map((name) => 'function ' + name + '() {}').join('\n');
+    expect(spreadsheetBundleProblem('function colName() {}\nfunction serialToDate() {}', worker)).toBeNull();
+    expect(spreadsheetBundleProblem('function readXlsx2() {}', worker)).toContain('readXlsx');
+    expect(spreadsheetBundleProblem('function buildWorkbook() {}', worker)).toContain('buildWorkbook');
+    expect(spreadsheetBundleProblem('', worker.replace('readXls()', 'wrong()'))).toContain('readXls');
+  });
+
   const { bundleProblem, entryScripts } = bundle as { bundleProblem: (entryKb: number, maxKb: number) => string | null; entryScripts: (html: string) => string[] };
 
   test('快捷时间和手填时刻按门店日期计算', async ({ step }) => {
