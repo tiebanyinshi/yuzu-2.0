@@ -22,7 +22,7 @@ import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
-import { queueClothesSync } from '../locker-sync';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { idParam, parse } from '../../lib/validate';
 import { assertOpen, businessDate, hashRequest, lockGroups, lockVisits, runIdempotent, saveKey } from './common';
 import { prepayQuote } from './prepay';
@@ -170,14 +170,16 @@ export async function payByLeave(deps: Deps, visitId: number, raw: unknown, ctx:
       });
     }
     await saveKey(tx, input.clientKey, 'visit_pay_by_leave', requestHash, visitId, ctx.actor.id);
+    if (releasedTagIds.length) {
+      releasedTagIds = await stageClothesSyncTx(
+        tx,
+        deps,
+        releasedTagIds.map((tagId) => ({ tagId, mode: 'free' as const, source: 'pay_by_leave' as const, reason: '代付离场收牌关锁' })),
+      );
+    }
     return visitId;
   });
-  if (!leaveRun.replayed && releasedTagIds.length) {
-    await queueClothesSync(
-      deps,
-      releasedTagIds.map((tagId) => ({ tagId, mode: 'free', source: 'pay_by_leave', reason: '代付离场收牌关锁' })),
-    );
-  }
+  if (!leaveRun.replayed && releasedTagIds.length) dispatchClothesSync(deps, releasedTagIds);
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 

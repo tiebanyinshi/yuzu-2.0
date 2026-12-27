@@ -28,7 +28,7 @@ import {
   type LockerSyncSummary,
 } from '@shared/lockers';
 import type { AppConfig } from '../config';
-import type { Sql } from '../db';
+import type { Sql, Tx } from '../db';
 import { lockerControllerFor, type LockerController } from '../devices/locker-controller';
 import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
@@ -57,6 +57,8 @@ const autoReconcileGate = new WeakMap<AppConfig, (now?: number) => boolean>();
 const RETRY_BASE_SECONDS = 15;
 const RETRY_MAX_SECONDS = 300;
 const AUTO_RECONCILE_INTERVAL_MS = 5 * 60_000;
+const SWEEP_RETRY_LIMIT = 10;
+const SWEEP_BUDGET_MS = 5_000;
 
 function backoffSeconds(retryCount: number): number {
   return Math.min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * 2 ** Math.min(Math.max(0, retryCount - 1), 5));
@@ -92,33 +94,36 @@ function canSyncForStore(config: AppConfig, storeId: number, controller: LockerC
   return storeId === config.lockers.storeId && controller.info.canSync;
 }
 
-/** 在短事务内原子推进目标状态与版本号（只锁 locker_sync_states 单行，不触碰业务表） */
-async function upsertDesiredMode(sql: Sql, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
-  const [row] = await withTx(sql, async (tx) => {
-    return tx<{ desiredSeq: string }[]>`
-      INSERT INTO locker_sync_states (
-        tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_reason, desired_at,
-        sync_status, retry_count, next_retry_at, last_error, updated_at
-      ) VALUES (
-        ${tagId}, ${storeId}, ${tagCode}, ${mode}, 1, ${source}, ${reason}, now(),
-        'pending', 0, now(), NULL, now()
-      )
-      ON CONFLICT (tag_id) DO UPDATE SET
-        store_id = EXCLUDED.store_id,
-        tag_code = EXCLUDED.tag_code,
-        desired_mode = EXCLUDED.desired_mode,
-        desired_seq = locker_sync_states.desired_seq + 1,
-        desired_source = EXCLUDED.desired_source,
-        desired_reason = EXCLUDED.desired_reason,
-        desired_at = now(),
-        sync_status = 'pending',
-        retry_count = 0,
-        next_retry_at = now(),
-        last_error = NULL,
-        updated_at = now()
-      RETURNING desired_seq`;
-  });
+/** 在给定事务内原子推进单柜目标状态与版本号（按调用方事务提交先后严格定序，防并发换客乱序） */
+async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
+  const [row] = await tx<{ desiredSeq: string }[]>`
+    INSERT INTO locker_sync_states (
+      tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_reason, desired_at,
+      sync_status, retry_count, next_retry_at, last_error, updated_at
+    ) VALUES (
+      ${tagId}, ${storeId}, ${tagCode}, ${mode}, 1, ${source}, ${reason}, now(),
+      'pending', 0, now(), NULL, now()
+    )
+    ON CONFLICT (tag_id) DO UPDATE SET
+      store_id = EXCLUDED.store_id,
+      tag_code = EXCLUDED.tag_code,
+      desired_mode = EXCLUDED.desired_mode,
+      desired_seq = locker_sync_states.desired_seq + 1,
+      desired_source = EXCLUDED.desired_source,
+      desired_reason = EXCLUDED.desired_reason,
+      desired_at = now(),
+      sync_status = 'pending',
+      retry_count = 0,
+      next_retry_at = now(),
+      last_error = NULL,
+      updated_at = now()
+    RETURNING desired_seq`;
   return Number(row!.desiredSeq);
+}
+
+/** 在短事务内原子推进目标状态与版本号（仅用于柜况页手动同步） */
+async function upsertDesiredMode(sql: Sql, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
+  return withTx(sql, (tx) => upsertDesiredModeTx(tx, storeId, tagId, tagCode, mode, source, reason));
 }
 
 interface SyncRow {
@@ -226,48 +231,51 @@ async function drainTagSync(deps: SyncDeps, tagId: number, controller: LockerCon
 }
 
 /**
- * 前台业务事务提交后触发衣柜模式异步同步（开牌/换牌/结账/离场/撤销）：
- *   · 先落库目标状态与版本号，再非阻塞单柜串行下发；
- *   · 任何硬件或网络异常绝不向上抛出，绝不影响前台营业。
+ * 在前台业务事务内原子落盘目标衣柜模式与 desired_seq（与发牌/换牌/结账/离场/撤销同事务提交，严格按业务提交顺序定序）：
+ *   · 按 tag_id 升序写入，始终排在所有业务表锁之后，绝不死锁；
+ *   · 事务回滚时一并回滚；事务提交后再调用 dispatchClothesSync 在事务外异步下发硬件。
  */
-export async function queueClothesSync(deps: SyncDeps, tasks: readonly ClothesSyncTask[], controller: LockerController = lockerControllerFor(deps.config.lockers)): Promise<void> {
-  if (!tasks.length) return;
+export async function stageClothesSyncTx(tx: Tx, deps: SyncDeps, tasks: readonly ClothesSyncTask[], controller: LockerController = lockerControllerFor(deps.config.lockers)): Promise<number[]> {
+  if (!tasks.length) return [];
   const fallbackStore = currentStoreId();
-  // 同一次调用里同一张柜号按最后一条目标为准（避免无效重复写）
   const dedup = new Map<number, ClothesSyncTask & { storeId: number }>();
   for (const t of tasks) {
     const storeId = t.storeId ?? fallbackStore;
     if (!canSyncForStore(deps.config, storeId, controller)) continue;
     dedup.set(t.tagId, { ...t, storeId });
   }
-  if (!dedup.size) return;
+  if (!dedup.size) return [];
 
-  const ids = [...dedup.keys()];
-  let rows: { id: string; storeId: string; code: string }[];
-  try {
-    rows = await deps.sql<{ id: string; storeId: string; code: string }[]>`
-      SELECT id, store_id, code FROM hand_tags WHERE id IN ${deps.sql(ids)} AND deleted_at IS NULL`;
-  } catch {
-    return;
-  }
+  const ids = [...dedup.keys()].sort((a, b) => a - b);
+  const rows = await tx<{ id: string; storeId: string; code: string }[]>`
+    SELECT id, store_id, code FROM hand_tags WHERE id IN ${tx(ids)} AND deleted_at IS NULL ORDER BY id`;
 
+  const staged: number[] = [];
   for (const r of rows) {
     if (isPlaceholderTag(r.code)) continue;
     const tagId = Number(r.id);
     const task = dedup.get(tagId);
     if (!task || Number(r.storeId) !== task.storeId) continue;
-    try {
-      await upsertDesiredMode(deps.sql, task.storeId, tagId, r.code, task.mode, task.source, task.reason);
-      void enqueueSerial(tagId, async () => {
-        try {
-          await drainTagSync(deps, tagId, controller, null);
-        } catch {
-          // 后台异步补偿会在下一分钟自动重试，不让未捕获异常退出进程
-        }
-      });
-    } catch {
-      // 写同步状态失败不阻断已提交的前台开牌/结账
-    }
+    await upsertDesiredModeTx(tx, task.storeId, tagId, r.code, task.mode, task.source, task.reason);
+    staged.push(tagId);
+  }
+  return staged;
+}
+
+/**
+ * 业务事务提交后非阻塞触发单柜串行下发（硬件调用完全在数据库事务之外，任何异常绝不向上抛出）。
+ * 若此时进程重启或网络抖动，locker_sync_states 已持久记为 pending，后台每分钟任务会自动补发。
+ */
+export function dispatchClothesSync(deps: SyncDeps, tagIds: readonly number[], controller: LockerController = lockerControllerFor(deps.config.lockers)): void {
+  if (!tagIds.length || !controller.info.canSync) return;
+  for (const tagId of new Set(tagIds)) {
+    void enqueueSerial(tagId, async () => {
+      try {
+        await drainTagSync(deps, tagId, controller, null);
+      } catch {
+        // 后台异步补偿会在下一分钟自动重试，不让未捕获异常退出进程
+      }
+    });
   }
 }
 
@@ -405,8 +413,9 @@ async function saveRemoteSnapshots(
   }[],
 ): Promise<number> {
   if (!updates.length) return 0;
+  const ordered = [...updates].sort((a, b) => a.tagId - b.tagId);
   await withTx(sql, async (tx) => {
-    for (const u of updates) {
+    for (const u of ordered) {
       await tx`
         INSERT INTO locker_sync_states (
           tag_id, store_id, tag_code, sync_status,
@@ -497,17 +506,19 @@ export async function reconcileClothesLockers(
   return overview;
 }
 
-/** 立刻重试本店所有待同步 / 失败 / 待确认的衣柜 */
+/** 立刻重试本店待同步 / 失败 / 待确认的衣柜（定时任务带时间预算与桥不可达熔断，防拖住共享每分钟任务调度器） */
 export async function retryFailedClothesSync(
   deps: SyncDeps,
   ctx?: OpContext,
   controller: LockerController = lockerControllerFor(deps.config.lockers),
-): Promise<{ attempted: number; succeeded: number; failed: number }> {
+  opts: { limit?: number; maxDurationMs?: number; stopOnUncertain?: boolean } = {},
+): Promise<{ attempted: number; succeeded: number; failed: number; bridgeUnavailable: boolean }> {
   const storeId = currentStoreId();
   if (!canSyncForStore(deps.config, storeId, controller)) {
     if (ctx) throw new AppError(503, 'LOCKER_SYNC_NOT_CONFIGURED', '还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
-    return { attempted: 0, succeeded: 0, failed: 0 };
+    return { attempted: 0, succeeded: 0, failed: 0, bridgeUnavailable: false };
   }
+  const limit = opts.limit ?? 50;
   const rows = await deps.sql<{ tagId: string; code: string }[]>`
     SELECT s.tag_id, t.code
     FROM locker_sync_states s
@@ -518,23 +529,34 @@ export async function retryFailedClothesSync(
       AND s.sync_status IN ('pending', 'failed', 'uncertain')
       AND (${Boolean(ctx)} OR s.next_retry_at IS NULL OR s.next_retry_at <= now())
     ORDER BY s.updated_at ASC
-    LIMIT 50`;
+    LIMIT ${limit}`;
+  const startedAt = Date.now();
+  let attempted = 0;
   let succeeded = 0;
   let failed = 0;
+  let bridgeUnavailable = false;
   await eachIsolated(
     rows,
     async (r) => {
+      if (opts.stopOnUncertain && bridgeUnavailable) return;
+      if (opts.maxDurationMs !== undefined && attempted > 0 && Date.now() - startedAt >= opts.maxDurationMs) return;
+      attempted += 1;
       const tagId = Number(r.tagId);
       let res: LockerModeResult | null = null;
       await enqueueSerial(tagId, async () => {
         res = await drainTagSync(deps, tagId, controller, ctx ?? null);
       });
-      if (res && (res as LockerModeResult).ok) succeeded += 1;
-      else failed += 1;
+      const out = res as LockerModeResult | null;
+      if (out?.ok) {
+        succeeded += 1;
+      } else {
+        failed += 1;
+        if (out?.uncertain) bridgeUnavailable = true;
+      }
     },
     (r) => `衣柜 ${r.code}`,
   );
-  return { attempted: rows.length, succeeded, failed };
+  return { attempted, succeeded, failed, bridgeUnavailable };
 }
 
 const BridgeCabinetStatusBody = z.object({
@@ -585,13 +607,19 @@ export async function recordBridgeCabinetStatus(deps: SyncDeps, rawBody: unknown
   return { ok: true, updated };
 }
 
-/** 每分钟后台定时任务（jobs.ts 调用）：重试失败/待确认同步，并每 5 分钟轻量对账一次泰格衣柜状态 */
+/** 每分钟后台定时任务（jobs.ts 调用）：有界时间预算 + 桥不可达快速熔断重试失败同步，并在桥可达时每 5 分钟轻量对账 */
 export async function sweepClothesLockerSync(deps: SyncDeps, now = new Date()): Promise<number> {
   const cfg = deps.config.lockers;
   const controller = lockerControllerFor(cfg);
   if (!controller.info.canSync) return 0;
   return runInStore(cfg.storeId, async () => {
-    const r = await retryFailedClothesSync(deps, undefined, controller);
+    const startedAt = Date.now();
+    const r = await retryFailedClothesSync(deps, undefined, controller, {
+      limit: SWEEP_RETRY_LIMIT,
+      maxDurationMs: SWEEP_BUDGET_MS,
+      stopOnUncertain: true,
+    });
+    if (r.bridgeUnavailable || Date.now() - startedAt >= SWEEP_BUDGET_MS) return r.succeeded;
     let gate = autoReconcileGate.get(deps.config);
     if (!gate) {
       gate = every(AUTO_RECONCILE_INTERVAL_MS);

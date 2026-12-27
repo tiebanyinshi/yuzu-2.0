@@ -64,7 +64,7 @@ import { closeUsagesOfVisits, getUsage } from '../usages';
 import { assertTicketWindow, resolveTicketType, ticketAuthRequired, visitTicket } from './tickets';
 import { lineTechnicianSql } from '../technicians';
 import { loadVipLockerRules } from '../vip-lockers';
-import { queueClothesSync } from '../locker-sync';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { assertVipAllowed, consumeVipShortfalls, memberLockerGrades, vipShortfalls } from './vip';
 import { currentStoreId } from '../../lib/store-context';
 import { incidentText, openTodoCount, openTodoWhere, visitIncidentEvents, visitIncidents } from './incident-read';
@@ -488,6 +488,11 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
       ip: ctx.ip,
       businessDate: date,
     });
+    checkinTagIds = await stageClothesSyncTx(
+      tx,
+      deps,
+      checkinTagIds.map((tagId) => ({ tagId, mode: 'in' as const, source: 'checkin' as const, reason: '前台开牌解锁' })),
+    );
     return firstId;
   };
   let run: { refId: number; replayed: boolean };
@@ -507,12 +512,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     }
     throw error;
   }
-  if (!run.replayed && checkinTagIds.length) {
-    await queueClothesSync(
-      deps,
-      checkinTagIds.map((tagId) => ({ tagId, mode: 'in', source: 'checkin', reason: '前台开牌解锁' })),
-    );
-  }
+  if (!run.replayed && checkinTagIds.length) dispatchClothesSync(deps, checkinTagIds);
   return loadCheckin(deps.sql, key, run.replayed);
 }
 
@@ -540,9 +540,9 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
   const input = parse(SwapInput, raw);
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest({ visitId, ...hashedPayload(payload, ['lostFee', 'vipGrantId', 'lost']) });
-  let swapSync: { fromId: number; toId: number } | null = null;
+  let swapSyncTagIds: number[] = [];
   const swapRun = await runIdempotent(deps, { key, opType: 'tag_swap', requestHash }, async (tx) => {
-    swapSync = null;
+    swapSyncTagIds = [];
     const at = ctx.at ?? new Date();
     const rules = await loadFrontdeskRules(tx);
     const [peek] = await tx<{ tagId: number; code: string }[]>`
@@ -624,16 +624,13 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
       ip: ctx.ip,
       businessDate: date,
     });
-    swapSync = { fromId: Number(from.id), toId: Number(to.id) };
+    swapSyncTagIds = await stageClothesSyncTx(tx, deps, [
+      { tagId: Number(from.id), mode: 'free', source: 'swap_out', reason: '前台换牌关锁旧柜' },
+      { tagId: Number(to.id), mode: 'in', source: 'swap_in', reason: '前台换牌解锁新柜' },
+    ]);
     return change!.id;
   });
-  if (!swapRun.replayed && swapSync) {
-    const pair = swapSync as { fromId: number; toId: number };
-    await queueClothesSync(deps, [
-      { tagId: pair.fromId, mode: 'free', source: 'swap_out', reason: '前台换牌关锁旧柜' },
-      { tagId: pair.toId, mode: 'in', source: 'swap_in', reason: '前台换牌解锁新柜' },
-    ]);
-  }
+  if (!swapRun.replayed && swapSyncTagIds.length) dispatchClothesSync(deps, swapSyncTagIds);
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 
@@ -729,7 +726,7 @@ export const CancelInput = z.object({
 
 export async function cancelVisit(deps: Deps, visitId: number, raw: unknown, ctx: OpContext) {
   const input = parse(CancelInput, raw);
-  let cancelledTagId: number | null = null;
+  let cancelledTagIds: number[] = [];
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
@@ -805,11 +802,9 @@ export async function cancelVisit(deps: Deps, visitId: number, raw: unknown, ctx
       ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
-    cancelledTagId = Number(visit.tagId);
+    cancelledTagIds = await stageClothesSyncTx(tx, deps, [{ tagId: Number(visit.tagId), mode: 'free', source: 'cancel', reason: '撤销来访关锁' }]);
   });
-  if (cancelledTagId !== null) {
-    await queueClothesSync(deps, [{ tagId: cancelledTagId, mode: 'free', source: 'cancel', reason: '撤销来访关锁' }]);
-  }
+  if (cancelledTagIds.length) dispatchClothesSync(deps, cancelledTagIds);
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 

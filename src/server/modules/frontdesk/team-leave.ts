@@ -73,7 +73,7 @@ import { allocatePayments, countsAtCheckout, PREPAY_REASON, TAG_DEPOSIT_KIND_LAB
 import { cardPassAmounts, leisureExtraLineName, mealExtraName } from '@shared/ticket-pick';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
-import { queueClothesSync } from '../locker-sync';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -1034,11 +1034,13 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
       ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
+    if (releasedTagId !== null) {
+      const staged = await stageClothesSyncTx(tx, deps, [{ tagId: releasedTagId, mode: 'free', source: 'team_leave', reason: '团员先走收牌关锁' }]);
+      releasedTagId = staged[0] ?? null;
+    }
     return visitId;
   });
-  if (!singleRun.replayed && releasedTagId !== null) {
-    await queueClothesSync(deps, [{ tagId: releasedTagId, mode: 'free', source: 'team_leave', reason: '团员先走收牌关锁' }]);
-  }
+  if (!singleRun.replayed && releasedTagId !== null) dispatchClothesSync(deps, [releasedTagId]);
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 
@@ -1231,14 +1233,16 @@ async function teamLeaveTogether(deps: Deps, leadId: number, input: TeamLeaveDat
     // CX24：负责人已先离场的团，挂主超出定金 + 预授权的通知值班经理（每个团一次）
     await alertOverage(tx, groupId!, await teamExposureOf(tx, deps, groupId!, at), { visitId: leadId });
     await saveKey(tx, key, 'team_leave', requestHash, leadId, ctx.actor.id);
+    if (releasedTagIds.length) {
+      releasedTagIds = await stageClothesSyncTx(
+        tx,
+        deps,
+        releasedTagIds.map((tagId) => ({ tagId, mode: 'free' as const, source: 'team_leave' as const, reason: '团员先走收牌关锁' })),
+      );
+    }
     return leadId;
   });
-  if (!batchRun.replayed && releasedTagIds.length) {
-    await queueClothesSync(
-      deps,
-      releasedTagIds.map((tagId) => ({ tagId, mode: 'free', source: 'team_leave', reason: '团员先走收牌关锁' })),
-    );
-  }
+  if (!batchRun.replayed && releasedTagIds.length) dispatchClothesSync(deps, releasedTagIds);
   return getVisit(deps.sql, leadId, deps.config.timezone);
 }
 

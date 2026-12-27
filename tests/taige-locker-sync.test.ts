@@ -253,4 +253,93 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     expect(reconciled.body.summary.fault).toBeGreaterThanOrEqual(1);
     expect(reconciled.body.summary.cardMismatch).toBeGreaterThanOrEqual(1);
   });
+
+  await step('Codex P1 回归：事务内定序防迟到派发覆盖新客、万能卡开女宾/VIP柜透传元数据、桥不可达时定时任务快速熔断', async () => {
+    // 1. P1 #1：结账事务内已落盘 free，随后立即被新客人重开牌推进为更高版本 in；即便旧结账的异步派发迟到，也不会把新客人的柜锁掉
+    const [dRow] = await ctx.sql<{ id: number }[]>`INSERT INTO hand_tags (code, zone, kind) VALUES ('D6750', 'female', 'normal') RETURNING id`;
+    const [vipRow] = await ctx.sql<{ id: number }[]>`INSERT INTO hand_tags (code, zone, kind, vip_level) VALUES ('9058', 'male', 'vip', 2) RETURNING id`;
+    const dId = Number(dRow!.id);
+    const enter1 = await api<{ visits: { id: number }[] }>(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkins', {
+      clientKey: randomUUID(),
+      guests: [{ tagCode: 'D6750', zone: 'female' }],
+    });
+    expect(enter1.status).toBe(201);
+    await waitForLockerSyncIdle();
+    const preview1 = (await api<CheckoutPreview>(ctx.app, frontStaff, 'GET', `/api/frontdesk/checkout-preview?ids=${enter1.body.visits[0]!.id}`)).body;
+    const paid1 = await api<{ id: number }>(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkouts', {
+      clientKey: randomUUID(),
+      visitIds: [enter1.body.visits[0]!.id],
+      expectedTotal: preview1.totalAmount,
+      payments: preview1.totalAmount > 0 ? [{ method: 'cash', amount: preview1.totalAmount }] : [],
+    });
+    expect(paid1.status).toBe(200);
+    const [seqAfterCheckout] = await ctx.sql<{ desiredMode: string; desiredSeq: string }[]>`SELECT desired_mode, desired_seq FROM locker_sync_states WHERE tag_id = ${dId}`;
+    expect(seqAfterCheckout!.desiredMode).toBe('free');
+
+    // 紧接着新客人拿到同一张 D6750 开牌，事务内原子递增 desired_seq 为 in
+    const enter2 = await api<{ visits: { id: number }[] }>(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkins', {
+      clientKey: randomUUID(),
+      guests: [{ tagCode: 'D6750', zone: 'female' }],
+    });
+    expect(enter2.status).toBe(201);
+    await waitForLockerSyncIdle();
+    const [seqAfterReCheckin] = await ctx.sql<{ desiredMode: string; desiredSeq: string; appliedMode: string }[]>`
+      SELECT desired_mode, desired_seq, applied_mode FROM locker_sync_states WHERE tag_id = ${dId}`;
+    expect(Number(seqAfterReCheckin!.desiredSeq)).toBeGreaterThan(Number(seqAfterCheckout!.desiredSeq));
+    expect(seqAfterReCheckin!.desiredMode).toBe('in');
+    expect(seqAfterReCheckin!.appliedMode).toBe('in');
+    expect(taige.cabinets.get('D|6750|0')?.runMode).toBe('1');
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/frontdesk/visits/${enter2.body.visits[0]!.id}/cancel`, { reason: '清理测试来访' })).status).toBe(200);
+    await waitForLockerSyncIdle();
+
+    // 2. P1 #2：万能卡应急开柜透传女宾普通柜（sex='0', type='15'）与男宾 VIP 柜（spaceCode='VIP', type='6'）元数据
+    const mRes = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/frontdesk/master-tags', { code: 'M99', name: '泰格测试万能卡', cardUid: '04AA9901' });
+    expect(mRes.status, JSON.stringify(mRes.body)).toBe(201);
+    const reqCountBefore = taige.requests.length;
+    const openFemale = await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/master-tags/swipe-open', {
+      masterTagId: mRes.body.id,
+      lockerCode: 'D6750',
+      lockerKind: 'clothes',
+      reason: '女宾柜应急开柜',
+      eventKey: randomUUID(),
+    });
+    expect(openFemale.status, JSON.stringify(openFemale.body)).toBe(200);
+    expect(openFemale.body).toMatchObject({ opened: true });
+
+    const openVip = await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/master-tags/swipe-open', {
+      masterTagId: mRes.body.id,
+      lockerCode: '9058',
+      lockerKind: 'clothes',
+      reason: 'VIP柜应急开柜',
+      eventKey: randomUUID(),
+    });
+    expect(openVip.status, JSON.stringify(openVip.body)).toBe(200);
+    expect(openVip.body).toMatchObject({ opened: true });
+    const openReqs = taige.requests.slice(reqCountBefore).filter((r) => r.path === '/clothes/setCabinetOpen');
+    expect(openReqs).toHaveLength(2);
+    expect((openReqs[0]!.body as { data: unknown[] }).data[0]).toMatchObject({ cabinetSpaceCode: 'D', cabinetSerialNumber: '6750', cabinetSex: '0', cabinetTypeId: '15' });
+    expect((openReqs[1]!.body as { data: unknown[] }).data[0]).toMatchObject({ cabinetSpaceCode: 'VIP', cabinetSerialNumber: '9058', cabinetSex: '1', cabinetTypeId: '6' });
+
+    // 3. P1 #3：桥不可达（500 → uncertain）时，每分钟 sweepClothesLockerSync 遇到第 1 个不可达衣柜即熔断并跳过对账，绝不串行阻塞 50 次超时
+    await ctx.sql`
+      INSERT INTO locker_sync_states (tag_id, store_id, tag_code, desired_mode, desired_seq, sync_status, next_retry_at)
+      VALUES (${Number(vipRow!.id)}, 1, '9058', 'free', 1, 'failed', now() - interval '1 second')
+      ON CONFLICT (tag_id) DO UPDATE SET desired_mode = 'free', desired_seq = locker_sync_states.desired_seq + 1, sync_status = 'failed', next_retry_at = now() - interval '1 second'`;
+    await ctx.sql`
+      UPDATE locker_sync_states
+      SET desired_mode = 'free', desired_seq = desired_seq + 1, sync_status = 'failed', next_retry_at = now() - interval '1 second'
+      WHERE tag_id IN (${tagA}, ${tagB}, ${tagC}, ${dId})`;
+    taige.failWith = { httpStatus: 500 };
+    const beforeSweepReqs = taige.requests.length;
+    try {
+      expect(await sweepClothesLockerSync({ sql: ctx.sql, config: ctx.config }, new Date(Date.now() + 10 * 60_000))).toBe(0);
+      const modeCalls = taige.requests.slice(beforeSweepReqs).filter((r) => r.path === '/clothes/setCabinetFree' || r.path === '/clothes/setCabinetIn');
+      const statusCalls = taige.requests.slice(beforeSweepReqs).filter((r) => r.path === '/clothes/getCabinetStatus');
+      // 5 个待重试柜中只试了第 1 个（1 次下发 + 1 次读回核对），随即熔断，未继续打其余 4 个也未发起全店对账
+      expect(modeCalls).toHaveLength(1);
+      expect(statusCalls).toHaveLength(1);
+    } finally {
+      taige.failWith = null;
+    }
+  });
 });

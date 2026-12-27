@@ -21,7 +21,7 @@
 // 反结账 checkout-void.ts、查询 checkout-read.ts；这里只留结账本身。
 
 import { assertPaySettled } from '../pay-settled';
-import { queueClothesSync } from '../locker-sync';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { assertVisitNotClosedBy, recentBillChanges } from './who-did';
 import { processRefunds } from '../pay-terminal';
 import { normalizeTagCode } from '@shared/frontdesk';
@@ -801,16 +801,15 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       ip: ctx.ip,
       businessDate: date,
     });
-    checkoutTagIds = [...locked.values()].map((v) => Number(v.tagId));
+    checkoutTagIds = await stageClothesSyncTx(
+      tx,
+      deps,
+      [...locked.values()].map((v) => ({ tagId: Number(v.tagId), mode: 'free' as const, source: 'checkout' as const, reason: '客人结账离场关锁' })),
+    );
     return checkoutId;
   });
+  if (!run.replayed && checkoutTagIds.length) dispatchClothesSync(deps, checkoutTagIds);
   // CX52：多扫自动原路退回的，提交以后去支付方退（没退成的每分钟再退）
   if (overScanRefunds.length) await processRefunds(deps, overScanRefunds);
-  if (!run.replayed && checkoutTagIds.length) {
-    await queueClothesSync(
-      deps,
-      checkoutTagIds.map((tagId) => ({ tagId, mode: 'free', source: 'checkout', reason: '客人结账离场关锁' })),
-    );
-  }
   return getCheckout(deps.sql, run.refId);
 }
