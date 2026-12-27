@@ -217,7 +217,8 @@ test.describe('2026-12-19 工作台：选中框不压字、段间距、版式里
       await expect(page.getByTestId('studio-tpl-add-image')).toBeVisible();
       await page.getByTestId('studio-tpl-add-text').click();
       await expect.poll(active).toBe('TEXTAREA');
-      await page.keyboard.press('Control+a');
+      // 原生文本框在 macOS 用 ⌘A 全选，Ctrl+A 会把光标移到开头。
+      await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.type('E2E 今日主厨推荐');
       await page.keyboard.press('Escape');
       await expect(added).toHaveCount(1);
@@ -239,7 +240,7 @@ test.describe('2026-12-19 工作台：选中框不压字、段间距、版式里
       await page.keyboard.press('Escape');
       await page.getByTestId('studio-tpl-edit-copy').click();
       await expect.poll(active).toBe('TEXTAREA');
-      await page.keyboard.press('Control+a');
+      await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.type('E2E 每日现做');
       await page.keyboard.press('Escape');
       await expect(added).toHaveCount(2);
@@ -257,7 +258,7 @@ test.describe('2026-12-19 工作台：选中框不压字、段间距、版式里
       // 选中着再点「编辑文案」：改的是它
       await page.getByTestId('studio-tpl-edit-copy').click();
       await expect.poll(active).toBe('TEXTAREA');
-      await page.keyboard.press('Control+a');
+      await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.type('E2E 改过的文案');
       await page.keyboard.press('Escape');
       await expect(added).toHaveCount(2);

@@ -10,7 +10,7 @@
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { can } from '@shared/permissions';
-import { businessDayStart, ISO_DATE } from '@shared/business-date';
+import { businessDayStart, clockTextOf, ISO_DATE, zonedText } from '@shared/business-date';
 import { formatYuan } from '@shared/money';
 import {
   DINING_OUTLET_KEYS,
@@ -233,13 +233,12 @@ export async function diningLedger(db: Db, q: DiningLedgerQuery): Promise<Dining
 const KITCHEN_TEXT: Record<string, string> = { queued: '待做', cooking: '制作中', done: '已出餐', served: '已上菜', cancelled: '已退' };
 
 export function diningLedgerCsv(l: DiningLedger, timeZone: string): string {
-  const time = (iso: string) => new Intl.DateTimeFormat('zh-CN', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
   const yuan = (c: number) => (c / 100).toFixed(2);
   return toCsv([
     ['营业日', '时间', '手牌', '桌台', '菜名', '分类', '价目分类', '数量', '单价', '金额', '状态', '退菜原因', '出品', '点单人', '类型', '审批', '责任岗位'],
     ...l.rows.map((r) => [
       r.businessDate,
-      time(r.postedAt),
+      clockTextOf(r.postedAt, timeZone),
       r.tagCode,
       r.tableName,
       r.name,
@@ -328,11 +327,22 @@ export async function dishVoids(db: Db, deps: Deps, q: { from: string; to: strin
 }
 
 export function dishVoidsCsv(rows: DishVoidRow[], timeZone: string): string {
-  const at = (iso: string) => new Intl.DateTimeFormat('zh-CN', { timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
   const yuan = (c: number) => (c / 100).toFixed(2);
   return toCsv([
     ['退菜时间', '手牌', '桌台', '菜名', '分类', '数量', '金额', '原因', '谁退的', '谁点的', '怎么批的'],
-    ...rows.map((r) => [at(r.voidedAt), r.tagCode, r.tableName, r.name, slotLabel(r), r.quantity, yuan(r.amount), r.voidReason ?? '', r.voidedByName, r.postedByName, r.approvalText]),
+    ...rows.map((r) => [
+      zonedText(r.voidedAt, timeZone, 'MM/DD HH:mm'),
+      r.tagCode,
+      r.tableName,
+      r.name,
+      slotLabel(r),
+      r.quantity,
+      yuan(r.amount),
+      r.voidReason ?? '',
+      r.voidedByName,
+      r.postedByName,
+      r.approvalText,
+    ]),
     ['合计', '', '', `${rows.length} 条`, '', rows.reduce((n, r) => n + r.quantity, 0), yuan(rows.reduce((n, r) => n + Number(r.amount), 0)), '', '', '', ''],
   ]);
 }

@@ -6,7 +6,7 @@
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { ISO_DATE } from '@shared/business-date';
+import { ISO_DATE, zonedText } from '@shared/business-date';
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod } from '@shared/checkout';
 import { formatAmount } from '@shared/money';
 import {
@@ -242,29 +242,37 @@ const EXPORT_HEADER = ['营业日', '时间', '单号', '类型', '状态', '手
 const money = (cents: number) => (cents < 0 ? '-' : '') + formatAmount(cents);
 const methodLabel = (m: string) => CHECKOUT_METHOD_LABELS[m as CheckoutMethod] ?? m;
 
+/** 按单号分好组，组里的先后不变（几千张单一起导出时，不逐张把全部明细筛一遍） */
+function groupById<T>(rows: readonly T[], idOf: (row: T) => number): Map<number, T[]> {
+  const groups = new Map<number, T[]>();
+  for (const row of rows) {
+    const group = groups.get(idOf(row));
+    if (group) group.push(row);
+    else groups.set(idOf(row), [row]);
+  }
+  return groups;
+}
+
 /** 当前搜索结果的逐行明细：一行一个消费项目（退款单一行一个退的项目，数量与金额是负数），按时间从早到晚 */
 export async function ordersCsv(db: Db, rows: readonly OrderRow[], timeZone: string): Promise<{ csv: string; lines: number }> {
   const checkoutIds = rows.filter((r) => r.kind === 'checkout').map((r) => r.id);
   const refundIds = rows.filter((r) => r.kind === 'refund').map((r) => r.id);
-  const allLines = await loadLines(db, checkoutIds);
-  const allItems = await loadItems(db, checkoutIds);
+  const linesOf = groupById(await loadLines(db, checkoutIds), (l) => l.checkoutId);
+  const itemsOf = groupById(await loadItems(db, checkoutIds), (i) => i.checkoutId);
   const refundItems = refundIds.length
     ? await db<{ refundId: number; category: string; name: string; quantity: number; amount: number }[]>`
         SELECT refund_id, category, name, quantity, amount FROM refund_items
         WHERE refund_id IN ${db(refundIds)} ORDER BY refund_id, amount DESC, category COLLATE "C", name COLLATE "C"`
     : [];
-  const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { timeZone, hour12: false });
+  const refundItemsOf = groupById(refundItems, (i) => i.refundId);
   const body: (string | number)[][] = [];
   for (const r of [...rows].reverse()) {
     const holders = [...r.tagCodes, ...r.tableNames].join('、');
     const guests = r.guests.join('、');
-    const head = [r.businessDate, time(r.createdAt), r.docNo, r.kind === 'checkout' ? '结账单' : '退款单', orderStatusLabel(r)];
+    const head = [r.businessDate, zonedText(r.createdAt, timeZone, 'YYYY/M/D HH:mm:ss'), r.docNo, r.kind === 'checkout' ? '结账单' : '退款单', orderStatusLabel(r)];
     const tail = [r.methods.map(methodLabel).join('、'), r.operatorName, r.kind === 'refund' ? r.checkoutNo : ''];
     if (r.kind === 'checkout') {
-      const { lines } = resolveLines(
-        allLines.filter((l) => l.checkoutId === r.id),
-        allItems.filter((i) => i.checkoutId === r.id),
-      );
+      const { lines } = resolveLines(linesOf.get(r.id) ?? [], itemsOf.get(r.id) ?? []);
       for (const l of lines) {
         body.push([
           ...head,
@@ -282,7 +290,7 @@ export async function ordersCsv(db: Db, rows: readonly OrderRow[], timeZone: str
         ]);
       }
     } else {
-      for (const i of refundItems.filter((x) => x.refundId === r.id)) {
+      for (const i of refundItemsOf.get(r.id) ?? []) {
         const amount = -Number(i.amount);
         body.push([...head, holders, guests, i.category, i.name, '', -i.quantity, '', money(amount), money(0), money(amount), ...tail]);
       }

@@ -6,7 +6,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AWAY_HISTORY_END_LABELS, awayDepositMethodsText, awayLengthMinutes, awayLengthText, type AwayHistory, type AwayHistoryEnd, type AwayLockReleaseKind } from '@shared/away-lock';
-import { businessDayStart, ISO_DATE } from '@shared/business-date';
+import { businessDayStart, ISO_DATE, zonedText } from '@shared/business-date';
 import { ZONE_LABELS, type TagZone } from '@shared/frontdesk';
 import { formatAmount } from '@shared/money';
 import { TAG_DEPOSIT_METHOD_LABELS, type TagDepositMethod } from '@shared/tag-deposit';
@@ -89,7 +89,7 @@ export async function listAwayHistory(db: Db, date: string, timezone: string): P
 
 /** 导出：一把锁一行，金额写元（两位小数），时长写分钟数，还锁着的算到导出那一刻 */
 export function awayHistoryCsv(h: AwayHistory, timezone: string): string {
-  const at = (iso: string | null) => (iso ? new Date(iso).toLocaleString('zh-CN', { timeZone: timezone, hour12: false }) : '');
+  const at = (iso: string | null) => (iso ? zonedText(iso, timezone, 'YYYY/M/D HH:mm:ss') : '');
   const now = Date.parse(h.serverTime);
   return toCsv([
     ['营业日', '牌号', '客人', '锁牌时刻', '限时', '解锁时刻', '外出多久', '外出分钟数', '锁牌经办人', '解锁经办人', '预付（元）', '预付方式', '怎么结束的', '手牌放在'],

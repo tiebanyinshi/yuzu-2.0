@@ -2,6 +2,7 @@
 // 内容与浏览器打印的 80mm 单据同一份数据（CheckoutPrint、RefundDetail、ShiftRecord、SettlementSummary），提交时排好、存在打印任务上；
 // 末尾的走纸与切纸在发送时补上（finishSlip：等过打印机恢复的注明补打）。完整的 A4 日结单照旧用浏览器打印。
 
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import type { PaperData, PrintLayout } from '@shared/print-design';
 import { renderReceipt } from './print-raster';
 import { checkoutLineView, receiptPaid } from '@shared/print';
@@ -48,16 +49,6 @@ export interface SlipMeta {
 const yuan = formatYuan;
 const methodLabel = (m: string) => CHECKOUT_METHOD_LABELS[m as CheckoutMethod] ?? PAYMENT_METHOD_LABELS[m as keyof typeof PAYMENT_METHOD_LABELS] ?? m;
 const payLabel = (m: string) => PAYMENT_METHOD_LABELS[m as keyof typeof PAYMENT_METHOD_LABELS] ?? m;
-
-/** 年月日 时:分，按门店时区（与浏览器打印的 stamp 一致） */
-export function slipStamp(at: string | Date, timeZone: string): string {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-      .formatToParts(typeof at === 'string' ? new Date(at) : at)
-      .map((p) => [p.type, p.value]),
-  );
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
-}
 
 /** 按显示宽度（半角 1、全角 2）折行 */
 export function wrapByWidth(text: string, cols: number): string[] {
@@ -148,7 +139,7 @@ class Slip {
     this.p
       .newline()
       .align(1)
-      .line(`出单 ${slipStamp(this.meta.issuedAt, this.meta.timeZone)} · ${this.meta.issuedBy}`);
+      .line(`出单 ${stampTextOf(this.meta.issuedAt, this.meta.timeZone)} · ${this.meta.issuedBy}`);
     if (jobNote) this.p.line(jobNote);
     this.p.align(0);
     return this;
@@ -164,7 +155,7 @@ export function finishSlip(body: Buffer, opts: { waitedSince: Date | null; now: 
   if (opts.waitedSince)
     tail
       .align(1)
-      .line(`（打印机恢复后补打 ${slipStamp(opts.now, opts.timeZone)}）`)
+      .line(`（打印机恢复后补打 ${stampTextOf(opts.now, opts.timeZone)}）`)
       .align(0);
   return Buffer.concat([body, tail.feed(4).cut().bytes()]);
 }
@@ -205,12 +196,12 @@ export function buildCheckoutSlip(d: CheckoutPrint, meta: SlipMeta, capture?: Pa
     for (const row of rows) s.p.line(row);
   };
   const tz = meta.timeZone;
-  s.pair('单号', d.checkoutNo).pair('营业日', d.businessDate).pair('结账时间', slipStamp(d.createdAt, tz)).pair('收银', d.operatorName);
-  if (d.backfill) s.strong(`补录 · 纸质单 ${d.backfill.slipNo}（${d.backfill.enteredByName} ${slipStamp(d.backfill.enteredAt, tz)} 补录）`);
+  s.pair('单号', d.checkoutNo).pair('营业日', d.businessDate).pair('结账时间', stampTextOf(d.createdAt, tz)).pair('收银', d.operatorName);
+  if (d.backfill) s.strong(`补录 · 纸质单 ${d.backfill.slipNo}（${d.backfill.enteredByName} ${stampTextOf(d.backfill.enteredAt, tz)} 补录）`);
   if (d.status === 'voided') {
     s.rule(true)
       .strong('已反结账（本单作废）')
-      .text(`${d.voidedByName ?? ''} ${d.voidedAt ? slipStamp(d.voidedAt, tz) : ''}`.trim())
+      .text(`${d.voidedByName ?? ''} ${d.voidedAt ? stampTextOf(d.voidedAt, tz) : ''}`.trim())
       .text(`原因：${d.voidReason ?? ''}`)
       .rule(true);
   }
@@ -323,11 +314,11 @@ export function buildRefundSlip(d: RefundDetail, meta: SlipMeta): Buffer {
   const tz = meta.timeZone;
   s.pair('单号', d.refundNo).pair('原结账单', d.checkoutNo);
   if (d.tagCodes.length > 0 || d.tableNames.length > 0) s.pair(d.tableNames.length ? '桌台' : '手牌', [...d.tagCodes, ...d.tableNames].join('、'));
-  s.pair('营业日', d.businessDate).pair('退款时间', slipStamp(d.createdAt, tz)).pair('经办', d.operatorName);
+  s.pair('营业日', d.businessDate).pair('退款时间', stampTextOf(d.createdAt, tz)).pair('经办', d.operatorName);
   if (d.status === 'voided') {
     s.rule(true)
       .strong('已作废（本单不算）')
-      .text(`${d.voidedByName ?? ''} ${d.voidedAt ? slipStamp(d.voidedAt, tz) : ''}`.trim())
+      .text(`${d.voidedByName ?? ''} ${d.voidedAt ? stampTextOf(d.voidedAt, tz) : ''}`.trim())
       .text(`原因：${d.voidReason ?? ''}`)
       .rule(true);
   }
@@ -352,8 +343,7 @@ type Summary = ShiftSummary & { refunds?: ShiftSummary['refunds']; cash: ShiftSu
 
 /** 按钱箱交班的班次上待过的人：张三 09:00–12:30、李四 10:15 起 */
 function shiftPeople(r: ShiftRecord, tz: string): string {
-  const hm = (iso: string) => slipStamp(iso, tz).slice(-5);
-  return r.members.map((m) => `${m.staffName} ${hm(m.joinedAt)}${m.leftAt ? `–${hm(m.leftAt)}` : ' 起'}`).join('、') || '—';
+  return r.members.map((m) => `${m.staffName} ${clockTextOf(m.joinedAt, tz)}${m.leftAt ? `–${clockTextOf(m.leftAt, tz)}` : ' 起'}`).join('、') || '—';
 }
 
 export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
@@ -367,8 +357,8 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
   if (r.drawerName) s.pair('钱箱', r.drawerName).text(`当班：${shiftPeople(r, tz)}`);
   else s.pair('交班人', r.staffName);
   s.pair('营业日', r.businessDate)
-    .pair('开班', slipStamp(r.startedAt, tz))
-    .pair('交班', r.endedAt ? slipStamp(r.endedAt, tz) : '—');
+    .pair('开班', stampTextOf(r.startedAt, tz))
+    .pair('交班', r.endedAt ? stampTextOf(r.endedAt, tz) : '—');
   s.rule().pair('备用金', yuan(r.openingCash), { strong: true });
   s.strong(`前台结账 ${sum.checkouts.count} 张`);
   if (sum.checkoutByMethod.length === 0) s.text('无');
@@ -470,8 +460,8 @@ export function buildSettlementSlip(st: SettlementSummary, meta: SlipMeta): Buff
   s.p.align(0);
   const status = st.closed
     ? st.closed.changedSinceClose
-      ? `已确认日结（第 ${st.closed.revision} 次，${st.closed.closedByName} ${slipStamp(st.closed.closedAt, tz)}）· 确认后又有新的业务，需重新确认`
-      : `已确认日结 · ${st.closed.closedByName} ${slipStamp(st.closed.closedAt, tz)}（第 ${st.closed.revision} 次）`
+      ? `已确认日结（第 ${st.closed.revision} 次，${st.closed.closedByName} ${stampTextOf(st.closed.closedAt, tz)}）· 确认后又有新的业务，需重新确认`
+      : `已确认日结 · ${st.closed.closedByName} ${stampTextOf(st.closed.closedAt, tz)}（第 ${st.closed.revision} 次）`
     : st.isToday
       ? '未确认日结 · 营业日尚未结束，是截至出单时的数'
       : '未确认日结';

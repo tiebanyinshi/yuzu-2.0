@@ -17,7 +17,8 @@
 //   9. 门店的日期、钟点按门店时区与门店系统的钟（店主 2026-12-15「饭卡码一个都刷不上」之后，docs/CONVENTIONS.md 第 7 节）：src 里
 //      不用按进程、设备时区的 getHours / setHours / getDate / getTimezoneOffset 这些；不拿 new Date().toISOString().slice(0, 10) 当今天；
 //      时区名 Asia/Shanghai 只写在 src/shared/business-date.ts（DEFAULT_STORE_TIMEZONE）；不写死 +08:00 去拼时刻；
-//      Intl.DateTimeFormat 写明 timeZone；服务端、共用代码的 toLocaleDateString / toLocaleTimeString 写明 timeZone（页面的显示记在 check:gov 的 locale-time）；
+//      日期、钟点写成文字只走 business-date 的 zonedText 等几个函数：别处不新建 Intl.DateTimeFormat，不对时刻用 toLocaleString /
+//      toLocaleDateString / toLocaleTimeString（没写 timeZone 的按设备、进程的时区；写了的每次新建一份 Intl 对象，几千行的导出会占住整个门店系统）；
 //      服务端的 SQL 不用 current_date / now()::date / localtimestamp（数据库会话的时区：正式库随容器是门店时区，CI 是 UTC），传门店的日子进去。
 //  10. 会滚动的内容区（页面里的 <main>、外壳的 data-testid="app-content"，样式里有 overflow-auto / overflow-y-auto）自己做定位参照：同一串样式里带
 //      relative / absolute / sticky / fixed / @container（不带屏宽前缀）。没带的，里面没有定位参照的 sr-only 标题、隐藏输入框以整页为准，
@@ -226,17 +227,15 @@ const LOCAL_CLOCK = /\.(?:get|set)(?:Hours|Minutes|Seconds|Date|Day|Month|FullYe
 const UTC_TODAY = /new Date\((?:(?:Date\.now|serverNowMs)\(\)[^)]*)?\)\.toISOString\(\)\.slice\(0,\s*10\)/;
 const ZONE_LITERAL = /['"`]Asia\/Shanghai['"`]/;
 const FIXED_OFFSET = /(?:new Date|Date\.parse)\([^;]*\+08:?00/;
-const LOCALE_NO_ZONE = /\.toLocale(?:Date|Time)String\(/;
+const DATE_FORMATTER = /\bIntl\.DateTimeFormat\(|\.toLocale(?:Date|Time)?String\(/g;
+const DATE_OPTION = /\b(?:timeZone|dateStyle|timeStyle|hour12|hourCycle|weekday|era|year|month|day|hour|minute|second)\b/;
 const SQL_SESSION_DATE = /\bcurrent_date\b|\bCURRENT_DATE\b|\bnow\(\)\s*::\s*date\b|\blocaltimestamp\b|\bLOCALTIMESTAMP\b/;
 export const STORE_TIME_HOME = 'src/shared/business-date.ts';
 export function storeTimeProblems(rel, code) {
   const found = [];
   const server = rel.startsWith('src/server/') || rel.startsWith('src/shared/');
-  const lines = code.split('\n');
-  lines.forEach((raw, i) => {
-    const trimmed = raw.trim();
-    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
-    const text = raw.replace(/(^|[^:'"`\\])\/\/.*$/, '$1');
+  const lines = code.split('\n').map((raw) => (/^\s*(?:\/\/|\*|\/\*)/.test(raw) ? '' : raw.replace(/(^|[^:'"`\\])\/\/.*$/, '$1')));
+  lines.forEach((text, i) => {
     const add = (why) => found.push({ line: i + 1, text: why });
     if (LOCAL_CLOCK.test(text))
       add(
@@ -248,22 +247,25 @@ export function storeTimeProblems(rel, code) {
         `写死了时区名：${server ? '服务端用 config.timezone（深处用 lib/dates 的 storeTimeZone()）' : '页面用 lib/utils 的 displayTimeZone()'}，缺省值是 @shared/business-date 的 DEFAULT_STORE_TIMEZONE`,
       );
     if (FIXED_OFFSET.test(text)) add(`写死 +08:00 拼时刻：门店时区的「某天几点」用 zonedTime（页面 lib/storeTime 的 parseStoreWall / storeTimeAt）`);
-    if (server && LOCALE_NO_ZONE.test(text) && !/timeZone/.test(text))
-      add('toLocaleDateString / toLocaleTimeString 没写 timeZone（按服务器进程的时区）：写 { timeZone: config.timezone, … }，或用 lib/dates 的 clockIn / dateIn');
     if (rel.startsWith('src/server/') && SQL_SESSION_DATE.test(text))
       add('SQL 里的 current_date / now()::date 按数据库会话的时区（正式库是门店时区、CI 是 UTC）：传门店的日子进去，${todayIn(config.timezone)}::date，或写 AT TIME ZONE ${config.timezone}');
   });
-  // Intl.DateTimeFormat 的选项里要有 timeZone（选项常常跨几行：从「(」数到配对的「)」）
-  for (const m of code.matchAll(/new Intl\.DateTimeFormat\(/g)) {
-    const before = code.slice(code.lastIndexOf('\n', m.index) + 1, m.index).trim();
-    if (before.startsWith('//') || before.startsWith('*')) continue;
+  if (rel === STORE_TIME_HOME) return found;
+  const bare = lines.join('\n');
+  for (const m of bare.matchAll(DATE_FORMATTER)) {
+    // toLocaleString 也写数字（千分位）：选项里有日期钟点的，或直接对 Date(…) 调用的才算（选项常常跨几行，从「(」数到配对的「)」）
     let depth = 0;
     let end = m.index + m[0].length - 1;
-    for (; end < code.length; end += 1) {
-      if (code[end] === '(') depth += 1;
-      else if (code[end] === ')' && (depth -= 1) === 0) break;
+    for (; end < bare.length; end += 1) {
+      if (bare[end] === '(') depth += 1;
+      else if (bare[end] === ')' && (depth -= 1) === 0) break;
     }
-    if (!/\btimeZone\b/.test(code.slice(m.index, end))) found.push({ line: code.slice(0, m.index).split('\n').length, text: 'Intl.DateTimeFormat 没写 timeZone（按进程、设备的时区）：写明门店时区' });
+    const onDate = /\bDate\([^()]*\)$/.test(bare.slice(Math.max(0, m.index - 200), m.index));
+    if (m[0] === '.toLocaleString(' && !onDate && !DATE_OPTION.test(bare.slice(m.index, end))) continue;
+    found.push({
+      line: bare.slice(0, m.index).split('\n').length,
+      text: `日期、钟点自己格式化：改用 @shared/business-date 的 zonedText / stampTextOf / clockTextOf / calendarDateOf${server ? '' : '，或 lib/utils 的 formatTime / formatDateTime / formatDate / formatClock / formatFullDateTime'}；没有要的样式就在 business-date 的 STYLES 里加一条`,
+    });
   }
   return found.sort((a, b) => a.line - b.line);
 }

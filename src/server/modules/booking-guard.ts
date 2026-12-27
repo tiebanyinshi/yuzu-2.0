@@ -6,6 +6,7 @@
 // 锁：技师队列锁（调用方已取）之后取这把咨询锁；预约新建、改时间只取这把锁、不取技师队列锁，不会互相等成环。
 
 import { ACTIVE_BOOKING_STATUSES, DEFAULT_BOOKING_RULES, type BookingRules } from '@shared/bookings';
+import { clockTextOf } from '@shared/business-date';
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import type { Actor } from '../lib/context';
@@ -25,8 +26,6 @@ export async function technicianHoldMs(db: Db): Promise<number> {
 
 /** 技师预约全部串行的那把咨询锁（预约新建、改时间与建钟单、加钟共用） */
 export const lockTechnicianBookings = (tx: Tx) => lockOpKey(tx, 'booking:technicians');
-
-const hm = (at: Date, timeZone: string) => new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
 
 /**
  * 这位技师在 [from, to) 里有还占着时段的预约就拒绝（TECHNICIAN_BOOKED）。memberId：这一钟的客人是会员时，
@@ -50,7 +49,7 @@ export async function assertTechnicianNotBooked(
   if (!b) return;
   const hide = hidesGuestsWhenRefused(a.actor) && !can(a.actor, 'booking.technician');
   const text =
-    `${a.techLabel} ${hm(new Date(b.startsAt), a.timeZone)}–${hm(new Date(b.endsAt), a.timeZone)} 有预约（${b.bookingNo}，${b.who}），这一钟会和预约冲突：` +
+    `${a.techLabel} ${clockTextOf(b.startsAt, a.timeZone)}–${clockTextOf(b.endsAt, a.timeZone)} 有预约（${b.bookingNo}，${b.who}），这一钟会和预约冲突：` +
     '是预约的客人到了，请先在「预约」里点到店；否则请换一位技师或等预约之后' +
     (hold > 0 ? `（预约开始前 ${hold / 60_000} 分钟起技师就锁给预约的客人）` : '');
   throw hide ? conflict('TECHNICIAN_BOOKED', withoutBookedGuest(text)) : conflict('TECHNICIAN_BOOKED', text, { bookingNo: b.bookingNo });

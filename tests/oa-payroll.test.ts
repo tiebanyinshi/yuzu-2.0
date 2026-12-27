@@ -447,7 +447,7 @@ describe('OA-17 工资条：审查补的几处（Codex 审查 3b5a8bf）', () =>
     });
     await step('标签里很长、没有等号的属性片段线性读完，不会卡住（Codex 审查 8e1514e）', () => {
       const t = Date.now();
-      const node = parseXml(`<worksheet ${'a'.repeat(200_000)} x="1" y='2' z>`);
+      const node = parseXml(`<worksheet ${'a'.repeat(200_000)} x="1" y='2' z></worksheet>`);
       expect(Date.now() - t).toBeLessThan(1000);
       expect(node.children[0]!.attrs).toEqual({ x: '1', y: '2' });
       expect(() => parseXml('<a b="1>')).toThrow();

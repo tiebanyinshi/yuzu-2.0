@@ -8,6 +8,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { zonedText } from '@shared/business-date';
 import { departmentOfPosition } from '@shared/oa';
 import {
   APPROVAL_CONDITIONS,
@@ -29,7 +30,7 @@ import type { Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { dateSchema, idParam, parse } from '../../lib/validate';
 import { replyXlsx } from '../../lib/replies';
-import { exportTable, exportTime } from '../../lib/export-table';
+import { exportTable } from '../../lib/export-table';
 import { listApprovals, TEMPLATE_COLS, toTemplate } from './approval-engine';
 import { monthRange, monthSchema, inDepartment } from './attendance-monthly';
 import { NOT_EMPLOYEE_ROLES } from './org';
@@ -158,8 +159,8 @@ export function registerOaApprovalAdminRoutes(app: FastifyInstance, { sql, confi
       ['状态', 8, (i) => APPROVAL_STATUS_LABELS[i.status as ApprovalStatus]],
       ['当前审批人', 10, (i) => i.currentApproverName ?? ''],
       ['第几版', 6, (i) => i.revision],
-      ['提交时间', 18, (i) => exportTime(i.submittedAt, tz)],
-      ['结束时间', 18, (i) => (i.finishedAt ? exportTime(i.finishedAt, tz) : '')],
+      ['提交时间', 18, (i) => zonedText(i.submittedAt, tz, 'YYYY/M/D HH:mm:ss')],
+      ['结束时间', 18, (i) => (i.finishedAt ? zonedText(i.finishedAt, tz, 'YYYY/M/D HH:mm:ss') : '')],
     ]);
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'oa_approvals', detail: { ...q, count: items.length }, ip: req.ip });
     return replyXlsx(reply, `办公审批_${localMinute(new Date(), tz).date}.xlsx`, buffer);

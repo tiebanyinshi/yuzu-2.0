@@ -10,6 +10,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { zonedText } from '@shared/business-date';
 import {
   DEFAULT_PRINTER_PORT,
   DEVICE_AREAS,
@@ -681,11 +682,6 @@ export async function waitForDeviceJobs(): Promise<void> {
   while (chains.size > 0) await Promise.all(chains.values());
 }
 
-const formatTime = (at: Date, timeZone: string) =>
-  new Intl.DateTimeFormat('zh-CN', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-    .format(at)
-    .replace(/\//g, '-');
-
 /** 还没开始发就连不上（可以等打印机恢复再发）的错误码 */
 const NOT_STARTED_CODES: readonly DeviceErrorCode[] = ['DEVICE_TIMEOUT', 'DEVICE_REFUSED', 'DEVICE_UNREACHABLE'];
 
@@ -764,7 +760,7 @@ async function sendJob(deps: Deps, jobId: number, job: { kind: DeviceJobKind; pa
       version: config.version,
       device: { code: device.code, name: device.name, area: device.area, model: device.model, host: device.host, port: device.port },
       paperWidth: device.options.paperWidth,
-      printedAt: formatTime(new Date(), config.timezone),
+      printedAt: zonedText(new Date(), config.timezone, 'YYYY-MM-DD HH:mm:ss'),
       jobId,
     };
     data = job.kind === 'label_test' ? buildTestLabel({ ...info, ...device.options }) : buildTestPage(info);

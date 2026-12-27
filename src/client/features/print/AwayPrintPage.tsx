@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import { awayDepositMethodsText, awayUntilText, type AwayList, type AwayListItem } from '@shared/away-lock';
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
+import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 // 锁牌外出的手牌保管条（80mm 汤崎极简高定风）：
@@ -36,7 +37,7 @@ function AwaySlip({ rows }: { rows: AwayListItem[] }) {
   const first = rows[0]!;
   const prepaid = rows.reduce((n, r) => n + (r.deposit?.amount ?? 0), 0);
   const keepLocation = first.keepAt || '前台';
-  const untilLabel = awayUntilText(first.lockUntil, (iso) => stamp(iso, tz).slice(11));
+  const untilLabel = awayUntilText(first.lockUntil, (iso) => clockTextOf(iso, tz));
 
   return (
     <div data-testid="print-away">
@@ -49,13 +50,13 @@ function AwaySlip({ rows }: { rows: AwayListItem[] }) {
         leftSub={`手牌放在：${keepLocation}`}
         rightKicker="返店时限"
         rightMain={untilLabel}
-        rightSub={`锁牌 ${stamp(first.lockedAt, tz).slice(11)}`}
+        rightSub={`锁牌 ${clockTextOf(first.lockedAt, tz)}`}
       />
 
       <TouchillMetaList
         rows={[
           {
-            left: pair('锁牌时间', stamp(first.lockedAt, tz), 'num'),
+            left: pair('锁牌时间', stampTextOf(first.lockedAt, tz), 'num'),
             right: pair('经办', first.lockedByName),
           },
         ]}

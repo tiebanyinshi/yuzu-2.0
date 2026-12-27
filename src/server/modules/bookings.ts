@@ -15,7 +15,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf, businessDayStart, HHMM, ISO_DATE } from '@shared/business-date';
+import { businessDateOf, businessDayStart, clockTextOf, HHMM, ISO_DATE, zonedParts } from '@shared/business-date';
 import {
   ACTIVE_BOOKING_STATUSES,
   BOOKING_KIND_LABELS,
@@ -110,10 +110,8 @@ const iso = (v: string | Date | null) => (v === null ? null : new Date(v).toISOS
 
 /** 门店时间的「M月D日 HH:mm」（给顾客看的提示用） */
 export function monthDayTime(at: Date, timeZone: string): string {
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-GB', { timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at).map((x) => [x.type, x.value]),
-  );
-  return `${Number(p.month)}月${Number(p.day)}日 ${p.hour}:${p.minute}`;
+  const { month, day } = zonedParts(at, timeZone);
+  return `${month}月${day}日 ${clockTextOf(at, timeZone)}`;
 }
 
 type BookingRow = Omit<BookingDetail, 'startsAt' | 'endsAt' | 'holdUntil' | 'createdAt' | 'confirmedAt' | 'arrivedAt' | 'cancelledAt' | 'noShowAt' | 'technicianText' | 'service'> & {

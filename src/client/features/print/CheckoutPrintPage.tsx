@@ -1,4 +1,5 @@
 import { PaperCanvas } from '../print-design/PaperCanvas';
+import { stampTextOf } from '@shared/business-date';
 import { rectangles } from '@shared/print-painter';
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
@@ -9,7 +10,7 @@ import { useLocalPrint } from './localPrint';
 import { api, errorMessage } from '../../lib/api';
 import { QrCode } from '../../components/QrCode';
 import { useSession } from '../../lib/session';
-import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
+import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillChip, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 // 80mm 结账单（汤崎极简高定风）：居中实付主角、三列消费明细、左竖线储值余额卡、并排开票二维码与紧凑签字栏。
@@ -60,7 +61,7 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
           <TouchillDarkBanner title="已反结账（本单作废）" code="VOIDED" />
           <div className="border-l-[3px] border-black py-0.5 pl-2 text-[11px]">
             <p className="font-bold">
-              {d.voidedByName} {d.voidedAt ? stamp(d.voidedAt, tz) : ''}
+              {d.voidedByName} {d.voidedAt ? stampTextOf(d.voidedAt, tz) : ''}
             </p>
             <p className="break-all">原因：{d.voidReason}</p>
           </div>
@@ -75,7 +76,7 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
           main={yuan(paid)}
           sub={
             <span className="font-mono text-[10.5px]">
-              {d.checkoutNo} · {stamp(d.createdAt, tz)}
+              {d.checkoutNo} · {stampTextOf(d.createdAt, tz)}
             </span>
           }
         />
@@ -88,7 +89,7 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
             right: pair('营业日', d.businessDate, 'num'),
           },
           {
-            left: pair('结账', stamp(d.createdAt, tz), 'num'),
+            left: pair('结账', stampTextOf(d.createdAt, tz), 'num'),
             right: pair('收银', d.operatorName),
           },
         ]}
@@ -96,7 +97,7 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
 
       {d.backfill && (
         <p className="mt-2 border border-black px-2 py-1 text-center text-[11px] font-bold" data-testid="print-backfill">
-          补录 · 纸质单 {d.backfill.slipNo}（{d.backfill.enteredByName} {stamp(d.backfill.enteredAt, tz)} 补录）
+          补录 · 纸质单 {d.backfill.slipNo}（{d.backfill.enteredByName} {stampTextOf(d.backfill.enteredAt, tz)} 补录）
         </p>
       )}
 

@@ -14,7 +14,7 @@
 //   11-储值退回.csv    当天的退储值单（v0.7.26）：每一行一笔原收款，退款方式与退款单号、扣回的赠金、经办人与授权人、原因
 // 优惠 / 免单与降档 / 免票授权在资金轨 R1.2 合并后加入异常清单。
 
-import { businessDateOf, businessDayStart } from '@shared/business-date';
+import { businessDateOf, businessDayStart, zonedText } from '@shared/business-date';
 import {
   businessBreakdown,
   CHECKOUT_METHOD_LABELS,
@@ -438,15 +438,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
   const checks = await consistencyChecks(sql, config.timezone);
   const fingerprint = await computeFingerprint(sql);
 
-  const stampOf = (iso: string | null) => {
-    if (!iso) return '';
-    const parts = Object.fromEntries(
-      new Intl.DateTimeFormat('en-CA', { timeZone: config.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
-        .formatToParts(new Date(iso))
-        .map((p) => [p.type, p.value]),
-    );
-    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
-  };
+  const stampOf = (iso: string | null) => (iso ? zonedText(iso, config.timezone, 'YYYY-MM-DD HH:mm:ss') : '');
 
   const s: SettlementSummary = day.summary;
   const files: ReconFile[] = [];

@@ -924,6 +924,7 @@ async function parseSheetBook(db: Db, config: object, sha256: string, staffId: n
       // 结构规模上限从 30 万降到 12 万（Codex 安全审查 f2dbf5a：29.5 万个空行解析一次要 280 毫秒、多占 130 MB）
       maxNodes: 120_000,
       maxTotal: SHEET_MAX_UNZIPPED,
+      overlappingMerges: 'discard',
       // 多读一张：读到了就知道后面还有表，标「表格太大」（Codex 审查 ec38502）
       maxSheets: SHEET_MAX_SHEETS + 1,
     });
@@ -938,10 +939,8 @@ async function parseSheetBook(db: Db, config: object, sha256: string, staffId: n
   const sheetsShown = book.sheets.slice(0, SHEET_MAX_SHEETS);
   let budget = SHEET_MAX_TOTAL_CHARS;
   let clipped = moreSheets;
-  // 合并单元格的总面积预算：所有合并区加起来不超过显示的格子数，互相重叠的、重复的不要（Codex 审查 ec38502：十万个重叠的合并区能卡死浏览器）
+  // 读表时已去掉重叠的合并区，裁到显示范围后也不会重叠，总面积最多是显示的格子数。
   const keepMerges = (merges: { r1: number; c1: number; r2: number; c2: number }[], maxRow: number, cols: number) => {
-    const taken = new Uint8Array((maxRow + 1) * Math.max(cols, 1));
-    let area = 0;
     const out: typeof merges = [];
     for (const m0 of merges) {
       if (out.length >= 2000) {
@@ -951,21 +950,6 @@ async function parseSheetBook(db: Db, config: object, sha256: string, staffId: n
       if (m0.r1 < 1 || m0.c1 < 0 || m0.r1 > maxRow || m0.c1 >= cols) continue;
       const m = { r1: m0.r1, c1: m0.c1, r2: Math.min(m0.r2, maxRow), c2: Math.min(m0.c2, cols - 1) };
       if (m.r2 <= m.r1 && m.c2 <= m.c1) continue;
-      const size = (m.r2 - m.r1 + 1) * (m.c2 - m.c1 + 1);
-      if (area + size > maxRow * cols) continue;
-      let overlap = false;
-      scan: for (let r = m.r1; r <= m.r2; r++) {
-        for (let c = m.c1; c <= m.c2; c++) {
-          if (taken[r * cols + c]) {
-            overlap = true;
-            break scan;
-          }
-        }
-      }
-      // 核对重叠时最多看 size 格，总共不超过 area 预算 + 被拒的这一次；被拒的计入预算，免得一直撞
-      area += size;
-      if (overlap) continue;
-      for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) taken[r * cols + c] = 1;
       out.push(m);
     }
     return out;

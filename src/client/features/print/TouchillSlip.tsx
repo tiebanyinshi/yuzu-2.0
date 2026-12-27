@@ -8,12 +8,6 @@ import { cn } from '../../lib/utils';
 
 const EXACT = '[print-color-adjust:exact] [-webkit-print-color-adjust:exact]';
 
-/** 按门店时区取 HH:mm（显式传 timeZone，不依赖设备本地时区） */
-export function slipTimeOnly(iso: string, timeZone: string): string {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
-  return `${parts.hour}:${parts.minute}`;
-}
-
 /** 45° 建筑感细斜纹提醒带（用于排队凭条、预结单、预付确认单、留夜确认单等非最终结算凭证） */
 export function TouchillStripeBanner({ left, right }: { left: string; right?: string }) {
   return (

@@ -11,6 +11,7 @@
 
 import { z } from 'zod';
 import { BACKFILL_WINDOW_HOURS, SLIP_NO_PATTERN, type BackfillKind, type BackfillMark } from '@shared/backfill';
+import { zonedText, type Instant } from '@shared/business-date';
 import { can } from '@shared/permissions';
 import type { Db, Tx } from '../../db';
 import type { Actor } from '../../lib/context';
@@ -35,8 +36,8 @@ export interface Backfill {
   issuerId?: number;
 }
 
-/** 提示里的时间（门店时区，月-日 时:分） */
-const fmt = (d: Date | string, timeZone: string) => new Date(d).toLocaleString('zh-CN', { timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+/** 提示里的时间（门店时区，月/日 时:分） */
+const fmt = (at: Instant, timeZone: string) => zonedText(at, timeZone, 'MM/DD HH:mm');
 
 /**
  * 核对补录的权限与实际时间的范围（结账前核对按实际时间计价时也用它）。

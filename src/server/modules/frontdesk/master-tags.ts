@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ISO_DATE } from '@shared/business-date';
+import { ISO_DATE, zonedText } from '@shared/business-date';
 import type { TagKind, TagZone } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import { toHalfWidth } from '@shared/halfwidth';
@@ -1223,19 +1223,6 @@ async function latestLogIdOf(db: Db, store: number): Promise<number> {
   return Number(row?.latestId ?? 0);
 }
 
-function formatStoreTimestamp(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).format(new Date(iso));
-}
-
 // ───────────────────────── 路由注册 ─────────────────────────
 
 export function registerMasterTagRoutes(app: FastifyInstance, deps: Deps): void {
@@ -1302,7 +1289,7 @@ export function registerMasterTagRoutes(app: FastifyInstance, deps: Deps): void 
     const csv = toCsv([
       ['时间', '营业日', '万能卡编号', '万能卡名称', '芯片号', '事件类型', '锁柜类型', '锁柜号', '在店来访单', '来源', '结果', '保管人', '经办人', '原因说明'],
       ...page.items.map((item) => [
-        formatStoreTimestamp(item.happenedAt, deps.config.timezone),
+        zonedText(item.happenedAt, deps.config.timezone, 'YYYY/MM/DD HH:mm:ss'),
         item.businessDate,
         item.masterCode,
         item.masterName,

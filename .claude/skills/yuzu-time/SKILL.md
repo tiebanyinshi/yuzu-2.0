@@ -47,7 +47,8 @@ date -u +%Y-%m-%dT%H:%M:%SZ
 | -------------------------------------------- | ------------------------------------------------------ | --------------------------------------------------------- |
 | 现在（和门店系统比过期、窗口）               | `new Date()` / `Date.now()`（服务端就是门店系统的钟）  | `serverNowMs()`（`src/client/lib/serverClock.ts`）        |
 | 门店的今天（自然日）                         | `todayIn(config.timezone)`（`src/server/lib/dates.ts`）| `storeToday()`（`src/client/lib/storeTime.ts`）           |
-| 某一刻在门店是哪天 / 几点                    | `dateIn` / `clockIn`；深处没 deps 用 `storeTimeZone()` | `storeParts` / `storeMinuteOfDay`、显示用 `formatTime`    |
+| 某一刻在门店是哪天 / 几点                    | `dateIn` / `clockIn`；深处没 deps 用 `storeTimeZone()` | `storeParts` / `storeMinuteOfDay`                         |
+| 时刻写成文字（导出、小票、提示、显示）       | `stampTextOf` / `zonedText`（`@shared/business-date`） | `formatTime` / `formatDateTime`…（`lib/utils`）；打印页同左 |
 | 门店某天几点是哪一刻                         | `zonedTime`（`src/shared/business-date.ts`）           | `storeTimeAt`；输入框来回 `storeWallValue` / `parseStoreWall` |
 | 营业日（按切换点）                           | `businessDateOf(at, config.timezone, 切换点)`          | 用会话、接口给的营业日，不自己算                          |
 | SQL 截日子                                   | `${todayIn(tz)}::date` 当参数，或 `AT TIME ZONE ${tz}` | —                                                         |
@@ -55,7 +56,7 @@ date -u +%Y-%m-%dT%H:%M:%SZ
 步骤：
 
 1. 新接口要被设备一打开就调的（终端、平板），回复带 `serverTime`（照 `terminalMe`）；别的页面不用管，每分钟一次的连通检查 `/api/ping` 已顺带校正 `serverNowMs()`。
-2. 写完跑 `npm run check:code`（第 9 条拦 `getHours` / `setHours` / `getTimezoneOffset`、UTC 当今天、写死 `Asia/Shanghai` 与 `+08:00`、没写 `timeZone` 的 `Intl.DateTimeFormat`、SQL `current_date`）和 `npm run check:gov`（页面上没写 `timeZone` 的 `toLocaleTimeString` 记在 `locale-time`，只降不升）。被拦了照提示换成上表的函数，不加例外。
+2. 写完跑 `npm run check:code`（第 9 条拦 `getHours` / `setHours` / `getTimezoneOffset`、UTC 当今天、写死 `Asia/Shanghai` 与 `+08:00`、`business-date` 以外自己写的 `Intl.DateTimeFormat` 与 `toLocaleTimeString`、SQL `current_date`）。被拦了照提示换成上表的函数，不加例外；没有要的样式在 `business-date` 的 `STYLES` 里加一条。
 3. 用例：vitest 进程固定在 UTC（`tests/app-only-env.ts`），写一条北京时间 0 点到营业日切换之间的时刻（UTC 还是前一天），断言门店的日子，照 `tests/store-time.test.ts`。门店时区按传进去的算，期望值写成 `new Date('2026-12-15T01:30+08:00')`，不写 `new Date(2026, 11, 15, 1, 30)`（那是进程时区）。
 4. 设备钟不准的浏览器用例只改页面的 `Date`（照 `e2e-canteen/terminal.spec.ts`「终端时钟慢 3 分钟照样认码」的 `addInitScript`），不用 `page.clock`：它连 `performance.now` 一起改，扫码枪的按键间隔会乱，码被当成乱码。
 5. `npm run test:plan` 命中 R42、R43 的逐条在 PR 说明里写核对结果。

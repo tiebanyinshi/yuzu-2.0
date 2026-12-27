@@ -35,7 +35,7 @@ import { policyFor, preparePlan, riskFlags } from './policy';
 import { hashRequest } from '../../lib/idempotency';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { erpOpAbandoned } from '../erp-ops';
-import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
+import { DEFAULT_STORE_TIMEZONE, zonedParts } from '@shared/business-date';
 
 export interface DocRow {
   id: number;
@@ -830,8 +830,7 @@ export async function addCc(tx: Tx, doc: DocRow, opts: { reason: string; special
 
 /** 日报：每天 18 点以后，把还没发的普通知会按人汇总成一条站内信（重复跑不会重复发） */
 export async function sendCcDigest(db: Sql, timeZone: string, now = new Date()): Promise<number> {
-  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone }).format(now));
-  if (hour < 18) return 0;
+  if (zonedParts(now, timeZone).hour < 18) return 0;
   const today = dateIn(now, timeZone);
   return db.begin(async (tx) => {
     type DigestRow = { id: number; staffId: number; title: string; bizNo: string };

@@ -4,6 +4,7 @@
 import { useMemo } from 'react';
 import { useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { PRICE_TIER_LABELS } from '@shared/catalog';
 import type { RoomOpenPrintData, RoomOpenPrintRoom } from '@shared/room-print';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
@@ -11,8 +12,8 @@ import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { localPrintActions, useLocalPrint } from './localPrint';
-import { PrintFrame, stamp, yuan } from './PrintFrame';
-import { TouchillBrandHead, TouchillCallout, TouchillChip, TouchillFoot, TouchillHero, TouchillSectionTitle, TouchillSignRow, slipTimeOnly } from './TouchillSlip';
+import { PrintFrame, yuan } from './PrintFrame';
+import { TouchillBrandHead, TouchillCallout, TouchillChip, TouchillFoot, TouchillHero, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 function RoomOpenSlip({ room, tz, hidePrice }: { room: RoomOpenPrintRoom; tz: string; hidePrice: boolean }) {
   const showPrice = !hidePrice && room.totalAmount !== null;
@@ -29,7 +30,7 @@ function RoomOpenSlip({ room, tz, hidePrice }: { room: RoomOpenPrintRoom; tz: st
         leftMain={room.code}
         leftSub={[room.floor ? `${room.floor}F` : '', room.categoryName, `${room.guests.length} 位`].filter(Boolean).join(' · ')}
         rightKicker="开房时刻"
-        rightMain={slipTimeOnly(room.openedAt, tz)}
+        rightMain={clockTextOf(room.openedAt, tz)}
         rightSub={`开单员 ${room.sellerText}`}
       />
 
@@ -132,7 +133,7 @@ function RoomOpenSlip({ room, tz, hidePrice }: { room: RoomOpenPrintRoom; tz: st
       )}
 
       <TouchillSignRow label="领位 / 房间核对" />
-      <TouchillFoot left={room.docNo} right={stamp(room.openedAt, tz)} />
+      <TouchillFoot left={room.docNo} right={stampTextOf(room.openedAt, tz)} />
     </article>
   );
 }

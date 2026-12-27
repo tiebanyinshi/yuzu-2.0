@@ -55,11 +55,11 @@ export function BindingQueue({ revision, onRefresh, onRecord, onForm }: { revisi
                   </strong>
                   <p>{request.reason}</p>
                   <small>
-                    申请人 {request.requester.name} · {localTime(request.createdAt, d.timezone)}
+                    申请人 {request.requester.name} · {localTime(request.createdAt)}
                   </small>
                   {request.reviewer && (
                     <small>
-                      审核 {request.reviewer.name} · {request.reviewReason} · {localTime(request.resolvedAt, d.timezone)}
+                      审核 {request.reviewer.name} · {request.reviewReason} · {localTime(request.resolvedAt)}
                     </small>
                   )}
                   {d.capabilities.manage && request.status === 'pending' && (

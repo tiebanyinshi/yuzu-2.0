@@ -384,16 +384,6 @@ export function emenuLayoutInfo(layout: string): EmenuLayoutInfo {
   };
 }
 
-// ───────────────────────── 供应时段 ─────────────────────────
-
-/** 一天里的第几分钟（0–1439）；start > end 为跨零点 */
-/** 这个时刻在门店时区是一天里的第几分钟 */
-export function minuteOfDay(at: Date, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at);
-  const n = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  return (n('hour') % 24) * 60 + n('minute');
-}
-
 // ───────────────────────── 平板上看到的菜单 ─────────────────────────
 
 /**

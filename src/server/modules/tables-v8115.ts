@@ -9,6 +9,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { zonedText, type Instant } from '@shared/business-date';
 import { MAX_TABLES_PER_CHECKOUT } from '@shared/dining';
 import {
   MAX_MAINTENANCE_DAYS,
@@ -467,7 +468,7 @@ export async function splitTable(deps: Deps, subId: number, raw: unknown, ctx: O
 export async function tableHistory(db: Db, tableId: number, timeZone: string): Promise<TableHistory> {
   const [t] = await db<{ id: number; name: string }[]>`SELECT id, name FROM dining_tables WHERE id = ${tableId} AND store_id = ${currentStoreId()}`;
   if (!t) throw notFound('桌台不存在');
-  const when = (d: string | Date) => new Intl.DateTimeFormat('zh-CN', { timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(d));
+  const when = (at: Instant) => zonedText(at, timeZone, 'MM/DD HH:mm');
   const entries: (TableHistoryEntry & { order: number })[] = [];
   const add = (kind: TableHistoryKind, at: string | Date, operatorName: string, text: string, sessionNo: string | null, order: number) =>
     entries.push({ kind, at: new Date(at).toISOString(), operatorName, text, sessionNo, order });

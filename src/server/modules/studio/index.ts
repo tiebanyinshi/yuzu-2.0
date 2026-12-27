@@ -10,8 +10,8 @@
 import { randomInt } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { minuteOfDay } from '@shared/business-date';
 import { MEAL_PERIOD_LABELS } from '@shared/dining-meals';
-import { minuteOfDay } from '@shared/emenu';
 import {
   allOrderableMenu,
   changedScreens,

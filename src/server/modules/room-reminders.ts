@@ -8,6 +8,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { clockTextOf } from '@shared/business-date';
 import { DEFAULT_REMINDER_CONTENT, MAX_OPEN_REMINDERS, MAX_REMINDER_CONTENT, MAX_REMINDER_HOURS, REMINDER_STATUS_LABELS, type ReminderStatus, type RoomReminderView } from '@shared/room-center-1211';
 import { can, permissionsOf, type Duty, type Permission, type Role } from '@shared/permissions';
 import { loadRoleOverrides, staffSubject } from '../auth/role-permissions';
@@ -190,8 +191,6 @@ export async function endReminder(deps: Deps, reminderId: number, status: 'done'
   });
 }
 
-const hhmm = (d: Date, tz: string) => new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz }).format(d);
-
 /**
  * 每分钟（本店）：到点还没推送的提醒推给前台、钟房与服务员（站内信，同一条只推一次，记 notified_at）；
  * 客人已经结账离店的不推，记「取消」（系统，说明「客人已离店」；没到点的也一起取消）。一条一笔事务，推不了的下一分钟重来。返回推了几条
@@ -238,7 +237,7 @@ async function sweepStore(deps: Pick<Deps, 'sql' | 'config'>, now: Date): Promis
           {
             kind: 'system',
             title: `${r.content}：${r.room} 手牌 ${r.tagCode}`,
-            body: `${hhmm(new Date(r.remindAt), deps.config.timezone)} 的提醒到点了：${r.room} 手牌 ${r.tagCode}「${r.content}」。请服务员 / 钟房去处理，处理完在房态中心的提醒里点「已完成」`,
+            body: `${clockTextOf(r.remindAt, deps.config.timezone)} 的提醒到点了：${r.room} 手牌 ${r.tagCode}「${r.content}」。请服务员 / 钟房去处理，处理完在房态中心的提醒里点「已完成」`,
             link: '/crm/room-center',
             ref: { type: 'room_reminder', id: Number(r.id) },
           },

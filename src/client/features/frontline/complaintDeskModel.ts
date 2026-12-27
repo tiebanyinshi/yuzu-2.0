@@ -2,6 +2,7 @@
  * 客诉台账新版（ComplaintDeskPage）的纯逻辑：营业日范围、自选起止、状态字眼、超时、输入框筛、认牌号、刷卡时提示的话。
  * 不依赖 React 与 DOM，单元用例 tests/frontline-complaints.test.ts。
  */
+import { calendarDateOf } from '@shared/business-date';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import type { ComplaintRow, ComplaintStatus } from '@shared/frontdesk-v8223';
 import { toHalfWidth } from '@shared/halfwidth';
@@ -129,16 +130,13 @@ export function ledgerStats(rows: readonly ComplaintRow[], nowMs: number) {
   };
 }
 
-/** 某一刻在门店时区是哪一天（YYYY-MM-DD） */
-export const dayIn = (at: string | number, timeZone: string) => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone }).format(new Date(at));
-
 /**
  * 时间那一格：登记的那一刻（按 createdAt 的日子，不按来访的营业日：过夜的客人今天记的照样只写几点）。
  * 今天的只写几点，昨天写「昨天」，更早的写月-日，不在今年的带年份
  */
 export function whenText(r: Pick<ComplaintRow, 'createdAt'>, time: string, timeZone: string, nowMs: number): string {
-  const day = dayIn(r.createdAt, timeZone);
-  const now = dayIn(nowMs, timeZone);
+  const day = calendarDateOf(r.createdAt, timeZone);
+  const now = calendarDateOf(nowMs, timeZone);
   if (day === now) return time;
   if (day === daysBefore(now, 1)) return `昨天 ${time}`;
   return `${day.slice(0, 4) === now.slice(0, 4) ? day.slice(5) : day} ${time}`;
