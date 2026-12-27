@@ -1,5 +1,5 @@
 // 客人与提醒（8.2.3，docs/V8223_FRONTDESK.md）：后台「手牌与前台 → 客人与提醒」——客人类别、客人偏好的字段、进客诉台账的标签、
-// 区域拥挤提示与高风险提示的阈值、高风险推给谁。存在 frontdesk_guest_rules（按店），只改提交的那一块。
+// 区域拥挤提示与客人待处理的挂账门槛、站内提醒推给谁。存在 frontdesk_guest_rules（按店），只改提交的那一块。
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
@@ -159,18 +159,18 @@ export function GuestRulesCard() {
             <Field label="一个区在店超过几人提示换区" hint="0 = 不按这个提示" htmlFor="crowd-area">
               <Input id="crowd-area" inputMode="numeric" value={areaMax} onChange={(e) => setAreaMax(e.target.value)} className="h-10" data-testid="guest-rules-area-max" />
             </Field>
-            <Field label="在店超过几小时算高风险" hint="0 = 不按时长" htmlFor="risk-hours">
+            <Field label="在店超过几小时推提醒" hint="0 = 不按时长推；页面上的提醒按浴票（满 24、48……小时），不看这一项" htmlFor="risk-hours">
               <Input id="risk-hours" inputMode="numeric" value={stayHours} onChange={(e) => setStayHours(e.target.value)} className="h-10" data-testid="guest-rules-stay-hours" />
             </Field>
-            <Field label="挂账超过多少元算高风险" hint="0 = 不按金额（不含门票）" htmlFor="risk-amount">
+            <Field label="挂账超过多少元要处理" hint="不含门票，先减押金和预付；0 = 不按金额" htmlFor="risk-amount">
               <MoneyInput id="risk-amount" value={amount} onChange={(e) => setAmount(e.target.value)} data-testid="guest-rules-amount" />
             </Field>
           </section>
           <section>
-            <p className="mb-2 text-[13px] font-bold text-ink-2">高风险推给谁</p>
-            <Segmented value={notify} onChange={setNotify} ariaLabel="高风险推给谁" options={RISK_NOTIFY_LEVELS.map((l) => ({ value: l, label: RISK_NOTIFY_LABELS[l] }))} />
+            <p className="mb-2 text-[13px] font-bold text-ink-2">提醒推给谁</p>
+            <Segmented value={notify} onChange={setNotify} ariaLabel="提醒推给谁" options={RISK_NOTIFY_LEVELS.map((l) => ({ value: l, label: RISK_NOTIFY_LABELS[l] }))} />
             <p className="mt-1.5 text-[12.5px] text-ink-3">
-              都会在发卡台、收银台的牌上标红、进「高风险」列表；选了推送的，每位客人每一样（超时、大额）推一次站内通知（接了企业微信等外发通道的跟着发）。
+              挂账超过的都会在发卡台、收银台标「挂账多」、进「客人待处理」；选了推送的，每位客人每一样（超时、大额）推一次站内通知（接了企业微信等外发通道的跟着发）。
             </p>
           </section>
           {error && <Notice tone="error" title={error} />}

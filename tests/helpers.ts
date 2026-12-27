@@ -1039,6 +1039,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1156_massage_item_sync_validate.sql',
   '1157_cs_reviews_v3.sql',
   '1158_cs_reviews_v3_validate.sql',
+  '1160_guest_pending.sql',
+  '1161_guest_pending_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

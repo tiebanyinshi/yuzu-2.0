@@ -59,8 +59,8 @@ export async function visitIncidents(db: Db, visitId: number): Promise<VisitInci
 
 /** 一次来访上异常的处理记录（指派、处理结果），给经办记录用 */
 export async function visitIncidentEvents(db: Db, visitId: number) {
-  return db<{ kind: VisitIncident['kind']; action: 'assign' | 'resolve'; note: string; assigneeName: string | null; operatorName: string; createdAt: string }[]>`
-    SELECT i.kind, e.action, e.note, asg.display_name AS assignee_name, s.display_name AS operator_name, e.created_at
+  return db<{ incidentId: number; kind: VisitIncident['kind']; action: 'assign' | 'resolve'; note: string; assigneeName: string | null; operatorName: string; createdAt: string }[]>`
+    SELECT e.incident_id, i.kind, e.action, e.note, asg.display_name AS assignee_name, s.display_name AS operator_name, e.created_at
     FROM visit_incident_events e JOIN visit_incidents i ON i.id = e.incident_id JOIN staff s ON s.id = e.operator_id
     LEFT JOIN staff asg ON asg.id = e.assignee_id
     WHERE i.visit_id = ${visitId} ORDER BY e.id`;

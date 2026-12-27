@@ -198,7 +198,7 @@ export function tagOpDone(op: TagOp, t: Pick<BoardTag, 'locked' | 'serviceStatus
   return t.serviceStatus === 'normal';
 }
 
-/** 这一笔请求（接口与请求体）：锁定带原因；解锁现在不收原因（照样带上，服务端不认就不记，见接口清单）；报修、暂停的原因写进说明 */
+/** 这一笔请求（接口与请求体）：锁定、解锁都带原因（解锁的 2026-12-27 起服务端必填）；报修、暂停的原因写进说明 */
 export function tagOpRequest(op: TagOp, tagId: number, reason: string): { url: string; body: Record<string, unknown> } {
   if (op === 'lock') return { url: `/api/frontdesk/tags/${tagId}/lock`, body: { reason } };
   if (op === 'unlock') return { url: `/api/frontdesk/tags/${tagId}/unlock`, body: { reason } };

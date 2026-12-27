@@ -10,7 +10,7 @@
 //   ④ 刷卡（键盘式读卡器，需求方 2026-12-01）：自己绑三张卡、走完解绑；只在宽度 ≥ 1280 的项目里跑，不发牌；
 //   ⑤ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，只读）；
 //   ⑥ 换到原地址前补的几条（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节）：页头统计与角标、「手牌」视图的「全部」手牌板与筛选（只读）；
-//      超时 / 高风险色标、高风险提醒、上报后异常待办角标加一（值班经理 zhangjl 按纸质单补录 13、25 小时前进店的客人，只在宽度 ≥ 1280 的项目里跑，走完撤销）。
+//      客人待处理的红标、清单、点「已处理」一起消（店主 2026-12-27）（值班经理 zhangjl 按纸质单补录 13、25 小时前进店的客人，只在宽度 ≥ 1280 的项目里跑，走完撤销）。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan、前台 xiaozhou，密码 yuzu2026；仅独立演示库）。
 // 只读的几条不发牌；完整流程自己发一张、自己取消（不产生费用、不碰钱箱），可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -57,7 +57,7 @@ interface BoardTag {
   visit: { id: number; guestLabel: string } | null;
 }
 
-const boardOf = (page: Page) => getJson<{ tags: BoardTag[]; stats: { inStore: number; free: number; locked: number; groups: number }; risk: { openTodos: number } }>(page, '/api/frontdesk/board');
+const boardOf = (page: Page) => getJson<{ tags: BoardTag[]; stats: { inStore: number; free: number; locked: number; groups: number; toRecover?: number } }>(page, '/api/frontdesk/board');
 
 const digitsOf = (code: string) => code.replace(/[^0-9]/g, '');
 /** 数字部分全库只此一张的牌：敲牌号时页面按数字找牌（「敲末几位也行」），数字和别的牌一样的会先问是哪一张 */
@@ -118,7 +118,7 @@ test.describe('前端线 · 发卡台（新版）', () => {
     // 一排 F 键照 demo 的键位（768 宽以上才排出来；这里的三个尺寸都有）
     const fkeys = page.getByTestId('issue-fkeys');
     // 前台体验 12（店主 2026-12-15）：F2 只填称呼（CRMZ3、CRMZ5，原「称呼 / 票种」）；没接上的 F5、F6 在按键旁直接写「未开放」
-    for (const key of ['F2 称呼', 'F3 快记客诉', 'F4 会员', 'F5 有预约', 'F6 验券', 'F8 客人卡', 'F9 异常待办']) await expect(fkeys).toContainText(key);
+    for (const key of ['F2 称呼', 'F3 快记客诉', 'F4 会员', 'F5 有预约', 'F6 验券', 'F8 客人卡', 'F9 客人待处理']) await expect(fkeys).toContainText(key);
     await expect(fkeys).not.toContainText('票种');
     for (const key of ['F5', 'F6']) {
       await expect(page.getByTestId(`issue-fkey-${key}`)).toContainText('未开放');
@@ -281,7 +281,7 @@ test.describe('前端线 · 发卡台（新版）', () => {
 });
 
 test.describe('前端线 · 发卡台（新版）· 换到原地址前补的（只读）', () => {
-  test('页头一行统计写着在店、空闲、同行（有锁着的写锁定），和接口的数一样；「异常手牌」角标是锁着的牌几张', async ({ page }) => {
+  test('页头一行统计写着在店、空闲、同行（有锁着的写锁定），和接口的数一样；「手牌待处理」角标只数要找回的，挂失、未交回', async ({ page }) => {
     await login(page, 'linlan');
     await openDesk(page);
     const stats = page.getByTestId('desk-stats');
@@ -294,22 +294,28 @@ test.describe('前端线 · 发卡台（新版）· 换到原地址前补的（�
         async () => {
           const b = await boardOf(page);
           const text = (await stats.textContent()) ?? '';
-          const locked = b.tags.filter((t) => t.locked).length;
-          const badge = page.getByTestId('tag-exceptions-count');
-          const badgeOk = locked === 0 ? (await badge.count()) === 0 : (await badge.textContent()) === String(locked > 99 ? '99+' : locked);
-          // 「异常待办」角标取状态板的全店待办数（同旧版），别的终端上报的也跟着变
-          const todo = page.getByTestId('incident-todo-count');
-          const n = b.risk.openTodos;
-          const todoOk = n === 0 ? (await todo.count()) === 0 : (await todo.textContent()) === String(n > 99 ? '99+' : n);
-          return todoOk && text.includes(`在店 ${b.stats.inStore}`) && text.includes(`空闲 ${b.stats.free}`) && (b.stats.locked === 0 || text.includes(`锁定 ${b.stats.locked}`)) && badgeOk;
+          const badge = page.getByTestId('tag-pending-count');
+          const lost = b.stats.toRecover ?? 0;
+          const badgeOk = lost === 0 ? (await badge.count()) === 0 : (await badge.textContent()) === String(lost > 99 ? '99+' : lost);
+          return text.includes(`在店 ${b.stats.inStore}`) && text.includes(`空闲 ${b.stats.free}`) && (b.stats.locked === 0 || text.includes(`锁定 ${b.stats.locked}`)) && badgeOk;
         },
         { timeout: 30_000 },
       )
       .toBe(true);
-    // 新补的两个工具在页头：异常待办（同 F9）、高风险
-    for (const id of ['tool-todos', 'tool-risks', 'tool-exceptions', 'tool-find', 'tool-checks']) await expect(page.getByTestId(id), id).toBeVisible();
-    await page.getByTestId('tool-risks').click();
-    await expect(page.getByRole('dialog').filter({ hasText: '高风险提醒' })).toBeVisible();
+    // 店主 2026-12-27：三个入口并成两个，「客人待处理」（同 F9）与「手牌待处理」（锁牌也从这里登记）
+    for (const id of ['tool-todos', 'tool-exceptions', 'tool-find', 'tool-checks']) await expect(page.getByTestId(id), id).toBeVisible();
+    for (const id of ['tool-risks', 'tool-lock']) await expect(page.getByTestId(id), id).toHaveCount(0);
+    await page.getByTestId('tool-todos').click();
+    const guests = page.getByTestId('todo-panel');
+    await expect(guests).toBeVisible();
+    await guests.getByRole('radio', { name: '已处理' }).click();
+    await expect(page.getByTestId('guest-handled')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('tool-exceptions').click();
+    const tagsDialog = page.getByRole('dialog').filter({ hasText: '手牌待处理' });
+    await expect(tagsDialog).toContainText('要找回的');
+    await tagsDialog.getByRole('radio', { name: '已处理' }).click();
+    await expect(tagsDialog.getByTestId('tag-handled')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
   });
@@ -403,7 +409,7 @@ test.describe('前端线 · 发卡台（新版）· 带着地址参数过来', (
     await expect(page.getByTestId('bill-tag')).toHaveText(tag!.code);
   });
 
-  test('客人卡上按 7 带到收银台：只带 v，不带 resume（到了不会自动进收款；F9 是异常待办，不是买单）', async ({ page }) => {
+  test('客人卡上按 7 带到收银台：只带 v，不带 resume（到了不会自动进收款；F9 是客人待处理，不是买单）', async ({ page }) => {
     await login(page, 'linlan');
     const tag = (await boardOf(page)).tags.find((t) => t.visit);
     test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
@@ -702,7 +708,7 @@ test.describe('前端线 · 发卡台（新版）· 发牌', () => {
   });
 });
 
-test.describe('前端线 · 发卡台（新版）· 超时与高风险', () => {
+test.describe('前端线 · 发卡台（新版）· 客人待处理', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '要补录、上报，只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);
 
@@ -740,7 +746,7 @@ test.describe('前端线 · 发卡台（新版）· 超时与高风险', () => {
   }
 
   // 收银台改版 CX37（店主 2026-12-07）起超时按浴票：满 24 小时（第 2 张浴票）标红「第 2 张浴票」，不满 24 小时的不标（原来的「超 12 小时」黄标、「超 24 小时」橙标去掉）
-  test('满 24 小时（第 2 张浴票）在在店已登记、客人卡、「全部」手牌板上标红带字，不满 24 小时的不标；高风险提醒点一行打开那位客人；上报以后页头异常待办的角标加一', async ({ page }) => {
+  test('满 24 小时（第 2 张浴票）在在店已登记、客人卡、「全部」手牌板上标红带字，不满 24 小时的不标；客人待处理点一行打开那位客人，点「已处理」各处红标一起消；上报以后角标加一', async ({ page }) => {
     await login(page, 'zhangjl');
     const visits: number[] = [];
     try {
@@ -752,49 +758,51 @@ test.describe('前端线 · 发卡台（新版）· 超时与高风险', () => {
       const c = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: cCode, zone: 'male' }] } });
       expect(c.status(), await c.text()).toBe(201);
       visits.push(((await c.json()) as { visits: { id: number }[] }).visits[0]!.id);
-      const rules = await getJson<{ risk: { stayHours: number } }>(page, '/api/frontdesk/guest-rules');
-      const riskOn = rules.risk.stayHours > 0 && rules.risk.stayHours <= 25;
 
       await openDesk(page);
       // 在店已登记：有标记的牌列色标（颜色配字、配图标，字不小于 16 像素）；不满 24 小时、刚进店的不标
-      const overB = page.getByTestId(`group-tag-${b.code}-overstay`);
+      const overB = page.getByTestId(`group-tag-${b.code}-pending`);
       await expect(overB).toHaveText('第 2 张浴票');
       await expect(overB).toHaveAttribute('data-tone', 'clay');
-      await expect(page.getByTestId(`group-tag-${a.code}-overstay`)).toHaveCount(0);
+      await expect(page.getByTestId(`group-tag-${a.code}-pending`)).toHaveCount(0);
       await expect(page.getByTestId(`group-${cCode}`)).toBeVisible();
-      await expect(page.getByTestId(`group-tag-${cCode}-overstay`)).toHaveCount(0);
+      await expect(page.getByTestId(`group-tag-${cCode}-pending`)).toHaveCount(0);
       expect(await overB.evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
 
       // 「全部」手牌板上的卡片一样
       await page.keyboard.press('F7');
       await page.getByTestId('area-tab-all').click();
       const board = page.getByTestId('issue-board');
-      await expect(board.getByTestId(`tag-${b.code}-overstay`)).toHaveText('第 2 张浴票');
-      await expect(board.getByTestId(`tag-${a.code}-overstay`)).toHaveCount(0);
+      await expect(board.getByTestId(`tag-${b.code}-pending`)).toHaveText('第 2 张浴票');
+      await expect(board.getByTestId(`tag-${a.code}-pending`)).toHaveCount(0);
 
-      if (riskOn) {
-        // 高风险：在店已登记标红，页头角标有数；点开列表、点这一行，就地打开他的客人卡
-        await expect(page.getByTestId(`group-tag-${b.code}-risk`)).toBeVisible();
-        await expect(page.getByTestId('risk-alert-count')).toBeVisible();
-        expect(Number((await page.getByTestId('risk-alert-count').textContent())?.replace('+', ''))).toBeGreaterThanOrEqual(1);
-        await page.getByTestId('tool-risks').click();
-        const list = page.getByTestId('risk-alerts');
-        await expect(list).toContainText(b.code);
-        await list.locator('li').filter({ hasText: b.code }).getByRole('button').click();
-        await expect(page.locator('[role="dialog"]')).toHaveCount(0);
-      } else {
-        await board.getByTestId(`tag-${b.code}`).click();
-      }
+      // 页头「客人待处理」：角标有数，点开清单、点这一位，就地打开他的客人卡
+      const count = async () => Number(((await page.getByTestId('guest-pending-count').count()) ? await page.getByTestId('guest-pending-count').textContent() : '0')?.replace('+', ''));
+      expect(await count()).toBeGreaterThanOrEqual(1);
+      await page.getByTestId('tool-todos').click();
+      const rowB = page.getByTestId(`pending-${b.code}`);
+      await expect(rowB).toContainText('满 24 小时，开始算第 2 张浴票');
+      await rowB.getByRole('button').first().click();
       const card = page.getByTestId('guest-card');
       await expect(card).toContainText(b.code);
-      await expect(page.getByTestId('card-overstay')).toHaveText('第 2 张浴票');
-      if (riskOn) await expect(page.getByTestId('card-risk')).toBeVisible();
+      await expect(page.getByTestId('card-pending')).toHaveText('第 2 张浴票');
       await page.keyboard.press('Escape');
       await expect(card).toHaveCount(0);
 
-      // 上报（客人卡 6 → 3）：页头「异常待办」的角标跟着加一
-      const todosNow = async () => (await getJson<{ todos: unknown[] }>(page, '/api/frontdesk/incidents/todos')).todos.length;
-      const before = await todosNow();
+      // 点「已处理」写一句：清单里、手牌上的红标一起消（浴票那一张改成灰底）；「已处理」里查得到
+      await page.keyboard.press('F9');
+      await page.getByTestId(`pending-handle-${b.code}`).click();
+      await expect(page.getByTestId('ask-panel')).toContainText(`${b.code} 已处理`);
+      await page.keyboard.press('1');
+      await expect(rowB).toHaveCount(0);
+      await expect(overB).toHaveCount(0);
+      await expect(page.getByTestId(`group-tag-${b.code}-overstay`)).toHaveAttribute('data-tone', 'neutral');
+      await page.getByTestId('todo-panel').getByRole('radio', { name: '已处理' }).click();
+      await expect(page.getByTestId(`handled-${b.code}`)).toContainText('人还在店，已提醒结账');
+      await page.keyboard.press('Escape');
+
+      // 上报（客人卡 6 → 3）：直接写情况，不选跟进人；角标跟着加一
+      const before = await count();
       await board.getByTestId(`tag-${cCode}`).click();
       await expect(card).toContainText(cCode);
       await page.keyboard.press('6');
@@ -805,9 +813,14 @@ test.describe('前端线 · 发卡台（新版）· 超时与高风险', () => {
       await note.fill('E2E 前端线：客人要人陪同');
       await note.press('Enter');
       await expect(page.getByText(`手牌 ${cCode}：上报记下了`)).toBeVisible({ timeout: 30_000 });
-      expect(await todosNow()).toBeGreaterThanOrEqual(before + 1);
-      await expect.poll(async () => Number(((await page.getByTestId('incident-todo-count').textContent()) ?? '0').replace('+', '')), { timeout: 30_000 }).toBeGreaterThanOrEqual(before + 1);
-      await expect(page.getByTestId(`group-tag-${cCode}-todo`)).toBeVisible();
+      await expect.poll(count, { timeout: 30_000 }).toBeGreaterThanOrEqual(before + 1);
+      await expect(page.getByTestId(`group-tag-${cCode}-pending`)).toHaveText('上报');
+      // 收银台：左栏同一位、账单抬头带当时写的那句话，没有「已处理」按钮
+      await page.goto(`/crm/cashier?v=${visits[2]}`);
+      const labels = page.getByTestId('bill-pending');
+      await expect(labels).toContainText('上报');
+      await expect(labels).toContainText('E2E 前端线：客人要人陪同');
+      await expect(labels.getByRole('button')).toHaveCount(0);
     } finally {
       for (const id of visits) await cleanup(page, id);
     }

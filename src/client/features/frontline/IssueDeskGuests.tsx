@@ -1,38 +1,38 @@
 /**
- * 发卡台（IssueDeskPage）「在店客人」的几块：右上在店已登记、右下的异常待办和客人卡，还有客人卡上那九个动作。
+ * 发卡台（IssueDeskPage）「在店客人」的几块：右上在店已登记、右下的客人待处理和客人卡，还有客人卡上那九个动作。
  * 画面只管画，状态都在 IssueDeskPage 里，全靠 props；动作要用的东西（就地问一句、提示、接口的收尾）也由页面传进来。
  */
+import { useEffect, useRef } from 'react';
 import type { NavigateFunction } from 'react-router';
 import { awayUntilText } from '@shared/away-lock';
 import { areaLabel } from '@shared/desk-areas';
 import { kidsCount, kidsLabel, NO_KIDS, normalizeTagCode, tagArea, tagBlockedText, ZONE_LABELS, type BoardTag, type BoardVisit, type VisitDetail } from '@shared/frontdesk';
-import { INCIDENT_KIND_LABELS, type IncidentKind, type IncidentTodo } from '@shared/frontdesk-risk';
+import { INCIDENT_KIND_LABELS, type IncidentKind } from '@shared/frontdesk-risk';
+import type { GuestHandledRow, PendingGuest } from '@shared/guest-pending';
 import { formatYuan, parseYuan } from '@shared/money';
 import { ticketExtraOf } from '@shared/ticket-pick';
 import { api } from '../../lib/api';
-import { cn, formatTime, uuid } from '../../lib/utils';
-import { Money } from '../../components/Money';
+import { cn, formatDateTime, formatRecent, formatTime, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import type { useToast } from '../../components/Toast';
-import { Button, Kbd, Skeleton } from '../../components/ui';
-import { pressKey } from './deskKit';
+import { Button, Kbd, Segmented, Skeleton } from '../../components/ui';
 import type { useAsk } from './deskKit';
 import { openPrebill } from '../frontdesk/hotkeys';
 import { visitMarked, type AskTagFn, type IssueGroup } from './issueDeskModel';
 import type { useDeskMember } from './deskMember';
+import { HandledDays } from '../frontdesk/HandledDays';
 import { VisitStatusChips } from '../frontdesk/parts';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { GuestKids } from './IssueDeskKids';
 import { awayDeskLink, issueDeskAwayAct } from './cashierDeskAway';
-import { stayMinutes, stayText, useGuestRules, type useBoard, type useIncidentTodos, type useVisit } from '../frontdesk/queries';
+import { stayMinutes, stayText, useGuestRules, type useBoard, type useVisit } from '../frontdesk/queries';
 
 /** 右上：在店已登记（一组一行，主牌打头） */
 export function IssueDeskGroups({
   board,
   groups,
   group,
-  todoCount,
   serving,
   cats,
   now,
@@ -45,8 +45,6 @@ export function IssueDeskGroups({
   groups: IssueGroup[];
   /** 光标所在的那一组 */
   group: IssueGroup | undefined;
-  /** 全店没处理完的异常待办几条（页头同一个数，来自状态板） */
-  todoCount: number;
   serving: boolean;
   cats: string[];
   now: number;
@@ -60,11 +58,6 @@ export function IssueDeskGroups({
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(300px,35cqw,440px)]" data-testid="issue-groups">
       <div className="flex shrink-0 flex-wrap items-baseline gap-x-3 border-b border-line px-4 py-3">
         <h2 className="text-[14px] font-bold">在店已登记</h2>
-        {todoCount > 0 && (
-          <button type="button" onClick={() => pressKey('F9')} className="rounded-full bg-clay-soft px-2 text-[12px] font-bold text-clay" data-testid="todo-badge">
-            异常待办 {todoCount} 条 F9
-          </button>
-        )}
         <span className="num text-[12px] text-ink-3">
           {groups.length} 组 · {groups.reduce((n, g) => n + g.tags.length, 0)} 张
         </span>
@@ -80,7 +73,7 @@ export function IssueDeskGroups({
           const female = g.tags.filter((t) => t.zone === 'female').length;
           // 1 米以下儿童（店主 2026-12-17）：这一组的牌上一共记了几位（不占牌）
           const kids = g.tags.reduce((k, t) => ({ boys: k.boys + (t.visit!.kids?.boys ?? 0), girls: k.girls + (t.visit!.kids?.girls ?? 0) }), NO_KIDS);
-          // 超时在店、高风险、外出、异常待办（店主 2026-12-02 补）：有标记的牌列出色标，几张牌的组在色标前写牌号；类型上一行已经写了，不再标
+          // 客人待处理的几样、处理过的浴票、外出（店主 2026-12-02 补）：有标记的牌列出色标，几张牌的组在色标前写牌号；类型上一行已经写了，不再标
           const marked = g.tags.filter((t) => visitMarked(t.visit!, now, rules));
           return (
             <div key={g.key} className={cn('mb-1.5 rounded-[10px] border', on ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2')}>
@@ -167,46 +160,135 @@ export function IssueDeskGroups({
   );
 }
 
-/** 右下：异常待办（F9）里面的内容；外面那层框留在页面里 */
-export function IssueDeskTodos({ todos, todoList, todoCur, setTodoCur }: { todos: ReturnType<typeof useIncidentTodos>; todoList: IncidentTodo[]; todoCur: number; setTodoCur: (i: number) => void }) {
+/** 右下：客人待处理（F9）里面的内容；外面那层框留在页面里 */
+export function IssueDeskTodos({
+  tab,
+  setTab,
+  list,
+  at,
+  setAt,
+  now,
+  canHandle,
+  op,
+  onHandle,
+  onResolved,
+  onOpen,
+}: {
+  tab: 'open' | 'done';
+  setTab: (t: 'open' | 'done') => void;
+  list: PendingGuest<BoardTag>[];
+  /** 光标在第几位；选一位用来访编号认 */
+  at: number;
+  setAt: (visitId: number) => void;
+  now: number;
+  /** 能点「已处理」的：前厅部负责人及以上（GP4） */
+  canHandle: boolean;
+  op: ReturnType<typeof useFrontdeskOp<VisitDetail>>;
+  onHandle: (g: PendingGuest) => void;
+  onResolved: (v: VisitDetail) => void;
+  onOpen: (visitId: number) => void;
+}) {
+  const active = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    active.current?.scrollIntoView({ block: 'nearest' });
+  }, [at]);
   return (
     <>
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 className="text-[14px] font-bold">异常待办</h2>
-        <span className="text-[12px] text-ink-3">
-          <Kbd>↑</Kbd> <Kbd>↓</Kbd> 选 · <Kbd>Enter</Kbd> 写处理结果 · <Kbd>Esc</Kbd> 关
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <h2 className="text-[14px] font-bold">客人待处理</h2>
+        <Segmented
+          size="sm"
+          ariaLabel="看待处理还是已处理"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'open', label: `待处理 ${list.length}` },
+            { value: 'done', label: '已处理' },
+          ]}
+        />
+        <span className="ml-auto text-[12px] text-ink-3 nokeys:hidden">
+          {tab === 'open' && (
+            <>
+              <Kbd>↑</Kbd> <Kbd>↓</Kbd> 选 · <Kbd>Enter</Kbd> {canHandle ? '已处理' : '看客人卡'} ·{' '}
+            </>
+          )}
+          <Kbd>Esc</Kbd> 关
         </span>
       </div>
-      {todos.isPending ? (
-        <Skeleton className="mt-2 h-20" />
-      ) : todos.isError && !todos.data ? (
-        <LoadFailed title="异常待办没有取回来" onRetry={() => void todos.refetch()} />
-      ) : todoList.length === 0 ? (
-        <p className="mt-2 text-[12.5px] text-ink-3">没有异常待办。</p>
+      {tab === 'open' && list.length > 0 && (
+        <p className="mt-1 text-[12.5px] text-ink-2" data-testid="pending-readonly">
+          {canHandle ? '结完账自动消掉；人还在店的、上报的，核实后点「已处理」。' : '结完账自动消掉；人还在店的、上报的，核实后告诉前厅部负责人来消。'}
+        </p>
+      )}
+      {op.pending && (
+        <div className="mt-2">
+          <PendingPanel op={op} onResolved={onResolved} />
+        </div>
+      )}
+      {tab === 'done' ? (
+        <HandledDays<GuestHandledRow>
+          kind="guest-handled"
+          empty="这一天没有处理过的客人。"
+          item={(r) => ({ key: r.key, tagCode: r.tagCode, who: r.guest, why: r.reasons.join('；'), how: r.note, byName: r.byName, at: r.at })}
+        />
+      ) : list.length === 0 ? (
+        <p className="mt-2 text-[12.5px] text-ink-3">没有要处理的客人。</p>
       ) : (
-        todoList.map((t, i) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTodoCur(i)}
-            className={cn(
-              'mt-1.5 block w-full rounded-[10px] border px-3 py-2 text-left text-[12.5px]',
-              i === Math.min(todoCur, todoList.length - 1) ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2',
-            )}
-          >
-            <span className="flex flex-wrap items-baseline gap-x-2">
-              <span className="rounded-sm bg-clay-soft px-1 font-bold text-clay">{INCIDENT_KIND_LABELS[t.kind]}</span>
-              <span className="num text-[14px] font-bold">{t.tagCode}</span>
-              <span className="text-ink-2">{t.memberName ?? (t.guestLabel || '散客')}</span>
-              {t.amountCents !== null && <Money cents={t.amountCents} className="font-semibold" />}
-              <span className="ml-auto text-ink-3">
-                {formatTime(t.createdAt)} · {t.createdByName}
-                {t.assigneeName ? ` → ${t.assigneeName}` : ''}
-              </span>
-            </span>
-            {t.note && <span className="mt-0.5 block text-ink-2">{t.note}</span>}
-          </button>
-        ))
+        <ul className="mt-2 space-y-1.5" aria-label="客人待处理">
+          {list.map((g, i) => (
+            <li
+              key={g.visitId}
+              ref={i === at ? active : undefined}
+              className={cn('flex items-center gap-2 rounded-[10px] border px-3 py-2 max-sm:flex-wrap max-sm:justify-end', i === at ? 'border-pine bg-pine-tint' : 'border-line bg-paper-2')}
+              data-testid={`pending-${g.tagCode}`}
+            >
+              <button
+                type="button"
+                disabled={!!g.leftAt}
+                onClick={() => {
+                  setAt(g.visitId);
+                  onOpen(g.visitId);
+                }}
+                title={g.leftAt ? '这位客人已经离店' : '打开客人卡'}
+                className="min-w-0 flex-1 text-left max-sm:basis-full"
+              >
+                <span className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="num text-[16px] font-bold">{g.tagCode}</span>
+                  <span className="text-[12.5px] text-ink-2">{g.guest}</span>
+                  <span className="text-[12px] text-ink-3">{g.leftAt ? `${formatDateTime(g.leftAt)} 已离店` : `在店 ${stayText(g.checkedInAt, now)}`}</span>
+                </span>
+                {g.reasons.map((r, k) => (
+                  <span key={k} className="mt-0.5 block text-[13px]">
+                    <span className="font-bold text-clay">{r.text}</span>
+                    {r.note && (
+                      <span className="block text-[12px] text-ink-2">
+                        {r.note.text}
+                        <span className="text-ink-3">
+                          {' '}
+                          · {r.note.by} {formatRecent(r.note.at, now)} 记
+                        </span>
+                      </span>
+                    )}
+                  </span>
+                ))}
+              </button>
+              {canHandle && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={op.locked}
+                  onClick={() => {
+                    setAt(g.visitId);
+                    onHandle(g);
+                  }}
+                  data-testid={`pending-handle-${g.tagCode}`}
+                >
+                  已处理
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </>
   );
@@ -238,9 +320,9 @@ type GuestCardActsCtx = {
 /** 客人卡上的动作：数字键 1–9 */
 export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg, member }: GuestCardActsCtx): GuestCardAct[] {
   /** 登记一条异常（提醒、加收、上报、外出、返回、未结离店），接口同柚子发卡台的异常处置 */
-  const incident = async (x: VisitDetail, kind: IncidentKind, body: Record<string, unknown>, summary: string, amount: number | null = null) => {
+  const incident = async (x: VisitDetail, kind: IncidentKind, body: Record<string, unknown>, summary: string, amount: number | null = null, say?: string) => {
     const done = await incidentOp.submit((key) => ({ url: `/api/frontdesk/visits/${x.id}/incidents`, body: { clientKey: key, kind, ...body }, tagCodes: [x.tag.code], summary, amount }));
-    if (done) after(x, `手牌 ${x.tag.code}：${INCIDENT_KIND_LABELS[kind]}记下了`);
+    if (done) after(x, `手牌 ${x.tag.code}：${INCIDENT_KIND_LABELS[kind]}记下了`, say);
   };
   const cardNote = async (x: VisitDetail) => {
     const scope = x.group
@@ -345,10 +427,10 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
       title: '异常处置',
       prompt: `手牌 ${x.tag.code} · 在场 ${stayText(x.checkedInAt, now)} · 已挂 ${formatYuan(x.bill.amountCents)}`,
       options: [
-        { label: '提醒', sub: '记一条「已提醒」', value: 'remind' },
+        { label: '提醒', sub: '记一条「已提醒」，不算已处理', value: 'remind' },
         { label: '超时加收', sub: '挂一笔到这张牌上，结账时一起收', value: 'surcharge' },
-        { label: '上报', sub: '写清情况，进异常待办', value: 'report' },
-        { label: '未结离店', sub: '客人走了没结账，记一条待办', value: 'unsettled' },
+        { label: '上报', sub: '写清情况，进「客人待处理」，马上通知前厅部负责人', value: 'report' },
+        { label: '未结离店', sub: '客人走了没结账；钱收齐自动消掉', value: 'unsettled' },
       ],
     });
     if (!k) return;
@@ -367,11 +449,11 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
     }
     const note = await kit.askFor({
       title: k === 'report' ? '上报' : '未结离店',
-      prompt: '写清情况（至少 2 个字），回车记进异常待办',
+      prompt: '写清情况（至少 2 个字），回车记进「客人待处理」',
       placeholder: k === 'report' ? '例如 客人醉酒，需要有人陪同' : '例如 客人说回头来结',
     });
     if (!note || note.trim().length < 2) return note === null ? undefined : toast({ tone: 'error', title: '至少写 2 个字' });
-    if (k === 'report') return incident(x, 'report', { note: note.trim(), assigneeId: null }, `上报（${note.trim()}）`);
+    if (k === 'report') return incident(x, 'report', { note: note.trim(), assigneeId: null }, `上报（${note.trim()}）`, null, '已通知前厅部负责人');
     const owed = Math.max(0, x.bill.amountCents - (x.bill.discountCents ?? 0) + (x.ticket?.amount ?? 0) + ticketExtraOf(x.ticket));
     if (owed <= 0) return toast({ tone: 'info', title: '这张牌现在没有应收的钱', body: '没有欠账，不用记未结离店' });
     return incident(x, 'unsettled', { amount: owed, note: note.trim(), assigneeId: null }, `未结离店 ${formatYuan(owed)}（${note.trim()}）`, owed);
@@ -425,7 +507,7 @@ export function IssueDeskGuestCard({
   after,
 }: {
   cv: VisitDetail | null;
-  /** 手牌板上的这一位（超时 / 高风险 / 外出 / 待办的色标照它算）；不在板上为 null */
+  /** 手牌板上的这一位（客人待处理、外出的色标照它算）；不在板上为 null */
   bv: BoardVisit | null;
   card: ReturnType<typeof useVisit>;
   cats: string[];
@@ -490,9 +572,6 @@ export function IssueDeskGuestCard({
               .join('、')
           : '还没有消费'}
         {cv.bill.amountCents > 0 ? `（${formatYuan(cv.bill.amountCents)}，不含门票）` : ''}
-        {cv.incidents.filter((y) => !y.resolved && (y.kind === 'report' || y.kind === 'unsettled')).length
-          ? ` · 异常待办 ${cv.incidents.filter((y) => !y.resolved && (y.kind === 'report' || y.kind === 'unsettled')).length} 条`
-          : ''}
       </p>
       {/* 1 米以下儿童（店主 2026-12-17）：记在这张牌上几位，补登、改都在这里 */}
       <GuestKids cv={cv} kidsOp={kidsOp} after={after} />

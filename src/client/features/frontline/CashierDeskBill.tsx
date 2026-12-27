@@ -28,6 +28,7 @@ import { ticketDiscountTag } from '@shared/ticket-discount';
 import { pickedTicketName, pickNote, ticketExtraLines, ticketExtraOf, ticketPassSuffix } from '@shared/ticket-pick';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
+import { billReasons } from '@shared/guest-pending';
 import { formatYuan } from '@shared/money';
 import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_REFUND_LABELS, type TagDeposit } from '@shared/tag-deposit';
 import { api } from '../../lib/api';
@@ -50,7 +51,8 @@ import { isKid, KidMark, kidTicketNote, SmallKidsMark } from './cashierDeskKid';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
 import { BillPerks } from '../frontdesk/desk';
 import { CashierDeskNotices } from './CashierDeskNotices';
-import { MemberPayStrip, useMateStream, type MateStream } from './CashierDeskMates';
+import { useGuestRules } from '../frontdesk/queries';
+import { BillPending, MemberPayStrip, useMateStream, type MateStream } from './CashierDeskMates';
 import { awayTicketDue, awayTicketLabel, awayTimesOf, dayTime } from './cashierDeskAway';
 import { AwayTimesNote } from './CashierDeskAwayList';
 import { BillLockStrip } from './cashierDeskBillLock';
@@ -251,7 +253,8 @@ export function CashierDeskBill({
   leaving?: boolean;
 }) {
   const refundedDeposits = (v?.deposits ?? []).filter((d) => d.status === 'refunded');
-  const mateStream = useMateStream(v, open, mates, stream, pickLine);
+  const mateStream = useMateStream(v, open, mates, stream, pickLine, now);
+  const guestRules = useGuestRules();
   // 团队套餐按成交价收（店主 2026-12-11 TD7）：这张牌在结账核对里的套餐（套餐内抵了哪几行、1 份成交价、保底差额）
   const dv = v ? p?.visits.find((x) => x.visitId === v.id) : undefined;
   const dealOf = (lineId: number) => dv?.lines.find((x) => x.id === lineId)?.dealCovered ?? 0;
@@ -615,11 +618,12 @@ export function CashierDeskBill({
             {/* 外出改版 AW12–AW16：外出满一张浴票没回来，人手三选一 */}
             {open && v.awayLock && awayTicketDue(v, now) && (
               <span className="rounded-sm bg-clay px-1.5 text-[12px] font-bold text-paper" data-testid="bill-away-ticket">
-                {awayTicketLabel(awayTicketDue(v, now)!.hours)}：「/」锁单、F12 结单，或值班经理「/」取消超时提醒
+                {awayTicketLabel(awayTicketDue(v, now)!.hours)}：「/」锁单、F12 结单，或前厅部负责人「/」取消超时提醒
               </span>
             )}
             {/* 结账锁单（8.3.27 I04）：客人核对过预打单，锁着不能再挂账、转单、退项、打折 */}
             {open && v.billLock && <BillLockStrip lock={v.billLock} onUnlock={stream.unlock} />}
+            <BillPending list={billReasons(v, now, guestRules)} now={now} />
             {canEdit && (
               <span className="ml-auto text-[12px] text-ink-3">
                 <Kbd>↑</Kbd> <Kbd>↓</Kbd> 选择 · <Kbd>→</Kbd> 单项操作 · <Kbd>Del</Kbd> 退项

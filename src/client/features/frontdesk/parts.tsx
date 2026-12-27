@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react';
-import { AlarmClock, Crown, DoorOpen, Link2, Lock, LockKeyhole, ShieldAlert, Sparkles, TriangleAlert, UserRound } from 'lucide-react';
+import { AlarmClock, Crown, DoorOpen, Link2, Lock, LockKeyhole, Sparkles, TriangleAlert, UserRound } from 'lucide-react';
 import { awayDueMinutes, awayTicketShortLabel, awayUntilText } from '@shared/away-lock';
 import { kidsCount, kidsLabel, tagArea, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type HandTag, type TagKind, type TagServiceStatus, type TagZone } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
-import { categoryMark, highRiskOf } from '@shared/frontdesk-v8223';
+import { categoryMark } from '@shared/frontdesk-v8223';
+import { pendingReasons, type PendingInput } from '@shared/guest-pending';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { stayMinutes, stayText, useGuestRules } from './queries';
@@ -144,14 +145,8 @@ export function StatusChip({
 }
 
 /**
- * 超时在店（收银台改版 CX37 起按浴票，取代 8.1.15 的 12 / 24 / 72 小时三级）：每到一张新浴票开始（满 24、48……小时）标红「第 N 张浴票」，
- * 在店与外出一样；值班经理取消了这一张的提醒以后改成灰底（字照写），下一张浴票开始时照旧标红。都配文字与图标，不单靠颜色区分
- */
-const overstayTone = (dismissed: boolean): StatusTone => (dismissed ? 'neutral' : 'clay');
-
-/**
- * 一位在店客人现在的几样状态：超时在店、临时外出、有没处理完的异常待办；都没有时什么也不出。
- * 8.2.3（docs/V8223_FRONTDESK.md）：带了类别、挂账金额的，再标客人类别（默认类别不标）与高风险（在店超过、挂账超过后台设的阈值，标红）
+ * 一位在店客人现在的几样状态：客人类别（默认类别不标）、要处理的（店主 2026-12-27 起合成一个红标：第几张浴票、挂账多、上报、未结离店，
+ * 和「客人待处理」同一套算法）、处理过的这一张浴票（灰底，下一张开始时照旧标红）、临时外出；都没有时什么也不出。都配文字与图标，不单靠颜色区分
  */
 export function VisitStatusChips({
   visit,
@@ -165,16 +160,12 @@ export function VisitStatusChips({
     awaySince: string | null;
     awayLockUntil?: string | null;
     awayLocked?: boolean;
-    openTodos: number;
     guestCategory?: string;
-    amountCents?: number;
-    /** CX37：值班经理取消过的超时提醒到第几小时 */
-    overtimeDismissedHours?: number;
-  };
+  } & PendingInput;
   now: number;
   /** 每个小标另加的样式（手牌卡片底下排成整行的色带） */
   chipClass?: string;
-  /** 浏览器用例用：三样分别是 `${testId}-overstay`、`-away`、`-todo` */
+  /** 浏览器用例用：分别是 `${testId}-pending`、`-overstay`、`-away` */
   testId?: string;
   /** 小标放不下时折成两行（手牌卡片） */
   wrap?: boolean;
@@ -184,7 +175,7 @@ export function VisitStatusChips({
   const due = awayDueMinutes(visit.awayLockUntil ?? null, now);
   const rules = useGuestRules();
   const mark = categoryMark(visit.guestCategory, rules);
-  const risk = visit.amountCents === undefined ? null : highRiskOf(stayMinutes(visit.checkedInAt, now), visit.amountCents, rules);
+  const pending = pendingReasons(visit, now, rules);
   return (
     <>
       {mark && (
@@ -192,25 +183,25 @@ export function VisitStatusChips({
           {mark}
         </StatusChip>
       )}
-      {risk && (
+      {pending.length > 0 && (
         <StatusChip
           tone="clay"
-          icon={<ShieldAlert className="size-4 shrink-0" />}
+          icon={<TriangleAlert className="size-4 shrink-0" />}
           className={chipClass}
           wrap={wrap}
-          title={`${risk.text}：请去看看客人、提醒结账，防止跑单`}
-          testId={testId && `${testId}-risk`}
+          title={`${pending.map((r) => r.text).join('；')}。到「客人待处理」（F9）里处理`}
+          testId={testId && `${testId}-pending`}
         >
-          高风险
+          {pending.map((r) => r.short).join(' · ')}
         </StatusChip>
       )}
-      {over && (
+      {over?.dismissed && (
         <StatusChip
-          tone={overstayTone(over.dismissed)}
+          tone="neutral"
           icon={<AlarmClock className="size-4 shrink-0" />}
           className={chipClass}
           wrap={wrap}
-          title={`在店 ${stayText(visit.checkedInAt, now)}，满 ${over.hours} 小时开始第 ${over.ticketNo} 张浴票${over.dismissed ? '（这一张的提醒值班经理已取消）' : '，请去看看客人、提醒结账或续时'}`}
+          title={`在店 ${stayText(visit.checkedInAt, now)}，满 ${over.hours} 小时开始第 ${over.ticketNo} 张浴票（这一张处理过了）`}
           testId={testId && `${testId}-overstay`}
         >
           {/* 外出改版 AW12：锁着牌外出、这一张没处理的写待处理；前台体验 11 起从入场算的写「在店满 24 小时」。小标写短的（旁边另有「锁牌」小标说明人在外面），整句在收银台外出清单 */}
@@ -235,18 +226,6 @@ export function VisitStatusChips({
             外出
           </StatusChip>
         )
-      )}
-      {visit.openTodos > 0 && (
-        <StatusChip
-          tone="clay"
-          icon={<TriangleAlert className="size-4 shrink-0" />}
-          className={chipClass}
-          wrap={wrap}
-          title={`${visit.openTodos} 条异常待办没处理完`}
-          testId={testId && `${testId}-todo`}
-        >
-          待办{visit.openTodos > 1 ? ` ${visit.openTodos}` : ''}
-        </StatusChip>
       )}
     </>
   );
@@ -339,7 +318,7 @@ export function TagCard({
             <span className="num text-[12px] font-semibold whitespace-nowrap text-ink-3">{stayText(v.checkedInAt, now)}</span>
             {v.amountCents > 0 ? <CardMoney cents={v.amountCents} /> : <span className="text-[12px] text-ink-4">未挂账</span>}
           </span>
-          {/* 超时在店、临时外出、异常待办（8.1.15）：卡片底下各一条带字、带图标的色带（卡片窄，放不下并排的标记） */}
+          {/* 客人待处理的几样、临时外出（VisitStatusChips）：卡片底下各一条带字、带图标的色带（卡片窄，放不下并排的标记） */}
           <VisitStatusChips visit={v} now={now} chipClass="w-full justify-center rounded-none" testId={`tag-${tag.code}`} wrap />
         </>
       ) : (

@@ -7,6 +7,7 @@
 
 import { businessDateOf } from '@shared/business-date';
 import { DEFAULT_FRONTDESK_RULES, TAG_SERVICE_LABELS, type FrontdeskRules, type TagKind, type TagZone, ZONE_LABELS } from '@shared/frontdesk';
+import { HANDLE_PERMISSION } from '@shared/guest-pending';
 import { can, type Permission } from '@shared/permissions';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import type { Actor, Deps } from '../../lib/context';
@@ -115,6 +116,8 @@ export const FRONTDESK_OPS = [
   'team_preauth',
   // 收银台改版 CX37（迁移 937）：值班经理取消一张浴票的超时提醒（ref_id 是那次来访，编号也记在 visit_overtime_dismissals.client_key）
   'overtime_dismiss',
+  // 客人待处理点「已处理」（店主 2026-12-27，迁移 1160，docs/GUEST_PENDING.md）：ref_id 是那次来访，编号也记在 visit_handlings.client_key；在发卡台处理
+  'guest_handled',
   // 1 米以下儿童（店主 2026-12-17，迁移 1014，docs/KIDS_REGISTRATION.md）：在店里改记在这张牌上的男童、女童人数；对象是来访，在发卡台处理
   'visit_kids',
 ] as const;
@@ -182,7 +185,8 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   visit_pay_by: ['frontdesk.checkout'],
   visit_pay_by_leave: ['frontdesk.checkout'],
   team_preauth: ['frontdesk.checkout'],
-  overtime_dismiss: ['frontdesk.correct'],
+  overtime_dismiss: [HANDLE_PERMISSION],
+  guest_handled: [HANDLE_PERMISSION],
   visit_kids: ['frontdesk.operate'],
 };
 

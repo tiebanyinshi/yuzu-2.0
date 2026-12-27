@@ -10,6 +10,7 @@
 //     满一张浴票的那条改写「在店满 24 小时 · 外出未归 · 待处理」（从入场算，原来写「外出满 24 小时」，和上一行的外出时长对不上）。办理照旧。
 
 import { awayDepositMethodsText, awayLengthMinutes, awayLengthText, AWAY_HISTORY_END_LABELS, type AwayHistoryItem } from '@shared/away-lock';
+import { HANDLE_PERMISSION } from '@shared/guest-pending';
 import { TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
 import { Button, Skeleton } from '../../components/ui';
 import { DataTable, type DataColumn } from '../../components/DataTable';
@@ -58,7 +59,7 @@ export function AwaySideList({ away, now }: { away: CashierDeskAway; now: number
   const q = away.list;
   const can = useCan();
   const canSettle = can('frontdesk.checkout');
-  const canDismiss = can('frontdesk.correct');
+  const canDismiss = can(HANDLE_PERMISSION);
   if (q.isPending) return <Skeleton className="h-40" />;
   if (q.isError && !q.data) return <LoadFailed title="外出清单没有取回来" onRetry={() => void q.refetch()} />;
   const rows = awaySideRows(q.data?.items ?? [], now);

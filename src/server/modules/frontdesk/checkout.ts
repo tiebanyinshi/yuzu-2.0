@@ -75,6 +75,7 @@ import {
 } from './checkout-charges';
 import { loadTicketPick, pickVisitTicket, ticketDetailOf } from './ticket-pick';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
+import { clearUnsettledOnCheckout, NOT_COLLECTED } from './guest-pending';
 import { assertHoldPayments, giftRoomOf, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
 import { insertAutoDiscount } from './line-discounts';
@@ -744,6 +745,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     await tx`
       UPDATE visits SET status = 'settled', closed_at = ${at}, closed_by = ${ctx.actor.id}, bill_locked_at = NULL, bill_locked_by = NULL, bill_lock_reason = NULL
       WHERE id IN ${tx(ids)}`;
+    // 钱收齐了：这几张手牌上没处理完的未结离店自动消掉（店主 2026-12-27 GP5，docs/GUEST_PENDING.md）；上报不动。
+    // 免单、公司承担、挂到协议单位的没有收齐，照旧留着等前厅部负责人处理，会员下次发牌也照旧拦
+    const collected = !payments.some((p) => NOT_COLLECTED.has(p.method));
+    const unsettledCleared = collected ? await clearUnsettledOnCheckout(tx, ids, { actorId: ctx.actor.id, at, date }) : [];
     for (const g of new Set(priced.map((r) => r.groupId))) await closeGroupIfEmpty(tx, g, at);
     // 派对房等的使用单（v0.7.19）：使用人结账时一起结束（在结账已有的锁之后，按 id 升序锁）
     const usages = await closeUsagesOfVisits(tx, ids, 'checkout', { at, staffId: ctx.actor.id });
@@ -775,6 +780,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         ...(memberDiscount ? { memberDiscount: { memberId: memberDiscount.memberId, benefitId: memberDiscount.benefitId, rate: memberDiscount.rate, amount: memberDiscount.amount } } : {}),
         ...(usages.length ? { usages } : {}),
         ...(roomFees.length ? { roomFees: roomFees.map((f) => ({ room: f.label, tagCode: f.quote.tagCode, amount: f.quote.amount, chargedMinutes: f.quote.chargedMinutes })) } : {}),
+        ...(unsettledCleared.length ? { unsettledCleared } : {}),
         ...(unstarted.length ? { unstartedSessions: unstarted.map((u) => u.sessionNo) } : {}),
         ...(lineDiscountTotal ? { lineDiscount: { amount: lineDiscountTotal, lineIds: [...lineDiscount.lineIds] } } : {}),
         ...(serviceFees.size ? { serviceFee: { bp: rules.serviceFeeBp, base: fee.base, lines: [...feeLineOf.values()], amount: fee.amount } } : {}),

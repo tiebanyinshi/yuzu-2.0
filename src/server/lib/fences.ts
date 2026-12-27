@@ -233,6 +233,8 @@ export const FENCED_OPS = [
   'team_preauth',
   // 收银台改版 CX37（迁移 937）：取消超时提醒（编号记在 idempotency_keys，ref_id 是那次来访，也记在 visit_overtime_dismissals.client_key）
   'overtime_dismiss',
+  // 客人待处理点「已处理」（店主 2026-12-27，迁移 1160）：编号记在 idempotency_keys，ref_id 是那次来访，也记在 visit_handlings.client_key
+  'guest_handled',
   // 发卡台登记 1 米以下儿童（店主 2026-12-17，迁移 1014，docs/KIDS_REGISTRATION.md）：在店里改男童、女童人数（ref_id 是那次来访，编号也记在 visit_kids.op_key）
   'visit_kids',
   // 1206-05（迁移 872，Codex #291 第 1 轮）：排队等房（编号记在排队上 room_waits.client_key，不进 idempotency_keys）

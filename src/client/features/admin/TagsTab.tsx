@@ -82,7 +82,7 @@ export function TagsTab() {
   // 值班经理在这里只维护手牌池，看不到「前台规则」这个页签
   const tabs = [
     ...(can('settings.manage') ? [{ key: 'rules', label: '前台规则' }] : []),
-    // 8.2.3：客人类别、偏好字段、客诉标签、区域拥挤与高风险提示（docs/V8223_FRONTDESK.md）
+    // 8.2.3：客人类别、偏好字段、客诉标签、区域拥挤与客人待处理的门槛（docs/V8223_FRONTDESK.md、docs/GUEST_PENDING.md）
     ...(can('settings.manage') ? [{ key: 'guest', label: '客人与提醒' }] : []),
     { key: 'pool', label: '手牌池' },
     { key: 'master', label: '万能卡' },
@@ -739,6 +739,7 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
   const [kind, setKind] = useState<TagKind>(tag.kind);
   const [vipLevel, setVipLevel] = useState(tag.vipLevel ?? 1);
   const [active, setActive] = useState(tag.active);
+  const [unlockWhy, setUnlockWhy] = useState('');
   const [code, setCode] = useState(tag.code);
   const [tier, setTier] = useState<CabinetTier | null>(tag.cabinetTier);
   const [reason, setReason] = useState('');
@@ -836,7 +837,23 @@ function TagDialog({ tag, onClose, onDone }: { tag: AdminTag; onClose: () => voi
                 锁定原因：<b>{tag.lockReason}</b>
                 {tag.lockedByName && <span className="text-ink-3"> · {tag.lockedByName}</span>}
               </p>
-              <Button className="mt-3" variant="secondary" loading={busy} onClick={() => send(() => api.post(`/api/frontdesk/tags/${tag.id}/unlock`), `${tag.code} 已解锁`)}>
+              {/* 找回、解锁都要写原因（店主 2026-12-27 GP10），记进操作审计与发卡台「手牌待处理」的「已处理」 */}
+              <Input
+                className="mt-3"
+                value={unlockWhy}
+                onChange={(e) => setUnlockWhy(e.target.value)}
+                maxLength={100}
+                placeholder="怎么找回的、为什么解锁（至少 2 个字）"
+                aria-label="解锁原因"
+                data-testid="tag-unlock-reason"
+              />
+              <Button
+                className="mt-2"
+                variant="secondary"
+                loading={busy}
+                disabled={unlockWhy.trim().length < 2}
+                onClick={() => send(() => api.post(`/api/frontdesk/tags/${tag.id}/unlock`, { reason: unlockWhy.trim() }), `${tag.code} 已解锁`)}
+              >
                 解锁（已找回 / 已修好）
               </Button>
             </>

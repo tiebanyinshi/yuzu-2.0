@@ -2,19 +2,15 @@
  * 收银台（CashierDeskPage）用到的纯数据和纯函数：类型、常量、次卡分配、风险手牌、速查、收款行的叫法。
  * 都不碰组件状态，要用的东西从参数传进来。
  */
-import { DEFAULT_GUEST_RULES } from '@shared/frontdesk-v8223';
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod, type CheckoutPreview, type CheckoutSummary, type CouponPlatform } from '@shared/checkout';
 import { allocateCountCards } from '@shared/count-cards';
 import { tagBlockedText, TAG_SERVICE_LABELS, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import type { VisitRemark } from '@shared/frontdesk-remarks';
 import type { GiftMemberOption } from '@shared/gifts';
-import { overstayOf } from '@shared/frontdesk-risk';
-import { awayDueMinutes } from '@shared/away-lock';
 import type { TagDepositKind } from '@shared/tag-deposit';
 import type { Permission } from '@shared/permissions';
 import type { ServiceItem } from '@shared/types';
 import { pinyinInitials } from '@shared/pinyin-initials';
-import { stayMinutes } from '../frontdesk/queries';
 
 /**
  * 命令（照 demo 收银台的顺序与键位）：带 F 键的默认放在快捷栏上，其余在「更多」和「/」命令里。
@@ -50,7 +46,7 @@ export const CMDS: readonly Cmd[] = [
   { id: 'records', name: '结账记录', key: '' },
   { id: 'trial', name: '价目试算', key: '' },
   { id: 'checks', name: '自检', key: '' },
-  { id: 'risk', name: '风险手牌', key: '' },
+  { id: 'risk', name: '客人待处理', key: '', alias: ['风险手牌'] },
   { id: 'find', name: '找客人', key: '' },
   // 店主 2026-12-20 整理命令表：「补录纸质单」名字和「补单」太像、平时用不到，挪出「加东西」，改叫「断网补录」；只有能补录的账号看得到，旧叫法照样敲得到
   { id: 'backfill', name: '断网补录', key: '', alias: ['补录纸质单', '补录', '纸质单'], need: 'frontdesk.backfill' },
@@ -420,23 +416,6 @@ export function morePayOptions(s: { ready: boolean }) {
   };
   return MORE_PAY_METHODS.map((m) => ({ method: m, label: CHECKOUT_METHOD_LABELS[m], sub: sub[m], off: s.ready ? null : '应收还没取到，稍等' }));
 }
-
-/**
- * 一张在店手牌有哪些风险（照 demo 合成一处）：在店太久、临时外出、锁牌外出、有异常待办、挂账多。
- * 「挂账多」的门槛是后台「客人规则」的高风险挂账金额（0 = 不按金额；收银台抢救 2026-12-05 起读后台，原来写死 ¥2,000）
- */
-export const riskOf = (t: BoardTag, now: number, amountLimit: number = DEFAULT_GUEST_RULES.risk.amountCents): string[] => {
-  const x = t.visit;
-  if (!x) return [];
-  // CX37：到了新的一张浴票、值班经理没取消这一张的提醒才算；CX34：限时外出到点写「外出到点」
-  const over = overstayOf(stayMinutes(x.checkedInAt, now), x.overtimeDismissedHours);
-  return [
-    ...(over && !over.dismissed ? [over.label] : []),
-    ...(x.awayLocked || x.awayLockUntil ? [awayDueMinutes(x.awayLockUntil, now) === null ? '锁牌外出' : '外出到点'] : x.awaySince ? ['外出中'] : []),
-    ...(x.openTodos > 0 ? [`异常待办 ${x.openTodos}`] : []),
-    ...(amountLimit > 0 && x.amountCents >= amountLimit ? ['挂账多'] : []),
-  ];
-};
 
 /** 速查：敲的牌号不在店里时，这张牌现在怎样（空着、锁着、今天结过哪几单） */
 export function lookupInfoOf(lookup: string | null, tags: BoardTag[], histRows: CheckoutSummary[]) {

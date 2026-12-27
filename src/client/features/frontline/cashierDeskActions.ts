@@ -828,7 +828,7 @@ export function cashierDeskCommands({
       fail(e, '没移出去');
     }
   };
-  /** 结清后：有牌没收回来的，登记「未交回」（这张牌锁住、进异常手牌清单） */
+  /** 结清后：有牌没收回来的，登记「未交回」（这张牌锁住、进发卡台「手牌待处理」） */
   const cmdUnreturned = async (detail: CheckoutDetail) => {
     const codes = detail.bills.map((b) => b.tagCode).filter((c): c is string => !!c);
     if (!codes.length) return;
@@ -839,7 +839,7 @@ export function cashierDeskCommands({
     try {
       await api.post(`/api/frontdesk/tags/${tag.id}/lock`, { reason: `结账单 ${detail.checkoutNo} 结完没有交回手牌`, kind: 'unreturned' });
       refresh([]);
-      toast({ tone: 'success', title: `手牌 ${code} 已登记未交回`, body: '这张牌先锁住，收回来以后在发卡台的异常手牌里解锁' });
+      toast({ tone: 'success', title: `手牌 ${code} 已登记未交回`, body: '这张牌先锁住，收回来以后在发卡台「手牌待处理」里找回' });
     } catch (e) {
       fail(e, '没登记上');
     }
