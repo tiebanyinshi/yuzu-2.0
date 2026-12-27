@@ -2,6 +2,7 @@ import { ReceiptArchive } from './Components';
 import { money } from './format';
 import { NativeSpendingList } from './NativeSpending';
 import { MemberInsightsView, NativeMemberPreview } from './MemberInsights';
+import { zonedText } from '@shared/business-date';
 import type { InsightMember } from '@shared/concierge/insights-types';
 import { PraiseCenter } from './PraiseCenter';
 import './profile-layout.css';
@@ -13,6 +14,8 @@ import { api } from '../../lib/api';
 import { useSubmit } from '../../lib/useSubmit';
 import { shiftDate } from '@shared/labels';
 import { displayTimeZone, downloadBlob } from '../../lib/utils';
+import { serverNowMs } from '../../lib/serverClock';
+import { storeToday } from '../../lib/storeTime';
 import { useCan } from '../../lib/session';
 import { conciergeFetch as fetch } from './api';
 
@@ -132,7 +135,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
   const [search, setSearch] = useState('');
   const [group, setGroup] = useState('all');
   const [owner, setOwner] = useState('');
-  const [day, setDay] = useState(dayKey());
+  const [day, setDay] = useState(storeToday());
   const [modal, setModal] = useState<Modal | null>(null);
   const [dirty, setDirty] = useState(false);
   const [nativePreviewId, setNativePreviewId] = useState<number | null>(null);
@@ -201,7 +204,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
   const modalRequest = useRef('');
   const noteRequest = useRef('');
   const manager = data.user.role === 'manager';
-  const today = dayKey();
+  const today = storeToday();
   const visits = data.visits || [];
   const tasks = data.tasks || [];
   const receipts = data.receipts || [];
@@ -1077,16 +1080,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
               <div>
                 <h1>
                   {TITLES[view][0]}
-                  {view === 'dashboard' && (
-                    <span className="heading-date">
-                      {new Intl.DateTimeFormat('zh-CN', {
-                        timeZone: displayTimeZone(),
-                        month: 'long',
-                        day: 'numeric',
-                        weekday: 'long',
-                      }).format(new Date())}
-                    </span>
-                  )}
+                  {view === 'dashboard' && <span className="heading-date">{zonedText(serverNowMs(), displayTimeZone(), 'M月D日星期X')}</span>}
                 </h1>
                 <p>{TITLES[view][1]}</p>
               </div>

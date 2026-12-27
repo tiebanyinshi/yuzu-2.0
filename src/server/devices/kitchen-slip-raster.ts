@@ -3,6 +3,7 @@
 // 高度超 4096 dots、字节数超 PRINT_PAYLOAD_MAX_BYTES - 2048 或缺字分片时返回 null，由调用方平滑回退原生 ESC/POS 文本版式。
 
 import type { SKRSContext2D } from '@napi-rs/canvas';
+import { clockTextOf } from '@shared/business-date';
 import { copyLineName, copyLineNote } from '@shared/dish-print-stations';
 import { pickupLabel } from '@shared/dining-meals';
 import type { KitchenChangeKind } from '@shared/kitchen-print';
@@ -10,7 +11,6 @@ import { formatYuan } from '@shared/money';
 import type { EscPos } from './escpos';
 import type { KitchenSlipMeta, KitchenTicketDoc } from './kitchen-slip';
 import { encodeRasterEscPos, loadCanvasEngine, rgbaToMono, type FontResolver } from './print-raster';
-import { slipStamp } from './slips';
 
 const WIDTH = 576;
 const PAD_X = 16;
@@ -76,8 +76,6 @@ export interface KitchenSlipV2Model {
   footerRight: string;
 }
 
-const clockHm = (at: Date, timeZone: string) => slipStamp(at, timeZone).slice(11, 16);
-
 function delayMinutesLabel(from: Date, to: Date): string | null {
   const mins = Math.floor((to.getTime() - from.getTime()) / 60_000);
   return mins >= 1 ? `晚 ${mins} 分钟` : null;
@@ -111,7 +109,7 @@ export function buildKitchenSlipV2Model(d: KitchenTicketDoc, meta: KitchenSlipMe
 
   let alertStrip: KitchenSlipV2Model['alertStrip'] = null;
   if (d.reason !== 'first' || d.offlineAt) {
-    const offlineText = d.offlineAt ? `断网补单 · 平板 ${clockHm(d.offlineAt, meta.timeZone)} 下的` : null;
+    const offlineText = d.offlineAt ? `断网补单 · 平板 ${clockTextOf(d.offlineAt, meta.timeZone)} 下的` : null;
     const reasonText = d.reason === 'paper_out' ? '缺纸自动补打 · 请核对是否已做' : d.reason === 'interrupted' ? '补打 · 上一次可能没打完' : d.reason === 'manual' ? '人工补打' : null;
     const primary = reasonText ?? offlineText!;
     const secondary = reasonText && offlineText ? offlineText : null;
@@ -130,15 +128,15 @@ export function buildKitchenSlipV2Model(d: KitchenTicketDoc, meta: KitchenSlipMe
 
   const dest = parseDestination(d, isBar);
   const portions = d.lines.reduce((s, l) => s + l.quantity, 0);
-  const orderClock = clockHm(d.orderedAt, meta.timeZone);
+  const orderClock = clockTextOf(d.orderedAt, meta.timeZone);
   const changeMoment = d.change ? (d.changedAt ?? meta.printedAt ?? null) : null;
-  const printClock = meta.printedAt ? clockHm(meta.printedAt, meta.timeZone) : null;
+  const printClock = meta.printedAt ? clockTextOf(meta.printedAt, meta.timeZone) : null;
 
   let clock = orderClock;
   let summary = `${d.lines.length}道 · 共${portions}份`;
   let subWhere = dest.subWhere;
   if (d.change) {
-    clock = changeMoment ? clockHm(changeMoment, meta.timeZone) : orderClock;
+    clock = changeMoment ? clockTextOf(changeMoment, meta.timeZone) : orderClock;
     summary = `原单 ${orderClock}`;
   } else if (d.reason !== 'first' && printClock) {
     clock = orderClock;

@@ -12,6 +12,7 @@
 
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { minuteOfDay } from '@shared/business-date';
 import { defaultTier, type TierPrice } from '@shared/catalog';
 import { DINING_OUTLET_KEYS, diningSlotOf, MAX_BILL_LINE_QUANTITY, MAX_TABLE_NAME, type DiningOutlet } from '@shared/dining';
 import { OUTLET_ORDER_PERMISSIONS } from '@shared/dining-v8115';
@@ -34,7 +35,6 @@ import {
   EMENU_MAX_OPTION_LENGTH,
   matchByDigits,
   matchTable,
-  minuteOfDay,
   type EmenuCategoryView,
   type EmenuDishView,
   type EmenuGuest,

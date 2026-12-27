@@ -5,7 +5,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { APPROVAL_DOC_TYPES, APPROVAL_DOC_TYPE_LABELS, APPROVAL_STATUS_LABELS, type ApprovalStatus } from '@shared/approvals';
-import { ISO_DATE } from '@shared/business-date';
+import { ISO_DATE, zonedText } from '@shared/business-date';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
@@ -13,7 +13,7 @@ import { todayIn } from '../../lib/dates';
 import { unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import { replyXlsx } from '../../lib/replies';
-import { exportTable, exportTime } from '../../lib/export-table';
+import { exportTable } from '../../lib/export-table';
 const EXPORT_LIMIT = 5000;
 
 const ExportQuery = z.object({
@@ -65,11 +65,11 @@ export function registerApprovalExport(app: FastifyInstance, { sql, config }: De
       ['金额（元）', 12, (r) => (r.amountCents === null ? '' : Number(r.amountCents) / 100)],
       ['部门', 12, (r) => r.departmentName ?? ''],
       ['提交人', 10, (r) => r.submittedByName],
-      ['提交时间', 18, (r) => exportTime(r.submittedAt, tz)],
+      ['提交时间', 18, (r) => zonedText(r.submittedAt, tz, 'YYYY/M/D HH:mm:ss')],
       ['状态', 8, (r) => APPROVAL_STATUS_LABELS[r.status] ?? r.status],
       ['级别', 8, (r) => `${r.currentLevel} / ${r.levels}`],
       ['审批记录', 60, (r) => r.history ?? ''],
-      ['结束时间', 18, (r) => (r.finishedAt ? exportTime(r.finishedAt, tz) : '')],
+      ['结束时间', 18, (r) => (r.finishedAt ? zonedText(r.finishedAt, tz, 'YYYY/M/D HH:mm:ss') : '')],
     ]);
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'approval_requests', detail: { ...q, count: rows.length }, ip: req.ip });
     return replyXlsx(reply, `审批中心_${todayIn(tz)}.xlsx`, buffer);

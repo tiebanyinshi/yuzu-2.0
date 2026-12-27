@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutMethod, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatHkd } from '@shared/cashier-v8230';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
+import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 // 80mm 交班表（汤崎极简高定风）：顶部钱箱实点核对摘要卡 + 分节细线对账 + 并排双签省纸。
@@ -91,16 +92,16 @@ function ShiftSlipBody({ s, tz }: { s: ShiftRecord; tz: string }) {
                 left: pair('交班人', s.staffName),
               },
           {
-            left: pair('开班', stamp(s.startedAt, tz), 'num'),
+            left: pair('开班', stampTextOf(s.startedAt, tz), 'num'),
           },
           {
-            left: pair('交班', s.endedAt ? stamp(s.endedAt, tz) : '—', 'num'),
+            left: pair('交班', s.endedAt ? stampTextOf(s.endedAt, tz) : '—', 'num'),
           },
         ]}
       />
       {s.drawerName && (
         <p className="border-b border-dotted border-black py-1 text-[10.5px]" data-testid="print-shift-members">
-          当班：{s.members.map((m) => `${m.staffName} ${stamp(m.joinedAt, tz).slice(-5)}${m.leftAt ? `–${stamp(m.leftAt, tz).slice(-5)}` : ' 起'}`).join('、')}
+          当班：{s.members.map((m) => `${m.staffName} ${clockTextOf(m.joinedAt, tz)}${m.leftAt ? `–${clockTextOf(m.leftAt, tz)}` : ' 起'}`).join('、')}
         </p>
       )}
 

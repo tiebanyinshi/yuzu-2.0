@@ -1,7 +1,7 @@
 // 电子菜单第 E2 批：读菜单、平板现在用哪一份（docs/EMENU_MENUS.md 第 6、12 节）。单独放：平板的菜单（core.ts）、Studio、后台都引它，
 // 不经过 menus.ts（它引菜品表 dish-sheet.ts，那边又引 core.ts，会转一圈）。只读、不加锁。菜单按店分（迁移 897 的 store_id）。
 
-import { minuteOfDay } from '@shared/emenu';
+import { minuteOfDay } from '@shared/business-date';
 import { MEAL_PERIOD_KEYS, type MealPeriod } from '@shared/dining-meals';
 import { mealKeyAt, previewMenuOf, sortMealPeriods, tabletMenuOf, type EmenuMenuAdmin } from '@shared/emenu-menus';
 import type { Db } from '../../db';

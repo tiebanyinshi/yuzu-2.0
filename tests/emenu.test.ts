@@ -2,13 +2,14 @@
 // 平板上的菜单与状态（售罄、下架、时段）、手牌与桌号的输入、点单密码、下单（与点单页同一条挂账路径）、结果待确认、并发与自检。
 // 全部是合成数据。
 
+import { minuteOfDay } from '../src/shared/business-date';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_EMENU_RULES, minuteOfDay, type EmenuAdmin, type EmenuMenu } from '../src/shared/emenu';
+import { DEFAULT_EMENU_RULES, type EmenuAdmin, type EmenuMenu } from '../src/shared/emenu';
 import type { StudioEmenuCatalog } from '../src/shared/studio';
 import { DEFAULT_MEAL_PERIODS } from '../src/shared/dining-meals';
 import type { DishesBoard } from '../src/shared/dishes';

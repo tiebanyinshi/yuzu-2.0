@@ -147,7 +147,7 @@ export function RechargeList(props: ListProps) {
                           {row.member.name} · {row.member.memberNo}
                         </button>
                       </small>
-                      <small>{localTime(row.occurredAt, d.timezone)}</small>
+                      <small>{localTime(row.occurredAt)}</small>
                     </>
                   ),
                 },
@@ -303,7 +303,7 @@ export function VisitList(props: ListProps) {
                     </>
                   ),
                 },
-                { key: 'checkedIn', header: '入场时间', dataLabel: '入场时间', cell: (row) => localTime(row.checkedInAt, d.timezone) },
+                { key: 'checkedIn', header: '入场时间', dataLabel: '入场时间', cell: (row) => localTime(row.checkedInAt) },
                 {
                   key: 'amount',
                   header: '实时消费',
@@ -324,7 +324,7 @@ export function VisitList(props: ListProps) {
                   cell: (row) => (
                     <>
                       {row.status === 'open' ? '在店' : row.status === 'settled' ? '已离店' : '已撤销'}
-                      <small>{row.lastServiceAt ? `最近跟进 ${localTime(row.lastServiceAt, d.timezone)}` : '暂无跟进记录'}</small>
+                      <small>{row.lastServiceAt ? `最近跟进 ${localTime(row.lastServiceAt)}` : '暂无跟进记录'}</small>
                     </>
                   ),
                 },
@@ -417,7 +417,7 @@ export function MemberList(props: ListProps) {
                 cell: (row) => (
                   <>
                     {staffName(row.binding.maintainer)}
-                    <small>{row.binding.updatedAt ? localTime(row.binding.updatedAt, d.timezone) : '未绑定'}</small>
+                    <small>{row.binding.updatedAt ? localTime(row.binding.updatedAt) : '未绑定'}</small>
                   </>
                 ),
               },

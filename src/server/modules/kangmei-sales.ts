@@ -10,7 +10,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
+import { DEFAULT_STORE_TIMEZONE, zonedText } from '@shared/business-date';
 import type { PriceTier, TierPrice } from '@shared/catalog';
 import {
   allocateCheckoutLevelDiscounts,
@@ -1063,7 +1063,6 @@ export function buildKangmeiExportCsv(
     return { csv: toCsv(rows), count: summary.itemRows.length, filename: `康美出单项目分析_${summary.from}_${summary.to}.csv` };
   }
 
-  const fmtTime = (iso: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', hour12: false, timeZone: tz }).format(new Date(iso));
   const targetKeys = new Set(pickedStaff.map((s) => s.sellerKey));
   const allLines: ComputedKangmeiLine[] = [];
   for (const [k, list] of linesBySeller.entries()) {
@@ -1079,7 +1078,7 @@ export function buildKangmeiExportCsv(
     const state = !l.settled ? '在店待结账' : l.sign === -1 ? '反结账冲回' : '已结账';
     rows.push([
       l.businessDate,
-      fmtTime(l.checkoutAt),
+      zonedText(l.checkoutAt, tz, 'YYYY/M/D HH:mm'),
       l.checkoutNo ?? '',
       l.tagCode,
       l.roomLabel,

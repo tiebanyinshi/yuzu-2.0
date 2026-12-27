@@ -4,24 +4,13 @@
 
 import { useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { PRICE_TIER_LABELS } from '@shared/catalog';
 import type { RoomWaitPrintData } from '@shared/room-print';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintFrame, stamp } from './PrintFrame';
-import {
-  pair,
-  slipTimeOnly,
-  TouchillBrandHead,
-  TouchillCallout,
-  TouchillChip,
-  TouchillDarkBanner,
-  TouchillFoot,
-  TouchillHero,
-  TouchillMetaList,
-  TouchillSignRow,
-  TouchillStripeBanner,
-} from './TouchillSlip';
+import { PrintFrame } from './PrintFrame';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillChip, TouchillDarkBanner, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -76,10 +65,10 @@ export function RoomWaitPrintPage() {
                 {
                   left: (
                     <>
-                      取号：<b>{slipTimeOnly(d.createdAt, session.timezone)}</b>（已等 {d.waitedMinutes} 分）
+                      取号：<b>{clockTextOf(d.createdAt, session.timezone)}</b>（已等 {d.waitedMinutes} 分）
                     </>
                   ),
-                  right: d.heldAt ? pair('留房：', slipTimeOnly(d.heldAt, session.timezone)) : undefined,
+                  right: d.heldAt ? pair('留房：', clockTextOf(d.heldAt, session.timezone)) : undefined,
                 },
               ]}
             />
@@ -89,7 +78,7 @@ export function RoomWaitPrintPage() {
               </p>
             </TouchillCallout>
             <TouchillSignRow label="领位员签收" />
-            <TouchillFoot left={`排队单 ${d.waitNo} · 康美接待台`} right={stamp(d.heldAt ?? d.serverTime, session.timezone)} />
+            <TouchillFoot left={`排队单 ${d.waitNo} · 康美接待台`} right={stampTextOf(d.heldAt ?? d.serverTime, session.timezone)} />
           </article>
         ) : (
           <article data-testid="room-wait-ticket-slip">
@@ -113,7 +102,7 @@ export function RoomWaitPrintPage() {
               rows={[
                 {
                   left: pair('目标房型：', d.targetCategoryName),
-                  right: pair('取号：', slipTimeOnly(d.createdAt, session.timezone)),
+                  right: pair('取号：', clockTextOf(d.createdAt, session.timezone)),
                 },
                 {
                   left: pair('意向项目：', d.itemName),
@@ -130,7 +119,7 @@ export function RoomWaitPrintPage() {
                 空房清洁查房完成后，系统按排队顺序<b>自动为您留房</b>；工作人员通知后请前往康美接待台领位。如需更换房型、改项或取消排队，请出示本凭条。
               </p>
             </TouchillCallout>
-            <TouchillFoot left={`康美接待台 · 经办 ${d.createdByName}`} right={stamp(d.createdAt, session.timezone)} />
+            <TouchillFoot left={`康美接待台 · 经办 ${d.createdByName}`} right={stampTextOf(d.createdAt, session.timezone)} />
           </article>
         ))}
     </PrintFrame>

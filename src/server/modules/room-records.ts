@@ -12,6 +12,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { zonedText, type Instant } from '@shared/business-date';
 import { formatYuan } from '@shared/money';
 import { ROOM_EVENT_LABELS, type RoomEventKind } from '@shared/room-center';
 import {
@@ -218,7 +219,7 @@ async function remindRows(db: Db, { from, to, tz, space, limit }: Range): Promis
   const [range] = await db<{ fromAt: Date; toAt: Date }[]>`
     SELECT (${from}::date)::timestamp AT TIME ZONE ${tz} AS from_at, ((${to}::date) + 1)::timestamp AT TIME ZONE ${tz} AS to_at`;
   const list = (await remindersBetween(db, range!.fromAt, range!.toAt, limit)).filter((r) => space === null || r.spaceId === space);
-  const hm = (iso: string) => new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz }).format(new Date(iso));
+  const hm = (at: Instant) => zonedText(at, tz, 'M/D HH:mm');
   return list.map((r) => ({
     key: `r${r.id}`,
     kind: 'remind' as const,
@@ -261,7 +262,7 @@ async function cleanRows(db: Db, { from, to, tz, space, limit }: Range): Promise
       AND t.assigned_at >= (${from}::date)::timestamp AT TIME ZONE ${tz} AND t.assigned_at < ((${to}::date) + 1)::timestamp AT TIME ZONE ${tz}
       AND (${space}::bigint IS NULL OR t.space_id = ${space}::bigint)
     ORDER BY t.assigned_at DESC, t.id DESC LIMIT ${limit}`;
-  const hm = (d: Date) => new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz }).format(new Date(d));
+  const hm = (at: Instant) => zonedText(at, tz, 'M/D HH:mm');
   return rows.map((t) => {
     const minutes = t.endedAt && t.status === 'done' ? Math.max(0, Math.round((new Date(t.endedAt).getTime() - new Date(t.assignedAt).getTime()) / 60_000)) : null;
     return {
@@ -310,13 +311,12 @@ export async function roomRecords(db: Db, deps: Pick<Deps, 'config'>, raw: unkno
 }
 
 export function recordsCsv(r: RoomRecordsResult, tz: string): string {
-  const at = (iso: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', hour12: false, timeZone: tz }).format(new Date(iso));
   // 四类合在一起导出时多一列「类别」
   const mixed = r.kind === ROOM_RECORD_ALL;
   return toCsv([
     ['时间', ...(mixed ? ['类别'] : []), '动作', '房间', '手牌', '操作人', '内容', '结果', '详情'],
     ...r.rows.map((x) => [
-      at(x.at),
+      zonedText(x.at, tz, 'YYYY/M/D HH:mm'),
       ...(mixed ? [ROOM_RECORD_SHORT_LABELS[x.kind]] : []),
       x.action,
       x.room,

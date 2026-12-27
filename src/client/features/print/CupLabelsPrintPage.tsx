@@ -4,6 +4,7 @@
 // 服务器直连（店主 2026-12-12，docs/HARDWARE.md 第 11.3 节）：打印方式是「服务器直连」、后台登记了标签打印机时，多一个「打到标签机」，
 // 由服务器直接发到标签机（这台电脑不用装驱动）。带 ?auto=1（水吧 F7）时直接打到本机记过的那台（只有一台就是那台），打成了关掉窗口；
 // 没登记标签机的照旧调浏览器打印。
+import { stampTextOf } from '@shared/business-date';
 import { labelType, cupFields } from '@shared/print-design';
 import { PaperCanvas } from '../print-design/PaperCanvas';
 import { touchillCup, cupDestination } from '@shared/touchill-print';
@@ -17,7 +18,7 @@ import { labelTextScale } from '@shared/label-paper';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { NetPrintButton, printersQuery } from './NetPrintButton';
-import { LabelBox, PrintFrame, stamp } from './PrintFrame';
+import { LabelBox, PrintFrame } from './PrintFrame';
 import { useLocalPrint } from './localPrint';
 
 export function CupLabelsPrintPage() {
@@ -57,7 +58,7 @@ export function CupLabelsPrintPage() {
     ) : null;
   const frame = { title: `杯贴 ${orderNo}`, ready: !!d, error: q.error ? errorMessage(q.error) : null, actions, autoPrint: browserAuto };
   const head = (dd: CupLabels) => (touchill && labelPaper ? cupDestination(dd).head : dd.pickupNo !== null ? `取餐号 A${String(dd.pickupNo).padStart(3, '0')}` : dd.where);
-  const meta = (dd: CupLabels) => `${dd.pickupNo !== null && dd.where ? `${dd.where} · ` : ''}${stamp(dd.createdAt, session.timezone)} · ${dd.orderNo}`;
+  const meta = (dd: CupLabels) => `${dd.pickupNo !== null && dd.where ? `${dd.where} · ` : ''}${stampTextOf(dd.createdAt, session.timezone)} · ${dd.orderNo}`;
   if (labelPaper) {
     if (touchill && d) {
       const type = labelType(labelPaper.widthMm, labelPaper.heightMm);

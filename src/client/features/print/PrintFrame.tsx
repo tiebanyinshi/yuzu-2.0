@@ -1,6 +1,7 @@
 import { useEffect, type CSSProperties, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Printer } from 'lucide-react';
+import { stampTextOf } from '@shared/business-date';
 import { LABEL_PADDING_MM, labelPaperText, type LabelPaper } from '@shared/label-paper';
 import { formatYuan } from '@shared/money';
 import { useSession } from '../../lib/session';
@@ -10,16 +11,6 @@ import { Button } from '../../components/ui';
 // 80mm 热敏打印（R1.3）：纸宽 80mm，可打印宽度约 72mm，用浏览器打印（@media print）。
 // 打印页在新窗口打开（带 ?auto=1 时读到数据后自动调出打印、打完关闭）；屏幕上显示一张纸的预览。
 // 热敏纸只打黑色：打印页一律用黑字，不用灰色。打印时 72mm 的内容在纸上居中：驱动按 80mm 报纸宽时两边各留 4mm，按 72mm 报时正好占满。
-
-/** 年月日 时:分，按门店时区（小票要带年份，页面其他地方的时间不带） */
-export function stamp(iso: string, timeZone: string): string {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-      .formatToParts(new Date(iso))
-      .map((p) => [p.type, p.value]),
-  );
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
-}
 
 export const yuan = formatYuan;
 
@@ -148,7 +139,7 @@ export function SignLine({ label, name }: { label: string; name?: string | null 
 
 export function PrintedAt() {
   const session = useSession();
-  return <p className="mt-3 text-center text-[11px]">打印时间 {stamp(new Date().toISOString(), session.timezone)}</p>;
+  return <p className="mt-3 text-center text-[11px]">打印时间 {stampTextOf(new Date(), session.timezone)}</p>;
 }
 
 /**

@@ -11,8 +11,7 @@ import type { CanteenFaceResult, CanteenTerminalMe, CanteenTerminalPairCode } fr
 import { FACE_CONSENT_VERSION, type FaceChallenge, type FaceChallengeResult } from '../src/shared/oa-face';
 import { buildApp } from '../src/server/app';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
-import { modelDir } from '../src/server/face/engine';
-import { DET_MODEL_ANYSIZE } from '../src/server/face/worker';
+import { DET_MODEL_ANYSIZE, modelDir } from '../src/server/face/model';
 import { pickCandidate } from '../src/server/modules/canteen/face';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 

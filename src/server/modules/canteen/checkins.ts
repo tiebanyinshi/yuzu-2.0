@@ -19,7 +19,7 @@ import {
   type CheckinResult,
   type Meal,
 } from '@shared/canteen';
-import { businessDateOf } from '@shared/business-date';
+import { businessDateOf, zonedText } from '@shared/business-date';
 import type { Db, Fragment, Sql, Tx } from '../../db';
 import type { AppConfig } from '../../config';
 import { AppError, badRequest, forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -292,7 +292,6 @@ export async function countCheckins(db: Db, raw: unknown): Promise<{ total: numb
 
 /** 导出用的表格行（第一行是表头） */
 export function checkinCsvRows(rows: CanteenCheckinRow[], timeZone: string): (string | number)[][] {
-  const time = (iso: string) => new Intl.DateTimeFormat('zh-CN', { timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
   return [
     ['日期', '餐次', '工号', '姓名', '部门', '方式', '扫到的时间', '登记人', '备注', '状态', '撤销原因'],
     ...rows.map((r) => [
@@ -302,7 +301,7 @@ export function checkinCsvRows(rows: CanteenCheckinRow[], timeZone: string): (st
       r.name,
       r.department,
       CHECKIN_METHOD_LABELS[r.method],
-      time(r.scannedAt),
+      zonedText(r.scannedAt, timeZone, 'MM/DD HH:mm'),
       r.recorderName,
       r.note,
       r.voidedAt ? '已撤销' : '有效',
