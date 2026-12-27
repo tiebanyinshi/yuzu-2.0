@@ -257,7 +257,7 @@ async function partyRoomViews(db: Db, spaceIds: readonly number[], use: LegacyPa
 
 const iso = (v: string | Date | null) => (v === null ? null : new Date(v).toISOString());
 
-async function readUsages(db: Db, where: { id?: number; date?: string; spaceId?: number; openOnly?: boolean }): Promise<UsageDetail[]> {
+async function readUsages(db: Db, where: { id?: number; date?: string; spaceId?: number; openOnly?: boolean; at?: Date }): Promise<UsageDetail[]> {
   type Row = Omit<UsageDetail, 'openedAt' | 'closedAt' | 'priced' | 'fee' | 'price'> & {
     snapshot: UsagePriceSnapshot | null;
     tierHours: number | null;
@@ -288,7 +288,7 @@ async function readUsages(db: Db, where: { id?: number; date?: string; spaceId?:
       AND u.store_id = ${currentStoreId()}
     ORDER BY u.opened_at, u.id`;
   const { rules, views, catalog } = await usageFeeViews(db, rows);
-  const now = new Date();
+  const now = where.at ?? new Date();
   const out: UsageDetail[] = [];
   // 按人按小时的每一段；开房计时房（店主 2026-12-20）加过人的也列出来（payer 是主手牌）
   const guests = await guestsOf(
@@ -337,8 +337,8 @@ async function readUsages(db: Db, where: { id?: number; date?: string; spaceId?:
   return out;
 }
 
-export async function getUsage(db: Db, id: number): Promise<UsageDetail> {
-  const [u] = await readUsages(db, { id });
+export async function getUsage(db: Db, id: number, at?: Date): Promise<UsageDetail> {
+  const [u] = await readUsages(db, { id, at });
   if (!u) throw notFound('使用单不存在');
   return u;
 }
