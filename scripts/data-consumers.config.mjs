@@ -254,6 +254,7 @@ export const TABLES = {
       'src/server/modules/dashboard.ts': '经营看板在店票种',
       'src/server/modules/dining-meals.ts': '餐票价与含餐抵扣',
       'src/server/modules/frontdesk/checkout-preview.ts': '结账核对里的票',
+      'src/server/modules/frontdesk/discount-pool.ts': '收银优惠统一池算本单门票原价',
       'src/server/modules/frontdesk/group-reception.ts': '团队套餐的票价',
       'src/server/modules/frontdesk/group-team-card.ts': '团队手牌上的票名',
       'src/server/modules/frontdesk/ticket-pick.ts': '按实际定票种',

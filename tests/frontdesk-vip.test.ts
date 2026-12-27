@@ -131,10 +131,13 @@ test('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', async ({ step }) 
       overtimeGraceMinutes: 15,
       overtimeSurchargeHourlyCents: 0,
       // 店主 2026-12-16 去掉收银台「买角」：前台规则里不再有 buyCodes
-      // 8.2.1：单项折扣按岗位的下限（几折，×10）与手牌押金的预填金额
-      lineDiscountFloors: { cashier: 90, duty: 70, lead: 50, owner: 0 },
-      // QY1：赠送与减免的单笔限额（分）
-      compLimits: { duty: 20000, lead: 100000 },
+      // 2026-12-27：收银台优惠权限对齐 WCP 四层级（比例下限 + 可选单笔金额双封顶，取代旧 lineDiscountFloors / compLimits）
+      discountPolicy: {
+        staff: { floorPct: 100, maxAmountCents: null },
+        dept_lead: { floorPct: 90, maxAmountCents: null },
+        gmo: { floorPct: 80, maxAmountCents: null },
+        president: { floorPct: 0, maxAmountCents: null },
+      },
       tagDepositDefaultCents: 10000,
       tagDepositMaxCents: 10_000_000,
       // 8.3.31：解开锁单、门票降档要不要经理授权（默认不要）

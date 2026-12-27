@@ -45,6 +45,7 @@ import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRul
 import { authorizeLineVoid } from './dining-808';
 import { absorbOverScan, assertSettled, getCheckout, Payment, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './frontdesk/checkout';
 import { assertNoRepeat, assertNotSettling, assertTableNotClosedBy, recentBillChanges, verifyPayPinsForOp, walletPinsOf, withoutPins } from './frontdesk';
+import { computeTableDiscountPool, perkCoveredBaseCentsOf } from './frontdesk';
 import { couponLines, memberCouponOptions, couponMomentOf } from './coupon-checkout';
 import { assertCanFix, businessDate, hashRequest, loadFrontdeskRules, nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
 import { loadPricedItems, priceLine } from './pricing';
@@ -848,7 +849,9 @@ export async function previewTableCheckout(deps: Deps, sessionIds: number[], at 
       charge: charges.get(r.id)!,
       mergedInto: r.mergedInto,
     }));
+    const tablePool = (await computeTableDiscountPool(tx, deps.config.timezone, ids)).pool;
     // 这几桌登记的会员的券（v0.7.20）
+    const day = await businessDate(tx, deps, at);
     const storeCoupons = await memberCouponOptions(
       tx,
       members.map((m) => m.id),
@@ -856,14 +859,17 @@ export async function previewTableCheckout(deps: Deps, sessionIds: number[], at 
         tx,
         rows.map((r) => r.billId),
       ),
-      await businessDate(tx, deps, at),
-      couponMomentOf(await businessDate(tx, deps, at), at, deps.config.timezone),
+      day,
+      couponMomentOf(day, at, deps.config.timezone),
+      false,
+      tablePool.hasManualDiscount,
     );
     // 合计含服务费、房费（8.2.4）；低消补足另算（收银勾了「补足低消」才加）
     return {
       sessions,
       totalAmount: sessions.reduce((sum, x) => sum + x.amount + x.charge.serviceFee + x.charge.roomFee, 0),
       minSpendShortfall: sessions.reduce((sum, x) => sum + x.charge.shortfall, 0),
+      manualDiscountPool: tablePool,
       members,
       storeCoupons,
       pricedAt: at.toISOString(),
@@ -961,14 +967,9 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     const scan = absorbOverScan(input.payments, total, input.scanRefund);
     const payments = scan.payments;
     const paid = assertSettled(payments, total);
-    // 优惠 / 免单：核销值班经理及以上的当场授权（这几桌、这个金额）
     const d0 = discounts[0];
     // 整单调整（8.3.30）只挂在手牌上，桌台结账照旧当场授权
     if (d0 && !d0.grantId) throw badRequest('桌台结账的优惠 / 免单要当场授权');
-    const discount =
-      d0 && d0.grantId
-        ? { ...(await consumeDiscountGrant(tx, { grantId: d0.grantId, actor: ctx.actor, visitIds: [], tableSessionIds: ids, amount: d0.amount, usedRef: `checkout:${key}` })), grantId: d0.grantId }
-        : null;
     const date = await businessDate(tx, deps, at);
     const checkoutNo = await nextDocNo(tx, 'checkout', 'JZ', date);
     const [c] = await tx<{ id: number }[]>`
@@ -983,11 +984,11 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     }
     const tables = rows.map((r) => r.tableName);
     const memberIds = [...guests].filter((m): m is number => m !== null);
-    await recordCheckoutPayments(tx, deps, {
+    const recorded = await recordCheckoutPayments(tx, deps, {
       checkoutId,
       checkoutNo,
       payments,
-      discount,
+      discount: null,
       tagCodes: [],
       tables,
       billIds,
@@ -999,7 +1000,31 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
       scanOver: scan.scanOver,
       overScanRefunds,
       pinProofs,
+      hasManualDiscount: discounts.length > 0,
     });
+    // 2026-12-27：桌台结账优惠核销在券落定后按扣除同享券覆盖原价后的最终基数核对 WCP 四层级双封顶（最后锁授权凭据）
+    let discount: { approverId: number; approverName: string; reason: string; grantId: string } | null = null;
+    if (d0 && d0.grantId) {
+      const perkCoveredBaseCents = await perkCoveredBaseCentsOf(tx, billIds, recorded.storeCouponLineIds);
+      const unheldCouponTotal = payments.reduce((n, p) => n + (p.method === 'coupon' && p.holdId === undefined ? p.amount : 0), 0);
+      const { pool } = await computeTableDiscountPool(tx, deps.config.timezone, ids, { perkCoveredBaseCents, extraGroupBuyCents: unheldCouponTotal });
+      discount = {
+        ...(await consumeDiscountGrant(tx, {
+          grantId: d0.grantId,
+          actor: ctx.actor,
+          visitIds: [],
+          tableSessionIds: ids,
+          amount: d0.amount,
+          baseCents: pool.baseCents,
+          totalManualDiscountCents: pool.lineUsedCents + d0.amount,
+          usedRef: `checkout:${key}`,
+        })),
+        grantId: d0.grantId,
+      };
+      await tx`
+        INSERT INTO checkout_payments (checkout_id, method, amount, ref, approved_by, grant_id)
+        VALUES (${checkoutId}, 'discount', ${d0.amount}, ${discount.reason}, ${discount.approverId}, ${discount.grantId})`;
+    }
     await snapshotCheckoutItems(tx, checkoutId);
     // 扣库存（8.0.20）：不进厨房的明细按用料记「该扣多少」（与手牌结账同一个做法）
     await recordSaleUsage(tx, checkoutId, billIds, date);

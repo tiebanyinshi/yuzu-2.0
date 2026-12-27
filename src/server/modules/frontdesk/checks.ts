@@ -339,7 +339,7 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
       ok: discountDiff.length === 0,
       detail: discountDiff.length
         ? `${discountDiff.length} 笔优惠没有对应的当场授权或与授权不符（如结账单 ${discountDiff[0]!.checkoutNo}）`
-        : `优惠 ${discounts!.n} 笔共 ${formatYuan(discounts!.amount)}，每笔都有经办人申请、值班经理及以上在这次结账核销的授权`,
+        : `优惠 ${discounts!.n} 笔共 ${formatYuan(discounts!.amount)}，每笔都有经办人申请、有授权权限的部门负责人、总经办成员或总裁在这次结账核销的授权`,
     },
     {
       key: 'visit_periods',

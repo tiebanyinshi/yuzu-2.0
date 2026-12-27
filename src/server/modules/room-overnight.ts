@@ -2,7 +2,7 @@
 // 房态退房（room-center-ops.ts）与收银台免房费（frontdesk/room-fee-waive.ts）共用：这间房这一段客人的按摩合计、免房费记成房费那一行的单项折扣。
 // 只读的在只读事务或结账事务里调；写的在调用方的锁里（来访 → 账单 → 明细，docs/LOCKING.md 第 1 节），这里不另加锁。
 
-import { lineDiscountTierOf, rateLabel } from '@shared/line-discount';
+import { rateLabel, wcpDiscountTierOf } from '@shared/line-discount';
 import { overnightCheckOf, overnightWaiveReason, type OvernightCheck } from '@shared/room-overnight';
 import type { Db, Tx } from '../db';
 import type { OpContext } from '../lib/context';
@@ -41,7 +41,7 @@ export async function waiveRoomFeeLineTx(
   tx: Tx,
   a: { lineId: number; billId: number; amount: number; check: OvernightCheck; visit: { id: number; visitNo: string }; ctx: OpContext; opKey: string; date: string; at: Date },
 ): Promise<number> {
-  const tier = lineDiscountTierOf(a.ctx.actor);
+  const tier = wcpDiscountTierOf(a.ctx.actor);
   const reason = overnightWaiveReason(a.check);
   const [row] = await tx<{ id: number; name: string }[]>`
     WITH d AS (

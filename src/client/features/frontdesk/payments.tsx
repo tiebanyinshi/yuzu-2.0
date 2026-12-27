@@ -25,6 +25,7 @@ import { companyGrantFits, CompanyPayRow, companyRequest } from './CompanyPayRow
 import { maskPhone, PAYMENT_METHODS } from '@shared/labels';
 import { formatHkd, hkdDue, hkdWorth, rateText as hkdRateText } from '@shared/cashier-v8230';
 import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, type FrontdeskRules } from '@shared/frontdesk';
+import { resolveDiscountPolicy, type WcpDiscountPolicy } from '@shared/line-discount';
 import { checkoutRoundOff, checkoutServiceFee, withServiceFees, type RoundOffPlan, type ServiceFeePlan } from '@shared/frontdesk-billing';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { splitForDues } from '@shared/leave-wallet';
@@ -229,10 +230,14 @@ export type PaymentBody =
       hkd?: { tendered: number; ratePpm: number };
     };
 
-/** 收银台规则里结账要用的（8.2.30）：港元汇率、大额找零门槛；没有前台权限（取不到）时不收港元、按默认门槛 */
-export function useCashRules(): { hkdRatePpm: number | null; bigChangeCents: number } {
+/** 收银台规则里结账要用的（8.2.30 / 2026-12-27）：港元汇率、大额找零门槛与 WCP 四层级优惠配置 */
+export function useCashRules(): { hkdRatePpm: number | null; bigChangeCents: number; discountPolicy: WcpDiscountPolicy } {
   const q = useQuery({ queryKey: ['frontdesk', 'rules'], queryFn: () => api.get<FrontdeskRules>('/api/frontdesk/rules'), staleTime: 60_000, retry: false });
-  return { hkdRatePpm: q.data?.hkdRatePpm ?? null, bigChangeCents: q.data?.bigChangeCents ?? DEFAULT_FRONTDESK_RULES.bigChangeCents };
+  return {
+    hkdRatePpm: q.data?.hkdRatePpm ?? null,
+    bigChangeCents: q.data?.bigChangeCents ?? DEFAULT_FRONTDESK_RULES.bigChangeCents,
+    discountPolicy: resolveDiscountPolicy(q.data),
+  };
 }
 
 /** 现金这一笔的找零（8.2.30）：人民币按实给 − 收款；港元按实给折成人民币 − 收款（找人民币）。没填实给或填错为 null */
@@ -341,8 +346,10 @@ export function usePayRows(opts: {
 
   const rowCents = rows.map((r) => parseYuan(r.amount));
   const countCard = opts.countCard && opts.countCard.payments.length > 0 ? opts.countCard : null;
-  const otherReduction = rows.some((r) => r.method === 'store_coupon' || r.method === 'discount') || countCard !== null;
-  const memberDiscount = opts.memberDiscount && !otherReduction ? opts.memberDiscount : null;
+  const hasDiscountRow = rows.some((r) => r.method === 'discount');
+  const hasCouponRow = rows.some((r) => r.method === 'store_coupon');
+  // 2026-12-27：会员折扣仍与店内券、次卡严格二选一；有结账优惠（discount）时仅开启 stackable 的会员折扣可同单保留
+  const memberDiscount = opts.memberDiscount && !hasCouponRow && !countCard && (!hasDiscountRow || opts.memberDiscount.stackable === true) ? opts.memberDiscount : null;
   const paid = rowCents.reduce<number>((s, c) => s + (c ?? 0), 0) + (memberDiscount?.amount ?? 0) + (countCard?.amount ?? 0);
   const benefitPays = [
     ...(memberDiscount ? [{ method: 'member_discount', amount: memberDiscount.amount }] : []),
@@ -420,8 +427,10 @@ export function usePayRows(opts: {
     }
     if (r.method === 'discount') {
       if (r.reason.trim().length < 2) return '请填写优惠原因（至少 2 个字），例如：抹零、投诉补偿';
-      if (!r.adjustmentId && !opts.grantFits(r.grant as DiscountGrant | null, c)) return r.grant ? `${opts.scopeName}或金额改了，请按当前内容重新授权` : '请值班经理、店总或店主当场授权';
-      if (rows.some((x) => x.method === 'store_coupon')) return '券不能和优惠 / 免单同时用，请二选一';
+      if (!r.adjustmentId && !opts.grantFits(r.grant as DiscountGrant | null, c)) {
+        return r.grant ? `${opts.scopeName}或金额改了，请按当前内容重新授权` : '请有授权权限的部门负责人、总经办成员或总裁当场授权';
+      }
+      if (rows.some((x) => x.method === 'store_coupon' && !x.coupon?.stackable)) return '该券未开启「可与其他优惠同享」，不能和优惠 / 免单同时用';
       if (countCard) return '次卡不能和优惠 / 免单同时用，请二选一';
     }
     return null;
@@ -430,6 +439,7 @@ export function usePayRows(opts: {
   const couponProblem = (r: PayRow): string | null => {
     if (!r.coupon) return '请选一张券，或输入券码核对';
     if (!r.coupon.usable) return r.coupon.reason ?? '这张券现在不能用';
+    if (hasDiscountRow && !r.coupon.stackable) return '本单已有优惠 / 免单，该券未开启「可与其他优惠同享」';
     const latest = opts.coupons?.find((o) => o.code === r.coupon!.code);
     if (latest && (latest.amount !== r.coupon.amount || !latest.usable)) {
       return latest.usable ? `账单有变化，这张券现在能抵 ${formatYuan(latest.amount)}，请重新选一次` : (latest.reason ?? '这张券现在不能用');
@@ -1113,7 +1123,7 @@ function PayRowEditor({
               onClick={onAuthorize}
               data-testid="discount-authorize"
             >
-              请值班经理授权
+              请授权人授权
             </Button>
           )}
         </div>

@@ -1,12 +1,22 @@
-// 收银台规则（8.2.1，docs/V8221_CASHIER.md）：单项打折每一档的下限、手牌押金先填好的金额。存在前台规则里（frontdesk_rules），
-// 只改这几项（服务端在规则锁里合并）。8.3.28（I05）：一笔押金 / 预付当前消费最多多少，默认 ¥100,000（不能超过它）。
-// 8.3.31（D2）：解开结账锁单、门票一键降档要不要经理当场授权，默认都不要。
-// 8.3.35（I20）：结账单开票码的对外地址（客人手机能打开的柚子地址），空着不打开票码。
-// QY1（店主 2026-12-14）：赠送与减免的单笔限额——值班经理、部门负责人（店总）两档，默认 ¥200 / ¥1,000；收银员不能批，店主不限。
-//下限的具体数值待店主定（docs/PENDING_DECISIONS.md 8.2.1-1），默认九折 / 七折 / 五折 / 能免单。
+// 收银台规则（2026-12-27 WCP 四层级优惠权限重构，docs/CASHIER_DISCOUNT_WCP.md）：
+//   · 优惠权限固定按 WCP 四层级配置（部门员工 / 部门负责人 / 总经办成员 / 总裁），每档设最低折扣（0–100%）与可选单笔最高金额（元，留空不封顶）；
+//   · 同一单（或合结全组）上单项折/赠、门票折/改价/赠、整单打折/减免/免单全部合池核对（算服务费之前），双封顶取较低者；
+//   · 其余押金、港元汇率、找零、交班盲点、防并发开关、开票码地址原样保留。
 import { useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
-import { DEFAULT_COMP_LIMITS, DEFAULT_LINE_DISCOUNT_FLOORS, floorLabel, LINE_DISCOUNT_TIER_LABELS, LINE_DISCOUNT_TIERS, MAX_COMP_LIMIT_CENTS, type LineDiscountFloors } from '@shared/line-discount';
+import {
+  DEFAULT_WCP_DISCOUNT_POLICY,
+  floorLabel,
+  MAX_COMP_LIMIT_CENTS,
+  resolveDiscountPolicy,
+  validateDiscountPolicy,
+  WCP_DISCOUNT_TIER_LABELS,
+  WCP_DISCOUNT_TIER_POSITIONS,
+  WCP_DISCOUNT_TIERS,
+  type WcpDiscountPolicy,
+  type WcpDiscountTier,
+} from '@shared/line-discount';
 import { centsToInput, parseYuan } from '@shared/money';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
 import { parseRate, rateText } from '@shared/cashier-v8230';
@@ -14,7 +24,7 @@ import { INVOICE_QR_BASE_URL } from '@shared/sales-invoices';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { DEFAULT_REPEAT_MINUTES, MAX_REPEAT_MINUTES } from '@shared/repeat-order';
 import { api } from '../../lib/api';
-import { Button, Card, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle } from '../../components/ui';
+import { Button, Card, Field, Input, MoneyInput, Notice, SectionTitle } from '../../components/ui';
 import { useSaving } from './useSaving';
 
 /** 占满一行的勾选项：勾、加粗的名称、后面接着说明 */
@@ -30,10 +40,16 @@ function RuleCheck({ title, checked, onChange, testId, children }: { title: stri
   );
 }
 
+type NonPresidentTier = Exclude<WcpDiscountTier, 'president'>;
+
 export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSaved: () => void }) {
-  const [floors, setFloors] = useState<Record<keyof LineDiscountFloors, string>>({ cashier: '', duty: '', lead: '', owner: '' });
-  const [compDuty, setCompDuty] = useState('');
-  const [compLead, setCompLead] = useState('');
+  const [floors, setFloors] = useState<Record<WcpDiscountTier, string>>({
+    staff: String(DEFAULT_WCP_DISCOUNT_POLICY.staff.floorPct),
+    dept_lead: String(DEFAULT_WCP_DISCOUNT_POLICY.dept_lead.floorPct),
+    gmo: String(DEFAULT_WCP_DISCOUNT_POLICY.gmo.floorPct),
+    president: String(DEFAULT_WCP_DISCOUNT_POLICY.president.floorPct),
+  });
+  const [caps, setCaps] = useState<Record<NonPresidentTier, string>>({ staff: '', dept_lead: '', gmo: '' });
   const [deposit, setDeposit] = useState('');
   const [depositMax, setDepositMax] = useState('');
   // 8.2.30：港元汇率（空 = 不收港元）、大额找零门槛、交班盲点
@@ -56,11 +72,18 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
   const { busy, error, run } = useSaving();
   useEffect(() => {
     if (!rules) return;
-    const f = rules.lineDiscountFloors ?? DEFAULT_LINE_DISCOUNT_FLOORS;
-    setFloors({ cashier: String(f.cashier), duty: String(f.duty), lead: String(f.lead), owner: String(f.owner) });
-    const c = rules.compLimits ?? DEFAULT_COMP_LIMITS;
-    setCompDuty(centsToInput(c.duty));
-    setCompLead(centsToInput(c.lead));
+    const p = resolveDiscountPolicy(rules);
+    setFloors({
+      staff: String(p.staff.floorPct),
+      dept_lead: String(p.dept_lead.floorPct),
+      gmo: String(p.gmo.floorPct),
+      president: String(p.president.floorPct),
+    });
+    setCaps({
+      staff: p.staff.maxAmountCents === null ? '' : centsToInput(p.staff.maxAmountCents),
+      dept_lead: p.dept_lead.maxAmountCents === null ? '' : centsToInput(p.dept_lead.maxAmountCents),
+      gmo: p.gmo.maxAmountCents === null ? '' : centsToInput(p.gmo.maxAmountCents),
+    });
     setDeposit(centsToInput(rules.tagDepositDefaultCents ?? 0));
     setDepositMax(centsToInput(rules.tagDepositMaxCents ?? MAX_TAG_DEPOSIT));
     setRate(rules.hkdRatePpm ? rateText(rules.hkdRatePpm) : '');
@@ -78,41 +101,50 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
     setQrBase(rules.invoiceQrBaseUrl ?? '');
   }, [rules]);
 
-  const parsed = Object.fromEntries(LINE_DISCOUNT_TIERS.map((t) => [t, Number(floors[t])])) as LineDiscountFloors;
-  const compDutyCents = parseYuan(compDuty);
-  const compLeadCents = parseYuan(compLead);
+  const parsedFloor = (t: WcpDiscountTier) => (floors[t].trim() === '' ? NaN : Number(floors[t].trim()));
+  const parsedCap = (t: NonPresidentTier): { ok: boolean; value: number | null } => {
+    const raw = caps[t].trim();
+    if (raw === '') return { ok: true, value: null };
+    const c = parseYuan(raw);
+    return c === null ? { ok: false, value: null } : { ok: true, value: c };
+  };
+  const staffCap = parsedCap('staff');
+  const deptCap = parsedCap('dept_lead');
+  const gmoCap = parsedCap('gmo');
+  const policy: WcpDiscountPolicy = {
+    staff: { floorPct: parsedFloor('staff'), maxAmountCents: staffCap.value },
+    dept_lead: { floorPct: parsedFloor('dept_lead'), maxAmountCents: deptCap.value },
+    gmo: { floorPct: parsedFloor('gmo'), maxAmountCents: gmoCap.value },
+    president: { floorPct: parsedFloor('president'), maxAmountCents: null },
+  };
+  const capParseError = !staffCap.ok || !deptCap.ok || !gmoCap.ok ? `单笔最高优惠金额请留空（不封顶）或填 0 – ${centsToInput(MAX_COMP_LIMIT_CENTS)} 元（最多两位小数）` : null;
+  const policyError = capParseError ?? validateDiscountPolicy(policy);
+
   const depositCents = deposit.trim() === '' ? 0 : parseYuan(deposit);
   const depositMaxCents = parseYuan(depositMax);
   const ratePpm = rate.trim() === '' ? null : parseRate(rate);
   const bigChangeCents = parseYuan(bigChange);
   const repeatValue = repeatOn ? Number(repeatMinutes) : 0;
-  const problem = LINE_DISCOUNT_TIERS.some((t) => floors[t].trim() === '' || !Number.isInteger(parsed[t]) || parsed[t] < 0 || parsed[t] > 100)
-    ? '下限填 0–100 的整数（90 = 最低九折，0 = 能免单，100 = 不能打折）'
-    : !(parsed.cashier >= parsed.duty && parsed.duty >= parsed.lead && parsed.lead >= parsed.owner)
-      ? '高一档的下限不能比低一档还高（前台收银 ≥ 值班经理 ≥ 部门负责人 ≥ 店主）'
-      : compDutyCents === null || compLeadCents === null || compDutyCents < 0 || compLeadCents < 0 || compLeadCents > MAX_COMP_LIMIT_CENTS
-        ? `赠送、减免的单笔限额填 0 – ${centsToInput(MAX_COMP_LIMIT_CENTS)} 元`
-        : compDutyCents > compLeadCents
-          ? '值班经理的限额不能比部门负责人、店总还高'
-          : depositCents === null || depositCents < 0 || depositCents > MAX_TAG_DEPOSIT
-            ? '押金金额不正确'
-            : depositMaxCents === null || depositMaxCents < 100 || depositMaxCents > MAX_TAG_DEPOSIT || (depositCents !== null && depositCents > depositMaxCents)
-              ? `一笔押金 / 预付的上限填 1 – ${centsToInput(MAX_TAG_DEPOSIT)} 元，不能小于先填好的押金`
-              : rate.trim() !== '' && ratePpm === null
-                ? '港元汇率填 0.5–1.5 之间的数，例如 0.92；不收港元就空着'
-                : bigChangeCents === null || bigChangeCents <= 0
-                  ? '大额找零的门槛要大于 0'
-                  : qrBase.trim() !== '' && !INVOICE_QR_BASE_URL.test(qrBase.trim())
-                    ? '开票码的对外地址要以 http:// 或 https:// 开头，不带问号、井号'
-                    : repeatOn && (!Number.isInteger(repeatValue) || repeatValue < 1 || repeatValue > MAX_REPEAT_MINUTES)
-                      ? `重复下单提醒填 1–${MAX_REPEAT_MINUTES} 的整数分钟；不要提醒就把勾去掉`
-                      : null;
+  const problem =
+    policyError ??
+    (depositCents === null || depositCents < 0 || depositCents > MAX_TAG_DEPOSIT
+      ? '押金金额不正确'
+      : depositMaxCents === null || depositMaxCents < 100 || depositMaxCents > MAX_TAG_DEPOSIT || (depositCents !== null && depositCents > depositMaxCents)
+        ? `一笔押金 / 预付的上限填 1 – ${centsToInput(MAX_TAG_DEPOSIT)} 元，不能小于先填好的押金`
+        : rate.trim() !== '' && ratePpm === null
+          ? '港元汇率填 0.5–1.5 之间的数，例如 0.92；不收港元就空着'
+          : bigChangeCents === null || bigChangeCents <= 0
+            ? '大额找零的门槛要大于 0'
+            : qrBase.trim() !== '' && !INVOICE_QR_BASE_URL.test(qrBase.trim())
+              ? '开票码的对外地址要以 http:// 或 https:// 开头，不带问号、井号'
+              : repeatOn && (!Number.isInteger(repeatValue) || repeatValue < 1 || repeatValue > MAX_REPEAT_MINUTES)
+                ? `重复下单提醒填 1–${MAX_REPEAT_MINUTES} 的整数分钟；不要提醒就把勾去掉`
+                : null);
 
   const save = () =>
     run(async () => {
       await api.put('/api/frontdesk/rules', {
-        lineDiscountFloors: parsed,
-        compLimits: { duty: compDutyCents, lead: compLeadCents },
+        discountPolicy: policy,
         tagDepositDefaultCents: depositCents,
         tagDepositMaxCents: depositMaxCents,
         hkdRatePpm: ratePpm,
@@ -132,33 +164,71 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
 
   return (
     <Card className="p-5" data-testid="cashier-rules">
-      <SectionTitle>
-        <span className="flex items-center gap-1.5">
-          收银台：单项打折、赠送减免与押金 <PendingBadge title="8.2.1：各档下限默认 90 / 70 / 50 / 0，待店主确认（docs/PENDING_DECISIONS.md 8.2.1-1）" />
-        </span>
+      <SectionTitle
+        aside={
+          <Link to="/admin/positions" className="text-[12.5px] font-semibold text-pine hover:underline" data-testid="cashier-rules-positions-link">
+            去「岗位权限」配置谁能发起 / 授权
+          </Link>
+        }
+      >
+        收银台：优惠权限（WCP 四层级）与押金
       </SectionTitle>
-      <p className="mt-1 text-[12.5px] text-ink-3">
-        下限是最低能打到收原价的百分之几：90 就是最低九折，0 是能免单。超过自己那一档的，请岗位下限够的人当场授权；打到 0 元（赠送）不看下限，按下面的单笔限额。打过折的一行不再用券、次卡、会员折扣。
+      <p className="mt-1 text-[12.5px] leading-relaxed text-ink-3">
+        按每单（或合并结账全组）统一总额池核对（算服务费之前）：单项打折/赠送、门票打折/改价/赠送、整单打折/减免/免单全部累加，同时满足最低折扣比例与单笔最高优惠金额（两者取较低者）。谁能发起看「岗位权限」的收银结账，谁能当场授权看「当场授权优惠」；技术支持部保留后台配置权，默认不列入门店前台收银优惠当场授权人名单。
       </p>
-      <div className="mt-3 grid gap-4 sm:grid-cols-2">
-        {LINE_DISCOUNT_TIERS.map((t) => (
-          <Field key={t} label={`${LINE_DISCOUNT_TIER_LABELS[t]}的下限`} hint={Number.isInteger(parsed[t]) && floors[t].trim() !== '' ? floorLabel(parsed[t]) : undefined}>
-            <Input
-              value={floors[t]}
-              onChange={(e) => setFloors((f) => ({ ...f, [t]: e.target.value }))}
-              inputMode="numeric"
-              className="num"
-              aria-label={`${LINE_DISCOUNT_TIER_LABELS[t]}的下限`}
-              data-testid={`floor-${t}`}
-            />
-          </Field>
-        ))}
-        <Field label="值班经理单笔赠送、减免最多（元）" hint="整单减免 / 免单 / 整单打折、单项赠送（打到 0 元）都按单笔金额算；超过的请额度够的人当场授权">
-          <MoneyInput value={compDuty} onChange={(e) => setCompDuty(e.target.value)} aria-label="值班经理赠送减免限额" data-testid="rules-comp-duty" />
-        </Field>
-        <Field label="部门负责人、店总单笔赠送、减免最多（元）" hint="再往上只有店主能批；前台收银等员工不能批赠送与减免">
-          <MoneyInput value={compLead} onChange={(e) => setCompLead(e.target.value)} aria-label="店总赠送减免限额" data-testid="rules-comp-lead" />
-        </Field>
+      <div className="mt-3 overflow-x-auto rounded-lg border border-line" data-testid="wcp-discount-policy-table">
+        <div className="min-w-[640px] text-[13px]">
+          <div className="grid grid-cols-[minmax(160px,1.15fr)_minmax(220px,2fr)_144px_180px] gap-3 border-b border-line bg-paper-2/70 px-3 py-2 text-[12px] font-semibold text-ink-3">
+            <div>WCP 层级</div>
+            <div>对应岗位与联动说明</div>
+            <div>最低折扣（%）</div>
+            <div>单笔最高优惠（元）</div>
+          </div>
+          <div className="divide-y divide-line/70">
+            {WCP_DISCOUNT_TIERS.map((t) => {
+              const f = parsedFloor(t);
+              const validFloor = floors[t].trim() !== '' && Number.isInteger(f) && f >= 0 && f <= 100;
+              return (
+                <div key={t} data-testid={`wcp-tier-row-${t}`} className="grid grid-cols-[minmax(160px,1.15fr)_minmax(220px,2fr)_144px_180px] items-start gap-3 px-3 py-2.5">
+                  <div className="pt-1 font-semibold whitespace-nowrap text-ink">{WCP_DISCOUNT_TIER_LABELS[t]}</div>
+                  <div className="pt-1 text-[12.5px] text-ink-3">{WCP_DISCOUNT_TIER_POSITIONS[t]}</div>
+                  <div>
+                    <Input
+                      value={floors[t]}
+                      onChange={(e) => setFloors((prev) => ({ ...prev, [t]: e.target.value }))}
+                      inputMode="numeric"
+                      className="num h-9"
+                      aria-label={`${WCP_DISCOUNT_TIER_LABELS[t]}最低折扣`}
+                      data-testid={`floor-${t}`}
+                    />
+                    {validFloor && <span className="mt-1 block text-[12px] text-ink-3">{floorLabel(f)}</span>}
+                  </div>
+                  <div>
+                    {t === 'president' ? (
+                      <div className="flex h-9 items-center text-[13px] font-semibold text-ink-2" data-testid="cap-president">
+                        不限
+                      </div>
+                    ) : (
+                      <>
+                        <MoneyInput
+                          value={caps[t]}
+                          onChange={(e) => setCaps((prev) => ({ ...prev, [t]: e.target.value }))}
+                          placeholder="留空不封顶"
+                          className="h-9"
+                          aria-label={`${WCP_DISCOUNT_TIER_LABELS[t]}单笔最高优惠金额`}
+                          data-testid={`cap-${t}`}
+                        />
+                        <span className="mt-1 block text-[12px] text-ink-3">{caps[t].trim() === '' ? '不封顶' : '按元封顶（与折扣比例取较低者）'}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <Field label="手牌押金先填好的金额（元）" hint="收押金时先填好，可以改；填 0 不预填">
           <MoneyInput value={deposit} onChange={(e) => setDeposit(e.target.value)} aria-label="手牌押金默认金额" data-testid="rules-tag-deposit" />
         </Field>
@@ -209,7 +279,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
           ：加项目、点单、加钟被拒绝以后（例如客人刚被别处结了账），那台设备顶上一直列着，直到加上了或员工点「不用加了」。改了以后各台设备刷新一次生效
         </RuleCheck>
         <RuleCheck title="解开结账锁单要经理授权" checked={unlockAuth} onChange={setUnlockAuth} testId="rules-unlock-auth">
-          ：关着时收银员写原因就能解；打开以后要值班经理、店总或店主当场授权
+          ：关着时收银员写原因就能解；打开以后要部门负责人、总经办成员或总裁当场授权
         </RuleCheck>
         {/* 店主 2026-12-04「免票和降档也放开」：8.3.50 起（TICKET_AUTH_ENABLED 关着）降档不用授权，这一项不显示（存的值不动） */}
         {TICKET_AUTH_ENABLED && (

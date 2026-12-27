@@ -17,7 +17,8 @@ import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import type { PayRow } from '../src/client/features/frontdesk/payments';
 import { heldRowsOf, heldText, heldTotal } from '../src/client/features/frontline/cashierDeskHeld';
 import { isKid, kidTicketNote } from '../src/client/features/frontline/cashierDeskKid';
-import { compApproversText, dueSplitText, reduceAuthLines, reduceLiveText, reducePreviewOf, type DueSplit } from '../src/client/features/frontline/cashierDeskReduce';
+import { DEFAULT_WCP_DISCOUNT_POLICY } from '../src/shared/line-discount';
+import { dueSplitText, reduceAuthLines, reduceLiveText, reducePreviewOf, wcpApproversText, type DueSplit } from '../src/client/features/frontline/cashierDeskReduce';
 import { groupBuyDueOf, stagedHolds } from '../src/client/features/frontline/cashierDeskGroupBuy';
 import { collectSplitOf, doneSplitOf, skipCodesOf } from '../src/client/features/frontline/cashierDeskStay';
 import { billGate, settledOf, staleAfterSettle } from '../src/client/features/frontline/cashierDeskTeam';
@@ -149,32 +150,46 @@ test('07 F4 减免：基数、服务费、抹零加到屏上的应收（cashierD
   });
   await step('敲金额时下面那一行：没敲、没看懂、减多了、减了以后各有一句', () => {
     const o = { now, reducible: 50_900, preview: (amount: number) => (amount === 20_500 ? after : { ...now }), parse: (t: string) => (/^\d+$/.test(t) ? Number(t) * 100 : null) };
-    expect(reduceLiveText('', o)).toBe('敲金额，这里先算出减免后的应收；整单免掉敲「免单」');
+    expect(reduceLiveText('', o)).toBe('敲金额，这里先算出减免后的应收与本单累计优惠；整单免掉敲「免单」');
     expect(reduceLiveText('abc', o)).toBe('金额没看懂：只输数字，例如 50');
     // SY5：敲的不比能减的少，回车问要不要整单免掉（原来只拦下，整单免掉要到收款时从更多方式加）
     expect(reduceLiveText('509', o)).toBe('不比能减的 ¥509.00 少：回车问要不要整单免掉');
     expect(reduceLiveText('205', o)).toBe('减 ¥205.00 以后：基数 ¥304.00 + 服务费 ¥30.40 − 抹零 ¥0.40 = 减免后应收 ¥334.00（比现在少收 ¥225.00）');
     expect(reduceLiveText('1', o)).toContain('（和现在一样）');
   });
-  await step('记了减免会员折扣不再带：减得少的应收反而多，照实写', () => {
+  await step('记了减免未开同享的会员折扣不再带：减得少的应收反而多，照实写', () => {
     const o = { now: { ...now, offsets: 5_000, due: 50_900 }, reducible: 50_900, preview: () => ({ ...now, base: 49_900, due: 54_800 }), parse: () => 1_000 };
-    expect(reduceLiveText('10', o)).toContain('比现在多收 ¥39.00：记了减免，会员折扣、选好的券不再带');
+    expect(reduceLiveText('10', o)).toContain('比现在多收 ¥39.00：未开同享的会员折扣、券不再带');
   });
-  await step('谁能批：限额和服务端同一份；超过值班经理限额的写明批不了', () => {
-    const limits = { duty: 20_000, lead: 100_000 };
-    expect(compApproversText(limits, 5_000)).not.toContain('批不了');
-    const over = compApproversText(limits, 20_500);
-    expect(over).toContain('（单笔 ¥1,000.00 以内）');
-    expect(over).toContain('店主可以授权');
-    expect(over).toMatch(/；[^；]*（单笔 ¥200\.00 以内）批不了这一笔$/);
-    expect(compApproversText(limits, 100_001)).toMatch(/^[^；（]+可以授权；/);
+  await step('谁能批：WCP 四层级比例 + 单笔金额双封顶，与服务端同一份规则', () => {
+    const policy = {
+      ...DEFAULT_WCP_DISCOUNT_POLICY,
+      dept_lead: { floorPct: 90, maxAmountCents: 20_000 },
+      gmo: { floorPct: 80, maxAmountCents: 100_000 },
+    };
+    // 50 万原价减 ¥50：9.99 折且 ≤ ¥200，部门负责人 / 总经办成员 / 总裁都可授权
+    expect(wcpApproversText(policy, 500_000, 5_000)).toContain('部门负责人');
+    // 减 ¥205：超过部门负责人 ¥200 单笔上限，总经办成员 / 总裁可授权
+    const over = wcpApproversText(policy, 500_000, 20_500);
+    expect(over).not.toContain('部门负责人');
+    expect(over).toContain('总经办成员');
+    expect(over).toContain('总裁');
+    // 减 ¥1,000.01：超过总经办 ¥1,000 上限，仅总裁可授权
+    expect(wcpApproversText(policy, 1_000_000, 100_001)).toBe('仅总裁可授权');
   });
-  await step('授权框的几行和收银员屏上是同样的数', () => {
-    const lines = reduceAuthLines({ tagCodes: ['C8510'], reason: '客诉补偿', amount: 20_500, now, after, limits: { duty: 20_000, lead: 100_000 } });
+  await step('授权框的几行和收银员屏上是同样的数，附统一总额池与 WCP 可授权层级', () => {
+    const policy = {
+      ...DEFAULT_WCP_DISCOUNT_POLICY,
+      dept_lead: { floorPct: 90, maxAmountCents: 20_000 },
+      gmo: { floorPct: 80, maxAmountCents: 100_000 },
+    };
+    const lines = reduceAuthLines({ tagCodes: ['C8510'], reason: '客诉补偿', amount: 20_500, now, after, policy });
     expect(lines[0]).toBe('手牌 C8510 · 基数 ¥509.00 + 服务费 ¥50.90 − 抹零 ¥0.90 = 现在应收 ¥559.00');
     expect(lines[1]).toBe('客诉补偿：减 ¥205.00');
     expect(lines[2]).toBe('基数 ¥304.00 + 服务费 ¥30.40 − 抹零 ¥0.40 = 减免后应收 ¥334.00');
-    expect(lines).toHaveLength(4);
+    expect(lines[3]).toContain('统一总额池：可优惠原价总额 ¥509.00');
+    expect(lines[4]).toContain('总裁');
+    expect(lines).toHaveLength(5);
   });
   await step('核对没取回来、应收没算出来、金额不对：不出预览', () => {
     expect(reducePreviewOf(undefined, 50_900, 1_000, null)).toBeNull();

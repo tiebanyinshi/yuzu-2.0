@@ -10,8 +10,18 @@
 import { useState } from 'react';
 import { ticketPrice, ticketTierLabel } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
-import { TICKET_AUTH_ENABLED, type TicketDowngradeGrantRequest } from '@shared/grants';
-import { discountedAmount, rateLabel } from '@shared/line-discount';
+import { TICKET_AUTH_ENABLED, type TicketDowngradeGrantRequest, type TicketLineDiscountGrantRequest } from '@shared/grants';
+import {
+  approverTiersLabel,
+  discountedAmount,
+  effectiveDiscountRateText,
+  manualPoolSummaryText,
+  rateLabel,
+  resolveDiscountPolicy,
+  wcpDiscountTierOf,
+  withinTierCap,
+  type ManualDiscountPool,
+} from '@shared/line-discount';
 import { formatYuan, parseYuan } from '@shared/money';
 import { ticketExtraOf } from '@shared/ticket-pick';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
@@ -23,8 +33,18 @@ import { askWhy } from './cashierDeskReason';
 import { useVisitOp } from './visitOps';
 
 type Draft = { visitId: number; tagCode: string; from: number; delta: number; reason: string; saved: number };
-/** 门票打折：this 一笔（rate 按折扣、否则按改的价；0 = 赠送） */
-type DiscDraft = { visitId: number; tagCode: string; name: string; list: number; final: number; rate: number | null; reason: string };
+/** 门票打折：这一笔（rate 按折扣、否则按改的价；0 = 赠送） */
+type DiscDraft = {
+  visitId: number;
+  tagCode: string;
+  name: string;
+  list: number;
+  final: number;
+  rate: number | null;
+  reason: string;
+  baseCents: number;
+  nextTotalCents: number;
+};
 
 export function useTicketDowngrade(o: {
   v: VisitDetail | null;
@@ -38,9 +58,12 @@ export function useTicketDowngrade(o: {
   const discountReasons = useReasons('discountReasons');
   const toast = useToast();
   const can = useCan();
+  const board = useBoard();
   /** 后台打开了「门票降档每次都要授权」 */
-  const alwaysAuth = !!useBoard().data?.rules.ticketDowngradeRequireAuth;
+  const alwaysAuth = !!board.data?.rules.ticketDowngradeRequireAuth;
+  const policy = resolveDiscountPolicy(board.data?.rules);
   const session = useSession();
+  const tier = wcpDiscountTierOf(session.staff);
   const staffName = session.staff.displayName;
   const visitId = o.v?.id ?? null;
   const downOp = useVisitOp('ticket_downgrade', visitId, staffName, '门票没降成');
@@ -48,6 +71,7 @@ export function useTicketDowngrade(o: {
   const discOp = useVisitOp('ticket_discount', visitId, staffName, '门票没打成折');
   const restoreOp = useVisitOp('ticket_discount_revoke', visitId, staffName, '门票没恢复原价');
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [discDraft, setDiscDraft] = useState<DiscDraft | null>(null);
 
   const submit = async (d: Draft, grantId: string | null) => {
     setDraft(null);
@@ -65,11 +89,18 @@ export function useTicketDowngrade(o: {
     }
   };
 
-  const submitDisc = async (d: DiscDraft) => {
+  const submitDisc = async (d: DiscDraft, grantId: string | null = null) => {
+    setDiscDraft(null);
     const what = d.final === 0 ? '赠送' : d.rate !== null ? rateLabel(d.rate) : `改价到 ${formatYuan(d.final)}`;
     const done = await discOp.submit((key) => ({
       url: `/api/frontdesk/visits/${d.visitId}/ticket-discount`,
-      body: { clientKey: key, expectedAmount: d.list, ...(d.rate !== null ? { rate: d.rate } : { finalAmount: d.final }), reason: d.reason },
+      body: {
+        clientKey: key,
+        expectedAmount: d.list,
+        ...(d.rate !== null ? { rate: d.rate } : { finalAmount: d.final }),
+        reason: d.reason,
+        ...(grantId ? { grantId } : {}),
+      },
       tagCodes: [d.tagCode],
       visitIds: [d.visitId],
       summary: `门票${what} ${d.tagCode}（${d.reason}）`,
@@ -126,15 +157,36 @@ export function useTicketDowngrade(o: {
       final = p;
     }
     if (final >= list) return toast({ tone: 'error', title: `折后价要比原价 ${formatYuan(list)} 低` });
+    const billDisc = x.bill.discountCents ?? 0;
+    const pool: ManualDiscountPool = x.manualDiscountPool ?? {
+      baseCents: Math.max(0, x.bill.amountCents + list),
+      usedCents: billDisc + (t.discount && !t.discount.stale ? t.discount.discount : 0),
+      lineUsedCents: billDisc,
+      ticketUsedCents: t.discount && !t.discount.stale ? t.discount.discount : 0,
+      adjustmentUsedCents: 0,
+      hasManualDiscount: billDisc > 0 || !!(t.discount && !t.discount.stale && t.discount.discount > 0),
+    };
+    if (pool.baseCents <= 0) return toast({ tone: 'error', title: '本单没有可人工优惠的原价消费，不能给门票打折或赠送' });
+    const existingTicket = t.discount && !t.discount.stale ? t.discount.discount : 0;
+    const otherUsedCents = Math.max(0, pool.usedCents - existingTicket);
+    const nextTotalCents = otherUsedCents + (list - final);
+    if (nextTotalCents > pool.baseCents) {
+      return toast({ tone: 'error', title: `本单累计人工优惠 ${formatYuan(nextTotalCents)} 超过了可优惠原价总额 ${formatYuan(pool.baseCents)}` });
+    }
+    const poolHint = manualPoolSummaryText({ tier, policy, baseCents: pool.baseCents, usedCents: otherUsedCents, nextTotalCents });
     const reason = await askWhy(o.askFor, toast, {
       title: how === 'free' ? '门票赠送' : how === 'rate' ? '门票打折' : '门票改价',
-      prompt: `手牌 ${x.tag.code} 门票收 ${formatYuan(final)}，为什么？（会记进操作记录）`,
+      prompt: `手牌 ${x.tag.code} 门票收 ${formatYuan(final)}（${poolHint}），为什么？（会记进操作记录）`,
       placeholder: '原因',
       picks: discountReasons,
     });
     if (!reason) return;
-    const d: DiscDraft = { visitId: x.id, tagCode: x.tag.code, name: t.name, list, final, rate, reason: reason.slice(0, 64) };
-    await submitDisc(d);
+    const d: DiscDraft = { visitId: x.id, tagCode: x.tag.code, name: t.name, list, final, rate, reason: reason.slice(0, 64), baseCents: pool.baseCents, nextTotalCents };
+    if (!withinTierCap(tier, policy, pool.baseCents, nextTotalCents)) {
+      setDiscDraft(d);
+      return;
+    }
+    await submitDisc(d, null);
   };
 
   /** 门票这一行按 →：问降一档（两档以上）、打折、赠送、改价、恢复原价，或改票种 */
@@ -204,17 +256,38 @@ export function useTicketDowngrade(o: {
     }
   };
 
-  const dialog = draft && (
-    <AuthorizeDialog<TicketDowngradeGrantRequest>
-      open
-      request={{
-        purpose: 'ticket_downgrade',
-        scope: { visitId: draft.visitId, tagCode: draft.tagCode, segmentsDelta: draft.delta, fromSegments: draft.from, toSegments: draft.from - 1, reason: draft.reason },
-      }}
-      lines={[`手牌 ${draft.tagCode} · 门票 ${ticketTierLabel(draft.from)} → ${ticketTierLabel(draft.from - 1)}`, `少收 ${formatYuan(draft.saved)}（${draft.reason}）`]}
-      onClose={() => setDraft(null)}
-      onGranted={(g) => void submit(draft, g.grantId)}
-    />
+  const dialog = (
+    <>
+      {draft && (
+        <AuthorizeDialog<TicketDowngradeGrantRequest>
+          open
+          request={{
+            purpose: 'ticket_downgrade',
+            scope: { visitId: draft.visitId, tagCode: draft.tagCode, segmentsDelta: draft.delta, fromSegments: draft.from, toSegments: draft.from - 1, reason: draft.reason },
+          }}
+          lines={[`手牌 ${draft.tagCode} · 门票 ${ticketTierLabel(draft.from)} → ${ticketTierLabel(draft.from - 1)}`, `少收 ${formatYuan(draft.saved)}（${draft.reason}）`]}
+          onClose={() => setDraft(null)}
+          onGranted={(g) => void submit(draft, g.grantId)}
+        />
+      )}
+      {discDraft && (
+        <AuthorizeDialog<TicketLineDiscountGrantRequest>
+          open
+          request={{
+            purpose: 'ticket_line_discount',
+            scope: { visitId: discDraft.visitId, tagCode: discDraft.tagCode, name: discDraft.name, listAmount: discDraft.list, finalAmount: discDraft.final, reason: discDraft.reason },
+          }}
+          lines={[
+            `手牌 ${discDraft.tagCode} · 门票「${discDraft.name}」原价 ${formatYuan(discDraft.list)} → 收 ${formatYuan(discDraft.final)}（本项优惠 ${formatYuan(discDraft.list - discDraft.final)}）`,
+            `统一总额池：可优惠原价总额 ${formatYuan(discDraft.baseCents)} · 加上本次合计 ${formatYuan(discDraft.nextTotalCents)}（${effectiveDiscountRateText(discDraft.baseCents, discDraft.nextTotalCents)}）`,
+            approverTiersLabel(policy, discDraft.baseCents, discDraft.nextTotalCents),
+            `原因：${discDraft.reason}`,
+          ]}
+          onClose={() => setDiscDraft(null)}
+          onGranted={(g) => void submitDisc(discDraft, g.grantId)}
+        />
+      )}
+    </>
   );
   return {
     cmd,

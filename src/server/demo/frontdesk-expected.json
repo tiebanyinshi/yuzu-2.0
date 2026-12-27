@@ -112,8 +112,12 @@
     "vipMemberOnly": false,
     "overtimeGraceMinutes": 15,
     "overtimeSurchargeHourlyCents": 0,
-    "lineDiscountFloors": { "cashier": 90, "duty": 70, "lead": 50, "owner": 0 },
-    "compLimits": { "duty": 20000, "lead": 100000 },
+    "discountPolicy": {
+      "staff": { "floorPct": 100, "maxAmountCents": null },
+      "dept_lead": { "floorPct": 90, "maxAmountCents": null },
+      "gmo": { "floorPct": 80, "maxAmountCents": null },
+      "president": { "floorPct": 0, "maxAmountCents": null }
+    },
     "tagDepositDefaultCents": 10000,
     "tagDepositMaxCents": 10000000,
     "billUnlockRequireAuth": false,

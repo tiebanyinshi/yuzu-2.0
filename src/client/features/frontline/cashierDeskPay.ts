@@ -122,7 +122,7 @@ export function seedPresets(
     if (left > own) take('discount', left - own, { reason: waiveRowReason(reduce.reason) });
     left -= own;
   }
-  if (perkCoupon && !reduce) take('store_coupon', perkCoupon.amount, { coupon: perkCoupon });
+  if (perkCoupon && (!reduce || perkCoupon.stackable)) take('store_coupon', perkCoupon.amount, { coupon: perkCoupon });
   for (const h of p.otaPrepaid ?? []) {
     const amount = Math.min(h.amountCents, left);
     if (amount <= 0) break;
@@ -252,7 +252,7 @@ export function stagedCharges(
     autoDiscount: { amount: number } | null;
     countCard: { amount: number; payments: readonly unknown[] } | null;
     reduce: Pick<StagedReduce, 'amount'> | null;
-    perkCoupon: { amount: number } | null;
+    perkCoupon: { amount: number; stackable?: boolean } | null;
     coupons: readonly StagedCoupon[];
   },
 ): { serviceFee: number; serviceFeeBase: number; roundOff: number } {
@@ -260,7 +260,8 @@ export function stagedCharges(
   const pays: RoundPay[] = [
     ...creditedPays(s.autoDiscount, s.countCard),
     ...s.coupons.filter((c) => c.amount > 0).map((c) => ({ method: 'coupon', amount: c.amount })),
-    ...(s.reduce ? [{ method: 'discount', amount: s.reduce.amount }] : s.perkCoupon ? [{ method: 'store_coupon', amount: s.perkCoupon.amount }] : []),
+    ...(s.reduce ? [{ method: 'discount', amount: s.reduce.amount }] : []),
+    ...(s.perkCoupon && (!s.reduce || s.perkCoupon.stackable) ? [{ method: 'store_coupon', amount: s.perkCoupon.amount }] : []),
   ];
   const fee = checkoutServiceFee(p.serviceFee, pays);
   // CX95：押着的团员预付上记的零头（团员结账时已抹）算进这次的抹零

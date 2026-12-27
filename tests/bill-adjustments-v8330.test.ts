@@ -23,12 +23,12 @@ const enter = async () => {
   return id;
 };
 const preview = (ids: number[]) => checkoutPreview(ctx, ids);
-const grant = async (visitIds: number[], amount: number, reason: string) => {
+const grant = async (visitIds: number[], amount: number, reason: string, username = 'duty') => {
   const r = await api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', {
     purpose: 'checkout_discount',
     scope: { visitIds, amount, reason },
     mode: 'password',
-    username: 'duty',
+    username,
     password: PASSWORD,
   });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -61,9 +61,9 @@ describe('整单调整', () => {
     const base = p0.totalAmount - (p0.lineDiscountAmount ?? 0);
     expect(base).toBeGreaterThan(0);
     const amount = base - Math.round((base * 9000) / 10000);
-    // 没授权、授权金额对不上：拒
+    // 没授权、授权金额对不上：拒（amount 刚好是 9 折边界，amount + 1 超过部门负责人 9 折下限，用总裁授权测 GRANT_SCOPE）
     expect((await adjust(ids, { kind: 'bill_discount', rateBp: 9000, base, amount, grantId: randomUUID() })).status).toBe(422);
-    const wrong = await grant(ids, amount + 1, '老客');
+    const wrong = await grant(ids, amount + 1, '老客', 'owner');
     expect(code(await adjust(ids, { kind: 'bill_discount', rateBp: 9000, base, amount, grantId: wrong }))).toBe('GRANT_SCOPE');
     // 折扣与金额对不上
     expect(code(await adjust(ids, { kind: 'bill_discount', rateBp: 8000, base, amount, grantId: await grant(ids, amount, '老客') }))).toBe('ADJUSTMENT_RATE');
@@ -162,7 +162,8 @@ describe('整单调整', () => {
     const a = await enter();
     const v = (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${a}`)).body;
     const lineId = v.lines[0]!.id;
-    const d = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${lineId}/discount`, { clientKey: randomUUID(), rate: 95, reason: '老客' });
+    const duty = await login(ctx.app, 'duty');
+    const d = await api<VisitDetail>(ctx.app, duty, 'POST', `/api/frontdesk/lines/${lineId}/discount`, { clientKey: randomUUID(), rate: 95, reason: '老客' });
     expect(d.status, JSON.stringify(d.body)).toBe(200);
     expect(d.body.history.find((h) => h.kind === 'discount')).toMatchObject({ undo: { target: 'line_discount', id: lineId, revocable: true } });
   });

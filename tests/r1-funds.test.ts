@@ -143,8 +143,10 @@ describe('优惠 / 免单：值班经理及以上当场授权', () => {
     const overDuty = await authorize(ctx.clerk, 'duty', 'checkout_discount', { visitIds: [v2], amount: 49900, reason: '投诉补偿' });
     expect(overDuty.status).toBe(403);
     expect(overDuty.body.error.code).toBe('COMP_LIMIT_EXCEEDED');
-    // 授权的客人不一致
-    const g2 = await authorize(ctx.clerk, 'owner', 'checkout_discount', { visitIds: [v], amount: 49900, reason: '投诉补偿' });
+    // 授权的客人不一致（给另一张在店手牌签发授权，拿来结 v2 被拒）
+    const vOther = await visitOf('R019');
+    const g2 = await authorize(ctx.clerk, 'owner', 'checkout_discount', { visitIds: [vOther], amount: 49900, reason: '投诉补偿' });
+    expect(g2.status, JSON.stringify(g2.body)).toBe(200);
     expect((await pay(ctx.clerk, [v2], 49900, [{ method: 'discount', amount: 49900, grantId: g2.body.grantId }])).body.error.code).toBe('GRANT_SCOPE');
     // 免单：优惠等于应收，没有其他收款
     const g3 = await authorize(ctx.clerk, 'owner', 'checkout_discount', { visitIds: [v2], amount: 49900, reason: '投诉补偿' });

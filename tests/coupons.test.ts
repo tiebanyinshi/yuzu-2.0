@@ -308,17 +308,14 @@ test('结账用券', async ({ step }) => {
     expect(opt).toMatchObject({ usable: true, amount: 3000 });
     const dis = pre.storeCoupons.find((c) => c.templateName === '八八折（老客）')!;
     expect(dis).toMatchObject({ usable: true, amount: 1000 });
-    // 与优惠同用、两张券、金额对不上：拒绝
+    // 未开启同享的券与优惠同用（422 COUPON_NOT_STACKABLE）、两张券（400）、金额对不上：拒绝
     const grant = randomUUID();
-    expect(
-      (
-        await pay(visitId, pre.totalAmount, [
-          { method: 'store_coupon', code: cash.code, amount: 3000 },
-          { method: 'discount', amount: 100, grantId: grant },
-          { method: 'cash', amount: pre.totalAmount - 3100 },
-        ])
-      ).status,
-    ).toBe(400);
+    const withDisc = await pay(visitId, pre.totalAmount, [
+      { method: 'store_coupon', code: cash.code, amount: 3000 },
+      { method: 'discount', amount: 100, grantId: grant },
+      { method: 'cash', amount: pre.totalAmount - 3100 },
+    ]);
+    expect([withDisc.status, withDisc.body.error.code]).toEqual([422, 'COUPON_NOT_STACKABLE']);
     expect(
       (
         await pay(visitId, pre.totalAmount, [

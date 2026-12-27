@@ -88,6 +88,8 @@ export interface CouponTerms {
   timeTo?: number | null;
   storeIds?: number[];
   designatedOnly?: boolean;
+  /** 2026-12-27 收银台优惠权限重构：是否可与收银台人工优惠（单项折/赠、门票折/赠、整单减免/打折）同单同享；默认 false 不同享 */
+  stackable?: boolean;
 }
 
 /** 结账那一刻：营业日是星期几（1–7）、几点（分钟）、哪家店 */
@@ -120,6 +122,7 @@ export function couponLimitText(t: CouponTerms, storeNames: Record<number, strin
   if (t.timeFrom != null && t.timeTo != null) parts.push(`${hhmm(t.timeFrom)}–${hhmm(t.timeTo)}`);
   if (t.storeIds?.length) parts.push(`限${t.storeIds.map((id) => storeNames[id] ?? '指定门店').join('、')}`);
   if (t.designatedOnly) parts.push('限点钟');
+  if (t.stackable) parts.push('可与其他优惠同享');
   return parts.join(' · ');
 }
 
@@ -414,4 +417,8 @@ export interface CheckoutCouponOption {
   gift: { segment: string; authorizerName: string; channel: string; reason: string; issuerName: string } | null;
   /** 5e-4a（JG52 待确认）：这次有收银台一步「退房并结账」、这张券又认客房房费时的提醒（STAY_COUPON_HINT）；别的时候没有 */
   stayHint?: string;
+  /** 2026-12-27：是否允许与收银台人工优惠同单同享（同享时严格不折上折） */
+  stackable?: boolean;
+  /** 2026-12-27：这张券命中的明细行原价合计（分）；同享时整单打折基数与人工优惠基数均剔除此金额 */
+  coveredBaseCents?: number;
 }

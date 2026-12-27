@@ -141,6 +141,8 @@ export interface DiscountScope {
   tableSessionIds?: number[];
   amount: number;
   reason: string;
+  /** AY7：收银员勾选「不用按摩礼遇」时传 false，供签发授权按相同结账口径核算可优惠基数 */
+  massageGift?: boolean;
 }
 
 /** 降低票种 / 免票的授权对象：哪张手牌改成哪个票种（接待时为将要发的牌），以及原因 */

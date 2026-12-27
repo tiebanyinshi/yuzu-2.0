@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Banknote, CircleCheck } from 'lucide-react';
 import { CHECKOUT_METHOD_LABELS, type CheckoutDetail } from '@shared/checkout';
+import { approverTiersLabel, effectiveDiscountRateText, poolAfterPerkExclusion } from '@shared/line-discount';
 import type { CheckoutCouponOption } from '@shared/coupons';
 import { KITCHEN_STATUS_LABELS, MAX_TABLES_PER_CHECKOUT, type TableCheckoutPreview } from '@shared/dining';
 import { discountGrantFits, sortedVisitIds } from '@shared/grants';
@@ -23,7 +24,7 @@ import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
 import { Button, Notice, Skeleton, Textarea } from '../../components/ui';
 import { CheckoutReceipt } from '../frontdesk/CheckoutReceipt';
-import { PaymentsSection, usePayRows } from '../frontdesk/payments';
+import { PaymentsSection, useCashRules, usePayRows } from '../frontdesk/payments';
 import { PayConflictNotice } from '../pay/PayConflictNotice';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { useDueWatch } from '../frontline/cashierDeskDue';
@@ -60,6 +61,7 @@ export function TableCheckoutDialog({
 }) {
   const session = useSession();
   const can = useCan();
+  const cashRules = useCashRules();
   const qc = useQueryClient();
   const [selected, setSelected] = useState<number[]>([sessionId]);
   const [showAll, setShowAll] = useState(false);
@@ -337,14 +339,31 @@ export function TableCheckoutDialog({
           coupons={{
             options: p?.storeCoupons ?? [],
             check: async (code) => {
-              const r = await api.post<{ found: boolean; option?: CheckoutCouponOption }>('/api/frontdesk/checkout-coupon', { tableSessionIds: sessionIds, code });
+              const hasBillDiscount = pay.rows.some((r) => r.method === 'discount');
+              const r = await api.post<{ found: boolean; option?: CheckoutCouponOption }>('/api/frontdesk/checkout-coupon', {
+                tableSessionIds: sessionIds,
+                code,
+                ...(hasBillDiscount ? { hasBillDiscount: true } : {}),
+              });
               return r.found ? r.option! : null;
             },
           }}
-          authorize={(amount, reason) => ({
-            request: { purpose: 'checkout_discount', scope: { visitIds: [], tableSessionIds: sortedVisitIds(sessionIds), amount, reason } },
-            lines: [`桌台 ${names.join('、')} · 应收 ${total !== null ? formatYuan(total) : ''}`, `${CHECKOUT_METHOD_LABELS.discount} ${formatYuan(amount)}`, `原因：${reason}`],
-          })}
+          authorize={(amount, reason) => {
+            const couponBase = pay.rows.reduce((s, r) => s + (r.method === 'store_coupon' && r.coupon?.stackable ? (r.coupon.coveredBaseCents ?? 0) : 0), 0);
+            const rawPool = p?.manualDiscountPool;
+            const effPool = rawPool ? poolAfterPerkExclusion(rawPool, couponBase) : null;
+            const baseCents = effPool ? effPool.baseCents : Math.max(0, (total ?? 0) - couponBase);
+            const totalManual = (effPool?.lineUsedCents ?? 0) + amount;
+            return {
+              request: { purpose: 'checkout_discount', scope: { visitIds: [], tableSessionIds: sortedVisitIds(sessionIds), amount, reason } },
+              lines: [
+                `桌台 ${names.join('、')} · 应收 ${total !== null ? formatYuan(total) : ''}`,
+                `${CHECKOUT_METHOD_LABELS.discount} ${formatYuan(amount)}（可优惠原价总额 ${formatYuan(baseCents)}，${effectiveDiscountRateText(baseCents, totalManual)}）`,
+                approverTiersLabel(cashRules.discountPolicy, baseCents, totalManual),
+                `原因：${reason}`,
+              ],
+            };
+          }}
         />
 
         <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="备注（选填）" maxLength={200} aria-label="结账备注" className="min-h-[44px]" />

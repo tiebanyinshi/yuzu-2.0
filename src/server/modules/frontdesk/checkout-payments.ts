@@ -48,12 +48,11 @@ export function splitPayments(payments: CheckoutPaymentInput[], actor: OpContext
   // 挂账（8.0.7）：一张结账单最多挂一个协议单位、一笔
   if (onAccounts.length > 1) throw badRequest('一张结账单只能挂一笔账，请合并金额');
   if (onAccounts.length && !can(actor, 'frontdesk.onAccount')) throw forbidden('当前岗位不能挂账，请值班经理以上结账');
-  // 券（v0.7.20）：每张结账单最多 1 张，不与优惠 / 免单同时用
+  // 券（v0.7.20）：每张结账单最多 1 张；2026-12-27 起开启「可与其他优惠同享」的券允许与优惠/减免同单且不折上折（在 redeemCoupon 按模板 stackable 强校验）
   if (storeCoupons.length > 1) throw badRequest('每张结账单最多用 1 张券');
-  if (storeCoupons.length && discounts.length) throw badRequest('券不能和优惠 / 免单同时用，请二选一');
-  // 会员折扣（v0.7.25，M13）：一张结账单只享一种，不与券、优惠 / 免单同用
+  // 会员折扣（v0.7.25，M13）：一张结账单只享一种，仍与店内券严格二选一；2026-12-27 起开启同享的会员折扣允许与人工优惠同单（在 settleMemberDiscount 按 stackable 强校验）
   if (memberDiscounts.length > 1) throw badRequest('一张结账单只享一种会员折扣');
-  if (memberDiscounts.length && (storeCoupons.length || discounts.length)) throw badRequest('会员折扣不能和券、优惠 / 免单同时用，请二选一');
+  if (memberDiscounts.length && storeCoupons.length) throw badRequest('会员折扣不能和券同时用，请二选一');
   // 次卡（v0.7.28，N5）：一张结账单最多几张卡、同一张卡合并成一笔；不和券、会员折扣、优惠 / 免单同时用（与它们之间一样二选一）
   if (countCards.length > MAX_COUNT_CARDS_PER_CHECKOUT) throw badRequest(`一张结账单最多用 ${MAX_COUNT_CARDS_PER_CHECKOUT} 张次卡`);
   if (new Set(countCards.map((c) => c.cardId)).size !== countCards.length) throw badRequest('同一张次卡请合并为一笔（抵几次写在一起）');
@@ -254,8 +253,10 @@ export async function recordCheckoutPayments(
     giftLines?: ReadonlySet<number>;
     /** CX100：照原方式转记的挂账、会员卡（押金编号 → 应收上写的说明、离场时那张消费单；settleDepositsAtCheckout 核对过）；桌台结账没有 */
     carried?: ReadonlyMap<string, CarriedDeposit>;
+    /** 2026-12-27：本单是否有任何人工优惠（单项折/赠、门票折/赠、整单减免/打折），传给 redeemCoupon 强校验 stackable */
+    hasManualDiscount?: boolean;
   },
-) {
+): Promise<{ storeCouponLineIds: number[] }> {
   // 收银台改版 CX74：扫码通道正常时不能手工登记微信 / 支付宝（后台开关默认开；通道故障时自动放开）。在结账的事务里、操作编号核对之后：
   // 已经提交过的那一笔原样重提照旧认
   if (!a.skipScanGate)
@@ -336,6 +337,7 @@ export async function recordCheckoutPayments(
       VALUES (${a.checkoutId}, 'coupon', ${cp.amount}, ${dealName}, ${g!.id})`;
   }
   // 券抵扣（v0.7.20）：在会员储值、赠金批次之后锁券一行，按此刻的明细核对抵扣；记下适用的明细（部门快照按它们分摊）
+  const storeCouponLineIds: number[] = [];
   for (const sc of a.payments.filter((p) => p.method === 'store_coupon')) {
     const r = await redeemCoupon(tx, {
       code: sc.code,
@@ -347,8 +349,10 @@ export async function recordCheckoutPayments(
       at: a.at,
       staffId: a.ctx.actor.id,
       timeZone: deps.config.timezone,
+      hasManualDiscount: a.hasManualDiscount,
     });
     if (a.giftLines) assertNoGiftConflict(a.giftLines, r.lineIds, '券');
+    storeCouponLineIds.push(...r.lineIds);
     await tx`
       INSERT INTO checkout_payments (checkout_id, method, amount, ref, store_coupon_id, coupon_lines)
       VALUES (${a.checkoutId}, 'store_coupon', ${r.amount}, ${r.ref}, ${r.couponId}, ${r.lineIds}::bigint[])`;
@@ -468,6 +472,7 @@ export async function recordCheckoutPayments(
       INSERT INTO checkout_payments (checkout_id, method, amount, ref, approved_by, grant_id)
       VALUES (${a.checkoutId}, 'discount', ${discounts[0].amount}, ${a.discount.reason}, ${a.discount.approverId}, ${a.discount.grantId})`;
   }
+  return { storeCouponLineIds };
 }
 
 const couponUsed = (platform: CouponPlatform, code: string, checkoutNo: string | null) =>

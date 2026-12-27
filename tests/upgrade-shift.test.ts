@@ -110,7 +110,7 @@ beforeAll(async () => {
   await sql`INSERT INTO settings (key, value) VALUES ('membership_rules', '{"firstRechargeMinCents": 0, "topUpMinCents": 0}'::jsonb)`;
   // 现版本首笔充值时按会员权益发首充礼（041 才有，042 加了折扣类的几列，047 加了同行几位，058 加了会员挑战、停车优惠的几列）：写入期间临时建空的权益表，迁移前删掉
   // 1004 加了包房房费折扣的房间类型（discount_room_groups）
-  await sql`CREATE TABLE benefits (id bigint, code text, name text, category text, start_grade smallint, start_tier smallint, period text, quantity smallint, tier_quantities jsonb, template_id bigint, events text[], festival_dates date[], discount_target text, discount_room_groups text[], companion_count smallint, companion_counts jsonb, weekdays smallint[], month_days smallint[], visit_target smallint, is_parking boolean, parking_hours smallint, parking_hours_by_tier jsonb, content text, conditions text, status text, version integer, sort_order integer)`;
+  await sql`CREATE TABLE benefits (id bigint, code text, name text, category text, start_grade smallint, start_tier smallint, period text, quantity smallint, tier_quantities jsonb, template_id bigint, events text[], festival_dates date[], discount_target text, discount_room_groups text[], companion_count smallint, companion_counts jsonb, weekdays smallint[], month_days smallint[], visit_target smallint, stackable boolean, is_parking boolean, parking_hours smallint, parking_hours_by_tier jsonb, content text, conditions text, status text, version integer, sort_order integer)`;
   // 现版本结账时记浴票延迟（045 才有）：写入期间临时加结账单的两列，迁移前删掉
   await sql`ALTER TABLE checkout_bills ADD COLUMN ticket_extension_minutes smallint NOT NULL DEFAULT 0, ADD COLUMN ticket_extension_benefit_id bigint`;
   // 现版本结账时按用料记扣料事件（128 才有那张表）：写入期间把这个开关关上，迁移前删掉
@@ -134,6 +134,9 @@ beforeAll(async () => {
   // 结账时不管畅玩券规则开没开都读「随门票结」的自动折扣（2026-12-11）：多建 tier、rule 两列，
   // 连带按开台记录认娱乐项目：开台表上面已经建了，再加开台时间一列，另建计费明细与空间两张最小的空表（052、032 才有），迁移前删掉
   await sql`CREATE TABLE bill_line_discounts (id bigint, line_id bigint, bill_id bigint, list_amount bigint, final_amount bigint, rate smallint, reason text, staff_id bigint, approved_by bigint, status text, created_at timestamptz, revoked_at timestamptz, tier text, rule text)`;
+  // 2026-12-27 收银台优惠权限统一池排除按摩达标免房费（room_fee_charges 518 才有）并读经办人/授权人岗位（staff.position 194 才有）：写入期间临时建表/加列，迁移前删掉
+  await sql`CREATE TABLE room_fee_charges (bill_line_id bigint)`;
+  await sql`ALTER TABLE staff ADD COLUMN position text`;
   // 5e-3b-2（迁移 1012）：按人按小时一段一条的按这一位登记的时刻算，多建 guest_id 一列
   await sql`CREATE TABLE space_usage_charges (line_id bigint, usage_id bigint, guest_id bigint)`;
   await sql`ALTER TABLE space_usages ADD COLUMN opened_at timestamptz`;
@@ -251,6 +254,8 @@ beforeAll(async () => {
   await sql`ALTER TABLE visits DROP COLUMN guest_category`;
   await sql`ALTER TABLE visits DROP COLUMN bill_locked_at, DROP COLUMN bill_locked_by, DROP COLUMN bill_lock_reason`;
   await sql`DROP TABLE bill_line_discounts`;
+  await sql`DROP TABLE room_fee_charges`;
+  await sql`ALTER TABLE staff DROP COLUMN position`;
   await sql`DROP TABLE space_usage_charges, spaces, bill_line_moves`;
   await sql`DROP TABLE visit_tag_locks`;
   await sql`DROP TABLE visit_bill_adjustments`;

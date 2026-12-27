@@ -12,7 +12,7 @@
 // 结账在来访、账单的锁里只读这几张账单的折扣，不另加锁（打折、撤下都要先锁来访，与结账排队）。
 
 import { z } from 'zod';
-import { compLimitOf, lineDiscountAllowed, lineDiscountRuleLabel, lineDiscountTierOf, LINE_DISCOUNT_TIER_LABELS, rateLabel, discountedAmount } from '@shared/line-discount';
+import { approverTiersLabel, discountedAmount, effectiveDiscountRateText, rateLabel, tierCapLabel, WCP_DISCOUNT_TIER_SHORT_LABELS, wcpDiscountTierOf, withinTierCap } from '@shared/line-discount';
 import { formatYuan } from '@shared/money';
 import { OVERNIGHT_WAIVE_LABEL } from '@shared/room-overnight';
 import type { Db, Tx } from '../../db';
@@ -25,6 +25,7 @@ import type { AutoDiscountRule } from '@shared/dining-meals';
 import { dealCoverOfVisit } from '../group-deal';
 import { consumeLineDiscountGrant } from '../../auth/grants';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
+import { computeVisitDiscountPool } from './discount-pool';
 import { getVisit } from './visits';
 
 export const LineDiscountInput = z
@@ -112,20 +113,40 @@ export async function discountLine(deps: Deps, lineId: number, raw: unknown, ctx
     if (finalAmount >= listAmount) throw badRequest(`折后价要比原价 ${formatYuan(listAmount)} 低`);
     if (current && Number(current.finalAmount) === finalAmount) throw conflict('SAME_DISCOUNT', `「${line.name}」已经是这个价（${formatYuan(finalAmount)}）了`);
     const rules = await loadFrontdeskRules(tx);
-    const tier = lineDiscountTierOf(ctx.actor);
-    const floor = rules.lineDiscountFloors[tier];
+    const tier = wcpDiscountTierOf(ctx.actor);
+    const floor = rules.discountPolicy[tier].floorPct;
+    const { pool } = await computeVisitDiscountPool(tx, deps.config.timezone, [visit.id], at, { excludeLineId: lineId, includeBillAdjustments: true });
+    if (pool.baseCents <= 0) {
+      throw unprocessable('DISCOUNT_BASE_ZERO', '本单没有可人工优惠的原价消费，不能打折或赠送');
+    }
+    const totalManualDiscountCents = pool.usedCents + (listAmount - finalAmount);
+    if (totalManualDiscountCents > pool.baseCents) {
+      throw unprocessable('DISCOUNT_EXCEEDS_BASE', `本单累计人工优惠 ${formatYuan(totalManualDiscountCents)} 超过了可人工优惠原价总额 ${formatYuan(pool.baseCents)}，请核对后重试`, {
+        baseCents: pool.baseCents,
+        totalManualDiscountCents,
+      });
+    }
     let approval: { approverId: number; approverName: string } | null = null;
-    // QY1（店主 2026-12-14）：打到 0 元（赠送）按单笔限额，其余按下限；收银员不能直接赠送
-    if (!lineDiscountAllowed(tier, rules.lineDiscountFloors, rules.compLimits, listAmount, finalAmount)) {
+    // 2026-12-27 WCP 四层级 + 每单总额统一池双封顶：同时核对最低折扣比例与可选单笔最高金额
+    if (!withinTierCap(tier, rules.discountPolicy, pool.baseCents, totalManualDiscountCents)) {
       if (!input.grantId) {
         const what = finalAmount === 0 ? `赠送「${line.name}」（${formatYuan(listAmount)}）` : `打到 ${formatYuan(finalAmount)}`;
         throw unprocessable(
           'LINE_DISCOUNT_AUTH_REQUIRED',
-          `你是${LINE_DISCOUNT_TIER_LABELS[tier]}，${lineDiscountRuleLabel(tier, rules.lineDiscountFloors, rules.compLimits, finalAmount)}；${what}要请额度够的值班经理、店总或店主当场授权`,
-          { floor, listAmount, finalAmount, ...(finalAmount === 0 ? { compLimit: compLimitOf(tier, rules.compLimits) } : {}) },
+          `你是${WCP_DISCOUNT_TIER_SHORT_LABELS[tier]}（${tierCapLabel(rules.discountPolicy[tier])}）；${what}后本单累计人工优惠 ${formatYuan(totalManualDiscountCents)}（可优惠原价总额 ${formatYuan(pool.baseCents)}，${effectiveDiscountRateText(pool.baseCents, totalManualDiscountCents)}），超额需当场授权（${approverTiersLabel(rules.discountPolicy, pool.baseCents, totalManualDiscountCents)}）`,
+          { floor, listAmount, finalAmount, baseCents: pool.baseCents, totalManualDiscountCents },
         );
       }
-      approval = await consumeLineDiscountGrant(tx, { grantId: input.grantId, actor: ctx.actor, lineId, listAmount, finalAmount, usedRef: `line_discount:${key}` });
+      approval = await consumeLineDiscountGrant(tx, {
+        grantId: input.grantId,
+        actor: ctx.actor,
+        lineId,
+        listAmount,
+        finalAmount,
+        baseCents: pool.baseCents,
+        totalManualDiscountCents,
+        usedRef: `line_discount:${key}`,
+      });
     }
     const date = await businessDate(tx, deps, at);
     if (current) {

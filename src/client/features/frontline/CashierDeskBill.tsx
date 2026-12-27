@@ -23,7 +23,7 @@ import { backfillText } from '@shared/backfill';
 import { KITCHEN_STATUS_LABELS } from '@shared/dining';
 import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail, type VisitHistoryEvent } from '@shared/frontdesk';
 import { sortedVisitIds } from '@shared/grants';
-import { rateLabel } from '@shared/line-discount';
+import { approverTiersLabel, effectiveDiscountRateText, poolAfterPerkExclusion, rateLabel, resolveDiscountPolicy } from '@shared/line-discount';
 import { ticketDiscountTag } from '@shared/ticket-discount';
 import { pickedTicketName, pickNote, ticketExtraLines, ticketExtraOf, ticketPassSuffix } from '@shared/ticket-pick';
 import { maskPhone } from '@shared/labels';
@@ -534,23 +534,38 @@ export function CashierDeskBill({
                   coupons={{
                     options: p?.storeCoupons ?? [],
                     check: async (code) => {
+                      const hasBillDiscount = pay.rows.some((r) => r.method === 'discount');
                       const r = await api.post<{ found: boolean; option?: CheckoutCouponOption }>('/api/frontdesk/checkout-coupon', {
                         visitIds,
                         code,
                         // AY7：点了「不用按摩礼遇」时减过礼遇的门票才能用券
                         ...(p?.massageGift?.off ? { massageGift: false } : {}),
+                        ...(hasBillDiscount ? { hasBillDiscount: true } : {}),
                       });
                       return r.found ? r.option! : null;
                     },
                   }}
-                  authorize={(amount, reason) => ({
-                    request: { purpose: 'checkout_discount', scope: { visitIds: sortedVisitIds(visitIds), amount, reason } },
-                    lines: [
-                      `手牌 ${(p?.visits ?? []).map((x) => x.tagCode).join('、')} · 应收 ${total !== null ? formatYuan(total) : ''}`,
-                      `${CHECKOUT_METHOD_LABELS.discount} ${formatYuan(amount)}`,
-                      `原因：${reason}`,
-                    ],
-                  })}
+                  authorize={(amount, reason) => {
+                    const perkBase =
+                      pay.rows.reduce((s, r) => s + (r.method === 'store_coupon' && r.coupon?.stackable ? (r.coupon.coveredBaseCents ?? 0) : 0), 0) +
+                      (pay.memberDiscount?.stackable ? pay.memberDiscount.base : 0);
+                    const effPool = p?.manualDiscountPool ? poolAfterPerkExclusion(p.manualDiscountPool, perkBase) : null;
+                    const baseCents = effPool ? effPool.baseCents : Math.max(0, (due ?? 0) - perkBase);
+                    const totalManual = (effPool ? effPool.lineUsedCents + effPool.ticketUsedCents : 0) + amount;
+                    const policy = resolveDiscountPolicy(board.data?.rules);
+                    return {
+                      request: {
+                        purpose: 'checkout_discount',
+                        scope: { visitIds: sortedVisitIds(visitIds), amount, reason, ...(p?.massageGift?.off ? { massageGift: false } : {}) },
+                      },
+                      lines: [
+                        `手牌 ${(p?.visits ?? []).map((x) => x.tagCode).join('、')} · 应收 ${total !== null ? formatYuan(total) : ''}`,
+                        `${CHECKOUT_METHOD_LABELS.discount} ${formatYuan(amount)}（可优惠原价总额 ${formatYuan(baseCents)}，${effectiveDiscountRateText(baseCents, totalManual)}）`,
+                        approverTiersLabel(policy, baseCents, totalManual),
+                        `原因：${reason}`,
+                      ],
+                    };
+                  }}
                 />
               )}
               {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} />}
@@ -885,6 +900,7 @@ export function CashierDeskBill({
               refundedDeposits.length > 0 ||
               perkCoupon ||
               autoDiscount ||
+              (p?.blockedMemberDiscounts?.length ?? 0) > 0 ||
               countCard) && (
               <div className="border-t border-line bg-paper-2 px-5 py-2.5" data-testid="bill-adjust">
                 {/* 收银改版第一批：押金、预付是开着的这张的，几张一起时写清是哪张（原来写「整单」，看着像整单的或下一张的） */}
@@ -902,11 +918,11 @@ export function CashierDeskBill({
                     </Button>
                   </div>
                 )}
-                {/* SY5：F4 整单免掉只记在页面上，收款时带成一笔优惠 / 免单、在结账区按回车请值班经理授权 */}
+                {/* SY5：F4 整单免掉只记在页面上，收款时带成一笔优惠 / 免单、在结账区按回车请有授权权限的负责人授权 */}
                 {waiveShown && (
                   <div className="mt-1 flex items-center gap-3 text-[13.5px]" data-testid="bill-waive">
                     <span className="min-w-0 flex-1 truncate">
-                      <span className="font-semibold">整单免掉</span> · {waiveShown.reason} <span className="text-[12px] text-ink-3">收款时带上，值班经理当场授权</span>
+                      <span className="font-semibold">整单免掉</span> · {waiveShown.reason} <span className="text-[12px] text-ink-3">收款时带上，请有授权权限的负责人当场授权</span>
                     </span>
                     <Money cents={-waiveShown.amount} signed className="font-semibold" />
                     <Button variant="secondary" size="sm" onClick={() => perks.setWaive(null)} disabled={paying}>
@@ -917,11 +933,19 @@ export function CashierDeskBill({
                 {autoDiscount && (
                   <div className="mt-1 flex items-center gap-3 text-[13.5px]">
                     <span className="min-w-0 flex-1 truncate">
-                      <span className="font-semibold">会员折扣</span> · {autoDiscount.name} <span className="text-[12px] text-ink-3">收款时自动带上</span>
+                      <span className="font-semibold">会员折扣</span> · {autoDiscount.name} <span className="text-[12px] text-ink-3">{autoDiscount.stackable ? '可同享 · ' : ''}收款时自动带上</span>
                     </span>
                     <Money cents={-autoDiscount.amount} signed className="font-semibold" />
                   </div>
                 )}
+                {!autoDiscount &&
+                  (p?.blockedMemberDiscounts ?? []).slice(0, 2).map((b) => (
+                    <div key={`${b.memberId}-${b.benefitId}`} className="mt-1 flex items-center gap-3 text-[13px] text-ink-3" data-testid="bill-md-blocked">
+                      <span className="min-w-0 flex-1 truncate">
+                        <span className="font-semibold text-ink-2">会员折扣</span> · {b.name}（{b.memberName}）· <span className="text-clay">{b.reason}</span>
+                      </span>
+                    </div>
+                  ))}
                 {countCard && (
                   <div className="mt-1 flex items-center gap-3 text-[13.5px]">
                     <span className="min-w-0 flex-1 truncate">
@@ -938,7 +962,10 @@ export function CashierDeskBill({
                   <div className="mt-1 flex items-center gap-3 text-[13.5px]">
                     <span className="min-w-0 flex-1 truncate">
                       <span className="font-semibold">券</span> · {perkCoupon.templateName}{' '}
-                      <span className="text-[12px] text-ink-3">{perkCoupon.gift ? `签赠 · ${giftOriginText(perkCoupon.gift)} · ` : ''}用了券就不打会员折扣</span>
+                      <span className="text-[12px] text-ink-3">
+                        {perkCoupon.stackable ? '可同享 · ' : ''}
+                        {perkCoupon.gift ? `签赠 · ${giftOriginText(perkCoupon.gift)} · ` : ''}用了券就不打会员折扣
+                      </span>
                     </span>
                     <Money cents={-perkCoupon.amount} signed className="font-semibold" />
                     <Button variant="secondary" size="sm" disabled={paying} onClick={() => perks.setPerk(null)}>

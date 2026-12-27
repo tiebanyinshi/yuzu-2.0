@@ -35,7 +35,7 @@ const enter = async () => {
   return { id, lineId: p.body.lines[0]!.id };
 };
 const discount = (lineId: number, body: Record<string, unknown>) =>
-  api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${lineId}/discount`, { clientKey: randomUUID(), reason: '老客', ...body });
+  api<VisitDetail>(ctx.app, ctx.owner, 'POST', `/api/frontdesk/lines/${lineId}/discount`, { clientKey: randomUUID(), reason: '老客', ...body });
 
 beforeAll(async () => {
   ctx = await setup();

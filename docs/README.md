@@ -65,6 +65,7 @@
 - [`CANTEEN.md`](CANTEEN.md)：员工食堂 · 柚子饭堂
 - [`CAPACITY.md`](CAPACITY.md)：容量：一家店 1000 人同时在线
 - [`CASHIER.md`](CASHIER.md)：收银完善（v0.7.6 起）
+- [`CASHIER_DISCOUNT_WCP.md`](CASHIER_DISCOUNT_WCP.md)：收银台优惠权限重构（WCP 四层级 + 每单总额统一池 + 券/会员折扣同享开关）
 - [`CASHIER_GIFTS.md`](CASHIER_GIFTS.md)：按摩礼遇与水吧赠饮（店主 2026-12-12 至 12-13）
 - [`CASHIER_MERGE.md`](CASHIER_MERGE.md)：收银合并：把同事做的收银员工作台对照进柚子
 - [`CASHIER_RESCUE.md`](CASHIER_RESCUE.md)：收银台抢救（店主 2026-12-05）

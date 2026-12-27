@@ -81,6 +81,7 @@ import { kidHistory, kidsOfVisit } from './kids-read';
 import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockArrivableBookings, unsettledDebts, visitsToday, type LockedRiskBooking } from './risk';
 import { awayLockOf } from './away-lock';
 import { withTicketDiscount } from './ticket-line-discount';
+import { computeVisitDiscountPool } from './discount-pool';
 import { assertGroupIssuable, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
 import { visitMemberExtras } from './member-attach-read';
 import { linkLeaderReturn, lockLeaderReturn } from './team-return';
@@ -1272,6 +1273,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   const { payPin, ...memberExtras } = await visitMemberExtras(db, timezone, v);
   // 储值按每笔充值分批的（docs/WALLET_LOTS.md）：带上各批余额，收押金、预付从储值扣时按批预览；没启用时不带
   const lots = member && v.status === 'open' ? await previewLots(db, timezone, member.id) : null;
+  // 2026-12-27 收银台优惠权限重构：在店手牌带上统一人工优惠总额池，供单项打折/赠送、门票打折/改价/赠送实时校验与提示（R36）
+  const manualDiscountPool = v.status === 'open' ? (await computeVisitDiscountPool(db, timezone, [v.id], new Date(now!.now))).pool : undefined;
   return {
     id: v.id,
     visitNo: v.visitNo,
@@ -1320,6 +1323,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     ...memberExtras,
     kids: await kidsOfVisit(db, v.id),
     history,
+    ...(manualDiscountPool ? { manualDiscountPool } : {}),
     serverTime: now!.now,
   };
 }

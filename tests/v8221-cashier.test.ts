@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { CheckoutDetail } from '../src/shared/checkout';
 import type { FrontdeskRules, VisitDetail } from '../src/shared/frontdesk';
-import { DEFAULT_LINE_DISCOUNT_FLOORS, discountedAmount, lineDiscountTierOf, rateLabel, withinFloor } from '../src/shared/line-discount';
+import { DEFAULT_WCP_DISCOUNT_POLICY, discountedAmount, rateLabel, wcpDiscountTierOf, withinFloor } from '../src/shared/line-discount';
 import { createStaff } from '../src/server/modules/staff';
 import { couponLines } from '../src/server/modules/coupon-checkout';
 import { api, balanceOf, createMember, login, PASSWORD, rechargeBody, setup, type TestContext, errCode as code } from './helpers';
@@ -53,14 +53,21 @@ afterAll(async () => {
 });
 
 test('单项打折的档与下限（共用规则）', async ({ step }) => {
-  await step('四档：店主 / 店总、负责人 / 值班经理 / 其余；默认 90 / 70 / 50 / 0；折后价四舍五入到分', () => {
-    expect(lineDiscountTierOf({ role: 'owner' })).toBe('owner');
-    expect(lineDiscountTierOf({ role: 'clerk', position: 'president' })).toBe('owner');
-    expect(lineDiscountTierOf({ role: 'store_manager' })).toBe('lead');
-    expect(lineDiscountTierOf({ role: 'duty_manager', position: 'front.lead' })).toBe('lead');
-    expect(lineDiscountTierOf({ role: 'duty_manager' })).toBe('duty');
-    expect(lineDiscountTierOf({ role: 'clerk', position: 'front.staff' })).toBe('cashier');
-    expect(DEFAULT_LINE_DISCOUNT_FLOORS).toEqual({ cashier: 90, duty: 70, lead: 50, owner: 0 });
+  await step('WCP 四层级：总裁 / 总经办成员 / 部门负责人 / 部门员工；默认 100 / 90 / 80 / 0；折后价四舍五入到分', () => {
+    expect(wcpDiscountTierOf({ role: 'owner' })).toBe('president');
+    expect(wcpDiscountTierOf({ role: 'clerk', position: 'president' })).toBe('president');
+    expect(wcpDiscountTierOf({ role: 'store_manager' })).toBe('gmo');
+    expect(wcpDiscountTierOf({ role: 'clerk', position: 'gmo' })).toBe('gmo');
+    expect(wcpDiscountTierOf({ role: 'duty_manager', position: 'front.lead' })).toBe('dept_lead');
+    expect(wcpDiscountTierOf({ role: 'duty_manager' })).toBe('dept_lead');
+    expect(wcpDiscountTierOf({ role: 'clerk', position: 'front.staff' })).toBe('staff');
+    expect(wcpDiscountTierOf({ role: 'store_manager', position: 'tech.lead' })).toBe('staff');
+    expect(DEFAULT_WCP_DISCOUNT_POLICY).toEqual({
+      staff: { floorPct: 100, maxAmountCents: null },
+      dept_lead: { floorPct: 90, maxAmountCents: null },
+      gmo: { floorPct: 80, maxAmountCents: null },
+      president: { floorPct: 0, maxAmountCents: null },
+    });
     expect(discountedAmount(59900, 80)).toBe(47920);
     expect(discountedAmount(999, 85)).toBe(849);
     expect(withinFloor(59900, 53910, 90)).toBe(true);
@@ -68,28 +75,50 @@ test('单项打折的档与下限（共用规则）', async ({ step }) => {
     expect([rateLabel(80), rateLabel(85), rateLabel(0)]).toEqual(['8 折', '8.5 折', '免单']);
   });
   await step('后台改下限：高一档不能比低一档还高；店员不能改', async () => {
-    const bad = await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { lineDiscountFloors: { cashier: 60, duty: 70, lead: 50, owner: 0 } });
+    const bad = await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', {
+      discountPolicy: {
+        staff: { floorPct: 60, maxAmountCents: null },
+        dept_lead: { floorPct: 70, maxAmountCents: null },
+        gmo: { floorPct: 50, maxAmountCents: null },
+        president: { floorPct: 0, maxAmountCents: null },
+      },
+    });
     expect(bad.status).toBe(400);
-    expect((await api(ctx.app, ctx.clerk, 'PUT', '/api/frontdesk/rules', { lineDiscountFloors: { cashier: 80, duty: 70, lead: 50, owner: 0 } })).status).toBe(403);
+    expect(
+      (
+        await api(ctx.app, ctx.clerk, 'PUT', '/api/frontdesk/rules', {
+          discountPolicy: {
+            staff: { floorPct: 95, maxAmountCents: null },
+            dept_lead: { floorPct: 90, maxAmountCents: null },
+            gmo: { floorPct: 80, maxAmountCents: null },
+            president: { floorPct: 0, maxAmountCents: null },
+          },
+        })
+      ).status,
+    ).toBe(403);
     const rules = (await api<FrontdeskRules>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/rules')).body;
-    expect(rules.lineDiscountFloors).toEqual({ cashier: 90, duty: 70, lead: 50, owner: 0 });
+    expect(rules.discountPolicy).toEqual(DEFAULT_WCP_DISCOUNT_POLICY);
     expect(rules.tagDepositDefaultCents).toBe(10000);
   });
 });
 
 test('单项打折', async ({ step }) => {
-  await step('收银员九折以内直接打；明细带原价、折后价、谁打的；账单带折扣合计；同一编号重提只记一次；审计', async () => {
+  await step('部门负责人九折以内直接打；员工需授权；明细带原价、折后价、谁打的；同一编号重提只记一次；审计', async () => {
     const v = await enter();
     const line = await post(v.id);
     // 经办人放到前面：工号与手机尾号
     expect(line).toMatchObject({ postedByName: '测试店员', postedByEmpNo: 'QT007', postedByPhoneTail: '1234', manualPrice: false, discount: null });
+    // 部门员工默认 100% 不可自批，需部门负责人当场授权
+    expect(code(await discount(ctx.clerk, line.id, { rate: 90, reason: '老客' }))).toBe('LINE_DISCOUNT_AUTH_REQUIRED');
+    const g = await authorize(dutyUser, { lineId: line.id, finalAmount: 53910, reason: '老客' });
+    expect(g.status, JSON.stringify(g.body)).toBe(200);
     const key = randomUUID();
-    const body = { clientKey: key, rate: 90, reason: '老客' };
+    const body = { clientKey: key, rate: 90, reason: '老客', grantId: g.body.grantId };
     const r = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${line.id}/discount`, body);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const l = r.body.lines.find((x) => x.id === line.id)!;
     expect(l.amount).toBe(59900);
-    expect(l.discount).toMatchObject({ listAmount: 59900, finalAmount: 53910, rate: 90, reason: '老客', byName: '测试店员', byEmpNo: 'QT007', approvedByName: null });
+    expect(l.discount).toMatchObject({ listAmount: 59900, finalAmount: 53910, rate: 90, reason: '老客', byName: '测试店员', byEmpNo: 'QT007', approvedByName: '值班丙' });
     expect(r.body.bill.discountCents).toBe(5990);
     const again = await api<VisitDetail>(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${line.id}/discount`, body);
     expect(again.status).toBe(200);
@@ -99,33 +128,34 @@ test('单项打折', async ({ step }) => {
     expect(look).toMatchObject({ found: true, type: 'line_discount', visit: { id: v.id } });
     const [audit] = await ctx.sql<{ detail: { finalAmount: number; tier: string; floor: number } }[]>`
       SELECT detail FROM audit_logs WHERE action = 'frontdesk_line_discount' AND target_id = ${String(v.id)}`;
-    expect(audit!.detail).toMatchObject({ finalAmount: 53910, tier: 'cashier', floor: 90 });
+    expect(audit!.detail).toMatchObject({ finalAmount: 53910, tier: 'staff', floor: 100 });
     // 只能撤下、不能改
     await expect(ctx.sql`UPDATE bill_line_discounts SET final_amount = 1 WHERE line_id = ${line.id}`).rejects.toThrow();
     await expect(ctx.sql`DELETE FROM bill_line_discounts WHERE line_id = ${line.id}`).rejects.toThrow();
   });
-  await step('超过收银员的下限要当场授权：值班经理能授权七折、授权不了五折；店主能免单；授权绑定这一行与折后价', async () => {
+  await step('超过层级下限要当场授权（按全单统一池核算）：部门负责人 9 折、总经办 8 折、总裁可免单；授权绑定这一行与折后价', async () => {
     const v = await enter();
     const line = await post(v.id);
+    // 本单可优惠原价 = 门票 49900 + 精油开背 59900 = 109800；部门负责人 9 折最多减 10980，总经办 8 折最多减 21960
     const no = await discount(ctx.clerk, line.id, { rate: 80 });
     expect(no.status).toBe(422);
     expect(code(no)).toBe('LINE_DISCOUNT_AUTH_REQUIRED');
-    // 没超的不用授权
-    expect(code(await authorize(dutyUser, { lineId: line.id, finalAmount: 55000 }))).toBe('GRANT_NOT_NEEDED');
-    // 值班经理最低七折：五折授权不了
-    const tooLow = await authorize(dutyUser, { lineId: line.id, finalAmount: 29950 });
+    // 部门负责人自己 9 折以内不用授权
+    expect(code(await authorize('zlead', { lineId: line.id, finalAmount: 55000 }, duty))).toBe('GRANT_NOT_NEEDED');
+    // 8 折减 11980 > 部门负责人整单 9 折上限 10980：部门负责人授权不了，总经办可以
+    const tooLow = await authorize(dutyUser, { lineId: line.id, finalAmount: 47920 });
     expect(tooLow.status).toBe(403);
     expect(code(tooLow)).toBe('AUTH_NOT_ALLOWED');
-    const g = await authorize(dutyUser, { lineId: line.id, finalAmount: 47920, reason: '客诉补偿' });
+    const g = await authorize('zlead', { lineId: line.id, finalAmount: 47920, reason: '客诉补偿' });
     expect(g.status, JSON.stringify(g.body)).toBe(200);
     // 授权的价与这次不一致
     expect(code(await discount(ctx.clerk, line.id, { rate: 75, grantId: g.body.grantId }))).toBe('GRANT_SCOPE');
     const ok = await discount(ctx.clerk, line.id, { rate: 80, grantId: g.body.grantId, reason: '客诉补偿' });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-    expect(ok.body.lines.find((x) => x.id === line.id)!.discount).toMatchObject({ finalAmount: 47920, approvedByName: '值班丙' });
+    expect(ok.body.lines.find((x) => x.id === line.id)!.discount).toMatchObject({ finalAmount: 47920, approvedByName: '店总丁' });
     // 用过的授权不能再用
     expect(code(await discount(ctx.clerk, line.id, { finalAmount: 47000, grantId: g.body.grantId }))).toBe('GRANT_USED');
-    // 店主免单（改折扣 = 撤下原来的、记一条新的）
+    // 总裁免单（改折扣 = 撤下原来的、记一条新的）
     const owner = await authorize('owner', { lineId: line.id, finalAmount: 0 });
     expect(owner.status, JSON.stringify(owner.body)).toBe(200);
     const free = await discount(ctx.clerk, line.id, { finalAmount: 0, grantId: owner.body.grantId });
@@ -133,16 +163,16 @@ test('单项打折', async ({ step }) => {
     expect(free.body.bill.discountCents).toBe(59900);
     const rows = await ctx.sql<{ status: string }[]>`SELECT status FROM bill_line_discounts WHERE line_id = ${line.id} ORDER BY id`;
     expect(rows.map((x) => x.status)).toEqual(['revoked', 'active']);
-    // 店总（部门负责人）自己就能打五折
+    // 总经办自己能打全单 8 折以内（减 17970 ≤ 21960），超过整单 8 折（如 6 折减 23960 > 21960）要总裁授权
     const v2 = await enter();
     const l2 = await post(v2.id);
-    expect((await discount(lead, l2.id, { rate: 50 })).status).toBe(200);
-    expect(code(await discount(lead, l2.id, { rate: 40 }))).toBe('LINE_DISCOUNT_AUTH_REQUIRED');
+    expect((await discount(lead, l2.id, { rate: 70 })).status).toBe(200);
+    expect(code(await discount(lead, l2.id, { rate: 60 }))).toBe('LINE_DISCOUNT_AUTH_REQUIRED');
   });
-  await step('恢复原价要原因；门票不能打；转单要先恢复原价；打过折的行不用券、次卡、会员折扣', async () => {
+  await step('恢复原价要原因；转单要先恢复原价；打过折的行不用券、次卡、会员折扣', async () => {
     const v = await enter();
     const line = await post(v.id);
-    expect((await discount(ctx.clerk, line.id, { finalAmount: 55000 })).status).toBe(200);
+    expect((await discount(duty, line.id, { finalAmount: 55000 })).status).toBe(200);
     const billId = (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v.id}`)).body.bill.id;
     expect((await couponLines(ctx.sql, [billId])).map((l) => l.id)).toEqual([]);
     const other = await enter();
@@ -165,7 +195,7 @@ test('单项打折', async ({ step }) => {
   await step('结账：收款只收折后，自动记一笔「单项折扣」；部门快照按行记；确认时看到的折扣变了拒绝；反结账后折扣还在、能重结；自检通过', async () => {
     const v = await enter();
     const line = await post(v.id);
-    expect((await discount(ctx.clerk, line.id, { rate: 90 })).status).toBe(200);
+    expect((await discount(duty, line.id, { rate: 90 })).status).toBe(200);
     const p = await preview([v.id]);
     expect(p.lineDiscountAmount).toBe(5990);
     expect(p.visits[0]!.lineDiscount).toBe(5990);

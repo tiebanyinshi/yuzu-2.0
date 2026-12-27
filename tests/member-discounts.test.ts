@@ -177,8 +177,8 @@ test('包房房费折扣（QY-011）', async ({ step }) => {
       { method: 'discount', amount: 100, grantId: randomUUID() },
       { method: 'cash', amount: p.totalAmount - d.amount - 100 },
     ]);
-    expect(both.status).toBe(400);
-    expect(both.body.error.message).toContain('二选一');
+    expect(both.status).toBe(422);
+    expect(both.body.error.code).toBe('MEMBER_DISCOUNT_NOT_STACKABLE');
 
     const { checkout: c } = await settleWithDiscount([b.visitId]);
     firstCheckout = c.id;

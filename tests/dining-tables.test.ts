@@ -39,7 +39,7 @@ const board = async () =>
 const pay = (sessionIds: number[], expectedTotal: number, payments: unknown[], cookie = ctx.clerk, clientKey = randomUUID()) =>
   api(ctx.app, cookie, 'POST', '/api/dining/tables/checkout', { clientKey, sessionIds, expectedTotal, payments });
 const voidCheckout = (id: number, reason = '收错桌了') => api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${id}/void`, { reason });
-const authorize = (scope: unknown) => api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', { username: 'duty', password: PASSWORD, purpose: 'checkout_discount', scope });
+const authorize = (scope: unknown, username = 'boss') => api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', { username, password: PASSWORD, purpose: 'checkout_discount', scope });
 const limit = (itemId: number, remaining: number | null) => api(ctx.app, ctx.clerk, 'PUT', `/api/kitchen/limits/${itemId}`, { remaining });
 
 beforeAll(async () => {
@@ -256,9 +256,13 @@ test('桌台结账与反结账', async ({ step }) => {
     // 带押金编号的储值是团员离场时已经扣过、转到团队结账单的（CX103）；桌台没有这种，编了一个也不能免扣
     const fake = await pay([s.id], 4800, [{ method: 'wallet', memberId: other.id, amount: 4800, expectedSplit: { principal: 4800, bonus: 0 }, depositNo: 'YJ20260101-0001' }]);
     expect([fake.status, fake.body.error.code]).toEqual([409, 'DEPOSIT_CHANGED']);
-    // 手牌结账的授权不能拿来结桌台
-    const wrong = await authorize({ visitIds: [999999], amount: 800, reason: '抹零' });
-    expect(wrong.status).toBe(200);
+    // 手牌结账的授权不能拿来结桌台（用真实在店手牌签发手牌范围授权；同时校验桌台 ¥48 减 ¥8 超出部门负责人 9 折下限、在总经办 8 折内）
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'D', from: 1, to: 5, width: 3, zone: 'male' })).status).toBe(200);
+    const visitIn = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'D001', zone: 'male' }] });
+    expect(visitIn.status, JSON.stringify(visitIn.body)).toBe(201);
+    const visitId = visitIn.body.visits[0].id as number;
+    const wrong = await authorize({ visitIds: [visitId], amount: 800, reason: '抹零' }, 'boss');
+    expect(wrong.status, JSON.stringify(wrong.body)).toBe(200);
     expect(
       (
         await pay([s.id], 4800, [
@@ -267,7 +271,8 @@ test('桌台结账与反结账', async ({ step }) => {
         ])
       ).body.error.code,
     ).toBe('GRANT_SCOPE');
-    const g = await authorize({ tableSessionIds: [s.id], amount: 800, reason: '抹零' });
+    expect((await authorize({ tableSessionIds: [s.id], amount: 800, reason: '抹零' }, 'duty')).body.error.code).toBe('COMP_LIMIT_EXCEEDED');
+    const g = await authorize({ tableSessionIds: [s.id], amount: 800, reason: '抹零' }, 'boss');
     expect(g.status, JSON.stringify(g.body)).toBe(200);
     expect(g.body.scope).toMatchObject({ visitIds: [], tableSessionIds: [s.id], amount: 800 });
     const r = await pay([s.id], 4800, [

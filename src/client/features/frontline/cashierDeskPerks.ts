@@ -32,7 +32,7 @@ export type Waive = { key: string; reason: string };
 /** F4 里敲的字是不是要整单免掉 */
 export const isWaiveWord = (t: string) => /^(免单|全免|整单免掉?)$/.test(t.trim());
 /** F4 敲了「免单」时问的那一句下面写的 */
-export const WAIVE_LIVE = '整单免掉：收款时带成一笔「优惠 / 免单」，值班经理当场授权';
+export const WAIVE_LIVE = '整单免掉：收款时带成一笔「优惠 / 免单」，由有授权权限的负责人（默认仅总裁）当场授权';
 
 type CouponCheck = { found: boolean; option?: CheckoutCouponOption };
 
@@ -96,8 +96,10 @@ export function useStagedDue(o: {
   const reduce = reduceOf(p?.billAdjustments, o.visitIds, o.teamKey);
   const activeReduce = reduce && reduce.key === o.teamKey && due !== null && reduce.amount < due ? reduce : null;
   const activeWaive = !activeReduce && o.perks.waive?.key === o.teamKey ? o.perks.waive : null;
-  const perkCoupon = activeWaive ? null : o.perks.coupon;
-  const autoDiscount = !activeReduce && !activeWaive && !perkCoupon && !countCard ? (p?.memberDiscounts?.[0] ?? null) : null;
+  // 2026-12-27：整单免掉（activeWaive）意在免除整单；整单减免/打折（activeReduce）允许保留开启「可与其他优惠同享」的券或会员折扣（不折上折）
+  const perkCoupon = activeWaive ? null : o.perks.coupon && (!activeReduce || o.perks.coupon.stackable) ? o.perks.coupon : null;
+  const topMd = p?.memberDiscounts?.[0] ?? null;
+  const autoDiscount = !activeWaive && !perkCoupon && !countCard && topMd && (!activeReduce || topMd.stackable) ? topMd : null;
   // 登记在账单上的团购券（8.3.34 I19，服务端记着）：通用代金券抵会员折扣、券、次卡抵完剩下的（Codex #169，与结账同一个算法）
   const activeCoupons = useMemo(() => stagedHolds(p, due, (perkCoupon?.amount ?? 0) + (countCard?.amount ?? 0) + (autoDiscount?.amount ?? 0)), [p, due, perkCoupon, countCard, autoDiscount]);
   const held = activeCoupons.reduce((a, c) => a + c.amount, 0);
@@ -162,7 +164,11 @@ export function payFixOf(pay: Pick<ReturnType<typeof usePayRows>, 'rows' | 'prob
   const problem = pay.problems[i]!;
   if ((r.method === 'discount' || r.method === 'company') && /当场授权|重新授权/.test(problem)) {
     pay.setAuthorizing(r.id);
-    note({ tone: 'info', title: `「${name}」${formatYuan(pay.rowCents[i] ?? 0)} 请值班经理当场授权`, body: '授权好了再按回车出核对清单' });
+    note({
+      tone: 'info',
+      title: `「${name}」${formatYuan(pay.rowCents[i] ?? 0)} 请有授权权限的负责人当场授权`,
+      body: '授权好了再按回车出核对清单',
+    });
     return true;
   }
   show();
@@ -181,7 +187,7 @@ export async function confirmWaive(
     prompt: `减 ${formatYuan(amount)} 不比能减的 ${formatYuan(reducible)} 少：要整单免掉吗？`,
     options: [
       { label: '敲错了，不免', sub: '再按 F4 重新敲金额', value: 'no' },
-      { label: '整单免掉', sub: '收款时带成一笔「优惠 / 免单」，值班经理当场授权', value: 'all' },
+      { label: '整单免掉', sub: '收款时带成一笔「优惠 / 免单」，请有授权权限的负责人当场授权', value: 'all' },
     ],
   });
   return r === 'all';

@@ -55,7 +55,7 @@ beforeAll(async () => {
     expectedTotal: 10000,
   });
   expect(p.status, JSON.stringify(p.body)).toBe(200);
-  const d = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${p.body.lines[0]!.id}/discount`, { clientKey: randomUUID(), reason: '老客13812345678', rate: 90 });
+  const d = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/lines/${p.body.lines[0]!.id}/discount`, { clientKey: randomUUID(), reason: '老客13812345678', rate: 90 });
   expect(d.status, JSON.stringify(d.body)).toBe(200);
   day = (await ctx.sql<{ d: string }[]>`SELECT business_date::text AS d FROM audit_logs WHERE action = 'frontdesk_line_discount' ORDER BY id DESC LIMIT 1`)[0]!.d;
 }, 60_000);

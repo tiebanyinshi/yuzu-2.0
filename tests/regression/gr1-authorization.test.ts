@@ -110,10 +110,21 @@ describe('D5 授权一次有效', () => {
 });
 
 describe('D6 优惠超过应收', () => {
-  it('优惠 500 元结 499 元的单：NOT_SETTLED，授权没有用掉', async () => {
+  it('优惠 500 元结 499 元的单：签发授权即拦 DISCOUNT_EXCEEDS_BASE；先挂消费签出 ¥500 授权后退项使应收降到 ¥499 再结：NOT_SETTLED 且授权未核销', async () => {
     const v = await enter('G006');
-    // QY1（店主 2026-12-14）：¥500 超过值班经理的单笔限额 ¥200，由店主授权，这条只测「优惠超过应收」
+    // 2026-12-27 统一池签发即校验：¥500 > 可人工优惠原价总额 ¥499 直接拒绝
+    const over = await authorize(ctx.clerk, 'owner', 'checkout_discount', { visitIds: [v], amount: 50000, reason: '超出应收' });
+    expect([over.status, over.body.error?.code]).toEqual([422, 'DISCOUNT_EXCEEDS_BASE']);
+    // 挂一笔 ¥100 消费使原价 ¥599，签出 ¥500 授权后再退项使应收降回 ¥499：结账仍拒且授权未核销
+    const post = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/charges`, {
+      clientKey: randomUUID(),
+      customLines: [{ name: '临时加项', amount: 10000 }],
+      expectedTotal: 10000,
+    });
+    expect(post.status, JSON.stringify(post.body)).toBe(200);
+    const lineId = (post.body.lines as { id: number; name: string }[]).find((l) => l.name === '临时加项')!.id;
     const grant = await discountGrant([v], 50000, 'owner');
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${lineId}/void`, { reason: '客人取消' })).status).toBe(200);
     const r = await pay(ctx.clerk, { clientKey: randomUUID(), visitIds: [v], expectedTotal: 49900, payments: [{ method: 'discount', amount: 50000, grantId: grant }] });
     expect(r.body.error?.code, JSON.stringify(r.body)).toBe('NOT_SETTLED');
     expect((await grantRow(grant)).usedAt).toBeNull();

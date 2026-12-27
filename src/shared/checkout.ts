@@ -283,6 +283,8 @@ export interface MemberDiscountOption {
   amount: number;
   /** 同行优惠（v0.7.26）打的那几位同行的手牌号；别的折扣为空 */
   companions: string[];
+  /** 2026-12-27：是否可与收银台人工优惠同单同享（默认 false 不同享；同享时命中的明细行不再参与整单打折与人工优惠基数） */
+  stackable?: boolean;
 }
 
 // ───────────── 退款单（v0.7.20，飞书需求 RQ-006；docs/CASHIER.md 第 3 节）─────────────
@@ -541,6 +543,19 @@ export interface CheckoutPreview {
   massageGift?: { off: boolean; plan: import('./cashier-gifts').MassageGiftPlan; notes: { visitId: number; tagCode: string; note: string }[] } | null;
   /** 整单打折、减免的基数：应收（不含服务费，CX03）− 单项打折 − 团购券抵掉的 − 团队套餐与保底差额（团购券抵过的、套餐的成交价不再打折、减免） */
   discountBase?: number;
+  /** 收银台每单人工优惠统一池（2026-12-27，WCP 四层级双封顶）：本单（或合结全组）可优惠原价总额与已用人工优惠明细 */
+  manualDiscountPool?: import('./line-discount').ManualDiscountPool;
+  /** 本单已有人工优惠时，因未开启「可与其他优惠同享」而被整单禁用的会员折扣说明（给收银台展示原因） */
+  blockedMemberDiscounts?: {
+    memberId: number;
+    memberName: string;
+    tagCode: string;
+    benefitId: number;
+    name: string;
+    rate: number;
+    amount: number;
+    reason: string;
+  }[];
   /**
    * 这几张手牌上押着的押金（8.2.1）：结账时一起退掉（会员储值扣的退回原卡，其余按原方式退）；
    * 页面按现金类押金先填好同样方式的收款（抵扣），members 的余额已经算上了储值押金退回的钱

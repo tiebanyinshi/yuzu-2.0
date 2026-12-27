@@ -50,6 +50,7 @@ interface DiscountDef {
   companionCounts: TierQuantity[];
   weekdays: number[];
   monthDays: number[];
+  stackable: boolean;
   sortOrder: number;
 }
 
@@ -57,7 +58,7 @@ interface DiscountDef {
 async function publishedDiscounts(db: Db): Promise<DiscountDef[]> {
   return db<DiscountDef[]>`
     SELECT id, code, name, version, start_grade, start_tier, quantity, tier_quantities, discount_target, discount_room_groups, companion_count, companion_counts,
-           weekdays::int[] AS weekdays, month_days::int[] AS month_days, sort_order
+           weekdays::int[] AS weekdays, month_days::int[] AS month_days, stackable, sort_order
     FROM benefits WHERE status = 'published' AND category = 'discount' AND discount_target IS NOT NULL
     ORDER BY sort_order, id`;
 }
@@ -136,6 +137,7 @@ export function discountOptions(
         base,
         amount,
         companions: withWhom,
+        stackable: d.stackable,
         lineIds: lines.map((l) => Number(l.id)),
         sortOrder: d.sortOrder,
       });
@@ -227,19 +229,33 @@ export async function leaveMemberDiscount(
   };
 }
 
+/** 结账预览里被「人工优惠不同享」拦下的会员折扣提示 */
+export interface BlockedMemberDiscount {
+  memberId: number;
+  memberName: string;
+  tagCode: string;
+  benefitId: number;
+  name: string;
+  rate: number;
+  amount: number;
+  reason: string;
+}
+
 /**
  * 结账前核对（只读）：visits 是这张结账单里有会员的客人，companions 是不是会员的客人（同行优惠打他们的明细）；
- * ticket 是这位客人按此刻算出的门票（还没挂到账单，用负数编号）
+ * ticket 是这位客人按此刻算出的门票（还没挂到账单，用负数编号）；
+ * hasManualDiscount（2026-12-27）：本单已有人工优惠时，仅 stackable = true 的折扣可用，其余归入 blocked 提示原因。
  */
 export async function memberDiscountPreview(
   db: Db,
   visits: { visitId: number; billId: number; memberId: number; memberName: string; tagCode: string; ticket: CouponLine | null }[],
   date: string,
   companionVisits: { billId: number; tagCode: string; ticket: CouponLine | null }[] = [],
-): Promise<MemberDiscountOption[]> {
-  if (visits.length === 0) return [];
+  hasManualDiscount = false,
+): Promise<{ options: MemberDiscountOption[]; blocked: BlockedMemberDiscount[] }> {
+  if (visits.length === 0) return { options: [], blocked: [] };
   const defs = await publishedDiscounts(db);
-  if (defs.length === 0) return [];
+  if (defs.length === 0) return { options: [], blocked: [] };
   const rules = await loadMembershipRules(db);
   const guests: DiscountGuest[] = [];
   for (const v of visits) {
@@ -258,7 +274,27 @@ export async function memberDiscountPreview(
   if (defs.some((d) => d.discountTarget && isCompanionTarget(d.discountTarget))) {
     for (const c of companionVisits) companions.push({ tagCode: c.tagCode, lines: [...(await discountableLines(db, [c.billId])), ...(c.ticket ? [c.ticket] : [])] });
   }
-  return discountOptions(defs, guests, date, (g, t) => gradeLabel(rules, g, t as Tier | null), companions).map(publicOption);
+  const all = discountOptions(defs, guests, date, (g, t) => gradeLabel(rules, g, t as Tier | null), companions).map(publicOption);
+  if (!hasManualDiscount) return { options: all, blocked: [] };
+  const options: MemberDiscountOption[] = [];
+  const blocked: BlockedMemberDiscount[] = [];
+  for (const opt of all) {
+    if (opt.stackable) {
+      options.push(opt);
+    } else {
+      blocked.push({
+        memberId: opt.memberId,
+        memberName: opt.memberName,
+        tagCode: opt.tagCode,
+        benefitId: opt.benefitId,
+        name: opt.name,
+        rate: opt.rate,
+        amount: opt.amount,
+        reason: '本单已有人工优惠，该会员折扣未开启「可与其他优惠同享」',
+      });
+    }
+  }
+  return { options, blocked };
 }
 
 /** 结账收款里的「会员折扣」：员工确认时看到的会员、权益与金额 */
@@ -281,9 +317,11 @@ export interface MemberDiscountEntry {
 
 /**
  * 结账事务里（账单已锁、门票已挂到账单）：这张结账单里的会员按 id 升序锁住、到期没处理的先按规则处理掉，按此刻的明细重新算能享的会员折扣。
- * - 带了会员折扣：必须就是省得最多的那一项、金额一致，否则拒绝（MEMBER_DISCOUNT_CHANGED）；
- * - 没带、也没有券抵扣与「优惠 / 免单」：有能享的就拒绝（MEMBER_DISCOUNT_REQUIRED，M45 不能漏）；
- * - 用了券或优惠：不算会员折扣（二选一）。
+ * - 用了券或次卡（otherReduction）：二选一，不算会员折扣；
+ * - 本单有人工优惠（hasManualDiscount：单项折/赠、门票折/赠、结账优惠/减免）：
+ *   · 仅 stackable = true 的会员折扣可同单同享（且已由 discountableLines 排除手工折过的明细与门票，不折上折）；
+ *   · 若收银提交了 stackable = false 的会员折扣，拒绝（MEMBER_DISCOUNT_NOT_STACKABLE）；
+ *   · 若收银没带会员折扣但有结账「优惠 / 免单」（hasBillDiscount），不强求带上会员折扣；否则照 M45 要求带上最优可用会员折扣。
  * 返回要记账的会员折扣（没有为空）
  */
 export async function settleMemberDiscount(
@@ -293,7 +331,12 @@ export async function settleMemberDiscount(
     /** 同行（不是会员的客人）的手牌与账单：同行优惠打他们的明细（v0.7.26） */
     companions?: { tagCode: string; billId: number }[];
     input: MemberDiscountInput | null;
+    /** 店内券或次卡（仍与会员折扣严格互斥） */
     otherReduction: boolean;
+    /** 2026-12-27：本单是否有任何人工优惠（单项折/赠、门票折/赠、结账优惠/减免） */
+    hasManualDiscount?: boolean;
+    /** 2026-12-27：本单是否显式带了结账「优惠 / 免单」（未带会员折扣时不强求 M45） */
+    hasBillDiscount?: boolean;
     date: string;
   },
 ): Promise<MemberDiscountEntry | null> {
@@ -302,10 +345,17 @@ export async function settleMemberDiscount(
     if (o.input) throw unprocessable('MEMBER_DISCOUNT_NOT_AVAILABLE', '这张结账单里没有会员，不能用会员折扣');
     return null;
   }
-  if (o.input && o.otherReduction) throw unprocessable('MEMBER_DISCOUNT_WITH_COUPON', '会员折扣不能和券、优惠 / 免单同时用，请二选一');
-  // 用了券或优惠（二选一），或者没有发布的折扣类：不算会员折扣，也不多锁会员
+  if (o.input && o.otherReduction) throw unprocessable('MEMBER_DISCOUNT_WITH_COUPON', '会员折扣不能和券、次卡同时用，请二选一');
+  // 用了券或次卡（二选一），或者没有发布的折扣类：不算会员折扣，也不多锁会员
   if (o.otherReduction) return null;
-  const defs = await publishedDiscounts(tx);
+  const allDefs = await publishedDiscounts(tx);
+  if (o.hasManualDiscount && o.input) {
+    const picked = allDefs.find((d) => Number(d.id) === o.input!.benefitId);
+    if (picked && !picked.stackable) {
+      throw unprocessable('MEMBER_DISCOUNT_NOT_STACKABLE', `本单已有人工优惠，会员折扣「${picked.name}」未开启「可与其他优惠同享」，不能同单使用`);
+    }
+  }
+  const defs = o.hasManualDiscount ? allDefs.filter((d) => d.stackable) : allDefs;
   if (defs.length === 0 && !o.input) return null;
   // 会员一行（id 升序；会员储值随后再锁同样的行，顺序不变）→ 到期没处理的先处理（与储值消费一样）
   const locked = await tx<{ id: number; status: string }[]>`SELECT id, status FROM members WHERE id IN ${tx(ids)} ORDER BY id FOR UPDATE`;
@@ -334,10 +384,10 @@ export async function settleMemberDiscount(
         { best: best ? publicOption(best) : null },
       );
     }
-  } else if (best) {
+  } else if (best && !o.hasBillDiscount) {
     throw unprocessable(
       'MEMBER_DISCOUNT_REQUIRED',
-      `会员「${best.memberName}」能享「${best.name}」${rateText(best.rate)}，省 ${formatYuan(best.amount)}：会员折扣要带上（或改用券、优惠 / 免单，二选一），请重新核对`,
+      `会员「${best.memberName}」能享「${best.name}」${rateText(best.rate)}，省 ${formatYuan(best.amount)}：会员折扣要带上（或改用券、次卡、优惠 / 免单），请重新核对`,
       { best: publicOption(best) },
     );
   }
