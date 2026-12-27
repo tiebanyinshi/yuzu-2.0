@@ -30,6 +30,7 @@ test('迁移 1147、1148 · 旧货出库', async ({ step }) => {
   let importId = 0;
   let dept = { id: 0, warehouseId: 0 };
   const before = new Map<string, string[]>();
+  const upgraded = new Map<string, string[]>();
   const issue = (docNo: string, over: { warehouseId?: number | null; type?: string } = {}) => sql`
     INSERT INTO inv_docs (doc_no, doc_type, status, doc_date, warehouse_id, department_id, old_stock_id, created_by)
     VALUES (${docNo}, ${over.type ?? 'issue'}, 'draft', '2026-12-20', ${over.warehouseId === undefined ? dept.warehouseId : over.warehouseId}, ${dept.id}, ${importId}, ${staffId})`;
@@ -50,7 +51,10 @@ test('迁移 1147、1148 · 旧货出库', async ({ step }) => {
     for (const t of TABLES) {
       const now = await types(t);
       expect(now.valid).toBe(true);
-      expect(now.all).toEqual([...before.get(t)!, 'old_stock_out'].sort());
+      // 原来的一种不少、不多一份，加上 old_stock_out；后面的迁移还会再加别的（1160 的 guest_handled）
+      expect(now.all.filter((x) => before.get(t)!.includes(x))).toEqual(before.get(t));
+      expect(now.all.filter((x) => x === 'old_stock_out')).toHaveLength(1);
+      upgraded.set(t, now.all);
     }
     const [open] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_constraint WHERE NOT convalidated AND conname ~ 'old_stock|op_type'`;
     expect(open!.n).toBe(0);
@@ -70,7 +74,7 @@ test('迁移 1147、1148 · 旧货出库', async ({ step }) => {
       { docNo: 'LL-1', docType: 'issue', oldStock: false },
     ]);
     expect(await sql`SELECT op_type FROM idempotency_keys`).toEqual([{ opType: 'old_stock' }]);
-    for (const t of TABLES) expect((await types(t)).all).toEqual(before.get(t));
+    for (const t of TABLES) expect((await types(t)).all).toEqual(upgraded.get(t)!.filter((x) => x !== 'old_stock_out'));
     expect(await migrate(sql)).toEqual(FILES);
     expect((await types('op_fences')).all).toContain('old_stock_out');
   });
