@@ -1,0 +1,41 @@
+{
+  "name": "yuzu-netcafe-shell",
+  "productName": "汤崎机位",
+  "version": "0.1.0",
+  "private": true,
+  "description": "汤崎机位 · 隔离联测",
+  "author": "Yuzu",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "wallpaper": "npm run build && node wallpaper.mjs --png",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --win --dir --x64 --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  },
+  "build": {
+    "appId": "com.yuzu.netcafe",
+    "productName": "汤崎机位",
+    "executableName": "TangqiSeat",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/main.cjs",
+      "dist/preload.cjs",
+      "dist/standby.html",
+      "dist/Tangqi.svg",
+      "package.json"
+    ],
+    "win": {
+      "signAndEditExecutable": false
+    }
+  }
+}

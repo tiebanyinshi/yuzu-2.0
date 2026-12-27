@@ -1,6 +1,7 @@
 // 开单即占用（D37 / D39，v0.7.19，见 docs/FLOORPLAN_FINISH.md 第 1 节）：派对房、宠物轰趴房、娱乐室不派技师，
 // 按「有开着的使用单」算在用，结束、使用人结账、撤销来访或撤单后释放。使用人是在店客人（手牌），费用是手牌账单上的普通明细。
 
+import type { NetcafeIndicator } from './netcafe-monitor';
 import type { PartyRoomPriceView } from './party-room-price';
 import type { FeePackage } from './room-fees';
 import type { RoomPriceMode } from './room-price-plan';
@@ -354,6 +355,8 @@ export interface PartyTier {
 
 /** 派对房看板（8.0.8，A03）：开单即占用的业态下在用、可售的房间，与开着的使用单；不需要底图 */
 export interface UsageBoardSpace {
+  /** 只给已有绑定的休闲业态显示电脑状态，不带设备资料。 */
+  machine?: NetcafeIndicator;
   id: number;
   code: string;
   displayName: string;

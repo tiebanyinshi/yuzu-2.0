@@ -727,6 +727,11 @@ export function LeisureDeskPage() {
         <h1 className="text-[16px] font-bold">休闲娱乐</h1>
         {/* 第二份文档需求 3：轰趴房、电竞房这些归休闲娱乐的房间在「房间」那一页（按房态看） */}
         <LeisureSwitch at="tables" />
+        {canSetup && session.netcafeEnabled && (
+          <NavLink className="tap relative font-semibold text-pine" to="/netcafe/manage">
+            机位电脑与游戏库
+          </NavLink>
+        )}
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
           {!canOp && (canHousekeep ? ' · 只能改房态' : ' · 只能看')}
