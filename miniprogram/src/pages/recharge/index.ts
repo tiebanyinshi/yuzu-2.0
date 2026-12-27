@@ -3,6 +3,8 @@
 // 同一位会员同时只有一张待支付的单：有的话先接着付或取消。下单「结果待确认」以门店系统的回答为准（utils/recharge.ts）。
 // 模拟微信支付（只在演示库）：不调 wx.requestPayment，点「模拟支付」。
 import type { MpPayParams, MpRechargeCreated, MpRechargeEstimate, MpRechargeOptions, MpRechargeOrder } from '../../../../src/shared/mp';
+import { matchTierByRechargeCents } from '../../config/membership-catalog';
+import { CURRENT_AGREEMENT, formatConfirmTime, saveOrderAgreementRecord } from '../../utils/agreement';
 import { isApiError, isOffline, member, messageOf } from '../../utils/api';
 import { yuan } from '../../utils/format';
 import { orderCard, optionsView, parseCustomAmount, readRechargePending, resolveRechargePending, sendCreate } from '../../utils/recharge';
@@ -14,8 +16,12 @@ type State = 'loading' | 'unbound' | 'offline' | 'error' | 'ready' | 'confirm' |
 interface Choice {
   planId: number | null;
   amount: number;
+  bonus: number;
   title: string;
   amountText: string;
+  bonusText: string;
+  totalText: string;
+  tierHint: string;
   estimate: string;
   coupons: string;
 }
@@ -48,13 +54,23 @@ Page({
     choice: null as Choice | null,
     order: null as OrderCard | null,
     busy: false,
+    /** 勾选框默认留空，客人主动勾选同意《会员储值服务协议》后方可付款 */
+    agreementChecked: false,
+    agreementVersion: CURRENT_AGREEMENT.version,
+    confirmedAgreementOrderNo: '',
   },
   /** 门店系统给的可充项（页面上的字由它拼出来；Page 自带的 options 是页面参数，不用它） */
   loaded: null as MpRechargeOptions | null,
   timer: 0 as unknown as ReturnType<typeof setTimeout> | 0,
   polls: 0,
+  /** 从《会员储值服务协议》页返回时保留所选金额与确认态，不重新拉取重置 */
+  returningFromAgreement: false,
 
   onShow() {
+    if (this.returningFromAgreement) {
+      this.returningFromAgreement = false;
+      return;
+    }
     // 正在付款时回到页面不打断（微信支付的界面关掉也会触发 onShow）
     if (this.data.state === 'paying') return;
     if (this.data.state === 'waiting') {
@@ -108,13 +124,19 @@ Page({
       wx.showToast({ title: p.blocked, icon: 'none' });
       return;
     }
+    const matchedTier = matchTierByRechargeCents(p.amount);
     this.setData({
       state: 'confirm',
+      agreementChecked: false,
       choice: {
         planId: p.planId,
         amount: p.amount,
+        bonus: p.bonus,
         title: p.name,
         amountText: yuan(p.amount),
+        bonusText: p.bonus > 0 ? yuan(p.bonus) : '¥0.00',
+        totalText: yuan(p.amount + p.bonus),
+        tierHint: matchedTier ? `对应 ${matchedTier.code} ${matchedTier.name}（${matchedTier.bonusNote}）` : '赠金对应单笔实充金额，累计升档不补赠',
         estimate: (p.bonus > 0 ? '预估赠 ' + yuan(p.bonus) + '，' : '') + '充完 ' + p.label,
         coupons: p.coupons.length ? '另送 ' + p.coupons.join('、') : '',
       },
@@ -136,13 +158,19 @@ Page({
     this.setData({ busy: true });
     try {
       const est = await member<MpRechargeEstimate>('GET', '/v1/recharge/preview?amount=' + r.cents);
+      const matchedTier = matchTierByRechargeCents(r.cents);
       this.setData({
         state: 'confirm',
+        agreementChecked: false,
         choice: {
           planId: null,
           amount: r.cents,
+          bonus: est.bonus,
           title: '自定义金额',
           amountText: yuan(r.cents),
+          bonusText: est.bonus > 0 ? yuan(est.bonus) : '¥0.00',
+          totalText: yuan(r.cents + est.bonus),
+          tierHint: matchedTier ? `对应 ${matchedTier.code} ${matchedTier.name}（${matchedTier.bonusNote}）` : '赠金对应单笔实充金额，累计升档不补赠',
           estimate: (est.bonus > 0 ? '预估赠 ' + yuan(est.bonus) + '，' : '') + '充完 ' + est.label,
           coupons: '',
         },
@@ -155,7 +183,26 @@ Page({
   },
 
   onBack() {
-    this.setData({ state: 'ready', choice: null });
+    this.setData({ state: 'ready', choice: null, agreementChecked: false });
+  },
+
+  onToggleAgreement() {
+    this.setData({ agreementChecked: !this.data.agreementChecked });
+  },
+
+  onOpenAgreement() {
+    this.returningFromAgreement = true;
+    const amt = this.data.choice ? encodeURIComponent(this.data.choice.amountText) : '';
+    wx.navigateTo({ url: `/pages/agreement/index?from=recharge&amountText=${amt}` });
+  },
+
+  onOpenOrderAgreement() {
+    const orderNo = this.data.confirmedAgreementOrderNo || (this.data.order ? this.data.order.orderNo : '');
+    wx.navigateTo({ url: orderNo ? `/pages/agreement/index?orderNo=${encodeURIComponent(orderNo)}` : '/pages/agreement/index' });
+  },
+
+  onCompareTiers() {
+    wx.navigateTo({ url: '/pages/tier-compare/index' });
   },
 
   // ── 下单、付款 ──
@@ -163,6 +210,10 @@ Page({
   async onConfirm() {
     const c = this.data.choice;
     if (!c || this.data.busy) return;
+    if (!this.data.agreementChecked) {
+      wx.showToast({ title: '请先阅读并勾选同意《会员储值服务协议》', icon: 'none' });
+      return;
+    }
     this.setData({ busy: true });
     // 带上这一页显示时的绑定版本号：确认之后才解绑、换绑的，门店系统不建单（不会记到换绑以后的会员上）
     const outcome = await sendCreate({ planId: c.planId, amount: c.planId === null ? c.amount : null, bindVersion: this.loaded ? this.loaded.bindVersion : -1 }, uuid());
@@ -191,7 +242,14 @@ Page({
   /** 拿到支付参数以后调起微信支付（模拟的点「模拟支付」）；付完等门店系统入账 */
   async payOrder(created: MpRechargeCreated) {
     const order = created.order;
-    this.setData({ order: orderCard(order) });
+    const c = this.data.choice;
+    saveOrderAgreementRecord({
+      orderNo: order.orderNo,
+      amountCents: order.amount,
+      bonusCents: c ? c.bonus : 0,
+      confirmedAt: formatConfirmTime(),
+    });
+    this.setData({ order: orderCard(order), confirmedAgreementOrderNo: order.orderNo });
     if (order.status !== 'pending') {
       this.setData({ state: 'done' });
       return;

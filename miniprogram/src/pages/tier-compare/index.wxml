@@ -1,0 +1,90 @@
+<view class="page-root tc-page" style="{{themeStyle}}">
+  <!-- 顶部固定档位导航：L1 至 L5 随时跳转 -->
+  <view class="tc-nav-wrap">
+    <scroll-view class="tc-nav" scroll-x="true" enable-flex="true" show-scrollbar="false">
+      <view
+        wx:for="{{tiers}}"
+        wx:key="grade"
+        class="tc-pill {{activeGrade === item.grade ? 'on' : ''}}"
+        style="{{activeGrade === item.grade ? 'background:' + item.accentColor + ';border-color:' + item.accentColor + ';color:#FBF6EE;' : ''}}"
+        data-grade="{{item.grade}}"
+        bindtap="onNavTap"
+      >
+        <text>{{item.code}} {{item.name}}</text>
+      </view>
+    </scroll-view>
+  </view>
+
+  <scroll-view class="tc-scroll" scroll-y="true" scroll-into-view="{{scrollTarget}}" scroll-with-animation="true">
+    <view class="view tc-view">
+      <view class="tc-head">
+        <text class="eyebrow">TIER COMPARISON</text>
+        <text class="tc-title">五个等级，一页看全</text>
+        <text class="sub">按充值门槛从低到高排布。每项权益均标明入档即享或所需阶位；赠金对应单笔实充金额，累计升档不补赠。</text>
+      </view>
+
+      <view wx:for="{{tiers}}" wx:key="grade" id="tier-{{item.grade}}" class="tc-card">
+        <view class="tc-card-head {{item.isGoldTheme ? 'gold' : ''}}" style="background: {{item.headerBg}};">
+          <view class="tc-head-row">
+            <view>
+              <text class="tc-code">{{item.code}} MEMBERSHIP</text>
+              <text class="tc-name">{{item.code}} {{item.name}}</text>
+            </view>
+            <view class="tc-right">
+              <text class="tc-threshold num">{{item.thresholdText}}</text>
+              <text class="tc-bonus">{{item.bonusText}}</text>
+            </view>
+          </view>
+          <text class="tc-note">{{item.bonusNote}} · {{item.stageSummary}}</text>
+        </view>
+
+        <view class="tc-card-body">
+          <text class="tc-sec-label">{{item.expanded ? '本档全部权益明细（共 ' + item.benefits.length + ' 项）' : '代表礼遇预览'}}</text>
+
+          <!-- 收起态：代表礼遇 -->
+          <block wx:if="{{!item.expanded}}">
+            <view wx:for="{{item.highlights}}" wx:key="*this" wx:for-item="hl" class="tc-hl-row">
+              <view class="tc-dot" style="background: {{item.accentColor}};" />
+              <text class="tc-hl-text">{{hl}}</text>
+            </view>
+          </block>
+
+          <!-- 展开态：全部权益明细（正文统一使用正文色，标明新增/变化/所需阶位） -->
+          <block wx:else>
+            <view wx:for="{{item.benefits}}" wx:key="id" wx:for-item="bf" class="tc-bf-row">
+              <view class="tc-bf-top">
+                <text class="tc-bf-name">{{bf.name}}</text>
+                <view class="tc-tags">
+                  <text wx:if="{{bf.isNew}}" class="tc-tag tag-new">本档新增</text>
+                  <text wx:if="{{bf.upgradeNote}}" class="tc-tag tag-up">{{bf.upgradeNote}}</text>
+                  <text class="tc-tag {{bf.stage === '尊阶可享' ? 'tag-honor' : 'tag-stage'}}">{{bf.stage}}</text>
+                </view>
+              </view>
+              <text class="tc-bf-desc">{{bf.desc}}</text>
+              <text wx:if="{{bf.pickupPlace}}" class="tc-bf-place">领取地点：{{bf.pickupPlace}}</text>
+            </view>
+          </block>
+
+          <view class="tc-actions">
+            <view class="tc-toggle-btn" hover-class="tap" data-grade="{{item.grade}}" bindtap="onToggleTier">
+              <text>{{item.expanded ? '收起权益明细' : '展开全部权益（' + item.benefits.length + ' 项）'}}</text>
+            </view>
+            <view wx:if="{{item.nextGrade}}" class="tc-next-btn" hover-class="tap" data-next="{{item.nextGrade}}" bindtap="onJumpNext">
+              <text>跳至 {{item.nextLabel}} →</text>
+            </view>
+            <view wx:else class="tc-next-btn" hover-class="tap" data-grade="{{item.grade}}" bindtap="onViewLevelPage">
+              <text>看本档详情 →</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <view class="tc-foot-bar">
+        <button class="btn primary block" hover-class="btn-hover" bindtap="onGoRecharge">去会员充值</button>
+        <view class="tc-guide-link" hover-class="tap" bindtap="onGoGuide">
+          <text>有疑问？查阅《会员服务须知》 →</text>
+        </view>
+      </view>
+    </view>
+  </scroll-view>
+</view>

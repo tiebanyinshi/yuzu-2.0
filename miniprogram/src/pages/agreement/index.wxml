@@ -1,0 +1,55 @@
+<view class="page-root" style="{{themeStyle}}">
+  <view class="view ag-view">
+    <view class="ag-head">
+      <text class="eyebrow">STORED VALUE SERVICE AGREEMENT</text>
+      <text class="ag-title">{{doc.title}}</text>
+      <text class="sub">{{doc.subtitle}} · 版本 {{doc.version}}</text>
+    </view>
+
+    <!-- 订单回看模式：展示当时确认时间、版本与金额 -->
+    <view wx:if="{{snapshot}}" class="panel ag-snap">
+      <text class="eyebrow">ORDER RECORD</text>
+      <text class="ag-snap-line">充值单号：{{snapshot.orderNo}}</text>
+      <text class="ag-snap-line">实付金额：{{snapshot.amountText}} · 预估赠金：{{snapshot.bonusText}}</text>
+      <text class="ag-snap-line">确认时间：{{snapshot.confirmedAt}}</text>
+      <text class="ag-snap-line">协议版本：{{snapshot.version}}</text>
+    </view>
+
+    <view class="ag-notice">
+      <text>{{doc.effectiveNote}}</text>
+    </view>
+
+    <view class="panel ag-body">
+      <view wx:for="{{doc.clauses}}" wx:key="title" class="ag-clause">
+        <text class="ag-c-title">{{item.title}}</text>
+        <text class="ag-c-body">{{item.body}}</text>
+      </view>
+    </view>
+
+    <!-- 历史充值订单确认记录回看列表（从须知/流水进入时展示） -->
+    <view wx:if="{{!fromRecharge && !snapshot && history.length}}" class="panel ag-hist">
+      <text class="eyebrow">CONFIRMED HISTORY</text>
+      <text class="ag-hist-title">本机已确认的充值协议记录</text>
+      <view
+        wx:for="{{history}}"
+        wx:key="orderNo"
+        class="ag-hist-row"
+        hover-class="tap"
+        data-order-no="{{item.orderNo}}"
+        bindtap="onSelectHistory"
+      >
+        <view>
+          <text class="ag-hist-no">单号 {{item.orderNo}}</text>
+          <text class="ag-hist-meta">{{item.confirmedAt}} · {{item.version}}</text>
+        </view>
+        <text class="ag-hist-go">回看全文 →</text>
+      </view>
+    </view>
+
+    <view class="ag-foot">
+      <button class="btn primary block" hover-class="btn-hover" bindtap="onBack">
+        {{fromRecharge ? (selectedAmountText ? '返回充值确认（保留 ' + selectedAmountText + '）' : '返回充值确认') : '返回上一页'}}
+      </button>
+    </view>
+  </view>
+</view>

@@ -297,6 +297,21 @@ Page({
   onBenefits() {
     wx.navigateTo({ url: '/pages/benefits/index' });
   },
+  onCompareTiers() {
+    wx.navigateTo({ url: '/pages/tier-compare/index' });
+  },
+  onMemberLevel() {
+    wx.navigateTo({ url: '/pages/member-level/index' });
+  },
+  onPreviewLevels() {
+    wx.navigateTo({ url: '/pages/member-level/index?preview=1' });
+  },
+  onMemberGuide() {
+    wx.navigateTo({ url: '/pages/member-guide/index' });
+  },
+  onAgreement() {
+    wx.navigateTo({ url: '/pages/agreement/index' });
+  },
   onCoupons() {
     wx.navigateTo({ url: '/pages/coupons/index' });
   },

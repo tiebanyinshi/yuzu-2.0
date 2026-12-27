@@ -41,6 +41,11 @@
             </view>
           </view>
           <text class="sub fine">会员功能目前只支持{{homeName}}的会员；还不是会员请到前台开卡</text>
+          <view class="studio-mcard-links">
+            <text class="studio-link" bindtap="onCompareTiers">对比会员权益</text>
+            <text class="studio-link" bindtap="onPreviewLevels">浏览 L0–L5 等级</text>
+            <text class="studio-link" bindtap="onMemberGuide">《会员服务须知》</text>
+          </view>
         </view>
 
         <view wx:elif="{{state === 'notmember'}}" class="panel bindcard">
@@ -111,6 +116,9 @@
           </view>
           <text wx:if="{{card.next}}" class="upsell">{{card.next}}。{{card.recharge ? '可以在下面在线充值，也可以到前台。' : '充值请到前台。'}}</text>
           <view class="studio-mcard-links">
+            <text class="studio-link" bindtap="onMemberLevel">我的会员等级</text>
+            <text class="studio-link" bindtap="onCompareTiers">对比会员权益</text>
+            <text class="studio-link" bindtap="onMemberGuide">《会员服务须知》</text>
             <text wx:if="{{card.food && !card.frozen}}" class="studio-link" bindtap="onFood">店内点餐</text>
             <text wx:if="{{card.food}}" class="studio-link" bindtap="onBill">我的账单</text>
             <text class="studio-link" bindtap="onUnbind">解绑与换号</text>
@@ -163,6 +171,11 @@
         </view>
       </view>
       <text class="sub fine">会员功能目前只支持{{homeName}}的会员；还不是会员请到前台开卡</text>
+      <view class="menu" style="margin-top: 28rpx; text-align: left;">
+        <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比会员权益</text><text class="mv">L1 至 L5 一页看全</text></view>
+        <view class="mi" hover-class="tap" bindtap="onPreviewLevels"><text>会员等级介绍</text><text class="mv">L0 青溪至 L5 归墟</text></view>
+        <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与使用说明</text></view>
+      </view>
     </view>
 
     <!-- 手机号对不上会员（MP3：小程序不能开卡） -->
@@ -239,6 +252,8 @@
         <view class="mi" hover-class="tap" bindtap="onCode"><text>会员码</text><text class="mv">{{card.frozen ? '已冻结' : '到前台出示'}}</text></view>
         <view wx:if="{{card.recharge && !card.frozen}}" class="mi" hover-class="tap" bindtap="onRecharge"><text>充值</text><text class="mv">微信支付，与前台同一本账</text></view>
         <view class="mi" hover-class="tap" bindtap="onLedger"><text>余额与流水</text><text class="mv"></text></view>
+        <view class="mi" hover-class="tap" bindtap="onMemberLevel"><text>我的会员等级</text><text class="mv">{{card.code}} {{card.gradeName}} · 查看其他等级</text></view>
+        <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比会员权益</text><text class="mv">L1 至 L5 一页看全</text></view>
         <view class="mi" hover-class="tap" bindtap="onBenefits"><text>本月可享</text><text class="mv">{{card.code}} 能享的权益</text></view>
         <view class="mi" hover-class="tap" bindtap="onCoupons"><text>我的券</text><text class="mv">{{card.coupons}} 张可用</text></view>
         <view wx:if="{{card.couponCenter && !card.frozen}}" class="mi" hover-class="tap" bindtap="onCouponCenter"><text>领券中心</text><text class="mv">领门店放出的券</text></view>
@@ -246,6 +261,8 @@
         <view wx:if="{{card.food && !card.frozen}}" class="mi" hover-class="tap" bindtap="onFood"><text>点餐</text><text class="mv">在店里扫桌码点菜</text></view>
         <view wx:if="{{card.food}}" class="mi" hover-class="tap" bindtap="onBill"><text>我的账单</text><text class="mv">在店手牌上点了什么</text></view>
         <view wx:if="{{card.invite && !card.frozen}}" class="mi" hover-class="tap" bindtap="onInvite"><text>邀请好友</text><text class="mv">请好友来体验</text></view>
+        <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与到店说明</text></view>
+        <view class="mi" hover-class="tap" bindtap="onAgreement"><text>《会员储值服务协议》</text><text class="mv">条款与订单记录回看</text></view>
         <view class="mi" hover-class="tap" bindtap="onUnbind"><text>解绑与换号</text><text class="mv"></text></view>
       </view>
     </block>

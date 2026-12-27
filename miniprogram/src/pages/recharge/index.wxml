@@ -31,13 +31,41 @@
     <view wx:elif="{{state === 'confirm'}}" class="panel">
       <text class="eyebrow">Confirm</text>
       <text class="h3">{{choice.title}}</text>
-      <text class="amount num">{{choice.amountText}}</text>
+
+      <view class="confirm-summary">
+        <view class="cs-row">
+          <text class="cs-k">本次实付</text>
+          <text class="cs-v num">{{choice.amountText}}</text>
+        </view>
+        <view class="cs-row">
+          <text class="cs-k">单笔实充赠金</text>
+          <text class="cs-v wood num">+{{choice.bonusText}}</text>
+        </view>
+        <view class="cs-row cs-total">
+          <text class="cs-k">预计到账金额</text>
+          <text class="cs-v big num">{{choice.totalText}}</text>
+        </view>
+      </view>
+
       <text class="est">{{choice.estimate}}</text>
       <text wx:if="{{choice.coupons}}" class="est">{{choice.coupons}}</text>
-      <text class="sub fine">赠金、档阶按到账那一刻的规则算，以到账时为准。线上充值不能在小程序里退，有疑问请到前台。</text>
+      <text class="sub fine">{{choice.tierHint}}</text>
+
+      <!-- 付款按钮上方提供完整协议入口；勾选框默认留空，主动勾选后方可付款 -->
+      <view class="agree-row" bindtap="onToggleAgreement">
+        <view class="agree-check {{agreementChecked ? 'checked' : ''}}">
+          <text wx:if="{{agreementChecked}}">✓</text>
+        </view>
+        <view class="agree-text">
+          <text>我已阅读并同意</text>
+          <text class="agree-link" catchtap="onOpenAgreement">《会员储值服务协议》</text>
+          <text class="agree-ver">（{{agreementVersion}}）</text>
+        </view>
+      </view>
+
       <view class="pair">
         <button class="btn ghost" hover-class="btn-hover" bindtap="onBack">再想想</button>
-        <button class="btn primary" hover-class="btn-hover" bindtap="onConfirm" loading="{{busy}}" disabled="{{busy}}">去支付 {{choice.amountText}}</button>
+        <button class="btn primary" hover-class="btn-hover" bindtap="onConfirm" loading="{{busy}}" disabled="{{busy || !agreementChecked}}">去支付 {{choice.amountText}}</button>
       </view>
     </view>
 
@@ -68,6 +96,9 @@
         <text class="lede">到账通知在路上，可以先离开；入账以后在「余额与流水」里能看到。</text>
       </block>
       <text wx:if="{{order}}" class="sub fine">充值单号 {{order.orderNo}}</text>
+      <view wx:if="{{state === 'done' && order}}" class="order-ag-link" hover-class="tap" bindtap="onOpenOrderAgreement">
+        <text>回看本单当时确认的《会员储值服务协议》 →</text>
+      </view>
       <view class="pair" wx:if="{{state === 'done'}}">
         <button class="btn ghost" hover-class="btn-hover" bindtap="onLedger">看余额与流水</button>
         <button class="btn primary" hover-class="btn-hover" bindtap="onDone">好的</button>
@@ -80,6 +111,14 @@
         <text class="eyebrow">Top Up</text>
         <text class="title">会员充值</text>
         <text wx:if="{{view.rules}}" class="sub">{{view.rules}}</text>
+      </view>
+
+      <view class="compare-banner" hover-class="tap" bindtap="onCompareTiers">
+        <view>
+          <text class="cb-title">对比会员权益（L1 至 L5 一页看全）</text>
+          <text class="cb-sub">查看五档单笔实充门槛、赠金与阶位礼遇，再决定充哪一档</text>
+        </view>
+        <text class="cb-go">去看看 ›</text>
       </view>
 
       <view wx:if="{{!view.open}}" class="panel closed">
