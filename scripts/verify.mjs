@@ -24,7 +24,7 @@ import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rm
 import { createServer } from 'node:net';
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserAppMocks } from './ci/e2e-plan.mjs';
+import { attendanceFixtureEnv, browserAppMocks } from './ci/e2e-plan.mjs';
 import { run, SEEDS, stop, waitHealthy } from './ci/e2e-lanes.mjs';
 import { buildDigest, verifyCopy } from './workspace/verify-build.mjs';
 import { estimate, loadTimings } from './ci/shards.mjs';
@@ -376,7 +376,11 @@ async function main() {
       `--trace=${args.trace ? 'on' : 'off'}`,
     ];
     let timedOut = false;
-    const child = spawn(process.execPath, pwArgs, { cwd: ROOT, env: { ...process.env, E2E_BASE_URL: base, PLAYWRIGHT_JSON_OUTPUT_FILE: results }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, pwArgs, {
+      cwd: ROOT,
+      env: { ...process.env, ...attendanceFixtureEnv(files, env.DATABASE_URL), E2E_BASE_URL: base, PLAYWRIGHT_JSON_OUTPUT_FILE: results },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     for (const stream of [child.stdout, child.stderr])
       stream.on('data', (d) => {
         log.write(d);
