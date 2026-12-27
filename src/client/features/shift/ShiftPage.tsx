@@ -344,7 +344,7 @@ function TagExceptionsNotice() {
         .slice(0, 8)
         .map((t) => `${t.code}（${TAG_EXCEPTION_LABELS[t.kind]}${t.guest ? ` · ${t.guest.name}` : ''}）`)
         .join('、')}
-      {list.length > 8 ? ` 等 ${list.length} 张` : ''}。交班时请交接给下一班；找回了在前台「异常手牌」里点找回。
+      {list.length > 8 ? ` 等 ${list.length} 张` : ''}。交班时请交接给下一班；找回了在发卡台「手牌待处理」里点找回。
     </Notice>
   );
 }

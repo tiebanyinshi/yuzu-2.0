@@ -202,9 +202,11 @@ test('BW-1 超时提醒（CX37 起按浴票：满 24、48……小时）进「�
     expect(t96.overtimeHours).toBe(96);
     const assigned = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t96.id}/assign`, { assigneeId: ctx.clerkId });
     expect(assigned.status, JSON.stringify(assigned.body)).toBe(200);
-    const resolved = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t96.id}/resolve`, { note: '客人续住，已提醒结账时间' });
+    // 处理结果只归前厅部负责人及以上（店主 2026-12-27 GP4），店员不能写
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t96.id}/resolve`, { note: '店员写不了' })).status).toBe(403);
+    const resolved = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/incidents/${t96.id}/resolve`, { note: '客人续住，已提醒结账时间' });
     expect(resolved.status, JSON.stringify(resolved.body)).toBe(200);
-    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${t96.id}/resolve`, { note: '再写一次' })).status).toBe(409);
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/incidents/${t96.id}/resolve`, { note: '再写一次' })).status).toBe(409);
     expect((await todos()).some((t) => t.visitId === first.id)).toBe(false);
     // 第二位结账离店：他的超时提醒不再算待办
     expect((await todos()).some((t) => t.visitId === second.id)).toBe(true);

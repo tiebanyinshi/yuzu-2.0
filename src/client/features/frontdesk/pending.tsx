@@ -100,6 +100,8 @@ export type FrontdeskOpType =
   | 'team_preauth'
   /** 取消一张浴票的超时提醒（收银台改版 CX37，对象是那位客人的来访，在收银台；值班经理） */
   | 'overtime_dismiss'
+  /** 客人待处理点「已处理」（店主 2026-12-27，对象是那位客人的来访，在发卡台「客人待处理」；前厅部负责人及以上） */
+  | 'guest_handled'
   /** 改记在这张牌上的 1 米以下儿童人数（店主 2026-12-17，对象是那位大人的来访，在发卡台） */
   | 'visit_kids'
   /** 排队等房（1206-05，对象是那位客人的来访，在房态中心；查回、作废在 /api/room-center/wait-ops） */
@@ -233,6 +235,7 @@ export const FRONTDESK_OP_LABELS: Record<FrontdeskOpType, string> = {
   visit_pay_by_leave: '代付离场',
   team_preauth: '团队预授权',
   overtime_dismiss: '取消超时提醒',
+  guest_handled: '客人待处理',
   visit_kids: '登记儿童',
   room_wait: '排队等房',
 };

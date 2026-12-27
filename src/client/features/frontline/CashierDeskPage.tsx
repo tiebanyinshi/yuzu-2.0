@@ -17,6 +17,7 @@ import { DeskPending } from './DeskPending';
 import { useQueryClient } from '@tanstack/react-query';
 import { matchTags, normalizeTagCode, uniqueTagMatch, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { isPosRef, type CheckoutDetail } from '@shared/checkout';
+import { pendingGuests } from '@shared/guest-pending';
 import { scanPayUsable } from '@shared/integrations';
 import type { ServiceItem } from '@shared/types';
 import { discountGrantFits } from '@shared/grants';
@@ -37,7 +38,7 @@ import { openPrebill } from '../frontdesk/hotkeys';
 import { cashChange, useCashRules, usePayRows } from '../frontdesk/payments';
 import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { composing } from '../../lib/keymap';
-import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
+import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useGuestRules, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import { curLineOf, type LineOp } from './CashierLineOps';
 import { cashierDeskCommands, deskBlockOf, deskLeavePay, oneStepCheckouts, seedPreviewOf, useCashierDeskPayKeys, useCashierDeskScan } from './cashierDeskActions';
@@ -50,7 +51,7 @@ import { reviewChecksOf, useDepositAnswer } from './cashierDeskPreSettle';
 import { useCashierDeskPos } from './cashierDeskPos';
 import { stayShortCents } from './cashierDeskPosModel';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
-import { CashierDeskReceipt, CashierDeskTeam, useRiskOf } from './CashierDeskSide';
+import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { billGate, chooseAll, choiceOf, payRoute, remainingAfter, ticksOf, useAnchoredTeam, useMateChoices, useMateTicks, useNextGate, useScannedTags, type MateChoice } from './cashierDeskTeam';
 import { nowAmountOf } from './cashierDeskGoLabel';
 import { checkoutInvoice, doneSplitOf, stayQuoteKey, useStays, type DoneSplit } from './cashierDeskStay';
@@ -87,6 +88,7 @@ export function CashierDeskPage() {
   const toast = useToast();
   const board = useBoard();
   const refresh = useRefreshFrontdesk();
+  const guestRules = useGuestRules();
   const [params, setParams] = useSearchParams();
   const selectedId = Number(params.get('v')) || null;
   const visit = useVisit(selectedId, { fromBatch: true }); // 同组换焦点先用批量取回的那份顶上，不闪（queries.ts）
@@ -141,7 +143,7 @@ export function CashierDeskPage() {
   const [giftOffFor, setGiftOffFor] = useState('');
   /** 速查：敲的牌号不在店里时，看这张牌现在怎样（空着、锁着、今天结过哪几单） */
   const [lookup, setLookup] = useState<string | null>(null);
-  /** 左栏在店手牌只看有风险的（在店太久、外出中、有异常待办、挂账多） */
+  /** 左栏只看「客人待处理」的（满 24 小时、挂账多、上报、未结离店；店主 2026-12-27） */
   const [riskOnly, setRiskOnly] = useState(false);
   const moveReasons = useReasons('moveReasons');
   const ticketTypes = useTicketTypes();
@@ -1022,8 +1024,7 @@ export function CashierDeskPage() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const risksOf = useRiskOf(now);
-  const riskTags = inStore.filter((t) => risksOf(t).length > 0);
+  const pending = pendingGuests(tags, board.data?.pendingLeft ?? [], now, guestRules); // 客人待处理（店主 2026-12-27）：和发卡台同一份、同一个数
   const stats = board.data?.stats;
   const activeLines = useMemo(() => (v ? v.lines.filter((l) => l.status === 'active') : []), [v]);
   const canEdit = !!open && can('frontdesk.operate') && !paying && !v?.billLock; // 锁单（8.3.27 I04）后明细不能再选中改
@@ -1224,7 +1225,7 @@ export function CashierDeskPage() {
           open={open}
           q={q}
           riskOnly={riskOnly}
-          riskTags={riskTags}
+          pending={pending}
           away={away}
           payIds={payIds}
           stayIds={stayIds}

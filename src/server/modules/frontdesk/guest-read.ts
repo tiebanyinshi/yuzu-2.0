@@ -5,7 +5,6 @@ import { z } from 'zod';
 import {
   categoryMark,
   DEFAULT_GUEST_RULES,
-  highRiskOf,
   MAX_CATEGORY_LENGTH,
   MAX_GUEST_CATEGORIES,
   MAX_PREF_FIELDS,
@@ -16,8 +15,10 @@ import {
   type GuestProfile,
   type GuestRules,
 } from '@shared/frontdesk-v8223';
+import { pendingReasons } from '@shared/guest-pending';
 import type { Db } from '../../db';
 import { currentStoreId } from '../../lib/store-context';
+import { debtAckSql, prepaidSql } from './guest-pending-read';
 import { settingRow } from '../../lib/store-settings';
 
 export const GUEST_RULES_KEY = 'frontdesk_guest_rules';
@@ -104,15 +105,28 @@ export async function categoryChanges(db: Db, visitId: number) {
 }
 
 /**
- * 全店刷手牌的地方看的一条（点单、房态、钟房派钟）：本店在店的这几位客人的类别、填了的偏好、没撤下的备注（单人 + 所在同行组的）、高风险。
+ * 全店刷手牌的地方看的一条（点单、房态、钟房派钟）：本店在店的这几位客人的类别、填了的偏好、没撤下的备注（单人 + 所在同行组的）、挂账多要提醒的。
  * 只给在店的（离店、撤销的返回空）
  */
 export async function guestNotesOf(db: Db, visitIds: number[]): Promise<GuestNotes[]> {
   const ids = [...new Set(visitIds)];
   if (!ids.length) return [];
   const rules = await loadGuestRules(db);
-  const visits = await db<{ id: number; tagCode: string; memberId: number | null; groupId: number | null; guestCategory: string; checkedInAt: string; amountCents: number; now: string }[]>`
-    SELECT v.id, t.code AS tag_code, v.member_id, v.group_id, v.guest_category, v.checked_in_at, b.amount_cents, now() AS now
+  const visits = await db<
+    {
+      id: number;
+      tagCode: string;
+      memberId: number | null;
+      groupId: number | null;
+      guestCategory: string;
+      checkedInAt: string;
+      amountCents: number;
+      prepaidCents: number;
+      debtAckCents: number | null;
+      now: string;
+    }[]
+  >`
+    SELECT v.id, t.code AS tag_code, v.member_id, v.group_id, v.guest_category, v.checked_in_at, b.amount_cents, ${prepaidSql(db)} AS prepaid_cents, ${debtAckSql(db)} AS debt_ack_cents, now() AS now
     FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id
     WHERE v.id IN ${db(ids)} AND v.status = 'open' AND v.store_id = ${currentStoreId()} ORDER BY v.id`;
   if (!visits.length) return [];
@@ -133,7 +147,6 @@ export async function guestNotesOf(db: Db, visitIds: number[]): Promise<GuestNot
       .filter((p) => (v.memberId ? Number(p.memberId) === Number(v.memberId) : Number(p.visitId) === Number(v.id)) && p.value && labelOf.has(p.fieldKey))
       .sort((a, b) => order.get(a.fieldKey)! - order.get(b.fieldKey)!);
     const category = categoryOf(v.guestCategory, rules);
-    const stay = Math.floor((new Date(v.now).getTime() - new Date(v.checkedInAt).getTime()) / 60_000);
     return {
       visitId: Number(v.id),
       tagCode: v.tagCode,
@@ -143,7 +156,14 @@ export async function guestNotesOf(db: Db, visitIds: number[]): Promise<GuestNot
       remarks: remarks
         .filter((r) => (r.scope === 'single' ? Number(r.visitId) === Number(v.id) : v.groupId !== null && Number(r.groupId) === Number(v.groupId)))
         .map((r) => ({ tag: r.tag, note: r.note, scope: r.scope })),
-      highRisk: highRiskOf(stay, Number(v.amountCents), rules),
+      // 只提醒「挂账多」（店主 2026-12-27 GP9）：和「客人待处理」同一个算法，不带金额；处理完就没有了
+      pending: pendingReasons(
+        { checkedInAt: v.checkedInAt, amountCents: Number(v.amountCents), prepaidCents: Number(v.prepaidCents), debtAckCents: v.debtAckCents === null ? null : Number(v.debtAckCents) },
+        Date.parse(v.now),
+        rules,
+      )
+        .filter((r) => r.kind === 'amount')
+        .map((r) => r.short),
     };
   });
 }

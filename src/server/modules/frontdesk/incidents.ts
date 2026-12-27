@@ -14,6 +14,7 @@
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { MAX_SURCHARGE_CENTS, SURCHARGE_LINE_NAME, type IncidentTodoList, type VisitIncident } from '@shared/frontdesk-risk';
+import { HANDLE_PERMISSION } from '@shared/guest-pending';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import { consumeSurchargeGrant } from '../../auth/grants';
@@ -21,13 +22,15 @@ import { guard } from '../../auth/guard';
 import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
-import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { idParam, parse, positiveCents } from '../../lib/validate';
 import { releaseAwayLockOnReturn } from './away-lock';
 import { postChargesTx, type PostInputParsed } from './bills';
 import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { ASSIGNEE_ROLES, listTodos } from './incident-read';
+import { notify } from '../oa/index';
+import { reportRecipients } from './guest-pending';
 import { getVisit } from './visits';
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
@@ -97,7 +100,7 @@ export async function createIncident(deps: Deps, visitId: number, raw: IncidentI
         const [open] = await tx<{ id: number }[]>`
           SELECT i.id FROM visit_incidents i WHERE i.visit_id = ${visit.id} AND i.kind = 'unsettled'
             AND NOT EXISTS (SELECT 1 FROM visit_incident_events e WHERE e.incident_id = i.id AND e.action = 'resolve') LIMIT 1`;
-        if (open) throw conflict('ALREADY_UNSETTLED', `手牌 ${state!.tagCode} 已经记过未结离店，还没处理完；请在「异常待办」里跟进`);
+        if (open) throw conflict('ALREADY_UNSETTLED', `手牌 ${state!.tagCode} 已经记过未结离店，还没处理完；请在「客人待处理」里跟进`);
         amount = input.amount;
       }
     } else if (input.kind === 'surcharge') {
@@ -147,6 +150,17 @@ export async function createIncident(deps: Deps, visitId: number, raw: IncidentI
       ip: ctx.ip,
       businessDate: date,
     });
+    // 上报马上通知前厅部负责人（店主 2026-12-27 GP6）；自己上报的不通知自己
+    if (input.kind === 'report') {
+      const who = (await reportRecipients(tx)).filter((id) => id !== ctx.actor.id);
+      await notify(tx, who, {
+        kind: 'system',
+        title: `上报：手牌 ${state!.tagCode}`,
+        body: `${ctx.actor.displayName} 上报：${input.note}。请去看看，处理完在发卡台「客人待处理」点「已处理」`,
+        link: `/crm/frontdesk?v=${visit.id}&resume=guest_handled`,
+        ref: { type: 'visit_incident', id: Number(row!.id) },
+      });
+    }
     return visit.id;
   });
   return getVisit(deps.sql, visitId, deps.config.timezone);
@@ -214,8 +228,8 @@ export async function assignIncident(deps: Deps, id: number, raw: unknown, ctx: 
 const ResolveInput = z.object({ note: z.string('请填写处理结果').trim().min(2, '请填写处理结果（至少 2 个字）').max(200, '处理结果最多 200 字') });
 
 /**
- * 写处理结果（一条待办只能写一次）。未结离店处理完，这位会员下次发牌就不再拦——所以要值班经理及以上（前台风控的当场授权那一项权限）；
- * 上报的待办有发牌、挂账权限的人都能写
+ * 写处理结果（一条待办只能写一次）。发卡台 2026-12-27 起按人处理（guest-pending.ts 的「已处理」），这里留给还没刷新的旧页面；
+ * 谁能写和「已处理」一样：前厅部负责人及以上（店主 2026-12-27 GP4，在路由上拦）
  */
 export async function resolveIncident(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<IncidentTodoList> {
   const input = parse(ResolveInput, raw);
@@ -224,7 +238,6 @@ export async function resolveIncident(deps: Deps, id: number, raw: unknown, ctx:
       await setTxTimeouts(tx);
       const todo = await lockTodo(tx, id);
       if (todo.resolved) throw resolvedError();
-      if (todo.kind === 'unsettled' && !can(ctx.actor, 'auth.checkinRisk')) throw forbidden('未结离店的待办要值班经理、店总或店主写处理结果');
       await tx`INSERT INTO visit_incident_events (incident_id, action, note, operator_id) VALUES (${id}, 'resolve', ${input.note}, ${ctx.actor.id})`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
@@ -261,7 +274,7 @@ export function registerIncidentRoutes(app: FastifyInstance, deps: Deps) {
     return assignIncident(deps, id, req.body, ctxOf(req));
   });
 
-  app.post('/api/frontdesk/incidents/:id/resolve', { preHandler: guard('frontdesk.operate') }, async (req) => {
+  app.post('/api/frontdesk/incidents/:id/resolve', { preHandler: guard(HANDLE_PERMISSION) }, async (req) => {
     const { id } = parse(idParam, req.params);
     return resolveIncident(deps, id, req.body, ctxOf(req));
   });

@@ -44,6 +44,8 @@ export const formatTime = (at: At) => timeFmt.format(new Date(at));
 export const formatDateTime = (at: At) => dateTimeFmt.format(new Date(at));
 /** 带年份的日期，例如 2026/10/30（门店时区） */
 export const formatDate = (at: At) => dateFmt.format(new Date(at));
+/** 今天的只写几点，隔天的带上日期（门店时区） */
+export const formatRecent = (at: At, now: At) => (formatDate(at) === formatDate(now) ? formatTime(at) : formatDateTime(at));
 /** 带秒的钟点，例如 14:05:33（门店时区；看日志、同步记录用） */
 export const formatClock = (at: At) => clockFmt.format(new Date(at));
 /** 年月日和带秒的钟点，例如 2026/12/17 14:05:33（门店时区；替原来不写 timeZone 的 toLocaleString） */

@@ -1,4 +1,4 @@
-// 重点观察：同行与风险标记不能遮住收银金额或在发卡台手牌卡内被裁掉；到期 2027-01-19；来源 PR #237
+// 重点观察：同行与待处理标记不能遮住收银金额或在发卡台手牌卡内被裁掉；到期 2027-01-19；来源 PR #237
 import { test, expect, type Page } from '@playwright/test';
 import { settleAnimations } from './fits';
 import { passPortal } from './portal';
@@ -22,6 +22,8 @@ async function prepare(page: Page) {
     amountCents,
     groupNo,
     groupOpenCount: 2,
+    prepaidCents: 0,
+    debtAckCents: null,
     memberName,
     memberGradeLabel: '黄金会员',
     awaySince: new Date(Date.now() - 120_000).toISOString(),
@@ -33,13 +35,14 @@ async function prepare(page: Page) {
 }
 
 for (const width of [1280, 1920]) {
-  test(`收银台 ${width}：同行、风险、金额三个区域可见且不重叠`, async ({ page }) => {
+  test(`收银台 ${width}：同行、待处理、金额三个区域可见且不重叠`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 1280 ? 720 : 1080 });
     const code = await prepare(page);
     await page.goto('/crm/cashier');
     const row = page.getByTestId(`queue-${code}`);
     const mark = row.getByTitle(`同行组 ${groupNo}，2 人在店`);
-    const risk = row.getByText('外出中', { exact: true });
+    // 待处理的红标（店主 2026-12-27 起外出只在「外出」里看，这一行标第几张浴票、挂账多、上报、未结离店）
+    const risk = row.getByText('挂账多', { exact: true });
     const money = row.getByText(formatYuan(amountCents), { exact: false });
     await expect(mark).toHaveText(/同行17·2人/);
     await expect(risk).toBeVisible();

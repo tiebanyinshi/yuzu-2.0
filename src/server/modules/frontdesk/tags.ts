@@ -172,12 +172,18 @@ export async function lockHandTag(deps: Deps, id: number, raw: unknown, ctx: OpC
   });
 }
 
-export async function unlockHandTag(deps: Deps, id: number, ctx: OpContext) {
+export const UnlockInput = z.object({
+  reason: z.string('请写怎么找回的、为什么解锁').trim().min(2, '请写怎么找回的、为什么解锁（至少 2 个字）').max(200, '最多写 200 字'),
+});
+
+/** 找回、解锁（店主 2026-12-27 GP4、GP10）：要写原因，和当时为什么锁着、什么时候锁的一起记进审计，「手牌待处理」的「已处理」读它 */
+export async function unlockHandTag(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
+  const input = parse(UnlockInput, raw ?? {});
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const tag = await lockTag(tx, id);
     if (!tag.locked) return;
-    const [prev] = await tx<{ lockKind: string | null }[]>`SELECT lock_kind FROM hand_tags WHERE id = ${id}`;
+    const [prev] = await tx<{ lockKind: string | null; lockReason: string | null; lockedAt: string | null }[]>`SELECT lock_kind, lock_reason, locked_at FROM hand_tags WHERE id = ${id}`;
     await tx`
       UPDATE hand_tags SET locked = false, lock_reason = NULL, locked_by = NULL, locked_at = NULL, lock_kind = NULL, lock_visit_id = NULL, updated_at = now()
       WHERE id = ${id}`;
@@ -187,7 +193,7 @@ export async function unlockHandTag(deps: Deps, id: number, ctx: OpContext) {
       action: 'hand_tag_unlocked',
       targetType: 'hand_tag',
       targetId: id,
-      detail: { code: tag.code, ...(prev?.lockKind ? { recovered: prev.lockKind } : {}) },
+      detail: { code: tag.code, reason: input.reason, lockReason: prev?.lockReason ?? null, lockedAt: prev?.lockedAt ?? null, ...(prev?.lockKind ? { recovered: prev.lockKind } : {}) },
       ip: ctx.ip,
     });
   });

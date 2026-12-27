@@ -449,6 +449,10 @@ export interface BoardVisit {
   guestCategory: string;
   /** 记在这张牌上的 1 米以下儿童（店主 2026-12-17）；升级前的服务端没有这一项 */
   kids?: VisitKids;
+  /** 客人待处理（店主 2026-12-27，@shared/guest-pending）要用的三项：押着的押金与预付合计、最近一次处理「挂账多」时的挂账、没处理完的上报与未结离店 */
+  prepaidCents?: number;
+  debtAckCents?: number | null;
+  pendingIncidents?: import('./guest-pending').PendingIncident[];
 }
 
 export interface FrontdeskBoard {
@@ -458,6 +462,8 @@ export interface FrontdeskBoard {
     inStoreByZone: Record<TagZone, number>;
     free: number;
     locked: number;
+    /** 挂失、未交回还没找回的（「手牌待处理」上的数字，店主 2026-12-27）；升级前的服务端没有这一项 */
+    toRecover?: number;
     /** 标了「暂停使用 / 维修中」的（不含锁定、在店） */
     outOfService: number;
     unsettledCents: number;
@@ -468,6 +474,8 @@ export interface FrontdeskBoard {
   rules: FrontdeskBoardRules;
   /** 发牌前风控开没开（8.1.15；关着时发牌与以前一样）、全店没处理完的异常待办几条（发卡台顶上的「异常待办」） */
   risk: { enabled: boolean; openTodos: number };
+  /** 已经离店、上报或未结离店还没人处理的（「客人待处理」里接着列，店主 2026-12-27）；升级前的服务端没有这一项 */
+  pendingLeft?: import('./guest-pending').PendingLeft[];
   /** 服务器当前时间，页面据此计算在店时长，避免终端时钟不准 */
   serverTime: string;
 }
@@ -676,6 +684,8 @@ export interface VisitDetail {
   awayLock?: import('./away-lock').AwayLock | null;
   /** 值班经理取消过的超时提醒到第几小时（收银台改版 CX37：取消的是这一张浴票的提醒，下一张照旧标红）；没有为 0，升级前的服务端没有这一项 */
   overtimeDismissedHours?: number;
+  /** 最近一次处理「挂账多」时的挂账（已减预付，店主 2026-12-27 客人待处理）；没处理过为 null，升级前的服务端没有这一项 */
+  debtAckCents?: number | null;
   /** 结账锁单（8.3.27 I04）：锁着的时间、谁锁的、原因；没锁为 null。锁着不能挂账、转单、作废、打折、改票种 */
   billLock?: BillLock | null;
   lines: BillLine[];
@@ -750,6 +760,7 @@ export type FrontdeskOpLookup =
         | 'visit_pay_by_leave'
         | 'team_preauth'
         | 'overtime_dismiss'
+        | 'guest_handled'
         | 'visit_kids';
       visit: VisitDetail;
     }

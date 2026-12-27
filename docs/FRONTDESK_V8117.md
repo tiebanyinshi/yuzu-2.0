@@ -46,6 +46,8 @@
 
 ### 4.2 超时提醒
 
+> 店主 2026-12-27 起并进「客人待处理」：照旧每分钟记，但不再单独进「异常待办」，点一次「已处理」一起消，见[客人待处理](GUEST_PENDING.md)。
+
 - 每分钟的任务（`src/server/jobs.ts` → `sweepOvertimeReminders`，`src/server/modules/frontdesk/overtime.ts`）：各家店在店的客人到了 12 / 24 / 72 小时（就是手牌板上超时在店的三级 `OVERSTAY_TIERS`），在「异常待办」里记一条「超时提醒」（`visit_incidents.kind = 'overtime'`，`overtime_hours` 记是哪一级），经办人是系统账号「系统」（`system.auto`，第一次用到时建，不能登录、员工名单里不显示）。
   - **每一级只记一次**：部分唯一索引 `visit_incidents_overtime_uq`（来访 + 级别）兜底，插入 `ON CONFLICT DO NOTHING`；几个进程同时跑、同一分钟跑两次都只记一次。
   - 停机后才跑到、一下子跨了几级的，只记到了的最高一级（低的算被它盖过，不补记）。

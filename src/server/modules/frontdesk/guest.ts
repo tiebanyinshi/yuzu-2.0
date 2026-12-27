@@ -1,10 +1,10 @@
-// 8.2.3 前台（发卡台与全店，docs/V8223_FRONTDESK.md）：客人类别、客人偏好、全店刷手牌看的那一条、客诉台账、高风险提示、补单的出单员。
+// 8.2.3 前台（发卡台与全店，docs/V8223_FRONTDESK.md）：客人类别、客人偏好、全店刷手牌看的那一条、客诉台账、站内提醒、补单的出单员。
 //
 // 锁（docs/LOCKING.md 第 1 节「前台」）：
 //   · 改类别：来访（FOR UPDATE，与换牌、结账对来访的锁串行；结了账的不能改）→ 改 visits.guest_category → 插入改类别记录；
 //   · 改偏好：来访（FOR SHARE）→ 按格 upsert / 删除 guest_preferences（会员的记在会员上，一位会员同时只有一次在店来访，所以不另锁会员）；
 //   · 客诉标已处理：备注一行（FOR NO KEY UPDATE，8.3.47 起：与撤下的共享锁互斥，锁住以后再查有没有撤下）→ 插入处理记录，一条只能标一次靠 remark_id 唯一兜底；
-//   · 高风险推送（每分钟的任务）：不锁业务行，只插入推送记录（visit_id + reason 唯一），插进去了才在同一个事务里写站内通知。
+//   · 站内提醒（每分钟的任务）：不锁业务行，只插入推送记录（visit_id + reason 唯一），插进去了才在同一个事务里写站内通知。
 // 这几样都不动钱、不动账单，不带操作编号：改类别、改偏好是「改成这个值」，重提结果一样；标已处理重提被唯一约束挡下、返回「已经标过」。
 
 import { z } from 'zod';
@@ -34,6 +34,7 @@ import { dateSchema, idParam, parse } from '../../lib/validate';
 import { notify } from '../oa/index';
 import { assertOpen, businessDate, lockVisits, setTxTimeouts } from './common';
 import { categoryOf, GUEST_RULES_KEY, GuestRulesInput, guestNotesOf, loadGuestRules } from './guest-read';
+import { debtAckSql, prepaidSql } from './guest-pending-read';
 import { checkinCategory } from './guest-tx';
 import { getVisit } from './visits';
 
@@ -197,22 +198,25 @@ export async function resolveComplaint(deps: Deps, remarkId: number, raw: unknow
   return { ok: true };
 }
 
-// ───────────────────────── 高风险提示 ─────────────────────────
+// ───────────────────────── 站内提醒（QT8、QT9） ─────────────────────────
+// 页面上的提醒 2026-12-27 起都在「客人待处理」（guest-pending.ts），这里只管推送：在店时长按后台的小时数，挂账和「客人待处理」同一个口径。
 
-/** 本店在店、现在超了阈值的客人（提醒列表），与推送过的 */
+/** 本店在店、现在超了门槛的客人，与推送过的 */
 export async function listRiskAlerts(db: Db): Promise<RiskAlertRow[]> {
   const rules = await loadGuestRules(db);
   if (rules.risk.stayHours <= 0 && rules.risk.amountCents <= 0) return [];
-  const rows = await db<{ visitId: number; tagCode: string; zone: TagZone; guest: string; checkedInAt: string; amountCents: number; now: string; notified: RiskReason[] }[]>`
-    SELECT v.id AS visit_id, t.code AS tag_code, v.zone, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, v.checked_in_at, b.amount_cents, now() AS now,
+  const rows = await db<{ visitId: number; tagCode: string; zone: TagZone; guest: string; checkedInAt: string; amountCents: number; ackCents: number; now: string; notified: RiskReason[] }[]>`
+    SELECT v.id AS visit_id, t.code AS tag_code, v.zone, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, v.checked_in_at,
+           -- 挂账先减押着的押金、预付；处理过的要比那时再多出一个门槛才算（店主 2026-12-27 GP3）
+           b.amount_cents - ${prepaidSql(db)} AS amount_cents, coalesce(${debtAckSql(db)}, 0) AS ack_cents, now() AS now,
            coalesce((SELECT array_agg(a.reason ORDER BY a.reason) FROM visit_risk_alerts a WHERE a.visit_id = v.id), '{}') AS notified
     FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
     WHERE v.status = 'open' AND v.store_id = ${currentStoreId()}
       AND ((${rules.risk.stayHours} > 0 AND v.checked_in_at <= now() - make_interval(hours => ${rules.risk.stayHours}))
-        OR (${rules.risk.amountCents} > 0 AND b.amount_cents >= ${rules.risk.amountCents}))
+        OR (${rules.risk.amountCents} > 0 AND b.amount_cents - ${prepaidSql(db)} - coalesce(${debtAckSql(db)}, 0) >= ${rules.risk.amountCents}))
     ORDER BY v.checked_in_at LIMIT 200`;
   return rows.flatMap((r) => {
-    const risk = highRiskOf(Math.floor((new Date(r.now).getTime() - new Date(r.checkedInAt).getTime()) / 60_000), Number(r.amountCents), rules);
+    const risk = highRiskOf(Math.floor((new Date(r.now).getTime() - new Date(r.checkedInAt).getTime()) / 60_000), Number(r.amountCents) - Number(r.ackCents), rules);
     return risk ? [{ visitId: Number(r.visitId), tagCode: r.tagCode, zone: r.zone, guest: r.guest, checkedInAt: r.checkedInAt, amountCents: Number(r.amountCents), risk, notified: r.notified }] : [];
   });
 }
@@ -252,7 +256,7 @@ export async function sweepRiskAlerts(deps: Deps, now = new Date()): Promise<num
             staff.map((s) => Number(s.id)),
             {
               kind: 'system',
-              title: `高风险提示：手牌 ${row.tagCode}`,
+              title: `客人提醒：手牌 ${row.tagCode}`,
               body: riskAlertText(row.tagCode, reason, rules),
               link: `/crm/frontdesk?v=${row.visitId}`,
               ref: { type: 'visit_risk_alert', id: Number(made.id) },
@@ -308,6 +312,5 @@ export function registerGuestRoutes(app: FastifyInstance, deps: Deps) {
   });
   app.get('/api/frontdesk/complaints', { preHandler: guard('frontdesk.complaints') }, async (req) => listComplaints(sql, req.query ?? {}));
   app.post('/api/frontdesk/complaints/:id/resolve', { preHandler: guard('frontdesk.complaints') }, async (req) => resolveComplaint(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
-  app.get('/api/frontdesk/risk-alerts', { preHandler: guardAny('frontdesk.read') }, async () => listRiskAlerts(sql));
   app.get('/api/frontdesk/supplement/issuers', { preHandler: guard('frontdesk.supplement') }, async () => supplementIssuers(sql));
 }

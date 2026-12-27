@@ -4,7 +4,7 @@
 //   · 同一次来访每一张浴票只记一次（部分唯一索引 visit_incidents_overtime_uq 兜底，几个进程同时跑也只记一次）；
 //   · 停机后才跑到、一下子跨了几张的只记此刻这一张（低的几张算被它盖过，不补记）；
 //   · 记的就是一条异常（只追加），进这次来访的经办记录；客人离店、有了更高一级的提醒以后不再算待办（incident-read.ts 的 openTodoWhere）；
-//   · 值班经理（frontdesk.correct）能「取消本次提醒」（写原因，visit_overtime_dismissals 只追加）：这一张不再标红、待办记上处理结果，
+//   · 前厅部负责人及以上（auth.checkinRisk，店主 2026-12-27 GP4）能「取消本次提醒」（写原因，visit_overtime_dismissals 只追加）：这一张不再标红、待办记上处理结果，
 //     下一张浴票开始时照旧提醒；取消在先、任务还没记到的，这一张不再记。
 //   · 外出改版 AW12（店主 2026-12-13）：锁着牌外出的客人满一张浴票还没回来，记提醒的同一个事务里站内通知值班经理（每张浴票一次）；
 //     收银员锁单（结账锁单）也算处理了这一张（handleAwayOvertimeOnBillLock，原因「锁单：外出满 N 小时未归」，进日报），下一张浴票开始时照旧提醒。
@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BATH_TICKET_HOURS } from '@shared/frontdesk-risk';
+import { HANDLE_PERMISSION } from '@shared/guest-pending';
 import { overtimeReminderLevel, overtimeReminderNote } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { guard } from '../../auth/guard';
@@ -128,14 +129,18 @@ async function remindOne(sql: Sql, deps: Deps, visitId: number, now: Date): Prom
  * 记「这一张浴票的超时提醒处理过了」：写一行取消记录（visit_overtime_dismissals，只追加），这一张已经记下的超时提醒（锁住）
  * 没写处理结果的一并写上（不再算待办）。调用方已经锁住来访，并核对过这一张还没处理。返回那条超时提醒的编号（任务还没记到为 null）
  */
-async function markOvertimeHandled(tx: Tx, o: { visitId: number; hours: number; reason: string; note: string; clientKey: string; date: string; actorId: number; at: Date }): Promise<number | null> {
-  const [inc] = await tx<{ id: number; resolved: boolean }[]>`
-    SELECT i.id, EXISTS (SELECT 1 FROM visit_incident_events e WHERE e.incident_id = i.id AND e.action = 'resolve') AS resolved
-    FROM visit_incidents i WHERE i.visit_id = ${o.visitId} AND i.kind = 'overtime' AND i.overtime_hours = ${o.hours} FOR UPDATE OF i`;
+export async function markOvertimeHandled(
+  tx: Tx,
+  o: { visitId: number; hours: number; reason: string; note: string; clientKey: string; date: string; actorId: number; at: Date },
+): Promise<number | null> {
+  const [inc] = await tx<{ id: number }[]>`
+    SELECT id FROM visit_incidents WHERE visit_id = ${o.visitId} AND kind = 'overtime' AND overtime_hours = ${o.hours} FOR UPDATE`;
+  // 有没有处理结果锁住以后另查：和锁合在一句里，等锁期间别人写上的看不到
+  const [resolved] = inc ? await tx`SELECT 1 FROM visit_incident_events WHERE incident_id = ${inc.id} AND action = 'resolve'` : [];
   await tx`
     INSERT INTO visit_overtime_dismissals (visit_id, hours, reason, incident_id, client_key, business_date, created_by, created_at)
     VALUES (${o.visitId}, ${o.hours}, ${o.reason}, ${inc ? Number(inc.id) : null}, ${o.clientKey}, ${o.date}, ${o.actorId}, ${o.at})`;
-  if (inc && !inc.resolved) {
+  if (inc && !resolved) {
     await tx`INSERT INTO visit_incident_events (incident_id, action, note, operator_id) VALUES (${inc.id}, 'resolve', ${o.note.slice(0, 200)}, ${o.actorId})`;
   }
   return inc ? Number(inc.id) : null;
@@ -173,7 +178,7 @@ const DismissInput = z.object({
 });
 
 /**
- * 值班经理「取消本次提醒」（CX37，权限 frontdesk.correct，在路由上拦）：这一张浴票不再标红，那一条超时提醒（已经记了的）写上处理结果；
+ * 「取消本次提醒」（CX37，权限和客人待处理的「已处理」同一项，在路由上拦）：这一张浴票不再标红，那一条超时提醒（已经记了的）写上处理结果；
  * 下一张浴票开始时照旧提醒。返回来访编号
  */
 export async function dismissOvertime(deps: Deps, visitId: number, raw: unknown, ctx: OpContext): Promise<number> {
@@ -218,8 +223,8 @@ export async function dismissOvertime(deps: Deps, visitId: number, raw: unknown,
 }
 
 export function registerOvertimeRoutes(app: FastifyInstance, deps: Deps) {
-  // 取消本次超时提醒（CX37）：值班经理（前台更正）才能取消，要写原因
-  app.post('/api/frontdesk/visits/:id/overtime-dismiss', { preHandler: guard('frontdesk.correct') }, async (req) => {
+  // 取消本次超时提醒（CX37）：和客人待处理的「已处理」同一项权限（店主 2026-12-27 GP4，前厅部负责人及以上），要写原因
+  app.post('/api/frontdesk/visits/:id/overtime-dismiss', { preHandler: guard(HANDLE_PERMISSION) }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getVisit(deps.sql, await dismissOvertime(deps, id, req.body, ctxOf(req)), deps.config.timezone);
   });

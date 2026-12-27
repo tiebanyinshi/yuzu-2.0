@@ -63,7 +63,7 @@ export const CMD_HINTS: Readonly<Record<string, string>> = {
   records: '结过的单：查、退款',
   undo: '这张牌谁做了什么',
   find: '按名字、手机号找在店客人',
-  risk: '在店太久、外出、挂账多的牌',
+  risk: '满 24 小时、挂账多、上报、未结离店的客人',
   trial: '先算一算多少钱（只看不改）',
   checks: '核对前台的账（只看不改）',
   handover: '收工交班',
