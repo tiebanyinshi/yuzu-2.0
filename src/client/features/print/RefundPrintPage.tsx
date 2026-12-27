@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
+import { stampTextOf } from '@shared/business-date';
 import type { RefundDetail } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
+import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 // 80mm 退款凭条（汤崎极简高定风）：同厨房退菜单的全宽圆角黑顶横幅 + 醒目退款总额 + 紧凑双签。
@@ -36,7 +37,7 @@ function RefundSlip({ d }: { d: RefundDetail }) {
         <div className="mb-2 border-2 border-black px-2 py-1.5 text-center" data-testid="print-refund-voided">
           <p className="text-[14px] font-extrabold">已作废（本单不算）</p>
           <p className="text-[11px]">
-            {d.voidedByName} {d.voidedAt ? stamp(d.voidedAt, tz) : ''}
+            {d.voidedByName} {d.voidedAt ? stampTextOf(d.voidedAt, tz) : ''}
           </p>
           <p className="text-[11px] break-all">原因：{d.voidReason}</p>
         </div>
@@ -59,7 +60,7 @@ function RefundSlip({ d }: { d: RefundDetail }) {
             right: pair('营业日', d.businessDate, 'num'),
           },
           {
-            left: pair('退款时间', stamp(d.createdAt, tz), 'num'),
+            left: pair('退款时间', stampTextOf(d.createdAt, tz), 'num'),
             right: pair('经办', d.operatorName),
           },
           ...(d.tagCodes.length > 0 || d.tableNames.length > 0

@@ -4,7 +4,7 @@
 //     用餐中按两样认：平板开的自助桌（table_sessions，kind = buffet）、手牌在这张桌下过单且客人还在店（emenu_orders + visits）。
 //     收银开的收费台（kind = regular 的开台）平板上不能点（MU24）；手牌开台记到桌上在下一步（第 E3 批后半，要迁移）。
 
-import { minuteOfDay } from '@shared/emenu';
+import { minuteOfDay } from '@shared/business-date';
 import { MEAL_PERIOD_LABELS } from '@shared/dining-meals';
 import { maskTag, tableGroupOf, tabletMealAt, tabletMenusFor, type TabletMenus, type TabletResume, type TabletTable, type TabletTables } from '@shared/emenu-menus';
 import type { Db } from '../../db';

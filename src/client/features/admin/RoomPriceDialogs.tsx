@@ -27,6 +27,7 @@ import {
 } from '@shared/room-groups';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
+import { storeWallValue } from '../../lib/storeTime';
 import { useCan, useSession } from '../../lib/session';
 import { displayTimeZone, formatDateTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
@@ -838,11 +839,6 @@ export function ChangesDialog({ row, onClose, onSaved }: { row: RoomPriceRowView
 
 // ───────────────────────── 试算 ─────────────────────────
 
-const localText = (ms: number, timeZone: string) => {
-  const parts = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
-  return parts.replace(' ', 'T');
-};
-
 export function TryDialog({ rows, newRoomFeeEnabled = false, onClose }: { rows: RoomPriceRowView[]; newRoomFeeEnabled?: boolean; onClose: () => void }) {
   const session = useSession();
   const timeZone = displayTimeZone();
@@ -850,8 +846,8 @@ export function TryDialog({ rows, newRoomFeeEnabled = false, onClose }: { rows: 
   const [id, setId] = useState<number | null>(rows[0]?.categoryId ?? null);
   const now = serverNowMs();
   const [scene, setScene] = useState<TryScene>(() => ({
-    start: localText(now - 3 * 3_600_000, timeZone),
-    end: localText(now, timeZone),
+    start: storeWallValue(now - 3 * 3_600_000),
+    end: storeWallValue(now),
     tierHours: 0,
     stay: 'clock',
     people: 2,

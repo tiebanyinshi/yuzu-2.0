@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams, useSearchParams } from 'react-router';
+import { stampTextOf } from '@shared/business-date';
 import type { CheckoutPreview } from '@shared/checkout';
 import { previewPayable } from '@shared/checkout-payable';
 import { prebillLineView, prebillTicketView } from '@shared/print';
@@ -7,7 +8,7 @@ import { serviceFeeText } from '@shared/table-charges';
 import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
-import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
+import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillChip, TouchillHero, TouchillMetaList, TouchillStripeBanner } from './TouchillSlip';
 
 // 收银台「打单」（8.1.44《前台系统开发》第 9 条）：80mm 预结单（汤崎极简高定风）——
@@ -60,7 +61,7 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
       <TouchillMetaList
         rows={[
           {
-            left: pair('计价时刻', stamp(d.pricedAt, tz), 'num'),
+            left: pair('计价时刻', stampTextOf(d.pricedAt, tz), 'num'),
             right: (
               <>
                 共 <b>{d.visits.length}</b> 张手牌
@@ -76,7 +77,7 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
             <span className="text-[13px] font-extrabold">手牌 {v.tagCode}</span>
             <span className="truncate text-[11px] font-semibold">{v.memberName ? `会员 ${v.memberName}` : v.guestLabel || '散客'}</span>
           </div>
-          <p className="mt-0.5 text-[10.5px]">入场 {stamp(v.checkedInAt, tz)}</p>
+          <p className="mt-0.5 text-[10.5px]">入场 {stampTextOf(v.checkedInAt, tz)}</p>
 
           <div className="mt-1.5 divide-y divide-dotted divide-black border-t border-black">
             {v.lines.map((l) => {

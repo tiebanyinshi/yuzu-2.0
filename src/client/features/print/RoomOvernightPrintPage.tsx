@@ -3,11 +3,12 @@
 
 import { useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import type { RoomOvernightPrintData } from '@shared/room-print';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintFrame, stamp } from './PrintFrame';
-import { pair, slipTimeOnly, TouchillBrandHead, TouchillCallout, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
+import { PrintFrame } from './PrintFrame';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 export function RoomOvernightPrintPage() {
   const { spaceId: rawSpace, visitId: rawVisit } = useParams();
@@ -41,7 +42,7 @@ export function RoomOvernightPrintPage() {
             rows={[
               {
                 left: pair('登记日期：', d.businessDate, 'num'),
-                right: pair('开房：', slipTimeOnly(d.openedAt, session.timezone), 'num'),
+                right: pair('开房：', clockTextOf(d.openedAt, session.timezone), 'num'),
               },
               {
                 left: pair('已开项目：', d.itemSummary),
@@ -59,7 +60,7 @@ export function RoomOvernightPrintPage() {
           <TouchillSignRow label="客人本人签字" />
           <TouchillSignRow label="联系手机" />
 
-          <TouchillFoot left={d.docNo} right={stamp(d.openedAt, session.timezone)} />
+          <TouchillFoot left={d.docNo} right={stampTextOf(d.openedAt, session.timezone)} />
         </article>
       )}
     </PrintFrame>

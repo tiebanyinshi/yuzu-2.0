@@ -6,6 +6,7 @@
 
 import { renderKitchenSlipV2 } from './kitchen-slip-raster';
 import { renderReceipt } from './print-raster';
+import { clockTextOf } from '@shared/business-date';
 import { pickupLabel } from '@shared/dining-meals';
 import { KITCHEN_CHANGE_LABELS, KITCHEN_REPRINT_TITLES, type KitchenChangeKind, type KitchenPrintReason } from '@shared/kitchen-print';
 
@@ -19,7 +20,7 @@ const CHANGE_LEADS: Record<KitchenChangeKind, string> = {
 import { copyLineName, copyLineNote } from '@shared/dish-print-stations';
 import { formatYuan } from '@shared/money';
 import { columnsOf, EscPos, textWidth } from './escpos';
-import { slipStamp, wrapByWidth } from './slips';
+import { wrapByWidth } from './slips';
 
 export interface KitchenTicketLine {
   name: string;
@@ -87,8 +88,6 @@ export function kitchenWhere(x: { tableName: string | null; tagCode: string | nu
   return '散客';
 }
 
-const time = (at: Date, timeZone: string) => slipStamp(at, timeZone).slice(11);
-
 export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): Buffer {
   const branded = meta.touchill && meta.paperWidth !== 58 && !d.change && ['厨房单', '总单', '分单'].includes(d.title) && /水吧|果吧/.test(d.stationName);
   // 汤崎 80mm 高定版 V2：覆盖全部 5 类厨房与水吧/果吧单据；门店在「标签与票据」发布了水吧/果吧自定义版面时优先走自定义版面。
@@ -113,15 +112,15 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
       text(station);
     }
     if (d.reason !== 'first') text('【' + KITCHEN_REPRINT_TITLES[d.reason] + '】');
-    if (d.offlineAt) text('【断网补单 · 平板 ' + time(d.offlineAt, meta.timeZone) + ' 下的】');
+    if (d.offlineAt) text('【断网补单 · 平板 ' + clockTextOf(d.offlineAt, meta.timeZone) + ' 下的】');
     if (!meta.production) text('【' + meta.instanceLabel + ' · 不是正式服】');
-    const clock = time(d.orderedAt, meta.timeZone).slice(0, 5);
+    const clock = clockTextOf(d.orderedAt, meta.timeZone);
     const half = Math.floor(cols / 2);
     const destination = d.pickupNo != null && /水吧/.test(d.stationName) && !/^(桌 |房 |客房)/.test(d.where) ? '取餐 ' + pickupLabel(d.pickupNo) : d.where;
     fields.meta = [
       station,
       d.reason !== 'first' ? '【' + KITCHEN_REPRINT_TITLES[d.reason] + '】' : '',
-      d.offlineAt ? '【断网补单 · 平板 ' + time(d.offlineAt, meta.timeZone) + ' 下的】' : '',
+      d.offlineAt ? '【断网补单 · 平板 ' + clockTextOf(d.offlineAt, meta.timeZone) + ' 下的】' : '',
       meta.production ? '' : '【' + meta.instanceLabel + ' · 不是正式服】',
       destination + '\t' + clock,
       destination !== d.where ? d.where : '',
@@ -148,7 +147,7 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
     else if (d.reason === 'first' || d.title !== '厨房单') p.bold(false).line(spaced).bold(true);
     if (d.reason !== 'first') p.line(`【${KITCHEN_REPRINT_TITLES[d.reason]}】`);
     // 断网补单：客人早就点了，厨房先看到这一句（断网期间可能已经按手写单做了，对一下）
-    if (d.offlineAt) p.line(`【断网补单 · 平板 ${time(d.offlineAt, meta.timeZone)} 下的】`);
+    if (d.offlineAt) p.line(`【断网补单 · 平板 ${clockTextOf(d.offlineAt, meta.timeZone)} 下的】`);
     p.bold(false);
     if (!meta.production) p.bold(true).line(`【${meta.instanceLabel} · 不是正式服】`).bold(false);
     p.align(0);
@@ -158,7 +157,7 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
     p.size(1, 1).bold(false);
     if (d.guest) text(d.guest);
     text(`单号 ${d.orderNo}`);
-    text(`下单 ${time(d.orderedAt, meta.timeZone)} · ${d.postedBy}`);
+    text(`下单 ${clockTextOf(d.orderedAt, meta.timeZone)} · ${d.postedBy}`);
     p.rule(cols, '-');
   }
   if (d.change) {
@@ -204,7 +203,7 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
   if (branded) {
     const total = '共 ' + portions + (/果吧/.test(d.stationName) ? ' 份' : ' 杯');
     if (meta.layout) {
-      fields.summary = [d.orderNote ? '整单备注：' + d.orderNote : '', d.orderNo + '\t' + total, '下单 ' + time(d.orderedAt, meta.timeZone) + ' · ' + d.postedBy].filter(Boolean);
+      fields.summary = [d.orderNote ? '整单备注：' + d.orderNote : '', d.orderNo + '\t' + total, '下单 ' + clockTextOf(d.orderedAt, meta.timeZone) + ' · ' + d.postedBy].filter(Boolean);
       const image = renderReceipt(meta.layout, fields);
       if (image) return image.bytes();
     }
@@ -214,7 +213,7 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
       p.bold(true).line(total).bold(false);
     }
     p.rule(cols, '-');
-    text('下单 ' + time(d.orderedAt, meta.timeZone) + ' · ' + d.postedBy);
+    text('下单 ' + clockTextOf(d.orderedAt, meta.timeZone) + ' · ' + d.postedBy);
   } else p.align(1).line(`共 ${d.lines.length} 道 ${portions} 份`).align(0);
   return p.bytes();
 }

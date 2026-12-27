@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { businessDateOf, ISO_DATE } from '@shared/business-date';
+import { businessDateOf, ISO_DATE, zonedText } from '@shared/business-date';
 import { dbReport, formatDbReport } from '../ops/db-report';
 import { printProbeReport } from '../ops/probe-report';
 import { priceAudit } from '../modules/price-catalog/audit';
@@ -45,7 +45,6 @@ export async function handlePriceAudit({ sql, config, args }: DatabaseCommand): 
 export async function handleRoomLegacyPrices({ sql, config }: DatabaseCommand): Promise<void> {
   // 店主 2026-12-26（docs/ROOM_PRICE_TABLE.md 第 4.7 节）：哪些房还按旧「房间价格」收；只读，不跑迁移
   const names = new Map((await sql<{ id: number; name: string }[]>`SELECT id, name FROM stores`).map((s) => [Number(s.id), s.name]));
-  const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: config.timezone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   await forEachStore(sql, async (storeId) => {
     const r = await scanLegacyRoomPrices(sql);
     console.log(`— ${names.get(storeId) ?? `门店 ${storeId}`}：看了 ${r.scanned} 间；「新房费计价」${r.newRoomFee ? '开着' : '没开'}；「按导入的房间价格」${r.catalogOn ? '开着' : '关着'} —`);
@@ -56,7 +55,7 @@ export async function handleRoomLegacyPrices({ sql, config }: DatabaseCommand): 
       const by = g.legacyBy ? `（按${LEGACY_MATCHED_LABELS[g.legacyBy]}对上）` : '';
       console.log(`      价格表：${g.tableText ?? '还没设'}；旧价：${g.legacyText ?? '没有'}${by}；${ROOM_PRICE_SOURCE_LABELS[g.now]}`);
       if (g.issue) console.log(`      怎么改：${legacyIssueFix(g, r.newRoomFee)}`);
-      for (const x of g.running) console.log(`      ${x.code} ${clock.format(new Date(x.since))} 开的${x.usageNo ? `（${x.usageNo}）` : ''}，照旧价收完`);
+      for (const x of g.running) console.log(`      ${x.code} ${zonedText(x.since, config.timezone, 'MM/DD HH:mm')} 开的${x.usageNo ? `（${x.usageNo}）` : ''}，照旧价收完`);
     }
   });
 }
@@ -156,8 +155,7 @@ export async function handleBalanceChanges({ sql, config, args }: DatabaseComman
   const since = sinceText ? parseLocalTime(sinceText, config.timezone) : null;
   if (!since) throw new Error('用法：balance-changes --since "YYYY-MM-DD HH:MM"（门店时间）[--include-opening] [--out 文件.csv]');
   const rows = await balanceChanges(sql, since, args.includes('--include-opening'));
-  const stampOf = (iso: string) => new Date(iso).toLocaleString('zh-CN', { timeZone: config.timezone, hour12: false });
-  const csv = balanceChangesCsv(rows, stampOf);
+  const csv = balanceChangesCsv(rows, config.timezone);
   const out = flag(args, 'out');
   if (!out) {
     process.stdout.write(csv);

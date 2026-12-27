@@ -3,7 +3,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ISO_DATE } from '@shared/business-date';
+import { ISO_DATE, zonedText } from '@shared/business-date';
 import { ENTRY_TYPE_LABELS, PAYMENT_METHOD_LABELS, type EntryType } from '@shared/labels';
 import { MAX_RECORD_ROWS, RECORD_SECTION_LABELS, RECORD_SECTIONS, SECTION_TYPES, type MemberRecords, type RecordSection, type RecordTotals } from '@shared/member-records';
 import { formatAmount } from '@shared/money';
@@ -96,12 +96,11 @@ export function registerMemberRecordRoutes(app: FastifyInstance, deps: Deps) {
       detail: { section: q.section, from: q.from, to: q.to, types: q.types, count: rows.length },
       ip: req.ip,
     });
-    const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { timeZone: deps.config.timezone, hour12: false });
     const body = [...rows]
       .reverse()
       .map((r) => [
         r.businessDate,
-        time(r.createdAt),
+        zonedText(r.createdAt, deps.config.timezone, 'YYYY/M/D HH:mm:ss'),
         r.docNo,
         ENTRY_TYPE_LABELS[r.entryType],
         r.summary,
