@@ -4,7 +4,6 @@ import { REVENUE_REFRESH_MS } from '../../lib/revenue';
 import type { CheckoutDaySummary } from '@shared/types';
 import type { CheckoutDetail, CheckoutPreview, CheckoutSummary, TicketType } from '@shared/checkout';
 import type { FrontdeskBoard, FrontdeskCheck, VisitBatchItem, VisitDetail } from '@shared/frontdesk';
-import type { IncidentTodoList } from '@shared/frontdesk-risk';
 import { DEFAULT_GUEST_RULES, type GuestRules } from '@shared/frontdesk-v8223';
 import type { TeamLeavePlan } from '@shared/group-reception';
 import type { FrontdeskTechnicians } from '@shared/technicians';
@@ -25,7 +24,6 @@ export const fk = {
   checkouts: (date: string) => ['frontdesk', 'checkouts', date] as const,
   checkout: (id: number) => ['frontdesk', 'checkout', id] as const,
   technicians: ['frontdesk', 'technicians'] as const,
-  todos: ['frontdesk', 'incident-todos'] as const,
 };
 
 /** 技师规则与在职技师（加项目时选技师；含今日已上的钟数） */
@@ -157,9 +155,6 @@ export const useVisitsBatch = (ids: number[], enabled = true) =>
     staleTime: 5_000,
   });
 
-/** 异常待办（8.1.15）：没处理完的上报、未结离店，与能指派给谁；打开「异常待办」或要选责任人时才取，改动后由写操作刷新 */
-export const useIncidentTodos = (enabled: boolean) => useQuery({ queryKey: fk.todos, queryFn: () => api.get<IncidentTodoList>('/api/frontdesk/incidents/todos'), enabled, staleTime: 5_000 });
-
 export const useFrontdeskChecks = (enabled: boolean) => useQuery({ queryKey: fk.checks, queryFn: () => api.get<FrontdeskCheck[]>('/api/frontdesk/checks'), enabled });
 
 /** 写操作后刷新状态板与相关手牌账单 */
@@ -167,12 +162,13 @@ export function useRefreshFrontdesk() {
   const qc = useQueryClient();
   return (visitIds: number[] = []) => {
     void qc.invalidateQueries({ queryKey: fk.board });
-    // 8.2.27 异常手牌清单（锁牌、找回、丢牌换牌以后）
+    // 手牌待处理（锁牌、找回、丢牌换牌以后）
     void qc.invalidateQueries({ queryKey: ['frontdesk', 'tag-exceptions'] });
     // 8.1.44 起收银台上就能加项目、作废：结账核对（权益与优惠、结账对话框的应收）跟着重取，不拿加项目以前的金额
     void qc.invalidateQueries({ queryKey: ['frontdesk', 'checkout-preview'] });
     void qc.invalidateQueries({ queryKey: fk.checks });
-    void qc.invalidateQueries({ queryKey: fk.todos });
+    // 客人待处理处理过、结过账：餐饮点单、康美养生的提醒，和两个「已处理」页签跟着重取
+    for (const k of ['guest-notes', 'guest-handled', 'tag-handled']) void qc.invalidateQueries({ queryKey: ['frontdesk', k] });
     for (const id of visitIds) void qc.invalidateQueries({ queryKey: fk.visit(id) });
     if (visitIds.length) void qc.invalidateQueries({ queryKey: ['frontdesk', 'visit', 'batch'] });
     if (visitIds.length === 0) void qc.invalidateQueries({ queryKey: ['frontdesk', 'visit'] });
@@ -194,7 +190,7 @@ export function stayText(checkedInAt: string, now: number): string {
 
 export const stayMinutes = (checkedInAt: string, now: number) => Math.max(0, Math.floor((now - new Date(checkedInAt).getTime()) / 60_000));
 
-/** 客人规则（8.2.3：客人类别、偏好字段、区域拥挤与高风险的阈值）；全店各处共用一份缓存，取不到时按默认规则显示，不挡操作 */
+/** 客人规则（8.2.3：客人类别、偏好字段、区域拥挤与客人待处理的门槛）；全店各处共用一份缓存，取不到时按默认规则显示，不挡操作 */
 export function useGuestRules(): GuestRules {
   const q = useQuery({ queryKey: ['frontdesk', 'guest-rules'], queryFn: () => api.get<GuestRules>('/api/frontdesk/guest-rules'), staleTime: 60_000 });
   return q.data ?? DEFAULT_GUEST_RULES;

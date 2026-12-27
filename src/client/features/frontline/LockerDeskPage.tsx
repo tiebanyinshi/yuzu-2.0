@@ -13,7 +13,7 @@
  *
  * 版面：左边男宾 / 女宾（F8）、分区页签（Tab）、按状态筛（F12）、柜子卡片；右边「刚刚」「选中这个柜」「发卡器」「打扫」「这一页的规矩」；
  * 底部左是整页唯一的输入框和一排键，右是「就地问一句」与「结果待确认」。
- * 接口都是柚子现成的：手牌板 /api/frontdesk/board（10 秒）、异常手牌 /api/frontdesk/tag-exceptions（谁锁的、谁标的）、
+ * 接口都是柚子现成的：手牌板 /api/frontdesk/board（10 秒）、手牌待处理 /api/frontdesk/tag-exceptions（谁锁的、谁标的）、
  * 锁定 / 解锁 / 报修暂停 /api/frontdesk/tags/:id/lock、/unlock、/service；柜锁 /api/lockers/*（lockerDeskHardware.ts）。服务端一行没动。
  * 锁定、报修、暂停这几个接口没有操作编号，「结果待确认」记在本机（lockerDeskPending.ts），手牌板刷新核对。
  * 认刷卡用新版共用的 deskCard.ts：滴手牌 = 找到这张牌的柜（同敲柜号回车）；发卡器读卡（F9）是写卡清卡用的，走柜锁桥，不是找柜。
@@ -22,6 +22,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CABINET_TIER_LABELS, cabinetTierOf, isPlaceholderTag, TAG_ZONES, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagException, type TagZone } from '@shared/frontdesk';
+import { UNLOCK_PERMISSIONS } from '@shared/guest-pending';
 import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
 import { maskMasterCardUid, MASTER_TAG_OPEN_REASONS, masterTagLabel } from '@shared/master-tags';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
@@ -100,6 +101,8 @@ function LockerDesk() {
   const canLock = can('frontdesk.operate');
   const canTags = can('frontdesk.tags');
   const canLockers = can('frontdesk.lockers');
+  /** 解锁：前厅部负责人及以上，和维护手牌池的（店主 2026-12-27 GP4） */
+  const canUnlock = UNLOCK_PERMISSIONS.some((p) => can(p));
   const inputRef = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const kit = useAsk(inputRef);
@@ -384,7 +387,7 @@ function LockerDesk() {
     if (s === 'in_use') return no(`${t.code} 在用（客人拿着这张手牌）`, '要锁，先在发卡台给客人换牌并勾「锁定原手牌」');
     if (s === 'inactive') return no(`${t.code} 停用了`, '停用的柜在后台「手牌」启用');
     if (t.locked) {
-      if (!canTags) return no(`解锁${NEED_TAGS}`, '请值班经理用自己的账号来解锁');
+      if (!canUnlock) return no('解锁归前厅部负责人及以上', '请前厅部负责人用自己的账号来解锁');
       if (blocked() || busy) return;
       const reason = await ra.askReason({ title: `解锁 ${t.code}`, pre: `锁的原因：${t.lockReason || '没写原因'}。`, options: REASONS.unlock });
       if (reason !== null) await doTagOp('unlock', t, reason);
@@ -644,7 +647,7 @@ function LockerDesk() {
     const s = lockerState(t);
     const busyUse = s === 'in_use' ? '客人在用' : '';
     return [
-      { key: 'Enter', name: t.locked ? '解锁' : '锁定', why: busyUse || (s === 'inactive' ? '停用了' : t.locked ? (canTags ? '' : '要值班经理及以上') : canLock ? '' : '要前台权限') },
+      { key: 'Enter', name: t.locked ? '解锁' : '锁定', why: busyUse || (s === 'inactive' ? '停用了' : t.locked ? (canUnlock ? '' : '要前厅部负责人及以上') : canLock ? '' : '要前台权限') },
       { key: 'F3', name: t.serviceStatus === 'repair' ? '修好了' : '报修', why: busyUse || (canTags ? '' : '要值班经理及以上') },
       {
         key: 'F4',

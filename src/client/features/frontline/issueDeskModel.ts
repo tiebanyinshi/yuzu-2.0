@@ -5,7 +5,8 @@
 import { AREA_BUSY_WINDOW_MINUTES, AREA_STATE_LABELS, type AreaStatus } from '@shared/desk-areas';
 import { MAX_CHECKIN_GUESTS, NO_KIDS, tagArea, tagIssuable, TAG_ZONES, type BoardTag, type BoardVisit, type TagZone, type VisitKids } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
-import { highRiskOf, type GuestRules } from '@shared/frontdesk-v8223';
+import type { GuestRules } from '@shared/frontdesk-v8223';
+import { pendingReasons, type PendingInput } from '@shared/guest-pending';
 import type { Ask } from './deskKit';
 
 export type Sex = 'male' | 'female';
@@ -32,7 +33,7 @@ export const KEYS: { key: string; name: string; st: 'ok' | 'todo' | 'wait'; wher
   { key: 'F6', name: '验券', st: 'wait', where: '美团、抖音团购券在收银台结账时按 F11 录；门店券、次卡、签赠券在收银台敲「/权益」；别的券先问值班经理，不要都当团购券录' },
   { key: 'F7', name: '看手牌 / 看区域', st: 'ok' },
   { key: 'F8', name: '客人卡', st: 'ok' },
-  { key: 'F9', name: '异常待办', st: 'ok' },
+  { key: 'F9', name: '客人待处理', st: 'ok' },
 ];
 /** 没接上的键按键旁写的状态 */
 export const KEY_OFF_TEXT = '未开放';
@@ -172,16 +173,12 @@ export const areaText = (a: AreaStatus, now: number) => {
           : `${m} 分钟前发过`;
 };
 
-// ───────────── 超时 / 高风险标记、整页手牌板（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节「补」的几条） ─────────────
+// ───────────── 状态标记、整页手牌板（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节「补」的几条） ─────────────
 
-/** 在店客人身上有没有要标出来的状态（超时在店、高风险、外出、锁牌外出、异常待办）：在店已登记那一栏只给有标记的牌列色标 */
-export function visitMarked(v: Pick<BoardVisit, 'checkedInAt' | 'amountCents' | 'awaySince' | 'awayLockUntil' | 'awayLocked' | 'openTodos'>, now: number, rules: Pick<GuestRules, 'risk'>): boolean {
-  const stay = minutesSince(v.checkedInAt, now) ?? 0;
-  return !!(v.awaySince || v.awayLockUntil || v.awayLocked || v.openTodos > 0 || overstayOf(stay) || highRiskOf(stay, v.amountCents, rules));
+/** 在店客人身上有没有要标出来的状态（客人待处理的几样、满了 24 小时、外出、锁牌外出）：在店已登记那一栏只给有标记的牌列色标 */
+export function visitMarked(v: PendingInput & Pick<BoardVisit, 'awaySince' | 'awayLockUntil' | 'awayLocked'>, now: number, rules: Pick<GuestRules, 'risk'>): boolean {
+  return !!(v.awaySince || v.awayLockUntil || v.awayLocked || overstayOf(minutesSince(v.checkedInAt, now) ?? 0) || pendingReasons(v, now, rules).length);
 }
-/** 页头「高风险」上的人数：在店超过、挂账超过后台阈值的（阈值为 0 = 那一条不算），和旧版发卡台的角标同一个算法 */
-export const highRiskCount = (tags: readonly BoardTag[], now: number, rules: Pick<GuestRules, 'risk'>) =>
-  tags.reduce((n, t) => (t.visit && highRiskOf(minutesSince(t.visit.checkedInAt, now) ?? 0, t.visit.amountCents, rules) ? n + 1 : n), 0);
 
 /** 整页手牌板（「手牌」视图的「全部」页签）按状态筛 */
 export type BoardStatus = 'all' | 'in' | 'free' | 'locked';

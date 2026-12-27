@@ -285,7 +285,7 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
     const n = await sweepCleanTasks({ sql, config }, now);
     if (n > 0) log.info(`待清指排：收掉 ${n} 条`);
   });
-  // 超时提醒（8.1.17 BW-1；收银台改版 CX37 起按浴票）：每到一张新浴票开始（满 24、48……小时）在「异常待办」里记一条（每一张只记一次，经办人「系统」）
+  // 超时提醒（8.1.17 BW-1；收银台改版 CX37 起按浴票）：每到一张新浴票开始（满 24、48……小时）记一条（每一张只记一次，经办人「系统」；页面在「客人待处理」里提醒）
   await step('超时提醒', '超时提醒没记完，下一分钟重试', async () => {
     const n = await sweepOvertimeReminders({ sql, config }, now);
     if (n > 0) log.info(`超时提醒：记了 ${n} 条`);

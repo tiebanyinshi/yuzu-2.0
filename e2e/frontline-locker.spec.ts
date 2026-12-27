@@ -85,7 +85,7 @@ async function tearDown(page: Page) {
     await send(page, 'put', `/api/frontdesk/tags/${t.id}/card`, { cardUid: null });
   for (const t of await board(page)) {
     if (!(CODES as readonly string[]).includes(t.code)) continue;
-    if (t.locked) await send(page, 'post', `/api/frontdesk/tags/${t.id}/unlock`);
+    if (t.locked) await send(page, 'post', `/api/frontdesk/tags/${t.id}/unlock`, { reason: '用例收尾' });
     if (t.serviceStatus !== 'normal') await send(page, 'post', `/api/frontdesk/tags/${t.id}/service`, { status: 'normal' });
     if (!t.visit) await send(page, 'post', `/api/frontdesk/tags/${t.id}/delete`);
   }

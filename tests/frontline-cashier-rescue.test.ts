@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { DEFAULT_GUEST_RULES } from '../src/shared/frontdesk-v8223';
-import { payMethodsOf, riskOf } from '../src/client/features/frontline/cashierDeskModel';
+import { payMethodsOf } from '../src/client/features/frontline/cashierDeskModel';
+import { tagReasons } from '../src/shared/guest-pending';
 import { dropPayees } from '../src/client/features/frontline/cashierDeskTeam';
 import { addPlan } from '../src/client/features/frontline/cashierDeskTeamLeave';
 import { creditedOf, overPaidNotice, payByNote, rechargeNeedOf, seedPresets } from '../src/client/features/frontline/cashierDeskPay';
@@ -19,18 +20,19 @@ const tag = (amountCents: number) =>
     code: 'A8060',
     visit: { checkedInAt: '2026-12-05T10:00:00+08:00', amountCents, awayLocked: false, awayLockUntil: null, awaySince: null, openTodos: 0 },
   }) as unknown as BoardTag;
+const marks = (amount: number, limit: number) => tagReasons(tag(amount), now, { risk: { ...DEFAULT_GUEST_RULES.risk, amountCents: limit } }).map((r) => r.short);
 
-test('riskOf：「挂账多」的门槛读后台客人规则', async ({ step: checkStep }) => {
+test('收银台左栏「挂账多」的门槛读后台客人规则（店主 2026-12-27 起和发卡台「客人待处理」同一套算法）', async ({ step: checkStep }) => {
   await checkStep('没传门槛时按默认规则（¥2,000）', () => {
     expect(DEFAULT_GUEST_RULES.risk.amountCents).toBe(200_000);
-    expect(riskOf(tag(199_999), now)).toEqual([]);
-    expect(riskOf(tag(200_000), now)).toEqual(['挂账多']);
+    expect(marks(199_999, 200_000)).toEqual([]);
+    expect(marks(200_000, 200_000)).toEqual(['挂账多']);
   });
   await checkStep('后台改成 ¥500：挂 ¥500 就算挂账多，¥499.99 不算', () => {
-    expect(riskOf(tag(50_000), now, 50_000)).toEqual(['挂账多']);
-    expect(riskOf(tag(49_999), now, 50_000)).toEqual([]);
+    expect(marks(50_000, 50_000)).toEqual(['挂账多']);
+    expect(marks(49_999, 50_000)).toEqual([]);
   });
-  await checkStep('后台设 0（不按金额）：挂多少都不算', () => expect(riskOf(tag(10_000_000), now, 0)).toEqual([]));
+  await checkStep('后台设 0（不按金额）：挂多少都不算', () => expect(marks(10_000_000, 0)).toEqual([]));
 });
 
 test('seedPresets：押金自动抵扣不超过扣掉会员折扣、次卡以后的应收（排查 2026-12-05 P1）', async ({ step: checkStep }) => {

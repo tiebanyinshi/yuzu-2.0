@@ -28,4 +28,4 @@ description: 设计、修改或检查柚子系统的门店页面、交互、动�
 
 ## 4. 交还
 
-运行 `npm run lint && npm run check:gov && npm run format:check`。治理检查失败就修代码，保持基线。按 `docs/DEVICES.md` 查 1920 × 1080、1280 × 720、1355 × 903、360 × 800，改前台三栏加查 1024 宽。记录能完成的动作和未测设备。按 `yuzu-review` 验证并提交。
+运行 `npm run lint && npm run check:gov && npm run format:check`。治理检查失败就修代码，保持基线。按 `docs/DEVICES.md` 查 1920 × 1080、1280 × 720、1355 × 903、360 × 800，改前台三栏加查 1024 宽，改电子菜单或平板点餐页加查 iPad Pro 11 英寸第一代（1194 × 834 横屏、1194 × 760 Safari、834 × 1194 竖屏）。记录能完成的动作和未测设备。按 `yuzu-review` 验证并提交。

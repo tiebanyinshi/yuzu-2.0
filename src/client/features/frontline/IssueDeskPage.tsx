@@ -33,7 +33,7 @@ import {
   type VisitDetail,
   type VisitKids,
 } from '@shared/frontdesk';
-import { cardProblem, INCIDENT_KIND_LABELS, type IncidentTodoList, type MemberRisk } from '@shared/frontdesk-risk';
+import { cardProblem, type MemberRisk } from '@shared/frontdesk-risk';
 import {
   TICKET_AUTH_ENABLED,
   type CheckinRiskGrant,
@@ -44,6 +44,7 @@ import {
   type VipGrant,
   type VipGrantTag,
 } from '@shared/grants';
+import { HANDLE_PERMISSION, pendingGuests, type PendingGuest } from '@shared/guest-pending';
 import type { MemberGradeBadge } from '@shared/membership';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
@@ -58,7 +59,6 @@ import { defaultSwipeTarget, restoreField, useDeskCardSwipe, type CardMessage, t
 import { IssueDeskGroups, IssueDeskGuestCard, IssueDeskTodos, guestCardActs } from './IssueDeskGuests';
 import { IssueDeskAreas, IssueDeskInput, IssueDeskOrder } from './IssueDeskOrder';
 import { ChecksDialog, FindGuestDialog } from '../frontdesk/ToolDialogs';
-import { RiskAlertsDialog } from '../frontdesk/guest';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
 import { useHeldTags, useTagClaims } from './issueDeskHolds';
 import {
@@ -67,7 +67,6 @@ import {
   SWIPE_GUARD_MS,
   groupMates,
   groupTags,
-  highRiskCount,
   KEYS,
   keyText,
   kidHosts,
@@ -86,9 +85,10 @@ import {
 import { createDigitHold } from './roomDeskModel';
 import { useAskHold } from './deskDigitPick';
 import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setCatCount, type CatState } from './issueDeskCats';
+import { handlePendingGuest } from './guestHandle';
 import { useVisitOp } from './visitOps';
 import { CASHIER_OPS, PendingPanel, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
-import { stayMinutes, useBoard, useGuestRules, useIncidentTodos, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
+import { stayMinutes, useBoard, useGuestRules, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
 
 // 柚子原有的几个工具框（demo 把它们放在柜况页、风险手牌页；那两页做好之前先留在发卡台页头）
 const TagLockDialog = lazyPage(() => import('../frontdesk/TagLockDialog').then((m) => m.TagLockDialog));
@@ -111,9 +111,9 @@ function samePaneProps<P extends { board: ReturnType<typeof useBoard> }>(a: P, b
  */
 const AreasPane = memo(IssueDeskAreas, samePaneProps);
 const GroupsPane = memo(IssueDeskGroups, samePaneProps);
-const NO_TODOS: IncidentTodoList['todos'] = [];
-/** 页头的工具（店主 2026-12-02 补了异常待办、高风险两个和三个角标）：todos 不开框，同按 F9 */
-type IssueTool = { kind: 'todos' | 'risks' | 'exceptions' | 'find' | 'lock' | 'checks'; label: string; count?: number; urgent?: boolean; countId?: string };
+const NO_LEFT: NonNullable<FrontdeskBoard['pendingLeft']> = [];
+/** 页头的工具（店主 2026-12-27：异常待办、高风险、异常手牌、锁牌 / 解锁并成客人、手牌两个待处理）：todos 不开框，同按 F9；lock 从手牌待处理里打开 */
+type IssueTool = { kind: 'todos' | 'exceptions' | 'find' | 'lock' | 'checks'; label: string; count?: number; urgent?: boolean; countId?: string };
 
 /** 页头一行统计：在店、空闲、锁定、暂停 / 维修（为 0 不写）、同行几组；停上去看男女各几位 */
 function IssueDeskStats({ stats }: { stats: FrontdeskBoard['stats'] }) {
@@ -194,26 +194,18 @@ export function IssueDeskPage() {
   const swapReasons = useReasons('swapReasons');
   const remarkTags = useReasons('remarkTags');
   const riskReasons = useReasons('riskPassReasons');
-  /** 客人卡（F8）：打开的是哪一位；异常待办（F9）：开没开、光标在哪一条 */
+  /** 客人卡（F8）：打开的是哪一位；客人待处理（F9）：开没开、光标在哪一位（按来访认，清单重排了也还是他）、看待处理还是已处理 */
   const [cardId, setCardId] = useState<number | null>(null);
   const [swapDlg, setSwapDlg] = useState(false);
   const [todoOpen, setTodoOpen] = useState(false);
-  const [todoCur, setTodoCur] = useState(0);
+  const [todoId, setTodoId] = useState<number | null>(null);
+  const [todoTab, setTodoTab] = useState<'open' | 'done'>('open');
   const card = useVisit(cardId);
   const cv = card.data && card.data.id === cardId ? card.data : null;
-  const todos = useIncidentTodos(true);
-  const todoList = todos.data?.todos ?? NO_TODOS;
-  // 角标按状态板（每 10 秒刷新）的全店待办数，同旧版发卡台：别的终端上报、到点的超时待办这里也跟着变；数一变就重取清单，F9 里看到的同一批
-  const openTodos = board.data?.risk.openTodos;
-  const todoCount = openTodos ?? todoList.length;
-  const seenTodos = useRef(openTodos);
-  useEffect(() => {
-    if (seenTodos.current !== undefined && openTodos !== undefined && openTodos !== seenTodos.current) void todos.refetch();
-    seenTodos.current = openTodos;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openTodos]);
   const incidentOp = useVisitOp('visit_incident', cardId, session.staff.displayName, '没记上');
   const swapOp = useVisitOp('tag_swap', cardId, session.staff.displayName, '牌没换成');
+  // 客人待处理的「已处理」：不先打开哪一位，编号记着是谁（visitIds）
+  const handleOp = useVisitOp('guest_handled', null, session.staff.displayName, '没记上');
   // 客人卡上改 1 米以下儿童的人数（店主 2026-12-17）
   const kidsOp = useVisitOp('visit_kids', cardId, session.staff.displayName, '儿童人数没改成');
 
@@ -221,6 +213,7 @@ export function IssueDeskPage() {
   const tags = useMemo(() => (board.data?.tags ?? []).filter((t) => !isPlaceholderTag(t.code)), [board.data]);
   // 带着 v、resume 过来（站内通知、顶部「结果待确认」的「去处理」、收银台转过来的）：规矩同旧版发卡台。
   // v：打开这位客人的客人卡（换牌、异常登记的待确认就在卡上处理）；发牌的待确认在接待单上；
+  // resume=guest_handled：打开「客人待处理」，光标停在这一位（上报的通知也从这里进来，人已经离店了也找得到）；
   // 结账、挂账、押金、锁牌、单项打折、转项在收银台处理，带着原参数转过去
   const [params, setParams] = useSearchParams();
   const resume = params.get('resume');
@@ -229,7 +222,12 @@ export function IssueDeskPage() {
     if (!resume && !fromVisit) return;
     if (resume && (CASHIER_OPS.includes(resume as FrontdeskOpType) || resume === 'line_move')) return void navigate(`${FRONTLINE_PATHS.cashier}?${params}`, { replace: true });
     if (!board.data) return;
-    if (fromVisit) {
+    if (resume === 'guest_handled') {
+      setCardId(null);
+      setTodoTab('open');
+      setTodoId(fromVisit);
+      setTodoOpen(true);
+    } else if (fromVisit) {
       if (tags.some((t) => t.visit?.id === fromVisit)) {
         setTodoOpen(false);
         setCardId(fromVisit);
@@ -251,7 +249,7 @@ export function IssueDeskPage() {
   const [manual, setManual] = useState<Record<Sex, string[]>>({ male: [], female: [] });
   const [view, setView] = useState<View>('areas');
   const [areaTab, setAreaTab] = useState<string | null>(null);
-  const [groupCur, setGroupCur] = useState(0);
+  const [groupCur, setGroupCur] = useState(2);
   // 客人类型（柚子叫「类别」，清单在后台）：整单一个默认的，个别的牌单独改；会员：每张牌可以各记一位；加人：发出后并进选中的那一组
   const guestRules = useGuestRules();
   const cats = guestRules.categories;
@@ -316,11 +314,16 @@ export function IssueDeskPage() {
 
   // ── 右边：在店已登记，一组一行；主牌 = 组里最早发的那张（柚子没有「主牌」，页面自己算） ──
   const groups = useMemo(() => groupTags(tags), [tags]);
-  // 「全部」手牌板上和客人卡那一位同组的；页头角标：高风险几位、锁着的牌几张（店主 2026-12-02 补，算法同旧版发卡台）
+  // 「全部」手牌板上和客人卡那一位同组的
   const companions = useMemo(() => groupMates(groups, cardId), [groups, cardId]);
-  const riskCount = useMemo(() => highRiskCount(tags, now, guestRules), [tags, now, guestRules]);
-  const lockedCount = useMemo(() => tags.filter((t) => t.locked).length, [tags]);
-  /** 从找客人、高风险提醒、找客人框里滴卡打开一位的客人卡（右边定位到他那一组） */
+  // 客人待处理（店主 2026-12-27，docs/GUEST_PENDING.md）：和收银台同一个数，离场占位牌、已经离店没处理完的也在里面；「已处理」只归前厅部负责人及以上
+  const pending = useMemo(() => pendingGuests(board.data?.tags ?? [], board.data?.pendingLeft ?? NO_LEFT, now, guestRules), [board.data, now, guestRules]);
+  const canHandle = can(HANDLE_PERMISSION);
+  const pendingAt = Math.max(
+    0,
+    pending.findIndex((g) => g.visitId === todoId),
+  );
+  /** 从找客人、客人待处理、找客人框里滴卡打开一位的客人卡（右边定位到他那一组） */
   const openGuest = (id: number) => {
     setTool(null);
     const i = groups.findIndex((g) => g.tags.some((t) => t.visit?.id === id));
@@ -562,7 +565,6 @@ export function IssueDeskPage() {
   const after = (x: { id: number }, title: string, body?: string) => {
     refresh([x.id]);
     void card.refetch();
-    void todos.refetch();
     toast({ tone: 'success', title, body });
   };
   /** F8 客人卡：右边选中的组只有一张牌就直接开，多张先问哪一张 */
@@ -625,21 +627,8 @@ export function IssueDeskPage() {
       fail(e, `${tag}没记上`);
     }
   };
-  /** F9 异常待办里写处理结果、结案 */
-  const resolveTodo = async () => {
-    const t = todoList[Math.min(todoCur, todoList.length - 1)];
-    if (!t) return;
-    const note = await kit.askFor({ title: '写处理结果', prompt: `${t.tagCode} 的${INCIDENT_KIND_LABELS[t.kind]}：怎么处理的？（至少 2 个字，一条只能写一次）`, placeholder: '处理结果' });
-    if (!note || note.trim().length < 2) return note === null ? undefined : toast({ tone: 'error', title: '至少写 2 个字' });
-    try {
-      await api.post<IncidentTodoList>(`/api/frontdesk/incidents/${t.id}/resolve`, { note: note.trim() });
-      void todos.refetch();
-      refresh([t.visitId]);
-      toast({ tone: 'success', title: `${t.tagCode} 的${INCIDENT_KIND_LABELS[t.kind]}已处理` });
-    } catch (e) {
-      fail(e, '没结案');
-    }
-  };
+  /** F9 客人待处理：写一句怎么处理的，这位客人身上的提醒一次消掉 */
+  const handleGuest = (g: PendingGuest) => handlePendingGuest(g, { op: handleOp, askFor: kit.askFor, toast, now, rules: guestRules, refresh });
   const cmdJoin = (g: (typeof groups)[number]) => {
     setJoin({ visitId: g.lead.visit!.id, lead: g.lead.code });
     toast({ tone: 'info', title: `给主牌 ${g.lead.code} 这一组加人`, body: '输入人数或点一张空牌，Enter 发牌；Esc 不加了' });
@@ -952,9 +941,10 @@ export function IssueDeskPage() {
         if (e.key === 'F3') return void quickNote();
         if (e.key === 'F8') return void openCard();
         if (e.key === 'F9') {
-          if (serving) return toast({ tone: 'info', title: '先把这一单发完，或按 Esc 清空，再看异常待办' });
+          if (serving) return toast({ tone: 'info', title: '先把这一单发完，或按 Esc 清空，再看客人待处理' });
           setCardId(null);
-          setTodoCur(0);
+          setTodoId(null);
+          setTodoTab('open');
           return setTodoOpen((x) => !x);
         }
         if (!k) return toast({ tone: 'info', title: '这一页的快捷键', body: KEYS.map(keyText).join('　') });
@@ -963,7 +953,7 @@ export function IssueDeskPage() {
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target) && e.target !== inputRef.current) return;
-      // 客人卡开着：数字键 = 卡上的动作；异常待办开着：↑↓ 选，回车写处理结果；Esc 关掉
+      // 客人卡开着：数字键 = 卡上的动作；客人待处理开着：↑↓ 选，回车「已处理」（没有这个权限的打开客人卡）；Esc 关掉
       if (!serving && (cardId !== null || todoOpen) && !buf.male && !buf.female && !kidMode) {
         if (e.key === 'Escape') {
           setCardId(null);
@@ -978,11 +968,15 @@ export function IssueDeskPage() {
         }
         if (todoOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
           e.preventDefault();
-          return setTodoCur((c) => Math.max(0, Math.min(todoList.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
+          if (todoTab === 'done') return;
+          return setTodoId(pending[Math.max(0, Math.min(pending.length - 1, pendingAt + (e.key === 'ArrowDown' ? 1 : -1)))]?.visitId ?? null);
         }
         if (todoOpen && e.key === 'Enter') {
           e.preventDefault();
-          return void resolveTodo();
+          const g = pending[pendingAt];
+          if (!g || todoTab === 'done' || handleOp.locked) return;
+          if (canHandle) return void handleGuest(g);
+          return g.leftAt ? undefined : openGuest(g.visitId);
         }
         if (cardId !== null && /^[0-9]$/.test(e.key)) return;
       }
@@ -1118,7 +1112,7 @@ export function IssueDeskPage() {
   const inTool = tool?.kind === 'find' || tool?.kind === 'lock';
   // 一个读卡器：男 / 女数量框里滴卡只记张数、接待单列出牌号（就是 sense：按刷到的牌的分区记男或女、顶替自动分的牌）
   useDeskCardSwipe<{ buf: Record<Sex, string>; small: VisitKids; catSt: CatState; askText: string }>({
-    // 授权框、换牌框（里面有柚子现成的刷卡框）、自检、异常手牌开着时不收
+    // 授权框、换牌框（里面有柚子现成的刷卡框）、自检、手牌待处理开着时不收
     active: !vipAuth && !ticketAuth && !riskAuth && !swapDlg && (!tool || inTool),
     paused: op.locked ? '这一单正在发牌（或在等结果），刷卡没有读；处理完再刷' : kit.ask && !tagAskNow() ? `正在「${kit.ask.title}」这一步，刷卡没有读；先回车或 Esc 结束这一步` : null,
     opKey: tagAskNow() ? `ask:${kit.ask?.title}:${kit.ask?.prompt}` : inTool ? `tool:${tool?.kind}` : `order:${orderSeq}`,
@@ -1177,12 +1171,10 @@ export function IssueDeskPage() {
         <span className="ml-auto flex flex-wrap items-center gap-1.5" data-testid="issue-tools">
           {(
             [
-              // 异常待办同 F9（正在接待时一样先提示）；三个角标为 0 时不显示，同旧版发卡台
-              { kind: 'todos', label: '异常待办', count: todoCount, urgent: true, countId: 'incident-todo-count' },
-              { kind: 'risks', label: '高风险', count: riskCount, urgent: true, countId: 'risk-alert-count' },
-              { kind: 'exceptions', label: '异常手牌', count: lockedCount, countId: 'tag-exceptions-count' },
+              // 客人待处理同 F9（正在接待时一样先提示）；角标为 0 时不显示
+              { kind: 'todos', label: '客人待处理', count: pending.length, urgent: true, countId: 'guest-pending-count' },
+              { kind: 'exceptions', label: '手牌待处理', count: board.data?.stats.toRecover ?? 0, countId: 'tag-pending-count' },
               { kind: 'find', label: '找客人' },
-              ...(can('frontdesk.tags') ? [{ kind: 'lock' as const, label: '锁牌 / 解锁' }] : []),
               { kind: 'checks', label: '自检' },
             ] satisfies IssueTool[]
           ).map((x: IssueTool) => (
@@ -1234,7 +1226,6 @@ export function IssueDeskPage() {
           board={board}
           groups={groups}
           group={group}
-          todoCount={todoCount}
           serving={serving}
           cats={cats}
           now={now}
@@ -1279,7 +1270,19 @@ export function IssueDeskPage() {
           {/* 发牌有一笔没收到结果（刷新页面以后接待单是空的）：照样显示接待单这一块，处理面板在里面 */}
           {!showOrder && todoOpen ? (
             <div className="max-h-[46vh] overflow-y-auto rounded-[14px] border border-line-strong bg-card px-4 py-3" data-testid="todo-panel">
-              <IssueDeskTodos todos={todos} todoList={todoList} todoCur={todoCur} setTodoCur={setTodoCur} />
+              <IssueDeskTodos
+                tab={todoTab}
+                setTab={setTodoTab}
+                list={pending}
+                at={pendingAt}
+                setAt={setTodoId}
+                now={now}
+                canHandle={canHandle}
+                op={handleOp}
+                onHandle={(g) => void handleGuest(g)}
+                onResolved={(x) => after(x, '客人待处理：记上了')}
+                onOpen={openGuest}
+              />
             </div>
           ) : !showOrder && cardId !== null ? (
             <div className="max-h-[46vh] overflow-y-auto rounded-[14px] border border-line-strong bg-card px-4 py-3" data-testid="guest-card">
@@ -1381,7 +1384,6 @@ export function IssueDeskPage() {
         />
       )}
       <FindGuestDialog open={tool?.kind === 'find'} tags={tags} onClose={() => setTool(null)} onPick={openGuest} />
-      <RiskAlertsDialog open={tool?.kind === 'risks'} onClose={() => setTool(null)} onOpenVisit={openGuest} />
       {tool?.kind === 'lock' && (
         <TagLockDialog
           open

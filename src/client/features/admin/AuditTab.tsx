@@ -107,6 +107,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   tag_away_unlocked: { label: '锁牌解锁', tone: 'lake' },
   tag_away_due: { label: '外出到点', tone: 'ember' },
   overtime_reminder_dismissed: { label: '取消超时提醒', tone: 'yuzu' },
+  guest_handled: { label: '客人待处理：已处理', tone: 'yuzu' },
   frontdesk_bill_locked: { label: '结账锁单', tone: 'clay' },
   frontdesk_bill_unlocked: { label: '结账解锁', tone: 'lake' },
   frontdesk_bill_adjustment: { label: '整单调整', tone: 'yuzu' },

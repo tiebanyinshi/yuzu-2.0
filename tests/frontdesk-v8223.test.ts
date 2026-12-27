@@ -13,9 +13,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { FrontdeskBoard, VisitDetail } from '../src/shared/frontdesk';
 import { backfillText } from '../src/shared/backfill';
-import { crowdAdvice, DEFAULT_GUEST_RULES, highRiskOf, type ComplaintLedger, type GuestNotes, type RiskAlertRow } from '../src/shared/frontdesk-v8223';
+import { crowdAdvice, DEFAULT_GUEST_RULES, highRiskOf, type ComplaintLedger, type GuestNotes } from '../src/shared/frontdesk-v8223';
 import { can } from '../src/shared/permissions';
-import { sweepRiskAlerts } from '../src/server/modules/frontdesk/index';
+import { listRiskAlerts, sweepRiskAlerts } from '../src/server/modules/frontdesk/guest';
 import { createStaff } from '../src/server/modules/staff';
 import { todayIn } from '../src/server/lib/dates';
 import { checkin } from '../src/server/modules/frontdesk/visits';
@@ -215,16 +215,17 @@ describe('区域拥挤提示（第 4 条）', () => {
   });
 });
 
-describe('高风险提示（第 5 条）', () => {
-  it('挂账超过阈值进提醒列表；设成推给值班经理时每位每样推一次，「只在页面上提示」不推', async () => {
-    expect(highRiskOf(24 * 60, 0, DEFAULT_GUEST_RULES)!.text).toBe('高风险 · 超 24 小时');
+describe('客人提醒的推送（第 5 条；页面上并进「客人待处理」，店主 2026-12-27）', () => {
+  it('挂账超过阈值算要提醒的；设成推给值班经理时每位每样推一次，「只在页面上提示」不推', async () => {
+    expect(highRiskOf(24 * 60, 0, DEFAULT_GUEST_RULES)!.reasons).toEqual(['stay']);
     expect(highRiskOf(60, 199_999, DEFAULT_GUEST_RULES)).toBeNull();
     expect(highRiskOf(60, 200_000, DEFAULT_GUEST_RULES)!.reasons).toEqual(['amount']);
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/guest-rules', { risk: { stayHours: 24, amountCents: 1000, notify: 'page' } })).status).toBe(200);
     const [v] = await enter([{}]);
     const post = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v!.id}/charges`, { clientKey: randomUUID(), customLines: [{ name: '茶水', amount: 1500 }], expectedTotal: 1500 });
     expect(post.status, JSON.stringify(post.body)).toBe(200);
-    const alerts = (await api<RiskAlertRow[]>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/risk-alerts')).body;
+    const listed = () => listRiskAlerts(ctx.sql);
+    const alerts = await listed();
     expect(alerts.find((a) => a.visitId === v!.id)).toMatchObject({ amountCents: 1500, risk: { reasons: ['amount'] }, notified: [] });
     const deps = { sql: ctx.sql, config: ctx.config };
     expect(await sweepRiskAlerts(deps)).toBe(0);
@@ -235,7 +236,7 @@ describe('高风险提示（第 5 条）', () => {
     const notes = await ctx.sql<{ staffId: number; title: string }[]>`SELECT staff_id, title FROM oa_notifications WHERE ref_type = 'visit_risk_alert' AND title LIKE ${`%${v!.tagCode}`}`;
     expect(notes.map((n) => Number(n.staffId))).toContain(dutyId);
     expect(notes.map((n) => Number(n.staffId))).not.toContain(ctx.clerkId);
-    expect((await api<RiskAlertRow[]>(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/risk-alerts')).body.find((a) => a.visitId === v!.id)!.notified).toEqual(['amount']);
+    expect((await listed()).find((a) => a.visitId === v!.id)!.notified).toEqual(['amount']);
     await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/guest-rules', { risk: { stayHours: 24, amountCents: 200_000, notify: 'page' } });
   });
 });

@@ -134,9 +134,14 @@ export function TableDesk({ locked, onLock, onMenu, onPick, onOpened, onOffline,
     );
 
   return layer(
-    <div className="fixed inset-0 z-40 flex flex-col bg-paper text-ink" data-testid="emenu-desk">
+    <div className="fixed inset-0 z-40 flex flex-col overscroll-none bg-paper text-ink" data-testid="emenu-desk">
       {notice && <DeskNotice notice={notice} />}
-      <div className="flex items-center gap-3 border-b border-black/10 px-5 py-3">
+      <div
+        className={cn(
+          'flex items-center gap-3 border-b border-black/10 py-3 pr-[max(1.25rem,env(safe-area-inset-right))] pl-[max(1.25rem,env(safe-area-inset-left))]',
+          !notice && 'pt-[max(0.75rem,env(safe-area-inset-top))]',
+        )}
+      >
         <div className="min-w-0 flex-1">
           <div className="text-[18px] font-semibold">选桌</div>
           <div className="truncate text-[13px] text-black/60" data-testid="emenu-desk-menu-name">
@@ -183,9 +188,10 @@ export function TableDesk({ locked, onLock, onMenu, onPick, onOpened, onOffline,
 /** 平板页整页按设计稿等比缩放（stage.tsx），缩放的那一层里 fixed 不贴屏幕：这一屏挂到 body 上 */
 const layer = (node: ReactNode) => createPortal(node, document.body);
 
-/** 断网、补发、结果待确认（顶上一条）：能处理的点开「结果待确认」 */
+/** 断网、补发、结果待确认（顶上一条）：能处理的点开「结果待确认」，避开 iPad Pro 11 顶部状态栏安全区 */
 function DeskNotice({ notice }: { notice: NonNullable<DeskProps['notice']> }) {
-  const cls = 'w-full bg-clay px-5 py-2 text-center text-[14px] text-white';
+  const cls =
+    'w-full bg-clay pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-2 pl-[max(1.25rem,env(safe-area-inset-left))] text-center text-[14px] text-white';
   return notice.onOpen ? (
     <button type="button" className={`tap relative min-h-11 ${cls}`} onClick={notice.onOpen} data-testid="emenu-desk-notice">
       {notice.text} · 点这里处理
@@ -224,7 +230,10 @@ function DeskLock({ onUnlock, onOffline, onExit, notice }: { onUnlock: (pin: str
     }
   };
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/90" data-testid="emenu-desk-locked">
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto overscroll-none bg-ink/90 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))]"
+      data-testid="emenu-desk-locked"
+    >
       {notice && (
         <div className="absolute inset-x-0 top-0">
           {/* 锁着时只写、不能点开（#646 安全审查 P1）：结果待确认里有完整手牌，要服务员解锁以后才处理 */}
@@ -281,7 +290,10 @@ function DeskLock({ onUnlock, onOffline, onExit, notice }: { onUnlock: (pin: str
 /** 这一餐选菜单（MU10）：只列管这一餐的 */
 function MenuChoice({ meal, ended, menus, onChoose }: { meal: string | null; ended: string | null; menus: TabletMenus['menus']; onChoose: (m: TabletMenus['menus'][number]) => void }) {
   return (
-    <div className="space-y-4 p-6" data-testid="emenu-desk-menus">
+    <div
+      className="space-y-4 overflow-y-auto pt-6 pr-[max(1.5rem,env(safe-area-inset-right))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pl-[max(1.5rem,env(safe-area-inset-left))]"
+      data-testid="emenu-desk-menus"
+    >
       {ended && (
         <p className="rounded-lg bg-ember-soft px-4 py-3 text-[15px]" role="status" data-testid="emenu-desk-meal-ended">
           {ended}，请选{meal ?? '这一餐'}的菜单
@@ -595,7 +607,7 @@ function TablePicker({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 px-5 py-3" role="tablist" aria-label="桌号分区">
+      <div className="flex flex-wrap items-center gap-2 py-3 pr-[max(1.25rem,env(safe-area-inset-right))] pl-[max(1.25rem,env(safe-area-inset-left))]" role="tablist" aria-label="桌号分区">
         {['', ...groups].map((g) => (
           <button
             key={g || 'all'}
@@ -613,7 +625,7 @@ function TablePicker({
           </button>
         ))}
         <input
-          className="ml-auto h-11 w-40 rounded-lg border border-black/20 bg-card px-3 text-[15px]"
+          className="ml-auto h-11 w-40 rounded-lg border border-black/20 bg-card px-3 text-[16px]"
           placeholder="输桌号"
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
@@ -645,7 +657,7 @@ function TablePicker({
           {error}
         </p>
       )}
-      <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-3 gap-3 overflow-y-auto px-5 pb-5 sm:grid-cols-4 lg:grid-cols-6">
+      <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-3 gap-3 overflow-y-auto pr-[max(1.25rem,env(safe-area-inset-right))] pb-[max(1.25rem,env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] sm:grid-cols-4 lg:grid-cols-6">
         {current && shown.length === 0 && <p className="col-span-full text-[15px] text-black/60">{tables.length === 0 ? '这份菜单所在的位置还没有桌：请在后台「餐饮 → 桌台」里建。' : '没有这张桌'}</p>}
         {shown.map((t) => {
           const off = clearing ? !(clearable(t) && t.state !== 'free') : t.state === 'cashier' || (t.state === 'dirty' && !t.tablet);

@@ -185,6 +185,8 @@ beforeAll(async () => {
   await sql`CREATE TABLE visit_group_buys (id bigint, store_id bigint, visit_id bigint, platform text, code text, deal_name text, face_cents bigint, cover_ticket boolean, line_ids bigint[], verification_id bigint, status text, checkout_id bigint, group_buy_coupon_id bigint, client_key uuid, business_date date, created_by bigint, created_at timestamptz, leave_cents bigint)`;
   await sql`CREATE TABLE visit_tag_locks (id bigint, visit_id bigint, lock_until timestamptz, released_at timestamptz, released_by bigint, release_kind text, tag_deposit_id bigint)`;
   await sql`CREATE TABLE bookings (id bigint, booking_no text, status text, arrival_visit_id bigint, arrived_at timestamptz)`;
+  // 现版本结账收齐了钱时看这几张手牌有没有没处理完的未结离店（店主 2026-12-27 GP5；异常表 187 才有）：写入期间临时建最小的空表（没有登记过），迁移前删掉
+  await sql`CREATE TABLE visit_incidents (id bigint, visit_id bigint, kind text, note text, amount_cents bigint, created_by bigint, created_at timestamptz)`;
   // 现版本结账时一起结束这几位客人在房态中心的登记单（190 才有）：写入期间临时建空表，迁移前删掉
   await sql`CREATE TABLE room_registrations (id bigint, space_id bigint, visit_id bigint, status text)`;
   // 现版本读房态规则时从种类是虫洞的房型带上虫洞位的业态（第 2 批 2d；房型表 190 才有，种类虫洞 690 才有）：写入期间临时建最小的空表，迁移前删掉
@@ -265,6 +267,7 @@ beforeAll(async () => {
   await sql`DROP TABLE bill_supplements`;
   await sql`ALTER TABLE hand_tags DROP COLUMN service_status, DROP COLUMN service_note`;
   await sql`DROP TABLE bookings`;
+  await sql`DROP TABLE visit_incidents`;
   await sql`DROP TABLE pay_refunds`;
   await sql`DROP TABLE pay_transactions`;
   await sql`ALTER TABLE visits DROP COLUMN pay_by_visit_id`;
