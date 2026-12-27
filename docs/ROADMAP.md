@@ -159,6 +159,9 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8114764564) · 旧部门归并修好，旧部门收掉（店主 2026-12-27，[设计](DEPT_ORG.md) 第 7 节，OG3、OG12、OG18），`1159_old_departments_quota.sql`：每周备用金额度公示不再算部门用过，换 `yuzu_drop_department`，`gf_quota_weeks` 的禁删触发器只在删整个没用过的部门时放行；自带的旧部门没用过的删掉，用过的前台归前厅部、餐饮归餐饮部、水吧归娱乐部，浴区停用。不动表结构、库存、单据、金额。回滚见 [1159](rollback/1159_old_departments_quota.down.sql)。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8114775098) · 发卡台「异常待办、高风险、异常手牌」并成「客人待处理、手牌待处理」（店主 2026-12-27，[设计](GUEST_PENDING.md)，GP1–GP12），`1160_guest_pending.sql`、`1161_guest_pending_validate.sql`：新增只追加的表 `visit_handlings`（处理了一次记一行），操作编号与「确认作废」在当时的约束上追加 `guest_handled`；不改已有数据，外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`。回滚见 [1161](rollback/1161_guest_pending_validate.down.sql)、[1160](rollback/1160_guest_pending.down.sql)，会丢掉「已处理」记录。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8115107296) · 物料全部覆盖导入能退回（店主 2026-12-27，[设计](ERP_V11.md)第 4.8 节，ES85–ES91），`1162_material_import_undo.sql`、`1163_material_import_undo_validate.sql`：加两张只追加的表 `material_import_snapshots`（每次全部覆盖留的底）、`material_import_reverts`（谁退回了哪一次）；外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有数据。回滚见 [1163](rollback/1163_material_import_undo_validate.down.sql)、[1162](rollback/1162_material_import_undo.down.sql)，回滚后以前的全部覆盖不能再退
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8116672818) · 网吧管理系统 N1、N2（店主 2026-12-27，[设计](NETCAFE.md) 第 11 节），已预留 `1164_netcafe.sql`、`1165_netcafe_validate.sql`，用于机位、游戏库和只追加的启动记录。本批只做状态读取，迁移另批提交。
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8117015117) · 新增「跨部门批量开通员工账号」权限配置（店主 2026-12-25），`1166_hr_import_cross_dept.sql`：先记 `position_config_log` 再给 `hr.lead`（人力行政部负责人）追加默认建议权限 `hr.importCrossDept`，不改表结构与已有员工账号、档案、业务数据。回滚见 [1166](rollback/1166_hr_import_cross_dept.down.sql)
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8118518136) · 泰格锁具 V4.0 衣柜同步、前台自动联动与柜况权限收敛（店主 2026-12-27，[设计](LOCKERS_V8149.md)第 9 节，GK1、GK3、GK7–GK9），`1167_taige_locker_sync.sql`、`1168_taige_locker_sync_validate.sql`：新增柜况与衣柜远程开柜权限 `frontdesk.lockers`（默认仅授前厅部负责人与员工、总经办，以及全权限的总裁与技术支持部，先记 `position_config_log` 再写 `position_suggestions`）；新建衣柜同步状态表 `locker_sync_states`，外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有账本与业务数据。回滚见 [1168](rollback/1168_taige_locker_sync_validate.down.sql)、[1167](rollback/1167_taige_locker_sync.down.sql)
 
 ## 8. 店主决策（2026-10-29 已签认）
 
@@ -306,7 +309,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - 设计稿：[`docs/NETCAFE.md`](NETCAFE.md)；店主定的 WK1、WK2 与默认做法 WK3–WK16 在 `docs/PENDING_DECISIONS.md`「网吧管理系统」。
 - 归主线。计费沿用休闲娱乐的使用单（8.2.20），补「台位绑电脑」与电脑这一头；外壳在新目录 `netcafe-shell/`，单独打包。
 - 分期：N0 现场选无盘、分网段、问合规（不写代码）；N1 台位绑电脑、锁屏与计时条、看板上的电脑状态；N2 游戏库与游戏菜单；N3 汤崎界面精修；N4 自助上机、机位点餐、换机、远程开关机另排。N1、N2 要迁移，开工时占号。
-- **进度**：2026-12-27 设计稿第 1 稿，未开发；等店主定 WK4（第一版怎么开台）与 WK3（无盘选哪一家）。
+- **进度**：2026-12-27 N1 第一批完成机位只读状态、费用估算和断网换客保护的逻辑（设计稿 §3.4）。未接入客机，未改计费。机位绑定、下机写入、看板和外壳待做。WK3（无盘选型）、WK4（怎么开台）与现场合规仍待确认。
 
 ## 更新记录
 

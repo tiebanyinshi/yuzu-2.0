@@ -8,18 +8,23 @@
 import { useRef, useState } from 'react';
 import type { BoardTag } from '@shared/frontdesk';
 import {
+  LOCKER_CLOTHES_MODE_LABELS,
+  LOCKER_MANUAL_SYNC_REASONS,
   releaseTargetFor,
   settleLockerCardPending,
   settleLockerSelectPending,
   type LockerCardPending,
   type LockerCardReadView,
   type LockerCardResult,
+  type LockerClothesMode,
   type LockerControllerInfo,
+  type LockerModeResult,
   type LockerOpenResult,
   type LockerPending,
   type LockerSelectPending,
   type LockerSelectResult,
   type LockerSelectView,
+  type LockerSyncOverview,
 } from '@shared/lockers';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -29,12 +34,13 @@ import type { useAsk } from './deskKit';
 import type { ReasonSpec } from './lockerDeskAsk';
 import type { Recent } from './lockerDeskSide';
 
-export type ControllerView = LockerControllerInfo & { reasons: string[]; cardReasons: string[]; selectReasons: string[] };
+export type ControllerView = LockerControllerInfo & { reasons: string[]; cardReasons: string[]; selectReasons: string[]; syncReasons?: string[] };
 type WriteResult = LockerCardResult & { code: string; boundTag: { id: number; code: string } | null };
 
 const isCard = (p: LockerPending): p is LockerCardPending => p.op !== 'release';
 const isSelect = (p: LockerPending): p is LockerSelectPending => p.op === 'release';
 const NEED_TAGS = '要「维护手牌池」权限（店长、值班经理）';
+const NEED_LOCKERS = '要「柜况与远程开柜」权限（前厅部、总经办、技术支持部或总裁）';
 const NOT_SAVED = '本机记不下待核对记录，没有发：浏览器存不了数据（隐私窗口或存满了），换个普通窗口再试';
 
 export function useLockerHardware(o: {
@@ -44,6 +50,7 @@ export function useLockerHardware(o: {
   no: (title: string, body?: string) => void;
   storeId: number;
   canTags: boolean;
+  canLockers: boolean;
   controller: ControllerView | null;
   /** 手牌板上这张牌此刻的样子（确认那一下再看一眼） */
   liveTag: (id: number) => BoardTag | null;
@@ -65,6 +72,27 @@ export function useLockerHardware(o: {
   const [phoneFailed, setPhoneFailed] = useState<string | null>(null);
   const phonesRef = useRef<LockerSelectView[] | null>(null);
   phonesRef.current = phones;
+  const [syncOverview, setSyncOverview] = useState<LockerSyncOverview | null>(null);
+  const [syncFailed, setSyncFailed] = useState<string | null>(null);
+
+  const loadSync = async (isLive: () => boolean = () => true) => {
+    if (!ctl?.canSync) return;
+    try {
+      const r = await api.get<LockerSyncOverview>('/api/lockers/sync');
+      if (!isLive()) return;
+      setSyncOverview(r);
+      setSyncFailed(null);
+    } catch (e) {
+      if (isLive()) setSyncFailed(errorMessage(e));
+    }
+  };
+  useLivePoll(
+    async (isLive) => {
+      if (ctl?.canSync) await loadSync(isLive);
+    },
+    [ctl?.canSync, o.storeId],
+    { intervalMs: 10_000 },
+  );
 
   const loadPhones = async (isLive: () => boolean = () => true) => {
     if (!ctl?.canSelect) return;
@@ -232,14 +260,14 @@ export function useLockerHardware(o: {
     });
   };
 
-  // ── 远程开柜 ──
+  // ── 远程开柜（店主 2026-12-27：前厅部普通员工、负责人、技术支持部、总经办与总裁均可远程开柜） ──
   const openLocker = async (t: BoardTag) => {
     if (!ctl?.canOpen)
       return o.no(
         ctl?.driver === 'none' || !ctl ? '这家店还没有接智能柜锁控制器，不能远程开柜' : '接的柜锁不能远程开柜（单机锁只有发卡器）',
         '到柜前用手牌或管理卡开（docs/LOCKERS_V8149.md 第 3 节）',
       );
-    if (!o.canTags) return o.no(`${t.visit ? '开在用的柜' : '开柜'}${NEED_TAGS}`, t.visit ? '客人在用的柜要值班经理用自己的账号来开' : '请值班经理用自己的账号来开');
+    if (!o.canLockers) return o.no(`${t.visit ? '开在用的柜' : '开柜'}${NEED_LOCKERS}`, '请由前厅部、技术支持部或管理层用自己的账号来开');
     if (o.blocked() || busy) return;
     const inUse = !!t.visit;
     const reason = await o.askReason({ title: `${inUse ? '开在用的柜' : '开柜'} ${t.code}`, pre: inUse ? '柜里有客人的东西。' : undefined, options: ctl.reasons });
@@ -338,5 +366,97 @@ export function useLockerHardware(o: {
     });
   };
 
-  return { card, busy, phones, phoneFailed, cardPending, selectPending, readCard, writeCard, clearCard, openLocker, phoneOpen, phoneRelease, loadPhones };
+  // ── 泰格 V4.0 衣柜同步（手动解锁/关锁、对账、失败重试） ──
+  const syncClothes = async (t: BoardTag, mode: LockerClothesMode) => {
+    if (!ctl?.canSync) return o.no('这家店还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
+    if (!o.canLockers) return o.no(`同步衣柜锁${NEED_LOCKERS}`);
+    if (o.blocked() || busy) return;
+    const label = LOCKER_CLOTHES_MODE_LABELS[mode];
+    const reason = await o.askReason({
+      title: `手动同步 ${t.code} → ${label}`,
+      pre: mode === 'in' ? '下发泰格「进场模式」后，客人手牌随时可刷开这个衣柜。' : '下发泰格「空闲模式」后，客人手牌将不能再开这个衣柜（仅清扫卡可开）。',
+      options: ctl.syncReasons?.length ? ctl.syncReasons : [...LOCKER_MANUAL_SYNC_REASONS],
+    });
+    if (reason === null) return;
+    await run(async () => {
+      try {
+        const r = await api.post<LockerModeResult>(`/api/lockers/${t.id}/sync`, { mode, reason });
+        if (r.ok) o.say({ title: `${t.code} 已同步为${label}（${reason}）`, body: r.message, code: t.code, tone: 'ok' });
+        else if (r.uncertain) o.say({ title: `${t.code} 同步结果待确认`, body: `${r.message}；稍后点「立即对账状态」核对`, code: t.code, tone: 'warn' });
+        else o.say({ title: `${t.code} 同步没成功`, body: r.message, code: t.code, tone: 'error' });
+      } catch (e) {
+        if (e instanceof UncertainError) {
+          o.say({ title: `${t.code} 同步结果待确认`, body: '没收到门店系统的回答，柜锁可能已经切好：请点「立即对账状态」核对', code: t.code, tone: 'warn' });
+        } else {
+          o.say({ title: `${t.code} 同步失败`, body: errorMessage(e), code: t.code, tone: 'error' });
+        }
+      }
+      void loadSync();
+    });
+  };
+
+  const reconcileClothes = async (pullCards: boolean) => {
+    if (!ctl?.canSync) return o.no('这家店还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
+    if (!o.canLockers) return o.no(`拉取泰格状态${NEED_LOCKERS}`);
+    if (busy) return;
+    await run(async () => {
+      try {
+        const r = await api.post<LockerSyncOverview>('/api/lockers/sync/reconcile', { pullCards });
+        setSyncOverview(r);
+        setSyncFailed(null);
+        const s = r.summary;
+        const warn = s.fault + s.modeMismatch + s.cardMismatch + s.failed;
+        o.say({
+          title: pullCards ? '已与泰格核对全店状态与芯片号' : '已拉取泰格全店衣柜状态',
+          body: `共 ${s.total} 个 · 已同步 ${s.synced} · 失败/待重试 ${s.failed + s.pending} · 锁故障 ${s.fault} · 锁态不一致 ${s.modeMismatch}${pullCards ? ` · 芯片号不一致 ${s.cardMismatch}` : ''}`,
+          code: null,
+          tone: warn > 0 ? 'warn' : 'ok',
+        });
+      } catch (e) {
+        o.say({ title: '拉取泰格状态失败', body: errorMessage(e), code: null, tone: 'error' });
+      }
+    });
+  };
+
+  const retryFailedSync = async () => {
+    if (!ctl?.canSync) return o.no('这家店还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
+    if (!o.canLockers) return o.no(`重试同步${NEED_LOCKERS}`);
+    if (busy) return;
+    await run(async () => {
+      try {
+        const r = await api.post<{ attempted: number; succeeded: number; failed: number }>('/api/lockers/sync/retry', {});
+        o.say({
+          title: r.attempted === 0 ? '当前没有待重试的衣柜同步' : `补发泰格衣柜同步：成功 ${r.succeeded} / ${r.attempted}`,
+          body: r.failed > 0 ? `仍有 ${r.failed} 个没成功，请检查泰格 9001 接口网络后重试` : undefined,
+          code: null,
+          tone: r.failed > 0 ? 'warn' : 'ok',
+        });
+      } catch (e) {
+        o.say({ title: '重试同步失败', body: errorMessage(e), code: null, tone: 'error' });
+      }
+      void loadSync();
+    });
+  };
+
+  return {
+    card,
+    busy,
+    phones,
+    phoneFailed,
+    cardPending,
+    selectPending,
+    syncOverview,
+    syncFailed,
+    readCard,
+    writeCard,
+    clearCard,
+    openLocker,
+    phoneOpen,
+    phoneRelease,
+    loadPhones,
+    loadSync,
+    syncClothes,
+    reconcileClothes,
+    retryFailedSync,
+  };
 }

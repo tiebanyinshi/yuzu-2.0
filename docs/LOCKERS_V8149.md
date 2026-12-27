@@ -284,3 +284,58 @@
 | `GET /api/lockers/bridge/master-cards` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 供联网柜锁桥同步本店全部在用万能卡芯片号白名单 |
 | `POST /api/lockers/bridge/master-swipe` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 柜锁桥在柜前发生万能卡刷卡开锁时实时回调（支持 `eventKey` 幂等防重）；在用万能卡放行并实时记录，停用万能卡拒绝并记录失败日志，同时 0.5 秒内推送至后台独立日志页 |
 
+## 9. 泰格锁具 V4.0 衣柜自动联动、双向对账与柜况权限收敛（店主 2026-12-27）
+
+基于沈阳泰格《泰格锁具系统对接文件 V4.0》（HTTP + POST + JSON，9001 端口），在原有柜锁桥架构上补齐衣柜（含 VIP 柜）自动联动、双向状态/卡号对账以及柜况权限收敛。
+
+### 9.1 经营规则边界（店主 2026-12-27 拍板）
+
+1. **只对接衣柜（含 VIP 柜）**：不调用泰格鞋柜接口（`/shoes/*`），泰格回调推送 `cabinetSort=0`（鞋柜）自动忽略。
+2. **锁牌外出不转消费模式**：客人办理 `away-lock` 时，衣柜在泰格侧保持当前进场状态，不调用 `/clothes/setCabinetConsumption`。
+3. **反结账不自动解锁**：办理 `voidCheckout` 时不自动下发解锁（避免误放已收回或准备复用的衣柜）；柜况页自动标出「模式不一致」，需要时由有权限人员手动点击「同步解锁（进场）」。
+4. **柜况页入口保留原位**：继续作为发卡台的「柜况」页签（`/crm/frontdesk?tab=tags`），不迁入 CRM 设置。
+5. **柜况与远程开柜权限收敛（`frontdesk.lockers`）**：迁移 `1167` 新增 `frontdesk.lockers` 权限，默认仅授**前厅部负责人、前厅部员工、总经办**以及固定全权限的**总裁、技术支持部**；其余部门默认不可见、不可调柜况与远程开柜接口。前厅部普通员工可直接远程开衣柜与手动同步衣柜，均必填原因并落审计，在用衣柜二次确认与重新拉取手牌板保护照旧保留。
+
+### 9.2 泰格 V4.0 衣柜柜锁桥（`taige-locker-bridge`）
+
+在门店局域网主机（如 Mac mini）以独立子命令启动，柚子服务端在 `.env` 配 `LOCKER_DRIVER=http` 与 `LOCKER_CAPABILITIES=open,sync`（如需发卡器或手机柜则并列配置）：
+
+```bash
+node dist/server/cli.js taige-locker-bridge \
+  --taige-url http://<泰格主机IP>:9001 \
+  --lido-id <商户ID> \
+  --token <与LOCKER_BRIDGE_TOKEN一致的32位以上密钥> \
+  --yuzu-url https://<柚子地址> \
+  --port 9300 \
+  --vip-space "" \
+  --mapping /path/to/taige-mapping.json
+```
+
+- **柜锁桥协议扩展（能力 `sync`）**：
+  - `POST /clothes/mode` → 调用泰格 `/clothes/setCabinetIn`（进场解锁）或 `/clothes/setCabinetFree`（空闲关锁）；超时或 5xx 时柚子侧自动回查 `/clothes/status`，远端已达目标模式按成功算，否则记 `uncertain`（结果待确认）。
+  - `POST /open` → 调用泰格 `/clothes/setCabinetOpen` 远程开锁。
+  - `POST /clothes/status` → 分批（每批最多 200 柜）调用泰格 `/clothes/getCabinetStatus`，兼容两字节运行状态/手牌状态编码。
+  - `POST /clothes/cards` → 分批调用泰格 `/clothes/getCardNumber` 拉取衣柜绑定芯片号用于对账。
+  - `POST /sendCabinetStatus` → 供泰格后台主动推送状态变更（仅放行白名单局域网 IP 并校验 `lidoId`），过滤出衣柜（`cabinetSort=1`）实时转发至柚子 `POST /api/lockers/bridge/cabinet-status`。
+- **现场差异兜底**：支持数字与字符串双格式回包（`status: 1` / `"1"`）；通过 `--vip-space`、`--qr-card`（自弹锁 `qrCode` 传芯片号）、`--allow-codes`（联调阶段仅放行指定空柜）及 `--mapping` 单柜例外映射 JSON 适配各门店编号规则，无需改代码。
+
+### 9.3 前台自动联动与单柜串行状态收敛
+
+- **触发点（均在数据库业务事务提交后非阻塞触发，绝不阻断开牌/结账）**：
+  - 前台开牌（`checkin`）→ 下发 `in`（进场解锁）
+  - 换牌（`swapTag`）→ 旧牌下发 `free`（空闲关锁）、新牌下发 `in`（进场解锁）
+  - 结账离场（`checkout`，仅结清来访单，跳过继续留店 `stays`）→ 下发 `free`
+  - 团员先离场（`teamLeave` / `teamLeaveTogether`）与代付先离场（`payByLeave`）收走实物手牌时 → 下发 `free`
+  - 撤销来访（`cancelVisit`）→ 下发 `free`
+- **防乱序与退避补偿（`locker_sync_states`，迁移 `1167`–`1168`）**：每张衣柜手牌最多一行，发牌/换牌/结账/离场/撤销在**同一业务事务内**按 `tag_id` 升序原子落盘目标模式与递增版本号 `desired_seq`（严格按业务提交顺序定序，杜绝并发结账后立即重发被迟到回调锁柜），**事务提交后**再在事务外按单柜串行下发硬件；万能卡应急开衣柜同步透传真实分区/性别/VIP 元数据；每分钟后台任务 `sweepClothesLockerSync` 带 10 柜 / 5 秒预算及桥不可达快速熔断（避免断网拖慢共享定时任务），桥可达时按指数退避（15s–300s）自动补偿并每 5 分钟轻量对账；柜况页提供同步总览、「立即对账状态」「核对泰格芯片号」「一键重试失败」及单柜「同步解锁（进场）」「同步关锁（空闲）」按钮。
+
+### 9.4 门店接口一览
+
+| 接口 | 权限 / 鉴权 | 说明 |
+| --- | --- | --- |
+| `GET /api/lockers/sync` | `frontdesk.lockers` | 读取本店衣柜同步总览、异常汇总（失败 / 硬件故障 / 模式不一致 / 芯片号不一致）与逐柜状态 |
+| `POST /api/lockers/:id/sync` | `frontdesk.lockers` | 单柜手动同步 `in` 或 `free`（必填原因，记审计 `locker_clothes_synced`） |
+| `POST /api/lockers/sync/retry` | `frontdesk.lockers` | 立即批量重试待同步 / 失败 / 待确认衣柜 |
+| `POST /api/lockers/sync/reconcile` | `frontdesk.lockers` | 主动拉取泰格全店衣柜实时状态（`pullCards: true` 时同步拉取卡号核对芯片号差异），记审计 `locker_clothes_reconciled` |
+| `POST /api/lockers/bridge/cabinet-status` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 接收柜锁桥转发的泰格 `sendCabinetStatus` 实时衣柜状态推送 |
+

@@ -10,7 +10,20 @@
 import type { AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import { z } from 'zod';
-import type { LockerCardLock, LockerCardRead, LockerCardResult, LockerDoor, LockerOpenResult, LockerSelectResult, LockerSelectSlot } from '@shared/lockers';
+import type {
+  LockerCardLock,
+  LockerCardRead,
+  LockerCardResult,
+  LockerClothesMode,
+  LockerDoor,
+  LockerModeResult,
+  LockerOpenResult,
+  LockerRemoteMode,
+  LockerRemoteRunStatus,
+  LockerRemoteStatus,
+  LockerSelectResult,
+  LockerSelectSlot,
+} from '@shared/lockers';
 import { baseServerOptions, installErrorHandler, installRequestId, sharedKeyMatcher } from '../lib/http-kit';
 import { parse } from '../lib/validate';
 
@@ -31,6 +44,7 @@ interface MockSlot {
 
 export class MockLockerHardware {
   private readonly opened = new Set<string>();
+  readonly clothes = new Map<string, { runMode: LockerRemoteMode; runStatus: LockerRemoteRunStatus; cardUid: string | null }>();
   card: MockCard | null;
   readonly slots = new Map<string, MockSlot>(MOCK_SELECT_NOS.map((no) => [no, { uid: null, since: null, doorOpen: false }]));
 
@@ -41,6 +55,38 @@ export class MockLockerHardware {
   open(code: string): LockerOpenResult {
     this.opened.add(code);
     return { code, opened: true, uncertain: false, message: '已开（模拟）' };
+  }
+
+  setClothesMode(code: string, mode: LockerClothesMode): LockerModeResult {
+    const key = code.toUpperCase();
+    const prev = this.clothes.get(key);
+    this.clothes.set(key, { runMode: mode, runStatus: prev?.runStatus ?? 'ok', cardUid: prev?.cardUid ?? null });
+    return { code: key, mode, ok: true, uncertain: false, message: mode === 'in' ? '已设进场解锁（模拟）' : '已设空闲关锁（模拟）' };
+  }
+
+  clothesStatus(codes: readonly string[]): LockerRemoteStatus[] {
+    return codes.map((raw) => {
+      const code = raw.toUpperCase();
+      const s = this.clothes.get(code);
+      const runMode = s?.runMode ?? 'free';
+      return {
+        code,
+        known: true,
+        runMode,
+        runStatus: s?.runStatus ?? 'ok',
+        sellStatus: runMode === 'in' ? 'sold' : 'unsold',
+        handStatus: 'absent',
+        cardUid: s?.cardUid ?? null,
+      };
+    });
+  }
+
+  clothesCards(codes: readonly string[]): Array<{ code: string; cardUid: string | null; known: boolean }> {
+    return codes.map((raw) => {
+      const code = raw.toUpperCase();
+      const s = this.clothes.get(code);
+      return { code, cardUid: s?.cardUid ?? null, known: true };
+    });
   }
 
   doors(codes: readonly string[]): LockerDoor[] {
@@ -139,6 +185,13 @@ const WriteBody = z.object({ code: z.string().trim().max(32).default(''), uid: z
 const ClearBody = z.object({ uid: z.string().trim().max(64).nullable().optional() });
 const SelectOpenBody = z.object({ no: z.string().trim().max(32).default('') });
 const SelectReleaseBody = z.object({ no: z.string().trim().max(32).default(''), uid: z.string().trim().max(64).nullable().optional() });
+const ClothesModeBody = z.object({ code: z.string().trim().min(1).max(32), mode: z.enum(['in', 'free']) });
+const ClothesItemsBody = z.object({
+  items: z
+    .array(z.object({ code: z.string().trim().min(1).max(32) }))
+    .max(500)
+    .default([]),
+});
 
 /**
  * 起一个模拟柜锁桥（只在本机地址上听）；token 是门店系统 LOCKER_BRIDGE_TOKEN 要配的那把。
@@ -181,6 +234,18 @@ export async function startMockLockerBridge(opts: { host?: string; port?: number
     const { no, uid } = parse(SelectReleaseBody, req.body ?? {});
     const r = hardware.selectRelease(no, uid || null);
     return { ok: r.ok, message: r.message };
+  });
+  app.post('/clothes/mode', async (req) => {
+    const { code, mode } = parse(ClothesModeBody, req.body ?? {});
+    return hardware.setClothesMode(code, mode);
+  });
+  app.post('/clothes/status', async (req) => {
+    const { items } = parse(ClothesItemsBody, req.body ?? {});
+    return { items: hardware.clothesStatus(items.map((x) => x.code)) };
+  });
+  app.post('/clothes/cards', async (req) => {
+    const { items } = parse(ClothesItemsBody, req.body ?? {});
+    return { items: hardware.clothesCards(items.map((x) => x.code)) };
   });
   await app.listen({ host, port: opts.port ?? 0 });
   const { port } = app.server.address() as AddressInfo;

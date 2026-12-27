@@ -273,6 +273,26 @@ describe('权限模板（表 3 逐列）', () => {
       expect(perms).not.toContain('catalog.manage');
       expect(perms).not.toContain('staff.dept');
     });
+    await step('柜况管理与衣柜远程开柜 / 泰格同步（frontdesk.lockers，店主 2026-12-27）：默认仅授前厅部负责人与员工、总经办、技术支持部与总裁', () => {
+      const holders = POSITIONS.filter((p) => !hasAllPermissions(p.key) && positionDefaults(p.key, ALL_PERMISSIONS).includes('frontdesk.lockers')).map((p) => p.key);
+      expect(holders.sort()).toEqual(['front.lead', 'front.staff', 'gmo']);
+      for (const k of ['president', 'tech.lead', 'tech.staff'] as const) expect(positionDefaults(k, ALL_PERMISSIONS), k).toContain('frontdesk.lockers');
+      for (const k of [
+        'male.lead',
+        'male.staff',
+        'female.lead',
+        'female.staff',
+        'dining.lead',
+        'dining.staff',
+        'ent.lead',
+        'ent.staff',
+        'wellness.staff',
+        'eng.staff',
+        'finance.lead',
+        'xlaundryaa.staff',
+      ] as const)
+        expect(positionDefaults(k, ALL_PERMISSIONS), k).not.toContain('frontdesk.lockers');
+    });
   });
 });
 
@@ -367,6 +387,14 @@ test('算权限', async ({ step }) => {
   await step('有财务职责的账号照旧看不到营销成本（HY14）：财务部负责人', () =>
     expect(permissionsOf({ role: 'backoffice', duties: ['payable', 'cost'], position: 'finance.lead', adjust: { add: ['marketing.cost'], remove: [] } })).not.toContain('marketing.cost'),
   );
+  await step('跨部门批量开通员工账号（hr.importCrossDept）：默认只给人力行政部负责人，可按岗位或个人微调开关', () => {
+    const defaultHolders = POSITIONS.filter((p) => !hasAllPermissions(p.key) && positionDefaults(p.key, ALL_PERMISSIONS).includes('hr.importCrossDept')).map((p) => p.key);
+    expect(defaultHolders).toEqual(['hr.lead']);
+    expect(LOCKED_PERMISSIONS).not.toContain('hr.importCrossDept');
+    expect(permissionsOf({ role: 'backoffice', position: 'hr.lead', adjust: { add: [], remove: ['hr.importCrossDept'] } })).not.toContain('hr.importCrossDept');
+    expect(permissionsOf({ role: 'backoffice', position: 'hr.staff', adjust: { add: ['hr.importCrossDept'], remove: [] } })).toContain('hr.importCrossDept');
+    expect(permissionsOf({ role: 'backoffice', position: 'hr.staff' }, { roles: {}, positions: { 'hr.staff': { add: ['hr.importCrossDept'], remove: [] } } })).toContain('hr.importCrossDept');
+  });
 });
 
 test('老账号自己选岗（GW7，店主定方案 B：按原来的岗位与职责限定部门）', async ({ step }) => {

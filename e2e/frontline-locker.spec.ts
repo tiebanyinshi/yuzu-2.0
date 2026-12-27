@@ -406,6 +406,7 @@ test.describe('前端线 · 柜况（新版）· 确认问句', () => {
         canDoors: false,
         canCard: false,
         canSelect: false,
+        canSync: false,
         reasons: ['客人忘带手牌', '手牌失灵', '清洁、检修', '客人遗留物品'],
         cardReasons: [],
         selectReasons: [],

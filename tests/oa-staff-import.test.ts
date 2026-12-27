@@ -28,7 +28,7 @@ test('OA-02 账号与批量开通', async ({ step }) => {
     expect(t.rawPayload.subarray(0, 2).toString()).toBe('PK');
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/oa/employees/import/preview', { fileName: 'a.csv', csv: csv('甲,13811110000,,前厅部,,,') })).status).toBe(403);
   });
-  await step('预览：逐行写出问题；人力行政部负责人不能开部门负责人', async () => {
+  await step('预览：逐行写出问题；人力行政部负责人默认可跨部门开其他部门员工，但仍不能开部门负责人与总经办', async () => {
     const r = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import/preview', {
       fileName: '员工.csv',
       csv: csv(
@@ -54,16 +54,82 @@ test('OA-02 账号与批量开通', async ({ step }) => {
     expect(p.rows[4]!.issues.join()).toContain('姓名没填');
     expect(p.rows[4]!.issues.join()).toContain('登录账号就是手机号');
     expect(p.issueCount).toBe(4);
-    // 权限比自己多的岗位（财务部员工）：人力行政部负责人开不了，要总裁开
+    // 默认带「跨部门批量开通员工账号」（hr.importCrossDept）的人力行政部负责人：可直接预览并批量开通财务部员工档案与账号
     const fin = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import/preview', { fileName: 'f.csv', csv: csv('出纳甲,13811110091,,财务部,员工,,', '出纳乙,13811110092,,财务部,员工,,') });
-    const finRows = (fin.body as StaffImportPreview).rows;
-    expect(finRows.every((x) => x.issues.some((i) => i.includes('只能开「人力行政部员工」') && i.includes('要总裁开')))).toBe(true);
-    const finApply = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import', { clientKey: randomUUID(), fileName: 'f.csv', csv: csv('出纳甲,13811110091,,财务部,员工,,') });
-    expect(code(finApply)).toBe('IMPORT_INVALID');
+    expect(fin.status, JSON.stringify(fin.body)).toBe(200);
+    const finPreview = fin.body as StaffImportPreview;
+    expect(finPreview.issueCount).toBe(0);
+    expect(finPreview.rows.map((x) => [x.username, x.position, x.issues])).toEqual([
+      ['13811110091', 'finance.staff', []],
+      ['13811110092', 'finance.staff', []],
+    ]);
+    const finApply = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import', {
+      clientKey: randomUUID(),
+      fileName: 'f.csv',
+      csv: csv('出纳甲,13811110091,F001,财务部,员工,2026-12-25,'),
+    });
+    expect(finApply.status, JSON.stringify(finApply.body)).toBe(201);
+    expect((finApply.body as StaffImportResult).accounts.map((x) => [x.username, x.position])).toEqual([['13811110091', 'finance.staff']]);
     // 有问题的不能开
     const a = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import', { clientKey: randomUUID(), fileName: '员工.csv', csv: csv('李四,13811110001,E102,不存在部,,,') });
     expect(a.status).toBe(422);
     expect(code(a)).toBe('IMPORT_INVALID');
+  });
+  await step('跨部门批量开通权限开关：未授 hr.importCrossDept 时拦其他部门员工；单独授予后可跨部门开员工，仍不能开负责人与总经办', async () => {
+    const created = await api(ctx.app, ctx.owner, 'POST', '/api/staff', {
+      username: 'imp_hr_staff',
+      displayName: '人事专员',
+      position: 'hr.staff',
+      password: PASSWORD,
+      permissionAdjust: { add: ['hr.org'], remove: [] },
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const hrStaffId = (created.body as { id: number }).id;
+    await ctx.sql`UPDATE staff SET must_change_password = false WHERE id = ${hrStaffId}`;
+    const hrStaff = await login(ctx.app, 'imp_hr_staff');
+
+    // 未授 hr.importCrossDept：可以开人力行政部员工，但不能开财务部员工
+    const blocked = await api(ctx.app, hrStaff, 'POST', '/api/oa/employees/import/preview', {
+      fileName: 'hr-only.csv',
+      csv: csv('人事甲,13811110093,,人力行政部,员工,,', '出纳丁,13811110094,,财务部,员工,,'),
+    });
+    expect(blocked.status, JSON.stringify(blocked.body)).toBe(200);
+    const bp = blocked.body as StaffImportPreview;
+    expect(bp.rows[0]!.issues).toEqual([]);
+    expect(bp.rows[1]!.issues.some((i) => i.includes('只能开「人力行政部员工」') && i.includes('要总裁开') && i.includes('跨部门批量开通员工账号'))).toBe(true);
+    const blockedApply = await api(ctx.app, hrStaff, 'POST', '/api/oa/employees/import', {
+      clientKey: randomUUID(),
+      fileName: 'hr-only.csv',
+      csv: csv('出纳丁,13811110094,,财务部,员工,,'),
+    });
+    expect(code(blockedApply)).toBe('IMPORT_INVALID');
+
+    // 通过个人微调单独授予 hr.importCrossDept 后：能跨部门开财务部员工，但仍不能开部门负责人与总经办
+    const grant = await api(ctx.app, ctx.owner, 'PUT', `/api/staff/${hrStaffId}`, {
+      displayName: '人事专员',
+      active: true,
+      position: 'hr.staff',
+      permissionAdjust: { add: ['hr.org', 'hr.importCrossDept'], remove: [] },
+    });
+    expect(grant.status, JSON.stringify(grant.body)).toBe(200);
+
+    const allowed = await api(ctx.app, hrStaff, 'POST', '/api/oa/employees/import/preview', {
+      fileName: 'cross.csv',
+      csv: csv('出纳丁,13811110094,,财务部,员工,,', '财务主管,13811110095,,财务部,负责人,,', '总经办甲,13811110096,,总经办,员工,,'),
+    });
+    expect(allowed.status, JSON.stringify(allowed.body)).toBe(200);
+    const ap = allowed.body as StaffImportPreview;
+    expect(ap.rows[0]).toMatchObject({ position: 'finance.staff', issues: [] });
+    expect(ap.rows[1]!.issues.join()).toContain('部门负责人的账号要总裁开');
+    expect(ap.rows[2]!.issues.join()).toContain('总经办的账号要总裁开');
+
+    const okCross = await api(ctx.app, hrStaff, 'POST', '/api/oa/employees/import', {
+      clientKey: randomUUID(),
+      fileName: 'cross-ok.csv',
+      csv: csv('出纳丁,13811110094,,财务部,员工,,'),
+    });
+    expect(okCross.status, JSON.stringify(okCross.body)).toBe(201);
+    expect((okCross.body as StaffImportResult).accounts.map((x) => [x.username, x.position])).toEqual([['13811110094', 'finance.staff']]);
   });
   await step('开通：建账号（临时密码、首次登录要改）、岗位、档案、门店；原样重提不开两遍、不再给密码', async () => {
     const body = { clientKey: randomUUID(), fileName: '十一月新人.csv', csv: csv('孙七,13811110011,E201,人力行政部,,2026-11-01,', '周八,13811110012,,人力行政部,员工,,13811110012') };

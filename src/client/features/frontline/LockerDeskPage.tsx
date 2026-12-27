@@ -76,7 +76,7 @@ import {
   type ZoneKey,
 } from './lockerDeskModel';
 import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
-import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, type Act, type Recent } from './lockerDeskSide';
+import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, TaigeSyncBox, type Act, type Recent } from './lockerDeskSide';
 import { autoFocusField } from '../../lib/keysMode';
 
 const exKey = ['frontdesk', 'tag-exceptions'] as const;
@@ -87,8 +87,8 @@ const IDLE_SORT_PREF = 'yuzu.lockers.idleSort';
 
 export function LockerDeskPage() {
   const can = useCan();
-  // 侧栏的导航表里没有这一页（新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：照旧版，能看在店手牌的才进来
-  if (!can('frontdesk.read')) return <Navigate to="/crm" replace />;
+  // 店主 2026-12-27：柜况页仅限前厅部、总经办、技术支持部与总裁（frontdesk.lockers）进入
+  if (!can('frontdesk.lockers')) return <Navigate to="/crm" replace />;
   return <LockerDesk />;
 }
 
@@ -100,6 +100,7 @@ function LockerDesk() {
   const storeId = session.store.id;
   const canLock = can('frontdesk.operate');
   const canTags = can('frontdesk.tags');
+  const canLockers = can('frontdesk.lockers');
   /** 解锁：前厅部负责人及以上，和维护手牌池的（店主 2026-12-27 GP4） */
   const canUnlock = UNLOCK_PERMISSIONS.some((p) => can(p));
   const inputRef = useRef<HTMLInputElement>(null);
@@ -297,6 +298,7 @@ function LockerDesk() {
     no,
     storeId,
     canTags,
+    canLockers,
     controller: ctl,
     liveTag: (id) => boardRef.current.find((t) => t.id === id) ?? null,
     freshTag: async (id) => {
@@ -312,6 +314,7 @@ function LockerDesk() {
   const phoneList = phones.filter((s) => phoneMatches(s, pfilter));
   const selPhone = phoneList.find((s) => s.no === selNo) ?? phoneList[0] ?? null;
   const holding = useMemo(() => new Map(phones.filter((s) => s.holder).map((s) => [s.holder!.code, s.no])), [phones]);
+  const syncByTagId = useMemo(() => new Map((hw.syncOverview?.items ?? []).map((x) => [x.tagId, x])), [hw.syncOverview]);
 
   // ── 找柜子、换区 ──
   const goTo = (t: BoardTag) => {
@@ -651,7 +654,7 @@ function LockerDesk() {
         name: t.serviceStatus === 'paused' ? '恢复使用' : '暂停使用',
         why: busyUse || (s === 'inactive' ? '停用了' : t.serviceStatus === 'repair' ? '先修好' : canTags ? '' : '要值班经理及以上'),
       },
-      { key: 'F5', name: s === 'in_use' ? '开在用的柜（要再确认）' : '开柜', why: !ctl?.canOpen ? '没接柜锁控制器' : canTags ? '' : '要值班经理及以上' },
+      { key: 'F5', name: s === 'in_use' ? '开在用的柜（要再确认）' : '开柜', why: !ctl?.canOpen ? '没接柜锁控制器' : canLockers ? '' : '要柜况与远程开柜权限' },
       { key: 'F6', name: '本区开空柜打扫', why: '暂未开放' },
       { key: 'F7', name: '本区打扫完', why: '暂未开放' },
       { key: 'F10', name: '写卡', why: !ctl?.canCard ? '没接发卡器' : canTags ? '' : '要值班经理及以上' },
@@ -885,6 +888,7 @@ function LockerDesk() {
                     tag={t}
                     now={now}
                     parity={parity}
+                    sync={syncByTagId.get(t.id)}
                     selected={t.code === sel?.code}
                     just={justCodes.has(t.code)}
                     onPick={() => {
@@ -916,10 +920,24 @@ function LockerDesk() {
                   phone={ctl?.canSelect && hw.phones ? (holding.get(sel.code) ?? null) : undefined}
                   parity={parity}
                   now={now}
+                  sync={syncByTagId.get(sel.id)}
+                  canSync={!!ctl?.canSync}
+                  canLockers={canLockers}
+                  onSyncClothes={(mode) => void hw.syncClothes(sel, mode)}
                   acts={tagActs(sel)}
                   onAct={press}
                 />
               )}
+          {ctl?.canSync && (
+            <TaigeSyncBox
+              overview={hw.syncOverview}
+              failedText={hw.syncFailed}
+              busy={hw.busy}
+              onReconcile={() => void hw.reconcileClothes(false)}
+              onPullCards={() => void hw.reconcileClothes(true)}
+              onRetry={() => void hw.retryFailedSync()}
+            />
+          )}
           <EncoderBox
             canCard={!!ctl?.canCard}
             card={hw.card}

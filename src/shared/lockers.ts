@@ -75,11 +75,11 @@ export interface LockerDoor {
 }
 
 /**
- * 控制器能做的事（LOCKER_CAPABILITIES，文档第 6、7 节）：open 远程开柜、doors 查柜门、card 发卡器（读、写、清 M1 手牌）、
- * select 自选柜（手机柜：列出谁占着哪个、远程开一个、释放）。单机电池锁开不了远程，只有前台的发卡器：配 card；
- * 泰格联网锁（店主 2026-11-27）接上以后配 open,doors,card,select。
+ * 控制器能做的事（LOCKER_CAPABILITIES，文档第 6、7、9 节）：open 远程开柜、doors 查柜门、card 发卡器（读、写、清 M1 手牌）、
+ * select 自选柜（手机柜：列出谁占着哪个、远程开一个、释放）、sync 衣柜锁模式同步与对账（泰格 V4.0：进场解锁、离场关锁、查状态与芯片号）。
+ * 单机电池锁开不了远程，只有前台的发卡器：配 card；泰格 V4.0 联网衣柜锁配 open,sync（有手机柜再加 select）。
  */
-export const LOCKER_CAPABILITIES = ['open', 'doors', 'card', 'select'] as const;
+export const LOCKER_CAPABILITIES = ['open', 'doors', 'card', 'select', 'sync'] as const;
 export type LockerCapability = (typeof LOCKER_CAPABILITIES)[number];
 
 export interface LockerControllerInfo {
@@ -92,6 +92,8 @@ export interface LockerControllerInfo {
   canCard: boolean;
   /** 能不能看、开、释放自选柜（手机柜） */
   canSelect: boolean;
+  /** 能不能与锁具后台双向同步衣柜开锁/关锁状态与芯片号（泰格 V4.0） */
+  canSync: boolean;
 }
 
 /** 一张手牌能开的一把锁：衣物柜、手机柜、其他（鞋柜等）。手牌号 → 哪几把锁由柜锁桥的对照表定 */
@@ -317,3 +319,166 @@ export const isLockerReleaseReserved = (t: { serviceStatus: string; serviceNote:
 
 /** 远程开、释放自选柜的原因（必填，记审计）；常用的几句 */
 export const LOCKER_SELECT_REASONS = ['客人忘带手牌', '客人已退牌', '手牌失灵', '一牌多柜', '清洁、检修'] as const;
+
+// ───────────────────────── 泰格 V4.0 衣柜锁同步与对账（店主 2026-12-27，文档第 9 节） ─────────────────────────
+
+/** 下发给泰格衣柜锁的目标模式：in 进场（手牌随时可开柜）；free 空闲（手牌不可开柜，清扫卡可开） */
+export const LOCKER_CLOTHES_MODES = ['in', 'free'] as const;
+export type LockerClothesMode = (typeof LOCKER_CLOTHES_MODES)[number];
+export const LOCKER_CLOTHES_MODE_LABELS: Record<LockerClothesMode, string> = { in: '进场（手牌可开）', free: '空闲（手牌关锁）' };
+
+/** 下发同步状态 */
+export const LOCKER_SYNC_STATUSES = ['idle', 'pending', 'synced', 'failed', 'uncertain'] as const;
+export type LockerSyncStatus = (typeof LOCKER_SYNC_STATUSES)[number];
+export const LOCKER_SYNC_STATUS_LABELS: Record<LockerSyncStatus, string> = {
+  idle: '未同步',
+  pending: '待同步',
+  synced: '已同步',
+  failed: '同步失败',
+  uncertain: '结果待确认',
+};
+
+/** 泰格衣柜锁远端运行模式（runMode）：0 空闲 / 1 进场 / 2 消费 / 3 离场 */
+export const LOCKER_REMOTE_MODES = ['free', 'in', 'consumption', 'out'] as const;
+export type LockerRemoteMode = (typeof LOCKER_REMOTE_MODES)[number];
+export const LOCKER_REMOTE_MODE_LABELS: Record<LockerRemoteMode, string> = {
+  free: '空闲（关锁）',
+  in: '进场（可开）',
+  consumption: '消费锁定',
+  out: '离场模式',
+};
+
+/** 泰格衣柜锁远端硬件运行状态（runStatus）：0 正常 / 1 通讯故障 / 2 锁具异常 */
+export const LOCKER_REMOTE_RUN_STATUSES = ['ok', 'comm_fault', 'lock_fault'] as const;
+export type LockerRemoteRunStatus = (typeof LOCKER_REMOTE_RUN_STATUSES)[number];
+export const LOCKER_REMOTE_RUN_LABELS: Record<LockerRemoteRunStatus, string> = {
+  ok: '正常',
+  comm_fault: '通讯故障',
+  lock_fault: '锁具异常',
+};
+
+/** 泰格衣柜锁远端售卖状态（sellStatus）：1 未售卖 / 2 已售卖 / 3 禁用 */
+export const LOCKER_REMOTE_SELL_STATUSES = ['unsold', 'sold', 'forbidden'] as const;
+export type LockerRemoteSellStatus = (typeof LOCKER_REMOTE_SELL_STATUSES)[number];
+
+/** 泰格衣柜锁远端手牌状态（handStatus）：0 无手牌 / 1 有手牌 */
+export const LOCKER_REMOTE_HAND_STATUSES = ['absent', 'present'] as const;
+export type LockerRemoteHandStatus = (typeof LOCKER_REMOTE_HAND_STATUSES)[number];
+
+/** 触发衣柜同步的业务来源 */
+export const LOCKER_SYNC_SOURCES = ['checkin', 'swap_in', 'swap_out', 'checkout', 'team_leave', 'pay_by_leave', 'cancel', 'manual'] as const;
+export type LockerSyncSource = (typeof LOCKER_SYNC_SOURCES)[number];
+export const LOCKER_SYNC_SOURCE_LABELS: Record<LockerSyncSource, string> = {
+  checkin: '前台开牌',
+  swap_in: '换牌新柜',
+  swap_out: '换牌旧柜',
+  checkout: '结账离场',
+  team_leave: '团员先走收牌',
+  pay_by_leave: '代付离场收牌',
+  cancel: '撤销来访',
+  manual: '手动同步',
+};
+
+/** 传给柜锁桥的衣柜元数据（用于泰格 V4.0 拆分区号、四位编号、性别与可选 qrCode 卡号） */
+export interface LockerClothesMeta {
+  code: string;
+  zone: TagZone;
+  kind: TagKind;
+  vipLevel?: number | null;
+  cardUid?: string | null;
+}
+
+/** 柜锁桥设置衣柜进场/空闲模式的结果 */
+export interface LockerModeResult {
+  code: string;
+  mode: LockerClothesMode;
+  ok: boolean;
+  uncertain: boolean;
+  message: string;
+}
+
+/** 柜锁桥查询或泰格主动回调的单个衣柜远端状态 */
+export interface LockerRemoteStatus {
+  code: string;
+  known: boolean;
+  runMode: LockerRemoteMode | null;
+  runStatus: LockerRemoteRunStatus | null;
+  sellStatus: LockerRemoteSellStatus | null;
+  handStatus: LockerRemoteHandStatus | null;
+  cardUid: string | null;
+  message?: string;
+}
+
+/** 衣柜同步异常类别：hardware 锁具故障 / sync_error 下发失败或待确认 / mode_mismatch 泰格模式与在店状态不一致 / card_mismatch 芯片号不一致 */
+export type LockerSyncIssue = 'hardware_fault' | 'sync_error' | 'mode_mismatch' | 'card_mismatch';
+export const LOCKER_SYNC_ISSUE_LABELS: Record<LockerSyncIssue, string> = {
+  hardware_fault: '锁具故障',
+  sync_error: '同步失败',
+  mode_mismatch: '锁态不一致',
+  card_mismatch: '芯片号不一致',
+};
+
+/** 柜况页展示的一张衣柜实时同步视图 */
+export interface LockerSyncItemView {
+  tagId: number;
+  code: string;
+  inStore: boolean;
+  expectedMode: LockerClothesMode;
+  desiredMode: LockerClothesMode | null;
+  desiredSeq: number;
+  desiredSource: LockerSyncSource | null;
+  desiredReason: string | null;
+  desiredAt: string | null;
+  appliedMode: LockerClothesMode | null;
+  syncStatus: LockerSyncStatus;
+  lastAttemptAt: string | null;
+  syncedAt: string | null;
+  lastError: string | null;
+  retryCount: number;
+  nextRetryAt: string | null;
+  remoteMode: LockerRemoteMode | null;
+  remoteRunStatus: LockerRemoteRunStatus | null;
+  remoteSellStatus: LockerRemoteSellStatus | null;
+  remoteHandStatus: LockerRemoteHandStatus | null;
+  remoteCardUid: string | null;
+  remoteReportedAt: string | null;
+  localCardUid: string | null;
+  issues: LockerSyncIssue[];
+}
+
+export interface LockerSyncSummary {
+  total: number;
+  synced: number;
+  pending: number;
+  failed: number;
+  fault: number;
+  modeMismatch: number;
+  cardMismatch: number;
+}
+
+export interface LockerSyncOverview {
+  enabled: boolean;
+  summary: LockerSyncSummary;
+  items: LockerSyncItemView[];
+}
+
+/** 计算单柜存在的同步异常（用于柜况页标红告警与对账汇总） */
+export function computeLockerSyncIssues(input: {
+  inStore: boolean;
+  syncStatus: LockerSyncStatus;
+  remoteMode: LockerRemoteMode | null;
+  remoteRunStatus: LockerRemoteRunStatus | null;
+  remoteCardUid: string | null;
+  localCardUid: string | null;
+}): LockerSyncIssue[] {
+  const issues: LockerSyncIssue[] = [];
+  if (input.remoteRunStatus && input.remoteRunStatus !== 'ok') issues.push('hardware_fault');
+  if (input.syncStatus === 'failed' || input.syncStatus === 'uncertain') issues.push('sync_error');
+  const expected: LockerClothesMode = input.inStore ? 'in' : 'free';
+  if (input.remoteMode && input.remoteMode !== expected) issues.push('mode_mismatch');
+  if (input.remoteCardUid && input.localCardUid && input.remoteCardUid !== input.localCardUid) issues.push('card_mismatch');
+  return issues;
+}
+
+/** 柜况页手动同步衣柜解锁/关锁的常用原因 */
+export const LOCKER_MANUAL_SYNC_REASONS = ['反结账恢复解锁', '异常状态校准', '锁具断网补同步', '前台应急关锁'] as const;

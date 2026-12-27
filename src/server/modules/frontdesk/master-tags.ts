@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ISO_DATE, zonedText } from '@shared/business-date';
-import type { TagZone } from '@shared/frontdesk';
+import type { TagKind, TagZone } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import { toHalfWidth } from '@shared/halfwidth';
 import { ROLE_LABELS } from '@shared/labels';
@@ -367,6 +367,9 @@ interface LockerTargetSnapshot {
   lockerCode: string;
   lockerKind: LockerLockKind;
   lockerZone: TagZone | null;
+  tagKind: TagKind | null;
+  vipLevel: number | null;
+  tagCardUid: string | null;
   lockerTagId: number | null;
   visitId: number | null;
   visitNo: string | null;
@@ -374,8 +377,8 @@ interface LockerTargetSnapshot {
 
 async function resolveLockerSnapshot(db: Db, lockerCode: string, explicitKind?: LockerLockKind): Promise<LockerTargetSnapshot> {
   const store = currentStoreId();
-  const [t] = await db<{ id: number; zone: TagZone; visitId: number | null; visitNo: string | null }[]>`
-    SELECT t.id, t.zone, v.id AS visit_id, v.visit_no
+  const [t] = await db<{ id: number; zone: TagZone; kind: TagKind; vipLevel: number | null; cardUid: string | null; visitId: number | null; visitNo: string | null }[]>`
+    SELECT t.id, t.zone, t.kind, t.vip_level, t.card_uid, v.id AS visit_id, v.visit_no
     FROM hand_tags t LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
     WHERE t.store_id = ${store} AND t.code = ${lockerCode} AND t.deleted_at IS NULL`;
   const inferred: LockerLockKind = explicitKind ?? (t ? 'clothes' : /^P\d+$/i.test(lockerCode) ? 'phone' : 'other');
@@ -383,6 +386,9 @@ async function resolveLockerSnapshot(db: Db, lockerCode: string, explicitKind?: 
     lockerCode,
     lockerKind: inferred,
     lockerZone: t?.zone ?? null,
+    tagKind: t?.kind ?? null,
+    vipLevel: t?.vipLevel ?? null,
+    tagCardUid: t?.cardUid ?? null,
     lockerTagId: t ? Number(t.id) : null,
     visitId: t?.visitId ? Number(t.visitId) : null,
     visitNo: t?.visitNo ?? null,
@@ -951,7 +957,8 @@ async function swipeOpenWithMasterTag(deps: Deps, raw: unknown, ctx: OpContext):
     let hwMessage = '';
     try {
       if (snap.lockerKind === 'clothes' && controller.info.canOpen) {
-        const r = await controller.open(snap.lockerCode);
+        const meta = snap.lockerZone && snap.tagKind ? { zone: snap.lockerZone, kind: snap.tagKind, vipLevel: snap.vipLevel, cardUid: snap.tagCardUid } : undefined;
+        const r = await controller.open(snap.lockerCode, meta);
         opened = r.opened;
         result = r.opened ? 'ok' : r.uncertain ? 'uncertain' : 'failed';
         hwMessage = r.message;
