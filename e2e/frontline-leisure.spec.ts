@@ -611,3 +611,29 @@ async function checkSize(browser: Browser, viewport: { width: number; height: nu
     await ctx.close();
   }
 }
+
+// 尚未启用机位报到入口。这个用例只模拟服务端已判定的状态，数据库与使用单的实际关联另在 leisure-v8210.test.ts 里验。
+test('网吧电脑提醒不替换台位状态，桌球等其他业态不显示电脑', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== '门店电脑', '合成看板在门店电脑上验证');
+  await login(page, 'linlan');
+  const base = { floorCode: 'L1', capacity: 1, usage: null, priced: false, pricing: null };
+  const board: UsageBoard = {
+    businessTypes: ['网吧', '桌球'],
+    leisureTypes: ['网吧', '桌球'],
+    spaces: [
+      { ...base, id: 99001, businessType: '网吧', code: 'NC01', displayName: '网吧一号', machine: 'idle_unlocked' },
+      { ...base, id: 99002, businessType: '网吧', code: 'NC02', displayName: '网吧二号', machine: 'unbound' },
+      { ...base, id: 99003, businessType: '桌球', code: 'TQ03', displayName: '桌球三号' },
+    ],
+  };
+  await page.route('**/api/usages/board', async (route) => route.fulfill({ json: board }));
+  await page.goto(NEW_URL);
+  const first = page.getByTestId('leisure-space-NC01');
+  await expect(first).toHaveAttribute('data-status', 'free');
+  await expect(first).toContainText('未开台，电脑已解锁');
+  await expect(page.getByTestId('leisure-space-NC02')).toContainText('电脑未绑定');
+  await expectFits(page);
+  await page.getByRole('tab', { name: /桌球/ }).click();
+  await expect(page.getByTestId('leisure-space-TQ03')).toBeVisible();
+  await expect(page.getByTestId('leisure-space-TQ03')).not.toContainText('电脑');
+});

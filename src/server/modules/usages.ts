@@ -33,6 +33,7 @@ import {
   MAX_USAGE_NOTE,
   DINING_CATEGORY_RE,
   USAGE_STEP_OPTIONS,
+  pricingText,
   usageEstimate,
   usagePackageFee,
   usagePackagesText,
@@ -46,6 +47,7 @@ import {
   type UsagePricing,
   type UsageRules,
 } from '@shared/usages';
+import { netcafeIndicator, type NetcafeReport } from '@shared/netcafe-monitor';
 import { defaultTier, tierPrice } from '@shared/catalog';
 import { formatYuan } from '@shared/money';
 import { partyRoomFee, type PartyRoomPriceView } from '@shared/party-room-price';
@@ -226,6 +228,18 @@ export async function usagePricingViews(db: Db, rules: UsageRules): Promise<Map<
   return out;
 }
 
+/** 机位锁屏只给这台电脑一句计费说明。费用不能确定时不显示。 */
+export async function netcafeTariff(db: Db, spaceId: number): Promise<string | null> {
+  const rules = await loadUsageRules(db);
+  const [space] = await db<{ businessType: string }[]>`SELECT business_type FROM spaces WHERE store_id=${currentStoreId()} AND id=${spaceId}`;
+  if (!space || !rules.leisureTypes?.includes(space.businessType)) return null;
+  const plan = (await partyPlansOf(db, [spaceId], rules.leisureTypes)).get(spaceId);
+  if (plan) return usagePlanView(plan).text || null;
+  if ((await partyRoomViews(db, [spaceId], 'open', rules)).has(spaceId)) return null;
+  const price = (await usagePricingViews(db, rules)).get(space.businessType);
+  return price ? pricingText(price, formatYuan) : null;
+}
+
 /** 估算几张使用单的房费要看的三样：开单规则、按业态的计费、价目表「轰趴房」的几档 */
 export async function usageFeeViews(db: Db, usages: readonly { spaceId: number }[]) {
   const rules = await loadUsageRules(db);
@@ -351,9 +365,12 @@ export async function usageBoard(db: Db): Promise<UsageBoard> {
   const rules = await loadUsageRules(db);
   if (rules.businessTypes.length === 0) return { businessTypes: [], spaces: [] };
   const views = await usagePricingViews(db, rules);
-  const spaces = await db<Omit<UsageBoardSpace, 'priced' | 'pricing' | 'catalog' | 'usage'>[]>`
-    SELECT sp.id, sp.code, sp.display_name, sp.business_type, sp.capacity, f.code AS floor_code
+  type BoardRow = Omit<UsageBoardSpace, 'priced' | 'pricing' | 'catalog' | 'usage' | 'machine'> & Omit<NetcafeReport, 'lastState'> & { lastState: NetcafeReport['lastState'] | null };
+  const spaces = await db<BoardRow[]>`
+    SELECT sp.id, sp.code, sp.display_name, sp.business_type, sp.capacity, f.code AS floor_code,
+      m.last_seen_at, m.last_state, m.conflict_at
     FROM spaces sp JOIN floors f ON f.id = sp.floor_id
+    LEFT JOIN netcafe_machines m ON m.space_id = sp.id AND m.store_id = sp.store_id
     WHERE sp.active AND sp.sellable AND sp.business_type IN ${db(rules.businessTypes)} AND sp.store_id = ${currentStoreId()}
     ORDER BY array_position(${rules.businessTypes}::text[], sp.business_type), f.sort_order, f.code, sp.code`;
   const open = new Map((await readUsages(db, { openOnly: true })).map((u) => [u.spaceId, u]));
@@ -369,13 +386,18 @@ export async function usageBoard(db: Db): Promise<UsageBoard> {
     spaces.map((sp) => Number(sp.id)),
     rules.leisureTypes ?? [],
   );
+  // 只在已经有电脑绑定的同店休闲业态显示。未启用的店和桌球等其他台位保持原样。
+  const machineTypes = new Set(spaces.filter((s) => s.lastState !== null && rules.leisureTypes?.includes(s.businessType)).map((s) => s.businessType));
+  const now = Date.now();
   return {
     businessTypes: rules.businessTypes,
     leisureTypes: rules.leisureTypes ?? [],
-    spaces: spaces.map((sp) => {
+    spaces: spaces.map(({ lastSeenAt, lastState, conflictAt, ...sp }) => {
       const p = party.get(Number(sp.id));
+      const report = lastState ? { lastSeenAt, lastState, conflictAt } : null;
       return {
         ...sp,
+        ...(machineTypes.has(sp.businessType) ? { machine: netcafeIndicator(report, open.has(sp.id), now) } : {}),
         priced: p ? chargedSnapshot(p) : pricingOf(rules, sp.businessType) !== null || catalog.has(Number(sp.id)),
         pricing: p ? null : (views.get(sp.businessType) ?? null),
         catalog: p ? null : (catalog.get(Number(sp.id)) ?? null),
@@ -620,9 +642,19 @@ async function lockUsage(tx: Tx, id: number): Promise<LockedUsage> {
 
 export const EndUsageInput = z.object({ clientKey });
 
-export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<UsageDetail> {
+export interface TerminalEnd {
+  machineId: number;
+  bindingVersion: number;
+  verify: (tx: Tx, spaceId: number) => Promise<void>;
+}
+
+export function endRequestHash(id: number, terminal?: Pick<TerminalEnd, 'machineId' | 'bindingVersion'>) {
+  return hashRequest(terminal ? { id, machineId: terminal.machineId, bindingVersion: terminal.bindingVersion } : { id });
+}
+
+export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpContext, terminal?: TerminalEnd): Promise<UsageDetail> {
   const input = parse(EndUsageInput, raw);
-  const requestHash = hashRequest({ id });
+  const requestHash = endRequestHash(id, terminal);
   await runIdempotent(deps, { key: input.clientKey, opType: 'usage_end', requestHash }, async (tx) => {
     const at = ctx.at ?? new Date();
     // 计费的：先锁来访、账单（与结账同一个顺序：来访 → 账单 → 使用单），再锁使用单
@@ -656,6 +688,8 @@ export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpCont
       billId = Number(bill!.id);
     }
     const u = await lockUsage(tx, id);
+    // 来访、账单、使用单锁住后，机位下机再锁电脑核对这次绑定。员工结束不经过机位。
+    if (terminal) await terminal.verify(tx, Number(u.spaceId));
     // 5e-3b（Codex #784）：换付费人与结束同时到时，锁了使用单以后再看一次付费人——变了的整笔拒绝，刷新后再结束（锁的是旧付费人的来访、账单）；
     // 开房计时房换主手牌同一条
     if (((await payerOf(tx, id)) ?? Number(peek.visitId)) !== payer) {
@@ -694,6 +728,7 @@ export async function endUsage(deps: Deps, id: number, raw: unknown, ctx: OpCont
       targetType: 'space_usage',
       targetId: id,
       detail: {
+        ...(terminal ? { netcafeMachineId: terminal.machineId } : {}),
         usageNo: u.usageNo,
         space: u.spaceCode,
         ...(fee ? { minutes: fee.minutes, chargedMinutes: fee.chargedMinutes, fee: fee.amount, openFee: fee.openFee } : {}),

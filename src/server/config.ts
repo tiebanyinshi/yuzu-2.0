@@ -9,10 +9,21 @@ import { loadIntegrationsConfig, type IntegrationsConfig } from './integrations/
 import { loadTimeZone } from './lib/dates';
 import { loadProtectionConfig, type ProtectionConfig } from './lib/protect';
 
+export function netcafeConfig(env: NodeJS.ProcessEnv, instance: InstanceKind): AppConfig['netcafe'] {
+  if (!env.NETCAFE_SITE_SHA256 || !['dev', 'test', 'demo'].includes(instance)) return undefined;
+  const storeId = Number(env.NETCAFE_STORE_ID);
+  const operatorId = env.NETCAFE_OPERATOR_ID ? Number(env.NETCAFE_OPERATOR_ID) : null;
+  if (!/^[a-f0-9]{64}$/.test(env.NETCAFE_SITE_SHA256) || !Number.isSafeInteger(storeId) || storeId <= 0 || (operatorId !== null && (!Number.isSafeInteger(operatorId) || operatorId <= 0)))
+    throw new Error('请核对网吧场地钥匙摘要、门店编号与下机经办账号编号');
+  return { storeId, siteHash: env.NETCAFE_SITE_SHA256, operatorId };
+}
+
 export type AppEnv = 'development' | 'trial' | 'production' | 'test';
 
 export interface AppConfig {
   env: AppEnv;
+  /** 按店配置，只在明确配置的隔离开发、测试或演示实例启用。 */
+  netcafe?: { storeId: number; siteHash: string; operatorId: number | null };
   host: string;
   port: number;
   databaseUrl: string;
@@ -433,6 +444,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const canteen = overrides.canteen ?? loadCanteenConfig(process.env, mainPort, mp.port);
   return {
     env,
+    netcafe: overrides.netcafe ?? (env === 'test' ? undefined : netcafeConfig(process.env, instance)),
     host: process.env.HOST ?? '0.0.0.0',
     port: mainPort,
     databaseUrl,

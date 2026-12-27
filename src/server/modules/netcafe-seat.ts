@@ -1,4 +1,4 @@
-// 网吧 N1：已认证的机位只取自己这张使用单。没有对客路由，不能把请求里的台位编号直接传进来。
+// 网吧 N1：已认证的机位只取自己这张使用单。调用方先核对外壳凭据，不能把请求里的台位编号直接传进来。
 import { netcafeSeatAt, type NetcafeSeat } from '../../shared/netcafe';
 import type { Tx } from '../db';
 import { currentStoreId } from '../lib/store-context';
