@@ -1,7 +1,7 @@
+import { pendingStorage } from './pendingStorage';
 import { useMemo, useSyncExternalStore } from 'react';
 import type { ErpOpLookup, ErpOpType } from '@shared/erp';
 import { api, ApiError, notSentAsRejection, UncertainError } from './api';
-import { readLocal, writeLocal } from './localValue';
 
 // ERP 单据「结果待确认」的登记（费用报销、备用金打款与退回补付、部门需求单，v0.7.8），保存在本机浏览器里。
 //
@@ -36,45 +36,20 @@ const listeners = new Set<() => void>();
 const inFlight = new Set<string>();
 /** 已有结论、但本机删不掉记录的编号：本页先隐藏 */
 const settled = new Set<string>();
-let cachedRaw: string | null | undefined;
-let cachedList: ErpPendingOp[] = [];
+const { readAll, persist, invalidate, remember } = pendingStorage<ErpPendingOp>(STORAGE_KEY, settled);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复登记，这笔不能提交 */
 export class ErpPendingStoreError extends Error {
   readonly code = 'PENDING_STORE_FAILED';
   constructor() {
-    super('本机浏览器无法保存「结果待确认」记录（存储空间已满或被禁用），为防止断网后重复登记，这笔没有提交。请清理浏览器数据或换一台电脑登记。');
+    super('本机浏览器无法保存「结果待确认」记录（存储不可用或记录有变化），为防止断网后重复登记，这笔没有提交。请先核对本机待确认的记录，保留浏览器数据。');
   }
 }
-
-function readAll(): ErpPendingOp[] {
-  const raw = readLocal(STORAGE_KEY);
-  if (raw === cachedRaw) return cachedList;
-  cachedRaw = raw;
-  try {
-    const parsed = raw ? (JSON.parse(raw) as ErpPendingOp[]) : [];
-    cachedList = (Array.isArray(parsed) ? parsed : []).filter((p) => !settled.has(p.key));
-  } catch {
-    cachedList = [];
-  }
-  return cachedList;
-}
-
-/** 写入并读回核对：写入被拒绝或被静默丢弃时返回 false */
-const persist = (list: ErpPendingOp[]): boolean => writeLocal(STORAGE_KEY, list.length ? JSON.stringify(list) : null);
 
 function notify() {
-  cachedRaw = undefined;
+  invalidate();
   snapshotCache = null;
   listeners.forEach((fn) => fn());
-}
-
-/** 提交前保存；保存不了时抛出 ErpPendingStoreError，调用方不得发出请求 */
-function savePending(op: ErpPendingOp) {
-  const list = readAll();
-  if (list.some((p) => p.key === op.key)) return; // 原样重提：记录已在本机
-  if (!persist([...list, op])) throw new ErpPendingStoreError();
-  notify();
 }
 
 function markUncertain(key: string) {
@@ -85,6 +60,7 @@ function markUncertain(key: string) {
 }
 
 export function removeErpPending(key: string) {
+  transients.delete(key);
   const list = readAll();
   if (!list.some((p) => p.key === key)) return;
   if (!persist(list.filter((p) => p.key !== key))) settled.add(key);
@@ -152,27 +128,22 @@ export async function sendErpOp<T>(
   /** 只在发的时候并进请求、不存进本机记录的内容（消费密码，收银台改版 ⑦）；重提时用这一页记着的那份，刷新以后就没有了 */
   transient?: (body: unknown) => unknown,
 ): Promise<T> {
-  if (transient) transients.set(op.key, transient);
-  const extra = transients.get(op.key);
   const record: ErpPendingOp = { ...op, createdAt: op.createdAt ?? new Date().toISOString() };
   // 本机已经有这条记录（页面刷新、关闭前发出的那次可能还在路上，或之前结果不明）：这是重提，不是新的一笔
-  const retry = readAll().some((p) => p.key === record.key);
-  // 第一次提交先标成「提交中」再写入：请求还没返回时页面上不显示待确认、不去查回。
+  const saved = remember(record);
+  if (!saved) throw new ErpPendingStoreError();
+  const retry = saved === 'retry';
+  // 保存成功后再通知订阅者，第一次提交不显示待确认、不去查回。
   // 重提（从「结果待确认」里按原内容重新提交）不隐藏：那一行留在页面上显示提交中，被拒绝时原因写在这一行里
   const hide = !retry;
   if (hide) setInFlight(record.key, true);
   try {
-    savePending(record);
-  } catch (e) {
-    if (hide) setInFlight(record.key, false);
-    throw e;
-  }
-  try {
+    if (transient) transients.set(op.key, transient);
+    const extra = transients.get(op.key);
     const reqOpts = { timeoutMs: record.timeoutMs ?? 20_000 };
     const body = extra ? extra(record.body) : record.body;
     const result = record.method === 'PUT' ? await api.put<T>(record.url, body, reqOpts) : await api.post<T>(record.url, body, reqOpts);
     removeErpPending(record.key);
-    transients.delete(record.key);
     return result;
   } catch (raw) {
     // 第一次提交被「连不上服务器、没发出去」挡下（8.1.3）：等同被明确拒绝，删记录、调用方照常显示原因（填的内容还在）

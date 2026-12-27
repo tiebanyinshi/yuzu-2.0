@@ -18,7 +18,7 @@ import { Dialog } from '../../components/Overlay';
 import type { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice } from '../../components/ui';
 import { api, ApiError, errorMessage, isRejected, UncertainError } from '../../lib/api';
-import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
 import { serverNowMs } from '../../lib/serverClock';
 import { useSession } from '../../lib/session';
 import { formatTime, uuid } from '../../lib/utils';
@@ -161,7 +161,7 @@ function PayPinSetDialog({ target, onClose }: { target: PinSet | null; onClose: 
       close(true);
     } catch (e) {
       setOldPin('');
-      setError(isRejected(e) ? errorMessage(e) : `${errorMessage(e)}；结果待确认，先在上面查回`);
+      setError(e instanceof ErpPendingStoreError || isRejected(e) ? errorMessage(e) : `${errorMessage(e)}；结果待确认，先在上面查回`);
     } finally {
       setBusy(false);
     }

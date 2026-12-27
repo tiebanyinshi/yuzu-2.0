@@ -1,3 +1,4 @@
+import { pendingStorage } from './pendingStorage';
 import { useSyncExternalStore } from 'react';
 
 // 「结果待确认」的记账操作，保存在本机浏览器里。
@@ -36,64 +37,28 @@ const inFlight = new Set<string>();
 const claimed = new Set<string>();
 /** 已有结论、但本机删不掉记录的编号：本页先隐藏，下次进入页面自动查回后再删 */
 const settled = new Set<string>();
-let cachedRaw: string | null | undefined;
-let cachedList: PendingOp[] = [];
+const { readAll, persist, invalidate, remember } = pendingStorage<PendingOp>(STORAGE_KEY, settled);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复记账，这笔不能提交 */
 export class PendingStoreError extends Error {
   readonly code = 'PENDING_STORE_FAILED';
   constructor() {
-    super('本机浏览器无法保存「结果待确认」记录（存储空间已满或被禁用），为防止断网后重复记账，这笔没有提交。请联系店主清理浏览器数据，或换一台终端办理。');
-  }
-}
-
-function readAll(): PendingOp[] {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    raw = null; // 存储不可用：写入同样会失败，提交前就会被拦下，这里不会有记录
-  }
-  if (raw === cachedRaw) return cachedList;
-  cachedRaw = raw;
-  try {
-    const parsed = raw ? (JSON.parse(raw) as PendingOp[]) : [];
-    cachedList = (Array.isArray(parsed) ? parsed : []).filter((p) => !settled.has(p.key));
-  } catch {
-    cachedList = [];
-  }
-  return cachedList;
-}
-
-/** 写入并读回核对：写入被拒绝（例如存储已满）或被静默丢弃时返回 false */
-function persist(list: PendingOp[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(STORAGE_KEY);
-    else localStorage.setItem(STORAGE_KEY, raw);
-    return localStorage.getItem(STORAGE_KEY) === raw;
-  } catch {
-    return false;
+    super('本机浏览器无法保存「结果待确认」记录（存储不可用或记录有变化），为防止断网后重复记账，这笔没有提交。请先核对本机待确认的记录，保留浏览器数据。');
   }
 }
 
 function notify() {
-  cachedRaw = undefined;
+  invalidate();
   snapshotCache = null;
   listeners.forEach((fn) => fn());
 }
 
-/** 本机已经有这个编号的待确认记录（之前发出去过、结果不明，或页面刷新前在路上）：再发就是重提 */
-export function hasPending(key: string): boolean {
-  return readAll().some((p) => p.key === key);
-}
-
 /** 提交前保存待确认记录；保存不了时抛出 PendingStoreError，调用方不得发出请求 */
 export function savePending(op: PendingOp) {
-  const list = readAll();
-  if (list.some((p) => p.key === op.key)) return; // 原样重提：记录已在本机
-  if (!persist([...list, op])) throw new PendingStoreError();
-  notify();
+  const saved = remember(op);
+  if (!saved) throw new PendingStoreError();
+  if (saved === 'new') notify();
+  return saved;
 }
 
 export function removePending(key: string) {

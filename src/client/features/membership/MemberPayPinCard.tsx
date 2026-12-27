@@ -9,7 +9,7 @@ import { KeyRound } from 'lucide-react';
 import { PAY_PIN_EVENT_LABELS, PAY_PIN_MAX_FAILURES, type PayPinDetail } from '@shared/member-pin';
 import type { MemberDetail } from '@shared/types';
 import { api, errorMessage, isRejected } from '../../lib/api';
-import { sendErpOp, useErpPending } from '../../lib/erpPending';
+import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
@@ -49,7 +49,7 @@ export function MemberPayPinCard({ member }: { member: MemberDetail }) {
       setCanceling(false);
       toast({ tone: 'success', title: `「${member.name}」的消费密码取消了`, body: '储值付款不用密码，直到重新设；这一笔进日报' });
     } catch (e) {
-      if (isRejected(e)) toast({ tone: 'error', title: '消费密码没取消', body: errorMessage(e) });
+      if (e instanceof ErpPendingStoreError || isRejected(e)) toast({ tone: 'error', title: '消费密码没取消', body: errorMessage(e) });
       else {
         setCanceling(false);
         toast({ tone: 'info', title: '取消密码结果待确认', body: '已记在本机：请在「消费密码」里查回，查不到再按原内容重新提交或作废' });

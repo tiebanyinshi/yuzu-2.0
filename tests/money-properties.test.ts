@@ -4,6 +4,7 @@
 // 例子用例各自在 deduction / member-refunds / orders 等用例文件里，这里不重复。
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
+import { boardPeriod } from '../src/shared/board-period';
 import { discountAmountOf } from '../src/shared/bill-adjust';
 import { priceTicket, TICKET_SEGMENT_MS, ticketPrice, ticketSegments } from '../src/shared/checkout';
 import { DEDUCTION_RULES, splitDeduction, type DeductionRule } from '../src/shared/deduction';
@@ -762,5 +763,24 @@ describe('双钟项目加单钟（半个项目）的价格（src/shared/catalog.
       expect(quoteExtension(minutes, cents, 'double', 70, 'double').unitPrice).toBe(cents);
       expect(quoteExtension(minutes, cents, 'single', 70, 'single').unitPrice).toBe(cents);
     });
+  });
+});
+
+it('经营看板按人次拆分的两项始终与收入变动对齐，取整误差不超过半分，正负半分都向正方向取整', () => {
+  const visits = fc.integer({ min: 1, max: 200_000 });
+  const revenue = fc.integer({ min: 0, max: 10_000_000_000 });
+  const day = { version: 1, publishedAt: '2026-03-02T00:00:00Z', sales: 0, discount: 0, orders: 0, categories: null };
+  forAll([visits, visits, revenue, revenue], (previous, current, before, after) => {
+    const data = [
+      { ...day, businessDate: '2026-02-01', visits: previous, revenue: before },
+      { ...day, businessDate: '2026-03-01', visits: current, revenue: after },
+    ];
+    const { volume, spend } = boardPeriod(data, '2026-03-01', '2026-03-01', 'fourWeeks')!.drivers!;
+    expect(Number.isSafeInteger(volume) && Number.isSafeInteger(spend)).toBe(true);
+    expect(volume + spend).toBe(after - before);
+    // 把误差换回分子比较，独立核对取整方向，不用小数近似判断半分。
+    const denominator = BigInt(previous);
+    const error = 2n * (BigInt(current - previous) * BigInt(before) - BigInt(volume) * denominator);
+    expect(error >= -denominator && error < denominator).toBe(true);
   });
 });
