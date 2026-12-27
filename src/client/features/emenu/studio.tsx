@@ -139,9 +139,9 @@ export function StartCoverBlock({ node, coverUrl, still }: { node: StudioBlockNo
   if (!coverUrl) return null;
   const dim = num(node.props.dim, 0.18);
   const full = node.x <= 0.5 && node.y <= 0.5 && node.w >= STAGE_W - 0.5 && node.h >= STAGE_H - 0.5;
-  const bx = full ? bleed.x : 0;
-  const by = full ? bleed.y : 0;
-  const frame = { position: 'absolute' as const, left: -bx, top: -by, right: -bx, bottom: -by };
+  const frame = full
+    ? { position: 'absolute' as const, left: -bleed.left, top: -bleed.top, right: -bleed.right, bottom: -bleed.bottom }
+    : { position: 'absolute' as const, left: 0, top: 0, right: 0, bottom: 0 };
   const img = (
     <img
       src={coverUrl}

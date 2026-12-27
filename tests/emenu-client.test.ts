@@ -34,6 +34,7 @@ import {
   STAGE_H,
   STAGE_W,
   stageLayout,
+  ZERO_INSETS,
   type ViewportNow,
 } from '../src/client/features/emenu/viewport';
 import { EMENU_HEADER_BIG, EMENU_HEADER_TEMPLATE, EMENU_LANG_ICON, EMENU_LOGO_TO_ICON, slotDefault } from '../src/shared/studio';
@@ -85,6 +86,56 @@ test('键盘弹起时舞台怎么摆', async ({ step }) => {
     // 没在输入、或者只是地址栏收放的几十像素：不算键盘
     expect(stageLayout(stable, view({ width: 1024, height: 768, visibleHeight: 420 }), 656).keyboard).toBe(false);
     expect(stageLayout(stable, view({ width: 1024, height: 768, visibleHeight: 720, editing: true }), 760).shift).toBe(0);
+  });
+});
+
+test('iPad Pro 11 英寸（第一代）全面屏安全区与横竖屏视口自适应（DV10）', async ({ step }) => {
+  await step('横屏无安全区（1194 × 834）：按高缩放 1.0859 倍，左右出血约 37.755，上下无出血', () => {
+    const stable = { w: 1194, h: 834 };
+    const lay = stageLayout(stable, view({ width: 1194, height: 834 }), null, ZERO_INSETS);
+    expect(lay.portrait).toBe(false);
+    expect(lay.scale).toBeCloseTo(834 / STAGE_H, 6);
+    expect(lay.left).toBeCloseTo((1194 - STAGE_W * lay.scale) / 2, 6);
+    expect(lay.top).toBe(0);
+    expect(lay.bleedLeft).toBeCloseTo(37.755, 2);
+    expect(lay.bleedRight).toBeCloseTo(37.755, 2);
+    expect(lay.bleedTop).toBe(0);
+    expect(lay.bleedBottom).toBe(0);
+    expect((STAGE_W + lay.bleedLeft + lay.bleedRight) * lay.scale).toBeCloseTo(1194, 5);
+    expect((STAGE_H + lay.bleedTop + lay.bleedBottom) * lay.scale).toBeCloseTo(834, 5);
+  });
+  await step('PWA 全屏横屏（1194 × 834）含顶部状态栏 24px 与底部 Home 指示条 20px：内容落在安全区内，四边出血精确铺满屏边', () => {
+    const stable = { w: 1194, h: 834 };
+    const safe = { top: 24, right: 0, bottom: 20, left: 0 };
+    const lay = stageLayout(stable, view({ width: 1194, height: 834 }), null, safe);
+    expect(lay.portrait).toBe(false);
+    expect(lay.scale).toBeCloseTo(790 / STAGE_H, 6);
+    expect(lay.top).toBeCloseTo(24, 6);
+    expect(lay.top + STAGE_H * lay.scale).toBeCloseTo(814, 6);
+    expect(lay.bleedTop).toBeCloseTo(24 / lay.scale, 6);
+    expect(lay.bleedBottom).toBeCloseTo(20 / lay.scale, 6);
+    expect(lay.bleedTop).toBeGreaterThan(lay.bleedBottom);
+    expect((STAGE_W + lay.bleedLeft + lay.bleedRight) * lay.scale).toBeCloseTo(1194, 5);
+    expect((STAGE_H + lay.bleedTop + lay.bleedBottom) * lay.scale).toBeCloseTo(834, 5);
+  });
+  await step('Safari 横屏矮视口（1194 × 760）含底部 Home 条 20px：内容让开底部 20px 且左右无缝铺满', () => {
+    const stable = { w: 1194, h: 760 };
+    const lay = stageLayout(stable, view({ width: 1194, height: 760 }), null, { top: 0, right: 0, bottom: 20, left: 0 });
+    expect(lay.scale).toBeCloseTo(740 / STAGE_H, 6);
+    expect(lay.top).toBe(0);
+    expect(lay.top + STAGE_H * lay.scale).toBeCloseTo(740, 6);
+    expect((STAGE_W + lay.bleedLeft + lay.bleedRight) * lay.scale).toBeCloseTo(1194, 5);
+    expect((STAGE_H + lay.bleedTop + lay.bleedBottom) * lay.scale).toBeCloseTo(760, 5);
+  });
+  await step('竖屏拿持（834 × 1194）与异常超大安全区兜底：识别 portrait 且不出现负宽高', () => {
+    const port = stageLayout({ w: 834, h: 1194 }, view({ width: 834, height: 1194 }), null, { top: 24, right: 0, bottom: 20, left: 0 });
+    expect(port.portrait).toBe(true);
+    expect(port.scale).toBeCloseTo(834 / STAGE_W, 6);
+    expect(port.bleedTop).toBeGreaterThan(200);
+    expect((STAGE_H + port.bleedTop + port.bleedBottom) * port.scale).toBeCloseTo(1194, 5);
+    const bad = stageLayout({ w: 1194, h: 834 }, view({ width: 1194, height: 834 }), null, { top: 900, right: 0, bottom: 200, left: 0 });
+    expect(bad.scale).toBeCloseTo(834 / STAGE_H, 6);
+    expect(Number.isFinite(bad.bleedTop)).toBe(true);
   });
 });
 

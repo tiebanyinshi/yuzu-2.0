@@ -119,8 +119,8 @@ export function DishDetail({
       style={{ ...box(0, HEADER_H, 1024, 768 - HEADER_H), transformOrigin: origin ? `${origin.x}px ${origin.y - HEADER_H}px` : '50% 50%' }}
       data-testid="emenu-detail"
     >
-      {/* 全屏氛围背景铺到屏幕左右、下边（8.1.6 出血，QZ2）；清晰主图自适应落在简介卡片上方，不被卡片遮挡 */}
-      <div style={{ position: 'absolute', left: -bleed.x, right: -bleed.x, top: 0, bottom: -bleed.y, background: 'var(--em-photo)', overflow: 'hidden' }} data-testid="emenu-detail-photo">
+      {/* 全屏氛围背景铺到屏幕左右、下边（8.1.6 出血，QZ2；含 iPad Pro 11 全面屏不对称安全区）；清晰主图自适应落在简介卡片上方，不被卡片遮挡 */}
+      <div style={{ position: 'absolute', left: -bleed.left, right: -bleed.right, top: 0, bottom: -bleed.bottom, background: 'var(--em-photo)', overflow: 'hidden' }} data-testid="emenu-detail-photo">
         {/* 上一道 / 下一道：新的氛围背景淡入 */}
         {image && (
           <>
@@ -146,7 +146,7 @@ export function DishDetail({
       {image && <DetailForegroundImage key={image} src={image} stage={photoStage} />}
       {why && (
         <>
-          <div aria-hidden style={{ position: 'absolute', left: -bleed.x, right: -bleed.x, top: 0, bottom: -bleed.y, background: 'rgb(0 0 0 / 0.52)', pointerEvents: 'none' }} />
+          <div aria-hidden style={{ position: 'absolute', left: -bleed.left, right: -bleed.right, top: 0, bottom: -bleed.bottom, background: 'rgb(0 0 0 / 0.52)', pointerEvents: 'none' }} />
           <div
             style={{
               ...box(photoStage.x, photoStage.y, photoStage.w, photoStage.h),
@@ -355,14 +355,15 @@ export function SearchOverlay({ hits, onPick, onClose }: { hits: (q: string) => 
             enterKeyHint="search"
             aria-label={m.searchPlaceholder}
             className={lang === 'en' ? 'em-en' : undefined}
-            // 设计稿里提示字的文字框在框上沿往下 11.5（正中是 9.1）：输入框里的字浏览器自己上下居中，用上内边距往下推
+            // 设计稿里提示字的文字框在框上沿往下 11.5（正中是 9.1）：输入框里的字浏览器自己上下居中，用上内边距往下推；
+            // 中英统一不低于 16px，避免 iPadOS Safari 聚焦小于 16px 输入框时自动放大页面
             style={{
               ...box(40, 0, 605, 34.2),
               border: 0,
               outline: 'none',
               background: 'transparent',
               textAlign: 'center',
-              fontSize: lang === 'en' ? 14 : 16,
+              fontSize: 16,
               lineHeight: '16px',
               padding: '4.8px 0 0',
             }}
@@ -908,7 +909,7 @@ export function RemarkDrawer({
             autoComplete="off"
             enterKeyHint="done"
             onKeyDown={(e) => e.key === 'Enter' && input.current?.blur()}
-            style={{ width: '100%', height: 28, border: 0, borderBottom: LINE, outline: 'none', background: 'transparent', fontSize: 14, padding: 0, textAlign: 'center' }}
+            style={{ width: '100%', height: 28, border: 0, borderBottom: LINE, outline: 'none', background: 'transparent', fontSize: 16, padding: 0, textAlign: 'center' }}
             data-testid="emenu-remark-custom"
           />
         </div>

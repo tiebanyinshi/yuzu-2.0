@@ -11,7 +11,7 @@ import { api } from '../../lib/api';
 import { storeMinuteOfDay } from '../../lib/storeTime';
 import { formatTime } from '../../lib/utils';
 import { useLang } from './i18n';
-import { box, useBig } from './stage';
+import { box, useBig, useBleed } from './stage';
 import type { EmenuLayout } from './studio';
 
 const MEAL_EN: Record<MealPeriodKey, string> = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', supper: 'Late night' };
@@ -34,6 +34,7 @@ export function StudioPreviewBand({
   onChange?: (next: StudioPreviewView) => void;
 }): ReactNode {
   const en = useLang() === 'en';
+  const bleed = useBleed();
   const [open, setOpen] = useState(false);
   const bandRef = useRef<HTMLButtonElement>(null);
   const editable = !!preview && !!view && !!onChange;
@@ -64,7 +65,7 @@ export function StudioPreviewBand({
       ? `Studio preview (code ${preview!.code}) · draft, ordering is off${how} · valid until ${until}`
       : `工作台预览（码 ${preview!.code}）· 这是草稿，不能下单${how} · ${until} 前有效`;
   const style = {
-    ...box(0, 0, 1024, 22),
+    ...box(-bleed.left, 0, 1024 + bleed.left + bleed.right, 22),
     zIndex: 50,
     display: 'flex',
     alignItems: 'center',
@@ -302,7 +303,7 @@ function PreviewPanel({ view, list, en, onChange, onClose }: { view: StudioPrevi
                 borderRadius: 1.5,
                 background: 'transparent',
                 color: 'var(--em-ink)',
-                fontSize: 13,
+                fontSize: 16,
                 fontFamily: 'system-ui, sans-serif',
               }}
               data-testid="emenu-preview-clock"
