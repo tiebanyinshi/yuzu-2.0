@@ -164,6 +164,7 @@ test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({
   await page.getByLabel('游戏名称').fill('山海漫游');
   await page.getByLabel('启动程序').fill('Play/Game.exe');
   await page.getByLabel('上架').check();
+  await page.getByLabel('推荐', { exact: true }).check();
   await page.getByRole('button', { name: '保存游戏' }).click();
   await expect(page.getByText('按原请求重试')).toBeVisible();
   await page.reload();
@@ -171,17 +172,20 @@ test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({
   await expect(page.getByText('已保存')).toBeVisible();
   expect(requests).toHaveLength(2);
   expect(requests[0]).toEqual(requests[1]);
+  expect(requests[0]).toMatchObject({ active: true, recommended: true });
   await page.getByRole('button', { name: '游戏库', exact: true }).click();
   await expect(page.getByText(/山海漫游 · 已上架/)).toBeVisible();
   await expect(page.getByText(/最近核对未安装 NB07/)).toBeVisible();
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   await expect(page.getByText('已保存')).toHaveCount(0);
   await page.getByLabel('上架').uncheck();
+  await page.getByLabel('推荐', { exact: true }).uncheck();
   await page.getByRole('button', { name: '保存游戏' }).click();
   await page.getByText('按原请求重试').click();
   await expect(page.getByText(/山海漫游 · 已停用/)).toBeVisible();
   await expect(page.getByRole('button', { name: '保存游戏' })).toHaveCount(0);
   expect(requests).toHaveLength(4);
   expect(requests[2]).toEqual(requests[3]);
+  expect(requests[2]).toMatchObject({ active: false, recommended: false });
   await expectFits(page);
 });

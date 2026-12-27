@@ -367,11 +367,13 @@ function EditGame({ initial, cancel, save }: { initial: GameEdit; cancel: () => 
           <Input id="nc-sort" required type="number" min={0} max={99999} value={game.sortOrder} onChange={(e) => set({ ...game, sortOrder: Number(e.target.value) })} />
         </Field>
         <div className="flex flex-wrap items-center gap-5">
-          <label className="tap relative">
-            <input type="checkbox" checked={game.active} onChange={(e) => set({ ...game, active: e.target.checked })} /> 上架
+          <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-2">
+            <input type="checkbox" className="size-5 shrink-0 accent-pine" checked={game.active} onChange={(e) => set({ ...game, active: e.target.checked })} />
+            上架
           </label>
-          <label className="tap relative">
-            <input type="checkbox" checked={game.recommended} onChange={(e) => set({ ...game, recommended: e.target.checked })} /> 推荐
+          <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-2">
+            <input type="checkbox" className="size-5 shrink-0 accent-pine" checked={game.recommended} onChange={(e) => set({ ...game, recommended: e.target.checked })} />
+            推荐
           </label>
         </div>
         <div className="flex justify-end gap-3">
