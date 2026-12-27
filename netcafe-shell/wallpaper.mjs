@@ -1,12 +1,10 @@
 // 只用仓库中汤崎的水纹和字标，按原笔画组合，无额外字体依赖。
 import { readFile, writeFile } from 'node:fs/promises';
-const {
-  logotype,
-  patterns: { ripple },
-} = JSON.parse(await readFile(new URL('../brand/concept-film/film/assets/brand.json', import.meta.url), 'utf8'));
-const strokes = (paths) => paths.map((p) => `<path d="${p.d}"/>`).join('');
-const ribbon = strokes(ripple.strokes);
-const logo = strokes([...logotype.water, ...logotype.tang, ...logotype.shan, ...logotype.qi]);
+// 网页与壁纸共用机位应用的两组矢量，打包时不读取设计资料目录。
+const { mark, ripple } = JSON.parse(await readFile(new URL('../src/client/features/netcafe/seat-art.json', import.meta.url), 'utf8'));
+const strokes = (paths) => paths.map((d) => `<path d="${d}"/>`).join('');
+const ribbon = strokes(ripple.paths);
+const logo = strokes(mark.paths);
 export const wallpaper = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2560 1440" width="2560" height="1440">
 <defs><linearGradient id="sea" x2="0" y2="1"><stop stop-color="#142f38"/><stop offset="1" stop-color="#44666b"/></linearGradient></defs>
 <path fill="url(#sea)" d="M0 0h2560v1440H0z"/>

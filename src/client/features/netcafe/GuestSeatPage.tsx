@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatYuan } from '@shared/money';
 import type { GuestScreen, NetcafeBridge } from '@shared/netcafe-games';
-import brand from '../../../../brand/concept-film/film/assets/brand.json';
+import artwork from './seat-art.json';
 import './guest.css';
 
 declare global {
@@ -9,22 +9,21 @@ declare global {
     netcafe?: NetcafeBridge;
   }
 }
-const mark = brand.logotype;
-const waves = brand.patterns.ripple;
+const { mark, ripple } = artwork;
 
 function Logo() {
   return (
     <div className="nc-logo">
-      <svg role="img" aria-label="汤崎" viewBox={`0 0 ${mark.w} ${mark.h}`} fill="currentColor">
-        {[...mark.water, ...mark.tang, ...mark.shan, ...mark.qi].map((p) => (
-          <path key={p.d} d={p.d} />
+      <svg role="img" aria-label="汤崎" viewBox={mark.viewBox} fill="currentColor">
+        {mark.paths.map((d) => (
+          <path key={d} d={d} />
         ))}
       </svg>
       <span>电竞休闲区</span>
     </div>
   );
 }
-const pattern = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${waves.w} ${waves.h}">${waves.strokes.map((p) => `<path d="${p.d}"/>`).join('')}</svg>`;
+const pattern = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${ripple.viewBox}">${ripple.paths.map((d) => `<path d="${d}"/>`).join('')}</svg>`;
 const waterMask = `url("data:image/svg+xml,${encodeURIComponent(pattern)}")`;
 function Water() {
   return (
