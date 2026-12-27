@@ -230,6 +230,10 @@ test('岗位职权数据（P04）', async ({ step }) => {
         'finance.staff',
         // 1166（店主 2026-12-25）：「跨部门批量开通员工账号」默认只给人力行政部负责人
         'hr.lead',
+        // 1167（店主 2026-12-27 泰格锁具同步与柜况权限收敛）：frontdesk.lockers 仅默认授前厅部负责人与员工、总经办（总裁与技术支持部固定全权限不列）
+        'front.lead',
+        'front.staff',
+        'gmo',
       ].map((k) => ['suggestions', k]),
     );
     expect(
@@ -247,6 +251,13 @@ test('岗位职权数据（P04）', async ({ step }) => {
       ['finance.lead', 'memberRefund.review'],
       ['finance.staff', 'memberRefund.review'],
     ]);
+    // 1167：柜况管理与衣柜远程开柜权限默认仅给前厅部负责人与员工、总经办（总裁与技术支持部全权不列在 position_suggestions）
+    expect(
+      rows
+        .filter((r) => r.permission === 'frontdesk.lockers')
+        .map((r) => r.positionKey)
+        .sort(),
+    ).toEqual(['front.lead', 'front.staff', 'gmo']);
     // 1072：technician.manage 默认给总经办与保健部负责人，保健部员工没有
     expect(
       rows

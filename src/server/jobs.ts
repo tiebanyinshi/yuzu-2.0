@@ -49,6 +49,7 @@ import { sweepTrainingUploads } from './modules/training';
 import { runBlobVerify } from './modules/blobs';
 import { runBlobGcScheduled } from './modules/blob-gc';
 import { sweepReturnedPhoneLockers } from './modules/lockers';
+import { sweepClothesLockerSync } from './modules/locker-sync';
 import { sweepLeaveReturns } from './modules/technician-leave-return';
 import { sweepShiftEnds } from './modules/technician-shift-end';
 import { sweepQueuedClocks } from './modules/room-center-queue';
@@ -160,6 +161,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('退牌后释放手机柜', '退牌后释放手机柜失败（柜锁桥连不上？），下一分钟重试', async () => {
     const n = await sweepReturnedPhoneLockers({ sql, config });
     if (n > 0) log.info(`退牌后释放手机柜：${n} 个`);
+  });
+  // 泰格 V4.0 衣柜锁同步（docs/LOCKERS_V8149.md 第 9 节）：失败重试与 5 分钟定时对账（没接 sync 什么都不做）
+  await step('泰格衣柜锁同步与对账', '泰格衣柜锁同步失败（柜锁桥连不上？），下一分钟重试', async () => {
+    const n = await sweepClothesLockerSync({ sql, config }, now);
+    if (n > 0) log.info(`泰格衣柜锁补同步成功：${n} 个`);
   });
   // 员工培训（8.1.36，Codex 安全审查）：每小时把 24 小时还没传完的上传作废，连带传了一半的块
   await step('清理没传完的培训上传', '清理没传完的培训上传失败，一小时后重试', async () => {

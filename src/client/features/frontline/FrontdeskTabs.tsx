@@ -5,17 +5,18 @@
  */
 import { Link } from 'react-router';
 import { deskEntries } from '@shared/frontdesk';
-import { useSession } from '../../lib/session';
+import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { FRONTLINE_PATHS, GROUP_TAB_PATH, LOCKER_TAB_PATH, MASTER_TAB_PATH } from './frontlinePaths';
 
 export function FrontdeskTabs({ current }: { current: 'issue' | 'tags' | 'groups' | 'master' }) {
   const session = useSession();
+  const can = useCan();
   if (!deskEntries(session.permissions).issue) return null;
   const items = [
     { key: 'issue', label: '发牌', to: FRONTLINE_PATHS.frontdesk },
     { key: 'groups', label: '团队', to: GROUP_TAB_PATH },
-    { key: 'tags', label: '柜况', to: LOCKER_TAB_PATH },
+    ...(can('frontdesk.lockers') ? [{ key: 'tags', label: '柜况', to: LOCKER_TAB_PATH }] : []),
     { key: 'master', label: '万能卡', to: MASTER_TAB_PATH },
   ] as const;
   return (
