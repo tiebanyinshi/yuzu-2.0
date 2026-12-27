@@ -1044,6 +1044,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1161_guest_pending_validate.sql',
   '1162_material_import_undo.sql',
   '1163_material_import_undo_validate.sql',
+  '1166_hr_import_cross_dept.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
