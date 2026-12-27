@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ISO_DATE } from '@shared/business-date';
+import { UNLOCK_PERMISSIONS } from '@shared/guest-pending';
 import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
@@ -67,6 +68,7 @@ import { registerIncidentRoutes } from './incidents';
 import { registerKidsRoutes } from './kids';
 import { registerRiskRoutes } from './risk';
 import { registerGuestRoutes } from './guest';
+import { registerGuestPendingRoutes } from './guest-pending';
 import { registerRemarkRoutes } from './remarks';
 import { registerGroupRoutes } from './group-reception';
 import { registerTeamLeaveRoutes } from './team-leave';
@@ -643,7 +645,7 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     return { ok: true };
   });
 
-  // 8.2.27 异常手牌清单：挂失、未交回、锁定、暂停、维修（docs/V82227_TAG_EXCEPTIONS.md）
+  // 手牌待处理（8.2.27 叫异常手牌）：挂失、未交回、锁定、暂停、维修（docs/V82227_TAG_EXCEPTIONS.md）
   app.get('/api/frontdesk/tag-exceptions', { preHandler: guard('frontdesk.read') }, async () => ({ tags: await listTagExceptions(sql) }));
 
   app.post('/api/frontdesk/tags/:id/lock', { preHandler: guard('frontdesk.operate') }, async (req) => {
@@ -652,9 +654,9 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     return { ok: true };
   });
 
-  app.post('/api/frontdesk/tags/:id/unlock', { preHandler: guard('frontdesk.tags') }, async (req) => {
+  app.post('/api/frontdesk/tags/:id/unlock', { preHandler: guardAny(...UNLOCK_PERMISSIONS) }, async (req) => {
     const { id } = parse(idParam, req.params);
-    await unlockHandTag(deps, id, ctxOf(req));
+    await unlockHandTag(deps, id, req.body, ctxOf(req));
     return { ok: true };
   });
 
@@ -706,7 +708,9 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   registerAwayRoutes(app, deps);
   registerAwayHistoryRoutes(app, deps);
   registerOvertimeRoutes(app, deps);
-  // 8.2.3：客人类别与偏好、全店刷手牌看的那一条、客诉台账、高风险提示、补单的出单员
+  // 客人待处理、手牌待处理（店主 2026-12-27，docs/GUEST_PENDING.md）：点「已处理」、两个「已处理」页签
+  registerGuestPendingRoutes(app, deps);
+  // 8.2.3：客人类别与偏好、全店刷手牌看的那一条、客诉台账、补单的出单员
   registerGuestRoutes(app, deps);
   // 万能卡手牌分类、全锁柜权限与独立实时操作日志（店主 2026-12-21）
   registerMasterTagRoutes(app, deps);

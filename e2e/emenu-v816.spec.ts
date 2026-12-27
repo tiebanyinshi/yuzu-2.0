@@ -11,7 +11,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { EmenuMenu } from '../src/shared/emenu';
 import { defaultStudioDoc, DocSchema, EMENU_HEADER_LAYOUT, findSlotDef, resolveSlot, slotDefault, slotSpot, type EmenuSlotMode, type StudioDoc, type StudioState } from '../src/shared/studio';
-import { enterPreview, enterViaDesk, tapWelcome, handTable, mockDesk } from './emenu-tablet';
+import { enterPreview, enterViaDesk, fillOpen, tapWelcome, handTable, mockDesk, unlockDesk } from './emenu-tablet';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -427,6 +427,81 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       await page.waitForTimeout(1500);
       await login(page);
       await resetDraft(page);
+    }
+  });
+
+  // 重点观察：iPad Pro 11 英寸（第一代，1194×834 / Safari 1194×760 / 竖屏 834×1194）电子菜单与选桌页自适应不回归；到期 2027-02-26
+  test('iPad Pro 11 英寸（第一代）：横屏全屏、Safari 矮视口、竖屏引导与选桌页防缩放自适应（合成菜单，只读）', async ({ browser, baseURL }, info) => {
+    test.skip(info.project.name !== '门店电脑', '另开 iPad Pro 11 英寸（第一代）窗口验证，只跑一次');
+    const IPAD_LAND = { width: 1194, height: 834 };
+    const IPAD_SAFARI = { width: 1194, height: 760 };
+    const IPAD_PORT = { width: 834, height: 1194 };
+    const scale11 = Math.min(IPAD_LAND.width / 1024, IPAD_LAND.height / 768);
+    const left11 = (IPAD_LAND.width - 1024 * scale11) / 2;
+
+    const { ctx, page } = await xiaomiPad(browser, baseURL, undefined, 'large', { viewport: IPAD_LAND });
+    try {
+      await page.goto('/emenu');
+      // 选桌页锁屏与解锁：无横向滚动，搜索框字号 >= 16px（不触发 iPadOS Safari 自动放大）
+      await expect(page.getByTestId('emenu-desk-locked')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await unlockDesk(page);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      const searchFont = await page.getByTestId('emenu-desk-search').evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+      expect(searchFont).toBeGreaterThanOrEqual(16);
+
+      // 开台进欢迎页与菜单页：舞台按 1194×834 精确居中，左右出血约 37.8 设计像素，不显示竖屏提示
+      await page.getByTestId('emenu-desk-table-A01').click();
+      await fillOpen(page);
+      await expect(page.getByTestId('emenu-start')).toBeVisible();
+      await expect(page.getByTestId('emenu')).toHaveAttribute('data-orientation', 'landscape');
+      await expect(page.getByTestId('emenu-portrait-hint')).toHaveCount(0);
+      const stage = (await page.locator('[data-emenu-stage]').boundingBox())!;
+      expect(stage.x).toBeCloseTo(left11, 0);
+      expect(stage.width).toBeCloseTo(1024 * scale11, 0);
+      expect(Number(await page.locator('[data-emenu-stage]').getAttribute('data-bleed-x'))).toBeCloseTo(left11 / scale11, 0);
+
+      // 进菜单页：订单抽屉铺到 1194 右沿，自定义备注与搜索框字号均 >= 16px
+      await tapWelcome(page);
+      await page.getByTestId('emenu-search-open').click();
+      const emenuSearchFont = await page.getByTestId('emenu-search-input').evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+      expect(emenuSearchFont).toBeGreaterThanOrEqual(16);
+      await page.mouse.click(12, 400);
+      await expect(page.getByTestId('emenu-search')).toHaveCount(0);
+
+      await page.getByTestId('emenu-order-open').click();
+      expect(await within(page, IPAD_LAND.width - 4, 420, 'emenu-drawer')).toBe(true);
+      await page.getByTestId('emenu-remark-open').click();
+      await page.getByTestId('emenu-remark-custom-open').click();
+      const remarkFont = await page.getByTestId('emenu-remark-custom').evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+      expect(remarkFont).toBeGreaterThanOrEqual(16);
+      await page.getByTestId('emenu-remark-done').click();
+      await page.mouse.click(12, 400);
+      await expect(page.getByTestId('emenu-drawer')).toHaveCount(0);
+
+      // Safari 横屏矮视口（1194 × 760）：左下角返回键与翻页点完整落在 760 高度内
+      await page.setViewportSize(IPAD_SAFARI);
+      await expect
+        .poll(async () => {
+          const b = await page.getByTestId('emenu-leave-key').boundingBox();
+          return b ? b.y + b.height : Infinity;
+        })
+        .toBeLessThanOrEqual(IPAD_SAFARI.height + 1);
+      await expect
+        .poll(async () => {
+          const b = await page.getByTestId('emenu-dots').boundingBox();
+          return b ? b.y + b.height : Infinity;
+        })
+        .toBeLessThanOrEqual(IPAD_SAFARI.height + 1);
+
+      // 竖屏拿持（834 × 1194）：展示非阻断横屏建议提示且可关闭，舞台仍完整显示
+      await page.setViewportSize(IPAD_PORT);
+      await expect(page.getByTestId('emenu')).toHaveAttribute('data-orientation', 'portrait');
+      await expect(page.getByTestId('emenu-portrait-hint')).toBeVisible();
+      await page.getByTestId('emenu-portrait-hint-close').click();
+      await expect(page.getByTestId('emenu-portrait-hint')).toHaveCount(0);
+    } finally {
+      await ctx.close();
     }
   });
 });

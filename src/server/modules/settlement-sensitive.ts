@@ -9,6 +9,7 @@
 //     撤下会员、经理授权按手机号挂会员（与会员管理页取消消费密码）是 ⑦（docs/CASHIER_REVAMP.md 第 13 节）；
 //     预授权是 CX23（⑥，团队负责人先离场）：登记、做单、撤销各一行，登记那一行记金额。
 //   · ⑤b 加「取消超时提醒」（CX37，值班经理取消一张浴票的提醒，写了原因）：默认列进日报，待确认（PENDING_DECISIONS「开发时补的默认值」）。
+//   · 店主 2026-12-27 加「客人待处理：已处理」（GP7，docs/GUEST_PENDING.md）：一位客人处理一次一行，一起消掉的超时提醒不另列。
 
 import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
@@ -296,7 +297,10 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
   const dismissals = await db<{ at: string; visitNo: string; tagCode: string; hours: number; reason: string; staffId: number; staffName: string }[]>`
     SELECT d.created_at AS at, v.visit_no, t.code AS tag_code, d.hours, d.reason, s.id AS staff_id, s.display_name AS staff_name
     FROM visit_overtime_dismissals d JOIN visits v ON v.id = d.visit_id JOIN hand_tags t ON t.id = v.tag_id JOIN staff s ON s.id = d.created_by
-    WHERE d.business_date = ${date} AND d.store_id = ${sid()} ORDER BY d.created_at, d.id`;
+    WHERE d.business_date = ${date} AND d.store_id = ${sid()}
+      -- 在「客人待处理」点「已处理」一起消掉的，下面那一类已经列了
+      AND NOT EXISTS (SELECT 1 FROM visit_handlings h WHERE h.client_key = d.client_key)
+    ORDER BY d.created_at, d.id`;
   for (const d of dismissals) {
     out.push({
       kind: 'overtime_dismiss',
@@ -307,6 +311,24 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
       staffId: Number(d.staffId),
       staffName: d.staffName,
       description: `手牌 ${d.tagCode} 第 ${Number(d.hours) / BATH_TICKET_HOURS + 1} 张浴票（满 ${d.hours} 小时）的超时提醒取消了 · ${d.reason} · ${d.staffName}`,
+    });
+  }
+
+  // 客人待处理点了「已处理」（店主 2026-12-27，GP7）：当时为什么提醒、怎么处理的；结账自动消掉的不列
+  const handled = await db<{ at: string; visitNo: string; tagCode: string; reasons: string[]; note: string; staffId: number; staffName: string }[]>`
+    SELECT h.created_at AS at, v.visit_no, t.code AS tag_code, h.reasons, h.note, s.id AS staff_id, s.display_name AS staff_name
+    FROM visit_handlings h JOIN visits v ON v.id = h.visit_id JOIN hand_tags t ON t.id = v.tag_id JOIN staff s ON s.id = h.created_by
+    WHERE h.business_date = ${date} AND h.store_id = ${sid()} AND NOT h.auto ORDER BY h.created_at, h.id`;
+  for (const h of handled) {
+    out.push({
+      kind: 'guest_handled',
+      at: h.at,
+      docNo: h.visitNo,
+      memberName: null,
+      amount: null,
+      staffId: Number(h.staffId),
+      staffName: h.staffName,
+      description: `手牌 ${h.tagCode} ${h.reasons.join('；')} · 已处理：${h.note} · ${h.staffName}`,
     });
   }
 

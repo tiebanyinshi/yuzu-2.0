@@ -4,7 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { BoardTag, BoardVisit } from '../src/shared/frontdesk';
-import { boardShows, boardZones, groupMates, groupTags, highRiskCount, visitMarked } from '../src/client/features/frontline/issueDeskModel';
+import { boardShows, boardZones, groupMates, groupTags, visitMarked } from '../src/client/features/frontline/issueDeskModel';
+import { pendingGuests } from '../src/shared/guest-pending';
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
 const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
@@ -70,22 +71,24 @@ describe('客人卡那一位的同组', () => {
   });
 });
 
-test('页头「高风险」与在店已登记的色标', async ({ step }) => {
-  await step('在店超过阈值小时数、或挂账超过阈值金额的算高风险；阈值为 0 的那一条不算；空闲的牌不算', () => {
+test('页头「客人待处理」与在店已登记的色标', async ({ step }) => {
+  await step('满 24 小时、或挂账到门槛的算，一位只算一次；门槛为 0 不按金额；空闲的牌不算', () => {
     const tags = [
       tag('A1', { visit: visit(1, { checkedInAt: hoursAgo(25) }) }),
       tag('A2', { visit: visit(2, { amountCents: 200_000 }) }),
       tag('A3', { visit: visit(3, { checkedInAt: hoursAgo(23), amountCents: 199_999 }) }),
       tag('A4'),
+      tag('A5', { visit: visit(5, { checkedInAt: hoursAgo(30), amountCents: 300_000 }) }),
     ];
-    expect(highRiskCount(tags, NOW, RULES)).toBe(2);
-    expect(highRiskCount(tags, NOW, { risk: { ...RULES.risk, stayHours: 0 } })).toBe(1);
-    expect(highRiskCount(tags, NOW, { risk: { ...RULES.risk, stayHours: 0, amountCents: 0 } })).toBe(0);
+    const codes = (rules: Parameters<typeof pendingGuests>[3]) => pendingGuests(tags, [], NOW, rules).map((g) => g.tagCode);
+    expect(codes(RULES).sort()).toEqual(['A1', 'A2', 'A5']);
+    // 浴票按满 24 小时，不看后台「在店超过几小时」那一项
+    expect(codes({ risk: { ...RULES.risk, stayHours: 0, amountCents: 0 } }).sort()).toEqual(['A1', 'A5']);
   });
-  await step('满 24 小时（第 2 张浴票，收银台改版 CX37 取代超 12 小时）、高风险、外出、锁牌外出、有异常待办的要标；刚进店、什么都没有的不标', () => {
+  await step('满 24 小时（第 2 张浴票，收银台改版 CX37 取代超 12 小时）、挂账多、外出、锁牌外出、上报没处理的要标；刚进店、什么都没有的不标', () => {
     expect(visitMarked(visit(1), NOW, RULES)).toBe(false);
     expect(visitMarked(visit(1, { checkedInAt: hoursAgo(11.9) }), NOW, RULES)).toBe(false);
-    // 不按在店时长算高风险（stayHours 0）时只看浴票：12 小时不再标，满 24 小时标
+    // 只看浴票：12 小时不标，满 24 小时标
     const noStayRisk = { risk: { ...RULES.risk, stayHours: 0 } };
     expect(visitMarked(visit(1, { checkedInAt: hoursAgo(12) }), NOW, noStayRisk)).toBe(false);
     expect(visitMarked(visit(1, { checkedInAt: hoursAgo(23.9) }), NOW, noStayRisk)).toBe(false);
@@ -93,6 +96,6 @@ test('页头「高风险」与在店已登记的色标', async ({ step }) => {
     expect(visitMarked(visit(1, { amountCents: 200_000 }), NOW, RULES)).toBe(true);
     expect(visitMarked(visit(1, { awaySince: hoursAgo(0.5) }), NOW, RULES)).toBe(true);
     expect(visitMarked(visit(1, { awayLockUntil: hoursAgo(-1) }), NOW, RULES)).toBe(true);
-    expect(visitMarked(visit(1, { openTodos: 1 }), NOW, RULES)).toBe(true);
+    expect(visitMarked(visit(1, { pendingIncidents: [{ id: 9, kind: 'report', note: '客人醉酒', amountCents: null, byName: '小王', at: hoursAgo(1) }] }), NOW, RULES)).toBe(true);
   });
 });

@@ -3,6 +3,7 @@
  * 只管画：状态、处理函数、按键都在 CashierDeskPage 里，这里全靠 props。
  */
 import type { ReactNode } from 'react';
+import { tagReasons, type PendingGuest } from '@shared/guest-pending';
 import type { TagDeposit } from '@shared/tag-deposit';
 import { COUPON_PLATFORM_LABELS, type CheckoutDetail, type CheckoutPreview, type MemberDiscountOption } from '@shared/checkout';
 import type { CheckoutCouponOption } from '@shared/coupons';
@@ -15,7 +16,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import type { useToast } from '../../components/Toast';
 import { Kbd, Skeleton } from '../../components/ui';
-import { riskOf, rowLabel, type CountCardPick, type Mate, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import { rowLabel, type CountCardPick, type Mate, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
 import { DeskPresenceMark } from '../frontdesk/DeskPresence';
 import { GroupMark } from '../frontdesk/parts';
 import type { usePayRows } from '../frontdesk/payments';
@@ -40,18 +41,13 @@ import { RoomFeeWaive } from './CashierRoomFeeWaive';
 /** 团队套餐抵掉的门票（含并进门票的畅玩券，店主 2026-12-11 TD7、TD12）：没有为 0 */
 const dealTicketOf = (x: CheckoutPreview['visits'][number]) => (x.deal?.covered ?? []).filter((c) => c.ref === 'ticket' || c.ref.startsWith('pass:')).reduce((sum, c) => sum + c.amount, 0);
 
-export function useRiskOf(now: number) {
-  const limit = useGuestRules().risk.amountCents;
-  return (t: BoardTag) => riskOf(t, now, limit);
-}
-
-/** 左：团队手牌 · 本次结账（同组在店的手牌，勾上的这次结）；没打开手牌时列在店的、对上的或有风险的手牌 */
+/** 左：团队手牌 · 本次结账（同组在店的手牌，勾上的这次结）；没打开手牌时列在店的、对上的或要处理的客人 */
 export function CashierDeskTeam({
   v,
   open,
   q,
   riskOnly,
-  riskTags,
+  pending,
   away,
   payIds,
   stayIds,
@@ -80,9 +76,10 @@ export function CashierDeskTeam({
   v: VisitDetail | null;
   open: boolean;
   q: string;
+  /** 「客人待处理」（店主 2026-12-27，原来的「风险」）开着没有；pending 和发卡台同一份、同一个数 */
   riskOnly: boolean;
-  riskTags: BoardTag[];
-  /** 左栏外出（外出改版 AW8）：「风险」旁的「外出 N」，开着时列外出的客人，要处理的排前面 */
+  pending: PendingGuest<BoardTag>[];
+  /** 左栏外出（外出改版 AW8）：「客人待处理」旁的「外出 N」，开着时列外出的客人，要处理的排前面 */
   away: CashierDeskAway;
   payIds: number[];
   /** CX10：标成「留下 · 先付到现在」的几张 */
@@ -118,32 +115,35 @@ export function CashierDeskTeam({
   cursor: number;
   now: number;
 }) {
-  const risksOf = useRiskOf(now);
+  const rules = useGuestRules();
+  /** 已经离店、上报或未结离店还没处理完的：接在后面，点开看那张结过的账 */
+  const left = pending.filter((g) => g.leftAt);
   // 打开着账单就写「已打开」（防并发 BK28），开始收款改成「正在结账」
   useDeskAction(paying ? 'settle' : v && open ? 'view' : null, { visitIds: paying ? [...payIds, ...stayIds] : v ? [v.id] : [] });
   const inTeam = (!!v && open) || opening;
   return (
     <section className="flex min-h-0 w-full shrink-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(190px,22cqw,280px)]" data-testid="team-tags">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-b border-line px-4 py-3">
-        <h2 className="text-[14px] font-bold whitespace-nowrap">
-          {inTeam ? '本次结账' : remaining.length ? '同组还没结' : q ? '对上的手牌' : riskOnly ? '风险手牌' : away.sideOpen ? '外出' : '在店手牌'}
-        </h2>
+        <h2 className="text-[14px] font-bold whitespace-nowrap">{inTeam ? '本次结账' : remaining.length ? '同组还没结' : q ? '对上的手牌' : away.sideOpen ? '外出' : '在店手牌'}</h2>
         {remaining.length > 0 && !inTeam && (
           <span className="num text-[12px] text-ink-3" data-testid="team-remaining-count">
             {remaining.length} 张
           </span>
         )}
         {!inTeam && !q && !remaining.length && (
-          // 「风险」与「外出」（AW8）只开一个；外出有要处理的（到点、满一张浴票）按钮标红
+          // 「客人待处理」与「外出」（AW8）只开一个；外出有要处理的（到点、满一张浴票）按钮标红
           <span className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => away.showRisk(!riskOnly)}
               aria-pressed={riskOnly}
-              className={cn('h-7 rounded-full border px-2.5 text-[12px] font-semibold', riskOnly ? 'border-clay bg-clay-soft text-clay' : 'border-line text-ink-3')}
+              className={cn(
+                'h-7 rounded-full border px-2.5 text-[12px] font-semibold',
+                riskOnly ? 'border-clay bg-clay-soft text-clay' : pending.length ? 'border-clay/50 text-clay' : 'border-line text-ink-3',
+              )}
               data-testid="risk-toggle"
             >
-              风险 <span className="num">{riskTags.length}</span>
+              客人待处理 <span className="num">{pending.length}</span>
             </button>
             <AwaySideToggle away={away} />
           </span>
@@ -289,9 +289,9 @@ export function CashierDeskTeam({
           <LoadFailed title="在店手牌没有取回来" onRetry={() => void board.refetch()} />
         ) : (
           <ul className="space-y-1">
-            {(q ? matches : riskOnly ? riskTags : inStore).slice(0, 60).map((t, i) => {
+            {(q ? matches : riskOnly ? pending.flatMap((g) => g.tag ?? []) : inStore).slice(0, 60).map((t, i) => {
               const visit = t.visit!;
-              const risks = risksOf(t);
+              const marks = [...new Set(tagReasons(t, now, rules).map((r) => r.short))];
               return (
                 <li key={t.code}>
                   <button
@@ -316,13 +316,13 @@ export function CashierDeskTeam({
                       </DeskPresenceMark>
                     </span>
                     <Money cents={visit.amountCents} className="justify-self-end text-[13px] font-semibold whitespace-nowrap" />
-                    {/* 窄屏也给同行和风险标记整行，金额不参与这一行的排版。 */}
-                    {(risks.length > 0 || visit.groupNo) && (
+                    {/* 窄屏也给同行和待处理的标记整行，金额不参与这一行的排版。 */}
+                    {(marks.length > 0 || visit.groupNo) && (
                       <span className="col-span-full flex flex-wrap gap-1">
                         {visit.groupNo && <GroupMark groupNo={visit.groupNo} count={visit.groupOpenCount} />}
-                        {risks.map((risk) => (
-                          <span key={risk} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold whitespace-nowrap text-clay">
-                            {risk}
+                        {marks.map((x) => (
+                          <span key={x} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold whitespace-nowrap text-clay" data-testid={`queue-pending-${t.code}`}>
+                            {x}
                           </span>
                         ))}
                       </span>
@@ -331,6 +331,27 @@ export function CashierDeskTeam({
                 </li>
               );
             })}
+            {!q &&
+              riskOnly &&
+              left.map((g) => (
+                <li key={`left-${g.visitId}`}>
+                  <button
+                    type="button"
+                    onClick={() => select(g.visitId)}
+                    className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] border border-line bg-paper-2 px-3 py-2 text-left hover:border-line-strong"
+                    data-testid={`queue-left-${g.tagCode}`}
+                  >
+                    <span className="num text-[16px] font-bold">{g.tagCode}</span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{g.guest} · 已离店</span>
+                    {[...new Set(g.reasons.map((r) => r.short))].map((x) => (
+                      <span key={x} className="rounded-sm bg-clay-soft px-1 text-[12px] font-bold whitespace-nowrap text-clay">
+                        {x}
+                      </span>
+                    ))}
+                  </button>
+                </li>
+              ))}
+            {!q && riskOnly && pending.length === 0 && <li className="px-2 py-6 text-center text-[12.5px] text-ink-3">没有要处理的客人</li>}
             {q && matches.length === 0 && <li className="px-2 py-6 text-center text-[12.5px] text-ink-3">在店的手牌里没有「{q}」</li>}
           </ul>
         )}

@@ -49,14 +49,14 @@ test('异常手牌清单', async ({ step }) => {
     expect(row!.guest!.checkedOutAt).not.toBeNull();
     // 锁着的牌发不出去
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'X01', zone: 'male' }] })).status).not.toBe(201);
-    // 找回：解锁（值班经理以上），两列一起清
-    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/tags/${tagId.X01}/unlock`, {})).status).toBe(200);
+    // 找回：解锁（前厅部负责人及以上，要写原因），两列一起清
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/tags/${tagId.X01}/unlock`, { reason: '客人送回来了' })).status).toBe(200);
     expect((await list()).find((t) => t.code === 'X01')).toBeUndefined();
     const [db] = await ctx.sql<{ lockKind: string | null; lockVisitId: number | null }[]>`SELECT lock_kind, lock_visit_id FROM hand_tags WHERE id = ${tagId.X01!}`;
     expect(db).toEqual({ lockKind: null, lockVisitId: null });
-    const [audit] = await ctx.sql<{ detail: { recovered?: string } }[]>`
+    const [audit] = await ctx.sql<{ detail: { recovered?: string; reason?: string; lockReason?: string } }[]>`
       SELECT detail FROM audit_logs WHERE action = 'hand_tag_unlocked' AND target_id = ${String(tagId.X01!)} ORDER BY id DESC LIMIT 1`;
-    expect(audit?.detail.recovered).toBe('unreturned');
+    expect(audit?.detail).toMatchObject({ recovered: 'unreturned', reason: '客人送回来了', lockReason: '客人带走了' });
     await checkout(await checkin('X01'));
   });
   await step('丢牌换牌：原牌进挂失清单（记下这位客人）；只锁不登记丢失的照旧是手动锁定', async () => {

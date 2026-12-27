@@ -4,7 +4,7 @@
 //   · 客人偏好（忌口、按摩力度、其他，后台可加）：会员的跟着会员走，散客的跟着这一次来访；
 //   · 客诉台账：带「客诉」「特殊关照」标签的前台备注汇总、标已处理、打印；
 //   · 区域拥挤提示：连续往同一区发了 N 张、或一个区在店超过 M 人时提示换区；
-//   · 高风险提示：在店超过 X 小时、或挂账超过 Y 元时标红、进提醒列表，按设定推给值班经理或店总；
+//   · 站内提醒：在店超过 X 小时、或挂账超过 Y 元时按设定推给值班经理或店总（页面上的提醒 2026-12-27 起在「客人待处理」，docs/GUEST_PENDING.md）；
 //   · 补单：按实际时间、出单员补录餐饮与项目（不打厨房单），明细上标「补单」。
 
 import { tagArea, type TagZone } from './frontdesk';
@@ -18,7 +18,7 @@ export interface GuestPrefField {
   label: string;
 }
 
-/** 高风险提示推给谁：只在页面上标、推给值班经理（及以上）、推给店总（及店主） */
+/** 站内提醒推给谁：只在页面上标、推给值班经理（及以上）、推给店总（及店主） */
 export const RISK_NOTIFY_LEVELS = ['page', 'duty_manager', 'store_manager'] as const;
 export type RiskNotifyLevel = (typeof RISK_NOTIFY_LEVELS)[number];
 export const RISK_NOTIFY_LABELS: Record<RiskNotifyLevel, string> = {
@@ -36,7 +36,7 @@ export interface GuestRules {
   complaintTags: string[];
   /** 区域拥挤提示：连续往同一区发了几张后提示（0 = 不按这个提示）；一个区在店超过几人提示（0 = 不按这个提示） */
   crowd: { streak: number; areaMax: number };
-  /** 高风险提示：在店超过几小时（0 = 不按时长）、挂账超过多少分（0 = 不按金额）；推给谁 */
+  /** 在店超过几小时推提醒（0 = 不按时长，只管推送）；挂账超过多少分算「挂账多」（0 = 不按金额，页面与推送同一个）；推给谁 */
   risk: { stayHours: number; amountCents: number; notify: RiskNotifyLevel };
 }
 
@@ -138,26 +138,21 @@ export function crowdAdvice(tags: readonly CrowdTag[], code: string, rules: Pick
   };
 }
 
-// ───────────── 高风险提示 ─────────────
+// ───────────── 站内提醒（页面上的提醒在 guest-pending.ts） ─────────────
 
 export type RiskReason = 'stay' | 'amount';
-export const RISK_REASON_LABELS: Record<RiskReason, string> = { stay: '在店时间长', amount: '消费金额大' };
 
 export interface HighRisk {
   reasons: RiskReason[];
-  /** 小标上的字：「高风险 · 超 24 小时」「高风险 · 挂账超 ¥2,000.00」 */
-  text: string;
 }
 
-/** 一位在店客人现在算不算高风险（在店分钟、挂账金额）；不算返回 null */
+/** 一位在店客人现在要不要推提醒（在店分钟；挂账金额先减押金、预付和处理过的）；不用返回 null */
 export function highRiskOf(stayMinutes: number, amountCents: number, rules: Pick<GuestRules, 'risk'>): HighRisk | null {
   const reasons: RiskReason[] = [];
   const { stayHours, amountCents: limit } = rules.risk;
   if (stayHours > 0 && stayMinutes >= stayHours * 60) reasons.push('stay');
   if (limit > 0 && amountCents >= limit) reasons.push('amount');
-  if (!reasons.length) return null;
-  const parts = reasons.map((r) => (r === 'stay' ? `超 ${stayHours} 小时` : `挂账超 ${formatYuan(limit)}`));
-  return { reasons, text: `高风险 · ${parts.join('、')}` };
+  return reasons.length ? { reasons } : null;
 }
 
 /** 推送里的一句话 */
@@ -183,7 +178,8 @@ export interface GuestNotes {
   categoryMark: string | null;
   prefs: { label: string; value: string }[];
   remarks: { tag: string; note: string; scope: 'single' | 'group' }[];
-  highRisk: HighRisk | null;
+  /** 要提醒客人的（店主 2026-12-27 GP9）：只有「挂账多」，不带金额；处理完就没有了 */
+  pending: string[];
 }
 
 /** 客诉台账的一行 */
@@ -219,13 +215,14 @@ export interface ComplaintLedger {
   tags: string[];
 }
 
-/** 高风险提醒列表的一行（在店、现在超了阈值的客人） */
+/** 要推提醒的一位（在店、现在超了门槛的客人） */
 export interface RiskAlertRow {
   visitId: number;
   tagCode: string;
   zone: TagZone;
   guest: string;
   checkedInAt: string;
+  /** 挂账（不含门票），已减押着的押金、预付 */
   amountCents: number;
   risk: HighRisk;
   /** 推送过几次（每位客人每一样只推一次） */

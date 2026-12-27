@@ -111,7 +111,7 @@ export function EmenuAdminSection() {
       section="emenu"
       wide
       tabs={tabs}
-      description="餐桌平板上的电子菜单：几份菜单各管哪些位置和时间段、每一页的版面放哪几道菜、忌口与起菜方式的英文；每道菜的图片、英文、介绍在「菜品图文」里补。价格、沽清、上下架、出餐时间跟着菜品走。"
+      description="餐桌平板上的电子菜单（统一适配 Apple iPad Pro 11 英寸第一代 · 2388 × 1668 横屏）：几份菜单各管哪些位置和时间段、每一页的版面放哪几道菜、忌口与起菜方式的英文；每道菜的图片、英文、介绍在「菜品图文」里补。价格、沽清、上下架、出餐时间跟着菜品走。"
       actions={
         <a
           href="/emenu"
@@ -1107,7 +1107,7 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
       <div className="mt-1 divide-y divide-line/70">
         {row(
           '起始页的氛围大图',
-          '平板待机时整屏的那张图（设计稿「起始页」）。没传时是浅灰底。建议横图、4:3。',
+          '平板待机时整屏的那张图（设计稿「起始页」）。没传时是浅灰底。目标平板为 iPad Pro 11 英寸第一代，建议上传 2388 × 1668 横图（或 4:3 以上高清单图）以全屏铺满无留白。',
           <div className="w-full max-w-[420px]">
             <ImageSlot label="氛围大图" hint="支持 JPG、PNG、WebP 原图直传，单张最大 10 MB" imageId={draft.coverImageId} onChange={(id) => set({ coverImageId: id })} testId="emenu-admin-cover" />
           </div>,

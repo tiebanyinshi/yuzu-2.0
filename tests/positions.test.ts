@@ -367,6 +367,14 @@ test('算权限', async ({ step }) => {
   await step('有财务职责的账号照旧看不到营销成本（HY14）：财务部负责人', () =>
     expect(permissionsOf({ role: 'backoffice', duties: ['payable', 'cost'], position: 'finance.lead', adjust: { add: ['marketing.cost'], remove: [] } })).not.toContain('marketing.cost'),
   );
+  await step('跨部门批量开通员工账号（hr.importCrossDept）：默认只给人力行政部负责人，可按岗位或个人微调开关', () => {
+    const defaultHolders = POSITIONS.filter((p) => !hasAllPermissions(p.key) && positionDefaults(p.key, ALL_PERMISSIONS).includes('hr.importCrossDept')).map((p) => p.key);
+    expect(defaultHolders).toEqual(['hr.lead']);
+    expect(LOCKED_PERMISSIONS).not.toContain('hr.importCrossDept');
+    expect(permissionsOf({ role: 'backoffice', position: 'hr.lead', adjust: { add: [], remove: ['hr.importCrossDept'] } })).not.toContain('hr.importCrossDept');
+    expect(permissionsOf({ role: 'backoffice', position: 'hr.staff', adjust: { add: ['hr.importCrossDept'], remove: [] } })).toContain('hr.importCrossDept');
+    expect(permissionsOf({ role: 'backoffice', position: 'hr.staff' }, { roles: {}, positions: { 'hr.staff': { add: ['hr.importCrossDept'], remove: [] } } })).toContain('hr.importCrossDept');
+  });
 });
 
 test('老账号自己选岗（GW7，店主定方案 B：按原来的岗位与职责限定部门）', async ({ step }) => {

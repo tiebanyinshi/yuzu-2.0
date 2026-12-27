@@ -23,6 +23,7 @@ import { useSearchParams } from 'react-router';
 import { AWAY_KEEP_AT_DEFAULT, AWAY_KEEP_AT_MAX, awayDueMinutes, awayTicketLabel, type AwayHistory, type AwayHistoryItem, type AwayList, type AwayListItem } from '@shared/away-lock';
 import type { BoardTag, VisitBatchItem, VisitDetail } from '@shared/frontdesk';
 import { BATH_TICKET_HOURS, overstayOf } from '@shared/frontdesk-risk';
+import { HANDLE_PERMISSION } from '@shared/guest-pending';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import type { useCan } from '../../lib/session';
@@ -426,11 +427,11 @@ export function useCashierDeskAway(o: {
   };
 
   /**
-   * 取消本次超时提醒（CX37）：值班经理（前台更正）写原因；取消的是此刻这一张浴票，下一张开始时照旧提醒。
+   * 取消本次超时提醒（CX37）：前厅部负责人及以上（店主 2026-12-27 GP4，和「客人待处理」的「已处理」同一条权限）写原因；取消的是此刻这一张浴票，下一张开始时照旧提醒。
    * 打开的这张手牌（命令「取消超时提醒」）或左栏外出里的那一行（AW16）都走这里
    */
   const dismiss = async (x: { id: number; tagCode: string; checkedInAt: string; overtimeDismissedHours?: number }) => {
-    if (!o.can('frontdesk.correct')) return toast({ tone: 'error', title: '要值班经理取消', body: '取消超时提醒要「前台更正」权限（值班经理、店总、店主）' });
+    if (!o.can(HANDLE_PERMISSION)) return toast({ tone: 'error', title: '要前厅部负责人取消', body: '取消超时提醒归前厅部负责人及以上' });
     const over = overstayOf(stayMinutes(x.checkedInAt, o.now), x.overtimeDismissedHours);
     if (!over) return toast({ tone: 'info', title: `手牌 ${x.tagCode} 在店还没满 24 小时`, body: '没有要取消的超时提醒' });
     if (over.dismissed) return toast({ tone: 'info', title: `第 ${over.ticketNo} 张浴票的提醒已经处理过了`, body: '下一张浴票开始时照旧提醒' });

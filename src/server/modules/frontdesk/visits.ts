@@ -66,6 +66,7 @@ import { lineTechnicianSql } from '../technicians';
 import { loadVipLockerRules } from '../vip-lockers';
 import { assertVipAllowed, consumeVipShortfalls, memberLockerGrades, vipShortfalls } from './vip';
 import { currentStoreId } from '../../lib/store-context';
+import { debtAckSql, openIncidents, prepaidSql, tagsToRecoverCount, visitHandlings } from './guest-pending-read';
 import { incidentText, openTodoCount, openTodoWhere, visitIncidentEvents, visitIncidents } from './incident-read';
 import { lineDiscountInfoOf } from './line-discount-read';
 import { depositsOf } from './tag-deposit-read';
@@ -838,6 +839,8 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       awayLocked: boolean | null;
       openTodos: number | null;
       overtimeDismissedHours: number | null;
+      prepaidCents: number | null;
+      debtAckCents: number | null;
       remarkTags: string[] | null;
       guestCategory: string | null;
       lastReleasedAt: Date | null;
@@ -864,6 +867,9 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            (SELECT count(*)::int FROM visit_incidents i WHERE i.visit_id = v.id AND ${openTodoWhere(db)}) AS open_todos,
            -- 收银台改版 CX37：值班经理取消过的超时提醒到第几小时（这一张浴票不再标红）
            (SELECT max(o.hours)::int FROM visit_overtime_dismissals o WHERE o.visit_id = v.id) AS overtime_dismissed_hours,
+           -- 客人待处理（店主 2026-12-27）：押着的押金、预付合计，最近一次处理「挂账多」时的挂账
+           CASE WHEN v.id IS NULL THEN NULL ELSE ${prepaidSql(db)} END AS prepaid_cents,
+           CASE WHEN v.id IS NULL THEN NULL ELSE ${debtAckSql(db)} END AS debt_ack_cents,
            -- 前台备注的标签（8.1.44）：收银台清单上标「客诉」等
            CASE WHEN v.id IS NULL THEN NULL ELSE ${remarkTagsSql(db)} END AS remark_tags,
            v.guest_category,
@@ -878,6 +884,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     WHERE t.store_id = ${currentStoreId()} AND (t.active OR v.id IS NOT NULL)
     ORDER BY CASE t.zone WHEN 'male' THEN 0 WHEN 'female' THEN 1 ELSE 2 END, t.kind = 'vip', t.vip_level,
              regexp_replace(t.code, '[0-9]', '', 'g'), length(t.code), t.code`;
+  const incidents = await openIncidents(db);
   const tags = rows.map((r) => ({
     id: r.id,
     code: r.code,
@@ -916,6 +923,9 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
           awayLocked: !!r.awayLocked,
           openTodos: r.openTodos ?? 0,
           overtimeDismissedHours: r.overtimeDismissedHours ?? 0,
+          prepaidCents: Number(r.prepaidCents ?? 0),
+          debtAckCents: r.debtAckCents === null ? null : Number(r.debtAckCents),
+          pendingIncidents: incidents.inStore.get(Number(r.visitId)) ?? [],
           remarkTags: r.remarkTags ?? [],
           // 客人类别（8.2.3）：空的（升级前的来访）按默认类别
           guestCategory: categoryOf(r.guestCategory ?? '', guestRules),
@@ -934,6 +944,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       inStoreByZone,
       free: tags.filter((t) => !t.visit && !t.locked && t.active && t.serviceStatus === 'normal').length,
       locked: tags.filter((t) => t.locked).length,
+      toRecover: await tagsToRecoverCount(db),
       outOfService: tags.filter((t) => !t.visit && !t.locked && t.serviceStatus !== 'normal').length,
       unsettledCents: inStore.reduce((s, t) => s + t.visit!.amountCents, 0),
       groups: new Set(inStore.map((t) => t.visit!.groupId).filter(Boolean)).size,
@@ -947,6 +958,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       return { ...(await loadFrontdeskRules(db)), vipOverrideEnabled: vip.overrideEnabled, vipMemberOnly: vip.memberOnly };
     })(),
     risk: { enabled: (await loadRiskRules(db)).enabled, openTodos: await openTodoCount(db) },
+    pendingLeft: incidents.left,
     serverTime: now!.now,
   };
 }
@@ -1050,6 +1062,8 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   const awayLock = v.status === 'open' ? await awayLockOf(db, v.id) : null;
   // 收银台改版 CX37：值班经理取消过的超时提醒到第几小时（这一张不再标红）
   const [dismissed] = await db<{ hours: number | null }[]>`SELECT max(hours) AS hours FROM visit_overtime_dismissals WHERE visit_id = ${v.id}`;
+  // 客人待处理：最近一次处理「挂账多」时的挂账
+  const [ack] = await db<{ debt: number | null }[]>`SELECT ${debtAckSql(db)} AS debt FROM visits v WHERE v.id = ${v.id}`;
 
   let group: VisitDetail['group'] = null;
   if (v.groupId) {
@@ -1206,7 +1220,12 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
   // 异常处置（8.1.15）：提醒、加收、上报、外出、返回、未结离店，与待办的指派、处理结果
   const incidents = await visitIncidents(db, id);
   for (const i of incidents) history.push({ at: i.createdAt, kind: 'incident', text: incidentText(i), operatorName: i.createdByName });
+  // 客人待处理的处理记录（店主 2026-12-27）：一次一条；这一次一并写上处理结果的那几条异常不再各列一遍
+  const handlings = await visitHandlings(db, id);
+  for (const h of handlings) history.push({ at: h.at, kind: 'incident', text: `客人待处理 · ${h.auto ? h.note : `已处理：${h.note}`}（${h.reasons.join('；')}）`, operatorName: h.byName });
+  const covered = new Set(handlings.flatMap((h) => h.incidentIds));
   for (const e of await visitIncidentEvents(db, id)) {
+    if (e.action === 'resolve' && covered.has(Number(e.incidentId))) continue;
     history.push({
       at: e.createdAt,
       kind: 'incident',
@@ -1274,6 +1293,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     deposits,
     awayLock,
     overtimeDismissedHours: Number(dismissed?.hours ?? 0),
+    debtAckCents: ack?.debt == null ? null : Number(ack.debt),
     billLock: v.billLockedAt ? { lockedAt: new Date(v.billLockedAt).toISOString(), lockedByName: v.billLockedByName ?? '', reason: v.billLockReason, teamLeft: !!v.teamLeftAt } : null,
     group,
     ...memberExtras,
@@ -1330,6 +1350,8 @@ export async function lookupFrontdeskOp(db: Db, key: string, timezone: string, e
     'team_preauth',
     // 收银台改版 CX37：取消超时提醒，编号记在那次来访上
     'overtime_dismiss',
+    // 客人待处理点「已处理」（店主 2026-12-27）：编号记在那次来访上
+    'guest_handled',
     // 1 米以下儿童（店主 2026-12-17）：在店里改人数，编号记在那次来访上
     'visit_kids',
   ] as const;
