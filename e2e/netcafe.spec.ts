@@ -8,11 +8,13 @@ declare global {
     fakeStation: { current: GuestScreen; started: number; ended: number };
   }
 }
+// 电脑使用 UTC，锁屏的零点和菜单的加钟时间均按门店时区显示。
+test.use({ timezoneId: 'UTC' });
 const serverTime = '2026-12-27T12:00:00.000Z';
 const game = { id: 1, name: '山海漫游', launches: 2, cover: '', category: '单机', recommended: true };
 const screen: GuestScreen = {
   label: 'NB07 · 0007',
-  seat: { status: 'locked', spaceCode: 'NB07', serverTime },
+  seat: { status: 'locked', spaceCode: 'NB07', serverTime: '2026-12-26T16:00:00.000Z' },
   timezone: 'Asia/Shanghai',
   tariff: '2 小时 39 元，之后每 60 分钟加 19.9 元',
   endEnabled: true,
@@ -56,6 +58,7 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
     }, seat);
   await page.goto('/netcafe/seat');
   await expect(page.getByText('请到前台刷手牌开台')).toBeVisible();
+  await expect(page.locator('time')).toHaveText('00:00');
   await expect(page.getByText(screen.tariff!)).toBeVisible();
   await expect(page.locator('footer')).toHaveText(screen.tariff!);
   await expect(page.getByText('山海漫游')).toHaveCount(0);

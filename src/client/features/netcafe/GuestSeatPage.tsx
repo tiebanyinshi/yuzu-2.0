@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { clockTextOf } from '@shared/business-date';
 import { formatYuan } from '@shared/money';
 import type { GuestScreen, NetcafeBridge } from '@shared/netcafe-games';
 import artwork from './seat-art.json';
@@ -31,9 +32,6 @@ function Water() {
       <div style={{ maskImage: waterMask }} />
     </aside>
   );
-}
-function time(at: string, zone: string) {
-  return new Intl.DateTimeFormat('zh-CN', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(at));
 }
 const pad = (n: number) => String(n).padStart(2, '0');
 function duration(at: string, start: string) {
@@ -79,7 +77,7 @@ function Welcome({ screen }: { screen: GuestScreen | null }) {
       <Water />
       <header>
         <Logo />
-        <time>{seat && 'serverTime' in seat && screen ? time(seat.serverTime, screen.timezone) : ''}</time>
+        <time>{seat && 'serverTime' in seat && screen ? clockTextOf(seat.serverTime, screen.timezone) : ''}</time>
       </header>
       <section>
         <div className="nc-eyebrow">
@@ -145,7 +143,7 @@ function Menu({ screen }: { screen: GuestScreen }) {
           </div>
           {seat.nextExtraAt && (
             <div>
-              下次加钟<strong>{time(seat.nextExtraAt, screen.timezone)}</strong>
+              下次加钟<strong>{clockTextOf(seat.nextExtraAt, screen.timezone)}</strong>
             </div>
           )}
         </div>
