@@ -6,7 +6,8 @@
 import { MATERIAL_QUOTE_COLUMNS, MATERIAL_IMPORT_MAX_ROWS } from '@shared/inventory';
 import { SKU_SHEET_IMAGES, SKU_SHEET_OPTIONAL, SKU_SHEET_REQUIRED } from '@shared/material-rules';
 import type { Db } from '../../db';
-import { buildWorkbook, colName, type WbName, type WbSheet, type WbValidation } from '../../lib/xlsx';
+import { writeWorkbook } from '../../spreadsheets/run';
+import { colName, type WbName, type WbSheet, type WbValidation } from '../../lib/xlsx';
 
 export const HEAD_ROW = 3;
 const MODES = ['消耗品', '周转用品', '耐用工具', '设备设施', '零售商品'];
@@ -77,7 +78,7 @@ export async function materialImportTemplate(db: Db): Promise<Buffer> {
   const widths = cols.map(skuColumnWidth);
   const parts = await skuSheetParts(db, cols, MATERIAL_IMPORT_MAX_ROWS);
   const note = `从第 ${HEAD_ROW + 1} 行开始填，每行一样东西。标色的 ${SKU_SHEET_REQUIRED.length} 列必填，其余选填；先选大类，再选同一个大类里的小类；SKU 编码空着，导入时系统接着现有的号编。一样东西的规格、尺码不同就分开建。有商品图的嵌进「商品图」那几格，跟着一起导入。最后几列是供应商报价，不建报价的空着。`;
-  return buildWorkbook(
+  return writeWorkbook(
     [
       {
         name: 'SKU录入',

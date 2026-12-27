@@ -30,7 +30,8 @@ import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
 import { runLeisureSync } from './price-catalog';
-import { readSpaceSheet } from './space-import';
+import { identifySpaceSheet } from './space-import';
+import { prepareImport, readImportFile } from '../spreadsheets/run';
 import { assertImportStore, priorSpaceImport, refuseImportIssues } from './space-import-op';
 import { planTableFees, type TableFeeChange, type TableFeePlan } from './table-price-sheet';
 import {
@@ -271,21 +272,13 @@ export async function applyDeviceImport(deps: Deps, raw: unknown, actor: Actor, 
   assertImportStore(f.storeId);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
   // 不再收的《娱乐设备》（FJ25）：先按操作编号查回（结果待确认的旧请求原样重提回原来的结果），查不到再拒绝
-  let sheet: Sheet | null = null;
-  let retired: AppError | null = null;
-  try {
-    const read = readSpaceSheet(f);
-    if (read.kind !== 'tablePrices') throw unprocessable('IMPORT_KIND', '这不是《台位与价格》：请重新选择文件、预览以后再导入');
-    sheet = read.sheet;
-  } catch (e) {
-    if (!(e instanceof AppError) || e.code !== 'IMPORT_KIND_RETIRED') throw e;
-    retired = e;
-  }
+  const prepared = await prepareImport(readImportFile(f, 'space'));
   const label = '台位与价格';
   const r = await withTx(deps.sql, async (tx) => {
     const prior = await priorSpaceImport(tx, f.clientKey, [requestHash]);
     if (prior !== null) return { importId: prior, replayed: true, created: [], updated: [], newTypes: [], types: [], fees: [] as string[] };
-    if (retired || !sheet) throw retired ?? unprocessable('IMPORT_KIND', '这不是《台位与价格》：请重新选择文件、预览以后再导入');
+    const { kind, sheet } = identifySpaceSheet(prepared());
+    if (kind !== 'tablePrices') throw unprocessable('IMPORT_KIND', '这不是《台位与价格》：请重新选择文件、预览以后再导入');
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
     // 规则设置的锁在台账锁之前（与「按价目表一键建」同一个顺序）
     await lockSettings(tx);

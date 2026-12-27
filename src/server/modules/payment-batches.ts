@@ -8,6 +8,7 @@
 //     记已付：批次一行 → 明细一行（记下付款日、流水号）→ 事务外调「按申请登记付款」/「登记合同付款」（用明细自己的操作编号，原来的锁与幂等）→
 //     再锁明细一行写结果。
 
+import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BANK_TEMPLATE_LABELS, type BankTemplate } from '@shared/bank';
@@ -22,7 +23,8 @@ import { hashRequest } from '../lib/idempotency';
 import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { dateSchema, idParam, parse } from '../lib/validate';
-import { buildWorkbook } from '../lib/xlsx';
+import type { WbSheet } from '../lib/xlsx';
+import { downloadSignal, writeWorkbook } from '../spreadsheets/run';
 import { assertAccountCurrent, lockAccountProfiles } from './payments/index';
 import { getPaymentRequest, payFromRequest, payoutFromRequest } from './payments/requests';
 
@@ -325,7 +327,14 @@ async function exportBatch(deps: Deps, id: number, raw: unknown, actor: Actor, i
   return getBatch(deps.sql, id);
 }
 
-async function batchFile(db: Db, id: number, today: string): Promise<{ name: string; type: string; body: Buffer | string; lines: number[] }> {
+interface BatchFile {
+  name: string;
+  type: string;
+  lines: number[];
+  body: WbSheet | string;
+}
+
+async function batchFile(db: Db, id: number, today: string): Promise<BatchFile> {
   const [b] = await db<{ batchNo: string; template: BankTemplate; status: string }[]>`SELECT batch_no, template, status FROM payment_batches WHERE id = ${id} FOR UPDATE`;
   if (!b) throw notFound('批次不存在');
   if (b.status === 'draft' || b.status === 'voided') throw conflict('BATCH_NOT_EXPORTED', b.status === 'draft' ? '先点「导出」把这一批定下来' : '这一批已经作废了');
@@ -336,10 +345,13 @@ async function batchFile(db: Db, id: number, today: string): Promise<{ name: str
   const lines = items.map((i) => i.lineNo);
   const rows = items.map((i, index) => t.row({ ...i, lineNo: index + 1, amountCents: Number(i.amountCents) }));
   if (b.template === 'generic') return { lines, name: `批量付款-${b.batchNo}.csv`, type: 'text/csv; charset=utf-8', body: toCsv([t.headers, ...rows]) };
-  const wb = buildWorkbook([
-    { name: '批量转账', widths: t.headers.map((h) => Math.max(10, h.length * 2 + 4)), rows: [{ cells: t.headers }, ...rows.map((cells) => ({ cells: cells.map(String) }))], freezeRows: 1 },
-  ]);
-  return { lines, name: `批量付款-${b.batchNo}-${BANK_TEMPLATE_LABELS[b.template]}.xlsx`, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: wb };
+  const sheet: WbSheet = {
+    name: '批量转账',
+    widths: t.headers.map((h) => Math.max(10, h.length * 2 + 4)),
+    rows: [{ cells: t.headers }, ...rows.map((cells) => ({ cells: cells.map(String) }))],
+    freezeRows: 1,
+  };
+  return { lines, name: `批量付款-${b.batchNo}-${BANK_TEMPLATE_LABELS[b.template]}.xlsx`, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: sheet };
 }
 
 // ───────────────────────── 作废、结果 ─────────────────────────
@@ -490,22 +502,30 @@ export function registerPaymentBatchRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/erp/payments/batches/:id/export', { preHandler: MANAGE }, async (req) => exportBatch(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
   app.get('/api/erp/payments/batches/:id/file', { preHandler: MANAGE }, async (req, reply) => {
     const id = parse(idParam, req.params).id;
-    const f = await sql.begin(async (tx) => {
-      await setTxTimeouts(tx);
-      const file = await batchFile(tx, id, today());
-      await writeAudit(tx, {
-        staffId: req.actor.id,
-        action: 'payment_batch',
-        targetType: 'payment_batch',
-        targetId: id,
-        detail: { op: 'download', file: file.name, lines: file.lines },
-        ip: req.ip,
+    // 先在锁内取得核过的待付行。Excel 生成期间不持锁，发给下载人之前重新加锁、逐行核对并记审计。
+    // CSV 当场就能生成，只核对、记审计一次。
+    const checked = (prepared?: BatchFile) =>
+      sql.begin(async (tx) => {
+        await setTxTimeouts(tx);
+        const file = await batchFile(tx, id, today());
+        if (!prepared && typeof file.body !== 'string') return file;
+        if (prepared && !isDeepStrictEqual(file, prepared)) throw conflict('BATCH_STALE', '生成文件期间待付款行有变化，请刷新批次后重新下载');
+        await writeAudit(tx, {
+          staffId: req.actor.id,
+          action: 'payment_batch',
+          targetType: 'payment_batch',
+          targetId: id,
+          detail: { op: 'download', file: file.name, lines: file.lines },
+          ip: req.ip,
+        });
+        return file;
       });
-      return file;
-    });
+    const f = await checked();
+    const body = typeof f.body === 'string' ? f.body : await writeWorkbook([f.body], [], downloadSignal(reply));
+    if (typeof f.body !== 'string') await checked(f);
     reply.header('Cache-Control', 'private, no-store');
     attachment(reply, f.name, f.type);
-    return reply.send(f.body);
+    return reply.send(body);
   });
   app.post('/api/erp/payments/batches/:id/void', { preHandler: MANAGE }, async (req) => voidBatch(deps, parse(idParam, req.params).id, req.body, req.actor, req.ip));
   app.post('/api/erp/payments/batch-items/:id/paid', { preHandler: MANAGE }, async (req) => {

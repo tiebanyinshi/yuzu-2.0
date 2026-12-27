@@ -13,11 +13,8 @@ import { z } from 'zod';
 import { formulaError } from '@shared/formula-errors';
 import {
   buildMatchIndex,
-  guessColumns,
   isMeasuredUnit,
   isStoppedMaterial,
-  isTotalRow,
-  looksLikeHeader,
   matchOldStock,
   OLD_STOCK_COL_LABELS,
   OLD_STOCK_LINES_PER_DOC,
@@ -33,8 +30,6 @@ import {
   type OldStockIssued,
   type OldStockRecorded,
   type OldStockResult,
-  type OldStockSheet,
-  type OldStockTable,
   type OldStockWay,
 } from '@shared/old-stock';
 import { CENTRAL_WAREHOUSE_ID, INV_DOC_META } from '@shared/inventory';
@@ -48,11 +43,11 @@ import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { replyOnce, replyXlsx } from '../../lib/replies';
-import { readSheets } from '../../lib/sheet-read';
 import { oneFile, sheetFile } from '../../lib/sheet-upload';
 import { nextDocNo, withTx } from '../../lib/tx';
 import { dateSchema, idParam, parse } from '../../lib/validate';
-import { buildWorkbook, colName, type WbValidation } from '../../lib/xlsx';
+import { colName, type WbValidation } from '../../lib/xlsx';
+import { readOldStockFile, writeWorkbook } from '../../spreadsheets/run';
 import { lockCategories, nextMaterialCodes } from './category-write';
 import { applyMove, infoPendingSql, loadInventorySettings, lockMaterials, logApproval, type LockedMaterial } from './common';
 import { settleHolds } from './holds';
@@ -87,38 +82,6 @@ const CreateInput = SheetInput.extend({ rows: rowsOf(RowInput) });
 type Row = z.output<typeof RowInput>;
 
 export const offError = () => unprocessable('OLD_STOCK_OFF', '旧货的入库、出库已经关掉了：新到的货走正常收货，部门领货走领料，数量有差的用盘点调整');
-
-// ───────────────────────── 读表格 ─────────────────────────
-
-/** 单元格是数字的，表里常存成 12.300000000000001 这样的浮点尾巴：收成最多 6 位小数再给页面 */
-const cleanNumber = (t: string) => (/^-?\d+\.\d{7,}$/.test(t) || /^-?\d+(\.\d+)?e[+-]?\d+$/i.test(t) ? String(Math.round(Number(t) * 1e6) / 1e6) : t);
-
-/** 读库管的表格：各工作表的表头与行原样给页面，列由页面按表头猜好、库管可以改。认不出表头的表当第一行就是表头 */
-export function readOldStockTable(raw: unknown, way: OldStockWay = 'in'): OldStockTable {
-  const f = parse(FileInput, raw);
-  const isHeader = (cells: string[]) => looksLikeHeader(cells, way);
-  const limits = { xlsxLimits: { maxRow: 20_000, maxCols: 200, maxCells: 200_000 } };
-  // 有一张认得出表头，就只看认得出的（空白表格里的「小类」那张不是要录的货）；都认不出才把第一行有字的当表头，让库管自己选列
-  const titled = readSheets(f, { findHeader: isHeader, ...limits }).filter((s) => isHeader(s.header));
-  const sheetsOf = titled.length ? titled : readSheets(f, { findHeader: (cells) => cells.filter(Boolean).length >= 2, ...limits });
-  // 「录入示例」里是演示的行，不是仓库里的货
-  const found = sheetsOf.filter((s) => s.header.length > 0 && s.rows.length > 0 && !/示例|样例/.test(s.name));
-  if (found.length === 0) throw unprocessable('IMPORT_EMPTY', '表格里没有找到要录的行：第一行放表头（名称、单位、数量），下面一行一样');
-  const sheets: OldStockSheet[] = found.map((s) => {
-    const guess = guessColumns(s.header, way);
-    return {
-      name: s.name,
-      header: s.header,
-      guess,
-      rows: s.rows
-        .map((r) => ({ row: r.row, cells: r.cells.map(cleanNumber) }))
-        .filter((r) => r.cells.some((c) => c !== '') && !(guess.name !== null && isTotalRow(r.cells[guess.name] ?? '')) && !r.cells.some((c) => isTotalRow(c))),
-    };
-  });
-  const most = Math.max(...sheets.map((s) => s.rows.length));
-  if (most > OLD_STOCK_MAX_ROWS) throw unprocessable('IMPORT_TOO_LARGE', `一次最多录 ${OLD_STOCK_MAX_ROWS} 行，这张表有 ${most} 行：请分成几个文件`);
-  return { sheets };
-}
 
 interface TemplateCol {
   v: string;
@@ -164,7 +127,7 @@ export async function oldStockTemplate(db: Db, way: OldStockWay = 'in'): Promise
   const last = OLD_STOCK_MAX_ROWS + 1;
   const at = (i: number) => `${colName(i)}2:${colName(i)}${last}`;
   const lists = cols.flatMap((c) => (c.list?.cells.length ? [c.list] : []));
-  return buildWorkbook(
+  return writeWorkbook(
     [
       {
         name: way === 'in' ? '旧货入库' : '旧货出库',
@@ -592,7 +555,8 @@ export function registerOldStockRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/inventory/old-stock/:id', { preHandler: operate }, async (req) => oldStockResult(deps.sql, parse(idParam, req.params).id));
   app.post('/api/inventory/old-stock/read', { preHandler: operate, bodyLimit: 4_000_000 }, async (req) => {
     if (!(await loadInventorySettings(deps.sql)).oldStock) throw offError();
-    return readOldStockTable(req.body, parse(WayInput, req.query).way);
+    const { way } = parse(WayInput, req.query);
+    return readOldStockFile(parse(FileInput, req.body), way);
   });
   app.post('/api/inventory/old-stock', { preHandler: operate, bodyLimit: 1_000_000 }, async (req, reply) => replyOnce(reply, await createOldStock(deps, req.body, req.actor, req.ip)));
 }

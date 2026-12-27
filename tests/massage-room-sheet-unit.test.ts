@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { priceSheet as exportSheet } from '../src/server/modules/price-catalog/sheet-io';
-import { parsePriceCatalog } from '../src/server/modules/price-catalog/parse';
+import { parsePriceCatalog } from '../src/server/spreadsheets/price-catalog/parse';
 import { isLobbyMassageScope, massageFits, massageScopeLabel } from '../src/shared/massage-rooms';
 import { massageWorkbook as workbook, priceSheet } from './price-workbook';
 

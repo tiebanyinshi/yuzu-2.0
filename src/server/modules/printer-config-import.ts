@@ -8,11 +8,10 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { isDeviceSheetHeader } from '@shared/device-sheet';
+import type { DeviceSheetInputSheet } from '@shared/device-sheet';
 import { DEVICE_AREAS, type Device } from '@shared/devices';
 import { can } from '@shared/permissions';
 import {
-  isPrinterConfigHeader,
   MAX_PRINTER_CONFIG_ROWS,
   planPrinterConfig,
   PRINTER_CONFIG_COLUMNS,
@@ -32,11 +31,11 @@ import { attachment } from '../lib/csv';
 import { conflict, unprocessable } from '../lib/errors';
 import { assertNotFenced, deviceOpRef, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
-import { readSheets } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { buildWorkbook, colName, type WbCell, type WbSheet } from '../lib/xlsx';
+import { colName, type WbCell, type WbSheet } from '../lib/xlsx';
+import { prepareImport, readEquipmentFile, writeWorkbook } from '../spreadsheets/run';
 import { listDevices, saveDeviceChange } from './devices';
 import { setStationPrinter } from './dining';
 import { erpOpAbandoned } from './erp-ops';
@@ -78,7 +77,7 @@ const NOTES = [
   '十二、导入后到「设备」页逐台点「测试打印」。',
 ];
 
-export function printerConfigTemplate(): Buffer {
+export function printerConfigTemplate(): Promise<Buffer> {
   const lists: Partial<Record<PrinterConfigKey, { list: string[]; error: string }>> = {
     area: { list: DEVICE_AREAS.map((a) => a.name), error: '请从下拉里选区域' },
     paper: { list: ['80', '58'], error: '纸宽只有 80 和 58' },
@@ -104,7 +103,7 @@ export function printerConfigTemplate(): Buffer {
     widths: [110],
     rows: [{ cells: [{ v: `${PRINTER_CONFIG_SHEET} · 填写说明`, style: 'title' }], height: 30 }, ...NOTES.map((v) => ({ cells: [{ v, style: 'body' as const }], height: 34 }))],
   };
-  return buildWorkbook([sheet, notes]);
+  return writeWorkbook([sheet, notes]);
 }
 
 // ───────────────────────── 预览与写入 ─────────────────────────
@@ -131,14 +130,7 @@ type PreviewInput = z.infer<typeof PreviewInput>;
 type ImportDetail = Partial<Pick<PrinterConfigResult, 'created' | 'updated' | 'bound'>>;
 
 /** 按这家店此刻的设备与档口把文件算一遍（预览与写入同一套）；devices 是算的时候读到的那一份 */
-async function planConfig(db: Db | Tx, f: PreviewInput, actor: Actor): Promise<{ plan: PrinterConfigPreview; devices: Map<number, Device> }> {
-  const sheets = readSheets(f, { findHeader: isPrinterConfigHeader }).filter((s) => isPrinterConfigHeader(s.header));
-  if (sheets.length === 0) {
-    if (readSheets(f, { findHeader: isDeviceSheetHeader }).some((s) => isDeviceSheetHeader(s.header))) throw unprocessable('IMPORT_WRONG_SHEET', '这是《电子设备统计表》：请在「按表格导入」里导入');
-    throw unprocessable('IMPORT_COLUMNS', '没找到表头：要有「当前IP」，还要有「设备编号」「设备名称」「档口名称」之一，请照模板填');
-  }
-  const total = sheets.reduce((n, s) => n + s.rows.length, 0);
-  if (total > MAX_PRINTER_CONFIG_ROWS) throw unprocessable('IMPORT_TOO_MANY', `一次最多读 ${MAX_PRINTER_CONFIG_ROWS} 行，这份有 ${total} 行，请分成几份`);
+async function planConfig(db: Db | Tx, f: PreviewInput, actor: Actor, sheets: DeviceSheetInputSheet[]): Promise<{ plan: PrinterConfigPreview; devices: Map<number, Device> }> {
   const devices = await listDevices(db);
   const stations = await db<ConfigStation[]>`
     SELECT s.id, s.name, s.active, s.parent_id, sp.device_id AS printer_device_id, d.code AS printer_code
@@ -147,7 +139,7 @@ async function planConfig(db: Db | Tx, f: PreviewInput, actor: Actor): Promise<{
     LEFT JOIN devices d ON d.id = sp.device_id
     ORDER BY s.id`;
   const plan = planPrinterConfig({
-    sheets: sheets.map((s) => ({ name: s.name, header: s.header, rows: s.rows })),
+    sheets,
     devices,
     stations,
     // 与「餐饮设置 → 出品档口」同一组权限：只给了「维护设备」的人不能借导入改档口
@@ -158,7 +150,8 @@ async function planConfig(db: Db | Tx, f: PreviewInput, actor: Actor): Promise<{
 }
 
 async function previewPrinterConfig(deps: Deps, raw: unknown, actor: Actor): Promise<PrinterConfigPreview> {
-  return (await planConfig(deps.sql, parse(PreviewInput, raw), actor)).plan;
+  const f = parse(PreviewInput, raw);
+  return (await planConfig(deps.sql, f, actor, await readEquipmentFile(f, 'printers'))).plan;
 }
 
 const changedSince = () => conflict('IMPORT_CHANGED', '预览以后设备或出品档口有变化（或换了文件），整份没有导入：请重新预览');
@@ -168,6 +161,7 @@ async function applyPrinterConfig(deps: Deps, raw: unknown, ctx: OpContext): Pro
   const store = currentStoreId();
   if (f.storeId !== undefined && f.storeId !== store) throw conflict('STORE_MISMATCH', '这次导入是在另一家门店提交的：请切回原来的门店再查回或重提');
   const requestHash = hashRequest({ ...f, clientKey: undefined });
+  const prepared = await prepareImport(readEquipmentFile(f, 'printers'));
   try {
     return await deps.sql.begin(async (tx): Promise<PrinterConfigResult> => {
       await setTxTimeouts(tx);
@@ -184,7 +178,8 @@ async function applyPrinterConfig(deps: Deps, raw: unknown, ctx: OpContext): Pro
       // 与按采购清单、按表格导入同一把锁：几份导入不会同时算编号
       await tx`SELECT pg_advisory_xact_lock(hashtextextended('yuzu.devices.import', 0))`;
 
-      const { plan: first } = await planConfig(tx, f, ctx.actor);
+      const sheets = prepared();
+      const { plan: first } = await planConfig(tx, f, ctx.actor, sheets);
       if (first.issues.length) {
         const head = first.issues
           .slice(0, 3)
@@ -204,7 +199,7 @@ async function applyPrinterConfig(deps: Deps, raw: unknown, ctx: OpContext): Pro
       }
       const deviceIds = ids(first.rows.filter((r) => r.next || r.stations.some((s) => s.bind)).map((r) => r.deviceId));
       if (deviceIds.length) await tx`SELECT id FROM devices WHERE store_id = ${store} AND id IN ${tx(deviceIds)} ORDER BY id FOR UPDATE`;
-      const { plan, devices } = await planConfig(tx, f, ctx.actor);
+      const { plan, devices } = await planConfig(tx, f, ctx.actor, sheets);
       if (plan.planHash !== f.planHash) throw changedSince();
 
       // 改已登记的：与后台逐台修改同一段写库（换了连接或纸宽的，排着没发的任务记失败）
@@ -311,8 +306,9 @@ export function registerPrinterConfigRoutes(app: FastifyInstance, deps: Deps) {
   const manage = guard('device.manage');
   const bodyLimit = 4 * 1024 * 1024;
   app.get('/api/devices/config-import/template', { preHandler: manage }, async (_req, reply) => {
+    const buffer = await printerConfigTemplate();
     attachment(reply, PRINTER_CONFIG_TEMPLATE_FILE, XLSX_TYPE);
-    return reply.send(printerConfigTemplate());
+    return reply.send(buffer);
   });
   app.post('/api/devices/config-import/preview', { preHandler: manage, bodyLimit }, async (req) => previewPrinterConfig(deps, req.body, req.actor));
   app.post('/api/devices/config-import', { preHandler: manage, bodyLimit }, async (req) => applyPrinterConfig(deps, req.body, ctxOf(req)));

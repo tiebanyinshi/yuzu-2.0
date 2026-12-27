@@ -16,7 +16,7 @@ import { writeAudit } from '../../lib/audit';
 import type { OpContext } from '../../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { readSheet } from '../../lib/sheet-read';
+import { readImportFile } from '../../spreadsheets/run';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { aiMode, aiProvider, loadAiRules } from '../ai';
@@ -75,9 +75,9 @@ const TableInput = z
   .refine((v) => [v.rows, v.csv, v.xlsxBase64].filter((x) => x !== undefined).length === 1, '请选一份 CSV 或 Excel 文件');
 
 /** 表格 → 行（第一行是表头）；空行跳过 */
-function tableRows(input: z.infer<typeof TableInput>): string[][] {
+async function tableRows(input: z.infer<typeof TableInput>): Promise<string[][]> {
   if (input.rows) return input.rows;
-  const sheet = readSheet({ csv: input.csv, xlsxBase64: input.xlsxBase64 });
+  const sheet = await readImportFile(input);
   return [sheet.header, ...sheet.rows.map((r) => r.cells.map((c) => String(c ?? '')))];
 }
 
@@ -85,7 +85,7 @@ export async function importQuestionTable(sql: Sql, courseId: number, raw: unkno
   const input = parse(TableInput, raw);
   const [course] = await sql<{ title: string }[]>`SELECT title FROM academy_courses WHERE id = ${courseId}`;
   if (!course) throw notFound('没有这门课');
-  const rows = tableRows(input);
+  const rows = await tableRows(input);
   if (rows.length > 501) throw unprocessable('ACADEMY_TABLE_INVALID', '一次最多导 500 行，分几次导', { problems: [{ row: 1, message: '一次最多导 500 行，分几次导' }] });
   const { questions, problems } = parseQuestionTable(rows, course.title);
   if (problems.length) throw unprocessable('ACADEMY_TABLE_INVALID', `第 ${problems[0]!.row} 行：${problems[0]!.message}`, { problems: problems.slice(0, 50) });

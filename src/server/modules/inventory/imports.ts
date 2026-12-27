@@ -17,7 +17,8 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { badRequest, forbidden, unprocessable } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
-import { readSheet, type Sheet } from '../../lib/sheet-read';
+import type { Sheet } from '../../lib/sheet-read';
+import { prepareImport, readImportFile } from '../../spreadsheets/run';
 import { encoding, oneFile, sheetFile } from '../../lib/sheet-upload';
 import { loadInventorySettings, logApproval, nextDocNo, overThreshold, todayIn } from './common';
 import { actOnOpening, confirmOpening, lockSupplier } from './payables';
@@ -70,9 +71,10 @@ interface Plan {
 }
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里再查一次编码与供应商） */
-async function plan(db: Db, f: FileInputData, timeZone: string): Promise<Plan> {
+const sheetOf = (f: FileInputData) => readImportFile(f, { dateColumns: f.kind === 'opening_payables' ? ['截至日期'] : [] });
+
+async function plan(db: Db, sheet: Sheet, f: FileInputData, timeZone: string): Promise<Plan> {
   const columns: readonly string[] = f.kind === 'suppliers' ? SUPPLIER_IMPORT_COLUMNS : OPENING_IMPORT_COLUMNS;
-  const sheet = readSheet(f, f.kind === 'opening_payables' ? ['截至日期'] : []);
   const issues: ErpImportRowIssue[] = [];
   const required = f.kind === 'suppliers' ? ['编码', '名称'] : ['供应商编码', '金额', '截至日期'];
   const col = new Map(columns.map((c) => [c, sheet.header.indexOf(c)]));
@@ -157,7 +159,7 @@ function assertKindPermission(actor: Actor, kind: ErpImportKind) {
 export async function previewImport(deps: Deps, raw: unknown, actor: Actor): Promise<ErpImportPreview> {
   const f = parse(FileInput, raw);
   assertKindPermission(actor, f.kind);
-  const p = await plan(deps.sql, f, deps.config.timezone);
+  const p = await plan(deps.sql, await sheetOf(f), f, deps.config.timezone);
   const header = p.sheet.header;
   return {
     kind: f.kind,
@@ -185,23 +187,24 @@ export async function applyImport(deps: Deps, raw: unknown, actor: Actor, ip?: s
   const f = parse(ApplyInput, raw);
   assertKindPermission(actor, f.kind);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
+  const prepared = await prepareImport(sheetOf(f));
   const r = await withTx(deps.sql, async (tx) => {
     // 同一个操作编号排队：重提得到原来那次的结果；页面上确认作废过的编号晚到也不写入
     const op = { key: f.clientKey, type: 'erp_import', requestHash, staffId: actor.id } as const;
     const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
     if (done !== null) return { id: done, replayed: true };
-    const first = readSheet(f, f.kind === 'opening_payables' ? ['截至日期'] : []);
+    const sheet = prepared();
     // 同一个文件串行处理
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${f.kind}:${first.sha256}`}, 0))`;
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${f.kind}:${sheet.sha256}`}, 0))`;
     const keep = (importId: number) => saveErpOp(tx, op, importId);
-    const dup = await duplicateOf(tx, f.kind, first.sha256);
+    const dup = await duplicateOf(tx, f.kind, sheet.sha256);
     if (dup) {
       await keep(dup.id);
       return { id: dup.id, replayed: true };
     }
     // 供应商编码唯一：导入供应商时与新建供应商串行
     if (f.kind === 'suppliers') await tx`LOCK TABLE suppliers IN SHARE ROW EXCLUSIVE MODE`;
-    const p = await plan(tx, f, deps.config.timezone);
+    const p = await plan(tx, sheet, f, deps.config.timezone);
     if (p.issues.length) {
       throw unprocessable(
         'IMPORT_INVALID',

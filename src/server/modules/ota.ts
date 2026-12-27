@@ -13,19 +13,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf, businessDayStart } from '@shared/business-date';
-import {
-  detectOtaColumns,
-  OTA_FIELDS,
-  otaColumnProblem,
-  parseOtaRows,
-  type OtaChannel,
-  type OtaColumnMap,
-  type OtaImportResult,
-  type OtaOrderView,
-  type OtaPrepaidHint,
-  type OtaReconRow,
-  type ParsedOtaOrder,
-} from '@shared/ota';
+import { OTA_FIELDS, type OtaChannel, type OtaImportResult, type OtaOrderView, type OtaPrepaidHint, type OtaReconRow, type ParsedOtaOrder } from '@shared/ota';
 import { isUniqueViolation, type Db, type Fragment } from '../db';
 import { guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
@@ -36,7 +24,7 @@ import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
-import { readSheet } from '../lib/sheet-read';
+import { readOrdersFile } from '../spreadsheets/run';
 import { changeOtaBookingTx, createOtaBookingTx, roomBookingsOverbooked } from './bookings';
 import { loadSettings } from './settings';
 
@@ -299,43 +287,13 @@ const FileInput = z
   })
   .refine((v) => (v.csv === undefined) !== (v.xlsxBase64 === undefined), '请选一份 CSV 或 Excel 文件');
 
-function readOrders(f: z.infer<typeof FileInput>, saved: OtaColumnMap) {
-  // 列怎么对：页面上传来的 → 这个渠道记住的（表头都还在）→ 按同义词认；Excel 存成序号的日期按对上的入住、离店两列换
-  const mapFor = (header: string[]): OtaColumnMap => {
-    const savedFits = Object.keys(saved).length > 0 && Object.values(saved).every((h) => !h || header.includes(h));
-    return f.columnMap ?? (savedFits ? saved : detectOtaColumns(header));
-  };
-  const sheet = readSheet(
-    { csv: f.csv, xlsxBase64: f.xlsxBase64 },
-    {
-      dateColumns: ['入住日期', '入住日', '离店日期', '离店日', '到店日期'],
-      dateColumnsFor: (header) => [mapFor(header).checkin, mapFor(header).checkout],
-      findHeader: (cells) => !!detectOtaColumns(cells).orderNo,
-      headerScan: 20,
-    },
-  );
-  const map = mapFor(sheet.header);
-  const problem = otaColumnProblem(map);
-  const parsed = problem
-    ? { orders: [], problems: [] }
-    : parseOtaRows(
-        sheet.header,
-        sheet.rows.map((r) => ({ row: r.row, cells: r.cells })),
-        map,
-      );
-  const hash = createHash('sha256')
-    .update(f.csv ?? f.xlsxBase64 ?? '')
-    .digest('hex');
-  return { sheet, map, problem, hash, ...parsed };
-}
-
 export async function previewOtaImport(db: Db, raw: unknown) {
   const f = parse(FileInput, raw);
   const channel = await channelOf(db, f.channelId);
-  const r = readOrders(f, channel.columnMap);
+  const r = await readOrdersFile(f, channel.columnMap);
   const [dup] = await db<{ id: number }[]>`SELECT id FROM ota_imports WHERE channel_id = ${channel.id} AND file_hash = ${r.hash}`;
   return {
-    header: r.sheet.header,
+    header: r.header,
     columnMap: r.map,
     problem: r.problem,
     duplicate: !!dup,
@@ -352,7 +310,7 @@ export async function importOtaOrders(deps: Deps, raw: unknown, actor: Actor, ip
   const input = parse(FileInput.and(z.object({ clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试') })), raw);
   const channel = await channelOf(deps.sql, input.channelId);
   if (!channel.active) throw conflict('OTA_CHANNEL_INACTIVE', '这个渠道已停用');
-  const r = readOrders(input, channel.columnMap);
+  const r = await readOrdersFile(input, channel.columnMap);
   if (r.problem) throw unprocessable('OTA_COLUMNS', r.problem);
   const requestHash = hashRequest({ channelId: channel.id, fileHash: r.hash });
   const head = await deps.sql.begin(async (tx) => {

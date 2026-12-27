@@ -23,7 +23,7 @@ import { currentStoreId } from '../../lib/store-context';
 import { nextDocNo, withTx } from '../../lib/tx';
 import { insertCard, markQuick } from '../cost-cards';
 import { businessDate } from '../frontdesk/index';
-import { planCostCardImport, sameCost, type CostImportPlan, type ExistingItem, type PlannedCard, type RawCard } from './parse';
+import { planCostCardImport, sameCost, type CostImportPlan, type ExistingItem, type PlannedCard, type RawCard } from '../../spreadsheets/cost-card-import/parse';
 
 /** 默认导到哪个板块：厨房的成本卡都是餐饮（第四次优化起页面可选板块，各部门按标准模板填好再导，docs/COST_CARDS.md 第 13 节） */
 export const DEFAULT_IMPORT_BOARD: CostBoard = 'dining';

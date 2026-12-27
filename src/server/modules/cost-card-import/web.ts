@@ -9,25 +9,23 @@
 //   · 第四次优化（店主 2026-12-14）：可选导到哪个板块（默认餐饮）；「下载模板」下标准成本卡模板（template.ts），导入也认它。
 // 锁：操作编号的咨询锁（与「确认作废」串行）→ 其余同命令行（index.ts 文件头）。
 
-import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { COST_IMPORT_MAX_BASE64, COST_IMPORT_XLS_HINT, COST_TEMPLATE_FILE, type CostCardImportPreview, type CostCardImportResult } from '@shared/cost-card-import';
+import { COST_IMPORT_MAX_BASE64, COST_TEMPLATE_FILE, type CostCardImportPreview, type CostCardImportResult } from '@shared/cost-card-import';
 import { COST_BOARDS } from '@shared/cost-cards';
 import { ORG_DEPARTMENTS } from '@shared/positions';
 import { readSnapshot } from '../../db';
 import { guard } from '../../auth/guard';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
-import { conflict, unprocessable } from '../../lib/errors';
+import { conflict } from '../../lib/errors';
 import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
-import { XlsxReadError } from '../../lib/xlsx-read';
+import { readCostFile } from '../../spreadsheets/run';
 import { replyXlsx } from '../../lib/replies';
 import { erpOpAbandoned } from '../erp-ops';
 import { costImportSummary, DEFAULT_IMPORT_BOARD, importByKey, previewCostCardImport, runCostCardImport } from './core';
-import { CostImportParseError, readCostCardBook, type RawCard } from './parse';
 import { costCardTemplate } from './template';
 
 /** 导入要的权限（CC37）：与「确认作废」那一边（erp-ops 的 cost_card_import）一致 */
@@ -51,25 +49,10 @@ const ApplyInput = FileInput.extend({
   planHash: z.string('请先预览').regex(/^[0-9a-f]{64}$/, '请先预览'),
 });
 
-/** 老版 Excel（.xls，OLE 复合文档）的文件头 */
-const OLE_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-
-/** 上传的文件读成成本卡（事务外做：解压、读表是计算，不占数据库连接）；老版 .xls、读不出来、认不出表头的直接拒绝 */
-function readUpload(f: { fileName: string; xlsxBase64: string }): { raw: RawCard[]; sha256: string; bytes: number } {
-  const buf = Buffer.from(f.xlsxBase64, 'base64');
-  if (buf.subarray(0, OLE_MAGIC.length).equals(OLE_MAGIC) || /\.xls$/i.test(f.fileName)) throw unprocessable('IMPORT_XLS', COST_IMPORT_XLS_HINT);
-  try {
-    return { raw: readCostCardBook(buf), sha256: createHash('sha256').update(buf).digest('hex'), bytes: buf.length };
-  } catch (e) {
-    if (e instanceof CostImportParseError || e instanceof XlsxReadError) throw unprocessable('IMPORT_FILE_INVALID', e.message);
-    throw e;
-  }
-}
-
 /** 预览：只读（一个只读快照里读原料与快捷成本卡），不写任何东西 */
 export async function previewCostCardImportWeb(deps: Deps, body: unknown): Promise<CostCardImportPreview> {
   const f = parse(FileInput, body);
-  const file = readUpload(f);
+  const file = await readCostFile(f);
   const p = await readSnapshot(deps.sql, (tx) => previewCostCardImport(tx, file.raw, f.dept, file.sha256, f.board));
   const format = file.raw.some((c) => c.template) ? 'template' : 'kitchen';
   return { fileName: f.fileName, fileSha256: file.sha256, bytes: file.bytes, planHash: p.planHash, format, ...costImportSummary(p) };
@@ -78,7 +61,7 @@ export async function previewCostCardImportWeb(deps: Deps, body: unknown): Promi
 /** 生效：操作编号（咨询锁）→ 同编号导过的原样返回 → 没被确认作废 → 整份写入（锁住以后重新算，与预览的摘要对不上拒绝） */
 export async function applyCostCardImportWeb(deps: Deps, body: unknown, ctx: OpContext): Promise<CostCardImportResult> {
   const { clientKey, planHash, ...f } = parse(ApplyInput, body);
-  const file = readUpload(f);
+  const file = await readCostFile(f);
   // 板块已经算进预览的摘要（planHash）里，不另进请求摘要：加板块以前发出去、还没结论的原样重提照旧对得上
   const requestHash = hashRequest({ fileSha256: file.sha256, fileName: f.fileName, dept: f.dept, planHash });
   return withTx(deps.sql, async (tx) => {
@@ -109,5 +92,5 @@ export function registerCostCardImportRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/erp/cost-cards/import/preview', opts, async (req) => previewCostCardImportWeb(deps, req.body));
   app.post('/api/erp/cost-cards/import', opts, async (req) => applyCostCardImportWeb(deps, req.body, ctxOf(req)));
   // 标准成本卡模板（第四次优化）：只读，不连数据库
-  app.get('/api/erp/cost-cards/import/template', { preHandler: guard(COST_IMPORT_PERMISSION) }, async (_req, reply) => replyXlsx(reply, COST_TEMPLATE_FILE, costCardTemplate()));
+  app.get('/api/erp/cost-cards/import/template', { preHandler: guard(COST_IMPORT_PERMISSION) }, async (_req, reply) => replyXlsx(reply, COST_TEMPLATE_FILE, await costCardTemplate()));
 }

@@ -33,8 +33,9 @@ import { conflict, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { nextDocNo } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { readSheet } from '../lib/sheet-read';
-import { buildWorkbook, type WbSheet, type WbValidation } from '../lib/xlsx';
+import type { Sheet } from '../lib/sheet-read';
+import { prepareImport, readImportFile, writeWorkbook } from '../spreadsheets/run';
+import type { WbSheet, WbValidation } from '../lib/xlsx';
 import { logApproval } from './inventory/common';
 
 /** 上传的表格：Excel 或 CSV 二选一（集采导入、部门需求表导入一样） */
@@ -99,8 +100,6 @@ export function splitQty(text: string): { qtyMilli: number; unit: string } | nul
 /** 表头在哪一行：前 10 行里第一行同时有「产品名称」（或「物品名称」）与「采购数量」（或「数量」）的 */
 const NAME_COLS = ['产品名称', '物品名称'];
 const QTY_COLS = ['采购数量', '数量'];
-const isHeader = (cells: string[]) => NAME_COLS.some((c) => cells.includes(c)) && QTY_COLS.some((c) => cells.includes(c));
-const readImportSheet = (f: { csv?: string; xlsxBase64?: string }) => readSheet(f, { dateColumns: ['期望到货日期'], findHeader: isHeader });
 export const LINK = /^https?:\/\/\S+$/i;
 /** 默认单位（GY14） */
 const DEFAULT_UNIT = '个';
@@ -121,8 +120,9 @@ export const cellReaders = (col: (...names: string[]) => number) => ({
 /** 合成需求单的分组：部门 + 优先级 + 期望到货日期 */
 export const requestGroupKey = (r: { department: { id: number } | null; priority: string; needBy: string | null }) => `${r.department!.id}|${r.priority}|${r.needBy ?? ''}`;
 
-async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): Promise<RequestImportPreview> {
-  const sheet = readImportSheet(f);
+const sheetOf = (f: z.infer<typeof PreviewInput>) => readImportFile(f, { required: [NAME_COLS, QTY_COLS], dateColumns: ['期望到货日期'] });
+
+async function plan(db: Db, sheet: Sheet, f: z.infer<typeof PreviewInput>, timezone: string): Promise<RequestImportPreview> {
   const col = (...names: string[]) => {
     for (const n of names) {
       const i = sheet.header.indexOf(n);
@@ -267,7 +267,8 @@ async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): 
 }
 
 export async function previewRequestImport(deps: Deps, raw: unknown): Promise<RequestImportPreview> {
-  return plan(deps.sql, parse(PreviewInput, raw), deps.config.timezone);
+  const f = parse(PreviewInput, raw);
+  return plan(deps.sql, await sheetOf(f), f, deps.config.timezone);
 }
 
 /** 有一行有问题整份不写：点名前 3 行，全部的放在 details 里给页面标红 */
@@ -302,13 +303,14 @@ export async function applyRequestImport(deps: Deps, raw: unknown, actor: Actor,
   const f = parse(ApplyInput, raw);
   const op = { key: f.clientKey, type: 'request_import', requestHash: hashRequest({ ...f, clientKey: undefined }) } as const;
   const find = (db: Db) => findOp(db, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
+  const prepared = await prepareImport(sheetOf(f));
   const r = await submitOnce(deps.sql, { ...op, find }, async (tx) => {
-    const first = readImportSheet(f);
+    const sheet = prepared();
     // 同一份文件串行处理；导入过的直接拒绝（不当作重提：是另一次操作）
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`request_import:${first.sha256}`}, 0))`;
-    const [dup] = await tx<{ id: number }[]>`SELECT id FROM purchase_request_imports WHERE file_sha256 = ${first.sha256} AND kind = 'bulk'`;
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`request_import:${sheet.sha256}`}, 0))`;
+    const [dup] = await tx<{ id: number }[]>`SELECT id FROM purchase_request_imports WHERE file_sha256 = ${sheet.sha256} AND kind = 'bulk'`;
     if (dup) throw conflict('IMPORT_DUPLICATE', '这份文件已经导入过了（同一份文件只能导入一次）', { importId: Number(dup.id) });
-    const p = await plan(tx, f, deps.config.timezone);
+    const p = await plan(tx, sheet, f, deps.config.timezone);
     if (p.issueCount) throw rowsInvalid(p.rows.filter((x) => !x.skipped && x.issues.length));
     const todo = p.rows.filter((x) => !x.skipped);
     if (todo.length === 0) throw unprocessable('IMPORT_EMPTY', '没有要导入的行：表里的行都标了线下已下单、到货或退货（要导入请勾「线下已下单的也导入」）');
@@ -381,7 +383,7 @@ export const columnGuide = <C extends string>(columns: readonly C[], required: R
   { cells: [] },
 ];
 
-export function requestImportTemplate(): Buffer {
+export function requestImportTemplate(): Promise<Buffer> {
   const required = new Set<string>(REQUEST_IMPORT_REQUIRED);
   const n = REQUEST_IMPORT_COLUMNS.length;
   const last = REQUEST_IMPORT_MAX_ROWS + 2;
@@ -415,7 +417,7 @@ export function requestImportTemplate(): Buffer {
     ],
     merges: ['A1:D1', 'A2:D2', `A${n + 5}:D${n + 5}`, `A${n + 6}:D${n + 6}`],
   };
-  return buildWorkbook([main, guide]);
+  return writeWorkbook([main, guide]);
 }
 
 export function registerRequestImportRoutes(app: FastifyInstance, deps: Deps) {
@@ -423,8 +425,9 @@ export function registerRequestImportRoutes(app: FastifyInstance, deps: Deps) {
   // 审核需求单的（采购）：导入的就是通过的需求单
   const bodyLimit = 4_000_000;
   app.get('/api/erp/requests/import/template', { preHandler: guard('request.review') }, async (_req, reply) => {
+    const buffer = await requestImportTemplate();
     attachment(reply, '集采需求表模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(requestImportTemplate());
+    return reply.send(buffer);
   });
   app.post('/api/erp/requests/import/preview', { preHandler: guard('request.review'), bodyLimit }, async (req) => previewRequestImport(deps, req.body));
   app.post('/api/erp/requests/import', { preHandler: guard('request.review'), bodyLimit }, async (req, reply) => {

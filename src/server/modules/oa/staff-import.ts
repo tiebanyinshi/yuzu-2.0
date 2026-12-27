@@ -32,13 +32,14 @@ import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { readSheet } from '../../lib/sheet-read';
+import type { Sheet } from '../../lib/sheet-read';
+import { readImportFile, writeWorkbook } from '../../spreadsheets/run';
 import { badRows } from '../../lib/sheet-upload';
 import { currentStoreId } from '../../lib/store-context';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
-import { buildWorkbook, type WbSheet, type WbValidation } from '../../lib/xlsx';
-import { claimOp, saveErpOp } from '../../lib/op-keys';
+import type { WbSheet, WbValidation } from '../../lib/xlsx';
+import { claimOp, findOp, saveErpOp } from '../../lib/op-keys';
 import { replyOnce, replyXlsx } from '../../lib/replies';
 import { createStaff, lockPosition } from '../staff';
 
@@ -66,13 +67,12 @@ async function importDepartments(db: Db): Promise<{ key: PositionDepartment; nam
     .filter((d) => d.key !== 'tech');
 }
 
-const isHeader = (cells: string[]) => cells.includes('姓名') && cells.includes('手机号');
-
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
 
 /** 读表、逐行核对（预览与开通共用；开通时在锁里再核对一遍） */
-async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise<StaffImportPreview & { sha256: string }> {
-  const sheet = readSheet(f, { dateColumns: ['入职日期'], findHeader: isHeader });
+const sheetOf = (f: z.infer<typeof FileInput>) => readImportFile(f, { required: ['姓名', '手机号'], dateColumns: ['入职日期'] });
+
+async function plan(db: Db, sheet: Sheet, f: z.infer<typeof FileInput>, actor: Actor): Promise<StaffImportPreview & { sha256: string }> {
   const col = (name: string) => sheet.header.indexOf(name);
   const missing = STAFF_IMPORT_REQUIRED.filter((c) => col(c) < 0);
   if (missing.length) throw unprocessable('IMPORT_FILE_INVALID', `表头里没有「${missing.join('」「')}」：请用页面上下载的模板`);
@@ -201,16 +201,15 @@ async function importResult(db: Db, id: number, replayed: boolean, passwords = n
   return { import: { id: Number(imp.id), fileName: imp.fileName, createdAt: new Date(imp.createdAt).toISOString(), count: ids.length }, accounts, replayed };
 }
 
+const STAFF_IMPORT_MATCH = { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新选择文件', sameStaff: true };
+
 async function applyImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<StaffImportResult> {
   const f = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
   const { sql } = deps;
   // 先看这个编号是不是已经开过（开过的不再算散列），再在事务外把这一批的临时密码与散列算好
-  const [already] = await sql<{ opType: string; requestHash: string; refId: number }[]>`SELECT op_type, request_hash, ref_id FROM idempotency_keys WHERE key = ${f.clientKey}`;
-  if (already) {
-    if (already.opType !== 'oa_staff_import' || already.requestHash !== requestHash) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次操作，请刷新页面后重新选择文件');
-    return importResult(sql, Number(already.refId), true);
-  }
+  const already = await findOp(sql, { key: f.clientKey, type: 'oa_staff_import', requestHash, staffId: actor.id }, STAFF_IMPORT_MATCH);
+  if (already !== null) return importResult(sql, already, true);
   // 同一时间只开一批（Codex 安全审查 2d44890）：几百个 scrypt 散列很费 CPU，几批同时来会把整个服务拖住；
   // 先占住这一个名额再核对、算散列（一个一个算，不一次全排进线程池），别的批次直接回「正在开通」，等这一批开完再提交
   if (importBusy) throw conflict('IMPORT_BUSY', '另一批员工正在开通，请等它完成后再开（结果待确认的请稍后查回或重新提交）');
@@ -226,7 +225,8 @@ let importBusy = false;
 
 async function applyLocked(deps: Deps, f: z.infer<typeof ApplyInput>, requestHash: string, actor: Actor, ip?: string): Promise<StaffImportResult> {
   const { sql } = deps;
-  const draft = await plan(sql, f, actor);
+  const sheet = await sheetOf(f);
+  const draft = await plan(sql, sheet, f, actor);
   if (draft.issueCount) throw badRows(draft.rows, '开通');
   const secrets: { password: string; hash: string }[] = [];
   for (let i = 0; i < draft.rows.length; i += 1) {
@@ -237,11 +237,11 @@ async function applyLocked(deps: Deps, f: z.infer<typeof ApplyInput>, requestHas
   const passwords = new Map<number, string>();
   const outcome = await withTx(sql, async (tx) => {
     const op = { key: f.clientKey, type: 'oa_staff_import', requestHash, staffId: actor.id } as const;
-    const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次操作，请刷新页面后重新选择文件' });
+    const done = await claimOp(tx, op, STAFF_IMPORT_MATCH);
     if (done !== null) return { id: done, replayed: true };
     // 几次批量开通串行：在锁里按库里现在的样子再核对一遍（预览之后别人可能刚建了同名的账号）
     await tx`SELECT pg_advisory_xact_lock(hashtextextended('oa_staff_import', 0))`;
-    const p = await plan(tx, f, actor);
+    const p = await plan(tx, sheet, f, actor);
     if (p.issueCount) throw badRows(p.rows, '开通');
     // 这一批用到的岗位还在（新建的部门可以删，岗位跟着删；8.2.41），按键的顺序加共享锁
     for (const position of [...new Set(p.rows.map((x) => x.position!))].sort()) await lockPosition(tx, position);
@@ -339,14 +339,15 @@ export async function staffImportTemplate(db: Db): Promise<Buffer> {
     ],
     merges: ['A1:D1', 'A2:D2', `A${n + 5}:D${n + 5}`, `A${n + 6}:D${n + 6}`],
   };
-  return buildWorkbook([main, guide]);
+  return writeWorkbook([main, guide]);
 }
 
 export function registerOaStaffImportRoutes(app: FastifyInstance, deps: Deps) {
   const bodyLimit = 5_000_000;
   app.get('/api/oa/employees/import/template', { preHandler: canImport }, async (_req, reply) => replyXlsx(reply, '员工批量开通模板.xlsx', await staffImportTemplate(deps.sql)));
   app.post('/api/oa/employees/import/preview', { preHandler: canImport, bodyLimit }, async (req): Promise<StaffImportPreview> => {
-    const { sha256: _sha, ...preview } = await plan(deps.sql, parse(FileInput, req.body), req.actor);
+    const f = parse(FileInput, req.body);
+    const { sha256: _sha, ...preview } = await plan(deps.sql, await sheetOf(f), f, req.actor);
     return preview;
   });
   app.post('/api/oa/employees/import', { preHandler: canImport, bodyLimit }, async (req, reply) => replyOnce(reply, await applyImport(deps, req.body, req.actor, req.ip)));

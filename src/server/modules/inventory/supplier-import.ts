@@ -59,12 +59,14 @@ import type { Db } from '../../db';
 import { guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { readSheet, type Sheet } from '../../lib/sheet-read';
+import type { Sheet } from '../../lib/sheet-read';
+import { MAIN, SETTLE, LICENSE_UNTIL, headName, type Book } from '../../spreadsheets/inventory/suppliers';
 import { encoding, oneFile, sheetFile } from '../../lib/sheet-upload';
 import { parse } from '../../lib/validate';
-import { buildWorkbook, type WbSheet } from '../../lib/xlsx';
+import type { WbSheet } from '../../lib/xlsx';
+import { readSupplierFile, prepareImport, writeWorkbook } from '../../spreadsheets/run';
 import { todayIn } from '../../lib/dates';
 import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { withTx } from '../../lib/tx';
@@ -74,8 +76,6 @@ import { normalizeDate } from '@shared/opening-import';
 
 /** 导入记录的种类：与旧的供应商导入（/payables/import）同一种，导入记录里一起列；这一种带结果（result） */
 const KIND = 'suppliers';
-const MAIN = '供应商主档';
-const SETTLE = '结算资料';
 const NOTE_MAX = 200;
 
 const FileFields = sheetFile(200).extend({ encoding });
@@ -93,35 +93,16 @@ const ApplyInput = FileFields.extend({
   /** 同意跳过的有问题的行（预览里的那几行）；不带就是有问题整份不写 */
   skip: z.object({ main: Rows, settle: Rows }).optional(),
 }).refine(oneFile, PICK_ONE);
-type FileData = z.output<typeof FileInput>;
 
 // ───────────────────────── 读表 ─────────────────────────
-
-/** 表头写法放宽：去空格、半角括号当全角、去掉标必填的星号 */
-const headName = (h: string) =>
-  stripInvisible(h)
-    .replace(/\s+/g, '')
-    .replace(/\(/g, '（')
-    .replace(/\)/g, '）')
-    .replace(/^\*+|\*+$/g, '');
-const isMainHeader = (cells: string[]) => {
-  const h = cells.map(headName);
-  return h.includes('供应商全称') && h.includes('主体类型');
-};
-const isSettleHeader = (cells: string[]) => {
-  const h = cells.map(headName);
-  return h.includes('供应商全称') && (h.includes('结算方式') || h.includes('银行账号'));
-};
 
 /** 说明里提到、模版表头没有的几列：有就记进备注（ES16） */
 const MAIN_EXTRA = ['供应商简称', '境外注册号', '供应商角色'] as const;
 
 /** 店主 2026-12-10 同意在模板最后加的两列：填了号码就直接登记营业执照（与档案里「补登 / 换证」同一张表），批量准入不用再补登 */
 const LICENSE_NO = '营业执照号码';
-const LICENSE_UNTIL = '营业执照有效期至';
 const LICENSE_NO_MAX = 64;
 const LONG_TERM = ['长期', '长期有效', '永久', '无固定期限'];
-const isLicenseUntil = (header: string[]) => header.filter((h) => headName(h) === LICENSE_UNTIL);
 
 /** 有效期至：2028-12-31、2028/12/31、2028.12.31、2028年12月31日；空着或写「长期」是长期（null）；看不懂的是 undefined */
 function licenseUntil(text: string): string | null | undefined {
@@ -135,45 +116,6 @@ interface License {
   validUntil: string | null;
 }
 const licenseText = (l: License | null) => (l ? `${l.no}，有效期至 ${l.validUntil ?? '长期'}` : '（没有）');
-
-interface Book {
-  sha256: string;
-  main: Sheet | null;
-  settle: Sheet | null;
-}
-
-/** 两张表：Excel 按工作表名读（没有这个名字的按表头找）；CSV 只有一张，按表头认是主档还是结算资料 */
-function readBook(f: { csv?: string; xlsxBase64?: string }): Book {
-  if (f.csv !== undefined) {
-    const sheet = readSheet(f, { findHeader: (c) => isMainHeader(c) || isSettleHeader(c), dateColumnsFor: isLicenseUntil });
-    const main = isMainHeader(sheet.header);
-    if (!main && !isSettleHeader(sheet.header)) throw unprocessable('IMPORT_COLUMNS', '认不出表头：第一行要有「供应商全称」「主体类型」（主档）或「供应商全称」「结算方式」（结算资料）');
-    return { sha256: sheet.sha256, main: main ? sheet : null, settle: main ? null : sheet };
-  }
-  let names: string[] = [];
-  // 一张表整张空着（只交结算资料、或只交主档）当没交
-  const tryRead = (opts: Parameters<typeof readSheet>[1]) => {
-    try {
-      return readSheet(f, opts);
-    } catch (error) {
-      if (error instanceof AppError && error.code === 'IMPORT_EMPTY') return null;
-      throw error;
-    }
-  };
-  const first = tryRead({ sheetName: MAIN, findHeader: isMainHeader, anySheet: true, dateColumnsFor: isLicenseUntil, onWorkbook: (book) => (names = book.sheets.map((s) => s.name.trim())) });
-  if (names.includes(MAIN) && first && !isMainHeader(first.header)) throw unprocessable('IMPORT_COLUMNS', `「${MAIN}」认不出表头：第 1 行要有「供应商全称」「主体类型」（照模板，不要改列名）`);
-  const named = names.includes(SETTLE) ? tryRead({ sheetName: SETTLE, findHeader: isSettleHeader }) : null;
-  if (named && !isSettleHeader(named.header)) throw unprocessable('IMPORT_COLUMNS', `「${SETTLE}」认不出表头：第 1 行要有「供应商全称」「结算方式」（照模板，不要改列名）`);
-  const main = first && isMainHeader(first.header) ? first : null;
-  // 没有「结算资料」这个名字的表、但读到的那张是结算资料（只交结算资料、表名改了）
-  const settle = named ?? (first && !main && isSettleHeader(first.header) ? first : null);
-  const any = main ?? settle;
-  if (!any) {
-    if (!first) throw unprocessable('IMPORT_EMPTY', '文件是空的');
-    throw unprocessable('IMPORT_COLUMNS', `认不出表头：要有「${MAIN}」或「${SETTLE}」工作表（照模板，第 1 行是表头）`);
-  }
-  return { sha256: any.sha256, main, settle };
-}
 
 /** 按列名取值的工具；不认识的列名记进提醒 */
 function columns(sheet: Sheet, known: readonly string[], sheetName: string, notices: string[]) {
@@ -363,8 +305,7 @@ interface Plan {
   badSuppliers: SupplierProfileImportBadSupplier[];
 }
 
-async function plan(db: Db, f: FileData, actor: Actor, today: string): Promise<Plan> {
-  const book = readBook(f);
+async function plan(db: Db, book: Book, actor: Actor, today: string): Promise<Plan> {
   const issues: Plan['issues'] = [];
   const notices: string[] = [];
   /** 挡住整份的（表头、权限）：跳过有问题的行也写不了 */
@@ -830,7 +771,7 @@ function assertMainPermission(actor: Actor, p: Plan) {
 
 export async function previewSupplierProfileImport(deps: Deps, raw: unknown, actor: Actor): Promise<SupplierProfileImportPreview> {
   const f = parse(FileInput, raw);
-  const p = await plan(deps.sql, f, actor, todayIn(deps.config.timezone));
+  const p = await plan(deps.sql, await readSupplierFile(f), actor, todayIn(deps.config.timezone));
   assertMainPermission(actor, p);
   return {
     fileName: f.fileName,
@@ -944,11 +885,13 @@ function rejectedOf(p: Plan, skip: { main: number[]; settle: number[] } | undefi
 export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: SupplierProfileImportResult; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, clientKey: undefined, kind: 'supplier_profile' });
+  const prepared = await prepareImport(readSupplierFile(f));
   const r = await withTx(deps.sql, async (tx) => {
     const op = { key: f.clientKey, type: 'erp_import', requestHash, staffId: actor.id } as const;
     const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
     if (done !== null) return { id: done, replayed: true };
-    const sha256 = readBook(f).sha256;
+    const book = prepared();
+    const { sha256 } = book;
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${KIND}:${sha256}`}, 0))`;
     const keep = (importId: number) => saveErpOp(tx, op, importId);
     const dup = await duplicateOf(tx, sha256);
@@ -961,7 +904,7 @@ export async function applySupplierProfileImport(deps: Deps, raw: unknown, actor
     if (updateIds.length) await tx`SELECT id FROM suppliers WHERE id = ANY(${updateIds}::bigint[]) ORDER BY id FOR NO KEY UPDATE`;
     // 挡住这期间别人新建、改供应商（与旧的供应商导入同一把）：锁住以后再算一遍，查重、自动编号与版本核对都在锁里
     await tx`LOCK TABLE suppliers IN SHARE ROW EXCLUSIVE MODE`;
-    const p = await plan(tx, f, actor, todayIn(deps.config.timezone));
+    const p = await plan(tx, book, actor, todayIn(deps.config.timezone));
     assertMainPermission(actor, p);
     const rejected = rejectedOf(p, f.skip);
     const d = decide(p, f.choices);
@@ -1109,7 +1052,7 @@ async function bankAudit(tx: Db, actor: Actor, supplierId: number, bank: Bank, b
 // ───────────────────────── 模板 ─────────────────────────
 
 /** 模板：照店主 2026-12-10 的《供应商入库信息表模版》——两张录入表（第 1 行表头、第 2 行起填）与填写说明，下拉照原样 */
-export function supplierProfileTemplate(): Buffer {
+export function supplierProfileTemplate(): Promise<Buffer> {
   const head = (cols: readonly string[], required: readonly string[]) => ({ cells: cols.map((c) => ({ v: c, style: required.includes(c) ? ('required' as const) : ('optional' as const) })) });
   const last = SUPPLIER_IMPORT_MAX_ROWS + 1;
   const main: WbSheet = {
@@ -1195,14 +1138,14 @@ export function supplierProfileTemplate(): Buffer {
       ...guide.map((g) => ({ cells: g.map((v) => ({ v, style: 'body' as const })) })),
     ],
   };
-  return buildWorkbook([main, settle, help]);
+  return writeWorkbook([main, settle, help]);
 }
 
 export function registerSupplierProfileImportRoutes(app: FastifyInstance, deps: Deps) {
   // 主档要「维护 SKU 与供应商档案」，结算资料要应付岗：两样有一样就能进，各自在 plan 里核对
   const either = guardAny('inventory.master', 'payable.manage');
   const bodyLimit = 4 * 1024 * 1024;
-  app.get('/api/inventory/supplier-imports/template', { preHandler: either }, async (_req, reply) => replyXlsx(reply, '供应商入库信息表.xlsx', supplierProfileTemplate()));
+  app.get('/api/inventory/supplier-imports/template', { preHandler: either }, async (_req, reply) => replyXlsx(reply, '供应商入库信息表.xlsx', await supplierProfileTemplate()));
   app.get('/api/inventory/supplier-imports', { preHandler: either }, async () => listSupplierProfileImports(deps.sql));
   app.get('/api/inventory/supplier-imports/:id', { preHandler: either }, async (req) => getSupplierProfileImport(deps.sql, parse(z.object({ id: z.coerce.number().int().positive() }), req.params).id));
   app.post('/api/inventory/supplier-imports/preview', { preHandler: either, bodyLimit }, async (req) => previewSupplierProfileImport(deps, req.body, req.actor));

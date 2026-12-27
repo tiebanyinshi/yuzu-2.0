@@ -50,6 +50,8 @@ export interface WorkerSpec {
   idleMs: number;
   /** 最多几件排着（不算正在做的那一件）：再多的当场回绝，不让请求越堆越多 */
   queueMax: number;
+  /** 前面有别的任务时，最多愿意等多久。首件冷启动由 loadTimeoutMs 管。 */
+  queueTimeoutMs?: number;
 }
 
 /** 为什么没做成：排队满了、起不来、做太久、做到一半进程没了、被停掉、做的时候出错（进程还好好的） */
@@ -78,6 +80,8 @@ interface Job<Req, Res> {
   req: Req;
   resolve: (value: Res) => void;
   reject: (reason: unknown) => void;
+  /** 主进程也可能很忙，真正派发前再检查一次，避免定时器来迟。 */
+  deadline?: number;
   /** 离开队伍以后不再听取消 */
   detach: () => void;
 }
@@ -101,12 +105,30 @@ export class WorkerProcess<Req, Res> {
     return new Promise<Res>((resolve, reject) => {
       signal?.throwIfAborted();
       if (this.waiting.length >= this.spec.queueMax) throw new WorkerError('busy', `${this.spec.label}排队的太多`);
-      const cancel = () => {
-        this.waiting.splice(this.waiting.indexOf(job), 1);
+      const wait = this.running || this.waiting.length ? this.spec.queueTimeoutMs : undefined;
+      let timer: NodeJS.Timeout | undefined;
+      const remove = (reason: unknown) => {
+        const i = this.waiting.indexOf(job);
+        if (i < 0) return;
+        this.waiting.splice(i, 1);
+        job.detach();
         this.hold();
-        reject(signal!.reason);
+        reject(reason);
       };
-      const job: Job<Req, Res> = { req, resolve, reject, detach: () => signal?.removeEventListener('abort', cancel) };
+      const cancel = () => remove(signal!.reason);
+      const job: Job<Req, Res> = {
+        req,
+        resolve,
+        reject,
+        detach: () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', cancel);
+        },
+      };
+      if (wait !== undefined) {
+        job.deadline = performance.now() + wait;
+        timer = setTimeout(() => remove(this.waitExpired()), wait).unref();
+      }
       signal?.addEventListener('abort', cancel, { once: true });
       this.waiting.push(job);
       this.advance();
@@ -130,11 +152,20 @@ export class WorkerProcess<Req, Res> {
     await gone;
   }
 
+  private waitExpired() {
+    return new WorkerError('busy', this.spec.label + '排队超时');
+  }
+
   /** 没起的起；起好了、手上没活的做下一件，没有下一件就开始算闲置 */
   private advance(): void {
     if (!this.child) this.start();
     else if (this.stats.state === 'ready' && !this.running) {
-      const job = this.waiting.shift();
+      let job = this.waiting.shift();
+      while (job?.deadline !== undefined && job.deadline <= performance.now()) {
+        job.detach();
+        job.reject(this.waitExpired());
+        job = this.waiting.shift();
+      }
       if (job) this.begin(job);
       else this.after(this.spec.idleMs, () => void this.discard());
     }

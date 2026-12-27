@@ -49,7 +49,9 @@ import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { conflict, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { readSheet, type Sheet } from '../../lib/sheet-read';
+import type { Sheet } from '../../lib/sheet-read';
+import { headerKey } from '../../spreadsheets/product-columns';
+import { readImportFile } from '../../spreadsheets/run';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { createItemTx, loadItems, updateItemTx, type ItemData } from '../catalog';
@@ -76,20 +78,6 @@ const ITEM_NAME_MAX = 32;
 /** 消费项目分类最多几个字（同后台价目） */
 const ITEM_CATEGORY_MAX = 16;
 const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase();
-
-/** 读表：整份导出（四张表）读「商品清单」那一张；只有一张的读第一张认得出表头的 */
-function readProductSheet(f: { csv?: string; xlsxBase64?: string }): Sheet {
-  return readSheet(f, { sheetName: PRODUCT_SHEET, anySheet: true, findHeader: (cells) => cells.some((c) => ['登记号', 'SKU 编码', '类目编码'].includes(headerKey(c))) });
-}
-
-/** 表头认法：去空格，「SKU编码」「sku 编码」都是「SKU 编码」，「资深价」就是「优选价」 */
-function headerKey(h: string): string {
-  const k = h.replace(/^[\s*＊]+/, '').trim();
-  const flat = k.replace(/\s+/g, '').toUpperCase();
-  if (flat === 'SKU编码') return 'SKU 编码';
-  if (flat === '资深价') return PRODUCT_TIER_COLUMNS.premium;
-  return k;
-}
 
 // ───────────── 现在的样子 ─────────────
 
@@ -456,14 +444,14 @@ function previewOf(fileName: string, plan: Plan): ProductImportPreview {
 /** 预览：只读，什么都不写 */
 export async function previewProductImport(deps: Deps, raw: unknown): Promise<ProductImportPreview> {
   const f = parse(FileInput, raw);
-  const sheet = readProductSheet(f);
+  const sheet = await readImportFile(f, 'product');
   return previewOf(f.fileName, planImport(sheet, await loadState(deps.sql)));
 }
 
 /** 导入：整份一个事务；有问题的行跳过、别的照导；与预览时算出来的不一样拒绝（IMPORT_CHANGED） */
 export async function applyProductImport(deps: Deps, raw: unknown, ctx: OpContext): Promise<ProductImportResult> {
   const f = parse(ApplyInput, raw);
-  const sheet = readProductSheet(f);
+  const sheet = await readImportFile(f, 'product');
   return withTx(deps.sql, async (tx) => {
     await lockLibrary(tx);
     // 先对一遍知道要锁哪些行，锁好以后重新读、再对一遍

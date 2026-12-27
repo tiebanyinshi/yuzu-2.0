@@ -71,7 +71,8 @@ import { toCsv, CSV_TYPE, attachment } from '../lib/csv';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { auditOp } from '../lib/op-audit';
-import { readSheet, type Sheet } from '../lib/sheet-read';
+import type { Sheet } from '../lib/sheet-read';
+import { prepareImport, readImportFile } from '../spreadsheets/run';
 import { parse } from '../lib/validate';
 import { priorSpaceImport, refuseImportIssues } from './space-import-op';
 import { erpOpAbandoned } from './erp-ops';
@@ -855,8 +856,7 @@ interface Plan {
 }
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在锁住表之后再算一次） */
-async function plan(db: Db, f: FileInputData): Promise<Plan> {
-  const sheet = readSheet(f);
+async function plan(db: Db, sheet: Sheet, f: FileInputData): Promise<Plan> {
   const header = sheet.header.map(normalizeHeader);
   const columns: readonly string[] = f.kind === 'spaces' ? SPACE_IMPORT_COLUMNS : ZONE_IMPORT_COLUMNS;
   const required = f.kind === 'spaces' ? ['楼层', '编码', '业态'] : ['楼层', '区域名(中文)'];
@@ -1030,7 +1030,7 @@ async function duplicateOf(db: Db, sha256: string): Promise<SpaceImportPreview['
 
 export async function previewSpaceImport(db: Db, raw: unknown): Promise<SpaceImportPreview> {
   const f = parse(FileInput, raw);
-  const p = await plan(db, f);
+  const p = await plan(db, await readImportFile(f), f);
   const header = p.sheet.header;
   return {
     kind: f.kind,
@@ -1067,22 +1067,23 @@ export async function listSpaceImports(db: Db): Promise<SpaceImportRecord[]> {
 export async function applySpaceImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: SpaceImportRecord; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
+  const prepared = await prepareImport(readImportFile(f));
   const r = await withTx(deps.sql, async (tx) => {
     // 重提得到原来那次的结果；页面上确认作废过的编号晚到也不写入
     const prior = await priorSpaceImport(tx, f.clientKey, [requestHash]);
     if (prior !== null) return { id: prior, replayed: true };
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
-    const first = readSheet(f);
+    const sheet = prepared();
     // 台账的写入全部串行（同一个文件的两次提交、导入与逐条编辑都在这里排队；不用表锁，免得与编辑的行锁互相等成死锁）
     await lockLedger(tx);
     const keep = (importId: number) =>
       tx`INSERT INTO idempotency_keys (key, op_type, request_hash, ref_id, staff_id) VALUES (${f.clientKey}, 'space_import', ${requestHash}, ${importId}, ${actor.id})`;
-    const dup = await duplicateOf(tx, first.sha256);
+    const dup = await duplicateOf(tx, sheet.sha256);
     if (dup) {
       await keep(dup.id);
       return { id: dup.id, replayed: true };
     }
-    const p = await plan(tx, f);
+    const p = await plan(tx, sheet, f);
     refuseImportIssues(p.issues, '行');
     if (f.kind === 'spaces' && p.spaces.length) {
       // 8.2.37：新编码不能撞上休息大厅已有的床位号（全店唯一）

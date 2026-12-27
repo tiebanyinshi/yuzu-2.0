@@ -24,7 +24,8 @@ import type { Db } from '../db';
 import { guardAny } from '../auth/guard';
 import type { Actor, Deps } from '../lib/context';
 import { AppError, unprocessable } from '../lib/errors';
-import { readSheet, type Sheet } from '../lib/sheet-read';
+import type { Sheet } from '../lib/sheet-read';
+import { readImportFile } from '../spreadsheets/run';
 import { parse } from '../lib/validate';
 import { productWrite } from './product-library-hook';
 import { applyRoomTypeImport, previewOfPlan, type Plan } from './room-types';
@@ -42,12 +43,7 @@ type FileInput = z.infer<typeof FileInput>;
 
 /** 读文件，按表头认出是哪一张（前 10 行里找表头：旧模版第一行是填写须知）。
  * 不再收的旧模版（FJ25）与《桌台列表》（TZ16）也找得到表头：拒绝，写明改导哪一张、或去「餐饮 → 桌台」的「批量导入」 */
-export function readSpaceSheet(f: { csv?: string; xlsxBase64?: string }): { sheet: Sheet; kind: SpaceImportKind } {
-  const sheet = readSheet(f, {
-    findHeader: (cells) => spaceImportKindOf(cells) !== null || retiredImportOf(cells) !== null || isTableListHeader(cells),
-    headerScan: 10,
-    anySheet: true,
-  });
+export function identifySpaceSheet(sheet: Sheet): { sheet: Sheet; kind: SpaceImportKind } {
   const retired = retiredImportOf(sheet.header);
   if (retired) throw retiredImportError(retired);
   if (spaceImportKindOf(sheet.header) === null && isTableListHeader(sheet.header))
@@ -71,16 +67,16 @@ export function retiredImportError(r: RetiredImport): AppError {
   });
 }
 
-/** 写入时的计划：只有《房间与房价》（在操作编号查回以后才调用，不再收的旧模版、《桌台列表》在 readSpaceSheet 就拒绝了） */
-async function planRoomSheet(db: Db, f: { csv?: string; xlsxBase64?: string }): Promise<Plan> {
-  const { sheet, kind } = readSpaceSheet(f);
+/** 写入时的计划：只有《房间与房价》（在操作编号查回以后才调用，不再收的旧模版、《桌台列表》在 identifySpaceSheet 就拒绝了） */
+async function planRoomSheet(db: Db, sheet: Sheet): Promise<Plan> {
+  const { kind } = identifySpaceSheet(sheet);
   if (kind === 'prices') return planRoomPrices(db, sheet);
   throw unprocessable('IMPORT_KIND', '这是《台位与价格》，不是房间：请重新选择文件、预览以后再导入');
 }
 
 export async function previewSpaceImport(deps: Deps, raw: unknown, actor: Actor): Promise<SpaceImportPreview> {
   const f = parse(FileInput, raw);
-  const { sheet, kind } = readSpaceSheet(f);
+  const { sheet, kind } = identifySpaceSheet(await readImportFile(f, 'space'));
   if (kind === 'tablePrices') return { kind, ...(await previewTablePrices(deps.sql, sheet, f.fileName, actor)) };
   const p = await planRoomPrices(deps.sql, sheet);
   return { kind, rooms: await previewOfPlan(deps, p, f.fileName), notices: p.notices };

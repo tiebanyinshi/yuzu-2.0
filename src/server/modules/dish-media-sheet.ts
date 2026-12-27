@@ -34,7 +34,8 @@ import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
-import { readSheet } from '../lib/sheet-read';
+import { prepareImport, readImportFile } from '../spreadsheets/run';
+import type { Sheet } from '../lib/sheet-read';
 import { parse } from '../lib/validate';
 import { DISH_MEDIA_PERMISSION } from './dish-media';
 import { isDishState, lockItems, readItems, runDishOp, slotOfState } from './dishes';
@@ -114,7 +115,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
  * 把图文表与照片对到现有的菜上，算出每道改什么（预览与生效同一份代码；生效时在锁里再算一遍）。
  * actor：按这个人的权限核对每道菜（这一处的菜品维护，或「维护电子菜单」），没权限的那一行不收
  */
-export async function planDishMediaSheet(db: Db | Tx, f: FileInput, actor: Actor): Promise<DishMediaSheetPlan & { after: Map<number, MediaNow> }> {
+const readMediaSheet = async (f: FileInput) => (f.csv === undefined && f.xlsxBase64 === undefined ? null : readImportFile(f, { required: [['SKU 编码', 'SKU编码']], anySheet: true }));
+
+async function planDishMediaSheet(db: Db | Tx, f: FileInput, actor: Actor, sheet: Sheet | null): Promise<DishMediaSheetPlan & { after: Map<number, MediaNow> }> {
   const targets = await loadTargets(db);
   const byId = new Map(targets.map((t) => [t.id, t]));
   const codes = await skuCodesOf(db, 'service_item');
@@ -152,8 +155,7 @@ export async function planDishMediaSheet(db: Db | Tx, f: FileInput, actor: Actor
   /** 先把每行要写的收齐，整行没问题才写进 after（整行不收） */
   const sheetRows: { id: number; row: number; patch: Partial<DishMediaText> }[] = [];
 
-  if (f.csv !== undefined || f.xlsxBase64 !== undefined) {
-    const sheet = readSheet(f, { findHeader: (cells) => cells.includes('SKU 编码') || cells.includes('SKU编码'), anySheet: true });
+  if (sheet) {
     const colOf = (name: string) => sheet.header.findIndex((h) => h.replace(/\s+/g, '') === name.replace(/\s+/g, ''));
     const codeCol = colOf('SKU 编码');
     const nameCol = colOf('菜名');
@@ -309,21 +311,24 @@ export async function planDishMediaSheet(db: Db | Tx, f: FileInput, actor: Actor
 }
 
 export async function previewDishMediaSheet(deps: Deps, raw: unknown, ctx: OpContext): Promise<DishMediaSheetPlan> {
-  const { after: _after, ...plan } = await planDishMediaSheet(deps.sql, parse(PreviewInput, raw), ctx.actor);
+  const f = parse(PreviewInput, raw);
+  const { after: _after, ...plan } = await planDishMediaSheet(deps.sql, f, ctx.actor, await readMediaSheet(f));
   return plan;
 }
 
 export async function applyDishMediaSheet(deps: Deps, raw: unknown, ctx: OpContext): Promise<DishMediaSheetResult> {
   const { clientKey, planHash, ...f } = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, planHash });
+  const prepared = await prepareImport(readMediaSheet(f));
   const run = await runDishOp(deps, { key: clientKey, opType: 'media_bulk', requestHash, staffId: ctx.actor.id }, async (tx) => {
     // 先不加锁算一遍知道要锁哪几道，按 id 升序锁住，再在锁里用同一份代码重算、和预览的摘要比
-    const first = await planDishMediaSheet(tx, f, ctx.actor);
+    const sheet = prepared();
+    const first = await planDishMediaSheet(tx, f, ctx.actor, sheet);
     await lockItems(
       tx,
       first.changes.map((c) => c.itemId),
     );
-    const plan = await planDishMediaSheet(tx, f, ctx.actor);
+    const plan = await planDishMediaSheet(tx, f, ctx.actor, sheet);
     if (plan.planHash !== planHash) throw conflict('IMPORT_CHANGED', '看完变更清单以后，这几道菜的图文被别人改过：请重新看一遍变更清单再确认');
     if (plan.changes.length === 0) throw unprocessable('IMPORT_NOTHING', '没有要改的：表里、照片里的内容和现在一样');
     for (const c of plan.changes) {

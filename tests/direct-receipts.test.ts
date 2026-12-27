@@ -2,7 +2,9 @@
 // 台账模板与一键导入：预览逐行核对、合单与拆单、整份不写、同一份文件只能导入一次、结果待确认。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect } from 'vitest';
+import { afterAll, beforeAll, expect, vi } from 'vitest';
+import { AppError } from '../src/server/lib/errors';
+import * as spreadsheets from '../src/server/spreadsheets/run';
 import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { docRequestHashesOf } from '../src/server/modules/inventory/docs';
@@ -229,6 +231,19 @@ test('库管入库台账：模板与一键导入', async ({ step }) => {
       replayed: true,
       import: { id: done.body.import.id },
     });
+    // 子进程临时不可用时，已完成的请求还能查回，首次提交不写入也不占用操作编号。
+    const busy = vi.spyOn(spreadsheets, 'readImportFile').mockRejectedValue(new AppError(503, 'SHEET_BUSY', '稍后再试'));
+    const retryKey = randomUUID();
+    const retry = (clientKey: string) => api(ctx.app, keeper, 'POST', '/api/inventory/direct-receipts/import', { fileName: '入库台账.csv', csv: good, clientKey });
+    try {
+      expect((await retry(key)).body).toMatchObject({ replayed: true, import: { id: done.body.import.id } });
+      const blocked = await retry(retryKey);
+      expect(blocked.status).toBe(503);
+      expect(blocked.body.error.code).toBe('SHEET_BUSY');
+    } finally {
+      busy.mockRestore();
+    }
+    expect((await retry(retryKey)).body.error.code).toBe('IMPORT_REPEAT');
     expect((await api(ctx.app, keeper, 'POST', '/api/inventory/direct-receipts/import', { fileName: '另存.csv', csv: good, clientKey: randomUUID() })).body.error.code).toBe('IMPORT_REPEAT');
     expect((await api(ctx.app, keeper, 'POST', '/api/inventory/direct-receipts/import/preview', { fileName: '另存.csv', csv: good })).body.previous).toMatchObject({ docCount: 3 });
     expect(await stock(mat2.id)).toBe(s2 + q(7));

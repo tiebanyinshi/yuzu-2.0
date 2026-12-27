@@ -3,16 +3,10 @@
 // 图在浏览器里压缩、一张张传进 erp_images，写入时带「路径 → 图片编号」的清单，这里按路径对回每一格。
 // 规矩：加到已有图的后面，同一张不重复，一样物料最多 6 张；没放图的行不动。只有图放得不对的那几格不带并提醒，资料照导。
 
-import { createHash } from 'node:crypto';
 import type { MaterialImportIssue, MaterialImportPicture } from '@shared/inventory';
-import { isImageHeader } from '@shared/material-rules';
 import { SHOP_MAX_MATERIAL_IMAGES } from '@shared/shop';
 import type { Tx } from '../../db';
 import { unprocessable } from '../../lib/errors';
-import { colName } from '../../lib/xlsx';
-import { dispImgId, type XlsxWorkbook } from '../../lib/xlsx-read';
-
-const HOW_TO_EMBED = '请用 WPS「插入 → 图片 → 嵌入单元格」放进「商品图」那几列';
 
 /** 写入时带的清单：文件里的路径 → 传好的图片编号 */
 export interface UploadedPicture {
@@ -21,47 +15,6 @@ export interface UploadedPicture {
 }
 /** 要加图的一行：materialId 为 null 的是这次新建的，写入时按编码找回 */
 export type PicturePlan = MaterialImportPicture & { materialId: number | null };
-
-export interface SheetPictures {
-  /** 行号 → 这一行的图（文件里的路径），按列的先后 */
-  byRow: Map<number, string[]>;
-  issues: MaterialImportIssue[];
-}
-
-/** 从认出表头的那张工作表里找图；CSV 没有图 */
-export function sheetPictures(book: XlsxWorkbook | null, sheet: { name?: string; headerRow: number; header: string[] }): SheetPictures {
-  const out: SheetPictures = { byRow: new Map(), issues: [] };
-  const ws = book?.sheets.find((s) => s.name === sheet.name);
-  if (!book || !ws) return out;
-  const say = (row: number, message: string) => out.issues.push({ row, code: '', message });
-  const floating = new Set((ws.floatingImageRows ?? []).filter((r) => r > sheet.headerRow));
-  for (const row of [...new Set([...ws.rows.keys(), ...floating])].sort((a, b) => a - b)) {
-    if (row <= sheet.headerRow) continue;
-    if (floating.has(row)) say(row, `有图片浮在格子上面，没带进来：${HOW_TO_EMBED}`);
-    const paths: string[] = [];
-    for (const [c, cell] of [...(ws.rows.get(row) ?? [])].sort((a, b) => a[0] - b[0])) {
-      const id = dispImgId(cell.formula);
-      const header = (sheet.header[c] ?? '').trim();
-      if (!id) {
-        // Excel 的「放置在单元格中」存成一个出错的格子，图片读不出来
-        if (cell.type === 'error' && isImageHeader(header)) say(row, `「${header}」这一格读不出图片，没带进来：${HOW_TO_EMBED}`);
-        continue;
-      }
-      if (!isImageHeader(header)) {
-        say(row, `${header ? `「${header}」` : `${colName(c)} `}列里有图片，没带进来：把这一列的表头改成「商品图」再导`);
-        continue;
-      }
-      const path = book.cellImageTargets.get(id);
-      if (!path) say(row, `「${header}」这一格的图片在文件里找不到，没带进来：${HOW_TO_EMBED}`);
-      else if (!paths.includes(path)) paths.push(path);
-    }
-    if (paths.length) out.byRow.set(row, paths);
-  }
-  return out;
-}
-
-/** 表格一样、图换过的算另一份文件：查重的摘要带上图片的指纹（浏览器按各张图的校验码算的） */
-export const pictureSha = (sheetSha: string, mediaKey: string) => (mediaKey ? createHash('sha256').update(`${sheetSha}\n${mediaKey}`).digest('hex') : sheetSha);
 
 /** 预览里先说一声放不放得下；真放几张写入时在锁里算（同一张图不重复） */
 export const crowded = (row: number, code: string, now: number, more: number): MaterialImportIssue[] =>

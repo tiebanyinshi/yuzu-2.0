@@ -5,7 +5,8 @@
 
 import { COST_TEMPLATE_COLUMNS, COST_TEMPLATE_SAMPLE, COST_TEMPLATE_SHEET, COST_TEMPLATE_UNITS } from '@shared/cost-card-import';
 import { MAX_CARD_LINES, MAX_CARD_NAME, MAX_ITEM_NAME } from '@shared/cost-cards';
-import { buildWorkbook, colName, type WbCell, type WbSheet } from '../../lib/xlsx';
+import { colName, type WbCell, type WbSheet } from '../../lib/xlsx';
+import { writeWorkbook } from '../../spreadsheets/run';
 
 /** 表头在第几行（1 起）：上面是标题与一行说明 */
 const HEADER_ROW = 3;
@@ -36,7 +37,7 @@ const NOTES = [
   '十、表里有一处不对（规格不是数字、没写单位……）整份不导入，预览里会列出是哪一行，改好后重新选文件。',
 ];
 
-export function costCardTemplate(): Buffer {
+export function costCardTemplate(): Promise<Buffer> {
   const width = COST_TEMPLATE_COLUMNS.length;
   const last = colName(width - 1);
   const header: WbCell[] = COST_TEMPLATE_COLUMNS.map((c) => ({ v: c.header, style: c.required ? 'required' : 'optional' }));
@@ -74,5 +75,5 @@ export function costCardTemplate(): Buffer {
     widths: [110],
     rows: [{ cells: [{ v: '成本卡导入模板 · 填写说明', style: 'title' }], height: 30 }, ...NOTES.map((v) => ({ cells: [{ v, style: 'body' as const }], height: 34 }))],
   };
-  return buildWorkbook([sheet, notes]);
+  return writeWorkbook([sheet, notes]);
 }

@@ -28,7 +28,7 @@ import { guardAny } from '../auth/guard';
 import type { Actor, Deps } from '../lib/context';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
-import { buildXlsx } from '../lib/xlsx';
+import { writeXlsx } from '../spreadsheets/run';
 import { xlsxReply } from '../lib/xlsx-reply';
 import { leisurePlan } from './leisure';
 import { loadPricedItems } from './pricing';
@@ -136,7 +136,7 @@ export function tablePriceCells(t: TablePriceType): string[][] {
 
 export async function tablePriceExport(db: Db): Promise<Buffer> {
   const rows = (await tablePriceTypes(db)).flatMap(tablePriceCells);
-  return buildXlsx({ name: TABLE_PRICE_SHEET, columns: TABLE_PRICE_COLUMNS.map((header, i) => ({ header, width: TABLE_PRICE_WIDTHS[i] })), rows });
+  return writeXlsx({ name: TABLE_PRICE_SHEET, columns: TABLE_PRICE_COLUMNS.map((header, i) => ({ header, width: TABLE_PRICE_WIDTHS[i] })), rows });
 }
 
 // ───────────────────────── 导入：收费 ─────────────────────────

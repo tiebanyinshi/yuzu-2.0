@@ -11,13 +11,10 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   BANK_TEMPLATES,
-  columnMapProblem,
-  detectColumns,
   IN_TARGETS,
   MATCH_TARGET_LABELS,
   MATCH_TARGET_TYPES,
   OUT_TARGETS,
-  parseStatementRows,
   STATEMENT_FIELDS,
   type BankAccount,
   type BankImportPreview,
@@ -37,7 +34,7 @@ import { todayIn } from '../lib/dates';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { likeContains } from '../lib/like';
-import { readSheet } from '../lib/sheet-read';
+import { readStatementFile } from '../spreadsheets/run';
 import { hashedRef, submitOnce, type HashedRow } from '../lib/op-keys';
 import { setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
@@ -117,7 +114,6 @@ async function updateAccount(deps: Deps, id: number, raw: unknown, actor: Actor,
 
 // ───────────────────────── 导入 ─────────────────────────
 
-const DATE_HEADERS = ['交易日期', '记账日期', '交易时间', '入账日期', '日期', '交易日'];
 const FileInput = z
   .object({
     accountId: z.number().int().positive('请选择账户'),
@@ -128,41 +124,16 @@ const FileInput = z
   })
   .refine((v) => (v.csv === undefined) !== (v.xlsxBase64 === undefined), '请选一份 CSV 或 Excel 文件');
 
-/** 表头里像表头的那一行：有日期列、又有金额类的列 */
-const looksLikeHeader = (cells: string[]) => {
-  const m = detectColumns(cells);
-  return !!m.date && !!(m.in || m.out || m.amount);
-};
-
-function readStatement(f: z.infer<typeof FileInput>, saved: ColumnMap) {
-  // 列怎么对：页面上传来的 → 这个账户记住的（表头都还在）→ 按同义词认；Excel 存成序号的日期按对上的那一列换
-  const mapFor = (header: string[]): ColumnMap => {
-    const savedFits = Object.keys(saved).length > 0 && Object.values(saved).every((h) => !h || header.includes(h));
-    return f.columnMap ?? (savedFits ? saved : detectColumns(header));
-  };
-  const sheet = readSheet({ csv: f.csv, xlsxBase64: f.xlsxBase64 }, { dateColumns: DATE_HEADERS, dateColumnsFor: (header) => [mapFor(header).date], findHeader: looksLikeHeader, headerScan: 30 });
-  const map = mapFor(sheet.header);
-  const problem = columnMapProblem(map);
-  const parsed = problem
-    ? { lines: [], problems: [] }
-    : parseStatementRows(
-        sheet.header,
-        sheet.rows.map((r) => ({ row: r.row, cells: r.cells })),
-        map,
-      );
-  return { sheet, map, problem, ...parsed };
-}
-
 async function previewImport(db: Db, raw: unknown): Promise<BankImportPreview> {
   const f = parse(FileInput, raw);
   const account = await getAccount(db, f.accountId);
-  const r = readStatement(f, account.columnMap);
-  const keys = r.lines.map((l) => l.dedupeKey);
-  const [dup] = keys.length ? await db<{ n: number }[]>`SELECT count(*)::int AS n FROM bank_statement_lines WHERE account_id = ${f.accountId} AND dedupe_key IN ${db(keys)}` : [{ n: 0 }];
-  const [imp] = await db<{ n: number }[]>`SELECT count(*)::int AS n FROM bank_imports WHERE account_id = ${f.accountId} AND file_sha256 = ${r.sheet.sha256}`;
+  const r = await readStatementFile(f, account.columnMap);
+  const keys = [...new Set(r.lines.map((l) => l.dedupeKey))];
+  const [dup] = keys.length ? await db<{ n: number }[]>`SELECT count(*)::int AS n FROM bank_statement_lines WHERE account_id = ${f.accountId} AND dedupe_key = ANY(${keys}::text[])` : [{ n: 0 }];
+  const [imp] = await db<{ n: number }[]>`SELECT count(*)::int AS n FROM bank_imports WHERE account_id = ${f.accountId} AND file_sha256 = ${r.sha256}`;
   return {
-    sha256: r.sheet.sha256,
-    header: r.sheet.header,
+    sha256: r.sha256,
+    header: r.header,
     columnMap: r.map,
     problem: r.problem,
     lines: r.lines.slice(0, 200),
@@ -170,7 +141,7 @@ async function previewImport(db: Db, raw: unknown): Promise<BankImportPreview> {
     // 条数按整份文件算，不按带回去的那前 200 条、前 50 行（500 行的文件里 300 行导过，页面曾经写成「认出 200 条」「导入 -100 条新的」）。
     // 会新记几条和导入时一样算：去重键不在库里的、同一份文件里重复的只算一次（库里同一个账户的去重键不重复，dup 就是「已在库里的键有几个」）
     lineCount: r.lines.length,
-    newCount: new Set(keys).size - dup!.n,
+    newCount: keys.length - dup!.n,
     problemCount: r.problems.length,
     duplicates: dup!.n,
     alreadyImported: imp!.n > 0,
@@ -182,23 +153,29 @@ const ImportInput = FileInput.and(z.object({ clientKey: z.uuid('缺少有效的�
 async function importStatement(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
   const f = parse(ImportInput, raw);
   const account = await getAccount(deps.sql, f.accountId);
-  const r = readStatement(f, account.columnMap);
+  const r = await readStatementFile(f, account.columnMap);
   if (r.problem) throw unprocessable('BANK_COLUMNS', r.problem);
   if (r.lines.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里没有认得出的流水');
   // 列的对法按固定顺序进摘要（存进库的 jsonb 会改键的顺序）
-  const requestHash = hashRequest({ accountId: f.accountId, sha256: r.sheet.sha256, map: STATEMENT_FIELDS.map((k) => r.map[k] ?? '') });
+  const requestHash = hashRequest({ accountId: f.accountId, sha256: r.sha256, map: STATEMENT_FIELDS.map((k) => r.map[k] ?? '') });
   const find = (db: Db) => hashedRef(db<HashedRow[]>`SELECT id, request_hash FROM bank_imports WHERE client_key = ${f.clientKey}`, requestHash, '这个操作编号已用于另一份文件，请刷新页面后重新导入');
   const { id: importedId, replayed } = await submitOnce(deps.sql, { key: f.clientKey, type: 'bank_import', find }, async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`bank_import:${f.accountId}:${r.sheet.sha256}`}, 0))`;
-    const [dupFile] = await tx<{ id: number }[]>`SELECT id FROM bank_imports WHERE account_id = ${f.accountId} AND file_sha256 = ${r.sheet.sha256}`;
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`bank_import:${f.accountId}:${r.sha256}`}, 0))`;
+    const [dupFile] = await tx<{ id: number }[]>`SELECT id FROM bank_imports WHERE account_id = ${f.accountId} AND file_sha256 = ${r.sha256}`;
     if (dupFile) throw conflict('BANK_FILE_IMPORTED', '这份文件已经导入过了');
-    const keys = r.lines.map((l) => l.dedupeKey);
-    const known = new Set((await tx<{ dedupeKey: string }[]>`SELECT dedupe_key FROM bank_statement_lines WHERE account_id = ${f.accountId} AND dedupe_key IN ${tx(keys)}`).map((x) => x.dedupeKey));
+    const keys = [...new Set(r.lines.map((l) => l.dedupeKey))];
+    const known = new Set(
+      (await tx<{ dedupeKey: string }[]>`SELECT dedupe_key FROM bank_statement_lines WHERE account_id = ${f.accountId} AND dedupe_key = ANY(${keys}::text[])`).map((x) => x.dedupeKey),
+    );
     // 同一份文件里重复的也只记一次
-    const fresh = r.lines.filter((l, i) => !known.has(l.dedupeKey) && keys.indexOf(l.dedupeKey) === i);
+    const fresh = r.lines.filter((line) => {
+      if (known.has(line.dedupeKey)) return false;
+      known.add(line.dedupeKey);
+      return true;
+    });
     const [imp] = await tx<{ id: number }[]>`
       INSERT INTO bank_imports (account_id, file_sha256, file_name, line_count, new_count, dup_count, client_key, request_hash, created_by)
-      VALUES (${f.accountId}, ${r.sheet.sha256}, ${f.fileName}, ${r.lines.length}, ${fresh.length}, ${r.lines.length - fresh.length}, ${f.clientKey}, ${requestHash}, ${actor.id})
+      VALUES (${f.accountId}, ${r.sha256}, ${f.fileName}, ${r.lines.length}, ${fresh.length}, ${r.lines.length - fresh.length}, ${f.clientKey}, ${requestHash}, ${actor.id})
       RETURNING id`;
     const importId = Number(imp!.id);
     const ids: number[] = [];
