@@ -121,7 +121,7 @@ export function ZoomControls({
       {device && (
         <Select
           fullWidth={false}
-          className="ml-0.5 h-8 w-auto max-w-36 text-[12px]"
+          className="ml-0.5 h-8 w-auto max-w-52 text-[12px]"
           value={device.key}
           onChange={(e) => onDevice(e.target.value)}
           title={`目标设备：画布按这台平板的整块屏幕画（${deviceLabel(device)}）。设计稿仍是 1024 × 768 的坐标，两边是这台平板多出来的部分；缩放只改看的大小，不改位置与实际像素`}

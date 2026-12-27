@@ -18,7 +18,8 @@ import { AWAY_KEEP_AT_MAX, AWAY_LOCK_MAX_HOURS, AWAY_LOCK_REASON, type AwayLock,
 import { PREPAY_REASON, type TagDepositMethod } from '@shared/tag-deposit';
 import { formatYuan } from '@shared/money';
 import { can, permissionsOf, type Duty, type Permission, type Role } from '@shared/permissions';
-import { loadRoleOverrides, staffSubject } from '../../auth/role-permissions';
+import type { PositionKey } from '@shared/positions';
+import { loadRoleOverrides, positionFrom, staffSubject } from '../../auth/role-permissions';
 import type { Db, Fragment, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
@@ -282,6 +283,11 @@ export async function assertDepositNotLocking(tx: Tx, depositId: number, deposit
  * 或「授权打折」（auth.discount）权限的员工（店主不用挂店；没挂任何店的算全店），按岗位与个人微调算权限，与收银申请找审批人同一个写法
  */
 export async function dutyManagers(tx: Tx): Promise<number[]> {
+  return (await staffWhoCan(tx, ['frontdesk.correct', 'auth.discount'])).map((s) => s.id);
+}
+
+/** 这家店在职、有这几项权限里任一项的员工（按岗位与个人微调算），带岗位 */
+export async function staffWhoCan(tx: Tx, want: readonly Permission[]): Promise<{ id: number; role: Role; position: PositionKey | null }[]> {
   const list = await tx<{ id: number; role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown }[]>`
     SELECT s.id, s.role, s.duties, s.position, s.permission_adjust FROM staff s
     WHERE s.active AND NOT s.system
@@ -289,13 +295,12 @@ export async function dutyManagers(tx: Tx): Promise<number[]> {
            OR NOT EXISTS (SELECT 1 FROM staff_stores ss WHERE ss.staff_id = s.id))
     ORDER BY s.id`;
   const overrides = await loadRoleOverrides(tx);
-  const want: readonly Permission[] = ['frontdesk.correct', 'auth.discount'];
   return list
     .filter((s) => {
       const subject = { role: s.role, duties: s.duties ?? [], permissions: permissionsOf(staffSubject(s), overrides) };
       return want.some((p) => can(subject, p));
     })
-    .map((s) => Number(s.id));
+    .map((s) => ({ id: Number(s.id), role: s.role, position: positionFrom(s.position) }));
 }
 
 /**

@@ -7,11 +7,12 @@
  */
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { VisitBatchItem, VisitDetail } from '@shared/frontdesk';
+import { billReasons, type PendingReason } from '@shared/guest-pending';
 import { formatYuan } from '@shared/money';
 import { pickedTicketName, ticketExtraLines, ticketExtraOf, ticketPassSuffix } from '@shared/ticket-pick';
-import { cn } from '../../lib/utils';
+import { cn, formatRecent } from '../../lib/utils';
 import { Money } from '../../components/Money';
-import { useVisitsBatch } from '../frontdesk/queries';
+import { useGuestRules, useVisitsBatch } from '../frontdesk/queries';
 import { TICKET_LINE, type Mate } from './cashierDeskModel';
 import { memberPayState } from './cashierDeskPay';
 import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
@@ -92,6 +93,7 @@ function BlockHead({
   onClick,
   headRef,
   amount,
+  marks,
 }: {
   d: VisitDetail | undefined;
   /** 结账核对给的此刻金额（和左栏同一个数）；null：核对还在取，先放占位（#482）；没给时照账单自己算（不含团队套餐） */
@@ -102,6 +104,8 @@ function BlockHead({
   focused: boolean;
   onClick: () => void;
   headRef?: (el: HTMLButtonElement | null) => void;
+  /** 这位客人的待处理（第几张浴票、挂账多、上报、未结离店） */
+  marks: string[];
 }) {
   const subtotal = amount !== undefined ? amount : d ? d.bill.amountCents + (d.ticket?.amount ?? 0) + ticketExtraOf(d.ticket) - (d.bill.discountCents ?? 0) : mate.amountCents;
   return (
@@ -125,12 +129,38 @@ function BlockHead({
           已锁单
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{d?.member ? d.member.name : mate.label}</span>
+      <span className="min-w-0 truncate text-[12.5px] text-ink-2">{d?.member ? d.member.name : mate.label}</span>
+      {marks.map((x) => (
+        <span key={x} className="shrink-0 rounded-sm bg-clay-soft px-1 text-[12px] font-bold text-clay" data-testid={`mate-pending-${mate.tagCode}`}>
+          {x}
+        </span>
+      ))}
+      <span className="flex-1" />
       {/* 这次怎么处理看左栏；中栏只把不离场的两种写出来（CX10：买单不离场 / 这次不管） */}
       {!on && stay && <span className="text-[12px] font-semibold text-yuzu-deep">{MATE_CHOICE_LABELS.stay}</span>}
       {!on && !stay && <span className="text-[12px] font-semibold text-ink-3">{MATE_CHOICE_LABELS.skip}</span>}
       <span data-testid={`mate-amount-${mate.tagCode}`}>{subtotal === null ? <AmountPending /> : <Money cents={subtotal} className={cn('text-[13.5px] font-semibold', !on && 'text-ink-3')} />}</span>
     </button>
+  );
+}
+
+/** 账单抬头的待处理：第几张浴票、挂账多、上报、未结离店，和名单上同样的字；上报、未结离店带当时写的那句话 */
+export function BillPending({ list, now }: { list: readonly PendingReason[]; now: number }) {
+  if (!list.length) return null;
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[13px]" data-testid="bill-pending">
+      {list.map((r, k) => (
+        <span key={k} className="flex flex-wrap items-baseline gap-x-2" title={r.text}>
+          <span className="rounded-sm bg-clay-soft px-1.5 text-[12px] font-bold text-clay">{r.short}</span>
+          {r.note && <span className="font-semibold">{r.note.text}</span>}
+          {r.note && (
+            <span className="num text-[12px] text-ink-3">
+              {r.note.by} {formatRecent(r.note.at, now)} 记
+            </span>
+          )}
+        </span>
+      ))}
+    </div>
   );
 }
 
@@ -149,6 +179,7 @@ function MateBlock({
   on,
   stay,
   amount,
+  marks,
   onPick,
 }: {
   d: VisitBatchItem | undefined;
@@ -156,11 +187,12 @@ function MateBlock({
   on: boolean;
   stay: boolean;
   amount: number | null | undefined;
+  marks: string[];
   onPick: (lineId: number | null) => void;
 }) {
   return (
     <div className={cn(!on && !stay && 'opacity-70')} data-testid={`mate-block-${mate.tagCode}`} data-checked={on}>
-      <BlockHead d={d} mate={mate} on={on} stay={stay} amount={amount} focused={false} onClick={() => onPick(null)} />
+      <BlockHead marks={marks} d={d} mate={mate} on={on} stay={stay} amount={amount} focused={false} onClick={() => onPick(null)} />
       {!d ? (
         <p className="px-5 py-2 text-[12.5px] text-ink-3">正在取这张手牌的明细…</p>
       ) : (
@@ -217,7 +249,9 @@ function MateBlock({
  * 中栏连续排：返回焦点手牌前面的区块、焦点手牌的区块头、后面的区块，与焦点手牌的批量详情（会员条用）。
  * 一张手牌（没有同组）时不画区块头，和原来一样
  */
-export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[], s: MateStream, pickLine: (id: number) => void) {
+export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[], s: MateStream, pickLine: (id: number) => void, now: number) {
+  const rules = useGuestRules();
+  const marksOf = (d: VisitDetail | undefined) => (d ? [...new Set(billReasons(d, now, rules).map((x) => x.short))] : []);
   const ids = mates.map((m) => m.visitId);
   const batch = useVisitsBatch(ids, !!v && open);
   const byId = new Map((batch.data ?? []).map((d) => [d.id, d]));
@@ -232,6 +266,7 @@ export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[
     <MateBlock
       key={m.visitId}
       d={byId.get(m.visitId)}
+      marks={marksOf(byId.get(m.visitId))}
       mate={m}
       on={s.payIds.includes(m.visitId)}
       stay={!!s.stayIds?.includes(m.visitId)}
@@ -249,6 +284,7 @@ export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[
       multi && v && me ? (
         <BlockHead
           d={v}
+          marks={marksOf(v)}
           mate={me}
           on={s.payIds.includes(v.id)}
           stay={!!s.stayIds?.includes(v.id)}

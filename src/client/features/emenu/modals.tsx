@@ -5,7 +5,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { namePair, useLang, useM } from './i18n';
 import { BackspaceIcon, CheckMark } from './icons';
 import { useExitGhost } from './motion';
-import { BIG, Bleed, box, Hairline, useBig } from './stage';
+import { BIG, Bleed, box, Hairline, useBig, useBleed } from './stage';
 
 /** 弹窗的位置与大小（设计稿） */
 const M = { x: 297.5, y: 133.7, w: 429.1, h: 500.6 };
@@ -450,13 +450,14 @@ export function SuccessModal({ onDone, queued = false }: { onDone: () => void; q
  * 补发没成的点一下打开「结果待确认」（onClick）
  */
 export function QueueBar({ text, tone, onClick }: { text: string | null; tone: 'alert' | 'calm'; onClick?: () => void }) {
+  const bleed = useBleed();
   if (!text) return null;
   return (
     <div
       role="status"
       onClick={onClick}
       style={{
-        ...box(0, 0, 1024, 24),
+        ...box(-bleed.left, 0, 1024 + bleed.left + bleed.right, 24),
         zIndex: 50,
         display: 'flex',
         alignItems: 'center',

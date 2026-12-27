@@ -157,6 +157,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8089963274) · 技师项目信息照价目表自动同步（店主 2026-12-26，[设计](PRICE_CATALOG.md)第 19 节，PC38–PC46），`1155_massage_item_sync.sql`、`1156_massage_item_sync_validate.sql`：加只追加的表 `service_item_spec_history`（照价目表改时长、分类以前是什么样，旧单提成照旧）；`service_items` 加 `catalog_stop_at`、`catalog_category_kept` 两列，可空或带常量默认值，不改已有数据；外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`。回滚见 [1156](rollback/1156_massage_item_sync_validate.down.sql)、[1155](rollback/1155_massage_item_sync.down.sql)，回滚后旧单提成按项目现在的时长、分类算
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8092120549) · 差评公示三步流程改造与修改权升级（店主 2026-12-26，[设计](CS_REVIEWS.md) 第 10 节，KF25–KF30，#1027），`1157_cs_reviews_v3.sql`、`1158_cs_reviews_v3_validate.sql`：新增 `cs_review_cc_staff` 记录登记/编辑时按涉及部门展开勾选抄送且享有部门回复权限的员工；更新 `yuzu_cs_review_guard()` 支持未闭环受控编辑、一步闭环与闭环后修改对客回复（原始事实只读、严禁删除）；`cs_review_departments` 改为未闭环可调、闭环锁死；`cs_review_events.kind` / `cs_review_sends.kind` 追加 `edit`；外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有数据。回滚见 [1158](rollback/1158_cs_reviews_v3_validate.down.sql)、[1157](rollback/1157_cs_reviews_v3.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8114764564) · 旧部门归并修好，旧部门收掉（店主 2026-12-27，[设计](DEPT_ORG.md) 第 7 节，OG3、OG12、OG18），`1159_old_departments_quota.sql`：每周备用金额度公示不再算部门用过，换 `yuzu_drop_department`，`gf_quota_weeks` 的禁删触发器只在删整个没用过的部门时放行；自带的旧部门没用过的删掉，用过的前台归前厅部、餐饮归餐饮部、水吧归娱乐部，浴区停用。不动表结构、库存、单据、金额。回滚见 [1159](rollback/1159_old_departments_quota.down.sql)。
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8114775098) · 发卡台「异常待办、高风险、异常手牌」并成「客人待处理、手牌待处理」（店主 2026-12-27，[设计](GUEST_PENDING.md)，GP1–GP12），`1160_guest_pending.sql`、`1161_guest_pending_validate.sql`：新增只追加的表 `visit_handlings`（处理了一次记一行），操作编号与「确认作废」在当时的约束上追加 `guest_handled`；不改已有数据，外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`。回滚见 [1161](rollback/1161_guest_pending_validate.down.sql)、[1160](rollback/1160_guest_pending.down.sql)，会丢掉「已处理」记录。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8115107296) · 物料全部覆盖导入能退回（店主 2026-12-27，[设计](ERP_V11.md)第 4.8 节，ES85–ES91），`1162_material_import_undo.sql`、`1163_material_import_undo_validate.sql`：加两张只追加的表 `material_import_snapshots`（每次全部覆盖留的底）、`material_import_reverts`（谁退回了哪一次）；外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有数据。回滚见 [1163](rollback/1163_material_import_undo_validate.down.sql)、[1162](rollback/1162_material_import_undo.down.sql)，回滚后以前的全部覆盖不能再退
 
 ## 8. 店主决策（2026-10-29 已签认）
@@ -298,10 +299,20 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - 分三块：① `npm run verify`（把改动跑起来看）+ 按改动触发的可靠性清单 + 规则与文档（#240）；② 属性用例与对照用例（钱的换算、拆分、分摊、计价 `tests/money-properties.test.ts`，会员钱包随机操作序列对照 `tests/wallet-model.test.ts`）；③ 记分卡（`npm run scorecard`：`main` 第一次就过的比例、靠重跑才过的用例、PR 绿了 `main` 才红的漏检台账记了没有、工作流自己坏了没有，每周自动写进 Issue「验证记分卡」）。②③ 合在一个 PR 里交（`main` 合并得快，少排一轮 CI）。
 - 店主定的：不开分支保护（VF1）、改检查文件不设人工批准（VF2）、verify 要有但不拖慢（VF3）、可以加 fast-check（VF4）、归主线且用例由主线写（VF5）。
 
+## 15. 网吧管理系统（2026-12-27 立项）
+
+店主 2026-12-27 要给门店的网吧上管理系统，定了路线：无盘用现成的商用产品（网维大师一类），游戏菜单与上下机计时计费自研，电脑打开的界面做成汤崎的样子。
+
+- 设计稿：[`docs/NETCAFE.md`](NETCAFE.md)；店主定的 WK1、WK2 与默认做法 WK3–WK16 在 `docs/PENDING_DECISIONS.md`「网吧管理系统」。
+- 归主线。计费沿用休闲娱乐的使用单（8.2.20），补「台位绑电脑」与电脑这一头；外壳在新目录 `netcafe-shell/`，单独打包。
+- 分期：N0 现场选无盘、分网段、问合规（不写代码）；N1 台位绑电脑、锁屏与计时条、看板上的电脑状态；N2 游戏库与游戏菜单；N3 汤崎界面精修；N4 自助上机、机位点餐、换机、远程开关机另排。N1、N2 要迁移，开工时占号。
+- **进度**：2026-12-27 设计稿第 1 稿，未开发；等店主定 WK4（第一版怎么开台）与 WK3（无盘选哪一家）。
+
 ## 更新记录
 
 合进 `main` 的大事一条一行，新的写在最上面。这里只留 2026-12-11 以后的；更早的（2026-10-29 起）原样在 [`ROADMAP_HISTORY.md`](ROADMAP_HISTORY.md)。
 
+- 2026-12-27 · **网吧管理系统立项，设计稿第 1 稿**（店主：「我们使用现成的无盘系统，like网维大师，然后我们游戏菜单和计费自研，并且我们会把我们电脑打开的界面设计成汤崎的样子」，`docs/PENDING_DECISIONS.md` WK1–WK16，`docs/NETCAFE.md`）：无盘用现成的商用产品；计费沿用休闲娱乐的使用单，补台位绑电脑、电脑上的锁屏与计时条；游戏菜单自研。只有文档，未开发，无迁移。
 - 2026-12-23 · **防并发第三期第 3 步 · 账单「已打开」，预约、排队、客诉、会员充值先占住，同一位客人先问**（店主「可以接手 按方案开工」，`docs/PENDING_DECISIONS.md` BK28–BK31）：打开账单别处写浅灰的「已打开」；处理同一张预约、同一条客诉、给同一位会员充值，后来的当场问，能让能接手；同一位客人两处一起安排项目，选上就问。只提醒、能关。后台「前台规则」多一张撞单统计，看提前拦下多少次、到提交才被退回多少次（迁移 `1089`，只加一张计数表）。第三期到此做完。
 - 2026-12-23 · **防并发第三期第 2 步 · 桌台、台位、技师先占住，点钟选了正忙的先说前面还有几位**（店主「可以接手 按方案开工」，`docs/PENDING_DECISIONS.md` BK24–BK27）：开台、转台、休闲娱乐开台、点名选技师都先占着，点到当场问，能换能接手；轮钟照旧按排位，不自动跳过。钟房规则多一项开关，不用迁移。第 3 步账单、预约等与每周统计接着做。
 - 2026-12-23 · **防并发第三期第 1 步 · 先占住房间、手牌**（店主「可以接手 按方案开工」，`docs/PENDING_DECISIONS.md` BK19–BK23）：选中一间房、一张手牌就先占着，别处约 3 秒内写谁在开，点到当场问，能换能接手；自动排房、自动分牌跳过。只提醒、能关，不用迁移。第 2 步桌台与技师、第 3 步账单等与每周统计接着做。

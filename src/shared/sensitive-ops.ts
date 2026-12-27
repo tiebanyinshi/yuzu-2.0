@@ -45,6 +45,8 @@ export const SENSITIVE_OP_KINDS = [
   'preauth',
   // CX37：取消超时提醒（PENDING_DECISIONS「开发时补的默认值」：默认列进日报，待确认）
   'overtime_dismiss',
+  // 客人待处理点了「已处理」（店主 2026-12-27，GP7）
+  'guest_handled',
   // 房间第 3 批 3d-1：撤销计费（FJ41）、房费换付费人（FJ32，照「扫码收款挪到别的手牌」也列进来，待确认 FJ53）
   'room_fee_revoke',
   'room_fee_payer',
@@ -89,6 +91,7 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   member_pin_cancel: '取消消费密码',
   preauth: '预授权',
   overtime_dismiss: '取消超时提醒',
+  guest_handled: '客人待处理：已处理',
   room_fee_revoke: '撤销计费（房费）',
   room_fee_payer: '房费换付费人',
 };
@@ -178,7 +181,7 @@ function byStaffOf(groups: readonly SensitiveOpGroup[]): SensitiveOpStaff[] {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN') || (a.staffId ?? 0) - (b.staffId ?? 0));
 }
 
-/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付、取消超时提醒……）：只数笔数 */
+/** 不记金额的几种（改票种 / 免票、撤销误开的牌、解开锁单、外出满 24 小时、外出没收预付、取消超时提醒、客人待处理的「已处理」……）：只数笔数 */
 export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set([
   'ticket_override',
   'visit_cancel',
@@ -190,6 +193,7 @@ export const SENSITIVE_NO_AMOUNT: ReadonlySet<SensitiveOpKind> = new Set([
   'member_detach',
   'member_pin_cancel',
   'overtime_dismiss',
+  'guest_handled',
 ]);
 
 /** 一类一句（企业微信、日结页的小结共用）：「门票降档 3 笔，金额 ¥120.00」 */

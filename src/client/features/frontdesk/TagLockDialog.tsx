@@ -1,7 +1,7 @@
-// 锁牌 / 解锁（前台「锁牌 / 解锁」与点锁定的牌打开）：用得少，按需加载，不进首屏主包（手牌管理 2026-11-24 腾出首屏预算）
+// 登记锁牌（发卡台「手牌待处理」里打开；解锁、找回在「手牌待处理」，店主 2026-12-27）：用得少，按需加载，不进首屏主包（手牌管理 2026-11-24 腾出首屏预算）
 
 import { useState } from 'react';
-import { Lock, LockOpen } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { normalizeTagCode, TAG_LOCK_KIND_LABELS, uniqueTagMatch, ZONE_LABELS, type BoardTag, type TagLockKind } from '@shared/frontdesk';
 import { api } from '../../lib/api';
 import { useSubmit } from '../../lib/useSubmit';
@@ -12,7 +12,7 @@ import { Dialog } from '../../components/Overlay';
 import { Button, Field, Input, Notice } from '../../components/ui';
 import { ZoneChip } from './parts';
 
-/** 锁牌 / 解锁：空闲手牌丢失、损坏时锁定，找回或修好后解锁（值班经理、店总、店主） */
+/** 登记锁牌：空闲手牌丢失、损坏、没交回时锁定 */
 export function TagLockDialog({
   open,
   tags,
@@ -32,7 +32,7 @@ export function TagLockDialog({
   const lockReasons = useReasons('lockReasons');
   const [code, setCode] = useState('');
   const [reason, setReason] = useState('');
-  // 8.2.27：挂失 / 未交回进异常手牌清单（记下最后一位结账的客人），手动锁的不进
+  // 8.2.27：挂失 / 未交回进「手牌待处理」、算进数字（记下最后一位结账的客人）；手动锁的列在下面，不算
   const [kind, setKind] = useState<TagLockKind | null>(null);
   const { busy, error, setError, submit } = useSubmit();
   useResetOnOpen(open, () => {
@@ -54,26 +54,14 @@ export function TagLockDialog({
     <Dialog
       open={open}
       onClose={busy ? () => {} : onClose}
-      title="锁牌 / 解锁"
-      description="空闲手牌丢失、损坏或柜锁故障时锁定，锁定的牌不能发出；找回或修好后解锁。在店客人的牌请先换牌并勾选「锁定原手牌」"
+      title="登记锁牌"
+      description="空闲手牌丢失、损坏或柜锁故障时锁定，锁定的牌不能发出。找回或修好以后，在「手牌待处理」里解锁。在店客人的牌请先换牌并勾选「锁定原手牌」"
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             取消
           </Button>
-          {tag?.locked ? (
-            <Button
-              variant="primary"
-              size="lg"
-              icon={<LockOpen className="size-4" />}
-              loading={busy}
-              disabled={!can('frontdesk.tags')}
-              onClick={() => run(() => api.post(`/api/frontdesk/tags/${tag.id}/unlock`, {}), `手牌 ${tag.code} 已解锁`)}
-              data-testid="tag-unlock"
-            >
-              解锁 {tag.code}
-            </Button>
-          ) : (
+          {tag?.locked ? null : (
             <Button
               variant="danger"
               size="lg"
@@ -122,13 +110,14 @@ export function TagLockDialog({
             </span>
           </div>
         )}
+        {tag?.locked && <Notice tone="info" title="这张已经锁着了，到「手牌待处理」里找回或解锁" />}
         {tag?.visit && (
           <Notice tone="warning" title="这张牌上有在店客人，不能直接锁定">
             丢失或损坏时，请在手牌账单里给客人换牌并勾选「锁定原手牌」。
           </Notice>
         )}
         {tag && !tag.locked && !tag.visit && (
-          <Field label="类别" hint="挂失、未交回的进「异常手牌」清单，记下最后一位结账用这张牌的客人">
+          <Field label="类别" hint="挂失、未交回的进「手牌待处理」，记下最后一位结账用这张牌的客人">
             <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="锁定类别">
               {([null, 'unreturned', 'lost'] as const).map((k) => (
                 <button

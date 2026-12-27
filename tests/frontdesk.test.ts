@@ -77,7 +77,9 @@ test('手牌池与男女分区防呆', async ({ step }) => {
     expect(locked.body.error.code).toBe('TAG_LOCKED');
     // 店员能锁，不能解锁
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/tags/${a028.id}/unlock`)).status).toBe(403);
-    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/tags/${a028.id}/unlock`)).status).toBe(200);
+    // 解锁要写原因（店主 2026-12-27 GP10）
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/tags/${a028.id}/unlock`)).status).toBe(400);
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/tags/${a028.id}/unlock`, { reason: '柜锁修好了' })).status).toBe(200);
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/frontdesk/tags/${a028.id}`, { zone: 'male', active: false })).status).toBe(200);
     expect((await checkin(ctx.clerk, [{ tagCode: 'A028', zone: 'male' }])).body.error.code).toBe('TAG_INACTIVE');
     const ok = await checkin(ctx.clerk, [{ tagCode: ' a027 ', zone: 'male' }]);

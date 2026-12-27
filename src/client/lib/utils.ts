@@ -29,6 +29,8 @@ export const formatTime = (at: Instant) => clockTextOf(at, displayZone);
 export const formatDateTime = (at: Instant) => zonedText(at, displayZone, 'M/D HH:mm');
 /** 带年份的日期，例如 2026/10/30（门店时区） */
 export const formatDate = (at: Instant) => zonedText(at, displayZone, 'YYYY/MM/DD');
+/** 今天的只写几点，隔天的带上日期（门店时区） */
+export const formatRecent = (at: Instant, now: Instant) => (formatDate(at) === formatDate(now) ? formatTime(at) : formatDateTime(at));
 /** 带秒的钟点，例如 14:05:33（门店时区；看日志、同步记录用） */
 export const formatClock = (at: Instant) => zonedText(at, displayZone, 'HH:mm:ss');
 /** 年月日和带秒的钟点，例如 2026/12/17 14:05:33（门店时区） */

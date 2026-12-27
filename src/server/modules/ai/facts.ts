@@ -50,6 +50,7 @@ const ANOMALY_LABELS: Record<string, string> = {
   member_pin_cancel: '取消消费密码',
   preauth: '预授权',
   overtime_dismiss: '取消超时提醒',
+  guest_handled: '客人待处理：已处理',
   room_fee_revoke: '撤销计费（房费）',
   room_fee_payer: '房费换付费人',
 };

@@ -456,6 +456,8 @@ export interface SettlementAnomaly {
     | 'preauth'
     // CX37：值班经理取消了一张浴票的超时提醒（写了原因）
     | 'overtime_dismiss'
+    // 客人待处理点了「已处理」（店主 2026-12-27，docs/GUEST_PENDING.md）
+    | 'guest_handled'
     // 房间第 3 批 3d-1（FJ41、FJ32）：撤销计费（开始计费以来挂上的房费作废）、房费换付费人（已挂没结的房费转到另一张牌）
     | 'room_fee_revoke'
     | 'room_fee_payer';

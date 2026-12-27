@@ -472,6 +472,7 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   member_pin_cancel: { label: ANOMALY_LABELS.member_pin_cancel, tone: 'clay', icon: Lock, iconClass: 'bg-clay-soft text-clay' },
   preauth: { label: ANOMALY_LABELS.preauth, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember-deep' },
   overtime_dismiss: { label: ANOMALY_LABELS.overtime_dismiss, tone: 'yuzu', icon: Hourglass, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
+  guest_handled: { label: ANOMALY_LABELS.guest_handled, tone: 'yuzu', icon: CircleCheck, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
   // 房间第 3 批 3d-1：撤销计费、房费换付费人
   room_fee_revoke: { label: ANOMALY_LABELS.room_fee_revoke, tone: 'lake', icon: CircleSlash, iconClass: 'bg-lake-soft text-lake' },
   room_fee_payer: { label: ANOMALY_LABELS.room_fee_payer, tone: 'clay', icon: Undo2, iconClass: 'bg-clay-soft text-clay' },

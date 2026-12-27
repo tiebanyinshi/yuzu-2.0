@@ -162,6 +162,7 @@
 - [`GF_V2_BATCH1.md`](GF_V2_BATCH1.md)：业财法 V2.0 第 1 批：授权回避、付款换户（A、B）
 - [`GIFTS_V819.md`](GIFTS_V819.md)：8.1.9 · 全局签赠（签赠券、授权人、签赠台账）
 - [`GROUP_DEAL_PRICE.md`](GROUP_DEAL_PRICE.md)：团队套餐每人优惠价、预订成交价与总价确认单（店主 2026-12-11）
+- [`GUEST_PENDING.md`](GUEST_PENDING.md)：客人待处理、手牌待处理
 - [`HARDWARE.md`](HARDWARE.md)：硬件连接（飞书需求 RQ-001，v0.7.21，迁移 `038`）
 - [`INBOUND.md`](INBOUND.md)：库存入库优化：扫码查物品、入库到货架、整单录入（店主 2026-12-07）
 - [`INTEGRATIONS_V8021.md`](INTEGRATIONS_V8021.md)：8.0.21 设计 · 对外接口（支付直连、平台验券、OTA、开票与银企直连的适配器）
@@ -186,6 +187,7 @@
 - [`MEMBERS_V8115.md`](MEMBERS_V8115.md)：8.1.16 会员中心：建档先选卡类型、表单字段补全
 - [`MENU_CONFIG.md`](MENU_CONFIG.md)：餐饮与电子菜单后台优化（菜单配置）
 - [`MULTISTORE_V8022.md`](MULTISTORE_V8022.md)：8.0.22 设计 · 多门店、多店多仓、多公司主体（MD-A、MD-B、MD-C）
+- [`NETCAFE.md`](NETCAFE.md)：网吧管理系统：无盘用现成的，游戏菜单与计费自研
 - [`OA.md`](OA.md)：OA 办公：考勤打卡、审批、即时通讯、工资条（店主 2026-11-22）
 - [`OA_APPROVAL_V2.md`](OA_APPROVAL_V2.md)：OA 审批流程管理 2.0（8.3.64）
 - [`OA_MOBILE.md`](OA_MOBILE.md)：员工办公 v1.1（PC + 手机 H5）

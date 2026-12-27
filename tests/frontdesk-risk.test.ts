@@ -54,6 +54,24 @@ const settle = async (visitId: number) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return pre.totalAmount;
 };
+/** 免单平掉一张手牌（店主当场授权）：钱没有收齐，未结离店照旧留着（店主 2026-12-27 GP5） */
+const writeOff = async (visitId: number) => {
+  const amount = (await api<CheckoutPreview>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body.totalAmount;
+  const g = await api(ctx.app, ctx.clerk, 'POST', '/api/auth/authorize', {
+    username: 'owner',
+    password: PASSWORD,
+    purpose: 'checkout_discount',
+    scope: { visitIds: [visitId], amount, reason: '客人跑单，先平账' },
+  });
+  expect(g.status, JSON.stringify(g.body)).toBe(200);
+  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkouts', {
+    clientKey: randomUUID(),
+    visitIds: [visitId],
+    expectedTotal: amount,
+    payments: [{ method: 'discount', amount, grantId: g.body.grantId }],
+  });
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+};
 const blacklist = (cookie: string, body: Record<string, unknown>) => api(ctx.app, cookie, 'POST', '/api/frontdesk/blacklist', body);
 const lift = (cookie: string, id: number, reason = '误登记') => api(ctx.app, cookie, 'POST', `/api/frontdesk/blacklist/${id}/lift`, { reason });
 const audits = (action: string) => ctx.sql<{ detail: Record<string, any>; targetId: string | null }[]>`SELECT detail, target_id FROM audit_logs WHERE action = ${action} ORDER BY id`;
@@ -246,8 +264,8 @@ describe('发牌前风控 · 未结离店、重复到店、预约', () => {
     expect(marked.status, JSON.stringify(marked.body)).toBe(200);
     expect(err(await incident(ctx.clerk, first.id, { kind: 'unsettled', amount: 8800, note: '再记一条' }))).toBe('ALREADY_UNSETTLED');
     expect((await risk(m.id)).unsettled).toMatchObject([{ visitId: first.id, tagCode: first.code, amountCents: 8800, note: '客人没结账就走了', createdByName: '测试店员', assigneeName: '值班乙' }]);
-    // 原来那张牌结清以后，待办还在：这位下次来要授权
-    await settle(first.id);
+    // 原来那张牌免单平掉、钱没收齐，待办还在：这位下次来要授权（收齐了的自动消，见 tests/guest-pending.test.ts）
+    await writeOff(first.id);
     const code = nextTag();
     const key = randomUUID();
     const body = { guests: [{ tagCode: code, zone: 'male', memberId: m.id }] };
@@ -319,7 +337,7 @@ describe('发牌前风控 · 未结离店、重复到店、预约', () => {
     const b = await createMember(ctx, '欠账乙');
     const first = await enter(a.id);
     expect((await incident(ctx.clerk, first.id, { kind: 'unsettled', amount: 6600, note: '没结账就走了', assigneeId: dutyId })).status).toBe(200);
-    await settle(first.id);
+    await writeOff(first.id);
     // 店主把甲合并到乙；合并不转移待办
     const check = (await api(ctx.app, ctx.owner, 'GET', `/api/members/${a.id}/merge-check?targetId=${b.id}`)).body as { principal: number; bonus: number };
     const merged = await api(ctx.app, ctx.owner, 'POST', `/api/members/${a.id}/merge`, {
@@ -648,9 +666,10 @@ test('发牌后的异常处置', async ({ step }) => {
     expect(err(await assign(ctx.clerk, Number(remind!.id), ctx.ownerId))).toBe('NOT_TODO');
     expect((await assign(ctx.clerk, 99999999, ctx.ownerId)).status).toBe(404);
 
-    // 上报的处理结果店员就能写；两个人同时写只有一个成
+    // 处理结果只归前厅部负责人及以上（店主 2026-12-27 GP4，原来店员就能写）；两个人同时写只有一个成
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/incidents/${todo.id}/resolve`, { note: '已叫醒' })).status).toBe(403);
     const resolve = (cookie: string, note: string) => api(ctx.app, cookie, 'POST', `/api/frontdesk/incidents/${todo.id}/resolve`, { note });
-    const [x, y] = await Promise.all([resolve(ctx.clerk, '已叫醒，客人去结账了'), resolve(duty, '已处理')]);
+    const [x, y] = await Promise.all([resolve(ctx.owner, '已叫醒，客人去结账了'), resolve(duty, '已处理')]);
     expect([x.status, y.status].sort()).toEqual([200, 409]);
     expect(err(x.status === 409 ? x : y)).toBe('ALREADY_RESOLVED');
     expect((await todos()).todos.some((t) => t.id === todo.id)).toBe(false);
