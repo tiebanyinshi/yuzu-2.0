@@ -8,10 +8,10 @@ import { currentStoreId } from '../lib/store-context';
 import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import { hashRequest } from '../lib/idempotency';
+import { sniffImage } from '../lib/image-type';
+import { hashedRef, submitOnce } from '../lib/op-keys';
 import { dateSchema, parse } from '../lib/validate';
 import { loadUsageRules } from './usages';
-import { hashedRef, submitOnce } from '../lib/op-keys';
-import { sniffImage } from './emenu/index';
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const binding = z.object({ id, bindingVersion: id, spaceId: id.nullable(), clientKey: z.uuid() }).strict();

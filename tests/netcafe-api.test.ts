@@ -86,11 +86,12 @@ it('两个机位分别报到，重复与冒名不能改变原绑定，同一台�
   expect((await send('games', { usageId: 1, bindingVersion: 2 })).status).toBe(409);
 });
 
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const game = {
   version: 0,
   name: '合成游戏',
   category: '单机',
-  cover: '',
+  cover: 'data:image/png;base64,' + png,
   executable: 'Play/Game.exe',
   launchArgs: ['-windowed', '中文'],
   sortOrder: 10,
@@ -102,6 +103,9 @@ it('游戏库拒绝任意路径、指令或伪造封面，重复保存只新增�
   for (const fields of [{ executable: '../Play.exe' }, { executable: 'C:/Play.exe' }, { executable: 'Play/cmd.exe' }, { launchArgs: ['-x;start'] }, { cover: 'data:image/jpeg;base64,QQ==' }]) {
     expect((await admin('games', { ...game, ...fields })).status).toBe(400);
   }
+  const wrongType = await admin('games', { ...game, cover: 'data:image/jpeg;base64,' + png });
+  expect(wrongType).toMatchObject({ status: 400, body: { error: { code: 'NETCAFE_COVER' } } });
+  expect((await view()).games).toHaveLength(0);
   const add = await ok(admin('games', game));
   expect(await ok(admin('games', game))).toEqual(add);
   expect((await admin('games', { ...game, name: '改名' })).status).toBe(409);
@@ -109,7 +113,7 @@ it('游戏库拒绝任意路径、指令或伪造封面，重复保存只新增�
   expect(files).toEqual([{ id: add.id, version: 1, executable: game.executable }]);
   const games = (await view()).games;
   expect(games).toHaveLength(1);
-  expect(games[0]).toMatchObject({ ...add, version: 1, launchArgs: game.launchArgs, launches: 0 });
+  expect(games[0]).toMatchObject({ ...add, version: 1, cover: game.cover, launchArgs: game.launchArgs, launches: 0 });
 });
 
 it('只能操作自己的在用单，机位核对后才可启动，重复报数不重计，下架立即失效', async () => {
