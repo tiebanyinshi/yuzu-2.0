@@ -32,7 +32,7 @@ interface DirEntry {
 }
 
 /** 从复合文档里取出名字是 names 之一（不分大小写，按 names 的先后）的流；没有返回 null */
-function readCfbStream(buf: Buffer, names: readonly string[]): { name: string; data: Buffer } | null {
+function readCfbStream(buf: Buffer, names: readonly string[], maxBytes: number): { name: string; data: Buffer } | null {
   if (buf.length < 512 || !isCfb(buf)) throw new XlsxReadError('不是有效的 Excel 文件（.xls）');
   const shift = buf.readUInt16LE(0x1e);
   if (shift !== 9 && shift !== 12) throw corrupt('扇区大小不对');
@@ -117,6 +117,7 @@ function readCfbStream(buf: Buffer, names: readonly string[]): { name: string; d
   }
   if (!found) return null;
   if (found.size > buf.length * 2) throw corrupt('流的大小不对');
+  if (found.size > maxBytes) throw new XlsxReadError('Excel 文件的工作簿太大');
 
   const cutoff = buf.readUInt32LE(0x38);
   if (found.size >= cutoff) return { name: found.name, data: readBig(found.start, found.size) };
@@ -158,12 +159,15 @@ class Cursor {
   constructor(
     private readonly s: Buffer,
     public pos: number,
+    private readonly budget: ReadBudget,
   ) {}
   peekType(): number | null {
     return this.pos + 4 <= this.s.length ? this.s.readUInt16LE(this.pos) : null;
   }
   next(): { type: number; data: Buffer } | null {
     if (this.pos + 4 > this.s.length) return null;
+    // 工作簿、工作表、长字符串的 CONTINUE 都从这里读，一条记录算一次。
+    this.budget.nodes(1);
     const type = this.s.readUInt16LE(this.pos);
     const len = this.s.readUInt16LE(this.pos + 2);
     if (this.pos + 4 + len > this.s.length) throw corrupt('记录不完整');
@@ -298,15 +302,14 @@ function checkBof(data: Buffer) {
 }
 
 export function readXls(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
-  const stream = readCfbStream(buf, ['Workbook', 'Book']);
+  const budget = new ReadBudget(limits);
+  const stream = readCfbStream(buf, ['Workbook', 'Book'], budget.maxTotal);
   if (!stream) throw new XlsxReadError('这个文件不是 Excel 表格（里面没有工作簿）');
   if (stream.name.toLowerCase() === 'book') throw new XlsxReadError('这是 Excel 95 以前的老格式，请用 Excel 或 WPS 另存为 .xlsx 再导入');
   const wb = stream.data;
-  // 一条记录算一个，读几次算几次
-  const budget = new ReadBudget(limits);
 
   // 工作簿那一段：工作表在流里的位置与名字、共享字符串表
-  const cur = new Cursor(wb, 0);
+  const cur = new Cursor(wb, 0, budget);
   const first = cur.next();
   if (!first || first.type !== R.BOF) throw corrupt('开头不是工作簿');
   checkBof(first.data);
@@ -331,7 +334,7 @@ export function readXls(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
   for (const bs of boundSheets) {
     if (limits.maxSheets !== undefined && sheets.length >= limits.maxSheets) break;
     const sheet: XlsxSheet = { name: bs.name, rows: new Map(), rowElements: 0, merges: [], hyperlinks: new Map() };
-    const sc = new Cursor(wb, bs.pos);
+    const sc = new Cursor(wb, bs.pos, budget);
     const bof = sc.next();
     if (!bof || bof.type !== R.BOF) throw corrupt(`工作表「${bs.name}」的位置不对`);
     checkBof(bof.data);
@@ -346,7 +349,6 @@ export function readXls(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
       line.set(c, { row, col: c, type, value, formula: null });
     };
     for (let rec = sc.next(); rec; rec = sc.next()) {
-      budget.nodes(1);
       const d = rec.data;
       if (rec.type === R.BOF) {
         depth++;

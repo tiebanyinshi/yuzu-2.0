@@ -28,6 +28,12 @@ const MAX_CELLS = 500_000;
 /** 各张工作表「有内容的行数 × 最宽写到第几列」合计最多多少：读表的人按这个大小铺成一行一个数组，正常的明细不到 50 万 */
 const MAX_GRID = 5_000_000;
 const MAX_SHEETS = 1_000;
+/** Excel 的上限：XFD 列（16384 列）、1048576 行 */
+const EXCEL_MAX_COL = 16383;
+const EXCEL_MAX_ROW = 1_048_576;
+
+/** 调用方只能收紧上限。未设置、NaN 或更大的值仍用默认上限。 */
+const capped = (value: number | undefined, ceiling: number) => (value !== undefined && value < ceiling ? value : ceiling);
 
 /** 读表的上限：不给的用上面的默认值；用途单一的导入（如工资表）可以收得更紧 */
 export interface XlsxLimits {
@@ -42,6 +48,8 @@ export interface XlsxLimits {
   maxSheets?: number;
   /** 顺便看哪几行有浮在格子上面的图片（商品图导入要提醒「没嵌进单元格」）；别的导入不用，不读 */
   floatingImages?: boolean;
+  /** 培训预览只显示不相交的合并区。导入默认整份拒绝，不能悄悄改掉表格的含义。 */
+  overlappingMerges?: 'discard';
 }
 
 /** 读一份文件时一路累计用了多少，超了就拒绝：.xlsx 与 .xls 同一套上限、同一句提示 */
@@ -50,14 +58,27 @@ export class ReadBudget {
   private cellCount = 0;
   private gridCount = 0;
   private sheetCount = 0;
-  constructor(private readonly limits: XlsxLimits) {}
+  private readonly maxNodes: number;
+  private readonly maxCells: number;
+  private readonly maxRow: number;
+  private readonly maxCols: number;
+  readonly maxTotal: number;
+  private readonly discardOverlaps: boolean;
+  constructor(limits: XlsxLimits) {
+    this.discardOverlaps = limits.overlappingMerges === 'discard';
+    this.maxNodes = capped(limits.maxNodes, MAX_NODES);
+    this.maxCells = capped(limits.maxCells, MAX_CELLS);
+    this.maxRow = capped(limits.maxRow, EXCEL_MAX_ROW);
+    this.maxCols = capped(limits.maxCols, EXCEL_MAX_COL + 1);
+    this.maxTotal = capped(limits.maxTotal, MAX_TOTAL);
+  }
   nodes(n: number) {
     this.nodeCount += n;
-    if (this.nodeCount > (this.limits.maxNodes ?? MAX_NODES)) throw new XlsxReadError('Excel 文件的结构太大（空行、空格子太多），请删掉多余的行列后另存再传');
+    if (this.nodeCount > this.maxNodes) throw new XlsxReadError('Excel 文件的结构太大（空行、空格子太多），请删掉多余的行列后另存再传');
   }
   /** 一个有内容的单元格：row 从 1 起，col 从 0 起 */
   cell(row: number, col: number) {
-    const { maxCells = MAX_CELLS, maxRow = Infinity, maxCols = Infinity } = this.limits;
+    const { maxCells, maxRow, maxCols } = this;
     if (++this.cellCount > maxCells) throw new XlsxReadError('Excel 文件的单元格太多');
     if (row > maxRow) throw new XlsxReadError(`Excel 文件的行太多（第 ${row} 行有内容，最多 ${maxRow} 行）`);
     if (col >= maxCols) throw new XlsxReadError(`Excel 文件的列太多（${colName(col)} 列有内容，最多 ${maxCols} 列）`);
@@ -66,23 +87,61 @@ export class ReadBudget {
   sheet({ name, rows, merges }: XlsxSheet) {
     if (++this.sheetCount > MAX_SHEETS) throw new XlsxReadError(`Excel 文件的工作表太多（最多 ${MAX_SHEETS} 张）`);
     let width = 0;
-    let height = 0;
-    for (const [row, line] of rows) {
-      height = Math.max(height, row);
+    for (const line of rows.values()) {
       for (const col of line.keys()) width = Math.max(width, col + 1);
     }
-    // 合并区域不会互相重叠，在有内容的范围里加起来不可能比这张表还大：各导入会把合并区域一格一格填满，重叠的要填很多遍
-    let merged = 0;
-    for (const m of merges) merged += Math.max(0, Math.min(m.r2, height) - m.r1 + 1) * Math.max(0, Math.min(m.c2, width - 1) - m.c1 + 1);
-    if (merged > height * width) throw new XlsxReadError(`工作表「${name}」的合并单元格互相重叠，请取消合并后另存再传`);
+    checkMerges(name, merges, this.discardOverlaps);
     this.gridCount += rows.size * width;
     if (this.gridCount > MAX_GRID) throw new XlsxReadError(`工作表「${name}」太稀疏（${rows.size} 行，最右写到 ${colName(width - 1)} 列），请删掉右边多余的列后另存再传`);
   }
 }
 
+/** 按起始行往下扫，记每段列已被合并到哪一行。按列二分，只查相交的段，不逐格展开，也不把合并区域两两比较。 */
+function checkMerges(name: string, merges: XlsxMerge[], discard: boolean): void {
+  if (!merges.length) return;
+  let width = 1;
+  for (const m of merges) {
+    if (m.r1 > m.r2 || m.c1 > m.c2 || m.c2 > EXCEL_MAX_COL) throw new XlsxReadError(`工作表「${name}」的合并单元格范围不对，请取消合并后另存再传`);
+    while (width <= m.c2) width *= 2;
+  }
+  if (merges.length === 1) return;
+  // full 是整段被占到的末行，any 是段内任一列被占到的最晚一行。只要有一格在旧区域内就重叠。
+  const full = new Uint32Array(2 * width);
+  const any = new Uint32Array(2 * width);
+  function overlaps(m: XlsxMerge, i: number, left: number, right: number): boolean {
+    if (any[i]! < m.r1) return false;
+    if (full[i]! >= m.r1 || (m.c1 <= left && right <= m.c2)) return true;
+    const mid = (left + right) >> 1;
+    return (m.c1 <= mid && overlaps(m, 2 * i, left, mid)) || (m.c2 > mid && overlaps(m, 2 * i + 1, mid + 1, right));
+  }
+  function add(m: XlsxMerge, i: number, left: number, right: number): void {
+    any[i] = Math.max(any[i]!, m.r2);
+    if (m.c1 <= left && right <= m.c2) {
+      full[i] = m.r2;
+      return;
+    }
+    const mid = (left + right) >> 1;
+    if (m.c1 <= mid) add(m, 2 * i, left, mid);
+    if (m.c2 > mid) add(m, 2 * i + 1, mid + 1, right);
+  }
+  // 检查顺序按起始行，返回仍按文件顺序。丢弃的合并区不占格子。
+  const dropped = new Set<XlsxMerge>();
+  for (const m of merges.toSorted((a, b) => a.r1 - b.r1)) {
+    if (!overlaps(m, 1, 0, width - 1)) add(m, 1, 0, width - 1);
+    else if (discard) dropped.add(m);
+    else throw new XlsxReadError(`工作表「${name}」的合并单元格互相重叠，请取消合并后另存再传`);
+  }
+  if (dropped.size) {
+    let count = 0;
+    for (const m of merges) if (!dropped.has(m)) merges[count++] = m;
+    merges.length = count;
+  }
+}
+
 // ───────────────────────── ZIP ─────────────────────────
 
-export function unzip(buf: Buffer, maxTotal = MAX_TOTAL): Map<string, Buffer> {
+export function unzip(buf: Buffer, limit?: number): Map<string, Buffer> {
+  const maxTotal = capped(limit, MAX_TOTAL);
   const sig = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
   const end = buf.lastIndexOf(sig);
   if (end < 0 || end + 22 > buf.length) throw new XlsxReadError('不是有效的 Excel 文件（.xlsx）');
@@ -110,7 +169,10 @@ export function unzip(buf: Buffer, maxTotal = MAX_TOTAL): Map<string, Buffer> {
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     const body = buf.subarray(start, start + csize);
     let data: Buffer;
-    if (method === 0) data = Buffer.from(body);
+    if (method === 0) {
+      if (body.length > MAX_ENTRY || total + body.length > maxTotal) throw new XlsxReadError('Excel 文件解压后太大');
+      data = Buffer.from(body);
+    }
     // 解压时就按剩下的额度封顶：额度小的（如培训的 Excel 预览）不会先解出 64 MB 再判太大（Codex 安全审查 57dd2f6）
     else if (method === 8) {
       try {
@@ -211,6 +273,7 @@ function countNodes(xml: Buffer): number {
 export function parseXml(xml: string): XmlNode {
   const root: XmlNode = { name: '#root', attrs: NO_ATTRS, children: NO_CHILDREN, text: '' };
   const stack: XmlNode[] = [root];
+  const names: string[] = [];
   let i = 0;
   const n = xml.length;
   while (i < n) {
@@ -244,7 +307,7 @@ export function parseXml(xml: string): XmlNode {
     const gt = xml.indexOf('>', lt);
     if (gt < 0) throw new XlsxReadError('Excel 文件里的 XML 不完整');
     if (xml[lt + 1] === '/') {
-      if (stack.length === 1) throw new XlsxReadError('Excel 文件里的 XML 不完整');
+      if (stack.length === 1 || names.pop() !== xml.slice(lt + 2, gt).trimEnd()) throw new XlsxReadError('Excel 文件里的 XML 不完整');
       stack.pop();
       i = gt + 1;
       continue;
@@ -260,10 +323,12 @@ export function parseXml(xml: string): XmlNode {
     if (!selfClosing) {
       // 正常的 Excel 嵌套不过十几层；限住深度，免得几层套几千层的小文件让后面的递归取文字、找后代反复遍历（Codex 审查 f6c14e7）
       if (stack.length >= XML_MAX_DEPTH) throw new XlsxReadError('Excel 文件里的 XML 嵌套太深');
+      names.push(m[1]!);
       stack.push(node);
     }
     i = gt + 1;
   }
+  if (stack.length !== 1) throw new XlsxReadError('Excel 文件里的 XML 不完整');
   return root;
 }
 
@@ -342,10 +407,6 @@ export function colIndex(letters: string): number {
   for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
   return n - 1;
 }
-
-/** Excel 的上限：XFD 列（16384 列）、1048576 行 */
-const EXCEL_MAX_COL = 16383;
-const EXCEL_MAX_ROW = 1_048_576;
 
 /** 行号要在 1–1048576 之间（超长、非数字的拒绝，免得算出 Infinity / NaN 再拿去铺数组、拼列名，Codex 安全审查 ba6fbf3） */
 function checkRow(row: number, text: string): number {
