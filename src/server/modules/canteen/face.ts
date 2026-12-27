@@ -26,9 +26,8 @@ import { lockOpKey } from '../../lib/fences';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { decryptFeature } from '../../face/crypto';
-import { modelDir } from '../../face/engine';
 import { cosine, judgeLiveness, type LivenessFrame } from '../../face/math';
-import { DET_MODEL_ANYSIZE } from '../../face/worker';
+import { DET_MODEL_ANYSIZE, modelDir } from '../../face/model';
 import { FACE_MODEL, faceEngineOf, faceKeyOf, loadFaceRules, lockFaceStaff } from '../oa';
 import { commitCheckin, mealSlotAt, replayed, type CheckinRecorder } from './checkins';
 

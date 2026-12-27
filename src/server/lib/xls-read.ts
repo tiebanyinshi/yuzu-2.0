@@ -6,8 +6,7 @@
 // 不读：样式、图、超链接、批注。加了密码的、Excel 95 以前的老格式报错，请另存为 .xlsx 再传。
 // 坏文件、恶意文件：扇区链有环、越界、记录不完整、单元格太多都报错（XlsxReadError），不死循环、不按文件里写的大小先开内存。
 
-import { colName } from './xlsx';
-import { readXlsx, XlsxReadError, type XlsxCell, type XlsxLimits, type XlsxSheet, type XlsxWorkbook } from './xlsx-read';
+import { ReadBudget, readXlsx, XlsxReadError, type XlsxCell, type XlsxLimits, type XlsxSheet, type XlsxWorkbook } from './xlsx-read';
 
 const CFB_SIGNATURE = Buffer.from('d0cf11e0a1b11ae1', 'hex');
 const END_OF_CHAIN = 0xfffffffe;
@@ -15,8 +14,7 @@ const END_OF_CHAIN = 0xfffffffe;
 const MAX_REG_SECT = 0xfffffffa;
 const DIR_ENTRY = 128;
 
-/** 默认上限：与 .xlsx 一样 50 万个单元格；共享字符串最多 100 万条 */
-const MAX_CELLS = 500_000;
+/** 共享字符串最多几条；别的上限与 .xlsx 同一套（ReadBudget） */
 const MAX_SST = 1_000_000;
 
 const corrupt = (what: string) => new XlsxReadError(`Excel 文件已损坏（${what}），请用 Excel 或 WPS 打开后另存再传`);
@@ -304,7 +302,8 @@ export function readXls(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
   if (!stream) throw new XlsxReadError('这个文件不是 Excel 表格（里面没有工作簿）');
   if (stream.name.toLowerCase() === 'book') throw new XlsxReadError('这是 Excel 95 以前的老格式，请用 Excel 或 WPS 另存为 .xlsx 再导入');
   const wb = stream.data;
-  const maxCells = limits.maxCells ?? MAX_CELLS;
+  // 一条记录算一个，读几次算几次
+  const budget = new ReadBudget(limits);
 
   // 工作簿那一段：工作表在流里的位置与名字、共享字符串表
   const cur = new Cursor(wb, 0);
@@ -329,7 +328,6 @@ export function readXls(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
   }
 
   const sheets: XlsxSheet[] = [];
-  let cells = 0;
   for (const bs of boundSheets) {
     if (limits.maxSheets !== undefined && sheets.length >= limits.maxSheets) break;
     const sheet: XlsxSheet = { name: bs.name, rows: new Map(), rowElements: 0, merges: [], hyperlinks: new Map() };
@@ -342,14 +340,13 @@ export function readXls(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
     const put = (r: number, c: number, type: XlsxCell['type'], value: string) => {
       if (type === 'string' && value === '') return;
       const row = r + 1;
-      if (++cells > maxCells) throw new XlsxReadError('Excel 文件的单元格太多');
-      if (limits.maxRow !== undefined && row > limits.maxRow) throw new XlsxReadError(`Excel 文件的行太多（第 ${row} 行有内容，最多 ${limits.maxRow} 行）`);
-      if (limits.maxCols !== undefined && c >= limits.maxCols) throw new XlsxReadError(`Excel 文件的列太多（${colName(c)} 列有内容，最多 ${limits.maxCols} 列）`);
+      budget.cell(row, c);
       let line = sheet.rows.get(row);
       if (!line) sheet.rows.set(row, (line = new Map()));
       line.set(c, { row, col: c, type, value, formula: null });
     };
     for (let rec = sc.next(); rec; rec = sc.next()) {
+      budget.nodes(1);
       const d = rec.data;
       if (rec.type === R.BOF) {
         depth++;
@@ -374,8 +371,9 @@ export function readXls(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
         continue;
       }
       if (rec.type === R.MERGECELLS) {
-        const n = d.length >= 2 ? d.readUInt16LE(0) : 0;
-        for (let k = 0; k < n && 2 + (k + 1) * 8 <= d.length; k++) {
+        const n = d.length < 2 ? 0 : Math.min(d.readUInt16LE(0), Math.floor((d.length - 2) / 8));
+        budget.nodes(n);
+        for (let k = 0; k < n; k++) {
           const o = 2 + k * 8;
           sheet.merges.push({ r1: d.readUInt16LE(o) + 1, r2: d.readUInt16LE(o + 2) + 1, c1: d.readUInt16LE(o + 4), c2: d.readUInt16LE(o + 6) });
         }
@@ -433,6 +431,7 @@ export function readXls(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
         }
       }
     }
+    budget.sheet(sheet);
     sheets.push(sheet);
   }
   return { sheets, cellImages: new Map(), cellImageTargets: new Map() };

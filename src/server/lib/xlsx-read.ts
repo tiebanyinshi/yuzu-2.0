@@ -7,13 +7,80 @@
 import { inflateRawSync } from 'node:zlib';
 import { colName } from './xlsx';
 
-// ───────────────────────── ZIP ─────────────────────────
-
-/** 单个文件解压后最大多少字节；整份文件最多解压多少（防压缩炸弹） */
-const MAX_ENTRY = 64 * 1024 * 1024;
-const MAX_TOTAL = 256 * 1024 * 1024;
-
 export class XlsxReadError extends Error {}
+
+// ───────────────────────── 上限 ─────────────────────────
+// 上传的文件不可信，文件小不等于内容少：解压、结构、单元格每一层都先量、再开内存。.xls（xls-read.ts）用同一套。
+
+/** 包里单个部件解压后最大多少字节 */
+const MAX_ENTRY = 64 * 1024 * 1024;
+/** 整份解压后最大多少字节（含图片） */
+const MAX_TOTAL = 256 * 1024 * 1024;
+/** 交给 XML 解析的合计最大多少字节（不含图片；一个部件读几次算几次） */
+const MAX_XML = 128 * 1024 * 1024;
+/**
+ * 文件的结构最大多大（XML 的元素加属性、.xls 的记录）：2.7 万行 × 18 列的明细约 300 万。
+ * 这个数对应的内存要装得进门店机应用进程的堆（约 1 GB），调大以前先量
+ */
+const MAX_NODES = 4_000_000;
+/** 有内容的单元格最多多少个 */
+const MAX_CELLS = 500_000;
+/** 各张工作表「有内容的行数 × 最宽写到第几列」合计最多多少：读表的人按这个大小铺成一行一个数组，正常的明细不到 50 万 */
+const MAX_GRID = 5_000_000;
+const MAX_SHEETS = 1_000;
+
+/** 读表的上限：不给的用上面的默认值；用途单一的导入（如工资表）可以收得更紧 */
+export interface XlsxLimits {
+  maxTotal?: number;
+  maxCells?: number;
+  /** 有内容的单元格最大行号（从 1 起）、最多多少列（Codex 审查 6190bd4） */
+  maxRow?: number;
+  maxCols?: number;
+  /** 结构规模：没有内容的空行、空格子、无关属性也算在内（Codex 安全审查 503f199、f6c14e7） */
+  maxNodes?: number;
+  /** 只读前几张工作表（工资表只要第一张） */
+  maxSheets?: number;
+  /** 顺便看哪几行有浮在格子上面的图片（商品图导入要提醒「没嵌进单元格」）；别的导入不用，不读 */
+  floatingImages?: boolean;
+}
+
+/** 读一份文件时一路累计用了多少，超了就拒绝：.xlsx 与 .xls 同一套上限、同一句提示 */
+export class ReadBudget {
+  private nodeCount = 0;
+  private cellCount = 0;
+  private gridCount = 0;
+  private sheetCount = 0;
+  constructor(private readonly limits: XlsxLimits) {}
+  nodes(n: number) {
+    this.nodeCount += n;
+    if (this.nodeCount > (this.limits.maxNodes ?? MAX_NODES)) throw new XlsxReadError('Excel 文件的结构太大（空行、空格子太多），请删掉多余的行列后另存再传');
+  }
+  /** 一个有内容的单元格：row 从 1 起，col 从 0 起 */
+  cell(row: number, col: number) {
+    const { maxCells = MAX_CELLS, maxRow = Infinity, maxCols = Infinity } = this.limits;
+    if (++this.cellCount > maxCells) throw new XlsxReadError('Excel 文件的单元格太多');
+    if (row > maxRow) throw new XlsxReadError(`Excel 文件的行太多（第 ${row} 行有内容，最多 ${maxRow} 行）`);
+    if (col >= maxCols) throw new XlsxReadError(`Excel 文件的列太多（${colName(col)} 列有内容，最多 ${maxCols} 列）`);
+  }
+  /** 一张读完的工作表 */
+  sheet({ name, rows, merges }: XlsxSheet) {
+    if (++this.sheetCount > MAX_SHEETS) throw new XlsxReadError(`Excel 文件的工作表太多（最多 ${MAX_SHEETS} 张）`);
+    let width = 0;
+    let height = 0;
+    for (const [row, line] of rows) {
+      height = Math.max(height, row);
+      for (const col of line.keys()) width = Math.max(width, col + 1);
+    }
+    // 合并区域不会互相重叠，在有内容的范围里加起来不可能比这张表还大：各导入会把合并区域一格一格填满，重叠的要填很多遍
+    let merged = 0;
+    for (const m of merges) merged += Math.max(0, Math.min(m.r2, height) - m.r1 + 1) * Math.max(0, Math.min(m.c2, width - 1) - m.c1 + 1);
+    if (merged > height * width) throw new XlsxReadError(`工作表「${name}」的合并单元格互相重叠，请取消合并后另存再传`);
+    this.gridCount += rows.size * width;
+    if (this.gridCount > MAX_GRID) throw new XlsxReadError(`工作表「${name}」太稀疏（${rows.size} 行，最右写到 ${colName(width - 1)} 列），请删掉右边多余的列后另存再传`);
+  }
+}
+
+// ───────────────────────── ZIP ─────────────────────────
 
 export function unzip(buf: Buffer, maxTotal = MAX_TOTAL): Map<string, Buffer> {
   const sig = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
@@ -49,8 +116,7 @@ export function unzip(buf: Buffer, maxTotal = MAX_TOTAL): Map<string, Buffer> {
       try {
         data = inflateRawSync(body, { maxOutputLength: Math.max(1, Math.min(MAX_ENTRY, maxTotal - total + 1)) });
       } catch (e) {
-        if ((e as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') throw new XlsxReadError('Excel 文件解压后太大');
-        throw e;
+        throw new XlsxReadError((e as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE' ? 'Excel 文件解压后太大' : 'Excel 文件已损坏（内容解不开）');
       }
     } else throw new XlsxReadError(`不支持的压缩方式（${method}）`);
     total += data.length;
@@ -65,8 +131,8 @@ export function unzip(buf: Buffer, maxTotal = MAX_TOTAL): Map<string, Buffer> {
 export interface XmlNode {
   /** 去掉前缀的标签名 */
   name: string;
-  attrs: Record<string, string>;
-  children: XmlNode[];
+  attrs: Readonly<Record<string, string>>;
+  children: readonly XmlNode[];
   /** 直接在这个元素里的文字（不含子元素） */
   text: string;
 }
@@ -84,18 +150,23 @@ function decode(s: string): string {
   });
 }
 
+/** 没有属性、没有子元素的共用这两份：大表格里一半以上的元素是这样，各自新建一份要多占一半内存 */
+const NO_ATTRS: XmlNode['attrs'] = Object.freeze({});
+const NO_CHILDREN: XmlNode['children'] = Object.freeze([]);
+
 const local = (name: string) => name.slice(name.indexOf(':') + 1);
 
 const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
 
-/**
- * 读一个标签里的属性：从左往右一次扫完（线性），名字后面不是「=」的跳过、引号没配对的拒绝。
- * 原来用不锚定的正则逐个找「名字 = 值」，没有等号的长片段会每个字符重试一遍（二次方耗时），几百字节的文件就能卡住服务（Codex 审查 8e1514e）
- */
 /** 一个元素最多几个属性（正常的 Excel 不过十来个）：超了拒绝，不建几十万个键（复核 139c8f5 的 P2） */
 const XML_MAX_ATTRS = 64;
 
-function readAttrs(tag: string, start: number, out: Record<string, string>) {
+/**
+ * 读一个标签里的属性：从左往右一次扫完，名字后面不是「=」的跳过、引号没配对的拒绝。
+ * 不用正则逐个找「名字 = 值」：没有等号的长片段会每个字符重试一遍（二次方耗时，Codex 审查 8e1514e）
+ */
+function readAttrs(tag: string, start: number): XmlNode['attrs'] {
+  let out: Record<string, string> | undefined;
   let j = start;
   const n = tag.length;
   let count = 0;
@@ -114,17 +185,31 @@ function readAttrs(tag: string, start: number, out: Record<string, string>) {
     if (end < 0) throw new XlsxReadError('Excel 文件里的 XML 不完整');
     if (name) {
       if (++count > XML_MAX_ATTRS) throw new XlsxReadError('Excel 文件里的 XML 一个元素的属性太多，请另存后再传');
-      out[name] = decode(tag.slice(j + 1, end));
+      (out ??= {})[name] = decode(tag.slice(j + 1, end));
     }
     j = end + 1;
   }
+  return out ?? NO_ATTRS;
 }
 
 /** XML 元素最多套多少层 */
 const XML_MAX_DEPTH = 64;
 
+/**
+ * 不建树，先数这段 XML 的结构规模：元素、注释、声明各算一个（「<」后面不是「/」的），属性大约一个「=」一个。
+ * 只数元素不够：带一串无关属性的空行一样占内存（Codex 安全审查 f6c14e7）
+ */
+function countNodes(xml: Buffer): number {
+  let n = 0;
+  for (let i = 0; i < xml.length; i++) {
+    const c = xml[i];
+    if (c === 0x3d || (c === 0x3c && xml[i + 1] !== 0x2f)) n++;
+  }
+  return n;
+}
+
 export function parseXml(xml: string): XmlNode {
-  const root: XmlNode = { name: '#root', attrs: {}, children: [], text: '' };
+  const root: XmlNode = { name: '#root', attrs: NO_ATTRS, children: NO_CHILDREN, text: '' };
   const stack: XmlNode[] = [root];
   let i = 0;
   const n = xml.length;
@@ -159,7 +244,8 @@ export function parseXml(xml: string): XmlNode {
     const gt = xml.indexOf('>', lt);
     if (gt < 0) throw new XlsxReadError('Excel 文件里的 XML 不完整');
     if (xml[lt + 1] === '/') {
-      if (stack.length > 1) stack.pop();
+      if (stack.length === 1) throw new XlsxReadError('Excel 文件里的 XML 不完整');
+      stack.pop();
       i = gt + 1;
       continue;
     }
@@ -167,9 +253,10 @@ export function parseXml(xml: string): XmlNode {
     const inner = xml.slice(lt + 1, selfClosing ? gt - 1 : gt);
     const m = /^([^\s/>]+)/.exec(inner);
     if (!m) throw new XlsxReadError('Excel 文件里的 XML 不完整');
-    const node: XmlNode = { name: local(m[1]!), attrs: {}, children: [], text: '' };
-    readAttrs(inner, m[1]!.length, node.attrs);
-    stack[stack.length - 1]!.children.push(node);
+    const node: XmlNode = { name: local(m[1]!), attrs: readAttrs(inner, m[1]!.length), children: NO_CHILDREN, text: '' };
+    const parent = stack[stack.length - 1]!;
+    if (parent.children === NO_CHILDREN) parent.children = [node];
+    else (parent.children as XmlNode[]).push(node);
     if (!selfClosing) {
       // 正常的 Excel 嵌套不过十几层；限住深度，免得几层套几千层的小文件让后面的递归取文字、找后代反复遍历（Codex 审查 f6c14e7）
       if (stack.length >= XML_MAX_DEPTH) throw new XlsxReadError('Excel 文件里的 XML 嵌套太深');
@@ -285,7 +372,7 @@ function resolve(base: string, target: string): string {
   return parts.join('/');
 }
 
-function rels(files: Map<string, Buffer>, partPath: string, xml: (raw: Buffer) => XmlNode = (raw) => parseXml(raw.toString('utf8'))): Map<string, { target: string; external: boolean }> {
+function rels(files: Map<string, Buffer>, partPath: string, xml: (raw: Buffer) => XmlNode): Map<string, { target: string; external: boolean }> {
   const dir = partPath.split('/').slice(0, -1).join('/');
   const relsPath = `${dir ? `${dir}/` : ''}_rels/${partPath.split('/').pop()}.rels`;
   const out = new Map<string, { target: string; external: boolean }>();
@@ -301,51 +388,15 @@ function rels(files: Map<string, Buffer>, partPath: string, xml: (raw: Buffer) =
   return out;
 }
 
-/** 单元格最多多少个（防止异常文件把内存撑爆） */
-const MAX_CELLS = 500_000;
-
-/** 读表的上限：默认整份解压后 256 MiB、50 万个单元格；用途单一的导入（如工资表）可以收得更紧 */
-export interface XlsxLimits {
-  maxTotal?: number;
-  maxCells?: number;
-  /** 有内容的单元格最大行号（从 1 起）、最多多少列：读表的人会按行号、列号铺成数组，稀疏的大坐标也会把内存撑爆（Codex 审查 6190bd4） */
-  maxRow?: number;
-  maxCols?: number;
-  /**
-   * 整份文件里 XML 的结构规模（元素 + 属性）最多多少：解析前先数（只数「<」，不建树），空的 <row/> 这类不占单元格的元素也算在内，
-   * 免得几十 KB 的文件解析出上百万个节点把内存撑爆（Codex 安全审查 503f199）
-   */
-  maxNodes?: number;
-  /** 只读前几张工作表（工资表只要第一张） */
-  maxSheets?: number;
-  /** 顺便看哪几行有浮在格子上面的图片（商品图导入要提醒「没嵌进单元格」）；别的导入不用，不读 */
-  floatingImages?: boolean;
-}
-
-/**
- * 数 XML 的结构规模：元素开头（「<」后面不是「/」「?」「!」的）加上「=」的个数（属性大约一个「=」一个）。
- * 只按元素数算时，每个空行带一串无关属性也能塞进上限、建树时照样吃几百 MB（Codex 安全审查 f6c14e7）
- */
-function countElements(xml: Buffer): number {
-  let n = 0;
-  for (let i = 0; i < xml.length; i++) {
-    const c = xml[i];
-    if (c === 0x3d) n++;
-    else if (c === 0x3c) {
-      const next = xml[i + 1];
-      if (next !== 0x2f && next !== 0x3f && next !== 0x21) n++;
-    }
-  }
-  return n;
-}
-
 export function readXlsx(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
-  const files = unzip(buf, limits.maxTotal ?? MAX_TOTAL);
-  const maxCells = limits.maxCells ?? MAX_CELLS;
-  // 每个部件真正交给 parseXml 以前数元素、累计（不看文件名：工作表的路径由关系文件指定，可以叫任何名字，Codex 审查 ba6fbf3）
-  let nodes = 0;
+  const files = unzip(buf, limits.maxTotal);
+  const budget = new ReadBudget(limits);
+  // 每个部件真正交给 parseXml 以前先量、累计（不看文件名：工作表的路径由关系文件指定，可以叫任何名字，Codex 审查 ba6fbf3）
+  let bytes = 0;
   const xml = (raw: Buffer): XmlNode => {
-    if (limits.maxNodes !== undefined && (nodes += countElements(raw)) > limits.maxNodes) throw new XlsxReadError('Excel 文件的结构太大（空行、空格子太多），请删掉多余的行列后另存再传');
+    bytes += raw.length;
+    if (bytes > MAX_XML) throw new XlsxReadError('Excel 文件解压后太大');
+    budget.nodes(countNodes(raw));
     return parseXml(raw.toString('utf8'));
   };
   const wbPath = 'xl/workbook.xml';
@@ -358,7 +409,6 @@ export function readXlsx(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
   if (ssRaw) for (const si of descendants(xml(ssRaw), 'si')) shared.push(textOf(si));
 
   const sheets: XlsxSheet[] = [];
-  let cells = 0;
   for (const s of descendants(xml(wbRaw), 'sheet')) {
     const name = attr(s, 'name') ?? '';
     const rid = attr(s, 'id');
@@ -407,9 +457,7 @@ export function readXlsx(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
         const formula = f && f.text.trim() !== '' ? f.text.trim() : null;
         if (value === null && formula === null) continue;
         if (value !== null && type === 'string' && value === '' && formula === null) continue;
-        if (++cells > maxCells) throw new XlsxReadError('Excel 文件的单元格太多');
-        if (limits.maxRow !== undefined && pos.row > limits.maxRow) throw new XlsxReadError(`Excel 文件的行太多（第 ${pos.row} 行有内容，最多 ${limits.maxRow} 行）`);
-        if (limits.maxCols !== undefined && pos.col >= limits.maxCols) throw new XlsxReadError(`Excel 文件的列太多（${colName(pos.col)} 列有内容，最多 ${limits.maxCols} 列）`);
+        budget.cell(pos.row, pos.col);
         let line = sheet.rows.get(pos.row);
         if (!line) sheet.rows.set(pos.row, (line = new Map()));
         line.set(pos.col, { row: pos.row, col: pos.col, type, value, formula });
@@ -445,6 +493,7 @@ export function readXlsx(buf: Buffer, limits: XlsxLimits = {}): XlsxWorkbook {
         }
       }
     }
+    budget.sheet(sheet);
     sheets.push(sheet);
     if (limits.maxSheets !== undefined && sheets.length >= limits.maxSheets) break;
   }
