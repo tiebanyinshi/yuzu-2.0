@@ -317,7 +317,7 @@ node dist/server/cli.js taige-locker-bridge \
   - `POST /clothes/status` → 分批（每批最多 200 柜）调用泰格 `/clothes/getCabinetStatus`，兼容两字节运行状态/手牌状态编码。
   - `POST /clothes/cards` → 分批调用泰格 `/clothes/getCardNumber` 拉取衣柜绑定芯片号用于对账。
   - `POST /sendCabinetStatus` → 供泰格后台主动推送状态变更（仅放行白名单局域网 IP 并校验 `lidoId`），过滤出衣柜（`cabinetSort=1`）实时转发至柚子 `POST /api/lockers/bridge/cabinet-status`。
-- **现场差异兜底**：支持数字与字符串双格式回包（`status: 1` / `"1"`）；通过 `--vip-space`、`--pass-card-uid`（自弹锁 `qrCode` 传芯片号）、`--allow-codes`（联调阶段仅放行指定空柜）及 `--mapping` 单柜例外映射 JSON 适配各门店编号规则，无需改代码。
+- **现场差异兜底**：支持数字与字符串双格式回包（`status: 1` / `"1"`）；通过 `--vip-space`、`--qr-card`（自弹锁 `qrCode` 传芯片号）、`--allow-codes`（联调阶段仅放行指定空柜）及 `--mapping` 单柜例外映射 JSON 适配各门店编号规则，无需改代码。
 
 ### 9.3 前台自动联动与单柜串行状态收敛
 
