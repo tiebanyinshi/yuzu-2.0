@@ -9,7 +9,7 @@
 
 import { z } from 'zod';
 import { FEEDBACK_KINDS, FEEDBACK_KIND_LABELS, FEEDBACK_LIMITS, type CanteenFeedbackList, type CanteenFeedbackRow, type MyFeedbackRow } from '@shared/canteen';
-import { businessDateOf } from '@shared/business-date';
+import { businessDateOf, zonedText } from '@shared/business-date';
 import type { Db, Sql } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { OpContext } from '../../lib/context';
@@ -179,8 +179,7 @@ export const MAILBOX_PAGE_LIMIT = 200;
 
 /** 导出表格的行（不截断） */
 export function feedbackCsvRows(rows: CanteenFeedbackRow[], timeZone: string): string[][] {
-  const fmt = new Intl.DateTimeFormat('zh-CN', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const at = (iso: string | null) => (iso ? fmt.format(new Date(iso)) : '');
+  const at = (iso: string | null) => (iso ? zonedText(iso, timeZone, 'YYYY/MM/DD HH:mm') : '');
   // 员工随手写的话：以 - 开头的也加一个单引号（toCsv 只挡 = + @ 和不是负数的 -），免得表格软件当成公式
   const text = (v: string) => (v.startsWith('-') ? `'${v}` : v);
   return [

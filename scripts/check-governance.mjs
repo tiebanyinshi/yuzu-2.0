@@ -8,7 +8,6 @@
 //   6. 重复代码的比例（jscpd；不许超过上限）；
 //   7. docs/CONVENTIONS.md 里能查的几条约定（三期）：不看 navigator.onLine、不手写 status < 500、新的定时取数用 useLivePoll（查 refetchInterval）、
 //      行内样式里不写 dvh（各记一个数，不许变多）；用例里不许留 .only（硬规则）；
-//      页面上不写 timeZone 的 toLocaleTimeString / toLocaleString（locale-time，2026-12-15，按设备时区显示；各记一个数，不许变多）；
 //   8. docs/UI_CRAFT.md 第 11 节的界面手艺（店主 2026-12-04）：transition-all、过渡宽高位置、写死超过 300ms 的时长、emoji 当图标、
 //      outline-none 没有焦点替代、h-screen / 100vh（各记一个数，不许变多）；animate-bounce、scale-0、禁止缩放（motion-hard，基线 0）。
 // 数字变少了不用管，想把基线收紧跑 npm run check:gov -- --update（只会调低；调高要加 --allow-increase 并在 PR 里说明原因）。
@@ -75,25 +74,6 @@ const TRANSITION_LAYOUT = new RegExp(`transition-\\[[^\\]]*\\b${LAYOUT_PROPS}\\b
  * scope 是查哪些目录，allow 是这条约定自己的实现所在、不算；files 是查哪些扩展名（不写就是 .ts / .tsx）。
  */
 export const CONVENTION_RULES = [
-  // 2026-12-15（店主「饭卡码一个都刷不上」，docs/CONVENTIONS.md 第 7 节）：页面上的日期、钟点按门店时区显示。toLocaleTimeString、
-  // 带日期钟点选项、或直接对 Date 调用又没写 timeZone 的 toLocaleString 按这台设备的时区显示，设备时区没设成上海时差几个小时；存量只降不升，
-  // 新写的用 lib/utils 的 formatTime / formatDateTime / formatDate 或 lib/storeTime。按进程、设备时区取钟点的 getHours 这些是硬规则，在 check:code
-  {
-    key: 'locale-time',
-    pattern: /\.toLocale(?:Date|Time)?String\(/g,
-    count: (_file, text) =>
-      text.split('\n').filter(
-        (line) =>
-          !/\btimeZone\b/.test(line) &&
-          (/\.toLocale(?:Date|Time)String\(/.test(line) ||
-            /\.toLocaleString\([^)]*\b(?:hour12|hour|minute|month|day|weekday)\b/.test(line) ||
-            // 2026-12-17（#649 收尾）：不带选项的 new Date(…).toLocaleString('zh-CN') 默认就是年月日加钟点，同样按设备时区
-            /\bDate\([^()]*\)\.toLocaleString\(/.test(line)),
-      ).length,
-    scope: ['src/client/'],
-    allow: [],
-    hint: '页面上的日期、钟点用 lib/utils 的 formatTime / formatDateTime / formatDate 或 lib/storeTime（门店时区），不用 toLocaleTimeString / 不写 timeZone 的 toLocaleString（按这台设备的时区，docs/CONVENTIONS.md 第 7 节）',
-  },
   // 1206-02（Codex #245、#274 两次报同一类：团队接待新加的写入口直接发请求，没带操作编号、发以前没在本机保存）：
   // 团队接待页面里直接发的写请求只降不升。存量是「改成某个样子」的几处（改预订、调人数、存套餐），原样再发结果一样
   {

@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
+import { stampTextOf } from '@shared/business-date';
 import { CS_STATUS_LABELS, CS_STATUSES, type CsDepartment, type CsReviewPage, type CsStatus } from '@shared/cs-reviews';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintedAt, PrintFrame, stamp } from './PrintFrame';
+import { PrintedAt, PrintFrame } from './PrintFrame';
 import { TouchillA4Head, TouchillChip } from './TouchillSlip';
 
 // 差评公示单（A4 汤崎极简高定风）：顶部超 48h 未闭环黑卡警示、原话左竖线引文块与负责人抄送已读状态。
@@ -88,7 +89,7 @@ export function CsReviewsPrintPage() {
                       : ''}
                 </p>
                 <p className="mt-0.5 text-[10.5px] text-black/70">
-                  登记 {r.createdByName} {stamp(r.createdAt, session.timezone)} · 编号 #{r.id}
+                  登记 {r.createdByName} {stampTextOf(r.createdAt, session.timezone)} · 编号 #{r.id}
                   {r.images.length + r.reviewImages.length ? ` · 附图 ${r.images.length + r.reviewImages.length} 张（在系统里看）` : ''}
                 </p>
               </li>

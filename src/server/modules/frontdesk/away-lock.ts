@@ -332,7 +332,7 @@ export async function sweepAwayLocks(deps: Deps, now = new Date()): Promise<numb
           await tx`UPDATE visit_tag_locks SET due_notified_at = ${now} WHERE id = ${l.id}`;
           const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
           const until = new Date(l.lockUntil);
-          const hm = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: deps.config.timezone }).format(until);
+          const hm = clockIn(deps.config.timezone, until);
           await writeAudit(tx, {
             staffId: await systemAutoStaffId(tx),
             action: 'tag_away_due',

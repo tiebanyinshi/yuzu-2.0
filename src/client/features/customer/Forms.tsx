@@ -2,25 +2,17 @@ import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { CustomerMeta, CustomerStaff } from '@shared/customer';
 import type { ErpOpType } from '@shared/erp';
-import { businessDayStart } from '@shared/business-date';
 import { centsToInput, parseYuan } from '@shared/money';
 import { Dialog, DialogActions } from '../../components/Overlay';
 import { StaffPicker } from '../../components/StaffPicker';
 import { Field, Input, MoneyInput, Notice, Select, Textarea } from '../../components/ui';
 import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
+import { parseStoreWall, storeWallValue } from '../../lib/storeTime';
 import { uuid } from '../../lib/utils';
 import type { CustomerForm } from './types';
 import { Amount, Facts } from './ui';
 export const CUSTOMER_OP_TYPES: readonly ErpOpType[] = ['customer_note', 'customer_binding_request', 'customer_binding_review', 'customer_credit_claim', 'customer_credit_review', 'customer_target'];
-const stamp = (timezone: string) =>
-  new Intl.DateTimeFormat('sv-SE', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-    .format(new Date())
-    .replace(' ', 'T');
-function eventIso(value: string, timezone: string) {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) throw Error('请填写正确的发生时间。');
-  return new Date(businessDayStart(value.slice(0, 10), timezone, 0).getTime() + (Number(value.slice(11, 13)) * 60 + Number(value.slice(14, 16))) * 60_000).toISOString();
-}
 function settings(form: CustomerForm): { type: ErpOpType; url: string; title: string } {
   switch (form.kind) {
     case 'note':
@@ -51,7 +43,7 @@ export function CustomerFormDialog({ form, meta, managers, onClose, onSaved }: {
       return String(managers.find((manager) => manager.active)?.id || '');
     return String(meta.capabilities.actorId);
   });
-  const [occurredAt, setOccurredAt] = useState(() => stamp(meta.timezone));
+  const [occurredAt, setOccurredAt] = useState(() => storeWallValue());
   const [outcome, setOutcome] = useState(''),
     [content, setContent] = useState(''),
     [feedback, setFeedback] = useState(''),
@@ -65,18 +57,21 @@ export function CustomerFormDialog({ form, meta, managers, onClose, onSaved }: {
   const pending = useErpRecorded(CUSTOMER_OP_TYPES);
   const payload = (): Record<string, unknown> => {
     switch (form.kind) {
-      case 'note':
+      case 'note': {
+        const at = parseStoreWall(occurredAt);
+        if (!at) throw Error('请填写正确的发生时间。');
         return {
           memberId: form.memberId,
           visitId: form.visitId,
           staffId: Number(managerId),
           kind: form.noteKind,
-          occurredAt: eventIso(occurredAt, meta.timezone),
+          occurredAt: at.toISOString(),
           outcome: outcome.trim(),
           content: content.trim(),
           feedback: feedback.trim(),
           ...(nextOn ? { nextContactOn: nextOn } : {}),
         };
+      }
       case 'binding':
         return { memberId: form.member.id, toStaffId: Number(managerId), expectedVersion: form.member.binding.version, reason: reason.trim() };
       case 'bindingReview':
@@ -247,15 +242,7 @@ export function CustomerFormDialog({ form, meta, managers, onClose, onSaved }: {
           <>
             <div className="customer-form-grid">
               <Field label="发生时间 *" htmlFor={`${formId.current}-at`} hint="按门店当地时间填">
-                <Input
-                  id={`${formId.current}-at`}
-                  type="datetime-local"
-                  required
-                  value={occurredAt}
-                  max={stamp(meta.timezone)}
-                  disabled={locked}
-                  onChange={(event) => setOccurredAt(event.target.value)}
-                />
+                <Input id={`${formId.current}-at`} type="datetime-local" required value={occurredAt} max={storeWallValue()} disabled={locked} onChange={(event) => setOccurredAt(event.target.value)} />
               </Field>
               <Field label="实际结果 *" htmlFor={`${formId.current}-outcome`}>
                 <Input

@@ -183,17 +183,18 @@ function lagMonitor(intervalMs = 1000) {
   };
 }
 
-function reject(reply: FastifyReply, status: number, code: string, message: string, retryAfterSec?: number): FastifyReply {
-  if (retryAfterSec !== undefined) reply.header('retry-after', String(retryAfterSec));
-  return reply.code(status).send({ error: { code, message } });
-}
-
 /** 每个请求怎么转成「只是在等」（gate 里登记） */
 const parkers = new WeakMap<FastifyRequest, () => void>();
 /** 长轮询开始等：不再占「同时在处理的请求」名额；重复调用没有影响 */
 export const parkRequest = (req: FastifyRequest): void => parkers.get(req)?.();
 
-export function createProtection(cfg: ProtectionConfig): Protection {
+export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap<FastifyRequest, string>): Protection {
+  function reject(reply: FastifyReply, status: number, code: string, message: string, retryAfterSec?: number): FastifyReply {
+    rejectionCodes?.set(reply.request, code);
+    if (retryAfterSec !== undefined) reply.header('retry-after', String(retryAfterSec));
+    return reply.code(status).send({ error: { code, message } });
+  }
+
   const allow = buildAllowList(cfg.allowCidrs);
   const lag = cfg.maxLagMs > 0 ? lagMonitor() : null;
   const sessions = cfg.sessionPerMin > 0 ? new TokenBuckets(cfg.sessionPerMin, cfg.sessionPerMin / 60) : null;

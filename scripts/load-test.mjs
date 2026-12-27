@@ -2,15 +2,19 @@
 //   npm run build && npm run verify -- --serve        # 起一次性演示库与应用，屏幕上有地址
 //   DATABASE_URL=<那个库> node scripts/load-test.mjs --base http://127.0.0.1:<端口> [--users 1000] [--ramp 25] [--secs 20] [--tills 10]
 // 每人一个独立会话，照真实页面的首屏请求与轮询间隔取数（下面的 PAGES 是 2026-12-24 用浏览器逐页录的）；长轮询照真的等。
-// 会写会话与来访，只连本机的库和应用。退出码：0 达标（没有被拒、出错的，95% 的请求在 1 秒内），1 没达标。
+// 会写会话与来访，只连本机的库和应用。退出码：0 达标（请求和每个收银台都办完，没有错误，普通请求 P95 在 1 秒内），1 没达标。
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { parseArgs } from 'node:util';
 import postgres from 'postgres';
+import { gunzip } from 'node:zlib';
+import { checkoutMatches, loadResults, verifySales, loadDish } from './load-results.mjs';
 
 const { values: opt } = parseArgs({
   options: {
+    seed: { type: 'string', default: '1046' },
+    json: { type: 'boolean', default: false },
     base: { type: 'string', default: 'http://127.0.0.1:8080' },
     users: { type: 'string', default: '1000' },
     ramp: { type: 'string', default: '25' },
@@ -19,11 +23,27 @@ const { values: opt } = parseArgs({
   },
 });
 const [users, ramp, secs, tills] = [opt.users, opt.ramp, opt.secs, opt.tills].map(Number);
+if (![users, ramp, secs, tills].every((n) => Number.isSafeInteger(n) && n >= 0) || secs === 0 || users + tills === 0)
+  throw new Error('人数与时间用非负整数，持续秒数要大于零，至少有一个在线用户或收银台');
 const base = new URL(opt.base);
 const db = new URL(process.env.DATABASE_URL ?? '');
 for (const u of [base, db]) if (!['127.0.0.1', 'localhost'].includes(u.hostname)) throw new Error(`只连本机，不连 ${u.hostname}`);
 
-const day = new Date().toLocaleDateString('sv', { timeZone: 'Asia/Shanghai' });
+if (db.search || base.protocol !== 'http:' || !['postgres:', 'postgresql:'].includes(db.protocol) || !/^\/yuzu_verify_run_\d+_\d+$/.test(db.pathname))
+  throw new Error('请用 npm run verify -- --serve 启动本机一次性演示库');
+// 只固定负载节奏。会话、操作编号仍各自独立。每位用户的初始相位不受其他用户先后完成影响。
+function delay(name, seconds) {
+  return (
+    (createHash('sha256')
+      .update(opt.seed + '|' + name)
+      .digest()
+      .readUInt32LE(0) /
+      2 ** 32) *
+    seconds *
+    1000
+  );
+}
+const day = '{营业日}';
 const DINING = { '/api/dining/tables': 10, '/api/dining/menu': 10 };
 const CLOCK = { '/api/clockroom': 10 };
 /** [百分之几的人, 账号, 首屏另外要的, { 轮询的地址: 几秒一次 }, 报到几秒一次] */
@@ -63,43 +83,77 @@ await sql`INSERT INTO sessions ${sql([...people, ...cashiers].map((p) => p.row))
 const freeTags = await sql`
   SELECT code, zone FROM hand_tags t WHERE active AND NOT locked AND kind <> 'vip' AND service_status = 'normal'
     AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') ORDER BY code`;
-const [dish] = await sql`SELECT id, price FROM service_items WHERE active AND category = '餐饮' AND NOT technician_required ORDER BY id LIMIT 1`;
+const [sample] = await sql`SELECT id, price FROM service_items WHERE active AND category = '餐饮' AND NOT technician_required ORDER BY id LIMIT 1`;
 
+const dish = tills ? loadDish(sample) : null;
+if (tills && freeTags.length < tills) throw new Error('演示库里没有可用的餐饮项目或手牌不够');
+// 演示库里的收银员要先按正常入口开班。排在计时窗口外，不把未开班拒绝算成完成了一单。
+if (cashiers.length) {
+  const headers = { cookie: cashiers[0].cookie, 'content-type': 'application/json' };
+  const current = await fetch(new URL('/api/shifts/current', base), { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  if (!current.ok) throw new Error('未能读取演示收银员的班次，请确认应用与一次性演示库对应');
+  const { shift } = await current.json();
+  if (shift === null) {
+    const opened = await fetch(new URL('/api/shifts', base), { method: 'POST', headers, body: JSON.stringify({ openingCash: 0 }), redirect: 'error', signal: AbortSignal.timeout(15000) });
+    if (!opened.ok || (await opened.json()).status !== 'open') throw new Error('一次性演示库收银员开班失败，停止压测');
+  } else if (shift?.status !== 'open') throw new Error('收银员班次不明，停止压测');
+}
+
+const stats = loadResults();
+const receipts = [];
+let stopped = false;
 const started = Date.now();
 const end = started + (ramp + secs) * 1000;
 const agent = new http.Agent({ keepAlive: true, maxSockets: Infinity });
-const times = new Map();
-const failed = new Map();
-const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Math.min(end - Date.now(), ms))));
 
-/** 发一个请求，记下耗时；被拒（429、5xx）、断开的记成失败。长轮询的耗时不算 */
+/** 收银台要用核价回包里的金额，长轮询要用回包里的版本。压缩回复也要读，不能当空数据跳过后续步骤。 */
 function call(cookie, method, path, body) {
+  if (stopped) return Promise.resolve({ status: 0, json: null, ok: false });
   const data = body === undefined ? null : JSON.stringify(body);
   const label = `${method} ${path.split('?')[0].replace(/\/\d[\d-]*/g, '/:id')}`;
-  const at = performance.now();
+  const finish = stats.begin(label, path.includes('wait=1'));
   return new Promise((resolve) => {
-    const finish = (status, text) => {
-      if (!path.includes('wait=1')) times.set(label, [...(times.get(label) ?? []), performance.now() - at]);
-      if (status === 0 || status === 429 || status >= 500) failed.set(`${label} ${status}`, (failed.get(`${label} ${status}`) ?? 0) + 1);
+    function done(status, bytes) {
       let json = null;
-      if (text && status < 500) json = JSON.parse(text);
-      resolve({ status, json });
-    };
+      let problem = status >= 200 && status < 300 ? undefined : String(status || '断开');
+      if (status >= 400 && bytes) {
+        try {
+          const code = JSON.parse(bytes.toString())?.error?.code;
+          if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)) problem += ' ' + code;
+        } catch {
+          /* 只按 HTTP 状态计数，不记录回复内容 */
+        }
+      }
+      if (!problem && status !== 204) {
+        try {
+          json = JSON.parse(bytes.toString());
+        } catch {
+          problem = '无效回复';
+        }
+      }
+      finish(problem);
+      resolve({ status, json, ok: !problem });
+    }
     const headers = { cookie, ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : { 'accept-encoding': 'gzip' }) };
     const req = http.request(new URL(path, base), { method, agent, headers }, (res) => {
       const zipped = res.headers['content-encoding'] === 'gzip';
       const chunks = [];
-      res.on('data', (c) => zipped || chunks.push(c));
-      res.on('end', () => finish(res.statusCode, zipped ? '' : Buffer.concat(chunks).toString()));
-      res.on('error', () => finish(0));
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const bytes = Buffer.concat(chunks);
+        if (zipped) gunzip(bytes, (err, raw) => done(res.statusCode, err ? null : raw));
+        else done(res.statusCode, bytes);
+      });
+      res.on('error', () => done(0));
     });
-    req.on('error', () => finish(0));
+    req.on('error', () => done(0));
     req.end(data ?? undefined);
   });
 }
 
-async function every(seconds, task) {
-  await sleep(Math.random() * seconds * 1000);
+async function every(name, seconds, task) {
+  await sleep(delay(name, seconds));
   for (; Date.now() < end; await sleep(seconds * 1000)) await task();
 }
 async function longPoll(cookie, path) {
@@ -109,41 +163,75 @@ async function longPoll(cookie, path) {
     if (!since) await sleep(3000);
   }
 }
-async function person({ cookie, page: [, , once, polls, presence] }) {
-  await sleep(Math.random() * ramp * 1000);
-  for (const path of ['/api/ping', '/api/auth/me', '/api/business-day']) await call(cookie, 'GET', path);
-  await Promise.all([...once, ...Object.keys(polls).filter((p) => polls[p])].map((path) => call(cookie, 'GET', path)));
+async function person({ cookie, page: [, , once, polls, presence] }, index) {
+  await sleep(delay('login/' + index, ramp));
+  let ready = true;
+  for (const path of ['/api/ping', '/api/auth/me']) if (!(await call(cookie, 'GET', path)).ok) ready = false;
+  const today = (await call(cookie, 'GET', '/api/business-day')).json?.today;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) return;
+  const get = (path) => call(cookie, 'GET', path.replace(day, today));
+  const initial = await Promise.all([...once, ...Object.keys(polls).filter((p) => polls[p])].map(get));
+  if (ready && initial.every((r) => r.ok)) stats.pageReady();
   const report = { page: randomUUID(), seq: 0, device: '压测', items: [], holds: [] };
   await Promise.all([
-    ...Object.entries(polls).map(([path, seconds]) => (seconds ? every(seconds, () => call(cookie, 'GET', path)) : longPoll(cookie, path))),
-    ...(presence ? [every(presence, () => call(cookie, 'POST', '/api/frontdesk/presence', { ...report, seq: ++report.seq }))] : []),
+    ...Object.entries(polls).map(([path, seconds]) => (seconds ? every(index + path, seconds, () => get(path)) : longPoll(cookie, path))),
+    ...(presence ? [every('presence/' + index, presence, () => call(cookie, 'POST', '/api/frontdesk/presence', { ...report, seq: ++report.seq }))] : []),
   ]);
 }
-/** 一个收银台：开牌 → 挂一道菜 → 结账核对 → 现金结清（没开班的演示库结账会被拒，不算失败） */
-async function till({ cookie }) {
-  for (; Date.now() < end; await sleep(1500 * Math.random())) {
+async function sale(cookie, tag) {
+  const visit = (await call(cookie, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: tag.zone }] })).json?.visits?.[0]?.id;
+  if (!Number.isSafeInteger(visit) || visit <= 0) return '开牌';
+  const bill = await call(cookie, 'POST', `/api/frontdesk/visits/${visit}/charges`, { clientKey: randomUUID(), lines: [{ itemId: dish.id, quantity: 1 }], expectedTotal: dish.price });
+  if (bill.json?.id !== visit) return '挂账';
+  const preview = (await call(cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${visit}`)).json;
+  const amount = preview?.totalAmount;
+  if (!Number.isSafeInteger(amount) || amount <= 0 || preview?.visits?.[0]?.visitId !== visit) return '核价';
+  const key = randomUUID();
+  const r = await call(cookie, 'POST', '/api/frontdesk/checkouts', {
+    clientKey: key,
+    visitIds: [visit],
+    expectedTotal: amount,
+    expectedLineDiscount: 0,
+    payments: [{ method: 'cash', amount }],
+  });
+  if (!checkoutMatches(r.json, visit, amount)) return '结清';
+  receipts.push({ key, id: r.json.id, visit, amount });
+}
+
+async function till({ cookie }, index) {
+  for (let step = 0; Date.now() < end; await sleep(delay('till/' + index + '/' + step++, 1.5))) {
     const tag = freeTags.shift();
-    if (!tag) return;
-    const visit = (await call(cookie, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: tag.zone }] })).json?.visits?.[0]?.id;
-    if (!visit) continue;
-    await call(cookie, 'POST', `/api/frontdesk/visits/${visit}/charges`, { clientKey: randomUUID(), lines: [{ itemId: dish.id, quantity: 1 }], expectedTotal: dish.price });
-    const amount = (await call(cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${visit}`)).json?.totalAmount;
-    if (amount)
-      await call(cookie, 'POST', '/api/frontdesk/checkouts', { clientKey: randomUUID(), visitIds: [visit], expectedTotal: amount, expectedLineDiscount: 0, payments: [{ method: 'cash', amount }] });
+    const finish = stats.beginSale(index);
+    if (!tag) return finish('没有可用手牌');
+    const problem = await sale(cookie, tag);
+    finish(problem);
+    // 只有收到本人本次的结清确认，手牌才能归还给下一单。
+    if (!problem) freeTags.push(tag);
   }
 }
 
 console.log(`${users} 人在 ${ramp} 秒里陆续打开页面，再持续 ${secs} 秒；${tills} 个收银台同时写单`);
-await Promise.race([Promise.all([...people.map(person), ...cashiers.map(till)]), sleep(end - Date.now() + 1000)]);
+await Promise.race([Promise.all([...people.map(person), ...cashiers.map(till)]), new Promise((r) => setTimeout(r, Math.max(0, end - Date.now()) + 1000))]);
+stopped = true;
+const report = stats.summary(tills, users);
+const elapsedMs = Date.now() - started;
+agent.destroy();
+const finished = receipts.slice();
+const rows = finished.length
+  ? await sql`SELECT c.id,c.client_key,c.status,c.total_amount,c.paid_amount,b.visit_id
+  FROM checkouts c JOIN checkout_bills b ON b.checkout_id = c.id WHERE c.client_key=ANY(${finished.map((r) => r.key)}::uuid[])`
+  : [];
 await sql.end();
-const at = (list, p) => Math.round(list.sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * p))] ?? 0);
-const all = [...times.values()].flat();
-const bad = [...failed.values()].reduce((a, b) => a + b, 0);
-const slowest = [...times].map(([label, list]) => ({ 接口: label, 次数: list.length, p50: at(list, 0.5), p95: at(list, 0.95), p99: at(list, 0.99) }));
-console.table(slowest.sort((a, b) => b.p95 - a.p95).slice(0, 12));
-if (bad) console.log('失败的', Object.fromEntries(failed));
-const ok = bad === 0 && at(all, 0.95) <= 1000;
-console.log(
-  `${ok ? '✓ 达标' : '✗ 没达标'}：${all.length} 个请求，每秒 ${Math.round(all.length / (ramp + secs))} 个，失败 ${bad}；毫秒 p50 ${at(all, 0.5)}、p95 ${at(all, 0.95)}、p99 ${at(all, 0.99)}`,
-);
-process.exit(ok ? 0 : 1);
+const consistent = verifySales(finished, rows);
+const ok = report.ok && consistent;
+const rate = Math.round((report.completed * 100000) / Math.max(1, elapsedMs)) / 100;
+console.log(`首屏完成 ${report.acceptedPages}/${users}，收银回包与落库核对${consistent ? '相符' : '不符'}，每秒结清 ${rate} 单（含进场和收尾）`);
+console.table(report.routes.slice(0, 12));
+if (Object.keys(report.errors).length) console.log('异常计数（请求和流程分开统计）', report.errors);
+console.log(`普通请求发出 ${report.started}，完成 ${report.all?.count ?? 0}，未完成 ${report.pending}；长轮询完成 ${report.polls}，仍在等 ${report.waiting}`);
+console.log(`收银台完成首单 ${report.tillsDone}/${tills}，尝试 ${report.attempts} 单，结清 ${report.completed} 单，途中 ${report.unfinished} 单`);
+if (report.sales) console.log('整单毫秒', report.sales);
+if (report.all) console.log('普通请求毫秒', report.all);
+console.log(ok ? '✓ 达标' : '✗ 没达标');
+if (opt.json) console.log(JSON.stringify({ ...report, ok, consistent, elapsedMs, rate, seed: opt.seed, users, tills, secs, ramp }));
+process.exitCode = ok ? 0 : 1;

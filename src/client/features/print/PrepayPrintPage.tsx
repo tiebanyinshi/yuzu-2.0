@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import type { CheckoutPreview } from '@shared/checkout';
 import { previewPayable } from '@shared/checkout-payable';
 import { serviceFeeText } from '@shared/table-charges';
@@ -7,7 +8,7 @@ import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
+import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 // 收银台「预付当前消费」确认单（80mm 汤崎极简高定风）：
@@ -58,7 +59,7 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
       <TouchillCallout title="预付须知 · TERMS">
         <p>手牌还没离场：之后新增的消费、超时跳档的门票照常计费，离场结账时这笔预付照押金抵扣，多退少补（照原方式退）。</p>
         <p className="mt-0.5 font-bold">发票离场结账时开，按实际结账金额。</p>
-        {v.ticket?.nextJumpAt && <p className="mt-0.5">门票下一次跳档：{stamp(v.ticket.nextJumpAt, tz)}</p>}
+        {v.ticket?.nextJumpAt && <p className="mt-0.5">门票下一次跳档：{stampTextOf(v.ticket.nextJumpAt, tz)}</p>}
       </TouchillCallout>
 
       <TouchillMetaList
@@ -71,10 +72,10 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
             left: pair('手牌保管：', '在客人手上，离场时交回'),
           },
           {
-            left: pair('入场：', stamp(v.checkedInAt, tz), 'num'),
+            left: pair('入场：', stampTextOf(v.checkedInAt, tz), 'num'),
           },
           {
-            left: pair('收款时间：', stamp(dep.createdAt, tz), 'num'),
+            left: pair('收款时间：', stampTextOf(dep.createdAt, tz), 'num'),
           },
           ...(dep.ref
             ? [
@@ -86,7 +87,7 @@ function PrepaySlip({ d, depositId }: { d: CheckoutPreview; depositId: number })
         ]}
       />
 
-      <TouchillSectionTitle left="当前已发生消费" right={`计价 ${stamp(d.pricedAt, tz).slice(11)}`} />
+      <TouchillSectionTitle left="当前已发生消费" right={`计价 ${clockTextOf(d.pricedAt, tz)}`} />
       <div className="space-y-0.5 text-[11px]">
         {v.lines.map((l) => (
           <Row key={l.id} left={`${l.name} × ${l.quantity}`} right={yuan(l.amount)} />

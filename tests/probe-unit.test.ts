@@ -216,6 +216,41 @@ describe('内存计数', () => {
     expect(s.pendingLookups).toEqual([{ route: 'GET /api/frontdesk/ops/:key', count: 1 }]);
   });
 
+  it('房态账单、礼宾、万能卡、按出品口点单的查回都计数，确认作废、普通详情不算查回', () => {
+    const paths = ['/api/room-center/bill-ops/:key', '/api/concierge/ops/:id', '/api/frontdesk/master-tags/ops/:eventKey', '/api/room-center/order-ops/:outlet/:key'];
+    for (const route of paths) {
+      recordResponse({ method: 'GET', route, status: 200, ms: 8 }, now);
+      recordResponse({ method: 'POST', route: route + '/abandon', status: 200, ms: 7 }, now);
+    }
+    recordResponse({ method: 'GET', route: '/api/orders/:id', status: 200, ms: 9 }, now);
+    expect(opsMemorySummary(24, now).pendingLookups).toEqual(paths.map((route) => ({ route: 'GET ' + route, count: 1 })));
+  });
+
+  it('P95 超过最后一档时不能把没有上限的等待写成最多 20 秒', () => {
+    for (let i = 0; i < 20; i++) recordResponse({ method: 'GET', route: '/api/report', status: 200, ms: i < 18 ? 25 : 45000 }, now);
+    const report = emptyReport();
+    report.operations.memory = opsMemorySummary(24, now);
+    const summary = formatProbeReport(report);
+    expect(summary).toContain('P95 >10000 毫秒（20 次）');
+    expect(summary).not.toContain('≤20000');
+  });
+
+  it('单列服务暂时不可用，避免把所有 5xx 都归因于同一种故障', () => {
+    for (const ms of [now - 3600000, now]) {
+      recordResponse({ method: 'POST', route: '/api/tables', status: 503, ms: 10, code: 'DB_BUSY' }, ms);
+      recordResponse({ method: 'POST', route: '/api/tables', status: 503, ms: 10 }, ms);
+      recordResponse({ method: 'POST', route: '/api/tables', status: 500, ms: 10 }, ms);
+    }
+    const report = emptyReport();
+    report.operations.memory = opsMemorySummary(24, now);
+    expect(report.operations.memory.routes5xx).toEqual([{ route: 'POST /api/tables', count: 6 }]);
+    expect(report.operations.memory.unavailable).toEqual([
+      { route: 'POST /api/tables', code: 'DB_BUSY', count: 2 },
+      { route: 'POST /api/tables', code: 'HTTP_503', count: 2 },
+    ]);
+    expect(formatProbeReport(report)).toContain('503 DB_BUSY × 2');
+  });
+
   it('同一操作编号重提：第二次起按路由记；编号本身不出现在汇总里', () => {
     const key = '0b6c2d0e-5d55-4b8e-9a39-1f7c0f6f1a11';
     for (let i = 0; i < 3; i++) recordResponse({ method: 'POST', route: '/api/recharges', status: 200, ms: 5, body: { idempotencyKey: key } }, now);

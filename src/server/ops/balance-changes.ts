@@ -1,7 +1,7 @@
 // 余额变动清单（R1.5，只读）：某个时刻之后储值余额有变动的会员，切换后退回旧系统时按它回写 EBC。
 // 每位会员一行：起点余额（那一刻之前最后一笔流水之后）、现在的余额与变动；期初导入、期初作废默认不算变动。
 
-import { businessDayStart } from '@shared/business-date';
+import { businessDayStart, zonedText } from '@shared/business-date';
 import type { Sql } from '../db';
 import { toCsv } from '../lib/csv';
 
@@ -58,7 +58,7 @@ export async function balanceChanges(sql: Sql, since: Date, includeOpening = fal
   ) as Promise<BalanceChangeRow[]>;
 }
 
-export function balanceChangesCsv(rows: BalanceChangeRow[], stampOf: (iso: string) => string): string {
+export function balanceChangesCsv(rows: BalanceChangeRow[], timeZone: string): string {
   const yuan = (cents: number) => `${cents < 0 ? '-' : ''}${Math.trunc(Math.abs(cents) / 100)}.${String(Math.abs(cents) % 100).padStart(2, '0')}`;
   return toCsv([
     ['会员号', '姓名', '手机号', '旧卡号', '起点本金', '起点赠金', '现在本金', '现在赠金', '本金变动', '赠金变动', '变动笔数', '最后变动时间', '说明'],
@@ -74,7 +74,7 @@ export function balanceChangesCsv(rows: BalanceChangeRow[], stampOf: (iso: strin
       yuan(r.principalAfter - r.principalBefore),
       yuan(r.bonusAfter - r.bonusBefore),
       r.entries,
-      stampOf(r.lastAt),
+      zonedText(r.lastAt, timeZone, 'YYYY/M/D HH:mm:ss'),
       r.openingAfterSince ? '起点之后导入过期初，变动里含期初金额' : '',
     ]),
   ]);

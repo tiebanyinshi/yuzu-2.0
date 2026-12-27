@@ -1,3 +1,4 @@
+import { clockTextOf } from './business-date';
 import { encode } from 'uqr';
 import type { CupLabels } from './dining';
 import { pickupLabel } from './dining-meals';
@@ -119,7 +120,7 @@ export function touchillCup(data: CupLabels, item: CupLabels['labels'][number], 
   const text = (left: number, top: number, content: string, scale = 1, tall = scale, number = false, white = false) =>
     parts.push({ kind: 'text', left, top, content, scale, number, white, width: dots(content) * scale, height: tall * (number ? 20 : 24) });
   const rule = (left: number, top: number, width: number, height: number, reverse = false) => parts.push({ kind: 'ink', left, top, width, height, reverse });
-  const when = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(data.createdAt));
+  const when = clockTextOf(data.createdAt, timeZone);
   const { head, place } = cupDestination(data);
   const seq = item.seq + '/' + data.total;
   const drink = clean(item.name);

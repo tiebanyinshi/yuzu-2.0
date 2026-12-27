@@ -2,6 +2,7 @@
 // 备份服务（compose 的 backup）用 backup-loop 每小时执行一次；scripts/backup.sh 手动执行一次。
 // 说明里记下指纹：日后演练或正式恢复后算出同样的指纹，才算恢复无误。
 
+import { zonedText } from '@shared/business-date';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -128,21 +129,8 @@ function run(cmd: string, args: string[], env: NodeJS.ProcessEnv): Promise<void>
 
 /** 门店时区的日期与时刻：备份文件名、每天第一份的判断都按门店时间 */
 function localStamp(now: Date, timezone: string) {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    })
-      .formatToParts(now)
-      .map((p) => [p.type, p.value]),
-  );
-  return { date: `${parts.year}${parts.month}${parts.day}`, time: `${parts.hour}${parts.minute}${parts.second}`, hour: Number(parts.hour) };
+  const [day, clock] = zonedText(now, timezone, 'YYYY-MM-DD HH:mm:ss').split(' ') as [string, string];
+  return { date: day.replaceAll('-', ''), time: clock.replaceAll(':', ''), hour: Number(clock.slice(0, 2)) };
 }
 
 const scratchPrefix = (databaseUrl: string) => `${databaseOf(databaseUrl).slice(0, 30)}_v_`;

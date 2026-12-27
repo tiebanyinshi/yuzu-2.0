@@ -1,4 +1,4 @@
-import { businessDateOf } from '@shared/business-date';
+import { businessDateOf, zonedText } from '@shared/business-date';
 import { checkPasswordStrength, generateTempPassword, hashPassword } from '../auth/password';
 import { destroyStaffSessions } from '../auth/session';
 import { writeAudit } from '../lib/audit';
@@ -66,8 +66,7 @@ export async function handleStaffRetire({ sql, config, args }: DatabaseCommand):
   const gone = plan.filter((r) => !r.keep);
   console.log(`在职账号 ${plan.length} 个：留下 ${kept.length} 个，停用 ${gone.length} 个`);
   for (const r of kept) console.log(`  留下  ${r.username}  ${r.displayName}  （${r.keep}）`);
-  for (const r of gone)
-    console.log(`  停用  ${r.username}  ${r.displayName}  ${r.position ?? r.role}  建于 ${new Date(r.createdAt).toLocaleString('zh-CN', { timeZone: config.timezone, hour12: false })}`);
+  for (const r of gone) console.log(`  停用  ${r.username}  ${r.displayName}  ${r.position ?? r.role}  建于 ${zonedText(r.createdAt, config.timezone, 'YYYY/M/D HH:mm:ss')}`);
   if (!args.includes('--apply')) {
     console.log('以上为预览，没有写入。核对留下的有总裁与微信审核用的账号（没有的用 --keep 加上）后，加 --apply 执行（正式服须店主同意）。');
     return;

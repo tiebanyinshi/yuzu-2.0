@@ -11,6 +11,7 @@
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { stampTextOf } from '@shared/business-date';
 import { formatAmount } from '@shared/money';
 import { can } from '@shared/permissions';
 import { canReorderRequest, isTerminatedRequest, MALL_TERMINATION_STATUS_LABELS } from '@shared/mall-fix';
@@ -786,11 +787,6 @@ export async function exportMallCsv(deps: Deps, actor: Actor, raw: unknown, opts
     : [];
   const metaById = new Map(metaRows.map((m) => [Number(m.id), m]));
   const tz = deps.config.timezone;
-  const fmtAt = (iso: string) => {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString('sv-SE', { timeZone: tz }).slice(0, 16);
-  };
   // 看不到价的人（店主 2026-12-13，shared/request-prices.ts）：导出里没有「预估金额」这一列
   const seesPrices = await seesRequestPricesNow(deps.sql, actor);
   const header = ['需求单号', '门店', '部门', ...(seesPrices ? ['预估金额（元）'] : []), '状态', '紧急程度', '更新时间', '摘要'];
@@ -799,7 +795,7 @@ export async function exportMallCsv(deps: Deps, actor: Actor, raw: unknown, opts
     ...requests.map((r) => {
       const m = metaById.get(r.id);
       const yuan = m?.hasPrice && m.estimateCents !== null ? formatAmount(Number(m.estimateCents)).replace(/,/g, '') : '';
-      return [r.docNo, m?.storeName ?? '', r.department.name, ...(seesPrices ? [yuan] : []), r.displayLabel, PRIORITY_LABELS[r.priority], fmtAt(r.progressUpdatedAt), r.summary];
+      return [r.docNo, m?.storeName ?? '', r.department.name, ...(seesPrices ? [yuan] : []), r.displayLabel, PRIORITY_LABELS[r.priority], stampTextOf(r.progressUpdatedAt, tz), r.summary];
     }),
   ];
   await writeAudit(deps.sql, {

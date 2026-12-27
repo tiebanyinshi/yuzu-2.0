@@ -323,11 +323,22 @@ describe('门店的日期、钟点按门店时区与门店系统的钟（店主 
       // 提示文字里举的例子不拦
       expect(lines('src/server/modules/studio/index.ts', "z.iso.datetime({ message: '生效时间写成 2026-11-20T10:00:00+08:00 这样' })")).toEqual([]);
     });
-    await step('Intl.DateTimeFormat 没写 timeZone 拦下（选项跨几行也认）；服务端 toLocaleTimeString 没写 timeZone 拦下', () => {
+    await step('日期钟点自己格式化的拦下，写没写 timeZone 都一样：Intl.DateTimeFormat、toLocale…String；公共函数所在的那一份放过', () => {
+      const page = 'src/client/features/x/Page.tsx';
       expect(lines('src/client/features/concierge/Workspace.tsx', "new Intl.DateTimeFormat('zh-CN', {\n  month: 'long',\n  day: 'numeric',\n}).format(d)")).toEqual([1]);
-      expect(lines('src/shared/business-date.ts', "new Intl.DateTimeFormat('en-CA', {\n  timeZone,\n  year: 'numeric',\n})")).toEqual([]);
+      expect(lines('src/server/modules/devices.ts', "const f = new Intl.DateTimeFormat('zh-CN', { timeZone, hour: '2-digit' });")).toEqual([1]);
+      expect(lines('src/shared/business-date.ts', 'f = new Intl.DateTimeFormat(locale, { ...options, timeZone });')).toEqual([]);
       expect(lines('src/server/cli.ts', 'console.log(`${new Date().toLocaleTimeString()} ${line}`);')).toEqual([1]);
-      expect(lines('src/server/modules/orders.ts', "const t = new Date(iso).toLocaleString('zh-CN', { timeZone, hour12: false });")).toEqual([]);
+      expect(lines('src/server/modules/orders.ts', "const t = new Date(iso).toLocaleString('zh-CN', { timeZone, hour12: false });")).toEqual([1]);
+      expect(lines(page, "const day = d.toLocaleDateString('zh-CN');")).toEqual([1]);
+      // 选项跨几行、对存在变量里的时刻调用，照样认
+      expect(lines(page, "const t = d.toLocaleString('zh-CN', {\n  timeZone: tz,\n  hour12: false,\n});")).toEqual([1]);
+      // 不带选项直接对 Date 调用：默认就是年月日加钟点
+      expect(lines(page, 'const bare = new Date(v.publishedAt).toLocaleString();')).toEqual([1]);
+    });
+    await step('写数字的 toLocaleString、类型里的 Intl.DateTimeFormat 放过', () => {
+      expect(lines('src/shared/money.ts', "const n = yuan.toLocaleString('en-US');\nconst m = (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 });")).toEqual([]);
+      expect(lines('src/client/lib/utils.ts', 'let f: Intl.DateTimeFormat;')).toEqual([]);
     });
     await step('服务端 SQL 的 current_date / now()::date 拦下（按数据库会话的时区）；页面里同名的字不算', () => {
       expect(lines('src/server/modules/inventory/docs.ts', '      AND d.doc_date >= current_date - 60')).toEqual([1]);
@@ -338,6 +349,7 @@ describe('门店的日期、钟点按门店时区与门店系统的钟（店主 
     await step('注释里提到的不算', () => {
       expect(lines('src/server/lib/dates.ts', '// 不用 getHours()、toISOString().slice(0, 10)\n * 写死 +08:00 的 new Date(x + "+08:00") 不行')).toEqual([]);
       expect(lines('src/server/lib/dates.ts', 'const a = 1; // new Date().toISOString().slice(0, 10) 是 UTC 的日子')).toEqual([]);
+      expect(lines('src/server/lib/dates.ts', '// new Intl.DateTimeFormat() 每次新建一份\nconst b = 2; // d.toLocaleTimeString()')).toEqual([]);
     });
   });
 });

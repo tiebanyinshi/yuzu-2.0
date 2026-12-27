@@ -1,14 +1,14 @@
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
-import { ISO_DATE } from '@shared/business-date';
+import { clockTextOf, ISO_DATE, stampTextOf } from '@shared/business-date';
 import { businessBreakdown, CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS } from '@shared/checkout';
 import { describeDate, PAYMENT_METHOD_LABELS } from '@shared/labels';
 import type { SettlementSummary } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { ANOMALY_LABELS, receivedByMethod } from '../settlement/summary';
-import { PrintedAt, PrintFrame, Row, SignLine, stamp, yuan } from './PrintFrame';
+import { PrintedAt, PrintFrame, Row, SignLine, yuan } from './PrintFrame';
 import { TouchillA4Head } from './TouchillSlip';
 
 // A4 营业日结单（汤崎极简高定风）：4 枚高定 KPI 总览卡、自动核对结论置顶、瑞士双栏三线表与三方签核栏。
@@ -55,8 +55,8 @@ function SettlementSheet({ s }: { s: SettlementSummary }) {
   const d = describeDate(s.businessDate);
   const status = s.closed
     ? s.closed.changedSinceClose
-      ? `已确认日结（第 ${s.closed.revision} 次，${s.closed.closedByName} ${stamp(s.closed.closedAt, tz)}）· 确认后又有新的业务，需重新确认`
-      : `已确认日结 · ${s.closed.closedByName} ${stamp(s.closed.closedAt, tz)}（第 ${s.closed.revision} 次）`
+      ? `已确认日结（第 ${s.closed.revision} 次，${s.closed.closedByName} ${stampTextOf(s.closed.closedAt, tz)}）· 确认后又有新的业务，需重新确认`
+      : `已确认日结 · ${s.closed.closedByName} ${stampTextOf(s.closed.closedAt, tz)}（第 ${s.closed.revision} 次）`
     : s.isToday
       ? '未确认日结 · 营业日尚未结束，是截至此刻的数'
       : '未确认日结';
@@ -279,7 +279,7 @@ function SettlementSheet({ s }: { s: SettlementSummary }) {
               <tbody>
                 {s.anomalies.map((a, i) => (
                   <tr key={i}>
-                    <td className={`${td} num`}>{a.at ? stamp(a.at, tz).slice(11) : ''}</td>
+                    <td className={`${td} num`}>{a.at ? clockTextOf(a.at, tz) : ''}</td>
                     <td className={td}>{ANOMALY_LABELS[a.kind] ?? a.kind}</td>
                     <td className={`${td} num break-all`}>{a.docNo ?? ''}</td>
                     <td className={`${tdNum} pr-3`}>{a.amount == null ? '' : yuan(a.amount)}</td>

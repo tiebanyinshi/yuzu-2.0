@@ -6,7 +6,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf, businessDayStart } from '@shared/business-date';
+import { businessDateOf, businessDayStart, clockTextOf } from '@shared/business-date';
 import { PAY_TX_STATUS_LABELS, type PayReconcileDay, type PayReconcileMismatch, type PayTxProvider, type PayTxStatus } from '@shared/integrations';
 import { shiftDate } from '@shared/labels';
 import { guard } from '../auth/guard';
@@ -26,7 +26,6 @@ const PER_RUN = 20;
 const MAX_TRIES = 3;
 const MAX_LISTED = 50;
 
-const localHm = (now: Date, tz: string) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
 const label = (s: string) => PAY_TX_STATUS_LABELS[s as PayTxStatus] ?? (s === 'unknown' ? '查不到结果' : s);
 
 /** 本店记的和通联查回的对不上时，写给店长看的一句；对得上是 null */
@@ -142,7 +141,7 @@ export async function runPayReconcile(deps: Deps, now = new Date()): Promise<{ c
   if (payTerminalAdapter(cfg)?.mode === 'live') live.push('wechat', 'alipay');
   if (posTerminalAdapter(cfg)?.mode === 'live') live.push('bank_card');
   const out = { checked: 0, closed: [] as string[] };
-  if (!live.length || localHm(now, deps.config.timezone) < PAY_RECONCILE_AT) return out;
+  if (!live.length || clockTextOf(now, deps.config.timezone) < PAY_RECONCILE_AT) return out;
   const settings = await loadSettings(deps.sql);
   const today = businessDateOf(now, deps.config.timezone, settings.businessDayStartHour);
   for (let k = PAY_RECONCILE_DAYS; k >= 1 && out.checked < PER_RUN; k -= 1) {

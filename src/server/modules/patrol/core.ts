@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { base32 } from '@shared/canteen';
-import { ISO_DATE } from '@shared/business-date';
+import { ISO_DATE, zonedText } from '@shared/business-date';
 import { can, type PermissionSubject } from '@shared/permissions';
 import {
   MAX_PATROL_POINT_AREA,
@@ -630,8 +630,7 @@ export async function patrolRecords(db: Db, config: AppConfig, raw: unknown): Pr
 
 /** 导出（与页面同一个查询）：最后一行是合计（没作废的条数） */
 export function patrolRecordsCsv(r: PatrolRecords, timezone: string): string {
-  const fmt = new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-  const time = (iso: string) => fmt.format(new Date(iso)).replace(/\//g, '-');
+  const time = (iso: string) => zonedText(iso, timezone, 'YYYY-MM-DD HH:mm:ss');
   const rows: (string | number)[][] = [['营业日', '轮次', '扫到的时间', '入库时间', '场所', '工号', '姓名', '部门', '怎么扫的', '离线补登', '状态', '作废原因', '作废人']];
   for (const x of r.rows) {
     rows.push([

@@ -4,12 +4,13 @@
 //   · 平板带了菜单下单：照这份核对；不管这一餐的拒绝（MENU_ENDED），上一餐交给客人的桌 3 小时内照旧点完；停用的拒绝；别家店的当不存在。
 // 全部是合成数据。
 
+import { minuteOfDay } from '../src/shared/business-date';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { DiningZonesAdmin } from '../src/shared/dining';
 import { DEFAULT_MEAL_PERIODS, MEAL_PERIOD_KEYS, type MealPeriodKey } from '../src/shared/dining-meals';
-import { minuteOfDay, type EmenuAdmin, type EmenuMenu } from '../src/shared/emenu';
+import type { EmenuAdmin, EmenuMenu } from '../src/shared/emenu';
 import { tabletMealAt, type EmenuMenuAdmin, type TabletMenus, type TabletTables } from '../src/shared/emenu-menus';
 import { REPEAT_SEEN_HEADER } from '../src/shared/repeat-order';
 import { createStaff } from '../src/server/modules/staff';

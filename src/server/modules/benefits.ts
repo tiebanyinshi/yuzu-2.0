@@ -17,7 +17,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf, ISO_DATE } from '@shared/business-date';
+import { businessDateOf, ISO_DATE, zonedText } from '@shared/business-date';
 import {
   BENEFIT_CATALOG,
   BENEFIT_CATEGORIES,
@@ -1227,10 +1227,18 @@ export async function parkingUses(db: Db, from: string, to: string): Promise<Par
 
 /** 停车登记导出（给停车场对账）：营业日、时间、车牌、免费几小时、会员号、会员、经办、状态 */
 export function parkingCsv(rows: ParkingUseRow[], timeZone: string): string {
-  const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { timeZone, hour12: false });
   return toCsv([
     ['营业日', '登记时间', '车牌', '免费小时', '会员号', '会员', '经办', '状态'],
-    ...rows.map((r) => [r.businessDate, time(r.createdAt), r.plate, r.hours, r.memberNo, r.memberName, r.staffName, r.status === 'voided' ? `已作废（${r.voidReason ?? ''}）` : '有效']),
+    ...rows.map((r) => [
+      r.businessDate,
+      zonedText(r.createdAt, timeZone, 'YYYY/M/D HH:mm:ss'),
+      r.plate,
+      r.hours,
+      r.memberNo,
+      r.memberName,
+      r.staffName,
+      r.status === 'voided' ? `已作废（${r.voidReason ?? ''}）` : '有效',
+    ]),
   ]);
 }
 

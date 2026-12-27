@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
+import { stampTextOf } from '@shared/business-date';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { lotRefundGap, refundBonusDeducted } from '@shared/lot-refunds';
 import type { MemberRefundDetail } from '@shared/member-refunds';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintedAt, PrintFrame, Row, stamp, yuan } from './PrintFrame';
+import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 // 80mm 退储值单（docs/WALLET_LOTS.md 第 5 节）：充了多少、花了多少、退多少、作废多少赠金，客人与经办签字。老办法退的没有逐笔明细，只写合计。
@@ -35,7 +36,7 @@ function Slip({ d }: { d: MemberRefundDetail }) {
       <TouchillMetaList
         rows={[
           { left: pair('会员', d.memberName), right: pair('会员号', d.memberNo, 'mono') },
-          { left: pair('退款时间', stamp(d.createdAt, tz), 'num'), right: pair('营业日', d.businessDate, 'num') },
+          { left: pair('退款时间', stampTextOf(d.createdAt, tz), 'num'), right: pair('营业日', d.businessDate, 'num') },
           { left: pair('经办', d.operatorName), right: pair('批准', d.approverName) },
         ]}
       />

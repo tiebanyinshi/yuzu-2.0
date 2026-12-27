@@ -56,7 +56,7 @@ export function SettlementList(props: ListProps) {
                       <small>
                         {row.sourceKind === 'consumption' ? '会员工作台扣卡' : '前台结账整单'} · {row.status === 'completed' ? '已完成' : '已撤销'}
                       </small>
-                      <small>{localTime(row.occurredAt, d.timezone)}</small>
+                      <small>{localTime(row.occurredAt)}</small>
                     </>
                   ),
                 },

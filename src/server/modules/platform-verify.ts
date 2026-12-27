@@ -14,7 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf, ISO_DATE } from '@shared/business-date';
+import { businessDateOf, clockTextOf, ISO_DATE } from '@shared/business-date';
 import { COUPON_CODE_PATTERN, COUPON_PLATFORM_LABELS, normalizeCouponCode } from '@shared/checkout';
 import type { PlatformReconIssue, PlatformReconRun, PayTerminalStatus, VerificationView, VoucherPlatform, VoucherPreview } from '@shared/integrations';
 import { VOUCHER_PLATFORMS } from '@shared/integrations';
@@ -476,13 +476,11 @@ export async function reconcileDay(deps: Deps, platform: VoucherPlatform, date: 
   return (await runs(deps.sql, deps.sql`r.id = ${id}`))[0]!;
 }
 
-const localHm = (now: Date, tz: string) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
-
 /** 每分钟：过了设定的时间、前一个营业日还没对过账的平台，各对一次 */
 export async function runVoucherReconcile(deps: Deps, now = new Date()): Promise<number> {
   if (!platformVoucherAdapter(deps.config.integrations)) return 0;
   const sw = await loadIntegrationSwitches(deps.sql);
-  if (!sw.platformVoucher || localHm(now, deps.config.timezone) < sw.voucherReconcileAt) return 0;
+  if (!sw.platformVoucher || clockTextOf(now, deps.config.timezone) < sw.voucherReconcileAt) return 0;
   const settings = await loadSettings(deps.sql);
   const today = businessDateOf(now, deps.config.timezone, settings.businessDayStartHour);
   const [y] = await deps.sql<{ d: string }[]>`SELECT to_char(${today}::date - 1, 'YYYY-MM-DD') AS d`;

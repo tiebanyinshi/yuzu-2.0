@@ -11,8 +11,9 @@ import * as ort from 'onnxruntime-web';
 import { afterAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { DET_BROWSER_LONG, decodeDetections, detInput, detInputSize, DET_SIZE, mainFaceFirst, type DetInputSize, type RgbaImage } from '../src/shared/face-detect';
-import { createLocalEngine, mockMeasure, modelDir } from '../src/server/face/engine';
-import { applyExifOrientation, decodeJpeg, DET_MODEL, DET_MODEL_ANYSIZE, readJpegOrientation, turnCandidates, workerThreads } from '../src/server/face/worker';
+import { createLocalEngine, mockMeasure } from '../src/server/face/engine';
+import { applyExifOrientation, decodeJpeg, readJpegOrientation, turnCandidates } from '../src/server/face/image';
+import { DET_MODEL, DET_MODEL_ANYSIZE, modelDir, workerThreads } from '../src/server/face/model';
 import { cosine, judgeLiveness, poseOf, qualityIssues, randomActions, similarityTransform, type FaceMeasure, type LivenessFrame, type Point } from '../src/server/face/math';
 import { decryptFeature, encryptFeature, faceKeyOf } from '../src/server/face/crypto';
 
