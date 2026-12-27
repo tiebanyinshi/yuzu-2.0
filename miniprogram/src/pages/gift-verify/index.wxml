@@ -1,0 +1,81 @@
+<view class="page-root gv-page" style="{{themeStyle}}">
+  <view wx:if="{{!current}}" class="gv-empty">
+    <view class="gv-seal"><text class="gv-seal-t">池里</text></view>
+    <text class="gv-empty-title">暂无待领取核销码</text>
+    <text class="gv-empty-sub">首次入档或升至新档位后，可领礼遇核销码将自动出现在这里</text>
+    <button class="btn primary block gv-empty-btn" hover-class="btn-hover" bindtap="onGoRecharge">去在线充值</button>
+  </view>
+
+  <view wx:else class="gv-wrap">
+    <view class="gv-top">
+      <!-- 品牌竖排印章 + 细衬线英文名 -->
+      <view class="gv-brand">
+        <view class="gv-seal"><text class="gv-seal-t">池里</text></view>
+        <text class="gv-brand-en">CHILI · 宝安店</text>
+      </view>
+
+      <!-- 视觉焦点 1：艺术大号礼遇标题 -->
+      <text class="gv-title">{{current.name}}</text>
+      <text class="gv-meta">{{current.source}} · {{current.store}}</text>
+
+      <!-- 一维条形码 -->
+      <view class="gv-bar-card {{current.status === 'claimed' ? 'used' : ''}}">
+        <canvas
+          id="gift-barcode"
+          type="2d"
+          style="width: {{barW}}px; height: {{barH}}px;"
+          aria-label="礼遇核销条形码"
+        ></canvas>
+      </view>
+
+      <!-- 核销码数字 + 复制 -->
+      <view class="gv-code-row">
+        <text class="gv-code-num {{current.status === 'claimed' ? 'used' : ''}}">{{current.displayCode}}</text>
+        <text wx:if="{{current.status !== 'claimed'}}" class="gv-copy" hover-class="tap" bindtap="onCopy">复制</text>
+      </view>
+
+      <!-- 视觉焦点 2：大尺寸二维码 + 左右切换箭头 -->
+      <view class="gv-qr-row">
+        <view class="gv-arrow {{canPrev ? '' : 'off'}}" hover-class="tap" bindtap="onPrev"><text>‹</text></view>
+        <view class="gv-qr-card">
+          <canvas
+            id="gift-qr"
+            type="2d"
+            style="width: {{qrPx}}px; height: {{qrPx}}px;"
+            aria-label="礼遇核销二维码"
+          ></canvas>
+          <view wx:if="{{current.status === 'claimed'}}" class="gv-invalid-mask">
+            <view class="gv-stamp"><text>已核销</text></view>
+          </view>
+        </view>
+        <view class="gv-arrow {{canNext ? '' : 'off'}}" hover-class="tap" bindtap="onNext"><text>›</text></view>
+      </view>
+
+      <!-- 视觉焦点 3：待使用共 N 张胶囊 -->
+      <view class="gv-pill">
+        <block wx:if="{{pendingCount > 0}}">
+          <text>待使用共</text>
+          <text class="gv-pill-num">{{pendingCount}}</text>
+          <text>张</text>
+        </block>
+        <text wx:else>已全部领取</text>
+      </view>
+    </view>
+
+    <!-- 底部极简刷新与提示 -->
+    <view class="gv-foot">
+      <view class="gv-refresh" hover-class="tap" bindtap="onRefresh">
+        <text>刷新可用券码 ↻</text>
+      </view>
+      <text class="gv-tip">{{current.status === 'claimed' ? ('核销于 ' + current.claimedAt + ' · 已失效') : '请向前厅出示此核销码，核销即失效'}}</text>
+      <view
+        wx:if="{{isTrialEnv && current.status === 'pending'}}"
+        class="gv-demo-trigger"
+        hover-class="tap"
+        bindtap="onDemoRedeem"
+      >
+        <text>体验版演示：模拟前厅扫码核销</text>
+      </view>
+    </view>
+  </view>
+</view>

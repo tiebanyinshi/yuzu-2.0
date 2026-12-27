@@ -7,6 +7,8 @@ import { clearBindPending, dropUnreadableWhenBound, readBindPending, resolveBind
 import type { BindOutcome } from '../../utils/bind-pending';
 import { cardView } from '../../utils/member-card';
 import type { CardView } from '../../utils/member-card';
+import { normalizeToFiveTierGrade } from '../../config/membership-catalog';
+import { loadMemberPerks, pendingGiftCount } from '../../utils/member-perks';
 import { loadReminders, remindButton, remindHint, remindTap, retryPendingReminders } from '../../utils/reminders';
 import type { ReminderTarget } from '../../utils/reminders';
 import { currentStudio, currentThemeStyle, refreshStudio, studioAssetUrl, watchStudio } from '../../utils/studio';
@@ -41,6 +43,9 @@ Page({
     remindMember: NO_REMIND,
     remindGrace: NO_REMIND,
     remindHint: '',
+    /** 需求五 & 六：我的管家姓名、待领取礼遇份数 */
+    butlerName: '',
+    pendingGifts: 0,
   },
   reminders: null as MpReminderOptions | null,
   homeStore: null as MpStore | null,
@@ -67,9 +72,18 @@ Page({
   },
 
   onShow() {
-    // 每次进来都重新问一次已发布版面（定时发布到点立即切换），并读最新的余额与券；正在绑定（手机号验证的弹窗刚关掉）的等它回来
+    // 每次进来都重新问一次已发布版面（定时发布到点立即切换），并读最新的余额、券、管家与待领取礼遇；正在绑定（手机号验证的弹窗刚关掉）的等它回来
     refreshStudio().catch(() => undefined);
+    this.syncPerks();
     if (!this.data.binding) this.load();
+  },
+
+  syncPerks(grade?: number) {
+    const perks = loadMemberPerks(grade);
+    this.setData({
+      butlerName: perks.butler ? perks.butler.name : '',
+      pendingGifts: pendingGiftCount(perks),
+    });
   },
 
   onPullDownRefresh() {
@@ -104,6 +118,8 @@ Page({
       this.setData({ bindVersion: typeof me.bindVersion === 'number' ? me.bindVersion : -1 });
       if (me.bound && me.member) {
         dropUnreadableWhenBound();
+        const fiveGrade = normalizeToFiveTierGrade(me.member.grade.grade, me.member.grade.gradeName);
+        this.syncPerks(fiveGrade);
         this.setData({ state: 'bound', card: cardView(me.member) });
         this.syncStudio();
         this.loadReminders();
@@ -311,6 +327,12 @@ Page({
   },
   onAgreement() {
     wx.navigateTo({ url: '/pages/agreement/index' });
+  },
+  onButler() {
+    wx.navigateTo({ url: '/pages/butler/index' });
+  },
+  onMemberGifts() {
+    wx.navigateTo({ url: '/pages/member-gifts/index' });
   },
   onCoupons() {
     wx.navigateTo({ url: '/pages/coupons/index' });

@@ -22,6 +22,8 @@ page {
   --relax: #4E6B82;
   --energy: #B5532F;
   --danger: #A6452F;
+  --cinnabar: #9B4A32;
+  --gold: #DFC394;
   --card-a: #2C2118;
   --card-b: #4B3829;
   --card-ink: #FBF6EE;
@@ -30,7 +32,9 @@ page {
   --shadow-soft: 0 8rpx 28rpx rgba(36, 26, 19, 0.05);
   --shadow-wood: 0 18rpx 44rpx rgba(36, 26, 19, 0.22);
   --font-zh: "HarmonyOS Sans SC", "HarmonyOS Sans", "PingFang SC", -apple-system, "Helvetica Neue", "Microsoft YaHei", sans-serif;
-  --font-serif: "Songti SC", "STSong", "PingFang SC", Georgia, serif;
+  --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
+  --font-art: "Kaiti SC", "STKaiti", "Songti SC", "STSong", Georgia, serif;
+  --font-lux: "Didot", "Baskerville", "Georgia", "Times New Roman", serif;
   --font-en: "Helvetica Neue", Helvetica, Arial, sans-serif;
   background-color: var(--bg);
   color: var(--ink);

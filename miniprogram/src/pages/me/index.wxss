@@ -279,6 +279,68 @@
   font-size: 24rpx;
 }
 
+/* 美学升级双焦点卡片：我的管家 + 待领取礼遇 */
+.perk-duo {
+  display: flex;
+  margin-top: 28rpx;
+}
+.perk-card {
+  flex: 1;
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 32rpx;
+  padding: 32rpx 28rpx;
+  box-shadow: var(--shadow-soft);
+}
+.perk-card.left {
+  margin-right: 12rpx;
+}
+.perk-card.right {
+  margin-left: 12rpx;
+}
+.pk-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pk-k {
+  font-size: 22rpx;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.pk-arrow {
+  font-size: 28rpx;
+  color: var(--muted);
+  line-height: 1;
+}
+.pk-dot {
+  width: 14rpx;
+  height: 14rpx;
+  border-radius: 50%;
+  background-color: var(--cinnabar);
+}
+.pk-v {
+  display: block;
+  margin-top: 18rpx;
+  font-family: var(--font-art);
+  font-size: 40rpx;
+  color: var(--wood-dark);
+  line-height: 1.2;
+}
+.pk-num {
+  font-family: var(--font-lux);
+  font-size: 48rpx;
+  font-weight: 600;
+  color: var(--cinnabar);
+}
+.pk-sub {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  color: var(--wood);
+  letter-spacing: 0.04em;
+}
+
 /* 菜单：雅致暖白卡片容器 */
 .menu {
   margin-top: 28rpx;

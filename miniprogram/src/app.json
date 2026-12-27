@@ -21,7 +21,10 @@
     "pages/tier-compare/index",
     "pages/member-level/index",
     "pages/member-guide/index",
-    "pages/agreement/index"
+    "pages/agreement/index",
+    "pages/butler/index",
+    "pages/member-gifts/index",
+    "pages/gift-verify/index"
   ],
   "window": {
     "navigationBarBackgroundColor": "#F5F1EA",

@@ -116,6 +116,8 @@
           </view>
           <text wx:if="{{card.next}}" class="upsell">{{card.next}}。{{card.recharge ? '可以在下面在线充值，也可以到前台。' : '充值请到前台。'}}</text>
           <view class="studio-mcard-links">
+            <text class="studio-link" bindtap="onButler">我的管家{{butlerName ? ' · ' + butlerName : ''}}</text>
+            <text class="studio-link" bindtap="onMemberGifts">待领取礼遇{{pendingGifts ? ' (' + pendingGifts + ')' : ''}}</text>
             <text class="studio-link" bindtap="onMemberLevel">我的会员等级</text>
             <text class="studio-link" bindtap="onCompareTiers">对比会员权益</text>
             <text class="studio-link" bindtap="onMemberGuide">《会员服务须知》</text>
@@ -172,6 +174,8 @@
       </view>
       <text class="sub fine">会员功能目前只支持{{homeName}}的会员；还不是会员请到前台开卡</text>
       <view class="menu" style="margin-top: 28rpx; text-align: left;">
+        <view class="mi" hover-class="tap" bindtap="onButler"><text>我的管家</text><text class="mv">{{butlerName || '入档自动分配'}}</text></view>
+        <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>
         <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比会员权益</text><text class="mv">L1 至 L5 一页看全</text></view>
         <view class="mi" hover-class="tap" bindtap="onPreviewLevels"><text>会员等级介绍</text><text class="mv">L0 青溪至 L5 归墟</text></view>
         <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与使用说明</text></view>
@@ -248,9 +252,38 @@
       </view>
       <text wx:if="{{card.next}}" class="upsell">{{card.next}}。{{card.recharge ? '可以在下面在线充值，也可以到前台。' : '充值请到前台。'}}</text>
 
+      <!-- 美学升级双焦点卡片：我的管家 + 待领取礼遇 -->
+      <view class="perk-duo">
+        <view class="perk-card left" hover-class="tap" bindtap="onButler">
+          <view class="pk-top">
+            <text class="pk-k">我的管家</text>
+            <text class="pk-arrow">›</text>
+          </view>
+          <text class="pk-v">{{butlerName || '待分配'}}</text>
+          <text class="pk-sub">{{butlerName ? '添加企微' : '入档自动分配'}}</text>
+        </view>
+        <view class="perk-card right" hover-class="tap" bindtap="onMemberGifts">
+          <view class="pk-top">
+            <text class="pk-k">待领取礼遇</text>
+            <view wx:if="{{pendingGifts > 0}}" class="pk-dot" />
+            <text wx:else class="pk-arrow">›</text>
+          </view>
+          <view class="pk-v">
+            <block wx:if="{{pendingGifts > 0}}">
+              <text class="pk-num">{{pendingGifts}}</text>
+              <text> 份</text>
+            </block>
+            <text wx:else>暂无</text>
+          </view>
+          <text class="pk-sub">{{pendingGifts > 0 ? '出示核销码' : '查看记录'}}</text>
+        </view>
+      </view>
+
       <view class="menu">
         <view class="mi" hover-class="tap" bindtap="onCode"><text>会员码</text><text class="mv">{{card.frozen ? '已冻结' : '到前台出示'}}</text></view>
-        <view wx:if="{{card.recharge && !card.frozen}}" class="mi" hover-class="tap" bindtap="onRecharge"><text>充值</text><text class="mv">微信支付，与前台同一本账</text></view>
+        <view wx:if="{{card.recharge && !card.frozen}}" class="mi" hover-class="tap" bindtap="onRecharge"><text>在线充值</text><text class="mv">首充 · 续充</text></view>
+        <view class="mi" hover-class="tap" bindtap="onButler"><text>我的管家</text><text class="mv">{{butlerName || '入档自动分配'}}</text></view>
+        <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts > 0 ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>
         <view class="mi" hover-class="tap" bindtap="onLedger"><text>余额与流水</text><text class="mv"></text></view>
         <view class="mi" hover-class="tap" bindtap="onMemberLevel"><text>我的会员等级</text><text class="mv">{{card.code}} {{card.gradeName}} · 查看其他等级</text></view>
         <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比会员权益</text><text class="mv">L1 至 L5 一页看全</text></view>

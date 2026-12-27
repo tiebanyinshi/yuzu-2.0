@@ -273,3 +273,178 @@
   font-weight: 600;
   text-decoration: underline;
 }
+
+/* 美学升级：确认页呼吸感大字层级与推荐客户经理输入 */
+.confirm-panel {
+  padding: 40rpx 36rpx;
+}
+.confirm-title {
+  display: block;
+  margin-top: 8rpx;
+  font-family: var(--font-art);
+  font-size: 46rpx;
+  color: var(--wood-dark);
+  letter-spacing: 0.05em;
+}
+.confirm-hero {
+  display: flex;
+  margin-top: 32rpx;
+  padding: 28rpx 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.ch-col {
+  flex: 1;
+}
+.ch-k {
+  display: block;
+  font-size: 22rpx;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.ch-v {
+  display: block;
+  margin-top: 8rpx;
+  font-family: var(--font-lux);
+  font-size: 50rpx;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.15;
+}
+.ch-v.wood {
+  color: var(--wood);
+}
+.ch-total-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 20rpx;
+}
+.ch-total-k {
+  font-size: 24rpx;
+  color: var(--muted);
+}
+.ch-total-v {
+  font-family: var(--font-lux);
+  font-size: 38rpx;
+  font-weight: 600;
+  color: var(--wood-deep);
+}
+
+.ref-field {
+  margin-top: 32rpx;
+}
+.ref-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14rpx;
+}
+.ref-label {
+  font-size: 24rpx;
+  color: var(--ink);
+  letter-spacing: 0.04em;
+}
+.ref-opt {
+  font-size: 22rpx;
+  color: var(--muted);
+}
+.ref-input {
+  height: 86rpx;
+  padding: 0 26rpx;
+  border-radius: 22rpx;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 28rpx;
+  color: var(--ink);
+}
+
+/* 充值成功页：专属管家横幅 & 到店领礼提醒卡 */
+.butler-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 30rpx;
+  padding: 28rpx 30rpx;
+  border-radius: 28rpx;
+  background: var(--wood-dark);
+  color: #FAF4E8;
+  text-align: left;
+}
+.bs-k {
+  display: block;
+  font-size: 21rpx;
+  color: var(--gold);
+  letter-spacing: 0.08em;
+}
+.bs-v {
+  display: block;
+  margin-top: 6rpx;
+  font-family: var(--font-art);
+  font-size: 40rpx;
+  letter-spacing: 0.08em;
+}
+.bs-go {
+  padding: 10rpx 24rpx;
+  border-radius: 999rpx;
+  background: rgba(223, 195, 148, 0.2);
+  color: var(--gold);
+  font-size: 23rpx;
+}
+.gift-sec-label {
+  display: block;
+  margin-top: 30rpx;
+  margin-bottom: 16rpx;
+  text-align: left;
+  font-size: 23rpx;
+  color: var(--wood);
+  letter-spacing: 0.04em;
+}
+.rc-gift-card {
+  margin-bottom: 18rpx;
+  padding: 30rpx 28rpx;
+  border-radius: 28rpx;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  text-align: left;
+}
+.rc-g-source {
+  display: block;
+  font-size: 21rpx;
+  color: var(--wood);
+  letter-spacing: 0.08em;
+}
+.rc-g-name {
+  display: block;
+  margin-top: 8rpx;
+  font-family: var(--font-art);
+  font-size: 36rpx;
+  color: var(--ink);
+}
+.rc-g-meta {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 23rpx;
+  color: var(--muted);
+}
+.rc-g-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 22rpx;
+  padding-top: 18rpx;
+  border-top: 1px solid rgba(147, 112, 81, 0.14);
+}
+.rc-g-status {
+  font-size: 22rpx;
+  color: var(--cinnabar);
+  font-weight: 600;
+}
+.rc-g-btn {
+  padding: 10rpx 28rpx;
+  border-radius: 999rpx;
+  background: var(--wood-dark);
+  color: #FAF4E8;
+  font-size: 22rpx;
+  letter-spacing: 0.08em;
+}

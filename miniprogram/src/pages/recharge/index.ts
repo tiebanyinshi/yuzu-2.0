@@ -2,11 +2,14 @@
 // （页面自己再查，最多 1 分钟，之后可以离开，入账后在「余额与流水」里能看到）。赠金、档阶都是预估，以到账时为准。
 // 同一位会员同时只有一张待支付的单：有的话先接着付或取消。下单「结果待确认」以门店系统的回答为准（utils/recharge.ts）。
 // 模拟微信支付（只在演示库）：不调 wx.requestPayment，点「模拟支付」。
-import type { MpPayParams, MpRechargeCreated, MpRechargeEstimate, MpRechargeOptions, MpRechargeOrder } from '../../../../src/shared/mp';
-import { matchTierByRechargeCents } from '../../config/membership-catalog';
+import type { MpMe, MpPayParams, MpRechargeCreated, MpRechargeEstimate, MpRechargeOptions, MpRechargeOrder } from '../../../../src/shared/mp';
+import type { ButlerProfile } from '../../config/butler-catalog';
+import { matchTierByRechargeCents, normalizeToFiveTierGrade } from '../../config/membership-catalog';
 import { CURRENT_AGREEMENT, formatConfirmTime, saveOrderAgreementRecord } from '../../utils/agreement';
 import { isApiError, isOffline, member, messageOf } from '../../utils/api';
 import { yuan } from '../../utils/format';
+import { loadMemberPerks, recordRechargeCompletion } from '../../utils/member-perks';
+import type { MemberGiftItem } from '../../utils/member-perks';
 import { orderCard, optionsView, parseCustomAmount, readRechargePending, resolveRechargePending, sendCreate } from '../../utils/recharge';
 import type { CreateOutcome, OptionsView, OrderCard } from '../../utils/recharge';
 import { uuid } from '../../utils/uuid';
@@ -58,13 +61,23 @@ Page({
     agreementChecked: false,
     agreementVersion: CURRENT_AGREEMENT.version,
     confirmedAgreementOrderNo: '',
+    /** 需求六：推荐客户经理（选填，可填姓名或跳过） */
+    referrerName: '',
+    /** 充值完成后自动分配的管家与本次新获礼遇 */
+    assignedButler: null as ButlerProfile | null,
+    newGifts: [] as MemberGiftItem[],
+    linkedReferrer: '',
   },
   /** 门店系统给的可充项（页面上的字由它拼出来；Page 自带的 options 是页面参数，不用它） */
   loaded: null as MpRechargeOptions | null,
   timer: 0 as unknown as ReturnType<typeof setTimeout> | 0,
   polls: 0,
-  /** 从《会员储值服务协议》页返回时保留所选金额与确认态，不重新拉取重置 */
+  /** 从《会员储值服务协议》页返回时保留所选金额与推荐客户经理，不重新拉取重置 */
   returningFromAgreement: false,
+  /** 充值前会员等级（用于入账后判定首次入档 / 升档新礼与管家分配） */
+  gradeBeforeRecharge: 0,
+  /** 避免同一笔单重复触发礼遇结算 */
+  settledOrderNo: '',
 
   onShow() {
     if (this.returningFromAgreement) {
@@ -106,6 +119,15 @@ Page({
     try {
       const o = await member<MpRechargeOptions>('GET', '/v1/recharge');
       this.loaded = o;
+      // 顺带同步当前会员等级，用于充值到账后判断是否首次入档或升档
+      member<MpMe>('GET', '/v1/me')
+        .then((me) => {
+          if (me.bound && me.member) {
+            this.gradeBeforeRecharge = normalizeToFiveTierGrade(me.member.grade.grade, me.member.grade.gradeName);
+            loadMemberPerks(this.gradeBeforeRecharge);
+          }
+        })
+        .catch(() => undefined);
       this.setData({ state: 'ready', view: optionsView(o), choice: null, customError: '' });
     } catch (e) {
       if (isApiError(e) && e.code === 'MP_NOT_BOUND') this.setData({ state: 'unbound' });
@@ -186,8 +208,25 @@ Page({
     this.setData({ state: 'ready', choice: null, agreementChecked: false });
   },
 
+  onReferrerInput(e: WechatMiniprogram.Input) {
+    this.setData({ referrerName: e.detail.value });
+  },
+
   onToggleAgreement() {
     this.setData({ agreementChecked: !this.data.agreementChecked });
+  },
+
+  onOpenButler() {
+    wx.navigateTo({ url: '/pages/butler/index' });
+  },
+
+  onOpenGiftVerify(e: WechatMiniprogram.TouchEvent) {
+    const id = (e.currentTarget.dataset as { id?: string }).id || '';
+    wx.navigateTo({ url: id ? `/pages/gift-verify/index?id=${encodeURIComponent(id)}` : '/pages/gift-verify/index' });
+  },
+
+  onOpenGiftsList() {
+    wx.navigateTo({ url: '/pages/member-gifts/index' });
   },
 
   onOpenAgreement() {
@@ -363,7 +402,37 @@ Page({
 
   show(o: MpRechargeOrder) {
     this.stopPoll();
-    this.setData({ state: 'done', order: orderCard(o) });
+    const card = orderCard(o);
+    let assignedButler = this.data.assignedButler;
+    let newGifts = this.data.newGifts;
+    let linkedReferrer = this.data.linkedReferrer;
+
+    // 充值成功入账后：自动按充值后等级分配管家、关联推荐客户经理，并判定首次入会礼 / 升档新礼
+    if (card.result && this.settledOrderNo !== o.orderNo) {
+      this.settledOrderNo = o.orderNo;
+      const matched = matchTierByRechargeCents(o.amount);
+      const afterFromOrder = matched ? matched.grade : this.gradeBeforeRecharge;
+      const afterGrade = Math.max(this.gradeBeforeRecharge, afterFromOrder);
+      const res = recordRechargeCompletion({
+        orderNo: o.orderNo,
+        prevGrade: this.gradeBeforeRecharge,
+        afterGrade,
+        amountCents: o.amount,
+        bonusCents: this.data.choice ? this.data.choice.bonus : 0,
+        referrerName: this.data.referrerName,
+      });
+      assignedButler = res.butler;
+      newGifts = res.newGifts;
+      linkedReferrer = res.referrerName;
+    }
+
+    this.setData({
+      state: 'done',
+      order: card,
+      assignedButler,
+      newGifts,
+      linkedReferrer,
+    });
   },
 
   /** 「下单结果待确认」时再确认一次 */

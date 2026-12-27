@@ -1,0 +1,48 @@
+<view class="page-root bt-page" style="{{themeStyle}}">
+  <view wx:if="{{loading}}" class="wait">正在打开…</view>
+
+  <!-- 已分配专属管家：画廊名片式高呼吸感构图 -->
+  <view wx:elif="{{butler}}" class="bt-wrap">
+    <view class="bt-main">
+      <view class="bt-seal">
+        <text class="bt-seal-char">{{initial}}</text>
+      </view>
+      <text class="bt-eyebrow">PRIVATE BUTLER</text>
+      <text class="bt-name">{{butler.name}}</text>
+      <text class="bt-role">{{butler.title}}</text>
+
+      <view class="bt-qr-card" bindtap="onPreviewQr">
+        <image
+          wx:if="{{butler.wecomQrUrl}}"
+          class="bt-qr-img"
+          src="{{butler.wecomQrUrl}}"
+          mode="aspectFit"
+          show-menu-by-longpress="true"
+        />
+        <canvas
+          wx:else
+          id="butler-qr"
+          type="2d"
+          style="width: {{qrPx}}px; height: {{qrPx}}px;"
+          aria-label="专属管家企业微信二维码"
+        ></canvas>
+      </view>
+
+      <text class="bt-hint">长按识别二维码，添加您的专属管家</text>
+      <text class="bt-sub">预约 · 礼遇 · 专属接待</text>
+    </view>
+
+    <text class="bt-brand">CHILI BAO'AN</text>
+  </view>
+
+  <!-- 尚未充值入档时 -->
+  <view wx:else class="bt-empty">
+    <view class="bt-seal quiet">
+      <text class="bt-seal-char">池</text>
+    </view>
+    <text class="bt-eyebrow">PRIVATE BUTLER</text>
+    <text class="bt-empty-title">入档即享专属管家</text>
+    <text class="bt-empty-sub">完成首次储值后，系统将按您的等级自动分配一位专属管家。</text>
+    <button class="btn primary block bt-cta" hover-class="btn-hover" bindtap="onGoRecharge">去在线充值</button>
+  </view>
+</view>
