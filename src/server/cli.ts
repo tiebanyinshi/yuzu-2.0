@@ -114,7 +114,7 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
       if (token.length < 32) throw new Error('--token 至少 32 个字符（门店系统的 LOCKER_BRIDGE_TOKEN 也要这么长）');
       const bridge = await startMockLockerBridge({ host: '127.0.0.1', port: Number(flag(args, 'port') ?? 9300), token });
       console.log(`模拟柜锁桥在 ${bridge.url}`);
-      console.log(`门店系统的 .env：LOCKER_DRIVER=http、LOCKER_BRIDGE_URL=${bridge.url}、LOCKER_BRIDGE_TOKEN=${token}、LOCKER_CAPABILITIES=open,doors,card,select`);
+      console.log(`门店系统的 .env：LOCKER_DRIVER=http、LOCKER_BRIDGE_URL=${bridge.url}、LOCKER_BRIDGE_TOKEN=${token}、LOCKER_CAPABILITIES=open,doors,card,select,sync`);
       console.log('输入 card <芯片号>（放一张空白卡）、remove（拿走）、show（看现在的卡）、take <手机柜号> <芯片号>（客人刷手牌占手机柜）、free <手机柜号>、phones、quit');
       onStdinLines(async (line) => {
         const [cmd, arg, arg2] = line.split(/\s+/);
@@ -132,6 +132,55 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
         } else return console.log('不认识的命令');
         console.log(`✓ ${JSON.stringify(bridge.hardware.read())}`);
       });
+      await new Promise(() => {});
+      return true;
+    }
+    case 'taige-locker-bridge': {
+      const { loadTaigeMappingFile, startTaigeLockerBridge } = await import('./devices/taige-v4-bridge');
+      const taigeUrl = flag(args, 'taige-url') ?? process.env.TAIGE_SERVER_URL;
+      const lidoId = flag(args, 'lido-id') ?? process.env.TAIGE_LIDO_ID;
+      const token = flag(args, 'token') ?? process.env.LOCKER_BRIDGE_TOKEN;
+      if (!taigeUrl || !lidoId)
+        throw new Error(
+          '用法：taige-locker-bridge --taige-url http://<泰格IP>:9001 --lido-id <商户号> --token <至少32位密钥> [--port 9300] [--host 0.0.0.0] [--yuzu-url <柚子地址>] [--mapping <映射JSON>] [--vip-space <VIP区号>] [--qr-card] [--allow-codes A8060,9058]',
+        );
+      if (!token || token.length < 32) throw new Error('--token（或环境变量 LOCKER_BRIDGE_TOKEN）至少 32 个字符');
+      const mappingFile = flag(args, 'mapping');
+      const baseMapping = mappingFile ? loadTaigeMappingFile(mappingFile) : {};
+      const allowCodesFlag = flag(args, 'allow-codes');
+      const vipSpaceFlag = flag(args, 'vip-space');
+      const mapping = {
+        ...baseMapping,
+        ...(vipSpaceFlag !== undefined ? { vipSpaceCode: vipSpaceFlag } : {}),
+        ...(args.includes('--qr-card') ? { passCardUidAsQrCode: true } : {}),
+        ...(allowCodesFlag
+          ? {
+              allowedCodes: allowCodesFlag
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean),
+            }
+          : {}),
+      };
+      const callbackAllowIps = flag(args, 'callback-allow')
+        ?.split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const bridge = await startTaigeLockerBridge({
+        host: flag(args, 'host') ?? '127.0.0.1',
+        port: Number(flag(args, 'port') ?? 9300),
+        token,
+        taigeUrl,
+        lidoId,
+        yuzuUrl: flag(args, 'yuzu-url') ?? process.env.YUZU_BRIDGE_CALLBACK_URL,
+        callbackAllowIps,
+        mapping,
+        logLevel: flag(args, 'log-level') ?? 'info',
+      });
+      console.log(`泰格 V4.0 衣柜柜锁桥已启动：${bridge.url} → ${taigeUrl}（lidoId=${lidoId}）`);
+      console.log(`柚子 .env 配置：LOCKER_DRIVER=http、LOCKER_BRIDGE_URL=${bridge.url}、LOCKER_CAPABILITIES=open,sync`);
+      const hb = await bridge.client.heartbeat().catch((e) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
+      console.log(hb.ok ? `✓ 心跳校验通过：${hb.message}` : `⚠ 泰格心跳暂未连通（桥已启动，连通后自动恢复）：${hb.message}`);
       await new Promise(() => {});
       return true;
     }

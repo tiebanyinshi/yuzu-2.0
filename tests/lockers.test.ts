@@ -10,7 +10,7 @@ import { loadLockerConfig } from '../src/server/config';
 import { createLockerController } from '../src/server/devices/locker-controller';
 import { lockerControllerFor, sweepReturnedPhoneLockers } from '../src/server/modules/lockers';
 import { MOCK_SELECT_NOS, MockLockerHardware, startMockLockerBridge } from '../src/server/devices/mock-locker-bridge';
-import { api, setup, type TestContext } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 const tag = (over: Partial<BoardTag>): BoardTag =>
   ({
@@ -75,10 +75,10 @@ test('柜锁控制器（不要数据库）', async ({ step }) => {
       storeId: 1,
     });
   });
-  await step('能力开关（第 6、7 节）：mock 四样都有；http 默认开柜、查柜门，单机锁只配发卡器；写错、写空拒绝启动', () => {
+  await step('能力开关（第 6、7、9 节）：mock 五样都有；http 默认开柜、查柜门，单机锁只配发卡器；写错、写空拒绝启动', () => {
     const http = { LOCKER_DRIVER: 'http', LOCKER_BRIDGE_URL: 'http://127.0.0.1:9300', LOCKER_BRIDGE_TOKEN: 't'.repeat(32) };
-    expect(loadLockerConfig({ LOCKER_DRIVER: 'mock' }).capabilities).toEqual(['open', 'doors', 'card', 'select']);
-    expect(loadLockerConfig({ ...http, LOCKER_CAPABILITIES: 'open,doors,card,select' }).capabilities).toEqual(['open', 'doors', 'card', 'select']);
+    expect(loadLockerConfig({ LOCKER_DRIVER: 'mock' }).capabilities).toEqual(['open', 'doors', 'card', 'select', 'sync']);
+    expect(loadLockerConfig({ ...http, LOCKER_CAPABILITIES: 'open,doors,card,select,sync' }).capabilities).toEqual(['open', 'doors', 'card', 'select', 'sync']);
     expect(loadLockerConfig({ ...http, LOCKER_CAPABILITIES: ' Card ' }).capabilities).toEqual(['card']);
     expect(loadLockerConfig({ ...http, LOCKER_CAPABILITIES: 'card,open' }).capabilities).toEqual(['open', 'card']);
     expect(() => loadLockerConfig({ ...http, LOCKER_CAPABILITIES: 'card,nfc' })).toThrow(/nfc/);
@@ -91,7 +91,7 @@ test('柜锁控制器（不要数据库）', async ({ step }) => {
     expect(loadLockerConfig({ ...http, LOCKER_STORE_ID: '3' }).storeId).toBe(3);
     expect(() => loadLockerConfig({ ...http, LOCKER_STORE_ID: '0' })).toThrow(/LOCKER_STORE_ID/);
     const c = createLockerController(loadLockerConfig({ ...http, LOCKER_CAPABILITIES: 'card' }));
-    expect(c.info).toEqual({ driver: 'http', canOpen: false, canDoors: false, canCard: true, canSelect: false });
+    expect(c.info).toEqual({ driver: 'http', canOpen: false, canDoors: false, canCard: true, canSelect: false, canSync: false });
   });
   await step('模拟：开过的柜门是开着的', async () => {
     const c = createLockerController(loadLockerConfig({ LOCKER_DRIVER: 'mock' }));
@@ -381,15 +381,33 @@ describe('远程开柜接口', () => {
   });
 
   test('控制器权限与发卡器读卡', async ({ step }) => {
-    await step('看控制器；要「维护手牌池」权限、写原因；开过的记审计；查柜门', async () => {
+    await step('看控制器与衣柜远程开柜：限前厅部、总经办、技术支持部与总裁（frontdesk.lockers），前厅部普通员工也能远程开柜并写原因记审计；其他部门无权访问', async () => {
       const [t] = await ctx.sql<{ id: number }[]>`INSERT INTO hand_tags (code, zone) VALUES ('L8001', 'male') RETURNING id`;
-      const info = await api(ctx.app, ctx.clerk, 'GET', '/api/lockers/controller');
-      expect(info.status).toBe(200);
-      expect(info.body).toMatchObject({ driver: 'mock', canOpen: true });
+      const hire = async (username: string, position: string) => {
+        const created = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username, displayName: username, position, password: PASSWORD });
+        expect(created.status, JSON.stringify(created.body)).toBe(201);
+        await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${username}`;
+        return login(ctx.app, username);
+      };
+      const frontStaff = await hire('locker_front_staff', 'front.staff');
+      const maleStaff = await hire('locker_male_staff', 'male.staff');
 
-      expect((await api(ctx.app, ctx.clerk, 'POST', `/api/lockers/${t!.id}/open`, { reason: '客人忘带手牌' })).status).toBe(403);
-      expect((await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${t!.id}/open`, { reason: '' })).status).toBe(400);
-      expect((await api(ctx.app, ctx.owner, 'POST', '/api/lockers/999999/open', { reason: '客人忘带手牌' })).status).toBe(404);
+      // 其他部门（如男宾部）无 frontdesk.lockers 权限，一律 403
+      expect((await api(ctx.app, maleStaff, 'GET', '/api/lockers/controller')).status).toBe(403);
+      expect((await api(ctx.app, maleStaff, 'POST', `/api/lockers/${t!.id}/open`, { reason: '客人忘带手牌' })).status).toBe(403);
+      expect((await api(ctx.app, maleStaff, 'GET', '/api/lockers/sync')).status).toBe(403);
+
+      // 前厅部普通员工可查看控制器并远程开衣柜（写原因、记审计）
+      const info = await api(ctx.app, frontStaff, 'GET', '/api/lockers/controller');
+      expect(info.status).toBe(200);
+      expect(info.body).toMatchObject({ driver: 'mock', canOpen: true, canSync: true });
+
+      expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${t!.id}/open`, { reason: '' })).status).toBe(400);
+      expect((await api(ctx.app, frontStaff, 'POST', '/api/lockers/999999/open', { reason: '客人忘带手牌' })).status).toBe(404);
+
+      const frontOpen = await api(ctx.app, frontStaff, 'POST', `/api/lockers/${t!.id}/open`, { reason: '客人忘带手牌' });
+      expect(frontOpen.status).toBe(200);
+      expect(frontOpen.body).toMatchObject({ code: 'L8001', opened: true });
 
       const res = await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${t!.id}/open`, { reason: '客人忘带手牌' });
       expect(res.status).toBe(200);

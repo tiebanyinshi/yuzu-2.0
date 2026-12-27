@@ -147,8 +147,11 @@ test('主导航的业务域', async ({ step }) => {
     const cashierItems = visibleStoreNav(canOf(cashierOnly), session({ permissions: cashierOnly })).flatMap((d) => d.items.map((i) => i.label));
     expect(cashierItems).toContain('收银台');
     expect(cashierItems).not.toContain('发卡台');
-    // 8.3.36（I10）：柜况是发卡台的页签；看不到发卡台的（只收银的）主导航照旧有「柜况」，进的是那个页签，归前台这一组
-    const cashierNav = visibleStoreNav(canOf(cashierOnly), session({ permissions: cashierOnly }));
+    // 8.3.36（I10）：柜况是发卡台的页签；看不到发卡台但有柜况权限（frontdesk.lockers，店主 2026-12-27 权限收敛）的主导航照旧有「柜况」，进的是那个页签，归前台这一组
+    const cashierNoLocker = visibleStoreNav(canOf(cashierOnly), session({ permissions: cashierOnly }));
+    expect(cashierNoLocker.flatMap((d) => d.items).find((i) => i.label === '柜况')).toBeUndefined();
+    const cashierWithLocker: Permission[] = ['frontdesk.read', 'frontdesk.checkout', 'frontdesk.lockers'];
+    const cashierNav = visibleStoreNav(canOf(cashierWithLocker), session({ permissions: cashierWithLocker }));
     const locker = cashierNav.flatMap((d) => d.items).find((i) => i.label === '柜况');
     expect(locker?.to).toBe('/crm/frontdesk?tab=tags');
     expect(cashierNav.find((d) => d.items.includes(locker!))?.label).toBe('前台');

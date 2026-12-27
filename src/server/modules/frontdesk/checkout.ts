@@ -21,6 +21,7 @@
 // 反结账 checkout-void.ts、查询 checkout-read.ts；这里只留结账本身。
 
 import { assertPaySettled } from '../pay-settled';
+import { queueClothesSync } from '../locker-sync';
 import { assertVisitNotClosedBy, recentBillChanges } from './who-did';
 import { processRefunds } from '../pay-terminal';
 import { normalizeTagCode } from '@shared/frontdesk';
@@ -225,8 +226,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
   for (const w of wallets) await expireMemberBonus(deps, w.memberId, ctx.at ?? new Date());
 
   const overScanRefunds: number[] = [];
+  let checkoutTagIds: number[] = [];
   const run = await runIdempotent(deps, { key, opType: 'checkout', requestHash }, async (tx) => {
     overScanRefunds.length = 0; // 只认最后提交的那次
+    checkoutTagIds = [];
     // ① 先对班次加共享锁，再锁手牌、来访、账单：交班等这笔提交后再汇总，这笔记入本班次（结账单除反结账外不可改）
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
     const at = backfill?.at ?? ctx.at ?? new Date();
@@ -798,9 +801,16 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       ip: ctx.ip,
       businessDate: date,
     });
+    checkoutTagIds = [...locked.values()].map((v) => Number(v.tagId));
     return checkoutId;
   });
   // CX52：多扫自动原路退回的，提交以后去支付方退（没退成的每分钟再退）
   if (overScanRefunds.length) await processRefunds(deps, overScanRefunds);
+  if (!run.replayed && checkoutTagIds.length) {
+    await queueClothesSync(
+      deps,
+      checkoutTagIds.map((tagId) => ({ tagId, mode: 'free', source: 'checkout', reason: '客人结账离场关锁' })),
+    );
+  }
   return getCheckout(deps.sql, run.refId);
 }

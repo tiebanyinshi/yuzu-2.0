@@ -1,9 +1,14 @@
-// 柜况与智能柜锁（8.1.49，docs/LOCKERS_V8149.md）。柜况页的数据就是发卡台的手牌板（/api/frontdesk/board），这里只管柜锁控制器：
-//   GET  /api/lockers/controller        接的是哪种控制器、能做哪几样（查看在店手牌就能看）
-//   POST /api/lockers/doors             问控制器这几个柜门开着没有（不能查柜门时为空）
-//   POST /api/lockers/:id/open          远程开柜：要「维护手牌池」权限、写原因，记审计（开成没开成都记）；不能远程开柜回 503 LOCKER_NOT_CONFIGURED
+// 柜况与智能柜锁（8.1.49，docs/LOCKERS_V8149.md）。柜况页的数据就是发卡台的手牌板（/api/frontdesk/board），这里只管柜锁控制器与泰格 V4.0 衣柜同步：
+//   GET  /api/lockers/controller        接的是哪种控制器、能做哪几样（frontdesk.lockers 或 frontdesk.tags）
+//   POST /api/lockers/doors             问控制器这几个柜门开着没有（frontdesk.lockers；不能查柜门时为空）
+//   POST /api/lockers/:id/open          远程开柜（frontdesk.lockers：前厅部负责人与员工、总经办、技术支持部与总裁，写原因，记审计）
+//   GET  /api/lockers/sync              衣柜泰格同步状态与对账总览（frontdesk.lockers）
+//   POST /api/lockers/:id/sync          单柜手动同步解锁（进场）/ 关锁（空闲）（frontdesk.lockers，写原因，记审计）
+//   POST /api/lockers/sync/retry        批量重试失败 / 待确认的衣柜同步（frontdesk.lockers）
+//   POST /api/lockers/sync/reconcile    向泰格 V4.0 拉取衣柜实时状态与卡号对账（frontdesk.lockers）
+//   POST /api/lockers/bridge/cabinet-status  柜锁桥转发泰格 sendCabinetStatus 回调（Bearer LOCKER_BRIDGE_TOKEN）
 // 发卡器（第 6 节，店主 2026-11-27：泰格柜锁、M1 手牌）：
-//   POST /api/lockers/card/read         读发卡器上的卡，再按芯片号找绑的手牌（查看在店手牌；只读、不记审计）
+//   POST /api/lockers/card/read         读发卡器上的卡，再按芯片号找绑的手牌（frontdesk.lockers 或 frontdesk.tags；只读、不记审计）
 //   POST /api/lockers/:id/card/write    把发卡器上的卡写成这张手牌的柜（维护手牌池、写原因、带先读卡看到的芯片号，记审计 locker_card_written）
 //   POST /api/lockers/card/clear        清卡（维护手牌池、写原因、带先读卡看到的芯片号，记审计 locker_card_cleared）
 //   没配发卡器回 503 LOCKER_CARD_NOT_CONFIGURED；读卡时桥没回应回 502 LOCKER_CONTROLLER_DOWN。
@@ -23,6 +28,8 @@ import {
   analyzeSelectSlots,
   isOtherHolder,
   LOCKER_CARD_REASONS,
+  LOCKER_CLOTHES_MODES,
+  LOCKER_MANUAL_SYNC_REASONS,
   LOCKER_OPEN_REASONS,
   LOCKER_RELEASE_RESERVE_PREFIX,
   LOCKER_SELECT_REASONS,
@@ -32,11 +39,12 @@ import {
   type LockerSelectHolder,
   type LockerSelectView,
 } from '@shared/lockers';
-import { guard } from '../auth/guard';
+import type { TagKind, TagZone } from '@shared/frontdesk';
+import { guard, guardAny } from '../auth/guard';
 import { checkLock, clearFailures, recordFailure } from '../auth/lockout';
-import type { AppConfig, LockerConfig } from '../config';
+import type { AppConfig } from '../config';
 import type { Sql } from '../db';
-import { createLockerController, type LockerController } from '../devices/locker-controller';
+import { lockerControllerFor, type LockerController } from '../devices/locker-controller';
 import { writeAudit } from '../lib/audit';
 import { lockCardBindings } from '../lib/card-bindings';
 import { ctxOf, type Deps } from '../lib/context';
@@ -47,10 +55,16 @@ import { currentStoreId, runInStore } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { businessDate, wakeMasterTagLogWatchers, withMasterCardSyncLock } from './frontdesk/index';
+import { getClothesSyncOverview, reconcileClothesLockers, recordBridgeCabinetStatus, retryFailedClothesSync, syncClothesManual } from './locker-sync';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const DoorsInput = z.object({ codes: z.array(z.string().trim().min(1).max(16)).max(1000, '一次最多问 1000 个柜门') });
 const OpenInput = z.object({ reason: z.string('请写开柜原因').trim().min(2, '请写开柜原因').max(100, '原因最多 100 个字') });
+const SyncInput = z.object({
+  mode: z.enum(LOCKER_CLOTHES_MODES, '请选同步目标（进场解锁或空闲关锁）'),
+  reason: z.string('请写同步原因').trim().min(2, '请写同步原因').max(100, '原因最多 100 个字'),
+});
+const ReconcileInput = z.object({ pullCards: z.boolean().default(false) });
 const CardInput = z.object({
   reason: z.string('请写原因').trim().min(2, '请写原因').max(100, '原因最多 100 个字'),
   /**
@@ -67,8 +81,9 @@ const SelectReleaseInput = SelectOpenInput.extend({
   uid: z.string('请带上占着它的手牌的芯片号').transform(normalizeCardUid).pipe(z.string().regex(CARD_UID_PATTERN, '芯片号应为 4–32 位数字或字母')),
 });
 
-const controllers = new WeakMap<LockerConfig, LockerController>();
 const LOCKER_BRIDGE_PREFIX = '/api/lockers/bridge';
+
+export { lockerControllerFor };
 
 /** 地址是不是柜锁桥服务端回调接口（按解码后的路径认，与采购商城 isMallPath 同写法） */
 export const isLockerBridgePath = (path: string) => path === LOCKER_BRIDGE_PREFIX || path.startsWith(`${LOCKER_BRIDGE_PREFIX}/`);
@@ -86,15 +101,6 @@ export function authenticateLockerBridge(req: FastifyRequest, config: AppConfig)
   }
   clearFailures('locker-bridge', req.ip);
 }
-/** 同一份配置（同一个进程）共用一个控制器：柜况页的接口与每分钟的自动释放看的是同一个（模拟的也是同一份内存） */
-export function lockerControllerFor(cfg: LockerConfig): LockerController {
-  let c = controllers.get(cfg);
-  if (!c) {
-    c = createLockerController(cfg);
-    controllers.set(cfg, c);
-  }
-  return c;
-}
 
 export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controller: LockerController = lockerControllerFor(deps.config.lockers)): void {
   const { sql } = deps;
@@ -102,7 +108,8 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
    * 柜锁桥接的是哪家店的柜子（LOCKER_STORE_ID）：别的店登录当成没接——看不到、开不了、发卡器与手机柜都用不了
    * （多门店时一个进程只有一套柜锁桥，Codex 审查 d0ecdcb）
    */
-  const info = (): LockerControllerInfo => (currentStoreId() === deps.config.lockers.storeId ? controller.info : { driver: 'none', canOpen: false, canDoors: false, canCard: false, canSelect: false });
+  const info = (): LockerControllerInfo =>
+    currentStoreId() === deps.config.lockers.storeId ? controller.info : { driver: 'none', canOpen: false, canDoors: false, canCard: false, canSelect: false, canSync: false };
 
   const tagByUid = async (uid: string | null) => {
     if (!uid) return null;
@@ -133,14 +140,15 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     if (!info().canCard) throw new AppError(503, 'LOCKER_CARD_NOT_CONFIGURED', '还没有接发卡器（柜锁桥的 card 能力），不能读写手牌（见 docs/LOCKERS_V8149.md 第 6 节）');
   };
 
-  app.get('/api/lockers/controller', { preHandler: guard('frontdesk.read') }, async () => ({
+  app.get('/api/lockers/controller', { preHandler: guardAny('frontdesk.lockers', 'frontdesk.tags') }, async () => ({
     ...info(),
     reasons: LOCKER_OPEN_REASONS,
     cardReasons: LOCKER_CARD_REASONS,
     selectReasons: LOCKER_SELECT_REASONS,
+    syncReasons: LOCKER_MANUAL_SYNC_REASONS,
   }));
 
-  app.post('/api/lockers/doors', { preHandler: guard('frontdesk.read') }, async (req) => {
+  app.post('/api/lockers/doors', { preHandler: guard('frontdesk.lockers') }, async (req) => {
     const { codes } = parse(DoorsInput, req.body);
     if (!info().canDoors || !codes.length) return [];
     try {
@@ -151,7 +159,7 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     }
   });
 
-  app.post('/api/lockers/:id/open', { preHandler: guard('frontdesk.tags') }, async (req) => {
+  app.post('/api/lockers/:id/open', { preHandler: guard('frontdesk.lockers') }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { reason } = parse(OpenInput, req.body);
     if (!info().canOpen)
@@ -160,10 +168,10 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
         'LOCKER_NOT_CONFIGURED',
         info().driver === 'none' ? '这家店还没有接柜锁控制器，不能远程开柜（见 docs/LOCKERS_V8149.md）' : '接的柜锁不能远程开柜（单机锁只有发卡器），请用手牌或管理卡开',
       );
-    const [tag] = await sql<{ code: string }[]>`
-      SELECT code FROM hand_tags WHERE id = ${id} AND store_id = ${currentStoreId()} AND deleted_at IS NULL`;
+    const [tag] = await sql<{ code: string; zone: TagZone; kind: TagKind; vipLevel: number | null; cardUid: string | null }[]>`
+      SELECT code, zone, kind, vip_level, card_uid FROM hand_tags WHERE id = ${id} AND store_id = ${currentStoreId()} AND deleted_at IS NULL`;
     if (!tag) throw notFound('没有这个柜子');
-    const result = await controller.open(tag.code);
+    const result = await controller.open(tag.code, { zone: tag.zone, kind: tag.kind, vipLevel: tag.vipLevel, cardUid: tag.cardUid });
     const ctx = ctxOf(req);
     await auditOp(sql, ctx, {
       action: 'locker_opened',
@@ -174,7 +182,25 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     return result;
   });
 
-  app.post('/api/lockers/card/read', { preHandler: guard('frontdesk.read') }, async (req): Promise<LockerCardReadView> => {
+  // 泰格 V4.0 衣柜同步状态总览、单柜手动同步、批量重试、双向对账与柜锁桥状态推送回调（店主 2026-12-27）
+  app.get('/api/lockers/sync', { preHandler: guard('frontdesk.lockers') }, async () => getClothesSyncOverview(deps, controller));
+
+  app.post('/api/lockers/:id/sync', { preHandler: guard('frontdesk.lockers') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const { mode, reason } = parse(SyncInput, req.body);
+    return syncClothesManual(deps, id, mode, reason, ctxOf(req), controller);
+  });
+
+  app.post('/api/lockers/sync/retry', { preHandler: guard('frontdesk.lockers') }, async (req) => retryFailedClothesSync(deps, ctxOf(req), controller));
+
+  app.post('/api/lockers/sync/reconcile', { preHandler: guard('frontdesk.lockers') }, async (req) => {
+    const { pullCards } = parse(ReconcileInput, req.body ?? {});
+    return reconcileClothesLockers(deps, { pullCards, ctx: ctxOf(req) }, controller);
+  });
+
+  app.post('/api/lockers/bridge/cabinet-status', async (req) => recordBridgeCabinetStatus(deps, req.body));
+
+  app.post('/api/lockers/card/read', { preHandler: guardAny('frontdesk.lockers', 'frontdesk.tags') }, async (req): Promise<LockerCardReadView> => {
     requireCard();
     let card;
     try {
@@ -302,7 +328,7 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     return result;
   });
 
-  app.get('/api/lockers/select', { preHandler: guard('frontdesk.read') }, async (req): Promise<{ slots: LockerSelectView[] }> => {
+  app.get('/api/lockers/select', { preHandler: guard('frontdesk.lockers') }, async (req): Promise<{ slots: LockerSelectView[] }> => {
     requireSelect();
     let slots;
     try {

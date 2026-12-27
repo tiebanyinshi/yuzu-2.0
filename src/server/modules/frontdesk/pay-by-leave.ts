@@ -22,6 +22,7 @@ import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
+import { queueClothesSync } from '../locker-sync';
 import { idParam, parse } from '../../lib/validate';
 import { assertOpen, businessDate, hashRequest, lockGroups, lockVisits, runIdempotent, saveKey } from './common';
 import { prepayQuote } from './prepay';
@@ -109,7 +110,9 @@ export async function payByLeave(deps: Deps, visitId: number, raw: unknown, ctx:
   const ids = [visitId, ...new Set((input.with ?? []).filter((x) => x !== visitId))];
   // 不带 with 的与只走一张的请求一样；带了按页面给的先后（第一张是编号记的那张）
   const requestHash = hashRequest({ op: 'visit_pay_by_leave', visitIds: ids });
-  await runIdempotent(deps, { key: input.clientKey, opType: 'visit_pay_by_leave', requestHash }, async (tx) => {
+  let releasedTagIds: number[] = [];
+  const leaveRun = await runIdempotent(deps, { key: input.clientKey, opType: 'visit_pay_by_leave', requestHash }, async (tx) => {
+    releasedTagIds = [];
     const at = ctx.at ?? new Date();
     // 手牌 → 同行组 → 来访：与团员离场、发牌、换牌同一个方向；锁住以后再核对手牌、同行组、代付都没变
     const peek = await tx<{ id: number; tagId: number; groupId: number | null; payBy: number | null }[]>`
@@ -146,6 +149,7 @@ export async function payByLeave(deps: Deps, visitId: number, raw: unknown, ctx:
       const tag = tags.find((t) => Number(t.id) === Number(v.tagId))!;
       // 反结账重结的（门票计到的时间已经有了）：门票不动，离场时刻就记成它（来访保护函数 851 那一版只许这样写）
       const placeholder = await markLeft(tx, { visitId: it.visitId, tag, master: false, reopened: false, at, actorId: ctx.actor.id, why: WHY });
+      if (placeholder) releasedTagIds.push(Number(tag.id));
       await writeAudit(tx, {
         staffId: ctx.actor.id,
         action: 'frontdesk_pay_by_leave',
@@ -168,6 +172,12 @@ export async function payByLeave(deps: Deps, visitId: number, raw: unknown, ctx:
     await saveKey(tx, input.clientKey, 'visit_pay_by_leave', requestHash, visitId, ctx.actor.id);
     return visitId;
   });
+  if (!leaveRun.replayed && releasedTagIds.length) {
+    await queueClothesSync(
+      deps,
+      releasedTagIds.map((tagId) => ({ tagId, mode: 'free', source: 'pay_by_leave', reason: '代付离场收牌关锁' })),
+    );
+  }
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 

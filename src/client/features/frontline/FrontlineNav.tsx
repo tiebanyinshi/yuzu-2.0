@@ -72,8 +72,9 @@ function useFrontlinePages() {
     { to: FRONTLINE_PATHS.tablet, key: 'tablet' as PageKey, name: '平板上菜', icon: Tablet, show: session.dining && can('dining.order') },
     { to: FRONTLINE_PATHS.kitchen, key: 'kitchen' as PageKey, name: '后厨出品', icon: ChefHat, show: session.dining && (can('dining.kitchen') || can('dining.order')) },
     // 第三波第 5–6 组（谁看得到照旧版的入口：柜况 frontdesk.read；泡池 technician.dispatch；大屏是上钟播报、上钟轮播、导览三页合一，有其中一页的就能进；吧台照取餐叫号页签）
-    // 8.3.36（I10）：柜况是发卡台的页签，看得到发卡台的由发卡台页头的页签进；看不到发卡台的（只收银的）照旧有这个入口
-    { to: LOCKER_TAB_PATH, key: 'locker' as PageKey, name: '柜况', icon: Archive, show: can('frontdesk.read') && !desks.issue },
+    // 8.3.36（I10）：柜况是发卡台的页签，看得到发卡台的由发卡台页头的页签进；看不到发卡台的照旧有这个入口
+    // 店主 2026-12-27：柜况权限收敛为 frontdesk.lockers（仅前厅部、总经办、技术支持部与总裁）
+    { to: LOCKER_TAB_PATH, key: 'locker' as PageKey, name: '柜况', icon: Archive, show: can('frontdesk.lockers') && !desks.issue },
     // 泡池：钟房派钟或「泡池」（店主 2026-12-16，男宾部、女宾部）
     { to: FRONTLINE_PATHS.pool, key: 'pool' as PageKey, name: '泡池', icon: Bath, show: session.technicians && (can('technician.dispatch') || can('technician.pool')) },
     {

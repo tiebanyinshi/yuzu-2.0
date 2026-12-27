@@ -273,6 +273,26 @@ describe('权限模板（表 3 逐列）', () => {
       expect(perms).not.toContain('catalog.manage');
       expect(perms).not.toContain('staff.dept');
     });
+    await step('柜况管理与衣柜远程开柜 / 泰格同步（frontdesk.lockers，店主 2026-12-27）：默认仅授前厅部负责人与员工、总经办、技术支持部与总裁', () => {
+      const holders = POSITIONS.filter((p) => !hasAllPermissions(p.key) && positionDefaults(p.key, ALL_PERMISSIONS).includes('frontdesk.lockers')).map((p) => p.key);
+      expect(holders.sort()).toEqual(['front.lead', 'front.staff', 'gmo']);
+      for (const k of ['president', 'tech.lead', 'tech.staff'] as const) expect(positionDefaults(k, ALL_PERMISSIONS), k).toContain('frontdesk.lockers');
+      for (const k of [
+        'male.lead',
+        'male.staff',
+        'female.lead',
+        'female.staff',
+        'dining.lead',
+        'dining.staff',
+        'ent.lead',
+        'ent.staff',
+        'wellness.staff',
+        'eng.staff',
+        'finance.lead',
+        'xlaundryaa.staff',
+      ] as const)
+        expect(positionDefaults(k, ALL_PERMISSIONS), k).not.toContain('frontdesk.lockers');
+    });
   });
 });
 
