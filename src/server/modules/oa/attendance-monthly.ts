@@ -17,7 +17,7 @@ import type { Actor, Deps } from '../../lib/context';
 import { storeEmployee } from './attendance-setup';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
-import { buildXlsx } from '../../lib/xlsx';
+import { writeXlsx } from '../../spreadsheets/run';
 import { replyXlsx } from '../../lib/replies';
 import { localMinute } from './punches';
 import { deptFilter } from './schedules';
@@ -190,7 +190,7 @@ export function registerOaAttendanceMonthlyRoutes(app: FastifyInstance, deps: De
     const m = await loadMonth(sql, deps, req.actor, q);
     // 请假明细按假种各一列（这个月有人请过的假种）
     const leaveNames = [...new Set(m.rows.flatMap((r) => r.leave.map((l) => l.name)))];
-    const buffer = buildXlsx({
+    const buffer = await writeXlsx({
       name: `考勤月报 ${m.month}`,
       columns: [
         { header: '工号', width: 10 },

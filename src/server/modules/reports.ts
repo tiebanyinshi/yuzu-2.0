@@ -28,7 +28,8 @@ import { readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { toCsv, CSV_TYPE, attachment, csvReply } from '../lib/csv';
-import { buildWorkbook, type WbSheet } from '../lib/xlsx';
+import { downloadSignal, writeWorkbook } from '../spreadsheets/run';
+import type { WbSheet } from '../lib/xlsx';
 import type { Deps } from '../lib/context';
 import { badRequest } from '../lib/errors';
 import { dateSchema, parse } from '../lib/validate';
@@ -662,14 +663,6 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
         staffByTech: new Map(links.map((x) => [x.id, { staffId: x.staffId, empNo: x.empNo }])),
       };
     });
-    await writeAudit(deps.sql, {
-      staffId: req.actor.id,
-      action: 'export',
-      targetType: 'technician_commission_xlsx',
-      targetId: `${from}~${to}`,
-      detail: { from, to, rows: lines.length, format: 'xlsx' },
-      ip: req.ip,
-    });
     const headers = ['OA工号', '员工编号', ...commissionHeads('技师工号'), '补录时长', '计算式', '扩钟确认'];
     const yuanNum = (c: number) => Number((c / 100).toFixed(2));
     const sheet: WbSheet = {
@@ -686,8 +679,17 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
         }),
       ],
     };
+    const buffer = await writeWorkbook([sheet], [], downloadSignal(reply));
+    await writeAudit(deps.sql, {
+      staffId: req.actor.id,
+      action: 'export',
+      targetType: 'technician_commission_xlsx',
+      targetId: `${from}~${to}`,
+      detail: { from, to, rows: lines.length, format: 'xlsx' },
+      ip: req.ip,
+    });
     attachment(reply, `技师提成明细_${from}_${to}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(buildWorkbook([sheet]));
+    return reply.send(buffer);
   });
 
   app.get('/api/reports/duty', { preHandler: guard('ledger.readToday') }, async (req) => {

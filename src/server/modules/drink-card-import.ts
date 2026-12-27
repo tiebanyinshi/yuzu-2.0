@@ -15,8 +15,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   DRINK_IMPORT_COLUMNS,
-  DRINK_IMPORT_TEMPLATE_FILE,
   MAX_DRINK_IMPORT_ROWS,
+  DRINK_IMPORT_TEMPLATE_FILE,
   MAX_DRINK_INGREDIENTS,
   drinkTones,
   emptyDrinkDetails,
@@ -37,12 +37,13 @@ import { badRequest, conflict, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
 import { lockSettings, sameJson } from '../lib/rule-settings';
-import { readSheet } from '../lib/sheet-read';
+import type { DrinkSheet, SheetRow } from '../spreadsheets/dining';
 import { currentStoreId } from '../lib/store-context';
 import { settingRow, upsertSetting } from '../lib/store-settings';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { buildWorkbook, colName } from '../lib/xlsx';
+import { colName } from '../lib/xlsx';
+import { readDrinkFile, writeWorkbook } from '../spreadsheets/run';
 import { xlsxReply } from '../lib/xlsx-reply';
 import { cardKey, detailsSchema, https, ORIGIN_HINT, publishedLink, publishIssue, validOrigin, waterDrinks } from './drink-cards';
 import { publicationFields, publicationOp } from './print-operation';
@@ -71,51 +72,9 @@ const ApplyInput = z
     origin: z.string().trim().max(100).default(''),
   })
   .refine(oneFile, '请选择一个 Excel 或 CSV 文件');
-type FileInput = z.infer<typeof PreviewInput>;
 
-/** 表头比对：去掉空格、星号，不分大小写 */
-const headKey = (s: string) => s.replace(/[\s*＊]/g, '').toLowerCase();
-const columnKeys = (c: (typeof DRINK_IMPORT_COLUMNS)[number]) => [c.name, ...(c.aliases ?? [])].map(headKey);
-const ID_KEYS = DRINK_IMPORT_COLUMNS.filter((c) => c.key === 'sku' || c.key === 'menu').flatMap(columnKeys);
 /** 名称比对：去首尾空格、不分大小写 */
 const nameKey = (s: string) => s.trim().toLowerCase();
-
-interface SheetRow {
-  row: number;
-  values: Partial<Record<DrinkImportField, string>>;
-}
-interface DrinkSheet {
-  /** 表里有哪几列（没有的列不改那一项） */
-  columns: Set<DrinkImportField>;
-  rows: SheetRow[];
-}
-
-/** 读表（纯计算，事务外）：认表头、按列取格子 */
-export function readDrinkSheet(f: FileInput): DrinkSheet {
-  const sheet = readSheet(f, { findHeader: (cells) => cells.some((c) => ID_KEYS.includes(headKey(c))), anySheet: true });
-  const at = new Map<DrinkImportField, number>();
-  for (const c of DRINK_IMPORT_COLUMNS) {
-    const i = sheet.header.findIndex((h) => columnKeys(c).includes(headKey(h)));
-    if (i >= 0) at.set(c.key, i);
-  }
-  if (!at.has('menu') && !at.has('sku')) {
-    throw unprocessable('IMPORT_COLUMNS', '表头里找不到「菜单名称」或「SKU编码」：请用「下载模板」的表，表头在填写须知下面一行');
-  }
-  if ([...at.keys()].every((k) => k === 'menu' || k === 'sku')) {
-    throw unprocessable(
-      'IMPORT_COLUMNS',
-      `表里只有饮品名称、没有要导入的资料列（${DRINK_IMPORT_COLUMNS.slice(2)
-        .map((c) => c.name)
-        .join('、')}）`,
-    );
-  }
-  if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '表里没有饮品：表头下面一行起，一行写一款');
-  if (sheet.rows.length > MAX_DRINK_IMPORT_ROWS) throw unprocessable('IMPORT_TOO_MANY', `一次最多导入 ${MAX_DRINK_IMPORT_ROWS} 款，这份有 ${sheet.rows.length} 行，请分成几份`);
-  return {
-    columns: new Set(at.keys()),
-    rows: sheet.rows.map((r) => ({ row: r.row, values: Object.fromEntries([...at].map(([k, i]) => [k, (r.cells[i] ?? '').trim()])) })),
-  };
-}
 
 const toneByLabel = new Map<string, DrinkDetails['tone']>(
   Object.entries(drinkTones).flatMap(([k, label]) => [
@@ -327,7 +286,7 @@ function storeOrigin(cards: DrinkCard[]): string {
 
 export async function previewDrinkImport(deps: Deps, raw: unknown): Promise<DrinkImportPreview> {
   const f = parse(PreviewInput, raw);
-  return (await planDrinkImport(deps.sql, readDrinkSheet(f), f.fileName)).preview;
+  return (await planDrinkImport(deps.sql, await readDrinkFile(f), f.fileName)).preview;
 }
 
 async function loadRecord(db: Db | Tx, store: number): Promise<DrinkImportRecord> {
@@ -339,7 +298,7 @@ export async function applyDrinkImport(deps: Deps, raw: unknown, ctx: OpContext)
   const f = parse(ApplyInput, raw);
   const store = currentStoreId();
   if (f.storeId !== store) throw conflict('VERSION_CONFLICT', '门店已切换，请刷新');
-  const sheet = f.cancel ? null : readDrinkSheet(f);
+  const sheet = f.cancel ? null : await readDrinkFile(f);
   return withTx(deps.sql, async (tx) => {
     await lockSettings(tx);
     const before = await loadRecord(tx, store);
@@ -428,7 +387,7 @@ export async function drinkImportTemplate(db: Db): Promise<Buffer> {
   ].join('\n');
   const n = DRINK_IMPORT_COLUMNS.length;
   const toneCol = colName(DRINK_IMPORT_COLUMNS.findIndex((c) => c.key === 'tone'));
-  return buildWorkbook([
+  return writeWorkbook([
     {
       name: '饮品资料',
       widths: DRINK_IMPORT_COLUMNS.map((c) => c.width),

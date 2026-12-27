@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
-import { deviceCodesOf, parsePriceCatalog } from '../src/server/modules/price-catalog/parse';
+import { deviceCodesOf, parsePriceCatalog } from '../src/server/spreadsheets/price-catalog/parse';
 import { priceSheet as exportSheet } from '../src/server/modules/price-catalog/sheet-io';
 import { splitAppend } from '../src/shared/price-catalog';
 import { priceSheet, type Row } from './price-workbook';

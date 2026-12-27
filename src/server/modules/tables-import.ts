@@ -50,7 +50,8 @@ import { conflict, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
-import { readSheet } from '../lib/sheet-read';
+import { prepareImport, readTableFile } from '../spreadsheets/run';
+import type { Sheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
@@ -90,11 +91,10 @@ const ApplyInput = z
   .refine((f) => f.mode !== 'replace' || f.replaceCount !== null, { message: '「以新表为准」要先二次确认', path: ['replaceCount'] });
 
 /** 下载模板：与「新建桌台」一样的七列（第一行填写须知，第二行表头，只有桌号必填，TZ17） */
-export const tableImportTemplate = (): Buffer => listTemplate(TABLE_LIST_COLUMNS, TABLE_LIST_NOTES, 204);
+export const tableImportTemplate = (): Promise<Buffer> => listTemplate(TABLE_LIST_COLUMNS, TABLE_LIST_NOTES, 204);
 
 /** 表头比对：全角半角一样（「低消(元)」也认）、去掉空格与星号（有的表在必填列上标 *），不分大小写 */
 const aliasKeys = (c: TableImportColumn) => TABLE_IMPORT_ALIASES[c].map(importHeadKey);
-const isHeaderRow = (cells: string[]) => cells.some((c) => aliasKeys('桌号').includes(importHeadKey(c)));
 /** 这一列在表头的第几格：别名按先后找（老表「桌台号」「桌台名称」都在时认「桌台号」）；没有为 -1 */
 const columnAt = (header: string[], c: TableImportColumn) => {
   const keys = header.map(importHeadKey);
@@ -119,8 +119,7 @@ async function busyTables(db: Db | Tx, ids: number[]): Promise<Map<number, strin
 }
 
 /** 按这家店此刻的桌台、房型、分区把文件算一遍（预览与导入同一套；导入时在分区锁里算） */
-export async function planTableImport(db: Db | Tx, f: FileInput): Promise<TableImportPreview> {
-  const sheet = readSheet(f, { findHeader: isHeaderRow, anySheet: true });
+async function planTableImport(db: Db | Tx, f: FileInput, sheet: Sheet): Promise<TableImportPreview> {
   const col = {} as Record<TableImportColumn, number>;
   for (const c of TABLE_IMPORT_COLUMNS) col[c] = columnAt(sheet.header, c);
   const missing = TABLE_IMPORT_REQUIRED_COLUMNS.filter((c) => col[c] < 0);
@@ -310,7 +309,8 @@ export async function planTableImport(db: Db | Tx, f: FileInput): Promise<TableI
 }
 
 export async function previewTableImport(deps: Deps, raw: unknown): Promise<TableImportPreview> {
-  return planTableImport(deps.sql, parse(FileInput, raw));
+  const f = parse(FileInput, raw);
+  return planTableImport(deps.sql, f, await readTableFile(f));
 }
 
 /** 审计记录里存的这次导入（原样重提时从这里回第一次的结果） */
@@ -327,6 +327,7 @@ export async function applyTableImport(deps: Deps, raw: unknown, ctx: OpContext)
   const f = parse(ApplyInput, raw);
   assertImportStore(f.storeId);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
+  const prepared = await prepareImport(readTableFile(f));
   const out = await deps.sql.begin(async (tx): Promise<Omit<TableImportResult, 'admin'>> => {
     await setTxTimeouts(tx);
     // 操作编号最先（与房型台账导入一样）：同一编号原样重提回第一次的结果；作废过的拒绝
@@ -348,7 +349,7 @@ export async function applyTableImport(deps: Deps, raw: unknown, ctx: OpContext)
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
     // 分区锁（与新建桌台、分区增改同一把），在锁里重新算一遍：预览以后别人改过的照这一刻的算
     await lockZones(tx);
-    const plan = await planTableImport(tx, f);
+    const plan = await planTableImport(tx, f, prepared());
     if (plan.issues.length) {
       const head = plan.issues
         .slice(0, 3)
@@ -457,7 +458,7 @@ export function registerTableImportRoutes(app: FastifyInstance, deps: Deps) {
   // 与「新建桌台」同一权限（管理价目）
   const manage = guard('catalog.manage');
   const bodyLimit = 4 * 1024 * 1024;
-  app.get('/api/admin/dining/tables/import/template', { preHandler: manage }, async (_req, reply) => xlsxReply(reply, TABLE_IMPORT_TEMPLATE_FILE, tableImportTemplate()));
+  app.get('/api/admin/dining/tables/import/template', { preHandler: manage }, async (_req, reply) => xlsxReply(reply, TABLE_IMPORT_TEMPLATE_FILE, await tableImportTemplate()));
   app.post('/api/admin/dining/tables/import/preview', { preHandler: manage, bodyLimit }, async (req) => previewTableImport(deps, req.body));
   app.post('/api/admin/dining/tables/import', { preHandler: manage, bodyLimit }, async (req) => applyTableImport(deps, req.body, ctxOf(req)));
 }

@@ -67,8 +67,8 @@ import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { readSheet, type Sheet } from '../../lib/sheet-read';
-import type { XlsxWorkbook } from '../../lib/xlsx-read';
+import type { Sheet } from '../../lib/sheet-read';
+import { prepareImport, readMaterialFile } from '../../spreadsheets/run';
 import { encoding, oneFile, sheetFile } from '../../lib/sheet-upload';
 import { parse } from '../../lib/validate';
 import { claimOp, saveErpOp } from '../../lib/op-keys';
@@ -84,7 +84,6 @@ import {
   choiceProblem,
   codeChoiceNeeded,
   codeColumns,
-  isMaterialHeader,
   materialFormat,
   roundYuanToCents,
   scmCategory,
@@ -94,9 +93,9 @@ import {
   type ImportLine,
   type ImportPatch,
   type MaterialSheetFormat,
-} from './material-import-format';
+} from '../../spreadsheets/inventory/material-import-format';
 import { changesOf } from './material-import-changes';
-import { addPictures, crowded, loadUploaded, pictureSha, sheetPictures, type PicturePlan, type SheetPictures } from './material-import-pictures';
+import { addPictures, crowded, loadUploaded, type PicturePlan } from './material-import-pictures';
 import { canSeePrices } from './price-guard';
 import { findFormulaErrors, markFormulaErrors, sayFormulaErrors, sayQuoteFormulaErrors, sumFormulaErrors } from './material-import-formulas';
 import { keepKnownCodes, markSameRows, missingSkuColumns, numberRows, readSkuLine, type SkuCategory, type SkuRefs } from './material-import-sku';
@@ -238,26 +237,6 @@ const FIELD_LABELS: Record<string, string> = {
   shelfLifeDays: '保质期天数',
   note: '备注',
 };
-
-/** 读表；带图的一起找出每一行放了哪几张 */
-function readMaterialSheet(f: { csv?: string; xlsxBase64?: string; mediaKey?: string }): { sheet: Sheet; pics: SheetPictures } {
-  let book: XlsxWorkbook | null = null;
-  const sheet = readSheet(f, {
-    findHeader: isMaterialHeader,
-    headerScan: 12,
-    anySheet: true,
-    xlsxLimits: { floatingImages: true },
-    onWorkbook: (b) => {
-      book = b;
-    },
-    // 报价的有效期在 Excel 里多半是日期格子：按日期读成 2026-12-31
-    dateColumnsFor: (header) => {
-      const i = materialFormat(header).col.get('价格有效期至');
-      return [i === undefined ? null : header[i]];
-    },
-  });
-  return { sheet: { ...sheet, sha256: pictureSha(sheet.sha256, f.mediaKey ?? '') }, pics: sheetPictures(book, sheet) };
-}
 
 /** 编码一样的两边是不是同一样：名称一样，规格有一边没写也算（写了「通用」的算写了：和「加长」是两样） */
 const sameThing = (m: { name: string; specification: string }, l: ImportLine) => {
@@ -420,9 +399,9 @@ async function numberingCategories(db: Db, sheet: Sheet, columns: MaterialCodeCh
 }
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
-type PlanInput = { csv?: string; xlsxBase64?: string; mediaKey?: string; columns?: MaterialCodeChoice | null; sameNames: MaterialImportSamePick[] };
-async function plan(db: Db, f: PlanInput, mode: MaterialImportMode, overwriteOld: boolean, ctx: PlanCtx): Promise<Plan> {
-  const { sheet, pics } = readMaterialSheet(f);
+type PlanInput = { columns?: MaterialCodeChoice | null; sameNames: MaterialImportSamePick[] };
+async function plan(db: Db, sheet: Awaited<ReturnType<typeof readMaterialFile>>, f: PlanInput, mode: MaterialImportMode, overwriteOld: boolean, ctx: PlanCtx): Promise<Plan> {
+  const { pics } = sheet;
   /** 会改已有的：全部覆盖、按表更新 */
   const edits = mode !== 'append';
   if (sheet.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '文件里只有表头，没有要导入的行');
@@ -909,7 +888,7 @@ const quoteView = (q: QuoteReady): MaterialImportQuote => ({
 
 export async function previewMaterialImport(deps: Deps, raw: unknown, actor: Actor): Promise<MaterialImportPreview> {
   const f = parse(FileInput, raw);
-  const p = await plan(deps.sql, f, f.mode, f.overwriteOld, await planCtx(deps, actor));
+  const p = await plan(deps.sql, await readMaterialFile(f), f, f.mode, f.overwriteOld, await planCtx(deps, actor));
   return {
     fileName: f.fileName,
     fileSha256: p.sheet.sha256,
@@ -1167,12 +1146,14 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
     kind: KIND[mode],
   });
   const ctx = await planCtx(deps, actor);
+  // 在事务外仅读文件。重试或加锁后重算都复用同一份内容，资料与图片归属仍在锁里核对。
+  const prepared = await prepareImport(readMaterialFile(f));
   let numbered = false;
   const once = async (tx: Tx) => {
     const op = { key: f.clientKey, type: 'erp_import', requestHash, staffId: actor.id } as const;
     const seen = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
     if (seen !== null) return { id: seen, replayed: true };
-    const first = readMaterialSheet(f).sheet;
+    const first = prepared();
     const uploaded = await loadUploaded(tx, f.images);
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:${KIND[mode]}:${first.sha256}`}, 0))`;
     // 物料导入一份一份来：两份表同时导、各有一样同名的，后一份在锁里看得到前一份刚建的，会停下来问（ES51）
@@ -1206,10 +1187,10 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
       for (const id of ids ?? []) locked.add(id);
     };
     if (locking) await lockIds(null);
-    let p = await plan(tx, f, mode, f.overwriteOld, ctx);
+    let p = await plan(tx, first, f, mode, f.overwriteOld, ctx);
     for (let unlocked = p.seenIds.filter((id) => !locked.has(id)); locking && unlocked.length; unlocked = p.seenIds.filter((id) => !locked.has(id))) {
       await lockIds(unlocked);
-      p = await plan(tx, f, mode, f.overwriteOld, ctx);
+      p = await plan(tx, first, f, mode, f.overwriteOld, ctx);
     }
     if (noCodePicked(p)) throw unprocessable('CODE_COLUMN_REQUIRED', '表里有两列以上像编码，请在预览里选哪一列当 SKU 编码');
     assertSamePicked(p);

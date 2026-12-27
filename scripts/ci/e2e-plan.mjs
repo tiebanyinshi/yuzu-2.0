@@ -23,3 +23,8 @@ export function lanesOf(plan, jobId, { databaseUrl, port }) {
 export function browserAppMocks(files) {
   return files.includes('e2e/oa-attendance-setup.spec.ts') ? { GEO_PROVIDER: 'mock' } : {};
 }
+
+// 只向需要布置历史短班的 Playwright 通道传本通道库，禁止沿用上层进程的同名配置。
+export function attendanceFixtureEnv(files, db) {
+  return { E2E_OA_FIXTURE_DB: files.some((f) => f === 'e2e/oa-attendance.spec.ts' || f === 'e2e/oa-mobile.spec.ts') ? db : '' };
+}

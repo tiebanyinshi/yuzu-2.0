@@ -65,10 +65,11 @@ import { conflict, notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
 import { lockSettings } from '../lib/rule-settings';
-import { readSheet } from '../lib/sheet-read';
+import { EXPORT_STAMP } from '../spreadsheets/dining';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
-import { buildWorkbook, colName, type WbCell, type WbSheet } from '../lib/xlsx';
+import { colName, type WbCell, type WbSheet } from '../lib/xlsx';
+import { readDishFile, writeWorkbook } from '../spreadsheets/run';
 import { xlsxReply } from '../lib/xlsx-reply';
 import { afterProductWrite, productWrite } from './product-library-hook';
 import { lockZones } from './dining-zones';
@@ -134,8 +135,6 @@ export async function dishSheetRowsNow(db: Db): Promise<{ rows: DishSheetRow[]; 
 }
 
 // ───────────────────────── 导出 ─────────────────────────
-
-const EXPORT_STAMP = '导出时间（上传时核对用，不要改）';
 
 /**
  * 导出菜品表。outlet 给了只导这一处的菜（「水吧饮品表」：只有水吧的饮品，上传只改水吧，SM21）；表头照旧是整张表的列，
@@ -250,7 +249,7 @@ export async function dishSheetXlsx(db: Db, opts: { outlet?: DiningOutlet } = {}
   }
   const notes: WbSheet = { name: DISH_SHEET_NOTES_NAME, widths: [40, 70], rows: notesRows };
   const names = stationNames.length ? [{ name: 'opt_station', sheet: DISH_SHEET_NOTES_NAME, range: `$A$${stationStart}:$A$${stationStart + stationNames.length - 1}` }] : [];
-  return { buffer: buildWorkbook([main, notes], names), fileName: opts.outlet === 'water' ? DISH_SHEET_WATER_FILE : DISH_SHEET_FILE, count: rows.length };
+  return { buffer: await writeWorkbook([main, notes], names), fileName: opts.outlet === 'water' ? DISH_SHEET_WATER_FILE : DISH_SHEET_FILE, count: rows.length };
 }
 
 // ───────────────────────── 读表 ─────────────────────────
@@ -297,20 +296,7 @@ interface ParsedSheet {
   exportedAt: string | null;
 }
 
-function parseUpload(f: z.output<typeof PreviewInput>, s: SheetState): ParsedSheet {
-  let exportedAt: string | null = null;
-  const sheet = readSheet(f, {
-    sheetName: DISH_SHEET_NAME,
-    anySheet: true,
-    findHeader: (cells) => cells.includes(DISH_SHEET_HEAD.code) && cells.includes(DISH_SHEET_HEAD.name),
-    xlsxLimits: { maxRow: MAX_DISH_SHEET_ROWS + 20, maxCols: 80, maxSheets: 4 },
-    onWorkbook: (book) => {
-      const ws = book.sheets.find((x) => x.name.trim() === DISH_SHEET_NOTES_NAME);
-      for (const line of ws?.rows.values() ?? []) {
-        if ((line.get(0)?.value ?? '').trim() === EXPORT_STAMP) exportedAt = (line.get(1)?.value ?? '').trim() || null;
-      }
-    },
-  });
+function parseUpload({ sheet, exportedAt }: Awaited<ReturnType<typeof readDishFile>>, s: SheetState): ParsedSheet {
   const issues: DishSheetIssue[] = [];
   const header = sheet.header.map((h) => h.replace(/\s+/g, ''));
   const at = (name: string) => header.indexOf(name.replace(/\s+/g, ''));
@@ -869,8 +855,9 @@ const digestOf = (rows: DishSheetRow[], p: Plan, s: SheetState) =>
 
 async function previewUpload(db: Db, raw: unknown, ctx: OpContext): Promise<DishSheetPreview> {
   const f = parse(PreviewInput, raw);
+  const source = await readDishFile(f);
   const s = await loadSheetState(db);
-  const parsed = parseUpload(f, s);
+  const parsed = parseUpload(source, s);
   applyFixes(parsed, f.fixes);
   if (parsed.rows.length === 0) throw unprocessable('IMPORT_EMPTY', '表里的行都不要了：没有要传的');
   const p = planSheet(s, parsed.rows, { actor: ctx.actor, exportedAt: parsed.exportedAt, keep: f.keep });

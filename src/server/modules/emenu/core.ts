@@ -10,6 +10,7 @@
 // （没开台的自动开一张自助桌），与点单页给桌台加菜同一个核心（tables.ts 的 postSessionLinesTx）；业务类型记 table_post，
 // 加锁 桌台 → 开台 → 账单 → 沽清 → 出品单（docs/LOCKING.md 第 1 节）。
 
+import { sniffImage } from '../../lib/image-type';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { minuteOfDay } from '@shared/business-date';
@@ -118,12 +119,6 @@ const ImageInput = z.object({
 });
 
 /** 按文件头认图片格式（与采购单、小程序图片同样的认法） */
-export function sniffImage(buf: Buffer): string | null {
-  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-  if (buf.length > 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
-  return null;
-}
 
 /** 存一张电子菜单/菜品图片（单张最大 10 MB，原图直传还原清晰度）：同一张图只存一份，返回它的编号（media 域 write 时事务外持 blob_gc 共享锁落盘） */
 export async function saveEmenuImage(sql: Sql, config: object, raw: unknown, actor: Actor): Promise<{ id: number; url: string }> {

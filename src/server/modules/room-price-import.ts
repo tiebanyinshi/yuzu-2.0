@@ -57,11 +57,12 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
-import { readSheet } from '../lib/sheet-read';
+import type { Sheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { buildWorkbook, type WbCell } from '../lib/xlsx';
+import type { WbCell } from '../lib/xlsx';
+import { prepareImport, readRoomPriceFile, writeWorkbook } from '../spreadsheets/run';
 import { xlsxReply } from '../lib/xlsx-reply';
 import { retiredRoomCodes, roomEntryKey } from './price-catalog';
 import { productWrite } from './product-library-hook';
@@ -243,16 +244,18 @@ function importDbError(e: unknown): unknown {
   return e;
 }
 
-function readTable(f: { csv?: string; xlsxBase64?: string; fixes: RoomPriceTableFixes }): {
+function readTable(
+  sheet: Sheet,
+  fixes: RoomPriceTableFixes,
+): {
   parsed: RoomPriceTableParse;
   sha256: string;
   header: string[];
   rows: { row: number; cells: string[] }[];
 } {
-  const sheet = readSheet(f, { findHeader: (cells) => isRoomPriceTableHeader(cells), headerScan: 10, anySheet: true });
   if (!isRoomPriceTableHeader(sheet.header)) throw unprocessable('IMPORT_KIND', '认不出是店里的《房间价格表》：表头要有「房间类型」「房间名称」「房号」。请用价格表右上角「导出」的那一份改好再导回来');
   // 导入框里改的格子套上去再读（文件本身不动，摘要 sha256 照文件算）
-  const fixed = applyRoomPriceTableFixes(sheet.header, sheet.rows, f.fixes);
+  const fixed = applyRoomPriceTableFixes(sheet.header, sheet.rows, fixes);
   if (fixed.badRows.length) throw unprocessable('IMPORT_FIX_ROW', `框里改的第 ${fixed.badRows.join('、')} 行不在这份表里：请重新选文件`);
   return { parsed: parseRoomPriceTable(fixed.header, fixed.rows, sheet.headerRow), sha256: sheet.sha256, header: fixed.header, rows: fixed.rows };
 }
@@ -316,6 +319,7 @@ const confirmedCodes = (codes: Record<string, string>) => Object.fromEntries(Obj
 async function computePreview(
   deps: Deps,
   db: Db,
+  file: Awaited<ReturnType<typeof readRoomPriceFile>>,
   f: {
     fileName: string;
     csv?: string;
@@ -330,9 +334,9 @@ async function computePreview(
 ) {
   const fixes = fixesOf(f.fixes);
   const sFix = settingsFixOf(f);
-  const sheet = readTable({ ...f, fixes: fixes ?? {} });
+  const sheet = readTable(file.prices, fixes ?? {});
   // 第二张表「单间设置」（5d-5，JG51）：没有这一张为 null，单间设置一律不动；框里改的、不导的套上去（JG55）
-  const settings = readRoomSettings(f, settingsFix(sFix));
+  const settings = readRoomSettings(file.settings, settingsFix(sFix));
   const places = settings ? await loadPlaces(db) : null;
   const { parsed, sha256 } = sheet;
   const codes = confirmedCodes(f.codes);
@@ -521,7 +525,7 @@ async function computePreview(
 
 export async function previewRoomPriceImport(deps: Deps, raw: unknown, canRules: boolean): Promise<RoomPriceImportPreview> {
   const f = parse(PreviewInput, raw);
-  return (await computePreview(deps, deps.sql, f, canRules)).preview;
+  return (await computePreview(deps, deps.sql, await readRoomPriceFile(f), f, canRules)).preview;
 }
 
 /** 导入（以表为准） */
@@ -532,23 +536,25 @@ export async function applyRoomPriceImport(deps: Deps, raw: unknown, ctx: OpCont
   const sFix = settingsFixOf(f);
   const requestHash = hashRequest({ ...f, clientKey: undefined, fixes: fixesOf(f.fixes) ?? undefined, settingsFixes: sFix?.settingsFixes, settingsSkip: sFix?.settingsSkip });
   // 写库撞上的数据库保护（重名、重号、触发器）：事务已回滚，回明确的「没导入」和原因（importDbError），不回 500
+  const prepared = await prepareImport(readRoomPriceFile(f));
   const write = withTx(deps.sql, async (tx) => {
     const prior = await priorSpaceImport(tx, f.clientKey, [requestHash]);
     if (prior !== null) return { id: prior, replayed: true };
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
     // 第二张表写了「不参加自动排房」的要改房态规则：规则锁排在台账锁前面（与休闲娱乐一键建同一个方向，docs/LOCKING.md）
-    if (touchesAutoExcluded(readRoomSettings(f, settingsFix(sFix)))) await lockSettings(tx);
+    const file = prepared();
+    if (touchesAutoExcluded(readRoomSettings(file.settings, settingsFix(sFix)))) await lockSettings(tx);
     await lockLedger(tx);
     await lockCategories(tx);
     await tx`SELECT id FROM room_groups WHERE store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
     await tx`SELECT id FROM room_categories WHERE store_id = ${currentStoreId()} AND deleted_at IS NULL ORDER BY id FOR UPDATE`;
     await tx`SELECT category_id FROM room_category_fee_plans WHERE store_id = ${currentStoreId()} ORDER BY category_id FOR UPDATE`;
     const canRules = can(ctx.actor, 'settings.manage');
-    const first = await computePreview(deps, tx, f, canRules);
+    const first = await computePreview(deps, tx, file, f, canRules);
     const spaceIds = [...first.state.spaces.values()].map((s) => Number(s.id)).sort((a, b) => a - b);
     if (spaceIds.length) await tx`SELECT id FROM spaces WHERE id IN ${tx(spaceIds)} ORDER BY id FOR UPDATE`;
     // 锁住以后重算（有没有人在用、房在哪一行都以这时为准）
-    const { preview: p, parsed, codes, state, newFloor, settingsPlan, dormant } = await computePreview(deps, tx, f, canRules);
+    const { preview: p, parsed, codes, state, newFloor, settingsPlan, dormant } = await computePreview(deps, tx, file, f, canRules);
     const errors = p.issues.filter((i) => i.level === 'error');
     if (errors.length || p.blocked.length) {
       throw unprocessable(
@@ -844,7 +850,7 @@ export async function exportRoomPriceTableXlsx(deps: Deps): Promise<Buffer> {
     ...x.rows.map((r) => ({ cells: r.map((v, i): WbCell => ({ v, style: i === sku ? 'note' : 'body' })) })),
   ];
   const merges = [`A1:${last}1`, ...x.groupSpans.filter((s) => s.to > s.from).map((s) => `A${s.from + 3}:A${s.to + 3}`)];
-  return buildWorkbook([{ name: '房间价格表', widths: [12, 18, 10, 9, 26, 16, 14, 24, 30, 10, 10, 10], rows, merges, freezeRows: 2, active: true }, await roomSettingsSheet(deps.sql, table)]);
+  return writeWorkbook([{ name: '房间价格表', widths: [12, 18, 10, 9, 26, 16, 14, 24, 30, 10, 10, 10], rows, merges, freezeRows: 2, active: true }, await roomSettingsSheet(deps.sql, table)]);
 }
 
 export function registerRoomPriceImportRoutes(app: FastifyInstance, deps: Deps): void {

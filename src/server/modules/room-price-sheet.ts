@@ -24,7 +24,7 @@ import { AppError } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import type { Sheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
-import { buildXlsx } from '../lib/xlsx';
+import { writeXlsx } from '../spreadsheets/run';
 import { xlsxReply } from '../lib/xlsx-reply';
 import { loadRoomCenterRules } from './room-center-fees';
 import { MAX_HOTEL_PLACE, placeHotelRooms } from './room-hotel-link';
@@ -69,7 +69,7 @@ export async function roomPriceExport(db: Db): Promise<Buffer> {
     const fee = plan ? feeCellsOf(plan) : null;
     return [c.name, c.groupName, DEPARTMENT_NAMES[departmentOf(rules, c)], ROOM_SOURCE_LABELS[c.source], cells.rooms, cells.kind, ...FEE_COLUMNS.map((k) => fee?.[k] ?? ''), c.otherNote];
   });
-  return buildXlsx({ name: ROOM_PRICE_SHEET, columns: ROOM_PRICE_COLUMNS.map((header, i) => ({ header, width: ROOM_PRICE_WIDTHS[i] })), rows });
+  return writeXlsx({ name: ROOM_PRICE_SHEET, columns: ROOM_PRICE_COLUMNS.map((header, i) => ({ header, width: ROOM_PRICE_WIDTHS[i] })), rows });
 }
 
 // ───────────────────────── 导入：算计划 ─────────────────────────

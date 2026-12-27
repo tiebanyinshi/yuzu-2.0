@@ -21,10 +21,11 @@ import { todayIn } from '../lib/dates';
 import { findOp, saveErpOp, submitOnce } from '../lib/op-keys';
 import { conflict, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
-import { readSheet } from '../lib/sheet-read';
+import type { Sheet } from '../lib/sheet-read';
+import { prepareImport, readImportFile, writeWorkbook } from '../spreadsheets/run';
 import { nextDocNo } from '../lib/tx';
 import { parse } from '../lib/validate';
-import { buildWorkbook, colName, type WbSheet, type WbValidation } from '../lib/xlsx';
+import { colName, type WbSheet, type WbValidation } from '../lib/xlsx';
 import { loadExpenseRules } from './expenses';
 import { logApproval } from './inventory/common';
 import { byMaterialCode } from './inventory';
@@ -39,8 +40,6 @@ const ApplyInput = RequestFile.extend({
   confirmRepeat: z.boolean().default(false),
 }).refine(...oneRequestFile);
 
-const isHeader = (cells: string[]) => DEPT_SHEET_REQUIRED.every((c) => cells.includes(c));
-
 async function me(db: Db, actor: Actor) {
   const [row] = await db<{ departmentId: number | null; departmentName: string | null }[]>`
     SELECT s.department_id, d.name AS department_name FROM staff s LEFT JOIN departments d ON d.id = s.department_id WHERE s.id = ${actor.id}`;
@@ -53,8 +52,9 @@ async function me(db: Db, actor: Actor) {
 }
 
 /** 逐行核对。返回预览（含要合成的需求单）；读不了文件、表头不对的直接报错 */
-async function plan(db: Db, f: z.infer<typeof PreviewInput>, actor: Actor, timezone: string): Promise<DeptSheetPreview> {
-  const sheet = readSheet(f, { dateColumns: ['期望到货日期'], findHeader: isHeader });
+const sheetOf = (f: z.infer<typeof PreviewInput>) => readImportFile(f, { required: DEPT_SHEET_REQUIRED, dateColumns: ['期望到货日期'] });
+
+async function plan(db: Db, sheet: Sheet, f: z.infer<typeof PreviewInput>, actor: Actor, timezone: string): Promise<DeptSheetPreview> {
   const col = (name = '') => sheet.header.indexOf(name);
   const missing = DEPT_SHEET_REQUIRED.filter((c) => col(c) < 0);
   if (missing.length) throw unprocessable('IMPORT_COLUMNS', `表头少了：${missing.join('、')}（请用「下载模板」的需求表：${DEPT_SHEET_COLUMNS.join('、')}）`);
@@ -204,7 +204,8 @@ function chunks(rows: DeptSheetRow[]): DeptSheetRow[][] {
 }
 
 export async function previewDeptSheet(deps: Deps, raw: unknown, actor: Actor): Promise<DeptSheetPreview> {
-  return plan(deps.sql, parse(PreviewInput, raw), actor, deps.config.timezone);
+  const f = parse(PreviewInput, raw);
+  return plan(deps.sql, await sheetOf(f), f, actor, deps.config.timezone);
 }
 
 async function sheetResult(db: Db, importId: number, replayed: boolean): Promise<DeptSheetResult> {
@@ -225,11 +226,12 @@ export async function applyDeptSheet(deps: Deps, raw: unknown, actor: Actor, ip?
     if (!req?.importId) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一张需求单，请刷新页面后重新选择文件');
     return Number(req.importId);
   };
+  const prepared = await prepareImport(sheetOf(f));
   const r = await submitOnce(deps.sql, { ...op, find }, async (tx) => {
-    const first = readSheet(f, { dateColumns: ['期望到货日期'], findHeader: isHeader });
+    const sheet = prepared();
     // 同一份文件串行处理（与集采导入同一把锁）：「以前导入过」的核对与写入不会两边都漏看
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`request_import:${first.sha256}`}, 0))`;
-    const p = await plan(tx, f, actor, deps.config.timezone);
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`request_import:${sheet.sha256}`}, 0))`;
+    const p = await plan(tx, sheet, f, actor, deps.config.timezone);
     if (p.issueCount) throw rowsInvalid(p.rows.filter((x) => x.issues.length));
     if (p.previous && !f.confirmRepeat) {
       throw conflict('IMPORT_REPEAT', `这份文件 ${p.previous.createdByName} 已经导入过（合成 ${p.previous.requestCount} 张需求单）；要再导入一次请勾「确认再导入一次」`, { importId: p.previous.id });
@@ -377,7 +379,7 @@ export async function deptSheetTemplate(db: Db): Promise<Buffer> {
     ...(purposes.length ? [{ name: 'opt_purpose', sheet: '选项', range: `$B$2:$B$${purposes.length + 1}` }] : []),
     ...(mats.length ? [{ name: 'opt_material', sheet: '选项', range: `$C$2:$C$${mats.length + 1}` }] : []),
   ];
-  return buildWorkbook([main, guide, options], names);
+  return writeWorkbook([main, guide, options], names);
 }
 
 export function registerRequestSheetRoutes(app: FastifyInstance, deps: Deps) {

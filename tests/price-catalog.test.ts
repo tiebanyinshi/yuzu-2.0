@@ -29,7 +29,7 @@ import { priceQuote, quoteUnit, serviceFeeOf, ticketQuoteEntries } from '../src/
 import type { WbSheet } from '../src/server/lib/xlsx';
 import { OLD_DISH_SHEET, priceSheet as sheet, priceWorkbook as workbook, type Row } from './price-workbook';
 import { readXlsx } from '../src/server/lib/xlsx-read';
-import { minutesOf, parsePriceCatalog, roomNumbersOf, windowOf, yuanToCents } from '../src/server/modules/price-catalog/parse';
+import { minutesOf, parsePriceCatalog, roomNumbersOf, windowOf, yuanToCents } from '../src/server/spreadsheets/price-catalog/parse';
 import { itemCategoryKey, itemCategoryTabs, matchesItemSearch } from '../src/shared/catalog';
 import type { Catalog } from '../src/shared/types';
 import type { DiningMenu } from '../src/shared/dining';

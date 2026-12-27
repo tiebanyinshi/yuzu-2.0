@@ -60,6 +60,24 @@ describe('子进程管家', { timeout: 60_000 }, () => {
     expect((await w.run({ say: '还能用' })).said).toBe('还能用');
   });
 
+  it('排队超时只撤掉排队的任务，释放名额，迟到的取消不影响下一件', async () => {
+    const w = worker({ queueMax: 1, queueTimeoutMs: 35 });
+    const { pid } = await w.run({ say: '冷启动不受排队时限影响' });
+    const hung = failure(w.run({ hang: true }));
+    const ctl = new AbortController();
+    const behind = failure(w.run({ say: '过期' }, ctl.signal));
+    expect((await failure(w.run({ say: '队满' }))).message).toBe('试验排队的太多');
+    expect(await behind).toEqual({ why: 'busy', message: '试验排队超时' });
+    expect(alive(pid)).toBe(true);
+    const next = failure(w.run({ say: '刚排上' }));
+    ctl.abort();
+    expect((await failure(w.run({ say: '仍然队满' }))).message).toBe('试验排队的太多');
+    await w.stop();
+    expect((await next).why).toBe('stopped');
+    expect((await hung).why).toBe('stopped');
+    expect((await w.run({ say: '恢复' })).said).toBe('恢复');
+  });
+
   it('做太久：只失败那一件，排着的换个新进程接着做', async () => {
     const w = worker({ runTimeoutMs: 500 });
     const { pid } = await w.run({ say: '起来' });

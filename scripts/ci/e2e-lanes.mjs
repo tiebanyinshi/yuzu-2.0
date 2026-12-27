@@ -13,7 +13,7 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import postgres from 'postgres';
-import { browserAppMocks, lanesOf } from './e2e-plan.mjs';
+import { attendanceFixtureEnv, browserAppMocks, lanesOf } from './e2e-plan.mjs';
 export { lanesOf, laneDatabaseUrl } from './e2e-plan.mjs';
 
 export const SEEDS = ['seed-demo', 'seed-inventory-demo', 'seed-frontdesk-demo', 'seed-billing-demo', 'seed-legacy-demo'];
@@ -76,7 +76,7 @@ async function runLane(lane, { adminUrl, logDir }) {
     if (!(await waitHealthy(base))) return fail(`启动应用（端口 ${lane.port}）`);
     // 参数原样交给 shell（测试计划里已经逐个加了单引号，与原来分组 job 的写法一样）；输出目录按通道分开，几个 Playwright 不互相清掉截图
     const code = await run(`npx playwright test ${lane.args} --reporter=list,json --output=test-results/${lane.id}`, [], {
-      env: { E2E_BASE_URL: base, PLAYWRIGHT_JSON_OUTPUT_FILE: `e2e-results/${lane.id}.json` },
+      env: { ...attendanceFixtureEnv(lane.files, lane.databaseUrl), E2E_BASE_URL: base, PLAYWRIGHT_JSON_OUTPUT_FILE: `e2e-results/${lane.id}.json` },
       log,
       prefix,
       shell: true,

@@ -28,7 +28,8 @@ import type { Actor, Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { conflict, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { readSheet } from '../../lib/sheet-read';
+import type { Sheet } from '../../lib/sheet-read';
+import { prepareImport, readImportFile } from '../../spreadsheets/run';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { claimOp, saveErpOp } from '../../lib/op-keys';
@@ -48,13 +49,13 @@ const ApplyInput = sheetFile(120)
   .refine(oneFile, PICK_ONE);
 
 const DATE_COLUMNS = ['入库日期', '生产日期', '到期日'];
-const isHeader = (cells: string[]) => RECEIPT_IMPORT_REQUIRED.every((c) => cells.includes(c));
 
 type Mat = Pick<Material, 'id' | 'code' | 'formerCodes' | 'name' | 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals' | 'expiryTracked' | 'shelfLifeDays'>;
 
 /** 逐行核对。返回预览（含要合成的单据）；读不了文件、表头不对的直接报错 */
-async function plan(db: Db, f: z.infer<typeof PreviewInput>, timezone: string): Promise<ReceiptImportPreview> {
-  const sheet = readSheet(f, { dateColumns: DATE_COLUMNS, findHeader: isHeader });
+const sheetOf = (f: z.infer<typeof PreviewInput>) => readImportFile(f, { required: RECEIPT_IMPORT_REQUIRED, dateColumns: DATE_COLUMNS });
+
+async function plan(db: Db, sheet: Sheet, f: z.infer<typeof PreviewInput>, timezone: string): Promise<ReceiptImportPreview> {
   const col = (name: string) => sheet.header.indexOf(name);
   const missing = RECEIPT_IMPORT_REQUIRED.filter((c) => col(c) < 0);
   if (missing.length) throw unprocessable('IMPORT_COLUMNS', `表头少了：${missing.join('、')}（请用「下载模板」的入库台账：${RECEIPT_IMPORT_COLUMNS.join('、')}）`);
@@ -244,7 +245,8 @@ function chunks(rows: ReceiptImportRow[]): ReceiptImportRow[][] {
 }
 
 export async function previewReceiptImport(deps: Deps, raw: unknown): Promise<ReceiptImportPreview> {
-  return plan(deps.sql, parse(PreviewInput, raw), deps.config.timezone);
+  const f = parse(PreviewInput, raw);
+  return plan(deps.sql, await sheetOf(f), f, deps.config.timezone);
 }
 
 export async function receiptImportResult(db: Db, importId: number, replayed: boolean): Promise<ReceiptImportResult> {
@@ -265,14 +267,15 @@ export async function receiptImportResult(db: Db, importId: number, replayed: bo
 export async function applyReceiptImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<ReceiptImportResult> {
   const f = parse(ApplyInput, raw);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
+  const prepared = await prepareImport(sheetOf(f));
   const r = await withTx(deps.sql, async (tx) => {
     const op = { key: f.clientKey, type: 'receipt_import', requestHash, staffId: actor.id } as const;
     const done = await claimOp(tx, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' });
     if (done !== null) return { id: done, replayed: true };
-    const first = readSheet(f, { dateColumns: DATE_COLUMNS, findHeader: isHeader });
+    const sheet = prepared();
     // 同一份文件串行处理：「以前导入过」的核对与写入不会两边都漏看（文件摘要的唯一约束兜底）
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`receipt_import:${first.sha256}`}, 0))`;
-    const p = await plan(tx, f, deps.config.timezone);
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`receipt_import:${sheet.sha256}`}, 0))`;
+    const p = await plan(tx, sheet, f, deps.config.timezone);
     if (p.issueCount) throw badRows(p.rows, '导入');
     if (p.previous) {
       throw conflict('IMPORT_REPEAT', `这份文件 ${p.previous.createdByName} 已经导入过（生成 ${p.previous.docCount} 张库管入库），同一份文件不能再导入：重复入库会多出库存`, {
@@ -293,7 +296,7 @@ export async function applyReceiptImport(deps: Deps, raw: unknown, actor: Actor,
     await tx`SELECT id FROM materials WHERE id IN ${tx(materialIds)} ORDER BY id FOR UPDATE`;
     // 锁住物料以后再算一遍（Codex 审查 785ca18）：上面那一遍读物料时还没上锁，期间有人改了换算、单位或效期设置，
     // 数量与金额就是按旧档案算的，而开单（prepare）按新档案算——两边对不上。锁住以后的这一遍与上一遍逐行比，不一样就整份不导
-    const again = await plan(tx, f, deps.config.timezone);
+    const again = await plan(tx, sheet, f, deps.config.timezone);
     if (JSON.stringify(again.rows) !== JSON.stringify(p.rows)) {
       throw conflict('IMPORT_STALE', '导入的这一刻有物料的档案（单位换算、效期等）刚被改过，这份台账没有导入；请重新预览、核对后再导入');
     }

@@ -7,20 +7,9 @@
 //   再删旧草稿的条目、写新条目。草稿不参与开单，不涉及别的模块的锁。
 
 import type { FastifyInstance } from 'fastify';
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { MAX_ITEM_ROOM_GROUP_NAME, MAX_ITEM_ROOM_GROUPS } from '@shared/item-room-groups';
-import {
-  PRICE_IMPORT_MODES,
-  PRICE_SHEET_NAMES,
-  PRICE_SHEETS,
-  priceCounts,
-  priceNameKey,
-  splitAppend,
-  type PriceCatalogEntry,
-  type PriceCatalogSet,
-  type PriceImportPreview,
-} from '@shared/price-catalog';
+import { PRICE_IMPORT_MODES, PRICE_SHEET_NAMES, PRICE_SHEETS, priceNameKey, splitAppend, type PriceCatalogEntry, type PriceCatalogSet, type PriceImportPreview } from '@shared/price-catalog';
 import { guard, guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
@@ -29,14 +18,12 @@ import { assertNotFenced, lockOpKey } from '../../lib/fences';
 import { erpOpAbandoned } from '../erp-ops';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
-import { buildWorkbook } from '../../lib/xlsx';
-import { readXlsx, XlsxReadError } from '../../lib/xlsx-read';
+import { readCatalogFile, downloadSignal, writeWorkbook } from '../../spreadsheets/run';
 import { replyCreated, replyXlsx } from '../../lib/replies';
 import { exportPriceCatalog, priceCategoryChecks } from './checks';
 import { assignItemCodes, backfillPriceItemCodes } from './item-codes';
 import { registerPriceCatalogEditRoutes } from './edit';
 import { lockStoreCatalog, registerPriceLinkRoutes, syncCatalogItems } from './links';
-import { parsePriceCatalog, PriceFileError } from './parse';
 import { priceSheet, priceSheets } from './sheet-io';
 import { activePriceCatalog, entriesOf, PRICE_LIVE_ENTRY, priceCatalogOverview, priceCatalogSet, retiredRoomCodes, roomEntryKey, rowOf } from './read';
 import { backfillStoreLinkedCodes, storeLinkedRows } from './store-linked';
@@ -77,45 +64,6 @@ const ImportInput = FileFields.extend({
   roomSyncConfirmed: z.boolean().optional(),
 });
 
-// ───────────────────────── 读文件 ─────────────────────────
-
-function previewOf(f: z.infer<typeof FileFields>): PriceImportPreview & { digest: string } {
-  const buf = Buffer.from(f.xlsxBase64, 'base64');
-  if (!/\.xlsx$/i.test(f.fileName)) throw unprocessable('IMPORT_FILE_INVALID', '只能导入 Excel（.xlsx）；老版本的 .xls 请另存为 .xlsx');
-  let book;
-  let parsed;
-  try {
-    book = readXlsx(buf);
-    parsed = parsePriceCatalog(book, { only: f.sheet, fileName: f.fileName });
-  } catch (error) {
-    if (error instanceof XlsxReadError || error instanceof PriceFileError) throw unprocessable('IMPORT_FILE_INVALID', error.message);
-    throw error;
-  }
-  // 只导一张表：条数对照只列这一张（别的表照旧，不算差了几项）
-  const all = priceCounts(parsed.entries);
-  const counts = f.sheet ? all.counts.filter((c) => c.sheet === f.sheet) : all.counts;
-  const total = f.sheet ? { expected: counts[0]!.expected, actual: counts[0]!.actual } : all.total;
-  const sha256 = createHash('sha256').update(buf).digest('hex');
-  const errorCount = parsed.issues.filter((i) => i.level === 'error').length;
-  const preview: PriceImportPreview = {
-    fileName: f.fileName,
-    sha256,
-    entries: parsed.entries,
-    issues: parsed.issues,
-    errorCount,
-    warningCount: parsed.issues.length - errorCount,
-    counts,
-    total,
-    notes: parsed.notes,
-    ...(f.sheet ? { sheet: f.sheet } : {}),
-  };
-  // 导入方式也算进摘要：预览时选的「只追加」，导入时换成「以新表为准」的拒绝（要重新预览、看清楚再导）
-  const digest = createHash('sha256')
-    .update(JSON.stringify({ sheet: f.sheet ?? null, mode: f.mode, entries: parsed.entries, notes: parsed.notes }))
-    .digest('hex');
-  return { ...preview, digest };
-}
-
 // ───────────────────────── 导入成草稿 ─────────────────────────
 
 /** 只导一张表、只追加时对着的那一份：现在的草稿，没有草稿就是生效中的 */
@@ -131,7 +79,7 @@ async function baseSet(db: Db | Tx, draft?: { id: number; title: string; notes: 
 
 export async function previewPriceCatalog(deps: Deps, raw: unknown): Promise<PriceImportPreview & { digest: string }> {
   const f = parse(FileFields, raw);
-  const p = previewOf(f);
+  const p = await readCatalogFile(f);
   if (f.mode !== 'append') {
     const roomSync = await buildImportRoomSyncPreview(deps.sql, p.entries);
     return roomSync ? { ...p, roomSync } : p;
@@ -147,7 +95,7 @@ export async function previewPriceCatalog(deps: Deps, raw: unknown): Promise<Pri
 
 export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContext): Promise<PriceCatalogSet> {
   const f = parse(ImportInput, raw);
-  const p = previewOf(f);
+  const p = await readCatalogFile(f);
   if (p.digest !== f.previewDigest) throw unprocessable('IMPORT_STALE', '这份文件与预览时的不一样，请重新预览、核对后再导入');
   if (p.errorCount > 0) throw unprocessable('IMPORT_INVALID', `有 ${p.errorCount} 处问题，整份没有导入；请按预览里写的工作表、行号改好再导`);
   if (f.roomSyncConfirmed === false || f.roomGroupAssignments) {
@@ -289,8 +237,8 @@ export async function importPriceCatalog(deps: Deps, raw: unknown, ctx: OpContex
 // ───────────────────────── 导入模板 ─────────────────────────
 
 /** 与《价目表 1119》同结构的几张表（表头照原表；数据行留空、没有项目编码一列，TZ1；零点菜品 3c 起不在里面） */
-export function priceCatalogTemplate(storeName = ''): Buffer {
-  return buildWorkbook(priceSheets([], storeName, {}, [], true));
+export function priceCatalogTemplate(storeName = ''): Promise<Buffer> {
+  return writeWorkbook(priceSheets([], storeName, {}, [], true));
 }
 
 export function registerPriceCatalogRoutes(app: FastifyInstance, deps: Deps) {
@@ -304,9 +252,9 @@ export function registerPriceCatalogRoutes(app: FastifyInstance, deps: Deps) {
     // 各模块单独的模板（?sheet=room……）：照门店从总表拆出来的那张表的格式，数据留空
     const { sheet } = parse(SheetQuery, req.query ?? {});
     if (sheet) {
-      return replyXlsx(reply, `${PRICE_SHEET_NAMES[sheet]}.xlsx`, buildWorkbook([{ ...priceSheet(sheet, [], await storeName(), [], true), active: true }]));
+      return replyXlsx(reply, `${PRICE_SHEET_NAMES[sheet]}.xlsx`, await writeWorkbook([{ ...priceSheet(sheet, [], await storeName(), [], true), active: true }], [], downloadSignal(reply)));
     }
-    return replyXlsx(reply, '价目表导入模板.xlsx', priceCatalogTemplate(await storeName()));
+    return replyXlsx(reply, '价目表导入模板.xlsx', await priceCatalogTemplate(await storeName()));
   });
   // 按导入模板的格式导出（?sheet= 只导这一张）：页面改过的也在里面，导出的文件原样再导入不丢、不重复
   app.get('/api/admin/price-catalog/sets/:id/export-sheets', { preHandler: manage }, async (req, reply) => {
@@ -320,7 +268,7 @@ export function registerPriceCatalogRoutes(app: FastifyInstance, deps: Deps) {
     return replyXlsx(
       reply,
       sheet ? `${PRICE_SHEET_NAMES[sheet]}.xlsx` : `${set.title}（导入格式）.xlsx`,
-      buildWorkbook(sheet ? [{ ...priceSheet(sheet, entries, name, linked), active: true }] : priceSheets(entries, name, set.notes, linked)),
+      await writeWorkbook(sheet ? [{ ...priceSheet(sheet, entries, name, linked), active: true }] : priceSheets(entries, name, set.notes, linked), [], downloadSignal(reply)),
     );
   });
   // 门店价格里只看的门票、夜间票与餐价（店主 2026-12-11，PL1：在门票页、餐段改；带门店的项目编码）

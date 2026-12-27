@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { JobTitle, OverwriteBatch, OverwritePreview } from '../src/shared/oa-jobs';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, holdLock, waitForLockWaiters, login, PASSWORD, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;
 const err = (r: { body: unknown }) => (r.body as { error: { code: string } }).error?.code;
@@ -86,7 +86,19 @@ test('员工信息导入覆盖', async ({ step }) => {
       clientKey: randomUUID(),
     };
     expect((await api(ctx.app, staffCookie, 'POST', '/api/oa/staff-overwrites', body)).status).toBe(403);
-    const r = await api<{ batch: OverwriteBatch; replayed: boolean }>(ctx.app, ctx.owner, 'POST', '/api/oa/staff-overwrites', body);
+    const submit = () => api<{ batch: OverwriteBatch; replayed: boolean }>(ctx.app, ctx.owner, 'POST', '/api/oa/staff-overwrites', body);
+    // 两次提交都到达操作编号锁再放行，后到的一次必须查到同一批。
+    const release = await holdLock(ctx.sql, (tx) => tx`SELECT pg_advisory_xact_lock(hashtextextended(${body.clientKey}, 0))`);
+    const requests = [submit(), submit()];
+    try {
+      await waitForLockWaiters(ctx.sql, 2);
+    } finally {
+      await release();
+    }
+    const results = await Promise.all(requests);
+    expect(results.map((x) => x.status).sort()).toEqual([200, 201]);
+    const r = results.find((x) => x.status === 201)!;
+    expect(results.find((x) => x.status === 200)?.body).toMatchObject({ replayed: true, batch: { id: r.body.batch.id } });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     batch = r.body.batch;
     expect(batch.counts).toMatchObject({ update: 1, error: 1 });
@@ -96,6 +108,11 @@ test('员工信息导入覆盖', async ({ step }) => {
     const again = await api<{ replayed: boolean }>(ctx.app, ctx.owner, 'POST', '/api/oa/staff-overwrites', body);
     expect(again.status).toBe(200);
     expect(again.body.replayed).toBe(true);
+    for (const changed of [{ csv: body.csv.replace('王小一', '李小二') }, { fileName: '改名.csv' }]) {
+      const mismatch = await api(ctx.app, ctx.owner, 'POST', '/api/oa/staff-overwrites', { ...body, ...changed });
+      expect(mismatch.status).toBe(409);
+      expect(err(mismatch)).toBe('IDEMPOTENCY_CONFLICT');
+    }
     const [row] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_staff_overwrites`;
     expect(row?.n).toBe(1);
     // 有员工的职位不能删

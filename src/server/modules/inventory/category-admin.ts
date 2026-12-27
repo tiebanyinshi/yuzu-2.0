@@ -29,6 +29,7 @@ import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { listMaterialCategories } from './categories';
 import { guessCategoryCode } from '@shared/category-guess';
+import { readCategoryFile, prepareImport } from '../../spreadsheets/run';
 import { categoryWorkbook, planCategoryImport } from './category-import';
 import { categoryTextProblem, inactiveCategory, keepKey, lockCategories, nextMaterialCodes, replayOf, syncCategoryText } from './category-write';
 
@@ -217,15 +218,16 @@ async function updateCategory(deps: Deps, id: number, raw: unknown, ctx: Ctx) {
 
 export async function previewCategoryImport(deps: Deps, raw: unknown): Promise<CategoryImportPreview> {
   const f = parse(PreviewInput, raw);
-  return { fileName: f.fileName, ...(await planCategoryImport(deps.sql, f)).preview };
+  return { fileName: f.fileName, ...(await planCategoryImport(deps.sql, await readCategoryFile(f))).preview };
 }
 
 async function importCategories(deps: Deps, raw: unknown, ctx: Ctx) {
   const { clientKey, ...f } = parse(ImportInput, raw);
+  const prepared = await prepareImport(readCategoryFile(f));
   return categoryOp(deps, clientKey, { op: 'import', ...f }, ctx, async (tx) => {
     await lockTable(tx);
     await tx`SELECT id FROM material_categories ORDER BY id FOR NO KEY UPDATE`;
-    const { preview, writes } = await planCategoryImport(tx, f);
+    const { preview, writes } = await planCategoryImport(tx, prepared());
     if (preview.digest !== f.digest) throw conflict('IMPORT_CHANGED', '预览以后分类表又改过了，请重新预览、核对以后再写入');
     if (preview.issues.length && !f.skipInvalid) throw unprocessable('IMPORT_INVALID', `有 ${preview.issues.length} 行有问题：改好再导，或勾选「有问题的先跳过」`);
     if (!writes.length) throw unprocessable('IMPORT_NOTHING', '没有要改的：表里的小类都已经有了、一样');
@@ -322,8 +324,9 @@ export function registerMaterialCategoryRoutes(app: FastifyInstance, deps: Deps)
   app.post(P, { preHandler: manage }, async (req) => createCategory(deps, req.body, ctxOf(req)));
   app.put(`${P}/:id`, { preHandler: manage }, async (req) => updateCategory(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   app.get(`${P}/workbook`, { preHandler: manage }, async (_req, reply) => {
+    const buffer = await categoryWorkbook(await listMaterialCategories(deps.sql, { withInactive: true }));
     attachment(reply, CATEGORY_IMPORT_TEMPLATE_FILE, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(categoryWorkbook(await listMaterialCategories(deps.sql, { withInactive: true })));
+    return reply.send(buffer);
   });
   app.post(`${P}/import/preview`, { preHandler: manage, bodyLimit }, async (req) => previewCategoryImport(deps, req.body));
   app.post(`${P}/import`, { preHandler: manage, bodyLimit }, async (req) => importCategories(deps, req.body, ctxOf(req)));

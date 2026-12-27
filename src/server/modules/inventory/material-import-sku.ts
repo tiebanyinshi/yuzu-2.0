@@ -8,7 +8,7 @@ import { formatAmount } from '@shared/money';
 import { parseQty, qtyDecimals } from '@shared/quantity';
 import { isMeasuredUnit, matchCategory, tidyName } from '@shared/old-stock';
 import { codesAfter } from './category-write';
-import { roundYuanToCents, scmCode, type ImportLine, type MaterialSheetFormat } from './material-import-format';
+import { roundYuanToCents, scmCode, type ImportLine, type MaterialSheetFormat } from '../../spreadsheets/inventory/material-import-format';
 
 export interface SkuCategory {
   id: number;

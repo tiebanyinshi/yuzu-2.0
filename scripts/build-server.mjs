@@ -20,6 +20,8 @@ await build({ ...common, entryPoints: ['src/server/cli.ts'], outfile: 'dist/serv
 await build({ ...common, entryPoints: ['src/server/floorplan/worker.ts'], outfile: 'dist/server/floorplan-worker.js' });
 // 人脸模型进程（人脸 2.0，docs/FACE_V2.md 第 3 节）：应用用到才起它，闲置停掉；模型文件按 models.sha256.json 核对后拷到 dist/server/face-models
 await build({ ...common, entryPoints: ['src/server/face/worker.ts'], outfile: 'dist/server/face-worker.js' });
+// 表格的解析与生成独立运行
+await build({ ...common, entryPoints: ['src/server/spreadsheets/worker.ts'], outfile: 'dist/server/spreadsheet-worker.js' });
 // 微信小程序网关（小程序线，docs/MINIPROGRAM.md）：只在网关服务器上跑，门店 Mac mini 不跑
 await build({ ...common, entryPoints: ['src/gateway/index.ts'], outfile: 'dist/gateway/index.js' });
 await mkdir('dist/server/migrations', { recursive: true });

@@ -1,4 +1,5 @@
 import { every } from './lib/throttle';
+import { stopSheetWorker } from './spreadsheets/run';
 import { buildApp } from './app';
 import { purgeExpiredSessions } from './auth/session';
 import { ensureInitialOwner } from './bootstrap';
@@ -184,6 +185,7 @@ async function main() {
       await mpApp?.close();
       await canteenApp?.close();
       await staffMpApp?.close();
+      await stopSheetWorker();
       // 正在跑的每分钟任务收尾再断库（最多等到上面的 10 秒强退）
       await sweeping;
       await presence.release();

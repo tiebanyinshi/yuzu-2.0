@@ -34,9 +34,11 @@ import { todayIn } from '../lib/dates';
 import { findOp, openOp, saveErpOp } from '../lib/op-keys';
 import { notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
-import { readSheet, type Sheet } from '../lib/sheet-read';
+import type { Sheet } from '../lib/sheet-read';
+import { columnsOf } from '../spreadsheets/product-columns';
+import { prepareImport, readImportFile } from '../spreadsheets/run';
 import { idParam, parse } from '../lib/validate';
-import { buildXlsx } from '../lib/xlsx';
+import { writeXlsx } from '../spreadsheets/run';
 import { byMaterialCode } from './inventory';
 import { loadQuoteRefs, readQuote } from './shop-quote-row';
 
@@ -55,54 +57,6 @@ const ApplyInput = FileFields.extend({
   /** 建好以后一并提交审核（同在 SKU 维护里逐条点「提交」）；覆盖的草稿也一并提交 */
   submit: z.boolean().default(false),
 }).refine(oneFile, { message: '请选择一个 CSV 或 Excel 文件', path: ['csv'] });
-
-/** 规范名 → 表头里可能的写法（去空格、全角括号与斜杠换半角后比，不分大小写） */
-const ALIASES: Record<string, string[]> = {
-  SKU编码: ['SKU编码', 'SKU', 'SKU编号', '商品编码'],
-  物料编码: ['物料编码', '物品编号', 'SCM物品编号', '新物品编号', '物料编号'],
-  物料名称: ['物料名称', '物品名称', '商品名称'],
-  供应商编码: ['供应商编码', '供应商编号'],
-  供应商名称: ['供应商名称', '供应商'],
-  '未税单价（元）': ['未税单价（元）', '未税单价', '单价（元）', '单价'],
-  '税率（%）': ['税率（%）', '税率'],
-  起订量: ['起订量', '最小起订量'],
-  '交期（天）': ['交期（天）', '交期'],
-  '运费（元）': ['运费（元）', '运费'],
-  价格有效期至: ['价格有效期至', '有效期至', '价格有效期', '有效期'],
-  适用门店: ['适用门店', '门店'],
-  备注: ['备注'],
-};
-const norm = (s: string) =>
-  s
-    .replace(/[\s*＊]/g, '')
-    .replace(/（/g, '(')
-    .replace(/）/g, ')')
-    .replace(/／/g, '/')
-    .toUpperCase();
-const NORM = Object.fromEntries(Object.entries(ALIASES).map(([k, v]) => [k, v.map(norm)]));
-const columnsOf = (header: string[]) => {
-  const normed = header.map(norm);
-  const col = new Map<string, number>();
-  for (const [name, aliases] of Object.entries(NORM)) {
-    const i = aliases.map((a) => normed.indexOf(a)).find((x) => x >= 0);
-    if (i !== undefined) col.set(name, i);
-  }
-  return col;
-};
-const isHeader = (cells: string[]) => {
-  const col = columnsOf(cells);
-  return col.has('SKU编码') && (col.has('物料编码') || col.has('物料名称'));
-};
-const readSkuSheet = (f: { csv?: string; xlsxBase64?: string }) =>
-  readSheet(f, {
-    findHeader: isHeader,
-    headerScan: 12,
-    anySheet: true,
-    dateColumnsFor: (header) => {
-      const i = columnsOf(header).get('价格有效期至');
-      return [i === undefined ? null : header[i]];
-    },
-  });
 
 type Ready = ShopSkuImportReady & {
   materialId: number;
@@ -142,8 +96,7 @@ interface Plan {
   warnings: ShopSkuImportIssue[];
 }
 
-async function plan(db: Db, f: { csv?: string; xlsxBase64?: string }, today: string, overwrite = false): Promise<Plan> {
-  const sheet = readSkuSheet(f);
+async function plan(db: Db, sheet: Sheet, today: string, overwrite = false): Promise<Plan> {
   const col = columnsOf(sheet.header);
   const missing: string[] = SHOP_SKU_IMPORT_REQUIRED.filter((c) => !col.has(c));
   if (!col.has('物料编码') && !col.has('物料名称')) missing.push('物料编码（或物料名称）');
@@ -278,7 +231,7 @@ async function duplicateOf(db: Db, sha256: string): Promise<ShopSkuImportPreview
 
 export async function previewSkuImport(deps: Deps, raw: unknown): Promise<ShopSkuImportPreview> {
   const f = parse(FileInput, raw);
-  const p = await plan(deps.sql, f, todayIn(deps.config.timezone), f.overwrite);
+  const p = await plan(deps.sql, await readImportFile(f, 'sku'), todayIn(deps.config.timezone), f.overwrite);
   return {
     fileName: f.fileName,
     fileSha256: p.sheet.sha256,
@@ -338,11 +291,12 @@ async function listSkuImports(db: Db): Promise<ShopSkuImportResult[]> {
 export async function applySkuImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: ShopSkuImportResult; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
   const op = { key: f.clientKey, type: 'mall_sku_import', requestHash: hashRequest({ ...f, clientKey: undefined, kind: 'mall_skus' }) } as const;
+  const prepared = await prepareImport(readImportFile(f, 'sku'));
   const today = todayIn(deps.config.timezone);
   const r = await deps.sql.begin(async (tx) => {
     const seen = await openOp(tx, op.key, op.type, (db) => findOp(db, op, { mismatch: '该操作编号已用于另一次导入，请刷新页面后重新选择文件' }));
     if (seen !== null) return { id: seen, replayed: true };
-    const first = readSkuSheet(f);
+    const first = prepared();
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`erp_import:mall_skus:${first.sha256}`}, 0))`;
     const keep = (importId: number) => saveErpOp(tx, { ...op, staffId: actor.id }, importId);
     const dup = await duplicateOf(tx, first.sha256);
@@ -352,11 +306,11 @@ export async function applySkuImport(deps: Deps, raw: unknown, actor: Actor, ip?
     }
     // 覆盖已有的：按 id 升序锁住要改的那几条 SKU 再算；算出来要改的有没锁上的（预览之后变了）就补锁再算，直到要改的都在锁里
     const locked = new Set<number>();
-    let p = await plan(tx, f, today, f.overwrite);
+    let p = await plan(tx, first, today, f.overwrite);
     for (let unlocked = p.updates.map((u) => u.id).filter((id) => !locked.has(id)); unlocked.length; unlocked = p.updates.map((u) => u.id).filter((id) => !locked.has(id))) {
       await tx`SELECT id FROM mall_skus WHERE id = ANY(${unlocked}::bigint[]) ORDER BY id FOR UPDATE`;
       for (const id of unlocked) locked.add(id);
-      p = await plan(tx, f, today, f.overwrite);
+      p = await plan(tx, first, today, f.overwrite);
     }
     if (!p.ready.length && !p.updates.length) {
       throw unprocessable('IMPORT_NOTHING', `没有能导入的 SKU：${p.skipped.length} 行编码已存在、${p.failed.length} 行有问题`, { skipped: p.skipped, failed: p.failed });
@@ -456,9 +410,9 @@ export async function applySkuImport(deps: Deps, raw: unknown, actor: Actor, ip?
 }
 
 /** 模板：表头 + 两行示例（示例行导入前删掉；物料、供应商写本店的编码） */
-export function skuImportTemplate(): Buffer {
+export function skuImportTemplate(): Promise<Buffer> {
   const widths: Record<string, number> = { SKU编码: 14, 物料名称: 18, 供应商名称: 18, 价格有效期至: 13, 适用门店: 16, 备注: 20 };
-  return buildXlsx({
+  return writeXlsx({
     name: 'SKU导入',
     columns: SHOP_SKU_IMPORT_COLUMNS.map((c) => ({ header: (SHOP_SKU_IMPORT_REQUIRED as readonly string[]).includes(c) ? `${c}*` : c, width: widths[c] ?? 11 })),
     rows: [
@@ -473,8 +427,9 @@ export function registerShopSkuImportRoutes(app: FastifyInstance, deps: Deps) {
   const P = '/api/erp/shop/sku-imports';
   const bodyLimit = 4 * 1024 * 1024;
   app.get(`${P}/template`, { preHandler: manage }, async (_req, reply) => {
+    const buffer = await skuImportTemplate();
     attachment(reply, '商城SKU导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return reply.send(skuImportTemplate());
+    return reply.send(buffer);
   });
   app.get(P, { preHandler: manage }, async () => listSkuImports(deps.sql));
   app.get(`${P}/:id`, { preHandler: manage }, async (req) => getSkuImport(deps.sql, parse(idParam, req.params).id));

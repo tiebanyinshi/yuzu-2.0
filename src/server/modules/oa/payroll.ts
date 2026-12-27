@@ -46,9 +46,10 @@ import type { AppConfig } from '../../config';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { readSheet, type Sheet } from '../../lib/sheet-read';
+import type { Sheet } from '../../lib/sheet-read';
+import { readPayrollFile, writeWorkbook } from '../../spreadsheets/run';
 import { parse } from '../../lib/validate';
-import { buildWorkbook, colName, type WbSheet } from '../../lib/xlsx';
+import { colName, type WbSheet } from '../../lib/xlsx';
 import { DEFAULT_STORE_ID } from '../../lib/store-context';
 import { replyXlsx } from '../../lib/replies';
 import { onDuplicate } from '../../lib/duplicate';
@@ -398,7 +399,7 @@ export async function touch(tx: Tx, id: number, actorId: number) {
 // ───────────────────────── 表格（下载、导入） ─────────────────────────
 
 /** 下载的表格：第 1 行标题，第 2 行表头（工号、姓名、部门 + 模板各列），之后每人一行；已经填过的带上 */
-function sheetOf(d: PayrollBatchDetail): Buffer {
+function sheetOf(d: PayrollBatchDetail): Promise<Buffer> {
   const header = [...PAYROLL_ID_COLUMNS, ...d.fields.map((f) => f.label)];
   const people = [...d.slips, ...d.missing.map((p) => ({ ...p, values: {} as PayslipValues }))];
   const cell = (f: PayslipField, v: PayslipValues[string] | undefined) => {
@@ -429,41 +430,7 @@ function sheetOf(d: PayrollBatchDetail): Buffer {
       { cells: [{ v: '上传：后台「工资条 → 工资表」打开这张表 →「上传 Excel」→ 预览没有问题再「导入」；导入会整张替换表里现有的工资条。', style: 'note' }] },
     ],
   };
-  return buildWorkbook([main, guide]);
-}
-
-const isHeader = (cells: string[]) => cells.includes('姓名') && cells.includes('工号');
-const PAYROLL_XLSX_LIMITS = {
-  // 解压后 12 MiB：2000 行 × 40 多列的正常工资表也就几 MB
-  maxTotal: 12 * 1024 * 1024,
-  maxCells: (PAYROLL_MAX_ROWS + 20) * (PAYSLIP_MAX_FIELDS + 20),
-  // 坐标也限住：读表按行号、列号铺成数组，稀疏的大坐标会把内存撑爆（Codex 审查 6190bd4）
-  maxRow: PAYROLL_MAX_ROWS + 20,
-  maxCols: PAYSLIP_MAX_FIELDS + 20,
-  // 解析前先数结构（元素 + 属性），空行、无关属性都算（Codex 安全审查 503f199、f6c14e7）；只读第一张表。
-  // 30 万：2000 行 × 60 列、带 WPS 常见行属性的正常工资表约 19 万（复核 139c8f5：80 万时最坏情况一次要阻塞约 1.8 秒）
-  maxNodes: 300_000,
-  maxSheets: 1,
-};
-
-/**
- * 读上传的工资表。有公式却没存计算结果的单元格整份拒绝（Codex 审查 940087b）：读出来会是空的，整张替换时就把原来的金额清掉了；
- * 请先在 Excel 里重新计算、保存（Excel、WPS 保存时都会存结果）
- */
-function readPayrollSheet(f: { xlsxBase64: string }): Sheet {
-  // 只解析一次，在同一份解析结果里查公式；工资表用更紧的上限（解压后 32 MiB、表头加 2000 行 × 60 列以内），
-  // 不让一份异常文件把整个服务的内存撑爆（Codex 安全审查 a205c7f）
-  return readSheet(f, {
-    findHeader: isHeader,
-    xlsxLimits: PAYROLL_XLSX_LIMITS,
-    onWorkbook: (book) => {
-      for (const line of book.sheets[0]?.rows.values() ?? [])
-        for (const c of line.values())
-          // 没有存结果时读出来是 null；算出空字符串（t="str" 配 <v></v>）是存了结果的，照常读（Codex 审查 2601251）
-          if (c.formula !== null && c.value === null)
-            throw unprocessable('IMPORT_FILE_INVALID', `${colName(c.col)}${c.row} 是公式、文件里没有算好的结果：请在 Excel 里重新计算（或打开后直接保存）再上传`);
-    },
-  });
+  return writeWorkbook([main, guide]);
 }
 
 interface ImportPlan extends PayrollImportPreview {
@@ -718,8 +685,9 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
   app.get('/api/oa/payroll/batches/:id/sheet.xlsx', { preHandler: canManage }, async (req, reply) => {
     const { id } = parse(BatchParam, req.params);
     const d = await loadDetail(sql, id, key, await scopeOf(sql, req.actor), canRead);
+    const file = await sheetOf(d);
     await payrollAudit(sql, { staffId: req.actor.id, action: 'export_sheet', batchId: id, ip: req.ip });
-    return replyXlsx(reply, `工资表-${d.month}-${d.title}.xlsx`, sheetOf(d));
+    return replyXlsx(reply, `工资表-${d.month}-${d.title}.xlsx`, file);
   });
 
   // 导入：预览（不改库）→ 导入（锁住工资表、在锁里再核对一遍，整张替换，原件加密存进库）
@@ -728,7 +696,7 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
     const { id } = parse(BatchParam, req.params);
     const f = parse(FileInput, req.body);
     const b = await loadBatch(sql, id, await scopeOf(sql, req.actor));
-    const sheet = readPayrollSheet(f);
+    const sheet = await readPayrollFile(f.xlsxBase64);
     const { sha256: _s, good: _g, ...preview } = planImport(sheet, f.fileName, b.fields, await staffFor(sql, b.month, batchScope(b.storeIds)));
     return preview;
   });
@@ -737,7 +705,7 @@ export function registerOaPayrollRoutes(app: FastifyInstance, { sql, config }: D
     const { id } = parse(BatchParam, req.params);
     const f = parse(FileInput, req.body);
     if (!key) throw unprocessable('PAYROLL_KEY_MISSING', '服务器还没配工资表原件的加密密钥（PAYROLL_FILE_KEY），不能上传 Excel；请先在线编辑，或请管理员配好再传');
-    const sheet = readPayrollSheet(f);
+    const sheet = await readPayrollFile(f.xlsxBase64);
     const original = Buffer.from(f.xlsxBase64, 'base64');
     const mine = await scopeOf(sql, req.actor);
     return withBlobGcSharedLock(sql, async (conn) => {

@@ -6,7 +6,8 @@
 import { minutesText, PRICE_GENDER_LABELS, PRICE_SHEET_NAMES, PRICE_SHEETS, priceCategoriesOf, priceNameKey, windowText, type PriceCatalogEntry, type PriceCategoryCheck } from '@shared/price-catalog';
 import type { Db } from '../../db';
 import { currentStoreId } from '../../lib/store-context';
-import { buildWorkbook, type WbSheet } from '../../lib/xlsx';
+import type { WbSheet } from '../../lib/xlsx';
+import { writeWorkbook } from '../../spreadsheets/run';
 import { sellable } from './massage-sync';
 import { NOT_ITEMS } from './materialize';
 import { entriesOf } from './read';
@@ -157,5 +158,5 @@ export async function exportPriceCatalog(db: Db, setId: number): Promise<Buffer>
     ],
   }));
   sheets[0]!.active = true;
-  return buildWorkbook(sheets);
+  return writeWorkbook(sheets);
 }

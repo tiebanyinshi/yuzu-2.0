@@ -30,6 +30,7 @@ import type { Deps } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { dateSchema, idParam, parse } from '../../lib/validate';
 import { replyXlsx } from '../../lib/replies';
+import { downloadSignal } from '../../spreadsheets/run';
 import { exportTable } from '../../lib/export-table';
 import { listApprovals, TEMPLATE_COLS, toTemplate } from './approval-engine';
 import { monthRange, monthSchema, inDepartment } from './attendance-monthly';
@@ -150,18 +151,23 @@ export function registerOaApprovalAdminRoutes(app: FastifyInstance, { sql, confi
     // 多取一张看有没有超过上限：超过就拒绝、请缩小范围，不悄悄截掉较早的（Codex 审查 8f4ba02）
     const items = await listAll(sql, req.actor.id, tz, q, EXPORT_LIMIT + 1);
     if (items.length > EXPORT_LIMIT) throw unprocessable('EXPORT_TOO_LARGE', `符合条件的超过 ${EXPORT_LIMIT} 张，一次最多导出 ${EXPORT_LIMIT} 张，请按日期、模板或部门缩小范围分几次导出`);
-    const buffer = exportTable('办公审批', items, [
-      ['编号', 8, (i) => i.id],
-      ['模板', 8, (i) => i.templateName],
-      ['标题', 32, (i) => i.title],
-      ['发起人', 10, (i) => i.applicantName],
-      ['部门', 12, (i) => i.department],
-      ['状态', 8, (i) => APPROVAL_STATUS_LABELS[i.status as ApprovalStatus]],
-      ['当前审批人', 10, (i) => i.currentApproverName ?? ''],
-      ['第几版', 6, (i) => i.revision],
-      ['提交时间', 18, (i) => zonedText(i.submittedAt, tz, 'YYYY/M/D HH:mm:ss')],
-      ['结束时间', 18, (i) => (i.finishedAt ? zonedText(i.finishedAt, tz, 'YYYY/M/D HH:mm:ss') : '')],
-    ]);
+    const buffer = await exportTable(
+      '办公审批',
+      items,
+      [
+        ['编号', 8, (i) => i.id],
+        ['模板', 8, (i) => i.templateName],
+        ['标题', 32, (i) => i.title],
+        ['发起人', 10, (i) => i.applicantName],
+        ['部门', 12, (i) => i.department],
+        ['状态', 8, (i) => APPROVAL_STATUS_LABELS[i.status as ApprovalStatus]],
+        ['当前审批人', 10, (i) => i.currentApproverName ?? ''],
+        ['第几版', 6, (i) => i.revision],
+        ['提交时间', 18, (i) => zonedText(i.submittedAt, tz, 'YYYY/M/D HH:mm:ss')],
+        ['结束时间', 18, (i) => (i.finishedAt ? zonedText(i.finishedAt, tz, 'YYYY/M/D HH:mm:ss') : '')],
+      ],
+      downloadSignal(reply),
+    );
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'oa_approvals', detail: { ...q, count: items.length }, ip: req.ip });
     return replyXlsx(reply, `办公审批_${localMinute(new Date(), tz).date}.xlsx`, buffer);
   });
