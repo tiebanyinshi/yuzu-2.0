@@ -186,6 +186,7 @@
 - [`MEMBERS_V8115.md`](MEMBERS_V8115.md)：8.1.16 会员中心：建档先选卡类型、表单字段补全
 - [`MENU_CONFIG.md`](MENU_CONFIG.md)：餐饮与电子菜单后台优化（菜单配置）
 - [`MULTISTORE_V8022.md`](MULTISTORE_V8022.md)：8.0.22 设计 · 多门店、多店多仓、多公司主体（MD-A、MD-B、MD-C）
+- [`NETCAFE.md`](NETCAFE.md)：网吧管理系统：无盘用现成的，游戏菜单与计费自研
 - [`OA.md`](OA.md)：OA 办公：考勤打卡、审批、即时通讯、工资条（店主 2026-11-22）
 - [`OA_APPROVAL_V2.md`](OA_APPROVAL_V2.md)：OA 审批流程管理 2.0（8.3.64）
 - [`OA_MOBILE.md`](OA_MOBILE.md)：员工办公 v1.1（PC + 手机 H5）
