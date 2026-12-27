@@ -6,7 +6,7 @@ import { DISH_EXPORT_EXTRA_COLUMNS, DISH_SHEET_COLUMNS, keptDishPrice, DISH_ZONE
 import { salePeriodsText } from '@shared/menu-rules';
 import type { Db } from '../db';
 import { parse } from '../lib/validate';
-import { buildXlsx } from '../lib/xlsx';
+import { writeXlsx } from '../spreadsheets/run';
 import { skuCodesOf } from './product-sku-codes';
 
 const HistoryQuery = z.object({
@@ -79,7 +79,7 @@ export async function dishesXlsx(db: Db, board: DishesBoard): Promise<{ buffer: 
     图片: 6,
     电子菜单: 18,
   };
-  const buffer = buildXlsx({
+  const buffer = await writeXlsx({
     name: '菜品',
     columns: [...DISH_SHEET_COLUMNS, ...DISH_EXPORT_EXTRA_COLUMNS].map((header) => ({ header, width: widths[header] ?? 10 })),
     rows,

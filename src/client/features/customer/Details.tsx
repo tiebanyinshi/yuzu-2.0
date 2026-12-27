@@ -48,7 +48,7 @@ export function CustomerDetailDialog(props: Props) {
     </Dialog>
   );
 }
-function Notes({ notes, timezone }: { notes: CustomerNote[]; timezone: string }) {
+function Notes({ notes }: { notes: CustomerNote[] }) {
   return notes.length ? (
     <div className="customer-record-list">
       {notes.map((note) => (
@@ -60,9 +60,9 @@ function Notes({ notes, timezone }: { notes: CustomerNote[]; timezone: string })
           <p>{note.content}</p>
           {note.feedback && <p>客人反馈：{note.feedback}</p>}
           <small>
-            实际服务：{note.author.name} · 发生时间 {localTime(note.occurredAt, timezone)}
+            实际服务：{note.author.name} · 发生时间 {localTime(note.occurredAt)}
             <br />
-            录入时间 {localTime(note.createdAt, timezone)}
+            录入时间 {localTime(note.createdAt)}
             {note.nextContactOn ? ` · 下次联系 ${note.nextContactOn}` : ''}
           </small>
         </article>
@@ -84,7 +84,7 @@ function VisitDetail(props: Props) {
             values={[
               ['手牌 / 来访单', `${d.visit.tagCode} · ${d.visit.visitNo}`],
               ['客人', d.visit.guestLabel],
-              ['入场时间', localTime(d.visit.checkedInAt, d.timezone)],
+              ['入场时间', localTime(d.visit.checkedInAt)],
               ['在场状态', d.visit.status === 'open' ? '在店' : d.visit.status === 'settled' ? '已离店' : '已撤销'],
               ['累计消费', <Amount key="v" value={d.visit.amountCents} />],
               ['长期维护人', staffName(d.visit.maintainer)],
@@ -130,7 +130,7 @@ function VisitDetail(props: Props) {
               </Button>
             )}
           </div>
-          <Notes notes={d.notes} timezone={d.timezone} />
+          <Notes notes={d.notes} />
         </>
       )}
     </>
@@ -194,7 +194,7 @@ function RechargeDetail(props: Props) {
                       <Amount value={refund.amountCents} />
                     </div>
                     <small>
-                      {refund.businessDate} · {localTime(refund.occurredAt, d.timezone)} · {refund.route}
+                      {refund.businessDate} · {localTime(refund.occurredAt)} · {refund.route}
                     </small>
                   </article>
                 ))}
@@ -297,7 +297,7 @@ function SettlementDetail(props: Props) {
               />
               {d.consumption.reversal && (
                 <Notice tone="warning" title={`已撤销：${d.consumption.reversal.docNo}`}>
-                  {d.consumption.reversal.reason} · {localTime(d.consumption.reversal.createdAt, d.timezone)}
+                  {d.consumption.reversal.reason} · {localTime(d.consumption.reversal.createdAt)}
                 </Notice>
               )}
             </>
@@ -402,7 +402,7 @@ function MemberDetail(props: Props) {
                         本金变动 <Amount value={event.principalDeltaCents} signed /> ＋ 赠金变动 <Amount value={event.bonusDeltaCents} signed />
                       </p>
                       <small>
-                        {localTime(event.occurredAt, d.timezone)} · 经办：{event.operatorName}
+                        {localTime(event.occurredAt)} · 经办：{event.operatorName}
                       </small>
                       {event.rechargeId ? (
                         <Button size="sm" variant="secondary" onClick={() => props.onRecord('recharge', event.rechargeId!)}>
@@ -431,7 +431,7 @@ function MemberDetail(props: Props) {
             </>
           )}
           <SectionTitle>会员维护事实</SectionTitle>
-          <Notes notes={d.notes} timezone={d.timezone} />
+          <Notes notes={d.notes} />
           <SectionTitle>维护绑定申请与历史</SectionTitle>
           {!d.bindingRequests.length ? (
             <Empty>暂无绑定申请。</Empty>
@@ -449,11 +449,11 @@ function MemberDetail(props: Props) {
                   </div>
                   <p>{request.reason}</p>
                   <small>
-                    申请：{request.requester.name} · {localTime(request.createdAt, d.timezone)}
+                    申请：{request.requester.name} · {localTime(request.createdAt)}
                   </small>
                   {request.reviewer && (
                     <small>
-                      审核：{request.reviewer.name} · {request.reviewReason} · {localTime(request.resolvedAt, d.timezone)}
+                      审核：{request.reviewer.name} · {request.reviewReason} · {localTime(request.resolvedAt)}
                     </small>
                   )}
                   {d.capabilities.manage && request.status === 'pending' && (

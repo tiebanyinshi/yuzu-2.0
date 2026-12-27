@@ -1,3 +1,5 @@
+import { checkinRetry } from './checkinRetry';
+import { pendingStorage } from '../../lib/pendingStorage';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Hourglass } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -325,44 +327,13 @@ const inFlight = new Set<string>();
 const claimed = new Set<string>();
 /** 已有结论、但本机删不掉记录的编号：本页先隐藏，下次进入页面自动查回后再删 */
 const settled = new Set<string>();
-let cachedRaw: string | null | undefined;
-let cachedList: FrontdeskPendingOp[] = [];
+const { readAll, persist, invalidate, remember, match } = pendingStorage<FrontdeskPendingOp>(STORAGE_KEY, settled, isTrustedPending);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复登记，这笔不能提交 */
-export const PENDING_STORE_FAILED = '本机浏览器无法保存「结果待确认」记录（存储空间已满或被禁用），为防止断网后重复发牌或挂账，这笔没有提交。请联系店主清理浏览器数据，或换一台终端办理。';
-
-function readAll(): FrontdeskPendingOp[] {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    raw = null; // 存储不可用：写入同样会失败，提交前就会被拦下，这里不会有记录
-  }
-  if (raw === cachedRaw) return cachedList;
-  cachedRaw = raw;
-  try {
-    const parsed = raw ? (JSON.parse(raw) as FrontdeskPendingOp[]) : [];
-    cachedList = (Array.isArray(parsed) ? parsed : []).filter((p) => isTrustedPending(p) && !settled.has(p.key));
-  } catch {
-    cachedList = [];
-  }
-  return cachedList;
-}
-
-/** 写入并读回核对：写入被拒绝（例如存储已满）或被静默丢弃时返回 false */
-function persist(list: FrontdeskPendingOp[]): boolean {
-  const raw = list.length ? JSON.stringify(list) : null;
-  try {
-    if (raw === null) localStorage.removeItem(STORAGE_KEY);
-    else localStorage.setItem(STORAGE_KEY, raw);
-    return localStorage.getItem(STORAGE_KEY) === raw;
-  } catch {
-    return false;
-  }
-}
+export const PENDING_STORE_FAILED = '本机浏览器无法保存「结果待确认」记录（存储不可用或记录有变化），为防止断网后重复发牌或挂账，这笔没有提交。请先核对本机待确认的记录，保留浏览器数据。';
 
 function notify() {
-  cachedRaw = undefined;
+  invalidate();
   snapshotCache = null;
   bannerCache = null;
   listeners.forEach((fn) => fn());
@@ -370,11 +341,9 @@ function notify() {
 
 /** 提交前保存；保存不了时返回 false，调用方不得发出请求 */
 function save(op: FrontdeskPendingOp): boolean {
-  const list = readAll();
-  if (list.some((p) => p.key === op.key)) return true; // 原样重提：记录已在本机
-  if (!persist([...list, op])) return false;
-  notify();
-  return true;
+  const saved = remember(op);
+  if (saved === 'new') notify();
+  return !!saved;
 }
 
 /** 改一条记录（存不进去就算了：只是少一句提示，记录本身还在） */
@@ -497,9 +466,6 @@ export function pendingFor(
   });
 }
 
-/** 发牌的待确认记录多久以内才自动重提（毫秒）：断得太久客人多半已经另外处理了，留给人看 */
-const AUTO_RESEND_MAX_AGE_MS = 30 * 60_000;
-
 type ReconcileOutcome =
   /** 查回：原请求已经生效 */
   | { kind: 'found'; lookup: Extract<FrontdeskOpLookup, { found: true }> }
@@ -562,10 +528,14 @@ export async function reconcilePending(op: FrontdeskPendingOp, resend = false): 
       removeFrontdeskPending(op.key);
       return { kind: 'abandoned' };
     }
-    if (!resend || op.type !== 'checkin' || op.autoRejected || Date.now() - new Date(op.createdAt).getTime() > AUTO_RESEND_MAX_AGE_MS) return { kind: 'pending' };
+    if (!resend || op.type !== 'checkin' || op.autoRejected) return { kind: 'pending' };
+    // 查回期间另一页可能已经处理，或给记录加了拒绝标记。只按刚读到的本机状态做决定。
+    const current = match(op);
+    const retry = current && current.createdAt === op.createdAt && checkinRetry(current);
+    if (!retry) return { kind: 'pending' };
     setInFlight(op.key, true);
     try {
-      const result = await api.post<unknown>(op.url, op.body);
+      const result = await api.post<unknown>(retry.url, retry.body);
       removeFrontdeskPending(op.key);
       return { kind: 'resent', result };
     } catch (error) {
@@ -710,7 +680,7 @@ export function useFrontdeskOp<T>(opts: {
   );
 
   const send = useCallback(
-    async function send(op: FrontdeskPendingOp, isRetry = false, seen: Seen = NOT_SEEN): Promise<T | null> {
+    async function send(op: FrontdeskPendingOp, isRetry = false, seen: Seen = NOT_SEEN, transient?: (body: unknown) => unknown): Promise<T | null> {
       const req = requestOf(op);
       if (!req) {
         setState({ phase: 'error', message: '这笔的内容对不上，没有提交：请重新填写', code: 'PENDING_RECORD_INVALID' });
@@ -725,6 +695,7 @@ export function useFrontdeskOp<T>(opts: {
       setInFlight(op.key, true);
       refused.current = null;
       try {
+        if (transient) transients.set(op.key, transient);
         const extra = transients.get(op.key);
         const result = await api.post<T>(req.url, extra ? extra(req.body) : req.body, askHeaders(op.type, seen));
         removeFrontdeskPending(op.key);
@@ -804,7 +775,6 @@ export function useFrontdeskOp<T>(opts: {
       if (pending) return null;
       const key = uuid();
       const { transient, ...b } = build(key);
-      if (transient) transients.set(key, transient);
       const table = {
         ...(opts.tableId != null ? { tableId: opts.tableId } : {}),
         ...(opts.sessionId != null ? { sessionIds: [opts.sessionId] } : {}),
@@ -816,7 +786,7 @@ export function useFrontdeskOp<T>(opts: {
         ...(opts.bookingId != null ? { bookingIds: [opts.bookingId] } : {}),
         ...(opts.technicianId != null ? { technicianIds: [opts.technicianId] } : {}),
       };
-      return send({ key, type: opts.type, visitId: opts.visitId, staffName: opts.staffName, createdAt: new Date().toISOString(), ...table, ...b });
+      return send({ key, type: opts.type, visitId: opts.visitId, staffName: opts.staffName, createdAt: new Date().toISOString(), ...table, ...b }, false, NOT_SEEN, transient);
     },
     [pending, send, opts.type, opts.visitId, opts.tableId, opts.sessionId, opts.roomId, opts.stayId, opts.spaceId, opts.usageId, opts.checkoutId, opts.bookingId, opts.technicianId, opts.staffName],
   );

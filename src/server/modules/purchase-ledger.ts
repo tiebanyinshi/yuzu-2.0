@@ -26,14 +26,15 @@ import { formatAmount } from '@shared/money';
 import { PAY_METHOD_LABELS, type PayMethod } from '@shared/purchasing';
 import { formatQty } from '@shared/quantity';
 import type { ImageRef } from '@shared/requests';
-import { readSnapshot, type Db } from '../db';
+import { readSnapshot, type Db, type Sql } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Deps } from '../lib/context';
 import { toCsv, attachment, csvReply } from '../lib/csv';
 import { unprocessable } from '../lib/errors';
 import { dateSchema, parse } from '../lib/validate';
-import { buildXlsx, type XlsxImage } from '../lib/xlsx';
+import { writeXlsx } from '../spreadsheets/run';
+import type { XlsxImage, XlsxSheet } from '../lib/xlsx';
 import { advanceRows, loadExpenseRules, toAdvanceSummary } from './expenses';
 import { loadPurchaseRules } from './inventory/purchase-rules';
 import { checkDateRange, todayIn } from '../lib/dates';
@@ -376,7 +377,13 @@ async function orderedForExport(db: Db, timezone: string, f: OrderedFilter) {
  * 下单物料导出 Excel：每行嵌入第一张图片；总量超过上限后，后面的行写明没嵌入。
  * 先只读图片的格式与大小排好哪些行能嵌入，再只取这些图片的内容（读进内存的不超过上限，v0.7.9 审查修正）。
  */
-export async function orderedXlsx(db: Db, timezone: string, f: OrderedFilter, imageBudget = ORDERED_IMAGE_BUDGET, withPrice = true) {
+export async function orderedXlsx(sql: Sql, timezone: string, f: OrderedFilter, imageBudget = ORDERED_IMAGE_BUDGET, withPrice = true) {
+  // 商品与图片来自同一快照，结束只读事务再排队生成文件。
+  const sheet = await readSnapshot(sql, (tx) => orderedSheet(tx, timezone, f, imageBudget, withPrice));
+  return writeXlsx(sheet);
+}
+
+async function orderedSheet(db: Db, timezone: string, f: OrderedFilter, imageBudget: number, withPrice: boolean): Promise<XlsxSheet> {
   const lines = await orderedForExport(db, timezone, f);
   const firstIds = [...new Set(lines.map((l) => l.images[0]?.id).filter((x): x is number => !!x))];
   const info = new Map<number, { mime: string; size: number }>();
@@ -435,13 +442,13 @@ export async function orderedXlsx(db: Db, timezone: string, f: OrderedFilter, im
     { header: '需求部门', width: 14 },
     { header: '图片说明', width: 22 },
   ];
-  return buildXlsx({
+  return {
     name: '下单物料',
     columns: withPrice ? columns : columns.filter((c) => !PRICE_HEADERS.has(c.header)),
     rows,
     images,
     imageRowHeight: 64,
-  });
+  };
 }
 
 async function orderedCsv(db: Db, timezone: string, f: OrderedFilter, withPrice = true) {
@@ -677,7 +684,7 @@ export function registerPurchaseLedgerRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/purchase-orders/ordered-lines/export.xlsx', { preHandler: guard('inventory.read') }, async (req, reply) => {
     const f = parse(OrderedQuery, req.query);
     checkDateRange(f.from, f.to);
-    const buf = await readSnapshot(sql, (tx) => orderedXlsx(tx, config.timezone, f, undefined, canSeePrices(req.actor)));
+    const buf = await orderedXlsx(sql, config.timezone, f, undefined, canSeePrices(req.actor));
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'ordered_lines', detail: { ...f, format: 'xlsx' }, ip: req.ip });
     attachment(reply, `下单物料_${f.from}_${f.to}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     return reply.send(buf);

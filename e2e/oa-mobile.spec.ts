@@ -3,7 +3,7 @@
 //     「我的」页、子页面亮「工作台」、不横向滚动（8.2.47：网页上的个人首页——「今天」打卡卡片、宫格与搜索——删了）；
 //   · 电脑：WCP 顶栏的通知铃铛与头像菜单、左边一列有「我的」；「WCP 设置 → 组织架构 → 手机端入口」出二维码，只认 https。
 // 依赖演示数据（仅独立演示库）：店主 linlan、店员 xiaozhou。手机尺寸自己开上下文，只在门店电脑那一组跑一次。
-import { endedShift, openAttendance } from './oa-ended-shift';
+import { endedShift, openAttendance, placeEndedShift } from './oa-ended-shift';
 import { expect, test } from '@playwright/test';
 
 const PASSWORD = 'yuzu2026';
@@ -222,8 +222,9 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
     const emp = (await hired.json()) as { id: number };
     const me = (await (await page.request.get('/api/auth/me')).json()) as { store: { id: number } };
     const tdy = (await (await page.request.get('/api/oa/attendance/today')).json()) as { now: number; today: string };
-    const { targetDay, startMinute, endMinute } = endedShift(tdy);
-    const tomorrow = shiftDay(tdy.today, 1);
+    const shift = endedShift(tdy);
+    const { targetDay, publishDay, startMinute, endMinute } = shift;
+    const tomorrow = shiftDay(publishDay, 1);
 
     const make = async (path: string, data: object) => {
       const r = await page.request.post(`/api/oa/attendance/${path}`, { data: { clientKey: randomUUID(), storeId: me.store.id, ...data } });
@@ -244,16 +245,18 @@ test.describe('员工办公 v1.1 第 1 批：手机框架与登录', () => {
         storeId: me.store.id,
         groupId: group.id,
         cells: [
-          { staffId: emp.id, date: targetDay, shiftIds: [shiftId], consecutive: false, expected: { shiftIds: [], consecutive: false } },
+          { staffId: emp.id, date: publishDay, shiftIds: [shiftId], consecutive: false, expected: { shiftIds: [], consecutive: false } },
           { staffId: emp.id, date: tomorrow, shiftIds: [shiftId], consecutive: false, expected: { shiftIds: [], consecutive: false } },
         ],
       },
     });
     expect(sv.status(), await sv.text()).toBe(200);
+    const publishKey = randomUUID();
     const pb = await page.request.post('/api/oa/attendance/schedule/publish', {
-      data: { clientKey: randomUUID(), storeId: me.store.id, groupId: group.id, from: targetDay, to: tomorrow },
+      data: { clientKey: publishKey, storeId: me.store.id, groupId: group.id, from: publishDay, to: tomorrow },
     });
     expect(pb.status(), await pb.text()).toBe(200);
+    await placeEndedShift(shift, { storeId: me.store.id, staffId: emp.id, publishKey, shiftId });
     const settled = await page.request.post('/api/oa/attendance/daily/settle', { data: { date: targetDay, storeId: me.store.id } });
     expect(settled.status(), await settled.text()).toBe(200);
 

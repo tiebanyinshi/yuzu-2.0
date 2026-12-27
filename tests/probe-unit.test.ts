@@ -216,6 +216,41 @@ describe('内存计数', () => {
     expect(s.pendingLookups).toEqual([{ route: 'GET /api/frontdesk/ops/:key', count: 1 }]);
   });
 
+  it('房态账单、礼宾、万能卡、按出品口点单的查回都计数，确认作废、普通详情不算查回', () => {
+    const paths = ['/api/room-center/bill-ops/:key', '/api/concierge/ops/:id', '/api/frontdesk/master-tags/ops/:eventKey', '/api/room-center/order-ops/:outlet/:key'];
+    for (const route of paths) {
+      recordResponse({ method: 'GET', route, status: 200, ms: 8 }, now);
+      recordResponse({ method: 'POST', route: route + '/abandon', status: 200, ms: 7 }, now);
+    }
+    recordResponse({ method: 'GET', route: '/api/orders/:id', status: 200, ms: 9 }, now);
+    expect(opsMemorySummary(24, now).pendingLookups).toEqual(paths.map((route) => ({ route: 'GET ' + route, count: 1 })));
+  });
+
+  it('P95 超过最后一档时不能把没有上限的等待写成最多 20 秒', () => {
+    for (let i = 0; i < 20; i++) recordResponse({ method: 'GET', route: '/api/report', status: 200, ms: i < 18 ? 25 : 45000 }, now);
+    const report = emptyReport();
+    report.operations.memory = opsMemorySummary(24, now);
+    const summary = formatProbeReport(report);
+    expect(summary).toContain('P95 >10000 毫秒（20 次）');
+    expect(summary).not.toContain('≤20000');
+  });
+
+  it('单列服务暂时不可用，避免把所有 5xx 都归因于同一种故障', () => {
+    for (const ms of [now - 3600000, now]) {
+      recordResponse({ method: 'POST', route: '/api/tables', status: 503, ms: 10, code: 'DB_BUSY' }, ms);
+      recordResponse({ method: 'POST', route: '/api/tables', status: 503, ms: 10 }, ms);
+      recordResponse({ method: 'POST', route: '/api/tables', status: 500, ms: 10 }, ms);
+    }
+    const report = emptyReport();
+    report.operations.memory = opsMemorySummary(24, now);
+    expect(report.operations.memory.routes5xx).toEqual([{ route: 'POST /api/tables', count: 6 }]);
+    expect(report.operations.memory.unavailable).toEqual([
+      { route: 'POST /api/tables', code: 'DB_BUSY', count: 2 },
+      { route: 'POST /api/tables', code: 'HTTP_503', count: 2 },
+    ]);
+    expect(formatProbeReport(report)).toContain('503 DB_BUSY × 2');
+  });
+
   it('同一操作编号重提：第二次起按路由记；编号本身不出现在汇总里', () => {
     const key = '0b6c2d0e-5d55-4b8e-9a39-1f7c0f6f1a11';
     for (let i = 0; i < 3; i++) recordResponse({ method: 'POST', route: '/api/recharges', status: 200, ms: 5, body: { idempotencyKey: key } }, now);
@@ -245,20 +280,30 @@ describe('内存计数', () => {
 });
 
 test('推送', async ({ step }) => {
-  await step('没配凭据：不报错、不发请求，返回未推送的原因', async () => {
+  await step('没配凭据：不查库、不报错、不发请求，返回未推送的原因', async () => {
     let called = 0;
-    const res = await pushProbeReport(emptyReport(), 'x', {}, async () => {
-      called += 1;
-      return { json: async () => ({}) };
-    });
+    const res = await pushProbeReport(
+      async () => {
+        throw new Error('不应当生成报表');
+      },
+      {},
+      async () => {
+        called += 1;
+        return { json: async () => ({}) };
+      },
+    );
     expect(res).toEqual({ pushed: false, reason: '没配 FEISHU_APP_ID、FEISHU_APP_SECRET、YUZU_PROBE_BITABLE、YUZU_PROBE_TABLE' });
     expect(called).toBe(0);
   });
   await step('配齐了：先取 tenant_access_token 再写一行；字段都是次数与文字', async () => {
+    const report = emptyReport();
+    let built = 0;
     const calls: { url: string; body: any }[] = [];
     const res = await pushProbeReport(
-      emptyReport(),
-      formatProbeReport(emptyReport()),
+      async () => {
+        built++;
+        return report;
+      },
       { FEISHU_APP_ID: 'a', FEISHU_APP_SECRET: 'b', YUZU_PROBE_BITABLE: 'app1', YUZU_PROBE_TABLE: 'tbl1' },
       async (url, init) => {
         calls.push({ url, body: JSON.parse(String(init.body)) });
@@ -266,14 +311,20 @@ test('推送', async ({ step }) => {
       },
     );
     expect(res).toEqual({ pushed: true });
+    expect(built).toBe(1);
+    expect(calls).toHaveLength(2);
     expect(calls[1]!.url).toContain('/bitable/v1/apps/app1/tables/tbl1/records');
-    expect(Object.keys(calls[1]!.body.fields)).toEqual(Object.keys(probeRecord(emptyReport(), '')));
+    expect(calls[1]!.body.fields).toEqual(probeRecord(report, formatProbeReport(report)));
   });
   await step('飞书报错：抛出来（由调用方记日志），消息里不带凭据', async () => {
     await expect(
-      pushProbeReport(emptyReport(), 'x', { FEISHU_APP_ID: 'id-secret', FEISHU_APP_SECRET: 'sec-secret', YUZU_PROBE_BITABLE: 'a', YUZU_PROBE_TABLE: 't' }, async () => ({
-        json: async () => ({ code: 99991663, msg: 'invalid' }),
-      })),
+      pushProbeReport(
+        async () => emptyReport(),
+        { FEISHU_APP_ID: 'id-secret', FEISHU_APP_SECRET: 'sec-secret', YUZU_PROBE_BITABLE: 'a', YUZU_PROBE_TABLE: 't' },
+        async () => ({
+          json: async () => ({ code: 99991663, msg: 'invalid' }),
+        }),
+      ),
     ).rejects.toThrow(/飞书接口.*99991663/);
   });
 });

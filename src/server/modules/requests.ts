@@ -9,6 +9,7 @@
 // 8.1.10 核库转领用（request-stock.ts）：提交、主管确认以后选了物料、总仓有结存的进「待核库」，核完才能审核通过；
 // 已经从库存领用的行不能再改、整单不能退回修改；全部领用的变成「已转领用」。
 
+import { sniffImage } from '../lib/image-type';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -985,13 +986,6 @@ export const ImageInput = z.object({
   mime: z.enum(['image/jpeg', 'image/png', 'image/webp'], '只能上传 JPEG、PNG、WebP 图片'),
   data: z.string().min(16).max(1_500_000),
 });
-
-export function sniffImage(buf: Buffer): string | null {
-  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-  if (buf.length > 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
-  return null;
-}
 
 /** 存一张图片（按内容去重）。scope：general 需求单、采购单的行；contract 合同扫描件（v0.7.31 迁移 079，两处各存一份、互不相通） */
 export async function saveImage(db: Db, raw: unknown, actor: Actor, scope: 'general' | 'contract' | 'quote' = 'general') {

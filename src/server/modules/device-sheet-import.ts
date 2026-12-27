@@ -11,8 +11,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { DEVICE_AREA_NAMES, isDeviceSheetHeader, MAX_DEVICE_SHEET_ROWS, planDeviceSheet, type DeviceSheetPreview, type DeviceSheetResult, type ExistingDevice } from '@shared/device-sheet';
-import { isPrinterConfigHeader } from '@shared/printer-config';
+import { DEVICE_AREA_NAMES, type DeviceSheetInputSheet, planDeviceSheet, type DeviceSheetPreview, type DeviceSheetResult, type ExistingDevice } from '@shared/device-sheet';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
@@ -20,7 +19,7 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
 import { assertNotFenced, lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
-import { readSheets } from '../lib/sheet-read';
+import { prepareImport, readEquipmentFile } from '../spreadsheets/run';
 import { currentStoreId } from '../lib/store-context';
 import { setTxTimeouts } from '../lib/tx';
 import { parse } from '../lib/validate';
@@ -56,26 +55,17 @@ interface ImportDetail {
 }
 
 /** 按这家店此刻的设备把文件算一遍（预览与导入同一套；导入时在导入锁里算） */
-export async function planDeviceSheetImport(db: Db | Tx, f: PreviewInput): Promise<DeviceSheetPreview> {
-  const sheets = readSheets(f, { findHeader: isDeviceSheetHeader });
-  // 《出单机配置表》也有「设备名称」「型号」两列，不拦的话会当成统计表每行登记一台，IP、MAC、档口全丢（#874）
-  if (sheets.some((s) => isPrinterConfigHeader(s.header))) {
-    throw unprocessable('IMPORT_WRONG_SHEET', '这是《出单机配置表》：请在「设备 → 导入」的「出单机配置表」里导入。在这里导只会登记设备，不填 IP、不绑档口');
-  }
-  if (!sheets.some((s) => isDeviceSheetHeader(s.header))) {
-    throw unprocessable('IMPORT_COLUMNS', '没找到表头：要有「设备名称」，还要有「台数」或「型号」（门店的《电子设备统计表》：序号、设备名称、设备类别、品牌、型号、台数……）');
-  }
-  const total = sheets.reduce((n, s) => n + s.rows.length, 0);
-  if (total > MAX_DEVICE_SHEET_ROWS) throw unprocessable('IMPORT_TOO_MANY', `一次最多读 ${MAX_DEVICE_SHEET_ROWS} 行，这份有 ${total} 行，请分成几份`);
+async function planDeviceSheetImport(db: Db | Tx, f: PreviewInput, sheets: DeviceSheetInputSheet[]): Promise<DeviceSheetPreview> {
   const existing = await db<ExistingDevice[]>`SELECT code, name, kind, model, area, enabled, options, note, version FROM devices WHERE store_id = ${currentStoreId()} ORDER BY id`;
-  const plan = planDeviceSheet({ fileName: f.fileName, sheets: sheets.map((s) => ({ name: s.name, header: s.header, rows: s.rows })), existing, areas: f.areas, allDevices: f.allDevices });
+  const plan = planDeviceSheet({ fileName: f.fileName, sheets, existing, areas: f.areas, allDevices: f.allDevices });
   // 摘要：要登记的每一台（编号、名称、设置……）、跳过与已登记的、部门的区域与问题；页面带着它来导入
   const planHash = hashRequest({ departments: plan.departments, rows: plan.rows, issues: plan.issues });
   return { fileName: f.fileName, ...plan, planHash };
 }
 
 export async function previewDeviceSheet(deps: Deps, raw: unknown): Promise<DeviceSheetPreview> {
-  return planDeviceSheetImport(deps.sql, parse(PreviewInput, raw));
+  const f = parse(PreviewInput, raw);
+  return planDeviceSheetImport(deps.sql, f, await readEquipmentFile(f, 'devices'));
 }
 
 export async function applyDeviceSheet(deps: Deps, raw: unknown, ctx: OpContext): Promise<DeviceSheetResult> {
@@ -84,6 +74,7 @@ export async function applyDeviceSheet(deps: Deps, raw: unknown, ctx: OpContext)
     throw conflict('STORE_MISMATCH', '这次导入是在另一家门店提交的：请切回原来的门店再查回或重提');
   }
   const requestHash = hashRequest({ ...f, clientKey: undefined });
+  const prepared = await prepareImport(readEquipmentFile(f, 'devices'));
   try {
     return await deps.sql.begin(async (tx): Promise<DeviceSheetResult> => {
       await setTxTimeouts(tx);
@@ -102,7 +93,7 @@ export async function applyDeviceSheet(deps: Deps, raw: unknown, ctx: OpContext)
       await assertNotFenced(tx, f.clientKey, 'device_create', erpOpAbandoned);
       // 与按采购清单导入同一把锁：两份导入不会同时算编号
       await tx`SELECT pg_advisory_xact_lock(hashtextextended('yuzu.devices.import', 0))`;
-      const plan = await planDeviceSheetImport(tx, f);
+      const plan = await planDeviceSheetImport(tx, f, prepared());
       if (plan.issues.length) {
         const head = plan.issues
           .slice(0, 3)

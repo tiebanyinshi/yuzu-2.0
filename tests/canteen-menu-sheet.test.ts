@@ -1,4 +1,4 @@
-// 读厨房每周发的员工餐菜单表（src/server/modules/canteen/menu-sheet.ts，店主 2026-12-12，docs/CANTEEN.md 第 7.1 节）。不要数据库。
+// 读厨房每周发的员工餐菜单表（src/server/spreadsheets/canteen/menu-sheet.ts，店主 2026-12-12，docs/CANTEEN.md 第 7.1 节）。不要数据库。
 //
 // tests/fixtures/xls/canteen-week.xls 是照厨房那份表的样子用 LibreOffice 存的「Excel 97」文件（菜名是编的）：标题「12月14号-12月20号」
 // 横着合并两格、一行星期、午餐晚餐的餐次竖着合并、一格里换行写了两道菜、一格写「/」、最后一行合并的「备注：……」。
@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect } from 'vitest';
 import { test } from './steps';
 import { AppError } from '../src/server/lib/errors';
-import { parseMenuFile, parseMenuGrid, type Grid } from '../src/server/modules/canteen/menu-sheet';
+import { parseMenuFile, parseMenuGrid, type Grid } from '../src/server/spreadsheets/canteen/menu-sheet';
 
 const TZ = 'Asia/Shanghai';
 const NOW = new Date('2026-12-12T10:00:00+08:00');

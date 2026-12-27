@@ -7,7 +7,7 @@ import { itemLineCents } from '../src/shared/cost-cards';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import type { XlsxCell, XlsxSheet } from '../src/server/lib/xlsx-read';
 import { readXlsx } from '../src/server/lib/xlsx-read';
-import { cardsOfSheets, CostImportParseError, planCostCardImport, readCostCardBook, type CostImportPlan } from '../src/server/modules/cost-card-import/parse';
+import { cardsOfSheets, CostImportParseError, planCostCardImport, readCostCardBook, type CostImportPlan } from '../src/server/spreadsheets/cost-card-import/parse';
 import { costCardTemplate } from '../src/server/modules/cost-card-import/template';
 import { COST_TEMPLATE_COLUMNS, COST_TEMPLATE_SHEET } from '../src/shared/cost-card-import';
 
@@ -291,12 +291,13 @@ describe('成本卡导入：标准模板', () => {
     ]);
 
   test('模板往返、行号和表头校验', async ({ step }) => {
-    await step('下载的模板：两张表，第三行是表头（与导入认的同一份列定义），只有示例——原样导入时说没认出成本卡', () => {
-      const wb = readXlsx(costCardTemplate());
+    await step('下载的模板：两张表，第三行是表头（与导入认的同一份列定义），只有示例——原样导入时说没认出成本卡', async () => {
+      const file = await costCardTemplate();
+      const wb = readXlsx(file);
       expect(wb.sheets.map((x) => x.name)).toEqual([COST_TEMPLATE_SHEET, '填写说明']);
       const header = [...wb.sheets[0]!.rows.get(3)!.values()].map((c) => c.value);
       expect(header).toEqual(COST_TEMPLATE_COLUMNS.map((c) => c.header));
-      expect(() => readCostCardBook(costCardTemplate())).toThrow(CostImportParseError);
+      expect(() => readCostCardBook(file)).toThrow(CostImportParseError);
     });
     await step('填好的模板：菜品名称空着跟上一行，示例不导；按单价 ÷ 规格 × 用量算，斤折克、升折毫升；单价空着的按 0 建、算没写价钱', () => {
       const p = planCostCardImport(

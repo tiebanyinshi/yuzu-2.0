@@ -5,19 +5,17 @@ import { Button, Notice, Skeleton } from '../../components/ui';
 import type { CustomerMember } from '@shared/customer';
 import { maskPhone } from '@shared/labels';
 import type { OpenRecord } from './types';
+import { serverNowMs } from '../../lib/serverClock';
 import { formatDate, formatDateTime, formatTime } from '../../lib/utils';
 
 export const monthName = (value: string) => {
   const [year, month] = value.split('-');
   return month ? `${year}年${Number(month)}月` : value;
 };
-/**
- * 时间按全店的格式显示（门店时区由登录后的会话设置，见 lib/utils）：今年的写「11月14日 16:20」，往年的带年份。
- * 第二个参数是原来传的时区，留着不用——时区全店一处定，不各页各算。
- */
-export const localTime = (value: string | null | undefined, _timezone?: string) => {
+/** 时间按全店的格式显示（门店时区，lib/utils）：今年的写「11/14 16:20」，往年的带年份 */
+export const localTime = (value: string | null | undefined) => {
   if (!value) return '未登记';
-  return formatDate(value).slice(0, 4) === formatDate(new Date().toISOString()).slice(0, 4) ? formatDateTime(value) : `${formatDate(value)} ${formatTime(value)}`;
+  return formatDate(value).slice(0, 4) === formatDate(serverNowMs()).slice(0, 4) ? formatDateTime(value) : `${formatDate(value)} ${formatTime(value)}`;
 };
 export function Amount({ value, signed = false }: { value: number | null | undefined; signed?: boolean }) {
   return value == null ? <span className="customer-muted">—</span> : <Money cents={value} signed={signed} />;

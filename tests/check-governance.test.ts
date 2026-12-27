@@ -108,7 +108,7 @@ describe('约定检查（docs/CONVENTIONS.md 里能查的几条）', () => {
     stripComments: (code: string) => string;
   };
 
-  test('注释、联网状态、时区与定时器', async ({ step }) => {
+  test('注释、联网状态与定时器', async ({ step }) => {
     await step('注释里提到的不算；网址里的 // 不当成注释', () => {
       const code = ['// 不看 navigator.onLine', "const url = 'https://example.com/a'; /* status < 500 */", 'const a = 1; // setInterval('].join('\n');
       expect(stripComments(code)).toBe(['', "const url = 'https://example.com/a'; ", 'const a = 1; '].join('\n'));
@@ -122,22 +122,6 @@ describe('约定检查（docs/CONVENTIONS.md 里能查的几条）', () => {
       // 公共小工具（lib/）与服务端不在「定时取数」这一条的范围里
       expect(conventionCounts('src/client/lib/queries.ts', 'useQuery({ refetchInterval: 1000 });')).toEqual({});
       expect(conventionCounts('src/server/jobs.ts', 'const refetchInterval = 60_000;')).toEqual({});
-    });
-
-    await step('页面上按设备时区显示的日期钟点记数（locale-time，2026-12-15；不带选项的 Date 2026-12-17）：写了 timeZone 的、只格式化数字的、服务端的不算', () => {
-      const code = [
-        "const t = new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });",
-        "const d = new Date(at).toLocaleString('zh-CN', { hour12: false });",
-        "const day = new Date(at).toLocaleDateString('zh-CN');",
-        "const ok = new Date(at).toLocaleString('zh-CN', { timeZone: tz, hour12: false });",
-        "const n = (12345).toLocaleString('en-US');",
-        // 不带选项直接对 Date 调用：默认年月日加钟点，也按设备时区（2026-12-17，#649 收尾）
-        "const full = new Date(at).toLocaleString('zh-CN');",
-        'const bare = new Date(v.publishedAt).toLocaleString();',
-        "const money = (cents / 100).toLocaleString('zh-CN');",
-      ].join('\n');
-      expect(conventionCounts('src/client/features/x/Page.tsx', code)).toEqual({ 'locale-time': 5 });
-      expect(conventionCounts('src/server/modules/orders.ts', "const t = new Date(at).toLocaleTimeString('zh-CN');")).toEqual({});
     });
 
     await step('纯界面的计时器不算定时取数：倒计时、轮播、「现在几点」用 setInterval 不报（Codex 审查 ca1f116）', () => {
@@ -221,6 +205,15 @@ describe('约定检查（docs/CONVENTIONS.md 里能查的几条）', () => {
 });
 
 describe('打包体积', () => {
+  it('主进程不再带同步读写表格的实现，表格进程要能读新旧表和生成工作簿', () => {
+    const { spreadsheetBundleProblem } = bundle as { spreadsheetBundleProblem: (server: string, worker: string) => string | null };
+    const worker = ['readXlsx', 'readXls', 'buildXlsx', 'buildWorkbook'].map((name) => 'function ' + name + '() {}').join('\n');
+    expect(spreadsheetBundleProblem('function colName() {}\nfunction serialToDate() {}', worker)).toBeNull();
+    expect(spreadsheetBundleProblem('function readXlsx2() {}', worker)).toContain('readXlsx');
+    expect(spreadsheetBundleProblem('function buildWorkbook() {}', worker)).toContain('buildWorkbook');
+    expect(spreadsheetBundleProblem('', worker.replace('readXls()', 'wrong()'))).toContain('readXls');
+  });
+
   const { bundleProblem, entryScripts } = bundle as { bundleProblem: (entryKb: number, maxKb: number) => string | null; entryScripts: (html: string) => string[] };
 
   test('快捷时间和手填时刻按门店日期计算', async ({ step }) => {

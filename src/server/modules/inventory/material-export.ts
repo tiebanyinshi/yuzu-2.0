@@ -14,7 +14,8 @@ import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { replyXlsx } from '../../lib/replies';
-import { buildWorkbook, colName, type WbCell } from '../../lib/xlsx';
+import { downloadSignal, writeWorkbook } from '../../spreadsheets/run';
+import { colName, type WbCell } from '../../lib/xlsx';
 import { HEAD_ROW, skuColumnWidth, skuSheetParts } from './material-import-template';
 import { canSeePrices } from './price-guard';
 
@@ -70,7 +71,7 @@ const loadRows = (db: Db, noImage: boolean) => db<Row[]>`
   WHERE m.active AND m.tracked ${noImage ? db`AND x.images = 0` : db``}
   ORDER BY m.code`;
 
-export async function materialExport(db: Db, kind: MaterialExportKind, prices: boolean): Promise<{ file: Buffer; count: number }> {
+export async function materialExport(db: Db, kind: MaterialExportKind, prices: boolean, signal?: AbortSignal): Promise<{ file: Buffer; count: number }> {
   const rows = await loadRows(db, kind === 'no-image');
   // 两家供应商同名的写编码，导回来才认得准
   const names = new Map<string, number>();
@@ -107,7 +108,7 @@ export async function materialExport(db: Db, kind: MaterialExportKind, prices: b
   const highlight = new Set(['SKU编码', ...(kind === 'no-image' ? [SKU_SHEET_IMAGES[0]] : [])]);
   const parts = await skuSheetParts(db, cols, Math.max(rows.length, 1));
   const last = colName(cols.length - 1);
-  const file = buildWorkbook(
+  const file = await writeWorkbook(
     [
       {
         name: MATERIAL_EXPORTS[kind].sheet,
@@ -130,6 +131,7 @@ export async function materialExport(db: Db, kind: MaterialExportKind, prices: b
       ...parts.sheets,
     ],
     parts.names,
+    signal,
   );
   return { file, count: rows.length };
 }
@@ -139,7 +141,7 @@ export function registerMaterialExportRoutes(app: FastifyInstance, deps: Deps) {
     const { path, file: name } = MATERIAL_EXPORTS[kind];
     // 和导入同一个权限；看不到单价的，参考采购价那一列空着（导回来也不会改）
     app.get(path, { preHandler: guard('inventory.master') }, async (req, reply) => {
-      const { file, count } = await materialExport(deps.sql, kind, canSeePrices(req.actor));
+      const { file, count } = await materialExport(deps.sql, kind, canSeePrices(req.actor), downloadSignal(reply));
       await writeAudit(deps.sql, { staffId: req.actor.id, action: 'export', targetType: 'materials', targetId: kind, detail: { count }, ip: req.ip });
       return replyXlsx(reply, `${name}_${todayIn(deps.config.timezone)}.xlsx`, file);
     });

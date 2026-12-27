@@ -1,4 +1,4 @@
-// 打包体积检查（工程治理二期，docs/GOVERNANCE.md）：npm run build 之后跑 npm run check:bundle，CI 跑。
+// 打包体积与表格进程检查（工程治理二期，docs/GOVERNANCE.md）：npm run build 之后跑 npm run check:bundle，CI 跑。
 // 首屏脚本（index.html 直接引的入口及 modulepreload）不许超过上限：重的库（PDF、二维码识别、识别模型）和不常用的页面都该按需加载，
 // 不小心在入口直接 import 了，这里会报出来。上限记在 scripts/governance-baseline.json 的 entryChunkMaxKb。
 // 退出码：0 通过，1 超了或没找到产物。
@@ -31,6 +31,18 @@ export function bundleProblem(entryKb, maxKb) {
   return `首屏脚本合计 ${entryKb} KB，超过上限 ${maxKb} KB：看看是不是在入口（App.tsx、AppShell、公共部件）直接 import 了重的库或不常用的页面，改成按需加载（lib/lazyPage 的 lazyPage、动态 import()）`;
 }
 
+// 后端的 esbuild 产物不压缩函数名，重名时会在末尾加数字。检查实际打进主进程的代码，
+// 避免把共享的列名、日期转换、错误类型当成开表。离线 CLI 保留自行读表的能力。
+export function spreadsheetBundleProblem(server, worker) {
+  const functions = (text) => new Set(Array.from(text.matchAll(/^function (readXlsx|readXls|buildXlsx|buildWorkbook|readWorkbook|readSheets?|openExcel|parseCsv)\d*\(/gm), (m) => m[1]));
+  const sync = functions(server);
+  if (sync.size) return '门店主进程又打进了同步表格函数 ' + [...sync].join('、') + '，请从 spreadsheets/run 调用';
+  const available = functions(worker);
+  const missing = ['readXlsx', 'readXls', 'buildXlsx', 'buildWorkbook'].filter((name) => !available.has(name));
+  if (missing.length) return '表格进程缺少 ' + missing.join('、') + '，请核对构建入口与函数名';
+  return null;
+}
+
 function main() {
   const dist = join(ROOT, 'dist/client');
   let html;
@@ -50,12 +62,19 @@ function main() {
   const assets = readdirSync(join(dist, 'assets')).filter((f) => f.endsWith('.js'));
   const totalKb = Math.ceil(assets.reduce((sum, f) => sum + statSync(join(dist, 'assets', f)).size, 0) / 1024);
   const { entryChunkMaxKb } = JSON.parse(readFileSync(join(ROOT, 'scripts/governance-baseline.json'), 'utf8'));
-  const problem = bundleProblem(entryKb, entryChunkMaxKb);
-  if (problem) {
-    console.error(`✗ 打包体积检查没过：${problem}`);
+  const server = (name) => readFileSync(join(ROOT, 'dist/server', name), 'utf8');
+  let problem;
+  try {
+    problem = bundleProblem(entryKb, entryChunkMaxKb) ?? spreadsheetBundleProblem(server('index.js'), server('spreadsheet-worker.js'));
+  } catch (error) {
+    console.error('✗ 服务端构建产物读取失败，请先跑 npm run build', error.message);
     process.exit(1);
   }
-  console.log(`✓ 打包体积检查通过：首屏 ${initial.length} 个脚本合计 ${entryKb} KB（上限 ${entryChunkMaxKb} KB），页面脚本共 ${assets.length} 个、${totalKb} KB（按需加载）`);
+  if (problem) {
+    console.error(`✗ 打包检查没过：${problem}`);
+    process.exit(1);
+  }
+  console.log(`✓ 表格进程与打包体积检查通过：首屏 ${initial.length} 个脚本合计 ${entryKb} KB（上限 ${entryChunkMaxKb} KB），页面脚本共 ${assets.length} 个、${totalKb} KB（按需加载）`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

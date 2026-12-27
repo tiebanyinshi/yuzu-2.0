@@ -3,6 +3,7 @@
  * 右栏常驻：「刚刚」、选中的这一台、今天结束的、这一页的规矩（照 demo，不弹窗）。
  */
 import type { ReactNode } from 'react';
+import { NETCAFE_INDICATORS } from '@shared/netcafe-monitor';
 import type { RoomCard } from '@shared/room-center';
 import { formatYuan } from '@shared/money';
 import { PLAY_PASS_RULE_TEXTS } from '@shared/play-pass';
@@ -52,6 +53,7 @@ export function SpaceCard({
   onPick: () => void;
 }) {
   const st = statusOf(s, room);
+  const machine = s.machine && NETCAFE_INDICATORS[s.machine];
   const u = s.usage;
   const minutes = u ? usageMinutes(u, now) : 0;
   // JG59：照价格表开的台照快照（服务端算好的应收），不看规则页的计费
@@ -83,6 +85,11 @@ export function SpaceCard({
       <span className="min-w-0 truncate text-[12px] text-ink-3" data-testid="leisure-area">
         {stationTypeText(s)}
       </span>
+      {machine && (
+        <span className={cn('text-sm', machine.warning ? 'font-semibold text-ember-deep' : 'text-ink-2')} data-testid={`leisure-computer-${s.code}`}>
+          {machine.text}
+        </span>
+      )}
       <HeldMark text={busy} testId={`leisure-held-${s.code}`} />
       {u ? (
         <>

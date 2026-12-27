@@ -880,10 +880,8 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            v.group_id, g.group_no,
            CASE WHEN v.group_id IS NULL THEN 0 ELSE count(v.id) OVER (PARTITION BY v.group_id) END AS group_open_count,
            b.amount_cents, b.line_count, v.away_since,
-           -- 锁牌外出（8.2.7）：锁到几点
-           (SELECT l.lock_until FROM visit_tag_locks l WHERE l.visit_id = v.id AND l.released_at IS NULL) AS away_lock_until,
-           -- 8.3.28 起有不限时外出（锁着但没有到期时刻）
-           EXISTS (SELECT 1 FROM visit_tag_locks l WHERE l.visit_id = v.id AND l.released_at IS NULL) AS away_locked,
+           -- 在用的外出锁每次来访最多一条（visit_tag_locks_active_uq）。不限时的没有到期时刻，仍然锁着。
+           l.lock_until AS away_lock_until, l.visit_id IS NOT NULL AS away_locked,
            -- 这次来访上没处理完的异常待办（上报、未结离店；8.1.17 起还有超时提醒）几条（8.1.15）
            (SELECT count(*)::int FROM visit_incidents i WHERE i.visit_id = v.id AND ${openTodoWhere(db)}) AS open_todos,
            -- 收银台改版 CX37：值班经理取消过的超时提醒到第几小时（这一张浴票不再标红）
@@ -895,10 +893,13 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            CASE WHEN v.id IS NULL THEN NULL ELSE ${remarkTagsSql(db)} END AS remark_tags,
            v.guest_category,
            -- 1 米以下儿童（店主 2026-12-17）：记在这张牌上的男童、女童现在几位（visit_kids 的增减相加，索引 visit_kids_visit_id_idx）
-           (SELECT sum(k.boys)::int FROM visit_kids k WHERE k.visit_id = v.id) AS kid_boys,
-           (SELECT sum(k.girls)::int FROM visit_kids k WHERE k.visit_id = v.id) AS kid_girls
+           kids.boys AS kid_boys, kids.girls AS kid_girls
     FROM hand_tags t
     LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
+    LEFT JOIN visit_tag_locks l ON l.visit_id = v.id AND l.released_at IS NULL
+    LEFT JOIN LATERAL (
+      SELECT sum(k.boys)::int AS boys, sum(k.girls)::int AS girls FROM visit_kids k WHERE v.id IS NOT NULL AND k.visit_id = v.id
+    ) kids ON true
     LEFT JOIN members m ON m.id = v.member_id
     LEFT JOIN visit_groups g ON g.id = v.group_id
     LEFT JOIN bills b ON b.id = v.bill_id

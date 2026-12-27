@@ -8,14 +8,15 @@ import type { Db, Fragment } from '../../db';
 import type { Actor } from '../../lib/context';
 import { z } from 'zod';
 import { GF_DOC_TYPES, GF_OA_DOC_TYPE_LABELS, GF_STATUS_LABELS, GF_STATUSES } from '@shared/govflow';
-import { ISO_DATE } from '@shared/business-date';
+import { ISO_DATE, zonedText } from '@shared/business-date';
 import { writeAudit } from '../../lib/audit';
 import { forbidden, unprocessable } from '../../lib/errors';
 import type { Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { parse } from '../../lib/validate';
 import { replyXlsx } from '../../lib/replies';
-import { exportTable, exportTime } from '../../lib/export-table';
+import { downloadSignal } from '../../spreadsheets/run';
+import { exportTable } from '../../lib/export-table';
 
 /** routes.ts 里的几样（传进来，不反向引用 routes.ts，免得循环引用） */
 export interface ExportHelpers {
@@ -72,27 +73,32 @@ export function registerGovflowExport(app: FastifyInstance, deps: Deps, { staffO
       : [];
     const history = new Map<number, string[]>();
     for (const a of acts) {
-      const line = `第${a.round}轮第${a.level}级 ${a.actorName} ${ACTION_LABELS[a.action] ?? a.action} ${exportTime(a.createdAt, tz)}${a.comment ? `：${a.comment}` : ''}`;
+      const line = `第${a.round}轮第${a.level}级 ${a.actorName} ${ACTION_LABELS[a.action] ?? a.action} ${zonedText(a.createdAt, tz, 'YYYY/M/D HH:mm:ss')}${a.comment ? `：${a.comment}` : ''}`;
       const list = history.get(Number(a.docId)) ?? [];
       list.push(line);
       history.set(Number(a.docId), list);
     }
     const specialOf = new Map(specials.map((s) => [Number(s.docId), s.nos]));
-    const buffer = exportTable('业财法事项', cards, [
-      ['业务编号', 16, (c) => c.bizNo],
-      ['类型', 10, (c) => GF_OA_DOC_TYPE_LABELS[c.docType]],
-      ['事项', 28, (c) => c.title],
-      ['经营主体', 14, (c) => c.entityName ?? ''],
-      ['费用承担部门', 12, (c) => c.departmentName ?? ''],
-      ['金额（元）', 12, (c) => (c.amountCents === null ? '' : c.amountCents / 100)],
-      ['发起人', 10, (c) => c.createdByName],
-      ['发起时间', 18, (c) => exportTime(c.createdAt, tz)],
-      ['状态', 10, (c) => GF_STATUS_LABELS[c.status]],
-      ['逾期', 6, (c) => (c.overdue ? '是' : '')],
-      ['当前', 16, (c) => c.currentLabel ?? ''],
-      ['审批记录', 60, (c) => (history.get(c.id) ?? []).join('\n')],
-      ['微信特批', 16, (c) => specialOf.get(c.id) ?? ''],
-    ]);
+    const buffer = await exportTable(
+      '业财法事项',
+      cards,
+      [
+        ['业务编号', 16, (c) => c.bizNo],
+        ['类型', 10, (c) => GF_OA_DOC_TYPE_LABELS[c.docType]],
+        ['事项', 28, (c) => c.title],
+        ['经营主体', 14, (c) => c.entityName ?? ''],
+        ['费用承担部门', 12, (c) => c.departmentName ?? ''],
+        ['金额（元）', 12, (c) => (c.amountCents === null ? '' : c.amountCents / 100)],
+        ['发起人', 10, (c) => c.createdByName],
+        ['发起时间', 18, (c) => zonedText(c.createdAt, tz, 'YYYY/M/D HH:mm:ss')],
+        ['状态', 10, (c) => GF_STATUS_LABELS[c.status]],
+        ['逾期', 6, (c) => (c.overdue ? '是' : '')],
+        ['当前', 16, (c) => c.currentLabel ?? ''],
+        ['审批记录', 60, (c) => (history.get(c.id) ?? []).join('\n')],
+        ['微信特批', 16, (c) => specialOf.get(c.id) ?? ''],
+      ],
+      downloadSignal(reply),
+    );
     await writeAudit(sql, { staffId: req.actor.id, action: 'export', targetType: 'gf_docs', detail: { ...q, count: cards.length }, ip: req.ip });
     return replyXlsx(reply, `业财法事项_${todayIn(tz)}.xlsx`, buffer);
   });

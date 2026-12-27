@@ -2,6 +2,7 @@
 // 导出表格、打印、把出单发给财务。样式都在 cost-cards.css（限定在 .cc-app 下），照样稿原样；弹窗与表格是样稿自己的（不用公共的 Dialog / DataTable）。
 
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { describeDate } from '@shared/labels';
 import { COST_BOARD_LABELS, milliText, yuanText, type CostBoard, type CostCard, type CostCardLine } from '@shared/cost-cards';
 import { useSession } from '../../lib/session';
@@ -213,28 +214,14 @@ export interface CcFmt {
 
 export function useFmt(): CcFmt {
   const timeZone = useSession().timezone;
-  return useMemo(() => {
-    const f = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
-    const parts = (iso: string) => {
-      const o: Record<string, string> = {};
-      for (const p of f.formatToParts(new Date(iso))) o[p.type] = p.value;
-      return o;
-    };
-    return {
-      time: (iso) => {
-        const p = parts(iso);
-        return `${p.hour}:${p.minute}`;
-      },
-      short: (iso) => {
-        const p = parts(iso);
-        return `${p.month}-${p.day} ${p.hour}:${p.minute}`;
-      },
-      full: (iso) => {
-        const p = parts(iso);
-        return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
-      },
-    };
-  }, [timeZone]);
+  return useMemo(
+    () => ({
+      time: (iso) => clockTextOf(iso, timeZone),
+      short: (iso) => stampTextOf(iso, timeZone).slice(5),
+      full: (iso) => stampTextOf(iso, timeZone),
+    }),
+    [timeZone],
+  );
 }
 
 /** 营业日 "2026-12-09" → 12/09（曲线的横轴） */

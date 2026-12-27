@@ -2,7 +2,7 @@
 // 不要数据库。
 import { expect } from 'vitest';
 import { test } from './steps';
-import { floorHintsOf, roomCodesNoFour, roomCodesOf, roomLabelsOf } from '../src/server/modules/price-catalog/parse';
+import { floorHintsOf, roomCodesNoFour, roomCodesOf, roomLabelsOf } from '../src/server/spreadsheets/price-catalog/parse';
 import { isLobbyBusinessType } from '../src/shared/room-center';
 import { businessTypeOfName } from '../src/shared/room-types';
 

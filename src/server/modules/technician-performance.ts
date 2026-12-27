@@ -33,7 +33,8 @@ import { badRequest } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
-import { buildWorkbook, type WbSheet } from '../lib/xlsx';
+import { writeWorkbook } from '../spreadsheets/run';
+import type { WbSheet } from '../lib/xlsx';
 import { xlsxReply } from '../lib/xlsx-reply';
 import { commissionSettings, itemSpecColumns, itemSpecJoin, settledTechnicianLines, withCommission } from './commission';
 import { loadSettings } from './settings';
@@ -268,7 +269,7 @@ const yuanNum = (c: number) => Number((c / 100).toFixed(2));
  *   · 工作表 1「提成绩效明细」为纯明细行（首两列即 OA工号 / 员工编号，不混杂小计行），可直接供 HR 工资表 VLOOKUP/导入对接；
  *   · 工作表 2「汇总」按岗位列小计与全表合计。
  */
-function performanceXlsx(p: TechPerformance, ids: readonly number[] | null): { buffer: Buffer; count: number } {
+async function performanceXlsx(p: TechPerformance, ids: readonly number[] | null): Promise<{ buffer: Buffer; count: number }> {
   const picked = ids ? p.rows.filter((r) => ids.includes(r.technicianId)) : p.rows;
   const detailHeaders = ['OA工号', '员工编号', '技师工号', '姓名', '花名', '岗位', '组别', '状态', ...metricHeaders(p.boards, '已结账提成合计（元）')];
   const detailSheet: WbSheet = {
@@ -299,7 +300,7 @@ function performanceXlsx(p: TechPerformance, ids: readonly number[] | null): { b
     ],
   };
 
-  return { buffer: buildWorkbook([detailSheet, summarySheet]), count: picked.length };
+  return { buffer: await writeWorkbook([detailSheet, summarySheet]), count: picked.length };
 }
 
 const IdsQuery = z.object({
@@ -319,12 +320,17 @@ export function registerTechnicianPerformanceRoutes(app: FastifyInstance, deps: 
   };
   app.get('/api/technician-admin/performance', { preHandler: perf }, async (req) => load(req.query));
   /** 导出勾选的几位（不带 ids 是全部）：核对都在这一段时间的名单里，记审计 */
-  const exportPicked = async <T extends { count: number }>(req: FastifyRequest, targetType: string, build: (p: TechPerformance, ids: number[] | null) => T, extra: Record<string, unknown> = {}) => {
+  const exportPicked = async <T extends { count: number }>(
+    req: FastifyRequest,
+    targetType: string,
+    build: (p: TechPerformance, ids: number[] | null) => T | Promise<T>,
+    extra: Record<string, unknown> = {},
+  ) => {
     const { ids } = parse(IdsQuery, req.query ?? {});
     const p = await load(req.query);
     const list = ids ? [...new Set(ids.split(',').map(Number))] : null;
     if (list && !list.every((id) => p.rows.some((r) => r.technicianId === id))) throw badRequest('勾选的技师有的不在这一段时间的名单里，请刷新后再导出');
-    const file = build(p, list);
+    const file = await build(p, list);
     await auditOp(sql, req, {
       action: 'export',
       targetType,

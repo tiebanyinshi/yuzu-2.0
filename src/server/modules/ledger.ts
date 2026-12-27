@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf, ISO_DATE } from '@shared/business-date';
+import { businessDateOf, ISO_DATE, zonedText } from '@shared/business-date';
 import { ENTRY_TYPE_LABELS, ENTRY_TYPES, PAYMENT_METHOD_LABELS, type EntryType } from '@shared/labels';
 import { formatAmount } from '@shared/money';
 import { can } from '@shared/permissions';
@@ -106,10 +106,9 @@ export async function resolveReadableDate(deps: Deps, req: FastifyRequest, date:
 
 export function ledgerCsv(rows: LedgerRow[], timeZone: string): string {
   const header = ['营业日', '时间', '单号', '类型', '会员号', '会员', '手机号', '实收金额', '收款方式', '本金变动', '赠金变动', '本金余额', '赠金余额', '操作人', '关联单号', '内容/原因', '状态'];
-  const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { timeZone, hour12: false });
   const body = [...rows].reverse().map((r) => [
     r.businessDate,
-    time(r.createdAt),
+    zonedText(r.createdAt, timeZone, 'YYYY/M/D HH:mm:ss'),
     r.docNo,
     ENTRY_TYPE_LABELS[r.entryType],
     r.memberNo,

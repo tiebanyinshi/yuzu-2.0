@@ -1,5 +1,5 @@
 // 员工食堂 · 后台「导入一周菜单」（店主 2026-12-12，docs/CANTEEN.md 第 7.1 节）：厨房每周发的员工餐菜单表（.xls / .xlsx / CSV）
-// 在后台「柚子饭堂 → 菜单」先预览、再导入，一次写好一周每天每餐的菜单（读表的规矩在 menu-sheet.ts）。
+// 在后台「柚子饭堂 → 菜单」先预览、再导入，一次写好一周每天每餐的菜单（读表的规矩在 spreadsheets/canteen/menu-sheet.ts）。
 //
 // 写法与手机上改菜单（menus.ts 的 saveMenu）同一套数据：
 //   · 没有的那一餐新建；已经有的换成表里的菜与备注（版本号加一：手机上正开着旧版本的，保存时提示「菜单刚被别人改过」）；
@@ -39,7 +39,8 @@ import type { OpContext } from '../../lib/context';
 import { conflict } from '../../lib/errors';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
-import { dayText, parseMenuFile, type MenuWeek } from './menu-sheet';
+import { readMenuFile } from '../../spreadsheets/run';
+import { dayText, type MenuWeek } from '../../spreadsheets/canteen/menu-sheet';
 import { EDIT_AHEAD_DAYS, EDIT_BACK_DAYS } from './menus';
 import { loadCanteenSettings } from './settings';
 
@@ -161,7 +162,7 @@ async function closedMealIssues(db: Db, week: MenuWeek) {
 
 export async function previewMenuImport(sql: Sql, raw: unknown, timeZone: string): Promise<MenuImportPreview> {
   const input = parse(FileInput, raw);
-  const week = parseMenuFile(input, { timeZone, firstDate: input.firstDate });
+  const week = await readMenuFile(input, timeZone, input.firstDate);
   const today = businessDateOf(new Date(), timeZone, 0);
   return readSnapshot(sql, async (tx) => {
     const existing = await existingMenus(tx, week, false);
@@ -215,7 +216,7 @@ function dishesFor(names: string[], cur: Existing | null, likedIds: Iterable<str
 
 export async function applyMenuImport(sql: Sql, raw: unknown, ctx: OpContext, timeZone: string): Promise<MenuImportResult> {
   const input = parse(ApplyInput, raw);
-  const week = parseMenuFile(input, { timeZone, firstDate: input.firstDate });
+  const week = await readMenuFile(input, timeZone, input.firstDate);
   const today = businessDateOf(new Date(), timeZone, 0);
   return withTx(sql, async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended('yuzu.canteen_menu_import', 0))`;

@@ -6,6 +6,7 @@ import { Dialog } from '../../components/Overlay';
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import type { NativeMemberSummary } from './types';
+import { calendarDateOf } from '@shared/business-date';
 import type { InsightMember, MemberInsights, InsightDormancyBucket } from '@shared/concierge/insights-types';
 import './member-insights.css';
 import { useLivePoll } from '../../lib/livePoll';
@@ -18,10 +19,7 @@ const BUCKETS: Array<{ id: Exclude<InsightDormancyBucket, 'recent' | 'never'>; t
   { id: 'sixToTwelve', title: '6—12个月未到访', detail: '满6个月 · 不足12个月' },
   { id: 'twelvePlus', title: '12个月及以上', detail: '至少12个月未到访' },
 ];
-const storeMonth = (data: MemberInsights) => {
-  const parts = new Intl.DateTimeFormat('en', { timeZone: data.timezone, year: 'numeric', month: '2-digit' }).formatToParts(new Date(data.serverTime));
-  return parts.find((p) => p.type === 'year')!.value + '-' + parts.find((p) => p.type === 'month')!.value;
-};
+const storeMonth = (data: MemberInsights) => calendarDateOf(data.serverTime, data.timezone).slice(0, 7);
 const monthLabel = (month: string) => month.slice(0, 4) + '年' + Number(month.slice(5)) + '月';
 
 function useInsights(params: string) {

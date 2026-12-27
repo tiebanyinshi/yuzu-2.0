@@ -1,3 +1,4 @@
+import { clockTextOf } from './business-date';
 import type { CupLabels } from './dining';
 import { cupDestination } from './touchill-print';
 export const printTypes = { compact: '杯贴 · 40 × 30', portrait: '杯贴 · 50 × 70', water: '水吧制作单', fruit: '果吧制作单', checkout: '顾客结账单' } as const;
@@ -139,8 +140,15 @@ export function layoutIssue(layout: PrintLayout) {
 }
 export function cupFields(data: CupLabels, item: CupLabels['labels'][number], zone: string, type: PrintType): PaperData {
   const { head, place } = cupDestination(data);
-  const time = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(data.createdAt));
-  return { code: head, where: place, time, drink: item.name, note: item.note, seq: (type === 'portrait' ? '杯序  ' : '') + item.seq + ' / ' + data.total, qr: item.drinkUrl };
+  return {
+    code: head,
+    where: place,
+    time: clockTextOf(data.createdAt, zone),
+    drink: item.name,
+    note: item.note,
+    seq: (type === 'portrait' ? '杯序  ' : '') + item.seq + ' / ' + data.total,
+    qr: item.drinkUrl,
+  };
 }
 export function sampleFields(type: PrintType, scene: '桌台' | '房间' | '现场' = '现场'): PaperData {
   const fruit = type === 'fruit';

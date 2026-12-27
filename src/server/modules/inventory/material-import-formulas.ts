@@ -7,7 +7,7 @@
 import { formulaError } from '@shared/formula-errors';
 import { MATERIAL_QUOTE_COLUMNS, type MaterialImportFormulaError } from '@shared/inventory';
 import type { Sheet } from '../../lib/sheet-read';
-import type { ImportLine, MaterialSheetFormat } from './material-import-format';
+import type { ImportLine, MaterialSheetFormat } from '../../spreadsheets/inventory/material-import-format';
 
 /** 坏了不拦这一行的列（规范名） */
 const SOFT = new Set('品牌 管理类型 默认供应商 库位 备注 常用部门 默认仓库 是否可售 采购周期（天） 最小采购量 会计科目 使用对象 采购状态 区域 用途 处理结果'.split(' '));

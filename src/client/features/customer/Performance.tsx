@@ -127,7 +127,7 @@ export function PerformanceDialog({
                       · 成交人 {event.manager.name} · {event.groupName || '待分组'}
                     </p>
                     <small>
-                      营业日 {event.businessDate} · {localTime(event.occurredAt, d.timezone)}
+                      营业日 {event.businessDate} · {localTime(event.occurredAt)}
                     </small>
                     <div className="customer-actions">
                       <Button size="sm" variant="secondary" onClick={() => onRecord('recharge', event.rechargeId)}>

@@ -31,7 +31,8 @@ import { conflict, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { listTemplate } from '../lib/list-template';
-import { readSheet } from '../lib/sheet-read';
+import type { Sheet } from '../lib/sheet-read';
+import { prepareImport, readImportFile } from '../spreadsheets/run';
 import { currentStoreId } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
@@ -104,8 +105,7 @@ interface PlanState {
   table: RoomPriceTableView;
 }
 
-async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string; csv?: string; xlsxBase64?: string; mode: RoomListImportMode; scope: RoomListScope }): Promise<PlanState> {
-  const sheet = readSheet(f, { findHeader: isRoomListHeader, headerScan: 10, anySheet: true });
+async function computeRoomListPreview(deps: Deps, db: Db, sheet: Sheet, f: { fileName: string; mode: RoomListImportMode; scope: RoomListScope }): Promise<PlanState> {
   if (!isRoomListHeader(sheet.header)) {
     throw unprocessable('IMPORT_KIND', '认不出是《房间列表》：表头要有「房号」「房间类型」。请下载右上角的《房间列表导入模板》，填好再上传');
   }
@@ -334,13 +334,14 @@ async function computeRoomListPreview(deps: Deps, db: Db, f: { fileName: string;
 
 export async function previewRoomListImport(deps: Deps, raw: unknown): Promise<RoomListImportPreview> {
   const f = parse(PreviewInput, raw);
-  return (await computeRoomListPreview(deps, deps.sql, f)).preview;
+  return (await computeRoomListPreview(deps, deps.sql, await readImportFile(f, 'room-list'), f)).preview;
 }
 
 export async function applyRoomListImport(deps: Deps, raw: unknown, ctx: OpContext): Promise<{ replayed: boolean; table: RoomPriceTableView; summary: string }> {
   const f = parse(ApplyInput, raw);
   assertImportStore(f.storeId);
   const requestHash = hashRequest({ ...f, clientKey: undefined });
+  const prepared = await prepareImport(readImportFile(f, 'room-list'));
   const write = await withTx(deps.sql, async (tx) => {
     if ((await priorSpaceImport(tx, f.clientKey, [requestHash])) !== null) return { replayed: true, summary: '这份《房间列表》之前已经导入过了' };
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
@@ -348,11 +349,12 @@ export async function applyRoomListImport(deps: Deps, raw: unknown, ctx: OpConte
     await lockCategories(tx);
     await tx`SELECT id FROM room_groups WHERE store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
     await tx`SELECT id FROM room_categories WHERE store_id = ${currentStoreId()} AND deleted_at IS NULL ORDER BY id FOR UPDATE`;
-    const first = await computeRoomListPreview(deps, tx, f);
+    const sheet = prepared();
+    const first = await computeRoomListPreview(deps, tx, sheet, f);
     const lockIds = [...new Set([...first.spaces.values()].map((s) => s.id).concat(first.removed.map((r) => r.spaceId)))].sort((a, b) => a - b);
     if (lockIds.length) await tx`SELECT id FROM spaces WHERE id IN ${tx(lockIds)} ORDER BY id FOR UPDATE`;
 
-    const { preview: p, planned, removed } = await computeRoomListPreview(deps, tx, f);
+    const { preview: p, planned, removed } = await computeRoomListPreview(deps, tx, sheet, f);
     if (!p.ok) {
       throw unprocessable(
         'IMPORT_INVALID',
@@ -462,7 +464,7 @@ export function registerRoomListImportRoutes(app: FastifyInstance, deps: Deps): 
   const bodyLimit = 4 * 1024 * 1024;
   app.get('/api/admin/room-price-table/room-list/template', { preHandler: admin }, async (req, reply) => {
     const scope: RoomListScope = parse(TemplateQuery, req.query ?? {}).kind ?? 'room';
-    return xlsxReply(reply, ROOM_LIST_SCOPE_META[scope].fileName, listTemplate(ROOM_LIST_COLUMNS, ROOM_LIST_NOTES, 165));
+    return xlsxReply(reply, ROOM_LIST_SCOPE_META[scope].fileName, await listTemplate(ROOM_LIST_COLUMNS, ROOM_LIST_NOTES, 165));
   });
   app.post('/api/admin/room-price-table/room-list/preview', { preHandler: admin, bodyLimit }, async (req) => previewRoomListImport(deps, req.body));
   app.post('/api/admin/room-price-table/room-list/import', { preHandler: admin, bodyLimit }, async (req, reply) => {

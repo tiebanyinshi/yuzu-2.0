@@ -6,6 +6,7 @@
 // · TSPL 标签机（芯烨等）：每张 SIZE / GAP / CLS / TEXT / PRINT，打印机自己按标签走纸。
 // 两种都不切纸、不补走纸（devices.ts 发送时不给杯贴补 finishSlip）。
 
+import { clockTextOf } from '@shared/business-date';
 import { labelType, cupFields } from '@shared/print-design';
 import { printRaster } from './print-raster';
 import { PRINT_PAYLOAD_MAX_BYTES } from '@shared/devices';
@@ -82,11 +83,6 @@ export function clipByWidth(text: string, cols: number): string {
 /** 最多 n 行：多出来的并进最后一行、截掉加「…」 */
 const takeLines = (lines: string[], n: number, cols: number) => (lines.length <= n ? lines : [...lines.slice(0, n - 1), clipByWidth(lines.slice(n - 1).join(''), cols)]);
 
-const hhmm = (iso: string, timeZone: string) => {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
-  return `${parts.hour}:${parts.minute}`;
-};
-
 /** 一张标签能写几行半角字、几行 */
 export function labelGrid(opts: Pick<CupLabelPrintOptions, 'labelLanguage' | 'labelWidthMm' | 'labelHeightMm'>) {
   // ESC/POS 标签机的打印宽度一般比纸窄 2 mm（GE231：50 mm 纸、48 mm 打印宽），最宽按 72 mm（80 mm 纸）
@@ -120,7 +116,7 @@ export function cupLabelLines(d: CupLabels, label: CupLabels['labels'][number], 
     const take = takeLines(wrapByWidth(note, cols), Math.min(2, left), cols);
     for (const t of take) out.push({ text: t, bold: true });
   }
-  const time = hhmm(d.createdAt, timeZone);
+  const time = clockTextOf(d.createdAt, timeZone);
   const full = [d.pickupNo !== null ? d.where : '', time, d.orderNo].filter(Boolean).join(' ');
   out.push({ text: clipByWidth(textWidth(full) <= cols ? full : `${time} ${d.orderNo}`, cols) });
   return out;

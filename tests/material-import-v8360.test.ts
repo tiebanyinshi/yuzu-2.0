@@ -22,7 +22,7 @@ import {
   scmCode,
   scmNote,
   suggestedChoice,
-} from '../src/server/modules/inventory/material-import-format';
+} from '../src/server/spreadsheets/inventory/material-import-format';
 import { api, setup, type TestContext } from './helpers';
 
 let ctx: TestContext;

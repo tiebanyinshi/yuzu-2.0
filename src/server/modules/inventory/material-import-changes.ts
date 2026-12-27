@@ -4,7 +4,7 @@
 import { MANAGE_MODE_LABELS, type ManageMode } from '@shared/material-categories';
 import { formatAmount } from '@shared/money';
 import { conversionText, formatQty } from '@shared/quantity';
-import type { ImportPatch } from './material-import-format';
+import type { ImportPatch } from '../../spreadsheets/inventory/material-import-format';
 
 /** 比的时候要的已有物料 */
 export interface CurrentSku {

@@ -168,6 +168,25 @@ test('读 .xls：LibreOffice 存的样例', async ({ step }) => {
 });
 
 test('读 .xls：手拼的边角情况', async ({ step }) => {
+  await step('工作簿、工作表头尾和跨记录的文字各记一次，不多算也不漏算', () => {
+    // 工作簿 BOF、BOUNDSHEET、SST、EOF，工作表 BOF、一个单元格、EOF。
+    const simple = cfb(workbook('表', ['a'], [labelSst(0, 0, 0)]));
+    expect(() => readXls(simple, { maxTotal: 20 })).toThrow('工作簿太大');
+    expect(() => readXls(simple, { maxNodes: 6 })).toThrow('结构太大');
+    expect(val(readXls(simple, { maxNodes: 7 }), 0, 1, 0)).toBe('a');
+
+    // 公式的结果是文字，STRING 里只有 A，CONTINUE 里接上 B。
+    const formula = rec(0x0006, Buffer.concat([u16(0, 0, 15), Buffer.alloc(6), u16(0xffff), Buffer.alloc(8)]));
+    const start = rec(0x0207, Buffer.from([2, 0, 0, 65]));
+    const more = rec(0x003c, Buffer.from([0, 66]));
+    const continued = cfb(workbook('表', [], [formula, start, more]));
+    expect(() => readXls(continued, { maxNodes: 8 })).toThrow('结构太大');
+    expect(val(readXls(continued, { maxNodes: 9 }), 0, 1, 0)).toBe('AB');
+  });
+  await step('旧表里的合并格也不能局部交叠', () => {
+    const merges = rec(0x00e5, u16(2, 0, 1, 0, 1, 1, 2, 1, 2));
+    expect(() => readXls(cfb(workbook('表', [], [merges])))).toThrow('合并单元格互相重叠');
+  });
   await step('不到 4096 字节的工作簿放在小扇区里；RK、MULRK 的数', () => {
     // RK：整数 42（42<<2|2）、0.07 按「除以 100」的整数 7（7<<2|3）；MULRK 一行三格：1、-5、3.5（双精度高 30 位）
     const half = Buffer.alloc(8);

@@ -19,7 +19,8 @@ import { attachment } from '../lib/csv';
 import { badRequest, conflict, notFound } from '../lib/errors';
 import { lockSettings } from '../lib/rule-settings';
 import { parse } from '../lib/validate';
-import { buildWorkbook, type WbSheet } from '../lib/xlsx';
+import { writeWorkbook } from '../spreadsheets/run';
+import type { WbSheet } from '../lib/xlsx';
 import { todayIn } from '../lib/dates';
 
 const PERMISSION_ENUM = z.enum(ALL_PERMISSIONS as [Permission, ...Permission[]], '有不认识的权限，请刷新页面后重试');
@@ -196,7 +197,7 @@ export async function positionCatalogWorkbook(db: Db): Promise<Buffer> {
       })),
     ],
   };
-  return buildWorkbook([matrix, summary, log]);
+  return writeWorkbook([matrix, summary, log]);
 }
 
 export function registerPositionCatalogRoutes(app: FastifyInstance, deps: Deps) {

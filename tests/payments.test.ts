@@ -11,7 +11,9 @@
 //   质保金提前提醒天数、本周应付的周数在「付款规则」里改，改了立即生效（已经提交的申请不回头改）。
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as spreadsheets from '../src/server/spreadsheets/run';
+import { readXlsx } from '../src/server/lib/xlsx-read';
 import { test } from './steps';
 import { mapRole } from './govflow-helpers';
 import { approvalChecks } from '../src/server/modules/approvals/engine';
@@ -1041,10 +1043,51 @@ describe('批量付款（8.0.21）', () => {
     expect(remaining.body).toContain('450.00');
     expect(remaining.body).not.toContain('100.00');
     expect(remaining.body).not.toContain('400.00');
+    // 网银 Excel 生成期间允许别的请求办事。若一行刚失败或收款账户被改，不能下载旧文件，也不能记成已下载。
+    const excelAccount = await ok(api(ctx.app, payer, 'POST', '/api/erp/bank/accounts', { name: '网银文件测试户', bankName: '测试支行', accountTail: '8812', template: 'icbc' }));
+    const second = await fresh(6);
+    const third = await fresh(7);
+    const excel = (await ok(api(ctx.app, payer, 'POST', '/api/erp/payments/batches', { clientKey: randomUUID(), accountId: excelAccount.id, requestIds: [second.id, third.id] }))).batch;
+    await ok(api(ctx.app, payer, 'POST', `/api/erp/payments/batches/${excel.id}/export`, { version: excel.version }), 200);
+    const auditCount = async () => Number((await ctx.sql`SELECT count(*) AS n FROM audit_logs WHERE action='payment_batch' AND target_id=${String(excel.id)} AND detail->>'op'='download'`)[0]!.n);
+    const generate = spreadsheets.writeWorkbook;
+    const during = async (change: () => Promise<void>) => {
+      const spy = vi.spyOn(spreadsheets, 'writeWorkbook').mockImplementationOnce(async (...args) => {
+        const file = await generate(...args);
+        await change();
+        return file;
+      });
+      try {
+        const answer = await getFile(excel.id);
+        expect(spy).toHaveBeenCalledOnce();
+        expect(answer.statusCode).toBe(409);
+        expect(answer.body).not.toMatch(/6227/);
+        return answer.json().error.code;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const changed = await during(async () => {
+      await ok(api(ctx.app, payer, 'POST', `/api/erp/payments/batch-items/${excel.items[0].id}/failed`, { reason: '银行退回，文件不得再用' }), 200);
+    });
+    expect(changed).toBe('BATCH_STALE');
+    expect(await auditCount()).toBe(0);
+    const download = await getFile(excel.id);
+    expect(download.statusCode).toBe(200);
+    expect(download.headers['cache-control']).toContain('no-store');
+    const rows = readXlsx(download.rawPayload).sheets[0]!.rows;
+    expect(rows.size).toBe(2);
+    expect(rows.get(2)?.get(0)?.value).toBe('6227000012345678');
+    expect(rows.get(2)?.get(3)?.value).toBe('350.00');
+    expect(await auditCount()).toBe(1);
     // 改成尾号一样的新账户，复核后也不能继续用旧批次。错误和历史详情不泄露完整账号。
     const pending = (await ok(make([r8.id]))).batch;
     const newBank = { ...bankBody, bankAccount: '6227 8888 8888 5678' };
-    await ok(api(ctx.app, payer, 'PUT', `/api/inventory/suppliers/${supplierId}/bank`, newBank), 200);
+    const bankChanged = await during(async () => {
+      await ok(api(ctx.app, payer, 'PUT', `/api/inventory/suppliers/${supplierId}/bank`, newBank), 200);
+    });
+    expect(bankChanged).toBe('BATCH_BANK_CHANGED');
+    expect(await auditCount()).toBe(1);
     expect((await getFile(mix.id)).json().error.code).toBe('BATCH_BANK_CHANGED');
     await ok(api(ctx.app, ctx.owner, 'POST', `/api/inventory/suppliers/${supplierId}/bank/verify`, { tail: '5678', rowVersion: (await supOf()).rowVersion }), 200);
     const blocked = await getFile(mix.id);

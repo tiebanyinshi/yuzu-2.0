@@ -10,7 +10,7 @@ import type { AppConfig } from '../config';
 import { readSnapshot, type Sql, type Tx } from '../db';
 import type { AuditAction } from '../lib/audit';
 import { aiMaskText, memberTextGuard } from '../modules/ai';
-import type { OpsMemorySummary } from './probe-metrics';
+import { LATENCY_BOUNDS, type OpsMemorySummary } from './probe-metrics';
 import { flipFlops, isLayoutSave, isSortSave, otherNote, PRICE_WORD, priceInName, similarNameGroups, topWords, workaroundHits, type ConfigChange } from './probe-words';
 
 export const PROBE_STATEMENT_TIMEOUT = '20s';
@@ -326,9 +326,14 @@ export function formatProbeReport(r: ProbeReport): string {
   if (!m) out.push('  （命令行看不到，见下「说明」）');
   else {
     out.push(`  请求 ${m.totals.requests} 次，4xx ${m.totals.errors4xx}，5xx ${m.totals.errors5xx}，同一编号重提 ${m.totals.resubmits}（从 ${m.since ?? '—'} 起）`);
-    for (const x of m.slowest.slice(0, 5)) out.push(`  慢：${x.route} 最慢 5% ≤${x.p95Ms} 毫秒（${x.count} 次）`);
+    const last = LATENCY_BOUNDS.at(-1)!;
+    for (const x of m.slowest.slice(0, 5)) {
+      const range = x.p95Ms > last ? `>${last}` : `≤${x.p95Ms}`;
+      out.push(`  慢：${x.route} P95 ${range} 毫秒（${x.count} 次）`);
+    }
     for (const x of m.codes4xx.slice(0, 8)) out.push(`  4xx ${x.code} × ${x.count}：${x.routes.join('、')}`);
     for (const x of m.routes5xx.slice(0, 5)) out.push(`  5xx × ${x.count}：${x.route}`);
+    for (const x of m.unavailable?.slice(0, 5) ?? []) out.push(`  其中 503 ${x.code} × ${x.count}：${x.route}`);
     for (const x of m.configSaveFailures.slice(0, 8)) out.push(`  配置保存失败 ${x.code} × ${x.count}：${x.route}`);
     for (const x of m.pendingLookups.slice(0, 5)) out.push(`  结果待确认后查回 × ${x.count}：${x.route}`);
     for (const x of m.resubmitRoutes.slice(0, 5)) out.push(`  同一编号重提 × ${x.count}：${x.route}`);

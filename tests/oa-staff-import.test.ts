@@ -162,6 +162,10 @@ test('OA-02 账号与批量开通', async ({ step }) => {
     expect(re.accounts.every((a) => a.temporaryPassword === null)).toBe(true);
     const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM staff WHERE username IN ('13811110011', '13811110012')`;
     expect(n!.n).toBe(2);
+    // 即使也有批量开通权限，也不能用别人的操作编号重提。
+    const foreign = await api(ctx.app, ctx.owner, 'POST', '/api/oa/employees/import', body);
+    expect(foreign.status).toBe(409);
+    expect(code(foreign)).toBe('IDEMPOTENCY_CONFLICT');
     // 同一编号换了内容：拒绝
     const other = await api(ctx.app, hrLead, 'POST', '/api/oa/employees/import', { ...body, csv: csv('吴九,13811110013,,人力行政部,,,') });
     expect(code(other)).toBe('IDEMPOTENCY_CONFLICT');

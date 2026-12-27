@@ -1,8 +1,9 @@
 // 管家部工作区的小部件与格式化（8.1.3 从 Workspace.tsx 拆出来，内容没改）
+import { calendarDateOf } from '@shared/business-date';
 import { clock, dayStamp, shortStamp } from './format';
 import type { TeamUser } from './types';
 import { StaffPicker } from '../../components/StaffPicker';
-import { parseStoreWall } from '../../lib/storeTime';
+import { parseStoreWall, storeWallValue } from '../../lib/storeTime';
 import { displayTimeZone, downloadBlob, uuid } from '../../lib/utils';
 
 import { useEffect, useRef, useState } from 'react';
@@ -10,38 +11,14 @@ import type { ReactNode } from 'react';
 import { FileText, Plus, X } from 'lucide-react';
 
 export const uid = (): string => uuid();
-export function dayKey(value: string | Date = new Date()) {
-  const d = typeof value === 'string' ? new Date(value) : value;
-  return Number.isNaN(d.getTime())
-    ? ''
-    : new Intl.DateTimeFormat('en-CA', {
-        timeZone: displayTimeZone(),
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).format(d);
+/** 这一刻在门店是哪天（YYYY-MM-DD）；时刻不对的是空 */
+export function dayKey(value: string) {
+  return Number.isNaN(Date.parse(value)) ? '' : calendarDateOf(value, displayTimeZone());
 }
-/** 一个时刻按门店时区写成输入框认的「YYYY-MM-DDTHH:MM」（seconds 带上秒）；时刻不对的是空 */
-export function wallText(d: Date, seconds = false) {
-  if (Number.isNaN(d.getTime())) return '';
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone: displayTimeZone(),
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    })
-      .formatToParts(d)
-      .map((x) => [x.type, x.value]),
-  );
-  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}${seconds ? `:${p.second}` : ''}`;
-}
+/** 输入框的初值：门店时区的「YYYY-MM-DDTHH:MM」；没有时刻的是门店系统的现在，时刻不对的是空 */
 export function localTime(value?: string) {
-  return wallText(value ? new Date(value) : new Date());
+  if (!value) return storeWallValue();
+  return Number.isNaN(Date.parse(value)) ? '' : storeWallValue(value);
 }
 /** 输入框里门店时区的「YYYY-MM-DDTHH:MM」→ ISO 时刻（不写死 +08:00，docs/CONVENTIONS.md 第 7 节） */
 export function iso(value: string) {

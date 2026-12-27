@@ -32,7 +32,7 @@ import type { Db, Tx } from '../db';
 import type { OpContext } from '../lib/context';
 import { unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
-import { readSheet } from '../lib/sheet-read';
+import type { Sheet } from '../lib/sheet-read';
 import { currentStoreId } from '../lib/store-context';
 import { upsertSetting } from '../lib/store-settings';
 import type { WbCell, WbSheet } from '../lib/xlsx';
@@ -63,27 +63,14 @@ const NO = '否';
 const yesNo = (v: boolean) => (v ? YES : NO);
 
 /** 读第二张表，套上导入框里改的格子、去掉选了不导的行；文件里没有这一张（或是 CSV）为 null */
-export function readRoomSettings(f: { csv?: string; xlsxBase64?: string }, fix: SettingsFix = NO_FIX): SettingsSheet | null {
+export function readRoomSettings(sheet: Sheet | null, fix: SettingsFix = NO_FIX): SettingsSheet | null {
   const wanted = [...Object.keys(fix.fixes).map(Number), ...fix.skip];
   const gone = () => unprocessable('IMPORT_FIX_ROW', `框里改的「${ROOM_SETTINGS_SHEET}」第 ${[...new Set(wanted)].join('、')} 行不在这份表里：请重新选文件`);
-  if (f.csv !== undefined || !f.xlsxBase64) {
+  if (!sheet) {
     if (wanted.length) throw gone();
     return null;
   }
-  let has = false;
   const isHeader = (cells: string[]) => cells.includes('房号') && cells.includes('显示名');
-  const sheet = readSheet(f, {
-    sheetName: ROOM_SETTINGS_SHEET,
-    findHeader: isHeader,
-    headerScan: 5,
-    onWorkbook: (book) => {
-      has = book.sheets.some((ws) => ws.name.trim() === ROOM_SETTINGS_SHEET);
-    },
-  });
-  if (!has) {
-    if (wanted.length) throw gone();
-    return null;
-  }
   if (!isHeader(sheet.header)) throw unprocessable('IMPORT_KIND', `「${ROOM_SETTINGS_SHEET}」那一张认不出表头：要有「房号」「显示名」。请用价格表「导出」的那一份改好再导回来`);
   const at = new Map(sheet.header.map((h, i) => [h, i]));
   const skip = new Set(fix.skip);

@@ -4,7 +4,7 @@
 //   YUZU_PROBE_BITABLE：多维表格的 app_token；YUZU_PROBE_TABLE：数据表的 table_id（建表字段见 docs/RELEASE_V800.md「探针推送」）。
 // 没配齐就只记一行日志「未推送」；推送失败只记日志，绝不影响业务（调用方不等它、不抛错）。每次请求 10 秒超时。
 
-import type { ProbeReport } from './probe-report';
+import { formatProbeReport, type ProbeReport } from './probe-report';
 
 const API = 'https://open.feishu.cn/open-apis';
 const DETAIL_MAX = 20_000;
@@ -77,10 +77,12 @@ async function call(fetchFn: Fetch, method: string, path: string, body: unknown,
   return json;
 }
 
-/** 推一行；没配齐返回未推送的原因（不抛错）。接口出错照样抛，由调用方记日志 */
-export async function pushProbeReport(r: ProbeReport, summary: string, env: ProbePushEnv = process.env, fetchFn: Fetch = fetch): Promise<PushResult> {
+/** 只在配齐后查库并推一行；没配齐返回未推送的原因（不抛错）。接口出错照样抛，由调用方记日志 */
+export async function pushProbeReport(load: () => Promise<ProbeReport>, env: ProbePushEnv = process.env, fetchFn: Fetch = fetch): Promise<PushResult> {
   const missing = (['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'YUZU_PROBE_BITABLE', 'YUZU_PROBE_TABLE'] as const).filter((k) => !env[k]);
   if (missing.length) return { pushed: false, reason: `没配 ${missing.join('、')}` };
+  const r = await load();
+  const summary = formatProbeReport(r);
   const auth = await call(fetchFn, 'POST', '/auth/v3/tenant_access_token/internal', { app_id: env.FEISHU_APP_ID, app_secret: env.FEISHU_APP_SECRET });
   const token = String(auth.tenant_access_token ?? '');
   await call(

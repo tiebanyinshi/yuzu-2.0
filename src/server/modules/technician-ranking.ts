@@ -53,7 +53,7 @@ import { idParam, parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { clockroomBoard } from './clockroom';
 import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from './blobs';
-import { sniffImage } from './emenu/core';
+import { sniffImage } from '../lib/image-type';
 
 export const RANKING_SETTING_KEY = 'technician_ranking';
 

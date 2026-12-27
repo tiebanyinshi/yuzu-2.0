@@ -7,7 +7,7 @@
 //   · 预览：逐行核对，给出覆盖 / 没变 / 没匹配 / 有问题的条数与改前改后；确认后执行，有问题的行不改、其余照常。
 //   · 留痕：批次记导入人、时间、文件、结果；每个员工的改前改后（只追加）；可整批回滚（还等于「改后」的字段改回「改前」，之后又被改过的不动）。
 // 导入记录：管全店的（总裁）看全部批次，人事只看自己导入的（结果里有文件里的手机号）。回滚：锁住员工以后核对总裁、技术支持部账号。
-// 加锁：同一时间只跑一批（咨询锁）→ 要改的员工按 id 升序锁住（staff FOR NO KEY UPDATE、档案 FOR UPDATE）→ 锁住以后重算一遍再写。
+// 加锁：按操作编号排队查重 → 同一时间只跑一批（咨询锁）→ 要改的员工按 id 升序锁住（staff FOR NO KEY UPDATE、档案 FOR UPDATE）→ 锁住以后重算一遍再写。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -20,11 +20,11 @@ import { guardAny } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { readSheet } from '../../lib/sheet-read';
-import { assertNotFenced, fenceKey, isFenced } from '../../lib/fences';
+import { sheetDigest, type Sheet } from '../../lib/sheet-read';
+import { prepareImport, readImportFile, writeXlsx } from '../../spreadsheets/run';
+import { fenceKey, isFenced, lockOpKey } from '../../lib/fences';
 import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { buildXlsx } from '../../lib/xlsx';
 import { replyOnce, replyXlsx } from '../../lib/replies';
 import { isTopActor, loadOrg, managesOrg, orgScope } from './org';
 import { ApplyInput, FileInput } from './staff-import';
@@ -45,8 +45,9 @@ async function topAccountsOf(db: Db): Promise<(e: EmployeeProfile) => boolean> {
   return (e) => owners.has(e.staffId) || isTopAccount('staff', e.position);
 }
 
-async function plan(db: Db, f: z.infer<typeof FileInput>, actor: Actor): Promise<Planned> {
-  const sheet = readSheet(f, { findHeader: (c) => c.includes('手机号'), headerScan: 10, dateColumns: ['入职日期'] });
+const sheetOf = (f: z.infer<typeof FileInput>) => readImportFile(f, { required: ['手机号'], dateColumns: ['入职日期'] });
+
+async function plan(db: Db, sheet: Sheet, actor: Actor): Promise<Planned> {
   const col = (name: string) => sheet.header.indexOf(name);
   if (col('手机号') < 0) throw unprocessable('IMPORT_HEADER', `表头缺少「手机号」列（模板的列：${STAFF_OVERWRITE_COLUMNS.join('、')}）`);
   if (!sheet.rows.length) throw unprocessable('IMPORT_EMPTY', '文件里只有表头，没有要导入的行');
@@ -196,22 +197,29 @@ async function lockStaff(tx: Tx, ids: number[]) {
 
 async function apply(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ batch: OverwriteBatch; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
+  const prepared = await prepareImport(sheetOf(f));
   const r = await withTx(deps.sql, async (tx) => {
-    const [seen] = await tx<{ id: number; createdBy: number }[]>`SELECT id, created_by FROM oa_staff_overwrites WHERE client_key = ${f.clientKey}`;
+    // 先按编号排队再查批次，连点两次时，后一次要能看到先提交的结果。
+    await lockOpKey(tx, f.clientKey);
+    const [seen] = await tx<{ id: number; createdBy: number; fileName: string; fileSha256: string }[]>`
+      SELECT id, created_by, file_name, file_sha256 FROM oa_staff_overwrites WHERE client_key = ${f.clientKey}`;
     if (seen) {
-      if (Number(seen.createdBy) !== actor.id) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
+      if (Number(seen.createdBy) !== actor.id || seen.fileName !== f.fileName || seen.fileSha256 !== sheetDigest(f.csv ?? Buffer.from(f.xlsxBase64!, 'base64'))) {
+        throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一次导入，请刷新页面后重新选择文件');
+      }
       return { id: Number(seen.id), replayed: true };
     }
     // 与「确认作废」串行：已作废的编号晚到也不写（Codex 安全审查 713ae22）
-    await assertNotFenced(tx, f.clientKey, 'oa_staff_overwrite', () => conflict('OP_ABANDONED', '这次导入已确认作废，请重新选择文件'));
+    if (await isFenced(tx, f.clientKey, ['oa_staff_overwrite'])) throw conflict('OP_ABANDONED', '这次导入已确认作废，请重新选择文件');
     // 同一时间只跑一批；要改的员工按 id 升序锁住以后重算一遍
     await tx`SELECT pg_advisory_xact_lock(hashtextextended('oa_staff_overwrite', 0))`;
-    const first = await plan(tx, f, actor);
+    const sheet = prepared();
+    const first = await plan(tx, sheet, actor);
     await lockStaff(
       tx,
       first.writes.map((w) => w.staffId),
     );
-    const p = await plan(tx, f, actor);
+    const p = await plan(tx, sheet, actor);
     if (p.writes.some((w) => !first.writes.some((x) => x.staffId === w.staffId))) throw conflict('IMPORT_STALE', '员工信息刚有变动，请重新预览');
     if (!p.writes.length) throw unprocessable('IMPORT_NOTHING', '没有要覆盖的行（都没变、没匹配到或有问题）');
     try {
@@ -292,8 +300,8 @@ async function rollback(deps: Deps, id: number, actor: Actor, ip?: string): Prom
   return batchOf(deps.sql, id);
 }
 
-export function overwriteTemplate(): Buffer {
-  return buildXlsx({
+export function overwriteTemplate(): Promise<Buffer> {
+  return writeXlsx({
     name: '员工信息导入覆盖',
     columns: STAFF_OVERWRITE_COLUMNS.map((c) => ({ header: c, width: c === '手机号' ? 14 : c === '所属门店' ? 14 : 11 })),
     rows: [['13800000000', '示例：张三（请替换）', '服务顾问', 'P2', 'A001', '2026-03-01', '前厅部', '', '在职']],
@@ -306,7 +314,7 @@ export function registerOaStaffOverwriteRoutes(app: FastifyInstance, deps: Deps)
   const check = async (actor: Actor) => {
     if (!(await managesOrg(deps.sql, actor))) throw forbidden('只有管组织架构的人能导入覆盖员工信息');
   };
-  app.get(`${P}/template`, { preHandler: gate }, async (_req, reply) => replyXlsx(reply, '员工信息导入覆盖模板.xlsx', overwriteTemplate()));
+  app.get(`${P}/template`, { preHandler: gate }, async (_req, reply) => replyXlsx(reply, '员工信息导入覆盖模板.xlsx', await overwriteTemplate()));
   app.get(P, { preHandler: gate }, async (req): Promise<OverwriteBatch[]> => {
     await check(req.actor);
     // 批次的结果里有导入文件里的手机号与原因（含没匹配到的人）：管全店的看全部，只管本门店的只看自己导入的（Codex 审查 d7b33b9）
@@ -320,7 +328,7 @@ export function registerOaStaffOverwriteRoutes(app: FastifyInstance, deps: Deps)
   app.post(`${P}/preview`, { preHandler: gate, bodyLimit: 6 * 1024 * 1024 }, async (req): Promise<OverwritePreview> => {
     await check(req.actor);
     const f = parse(FileInput, req.body);
-    const p = await plan(deps.sql, f, req.actor);
+    const p = await plan(deps.sql, await sheetOf(f), req.actor);
     return { fileName: f.fileName, fileSha256: p.sha256, rows: p.rows, counts: countsOf(p.rows) };
   });
   app.post(P, { preHandler: gate, bodyLimit: 6 * 1024 * 1024 }, async (req, reply) => {

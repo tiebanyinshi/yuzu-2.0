@@ -3,7 +3,8 @@
 
 import { SHOP_MAX_MATERIAL_IMAGES } from '@shared/shop';
 import type { Db } from '../db';
-import { buildWorkbook, colName, type WbCell } from '../lib/xlsx';
+import { colName, type WbCell } from '../lib/xlsx';
+import { writeWorkbook } from '../spreadsheets/run';
 
 const HEAD_ROW = 3;
 const INFO_COLUMNS = ['物料编码', '物料名称', '规格型号', '分类', '现有几张'];
@@ -29,7 +30,7 @@ export async function shopImageTemplate(db: Db): Promise<Buffer> {
   const [firstImage, last] = [colName(INFO_COLUMNS.length), colName(cols.length - 1)];
   const lastRow = HEAD_ROW + Math.max(materials.length, 1);
   const body = (v: string | number | null): WbCell => ({ v, style: 'body' });
-  return buildWorkbook([
+  return writeWorkbook([
     {
       name: '商品图',
       widths: [14, 24, 24, 24, 10, ...images.map(() => 15)],

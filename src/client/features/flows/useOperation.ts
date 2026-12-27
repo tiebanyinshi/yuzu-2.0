@@ -3,7 +3,7 @@ import { invalidateRevenue } from '../../lib/revenue';
 import { useQueryClient } from '@tanstack/react-query';
 import type { MemberDetail, OperationLookup, OperationResult } from '@shared/types';
 import { api, ApiError, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
-import { hasPending, PENDING_LABELS, PendingStoreError, removePending, savePending, setClaimed, setInFlight, type PendingOp, type PendingType } from '../../lib/pendingOps';
+import { PENDING_LABELS, PendingStoreError, removePending, savePending, setClaimed, setInFlight, type PendingOp, type PendingType } from '../../lib/pendingOps';
 import { qk } from '../../lib/queries';
 import { uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
@@ -142,9 +142,9 @@ export function useOperation(spec: OperationSpec) {
   const send = useCallback(
     async (op: PendingOp) => {
       // 本机已经有这一笔（之前发出去过、结果不明，或页面刷新前在路上）：这是重提
-      const resend = unsettledRef.current.has(op.key) || hasPending(op.key);
+      let resend: boolean;
       try {
-        savePending(op);
+        resend = savePending(op) === 'retry' || unsettledRef.current.has(op.key);
       } catch (error) {
         // 记录存不进本机：一旦响应丢失就无法查回原编号，所以这笔不提交
         if (!(error instanceof PendingStoreError)) throw error;

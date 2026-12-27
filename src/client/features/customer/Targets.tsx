@@ -190,7 +190,7 @@ export function Targets({ day, revision, onRefresh, onForm, onRecord }: { day: s
                         <Amount value={history.targetCents} />
                       </div>
                       <small>
-                        版本{history.version} · {localTime(history.createdAt, d.timezone)}
+                        版本{history.version} · {localTime(history.createdAt)}
                       </small>
                     </article>
                   ))}

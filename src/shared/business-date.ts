@@ -17,27 +17,83 @@ export const DEFAULT_STORE_TIMEZONE = 'Asia/Shanghai';
 export function isValidTimeZone(timeZone: string): boolean {
   if (!/^[A-Za-z][A-Za-z_]*(?:\/[A-Za-z0-9_+-]+)*$/.test(timeZone)) return false;
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone });
+    formatterFor(timeZone, 'YYYY-MM-DD');
     return true;
   } catch {
     return false;
   }
 }
 
+/** 一个时刻：Date、毫秒数、接口给的 ISO 字符串都行 */
+export type Instant = Date | number | string;
+const toDate = (at: Instant): Date => (at instanceof Date ? at : new Date(at));
+
+const YMD = { year: 'numeric', month: '2-digit', day: '2-digit' } as const;
+const YMD_SHORT = { year: 'numeric', month: 'numeric', day: 'numeric' } as const;
+// h23：零点写 00。hour12: false 在旧的 Chrome 上把零点写成 24
+const HM = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const;
+const HMS = { ...HM, second: '2-digit' } as const;
+
+/**
+ * 全店用到的时刻样式，名字就是写出来的样子。要新样式在这里加一条，不在用的地方自己传 Intl 选项。
+ * 横线的用 sv-SE：日期就是 YYYY-MM-DD，和钟点之间只隔一个空格（en-CA 会多一个逗号）。
+ */
+const STYLES = {
+  'YYYY-MM-DD': ['sv-SE', YMD],
+  'HH:mm': ['zh-CN', HM],
+  'YYYY-MM-DD HH:mm': ['sv-SE', { ...YMD, ...HM }],
+  /** 对账文件、打印任务、备份文件名 */
+  'YYYY-MM-DD HH:mm:ss': ['sv-SE', { ...YMD, ...HMS }],
+  'YYYY/MM/DD HH:mm:ss': ['zh-CN', { ...YMD, ...HMS }],
+  'YYYY/MM/DD HH:mm': ['zh-CN', { ...YMD, ...HM }],
+  'YYYY/MM/DD': ['zh-CN', YMD],
+  /** 导出的表 */
+  'YYYY/M/D HH:mm:ss': ['zh-CN', { ...YMD_SHORT, ...HMS }],
+  'YYYY/M/D HH:mm': ['zh-CN', { ...YMD_SHORT, ...HM }],
+  'MM/DD HH:mm': ['zh-CN', { month: '2-digit', day: '2-digit', ...HM }],
+  /** 页面上近期的时刻 */
+  'M/D HH:mm': ['zh-CN', { month: 'numeric', day: 'numeric', ...HM }],
+  'M/D': ['zh-CN', { month: 'numeric', day: 'numeric' }],
+  M月D日星期X: ['zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }],
+  'HH:mm:ss': ['zh-CN', HMS],
+  /** zonedParts 拆成数字用的 */
+  parts: ['en-US', { ...YMD, ...HMS, weekday: 'short' }],
+} satisfies Record<string, [locale: string, options: Intl.DateTimeFormatOptions]>;
+
+/** zonedText 能写的样式；日子、几点几分、日子加几点几分各有自己的函数（calendarDateOf、clockTextOf、stampTextOf） */
+export type ZonedStyle = Exclude<keyof typeof STYLES, 'YYYY-MM-DD' | 'HH:mm' | 'YYYY-MM-DD HH:mm' | 'parts'>;
+
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
-function formatterFor(timeZone: string): Intl.DateTimeFormat {
-  let f = formatters.get(timeZone);
+/**
+ * 某个时区、某种样式的 Intl 对象，建好了一直用。全仓库只有这里新建（npm run check:code 查）：
+ * 新建一个要 50 微秒，用现成的不到 1 微秒；几千行的导出逐行新建会占住整个门店系统几百毫秒。
+ */
+function formatterFor(timeZone: string, style: keyof typeof STYLES): Intl.DateTimeFormat {
+  const key = `${timeZone} ${style}`;
+  let f = formatters.get(key);
   if (!f) {
-    // en-CA 的日期格式即 YYYY-MM-DD
-    f = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
-    formatters.set(timeZone, f);
+    const [locale, options] = STYLES[style];
+    f = new Intl.DateTimeFormat(locale, { ...options, timeZone });
+    formatters.set(key, f);
   }
   return f;
 }
 
+/** 门店时区里这一刻按样式写成文字：zonedText(时刻, 时区, 'YYYY/M/D HH:mm:ss') → 2026/12/7 14:05:33 */
+export const zonedText = (at: Instant, timeZone: string, style: ZonedStyle): string => formatterFor(timeZone, style).format(toDate(at));
+
+/** 门店时区里这一刻是哪天（YYYY-MM-DD，零点切换的自然日；按营业日算的用 businessDateOf）。「今天」= calendarDateOf(现在, 时区)，不用 toISOString().slice(0, 10)（那是 UTC 的日子，北京时间 0–8 点会是昨天） */
+export const calendarDateOf = (at: Instant, timeZone: string): string => formatterFor(timeZone, 'YYYY-MM-DD').format(toDate(at));
+
+/** 门店时区里这一刻的钟点「HH:MM」 */
+export const clockTextOf = (at: Instant, timeZone: string): string => formatterFor(timeZone, 'HH:mm').format(toDate(at));
+
+/** 门店时区里这一刻的日子加钟点「YYYY-MM-DD HH:MM」（小票、打印页要带年份） */
+export const stampTextOf = (at: Instant, timeZone: string): string => formatterFor(timeZone, 'YYYY-MM-DD HH:mm').format(toDate(at));
+
 export function businessDateOf(at: Date, timeZone: string, startHour: number): string {
-  return formatterFor(timeZone).format(new Date(at.getTime() - startHour * 3_600_000));
+  return calendarDateOf(at.getTime() - startHour * 3_600_000, timeZone);
 }
 
 export const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -100,26 +156,14 @@ export interface ZonedParts {
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const partFormatters = new Map<string, Intl.DateTimeFormat>();
 
 /** 门店时区里这一刻的年月日时分秒与星期（代替 getFullYear / getMonth / getDate / getHours / getMinutes / getDay，那几个按进程或设备的时区） */
-export function zonedParts(at: Date | number, timeZone: string): ZonedParts {
-  let f = partFormatters.get(timeZone);
-  if (!f) {
-    f = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      weekday: 'short',
-    });
-    partFormatters.set(timeZone, f);
-  }
-  const p = Object.fromEntries(f.formatToParts(typeof at === 'number' ? new Date(at) : at).map((x) => [x.type, x.value]));
+export function zonedParts(at: Instant, timeZone: string): ZonedParts {
+  const p = Object.fromEntries(
+    formatterFor(timeZone, 'parts')
+      .formatToParts(toDate(at))
+      .map((x) => [x.type, x.value]),
+  );
   return {
     year: Number(p.year),
     month: Number(p.month),
@@ -133,20 +177,9 @@ export function zonedParts(at: Date | number, timeZone: string): ZonedParts {
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
-/** 门店时区里这一刻是哪天（YYYY-MM-DD，零点切换的自然日；按营业日算的用 businessDateOf）。「今天」= calendarDateOf(现在, 时区)，不用 toISOString().slice(0, 10)（那是 UTC 的日子，北京时间 0–8 点会是昨天） */
-export function calendarDateOf(at: Date | number, timeZone: string): string {
-  return businessDateOf(typeof at === 'number' ? new Date(at) : at, timeZone, 0);
-}
-
-/** 门店时区里这一刻的钟点「HH:MM」 */
-export function clockTextOf(at: Date | number, timeZone: string): string {
-  const p = zonedParts(at, timeZone);
-  return `${pad2(p.hour)}:${pad2(p.minute)}`;
-}
-
 /** 门店时区在这一刻相对 UTC 的偏移，写成「+08:00」（显示、拼 ISO 时刻用；不写死 +08:00） */
-export function offsetTextOf(at: Date | number, timeZone: string): string {
-  const min = Math.round(zoneOffsetMs(typeof at === 'number' ? new Date(at) : at, timeZone) / 60_000);
+export function offsetTextOf(at: Instant, timeZone: string): string {
+  const min = Math.round(zoneOffsetMs(toDate(at), timeZone) / 60_000);
   const abs = Math.abs(min);
   return `${min < 0 ? '-' : '+'}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
 }

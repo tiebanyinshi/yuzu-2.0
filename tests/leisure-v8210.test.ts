@@ -13,6 +13,7 @@ import { couponLines } from '../src/server/modules/coupon-checkout';
 import { previewCheckout } from '../src/server/modules/frontdesk/checkout';
 import { runInStore } from '../src/server/lib/store-context';
 import { readSnapshot } from '../src/server/db';
+import { usageBoard } from '../src/server/modules/usages';
 import { readNetcafeSeat } from '../src/server/modules/netcafe-seat';
 import { syncLeisureTables } from '../src/server/modules/leisure';
 import { createStaff } from '../src/server/modules/staff';
@@ -167,6 +168,18 @@ describe('刷手牌计时', () => {
     const g = await enter();
     const open = await api<UsageDetail>(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: sid('NB01'), tagCode: g.tagCode });
     expect(open.status, JSON.stringify(open.body)).toBe(200);
+    // 只有绑定过电脑的休闲业态带电脑状态，不把报到资料、本机来源和凭据发到看板。
+    expect(board.spaces.find((s) => s.code === 'NB01')).not.toHaveProperty('machine');
+    await ctx.sql.begin(async (tx) => {
+      await tx`INSERT INTO netcafe_machines (mac, hostname, space_id, bound_by, bound_at, last_seen_at, last_state, last_ip, boot_key_hash)
+        VALUES ('020000000001', 'NB01', ${sid('NB01')}, ${ctx.ownerId}, now(), now() - interval '10 minutes', 'active', '127.0.0.1', repeat('a', 64))`;
+    });
+    const machines = await usageBoard(ctx.sql);
+    const nb = machines.spaces.find((s) => s.code === 'NB01')!;
+    expect(nb.machine).toBe('active_offline');
+    expect(Object.keys(nb).sort()).toEqual([...Object.keys(board.spaces.find((s) => s.code === 'NB01')!), 'machine'].sort());
+    expect(machines.spaces.find((s) => s.code === 'NB02')?.machine).toBe('unbound');
+    expect(machines.spaces.filter((s) => s.businessType === '桌球').map((s) => s.machine)).toEqual([undefined, undefined]);
     // 收银台结账框的「房费约」也按基础价 + 加钟估（8.3.72：原来按每小时价算成 4 × ¥39 = ¥156）
     const at185 = new Date(new Date(open.body.openedAt).getTime() + 185 * 60_000);
     expect((await previewCheckout(deps, [g.visitId], at185)).usages).toEqual([expect.objectContaining({ spaceCode: 'NB01', priced: true, minutes: 185, estimate: 7880 })]);

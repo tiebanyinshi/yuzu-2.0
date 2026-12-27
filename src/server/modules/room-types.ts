@@ -23,6 +23,8 @@ import {
   type RoomTypePreviewRow,
   type RoomTypeRow,
 } from '@shared/room-types';
+import type { Sheet } from '../lib/sheet-read';
+import { prepareImport, readImportFile } from '../spreadsheets/run';
 import { isLobbyBusinessType, looksNotLobby, roomKindOf, type RoomSource } from '@shared/room-center';
 import { defaultFeePlan, feePlanProblem, feePlanText, sameFeePlan, withFeeCells, type RoomFeePlan } from '@shared/room-fees';
 import { MAX_CATEGORY_GROUP } from '@shared/room-center';
@@ -186,7 +188,7 @@ export interface Plan {
   hotelPlace?: (rows: Plan['rows']) => { name: string; codes: string[] }[];
 }
 /** 算导入计划的：《房间与房价》（space-import.ts 认表，room-price-sheet.ts 算）；在锁里、操作编号查回以后调用 */
-export type RoomTypePlanner = (db: Db, f: { csv?: string; xlsxBase64?: string }) => Promise<Plan>;
+type RoomTypePlanner = (db: Db, sheet: Sheet) => Promise<Plan>;
 
 /** 算计划时的几样做法（《房间与房价》room-price-sheet.ts 传；八列的房型台账、《房间列表》第 4 批起不收，FJ25） */
 export interface PlanOpts {
@@ -421,6 +423,7 @@ export async function applyRoomTypeImport(
   // 加它之前提交、「结果待确认」的导入升级后原样重提照样认得出；加它以后、这次修之前记下的摘要（带 skipInvalid: false）也认
   const requestHash = hashRequest({ ...f, clientKey: undefined, skipInvalid: f.skipInvalid || undefined });
   const with326Hash = hashRequest({ ...f, clientKey: undefined });
+  const prepared = await prepareImport(readImportFile(f, 'space'));
   const confirmedNames = new Set(f.confirmNew.map((n) => n.toLowerCase()));
   const confirmed = (name: string) => confirmedNames.has(name.toLowerCase());
   const r = await withTx(deps.sql, async (tx) => {
@@ -429,7 +432,7 @@ export async function applyRoomTypeImport(
     await assertNotFenced(tx, f.clientKey, 'space_import', erpOpAbandoned);
     await lockLedger(tx);
     await lockCategories(tx);
-    const p = await planner(tx, f);
+    const p = await planner(tx, prepared());
     // 跳过有问题的行（只限覆盖）：问题落在某一行的跳过那一行；不在任何一行上的（表头、空文件、行数超限）照旧整份拦
     const badRows = new Set(p.issues.map((i) => i.row));
     const fileIssues = p.issues.filter((i) => !p.rows.some((row) => row.row === i.row));

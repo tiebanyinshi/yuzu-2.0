@@ -2,7 +2,7 @@
 // 8.2.2 起新写的跨领域引用从这里取；原来直接引用内部文件的照旧，改到时再挪过来。
 // 不静态导出 bills.ts、checkout.ts（它们引钟房、桌台，钟房又引这里，静态导出会绕成环、模块初始化时报错）；要用的按需加载。
 
-export { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
+export { assertBillUnlocked, assertOpen, businessDate, findKey, hashRequest, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
 // 防并发 BK7：桌台点单也要查刚点过同样的
 export { assertNotSettling, leaveDesk } from './desk-presence';
 // 防并发每周冲突统计（BK31）：接口被拒绝时记一次，每分钟并进库

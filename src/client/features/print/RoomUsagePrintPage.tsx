@@ -3,11 +3,12 @@
 
 import { useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
+import { clockTextOf, stampTextOf } from '@shared/business-date';
 import type { RoomUsagePrintData } from '@shared/room-print';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { PrintFrame, stamp } from './PrintFrame';
-import { pair, slipTimeOnly, TouchillBrandHead, TouchillCallout, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
+import { PrintFrame } from './PrintFrame';
+import { pair, TouchillBrandHead, TouchillCallout, TouchillFoot, TouchillHero, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 export function RoomUsagePrintPage() {
   const { id } = useParams();
@@ -38,7 +39,7 @@ export function RoomUsagePrintPage() {
           <TouchillMetaList
             rows={[
               {
-                left: pair('开房时刻：', slipTimeOnly(d.openedAt, session.timezone)),
+                left: pair('开房时刻：', clockTextOf(d.openedAt, session.timezone)),
                 right: d.feeLabel ? pair('标准：', d.feeLabel) : pair('状态：', d.statusText),
               },
               {
@@ -47,7 +48,7 @@ export function RoomUsagePrintPage() {
               ...(d.plannedEnd
                 ? [
                     {
-                      left: pair('预计截止：', stamp(d.plannedEnd, session.timezone)),
+                      left: pair('预计截止：', stampTextOf(d.plannedEnd, session.timezone)),
                     },
                   ]
                 : []),
@@ -79,7 +80,7 @@ export function RoomUsagePrintPage() {
           )}
 
           <TouchillSignRow label="客人开房确认" />
-          <TouchillFoot left={d.docNo} right={stamp(d.openedAt, session.timezone)} />
+          <TouchillFoot left={d.docNo} right={stampTextOf(d.openedAt, session.timezone)} />
         </article>
       )}
     </PrintFrame>

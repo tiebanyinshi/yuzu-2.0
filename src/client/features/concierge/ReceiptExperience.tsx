@@ -1,6 +1,6 @@
 import { useCan } from '../../lib/session';
 import { money, stamp } from './format';
-import { offsetTextOf } from '@shared/business-date';
+import { offsetTextOf, zonedText } from '@shared/business-date';
 import { displayTimeZone, uuid } from '../../lib/utils';
 import { conciergeFetch as fetch } from './api';
 
@@ -14,7 +14,7 @@ import { CatalogApprovalPanel } from './CatalogManager';
 import type { SaveCatalog } from './CatalogManager';
 import { useSubmit } from '../../lib/useSubmit';
 import { Options } from '../../components/ui';
-import { Field, iso, keepTabInside, wallText } from './WorkspaceParts';
+import { Field, iso, keepTabInside } from './WorkspaceParts';
 
 export type ReceiptItemInput = {
   name: string;
@@ -116,8 +116,9 @@ function moneyCents(s: string, signed = false): number | null {
   const n = Number(whole) * 100 + Number((decimal + '00').slice(0, 2));
   return Number.isSafeInteger(n) ? (negative ? -n : n) : null;
 }
+/** 票上的时刻写成输入框认的「YYYY-MM-DDTHH:MM:SS」（门店时区）；没有、认不出的是空 */
 function localTime(s?: string) {
-  return s ? wallText(new Date(s), true) : '';
+  return s && !Number.isNaN(Date.parse(s)) ? zonedText(s, displayTimeZone(), 'YYYY-MM-DD HH:mm:ss').replace(' ', 'T') : '';
 }
 function date(s?: string) {
   if (!s) return '未记录';

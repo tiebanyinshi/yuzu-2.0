@@ -20,7 +20,8 @@ import {
   type ProductSourceKind,
 } from '@shared/product-library';
 import type { Db } from '../../db';
-import { buildWorkbook, type WbCell, type WbSheet } from '../../lib/xlsx';
+import type { WbCell, WbSheet } from '../../lib/xlsx';
+import { writeWorkbook } from '../../spreadsheets/run';
 import { loadItems } from '../catalog';
 import { editableOf } from './import';
 import { loadSources, sourceId } from './sources';
@@ -197,5 +198,5 @@ export async function exportLibrary(db: Db): Promise<Buffer> {
       ...sorted.flatMap((p) => productCodeRows(p).map((t) => ({ cells: [t.code, p.skuCode!, p.name, t.label, t.cents / 100, status(p)] }))),
     ],
   };
-  return buildWorkbook([rules, cats, list, tiers]);
+  return writeWorkbook([rules, cats, list, tiers]);
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { BOARD_ACTIONS, type BoardEvent, type BoardHistory, type BoardTicket, type BoardBreakdown } from '@shared/board-preview';
+import { BOARD_ACTIONS, type BoardEvent, type BoardHistory, type BoardTicket } from '@shared/board-preview';
 import { can } from '@shared/permissions';
 import { readSnapshot, type Db, type Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
@@ -16,7 +16,7 @@ import { parse, dateSchema } from '../lib/validate';
 import { allowedStores } from './stores';
 import { computeSettlement } from './settlement';
 import { reportClock } from './reports';
-import { previewBoard } from './board-preview';
+import { previewBoardFile } from '../spreadsheets/run';
 import { boardFeed } from './board-feed';
 
 type Snapshot = BoardEvent['summary'];
@@ -174,16 +174,13 @@ export function registerBoard(app: FastifyInstance, deps: Deps) {
     return result;
   });
   return async (buffer: Buffer, day: string, store: { id: number; code: string; name: string }, ctx: OpContext): Promise<BoardTicket> => {
-    let parts: BoardBreakdown | undefined;
-    const summary = previewBoard(buffer, day, store, (p) => {
-      parts = p;
-    });
+    const { summary, parts } = await previewBoardFile(buffer, day, store);
     if (!can(ctx.actor, 'board.submit') || !parts) return summary;
     const [r] = await sql<{ id: number }[]>`SELECT id FROM board_releases WHERE store_id=${store.id} AND business_date=${day} ORDER BY id DESC LIMIT 1`;
     const revision = await rev(sql, store.id, day);
     const expectedId = r?.id ?? 0;
 
-    const snapshot = { ...summary, ...(parts as BoardBreakdown) };
+    const snapshot = { ...summary, ...parts };
     const now = Date.now();
     const digest = hashRequest(snapshot);
     for (const [key, t] of tickets) {

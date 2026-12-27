@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams, useSearchParams } from 'react-router';
+import { stampTextOf } from '@shared/business-date';
 import { COMPLAINT_STATUS_LABELS, COMPLAINT_STATUSES, complaintsPath, type ComplaintLedger, type ComplaintStatus } from '@shared/frontdesk-v8223';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { filterRows, narrowText } from '../frontline/complaintDeskModel';
-import { PrintedAt, PrintFrame, stamp } from './PrintFrame';
+import { PrintedAt, PrintFrame } from './PrintFrame';
 import { TouchillA4Head, TouchillChip } from './TouchillSlip';
 
 // 客诉台账（A4 汤崎极简高定风）：双线页眉、筛选摘要、左竖线客诉原话块与闭环微标。
@@ -62,8 +63,8 @@ export function ComplaintsPrintPage() {
                 </div>
                 <div className="my-1.5 border-l-[3px] border-black py-0.5 pl-2.5 break-words">{r.note}</div>
                 <p className="text-[11px] text-black/75">
-                  记录 {r.createdByName} {stamp(r.createdAt, session.timezone)}
-                  {r.resolved ? ` · 已处理：${r.resolved.byName} ${stamp(r.resolved.at, session.timezone)}，${r.resolved.note}` : ' · 没处理'}
+                  记录 {r.createdByName} {stampTextOf(r.createdAt, session.timezone)}
+                  {r.resolved ? ` · 已处理：${r.resolved.byName} ${stampTextOf(r.resolved.at, session.timezone)}，${r.resolved.note}` : ' · 没处理'}
                 </p>
               </li>
             ))}
