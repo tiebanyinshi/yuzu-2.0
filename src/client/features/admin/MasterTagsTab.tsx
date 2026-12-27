@@ -79,6 +79,7 @@ export function MasterTagsPanel({ mode = 'admin' }: { mode?: 'admin' | 'frontdes
   const ctlQ = useQuery({
     queryKey: ['lockers', 'controller'],
     queryFn: () => api.get<LockerControllerInfo>('/api/lockers/controller'),
+    enabled: can('frontdesk.lockers') || can('frontdesk.tags'),
     staleTime: 60_000,
   });
   const ctl = ctlQ.data ?? null;

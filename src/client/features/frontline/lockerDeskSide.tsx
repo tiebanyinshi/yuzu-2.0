@@ -6,14 +6,23 @@ import type { ReactNode } from 'react';
 import { awayUntilText } from '@shared/away-lock';
 import { CABINET_TIER_LABELS, cabinetTierOf, idleMinutesOf, TAG_EXCEPTION_LABELS, type BoardTag, type CabinetParity, type TagException } from '@shared/frontdesk';
 import {
+  LOCKER_CLOTHES_MODE_LABELS,
   LOCKER_LOCK_KIND_LABELS,
+  LOCKER_REMOTE_MODE_LABELS,
+  LOCKER_REMOTE_RUN_LABELS,
   LOCKER_STATE_LABELS,
+  LOCKER_SYNC_ISSUE_LABELS,
+  LOCKER_SYNC_SOURCE_LABELS,
+  LOCKER_SYNC_STATUS_LABELS,
   LOCKER_UID_UNREADABLE,
   lockerState,
   type LockerCardPending,
   type LockerCardReadView,
+  type LockerClothesMode,
   type LockerSelectView,
   type LockerState,
+  type LockerSyncItemView,
+  type LockerSyncOverview,
 } from '@shared/lockers';
 import { masterTagLabel } from '@shared/master-tags';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
@@ -37,11 +46,28 @@ const PHONE_STYLE = (s: LockerSelectView) => (!s.uid ? STATE_STYLE.free : s.issu
  * 一个柜子的卡片：柜号、状态；在用的写在场多久或外出，锁定写原因，维修、暂停写说明，空闲的写空了多久（8.3.36 I10）；
  * VIP 柜标等级，柜子类型标上柜 / 下柜 / 通柜（后台设的，没设的按规则提示：VIP 柜为通柜，普通柜按单双号）
  */
-export function LockerCard({ tag: t, now, parity, selected, just, onPick }: { tag: BoardTag; now: number; parity: CabinetParity; selected: boolean; just: boolean; onPick: () => void }) {
+export function LockerCard({
+  tag: t,
+  now,
+  parity,
+  sync,
+  selected,
+  just,
+  onPick,
+}: {
+  tag: BoardTag;
+  now: number;
+  parity: CabinetParity;
+  sync?: LockerSyncItemView;
+  selected: boolean;
+  just: boolean;
+  onPick: () => void;
+}) {
   const s = lockerState(t);
   const v = t.visit;
   const tier = cabinetTierOf(t, parity);
   const idle = s === 'free' ? idleMinutesOf(t, now) : null;
+  const syncIssue = sync?.issues[0] ?? null;
   const line = v
     ? v.awaySince
       ? `外出 ${formatTime(v.awaySince)} 出去`
@@ -74,6 +100,11 @@ export function LockerCard({ tag: t, now, parity, selected, just, onPick }: { ta
             data-testid={`locker-tier-${t.code}`}
           >
             {CABINET_TIER_LABELS[tier]}
+          </span>
+        )}
+        {syncIssue && (
+          <span className="shrink-0 rounded-full bg-clay px-1.5 text-[12px] leading-[18px] font-bold whitespace-nowrap text-paper" data-testid={`locker-sync-issue-${t.code}`}>
+            {LOCKER_SYNC_ISSUE_LABELS[syncIssue]}
           </span>
         )}
         {just && <span className="ml-auto shrink-0 rounded-full whitespace-nowrap bg-yuzu px-1.5 text-[12px] leading-[18px] font-bold text-on-bright">刚刚</span>}
@@ -172,6 +203,10 @@ export function LockerDetail({
   phone,
   parity,
   now,
+  sync,
+  canSync,
+  canLockers,
+  onSyncClothes,
   acts,
   onAct,
 }: {
@@ -180,6 +215,10 @@ export function LockerDetail({
   phone: string | null | undefined;
   parity: CabinetParity;
   now: number;
+  sync?: LockerSyncItemView;
+  canSync?: boolean;
+  canLockers?: boolean;
+  onSyncClothes?: (mode: LockerClothesMode) => void;
   acts: Act[];
   onAct: (key: string) => void;
 }) {
@@ -256,6 +295,54 @@ export function LockerDetail({
         {!v && t.locked && s !== 'locked' && <Row k="锁定">{t.lockReason || '没写原因'}</Row>}
       </dl>
       <Acts acts={acts} onAct={onAct} />
+      {canSync && (
+        <div className="mt-3 border-t border-line pt-2.5" data-testid="locker-detail-sync">
+          <h3 className="text-[12.5px] font-bold text-ink-3">泰格衣柜锁同步</h3>
+          <dl className="mt-1.5 space-y-1">
+            <Row k="同步状态">
+              <span className={cn('font-semibold', sync?.issues.length ? 'text-clay' : 'text-pine')}>{sync ? LOCKER_SYNC_STATUS_LABELS[sync.syncStatus] : '未同步'}</span>
+              {sync?.desiredMode ? `（目标：${LOCKER_CLOTHES_MODE_LABELS[sync.desiredMode]}）` : ''}
+              {sync?.desiredSource ? ` · ${LOCKER_SYNC_SOURCE_LABELS[sync.desiredSource]}` : ''}
+            </Row>
+            <Row k="泰格锁态">
+              {sync?.remoteMode ? LOCKER_REMOTE_MODE_LABELS[sync.remoteMode] : '尚未回报'}
+              {sync?.remoteRunStatus ? ` · ${LOCKER_REMOTE_RUN_LABELS[sync.remoteRunStatus]}` : ''}
+            </Row>
+            {sync?.remoteCardUid && (
+              <Row k="泰格芯片">
+                <span className="num">{sync.remoteCardUid}</span>
+                {sync.localCardUid && sync.localCardUid !== sync.remoteCardUid ? <span className="ml-1 font-semibold text-clay">（与系统绑定不一致）</span> : ''}
+              </Row>
+            )}
+            {sync?.syncedAt && <Row k="同步时刻">{formatDateTime(sync.syncedAt)}</Row>}
+            {sync?.lastError && (
+              <Row k="失败原因">
+                <span className="text-clay">{sync.lastError}</span>
+              </Row>
+            )}
+          </dl>
+          {canLockers && onSyncClothes && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSyncClothes('in')}
+                className="tap relative h-8 rounded-full border border-pine/50 bg-pine-soft px-3 text-[12px] font-semibold text-pine"
+                data-testid="locker-sync-in"
+              >
+                同步解锁（进场）
+              </button>
+              <button
+                type="button"
+                onClick={() => onSyncClothes('free')}
+                className="tap relative h-8 rounded-full border border-line-strong bg-card px-3 text-[12px] font-semibold text-ink"
+                data-testid="locker-sync-free"
+              >
+                同步关锁（空闲）
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       <h3 className="mt-3 text-[12.5px] font-bold text-ink-3">操作记录</h3>
       <p className="text-[12.5px] text-ink-3">这个柜以前的操作记录：暂未开放。这一页刚做的写在「刚刚」。</p>
     </section>
@@ -373,6 +460,82 @@ export function EncoderBox({
   );
 }
 
+/** 泰格 V4.0 衣柜锁同步汇总与对账控制（接了 sync 能力才显示） */
+export function TaigeSyncBox({
+  overview,
+  failedText,
+  busy,
+  onReconcile,
+  onPullCards,
+  onRetry,
+}: {
+  overview: LockerSyncOverview | null;
+  failedText: string | null;
+  busy: boolean;
+  onReconcile: () => void;
+  onPullCards: () => void;
+  onRetry: () => void;
+}) {
+  const s = overview?.summary;
+  const warn = s ? s.failed + s.pending + s.fault + s.modeMismatch + s.cardMismatch : 0;
+  return (
+    <section className={SIDE_BOX} data-testid="locker-taige-sync">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[13px] font-bold">泰格衣柜锁同步</h2>
+        {s && (
+          <span className={cn('rounded-full px-2 py-0.5 text-[12px] font-semibold', warn > 0 ? 'bg-clay-soft text-clay' : 'bg-pine-soft text-pine')}>{warn > 0 ? `需核对 ${warn}` : '全部正常'}</span>
+        )}
+      </div>
+      {failedText ? (
+        <p className="mt-1 text-[12.5px] text-clay">取同步状态失败：{failedText}</p>
+      ) : s ? (
+        <p className="mt-1 text-[12.5px] text-ink-2">
+          已同步 <b className="num text-ink">{s.synced}</b> / {s.total} · 待重试 <b className="num text-ink">{s.pending + s.failed}</b> · 锁故障 <b className="num text-ink">{s.fault}</b> · 锁态不一致{' '}
+          <b className="num text-ink">{s.modeMismatch}</b>
+          {s.cardMismatch > 0 ? (
+            <>
+              {' '}
+              · 芯片号不符 <b className="num text-clay">{s.cardMismatch}</b>
+            </>
+          ) : null}
+        </p>
+      ) : (
+        <p className="mt-1 text-[12.5px] text-ink-3">正在读取泰格衣柜同步状态……</p>
+      )}
+      <p className="mt-1 text-[12px] text-ink-3">开牌自动解锁（进场）、结账/离场自动关锁（空闲）；锁牌外出不转消费模式，反结账需手动恢复解锁。</p>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onReconcile}
+          className="tap relative h-8 rounded-full border border-line-strong bg-card px-2.5 text-[12px] font-semibold disabled:opacity-60"
+          data-testid="locker-sync-reconcile"
+        >
+          立即对账状态
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onPullCards}
+          className="tap relative h-8 rounded-full border border-line-strong bg-card px-2.5 text-[12px] font-semibold disabled:opacity-60"
+          data-testid="locker-sync-cards"
+        >
+          核对泰格芯片号
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onRetry}
+          className="tap relative h-8 rounded-full border border-line-strong bg-card px-2.5 text-[12px] font-semibold disabled:opacity-60"
+          data-testid="locker-sync-retry"
+        >
+          一键重试失败
+        </button>
+      </div>
+    </section>
+  );
+}
+
 /** 打扫（F6 本区开空柜打扫、F7 本区打扫完、要再检查的柜子、打扫记录）：柚子没有「待打扫」与打扫记录，入口在，写暂未开放 */
 export function CleanBox() {
   return (
@@ -448,7 +611,8 @@ export function RulesBox() {
         <li>柜号就是手牌号；滴手牌（读卡器）= 找到这张牌的柜。发卡器读卡（F9）是写卡清卡用的，不是找柜。</li>
         <li>在用的柜不能锁、不能报修、不能暂停：先在发卡台给客人换牌并勾「锁定原手牌」。</li>
         <li>锁定、解锁、报修、修好了、暂停、恢复都写原因；锁定前台能做，别的要值班经理及以上（「维护手牌池」）。</li>
-        <li>开柜（空柜、在用的柜）、写卡、清卡、释放手机柜要值班经理及以上；在用的柜开之前再确认一次客人在场。</li>
+        <li>柜况页与衣柜远程开柜 / 泰格同步权限面向前厅部（含普通员工）、总经办、技术支持部与总裁；在用的柜开之前再确认一次客人在场。</li>
+        <li>写卡、清卡、释放手机柜仍需值班经理及以上（「维护手牌池」）；锁牌外出不锁衣柜，反结账恢复在店默认不自动解锁。</li>
         <li>开柜、写卡、清卡没收到回话的不说没成：开柜到柜前看，写卡清卡放卡读一次核对。</li>
         <li>选中任意衣物柜、VIP 柜或手机柜后刷万能卡，可应急开柜并实时记入「万能卡」独立操作日志。</li>
       </ul>

@@ -73,6 +73,7 @@ import { allocatePayments, countsAtCheckout, PREPAY_REASON, TAG_DEPOSIT_KIND_LAB
 import { cardPassAmounts, leisureExtraLineName, mealExtraName } from '@shared/ticket-pick';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -899,8 +900,10 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
   // CX20 / CX23：这一次一起收钱的，收款开始时经办人所在的班次（入账前已交班则整笔拒绝，同收押金）
   const seenShift = payments ? await openShiftOf(deps.sql, ctx.actor.id) : null;
   let overage = false;
-  await runIdempotent(deps, { key, opType: 'team_leave', requestHash }, async (tx) => {
+  let releasedTagId: number | null = null;
+  const singleRun = await runIdempotent(deps, { key, opType: 'team_leave', requestHash }, async (tx) => {
     overage = false;
+    releasedTagId = null;
     const at = ctx.at ?? new Date();
     // 收钱的先对班次加共享锁（与收押金、结账同一协议），再锁手牌、同行组、来访
     const shiftId = payments ? await lockPaymentShift(tx, ctx.actor.id, seenShift) : null;
@@ -1001,6 +1004,7 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
     }
     const coupons = await saveLeaveCoupons(tx, asked);
     const placeholder = await markLeft(tx, { visitId, tag: tag!, master: split.master, reopened: !!split.ticketFixedAt, at, actorId: ctx.actor.id });
+    if (placeholder) releasedTagId = Number(tag!.id);
     // CX24：负责人已先离场（含这一次就是负责人走）的团，挂主超出定金 + 预授权的通知值班经理（每个团一次，只提醒、不拦）
     overage = await alertOverage(tx, peek.groupId, await teamExposureOf(tx, deps, peek.groupId, at), { visitId });
     await saveKey(tx, key, 'team_leave', requestHash, visitId, ctx.actor.id);
@@ -1030,8 +1034,13 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
       ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
+    if (releasedTagId !== null) {
+      const staged = await stageClothesSyncTx(tx, deps, [{ tagId: releasedTagId, mode: 'free', source: 'team_leave', reason: '团员先走收牌关锁' }]);
+      releasedTagId = staged[0] ?? null;
+    }
     return visitId;
   });
+  if (!singleRun.replayed && releasedTagId !== null) dispatchClothesSync(deps, [releasedTagId]);
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 
@@ -1056,7 +1065,9 @@ async function teamLeaveTogether(deps: Deps, leadId: number, input: TeamLeaveDat
   });
   const pinProofs = await prepareLeaveCards(deps, { key, opType: 'team_leave', requestHash }, payments, ctx.at ?? new Date());
   const seenShift = payments ? await openShiftOf(deps.sql, ctx.actor.id) : null;
-  await runIdempotent(deps, { key, opType: 'team_leave', requestHash }, async (tx) => {
+  let releasedTagIds: number[] = [];
+  const batchRun = await runIdempotent(deps, { key, opType: 'team_leave', requestHash }, async (tx) => {
+    releasedTagIds = [];
     const at = ctx.at ?? new Date();
     const shiftId = payments ? await lockPaymentShift(tx, ctx.actor.id, seenShift) : null;
     const peeks = await tx<{ id: number; groupId: number | null; tagId: number }[]>`
@@ -1189,6 +1200,7 @@ async function teamLeaveTogether(deps: Deps, leadId: number, input: TeamLeaveDat
       const me = locked.get(s.visitId)!;
       const tag = tagOf.get(Number(me.tagId))!;
       const placeholder = await markLeft(tx, { visitId: s.visitId, tag, master: false, reopened: !!s.ticketFixedAt, at, actorId: ctx.actor.id });
+      if (placeholder) releasedTagIds.push(Number(tag.id));
       const got = collected.get(s.visitId);
       const coupons = await saveLeaveCoupons(tx, s);
       await writeAudit(tx, {
@@ -1221,8 +1233,16 @@ async function teamLeaveTogether(deps: Deps, leadId: number, input: TeamLeaveDat
     // CX24：负责人已先离场的团，挂主超出定金 + 预授权的通知值班经理（每个团一次）
     await alertOverage(tx, groupId!, await teamExposureOf(tx, deps, groupId!, at), { visitId: leadId });
     await saveKey(tx, key, 'team_leave', requestHash, leadId, ctx.actor.id);
+    if (releasedTagIds.length) {
+      releasedTagIds = await stageClothesSyncTx(
+        tx,
+        deps,
+        releasedTagIds.map((tagId) => ({ tagId, mode: 'free' as const, source: 'team_leave' as const, reason: '团员先走收牌关锁' })),
+      );
+    }
     return leadId;
   });
+  if (!batchRun.replayed && releasedTagIds.length) dispatchClothesSync(deps, releasedTagIds);
   return getVisit(deps.sql, leadId, deps.config.timezone);
 }
 

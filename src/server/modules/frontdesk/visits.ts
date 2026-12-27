@@ -64,6 +64,7 @@ import { closeUsagesOfVisits, getUsage } from '../usages';
 import { assertTicketWindow, resolveTicketType, ticketAuthRequired, visitTicket } from './tickets';
 import { lineTechnicianSql } from '../technicians';
 import { loadVipLockerRules } from '../vip-lockers';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { assertVipAllowed, consumeVipShortfalls, memberLockerGrades, vipShortfalls } from './vip';
 import { currentStoreId } from '../../lib/store-context';
 import { debtAckSql, openIncidents, prepaidSql, tagsToRecoverCount, visitHandlings } from './guest-pending-read';
@@ -189,7 +190,9 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
   if (input.leaderReturnBookingId !== null && (input.guests.length !== 1 || input.groupBookingId !== null || input.joinVisitId !== null || input.backfill)) {
     throw badRequest('负责人回来另发牌：只发一张普通牌，不选同行、不按预订续发、不补录');
   }
+  let checkinTagIds: number[] = [];
   const body = async (tx: Tx) => {
+    checkinTagIds = [];
     const at = backfill?.at ?? ctx.at ?? new Date();
     // ⓪' 团队预订（8.3.38 I09）：最先锁预订一行，同一个团的几批发牌排队，按来访现数核对不超人数；续发并进这个团在店的人
     const team = input.groupBookingId !== null ? await lockGroupBooking(tx, input.groupBookingId) : null;
@@ -397,6 +400,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
                 ${ticket?.id ?? null}, ${ticket?.price12h ?? null}, ${ticket?.price24h ?? null},
                 ${owed ? riskApproval!.approverId : null}, ${owed ? at : null}, ${owed ? riskApproval!.reason : null}, ${categories[i]!})
         RETURNING id`;
+      checkinTagIds.push(Number(tag.id));
       // 发牌时写的预约技师（8.2.3）：记成这位客人的一条单人备注，全店刷手牌都看得到
       if (g.bookedTechnician) await recordBookedTechnician(tx, { visitId: visit!.id, note: g.bookedTechnician, opKey: derivedKey(key, `booked-tech:${i}`), staffId: ctx.actor.id, at });
       // 1 米以下儿童（店主 2026-12-17）：记在这位大人的来访上（只追加一行；同一个事务，发牌不成这里也不生效）
@@ -485,6 +489,11 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
       ip: ctx.ip,
       businessDate: date,
     });
+    checkinTagIds = await stageClothesSyncTx(
+      tx,
+      deps,
+      checkinTagIds.map((tagId) => ({ tagId, mode: 'in' as const, source: 'checkin' as const, reason: '前台开牌解锁' })),
+    );
     return firstId;
   };
   let run: { refId: number; replayed: boolean };
@@ -504,6 +513,7 @@ export async function checkin(deps: Deps, raw: CheckinInputData, ctx: OpContext)
     }
     throw error;
   }
+  if (!run.replayed && checkinTagIds.length) dispatchClothesSync(deps, checkinTagIds);
   return loadCheckin(deps.sql, key, run.replayed);
 }
 
@@ -531,7 +541,9 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
   const input = parse(SwapInput, raw);
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest({ visitId, ...hashedPayload(payload, ['lostFee', 'vipGrantId', 'lost']) });
-  await runIdempotent(deps, { key, opType: 'tag_swap', requestHash }, async (tx) => {
+  let swapSyncTagIds: number[] = [];
+  const swapRun = await runIdempotent(deps, { key, opType: 'tag_swap', requestHash }, async (tx) => {
+    swapSyncTagIds = [];
     const at = ctx.at ?? new Date();
     const rules = await loadFrontdeskRules(tx);
     const [peek] = await tx<{ tagId: number; code: string }[]>`
@@ -613,8 +625,13 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
       ip: ctx.ip,
       businessDate: date,
     });
+    swapSyncTagIds = await stageClothesSyncTx(tx, deps, [
+      { tagId: Number(from.id), mode: 'free', source: 'swap_out', reason: '前台换牌关锁旧柜' },
+      { tagId: Number(to.id), mode: 'in', source: 'swap_in', reason: '前台换牌解锁新柜' },
+    ]);
     return change!.id;
   });
+  if (!swapRun.replayed && swapSyncTagIds.length) dispatchClothesSync(deps, swapSyncTagIds);
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 
@@ -710,6 +727,7 @@ export const CancelInput = z.object({
 
 export async function cancelVisit(deps: Deps, visitId: number, raw: unknown, ctx: OpContext) {
   const input = parse(CancelInput, raw);
+  let cancelledTagIds: number[] = [];
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const at = ctx.at ?? new Date();
@@ -785,7 +803,9 @@ export async function cancelVisit(deps: Deps, visitId: number, raw: unknown, ctx
       ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
+    cancelledTagIds = await stageClothesSyncTx(tx, deps, [{ tagId: Number(visit.tagId), mode: 'free', source: 'cancel', reason: '撤销来访关锁' }]);
   });
+  if (cancelledTagIds.length) dispatchClothesSync(deps, cancelledTagIds);
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 

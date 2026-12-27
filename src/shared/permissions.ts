@@ -149,6 +149,8 @@ export const PERMISSIONS = {
   'frontdesk.correct': { roles: ['owner', 'store_manager', 'duty_manager'] },
   /** 维护手牌池：批量建牌、改分区、解锁、停用 */
   'frontdesk.tags': { roles: ['owner', 'store_manager', 'duty_manager'] },
+  /** 柜况与衣柜锁管理（店主 2026-12-27）：看柜况页、衣柜远程开柜、泰格 V4.0 衣柜锁同步与对账；默认仅授前厅部、总经办、技术支持部与总裁 */
+  'frontdesk.lockers': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'] },
   /** 结账收款（单牌或同行合并）、登记团购券；用会员储值支付还需要「登记消费扣款」 */
   'frontdesk.checkout': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'] },
   /** 反结账：撤销一张结账单，账单恢复为在店未结（待确认：默认值班经理及以上） */
@@ -721,6 +723,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'frontdesk.operate': '接待发牌、同行绑牌、挂账、换牌',
   'frontdesk.correct': '作废他人或超时明细、撤销来访',
   'frontdesk.tags': '维护手牌池（建牌、找回与解锁、停用）',
+  'frontdesk.lockers': '柜况查看、衣柜远程开柜与泰格锁柜同步',
   'frontdesk.checkout': '结账收款、登记团购券',
   'frontdesk.checkoutVoid': '反结账（撤销结账单）',
   'frontdesk.backfill': '按实际时间补录纸质单',
@@ -916,6 +919,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
       'frontdesk.operate',
       'frontdesk.correct',
       'frontdesk.tags',
+      'frontdesk.lockers',
       'frontdesk.checkout',
       'frontdesk.checkoutVoid',
       'frontdesk.refund',

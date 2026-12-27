@@ -128,6 +128,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'benefit.use': 'entry',
   'frontdesk.read': 'entry',
   'frontdesk.operate': 'entry',
+  'frontdesk.lockers': 'entry',
   'frontdesk.checkout': 'entry',
   'frontdesk.onAccount': 'entry',
   // 查看库存与物资单据：入库、采购、领料要先看得到库存（ERP 的库存、采购页都要它），算业务录入
@@ -371,6 +372,7 @@ const FRONT_OP: Permission[] = [
   'benefit.use',
   'frontdesk.read',
   'frontdesk.operate',
+  'frontdesk.lockers',
   'frontdesk.checkout',
   'technician.dispatch',
   'technician.announce',

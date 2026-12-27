@@ -230,11 +230,13 @@ export type AuditAction =
   | 'hand_tags_imported'
   | 'hand_tag_locked'
   | 'locker_opened'
-  // 柜锁发卡器、自选柜（docs/LOCKERS_V8149.md 第 6、7 节）
+  // 柜锁发卡器、自选柜与泰格 V4.0 衣柜同步（docs/LOCKERS_V8149.md 第 6、7、9 节）
   | 'locker_card_written'
   | 'locker_card_cleared'
   | 'locker_select_opened'
   | 'locker_select_released'
+  | 'locker_clothes_synced'
+  | 'locker_clothes_reconciled'
   | 'hand_tag_unlocked'
   | 'hand_tag_updated'
   // 万能卡手牌分类与独立开柜日志（2026-12-21）

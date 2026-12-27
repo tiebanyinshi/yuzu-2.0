@@ -1,0 +1,16 @@
+-- yuzu:no-transaction
+-- 1167_taige_locker_sync.sql 的外键与 CHECK 约束校验（新表，没有旧行）。
+-- 风险已知：VALIDATE 只取 SHARE UPDATE EXCLUSIVE 锁，不挡读写；locker_sync_states 刚建、是空的。
+-- 回滚：docs/rollback/1168_taige_locker_sync_validate.down.sql。
+
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_tag_id_fkey;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_store_id_fkey;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_desired_mode_check;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_applied_mode_check;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_desired_seq_check;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_retry_count_check;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_sync_status_check;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_remote_mode_check;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_remote_run_status_check;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_remote_sell_status_check;
+ALTER TABLE locker_sync_states VALIDATE CONSTRAINT locker_sync_states_remote_hand_status_check;
