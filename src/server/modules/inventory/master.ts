@@ -14,10 +14,10 @@ import { sharedRead } from '../../lib/shared-read';
 import { idParam, parse } from '../../lib/validate';
 import { CENTRAL_WAREHOUSE_ID, type CoAcceptor } from '@shared/inventory';
 import { ROLE_LABELS } from '@shared/labels';
-import { isIssuedCode, type ManageMode } from '@shared/material-categories';
+import type { ManageMode } from '@shared/material-categories';
 import type { Duty, Role } from '@shared/permissions';
 import { isPositionKey, positionLabel } from '@shared/positions';
-import { assertCodeNotFormer, categoryCodes, inactiveCategory, type LockedCategory } from './category-write';
+import { assertCodeNotFormer, assertCodeNotIssued, inactiveCategory, type LockedCategory } from './category-write';
 import { coverFor, infoPendingSql, loadInventorySettings, todayIn, usageByMaterial, usageSince } from './common';
 import { assertChannelKey, ChannelKey } from './purchase-rules';
 import {
@@ -293,6 +293,8 @@ interface SaveExtra {
   isSynthetic?: boolean;
   keepRefPrice?: boolean;
   classify?: MaterialClassify;
+  /** 编码是系统跟着小类换的，不是手工改的 */
+  recoded?: boolean;
 }
 
 export async function saveMaterial(db: Sql, id: number | null, raw: MaterialInputData, extra: SaveExtra = {}): Promise<number> {
@@ -375,8 +377,7 @@ export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra:
   }
   // 换了编码：旧编码记下来，按旧编码照样搜得到；归了类的，文字分类由小类决定，旧页面带来的那段字不算
   if (before.code !== m.code) {
-    // 按现在的规则发过的八位编码不再变（店主 2026-12-26）；多半是页面打开以后别人刚归类换了码
-    if (isIssuedCode(before.code, await categoryCodes(tx))) throw conflict('CODE_ISSUED', `编码 ${before.code} 已经发出去了，不能再改；刚换过编码的请刷新页面再改别的`);
+    if (!extra.recoded) await assertCodeNotIssued(tx, before.code);
     await assertCodeNotFormer(tx, m.code, id);
   }
   const picked = extra.classify?.category;

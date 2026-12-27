@@ -4,10 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { createSql, type Sql } from '../src/server/db';
-import { migrate } from '../src/server/migrate';
-import { schemaBefore, TEST_DB } from './helpers';
+import { migrateBefore, schemaBefore, TEST_DB } from './helpers';
 
 const FILES = ['1145_dept_org_link.sql', '1146_dept_org_link_validate.sql'];
+/** 升到 1159 之前就停：那一份把留下的旧部门接着收（水吧改成娱乐部），另有 tests/upgrade-old-departments-quota.test.ts */
+const NEXT = '1159_old_departments_quota.sql';
 let sql: Sql;
 beforeAll(() => {
   sql = createSql(TEST_DB, { max: 1 });
@@ -45,7 +46,7 @@ test('迁移 1145、1146 · 部门档案跟着组织架构', async ({ step }) =>
     const lead = await staff('u_lead', 'front.lead', null);
     await sql`UPDATE org_departments SET head_staff_id = ${lead} WHERE key = 'front'`;
     stockBefore = await sql`SELECT warehouse_id, material_id, stock_milli FROM warehouse_stock`;
-    expect(await migrate(sql)).toEqual(expect.arrayContaining(FILES));
+    expect(await migrateBefore(sql, NEXT)).toEqual(expect.arrayContaining(FILES));
   });
   await step('每个部门一个小仓；同名的接着用原来那个，主管取组织架构里的', async () => {
     const [gap] = await sql<{ n: number }[]>`
@@ -74,7 +75,7 @@ test('迁移 1145、1146 · 部门档案跟着组织架构', async ({ step }) =>
     expect((await sql`SELECT 1 FROM information_schema.columns WHERE table_name = 'departments' AND column_name = 'org_key'`).length).toBe(0);
     // 回滚以后旧版本照样能建部门
     await sql`INSERT INTO org_departments (key, name, sort) VALUES ('xaaaaaaaaa', '回滚后新建的', 300)`;
-    expect(await migrate(sql)).toEqual(FILES);
+    expect(await migrateBefore(sql, NEXT)).toEqual(FILES);
     expect((await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM departments`)[0]!.n).toBe(before.length + 1);
     expect(await dept('回滚后新建的')).toMatchObject({ active: true, orgKey: 'xaaaaaaaaa' });
     expect(await sql`SELECT warehouse_id, material_id, stock_milli FROM warehouse_stock`).toEqual(stockBefore);

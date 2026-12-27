@@ -1039,6 +1039,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1156_massage_item_sync_validate.sql',
   '1157_cs_reviews_v3.sql',
   '1158_cs_reviews_v3_validate.sql',
+  '1159_old_departments_quota.sql',
   '1162_material_import_undo.sql',
   '1163_material_import_undo_validate.sql',
   '1166_hr_import_cross_dept.sql',

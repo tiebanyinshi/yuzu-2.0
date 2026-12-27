@@ -32,8 +32,8 @@ const Input = z.object({
   apply: z.boolean().default(false),
 });
 
-const CODE_HEADERS = ['物料编码', '编码', '物料编号'];
-const NAME_HEADERS = ['物料名称', '名称', '品名', '物料'];
+const CODE_HEADERS = ['物料编码', '编码', '物料编号', 'SKU编码'];
+const NAME_HEADERS = ['物料名称', '名称', '品名', '物料', '商品名称'];
 const isImageHeader = (h: string) => /图/.test(h) && !/图片说明|备注/.test(h);
 
 interface Parsed {

@@ -1,6 +1,7 @@
 // 新增与修改 SKU（店主 2026-12-25，docs/DEPT_ASSETS.md 第 3.1 节）：带操作编号，没收到结果的原样重提不会建出两样、也不会换两次编码。
 //   · 新增：选小类，编码由服务端接着这个小类用过的最大流水编；名称相同或很相近的先拦一次（SIMILAR_MATERIAL，带回是哪几样），人看过再确认才建；
-//   · 修改：还不是八位新编码的，归类时可以一起换成新编码（recode），旧编码记进 former_codes；已经发过的八位编码不再换。库存、流水、单据按物料编号（id）走，不动；
+//   · 修改：换了小类，编码跟着换成新小类的（店主 2026-12-27）；小类没动、编码还不是这个小类的，可以单独换（recode）。旧编码记进 former_codes，
+//     发过的八位编码不能手工改。库存、流水、单据按物料编号（id）走，不动；
 //   · 只改归类与管法（财务）、只改条码与库位（库管）另有两个小接口，动不到别的资料。
 // 加锁：操作编号 → 小类一行（取号的 FOR NO KEY UPDATE）→ 物料一行，见 docs/LOCKING.md「物品分类与编码」。
 
@@ -17,7 +18,7 @@ import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
-import { categoryCodes, inactiveCategory, keepKey, lockCategories, nextMaterialCode, replayOf, type LockedCategory } from './category-write';
+import { assertCodeNotIssued, codeAfterClassify, inactiveCategory, keepKey, lockCategories, nextMaterialCode, replayOf, type LockedCategory } from './category-write';
 import { getMaterial, insertMaterial, materialError, MaterialInput, saveMaterial, updateMaterial, type MaterialClassify, type MaterialInputData } from './master';
 import { canSeePrices, priceGuard } from './price-guard';
 
@@ -27,7 +28,7 @@ const Classify = {
   categoryId: z.number().int().positive().nullable().optional(),
   /** 单独改的管法：不带 = 不改，null = 照小类 */
   manageMode: z.enum(MANAGE_MODES, '管法只能选：消耗、耐用、商品、布草').nullable().optional(),
-  /** 按小类给一个新编码（新增时编码空着也是）；已经是八位新编码的不换 */
+  /** 小类没动、编码还不是这个小类的，也换一个（换了小类的不用带，一定换）；新增时编码空着就是自动编 */
   recode: z.boolean().default(false),
 };
 // confirmSimilar：页面第一次提交带 false（有名称相近的先拦下），人看过再带 true；不带的是别处的旧调用，照旧直接建
@@ -74,21 +75,23 @@ async function pickCategory(tx: Tx, categoryId: number | null | undefined, numbe
 
 export async function saveMaterialOp(deps: Db1, id: number | null, raw: unknown, actor: Actor, ip?: string): Promise<number> {
   const { clientKey, ...o } = parse(SaveOp, raw);
-  const numbering = id === null ? o.code === '' : o.recode;
-  if (numbering && !o.categoryId) throw unprocessable('CATEGORY_REQUIRED', '请选小类：编码按小类自动编');
+  const auto = id === null ? o.code === '' : o.recode;
+  if (auto && !o.categoryId) throw unprocessable('CATEGORY_REQUIRED', '请选小类：编码按小类自动编');
   // 自动编号的先用占位过校验，锁住小类以后换成真的
-  const m = parse(MaterialInput, { ...(raw as object), code: numbering ? '00000000' : o.code });
+  const m = parse(MaterialInput, { ...(raw as object), code: auto ? '00000000' : o.code });
+  // 换没换小类要锁住物料才知道，小类又得先锁：修改时带了小类的都按要取号锁
+  const numbering = auto || (id !== null && !!o.categoryId);
   return materialOp(deps, clientKey, { op: 'save', id, m, ...o }, actor, numbering, async (tx) => {
     const category = await pickCategory(tx, o.categoryId, numbering);
     const classify: MaterialClassify = { category, manageMode: o.manageMode };
     if (id === null) {
       if (category && !category.active) throw inactiveCategory(category);
-      assertComplete(m, category, numbering);
+      assertComplete(m, category, auto);
       if (o.confirmSimilar === false) {
         const similar = await similarMaterials(tx, m.name);
         if (similar.length) throw conflict('SIMILAR_MATERIAL', `已经有 ${similar.length} 样名称相同或很相近的，请先看是不是同一样`, { similar });
       }
-      const data = { ...m, code: numbering ? await nextMaterialCode(tx, category!) : m.code };
+      const data = { ...m, code: auto ? await nextMaterialCode(tx, category!) : m.code };
       const made = await insertMaterial(tx, data, { classify });
       await writeAudit(tx, {
         staffId: actor.id,
@@ -101,8 +104,12 @@ export async function saveMaterialOp(deps: Db1, id: number | null, raw: unknown,
       return made;
     }
     const before = await lockMaterial(tx, id);
-    const data = { ...m, code: numbering ? await recodeOf(tx, category!, before.code) : m.code };
-    await updateMaterial(tx, id, data, { keepRefPrice: !canSeePrices(actor), classify });
+    // 页面带来的编码不是现在的：打开以后别人换过小类，先刷新；不然会把别人换好的小类和编码又换掉
+    if (o.code && o.code !== before.code) await assertCodeNotIssued(tx, before.code);
+    const code = await codeAfterClassify(tx, before, category, o.recode);
+    const recoded = code !== before.code;
+    const data = { ...m, code: recoded || auto ? code : m.code };
+    await updateMaterial(tx, id, data, { keepRefPrice: !canSeePrices(actor), classify, recoded });
     await writeAudit(tx, {
       staffId: actor.id,
       action: 'inventory_master_saved',
@@ -128,11 +135,9 @@ function assertComplete(m: z.output<typeof MaterialInput>, category: LockedCateg
   if (problems.length) throw unprocessable('SKU_INCOMPLETE', problems.join('；'));
 }
 
-/** 换新编码：已经按现在的规则发过的不再换（店主 2026-12-26，发码以后编码不变） */
-const recodeOf = async (tx: Tx, category: LockedCategory, current: string) => (isIssuedCode(current, await categoryCodes(tx)) ? current : nextMaterialCode(tx, category));
-
 interface Before {
   code: string;
+  formerCodes: string[];
   category: string;
   categoryId: number | null;
   manageMode: ManageMode | null;
@@ -140,20 +145,21 @@ interface Before {
   location: string;
 }
 async function lockMaterial(tx: Tx, id: number): Promise<Before> {
-  const [row] = await tx<Before[]>`SELECT code, category, category_id, manage_mode, barcode, location FROM materials WHERE id = ${id} FOR UPDATE`;
+  const [row] = await tx<Before[]>`SELECT code, former_codes, category, category_id, manage_mode, barcode, location FROM materials WHERE id = ${id} FOR UPDATE`;
   if (!row) throw notFound('物料不存在');
   return row;
 }
 
-/** 只改归类、管法、编码：财务管分类的也能改，动不到别的资料 */
+/** 只改归类、管法、编码（换了小类编码跟着换）：财务管分类的也能改，动不到别的资料 */
 export async function classifyMaterial(deps: Db1, id: number, raw: unknown, actor: Actor, ip?: string): Promise<number> {
   const { clientKey, ...o } = parse(ClassifyOp, raw);
   if (o.recode && !o.categoryId) throw unprocessable('CATEGORY_REQUIRED', '请选小类：编码按小类自动编');
-  return materialOp(deps, clientKey, { op: 'classify', id, ...o }, actor, o.recode, async (tx) => {
-    const category = await pickCategory(tx, o.categoryId, o.recode);
+  const numbering = !!o.categoryId;
+  return materialOp(deps, clientKey, { op: 'classify', id, ...o }, actor, numbering, async (tx) => {
+    const category = await pickCategory(tx, o.categoryId, numbering);
     const before = await lockMaterial(tx, id);
     if (category && !category.active && Number(before.categoryId) !== category.id) throw inactiveCategory(category);
-    const code = o.recode ? await recodeOf(tx, category!, before.code) : before.code;
+    const code = await codeAfterClassify(tx, before, category, o.recode);
     await tx`
       UPDATE materials SET code = ${code}, former_codes = CASE WHEN code = ${code} THEN former_codes ELSE array_append(array_remove(former_codes, ${code}), code) END,
              category_id = ${category === undefined ? tx`category_id` : (category?.id ?? null)}, category = ${category ? category.text : before.category},

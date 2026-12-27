@@ -46,7 +46,9 @@ export function CategoriesTab() {
       ) : (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            <p className="min-w-0 flex-1 basis-64 text-[13px] text-ink-3">SKU 编码 = 小类 4 位 + 流水 4 位，选了小类自动编，发了以后不再变。停用的小类不再给新 SKU 选，已经归好的不受影响。</p>
+            <p className="min-w-0 flex-1 basis-64 text-[13px] text-ink-3">
+              SKU 编码 = 小类 4 位 + 流水 4 位，选了小类自动编，换了小类编码跟着换，旧编码照样搜得到。停用的小类不再给新 SKU 选，已经归好的不受影响。
+            </p>
             {inactiveCount > 0 && (
               <Button size="sm" variant={inactiveOn ? 'primary' : 'secondary'} aria-pressed={inactiveOn} onClick={() => setInactiveOnly((v) => !v)} data-testid="category-inactive-filter">
                 已停用 {inactiveCount}

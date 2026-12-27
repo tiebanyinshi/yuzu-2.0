@@ -1,4 +1,4 @@
-// 信息管理 → 分类与编码（店主 2026-12-25、2026-12-26，docs/DEPT_ASSETS.md 第 3.1 节）：选小类自动编 8 位编码、名称相近先提醒、发过的编码改小类不变、
+// 信息管理 → 分类与编码（店主 2026-12-25、2026-12-26，docs/DEPT_ASSETS.md 第 3.1 节）：选小类自动编 8 位编码、名称相近先提醒、改小类编码跟着换、
 // 没归类的按名称先分好、人核对以后归类换编码、没收到结果的不会建出两样。
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
@@ -37,7 +37,7 @@ const save = (page: Page) => page.getByRole('dialog').getByRole('button', { name
 test.describe('分类与编码', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会建 SKU 的流程只在门店电脑尺寸执行一次');
 
-  test('选小类自动编号；相近的先提醒；改到别的小类，发过的编码不变', async ({ page }) => {
+  test('选小类自动编号；相近的先提醒；改到别的小类，编码跟着换、旧编码搜得到', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const name = `验收纸巾${stamp()}`;
     let dialog = await openNew(page, name, '0407');
@@ -54,18 +54,26 @@ test.describe('分类与编码', () => {
     await expect(dialog.getByTestId('material-similar')).toContainText(code);
     await dialog.getByRole('button', { name: '取消' }).click();
 
-    // 换到另一个小类：编码不变，也不给改
+    // 换到另一个小类：先写明编码会换，不给手工改；保存后换好，旧编码搜得到
     await row.click();
     dialog = page.getByRole('dialog', { name: `编辑物料 · ${name}` });
     await dialog.getByTestId('material-category').click();
     await dialog.getByTestId('material-category-0907').click();
     await expect(dialog.getByTestId('material-recode')).toHaveCount(0);
     await expect(dialog.getByRole('textbox', { name: '编码', exact: true })).toBeDisabled();
-    await expect(dialog).toContainText(`编码 ${code} 不变`);
+    await expect(dialog.getByTestId('material-code-change')).toContainText(`${code} → 0907 开头的新编码`);
     await save(page);
     await expect(dialog).toBeHidden();
     await page.getByLabel('搜索物品资料').fill(code);
-    await expect(page.getByRole('row', { name: new RegExp(name) })).toContainText('运营器具及设备/清洁工具及容器');
+    const moved = page.getByRole('row', { name: new RegExp(name) });
+    await expect(moved).toContainText('运营器具及设备/清洁工具及容器');
+    await expect(moved).toContainText(/0907\d{4}/);
+    // 换回去：写明拿回以前的号
+    await moved.click();
+    await dialog.getByTestId('material-category').click();
+    await dialog.getByTestId('material-category-0407').click();
+    await expect(dialog.getByTestId('material-code-change')).toContainText(`→ ${code}（以前在这个小类用过的）`);
+    await dialog.getByRole('button', { name: '取消' }).click();
   });
 
   test('必填的没填齐不让建，写明缺什么；领用单位先跟着库存单位，改成别的要填换算', async ({ page }) => {
@@ -94,13 +102,12 @@ test.describe('分类与编码', () => {
     await expect(row).toContainText('领用：1 升 = 1,000 毫升');
   });
 
-  test('《SKU 录入》表直接导：缺的、对不上的逐行写明，好的照建', async ({ page }) => {
+  test('《SKU 录入》表直接导：不填流水号，系统接着编号；缺的、对不上的逐行写明，好的照建', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const n = stamp();
-    const serial = Number(n.slice(-4)) || 1;
-    const head = '商品名称,规格型号,建档大类,建档小类,流水号,库存单位,采购单位,采购换算,领用单位,领用换算,参考采购价,品牌,常用部门';
+    const head = '商品名称,规格型号,建档大类,建档小类,库存单位,采购单位,采购换算,领用单位,领用换算,参考采购价,品牌,常用部门';
     const at = '08 工程物资,0802 水质检测耗材';
-    const csv = [head, `验收试纸${n},通用,${at},${serial},包,箱,24,包,1,48.125,示例牌,前厅`, `验收缺项${n},,${at},,包,箱,,包,1,,,`].join('\n');
+    const csv = [head, `验收缺项${n},,${at},包,箱,,包,1,,,`, `验收试纸${n},通用,${at},包,箱,24,包,1,48.125,示例牌,前厅`].join('\n');
     await page.goto('/inventory/materials/import');
     await page.getByTestId('material-import-file').setInputFiles({ name: 'SKU录入.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
     await page.getByTestId('material-import-preview').click();
@@ -108,20 +115,26 @@ test.describe('分类与编码', () => {
     await expect(preview).toContainText('《SKU 录入》表');
     await expect(preview).toContainText('能建 1');
     await expect(page.getByTestId('material-import-not-sku')).toHaveCount(0);
-    for (const w of ['没填规格型号', '没填流水号', '采购换算']) await expect(page.getByTestId('material-import-failed')).toContainText(w);
+    for (const w of ['没填规格型号', '采购换算']) await expect(page.getByTestId('material-import-failed')).toContainText(w);
     await expect(page.getByTestId('material-import-warnings')).toContainText('按 48.13 元记');
+    await expect(page.getByTestId('material-import-numbered')).toContainText(new RegExp(`第 3 行 0802\\d{4} 验收试纸${n}`));
     await page.getByTestId('material-import-apply').click();
     await expect(page.getByTestId('material-import-result')).toContainText('建了 1 样');
+    const numbered = page.getByTestId('material-import-result-numbered');
+    await expect(numbered).toContainText(new RegExp(`第 3 行 0802\\d{4} 验收试纸${n}`));
+    const code = /0802\d{4}/.exec(await numbered.innerText())![0];
     await page.goto('/erp/info');
     await page.getByLabel('搜索物品资料').fill(`验收试纸${n}`);
-    await expect(page.getByRole('row', { name: new RegExp(`验收试纸${n}`) })).toContainText('品牌 示例牌');
+    const row = page.getByRole('row', { name: new RegExp(`验收试纸${n}`) });
+    await expect(row).toContainText('品牌 示例牌');
+    await expect(row).toContainText(code);
   });
 
   test('价格那一列的公式坏了：写入按钮上面写明原因和怎么改，不能写入', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const n = stamp();
-    const head = '商品名称,规格型号,建档大类,建档小类,流水号,库存单位,采购单位,采购换算,领用单位,领用换算,参考采购价';
-    const csv = [head, ...[1, 2].map((i) => `公式验收${n}${i},通用,08 工程物资,0802 水质检测耗材,${9000 + i},包,包,1,包,1,#REF!`)].join('\n');
+    const head = '商品名称,规格型号,建档大类,建档小类,库存单位,采购单位,采购换算,领用单位,领用换算,参考采购价';
+    const csv = [head, ...[1, 2].map((i) => `公式验收${n}${i},通用,08 工程物资,0802 水质检测耗材,包,包,1,包,1,#REF!`)].join('\n');
     await page.goto('/inventory/materials/import');
     await page.getByTestId('material-import-file').setInputFiles({ name: 'SKU录入.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
     await page.getByTestId('material-import-preview').click();

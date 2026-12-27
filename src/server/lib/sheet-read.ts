@@ -11,6 +11,8 @@ import { readXlsx, serialToDate, XlsxReadError, type XlsxLimits, type XlsxWorkbo
 
 export interface Sheet {
   sha256: string;
+  /** Excel 读的是哪一张工作表（CSV 没有） */
+  name?: string;
   header: string[];
   /** 表头在文件里的第几行 */
   headerRow: number;
@@ -88,7 +90,7 @@ export function readSheet(f: { csv?: string; xlsxBase64?: string }, options: str
   const sheet = picked?.ws ?? first;
   const scanned = picked?.s ?? scanSheet(first, isHeader);
   if (scanned.filled.length === 0) throw unprocessable('IMPORT_EMPTY', '文件是空的');
-  return { sha256, ...sheetRows(sheet, scanned, dateColumns, opts) };
+  return { sha256, name: sheet.name, ...sheetRows(sheet, scanned, dateColumns, opts) };
 }
 
 type Ws = XlsxWorkbook['sheets'][number];

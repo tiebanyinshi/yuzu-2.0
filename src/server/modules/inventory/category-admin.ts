@@ -1,5 +1,5 @@
 // 「信息管理 → 分类与编码」（店主 2026-12-25，docs/DEPT_ASSETS.md 第 3.1 节）：小类的增改停用、导入分类表、把还没归类的 SKU 整批归到小类。
-// 归类记下「属于哪个小类」、把文字分类写成「大类/小类」，还不是八位新编码的一起换成新编码（店主 2026-12-26）；库存、流水、单据都按物料编号走，一条不动。
+// 归类记下「属于哪个小类」、把文字分类写成「大类/小类」，编码跟着换成这个小类的（店主 2026-12-26、12-27）；库存、流水、单据都按物料编号走，一条不动。
 // 谁、什么时候、把哪几样归到哪个小类记在审计里（material_category_saved），连原来的文字分类、物料编号与换掉的编码一起，要改回来查得到。
 // 加锁见 category-write.ts 开头与 docs/LOCKING.md「物品分类与编码」。
 
@@ -9,9 +9,9 @@ import {
   ASSIGN_MAX_ITEMS,
   CATEGORY_CODE_RE,
   CATEGORY_IMPORT_TEMPLATE_FILE,
-  isIssuedCode,
   MANAGE_MODES,
   majorCodeOf,
+  ownCodeIn,
   type CategoryImportPreview,
   type MaterialCategoryList,
   type MaterialCategoryOpResult,
@@ -30,7 +30,7 @@ import { idParam, parse } from '../../lib/validate';
 import { listMaterialCategories } from './categories';
 import { guessCategoryCode } from '@shared/category-guess';
 import { categoryWorkbook, planCategoryImport } from './category-import';
-import { categoryCodes, categoryTextProblem, inactiveCategory, keepKey, lockCategories, nextMaterialCodes, replayOf, syncCategoryText } from './category-write';
+import { categoryTextProblem, inactiveCategory, keepKey, lockCategories, nextMaterialCodes, replayOf, syncCategoryText } from './category-write';
 
 const Key = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const name = (label: string) =>
@@ -260,8 +260,8 @@ async function importCategories(deps: Deps, raw: unknown, ctx: Ctx) {
 }
 
 /**
- * 归类（店主 2026-12-26「旧编码也换」）：记下属于哪个小类，还不是八位新编码的一起换成新的，旧编码留在 former_codes 里搜得到。
- * 已经发过的八位编码不变，改到别的小类也不换。库存、流水、单据按物料编号（id）走，不动
+ * 归类（店主 2026-12-26「旧编码也换」、2026-12-27「修改分类就生成新的SKU编码」）：记下属于哪个小类，编码不是这个小类的一起换，
+ * 旧编码留在 former_codes 里搜得到。库存、流水、单据按物料编号（id）走，不动
  */
 async function assignCategories(deps: Deps, raw: unknown, ctx: Ctx) {
   const { clientKey, groups, reassign } = parse(AssignInput, raw);
@@ -274,19 +274,22 @@ async function assignCategories(deps: Deps, raw: unknown, ctx: Ctx) {
     for (const c of cats.values()) if (!c.active) throw inactiveCategory(c);
     const target = new Map(groups.flatMap((g) => g.materialIds.map((id) => [id, g.categoryId] as const)));
     // 按 id 升序锁物料（与库存收发同一个顺序），锁到以后再看归没归过：这期间被别人归过的不再动
-    const locked = await tx<{ id: number; code: string; category: string; categoryId: number | null }[]>`
-      SELECT id, code, category, category_id FROM materials WHERE id = ANY(${[...target.keys()]}::bigint[]) ORDER BY id FOR NO KEY UPDATE`;
-    const codes = await categoryCodes(tx);
-    const rows = locked.map((r) => ({ ...r, id: Number(r.id), to: target.get(Number(r.id))!, issued: isIssuedCode(r.code, codes) }));
-    const todo = rows.filter((r) => r.categoryId === null || (reassign && (Number(r.categoryId) !== r.to || !r.issued)));
+    const locked = await tx<{ id: number; code: string; formerCodes: string[]; category: string; categoryId: number | null }[]>`
+      SELECT id, code, former_codes, category, category_id FROM materials WHERE id = ANY(${[...target.keys()]}::bigint[]) ORDER BY id FOR NO KEY UPDATE`;
+    // own：不用发新号的编码（现在的就是这个小类的，或以前在这个小类用过的）
+    const rows = locked.map((r) => {
+      const to = target.get(Number(r.id))!;
+      return { ...r, id: Number(r.id), to, own: ownCodeIn(r, cats.get(to)!.code) };
+    });
+    const todo = rows.filter((r) => r.categoryId === null || (reassign && (Number(r.categoryId) !== r.to || r.own !== r.code)));
     if (!todo.length) throw unprocessable('ASSIGN_NOTHING', '没有要归的：选的这些已经归过类了，请刷新后再看');
-    const next = new Map<number, string>();
+    const next = new Map<number, string>(todo.flatMap((r) => (r.own !== null && r.own !== r.code ? [[r.id, r.own] as const] : [])));
     for (const c of cats.values()) {
       // 照旧编码的先后编新号：原来挨着的还挨着
-      const own = todo.filter((r) => r.to === c.id && !r.issued).sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : a.id - b.id));
-      if (!own.length) continue;
-      const fresh = await nextMaterialCodes(tx, c, own.length);
-      own.forEach((r, i) => next.set(r.id, fresh[i]!));
+      const wait = todo.filter((r) => r.to === c.id && r.own === null).sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : a.id - b.id));
+      if (!wait.length) continue;
+      const fresh = await nextMaterialCodes(tx, c, wait.length);
+      wait.forEach((r, i) => next.set(r.id, fresh[i]!));
     }
     await tx`
       UPDATE materials m SET category_id = c.id, category = c.major_name || '/' || c.name, code = x.code,

@@ -20,7 +20,7 @@ export function ShopImageImportButton({ disabled }: { disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button size="sm" variant="secondary" disabled={disabled} onClick={() => setOpen(true)} data-testid="shop-img-import-btn">
+      <Button size="sm" variant="secondary" className="h-9" disabled={disabled} onClick={() => setOpen(true)} data-testid="shop-img-import-btn">
         <FileUp className="size-4" />
         批量导入商品图
       </Button>
@@ -44,6 +44,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
       if (apply) {
         toast({ tone: 'success', title: `商品图已导入：改了 ${r.changedCount} 样物料` });
         void qc.invalidateQueries({ queryKey: ['shop'] });
+        void qc.invalidateQueries({ queryKey: ['inv'] });
         onClose();
       } else setPreview(r);
     });

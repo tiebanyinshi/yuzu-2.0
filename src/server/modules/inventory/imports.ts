@@ -27,6 +27,7 @@ import { withTx } from '../../lib/tx';
 import { replyOnce } from '../../lib/replies';
 import { isoDate } from '../request-import';
 import { submitForApproval } from '../approvals/engine';
+import { registerMaterialExportRoutes } from './material-export';
 import { registerMaterialImportRoutes } from './material-import';
 import { registerSupplierProfileImportRoutes } from './supplier-import';
 
@@ -270,6 +271,7 @@ export async function listImports(db: Db): Promise<ErpImportRecord[]> {
 export function registerImportRoutes(app: FastifyInstance, deps: Deps) {
   // 物料批量导入（8.3.14 FR-04）：库存页「档案」里的入口，记录与这两类在同一张表
   registerMaterialImportRoutes(app, deps);
+  registerMaterialExportRoutes(app, deps);
   // 供应商按模版导入（需求 10，2026-12-10）：信息管理 → 供应商档案里的入口
   registerSupplierProfileImportRoutes(app, deps);
   const { sql } = deps;

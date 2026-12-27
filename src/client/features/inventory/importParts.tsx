@@ -20,12 +20,22 @@ export const fileBody = (f: LoadedTable) => ({ fileName: f.fileName, csv: f.csv,
 /**
  * 选文件、预览照 lib/useTableImport；写入带操作编号：先把编号和原请求（含文件内容）记在本机并读回核对，记不下就不发请求；
  * 结果不明的那一次由页面上方按原编号查回、原样重新提交或作废——不要改了文件再导入（内容一变，同一个文件的查重就认不出来）。
- * place：「结果待确认」在哪里处理；onReset：换文件、写完以后页面自己要清的（勾选、选项）。
+ * place：「结果待确认」在哪里处理；onReset：换文件、写完以后页面自己要清的（勾选、选项）；load：表里带图片的自己读文件。
  */
-export function useErpTableImport<P>({ types, place = '页面上方', onReset }: { types: readonly ErpOpType[]; place?: string; onReset?: () => void }) {
+export function useErpTableImport<P, F extends LoadedTable = LoadedTable>({
+  types,
+  place = '页面上方',
+  onReset,
+  load,
+}: {
+  types: readonly ErpOpType[];
+  place?: string;
+  onReset?: () => void;
+  load?: (f: File) => Promise<F>;
+}) {
   const session = useSession();
   const toast = useToast();
-  const { reset: resetTable, choose: chooseFile, ...table } = useTableImport<P>();
+  const { reset: resetTable, choose: chooseFile, ...table } = useTableImport<P, F>(load);
   // 查回、按原内容重新提交或作废之前，不能再写入新的一份
   const pending = useErpPending(types);
   const { setBusy, setError } = table;
@@ -42,6 +52,8 @@ export function useErpTableImport<P>({ types, place = '页面上方', onReset }:
     url: string;
     /** 不含操作编号，发的时候带上 */
     body: Record<string, unknown>;
+    /** 写入以前先做的（把图片传上去）：返回要一起带的字段；返回 null = 先不写，页面自己写明为什么 */
+    prepare?: () => Promise<Record<string, unknown> | null>;
     summary: string;
     /** 写进去了：刷新、提示；选的文件与预览随后清掉 */
     ok: (result: R) => unknown;
@@ -56,7 +68,9 @@ export function useErpTableImport<P>({ types, place = '页面上方', onReset }:
     setBusy('apply');
     setError(null);
     try {
-      const result = await sendErpOp<R>({ key: clientKey, type: o.type, url: o.url, body: { ...o.body, clientKey }, summary: o.summary, staffName: session.staff.displayName });
+      const more = o.prepare ? await o.prepare() : {};
+      if (!more) return;
+      const result = await sendErpOp<R>({ key: clientKey, type: o.type, url: o.url, body: { ...o.body, ...more, clientKey }, summary: o.summary, staffName: session.staff.displayName });
       await o.ok(result);
       reset();
     } catch (e) {
