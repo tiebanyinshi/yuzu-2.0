@@ -123,6 +123,38 @@ describe('服务器明确没处理的自动重发（WL5）', () => {
     expect(mod.isRejected(error)).toBe(true);
   });
 
+  it('同时恢复的首屏读取按 Retry-After 的下限错开重试，不能早发或挤在同一毫秒', async () => {
+    vi.useFakeTimers();
+    const refused = () => json(503, { error: { code: 'OVERLOADED', message: '系统正忙' } }, { 'retry-after': '2' });
+    const calls = server(refused, refused, () => json(200, { ready: true }));
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.25);
+    try {
+      const first = mod.request('GET', '/api/a');
+      await vi.advanceTimersByTimeAsync(0);
+      random.mockReturnValue(0.75);
+      const next = mod.request('GET', '/api/b');
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(calls).toEqual(['/api/a', '/api/b']);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(calls).toEqual(['/api/a', '/api/b', '/api/a']);
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(Promise.all([first, next])).resolves.toEqual([{ ready: true }, { ready: true }]);
+      expect(calls).toEqual(['/api/a', '/api/b', '/api/a', '/api/b']);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  it('写入遇到数据库繁忙或表格超时仍按不确定处理，不能自动重新提交', async () => {
+    for (const code of ['DB_BUSY', 'SHEET_UNAVAILABLE']) {
+      const calls = server(() => json(503, { error: { code, message: '稍后核对' } }, { 'retry-after': '2' }));
+      const error = await mod.request('POST', '/api/x', { clientKey: 'k1' }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(mod.UncertainError);
+      expect(mod.isRejected(error)).toBe(false);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   it('附件存储不可用（QM14 S2，登记以前写库外时回的 503 带错误码）：确定没登记、明确拒绝，不自动重发；不当成网关的 503', async () => {
     const calls = server(
       () => json(503, { error: { code: 'BLOB_STORE_UNAVAILABLE', message: '附件存储不可用，请联系管理员', details: { problem: 'enospc' } } }),

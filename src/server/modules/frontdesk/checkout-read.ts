@@ -161,25 +161,32 @@ async function checkoutPerks(db: Db, id: number): Promise<CheckoutPerk[]> {
  * 套餐抵扣、抹零 = 这张单的账单上还生效的团队套餐抵扣、自动抹零（反结账后已撤下，不算）
  */
 export async function listCheckouts(db: Db, date: string): Promise<CheckoutSummary[]> {
+  // 正在营业时新单多，统计信息还没刷新。先按账单里的外键找来访、桌台，避免每单重复扫整张来访表。
+  // 每单的收款和折扣各汇总一次，各只回一行。多笔收款不能和多张账单交叉相乘。
   return db<CheckoutSummary[]>`
     SELECT c.id, c.checkout_no, c.status, c.total_amount, c.business_date, s.display_name AS operator_name, c.created_at,
-           coalesce((SELECT array_agg(t.code ORDER BY t.code) FROM checkout_bills cb JOIN visits v ON v.id = cb.visit_id
-                     JOIN hand_tags t ON t.id = v.tag_id WHERE cb.checkout_id = c.id), '{}') AS tag_codes,
-           coalesce((SELECT array_agg(dt.name ORDER BY dt.name) FROM checkout_bills cb JOIN table_sessions ts ON ts.id = cb.table_session_id
-                     JOIN dining_tables dt ON dt.id = ts.table_id WHERE cb.checkout_id = c.id), '{}') AS table_names,
-           (SELECT array_agg(DISTINCT p.method) FROM checkout_payments p WHERE p.checkout_id = c.id) AS methods,
+           ARRAY(SELECT (SELECT t.code FROM visits v JOIN hand_tags t ON t.id = v.tag_id WHERE v.id = cb.visit_id)
+                 FROM checkout_bills cb WHERE cb.checkout_id = c.id AND cb.visit_id IS NOT NULL ORDER BY 1) AS tag_codes,
+           ARRAY(SELECT (SELECT dt.name FROM table_sessions ts JOIN dining_tables dt ON dt.id = ts.table_id WHERE ts.id = cb.table_session_id)
+                 FROM checkout_bills cb WHERE cb.checkout_id = c.id AND cb.table_session_id IS NOT NULL ORDER BY 1) AS table_names,
+           pay.methods,
            (SELECT bf.slip_no FROM backfill_entries bf WHERE bf.op_key = c.client_key ORDER BY bf.id LIMIT 1) AS backfill_slip_no,
            (SELECT coalesce(sum(r.amount), 0) FROM refunds r WHERE r.checkout_id = c.id AND r.status = 'completed')::bigint AS refunded_amount,
-           (SELECT coalesce(sum(p.amount), 0) FROM checkout_payments p
-            WHERE p.checkout_id = c.id AND p.method NOT IN ${db(OFF_PAYMENT_METHODS)})::bigint AS received_amount,
-           (SELECT coalesce(sum(p.amount), 0) FROM checkout_payments p
-            WHERE p.checkout_id = c.id AND p.method NOT IN ${db(OFF_PAYMENT_METHODS)}
-              AND EXISTS (SELECT 1 FROM tag_deposits d WHERE d.checkout_id = c.id AND position(d.deposit_no in p.ref) > 0))::bigint AS prepaid_amount,
-           (SELECT coalesce(sum(d.list_amount - d.final_amount), 0) FROM checkout_bills cb JOIN bill_line_discounts d ON d.bill_id = cb.bill_id
-            WHERE cb.checkout_id = c.id AND c.status = 'completed' AND d.status = 'active' AND d.rule = 'group_package')::bigint AS package_amount,
-           (SELECT coalesce(sum(d.list_amount - d.final_amount), 0) FROM checkout_bills cb JOIN bill_line_discounts d ON d.bill_id = cb.bill_id
-            WHERE cb.checkout_id = c.id AND c.status = 'completed' AND d.status = 'active' AND d.rule = 'round_off')::bigint AS round_off_amount
+           pay.received_amount, pay.prepaid_amount, discounts.package_amount, discounts.round_off_amount
     FROM checkouts c JOIN staff s ON s.id = c.operator_id
+    CROSS JOIN LATERAL (
+      SELECT array_agg(DISTINCT p.method ORDER BY p.method) AS methods,
+             coalesce(sum(p.amount) FILTER (WHERE p.method NOT IN ${db(OFF_PAYMENT_METHODS)}), 0)::bigint AS received_amount,
+             coalesce(sum(p.amount) FILTER (WHERE p.method NOT IN ${db(OFF_PAYMENT_METHODS)}
+               AND EXISTS (SELECT 1 FROM tag_deposits d WHERE d.checkout_id = c.id AND position(d.deposit_no in p.ref) > 0)), 0)::bigint AS prepaid_amount
+      FROM checkout_payments p WHERE p.checkout_id = c.id
+    ) pay
+    CROSS JOIN LATERAL (
+      SELECT coalesce(sum(d.list_amount - d.final_amount) FILTER (WHERE d.rule = 'group_package'), 0)::bigint AS package_amount,
+             coalesce(sum(d.list_amount - d.final_amount) FILTER (WHERE d.rule = 'round_off'), 0)::bigint AS round_off_amount
+      FROM checkout_bills cb JOIN bill_line_discounts d ON d.bill_id = cb.bill_id
+      WHERE cb.checkout_id = c.id AND c.status = 'completed' AND d.status = 'active' AND d.rule IN ('group_package', 'round_off')
+    ) discounts
     WHERE (c.business_date = ${date} OR c.void_business_date = ${date}) AND c.store_id = ${currentStoreId()}
     ORDER BY c.id DESC`;
 }

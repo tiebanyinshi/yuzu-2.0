@@ -245,20 +245,30 @@ describe('内存计数', () => {
 });
 
 test('推送', async ({ step }) => {
-  await step('没配凭据：不报错、不发请求，返回未推送的原因', async () => {
+  await step('没配凭据：不查库、不报错、不发请求，返回未推送的原因', async () => {
     let called = 0;
-    const res = await pushProbeReport(emptyReport(), 'x', {}, async () => {
-      called += 1;
-      return { json: async () => ({}) };
-    });
+    const res = await pushProbeReport(
+      async () => {
+        throw new Error('不应当生成报表');
+      },
+      {},
+      async () => {
+        called += 1;
+        return { json: async () => ({}) };
+      },
+    );
     expect(res).toEqual({ pushed: false, reason: '没配 FEISHU_APP_ID、FEISHU_APP_SECRET、YUZU_PROBE_BITABLE、YUZU_PROBE_TABLE' });
     expect(called).toBe(0);
   });
   await step('配齐了：先取 tenant_access_token 再写一行；字段都是次数与文字', async () => {
+    const report = emptyReport();
+    let built = 0;
     const calls: { url: string; body: any }[] = [];
     const res = await pushProbeReport(
-      emptyReport(),
-      formatProbeReport(emptyReport()),
+      async () => {
+        built++;
+        return report;
+      },
       { FEISHU_APP_ID: 'a', FEISHU_APP_SECRET: 'b', YUZU_PROBE_BITABLE: 'app1', YUZU_PROBE_TABLE: 'tbl1' },
       async (url, init) => {
         calls.push({ url, body: JSON.parse(String(init.body)) });
@@ -266,14 +276,20 @@ test('推送', async ({ step }) => {
       },
     );
     expect(res).toEqual({ pushed: true });
+    expect(built).toBe(1);
+    expect(calls).toHaveLength(2);
     expect(calls[1]!.url).toContain('/bitable/v1/apps/app1/tables/tbl1/records');
-    expect(Object.keys(calls[1]!.body.fields)).toEqual(Object.keys(probeRecord(emptyReport(), '')));
+    expect(calls[1]!.body.fields).toEqual(probeRecord(report, formatProbeReport(report)));
   });
   await step('飞书报错：抛出来（由调用方记日志），消息里不带凭据', async () => {
     await expect(
-      pushProbeReport(emptyReport(), 'x', { FEISHU_APP_ID: 'id-secret', FEISHU_APP_SECRET: 'sec-secret', YUZU_PROBE_BITABLE: 'a', YUZU_PROBE_TABLE: 't' }, async () => ({
-        json: async () => ({ code: 99991663, msg: 'invalid' }),
-      })),
+      pushProbeReport(
+        async () => emptyReport(),
+        { FEISHU_APP_ID: 'id-secret', FEISHU_APP_SECRET: 'sec-secret', YUZU_PROBE_BITABLE: 'a', YUZU_PROBE_TABLE: 't' },
+        async () => ({
+          json: async () => ({ code: 99991663, msg: 'invalid' }),
+        }),
+      ),
     ).rejects.toThrow(/飞书接口.*99991663/);
   });
 });

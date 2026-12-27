@@ -20,7 +20,7 @@ import { buildCanteenApp } from './modules/canteen/portal';
 import { buildStaffMpApp } from './modules/staffmp';
 import { opsMemorySummary } from './ops/probe-metrics';
 import { pushProbeReport } from './ops/probe-push';
-import { formatProbeReport, probeReport } from './ops/probe-report';
+import { probeReport } from './ops/probe-report';
 
 const config = loadConfig();
 // 事务开着不动超过 2 分钟由数据库断开、放掉行锁（8.1.3 WL11）。40 条连接按 1000 人同时在线压测定的（docs/CAPACITY.md），
@@ -117,8 +117,7 @@ async function main() {
     probing = true;
     void (async () => {
       try {
-        const report = await probeReport(sql, config, { hours: 24, memory: opsMemorySummary(24) });
-        const result = await pushProbeReport(report, formatProbeReport(report));
+        const result = await pushProbeReport(() => probeReport(sql, config, { hours: 24, memory: opsMemorySummary(24) }));
         if (result.pushed) app.log.info('探针汇总已推到飞书');
         else app.log.info(`探针汇总未推送：${result.reason}`);
       } catch (error) {
