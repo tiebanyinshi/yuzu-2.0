@@ -99,7 +99,7 @@ type BenefitDef = Omit<Benefit, 'startLabel' | 'templateName' | 'templateActive'
 const DEF_COLUMNS = (db: Db) => db`
   b.id, b.code, b.name, b.category, b.start_grade, b.start_tier, b.period, b.quantity, b.tier_quantities, b.template_id, b.events,
   b.festival_dates::text[] AS festival_dates, b.discount_target, b.discount_room_groups, b.companion_count, b.companion_counts,
-  b.weekdays::int[] AS weekdays, b.month_days::int[] AS month_days, b.visit_target,
+  b.weekdays::int[] AS weekdays, b.month_days::int[] AS month_days, b.visit_target, b.stackable,
   b.is_parking AS parking, b.parking_hours, b.parking_hours_by_tier, b.content, b.conditions, b.status, b.version, b.sort_order`;
 
 /** 已发布的券类、事件礼（自动发放用；不加锁，读已提交的） */
@@ -566,6 +566,8 @@ const BenefitInput = z.object({
     .default([]),
   weekdays: z.array(z.number('星期不正确').int().min(1, '星期不正确').max(7, '星期不正确')).max(7).default([]),
   monthDays: z.array(z.number('日期不正确').int().min(1, '每月几号是 1–31').max(31, '每月几号是 1–31')).max(31).default([]),
+  // 2026-12-27 收银台优惠权限重构：折扣类权益是否可与收银台人工优惠同单同享（默认关 = 不同享）
+  stackable: z.boolean().default(false),
   // 会员挑战（v0.7.28）：每月到店满几次
   visitTarget: z
     .number('满几次要是整数')
@@ -658,11 +660,13 @@ function normalize(input: BenefitInputData): Normalized {
     out.weekdays = [...new Set(b.weekdays)].sort((x, y) => x - y);
     out.monthDays = [...new Set(b.monthDays)].sort((x, y) => x - y);
     out.discountRoomGroups = b.discountTarget === 'room' ? [...new Set(b.discountRoomGroups)] : [];
+    out.stackable = b.stackable;
   } else {
     out.discountTarget = null;
     out.discountRoomGroups = [];
     out.weekdays = [];
     out.monthDays = [];
+    out.stackable = false;
   }
   // 同行优惠（v0.7.26）：只有「同行的」明细才有同行几位；各档阶表与数量的各档阶表同样整理
   if (out.discountTarget !== null && isCompanionTarget(out.discountTarget)) {
@@ -757,6 +761,7 @@ function toBenefit(r: CatalogRow, summaries: Map<number, string>): Benefit {
     companionCounts: r.companionCounts,
     weekdays: r.weekdays,
     monthDays: r.monthDays,
+    stackable: r.stackable ?? false,
     visitTarget: r.visitTarget,
     parking: r.parking,
     parkingHours: r.parkingHours,
@@ -851,6 +856,7 @@ const FIELDS = [
   'companionCounts',
   'weekdays',
   'monthDays',
+  'stackable',
   'visitTarget',
   'parking',
   'parkingHours',
@@ -899,7 +905,7 @@ export async function updateBenefit(deps: Deps, id: number, raw: unknown, ctx: O
              festival_dates = ${b.festivalDates}::date[], discount_target = ${b.discountTarget},
              discount_room_groups = ${b.discountRoomGroups}::text[], companion_count = ${b.companionCount},
              companion_counts = ${tx.json(b.companionCounts)}, weekdays = ${b.weekdays}::smallint[],
-             month_days = ${b.monthDays}::smallint[], visit_target = ${b.visitTarget}, is_parking = ${b.parking},
+             month_days = ${b.monthDays}::smallint[], stackable = ${b.stackable}, visit_target = ${b.visitTarget}, is_parking = ${b.parking},
              parking_hours = ${b.parkingHours}, parking_hours_by_tier = ${tx.json(b.parkingHoursByTier)}, content = ${b.content}, conditions = ${b.conditions},
              version = version + 1, updated_by = ${ctx.actor.id}, updated_at = now()
       WHERE id = ${id}`;
@@ -1298,19 +1304,24 @@ export async function benefitChecks(db: Db): Promise<{ label: string; ok: boolea
   const [last] = await db<{ businessDate: string; finishedAt: string | null; error: string | null }[]>`
     SELECT business_date, finished_at, error FROM membership_job_runs WHERE job = 'benefits' ORDER BY business_date DESC LIMIT 1`;
   const jobOk = !last || (!!last.finishedAt && !last.error);
-  // 会员折扣（v0.7.25）：每笔对应一项折扣类权益，记了版本与折扣、有适用明细；一张结账单最多一笔，不与券抵扣、「优惠 / 免单」同在
+  // 会员折扣（v0.7.25；2026-12-27 起开启「可与其他优惠同享」的折扣类权益允许与结账人工优惠 discount 同单且不折上折，但仍与店内券互斥）：
   const [md] = await db<{ n: number; total: number }[]>`
     SELECT count(*) FILTER (WHERE b.id IS NULL OR b.category <> 'discount' OR p.benefit_version > b.version
                               OR p.coupon_lines IS NULL OR cardinality(p.coupon_lines) = 0
                               OR EXISTS (SELECT 1 FROM checkout_payments o WHERE o.checkout_id = p.checkout_id AND o.id <> p.id
-                                         AND o.method IN ('discount', 'store_coupon', 'member_discount')))::int AS n,
+                                         AND o.method IN ('store_coupon', 'member_discount')))::int AS n,
            count(*)::int AS total
     FROM checkout_payments p LEFT JOIN benefits b ON b.id = p.benefit_id WHERE p.method = 'member_discount'`;
   return [
     countCheck('会员权益发放记录与发券记录一致', link!.n, `${link!.n} 条发放记录与发券记录对不上`, `${link!.grants} 条发放记录都对得上发券记录`),
     countCheck('会员权益每期发放不超过应得', over!.n, `${over!.n} 处同一会员、同一项、同一期发的张数与应得不符`, '每位会员每项每期发的张数都等于应得'),
     countCheck('会员权益登记使用不超过次数', uses!.n, `${uses!.n} 条登记超过了当时的上限`, `${uses!.total} 条有效登记都没有超过上限`),
-    countCheck('会员折扣：对应折扣类权益、一单一种、不与券和优惠同用', md!.n, `${md!.n} 笔会员折扣对不上（不是折扣类、没有适用明细，或与券、优惠同在一张结账单）`, `${md!.total} 笔会员折扣都对得上`),
+    countCheck(
+      '会员折扣：对应折扣类权益、一单一种、不与店内券同用',
+      md!.n,
+      `${md!.n} 笔会员折扣对不上（不是折扣类、没有适用明细，或与店内券、另一笔会员折扣同在一张结账单）`,
+      `${md!.total} 笔会员折扣都对得上`,
+    ),
     {
       label: '会员权益自动发放（每天的自动任务）',
       ok: jobOk,

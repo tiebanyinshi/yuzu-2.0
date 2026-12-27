@@ -8,17 +8,19 @@
 // 整单打折的金额与收银台页面共用一份算法（收银台抢救 2026-12-05）
 import { discountAmountOf } from '@shared/bill-adjust';
 import { z } from 'zod';
-import { can, type Role } from '@shared/permissions';
+import { can, type Duty, type Role } from '@shared/permissions';
 import { sortedVisitIds } from '@shared/grants';
 import { MAX_BATCH_VISITS, type BillAdjustmentView } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
-import { assertCompApprover, consumeDiscountGrant } from '../../auth/grants';
+import { assertCashierDiscountApprover, consumeDiscountGrant } from '../../auth/grants';
+import { subjectOf } from '../../auth/role-permissions';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import { assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './common';
+import { computeVisitDiscountPool } from './discount-pool';
 
 const cents = (what: string) => z.number(`${what}应为整数（分）`).int(`${what}应为整数（分）`).positive(`${what}要大于 0`).max(100_000_000, `${what}太大了`);
 
@@ -31,7 +33,7 @@ export const CreateAdjustmentInput = z.object({
   /** 员工看到的应收（分，已扣单项打折） */
   base: cents('应收'),
   amount: cents('减免金额'),
-  grantId: z.uuid('整单打折、减免要值班经理、店总或店主当场授权'),
+  grantId: z.uuid('整单打折、减免要请有授权权限的部门负责人、总经办成员或总裁当场授权'),
 });
 
 export const RevokeAdjustmentInput = z.object({
@@ -69,10 +71,30 @@ export async function createAdjustment(deps: Deps, raw: unknown, ctx: OpContext)
     const at = ctx.at ?? new Date();
     const visits = await lockVisits(tx, ids);
     for (const v of visits.values()) assertOpen(v);
+    // 锁顺序（docs/LOCKING.md §1）：来访（id 升序）→ 账单（id 升序共享锁）→ 有效整单调整 → 当场授权凭据
+    const billIds = [...visits.values()].map((v) => v.billId).sort((a, b) => a - b);
+    await tx`SELECT id FROM bills WHERE id IN ${tx(billIds)} ORDER BY id FOR SHARE`;
     const clash = await tx<{ id: number; reason: string }[]>`
       SELECT id, reason FROM visit_bill_adjustments WHERE status = 'active' AND visit_ids && ${ids}::bigint[] ORDER BY id FOR UPDATE`;
     if (clash.length) throw conflict('ADJUSTMENT_EXISTS', `这几张手牌已经有整单调整（${clash[0]!.reason}），先撤销那一条再记`);
-    const g = await consumeDiscountGrant(tx, { grantId: input.grantId, actor: ctx.actor, visitIds: ids, amount: input.amount, usedRef: `adjustment:${key}` });
+    const { pool } = await computeVisitDiscountPool(tx, deps.config.timezone, ids, at, { includeBillAdjustments: false });
+    if (pool.baseCents <= 0) throw unprocessable('DISCOUNT_BASE_ZERO', '这几张手牌没有可人工优惠的原价消费，不能记整单调整');
+    const totalManualDiscountCents = pool.lineUsedCents + pool.ticketUsedCents + input.amount;
+    if (totalManualDiscountCents > pool.baseCents) {
+      throw unprocessable('DISCOUNT_EXCEEDS_BASE', `本单累计人工优惠 ${formatYuan(totalManualDiscountCents)} 超过了可人工优惠原价总额 ${formatYuan(pool.baseCents)}，请先核对已有单项/门票折扣后再记`, {
+        baseCents: pool.baseCents,
+        totalManualDiscountCents,
+      });
+    }
+    const g = await consumeDiscountGrant(tx, {
+      grantId: input.grantId,
+      actor: ctx.actor,
+      visitIds: ids,
+      amount: input.amount,
+      baseCents: pool.baseCents,
+      totalManualDiscountCents,
+      usedRef: `adjustment:${key}`,
+    });
     const date = await businessDate(tx, deps, at);
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO visit_bill_adjustments (visit_id, visit_ids, kind, rate_bp, base_cents, amount_cents, reason, operator_id, approved_by, grant_id, client_key, business_date, created_at)
@@ -156,7 +178,7 @@ export async function activeAdjustmentsOf(db: Db, visitIds: number[]): Promise<B
  */
 export async function takeAdjustment(
   tx: Tx,
-  a: { visitIds: number[]; adjustmentId: number | null; amount: number | null },
+  a: { visitIds: number[]; adjustmentId: number | null; amount: number | null; baseCents: number; totalManualDiscountCents: number },
 ): Promise<{ adjustmentId: number; approverId: number; approverName: string; reason: string; grantId: string; rateBp: number | null; base: number } | null> {
   const ids = sortedVisitIds(a.visitIds);
   const rows = await tx<(Row & { approverName: string })[]>`
@@ -174,9 +196,17 @@ export async function takeAdjustment(
     throw conflict('ADJUSTMENT_SCOPE', '整单调整是按另外几张手牌一起记的，这次结的不一样；请先撤销它，按这次要结的重新记');
   }
   if (Number(used.amountCents) !== a.amount) throw conflict('ADJUSTMENT_SCOPE', `整单调整是 ${formatYuan(Number(used.amountCents))}，与这次收款的优惠不一致，请刷新后重新核对`);
-  // QY1（店主 2026-12-14）：记的时候授权人的限额够，结账时按此刻的限额再核对一次（后台改低了的，撤销后请额度够的人重新授权）
-  const [approver] = await tx<{ role: Role; position: unknown }[]>`SELECT role, position FROM staff WHERE id = ${used.approvedBy}`;
-  await assertCompApprover(tx, { displayName: used.approverName, ...approver! }, Number(used.amountCents), 422);
+  // 2026-12-27 WCP 四层级 + 统一池双封顶：结账时按扣除同享券/会员折扣后的最终基数、全组累计人工优惠与授权人此刻权限/限额复核
+  const [approver] = await tx<{ role: Role; duties: Duty[] | null; position: unknown; permissionAdjust: unknown; active: boolean }[]>`
+    SELECT role, duties, position, permission_adjust, active FROM staff WHERE id = ${used.approvedBy}`;
+  if (!approver || !approver.active || !can(await subjectOf(tx, approver), 'auth.discount')) {
+    throw unprocessable('GRANT_INVALID', `整单调整的授权人「${used.approverName}」已停用或已无优惠授权权限，请撤销后重新授权`);
+  }
+  await assertCashierDiscountApprover(
+    tx,
+    { displayName: used.approverName, role: approver.role, position: approver.position },
+    { baseCents: a.baseCents, totalManualDiscountCents: a.totalManualDiscountCents, status: 422, code: 'COMP_LIMIT_EXCEEDED' },
+  );
   return {
     adjustmentId: Number(used.id),
     approverId: Number(used.approvedBy),

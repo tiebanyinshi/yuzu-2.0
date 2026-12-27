@@ -12,7 +12,7 @@ import { productWrite } from '../product-library-hook';
 import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
 import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
-import { MAX_COMP_LIMIT_CENTS } from '@shared/line-discount';
+import { MAX_COMP_LIMIT_CENTS, validateDiscountPolicy } from '@shared/line-discount';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { DESK_ACTIONS, MAX_DEVICE_NAME, MAX_PRESENCE_ITEMS, MAX_PRESENCE_TARGETS } from '@shared/desk-presence';
 import { HOLD_ACTS, HOLD_KINDS, MAX_HOLD_CLAIMS } from '@shared/desk-hold';
@@ -121,12 +121,27 @@ const giftBareCode = (hours: string) =>
     .nullish()
     .transform((v) => v || null);
 
-const compLimitCents = (who: string) =>
-  z
-    .number(`${who}的限额要是整数（分）`)
-    .int(`${who}的限额要是整数（分）`)
-    .min(0, `${who}的限额不能为负`)
-    .max(MAX_COMP_LIMIT_CENTS, `${who}的限额最多 ¥${MAX_COMP_LIMIT_CENTS / 100}`);
+const tierRuleInput = z.object({
+  floorPct,
+  maxAmountCents: z
+    .number('单笔最高优惠金额要是整数（分）')
+    .int('单笔最高优惠金额要是整数（分）')
+    .min(0, '单笔最高优惠金额不能为负')
+    .max(MAX_COMP_LIMIT_CENTS, `单笔最高优惠金额最多 ¥${MAX_COMP_LIMIT_CENTS / 100}`)
+    .nullable(),
+});
+
+const DiscountPolicyInput = z
+  .object({
+    staff: tierRuleInput,
+    dept_lead: tierRuleInput,
+    gmo: tierRuleInput,
+    president: z.object({ floorPct, maxAmountCents: z.null('总裁的单笔最高优惠金额固定为不限') }),
+  })
+  .superRefine((policy, ctx) => {
+    const err = validateDiscountPolicy(policy);
+    if (err) ctx.addIssue({ code: 'custom', message: err });
+  });
 
 const RulesInput = z.object({
   selfVoidMinutes: z.number().int().min(0, '分钟数不能为负').max(120, '最多 120 分钟'),
@@ -138,12 +153,8 @@ const RulesInput = z.object({
     .int('金额必须是整数（分）')
     .min(0, '金额不能为负')
     .max(MAX_OVERTIME_HOURLY_CENTS, `每小时最多 ¥${MAX_OVERTIME_HOURLY_CENTS / 100}`),
-  // 8.2.1 单项打折：每一档最低收原价的百分之几（0 = 能免单）；高一档的下限不能比低一档还高
-  lineDiscountFloors: z
-    .object({ cashier: floorPct, duty: floorPct, lead: floorPct, owner: floorPct })
-    .refine((f) => f.cashier >= f.duty && f.duty >= f.lead && f.lead >= f.owner, '高一档的下限不能比低一档还高（前台收银 ≥ 值班经理 ≥ 部门负责人 ≥ 店主）'),
-  // QY1（店主 2026-12-14）：赠送与减免的单笔限额（分）；值班经理不能比店总高
-  compLimits: z.object({ duty: compLimitCents('值班经理'), lead: compLimitCents('部门负责人、店总') }).refine((c) => c.duty <= c.lead, '值班经理的限额不能比部门负责人、店总还高'),
+  // 2026-12-27 收银台优惠权限重构（WCP 四层级 + 双封顶，每单总额统一池）
+  discountPolicy: DiscountPolicyInput,
   // 8.2.1 手牌押金：收押金时先填好的金额（分），0 = 不预填
   tagDepositDefaultCents: z
     .number('金额必须是整数（分）')
@@ -502,12 +513,15 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
         code: z.string('请填写券码').max(40, '券码不正确'),
         // 按摩礼遇（AY7）：收银员点了「不用按摩礼遇」时为 false，减过礼遇的门票才能用券
         massageGift: z.boolean().default(true),
+        // 2026-12-27：收银台已添加结账「优惠 / 免单」时传 true，用于核对非同享券不可叠加
+        hasBillDiscount: z.boolean().default(false),
       }),
       req.body ?? {},
     );
     if (input.visitIds.length > 0 === input.tableSessionIds.length > 0) throw badRequest('请选择要结账的手牌或桌台');
     const at = new Date();
     let stayCheckout = false;
+    let hasManualDiscount = input.hasBillDiscount;
     let billIds: number[];
     let memberIds: number[];
     let lines;
@@ -515,6 +529,7 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
       // 5e-4a（JG52 待确认）：这次能一步「退房并结账」的，认客房房费的券带提醒
       const pre = await previewCheckout(deps, input.visitIds, at, undefined, { massageGift: input.massageGift, roomCheckout: true });
       stayCheckout = (pre.rooms ?? []).some((r) => r.due != null);
+      hasManualDiscount = hasManualDiscount || (pre.manualDiscountPool?.hasManualDiscount ?? false);
       billIds = pre.visits.map((v) => v.billId);
       memberIds = pre.members.map((m) => m.id);
       lines = withTicketLines(
@@ -526,12 +541,13 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
       );
     } else {
       const pre = await previewTableCheckout(deps, input.tableSessionIds, at);
+      hasManualDiscount = hasManualDiscount || (pre.manualDiscountPool?.hasManualDiscount ?? false);
       billIds = pre.sessions.map((x) => x.billId);
       memberIds = pre.members.map((m) => m.id);
       lines = await couponLines(sql, billIds);
     }
     const date = await businessDate(sql, deps, at);
-    const option = await couponByCode(sql, input.code, memberIds, lines, date, couponMomentOf(date, at, deps.config.timezone), stayCheckout);
+    const option = await couponByCode(sql, input.code, memberIds, lines, date, couponMomentOf(date, at, deps.config.timezone), stayCheckout, hasManualDiscount);
     return option ? { found: true, option } : { found: false };
   });
 

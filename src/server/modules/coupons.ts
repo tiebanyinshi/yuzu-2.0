@@ -96,6 +96,8 @@ const TemplateFields = z.object({
   timeTo: z.number().int().min(0).max(1439).nullable().default(null),
   storeIds: z.array(z.number().int().positive()).max(50, '最多选 50 家店').default([]),
   designatedOnly: z.boolean().default(false),
+  // 2026-12-27 收银台优惠权限重构：是否可与收银台人工优惠（单项折/赠、门票折/赠、整单减免/打折）同单同享（默认关 = 不同享）
+  stackable: z.boolean().default(false),
 });
 const TemplateInput = TemplateFields.superRefine((t, c) => {
   const issue = (message: string, path: string) => c.addIssue({ code: 'custom', message, path: [path] });
@@ -155,6 +157,7 @@ function normalizeTerms(t: z.infer<typeof TemplateFields>) {
     timeTo: t.timeTo,
     storeIds: [...new Set(t.storeIds)].sort((a, b) => a - b),
     designatedOnly: !itemBound && t.designatedOnly,
+    stackable: t.stackable,
   };
 }
 type Normalized = ReturnType<typeof normalizeTerms>;
@@ -195,7 +198,7 @@ const TEMPLATE_SELECT = (db: Db) => db`
               ELSE gd.name || '小仓' END AS gift_warehouse_name,
          (SELECT count(*) FROM coupons c WHERE c.template_id = t.id)::int AS issued,
          t.gift, t.gift_segment, t.gift_content, t.gift_rules,
-         t.weekdays, t.time_from, t.time_to, t.store_ids, t.designated_only
+         t.weekdays, t.time_from, t.time_to, t.store_ids, t.designated_only, t.stackable
   FROM coupon_templates t JOIN staff s ON s.id = t.created_by
   LEFT JOIN service_items xi ON xi.id = t.exchange_item_id LEFT JOIN ticket_types xt ON xt.id = t.exchange_ticket_type_id
   LEFT JOIN service_items bi ON bi.id = t.buy_item_id
@@ -228,6 +231,7 @@ const termsOf = (t: CouponTerms): CouponTerms => ({
   timeTo: t.timeTo ?? null,
   storeIds: (t.storeIds ?? []).map(Number),
   designatedOnly: t.designatedOnly ?? false,
+  stackable: t.stackable ?? false,
 });
 const summaryOf = (t: CouponTerms & { exchangeItemName?: string | null; exchangeTicketName?: string | null; buyItemName?: string | null }) =>
   couponTermsText(termsOf(t), {
@@ -299,12 +303,12 @@ export async function createTemplate(deps: Deps, raw: unknown, ctx: OpContext, g
         INSERT INTO coupon_templates (name, kind, face_value, rate_percent, max_off, threshold, scope, scope_categories, scope_items,
                                       exchange_item_id, exchange_ticket_type_id, buy_item_id, gift_material_id, gift_qty_milli, gift_warehouse_id,
                                       validity, valid_from, valid_to, valid_days, levels, note, active, created_by, client_key,
-                                      gift, gift_segment, gift_content, gift_rules, weekdays, time_from, time_to, store_ids, designated_only)
+                                      gift, gift_segment, gift_content, gift_rules, weekdays, time_from, time_to, store_ids, designated_only, stackable)
         VALUES (${t.name}, ${t.kind}, ${t.faceValue}, ${t.ratePercent}, ${t.maxOff}, ${t.threshold}, ${t.scope}, ${t.scopeCategories}::text[],
                 ${t.scopeItems}::bigint[], ${t.exchangeItemId}, ${t.exchangeTicketTypeId}, ${t.buyItemId}, ${t.giftMaterialId}, ${t.giftQtyMilli}, ${t.giftWarehouseId},
                 ${t.validity}, ${t.validFrom}, ${t.validTo}, ${t.validDays}, ${t.levels}::smallint[], ${t.note}, ${t.active}, ${ctx.actor.id}, ${clientKey},
                 ${!!gift}, ${gift?.segment ?? ''}, ${gift?.content ?? ''}, ${gift?.rules ?? ''},
-                ${t.weekdays}::smallint[], ${t.timeFrom}, ${t.timeTo}, ${t.storeIds}::bigint[], ${t.designatedOnly})
+                ${t.weekdays}::smallint[], ${t.timeFrom}, ${t.timeTo}, ${t.storeIds}::bigint[], ${t.designatedOnly}, ${t.stackable})
         RETURNING id`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
@@ -325,7 +329,7 @@ const LOCKED_KEYS = ['kind', 'faceValue', 'ratePercent', 'maxOff', 'exchangeItem
  * 使用条件（8.1.44，《前台系统开发》）：发过券以后也能改、马上生效——结账核对按模板此刻的条件算，没用掉的券都跟着变；
  * 改了的写进审计（改前、改后、已发几张）
  */
-const USAGE_KEYS = ['threshold', 'scope', 'scopeCategories', 'scopeItems', 'weekdays', 'timeFrom', 'timeTo', 'storeIds', 'designatedOnly'] as const;
+const USAGE_KEYS = ['threshold', 'scope', 'scopeCategories', 'scopeItems', 'weekdays', 'timeFrom', 'timeTo', 'storeIds', 'designatedOnly', 'stackable'] as const;
 
 /**
  * 改模板：带版本号（对不上拒绝）；发过券的只能改名称、备注、停用与使用条件（8.1.44：门槛、范围、星期、时段、门店、点钟）。
@@ -364,7 +368,7 @@ export async function updateTemplate(deps: Deps, id: number, raw: unknown, ctx: 
              valid_from = ${t.validFrom}, valid_to = ${t.validTo}, valid_days = ${t.validDays}, levels = ${t.levels}::smallint[], note = ${t.note},
              active = ${t.active}, version = version + 1, updated_at = now(),
              weekdays = ${t.weekdays}::smallint[], time_from = ${t.timeFrom}, time_to = ${t.timeTo}, store_ids = ${t.storeIds}::bigint[],
-             designated_only = ${t.designatedOnly}
+             designated_only = ${t.designatedOnly}, stackable = ${t.stackable}
              ${gift ? tx`, gift_segment = ${gift.segment}, gift_content = ${gift.content}, gift_rules = ${gift.rules}` : tx``}
       WHERE id = ${id}`;
     await writeAudit(tx, {
@@ -422,7 +426,7 @@ export interface LockedTemplate extends CouponTerms {
 async function readTemplate(db: Db, id: number, lock: boolean): Promise<LockedTemplate | null> {
   const [t] = await db<LockedTemplate[]>`
     SELECT id, name, kind, face_value, rate_percent, max_off, threshold, scope, scope_categories, scope_items, exchange_item_id, exchange_ticket_type_id,
-           buy_item_id, validity, valid_from, valid_to, valid_days, levels, active, gift
+           buy_item_id, validity, valid_from, valid_to, valid_days, levels, active, gift, stackable
     FROM coupon_templates WHERE id = ${id} ${lock ? db`FOR SHARE` : db``}`;
   return t ? { ...t, ...termsOf(t), levels: t.levels.map(Number) } : null;
 }

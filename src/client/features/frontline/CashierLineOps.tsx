@@ -12,15 +12,18 @@ import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { DEFAULT_FRONTDESK_RULES, type BillLine, type FrontdeskBoardRules, type VisitDetail } from '@shared/frontdesk';
 import {
-  DEFAULT_COMP_LIMITS,
-  DEFAULT_LINE_DISCOUNT_FLOORS,
+  approverTiersLabel,
   discountedAmount,
-  lineDiscountAllowed,
-  lineDiscountRuleLabel,
-  lineDiscountTierOf,
-  LINE_DISCOUNT_TIER_LABELS,
+  effectiveDiscountRateText,
+  manualPoolSummaryText,
   rateLabel,
+  resolveDiscountPolicy,
+  tierCapLabel,
+  WCP_DISCOUNT_TIER_SHORT_LABELS,
+  wcpDiscountTierOf,
+  withinTierCap,
   type LineDiscountScope,
+  type ManualDiscountPool,
 } from '@shared/line-discount';
 import type { LineDiscountGrant, LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan, parseYuan } from '@shared/money';
@@ -112,18 +115,38 @@ export function LineOpStrip({
   const list = line.amount;
   // 免房费按这张登记单在这张账单上还没免的房费合计核对（先记的与退房补上的多出时间可能是两行，一起免）
   const waiveAmount = roomFee ? visit.lines.filter((l) => l.status === 'active' && !l.discount && l.roomFee?.registrationId === roomFee.registrationId).reduce((n, l) => n + l.amount, 0) : 0;
-  const floors = rules?.lineDiscountFloors ?? DEFAULT_LINE_DISCOUNT_FLOORS;
-  const tier = lineDiscountTierOf(session.staff);
-  // QY1：赠送（打到 0 元）按单笔限额，其余按下限；与服务端同一份判断（shared/line-discount 的 lineDiscountAllowed）
-  const limits = rules?.compLimits ?? DEFAULT_COMP_LIMITS;
+  const policy = resolveDiscountPolicy(rules);
+  const tier = wcpDiscountTierOf(session.staff);
+  const billDisc = visit.bill.discountCents ?? 0;
+  const pool: ManualDiscountPool = visit.manualDiscountPool ?? {
+    baseCents: Math.max(0, visit.bill.amountCents + (visit.ticket?.amount ?? 0)),
+    usedCents: billDisc,
+    lineUsedCents: billDisc,
+    ticketUsedCents: 0,
+    adjustmentUsedCents: 0,
+    hasManualDiscount: billDisc > 0,
+  };
+  const existingLineDisc = line.discount && !line.discount.rule ? line.discount.listAmount - line.discount.finalAmount : 0;
+  const otherUsedCents = Math.max(0, pool.usedCents - existingLineDisc);
   // 打折按「几折」输：8 = 八折，8.5 = 八五折
   const zhe = Number(text);
   const rate = kind === 'free' ? 0 : kind === 'rate' && text.trim() !== '' && Number.isFinite(zhe) && zhe >= 0 && zhe < 10 && Number.isInteger(zhe * 10) ? Math.round(zhe * 10) : null;
   const finalAmount = kind === 'free' || kind === 'rate' ? (rate === null ? null : discountedAmount(list, rate)) : kind === 'price' ? parseYuan(text) : null;
   const discounting = kind === 'free' || kind === 'rate' || kind === 'price';
+  const nextTotalCents = finalAmount !== null ? otherUsedCents + Math.max(0, list - finalAmount) : pool.usedCents;
   const problem =
-    !discounting || finalAmount === null ? null : finalAmount >= list ? `折后价要比原价 ${formatYuan(list)} 低` : line.discount && line.discount.finalAmount === finalAmount ? '已经是这个价了' : null;
-  const needsGrant = discounting && finalAmount !== null && !problem && !lineDiscountAllowed(tier, floors, limits, list, finalAmount);
+    !discounting || finalAmount === null
+      ? null
+      : pool.baseCents <= 0
+        ? '本单没有可人工优惠的原价消费，不能打折或赠送'
+        : finalAmount >= list
+          ? `折后价要比原价 ${formatYuan(list)} 低`
+          : line.discount && line.discount.finalAmount === finalAmount
+            ? '已经是这个价了'
+            : nextTotalCents > pool.baseCents
+              ? `本单累计人工优惠 ${formatYuan(nextTotalCents)} 超过了可人工优惠原价总额 ${formatYuan(pool.baseCents)}`
+              : null;
+  const needsGrant = discounting && finalAmount !== null && !problem && !withinTierCap(tier, policy, pool.baseCents, nextTotalCents);
   const grantOk = !needsGrant || (!!grant && grant.scope.lineId === line.id && grant.scope.finalAmount === finalAmount && new Date(grant.expiresAt).getTime() > Date.now());
   const reasonOk = reason.trim().length >= 2;
   const busy = op.busy || voiding;
@@ -335,7 +358,7 @@ export function LineOpStrip({
                   </label>
                 )}
                 <Button variant={kind === 'void' ? 'accent' : 'primary'} onClick={() => void submit()} disabled={!ready} data-testid="line-op-confirm">
-                  {busy ? '正在处理…' : needsGrant && !grantOk ? '请经理授权' : `确认${OP_LABELS[kind]}`} <Kbd>Enter</Kbd>
+                  {busy ? '正在处理…' : needsGrant && !grantOk ? '请授权人授权' : `确认${OP_LABELS[kind]}`} <Kbd>Enter</Kbd>
                 </Button>
               </div>
               {kind !== 'restore' && kind !== 'waive' && (
@@ -362,8 +385,8 @@ export function LineOpStrip({
                   `房费 ${formatYuan(waiveAmount)}${waiveAmount !== list ? '（这间房还没免的几行一起）' : ''}：系统把这间房客人的按摩加起来，到了今日过夜标准就免掉（记上按摩多少、标准多少、经办人），没到会说差多少、照收。回车确认。`}
                 {discounting &&
                   (finalAmount !== null && !problem
-                    ? `原价 ${formatYuan(list)} → 收 ${formatYuan(finalAmount)}，优惠 ${formatYuan(list - finalAmount)}。你是${LINE_DISCOUNT_TIER_LABELS[tier]}，${lineDiscountRuleLabel(tier, floors, limits, finalAmount)}。`
-                    : `原价 ${formatYuan(list)}。你是${LINE_DISCOUNT_TIER_LABELS[tier]}，${lineDiscountRuleLabel(tier, floors, limits, kind === 'free' ? 0 : null)}；超过的要额度够的人当场授权。`)}
+                    ? `原价 ${formatYuan(list)} → 收 ${formatYuan(finalAmount)}，本项优惠 ${formatYuan(list - finalAmount)}。${manualPoolSummaryText({ tier, policy, baseCents: pool.baseCents, usedCents: otherUsedCents, nextTotalCents })}`
+                    : `原价 ${formatYuan(list)}。你是${WCP_DISCOUNT_TIER_SHORT_LABELS[tier]}（${tierCapLabel(policy[tier])}）；${manualPoolSummaryText({ tier, policy, baseCents: pool.baseCents, usedCents: pool.usedCents, nextTotalCents: pool.usedCents })}`)}
               </p>
               {problem && <Notice tone="error" title={problem} />}
               {needsGrant && (
@@ -373,7 +396,7 @@ export function LineOpStrip({
                   title={
                     grantOk && grant
                       ? `已由${grant.approverName}当场授权，${formatTime(grant.expiresAt)} 前有效，再按回车确认`
-                      : `超过你的额度（${lineDiscountRuleLabel(tier, floors, limits, finalAmount)}），回车请经理授权`
+                      : `超过${WCP_DISCOUNT_TIER_SHORT_LABELS[tier]}限额（${tierCapLabel(policy[tier])}），${approverTiersLabel(policy, pool.baseCents, nextTotalCents)}，回车请当场授权`
                   }
                 />
               )}
@@ -391,7 +414,9 @@ export function LineOpStrip({
           request={{ purpose: 'line_discount', scope }}
           lines={[
             `手牌 ${visit.tag.code} · ${line.name} × ${line.quantity}`,
-            `原价 ${formatYuan(list)} → 收 ${formatYuan(scope.finalAmount)}（优惠 ${formatYuan(list - scope.finalAmount)}）`,
+            `原价 ${formatYuan(list)} → 收 ${formatYuan(scope.finalAmount)}（本项优惠 ${formatYuan(list - scope.finalAmount)}）`,
+            `统一总额池：可优惠原价总额 ${formatYuan(pool.baseCents)} · 加上本次合计 ${formatYuan(nextTotalCents)}（${effectiveDiscountRateText(pool.baseCents, nextTotalCents)}）`,
+            approverTiersLabel(policy, pool.baseCents, nextTotalCents),
             `原因：${scope.reason || '没写'}`,
           ]}
           onClose={() => setAuthOpen(false)}

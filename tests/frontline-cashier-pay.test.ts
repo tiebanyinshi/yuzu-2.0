@@ -241,7 +241,7 @@ test('优惠、团购券、券只留一个入口（SY5，cashierDeskPerks.ts）'
     expect(payFixOf(pay('discount', null), note, () => shown++)).toBe(false);
     expect(payFixOf(pay('discount', '请值班经理、店总或店主当场授权'), note, () => shown++)).toBe(true);
     expect(auth).toBe(2);
-    expect(notes.pop()).toBe('「优惠 / 免单」¥90.00 请值班经理当场授权');
+    expect(notes.pop()).toBe('「优惠 / 免单」¥90.00 请有授权权限的负责人当场授权');
     expect(shown).toBe(0);
     auth = null;
     expect(payFixOf(pay('company', '手牌、金额或原因改了，请按当前内容重新授权'), note, () => shown++)).toBe(true);

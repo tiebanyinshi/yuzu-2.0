@@ -114,7 +114,7 @@ const COUPON_FOR_CHECKOUT = (db: Db) => db`
          t.buy_item_id, bi.name AS buy_item_name, t.gift_material_id, t.gift_qty_milli, t.gift_warehouse_id,
          t.gift, t.gift_segment, au.display_name AS gift_authorizer_name, ci.gift_channel, CASE WHEN t.gift THEN ci.reason END AS gift_reason,
          CASE WHEN t.gift THEN isu.display_name END AS gift_issuer_name,
-         t.weekdays, t.time_from, t.time_to, t.store_ids, t.designated_only,
+         t.weekdays, t.time_from, t.time_to, t.store_ids, t.designated_only, t.stackable,
          (SELECT coalesce(json_object_agg(st.id, st.name), '{}'::json) FROM stores st WHERE st.id = ANY (t.store_ids)) AS store_names
   FROM coupons c JOIN coupon_templates t ON t.id = c.template_id LEFT JOIN members m ON m.id = c.member_id
   LEFT JOIN service_items xi ON xi.id = t.exchange_item_id LEFT JOIN ticket_types xt ON xt.id = t.exchange_ticket_type_id
@@ -139,6 +139,7 @@ const termsOf = (r: CouponRowForCheckout): CouponTerms => ({
   timeTo: r.timeTo ?? null,
   storeIds: (r.storeIds ?? []).map(Number),
   designatedOnly: r.designatedOnly ?? false,
+  stackable: r.stackable ?? false,
 });
 const storeNamesOf = (r: CouponRowForCheckout) => Object.fromEntries(Object.entries(r.storeNames ?? {}).map(([k, v]) => [Number(k), v]));
 
@@ -159,9 +160,9 @@ const summaryOf = (r: CouponRowForCheckout) =>
 /** 这张券在这次结账里能不能用、能抵多少（不加锁，结账前核对用；结账事务里由 redeemCoupon 再核对一遍） */
 function judge(
   r: CouponRowForCheckout,
-  ctx: { memberIds: number[]; lines: CouponLine[]; date: string; moment: CouponMoment },
-): { usable: boolean; amount: number; reason: string | null; lineIds: number[] } {
-  const no = (reason: string) => ({ usable: false, amount: 0, reason, lineIds: [] });
+  ctx: { memberIds: number[]; lines: CouponLine[]; date: string; moment: CouponMoment; hasManualDiscount?: boolean },
+): { usable: boolean; amount: number; reason: string | null; lineIds: number[]; coveredBaseCents: number; notStackable?: boolean } {
+  const no = (reason: string, notStackable = false) => ({ usable: false, amount: 0, reason, lineIds: [] as number[], coveredBaseCents: 0, notStackable });
   if (r.status === 'used') return no(`这张券已经用过了${r.checkoutNo ? `（结账单 ${r.checkoutNo}）` : ''}`);
   if (r.status === 'voided') return no('这张券已作废');
   if (ctx.date < r.validFrom) return no(`这张券 ${r.validFrom} 起才能用`);
@@ -169,11 +170,17 @@ function judge(
   if (r.memberId !== null && !ctx.memberIds.includes(r.memberId)) {
     return no(`这张券是会员「${r.memberName ?? ''}」的，只能在这位会员结账时用；同行朋友请合并到同一张结账单`);
   }
+  if (ctx.hasManualDiscount && !r.stackable) {
+    return no('本单已有人工优惠，该券未开启「可与其他优惠同享」', true);
+  }
   // 8.1.40：星期、时段、门店
   const limit = couponLimitProblem(termsOf(r), ctx.moment, storeNamesOf(r));
   if (limit) return no(limit);
   const ev = evaluateCoupon(termsOf(r), ctx.lines);
-  return ev.usable ? { usable: true, amount: ev.amount, reason: null, lineIds: ev.lineIds } : no(ev.reason);
+  if (!ev.usable) return no(ev.reason);
+  const hit = new Set(ev.lineIds.map(Number));
+  const coveredBaseCents = ctx.lines.reduce((s, l) => s + (hit.has(Number(l.id)) ? Number(l.amount) : 0), 0);
+  return { usable: true, amount: ev.amount, reason: null, lineIds: ev.lineIds, coveredBaseCents };
 }
 
 const toOption = (r: CouponRowForCheckout, j: ReturnType<typeof judge>, stayCheckout = false): CheckoutCouponOption => ({
@@ -187,6 +194,8 @@ const toOption = (r: CouponRowForCheckout, j: ReturnType<typeof judge>, stayChec
   usable: j.usable,
   amount: j.amount,
   reason: j.reason,
+  stackable: r.stackable ?? false,
+  coveredBaseCents: j.coveredBaseCents,
   gift: r.gift ? { segment: r.giftSegment, authorizerName: r.giftAuthorizerName ?? '', channel: r.giftChannel ?? '', reason: r.giftReason ?? '', issuerName: r.giftIssuerName ?? '' } : null,
   // 5e-4a（JG52 待确认）：这次有一步退房、这张券又认客房房费——补的那笔不进券的抵扣，提醒先到前台退房
   ...(stayCheckout && couponCoversRoomStay(r) ? { stayHint: STAY_COUPON_HINT } : {}),
@@ -201,6 +210,8 @@ export async function memberCouponOptions(
   moment: CouponMoment,
   /** 5e-4a：这次结账里有一步「退房并结账」的客房（认客房房费的券带上提醒） */
   stayCheckout = false,
+  /** 2026-12-27：本单是否已有人工优惠（单项折/赠、门票折/赠、整单调整/减免） */
+  hasManualDiscount = false,
 ): Promise<CheckoutCouponOption[]> {
   if (memberIds.length === 0) return [];
   const rows = await db<CouponRowForCheckout[]>`
@@ -208,7 +219,7 @@ export async function memberCouponOptions(
     WHERE c.member_id IN ${db(memberIds)} AND c.status = 'available' AND c.valid_to >= ${date}
     ORDER BY c.valid_to, c.id LIMIT 100`;
   return rows
-    .map((r) => toOption(r, judge(r, { memberIds, lines, date, moment }), stayCheckout))
+    .map((r) => toOption(r, judge(r, { memberIds, lines, date, moment, hasManualDiscount }), stayCheckout))
     .sort((a, b) => Number(b.usable) - Number(a.usable) || b.amount - a.amount || a.validTo.localeCompare(b.validTo));
 }
 
@@ -224,10 +235,12 @@ export async function couponByCode(
   moment: CouponMoment,
   /** 5e-4a：这次结账里有一步「退房并结账」的客房（认客房房费的券带上提醒） */
   stayCheckout = false,
+  /** 2026-12-27：本单是否已有人工优惠 */
+  hasManualDiscount = false,
 ): Promise<CheckoutCouponOption | null> {
   const code = parse(CouponCodeInput, rawCode);
   const [r] = await db<CouponRowForCheckout[]>`${COUPON_FOR_CHECKOUT(db)} WHERE c.code = ${code}`;
-  return r ? toOption(r, judge(r, { memberIds, lines, date, moment }), stayCheckout) : null;
+  return r ? toOption(r, judge(r, { memberIds, lines, date, moment, hasManualDiscount }), stayCheckout) : null;
 }
 
 /**
@@ -236,14 +249,14 @@ export async function couponByCode(
  */
 export async function redeemCoupon(
   tx: Tx,
-  o: { code: string; expectedAmount: number; memberIds: number[]; billIds: number[]; checkoutId: number; date: string; at: Date; staffId: number; timeZone: string },
+  o: { code: string; expectedAmount: number; memberIds: number[]; billIds: number[]; checkoutId: number; date: string; at: Date; staffId: number; timeZone: string; hasManualDiscount?: boolean },
 ): Promise<{ couponId: number; amount: number; lineIds: number[]; ref: string }> {
   const [r] = await tx<CouponRowForCheckout[]>`${COUPON_FOR_CHECKOUT(tx)} WHERE c.code = ${o.code} FOR UPDATE OF c`;
   if (!r) throw unprocessable('COUPON_NOT_FOUND', `没有券码 ${formatStoreCouponCode(o.code)} 这张券，请核对`);
   const lines = await couponLines(tx, o.billIds);
-  const j = judge(r, { memberIds: o.memberIds, lines, date: o.date, moment: couponMomentOf(o.date, o.at, o.timeZone) });
+  const j = judge(r, { memberIds: o.memberIds, lines, date: o.date, moment: couponMomentOf(o.date, o.at, o.timeZone), hasManualDiscount: o.hasManualDiscount });
   if (!j.usable) {
-    const code = r.status === 'used' ? 'COUPON_USED' : r.status === 'voided' ? 'COUPON_VOIDED' : 'COUPON_NOT_USABLE';
+    const code = j.notStackable ? 'COUPON_NOT_STACKABLE' : r.status === 'used' ? 'COUPON_USED' : r.status === 'voided' ? 'COUPON_VOIDED' : 'COUPON_NOT_USABLE';
     throw (r.status === 'used' ? conflict : unprocessable)(code, j.reason ?? '这张券现在不能用', { code: o.code });
   }
   if (j.amount !== o.expectedAmount) {

@@ -289,7 +289,7 @@ export function CashierDeskPage() {
     locked: op.locked,
     onEdit: op.clearError,
     coupons: p?.storeCoupons ?? null,
-    memberDiscount: p?.memberDiscounts?.[0] ?? null,
+    memberDiscount: perks.waive?.key === teamKey ? null : (p?.memberDiscounts?.[0] ?? null),
     countCard,
     roundOff: p?.roundOff ?? null,
     serviceFee: p?.serviceFee ?? null,
@@ -604,7 +604,9 @@ export function CashierDeskPage() {
   };
   // 结账锁单（8.3.27 I04）：F9 打单（问打单并锁账、只打不锁、只锁不打，XD8）、解锁；按这次勾了结的几张（cashierDeskBillLock.tsx）
   const billLock = useBillLock({ v, open, mates, staffName: session.staff.displayName, askFor, refreshTeam, canLock: can('frontdesk.checkout') });
-  const adjust = useBillAdjust({ v, p, visitIds, base: p?.discountBase ?? due, active: activeReduce, askFor, refreshTeam });
+  const adjustPerkBase = perkCoupon && perkCoupon.stackable ? (perkCoupon.coveredBaseCents ?? 0) : !perkCoupon && !countCard && autoDiscount?.stackable ? autoDiscount.base : 0;
+  const adjustBase = p?.discountBase !== undefined ? Math.max(0, p.discountBase - adjustPerkBase) : due !== null ? Math.max(0, due - adjustPerkBase) : null;
+  const adjust = useBillAdjust({ v, p, visitIds, base: adjustBase, active: activeReduce, askFor, refreshTeam });
   const groupBuy = useGroupBuy({ v, p, askFor, refreshTeam }); // F11 团购券登记、撤掉（8.3.34 I19）
   const teamLeave = useTeamLeave({ v, askFor, refreshTeam, depositOp, maxCents: board.data?.rules.tagDepositMaxCents });
   // 会员（CX60–CX66）与代付（CX49）：F1、F7、抬头的两个按钮、问消费密码（cashierDeskMember.tsx）

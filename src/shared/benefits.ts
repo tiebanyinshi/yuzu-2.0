@@ -21,7 +21,7 @@ export const BENEFIT_CATEGORY_HINTS: Record<BenefitCategory, string> = {
   coupon: '每月（每年）第一天给够格的会员发本期的券，有效到本期最后一天；月中入会、升档、升阶当场补发差额',
   event: '首充、升档、升阶、保级、生日月、节日时自动发券，每项去重',
   service: '会员详情列在「本月可享」；设了次数的由服务的同事登记使用，到上限拒绝',
-  discount: '结账时自动算：一张结账单只享一种会员折扣、不与券同用，自动用对客人最省的一种',
+  discount: '结账时自动算：一张结账单只享一种会员折扣、不与券同用，自动用对客人最省的一种；默认不与人工优惠同享，可在折扣权益里单独开启「可与其他优惠同享」',
   extension: '结账时自动算：会员的门票在「门票跳档宽限」之上再多给几分钟不跳档（按会员此刻的档阶，每个 12 小时的分界点都多给）',
   info: '只在清单里显示，不发放',
 };
@@ -488,6 +488,8 @@ export interface Benefit {
   companionCounts: TierQuantity[];
   weekdays: number[];
   monthDays: number[];
+  /** 2026-12-27 收银台优惠权限重构：折扣类会员权益是否可与收银台人工优惠同单同享（默认 false 不同享） */
+  stackable: boolean;
   /** 会员挑战（v0.7.28，事件「每月到店满几次」）：满几次送 */
   visitTarget: number | null;
   /** 停车优惠（v0.7.28）：服务类里的停车优惠（每天一次）；起点每次免费几小时与各档阶表 */

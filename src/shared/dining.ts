@@ -775,6 +775,8 @@ export interface TableCheckoutPreview {
   members: CheckoutMember[];
   /** 这些会员的券（v0.7.20）：能抵多少，不能用的写原因 */
   storeCoupons?: import('./coupons').CheckoutCouponOption[];
+  /** 桌台结账可人工优惠原价总额统一池（2026-12-27，WCP 四层级双封顶，不含服务费） */
+  manualDiscountPool?: import('./line-discount').ManualDiscountPool;
   pricedAt: string;
   /** 还没上的菜：结账时只提醒 */
   dishes: { tableName: string; name: string; quantity: number; status: KitchenStatus }[];

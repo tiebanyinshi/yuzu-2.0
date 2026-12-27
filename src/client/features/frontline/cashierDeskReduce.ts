@@ -1,13 +1,11 @@
-// 收银台 F4 整单减免的金额说明（前台体验 07，店主 2026-12-15）：
-//   原来问「减多少钱？现在应收 ¥509」，写的是能减的基数（消费合计，不含服务费），屏上的应收却是 ¥559（加了服务费、抹了零）；
-//   授权框里也只写基数，授权人看到的数和收银员屏上的不一样，也看不出这个金额哪个岗位批得了。
-//   现在：问的那一句把基数、服务费、抹零、现在应收分开写；敲了金额当场算出减免后的应收；授权框写同样的几个数，
-//   并写明这一笔哪几档能批（限额在后台「前台规则」里设，QY1）。
-// 只改说明，不改算法：服务费、抹零都用结账同一个算法（cashierDeskPay 的 stagedCharges），减免记下以后屏上的应收就是这里先算出的数。
-// 计费与授权规矩照旧：减免不和会员折扣、店内券一起用（记了减免，会员折扣不再自动带、选好的券撤下）；限额签发时、核销时由服务端核对。
+// 收银台 F4 整单减免 / F3 整单打折的金额说明（2026-12-27 对齐 WCP 四层级 + 每单总额统一池双封顶）：
+//   · 把基数、服务费、抹零、现在应收分开写；敲了金额当场算出减免后的应收与折合整单几折；
+//   · 授权框写明可优惠原价总额、本单已用人工优惠、加上本次累计人工优惠、折合整单几折，以及 WCP 哪几档可授权；
+//   · 若叠加了开启「可与其他优惠同享」的券或会员折扣，预览中予以保留（不折上折），否则自动撤下非同享项。
 
-import type { CheckoutPreview } from '@shared/checkout';
-import { compLimitOf, LINE_DISCOUNT_TIER_LABELS, type CompLimits } from '@shared/line-discount';
+import type { CheckoutPreview, MemberDiscountOption } from '@shared/checkout';
+import type { CheckoutCouponOption } from '@shared/coupons';
+import { approverTiersLabel, effectiveDiscountRateText, poolAfterPerkExclusion, resolveDiscountPolicy, type ManualDiscountPool, type WcpDiscountPolicy } from '@shared/line-discount';
 import { formatYuan } from '@shared/money';
 import { stagedHolds } from './cashierDeskGroupBuy';
 import { stagedCharges } from './cashierDeskPay';
@@ -34,51 +32,82 @@ export function dueSplitText(s: DueSplit, label: string): string {
 }
 
 /**
- * 记下这么多整单减免以后应收是多少。照页面记完减免以后的算法：会员折扣不再自动带、选好的券撤下，次卡和登记的团购券照旧，
- * 服务费按减免后的算、抹零重算。due 是应收（不含服务费）− 单项打折；减免算进基数里（基数 = due − 减免），别的优惠单列
+ * 记下这么多整单减免以后应收是多少。
+ * 未开启同享的会员折扣、券会被撤下；开启「可与其他优惠同享」的券或会员折扣予以保留，服务费与抹零按同一算法重算。
  */
-export function reducePreviewOf(p: CheckoutPreview | undefined, due: number | null, amount: number, countCard: { amount: number; payments: readonly unknown[] } | null): DueSplit | null {
+export function reducePreviewOf(
+  p: CheckoutPreview | undefined,
+  due: number | null,
+  amount: number,
+  countCard: { amount: number; payments: readonly unknown[] } | null,
+  stackablePerks?: { perkCoupon?: CheckoutCouponOption | null; autoDiscount?: MemberDiscountOption | null },
+): DueSplit | null {
   if (!p || due === null || !(amount > 0)) return null;
-  const coupons = stagedHolds(p, due, countCard?.amount ?? 0);
-  const staged = stagedCharges(p, due, { autoDiscount: null, countCard, reduce: { amount }, perkCoupon: null, coupons });
-  const offsets = (countCard?.amount ?? 0) + coupons.reduce((n, c) => n + c.amount, 0);
+  const keptCoupon = stackablePerks?.perkCoupon?.stackable ? stackablePerks.perkCoupon : null;
+  const keptMd = !keptCoupon && !countCard && stackablePerks?.autoDiscount?.stackable ? stackablePerks.autoDiscount : null;
+  const perkTotal = (keptCoupon?.amount ?? 0) + (keptMd?.amount ?? 0) + (countCard?.amount ?? 0);
+  const coupons = stagedHolds(p, due, perkTotal);
+  const staged = stagedCharges(p, due, { autoDiscount: keptMd, countCard, reduce: { amount }, perkCoupon: keptCoupon, coupons });
+  const offsets = perkTotal + coupons.reduce((n, c) => n + c.amount, 0);
   return { base: due - amount, serviceFee: staged.serviceFee, offsets, roundOff: staged.roundOff, due: Math.max(0, due - amount + staged.serviceFee - offsets - staged.roundOff) };
 }
 
-/**
- * 这一笔减免哪几档批得了：「部门负责人、店总（单笔 ¥1,000.00 以内）、店主可以授权；值班经理单笔 ¥200.00 以内，批不了这一笔」。
- * 限额与服务端同一份（shared/line-discount 的 compLimitOf）；最后谁能批以服务端核对为准
- */
-export function compApproversText(limits: CompLimits | undefined, amount: number): string {
-  const tiers = ['duty', 'lead', 'owner'] as const;
-  const say = (t: (typeof tiers)[number]) => {
-    const cap = compLimitOf(t, limits);
-    return cap === null ? LINE_DISCOUNT_TIER_LABELS[t] : `${LINE_DISCOUNT_TIER_LABELS[t]}（单笔 ${formatYuan(cap)} 以内）`;
-  };
-  const ok = tiers.filter((t) => {
-    const cap = compLimitOf(t, limits);
-    return cap === null || amount <= cap;
-  });
-  const no = tiers.filter((t) => !ok.includes(t));
-  return `${ok.map(say).join('、')}可以授权${no.length ? `；${no.map(say).join('、')}批不了这一笔` : ''}`;
+/** 这一笔整单减免 / 整单打折合池后由哪几个 WCP 层级可授权 */
+export function wcpApproversText(policy: WcpDiscountPolicy | undefined, baseCents: number, totalManualDiscountCents: number): string {
+  return approverTiersLabel(resolveDiscountPolicy({ discountPolicy: policy }), baseCents, totalManualDiscountCents);
 }
 
-/** 问「减多少钱」时输入框下面那一行：敲了金额就写减免后的应收，没敲、没看懂、减多了各有一句 */
-export function reduceLiveText(text: string, o: { now: DueSplit; reducible: number; preview: (amount: number) => DueSplit | null; parse: (t: string) => number | null }): string {
+/** 问「减多少钱」时输入框下面那一行：敲了金额就写减免后的应收与折合整单几折 */
+export function reduceLiveText(
+  text: string,
+  o: {
+    now: DueSplit;
+    reducible: number;
+    preview: (amount: number) => DueSplit | null;
+    parse: (t: string) => number | null;
+    pool?: ManualDiscountPool;
+    perkCoveredBaseCents?: number;
+    policy?: WcpDiscountPolicy;
+  },
+): string {
   const t = text.trim();
-  if (!t) return '敲金额，这里先算出减免后的应收；整单免掉敲「免单」';
+  if (!t) return '敲金额，这里先算出减免后的应收与本单累计优惠；整单免掉敲「免单」';
   const amount = o.parse(t);
   if (amount === null || amount <= 0) return '金额没看懂：只输数字，例如 50';
   if (amount >= o.reducible) return `不比能减的 ${formatYuan(o.reducible)} 少：回车问要不要整单免掉`; // SY5
   const after = o.preview(amount);
   if (!after) return '';
   const less = o.now.due - after.due;
-  // 记了减免，会员折扣不再自动带、选好的券撤下（二选一的老规矩）：减得比它们少时应收反而多，照实写出来
-  const tail = less > 0 ? `比现在少收 ${formatYuan(less)}` : less < 0 ? `比现在多收 ${formatYuan(-less)}：记了减免，会员折扣、选好的券不再带` : '和现在一样';
-  return `减 ${formatYuan(amount)} 以后：${dueSplitText(after, '减免后应收')}（${tail}）`;
+  const tail = less > 0 ? `比现在少收 ${formatYuan(less)}` : less < 0 ? `比现在多收 ${formatYuan(-less)}：未开同享的会员折扣、券不再带` : '和现在一样';
+  let poolPart = '';
+  if (o.pool) {
+    const effPool = poolAfterPerkExclusion(o.pool, o.perkCoveredBaseCents ?? 0);
+    const totalManual = effPool.lineUsedCents + effPool.ticketUsedCents + amount;
+    poolPart = ` · 累计人工优惠 ${formatYuan(totalManual)}/${formatYuan(effPool.baseCents)}（${effectiveDiscountRateText(effPool.baseCents, totalManual)}，${wcpApproversText(o.policy, effPool.baseCents, totalManual)}）`;
+  }
+  return `减 ${formatYuan(amount)} 以后：${dueSplitText(after, '减免后应收')}（${tail}）${poolPart}`;
 }
 
-/** 授权框里给授权人看的几行：和收银员屏上同样的数，加上这一笔谁能批 */
-export function reduceAuthLines(o: { tagCodes: readonly string[]; reason: string; amount: number; now: DueSplit; after: DueSplit; limits: CompLimits | undefined }): string[] {
-  return [`手牌 ${o.tagCodes.join('、')} · ${dueSplitText(o.now, '现在应收')}`, `${o.reason}：减 ${formatYuan(o.amount)}`, dueSplitText(o.after, '减免后应收'), compApproversText(o.limits, o.amount)];
+/** 授权框里给授权人看的几行：和收银员屏上同样的数，加上统一总额池与 WCP 可授权层级 */
+export function reduceAuthLines(o: {
+  tagCodes: readonly string[];
+  reason: string;
+  amount: number;
+  now: DueSplit;
+  after: DueSplit;
+  policy: WcpDiscountPolicy | undefined;
+  pool?: ManualDiscountPool;
+  perkCoveredBaseCents?: number;
+}): string[] {
+  const effPool = o.pool ? poolAfterPerkExclusion(o.pool, o.perkCoveredBaseCents ?? 0) : null;
+  const baseCents = effPool ? effPool.baseCents : Math.max(0, o.now.base - (o.perkCoveredBaseCents ?? 0));
+  const usedBefore = effPool ? effPool.lineUsedCents + effPool.ticketUsedCents : 0;
+  const totalManual = usedBefore + o.amount;
+  return [
+    `手牌 ${o.tagCodes.join('、')} · ${dueSplitText(o.now, '现在应收')}`,
+    `${o.reason}：减 ${formatYuan(o.amount)}`,
+    dueSplitText(o.after, '减免后应收'),
+    `统一总额池：可优惠原价总额 ${formatYuan(baseCents)}${usedBefore > 0 ? ` · 已有单项/门票优惠 ${formatYuan(usedBefore)}` : ''} · 加上本次合计 ${formatYuan(totalManual)}（${effectiveDiscountRateText(baseCents, totalManual)}）`,
+    wcpApproversText(o.policy, baseCents, totalManual),
+  ];
 }

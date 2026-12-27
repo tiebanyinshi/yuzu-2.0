@@ -281,7 +281,7 @@ function BenefitsEditor({ view }: { view: 'tiers' | 'list' }) {
                           {cat === 'discount' && (
                             <span className="block text-[12px] text-ink-3" data-testid={`benefit-discount-${b.code}`}>
                               {b.discountTarget
-                                ? `${DISCOUNT_TARGET_LABELS[b.discountTarget]}${isCompanionTarget(b.discountTarget) ? `（${companionText(b)}）` : ''}${b.discountRoomGroups.length ? `（价格表：${b.discountRoomGroups.join('、')}）` : ''} · ${discountDaysText(b.weekdays, b.monthDays)}`
+                                ? `${DISCOUNT_TARGET_LABELS[b.discountTarget]}${isCompanionTarget(b.discountTarget) ? `（${companionText(b)}）` : ''}${b.discountRoomGroups.length ? `（价格表：${b.discountRoomGroups.join('、')}）` : ''} · ${discountDaysText(b.weekdays, b.monthDays)}${b.stackable ? ' · 可与其他优惠同享' : ''}`
                                 : '还没选打哪些明细'}
                             </span>
                           )}
@@ -358,6 +358,8 @@ interface Draft {
   companionTiers: { state: string; quantity: string }[];
   weekdays: number[];
   monthDays: string;
+  /** 2026-12-27：折扣类权益是否可与收银台人工优惠同单同享（不折上折） */
+  stackable: boolean;
   /** 会员挑战（v0.7.28）：每月到店满几次 */
   visitTarget: string;
   /** 停车优惠（v0.7.28）：服务类里标为停车优惠；起点每次免费几小时与各档阶表 */
@@ -384,6 +386,7 @@ const toDraft = (b: Benefit): Draft => ({
   companionTiers: b.companionCounts.map((t) => ({ state: stateValue(t.grade, t.tier), quantity: String(t.quantity) })),
   weekdays: b.weekdays,
   monthDays: b.monthDays.join('、'),
+  stackable: b.stackable ?? false,
   visitTarget: b.visitTarget === null ? '' : String(b.visitTarget),
   parking: b.parking,
   parkingHours: b.parkingHours === null ? '' : String(b.parkingHours),
@@ -517,6 +520,7 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
         companionCounts,
         weekdays: isDiscount ? draft.weekdays : [],
         monthDays,
+        stackable: isDiscount && draft.stackable,
         visitTarget,
         parking: isParking,
         parkingHours,
@@ -728,6 +732,15 @@ function EditDialog({ benefit, catalog, onClose, onSaved }: { benefit: Benefit |
             <Field label="每月几号（不填 = 每天）" htmlFor="benefit-month-days" hint="例如会员日每月 8 日；几个日期用顿号隔开；每周几也选了时两样都要满足" className="sm:col-span-2">
               <Input id="benefit-month-days" value={draft.monthDays} placeholder="8" onChange={(e) => set({ monthDays: e.target.value })} data-testid="benefit-month-days" />
             </Field>
+            <label className="flex items-start gap-2 text-[13px] sm:col-span-2" data-testid="benefit-discount-stackable-wrap">
+              <input type="checkbox" className="mt-0.5" checked={draft.stackable} onChange={(e) => set({ stackable: e.target.checked })} data-testid="benefit-discount-stackable" />
+              <span>
+                <span className="font-semibold">可与其他优惠同享</span>
+                <span className="block text-[12.5px] text-ink-3">
+                  不勾（默认）：本单有收银台人工优惠（单项折/赠、门票折/赠、整单减免/打折）时该会员折扣不可用；勾上：允许同单使用，且严格不折上折（已人工折过的项目不享此折扣，已享此折扣的项目不再参与整单打折）
+                </span>
+              </span>
+            </label>
           </>
         )}
         {draft.category === 'event' && draft.events.includes('festival') && (

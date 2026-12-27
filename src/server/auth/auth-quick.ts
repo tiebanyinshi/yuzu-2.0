@@ -18,6 +18,7 @@
 import { z } from 'zod';
 import { AUTH_PIN_LENGTH, QUICK_AUTH_ENABLED, type Approver, type AuthQuickStatus, type GrantPurpose } from '@shared/grants';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
+import { isTechSupportPosition, WCP_DISCOUNT_TIER_SHORT_LABELS, wcpDiscountTierOf } from '@shared/line-discount';
 import { ROLE_LABELS } from '@shared/labels';
 import { can, type Duty, type Permission, type Role } from '@shared/permissions';
 import { isUniqueViolation, type Db, type Tx } from '../db';
@@ -152,9 +153,10 @@ const inCurrentStore = (db: Db) => {
 
 /**
  * 授权弹窗里点选的授权人：本店在职、能授权这项（岗位权限 permission）的人；excludeId（不能由本人授权的用途）不列。
+ * excludeTechSupport（WCP-D7）：收银优惠当场授权默认不列技术支持部（tech.lead / tech.staff）。
  * 只给名字、岗位、有没有授权密码与权限卡，不给芯片号。按岗位从高到低、再按名字。
  */
-export async function listApprovers(db: Db, permission: Permission, excludeId: number | null): Promise<Approver[]> {
+export async function listApprovers(db: Db, permission: Permission, excludeId: number | null, opts: { excludeTechSupport?: boolean } = {}): Promise<Approver[]> {
   const rows = await db<(ApproverRow & { hasPin: boolean; hasCard: boolean })[]>`
     SELECT ${APPROVER_COLUMNS(db)}, s.auth_pin_hash IS NOT NULL AS has_pin, s.auth_card_uid IS NOT NULL AS has_card
     FROM staff s
@@ -163,8 +165,11 @@ export async function listApprovers(db: Db, permission: Permission, excludeId: n
   const out: Approver[] = [];
   for (const r of rows) {
     if (r.id === excludeId) continue;
+    const pos = typeof r.position === 'string' ? r.position : null;
+    if (opts.excludeTechSupport && isTechSupportPosition(pos)) continue;
     if (!can(await subjectOf(db, r), permission)) continue;
-    out.push({ id: r.id, name: r.displayName, roleLabel: ROLE_LABELS[r.role] ?? r.role, hasPin: r.hasPin, hasCard: r.hasCard });
+    const roleLabel = opts.excludeTechSupport ? WCP_DISCOUNT_TIER_SHORT_LABELS[wcpDiscountTierOf({ role: r.role, position: pos })] : (ROLE_LABELS[r.role] ?? r.role);
+    out.push({ id: r.id, name: r.displayName, roleLabel, hasPin: r.hasPin, hasCard: r.hasCard });
   }
   return out;
 }

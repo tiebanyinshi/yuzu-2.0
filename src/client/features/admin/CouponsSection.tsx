@@ -279,6 +279,7 @@ function TemplateRow({ t, levels, today, onEdit }: { t: CouponTemplate; levels: 
         <p className="flex flex-wrap items-center gap-1.5">
           <span className="text-[14.5px] font-bold break-all text-ink">{t.name}</span>
           <Badge tone={COUPON_KIND_TONES[t.kind]}>{COUPON_KIND_LABELS[t.kind]}</Badge>
+          {t.stackable && <Badge tone="pine">可同享</Badge>}
           {t.active ? <Badge tone="pine">启用</Badge> : <Badge tone="clay">已停用</Badge>}
           {templateExpired(t, today) && <Badge tone="ember">有效期已过</Badge>}
         </p>
@@ -333,6 +334,7 @@ interface Draft {
   timeTo: string;
   storeIds: number[];
   designatedOnly: boolean;
+  stackable: boolean;
 }
 
 /** 提交的模板内容（与服务端的字段一致） */
@@ -365,6 +367,7 @@ type TemplateBody = Pick<
   | 'timeTo'
   | 'storeIds'
   | 'designatedOnly'
+  | 'stackable'
 >;
 
 const MAX_NAME = 24;
@@ -420,6 +423,7 @@ function draftOf(t: CouponTemplate | null, today: string, copy = false): Draft {
       timeTo: '',
       storeIds: [],
       designatedOnly: false,
+      stackable: false,
     };
   }
   return {
@@ -453,6 +457,7 @@ function draftOf(t: CouponTemplate | null, today: string, copy = false): Draft {
     timeTo: t.timeTo != null ? minuteText(t.timeTo) : '',
     storeIds: [...(t.storeIds ?? [])],
     designatedOnly: t.designatedOnly ?? false,
+    stackable: t.stackable ?? false,
   };
 }
 
@@ -498,6 +503,7 @@ function buildBody(d: Draft): { body: TemplateBody; problem: string | null } {
     timeTo: d.timeTo ? textMinute(d.timeTo) : null,
     storeIds: d.storeIds,
     designatedOnly: (d.kind === 'cash' || d.kind === 'discount') && d.designatedOnly,
+    stackable: d.stackable,
   };
   // 按顺序找第一个问题（都是比较，前面的不成立时后面的也不会出错）
   const checks: [boolean, string][] = [
@@ -684,7 +690,7 @@ function TemplateDialog({
               </Button>
             }
           >
-            使用条件（门槛、适用范围、哪几天、几点、哪几家店、点钟）可以改，保存后没用掉的券马上按新条件用，改动记审计；面额、折扣、兑换什么、有效期、限定档级是已经许给客人的，要改请另建模板，再把这个停用。
+            使用条件（门槛、适用范围、哪几天、几点、哪几家店、点钟、优惠同享）可以改，保存后没用掉的券马上按新条件用，改动记审计；面额、折扣、兑换什么、有效期、限定档级是已经许给客人的，要改请另建模板，再把这个停用。
           </Notice>
         )}
         <Field label="名称" htmlFor="coupon-name" hint={`最多 ${MAX_NAME} 字，会员详情和结账时都显示，例如「洗浴代金券」「生日八八折」`}>
@@ -814,6 +820,11 @@ function TemplateDialog({
               </CheckChip>
             </Field>
           )}
+          <Field label="与其他优惠同享" hint="不勾（默认）：本单有收银台人工优惠（单项折/赠、门票折/赠、整单减免/打折）时整单不可用；勾上：允许同单使用，且严格不折上折">
+            <CheckChip checked={draft.stackable} onChange={(on) => set({ stackable: on })} testId="coupon-template-stackable">
+              可与其他优惠同享
+            </CheckChip>
+          </Field>
         </fieldset>
         <Field label="备注" htmlFor="coupon-note" hint="选填，只在后台显示，最多 200 字">
           <Textarea id="coupon-note" value={draft.note} maxLength={200} onChange={(e) => set({ note: e.target.value })} disabled={busy} data-testid="coupon-template-note" />

@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 666 张表、8043 列。
+共 666 张表、8045 列。
 
 ## 目录
 
@@ -970,6 +970,7 @@ R1.9 按实际时间补录纸质单（店主 2026-10-29 决定要做，见 docs/
 | parking_hours | smallint |  | 是 |  |  |  |
 | parking_hours_by_tier | jsonb |  |  | '[]'::jsonb |  |  |
 | discount_room_groups | text[] |  |  | '{}'::text[] |  | 包房房费折扣打哪几个房间类型（价格表的组名，JG20）：只管按价格表收的房费明细；旧的客房房费、派对房房费照旧 |
+| stackable | boolean |  |  | false |  | 2026-12-27 收银台优惠权限重构：折扣类会员权益是否可与收银台人工优惠同单同享；false 不同享（默认），true 允许同单且严格不折上折 |
 
 ### bill_line_discounts
 
@@ -984,7 +985,7 @@ R1.9 按实际时间补录纸质单（店主 2026-10-29 决定要做，见 docs/
 | final_amount | bigint |  |  |  |  | 折后这一行收多少（分）；0 = 这一行免单 |
 | rate | smallint |  | 是 |  |  | 按折扣打的：收原价的百分之几（80 = 八折，0 = 免单）；按折后价填的为空 |
 | reason | text |  |  | ''::text |  | 打折的原因（选填） |
-| tier | text |  |  |  |  | 打折人当时的折扣档：cashier 前台收银 / duty 值班经理 / lead 部门负责人、店总 / owner 店主 |
+| tier | text |  |  |  |  | 打折人当时的折扣层级：WCP 四层级 staff 部门员工 / dept_lead 部门负责人 / gmo 总经办成员 / president 总裁；auto 系统自动折扣；历史行保留旧键 cashier / duty / lead / owner |
 | floor_pct | smallint |  |  |  |  | 打折人当时那一档的下限（收原价的百分之几）；超了要当场授权 |
 | staff_id | bigint |  |  |  | staff | 打折的人 |
 | approved_by | bigint |  | 是 |  | staff | 超过打折人下限时当场授权的人；没超的为空 |
@@ -2212,6 +2213,7 @@ v0.7.28 ④（主线）：次卡（设计见 docs/SCHEDULE_FINISH.md 第 5 节�
 | time_to | integer |  | 是 |  |  |  |
 | store_ids | bigint[] |  |  | '{}'::bigint[] |  |  |
 | designated_only | boolean |  |  | false |  |  |
+| stackable | boolean |  |  | false |  | 2026-12-27 收银台优惠权限重构：是否可与收银台人工优惠（单项折/赠、门票折/赠、整单减免/打折）同单同享；false 不同享（默认），true 允许同单且严格不折上折 |
 
 ### coupons
 
@@ -9439,7 +9441,7 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | revoked_at | timestamp with time zone |  | 是 |  |  | 撤销的时间 |
 | revoke_reason | text |  | 是 |  |  | 撤销的原因 |
 | bill_line_discount_id | bigint |  | 是 |  | bill_line_discounts | 打折类结账时记成的那一条单项折扣 |
-| tier | text |  | 是 |  |  | 打折类（8.3.32）：打折人当时的折扣档 cashier / duty / lead / owner（与单项打折同一套）；降档为空 |
+| tier | text |  | 是 |  |  | 打折类（8.3.32，2026-12-27 对齐 WCP 四层级）：staff / dept_lead / gmo / president（历史行保留 cashier / duty / lead / owner）；降档为空 |
 | floor_pct | smallint |  | 是 |  |  | 打折类（8.3.32）：打折人当时那一档的下限（收原价的百分之几），超了要当场授权；降档为空 |
 
 ### visit_ticket_changes

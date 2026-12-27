@@ -33,6 +33,7 @@ import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { applyGroupBuys } from '@shared/group-buy';
 import { benefitTotal, checkoutServiceFee } from '@shared/frontdesk-billing';
 import { massageGiftNote } from '@shared/cashier-gifts';
+import { effectiveDiscountRateText, highestWcpTier, normalizeStoredDiscountTier, tierCapLabel, WCP_DISCOUNT_TIER_SHORT_LABELS, withinTierCap } from '@shared/line-discount';
 import { formatYuan } from '@shared/money';
 import { PREPAY_REASON } from '@shared/tag-deposit';
 import { consumeDiscountGrant } from '../../auth/grants';
@@ -77,6 +78,7 @@ import {
 import { loadTicketPick, pickVisitTicket, ticketDetailOf } from './ticket-pick';
 import { assertOpen, businessDate, closeGroupIfEmpty, hashRequest, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
 import { clearUnsettledOnCheckout, NOT_COLLECTED } from './guest-pending';
+import { buildManualDiscountPool, manualLineDiscountsOf, perkCoveredBaseCentsOf, staffWcpTiersOf } from './discount-pool';
 import { assertHoldPayments, giftRoomOf, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
 import { insertAutoDiscount } from './line-discounts';
@@ -470,8 +472,12 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     }
     // 单项打折（8.2.1）：这几张账单上有效的折扣合计，结账时记一笔「单项折扣」（不是收款）；收款只要收到 应收 − 单项折扣
     const lineDiscount = await lineDiscountsOf(tx, billIds);
+    // 2026-12-27：在挂门票行与 applyTicketDiscount 之前先分离手工单项折扣与自动折扣/过夜免房费，并记录手工门票折扣金额与授权人
+    const manualLineDisc = await manualLineDiscountsOf(tx, billIds);
+    const manualTicketDiscountCents = [...ticketDiscounts.values()].reduce((n, d) => n + d.discount, 0);
+    const ticketAuthStaffIds = [...ticketDiscounts.values()].map((d) => d.row.approvedBy ?? d.row.operatorId);
     // 8.3.32 门票打折：按结账这一刻的门票算（上面已算），与单项打折合在一起（门票挂上账单以后记成那一行的单项折扣）
-    const lineDiscountTotal = lineDiscount.total + [...ticketDiscounts.values()].reduce((n, d) => n + d.discount, 0) + dealCoveredTotal + gift.plan.total + leave.total;
+    const lineDiscountTotal = lineDiscount.total + manualTicketDiscountCents + dealCoveredTotal + gift.plan.total + leave.total;
     if (input.expectedLineDiscount !== undefined && input.expectedLineDiscount !== lineDiscountTotal) {
       throw conflict('PRICE_CHANGED', `单项打折刚刚有变化（现在共折 ${formatYuan(lineDiscountTotal)}），请核对后重新确认`, { total, lineDiscount: lineDiscountTotal });
     }
@@ -510,27 +516,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       payments.flatMap((p) => (p.method === 'coupon' ? [p] : [])),
     );
 
-    // 优惠 / 免单：核销值班经理及以上的当场授权（这几张手牌、这个金额；业务回滚时核销一起回滚）；
-    // 8.3.30 结账前记好的整单调整（记的时候已授权）：与这几张有交叉的有效调整必须正好是带的那一条，结账单建好后记上结账单
+    // 2026-12-27：优惠 / 免单授权与整单调整核销放在可同享会员折扣与店内券落定之后执行（同事务内最后加锁），
+    // 以扣除已命中可同享券/会员折扣的项目原价后按最终统一池核对双封顶与退项缩水防套利
     const d0 = discounts[0];
-    const adjustment = await takeAdjustment(tx, { visitIds: ids, adjustmentId: d0?.adjustmentId ?? null, amount: d0?.amount ?? null });
-    // 8.3.34：整单打折的基数不能含团购券抵掉的（团购券抵过的不再打折）；登了券以后照旧按原来的基数打的，撤销重新打
-    // CX03：整单打折的基数不含服务费（服务费按打完折的算）
-    // 团队套餐（TD10）：成交价、保底差额也不再打折；团员离场时打过的会员折扣（CX104）也已经扣掉
-    const discountable = Math.max(0, preFeeTotal - lineDiscountTotal - groupBuys.total - dealAddTotal);
-    if (adjustment && adjustment.rateBp !== null && (groupBuys.total > 0 || dealAddTotal > 0 || leave.total > 0) && adjustment.base > discountable) {
-      const gone = [
-        dealAddTotal > 0 ? `团队套餐按成交价收的 ${formatYuan(dealAddTotal)}` : '',
-        groupBuys.total > 0 ? `团购券抵掉的 ${formatYuan(groupBuys.total)}` : '',
-        leave.total > 0 ? `团员离场时打过的会员折扣 ${formatYuan(leave.total)}` : '',
-      ].filter(Boolean);
-      throw conflict('ADJUSTMENT_BASE', `整单打折是按 ${formatYuan(adjustment.base)} 打的；${gone.join('、')}不再打折，能打折的只剩 ${formatYuan(discountable)}：请撤销整单打折，按现在的重新打`);
-    }
-    const discount = adjustment
-      ? { approverId: adjustment.approverId, approverName: adjustment.approverName, reason: adjustment.reason, grantId: adjustment.grantId }
-      : d0?.grantId
-        ? { ...(await consumeDiscountGrant(tx, { grantId: d0.grantId, actor: ctx.actor, visitIds: ids, amount: d0.amount, usedRef: `checkout:${key}` })), grantId: d0.grantId }
-        : null;
+    const hasManualDiscount = manualLineDisc.manualTotal > 0 || manualTicketDiscountCents > 0 || discounts.length > 0;
 
     const checkoutNo = await nextDocNo(tx, 'checkout', 'JZ', date);
     const [c] = await tx<{ id: number }[]>`
@@ -538,7 +527,6 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       VALUES (${checkoutNo}, ${key}, ${total}, ${paid}, ${checkoutNote(input.note, input.depositReturnNote, input.depositRefundRefs)}, ${date}, ${ctx.actor.id}, ${at}, ${shiftId})
       RETURNING id`;
     const checkoutId = c!.id;
-    if (adjustment) await markAdjustmentApplied(tx, adjustment.adjustmentId, checkoutId);
 
     // 门票作为明细挂到账单（免票不挂），与本次结账共用操作编号
     const ticketLineOf = new Map<number, number>();
@@ -633,8 +621,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       guests: priced.flatMap((r) => (r.memberId ? [{ memberId: Number(r.memberId), memberName: r.memberName ?? '', tagCode: r.tagCode, billId: r.billId }] : [])),
       companions: priced.flatMap((r) => (r.memberId ? [] : [{ tagCode: r.tagCode, billId: r.billId }])),
       input: md ? { memberId: md.memberId, benefitId: md.benefitId, amount: md.amount } : null,
-      // 用了次卡（v0.7.28）也不打会员折扣：与券、优惠 / 免单一样二选一
-      otherReduction: storeCoupons.length > 0 || discounts.length > 0 || countCards.length > 0,
+      // 店内券、次卡仍与会员折扣严格二选一；人工优惠按权益 stackable 开关控制是否可同享
+      otherReduction: storeCoupons.length > 0 || countCards.length > 0,
+      hasManualDiscount,
+      hasBillDiscount: discounts.length > 0,
       date,
     });
     // 手牌押金（8.2.1）：会员一行已在上面锁住，押着的押金按 id 升序锁、一起退掉（储值扣的先退回原卡，下面的储值支付按退回以后的余额扣）
@@ -666,11 +656,11 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     overScanRefunds.push(...settled.payRefunds);
     // 锁牌外出（8.2.7）：结了账的客人不再锁着（预售已经作为押金在上面一起抵扣）
     await releaseAwayLocksAtCheckout(tx, ids, ctx.actor.id, at);
-    await recordCheckoutPayments(tx, deps, {
+    const recorded = await recordCheckoutPayments(tx, deps, {
       checkoutId,
       checkoutNo,
       payments,
-      discount,
+      discount: null,
       tagCodes,
       billIds,
       memberIds,
@@ -688,7 +678,85 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       pinProofs,
       giftLines: giftMassageLines(gift),
       carried: settled.carried,
+      hasManualDiscount,
     });
+    // 2026-12-27 WCP 四层级 + 统一池双封顶 + 同享权益不折上折 + 退项缩水防套利复检（锁顺序：在券/会员折扣之后、最后锁整单调整与授权凭据）
+    const perkLineIds = [...(memberDiscount?.lineIds ?? []), ...recorded.storeCouponLineIds];
+    const perkCoveredBaseCents = await perkCoveredBaseCentsOf(tx, billIds, perkLineIds);
+    const unheldCouponTotal = payments.reduce((n, p) => n + (p.method === 'coupon' && p.holdId === undefined ? p.amount : 0), 0);
+    const finalPool = buildManualDiscountPool({
+      grossPreFeeWithoutDeal: preFeeTotal - dealAddTotal,
+      autoOrWaiverLineDiscountCents: manualLineDisc.autoOrWaiverTotal,
+      dealCoveredTotal,
+      giftTotal: gift.plan.total,
+      leaveTotal: leave.total,
+      groupBuyTotal: groupBuys.total,
+      extraGroupBuyCents: unheldCouponTotal,
+      perkCoveredBaseCents,
+      lineUsedCents: manualLineDisc.manualTotal,
+      ticketUsedCents: manualTicketDiscountCents,
+      adjustmentUsedCents: 0,
+    });
+    const totalManualDiscountCents = manualLineDisc.manualTotal + manualTicketDiscountCents + (d0?.amount ?? 0);
+    const adjustment = await takeAdjustment(tx, {
+      visitIds: ids,
+      adjustmentId: d0?.adjustmentId ?? null,
+      amount: d0?.amount ?? null,
+      baseCents: finalPool.baseCents,
+      totalManualDiscountCents,
+    });
+    // 8.3.34 / CX03 / TD10 / 2026-12-27：整单打折基数不含服务费、团队套餐成交价、团购券抵扣、团员离场折及可同享券/会员折扣命中原价
+    const discountable = Math.max(0, preFeeTotal - lineDiscountTotal - groupBuys.total - dealAddTotal - perkCoveredBaseCents);
+    if (adjustment && adjustment.rateBp !== null && (groupBuys.total > 0 || dealAddTotal > 0 || leave.total > 0 || perkCoveredBaseCents > 0) && adjustment.base > discountable) {
+      const gone = [
+        dealAddTotal > 0 ? `团队套餐按成交价收的 ${formatYuan(dealAddTotal)}` : '',
+        groupBuys.total > 0 ? `团购券抵掉的 ${formatYuan(groupBuys.total)}` : '',
+        leave.total > 0 ? `团员离场时打过的会员折扣 ${formatYuan(leave.total)}` : '',
+        perkCoveredBaseCents > 0 ? `可同享券/会员折扣已命中的 ${formatYuan(perkCoveredBaseCents)}` : '',
+      ].filter(Boolean);
+      throw conflict('ADJUSTMENT_BASE', `整单打折是按 ${formatYuan(adjustment.base)} 打的；${gone.join('、')}不再打折，能打折的只剩 ${formatYuan(discountable)}：请撤销整单打折，按现在的重新打`);
+    }
+    if (d0 && !adjustment && !d0.grantId) throw badRequest('优惠 / 免单要带当场授权或整单调整');
+    const discount = adjustment
+      ? { approverId: adjustment.approverId, approverName: adjustment.approverName, reason: adjustment.reason, grantId: adjustment.grantId }
+      : d0?.grantId
+        ? {
+            ...(await consumeDiscountGrant(tx, {
+              grantId: d0.grantId,
+              actor: ctx.actor,
+              visitIds: ids,
+              amount: d0.amount,
+              baseCents: finalPool.baseCents,
+              totalManualDiscountCents,
+              usedRef: `checkout:${key}`,
+            })),
+            grantId: d0.grantId,
+          }
+        : null;
+    if (adjustment) await markAdjustmentApplied(tx, adjustment.adjustmentId, checkoutId);
+    if (discount && d0) {
+      await tx`
+        INSERT INTO checkout_payments (checkout_id, method, amount, ref, approved_by, grant_id)
+        VALUES (${checkoutId}, 'discount', ${d0.amount}, ${discount.reason}, ${discount.approverId}, ${discount.grantId})`;
+    } else if (manualLineDisc.manualTotal + manualTicketDiscountCents > 0) {
+      // 防先折后退项/拆单/叠加同享权益导致基数缩水套利：复核全组累计人工优惠是否在最高批复层级承受范围内
+      const ticketTierMap = await staffWcpTiersOf(tx, ticketAuthStaffIds);
+      const allTiers = [
+        ...manualLineDisc.manualAuthorizedTiers,
+        ...[...ticketDiscounts.values()].map((d) => {
+          const sid = d.row.approvedBy ?? d.row.operatorId;
+          return ticketTierMap.get(sid) ?? normalizeStoredDiscountTier(d.row.tier) ?? 'staff';
+        }),
+      ];
+      const highestTier = highestWcpTier(allTiers);
+      if (!withinTierCap(highestTier, rules.discountPolicy, finalPool.baseCents, totalManualDiscountCents)) {
+        throw conflict(
+          'MANUAL_DISCOUNT_POOL_EXCEEDED',
+          `原价变化或剔除同享优惠后，本单累计人工优惠 ${formatYuan(totalManualDiscountCents)}（可优惠原价总额 ${formatYuan(finalPool.baseCents)}，${effectiveDiscountRateText(finalPool.baseCents, totalManualDiscountCents)}）已超过已批复最高层级「${WCP_DISCOUNT_TIER_SHORT_LABELS[highestTier]}」（${tierCapLabel(rules.discountPolicy[highestTier])}）的本单上限，请先撤销部分优惠或请更高层级处理`,
+          { baseCents: finalPool.baseCents, totalManualDiscountCents, highestTier },
+        );
+      }
+    }
     await returnReleasedCards(tx, deps, settled.cards, { checkoutId, shiftId, date, at, ctx });
     // 房费挂到账单上，记哪张登记单收过、房间事件。挂在会员折扣与记收款以后：房费不打会员折扣、不进券的抵扣（与核对、预览一致）——
     // 先挂再记收款时，券、次卡按挂上以后的明细重算（redeemCoupon 重读 couponLines），限部门的折扣券多算房费那一行，整笔报「券额变了」（与 #803 客房同一个缺陷）

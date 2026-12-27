@@ -1910,8 +1910,22 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       const visit = await getJson<{ id: number; lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${prep.visitId()}`);
       for (const l of visit.lines.filter((x) => x.status === 'active')) await postJson(page, `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E：应收 ¥0' });
       const pv = await getJson<{ totalAmount: number }>(page, `/api/frontdesk/checkout-preview?ids=${visit.id}`);
-      if (pv.totalAmount > 0)
-        await postJson(page, `/api/frontdesk/visits/${visit.id}/ticket-discount`, { clientKey: randomUUID(), expectedAmount: pv.totalAmount, finalAmount: 0, reason: 'E2E 应收零' });
+      if (pv.totalAmount > 0) {
+        const g = await postJson<{ grantId: string }>(page, '/api/auth/authorize', {
+          purpose: 'ticket_line_discount',
+          scope: { visitId: visit.id, finalAmount: 0, reason: 'E2E 应收零' },
+          mode: 'password',
+          username: 'linlan',
+          password: PASSWORD,
+        });
+        await postJson(page, `/api/frontdesk/visits/${visit.id}/ticket-discount`, {
+          clientKey: randomUUID(),
+          expectedAmount: pv.totalAmount,
+          finalAmount: 0,
+          reason: 'E2E 应收零',
+          grantId: g.grantId,
+        });
+      }
       await openDesk(page);
       await openTag(page, prep.tag);
       await page.keyboard.press('F12');
@@ -2107,9 +2121,17 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('pay-got')).toContainText('现金 ¥1.00');
       // 别处（或这台在单项操作里）给开瓶费打了九折：应收变了（赠送、恢复原价、退项都一样）
-      const visit = await getJson<{ lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${prep.visitId()}`);
+      const visit = await getJson<{ lines: { id: number; status: string; amount: number }[] }>(page, `/api/frontdesk/visits/${prep.visitId()}`);
       const line = visit.lines.find((x) => x.status === 'active')!;
-      await postJson(page, `/api/frontdesk/lines/${line.id}/discount`, { clientKey: randomUUID(), rate: 90, reason: 'E2E 收款中打折' });
+      const finalAmount = Math.round((line.amount * 90) / 100);
+      const g = await postJson<{ grantId: string }>(page, '/api/auth/authorize', {
+        purpose: 'line_discount',
+        scope: { lineId: line.id, finalAmount, reason: 'E2E 收款中打折' },
+        mode: 'password',
+        username: 'linlan',
+        password: PASSWORD,
+      });
+      await postJson(page, `/api/frontdesk/lines/${line.id}/discount`, { clientKey: randomUUID(), rate: 90, reason: 'E2E 收款中打折', grantId: g.grantId });
       // 结账核对每 30 秒刷新一次：刷到以后退出收款
       await expect(page.getByText(/应收变了：/).first()).toBeVisible({ timeout: 45_000 });
       await expect(page.getByTestId('desk-status-due')).toContainText('应收变了'); // 提示消失以后结账区照样写着（CX59 G2）
@@ -2496,7 +2518,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await page.keyboard.type('免单', { delay: HAND_DELAY });
       await expect(page.getByTestId('ask-live')).toContainText('整单免掉：收款时带成一笔「优惠 / 免单」');
       await page.keyboard.press('Enter');
-      await expect(ask).toContainText('原因是？收款时值班经理当场授权');
+      await expect(ask).toContainText('原因是？收款时请有授权权限的负责人当场授权');
       await ask.getByRole('button', { name: /客诉补偿/ }).click();
       await expect(page.getByText('整单免掉记下了，还没授权').first()).toBeVisible();
       await expect(page.getByTestId('bill-waive')).toContainText('整单免掉 · 客诉补偿');
@@ -2511,7 +2533,7 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       const auth = page.getByRole('dialog', { name: /^当场授权/ });
       await expect(auth).toBeVisible();
       await expect(page.getByTestId('settle-summary')).toHaveCount(0);
-      await expect(page.getByTestId('pay-note')).toContainText('请值班经理当场授权');
+      await expect(page.getByTestId('pay-note')).toContainText('请有授权权限的负责人当场授权');
       await auth.getByLabel('授权人手机号').fill('linlan');
       await auth.getByLabel('授权人密码').fill('yuzu2026');
       await auth.getByTestId('authorize-submit').click();

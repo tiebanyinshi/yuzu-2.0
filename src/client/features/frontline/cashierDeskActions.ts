@@ -342,9 +342,17 @@ export function cashierDeskCommands({
       placeholder: '扫券码或敲券码',
       swipe: 'off',
       options: [
-        ...(md ? [{ label: `会员折扣 · ${md.name}`, sub: `省 ${formatYuan(md.amount)}，收款时自动带上${md.memberName ? `（${md.memberName}）` : ''}`, value: 'md' }] : []),
+        ...(md
+          ? [
+              {
+                label: `会员折扣 · ${md.name}${md.stackable ? '（可同享）' : ''}`,
+                sub: `省 ${formatYuan(md.amount)}，收款时自动带上${md.memberName ? `（${md.memberName}）` : ''}`,
+                value: 'md',
+              },
+            ]
+          : []),
         ...list.map((c) => ({
-          label: `券 · ${c.templateName}${c.gift ? '（签赠）' : ''}`,
+          label: `券 · ${c.templateName}${c.gift ? '（签赠）' : ''}${c.stackable ? '（可同享）' : ''}`,
           // 签赠券写上来历（渠道、谁发的、谁授权、事由），同旧版权益里那一行；认客房房费的券在一步退房时写「先到前台退房」（stayHint，同收款明细）
           sub: `${c.usable ? `能抵 ${formatYuan(c.amount)} · ${c.validTo} 到期${c.memberName ? ` · ${c.memberName}` : ''}` : `现在不能用：${c.reason ?? '不符合使用条件'}`}${c.gift ? ` · ${giftOriginText(c.gift)}` : ''}${c.stayHint ? ` · ${c.stayHint}` : ''}`,
           value: `c:${c.code}`,
@@ -386,14 +394,16 @@ export function cashierDeskCommands({
     const c = list.find((y) => `c:${y.code}` === r);
     if (!c) return;
     if (!c.usable) return toast({ tone: 'error', title: '这张券现在不能用', body: c.reason ?? '不符合使用条件' });
-    if (!couponOk()) return;
+    if (!couponOk(c.stackable)) return;
     perks.setPerk({ key: teamKey, code: c.code });
     toast({ tone: 'success', title: `用上了：${c.templateName}，抵 ${formatYuan(c.amount)}`, body: md ? '用了券，这一单就不打会员折扣了' : undefined });
   };
-  /** 一单一张券，和整单减免、整单免掉、次卡只能用一样 */
-  const couponOk = () => {
+  /** 一单一张券，次卡互斥；若开启可与其他优惠同享则允许与整单减免同单使用 */
+  const couponOk = (stackable = false) => {
     if (waiveBusy('用券')) return false;
-    if (activeReduce) return (void toast({ tone: 'error', title: '券和整单减免只能用一样', body: '先撤销整单减免，再用券' }), false);
+    if (activeReduce && !stackable) {
+      return (void toast({ tone: 'error', title: '该券未开启「可与其他优惠同享」', body: '不能和整单减免同用；请先撤销整单减免，或换用可同享的券' }), false);
+    }
     if (countCard) return (void toast({ tone: 'error', title: '券和次卡只能用一样', body: '先撤销次卡，再用券' }), false);
     return true;
   };
@@ -401,7 +411,8 @@ export function cashierDeskCommands({
   const takeCode = async (raw: string) => {
     const code = raw.replace(/\s/g, '');
     if (!code || code.length > 40) return toast({ tone: 'error', title: '券码不对', body: '照券上的码扫或敲' });
-    if (!couponOk()) return;
+    if (waiveBusy('用券')) return;
+    if (countCard) return toast({ tone: 'error', title: '券和次卡只能用一样', body: '先撤销次卡，再用券' });
     let c: CheckoutCouponOption | null;
     try {
       c = await perks.checkCode(code);
@@ -410,6 +421,7 @@ export function cashierDeskCommands({
     }
     if (!c) return toast({ tone: 'error', title: `没找到券 ${code}`, body: '核对一下券码；团购平台的券按 F11 登记' });
     if (!c.usable) return toast({ tone: 'error', title: '这张券现在不能用', body: c.reason ?? '不符合使用条件' });
+    if (!couponOk(c.stackable)) return;
     perks.setPerk({ key: teamKey, code, typed: true });
     toast({ tone: 'success', title: `用上了：${c.templateName}，抵 ${formatYuan(c.amount)}`, body: p?.memberDiscounts?.length ? '用了券，这一单就不打会员折扣了' : undefined });
   };
@@ -757,9 +769,11 @@ export function cashierDeskCommands({
     });
     toast({ tone: 'success', title: `${t.code} 并进这次结账了` });
   };
-  // 整单打折、减免的基数（8.3.34，Codex #169）：扣掉登记着的团购券抵掉的（结账核对的 discountBase，记整单调整时也按它），不是应收
-  const baseOf = (d: number) => p?.discountBase ?? d;
-  const baseNote = (d: number) => (baseOf(d) < d ? `，团购券抵掉以后能打折、减免的 ${formatYuan(baseOf(d))}` : '');
+  // 整单打折、减免的基数（8.3.34，2026-12-27）：扣掉登记着的团购券与已命中的可同享券/会员折扣原价（不折上折）
+  const topMd = p?.memberDiscounts?.[0] ?? null;
+  const perkCoveredBaseCents = perkCoupon && perkCoupon.stackable ? (perkCoupon.coveredBaseCents ?? 0) : !perkCoupon && !countCard && topMd?.stackable ? topMd.base : 0;
+  const baseOf = (d: number) => Math.max(0, (p?.discountBase ?? d) - perkCoveredBaseCents);
+  const baseNote = (d: number) => (baseOf(d) < d ? `，扣除不可叠加/已同享项目后能打折、减免的 ${formatYuan(baseOf(d))}` : '');
   /** 打折（F3）：当前项打折就地做；整单打折按几折算成一笔整单减免（柚子没有「整单几折」，规矩同减免：收款时授权） */
   const cmdDiscount = async () => {
     const line = canEdit && !paying ? curLine : null;
@@ -775,10 +789,14 @@ export function cashierDeskCommands({
       : 'all';
     if (!which) return;
     if (which === 'line') return lineCmd('rate');
-    if (due === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
+    if (due === null || dueShown === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
     if (waiveBusy('打折')) return;
-    if (perkCoupon || countCard) return toast({ tone: 'error', title: '整单打折不能和券、次卡一起用', body: '先撤销那一项' });
+    if (countCard) return toast({ tone: 'error', title: '整单打折不能和次卡一起用', body: '先撤销次卡' });
+    if (perkCoupon && !perkCoupon.stackable) {
+      return toast({ tone: 'error', title: '当前选中的券未开启「可与其他优惠同享」', body: '先撤销那张券，再整单打折' });
+    }
     const base = baseOf(due);
+    if (base <= 0) return toast({ tone: 'error', title: '本单没有可人工打折的余额' });
     const a = await askFor({ title: '整单打折', prompt: `打几折？现在应收 ${formatYuan(due)}${baseNote(due)}`, placeholder: '85 = 八五折，9 = 九折' });
     if (!a) return;
     const n = Number(a);
@@ -795,7 +813,28 @@ export function cashierDeskCommands({
       placeholder: '也可以直接敲原因',
     });
     if (!reason) return;
-    setReduce({ amount, reason: `整单 ${rate / 10} 折 · ${reason}`, rateBp });
+    const nowSplit: DueSplit = { base: due, ...dueNow, due: dueShown };
+    const after = reducePreviewOf(p, due, amount, countCard, { perkCoupon, autoDiscount: topMd });
+    const tagCodes = (p?.visits ?? []).map((x) => x.tagCode);
+    setReduce({
+      amount,
+      reason: `整单 ${rate / 10} 折 · ${reason}`,
+      rateBp,
+      ...(after
+        ? {
+            lines: reduceAuthLines({
+              tagCodes,
+              reason: `整单 ${rate / 10} 折 · ${reason}`,
+              amount,
+              now: nowSplit,
+              after,
+              policy: board.data?.rules.discountPolicy,
+              pool: p?.manualDiscountPool,
+              perkCoveredBaseCents,
+            }),
+          }
+        : {}),
+    });
   };
   /** 抹零：抹掉十元以下的零头（¥593.35 → ¥590，同 docs/FRONTLINE_CASHIER_API.md 第 6 项）（柚子的规矩：店员不能自行抹零，抹零也算优惠，收款时授权） */
   const cmdRound = () => {
@@ -805,11 +844,35 @@ export function cashierDeskCommands({
     const autoBody = '后台「前台规则」开了自动抹零，应收已经抹掉了零头，结账时自动记成优惠，不用授权';
     if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再抹零' });
     if (waiveBusy('抹零')) return;
-    if (perkCoupon || countCard) return toast({ tone: 'error', title: '抹零不能和券、次卡一起用', body: auto ? autoBody : '柚子里抹零算优惠，和券、次卡只能用一样' });
+    if (countCard) return toast({ tone: 'error', title: '抹零不能和次卡一起用', body: auto ? autoBody : '柚子里抹零算优惠，和次卡只能用一样' });
+    if (perkCoupon && !perkCoupon.stackable) {
+      return toast({ tone: 'error', title: '当前选中的券未开启「可与其他优惠同享」', body: auto ? autoBody : '先撤销那张券，再抹零' });
+    }
     const amount = dueShown % 1000;
     if (amount <= 0) return toast(auto ? { tone: 'info', title: `已自动抹零（${auto}），没有零头可以再抹`, body: autoBody } : { tone: 'info', title: '没有零头可以抹' });
-    setReduce({ amount, reason: '抹零', rateBp: null });
-    if (auto) toast({ tone: 'info', title: `已自动抹零（${auto}），这次再抹到十元`, body: '再抹的这一笔算整单减免，收款时要值班经理、店总或店主授权' });
+    const nowSplit: DueSplit | null = due !== null ? { base: due, ...dueNow, due: dueShown } : null;
+    const after = due !== null ? reducePreviewOf(p, due, amount, countCard, { perkCoupon, autoDiscount: topMd }) : null;
+    const tagCodes = (p?.visits ?? []).map((x) => x.tagCode);
+    setReduce({
+      amount,
+      reason: '抹零',
+      rateBp: null,
+      ...(nowSplit && after
+        ? {
+            lines: reduceAuthLines({
+              tagCodes,
+              reason: '抹零',
+              amount,
+              now: nowSplit,
+              after,
+              policy: board.data?.rules.discountPolicy,
+              pool: p?.manualDiscountPool,
+              perkCoveredBaseCents,
+            }),
+          }
+        : {}),
+    });
+    if (auto) toast({ tone: 'info', title: `已自动抹零（${auto}），这次再抹到十元`, body: '再抹的这一笔算整单减免，收款时要请有授权权限的部门负责人、总经办成员或总裁授权' });
   };
   /** 移除手牌：把当前这张移出同行组，它的消费单独留在这张牌上 */
   const cmdRemove = async (x: VisitDetail) => {
@@ -848,14 +911,25 @@ export function cashierDeskCommands({
   const cmdReduce = async () => {
     if (due === null || dueShown === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
     if (waiveBusy('减免')) return;
-    // 前台体验 07：提示照屏上的应收写（基数、服务费、抹零分开），敲了金额当场算出减免后的应收；授权框里写同样的数（cashierDeskReduce.ts）
+    // 前台体验 07 + 2026-12-27 WCP 四层级统一池：提示照屏上应收与本单累计优惠写，授权框写明统一总额池与 WCP 可授权层级
     const now: DueSplit = { base: due, ...dueNow, due: dueShown };
-    const preview = (amount: number) => reducePreviewOf(p, due, amount, countCard);
+    const preview = (amount: number) => reducePreviewOf(p, due, amount, countCard, { perkCoupon, autoDiscount: topMd });
     const a = await askFor({
       title: '整单减免',
       prompt: `减多少钱？${dueSplitText(now, '现在应收')}${baseNote(due)}；整单免掉敲「免单」`,
       placeholder: '例如 50，或「免单」',
-      live: (t) => (isWaiveWord(t) ? WAIVE_LIVE : reduceLiveText(t, { now, reducible: baseOf(due), preview, parse: parseYuan })),
+      live: (t) =>
+        isWaiveWord(t)
+          ? WAIVE_LIVE
+          : reduceLiveText(t, {
+              now,
+              reducible: baseOf(due),
+              preview,
+              parse: parseYuan,
+              pool: p?.manualDiscountPool,
+              perkCoveredBaseCents,
+              policy: board.data?.rules.discountPolicy,
+            }),
     });
     if (!a) return;
     // SY5：整单免掉（敲「免单」，或敲的不比能减的少、再确认一次）收款时带成一笔优惠 / 免单、当场授权（原来要到收款时从更多方式加）
@@ -871,13 +945,31 @@ export function cashierDeskCommands({
       placeholder: '也可以直接敲原因',
     });
     if (!reason) return;
-    if (perkCoupon) perks.setPerk(null);
+    if (perkCoupon && !perkCoupon.stackable) perks.setPerk(null);
     if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再减免' });
     const tagCodes = (p?.visits ?? []).map((x) => x.tagCode);
-    setReduce({ amount, reason, rateBp: null, ...(after ? { lines: reduceAuthLines({ tagCodes, reason, amount, now, after, limits: board.data?.rules.compLimits }) } : {}) });
+    setReduce({
+      amount,
+      reason,
+      rateBp: null,
+      ...(after
+        ? {
+            lines: reduceAuthLines({
+              tagCodes,
+              reason,
+              amount,
+              now,
+              after,
+              policy: board.data?.rules.discountPolicy,
+              pool: p?.manualDiscountPool,
+              perkCoveredBaseCents,
+            }),
+          }
+        : {}),
+    });
   };
   /**
-   * 整单免掉（SY5）：只记在页面上，收款时带成一笔「优惠 / 免单」（团购券抵掉的以外全免），在结账区按回车请值班经理当场授权。
+   * 整单免掉（SY5）：只记在页面上，收款时带成一笔「优惠 / 免单」（团购券抵掉的以外全免），在结账区按回车请有授权权限的负责人当场授权。
    * 服务端的整单调整不收免单（ADJUSTMENT_TOO_MUCH），授权只有 5 分钟，所以不在这里先授权。typed：敲的金额（敲「免单」的为 null，不再确认）
    */
   const cmdWaive = async (typed: number | null, d: number) => {
@@ -886,14 +978,14 @@ export function cashierDeskCommands({
     if (typed !== null && !(await confirmWaive(askFor, typed, baseOf(d)))) return;
     const reason = await askWhy(askFor, toast, {
       title: '整单免掉',
-      prompt: `${baseOf(d) < d ? '团购券抵掉的以外全免' : `应收 ${formatYuan(d)} 全免`}，原因是？收款时值班经理当场授权`,
+      prompt: `${(p?.discountBase ?? d) < d ? '团购券抵掉的以外全免' : `应收 ${formatYuan(d)} 全免`}，原因是？收款时请有授权权限的负责人当场授权`,
       placeholder: '也可以直接敲原因',
       picks: ['服务补偿', '客诉补偿', '老客', '活动'],
     });
     if (!reason) return;
     if (perkCoupon) perks.setPerk(null);
     perks.setWaive({ key: teamKey, reason: reason.slice(0, WAIVE_REASON_MAX) });
-    toast({ tone: 'success', title: '整单免掉记下了，还没授权', body: '按 F12 收款时带成一笔「优惠 / 免单」，回车请值班经理当场授权；不免了在账单上撤销' });
+    toast({ tone: 'success', title: '整单免掉记下了，还没授权', body: '按 F12 收款时带成一笔「优惠 / 免单」，回车请有授权权限的负责人当场授权；不免了在账单上撤销' });
   };
 
   return {

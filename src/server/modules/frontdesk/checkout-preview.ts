@@ -31,6 +31,7 @@ import { activeAdjustmentsOf } from './bill-adjustments';
 import { lessLeaveDiscounts, roundOffPlanOf, serviceFeePlanOf } from './checkout-charges';
 import { businessDate, loadFrontdeskRules } from './common';
 import { assertVisitNotClosedBy } from './who-did';
+import { buildManualDiscountPool, manualLineDiscountsOf } from './discount-pool';
 import { giftRoomOf, groupBuyHoldsOf, lineNetsOf } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
 import { giftCutOf, massageGiftOf } from './massage-gift';
@@ -372,12 +373,26 @@ export async function previewCheckout(
         return t ? [{ visitId: v.visitId, typeId: t.typeId, name: t.name, amount: t.amount }] : [];
       }),
     );
+    const billIds = rows.map((r) => Number(r.billId));
+    const manualLineDisc = await manualLineDiscountsOf(tx, billIds);
+    const billAdjustments = await activeAdjustmentsOf(tx, ids);
+    const manualDiscountPool = buildManualDiscountPool({
+      grossPreFeeWithoutDeal: visits.reduce((s, v) => s + v.amount, 0),
+      autoOrWaiverLineDiscountCents: manualLineDisc.autoOrWaiverTotal,
+      dealCoveredTotal,
+      giftTotal,
+      leaveTotal: leave.total,
+      groupBuyTotal: groupBuys.total,
+      lineUsedCents: manualLineDisc.manualTotal,
+      ticketUsedCents: ticketDiscountTotal,
+      adjustmentUsedCents: billAdjustments.reduce((s, a) => s + a.amount, 0),
+    });
     // 5e-4a（JG52 待确认）：这次有一步「退房并结账」的，认客房房费的券带提醒（补的那笔不进券的抵扣）
-    const storeCoupons = await memberCouponOptions(tx, memberIds, couponBase, date, couponMomentOf(date, at, deps.config.timezone), oneStep.length > 0);
+    const storeCoupons = await memberCouponOptions(tx, memberIds, couponBase, date, couponMomentOf(date, at, deps.config.timezone), oneStep.length > 0, manualDiscountPool.hasManualDiscount);
     // 次卡（v0.7.28）：与券同一套明细（已挂的明细 + 此刻的门票）
     const countCards = await countCardOptions(tx, memberIds, couponBase, date);
-    // 会员折扣（v0.7.25）：按会员本人账单上的明细加上此刻的门票算，省得最多的在前（没选券、优惠时第一项要带上）
-    const memberDiscounts = await memberDiscountPreview(
+    // 会员折扣（v0.7.25）：按会员本人账单上的明细加上此刻的门票算，省得最多的在前（本单已有人工优惠时仅 stackable = true 可用）
+    const mdPreview = await memberDiscountPreview(
       tx,
       visits.flatMap((v) =>
         v.memberId
@@ -406,6 +421,7 @@ export async function previewCheckout(
               },
             ],
       ),
+      manualDiscountPool.hasManualDiscount,
     );
     return {
       visits: visitsOut,
@@ -415,7 +431,7 @@ export async function previewCheckout(
       serviceFeeBp: rules.serviceFeeBp,
       serviceFee,
       roundOff,
-      billAdjustments: await activeAdjustmentsOf(tx, ids),
+      billAdjustments,
       groupBuys: groupBuys.items,
       groupBuyAmount: groupBuys.total,
       massageGift: rules.massageGift.enabled
@@ -426,10 +442,12 @@ export async function previewCheckout(
           }
         : null,
       discountBase: Math.max(0, dueNow - dealAddTotal - groupBuys.total),
+      manualDiscountPool,
       deposits,
       members,
       storeCoupons,
-      memberDiscounts,
+      memberDiscounts: mdPreview.options,
+      ...(mdPreview.blocked.length ? { blockedMemberDiscounts: mdPreview.blocked } : {}),
       countCards,
       countCardLines: couponBase.map(({ id, itemId, ticketTypeId, name, unitPrice, quantity, amount }) => ({ id, itemId, ticketTypeId, name, unitPrice, quantity, amount })),
       graceMinutes: rules.overtimeGraceMinutes,

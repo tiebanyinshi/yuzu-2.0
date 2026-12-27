@@ -15,6 +15,8 @@ export { loadGuestRules } from './guest-read';
 export { assertVisitWritable, awayLockBriefOf, sweepAwayLocks } from './away-lock';
 export { holdersOf, registerCashierRequestRoutes, sweepCashierRequests } from './cashier-requests';
 export { insertAutoDiscount } from './line-discounts';
+// 2026-12-27 收银台优惠权限重构（WCP 四层级 + 每单总额统一池）：授权校验与桌台结账共用统一池核算
+export { computeTableDiscountPool, computeVisitDiscountPool, perkCoveredBaseCentsOf } from './discount-pool';
 // 店主 2026-12-15 需求 2：过夜标准照按摩礼遇的口径算按摩（room-overnight.ts）
 export { massageLinesOf } from './massage-gift';
 export { visitTicket } from './tickets';

@@ -12,9 +12,10 @@
 // 结账在来访、账单的锁里读、记，不另加锁（打、撤都先锁来访，与结账排队）。
 
 import { z } from 'zod';
-import { discountedAmount, lineDiscountTierOf, rateLabel } from '@shared/line-discount';
+import { approverTiersLabel, discountedAmount, effectiveDiscountRateText, rateLabel, tierCapLabel, WCP_DISCOUNT_TIER_SHORT_LABELS, wcpDiscountTierOf, withinTierCap } from '@shared/line-discount';
 import { formatYuan } from '@shared/money';
 import { ticketDiscountNow, type TicketDiscountMode, type TicketDiscountView } from '@shared/ticket-discount';
+import { consumeTicketLineDiscountGrant } from '../../auth/grants';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
@@ -22,11 +23,9 @@ import { derivedKey } from '../../lib/derived-key';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
 import { parse } from '../../lib/validate';
 import { dealCoverOfVisit } from '../group-deal';
-import { assertBillUnlocked, assertOpen, businessDate, hashRequest, lockVisits, runIdempotent, saveKey } from './common';
+import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
+import { computeVisitDiscountPool } from './discount-pool';
 import { visitTicket } from './tickets';
-
-/** 门票打折的下限（收原价的百分之几）：店主 2026-12-04 CQ7 不按岗位设，0 = 不限（赠送也行） */
-const TICKET_DISCOUNT_FLOOR_PCT = 0;
 
 const DiscountInput = z
   .object({
@@ -38,7 +37,7 @@ const DiscountInput = z
     /** 改价：门票收多少（分；0 = 赠送） */
     finalAmount: z.number('折后价不正确').int('折后价要以分为单位的整数').min(0, '折后价不能为负').optional(),
     reason: z.string('请写打折的原因').trim().min(2, '请写打折的原因（至少 2 个字）').max(64, '原因最多 64 字'),
-    /** 8.3.32–8.3.41 超过下限时带的当场授权编号；8.3.45 起不用授权（CQ7），升级前没收到结果的那一笔原样重提照样认，不核销 */
+    /** 2026-12-27 WCP-D4：门票打折 / 改价 / 赠送并入每单统一总额池，超过经办人层级双封顶时须带当场授权编号 */
     grantId: z.uuid('授权编号不正确').optional(),
   })
   .refine((v) => (v.rate === undefined) !== (v.finalAmount === undefined), '请填折扣或折后价（二选一）');
@@ -132,6 +131,8 @@ export async function discountTicket(deps: Deps, visitId: number, raw: unknown, 
     }
     const finalAmount = input.rate !== undefined ? discountedAmount(listAmount, input.rate) : input.finalAmount!;
     if (finalAmount >= listAmount) throw badRequest(`折后价要比门票原价 ${formatYuan(listAmount)} 低`);
+    // 锁顺序（docs/LOCKING.md §1）：来访 → 账单（共享锁，与单项打折/挂账排队）→ 有效的门票调整 → 当场授权凭据
+    await tx`SELECT id FROM bills WHERE id = ${visit.billId} FOR SHARE`;
     const [current] = await tx<{ id: number; discountMode: TicketDiscountMode; rateBp: number | null; listAmountCents: number; discountAmountCents: number }[]>`
       SELECT id, discount_mode, rate_bp, list_amount_cents, discount_amount_cents FROM visit_ticket_adjustments
       WHERE visit_id = ${visitId} AND kind <> 'downgrade_tier' AND status = 'active' FOR UPDATE`;
@@ -139,9 +140,42 @@ export async function discountTicket(deps: Deps, visitId: number, raw: unknown, 
       const same = ticketDiscountNow({ mode: current.discountMode, rate: rateOf(current), listAmount: Number(current.listAmountCents), fixedAmount: fixedOf(current) }, listAmount);
       if (!same.stale && same.finalAmount === finalAmount) throw conflict('SAME_DISCOUNT', `手牌 ${tagCode} 的门票已经是这个价（${formatYuan(finalAmount)}）了`);
     }
-    // 店主 2026-12-04 CQ7：门票打折的下限不按岗位设，写原因就打、不用当场授权；经办人那一档照记（看是谁打的），下限记 0（不限）
-    const tier = lineDiscountTierOf(ctx.actor);
-    const floor = TICKET_DISCOUNT_FLOOR_PCT;
+    // 2026-12-27 WCP-D4（取代 12-04 CQ7 免授权）：门票打折 / 改价 / 赠送并入每单总额统一池，按 WCP 四层级双封顶校验
+    const rules = await loadFrontdeskRules(tx);
+    const tier = wcpDiscountTierOf(ctx.actor);
+    const floor = rules.discountPolicy[tier].floorPct;
+    const { pool } = await computeVisitDiscountPool(tx, deps.config.timezone, [visitId], at, { excludeTicketVisitId: visitId, includeBillAdjustments: true });
+    if (pool.baseCents <= 0) {
+      throw unprocessable('DISCOUNT_BASE_ZERO', '本单没有可人工优惠的原价消费，不能给门票打折或赠送');
+    }
+    const totalManualDiscountCents = pool.usedCents + (listAmount - finalAmount);
+    if (totalManualDiscountCents > pool.baseCents) {
+      throw unprocessable('DISCOUNT_EXCEEDS_BASE', `本单累计人工优惠 ${formatYuan(totalManualDiscountCents)} 超过了可人工优惠原价总额 ${formatYuan(pool.baseCents)}，请核对后重试`, {
+        baseCents: pool.baseCents,
+        totalManualDiscountCents,
+      });
+    }
+    let approval: { approverId: number; approverName: string } | null = null;
+    if (!withinTierCap(tier, rules.discountPolicy, pool.baseCents, totalManualDiscountCents)) {
+      if (!input.grantId) {
+        const what = finalAmount === 0 ? `赠送门票（${formatYuan(listAmount)}）` : `门票打到 ${formatYuan(finalAmount)}`;
+        throw unprocessable(
+          'TICKET_DISCOUNT_AUTH_REQUIRED',
+          `你是${WCP_DISCOUNT_TIER_SHORT_LABELS[tier]}（${tierCapLabel(rules.discountPolicy[tier])}）；${what}后本单累计人工优惠 ${formatYuan(totalManualDiscountCents)}（可优惠原价总额 ${formatYuan(pool.baseCents)}，${effectiveDiscountRateText(pool.baseCents, totalManualDiscountCents)}），超额需当场授权（${approverTiersLabel(rules.discountPolicy, pool.baseCents, totalManualDiscountCents)}）`,
+          { floor, listAmount, finalAmount, baseCents: pool.baseCents, totalManualDiscountCents },
+        );
+      }
+      approval = await consumeTicketLineDiscountGrant(tx, {
+        grantId: input.grantId,
+        actor: ctx.actor,
+        visitId,
+        listAmount,
+        finalAmount,
+        baseCents: pool.baseCents,
+        totalManualDiscountCents,
+        usedRef: `ticket_discount:${key}`,
+      });
+    }
     if (current) {
       await tx`
         UPDATE visit_ticket_adjustments SET status = 'revoked', revoked_by = ${ctx.actor.id}, revoked_at = ${at}, revoke_reason = '改成别的折扣'
@@ -154,7 +188,7 @@ export async function discountTicket(deps: Deps, visitId: number, raw: unknown, 
       INSERT INTO visit_ticket_adjustments (visit_id, kind, discount_mode, rate_bp, list_amount_cents, discount_amount_cents, reason, tier, floor_pct,
                                             operator_id, approved_by, grant_id, client_key, business_date, created_at)
       VALUES (${visitId}, ${kind}, ${mode}, ${mode === 'rate' ? input.rate! * 100 : null}, ${listAmount}, ${listAmount - finalAmount}, ${input.reason}, ${tier}, ${floor},
-              ${ctx.actor.id}, null, null, ${key}, ${day}, ${at})
+              ${ctx.actor.id}, ${approval?.approverId ?? null}, ${approval ? input.grantId! : null}, ${key}, ${day}, ${at})
       RETURNING id`;
     await saveKey(tx, key, 'ticket_discount', requestHash, visitId, ctx.actor.id);
     await writeAudit(tx, {
@@ -178,6 +212,7 @@ export async function discountTicket(deps: Deps, visitId: number, raw: unknown, 
         tier,
         floor,
         ...(current ? { replaced: { id: current.id, amount: Number(current.discountAmountCents) } } : {}),
+        ...(approval ? { approverId: approval.approverId, approverName: approval.approverName } : {}),
       },
       ip: ctx.ip,
       businessDate: day,

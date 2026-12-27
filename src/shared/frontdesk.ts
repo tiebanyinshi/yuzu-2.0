@@ -68,15 +68,10 @@ export interface FrontdeskRules {
    */
   overtimeSurchargeHourlyCents: number;
   /**
-   * 单项打折（8.2.1，docs/V8221_CASHIER.md 第 1 节）：每一档最低能打到收原价的百分之几（待店主确认，默认前台收银 90、值班经理 70、
-   * 部门负责人 50、店主 0 = 能免单）；在后台「手牌与前台」改
+   * 收银台优惠权限（2026-12-27 重构，docs/CASHIER_DISCOUNT_WCP.md）：WCP 四层级（部门员工 / 部门负责人 / 总经办成员 / 总裁）的最低折扣与可选单笔最高金额；
+   * 每单总额统一池（单项折/赠、门票折/赠、整单减免/打折合池核对）；在后台「收银台规则」改，按店隔离
    */
-  lineDiscountFloors: import('./line-discount').LineDiscountFloors;
-  /**
-   * 赠送与减免的单笔限额（QY1，店主 2026-12-14）：值班经理、部门负责人（店总）单笔最多批多少（分），默认 ¥200 / ¥1,000；
-   * 前台收银不能批、店主不限。整单减免 / 免单 / 整单打折（checkout_discount 授权）与单项赠送（打到 0 元）都按它；在后台「收银台规则」改
-   */
-  compLimits: import('./line-discount').CompLimits;
+  discountPolicy: import('./line-discount').WcpDiscountPolicy;
   /** 手牌押金（8.2.1）：收押金时先填好的金额（分），可以改；0 = 不预填 */
   tagDepositDefaultCents: number;
   /** 一笔押金 / 预付最多多少（分，8.3.28 I05）：默认 ¥100,000，不能超过 MAX_TAG_DEPOSIT */
@@ -176,8 +171,12 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   lostTagFeeCents: 20000,
   overtimeGraceMinutes: 15,
   overtimeSurchargeHourlyCents: 0,
-  lineDiscountFloors: { cashier: 90, duty: 70, lead: 50, owner: 0 },
-  compLimits: { duty: 20_000, lead: 100_000 },
+  discountPolicy: {
+    staff: { floorPct: 100, maxAmountCents: null },
+    dept_lead: { floorPct: 90, maxAmountCents: null },
+    gmo: { floorPct: 80, maxAmountCents: null },
+    president: { floorPct: 0, maxAmountCents: null },
+  },
   tagDepositDefaultCents: 10000,
   tagDepositMaxCents: 10_000_000,
   billUnlockRequireAuth: false,
@@ -649,6 +648,8 @@ export interface VisitDetail {
   remarks: import('./frontdesk-remarks').VisitRemark[];
   /** 客人类别与偏好（8.2.3）：会员的偏好跟着会员走，散客的跟着这次来访 */
   guest: import('./frontdesk-v8223').GuestProfile;
+  /** 收银台本手牌人工优惠统一池（2026-12-27，仅在店有效）：单项打折/赠送、门票打折/赠送按与服务端同一基数与已用总额展示额度 */
+  manualDiscountPool?: import('./line-discount').ManualDiscountPool | null;
   /** 票种与按当前时刻计算的门票（Batch 3 之前开的牌没有票种，结账时补选） */
   ticket: {
     typeId: number;
