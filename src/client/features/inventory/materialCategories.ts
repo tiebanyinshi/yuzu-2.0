@@ -104,3 +104,11 @@ export function pickLabel(tree: readonly CategoryNode[], pick: CategoryPick): st
 export function materialsInView<T extends { active: boolean }>(materials: readonly T[], inactiveOnly: boolean): T[] {
   return materials.filter((m) => (inactiveOnly ? !m.active : m.active));
 }
+
+/** 按参考价筛（店主 2026-12-27，docs/PENDING_DECISIONS.md ES69）：'' 不限；unset 还没设的（列表里是「—」），筛出来逐个补；set 已设的 */
+export type RefPriceFilter = '' | 'unset' | 'set';
+
+/** 0 元算设过（列表里写着 ¥0.00），只有空着的才算没设 */
+export function inRefPriceFilter(m: { refPriceCents: number | null }, filter: RefPriceFilter): boolean {
+  return !filter || (m.refPriceCents === null) === (filter === 'unset');
+}

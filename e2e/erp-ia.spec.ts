@@ -363,6 +363,47 @@ test.describe('8.0.18 ERP 的信息架构', () => {
     await expect(box.getByLabel('搜索物品资料')).toHaveValue('');
   });
 
+  test('物品资料按参考价筛（店主 2026-12-27，ES69）：「未设参考价」只剩还没设的，补上参考价就不在里面了', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建一样没有参考价的物料，只在门店电脑这一组执行一次');
+    await login(page, 'linlan');
+    const run = Date.now().toString(36).slice(-5).toUpperCase();
+    const [code, category] = [`E2E-NP-${run}`, `E2E没价${run}`];
+    const made = await page.request.post('/api/inventory/materials', {
+      data: { code, name: `E2E 没有参考价 ${run}`, category, inventoryUnit: '包', purchaseUnit: '包', purchaseFactorMilli: 1000 },
+    });
+    expect(made.status(), await made.text()).toBe(201);
+    await page.goto('/erp/info');
+    const box = page.getByTestId('info-materials');
+    const price = box.getByRole('combobox', { name: '按参考价筛选' });
+    await expect(price).toBeEnabled({ timeout: 20_000 });
+    await expect(price).toHaveValue('');
+    // 选了未设的：参考价那一列全是「—」
+    await price.selectOption('unset');
+    const col = await box.locator('thead th').evaluateAll((ths) => ths.findIndex((th) => th.textContent?.trim() === '参考价'));
+    expect(col).toBeGreaterThan(-1);
+    const prices = await box.locator(`tbody tr td:nth-child(${col + 1})`).allTextContents();
+    expect(prices.length).toBeGreaterThan(0);
+    expect(new Set(prices.map((x) => x.trim()))).toEqual(new Set(['—']));
+    // 件数跟着选的分类算：这一类只有刚建的这一样
+    await box.getByTestId('material-category-filter').click();
+    await page.getByTestId(`material-category-filter-option-cat:${category}`).click();
+    await expect(price.locator('option[value="unset"]')).toHaveText('未设参考价（1）');
+    await expect(price.locator('option[value="set"]')).toHaveText('已设参考价（0）');
+    // 点开补上参考价、保存：它不在「未设」里了，写明都设好了；换到「已设」看得到
+    await box.getByRole('cell', { name: code, exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(/参考价/).fill('12.50');
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(box.getByText('参考价都设好了')).toBeVisible();
+    await price.selectOption('set');
+    await expect(box.getByRole('row').filter({ has: page.getByRole('cell', { name: code, exact: true }) })).toContainText('¥12.50/包');
+    // 「清除筛选」连参考价一起清
+    await box.getByLabel('搜索物品资料').fill('没有这样的物品-ES69');
+    await box.getByTestId('material-filter-clear').click();
+    await expect(price).toHaveValue('');
+  });
+
   test('批量导入商品图有模板（店主 2026-12-27）：下载下来在用的物料已经列好；一张图没放就传回来，写明怎么放', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '下载、上传文件只在门店电脑这一组核对');
     await login(page, 'linlan');

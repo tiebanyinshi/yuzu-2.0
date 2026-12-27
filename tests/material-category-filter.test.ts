@@ -1,7 +1,7 @@
 // 物料分类的下拉（店主 2026-12-11，ES31「物品资料」下拉选分类；ES34「库存」改成一级一级选）：树怎么搭、怎么筛、选的分类没了怎么办
 import { expect } from 'vitest';
 import { test } from './steps';
-import { categoryTree, inCategory, materialsInView, pickLabel, trailOf, validPick } from '../src/client/features/inventory/materialCategories';
+import { categoryTree, inCategory, inRefPriceFilter, materialsInView, pickLabel, trailOf, validPick } from '../src/client/features/inventory/materialCategories';
 
 const rows = (...cats: string[]) => cats.map((category) => ({ category }));
 const shape = (nodes: ReturnType<typeof categoryTree>): unknown[] => nodes.map((n) => (n.children.length ? [n.value, n.count, shape(n.children)] : [n.value, n.count]));
@@ -106,4 +106,16 @@ test('物品资料只列在用的（店主 2026-12-13，LS13）', async ({ step 
       ['major:食品类', 1, [['cat:食品类/蔬菜', 1]]],
     ]);
   });
+});
+
+test('物品资料按参考价筛（店主 2026-12-27，ES69）：未设的只剩空着的，0 元算设过', () => {
+  const mats = [
+    { code: 'A', refPriceCents: 1400 },
+    { code: 'B', refPriceCents: null },
+    { code: 'C', refPriceCents: 0 },
+  ];
+  const codes = (f: Parameters<typeof inRefPriceFilter>[1]) => mats.filter((m) => inRefPriceFilter(m, f)).map((m) => m.code);
+  expect(codes('')).toEqual(['A', 'B', 'C']);
+  expect(codes('unset')).toEqual(['B']);
+  expect(codes('set')).toEqual(['A', 'C']);
 });

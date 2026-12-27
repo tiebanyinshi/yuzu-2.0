@@ -1044,6 +1044,48 @@ export interface MaterialImportResult {
   repeatNo: number;
   createdByName: string;
   createdAt: string;
+  /** 退回过的：谁、几点、退了什么（店主 2026-12-27，ES85） */
+  revert: MaterialImportRevert | null;
+  /** 这次全部覆盖能不能退回；不能的写为什么（追加导入、退回过的两个都是空） */
+  canRevert: boolean;
+  revertBlocked: string | null;
+}
+
+/** 退回时没动的一样：导入以后又改过、已经用上了……写明为什么 */
+export interface MaterialImportKept {
+  code: string;
+  name: string;
+  reason: string;
+}
+
+/** 退回以后留着的结果（导入记录列表里 kept 最多带 200 样，看单次记录是全部） */
+export interface MaterialImportRevert {
+  createdByName: string;
+  createdAt: string;
+  /** 恢复启用、改回原样、停用（那次新建的）各几样；报价退回草稿几条、已经上架不动的几条 */
+  enabled: number;
+  restored: number;
+  deactivated: number;
+  quotesToDraft: number;
+  quotesKept: number;
+  keptCount: number;
+  kept: MaterialImportKept[];
+}
+
+/** 退回之前先看一遍会动什么；digest 是看到的这一份的摘要，退回时对不上（期间资料又变了）要重新看 */
+export interface MaterialImportRevertPreview {
+  importId: number;
+  fileName: string;
+  createdByName: string;
+  createdAt: string;
+  digest: string;
+  enable: { code: string; name: string }[];
+  /** 改回原样的：现在的编码与名称，改回哪几项；编码、名称变了的写改回成什么 */
+  restore: { code: string; name: string; toCode: string | null; toName: string | null; fields: string[] }[];
+  deactivate: { code: string; name: string }[];
+  quotesToDraft: number;
+  quotesKept: number;
+  kept: MaterialImportKept[];
 }
 
 // ───────────────────────── 库存预警记录（8.3.16 ERP V1.1 FR-09） ─────────────────────────

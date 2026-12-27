@@ -2,6 +2,7 @@
 //   · FR-04 物料批量导入：档案页「批量导入」→ 选 CSV → 预览分「能建 / 跳过 / 有问题」→ 写入，结果写明建了几样、跳过与失败的行号；
 //     8.3.60 认 SCM 明细、全部覆盖要勾确认（只预览）；店主 2026-12-10 表里两列编码由导入的人选哪一列当 SKU 编码（会建一样物料）
 //     店主 2026-12-26 编码不同、名称和规格相同的逐行选是不是同一样（ES51，会建五样物料）
+//     店主 2026-12-27 全部覆盖能退回（ES85，会建三样物料，表里照原样列上别的，不停用演示库的）
 //   · FR-08 单价保密：库管（lixiao）读到的物料参考价、单据金额为空，收货单详情上不显示「确认货款」；店主看得到
 // 导入会建一样物料（编码每次不同），只在门店电脑尺寸执行。账号：店主 linlan、物资 lixiao，密码 yuzu2026。
 import { expect, test, type Page } from '@playwright/test';
@@ -131,6 +132,51 @@ test.describe('8.3.14 ERP 单价与导入', () => {
     await page.getByRole('radio', { name: '追加', exact: true }).click();
     await expect(page.getByTestId('material-import-preview-result')).toHaveCount(0);
     await expect(apply).toBeDisabled();
+  });
+
+  test('全部覆盖导错了能退回（店主 2026-12-27，ES85）：先看会动什么，勾了确认才能退；退完记着谁退的', async ({ page }) => {
+    await login(page, 'linlan');
+    const n = `T${Date.now() % 1_000_000_000}`;
+    const [gone, edit, fresh] = [`${n}A`, `${n}B`, `${n}C`];
+    for (const code of [gone, edit]) {
+      const r = await page.request.post('/api/inventory/materials', { data: { code, name: `退回用的物料${code}`, inventoryUnit: '包', purchaseUnit: '包', purchaseFactorMilli: 1000 } });
+      expect(r.status(), await r.text()).toBe(201);
+    }
+    // 演示库在用的物料照原样都列上，只少一样、改一样、加一样：别的用例要用的不会被停用
+    const mats = (await (await page.request.get('/api/inventory/materials')).json()) as { code: string; name: string; inventoryUnit: string; active: boolean }[];
+    const cell = (v: string) => `"${v.replaceAll('"', '""')}"`;
+    const rows = mats.filter((m) => m.active && m.code !== gone).map((m) => [m.code, m.code === edit ? `改坏的名字${edit}` : m.name, m.inventoryUnit].map(cell).join(','));
+    const csv = ['编码,名称,库存单位', ...rows, `${fresh},覆盖时新建的${fresh},包`].join('\n');
+    const nameOf = async (code: string) =>
+      ((await (await page.request.get('/api/inventory/materials?all=1')).json()) as { code: string; name: string; active: boolean }[]).find((m) => m.code === code)!;
+
+    await page.goto('/inventory/materials/import');
+    await page.getByRole('radio', { name: '全部覆盖', exact: true }).click();
+    await page.getByTestId('material-import-file').setInputFiles({ name: `导错的${n}.csv`, mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+    await page.getByTestId('material-import-preview').click();
+    await expect(page.getByTestId('material-import-deactivate')).toContainText('要停用的物料（1 样）');
+    await page.getByTestId('material-import-confirm-replace').click();
+    await page.getByTestId('material-import-apply').click();
+    const result = page.getByTestId('material-import-result');
+    await expect(result).toContainText('建了 1 样');
+    expect(await nameOf(gone)).toMatchObject({ active: false });
+    expect(await nameOf(edit)).toMatchObject({ name: `改坏的名字${edit}` });
+
+    await result.getByRole('button', { name: '退回', exact: true }).click();
+    const dialog = page.getByTestId('material-import-revert-dialog');
+    await expect(dialog.getByTestId('material-import-revert-enable')).toContainText(gone);
+    await expect(dialog.getByTestId('material-import-revert-restore')).toContainText(`改坏的名字${edit} → 退回用的物料${edit}`);
+    await expect(dialog.getByTestId('material-import-revert-deactivate')).toContainText(fresh);
+    const confirm = page.getByTestId('material-import-revert-confirm');
+    await expect(confirm).toBeDisabled();
+    await dialog.getByTestId('material-import-revert-check').click();
+    await confirm.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(result).toContainText('已退回：恢复启用 1 样、改回原样 1 样、停用那次新建的 1 样');
+    await expect(page.getByRole('listitem').filter({ hasText: `导错的${n}.csv` })).toContainText('已退回');
+    expect(await nameOf(gone)).toMatchObject({ active: true });
+    expect(await nameOf(edit)).toMatchObject({ name: `退回用的物料${edit}`, active: true });
+    expect(await nameOf(fresh)).toMatchObject({ active: false });
   });
 
   test('表里两列编码（店主 2026-12-10，ES24）：预览先选哪一列当 SKU 编码，没选不能写入；另一列可以记成条形码', async ({ page }) => {

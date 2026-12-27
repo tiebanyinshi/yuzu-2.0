@@ -19,6 +19,7 @@
 //   · ES36：全部覆盖同一个文件可以再写一次：页面多确认一次、带上确认时看到的最近那次导入记录（repeatOf），记第几次重写（erp_imports.repeat_no，迁移 666）。
 // 店主 2026-12-26（「加上同名提醒」，ES51，同上第 27 节）：要新建的行名称和规格与已有物料、或表里前面一行相同的，逐行选是不是同一样，
 //   没选完不写（material-import-same.ts）；选了是同一样的不新建——追加时原物料不改，全部覆盖时原物料按这一行更新、改成表里的编码。
+// 店主 2026-12-27（「全部覆盖太危险了，能不能加一个退回上一个版本」，ES85，docs/ERP_V11.md 第 4.8 节）：全部覆盖改之前先留底，能退回（material-import-revert.ts）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -87,6 +88,7 @@ import {
 } from './material-import-format';
 import { findFormulaErrors, markFormulaErrors, sayFormulaErrors, sayQuoteFormulaErrors, sumFormulaErrors } from './material-import-formulas';
 import { markSameRows, missingSkuColumns, nextFreeSerial, readSkuLine, type SkuCategory, type SkuRefs } from './material-import-sku';
+import { latestRevertibleSql, registerMaterialImportRevertRoutes, takeSnapshot, type StoredRevert } from './material-import-revert';
 import { materialImportTemplate } from './material-import-template';
 
 const FileFields = sheetFile(200).extend({
@@ -787,10 +789,28 @@ interface StoredResult {
   quoteLost?: MaterialImportIssue[];
 }
 
-export async function getMaterialImport(db: Db, importId: number, deactivatedLimit = Infinity): Promise<MaterialImportResult> {
-  const [row] = await db<{ id: number; fileName: string; rowCount: number; result: StoredResult | null; repeatNo: number; createdByName: string; createdAt: string }[]>`
-    SELECT i.id, i.file_name, i.row_count, i.result, i.repeat_no, s.display_name AS created_by_name, i.created_at
-    FROM erp_imports i JOIN staff s ON s.id = i.created_by WHERE i.id = ${importId} AND i.kind IN ('materials', 'materials_replace')`;
+export async function getMaterialImport(db: Db, importId: number, listLimit = Infinity): Promise<MaterialImportResult> {
+  const [row] = await db<
+    {
+      id: number;
+      fileName: string;
+      rowCount: number;
+      result: StoredResult | null;
+      repeatNo: number;
+      createdByName: string;
+      createdAt: string;
+      latest: boolean | null;
+      hasSnapshot: boolean;
+      revert: StoredRevert | null;
+      revertedByName: string | null;
+      revertedAt: string | null;
+    }[]
+  >`
+    SELECT i.id, i.file_name, i.row_count, i.result, i.repeat_no, s.display_name AS created_by_name, i.created_at,
+           i.id = ${latestRevertibleSql(db)} AS latest, n.import_id IS NOT NULL AS has_snapshot, v.result AS revert, vs.display_name AS reverted_by_name, v.created_at AS reverted_at
+    FROM erp_imports i JOIN staff s ON s.id = i.created_by
+    LEFT JOIN material_import_snapshots n ON n.import_id = i.id LEFT JOIN material_import_reverts v ON v.import_id = i.id LEFT JOIN staff vs ON vs.id = v.created_by
+    WHERE i.id = ${importId} AND i.kind IN ('materials', 'materials_replace')`;
   if (!row) throw notFound('导入记录不存在');
   const r: StoredResult = row.result ?? { createdCount: 0, skipped: [], failed: [] };
   const deactivated = r.deactivated ?? [];
@@ -803,7 +823,7 @@ export async function getMaterialImport(db: Db, importId: number, deactivatedLim
     updatedCount: r.updatedCount ?? 0,
     renamedCount: r.renamedCount ?? 0,
     deactivatedCount: deactivated.length,
-    deactivated: deactivated.slice(0, deactivatedLimit),
+    deactivated: deactivated.slice(0, listLimit),
     skipped: r.skipped,
     failed: r.failed,
     warnings: r.warnings ?? [],
@@ -813,7 +833,16 @@ export async function getMaterialImport(db: Db, importId: number, deactivatedLim
     repeatNo: row.repeatNo,
     createdByName: row.createdByName,
     createdAt: row.createdAt,
+    revert: row.revert && { ...row.revert, createdByName: row.revertedByName!, createdAt: row.revertedAt!, keptCount: row.revert.kept.length, kept: row.revert.kept.slice(0, listLimit) },
+    ...revertState(!row.revert && (row.hasSnapshot || r.mode === 'replace'), row.hasSnapshot, !!row.latest),
   };
+}
+
+/** 能不能退回（ES85、ES86）：追加导入、退回过的都不写；没留底的、后面还有没退的写为什么 */
+function revertState(ask: boolean, hasSnapshot: boolean, latest: boolean): Pick<MaterialImportResult, 'canRevert' | 'revertBlocked'> {
+  if (!ask) return { canRevert: false, revertBlocked: null };
+  if (!hasSnapshot) return { canRevert: false, revertBlocked: '那时还没有退回功能，没留底，退不了' };
+  return latest ? { canRevert: true, revertBlocked: null } : { canRevert: false, revertBlocked: '后面还有一次导入没退，先退那次' };
 }
 
 export async function listMaterialImports(db: Db): Promise<MaterialImportResult[]> {
@@ -1003,7 +1032,10 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
     // 导入记录只追加，结果要在建完物料后一次写进去：先取好记录编号，物料记着它，最后再写导入记录（物料到导入记录的外键推迟到提交时核对，迁移 791）
     const [seq] = await tx<{ id: number }[]>`SELECT nextval(pg_get_serial_sequence('erp_imports', 'id'))::bigint AS id`;
     const importId = Number(seq!.id);
-    if (p.deactivate.length) await tx`UPDATE materials SET active = false, updated_at = now() WHERE id = ANY(${p.deactivate.map((m) => m.id)}::bigint[])`;
+    // 改已有物料的导入（追加以外）改之前先留底，导错了能退回（店主 2026-12-27，ES85，material-import-revert.ts）
+    const deactivatedIds = p.deactivate.map((m) => Number(m.id));
+    const saveSnapshot = mode === 'append' ? null : await takeSnapshot(tx, p.seenIds, deactivatedIds);
+    if (deactivatedIds.length) await tx`UPDATE materials SET active = false, updated_at = now() WHERE id = ANY(${deactivatedIds}::bigint[])`;
     await updateRows(tx, p.updates);
     const done = await insertRows(tx, p.ready, importId);
     const quoted = await insertQuotes(tx, p.quotes, done.ids, f.submitQuotes, actor.id);
@@ -1025,6 +1057,7 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
     await tx`
       INSERT INTO erp_imports (id, kind, file_name, file_sha256, row_count, total_cents, created_by, result, repeat_no)
       VALUES (${importId}, ${KIND[mode]}, ${f.fileName}, ${p.sheet.sha256}, ${p.sheet.rows.length}, 0, ${actor.id}, ${tx.json(result as never)}, ${repeatNo})`;
+    await saveSnapshot?.(importId);
     await keep(importId);
     await writeAudit(tx, {
       staffId: actor.id,
@@ -1065,4 +1098,5 @@ export function registerMaterialImportRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/inventory/material-imports/:id', { preHandler: master }, async (req) => getMaterialImport(deps.sql, parse(z.object({ id: z.coerce.number().int().positive() }), req.params).id));
   app.post('/api/inventory/material-imports/preview', { preHandler: master, bodyLimit }, async (req) => previewMaterialImport(deps, req.body, req.actor));
   app.post('/api/inventory/material-imports', { preHandler: master, bodyLimit }, async (req, reply) => replyOnce(reply, await applyMaterialImport(deps, req.body, req.actor, req.ip)));
+  registerMaterialImportRevertRoutes(app, deps, (id) => getMaterialImport(deps.sql, id));
 }
