@@ -1,18 +1,20 @@
-// 需求五 & 六：各等级对应会员管家名单与到店领礼配置
-// 后台上线独立接口后可直接替换为服务端下发，字段结构保持一致。
+// 需求五（充值后联系会员管家）& 需求六（到店领礼配置）
+// 客户端小程序侧配置：所有会员等级统一使用官方会员管家企业微信二维码，由管家团队接待。
+// 官方二维码图片由 yuzu 系统后台统一上传和更换，小程序优先展示后台下发的二维码地址，未配置时使用本地兜底展示。
 
-export interface ButlerProfile {
-  id: string;
-  /** 管家完整姓名 */
+export interface OfficialButlerConfig {
+  /** 官方接待名称 */
   name: string;
-  /** 管家头衔 */
-  title: string;
-  /** 对应会员等级（1–5） */
-  grade: number;
-  /** 企业微信二维码图片 URL（后台维护真实企微图后直接展示，支持长按识别） */
+  /** 英文眉标 */
+  eyebrow: string;
+  /** 团队接待说明 */
+  role: string;
+  /** 页面标准提示文案 */
+  hint: string;
+  /** 官方企业微信二维码图片 URL（对接 yuzu 后台统一上传/更换接口后动态注入） */
   wecomQrUrl: string;
-  /** 兜底企微编码（无图片 URL 时用于在 Canvas 绘制演示码） */
-  wecomCode: string;
+  /** 后台暂未上传正式企微图片时的体验版兜底码 */
+  fallbackCode: string;
 }
 
 export interface TierGiftTemplate {
@@ -22,26 +24,14 @@ export interface TierGiftTemplate {
   method: string;
 }
 
-/** 后台可维护：各等级对应的管家名单、管家姓名和企业微信二维码 */
-export const BUTLER_ROSTER_BY_GRADE: Record<number, ButlerProfile[]> = {
-  1: [
-    { id: 'bt-l1-1', name: '林知夏', title: 'L1 云润专属管家', grade: 1, wecomQrUrl: '', wecomCode: '9101001100220033' },
-    { id: 'bt-l1-2', name: '陈思琪', title: 'L1 云润专属管家', grade: 1, wecomQrUrl: '', wecomCode: '9101001100220044' },
-  ],
-  2: [
-    { id: 'bt-l2-1', name: '沈清禾', title: 'L2 观澜专属管家', grade: 2, wecomQrUrl: '', wecomCode: '9202001100220055' },
-    { id: 'bt-l2-2', name: '顾明川', title: 'L2 观澜专属管家', grade: 2, wecomQrUrl: '', wecomCode: '9202001100220066' },
-  ],
-  3: [
-    { id: 'bt-l3-1', name: '温景然', title: 'L3 望岳专属管家', grade: 3, wecomQrUrl: '', wecomCode: '9303001100220077' },
-    { id: 'bt-l3-2', name: '许婉宁', title: 'L3 望岳专属管家', grade: 3, wecomQrUrl: '', wecomCode: '9303001100220088' },
-  ],
-  4: [
-    { id: 'bt-l4-1', name: '周砚辞', title: 'L4 山海私人管家', grade: 4, wecomQrUrl: '', wecomCode: '9404001100220099' },
-  ],
-  5: [
-    { id: 'bt-l5-1', name: '陆星河', title: 'L5 归墟首席管家', grade: 5, wecomQrUrl: '', wecomCode: '9505001100220011' },
-  ],
+/** 全等级统一的官方会员管家配置（所有 L1–L5 储值会员共用同一个官方号） */
+export const OFFICIAL_BUTLER: OfficialButlerConfig = {
+  name: '会员管家团队',
+  eyebrow: 'OFFICIAL CONCIERGE',
+  role: '池里宝安店 · 官方企业微信统一接待',
+  hint: '长按识别二维码，添加会员管家。如需预约服务或咨询会员权益，欢迎联系我们。',
+  wecomQrUrl: '',
+  fallbackCode: '9900202600018888',
 };
 
 /** 首次入会礼：每人仅发放一次 */
@@ -76,23 +66,23 @@ export const TIER_GIFT_TEMPLATES: Record<number, TierGiftTemplate> = {
     grade: 4,
     name: '山海定制真丝睡袍',
     store: '池里宝安店 · VIP 贵宾厅',
-    method: '到店向前厅或专属管家出示核销码领取，核销即失效',
+    method: '到店向前厅或管家团队出示核销码领取，核销即失效',
   },
   5: {
     grade: 5,
     name: '归墟私藏年份普洱礼盒',
     store: '池里宝安店 · 3F 归墟秘境贵宾厅',
-    method: '到店向首席管家出示核销码领取，核销即失效',
+    method: '到店向管家团队出示核销码领取，核销即失效',
   },
 };
 
-export function pickButlerForGrade(grade: number, seed: number): ButlerProfile | null {
-  const g = Math.max(0, Math.min(5, Math.trunc(grade)));
-  if (g <= 0) return null;
-  const list = BUTLER_ROSTER_BY_GRADE[g] || BUTLER_ROSTER_BY_GRADE[1];
-  if (!list || !list.length) return null;
-  const idx = Math.abs(Math.trunc(seed)) % list.length;
-  return list[idx] ?? list[0] ?? null;
+/** 获取官方会员管家配置（支持传入 yuzu 后台下发的最新官方二维码 URL 覆盖默认占位） */
+export function resolveOfficialButler(remoteQrUrl?: string | null): OfficialButlerConfig {
+  const url = typeof remoteQrUrl === 'string' ? remoteQrUrl.trim() : '';
+  return {
+    ...OFFICIAL_BUTLER,
+    wecomQrUrl: url || OFFICIAL_BUTLER.wecomQrUrl,
+  };
 }
 
 export function giftTemplateForGrade(grade: number): TierGiftTemplate | null {

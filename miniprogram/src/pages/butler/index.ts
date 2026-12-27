@@ -1,23 +1,25 @@
-// 我的管家（需求五）：
-// 充值成功后按充值后的会员等级自动分配专属管家；点击展示管家完整姓名和企业微信二维码，
-// 提示「长按识别二维码，添加您的专属管家」。
+// 联系会员管家（需求五变更版）：
+// 会员完成注册或登录、阅读并同意《会员储值服务协议》并充值成功后，可在会员中心点击「联系会员管家」，
+// 查看管家官方企业微信二维码。所有会员等级统一使用该官方号，由管家团队接待。
+// 官方二维码图片由 yuzu 系统后台统一上传和更换，小程序优先展示后台下发图片，未上传前展示体验兜底码。
 import type { MpMe } from '../../../../src/shared/mp';
-import type { ButlerProfile } from '../../config/butler-catalog';
+import { resolveOfficialButler } from '../../config/butler-catalog';
+import type { OfficialButlerConfig } from '../../config/butler-catalog';
 import { normalizeToFiveTierGrade } from '../../config/membership-catalog';
 import { member } from '../../utils/api';
 import { loadMemberPerks } from '../../utils/member-perks';
 import { drawQr, encodeDigits } from '../../utils/qr';
 import { currentThemeStyle } from '../../utils/studio';
 
-const QR_RPX = 360;
+const QR_RPX = 368;
 
 Page({
   data: {
     themeStyle: '',
     loading: true,
-    butler: null as ButlerProfile | null,
-    initial: '',
-    qrPx: 180,
+    unlocked: false,
+    butler: resolveOfficialButler() as OfficialButlerConfig,
+    qrPx: 184,
   },
 
   onLoad() {
@@ -34,36 +36,43 @@ Page({
   },
 
   onShow() {
-    this.loadButler();
+    this.loadOfficialButler();
   },
 
-  async loadButler() {
+  async loadOfficialButler() {
     let grade: number | undefined;
+    let remoteQrUrl: string | undefined;
     try {
       const me = await member<MpMe>('GET', '/v1/me');
       if (me.bound && me.member) {
         grade = normalizeToFiveTierGrade(me.member.grade.grade, me.member.grade.gradeName);
+        // 预留：yuzu 后台上线统一官方二维码配置字段后自动读取
+        const ext = me.member as unknown as { officialButlerQrUrl?: string };
+        if (ext && typeof ext.officialButlerQrUrl === 'string') {
+          remoteQrUrl = ext.officialButlerQrUrl;
+        }
       }
     } catch {
-      // 未绑定或离线时仍读取本机已分配状态
+      // 未绑定或离线时仍读取本机储值解锁状态
     }
     const perks = loadMemberPerks(grade);
-    const butler = perks.butler;
+    const butler = resolveOfficialButler(remoteQrUrl);
+    const unlocked = perks.butlerUnlocked || (typeof grade === 'number' && grade > 0);
     this.setData(
       {
         loading: false,
+        unlocked,
         butler,
-        initial: butler ? butler.name.slice(0, 1) : '',
       },
       () => {
-        if (butler && !butler.wecomQrUrl) {
-          this.drawWecomQr(butler.wecomCode);
+        if (unlocked && !butler.wecomQrUrl) {
+          this.drawOfficialQr(butler.fallbackCode);
         }
       },
     );
   },
 
-  drawWecomQr(code: string) {
+  drawOfficialQr(code: string) {
     this.createSelectorQuery()
       .select('#butler-qr')
       .fields({ node: true, size: true })
@@ -87,11 +96,11 @@ Page({
 
   onPreviewQr() {
     const b = this.data.butler;
-    if (b && b.wecomQrUrl) {
+    if (b.wecomQrUrl) {
       wx.previewImage({ urls: [b.wecomQrUrl], current: b.wecomQrUrl });
       return;
     }
-    wx.showToast({ title: '长按识别二维码添加管家', icon: 'none' });
+    wx.showToast({ title: '长按识别二维码，添加会员管家', icon: 'none' });
   },
 
   onGoRecharge() {

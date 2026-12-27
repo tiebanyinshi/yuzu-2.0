@@ -3,7 +3,7 @@
 // 同一位会员同时只有一张待支付的单：有的话先接着付或取消。下单「结果待确认」以门店系统的回答为准（utils/recharge.ts）。
 // 模拟微信支付（只在演示库）：不调 wx.requestPayment，点「模拟支付」。
 import type { MpMe, MpPayParams, MpRechargeCreated, MpRechargeEstimate, MpRechargeOptions, MpRechargeOrder } from '../../../../src/shared/mp';
-import type { ButlerProfile } from '../../config/butler-catalog';
+import type { OfficialButlerConfig } from '../../config/butler-catalog';
 import { matchTierByRechargeCents, normalizeToFiveTierGrade } from '../../config/membership-catalog';
 import { CURRENT_AGREEMENT, formatConfirmTime, saveOrderAgreementRecord } from '../../utils/agreement';
 import { isApiError, isOffline, member, messageOf } from '../../utils/api';
@@ -63,8 +63,8 @@ Page({
     confirmedAgreementOrderNo: '',
     /** 需求六：推荐客户经理（选填，可填姓名或跳过） */
     referrerName: '',
-    /** 充值完成后自动分配的管家与本次新获礼遇 */
-    assignedButler: null as ButlerProfile | null,
+    /** 充值完成后可联系官方会员管家团队，以及本次新获礼遇 */
+    officialButler: null as OfficialButlerConfig | null,
     newGifts: [] as MemberGiftItem[],
     linkedReferrer: '',
   },
@@ -403,11 +403,11 @@ Page({
   show(o: MpRechargeOrder) {
     this.stopPoll();
     const card = orderCard(o);
-    let assignedButler = this.data.assignedButler;
+    let officialButler = this.data.officialButler;
     let newGifts = this.data.newGifts;
     let linkedReferrer = this.data.linkedReferrer;
 
-    // 充值成功入账后：自动按充值后等级分配管家、关联推荐客户经理，并判定首次入会礼 / 升档新礼
+    // 充值成功入账后：解锁官方会员管家联系入口、关联推荐客户经理，并判定首次入会礼 / 升档新礼
     if (card.result && this.settledOrderNo !== o.orderNo) {
       this.settledOrderNo = o.orderNo;
       const matched = matchTierByRechargeCents(o.amount);
@@ -421,7 +421,7 @@ Page({
         bonusCents: this.data.choice ? this.data.choice.bonus : 0,
         referrerName: this.data.referrerName,
       });
-      assignedButler = res.butler;
+      officialButler = res.butlerUnlocked ? res.officialButler : null;
       newGifts = res.newGifts;
       linkedReferrer = res.referrerName;
     }
@@ -429,7 +429,7 @@ Page({
     this.setData({
       state: 'done',
       order: card,
-      assignedButler,
+      officialButler,
       newGifts,
       linkedReferrer,
     });

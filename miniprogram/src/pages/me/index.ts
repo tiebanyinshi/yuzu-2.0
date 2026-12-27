@@ -43,8 +43,8 @@ Page({
     remindMember: NO_REMIND,
     remindGrace: NO_REMIND,
     remindHint: '',
-    /** 需求五 & 六：我的管家姓名、待领取礼遇份数 */
-    butlerName: '',
+    /** 需求五 & 六：是否已解锁官方会员管家联系、待领取礼遇份数 */
+    butlerUnlocked: false,
     pendingGifts: 0,
   },
   reminders: null as MpReminderOptions | null,
@@ -81,7 +81,7 @@ Page({
   syncPerks(grade?: number) {
     const perks = loadMemberPerks(grade);
     this.setData({
-      butlerName: perks.butler ? perks.butler.name : '',
+      butlerUnlocked: perks.butlerUnlocked,
       pendingGifts: pendingGiftCount(perks),
     });
   },
