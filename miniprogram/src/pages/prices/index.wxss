@@ -76,6 +76,7 @@
   font-weight: 700;
   color: var(--wood);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .cell-v.none {
   color: var(--muted);
