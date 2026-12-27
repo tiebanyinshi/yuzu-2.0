@@ -26,8 +26,27 @@ export function envVersion(): EnvVersion {
   }
 }
 
+function devicePlatform(): string {
+  try {
+    if (typeof wx.getDeviceInfo === 'function') return wx.getDeviceInfo().platform || '';
+  } catch {
+    // 低版本基础库兜底到 getSystemInfoSync
+  }
+  try {
+    return wx.getSystemInfoSync().platform || '';
+  } catch {
+    return '';
+  }
+}
+
 export function gatewayBase(): string {
-  return GATEWAYS[envVersion()];
+  const v = envVersion();
+  if (v === 'develop' && DEV_GATEWAY === 'http://127.0.0.1:8300') {
+    const p = devicePlatform();
+    // 微信代码审核在审核员真手机上 envVersion 为 develop，真机连不到 127.0.0.1，自动走正式网关
+    if (p === 'android' || p === 'ios') return GATEWAYS.release;
+  }
+  return GATEWAYS[v];
 }
 
 /** 版本号（正式版、体验版有；开发版为空），显示在「我的」页底部 */
