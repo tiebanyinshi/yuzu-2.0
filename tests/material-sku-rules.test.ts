@@ -1,14 +1,16 @@
 // 新建和导入按门店《SKU 录入》表的必填选填核对（店主 2026-12-26「新建和导入时需要严格按照里面必填和选填的规则来，如果不对需要提醒」，ES57–ES64，迁移 1153，docs/ERP_V11.md 第 4.4 节）。
-// 拦的是：缺了必填的还建得出来；换算、效期、编码对不上没人说；编码给了别的东西时那一行悄悄漏掉；没有单独一栏的几列丢了；
+// 拦的是：缺了必填的还建得出来；换算、效期对不上没人说；没有单独一栏的几列丢了；
 // 旧编码的同一样另建一份；升级前已经建好的，原样重提反而被新规则挡住。
+// 编号由系统来（店主 2026-12-27「改成自动接号」「流水号不按表格的走，不是必填项」，ES79）：照表里的流水号编、没填就不让导、
+// 有问题的行占了号、几个人同时建撞了号或少建了一样，都算错。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Material, MaterialImportPreview } from '../src/shared/inventory';
+import type { Material, MaterialImportPreview, MaterialImportResult } from '../src/shared/inventory';
 import type { MaterialCategoryList } from '../src/shared/material-categories';
 import { SKU_SHEET_REQUIRED } from '../src/shared/material-rules';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
-import { api, setup, type TestContext } from './helpers';
+import { api, holdLock, setup, waitForLockWaiters, type TestContext } from './helpers';
 
 let ctx: TestContext;
 type Body = Record<string, unknown>;
@@ -17,9 +19,17 @@ const M = '/api/inventory/materials';
 const URL = '/api/inventory/material-imports';
 const cat = async (code: string) => (await api<MaterialCategoryList>(ctx.app, ctx.owner, 'GET', '/api/inventory/material-categories')).body.rows.find((c) => c.code === code)!;
 const create = (body: Body) => api<Material & { error?: { code: string; message: string } }>(ctx.app, ctx.owner, 'POST', M, { clientKey: randomUUID(), confirmSimilar: true, ...body });
-const get = async (code: string) => {
-  const [row] = await ctx.sql<{ id: number }[]>`SELECT id FROM materials WHERE code = ${code}`;
-  return row ? (await api<Material>(ctx.app, ctx.owner, 'GET', `${M}/${row.id}`)).body : null;
+const load = async (rows: { id: number }[]) => {
+  expect(rows.length).toBeLessThan(2);
+  return rows[0] ? (await api<Material>(ctx.app, ctx.owner, 'GET', `${M}/${rows[0].id}`)).body : null;
+};
+const get = async (code: string) => load(await ctx.sql<{ id: number }[]>`SELECT id FROM materials WHERE code = ${code}`);
+const named = async (name: string) => load(await ctx.sql<{ id: number }[]>`SELECT id FROM materials WHERE name = ${name}`);
+/** 这个小类接下来第 n 个编码：接着现在的编码和换掉的旧编码里最大的号 */
+const next = async (n = 1, prefix = '0907') => {
+  const [r] = await ctx.sql<{ top: number }[]>`
+    SELECT coalesce(max(right(c, 4)::int), 0) AS top FROM materials m CROSS JOIN LATERAL unnest(array_append(m.former_codes, m.code)) AS c WHERE c ~ ${`^${prefix}[0-9]{4}$`}`;
+  return `${prefix}${String(Number(r!.top) + n).padStart(4, '0')}`;
 };
 /** 以前建的：没有小类、没有领用单位 */
 const old = async (code: string, name: string, over: Body = {}) =>
@@ -28,10 +38,11 @@ const old = async (code: string, name: string, over: Body = {}) =>
       .id,
   );
 
-/** 《SKU 录入》表：标题、说明两行，第 3 行表头 */
+/** 《SKU 录入》表：标题、说明两行，第 3 行表头。门店那份表带「流水号」，系统不看它 */
 const HEAD = [
   'SKU编码',
   ...SKU_SHEET_REQUIRED,
+  '流水号',
   '参考采购价',
   '品牌',
   '商品条码',
@@ -58,7 +69,7 @@ const GOOD: Record<string, Cell> = {
   领用单位: '把',
   领用换算: 1,
 };
-const line = (名称: string, 流水号: Cell, over: Record<string, Cell> = {}) => ({ ...GOOD, 商品名称: 名称, 流水号, ...over });
+const line = (名称: string, over: Record<string, Cell> = {}) => ({ ...GOOD, 商品名称: 名称, ...over });
 const book = (rows: Record<string, Cell>[], head: string[] = HEAD) => ({
   fileName: 'SKU录入.xlsx',
   mode: 'append',
@@ -75,7 +86,10 @@ const preview = async (f: Body) => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body;
 };
-const apply = (f: Body, over: Body = {}) => api(ctx.app, ctx.owner, 'POST', URL, { ...f, clientKey: randomUUID(), ...over });
+const apply = (f: Body, over: Body = {}) =>
+  api<{ import: MaterialImportResult; replayed: boolean } & { error: { code: string } }>(ctx.app, ctx.owner, 'POST', URL, { ...f, clientKey: randomUUID(), ...over });
+/** 手工新建一样的必填 */
+const GOOD_BODY = { specification: '通用', inventoryUnit: '把', purchaseUnit: '把', purchaseFactorMilli: 1000, issueUnit: '把', issueFactorMilli: 1000 };
 const said = (list: { row: number; message: string }[], row: number) => list.find((x) => x.row === row)?.message ?? '';
 
 beforeAll(async () => {
@@ -153,68 +167,68 @@ describe('新建', () => {
 describe('按《SKU 录入》表导入', () => {
   it('必填的列少了，整份不收，写明少哪几列', async () => {
     const f = book(
-      [line('少列', 1)],
+      [line('少列')],
       HEAD.filter((h) => !['领用换算', '规格型号'].includes(h)),
     );
     const r = await api(ctx.app, ctx.owner, 'POST', `${URL}/preview`, f);
     expect(r.status).toBe(422);
     expect(JSON.stringify(r.body)).toContain('规格型号」「领用换算');
-    // 「SKU编码」那一列可以没有：按小类和流水号算
+    // 「SKU编码」「流水号」两列都可以没有
     const bare = book(
-      [line('没有编码列', 6)],
-      HEAD.filter((h) => h !== 'SKU编码'),
+      [line('没有编码列')],
+      HEAD.filter((h) => !['SKU编码', '流水号'].includes(h)),
     );
-    expect(await preview(bare)).toMatchObject({ needsCodeChoice: false, ready: [{ code: '09070006' }] });
+    const code = await next();
+    expect(await preview(bare)).toMatchObject({ format: 'sku', needsCodeChoice: false, ready: [{ code }] });
     expect((await apply(bare)).status).toBe(201);
-    expect(await get('09070006')).toMatchObject({ name: '没有编码列' });
+    expect(await get(code)).toMatchObject({ name: '没有编码列', category: '运营器具及设备/清洁工具及容器' });
   });
   it('逐行核对：缺的、对不上的写明原因，好的那几行照导', async () => {
     const rows = [
-      line('好的一行', 101), // 第 4 行
-      line('', 102, { 规格型号: null, 领用单位: null }), // 5
-      line('大类不对', 103, { 建档大类: '01 餐饮食材' }), // 6
-      line('小类没有', 104, { 建档小类: '0999 没有这个' }), // 7
-      line('流水号不对', 'A1'), // 8
-      line('换算不对', 105, { 采购换算: 2 }), // 9
-      line('价格不对', 106, { 参考采购价: '面议' }), // 10
-      line('效期没天数', 107, { 管理效期: '是' }), // 11
-      line('不管效期', 108, { 管理效期: '否', '保质期（天）': 30 }), // 12
-      line('上下限反了', 109, { 安全库存: 10, 库存上限: 5 }), // 13
-      line('编码对不上', 110, { SKU编码: '09070999' }), // 14
-      line('好的 一行', 111), // 15：和第 4 行名称、规格、品牌都一样
-      line('好的一行', 112, { 品牌: '另一个牌子' }), // 16：品牌不同是两样
-      line('流水号重了', 101), // 17
-      line('调整只填一半', 113, { 调整大类: '09 运营器具及设备' }), // 18
+      line('好的一行'), // 第 4 行
+      line('', { 规格型号: null, 领用单位: null }), // 5
+      line('大类不对', { 建档大类: '01 餐饮食材' }), // 6
+      line('小类没有', { 建档小类: '0999 没有这个' }), // 7
+      line('流水号乱填', { 流水号: 'A1' }), // 8：不看流水号，照建
+      line('换算不对', { 采购换算: 2 }), // 9
+      line('价格不对', { 参考采购价: '面议' }), // 10
+      line('效期没天数', { 管理效期: '是' }), // 11
+      line('不管效期', { 管理效期: '否', '保质期（天）': 30 }), // 12
+      line('上下限反了', { 安全库存: 10, 库存上限: 5 }), // 13
+      line('编码对不上', { SKU编码: '09070999', 流水号: 1 }), // 14：表里的编码不用，照建
+      line('好的 一行'), // 15：和第 4 行名称、规格、品牌都一样
+      line('好的一行', { 品牌: '另一个牌子' }), // 16：品牌不同是两样
+      line('没有这一样', { SKU编码: '0907' }), // 17
+      line('调整只填一半', { 调整大类: '09 运营器具及设备' }), // 18
     ];
     const p = await preview(book(rows));
     expect(p.format).toBe('sku');
-    expect(p.ready.map((r) => r.row)).toEqual([4, 16]);
+    // 有问题的行不占号：能建的几行接着排
+    const free = await Promise.all([1, 2, 3, 4, 5].map((n) => next(n)));
+    expect(p.ready.map((r) => [r.row, r.code])).toEqual([4, 8, 14, 16, 17].map((row, i) => [row, free[i]]));
     const want: [number, string[]][] = [
       [5, ['商品名称', '规格型号', '领用单位']],
       [6, ['对不上']],
       [7, ['分类字典里没有']],
-      [8, ['流水号']],
       [9, ['采购换算要填 1']],
       [10, ['参考采购价']],
       [11, ['保质期天数']],
       [12, ['不用填保质期']],
       [13, ['比库存上限还大']],
-      [14, ['09070110']],
       [15, ['第 4 行']],
-      [17, ['第 4 行重复']],
       [18, ['一起填']],
     ];
     expect(p.failed.map((x) => x.row)).toEqual(want.map(([row]) => row));
     for (const [row, words] of want) for (const w of words) expect(said(p.failed, row), `第 ${row} 行`).toContain(w);
   });
-  it('价格记到分并提醒；没有单独一栏的记进备注；管法、启用状态、调整小类、供应商照表；编码空着按流水号算', async () => {
+  it('价格记到分并提醒；没有单独一栏的记进备注；管法、启用状态、调整小类、供应商照表', async () => {
     await ctx.sql`INSERT INTO suppliers (code, name) VALUES ('SKU-S1', '示例供应商')`;
     const f = book([
-      line('示例推车', 201, { 参考采购价: 90.3333333333, 品牌: '示例牌', 管理类型: '设备设施', 启用状态: '启用', 默认供应商: '示例供应商', 常用部门: '后厨', 最小采购量: 2, 备注: '带刹车' }), // 4
-      line('示例小方巾', 202, { 建档大类: '04 客用消耗品', 建档小类: '0406', 管理类型: '耐用工具', 启用状态: '待确认', 默认供应商: '没这家' }), // 5
-      line('示例挪类', 203, { 调整大类: '04 客用消耗品', 调整小类: '0406 一次性浴用及穿戴品', 启用状态: '停用', 参考采购价: 0.001 }), // 6
-      line('示例浮点', 204, { 参考采购价: 9.350000000000001 }), // 7
-      line('示例香料', 205, { 库存单位: '千克', 采购单位: '袋', 采购换算: 2.5, 领用单位: '克', 领用换算: 0.001 }), // 8
+      line('示例推车', { 参考采购价: 90.3333333333, 品牌: '示例牌', 管理类型: '设备设施', 启用状态: '启用', 默认供应商: '示例供应商', 常用部门: '后厨', 最小采购量: 2, 备注: '带刹车' }), // 4
+      line('示例小方巾', { 建档大类: '04 客用消耗品', 建档小类: '0406', 管理类型: '耐用工具', 启用状态: '待确认', 默认供应商: '没这家' }), // 5
+      line('示例挪类', { 调整大类: '04 客用消耗品', 调整小类: '0406 一次性浴用及穿戴品', 启用状态: '停用', 参考采购价: 0.001 }), // 6
+      line('示例浮点', { 参考采购价: 9.350000000000001 }), // 7
+      line('示例香料', { 库存单位: '千克', 采购单位: '袋', 采购换算: 2.5, 领用单位: '克', 领用换算: 0.001 }), // 8
     ]);
     const p = await preview(f);
     expect(p.failed).toEqual([]);
@@ -229,7 +243,7 @@ describe('按《SKU 录入》表导入', () => {
     expect(p.warnings.some((w) => w.row === 7)).toBe(false);
     const r = await apply(f);
     expect(r.status, JSON.stringify(r.body)).toBe(201);
-    const cart = (await get('09070201'))!;
+    const cart = (await named('示例推车'))!;
     expect(cart).toMatchObject({
       refPriceCents: 9033,
       brand: '示例牌',
@@ -243,20 +257,20 @@ describe('按《SKU 录入》表导入', () => {
     expect(cart.note).toBe('常用部门：后厨；最小采购量：2；带刹车');
     expect(cart.defaultSupplierId).not.toBeNull();
     // 小类是消耗、表里写了耐用工具的单独记；待确认的先停用
-    expect(await get('04060202')).toMatchObject({ manageMode: 'durable', active: false, defaultSupplierId: null });
-    // 编码照建档小类，归到调整后的小类
-    expect(await get('09070203')).toMatchObject({ category: '客用消耗品/一次性浴用及穿戴品', active: false, refPriceCents: null });
-    expect(await get('09070204')).toMatchObject({ refPriceCents: 935 });
-    expect(await get('09070205')).toMatchObject({ decimals: 3, purchaseFactorMilli: 2500, issueUnit: '克', issueFactorMilli: 1 });
+    expect(await named('示例小方巾')).toMatchObject({ code: expect.stringMatching(/^0406/), manageMode: 'durable', active: false, defaultSupplierId: null });
+    // 填了调整小类的：归到调整后的小类，编号也用它的
+    expect(await named('示例挪类')).toMatchObject({ code: expect.stringMatching(/^0406/), category: '客用消耗品/一次性浴用及穿戴品', active: false, refPriceCents: null });
+    expect(await named('示例浮点')).toMatchObject({ refPriceCents: 935 });
+    expect(await named('示例香料')).toMatchObject({ decimals: 3, purchaseFactorMilli: 2500, issueUnit: '克', issueFactorMilli: 1 });
   });
   it('公式坏了（#REF!、#N/A）：写明是哪一列、不重复报别的；名称坏了的不建成「#REF!」；品牌这类当没填照导', async () => {
     const rows = [
-      line('示例坏价格', 801, { 参考采购价: '#REF!', 规格型号: null }), // 第 4 行：别的问题照旧一起说
-      line('#REF!', 802), // 5
-      line('#REF!', 803), // 6：和上一行都是「#REF!」，不算同一样
-      line('示例坏换算', 804, { 采购换算: '#DIV/0!', 建档小类: ' #n/a ' }), // 7
-      line('示例坏品牌', 805, { 品牌: '#N/A', 默认供应商: '#N/A', 常用部门: '#REF!', 参考采购价: 5 }), // 8
-      line('示例没坏', 806, { 备注: '尺寸写在 #REF! 旁边' }), // 9：整格才算
+      line('示例坏价格', { 参考采购价: '#REF!', 规格型号: null }), // 第 4 行：别的问题照旧一起说
+      line('#REF!'), // 5
+      line('#REF!'), // 6：和上一行都是「#REF!」，不算同一样
+      line('示例坏换算', { 采购换算: '#DIV/0!', 建档小类: ' #n/a ' }), // 7
+      line('示例坏品牌', { 品牌: '#N/A', 默认供应商: '#N/A', 常用部门: '#REF!', 参考采购价: 5 }), // 8
+      line('示例没坏', { SKU编码: '#REF!', 流水号: '#N/A', 备注: '尺寸写在 #REF! 旁边' }), // 9：整格才算；编码、流水号系统不看，坏了不管
     ];
     const f = book(rows);
     const p = await preview(f);
@@ -274,31 +288,56 @@ describe('按《SKU 录入》表导入', () => {
       ]),
     );
     expect((await apply(f)).status).toBe(201);
-    expect(await get('09070805')).toMatchObject({ brand: '', note: '', defaultSupplierId: null, refPriceCents: 500 });
-    expect(await get('09070806')).toMatchObject({ note: '尺寸写在 #REF! 旁边' });
+    expect(await named('示例坏品牌')).toMatchObject({ brand: '', note: '', defaultSupplierId: null, refPriceCents: 500 });
+    expect(await named('示例没坏')).toMatchObject({ note: '尺寸写在 #REF! 旁边' });
     expect(await ctx.sql`SELECT 1 FROM materials WHERE name LIKE '#%'`).toHaveLength(0);
     // 已经建好的那几行再导是跳过，坏了的格子不再提
-    const again = await preview(book([line('示例坏品牌', 805, { 参考采购价: '#REF!' })]));
+    const again = await preview(book([line('示例坏品牌', { SKU编码: (await named('示例坏品牌'))!.code, 参考采购价: '#REF!' })]));
     expect(again).toMatchObject({ failed: [], formulaErrors: [], skipped: [{ row: 4 }] });
   });
-  it('同一份再导全部跳过；编码给了别的东西的要提醒并给出能用的号', async () => {
-    const f = book([line('先来的', 301), line('先来的二', 302)]);
-    expect((await apply(f)).status).toBe(201);
-    expect((await preview(f)).skipped.map((x) => x.row)).toEqual([4, 5]);
+  it('表里写的编码只用来认已有的：名称规格也一样的跳过；给了别的东西的照建、另外编号', async () => {
+    expect((await apply(book([line('先来的'), line('先来的二')]))).status).toBe(201);
+    const [a, b] = [(await named('先来的'))!, (await named('先来的二'))!];
     await old('X-301', '换过编码的', { former_codes: ['09070303'] });
-    const p = await preview(book([line('后到的', 301), line('先来的', 301, { 规格型号: '加长' }), line('先来的', 302), line('后到的二', 303)]));
-    expect(p.skipped).toEqual([]);
-    expect(p.failed.map((x) => x.row)).toEqual([4, 5, 6, 7]);
-    expect(said(p.failed, 4)).toMatch(/已经是「先来的 通用」.*流水号可以改成 \d+/);
-    expect(said(p.failed, 7)).toContain('现在是 X-301');
-    // 同一个小类里撞了几行的，给的号各不相同
-    const free = p.failed.map((x) => /可以改成 (\d+)/.exec(x.message)?.[1]);
-    expect(new Set(free).size).toBe(4);
+    const p = await preview(
+      book([
+        line('先来的', { SKU编码: a.code }), // 4：就是它
+        line('后到的', { SKU编码: b.code }), // 5：编码是别的东西的
+        line('先来的', { SKU编码: a.code, 规格型号: '加长' }), // 6：规格不一样，不算它；「通用」就是没写规格，照旧问
+        line('后到的二', { SKU编码: '09070303' }), // 7：别的物品换掉的旧编码
+      ]),
+    );
+    expect(p.failed).toEqual([]);
+    expect(p.skipped.map((x) => [x.row, x.code])).toEqual([[4, a.code]]);
+    expect(p.ready.map((x) => [x.row, x.code])).toEqual([
+      [5, await next(1)],
+      [7, await next(2)],
+    ]);
+    expect(p.sameNames).toMatchObject([{ row: 6, code: '', matches: [{ code: a.code }] }]);
+    for (const [row, owner] of [
+      [5, '先来的二'],
+      [7, '换过编码的'],
+    ] as const)
+      expect(said(p.warnings, row)).toContain(`是「${owner}`);
   });
-  it('已有的旧编码那一样：选「同一样」就换成表里的编码、按表补齐，不另建；八位新编码的不改', async () => {
+  it('改好的表再导一次：没写编码的按名称规格认出来问，选「同一样」不另建、不占号', async () => {
+    expect((await apply(book([line('再导一样'), line('再导缺项', { 规格型号: null })]))).body.import).toMatchObject({ createdCount: 1, numberedCount: 1 });
+    const had = (await named('再导一样'))!;
+    const f = book([line('再导一样'), line('再导缺项')]);
+    const p = await preview(f);
+    const fresh = await next();
+    expect(p.sameNames).toMatchObject([{ row: 4, code: '', matches: [{ code: had.code }] }]);
+    expect(p.ready).toMatchObject([{ row: 5, code: fresh }]);
+    const r = await apply(f, { sameNames: [{ row: 4, same: had.code, seen: [had.code] }] });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import).toMatchObject({ createdCount: 1, updatedCount: 0, skipped: [{ row: 4, name: '再导一样' }], numbered: [{ row: 5, code: fresh, name: '再导缺项' }] });
+    expect((await named('再导一样'))!.code).toBe(had.code);
+  });
+  it('已有的旧编码那一样：选「同一样」就换成系统编的新编码、按表补齐，不另建；八位新编码的不改', async () => {
     const id = await old('0410009001', '旧编码水桶');
     await ctx.sql`UPDATE materials SET stock_milli = 0, brand = '' WHERE id = ${id}`;
-    const f = book([line('旧编码水桶', 401, { 规格型号: '20 L', 参考采购价: 12, 品牌: '示例牌' }), line('好拖把', 402)]);
+    // 编码照表里的流水号拼出来的（和它的旧编码对不上）：照名称规格问
+    const f = book([line('旧编码水桶', { SKU编码: '09070990', 规格型号: '20 L', 参考采购价: 12, 品牌: '示例牌' }), line('好拖把')]);
     const p = await preview(f);
     expect(p.sameNames).toMatchObject([{ row: 4, matches: [{ code: '0410009001' }] }]);
     expect(p.ready.map((r) => r.row)).toEqual([5]);
@@ -306,11 +345,14 @@ describe('按《SKU 录入》表导入', () => {
     const early = await apply(f);
     expect([early.status, early.body.error.code]).toEqual([422, 'CHOICE_REQUIRED']);
     const sameNames = [{ row: 4, same: '0410009001', seen: ['0410009001'] }];
+    const [first, second] = [await next(1), await next(2)];
     const p2 = await preview({ ...f, sameNames });
-    expect(p2.updates).toMatchObject([{ row: 4, code: '09070401', from: '0410009001' }]);
+    expect(p2.updates).toMatchObject([{ row: 4, code: first, from: '0410009001' }]);
+    expect(p2.ready).toMatchObject([{ row: 5, code: second }]);
     const r = await apply(f, { sameNames });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
-    expect(await get('09070401')).toMatchObject({
+    expect(r.body.import.numbered.map((x) => x.code)).toEqual([first, second]);
+    expect(await get(first)).toMatchObject({
       id,
       formerCodes: ['0410009001'],
       specification: '20 L',
@@ -320,11 +362,11 @@ describe('按《SKU 录入》表导入', () => {
       issueUnit: '把',
     });
     // 已经是八位新编码的：选同一样只是不新建
-    const p3 = await preview({ ...book([line('好拖把', 403, { 参考采购价: 5 })]), sameNames: [{ row: 4, same: '09070402', seen: ['09070402'] }] });
+    const p3 = await preview({ ...book([line('好拖把', { 参考采购价: 5 })]), sameNames: [{ row: 4, same: second, seen: [second] }] });
     expect(p3.updates).toEqual([]);
     expect(p3.skipped.map((x) => x.row)).toEqual([4]);
     // 两边品牌都写了、又不一样的，不问
-    expect((await preview(book([line('旧编码水桶', 404, { 规格型号: '20 L', 品牌: '别的牌子' })]))).ready.map((x) => x.row)).toEqual([4]);
+    expect((await preview(book([line('旧编码水桶', { 规格型号: '20 L', 品牌: '别的牌子' })]))).ready.map((x) => x.row)).toEqual([4]);
   });
   it('旧编码那一样已有流水、库存单位和表里不同：单位不改，按表里单位写的换算、价格也不改', async () => {
     await old('0410009002', '有流水的水桶', { ref_price_cents: 700 });
@@ -349,8 +391,8 @@ describe('按《SKU 录入》表导入', () => {
     });
     expect(entered.status, JSON.stringify(entered.body)).toBe(201);
     const f = book([
-      line('有流水的水桶', 701, { 库存单位: '只', 采购单位: '箱', 采购换算: 12, 领用单位: '只', 参考采购价: 99, 安全库存: 5 }),
-      line('有流水的公斤货', 702, { 库存单位: '千克', 采购单位: '袋', 采购换算: 25, 领用单位: '千克' }),
+      line('有流水的水桶', { 库存单位: '只', 采购单位: '箱', 采购换算: 12, 领用单位: '只', 参考采购价: 99, 安全库存: 5 }),
+      line('有流水的公斤货', { 库存单位: '千克', 采购单位: '袋', 采购换算: 25, 领用单位: '千克' }),
     ]);
     const sameNames = [
       { row: 4, same: '0410009002', seen: ['0410009002'] },
@@ -365,8 +407,9 @@ describe('按《SKU 录入》表导入', () => {
         .join(),
     ).toMatch(/保持「个」不改.*也不改|也不改.*保持「个」不改/);
     expect((await apply(f, { sameNames })).status).toBe(201);
-    expect(await get('09070701')).toMatchObject({
+    expect(await named('有流水的水桶')).toMatchObject({
       id: a.id,
+      code: expect.stringMatching(/^0907\d{4}$/),
       inventoryUnit: '个',
       purchaseUnit: '个',
       purchaseFactorMilli: 1000,
@@ -375,30 +418,193 @@ describe('按《SKU 录入》表导入', () => {
       lowStockMilli: null,
       stockMilli: 3000,
     });
-    expect(await get('09070702')).toMatchObject({ id: b.id, inventoryUnit: '公斤', purchaseUnit: '袋', purchaseFactorMilli: 25_000, issueUnit: '公斤', stockMilli: 3000 });
+    expect(await named('有流水的公斤货')).toMatchObject({ id: b.id, inventoryUnit: '公斤', purchaseUnit: '袋', purchaseFactorMilli: 25_000, issueUnit: '公斤', stockMilli: 3000 });
+  });
+});
+
+describe('系统接着编号（ES79）', () => {
+  it('几个小类各接各的号，停用的、换掉的旧编码都算用过；带报价的，报价编码跟着新编码', async () => {
+    await ctx.sql`INSERT INTO suppliers (code, name) VALUES ('NO-S1', '编号供应商')`;
+    await old('08020007', '停用的耗材', { active: false });
+    await old('X-802', '换过的耗材', { former_codes: ['08020009'] });
+    const quote = { 供应商编码: 'NO-S1', '未税单价（元）': 3, 价格有效期至: '2099-12-31' };
+    const at = { 建档大类: '08 工程物资', 建档小类: '0802 水质检测耗材' };
+    const f = book(
+      [line('接号耗材一', { ...at, ...quote }), line('接号拖把', { ...quote }), line('接号耗材坏', { ...at, 库存单位: null }), line('接号耗材二', { ...at, ...quote })],
+      [...HEAD, ...Object.keys(quote)],
+    );
+    const mop = await next();
+    const want = ['08020010', mop, '08020011'];
+    const p = await preview(f);
+    expect(p.ready.map((x) => x.code)).toEqual(want);
+    expect(p.quotes.map((x) => x.skuCode)).toEqual(want.map((c) => `${c}-NO-S1`));
+    const r = await apply(f);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import).toMatchObject({ createdCount: 3, quoteCount: 3, numberedCount: 3 });
+    const skus = await ctx.sql<{ skuCode: string; name: string }[]>`
+      SELECT k.sku_code, m.name FROM mall_skus k JOIN materials m ON m.id = k.material_id JOIN suppliers s ON s.id = k.supplier_id WHERE s.code = 'NO-S1' ORDER BY k.id`;
+    expect(skus.map((x) => [x.name, x.skuCode])).toEqual([
+      ['接号耗材一', '08020010-NO-S1'],
+      ['接号拖把', `${mop}-NO-S1`],
+      ['接号耗材二', '08020011-NO-S1'],
+    ]);
+  });
+  it('没收到结果原样重提：拿回原来那次，不再编一遍号；同一个编号换了内容拒绝', async () => {
+    const f = { ...book([line('重提一样')]), clientKey: randomUUID() };
+    const first = await apply(f, { clientKey: f.clientKey });
+    expect(first.status).toBe(201);
+    expect((await create({ ...GOOD_BODY, name: '中间建的', categoryId: (await cat('0907')).id })).status).toBe(201);
+    const again = await apply(f, { clientKey: f.clientKey });
+    expect(again.body).toMatchObject({ replayed: true, import: { id: first.body.import.id, numbered: first.body.import.numbered } });
+    expect((await apply(book([line('换了内容')]), { clientKey: f.clientKey })).status).toBe(409);
+    expect(await named('换了内容')).toBeNull();
+  });
+  it('两份表和手工新建同时在一个小类里建：各拿各的号，一样不少', async () => {
+    const c = await cat('0907');
+    const from = Number((await next()).slice(4));
+    // 先占住这个小类，三笔都排到锁上再一起放
+    const release = await holdLock(ctx.sql, (tx) => tx`SELECT id FROM material_categories WHERE id = ${c.id} FOR UPDATE`);
+    const jobs = [apply(book([line('同时甲一'), line('同时甲二')])), apply(book([line('同时乙一'), line('同时乙二')])), create({ ...GOOD_BODY, name: '同时手工', categoryId: c.id })];
+    await waitForLockWaiters(ctx.sql, 3);
+    await release();
+    for (const r of await Promise.all(jobs)) expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const rows = await ctx.sql<{ code: string }[]>`SELECT code FROM materials WHERE name LIKE '同时%' ORDER BY code`;
+    expect(rows.map((r) => Number(r.code.slice(4)))).toEqual([0, 1, 2, 3, 4].map((i) => from + i));
+  });
+  it('排好的号刚被手工改编码用掉（那条路不锁小类）：整份换下一个号再写，不少建、不当成已有的跳过', async () => {
+    const [taken, after] = [await next(1), await next(2)];
+    const id = await old('Y-1', '抢号的');
+    const other = await ctx.sql.reserve();
+    await other`BEGIN`;
+    await other`UPDATE materials SET code = ${taken} WHERE id = ${id}`;
+    const job = apply(book([line('被抢了号')]));
+    await waitForLockWaiters(ctx.sql, 1);
+    await other`COMMIT`;
+    other.release();
+    const r = await job;
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import).toMatchObject({ createdCount: 1, skipped: [], failed: [], numbered: [{ code: after }] });
+    expect((await named('被抢了号'))!.code).toBe(after);
+    expect(await ctx.sql`SELECT 1 FROM erp_imports WHERE id = ${r.body.import.id}`).toHaveLength(1);
+  });
+  it('号编到头了：写明是哪个小类，一样都不建', async () => {
+    await old('08019999', '占到头的');
+    await ctx.sql`INSERT INTO materials (code, name, category, inventory_unit, purchase_unit, purchase_factor_milli)
+      SELECT '0801' || lpad(n::text, 4, '0'), '占号' || n, '', '个', '个', 1000 FROM generate_series(1, 9997) AS n`;
+    const at = { 建档大类: '08 工程物资', 建档小类: '0801' };
+    expect((await preview(book([line('最后一个空号', at)]))).ready).toMatchObject([{ code: '08019998' }]);
+    const full = await api(ctx.app, ctx.owner, 'POST', `${URL}/preview`, book([line('最后一个空号', at), line('放不下了', at)]));
+    expect([full.status, full.body.error.code]).toEqual([422, 'CATEGORY_CODES_FULL']);
+    expect(full.body.error.message).toContain('0801');
+    await ctx.sql`DELETE FROM materials WHERE code LIKE '0801%'`;
   });
 });
 
 describe('模板', () => {
-  it('表头带全必填的列，空着不能导；「录入示例」那几行照抄能导；「小类」带下一个流水号', async () => {
+  it('表头带全必填的列、没有流水号，空着不能导；「录入示例」那几行照抄能导，编码由系统编', async () => {
     const t = await ctx.app.inject({ method: 'GET', url: `${URL}/template`, headers: { cookie: ctx.owner } });
     expect(t.statusCode).toBe(200);
     const sheets = readXlsx(t.rawPayload).sheets;
-    const rowOf = (name: string, r: number) =>
-      [
-        ...(sheets
-          .find((s) => s.name === name)!
-          .rows.get(r)
-          ?.values() ?? []),
-      ].map((c) => c.value as Cell);
+    /** 空着的格子不在里面：按列号补成 null */
+    const rowOf = (name: string, r: number) => {
+      const cells = sheets.find((x) => x.name === name)!.rows.get(r)!;
+      const first = Math.min(
+        ...sheets
+          .find((x) => x.name === name)!
+          .rows.get(1)!
+          .keys(),
+      );
+      return Array.from({ length: Math.max(...cells.keys()) - first + 1 }, (_, i) => (cells.get(first + i)?.value ?? null) as Cell);
+    };
     const head = rowOf('SKU录入', 3).map(String);
     for (const h of SKU_SHEET_REQUIRED) expect(head).toContain(h);
+    expect(head).not.toContain('流水号');
     const empty = await api(ctx.app, ctx.owner, 'POST', `${URL}/preview`, { fileName: '空.xlsx', mode: 'append', xlsxBase64: t.rawPayload.toString('base64') });
     expect(JSON.stringify(empty.body)).toContain('只有表头');
     const samples = [2, 3, 4].map((r) => Object.fromEntries(rowOf('录入示例', 1).map((h, i) => [String(h), rowOf('录入示例', r)[i] ?? null])));
-    expect(await preview(book(samples, head))).toMatchObject({ format: 'sku', failed: [], ready: [{ code: '02010001' }, { code: '01020001' }, { code: '04010001' }] });
-    const [used] = await ctx.sql<{ top: number }[]>`SELECT max(right(code, 4)::int) AS top FROM materials WHERE code ~ '^0907[0-9]{4}$'`;
-    const row = Array.from({ length: 200 }, (_, i) => rowOf('小类', i + 2)).find((r) => String(r[0]).startsWith('0907'))!;
-    expect(Number(row[2])).toBe(used!.top + 1);
+    expect(await preview(book(samples, head))).toMatchObject({ format: 'sku', failed: [], ready: [{ code: await next(1, '0201') }, { code: await next(1, '0102') }, { code: await next(1, '0401') }] });
+    expect(rowOf('小类', 2)).toEqual([expect.stringMatching(/^\d{4} /), expect.stringMatching(/^\d{2} /)]);
+  });
+});
+
+describe('全部覆盖', () => {
+  it('表里写的编码是别的物品的：那一样不停用（可能是改了名称的它），这一行有没有填错都一样', async () => {
+    const [a, b] = [(await named('先来的'))!, (await named('先来的二'))!];
+    const f = { ...book([line('改了名的甲', { SKU编码: a.code }), line('改了名的乙', { SKU编码: b.code, 库存单位: null }), line('再导一样', { SKU编码: b.code, 采购单位: null })]), mode: 'replace' };
+    const p = await preview(f);
+    expect(p.updates).toEqual([]);
+    expect(p.ready).toMatchObject([{ row: 4, code: await next(), name: '改了名的甲' }]);
+    expect(said(p.warnings, 4)).toContain(`表里写的编码 ${a.code} 是「先来的`);
+    expect(said(p.failed, 5)).toContain(`原物料 ${b.code}「先来的二」保留不动`);
+    // 名称是一样、编码是另一样的，又没填全：两样都留着
+    const c = (await named('再导一样'))!;
+    expect(said(p.failed, 6)).toContain(`${b.code}「先来的二」、${c.code}「再导一样」保留不动`);
+    const off = p.deactivate.map((x) => x.code);
+    expect(off.length).toBeGreaterThan(0);
+    expect(off).not.toContain(a.code);
+    expect(off).not.toContain(b.code);
+    expect(off).not.toContain(c.code);
+  });
+  it('表里写了编码的按编码更新，没写的问过再更新、编码不变；新的接着编号', async () => {
+    const [a, b] = [(await named('先来的'))!, (await named('先来的二'))!];
+    const f = { ...book([line('先来的', { SKU编码: a.code, 品牌: '新牌子' }), line('先来的二', { 品牌: '二牌子' }), line('覆盖新来的'), line('再导一样', { 库存单位: null })]), mode: 'replace' };
+    const kept = (await named('再导一样'))!;
+    const sameNames = [{ row: 5, same: b.code, seen: [b.code] }];
+    const fresh = await next();
+    const p = await preview({ ...f, sameNames });
+    expect(p.updates.map((x) => [x.row, x.code, x.from])).toEqual([
+      [4, a.code, null],
+      [5, b.code, null],
+    ]);
+    expect(p.ready).toMatchObject([{ row: 6, code: fresh }]);
+    // 没写编码的那一行有问题：原来那样按名称认得出，不当成「表里没有」停用
+    expect(said(p.failed, 7)).toContain(`原物料 ${kept.code}「再导一样」保留不动`);
+    expect(p.deactivate.some((x) => x.code === kept.code)).toBe(false);
+    const r = await apply(f, { sameNames, confirmReplace: true });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import).toMatchObject({ createdCount: 1, updatedCount: 2, renamedCount: 0, numbered: [{ row: 6, code: fresh }] });
+    expect(await get(a.code)).toMatchObject({ id: a.id, brand: '新牌子', active: true });
+    expect(await get(b.code)).toMatchObject({ id: b.id, brand: '二牌子', active: true });
+  });
+
+  it('导错了退回（ES85）：换的编码还原，新建的停用、号还占着；改好表再导认得出，不另建、不撞号', async () => {
+    const bucket = await old('0410009901', '退回旧桶');
+    const f = { ...book([line('退回旧桶', { 规格型号: '20 L' }), line('退回新来的')]), mode: 'replace' };
+    const [first, second] = [await next(1), await next(2)];
+    const r = await apply(f, { sameNames: [{ row: 4, same: '0410009901', seen: ['0410009901'] }], confirmReplace: true });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import.numbered.map((x: { row: number; code: string }) => [x.row, x.code]).sort()).toEqual([
+      [4, expect.any(String)],
+      [5, expect.any(String)],
+    ]);
+    const [b, n] = [(await named('退回旧桶'))!, (await named('退回新来的'))!];
+    expect([b.code, n.code].sort()).toEqual([first, second]);
+    const revert = `${URL}/${r.body.import.id}/revert`;
+    const look = await api(ctx.app, ctx.owner, 'GET', revert);
+    expect(look.body.restore).toMatchObject([{ code: b.code, toCode: '0410009901' }]);
+    expect(look.body.deactivate).toEqual([{ code: n.code, name: '退回新来的' }]);
+    const back = await api(ctx.app, ctx.owner, 'POST', revert, { clientKey: randomUUID(), digest: look.body.digest });
+    expect(back.status, JSON.stringify(back.body)).toBe(201);
+    expect(await named('退回旧桶')).toMatchObject({ id: bucket, code: '0410009901', specification: '', active: true });
+    expect(await named('退回新来的')).toMatchObject({ id: n.id, code: n.code, active: false });
+
+    // 改好表再导：两样都按名称认出来问；旧桶重新发号，不和停用的那一样撞；停用的那一样重新启用、编码不变
+    const again = { ...book([line('退回旧桶', { 规格型号: '18 L' }), line('退回新来的'), line('退回以后才有的')]), mode: 'replace' };
+    expect((await preview(again)).sameNames.map((x) => [x.row, ...x.matches.map((m) => m.code)])).toEqual([
+      [4, '0410009901'],
+      [5, n.code],
+    ]);
+    const sameNames = [
+      { row: 4, same: '0410009901', seen: ['0410009901'] },
+      { row: 5, same: n.code, seen: [n.code] },
+    ];
+    const r2 = await apply(again, { sameNames, confirmReplace: true });
+    expect(r2.status, JSON.stringify(r2.body)).toBe(201);
+    expect(r2.body.import).toMatchObject({ createdCount: 1, updatedCount: 2, renamedCount: 1 });
+    expect(await named('退回新来的')).toMatchObject({ id: n.id, code: n.code, active: true });
+    const [b2, late] = [(await named('退回旧桶'))!, (await named('退回以后才有的'))!];
+    expect(b2.id).toBe(bucket);
+    expect(new Set([b2.code, late.code, n.code]).size).toBe(3);
+    for (const x of [b2, late]) expect(x.code).toMatch(/^0907\d{4}$/);
   });
 });

@@ -126,13 +126,43 @@ describe('改小类与编码', () => {
     expect(searchMaterials([r.body], m.code).exact).toHaveLength(1);
     expect((await api(ctx.app, buyer, 'POST', '/api/inventory/materials', sku({ code: m.code }))).status).toBe(409);
   });
-  it('发过的新编码不再变：改小类不换，手工改被拒；页面打开以后才换码的，晚到的保存也改不回去', async () => {
+  it('换了小类编码跟着换，不带 recode 的旧页面也一样；换回去拿回原来的号，用过的号不给别人；小类没动的不换', async () => {
+    const [a, b] = [await cat('0407'), await cat('0907')];
+    const url = (id: number) => `/api/inventory/materials/${id}`;
+    const m = (await post(buyer, '/api/inventory/materials', sku({ categoryId: a.id }))).body as Material;
+    const next = (await post(buyer, '/api/inventory/materials', sku({ categoryId: a.id }))).body as Material;
+    const body = { ...m, categoryId: b.id, clientKey: randomUUID() };
+    const moved = await put(buyer, url(m.id), body);
+    expect(moved.body).toMatchObject({ code: expect.stringMatching(/^0907\d{4}$/), formerCodes: [m.code], categoryId: b.id, category: '运营器具及设备/清洁工具及容器' });
+    // 没收到结果原样重提：拿回同一个编码，不再编一个
+    expect((await put(buyer, url(m.id), body)).body).toMatchObject({ code: moved.body.code, formerCodes: [m.code] });
+    expect(searchMaterials([moved.body], m.code).exact).toHaveLength(1);
+    // 小类没动：改别的资料、点了换编码都不换
+    expect((await put(buyer, url(m.id), { ...moved.body, name: `${m.name} 改名`, recode: true })).body).toMatchObject({ code: moved.body.code });
+    // 腾出来的号算用过，新建的接着往后
+    const later = (await post(buyer, '/api/inventory/materials', sku({ categoryId: a.id }))).body as Material;
+    expect(Number(later.code)).toBe(Number(next.code) + 1);
+    expect((await put(finance, `${url(m.id)}/classify`, { categoryId: a.id })).body).toMatchObject({ code: m.code, formerCodes: [moved.body.code], categoryId: a.id });
+    expect((await put(finance, `${url(m.id)}/classify`, { categoryId: b.id })).body).toMatchObject({ code: moved.body.code, formerCodes: [m.code] });
+  });
+  it('只改管法、不带小类的不动编码；换了编码，库存和流水还是原来那样东西的', async () => {
     const [a, b] = [await cat('0407'), await cat('0907')];
     const m = (await post(buyer, '/api/inventory/materials', sku({ categoryId: a.id }))).body as Material;
-    const moved = await put(buyer, `/api/inventory/materials/${m.id}`, { ...m, categoryId: b.id, recode: true });
-    expect(moved.body).toMatchObject({ code: m.code, formerCodes: [], categoryId: b.id });
-    expect((await put(finance, `/api/inventory/materials/${m.id}/classify`, { categoryId: a.id, recode: true })).body).toMatchObject({ code: m.code, categoryId: a.id });
-    expect((await put(buyer, `/api/inventory/materials/${m.id}`, { ...moved.body, code: 'HAND-1' })).status).toBe(409);
+    await ctx.sql`UPDATE materials SET stock_milli = 5000 WHERE id = ${m.id}`;
+    expect((await put(finance, `/api/inventory/materials/${m.id}/classify`, { manageMode: 'durable' })).body).toMatchObject({ code: m.code, manageMode: 'durable' });
+    // 页面明说不换编码的（升级前打开的旧页面）也照换
+    expect((await put(buyer, `/api/inventory/materials/${m.id}`, { ...(await get(m.id)), categoryId: b.id, recode: false })).status).toBe(200);
+    expect(await get(m.id)).toMatchObject({ code: expect.stringMatching(/^0907\d{4}$/), stockMilli: 5000, formerCodes: [m.code] });
+  });
+  it('系统编的编码不能手工改；页面打开以后别人换过小类的，晚到的保存被拒，换好的小类和编码不会被改回去', async () => {
+    const [a, b] = [await cat('0407'), await cat('0907')];
+    const m = (await post(buyer, '/api/inventory/materials', sku({ categoryId: a.id }))).body as Material;
+    expect((await put(buyer, `/api/inventory/materials/${m.id}`, { ...m, code: 'HAND-1' })).status).toBe(409);
+    const moved = (await put(finance, `/api/inventory/materials/${m.id}/classify`, { categoryId: b.id })).body as Material;
+    const late = await put(buyer, `/api/inventory/materials/${m.id}`, { ...m, name: '晚到的改名' });
+    expect(late.status).toBe(409);
+    expect(JSON.stringify(late.body)).toContain('CODE_ISSUED');
+    expect(await get(m.id)).toMatchObject({ name: m.name, code: moved.code, categoryId: b.id });
     const id = await old('LATE-1');
     const before = await get(id);
     const now = (await put(finance, `/api/inventory/materials/${id}/classify`, { categoryId: a.id, recode: true })).body as Material;
@@ -184,13 +214,23 @@ describe('整批归类', () => {
       SELECT s.username, a.detail FROM audit_logs a JOIN staff s ON s.id = a.staff_id WHERE a.id = ${r.body.opId}`;
     expect(log).toMatchObject({ username: 'mc-finance', detail: { groups: [{ from: '物料类/清洁用具', materialIds: [...ids].sort((x, y) => x - y) }] } });
     expect(log!.detail.groups[0]!.codes).toContainEqual(['0410000001', done[1]!.code]);
-    // 已经归过的不再动；SKU 列表里勾几样改小类的（reassign）才换，发过的编码不变，旧编码的才换
+    // 已经归过的不再动；SKU 列表里勾几样改小类的（reassign）才换，编码跟着换成新小类的
     expect((await post(finance, `${P}/assign`, { groups: [{ categoryId: c.id, materialIds: ids }] })).status).toBe(422);
     const to = await cat('0708');
     const picked = await post(buyer, `${P}/assign`, { reassign: true, groups: [{ categoryId: to.id, materialIds: [ids[0], other] }] });
-    expect(picked.body).toMatchObject({ materials: 2, recoded: 1 });
-    expect(await get(ids[0]!)).toMatchObject({ code: done[0]!.code, categoryId: to.id });
+    expect(picked.body).toMatchObject({ materials: 2, recoded: 2 });
+    expect(await get(ids[0]!)).toMatchObject({ code: expect.stringMatching(/^0708\d{4}$/), categoryId: to.id, formerCodes: ['0410000003', done[0]!.code] });
     expect((await get(other)).code).toMatch(/^0708\d{4}$/);
+    // 一起换回去：以前在这个小类用过的拿回原号，没用过的发新号；都已经在这个小类的没有要改的
+    const back = { reassign: true, groups: [{ categoryId: c.id, materialIds: [ids[0], other] }] };
+    expect((await post(buyer, `${P}/assign`, back)).body).toMatchObject({ materials: 2, recoded: 2 });
+    expect((await get(ids[0]!)).code).toBe(done[0]!.code);
+    expect(done.map((m) => m.code)).not.toContain((await get(other)).code);
+    expect((await post(buyer, `${P}/assign`, back)).status).toBe(422);
+    // 以前换小类没换编码留下的（编码还是 0907 的）：再归一次，编码跟上
+    await ctx.sql`UPDATE materials SET category_id = ${to.id} WHERE id = ${ids[1]!}`;
+    expect((await post(buyer, `${P}/assign`, { reassign: true, groups: [{ categoryId: to.id, materialIds: [ids[0], ids[1]] }] })).body).toMatchObject({ materials: 2, recoded: 2 });
+    expect((await get(ids[1]!)).code).toMatch(/^0708\d{4}$/);
     expect((await post(buyer, `${P}/assign`, { groups: [{ categoryId: c.id, materialIds: [exact, exact] }] })).status).toBe(400);
     // 归过的不能再在商城那边改文字分类
     const shop = await post(ctx.owner, '/api/erp/shop/materials/batch-category', { materialIds: [ids[0]], category: '别的' });
@@ -207,6 +247,19 @@ describe('整批归类', () => {
     expect([batch.status, ...made.map((r) => r.status)]).toEqual([200, 201, 201, 201, 201]);
     const [n] = await ctx.sql<{ n: number; d: number }[]>`SELECT count(*)::int AS n, count(DISTINCT code)::int AS d FROM materials WHERE category_id = ${c.id}`;
     expect(n!.n).toBe(n!.d);
+  });
+  it('几个人同时往一个小类里改、同时改同一样：都成的不撞号，同一样只换一次', async () => {
+    const [from, to] = [await cat('0702'), await cat('0703')];
+    const made: Material[] = [];
+    for (let i = 0; i < 4; i += 1) made.push((await post(buyer, '/api/inventory/materials', sku({ categoryId: from.id }))).body as Material);
+    const move = (m: Material) => put(buyer, `/api/inventory/materials/${m.id}`, { ...m, categoryId: to.id });
+    const rs = await Promise.all([...made.map(move), post(buyer, '/api/inventory/materials', sku({ categoryId: to.id })), move(made[0]!)]);
+    // 同一样提交了两次（两个操作编号）：先到的换好，后到的编码对不上，请刷新
+    expect(rs.map((r) => r.status).sort()).toEqual([200, 200, 200, 200, 201, 409]);
+    const now = await Promise.all(made.map((m) => get(m.id)));
+    expect(now.every((m) => m.code.startsWith('0703'))).toBe(true);
+    expect(now.map((m) => m.formerCodes)).toEqual(made.map((m) => [m.code]));
+    expect(new Set(now.map((m) => m.code)).size).toBe(4);
   });
   it('四千多样一次归得完', async () => {
     const rows = await ctx.sql<{ id: number }[]>`INSERT INTO materials (code, name, category, inventory_unit, purchase_unit, purchase_factor_milli)
@@ -366,10 +419,11 @@ describe('门店《SKU 录入》表', () => {
     const url = '/api/inventory/material-imports';
     const p = await api(ctx.app, buyer, 'POST', `${url}/preview`, { ...f, mode: 'append' });
     expect(p.status, JSON.stringify(p.body)).toBe(200);
-    expect(p.body).toMatchObject({ ready: [{ code: '01070055' }], failed: [] });
+    // 表里的编码、流水号（55）不用，系统按小类接着编（店主 2026-12-27，ES79）
+    expect(p.body).toMatchObject({ ready: [{ code: '01070001' }], failed: [] });
     const r = await api(ctx.app, buyer, 'POST', url, { ...f, mode: 'append', clientKey: randomUUID() });
     expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);
-    const [row] = await ctx.sql<{ id: number }[]>`SELECT id FROM materials WHERE code = '01070055'`;
+    const [row] = await ctx.sql<{ id: number }[]>`SELECT id FROM materials WHERE code = '01070001'`;
     expect(await get(Number(row!.id))).toMatchObject({
       specification: '400g/盒',
       category: '餐饮食材/豆制品',
@@ -381,7 +435,7 @@ describe('门店《SKU 录入》表', () => {
       shelfLifeDays: 7,
       lowStockMilli: 10000,
     });
-    expect((await post(buyer, '/api/inventory/materials', sku({ categoryId: (await cat('0107')).id }))).body.code).toBe('01070056');
+    expect((await post(buyer, '/api/inventory/materials', sku({ categoryId: (await cat('0107')).id }))).body.code).toBe('01070002');
   });
 });
 

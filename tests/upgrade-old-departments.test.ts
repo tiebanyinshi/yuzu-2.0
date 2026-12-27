@@ -4,10 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { createSql, type Sql } from '../src/server/db';
-import { migrate } from '../src/server/migrate';
-import { schemaBefore, TEST_DB } from './helpers';
+import { migrateBefore, schemaBefore, TEST_DB } from './helpers';
 
 const FILE = '1152_old_departments.sql';
+/** 升到 1159 之前就停：那一份把 1152 留下的旧部门接着收，另有 tests/upgrade-old-departments-quota.test.ts */
+const NEXT = '1159_old_departments_quota.sql';
 let sql: Sql;
 beforeAll(() => {
   sql = createSql(TEST_DB, { max: 1 });
@@ -44,7 +45,7 @@ test('迁移 1152 · 旧小仓收掉', async ({ step }) => {
     await schemaBefore(sql, FILE);
     const spa = await dept('SPA');
     await sql`INSERT INTO stock_count_reminders (warehouse_id, kind, period) VALUES (${spa.wh}, 'stock', '2026-12-01')`;
-    await migrate(sql);
+    await migrateBefore(sql, NEXT);
     expect(await names()).toEqual(['员工食堂']);
     expect((await sql`SELECT 1 FROM warehouses w LEFT JOIN departments d ON d.id = w.department_id WHERE w.kind = 'department' AND d.id IS NULL`).length).toBe(0);
   });
@@ -63,7 +64,7 @@ test('迁移 1152 · 旧小仓收掉', async ({ step }) => {
     await sql`INSERT INTO settings (key, value) VALUES ('stock_usage_rules', ${sql.json({ enabled: true, saleWarehouseId: 1, recipeWarehouseId: pantry.wh })})
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
     const before = await facts();
-    await migrate(sql);
+    await migrateBefore(sql, NEXT);
     expect(await dept('康美部')).toMatchObject({ id: spa.id, wh: spa.wh, orgKey: 'kangmei', active: true });
     expect((await sql`SELECT 1 FROM departments WHERE id = ${fresh.id}`).length).toBe(0);
     expect(await facts()).toEqual(before);
@@ -76,7 +77,7 @@ test('迁移 1152 · 旧小仓收掉', async ({ step }) => {
     await schemaBefore(sql, FILE);
     const [spa, kang] = [await use('SPA'), await use('康美部')];
     const before = await facts();
-    await migrate(sql);
+    await migrateBefore(sql, NEXT);
     expect([await dept('SPA'), await dept('康美部')]).toMatchObject([
       { id: spa.id, orgKey: null },
       { id: kang.id, orgKey: 'kangmei' },
@@ -101,7 +102,7 @@ test('迁移 1152 · 旧小仓收掉', async ({ step }) => {
     const before = [await names(), await facts()];
     await sql.unsafe(await readFile(new URL('../docs/rollback/1152_old_departments.down.sql', import.meta.url), 'utf8'));
     await expect(gone()).rejects.toThrow('仓库不能删除或改归属');
-    await migrate(sql);
+    await migrateBefore(sql, NEXT);
     expect([await names(), await facts()]).toEqual(before);
   });
 });

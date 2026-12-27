@@ -23,18 +23,22 @@ export function SameNames({ preview, picks, busy, onPick }: { preview: MaterialI
   const list = preview.sameNames;
   const left = sameLeft(list, picks);
   const single = left.filter((x) => x.matches.length === 1);
+  const gone = preview.mode === 'replace' ? '，原来那样表里没有的话会停用' : '';
   return (
     <div className="space-y-3 rounded-lg border border-yuzu/50 bg-yuzu-soft/40 p-4" data-testid="material-import-same">
       <div className="space-y-1">
         <p className="text-[13px] font-bold text-ink">
-          有 {list.length} 行编码不同，但名称和规格与已有的或表里前面的相同，是不是同一样？{left.length > 0 ? `（还有 ${left.length} 行没选）` : '（都选好了，可以改）'}
+          有 {list.length} 行{preview.format === 'sku' ? '' : '编码不同，但'}名称和规格与已有的{preview.format === 'sku' ? '' : '或表里前面的'}相同，是不是同一样？
+          {left.length > 0 ? `（还有 ${left.length} 行没选）` : '（都选好了，可以改）'}
         </p>
         <p className="text-[12.5px] leading-relaxed text-ink-2">
           {preview.mode === 'append'
             ? preview.format === 'sku'
-              ? '同一样：不新建。原来那样还是旧编码的，改成表里的编码、按这一行补齐资料，库存和单据跟着它；已经是八位新编码的不改。不是同一样：照表里的编码新建一样，库存分开记。'
+              ? '同一样：不新建。原来那样还是旧编码的，换成系统编的新编码、按这一行补齐资料，库存和单据跟着它；已经是八位新编码的不改。不是同一样：另外编号新建一样，库存分开记。'
               : '同一样：这一行不新建，原来那样不改。不是同一样：照表里的编码新建一样，库存分开记。'
-            : '同一样：不新建，把原来那样按这一行更新、改成表里的编码，库存跟着它（表里另有一行已经对上它的，这一行就不导入）。不是同一样：照建，原来那样表里没有的话会停用。'}
+            : preview.format === 'sku'
+              ? `同一样：不新建，把原来那样按这一行更新，库存跟着它；还是旧编码的换成系统编的新编码（表里另有一行已经对上它的，这一行就不导入）。不是同一样：另外编号新建${gone}。`
+              : `同一样：不新建，把原来那样按这一行更新、改成表里的编码，库存跟着它（表里另有一行已经对上它的，这一行就不导入）。不是同一样：照建${gone}。`}
         </p>
       </div>
       {left.length > 0 && (
@@ -83,7 +87,7 @@ function SameRow({ x, pick, busy, onPick }: { x: MaterialImportSameName; pick: M
     <li className="px-3 py-2.5" data-testid={`material-import-same-${x.row}`}>
       <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
         <span className="num font-bold">第 {x.row} 行</span>
-        <span className="num text-ink-3">{x.code}</span>
+        {x.code && <span className="num text-ink-3">{x.code}</span>}
         <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{x.name}</span>
         <Detail specification={x.specification} unit={x.unit} />
       </p>

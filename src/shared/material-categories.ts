@@ -55,12 +55,18 @@ export interface MaterialCategory {
 export const CATEGORY_TEXT_MAX = 16;
 /** SKU 编码 = 小类四位 + 流水四位（店主 2026-12-26，门店《SKU 录入》表）：1–9999，同一个小类里不重复 */
 export const MATERIAL_SERIAL_DIGITS = 4;
-const ISSUED_CODE_RE = /^[0-9]{8}$/;
+export const ISSUED_CODE_RE = /^[0-9]{8}$/;
 /**
  * 是不是已经按现在的规则发过的编码：八位数字，前四位是分类表里有的小类（停用的也算）。
- * 发过的不再变，改到别的小类也不换；不是的（原来十位的、手填的）归类时换成八位，旧的留着搜得到
+ * 发过的不能手工改，只在换小类时由系统换成新小类的（店主 2026-12-27「修改分类就生成新的SKU编码」）；换掉的旧编码都留着搜得到
  */
 export const isIssuedCode = (code: string, categoryCodes: ReadonlySet<string>): boolean => ISSUED_CODE_RE.test(code) && categoryCodes.has(code.slice(0, 4));
+/**
+ * 归到这个小类不用另外发号的编码：现在的就是这个小类的，或以前在这个小类用过的（换回来时拿回原号，贴过的标签又对得上）。
+ * 都没有是 null，要发新号
+ */
+export const ownCodeIn = (m: { code: string; formerCodes?: readonly string[] | undefined }, categoryCode: string): string | null =>
+  [m.code, ...[...(m.formerCodes ?? [])].reverse()].find((c) => ISSUED_CODE_RE.test(c) && c.startsWith(categoryCode)) ?? null;
 
 /** 「分类与编码」页的一行：多带有几样 SKU（有 SKU 的小类编码不能改） */
 export interface MaterialCategoryRow extends MaterialCategory {
@@ -98,7 +104,7 @@ export interface MaterialCategoryOpResult {
   categories: number;
   /** 跟着改到的 SKU 几样 */
   materials: number;
-  /** 归类时一起换了新编码的几样（增改、导入小类时是 0） */
+  /** 归类时一起换了编码的几样（增改、导入小类时是 0） */
   recoded: number;
 }
 

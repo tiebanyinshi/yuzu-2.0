@@ -1,7 +1,16 @@
 // SKU 上的归类与管法：新增 / 编辑 SKU 里的几格、勾选几样批量改小类、名称相近的提醒、财务与库管点开一样时的小窗（只有自己能改的几项）。
 import { useState, type ReactNode } from 'react';
 import type { Material } from '@shared/inventory';
-import { DEFAULT_MANAGE_MODE, isIssuedCode, MANAGE_MODE_HINTS, MANAGE_MODE_LABELS, MANAGE_MODES, type ManageMode, type MaterialCategoryOpResult } from '@shared/material-categories';
+import {
+  DEFAULT_MANAGE_MODE,
+  MANAGE_MODE_HINTS,
+  MANAGE_MODE_LABELS,
+  MANAGE_MODES,
+  ownCodeIn,
+  type ManageMode,
+  type MaterialCategory,
+  type MaterialCategoryOpResult,
+} from '@shared/material-categories';
 import type { SimilarMaterial } from '@shared/material-similar';
 import { ApiError } from '../../../lib/api';
 import { useCan } from '../../../lib/session';
@@ -16,18 +25,32 @@ export interface ClassifyForm {
   categoryId: number | null;
   /** '' = 照小类 */
   manageMode: ManageMode | '';
+  /** 小类没动，单独换一个编码；换了小类的不用勾，一定换 */
   recode: boolean;
 }
 export const classifyForm = (m: Material | null): ClassifyForm => ({ categoryId: m?.categoryId ?? null, manageMode: m?.manageMode ?? '', recode: false });
 
-/** 小类、管法、要不要换新编码。material 为空是新增（编码留空自动编） */
+/** 已有的一样归到这个小类，编码会换成什么（店主 2026-12-27「修改分类就生成新的SKU编码」）；本来就是这个小类的编码返回 null */
+function codeIn(material: Material | null, cat: MaterialCategory | undefined): string | null {
+  if (!material || !cat) return null;
+  const own = ownCodeIn(material, cat.code);
+  return own === material.code ? null : own ? `${own}（以前在这个小类用过的）` : `${cat.code} 开头的新编码`;
+}
+/** 保存以后编码换不换：换了小类就换，小类没动的勾了才换 */
+export const willRecode = (material: Material | null, form: ClassifyForm, cats: readonly MaterialCategory[]): boolean =>
+  (form.recode || form.categoryId !== (material?.categoryId ?? null)) &&
+  codeIn(
+    material,
+    cats.find((c) => c.id === form.categoryId),
+  ) !== null;
+
+/** 小类、管法、编码会换成什么。material 为空是新增（编码留空自动编） */
 export function ClassifyFields({ material, form, onChange, className }: { material: Material | null; form: ClassifyForm; onChange: (p: Partial<ClassifyForm>) => void; className?: string }) {
   const q = useMaterialCategories();
   const cats = q.data?.rows ?? [];
   const cat = cats.find((c) => c.id === form.categoryId);
-  const moved = !!material && !!form.categoryId && form.categoryId !== material.categoryId;
-  // 已经发过八位新编码的不再换；还是旧编码的，归类时默认一起换
-  const issued = !!material && isIssuedCode(material.code, new Set(cats.map((c) => c.code)));
+  const next = codeIn(material, cat);
+  const moved = form.categoryId !== (material?.categoryId ?? null);
   const ofCategory = cat?.manageMode ?? DEFAULT_MANAGE_MODE;
   return (
     <>
@@ -44,7 +67,7 @@ export function ClassifyFields({ material, form, onChange, className }: { materi
           value={form.categoryId}
           disabled={!q.data}
           placeholder={q.error ? '分类表没取回来，请刷新' : '请选小类'}
-          onChange={(c) => onChange({ categoryId: c.id, recode: !!material && !issued })}
+          onChange={(c) => onChange({ categoryId: c.id, recode: false })}
           testId="material-category"
         />
       </Field>
@@ -58,11 +81,17 @@ export function ClassifyFields({ material, form, onChange, className }: { materi
           ))}
         </Select>
       </Field>
-      {moved && issued && <p className="text-[12.5px] text-ink-3 sm:col-span-6">编码 {material.code} 不变：发过的编码，改小类也不换。</p>}
-      {material && !issued && !!form.categoryId && (
+      {material && next && moved && (
+        <p className="text-[13px] text-ink-2 sm:col-span-6" data-testid="material-code-change">
+          编码跟着小类换：<span className="num">{material.code}</span> → {next}。旧编码照样搜得到，库存和单据不动。
+        </p>
+      )}
+      {material && next && !moved && (
         <div className="sm:col-span-6">
           <ConfirmCheck checked={form.recode} onChange={(recode) => onChange({ recode })}>
-            <span data-testid="material-recode">换成小类的 8 位新编码（旧编码 {material.code} 照样搜得到，库存和单据不动）</span>
+            <span data-testid="material-recode">
+              编码换成 {next}（旧编码 {material.code} 照样搜得到，库存和单据不动）
+            </span>
           </ConfirmCheck>
         </div>
       )}
@@ -97,7 +126,7 @@ export function SimilarNotice({ list, action }: { list: readonly SimilarMaterial
   );
 }
 
-/** 勾了几样一起改小类：还是旧编码的一起换成新编码，发过新编码的不变 */
+/** 勾了几样一起改小类：编码跟着换成新小类的 */
 export function BatchClassifyButton({ picked, onDone }: { picked: readonly number[]; onDone: () => void }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -118,8 +147,7 @@ export function BatchClassifyButton({ picked, onDone }: { picked: readonly numbe
       summary: `${picked.length} 样 SKU 归到 ${cat.code} ${cat.name}`,
     });
     if (r.status === 'error') return;
-    if (r.status === 'ok')
-      toast({ tone: 'success', title: `${r.result.materials} 样已归到「${cat.name}」`, body: r.result.recoded ? `${r.result.recoded} 样换了新编码，旧编码照样搜得到` : undefined });
+    if (r.status === 'ok') toast({ tone: 'success', title: `${r.result.materials} 样已归到「${cat.name}」`, body: r.result.recoded ? `${r.result.recoded} 样换了编码，旧编码照样搜得到` : undefined });
     setOpen(false);
     onDone();
   };
@@ -132,7 +160,7 @@ export function BatchClassifyButton({ picked, onDone }: { picked: readonly numbe
         open={open}
         onClose={() => setOpen(false)}
         title={`${picked.length} 样一起改小类`}
-        description="还是旧编码的一起换成 8 位新编码，旧编码照样搜得到；已经是新编码的不变。"
+        description="编码跟着换成新小类的，旧编码照样搜得到，库存和单据不动。"
         width="max-w-md"
         footer={
           <>
@@ -176,18 +204,21 @@ export function MaterialPartsDialog({ material: m, onClose }: { material: Materi
   });
   const save = async () => {
     if (!m) return;
+    let code = m.code;
     const classifyChanged = classify && (form.categoryId !== (m.categoryId ?? null) || form.manageMode !== (m.manageMode ?? '') || form.recode);
     const shelfChanged = shelf && (barcode.trim() !== (m.barcode ?? '') || location.trim() !== m.location);
     // 两项权限都有的（自定义岗位）两件事各发各的：前一件没成就停在这里
     if (classifyChanged) {
-      const r = await write.run({
+      const r = await write.run<Material>({
         method: 'PUT',
         url: `/api/inventory/materials/${m.id}/classify`,
-        body: { categoryId: form.categoryId, manageMode: form.manageMode || null, recode: form.recode },
+        // 小类没动的不带：页面打开以后别人换过小类，只改管法不会把小类和编码换回去
+        body: { categoryId: form.recode || form.categoryId !== (m.categoryId ?? null) ? form.categoryId : undefined, manageMode: form.manageMode || null, recode: form.recode },
         summary: `${m.code} ${m.name} 改小类、管法`,
       });
       if (r.status === 'error') return;
       if (r.status === 'uncertain') return onClose();
+      code = r.result.code;
     }
     if (shelfChanged) {
       const r = await write.run({
@@ -199,7 +230,7 @@ export function MaterialPartsDialog({ material: m, onClose }: { material: Materi
       if (r.status === 'error') return;
       if (r.status === 'uncertain') return onClose();
     }
-    if (classifyChanged || shelfChanged) toast({ tone: 'success', title: '已保存', body: m.name });
+    if (classifyChanged || shelfChanged) toast({ tone: 'success', title: '已保存', body: code === m.code ? m.name : `${m.name}，编码换成 ${code}` });
     onClose();
   };
   return (

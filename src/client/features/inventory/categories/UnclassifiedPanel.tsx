@@ -161,8 +161,7 @@ export function UnclassifiedPanel({ categories, onBack }: { categories: readonly
         }
       >
         <p className="text-[14px] leading-relaxed text-ink-2">
-          归到 {chosen.length} 个小类，还是旧编码的换成 8 位新编码（小类 4 位 + 流水 4 位）。<b className="text-ink">新编码发了以后不再变</b>
-          ，以后改小类也不换；旧编码照样搜得到，已经贴好的标签和导入表格继续能用。
+          归到 {chosen.length} 个小类，编码换成这个小类的 8 位新编码（小类 4 位 + 流水 4 位）。旧编码照样搜得到，已经贴好的标签和导入表格继续能用。
         </p>
       </Dialog>
     </section>

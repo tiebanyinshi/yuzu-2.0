@@ -50,6 +50,8 @@ export interface ImportLine {
   quoteCell: ((name: string) => string) | null;
   /** SCM 表「处理结果：待确认」、新编号还没定、先用原物品编号导入的行（店主 2026-12-11，ES35）：备注记「新编号待确认」 */
   pendingCode: boolean;
+  /** 《SKU 录入》表的行：要新建、或已有的换了小类时，在哪个小类里接着编号（店主 2026-12-27，ES79、DA83）；没写小类、小类不对的、别的表是 null */
+  numberIn: { id: number; code: string; name: string } | null;
 }
 
 /** 规范名 → 表头里可能的写法 */
@@ -125,7 +127,7 @@ const NORM_ALIASES = Object.fromEntries(Object.entries(ALIASES).map(([k, v]) => 
 export const isMaterialHeader = (cells: string[]) => {
   const set = new Set(cells.map(normHeader));
   const has = (name: string) => NORM_ALIASES[name]!.some((a) => set.has(a));
-  // 《SKU 录入》表的编码能按小类和流水号算，没有编码那一列也认
+  // 《SKU 录入》表的编码由系统编，没有编码那一列也认
   return has('名称') && (has('编码') || has('建档小类'));
 };
 

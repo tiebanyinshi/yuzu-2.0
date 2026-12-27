@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { Department } from '../src/shared/inventory';
+import { runMinuteJobs } from '../src/server/jobs';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, milli as q, PASSWORD, setup, type TestContext } from './helpers';
@@ -194,6 +195,9 @@ test('停用不在组织架构里的部门', async ({ step }) => {
   });
 });
 
+/** 系统自己的定时任务都跑一遍（周一上午，每周的也到点）：它们给每个部门记的东西不算这个部门用过 */
+const runJobs = () => runMinuteJobs({ sql: ctx.sql, config: ctx.config }, { info: () => {}, error: () => {} }, { now: new Date('2027-01-04T02:00:00Z'), birthday: false });
+
 test('旧部门：名字起错的归到真正的部门，从来没用过的删掉（docs/DEPT_ORG.md 第 7 节）', async ({ step }) => {
   const take = (id: number, intoId: number, cookie = ctx.owner) => api(ctx.app, cookie, 'POST', `/api/inventory/departments/${id}/take`, { intoId });
   const drop = (id: number, cookie = ctx.owner) => api(ctx.app, cookie, 'POST', `/api/inventory/departments/${id}/delete`, {});
@@ -208,6 +212,7 @@ test('旧部门：名字起错的归到真正的部门，从来没用过的删�
     const a = await hire('do_j', { position: 'male.staff', departmentId: old });
     const b = await hire('do_k', { position: 'outreach.staff' });
     expect(await homeOf(b)).toBe(fresh.id);
+    await runJobs();
     const before = await facts(old);
     expect(before.stock).toHaveLength(1);
     const r = await take(old, fresh.id);
@@ -240,6 +245,8 @@ test('旧部门：名字起错的归到真正的部门，从来没用过的删�
   await step('没用过的删掉，用着它的人先换到自己岗位的部门；没地方换的删不掉', async () => {
     const id = await single('多余小仓');
     const a = await hire('do_l', { position: 'male.staff', departmentId: id });
+    await runJobs();
+    expect(await ctx.sql`SELECT 1 FROM gf_quota_weeks WHERE department_id = ${id}`).toHaveLength(1);
     expect((await drop(id)).status).toBe(200);
     expect(await named('多余小仓')).toBeUndefined();
     expect(await homeOf(a)).toBe((await named('男宾部'))!.id);

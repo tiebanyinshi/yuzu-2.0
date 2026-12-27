@@ -8,6 +8,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { ISSUED_CODE_RE } from '@shared/material-categories';
 import type { MaterialImportKept, MaterialImportResult, MaterialImportRevertPreview } from '@shared/inventory';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import { guard } from '../../auth/guard';
@@ -54,12 +55,13 @@ type Field = Exclude<keyof Snap, 'id' | 'active'>;
 
 /**
  * 一起改、一起退的几项：组里有一项后来又改过，这一组都不动。
- * 单位、换算、参考价、低库存提醒放一组：参考价按采购单位记、提醒按库存单位记，只退一半数就不对了
+ * 单位、换算、参考价、低库存提醒放一组：参考价按采购单位记、提醒按库存单位记，只退一半数就不对了。
+ * 编码、分类放一组：换了小类编码跟着换（店主 2026-12-27，DA83），只退一项两边就对不上
  */
+const CODE_GROUP: Partial<Record<Field, string>> = { code: '编码', formerCodes: '编码', category: '分类', categoryId: '分类', manageMode: '管法' };
 const GROUPS: Partial<Record<Field, string>>[] = [
-  { code: '编码', formerCodes: '编码' },
+  CODE_GROUP,
   { name: '名称' },
-  { category: '分类', categoryId: '分类', manageMode: '管法' },
   { specification: '规格' },
   { brand: '品牌' },
   {
@@ -87,8 +89,14 @@ const readSnaps = (db: Db, ids: readonly number[]) => db<Snap[]>`
   FROM materials WHERE id = ANY(${[...ids]}::bigint[]) ORDER BY id`;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-/** 归了小类的，文字分类跟着小类走（小类后来改了名不算有人改过这样物料） */
-const sameField = (k: Field, a: Snap, b: Snap) => (k === 'category' && a.categoryId !== null && a.categoryId === b.categoryId) || same(a[k], b[k]);
+/** 归了小类的，文字分类跟着小类走（小类后来改了名不算有人改过这样物料）；旧编码只看现在的编码动没动（换走又换回来的不算改过） */
+const sameField = (k: Field, a: Snap, b: Snap) => (k === 'category' && a.categoryId !== null && a.categoryId === b.categoryId) || (k === 'formerCodes' && a.code === b.code) || same(a[k], b[k]);
+/**
+ * 编码退回去以后的旧编码：和导入以前一样。那次是换了小类才换码的，系统编给它的八位号另外留着：
+ * 用过的号不能再给别的物品，以后再换到那个小类也拿回它（DA84）
+ */
+const formerAfter = (b: Snap, a: Snap, m: Snap) =>
+  a.categoryId === b.categoryId ? b.formerCodes : [...b.formerCodes, ...[...m.formerCodes, m.code].filter((c) => ISSUED_CODE_RE.test(c) && c !== b.code && !b.formerCodes.includes(c))];
 
 /**
  * 留底：改之前调一次，拿到的函数在改完、写了导入记录以后再调（都在导入那个事务里，物料已经锁住）。
@@ -263,7 +271,7 @@ async function planRevert(db: Db, t: Target): Promise<RevertPlan> {
         back = back.filter((k) => k !== 'decimals');
       }
       for (const k of back) {
-        Object.assign(next, { [k]: b[k] });
+        Object.assign(next, { [k]: k === 'formerCodes' ? formerAfter(b, a, m) : b[k] });
         fields.add(group[k]!);
       }
     }
@@ -330,9 +338,11 @@ async function dropTaken(db: Db, restore: { now: Snap; next: Snap; fields: Set<s
     if (r.next.code !== r.now.code) {
       const o = others.find((x) => x.code === r.next.code || x.formerCodes.includes(r.next.code));
       if (o) {
-        keep(r.now, `原来的编码 ${r.next.code} 已经给了「${o.name}」，编码不改回`);
-        Object.assign(r.next, { code: r.now.code, formerCodes: r.now.formerCodes });
-        r.fields.delete('编码');
+        // 编码退不回去的，分类也不退：编码和分类要对得上
+        const what = Object.values(CODE_GROUP).filter((x, i, all) => r.fields.has(x) && all.indexOf(x) === i);
+        keep(r.now, `原来的编码 ${r.next.code} 已经给了「${o.name}」，${what.join('、')}不改回`);
+        for (const k of Object.keys(CODE_GROUP) as Field[]) Object.assign(r.next, { [k]: r.now[k] });
+        for (const x of what) r.fields.delete(x);
       }
     }
     if (r.next.barcode !== null && r.next.barcode !== r.now.barcode) {

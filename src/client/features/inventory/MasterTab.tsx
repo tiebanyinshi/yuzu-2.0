@@ -48,7 +48,8 @@ import { SupplierBankSection } from './SupplierBank';
 import { profileForm, profilePayload, SupplierProfileFields, SupplierProfileSummary } from './SupplierProfileFields';
 import { usePurchaseRules } from '../purchasing/queries';
 import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar } from './MaterialExtras';
-import { BatchClassifyButton, classifyForm, ClassifyFields, MaterialPartsDialog, similarOf, SimilarNotice, type ClassifyForm } from './categories/MaterialClassify';
+import { lacksPhoto, matchesPhoto, MaterialExportButton, MaterialPhotoDialog, MaterialThumb, type PhotoFilter } from './MaterialPhotos';
+import { BatchClassifyButton, classifyForm, ClassifyFields, MaterialPartsDialog, similarOf, SimilarNotice, willRecode, type ClassifyForm } from './categories/MaterialClassify';
 import { useCategoryWrite, useMaterialCategories } from './categories/useCategories';
 import { FillDialog } from './old-stock/FillDialog';
 import { isIssuedCode, MANAGE_MODE_LABELS } from '@shared/material-categories';
@@ -134,13 +135,16 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
   const [filling, setFilling] = useState<Material | null>(null);
   const fillCount = pool.filter((m) => m.infoPending).length;
   const fillOn = fillOnly && fillCount > 0;
+  // 有没有商品图（店主 2026-12-27）：筛出没图的，照着去补
+  const [photo, setPhoto] = useState<PhotoFilter>('all');
+  const [viewing, setViewing] = useState<Material | null>(null);
   // 按参考价筛（店主 2026-12-27，ES69）：还没设参考价的单独筛出来补。件数跟着选的分类算；看不到单价的人那一列都是空的，不给这个下拉
   const pricesShown = seesPrices(can);
   const [priceFilter, setPriceFilter] = useState<RefPriceFilter>('');
   const inCat = pool.filter((m) => inCategory(m.category, cat));
   const unsetCount = inCat.filter((m) => inRefPriceFilter(m, 'unset')).length;
-  const filtered = !!q.trim() || !!cat || pendingOn || fillOn || inactiveOn || !!priceFilter;
-  const list = inCat.filter((m) => (!pendingOn || hasPendingCode(m.note)) && (!fillOn || m.infoPending) && inRefPriceFilter(m, priceFilter) && matchesMaterial(m, q));
+  const filtered = !!q.trim() || !!cat || pendingOn || fillOn || inactiveOn || !!priceFilter || photo !== 'all';
+  const list = inCat.filter((m) => (!pendingOn || hasPendingCode(m.note)) && (!fillOn || m.infoPending) && inRefPriceFilter(m, priceFilter) && matchesPhoto(m, photo) && matchesMaterial(m, q));
   const allPriced = priceFilter === 'unset' && unsetCount === 0;
   const custom = useCustomListValues(
     'material',
@@ -191,6 +195,19 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             <option value="set">已设参考价（{inCat.length - unsetCount}）</option>
           </Select>
         )}
+        <Select
+          value={photo}
+          onChange={(e) => setPhoto(e.target.value as PhotoFilter)}
+          fullWidth={false}
+          aria-label="按有没有商品图筛选"
+          className="h-9! w-40 text-[13px] font-semibold"
+          disabled={!materials.data}
+          data-testid="material-photo-filter"
+        >
+          <option value="all">商品图不限</option>
+          <option value="without">没有图（{inCat.filter(lacksPhoto).length}）</option>
+          <option value="with">有图（{inCat.filter((m) => m.coverImageId !== null).length}）</option>
+        </Select>
         {pendingCount > 0 && (
           <button
             type="button"
@@ -219,10 +236,11 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             待补资料 {fillCount}
           </button>
         )}
-        {/* 自动外边距把按钮推到右边：多出来的宽度先给搜索框（flex-1 会和它对半分，提示字放不下）。收成一组：窄一些的屏幕上整组换行，不拆成两行 */}
+        {/* 操作按钮一组靠右：一行放不下时整组换到下一行，不会单掉一个。用自动外边距，多出来的宽度先给搜索框（flex-1 会和它对半分，提示字放不下） */}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {classifies && <BatchClassifyButton picked={picked} onDone={() => setPicked([])} />}
           <MaterialShopToolbar />
+          {editable && <MaterialExportButton materials={materials.data} />}
           {editable && (
             <Link
               to="/inventory/materials/import"
@@ -234,7 +252,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             </Link>
           )}
           {editable && (
-            <Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
+            <Button size="sm" variant="primary" className="h-9" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
               新增物料
             </Button>
           )}
@@ -242,7 +260,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
       </div>
       <DataTable
         onPage
-        tableClassName="min-w-[860px]"
+        tableClassName="min-w-[920px]"
         rows={materials.data && list}
         failed={!!materials.error}
         failedTitle={materials.error ? errorMessage(materials.error) : undefined}
@@ -271,6 +289,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                 setFillOnly(false);
                 setStatus('active');
                 setPriceFilter('');
+                setPhoto('all');
               }}
               data-testid="material-filter-clear"
             >
@@ -300,6 +319,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                 },
               ]
             : []),
+          { key: 'photo', header: '商品图', headerClassName: 'w-[64px]', cell: (m) => <MaterialThumb material={m} onOpen={setViewing} /> },
           { key: 'code', header: 'SKU 编码', headerClassName: 'w-[64px]', cellClassName: 'num font-semibold text-ink-3', cell: (m) => m.code },
           {
             key: 'name',
@@ -414,6 +434,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
           },
         ]}
       />
+      <MaterialPhotoDialog material={viewing} onClose={() => setViewing(null)} />
       <FillDialog item={filling} onClose={() => setFilling(null)} />
       <MaterialPartsDialog material={partly && editing !== 'new' ? editing : null} onClose={() => setEditing(null)} />
       <MaterialDialog
@@ -475,6 +496,7 @@ export function MaterialDialog({
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
   const categories = useMaterialCategories();
   const issued = !!m && isIssuedCode(m.code, new Set(categories.data?.rows.map((c) => c.code)));
+  const recoding = willRecode(m, classify, categories.data?.rows ?? []);
   const decimals = Number(form.decimals);
   const factor = parseQty(form.factor, decimals);
   const low = form.low.trim() ? parseQty(form.low, decimals) : null;
@@ -492,7 +514,7 @@ export function MaterialDialog({
   const save = async (confirmSimilar = false) => {
     if (!form.name.trim()) return setError('请填写名称');
     if (!m && !classify.categoryId) return setError('请选小类：编码按小类自动编');
-    if (m && !form.code.trim() && !classify.recode) return setError('请填写编码');
+    if (m && !form.code.trim() && !recoding) return setError('请填写编码');
     if (m && (!form.inventoryUnit.trim() || !form.purchaseUnit.trim())) return setError('请填写库存单位和采购单位');
     if (m && !issueFactor) return setError('请填写领用换算');
     if (!same && form.factor.trim() && !factor) return setError(`换算数量格式不正确（最多 ${decimals} 位小数）`);
@@ -559,7 +581,7 @@ export function MaterialDialog({
     setSimilar(null);
     // 没收到结果：窗口留着，上面能查回、原样重提；查到了照保存成功走（下面 onFound）
     if (r.status === 'uncertain') return;
-    toast({ tone: 'success', title: m ? '已保存' : `已建好，编码 ${r.result.code}`, body: body.name });
+    toast({ tone: 'success', title: m ? '已保存' : `已建好，编码 ${r.result.code}`, body: m && r.result.code !== m.code ? `${body.name}，编码换成 ${r.result.code}` : body.name });
     onSaved?.(r.result);
     onClose();
   };
@@ -609,15 +631,15 @@ export function MaterialDialog({
           label="编码"
           htmlFor="m-code"
           className="sm:col-span-3"
-          hint={!m ? '空着就行，保存时按小类自动编' : classify.recode ? '保存时按小类换新编码' : issued ? '新编码发了以后不再变' : '改了编码，旧编码照样搜得到'}
+          hint={!m ? '空着就行，保存时按小类自动编' : recoding ? '跟着小类换，保存时自动编' : issued ? '系统按小类编的，换小类才会变' : '改了编码，旧编码照样搜得到'}
         >
           <Input
             id="m-code"
-            value={classify.recode ? '' : form.code}
+            value={recoding ? '' : form.code}
             maxLength={16}
-            disabled={classify.recode || issued}
+            disabled={recoding || issued}
             onChange={(e) => set({ code: e.target.value })}
-            placeholder={m && !classify.recode ? undefined : '自动编号'}
+            placeholder={m && !recoding ? undefined : '自动编号'}
             className="num"
           />
         </Field>

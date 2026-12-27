@@ -3,7 +3,7 @@
 //   其实已有：并到原来那一样（material_merge），各仓的数量一起转过去，这一样停用。
 import { useMemo, useState } from 'react';
 import type { Material } from '@shared/inventory';
-import { isIssuedCode } from '@shared/material-categories';
+import { ownCodeIn } from '@shared/material-categories';
 import { sameUnit, tidyName, type MaterialMergeResult } from '@shared/old-stock';
 import { centsToInput, parseYuan } from '@shared/money';
 import { formatQty, parseQty } from '@shared/quantity';
@@ -73,7 +73,8 @@ export function FillDialog({ item, onClose }: { item: Material | null; onClose: 
   if (!item) return null;
   const into = (materials.data ?? []).find((m) => m.id === intoId) ?? null;
   const write = way === 'new' ? save : merge;
-  const issued = isIssuedCode(item.code, new Set(categories.data?.rows.map((c) => c.code)));
+  const cat = categories.data?.rows.find((c) => c.id === form.categoryId);
+  const own = cat && ownCodeIn(item, cat.code);
   const sameUnits = form.purchaseUnit.trim() === item.inventoryUnit;
   const qty = item.stockMilli + item.deptStockMilli;
 
@@ -95,7 +96,7 @@ export function FillDialog({ item, onClose }: { item: Material | null; onClose: 
         name: form.name.trim(),
         specification: form.spec.trim(),
         categoryId: form.categoryId,
-        recode: !issued && !!form.categoryId,
+        recode: !!form.categoryId,
         confirmSimilar,
         purchaseUnit: form.purchaseUnit.trim(),
         purchaseFactorMilli: factor,
@@ -159,7 +160,12 @@ export function FillDialog({ item, onClose }: { item: Material | null; onClose: 
         />
         {way === 'new' ? (
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="小类" htmlFor="f-cat" className="sm:col-span-2" hint={issued ? '编码已经发了，改小类也不变' : `保存后按小类编 8 位正式编码，${item.code} 照样搜得到`}>
+            <Field
+              label="小类"
+              htmlFor="f-cat"
+              className="sm:col-span-2"
+              hint={own === item.code ? `编码 ${item.code} 就是这个小类的，不用换` : `保存后编码换成这个小类的 8 位编码，${item.code} 照样搜得到`}
+            >
               <CategoryPicker
                 id="f-cat"
                 categories={categories.data?.rows ?? []}

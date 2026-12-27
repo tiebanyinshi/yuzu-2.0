@@ -845,7 +845,7 @@ export const MATERIAL_IMPORT_COLUMNS = [
 ] as const;
 export const MATERIAL_IMPORT_REQUIRED = ['编码', '名称', '库存单位'] as const;
 /** 一份文件最多多少行（8.3.60 起 5000：SCM 商品分类明细一份 4300 行） */
-export const MATERIAL_IMPORT_MAX_ROWS = 5000;
+export const MATERIAL_IMPORT_MAX_ROWS = 10_000;
 /** SCM 表「处理结果：待确认」、新编号还没定、先用原物品编号导入的物料，备注开头记这几个字（店主 2026-12-11，ES35）；物品资料按它筛 */
 export const PENDING_CODE_NOTE = '新编号待确认';
 export const hasPendingCode = (note: string | null | undefined) => (note ?? '').startsWith(PENDING_CODE_NOTE);
@@ -855,12 +855,16 @@ export const hasPendingCode = (note: string | null | undefined) => (note ?? '').
  *   · append 追加：只建新编码的物料，编码已有的跳过；原物品编号已有的预览里问要不要覆盖（覆盖 = 原物料改成新编号、按表更新，不覆盖 = 跳过）；
  *   · replace 全部覆盖：只保留这次导入的物料——编码已有的按表更新、原物品编号已有的改成新编号再更新、没有的新建，
  *     表里没有的物料一律停用（有库存流水，不能删，停用后档案里默认看不到，要用再启用）。
+ *   · update 按表更新（店主 2026-12-27，docs/ERP_V11.md 第 4.7 节）：导出来改完再导回来用。编码已有的只改表里和现在不一样的，
+ *     空着的格子不改，没有的新建，表里没有的物料不动、不停用。
  */
-export const MATERIAL_IMPORT_MODES = ['append', 'replace'] as const;
+export const MATERIAL_IMPORT_MODES = ['append', 'update', 'replace'] as const;
 /** 导入认出来的是哪种表：门店《SKU 录入》表（现在的模板，按必填选填逐行核对）、SCM 明细与编码总表、原来的模板 */
 export type MaterialSheetKind = 'sku' | 'scm' | 'plain';
 export type MaterialImportMode = (typeof MATERIAL_IMPORT_MODES)[number];
-export const MATERIAL_IMPORT_MODE_LABELS: Record<MaterialImportMode, string> = { append: '追加', replace: '全部覆盖' };
+export const MATERIAL_IMPORT_MODE_LABELS: Record<MaterialImportMode, string> = { append: '追加', update: '按表更新', replace: '全部覆盖' };
+/** SKU 表里的商品图一次最多几张（一张一张传，太多了分几份） */
+export const MATERIAL_IMPORT_MAX_IMAGES = 1000;
 
 /**
  * SKU 物料信息导入（店主 2026-12-11「从同一张表格导入商品和报价」，ES28，docs/ERP_SUPPLY_1209.md 第 17 节）：
@@ -893,6 +897,18 @@ export interface MaterialImportUpdate {
   code: string;
   name: string;
   from: string | null;
+  /** 按表更新：这一样改了什么（「参考价 ¥36.00 → ¥38.00」）；全部覆盖不列 */
+  changes?: string[];
+}
+
+/** 表里带了商品图的一行：图加到哪一样物料上（existing = 物料已有，false = 这次新建的） */
+export interface MaterialImportPicture {
+  row: number;
+  code: string;
+  name: string;
+  existing: boolean;
+  /** 图片在文件里的路径（xl/media/…），页面照它从文件里取图、传上来 */
+  paths: string[];
 }
 
 /** 追加时原物品编号已有的一行（店主 2026-12-05「需要提醒是否覆盖」）：from / fromName 是已有的那样物料 */
@@ -1016,8 +1032,12 @@ export interface MaterialImportPreview {
   quotes: MaterialImportQuote[];
   /** 报价建成待审核（预览里勾「一并提交审核」）；false 建成草稿 */
   submitQuotes: boolean;
-  /** 同一个文件这种方式最近一次写入；全部覆盖可以多确认一次再写（店主 2026-12-11，ES36），repeatNo 是那一次是第几次重写（第一次是 0） */
-  duplicateOf: { id: number; createdAt: string; createdByName: string; repeatNo: number } | null;
+  /** 同一个文件这种方式最近一次写入；按表更新、全部覆盖可以多确认一次再写（店主 2026-12-11，ES36），repeatNo 是那一次是第几次重写（第一次是 0） */
+  duplicateOf: { id: number; createdAt: string; createdByName: string; repeatNo: number; mode: MaterialImportMode } | null;
+  /** 按表更新时表里和现在一样、不用改的几行 */
+  unchanged: number;
+  /** 表里带的商品图：写入时加到已有图的后面 */
+  pictures: MaterialImportPicture[];
 }
 
 export interface MaterialImportResult {
@@ -1032,6 +1052,9 @@ export interface MaterialImportResult {
   deactivatedCount: number;
   /** 停用的物料（导入记录列表里最多带 200 样，看单次记录是全部） */
   deactivated: { code: string; name: string }[];
+  /** 《SKU 录入》表里由系统编的号（店主 2026-12-27，ES79；同上，列表里最多带 200 样） */
+  numberedCount: number;
+  numbered: { row: number; code: string; name: string }[];
   skipped: MaterialImportIssue[];
   failed: MaterialImportIssue[];
   warnings: MaterialImportIssue[];
@@ -1040,8 +1063,11 @@ export interface MaterialImportResult {
   quoteSubmitted: boolean;
   /** 预览之后才没建成的报价（物品没建成、报价编码刚被别人用了） */
   quoteLost: MaterialImportIssue[];
-  /** 同一个文件第几次重写（第一次是 0；只有全部覆盖能重写，ES36） */
+  /** 同一个文件第几次重写（第一次是 0；追加不能重写，ES36） */
   repeatNo: number;
+  /** 加了几张商品图、加到几样物料上 */
+  imageCount: number;
+  imageMaterials: number;
   createdByName: string;
   createdAt: string;
   /** 退回过的：谁、几点、退了什么（店主 2026-12-27，ES85） */

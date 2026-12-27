@@ -31,6 +31,8 @@ export function useShopMasterWrite() {
       ok: (result) => {
         toast({ tone: 'success', title: opts.okTitle });
         void qc.invalidateQueries({ queryKey: ['shop'] });
+        // SKU 维护的列表上也有商品图
+        void qc.invalidateQueries({ queryKey: ['inv'] });
         onSuccess?.(result);
       },
       unsure: { tone: 'info', title: '结果待确认', body: '网络中断或服务器未返回结果，记录已留在本机。请在页面顶部查回结果、按原内容重新提交或确认作废。' },
