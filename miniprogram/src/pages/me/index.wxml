@@ -30,8 +30,8 @@
             <image class="gc-en" src="/assets/brand/touchill-wood.png" mode="aspectFit" />
           </view>
           <text class="h3">绑定会员，看余额、券和会员码</text>
-          <text class="lede">用微信验证过的手机号，自动找到你在门店的会员档案。</text>
-          <button wx:if="{{!mock}}" class="btn primary block" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">用微信手机号绑定</button>
+          <text class="lede">通过手机号快捷验证，自动匹配你在门店的会员档案。</text>
+          <button wx:if="{{!mock}}" class="btn primary block" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">手机号快捷绑定</button>
           <view wx:else class="mock">
             <text class="mock-t">开发版 · 模拟微信（{{mockUser}}）</text>
             <input class="mock-in" type="number" maxlength="11" placeholder="填演示库里会员的手机号" value="{{mockPhone}}" bindinput="onMockPhone" />
@@ -160,8 +160,8 @@
         <image class="gc-en" src="/assets/brand/touchill-wood.png" mode="aspectFit" />
       </view>
       <text class="h3">绑定会员，看余额、券和会员码</text>
-      <text class="lede">用微信验证过的手机号，自动找到你在门店的会员档案。</text>
-      <button wx:if="{{!mock}}" class="btn primary block" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">用微信手机号绑定</button>
+      <text class="lede">通过手机号快捷验证，自动匹配你在门店的会员档案。</text>
+      <button wx:if="{{!mock}}" class="btn primary block" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">手机号快捷绑定</button>
       <view wx:else class="mock">
         <text class="mock-t">开发版 · 模拟微信（{{mockUser}}）</text>
         <input class="mock-in" type="number" maxlength="11" placeholder="填演示库里会员的手机号" value="{{mockPhone}}" bindinput="onMockPhone" />
