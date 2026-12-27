@@ -7,12 +7,21 @@
 
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useBrandFont, warmEmenuFonts } from './brandFont';
-import { nextStable, STAGE_H, STAGE_W, stageLayout, type StableSize, type StageLayout, type ViewportNow } from './viewport';
+import { nextStable, STAGE_H, STAGE_W, stageLayout, ZERO_INSETS, type SafeInsets, type StableSize, type StageLayout, type ViewportNow } from './viewport';
 import './emenu.css';
 
 export { STAGE_H, STAGE_W };
 /** 顶栏的高度（菜品详情的大图从这里往下） */
 export const HEADER_H = 102;
+
+interface BleedBox {
+  x: number;
+  y: number;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
 
 interface StageInfo {
   scale: number;
@@ -21,11 +30,11 @@ interface StageInfo {
   keyboard: boolean;
   /** 动效开着（系统没有要求减少动态效果、后台也没设成简洁） */
   animated: boolean;
-  /** 出血（8.1.6）：屏幕比设计稿多出来的那一圈（设计稿的像素，左右各 x、上下各 y）；工作台的画布、4:3 的屏是 0 */
-  bleed: { x: number; y: number };
+  /** 出血（8.1.6；含 iPad Pro 11 全面屏不对称安全区四边出血）：屏幕比设计稿多出来的那一圈（设计稿像素） */
+  bleed: BleedBox;
 }
 
-const NO_BLEED = { x: 0, y: 0 } as const;
+const NO_BLEED: BleedBox = { x: 0, y: 0, left: 0, right: 0, top: 0, bottom: 0 };
 
 /**
  * 字与按钮放大的一档（8.0.15，docs/EMENU.md 第 12 节）：后台「电子菜单 → 设置 → 字与按钮的大小」是「放大」时为 true。
@@ -68,10 +77,10 @@ export const useBleed = () => useContext(StageContext).bleed;
  */
 export function Bleed({ sides = 'all', style, className, testId }: { sides?: 'all' | 'x' | 'xb' | 'right'; style?: CSSProperties; className?: string; testId?: string }) {
   const b = useBleed();
-  const top = sides === 'all' || sides === 'right' ? -b.y : 0;
-  const bottom = sides === 'x' ? 0 : -b.y;
-  const left = sides === 'right' ? 0 : -b.x;
-  return <div aria-hidden className={className} style={{ position: 'absolute', left, right: -b.x, top, bottom, ...style }} data-testid={testId} />;
+  const top = sides === 'all' || sides === 'right' ? -b.top : 0;
+  const bottom = sides === 'x' ? 0 : -b.bottom;
+  const left = sides === 'right' ? 0 : -b.left;
+  return <div aria-hidden className={className} style={{ position: 'absolute', left, right: -b.right, top, bottom, ...style }} data-testid={testId} />;
 }
 
 const isEditable = (el: Element | null): el is HTMLElement =>
@@ -89,7 +98,32 @@ function readViewport(lastEditAt: number): ViewportNow {
   return { width: window.innerWidth, height: window.innerHeight, visibleTop: vv?.offsetTop ?? 0, visibleHeight: vv?.height ?? window.innerHeight, editing };
 }
 
-const INITIAL: StageLayout = { scale: 1, left: 0, top: 0, shift: 0, visible: STAGE_H, keyboard: false, bleedX: 0, bleedY: 0 };
+/** 读取 iPad Pro 11 英寸第一代等全面屏设备的实时 safe-area-inset（像素）；普通桌面与非全面屏为 0 */
+function readSafeInsets(el: HTMLElement | null): SafeInsets {
+  if (!el || typeof window === 'undefined') return ZERO_INSETS;
+  const cs = window.getComputedStyle(el);
+  const px = (v: string) => {
+    const n = Number.parseFloat(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  return { top: px(cs.paddingTop), right: px(cs.paddingRight), bottom: px(cs.paddingBottom), left: px(cs.paddingLeft) };
+}
+
+const INITIAL: StageLayout = {
+  scale: 1,
+  left: 0,
+  top: 0,
+  shift: 0,
+  visible: STAGE_H,
+  keyboard: false,
+  bleedX: 0,
+  bleedY: 0,
+  bleedLeft: 0,
+  bleedRight: 0,
+  bleedTop: 0,
+  bleedBottom: 0,
+  portrait: false,
+};
 
 export function Stage({
   children,
@@ -112,8 +146,10 @@ export function Stage({
   const stable = useRef<StableSize | null>(null);
   const lastEditAt = useRef(0);
   const stageEl = useRef<HTMLDivElement>(null);
+  const probeEl = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<StageLayout>(INITIAL);
   const [height, setHeight] = useState<number | null>(null);
+  const [portraitDismissed, setPortraitDismissed] = useState(false);
   const [reduce, setReduce] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
   // 字体开机就备好（第一次切英文不等下载，8.1.6）
@@ -121,20 +157,48 @@ export function Stage({
 
   useLayoutEffect(() => {
     let timer = 0;
+    let orientTimers: number[] = [];
+    let orientRaf = 0;
+    const clearOrient = () => {
+      if (orientRaf) window.cancelAnimationFrame(orientRaf);
+      orientRaf = 0;
+      for (const id of orientTimers) window.clearTimeout(id);
+      orientTimers = [];
+    };
     const update = () => {
       const now = readViewport(lastEditAt.current);
+      const safe = readSafeInsets(probeEl.current);
       stable.current = nextStable(stable.current, now);
       const el = document.activeElement;
       // 输入框的下沿在「没有往上挪」时的位置：按它离舞台上沿多远算（舞台现在挪没挪、挪了多少都不影响这个数），
       // 再让 stageLayout 决定要挪多少
-      const base = stageLayout(stable.current, now, null);
+      const base = stageLayout(stable.current, now, null, safe);
       const stageTop = stageEl.current?.getBoundingClientRect().top ?? base.top;
       const focusBottom = isEditable(el) && stageEl.current?.contains(el) ? el.getBoundingClientRect().bottom - stageTop + base.top : null;
-      const next = stageLayout(stable.current, now, focusBottom);
+      const next = stageLayout(stable.current, now, focusBottom, safe);
       setHeight(stable.current.h);
       setLayout((cur) =>
-        cur.scale === next.scale && cur.left === next.left && cur.top === next.top && cur.visible === next.visible && cur.keyboard === next.keyboard && cur.bleedY === next.bleedY ? cur : next,
+        cur.scale === next.scale &&
+        cur.left === next.left &&
+        cur.top === next.top &&
+        cur.visible === next.visible &&
+        cur.keyboard === next.keyboard &&
+        cur.bleedLeft === next.bleedLeft &&
+        cur.bleedRight === next.bleedRight &&
+        cur.bleedTop === next.bleedTop &&
+        cur.bleedBottom === next.bleedBottom &&
+        cur.portrait === next.portrait
+          ? cur
+          : next,
       );
+      if (!next.portrait) setPortraitDismissed(false);
+    };
+    // iPadOS Safari 横竖屏旋转时 window.innerWidth/innerHeight 和 safe-area 常延迟 1~2 帧更新，补做复核
+    const onOrientation = () => {
+      clearOrient();
+      update();
+      orientRaf = window.requestAnimationFrame(update);
+      orientTimers = [window.setTimeout(update, 150), window.setTimeout(update, 350)];
     };
     const onFocusOut = () => {
       lastEditAt.current = Date.now();
@@ -146,7 +210,7 @@ export function Stage({
     update();
     const vv = window.visualViewport;
     window.addEventListener('resize', update);
-    window.addEventListener('orientationchange', update);
+    window.addEventListener('orientationchange', onOrientation);
     vv?.addEventListener('resize', update);
     vv?.addEventListener('scroll', update);
     document.addEventListener('focusin', update);
@@ -156,8 +220,9 @@ export function Stage({
     mq?.addEventListener?.('change', onMotion);
     return () => {
       window.clearTimeout(timer);
+      clearOrient();
       window.removeEventListener('resize', update);
-      window.removeEventListener('orientationchange', update);
+      window.removeEventListener('orientationchange', onOrientation);
       vv?.removeEventListener('resize', update);
       vv?.removeEventListener('scroll', update);
       document.removeEventListener('focusin', update);
@@ -168,10 +233,10 @@ export function Stage({
 
   const animated = motion && !reduce;
   const brandEn = useBrandFont();
-  // 出血（8.1.6）：两边、上下多出来的那一圈。一次布局里同一个对象，免得下面的人白白重画
-  const bx = layout.bleedX;
-  const by = layout.bleedY;
-  const bleed = useMemo(() => ({ x: bx, y: by }), [bx, by]);
+  // 出血（8.1.6；支持 iPad Pro 11 全面屏不对称四边出血）。一次布局里同一个对象，免得下面的人白白重画
+  const { bleedX: bx, bleedY: by, bleedLeft: bL, bleedRight: bR, bleedTop: bT, bleedBottom: bB } = layout;
+  const bleed = useMemo<BleedBox>(() => ({ x: bx, y: by, left: bL, right: bR, top: bT, bottom: bB }), [bx, by, bL, bR, bT, bB]);
+  const showPortraitHint = layout.portrait && !portraitDismissed && bT >= 48;
   return (
     <StageContext.Provider value={{ scale: layout.scale, visible: layout.visible, keyboard: layout.keyboard, animated, bleed }}>
       <BigContext.Provider value={big}>
@@ -184,19 +249,22 @@ export function Stage({
           data-lang={lang}
           data-size={big ? 'large' : 'design'}
           data-keyboard={layout.keyboard || undefined}
+          data-orientation={layout.portrait ? 'portrait' : 'landscape'}
           data-testid={testId}
         >
+          {/* 读取设备实时 safe-area-inset 的不可见探针（不占位、不接点按） */}
+          <div ref={probeEl} aria-hidden className="em-safe-probe" />
           {/*
-            舞台（8.1.6 起分两层）：外面一层铺满屏幕（设计稿外再加出血那一圈）、在屏幕边上裁；里面一层是 1024 × 768 的设计稿，
-            居中、不裁——底色、压暗层、大图可以从里面往外铺到屏幕边（Bleed），别的东西照旧按设计稿的坐标写。
+            舞台（8.1.6 起分两层）：外面一层铺满屏幕（设计稿外再加四边出血那一圈）、在屏幕边上裁；里面一层是 1024 × 768 的设计稿，
+            在安全区内居中、不裁——底色、压暗层、大图可以从里面往外铺到屏幕边（Bleed），别的东西照旧按设计稿的坐标写。
           */}
           <div
             style={{
               position: 'absolute',
-              left: layout.left - bx * layout.scale,
-              top: layout.top - by * layout.scale,
-              width: STAGE_W + 2 * bx,
-              height: STAGE_H + 2 * by,
+              left: layout.left - bL * layout.scale,
+              top: layout.top - bT * layout.scale,
+              width: STAGE_W + bL + bR,
+              height: STAGE_H + bT + bB,
               transform: `scale(${layout.scale})`,
               transformOrigin: '0 0',
               overflow: 'hidden',
@@ -206,9 +274,9 @@ export function Stage({
           >
             <div
               ref={stageEl}
-              style={{ position: 'absolute', left: bx, top: by, width: STAGE_W, height: STAGE_H, ['--em-bleed-x' as string]: `${bx}px`, ['--em-bleed-y' as string]: `${by}px` }}
+              style={{ position: 'absolute', left: bL, top: bT, width: STAGE_W, height: STAGE_H, ['--em-bleed-x' as string]: `${bR}px`, ['--em-bleed-y' as string]: `${bB}px` }}
               data-emenu-stage
-              data-bleed-x={bx > 0.5 ? Math.round(bx * 10) / 10 : undefined}
+              data-bleed-x={bL > 0.5 ? Math.round(bL * 10) / 10 : undefined}
             >
               {children}
               {/*
@@ -218,6 +286,50 @@ export function Stage({
               <div data-emenu-ghosts aria-hidden style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
             </div>
           </div>
+          {/* 竖屏拿持 iPad Pro 11 时的轻量非阻断引导（画在上方空白出血区，不挡菜品、可点关闭） */}
+          {showPortraitHint && (
+            <div
+              role="status"
+              style={{
+                position: 'fixed',
+                left: 16,
+                right: 16,
+                top: 'max(14px, env(safe-area-inset-top, 0px))',
+                zIndex: 60,
+                display: 'flex',
+                justifyContent: 'center',
+                pointerEvents: 'none',
+              }}
+              data-testid="emenu-portrait-hint"
+            >
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: '8px 14px',
+                  borderRadius: 999,
+                  background: 'var(--em-ink)',
+                  color: 'var(--em-light)',
+                  fontSize: 13,
+                  lineHeight: '18px',
+                  boxShadow: '0 6px 20px rgb(0 0 0 / 0.18)',
+                  pointerEvents: 'auto',
+                }}
+              >
+                <span className={lang === 'en' ? 'em-en' : undefined}>{lang === 'en' ? 'Rotate iPad to landscape for full-screen menu' : '建议横屏使用平板，获得全屏点餐体验'}</span>
+                <button
+                  type="button"
+                  onClick={() => setPortraitDismissed(true)}
+                  aria-label={lang === 'en' ? 'Dismiss' : '关闭提示'}
+                  style={{ border: 0, background: 'none', padding: '0 2px', color: 'var(--em-light)', opacity: 0.78, fontSize: 16, lineHeight: '16px' }}
+                  data-testid="emenu-portrait-hint-close"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </BigContext.Provider>
     </StageContext.Provider>
@@ -255,7 +367,7 @@ export function EmbeddedStage({
   const bx = bleed?.x ?? 0;
   const by = bleed?.y ?? 0;
   const framed = bx > 0 || by > 0;
-  const ctxBleed = useMemo(() => (framed ? { x: bx, y: by } : NO_BLEED), [framed, bx, by]);
+  const ctxBleed = useMemo<BleedBox>(() => (framed ? { x: bx, y: by, left: bx, right: bx, top: by, bottom: by } : NO_BLEED), [framed, bx, by]);
   return (
     <StageContext.Provider value={{ scale, visible: STAGE_H, keyboard: false, animated: false, bleed: ctxBleed }}>
       <BigContext.Provider value={big}>

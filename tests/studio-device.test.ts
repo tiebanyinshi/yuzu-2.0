@@ -31,8 +31,8 @@ import { catalogTotals, dishGaps, dropPages, stalePages, viewTotals } from '../s
 import { makePresetText, patchTextNode, TEXT_PRESETS, textBoxFor } from '../src/client/features/studio/model';
 
 test('目标设备', async ({ step }) => {
-  await step('默认是 11 寸 2388 × 1668、264 ppi；不认识的编号回到默认', () => {
-    expect(DEFAULT_EMENU_DEVICE).toMatchObject({ key: 'tab11', px: { w: 2388, h: 1668 }, ppi: 264, dpr: 2 });
+  await step('默认是 iPad Pro 11 英寸（第一代）2388 × 1668、264 ppi；不认识的编号回到默认', () => {
+    expect(DEFAULT_EMENU_DEVICE).toMatchObject({ key: 'tab11', label: 'iPad Pro 11 英寸（第一代）', px: { w: 2388, h: 1668 }, ppi: 264, dpr: 2 });
     expect(emenuDevice('nope')).toBe(DEFAULT_EMENU_DEVICE);
     expect(emenuDevice('mi124').px).toEqual({ w: 3048, h: 2032 });
   });
@@ -81,11 +81,11 @@ describe('图片清晰度检查', () => {
     checkStudioDoc(doc, { assets: new Map([[ASSET, 1000]]), assetDims: new Map([[ASSET, dims]]), device: DEFAULT_EMENU_DEVICE }).filter((i) => i.nodeId === 'pic' && i.message.includes('发糊'));
 
   test('按图像尺寸与显示区域判断清晰度', async ({ step }) => {
-    await step('图太小、框太大：在 11 寸上会发糊，写清要多大的图', () => {
+    await step('图太小、框太大：在 iPad Pro 11 英寸（第一代）上会发糊，写清要多大的图', () => {
       const issues = blur(withImage(400, 300), { w: 400, h: 300 });
       expect(issues).toHaveLength(1);
       expect(issues[0]!.level).toBe('warn');
-      expect(issues[0]!.message).toContain('11 寸平板（2388 × 1668）');
+      expect(issues[0]!.message).toContain('iPad Pro 11 英寸（第一代）（2388 × 1668）');
       expect(issues[0]!.message).toContain('至少 869 × 652');
     });
     await step('图够大不报；不给设备或图的像素时不查', () => {
