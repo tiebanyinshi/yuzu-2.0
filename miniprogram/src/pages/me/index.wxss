@@ -1,4 +1,4 @@
-/* 绑定 */
+/* 绑定与未登录态 */
 .bindcard {
   display: flex;
   flex-direction: column;
@@ -18,16 +18,16 @@
   width: 100%;
   height: 220rpx;
   margin-bottom: 28rpx;
-  border: 1px solid rgba(196, 166, 126, 0.36);
-  border-radius: 24rpx;
-  background: radial-gradient(90% 100% at 90% 10%, rgba(235, 222, 202, 0.55) 0%, rgba(245, 241, 234, 0.25) 65%), #F7F2E9;
+  border: 1px solid rgba(196, 166, 126, 0.34);
+  border-radius: 28rpx;
+  background: radial-gradient(90% 100% at 90% 10%, rgba(235, 222, 202, 0.62) 0%, rgba(244, 239, 230, 0.25) 65%), var(--well);
+  box-shadow: inset 0 2rpx 6rpx rgba(28, 19, 12, 0.05);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   color: var(--wood);
 }
-/* 主标志与英文字标（木色），宽高按原图比例 */
 .gc-logo {
   width: 96rpx;
   height: 94rpx;
@@ -64,24 +64,445 @@
   padding: 0 24rpx;
   margin-bottom: 16rpx;
   border: 1px solid var(--line);
-  border-radius: 8rpx;
-  background-color: #ffffff;
+  border-radius: 16rpx;
+  background-color: var(--well);
   font-family: var(--font-en);
   font-size: 32rpx;
   letter-spacing: 0.06em;
 }
+.guest-cards {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-gap: 16rpx;
+  margin-top: 28rpx;
+  text-align: left;
+}
+.gc-tile {
+  padding: 22rpx 22rpx;
+  border-radius: 24rpx;
+  background-color: var(--well);
+  border: 1px solid var(--line-soft);
+  box-shadow: inset 0 2rpx 6rpx rgba(28, 19, 12, 0.04);
+}
+.gct-tag {
+  display: inline-block;
+  font-size: 20rpx;
+  font-weight: 700;
+  padding: 2rpx 14rpx;
+  border-radius: 999rpx;
+  background-color: var(--cinnabar-soft);
+  color: var(--cinnabar);
+}
+.gct-tag.jade {
+  background-color: var(--jade-soft);
+  color: var(--jade);
+}
+.gct-t {
+  display: block;
+  margin-top: 12rpx;
+  font-family: var(--font-serif);
+  font-size: 28rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
+}
+.gct-s {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 21rpx;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.guest-menu {
+  width: 100%;
+  margin-top: 24rpx;
+  text-align: left;
+  box-sizing: border-box;
+}
 
-/* 会员卡：隐奢黑胡桃木卡面 */
+/* =========================================================================
+   L3 弧面深胡桃木会员穹顶（四层空间景深升级版）
+   ========================================================================= */
+.me-dome {
+  padding: 24rpx 32rpx 108rpx;
+  color: #FAF4E8;
+  border-radius: 0 0 56rpx 56rpx;
+  background:
+    radial-gradient(92% 90% at 92% 96%, rgba(228, 200, 150, 0.28) 0%, rgba(228, 200, 150, 0) 56%),
+    linear-gradient(180deg, #1E150E 0%, #2C2017 62%, #3D2C1F 100%);
+  box-shadow: 0 24rpx 56rpx -16rpx rgba(24, 16, 10, 0.34);
+}
+.md-prof {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.md-prof-l {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding-right: 16rpx;
+}
+.md-av {
+  width: 92rpx;
+  height: 92rpx;
+  border-radius: 50%;
+  margin-right: 22rpx;
+  flex-shrink: 0;
+  background: linear-gradient(145deg, rgba(228, 200, 150, 0.22), rgba(228, 200, 150, 0.06));
+  border: 2rpx solid rgba(228, 200, 150, 0.56);
+  box-shadow: 0 10rpx 26rpx rgba(0, 0, 0, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.md-av-img {
+  width: 48rpx;
+  height: 47rpx;
+}
+.md-info {
+  flex: 1;
+  min-width: 0;
+}
+.md-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.md-name {
+  font-family: var(--font-serif);
+  font-size: 36rpx;
+  font-weight: 600;
+  color: #FAF4E8;
+  margin-right: 14rpx;
+}
+.md-pill {
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 20rpx;
+  font-weight: 700;
+  background: linear-gradient(135deg, #F0D9AA 0%, #CCA464 100%);
+  color: #1E140D;
+  margin-right: 8rpx;
+}
+.md-pill.warn {
+  background: rgba(166, 69, 47, 0.34);
+  color: #FFD5CC;
+  border: 1px solid rgba(255, 213, 204, 0.36);
+}
+.md-no {
+  display: block;
+  margin-top: 8rpx;
+  font-family: var(--font-en);
+  font-size: 22rpx;
+  letter-spacing: 0.08em;
+  color: rgba(250, 244, 232, 0.68);
+}
+.md-qr-btn {
+  flex-shrink: 0;
+  padding: 14rpx 22rpx;
+  border-radius: 999rpx;
+  background-color: rgba(251, 246, 238, 0.12);
+  border: 1px solid rgba(228, 200, 150, 0.44);
+  color: var(--gold);
+  font-size: 23rpx;
+  font-weight: 600;
+}
+
+/* 穹顶内嵌暗玻璃进度舱 */
+.md-glass {
+  margin-top: 28rpx;
+  padding: 22rpx 24rpx 20rpx;
+  border-radius: 28rpx;
+  background-color: rgba(12, 8, 5, 0.28);
+  border: 1px solid rgba(228, 200, 150, 0.16);
+}
+
+/* L1 悬浮四栏大数字资产岛 */
+.asset-board {
+  position: relative;
+  z-index: 5;
+  margin: -68rpx 32rpx 0;
+  padding: 32rpx 12rpx 28rpx;
+  border-radius: 38rpx;
+  background-color: var(--pure);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: var(--shadow-float), 0 0 0 1px rgba(138, 104, 74, 0.1);
+  display: grid;
+  grid-template-columns: 1.32fr 0.88fr 0.88fr 0.92fr;
+}
+.ab-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  position: relative;
+  padding: 0 8rpx;
+}
+.ab-col::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 16rpx;
+  bottom: 16rpx;
+  width: 1px;
+  background-color: var(--line-soft);
+}
+.ab-col:last-child::after {
+  display: none;
+}
+.ab-v-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.ab-v {
+  font-family: var(--font-lux);
+  font-size: 38rpx;
+  font-weight: 700;
+  color: var(--wood-dark);
+  line-height: 1.1;
+}
+.ab-v.hero-bal {
+  font-size: 36rpx;
+  color: #1A120C;
+}
+.ab-v.cinn {
+  color: var(--cinnabar);
+}
+.ab-dot {
+  position: absolute;
+  right: -14rpx;
+  top: -2rpx;
+  width: 12rpx;
+  height: 12rpx;
+  border-radius: 50%;
+  background-color: var(--cinnabar);
+}
+.ab-k {
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.ab-s {
+  margin-top: 4rpx;
+  font-size: 19rpx;
+  color: var(--muted);
+}
+
+.me-body {
+  padding: 24rpx 32rpx 72rpx;
+}
+
+/* 本赠扣款内嵌微条 */
+.deduct-well {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16rpx 22rpx;
+  border-radius: 22rpx;
+  background-color: var(--well);
+  border: 1px solid rgba(138, 104, 74, 0.08);
+  box-shadow: inset 0 2rpx 5rpx rgba(28, 19, 12, 0.045);
+}
+.dw-txt {
+  flex: 1;
+  min-width: 0;
+  font-size: 22rpx;
+  color: var(--ink-soft);
+  padding-right: 12rpx;
+}
+.dw-go {
+  flex: none;
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--wood);
+}
+
+/* 升级礼遇黑金横幅 */
+.upsell-bar {
+  margin-top: 24rpx;
+  padding: 20rpx 24rpx;
+  border-radius: 28rpx;
+  background: linear-gradient(100deg, #271C14 0%, #443122 100%);
+  box-shadow: var(--rim-gold), 0 14rpx 32rpx -10rpx rgba(24, 16, 10, 0.3);
+  color: #F6E9D0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ub-txt {
+  flex: 1;
+  min-width: 0;
+  padding-right: 16rpx;
+  font-size: 23rpx;
+  line-height: 1.5;
+}
+.ub-go {
+  flex: none;
+  padding: 10rpx 22rpx;
+  border-radius: 999rpx;
+  background: linear-gradient(135deg, #F0D9AA 0%, #CCA464 100%);
+  color: #1E140D;
+  font-size: 22rpx;
+  font-weight: 700;
+}
+
+/* 实心徽章双焦点卡片：联系会员管家 + 待领取礼遇 */
+.perk-duo {
+  display: flex;
+  margin-top: 24rpx;
+}
+.perk-card {
+  flex: 1;
+  background-color: var(--pure);
+  border: 1px solid var(--line-soft);
+  border-radius: 32rpx;
+  padding: 26rpx 24rpx;
+  box-shadow: var(--rim-light), var(--shadow-soft);
+}
+.perk-card.primary {
+  background: linear-gradient(155deg, #FFFFFF 0%, #FBF5EA 100%);
+  border-color: rgba(145, 110, 79, 0.26);
+}
+.perk-card.left {
+  margin-right: 10rpx;
+}
+.perk-card.right {
+  margin-left: 10rpx;
+}
+.pk-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pk-med {
+  width: 58rpx;
+  height: 58rpx;
+  border-radius: 18rpx;
+  background: linear-gradient(145deg, #3C2B1E 0%, #20160F 100%);
+  box-shadow: 0 8rpx 18rpx -6rpx rgba(28, 19, 12, 0.36);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pk-med.jade {
+  background: linear-gradient(145deg, #347A6A 0%, #1E4F44 100%);
+}
+.pk-med-t {
+  font-family: var(--font-art);
+  font-size: 28rpx;
+  color: var(--gold);
+}
+.pk-med.jade .pk-med-t {
+  color: #E8F7F2;
+}
+.pk-arrow {
+  font-size: 32rpx;
+  color: var(--muted);
+  line-height: 1;
+}
+.pk-badge {
+  min-width: 36rpx;
+  height: 36rpx;
+  padding: 0 10rpx;
+  border-radius: 999rpx;
+  background-color: var(--cinnabar);
+  color: #FFFFFF;
+  font-size: 20rpx;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4rpx 12rpx rgba(154, 72, 48, 0.35);
+}
+.pk-title {
+  display: block;
+  margin-top: 18rpx;
+  font-family: var(--font-serif);
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
+}
+.pk-sub {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 21rpx;
+  color: var(--muted);
+}
+
+/* 二级柔和常用服务矩阵 */
+.tool-panel {
+  margin-top: 24rpx;
+  padding: 26rpx 16rpx 24rpx;
+  border-radius: 34rpx;
+  background-color: var(--surface);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--rim-light), var(--shadow-tile);
+}
+.tp-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14rpx 22rpx;
+}
+.tp-t {
+  font-family: var(--font-serif);
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--wood-deep);
+}
+.tp-s {
+  font-size: 21rpx;
+  color: var(--muted);
+}
+.tp-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-gap: 24rpx 8rpx;
+}
+.tp-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.tp-ic {
+  width: 72rpx;
+  height: 72rpx;
+  border-radius: 22rpx;
+  background-color: var(--well);
+  box-shadow: inset 0 2rpx 5rpx rgba(28, 19, 12, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tp-ic.accent {
+  background: linear-gradient(145deg, #F6E9D2 0%, #EAD3AE 100%);
+}
+.tp-sym {
+  font-family: var(--font-serif);
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--wood-deep);
+}
+.tp-lb {
+  margin-top: 10rpx;
+  font-size: 22rpx;
+  color: var(--ink-soft);
+}
+
+/* 会员卡（供 studio-screen 插槽保留） */
 .mcard {
   position: relative;
   padding: 40rpx 36rpx 36rpx;
-  border-radius: 28rpx;
+  border-radius: 32rpx;
   color: var(--card-ink);
   background:
     radial-gradient(110% 90% at 96% 0%, rgba(235, 212, 178, 0.3) 0%, rgba(235, 212, 178, 0) 56%),
     linear-gradient(135deg, var(--card-b) 0%, var(--card-a) 100%);
-  border: 1px solid rgba(196, 166, 126, 0.28);
-  box-shadow: var(--shadow-wood);
+  box-shadow: var(--rim-gold), var(--shadow-wood);
 }
 .mc-top {
   display: flex;
@@ -109,7 +530,6 @@
   letter-spacing: 0.08em;
   color: var(--card-muted);
 }
-/* 卡面右上角的主标志 */
 .mc-mark {
   flex-shrink: 0;
   width: 72rpx;
@@ -146,44 +566,43 @@
 .ladder {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
-  margin-top: 32rpx;
 }
 .step {
   display: flex;
   flex-direction: column;
   align-items: center;
   font-size: 20rpx;
-  color: var(--card-muted);
+  color: rgba(250, 244, 232, 0.56);
 }
 .pip {
-  width: 14rpx;
-  height: 14rpx;
+  width: 12rpx;
+  height: 12rpx;
   margin-bottom: 8rpx;
   border-radius: 50%;
   background-color: var(--card-track);
 }
 .step.done .pip {
-  background-color: var(--card-muted);
+  background-color: var(--gold);
 }
 .step.cur {
-  color: var(--card-ink);
+  color: #FAF4E8;
   font-weight: 600;
 }
 .step.cur .pip {
-  width: 22rpx;
-  height: 22rpx;
+  width: 20rpx;
+  height: 20rpx;
   margin-top: -4rpx;
   margin-bottom: 4rpx;
-  background-color: var(--card-ink);
-  box-shadow: 0 0 0 6rpx var(--card-track);
+  background-color: #FFF7E6;
+  box-shadow: 0 0 0 6rpx rgba(228, 200, 150, 0.28);
 }
 .prog {
-  margin-top: 32rpx;
+  margin-top: 24rpx;
 }
 .bar {
   position: relative;
-  height: 8rpx;
-  border-radius: 99rpx;
+  height: 10rpx;
+  border-radius: 999rpx;
   background-color: var(--card-track);
 }
 .fill {
@@ -191,19 +610,19 @@
   left: 0;
   top: 0;
   bottom: 0;
-  border-radius: 99rpx;
-  background-color: var(--card-ink);
+  border-radius: 999rpx;
+  background: linear-gradient(90deg, #E4C896 0%, #FFF7E6 100%);
 }
 .mark {
   position: absolute;
-  top: -8rpx;
-  width: 1px;
-  height: 24rpx;
+  top: -6rpx;
+  width: 2rpx;
+  height: 22rpx;
   background-color: var(--card-muted);
 }
 .bar-legend {
   position: relative;
-  height: 36rpx;
+  height: 34rpx;
   margin-top: 10rpx;
   font-size: 20rpx;
   color: var(--card-muted);
@@ -222,27 +641,28 @@
 }
 .mc-text {
   display: block;
-  margin-top: 12rpx;
-  font-size: 26rpx;
+  margin-top: 8rpx;
+  font-size: 23rpx;
+  color: rgba(250, 244, 232, 0.9);
 }
 .mc-muted {
   display: block;
   margin-top: 8rpx;
-  font-size: 24rpx;
+  font-size: 22rpx;
   color: var(--card-muted);
 }
 
-/* 余额卡片 */
+/* studio-screen 余额卡保留 */
 .bal {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   margin-top: 28rpx;
   padding: 28rpx 32rpx;
-  border-radius: 24rpx;
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-soft);
+  border-radius: 28rpx;
+  background-color: var(--pure);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--rim-light), var(--shadow-soft);
 }
 .k {
   display: block;
@@ -273,106 +693,46 @@
   display: block;
   margin-top: 20rpx;
   padding: 20rpx 24rpx;
-  border-radius: 16rpx;
+  border-radius: 18rpx;
   background-color: var(--wood-6);
   color: #4B3829;
   font-size: 24rpx;
 }
 
-/* 美学升级双焦点卡片：我的管家 + 待领取礼遇 */
-.perk-duo {
-  display: flex;
-  margin-top: 28rpx;
-}
-.perk-card {
-  flex: 1;
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 32rpx;
-  padding: 32rpx 28rpx;
-  box-shadow: var(--shadow-soft);
-}
-.perk-card.left {
-  margin-right: 12rpx;
-}
-.perk-card.right {
-  margin-left: 12rpx;
-}
-.pk-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.pk-k {
-  font-size: 22rpx;
-  letter-spacing: 0.08em;
-  color: var(--muted);
-}
-.pk-arrow {
-  font-size: 28rpx;
-  color: var(--muted);
-  line-height: 1;
-}
-.pk-dot {
-  width: 14rpx;
-  height: 14rpx;
-  border-radius: 50%;
-  background-color: var(--cinnabar);
-}
-.pk-v {
-  display: block;
-  margin-top: 18rpx;
-  font-family: var(--font-art);
-  font-size: 40rpx;
-  color: var(--wood-dark);
-  line-height: 1.2;
-}
-.pk-num {
-  font-family: var(--font-lux);
-  font-size: 48rpx;
-  font-weight: 600;
-  color: var(--cinnabar);
-}
-.pk-sub {
-  display: block;
-  margin-top: 12rpx;
-  font-size: 22rpx;
-  color: var(--wood);
-  letter-spacing: 0.04em;
-}
-
-/* 菜单：雅致暖白卡片容器 */
+/* 三级克制菜单卡 */
 .menu {
-  margin-top: 28rpx;
-  padding: 0 32rpx;
-  border-radius: 24rpx;
+  margin-top: 24rpx;
+  padding: 0 30rpx;
+  border-radius: 32rpx;
   background-color: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-soft);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--rim-light), var(--shadow-tile);
 }
 .mi {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 30rpx 0;
-  border-bottom: 1px solid #EFE8DC;
+  padding: 28rpx 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 27rpx;
+  color: var(--ink);
 }
 .mi:last-child {
   border-bottom: none;
 }
 .mv {
-  font-size: 26rpx;
+  font-size: 24rpx;
   color: var(--muted);
 }
 .mv::after {
   content: "›";
-  margin-left: 12rpx;
-  font-size: 34rpx;
+  margin-left: 10rpx;
+  font-size: 32rpx;
   line-height: 1;
 }
 .ver {
   display: block;
-  margin-top: 56rpx;
+  margin-top: 52rpx;
   text-align: center;
   font-family: var(--font-en);
   font-size: 20rpx;
@@ -380,22 +740,22 @@
   color: var(--muted);
 }
 .merged {
-  margin-top: 28rpx;
+  margin-top: 24rpx;
   border-color: var(--wood-4);
 }
 
-/* 到期提醒（第三期 3a）：会籍快到期、进补充期 */
+/* 到期提醒（第三期 3a） */
 .mc-remind-row {
   display: flex;
   flex-wrap: wrap;
-  margin-top: 4rpx;
+  margin-top: 10rpx;
 }
 .mc-remind {
   margin: 8rpx 12rpx 0 0;
   padding: 6rpx 18rpx;
-  font-size: 24rpx;
+  font-size: 22rpx;
   color: var(--card-ink);
-  border: 1px solid var(--card-muted);
+  border: 1px solid rgba(228, 200, 150, 0.44);
   border-radius: 999rpx;
 }
 .mc-remind.on {
@@ -405,7 +765,7 @@
 
 /* 工作台版面下的会员卡插槽与辅助链接 */
 .studio-mcard-slot {
-  padding: 36rpx 36rpx 8rpx;
+  padding: 36rpx 32rpx 8rpx;
   box-sizing: border-box;
 }
 .studio-mcard-links {

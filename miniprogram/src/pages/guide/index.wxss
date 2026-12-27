@@ -8,9 +8,10 @@
   display: block;
   width: 100%;
   margin-top: 24rpx;
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 6rpx;
+  background-color: var(--pure);
+  border: 1px solid var(--line-soft);
+  border-radius: 28rpx;
+  box-shadow: var(--rim-light), var(--shadow-soft);
   box-sizing: border-box;
 }
 .legend {

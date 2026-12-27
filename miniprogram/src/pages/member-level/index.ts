@@ -18,6 +18,7 @@ interface StageSection {
   key: string;
   title: string;
   isHonor: boolean;
+  unlocked: boolean;
   items: CatalogBenefit[];
 }
 
@@ -26,9 +27,25 @@ interface NextStageHint {
   visitsText: string;
   spendText: string;
   reachedMax: boolean;
+  progressPct: number;
 }
 
-function buildStageSections(tier: MembershipTierConfig): StageSection[] {
+const TIER_WATERMARKS: Record<number, string> = {
+  0: '溪',
+  1: '云',
+  2: '澜',
+  3: '岳',
+  4: '海',
+  5: '归',
+};
+
+function stageRankOf(stageName: string): number {
+  if (stageName.indexOf('尊') >= 0) return 2;
+  if (stageName.indexOf('享') >= 0) return 1;
+  return 0;
+}
+
+function buildStageSections(tier: MembershipTierConfig, isMine: boolean, currentRank: number): StageSection[] {
   const order: BenefitStage[] = tier.hasStages ? ['入档即享', '享阶可享', '尊阶可享'] : ['入档即享'];
   return order
     .map((stage) => {
@@ -41,10 +58,12 @@ function buildStageSections(tier: MembershipTierConfig): StageSection[] {
           : stage === '享阶可享'
             ? '享阶礼遇'
             : '尊阶礼遇';
+      const needRank = stage === '尊阶可享' ? 2 : stage === '享阶可享' ? 1 : 0;
       return {
         key: stage,
         title,
         isHonor: stage === '尊阶可享',
+        unlocked: isMine && (!tier.hasStages || currentRank >= needRank),
         items,
       };
     })
@@ -69,7 +88,8 @@ Page({
     isMine: true,
     showSwitcher: false,
     tier: getTierConfig(0) as MembershipTierConfig,
-    sections: buildStageSections(getTierConfig(0)) as StageSection[],
+    tierWatermark: TIER_WATERMARKS[0] || '溪',
+    sections: buildStageSections(getTierConfig(0), true, 0) as StageSection[],
     nextStageHint: null as NextStageHint | null,
     storePhone: '',
   },
@@ -138,24 +158,28 @@ Page({
       if (spend < g.targets.enjoy) {
         const need = Math.max(0, g.targets.enjoy - spend);
         const visits = Math.max(1, Math.ceil(need / 150000));
+        const pct = g.targets.enjoy > 0 ? Math.max(8, Math.min(96, Math.round((spend * 100) / g.targets.enjoy))) : 12;
         return {
           nextName: '享阶',
           visitsText: `${visits} 次`,
           spendText: yuan(need),
           reachedMax: false,
+          progressPct: pct,
         };
       }
       if (spend < g.targets.honor) {
         const need = Math.max(0, g.targets.honor - spend);
         const visits = Math.max(1, Math.ceil(need / 150000));
+        const pct = g.targets.honor > 0 ? Math.max(12, Math.min(96, Math.round((spend * 100) / g.targets.honor))) : 50;
         return {
           nextName: '尊阶',
           visitsText: `${visits} 次`,
           spendText: yuan(need),
           reachedMax: false,
+          progressPct: pct,
         };
       }
-      return { nextName: '尊阶', visitsText: '', spendText: '', reachedMax: true };
+      return { nextName: '尊阶', visitsText: '', spendText: '', reachedMax: true, progressPct: 100 };
     }
     if (tier.defaultNextStage) {
       return {
@@ -163,14 +187,16 @@ Page({
         visitsText: `${tier.defaultNextStage.visitsNeed} 次`,
         spendText: yuan(tier.defaultNextStage.spendNeedCents),
         reachedMax: false,
+        progressPct: 32,
       };
     }
-    return { nextName: '尊阶', visitsText: '', spendText: '', reachedMax: true };
+    return { nextName: '尊阶', visitsText: '', spendText: '', reachedMax: true, progressPct: 100 };
   },
 
   renderGrade(grade: number) {
     const tier = getTierConfig(grade);
     const isMine = grade === this.data.myGrade;
+    const rank = isMine ? stageRankOf(this.data.myStageName) : 0;
     wx.setNavigationBarTitle({
       title: isMine ? `我的会员 · ${tier.code} ${tier.name}` : `预览 · ${tier.code} ${tier.name}`,
     });
@@ -178,7 +204,8 @@ Page({
       viewingGrade: grade,
       isMine,
       tier,
-      sections: buildStageSections(tier),
+      tierWatermark: TIER_WATERMARKS[tier.grade] || tier.name.slice(0, 1),
+      sections: buildStageSections(tier, isMine, rank),
       nextStageHint: this.computeNextStageHint(tier, isMine),
     });
   },

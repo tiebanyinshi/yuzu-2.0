@@ -1,11 +1,11 @@
-/* 我的预约：一张一个卡片，状态用细框标出；不用 flex 的 gap */
+/* 我的预约：四层空间景深（瓷白浮卡 + 柔砂凹槽 + 清晰状态胶囊）；不用 flex 的 gap */
 .lede {
   display: block;
   margin: 12rpx 0;
   line-height: 1.6;
 }
 .head {
-  margin-bottom: 28rpx;
+  margin-bottom: 26rpx;
 }
 .head .sub {
   display: block;
@@ -16,9 +16,10 @@
 }
 .empty {
   text-align: center;
+  padding: 48rpx 32rpx;
 }
 .item {
-  margin-bottom: 20rpx;
+  margin-bottom: 22rpx;
 }
 .it-top {
   display: flex;
@@ -29,65 +30,78 @@
   flex: 1;
   min-width: 0;
   margin-right: 16rpx;
-  font-size: 30rpx;
+  font-family: var(--font-serif);
+  font-size: 32rpx;
   font-weight: 600;
+  color: var(--wood-dark);
 }
 .st {
   flex: none;
-  padding: 0 12rpx;
-  font-size: 22rpx;
+  padding: 4rpx 18rpx;
+  font-size: 21rpx;
   font-weight: 600;
-  line-height: 1.7;
-  border: 1px solid var(--line);
-  border-radius: 4rpx;
+  line-height: 1.5;
+  border-radius: 999rpx;
+  background-color: var(--well);
   color: var(--muted);
 }
 .st-pending {
-  border-color: var(--wood);
-  color: var(--wood);
+  background-color: var(--amber-soft);
+  color: var(--amber);
 }
 .st-confirmed {
-  border-color: var(--relax);
-  color: var(--relax);
+  background-color: var(--jade-soft);
+  color: var(--jade);
 }
 .st-arrived {
-  border-color: var(--organic);
+  background-color: rgba(93, 107, 59, 0.14);
   color: var(--organic);
 }
 .st-no_show {
-  border-color: var(--danger);
-  color: var(--danger);
+  background-color: var(--cinnabar-soft);
+  color: var(--cinnabar);
 }
 .it-when {
   display: block;
-  margin-top: 10rpx;
+  margin-top: 14rpx;
+  padding: 16rpx 20rpx;
+  border-radius: 20rpx;
+  background-color: var(--well);
+  box-shadow: inset 0 2rpx 5rpx rgba(28, 19, 12, 0.045);
   font-size: 28rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
 }
 .why {
   display: block;
-  margin-top: 6rpx;
+  margin-top: 10rpx;
 }
 .it-acts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  margin-top: 20rpx;
+  margin-top: 22rpx;
   padding-top: 18rpx;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--line-soft);
 }
 .remind {
   padding: 8rpx 22rpx;
   margin-right: 20rpx;
   border: 1px solid var(--wood);
   border-radius: 999rpx;
-  color: var(--wood);
+  color: var(--wood-deep);
+  background-color: var(--well);
   font-size: 24rpx;
+  font-weight: 600;
 }
 .remind.on {
   background-color: var(--wood-6);
+  color: var(--muted);
+  border-color: var(--line);
 }
 .act {
   padding: 8rpx 0;
-  color: var(--danger);
+  color: var(--cinnabar);
   font-size: 26rpx;
+  font-weight: 600;
 }

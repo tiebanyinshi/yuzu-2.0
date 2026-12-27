@@ -5,7 +5,7 @@
 }
 
 .tc-nav-wrap {
-  background: rgba(245, 241, 234, 0.96);
+  background: rgba(238, 232, 221, 0.96);
   border-bottom: 1px solid var(--line);
   padding: 16rpx 24rpx;
   flex-shrink: 0;
@@ -57,12 +57,12 @@
 }
 
 .tc-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 28rpx;
+  background: var(--pure);
+  border: 1px solid var(--line-soft);
+  border-radius: 34rpx;
   overflow: hidden;
-  margin-bottom: 24rpx;
-  box-shadow: var(--shadow-soft);
+  margin-bottom: 26rpx;
+  box-shadow: var(--rim-light), var(--shadow-soft);
 }
 
 .tc-card-head {

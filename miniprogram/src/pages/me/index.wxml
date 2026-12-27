@@ -131,175 +131,259 @@
     <text class="ver studio-ver">汤崎 TOUCHILL{{version ? ' · ' + version : ''}}</text>
   </block>
 
-  <view wx:else class="view">
-    <view wx:if="{{state === 'loading'}}" class="wait">正在打开…</view>
-
-    <view wx:elif="{{state === 'offline' || state === 'error'}}" class="panel wait">
-      <text class="h3">{{state === 'offline' ? '门店系统连接中' : message}}</text>
-      <text wx:if="{{state === 'offline'}}">会员信息暂时看不到，店里网络恢复后就能看</text>
-      <button class="btn ghost" hover-class="btn-hover" bindtap="load">再试一次</button>
-    </view>
-
-    <!-- 绑定结果待确认：上次点绑定时网络不好，确认之前不能再绑定 -->
-    <view wx:elif="{{state === 'pending'}}" class="panel bindcard">
-      <text class="h3">绑定结果待确认</text>
-      <text class="lede">上次点绑定时网络不好，还不知道绑上没有。网络好了点「再确认一次」，门店系统会告诉我们结果；确认之前先不要换手机号重新绑。</text>
-      <button class="btn primary block" hover-class="btn-hover" bindtap="onConfirmPending" loading="{{binding}}" disabled="{{binding}}">再确认一次</button>
-      <text wx:if="{{message}}" class="sub fine">{{message}}</text>
-    </view>
-
-    <!-- 手机上的绑定记录读不出来：不知道有没有没确认的绑定，先不能绑定（不删原来的记录） -->
-    <view wx:elif="{{state === 'unreadable'}}" class="panel bindcard">
-      <text class="h3">绑定记录暂时读不出来</text>
-      <text class="lede">手机上保存的绑定记录读不出来，为防止绑错，先不能绑定。请稍后点「再试一次」；一直这样，请清理微信的存储空间后再打开小程序。</text>
-      <button class="btn primary block" hover-class="btn-hover" bindtap="load">再试一次</button>
-    </view>
-
-    <!-- 没绑定 -->
-    <view wx:elif="{{state === 'unbound'}}" class="panel bindcard">
-      <view class="ghostcard" aria-label="汤崎 TOUCHILL">
-        <image class="gc-logo" src="/assets/brand/logo-stacked-wood.png" mode="aspectFit" />
-        <image class="gc-en" src="/assets/brand/touchill-wood.png" mode="aspectFit" />
-      </view>
-      <text class="h3">绑定会员，看余额、券和会员码</text>
-      <text class="lede">通过手机号快捷验证，自动匹配你在门店的会员档案。</text>
-      <button wx:if="{{!mock}}" class="btn primary block" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">手机号快捷绑定</button>
-      <view wx:else class="mock">
-        <text class="mock-t">开发版 · 模拟微信（{{mockUser}}）</text>
-        <input class="mock-in" type="number" maxlength="11" placeholder="填演示库里会员的手机号" value="{{mockPhone}}" bindinput="onMockPhone" />
-        <view class="pair">
-          <button class="btn ghost" hover-class="btn-hover" bindtap="onMockSwitch">换一个微信</button>
-          <button class="btn primary" hover-class="btn-hover" bindtap="onMockBind" loading="{{binding}}" disabled="{{binding}}">模拟绑定</button>
-        </view>
-      </view>
-      <text class="sub fine">会员功能目前只支持{{homeName}}的会员；还不是会员请到前台开卡</text>
-      <view class="menu" style="margin-top: 28rpx; text-align: left;">
-        <view class="mi" hover-class="tap" bindtap="onButler"><text>联系会员管家</text><text class="mv">{{butlerUnlocked ? '官方企微' : '充值后联系'}}</text></view>
-        <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>
-        <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比会员权益</text><text class="mv">L1 至 L5 一页看全</text></view>
-        <view class="mi" hover-class="tap" bindtap="onPreviewLevels"><text>会员等级介绍</text><text class="mv">L0 青溪至 L5 归墟</text></view>
-        <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与使用说明</text></view>
-      </view>
-    </view>
-
-    <!-- 手机号对不上会员（MP3：小程序不能开卡） -->
-    <view wx:elif="{{state === 'notmember'}}" class="panel bindcard">
-      <text class="h3">这个手机号还不是会员</text>
-      <text class="lede">小程序不能自己开卡。请到前台开卡，开卡后回来再绑定一次就行。</text>
-      <view class="pair">
-        <button class="btn ghost" hover-class="btn-hover" bindtap="onHome">先看看门店</button>
-        <button wx:if="{{!mock}}" class="btn primary" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">换个手机号</button>
-        <button wx:else class="btn primary" hover-class="btn-hover" bindtap="onRetryBind">换个手机号</button>
-      </view>
-    </view>
-
-    <!-- 会员卡 -->
-    <block wx:else>
-      <view class="mcard">
-        <view class="mc-top">
-          <view>
-            <text class="mc-eye">MEMBERSHIP</text>
-            <text class="mc-name">{{card.name}}</text>
-            <text class="mc-no">NO. {{card.memberNo}}</text>
+  <!-- 默认版面：四层空间景深（已绑定走弧面深胡桃穹顶 + 悬浮资产岛，其余状态走瓷白浮卡） -->
+  <block wx:else>
+    <block wx:if="{{state === 'bound' && card}}">
+      <!-- L3 弧面深胡桃木会员穹顶 -->
+      <view class="me-dome">
+        <view class="md-prof">
+          <view class="md-prof-l" hover-class="tap" bindtap="onMemberLevel">
+            <view class="md-av">
+              <image class="md-av-img" src="/assets/brand/logo-stacked-light.png" mode="aspectFit" aria-label="汤崎" />
+            </view>
+            <view class="md-info">
+              <view class="md-name-row">
+                <text class="md-name">{{card.name}}</text>
+                <text class="md-pill">{{card.code}} {{card.gradeName}}{{card.tierName ? ' · ' + card.tierName : ''}}</text>
+                <text wx:if="{{card.frozen}}" class="md-pill warn">{{card.merged ? '已合并' : '已冻结'}}</text>
+              </view>
+              <text class="md-no">NO. {{card.memberNo}}{{card.cycle ? ' · ' + card.cycle : ''}}</text>
+            </view>
           </view>
-          <image class="mc-mark" src="/assets/brand/logo-stacked-light.png" mode="aspectFit" aria-label="汤崎" />
-        </view>
-        <view class="mc-level">
-          <text class="lv-code">{{card.code}}</text>
-          <text class="lv-name">{{card.gradeName}}</text>
-          <text wx:if="{{card.tierName}}" class="lv-tier">{{card.tierName}}</text>
-          <text wx:if="{{card.frozen}}" class="lv-tier">{{card.merged ? '已合并' : '已冻结'}}</text>
-        </view>
-        <view class="ladder" aria-label="会员档级">
-          <view wx:for="{{card.ladder}}" wx:key="name" class="step {{item.state}}">
-            <view class="pip" />
-            <text class="step-t">{{item.name}}</text>
+          <view class="md-qr-btn" hover-class="btn-hover" bindtap="onCode">
+            <text>{{card.frozen ? '已冻结' : '会员码 ›'}}</text>
           </view>
         </view>
-        <view wx:if="{{card.bar}}" class="prog">
-          <view class="bar" aria-label="本周期储值消费进度">
-            <view class="fill" style="width: {{card.bar.fill}}%;" />
-            <view class="mark" style="left: {{card.bar.mark}}%;" />
-          </view>
-          <view class="bar-legend">
-            <text class="bl-enjoy" style="left: {{card.bar.mark}}%;">{{card.bar.enjoy}}</text>
-            <text class="bl-honor">{{card.bar.honor}}</text>
-          </view>
-          <text class="mc-text">{{card.bar.text}}，{{card.bar.hint}}</text>
-        </view>
-        <text wx:if="{{card.cycle}}" class="mc-muted">{{card.cycle}}</text>
-        <view wx:if="{{remindMember.show}}" class="mc-remind-row">
-          <view class="mc-remind {{remindMember.set ? 'on' : ''}}" data-kind="membership" bindtap="onRemind">{{remindMember.text}}</view>
-          <view wx:if="{{remindGrace.show}}" class="mc-remind {{remindGrace.set ? 'on' : ''}}" data-kind="grace" bindtap="onRemind">{{remindGrace.text}}</view>
-        </view>
-        <text wx:if="{{remindHint}}" class="mc-muted">{{remindHint}}</text>
-      </view>
 
-      <view class="bal">
-        <view class="bal-main">
-          <text class="k">可用余额</text>
-          <text class="v num">{{card.total}}</text>
-        </view>
-        <view class="bal-split">
-          <view class="bs"><text class="k">本金</text><text class="nv num">{{card.principal}}</text></view>
-          <view class="bs"><text class="k">赠金</text><text class="nv num">{{card.bonus}}</text></view>
-        </view>
-      </view>
-      <text class="sub fine">扣款：{{card.deduction}}</text>
-      <view wx:if="{{card.merged}}" class="panel merged">
-        <text class="h3">这张会员卡已合并</text>
-        <text class="lede">店里把你的会员卡合并到了另一张，余额、档阶都在那张上。请到前台把微信换绑到那张会员卡。</text>
-      </view>
-      <text wx:if="{{card.next}}" class="upsell">{{card.next}}。{{card.recharge ? '可以在下面在线充值，也可以到前台。' : '充值请到前台。'}}</text>
-
-      <!-- 美学升级双焦点卡片：联系会员管家 + 待领取礼遇 -->
-      <view class="perk-duo">
-        <view class="perk-card left" hover-class="tap" bindtap="onButler">
-          <view class="pk-top">
-            <text class="pk-k">联系会员管家</text>
-            <text class="pk-arrow">›</text>
+        <!-- 档级阶梯 + 消费进度暗玻璃舱 -->
+        <view class="md-glass">
+          <view class="ladder" aria-label="会员档级">
+            <view wx:for="{{card.ladder}}" wx:key="name" class="step {{item.state}}">
+              <view class="pip" />
+              <text class="step-t">{{item.name}}</text>
+            </view>
           </view>
-          <text class="pk-v">{{butlerUnlocked ? '管家团队' : '充值解锁'}}</text>
-          <text class="pk-sub">{{butlerUnlocked ? '官方企微二维码' : '储值后统一接待'}}</text>
-        </view>
-        <view class="perk-card right" hover-class="tap" bindtap="onMemberGifts">
-          <view class="pk-top">
-            <text class="pk-k">待领取礼遇</text>
-            <view wx:if="{{pendingGifts > 0}}" class="pk-dot" />
-            <text wx:else class="pk-arrow">›</text>
+          <view wx:if="{{card.bar}}" class="prog">
+            <view class="bar" aria-label="本周期储值消费进度">
+              <view class="fill" style="width: {{card.bar.fill}}%;" />
+              <view class="mark" style="left: {{card.bar.mark}}%;" />
+            </view>
+            <view class="bar-legend">
+              <text class="bl-enjoy" style="left: {{card.bar.mark}}%;">{{card.bar.enjoy}}</text>
+              <text class="bl-honor">{{card.bar.honor}}</text>
+            </view>
+            <text class="mc-text">{{card.bar.text}}，{{card.bar.hint}}</text>
           </view>
-          <view class="pk-v">
-            <block wx:if="{{pendingGifts > 0}}">
-              <text class="pk-num">{{pendingGifts}}</text>
-              <text> 份</text>
-            </block>
-            <text wx:else>暂无</text>
+          <view wx:if="{{remindMember.show}}" class="mc-remind-row">
+            <view class="mc-remind {{remindMember.set ? 'on' : ''}}" data-kind="membership" bindtap="onRemind">{{remindMember.text}}</view>
+            <view wx:if="{{remindGrace.show}}" class="mc-remind {{remindGrace.set ? 'on' : ''}}" data-kind="grace" bindtap="onRemind">{{remindGrace.text}}</view>
           </view>
-          <text class="pk-sub">{{pendingGifts > 0 ? '出示核销码' : '查看记录'}}</text>
+          <text wx:if="{{remindHint}}" class="mc-muted">{{remindHint}}</text>
         </view>
       </view>
 
-      <view class="menu">
-        <view class="mi" hover-class="tap" bindtap="onCode"><text>会员码</text><text class="mv">{{card.frozen ? '已冻结' : '到前台出示'}}</text></view>
-        <view wx:if="{{card.recharge && !card.frozen}}" class="mi" hover-class="tap" bindtap="onRecharge"><text>在线充值</text><text class="mv">首充 · 续充</text></view>
-        <view class="mi" hover-class="tap" bindtap="onButler"><text>联系会员管家</text><text class="mv">{{butlerUnlocked ? '官方企微团队接待' : '充值后联系'}}</text></view>
-        <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts > 0 ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>
-        <view class="mi" hover-class="tap" bindtap="onLedger"><text>余额与流水</text><text class="mv"></text></view>
-        <view class="mi" hover-class="tap" bindtap="onMemberLevel"><text>我的会员等级</text><text class="mv">{{card.code}} {{card.gradeName}} · 查看其他等级</text></view>
-        <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比会员权益</text><text class="mv">L1 至 L5 一页看全</text></view>
-        <view class="mi" hover-class="tap" bindtap="onBenefits"><text>本月可享</text><text class="mv">{{card.code}} 能享的权益</text></view>
-        <view class="mi" hover-class="tap" bindtap="onCoupons"><text>我的券</text><text class="mv">{{card.coupons}} 张可用</text></view>
-        <view wx:if="{{card.couponCenter && !card.frozen}}" class="mi" hover-class="tap" bindtap="onCouponCenter"><text>领券中心</text><text class="mv">领门店放出的券</text></view>
-        <view wx:if="{{card.booking && !card.frozen}}" class="mi" hover-class="tap" bindtap="onBookings"><text>预约</text><text class="mv">技师、派对房</text></view>
-        <view wx:if="{{card.food && !card.frozen}}" class="mi" hover-class="tap" bindtap="onFood"><text>点餐</text><text class="mv">在店里扫桌码点菜</text></view>
-        <view wx:if="{{card.food}}" class="mi" hover-class="tap" bindtap="onBill"><text>我的账单</text><text class="mv">在店手牌上点了什么</text></view>
-        <view wx:if="{{card.invite && !card.frozen}}" class="mi" hover-class="tap" bindtap="onInvite"><text>邀请好友</text><text class="mv">请好友来体验</text></view>
-        <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与到店说明</text></view>
-        <view class="mi" hover-class="tap" bindtap="onAgreement"><text>《会员储值服务协议》</text><text class="mv">条款与订单记录回看</text></view>
-        <view class="mi" hover-class="tap" bindtap="onUnbind"><text>解绑与换号</text><text class="mv"></text></view>
+      <!-- L1 悬浮四栏大数字资产岛 -->
+      <view class="asset-board">
+        <view class="ab-col main" hover-class="tap" bindtap="onLedger">
+          <text class="ab-v hero-bal num">{{card.total}}</text>
+          <text class="ab-k">可用余额</text>
+          <text class="ab-s num">本 {{card.principal}}</text>
+        </view>
+        <view class="ab-col" hover-class="tap" bindtap="onCoupons">
+          <text class="ab-v num">{{card.coupons}}</text>
+          <text class="ab-k">我的券包</text>
+          <text class="ab-s">张可用</text>
+        </view>
+        <view class="ab-col" hover-class="tap" bindtap="onMemberGifts">
+          <view class="ab-v-wrap">
+            <text class="ab-v num {{pendingGifts > 0 ? 'cinn' : ''}}">{{pendingGifts}}</text>
+            <view wx:if="{{pendingGifts > 0}}" class="ab-dot" />
+          </view>
+          <text class="ab-k">待领礼遇</text>
+          <text class="ab-s">{{pendingGifts > 0 ? '去核销' : '看记录'}}</text>
+        </view>
+        <view class="ab-col" hover-class="tap" bindtap="onMemberLevel">
+          <text class="ab-v en">{{card.code}}</text>
+          <text class="ab-k">{{card.gradeName}}</text>
+          <text class="ab-s">看权益 ›</text>
+        </view>
+      </view>
+
+      <view class="me-body">
+        <!-- 透明本赠与扣款说明微条 -->
+        <view class="deduct-well" hover-class="tap" bindtap="onLedger">
+          <text class="dw-txt">本金 {{card.principal}} · 赠金 {{card.bonus}} · 扣款：{{card.deduction}}</text>
+          <text class="dw-go">查明细 ›</text>
+        </view>
+
+        <!-- 合并卡提示 -->
+        <view wx:if="{{card.merged}}" class="panel merged">
+          <text class="h3">这张会员卡已合并</text>
+          <text class="lede">店里把你的会员卡合并到了另一张，余额、档阶都在那张上。请到前台办理会员卡换绑。</text>
+        </view>
+
+        <!-- 升级礼遇黑金丝带 -->
+        <view wx:if="{{card.next}}" class="upsell-bar" hover-class="tap" bindtap="onUpsell">
+          <text class="ub-txt">{{card.next}}</text>
+          <text class="ub-go">{{card.recharge && !card.frozen ? '去充值 ›' : '看礼遇 ›'}}</text>
+        </view>
+
+        <!-- 实心徽章双焦点卡片：联系会员管家 + 待领取礼遇 -->
+        <view class="perk-duo">
+          <view class="perk-card primary left" hover-class="tap" bindtap="onButler">
+            <view class="pk-top">
+              <view class="pk-med"><text class="pk-med-t">管</text></view>
+              <text class="pk-arrow">›</text>
+            </view>
+            <text class="pk-title">联系会员管家</text>
+            <text class="pk-sub">{{butlerUnlocked ? '官方企微团队接待' : '储值后统一接待'}}</text>
+          </view>
+          <view class="perk-card right" hover-class="tap" bindtap="onMemberGifts">
+            <view class="pk-top">
+              <view class="pk-med jade"><text class="pk-med-t">礼</text></view>
+              <view wx:if="{{pendingGifts > 0}}" class="pk-badge"><text>{{pendingGifts}}</text></view>
+              <text wx:else class="pk-arrow">›</text>
+            </view>
+            <text class="pk-title">待领取礼遇</text>
+            <text class="pk-sub">{{pendingGifts > 0 ? pendingGifts + ' 份待到店核销' : '查看全部领礼记录'}}</text>
+          </view>
+        </view>
+
+        <!-- 二级柔和常用服务矩阵（收进统一瓷白浮卡，不再出现冗长菜单） -->
+        <view class="tool-panel">
+          <view class="tp-hd">
+            <text class="tp-t">常用会员服务</text>
+            <text class="tp-s">按实况直连门店</text>
+          </view>
+          <view class="tp-grid">
+            <view wx:if="{{card.recharge && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onRecharge">
+              <view class="tp-ic accent"><text class="tp-sym">充</text></view>
+              <text class="tp-lb">在线充值</text>
+            </view>
+            <view class="tp-item" hover-class="tap" bindtap="onLedger">
+              <view class="tp-ic"><text class="tp-sym">账</text></view>
+              <text class="tp-lb">余额流水</text>
+            </view>
+            <view class="tp-item" hover-class="tap" bindtap="onBenefits">
+              <view class="tp-ic"><text class="tp-sym">享</text></view>
+              <text class="tp-lb">本月可享</text>
+            </view>
+            <view wx:if="{{card.couponCenter && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onCouponCenter">
+              <view class="tp-ic"><text class="tp-sym">领</text></view>
+              <text class="tp-lb">领券中心</text>
+            </view>
+            <view wx:if="{{card.booking && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onBookings">
+              <view class="tp-ic"><text class="tp-sym">约</text></view>
+              <text class="tp-lb">我的预约</text>
+            </view>
+            <view wx:if="{{card.food && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onFood">
+              <view class="tp-ic"><text class="tp-sym">膳</text></view>
+              <text class="tp-lb">扫码点餐</text>
+            </view>
+            <view wx:if="{{card.food}}" class="tp-item" hover-class="tap" bindtap="onBill">
+              <view class="tp-ic"><text class="tp-sym">牌</text></view>
+              <text class="tp-lb">手牌账单</text>
+            </view>
+            <view wx:if="{{card.invite && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onInvite">
+              <view class="tp-ic"><text class="tp-sym">邀</text></view>
+              <text class="tp-lb">邀请好友</text>
+            </view>
+            <view class="tp-item" hover-class="tap" bindtap="onCompareTiers">
+              <view class="tp-ic"><text class="tp-sym">级</text></view>
+              <text class="tp-lb">权益对比</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 三级克制须知与账户列表 -->
+        <view class="menu slim-menu">
+          <view class="mi" hover-class="tap" bindtap="onMemberLevel"><text>我的会员等级</text><text class="mv">{{card.code}} {{card.gradeName}} · 查看其他等级</text></view>
+          <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比 L1–L5 会员权益</text><text class="mv">一页看全</text></view>
+          <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与到店说明</text></view>
+          <view class="mi" hover-class="tap" bindtap="onAgreement"><text>《会员储值服务协议》</text><text class="mv">条款与订单记录</text></view>
+          <view class="mi" hover-class="tap" bindtap="onUnbind"><text>解绑与换号</text><text class="mv"></text></view>
+        </view>
+
+        <text class="ver">汤崎 TOUCHILL{{version ? ' · ' + version : ''}}</text>
       </view>
     </block>
 
-    <text class="ver">汤崎 TOUCHILL{{version ? ' · ' + version : ''}}</text>
-  </view>
+    <!-- 未绑定 / 加载 / 离线 / 待确认 / 非会员状态 -->
+    <view wx:else class="view">
+      <view wx:if="{{state === 'loading'}}" class="wait">正在打开…</view>
+
+      <view wx:elif="{{state === 'offline' || state === 'error'}}" class="panel wait">
+        <text class="h3">{{state === 'offline' ? '门店系统连接中' : message}}</text>
+        <text wx:if="{{state === 'offline'}}">会员信息暂时看不到，店里网络恢复后就能看</text>
+        <button class="btn ghost" hover-class="btn-hover" bindtap="load">再试一次</button>
+      </view>
+
+      <!-- 绑定结果待确认：上次点绑定时网络不好，确认之前不能再绑定 -->
+      <view wx:elif="{{state === 'pending'}}" class="panel bindcard">
+        <text class="h3">绑定结果待确认</text>
+        <text class="lede">上次点绑定时网络不好，还不知道绑上没有。网络好了点「再确认一次」，门店系统会告诉我们结果；确认之前先不要换手机号重新绑。</text>
+        <button class="btn primary block" hover-class="btn-hover" bindtap="onConfirmPending" loading="{{binding}}" disabled="{{binding}}">再确认一次</button>
+        <text wx:if="{{message}}" class="sub fine">{{message}}</text>
+      </view>
+
+      <!-- 手机上的绑定记录读不出来 -->
+      <view wx:elif="{{state === 'unreadable'}}" class="panel bindcard">
+        <text class="h3">绑定记录暂时读不出来</text>
+        <text class="lede">手机上保存的绑定记录读不出来，为防止绑错，先不能绑定。请稍后点「再试一次」；一直这样，请清理存储空间后再打开小程序。</text>
+        <button class="btn primary block" hover-class="btn-hover" bindtap="load">再试一次</button>
+      </view>
+
+      <!-- 没绑定（审核合规：不含「微信」字样） -->
+      <view wx:elif="{{state === 'unbound'}}" class="panel bindcard">
+        <view class="ghostcard" aria-label="汤崎 TOUCHILL">
+          <image class="gc-logo" src="/assets/brand/logo-stacked-wood.png" mode="aspectFit" />
+          <image class="gc-en" src="/assets/brand/touchill-wood.png" mode="aspectFit" />
+        </view>
+        <text class="h3">绑定会员，看余额、券和会员码</text>
+        <text class="lede">通过手机号快捷验证，自动匹配你在门店的会员档案。</text>
+        <button wx:if="{{!mock}}" class="btn primary block" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">手机号快捷绑定</button>
+        <view wx:else class="mock">
+          <text class="mock-t">开发版 · 模拟微信（{{mockUser}}）</text>
+          <input class="mock-in" type="number" maxlength="11" placeholder="填演示库里会员的手机号" value="{{mockPhone}}" bindinput="onMockPhone" />
+          <view class="pair">
+            <button class="btn ghost" hover-class="btn-hover" bindtap="onMockSwitch">换一个微信</button>
+            <button class="btn primary" hover-class="btn-hover" bindtap="onMockBind" loading="{{binding}}" disabled="{{binding}}">模拟绑定</button>
+          </view>
+        </view>
+        <text class="sub fine">会员功能目前只支持{{homeName}}的会员；还不是会员请到前台开卡</text>
+
+        <view class="guest-cards">
+          <view class="gc-tile" hover-class="tap" bindtap="onCompareTiers">
+            <text class="gct-tag">L1 – L5</text>
+            <text class="gct-t">对比会员权益</text>
+            <text class="gct-s">门槛、单笔赠金与阶位一页看全</text>
+          </view>
+          <view class="gc-tile" hover-class="tap" bindtap="onPreviewLevels">
+            <text class="gct-tag jade">预览</text>
+            <text class="gct-t">浏览全部等级</text>
+            <text class="gct-s">L0 青溪至 L5 归墟礼遇详情</text>
+          </view>
+        </view>
+
+        <view class="menu guest-menu">
+          <view class="mi" hover-class="tap" bindtap="onButler"><text>联系会员管家</text><text class="mv">{{butlerUnlocked ? '官方企微' : '充值后联系'}}</text></view>
+          <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>
+          <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与使用说明</text></view>
+        </view>
+      </view>
+
+      <!-- 手机号对不上会员（MP3：小程序不能开卡） -->
+      <view wx:elif="{{state === 'notmember'}}" class="panel bindcard">
+        <text class="h3">这个手机号还不是会员</text>
+        <text class="lede">小程序不能自己开卡。请到前台开卡，开卡后回来再绑定一次就行。</text>
+        <view class="pair">
+          <button class="btn ghost" hover-class="btn-hover" bindtap="onHome">先看看门店</button>
+          <button wx:if="{{!mock}}" class="btn primary" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">换个手机号</button>
+          <button wx:else class="btn primary" hover-class="btn-hover" bindtap="onRetryBind">换个手机号</button>
+        </view>
+      </view>
+
+      <text class="ver">汤崎 TOUCHILL{{version ? ' · ' + version : ''}}</text>
+    </view>
+  </block>
 </view>

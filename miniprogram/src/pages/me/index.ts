@@ -288,6 +288,13 @@ Page({
   onRecharge() {
     wx.navigateTo({ url: '/pages/recharge/index' });
   },
+  onUpsell() {
+    if (this.data.card && this.data.card.recharge && !this.data.card.frozen) {
+      wx.navigateTo({ url: '/pages/recharge/index' });
+      return;
+    }
+    wx.navigateTo({ url: '/pages/tier-compare/index' });
+  },
   onInvite() {
     wx.navigateTo({ url: '/pages/invite/index' });
   },

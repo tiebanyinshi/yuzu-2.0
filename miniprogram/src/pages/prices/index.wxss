@@ -18,10 +18,10 @@
   align-items: flex-start;
   padding: 28rpx;
   margin-bottom: 20rpx;
-  border-radius: 24rpx;
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-soft);
+  border-radius: 30rpx;
+  background-color: var(--pure);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--rim-light), var(--shadow-soft);
 }
 .item-img {
   flex: none;

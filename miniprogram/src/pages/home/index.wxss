@@ -9,7 +9,7 @@
   transition: background-color 0.2s;
 }
 .nav.solid {
-  background-color: var(--bg);
+  background-color: rgba(238, 232, 221, 0.96);
   border-bottom: 1px solid var(--line);
 }
 .nav-bar {
@@ -22,7 +22,7 @@
   display: flex;
   align-items: center;
 }
-/* 横版字标（VI 第 61 页加大字距的版本，导航栏这类特定情况用）与英文字标；宽高按原图比例 */
+/* 横版字标与英文字标；宽高按原图比例 */
 .nm-logo {
   width: 171rpx;
   height: 32rpx;
@@ -33,17 +33,17 @@
   margin-left: 18rpx;
 }
 
-/* 版头：方案 A · 隐奢木邸沉浸式光影 */
+/* 版头：隐奢木邸 · 四层空间景深沉浸式头图 */
 .hero {
   position: relative;
-  height: 640rpx;
+  height: 620rpx;
   overflow: hidden;
   color: var(--card-ink);
   background:
-    radial-gradient(110% 75% at 82% 18%, rgba(236, 212, 179, 0.36) 0%, rgba(236, 212, 179, 0) 58%),
-    radial-gradient(80% 60% at 14% 78%, rgba(147, 112, 81, 0.42) 0%, rgba(44, 32, 22, 0) 64%),
-    repeating-linear-gradient(90deg, rgba(255, 248, 236, 0.035) 0px, rgba(255, 248, 236, 0.035) 1px, transparent 1px, transparent 28rpx),
-    linear-gradient(165deg, #6E513A 0%, #3F2E21 56%, #241A13 100%);
+    radial-gradient(96% 72% at 86% 12%, rgba(242, 214, 170, 0.34) 0%, rgba(242, 214, 170, 0) 54%),
+    radial-gradient(76% 64% at 10% 82%, rgba(154, 112, 74, 0.38) 0%, rgba(44, 32, 22, 0) 62%),
+    repeating-linear-gradient(90deg, rgba(255, 248, 236, 0.038) 0px, rgba(255, 248, 236, 0.038) 1px, transparent 1px, transparent 28rpx),
+    linear-gradient(170deg, #5A3F2B 0%, #332317 52%, #1B120C 100%);
 }
 .hero-media {
   position: absolute;
@@ -63,37 +63,41 @@
   top: 0;
   bottom: 0;
   pointer-events: none;
-  background: linear-gradient(180deg, rgba(24, 18, 13, 0.42) 0%, rgba(24, 18, 13, 0.08) 36%, rgba(24, 18, 13, 0.14) 54%, rgba(24, 18, 13, 0.68) 100%);
+  background: linear-gradient(180deg, rgba(20, 14, 10, 0.44) 0%, rgba(20, 14, 10, 0.10) 36%, rgba(20, 14, 10, 0.18) 54%, rgba(18, 12, 8, 0.74) 100%);
 }
 .hero-pill {
   position: absolute;
-  left: 36rpx;
+  left: 32rpx;
   z-index: 5;
   display: inline-flex;
   align-items: center;
   padding: 10rpx 22rpx;
   border-radius: 999rpx;
-  background-color: rgba(24, 18, 13, 0.34);
-  border: 1px solid rgba(251, 246, 238, 0.22);
+  background-color: rgba(16, 11, 7, 0.42);
+  border: 1px solid rgba(251, 246, 238, 0.24);
 }
 .hp-dot {
   width: 12rpx;
   height: 12rpx;
   border-radius: 50%;
-  background-color: #DFC39B;
+  background-color: #E4C896;
   margin-right: 12rpx;
+}
+.hp-dot.live {
+  background-color: #5CD0A6;
+  box-shadow: 0 0 0 5rpx rgba(92, 208, 166, 0.28);
 }
 .hp-name {
   font-size: 24rpx;
   font-weight: 500;
-  letter-spacing: 0.06em;
-  color: #FBF6EE;
+  letter-spacing: 0.04em;
+  color: #FAF4E8;
 }
 .hero-body {
   position: absolute;
-  left: 36rpx;
-  right: 36rpx;
-  bottom: 96rpx;
+  left: 34rpx;
+  right: 34rpx;
+  bottom: 124rpx;
   pointer-events: none;
 }
 .wordmark {
@@ -101,32 +105,32 @@
   flex-direction: column;
   align-items: flex-start;
 }
-/* 主标志：竖版方形「汤 / 崎」（VI 第 59 页）；英文字标与它同宽 */
+/* 主标志：竖版方形「汤 / 崎」；英文字标与它同宽 */
 .wm-logo {
-  width: 124rpx;
-  height: 121rpx;
+  width: 118rpx;
+  height: 115rpx;
 }
 .wm-en {
-  width: 124rpx;
-  height: 18rpx;
-  margin-top: 16rpx;
+  width: 118rpx;
+  height: 17rpx;
+  margin-top: 14rpx;
 }
 .hero-line {
-  width: 72rpx;
-  height: 1px;
-  margin: 26rpx 0 20rpx;
-  background-color: rgba(228, 207, 175, 0.72);
+  width: 68rpx;
+  height: 2rpx;
+  margin: 22rpx 0 16rpx;
+  background-color: rgba(228, 200, 150, 0.76);
 }
 .hero-tag {
   display: block;
   font-family: var(--font-serif);
   font-size: 34rpx;
   font-weight: 500;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
 }
 .hero-en {
   display: block;
-  margin-top: 8rpx;
+  margin-top: 6rpx;
   font-family: var(--font-en);
   font-size: 18rpx;
   font-weight: 700;
@@ -135,8 +139,8 @@
 }
 .hero-foot {
   position: absolute;
-  right: 36rpx;
-  top: 46%;
+  right: 32rpx;
+  top: 44%;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -154,38 +158,242 @@
 }
 .dot {
   width: 20rpx;
-  height: 2px;
+  height: 5rpx;
+  border-radius: 999rpx;
   margin-left: 8rpx;
-  background-color: rgba(251, 246, 238, 0.4);
+  background-color: rgba(251, 246, 238, 0.34);
 }
 .dot.on {
-  background-color: var(--card-ink);
+  width: 38rpx;
+  background-color: var(--gold);
 }
 
-/* 首页主体与悬浮胡桃木会员礼遇条 */
+/* 首页主体 */
 .home-view {
   padding-top: 0;
-}
-.member-bar {
   position: relative;
   z-index: 6;
-  margin: -60rpx 0 36rpx;
-  padding: 28rpx 28rpx 28rpx 32rpx;
-  border-radius: 28rpx;
+}
+.hz-loading {
+  margin-top: -80rpx;
+  margin-bottom: 32rpx;
+}
+
+/* L3 焦点浮岛：雕塑感华住会式悬浮切角预订舱 */
+.hz-book-card {
+  position: relative;
+  z-index: 7;
+  margin-top: -88rpx;
+  margin-bottom: 28rpx;
+  border-radius: 40rpx;
+  background-color: var(--pure);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: var(--shadow-float), 0 0 0 1px rgba(138, 104, 74, 0.12);
+  overflow: hidden;
+}
+.hz-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: linear-gradient(180deg, #E2D8C6 0%, #EAE1D2 100%);
+  padding: 10rpx 10rpx 0;
+}
+.hz-tab {
+  padding: 20rpx 8rpx 18rpx;
+  text-align: center;
+  font-size: 24rpx;
+  font-weight: 500;
+  color: #6B5D4F;
+  border-radius: 26rpx 26rpx 0 0;
+  position: relative;
+}
+.hz-tab.on {
+  background-color: var(--pure);
+  color: var(--wood-dark);
+  font-family: var(--font-serif);
+  font-size: 26rpx;
+  font-weight: 600;
+  box-shadow: 0 -8rpx 20rpx rgba(28, 19, 12, 0.07), inset 0 2rpx 0 #ffffff;
+}
+.hz-tab.on::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 4rpx;
+  transform: translateX(-50%);
+  width: 44rpx;
+  height: 5rpx;
+  border-radius: 999rpx;
+  background: linear-gradient(90deg, var(--wood), var(--gold-deep));
+}
+.hz-body {
+  padding: 26rpx 28rpx 28rpx;
+  background-color: var(--pure);
+}
+.hz-store-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: #FBF6EE;
+  padding-bottom: 20rpx;
+  border-bottom: 1px solid var(--line-soft);
+}
+.hz-store-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+  padding-right: 12rpx;
+}
+.hz-store-name {
+  font-family: var(--font-serif);
+  font-size: 32rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
+  margin-right: 12rpx;
+}
+.hz-store-tag {
+  font-size: 20rpx;
+  font-weight: 600;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  background-color: var(--jade-soft);
+  color: var(--jade);
+}
+.hz-store-tag.warn {
+  background-color: var(--amber-soft);
+  color: var(--amber);
+}
+.hz-switch-pill {
+  flex: none;
+  padding: 10rpx 20rpx;
+  border-radius: 999rpx;
+  background-color: var(--well);
+  box-shadow: inset 0 2rpx 4rpx rgba(28, 19, 12, 0.05);
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--wood-deep);
+}
+
+/* L2 卡内柔砂凹槽 */
+.hz-well {
+  margin-top: 22rpx;
+  padding: 22rpx 24rpx;
+  border-radius: 26rpx;
+  background-color: var(--well);
+  border: 1px solid rgba(138, 104, 74, 0.08);
+  box-shadow: inset 0 2rpx 6rpx rgba(28, 19, 12, 0.05);
+}
+.hz-well.warn-well {
+  background-color: #FAF3E5;
+  border-color: rgba(161, 104, 32, 0.2);
+}
+.hz-well-title {
+  display: block;
+  font-family: var(--font-serif);
+  font-size: 28rpx;
+  font-weight: 600;
+  color: var(--amber);
+}
+.hz-well-desc {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+.hz-well-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hz-well-col {
+  flex: 1;
+  min-width: 0;
+  padding-right: 14rpx;
+}
+.hz-well-k {
+  display: block;
+  font-size: 20rpx;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+}
+.hz-well-v {
+  display: block;
+  margin-top: 4rpx;
+  font-family: var(--font-serif);
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
+}
+.hz-well-pill {
+  flex: none;
+  padding: 8rpx 18rpx;
+  border-radius: 999rpx;
+  background-color: var(--pure);
+  color: var(--wood-deep);
+  font-size: 21rpx;
+  font-weight: 600;
+  box-shadow: 0 4rpx 10rpx rgba(28, 19, 12, 0.06);
+}
+.hz-well-pill.live {
+  background-color: var(--jade-soft);
+  color: var(--jade);
+  box-shadow: none;
+}
+.hz-well-sub {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  color: var(--muted);
+}
+.hz-main-cta {
+  margin-top: 24rpx !important;
+  height: 92rpx;
+  border-radius: 24rpx;
+}
+.hz-btn-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-gap: 16rpx;
+  margin-top: 22rpx;
+}
+.hz-sub-btn {
+  height: 84rpx;
+  font-size: 26rpx;
+  border-radius: 22rpx;
+}
+.hz-trust {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 22rpx;
+  padding-top: 18rpx;
+  border-top: 1px solid var(--line-soft);
+}
+.hz-trust-i {
+  font-size: 21rpx;
+  color: var(--muted);
+}
+
+/* L3 黑胡桃木会员资产压舱条（明暗交替创造强烈层次） */
+.member-bar {
+  position: relative;
+  margin-bottom: 28rpx;
+  padding: 26rpx 26rpx 26rpx 30rpx;
+  border-radius: 32rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #FAF4E8;
   background:
-    radial-gradient(90% 100% at 95% 0%, rgba(235, 212, 178, 0.28) 0%, rgba(235, 212, 178, 0) 56%),
-    linear-gradient(135deg, #4B3829 0%, #2C2118 100%);
-  border: 1px solid rgba(196, 166, 126, 0.3);
-  box-shadow: var(--shadow-wood);
+    radial-gradient(88% 115% at 96% 0%, rgba(228, 200, 150, 0.28) 0%, rgba(228, 200, 150, 0) 56%),
+    linear-gradient(140deg, #3C2B1E 0%, #1E150E 100%);
+  box-shadow: var(--rim-gold), var(--shadow-wood);
 }
 .mb-left {
   flex: 1;
   min-width: 0;
-  padding-right: 20rpx;
+  padding-right: 18rpx;
 }
 .mb-eye {
   display: block;
@@ -193,7 +401,7 @@
   font-size: 18rpx;
   font-weight: 700;
   letter-spacing: 0.2em;
-  color: #DFC39B;
+  color: var(--gold);
 }
 .mb-title {
   display: block;
@@ -201,80 +409,80 @@
   font-family: var(--font-serif);
   font-size: 32rpx;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  color: #FBF6EE;
+  letter-spacing: 0.05em;
+  color: #FAF4E8;
 }
 .mb-sub {
   display: block;
   margin-top: 6rpx;
   font-size: 22rpx;
-  color: #E2CFB2;
+  color: rgba(250, 244, 232, 0.76);
 }
 .mb-code {
   flex: none;
   padding: 18rpx 26rpx;
-  border-radius: 20rpx;
-  background-color: #F5F1EA;
-  box-shadow: 0 6rpx 16rpx rgba(0, 0, 0, 0.16);
+  border-radius: 22rpx;
+  background: linear-gradient(135deg, #F0D9AA 0%, #CCA464 100%);
+  box-shadow: inset 0 2rpx 0 rgba(255, 255, 255, 0.52), 0 10rpx 20rpx rgba(0, 0, 0, 0.24);
 }
 .mb-code-t {
   font-size: 24rpx;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.04em;
-  color: #3B2B1E;
+  color: #1F150E;
 }
 
-/* 四大快捷服务：暖白细框轻卡片 */
-.quick-grid {
+/* 五宫格轻量服务底座（柔和瓷白浮面，不碎片化） */
+.k-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  grid-gap: 16rpx;
+  grid-template-columns: repeat(5, 1fr);
+  grid-gap: 8rpx;
+  padding: 26rpx 12rpx 22rpx;
+  border-radius: 34rpx;
+  background-color: var(--surface);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--rim-light), var(--shadow-tile);
   margin-bottom: 44rpx;
 }
-.qi {
+.ki {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 24rpx 8rpx 20rpx;
-  border-radius: 24rpx;
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-soft);
 }
-.qi-ic {
-  width: 68rpx;
-  height: 68rpx;
-  border-radius: 20rpx;
-  background-color: var(--wood-6);
-  border: 1px solid rgba(147, 112, 81, 0.22);
+.ki-ic {
+  width: 76rpx;
+  height: 76rpx;
+  border-radius: 24rpx;
+  background: linear-gradient(180deg, #F8F4EC 0%, #EDE5D8 100%);
+  box-shadow: inset 0 2rpx 0 rgba(255, 255, 255, 0.9), 0 4rpx 12rpx rgba(28, 19, 12, 0.055);
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.qi-sym {
+.ki-sym {
   font-family: var(--font-serif);
-  font-size: 30rpx;
+  font-size: 32rpx;
   font-weight: 600;
-  color: var(--wood);
+  color: var(--wood-deep);
 }
-.qi-lb {
-  margin-top: 14rpx;
-  font-size: 24rpx;
+.ki-lb {
+  margin-top: 12rpx;
+  font-size: 22rpx;
   font-weight: 500;
-  color: #3C342C;
+  color: var(--ink-soft);
 }
 
 /* 杂志感不对称 Bento 体验区 */
 .bento {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  grid-gap: 20rpx;
+  grid-gap: 18rpx;
 }
 .bento-card {
   padding: 30rpx 26rpx;
-  border-radius: 28rpx;
-  color: #FBF6EE;
-  box-shadow: 0 12rpx 28rpx rgba(36, 26, 19, 0.12);
+  border-radius: 32rpx;
+  color: #FAF4E8;
+  box-shadow: inset 0 2rpx 0 rgba(255, 255, 255, 0.16), 0 14rpx 32rpx -10rpx rgba(28, 19, 12, 0.22);
 }
 .bento-wide {
   grid-column: span 2;
@@ -282,18 +490,18 @@
 }
 .bento-wellness {
   background:
-    radial-gradient(circle at 82% 18%, rgba(235, 214, 183, 0.34), rgba(235, 214, 183, 0) 56%),
-    linear-gradient(145deg, #8A6B50 0%, #4E3B2B 100%);
+    radial-gradient(circle at 86% 16%, rgba(235, 214, 183, 0.32), rgba(235, 214, 183, 0) 56%),
+    linear-gradient(148deg, #6E513A 0%, #312116 100%);
 }
 .bento-taste {
   background:
-    radial-gradient(circle at 80% 20%, rgba(226, 204, 170, 0.3), rgba(226, 204, 170, 0) 56%),
-    linear-gradient(145deg, #5A6342 0%, #343A26 100%);
+    radial-gradient(circle at 84% 18%, rgba(190, 230, 218, 0.24), rgba(190, 230, 218, 0) 56%),
+    linear-gradient(148deg, #325C55 0%, #1B332F 100%);
 }
 .bento-exp {
   background:
-    radial-gradient(circle at 80% 20%, rgba(232, 190, 158, 0.3), rgba(232, 190, 158, 0) 56%),
-    linear-gradient(145deg, #8F563D 0%, #4F2D1F 100%);
+    radial-gradient(circle at 84% 18%, rgba(240, 196, 158, 0.28), rgba(240, 196, 158, 0) 56%),
+    linear-gradient(148deg, #7C4832 0%, #3E2014 100%);
 }
 .bc-en {
   display: block;
@@ -310,7 +518,7 @@
   font-size: 32rpx;
   font-weight: 600;
   letter-spacing: 0.06em;
-  color: #FBF6EE;
+  color: #FAF4E8;
 }
 .bento-wide .bc-zh {
   font-size: 36rpx;
@@ -319,20 +527,27 @@
   display: block;
   margin-top: 8rpx;
   font-size: 22rpx;
-  color: rgba(244, 228, 204, 0.8);
+  color: rgba(244, 228, 204, 0.82);
   line-height: 1.5;
 }
 
 /* 门店雅致信息卡 */
 .store-card {
-  padding: 28rpx 32rpx 32rpx;
-  border-radius: 28rpx;
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-soft);
+  padding: 28rpx 30rpx 30rpx;
+  border-radius: 34rpx;
+  background-color: var(--pure);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--rim-light), var(--shadow-soft);
 }
 .store-tabs {
-  margin-bottom: 12rpx;
+  margin-bottom: 16rpx;
+}
+.facts-well {
+  padding: 8rpx 22rpx;
+  margin-bottom: 24rpx;
+  border-radius: 24rpx;
+  background-color: var(--well);
+  box-shadow: inset 0 2rpx 6rpx rgba(28, 19, 12, 0.05);
 }
 .facts {
   margin-bottom: 24rpx;
@@ -341,7 +556,7 @@
   display: flex;
   align-items: baseline;
   padding: 16rpx 0;
-  border-bottom: 1px solid #EFE8DC;
+  border-bottom: 1px solid var(--line-soft);
 }
 .fact:last-child {
   border-bottom: none;
@@ -356,24 +571,24 @@
   flex: 1;
   min-width: 0;
   font-size: 26rpx;
-  color: #3C342C;
+  color: var(--ink);
 }
 .acts {
   display: grid;
   grid-gap: 16rpx;
 }
 .store-btn {
-  height: 76rpx;
+  height: 78rpx;
   font-size: 26rpx;
-  border-radius: 16rpx;
+  border-radius: 20rpx;
 }
 .notice {
   margin-top: 24rpx;
-  padding: 22rpx 26rpx;
-  background-color: var(--bg);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--wood);
-  border-radius: 16rpx;
+  padding: 22rpx 24rpx;
+  background-color: var(--well);
+  border: 1px solid var(--line-soft);
+  border-left: 6rpx solid var(--wood);
+  border-radius: 20rpx;
 }
 .notice-t {
   display: block;
@@ -386,7 +601,7 @@
   margin-top: 20rpx;
 }
 
-/* 会员端提醒（RQ-014）：盖在导航栏上面；细线分隔、留白，按钮照全局 */
+/* 会员端提醒（RQ-014）：盖在导航栏上面 */
 .ntc-mask {
   position: fixed;
   left: 0;
@@ -397,15 +612,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0 48rpx;
-  background-color: rgba(28, 26, 23, 0.45);
+  padding: 0 44rpx;
+  background-color: rgba(20, 14, 10, 0.52);
 }
 .ntc {
   width: 100%;
   padding: 40rpx 36rpx 36rpx;
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8rpx;
+  background-color: var(--pure);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 36rpx;
+  box-shadow: var(--shadow-float);
   box-sizing: border-box;
 }
 .ntc-list {
@@ -415,11 +631,12 @@
 }
 .ntc-item {
   padding: 22rpx 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
 }
 .ntc-t {
   display: block;
   font-weight: 600;
+  color: var(--wood-dark);
 }
 .ntc-b {
   display: block;
@@ -437,18 +654,18 @@
   grid-gap: 20rpx;
 }
 
-/* 工作台版面下的版头与门店信息卡（与 36rpx 页边距对齐） */
+/* 工作台版面下的版头与门店信息卡（与页边距对齐） */
 .studio-hero {
   width: 100%;
   height: 100%;
   min-height: 480rpx;
 }
 .studio-store-wrap {
-  padding: 28rpx 36rpx 8rpx;
+  padding: 28rpx 32rpx 8rpx;
   box-sizing: border-box;
 }
 .studio-store-card {
   padding: 32rpx;
-  border-radius: 16rpx;
+  border-radius: 28rpx;
   box-sizing: border-box;
 }
