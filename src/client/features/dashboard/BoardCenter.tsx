@@ -1,10 +1,10 @@
 import { useLivePoll } from '../../lib/livePoll';
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { History, ClipboardCheck, FileSpreadsheet, Link2 } from 'lucide-react';
 import { BOARD_LABELS, type BoardHistory, type BoardAction, type BoardEvent, type BoardPreview, type BoardTicket } from '@shared/board-preview';
 import { shiftDate } from '@shared/labels';
-import { formatYuan, parseYuan } from '@shared/money';
+import { formatYuan } from '@shared/money';
 import { Button, Card, ConfirmCheck, Input, Notice, Select, Skeleton, Textarea } from '../../components/ui';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
@@ -18,21 +18,38 @@ import { BoardPreviewTab, BoardSummary } from './BoardPreviewTab';
 const root = '/api/erp/revenue/board';
 const actions = ['board_release'] as const;
 type Intent = { action: BoardAction; data: BoardPreview; expectedId: number; targetId?: number; ticket?: string };
+
 function useMyPending() {
   const { store, staff } = useSession();
   const mine = (op: ErpPendingOp) => op.staffId === staff.id && (op.body as { storeId?: number } | null)?.storeId === store.id;
   const pending = useErpPending(actions);
   return { mine, blocked: pending.some(mine) };
 }
+
 export function BoardCenter() {
+  const can = useCan();
+  const finance = can('board.submit') || can('board.review');
+  if (!finance) return <BoardPreviewTab />;
+  return <BoardWorkspace />;
+}
+
+function BoardWorkspace() {
+  const { store, staff } = useSession();
   const can = useCan();
   const qc = useQueryClient();
   const { mine } = useMyPending();
   const toast = useToast();
-  const prepare = can('board.submit');
-  const finance = prepare || can('board.review');
-  const [tab, setTab] = useState<'import' | 'pending' | 'history'>(prepare || !finance ? 'import' : 'pending');
+  const canPublish = can('board.submit') || can('board.review');
+  const [tab, setTab] = useState<'import' | 'pending' | 'history'>('import');
   const [date, select] = useState('');
+  const historyQuery = useQuery({
+    queryKey: ['boardHistory', store.id, staff.id, date],
+    queryFn: () => api.get<BoardHistory>(`${root}/history?storeId=${store.id}${date ? '&day=' + date : ''}`),
+    retry: false,
+    gcTime: 0,
+  });
+  const pendingDays = (historyQuery.data?.days ?? []).filter((d) => d.pending);
+  const showPendingTab = pendingDays.length > 0 || tab === 'pending';
   const show = (mode: typeof tab, day = '') => {
     select(day);
     setTab(mode);
@@ -46,18 +63,19 @@ export function BoardCenter() {
     show('history', day);
     toast({ tone: 'success', title: `${day} 已${BOARD_LABELS[action]}` });
   }
-  if (!finance) return <BoardPreviewTab />;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">
-        {(prepare || can('erp.revenue')) && (
+        {(canPublish || can('erp.revenue')) && (
           <Button icon={<FileSpreadsheet className="size-4" />} variant={tab === 'import' ? 'primary' : 'secondary'} onClick={() => show('import')}>
             原表预检
           </Button>
         )}
-        <Button icon={<ClipboardCheck className="size-4" />} variant={tab === 'pending' ? 'primary' : 'secondary'} onClick={() => show('pending')}>
-          待复核
-        </Button>
+        {showPendingTab && (
+          <Button icon={<ClipboardCheck className="size-4" />} variant={tab === 'pending' ? 'primary' : 'secondary'} onClick={() => show('pending')}>
+            {pendingDays.length > 0 ? `待复核 · ${pendingDays.length}` : '待复核'}
+          </Button>
+        )}
         <Button icon={<History className="size-4" />} variant={tab === 'history' ? 'primary' : 'secondary'} onClick={() => show('history')}>
           版本记录
         </Button>
@@ -83,14 +101,16 @@ export function BoardCenter() {
       {tab === 'import' ? (
         <BoardPreviewTab
           submit={
-            prepare
+            canPublish
               ? (d, reset) => (
-                  <Submit
+                  <DirectPublish
                     key={d.ticket}
                     data={d}
+                    pending={pendingDays.some((p) => p.businessDate === d.businessDate)}
+                    openPending={() => show('pending', d.businessDate)}
                     done={() => {
                       reset();
-                      finished('submit', d.businessDate);
+                      finished('publish', d.businessDate);
                     }}
                   />
                 )
@@ -98,23 +118,29 @@ export function BoardCenter() {
           }
         />
       ) : (
-        <Timeline key={tab} pending={tab === 'pending'} date={date} select={select} finished={finished} />
+        <Timeline key={tab} pending={tab === 'pending'} date={date} select={select} query={historyQuery} finished={finished} />
       )}
     </div>
   );
 }
 
-function Submit({ data: d, done }: { data: BoardTicket; done: () => void }) {
+function DirectPublish({ data: d, pending, openPending, done }: { data: BoardTicket; pending: boolean; openPending: () => void; done: () => void }) {
   return (
     <Card className="space-y-3 p-4">
-      <h3 className="font-bold">提交财务复核</h3>
+      <h3 className="font-bold">直接发布到董事会看板</h3>
       <p className="text-sm text-ink-3">
-        {d.revision === null ? '未找到本店系统日结。请对照外部日结凭据核实营业日及门店。' : `本店日结第 ${d.revision} 版`} 预检凭据保留 20 分钟。送审后由另一人复核。
+        {d.revision === null ? '未找到本店系统日结。请对照外部日结凭据核实营业日及门店。' : `本店日结第 ${d.revision} 版`} 预检凭据保留 20 分钟。确认后立即发布生效，无需二次复核。
       </p>
-      {!!d.expectedId && (
-        <Notice tone="warning" title={`本日已有记录 V${d.expectedId}，请注明本次变更原因`}>
-          原发布内容在新版本通过复核前保持不变。
+      {pending ? (
+        <Notice tone="warning" title="本日存在历史待复核记录" action={<Button onClick={openPending}>去处理</Button>}>
+          请先在待复核中直接发布或退回旧记录，再发布新版本。
         </Notice>
+      ) : (
+        !!d.expectedId && (
+          <Notice tone="warning" title={`本日已有记录 V${d.expectedId}，请注明本次变更原因`}>
+            确认发布后将立即生成新版本并替换当前生效数据。
+          </Notice>
+        )
       )}
       {d.categories && (
         <div className="flex flex-wrap gap-3 text-sm">
@@ -125,20 +151,26 @@ function Submit({ data: d, done }: { data: BoardTicket; done: () => void }) {
           ))}
         </div>
       )}
-      <Control intent={{ action: 'submit', data: d, expectedId: d.expectedId!, ticket: d.ticket }} done={done} />
+      {!pending && <Control intent={{ action: 'publish', data: d, expectedId: d.expectedId!, ticket: d.ticket }} done={done} />}
     </Card>
   );
 }
 
-function Timeline({ pending, date, select, finished }: { pending: boolean; date: string; select: (date: string) => void; finished: (a: BoardAction, d: string) => void }) {
+function Timeline({
+  pending,
+  date,
+  select,
+  query: res,
+  finished,
+}: {
+  pending: boolean;
+  date: string;
+  select: (date: string) => void;
+  query: UseQueryResult<BoardHistory>;
+  finished: (a: BoardAction, d: string) => void;
+}) {
   const { store, staff } = useSession();
   const can = useCan();
-  const res = useQuery({
-    queryKey: ['boardHistory', store.id, staff.id, date],
-    queryFn: () => api.get<BoardHistory>(`${root}/history?storeId=${store.id}${date ? '&day=' + date : ''}`),
-    retry: false,
-    gcTime: 0,
-  });
   useLivePoll(
     async () => {
       await res.refetch({ cancelRefetch: false });
@@ -150,7 +182,7 @@ function Timeline({ pending, date, select, finished }: { pending: boolean; date:
   if (!res.data) return <Skeleton className="h-48" />;
   const { days, events } = res.data;
   const list = pending ? days.filter((d) => d.pending) : days;
-  const selected = list.find((r) => r.businessDate === (date || days[0]?.businessDate));
+  const selected = list.find((r) => r.businessDate === (date || list[0]?.businessDate));
   const head = events[0];
   const active = events.find((e) => e.id === selected?.current);
   const published = days
@@ -205,10 +237,18 @@ function Timeline({ pending, date, select, finished }: { pending: boolean; date:
             <h3 className="font-bold">
               {selected.businessDate} · {active ? `当前发布 V${active.id}` : '尚未发布'}
             </h3>
-            {selected.pending && <span className="text-sm font-bold text-pine">V{head.id} 待复核</span>}
+            {selected.pending && <span className="text-sm font-bold text-pine">V{head.id} 历史待复核</span>}
           </div>
           {(pending ? [head] : events).map((e) => (
-            <Version key={e.id + '-' + head.id} event={e} current={active} head={head} review={can('board.review')} self={staff.id === e.authorId} done={(a) => finished(a, e.businessDate)} />
+            <Version
+              key={e.id + '-' + head.id}
+              event={e}
+              current={active}
+              head={head}
+              canReview={can('board.review')}
+              canHandlePending={can('board.review') || (staff.id === e.authorId && can('board.submit'))}
+              done={(a) => finished(a, e.businessDate)}
+            />
           ))}
         </>
       )}
@@ -216,22 +256,36 @@ function Timeline({ pending, date, select, finished }: { pending: boolean; date:
   );
 }
 
-function Version({ event: e, head, current, review, self, done }: { event: BoardEvent; head: BoardEvent; current?: BoardEvent; review: boolean; self: boolean; done: (a: BoardAction) => void }) {
+function Version({
+  event: e,
+  head,
+  current,
+  canReview,
+  canHandlePending,
+  done,
+}: {
+  event: BoardEvent;
+  head: BoardEvent;
+  current?: BoardEvent;
+  canReview: boolean;
+  canHandlePending: boolean;
+  done: (a: BoardAction) => void;
+}) {
   const [choice, choose] = useState<BoardAction>();
   const waiting = head.action === 'submit';
   const live = current?.id === e.id;
   const delta = current && !live ? e.summary.revenue - current.summary.revenue : null;
   const options: BoardAction[] = waiting
-    ? e.id === head.id
-      ? self
-        ? ['reject']
-        : ['publish', 'reject']
+    ? e.id === head.id && canHandlePending
+      ? ['publish', 'reject']
       : []
-    : live
-      ? ['withdraw']
-      : !self && (e.action === 'publish' || e.action === 'restore')
-        ? ['restore']
-        : [];
+    : !canReview
+      ? []
+      : live
+        ? ['withdraw']
+        : e.action === 'publish' || e.action === 'restore'
+          ? ['restore']
+          : [];
   return (
     <Card className="space-y-3 p-4">
       <div className="flex flex-wrap justify-between gap-2">
@@ -271,8 +325,7 @@ function Version({ event: e, head, current, review, self, done }: { event: Board
           <p className="text-sm">缺少分类，董事端仅展示全店指标。</p>
         )}
       </details>
-      {self && waiting && e.id === head.id && <Notice tone="info" title="送审人不能发布自己的报表，请交由另一位复核人处理" />}
-      {review && (
+      {options.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {options.map((a) => (
             <Button key={a} variant={a === 'publish' ? 'primary' : 'secondary'} onClick={() => choose(a)}>
@@ -290,28 +343,22 @@ function Version({ event: e, head, current, review, self, done }: { event: Board
 
 const checks: Record<BoardAction, string> = {
   submit: '已核实门店、完整日结、收入与退项，逐项确认预检提示',
-  publish: '已独立核对日结凭据、金额和人数，确认对董事发布',
-  reject: '退回送审人重新填报，保留现有发布版',
+  publish: '已核实门店、完整日结、收入与退项，确认对董事发布',
+  reject: '退回历史待复核记录，保留现有发布版',
   restore: '用所选历史版生成新的发布记录，已核实当前日结与原版一致',
   withdraw: '撤下此日数据，董事将不再看到该日，其他日期不变',
 };
+
 function Control({ intent, done, cancel }: { intent: Intent; done: () => void; cancel?: () => void }) {
   const { staff, store } = useSession();
   const { blocked } = useMyPending();
   const [note, setNote] = useState('');
   const [evidence, setEvidence] = useState('');
   const [checked, setChecked] = useState(false);
-  const [amount, setAmount] = useState('');
-  const [visits, setVisits] = useState('');
-  const [orders, setOrders] = useState('');
   const { busy, error: failure, submit: run } = useSubmit();
   const { action, data, expectedId, targetId, ticket } = intent;
-  const submit = action === 'submit';
-  const reconcile = action === 'publish' || action === 'restore';
-  const cents = /^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(amount) ? parseYuan(amount.replace(/^-/, '')) : null;
-  const revenue = cents === null ? null : amount.startsWith('-') ? -cents : cents;
-  const match = revenue === data.revenue && /^\d+$/.test(visits) && Number(visits) === data.visits && /^\d+$/.test(orders) && Number(orders) === data.orders;
-  const ok = checked && !blocked && note.trim().length >= 2 && (!submit || evidence.trim().length >= 2) && (!reconcile || match);
+  const direct = action === 'publish' && targetId === undefined;
+  const ok = checked && !blocked && note.trim().length >= 2 && (!direct || evidence.trim().length >= 2);
   async function save() {
     if (!ok || busy) return;
     const key = uuid();
@@ -333,8 +380,7 @@ function Control({ intent, done, cancel }: { intent: Intent; done: () => void; c
           ticket,
           note,
           checked,
-          evidence: submit ? evidence : undefined,
-          totals: reconcile ? { revenue, visits: Number(visits), orders: Number(orders) } : undefined,
+          evidence: direct ? evidence : undefined,
         },
       });
       done();
@@ -346,30 +392,11 @@ function Control({ intent, done, cancel }: { intent: Intent; done: () => void; c
         {data.businessDate} · 确认{BOARD_LABELS[action]}
         {targetId ? ` V${targetId}` : ''}
       </strong>
-      {submit && (
+      {direct && (
         <label className="block text-sm">
           日结凭据编号或核对依据
           <Input value={evidence} maxLength={100} onChange={(e) => setEvidence(e.target.value)} placeholder="请勿填写客人资料" />
         </label>
-      )}
-      {reconcile && (
-        <>
-          <div className="grid gap-2 sm:grid-cols-3">
-            <label className="text-sm">
-              核对收入（元）
-              <Input inputMode={data.revenue < 0 ? 'text' : 'decimal'} value={amount} onChange={(e) => setAmount(e.target.value)} />
-            </label>
-            <label className="text-sm">
-              核对人次
-              <Input inputMode="numeric" value={visits} onChange={(e) => setVisits(e.target.value)} />
-            </label>
-            <label className="text-sm">
-              核对订单数
-              <Input inputMode="numeric" value={orders} onChange={(e) => setOrders(e.target.value)} />
-            </label>
-          </div>
-          {amount && visits && orders && !match && <Notice tone="warning" title="核对数不符，请核查或退回" />}
-        </>
       )}
       <label className="block text-sm">
         核对意见或原因

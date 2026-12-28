@@ -1170,7 +1170,7 @@ QM14 S7：已清完库内旧副本并通过守卫核验（blob-purge-db-copies -
 
 ### board_releases
 
-数据管理中心单店单营业日复核事件，按编号追加。发布或回退产生新快照，撤下保留历史
+数据管理中心单店单营业日发布与历史事件，按编号追加。预检后直接发布或回退产生新快照，兼容历史待复核记录，撤下保留历史
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1178,9 +1178,9 @@ QM14 S7：已清完库内旧副本并通过守卫核验（blob-purge-db-copies -
 | store_id | bigint |  |  | yuzu_store() | board_releases, stores |  |
 | business_date | date |  |  |  | board_releases |  |
 | action | text |  |  |  |  |  |
-| target_id | bigint |  | 是 |  | board_releases | 发布与退回指向原送审记录，回退与撤下指向历史发布版本 |
+| target_id | bigint |  | 是 |  | board_releases | 直接发布时为空；兼容处理历史待复核时指向原送审记录；回退与撤下指向历史发布版本 |
 | actor_id | bigint |  |  |  | staff |  |
-| author_id | bigint |  |  |  | staff | 本份数据最初送审人，回退不改变 |
+| author_id | bigint |  |  |  | staff | 本份数据最初提交或发布人，回退与撤下不改变 |
 | note | text |  |  |  |  |  |
 | evidence | text |  |  |  |  | 日结核对依据，外部日结须人工核对 |
 | settlement_rev | integer |  | 是 |  |  |  |

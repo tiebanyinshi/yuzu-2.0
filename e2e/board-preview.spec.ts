@@ -37,6 +37,62 @@ test('董事会预检使用合成 Excel，换表清除旧结果，窄屏不溢�
   await expect(run).toBeDisabled();
 });
 
+test('数据管理中心去掉复核二审：预检后一步直接发布，本人可撤下与回退', async ({ page }) => {
+  expect((await page.request.post('/api/auth/login', { data: { username: 'linlan', password: DEMO_PASSWORD } })).ok()).toBe(true);
+  await page.goto('/admin/dashboard/data-center');
+  // 没有历史待复核时，不展示「待复核」页签
+  await expect(page.getByRole('button', { name: '版本记录' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /待复核/ })).toHaveCount(0);
+
+  const day = '2025-02-02';
+  const amount = 200 + (Math.floor(Date.now() / 1000) % 7000);
+  await page.getByLabel('营业日期', { exact: true }).fill(day);
+  await page.getByLabel('项目收入明细表', { exact: true }).setInputFiles({
+    name: '直发合成数据.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: buildXlsx({
+      name: '明细',
+      columns: ['营业日期', '订单号', '手牌号', '项目名称', '销售金额', '优惠金额', '销售收入'].map((header) => ({ header })),
+      rows: [[day, 'DIRECT01', '001', '项目甲', amount, 0, amount]],
+    }),
+  });
+  await page.getByRole('button', { name: '开始预检' }).click();
+  await expect(page.getByText('直接发布到董事会看板')).toBeVisible();
+  // 不再要求二次手填收入、人次、订单数
+  await expect(page.getByLabel('核对收入（元）')).toHaveCount(0);
+  await page.getByLabel('日结凭据编号或核对依据').fill('E2E外部日结凭据');
+  await page.getByLabel('核对意见或原因').fill('一步直接发布验证');
+  await page.getByText(/确认对董事发布/).click();
+  await page.getByRole('button', { name: '确认发布' }).click();
+
+  // 发布后自动跳到「版本记录」并立即生效，仍不出现「待复核」页签
+  await expect(page.getByText(`${day} · 当前发布 V`)).toBeVisible();
+  await expect(page.getByText(/送审人不能发布自己的报表/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /待复核/ })).toHaveCount(0);
+
+  // 撤下本次测试发布，保持演示库干净
+  await page.getByRole('button', { name: '撤下', exact: true }).click();
+  await page.getByLabel('核对意见或原因').fill('测试后撤下');
+  await page.getByText(/撤下此日数据/).click();
+  await page.getByRole('button', { name: '确认撤下' }).click();
+  await expect(page.getByText(`${day} · 尚未发布`)).toBeVisible();
+  // 本人发布的旧版本可点击「回退到此版」且不要求手填三项数字
+  const restoreBtn = page.getByRole('button', { name: '回退到此版' }).first();
+  await expect(restoreBtn).toBeVisible();
+  await restoreBtn.click();
+  await expect(page.getByLabel('核对收入（元）')).toHaveCount(0);
+  await page.getByLabel('核对意见或原因').fill('本人直接回退验证');
+  await page.getByText(/用所选历史版生成新的发布记录/).click();
+  await page.getByRole('button', { name: '确认回退' }).click();
+  await expect(page.getByText(`${day} · 当前发布 V`)).toBeVisible();
+  // 再次撤下恢复干净状态
+  await page.getByRole('button', { name: '撤下', exact: true }).click();
+  await page.getByLabel('核对意见或原因').fill('验证结束撤下');
+  await page.getByText(/撤下此日数据/).click();
+  await page.getByRole('button', { name: '确认撤下' }).click();
+  await expect(page.getByText(`${day} · 尚未发布`)).toBeVisible();
+});
+
 test('董事会电脑、手机查看已发布区间，缺期提示并可展开版本', async ({ page }) => {
   expect((await page.request.post('/api/auth/login', { data: { username: 'linlan', password: DEMO_PASSWORD } })).ok()).toBe(true);
   await page.route(/\/api\/erp\/revenue\/board\?storeId=\d+$/, (route) => {
