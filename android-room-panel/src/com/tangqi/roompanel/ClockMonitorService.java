@@ -94,7 +94,6 @@ public final class ClockMonitorService extends Service {
     private volatile long lastPollAtMs = 0L;
     private volatile long lastRemoteCfgAtMs = 0L;
     private volatile boolean pollInFlight = false;
-    private volatile boolean adoptTried = false;
 
     private final Runnable secondTicker = new Runnable() {
         @Override
@@ -223,12 +222,12 @@ public final class ClockMonitorService extends Service {
     public void resetPairingAndReenroll() {
         config.clearPanelDeviceKey();
         config.clearLegacyAuth();
+        config.clearAdoptClientKey();
         config.setLastRoomLabel("");
         latestView = null;
         latestDeviceState = null;
         latestOffline = false;
         latestError = "";
-        adoptTried = false;
         updateNotificationSummary();
         dispatchSnapshot();
         triggerImmediateSync();
@@ -394,20 +393,47 @@ public final class ClockMonitorService extends Service {
         }
         TerminalModels.PanelDeviceState st = TerminalModels.PanelDeviceState.fromJson(stRes.json);
 
-        // v2.0.0 升级平滑迁移：旧终端号登录尚有效且已绑房时，自动转为 1 年期设备钥匙，免现场逐房重配
-        if (st.isLegacy() && !adoptTried) {
-            adoptTried = true;
-            RoomApiClient.ApiResponse adoptRes = api.adoptPanelDevice();
-            if (adoptRes.isOk()) {
+        // v2.0.0 升级平滑迁移：旧终端号登录尚有效且已绑房时，携带持久化 clientKey 自动转为 1 年期设备钥匙；
+        // 结果待确认（断网/超时/5xx/丢失 Set-Cookie）时绝不清空旧凭证也不转去领新号，下一轮用同一 clientKey 原样重提即可恢复
+        if (st.isLegacy()) {
+            String adoptKey = config.getOrCreateAdoptClientKey();
+            if (adoptKey.isEmpty()) {
+                latestOffline = true;
+                latestError = "无法写入本机迁移编号，已保留原绑定状态，请检查存储后重试";
+                return;
+            }
+            RoomApiClient.ApiResponse adoptRes = api.adoptPanelDevice(adoptKey);
+            TerminalModels.PanelDeviceState adopted = adoptRes.json != null
+                    ? TerminalModels.PanelDeviceState.fromJson(adoptRes.json)
+                    : null;
+            String adoptedState = adopted != null ? adopted.state : "";
+            boolean savedNewKey = !config.getPanelDeviceKey().isEmpty();
+            PanelLogic.AdoptOutcome outcome = PanelLogic.classifyAdoptResult(
+                    adoptRes.status, adoptRes.networkError, adoptRes.errorCode, savedNewKey, adoptedState);
+            if (outcome == PanelLogic.AdoptOutcome.CONFIRMED && adopted != null) {
                 config.clearLegacyAuth();
-                st = TerminalModels.PanelDeviceState.fromJson(adoptRes.json);
+                config.clearAdoptClientKey();
+                st = adopted;
+            } else if (outcome == PanelLogic.AdoptOutcome.RETRY_KEEP_LEGACY) {
+                latestOffline = true;
+                latestError = adoptRes.displayError("正在平滑升级免账号设备凭证，网络异常将保留原绑定并自动重试");
+                return;
             } else {
+                // 明确 4xx 业务拒绝（旧登录失效或房间已被后台换绑其他面板）：清理旧凭证后转入 6 位设备码配对
                 config.clearLegacyAuth();
+                config.clearAdoptClientKey();
+                RoomApiClient.ApiResponse enrollRes = api.enrollPanelDevice();
+                if (!enrollRes.isOk()) {
+                    latestOffline = true;
+                    latestError = enrollRes.displayError("领取 6 位设备码失败");
+                    return;
+                }
+                st = TerminalModels.PanelDeviceState.fromJson(enrollRes.json);
             }
         }
 
         long serverNow = st.serverTimeMs > 0L ? st.serverTimeMs : currentServerNowMs();
-        if (PanelLogic.shouldEnrollPairCode(st.state, st.expiresAtMs, serverNow) || (st.isLegacy() && adoptTried)) {
+        if (PanelLogic.shouldEnrollPairCode(st.state, st.expiresAtMs, serverNow)) {
             RoomApiClient.ApiResponse enrollRes = api.enrollPanelDevice();
             if (!enrollRes.isOk()) {
                 latestOffline = true;

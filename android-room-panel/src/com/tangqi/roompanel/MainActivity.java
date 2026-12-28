@@ -2084,6 +2084,8 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             String panelKey = config.getPanelDeviceKey();
             if (!panelKey.isEmpty()) {
                 cm.setCookie(origin, "yuzu_panel_device=" + panelKey + "; Path=/api/room-terminal");
+            } else {
+                cm.setCookie(origin, "yuzu_panel_device=; Path=/api/room-terminal; Max-Age=0");
             }
             String sid = config.getSessionToken();
             if (!sid.isEmpty()) {

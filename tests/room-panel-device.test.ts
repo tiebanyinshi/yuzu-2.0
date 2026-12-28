@@ -204,18 +204,35 @@ test('包房钟控 APK：免登 6 位码领号、路径隔离、后台绑定、�
     expect(await ctx.sql`SELECT 1 FROM room_terminals WHERE active AND space_id = ${spaceId.S301!}`).toHaveLength(0);
   });
 
-  await step('旧版 v2.0.0 终端号登录绑房设备：通过 POST /panel-device/adopt 平滑切换为 1 年期设备钥匙', async () => {
+  await step('旧版 v2.0.0 终端号登录绑房设备：POST /panel-device/adopt 支持同 clientKey 回包丢失重取恢复，并拒绝异 clientKey 抢占', async () => {
     const oldKey = randomBytes(32).toString('base64url');
     const s = await login(ctx.app, 'rt_panel01', 'Yuzu-Panel-2026!x');
     expect((await call(s, 'POST', '/api/room-terminal/bind', { deviceKey: oldKey, spaceId: spaceId.S302 })).status).toBe(200);
     const legacyCookie = `${s}; yuzu_room_terminal=${oldKey}`;
 
     expect(await panelStateOf(legacyCookie)).toMatchObject({ state: 'legacy', staffId: accountId });
-    const adoptRes = await ctx.app.inject({ method: 'POST', url: `${PANEL_DEVICE_URL}/adopt`, headers: { cookie: legacyCookie }, payload: {} });
-    expect(adoptRes.statusCode, adoptRes.body).toBe(200);
-    expect(adoptRes.json()).toMatchObject({ state: 'bound', mode: 'panel', label: expect.stringContaining('S302') });
-    const setCookie = adoptRes.cookies.find((c) => c.name === PANEL_DEVICE_COOKIE)!;
-    const migrated = `${PANEL_DEVICE_COOKIE}=${setCookie.value}`;
+    const adoptClientKey = randomUUID();
+    // 第一次 adopt 提交落库（模拟网络回包中断，客户端没拿到 Set-Cookie）
+    const firstAdopt = await ctx.app.inject({ method: 'POST', url: `${PANEL_DEVICE_URL}/adopt`, headers: { cookie: legacyCookie }, payload: { clientKey: adoptClientKey } });
+    expect(firstAdopt.statusCode, firstAdopt.body).toBe(200);
+    const lostKey = firstAdopt.cookies.find((c) => c.name === PANEL_DEVICE_COOKIE)!.value;
+
+    // 客户端保留旧凭证并用同一个 clientKey 原样重提：成功轮换钥匙并恢复，不会报 GM_DEVICE_TAKEN，也不会产生重复绑定行
+    const retryAdopt = await ctx.app.inject({ method: 'POST', url: `${PANEL_DEVICE_URL}/adopt`, headers: { cookie: legacyCookie }, payload: { clientKey: adoptClientKey } });
+    expect(retryAdopt.statusCode, retryAdopt.body).toBe(200);
+    expect(retryAdopt.json()).toMatchObject({ state: 'bound', mode: 'panel', label: expect.stringContaining('S302') });
+    const recoveredKey = retryAdopt.cookies.find((c) => c.name === PANEL_DEVICE_COOKIE)!.value;
+    expect(recoveredKey).not.toBe(lostKey);
+    expect(await ctx.sql`SELECT id FROM guest_massage_devices WHERE space_id = ${spaceId.S302!} AND mode = 'panel' AND status = 'bound'`).toHaveLength(1);
+    // 被轮换掉的丢失旧钥匙立即失效，防止泄漏复用
+    expect(await panelStateOf(`${PANEL_DEVICE_COOKIE}=${lostKey}`)).toMatchObject({ state: 'none' });
+
+    // 用不同的 clientKey 尝试 adopt 同房：明确被拒 GM_DEVICE_TAKEN
+    const otherAdopt = await ctx.app.inject({ method: 'POST', url: `${PANEL_DEVICE_URL}/adopt`, headers: { cookie: legacyCookie }, payload: { clientKey: randomUUID() } });
+    expect(otherAdopt.statusCode).toBe(409);
+    expect(otherAdopt.json()).toMatchObject({ error: { code: 'GM_DEVICE_TAKEN' } });
+
+    const migrated = `${PANEL_DEVICE_COOKIE}=${recoveredKey}`;
 
     // 清掉旧登录会话，迁移后的面板纯凭设备钥匙照常工作
     await ctx.sql`DELETE FROM sessions WHERE staff_id = ${accountId}`;

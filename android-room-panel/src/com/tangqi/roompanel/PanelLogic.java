@@ -330,6 +330,59 @@ public final class PanelLogic {
         return status <= 0 || status == 408 || status == 429 || status >= 500;
     }
 
+    /** v2.0.0 旧登录向免账号设备钥匙平滑迁移（/panel-device/adopt）的结果分类 */
+    public enum AdoptOutcome {
+        /** 服务端已确认 bound 且本机已成功落盘非空 yuzu_panel_device，可安全清理旧凭证 */
+        CONFIRMED,
+        /** 结果待确认（断网/超时/5xx/429 或 2xx 但未落盘新钥匙）：必须保留旧凭证与同一 clientKey 原样重试，绝不转去领新号 */
+        RETRY_KEEP_LEGACY,
+        /** 服务端明确业务拒绝（4xx，如旧登录失效或该房已另绑设备）：可清理旧凭证并转入 6 位设备码配对 */
+        FALLBACK_ENROLL
+    }
+
+    public static AdoptOutcome classifyAdoptResult(
+            int status,
+            boolean networkError,
+            String errorCode,
+            boolean hasSavedPanelKey,
+            String resultState) {
+        if (networkError || isUncertainHttpStatus(status)) {
+            return AdoptOutcome.RETRY_KEEP_LEGACY;
+        }
+        if (status >= 200 && status < 300 && (errorCode == null || errorCode.isEmpty())) {
+            if (hasSavedPanelKey && "bound".equals(resultState)) {
+                return AdoptOutcome.CONFIRMED;
+            }
+            // 回包截断或响应头丢失 Set-Cookie：按结果待确认保留旧凭证并原样重试恢复
+            return AdoptOutcome.RETRY_KEEP_LEGACY;
+        }
+        return AdoptOutcome.FALLBACK_ENROLL;
+    }
+
+    /** 为 /room-terminal 云端热页自动附带 ?panel=1，保证 WebView 走免账号设备配对入口而非旧登录页 */
+    public static String appendPanelQueryParam(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return "";
+        String url = rawUrl.trim();
+        int hashIdx = url.indexOf('#');
+        String hash = hashIdx >= 0 ? url.substring(hashIdx) : "";
+        String beforeHash = hashIdx >= 0 ? url.substring(0, hashIdx) : url;
+        int qIdx = beforeHash.indexOf('?');
+        String base = qIdx >= 0 ? beforeHash.substring(0, qIdx) : beforeHash;
+        String query = qIdx >= 0 ? beforeHash.substring(qIdx + 1) : "";
+        if (!base.endsWith("/room-terminal") && !base.endsWith("/room-terminal/")) {
+            return url;
+        }
+        if (!query.isEmpty()) {
+            for (String part : query.split("&")) {
+                if (part.startsWith("panel=")) {
+                    return url;
+                }
+            }
+            return base + "?" + query + "&panel=1" + hash;
+        }
+        return base + "?panel=1" + hash;
+    }
+
     // ───────────────────────── OTA 自更新校验策略 ─────────────────────────
 
     public static String otaRejectReason(

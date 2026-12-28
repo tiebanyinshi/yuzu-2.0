@@ -286,6 +286,9 @@ export async function enrollDevice(deps: Deps, req: FastifyRequest, raw: unknown
   return enrollDeviceFor(deps, req, req.gmDevice, input.mode);
 }
 
+const AdoptInput = EnrollInput.extend({ clientKey: z.uuid('缺少有效的迁移操作编号').optional() });
+const PanelAdoptInput = z.object({ clientKey: z.uuid('缺少有效的迁移操作编号').optional() }).optional();
+
 async function adoptLegacyDeviceFor(
   deps: Deps,
   req: FastifyRequest,
@@ -293,11 +296,13 @@ async function adoptLegacyDeviceFor(
   mode: PairedDeviceMode,
   legacy: LegacyBinding,
   ctx: OpContext,
+  clientKey?: string,
 ): Promise<{ key: string | null }> {
   if (current?.status === 'bound' && current.bound) return { key: null };
   const ip = (req.ip ?? '').slice(0, 64);
   const userAgent = String(req.headers['user-agent'] ?? '').slice(0, 200);
   const key = randomBytes(32).toString('base64url');
+  const bindKey = clientKey ?? randomUUID();
   try {
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
@@ -307,9 +312,35 @@ async function adoptLegacyDeviceFor(
       const [rt] = await tx<{ id: number }[]>`
         SELECT id FROM room_terminals WHERE id = ${legacy.terminalId} AND space_id = ${legacy.spaceId} AND store_id = ${store} AND active FOR UPDATE`;
       if (!sp || !rt) throw conflict('TERMINAL_NOT_BOUND', '这台设备还没绑位置：请管理员在后台输入设备上显示的 6 位设备码');
-      const [taken] = await tx<{ id: number }[]>`
-        SELECT id FROM guest_massage_devices WHERE space_id = ${legacy.spaceId} AND mode = ${mode} AND status = 'bound' FOR UPDATE`;
-      if (taken) throw conflict('GM_DEVICE_TAKEN', '这个位置已经有一台用设备钥匙的同种 APK：这台照旧用终端号登录');
+      const [taken] = await tx<{ id: number; bindKey: string | null }[]>`
+        SELECT id, bind_key FROM guest_massage_devices WHERE space_id = ${legacy.spaceId} AND mode = ${mode} AND status = 'bound' FOR UPDATE`;
+      if (taken) {
+        // 结果待确认恢复：同一台旧版设备带同一个持久化 clientKey 原样重提（上次已落库但回包/Set-Cookie 丢失），
+        // 且调用方仍持有合法同房旧凭证时，在同一行上轮换 key_hash 重发设备钥匙，避免孤儿绑定与退化为人工重配
+        if (clientKey && taken.bindKey === clientKey) {
+          await tx`
+            UPDATE guest_massage_devices
+            SET key_hash = ${keyHashOf(key)}, last_ip = ${ip}, user_agent = ${userAgent}, last_seen_at = ${at}
+            WHERE id = ${taken.id} AND status = 'bound'`;
+          await writeAudit(tx, {
+            staffId: ctx.actor.id,
+            action: 'guest_massage_device_bind',
+            targetType: 'guest_massage_device',
+            targetId: Number(taken.id),
+            detail: { app: GM_DEVICE_MODE_LABELS[mode], spaceId: legacy.spaceId, terminalId: legacy.terminalId, via: '终端号登录换成设备钥匙（回包重取）' },
+            ip: ctx.ip,
+            businessDate: await businessDate(tx, deps, at),
+          });
+          return;
+        }
+        throw conflict('GM_DEVICE_TAKEN', '这个位置已经有一台用设备钥匙的同种 APK：这台照旧用终端号登录');
+      }
+      if (clientKey) {
+        const [used] = await tx<{ id: number }[]>`SELECT id FROM guest_massage_devices WHERE bind_key = ${clientKey} FOR UPDATE`;
+        if (used) {
+          throw conflict('IDEMPOTENCY_CONFLICT', '这次迁移的操作编号已经用过：请刷新后重试或改用 6 位设备码绑定');
+        }
+      }
       if (current) {
         await tx`
           UPDATE guest_massage_devices SET status = 'ended', pair_code = NULL, pair_expires_at = NULL, ended_at = ${at}, end_reason = '终端号登录换成设备钥匙'
@@ -317,7 +348,7 @@ async function adoptLegacyDeviceFor(
       }
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO guest_massage_devices (store_id, mode, key_hash, status, space_id, bind_key, bound_by, bound_at, first_ip, last_ip, user_agent, last_seen_at, created_at)
-        VALUES (${store}, ${mode}, ${keyHashOf(key)}, 'bound', ${legacy.spaceId}, ${randomUUID()}, ${ctx.actor.id}, ${at}, ${ip}, ${ip}, ${userAgent}, ${at}, ${at})
+        VALUES (${store}, ${mode}, ${keyHashOf(key)}, 'bound', ${legacy.spaceId}, ${bindKey}, ${ctx.actor.id}, ${at}, ${ip}, ${ip}, ${userAgent}, ${at}, ${at})
         RETURNING id`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
@@ -331,6 +362,7 @@ async function adoptLegacyDeviceFor(
     });
   } catch (error) {
     if (isUniqueViolation(error, 'guest_massage_devices_space_mode_uq')) throw conflict('GM_DEVICE_TAKEN', '这个位置已经有一台用设备钥匙的同种 APK：这台照旧用终端号登录');
+    if (isUniqueViolation(error, 'guest_massage_devices_bind_key_uq')) throw conflict('IDEMPOTENCY_CONFLICT', '这次迁移的操作编号已经用过：请刷新后重试或改用 6 位设备码绑定');
     throw error;
   }
   return { key };
@@ -340,13 +372,12 @@ async function adoptLegacyDeviceFor(
  * POST /device/adopt：2026-12-23 以前用终端号登录、在电视上绑好的 APK，登录还没过期时自己换成设备钥匙、位置不变
  * （这次更新以后不用到后台一台台重新绑；店主 2026-12-23 的要求是系统更新只刷新、不重新登录）。
  *   · 这只 APK 已经有绑着的钥匙：什么都不改；
- *   · 这个位置已经绑了同种 APK：不换（GM_DEVICE_TAKEN），这只 APK 照旧用登录，过期以后出终端号到后台绑；
- *   · 回包丢了：Cookie 没写上，这只 APK 照旧用登录，同一位置再来一次会碰上自己那一行而被拒——登录过期以后到后台换绑即可，不会串位置。
+ *   · 这个位置已经绑了同种 APK：同一台旧设备带相同 clientKey 重试时轮换钥匙并重发（结果待确认可恢复）；否则拒 GM_DEVICE_TAKEN；
  * 锁：空间一行 → 这个位置在用的终端一行 → 这个位置同种已绑的设备 → 这只 APK 原来的一行（与后台绑定同向）
  */
 export async function adoptLegacyDevice(deps: Deps, req: FastifyRequest, raw: unknown, legacy: LegacyBinding, ctx: OpContext): Promise<{ key: string | null }> {
-  const input = parse(EnrollInput, raw);
-  return adoptLegacyDeviceFor(deps, req, req.gmDevice, input.mode, legacy, ctx);
+  const input = parse(AdoptInput, raw);
+  return adoptLegacyDeviceFor(deps, req, req.gmDevice, input.mode, legacy, ctx, input.clientKey);
 }
 
 // ───────────────────────── 后台：查号、绑定、解绑、列表 ─────────────────────────
@@ -680,7 +711,8 @@ export function registerRoomPanelDeviceRoutes(app: FastifyInstance, deps: Deps) 
   app.post(`${PANEL_DEVICE_URL}/adopt`, async (req, reply) => {
     const legacy = await legacyOf(req);
     if (!legacy) throw conflict('TERMINAL_NOT_BOUND', '这台面板没有用终端号登录并绑好位置：请看面板上的 6 位设备码，到后台绑定');
-    const { key } = await adoptLegacyDeviceFor(deps, req, req.panelDevice, 'panel', legacy, ctxOf(req));
+    const body = parse(PanelAdoptInput, req.body);
+    const { key } = await adoptLegacyDeviceFor(deps, req, req.panelDevice, 'panel', legacy, ctxOf(req), body?.clientKey);
     return stateWithPanelKey(req, reply, key);
   });
 }

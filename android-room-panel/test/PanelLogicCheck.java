@@ -135,6 +135,35 @@ public final class PanelLogicCheck {
         assertTrue("force prompt by flag", PanelLogic.isForceUpdatePrompt(200100, 0, true));
         assertTrue("no force prompt", !PanelLogic.isForceUpdatePrompt(200100, 200000, false));
 
+        // 9. v2.0.0 旧凭证平滑迁移结果待确认分类与云端热页 ?panel=1 附加
+        assertEq("adopt confirmed", PanelLogic.AdoptOutcome.CONFIRMED,
+                PanelLogic.classifyAdoptResult(200, false, "", true, "bound"));
+        assertEq("adopt network err keeps legacy", PanelLogic.AdoptOutcome.RETRY_KEEP_LEGACY,
+                PanelLogic.classifyAdoptResult(0, true, "NETWORK_ERROR", false, ""));
+        assertEq("adopt 502 keeps legacy", PanelLogic.AdoptOutcome.RETRY_KEEP_LEGACY,
+                PanelLogic.classifyAdoptResult(502, false, "", false, ""));
+        assertEq("adopt 429 keeps legacy", PanelLogic.AdoptOutcome.RETRY_KEEP_LEGACY,
+                PanelLogic.classifyAdoptResult(429, false, "RATE_LIMITED", false, ""));
+        assertEq("adopt 200 missing Set-Cookie keeps legacy", PanelLogic.AdoptOutcome.RETRY_KEEP_LEGACY,
+                PanelLogic.classifyAdoptResult(200, false, "", false, "bound"));
+        assertEq("adopt 409 taken falls back to enroll", PanelLogic.AdoptOutcome.FALLBACK_ENROLL,
+                PanelLogic.classifyAdoptResult(409, false, "GM_DEVICE_TAKEN", false, ""));
+        assertEq("adopt 401 falls back to enroll", PanelLogic.AdoptOutcome.FALLBACK_ENROLL,
+                PanelLogic.classifyAdoptResult(401, false, "UNAUTHORIZED", false, ""));
+
+        assertEq("append panel=1 on default room-terminal",
+                "https://sys.yuzusystem.xyz/room-terminal?panel=1",
+                PanelLogic.appendPanelQueryParam("https://sys.yuzusystem.xyz/room-terminal"));
+        assertEq("append panel=1 preserving query and hash",
+                "https://sys.yuzusystem.xyz/room-terminal?foo=1&panel=1#top",
+                PanelLogic.appendPanelQueryParam("https://sys.yuzusystem.xyz/room-terminal?foo=1#top"));
+        assertEq("do not duplicate panel=1",
+                "https://sys.yuzusystem.xyz/room-terminal?panel=1",
+                PanelLogic.appendPanelQueryParam("https://sys.yuzusystem.xyz/room-terminal?panel=1"));
+        assertEq("keep unrelated url unchanged",
+                "https://sys.yuzusystem.xyz/guest-massage/room",
+                PanelLogic.appendPanelQueryParam("https://sys.yuzusystem.xyz/guest-massage/room"));
+
         System.out.println("PanelLogicCheck PASSED (" + passed + " assertions)");
     }
 }

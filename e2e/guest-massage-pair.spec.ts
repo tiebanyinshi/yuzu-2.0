@@ -80,12 +80,15 @@ test('对客按摩电视：电视出终端号，后台输入选房间，电视�
     await card.getByTestId('gm-device-location-clear').click();
     await expect(row).toBeVisible();
 
-    // 同房再绑一台包房钟控（6 位免登设备码）：后台查到「包房钟控」，按「房号 + 类型」精确搜出并解绑
-    const panelEnroll = await tv.request.post('/api/room-terminal/panel-device/enroll', { data: {} });
-    expect(panelEnroll.ok()).toBe(true);
-    const panelState = (await panelEnroll.json()) as { state: string; code: string };
-    expect(panelState.state).toBe('pending');
-    await card.getByTestId('gm-device-code').fill(panelState.code);
+    // 同房再绑一台包房钟控（6 位免登设备码）：另开免登录页面 /room-terminal?panel=1（APK 云端热页入口），
+    // 自动出 6 位设备码 → 后台查到「包房钟控」并绑定 → 面板热页免登录自动进入钟控主屏 → 后台解绑自动退回 6 位设备码页
+    const panelPage = await tv.newPage();
+    await panelPage.goto('/room-terminal?panel=1');
+    await expect(panelPage.getByTestId('rt-panel-pair-screen')).toContainText('这台包房钟控面板还没绑房间');
+    const panelCode = (await panelPage.getByTestId('rt-panel-pair-code').innerText()).replace(/\s+/g, '');
+    expect(panelCode).toMatch(/^[2-9A-HJKMNP-Z]{6}$/);
+
+    await card.getByTestId('gm-device-code').fill(panelCode);
     await card.getByTestId('gm-device-lookup').click();
     await expect(card.getByTestId('gm-device-found')).toContainText('包房钟控');
     await card.getByTestId('gm-device-position-search').fill(ROOM);
@@ -96,13 +99,22 @@ test('对客按摩电视：电视出终端号，后台输入选房间，电视�
     const panelRow = card.getByTestId('gm-devices').getByRole('row').filter({ hasText: '包房钟控' });
     await expect(panelRow).toContainText(ROOM);
     await expect(card.getByTestId('gm-devices').getByRole('row').filter({ hasText: '包房按摩' })).toHaveCount(0);
-    // 包房钟控免登录直连 /api/room-terminal
-    const panelView = await tv.request.get('/api/room-terminal');
-    expect(panelView.ok()).toBe(true);
-    expect(((await panelView.json()) as { room?: { code?: string } }).room?.code).toBe(ROOM);
+
+    // 包房钟控热页免账号自动进入主屏（绝不跳 /login，且隐藏自助换房与退出登录按钮），刷新不掉绑
+    await expect(panelPage.getByTestId('room-terminal')).toBeVisible({ timeout: 15_000 });
+    await expect(panelPage.getByTestId('room-terminal')).toContainText(ROOM);
+    await expect(panelPage.getByTestId('rt-change-room')).toHaveCount(0);
+    await expect(panelPage.getByRole('button', { name: '退出登录' })).toHaveCount(0);
+    await panelPage.reload();
+    await expect(panelPage.getByTestId('room-terminal')).toContainText(ROOM);
+    await expect(panelPage).toHaveURL(/\/room-terminal/);
+
     await panelRow.getByRole('button', { name: '解绑' }).click();
     await expect(panelRow).toHaveCount(0);
     await expect(card).toContainText('那台面板会重新显示 6 位设备码');
+    await panelPage.reload();
+    await expect(panelPage.getByTestId('rt-panel-pair-code')).toBeVisible({ timeout: 15_000 });
+    await panelPage.close();
     await card.getByTestId('gm-device-location-clear').click();
     await expect(row).toBeVisible();
 

@@ -114,8 +114,15 @@ public final class RoomApiClient {
         return request("POST", "/api/room-terminal/panel-device/enroll", "{}", true);
     }
 
-    public ApiResponse adoptPanelDevice() {
-        return request("POST", "/api/room-terminal/panel-device/adopt", "{}", true);
+    public ApiResponse adoptPanelDevice(String clientKey) {
+        JSONObject body = new JSONObject();
+        try {
+            if (clientKey != null && !clientKey.trim().isEmpty()) {
+                body.put("clientKey", clientKey.trim());
+            }
+        } catch (Throwable ignored) {
+        }
+        return request("POST", "/api/room-terminal/panel-device/adopt", body.toString(), true);
     }
 
     public ApiResponse fetchTerminalView() {
