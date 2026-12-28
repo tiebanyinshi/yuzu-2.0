@@ -5,12 +5,20 @@
 //   ④ 真实 HTTP 联调：createLockerController(http) → startTaigeLockerBridge → startMockTaigeServer，
 //      覆盖心跳、进场解锁、空闲关锁、远程开锁、状态查询、卡号查询、超时/5xx 读回核对与 /sendCabinetStatus 回调过滤转发。
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { expect } from 'vitest';
 import { test } from './steps';
 import { computeLockerSyncIssues } from '../src/shared/lockers';
 import { createLockerController } from '../src/server/devices/locker-controller';
-import { parseTaigeAnswer, resolveTaigeClothesRef, resolveYuzuCodeFromTaige, startMockTaigeServer, startTaigeLockerBridge } from '../src/server/devices/taige-v4-bridge';
+import {
+  normalizeTaigeCardUid,
+  parseTaigeAnswer,
+  parseTaigeRunMode,
+  resolveTaigeClothesRef,
+  resolveYuzuCodeFromTaige,
+  startMockTaigeServer,
+  startTaigeLockerBridge,
+} from '../src/server/devices/taige-v4-bridge';
 
 test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库）', async ({ step }) => {
   await step('普通男/女宾衣柜、纯数字 VIP 柜、单柜例外与自弹锁 qrCode 映射准确并可反向还原', () => {
@@ -50,6 +58,30 @@ test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库�
     expect(resolveYuzuCodeFromTaige({ cabinetSpaceCode: 'V', cabinetSerialNumber: '0058', cabinetSex: '1' }, cfg)).toBe('9058');
     expect(resolveYuzuCodeFromTaige({ cabinetSpaceCode: 'VIP', cabinetSerialNumber: '9059', cabinetSex: '1' }, cfg)).toBe('9059');
     expect(resolveYuzuCodeFromTaige({ cabinetSpaceCode: 'A', cabinetSerialNumber: '8060', cabinetSex: '1' }, cfg)).toBe('A8060');
+    // 实机无分区号 + 忽略性别筛选模式（适配泰格 c_HandplateSpaceCode='' 且全店数字柜号唯一）
+    expect(resolveTaigeClothesRef({ code: 'A8060', zone: 'male', kind: 'normal' }, { omitSpaceCode: true, omitSex: true })).toEqual({
+      cabinetTypeName: '男常规衣柜',
+      cabinetTypeId: '5',
+      cabinetSpaceCode: '',
+      cabinetSerialNumber: '8060',
+      cabinetSex: '',
+      qrCode: '',
+    });
+    expect(resolveTaigeClothesRef({ code: 'A6001', zone: 'female', kind: 'normal' }, { omitSpaceCode: true, omitSex: true })).toEqual({
+      cabinetTypeName: '女常规衣柜',
+      cabinetTypeId: '15',
+      cabinetSpaceCode: '',
+      cabinetSerialNumber: '6001',
+      cabinetSex: '',
+      qrCode: '',
+    });
+    // 未绑卡占位芯片号 00000000 过滤为 null；泰格 V6.2.4 脏柜模式 4/5 与消费蓝光模式 2 解析准确
+    expect(normalizeTaigeCardUid('00000000')).toBeNull();
+    expect(normalizeTaigeCardUid('1000008060')).toBe('1000008060');
+    expect(parseTaigeRunMode('2')).toBe('consumption');
+    expect(parseTaigeRunMode('2', { consumptionAsOut: true })).toBe('out');
+    expect(parseTaigeRunMode('4')).toBe('out');
+    expect(parseTaigeRunMode('5')).toBe('out');
   });
 
   await step('宽容解析泰格数字与字符串双格式回包及标准错误码', () => {
@@ -167,7 +199,7 @@ test('泰格 V4.0 柜锁桥端到端 HTTP 联调（不要数据库）', async ({
       expect(await ctl.open('A8060', { zone: 'male', kind: 'normal' })).toMatchObject({ opened: true, uncertain: false });
       expect(taige.cabinets.get('A|8060|1')?.openCount).toBe(1);
       expect(await ctl.setClothesMode({ code: 'A8060', zone: 'male', kind: 'normal' }, 'out')).toMatchObject({ ok: true, uncertain: false });
-      expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('3');
+      expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('2');
 
       // 切换数字格式回包（兼容 Word 文档示例）
       taige.numericResponse = true;
@@ -243,6 +275,153 @@ test('泰格 V4.0 柜锁桥端到端 HTTP 联调（不要数据库）', async ({
           items: [{ code: 'A8060', known: true, runMode: 'in', runStatus: 'lock_fault', sellStatus: 'sold', handStatus: 'present', cardUid: null }],
         },
       });
+    });
+
+    await step('实机无分区号（omitSpaceCode + omitSex）：批量查询反推柚子柜号、空状态判未知、消费/脏柜模式还原为 out', async () => {
+      const flatTaige = await startMockTaigeServer({ lidoId: '99', numericResponse: false });
+      // 模拟无分区号门店：所有柜 spaceCode=""；6089 虽属女宾柜但泰格侧误录为男（sex='1'）
+      flatTaige.setCabinet('6001', { spaceCode: '', serialNumber: '6001', sex: '0', cardNumber: '1000006001' });
+      flatTaige.setCabinet('8060', { spaceCode: '', serialNumber: '8060', sex: '1', cardNumber: '1000008060', runStatus: '1' });
+      flatTaige.setCabinet('6089', { spaceCode: '', serialNumber: '6089', sex: '1', cardNumber: '00000000' });
+      const flatForwarded: unknown[] = [];
+      const flatYuzu = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c as Buffer));
+        req.on('end', () => {
+          flatForwarded.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, updated: 1 }));
+        });
+      });
+      await new Promise<void>((r) => flatYuzu.listen(0, '127.0.0.1', () => r()));
+      const flatYuzuUrl = `http://127.0.0.1:${(flatYuzu.address() as AddressInfo).port}`;
+      const flatBridge = await startTaigeLockerBridge({
+        token,
+        taigeUrl: flatTaige.url,
+        lidoId: '99',
+        yuzuUrl: flatYuzuUrl,
+        logLevel: 'silent',
+        mapping: { omitSpaceCode: true, omitSex: true },
+      });
+      try {
+        const flatCtl = createLockerController({
+          driver: 'http',
+          bridgeUrl: flatBridge.url,
+          bridgeToken: token,
+          capabilities: ['open', 'sync'],
+          autoRelease: false,
+          storeId: 1,
+        });
+        // 离场待清洁默认走 /clothes/setCabinetConsumption（runMode='2'），查询时反推回 A6001 / A8060 / A6089 且 runMode='out'
+        expect(await flatCtl.setClothesMode({ code: 'A6001', zone: 'female', kind: 'normal' }, 'out')).toMatchObject({ ok: true });
+        expect(flatTaige.cabinets.get('|6001|0')?.runMode).toBe('2');
+        const st = await flatCtl.clothesStatus([
+          { code: 'A6001', zone: 'female', kind: 'normal' },
+          { code: 'A8060', zone: 'male', kind: 'normal' },
+          { code: 'A6089', zone: 'female', kind: 'normal' },
+        ]);
+        expect(st).toEqual([
+          { code: 'A6001', known: true, runMode: 'out', runStatus: 'ok', sellStatus: 'unsold', handStatus: 'absent', cardUid: null },
+          { code: 'A8060', known: true, runMode: 'free', runStatus: 'comm_fault', sellStatus: 'unsold', handStatus: 'absent', cardUid: null },
+          { code: 'A6089', known: true, runMode: 'free', runStatus: 'ok', sellStatus: 'unsold', handStatus: 'absent', cardUid: null },
+        ]);
+        const cards = await flatCtl.clothesCards([
+          { code: 'A6001', zone: 'female', kind: 'normal' },
+          { code: 'A8060', zone: 'male', kind: 'normal' },
+          { code: 'A6089', zone: 'female', kind: 'normal' },
+        ]);
+        expect(cards).toEqual([
+          { code: 'A6001', cardUid: '1000006001', known: true },
+          { code: 'A8060', cardUid: '1000008060', known: true },
+          { code: 'A6089', cardUid: null, known: true },
+        ]);
+        // 泰格主动推送脏柜模式 runMode=5 与消费模式 runMode=2 均归口为 out
+        const pushRes = await fetch(`${flatBridge.url}/sendCabinetStatus`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            lidoId: '99',
+            command: 'A2',
+            data: [
+              { cabinetSort: '1', cabinetSpaceCode: '', cabinetSerialNumber: '6001', cabinetSex: '0', runMode: '5', runStatus: '0', sellStatus: '1', handStatus: '0' },
+              { cabinetSort: '1', cabinetSpaceCode: '', cabinetSerialNumber: '8060', cabinetSex: '1', runMode: '2', runStatus: '0', sellStatus: '1', handStatus: '0' },
+            ],
+          }),
+        });
+        expect(await pushRes.json()).toMatchObject({ status: 1, errorId: 0 });
+        expect(flatForwarded[0]).toMatchObject({
+          command: 'A2',
+          items: [
+            { code: '6001', runMode: 'out', runStatus: 'ok' },
+            { code: '8060', runMode: 'out', runStatus: 'ok' },
+          ],
+        });
+        // 自定义 outEndpoint=/clothes/setCabinetOut 仍照旧生效；泰格返回空状态行判 known=false
+        const customFetch = (async (url: string) => {
+          if (url.includes('/clothes/getCabinetStatus')) {
+            return new Response(
+              JSON.stringify({
+                lidoId: '99',
+                status: '1',
+                errorId: '0',
+                data: [{ cabinetSpaceCode: '', cabinetSerialNumber: '9999', cabinetSex: '', cardNumber: null, runStatus: '', sellStatus: '' }],
+              }),
+            );
+          }
+          return new Response(JSON.stringify({ lidoId: '99', status: '1', errorId: '0', data: [] }));
+        }) as typeof fetch;
+        const customBridge = await startTaigeLockerBridge({
+          token,
+          taigeUrl: 'http://127.0.0.1:9001',
+          lidoId: '99',
+          logLevel: 'silent',
+          mapping: { omitSpaceCode: true, omitSex: true, outEndpoint: '/clothes/setCabinetOut' },
+          fetchImpl: customFetch,
+        });
+        try {
+          const miss = await customBridge.client.getClothesStatus([{ code: 'A9999', zone: 'male', kind: 'normal' }]);
+          expect(miss).toEqual([{ code: 'A9999', known: false, runMode: null, runStatus: null, sellStatus: null, handStatus: null, cardUid: null }]);
+        } finally {
+          await customBridge.close();
+        }
+        // 实机 HTTP/1.0 大小写敏感回归（泰格 SimpleHttpServer 只认精确的 Content-Length 头，不认小写 content-length）
+        let rawRequestHead = '';
+        const strictTcp = createTcpServer((sock) => {
+          let buf = '';
+          sock.on('data', (chunk) => {
+            buf += chunk.toString('utf8');
+            const sep = buf.indexOf('\r\n\r\n');
+            if (sep < 0) return;
+            rawRequestHead = buf.slice(0, sep);
+            const hasExactContentLength = /^Content-Length:\s*\d+/m.test(rawRequestHead);
+            const respBody = hasExactContentLength ? JSON.stringify({ lidoId: '99', status: '1', errorId: '0', data: [] }) : '';
+            sock.end(`HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n${respBody}`);
+          });
+        });
+        await new Promise<void>((r) => strictTcp.listen(0, '127.0.0.1', () => r()));
+        try {
+          const strictPort = (strictTcp.address() as AddressInfo).port;
+          const strictBridge = await startTaigeLockerBridge({
+            token,
+            taigeUrl: `http://127.0.0.1:${strictPort}`,
+            lidoId: '99',
+            logLevel: 'silent',
+          });
+          try {
+            expect(await strictBridge.client.heartbeat()).toMatchObject({ ok: true });
+            expect(rawRequestHead).toMatch(/^Content-Length:\s*\d+/m);
+            expect(rawRequestHead).toMatch(/^Content-Type:\s*application\/json/m);
+          } finally {
+            await strictBridge.close();
+          }
+        } finally {
+          await new Promise<void>((r) => strictTcp.close(() => r()));
+        }
+      } finally {
+        await flatBridge.close();
+        await flatTaige.close();
+        await new Promise<void>((r) => flatYuzu.close(() => r()));
+      }
     });
   } finally {
     await bridge.close();

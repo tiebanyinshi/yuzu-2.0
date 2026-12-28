@@ -115,7 +115,7 @@ locker-bridge-mock [--port 9300] [--token 密钥]
     模拟柜锁桥（不连数据库，docs/LOCKERS_V8149.md 第 3、6、7、9 节）：开柜、查柜门、发卡器读写清 M1 手牌、手机柜（自选柜）与衣柜模式同步；
     输入 card <芯片号> 放一张空白卡、remove 拿走、show 看现在的卡、take <手机柜号> <芯片号> 客人刷手牌占一个手机柜、
     free <手机柜号> 释放、phones 看手机柜、quit；没给 --token 时生成一把打出来
-taige-locker-bridge --taige-url <泰格地址> --lido-id <商户号> --token <密钥> [--port 9300] [--host 0.0.0.0] [--yuzu-url <柚子地址>] [--mapping <映射JSON>] [--vip-space <VIP区号>] [--out-endpoint /clothes/setCabinetOut] [--qr-card] [--allow-codes A8060,9058]
+taige-locker-bridge --taige-url <泰格地址> --lido-id <商户号> --token <密钥> [--port 9300] [--host 0.0.0.0] [--yuzu-url <柚子地址>] [--mapping <映射JSON>] [--vip-space <VIP区号>] [--omit-space-code] [--omit-sex] [--out-endpoint /clothes/setCabinetConsumption] [--qr-card] [--allow-codes A8060,9058]
     泰格 V4.0 衣柜柜锁桥（不连数据库，docs/LOCKERS_V8149.md 第 9 节）：对接沈阳泰格 9001 端口衣柜（含 VIP 柜，不碰鞋柜）；
     向柚子提供 /open、/clothes/mode（in 暖光进场 / out 蓝光待清洁 / free 灭灯空闲）、/clothes/status、/clothes/cards、/health，并接收泰格 /sendCabinetStatus 实时回调转发给柚子`.split(/\n(?=[a-z])/);
 

@@ -307,17 +307,17 @@ node dist/server/cli.js taige-locker-bridge \
   --token <与LOCKER_BRIDGE_TOKEN一致的32位以上密钥> \
   --yuzu-url https://<柚子地址> \
   --port 9300 \
-  --vip-space "" \
-  --mapping /path/to/taige-mapping.json
+  --omit-space-code \
+  --omit-sex
 ```
 
 - **柜锁桥协议扩展（能力 `sync`）**：
-  - `POST /clothes/mode` → 调用泰格 `/clothes/setCabinetIn`（进场解锁）或 `/clothes/setCabinetFree`（空闲关锁）；超时或 5xx 时柚子侧自动回查 `/clothes/status`，远端已达目标模式按成功算，否则记 `uncertain`（结果待确认）。
+  - `POST /clothes/mode` → 调用泰格 `/clothes/setCabinetIn`（进场暖光解锁）、`/clothes/setCabinetConsumption`（默认离场蓝光待清洁，可用 `--out-endpoint` 覆写）或 `/clothes/setCabinetFree`（空闲灭灯关锁）；超时或 5xx 时柚子侧自动回查 `/clothes/status`，远端已达目标模式按成功算，否则记 `uncertain`（结果待确认）。
   - `POST /open` → 调用泰格 `/clothes/setCabinetOpen` 远程开锁。
-  - `POST /clothes/status` → 分批（每批最多 200 柜）调用泰格 `/clothes/getCabinetStatus`，兼容两字节运行状态/手牌状态编码。
-  - `POST /clothes/cards` → 分批调用泰格 `/clothes/getCardNumber` 拉取衣柜绑定芯片号用于对账。
-  - `POST /sendCabinetStatus` → 供泰格后台主动推送状态变更（仅放行白名单局域网 IP 并校验 `lidoId`），过滤出衣柜（`cabinetSort=1`）实时转发至柚子 `POST /api/lockers/bridge/cabinet-status`。
-- **现场差异兜底**：支持数字与字符串双格式回包（`status: 1` / `"1"`）；通过 `--vip-space`、`--qr-card`（自弹锁 `qrCode` 传芯片号）、`--allow-codes`（联调阶段仅放行指定空柜）及 `--mapping` 单柜例外映射 JSON 适配各门店编号规则，无需改代码。
+  - `POST /clothes/status` → 分批（每批最多 200 柜）调用泰格 `/clothes/getCabinetStatus`，按请求批次精确还原柚子柜号，兼容两字节运行状态/手牌状态编码与泰格查无此柜返回空串（判 `known=false`）。
+  - `POST /clothes/cards` → 分批调用泰格 `/clothes/getCardNumber` 拉取衣柜绑定芯片号用于对账（自动过滤 `00000000` 未绑卡占位值）。
+  - `POST /sendCabinetStatus` → 供泰格后台主动推送状态变更（仅放行白名单局域网 IP 并校验 `lidoId`），过滤出衣柜（`cabinetSort=1`）、兼容泰格 V6.2.4 脏柜模式（`runMode=4/5`）与消费蓝光态（`runMode=2`），实时转发至柚子 `POST /api/lockers/bridge/cabinet-status`（纯数字无分区号推送自动按本店唯一数字后缀还原对应手牌号）。
+- **现场差异兜底**：支持数字与字符串双格式回包（`status: 1` / `"1"`）；提供 `--omit-space-code`（适配泰格全店未填分区编号 `c_HandplateSpaceCode=""`）、`--omit-sex`（适配全店数字柜号唯一但个别柜在泰格侧性别录错的门店）、`--vip-space`、`--out-endpoint`、`--qr-card`、`--allow-codes`（联调阶段仅放行指定空柜）及 `--mapping` 单柜例外映射 JSON，无需改代码。
 
 ### 9.3 前台自动联动与单柜串行状态收敛
 
@@ -348,7 +348,7 @@ node dist/server/cli.js taige-locker-bridge \
 1. **全生命周期灯效与锁态映射**：
    - **未使用 / 清扫完毕**：`free`（`/clothes/setCabinetFree`）→ **不亮灯（灭灯关锁，手牌不可开）**；
    - **开牌 / 在店 / 用户刷卡开完后**：`in`（`/clothes/setCabinetIn`）→ **暖色常亮（手牌可反复刷开）**；
-   - **结账离场 / 团员先离场 / 代付先离场 / 换牌旧柜**：接通 `sync` 且 `LOCKER_CLEANING_ON_LEAVE=on`（默认开；写 `off` 退回离场直接 `free`）时，事务内将正常未锁衣柜置为 `cleaning`（发卡台自动拦截不可重发），并下发 `out`（默认 `/clothes/setCabinetOut`，可用 `--out-endpoint` 配置）→ **蓝光常亮（脏柜待清扫）**；开错撤销来访（`cancelVisit`）直接回空闲并下发 `free` 灭灯；反结账（`voidCheckout`）允许自动清除刚标的 `cleaning` 恢复在店，但仍照 GK8 不自动解锁，由柜况页标「锁态不一致」人工确认恢复；
+   - **结账离场 / 团员先离场 / 代付先离场 / 换牌旧柜**：接通 `sync` 且 `LOCKER_CLEANING_ON_LEAVE=on`（默认开；写 `off` 退回离场直接 `free`）时，事务内将正常未锁衣柜置为 `cleaning`（发卡台自动拦截不可重发），并下发 `out`（默认 `/clothes/setCabinetConsumption` 对齐泰格 V6.2.4 衣柜接口，可用 `--out-endpoint` 配置）→ **蓝光常亮（脏柜待清扫，用户卡不可开锁）**；开错撤销来访（`cancelVisit`）直接回空闲并下发 `free` 灭灯；反结账（`voidCheckout`）允许自动清除刚标的 `cleaning` 恢复在店，但仍照 GK8 不自动解锁，由柜况页标「锁态不一致」人工确认恢复；
    - **服务员清扫完毕（双向闭环）**：① 柜前刷泰格清扫卡 → 泰格通过 `/sendCabinetStatus` 或对账回报 `runMode=free`（且数据库已确认此前进入 `desired_mode=out` / `applied_mode=out` / `synced`、无在店来访）→ 自动将 `cleaning` 恢复为空闲可发并推进 `desired_mode=free` 记审计 `locker_clothes_cleaned`；② 柜况页点击单柜「清洁完成」或按区「本区清扫完」（F7）→ 恢复空闲并向泰格下发 `free` 灭灯关锁；
    - **报警状态同步发卡台实况**：锁具硬件报警（蓝白灯闪烁，泰格回报 `runStatus=comm_fault|lock_fault`）与待清洁、同步失败状态随 `GET /api/frontdesk/board` 一并下发至**发卡台与柜况共用看板**：发卡台页头实时显示「待清洁」「锁具报警（闪烁）」「锁同步异常」并可一键跳转柜况，自动分牌自动跳过待清洁与报警故障柜，手牌格同步标蓝（待清洁）与标红（报警）。
 2. **Docker Compose 透传**：`compose.yaml` 的 `app` 服务正式透传全部 `LOCKER_*` 环境变量（`LOCKER_DRIVER`、`LOCKER_BRIDGE_URL`、`LOCKER_BRIDGE_TOKEN`、`LOCKER_CAPABILITIES`、`LOCKER_AUTO_RELEASE`、`LOCKER_CLEANING_ON_LEAVE`、`LOCKER_STORE_ID`），确保门店 Mac mini 测试服与阿里云正式服配完 `.env` 重启即生效。
