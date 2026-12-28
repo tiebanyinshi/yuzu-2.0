@@ -5,12 +5,15 @@
 
 import { useSyncExternalStore } from 'react';
 import { parseLabelPaper, type LabelPaper } from '@shared/label-paper';
+import { MAC_USB_PRINT_DEFAULT_URL, normalizeMacUsbUrl } from '@shared/mac-usb-print';
 import { readLocal, writeLocal } from '../../lib/localValue';
 
 const TOUCHILL_KEY = 'yuzu.print.touchill';
 const LABEL_PAPER_KEY = 'yuzu.print.labelPaper';
 const ASSET_LAYOUT_KEY = 'yuzu.print.assetLabels';
 const HIDE_ROOM_PRICE_KEY = 'yuzu.print.hideRoomPrice';
+const MAC_USB_RECEIPT_KEY = 'yuzu.print.macUsbReceipt';
+const MAC_USB_URL_KEY = 'yuzu.print.macUsbUrl';
 
 export type AssetLabelLayout = 'a4' | 'label';
 
@@ -22,6 +25,10 @@ export interface LocalPrintSettings {
   assetLayout: AssetLabelLayout;
   /** 康美开房单隐藏参考价（仅印房号、手牌、项目、技师与备注，适合直接挂门夹） */
   hideRoomPrice: boolean;
+  /** Mac 端 TM-T83III PyUSB 直连（不走 macOS CUPS 打印队列，576 点宽位图 + GS V B 0 自适应半切） */
+  macUsbReceipt: boolean;
+  /** Mac 本机 PyUSB 打印服务地址（仅允许本机回环 http://127.0.0.1:17891） */
+  macUsbUrl: string;
 }
 
 function readPaper(): LabelPaper | null {
@@ -34,14 +41,22 @@ function readPaper(): LabelPaper | null {
   }
 }
 
+function readMacUsbUrl(): string {
+  const raw = readLocal(MAC_USB_URL_KEY);
+  return (raw && normalizeMacUsbUrl(raw)) || MAC_USB_PRINT_DEFAULT_URL;
+}
+
 const load = (): LocalPrintSettings => ({
   touchill: readLocal(TOUCHILL_KEY) === '1',
   labelPaper: readPaper(),
   assetLayout: readLocal(ASSET_LAYOUT_KEY) === 'label' ? 'label' : 'a4',
   hideRoomPrice: readLocal(HIDE_ROOM_PRICE_KEY) === '1',
+  macUsbReceipt: readLocal(MAC_USB_RECEIPT_KEY) === '1',
+  macUsbUrl: readMacUsbUrl(),
 });
 
-let state: LocalPrintSettings = typeof window === 'undefined' ? { touchill: false, labelPaper: null, assetLayout: 'a4', hideRoomPrice: false } : load();
+let state: LocalPrintSettings =
+  typeof window === 'undefined' ? { touchill: false, labelPaper: null, assetLayout: 'a4', hideRoomPrice: false, macUsbReceipt: false, macUsbUrl: MAC_USB_PRINT_DEFAULT_URL } : load();
 const listeners = new Set<() => void>();
 const emit = () => {
   for (const l of listeners) l();
@@ -53,7 +68,15 @@ const subscribe = (l: () => void) => {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (ev) => {
-    if (ev.key === TOUCHILL_KEY || ev.key === LABEL_PAPER_KEY || ev.key === ASSET_LAYOUT_KEY || ev.key === HIDE_ROOM_PRICE_KEY || ev.key === null) {
+    if (
+      ev.key === TOUCHILL_KEY ||
+      ev.key === LABEL_PAPER_KEY ||
+      ev.key === ASSET_LAYOUT_KEY ||
+      ev.key === HIDE_ROOM_PRICE_KEY ||
+      ev.key === MAC_USB_RECEIPT_KEY ||
+      ev.key === MAC_USB_URL_KEY ||
+      ev.key === null
+    ) {
       state = load();
       emit();
     }
@@ -81,6 +104,19 @@ export const localPrintActions = {
     writeLocal(HIDE_ROOM_PRICE_KEY, hideRoomPrice ? '1' : null);
     state = { ...state, hideRoomPrice };
     emit();
+  },
+  setMacUsbReceipt(enabled: boolean) {
+    writeLocal(MAC_USB_RECEIPT_KEY, enabled ? '1' : null);
+    state = { ...state, macUsbReceipt: enabled };
+    emit();
+  },
+  setMacUsbUrl(raw: string): string | null {
+    const normalized = normalizeMacUsbUrl(raw);
+    if (!normalized) return null;
+    writeLocal(MAC_USB_URL_KEY, normalized === MAC_USB_PRINT_DEFAULT_URL ? null : normalized);
+    state = { ...state, macUsbUrl: normalized };
+    emit();
+    return normalized;
   },
 };
 

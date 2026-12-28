@@ -493,6 +493,7 @@ export const AREAS = [
       'src/shared/device-sheet.ts',
       'src/shared/printer-config.ts',
       'src/shared/label-paper.ts',
+      'src/shared/mac-usb-print.ts',
       'src/client/features/devices/**',
       'src/client/features/print/**',
       'src/client/features/admin/DevicesSection.tsx',
@@ -501,7 +502,7 @@ export const AREAS = [
       'src/client/features/assets/AssetLabelsPrintPage.tsx',
       'src/client/public/tools/**',
     ],
-    tests: ['tests/devices.test.ts', 'tests/device-sheet*.test.ts', 'tests/usb-relay.test.ts', 'tests/print*.test.ts', 'tests/cup-labels*.test.ts'],
+    tests: ['tests/devices.test.ts', 'tests/device-sheet*.test.ts', 'tests/usb-relay.test.ts', 'tests/mac-usb-print.test.ts', 'tests/print*.test.ts', 'tests/cup-labels*.test.ts'],
     e2e: ['e2e/devices.spec.ts', 'e2e/netprint.spec.ts', 'e2e/local-print.spec.ts', 'e2e/print.spec.ts', 'e2e/cup-labels-netprint.spec.ts'],
   },
   {
