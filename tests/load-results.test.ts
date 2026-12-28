@@ -15,6 +15,25 @@ describe('容量验收', () => {
     expect(run.summary(1)).toMatchObject({ ok: true, unfinished: 0, completed: 1 });
     expect(run.summary(2).ok).toBe(false);
   });
+  it('按每台开始的第一笔分组，慢台还没完成时快台可以先结两笔', () => {
+    const run = loadResults();
+    run.begin('读看板')();
+    const slow = run.beginSale(0);
+    run.beginSale(1)();
+    const later = run.beginSale(1);
+    later();
+    later();
+    expect(run.summary(2)).toMatchObject({ ok: false, unfinished: 1, firstSales: { count: 1 }, laterSales: { count: 1 } });
+    slow();
+    expect(run.summary(2)).toMatchObject({ ok: true, completed: 3, sales: { count: 3 }, firstSales: { count: 2 }, laterSales: { count: 1 } });
+  });
+  it('首单失败不能拿后续单顶替，也不能忽略失败', () => {
+    const run = loadResults();
+    run.begin('读看板')();
+    run.beginSale(0)('挂账');
+    run.beginSale(0)();
+    expect(run.summary(1)).toMatchObject({ ok: false, completed: 1, firstSales: null, laterSales: { count: 1 } });
+  });
   it('断连等重复信号只记一次，业务拒绝、未完成和失败长轮询不被快速成功淹没', () => {
     const run = loadResults();
     for (let i = 0; i < 100; i++) run.begin('读看板')();
