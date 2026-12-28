@@ -53,19 +53,17 @@ it('董事只见有效汇总，预检后一步直接发布、冲突保护、本�
   expect((await post(ctx.owner, { ...draft, clientKey: randomUUID(), totals: { orders: 1, visits: 1, revenue: 3800 } })).status).toBe(400);
 
   // 并发一步直接发布（不同 clientKey，相同 expectedId）：仅一条生效，另一条冲突
-  const second = await preview(40);
-  const race = await Promise.all([post(ctx.owner, draft), post(ctx.owner, { ...second, clientKey: randomUUID() })]);
+  const second = { ...(await preview(40)), clientKey: randomUUID() };
+  const race = await Promise.all([post(ctx.owner, draft), post(ctx.owner, second)]);
   expect(race.map((r) => r.status).sort()).toEqual([200, 409]);
-  const winner = race.find((r) => r.status === 200)!;
-  const initial = winner.body.refId as number;
+  const winnerIdx = race.findIndex((r) => r.status === 200);
+  const initial = race[winnerIdx]!.body.refId as number;
+  const wonReq = winnerIdx === 0 ? draft : second;
 
-  // 同一操作编号重放幂等，改内容则报冲突
-  const wonReq = winner === race[0] ? draft : second;
-  if (winner === race[0]) {
-    expect((await post(ctx.owner, wonReq)).body).toEqual({ refId: initial, replayed: true });
-    expect((await post(ctx.owner, { ...wonReq, note: '不同内容' })).status).toBe(409);
-  }
-  expect((await api(ctx.app, review, 'GET', '/api/erp/ops/' + draft.clientKey + '?type=board_release')).status).toBe(403);
+  // 同一操作编号重放幂等，改内容则报冲突；非本人不能查操作编号状态
+  expect((await post(ctx.owner, wonReq)).body).toEqual({ refId: initial, replayed: true });
+  expect((await post(ctx.owner, { ...wonReq, note: '不同内容' })).status).toBe(409);
+  expect((await api(ctx.app, review, 'GET', '/api/erp/ops/' + wonReq.clientKey + '?type=board_release')).status).toBe(403);
 
   // 一步直接发布后立即可在董事会看板看到，且不含敏感明细字段
   const board = (await feed()).body;
