@@ -433,6 +433,132 @@
   color: var(--muted);
 }
 
+/* 客服咨询专属在线浮卡（融合四层空间景深，严格不使用 flex gap） */
+.cs-banner {
+  margin-top: 24rpx;
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 30rpx;
+  padding: 24rpx 26rpx;
+  background: linear-gradient(150deg, var(--pure) 0%, #FBF5EA 100%);
+  border: 1px solid rgba(145, 110, 79, 0.28);
+  box-shadow: var(--rim-light), var(--shadow-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+}
+.cs-banner.guest {
+  margin-top: 24rpx;
+}
+.cs-banner-left {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  margin-right: 16rpx;
+}
+.cs-icon-wrap {
+  position: relative;
+  width: 74rpx;
+  height: 74rpx;
+  border-radius: 22rpx;
+  background: linear-gradient(145deg, #3C2B1E 0%, #20160F 100%);
+  box-shadow: 0 8rpx 18rpx -6rpx rgba(28, 19, 12, 0.34);
+  color: var(--gold);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-right: 20rpx;
+}
+.cs-icon-char {
+  font-family: var(--font-art);
+  font-size: 32rpx;
+}
+.cs-online-dot {
+  position: absolute;
+  right: -4rpx;
+  top: -4rpx;
+  width: 18rpx;
+  height: 18rpx;
+  border-radius: 50%;
+  background-color: var(--jade);
+  border: 3rpx solid var(--pure);
+}
+.cs-b-body {
+  flex: 1;
+  min-width: 0;
+}
+.cs-b-title-row {
+  display: flex;
+  align-items: center;
+}
+.cs-b-title {
+  font-family: var(--font-serif);
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
+}
+.cs-new-tag {
+  margin-left: 12rpx;
+  padding: 2rpx 12rpx;
+  border-radius: 999rpx;
+  background-color: var(--cinnabar-soft);
+  color: var(--cinnabar);
+  font-size: 19rpx;
+  font-weight: 600;
+}
+.cs-b-sub {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 21rpx;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-b-right {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.cs-unread {
+  min-width: 34rpx;
+  height: 34rpx;
+  padding: 0 10rpx;
+  border-radius: 999rpx;
+  background-color: var(--cinnabar);
+  color: #FFFFFF;
+  font-size: 20rpx;
+  font-weight: 700;
+  line-height: 34rpx;
+  text-align: center;
+  margin-right: 10rpx;
+  box-shadow: 0 4rpx 12rpx rgba(154, 72, 48, 0.3);
+}
+.cs-unread.inline {
+  margin-left: 12rpx;
+  margin-right: 0;
+}
+.cs-b-pill {
+  padding: 10rpx 22rpx;
+  border-radius: 999rpx;
+  background: linear-gradient(145deg, #3C2B1E 0%, #20160F 100%);
+  color: #FAF4E8;
+  font-size: 22rpx;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.mi-title-row {
+  display: flex;
+  align-items: center;
+}
+.mv.accent {
+  color: var(--wood);
+  font-weight: 500;
+}
+
 /* 二级柔和常用服务矩阵 */
 .tool-panel {
   margin-top: 24rpx;

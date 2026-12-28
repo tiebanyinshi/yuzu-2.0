@@ -210,7 +210,30 @@ export function assertSettled(payments: CheckoutPaymentInput[], total: number) {
  * 补录到更早时刻的结账也按这一刻的有效明细记：之后才转走、作废的明细不算进来，与结账金额一致
  */
 export async function snapshotCheckoutItems(tx: Tx, checkoutId: number) {
-  await tx`SELECT yuzu_snapshot_checkout_items(${checkoutId}, true)`;
+  // 普通门票和价目项目没有优惠时，无需做分摊、排序和补尾差。只认这次结账实际写入的行，
+  // 整单都符合才写入，任一行需要特殊归类或分摊就整单沿用 1169 的函数，不能只快照一部分。
+  const plain = await tx`
+    WITH lines AS MATERIALIZED (
+      SELECT l.id, l.source, l.charge_kind, l.ticket_type_id, l.item_id, l.name, l.quantity, l.amount
+      FROM checkout_bills cb JOIN bill_lines l ON l.bill_id = cb.bill_id
+      WHERE cb.checkout_id = ${checkoutId} AND l.status = 'active'
+    )
+    INSERT INTO checkout_items (checkout_id, category, name, quantity, amount, discount)
+    SELECT ${checkoutId}, CASE WHEN l.ticket_type_id IS NOT NULL THEN '门票' ELSE coalesce(nullif(si.category, ''), '未分类') END,
+           l.name, sum(l.quantity)::int, sum(l.amount)::bigint, 0
+    FROM lines l LEFT JOIN service_items si ON si.id = l.item_id
+    WHERE NOT EXISTS (
+      SELECT 1 FROM checkout_payments WHERE checkout_id = ${checkoutId} AND method NOT IN ('cash', 'wechat', 'alipay', 'bank_card')
+    ) AND NOT EXISTS (
+      SELECT 1 FROM lines x
+      WHERE x.source NOT IN ('bath', 'dining', 'therapist') OR x.charge_kind IN ('group_package', 'group_min')
+         OR (x.ticket_type_id IS NULL AND x.item_id IS NULL)
+         OR EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = x.id AND d.status = 'active')
+         OR EXISTS (SELECT 1 FROM room_stay_charges rc WHERE rc.line_id = x.id)
+         OR EXISTS (SELECT 1 FROM space_usage_charges uc WHERE uc.line_id = x.id)
+    )
+    GROUP BY 2, 3`;
+  if (plain.count === 0) await tx`SELECT yuzu_snapshot_checkout_items(${checkoutId}, true)`;
 }
 /**
  * 登记这张结账单的收款（手牌结账与桌台结账共用）：会员储值按会员 id 升序逐位记账（同一事务里生成消费单与余额流水），

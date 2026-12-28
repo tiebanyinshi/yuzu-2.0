@@ -133,11 +133,12 @@ export function TagsTab() {
           </p>
           <p className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-ink-3" data-testid="tag-pool-legend">
             <span className="rounded-md border border-line bg-card px-2 py-0.5 font-semibold text-ink-2">空闲</span>
+            <span className={cn('rounded-md border px-2 py-0.5 font-semibold', TAG_SERVICE_STYLE.cleaning)}>{TAG_SERVICE_LABELS.cleaning}</span>
             <span className={cn('rounded-md border px-2 py-0.5 font-semibold', TAG_SERVICE_STYLE.paused)}>{TAG_SERVICE_LABELS.paused}</span>
             <span className={cn('rounded-md border px-2 py-0.5 font-semibold', TAG_SERVICE_STYLE.repair)}>{TAG_SERVICE_LABELS.repair}</span>
             <span className="rounded-md border border-clay/40 bg-clay-soft/60 px-2 py-0.5 font-semibold text-clay">锁定</span>
             <span className="rounded-md border border-line bg-paper-2 px-2 py-0.5 font-semibold text-ink-4 line-through">停用</span>
-            <span>在店的按分区颜色显示；暂停、维修、锁定、停用的前台都发不出</span>
+            <span>在店的按分区颜色显示；待清洁、暂停、维修、锁定、停用的前台都发不出</span>
           </p>
           {tags.isPending ? (
             <Skeleton className="mt-3 h-40" />
@@ -152,8 +153,8 @@ export function TagsTab() {
                 <div key={z} className="mt-5" data-testid={`admin-zone-${z}`}>
                   <p className="mb-2 flex flex-wrap items-center gap-2 text-[13px] font-semibold text-ink-3">
                     <ZoneChip zone={z} size="md" /> 共 {list.length} 张 · 在店 {list.filter((t) => t.inUse).length} · 锁定 {list.filter((t) => t.locked).length} · 停用{' '}
-                    {list.filter((t) => !t.active).length} · 暂停 {list.filter((t) => t.serviceStatus === 'paused').length} · 维修 {list.filter((t) => t.serviceStatus === 'repair').length} · 已绑芯片{' '}
-                    {list.filter((t) => t.cardUid).length}
+                    {list.filter((t) => !t.active).length} · 待清洁 {list.filter((t) => t.serviceStatus === 'cleaning').length} · 暂停 {list.filter((t) => t.serviceStatus === 'paused').length} · 维修{' '}
+                    {list.filter((t) => t.serviceStatus === 'repair').length} · 已绑芯片 {list.filter((t) => t.cardUid).length}
                     {z === 'child' && <span className="text-clay">儿童区已取消，请把这些牌改为男宾或女宾，或停用</span>}
                   </p>
                   {groupTags(list).map((g) => (

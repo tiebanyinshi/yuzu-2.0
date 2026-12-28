@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import type { GameEdit, GameEntry, MachineRow, NetcafeView } from '@shared/netcafe-games';
+import { TITLES } from '@shared/netcafe-services';
+import { DemoPair } from './DemoPair';
 import { NETCAFE_INDICATORS, netcafeIndicator } from '@shared/netcafe-monitor';
 import { Button, Card, Field, Input, Notice, Select, Textarea } from '../../components/ui';
 import { EmptyState } from '../../components/EmptyState';
@@ -117,6 +119,13 @@ function Management({ slot }: { slot: string }) {
       {view.isPending && <p>正在读取本店资料…</p>}
       {view.data && (
         <fieldset disabled={busy || !!waiting || !!view.error} className="min-w-0 space-y-4">
+          <div className="space-y-1 text-sm" role="status">
+            <p className="font-semibold">网吧联测已开启 · {view.data.pairing === 'ready' ? '场地已配对' : view.data.pairing === 'restore' ? '需恢复原场地配置' : '等待场地配对'}</p>
+            <p>
+              已开启项目 · {view.data.features.map((f) => (f === 'power' ? '开关机演练' : TITLES[f])).join('、') || '基础机位'} · {view.data.endEnabled ? '允许客机下机' : '前台办理下机'}
+            </p>
+          </div>
+          {view.data.pairing === 'waiting' && <DemoPair refresh={() => view.refetch()} />}
           {games ? <Games key={saved.key} view={view.data} save={save} initialActive={saved.active} onEdit={() => say('')} /> : <Machines view={view.data} save={save} />}
         </fieldset>
       )}

@@ -138,8 +138,31 @@ test('F2 外出收预付：收款区现金收齐了锁牌；中栏写按 F2 解�
   await expect(page.getByTestId('cashier-desk')).toBeVisible();
   await open(page, tag!);
 
-  // AW5：F2 那一问一行写时长、放哪、应收；第一项是收预付（回车）
+  // 压住 F2 的应收查询，确认连按回车、F12 都不会先开普通结账。
+  const path = `**/api/frontdesk/visits/${v!.id}/prepay-quote`;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    path,
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const quoting = page.waitForRequest(path);
   await page.keyboard.press('F2');
+  try {
+    await quoting;
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('F12');
+    await expect(page.getByTestId('pay-dock')).toHaveCount(0);
+  } finally {
+    release();
+  }
+  // AW5：F2 那一问一行写时长、放哪、应收；第一项是收预付（回车）
   const ask = page.getByTestId('ask-panel');
   await expect(ask).toContainText('外出');
   await expect(ask).toContainText(`手牌 ${tag}：不限时 · 手牌放前台 · 应收 ${formatYuan(due)}`);
@@ -580,18 +603,42 @@ test('会员卡收外出预付：只付会员自己那张的，差的换现金�
     await page.keyboard.press('F2');
     await expect(ask).toContainText('客人回来了？');
     await keysReady(page);
-    await page.keyboard.press('Enter');
-    await expect(page.getByText(`手牌 ${a} 已解锁`)).toBeVisible();
-    const items = (
-      (await (await page.request.get('/api/catalog')).json()) as { items: { id: number; price: number; active: boolean; technicianRequired: boolean; gender: string | null; prices?: unknown[] }[] }
-    ).items;
-    const item = items.find((i) => i.active && !i.technicianRequired && !i.gender && (i.prices ?? []).length === 1 && i.price >= 3000)!;
-    const charge = await page.request.post(`/api/frontdesk/visits/${idOf(a)}/charges`, { data: { clientKey: randomUUID(), lines: [{ itemId: item.id, quantity: 1 }], expectedTotal: item.price } });
-    expect(charge.status(), await charge.text()).toBe(200);
-    const more = await dueOf(a);
-    expect(more).toBeGreaterThan(0);
-    await page.keyboard.press('F2');
-    await expect(ask).toContainText(`手牌 ${a}：不限时 · 手牌放前台 · 应收 ${formatYuan(more)}`);
+    // 解锁成功后立即再按 F2。拖住这张来访详情的刷新，不能让旧锁把第二次外出变成再次解锁。
+    await page.evaluate((id) => {
+      const fetchNow = window.fetch;
+      const held = new Promise<void>((resolve) => {
+        window.addEventListener(
+          'release-visit-detail',
+          () => {
+            window.fetch = fetchNow;
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      window.fetch = async (input, init) => {
+        const response = await fetchNow.call(window, input, init);
+        if (new URL(response.url).pathname === `/api/frontdesk/visits/${id}`) await held;
+        return response;
+      };
+    }, idOf(a));
+    let more: number;
+    try {
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`手牌 ${a} 已解锁`)).toBeVisible();
+      const items = (
+        (await (await page.request.get('/api/catalog')).json()) as { items: { id: number; price: number; active: boolean; technicianRequired: boolean; gender: string | null; prices?: unknown[] }[] }
+      ).items;
+      const item = items.find((i) => i.active && !i.technicianRequired && !i.gender && (i.prices ?? []).length === 1 && i.price >= 3000)!;
+      const charge = await page.request.post(`/api/frontdesk/visits/${idOf(a)}/charges`, { data: { clientKey: randomUUID(), lines: [{ itemId: item.id, quantity: 1 }], expectedTotal: item.price } });
+      expect(charge.status(), await charge.text()).toBe(200);
+      more = await dueOf(a);
+      expect(more).toBeGreaterThan(0);
+      await page.keyboard.press('F2');
+      await expect(ask).toContainText(`手牌 ${a}：不限时 · 手牌放前台 · 应收 ${formatYuan(more)}`);
+    } finally {
+      await page.evaluate(() => window.dispatchEvent(new Event('release-visit-detail')));
+    }
     await keysReady(page);
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('pay-wallet-left')).toHaveAttribute('data-left', String(more));
@@ -669,4 +716,49 @@ test('会员卡收外出预付：只付会员自己那张的，差的换现金�
   }
   // 结账时两笔都退回原卡（这里收尾用现金结清）
   expect(await balance()).toBe(500_000);
+});
+
+test('普通结账会员余额不够时，按钮金额与回车实际登记的储值一致', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
+  await login(page);
+  await ensureShift(page);
+  const made = await page.request.post('/api/members', { data: { name: '合成低余额会员', phone: `195${String(Date.now()).slice(-8)}` } });
+  expect(made.status(), await made.text()).toBe(201);
+  const memberId = ((await made.json()) as { id: number }).id;
+  const amount = 500_000;
+  const top = await page.request.post('/api/recharges', {
+    data: { idempotencyKey: randomUUID(), memberId, planId: null, paidAmount: amount, bonusAmount: 0, bonusMode: 'auto', paymentMethod: 'cash', paymentConfirmed: true },
+  });
+  expect(top.status(), await top.text()).toBe(200);
+  const [tag] = await freeTags(page, 1);
+  const [v] = await checkin(page, [tag!], memberId);
+  try {
+    // 遵守演示店的首充下限，用实际消费把应收推到余额上方。
+    const items = (
+      (await (await page.request.get('/api/catalog')).json()) as { items: { id: number; price: number; active: boolean; technicianRequired: boolean; gender: string | null; prices?: unknown[] }[] }
+    ).items;
+    const item = items.filter((i) => i.active && !i.technicianRequired && !i.gender && i.prices?.length === 1 && i.price >= 3000).sort((a, b) => b.price - a.price)[0]!;
+    const quantity = Math.ceil((amount + 100_000) / item.price);
+    const charge = await page.request.post(`/api/frontdesk/visits/${v!.id}/charges`, {
+      data: { clientKey: randomUUID(), lines: [{ itemId: item.id, quantity }], expectedTotal: item.price * quantity },
+    });
+    expect(charge.status(), await charge.text()).toBe(200);
+    await page.goto(`/crm/cashier?v=${v!.id}`);
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag!);
+    await page.keyboard.press('F12');
+    const preview = (await (await page.request.get(`/api/frontdesk/checkout-preview?ids=${v!.id}`)).json()) as CheckoutPreview;
+    const card = preview.members.find((m) => m.id === memberId)!;
+    const allowed = Math.min(card.principalBalance + card.bonusBalance, card.spendQuota?.remaining ?? Infinity);
+    expect(allowed).toBeGreaterThan(0);
+    expect(allowed).toBeLessThan(preview.totalAmount);
+    await expect(page.getByTestId('pay-wallet-left')).toHaveAttribute('data-left', String(allowed));
+    await page.locator('[data-testid="pay-methods"] [data-pay="wallet"]').click();
+    await expect(page.getByTestId('pay-go')).toContainText(`会员卡 收 ${formatYuan(allowed)}`);
+    await page.getByTestId('cashier-search').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('pay-dock').getByRole('listitem').filter({ hasText: '会员卡' })).toContainText(formatYuan(allowed));
+    await expect(page.getByText(`会员卡先扣 ${formatYuan(allowed)}，还差`, { exact: false })).toBeVisible();
+  } finally {
+    await settle(page, [v!.id]);
+  }
 });

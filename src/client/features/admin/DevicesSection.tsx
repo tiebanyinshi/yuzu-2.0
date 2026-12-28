@@ -447,7 +447,12 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
                 <a className="font-semibold text-pine underline" href="/tools/usb-print-relay.ps1" download data-testid="device-usb-relay-download">
                   usb-print-relay.ps1
                 </a>
-                ），下面 IP 填那台电脑的局域网 IP、端口填中继给这台打印机的端口（如 9101）；华科 G4 这类打印服务器照旧填它的 IP 与端口。
+                ；Mac PyUSB 直连版{' '}
+                <a className="font-semibold text-pine underline" href="/tools/mac-usb-receipt-printer.py" download data-testid="device-mac-usb-relay-download">
+                  mac-usb-receipt-printer.py
+                </a>
+                ，加 <code className="font-mono">--relay-port 9101</code> 即可不走 CUPS），下面 IP 填那台电脑的局域网 IP、端口填中继给这台打印机的端口（如 9101）；华科 G4 这类打印服务器照旧填它的 IP
+                与端口。
               </p>
             )}
             <Field label="IP 或主机名" hint={draft.connection === 'print_server' ? '打印服务器（或开着 USB 打印中继的电脑）的固定 IP' : '每台网口打印机要固定 IP（由门店 IT 在路由器上分配）'}>

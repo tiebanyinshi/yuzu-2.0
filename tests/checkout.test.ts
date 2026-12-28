@@ -9,6 +9,8 @@ import { ticketPrice, ticketSegments, ticketTierLabel } from '../src/shared/chec
 import type { Actor } from '../src/server/lib/context';
 import { insertGrant } from '../src/server/auth/grants';
 import { checkout, type CheckoutInputData } from '../src/server/modules/frontdesk/checkout';
+import { previewCheckout } from '../src/server/modules/frontdesk/checkout-preview';
+import { loadRoomCenterRules } from '../src/server/modules/room-center-fees';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, consumeBody, createMember, rechargeBody, setup, type TestContext } from './helpers';
 import { addItem } from './desk-kit';
@@ -103,6 +105,14 @@ describe('结账', () => {
 
     const done = await pay([id], 66700, [{ method: 'wechat', amount: 66700, ref: 'WX1234' }]);
     expect(done).toMatchObject({ status: 'completed', totalAmount: 66700 });
+    // 门票和价目项目共存时，用同一张单对照原分摊函数。让函数只写临时表，不改已落账的快照。
+    await ctx.sql.begin(async (tx) => {
+      await tx`CREATE TEMP TABLE checkout_items (LIKE public.checkout_items INCLUDING ALL) ON COMMIT DROP`;
+      await tx`SELECT yuzu_snapshot_checkout_items(${done.id}, true)`;
+      const reference = await tx`SELECT * FROM pg_temp.checkout_items ORDER BY category, name`;
+      expect(reference).toHaveLength(2);
+      expect(await tx`SELECT * FROM public.checkout_items WHERE checkout_id = ${done.id} ORDER BY category, name`).toEqual(reference);
+    });
     expect(done.bills[0]).toMatchObject({ ticketName: '不含餐', ticketSegments: 2, ticketAmount: 59900, amount: 66700 });
     expect(await tagState('A010')).toBe(0);
     const v = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body;
@@ -112,6 +122,37 @@ describe('结账', () => {
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines: [{ itemId: scrub, quantity: 1 }], expectedTotal: 6800 })).status).toBe(409);
     await expect(pay([id], 0, [])).rejects.toMatchObject({ code: 'VISIT_CLOSED' });
     await checks();
+  });
+
+  it('普通来访核价、结清不枚举虫洞房型，房态中心仍补齐房型业态', async () => {
+    const at = new Date();
+    const id = await enter('A040', new Date(at.getTime() - H));
+    const previous = ctx.sql.options.debug;
+    let kinds = 0;
+    let bills = 0;
+    let allocations = 0;
+    ctx.sql.options.debug = (_id, query) => {
+      if (/unnest\(c\.business_types\)/i.test(query)) kinds++;
+      if (/INSERT INTO checkout_bills\b/i.test(query)) bills++;
+      if (/yuzu_snapshot_checkout_items/i.test(query)) allocations++;
+    };
+    try {
+      const preview = await previewCheckout(deps, [id], at, undefined, { roomCheckout: true });
+      expect(preview.totalAmount).toBe(49900);
+      const paid = await pay([id], 49900, [{ method: 'cash', amount: 49900 }], at);
+      expect(paid.totalAmount).toBe(preview.totalAmount);
+      expect(bills).toBe(1);
+      expect(allocations).toBe(0);
+      expect(await ctx.sql`SELECT category, quantity, amount::int, discount::int FROM checkout_items WHERE checkout_id = ${paid.id}`).toEqual([
+        { category: '门票', quantity: 1, amount: 49900, discount: 0 },
+      ]);
+      expect(kinds).toBe(0);
+      const rules = await loadRoomCenterRules(ctx.sql);
+      expect(Array.isArray(rules.wormhole.kindTypes)).toBe(true);
+      expect(kinds).toBe(1);
+    } finally {
+      ctx.sql.options.debug = previous;
+    }
   });
 
   it('同一操作编号重提返回同一张结账单', async () => {

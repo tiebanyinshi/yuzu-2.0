@@ -11,12 +11,12 @@ import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, ticketPriceText, type C
 import { AWAY_BATCH_MAX, awayUntilText } from '@shared/away-lock';
 import { fundsOf, splitWallet } from '@shared/wallet-lots';
 import {
-  MAX_TAG_DEPOSIT,
   PREPAY_REASON,
   refundsByOrigin,
   TAG_DEPOSIT_METHOD_LABELS,
   TAG_DEPOSIT_METHODS,
   TAG_DEPOSIT_REASONS,
+  TAG_DEPOSIT_SAFE_MAX_CENTS,
   type PrepayQuote,
   type TagDeposit,
   type TagDepositMethod,
@@ -56,7 +56,7 @@ import type { ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { askRefundRef } from './cashierDeskStay';
-import { askAwayPlan, awayPendingOf, awayTargetsOf, type AwayPlan } from './cashierDeskAway';
+import { applyAwayUnlock, askAwayPlan, awayPendingOf, awayTargetsOf, type AwayPlan } from './cashierDeskAway';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { pinInto } from './deskMember';
 import { attachedTxIdsOf, type PayRow, type usePayRows } from '../frontdesk/payments';
@@ -72,6 +72,7 @@ type VisitOp = ReturnType<typeof useFrontdeskOp<VisitDetail>>;
  * 不是 hook：CashierDeskPage 每次渲染把此刻的状态传进来现做一份，要放在这些状态都声明完以后调。
  */
 export function cashierDeskCommands({
+  qc,
   askFor,
   toast,
   refresh,
@@ -122,6 +123,7 @@ export function cashierDeskCommands({
   remarkRemoveReasons,
   shiftReady,
 }: {
+  qc: QueryClient;
   askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
   toast: ReturnType<typeof useToast>;
   refresh: ReturnType<typeof useRefreshFrontdesk>;
@@ -196,7 +198,7 @@ export function cashierDeskCommands({
    * 8.3.28 I05 起默认不限时；限时的最多 4 小时，到点不自动解锁（CX34）；锁的时候写手牌放在哪、锁完打保管条（CX35）；
    * 发卡台的「外出 / 返回」也跳到这一问（CX30）
    */
-  const cmdAway = async (x: VisitDetail) => {
+  const cmdAway = async (x: VisitDetail, current: () => boolean) => {
     if (x.awayLock) {
       const r = await askFor({
         title: '外出',
@@ -212,6 +214,7 @@ export function cashierDeskCommands({
         amount: null,
       }));
       if (done) {
+        applyAwayUnlock(qc, x.id, x.awayLock.id, done);
         refreshTeam([x.id]);
         toast({ tone: 'success', title: `手牌 ${x.tag.code} 已解锁`, body: '客人可以接着消费；收过的预付结账时自动算' });
       }
@@ -231,10 +234,12 @@ export function cashierDeskCommands({
       const qs = await Promise.all(targets.map((t) => api.get<PrepayQuote>(`/api/frontdesk/visits/${t.visitId}/prepay-quote`)));
       items = targets.map((t, i) => ({ ...t, amount: qs[i]!.currentDueCents }));
     } catch (e) {
-      return fail(e, '各张此刻的应收没取回来');
+      if (current()) fail(e, '各张此刻的应收没取回来');
+      return;
     }
+    if (!current()) return;
     const r = await askAwayPlan(askFor, { items });
-    if (!r) return;
+    if (!r || !current()) return;
     if (r.how === 'pay') return startAwayPay(r.plan);
     void lockAwayOnly(r.plan);
   };
@@ -529,7 +534,9 @@ export function cashierDeskCommands({
     if (!a) return;
     const amount = parseYuan(a);
     if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 100' });
-    if (amount > MAX_TAG_DEPOSIT) return toast({ tone: 'error', title: `一笔押金最多 ${formatYuan(MAX_TAG_DEPOSIT)}` });
+    if (amount > TAG_DEPOSIT_SAFE_MAX_CENTS) return toast({ tone: 'error', title: '金额过大，请核对' });
+    const max = board.data?.rules.tagDepositMaxCents ?? null;
+    if (max !== null && amount > max) return toast({ tone: 'error', title: `一笔押金 / 预付最多 ${formatYuan(max)}（后台「收银台」设的上限）` });
     const reason = await askFor({ title: '押金', prompt: `收 ${formatYuan(amount)}，为什么收？`, options: TAG_DEPOSIT_REASONS.map((r) => ({ label: r, value: r })), placeholder: '也可以直接敲原因' });
     if (!reason) return;
     const walletOk = !!x.member && x.member.status === 'active' && can('consume.create');

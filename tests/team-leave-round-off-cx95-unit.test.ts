@@ -57,6 +57,28 @@ test('checkoutRoundOff 的 waived：团员抹掉的零头算进最后的抹零',
     expect(checkoutRoundOff(31260, [], plan, 10).amount).toBe(60);
     expect(checkoutRoundOff(31260, [], { mode: 'none', candidates: [] }, 10).amount).toBe(0);
   });
+  await step('原有整单优惠已抵满或只剩几分时，团员离场抹过的零头不能再多抵', () => {
+    expect(checkoutRoundOff(31210, [{ method: 'discount', amount: 31210 }], plan, 10)).toEqual({ amount: 0, target: null });
+    expect(checkoutRoundOff(31210, [{ method: 'discount', amount: 31205 }], plan, 10)).toEqual({ amount: 5, target: 'ticket:1' });
+    expect(
+      checkoutRoundOff(
+        31210,
+        [
+          { method: 'coupon', amount: 31000 },
+          { method: 'discount', amount: 200 },
+        ],
+        plan,
+        10,
+      ).amount,
+    ).toBe(10);
+    // 优惠超出应收仍交由结账核对拒绝，不能产生负数抹零去凑平。
+    expect(checkoutRoundOff(31210, [{ method: 'discount', amount: 31211 }], plan, 10).amount).toBe(0);
+    for (let rest = 0; rest <= 210; rest++) {
+      const result = checkoutRoundOff(31210, [{ method: 'discount', amount: 31210 - rest }], plan, 10);
+      // 扣除已抹的部分后，不足一元的尾款不再抹；达到一元才去掉零头。
+      expect(result.amount).toBe(rest < 110 ? Math.min(rest, 10) : 10 + ((rest - 10) % 100));
+    }
+  });
   await step('waivedOf：只算押着的、不是储值扣的', () => {
     expect(
       waivedOf([

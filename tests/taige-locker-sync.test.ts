@@ -7,9 +7,10 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { CheckoutPreview } from '../src/shared/checkout';
-import type { LockerSyncOverview } from '../src/shared/lockers';
+import type { FrontdeskBoard } from '../src/shared/frontdesk';
+import type { LockerCleanOpLookupResult, LockerSyncOverview } from '../src/shared/lockers';
 import { startMockTaigeServer, startTaigeLockerBridge, type MockTaigeServer, type TaigeLockerBridge } from '../src/server/devices/taige-v4-bridge';
-import { sweepClothesLockerSync, waitForLockerSyncIdle } from '../src/server/modules/locker-sync';
+import { reconcileClothesLockers, sweepClothesLockerSync, waitForLockerSyncIdle } from '../src/server/modules/locker-sync';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
 const BRIDGE_TOKEN = 'taige_test_bridge_token_32_chars_min_01';
@@ -118,7 +119,7 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('1');
     expect((await api(ctx.app, frontStaff, 'POST', `/api/frontdesk/visits/${visitId}/away-unlock`, { clientKey: randomUUID() })).status).toBe(200);
 
-    // 3. 换牌：A8060 关锁（'0'），A8061 解锁（'1'）
+    // 3. 换牌：A8060 进待清洁（蓝光 '3'，发卡台拦截不可发），A8061 进场暖光解锁（'1'）
     const swapped = await api(ctx.app, frontStaff, 'POST', `/api/frontdesk/visits/${visitId}/swap`, {
       clientKey: randomUUID(),
       toTagCode: 'A8061',
@@ -126,10 +127,30 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     });
     expect(swapped.status, JSON.stringify(swapped.body)).toBe(200);
     await waitForLockerSyncIdle();
-    expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('0');
+    expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('3');
     expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('1');
+    const blockedCleaning = await api<{ error?: { code?: string } }>(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkins', {
+      clientKey: randomUUID(),
+      guests: [{ tagCode: 'A8060', zone: 'male' }],
+    });
+    expect(blockedCleaning.status).toBe(422);
+    expect(blockedCleaning.body.error?.code).toBe('TAG_OUT_OF_SERVICE');
 
-    // 4. 结账离场：A8061 关锁（'0'）
+    // 3b. 服务员刷泰格清扫卡：泰格推送 A8060 变为 free（灭灯）→ 柚子自动把待清洁恢复为空闲可发
+    const cleanerPush = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/lockers/bridge/cabinet-status',
+      headers: { authorization: `Bearer ${BRIDGE_TOKEN}` },
+      payload: {
+        command: 'A2',
+        items: [{ code: 'A8060', runMode: 'free', runStatus: 'ok', sellStatus: 'unsold', handStatus: 'absent' }],
+      },
+    });
+    expect(cleanerPush.statusCode).toBe(200);
+    const [aAfterClean] = await ctx.sql<{ serviceStatus: string }[]>`SELECT service_status FROM hand_tags WHERE id = ${tagA}`;
+    expect(aAfterClean!.serviceStatus).toBe('normal');
+
+    // 4. 结账离场：A8061 自动进待清洁（蓝光 '3'），手牌板同步显示 cleaning=1
     const preview = (await api<CheckoutPreview>(ctx.app, frontStaff, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`)).body;
     const paid = await api<{ id: number }>(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkouts', {
       clientKey: randomUUID(),
@@ -139,28 +160,64 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     });
     expect(paid.status, JSON.stringify(paid.body)).toBe(200);
     await waitForLockerSyncIdle();
-    expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('0');
+    expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('3');
+    const boardCleaning = (await api<FrontdeskBoard>(ctx.app, frontStaff, 'GET', '/api/frontdesk/board')).body;
+    expect(boardCleaning.stats.cleaning).toBe(1);
+    expect(boardCleaning.tags.find((x) => x.code === 'A8061')).toMatchObject({
+      serviceStatus: 'cleaning',
+      lockerSync: expect.objectContaining({ desiredMode: 'out', remoteMode: 'out' }),
+    });
 
-    // 5. 反结账：默认不自动解锁，保持 '0'；柜况页检测到 mode_mismatch；前厅手动点「同步解锁」恢复
+    // 5. 反结账：允许清除刚标的 cleaning 恢复在店，但泰格默认不自动解锁（保持蓝光 '3'）；柜况页检测到 mode_mismatch；前厅手动点「同步解锁」恢复暖光 '1'
     const voided = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/checkouts/${paid.body.id}/void`, { reason: '收款方式记错' });
     expect(voided.status, JSON.stringify(voided.body)).toBe(200);
     await waitForLockerSyncIdle();
-    expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('0');
+    expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('3');
 
     const overviewAfterVoid = (await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body;
     const itemB = overviewAfterVoid.items.find((x) => x.tagId === tagB);
-    expect(itemB).toMatchObject({ inStore: true, expectedMode: 'in', remoteMode: 'free', issues: expect.arrayContaining(['mode_mismatch']) });
+    expect(itemB).toMatchObject({ inStore: true, expectedMode: 'in', remoteMode: 'out', issues: expect.arrayContaining(['mode_mismatch']) });
 
     const manualUnlock = await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/sync`, { mode: 'in', reason: '反结账恢复解锁' });
     expect(manualUnlock.status).toBe(200);
     expect(manualUnlock.body).toMatchObject({ ok: true, mode: 'in' });
     expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('1');
 
-    // 6. 撤销来访：A8061 关锁（'0'）
+    // 6. 撤销来访：开错牌不标脏柜，直接空闲灭灯关锁（'0'）
     const cancelled = await api(ctx.app, frontStaff, 'POST', `/api/frontdesk/visits/${visitId}/cancel`, { reason: '测试撤销' });
     expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
     await waitForLockerSyncIdle();
     expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('0');
+    const [bAfterCancel] = await ctx.sql<{ serviceStatus: string }[]>`SELECT service_status FROM hand_tags WHERE id = ${tagB}`;
+    expect(bAfterCancel!.serviceStatus).toBe('normal');
+
+    // 7. 单柜与本区「清洁完成」：系统确认清扫完毕 → 恢复空闲并下发 free 灭灯锁柜
+    const markOutB = await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/sync`, { mode: 'out', reason: '标记蓝光待清洁' });
+    expect(markOutB.status).toBe(200);
+    expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('3');
+    const cleanedOne = await api<{ code: string; synced: { ok: boolean; mode: string } }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/cleaned`, {
+      clientKey: randomUUID(),
+      reason: '清扫完毕',
+    });
+    expect(cleanedOne.status, JSON.stringify(cleanedOne.body)).toBe(200);
+    expect(cleanedOne.body).toMatchObject({ code: 'A8061', synced: { ok: true, mode: 'free' } });
+    expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('0');
+
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/sync`, { mode: 'out', reason: '标记蓝光待清洁' })).status).toBe(200);
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/sync`, { mode: 'out', reason: '标记蓝光待清洁' })).status).toBe(200);
+    const zoneCleaned = await api<{ cleanedCodes: string[]; skippedCodes: string[] }>(ctx.app, frontStaff, 'POST', '/api/lockers/zones/cleaned', {
+      clientKey: randomUUID(),
+      zoneKey: 'male:A',
+      excludeCodes: ['A8061'],
+      reason: '男宾A区清扫完',
+    });
+    expect(zoneCleaned.status, JSON.stringify(zoneCleaned.body)).toBe(200);
+    expect(zoneCleaned.body).toMatchObject({ cleanedCodes: ['A8060'], skippedCodes: ['A8061'] });
+    await waitForLockerSyncIdle();
+    expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('0');
+    expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('3');
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/cleaned`, { clientKey: randomUUID(), reason: '清扫完毕' })).status).toBe(200);
+    await waitForLockerSyncIdle();
   });
 
   await step('泰格故障非阻塞与补偿重试：开牌不因锁具 500 失败；恢复后一键重试或定时任务自动追平', async () => {
@@ -252,10 +309,18 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     });
     expect(reconciled.body.summary.fault).toBeGreaterThanOrEqual(1);
     expect(reconciled.body.summary.cardMismatch).toBeGreaterThanOrEqual(1);
+
+    // 3. 发卡台实况同步：GET /api/frontdesk/board 同步透出锁具报警数与该柜远端故障状态，供发卡台自动分牌跳过并标红
+    const boardAlarm = (await api<FrontdeskBoard>(ctx.app, frontStaff, 'GET', '/api/frontdesk/board')).body;
+    expect(boardAlarm.stats.lockerAlarms).toBeGreaterThanOrEqual(1);
+    expect(boardAlarm.tags.find((x) => x.code === 'A8060')?.lockerSync).toMatchObject({
+      remoteRunStatus: 'lock_fault',
+      issues: expect.arrayContaining(['hardware_fault']),
+    });
   });
 
   await step('Codex P1 回归：事务内定序防迟到派发覆盖新客、万能卡开女宾/VIP柜透传元数据、桥不可达时定时任务快速熔断', async () => {
-    // 1. P1 #1：结账事务内已落盘 free，随后立即被新客人重开牌推进为更高版本 in；即便旧结账的异步派发迟到，也不会把新客人的柜锁掉
+    // 1. P1 #1：结账事务内已落盘 out（待清洁），清扫完后立即被新客人重开牌推进为更高版本 in；即便旧异步派发迟到，也不会把新客人的柜覆盖关锁
     const [dRow] = await ctx.sql<{ id: number }[]>`INSERT INTO hand_tags (code, zone, kind) VALUES ('D6750', 'female', 'normal') RETURNING id`;
     const [vipRow] = await ctx.sql<{ id: number }[]>`INSERT INTO hand_tags (code, zone, kind, vip_level) VALUES ('9058', 'male', 'vip', 2) RETURNING id`;
     const dId = Number(dRow!.id);
@@ -274,7 +339,9 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     });
     expect(paid1.status).toBe(200);
     const [seqAfterCheckout] = await ctx.sql<{ desiredMode: string; desiredSeq: string }[]>`SELECT desired_mode, desired_seq FROM locker_sync_states WHERE tag_id = ${dId}`;
-    expect(seqAfterCheckout!.desiredMode).toBe('free');
+    expect(seqAfterCheckout!.desiredMode).toBe('out');
+    await waitForLockerSyncIdle();
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${dId}/cleaned`, { clientKey: randomUUID(), reason: '清扫完毕' })).status).toBe(200);
 
     // 紧接着新客人拿到同一张 D6750 开牌，事务内原子递增 desired_seq 为 in
     const enter2 = await api<{ visits: { id: number }[] }>(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkins', {
@@ -341,5 +408,134 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     } finally {
       taige.failWith = null;
     }
+  });
+
+  await step('PR #1072 Codex P1 回归：对账世代栅栏防过时 free 误清脏柜；单柜与本区清洁完成幂等重提、查回与确认作废', async () => {
+    // 先把 A8060 与 A8061 同步回干净空闲
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/sync`, { mode: 'free', reason: '重置空闲状态' })).status).toBe(200);
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/sync`, { mode: 'free', reason: '重置空闲状态' })).status).toBe(200);
+
+    // 1. P1 #1：并发对账重叠结账——对账开始前 A8060 是 free，拉取在途时客人开牌并结账切到 out/synced；
+    //    过时的 free 快照回写时必须被 expectedOutSeq/expectedSeq 世代栅栏拦下，绝不能把脏柜误清为 normal/free
+    const realCtl = (await import('../src/server/devices/locker-controller')).lockerControllerFor(ctx.config.lockers);
+    const origStatus = realCtl.clothesStatus.bind(realCtl);
+    let injectedRace = false;
+    realCtl.clothesStatus = async (metas) => {
+      const staleSnapshot = await origStatus(metas);
+      if (!injectedRace) {
+        injectedRace = true;
+        const raceEnter = await api<{ visits: { id: number }[] }>(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkins', {
+          clientKey: randomUUID(),
+          guests: [{ tagCode: 'A8060', zone: 'male' }],
+        });
+        expect(raceEnter.status, JSON.stringify(raceEnter.body)).toBe(201);
+        await waitForLockerSyncIdle();
+        const racePrev = (await api<CheckoutPreview>(ctx.app, frontStaff, 'GET', `/api/frontdesk/checkout-preview?ids=${raceEnter.body.visits[0]!.id}`)).body;
+        const racePaid = await api(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkouts', {
+          clientKey: randomUUID(),
+          visitIds: [raceEnter.body.visits[0]!.id],
+          expectedTotal: racePrev.totalAmount,
+          payments: racePrev.totalAmount > 0 ? [{ method: 'cash', amount: racePrev.totalAmount }] : [],
+        });
+        expect(racePaid.status, JSON.stringify(racePaid.body)).toBe(200);
+        await waitForLockerSyncIdle();
+      }
+      return staleSnapshot;
+    };
+    try {
+      await reconcileClothesLockers({ sql: ctx.sql, config: ctx.config }, { pullCards: false }, realCtl);
+    } finally {
+      realCtl.clothesStatus = origStatus;
+    }
+    const [aAfterRace] = await ctx.sql<{ serviceStatus: string; desiredMode: string; appliedMode: string; remoteMode: string }[]>`
+      SELECT t.service_status, s.desired_mode, s.applied_mode, s.remote_mode
+      FROM hand_tags t JOIN locker_sync_states s ON s.tag_id = t.id
+      WHERE t.id = ${tagA}`;
+    expect(aAfterRace).toMatchObject({ serviceStatus: 'cleaning', desiredMode: 'out', appliedMode: 'out', remoteMode: 'out' });
+
+    // 而当 A8060 确实已处于 out/synced 后，服务员刷泰格清扫卡使硬件变为 free，新一轮对账能够正常自动清扫完成
+    taige.setCabinet('A8060', { runMode: '0', sex: '1' });
+    await reconcileClothesLockers({ sql: ctx.sql, config: ctx.config }, { pullCards: false }, realCtl);
+    const [aAfterCleanCard] = await ctx.sql<{ serviceStatus: string; desiredMode: string; appliedMode: string }[]>`
+      SELECT t.service_status, s.desired_mode, s.applied_mode
+      FROM hand_tags t JOIN locker_sync_states s ON s.tag_id = t.id
+      WHERE t.id = ${tagA}`;
+    expect(aAfterCleanCard).toMatchObject({ serviceStatus: 'normal', desiredMode: 'free', appliedMode: 'free' });
+
+    // 2. P1 #2（单柜清洁完成）：clientKey 幂等重提、内容不同冲突、查回、已生效不作废、未生效可作废并拦截迟到请求
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/sync`, { mode: 'out', reason: '标脏测幂等' })).status).toBe(200);
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/sync`, { mode: 'out', reason: '标脏测幂等' })).status).toBe(200);
+
+    const singleKey = randomUUID();
+    const firstClean = await api<{ tagId: number; code: string; replayed: boolean }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/cleaned`, {
+      clientKey: singleKey,
+      reason: '清扫完毕',
+    });
+    expect(firstClean.status, JSON.stringify(firstClean.body)).toBe(200);
+    expect(firstClean.body).toMatchObject({ tagId: tagA, code: 'A8060', replayed: false });
+
+    // 原样重提（即便 A8060 已恢复 normal，仍按原编号返回第一次结果）
+    const replayClean = await api<{ tagId: number; code: string; replayed: boolean }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/cleaned`, {
+      clientKey: singleKey,
+      reason: '清扫完毕',
+    });
+    expect(replayClean.status, JSON.stringify(replayClean.body)).toBe(200);
+    expect(replayClean.body).toMatchObject({ tagId: tagA, code: 'A8060', replayed: true });
+
+    // 同编号不同内容拒绝 409
+    const badReplay = await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/cleaned`, {
+      clientKey: singleKey,
+      reason: '换个不同原因',
+    });
+    expect(badReplay.status).toBe(409);
+
+    // 查回与对已生效编号点作废（只查回、不作废）
+    const lookupDone = await api<LockerCleanOpLookupResult>(ctx.app, frontStaff, 'GET', `/api/lockers/clean-ops/${singleKey}`);
+    expect(lookupDone.status).toBe(200);
+    expect(lookupDone.body).toMatchObject({ found: true, abandoned: false, op: { opKind: 'single', cleanedCodes: ['A8060'] } });
+    const abandonDone = await api<LockerCleanOpLookupResult>(ctx.app, frontStaff, 'POST', `/api/lockers/clean-ops/${singleKey}/abandon`, {});
+    expect(abandonDone.status).toBe(200);
+    expect(abandonDone.body).toMatchObject({ found: true, abandoned: false, op: { cleanedCodes: ['A8060'] } });
+
+    // 对未生效编号登记作废，迟到的原请求整笔拒绝 409 OP_ABANDONED，A8061 保持 cleaning
+    const abandonedKey = randomUUID();
+    const abandonFresh = await api<LockerCleanOpLookupResult>(ctx.app, frontStaff, 'POST', `/api/lockers/clean-ops/${abandonedKey}/abandon`, {});
+    expect(abandonFresh.status).toBe(200);
+    expect(abandonFresh.body).toMatchObject({ found: false, abandoned: true, op: null });
+    const lateClean = await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/cleaned`, {
+      clientKey: abandonedKey,
+      reason: '迟到请求',
+    });
+    expect(lateClean.status).toBe(409);
+    const [bStillDirty] = await ctx.sql<{ serviceStatus: string }[]>`SELECT service_status FROM hand_tags WHERE id = ${tagB}`;
+    expect(bStillDirty!.serviceStatus).toBe('cleaning');
+
+    // 3. P1 #2（本区批量清扫）：原样重提严格返回第一次清扫的柜号，绝不误清之后新变脏的柜子
+    const zoneKeyOp = randomUUID();
+    const firstZone = await api<{ cleanedCodes: string[]; skippedCodes: string[]; replayed: boolean }>(ctx.app, frontStaff, 'POST', '/api/lockers/zones/cleaned', {
+      clientKey: zoneKeyOp,
+      zoneKey: 'male:A',
+      excludeCodes: [],
+      reason: '本区清扫完毕',
+    });
+    expect(firstZone.status, JSON.stringify(firstZone.body)).toBe(200);
+    expect(firstZone.body).toMatchObject({ cleanedCodes: ['A8061'], skippedCodes: [], replayed: false });
+    await waitForLockerSyncIdle();
+
+    // 紧接着 A8060 再次变脏（模拟第一次本区清扫提交后，又有新客人离场变脏）
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/sync`, { mode: 'out', reason: '后续新离场脏柜' })).status).toBe(200);
+
+    // 原样重提同一个 zoneKeyOp：只返回原结果 ['A8061']，新变脏的 A8060 保持 cleaning 与 out 不被波及
+    const replayZone = await api<{ cleanedCodes: string[]; skippedCodes: string[]; replayed: boolean }>(ctx.app, frontStaff, 'POST', '/api/lockers/zones/cleaned', {
+      clientKey: zoneKeyOp,
+      zoneKey: 'male:A',
+      excludeCodes: [],
+      reason: '本区清扫完毕',
+    });
+    expect(replayZone.status, JSON.stringify(replayZone.body)).toBe(200);
+    expect(replayZone.body).toMatchObject({ cleanedCodes: ['A8061'], skippedCodes: [], replayed: true });
+    const [aStillDirty] = await ctx.sql<{ serviceStatus: string }[]>`SELECT service_status FROM hand_tags WHERE id = ${tagA}`;
+    expect(aStillDirty!.serviceStatus).toBe('cleaning');
+    expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('3');
   });
 });

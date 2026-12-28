@@ -60,6 +60,28 @@ describe('子进程管家', { timeout: 60_000 }, () => {
     expect((await w.run({ say: '还能用' })).said).toBe('还能用');
   });
 
+  it('主进程迟处理计时器时，过期任务不挤掉刚到的任务，首件冷启动仍按原顺序做', async () => {
+    const w = worker({ queueMax: 2, queueTimeoutMs: 5000 });
+    // 同一轮事件循环内推进单调时钟，先收到新请求，计时器还来不及清理旧请求。
+    const clock = vi.spyOn(performance, 'now');
+    const now = performance.now();
+    const ctl = new AbortController();
+    try {
+      clock.mockReturnValue(now);
+      const first = w.run({ say: '冷启动' });
+      const expired = failure(w.run({ say: '已过期' }, ctl.signal));
+      clock.mockReturnValue(now + 5000);
+      const next = w.run({ say: '准时' });
+      ctl.abort();
+      const [a, b, c] = await Promise.all([first, expired, next]);
+      expect(a).toMatchObject({ said: '冷启动', nth: 1 });
+      expect(b).toEqual({ why: 'busy', message: '试验排队超时' });
+      expect(c).toMatchObject({ said: '准时', nth: 2, pid: a.pid });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('排队超时只撤掉排队的任务，释放名额，迟到的取消不影响下一件', async () => {
     const w = worker({ queueMax: 1, queueTimeoutMs: 35 });
     const { pid } = await w.run({ say: '冷启动不受排队时限影响' });

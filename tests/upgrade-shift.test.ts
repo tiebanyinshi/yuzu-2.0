@@ -87,7 +87,11 @@ beforeAll(async () => {
   // 现版本结账时核对客人还住着的客房（024 才有）：写入期间临时建最小的表，迁移前删掉
   await sql`CREATE TABLE room_stays (id bigint, stay_no text, room_id bigint, visit_id bigint, status text)`;
   await sql`CREATE TABLE rooms (id bigint, room_no text)`;
-  // 现版本结账时记部门营业额快照（025 才有）：写入期间临时建一个什么都不做的函数，迁移前删掉（迁移 025 会给这张结账单补记）
+  // 现版本普通结账直接写快照。给旧库临时补足快照表、客房行关联及项目类型；迁移前全部移除，仍由 025 补记。
+  await sql`ALTER TABLE bill_lines ADD COLUMN charge_kind text`;
+  await sql`CREATE TABLE room_stay_charges (line_id bigint)`;
+  await sql`CREATE TABLE checkout_items (checkout_id bigint, category text, name text, quantity int, amount bigint, discount bigint)`;
+  // 需要分摊时才用数据库函数，旧库没有这个函数。
   await sql.unsafe('CREATE FUNCTION yuzu_snapshot_checkout_items(p_checkout bigint, p_current boolean) RETURNS void LANGUAGE plpgsql AS $$ BEGIN END $$');
   // 现版本结账时一起结束派对房等开着的使用单（036 才有）：写入期间临时建最小的表，迁移前删掉
   await sql`CREATE TABLE space_usages (id bigint, usage_no text, visit_id bigint, status text, space_id bigint)`;
@@ -228,6 +232,8 @@ beforeAll(async () => {
   await sql`DROP TABLE room_stays`;
   await sql`DROP TABLE rooms`;
   await sql`DROP FUNCTION yuzu_snapshot_checkout_items(bigint, boolean)`;
+  await sql`DROP TABLE checkout_items, room_stay_charges`;
+  await sql`ALTER TABLE bill_lines DROP COLUMN charge_kind`;
   await sql`DROP TABLE space_usage_guests`;
   await sql`DROP TABLE space_usages`;
   await sql`DROP TABLE room_registrations`;

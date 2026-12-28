@@ -22,7 +22,7 @@ import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
-import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
+import { dispatchClothesSync, stageClothesLeaveTx } from '../locker-sync';
 import { idParam, parse } from '../../lib/validate';
 import { assertOpen, businessDate, hashRequest, lockGroups, lockVisits, runIdempotent, saveKey } from './common';
 import { prepayQuote } from './prepay';
@@ -171,10 +171,10 @@ export async function payByLeave(deps: Deps, visitId: number, raw: unknown, ctx:
     }
     await saveKey(tx, input.clientKey, 'visit_pay_by_leave', requestHash, visitId, ctx.actor.id);
     if (releasedTagIds.length) {
-      releasedTagIds = await stageClothesSyncTx(
+      releasedTagIds = await stageClothesLeaveTx(
         tx,
         deps,
-        releasedTagIds.map((tagId) => ({ tagId, mode: 'free' as const, source: 'pay_by_leave' as const, reason: '代付离场收牌关锁' })),
+        releasedTagIds.map((tagId) => ({ tagId, source: 'pay_by_leave' as const, reason: '代付离场收牌' })),
       );
     }
     return visitId;

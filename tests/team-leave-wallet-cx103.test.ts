@@ -74,7 +74,7 @@ const spend = (memberId: number, amount: number) =>
     const r = splitInOrder([amount], fundsOf({ ...m, lots: await previewLots(tx, k.ctx.config.timezone, memberId) }), 'principal_first');
     if (!r.ok) throw new Error('余额不够');
     const expectedSplit = { principal: r.principal, bonus: r.bonus };
-    await consumeForDeposit(tx, deps, { memberId, amount, expectedSplit, depositNo: '别处', tagCode: '别处', businessDate: k.today, ctx: { actor: owner }, at: new Date() });
+    await consumeForDeposit(tx, deps, { memberId, amount, expectedSplit, issueDepositNo: async () => '别处', tagCode: '别处', businessDate: k.today, ctx: { actor: owner }, at: new Date() });
   });
 /** 会员账上的全部：余额、单据与流水、批次变动的条数，各批与赠金批次剩多少 */
 const account = async (memberId: number) => {

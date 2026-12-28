@@ -257,3 +257,15 @@ FRONTLINE_BAR 需求第 2 条 A：水吧一下单，杯贴自动打到标签机�
 - **派发**：跟在每 2 秒的设备心跳后面（`dispatchCupLabels`），把还没交出去的杯贴按这家店现在选的标签机排好（版面同 11.3：一杯一张写第几杯，打包的写「打包」，退了的不打），交给那台的打印队列；离线、缺纸进「等打印机恢复」，恢复后补打，等太久（「小票机断网时最多等几分钟」）的不再打。**下单 30 分钟内没能交出去的不再自动打**（标签机停用、没配好）：杯贴是给刚做的饮品贴的，列给人决定。
 - **吧台页右栏「杯贴」**（`GET /api/dining/cup-print`，5 秒一次，厨房屏或点单权限）：自动出打到哪台、现在怎样（有没打出来的时提到「刚刚」下面，水吧、果吧都显示）；12 小时内没打出来的（还没交出去、等恢复、打失败、被取消、交出去一分钟还没发）一张张列出来，写明为什么。每张两个键：**补打**（打到后台现在选的那台，没选了打回上一次那台；排着、等恢复的那次先取消，正在发的不让补）与**不用打了**（已经手写或按 F7 打过了；排着、等恢复的那次一起取消）。两个键都带操作编号，走「结果待确认」（同一编号只打一张、只记一次，用在别的杯贴拒绝），记审计。F7 照旧开现成的打印页重打选中的那一单（11.3）。
 - **测试**：`tests/cup-labels-auto.test.ts`（模拟标签机：后台选标签机的版本与编号、只打水吧的饮品与「打包」、只派一次、离线排队补打、停用与超过 30 分钟列成没打出来、补打与不用打了的编号、补打到现在选的那台、本机打印不登记、权限、两家店各配各的）。
+
+### 11.5 Mac 端 TM-T83III PyUSB 自适应切纸直连（店主 2026-12-28）
+
+macOS 的 CUPS 打印队列强制固定纸张高度，导致爱普生 TM-T83III（80mm / 203dpi）在 Mac 上打短单留大段空白、打长单在固定高度分页断开。按店主 2026-12-28 方案，Mac 端小票打印不再走 macOS 打印队列（删除 CUPS 队列），改由 PyUSB 直连发送 ESC/POS：
+
+- **设备自动枚举**：默认按 `VID 0x04B8` 自动枚举 USB Printer Class（`0x07`）bulk OUT 端点，**不写死 PID**；可通过 `--serial` 或 `--uri usb://EPSON/TM-T83III-S/C?serial=...` 锁定指定机器。目标 Mac 仅需安装 `libusb-package` + `pyusb`（中文渲染在 macOS 上自动调用系统内置 CoreGraphics / CoreText，若装有 Pillow 则兼容支持，无需额外依赖）。
+- **ESC/POS 与自适应半切**：每张单据发送 `1B 40`（`ESC @` 初始化）+ 576 点宽（72mm @ 203dpi，72 字节/行）黑白位图 `GS v 0` 分带（每带最多 255 行，空白行用 `ESC J` 走纸）+ `1D 56 42 00`（`GS V B 0` 走到切刀位自动半切）。由打印机严格按实际内容长度裁切，彻底取消固定纸张高度。
+- **脚本与入口**：`/tools/mac-usb-receipt-printer.py`（`src/client/public/tools/mac-usb-receipt-printer.py`），在「本机打印」（`/print/setup`）和后台「设备」登记窗口均可下载：
+  - **本机浏览器 / PWA 直连**：默认监听 `http://127.0.0.1:17891`（仅回环监听，校验 `Host` 与 `Origin`，返回 Private Network Access 头；`src/server/app.ts` 的 `PAGE_CSP` 已放行该端口）。在「本机打印」勾选「Mac USB 直连打印」后，全店 80mm 小票页（`PrintFrame` 且 `paper="80mm"`）与「标签与票据」80mm 试打样张跳过 `window.print()`，由 `src/client/features/print/domToMonoBitmap.ts` 将单据 DOM 按实际内容高度原样光栅化为 576 点宽黑白位图直发 PyUSB（保留汤崎高定胶囊、斜纹、表格与二维码；多联单按 `print:break-after-page` 独立分切；A4 与标签纸维持原打印路径，并保留「浏览器打印」兜底按钮）。
+  - **替代 CUPS 的 TCP 中继**：启动时加 `--relay-port 9101`（默认监听 `127.0.0.1`，跨机局域网直连显式加 `--relay-listen <本机固定IP>` 与 `--allow-ip`），按第 11.2 节相同协议接收「服务器直连」的 ESC/POS 字节与 `DLE EOT` 心跳，直接经 PyUSB bulk OUT 送打印机。
+  - **CLI 现场验收与开机自启**：`--list` 枚举设备，`--test-short` / `--test-long` 分别打印 80mm 紧凑短单与 60 项超长连续单（>320mm，跨过固定纸高不断开、末尾自动半切），`--text "..."` 直接将中文文本转 576 点宽位图打印，`--install-launchagent` 写入登录自启。
+- **测试**：`tests/mac-usb-print.test.ts`（地址校验、RGBA 转 1-bit 位图、不写死 PID 枚举 bulk OUT、短/长单 ESC/POS 字节协议、`http://127.0.0.1` CORS/PNA 与安全拦截、中文位图与 TCP 9101 中继联测）；`e2e/local-print.spec.ts`（Mac USB 开关、连接检测与真实 Chromium 80mm DOM 光栅直发校验）。真机切纸与长短单走纸待在目标 Mac 上接 TM-T83III 实测。

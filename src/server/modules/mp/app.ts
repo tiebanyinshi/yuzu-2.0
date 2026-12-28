@@ -25,6 +25,7 @@ import { planReminders } from './reminders';
 import { purgeOldBindings } from './retention';
 import { registerMpMemberRoutes } from './routes';
 import { registerMpStudioRoutes } from './studio-routes';
+import { registerMpSupportRoutes } from './support-routes';
 
 export interface MpAppOptions {
   /** 门店系统的微信支付（第二期）：不给就按环境变量建（没配为 null）；测试传模拟的 */
@@ -99,6 +100,8 @@ export async function buildMpApp(sql: Sql, config: AppConfig, opts: MpAppOptions
   registerMpFoodRoutes(app, { sql, config });
   // 预约技师与派对房（第三期 3d）：可约的、时段、预约与取消（主线的 createBookingFromMp、cancelBookingFromMp）、确认作废、我的预约
   registerMpBookingRoutes(app, { sql, config });
+  // 在线客服咨询（方案 B 客服部闭环）：全客群可用，智能初诊 + 一键转人工 + 留言回访
+  registerMpSupportRoutes(app, { sql, config });
 
   // 线上充值（第二期 2a）：微信支付的凭据只在门店 yuzu（MP17）；配错了不开线上充值、写日志，门店系统照常启动
   let pay: PayRuntime | null = null;

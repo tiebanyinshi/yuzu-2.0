@@ -17,8 +17,8 @@
  *     取消提醒（值班经理写原因，同 CX37）。
  * 状态在这里（左栏外出开没开、外出记录看哪一天、取消提醒的「结果待确认」）；CashierDeskPage 只接线。
  */
-import { useEffect, useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { AWAY_KEEP_AT_DEFAULT, AWAY_KEEP_AT_MAX, awayDueMinutes, awayTicketLabel, type AwayHistory, type AwayHistoryItem, type AwayList, type AwayListItem } from '@shared/away-lock';
 import type { BoardTag, VisitBatchItem, VisitDetail } from '@shared/frontdesk';
@@ -31,13 +31,25 @@ import type { useToast } from '../../components/Toast';
 import { pendingFor, useFrontdeskOp, type FrontdeskPendingOp } from '../frontdesk/pending';
 import type { PaymentBody, PayMember, WalletHint } from '../frontdesk/payments';
 import { formatDate, formatDateTime, formatTime } from '../../lib/utils';
-import { stayMinutes, stayText, useVisitsBatch } from '../frontdesk/queries';
+import { batchedVisit, fk, stayMinutes, stayText, useVisitsBatch } from '../frontdesk/queries';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import type { Ask, Mate } from './cashierDeskModel';
 import { withPins } from './deskMember';
 import { awayPaymentsOf, tendersText } from './cashierDeskTeamLeave';
 import { useVisitOp } from './visitOps';
 import { autoFocusField } from '../../lib/keysMode';
+
+/** 详情重取可能比下一次 F2 慢。服务端确认后先清同一把锁，保留后来更新的账单和新锁。 */
+export function applyAwayUnlock(qc: QueryClient, visitId: number, lockId: number, result: VisitDetail) {
+  if (result.id !== visitId || result.status !== 'open' || result.awayLock !== null || result.awaySince !== null) return;
+  const key = fk.visit(visitId);
+  qc.setQueryData<VisitDetail>(key, (current) => {
+    // 在同组换牌时，屏上可能只有批量查询的占位详情。此时用解锁回包补齐这张牌。
+    const shown = current ?? (qc.getQueryCache().find({ queryKey: key, exact: true })?.isActive() ? batchedVisit(qc, visitId) : undefined);
+    if (shown?.id !== visitId || shown.status !== 'open' || shown.awayLock?.id !== lockId) return undefined;
+    return current ? { ...current, awayLock: null, awaySince: null } : result;
+  });
+}
 
 type AskFor = (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
 type VisitOp = ReturnType<typeof useFrontdeskOp<VisitDetail>>;
@@ -338,6 +350,37 @@ export function useAwayPayPlan(o: {
 
 export const AWAY_LIST_KEY = ['frontdesk', 'away-locks'] as const;
 
+/** 外出询价与收款互斥，取消时使当前请求失效。 */
+export function useAwayRequest(o: { selectedId: number | null; teamKey: string; payIds: number[]; open: boolean; paying: boolean; asking: boolean }) {
+  // F2 查应收还没弹出问题时，回车、F12 和结账按钮不能抢先收款。换牌、换勾选、离开页面都丢掉旧答复。
+  const active = useRef<symbol | null>(null);
+  const selection = o.payIds.join(',');
+  useLayoutEffect(
+    () => () => {
+      active.current = null;
+    },
+    [o.selectedId, o.teamKey, selection, o.open, o.paying],
+  );
+  return {
+    pending: () => active.current !== null,
+    cancel() {
+      if (o.asking || !active.current) return false;
+      active.current = null;
+      return true;
+    },
+    async run(visit: VisitDetail, request: (visit: VisitDetail, current: () => boolean) => Promise<void>) {
+      if (active.current || o.asking) return;
+      const token = Symbol();
+      active.current = token;
+      try {
+        await request(visit, () => active.current === token);
+      } finally {
+        if (active.current === token) active.current = null;
+      }
+    },
+  };
+}
+
 /** 外出清单与外出那几条命令（CX30–CX32、CX37；AW8 左栏外出、AW11 外出记录） */
 export function useCashierDeskAway(o: {
   v: VisitDetail | null;
@@ -410,7 +453,7 @@ export function useCashierDeskAway(o: {
   }, [wantAway, o.v?.id]);
 
   /** 外出清单「回来」（CX31）：解锁（接口同锁牌外出那一问里的解锁） */
-  const back = async (x: { visitId: number; tagCode: string }) => {
+  const back = async (x: Pick<AwayListItem, 'visitId' | 'tagCode' | 'lockId'>) => {
     const r = await askFor({ title: '外出清单', prompt: `手牌 ${x.tagCode} 的客人回来了？`, options: [{ label: '解锁', sub: '可以接着消费；收过的预付结账时自动算', value: 'unlock' }] });
     if (r !== 'unlock') return;
     const done = await listBackOp.submit((key) => ({
@@ -422,6 +465,7 @@ export function useCashierDeskAway(o: {
       visitIds: [x.visitId],
     }));
     if (!done) return;
+    applyAwayUnlock(qc, x.visitId, x.lockId, done);
     after([x.visitId]);
     toast({ tone: 'success', title: `手牌 ${x.tagCode} 已解锁` });
   };

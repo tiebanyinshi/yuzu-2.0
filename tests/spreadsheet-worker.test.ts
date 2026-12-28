@@ -4,6 +4,7 @@ import { Socket } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { buildWorkbook, buildXlsx, zip, type XlsxSheet } from '../src/server/lib/xlsx';
+import { checkReadResult } from '../src/server/spreadsheets/result-limit';
 import { png, wpsSheet } from './wps-sheet';
 import { unzip, XlsxReadError } from '../src/server/lib/xlsx-read';
 import {
@@ -27,6 +28,15 @@ afterAll(stopSheetWorker);
 const sheet: XlsxSheet = { name: '商品', columns: [{ header: '金额' }, { header: '照片' }], rows: [[12.34, null]] };
 
 describe('表格子进程', () => {
+  it('回传预算按实际内容计，原始二进制也限大小，复用同一个对象只算一次', () => {
+    const part = new ArrayBuffer(33 * 1024 * 1024);
+    expect(() => checkReadResult({ first: part, second: part })).not.toThrow();
+    expect(() => checkReadResult({ first: part, second: new ArrayBuffer(part.byteLength) })).toThrow(/分成几份/);
+    // 只发自己的可枚举属性，继承来的不算。
+    const row = Object.assign(Object.create({ fromPrototype: '字'.repeat(34 * 1024 * 1024) }) as object, { price: 10 });
+    expect(() => checkReadResult(row)).not.toThrow();
+  });
+
   it('单表含图片、多表含命名范围，生成的文件逐字节一致', async () => {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+sOWEAAAAASUVORK5CYII=', 'base64');
     const withImage: XlsxSheet = { ...sheet, images: [{ row: 0, col: 1, image: { ext: 'png', data: png } }] };

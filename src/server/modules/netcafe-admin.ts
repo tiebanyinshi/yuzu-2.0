@@ -7,12 +7,13 @@ import { resolveStaffActor } from '../auth/session';
 import { can } from '@shared/permissions';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { currentStoreId } from '../lib/store-context';
-import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
+import { AppError, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { writeAudit } from '../lib/audit';
 import { hashRequest } from '../lib/idempotency';
 import { sniffImage } from '../lib/image-type';
 import { hashedRef, submitOnce } from '../lib/op-keys';
 import { dateSchema, parse } from '../lib/validate';
+import { pairedHash, pairDemo } from './netcafe-pair';
 import { loadUsageRules } from './usages';
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -46,10 +47,23 @@ export function enabledStore(deps: Deps) {
 // 检测、菜单显示与实际下机用同一套规则。写入时仍重新核对，不复用上次检测的结果。
 export async function netcafeOperator(db: Db, deps: Deps) {
   const site = enabledStore(deps);
-  if (!site.operatorId || site.storeId !== currentStoreId()) return null;
-  const resolved = await resolveStaffActor(db, site.operatorId, site.storeId);
+  if (site.storeId !== currentStoreId()) return null;
+  // 只在默认演示联测借用种子前台。显式配置的场地沿用原经办规则，不猜员工编号。
+  const useSeed = !site.operatorId && deps.config.instance === 'demo' && site.siteHash === null;
+  const operator = useSeed ? (await db<{ id: number }[]>`SELECT id FROM staff WHERE username='xiaozhou' AND role='clerk' AND active`)[0]?.id : site.operatorId;
+  if (!operator) return null;
+  const resolved = await resolveStaffActor(db, operator, site.storeId);
   const actor = resolved?.actor;
-  if (!actor || !resolved?.storeIds.includes(site.storeId) || actor.role === 'owner' || actor.mustChangePassword || actor.needsPosition || !can(actor, 'room.operate')) return null;
+  if (
+    !actor ||
+    (useSeed && (actor.username !== 'xiaozhou' || actor.role !== 'clerk')) ||
+    !resolved?.storeIds.includes(site.storeId) ||
+    actor.role === 'owner' ||
+    actor.mustChangePassword ||
+    actor.needsPosition ||
+    !can(actor, 'room.operate')
+  )
+    return null;
   return actor;
 }
 
@@ -87,6 +101,8 @@ export async function netcafeView(deps: Deps): Promise<NetcafeView> {
       SELECT s.id,s.code,s.business_type,EXISTS(SELECT 1 FROM space_usages u WHERE u.space_id=s.id AND u.store_id=s.store_id AND u.status='open') AS occupied
       FROM spaces s WHERE s.store_id=${site.storeId} AND s.active AND s.sellable AND s.business_type IN ${tx(types)} ORDER BY s.code`;
     return {
+      features: site.features ?? [],
+      pairing: (await pairedHash(tx, deps.config.instance, site)) ? 'ready' : machines.length ? 'restore' : 'waiting',
       machines: machines.map((m) => ({ ...m, installedGames: m.installedGames?.map(Number) ?? null })),
       spaces,
       serverTime: now.toISOString(),
@@ -181,6 +197,10 @@ export async function saveGame(deps: Deps, raw: unknown, ctx: OpContext) {
 export function registerNetcafeAdmin(app: FastifyInstance, deps: Deps) {
   const opts = { preHandler: guard('settings.manage') };
   app.get('/api/admin/netcafe', opts, async () => netcafeView(deps));
+  app.post('/api/admin/netcafe/demo-pair', opts, async (req) => {
+    if (req.actor.role !== 'owner') throw forbidden('请由演示店主配对');
+    return pairDemo(deps, assertAdminStore(deps), req.body, ctxOf(req));
+  });
   app.get('/api/admin/netcafe/daily', opts, async (req) => {
     const site = assertAdminStore(deps);
     const { date } = parse(z.object({ date: dateSchema() }).strict(), req.query);

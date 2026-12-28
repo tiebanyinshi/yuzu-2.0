@@ -1051,8 +1051,12 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1168_taige_locker_sync_validate.sql',
   '1169_cashier_discount_wcp.sql',
   '1170_cashier_discount_wcp_validate.sql',
+  '1171_taige_locker_cleaning.sql',
+  '1172_taige_locker_cleaning_validate.sql',
   '1173_netcafe_requests.sql',
   '1174_netcafe_requests_validate.sql',
+  '1175_shift_blind_counts_bigint.sql',
+  '1176_mp_support.sql',
   '1179_room_panel_device_pair.sql',
   '1180_room_panel_device_pair_validate.sql',
 ];

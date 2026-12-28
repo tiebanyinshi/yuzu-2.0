@@ -26,6 +26,7 @@ import {
 } from '@shared/govflow-supply';
 import { api, errorMessage } from '../../lib/api';
 import { cn, formatDateTime, uuid } from '../../lib/utils';
+import { retryPost } from '../../lib/retryPost';
 import { EmptyState } from '../../components/EmptyState';
 import { MaterialSelect } from '../../components/ItemPicker';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -250,7 +251,9 @@ export function SupplierDetailPage({ id }: { id: number }) {
   const [changing, setChanging] = useState(false);
   const [batch, setBatch] = useState(false);
   const [price, setPrice] = useState<GfSkuView | null>(null);
-  const admit = useStartDoc('没有提交', () => api.post<{ docId: number }>(`/api/gf/suppliers/${id}/admit`, { clientKey: uuid() }), { refresh: true });
+  const admit = useStartDoc('提交结果尚未确认，请核对后重试', () => retryPost<{ docId: number }>(`/api/gf/suppliers/${id}/admit`, {}, String(q.data?.supplier.admissionDocId ?? 'first')), {
+    refresh: true,
+  });
   if (q.isPending) return <Skeleton className="m-3 h-64" />;
   if (q.isError && !q.data) return <LoadFailed title="供应商没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />;
   const { supplier: s, skus, versions } = q.data;

@@ -6,12 +6,12 @@ import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import { readSnapshot, type Tx } from '../../db';
-import { CABINET_PARITIES, MAX_BATCH_VISITS, MAX_CHECKIN_GUESTS } from '@shared/frontdesk';
+import { CABINET_PARITIES, MAX_BATCH_VISITS, MAX_CHECKIN_GUESTS, type FrontdeskRules } from '@shared/frontdesk';
 import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invoices';
 import { productWrite } from '../product-library-hook';
 import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
-import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
+import { TAG_DEPOSIT_SAFE_MAX_CENTS, validateTagDepositRules } from '@shared/tag-deposit';
 import { MAX_COMP_LIMIT_CENTS, validateDiscountPolicy } from '@shared/line-discount';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { DESK_ACTIONS, MAX_DEVICE_NAME, MAX_PRESENCE_ITEMS, MAX_PRESENCE_TARGETS } from '@shared/desk-presence';
@@ -80,6 +80,7 @@ import { registerPayPinRoutes } from './pay-pin';
 import { registerAwayRoutes } from './away-batch';
 import { registerAwayHistoryRoutes } from './away-history';
 import { registerOvertimeRoutes } from './overtime';
+import { withBoardLockerSync } from '../locker-sync';
 import { registerMasterTagRoutes } from './master-tags';
 import { memberLockerGrades } from './vip';
 import {
@@ -143,7 +144,7 @@ const DiscountPolicyInput = z
     if (err) ctx.addIssue({ code: 'custom', message: err });
   });
 
-const RulesInput = z.object({
+const RulesFields = z.object({
   selfVoidMinutes: z.number().int().min(0, '分钟数不能为负').max(120, '最多 120 分钟'),
   lostTagFeeCents: z.number().int().min(0, '赔偿金额不能为负').max(10_000_00, '赔偿金额最多 10,000 元'),
   overtimeGraceMinutes: z.number().int().min(0, '宽限分钟数不能为负').max(120, '宽限最多 120 分钟'),
@@ -155,18 +156,10 @@ const RulesInput = z.object({
     .max(MAX_OVERTIME_HOURLY_CENTS, `每小时最多 ¥${MAX_OVERTIME_HOURLY_CENTS / 100}`),
   // 2026-12-27 收银台优惠权限重构（WCP 四层级 + 双封顶，每单总额统一池）
   discountPolicy: DiscountPolicyInput,
-  // 8.2.1 手牌押金：收押金时先填好的金额（分），0 = 不预填
-  tagDepositDefaultCents: z
-    .number('金额必须是整数（分）')
-    .int('金额必须是整数（分）')
-    .min(0, '金额不能为负')
-    .max(MAX_TAG_DEPOSIT, `押金最多 ¥${MAX_TAG_DEPOSIT / 100}`),
-  // 8.3.28 I05：一笔押金 / 预付最多多少（分），不超过硬上限
-  tagDepositMaxCents: z
-    .number('金额必须是整数（分）')
-    .int('金额必须是整数（分）')
-    .min(100, '上限至少 ¥1')
-    .max(MAX_TAG_DEPOSIT, `上限最多 ¥${MAX_TAG_DEPOSIT / 100}`),
+  // 8.2.1 手牌押金：收押金时先填好的金额（分），0 = 不预填；2026-12-28 同步解除 10 万硬上限，受技术防溢出上限与自定义单笔上限约束
+  tagDepositDefaultCents: z.number('金额必须是整数（分）').int('金额必须是整数（分）').min(0, '金额不能为负').max(TAG_DEPOSIT_SAFE_MAX_CENTS, '押金默认金额过大'),
+  // 8.3.28 I05；店主 2026-12-28（YJ1）取消 10 万硬上限：留空（null）= 不限金额，默认不限；填具体数须 ≥ ¥1 且不超过技术防溢出上限
+  tagDepositMaxCents: z.number('金额必须是整数（分）').int('金额必须是整数（分）').min(100, '上限至少 ¥1').max(TAG_DEPOSIT_SAFE_MAX_CENTS, '上限金额过大').nullable(),
   // 8.2.30 港元现金：每 1 港元折多少人民币（百万分之一）；null = 不收港元
   hkdRatePpm: z
     .number('汇率不正确')
@@ -215,6 +208,11 @@ const RulesInput = z.object({
     bare12hCode: giftBareCode('12 小时'),
     bare24hCode: giftBareCode('24 小时'),
   }),
+});
+const RulesPatchInput = RulesFields.partial();
+const RulesInput = RulesFields.superRefine((r, ctx) => {
+  const err = validateTagDepositRules(r.tagDepositDefaultCents, r.tagDepositMaxCents);
+  if (err) ctx.addIssue({ code: 'custom', message: err, path: ['tagDepositMaxCents'] });
 });
 
 const PRESENCE_ROLES = [
@@ -279,9 +277,9 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
 
   // ── 状态板与手牌账单 ──
-  // 8.1.15：手牌板带会员的档阶与手上能用的券（发卡台认身份、收银台提醒），同一个只读快照里补
+  // 8.1.15：手牌板带会员的档阶与手上能用的券（发卡台认身份、收银台提醒），同一个只读快照里补；接了泰格同步时一并附带衣柜锁实况与报警
   app.get('/api/frontdesk/board', { preHandler: guard('frontdesk.read') }, async () =>
-    sharedRead(sql, 'frontdesk', () => readSnapshot(sql, async (tx) => withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date())))),
+    sharedRead(sql, 'frontdesk', () => readSnapshot(sql, async (tx) => withBoardLockerSync(tx, deps.config, await withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date()))))),
   );
 
   // 正在操作标签与先占住（防并发 BK12、BK19）：页面开着时每 10 秒（看房态、发牌的每 3 秒）报到一次，回别处正在做的、占着的。
@@ -691,15 +689,16 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
 
   // 只改提交的字段，其余沿用当前规则；合并后整体校验（v0.7.22：在锁里读当前规则再合并，两人同时改不同字段不会互相覆盖）
   app.put('/api/frontdesk/rules', { preHandler: guard('settings.manage') }, async (req) => {
-    const patch = parse(RulesInput.partial(), req.body);
-    await saveRuleSetting(
+    const patch = parse(RulesPatchInput, req.body);
+    await saveRuleSetting<FrontdeskRules & { tagDepositMaxV2?: boolean }>(
       sql,
       'frontdesk_rules',
       loadFrontdeskRules,
       async (before, tx) => {
         const after = parse(RulesInput, { ...before, ...patch });
         if (patch.massageGift) await assertGiftBareTickets(tx, after.massageGift);
-        return after;
+        // 写入内部标记 tagDepositMaxV2：区分旧版自动写入的 10_000_000 与新版显式保存的 10_000_000；loadFrontdeskRules 读取时剔除，不暴露给页面
+        return { ...after, tagDepositMaxV2: true };
       },
       ctxOf(req),
     );
