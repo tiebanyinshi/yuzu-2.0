@@ -34,3 +34,5 @@ e2e-lanes/
 probe-results/
 # 安卓包房终端外壳本地构建临时产物（不进 Git）
 android-room-terminal/build/
+android-room-panel/build/
+android-room-panel/dist/

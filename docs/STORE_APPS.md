@@ -169,8 +169,11 @@ Electron 外壳「柚子门店」（代码在 `desktop-shell/`，PR #903）。
 
 ```
 app-downloads/
-  android/latest.json            安卓更新清单
+  android/latest.json            安卓「柚子门店」更新清单
   android/yuzu-store-<版本>.apk
+  room-panel/latest.json         小为智能面板「包房钟控」OTA 更新清单（android-room-panel/）
+  room-panel/config.json         小为智能面板「包房钟控」云端热配置（每 60 秒静默同步）
+  room-panel/tangqi-room-panel-v<版本>-native-universal.apk
   windows/latest.yml             Windows 更新清单（electron-builder generic）
   windows/<安装程序>.exe
   windows/<安装程序>.exe.blockmap
@@ -192,10 +195,20 @@ app-downloads/
 
 Windows `windows/latest.yml`（electron-builder 打包时生成，原样放）：`version`、`path`（安装程序文件名）、`sha512`、`releaseDate`、`files[{url, sha512, size}]`。
 
+小为智能面板「包房钟控」`room-panel/latest.json`（由 `android-room-panel/build-apk.sh` 生成，支持 `android-room-panel/publish-ota.sh` 一键原子发布）：
+
+```json
+{ "package": "com.tangqi.roompanel", "versionCode": 200000, "versionName": "2.0.0", "commit": "<完整提交>",
+  "file": "tangqi-room-panel-v2.0.0-native-universal.apk", "sha256": "<64 位十六进制>", "size": 500000,
+  "apks": { "universal": { "file": "tangqi-room-panel-v2.0.0-native-universal.apk", "sha256": "<64 位十六进制>", "size": 500000 } } }
+```
+
+云端热配置 `room-panel/config.json`（可选，每 60 秒自动拉取，用于免发版调整语音节点、话术、呼叫按钮文案与 OTA 巡检开关）详见 [`../android-room-panel/README.md`](../android-room-panel/README.md)。
+
 ### 6.3 下载页 `/download`
 
 - 每套实例自己出（`src/server/modules/app-downloads.ts`），**不用登录**（AP14，店主 2026-12-20「好的，下载页公开吧」）、不查库、不读业务数据；`noindex`，只有内嵌样式、没有脚本。
-- 读同一个目录的清单：安卓给下载链接 `/apps/android/<file>`、版本、大小、SHA-256 和二维码（安卓设备扫码下载）；Windows 给 `/apps/windows/<path>`、版本、大小和 SmartScreen 的说明；Mac、iPhone / iPad 写 PWA 的安装步骤。按浏览器猜是哪种设备，把那一块排在最前。
+- 读同一个目录的清单：安卓给下载链接 `/apps/android/<file>`、版本、大小、SHA-256 和二维码（安卓设备扫码下载）；目录里有 `room-panel/latest.json` 时一并给出「包房钟控（小为智能面板）」卡片（锚点 `#room-panel`）；Windows 给 `/apps/windows/<path>`、版本、大小和 SmartScreen 的说明；Mac、iPhone / iPad 写 PWA 的安装步骤。按浏览器猜是哪种设备，把那一块排在最前。
 - **这一页自己也带柚子图标；iPhone / iPad、Mac 打开时再带门店系统的应用清单**（店主 2026-12-25 现场：iPad 在这一页点了「添加到主屏幕」，桌面上不是柚子图标、是个「下」字。这一页原来不带图标，苹果拿标题「下载门店应用」的第一个字顶上，点开也还是下载页）。哪种设备打开都带 `apple-touch-icon` 与页签图标。按浏览器猜出是 iPhone / iPad、Mac 的（iPadOS 的 Safari 默认报成 Mac，一样算）再带 `/manifest.webmanifest` 与按实例取的主屏幕名字：在这一页添加到主屏幕、程序坞，装上的也是门店系统本身（清单的 `start_url` 是 `/`）。安卓、Windows 不带清单：它们装外壳，免得浏览器在这一页另外提示「安装柚子」。安全策略只多放行本站的清单（`manifest-src 'self'`），仍然没有脚本。
 - 安装步骤里的「打开门店系统」是链接（指向 `/`），并写明要在门店系统的页面上添加、不是这个下载页；主屏幕上的名字按实例写（测试服是「柚子·测试」）。
 - 真机未测（开发容器没有苹果设备）：在下载页上直接添加以后的图标、名字、点开是不是落在登录页，由本机角色在测试服用 iPad、Mac 各核一次。

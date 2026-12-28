@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>包房钟控 · 离线演示模式</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #1B1612; color: #F5EDE2;
+    font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Droid Sans Fallback', sans-serif;
+    overflow: hidden;
+  }
+  .wrap { display: flex; flex-direction: column; width: 100%; height: 100%; }
+  .top {
+    height: 54px; padding: 0 18px; background: #15100D; border-bottom: 1px solid #3A2F26;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .brand { font-size: 18px; font-weight: 700; color: #ECD3A2; }
+  .tag { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: #3A2B18; color: #E5A94C; margin-left: 10px; }
+  .btn {
+    height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid #3A2F26;
+    background: #2F261F; color: #F5EDE2; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .btn-gold { background: #CFA86B; color: #1E1610; border-color: #CFA86B; }
+  .main { flex: 1; display: flex; padding: 18px; }
+  .card {
+    flex: 1; background: #251E19; border: 1px solid #3A2F26; border-radius: 14px;
+    padding: 18px 20px; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .card + .card { margin-left: 14px; }
+  h2 { margin: 0 0 8px; font-size: 18px; color: #ECD3A2; }
+  p { margin: 0 0 12px; font-size: 13px; color: #B5A495; line-height: 1.5; }
+  .timer { font-size: 56px; font-weight: 700; color: #F5EDE2; font-family: monospace; margin: 12px 0; }
+  .row { display: flex; flex-wrap: wrap; }
+  .row .btn { margin: 0 8px 8px 0; height: 44px; padding: 0 16px; font-size: 14px; }
+  .log { font-size: 12.5px; color: #4EC991; background: #1C352A; padding: 8px 12px; border-radius: 8px; min-height: 36px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div style="display:flex;align-items:center;">
+      <span class="brand">汤崎 · 包房钟控</span>
+      <span class="tag">离线演示 / 音频自检</span>
+    </div>
+    <div>
+      <button type="button" class="btn btn-gold" onclick="openAdmin()">切回正式服云端模式</button>
+      <button type="button" class="btn" style="margin-left:8px;" onclick="backXiaowei()">返回小为</button>
+    </div>
+  </div>
+  <div class="main">
+    <div class="card">
+      <div>
+        <h2>S301 · 演示理疗单（仅本机试音）</h2>
+        <p>正式使用请点右上角「切回正式服云端模式」，或左上角连续点 5 下打开设备诊断并连接门店正式服。</p>
+        <div class="timer" id="tm">70:00</div>
+      </div>
+      <div>
+        <div class="row">
+          <button type="button" class="btn btn-gold" onclick="play('start_generic', '已试播：1. 上钟播报')">1. 试播上钟</button>
+          <button type="button" class="btn" onclick="play('extend_single', '已试播：2. 加单钟播报')">2. 试播加单钟</button>
+          <button type="button" class="btn" onclick="play('extend_double', '已试播：2. 加双钟播报')">2. 试播加双钟</button>
+        </div>
+        <div class="row">
+          <button type="button" class="btn" onclick="play('rem_5', '已试播：3. 距下钟5分钟提醒（仅一次）')">3. 试播距下钟5分</button>
+          <button type="button" class="btn" onclick="play('finish_normal', '已试播：4. 到点下钟播报')">4. 试播到点下钟</button>
+          <button type="button" class="btn" onclick="stopAudio()">停止播报</button>
+        </div>
+        <div class="log" id="log">等待点击试听内置 7 条品牌女声…</div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  function setLog(t) { var el = document.getElementById('log'); if (el) el.textContent = t; }
+  window.play = function (key, msg) {
+    setLog(msg);
+    if (window.TangqiNative && typeof window.TangqiNative.playVoice === 'function') {
+      window.TangqiNative.playVoice(key);
+    }
+  };
+  window.stopAudio = function () {
+    setLog('已停止播报');
+    if (window.TangqiNative && typeof window.TangqiNative.stopVoice === 'function') {
+      window.TangqiNative.stopVoice();
+    }
+  };
+  window.openAdmin = function () {
+    if (window.TangqiNative && typeof window.TangqiNative.openAdminPanel === 'function') {
+      window.TangqiNative.openAdminPanel();
+    }
+  };
+  window.backXiaowei = function () {
+    if (window.TangqiNative && typeof window.TangqiNative.returnToXiaowei === 'function') {
+      window.TangqiNative.returnToXiaowei();
+    }
+  };
+})();
+</script>
+</body>
+</html>
