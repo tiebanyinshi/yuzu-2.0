@@ -5,6 +5,7 @@ import type { Db } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, notFound } from '../lib/errors';
+import { lockOpKey } from '../lib/fences';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 
@@ -25,7 +26,8 @@ export async function pairDemo(deps: Deps, site: Site, raw: unknown, ctx: OpCont
   const input = parse(pairing, raw);
   if (input.storeId !== site.storeId) throw conflict('NETCAFE_STORE', '场地文件与当前门店不符');
   return withTx(deps.sql, async (tx) => {
-    // 同一门店的首次提交由唯一键串行化。断网后可交回原摘要，已有电脑不允许换场地。
+    // 单店仅有一次首次配对，操作编号固定为该店的设置键，原始摘要文件就是可重放的请求。
+    await lockOpKey(tx, setting(site.storeId));
     const inserted = await tx`INSERT INTO settings (key, value, updated_at, updated_by)
       SELECT ${setting(site.storeId)}, ${tx.json(input.siteHash)}, now(), ${ctx.actor.id}
       WHERE NOT EXISTS (SELECT 1 FROM netcafe_machines WHERE store_id=${site.storeId})
