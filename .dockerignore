@@ -4,6 +4,12 @@ dist
 .git
 .env
 .env.*
+**/TangqiLab.private.json
+**/station.local.json
+**/netcafe.env
+netcafe-shell/node_modules
+netcafe-shell/release
+netcafe-shell/dist
 !.env.example
 backups
 docs/screenshots

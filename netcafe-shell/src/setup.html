@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'" />
+    <title>汤崎 · 机位联测</title>
+    <style>
+      *{box-sizing:border-box}body{margin:0;color:#172f3a;background:#f7f4eb;font:16px/1.65 "Microsoft YaHei",sans-serif}
+      main,header>div{max-width:860px;padding:26px 42px;margin:auto}header{background:#172f3a;color:#f7f4eb}
+      header>div,nav,.grid{display:flex;align-items:center;gap:16px}header strong{letter-spacing:.15em;font-size:22px}
+      header span{color:#f2d9ad;margin-left:auto}nav{border-bottom:1px solid #bcc6bc;margin-bottom:22px;gap:30px}
+      button,input,select{font:inherit;color:inherit;border:1px solid #a9b9b4;border-radius:7px;padding:9px 16px;background:#fffefa}
+      button{cursor:pointer;font-weight:bold}button:hover{border-color:#172f3a}button:disabled{cursor:default;opacity:.6}
+      nav button{padding:7px 0 12px;border:0;border-radius:0;background:none;border-bottom:3px solid transparent;color:#516667}
+      nav [aria-pressed=true]{color:#172f3a;border-color:#31654f}input,select{display:block;width:100%;margin-top:5px}
+      label{display:block;font-size:15px;margin:12px 0}h1{font:600 26px/1.4 "Microsoft YaHei",sans-serif;margin:0}
+      .grid>*{flex:1}p{margin:9px 0;color:#42595f}b{font-family:Consolas,monospace}form button,#check{margin-top:10px;background:#172f3a;color:white}
+      aside,output{display:block;border-left:3px solid #467258;background:#e6ece2;color:#214d38;padding:13px 18px;margin:16px 0;white-space:pre-line;overflow-wrap:anywhere}
+      output:empty,[hidden]{display:none}output.error{background:#f9e7df;border-color:#973419;color:#7c311a}
+      footer{padding-top:16px;margin:24px 0;border-top:1px solid #c7cfc7;font-size:15px;color:#53666a}
+    </style>
+  </head>
+  <body>
+    <header>
+      <div><strong>汤崎</strong>电竞休闲区<span>隔离联测 · 不接真实顾客</span></div>
+    </header>
+    <main>
+      <nav><button id="seatTab" aria-pressed="true">配置这台电脑</button><button id="storeTab" aria-pressed="false">生成场地文件</button></nav>
+      <section id="seat">
+        <h1 id="name">正在读取本机信息…</h1>
+        <div id="new" hidden>
+          <p>每台电脑单独配置。使用管理员提供的文件，核对联测地址后再连接。</p>
+          <button id="pick">选择 TangqiLab.private.json</button>
+          <aside id="selected" hidden></aside>
+          <form id="install" hidden>
+            <label>本机主网卡<select id="mac" required></select></label>
+            <label>游戏目录（模拟模式只检查游戏文件）<input id="root" required value="D:\Games" /></label>
+            <button>核对无误，检测并保存</button>
+          </form>
+        </div>
+        <div id="saved" hidden>
+          <aside id="current"></aside>
+          <button id="check">重新检测连接与绑定</button>
+        </div>
+      </section>
+      <section id="store" hidden>
+        <h1>在管理电脑上为同一场地生成一次</h1>
+        <p>先准备独立的柚子联测服务。所有机位共用场地文件，每台机的设备凭据单独生成。</p>
+        <form id="create">
+          <label>联测服务地址<input id="origin" type="url" placeholder="https://lab.example.com" required /></label>
+          <div class="grid">
+            <label
+              >实例<select id="instance">
+                <option>demo</option>
+                <option>dev</option>
+                <option>test</option>
+              </select></label
+            >
+            <label>门店编号<input id="storeId" type="number" min="1" required /></label>
+            <label>下机经办账号编号<input id="operator" type="number" min="1" placeholder="留空由员工结束" /></label>
+          </div>
+          <button>选择私有目录并生成</button>
+        </form>
+      </section>
+      <output id="result" role="status" aria-live="polite"></output>
+      <footer>使用合成手牌练习。关闭本窗口后运行 <b>Preview.cmd</b> 报到，员工核对绑定后再开台。关窗口不会结束计时。请勿将场地文件或每台电脑的配置写入公共镜像。</footer>
+    </main>
+    <script src="./setup-ui.js"></script>
+  </body>
+</html>

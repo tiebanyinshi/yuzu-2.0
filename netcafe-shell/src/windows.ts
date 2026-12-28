@@ -7,6 +7,7 @@ export interface Settings {
   instance: 'dev' | 'demo' | 'test';
   siteKey: string;
   deviceKey: string;
+  storeId?: number;
   mac: string;
   gamesRoot: string;
   mode: 'simulate' | 'windows-lab';
@@ -24,10 +25,12 @@ export function settings(input: Settings) {
     !valid(input.siteKey) ||
     !valid(input.deviceKey) ||
     input.siteKey === input.deviceKey ||
+    (input.storeId !== undefined && (!Number.isSafeInteger(input.storeId) || input.storeId <= 0)) ||
     typeof input.gamesRoot !== 'string' ||
     !/^[a-z]:\\[^:]+$/i.test(input.gamesRoot) ||
     path.normalize(input.gamesRoot) !== input.gamesRoot ||
-    !/^[a-f0-9]{2}(:[a-f0-9]{2}){5}$/i.test(input.mac) ||
+    !/^[a-f0-9][02468ace](:[a-f0-9]{2}){5}$/i.test(input.mac) ||
+    input.mac === '00:00:00:00:00:00' ||
     !['simulate', 'windows-lab'].includes(input.mode) ||
     typeof input.reboot !== 'boolean' ||
     typeof input.startDesktop !== 'boolean' ||

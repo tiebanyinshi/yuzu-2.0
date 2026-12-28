@@ -128,7 +128,8 @@ function Machines({ view, save }: { view: NetcafeView; save: Save }) {
   return (
     <>
       <h1 className="text-xl font-bold">机位电脑 · {view.machines.length} 台</h1>
-      <p className="text-sm text-ink-2">请按电脑名与网卡地址逐台核对后绑定。正在计时的台位不能改绑。{!view.endEnabled ? '未配置下机经办账号，结束计时请由员工操作。' : ''}</p>
+      <p className="text-sm text-ink-2">请按电脑名与网卡地址逐台核对后绑定。正在计时的台位不能改绑。{!view.endEnabled ? '下机经办账号未配置或不可用，结束计时请由员工操作。' : ''}</p>
+      {!view.spaces.length && <Notice tone="warning">还没有可绑定的台位。请在价格表确认娱乐价格，再在休闲娱乐设置中创建网吧台位。</Notice>}
       {!view.machines.length && <EmptyState title="还没有电脑报到" description="请先核对隔离联测实例与外壳配置。" />}
       {view.machines.map((machine) => (
         <Machine key={machine.id + '-' + machine.bindingVersion} machine={machine} view={view} save={save} />

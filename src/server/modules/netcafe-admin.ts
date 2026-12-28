@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import { netcafeArguments, netcafeExecutable, type GameEntry, type MachineRow, type NetcafeView } from '@shared/netcafe-games';
 import { readSnapshot, type Db, type Tx } from '../db';
 import { guard } from '../auth/guard';
+import { resolveStaffActor } from '../auth/session';
+import { can } from '@shared/permissions';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { currentStoreId } from '../lib/store-context';
 import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
@@ -39,6 +41,16 @@ export function enabledStore(deps: Deps) {
   const site = deps.config.netcafe;
   if (!site || !['dev', 'test', 'demo'].includes(deps.config.instance)) throw notFound('此实例未启用网吧联测');
   return site;
+}
+
+// 检测、菜单显示与实际下机用同一套规则。写入时仍重新核对，不复用上次检测的结果。
+export async function netcafeOperator(db: Db, deps: Deps) {
+  const site = enabledStore(deps);
+  if (!site.operatorId || site.storeId !== currentStoreId()) return null;
+  const resolved = await resolveStaffActor(db, site.operatorId, site.storeId);
+  const actor = resolved?.actor;
+  if (!actor || !resolved?.storeIds.includes(site.storeId) || actor.role === 'owner' || actor.mustChangePassword || actor.needsPosition || !can(actor, 'room.operate')) return null;
+  return actor;
 }
 
 function assertAdminStore(deps: Deps) {
@@ -78,7 +90,7 @@ export async function netcafeView(deps: Deps): Promise<NetcafeView> {
       machines: machines.map((m) => ({ ...m, installedGames: m.installedGames?.map(Number) ?? null })),
       spaces,
       serverTime: now.toISOString(),
-      endEnabled: !!site.operatorId,
+      endEnabled: !!(await netcafeOperator(tx, deps)),
       games: await gameList(tx, deps, false, now),
     };
   });

@@ -2,6 +2,7 @@
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { Station, Refused, type Host } from '../netcafe-shell/src/station';
+import { checkStation } from '../netcafe-shell/src/setup';
 import type { EndRequest } from '../src/shared/netcafe-games';
 import { netcafeConfig } from '../src/server/config';
 import type { NetcafeView, NetcafePoll, GameEntry } from '../src/shared/netcafe-games';
@@ -28,6 +29,7 @@ async function send(path: string, payload: object, headers: Record<string, strin
 const report = (which = one) => ok<NetcafePoll>(send('poll', which.report, which.keys));
 const admin = (path: string, data: object) => api(ctx.app, ctx.owner, 'POST', '/api/admin/netcafe/' + path, data);
 const view = () => ok<NetcafeView>(api(ctx.app, ctx.owner, 'GET', '/api/admin/netcafe'));
+const check = (pc: typeof one, storeId = 1) => send('check', { hostname: pc.report.hostname, mac: pc.report.mac, storeId }, pc.keys);
 
 beforeAll(async () => {
   ctx = await setup();
@@ -64,6 +66,19 @@ it('默认关闭，正式、影子及未知实例不能用；场地、电脑、�
   expect((await view()).machines).toHaveLength(0);
 });
 
+it('装机预检不登记机位，门店、实例、凭据与下机权限均须核对', async () => {
+  expect(await ok(check(one))).toEqual({ instance: ctx.config.instance, registered: false, spaceCode: null, tariff: null, endEnabled: true });
+  expect((await check(one, 2)).status).toBe(401);
+  expect((await check({ ...one, keys: { ...one.keys, authorization: 'Bearer ' + secret() } })).status).toBe(401);
+  expect((await send('check', {}, { ...one.keys, 'x-netcafe-instance': 'prod' })).status).toBe(401);
+  expect((await send('check', { ...one.report, storeId: 1 })).status).toBe(400);
+  ctx.config.netcafe!.operatorId = ctx.ownerId;
+  expect((await ok(check(one))).endEnabled).toBe(false);
+  expect((await view()).endEnabled).toBe(false);
+  ctx.config.netcafe!.operatorId = ctx.clerkId;
+  expect((await view()).machines).toHaveLength(0);
+});
+
 it('两个机位分别报到，重复与冒名不能改变原绑定，同一台位只允许绑定一次', async () => {
   const polling = await Promise.all([report(), report(), report(two)]);
   expect(polling.map((p) => p.seat.status)).toEqual(['unbound', 'unbound', 'unbound']);
@@ -73,6 +88,36 @@ it('两个机位分别报到，重复与冒名不能改变原绑定，同一台�
   const [a, b] = v.machines;
   const bind = { id: a!.id, bindingVersion: 1, spaceId: v.spaces[0]!.id, clientKey: randomUUID() };
   const saved = await ok(admin('bind', bind));
+  const before = await view();
+  const probe = { ...one, keys: { ...one.keys, 'x-netcafe-boot': secret() } };
+  expect(await ok(check(probe))).toMatchObject({ registered: true, spaceCode: 'NB01', tariff: expect.stringContaining('39'), endEnabled: true });
+  const result = await checkStation(
+    {
+      origin: 'https://lab.invalid',
+      instance: ctx.config.instance as 'dev',
+      storeId: 1,
+      siteKey,
+      deviceKey: one.keys['x-netcafe-device'],
+      mac: one.report.mac,
+      gamesRoot: 'D:\\Games',
+      mode: 'simulate',
+      reboot: false,
+      startDesktop: false,
+    },
+    one.report.hostname,
+    async (url, opts) => {
+      const response = await ctx.app.inject({
+        method: opts?.method === 'POST' ? 'POST' : 'GET',
+        url: new URL(String(url)).pathname,
+        headers: opts?.headers as Record<string, string>,
+        payload: opts?.body as string | undefined,
+      });
+      return new Response(response.body, { status: response.statusCode });
+    },
+  );
+  expect(result).toEqual({ instance: ctx.config.instance, registered: true, spaceCode: 'NB01', tariff: expect.stringContaining('39'), endEnabled: true });
+  expect((await check({ ...probe, keys: { ...probe.keys, 'x-netcafe-device': secret() } })).status).toBe(409);
+  expect((await view()).machines).toEqual(before.machines);
   expect(await ok(admin('bind', bind))).toEqual(saved);
   expect((await admin('bind', { ...bind, id: b!.id, clientKey: randomUUID() })).status).toBe(409);
   expect((await admin('bind', { ...bind, spaceId: null, clientKey: randomUUID() })).status).toBe(409);
@@ -121,6 +166,10 @@ it('只能操作自己的在用单，机位核对后才可启动，重复报数�
   const guest = await enterWithBill(ctx, seqTag('N', 1));
   const open = await ok<UsageDetail>(api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: v.spaces[0]!.id, tagCode: guest.tagCode }));
   const context = { usageId: open.id, bindingVersion: 2 };
+  ctx.config.netcafe!.operatorId = ctx.ownerId;
+  expect((await report()).endEnabled).toBe(false);
+  ctx.config.netcafe!.operatorId = ctx.clerkId;
+  expect((await report()).endEnabled).toBe(true);
   expect((await report()).seat).toMatchObject({ status: 'active', estimate: 3900, tagCode: guest.tagCode });
   expect((await report(two)).seat.status).toBe('locked');
   expect((await admin('bind', { id: v.machines[0]!.id, bindingVersion: 2, spaceId: null, clientKey: randomUUID() })).status).toBe(409);

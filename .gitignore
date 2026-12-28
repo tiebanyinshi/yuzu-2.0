@@ -1,6 +1,9 @@
 node_modules
 dist/
 .env
+TangqiLab.private.json
+station.local.json
+netcafe.env
 .env.*
 !.env.example
 backups/
