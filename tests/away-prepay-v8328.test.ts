@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
-import type { PrepayQuote } from '../src/shared/tag-deposit';
+import { TAG_DEPOSIT_SAFE_MAX_CENTS, type PrepayQuote } from '../src/shared/tag-deposit';
 import { jobStatuses, runMinuteJobs } from '../src/server/jobs';
 import { sweepAwayLocks } from '../src/server/modules/frontdesk/away-lock';
 import { api, setup, type TestContext, errCode as code } from './helpers';
@@ -83,20 +83,20 @@ test('预付当前消费', async ({ step }) => {
     // 数据库也兜底：种类只能是那三种
     await expect(ctx.sql`UPDATE tag_deposits SET kind = 'x' WHERE id = ${d.id}`).rejects.toThrow();
   });
-  await step('一笔的上限照后台「收银台」设的（不超过 ¥100,000）；超了不收', async () => {
+  await step('一笔的上限照后台「收银台」设的（店主 2026-12-28 取消 10 万硬上限，默认留空不限）；填了具体上限时超了不收', async () => {
     const v = await enter();
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositMaxCents: 50000 })).status).toBe(200);
     try {
       expect(code(await prepay(v.id, { amount: 60000 }))).toBe('DEPOSIT_TOO_LARGE');
       expect((await prepay(v.id, { amount: 50000 })).status).toBe(200);
     } finally {
-      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositMaxCents: 10_000_000 })).status).toBe(200);
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositMaxCents: null })).status).toBe(200);
     }
-    // 后台填的上限也不能超过 ¥100,000
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositMaxCents: 10_000_001 })).status).toBe(400);
-    // 原来 ¥10,000 的上限放宽了
+    // 后台填的上限超过技术防溢出上限仍拒绝
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositMaxCents: TAG_DEPOSIT_SAFE_MAX_CENTS + 1 })).status).toBe(400);
+    // 默认留空不限时，超过原 10 万硬上限的大额预付照常收下
     const big = await enter();
-    expect((await prepay(big.id, { amount: 2_000_000 })).status).toBe(200);
+    expect((await prepay(big.id, { amount: 50_000_000 })).status).toBe(200);
   });
 });
 

@@ -20,14 +20,14 @@ import { AWAY_BATCH_MAX, type AwayList, type AwayListItem } from '@shared/away-l
 import { ZONE_LABELS, type TagZone } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
-import { MAX_TAG_DEPOSIT, PREPAY_REASON, TAG_DEPOSIT_METHODS, type TagDepositMethod } from '@shared/tag-deposit';
+import { PREPAY_REASON, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_SAFE_MAX_CENTS, type TagDepositMethod } from '@shared/tag-deposit';
 import { guard } from '../../auth/guard';
 import { readSnapshot, type Db } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, forbidden, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
-import { cents, parse } from '../../lib/validate';
+import { parse } from '../../lib/validate';
 import { claimPrepayScans } from '../pay-terminal';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { AwayKeepAt, AwayMinutes, lockDepositOf, lockPrepaysOf, NO_PREPAY_REASON } from './away-lock';
@@ -59,9 +59,7 @@ export const BatchAwayInput = z
       .array(
         z.object({
           visitId: z.number().int().positive(),
-          amount: cents('预付')
-            .min(0, '预付不能为负')
-            .max(MAX_TAG_DEPOSIT, `一张最多 ${formatYuan(MAX_TAG_DEPOSIT)}`),
+          amount: z.number('预付必须是数字').int('预付必须精确到分').min(0, '预付不能为负').max(TAG_DEPOSIT_SAFE_MAX_CENTS, '预付过大'),
         }),
       )
       .min(1, '至少一张手牌')

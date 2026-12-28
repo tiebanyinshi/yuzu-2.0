@@ -11,12 +11,12 @@ import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, ticketPriceText, type C
 import { AWAY_BATCH_MAX, awayUntilText } from '@shared/away-lock';
 import { fundsOf, splitWallet } from '@shared/wallet-lots';
 import {
-  MAX_TAG_DEPOSIT,
   PREPAY_REASON,
   refundsByOrigin,
   TAG_DEPOSIT_METHOD_LABELS,
   TAG_DEPOSIT_METHODS,
   TAG_DEPOSIT_REASONS,
+  TAG_DEPOSIT_SAFE_MAX_CENTS,
   type PrepayQuote,
   type TagDeposit,
   type TagDepositMethod,
@@ -532,7 +532,9 @@ export function cashierDeskCommands({
     if (!a) return;
     const amount = parseYuan(a);
     if (amount === null || amount <= 0) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 100' });
-    if (amount > MAX_TAG_DEPOSIT) return toast({ tone: 'error', title: `一笔押金最多 ${formatYuan(MAX_TAG_DEPOSIT)}` });
+    if (amount > TAG_DEPOSIT_SAFE_MAX_CENTS) return toast({ tone: 'error', title: '金额过大，请核对' });
+    const max = board.data?.rules.tagDepositMaxCents ?? null;
+    if (max !== null && amount > max) return toast({ tone: 'error', title: `一笔押金 / 预付最多 ${formatYuan(max)}（后台「收银台」设的上限）` });
     const reason = await askFor({ title: '押金', prompt: `收 ${formatYuan(amount)}，为什么收？`, options: TAG_DEPOSIT_REASONS.map((r) => ({ label: r, value: r })), placeholder: '也可以直接敲原因' });
     if (!reason) return;
     const walletOk = !!x.member && x.member.status === 'active' && can('consume.create');

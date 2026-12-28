@@ -18,7 +18,7 @@ import type { BoardTag, VisitDetail } from '@shared/frontdesk';
 import { CHECKOUT_METHOD_LABELS } from '@shared/checkout';
 import { exposureText, GROUP_PAY_MODE_LABELS, leaveRouteOf, leaveTicketText, type TeamLeavePlan, type TeamPendingItem, type TeamSplit } from '@shared/group-reception';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { MAX_TAG_DEPOSIT, TAG_DEPOSIT_METHOD_LABELS } from '@shared/tag-deposit';
+import { TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_SAFE_MAX_CENTS } from '@shared/tag-deposit';
 import { PREAUTH_REF_PATTERN, normalizePreauthRef, type TeamPreauth } from '@shared/team-preauth';
 import { useToast } from '../../components/Toast';
 import { api, errorMessage } from '../../lib/api';
@@ -216,7 +216,7 @@ export function leaveDueNote(plan: TeamLeavePlan): string {
   return `本人应付 ${formatYuan(plan.selfAmount)}${prepaid > 0 ? `（已预付 ${formatYuan(prepaid)}）` : ''}${leaveMemberText(plan)}${leaveCouponText(plan)}${leaveRoundOffText(plan)} · 转给主手牌 ${s0?.masterTagCode ?? ''} ${formatYuan(plan.masterAmount)}`;
 }
 
-export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refreshTeam: (ids: number[]) => void; depositOp: VisitOp; maxCents: number | undefined }) {
+export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refreshTeam: (ids: number[]) => void; depositOp: VisitOp; maxCents: number | null | undefined }) {
   const toast = useToast();
   const qc = useQueryClient();
   const staffName = useSession().staff.displayName;
@@ -240,15 +240,13 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
       return undefined;
     }
   };
-  const max = () => Math.min(MAX_TAG_DEPOSIT, o.maxCents ?? MAX_TAG_DEPOSIT);
-
   /** CX23：登记一笔预授权（定金为主、预授权为辅）：金额、POS 参考号、有效期、担保人 */
   const registerPreauth = async (x: VisitDetail, s: TeamSplit) => {
     const title = '登记预授权';
     const a = await o.askFor({ title, prompt: `团队「${s.teamName}」：POS 上冻结了多少？（预授权不是收进来的钱，钱在最后一起结账时按刷卡记）`, placeholder: '预授权金额' });
     if (!a) return;
     const amount = parseYuan(a);
-    if (amount === null || amount <= 0 || amount > MAX_TAG_DEPOSIT) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 5000' });
+    if (amount === null || amount <= 0 || amount > TAG_DEPOSIT_SAFE_MAX_CENTS) return toast({ tone: 'error', title: '金额没看懂', body: '只输数字，例如 5000' });
     const ref = await o.askFor({ title, prompt: `预授权 ${formatYuan(amount)}：POS 小票上的参考号`, placeholder: '4–32 位字母或数字', swipe: 'off' });
     if (!ref) return;
     const posRef = normalizePreauthRef(ref);
@@ -365,10 +363,16 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
         });
         if (!a) return;
         const v = parseYuan(a);
-        if (v === null || v < s.needPrepay || v > max()) {
+        const cap = o.maxCents ?? null;
+        if (v === null || v < s.needPrepay || v > TAG_DEPOSIT_SAFE_MAX_CENTS || (cap !== null && v > cap)) {
           return toast({
             tone: 'error',
-            title: v !== null && v > max() ? `一笔最多 ${formatYuan(max())}` : `定金不能少于 ${formatYuan(s.needPrepay)}`,
+            title:
+              v !== null && v > TAG_DEPOSIT_SAFE_MAX_CENTS
+                ? '金额过大，请核对'
+                : v !== null && cap !== null && v > cap
+                  ? `一笔押金 / 预付最多 ${formatYuan(cap)}（后台「收银台」设的上限）`
+                  : `定金不能少于 ${formatYuan(s.needPrepay)}`,
             body: '可以多收、不能少收；只输数字，例如 5000',
           });
         }

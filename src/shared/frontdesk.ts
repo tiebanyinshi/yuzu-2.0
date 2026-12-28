@@ -74,8 +74,8 @@ export interface FrontdeskRules {
   discountPolicy: import('./line-discount').WcpDiscountPolicy;
   /** 手牌押金（8.2.1）：收押金时先填好的金额（分），可以改；0 = 不预填 */
   tagDepositDefaultCents: number;
-  /** 一笔押金 / 预付最多多少（分，8.3.28 I05）：默认 ¥100,000，不能超过 MAX_TAG_DEPOSIT */
-  tagDepositMaxCents: number;
+  /** 一笔押金 / 预付最多多少（分，8.3.28 I05；店主 2026-12-28 YJ1 取消 10 万硬上限）：null = 不限金额（默认） */
+  tagDepositMaxCents: number | null;
   /** 解开结账锁单要不要经理当场授权（8.3.31 D2，billUnlockRequireAuth）：默认不要，只要写原因 */
   billUnlockRequireAuth: boolean;
   /** 门票一键降档要不要经理当场授权（8.3.31 D2）：默认只有累计降超过一档才要；打开以后每降一档都要 */
@@ -178,7 +178,7 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
     president: { floorPct: 0, maxAmountCents: null },
   },
   tagDepositDefaultCents: 10000,
-  tagDepositMaxCents: 10_000_000,
+  tagDepositMaxCents: null,
   billUnlockRequireAuth: false,
   ticketDowngradeRequireAuth: false,
   hkdRatePpm: null,

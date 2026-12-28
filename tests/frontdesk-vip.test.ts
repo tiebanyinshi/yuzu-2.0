@@ -139,7 +139,7 @@ test('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', async ({ step }) 
         president: { floorPct: 0, maxAmountCents: null },
       },
       tagDepositDefaultCents: 10000,
-      tagDepositMaxCents: 10_000_000,
+      tagDepositMaxCents: null,
       // 8.3.31：解开锁单、门票降档要不要经理授权（默认不要）
       billUnlockRequireAuth: false,
       ticketDowngradeRequireAuth: false,
