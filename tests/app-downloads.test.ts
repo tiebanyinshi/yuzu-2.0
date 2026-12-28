@@ -78,6 +78,8 @@ describe('下载页的图标与应用清单', () => {
     expect(html).toContain('不是这个下载页');
     expect(html).toContain('从主屏幕的「柚子·测试」图标打开');
     expect(page('ios')).toContain('从主屏幕的「柚子」图标打开');
+    expect(page('mac')).toContain('接 TM-T83III 小票机必选');
+    expect(page('mac')).toContain('127.0.0.1');
   });
 });
 
