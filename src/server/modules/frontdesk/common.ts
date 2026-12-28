@@ -7,6 +7,7 @@
 
 import { DEFAULT_FRONTDESK_RULES, TAG_SERVICE_LABELS, type FrontdeskRules, type TagKind, type TagZone, ZONE_LABELS } from '@shared/frontdesk';
 import { resolveDiscountPolicy } from '@shared/line-discount';
+import { resolveTagDepositMaxCents } from '@shared/tag-deposit';
 import { HANDLE_PERMISSION } from '@shared/guest-pending';
 import { can, type Permission } from '@shared/permissions';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
@@ -22,15 +23,28 @@ export { nextDocNo, setTxTimeouts };
 
 export async function loadFrontdeskRules(db: Db): Promise<FrontdeskRules> {
   const row = await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules');
-  // 店主 2026-12-16 去掉收银台「买角」，2026-12-27 收银台优惠权限重构为 WCP 四层级（discountPolicy）：
-  // 升级前存下的 buyCodes、旧 lineDiscountFloors、旧 compLimits 不再带给页面，未按新四层级保存过的存量门店默认启用新默认值
+  // 店主 2026-12-16 去掉收银台「买角」，2026-12-27 收银台优惠权限重构为 WCP 四层级（discountPolicy），
+  // 2026-12-28（YJ1）取消手牌押金 / 预付 10 万硬上限改为留空不限、默认不限：
+  // 升级前存下的 buyCodes、旧 lineDiscountFloors、旧 compLimits、内部版本标记 tagDepositMaxV2 不带给页面；
+  // 未带 tagDepositMaxV2 且存量值正好是旧强制默认 10_000_000 的门店平滑视作 null（不限），刻意调过其他值的保留原设值
   const {
     buyCodes: _droppedBuyCodes,
     lineDiscountFloors: _droppedFloors,
     compLimits: _droppedCompLimits,
+    tagDepositMaxV2: _droppedTagDepositMaxV2,
     ...value
-  } = (row?.value ?? {}) as Partial<FrontdeskRules> & { buyCodes?: unknown; lineDiscountFloors?: unknown; compLimits?: unknown };
-  return { ...DEFAULT_FRONTDESK_RULES, ...value, discountPolicy: resolveDiscountPolicy(value) };
+  } = (row?.value ?? {}) as Partial<FrontdeskRules> & {
+    buyCodes?: unknown;
+    lineDiscountFloors?: unknown;
+    compLimits?: unknown;
+    tagDepositMaxV2?: unknown;
+  };
+  return {
+    ...DEFAULT_FRONTDESK_RULES,
+    ...value,
+    discountPolicy: resolveDiscountPolicy(value),
+    tagDepositMaxCents: resolveTagDepositMaxCents(row?.value),
+  };
 }
 
 /** 前台按会员业务同一套营业日（例如凌晨 6 点切换），跨夜在店的客人归入入场时的营业日 */
