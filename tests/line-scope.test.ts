@@ -64,6 +64,7 @@ describe('线范围检查 · 每个文件归哪一类', () => {
         'src/shared/types.ts',
         'tests/helpers.ts',
         '.env.example',
+        'docs/DATA_DICTIONARY.md',
         'docs/ROADMAP.md',
         'docs/PENDING_DECISIONS.md',
         'docs/DEPLOY_MAC_MINI.md',
@@ -72,8 +73,15 @@ describe('线范围检查 · 每个文件归哪一类', () => {
         '.gemini/settings.json',
       ])
         expect(kindOf('M', p), p).toBe('registry');
+      expect(kindOf('D', 'docs/DATA_DICTIONARY.md')).toBe('blocked');
       expect(kindOf('D', 'src/server/app.ts')).toBe('blocked');
       expect(kindOf('R', 'src/server/app2.ts', 'src/server/app.ts')).toBe('blocked');
+    });
+
+    await step('回滚文件限三位或四位有效迁移号、顾客小程序前缀与 down.sql 后缀', () => {
+      for (const name of ['170_mp_support.down.sql', '1170_mp_support_v2.down.sql']) expect(kindOf('A', `docs/rollback/${name}`), name).toBe('free');
+      for (const name of ['0170_mp_support.down.sql', '11700_mp_support.down.sql', '170_staffmp_support.down.sql', '170_mp_support.sql', '170_mp_sub/support.down.sql'])
+        expect(kindOf('A', `docs/rollback/${name}`), name).toBe('blocked');
     });
 
     await step('迁移：只能新加 NNN_mp_<用途>.sql；已有的改、删、改名都不行', () => {

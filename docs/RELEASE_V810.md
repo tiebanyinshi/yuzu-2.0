@@ -50,8 +50,8 @@
 
 - **只对小程序线的 PR 生效**：分支以 `gemini/` 开头，或标题以【小程序线】开头，或带「小程序线」标签。主线的 PR 照旧通过（显示「不是小程序线的 PR」）。
 - **随便改的**：`miniprogram/`、`src/gateway/`、`src/server/modules/mp/`、`src/client/features/mp/`、`src/shared/mp.ts`、`compose.mp.yaml`，以及小程序线自己的用例与文档（`tests/mp-*.test.ts`、`tests/gateway*.test.ts`、`e2e/mp-*`、`docs/MINIPROGRAM.md`、`docs/MP_*`、`docs/HANDOFF_MP*`、`docs/DEPLOY_GATEWAY.md`）。名字像、其实是主线的两份用例除外：`tests/mp-entries.test.ts`、`tests/mp-claim-coupon.test.ts`（测的是主线写给小程序线的入口）。
-- **登记处**（允许，但在检查结果里列出来，由主线开发会话复核只是「加挂接的几行」）：`src/server/app.ts`、`src/shared/permissions.ts`、`src/client/App.tsx`、`src/server/lib/audit.ts`、`src/shared/admin.ts`、`src/server/config.ts`、`src/shared/types.ts`、`tests/helpers.ts`、`.env.example`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`、两份部署手册（`docs/DEPLOY_MAC_MINI.md`、`docs/DEPLOY_TEST_SERVER.md`）、`GEMINI.md`、`.gemini/settings.json`。登记处的文件不能删、不能改名。
-- **迁移**：只能新加 `NNN_mp_<用途>.sql`；改、删、改名已有的迁移一律不行（迁移只增不改）。
+- **登记处**（允许，但在检查结果里列出来，由主线开发会话复核只是「加挂接的几行」）：`src/server/app.ts`、`src/shared/permissions.ts`、`src/client/App.tsx`、`src/server/lib/audit.ts`、`src/shared/admin.ts`、`src/server/config.ts`、`src/shared/types.ts`、`tests/helpers.ts`、`.env.example`、`docs/ROADMAP.md`、`docs/PENDING_DECISIONS.md`、随迁移重新生成的 `docs/DATA_DICTIONARY.md`、两份部署手册（`docs/DEPLOY_MAC_MINI.md`、`docs/DEPLOY_TEST_SERVER.md`）、`GEMINI.md`、`.gemini/settings.json`。登记处的文件不能删、不能改名。
+- **迁移**：只能新加 `<编号>_mp_<用途>.sql`（三位或四位迁移号），配套回滚脚本 `docs/rollback/<编号>_mp_<用途>.down.sql` 属小程序线；改、删、改名已有的迁移一律不行（迁移只增不改）。
 - **其余文件**（会员、钱包、券、结账、前台的核心，CI，`package.json` 等）：检查失败，写明是哪几个文件、该怎么办（在主线开着的 PR 上留言写清需求，由主线做）。
 
 它只看 PR 改了哪些文件，不跑业务代码，几秒钟。拿以往小程序线合并的 PR 回放过（#55、#57、#59、#61、#62、#64、#81、#84、#87）都通过；最早的 #42、#44 动过后台外壳、部署手册与 CI，按现在的分工会被拦（部署手册后来归进了登记处）。

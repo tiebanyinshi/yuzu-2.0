@@ -21,8 +21,15 @@ export const MP_LINE_BRANCH = 'gemini/';
 const FREE_DIRS = ['miniprogram/', 'src/gateway/', 'src/server/modules/mp/', 'src/client/features/mp/'];
 /** 小程序线自己的单个文件：共用类型、网关的 Compose、小程序线的文档 */
 const FREE_FILES = new Set(['src/shared/mp.ts', 'compose.mp.yaml', 'docs/MINIPROGRAM.md', 'docs/DEPLOY_GATEWAY.md']);
-/** 小程序线自己的用例与文档（按文件名） */
-const FREE_PATTERNS = [/^tests\/mp-[^/]+\.test\.ts$/, /^tests\/gateway[^/]*\.test\.ts$/, /^e2e\/mp-[^/]+\.ts$/, /^docs\/MP_[^/]+\.md$/, /^docs\/HANDOFF_MP[^/]*\.md$/];
+/** 小程序线自己的用例、文档与迁移回滚脚本（按文件名） */
+const FREE_PATTERNS = [
+  /^tests\/mp-[^/]+\.test\.ts$/,
+  /^tests\/gateway[^/]*\.test\.ts$/,
+  /^e2e\/mp-[^/]+\.ts$/,
+  /^docs\/MP_[^/]+\.md$/,
+  /^docs\/HANDOFF_MP[^/]*\.md$/,
+  /^docs\/rollback\/(?:[0-9]{3}|[1-9][0-9]{3})_mp_[a-z0-9_]+\.down\.sql$/,
+];
 /** 名字像小程序线、其实是主线写给小程序线的入口与它们的用例（src/server/modules/mp-entries.ts、领券入口） */
 const MAINLINE_LOOKALIKES = new Set(['tests/mp-entries.test.ts', 'tests/mp-claim-coupon.test.ts']);
 /** 登记处：允许改，但只该是「加挂接的几行」，列出来请主线开发会话复核 */
@@ -36,6 +43,7 @@ export const REGISTRY = new Map([
   ['src/shared/types.ts', '共用类型'],
   ['tests/helpers.ts', '用例的迁移清单'],
   ['.env.example', '环境变量样例'],
+  ['docs/DATA_DICTIONARY.md', '新表的数据字典（scripts/gen-data-dictionary.mjs 重新生成，tests/schema-health.test.ts 核对）'],
   ['docs/ROADMAP.md', '迁移号登记与更新记录'],
   ['docs/PENDING_DECISIONS.md', '小程序线的待确认'],
   ['docs/DEPLOY_MAC_MINI.md', '部署手册里小程序端口、网关的几段'],
@@ -131,7 +139,6 @@ export const STAFF_REGISTRY = new Map([
   ['src/server/modules/patrol/index.ts', '安保巡场领域入口的导出'],
   ['docs/LOCKING.md', '加锁顺序登记（「员工小程序」一节）'],
   ['docs/README.md', '文档索引'],
-  ['docs/DATA_DICTIONARY.md', '新表的数据字典（scripts/gen-data-dictionary.mjs 重新生成，tests/schema-health.test.ts 核对）'],
   ['.github/workflows/ci.yml', 'CI 里员工小程序的类型检查与单元测试'],
   ['knip.json', '员工小程序的目录不进死代码检查'],
 ]);
