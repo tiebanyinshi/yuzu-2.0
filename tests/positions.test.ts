@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { ALL_PERMISSIONS, LOCKED_PERMISSIONS, permissionsOf, type Permission } from '../src/shared/permissions';
+import { ALL_PERMISSIONS, LOCKED_PERMISSIONS, permissionsOf, ROLES, type Permission } from '../src/shared/permissions';
 import { ERP_MODULES } from '../src/shared/erp';
 import {
   CUSTOM_DEFAULTS,
@@ -77,6 +77,17 @@ describe('权限模板（表 3 逐列）', () => {
   test('权限分栏、部门管理与库存归属', async ({ step }) => {
     await step('每项权限都归到了八列中的一列', () => {
       for (const p of ALL_PERMISSIONS) expect(PERMISSION_COLUMN[p], p).toBeTruthy();
+    });
+    await step('在线客服是可单独授权的业务录入项，默认限已有全权限账号', () => {
+      expect(PERMISSION_COLUMN['mp.support']).toBe('entry');
+      for (const pos of POSITIONS) {
+        expect(permissionsOf({ role: pos.legacyRole, position: pos.key }).includes('mp.support'), pos.key).toBe(hasAllPermissions(pos.key));
+      }
+      for (const role of ROLES) expect(permissionsOf({ role, position: null }).includes('mp.support'), role).toBe(role === 'owner');
+      const agent = { role: 'backoffice', position: 'cs.staff' } as const;
+      const granted = permissionsOf(agent, { roles: {}, positions: { 'cs.staff': { add: ['mp.support'], remove: [] } } });
+      expect(granted).toContain('mp.support');
+      expect(granted).not.toContain('mp.content');
     });
     await step('总裁、技术支持部全部权限；别的岗位都没有「基础数据 / 价格配置」与店主专属的权限', () => {
       expect(positionDefaults('president', ALL_PERMISSIONS)).toEqual(ALL_PERMISSIONS);

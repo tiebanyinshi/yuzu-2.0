@@ -320,6 +320,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'patrol.manage': 'base',
   // 差评评查（KF7）：登记、评查、转发是业务录入；看的是全部门的差评，但公示栏本来全店可看，不另算跨部门
   'csReview.manage': 'entry',
+  'mp.support': 'entry',
   'hr.attendance': 'entry',
   'hr.attendanceDept': 'dept',
   // OA-12：审批模板（谁审批、谁抄送）算「账号与权限配置」（与组织架构同一列，总经办那一列不开），全部审批单算「跨部门数据」
@@ -1006,6 +1007,7 @@ const GMO_EXCLUDE: readonly Permission[] = [
   'board.read',
   'board.submit',
   'board.review',
+  'mp.support', // 坐席范围待确认，暂不随总经办的业务录入列自动授予。
   'memberRefund.review',
   'memberRefund.approve',
 ];

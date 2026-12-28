@@ -496,6 +496,8 @@ export const PERMISSIONS = {
   /** 邀请好友（小程序线第三期 3b，MP_PHASE3.md 第 2 节，待确认：店主、店总）：开关、看邀请记录 */
   'mp.invite': { roles: ['owner', 'store_manager'] },
   'mp.food': { roles: ['owner', 'store_manager'] },
+  // 坐席接待与内容维护分开授权；客服部的默认范围见待确认 MPKF1。
+  'mp.support': { roles: ['owner'] },
   'mp.booking': { roles: ['owner', 'store_manager'] },
   'settings.manage': { roles: ['owner'] },
   /** 岗位权限（8.2.44，店主 2026-11-30「人事要给员工账号管理和岗位权限」）：按岗位调整权限（分部门岗位职权配置、旧岗位的权限表），不含其他经营规则；岗位默认给人力行政部负责人 */
@@ -861,6 +863,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'mp.reminder': '小程序到期提醒：开关、订阅消息模板',
   'mp.invite': '小程序邀请好友：开关、看邀请记录',
   'mp.food': '小程序扫码点餐：开关、可点的菜、打印桌码、看点单记录',
+  'mp.support': '小程序在线客服：接待咨询、回复会话与处理留言工单',
   'mp.booking': '小程序预约：开关、可约的项目与房间、看小程序的预约',
   'settings.manage': '修改经营规则设置',
   'positions.manage': '岗位权限：按岗位调整权限',
@@ -980,7 +983,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
   { title: '券与会员权益', items: ['coupon.manage', 'coupon.issue', 'coupon.void'] },
   { title: '签赠', items: ['gift.read', 'gift.issue', 'gift.authorize', 'gift.manage'] },
   { title: '设备', items: ['device.view', 'device.test', 'device.manage', 'print.network'] },
-  { title: '微信小程序', items: ['mp.content', 'mp.unbind', 'mp.recharge', 'mp.coupon', 'mp.reminder', 'mp.invite', 'mp.food', 'mp.booking'] },
+  { title: '微信小程序', items: ['mp.content', 'mp.unbind', 'mp.recharge', 'mp.coupon', 'mp.reminder', 'mp.invite', 'mp.food', 'mp.booking', 'mp.support'] },
   {
     title: 'ERP（库存、采购、货款、费用、营业数据）',
     items: [
