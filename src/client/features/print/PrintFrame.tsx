@@ -1,4 +1,4 @@
-import { useEffect, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Printer } from 'lucide-react';
 import { stampTextOf } from '@shared/business-date';
@@ -7,6 +7,9 @@ import { formatYuan } from '@shared/money';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui';
+import { renderPaperToMonoSlips } from './domToMonoBitmap';
+import { useLocalPrint } from './localPrint';
+import { printSlipsToMacUsb } from './macUsbClient';
 
 // 80mm 热敏打印（R1.3）：纸宽 80mm，可打印宽度约 72mm，用浏览器打印（@media print）。
 // 打印页在新窗口打开（带 ?auto=1 时读到数据后自动调出打印、打完关闭）；屏幕上显示一张纸的预览。
@@ -39,9 +42,35 @@ export function PrintFrame({
 }) {
   const a4 = paper === 'a4';
   const label = typeof paper === 'object' ? paper : null;
+  const { macUsbReceipt, macUsbUrl } = useLocalPrint();
+  const useMacUsb = !a4 && !label && macUsbReceipt;
   const [params] = useSearchParams();
   const auto = params.has('auto') && autoPrint;
   const popup = typeof window !== 'undefined' && window.opener !== null;
+  const paperRef = useRef<HTMLDivElement>(null);
+  const autoFiredRef = useRef(false);
+  const [usbBusy, setUsbBusy] = useState(false);
+  const [usbMessage, setUsbMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  const printViaMacUsb = useCallback(
+    async (closeAfter: boolean) => {
+      const el = paperRef.current;
+      if (!el) return;
+      setUsbBusy(true);
+      setUsbMessage(null);
+      try {
+        const slips = await renderPaperToMonoSlips(el);
+        const res = await printSlipsToMacUsb(macUsbUrl, slips);
+        setUsbMessage({ tone: 'ok', text: `已通过 USB 直连打印 ${res.printed} 张（自适应半切）` });
+        if (closeAfter && window.opener) setTimeout(() => window.close(), 350);
+      } catch (err) {
+        setUsbMessage({ tone: 'error', text: err instanceof Error ? err.message : 'USB 直连打印失败' });
+      } finally {
+        setUsbBusy(false);
+      }
+    },
+    [macUsbUrl],
+  );
 
   useEffect(() => {
     document.title = title;
@@ -49,6 +78,12 @@ export function PrintFrame({
 
   useEffect(() => {
     if (!auto || !ready) return;
+    if (useMacUsb) {
+      if (autoFiredRef.current) return;
+      autoFiredRef.current = true;
+      void printViaMacUsb(true);
+      return;
+    }
     let cancelled = false;
     const done = () => {
       if (window.opener) window.close();
@@ -62,20 +97,41 @@ export function PrintFrame({
       cancelled = true;
       window.removeEventListener('afterprint', done);
     };
-  }, [auto, ready]);
+  }, [auto, ready, useMacUsb, printViaMacUsb]);
 
   return (
     <div className="min-h-dvh bg-paper-2 py-6 print:min-h-0 print:bg-white print:py-0">
       {a4 && <style>{'@media print { @page { size: A4 portrait; margin: 12mm; } }'}</style>}
       {label && <style>{`@media print { @page { size: ${label.widthMm}mm ${label.heightMm}mm; margin: 0; } }`}</style>}
       <div className={cn('mx-auto mb-4 flex max-w-full flex-wrap items-center gap-2 px-2 print:hidden', a4 ? 'w-[210mm]' : 'w-[80mm]')}>
-        <Button variant="primary" icon={<Printer className="size-4" />} disabled={!ready} onClick={() => window.print()} data-testid="print-now">
-          打印
+        <Button
+          variant="primary"
+          icon={<Printer className="size-4" />}
+          loading={usbBusy}
+          disabled={!ready || !!error}
+          onClick={() => (useMacUsb ? void printViaMacUsb(false) : window.print())}
+          data-testid="print-now"
+        >
+          {useMacUsb ? 'USB 直连打印' : '打印'}
         </Button>
+        {useMacUsb && (
+          <Button variant="ghost" disabled={!ready || usbBusy} onClick={() => window.print()} data-testid="print-browser-fallback">
+            浏览器打印
+          </Button>
+        )}
         {actions}
         <Button variant="ghost" onClick={() => (popup ? window.close() : window.history.back())}>
           {popup ? '关闭' : '返回'}
         </Button>
+        {usbMessage && (
+          <p
+            className={cn('w-full text-[12px] font-medium', usbMessage.tone === 'error' ? 'text-clay' : 'text-pine')}
+            role={usbMessage.tone === 'error' ? 'alert' : 'status'}
+            data-testid="mac-usb-print-status"
+          >
+            {usbMessage.text}
+          </p>
+        )}
         <p className="w-full text-[12px] text-ink-3">
           {a4 ? (
             '打印机选 A4 纸的办公打印机（或「存储为 PDF」），边距用默认，缩放 100%。'
@@ -86,6 +142,14 @@ export function PrintFrame({
                 改
               </Link>
               ）。打印机选标签机，驱动里的纸张也设成这个尺寸，边距选「无」，缩放 100%。
+            </>
+          ) : useMacUsb ? (
+            <>
+              已开启 Mac USB 直连（576 点宽黑白位图 + GS V B 0 自适应半切，不走 macOS 打印队列，
+              <Link className="font-semibold text-pine underline" to="/print/setup" data-testid="print-mac-usb-setup">
+                改
+              </Link>
+              ）。
             </>
           ) : (
             '打印机选前台的 80mm 热敏机，边距选「无」，缩放 100%。'
@@ -98,6 +162,7 @@ export function PrintFrame({
         </div>
       ) : (
         <div
+          ref={paperRef}
           data-testid="print-paper"
           className={cn(
             'mx-auto bg-white text-black shadow-[0_1px_3px_rgba(0,0,0,0.15)] print:my-0 print:px-0 print:py-0 print:shadow-none',
