@@ -1,6 +1,12 @@
--- 回滚 1171_taige_locker_cleaning.sql（泰格锁具 V4.0 离场蓝光待清洁闭环与三态同步，docs/LOCKERS_V8149.md 第 9.5 节）。
+-- 回滚 1171_taige_locker_cleaning.sql（泰格锁具 V4.0 离场蓝光待清洁闭环、三态同步与清洁操作幂等表，docs/LOCKERS_V8149.md 第 9.5 节）。
 -- 先停服务、先备份；先回滚 1172_taige_locker_cleaning_validate.down.sql；只在回到本版以前的版本时执行。
--- 会把当前处于待清洁（cleaning）的手牌恢复为空闲（normal），把目标/已生效模式为 out 的同步缓存还原为 free。
+-- 会删除 locker_clean_ops 表与 locker_clean 作废登记，把当前处于待清洁（cleaning）的手牌恢复为空闲（normal），把目标/已生效模式为 out 的同步缓存还原为 free。
+
+DROP TABLE IF EXISTS locker_clean_ops;
+
+ALTER TABLE op_fences DISABLE TRIGGER op_fences_append_only;
+DELETE FROM op_fences WHERE op_type = 'locker_clean';
+ALTER TABLE op_fences ENABLE TRIGGER op_fences_append_only;
 
 UPDATE hand_tags SET service_status = 'normal', service_note = NULL, service_at = now(), updated_at = now()
 WHERE service_status = 'cleaning';

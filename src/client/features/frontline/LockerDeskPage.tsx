@@ -75,8 +75,24 @@ import {
   type TagOp,
   type ZoneKey,
 } from './lockerDeskModel';
+import { canResendClean, cleanPendingOfStore, lockerCleanPending } from './lockerCleanPending';
 import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
-import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, TaigeSyncBox, type Act, type Recent } from './lockerDeskSide';
+import {
+  CleanBox,
+  CleanPendingPanel,
+  EncoderBox,
+  LockerCard,
+  LockerDetail,
+  PhoneCard,
+  PhoneDetail,
+  RecentBox,
+  RulesBox,
+  STATE_STYLE,
+  TagPendingPanel,
+  TaigeSyncBox,
+  type Act,
+  type Recent,
+} from './lockerDeskSide';
 import { autoFocusField } from '../../lib/keysMode';
 
 const exKey = ['frontdesk', 'tag-exceptions'] as const;
@@ -168,10 +184,11 @@ function LockerDesk() {
   const masterPend = useMasterSwipePending(storeId);
   const myPending = () => ofStore(lockerDeskPending.list(), storeId);
   const myMasterPending = () => masterPendingOfStore(masterSwipePending.list(), storeId);
+  const myCleanPending = () => cleanPendingOfStore(lockerCleanPending.list(), storeId);
   const [pendHidden, setPendHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const blocked = () => {
-    if (!myPending().length && !myMasterPending().length) return false;
+    if (!myPending().length && !myMasterPending().length && !myCleanPending().length) return false;
     setPendHidden(false);
     no('先处理右下「结果待确认」那一笔', '查回、按原内容重提，或核对过了点「已核对」；处理完之前柜子上不能做别的写操作');
     return true;
@@ -297,6 +314,8 @@ function LockerDesk() {
     say,
     no,
     storeId,
+    staffId,
+    staffName: session.staff.displayName,
     canTags,
     canLockers,
     controller: ctl,
@@ -308,6 +327,7 @@ function LockerDesk() {
     },
     liveCode: (code) => boardRef.current.find((t) => t.code === code) ?? null,
     blocked,
+    onUncertain: () => setPendHidden(false),
     phoneOn: isPhone,
     onBoardChanged: refresh,
   });
@@ -704,7 +724,7 @@ function LockerDesk() {
         { key: 'Escape', label: 'Esc', name: '返回' },
       ];
   const placeholder = kit.ask ? (kit.ask.placeholder ?? '按数字键选，或 ↑↓ 再回车') : '输柜号或滴手牌找柜，输区名换区';
-  const totalPend = pend.length + masterPend.length;
+  const totalPend = pend.length + masterPend.length + hw.cleanPending.length;
   const pendShown = !kit.ask && totalPend > 0 && !pendHidden;
 
   return (
@@ -1028,6 +1048,16 @@ function LockerDesk() {
                   compact
                   onSettled={() => void qc.invalidateQueries({ queryKey: ['frontdesk', 'master-tags'] })}
                   onMessage={(m) => say({ title: m.title, body: m.body, code: null, tone: m.tone === 'success' ? 'ok' : m.tone === 'info' ? 'warn' : 'error' })}
+                />
+              )}
+              {hw.cleanPending.length > 0 && (
+                <CleanPendingPanel
+                  list={hw.cleanPending}
+                  busy={busy || hw.busy}
+                  onLookup={(p) => void hw.lookupCleanPending(p)}
+                  onResend={(p) => void hw.resendCleanPending(p)}
+                  canResend={(p) => canResendClean(p, staffId)}
+                  onAbandon={(p) => void hw.abandonCleanPending(p)}
                 />
               )}
               {pend.length > 0 && (

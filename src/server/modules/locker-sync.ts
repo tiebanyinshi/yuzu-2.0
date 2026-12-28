@@ -18,6 +18,7 @@ import {
   LOCKER_REMOTE_MODES,
   LOCKER_REMOTE_RUN_STATUSES,
   LOCKER_REMOTE_SELL_STATUSES,
+  type LockerCleanOpLookupResult,
   type LockerClothesMeta,
   type LockerClothesMode,
   type LockerModeResult,
@@ -37,6 +38,8 @@ import { lockerControllerFor, type LockerController } from '../devices/locker-co
 import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
 import { AppError, conflict, notFound } from '../lib/errors';
+import { assertNotFenced, fenceKey, isFenced, lockOpKey } from '../lib/fences';
+import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId, runInStore } from '../lib/store-context';
 import { eachIsolated, every } from '../lib/throttle';
@@ -427,17 +430,33 @@ export async function syncClothesManual(
   return result ?? { code: tag.code, mode, ok: false, uncertain: true, message: '同步结果待确认，请刷新柜况核对' };
 }
 
-/** 单柜「清洁完成」：把待清洁（cleaning）恢复为空闲可发（normal），若接了泰格同步则同步下发 free（灭灯锁柜） */
+const cleanOpAbandoned = () => conflict('OP_ABANDONED', '这笔清洁完成操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新操作');
+
+/** 单柜「清洁完成」：把待清洁（cleaning）恢复为空闲可发（normal），若接了泰格同步则同步下发 free（灭灯锁柜）；带 clientKey 幂等与作废栅栏 */
 export async function markClothesCleaned(
   deps: SyncDeps,
   tagId: number,
+  clientKey: string,
   reason: string,
   ctx: OpContext,
   controller: LockerController = lockerControllerFor(deps.config.lockers),
-): Promise<{ tagId: number; code: string; synced: LockerModeResult | null }> {
+): Promise<{ tagId: number; code: string; synced: LockerModeResult | null; replayed: boolean }> {
   const storeId = currentStoreId();
   const canSync = canSyncForStore(deps.config, storeId, controller);
-  const { code, shouldSync } = await withTx(deps.sql, async (tx) => {
+  const requestHash = hashRequest({ op: 'locker_clean_single', storeId, tagId, reason });
+  const { code, shouldSync, replayed } = await withTx(deps.sql, async (tx) => {
+    await lockOpKey(tx, clientKey);
+    const [done] = await tx<{ storeId: string; opKind: string; requestHash: string; cleanedCodes: string[] }[]>`
+      SELECT store_id, op_kind, request_hash, cleaned_codes
+      FROM locker_clean_ops
+      WHERE client_key = ${clientKey}::uuid`;
+    if (done) {
+      if (Number(done.storeId) !== storeId || done.opKind !== 'single' || done.requestHash !== requestHash) {
+        throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的清洁完成请求，请刷新页面后重新操作');
+      }
+      return { code: done.cleanedCodes[0] ?? '', shouldSync: false, replayed: true };
+    }
+    await assertNotFenced(tx, clientKey, 'locker_clean', cleanOpAbandoned);
     const [row] = await tx<{ id: string; code: string; serviceStatus: TagServiceStatus; inUse: boolean }[]>`
       SELECT t.id, t.code, t.service_status,
              EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_use
@@ -450,16 +469,19 @@ export async function markClothesCleaned(
     await tx`
       UPDATE hand_tags SET service_status = 'normal', service_note = NULL, service_by = NULL, service_at = NULL, updated_at = now()
       WHERE id = ${tagId}`;
+    await tx`
+      INSERT INTO locker_clean_ops (client_key, store_id, op_kind, request_hash, tag_id, zone_key, cleaned_codes, skipped_codes, reason, operator_id)
+      VALUES (${clientKey}::uuid, ${storeId}, 'single', ${requestHash}, ${tagId}, NULL, ${[row.code]}::text[], ${[]}::text[], ${reason}, ${ctx.actor.id})`;
     await auditOp(tx, ctx, {
       action: 'locker_clothes_cleaned',
       targetType: 'hand_tag',
       targetId: tagId,
-      detail: { code: row.code, reason, auto: false, via: 'manual' },
+      detail: { clientKey, code: row.code, reason, auto: false, via: 'manual' },
     });
     if (canSync) {
       await upsertDesiredModeTx(tx, storeId, tagId, row.code, 'free', 'clean_done', `清洁完成灭灯：${reason}`);
     }
-    return { code: row.code, shouldSync: canSync };
+    return { code: row.code, shouldSync: canSync, replayed: false };
   });
   let synced: LockerModeResult | null = null;
   if (shouldSync) {
@@ -467,18 +489,19 @@ export async function markClothesCleaned(
       synced = await drainTagSync(deps, tagId, controller, ctx);
     });
   }
-  return { tagId, code, synced };
+  return { tagId, code, synced, replayed };
 }
 
-/** 分区批量「本区清扫完」（F7）：把指定分区（如 male:A / female:VIP）所有待清洁衣柜恢复为空闲可发（排除未打扫的 excludeCodes），并异步下发 free 灭灯锁柜 */
+/** 分区批量「本区清扫完」（F7）：把指定分区（如 male:A / female:VIP）所有待清洁衣柜恢复为空闲可发（排除 excludeCodes），并异步下发 free 灭灯锁柜；带 clientKey 幂等与作废栅栏 */
 export async function markZoneClothesCleaned(
   deps: SyncDeps,
   zoneKey: string,
   excludeCodes: readonly string[],
+  clientKey: string,
   reason: string,
   ctx: OpContext,
   controller: LockerController = lockerControllerFor(deps.config.lockers),
-): Promise<{ cleanedCodes: string[]; skippedCodes: string[]; zoneKey: string }> {
+): Promise<{ cleanedCodes: string[]; skippedCodes: string[]; zoneKey: string; replayed: boolean }> {
   const storeId = currentStoreId();
   const canSync = canSyncForStore(deps.config, storeId, controller);
   const parts = zoneKey.split(':');
@@ -487,8 +510,22 @@ export async function markZoneClothesCleaned(
   if (!['male', 'female', 'child'].includes(sex) || !area) {
     throw new AppError(400, 'BAD_ZONE_KEY', '分区参数格式不正确（如 male:A、female:VIP）');
   }
-  const excluded = new Set(excludeCodes.map((c) => c.trim().toUpperCase()).filter(Boolean));
-  const { cleanedIds, cleanedCodes, skippedCodes } = await withTx(deps.sql, async (tx) => {
+  const excludedList = [...new Set(excludeCodes.map((c) => c.trim().toUpperCase()).filter(Boolean))].sort();
+  const excluded = new Set(excludedList);
+  const requestHash = hashRequest({ op: 'locker_clean_zone', storeId, zoneKey, excludeCodes: excludedList, reason });
+  const { cleanedIds, cleanedCodes, skippedCodes, replayed } = await withTx(deps.sql, async (tx) => {
+    await lockOpKey(tx, clientKey);
+    const [done] = await tx<{ storeId: string; opKind: string; requestHash: string; cleanedCodes: string[]; skippedCodes: string[] }[]>`
+      SELECT store_id, op_kind, request_hash, cleaned_codes, skipped_codes
+      FROM locker_clean_ops
+      WHERE client_key = ${clientKey}::uuid`;
+    if (done) {
+      if (Number(done.storeId) !== storeId || done.opKind !== 'zone' || done.requestHash !== requestHash) {
+        throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的本区清扫请求，请刷新页面后重新操作');
+      }
+      return { cleanedIds: [] as number[], cleanedCodes: done.cleanedCodes, skippedCodes: done.skippedCodes, replayed: true };
+    }
+    await assertNotFenced(tx, clientKey, 'locker_clean', cleanOpAbandoned);
     const rows = await tx<{ id: string; code: string; kind: TagKind; inUse: boolean }[]>`
       SELECT t.id, t.code, t.kind,
              EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_use
@@ -528,13 +565,71 @@ export async function markZoneClothesCleaned(
         action: 'locker_clothes_cleaned',
         targetType: 'store',
         targetId: storeId,
-        detail: { zoneKey, cleanedCodes: toClean.map((x) => x.code), skippedCodes: skipped, reason, auto: false, via: 'zone_batch' },
+        detail: { clientKey, zoneKey, cleanedCodes: toClean.map((x) => x.code), skippedCodes: skipped, reason, auto: false, via: 'zone_batch' },
       });
     }
-    return { cleanedIds: toClean.map((x) => x.id), cleanedCodes: toClean.map((x) => x.code), skippedCodes: skipped };
+    await tx`
+      INSERT INTO locker_clean_ops (client_key, store_id, op_kind, request_hash, tag_id, zone_key, cleaned_codes, skipped_codes, reason, operator_id)
+      VALUES (${clientKey}::uuid, ${storeId}, 'zone', ${requestHash}, NULL, ${zoneKey}, ${toClean.map((x) => x.code)}::text[], ${skipped}::text[], ${reason}, ${ctx.actor.id})`;
+    return { cleanedIds: toClean.map((x) => x.id), cleanedCodes: toClean.map((x) => x.code), skippedCodes: skipped, replayed: false };
   });
-  if (canSync && cleanedIds.length) dispatchClothesSync(deps, cleanedIds, controller);
-  return { cleanedCodes, skippedCodes, zoneKey };
+  if (!replayed && canSync && cleanedIds.length) dispatchClothesSync(deps, cleanedIds, controller);
+  return { cleanedCodes, skippedCodes, zoneKey, replayed };
+}
+
+/** 「结果待确认」按操作编号查回清洁完成记录（仅查本店） */
+export async function lookupClothesCleanOp(deps: SyncDeps, clientKey: string): Promise<LockerCleanOpLookupResult> {
+  const storeId = currentStoreId();
+  const [row] = await deps.sql<
+    {
+      clientKey: string;
+      opKind: 'single' | 'zone';
+      tagId: string | null;
+      zoneKey: string | null;
+      cleanedCodes: string[];
+      skippedCodes: string[];
+      reason: string;
+      createdAt: Date;
+    }[]
+  >`
+    SELECT client_key, op_kind, tag_id, zone_key, cleaned_codes, skipped_codes, reason, created_at
+    FROM locker_clean_ops
+    WHERE client_key = ${clientKey}::uuid AND store_id = ${storeId}`;
+  if (row) {
+    return {
+      found: true,
+      abandoned: false,
+      op: {
+        clientKey: row.clientKey,
+        opKind: row.opKind,
+        tagId: row.tagId ? Number(row.tagId) : null,
+        zoneKey: row.zoneKey,
+        cleanedCodes: row.cleanedCodes,
+        skippedCodes: row.skippedCodes,
+        reason: row.reason,
+        createdAt: iso(row.createdAt) ?? '',
+      },
+    };
+  }
+  return { found: false, abandoned: await isFenced(deps.sql, clientKey, ['locker_clean']), op: null };
+}
+
+/** 「结果待确认」确认作废清洁完成操作编号：已经生效的只查回、不作废；未生效的登记 op_fences（locker_clean）阻止迟到请求 */
+export async function abandonClothesCleanOp(deps: SyncDeps, clientKey: string, ctx: OpContext): Promise<LockerCleanOpLookupResult> {
+  const out = await withTx(deps.sql, async (tx) => {
+    const r = await fenceKey(tx, clientKey, 'locker_clean', ctx.actor.id);
+    if ('inserted' in r && r.inserted) {
+      await auditOp(tx, ctx, {
+        action: 'frontdesk_abandon',
+        targetType: 'operation',
+        targetId: clientKey,
+        detail: { key: clientKey, type: 'locker_clean' },
+      });
+    }
+    return r;
+  });
+  if ('existingOpType' in out) return lookupClothesCleanOp(deps, clientKey);
+  return { found: false, abandoned: true, op: null };
 }
 
 /** 读取本店衣柜同步总览（供柜况页 10 秒轮询与对账后返回） */
@@ -634,36 +729,45 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
   return { enabled: true, summary, items };
 }
 
+interface RemoteSnapshotUpdate {
+  tagId: number;
+  code: string;
+  runMode?: LockerRemoteMode | null;
+  runStatus?: LockerRemoteRunStatus | null;
+  sellStatus?: LockerRemoteSellStatus | null;
+  handStatus?: LockerRemoteHandStatus | null;
+  cardUid?: string | null;
+  hasCardUid?: boolean;
+  /** 对账拉取前捕获的 desired_seq（无同步行时为 0）；若期间业务推进了 desired_seq，跳过过时快照覆盖 */
+  expectedSeq?: number;
+  /**
+   * 自动清洁世代栅栏（PR #1072 审查 P1）：
+   *   · number：对账拉取前已确认该柜处于 out/synced 的 desired_seq，写回时仍相等才允许按 free 恢复空闲；
+   *   · null：对账拉取前尚未处于 out/synced，严禁用本次快照自动清洁；
+   *   · undefined：泰格实时推送回调（/sendCabinetStatus），无批量轮询窗口。
+   */
+  expectedOutSeq?: number | null;
+}
+
 /**
  * 批量写入泰格远端状态（主动拉取对账与 /sendCabinetStatus 实时推送共用）：
- *   · 正常仅更新 remote_* 字段，绝不覆盖未完成的 desired_*；
+ *   · 正常仅更新 remote_* 字段，绝不覆盖未完成的 desired_*；对账快照受 expectedSeq 世代栅栏约束，绝不覆盖期间发生过新状态切换的柜；
  *   · 泰格清扫卡自动闭环（第 9.5 节）：当某柜处于 cleaning（待清洁）且已确认泰格切到 out（desired_mode='out'、applied_mode='out'、sync_status='synced'），
- *     且无在店来访时，若泰格回报 runMode='free'（服务员刷清扫卡完成打扫、柜锁灭灯），自动按「hand_tags(id 升序) → locker_sync_states(tag_id 升序)」
+ *     且通过 expectedOutSeq 世代核对、无在店来访时，若泰格回报 runMode='free'（服务员刷清扫卡完成打扫、柜锁灭灯），自动按「hand_tags(id 升序) → locker_sync_states(tag_id 升序)」
  *     恢复手牌为 normal（空闲可发）、推进 desired_mode='free' / sync_status='synced' 并记审计 locker_clothes_cleaned。
  */
-async function saveRemoteSnapshots(
-  sql: Sql,
-  storeId: number,
-  updates: readonly {
-    tagId: number;
-    code: string;
-    runMode?: LockerRemoteMode | null;
-    runStatus?: LockerRemoteRunStatus | null;
-    sellStatus?: LockerRemoteSellStatus | null;
-    handStatus?: LockerRemoteHandStatus | null;
-    cardUid?: string | null;
-    hasCardUid?: boolean;
-  }[],
-): Promise<number> {
+async function saveRemoteSnapshots(sql: Sql, storeId: number, updates: readonly RemoteSnapshotUpdate[]): Promise<number> {
   if (!updates.length) return 0;
   const ordered = [...updates].sort((a, b) => a.tagId - b.tagId);
-  const freeIds = ordered.filter((u) => u.runMode === 'free').map((u) => u.tagId);
+  const freeUpdates = ordered.filter((u) => u.runMode === 'free' && u.expectedOutSeq !== null);
+  const freeById = new Map(freeUpdates.map((u) => [u.tagId, u]));
+  const freeIds = [...freeById.keys()];
   await withTx(sql, async (tx) => {
     const autoCleanable = new Set<number>();
     if (freeIds.length) {
       // 严格遵循全局锁顺序：hand_tags（id 升序 FOR UPDATE）→ locker_sync_states（tag_id 升序）
-      const candidates = await tx<{ id: string }[]>`
-        SELECT t.id
+      const candidates = await tx<{ id: string; desiredSeq: string }[]>`
+        SELECT t.id, s.desired_seq
         FROM hand_tags t
         JOIN locker_sync_states s ON s.tag_id = t.id
         WHERE t.id IN ${tx(freeIds)}
@@ -676,7 +780,14 @@ async function saveRemoteSnapshots(
           AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open')
         ORDER BY t.id
         FOR UPDATE OF t`;
-      for (const c of candidates) autoCleanable.add(Number(c.id));
+      for (const c of candidates) {
+        const tagId = Number(c.id);
+        const upd = freeById.get(tagId);
+        if (!upd) continue;
+        if (upd.expectedOutSeq === undefined || Number(c.desiredSeq) === upd.expectedOutSeq) {
+          autoCleanable.add(tagId);
+        }
+      }
     }
     for (const u of ordered) {
       const cleanedByCard = u.runMode === 'free' && autoCleanable.has(u.tagId);
@@ -714,31 +825,54 @@ async function saveRemoteSnapshots(
         });
         continue;
       }
-      await tx`
-        INSERT INTO locker_sync_states (
-          tag_id, store_id, tag_code, sync_status,
-          remote_mode, remote_run_status, remote_sell_status, remote_hand_status, remote_card_uid, remote_reported_at, updated_at
-        ) VALUES (
-          ${u.tagId}, ${storeId}, ${u.code}, 'idle',
-          ${u.runMode ?? null}, ${u.runStatus ?? null}, ${u.sellStatus ?? null}, ${u.handStatus ?? null},
-          ${u.hasCardUid ? (u.cardUid ?? null) : null}, now(), now()
-        )
-        ON CONFLICT (tag_id) DO UPDATE SET
-          store_id = EXCLUDED.store_id,
-          tag_code = EXCLUDED.tag_code,
-          remote_mode = COALESCE(EXCLUDED.remote_mode, locker_sync_states.remote_mode),
-          remote_run_status = COALESCE(EXCLUDED.remote_run_status, locker_sync_states.remote_run_status),
-          remote_sell_status = COALESCE(EXCLUDED.remote_sell_status, locker_sync_states.remote_sell_status),
-          remote_hand_status = COALESCE(EXCLUDED.remote_hand_status, locker_sync_states.remote_hand_status),
-          remote_card_uid = CASE WHEN ${Boolean(u.hasCardUid)} THEN ${u.cardUid ?? null} ELSE COALESCE(EXCLUDED.remote_card_uid, locker_sync_states.remote_card_uid) END,
-          remote_reported_at = now(),
-          updated_at = now()`;
+      if (u.expectedSeq !== undefined) {
+        await tx`
+          INSERT INTO locker_sync_states (
+            tag_id, store_id, tag_code, sync_status,
+            remote_mode, remote_run_status, remote_sell_status, remote_hand_status, remote_card_uid, remote_reported_at, updated_at
+          ) VALUES (
+            ${u.tagId}, ${storeId}, ${u.code}, 'idle',
+            ${u.runMode ?? null}, ${u.runStatus ?? null}, ${u.sellStatus ?? null}, ${u.handStatus ?? null},
+            ${u.hasCardUid ? (u.cardUid ?? null) : null}, now(), now()
+          )
+          ON CONFLICT (tag_id) DO UPDATE SET
+            store_id = EXCLUDED.store_id,
+            tag_code = EXCLUDED.tag_code,
+            remote_mode = COALESCE(EXCLUDED.remote_mode, locker_sync_states.remote_mode),
+            remote_run_status = COALESCE(EXCLUDED.remote_run_status, locker_sync_states.remote_run_status),
+            remote_sell_status = COALESCE(EXCLUDED.remote_sell_status, locker_sync_states.remote_sell_status),
+            remote_hand_status = COALESCE(EXCLUDED.remote_hand_status, locker_sync_states.remote_hand_status),
+            remote_card_uid = CASE WHEN ${Boolean(u.hasCardUid)} THEN ${u.cardUid ?? null} ELSE COALESCE(EXCLUDED.remote_card_uid, locker_sync_states.remote_card_uid) END,
+            remote_reported_at = now(),
+            updated_at = now()
+          WHERE locker_sync_states.desired_seq = ${u.expectedSeq}`;
+      } else {
+        await tx`
+          INSERT INTO locker_sync_states (
+            tag_id, store_id, tag_code, sync_status,
+            remote_mode, remote_run_status, remote_sell_status, remote_hand_status, remote_card_uid, remote_reported_at, updated_at
+          ) VALUES (
+            ${u.tagId}, ${storeId}, ${u.code}, 'idle',
+            ${u.runMode ?? null}, ${u.runStatus ?? null}, ${u.sellStatus ?? null}, ${u.handStatus ?? null},
+            ${u.hasCardUid ? (u.cardUid ?? null) : null}, now(), now()
+          )
+          ON CONFLICT (tag_id) DO UPDATE SET
+            store_id = EXCLUDED.store_id,
+            tag_code = EXCLUDED.tag_code,
+            remote_mode = COALESCE(EXCLUDED.remote_mode, locker_sync_states.remote_mode),
+            remote_run_status = COALESCE(EXCLUDED.remote_run_status, locker_sync_states.remote_run_status),
+            remote_sell_status = COALESCE(EXCLUDED.remote_sell_status, locker_sync_states.remote_sell_status),
+            remote_hand_status = COALESCE(EXCLUDED.remote_hand_status, locker_sync_states.remote_hand_status),
+            remote_card_uid = CASE WHEN ${Boolean(u.hasCardUid)} THEN ${u.cardUid ?? null} ELSE COALESCE(EXCLUDED.remote_card_uid, locker_sync_states.remote_card_uid) END,
+            remote_reported_at = now(),
+            updated_at = now()`;
+      }
     }
   });
   return updates.length;
 }
 
-/** 主动向泰格拉取本店衣柜运行状态（可选同时拉取芯片号）并更新对账缓存 */
+/** 主动向泰格拉取本店衣柜运行状态（可选同时拉取芯片号）并逐批按世代栅栏写入对账缓存 */
 export async function reconcileClothesLockers(
   deps: SyncDeps,
   opts: { pullCards?: boolean; ctx?: OpContext } = {},
@@ -755,38 +889,51 @@ export async function reconcileClothesLockers(
     ORDER BY code`;
   const liveTags = tags.filter((t) => !isPlaceholderTag(t.code));
   if (!liveTags.length) return getClothesSyncOverview(deps, controller);
-  const metas: LockerClothesMeta[] = liveTags.map((t) => ({ code: t.code, zone: t.zone, kind: t.kind, vipLevel: t.vipLevel, cardUid: t.cardUid }));
-  const statuses: Awaited<ReturnType<LockerController['clothesStatus']>> = [];
-  const cards: Array<{ code: string; cardUid: string | null; known: boolean }> = [];
-  try {
-    for (let i = 0; i < metas.length; i += 200) {
-      const slice = metas.slice(i, i + 200);
-      statuses.push(...(await controller.clothesStatus(slice)));
-      if (opts.pullCards) cards.push(...(await controller.clothesCards(slice)));
+  let totalUpdated = 0;
+  for (let i = 0; i < liveTags.length; i += 200) {
+    const batchTags = liveTags.slice(i, i + 200);
+    const batchIds = batchTags.map((t) => Number(t.id));
+    // 发起桥请求前捕获本批每张柜的同步世代（desired_seq）与是否已确认进入 out/synced，防止并发结账后被旧快照误清脏柜
+    const preStates = await deps.sql<{ tagId: string; desiredSeq: string; desiredMode: LockerClothesMode | null; appliedMode: LockerClothesMode | null; syncStatus: LockerSyncStatus }[]>`
+      SELECT tag_id, desired_seq, desired_mode, applied_mode, sync_status
+      FROM locker_sync_states
+      WHERE tag_id IN ${deps.sql(batchIds)}`;
+    const preById = new Map(preStates.map((r) => [Number(r.tagId), r]));
+    const slice: LockerClothesMeta[] = batchTags.map((t) => ({ code: t.code, zone: t.zone, kind: t.kind, vipLevel: t.vipLevel, cardUid: t.cardUid }));
+    let statuses: Awaited<ReturnType<LockerController['clothesStatus']>>;
+    let cards: Array<{ code: string; cardUid: string | null; known: boolean }> = [];
+    try {
+      statuses = await controller.clothesStatus(slice);
+      if (opts.pullCards) cards = await controller.clothesCards(slice);
+    } catch (error) {
+      throw new AppError(502, 'LOCKER_CONTROLLER_DOWN', `柜锁桥没有回应，暂时拉不到泰格锁柜状态（${error instanceof Error ? error.message : String(error)}）`);
     }
-  } catch (error) {
-    throw new AppError(502, 'LOCKER_CONTROLLER_DOWN', `柜锁桥没有回应，暂时拉不到泰格锁柜状态（${error instanceof Error ? error.message : String(error)}）`);
+    const byCode = new Map(batchTags.map((t) => [t.code.toUpperCase(), { id: Number(t.id), code: t.code }]));
+    const cardByCode = new Map(cards.map((c) => [c.code.toUpperCase(), c]));
+    const batchUpdates: RemoteSnapshotUpdate[] = [];
+    for (const s of statuses) {
+      const tag = byCode.get(s.code.toUpperCase());
+      if (!tag) continue;
+      const cardHit = cardByCode.get(s.code.toUpperCase());
+      if (!s.known && !cardHit?.known) continue;
+      const pre = preById.get(tag.id);
+      const expectedSeq = pre ? Number(pre.desiredSeq) : 0;
+      const expectedOutSeq = pre && pre.desiredMode === 'out' && pre.appliedMode === 'out' && pre.syncStatus === 'synced' ? expectedSeq : null;
+      batchUpdates.push({
+        tagId: tag.id,
+        code: tag.code,
+        runMode: s.runMode,
+        runStatus: s.runStatus,
+        sellStatus: s.sellStatus,
+        handStatus: s.handStatus,
+        cardUid: cardHit ? cardHit.cardUid : s.cardUid,
+        hasCardUid: !!cardHit || s.cardUid !== null,
+        expectedSeq,
+        expectedOutSeq,
+      });
+    }
+    totalUpdated += await saveRemoteSnapshots(deps.sql, storeId, batchUpdates);
   }
-  const byCode = new Map(liveTags.map((t) => [t.code.toUpperCase(), { id: Number(t.id), code: t.code }]));
-  const cardByCode = new Map(cards.map((c) => [c.code.toUpperCase(), c]));
-  const updates: Parameters<typeof saveRemoteSnapshots>[2] extends readonly (infer T)[] ? T[] : never = [];
-  for (const s of statuses) {
-    const tag = byCode.get(s.code.toUpperCase());
-    if (!tag) continue;
-    const cardHit = cardByCode.get(s.code.toUpperCase());
-    if (!s.known && !cardHit?.known) continue;
-    updates.push({
-      tagId: tag.id,
-      code: tag.code,
-      runMode: s.runMode,
-      runStatus: s.runStatus,
-      sellStatus: s.sellStatus,
-      handStatus: s.handStatus,
-      cardUid: cardHit ? cardHit.cardUid : s.cardUid,
-      hasCardUid: !!cardHit || s.cardUid !== null,
-    });
-  }
-  await saveRemoteSnapshots(deps.sql, storeId, updates);
   const overview = await getClothesSyncOverview(deps, controller);
   if (opts.ctx) {
     await auditOp(deps.sql, opts.ctx, {
@@ -795,7 +942,7 @@ export async function reconcileClothesLockers(
       targetId: storeId,
       detail: {
         pullCards: !!opts.pullCards,
-        updated: updates.length,
+        updated: totalUpdated,
         summary: overview.summary,
         driver: controller.info.driver,
       },

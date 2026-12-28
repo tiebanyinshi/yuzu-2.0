@@ -29,6 +29,7 @@ import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { RecentEmpty, RecentText, recentTone, SIDE_BOX } from './deskSideParts';
 import { idleText, phoneStateText, stayText, TAG_OP_LABELS, zoneTitle, zoneKeyOf } from './lockerDeskModel';
+import type { LockerCleanPending } from './lockerCleanPending';
 import type { LockerDeskPending } from './lockerDeskPending';
 
 /** 各状态的颜色（柚子的主题色；room-* 四色只给房态用，tests/room-colors.test.ts） */
@@ -592,6 +593,52 @@ export function CleanBox({ zoneName, cleaningCount, canClean, busy, onCleanZone 
         </button>
       )}
     </section>
+  );
+}
+
+/** 清洁完成（单柜 / 本区批量）带操作编号的「结果待确认」恢复面板：查回结果、原样重提、服务端确认作废 */
+export function CleanPendingPanel({
+  list,
+  busy,
+  onLookup,
+  onResend,
+  canResend,
+  onAbandon,
+}: {
+  list: LockerCleanPending[];
+  busy: boolean;
+  onLookup: (p: LockerCleanPending) => void;
+  onResend: (p: LockerCleanPending) => void;
+  canResend: (p: LockerCleanPending) => boolean;
+  onAbandon: (p: LockerCleanPending) => void;
+}) {
+  const btn = 'tap relative h-8 rounded-full border border-line-strong bg-card px-3 text-[12.5px] font-semibold disabled:opacity-60';
+  return (
+    <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="locker-clean-pending">
+      <p className="text-[14px] font-bold">清洁完成 · 结果待确认</p>
+      <p className="mb-2 text-[12.5px] text-ink-2">没收到门店系统的回答，这一笔可能已经生效。原操作编号已保留：可先查回结果、原样重提（不会波及后续新脏柜），或登记确认作废后再重填。</p>
+      <ul className="space-y-2">
+        {list.map((p) => (
+          <li key={p.clientKey} className="rounded-[10px] border border-line bg-paper-2 px-3 py-2">
+            <p className="text-[13px] font-semibold">
+              {p.opKind === 'single' ? `清洁完成 ${p.code}` : `${p.zoneName} 清扫完`}（{p.reason}）· {formatTime(p.at)} · {p.staffName || '同事'}记的
+            </p>
+            {!canResend(p) && <p className="text-[12px] text-ink-3">非本次页面会话由你发起的记录：请点「查回结果」或「确认作废」</p>}
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <button type="button" className={btn} disabled={busy} onClick={() => onLookup(p)} data-testid="locker-clean-pending-lookup">
+                查回结果
+              </button>
+              <button type="button" className={btn} disabled={busy || !canResend(p)} onClick={() => onResend(p)} data-testid="locker-clean-pending-resend">
+                原样重提
+              </button>
+              <button type="button" className={btn} disabled={busy} onClick={() => onAbandon(p)} data-testid="locker-clean-pending-abandon">
+                确认作废
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

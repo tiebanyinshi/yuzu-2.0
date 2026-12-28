@@ -17,6 +17,7 @@ import {
   type LockerCardPending,
   type LockerCardReadView,
   type LockerCardResult,
+  type LockerCleanOpLookupResult,
   type LockerClothesMode,
   type LockerControllerInfo,
   type LockerModeResult,
@@ -27,11 +28,12 @@ import {
   type LockerSelectView,
   type LockerSyncOverview,
 } from '@shared/lockers';
-import { api, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { uuid } from '../../lib/utils';
 import { lockerPending, useLockerPending } from '../frontdesk/lockerPending';
 import type { useAsk } from './deskKit';
+import { lockerCleanPending, resendableClean, useLockerCleanPending, type LockerCleanPending } from './lockerCleanPending';
 import type { ReasonSpec } from './lockerDeskAsk';
 import type { Recent } from './lockerDeskSide';
 
@@ -50,6 +52,8 @@ export function useLockerHardware(o: {
   say: (r: Omit<Recent, 'at'>) => void;
   no: (title: string, body?: string) => void;
   storeId: number;
+  staffId: number;
+  staffName: string;
   canTags: boolean;
   canLockers: boolean;
   controller: ControllerView | null;
@@ -60,6 +64,8 @@ export function useLockerHardware(o: {
   liveCode: (code: string) => BoardTag | null;
   /** 有别的「结果待确认」没处理完：提示并返回 true */
   blocked: () => boolean;
+  /** 出现新的「结果待确认」时展开右下待确认面板 */
+  onUncertain?: () => void;
   /** 在不在手机柜页签（不在的时候不取列表） */
   phoneOn: boolean;
   /** 清洁完成或同步改了手牌状态后立刻刷新发卡台/柜况共用看板 */
@@ -69,6 +75,7 @@ export function useLockerHardware(o: {
   const allPending = useLockerPending(o.storeId);
   const cardPending = allPending.filter(isCard);
   const selectPending = allPending.filter(isSelect);
+  const cleanPending = useLockerCleanPending(o.storeId);
   const [card, setCard] = useState<LockerCardReadView | null>(null);
   const [busy, setBusy] = useState(false);
   const [phones, setPhones] = useState<LockerSelectView[] | null>(null);
@@ -405,6 +412,11 @@ export function useLockerHardware(o: {
     });
   };
 
+  const formatCleanSummary = (label: string, cleanedCodes: readonly string[], reason: string) => ({
+    title: cleanedCodes.length ? `${label}：${cleanedCodes.length} 个已灭灯锁柜并恢复空闲（${reason}）` : `${label}：本次没有待清洁的柜子`,
+    body: cleanedCodes.length ? `已恢复：${cleanedCodes.slice(0, 12).join('、')}${cleanedCodes.length > 12 ? ` 等 ${cleanedCodes.length} 个` : ''}` : undefined,
+  });
+
   const cleanOne = async (t: BoardTag) => {
     if (!o.canLockers) return o.no(`标记清洁完成${NEED_LOCKERS}`);
     if (t.visit) return o.no(`${t.code} 正在使用中`, '客人在用的柜不能标清洁完成');
@@ -416,9 +428,26 @@ export function useLockerHardware(o: {
       options: ctl?.cleanReasons?.length ? ctl.cleanReasons : [...LOCKER_CLEAN_REASONS],
     });
     if (reason === null) return;
+    const clientKey = uuid();
+    const rec: LockerCleanPending = {
+      clientKey,
+      storeId: o.storeId,
+      staffId: o.staffId,
+      staffName: o.staffName.slice(0, 40),
+      opKind: 'single',
+      tagId: t.id,
+      code: t.code,
+      zoneKey: null,
+      zoneName: '',
+      excludeCodes: [],
+      reason,
+      at: new Date().toISOString(),
+    };
+    if (!lockerCleanPending.add(rec)) return o.say({ title: `没有标记清洁完成：${t.code}`, body: NOT_SAVED, code: t.code, tone: 'error' });
     await run(async () => {
       try {
-        const r = await api.post<{ tagId: number; code: string; synced: LockerModeResult | null }>(`/api/lockers/${t.id}/cleaned`, { reason });
+        const r = await api.post<{ tagId: number; code: string; synced: LockerModeResult | null; replayed?: boolean }>(`/api/lockers/${t.id}/cleaned`, { clientKey, reason });
+        lockerCleanPending.remove(clientKey);
         const syncMsg = r.synced ? (r.synced.ok ? r.synced.message : `泰格灭灯锁柜待补偿：${r.synced.message}`) : '已恢复空闲，发卡台可发';
         o.say({
           title: `${r.code} 清洁完成（${reason}）`,
@@ -426,8 +455,20 @@ export function useLockerHardware(o: {
           code: t.code,
           tone: r.synced && !r.synced.ok ? 'warn' : 'ok',
         });
-      } catch (e) {
-        o.say({ title: `清洁完成失败：${t.code}`, body: errorMessage(e), code: t.code, tone: 'error' });
+      } catch (raw) {
+        const e = notSentAsRejection(raw);
+        if (isRejected(e)) {
+          lockerCleanPending.remove(clientKey);
+          o.say({ title: `清洁完成失败：${t.code}`, body: e.message, code: t.code, tone: 'error' });
+        } else {
+          o.onUncertain?.();
+          o.say({
+            title: `结果待确认：清洁完成 ${t.code}`,
+            body: '没收到门店系统的回答，可能已经生效。原操作编号已保留在右下「结果待确认」，请点「查回结果」「原样重提」或「确认作废」',
+            code: t.code,
+            tone: 'warn',
+          });
+        }
       }
       o.onBoardChanged?.();
       void loadSync();
@@ -446,24 +487,168 @@ export function useLockerHardware(o: {
       options: ctl?.cleanReasons?.length ? ctl.cleanReasons : [...LOCKER_CLEAN_REASONS],
     });
     if (reason === null) return;
+    const clientKey = uuid();
+    const rec: LockerCleanPending = {
+      clientKey,
+      storeId: o.storeId,
+      staffId: o.staffId,
+      staffName: o.staffName.slice(0, 40),
+      opKind: 'zone',
+      tagId: null,
+      code: null,
+      zoneKey,
+      zoneName: zoneName.slice(0, 40),
+      excludeCodes: [],
+      reason,
+      at: new Date().toISOString(),
+    };
+    if (!lockerCleanPending.add(rec)) return o.say({ title: `没有执行 ${zoneName} 清扫完`, body: NOT_SAVED, code: null, tone: 'error' });
     await run(async () => {
       try {
-        const r = await api.post<{ cleanedCodes: string[]; skippedCodes: string[]; zoneKey: string }>('/api/lockers/zones/cleaned', {
+        const r = await api.post<{ cleanedCodes: string[]; skippedCodes: string[]; zoneKey: string; replayed?: boolean }>('/api/lockers/zones/cleaned', {
+          clientKey,
           zoneKey,
           excludeCodes: [],
           reason,
         });
-        o.say({
-          title: r.cleanedCodes.length ? `${zoneName} 清扫完成：${r.cleanedCodes.length} 个已灭灯锁柜并恢复空闲` : `${zoneName} 当前没有待清洁的柜子`,
-          body: r.cleanedCodes.length ? `已恢复：${r.cleanedCodes.slice(0, 12).join('、')}${r.cleanedCodes.length > 12 ? ` 等 ${r.cleanedCodes.length} 个` : ''}` : undefined,
-          code: null,
-          tone: 'ok',
-        });
-      } catch (e) {
-        o.say({ title: `${zoneName} 清扫完成失败`, body: errorMessage(e), code: null, tone: 'error' });
+        lockerCleanPending.remove(clientKey);
+        o.say({ ...formatCleanSummary(`${zoneName} 清扫完成`, r.cleanedCodes, reason), code: null, tone: 'ok' });
+      } catch (raw) {
+        const e = notSentAsRejection(raw);
+        if (isRejected(e)) {
+          lockerCleanPending.remove(clientKey);
+          o.say({ title: `${zoneName} 清扫完成失败`, body: e.message, code: null, tone: 'error' });
+        } else {
+          o.onUncertain?.();
+          o.say({
+            title: `结果待确认：${zoneName} 清扫完`,
+            body: '没收到门店系统的回答，可能已经生效。原操作编号已保留在右下「结果待确认」，请点「查回结果」「原样重提」或「确认作废」',
+            code: null,
+            tone: 'warn',
+          });
+        }
       }
       o.onBoardChanged?.();
       void loadSync();
+    });
+  };
+
+  const settleCleanLookup = (item: LockerCleanPending, res: LockerCleanOpLookupResult): boolean => {
+    const label = item.opKind === 'single' ? `清洁完成 ${item.code}` : `${item.zoneName} 清扫完`;
+    if (res.found && res.op) {
+      lockerCleanPending.remove(item.clientKey);
+      o.say({ ...formatCleanSummary(`已查回（已生效）：${label}`, res.op.cleanedCodes, res.op.reason), code: item.code, tone: 'ok' });
+      o.onBoardChanged?.();
+      void loadSync();
+      return true;
+    }
+    if (res.abandoned) {
+      lockerCleanPending.remove(item.clientKey);
+      o.say({ title: `已查回：${label} 已确认作废`, body: '原编号不会再生效；如需继续请重新操作', code: item.code, tone: 'warn' });
+      return true;
+    }
+    return false;
+  };
+
+  const lookupCleanPending = async (item: LockerCleanPending) => {
+    if (busy) return;
+    await run(async () => {
+      try {
+        const res = await api.get<LockerCleanOpLookupResult>(`/api/lockers/clean-ops/${encodeURIComponent(item.clientKey)}`);
+        if (!settleCleanLookup(item, res)) {
+          const label = item.opKind === 'single' ? `清洁完成 ${item.code}` : `${item.zoneName} 清扫完`;
+          o.say({
+            title: `暂未查到：${label}`,
+            body: '服务端暂未查到该操作编号，不能断定未生效；可点「原样重提」复用同一编号重发，或点「确认作废」登记作废后再重填',
+            code: item.code,
+            tone: 'warn',
+          });
+        }
+      } catch (e) {
+        o.say({ title: '查回清洁操作失败', body: errorMessage(e), code: item.code, tone: 'error' });
+      }
+    });
+  };
+
+  const resendCleanPending = async (shown: LockerCleanPending) => {
+    if (busy) return;
+    const orig = lockerCleanPending.list().some((x) => x.clientKey === shown.clientKey) ? resendableClean(shown, o.staffId) : null;
+    if (!orig) {
+      return o.no('这一笔不能在这里按原内容重提', '只有本页本次打开后由你自己记下且内容未被改过的才能重提；请先点「查回结果」或「确认作废」');
+    }
+    const label = orig.opKind === 'single' ? `清洁完成 ${orig.code}` : `${orig.zoneName} 清扫完`;
+    await run(async () => {
+      try {
+        if (orig.opKind === 'single') {
+          const r = await api.post<{ tagId: number; code: string; synced: LockerModeResult | null; replayed?: boolean }>(`/api/lockers/${orig.tagId}/cleaned`, {
+            clientKey: orig.clientKey,
+            reason: orig.reason,
+          });
+          lockerCleanPending.remove(orig.clientKey);
+          o.say({
+            title: `原样重提成功：${r.code} 清洁完成（${orig.reason}）`,
+            body: r.replayed ? '服务端已按原操作编号返回第一次结果（未重复清扫）' : r.synced?.message || '已恢复空闲，发卡台可发',
+            code: orig.code,
+            tone: 'ok',
+          });
+        } else {
+          const r = await api.post<{ cleanedCodes: string[]; skippedCodes: string[]; zoneKey: string; replayed?: boolean }>('/api/lockers/zones/cleaned', {
+            clientKey: orig.clientKey,
+            zoneKey: orig.zoneKey,
+            excludeCodes: orig.excludeCodes,
+            reason: orig.reason,
+          });
+          lockerCleanPending.remove(orig.clientKey);
+          const summary = formatCleanSummary(`原样重提成功：${orig.zoneName} 清扫完成`, r.cleanedCodes, orig.reason);
+          o.say({
+            title: summary.title,
+            body: [r.replayed ? '服务端已按原操作编号返回第一次结果（未波及后续新脏柜）' : '', summary.body].filter(Boolean).join('；') || undefined,
+            code: null,
+            tone: 'ok',
+          });
+        }
+        o.onBoardChanged?.();
+        void loadSync();
+      } catch (raw) {
+        // 重提被拒也不能断定原操作未生效（AGENTS.md）：立刻查回服务端确认是否已落库或已作废
+        try {
+          const check = await api.get<LockerCleanOpLookupResult>(`/api/lockers/clean-ops/${encodeURIComponent(orig.clientKey)}`);
+          if (settleCleanLookup(orig, check)) return;
+        } catch {
+          // 查回也不通，保持待确认
+        }
+        o.say({
+          title: `原样重提结果待确认：${label}`,
+          body: `${errorMessage(raw)}。仍不能断定原操作未生效，记录已保留；可再次「查回结果」或点「确认作废」`,
+          code: orig.code,
+          tone: 'warn',
+        });
+      }
+    });
+  };
+
+  const abandonCleanPending = async (item: LockerCleanPending) => {
+    if (busy) return;
+    const label = item.opKind === 'single' ? `清洁完成 ${item.code}` : `${item.zoneName} 清扫完`;
+    await run(async () => {
+      try {
+        const res = await api.post<LockerCleanOpLookupResult>(`/api/lockers/clean-ops/${encodeURIComponent(item.clientKey)}/abandon`, {});
+        if (res.found && res.op) {
+          lockerCleanPending.remove(item.clientKey);
+          o.say({ ...formatCleanSummary(`原操作已生效（未作废）：${label}`, res.op.cleanedCodes, res.op.reason), code: item.code, tone: 'ok' });
+          o.onBoardChanged?.();
+          void loadSync();
+          return;
+        }
+        if (res.abandoned) {
+          lockerCleanPending.remove(item.clientKey);
+          o.say({ title: `已确认作废：${label}`, body: '服务端已登记该操作编号作废，原请求即使迟到也会被拒绝；如需继续请重新操作', code: item.code, tone: 'warn' });
+          return;
+        }
+        o.say({ title: `未确认作废：${label}`, body: '该编号可能属于其他记录，请先点「查回结果」核对', code: item.code, tone: 'warn' });
+      } catch (e) {
+        o.say({ title: `确认作废失败：${label}`, body: errorMessage(e), code: item.code, tone: 'error' });
+      }
     });
   };
 
@@ -518,6 +703,7 @@ export function useLockerHardware(o: {
     phoneFailed,
     cardPending,
     selectPending,
+    cleanPending,
     syncOverview,
     syncFailed,
     readCard,
@@ -531,6 +717,9 @@ export function useLockerHardware(o: {
     syncClothes,
     cleanOne,
     cleanZone,
+    lookupCleanPending,
+    resendCleanPending,
+    abandonCleanPending,
     reconcileClothes,
     retryFailedSync,
   };

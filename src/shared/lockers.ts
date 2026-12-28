@@ -495,3 +495,22 @@ export const LOCKER_MANUAL_SYNC_REASONS = ['反结账恢复解锁', '异常状�
 
 /** 柜况页「清洁完成」常用原因 */
 export const LOCKER_CLEAN_REASONS = ['清扫完毕', '已消毒整理', '现场核对无脏污', '泰格清扫卡已刷'] as const;
+
+/** 清洁完成操作（单柜 / 本区批量）的幂等查回快照 */
+export interface LockerCleanOpView {
+  clientKey: string;
+  opKind: 'single' | 'zone';
+  tagId: number | null;
+  zoneKey: string | null;
+  cleanedCodes: string[];
+  skippedCodes: string[];
+  reason: string;
+  createdAt: string;
+}
+
+/** 清洁完成操作按 clientKey 查回 / 确认作废的响应 */
+export interface LockerCleanOpLookupResult {
+  found: boolean;
+  abandoned: boolean;
+  op: LockerCleanOpView | null;
+}
