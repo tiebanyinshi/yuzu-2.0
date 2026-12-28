@@ -65,7 +65,7 @@ import { closeUsagesOfVisits, getUsage } from '../usages';
 import { assertTicketWindow, resolveTicketType, ticketAuthRequired, visitTicket } from './tickets';
 import { lineTechnicianSql } from '../technicians';
 import { loadVipLockerRules } from '../vip-lockers';
-import { dispatchClothesSync, shouldMarkCleaningOnLeave, stageClothesSyncTx } from '../locker-sync';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { assertVipAllowed, consumeVipShortfalls, memberLockerGrades, vipShortfalls } from './vip';
 import { currentStoreId } from '../../lib/store-context';
 import { debtAckSql, openIncidents, prepaidSql, tagsToRecoverCount, visitHandlings } from './guest-pending-read';
@@ -627,19 +627,8 @@ export async function swapTag(deps: Deps, visitId: number, raw: SwapInputData, c
       ip: ctx.ip,
       businessDate: date,
     });
-    const fromEntersCleaning = shouldMarkCleaningOnLeave(deps.config) && !input.lockOld && from.active && !from.locked && from.serviceStatus === 'normal';
-    if (fromEntersCleaning) {
-      await tx`
-        UPDATE hand_tags SET service_status = 'cleaning', service_note = '换牌旧柜待清洁', service_by = NULL, service_at = ${at}, updated_at = now()
-        WHERE id = ${from.id} AND service_status = 'normal'`;
-    }
     swapSyncTagIds = await stageClothesSyncTx(tx, deps, [
-      {
-        tagId: Number(from.id),
-        mode: fromEntersCleaning ? 'out' : 'free',
-        source: 'swap_out',
-        reason: fromEntersCleaning ? '前台换牌旧柜待清洁（蓝光）' : '前台换牌关锁旧柜',
-      },
+      { tagId: Number(from.id), mode: 'free', source: 'swap_out', reason: '前台换牌关锁旧柜' },
       { tagId: Number(to.id), mode: 'in', source: 'swap_in', reason: '前台换牌解锁新柜' },
     ]);
     return change!.id;
@@ -853,7 +842,7 @@ export async function withMemberMarks(db: Db, board: FrontdeskBoard, date: strin
 export async function getBoard(db: Db): Promise<FrontdeskBoard> {
   const guestRules = await loadGuestRules(db);
   const rows = await db<
-    (Omit<FrontdeskBoard['tags'][number], 'visit' | 'lockerSync'> & {
+    (Omit<FrontdeskBoard['tags'][number], 'visit'> & {
       visitId: number | null;
       visitNo: string | null;
       billId: number | null;
@@ -979,8 +968,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       free: tags.filter((t) => !t.visit && !t.locked && t.active && t.serviceStatus === 'normal').length,
       locked: tags.filter((t) => t.locked).length,
       toRecover: await tagsToRecoverCount(db),
-      cleaning: tags.filter((t) => !t.visit && !t.locked && t.active && t.serviceStatus === 'cleaning').length,
-      outOfService: tags.filter((t) => !t.visit && !t.locked && (t.serviceStatus === 'paused' || t.serviceStatus === 'repair')).length,
+      outOfService: tags.filter((t) => !t.visit && !t.locked && t.serviceStatus !== 'normal').length,
       unsettledCents: inStore.reduce((s, t) => s + t.visit!.amountCents, 0),
       groups: new Set(inStore.map((t) => t.visit!.groupId).filter(Boolean)).size,
       kids: {

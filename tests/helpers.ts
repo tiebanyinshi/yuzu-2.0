@@ -1059,6 +1059,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1176_mp_support.sql',
   '1179_room_panel_device_pair.sql',
   '1180_room_panel_device_pair_validate.sql',
+  '1181_revert_taige_locker_cleaning.sql',
+  '1182_revert_taige_locker_cleaning_validate.sql',
   '1183_einvoice_followups.sql',
   '1184_einvoice_followups_validate.sql',
 ];
