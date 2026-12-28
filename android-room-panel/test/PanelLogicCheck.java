@@ -1,0 +1,122 @@
+package com.tangqi.roompanel;
+
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * 纯 JVM 核心逻辑单元测试（不依赖 Android 设备，构建前与 --check 强制运行）：
+ * 校验时间解析、金额与倒计时格式、同源地址安全归一化、Set-Cookie 提取、
+ * 4 节点语音触发与去重、话术模板替换、OTA 在线自更新安全与撤回丢弃策略。
+ */
+public final class PanelLogicCheck {
+
+    private static int passed = 0;
+
+    private static void assertTrue(String name, boolean cond) {
+        if (!cond) {
+            throw new AssertionError("FAILED: " + name);
+        }
+        passed++;
+    }
+
+    private static void assertEq(String name, Object expected, Object actual) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError("FAILED: " + name + " | expected=" + expected + " actual=" + actual);
+        }
+        passed++;
+    }
+
+    public static void main(String[] args) {
+        // 1. ISO-8601 时间解析（UTC 与 +08:00 等价）
+        long tUtc = PanelLogic.parseIsoUtcMs("2026-12-28T12:30:45.500Z");
+        long tBj = PanelLogic.parseIsoUtcMs("2026-12-28T20:30:45.5+08:00");
+        assertTrue("ISO UTC valid", tUtc > 0L);
+        assertEq("ISO UTC == +08:00", tUtc, tBj);
+        assertEq("formatStoreTime with sec", "20:30:45", PanelLogic.formatStoreTime(tUtc, true));
+        assertEq("formatStoreTime without sec", "20:30", PanelLogic.formatStoreTime(tUtc, false));
+        assertEq("invalid ISO", -1L, PanelLogic.parseIsoUtcMs("not-a-date"));
+
+        // 2. 金额与倒计时格式
+        assertEq("yuan whole", "¥198", PanelLogic.formatYuan(19800));
+        assertEq("yuan cents", "¥198.50", PanelLogic.formatYuan(19850));
+        assertEq("countdown positive", "05:00", PanelLogic.formatCountdown(300_000L));
+        assertEq("countdown overtime", "+02:15", PanelLogic.formatCountdown(-135_000L));
+
+        // 3. 同源地址提取与防外域跳转
+        assertEq("origin bare host", "https://sys.yuzusystem.xyz", PanelLogic.extractOrigin("sys.yuzusystem.xyz/room-terminal"));
+        assertEq("origin default port stripped", "https://sys.yuzusystem.xyz", PanelLogic.extractOrigin("https://SYS.YUZUSYSTEM.XYZ:443/a"));
+        assertEq("origin custom port kept", "http://192.168.1.10:3000", PanelLogic.extractOrigin("http://192.168.1.10:3000/api"));
+        assertEq("origin rejects javascript", "", PanelLogic.extractOrigin("javascript:alert(1)"));
+        assertEq("origin rejects userinfo", "", PanelLogic.extractOrigin("https://user:pass@sys.yuzusystem.xyz"));
+        assertEq("same origin relative", "https://sys.yuzusystem.xyz/room-terminal",
+                PanelLogic.resolveSameOriginUrl("https://sys.yuzusystem.xyz", "/room-terminal"));
+        assertEq("same origin rejects protocol-relative", "",
+                PanelLogic.resolveSameOriginUrl("https://sys.yuzusystem.xyz", "//evil.example/a"));
+        assertEq("same origin rejects cross-origin", "",
+                PanelLogic.resolveSameOriginUrl("https://sys.yuzusystem.xyz", "https://evil.example/room-terminal"));
+        assertTrue("isHttpsOrigin true", PanelLogic.isHttpsOrigin("https://sys.yuzusystem.xyz"));
+        assertTrue("isHttpsOrigin false for http", !PanelLogic.isHttpsOrigin("http://192.168.1.10:3000"));
+
+        // 4. 32 字节 base64url 设备钥匙（43 位）
+        String dk1 = PanelLogic.generateDeviceKey();
+        String dk2 = PanelLogic.generateDeviceKey();
+        assertTrue("deviceKey matches 43 base64url", PanelLogic.isValidDeviceKey(dk1));
+        assertTrue("deviceKeys are unique", !dk1.equals(dk2));
+
+        // 5. 卡号与手牌规范化
+        assertEq("card uid normalize", "04A1B2C3", PanelLogic.normalizeCardUidIfMatch("04:a1-b2 c3"));
+        assertEq("short badge not uid", "", PanelLogic.normalizeCardUidIfMatch("08"));
+        assertEq("tag fullwidth normalize", "A088", PanelLogic.normalizeTagCode("  ａ０８８ "));
+
+        // 6. 多条 Set-Cookie 精确提取
+        List<String> cookies = Arrays.asList(
+                "yuzu_sid=abc123token; Path=/; HttpOnly; SameSite=Lax",
+                "yuzu_room_terminal=devKeyXYZ43; Path=/api/room-terminal; HttpOnly; SameSite=Strict"
+        );
+        assertEq("extract yuzu_sid", "abc123token", PanelLogic.extractCookieValue(cookies, "yuzu_sid"));
+        assertEq("extract yuzu_room_terminal", "devKeyXYZ43", PanelLogic.extractCookieValue(cookies, "yuzu_room_terminal"));
+        assertEq("missing cookie null", null, PanelLogic.extractCookieValue(cookies, "other"));
+
+        // 7. 4 节点定时语音策略（距离下钟 5 分钟只提醒一次 + 到点下钟 + 暂停不播 + 加钟换键）
+        long planned = tUtc + 10 * 60_000L;
+        assertEq("10m left -> NONE", PanelLogic.TimerVoiceCue.NONE,
+                PanelLogic.evaluateTimerCue(true, false, planned, tUtc, 5));
+        assertEq("5m left -> REMIND_BEFORE_END", PanelLogic.TimerVoiceCue.REMIND_BEFORE_END,
+                PanelLogic.evaluateTimerCue(true, false, planned, planned - 5 * 60_000L, 5));
+        assertEq("paused at 4m -> NONE", PanelLogic.TimerVoiceCue.NONE,
+                PanelLogic.evaluateTimerCue(true, true, planned, planned - 4 * 60_000L, 5));
+        assertEq("10s left -> NONE (avoid overlap with timeup)", PanelLogic.TimerVoiceCue.NONE,
+                PanelLogic.evaluateTimerCue(true, false, planned, planned - 10_000L, 5));
+        assertEq("0s left -> TIME_UP", PanelLogic.TimerVoiceCue.TIME_UP,
+                PanelLogic.evaluateTimerCue(true, false, planned, planned, 5));
+        assertEq("overtime 5m -> NONE (stale)", PanelLogic.TimerVoiceCue.NONE,
+                PanelLogic.evaluateTimerCue(true, false, planned, planned + 5 * 60_000L, 5));
+
+        String kRemBefore = PanelLogic.voiceDedupKey(PanelLogic.TimerVoiceCue.REMIND_BEFORE_END, 101, planned);
+        String kRemAfterExtend = PanelLogic.voiceDedupKey(PanelLogic.TimerVoiceCue.REMIND_BEFORE_END, 101, planned + 90 * 60_000L);
+        assertTrue("extend changes dedup key", !kRemBefore.equals(kRemAfterExtend));
+        assertEq("voice template render",
+                "16号技师 瑞典舒压 剩余5分钟",
+                PanelLogic.renderVoiceTemplate("{techNo}号技师 {itemName} 剩余{remindMin}分钟", "16", "瑞典舒压", 70, "", 5));
+
+        // 8. OTA 在线自更新策略（安全校验 + 撤回丢弃 + 失败计数 + 强制提示）
+        String goodSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assertEq("ota valid", null, PanelLogic.otaRejectReason("com.tangqi.roompanel", "com.tangqi.roompanel", 200100, 200000, "panel-2.0.1.apk", goodSha));
+        assertEq("ota same version", "latest", PanelLogic.otaRejectReason("com.tangqi.roompanel", "com.tangqi.roompanel", 200000, 200000, "panel-2.0.0.apk", goodSha));
+        assertTrue("ota wrong pkg rejected", PanelLogic.otaRejectReason("com.tangqi.roompanel", "com.evil.pkg", 200100, 200000, "a.apk", goodSha) != null);
+        assertTrue("ota path traversal rejected", PanelLogic.otaRejectReason("com.tangqi.roompanel", "com.tangqi.roompanel", 200100, 200000, "../a.apk", goodSha) != null);
+        assertTrue("ota bad sha rejected", PanelLogic.otaRejectReason("com.tangqi.roompanel", "com.tangqi.roompanel", 200100, 200000, "a.apk", "short") != null);
+        assertTrue("keepStaged when same valid offer", PanelLogic.keepStagedOta(200100, 200100, null));
+        assertTrue("dropStaged when withdrawn/reverted", !PanelLogic.keepStagedOta(200100, 200000, "latest"));
+        assertTrue("dropStaged when replaced by newer", !PanelLogic.keepStagedOta(200100, 200200, null));
+        assertTrue("ota failure limit", !PanelLogic.mayAutoInstallOta(200100, 200100, 3));
+        assertTrue("ota new version resets failures", PanelLogic.mayAutoInstallOta(200200, 200100, 3));
+        assertEq("failuresAfter same ver", 2, PanelLogic.failuresAfterOta(200100, 200100, 1));
+        assertEq("failuresAfter new ver", 1, PanelLogic.failuresAfterOta(200200, 200100, 3));
+        assertTrue("force prompt by minVersion", PanelLogic.isForceUpdatePrompt(200000, 200100, false));
+        assertTrue("force prompt by flag", PanelLogic.isForceUpdatePrompt(200100, 0, true));
+        assertTrue("no force prompt", !PanelLogic.isForceUpdatePrompt(200100, 200000, false));
+
+        System.out.println("PanelLogicCheck PASSED (" + passed + " assertions)");
+    }
+}

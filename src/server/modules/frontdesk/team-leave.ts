@@ -69,17 +69,17 @@ import { formatYuan } from '@shared/money';
 import { splitPassFromTicket } from '@shared/play-pass';
 import { serviceFeeText } from '@shared/table-charges';
 import { discountShare } from '@shared/wallet-lots';
-import { allocatePayments, countsAtCheckout, PREPAY_REASON, TAG_DEPOSIT_KIND_LABELS, waivedOf, type HeldDepositMethod } from '@shared/tag-deposit';
+import { allocatePayments, countsAtCheckout, PREPAY_REASON, TAG_DEPOSIT_KIND_LABELS, TAG_DEPOSIT_SAFE_MAX_CENTS, waivedOf, type HeldDepositMethod } from '@shared/tag-deposit';
 import { cardPassAmounts, leisureExtraLineName, mealExtraName } from '@shared/ticket-pick';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
-import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
+import { dispatchClothesSync, stageClothesLeaveTx } from '../locker-sync';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
 import { eachIsolated } from '../../lib/throttle';
-import { cents, idParam, parse } from '../../lib/validate';
+import { idParam, parse } from '../../lib/validate';
 import { openSessionsOf } from '../clockroom';
 import { notify } from '../oa/index';
 import { claimPrepayScans } from '../pay-terminal';
@@ -114,6 +114,7 @@ const LeaveCashPayment = PrepayPayment.safeExtend({ hkd: HkdTender.optional() })
 /** CX100：团员的还能挂到协议单位（格式与结账的挂账一样；这时还没有结账单，不带押金编号）、刷会员卡（CX103） */
 const LeavePayment = z.discriminatedUnion('method', [LeaveCashPayment, OnAccountPayment.omit({ depositNo: true }), LeaveWalletPayment], '团员结账收现金、微信、支付宝、银行卡、挂账、会员卡');
 type LeavePay = z.infer<typeof LeavePayment>;
+const expectedLeaveCents = (label: string) => z.number(`${label}必须是数字`).int(`${label}必须精确到分`).nonnegative(`${label}不能为负数`).max(TAG_DEPOSIT_SAFE_MAX_CENTS, `${label}过大`);
 const TeamLeaveInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   /** 不带时照 8.3.39：要收的预付先另收好（收押金），再办离场 */
@@ -125,8 +126,8 @@ const TeamLeaveInput = z.object({
     .refine((l) => new Set(l.flatMap((p) => (p.method === 'wallet' ? [p.memberId] : []))).size === l.filter((p) => p.method === 'wallet').length, '同一位会员的卡请合并为一笔')
     .optional(),
   /** CX20：页面看到的转给主手牌、自己付的（分）；带了就核对，对不上拒绝（页面过时了） */
-  expectedMaster: cents('转给主手牌的金额').optional(),
-  expectedSelf: cents('自己付的金额').optional(),
+  expectedMaster: expectedLeaveCents('转给主手牌的金额').optional(),
+  expectedSelf: expectedLeaveCents('自己付的金额').optional(),
   /**
    * CX80（店主 2026-12-12）：同一个团的另外几张团员一起离场（这张算第一张）与页面看到的各张分账；不带的与原来完全一样（摘要不变）。
    * 带了以后 payments 是这几张自付的合计，服务端按张拆成各张自己的「预付当前消费」
@@ -135,8 +136,8 @@ const TeamLeaveInput = z.object({
     .array(
       z.object({
         visitId: z.number().int().positive('手牌编号不正确'),
-        expectedMaster: cents('转给主手牌的金额').optional(),
-        expectedSelf: cents('自己付的金额').optional(),
+        expectedMaster: expectedLeaveCents('转给主手牌的金额').optional(),
+        expectedSelf: expectedLeaveCents('自己付的金额').optional(),
       }),
     )
     .min(1, '至少一张')
@@ -1035,7 +1036,7 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
       businessDate: await businessDate(tx, deps, at),
     });
     if (releasedTagId !== null) {
-      const staged = await stageClothesSyncTx(tx, deps, [{ tagId: releasedTagId, mode: 'free', source: 'team_leave', reason: '团员先走收牌关锁' }]);
+      const staged = await stageClothesLeaveTx(tx, deps, [{ tagId: releasedTagId, source: 'team_leave', reason: '团员先走收牌' }]);
       releasedTagId = staged[0] ?? null;
     }
     return visitId;
@@ -1234,10 +1235,10 @@ async function teamLeaveTogether(deps: Deps, leadId: number, input: TeamLeaveDat
     await alertOverage(tx, groupId!, await teamExposureOf(tx, deps, groupId!, at), { visitId: leadId });
     await saveKey(tx, key, 'team_leave', requestHash, leadId, ctx.actor.id);
     if (releasedTagIds.length) {
-      releasedTagIds = await stageClothesSyncTx(
+      releasedTagIds = await stageClothesLeaveTx(
         tx,
         deps,
-        releasedTagIds.map((tagId) => ({ tagId, mode: 'free' as const, source: 'team_leave' as const, reason: '团员先走收牌关锁' })),
+        releasedTagIds.map((tagId) => ({ tagId, source: 'team_leave' as const, reason: '团员先走收牌' })),
       );
     }
     return leadId;

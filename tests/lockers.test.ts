@@ -55,13 +55,13 @@ test('柜子状态与分组（不要数据库）', async ({ step }) => {
     ]);
     expect(groups[0]!.counts).toMatchObject({ free: 1, in_use: 1 });
     expect(groups[2]!.title).toContain('VIP 第 2 级');
-    expect(total).toEqual({ in_use: 1, locked: 1, repair: 0, paused: 0, inactive: 0, free: 3 });
+    expect(total).toEqual({ in_use: 1, cleaning: 0, locked: 1, repair: 0, paused: 0, inactive: 0, free: 3 });
   });
 });
 
 test('柜锁控制器（不要数据库）', async ({ step }) => {
   await step('配置：默认没配；http 要地址与至少 32 位密钥；写错的拒绝启动', () => {
-    expect(loadLockerConfig({})).toEqual({ driver: 'none', bridgeUrl: null, bridgeToken: null, capabilities: [], autoRelease: true, storeId: 1 });
+    expect(loadLockerConfig({})).toEqual({ driver: 'none', bridgeUrl: null, bridgeToken: null, capabilities: [], autoRelease: true, cleaningOnLeave: true, storeId: 1 });
     expect(loadLockerConfig({ LOCKER_DRIVER: 'mock' }).driver).toBe('mock');
     expect(() => loadLockerConfig({ LOCKER_DRIVER: 'rs485' })).toThrow(/LOCKER_DRIVER/);
     expect(() => loadLockerConfig({ LOCKER_DRIVER: 'http' })).toThrow(/LOCKER_BRIDGE_URL/);
@@ -72,6 +72,7 @@ test('柜锁控制器（不要数据库）', async ({ step }) => {
       bridgeToken: 't'.repeat(32),
       capabilities: ['open', 'doors'],
       autoRelease: true,
+      cleaningOnLeave: true,
       storeId: 1,
     });
   });
@@ -87,6 +88,10 @@ test('柜锁控制器（不要数据库）', async ({ step }) => {
     expect(loadLockerConfig({ ...http, LOCKER_AUTO_RELEASE: 'off' }).autoRelease).toBe(false);
     expect(loadLockerConfig({ LOCKER_DRIVER: 'mock', LOCKER_AUTO_RELEASE: 'ON' }).autoRelease).toBe(true);
     expect(() => loadLockerConfig({ ...http, LOCKER_AUTO_RELEASE: 'maybe' })).toThrow(/LOCKER_AUTO_RELEASE/);
+    // 离场待清洁（蓝光脏柜）：默认开，off 关，写错拒绝启动
+    expect(loadLockerConfig({ ...http, LOCKER_CLEANING_ON_LEAVE: 'off' }).cleaningOnLeave).toBe(false);
+    expect(loadLockerConfig({ LOCKER_DRIVER: 'mock', LOCKER_CLEANING_ON_LEAVE: 'ON' }).cleaningOnLeave).toBe(true);
+    expect(() => loadLockerConfig({ ...http, LOCKER_CLEANING_ON_LEAVE: 'maybe' })).toThrow(/LOCKER_CLEANING_ON_LEAVE/);
     // 柜锁桥接的是哪家店的柜子：默认本店 1，写错拒绝启动
     expect(loadLockerConfig({ ...http, LOCKER_STORE_ID: '3' }).storeId).toBe(3);
     expect(() => loadLockerConfig({ ...http, LOCKER_STORE_ID: '0' })).toThrow(/LOCKER_STORE_ID/);

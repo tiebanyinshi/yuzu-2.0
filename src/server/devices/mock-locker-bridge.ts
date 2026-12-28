@@ -61,7 +61,8 @@ export class MockLockerHardware {
     const key = code.toUpperCase();
     const prev = this.clothes.get(key);
     this.clothes.set(key, { runMode: mode, runStatus: prev?.runStatus ?? 'ok', cardUid: prev?.cardUid ?? null });
-    return { code: key, mode, ok: true, uncertain: false, message: mode === 'in' ? '已设进场解锁（模拟）' : '已设空闲关锁（模拟）' };
+    const msg = mode === 'in' ? '已设进场暖光解锁（模拟）' : mode === 'out' ? '已设离场蓝光待清洁（模拟）' : '已设空闲灭灯关锁（模拟）';
+    return { code: key, mode, ok: true, uncertain: false, message: msg };
   }
 
   clothesStatus(codes: readonly string[]): LockerRemoteStatus[] {
@@ -185,7 +186,7 @@ const WriteBody = z.object({ code: z.string().trim().max(32).default(''), uid: z
 const ClearBody = z.object({ uid: z.string().trim().max(64).nullable().optional() });
 const SelectOpenBody = z.object({ no: z.string().trim().max(32).default('') });
 const SelectReleaseBody = z.object({ no: z.string().trim().max(32).default(''), uid: z.string().trim().max(64).nullable().optional() });
-const ClothesModeBody = z.object({ code: z.string().trim().min(1).max(32), mode: z.enum(['in', 'free']) });
+const ClothesModeBody = z.object({ code: z.string().trim().min(1).max(32), mode: z.enum(['in', 'out', 'free']) });
 const ClothesItemsBody = z.object({
   items: z
     .array(z.object({ code: z.string().trim().min(1).max(32) }))

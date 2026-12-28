@@ -1,0 +1,344 @@
+package com.tangqi.roompanel;
+
+import java.net.URI;
+import java.security.SecureRandom;
+import java.util.Calendar;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 纯 Java 业务规则与工具集（零 Android 依赖，可在普通 JVM 上直接做自动化单元测试）：
+ * - ISO-8601 UTC 时间戳解析（兼容 Android 5.0+，不依赖 API 26 java.time）；
+ * - 金额整数分格式化、倒计时格式化、门店时区时钟显示；
+ * - 同源地址归一化与防外域跳转校验；
+ * - Set-Cookie 解析（准确提取 yuzu_sid 与 yuzu_room_terminal）；
+ * - 4 节点精准语音提醒判定（距离下钟 5 分钟只提醒一次 + 到点下钟一次）；
+ * - OTA 自更新包名/版本/文件名/SHA-256、撤回丢弃与失败上限策略。
+ */
+public final class PanelLogic {
+
+    public static final int MAX_AUTO_UPDATE_FAILURES = 3;
+    public static final long TIME_UP_GRACE_WINDOW_MS = 180_000L;
+    public static final long REM5_MIN_LEFT_MS = 15_000L;
+
+    private static final Pattern ISO_UTC_PAT = Pattern.compile(
+            "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:?\\d{2})$");
+
+    private static final Pattern DEVICE_KEY_PAT = Pattern.compile("^[A-Za-z0-9_-]{43}$");
+    private static final Pattern CARD_UID_HEX_PAT = Pattern.compile("^[0-9A-Fa-f]{8,64}$");
+    private static final Pattern SAFE_APK_FILE_PAT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\\.apk$");
+    private static final Pattern SHA256_PAT = Pattern.compile("^[0-9a-f]{64}$");
+
+    private static final char[] BASE64URL =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".toCharArray();
+
+    private PanelLogic() {
+    }
+
+    /** 解析 ISO-8601 时间字符串为 UTC 毫秒；解析失败返回 -1 */
+    public static long parseIsoUtcMs(String iso) {
+        if (iso == null) return -1L;
+        Matcher m = ISO_UTC_PAT.matcher(iso.trim());
+        if (!m.matches()) return -1L;
+        try {
+            int year = Integer.parseInt(m.group(1));
+            int month = Integer.parseInt(m.group(2));
+            int day = Integer.parseInt(m.group(3));
+            int hour = Integer.parseInt(m.group(4));
+            int min = Integer.parseInt(m.group(5));
+            int sec = Integer.parseInt(m.group(6));
+            int millis = 0;
+            String frac = m.group(7);
+            if (frac != null && !frac.isEmpty()) {
+                String padded = (frac + "000").substring(0, 3);
+                millis = Integer.parseInt(padded);
+            }
+            Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US);
+            cal.setLenient(false);
+            cal.set(year, month - 1, day, hour, min, sec);
+            cal.set(Calendar.MILLISECOND, millis);
+            long utcMs = cal.getTimeInMillis();
+
+            String tz = m.group(8);
+            if (!"Z".equals(tz)) {
+                int sign = tz.charAt(0) == '-' ? -1 : 1;
+                String digits = tz.substring(1).replace(":", "");
+                int offH = Integer.parseInt(digits.substring(0, 2));
+                int offM = Integer.parseInt(digits.substring(2, 4));
+                utcMs -= sign * ((offH * 60L) + offM) * 60_000L;
+            }
+            return utcMs;
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    /** 格式化整数分为人民币元（如 19800 -> "¥198"，19850 -> "¥198.50"） */
+    public static String formatYuan(int cents) {
+        boolean neg = cents < 0;
+        int abs = Math.abs(cents);
+        int yuan = abs / 100;
+        int rem = abs % 100;
+        String body = rem == 0
+                ? String.format(Locale.US, "¥%d", yuan)
+                : String.format(Locale.US, "¥%d.%02d", yuan, rem);
+        return neg ? ("-" + body) : body;
+    }
+
+    /** 格式化倒计时毫秒（正数 "84:59"，超时 "+02:15"） */
+    public static String formatCountdown(long remainingMs) {
+        boolean over = remainingMs < 0L;
+        long totalSec = Math.abs(remainingMs) / 1000L;
+        long mins = totalSec / 60L;
+        long secs = totalSec % 60L;
+        String text = String.format(Locale.US, "%02d:%02d", mins, secs);
+        return over ? ("+" + text) : text;
+    }
+
+    /** 按北京时间（Asia/Shanghai，门店默认时区）格式化时钟 HH:mm 或 HH:mm:ss */
+    public static String formatStoreTime(long utcMs, boolean withSeconds) {
+        if (utcMs <= 0L) return "--:--";
+        Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("GMT+08:00"), Locale.US);
+        cal.setTimeInMillis(utcMs);
+        int h = cal.get(Calendar.HOUR_OF_DAY);
+        int m = cal.get(Calendar.MINUTE);
+        int s = cal.get(Calendar.SECOND);
+        return withSeconds
+                ? String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+                : String.format(Locale.US, "%02d:%02d", h, m);
+    }
+
+    /** 提取规范的 scheme://host[:port]（仅允许 http / https，不含用户信息与非法字符） */
+    public static String extractOrigin(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        if (!s.startsWith("http://") && !s.startsWith("https://")) {
+            s = "https://" + s;
+        }
+        try {
+            URI u = new URI(s);
+            String scheme = u.getScheme();
+            String host = u.getHost();
+            if (scheme == null || host == null || host.isEmpty()) return "";
+            if (u.getUserInfo() != null) return "";
+            String lower = scheme.toLowerCase(Locale.US);
+            if (!"https".equals(lower) && !"http".equals(lower)) return "";
+            int port = u.getPort();
+            if (port == 0 || port > 65535) return "";
+            if (port > 0) {
+                if (("https".equals(lower) && port == 443) || ("http".equals(lower) && port == 80)) {
+                    return lower + "://" + host.toLowerCase(Locale.US);
+                }
+                return lower + "://" + host.toLowerCase(Locale.US) + ":" + port;
+            }
+            return lower + "://" + host.toLowerCase(Locale.US);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** 仅允许同源绝对地址或以单个 / 开头的站内路径，严防 //外域 协议相对跳转 */
+    public static String resolveSameOriginUrl(String origin, String candidate) {
+        String cleanOrigin = extractOrigin(origin);
+        if (cleanOrigin.isEmpty() || candidate == null) return "";
+        String c = candidate.trim();
+        if (c.isEmpty()) return "";
+        if (c.startsWith("/")) {
+            if (c.startsWith("//") || c.contains("\\")) return "";
+            return cleanOrigin + c;
+        }
+        String candOrigin = extractOrigin(c);
+        if (cleanOrigin.equalsIgnoreCase(candOrigin)) {
+            return c;
+        }
+        return "";
+    }
+
+    public static boolean isHttpsOrigin(String origin) {
+        String clean = extractOrigin(origin);
+        return clean.startsWith("https://");
+    }
+
+    /** 生成符合服务端 DEVICE_KEY_PATTERN（32 字节 base64url，43 位）的随机设备钥匙 */
+    public static String generateDeviceKey() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        return encodeBase64UrlNoPad(bytes);
+    }
+
+    public static boolean isValidDeviceKey(String key) {
+        return key != null && DEVICE_KEY_PAT.matcher(key).matches();
+    }
+
+    public static String encodeBase64UrlNoPad(byte[] data) {
+        StringBuilder sb = new StringBuilder((data.length * 4 + 2) / 3);
+        int i = 0;
+        while (i < data.length) {
+            int b0 = data[i++] & 0xff;
+            int b1 = i < data.length ? (data[i++] & 0xff) : -1;
+            int b2 = i < data.length ? (data[i++] & 0xff) : -1;
+            sb.append(BASE64URL[(b0 >> 2) & 0x3f]);
+            sb.append(BASE64URL[((b0 & 0x03) << 4) | (b1 >= 0 ? ((b1 >> 4) & 0x0f) : 0)]);
+            if (b1 >= 0) {
+                sb.append(BASE64URL[((b1 & 0x0f) << 2) | (b2 >= 0 ? ((b2 >> 6) & 0x03) : 0)]);
+            }
+            if (b2 >= 0) {
+                sb.append(BASE64URL[b2 & 0x3f]);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 判断输入是否像 IC/ID 卡芯片号（去除冒号横杠后 8–64 位十六进制） */
+    public static String normalizeCardUidIfMatch(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim().replace(":", "").replace("-", "").replace(" ", "");
+        if (CARD_UID_HEX_PAT.matcher(cleaned).matches()) {
+            return cleaned.toUpperCase(Locale.US);
+        }
+        return "";
+    }
+
+    /** 规范化手牌输入（全角转半角 + 去空格 + 大写） */
+    public static String normalizeTagCode(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == 0x3000) c = ' ';
+            else if (c >= 0xFF01 && c <= 0xFF5E) c = (char) (c - 0xFEE0);
+            if (!Character.isWhitespace(c)) {
+                sb.append(Character.toUpperCase(c));
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 从多条 Set-Cookie 响应头中提取指定名称的 Cookie 值；未出现返回 null，显式清空返回 "" */
+    public static String extractCookieValue(List<String> setCookieHeaders, String cookieName) {
+        if (setCookieHeaders == null || cookieName == null) return null;
+        String found = null;
+        String prefix = cookieName + "=";
+        for (String header : setCookieHeaders) {
+            if (header == null) continue;
+            String firstPart = header.split(";", 2)[0].trim();
+            if (firstPart.startsWith(prefix)) {
+                found = firstPart.substring(prefix.length()).trim();
+            }
+        }
+        return found;
+    }
+
+    /** 定时语音提醒评估结果（严格区分「距下钟 5 分钟」与「到点下钟」） */
+    public enum TimerVoiceCue {
+        NONE,
+        REMIND_BEFORE_END,
+        TIME_UP
+    }
+
+    /**
+     * 判定单张上钟中的钟单当前时刻是否命中定时语音播报节点：
+     * - 非上钟中、正在暂停、或没有计划下钟时间：绝不播报；
+     * - 剩余时间在 (15 秒, remindMinutes * 60 秒] 区间内 → REMIND_BEFORE_END（去重键 rem5:<id>:<plannedEndMs>，只提醒一次）；
+     * - 剩余时间在 [-3 分钟, 0] 区间内 → TIME_UP（去重键 end0:<id>:<plannedEndMs>，到点提醒一次）。
+     */
+    public static TimerVoiceCue evaluateTimerCue(
+            boolean isServing,
+            boolean isPaused,
+            long plannedEndMs,
+            long serverNowMs,
+            int remindMinutes) {
+        if (!isServing || isPaused || plannedEndMs <= 0L || serverNowMs <= 0L) {
+            return TimerVoiceCue.NONE;
+        }
+        long remainingMs = plannedEndMs - serverNowMs;
+        long remindWindowMs = Math.max(1, remindMinutes) * 60_000L;
+        if (remainingMs <= 0L && remainingMs >= -TIME_UP_GRACE_WINDOW_MS) {
+            return TimerVoiceCue.TIME_UP;
+        }
+        if (remainingMs > REM5_MIN_LEFT_MS && remainingMs <= remindWindowMs) {
+            return TimerVoiceCue.REMIND_BEFORE_END;
+        }
+        return TimerVoiceCue.NONE;
+    }
+
+    public static String voiceDedupKey(TimerVoiceCue cue, int sessionId, long plannedEndMs) {
+        if (cue == TimerVoiceCue.REMIND_BEFORE_END) {
+            return "rem5:" + sessionId + ":" + plannedEndMs;
+        }
+        if (cue == TimerVoiceCue.TIME_UP) {
+            return "end0:" + sessionId + ":" + plannedEndMs;
+        }
+        return "";
+    }
+
+    /** 替换云端话术模板变量（{techNo} {itemName} {minutes} {modeLabel} {remindMin}） */
+    public static String renderVoiceTemplate(
+            String template,
+            String techNo,
+            String itemName,
+            int minutes,
+            String modeLabel,
+            int remindMin) {
+        if (template == null || template.trim().isEmpty()) return "";
+        return template
+                .replace("{techNo}", techNo == null ? "" : techNo)
+                .replace("{itemName}", itemName == null ? "" : itemName)
+                .replace("{minutes}", String.valueOf(minutes))
+                .replace("{modeLabel}", modeLabel == null ? "" : modeLabel)
+                .replace("{remindMin}", String.valueOf(remindMin));
+    }
+
+    /** 判断 HTTP 状态是否属于「结果待确认」（可能服务端已生效但回包未达） */
+    public static boolean isUncertainHttpStatus(int status) {
+        return status <= 0 || status == 408 || status == 429 || status >= 500;
+    }
+
+    // ───────────────────────── OTA 自更新校验策略 ─────────────────────────
+
+    public static String otaRejectReason(
+            String ownPackage,
+            String manifestPackage,
+            long offeredVersionCode,
+            long installedVersionCode,
+            String fileName,
+            String sha256) {
+        if (ownPackage == null || !ownPackage.equals(manifestPackage)) {
+            return "包名不匹配";
+        }
+        if (offeredVersionCode <= installedVersionCode) {
+            return "latest";
+        }
+        if (fileName == null || !SAFE_APK_FILE_PAT.matcher(fileName).matches() || fileName.contains("..")) {
+            return "安装包文件名不合法";
+        }
+        if (sha256 == null || !SHA256_PAT.matcher(sha256.toLowerCase(Locale.US)).matches()) {
+            return "缺少合法 SHA-256 校验值";
+        }
+        return null;
+    }
+
+    /**
+     * 已下载等待安装的缓存包是否保留（与 android-store-app UpdatePolicy.keepStaged 同口径）：
+     * 只有云端清单仍在发布同一个 versionCode 且清单合法时才保留；若云端撤回、回退或换了版本则立即丢弃。
+     */
+    public static boolean keepStagedOta(long stagedVersionCode, long offeredVersionCode, String rejectReason) {
+        return stagedVersionCode > 0L && stagedVersionCode == offeredVersionCode && rejectReason == null;
+    }
+
+    public static boolean mayAutoInstallOta(long offeredVersionCode, long failedVersionCode, int failedCount) {
+        return offeredVersionCode != failedVersionCode || failedCount < MAX_AUTO_UPDATE_FAILURES;
+    }
+
+    public static int failuresAfterOta(long offeredVersionCode, long failedVersionCode, int failedCount) {
+        return offeredVersionCode == failedVersionCode ? (failedCount + 1) : 1;
+    }
+
+    public static boolean isForceUpdatePrompt(long installedVersionCode, long minVersionCode, boolean forcePrompt) {
+        return forcePrompt || (minVersionCode > 0L && installedVersionCode < minVersionCode);
+    }
+}

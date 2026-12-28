@@ -560,8 +560,15 @@ async function blindHidden(db: Db, actor: OpContext['actor'], s: ShiftRecord): P
   return shiftBlindOn(db);
 }
 
+/**
+ * 交班实点 / 应有现金的技术防溢出上限（分，100 亿元 = 1e12 分，为单笔押金技术上限的 10 倍且远低于 JS Number.MAX_SAFE_INTEGER）。
+ * 取消手牌押金 10 万硬上限后，避免单笔或多笔大额现金押金（及跨钱箱退款）导致无法提交盲点或交班（PR #1081 Codex P1）。
+ */
+const SHIFT_CASH_SAFE_MAX_CENTS = 1_000_000_000_000;
+const shiftCountedCash = z.number('实点现金必须是数字').int('实点现金必须精确到分').nonnegative('实点现金不能为负数').max(SHIFT_CASH_SAFE_MAX_CENTS, '实点现金过大');
+
 const BlindCountInput = z.object({
-  countedCash: cents('实点现金'),
+  countedCash: shiftCountedCash,
   countedHkd: z.number('实点港元要精确到港仙').int('实点港元要精确到港仙').min(0, '实点港元不能为负').max(1_000_000_000, '实点港元过大').optional(),
 });
 
@@ -655,13 +662,13 @@ const StartInput = z.object({
   drawer: z.string().regex(CASH_DRAWER_KEY, '钱箱不正确，请刷新后重新选择').nullable().optional(),
 });
 const CloseInput = z.object({
-  countedCash: cents('实点现金'),
+  countedCash: shiftCountedCash,
   /**
    * 员工交班时看到的应有现金；与此刻计算的不一致说明期间又有收款，需要刷新后重新核对。
    * 可以是负数：反结账退的现金算在执行人的班次（R1.2），备用金为 0 的值班经理反结账别人的现金单后应有现金为负，
    * 同一钱箱的人合并核对时与原收款班次相抵
    */
-  expectedCash: z.number('应有现金必须是数字').int('应有现金必须精确到分').min(-1_000_000_000, '应有现金过大').max(1_000_000_000, '应有现金过大'),
+  expectedCash: z.number('应有现金必须是数字').int('应有现金必须精确到分').min(-SHIFT_CASH_SAFE_MAX_CENTS, '应有现金过大').max(SHIFT_CASH_SAFE_MAX_CENTS, '应有现金过大'),
   note: z.string().trim().max(200, '备注最多 200 字').default(''),
   handedTo: z.number().int().positive().nullable().default(null),
   /** 港元（8.2.30）：本班次收过港元时要填实点港元（港仙），并带上看到的应有港元；没收过不带 */

@@ -17,7 +17,7 @@ import { unservedDishesOf } from '../dining';
 import { dealAmountsOf, dealGroupViews, dealPlanOf, passAmountsOf } from '../group-deal';
 import { memberDiscountPreview } from '../member-discounts';
 import { otaPrepaidHints } from '../ota';
-import { cashierRoomFees, loadRoomCenterRules } from '../room-center-fees';
+import { cashierRoomFees, loadStoredRoomCenterRules } from '../room-center-fees';
 import { cashierStayDues } from '../rooms';
 import { roomOvernightOf } from '../room-overnight';
 import { loadSettings } from '../settings';
@@ -146,7 +146,7 @@ export async function previewCheckout(
     // 房费（福田店：只在收银台收）：与结账时同一个算法，按此刻算
     const roomFees = await cashierRoomFees(tx, ids, at);
     // 5e-4a（JG45）：收银台「退房并结账」——门店打开「新房费计价」以后，还住着客房的按此刻退房要补的房费算（与前台退房、结账入账同一个算法）
-    const newRoomFee = opts.roomCheckout ? (await loadRoomCenterRules(tx)).newRoomFee.enabled : false;
+    const newRoomFee = opts.roomCheckout ? (await loadStoredRoomCenterRules(tx)).newRoomFee.enabled : false;
     const stayDues = newRoomFee ? await cashierStayDues(tx, deps, ids, at) : [];
     const oneStep = stayDues.filter((d) => d.depositBalance === 0);
     // 5e-4a：按价格表开的轰趴房「结束并结账」——结束要收的房费（与「结束使用」同一个算法）算进付费那位的应收
@@ -157,7 +157,7 @@ export async function previewCheckout(
       WHERE c.bill_line_id IN ${tx(lines.length ? lines.map((l) => Number(l.id)) : [0])}`;
     const overnightOf = new Map<number, RoomFeeOvernight>();
     if (roomFees.length || feeLines.length) {
-      const standard = (await loadRoomCenterRules(tx)).overnightStandard;
+      const standard = (await loadStoredRoomCenterRules(tx)).overnightStandard;
       for (const f of [...roomFees.map((x) => ({ registrationId: x.registrationId, spaceId: x.spaceId })), ...feeLines]) {
         const id = Number(f.registrationId);
         if (!overnightOf.has(id)) overnightOf.set(id, { registrationId: id, overnight: await roomOvernightOf(tx, Number(f.spaceId), [id], standard) });

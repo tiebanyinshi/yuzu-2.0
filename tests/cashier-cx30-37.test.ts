@@ -153,9 +153,9 @@ describe('CX32 几个人一起外出', () => {
     expect(await deposits(free.id)).toEqual([]);
     expect((await visitOf(free.id)).awaySince).toBeNull();
 
-    // 第二张超过门店设的一笔上限：第一张的预付、锁牌一起回滚
+    // 第二张超过门店设的一笔上限：第一张的预付、锁牌一起回滚（单笔上限不能小于先填好的默认押金，先将默认押金调至 0）
     const other = await enter();
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositMaxCents: 5000 })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositDefaultCents: 0, tagDepositMaxCents: 5000 })).status).toBe(200);
     try {
       const big = await batch({
         items: [
@@ -165,7 +165,7 @@ describe('CX32 几个人一起外出', () => {
       });
       expect(code(big)).toBe('DEPOSIT_TOO_LARGE');
     } finally {
-      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositMaxCents: 10_000_000 })).status).toBe(200);
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { tagDepositDefaultCents: 10000, tagDepositMaxCents: null })).status).toBe(200);
     }
     for (const v of [free, other]) {
       expect(await locks(v.id)).toEqual([]);

@@ -7,7 +7,18 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APP_SHORT_NAMES, appManifest } from '../src/shared/app-manifest';
 import { SETTABLE_INSTANCES } from '../src/shared/instance';
-import { downloadPage, guessPlatform, headLinks, parseTopLevelYaml, readAndroidRelease, readWindowsRelease, requestOrigin, type DevicePlatform } from '../src/server/modules/app-downloads';
+import {
+  downloadPage,
+  guessPlatform,
+  headLinks,
+  parseTopLevelYaml,
+  readAndroidRelease,
+  readRoomPanelRelease,
+  readWindowsRelease,
+  requestOrigin,
+  type DevicePlatform,
+  type RoomPanelRelease,
+} from '../src/server/modules/app-downloads';
 
 const WINDOWS_YML = `version: 1.0.2
 files:
@@ -128,5 +139,72 @@ describe('下载页读清单', () => {
     expect(requestOrigin('http', '192.168.1.10:3000')).toBe('http://192.168.1.10:3000');
     expect(requestOrigin('http', 'evil"><script>')).toBeNull();
     expect(requestOrigin('http', undefined)).toBeNull();
+  });
+
+  it('小为智能面板「包房钟控」清单：支持扁平与 apks.universal、防路径穿越、缺清单时不额外占位', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'yuzu-apps-panel-'));
+    const goodSha = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    try {
+      mkdirSync(join(dir, 'room-panel'));
+      expect(readRoomPanelRelease(dir)).toBeNull();
+
+      writeFileSync(join(dir, 'secret.apk'), 'S');
+      for (const body of [
+        '{bad',
+        JSON.stringify({ package: 'com.evil.app', versionName: '2.0.0', file: 'ok.apk' }),
+        JSON.stringify({ package: 'com.tangqi.roompanel', versionName: '2.0.0', file: '../secret.apk' }),
+        JSON.stringify({ package: 'com.tangqi.roompanel', versionName: '2.0.0', file: 'missing.apk' }),
+      ]) {
+        writeFileSync(join(dir, 'room-panel', 'latest.json'), body);
+        expect(readRoomPanelRelease(dir), body).toBeNull();
+      }
+
+      writeFileSync(join(dir, 'room-panel', 'panel-v2.0.0.apk'), 'PK123456');
+      writeFileSync(
+        join(dir, 'room-panel', 'latest.json'),
+        JSON.stringify({
+          package: 'com.tangqi.roompanel',
+          versionCode: 200000,
+          versionName: '2.0.0',
+          file: 'panel-v2.0.0.apk',
+          sha256: goodSha,
+          notes: '支持<云端>自更新',
+        }),
+      );
+      const flat: RoomPanelRelease | null = readRoomPanelRelease(dir);
+      expect(flat).toMatchObject({
+        versionName: '2.0.0',
+        versionCode: 200000,
+        file: 'panel-v2.0.0.apk',
+        url: '/apps/room-panel/panel-v2.0.0.apk',
+        size: 8,
+        sha256: goodSha,
+        notes: '支持<云端>自更新',
+      });
+
+      // 也兼容 apks.universal 结构
+      writeFileSync(
+        join(dir, 'room-panel', 'latest.json'),
+        JSON.stringify({
+          package: 'com.tangqi.roompanel',
+          versionCode: 200100,
+          versionName: '2.0.1',
+          apks: { universal: { file: 'panel-v2.0.0.apk', sha256: goodSha } },
+        }),
+      );
+      expect(readRoomPanelRelease(dir)).toMatchObject({ versionName: '2.0.1', versionCode: 200100, file: 'panel-v2.0.0.apk' });
+
+      // 渲染卡片时正确转义说明文本；未提供时不出现该卡片
+      const htmlWith = downloadPage({ instance: 'prod', version: '1', origin: 'https://sys.yuzusystem.xyz', android: null, windows: null, roomPanel: flat, platform: null });
+      expect(htmlWith).toContain('id="room-panel"');
+      expect(htmlWith).toContain('/apps/room-panel/panel-v2.0.0.apk');
+      expect(htmlWith).toContain('支持&lt;云端&gt;自更新');
+      expect(htmlWith).not.toContain('支持<云端>自更新');
+
+      const htmlWithout = downloadPage({ instance: 'prod', version: '1', origin: null, android: null, windows: null, roomPanel: null, platform: null });
+      expect(htmlWithout).not.toContain('id="room-panel"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

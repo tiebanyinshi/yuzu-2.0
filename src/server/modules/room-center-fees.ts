@@ -31,7 +31,7 @@ import { catalogRoomPrices } from './room-price';
 import { chargedOfRun, feeRunFacts, feeRunQuote, moveFeeRunTx, runningFeeRun, runningFeeRuns, segmentFeeRun, type FeeRun, type FeeRunSegment } from './room-fee-runs-core';
 import { feePlansByCategory, feeSourceOf, pricePlansByCategory } from './room-fee-plans';
 
-/** 存着的房态中心规则（后台改规则时在锁里读它、改完写回；不带从房型算出来的几样） */
+/** 门店保存的房态中心规则。收银只核对计费规则和开关，不需要从房型补虫洞业态。涉及虫洞位判定时用 loadRoomCenterRules。 */
 export async function loadStoredRoomCenterRules(db: Db): Promise<RoomCenterRules> {
   const row = await settingRow<unknown>(db, ROOM_CENTER_RULES_KEY);
   return normalizeRoomCenterRules(row?.value ?? DEFAULT_ROOM_CENTER_RULES);
@@ -308,7 +308,7 @@ export interface CashierRoomFee {
  */
 export async function cashierRoomFees(db: Db, visitIds: number[], at: Date): Promise<CashierRoomFee[]> {
   if (visitIds.length === 0) return [];
-  const rules = await loadRoomCenterRules(db);
+  const rules = await loadStoredRoomCenterRules(db);
   const planned = newRoomFeeUsed(rules) ? await cashierPlanFees(db, visitIds, at) : [];
   if (!rules.roomFees.some((f) => f.enabled && f.feeItemId) && !rules.roomPrice.enabled) return planned;
   // later：这一段里有比它先登记、时间上连着的（同房加人的后来者）；othersOpen：这间房里还有这次不结账的客人开着的登记单（房间没结束）
@@ -519,7 +519,7 @@ export async function carryFeeRunTx(tx: Tx, a: { fromSpaceId: number; to: { spac
 export async function lockRoomFeeRoomsTx(tx: Tx, visitIds: number[]): Promise<void> {
   if (visitIds.length === 0) return;
   // 与 cashierRoomFees 同一个前提：没打开过新房费计价、也没开旧的房费的店不收房费，不碰登记单（升级用例在旧库上结账也照旧）
-  const rules = await loadRoomCenterRules(tx);
+  const rules = await loadStoredRoomCenterRules(tx);
   const used = newRoomFeeUsed(rules);
   if (!used && !rules.roomFees.some((f) => f.enabled && f.feeItemId) && !rules.roomPrice.enabled) return;
   const rows = await tx<{ spaceId: number }[]>`

@@ -11,7 +11,7 @@ import type { DeductionRule } from '@shared/deduction';
 import { fundsOf, splitWallet } from '@shared/wallet-lots';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import type { PayTxView } from '@shared/integrations';
-import { MAX_TAG_DEPOSIT, splitPrepay, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, type PrepayQuote, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
+import { splitPrepay, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_SAFE_MAX_CENTS, type PrepayQuote, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
 import { api, errorMessage } from '../../lib/api';
 import { formatTime } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
@@ -74,8 +74,8 @@ export async function askPrepay(o: {
   /** 能不能用这位会员的储值收（有会员、正常、有消费权限） */
   walletOk: boolean;
   deductionRule: DeductionRule;
-  /** 门店设的一笔上限（后台「收银台」；不超过 ¥100,000） */
-  maxCents: number | undefined;
+  /** 门店设的一笔上限（后台「收银台」；null = 不限金额） */
+  maxCents: number | null | undefined;
   /** 锁牌外出：可以只锁牌不收钱（店主 2026-12-04 FL2：押金可收可不收） */
   allowNone?: boolean;
   /** 问谁付的（F8 问；锁牌外出不问，少按一次回车） */
@@ -152,9 +152,12 @@ export async function askPrepay(o: {
     toast({ tone: 'error', title: short, body: '少收一部分请按 F8 预付当前消费' });
     return null;
   }
-  const max = Math.min(MAX_TAG_DEPOSIT, o.maxCents ?? MAX_TAG_DEPOSIT);
-  if (amount > max) {
-    toast({ tone: 'error', title: `一笔最多 ${formatYuan(max)}`, body: '上限在后台「收银台」里设' });
+  if (amount > TAG_DEPOSIT_SAFE_MAX_CENTS) {
+    toast({ tone: 'error', title: '金额过大，请核对' });
+    return null;
+  }
+  if (o.maxCents != null && amount > o.maxCents) {
+    toast({ tone: 'error', title: `一笔押金 / 预付最多 ${formatYuan(o.maxCents)}（后台「收银台」设的上限）` });
     return null;
   }
   let payerNote = '';

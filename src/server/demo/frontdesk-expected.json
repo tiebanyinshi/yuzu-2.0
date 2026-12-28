@@ -119,7 +119,7 @@
       "president": { "floorPct": 0, "maxAmountCents": null }
     },
     "tagDepositDefaultCents": 10000,
-    "tagDepositMaxCents": 10000000,
+    "tagDepositMaxCents": null,
     "billUnlockRequireAuth": false,
     "ticketDowngradeRequireAuth": false,
     "hkdRatePpm": null,

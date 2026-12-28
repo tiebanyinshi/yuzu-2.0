@@ -15,10 +15,54 @@ export const TAG_DEPOSIT_METHOD_LABELS: Record<HeldDepositMethod, string> = {
 };
 
 /**
- * 一笔押金最多多少（分）：硬上限 ¥100,000（8.3.28 I05 预付当前消费按此刻应收收，原来的 ¥10,000 不够）；
- * 门店在后台「收银台」设的上限（tagDepositMaxCents）不能超过它
+ * 押金 / 预付的技术防溢出上限（分，¥999,999,999.99 ≈ 10 亿元，与 @shared/money 的 parseYuan 9 位元 + 2 位分范围一致）。
+ * 仅为防止整数溢出与异常大请求的技术阈值，不是业务上限（远低于 JS Number.MAX_SAFE_INTEGER 且 PostgreSQL bigint 充裕）；
+ * 业务单笔上限由门店在后台「收银台」设（frontdesk_rules.tagDepositMaxCents），默认 null（不限金额，店主 2026-12-28 YJ1）。
  */
-export const MAX_TAG_DEPOSIT = 10_000_000;
+export const TAG_DEPOSIT_SAFE_MAX_CENTS = 99_999_999_999;
+
+/**
+ * 历史硬上限默认值（分，¥100,000，8.3.28 I05 至 2026-12-28）：
+ * 存量门店升级前每次保存收银台规则时旧页面都会自动写进 tagDepositMaxCents: 10_000_000；
+ * 读取未带新版标记（tagDepositMaxV2）的存量规则时，若正好等于此旧默认值则平滑视作 null（不限），刻意调过其他值的保留。
+ */
+export const LEGACY_TAG_DEPOSIT_MAX_CENTS = 10_000_000;
+
+/**
+ * 解析后台存的「一笔押金 / 预付最多多少（分）」（R36 前后端共用）：
+ *   · null / 未设 → null（不限金额）；
+ *   · 未带新版标记（tagDepositMaxV2 !== true）且值正好等于历史默认值 10_000_000 → 平滑升级为 null（不限）；
+ *   · 未带新版标记但门店曾刻意调成别的值（如 50_000 = ¥500）→ 尊重保留原设值；
+ *   · 带新版标记（tagDepositMaxV2 === true）→ 严格按存储值生效（即使店主特意填 100,000 元也按 10_000_000 分拦截）。
+ */
+export function resolveTagDepositMaxCents(raw: { tagDepositMaxCents?: unknown; tagDepositMaxV2?: unknown } | null | undefined): number | null {
+  const v = raw?.tagDepositMaxCents;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) return null;
+  if (raw?.tagDepositMaxV2 !== true && v === LEGACY_TAG_DEPOSIT_MAX_CENTS) return null;
+  return Math.min(v, TAG_DEPOSIT_SAFE_MAX_CENTS);
+}
+
+/**
+ * 校验后台「手牌押金先填好的金额」与「一笔押金 / 预付最多多少」（R36 前后端共用）：
+ *   · defaultCents：0（不预填）– TAG_DEPOSIT_SAFE_MAX_CENTS 的整数分；
+ *   · maxCents：null（不限金额），或 100（¥1）– TAG_DEPOSIT_SAFE_MAX_CENTS 的整数分；
+ *   · 填了单笔上限且 defaultCents > 0 时，上限不能小于先填好的默认押金。
+ * 合规返回 null，不合规返回中文原因。
+ */
+export function validateTagDepositRules(defaultCents: number | null, maxCents: number | null): string | null {
+  if (defaultCents === null || !Number.isInteger(defaultCents) || defaultCents < 0 || defaultCents > TAG_DEPOSIT_SAFE_MAX_CENTS) {
+    return '押金金额不正确';
+  }
+  if (maxCents !== null) {
+    if (!Number.isInteger(maxCents) || maxCents < 100 || maxCents > TAG_DEPOSIT_SAFE_MAX_CENTS) {
+      return '一笔押金 / 预付的上限至少填 1 元，或留空表示不限';
+    }
+    if (defaultCents > 0 && defaultCents > maxCents) {
+      return '一笔押金 / 预付的上限不能小于先填好的押金';
+    }
+  }
+  return null;
+}
 /**
  * 押金的种类（8.3.28 I05）：deposit 押金；current_bill_prepay 预付当前消费（防逃单，按此刻应收收，客人外出、A 离场帮 B 先付）；
  * group_master_prepay 团队主牌先离场的预付（I09）。结账时都照押金抵扣
@@ -132,9 +176,11 @@ export function splitPrepay<T>(amount: number, parts: readonly (T & { weight: nu
   const sum = w.reduce((a, b) => a + b, 0);
   const weights = sum > 0 ? w : parts.map(() => 1);
   const total = weights.reduce((a, b) => a + b, 0);
-  const base = weights.map((x) => Math.floor((amount * x) / total));
+  const bigAmount = BigInt(amount);
+  const bigTotal = BigInt(total);
+  const base = weights.map((x) => Number((bigAmount * BigInt(x)) / bigTotal));
   let left = amount - base.reduce((a, b) => a + b, 0);
-  const order = weights.map((x, i) => ({ i, rest: (amount * x) % total })).sort((a, b) => b.rest - a.rest || a.i - b.i);
+  const order = weights.map((x, i) => ({ i, rest: (bigAmount * BigInt(x)) % bigTotal })).sort((a, b) => (b.rest > a.rest ? 1 : b.rest < a.rest ? -1 : a.i - b.i));
   for (const o of order) {
     if (left <= 0) break;
     base[o.i]! += 1;
