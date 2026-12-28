@@ -1,4 +1,5 @@
 // 网吧首版。员工看管理资料，客机网页只拿显示字段和游戏编号。
+import type { Intent, Selection } from './netcafe-services';
 import type { NetcafeSeat } from './netcafe';
 import type { NetcafeMachineState } from './netcafe-monitor';
 
@@ -42,6 +43,9 @@ export interface NetcafeView {
 }
 
 export interface NetcafePoll {
+  handoff?: number;
+  transferHold?: 'source' | 'destination';
+  services?: boolean;
   instance: string;
   seat: NetcafeSeat;
   timezone: string;
@@ -79,6 +83,8 @@ export type GuestSeat =
   | { status: 'denied' }
   | { status: 'ended'; remaining: number };
 export interface GuestScreen {
+  transferHold?: 'source' | 'destination';
+  services?: boolean;
   seat: GuestSeat;
   label: string;
   tariff: string | null;
@@ -94,6 +100,8 @@ export interface GuestScreen {
 // 菜单不变时只传计时与状态。初次打开、重新加载或丢失缓存时不传版本，取完整菜单。
 export type GuestFrame = GuestScreen | (Omit<GuestScreen, 'games'> & { games: null; menuVersion: number });
 export interface NetcafeBridge {
+  options?: () => Promise<Selection>;
+  request?: (intent: Intent | null) => Promise<string>;
   screen: (menuVersion?: number) => Promise<GuestFrame>;
   end: () => Promise<void>;
   launch: (id: number) => Promise<void>;

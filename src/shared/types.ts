@@ -80,6 +80,7 @@ export interface StoreRules extends Tunables {
 
 export interface SessionInfo {
   netcafeEnabled?: boolean;
+  netcafeDesk?: boolean;
   staff: StaffBrief;
   permissions: Permission[];
   storeName: string;

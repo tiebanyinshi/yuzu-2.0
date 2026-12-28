@@ -48,6 +48,7 @@ import {
   type UsageRules,
 } from '@shared/usages';
 import { netcafeIndicator, type NetcafeReport } from '@shared/netcafe-monitor';
+import { onNetcafeOpen } from './netcafe-power';
 import { defaultTier, tierPrice } from '@shared/catalog';
 import { formatYuan } from '@shared/money';
 import { partyRoomFee, type PartyRoomPriceView } from '@shared/party-room-price';
@@ -388,6 +389,19 @@ export async function usageBoard(db: Db): Promise<UsageBoard> {
   );
   // 只在已经有电脑绑定的同店休闲业态显示。未启用的店和桌球等其他台位保持原样。
   const machineTypes = new Set(spaces.filter((s) => s.lastState !== null && rules.leisureTypes?.includes(s.businessType)).map((s) => s.businessType));
+  const moves = new Map<number, NonNullable<UsageBoardSpace['transfer']>>();
+  if (machineTypes.size && open.size) {
+    const active = await db<
+      { spaceId: number; targetSpaceId: number; source: string; destination: string; done: boolean }[]
+    >`SELECT r.space_id,r.target_space_id,a.code AS source,b.code AS destination,r.status='done' AS done
+    FROM netcafe_requests r JOIN space_usages u ON u.id=r.usage_id AND u.store_id=r.store_id AND u.status='open'
+    JOIN spaces a ON a.id=r.space_id AND a.store_id=r.store_id JOIN spaces b ON b.id=r.target_space_id AND b.store_id=r.store_id
+    WHERE r.store_id=${currentStoreId()} AND r.kind='transfer' AND r.status IN ('accepted','done')`;
+    for (const { spaceId, targetSpaceId, ...move } of active) {
+      moves.set(spaceId, move);
+      moves.set(targetSpaceId, move);
+    }
+  }
   const now = Date.now();
   return {
     businessTypes: rules.businessTypes,
@@ -397,7 +411,8 @@ export async function usageBoard(db: Db): Promise<UsageBoard> {
       const report = lastState ? { lastSeenAt, lastState, conflictAt } : null;
       return {
         ...sp,
-        ...(machineTypes.has(sp.businessType) ? { machine: netcafeIndicator(report, open.has(sp.id), now) } : {}),
+        ...(machineTypes.has(sp.businessType) ? { machine: netcafeIndicator(report, moves.get(sp.id)?.done ? !open.has(sp.id) : open.has(sp.id), now) } : {}),
+        ...(moves.has(sp.id) ? { transfer: moves.get(sp.id)! } : {}),
         priced: p ? chargedSnapshot(p) : pricingOf(rules, sp.businessType) !== null || catalog.has(Number(sp.id)),
         pricing: p ? null : (views.get(sp.businessType) ?? null),
         catalog: p ? null : (catalog.get(Number(sp.id)) ?? null),
@@ -538,7 +553,9 @@ export async function openUsageTx(
   }
   const [busy] = await tx<{ usageNo: string; tagCode: string }[]>`
     SELECT u.usage_no, h.code AS tag_code FROM space_usages u JOIN visits v ON v.id = u.visit_id JOIN hand_tags h ON h.id = v.tag_id
-    WHERE u.space_id = ${space.id} AND u.status = 'open'`;
+    WHERE u.status = 'open' AND u.store_id=${currentStoreId()} AND (u.space_id = ${space.id} OR u.id IN (
+      SELECT r.usage_id FROM netcafe_requests r WHERE r.store_id=${currentStoreId()} AND r.target_space_id=${space.id} AND r.kind='transfer' AND r.status IN ('accepted','done')
+    ))`;
   if (busy) throw conflict('USAGE_TAKEN', `${space.code} 正在使用（${busy.usageNo}，手牌 ${busy.tagCode}），先结束这张再开单`);
   // 8.3.47（休1，店主按原型定）：一张手牌在「休闲娱乐」业态（台位 leisureTypes 与按人按小时房型互通）里同时只开一台；
   // 5e-3b 起加进别人那一台（按人按小时）的也算，付费人先走后不再占原房；别的业态（派对房等）照旧不管
@@ -596,6 +613,7 @@ export async function openUsageTx(
   }
   // 实时位置：使用人在那间房（一并登记的几位也在）
   await locateUsage(tx, visit!.id, space.id, usageId, { at, staffId: ctx.actor.id });
+  await onNetcafeOpen(tx, deps, space, usageId, key, ctx.actor.id);
   for (const id of otherIds) await locateUsage(tx, id, space.id, usageId, { at, staffId: ctx.actor.id });
   await auditOp(tx, ctx, {
     action: 'usage_open',
