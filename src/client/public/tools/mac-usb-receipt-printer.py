@@ -96,7 +96,7 @@ def parse_serial_from_uri(uri_or_serial: str | None) -> str | None:
 
 
 def normalize_origin(raw: str | None) -> str | None:
-    if not raw:
+    if not raw or "\r" in raw or "\n" in raw:
         return None
     s = raw.strip()
     if not s:
@@ -107,12 +107,18 @@ def normalize_origin(raw: str | None) -> str | None:
         return None
     if u.scheme not in ("http", "https") or not u.hostname:
         return None
+    scheme = "https" if u.scheme == "https" else "http"
+    raw_host = u.hostname.lower()
+    if raw_host != "::1" and not re.fullmatch(r"[a-z0-9.-]{1,253}", raw_host):
+        return None
     port = u.port
-    default_port = 443 if u.scheme == "https" else 80
-    host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname.lower()
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    default_port = 443 if scheme == "https" else 80
+    host = f"[{raw_host}]" if ":" in raw_host else raw_host
     if port and port != default_port:
-        return f"{u.scheme}://{host}:{port}"
-    return f"{u.scheme}://{host}"
+        return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{host}"
 
 
 def is_default_allowed_origin(origin: str) -> bool:
@@ -149,7 +155,10 @@ def origin_allowed(origin: str | None, allow_origins: Sequence[str]) -> str | No
     if not norm:
         return None
     if allow_origins:
-        return norm if norm in allow_origins else None
+        for candidate in allow_origins:
+            if candidate == norm:
+                return candidate
+        return None
     return norm if is_default_allowed_origin(norm) else None
 
 
@@ -1300,7 +1309,7 @@ class TcpUsbRelayServer:
         self,
         transport: PyUsbTransport,
         *,
-        host: str = "0.0.0.0",
+        host: str = DEFAULT_HTTP_HOST,
         port: int = 9101,
         allow_ips: Sequence[str] = (),
         log_fn: Any = print,
@@ -1421,15 +1430,21 @@ def create_http_server(
                 return False, None
             return True, allowed
 
+        def _send_cors_origin(self, cors_origin: str | None) -> None:
+            if not cors_origin:
+                return
+            safe = cors_origin.replace("\r", "").replace("\n", "")
+            if safe and re.fullmatch(r"https?://[a-z0-9.\-\[\]:]+", safe):
+                self.send_header("Access-Control-Allow-Origin", safe)
+                self.send_header("Vary", "Origin")
+
         def _send_json(self, status: int, body: dict[str, Any], cors_origin: str | None) -> None:
             payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
-            if cors_origin:
-                self.send_header("Access-Control-Allow-Origin", cors_origin)
-                self.send_header("Vary", "Origin")
+            self._send_cors_origin(cors_origin)
             self.send_header("Access-Control-Allow-Private-Network", "true")
             self.end_headers()
             self.wfile.write(payload)
@@ -1439,9 +1454,7 @@ def create_http_server(
             if not ok:
                 return
             self.send_response(204)
-            if cors_origin:
-                self.send_header("Access-Control-Allow-Origin", cors_origin)
-                self.send_header("Vary", "Origin")
+            self._send_cors_origin(cors_origin)
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -1614,6 +1627,8 @@ def install_launch_agent(args: argparse.Namespace) -> Path:
         cmd.extend(["--allow-origin", args.allow_origin])
     if args.relay_port:
         cmd.extend(["--relay-port", str(args.relay_port)])
+        if args.relay_listen and args.relay_listen != DEFAULT_HTTP_HOST:
+            cmd.extend(["--relay-listen", args.relay_listen])
     if args.allow_ip:
         cmd.extend(["--allow-ip", args.allow_ip])
     log_path = str(Path.home() / "Library" / "Logs" / f"{LAUNCH_AGENT_LABEL}.log")
@@ -1649,12 +1664,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT, help=f"本机 HTTP 服务端口（默认 {DEFAULT_HTTP_PORT}，仅监听 127.0.0.1）")
     p.add_argument("--allow-origin", default="", help="可选：限制允许访问的网页源（逗号隔开，如 https://sys.yuzusystem.xyz）")
     p.add_argument("--relay-port", type=int, default=0, help="可选：同时开启 TCP 打印中继端口（如 9101，替代已删 CUPS 队列给服务器直连）")
-    p.add_argument("--relay-listen", default="0.0.0.0", help="TCP 中继监听网卡（默认 0.0.0.0）")
+    p.add_argument("--relay-listen", default=DEFAULT_HTTP_HOST, help="TCP 中继监听网卡（默认 127.0.0.1；跨机直连请指定本机固定局域网 IP）")
     p.add_argument("--allow-ip", default="", help="可选：TCP 中继允许来源 IP（逗号隔开）")
     p.add_argument("--dry-run-dir", default="", help="离线验收模式：不连真机，把 ESC/POS .bin 与 .pbm 存到该目录")
     p.add_argument("--list", action="store_true", help="枚举匹配的 USB 打印机及 bulk OUT 端点后退出")
     p.add_argument("--test-short", action="store_true", help="立即打印一张 80mm 中文短单并自动半切")
-    p.add_argument("--test-long", action="store_true", help="立即打印一张 80mm 超长中文单据（45 项不断开、末尾半切）")
+    p.add_argument("--test-long", action="store_true", help="立即打印一张 80mm 超长中文单据（60 项不断开、末尾半切）")
     p.add_argument("--text", default="", help="把指定中文文本转为 576 点宽黑白位图并用 GS v 0 发送打印")
     p.add_argument("--text-file", default="", help="读取 UTF-8 文本文件转为 576 点宽黑白位图打印")
     p.add_argument("--title", default="", help="配合 --text / --text-file 使用的顶部黑底标题")
