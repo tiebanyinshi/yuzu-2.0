@@ -117,7 +117,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private TextView tvRoomTitle;
     private TextView tvSyncBadge;
     private TextView tvServerClock;
-    private Button btnChangeRoom;
     private LinearLayout bannerUpdate;
     private TextView tvUpdateText;
     private Button btnUpdateAction;
@@ -131,16 +130,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     // 主体页面状态
     private ClockMonitorService.Snapshot latestSnapshot;
     private int selectedSessionId = -1;
-    private boolean changingRoom = false;
-    private TerminalModels.BindOptions bindOptions;
-    private String selectedBindTypeKey = "";
-    private boolean bindLoading = false;
-    private String bindLoadError = "";
-
-    // 登录与上钟表单状态
-    private String loginUsernameDraft = "";
-    private String loginPasswordDraft = "";
-    private String loginError = "";
     private boolean actionBusy = false;
 
     private int startFormSessionId = -1;
@@ -162,6 +151,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private TextView liveSubClockView;
     private TextView liveUndoTextView;
     private TextView liveVoiceLogView;
+    private TextView livePairCountdownView;
     private int renderedSessionIdForLive = -1;
     private String lastRenderedUiSignature = "";
 
@@ -524,18 +514,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         topBtnLp.rightMargin = dp(8);
         topBar.addView(btnRefresh, topBtnLp);
 
-        btnChangeRoom = makeButton("换房", false, 13f);
-        btnChangeRoom.setVisibility(View.GONE);
-        btnChangeRoom.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                changingRoom = true;
-                loadBindOptionsAsync();
-                forceRenderNativeBody();
-            }
-        });
-        topBar.addView(btnChangeRoom, topBtnLp);
-
         Button btnBackXiaowei = makeButton("返回小为", false, 13f);
         btnBackXiaowei.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -624,31 +602,29 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         ClockMonitorService.Snapshot snap = latestSnapshot;
         PendingOpStore.PendingOp pExt = pendingStore.load(PendingOpStore.KIND_EXTEND, config.getServerOrigin());
         PendingOpStore.PendingOp pCall = pendingStore.load(PendingOpStore.KIND_CALL, config.getServerOrigin());
-        PendingOpStore.PendingOp pBind = pendingStore.load(PendingOpStore.KIND_BIND, config.getServerOrigin());
 
         StringBuilder sb = new StringBuilder();
         sb.append(config.getServerOrigin()).append('|')
                 .append(config.getCallButtonLabel()).append('|')
-                .append(changingRoom).append('|')
-                .append(bindLoading).append('|')
-                .append(selectedBindTypeKey).append('|')
-                .append(bindLoadError).append('|')
                 .append(actionBusy).append('|')
-                .append(loginError).append('|')
                 .append(selectedSessionId).append('|')
                 .append(verifiedTech != null ? verifiedTech.id : 0).append('|')
                 .append(startError).append('|')
                 .append(undoKind).append('|')
                 .append(pExt != null ? pExt.key : "").append('|')
-                .append(pCall != null ? pCall.key : "").append('|')
-                .append(pBind != null ? pBind.key : "").append('|');
+                .append(pCall != null ? pCall.key : "").append('|');
         if (snap == null) {
             sb.append("null");
         } else {
-            sb.append(snap.unauthorized).append('|')
-                    .append(snap.offline).append('|')
+            sb.append(snap.offline).append('|')
                     .append(snap.lastError).append('|')
                     .append(snap.lastVoiceLog).append('|');
+            if (snap.deviceState != null) {
+                sb.append(snap.deviceState.state).append(':')
+                        .append(snap.deviceState.code).append(':')
+                        .append(snap.deviceState.expiresAtMs).append(':')
+                        .append(snap.deviceState.reason).append('|');
+            }
             if (snap.view != null) {
                 sb.append(snap.view.bound).append('|')
                         .append(snap.view.roomId).append('|')
@@ -687,19 +663,25 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         ClockMonitorService.Snapshot snap = latestSnapshot;
         if (snap != null && snap.view != null && snap.view.bound) {
             tvRoomTitle.setText(snap.view.roomLabel);
-            btnChangeRoom.setVisibility(View.VISIBLE);
         } else {
             String last = config.getLastRoomLabel();
             tvRoomTitle.setText(last.isEmpty() ? "包房钟控 · 汤崎" : (last + "（未绑定）"));
-            btnChangeRoom.setVisibility(View.GONE);
         }
 
         if (snap == null) {
             tvSyncBadge.setText("● 连接云端中");
             tvSyncBadge.setTextColor(C_GOLD);
             tvSyncBadge.setBackground(roundRect(C_BG_CARD, dp(99), dp(1), C_LINE));
-        } else if (snap.unauthorized) {
-            tvSyncBadge.setText("● 需登录终端号");
+        } else if (snap.view != null && snap.view.bound && !snap.offline) {
+            tvSyncBadge.setText("● 康美/钟房在线联动");
+            tvSyncBadge.setTextColor(C_OK);
+            tvSyncBadge.setBackground(roundRect(C_OK_BG, dp(99), dp(1), C_OK));
+        } else if (snap.deviceState != null && snap.deviceState.isAccountOff()) {
+            tvSyncBadge.setText("● 终端号已停用");
+            tvSyncBadge.setTextColor(C_ERR);
+            tvSyncBadge.setBackground(roundRect(C_ERR_BG, dp(99), dp(1), C_ERR));
+        } else if (snap.deviceState != null && snap.deviceState.isPending()) {
+            tvSyncBadge.setText("● 待后台输码绑定");
             tvSyncBadge.setTextColor(C_WARN);
             tvSyncBadge.setBackground(roundRect(C_WARN_BG, dp(99), dp(1), C_WARN));
         } else if (snap.offline) {
@@ -707,9 +689,9 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             tvSyncBadge.setTextColor(C_ERR);
             tvSyncBadge.setBackground(roundRect(C_ERR_BG, dp(99), dp(1), C_ERR));
         } else {
-            tvSyncBadge.setText("● 康美/钟房在线联动");
-            tvSyncBadge.setTextColor(C_OK);
-            tvSyncBadge.setBackground(roundRect(C_OK_BG, dp(99), dp(1), C_OK));
+            tvSyncBadge.setText("● 正在获取设备码");
+            tvSyncBadge.setTextColor(C_GOLD);
+            tvSyncBadge.setBackground(roundRect(C_BG_CARD, dp(99), dp(1), C_LINE));
         }
     }
 
@@ -732,8 +714,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     }
 
     private PendingOpStore.PendingOp firstPendingOp(String origin) {
-        PendingOpStore.PendingOp b = pendingStore.load(PendingOpStore.KIND_BIND, origin);
-        if (b != null) return b;
         PendingOpStore.PendingOp e = pendingStore.load(PendingOpStore.KIND_EXTEND, origin);
         if (e != null) return e;
         return pendingStore.load(PendingOpStore.KIND_CALL, origin);
@@ -797,6 +777,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         liveSubClockView = null;
         liveUndoTextView = null;
         liveVoiceLogView = null;
+        livePairCountdownView = null;
         activeBadgeInput = null;
         activeTagInput = null;
         renderedSessionIdForLive = -1;
@@ -805,35 +786,20 @@ public final class MainActivity extends Activity implements ClockMonitorService.
 
         ClockMonitorService.Snapshot snap = latestSnapshot;
         if (snap == null) {
-            if (!config.getSessionToken().isEmpty()) {
-                bodyContainer.addView(buildConnectingView("正在连接门店系统并同步本房钟单…"));
-            } else {
-                bodyContainer.addView(buildLoginView());
-            }
-            return;
-        }
-        if (snap.unauthorized) {
-            bodyContainer.addView(buildLoginView());
+            bodyContainer.addView(buildConnectingView("正在连接门店系统并核对设备绑定…"));
             return;
         }
         TerminalModels.TerminalView view = snap.view;
-        PendingOpStore.PendingOp pendingBind = pendingStore.load(PendingOpStore.KIND_BIND, config.getServerOrigin());
-        if (view == null) {
-            bodyContainer.addView(buildConnectingView(snap.offline ? snap.lastError : "正在获取包房钟单…"));
+        if (view != null && view.bound) {
+            bodyContainer.addView(buildMainTerminalView(view));
+            updateLiveClockViews();
             return;
         }
-        if (!view.bound || changingRoom || pendingBind != null) {
-            if (bindOptions == null && !bindLoading && bindLoadError.isEmpty()) {
-                loadBindOptionsAsync();
-            }
-            bodyContainer.addView(buildBindRoomView(view.bound ? view.roomId : -1));
-            return;
-        }
-        bodyContainer.addView(buildMainTerminalView(view));
+        bodyContainer.addView(buildPairCodeView(snap.deviceState, snap.offline, snap.lastError));
         updateLiveClockViews();
     }
 
-    // ───────────────────────── 界面 1：终端号登录 ─────────────────────────
+    // ───────────────────────── 界面 1：免账号登录 · 6 位设备码后台匹配 ─────────────────────────
 
     private View buildConnectingView(String message) {
         LinearLayout box = new LinearLayout(this);
@@ -848,12 +814,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         tv.setGravity(Gravity.CENTER);
         box.addView(tv);
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rLp.topMargin = dp(18);
-
         Button retry = makeButton("立即重试", true, 15f);
         retry.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -862,123 +822,160 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 if (svc != null) svc.triggerImmediateSync();
             }
         });
-        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(dp(150), dp(46));
-        b1.rightMargin = dp(12);
-        row.addView(retry, b1);
-
-        Button relogin = makeButton("切换账号", false, 15f);
-        relogin.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                executeLogout();
-            }
-        });
-        row.addView(relogin, new LinearLayout.LayoutParams(dp(150), dp(46)));
-
-        box.addView(row, rLp);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(dp(170), dp(46));
+        rLp.topMargin = dp(18);
+        box.addView(retry, rLp);
         return box;
     }
 
-    private View buildLoginView() {
+    private View buildPairCodeView(TerminalModels.PanelDeviceState st, boolean offline, String lastError) {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
 
         LinearLayout center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER);
-        center.setPadding(dp(24), dp(18), dp(24), dp(18));
+        center.setPadding(dp(24), dp(16), dp(24), dp(16));
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setBackground(roundRect(C_BG_CARD, dp(16), dp(1), C_LINE));
-        card.setPadding(dp(28), dp(22), dp(28), dp(22));
+        card.setPadding(dp(30), dp(22), dp(30), dp(20));
 
-        TextView title = new TextView(this);
-        title.setText("登录门店包房终端号");
-        title.setTextColor(C_GOLD_HI);
-        title.setTextSize(20f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(title);
+        if (st != null && st.isAccountOff()) {
+            TextView title = new TextView(this);
+            title.setText("这台面板暂时不能使用");
+            title.setTextColor(C_ERR);
+            title.setTextSize(21f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(title);
 
-        TextView sub = new TextView(this);
-        sub.setText("服务器：" + config.getServerOrigin() + "（登录后选择本机所属房间即可永久自动联动康美与钟房）");
-        sub.setTextColor(C_INK_3);
-        sub.setTextSize(12.5f);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(6);
-        subLp.bottomMargin = dp(16);
-        card.addView(sub, subLp);
+            TextView desc = new TextView(this);
+            desc.setText("这台面板背后的门店「包房终端」账号已停用或缺少权限，请联系店长在后台恢复后自动恢复使用。");
+            desc.setTextColor(C_INK_2);
+            desc.setTextSize(14.5f);
+            desc.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dLp.topMargin = dp(12);
+            card.addView(desc, dLp);
 
-        final EditText etUser = makeInput("包房终端账号（如 rt0001）", loginUsernameDraft, false);
-        etUser.addTextChangedListener(simpleWatcher(new TextConsumer() {
-            @Override
-            public void accept(String text) {
-                loginUsernameDraft = text;
-            }
-        }));
-        card.addView(etUser, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+            Button retry = makeButton("重新检测状态", true, 15f);
+            retry.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ClockMonitorService svc = ClockMonitorService.getInstance();
+                    if (svc != null) svc.triggerImmediateSync();
+                }
+            });
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(220), dp(46));
+            bLp.topMargin = dp(18);
+            card.addView(retry, bLp);
+        } else if (offline && (st == null || !st.isPending() || st.code.isEmpty())) {
+            TextView title = new TextView(this);
+            title.setText("暂时连不上门店系统");
+            title.setTextColor(C_WARN);
+            title.setTextSize(21f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(title);
 
-        final EditText etPass = makeInput("终端号密码", loginPasswordDraft, true);
-        etPass.addTextChangedListener(simpleWatcher(new TextConsumer() {
-            @Override
-            public void accept(String text) {
-                loginPasswordDraft = text;
-            }
-        }));
-        LinearLayout.LayoutParams passLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        passLp.topMargin = dp(12);
-        card.addView(etPass, passLp);
-
-        if (!loginError.isEmpty()) {
             TextView err = new TextView(this);
-            err.setText(loginError);
-            err.setTextColor(C_ERR);
-            err.setTextSize(13f);
-            LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            errLp.topMargin = dp(10);
-            card.addView(err, errLp);
+            err.setText((lastError != null && !lastError.isEmpty() ? lastError : "网络未连接或服务器正在重启") + "\n服务器：" + config.getServerOrigin());
+            err.setTextColor(C_INK_2);
+            err.setTextSize(14f);
+            err.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            eLp.topMargin = dp(10);
+            card.addView(err, eLp);
+
+            Button retry = makeButton("立即重试连接", true, 15f);
+            retry.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ClockMonitorService svc = ClockMonitorService.getInstance();
+                    if (svc != null) svc.triggerImmediateSync();
+                }
+            });
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(200), dp(46));
+            bLp.topMargin = dp(18);
+            card.addView(retry, bLp);
+        } else if (st != null && st.isPending() && !st.code.isEmpty()) {
+            TextView title = new TextView(this);
+            title.setText("包房钟控 · 6 位设备码后台绑定房间");
+            title.setTextColor(C_GOLD_HI);
+            title.setTextSize(19.5f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(title);
+
+            TextView sub = new TextView(this);
+            sub.setText("免账号登录：请管理员在电脑或手机打开后台「包房终端」页，输入下方 6 位设备码并选择本机房间，绑好后几秒内自动进入。");
+            sub.setTextColor(C_INK_2);
+            sub.setTextSize(13.5f);
+            sub.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sLp.topMargin = dp(8);
+            card.addView(sub, sLp);
+
+            LinearLayout codeBox = new LinearLayout(this);
+            codeBox.setOrientation(LinearLayout.VERTICAL);
+            codeBox.setGravity(Gravity.CENTER);
+            codeBox.setBackground(roundRect(C_BG_DEEP, dp(14), dp(2), C_GOLD_MID));
+            codeBox.setPadding(dp(36), dp(14), dp(36), dp(14));
+
+            TextView codeLbl = new TextView(this);
+            codeLbl.setText("6 位设备码");
+            codeLbl.setTextColor(C_INK_3);
+            codeLbl.setTextSize(12.5f);
+            codeBox.addView(codeLbl);
+
+            TextView codeVal = new TextView(this);
+            codeVal.setText(PanelLogic.formatPairCode(st.code));
+            codeVal.setTextColor(C_GOLD_HI);
+            codeVal.setTextSize(48f);
+            codeVal.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            codeVal.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams cvLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cvLp.topMargin = dp(4);
+            codeBox.addView(codeVal, cvLp);
+
+            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cbLp.topMargin = dp(16);
+            card.addView(codeBox, cbLp);
+
+            ClockMonitorService svc = ClockMonitorService.getInstance();
+            long serverNow = svc != null ? svc.currentServerNowMs() : System.currentTimeMillis();
+            int minsLeft = PanelLogic.pairCodeMinutesLeft(st.expiresAtMs, serverNow);
+            livePairCountdownView = new TextView(this);
+            livePairCountdownView.setText("绑好后自动进入 · 约 " + minsLeft + " 分钟后自动换新码 · " + config.getServerOrigin());
+            livePairCountdownView.setTextColor(C_INK_3);
+            livePairCountdownView.setTextSize(12.5f);
+            livePairCountdownView.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams cdLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cdLp.topMargin = dp(14);
+            card.addView(livePairCountdownView, cdLp);
+
+            Button btnCheck = makeButton("立即检查绑定状态", true, 14.5f);
+            btnCheck.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ClockMonitorService s = ClockMonitorService.getInstance();
+                    if (s != null) s.triggerImmediateSync();
+                    showNotice("正在查询后台绑定状态…", C_BG_CARD_HI, C_GOLD_HI);
+                }
+            });
+            LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(dp(230), dp(44));
+            btnLp.topMargin = dp(14);
+            card.addView(btnCheck, btnLp);
+        } else {
+            TextView loading = new TextView(this);
+            loading.setText("正在向门店系统申请 6 位设备码…");
+            loading.setTextColor(C_INK_2);
+            loading.setTextSize(16f);
+            card.addView(loading);
         }
 
-        final Runnable doLogin = new Runnable() {
-            @Override
-            public void run() {
-                loginUsernameDraft = etUser.getText().toString().trim();
-                loginPasswordDraft = etPass.getText().toString();
-                if (loginUsernameDraft.isEmpty() || loginPasswordDraft.isEmpty()) {
-                    loginError = "请输入包房终端账号与密码";
-                    forceRenderNativeBody();
-                    return;
-                }
-                executeLogin(loginUsernameDraft, loginPasswordDraft);
-            }
-        };
-
-        etPass.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        etPass.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            @Override
-            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
-                if (actionId == EditorInfo.IME_ACTION_DONE) {
-                    doLogin.run();
-                    return true;
-                }
-                return false;
-            }
-        });
-
-        Button btnLogin = makeButton(actionBusy ? "正在登录…" : "登录并连接门店系统", true, 16f);
-        btnLogin.setEnabled(!actionBusy);
-        btnLogin.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                doLogin.run();
-            }
-        });
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
-        btnLp.topMargin = dp(16);
-        card.addView(btnLogin, btnLp);
-
         TextView tip = new TextView(this);
-        tip.setText("提示：左上角区域连续点击 5 下可打开设备诊断、切换服务器地址或离线演示。");
+        tip.setText("提示：左上角区域连续点击 5 下可打开设备诊断、切换服务器地址、重新领码或离线演示。");
         tip.setTextColor(C_INK_3);
         tip.setTextSize(12f);
         tip.setGravity(Gravity.CENTER);
@@ -986,8 +983,8 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         tipLp.topMargin = dp(12);
         card.addView(tip, tipLp);
 
-        PanelUpdater loginUpdater = PanelUpdater.get(this);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !loginUpdater.canRequestInstall()) {
+        PanelUpdater pairUpdater = PanelUpdater.get(this);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pairUpdater.canRequestInstall()) {
             LinearLayout otaRow = new LinearLayout(this);
             otaRow.setOrientation(LinearLayout.HORIZONTAL);
             otaRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1012,209 +1009,13 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             otaRow.addView(btnGrantOta, gLp);
 
             LinearLayout.LayoutParams otaRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            otaRowLp.topMargin = dp(12);
+            otaRowLp.topMargin = dp(10);
             card.addView(otaRow, otaRowLp);
         }
 
-        center.addView(card, new LinearLayout.LayoutParams(dp(490), ViewGroup.LayoutParams.WRAP_CONTENT));
+        center.addView(card, new LinearLayout.LayoutParams(dp(590), ViewGroup.LayoutParams.WRAP_CONTENT));
         scroll.addView(center);
         return scroll;
-    }
-
-    // ───────────────────────── 界面 2：选房型 & 选房号绑定 ─────────────────────────
-
-    private View buildBindRoomView(final int currentRoomId) {
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(16), dp(12), dp(16), dp(12));
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView title = new TextView(this);
-        title.setText(currentRoomId > 0 ? "切换本机绑定的包房" : "请选择这台小为面板所属的房间");
-        title.setTextColor(C_GOLD_HI);
-        title.setTextSize(18f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button btnReload = makeButton("刷新房间", false, 13f);
-        btnReload.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                loadBindOptionsAsync();
-            }
-        });
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        bLp.rightMargin = dp(8);
-        header.addView(btnReload, bLp);
-
-        if (currentRoomId > 0) {
-            Button btnCancel = makeButton("不换了", false, 13f);
-            btnCancel.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    changingRoom = false;
-                    forceRenderNativeBody();
-                }
-            });
-            header.addView(btnCancel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
-        }
-        wrap.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        if (bindLoading) {
-            TextView loading = new TextView(this);
-            loading.setText("正在读取门店房型与房号列表…");
-            loading.setTextColor(C_INK_2);
-            loading.setTextSize(15f);
-            loading.setGravity(Gravity.CENTER);
-            wrap.addView(loading, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            return wrap;
-        }
-        if (!bindLoadError.isEmpty() || bindOptions == null) {
-            TextView err = new TextView(this);
-            err.setText(bindLoadError.isEmpty() ? "未能获取可绑房间列表" : bindLoadError);
-            err.setTextColor(C_ERR);
-            err.setTextSize(15f);
-            err.setGravity(Gravity.CENTER);
-            wrap.addView(err, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            return wrap;
-        }
-        if (!bindOptions.canBind) {
-            LinearLayout blk = new LinearLayout(this);
-            blk.setOrientation(LinearLayout.VERTICAL);
-            blk.setGravity(Gravity.CENTER);
-            TextView msg = new TextView(this);
-            String reason;
-            if ("relogin".equals(bindOptions.blocked)) {
-                reason = "当前登录已超过 15 分钟绑房窗口，请退出后重新用终端号登录再选房间。";
-            } else if ("not_terminal_account".equals(bindOptions.blocked)) {
-                reason = "当前登录账号不是「包房终端」专用账号，请退出后改用终端号登录。";
-            } else {
-                reason = "当前账号暂无法在设备上绑房（" + bindOptions.blocked + "），请重新登录或联系店长。";
-            }
-            msg.setText(reason);
-            msg.setTextColor(C_WARN);
-            msg.setTextSize(16f);
-            msg.setGravity(Gravity.CENTER);
-            blk.addView(msg);
-
-            Button relogin = makeButton("退出并重新登录", true, 15f);
-            relogin.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    executeLogout();
-                }
-            });
-            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(dp(220), dp(48));
-            rLp.topMargin = dp(18);
-            blk.addView(relogin, rLp);
-            wrap.addView(blk, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            return wrap;
-        }
-
-        // 双栏：左房型、右房号网格
-        LinearLayout split = new LinearLayout(this);
-        split.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams splitLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        splitLp.topMargin = dp(12);
-        wrap.addView(split, splitLp);
-
-        TerminalModels.BindType activeType = null;
-        for (TerminalModels.BindType t : bindOptions.types) {
-            if (t.key.equals(selectedBindTypeKey)) {
-                activeType = t;
-                break;
-            }
-        }
-        if (activeType == null && !bindOptions.types.isEmpty()) {
-            activeType = bindOptions.types.get(0);
-            selectedBindTypeKey = activeType.key;
-        }
-
-        ScrollView leftScroll = new ScrollView(this);
-        LinearLayout typeCol = new LinearLayout(this);
-        typeCol.setOrientation(LinearLayout.VERTICAL);
-        for (final TerminalModels.BindType t : bindOptions.types) {
-            boolean sel = activeType != null && t.key.equals(activeType.key);
-            Button tb = makeButton(t.label + " (" + t.rooms.size() + ")", sel, 14f);
-            tb.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-            tb.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    selectedBindTypeKey = t.key;
-                    forceRenderNativeBody();
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-            lp.bottomMargin = dp(8);
-            typeCol.addView(tb, lp);
-        }
-        leftScroll.addView(typeCol);
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(dp(220), ViewGroup.LayoutParams.MATCH_PARENT);
-        leftLp.rightMargin = dp(14);
-        split.addView(leftScroll, leftLp);
-
-        ScrollView rightScroll = new ScrollView(this);
-        LinearLayout roomGrid = new LinearLayout(this);
-        roomGrid.setOrientation(LinearLayout.VERTICAL);
-        if (activeType != null) {
-            List<TerminalModels.BindRoom> rooms = activeType.rooms;
-            int cols = 3;
-            for (int i = 0; i < rooms.size(); i += cols) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                for (int c = 0; c < cols; c++) {
-                    int idx = i + c;
-                    if (idx < rooms.size()) {
-                        final TerminalModels.BindRoom r = rooms.get(idx);
-                        boolean mine = r.id == currentRoomId;
-                        LinearLayout card = new LinearLayout(this);
-                        card.setOrientation(LinearLayout.VERTICAL);
-                        card.setPadding(dp(12), dp(10), dp(12), dp(10));
-                        card.setBackground(roundRect(mine ? C_OK_BG : C_BG_CARD, dp(10), dp(1), mine ? C_OK : C_LINE));
-
-                        TextView rName = new TextView(this);
-                        rName.setText(r.label);
-                        rName.setTextColor(mine ? C_OK : C_INK);
-                        rName.setTextSize(15.5f);
-                        rName.setTypeface(Typeface.DEFAULT_BOLD);
-                        card.addView(rName);
-
-                        TextView rMeta = new TextView(this);
-                        String st = mine ? "当前已绑定" : (r.taken ? (r.takenOnline ? "已有终端·在线" : "已有终端·离线") : "空闲可绑");
-                        rMeta.setText(r.floorCode + " · " + st);
-                        rMeta.setTextColor(r.taken && !mine ? C_WARN : C_INK_3);
-                        rMeta.setTextSize(12f);
-                        card.addView(rMeta);
-
-                        if (!mine) {
-                            card.setOnClickListener(new View.OnClickListener() {
-                                @Override
-                                public void onClick(View v) {
-                                    confirmBindRoom(r);
-                                }
-                            });
-                        }
-                        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(72), 1f);
-                        if (c < cols - 1) cLp.rightMargin = dp(8);
-                        row.addView(card, cLp);
-                    } else {
-                        View empty = new View(this);
-                        LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(0, dp(72), 1f);
-                        if (c < cols - 1) eLp.rightMargin = dp(8);
-                        row.addView(empty, eLp);
-                    }
-                }
-                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rLp.bottomMargin = dp(8);
-                roomGrid.addView(row, rLp);
-            }
-        }
-        rightScroll.addView(roomGrid);
-        split.addView(rightScroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        return wrap;
     }
 
     // ───────────────────────── 界面 3：包房钟控主屏（1024×600 三栏） ─────────────────────────
@@ -1782,6 +1583,10 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         if (tvServerClock != null) {
             tvServerClock.setText(PanelLogic.formatStoreTime(serverNow, true));
         }
+        if (livePairCountdownView != null && latestSnapshot != null && latestSnapshot.deviceState != null && latestSnapshot.deviceState.isPending()) {
+            int minsLeft = PanelLogic.pairCodeMinutesLeft(latestSnapshot.deviceState.expiresAtMs, serverNow);
+            livePairCountdownView.setText("绑好后自动进入 · 约 " + minsLeft + " 分钟后自动换新码 · " + config.getServerOrigin());
+        }
         if (liveCountdownView == null || latestSnapshot == null || latestSnapshot.view == null) return;
 
         TerminalModels.SessionInfo target = null;
@@ -1826,25 +1631,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         return sessions.get(0);
     }
 
-    // ───────────────────────── 交互确认弹窗（绑房 / 加钟 / 下钟） ─────────────────────────
-
-    private void confirmBindRoom(final TerminalModels.BindRoom room) {
-        String msg = "确认将这台小为智能面板绑定到「" + room.label + "」？\n绑定后本机只显示与操作这一间房的钟单。";
-        if (room.taken) {
-            msg += "\n\n注意：这间房目前已有绑定终端，确认后将替换成这台，原设备自动解绑。";
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("确认绑定房间 · " + room.label)
-                .setMessage(msg)
-                .setPositiveButton(room.taken ? "确认换成这台" : "确认绑定", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int w) {
-                        executeBindRoom(room);
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
+    // ───────────────────────── 交互确认弹窗（加钟 / 下钟） ─────────────────────────
 
     private void showExtendDialog(final TerminalModels.SessionInfo s) {
         final List<TerminalModels.ExtendOption> opts = s.extendOptions;
@@ -1932,168 +1719,26 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         return svc != null ? svc.getApiClient() : new RoomApiClient(config);
     }
 
-    private void executeLogin(final String user, final String pass) {
-        actionBusy = true;
-        loginError = "";
-        forceRenderNativeBody();
-        actionExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final RoomApiClient.ApiResponse res = apiClient().login(user, pass);
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        actionBusy = false;
-                        if (res.isOk()) {
-                            JSONObject staffObj = res.json != null ? res.json.optJSONObject("staff") : null;
-                            boolean mustChange = staffObj != null && staffObj.optBoolean("mustChangePassword", false);
-                            loginPasswordDraft = "";
-                            loginError = "";
-                            bindOptions = null;
-                            bindLoadError = "";
-                            if (mustChange) {
-                                showFirstChangePasswordDialog(pass);
-                            } else {
-                                ClockMonitorService svc = ClockMonitorService.getInstance();
-                                if (svc != null) svc.triggerImmediateSync();
-                                showNotice("终端号登录成功，正在同步本机房间…", C_OK_BG, C_OK);
-                            }
-                        } else {
-                            loginError = res.displayError("登录失败，请检查账号和密码");
-                        }
-                        forceRenderNativeBody();
-                    }
-                });
-            }
-        });
-    }
-
-    private void showFirstChangePasswordDialog(final String currentPass) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(14), dp(20), dp(8));
-
-        TextView tip = new TextView(this);
-        tip.setText("该终端号为首次登录，请设置一个新的正式密码（至少 8 位且包含字母与数字）：");
-        tip.setTextSize(13.5f);
-        box.addView(tip);
-
-        final EditText etNew = new EditText(this);
-        etNew.setHint("输入新密码");
-        etNew.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(etNew);
-
-        final EditText etConfirm = new EditText(this);
-        etConfirm.setHint("再次确认新密码");
-        etConfirm.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(etConfirm);
-
+    private void confirmResetPairing() {
         new AlertDialog.Builder(this)
-                .setTitle("首次登录 · 修改初始密码")
-                .setCancelable(false)
-                .setView(box)
-                .setPositiveButton("保存并进入选房", new DialogInterface.OnClickListener() {
+                .setTitle("重新领取 6 位设备码")
+                .setMessage("确认清除本机配对凭证并重新生成 6 位设备码？\n清除后需管理员在后台「包房终端」输入新码重新匹配房间。")
+                .setPositiveButton("确认重新领码", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        final String p1 = etNew.getText().toString();
-                        String p2 = etConfirm.getText().toString();
-                        if (p1.length() < 8 || !p1.equals(p2)) {
-                            showNotice("两次输入的新密码不一致或不足 8 位，请重新设置", C_ERR_BG, C_ERR);
-                            showFirstChangePasswordDialog(currentPass);
-                            return;
-                        }
-                        actionBusy = true;
-                        forceRenderNativeBody();
-                        actionExecutor.execute(new Runnable() {
-                            @Override
-                            public void run() {
-                                final RoomApiClient.ApiResponse r = apiClient().changePassword(currentPass, p1);
-                                mainHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        actionBusy = false;
-                                        if (r.isOk()) {
-                                            ClockMonitorService svc = ClockMonitorService.getInstance();
-                                            if (svc != null) svc.triggerImmediateSync();
-                                            showNotice("密码已修改，请选择本机房间", C_OK_BG, C_OK);
-                                        } else {
-                                            showNotice(r.displayError("修改密码失败"), C_ERR_BG, C_ERR);
-                                            showFirstChangePasswordDialog(currentPass);
-                                        }
-                                        forceRenderNativeBody();
-                                    }
-                                });
-                            }
-                        });
-                    }
-                })
-                .setNegativeButton("退出登录", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int w) {
-                        executeLogout();
-                    }
-                })
-                .show();
-    }
-
-    private void executeLogout() {
-        actionBusy = true;
-        forceRenderNativeBody();
-        actionExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                apiClient().logout();
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        actionBusy = false;
-                        changingRoom = false;
-                        bindOptions = null;
                         ClockMonitorService svc = ClockMonitorService.getInstance();
-                        if (svc != null) svc.markLoggedOut();
-                        forceRenderNativeBody();
-                    }
-                });
-            }
-        });
-    }
-
-    private void loadBindOptionsAsync() {
-        if (bindLoading) return;
-        bindLoading = true;
-        bindLoadError = "";
-        forceRenderNativeBody();
-        actionExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final RoomApiClient.ApiResponse res = apiClient().fetchBindOptions();
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        bindLoading = false;
-                        if (res.isOk()) {
-                            bindOptions = TerminalModels.BindOptions.fromJson(res.json);
-                            bindLoadError = "";
-                        } else if (res.isUnauthorized()) {
-                            ClockMonitorService svc = ClockMonitorService.getInstance();
-                            if (svc != null) svc.markLoggedOut();
+                        if (svc != null) {
+                            svc.resetPairingAndReenroll();
                         } else {
-                            bindLoadError = res.displayError("获取可绑房间失败");
+                            config.clearPanelDeviceKey();
+                            config.clearLegacyAuth();
                         }
+                        showNotice("已清除本机配对，正在申请新的 6 位设备码…", C_WARN_BG, C_GOLD_HI);
                         forceRenderNativeBody();
                     }
-                });
-            }
-        });
-    }
-
-    private void executeBindRoom(final TerminalModels.BindRoom room) {
-        final PendingOpStore.PendingOp op = pendingStore.prepareBind(config.getServerOrigin(), room.id, room.taken, room.label);
-        if (op == null) {
-            showNotice("本机无法保存绑定编号，已取消提交", C_ERR_BG, C_ERR);
-            return;
-        }
-        submitPendingOp(op);
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void verifyTechnicianForStart(final TerminalModels.SessionInfo s, final String rawInput) {
@@ -2280,9 +1925,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                                 && res.status == 409 && "CALL_OPEN".equals(res.errorCode);
                         if (res.isOk() || callAlreadyOpen) {
                             pendingStore.clearIfMatches(op.kind, op.key);
-                            if (PendingOpStore.KIND_BIND.equals(op.kind)) {
-                                changingRoom = false;
-                            }
                             ClockMonitorService svc = ClockMonitorService.getInstance();
                             if (res.isOk() && svc != null) {
                                 svc.acceptFreshView(TerminalModels.TerminalView.fromJson(res.json));
@@ -2292,13 +1934,13 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                             if (onSuccessExtra != null) onSuccessExtra.run();
                             showNotice(callAlreadyOpen ? "已呼叫服务（进行中）" : ("已生效：" + op.summary), C_OK_BG, C_OK);
                         } else if (res.isDefiniteRejection()) {
-                            // 401/403 不清除待确认（重新登录后仍可原样核对）；其余明确业务拒绝则清除
-                            if (!res.isUnauthorized() && res.status != 403 && !"TERMINAL_NOT_BOUND".equals(res.errorCode)) {
+                            // 401/403/未绑定不清除待确认（后台重新绑定或恢复账号后仍可原样核对）；其余明确业务拒绝则清除
+                            if (!res.isUnauthorized() && !res.isAccountOff() && !res.isNotBound() && res.status != 403) {
                                 pendingStore.clearIfMatches(op.kind, op.key);
                             }
-                            if (res.isUnauthorized()) {
+                            if (res.isUnauthorized() || res.isAccountOff() || res.isNotBound()) {
                                 ClockMonitorService svc = ClockMonitorService.getInstance();
-                                if (svc != null) svc.markLoggedOut();
+                                if (svc != null) svc.triggerImmediateSync();
                             }
                             showNotice(res.displayError("操作被门店系统拒绝"), C_ERR_BG, C_ERR);
                         } else {
@@ -2439,6 +2081,10 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             String origin = config.getServerOrigin();
+            String panelKey = config.getPanelDeviceKey();
+            if (!panelKey.isEmpty()) {
+                cm.setCookie(origin, "yuzu_panel_device=" + panelKey + "; Path=/api/room-terminal");
+            }
             String sid = config.getSessionToken();
             if (!sid.isEmpty()) {
                 cm.setCookie(origin, "yuzu_sid=" + sid + "; Path=/");
@@ -2524,8 +2170,17 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 info.setTextSize(13f);
                 info.setLineSpacing(dp(3), 1f);
                 String permText = updater.canRequestInstall() ? "已开启 ✓（支持云端直接升级，无需厂商重装）" : "未开启（请点下方「开启更新权限」一次性授权）";
+                String pairSummary = "未配对";
+                if (latestSnapshot != null && latestSnapshot.view != null && latestSnapshot.view.bound) {
+                    pairSummary = "已免登绑定：" + latestSnapshot.view.roomLabel;
+                } else if (latestSnapshot != null && latestSnapshot.deviceState != null && latestSnapshot.deviceState.isPending()) {
+                    pairSummary = "待后台输码绑定：" + PanelLogic.formatPairCode(latestSnapshot.deviceState.code);
+                } else if (latestSnapshot != null && latestSnapshot.deviceState != null && latestSnapshot.deviceState.isAccountOff()) {
+                    pairSummary = "背后终端号账号已停用";
+                }
                 info.setText(
                         "应用版本：包房钟控 v" + PanelConfig.APP_VERSION_NAME + " (code " + PanelConfig.APP_VERSION_CODE + ") · " + getPackageName() + "\n"
+                                + "配对状态：" + pairSummary + "（6 位设备码免登机制）\n"
                                 + "设备系统：Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") · 芯片架构 " + abi + "\n"
                                 + "屏幕参数：" + dm.widthPixels + " × " + dm.heightPixels + " px (density=" + dm.density + ") · 内存约 " + usedMb + " MB\n"
                                 + "当前引擎：" + activeRenderMode + "（云端热配置：" + (config.getRemoteConfigVersion().isEmpty() ? "默认" : config.getRemoteConfigVersion()) + "）\n"
@@ -2646,11 +2301,11 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                         applyEffectiveRenderMode(false);
                     }
                 });
-                addDialogMiniBtn(row2, "退出账号", new Runnable() {
+                addDialogMiniBtn(row2, "重新领设备码", new Runnable() {
                     @Override
                     public void run() {
                         dlg.dismiss();
-                        executeLogout();
+                        confirmResetPairing();
                     }
                 });
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !updater.canRequestInstall()) {

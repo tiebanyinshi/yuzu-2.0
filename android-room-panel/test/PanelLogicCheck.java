@@ -57,24 +57,42 @@ public final class PanelLogicCheck {
         assertTrue("isHttpsOrigin true", PanelLogic.isHttpsOrigin("https://sys.yuzusystem.xyz"));
         assertTrue("isHttpsOrigin false for http", !PanelLogic.isHttpsOrigin("http://192.168.1.10:3000"));
 
-        // 4. 32 字节 base64url 设备钥匙（43 位）
+        // 4. 32 字节 base64url 设备钥匙（43 位）与 6 位免登配对设备码
         String dk1 = PanelLogic.generateDeviceKey();
         String dk2 = PanelLogic.generateDeviceKey();
         assertTrue("deviceKey matches 43 base64url", PanelLogic.isValidDeviceKey(dk1));
         assertTrue("deviceKeys are unique", !dk1.equals(dk2));
+        assertTrue("pair code valid", PanelLogic.isValidPairCode("K7Q3MF"));
+        assertTrue("pair code rejects ambiguous 0/1/I/L/O", !PanelLogic.isValidPairCode("K7Q0MF")
+                && !PanelLogic.isValidPairCode("K7Q1MF")
+                && !PanelLogic.isValidPairCode("K7QIMF")
+                && !PanelLogic.isValidPairCode("K7QLMF")
+                && !PanelLogic.isValidPairCode("K7QOMF"));
+        assertTrue("pair code rejects wrong length", !PanelLogic.isValidPairCode("K7Q3M"));
+        assertEq("format pair code", "K7Q 3MF", PanelLogic.formatPairCode("k7q3mf"));
+        assertTrue("shouldEnroll none/ended", PanelLogic.shouldEnrollPairCode("none", -1L, tUtc)
+                && PanelLogic.shouldEnrollPairCode("ended", -1L, tUtc));
+        assertTrue("shouldEnroll expired pending", PanelLogic.shouldEnrollPairCode("pending", tUtc - 1000L, tUtc));
+        assertTrue("shouldEnroll active pending false", !PanelLogic.shouldEnrollPairCode("pending", tUtc + 60_000L, tUtc));
+        assertTrue("shouldEnroll bound/account_off false", !PanelLogic.shouldEnrollPairCode("bound", -1L, tUtc)
+                && !PanelLogic.shouldEnrollPairCode("account_off", -1L, tUtc));
+        assertEq("pairCodeMinutesLeft ceil", 15, PanelLogic.pairCodeMinutesLeft(tUtc + 14 * 60_000L + 1000L, tUtc));
+        assertEq("pairCodeMinutesLeft zero when expired", 0, PanelLogic.pairCodeMinutesLeft(tUtc - 1000L, tUtc));
 
         // 5. 卡号与手牌规范化
         assertEq("card uid normalize", "04A1B2C3", PanelLogic.normalizeCardUidIfMatch("04:a1-b2 c3"));
         assertEq("short badge not uid", "", PanelLogic.normalizeCardUidIfMatch("08"));
         assertEq("tag fullwidth normalize", "A088", PanelLogic.normalizeTagCode("  ａ０８８ "));
 
-        // 6. 多条 Set-Cookie 精确提取
+        // 6. 多条 Set-Cookie 精确提取（含 yuzu_panel_device 免登设备钥匙）
         List<String> cookies = Arrays.asList(
                 "yuzu_sid=abc123token; Path=/; HttpOnly; SameSite=Lax",
-                "yuzu_room_terminal=devKeyXYZ43; Path=/api/room-terminal; HttpOnly; SameSite=Strict"
+                "yuzu_room_terminal=devKeyXYZ43; Path=/api/room-terminal; HttpOnly; SameSite=Strict",
+                "yuzu_panel_device=" + dk1 + "; Path=/api/room-terminal; HttpOnly; SameSite=Strict"
         );
         assertEq("extract yuzu_sid", "abc123token", PanelLogic.extractCookieValue(cookies, "yuzu_sid"));
         assertEq("extract yuzu_room_terminal", "devKeyXYZ43", PanelLogic.extractCookieValue(cookies, "yuzu_room_terminal"));
+        assertEq("extract yuzu_panel_device", dk1, PanelLogic.extractCookieValue(cookies, "yuzu_panel_device"));
         assertEq("missing cookie null", null, PanelLogic.extractCookieValue(cookies, "other"));
 
         // 7. 4 节点定时语音策略（距离下钟 5 分钟只提醒一次 + 到点下钟 + 暂停不播 + 加钟换键）

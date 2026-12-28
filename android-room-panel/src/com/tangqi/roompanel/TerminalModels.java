@@ -35,6 +35,70 @@ public final class TerminalModels {
         }
     }
 
+    /**
+     * GET /api/room-terminal/panel-device 与 /enroll /adopt 返回的免登配对状态
+     * （与 src/shared/guest-massage-device.ts GuestMassageDeviceState 精确对齐）。
+     */
+    public static final class PanelDeviceState {
+        public final String state; // "none" | "pending" | "bound" | "legacy" | "ended" | "account_off"
+        public final String mode;
+        public final String code;
+        public final long expiresAtMs;
+        public final long serverTimeMs;
+        public final int staffId;
+        public final String label;
+        public final String reason;
+
+        public PanelDeviceState(
+                String state,
+                String mode,
+                String code,
+                long expiresAtMs,
+                long serverTimeMs,
+                int staffId,
+                String label,
+                String reason) {
+            this.state = state == null ? "none" : state;
+            this.mode = mode == null ? "panel" : mode;
+            this.code = code == null ? "" : code;
+            this.expiresAtMs = expiresAtMs;
+            this.serverTimeMs = serverTimeMs;
+            this.staffId = staffId;
+            this.label = label == null ? "" : label;
+            this.reason = reason == null ? "" : reason;
+        }
+
+        public boolean isPending() {
+            return "pending".equals(state);
+        }
+
+        public boolean isBound() {
+            return "bound".equals(state);
+        }
+
+        public boolean isAccountOff() {
+            return "account_off".equals(state);
+        }
+
+        public boolean isLegacy() {
+            return "legacy".equals(state);
+        }
+
+        public static PanelDeviceState fromJson(JSONObject o) {
+            if (o == null) return new PanelDeviceState("none", "panel", "", -1L, -1L, 0, "", "");
+            return new PanelDeviceState(
+                    o.optString("state", "none"),
+                    o.optString("mode", "panel"),
+                    o.optString("code", ""),
+                    PanelLogic.parseIsoUtcMs(o.optString("expiresAt", "")),
+                    PanelLogic.parseIsoUtcMs(o.optString("serverTime", "")),
+                    o.optInt("staffId", 0),
+                    o.optString("label", ""),
+                    o.optString("reason", "")
+            );
+        }
+    }
+
     public static final class TechLookup {
         public final int id;
         public final String techNo;

@@ -19,8 +19,8 @@ import java.util.Map;
 /**
  * 纯原生 HTTPS JSON 客户端：
  * - 零第三方网络库依赖、极低内存占用；
- * - 自动携带同源 Origin（通过服务端 CSRF 校验）与持久化 Cookie（yuzu_sid + yuzu_room_terminal）；
- * - 每次响应自动捕获 Set-Cookie 并落盘，同时按 serverTime 校准本机服务器时钟偏移；
+ * - 免账号登录：自动携带同源 Origin（通过服务端 CSRF 校验）与持久化 1 年期设备钥匙（yuzu_panel_device）；
+ * - 每次响应自动捕获 Set-Cookie 并落盘（同步兼容 v2.0.0 旧登录向设备钥匙平滑迁移），同时按 serverTime 校准本机服务器时钟偏移；
  * - 严格区分「服务端明确拒绝」与「结果待确认（断网/超时/5xx/回包中断）」。
  */
 public final class RoomApiClient {
@@ -52,6 +52,14 @@ public final class RoomApiClient {
             return !networkError && (status == 401 || "UNAUTHORIZED".equals(errorCode));
         }
 
+        public boolean isNotBound() {
+            return !networkError && status == 409 && "TERMINAL_NOT_BOUND".equals(errorCode);
+        }
+
+        public boolean isAccountOff() {
+            return !networkError && status == 403 && "TERMINAL_ACCOUNT_OFF".equals(errorCode);
+        }
+
         public boolean isUncertain() {
             return networkError || PanelLogic.isUncertainHttpStatus(status) || (status >= 200 && status < 300 && json == null);
         }
@@ -64,8 +72,8 @@ public final class RoomApiClient {
             if (errorMessage != null && !errorMessage.isEmpty()) return errorMessage;
             if (networkError) return "网络连接失败，请检查门店 Wi-Fi 或网线";
             if (status >= 500) return "门店服务器正在重启或维护（HTTP " + status + "）";
-            if (status == 401) return "终端登录已失效，请重新登录终端号";
-            if (status == 403) return "该账号没有「包房终端」权限";
+            if (status == 401) return "设备尚未配对，请在后台输入 6 位设备码绑定房间";
+            if (status == 403) return "背后的终端号账号已停用或无「包房终端」权限，请联系店长处理";
             return fallback;
         }
     }
@@ -98,38 +106,20 @@ public final class RoomApiClient {
         return request("GET", "/api/ping", null, false);
     }
 
-    public ApiResponse login(String username, String password) {
-        JSONObject body = new JSONObject();
-        try {
-            body.put("username", username == null ? "" : username.trim());
-            body.put("password", password == null ? "" : password);
-        } catch (Throwable ignored) {
-        }
-        return request("POST", "/api/auth/login", body.toString(), true);
+    public ApiResponse fetchPanelDeviceState() {
+        return request("GET", "/api/room-terminal/panel-device", null, true);
     }
 
-    public ApiResponse logout() {
-        ApiResponse res = request("POST", "/api/auth/logout", "{}", true);
-        config.clearSessionOnly();
-        return res;
+    public ApiResponse enrollPanelDevice() {
+        return request("POST", "/api/room-terminal/panel-device/enroll", "{}", true);
     }
 
-    public ApiResponse changePassword(String currentPassword, String newPassword) {
-        JSONObject body = new JSONObject();
-        try {
-            body.put("currentPassword", currentPassword == null ? "" : currentPassword);
-            body.put("newPassword", newPassword == null ? "" : newPassword);
-        } catch (Throwable ignored) {
-        }
-        return request("POST", "/api/auth/change-password", body.toString(), true);
+    public ApiResponse adoptPanelDevice() {
+        return request("POST", "/api/room-terminal/panel-device/adopt", "{}", true);
     }
 
     public ApiResponse fetchTerminalView() {
         return request("GET", "/api/room-terminal", null, true);
-    }
-
-    public ApiResponse fetchBindOptions() {
-        return request("GET", "/api/room-terminal/rooms", null, true);
     }
 
     public ApiResponse postRaw(String path, String bodyJson) {
@@ -248,11 +238,20 @@ public final class RoomApiClient {
 
     private String buildCookieHeader(String path) {
         StringBuilder sb = new StringBuilder();
+        boolean isRoomTerminal = path != null && path.startsWith("/api/room-terminal");
+        if (isRoomTerminal) {
+            String panelKey = config.getPanelDeviceKey();
+            if (!panelKey.isEmpty()) {
+                sb.append("yuzu_panel_device=").append(panelKey);
+                return sb.toString();
+            }
+        }
+        // 仅在尚未持有 yuzu_panel_device 时附带旧版登录 Cookie，供 v2.0.0 -> v2.1.0 首次启动自动 adopt 平滑切换
         String sid = config.getSessionToken();
         if (!sid.isEmpty()) {
             sb.append("yuzu_sid=").append(sid);
         }
-        if (path != null && path.startsWith("/api/room-terminal")) {
+        if (isRoomTerminal) {
             String dev = config.getDeviceKey();
             if (!dev.isEmpty()) {
                 if (sb.length() > 0) sb.append("; ");
@@ -273,6 +272,10 @@ public final class RoomApiClient {
                 }
             }
             if (setCookies.isEmpty()) return;
+            String panelKey = PanelLogic.extractCookieValue(setCookies, "yuzu_panel_device");
+            if (panelKey != null && !panelKey.isEmpty()) {
+                config.setPanelDeviceKey(panelKey);
+            }
             String sid = PanelLogic.extractCookieValue(setCookies, "yuzu_sid");
             if (sid != null) {
                 config.setSessionToken(sid);

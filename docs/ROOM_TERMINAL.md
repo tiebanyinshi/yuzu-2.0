@@ -116,3 +116,22 @@
 **锁**：见 `docs/LOCKING.md`「对客按摩双 APK」。
 
 **没做的**：爱尼桌面会不会清第三方应用的数据还没问到；会清的话钥匙跟着没了，电视要重新绑，到时再定在 APK 外壳里备份钥匙。APK 外壳本身不用改、不用重新打包。
+
+## 12. 包房钟控 APK 免账号登录 6 位设备码后台匹配与按位置搜索（店主 2026-12-28）
+
+面向小为智能面板专用纯原生「包房钟控」APK（`android-room-panel/`，`com.tangqi.roompanel` v2.1.0 起）。网页端 `/room-terminal` 与旧版 GeckoView 壳 `android-room-terminal/` 仍兼容第 2 节终端号登录绑房流程，不破坏现有用法。
+
+**怎么做**：
+
+1. **免账号领 6 位设备码**：包房钟控面板打开后不弹出账号密码登录框，直接调 `GET /api/room-terminal/panel-device`；未配对或已解绑或码已过期时调 `POST /api/room-terminal/panel-device/enroll` 领一把 32 字节设备钥匙（Cookie `yuzu_panel_device`，`httpOnly`、`SameSite=Strict`、`path=/api/room-terminal`、有效期 365 天且每次拉取 `/api/room-terminal` 顺延，库里只存 SHA-256）和 6 位设备码（15 分钟自动换新码，不换钥匙），大字显示在面板屏幕上并每 4 秒轮询状态。
+2. **后台统一输码绑定与按位置搜索**：管理员在后台「包房终端」页的「免登终端设备（包房钟控 / 包房按摩 / 休息按摩）· 绑定位置」卡片操作区输入 6 位设备码 → 确认识别为「包房钟控」→ 选房型/房号（支持搜房号快速定位）绑定，面板 4 秒内自动进入包房钟控主屏。同一操作区右侧新增「按位置搜索已绑设备」输入框，支持按房号、床位、房名、APK 类型或 IP 实时筛选下方已绑设备列表。
+3. **严格路径与模式隔离**：
+   - `guest_massage_devices.mode` 增量扩展支持 `'panel'`（迁移 `1179`–`1180`）；
+   - 对客按摩（`room` / `lounge`）只认 Cookie `yuzu_gm_device` 且仅在 `/api/room-terminal/guest-massage/*` 生效；
+   - 包房钟控（`panel`）只认 Cookie `yuzu_panel_device` 且仅在 `/api/room-terminal/*`（不含 `guest-massage`）生效；不放行自助绑房 `/rooms`、`/bind` 与后台管理接口；
+   - 同一位置可同时共存 1 台包房钟控 + 1 台包房按摩 + 1 台休息按摩，互不踢掉；同房绑第二台包房钟控须确认替换。
+4. **改密/断电不掉线与旧版平滑升级**：不依赖 `yuzu_sid` 登录会话，终端号改密码、断网超过 12 小时或覆盖升级 APK 均不掉绑。已用 v2.0.0 终端号登录绑房的面板升至 v2.1.0 后，首次启动自动调用 `POST /api/room-terminal/panel-device/adopt` 无缝切换为 1 年期设备钥匙。
+
+**迁移与回滚**：`1179_room_panel_device_pair.sql` 增量放宽 `guest_massage_devices_mode_chk`（先 `NOT VALID`）并更新表与 `mode` 列注释；`1180_room_panel_device_pair_validate.sql` 非事务 `VALIDATE`。回滚先执行 `docs/rollback/1180_room_panel_device_pair_validate.down.sql`，再执行 `docs/rollback/1179_room_panel_device_pair.down.sql`（已有 `panel` 记录时中止）。
+
+**锁**：与第 11 节共享同一套锁顺序（见 `docs/LOCKING.md`「对客按摩电视与包房钟控面板的设备绑定」）。

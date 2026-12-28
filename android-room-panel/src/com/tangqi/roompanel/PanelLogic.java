@@ -28,6 +28,7 @@ public final class PanelLogic {
             "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:?\\d{2})$");
 
     private static final Pattern DEVICE_KEY_PAT = Pattern.compile("^[A-Za-z0-9_-]{43}$");
+    private static final Pattern PAIR_CODE_PAT = Pattern.compile("^[2-9A-HJKMNP-Z]{6}$");
     private static final Pattern CARD_UID_HEX_PAT = Pattern.compile("^[0-9A-Fa-f]{8,64}$");
     private static final Pattern SAFE_APK_FILE_PAT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\\.apk$");
     private static final Pattern SHA256_PAT = Pattern.compile("^[0-9a-f]{64}$");
@@ -172,6 +173,37 @@ public final class PanelLogic {
 
     public static boolean isValidDeviceKey(String key) {
         return key != null && DEVICE_KEY_PAT.matcher(key).matches();
+    }
+
+    /** 校验 6 位免登配对设备码（去掉易混淆字符 0/1/I/L/O，与服务端 GM_PAIR_CODE_PATTERN 同口径） */
+    public static boolean isValidPairCode(String code) {
+        return code != null && PAIR_CODE_PAT.matcher(code).matches();
+    }
+
+    /** 6 位设备码按 3+3 分组展示（如 K7Q3MF -> K7Q 3MF） */
+    public static String formatPairCode(String code) {
+        if (code == null) return "";
+        String clean = code.trim().toUpperCase(Locale.US);
+        if (clean.length() == 6) {
+            return clean.substring(0, 3) + " " + clean.substring(3);
+        }
+        return clean;
+    }
+
+    /** 判断当前设备配对状态是否需要向服务端发起 POST /panel-device/enroll 领新码 */
+    public static boolean shouldEnrollPairCode(String state, long expiresAtMs, long serverNowMs) {
+        if (state == null || state.isEmpty() || "none".equals(state) || "ended".equals(state)) {
+            return true;
+        }
+        return "pending".equals(state) && expiresAtMs > 0L && serverNowMs > 0L && expiresAtMs <= serverNowMs;
+    }
+
+    /** 计算当前 6 位设备码剩余有效分钟数（向上取整，最低 0） */
+    public static int pairCodeMinutesLeft(long expiresAtMs, long serverNowMs) {
+        if (expiresAtMs <= 0L || serverNowMs <= 0L) return 0;
+        long diff = expiresAtMs - serverNowMs;
+        if (diff <= 0L) return 0;
+        return (int) ((diff + 59_999L) / 60_000L);
     }
 
     public static String encodeBase64UrlNoPad(byte[] data) {
