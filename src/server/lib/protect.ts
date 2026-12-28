@@ -136,6 +136,8 @@ export class TokenBuckets {
 }
 
 /** 不受过载保护、频率限制、访问网段影响的：页面问「连不连得上」、健康检查 */
+// 只限制能自动刷新的整板读取。收银核价、按操作编号查回、明细和所有写入仍用原总上限。
+const BOARD_READS = new Set(['/api/frontdesk/board', '/api/room-center', '/api/clockroom', '/api/dining/tables', '/api/kitchen', '/api/usages/board']);
 const PROBE_PATHS = new Set(['/api/ping', '/api/health', '/api/canteen/ping']);
 /** 访问网段放行的：供应商、对账链接（对外） */
 const PUBLIC_PREFIX = '/api/public/';
@@ -207,7 +209,18 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
   let inFlight = 0;
   let waiting = 0;
   const counters = { shed: 0, limited: 0, denied: 0 };
-  const counted = new WeakSet<FastifyRequest>();
+  // 仅在看板自身占满绝大多数名额时让出 1/16（默认 256 留 16）。小于 16 和关闭保护时维持原行为。
+  const boardLimit = cfg.maxInFlight - Math.floor(cfg.maxInFlight / 16);
+  let boards = 0;
+  const counted = new WeakMap<FastifyRequest, boolean>();
+  const release = (req: FastifyRequest) => {
+    const board = counted.get(req);
+    if (board === undefined) return false;
+    counted.delete(req);
+    inFlight -= 1;
+    if (board) boards -= 1;
+    return true;
+  };
 
   const overloaded = () => (cfg.maxInFlight > 0 && inFlight >= cfg.maxInFlight) || (lag !== null && lag.current() > cfg.maxLagMs);
 
@@ -220,21 +233,22 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
         req.log.warn({ ip: req.ip, path }, '不在允许的网段里，拒绝');
         return reject(reply, 403, 'ACCESS_DENIED', '这个网络不能使用系统（店主设了只有门店等指定的网络能用），请换到门店的网络再试');
       }
-      if (overloaded()) {
+      const board = req.method === 'GET' && BOARD_READS.has(path);
+      if (overloaded() || (board && boardLimit > 0 && boards >= boardLimit)) {
         counters.shed += 1;
-        req.log.warn({ inFlight, lagMs: Math.round(lag?.current() ?? 0), path }, '系统正忙，这次没处理');
+        req.log.warn({ inFlight, boards, lagMs: Math.round(lag?.current() ?? 0), path }, '系统正忙，这次没处理');
         return reject(reply, 503, 'OVERLOADED', '系统正忙，这次没有处理，页面会自动稍后再试', 2);
       }
       inFlight += 1;
-      counted.add(req);
+      if (board) boards += 1;
+      counted.set(req, board);
       // 连接一断也减（Codex 安全审查）：边读边送的回应（素材文件、导出）在送到一半时被取消，onResponse 不触发、onRequestAbort 也不算
       // （请求本身已经收完），只靠那两个钩子会漏减、攒多了所有接口都 503。每个请求只减一次（counted）
       reply.raw.once('close', () => {
-        if (counted.delete(req)) inFlight -= 1;
+        release(req);
       });
       parkers.set(req, () => {
-        if (!counted.delete(req)) return;
-        inFlight -= 1;
+        if (!release(req)) return;
         waiting += 1;
         reply.raw.once('close', () => (waiting -= 1));
       });
@@ -242,7 +256,7 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
     },
 
     async done(req) {
-      if (counted.delete(req)) inFlight -= 1;
+      release(req);
     },
 
     async limit(req, reply) {
