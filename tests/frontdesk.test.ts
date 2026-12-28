@@ -4,6 +4,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
+import { listTags } from '../src/server/modules/frontdesk/tags';
+import { getBoard } from '../src/server/modules/frontdesk/visits';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
 
@@ -48,6 +50,21 @@ test('手牌池与男女分区防呆', async ({ step }) => {
     const again = await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'A', from: 29, to: 31, width: 3, zone: 'male' });
     expect(again.body).toMatchObject({ created: 1, skipped: ['A029', 'A030'] });
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Z', from: 1, to: 2, width: 1, zone: 'male' })).status).toBe(403);
+  });
+  await step('空闲手牌按分区、前缀、长度和牌号排序，手牌板与后台顺序相同', async () => {
+    const codes = ['AZ9', '9', 'AZ02', 'AZ10', 'AA1', 'AZ1', '999'];
+    const rollback = new Error('只验证临时牌号');
+    await expect(
+      ctx.sql.begin(async (tx) => {
+        for (const tag of codes) await tx`INSERT INTO hand_tags (code, zone) VALUES (${tag}, 'male')`;
+        const expected = ['9', '999', 'AA1', 'AZ1', 'AZ9', 'AZ02', 'AZ10'];
+        const tags = (await getBoard(tx)).tags.filter((t) => codes.includes(t.code));
+        expect(tags.map((t) => t.code)).toEqual(expected);
+        expect(tags.every((t) => t.visit === null)).toBe(true);
+        expect((await listTags(tx)).map((t) => t.code).filter((code) => codes.includes(code))).toEqual(expected);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
   });
   await step('男宾牌不能发给女宾；女宾牌不能发给男宾', async () => {
     const r1 = await checkin(ctx.clerk, [{ tagCode: 'A001', zone: 'female' }]);
