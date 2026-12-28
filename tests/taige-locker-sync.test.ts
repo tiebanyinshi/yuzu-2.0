@@ -129,11 +129,12 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     await waitForLockerSyncIdle();
     expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('3');
     expect(taige.cabinets.get('A|8061|1')?.runMode).toBe('1');
-    const blockedCleaning = await api(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkins', {
+    const blockedCleaning = await api<{ code?: string }>(ctx.app, frontStaff, 'POST', '/api/frontdesk/checkins', {
       clientKey: randomUUID(),
       guests: [{ tagCode: 'A8060', zone: 'male' }],
     });
-    expect(blockedCleaning.status).toBe(409);
+    expect(blockedCleaning.status).toBe(422);
+    expect(blockedCleaning.body.code).toBe('TAG_OUT_OF_SERVICE');
 
     // 3b. 服务员刷泰格清扫卡：泰格推送 A8060 变为 free（灭灯）→ 柚子自动把待清洁恢复为空闲可发
     const cleanerPush = await ctx.app.inject({
