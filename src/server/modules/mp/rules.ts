@@ -9,6 +9,7 @@ import {
   DEFAULT_MP_RECHARGE_RULES,
   DEFAULT_MP_REMINDER_RULES,
   DEFAULT_MP_RULES,
+  DEFAULT_MP_SUPPORT_RULES,
   MP_BOOKING_RULES_KEY,
   MP_COUPON_RULES_KEY,
   MP_FOOD_RULES_KEY,
@@ -16,6 +17,7 @@ import {
   MP_RECHARGE_RULES_KEY,
   MP_REMINDER_RULES_KEY,
   MP_RULES_KEY,
+  MP_SUPPORT_RULES_KEY,
   type MpBookingRules,
   type MpCouponRules,
   type MpFoodRules,
@@ -23,6 +25,7 @@ import {
   type MpRechargeRules,
   type MpReminderRules,
   type MpRules,
+  type MpSupportRules,
 } from '@shared/mp';
 import type { Db } from '../../db';
 import { AppError } from '../../lib/errors';
@@ -79,6 +82,17 @@ export async function loadBookingMpRules(db: Db): Promise<MpBookingRules> {
 export async function bookingOpenOf(db: Db): Promise<boolean> {
   const r = await loadBookingMpRules(db);
   return r.enabled && (r.itemIds.length > 0 || r.spaceIds.length > 0);
+}
+
+/** 在线客服的设置（settings 的 mp_support_rules）：默认开启，人工时段 10:00–24:00 */
+export async function loadSupportRules(db: Db): Promise<MpSupportRules> {
+  const [row] = await db<{ value: Partial<MpSupportRules> | null }[]>`SELECT value FROM settings WHERE key = ${MP_SUPPORT_RULES_KEY}`;
+  const raw = row?.value ?? {};
+  return {
+    ...DEFAULT_MP_SUPPORT_RULES,
+    ...raw,
+    faqs: Array.isArray(raw.faqs) && raw.faqs.length > 0 ? raw.faqs : DEFAULT_MP_SUPPORT_RULES.faqs,
+  };
 }
 
 /** 店主在后台「小程序」里开了才对顾客开放（默认关闭）；health 不看开关 */

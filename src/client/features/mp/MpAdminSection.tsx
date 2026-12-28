@@ -48,8 +48,9 @@ import { FoodTab } from './FoodTab';
 import { InviteTab } from './InviteTab';
 import { RechargeTab } from './RechargeTab';
 import { ReminderTab } from './ReminderTab';
+import { SupportTab } from './SupportTab';
 
-type Tab = 'store' | 'banners' | 'items' | 'recharge' | 'coupons' | 'reminders' | 'invites' | 'food' | 'bookings' | 'bindings';
+type Tab = 'store' | 'banners' | 'items' | 'recharge' | 'coupons' | 'reminders' | 'invites' | 'food' | 'bookings' | 'support' | 'bindings';
 const key = mpAdminKey;
 const imageUrl = (id: number) => `/api/admin/mp/images/${id}`;
 
@@ -98,6 +99,9 @@ export function MpAdminSection() {
   const canInvite = can('mp.invite');
   const canFood = can('mp.food');
   const canBooking = can('mp.booking');
+  const canSupport = can('mp.support');
+  const canUnbind = can('mp.unbind');
+  const canMemberRead = can('member.read');
   const q = useQuery({ queryKey: key, queryFn: () => api.get<MpAdminData>('/api/admin/mp') });
   const tabs = useMemo(
     () =>
@@ -111,9 +115,10 @@ export function MpAdminSection() {
         { value: 'invites' as const, label: '邀请好友', show: canInvite },
         { value: 'food' as const, label: '扫码点餐', show: canFood },
         { value: 'bookings' as const, label: '预约', show: canBooking },
-        { value: 'bindings' as const, label: '会员的微信', show: true },
+        { value: 'support' as const, label: '客服咨询', show: canSupport },
+        { value: 'bindings' as const, label: '会员的微信', show: canContent || canUnbind || canMemberRead },
       ].filter((t) => t.show),
-    [canContent, canRecharge, canCoupon, canReminder, canInvite, canFood, canBooking],
+    [canContent, canRecharge, canCoupon, canReminder, canInvite, canFood, canBooking, canSupport, canUnbind, canMemberRead],
   );
   const [tab, setTab] = useState<Tab>(tabs[0]!.value);
   const unreadable = useMpPendingUnreadable();
@@ -159,6 +164,8 @@ export function MpAdminSection() {
           <FoodTab data={q.data} />
         ) : tab === 'bookings' ? (
           <BookingTab data={q.data} />
+        ) : tab === 'support' ? (
+          <SupportTab data={q.data} />
         ) : (
           <BindingsTab />
         )}

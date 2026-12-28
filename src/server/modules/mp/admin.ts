@@ -25,7 +25,7 @@ import { saveRuleSetting } from '../../lib/rule-settings';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { loadRechargeRules } from './recharge';
-import { loadBookingMpRules, loadCouponRules, loadFoodRules, loadInviteRules, loadMpRules, loadReminderRules } from './rules';
+import { loadBookingMpRules, loadCouponRules, loadFoodRules, loadInviteRules, loadMpRules, loadReminderRules, loadSupportRules } from './rules';
 
 type StoreRow = Omit<MpStoreAdmin, 'latitude' | 'longitude'> & { latitude: string | null; longitude: string | null };
 const toStore = (s: StoreRow): MpStoreAdmin => ({ ...s, latitude: s.latitude === null ? null : Number(s.latitude), longitude: s.longitude === null ? null : Number(s.longitude) });
@@ -48,6 +48,7 @@ export async function mpAdminData(db: Db): Promise<MpAdminData> {
     inviteRules: await loadInviteRules(db),
     foodRules: await loadFoodRules(db),
     bookingRules: await loadBookingMpRules(db),
+    supportRules: await loadSupportRules(db),
     stores: stores.map(toStore),
     banners,
     items,

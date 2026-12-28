@@ -100,7 +100,7 @@ export const ADMIN_SECTIONS = {
   integrations: { path: '/admin/integrations', label: '对外接口', perms: ['settings.manage'] },
   // 微信小程序（小程序线，docs/MINIPROGRAM.md 第 5 节）：开关、门店信息、首页轮播、项目介绍、会员的微信绑定与解绑。
   // 进后台的权限不变（客户经理照旧不进后台，v0.6.0）：能进后台、又有这两项之一的才看得到
-  mp: { path: '/admin/mp', label: '微信小程序', perms: ['mp.content', 'mp.unbind', 'mp.recharge', 'mp.coupon', 'mp.reminder', 'mp.invite', 'mp.food', 'mp.booking'] },
+  mp: { path: '/admin/mp', label: '微信小程序', perms: ['mp.content', 'mp.unbind', 'mp.recharge', 'mp.coupon', 'mp.reminder', 'mp.invite', 'mp.food', 'mp.booking', 'mp.support'] },
   // 门店与主体（8.0.22，docs/MULTISTORE_V8022.md）：门店档案、公司主体、门店之间的储值结算
   stores: { path: '/admin/stores', label: '门店与主体', perms: ['settings.manage'] },
   // 8.1.18（GW6）：部门负责人有「管理本部门员工账号」，不进后台首页也看得到这个分区，只看得到本部门的员工
