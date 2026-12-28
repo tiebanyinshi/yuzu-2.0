@@ -154,7 +154,10 @@ export function checkoutRoundOff(
   waived = 0,
 ): { amount: number; target: string | null } {
   if (!plan || plan.mode === 'none') return { amount: 0, target: null };
-  const amount = waived + roundOffOf(due - benefitTotal(payments) - waived, plan.mode);
+  // 已有整单调整等优惠可能把应收抵满。团员离场的零头最多抵到零，不能把整单应付变成负数。
+  const remaining = Math.max(0, due - benefitTotal(payments));
+  const carried = Math.min(waived, remaining);
+  const amount = carried + roundOffOf(remaining - carried, plan.mode);
   if (amount <= 0) return { amount: 0, target: null };
   const methods = new Set(payments.map((p) => p.method));
   let best: RoundOffCandidate | null = null;
