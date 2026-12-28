@@ -65,6 +65,7 @@ describe('线范围检查 · 每个文件归哪一类', () => {
         'tests/helpers.ts',
         '.env.example',
         'docs/ROADMAP.md',
+        'docs/DATA_DICTIONARY.md',
         'docs/PENDING_DECISIONS.md',
         'docs/DEPLOY_MAC_MINI.md',
         'docs/DEPLOY_TEST_SERVER.md',
@@ -73,10 +74,24 @@ describe('线范围检查 · 每个文件归哪一类', () => {
       ])
         expect(kindOf('M', p), p).toBe('registry');
       expect(kindOf('D', 'src/server/app.ts')).toBe('blocked');
+      expect(kindOf('D', 'docs/DATA_DICTIONARY.md')).toBe('blocked');
+      expect(kindOf('R', 'docs/MP_TABLES.md', 'docs/DATA_DICTIONARY.md')).toBe('blocked');
+      expect(kindOf('M', 'src/shared/positions.ts')).toBe('blocked');
       expect(kindOf('R', 'src/server/app2.ts', 'src/server/app.ts')).toBe('blocked');
     });
 
+    await step('回滚脚本只收顾客小程序的三位或四位迁移号，不能把别线的脚本改名移入', () => {
+      const rollback = 'docs/rollback/1000_mp_support_chat.down.sql';
+      expect(kindOf('A', rollback)).toBe('free');
+      expect(kindOf('M', 'docs/rollback/170_mp_feedback.down.sql')).toBe('free');
+      for (const file of ['650_staffmp_chat.down.sql', '170_chat.down.sql', '17_mp_chat.down.sql', '0170_mp_chat.down.sql', '170_mp_chat.sql', '170_mp_.down.sql', 'old/170_mp_chat.down.sql']) {
+        expect(kindOf('A', 'docs/rollback/' + file), file).toBe('blocked');
+      }
+      expect(kindOf('R', rollback, 'docs/rollback/650_staffmp_chat.down.sql')).toBe('blocked');
+    });
+
     await step('迁移：只能新加 NNN_mp_<用途>.sql；已有的改、删、改名都不行', () => {
+      expect(kindOf('A', 'src/server/migrations/1000_mp_support_chat.sql')).toBe('migration');
       expect(kindOf('A', 'src/server/migrations/170_mp_feedback.sql')).toBe('migration');
       expect(kindOf('A', 'src/server/migrations/170_feedback.sql')).toBe('blocked');
       expect(kindOf('M', 'src/server/migrations/063_mp_bookings.sql')).toBe('blocked');
