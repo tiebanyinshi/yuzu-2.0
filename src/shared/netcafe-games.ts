@@ -1,5 +1,5 @@
 // 网吧首版。员工看管理资料，客机网页只拿显示字段和游戏编号。
-import type { Intent, Selection } from './netcafe-services';
+import type { Feature, Intent, Selection } from './netcafe-services';
 import type { NetcafeSeat } from './netcafe';
 import type { NetcafeMachineState } from './netcafe-monitor';
 
@@ -35,6 +35,8 @@ export interface MachineRow {
 }
 
 export interface NetcafeView {
+  features: Feature[];
+  pairing: 'ready' | 'waiting' | 'restore';
   serverTime: string;
   endEnabled: boolean;
   machines: MachineRow[];

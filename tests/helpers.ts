@@ -1056,6 +1056,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1173_netcafe_requests.sql',
   '1174_netcafe_requests_validate.sql',
   '1175_shift_blind_counts_bigint.sql',
+  '1176_mp_support.sql',
   '1183_einvoice_followups.sql',
   '1184_einvoice_followups_validate.sql',
 ];

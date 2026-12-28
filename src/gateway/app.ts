@@ -140,6 +140,45 @@ const BookingCreate = z.object({
 });
 const BookingCancel = z.object({ clientKey: z.uuid('操作编号不正确'), bindVersion: z.number('请刷新后再取消').int().min(0) });
 const BookingId = z.object({ id: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
+/** 在线客服（方案 B 客服部闭环）：发消息、轻反馈、转人工、评价、提交留言单 */
+const SupportCardInput = z
+  .object({
+    kind: z.enum(['guide', 'transfer', 'leave_msg', 'bill', 'gift', 'booking', 'callback', 'context']),
+    kicker: z.string().trim().max(40),
+    title: z.string().trim().max(80),
+    desc: z.string().trim().max(200),
+    primaryLabel: z.string().trim().max(30).optional(),
+    primaryAction: z.enum(['transfer', 'leave_msg', 'open_prices', 'open_gifts', 'open_coupons', 'open_records', 'call_store', 'send_bill', 'none']).optional(),
+    secondaryLabel: z.string().trim().max(30).optional(),
+    secondaryAction: z.enum(['transfer', 'leave_msg', 'open_prices', 'open_gifts', 'open_coupons', 'open_records', 'call_store', 'send_bill', 'none']).optional(),
+  })
+  .nullable()
+  .optional();
+const SupportSendInput = z.object({
+  clientKey: z.uuid('消息编号不正确'),
+  content: z.string().trim().min(1, '请输入咨询内容').max(600, '单条消息最多 600 字'),
+  faqId: z.string().trim().max(32).optional(),
+  card: SupportCardInput,
+});
+const SupportFeedbackInput = z.object({ feedback: z.enum(['helpful', 'unhelpful']) });
+const SupportTransferInput = z.object({
+  topic: z.enum(['bill', 'booking', 'perk', 'feedback', 'other']).default('other'),
+  syncProfile: z.boolean().default(true),
+});
+const SupportRateInput = z.object({
+  sessionId: z.number().int().positive(),
+  score: z.number().int().min(1).max(5),
+  tags: z.array(z.string().trim().min(1).max(20)).max(6).default([]),
+  needCallback: z.boolean().default(false),
+  phone: z.string().trim().max(20).optional(),
+});
+const SupportTicketCreateInput = z.object({
+  clientKey: z.uuid('留言编号不正确'),
+  source: z.enum(['offline_message', 'callback_request']).default('callback_request'),
+  topic: z.enum(['bill', 'booking', 'perk', 'feedback', 'other']).default('other'),
+  phone: z.string().trim().min(6, '请填写联系电话').max(20, '电话格式不正确'),
+  content: z.string().trim().min(2, '请填写咨询或反馈内容').max(500, '留言内容最多 500 字'),
+});
 /** 微信支付的到账通知：报文主体原样转（门店系统要用原文验签），最多 8 KB */
 const NOTIFY_MAX_BYTES = 8 * 1024;
 
@@ -204,6 +243,9 @@ export async function buildGateway(deps: GatewayDeps): Promise<FastifyInstance> 
   // 预约：预约、取消、确认作废每个微信每分钟 20 次；查时段每分钟 60 次（换日子、换项目都要查）
   const bookingLimit = new RateLimiter(20);
   const slotLimit = new RateLimiter(60);
+  // 在线客服：轮询会话每分钟 120 次；发消息、转人工、评价、提交留言每分钟 40 次
+  const supportReadLimit = new RateLimiter(120);
+  const supportWriteLimit = new RateLimiter(40);
 
   app.addHook('onRequest', async (req) => {
     if (!perIp.take(`ip:${req.ip}`)) throw TOO_MANY();
@@ -541,6 +583,45 @@ export async function buildGateway(deps: GatewayDeps): Promise<FastifyInstance> 
     if (!reminderLimit.take(`reminder:${openid}`)) throw TOO_MANY();
     return member(reply, 'POST', '/api/mp/reminders', openid, parse(ReminderConsent, req.body));
   });
+
+  // 在线客服咨询（方案 B 客服部闭环）：未绑定游客与已绑定会员均可访问，只校验 openid 并原样转发给门店系统
+  const supportRead = (req: FastifyRequest) => {
+    const openid = openidOf(req);
+    if (!supportReadLimit.take(`support-r:${openid}`)) throw TOO_MANY();
+    return openid;
+  };
+  const supportWrite = (req: FastifyRequest) => {
+    const openid = openidOf(req);
+    if (!supportWriteLimit.take(`support-w:${openid}`)) throw TOO_MANY();
+    return openid;
+  };
+  app.get('/v1/support/unread', async (req, reply) => member(reply, 'GET', '/api/mp/support/unread', supportRead(req)));
+  app.get('/v1/support/session', async (req, reply) => member(reply, 'GET', '/api/mp/support/session', supportRead(req)));
+  app.post('/v1/support/messages', async (req, reply) => {
+    const openid = supportWrite(req);
+    return member(reply, 'POST', '/api/mp/support/messages', openid, parse(SupportSendInput, req.body));
+  });
+  app.post('/v1/support/messages/:id/feedback', async (req, reply) => {
+    const openid = supportWrite(req);
+    const { id } = parse(IdParams, req.params);
+    return member(reply, 'POST', `/api/mp/support/messages/${id}/feedback`, openid, parse(SupportFeedbackInput, req.body));
+  });
+  app.post('/v1/support/transfer', async (req, reply) => {
+    const openid = supportWrite(req);
+    return member(reply, 'POST', '/api/mp/support/transfer', openid, parse(SupportTransferInput, req.body));
+  });
+  app.post('/v1/support/transfer/cancel', async (req, reply) => member(reply, 'POST', '/api/mp/support/transfer/cancel', supportWrite(req), {}));
+  app.post('/v1/support/close', async (req, reply) => member(reply, 'POST', '/api/mp/support/close', supportWrite(req), {}));
+  app.post('/v1/support/rate', async (req, reply) => {
+    const openid = supportWrite(req);
+    return member(reply, 'POST', '/api/mp/support/rate', openid, parse(SupportRateInput, req.body));
+  });
+  app.get('/v1/support/tickets', async (req, reply) => member(reply, 'GET', '/api/mp/support/tickets', supportRead(req)));
+  app.post('/v1/support/tickets', async (req, reply) => {
+    const openid = supportWrite(req);
+    return member(reply, 'POST', '/api/mp/support/tickets', openid, parse(SupportTicketCreateInput, req.body));
+  });
+  app.get('/v1/support/context-cards', async (req, reply) => member(reply, 'GET', '/api/mp/support/context-cards', supportRead(req)));
 
   // 微信支付的到账通知：不要会话、不解析内容，报文主体与四个签名头原样转给门店系统（Base64 包一层，一个字节不改）。
   // 门店收下了（入账、记成已付款待处理）回 204；门店没收下、连不上回失败，微信按它的节奏重发

@@ -3,24 +3,82 @@
 // 从账号菜单「本机打印」、门店「设备」页、标签打印页上的「改」进来；不要权限（只影响这台电脑怎么排版）。
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { ArrowLeft, Printer, Tag } from 'lucide-react';
+import { ArrowLeft, Download, Printer, Tag, Usb } from 'lucide-react';
 import { LABEL_PAPER_LIMITS, LABEL_PAPER_PRESETS, labelPaperError, labelPaperText, parseLabelPaper, sameLabelPaper } from '@shared/label-paper';
+import { MAC_USB_PRINT_DEFAULT_URL } from '@shared/mac-usb-print';
 import { useSession } from '../../lib/session';
 import { Button, Card, Field, Input, Notice, Options, Segmented, Select } from '../../components/ui';
 import { localPrintActions, openPrintWindow, useLocalPrint } from './localPrint';
+import { checkMacUsbPrinter, printTestToMacUsb } from './macUsbClient';
 
 const keyOf = (p: { widthMm: number; heightMm: number }) => `${p.widthMm}x${p.heightMm}`;
 
 export function LocalPrintSetupPage() {
   const navigate = useNavigate();
   const session = useSession();
-  const { labelPaper, assetLayout, touchill, hideRoomPrice } = useLocalPrint();
+  const { labelPaper, assetLayout, touchill, hideRoomPrice, macUsbReceipt, macUsbUrl } = useLocalPrint();
   const preset = labelPaper ? LABEL_PAPER_PRESETS.find((p) => sameLabelPaper(p, labelPaper)) : undefined;
   const [custom, setCustom] = useState(!!labelPaper && !preset);
   const [w, setW] = useState(labelPaper ? String(labelPaper.widthMm) : '50');
   const [h, setH] = useState(labelPaper ? String(labelPaper.heightMm) : '30');
   const [error, setError] = useState<string | null>(null);
+  const [usbUrlDraft, setUsbUrlDraft] = useState(macUsbUrl);
+  const [usbBusy, setUsbBusy] = useState(false);
+  const [usbStatus, setUsbStatus] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const selectValue = custom ? 'custom' : labelPaper ? keyOf(labelPaper) : 'none';
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const startCmd = currentOrigin ? `python3 mac-usb-receipt-printer.py --allow-origin ${currentOrigin}` : 'python3 mac-usb-receipt-printer.py';
+
+  const saveMacUsbUrl = (): string | null => {
+    const saved = localPrintActions.setMacUsbUrl(usbUrlDraft);
+    if (!saved) {
+      setUsbStatus({ tone: 'error', text: `仅支持本机回环地址（如 ${MAC_USB_PRINT_DEFAULT_URL}）` });
+      return null;
+    }
+    setUsbUrlDraft(saved);
+    return saved;
+  };
+
+  const handleCheckMacUsb = async () => {
+    const url = saveMacUsbUrl();
+    if (!url) return;
+    setUsbBusy(true);
+    setUsbStatus(null);
+    try {
+      const res = await checkMacUsbPrinter(url);
+      if (res.connected && res.printer) {
+        const name = [res.printer.manufacturer, res.printer.product].filter(Boolean).join(' ') || 'EPSON 小票机';
+        setUsbStatus({
+          tone: 'ok',
+          text: `已连接：${name}（VID ${res.printer.vid} / PID ${res.printer.pid}，端点 ${res.printer.endpointOut}${res.printer.serial ? `，序列号 ${res.printer.serial}` : ''}）`,
+        });
+      } else {
+        setUsbStatus({ tone: 'error', text: res.error || '本机打印服务在线，但未检测到 VID 0x04B8 的 USB 小票打印机' });
+      }
+    } catch (err) {
+      setUsbStatus({ tone: 'error', text: err instanceof Error ? err.message : '检测失败' });
+    } finally {
+      setUsbBusy(false);
+    }
+  };
+
+  const handleTestMacUsb = async (kind: 'short' | 'long') => {
+    const url = saveMacUsbUrl();
+    if (!url) return;
+    setUsbBusy(true);
+    setUsbStatus(null);
+    try {
+      const res = await printTestToMacUsb(url, kind);
+      setUsbStatus({
+        tone: 'ok',
+        text: `${kind === 'short' ? '短单' : '长单'}已发送（${res.width}×${res.height} 点，${res.bytesWritten} 字节，末尾自动半切）`,
+      });
+    } catch (err) {
+      setUsbStatus({ tone: 'error', text: err instanceof Error ? err.message : '试打失败' });
+    } finally {
+      setUsbBusy(false);
+    }
+  };
 
   const choose = (v: string) => {
     setError(null);
@@ -95,12 +153,70 @@ export function LocalPrintSetupPage() {
         <Card className="space-y-3 p-4" data-testid="local-print-receipt">
           <h2 className="text-[15px] font-bold">小票（80mm 热敏机）</h2>
           <p className="text-[13px] text-ink-2">
-            爱普生 TM-T83III 这类前台小票机：装好厂家驱动，纸张选 80mm 卷纸，设为默认打印机；第一次在 Chrome 里打印时「更多设置」边距选「无」、缩放 100%、不勾「页眉和页脚」。结账单、交班表、预结单都按
-            80mm 排，不用另设。
+            爱普生 TM-T83III 这类前台小票机：Windows 装好厂家驱动后在 Chrome 里选 80mm 卷纸、边距「无」、缩放 100%；macOS 建议开启下方 PyUSB 直连（删除 CUPS 队列），按实际内容高度输出 576
+            点宽位图并由打印机自适应半切，彻底避免固定纸高与长单分页断开。
           </p>
-          <Button icon={<Printer className="size-4" />} onClick={() => openPrintWindow('/print/test-receipt?auto=1')} data-testid="local-print-test-receipt">
-            打印测试小票
-          </Button>
+          <label className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
+            <input
+              type="checkbox"
+              className="size-4 accent-[var(--color-pine)]"
+              checked={macUsbReceipt}
+              onChange={(e) => localPrintActions.setMacUsbReceipt(e.target.checked)}
+              data-testid="local-print-mac-usb-toggle"
+            />
+            <span>Mac USB 直连打印（PyUSB 576 点宽位图 + GS V B 0 自适应半切，不走 macOS 打印队列）</span>
+          </label>
+          {macUsbReceipt && (
+            <div className="space-y-2.5 rounded-lg border border-line bg-paper p-3" data-testid="local-print-mac-usb-panel">
+              <div className="flex flex-wrap items-end gap-2">
+                <Field label="本机打印服务地址" hint="仅允许本机回环地址，与脚本 --port 参数一致" className="min-w-56 flex-1">
+                  <Input
+                    value={usbUrlDraft}
+                    onChange={(e) => setUsbUrlDraft(e.target.value)}
+                    onBlur={() => void saveMacUsbUrl()}
+                    placeholder={MAC_USB_PRINT_DEFAULT_URL}
+                    data-testid="local-print-mac-usb-url"
+                  />
+                </Field>
+                <Button variant="ghost" icon={<Usb className="size-4" />} loading={usbBusy} onClick={() => void handleCheckMacUsb()} data-testid="local-print-mac-usb-check">
+                  检测连接
+                </Button>
+                <Button variant="ghost" loading={usbBusy} onClick={() => void handleTestMacUsb('short')} data-testid="local-print-mac-usb-test-short">
+                  试打短单
+                </Button>
+                <Button variant="ghost" loading={usbBusy} onClick={() => void handleTestMacUsb('long')} data-testid="local-print-mac-usb-test-long">
+                  试打长单
+                </Button>
+              </div>
+              {usbStatus && (
+                <p
+                  className={usbStatus.tone === 'error' ? 'text-[12.5px] font-medium text-clay' : 'text-[12.5px] font-medium text-pine'}
+                  role={usbStatus.tone === 'error' ? 'alert' : 'status'}
+                  data-testid="local-print-mac-usb-status"
+                >
+                  {usbStatus.text}
+                </p>
+              )}
+              <div className="space-y-1 text-[12px] text-ink-3">
+                <p>
+                  目标 Mac 已装 <code className="font-mono">libusb-package</code> + <code className="font-mono">pyusb</code> 且已删除 CUPS 队列：下载脚本后在终端运行（自动按 VID 0x04B8 枚举 bulk
+                  OUT，不写死 PID）：
+                </p>
+                <p className="overflow-x-auto rounded bg-paper-2 px-2 py-1 font-mono text-[11px] text-ink">{startCmd}</p>
+                <p>
+                  <a className="inline-flex items-center gap-1 font-semibold text-pine underline" href="/tools/mac-usb-receipt-printer.py" download data-testid="local-print-mac-usb-download">
+                    <Download className="size-3.5" />
+                    下载 Mac 直连脚本（mac-usb-receipt-printer.py）
+                  </a>
+                </p>
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button icon={<Printer className="size-4" />} onClick={() => openPrintWindow('/print/test-receipt?auto=1')} data-testid="local-print-test-receipt">
+              打印测试小票
+            </Button>
+          </div>
         </Card>
 
         <Card className="space-y-3 p-4" data-testid="local-print-label">
@@ -161,6 +277,10 @@ export function LocalPrintSetupPage() {
             结账单、厨房单等由服务器直接发到后台「设备」里登记的打印机。USB 线接在电脑上的打印机，在那台电脑上开「USB 打印中继」（
             <a className="font-semibold text-pine underline" href="/tools/usb-print-relay.ps1" download>
               下载 Windows 版
+            </a>
+            {' · '}
+            <a className="font-semibold text-pine underline" href="/tools/mac-usb-receipt-printer.py" download>
+              下载 Mac PyUSB 版（--relay-port 9101，不走 CUPS）
             </a>
             ），后台登记时接法选「经打印服务器」、IP 填那台电脑的 IP。
           </Notice>

@@ -1,0 +1,38 @@
+<view class="page-root sr-page" style="{{themeStyle}}">
+  <view class="view">
+    <view class="sr-head">
+      <text class="eyebrow">SERVICE HISTORY</text>
+      <text class="sr-title">咨询记录与留言单</text>
+      <text class="sub">客服部受理的回电留言与主管回访跟进进度</text>
+    </view>
+
+    <view wx:if="{{loading}}" class="sr-empty"><text class="sub">正在加载咨询记录…</text></view>
+
+    <view wx:elif="{{tickets.length === 0}}" class="panel sr-empty">
+      <text class="sr-empty-t">暂无留言或回访记录</text>
+      <text class="sub">如需协助核对账单、预约服务或反馈建议，可随时在客服咨询页联系我们。</text>
+      <button class="btn primary block sr-cta" hover-class="btn-hover" bindtap="onBackToChat">去在线客服咨询</button>
+    </view>
+
+    <block wx:else>
+      <view wx:for="{{tickets}}" wx:key="id" class="sr-card">
+        <view class="sr-card-top">
+          <text class="sr-no num">{{item.ticketNo}}</text>
+          <text class="sr-status {{item.status}}">{{item.statusText}}</text>
+        </view>
+        <text class="sr-topic">{{item.topicText}}</text>
+        <text class="sr-body">{{item.content}}</text>
+        <view wx:if="{{item.handleNote}}" class="sr-reply">
+          <text class="sr-reply-k">客服部回复：</text>
+          <text class="sr-reply-v">{{item.handleNote}}</text>
+        </view>
+        <view class="sr-foot">
+          <text>{{item.handlerName || '已派发至客服部工作台'}}</text>
+          <text class="num">{{item.timeText}}</text>
+        </view>
+      </view>
+
+      <button class="btn primary block sr-cta" hover-class="btn-hover" bindtap="onBackToChat">返回在线客服咨询</button>
+    </block>
+  </view>
+</view>

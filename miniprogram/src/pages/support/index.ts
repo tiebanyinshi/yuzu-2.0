@@ -1,0 +1,588 @@
+// 客户端小程序「客服咨询」聊天室（方案 B 全自研闭环）：
+// 支持高频问答秒答、自由对话、一键转接客服部人工专员、同步会员档案、发送消费账单/礼遇卡片、
+// 非人工时段提交留言单、人工会话 3 秒轻量轮询以及结束后 5 星满意度评价与主管回访。
+
+import type {
+  MpHome,
+  MpSupportCard,
+  MpSupportCardAction,
+  MpSupportContextCardOption,
+  MpSupportFeedback,
+  MpSupportMemberSummary,
+  MpSupportMode,
+  MpSupportSessionView,
+  MpSupportTopic,
+} from '../../../../src/shared/mp';
+import { messageOf, show } from '../../utils/api';
+import { loadMemberPerks } from '../../utils/member-perks';
+import { currentThemeStyle } from '../../utils/studio';
+import {
+  NEGATIVE_RATE_TAGS,
+  POSITIVE_RATE_TAGS,
+  SUPPORT_TOPICS,
+  buildFallbackSession,
+  buildLocalBotReply,
+  canFallbackError,
+  decorateMessages,
+  fetchSupportContextCards,
+  fetchSupportSession,
+  postSupportCancelQueue,
+  postSupportClose,
+  postSupportFeedback,
+  postSupportMessage,
+  postSupportRate,
+  postSupportTicket,
+  postSupportTransfer,
+  saveLocalTicket,
+  statusHeaderOf,
+  topicLabel,
+} from '../../utils/support';
+import type { RenderMessage } from '../../utils/support';
+
+type SheetKind = '' | 'transfer' | 'leaveMsg' | 'cards';
+
+interface RateTagOption {
+  label: string;
+  selected: boolean;
+}
+
+function buildRateTags(score: number, picked: string[]): RateTagOption[] {
+  const pool = score >= 4 ? POSITIVE_RATE_TAGS : NEGATIVE_RATE_TAGS;
+  return pool.map((label) => ({ label, selected: picked.indexOf(label) >= 0 }));
+}
+
+Page({
+  data: {
+    themeStyle: '',
+    loading: true,
+    open: true,
+    notice: '',
+    fallbackMode: false,
+    humanOnline: true,
+    humanHours: '10:00–24:00',
+    welcomeText: '',
+    storePhone: '',
+    faqs: [] as { id: string; question: string }[],
+    sessionId: 0,
+    mode: 'bot' as MpSupportMode,
+    queuePosition: 0,
+    agentName: '' as string,
+    agentCode: '' as string,
+    agentAvatar: '服',
+    statusTitle: '池里官方客服',
+    statusDesc: '24h 智能接待 · 人工 10:00–24:00',
+    statusDot: 'online',
+    greetName: '尊贵的客人',
+    member: null as MpSupportMemberSummary | null,
+    messages: [] as RenderMessage[],
+    openTicketsCount: 0,
+    scrollAnchor: '',
+    draft: '',
+    sending: false,
+    toolboxOpen: false,
+    sheet: '' as SheetKind,
+    topics: SUPPORT_TOPICS,
+    selectedTopic: 'bill' as MpSupportTopic,
+    syncProfile: true,
+    transferring: false,
+    leavePhone: '',
+    leaveContent: '',
+    leaving: false,
+    cardsLoading: false,
+    contextCards: [] as MpSupportContextCardOption[],
+    showRateCard: false,
+    rated: false,
+    ratingCallback: false,
+    starList: [1, 2, 3, 4, 5],
+    rateScore: 5,
+    ratePicked: ['响应及时', '解答清晰'] as string[],
+    rateTagOptions: buildRateTags(5, ['响应及时', '解答清晰']),
+    rateNeedCallback: false,
+    ratingSubmitting: false,
+  },
+
+  pollTimer: 0 as number,
+  polling: false,
+  localSeq: 1000,
+
+  onLoad() {
+    this.setData({ themeStyle: currentThemeStyle() });
+    show<MpHome>('/v1/home')
+      .then(({ data }) => {
+        const home = data.stores.filter((s) => s.isHome)[0] || data.stores[0];
+        if (home && home.phone && !this.data.storePhone) {
+          this.setData({ storePhone: home.phone });
+        }
+      })
+      .catch(() => undefined);
+  },
+
+  onShow() {
+    this.loadSession(true);
+  },
+
+  onHide() {
+    this.stopPoll();
+  },
+
+  onUnload() {
+    this.stopPoll();
+  },
+
+  stopPoll() {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = 0;
+    }
+  },
+
+  syncPollTimer() {
+    const shouldPoll = !this.data.fallbackMode && (this.data.mode === 'queued' || this.data.mode === 'active');
+    if (shouldPoll && !this.pollTimer) {
+      this.pollTimer = setInterval(() => {
+        if (this.polling || this.data.sending) return;
+        this.polling = true;
+        fetchSupportSession()
+          .then((view) => this.applySessionView(view, false))
+          .catch(() => undefined)
+          .finally(() => {
+            this.polling = false;
+          });
+      }, 3000) as unknown as number;
+    } else if (!shouldPoll) {
+      this.stopPoll();
+    }
+  },
+
+  async loadSession(scrollToBottom: boolean) {
+    try {
+      const view = await fetchSupportSession();
+      this.setData({ fallbackMode: false });
+      this.applySessionView(view, scrollToBottom);
+    } catch (e) {
+      if (canFallbackError(e)) {
+        const fb = buildFallbackSession(this.data.storePhone);
+        this.setData({ fallbackMode: true });
+        if (this.data.messages.length === 0) {
+          this.applySessionView(fb, scrollToBottom);
+        } else {
+          this.setData({ loading: false });
+          this.syncPollTimer();
+        }
+        return;
+      }
+      this.setData({ loading: false, open: false, notice: messageOf(e) });
+    }
+  },
+
+  applySessionView(view: MpSupportSessionView, forceScroll: boolean) {
+    const prevCount = this.data.messages.length;
+    const decorated = decorateMessages(view.messages, view.member ? view.member.name : undefined);
+    const s = view.session;
+    const header = statusHeaderOf(s.mode, view.humanOnline, view.humanHours, s.queuePosition, s.agentName, s.agentCode);
+    const greetName = view.member ? view.member.name + '（' + view.member.gradeLabel + '）' : '尊贵的客人';
+    const showRateCard = s.mode === 'closed' && !!s.closedAt;
+    const nextAnchor = forceScroll || decorated.length > prevCount ? (showRateCard ? 'sp-rate-box' : 'sp-bottom') : '';
+
+    this.setData({
+      loading: false,
+      open: view.open,
+      notice: view.notice,
+      humanOnline: view.humanOnline,
+      humanHours: view.humanHours,
+      welcomeText: view.welcomeText,
+      storePhone: view.storePhone || this.data.storePhone,
+      faqs: view.faqs,
+      sessionId: s.id,
+      mode: s.mode,
+      queuePosition: s.queuePosition,
+      agentName: s.agentName || '',
+      agentCode: s.agentCode || '',
+      agentAvatar: s.agentName ? s.agentName.charAt(0) : '服',
+      statusTitle: header.title,
+      statusDesc: header.desc,
+      statusDot: header.dotClass,
+      greetName,
+      member: view.member,
+      messages: decorated,
+      openTicketsCount: view.openTicketsCount,
+      showRateCard,
+      rated: s.rated,
+      ratingCallback: s.ratingCallback,
+      leavePhone: this.data.leavePhone || (view.member ? view.member.phoneMasked : ''),
+      scrollAnchor: nextAnchor,
+    });
+    this.syncPollTimer();
+  },
+
+  scrollBottom() {
+    this.setData({ scrollAnchor: '' }, () => {
+      this.setData({ scrollAnchor: this.data.showRateCard ? 'sp-rate-box' : 'sp-bottom' });
+    });
+  },
+
+  appendLocalMessage(role: 'member' | 'bot' | 'staff' | 'system', content: string, card: MpSupportCard | null = null, senderName = '') {
+    this.localSeq += 1;
+    const added = decorateMessages(
+      [
+        {
+          id: this.localSeq,
+          sessionId: this.data.sessionId || 1,
+          senderRole: role,
+          senderName: senderName || (role === 'member' ? '我' : role === 'bot' ? '池里官方客服' : '系统'),
+          content,
+          card,
+          feedback: null,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      this.data.member ? this.data.member.name : undefined,
+    );
+    this.setData({ messages: this.data.messages.concat(added) });
+    this.scrollBottom();
+  },
+
+  onDraftInput(e: WechatMiniprogram.Input) {
+    this.setData({ draft: e.detail.value });
+  },
+
+  onToggleToolbox() {
+    this.setData({ toolboxOpen: !this.data.toolboxOpen });
+  },
+
+  onTapFaq(e: WechatMiniprogram.TouchEvent) {
+    const ds = e.currentTarget.dataset as { id?: string; q?: string };
+    if (!ds.q) return;
+    this.sendMessage(ds.q, ds.id);
+  },
+
+  onSend() {
+    const text = (this.data.draft || '').trim();
+    if (!text) return;
+    this.sendMessage(text);
+  },
+
+  async sendMessage(text: string, faqId?: string, card?: MpSupportCard | null) {
+    if (this.data.sending) return;
+    this.setData({ draft: '', toolboxOpen: false, sending: true });
+
+    if (this.data.fallbackMode) {
+      this.appendLocalMessage('member', text, card || null);
+      setTimeout(() => {
+        const reply = buildLocalBotReply(text, faqId);
+        this.appendLocalMessage('bot', reply.text, reply.card);
+        this.setData({ sending: false });
+      }, 320);
+      return;
+    }
+
+    try {
+      const res = await postSupportMessage(text, { faqId, card: card || null });
+      this.setData({ sending: false });
+      this.applySessionView(res.session, true);
+    } catch (e) {
+      this.setData({ sending: false });
+      if (canFallbackError(e)) {
+        this.setData({ fallbackMode: true });
+        this.appendLocalMessage('member', text, card || null);
+        const reply = buildLocalBotReply(text, faqId);
+        this.appendLocalMessage('bot', reply.text, reply.card);
+        return;
+      }
+      wx.showToast({ title: messageOf(e), icon: 'none' });
+    }
+  },
+
+  async onTapFeedback(e: WechatMiniprogram.TouchEvent) {
+    const ds = e.currentTarget.dataset as { id?: number; kind?: MpSupportFeedback };
+    const id = Number(ds.id);
+    const kind = ds.kind;
+    if (!id || (kind !== 'helpful' && kind !== 'unhelpful')) return;
+
+    const updated = this.data.messages.map((m) => (m.id === id ? { ...m, feedback: kind } : m));
+    this.setData({ messages: updated });
+
+    if (!this.data.fallbackMode) {
+      postSupportFeedback(id, kind).catch(() => undefined);
+    }
+    if (kind === 'unhelpful') {
+      this.onOpenTransfer();
+    } else {
+      wx.showToast({ title: '感谢反馈，很高兴帮到您', icon: 'none' });
+    }
+  },
+
+  onTapCardAction(e: WechatMiniprogram.TouchEvent) {
+    const ds = e.currentTarget.dataset as { action?: MpSupportCardAction; label?: string };
+    const action = ds.action || 'none';
+    if (action === 'transfer') this.onOpenTransfer();
+    else if (action === 'leave_msg') this.onOpenLeaveMsg();
+    else if (action === 'open_prices') wx.switchTab({ url: '/pages/prices/index' });
+    else if (action === 'open_gifts') wx.navigateTo({ url: '/pages/member-gifts/index' });
+    else if (action === 'open_coupons') wx.navigateTo({ url: '/pages/coupons/index' });
+    else if (action === 'open_records') this.onOpenRecords();
+    else if (action === 'call_store') this.onCallStore();
+    else if (action === 'send_bill') this.onOpenCardPicker();
+  },
+
+  onOpenTransfer() {
+    if (this.data.mode === 'active') {
+      wx.showToast({ title: '当前已在人工专员接待中', icon: 'none' });
+      return;
+    }
+    if (!this.data.humanOnline) {
+      this.onOpenLeaveMsg();
+      return;
+    }
+    this.setData({ toolboxOpen: false, sheet: 'transfer' });
+  },
+
+  onOpenLeaveMsg() {
+    this.setData({ toolboxOpen: false, sheet: 'leaveMsg' });
+  },
+
+  onCloseSheet() {
+    this.setData({ sheet: '' });
+  },
+
+  onNoop() {
+    // 阻止点击半屏抽屉内容冒泡关闭遮罩
+  },
+
+  onPickTopic(e: WechatMiniprogram.TouchEvent) {
+    const id = (e.currentTarget.dataset as { id?: MpSupportTopic }).id;
+    if (id) this.setData({ selectedTopic: id });
+  },
+
+  onToggleSyncProfile() {
+    this.setData({ syncProfile: !this.data.syncProfile });
+  },
+
+  async onConfirmTransfer() {
+    if (this.data.transferring) return;
+    this.setData({ transferring: true });
+
+    if (this.data.fallbackMode) {
+      this.setData({ transferring: false, sheet: 'leaveMsg' });
+      this.appendLocalMessage('system', '当前门店实时坐席暂未连线，已为您切换至客服部留电回访单（主题：' + topicLabel(this.data.selectedTopic) + '）');
+      return;
+    }
+
+    try {
+      const res = await postSupportTransfer(this.data.selectedTopic, this.data.syncProfile);
+      this.setData({ transferring: false, sheet: res.offHours ? 'leaveMsg' : '' });
+      this.applySessionView(res.session, true);
+      wx.showToast({
+        title: res.offHours ? '当前非人工时段，可留言回电' : '已进入客服部人工排队',
+        icon: 'none',
+      });
+    } catch (e) {
+      this.setData({ transferring: false });
+      wx.showToast({ title: messageOf(e), icon: 'none' });
+    }
+  },
+
+  async onCancelQueue() {
+    if (this.data.fallbackMode) {
+      this.setData({ mode: 'bot' });
+      return;
+    }
+    try {
+      const view = await postSupportCancelQueue();
+      this.applySessionView(view, true);
+      wx.showToast({ title: '已取消排队', icon: 'none' });
+    } catch (e) {
+      wx.showToast({ title: messageOf(e), icon: 'none' });
+    }
+  },
+
+  onCloseSession() {
+    wx.showModal({
+      title: '结束本次人工咨询？',
+      content: '结束后可对本次客服部服务进行打分，后续有需要随时可以再次发起咨询。',
+      confirmText: '结束会话',
+      success: (res) => {
+        if (!res.confirm) return;
+        postSupportClose()
+          .then((view) => this.applySessionView(view, true))
+          .catch((e) => wx.showToast({ title: messageOf(e), icon: 'none' }));
+      },
+    });
+  },
+
+  onLeavePhoneInput(e: WechatMiniprogram.Input) {
+    this.setData({ leavePhone: e.detail.value });
+  },
+
+  onLeaveContentInput(e: WechatMiniprogram.Input) {
+    this.setData({ leaveContent: e.detail.value });
+  },
+
+  async onSubmitLeaveMsg() {
+    if (this.data.leaving) return;
+    const phone = (this.data.leavePhone || '').trim();
+    const content = (this.data.leaveContent || '').trim();
+    if (phone.length < 6) {
+      wx.showToast({ title: '请填写方便接听的联系电话', icon: 'none' });
+      return;
+    }
+    if (content.length < 2) {
+      wx.showToast({ title: '请填写您的咨询或反馈内容', icon: 'none' });
+      return;
+    }
+    this.setData({ leaving: true });
+    const source = this.data.humanOnline ? 'callback_request' : 'offline_message';
+
+    if (this.data.fallbackMode) {
+      const ticket = saveLocalTicket({ source, topic: this.data.selectedTopic, phone, content });
+      this.setData({
+        leaving: false,
+        sheet: '',
+        leaveContent: '',
+        openTicketsCount: this.data.openTicketsCount + 1,
+      });
+      this.appendLocalMessage('system', '留言已暂存（单号 ' + ticket.ticketNo + '），可在右上角「记录」查看');
+      wx.showToast({ title: '留言已登记', icon: 'success' });
+      return;
+    }
+
+    try {
+      const res = await postSupportTicket({ source, topic: this.data.selectedTopic, phone, content });
+      this.setData({ leaving: false, sheet: '', leaveContent: '' });
+      wx.showToast({ title: '已生成工单 ' + res.ticket.ticketNo, icon: 'none' });
+      await this.loadSession(true);
+    } catch (e) {
+      this.setData({ leaving: false });
+      wx.showToast({ title: messageOf(e), icon: 'none' });
+    }
+  },
+
+  async onOpenCardPicker() {
+    this.setData({ toolboxOpen: false, sheet: 'cards', cardsLoading: true });
+    if (this.data.fallbackMode) {
+      this.setData({ cardsLoading: false, contextCards: [] });
+      return;
+    }
+    try {
+      const list = await fetchSupportContextCards();
+      this.setData({ cardsLoading: false, contextCards: list });
+    } catch {
+      this.setData({ cardsLoading: false, contextCards: [] });
+    }
+  },
+
+  onSendPickedCard(e: WechatMiniprogram.TouchEvent) {
+    const idx = Number((e.currentTarget.dataset as { idx?: number }).idx);
+    const item = this.data.contextCards[idx];
+    if (!item) return;
+    this.setData({ sheet: '' });
+    const card: MpSupportCard = {
+      kind: 'bill',
+      kicker: item.kicker,
+      title: item.title,
+      desc: item.desc,
+    };
+    this.sendMessage('帮我核对一下这笔记录：' + item.title, undefined, card);
+  },
+
+  onSendGiftCard() {
+    this.setData({ toolboxOpen: false });
+    const perks = loadMemberPerks(this.data.member ? this.data.member.grade : undefined);
+    const pending = perks.gifts.filter((g) => g.status === 'pending')[0];
+    const card: MpSupportCard = pending
+      ? {
+          kind: 'gift',
+          kicker: '发送待领礼遇卡片',
+          title: pending.name,
+          desc: pending.source + ' · ' + pending.store,
+          primaryLabel: '打开待领取礼遇',
+          primaryAction: 'open_gifts',
+        }
+      : {
+          kind: 'gift',
+          kicker: '礼遇核销咨询',
+          title: '查询我的会员礼遇与领取方式',
+          desc: '池里宝安店前厅礼宾台核销领取',
+          primaryLabel: '打开待领取礼遇',
+          primaryAction: 'open_gifts',
+        };
+    this.sendMessage(pending ? '我想咨询这份礼遇的领取方式：' + pending.name : '我想咨询会员礼遇怎么领取', 'gift', card);
+  },
+
+  onCallStore() {
+    this.setData({ toolboxOpen: false });
+    const phone = this.data.storePhone;
+    if (phone) {
+      wx.makePhoneCall({ phoneNumber: phone });
+      return;
+    }
+    wx.showModal({
+      title: '门店客服协助',
+      content: '暂未获取到门店专线号码，您可直接在本页发消息或提交回电留言，客服部同事将尽快联系您。',
+      showCancel: false,
+    });
+  },
+
+  onOpenRecords() {
+    wx.navigateTo({ url: '/pages/support-records/index' });
+  },
+
+  // ── 服务结束评价 ──
+
+  onPickStar(e: WechatMiniprogram.TouchEvent) {
+    const score = Number((e.currentTarget.dataset as { score?: number }).score);
+    if (!score || score < 1 || score > 5) return;
+    const nextPicked = score >= 4 ? ['响应及时', '解答清晰'] : ['需进一步核实'];
+    this.setData({
+      rateScore: score,
+      ratePicked: nextPicked,
+      rateTagOptions: buildRateTags(score, nextPicked),
+      rateNeedCallback: score <= 3,
+    });
+  },
+
+  onToggleRateTag(e: WechatMiniprogram.TouchEvent) {
+    const label = (e.currentTarget.dataset as { label?: string }).label;
+    if (!label) return;
+    const cur = this.data.ratePicked.slice();
+    const i = cur.indexOf(label);
+    if (i >= 0) cur.splice(i, 1);
+    else cur.push(label);
+    this.setData({
+      ratePicked: cur,
+      rateTagOptions: buildRateTags(this.data.rateScore, cur),
+    });
+  },
+
+  onToggleRateCallback() {
+    this.setData({ rateNeedCallback: !this.data.rateNeedCallback });
+  },
+
+  async onSubmitRating() {
+    if (this.data.ratingSubmitting || !this.data.sessionId) return;
+    this.setData({ ratingSubmitting: true });
+    try {
+      const res = await postSupportRate({
+        sessionId: this.data.sessionId,
+        score: this.data.rateScore,
+        tags: this.data.ratePicked,
+        needCallback: this.data.rateScore <= 3 && this.data.rateNeedCallback,
+        phone: this.data.leavePhone || undefined,
+      });
+      this.setData({ ratingSubmitting: false });
+      this.applySessionView(res.session, true);
+      wx.showToast({
+        title: res.callbackTicketNo ? '已安排客服主管回访' : '感谢您的评价',
+        icon: 'success',
+      });
+    } catch (e) {
+      this.setData({ ratingSubmitting: false });
+      wx.showToast({ title: messageOf(e), icon: 'none' });
+    }
+  },
+
+  onStartNewConsult() {
+    this.setData({ showRateCard: false, mode: 'bot' });
+    this.loadSession(true);
+  },
+});

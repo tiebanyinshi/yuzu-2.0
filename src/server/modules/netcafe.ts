@@ -13,6 +13,7 @@ import { parse } from '../lib/validate';
 import { findKey, setTxTimeouts } from './frontdesk/index';
 import { enabledStore, gameList, netcafeOperator, registerNetcafeAdmin } from './netcafe-admin';
 import { readNetcafeSeat, transferAt } from './netcafe-seat';
+import { pairedHash } from './netcafe-pair';
 import { registerNetcafeServices } from './netcafe-services';
 import { endRequestHash, endUsage, netcafeTariff } from './usages';
 
@@ -59,7 +60,7 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const keyPattern = /^[a-f0-9]{64}$/;
 const deny = () => unauthorized('电脑凭据失效，请联系前台');
 
-function credentials(deps: Deps, req: FastifyRequest, limiter: AttemptLimiter): Credentials {
+async function credentials(deps: Deps, req: FastifyRequest, limiter: AttemptLimiter): Promise<Credentials> {
   const site = enabledStore(deps);
   limiter.check(req.ip);
   const key = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
@@ -70,7 +71,6 @@ function credentials(deps: Deps, req: FastifyRequest, limiter: AttemptLimiter): 
     req.headers.cookie ||
     req.headers['x-netcafe-instance'] !== deps.config.instance ||
     !key ||
-    !timingSafeEqual(Buffer.from(digest(key)), Buffer.from(site.siteHash)) ||
     typeof device !== 'string' ||
     !keyPattern.test(device) ||
     typeof boot !== 'string' ||
@@ -79,6 +79,11 @@ function credentials(deps: Deps, req: FastifyRequest, limiter: AttemptLimiter): 
     device === boot ||
     key === boot
   ) {
+    limiter.fail(req.ip);
+    throw deny();
+  }
+  const expected = await pairedHash(deps.sql, deps.config.instance, site);
+  if (!expected || !timingSafeEqual(Buffer.from(digest(key)), Buffer.from(expected))) {
     limiter.fail(req.ip);
     throw deny();
   }
@@ -220,7 +225,7 @@ export function registerNetcafeRoutes(app: FastifyInstance, deps: Deps) {
   const endpoint = (path: string, fn: (auth: Credentials, raw: unknown) => Promise<unknown>) => {
     app.post('/api/netcafe/seat/' + path, { bodyLimit: 32768 }, async (req, reply) => {
       reply.header('cache-control', 'no-store');
-      const auth = credentials(deps, req, limiter);
+      const auth = await credentials(deps, req, limiter);
       if (path === 'poll' || path === 'check') {
         // 装机排查不能消耗正常报到额度，预检单独按来源限流。
         const guard = path === 'check' ? checks : bursts;

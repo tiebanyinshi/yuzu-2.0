@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
+import { zonedTime } from '../src/shared/business-date';
 import { mockPlatformBillAdd, mockPlatformBillFailNext, mockPlatformVoucher } from '../src/server/integrations/platform-voucher';
 import { hashRequest } from '../src/server/lib/idempotency';
 import { runVoucherReconcile, sweepVerifying } from '../src/server/modules/platform-verify';
@@ -252,6 +253,15 @@ test('平台验券', async ({ step }) => {
     expect((still.issues as { id: number }[]).some((i) => i.id === issue.id)).toBe(true);
     expect((still.runs as { ok: boolean }[])[0]).toMatchObject({ ok: false });
 
+    // 同一券码平台多了空格、横线和小写字母，先验证金额不同仍能发现，再比对两边是否同一张。
+    const formatted = code('77-77').toLowerCase().replace('mt', 'mt ');
+    for (const faceCents of [9_800, 9_900]) {
+      mockPlatformBillAdd({ platform: 'meituan', businessDate: today, code: formatted, verifyNo: 'X2', dealName: '格式不同', faceCents, settleCents: 9_200 });
+      expect((await api(ctx.app, ctx.owner, 'POST', '/api/platform/recon/run', { platform: 'meituan', date: today })).body.ok).toBe(true);
+      const check = (await api(ctx.app, ctx.owner, 'GET', `/api/platform/recon?from=${today}&to=${today}`)).body.issues as { kind: string; code: string }[];
+      expect(check.filter((i) => i.code === formatted || i.code === code('7777')).map((i) => i.kind)).toEqual(faceCents === 9_800 ? ['amount_diff'] : []);
+    }
+
     // 自动对账：过了 06:10 才跑，前一个营业日每个平台只跑一次
     const deps = { sql: ctx.sql, config: ctx.config };
     const late = new Date();
@@ -259,6 +269,22 @@ test('平台验券', async ({ step }) => {
     const n2 = await runVoucherReconcile(deps, late);
     expect(n2).toBe(0);
     expect([0, 2]).toContain(n1);
+  });
+  await step('自动拉单失败先冷却，旧失败只补拉一次，三次都失败则停，成功的平台不重复拉', async () => {
+    const deps = { sql: ctx.sql, config: ctx.config };
+    const now = zonedTime('2023-05-02', 18, 0, ctx.config.timezone);
+    await ctx.sql`
+      INSERT INTO platform_recon_runs (platform, business_date, adapter, ok, created_at)
+      SELECT p, '2023-05-01', 'mock', false, clock_timestamp() - interval '20 minutes'
+      FROM (VALUES ('meituan'), ('douyin'), ('douyin'), ('douyin')) AS attempts(p)`;
+    expect(await runVoucherReconcile(deps, now)).toBe(1);
+    expect(await runVoucherReconcile(deps, now)).toBe(0);
+    const runs = await ctx.sql`SELECT platform, ok FROM platform_recon_runs WHERE business_date = '2023-05-01' AND ok`;
+    expect(runs).toEqual([{ platform: 'meituan', ok: true }]);
+    const next = zonedTime('2023-05-03', 18, 0, ctx.config.timezone);
+    mockPlatformBillFailNext();
+    expect(await runVoucherReconcile(deps, next)).toBe(2);
+    expect(await runVoucherReconcile(deps, next)).toBe(0);
   });
   await step('今天验券、明天才结账的：按验券那天对账，两天都不报差异（营收照旧按结账日）', async () => {
     const today = (await api(ctx.app, ctx.owner, 'GET', '/api/auth/me')).body.today as string;

@@ -1,0 +1,321 @@
+<view class="page-root sp-page" style="{{themeStyle}}">
+  <!-- 顶部客服状态与转人工控制条 -->
+  <view class="sp-status">
+    <view class="sp-st-left">
+      <view class="sp-av {{mode === 'active' ? 'human' : ''}}">
+        <text>{{mode === 'active' ? agentAvatar : '池'}}</text>
+        <view class="sp-av-dot {{statusDot}}" />
+      </view>
+      <view class="sp-st-info">
+        <text class="sp-st-title">{{statusTitle}}</text>
+        <text class="sp-st-desc">{{statusDesc}}</text>
+      </view>
+    </view>
+    <view class="sp-st-actions">
+      <view class="sp-st-btn ghost" hover-class="tap" bindtap="onOpenRecords">
+        <text>记录</text>
+        <view wx:if="{{openTicketsCount > 0}}" class="sp-st-badge">{{openTicketsCount}}</view>
+      </view>
+      <view wx:if="{{mode === 'active'}}" class="sp-st-btn end" hover-class="tap" bindtap="onCloseSession">结束</view>
+      <view wx:elif="{{mode === 'queued'}}" class="sp-st-btn end" hover-class="tap" bindtap="onCancelQueue">取消排队</view>
+      <view wx:else class="sp-st-btn transfer" hover-class="tap" bindtap="onOpenTransfer">{{humanOnline ? '转人工' : '留言回电'}}</view>
+    </view>
+  </view>
+
+  <!-- 加载中或未开放提示 -->
+  <view wx:if="{{loading}}" class="sp-center">
+    <text class="sub">正在连接池里官方客服…</text>
+  </view>
+
+  <view wx:elif="{{!open}}" class="sp-center">
+    <view class="panel sp-closed-box">
+      <text class="h3">在线客服暂未开放</text>
+      <text class="sub sp-closed-desc">{{notice}}</text>
+      <button wx:if="{{storePhone}}" class="btn primary block" hover-class="btn-hover" bindtap="onCallStore">拨打门店客服专线</button>
+    </view>
+  </view>
+
+  <block wx:else>
+    <!-- 离线/本地预演轻提示条 -->
+    <view wx:if="{{fallbackMode}}" class="sp-fallback-bar">
+      <text>门店实时坐席连接中，当前由智能客服本地值守；您也可留言或致电前厅</text>
+    </view>
+
+    <!-- 聊天消息滚动区 -->
+    <scroll-view
+      class="sp-feed"
+      scroll-y="true"
+      scroll-with-animation="true"
+      scroll-into-view="{{scrollAnchor}}"
+    >
+      <view class="sp-feed-inner">
+        <view class="sp-sys-pill">
+          <text>池里 CHILI 宝安店 · 官方客服部</text>
+        </view>
+
+        <!-- 欢迎与高频问题卡片 -->
+        <view class="sp-welcome">
+          <view class="sp-wc-head">
+            <text class="sp-wc-en">OFFICIAL SUPPORT</text>
+            <text class="sp-wc-tag">客服部直连</text>
+          </view>
+          <text class="sp-wc-greet">您好，{{greetName}}。请问有什么可以帮您？</text>
+          <text class="sp-wc-sub">{{welcomeText}}</text>
+          <view class="sp-wc-faq-hd">
+            <text class="sp-wc-faq-k">猜您想问</text>
+            <text class="sp-wc-faq-go" bindtap="onOpenTransfer">直接转人工 ›</text>
+          </view>
+          <view class="sp-faq-list">
+            <view
+              wx:for="{{faqs}}"
+              wx:key="id"
+              class="sp-faq-item"
+              hover-class="tap"
+              data-id="{{item.id}}"
+              data-q="{{item.question}}"
+              bindtap="onTapFaq"
+            >
+              <text class="sp-faq-q">{{item.question}}</text>
+              <text class="sp-faq-arr">›</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 实时对话消息流 -->
+        <block wx:for="{{messages}}" wx:key="id">
+          <!-- 系统消息与会员上下文同步卡 -->
+          <view wx:if="{{item.isSystem}}" id="msg-{{item.id}}" class="sp-sys-block">
+            <view class="sp-sys-pill {{item.card && item.card.kind === 'context' ? 'human' : ''}}">
+              <text>{{item.content}}</text>
+            </view>
+            <view wx:if="{{item.card}}" class="sp-ctx-card">
+              <text class="sp-ctx-k">{{item.card.kicker}}</text>
+              <text class="sp-ctx-t">{{item.card.title}}</text>
+              <text class="sp-ctx-d">{{item.card.desc}}</text>
+            </view>
+          </view>
+
+          <!-- 顾客 / 智能客服 / 人工专员气泡 -->
+          <view wx:else id="msg-{{item.id}}" class="sp-msg-row {{item.isUser ? 'user' : ''}}">
+            <view class="sp-msg-av {{item.isUser ? 'user' : (item.isHuman ? 'human' : 'bot')}}">
+              <text>{{item.avatarChar}}</text>
+            </view>
+            <view class="sp-msg-col {{item.isUser ? 'user' : ''}}">
+              <text class="sp-msg-meta">{{item.isUser ? item.timeText : (item.senderName + ' · ' + item.timeText)}}</text>
+              <view class="sp-bubble {{item.isUser ? 'user' : (item.isHuman ? 'human' : 'bot')}}">
+                <text user-select="true">{{item.content}}</text>
+              </view>
+
+              <!-- 气泡内嵌业务卡片 -->
+              <view wx:if="{{item.card}}" class="sp-rich-card">
+                <text class="sp-rc-k">{{item.card.kicker}}</text>
+                <text class="sp-rc-t">{{item.card.title}}</text>
+                <text class="sp-rc-d">{{item.card.desc}}</text>
+                <view wx:if="{{item.card.primaryLabel || item.card.secondaryLabel}}" class="sp-rc-actions">
+                  <view
+                    wx:if="{{item.card.primaryLabel}}"
+                    class="sp-rc-btn primary"
+                    hover-class="tap"
+                    data-action="{{item.card.primaryAction || 'none'}}"
+                    data-label="{{item.card.primaryLabel}}"
+                    bindtap="onTapCardAction"
+                  >{{item.card.primaryLabel}}</view>
+                  <view
+                    wx:if="{{item.card.secondaryLabel}}"
+                    class="sp-rc-btn {{item.card.secondaryAction === 'transfer' ? 'cinnabar' : ''}}"
+                    hover-class="tap"
+                    data-action="{{item.card.secondaryAction || 'none'}}"
+                    data-label="{{item.card.secondaryLabel}}"
+                    bindtap="onTapCardAction"
+                  >{{item.card.secondaryLabel}}</view>
+                </view>
+              </view>
+
+              <!-- 智能客服回复下方的轻反馈条 -->
+              <view wx:if="{{item.isBot}}" class="sp-fb-row">
+                <view
+                  class="sp-fb-btn {{item.feedback === 'helpful' ? 'picked' : ''}}"
+                  hover-class="tap"
+                  data-id="{{item.id}}"
+                  data-kind="helpful"
+                  bindtap="onTapFeedback"
+                >✓ 有帮助</view>
+                <view
+                  class="sp-fb-btn warn {{item.feedback === 'unhelpful' ? 'picked' : ''}}"
+                  hover-class="tap"
+                  data-id="{{item.id}}"
+                  data-kind="unhelpful"
+                  bindtap="onTapFeedback"
+                >没解决，转人工</view>
+              </view>
+            </view>
+          </view>
+        </block>
+
+        <!-- 发送中提示 -->
+        <view wx:if="{{sending}}" class="sp-msg-row">
+          <view class="sp-msg-av {{mode === 'active' ? 'human' : 'bot'}}"><text>{{mode === 'active' ? agentAvatar : '池'}}</text></view>
+          <view class="sp-bubble bot"><text class="sub">正在为您整理答复…</text></view>
+        </view>
+
+        <!-- 服务结束后的 5 星满意度评价卡片 -->
+        <view wx:if="{{showRateCard}}" id="sp-rate-box" class="sp-rate-card">
+          <block wx:if="{{rated}}">
+            <text class="sp-rate-title">感谢您的评价</text>
+            <text class="sp-rate-sub">本次评价已同步至池里客服部服务质检台{{ratingCallback ? '，客服主管将尽快致电回访' : ''}}。</text>
+            <view class="sp-rate-again" hover-class="tap" bindtap="onStartNewConsult">发起新咨询</view>
+          </block>
+          <block wx:else>
+            <text class="sp-rate-title">请为本次客服部服务打分</text>
+            <text class="sp-rate-sub">接待专员：{{agentName || '客服部专员'}}{{agentCode ? '（' + agentCode + '）' : ''}}</text>
+            <view class="sp-stars">
+              <text
+                wx:for="{{starList}}"
+                wx:key="*this"
+                class="sp-star {{item <= rateScore ? 'on' : ''}}"
+                data-score="{{item}}"
+                bindtap="onPickStar"
+              >★</text>
+            </view>
+            <view class="sp-rate-tags">
+              <view
+                wx:for="{{rateTagOptions}}"
+                wx:key="label"
+                class="sp-rtag {{item.selected ? 'on' : ''}}"
+                data-label="{{item.label}}"
+                bindtap="onToggleRateTag"
+              >{{item.label}}</view>
+            </view>
+            <view wx:if="{{rateScore <= 3}}" class="sp-callback-row" bindtap="onToggleRateCallback">
+              <view class="sp-chk {{rateNeedCallback ? 'on' : ''}}">{{rateNeedCallback ? '✓' : ''}}</view>
+              <text class="sp-callback-txt">申请客服部主管 30 分钟内电话回访</text>
+            </view>
+            <button class="btn primary block sp-rate-submit" hover-class="btn-hover" loading="{{ratingSubmitting}}" disabled="{{ratingSubmitting}}" bindtap="onSubmitRating">提交评价</button>
+          </block>
+        </view>
+
+        <view id="sp-bottom" class="sp-bottom-anchor" />
+      </view>
+    </scroll-view>
+
+    <!-- 底部快捷胶囊 + 输入栏 + 工具箱 -->
+    <view class="sp-footer">
+      <scroll-view class="sp-quick-bar" scroll-x="true" enable-flex="true">
+        <view class="sp-quick-inner">
+          <view wx:if="{{mode !== 'active' && mode !== 'queued'}}" class="sp-qpill human" hover-class="tap" bindtap="onOpenTransfer">✦ {{humanOnline ? '转人工客服' : '提交留言回电'}}</view>
+          <view class="sp-qpill" hover-class="tap" data-id="ticket" data-q="门票价格、过夜与儿童政策怎么算？" bindtap="onTapFaq">门票与过夜</view>
+          <view class="sp-qpill" hover-class="tap" data-id="balance" data-q="会员卡余额和赠金怎么扣款？" bindtap="onTapFaq">余额与赠金</view>
+          <view class="sp-qpill" hover-class="tap" bindtap="onOpenCardPicker">发送账单</view>
+          <view class="sp-qpill" hover-class="tap" data-id="store" data-q="池里宝安店地址、停车与营业时间？" bindtap="onTapFaq">门店停车</view>
+          <view class="sp-qpill" hover-class="tap" bindtap="onOpenLeaveMsg">投诉与建议</view>
+        </view>
+      </scroll-view>
+
+      <view class="sp-composer">
+        <view class="sp-plus {{toolboxOpen ? 'open' : ''}}" hover-class="tap" bindtap="onToggleToolbox">+</view>
+        <input
+          class="sp-input"
+          value="{{draft}}"
+          placeholder="{{mode === 'active' ? '给客服部专员发消息…' : '输入您的问题，或输入“转人工”…'}}"
+          confirm-type="send"
+          adjust-position="true"
+          bindinput="onDraftInput"
+          bindconfirm="onSend"
+        />
+        <view class="sp-send {{draft ? '' : 'disabled'}}" hover-class="tap" bindtap="onSend">发送</view>
+      </view>
+
+      <view wx:if="{{toolboxOpen}}" class="sp-toolbox">
+        <view class="sp-tb-item" hover-class="tap" bindtap="onOpenCardPicker">
+          <view class="sp-tb-ico">账</view>
+          <text class="sp-tb-lbl">发账单</text>
+        </view>
+        <view class="sp-tb-item" hover-class="tap" bindtap="onSendGiftCard">
+          <view class="sp-tb-ico">礼</view>
+          <text class="sp-tb-lbl">发礼遇</text>
+        </view>
+        <view class="sp-tb-item" hover-class="tap" bindtap="onOpenLeaveMsg">
+          <view class="sp-tb-ico">单</view>
+          <text class="sp-tb-lbl">留言回电</text>
+        </view>
+        <view class="sp-tb-item" hover-class="tap" bindtap="onCallStore">
+          <view class="sp-tb-ico">电</view>
+          <text class="sp-tb-lbl">门店电话</text>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <!-- 半屏抽屉 1：转人工主题选择 -->
+  <view wx:if="{{sheet === 'transfer'}}" class="sp-mask" bindtap="onCloseSheet">
+    <view class="sp-sheet" catchtap="onNoop">
+      <view class="sp-sheet-bar" />
+      <text class="sp-sheet-title">转接池里客服部人工专员</text>
+      <text class="sp-sheet-sub">选择咨询方向，系统将为您优先分配对应专员（人工时段 {{humanHours}}）</text>
+      <view class="sp-topic-grid">
+        <view
+          wx:for="{{topics}}"
+          wx:key="id"
+          class="sp-topic-btn {{selectedTopic === item.id ? 'on' : ''}}"
+          data-id="{{item.id}}"
+          bindtap="onPickTopic"
+        >
+          <text class="sp-topic-t">{{item.title}}</text>
+          <text class="sp-topic-d">{{item.desc}}</text>
+        </view>
+      </view>
+      <view wx:if="{{member}}" class="sp-sync-row" bindtap="onToggleSyncProfile">
+        <text class="sp-sync-txt">同步当前会员档案（{{member.gradeLabel}} / 余额与券），免去重复报卡号</text>
+        <view class="sp-chk {{syncProfile ? 'on' : ''}}">{{syncProfile ? '✓' : ''}}</view>
+      </view>
+      <button class="btn primary block sp-sheet-cta" hover-class="btn-hover" loading="{{transferring}}" disabled="{{transferring}}" bindtap="onConfirmTransfer">立即接入人工客服</button>
+      <view class="sp-sheet-cancel" hover-class="tap" bindtap="onOpenLeaveMsg">暂时不方便等？改为留电回访</view>
+    </view>
+  </view>
+
+  <!-- 半屏抽屉 2：留言 / 预约回电单 -->
+  <view wx:if="{{sheet === 'leaveMsg'}}" class="sp-mask" bindtap="onCloseSheet">
+    <view class="sp-sheet" catchtap="onNoop">
+      <view class="sp-sheet-bar" />
+      <text class="sp-sheet-title">客服部留言 / 预约回电</text>
+      <text class="sp-sheet-sub">提交后直接生成客服部工单，专员将在工作时段（{{humanHours}}）尽快致电联系您</text>
+      <text class="sp-field-lbl">联系电话</text>
+      <input class="sp-field-in" type="number" maxlength="20" placeholder="请填写方便接听的手机号" value="{{leavePhone}}" bindinput="onLeavePhoneInput" />
+      <text class="sp-field-lbl">咨询或反馈内容</text>
+      <textarea class="sp-field-ta" maxlength="500" placeholder="例如：想核对昨晚消费账单 / 预约周六派对房 / 提出服务建议…" value="{{leaveContent}}" bindinput="onLeaveContentInput" />
+      <button class="btn primary block sp-sheet-cta" hover-class="btn-hover" loading="{{leaving}}" disabled="{{leaving}}" bindtap="onSubmitLeaveMsg">提交给客服部</button>
+      <view class="sp-sheet-cancel" hover-class="tap" bindtap="onCloseSheet">取消</view>
+    </view>
+  </view>
+
+  <!-- 半屏抽屉 3：选择最近账单卡片发给客服核对 -->
+  <view wx:if="{{sheet === 'cards'}}" class="sp-mask" bindtap="onCloseSheet">
+    <view class="sp-sheet" catchtap="onNoop">
+      <view class="sp-sheet-bar" />
+      <text class="sp-sheet-title">选择要核对的账单卡片</text>
+      <text class="sp-sheet-sub">选中后将直接发送至当前对话，方便客服部专员快速核查明细</text>
+      <view wx:if="{{cardsLoading}}" class="sp-sheet-empty"><text class="sub">正在读取最近账务记录…</text></view>
+      <view wx:elif="{{contextCards.length === 0}}" class="sp-sheet-empty">
+        <text class="sub">暂无可发送的最近账单（未绑定会员或近期无流水），您可直接文字描述问题。</text>
+      </view>
+      <view wx:else class="sp-card-list">
+        <view
+          wx:for="{{contextCards}}"
+          wx:key="id"
+          class="sp-card-opt"
+          hover-class="tap"
+          data-idx="{{index}}"
+          bindtap="onSendPickedCard"
+        >
+          <view class="sp-card-opt-main">
+            <text class="sp-card-opt-k">{{item.kicker}}</text>
+            <text class="sp-card-opt-t">{{item.title}}</text>
+            <text class="sp-card-opt-d">{{item.desc}}</text>
+          </view>
+          <text class="sp-card-opt-send">发送</text>
+        </view>
+      </view>
+      <view class="sp-sheet-cancel" hover-class="tap" bindtap="onCloseSheet">取消</view>
+    </view>
+  </view>
+</view>

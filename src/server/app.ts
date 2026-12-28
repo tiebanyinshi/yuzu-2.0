@@ -28,6 +28,7 @@ import { registerProductLibraryRoutes } from './modules/product-library';
 import { registerTechBoardRoutes } from './modules/tech-board';
 import type { PingReply } from '@shared/resilience';
 import { DEFAULT_BRIDGE_PORT } from '@shared/devices';
+import { MAC_USB_PRINT_DEFAULT_PORT } from '@shared/mac-usb-print';
 import { appManifest } from '@shared/app-manifest';
 import { registerAuditRoutes } from './modules/audit';
 import { registerClientErrorRoutes } from './modules/client-errors';
@@ -321,7 +322,7 @@ const PAGE_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  `connect-src 'self' ws://127.0.0.1:${DEFAULT_BRIDGE_PORT} ws://localhost:${DEFAULT_BRIDGE_PORT}`,
+  `connect-src 'self' ws://127.0.0.1:${DEFAULT_BRIDGE_PORT} ws://localhost:${DEFAULT_BRIDGE_PORT} http://127.0.0.1:${MAC_USB_PRINT_DEFAULT_PORT} http://localhost:${MAC_USB_PRINT_DEFAULT_PORT}`,
   "media-src 'self' blob:",
   "worker-src 'self' blob:",
   "manifest-src 'self'",
