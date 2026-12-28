@@ -47,6 +47,7 @@ function lab() {
     polls: [] as object[],
     services: [] as object[],
     journal: null as PendingRequest | null,
+    archived: [] as PendingRequest[],
   };
   const host: Host = {
     instance: 'test',
@@ -59,6 +60,10 @@ function lab() {
     restart: () => l.restarted++,
     key: randomUUID,
     serviceFile: {
+      archive: () => {
+        l.archived.push(l.journal!);
+        l.journal = null;
+      },
       read: () => l.journal,
       write: (value) => {
         l.journal = value;
@@ -278,6 +283,14 @@ it('客机服务使用本机保存的原请求重试，换客不能重发旧请�
   expect(await s.request({ offer, body: { kind: 'food' } })).toContain('原样重试');
   expect(l.services).toHaveLength(1);
   l.lost = false;
+  const saved = l.journal;
+  l.error = new Refused();
+  expect(await s.request(null)).toContain('待确认');
+  expect(l.journal).toEqual(saved);
+  l.error = null;
+  const retry = await s.options();
+  expect(retry.pending).toBe(true);
+  expect(await s.request({ offer: retry.offer, body: { kind: 'food' } })).toContain('原样重试');
   expect(await s.request(null)).toContain('已送达');
   expect(l.services[1]).toEqual(l.services[0]);
   expect(l.journal).toBeNull();
@@ -293,10 +306,15 @@ it('客机服务使用本机保存的原请求重试，换客不能重发旧请�
   expect(l.polls.at(-1)).not.toHaveProperty('lockedTransfer');
   await s.poll();
   expect(l.polls.at(-1)).toMatchObject({ state: 'restarting', lockedTransfer: 88 });
+  const outstanding = l.journal;
   const next = new Station({
     ...lab().host,
     read: () => null,
     serviceFile: {
+      archive: () => {
+        l.archived.push(l.journal!);
+        l.journal = null;
+      },
       read: () => l.journal,
       write: (value) => {
         l.journal = value;
@@ -307,5 +325,6 @@ it('客机服务使用本机保存的原请求重试，换客不能重发旧请�
   await next.poll();
   expect(await next.request(null)).toContain('变化');
   expect((await next.options()).pending).toBeUndefined();
+  expect(l.archived).toEqual([outstanding]);
   expect(l.journal).toBeNull();
 });

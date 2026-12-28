@@ -22,7 +22,7 @@ export interface Host {
   write: (value: EndRequest | null) => void;
   lock: (locked: boolean) => void;
   restart?: () => void;
-  serviceFile?: { read: () => PendingRequest | null; write: (value: PendingRequest | null) => void };
+  serviceFile?: { archive: () => void; read: () => PendingRequest | null; write: (value: PendingRequest | null) => void };
 }
 function same(a: Session | null, b: Session | null) {
   return !!a && !!b && a.usageId === b.usageId && a.bindingVersion === b.bindingVersion;
@@ -195,10 +195,11 @@ export class Station {
     const session = this.session();
     if (!session || !this.services || this.pending || this.serviceBusy) throw new Refused();
     const data = await this.host.post<Selection>('options', session);
-    if (!same(session, this.session())) throw new Refused();
+    if (this.serviceBusy || !same(session, this.session())) throw new Refused();
     const file = this.host.serviceFile;
     const old = file?.read();
-    if (old && !same(session, old)) file?.write(null);
+    // 换客时只隔离上一次未确认记录，不删除、不转交、不用新客身份补发。
+    if (old && !same(session, old)) file?.archive();
     this.offerKey = data.offer.clientKey;
     return { ...data, ...(old && same(session, old) ? { pending: true } : {}) };
   }
@@ -222,11 +223,12 @@ export class Station {
       if (!saved || !same(session, saved)) return '无法核对本机记录';
       try {
         const result = await this.host.post<Outcome>('request', saved);
-        if (!Number.isSafeInteger(result.id)) return '结果待确认，请原样重试';
+        if (!Number.isSafeInteger(result.id) || result.id <= 0 || !['accepted', 'waiting'].includes(result.status)) return '结果待确认，请原样重试';
         file.write(null);
         return '已送达值班看板，请等员工处理';
       } catch (error) {
-        if (error instanceof Refused) {
+        // 重试在查回执之前就可能被拒绝，不能据此推断第一次没有送达。
+        if (!old && error instanceof Refused) {
           file.write(null);
           return '未能受理，请刷新或联系前台核对';
         }

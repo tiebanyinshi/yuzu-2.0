@@ -141,7 +141,8 @@ async function handle(deps: Deps, input: DeskAction, ctx: OpContext) {
     staff = ctx.actor.id;
   policy(deps);
   return once(deps, input.clientKey, { desk: input }, staff, async (tx) => {
-    const [job] = await tx<Job[]>`SELECT * FROM netcafe_requests WHERE store_id=${store} AND id=${input.id} FOR UPDATE`;
+    // 回执外键会对申请取 KEY SHARE。只变更非键字段，避免与已锁使用单的重复提交相互等待。
+    const [job] = await tx<Job[]>`SELECT * FROM netcafe_requests WHERE store_id=${store} AND id=${input.id} FOR NO KEY UPDATE`;
     if (!job || job.version !== input.version || !['waiting', 'accepted'].includes(job.status)) throw changed();
     const accept = input.action === 'accept';
     if (job.status === 'accepted' && job.staffId !== staff && input.action !== 'cancel') throw forbidden('请由接单员工完成');

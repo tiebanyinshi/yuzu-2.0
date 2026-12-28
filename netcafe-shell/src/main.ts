@@ -102,6 +102,7 @@ async function start() {
     report: { hostname: hostname().toUpperCase(), mac, shellVersion: app.getVersion() },
     simulation,
     serviceFile: {
+      archive: () => renameSync(serviceFile, join(app.getPath('userData'), 'service-unresolved-' + randomUUID() + '.local.json')),
       read: () => (existsSync(serviceFile) ? readJson(serviceFile) : null),
       write: (value) => {
         if (value === null) {

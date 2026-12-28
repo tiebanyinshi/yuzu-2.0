@@ -81,7 +81,11 @@ it('开台唤醒与闭店复核仅模拟，客机不能开台、指定餐品或�
   expect((await send('request', { ...food, body: { kind: 'service', category: '服务' } })).status).toBe(409);
   expect((await send('request', prompt(usage.id, food.body))).status).toBe(409);
   const key = randomUUID();
-  await ok(act(first.id, 'accept', 1, key));
+  // 新的重复请求回执正在核对外键时，员工仍能接单，不形成反向等待。
+  await ctx.sql.begin(async (tx) => {
+    await tx`SELECT id FROM netcafe_requests WHERE id=${first.id} FOR KEY SHARE`;
+    await ok(act(first.id, 'accept', 1, key));
+  });
   expect((await act(first.id, 'accept')).status).toBe(409);
   expect((await act(first.id, 'finish', 2, randomUUID(), ctx.owner)).status).toBe(403);
   await ok(act(first.id, 'finish', 2));

@@ -125,7 +125,7 @@ async function heartbeat(deps: Deps, auth: Credentials, raw: unknown): Promise<N
       if (body.lockedTransfer && body.state !== 'active') {
         await tx`UPDATE netcafe_requests SET locked_at=now() WHERE store_id=${store} AND id=${body.lockedTransfer} AND machine_id=${m.id}
           AND kind='transfer' AND status='accepted' AND locked_at IS NULL AND id IN
-          (SELECT id FROM netcafe_requests WHERE store_id=${store} AND id=${body.lockedTransfer} FOR UPDATE SKIP LOCKED)`;
+          (SELECT id FROM netcafe_requests WHERE store_id=${store} AND id=${body.lockedTransfer} FOR NO KEY UPDATE SKIP LOCKED)`;
       }
       return true;
     })
