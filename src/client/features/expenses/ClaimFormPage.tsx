@@ -525,6 +525,7 @@ export function ClaimFormPage() {
             {!locked && (
               <div className="sm:col-span-full">
                 <InvoiceScanButton
+                  catalog={rules}
                   onResult={(r) => {
                     const filled: string[] = [];
                     const types = rules.data?.invoiceTypes ?? [];

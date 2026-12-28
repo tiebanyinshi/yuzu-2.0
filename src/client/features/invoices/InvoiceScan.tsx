@@ -46,10 +46,27 @@ export function useInvoiceRecognition() {
 }
 export type InvoiceRecognition = ReturnType<typeof useInvoiceRecognition>;
 
-export function InvoiceScanButton({ onResult, disabled }: { onResult: (r: RecognizedInvoice) => void; disabled?: boolean }) {
+type ScanCatalog = { data: unknown; isError: boolean; refetch: () => Promise<unknown> };
+
+export function InvoiceScanButton({ onResult, disabled, catalog }: { onResult: (r: RecognizedInvoice) => void; disabled?: boolean; catalog: ScanCatalog }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 识别回调会用选文件那一刻的发票类型和税率。清单还没回来时，即使先读出了号码，也会漏填类型。
+  if (!catalog.data) {
+    if (catalog.isError) {
+      return (
+        <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void catalog.refetch()}>
+          发票类型没读到，重新读取
+        </Button>
+      );
+    }
+    return (
+      <span role="status" className="text-sm text-ink-3">
+        正在读取发票类型…
+      </span>
+    );
+  }
   const pick = async (file: File | undefined) => {
     if (!file) return;
     setError(null);

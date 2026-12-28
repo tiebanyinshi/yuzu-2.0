@@ -1057,6 +1057,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1174_netcafe_requests_validate.sql',
   '1175_shift_blind_counts_bigint.sql',
   '1176_mp_support.sql',
+  '1183_einvoice_followups.sql',
+  '1184_einvoice_followups_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
