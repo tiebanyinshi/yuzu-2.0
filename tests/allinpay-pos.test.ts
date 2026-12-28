@@ -256,7 +256,7 @@ test('推单没刷成、没结果：记失败、查回、确认没收', async ({
     expect(v.body).toMatchObject({ status: 'failed', failReason: '确认没收：POS 上看了没有这笔' });
     const [audit] = await ctx.sql<{ detail: Record<string, unknown> }[]>`
       SELECT detail FROM audit_logs WHERE action = 'pay_terminal' AND target_id = ${t.id} AND detail->>'op' = 'pos_void'`;
-    expect(audit?.detail).toMatchObject({ reason: 'POS 上看了没有这笔', cashId: 'C01', amountCents: 800, queried: true });
+    expect(audit?.detail).toMatchObject({ reason: 'POS 上看了没有这笔', cashId: 'C01', amountCents: 800, queried: true, queryStatus: 'unknown', queryRejCode: '25' });
     vi.restoreAllMocks();
     const next = await pushed(900);
     expect(next.status).toBe('paid');
@@ -287,7 +287,13 @@ test('推单没刷成、没结果：记失败、查回、确认没收', async ({
     expect(await sweepPos(deps())).toBe(0);
     expect(mis.calls).toEqual([]);
     later(120_000);
-    await api(ctx.app, ctx.clerk, 'POST', `/api/pay/pos/${lost.id}/void`, { reason: 'POS 上看了没有这笔' });
+    mis.queryScript.push({ rsp: 'E0030' });
+    const voided = await api(ctx.app, ctx.clerk, 'POST', `/api/pay/pos/${lost.id}/void`, { reason: 'POS 上看了没有这笔' });
+    expect(voided.body.status).toBe('failed');
+    const [audit] = await ctx.sql<{ detail: Record<string, unknown> }[]>`
+      SELECT detail FROM audit_logs WHERE action = 'pay_terminal' AND target_id = ${lost.id} AND detail->>'op' = 'pos_void'`;
+    expect(audit?.detail).toMatchObject({ queried: true, queryStatus: 'unavailable' });
+    expect(audit?.detail).not.toHaveProperty('queryRejCode');
   });
 
   await step('每分钟的任务：编号小的那一笔一直写不进去，后面那一笔照样记到账；下一分钟前面那一笔也补上', async () => {

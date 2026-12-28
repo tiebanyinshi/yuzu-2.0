@@ -452,14 +452,17 @@ export async function reconcileDay(deps: Deps, platform: VoucherPlatform, date: 
     WHERE r.platform = ${platform} AND coalesce(v.business_date, r.business_date) = ${date} AND r.status = 'active'`;
   const issues: { kind: 'platform_only' | 'system_only' | 'amount_diff'; code: string; dealName: string; platformCents: number | null; systemCents: number | null; systemRef: string }[] = [];
   if (!error) {
-    const sys = new Map(system.map((s) => [s.code, s]));
+    // 先按登记时的同一规则去分隔符、转大写，平台原始条数和金额都保留。
+    lines = lines.map((l) => ({ ...l, code: normalizeCouponCode(l.code) }));
+    const sys = new Map(system.map((s) => [normalizeCouponCode(s.code), s]));
     for (const l of lines) {
       const s = sys.get(l.code);
       if (!s) issues.push({ kind: 'platform_only', code: l.code, dealName: l.dealName, platformCents: l.faceCents, systemCents: null, systemRef: '' });
       else if (Number(s.cents) !== l.faceCents) issues.push({ kind: 'amount_diff', code: l.code, dealName: l.dealName, platformCents: l.faceCents, systemCents: Number(s.cents), systemRef: s.ref });
     }
     const plat = new Set(lines.map((l) => l.code));
-    for (const s of system) if (!plat.has(s.code)) issues.push({ kind: 'system_only', code: s.code, dealName: s.dealName, platformCents: null, systemCents: Number(s.cents), systemRef: s.ref });
+    for (const s of system)
+      if (!plat.has(normalizeCouponCode(s.code))) issues.push({ kind: 'system_only', code: s.code, dealName: s.dealName, platformCents: null, systemCents: Number(s.cents), systemRef: s.ref });
   }
   const id = await deps.sql.begin(async (tx) => {
     const [run] = await tx<{ id: number }[]>`
@@ -476,7 +479,7 @@ export async function reconcileDay(deps: Deps, platform: VoucherPlatform, date: 
   return (await runs(deps.sql, deps.sql`r.id = ${id}`))[0]!;
 }
 
-/** 每分钟：过了设定的时间、前一个营业日还没对过账的平台，各对一次 */
+/** 每分钟检查前一营业日。自动拉单失败至少隔 15 分钟再试，每个平台每天至多三次；人工重对不占次数。 */
 export async function runVoucherReconcile(deps: Deps, now = new Date()): Promise<number> {
   if (!platformVoucherAdapter(deps.config.integrations)) return 0;
   const sw = await loadIntegrationSwitches(deps.sql);
@@ -485,9 +488,13 @@ export async function runVoucherReconcile(deps: Deps, now = new Date()): Promise
   const today = businessDateOf(now, deps.config.timezone, settings.businessDayStartHour);
   const [y] = await deps.sql<{ d: string }[]>`SELECT to_char(${today}::date - 1, 'YYYY-MM-DD') AS d`;
   let n = 0;
+  const blocked = await deps.sql<{ platform: VoucherPlatform }[]>`
+    SELECT platform FROM platform_recon_runs
+    WHERE business_date = ${y!.d} AND staff_id IS NULL
+    GROUP BY platform
+    HAVING bool_or(ok) OR count(*) >= 3 OR max(created_at) > clock_timestamp() - interval '15 minutes'`;
   for (const p of VOUCHER_PLATFORMS) {
-    const [done] = await deps.sql<{ id: number }[]>`SELECT id FROM platform_recon_runs WHERE platform = ${p} AND business_date = ${y!.d} AND staff_id IS NULL LIMIT 1`;
-    if (done) continue;
+    if (blocked.some((row) => row.platform === p)) continue;
     await reconcileDay(deps, p, y!.d, null);
     n += 1;
   }
