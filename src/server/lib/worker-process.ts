@@ -104,6 +104,7 @@ export class WorkerProcess<Req, Res> {
   run(req: Req, signal?: AbortSignal): Promise<Res> {
     return new Promise<Res>((resolve, reject) => {
       signal?.throwIfAborted();
+      if (this.waiting.length >= this.spec.queueMax) this.dropExpired();
       if (this.waiting.length >= this.spec.queueMax) throw new WorkerError('busy', `${this.spec.label}排队的太多`);
       const wait = this.running || this.waiting.length ? this.spec.queueTimeoutMs : undefined;
       let timer: NodeJS.Timeout | undefined;
@@ -156,16 +157,25 @@ export class WorkerProcess<Req, Res> {
     return new WorkerError('busy', this.spec.label + '排队超时');
   }
 
+  /** 计时器可能迟于新请求触发。冷启动的第一件没有排队时限，照样检查它后面的任务。 */
+  private dropExpired(): void {
+    if (this.spec.queueTimeoutMs === undefined || !this.waiting.length) return;
+    const now = performance.now();
+    for (let i = this.waiting.length - 1; i >= 0; i--) {
+      const job = this.waiting[i]!;
+      if (job.deadline === undefined || job.deadline > now) continue;
+      this.waiting.splice(i, 1);
+      job.detach();
+      job.reject(this.waitExpired());
+    }
+  }
+
   /** 没起的起；起好了、手上没活的做下一件，没有下一件就开始算闲置 */
   private advance(): void {
     if (!this.child) this.start();
     else if (this.stats.state === 'ready' && !this.running) {
-      let job = this.waiting.shift();
-      while (job?.deadline !== undefined && job.deadline <= performance.now()) {
-        job.detach();
-        job.reject(this.waitExpired());
-        job = this.waiting.shift();
-      }
+      this.dropExpired();
+      const job = this.waiting.shift();
       if (job) this.begin(job);
       else this.after(this.spec.idleMs, () => void this.discard());
     }
