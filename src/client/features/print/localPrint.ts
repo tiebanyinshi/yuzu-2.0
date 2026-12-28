@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { parseLabelPaper, type LabelPaper } from '@shared/label-paper';
-import { MAC_USB_PRINT_DEFAULT_URL, normalizeMacUsbUrl } from '@shared/mac-usb-print';
+import { MAC_USB_PRINT_DEFAULT_URL, normalizeMacUsbUrl, parseMacUsbReceiptMode, type MacUsbReceiptMode } from '@shared/mac-usb-print';
 import { readLocal, writeLocal } from '../../lib/localValue';
 
 const TOUCHILL_KEY = 'yuzu.print.touchill';
@@ -25,8 +25,8 @@ export interface LocalPrintSettings {
   assetLayout: AssetLabelLayout;
   /** 康美开房单隐藏参考价（仅印房号、手牌、项目、技师与备注，适合直接挂门夹） */
   hideRoomPrice: boolean;
-  /** Mac 端 TM-T83III PyUSB 直连（不走 macOS CUPS 打印队列，576 点宽位图 + GS V B 0 自适应半切） */
-  macUsbReceipt: boolean;
+  /** Mac 端 TM-T83III PyUSB 直连模式：auto（默认，macOS 自动探测本机服务在线即直连）、on（始终直连）、off（关闭） */
+  macUsbMode: MacUsbReceiptMode;
   /** Mac 本机 PyUSB 打印服务地址（仅允许本机回环 http://127.0.0.1:17891） */
   macUsbUrl: string;
 }
@@ -51,12 +51,12 @@ const load = (): LocalPrintSettings => ({
   labelPaper: readPaper(),
   assetLayout: readLocal(ASSET_LAYOUT_KEY) === 'label' ? 'label' : 'a4',
   hideRoomPrice: readLocal(HIDE_ROOM_PRICE_KEY) === '1',
-  macUsbReceipt: readLocal(MAC_USB_RECEIPT_KEY) === '1',
+  macUsbMode: parseMacUsbReceiptMode(readLocal(MAC_USB_RECEIPT_KEY)),
   macUsbUrl: readMacUsbUrl(),
 });
 
 let state: LocalPrintSettings =
-  typeof window === 'undefined' ? { touchill: false, labelPaper: null, assetLayout: 'a4', hideRoomPrice: false, macUsbReceipt: false, macUsbUrl: MAC_USB_PRINT_DEFAULT_URL } : load();
+  typeof window === 'undefined' ? { touchill: false, labelPaper: null, assetLayout: 'a4', hideRoomPrice: false, macUsbMode: 'auto', macUsbUrl: MAC_USB_PRINT_DEFAULT_URL } : load();
 const listeners = new Set<() => void>();
 const emit = () => {
   for (const l of listeners) l();
@@ -105,9 +105,9 @@ export const localPrintActions = {
     state = { ...state, hideRoomPrice };
     emit();
   },
-  setMacUsbReceipt(enabled: boolean) {
-    writeLocal(MAC_USB_RECEIPT_KEY, enabled ? '1' : null);
-    state = { ...state, macUsbReceipt: enabled };
+  setMacUsbMode(mode: MacUsbReceiptMode) {
+    writeLocal(MAC_USB_RECEIPT_KEY, mode === 'auto' ? null : mode);
+    state = { ...state, macUsbMode: mode };
     emit();
   },
   setMacUsbUrl(raw: string): string | null {

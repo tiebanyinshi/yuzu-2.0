@@ -11,10 +11,21 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { bytesToBase64, MAC_USB_PRINT_DEFAULT_PORT, MAC_USB_PRINT_DEFAULT_URL, MAC_USB_RECEIPT_WIDTH_DOTS, normalizeMacUsbUrl, rgbaToMonoBytes } from '@shared/mac-usb-print';
+import {
+  bytesToBase64,
+  isMacDesktopUserAgent,
+  isSafariUserAgent,
+  MAC_USB_PRINT_DEFAULT_PORT,
+  MAC_USB_PRINT_DEFAULT_URL,
+  MAC_USB_RECEIPT_WIDTH_DOTS,
+  normalizeMacUsbUrl,
+  parseMacUsbReceiptMode,
+  rgbaToMonoBytes,
+} from '@shared/mac-usb-print';
 import { probe, sendToPrinter } from '../src/server/devices/netprint';
 
 const SCRIPT = resolve('src/client/public/tools/mac-usb-receipt-printer.py');
+const INSTALLER = resolve('src/client/public/tools/install-mac-usb-printer.sh');
 const tmpDirs: string[] = [];
 const children: ChildProcess[] = [];
 
@@ -196,6 +207,44 @@ describe('Mac USB 共享纯函数', () => {
     const large = new Uint8Array(72 * 3000);
     large.fill(0x5a);
     expect(bytesToBase64(large)).toBe(Buffer.from(large).toString('base64'));
+  });
+
+  it('直连模式解析兼容老开关值，浏览器/平台识别区分 Mac 桌面与 iPad/Safari', () => {
+    expect(parseMacUsbReceiptMode(null)).toBe('auto');
+    expect(parseMacUsbReceiptMode('')).toBe('auto');
+    expect(parseMacUsbReceiptMode('auto')).toBe('auto');
+    expect(parseMacUsbReceiptMode('unknown')).toBe('auto');
+    expect(parseMacUsbReceiptMode('1')).toBe('on');
+    expect(parseMacUsbReceiptMode('on')).toBe('on');
+    expect(parseMacUsbReceiptMode('0')).toBe('off');
+    expect(parseMacUsbReceiptMode('off')).toBe('off');
+
+    const macChrome = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    const macEdge = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0';
+    const macSafari = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15';
+    const winChrome = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    const iPhoneSafari = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+
+    expect(isMacDesktopUserAgent(macChrome, 0)).toBe(true);
+    expect(isMacDesktopUserAgent(macSafari, 0)).toBe(true);
+    // iPadOS 请求桌面版时 UA 含 Macintosh，但 maxTouchPoints > 1
+    expect(isMacDesktopUserAgent(macSafari, 5)).toBe(false);
+    expect(isMacDesktopUserAgent(winChrome, 0)).toBe(false);
+    expect(isMacDesktopUserAgent(iPhoneSafari, 5)).toBe(false);
+
+    expect(isSafariUserAgent(macSafari)).toBe(true);
+    expect(isSafariUserAgent(macChrome)).toBe(false);
+    expect(isSafariUserAgent(macEdge)).toBe(false);
+  });
+
+  it('一键安装自启脚本语法合法、支持 --help 且无 bash 3.2 非法变量拼接', () => {
+    execFileSync('bash', ['-n', INSTALLER], { encoding: 'utf8' });
+    const helpOut = execFileSync('bash', [INSTALLER, '--help'], { encoding: 'utf8' });
+    expect(helpOut).toContain('com.yuzu.mac-usb-receipt-printer');
+    expect(helpOut).toContain('--origin');
+    const src = readFileSync(INSTALLER, 'utf8');
+    // 禁止 $VAR 直接紧跟非 ASCII 字符（bash 3.2 会将中文吃进变量名）
+    expect(src).not.toMatch(/\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/);
   });
 });
 
