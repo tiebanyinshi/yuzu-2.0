@@ -7504,7 +7504,7 @@ Batch 2.3：消费项目多档价格与属性（店主 2026-10-27 #8） · 同�
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | shift_id | bigint | PK |  |  | shifts |  |
-| counted_cash | integer |  |  |  |  | 提交的实点现金（分） |
+| counted_cash | bigint |  |  |  |  | 提交的实点现金（分，bigint，与 shifts.counted_cash 一致） |
 | counted_hkd | integer |  | 是 |  |  | 提交的实点港元（港仙）；本班次当时没收过港元为空 |
 | counted_by | bigint |  |  |  | staff |  |
 | counted_at | timestamp with time zone |  |  |  |  |  |

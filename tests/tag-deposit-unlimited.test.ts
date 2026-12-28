@@ -273,3 +273,52 @@ test('存量门店平滑升级：旧强制默认 10 万自动视作不限、旧�
   }
   await frontdeskChecksOk(ctx);
 });
+
+test('大额现金押金（¥50,000,000）开启交班盲点后正常提交实点与交班，跨班次退回亦正常交班（PR #1081 Codex P1）', async ({ step }) => {
+  await step('开交班盲点 → 店主开班收 ¥50,000,000 现金押金 → 盲点实点 5,000,000,000 → 交班通过；下一班退回该押金（应有现金 -5,000,000,000）照常交班', async () => {
+    expect((await putRules({ shiftBlind: true })).status).toBe(200);
+    try {
+      const s1 = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/shifts', { openingCash: 0 });
+      expect(s1.status, JSON.stringify(s1.body)).toBe(200);
+      const shift1Id = s1.body.id;
+
+      const v = await enter();
+      const dep = await api<VisitDetail>(ctx.app, ctx.owner, 'POST', `/api/frontdesk/visits/${v.id}/deposits`, {
+        clientKey: randomUUID(),
+        amount: 5_000_000_000, // ¥50,000,000 现金
+        method: 'cash',
+        reason: '大额现金押金交班回归',
+        ref: '',
+      });
+      expect(dep.status, JSON.stringify(dep.body)).toBe(200);
+      const depositId = dep.body.deposits!.at(-1)!.id;
+
+      // 提交交班盲点实点（超过 int4 上限 2,147,483,647）
+      const blind1 = await api(ctx.app, ctx.owner, 'POST', `/api/shifts/${shift1Id}/blind-count`, { countedCash: 5_000_000_000 });
+      expect(blind1.status, JSON.stringify(blind1.body)).toBe(200);
+      // 交班
+      const close1 = await api(ctx.app, ctx.owner, 'POST', `/api/shifts/${shift1Id}/close`, { countedCash: 5_000_000_000, expectedCash: 5_000_000_000 });
+      expect(close1.status, JSON.stringify(close1.body)).toBe(200);
+
+      const [row1] = await ctx.sql<{ expectedCash: number; countedCash: number }[]>`SELECT expected_cash, counted_cash FROM shifts WHERE id = ${shift1Id}`;
+      expect(row1).toEqual({ expectedCash: 5_000_000_000, countedCash: 5_000_000_000 });
+      const [bc1] = await ctx.sql<{ countedCash: number }[]>`SELECT counted_cash FROM shift_blind_counts WHERE shift_id = ${shift1Id}`;
+      expect(bc1!.countedCash).toBe(5_000_000_000);
+
+      // 下一班次退回该 ¥50,000,000 现金押金（应有现金为 -5,000,000,000）→ 盲点实点 0 → 正常交班
+      const s2 = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/shifts', { openingCash: 0 });
+      expect(s2.status, JSON.stringify(s2.body)).toBe(200);
+      const shift2Id = s2.body.id;
+      const refRes = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/deposits/${depositId}/refund`, { clientKey: randomUUID() });
+      expect(refRes.status, JSON.stringify(refRes.body)).toBe(200);
+
+      const blind2 = await api(ctx.app, ctx.owner, 'POST', `/api/shifts/${shift2Id}/blind-count`, { countedCash: 0 });
+      expect(blind2.status, JSON.stringify(blind2.body)).toBe(200);
+      const close2 = await api(ctx.app, ctx.owner, 'POST', `/api/shifts/${shift2Id}/close`, { countedCash: 0, expectedCash: -5_000_000_000 });
+      expect(close2.status, JSON.stringify(close2.body)).toBe(200);
+    } finally {
+      expect((await putRules({ shiftBlind: false })).status).toBe(200);
+    }
+    await frontdeskChecksOk(ctx);
+  });
+});
