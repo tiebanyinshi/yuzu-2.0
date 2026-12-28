@@ -11,8 +11,8 @@ export function createLocalList<T>(key: string, accept: (v: unknown) => v is T) 
   let cached: T[] = [];
 
   /** 此刻本机记着的（不经渲染：同一轮里刚记下、刚删掉的也看得到）；格式不对的条目不认 */
-  function readAll(): T[] {
-    const raw = readLocal(key);
+  function readAll(mode: 'optional' | 'required' = 'optional'): T[] {
+    const raw = readLocal(key, mode);
     if (raw === cachedRaw) return cached;
     cachedRaw = raw;
     try {

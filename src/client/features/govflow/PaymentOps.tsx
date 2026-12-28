@@ -7,6 +7,7 @@ import { formatDateTime } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 
 const ops = createLocalOps('gf-payment-pending-v1', {
+  keepRejectedRetry: true,
   accept: ({ method, url, key, body }) =>
     method === 'POST' &&
     typeof key === 'string' &&
@@ -27,9 +28,13 @@ export function usePaymentOp() {
 export function PaymentPending() {
   const { staff, store } = useSession();
   const qc = useQueryClient();
-  const { onError } = usePaymentOp();
+  const toast = useToast();
   const rows = ops.useOps().filter((o) => o.staffId === staff.id && o.summary === `gf-payment:${store.id}`);
-  const retry = useMutation({ mutationFn: (o: LocalOp) => ops.send(o), onError, onSuccess: () => qc.invalidateQueries({ queryKey: ['gf'] }) });
+  const retry = useMutation({
+    mutationFn: (o: LocalOp) => ops.send(o),
+    onError: (e) => toast({ tone: 'error', title: '原操作结果仍待确认，请核对原单和银行记录', body: errorMessage(e) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['gf'] }),
+  });
   if (!rows.length) return null;
   return (
     <Card className="space-y-2 p-3 text-[14px] text-clay">

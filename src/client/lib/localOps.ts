@@ -35,6 +35,8 @@ const sameRequest = (a: Pick<LocalOp, 'method' | 'url' | 'body'>, b: Pick<LocalO
 export interface LocalOpsOptions {
   /** 重提时服务端说「还在做」的错误码（如 AI 出题还没出完）：不能断定结果，记录留着（Codex 审查 6dffa29） */
   stillRunning?: readonly string[];
+  /** 资金写入重提被拒也不能断定首次请求未生效，必须保留原编号。 */
+  keepRejectedRetry?: boolean;
   /**
    * 这套记录只认哪些请求（Codex 安全审查 a03730e）：本机存储谁都能改，共用电脑上有人伪造一条、写上别人的员工编号，
    * 那人登录后点「原样重提」就会用他的登录发出去。给了这个的，不认的记录不列、不发（新的也不发）；
@@ -66,7 +68,7 @@ export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
      */
     async send<T>(op: Omit<LocalOp, 'createdAt'> & { createdAt?: string }): Promise<T> {
       if (!accept(op)) throw new Error('这条记录不是本页的操作，没有发出。');
-      const list = readAll();
+      const list = readAll('required');
       const prior = list.find((x) => x.key === op.key);
       const retry = !!prior;
       if (prior && prior.staffId !== op.staffId) throw new Error(`「${prior.summary}」是别人登录时提交的、还没确认，只能由本人登录后核对。`);
@@ -79,7 +81,7 @@ export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
         remove(op.key);
         return r;
       } catch (e) {
-        if (isRejected(e) && (!retry || (SETTLED_ON_RETRY.has(e.status) && !stillRunning.has(e.code)))) remove(op.key);
+        if (isRejected(e) && (!retry || (!options.keepRejectedRetry && SETTLED_ON_RETRY.has(e.status) && !stillRunning.has(e.code)))) remove(op.key);
         throw e;
       } finally {
         if (!retry) hide(op.key, false);
