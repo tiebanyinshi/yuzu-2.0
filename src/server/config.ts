@@ -11,10 +11,14 @@ import { loadTimeZone } from './lib/dates';
 import { loadProtectionConfig, type ProtectionConfig } from './lib/protect';
 
 export function netcafeConfig(env: NodeJS.ProcessEnv, instance: InstanceKind): AppConfig['netcafe'] {
-  if (!env.NETCAFE_SITE_SHA256 || !['dev', 'test', 'demo'].includes(instance)) return undefined;
-  const storeId = Number(env.NETCAFE_STORE_ID);
+  if (!['dev', 'test', 'demo'].includes(instance)) return undefined;
+  // 演示库默认开放本店看板。没有场地摘要时，电脑仍须等店主完成首次配对。
+  const demo = instance === 'demo' && env.NETCAFE_DEMO_DEFAULTS !== 'off';
+  const siteHash = env.NETCAFE_SITE_SHA256 || null;
+  if (!demo && !siteHash) return undefined;
+  const storeId = Number(env.NETCAFE_STORE_ID || (demo && !siteHash ? '1' : ''));
   const operatorId = env.NETCAFE_OPERATOR_ID ? Number(env.NETCAFE_OPERATOR_ID) : null;
-  if (!/^[a-f0-9]{64}$/.test(env.NETCAFE_SITE_SHA256) || !Number.isSafeInteger(storeId) || storeId <= 0 || (operatorId !== null && (!Number.isSafeInteger(operatorId) || operatorId <= 0)))
+  if ((siteHash !== null && !/^[a-f0-9]{64}$/.test(siteHash)) || !Number.isSafeInteger(storeId) || storeId <= 0 || (operatorId !== null && (!Number.isSafeInteger(operatorId) || operatorId <= 0)))
     throw new Error('请核对网吧场地钥匙摘要、门店编号与下机经办账号编号');
   const list = (value?: string) => [
     ...new Set(
@@ -24,11 +28,11 @@ export function netcafeConfig(env: NodeJS.ProcessEnv, instance: InstanceKind): A
         .filter(Boolean),
     ),
   ];
-  const features = list(env.NETCAFE_EXTENSIONS);
+  const features = list(env.NETCAFE_EXTENSIONS?.trim() || (demo ? FEATURES.join(',') : ''));
   const remindMinutes = Number(env.NETCAFE_REMIND_MINUTES || 5);
   if (!Number.isInteger(remindMinutes) || remindMinutes < 1 || remindMinutes > 1440 || features.some((name) => !FEATURES.some((f) => f === name)))
     throw new Error('请核对网吧联测扩展项目和超时分钟数');
-  return { storeId, siteHash: env.NETCAFE_SITE_SHA256, operatorId, ...(features.length ? { features: features as Feature[], remindMinutes } : {}) };
+  return { storeId, siteHash, operatorId, ...(features.length ? { features: features as Feature[], remindMinutes } : {}) };
 }
 
 export type AppEnv = 'development' | 'trial' | 'production' | 'test';
@@ -36,7 +40,7 @@ export type AppEnv = 'development' | 'trial' | 'production' | 'test';
 export interface AppConfig {
   env: AppEnv;
   /** 按店配置，只在明确配置的隔离开发、测试或演示实例启用。 */
-  netcafe?: { storeId: number; siteHash: string; operatorId: number | null; features?: Feature[]; remindMinutes?: number };
+  netcafe?: { storeId: number; siteHash: string | null; operatorId: number | null; features?: Feature[]; remindMinutes?: number };
   host: string;
   port: number;
   databaseUrl: string;
