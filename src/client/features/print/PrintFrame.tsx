@@ -9,7 +9,7 @@ import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui';
 import { renderPaperToMonoSlips } from './domToMonoBitmap';
 import { useLocalPrint } from './localPrint';
-import { printSlipsToMacUsb } from './macUsbClient';
+import { isMacDesktopBrowser, printSlipsToMacUsb, probeMacUsbReady } from './macUsbClient';
 
 // 80mm 热敏打印（R1.3）：纸宽 80mm，可打印宽度约 72mm，用浏览器打印（@media print）。
 // 打印页在新窗口打开（带 ?auto=1 时读到数据后自动调出打印、打完关闭）；屏幕上显示一张纸的预览。
@@ -42,8 +42,11 @@ export function PrintFrame({
 }) {
   const a4 = paper === 'a4';
   const label = typeof paper === 'object' ? paper : null;
-  const { macUsbReceipt, macUsbUrl } = useLocalPrint();
-  const useMacUsb = !a4 && !label && macUsbReceipt;
+  const { macUsbMode, macUsbUrl } = useLocalPrint();
+  const shouldAutoProbe = !a4 && !label && macUsbMode === 'auto' && isMacDesktopBrowser();
+  const [autoProbe, setAutoProbe] = useState<'idle' | 'probing' | 'ready' | 'none'>(() => (shouldAutoProbe ? 'probing' : 'idle'));
+  const useMacUsb = !a4 && !label && (macUsbMode === 'on' || (macUsbMode === 'auto' && autoProbe === 'ready'));
+  const waitingAutoProbe = shouldAutoProbe && autoProbe === 'probing';
   const [params] = useSearchParams();
   const auto = params.has('auto') && autoPrint;
   const popup = typeof window !== 'undefined' && window.opener !== null;
@@ -51,6 +54,21 @@ export function PrintFrame({
   const autoFiredRef = useRef(false);
   const [usbBusy, setUsbBusy] = useState(false);
   const [usbMessage, setUsbMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!shouldAutoProbe) {
+      setAutoProbe('idle');
+      return;
+    }
+    let cancelled = false;
+    setAutoProbe('probing');
+    void probeMacUsbReady(macUsbUrl).then((res) => {
+      if (!cancelled) setAutoProbe(res ? 'ready' : 'none');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldAutoProbe, macUsbUrl]);
 
   const printViaMacUsb = useCallback(
     async (closeAfter: boolean) => {
@@ -77,7 +95,7 @@ export function PrintFrame({
   }, [title]);
 
   useEffect(() => {
-    if (!auto || !ready) return;
+    if (!auto || !ready || waitingAutoProbe) return;
     if (useMacUsb) {
       if (autoFiredRef.current) return;
       autoFiredRef.current = true;
@@ -97,7 +115,7 @@ export function PrintFrame({
       cancelled = true;
       window.removeEventListener('afterprint', done);
     };
-  }, [auto, ready, useMacUsb, printViaMacUsb]);
+  }, [auto, ready, waitingAutoProbe, useMacUsb, printViaMacUsb]);
 
   return (
     <div className="min-h-dvh bg-paper-2 py-6 print:min-h-0 print:bg-white print:py-0">
@@ -145,7 +163,7 @@ export function PrintFrame({
             </>
           ) : useMacUsb ? (
             <>
-              已开启 Mac USB 直连（576 点宽黑白位图 + GS V B 0 自适应半切，不走 macOS 打印队列，
+              {macUsbMode === 'auto' ? '已自动检测到 Mac USB 小票机' : '已开启 Mac USB 直连'}（576 点宽黑白位图 + GS V B 0 自适应半切，不走 macOS 打印队列，
               <Link className="font-semibold text-pine underline" to="/print/setup" data-testid="print-mac-usb-setup">
                 改
               </Link>

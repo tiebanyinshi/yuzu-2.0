@@ -72,8 +72,16 @@ test.describe('本机打印', () => {
     await expect(page.getByTestId('local-print-setup')).toBeVisible();
   });
 
-  test('Mac USB 直连小票：开启、连接检测，测试小票按 576 点宽位图直发而不走浏览器打印', async ({ page }, info) => {
+  test('Mac USB 直连小票：默认自动探测免配置直发 576 点宽位图，支持始终直连与关闭切换', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '只在门店电脑尺寸执行一次');
+    // 模拟 macOS 桌面 Chrome（让本用例在 Linux CI 与 macOS 均稳定验证自动探测）
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', {
+        get: () => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        configurable: true,
+      });
+      Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
+    });
     await login(page);
 
     const captured: { body: { slips?: Array<{ width: number; height: number; bitmapBase64: string }>; cut?: boolean } | null } = { body: null };
@@ -99,13 +107,7 @@ test.describe('本机打印', () => {
       await route.abort();
     });
 
-    await page.goto('/print/setup');
-    await page.getByTestId('local-print-mac-usb-toggle').check();
-    await expect(page.getByTestId('local-print-mac-usb-panel')).toBeVisible();
-    await page.getByTestId('local-print-mac-usb-check').click();
-    await expect(page.getByTestId('local-print-mac-usb-status')).toContainText('TM-T83III-S/C');
-
-    // 打开 80mm 测试小票页并点击「USB 直连打印」，确认未调用 window.print 且发出了 576 点宽非空黑白位图
+    // 1. 零配置：从未进过「本机打印」页勾选任何开关，打开 80mm 测试小票直接自动识别本机 PyUSB 并直发 576 点宽位图
     await page.goto('/print/test-receipt');
     await page.evaluate(() => {
       (window as unknown as { __browserPrintCalled?: boolean }).__browserPrintCalled = false;
@@ -114,6 +116,7 @@ test.describe('本机打印', () => {
       };
     });
     await expect(page.getByTestId('print-now')).toContainText('USB 直连打印');
+    await expect(page.getByText('已自动检测到 Mac USB 小票机')).toBeVisible();
     await page.getByTestId('print-now').click();
     await expect(page.getByTestId('mac-usb-print-status')).toContainText('已通过 USB 直连打印');
     expect(await page.evaluate(() => (window as unknown as { __browserPrintCalled?: boolean }).__browserPrintCalled)).toBe(false);
@@ -124,7 +127,21 @@ test.describe('本机打印', () => {
     expect(slip.height).toBeGreaterThan(200);
     const bytes = Buffer.from(slip.bitmapBase64, 'base64');
     expect(bytes.length).toBe(72 * slip.height);
-    // 确认位图确实绘制了黑色文字与分隔线（非全白）
     expect(bytes.some((b) => b !== 0)).toBe(true);
+
+    // 2. 本机打印设置页：默认自动检测、自动识别连接状态、展示一键安装命令，支持切换「关闭」回到浏览器打印
+    await page.goto('/print/setup');
+    await expect(page.getByTestId('local-print-mac-usb-panel')).toBeVisible();
+    await expect(page.getByTestId('local-print-mac-usb-install-cmd')).toContainText('install-mac-usb-printer.sh');
+    await expect(page.getByTestId('local-print-mac-usb-status')).toContainText('TM-T83III-S/C');
+
+    await page.getByTestId('local-print-mac-usb-mode').getByRole('radio', { name: '始终直连' }).click();
+    await page.getByTestId('local-print-mac-usb-check').click();
+    await expect(page.getByTestId('local-print-mac-usb-status')).toContainText('TM-T83III-S/C');
+
+    await page.getByTestId('local-print-mac-usb-mode').getByRole('radio', { name: '关闭（浏览器打印）' }).click();
+    await expect(page.getByTestId('local-print-mac-usb-panel')).toHaveCount(0);
+    await page.goto('/print/test-receipt');
+    await expect(page.getByTestId('print-now')).toHaveText('打印');
   });
 });

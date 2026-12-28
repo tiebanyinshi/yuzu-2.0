@@ -6,6 +6,29 @@ export const MAC_USB_PRINT_DEFAULT_URL = `http://127.0.0.1:${MAC_USB_PRINT_DEFAU
 export const MAC_USB_RECEIPT_WIDTH_DOTS = 576;
 export const MAC_USB_PRINT_MAX_HEIGHT_DOTS = 16_384;
 
+/** Mac USB 直连打印模式：auto（默认，macOS 桌面端自动探测本机服务在线即直连）、on（始终直连）、off（关闭，走浏览器打印） */
+export type MacUsbReceiptMode = 'auto' | 'on' | 'off';
+
+export function parseMacUsbReceiptMode(raw: string | null): MacUsbReceiptMode {
+  if (raw === '1' || raw === 'on') return 'on';
+  if (raw === '0' || raw === 'off') return 'off';
+  return 'auto';
+}
+
+/** 是否为 macOS 桌面浏览器（排除 iPhone / iPad / iPadOS 伪装 Mac） */
+export function isMacDesktopUserAgent(ua: string, maxTouchPoints = 0): boolean {
+  if (!ua) return false;
+  if (/iPhone|iPad|iPod/i.test(ua)) return false;
+  if (maxTouchPoints > 1) return false;
+  return /Macintosh|Mac OS X/i.test(ua);
+}
+
+/** 是否为 Safari / Safari 添加到程序坞（WebKit 会拦 https 访问本机 http://127.0.0.1） */
+export function isSafariUserAgent(ua: string): boolean {
+  if (!ua) return false;
+  return /Safari\//i.test(ua) && !/Chrome\/|Chromium\/|Edg\/|OPR\/|CriOS\/|FxiOS\/|Firefox\//i.test(ua);
+}
+
 export interface MacUsbRasterSlip {
   width: number;
   height: number;

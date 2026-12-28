@@ -93,7 +93,7 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
           SELECT id, code, locked, active, service_status, placeholder_of IS NOT NULL AS placeholder FROM hand_tags WHERE id IN ${tx(items.map((i) => i.tagId))} ORDER BY id FOR UPDATE`
       : [];
     for (const t of tags) {
-      if (!t.placeholder && (!t.active || t.locked || (t.serviceStatus !== 'normal' && t.serviceStatus !== 'cleaning'))) {
+      if (!t.placeholder && (!t.active || t.locked || t.serviceStatus !== 'normal')) {
         const why = !t.active ? '停用' : t.locked ? '锁定' : t.serviceStatus === 'repair' ? '标了维修中' : '标了暂停使用';
         throw conflict('TAG_UNAVAILABLE', `手牌 ${t.code} 已${why}，不能恢复在店；请先在手牌管理里处理`);
       }
@@ -148,13 +148,6 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
     await tx`UPDATE bills SET status = 'open', closed_at = NULL WHERE id IN ${tx(billIds)}`;
     // 门票计到第一次结账的时刻（客人已离店，只是更正）；多次反结账保留第一次的时刻
     if (items.length) {
-      const cleaningTagIds = tags.filter((t) => !t.placeholder && t.serviceStatus === 'cleaning').map((t) => t.id);
-      if (cleaningTagIds.length) {
-        // 结账刚自动标的待清洁（cleaning）随反结账恢复正常；泰格柜锁仍照 GK8 不自动下发解锁，由柜况页标「锁态不一致」人工确认恢复
-        await tx`
-          UPDATE hand_tags SET service_status = 'normal', service_note = NULL, service_by = NULL, service_at = NULL, updated_at = now()
-          WHERE id IN ${tx(cleaningTagIds)} AND service_status = 'cleaning'`;
-      }
       await tx`
         UPDATE visits SET status = 'open', closed_at = NULL, closed_by = NULL, ticket_end_at = coalesce(ticket_end_at, closed_at)
         WHERE id IN ${tx(items.map((i) => i.visitId))}`;

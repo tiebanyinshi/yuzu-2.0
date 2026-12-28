@@ -75,24 +75,8 @@ import {
   type TagOp,
   type ZoneKey,
 } from './lockerDeskModel';
-import { canResendClean, cleanPendingOfStore, lockerCleanPending } from './lockerCleanPending';
 import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
-import {
-  CleanBox,
-  CleanPendingPanel,
-  EncoderBox,
-  LockerCard,
-  LockerDetail,
-  PhoneCard,
-  PhoneDetail,
-  RecentBox,
-  RulesBox,
-  STATE_STYLE,
-  TagPendingPanel,
-  TaigeSyncBox,
-  type Act,
-  type Recent,
-} from './lockerDeskSide';
+import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, TaigeSyncBox, type Act, type Recent } from './lockerDeskSide';
 import { autoFocusField } from '../../lib/keysMode';
 
 const exKey = ['frontdesk', 'tag-exceptions'] as const;
@@ -184,11 +168,10 @@ function LockerDesk() {
   const masterPend = useMasterSwipePending(storeId);
   const myPending = () => ofStore(lockerDeskPending.list(), storeId);
   const myMasterPending = () => masterPendingOfStore(masterSwipePending.list(), storeId);
-  const myCleanPending = () => cleanPendingOfStore(lockerCleanPending.list(), storeId);
   const [pendHidden, setPendHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const blocked = () => {
-    if (!myPending().length && !myMasterPending().length && !myCleanPending().length) return false;
+    if (!myPending().length && !myMasterPending().length) return false;
     setPendHidden(false);
     no('先处理右下「结果待确认」那一笔', '查回、按原内容重提，或核对过了点「已核对」；处理完之前柜子上不能做别的写操作');
     return true;
@@ -314,8 +297,6 @@ function LockerDesk() {
     say,
     no,
     storeId,
-    staffId,
-    staffName: session.staff.displayName,
     canTags,
     canLockers,
     controller: ctl,
@@ -327,9 +308,7 @@ function LockerDesk() {
     },
     liveCode: (code) => boardRef.current.find((t) => t.code === code) ?? null,
     blocked,
-    onUncertain: () => setPendHidden(false),
     phoneOn: isPhone,
-    onBoardChanged: refresh,
   });
   const phones = hw.phones ?? [];
   const phoneList = phones.filter((s) => phoneMatches(s, pfilter));
@@ -459,14 +438,7 @@ function LockerDesk() {
     if (key === 'F9') return void hw.readCard();
     if (key === 'F12') return turnFilter();
     if (key === 'F6') return no('本区一键开空柜打扫：暂未开放', '现在可以选中一个空柜按 F5 开（接了柜锁控制器才行）');
-    if (key === 'F7') {
-      if (isPhone || !cur) return no('请先切到衣柜分区再按 F7');
-      return void hw.cleanZone(
-        cur,
-        zoneTitle(cur),
-        inZone.filter((t) => lockerState(t) === 'cleaning'),
-      );
-    }
+    if (key === 'F7') return no('本区打扫完：暂未开放', '打扫好的柜照常能发');
     if (isPhone) {
       if (key !== 'Enter' && key !== 'F5') return no(`${key} 在手机柜页签没有用`, '手机柜只有 Enter 释放、F5 远程开');
       if (!ctl?.canSelect) return no('这家店还没有接手机柜（自选柜）的锁');
@@ -684,7 +656,7 @@ function LockerDesk() {
       },
       { key: 'F5', name: s === 'in_use' ? '开在用的柜（要再确认）' : '开柜', why: !ctl?.canOpen ? '没接柜锁控制器' : canLockers ? '' : '要柜况与远程开柜权限' },
       { key: 'F6', name: '本区开空柜打扫', why: '暂未开放' },
-      { key: 'F7', name: `本区打扫完（${zoneCounts.cleaning}）`, why: !canLockers ? '要柜况权限' : zoneCounts.cleaning === 0 ? '本区没有待清洁柜' : '' },
+      { key: 'F7', name: '本区打扫完', why: '暂未开放' },
       { key: 'F10', name: '写卡', why: !ctl?.canCard ? '没接发卡器' : canTags ? '' : '要值班经理及以上' },
     ];
   };
@@ -724,7 +696,7 @@ function LockerDesk() {
         { key: 'Escape', label: 'Esc', name: '返回' },
       ];
   const placeholder = kit.ask ? (kit.ask.placeholder ?? '按数字键选，或 ↑↓ 再回车') : '输柜号或滴手牌找柜，输区名换区';
-  const totalPend = pend.length + masterPend.length + hw.cleanPending.length;
+  const totalPend = pend.length + masterPend.length;
   const pendShown = !kit.ask && totalPend > 0 && !pendHidden;
 
   return (
@@ -754,14 +726,8 @@ function LockerDesk() {
               </span>
               {boardQ.data && (
                 <span className="text-[12.5px] text-ink-2" data-testid="locker-summary">
-                  全店 <b className="num text-ink">{tags.length}</b> 个 · 在用 <b className="num text-ink">{total.in_use}</b>
-                  {total.cleaning > 0 && (
-                    <>
-                      {' '}
-                      · 待清洁 <b className="num text-lake">{total.cleaning}</b>
-                    </>
-                  )}{' '}
-                  · 空闲 <b className="num text-ink">{total.free}</b> · 锁定 / 维修 / 暂停 / 停用 <b className="num text-ink">{total.locked + total.repair + total.paused + total.inactive}</b>
+                  全店 <b className="num text-ink">{tags.length}</b> 个 · 在用 <b className="num text-ink">{total.in_use}</b> · 空闲 <b className="num text-ink">{total.free}</b> · 锁定 / 维修 / 暂停 /
+                  停用 <b className="num text-ink">{total.locked + total.repair + total.paused + total.inactive}</b>
                 </span>
               )}
             </div>
@@ -958,7 +924,6 @@ function LockerDesk() {
                   canSync={!!ctl?.canSync}
                   canLockers={canLockers}
                   onSyncClothes={(mode) => void hw.syncClothes(sel, mode)}
-                  onCleanOne={() => void hw.cleanOne(sel)}
                   acts={tagActs(sel)}
                   onAct={press}
                 />
@@ -996,22 +961,7 @@ function LockerDesk() {
               ))}
             </div>
           )}
-          <CleanBox
-            zoneName={cur && !isPhone ? zoneTitle(cur, true) : undefined}
-            cleaningCount={isPhone ? 0 : zoneCounts.cleaning}
-            canClean={canLockers && !isPhone && !!cur}
-            busy={hw.busy}
-            onCleanZone={
-              cur && !isPhone
-                ? () =>
-                    void hw.cleanZone(
-                      cur,
-                      zoneTitle(cur),
-                      inZone.filter((t) => lockerState(t) === 'cleaning'),
-                    )
-                : undefined
-            }
-          />
+          <CleanBox />
           <RulesBox />
         </aside>
       </main>
@@ -1048,16 +998,6 @@ function LockerDesk() {
                   compact
                   onSettled={() => void qc.invalidateQueries({ queryKey: ['frontdesk', 'master-tags'] })}
                   onMessage={(m) => say({ title: m.title, body: m.body, code: null, tone: m.tone === 'success' ? 'ok' : m.tone === 'info' ? 'warn' : 'error' })}
-                />
-              )}
-              {hw.cleanPending.length > 0 && (
-                <CleanPendingPanel
-                  list={hw.cleanPending}
-                  busy={busy || hw.busy}
-                  onLookup={(p) => void hw.lookupCleanPending(p)}
-                  onResend={(p) => void hw.resendCleanPending(p)}
-                  canResend={(p) => canResendClean(p, staffId)}
-                  onAbandon={(p) => void hw.abandonCleanPending(p)}
                 />
               )}
               {pend.length > 0 && (
