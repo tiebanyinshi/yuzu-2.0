@@ -2,7 +2,7 @@
  * 发卡台（IssueDeskPage）「这一单」的三块画面：左上手牌区域、底部输入区和 F 键、右下接待单。
  * 只管画：状态、处理函数、按键都在 IssueDeskPage 里，这里全靠 props。
  */
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
+import { useMemo, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { areaLabel, AREA_BUSY_WINDOW_MINUTES, type AreaStatus } from '@shared/desk-areas';
 import { kidsCount, normalizeTagCode, tagArea, tagBlockedText, tagIssuable, ZONE_LABELS, type BoardTag, type CheckinResult, type VisitKids } from '@shared/frontdesk';
 import { crowdAdvice, type GuestRules } from '@shared/frontdesk-v8223';
@@ -11,7 +11,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { AskPanel, pressKey, type useAsk } from './deskKit';
-import { areaKey, areaText, byCode, KEY_OFF_TEXT, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
+import { areaKey, areaText, byCode, issueTabs, orderCounts, KEY_OFF_TEXT, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { ReaderStatusLine, type CardMessage } from '../frontdesk/TagCardInput';
 import { IssueDeskBoard } from './IssueDeskBoard';
@@ -64,22 +64,19 @@ export function IssueDeskAreas({
   /** 别处正在发的牌：牌号 → 谁在发（防并发 BK19） */
   issuing: ReadonlyMap<string, string>;
 }) {
-  // 男宾的区排前面（和区域视图、人数格的顺序一样）；每个分区里照推荐顺序
-  const shownAreas = [...areas.filter((a) => a.zone === 'male'), ...areas.filter((a) => a.zone === 'female')];
+  const { shownAreas, areaKeys, vipTabs } = useMemo(() => issueTabs(tags, areas), [tags, areas]);
   const orderArea = plan[focus].areas[0] !== undefined ? areaKey(focus, plan[focus].areas[0]!) : null;
-  // VIP 柜的牌号所在的区如果没有普通柜（比如普通柜都带字母、VIP 柜不带），上面的页签里就没有它：每个分区补一个「VIP 柜」页签，免得点不到
-  const vipTabs = SEXES.flatMap((z) => {
-    const list = tags.filter((t) => t.zone === z && t.kind === 'vip' && !shownAreas.some((a) => a.zone === z && a.area === tagArea(t.code))).sort((a, b) => byCode(a.code, b.code));
-    return list.length ? [{ zone: z, key: `${z}:vip-only`, list }] : [];
-  });
   // 「全部」（key all）：整页手牌板与筛选（店主 2026-12-02，IssueDeskBoard）
   const tabKey =
-    areaTab === 'all' || (areaTab && (shownAreas.some((a) => areaKey(a.zone, a.area) === areaTab) || vipTabs.some((v) => v.key === areaTab)))
+    areaTab === 'all' || (areaTab && (areaKeys.has(areaTab) || vipTabs.some((v) => v.key === areaTab)))
       ? areaTab
       : (orderArea ?? (shownAreas[0] ? areaKey(shownAreas[0].zone, shownAreas[0].area) : null));
   const tabArea = shownAreas.find((a) => areaKey(a.zone, a.area) === tabKey);
   const vipTab = vipTabs.find((v) => v.key === tabKey);
-  const tabTags = vipTab ? vipTab.list : tabArea ? tags.filter((t) => t.zone === tabArea.zone && tagArea(t.code) === tabArea.area).sort((a, b) => byCode(a.code, b.code)) : [];
+  const tabTags = useMemo(
+    () => (vipTab ? vipTab.list : tabArea ? tags.filter((t) => t.zone === tabArea.zone && tagArea(t.code) === tabArea.area).sort((a, b) => byCode(a.code, b.code)) : []),
+    [tags, tabArea, vipTab],
+  );
   return (
     <section className="flex min-h-0 min-w-0 flex-1 basis-[480px] flex-col rounded-[14px] border border-line bg-card" data-testid="issue-areas">
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -542,6 +539,8 @@ export function IssueDeskOrder({
   settle: (sent: CheckinResult['visits'], joined: null | { visitId: number; lead: string }) => void;
   issue: () => Promise<unknown>;
 }) {
+  // 接待单会随每次读卡、输入人数和选择类型重绘。手牌池不变时复用索引。
+  const tagByCode = useMemo(() => new Map(tags.map((t) => [t.code, t])), [tags]);
   return (
     <>
       <div className="flex items-baseline justify-between gap-2">
@@ -582,13 +581,8 @@ export function IssueDeskOrder({
               <span className="font-bold">{ZONE_LABELS[s].title}</span>
               <span className="text-ink-3">
                 {(() => {
-                  // VIP 柜单独数，不混进「普通柜 / 某某区」里
-                  const vip = plan[s].codes.filter((c) => tags.some((t) => t.code === c && t.kind === 'vip'));
-                  const normal = plan[s].codes.filter((c) => !vip.includes(c));
-                  return [
-                    ...[...new Set(normal.map((c) => tagArea(c)))].map((a) => `${areaLabel(a)} ${normal.filter((c) => tagArea(c) === a).length} 张`),
-                    ...(vip.length ? [`VIP 柜 ${vip.length} 张`] : []),
-                  ].join('，');
+                  const { normal, vip } = orderCounts(plan[s].codes, tagByCode);
+                  return [...Array.from(normal, ([area, count]) => `${areaLabel(area)} ${count} 张`), ...(vip ? [`VIP 柜 ${vip} 张`] : [])].join('，');
                 })()}
                 {(() => {
                   const a = areas.find((x) => x.zone === s && x.area === plan[s].areas[0]);
@@ -627,7 +621,7 @@ export function IssueDeskOrder({
                 >
                   <span className="num font-bold">{c}</span>
                   {(() => {
-                    const t = tags.find((x) => x.code === c);
+                    const t = tagByCode.get(c);
                     const parts = [
                       labelOf[c] ?? '',
                       // 与提交一致：不是第一类（普通）就写上类型

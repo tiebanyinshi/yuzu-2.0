@@ -45,6 +45,31 @@ export const areaKey = (zone: string, area: string) => `${zone}:${area}`;
 const CODE_COLLATOR = new Intl.Collator('en', { numeric: true });
 export const byCode = (a: string, b: string) => CODE_COLLATOR.compare(a, b);
 
+/** 同一分区、同一字母前缀有普通柜页签时，VIP 柜随该页签显示；其余按男女各补一个页签。 */
+export function issueTabs(tags: readonly BoardTag[], areas: readonly AreaStatus[]) {
+  const shownAreas = SEXES.flatMap((zone) => areas.filter((a) => a.zone === zone));
+  const areaKeys = new Set(shownAreas.map((a) => areaKey(a.zone, a.area)));
+  const vipTabs = SEXES.flatMap((zone) => {
+    const list = tags.filter((t) => t.zone === zone && t.kind === 'vip' && !areaKeys.has(areaKey(zone, tagArea(t.code)))).sort((a, b) => byCode(a.code, b.code));
+    return list.length ? [{ zone, key: `${zone}:vip-only`, list }] : [];
+  });
+  return { shownAreas, areaKeys, vipTabs };
+}
+
+/** 按接待单顺序累计各区张数，VIP 柜另列。找不到的牌沿用原来按牌号前缀统计的做法。 */
+export function orderCounts(codes: readonly string[], tags: ReadonlyMap<string, BoardTag>) {
+  const normal = new Map<string, number>();
+  let vip = 0;
+  for (const code of codes) {
+    if (tags.get(code)?.kind === 'vip') vip += 1;
+    else {
+      const area = tagArea(code);
+      normal.set(area, (normal.get(area) ?? 0) + 1);
+    }
+  }
+  return { normal, vip };
+}
+
 /** 这一单里某张牌记的会员 */
 export type IssueMember = { id: number; name: string; level: number; grade: string; owing: string };
 /** 男、女各分到哪几张牌、还差几张、落在哪几个区 */
