@@ -8,10 +8,12 @@
 //       POST /health        {}                                                  → 泰格 /lidoId 心跳校验
 //   · 下游回调（泰格锁具服务器主动推送，仅允许白名单局域网 IP + 校验 lidoId）：
 //       POST /sendCabinetStatus                                                 → 筛选衣柜（cabinetSort=1）转发给柚子 /api/lockers/bridge/cabinet-status
-//   宽容解析：泰格 Word 文档示例用数字（status: 1），官方 C# DEMO 用字符串（"1"），本桥一律双兼容；
-//   所有现场差异项（VIP 默认分区号、四位补零长度、自弹锁 qrCode 传芯片号开关、单柜例外映射表、联调测试柜白名单）均可外部配置。
+//   宽容解析：泰格 Word 文档示例用数字（status: 1），官方 C# DEMO / V6.2.4 实机用字符串（"1"），本桥一律双兼容；
+//   所有现场差异项（无分区编号 omitSpaceCode、忽略性别筛选 omitSex、VIP 默认分区号、四位补零长度、自弹锁 qrCode、单柜例外映射表、联调测试柜白名单）均可外部配置。
 
 import { readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import { z } from 'zod';
@@ -41,6 +43,10 @@ export interface TaigeCabinetOverride {
 export interface TaigeMappingConfig {
   /** 纯数字 VIP 柜（如 9058）默认传给泰格的分区号（默认空串 ""，现场如配了 "VIP" 可改配置） */
   vipSpaceCode: string;
+  /** 现场泰格数据库全店未填分区编号（c_HandplateSpaceCode=""）时开启：自动剥离 A8060 / D6750 字母前缀，统一传 cabinetSpaceCode="" + 纯数字编号 */
+  omitSpaceCode: boolean;
+  /** 现场泰格存在个别柜性别录入误差且全店数字柜号全局唯一时开启：传 cabinetSex=""，避免泰格 SQL 按 i_Sex 过滤漏查（单柜 overrides.sex 仍优先） */
+  omitSex: boolean;
   /** 柜号数字部分左侧补零位数（泰格 DEMO 用 PadLeft(4, '0')，默认 4） */
   serialPadLength: number;
   /** 自弹锁 / 二维码锁模式：调用 setCabinetIn / setCabinetFree 时把芯片号写入 qrCode 字段（默认 false） */
@@ -55,6 +61,8 @@ export interface TaigeMappingConfig {
 
 export const DEFAULT_TAIGE_MAPPING: TaigeMappingConfig = {
   vipSpaceCode: '',
+  omitSpaceCode: false,
+  omitSex: false,
   serialPadLength: 4,
   passCardUidAsQrCode: false,
   openQrCode: '',
@@ -67,14 +75,14 @@ export interface TaigeClothesPayloadItem {
   cabinetTypeId: string;
   cabinetSpaceCode: string;
   cabinetSerialNumber: string;
-  cabinetSex: '0' | '1';
+  cabinetSex: '' | '0' | '1';
   qrCode: string;
 }
 
 export interface TaigeStatusQueryItem {
   cabinetSpaceCode: string;
   cabinetSerialNumber: string;
-  cabinetSex: '0' | '1';
+  cabinetSex: '' | '0' | '1';
   cardNumber: string;
   runStatus: string;
   sellStatus: string;
@@ -93,6 +101,7 @@ export function normalizeTaigeCardUid(raw: unknown): string | null {
   const s = str(raw);
   if (!s) return null;
   const cleaned = normalizeCardUid(s);
+  if (/^0+$/.test(cleaned)) return null;
   return CARD_UID_PATTERN.test(cleaned) ? cleaned : null;
 }
 
@@ -112,7 +121,8 @@ export function parseTaigeRunMode(v: unknown): LockerRemoteMode | null {
 }
 
 export function parseTaigeRunStatus(v: unknown): LockerRemoteRunStatus | null {
-  switch (str(v)) {
+  const s = str(v);
+  switch (s) {
     case '0':
       return 'ok';
     case '1':
@@ -120,7 +130,9 @@ export function parseTaigeRunStatus(v: unknown): LockerRemoteRunStatus | null {
     case '2':
       return 'lock_fault';
     default:
-      return null;
+      // 泰格 V6.2.4 CAN 衣柜实机 /clothes/getCabinetStatus 直接透传 i_CommStatus（如 "21" 表示锁具异常），
+      // 与其 SendLockStatusToSI 归口口径一致：除 0（正常）、1（通讯故障）外其余正整数故障码均归为 lock_fault
+      return /^[1-9]\d*$/.test(s) ? 'lock_fault' : null;
   }
 }
 
@@ -159,13 +171,14 @@ export function resolveTaigeClothesRef(meta: LockerClothesMeta, cfg: Partial<Tai
   const code = meta.code.trim().toUpperCase();
   const ov = mapping.overrides[code];
   const m = /^([A-Z]{1,2})(\d+)$/.exec(code);
-  const defaultSpace = m ? m[1]! : meta.kind === 'vip' ? mapping.vipSpaceCode : '';
+  const defaultSpace = mapping.omitSpaceCode ? '' : m ? m[1]! : meta.kind === 'vip' ? mapping.vipSpaceCode : '';
   const digits = m ? m[2]! : /^\d+$/.test(code) ? code : code;
   const defaultSerial = /^\d+$/.test(digits) && mapping.serialPadLength > 0 ? digits.padStart(mapping.serialPadLength, '0') : digits;
-  const sex: '0' | '1' = ov?.sex ?? (meta.zone === 'female' ? '0' : '1');
+  const logicalSex: '0' | '1' = ov?.sex ?? (meta.zone === 'female' ? '0' : '1');
+  const sex: '' | '0' | '1' = ov?.sex ?? (mapping.omitSex ? '' : logicalSex);
   const isVip = meta.kind === 'vip';
-  const defaultTypeId = sex === '0' ? (isVip ? '16' : '15') : isVip ? '6' : '5';
-  const defaultTypeName = sex === '0' ? (isVip ? '女VIP衣柜' : '女常规衣柜') : isVip ? '男VIP衣柜' : '男常规衣柜';
+  const defaultTypeId = logicalSex === '0' ? (isVip ? '16' : '15') : isVip ? '6' : '5';
+  const defaultTypeName = logicalSex === '0' ? (isVip ? '女VIP衣柜' : '女常规衣柜') : isVip ? '男VIP衣柜' : '男常规衣柜';
   const qrCode = purpose === 'open' ? mapping.openQrCode : purpose === 'mode' && mapping.passCardUidAsQrCode ? (meta.cardUid ?? '') : '';
   return {
     cabinetTypeName: ov?.cabinetTypeName ?? defaultTypeName,
@@ -221,13 +234,56 @@ export interface TaigeV4ClientOptions {
   fetchImpl?: typeof fetch;
 }
 
+/**
+ * 泰格 V6.2.4 实机（SICommunication.dll 内嵌简易 HTTP/1.0 服务端）用区分大小写的 Hashtable 查找 `"Content-Length"`：
+ * Node 原生 fetch（undici）会将请求头全部转为小写 `content-length`，导致泰格读取 0 字节请求体并回空串。
+ * 默认直连使用 node:http / node:https 保留 PascalCase 请求头，并显式 `Connection: close` 适配 HTTP/1.0。
+ */
+const TAIGE_BATCH_SIZE = 50;
+
+function postJsonPascalCase(url: string, body: string, timeoutMs: number): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const fn = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
+    let settled = false;
+    const finish = (err: Error | null, res?: { status: number; text: string }) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(res!);
+    };
+    const req = fn(
+      parsed,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': String(Buffer.byteLength(body, 'utf8')),
+          Connection: 'close',
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => finish(null, { status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+        res.on('error', (err) => finish(err));
+      },
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`泰格接口请求超时（${timeoutMs}ms）`));
+    });
+    req.on('error', (err) => finish(err));
+    req.end(body, 'utf8');
+  });
+}
+
 /** 泰格 V4.0 衣柜 HTTP 客户端（纯协议封装，只调用 /lidoId 与 /clothes/*） */
 export class TaigeV4Client {
   private readonly baseUrl: string;
   private readonly lidoId: string;
   private readonly mapping: TaigeMappingConfig;
   private readonly timeoutMs: number;
-  private readonly fetchImpl: typeof fetch;
+  private readonly fetchImpl: typeof fetch | null;
   private readonly allowSet: Set<string> | null;
 
   constructor(opts: TaigeV4ClientOptions) {
@@ -240,7 +296,7 @@ export class TaigeV4Client {
       allowedCodes: (opts.mapping?.allowedCodes ?? []).map((c) => c.trim().toUpperCase()).filter(Boolean),
     };
     this.timeoutMs = opts.timeoutMs ?? 5000;
-    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.fetchImpl = opts.fetchImpl ?? null;
     this.allowSet = this.mapping.allowedCodes.length ? new Set(this.mapping.allowedCodes) : null;
   }
 
@@ -251,16 +307,25 @@ export class TaigeV4Client {
   }
 
   private async postJson(path: string, payload: unknown): Promise<{ ok: boolean; errorId: string; message: string; data: Record<string, unknown>[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
-    if (!res.ok) throw new Error(`泰格接口 HTTP ${res.status}`);
+    const body = JSON.stringify(payload);
+    let rawText: string;
+    if (this.fetchImpl) {
+      const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!res.ok) throw new Error(`泰格接口 HTTP ${res.status}`);
+      rawText = await res.text();
+    } else {
+      const res = await postJsonPascalCase(`${this.baseUrl}${path}`, body, this.timeoutMs);
+      if (res.status < 200 || res.status >= 300) throw new Error(`泰格接口 HTTP ${res.status}`);
+      rawText = res.text;
+    }
     let parsed: unknown;
     try {
-      parsed = await res.json();
+      parsed = JSON.parse(rawText.replace(/^\uFEFF/, '').trim());
     } catch {
       throw new Error('泰格接口返回的不是合法 JSON');
     }
@@ -308,19 +373,49 @@ export class TaigeV4Client {
     };
   }
 
+  private buildBatchMatchers(slice: readonly LockerClothesMeta[]): {
+    reqItems: TaigeStatusQueryItem[];
+    resolveRowCode: (row: Record<string, unknown>) => string | null;
+  } {
+    const exactMap = new Map<string, string>();
+    const serialMap = new Map<string, string | null>();
+    const reqItems: TaigeStatusQueryItem[] = slice.map((m) => {
+      const ref = resolveTaigeClothesRef(m, this.mapping, 'query');
+      const code = m.code.trim().toUpperCase();
+      const sp = ref.cabinetSpaceCode.toUpperCase();
+      const sn = ref.cabinetSerialNumber.toUpperCase();
+      const sx = ref.cabinetSex;
+      exactMap.set(`${sp}|${sn}|${sx}`, code);
+      const sk = `${sp}|${sn}`;
+      if (!serialMap.has(sk)) serialMap.set(sk, code);
+      else if (serialMap.get(sk) !== code) serialMap.set(sk, null);
+      return { cabinetSpaceCode: ref.cabinetSpaceCode, cabinetSerialNumber: ref.cabinetSerialNumber, cabinetSex: ref.cabinetSex, cardNumber: '', runStatus: '', sellStatus: '' };
+    });
+    const resolveRowCode = (row: Record<string, unknown>): string | null => {
+      const sp = str(row.cabinetSpaceCode).toUpperCase();
+      const sn = str(row.cabinetSerialNumber).toUpperCase();
+      const sx = str(row.cabinetSex);
+      if (sn) {
+        const exact = exactMap.get(`${sp}|${sn}|${sx}`);
+        if (exact) return exact;
+        const bySerial = serialMap.get(`${sp}|${sn}`);
+        if (bySerial) return bySerial;
+      }
+      return resolveYuzuCodeFromTaige(row, this.mapping);
+    };
+    return { reqItems, resolveRowCode };
+  }
+
   async getClothesStatus(items: readonly LockerClothesMeta[]): Promise<LockerRemoteStatus[]> {
     if (!items.length) return [];
     const byCode = new Map<string, LockerRemoteStatus>();
-    for (let i = 0; i < items.length; i += 200) {
-      const slice = items.slice(i, i + 200);
-      const reqItems: TaigeStatusQueryItem[] = slice.map((m) => {
-        const ref = resolveTaigeClothesRef(m, this.mapping, 'query');
-        return { cabinetSpaceCode: ref.cabinetSpaceCode, cabinetSerialNumber: ref.cabinetSerialNumber, cabinetSex: ref.cabinetSex, cardNumber: '', runStatus: '', sellStatus: '' };
-      });
+    for (let i = 0; i < items.length; i += TAIGE_BATCH_SIZE) {
+      const slice = items.slice(i, i + TAIGE_BATCH_SIZE);
+      const { reqItems, resolveRowCode } = this.buildBatchMatchers(slice);
       const r = await this.postJson(`/clothes/getCabinetStatus${this.qs()}`, { data: reqItems });
       if (!r.ok) throw new Error(r.message);
       for (const row of r.data) {
-        const code = resolveYuzuCodeFromTaige(row, this.mapping);
+        const code = resolveRowCode(row);
         if (!code) continue;
         // 某些泰格固件会在 getCabinetStatus 的 cardNumber 返回两字节编码（第 1 字节运行模式 0-3，第 2 字节手牌状态 0-1）；
         // 长度 >= 4 且符合芯片号格式的才当芯片号，长度 = 2 且纯数字按两字节状态拆解
@@ -334,12 +429,16 @@ export class TaigeV4Client {
         } else if (rawCard.length >= 4) {
           cardUid = normalizeTaigeCardUid(rawCard);
         }
+        const runStatus = parseTaigeRunStatus(row.runStatus);
+        const sellStatus = parseTaigeSellStatus(row.sellStatus);
+        // 泰格查无此柜时仍会回 status=1、但 runStatus/sellStatus/runMode 全为空：必须判 known=false，防把未登记柜当正常
+        if (runMode === null && runStatus === null && sellStatus === null && handStatus === null && cardUid === null) continue;
         byCode.set(code, {
           code,
           known: true,
           runMode,
-          runStatus: parseTaigeRunStatus(row.runStatus),
-          sellStatus: parseTaigeSellStatus(row.sellStatus),
+          runStatus,
+          sellStatus,
           handStatus,
           cardUid,
         });
@@ -362,18 +461,18 @@ export class TaigeV4Client {
   async getClothesCardNumbers(items: readonly LockerClothesMeta[]): Promise<Array<{ code: string; cardUid: string | null; known: boolean }>> {
     if (!items.length) return [];
     const byCode = new Map<string, string | null>();
-    for (let i = 0; i < items.length; i += 200) {
-      const slice = items.slice(i, i + 200);
-      const reqItems: TaigeStatusQueryItem[] = slice.map((m) => {
-        const ref = resolveTaigeClothesRef(m, this.mapping, 'query');
-        return { cabinetSpaceCode: ref.cabinetSpaceCode, cabinetSerialNumber: ref.cabinetSerialNumber, cabinetSex: ref.cabinetSex, cardNumber: '', runStatus: '', sellStatus: '' };
-      });
+    for (let i = 0; i < items.length; i += TAIGE_BATCH_SIZE) {
+      const slice = items.slice(i, i + TAIGE_BATCH_SIZE);
+      const { reqItems, resolveRowCode } = this.buildBatchMatchers(slice);
       const r = await this.postJson(`/clothes/getCardNumber${this.qs()}`, { data: reqItems });
       if (!r.ok) throw new Error(r.message);
       for (const row of r.data) {
-        const code = resolveYuzuCodeFromTaige(row, this.mapping);
+        const code = resolveRowCode(row);
         if (!code) continue;
-        byCode.set(code, normalizeTaigeCardUid(row.cardNumber));
+        const cardUid = normalizeTaigeCardUid(row.cardNumber);
+        const hasStatus = parseTaigeRunStatus(row.runStatus) !== null || parseTaigeSellStatus(row.sellStatus) !== null;
+        if (cardUid === null && !hasStatus) continue;
+        byCode.set(code, cardUid);
       }
     }
     return items.map((m) => {
@@ -423,6 +522,8 @@ export function loadTaigeMappingFile(path: string): Partial<TaigeMappingConfig> 
   const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
   const schema = z.object({
     vipSpaceCode: z.string().max(16).optional(),
+    omitSpaceCode: z.boolean().optional(),
+    omitSex: z.boolean().optional(),
     serialPadLength: z.number().int().min(0).max(8).optional(),
     passCardUidAsQrCode: z.boolean().optional(),
     openQrCode: z.string().max(32).optional(),
@@ -454,7 +555,7 @@ function normalizeIp(ip: string): string {
  */
 export async function startTaigeLockerBridge(opts: TaigeLockerBridgeOptions): Promise<TaigeLockerBridge> {
   if (opts.token.length < 32) throw new Error('柜锁桥密钥至少 32 个字符');
-  const fetchImpl = opts.fetchImpl ?? fetch;
+  const callbackFetch = opts.fetchImpl ?? fetch;
   const mapping: TaigeMappingConfig = {
     ...DEFAULT_TAIGE_MAPPING,
     ...opts.mapping,
@@ -466,7 +567,7 @@ export async function startTaigeLockerBridge(opts: TaigeLockerBridgeOptions): Pr
     lidoId: opts.lidoId,
     mapping,
     timeoutMs: opts.timeoutMs,
-    fetchImpl,
+    fetchImpl: opts.fetchImpl,
   });
   const taigeHost = (() => {
     try {
@@ -525,15 +626,18 @@ export async function startTaigeLockerBridge(opts: TaigeLockerBridgeOptions): Pr
     const command = str(body.command) || 'A2';
     if (lidoId !== opts.lidoId.trim()) return { lidoId: opts.lidoId, command, status: 0, errorId: 1, data: [] };
     const rawList = Array.isArray(body.data) ? (body.data.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null) as Record<string, unknown>[]) : [];
-    const items: LockerRemoteStatus[] = [];
+    const items: Array<LockerRemoteStatus & { zone?: 'male' | 'female' }> = [];
     for (const row of rawList) {
       // 0 = 鞋柜，1 = 衣柜；本次只对接衣柜（店主 2026-12-27）
       const sort = str(row.cabinetSort);
       if (sort && sort !== '1') continue;
       const code = resolveYuzuCodeFromTaige(row, mapping);
       if (!code) continue;
+      const rawSex = str(row.cabinetSex);
+      const zoneHint = mapping.omitSpaceCode && !mapping.omitSex ? (rawSex === '0' ? ('female' as const) : rawSex === '1' ? ('male' as const) : undefined) : undefined;
       items.push({
         code,
+        ...(zoneHint ? { zone: zoneHint } : {}),
         known: true,
         runMode: parseTaigeRunMode(row.runMode),
         runStatus: parseTaigeRunStatus(row.runStatus),
@@ -544,7 +648,7 @@ export async function startTaigeLockerBridge(opts: TaigeLockerBridgeOptions): Pr
     }
     if (yuzuUrl && items.length) {
       try {
-        await fetchImpl(`${yuzuUrl}/api/lockers/bridge/cabinet-status`, {
+        await callbackFetch(`${yuzuUrl}/api/lockers/bridge/cabinet-status`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.token}` },
           body: JSON.stringify({ command, items }),
@@ -567,7 +671,7 @@ export interface MockTaigeCabinetState {
   serialNumber: string;
   sex: '0' | '1';
   runMode: '0' | '1' | '2' | '3';
-  runStatus: '0' | '1' | '2';
+  runStatus: '0' | '1' | '2' | '21';
   sellStatus: '1' | '2' | '3';
   handStatus: '0' | '1';
   cardNumber: string;
@@ -591,8 +695,9 @@ export interface MockTaigeServer {
  * 泰格 V4.0 模拟服务端（仅开发与测试使用）：按《锁接口标准 V4.0》监听 /lidoId 与 /clothes/*，
  * 支持验证数字/字符串双格式回包、错误码与实时状态变化。
  */
-export async function startMockTaigeServer(opts: { lidoId?: string; host?: string; port?: number; numericResponse?: boolean } = {}): Promise<MockTaigeServer> {
+export async function startMockTaigeServer(opts: { lidoId?: string; host?: string; port?: number; numericResponse?: boolean; strictQuery?: boolean } = {}): Promise<MockTaigeServer> {
   const expectedLido = (opts.lidoId ?? '16').trim();
+  const strictQuery = opts.strictQuery ?? false;
   const cabinets = new Map<string, MockTaigeCabinetState>();
   const requests: Array<{ path: string; lidoId: string; body: unknown }> = [];
   const state: { failWith: { httpStatus?: number; errorId?: string } | null; numericResponse: boolean } = {
@@ -600,16 +705,21 @@ export async function startMockTaigeServer(opts: { lidoId?: string; host?: strin
     numericResponse: opts.numericResponse ?? false,
   };
   const keyOf = (space: string, serial: string, sex: string) => `${space.toUpperCase()}|${serial.toUpperCase()}|${sex}`;
+  const findExisting = (space: string, serial: string, rawSex: string): MockTaigeCabinetState | undefined => {
+    if (rawSex === '0' || rawSex === '1') return cabinets.get(keyOf(space, serial, rawSex));
+    const matches = [...cabinets.values()].filter((c) => c.spaceCode === space && c.serialNumber === serial);
+    return matches.length === 1 ? matches[0] : undefined;
+  };
   const ensure = (row: Record<string, unknown>): MockTaigeCabinetState => {
     const space = str(row.cabinetSpaceCode).toUpperCase();
     const serial = str(row.cabinetSerialNumber).toUpperCase();
-    const sex = (str(row.cabinetSex) === '0' ? '0' : '1') as '0' | '1';
+    const rawSex = str(row.cabinetSex);
+    const hit = findExisting(space, serial, rawSex);
+    if (hit) return hit;
+    const sex = (rawSex === '0' ? '0' : '1') as '0' | '1';
     const k = keyOf(space, serial, sex);
-    let c = cabinets.get(k);
-    if (!c) {
-      c = { spaceCode: space, serialNumber: serial, sex, runMode: '0', runStatus: '0', sellStatus: '1', handStatus: '0', cardNumber: '', openCount: 0, lastQrCode: '' };
-      cabinets.set(k, c);
-    }
+    const c: MockTaigeCabinetState = { spaceCode: space, serialNumber: serial, sex, runMode: '0', runStatus: '0', sellStatus: '1', handStatus: '0', cardNumber: '', openCount: 0, lastQrCode: '' };
+    cabinets.set(k, c);
     return c;
   };
   const answer = (ok: boolean, errorId: string, data: unknown[] = []) =>
@@ -636,6 +746,46 @@ export async function startMockTaigeServer(opts: { lidoId?: string; host?: strin
     const list = Array.isArray(body.data) ? (body.data as Record<string, unknown>[]) : [];
     const out: Record<string, unknown>[] = [];
     for (const row of list) {
+      if (action === '/clothes/getCabinetStatus') {
+        const space = str(row.cabinetSpaceCode).toUpperCase();
+        const serial = str(row.cabinetSerialNumber).toUpperCase();
+        const rawSex = str(row.cabinetSex);
+        const existing = strictQuery ? findExisting(space, serial, rawSex) : ensure(row);
+        if (!existing) {
+          out.push({ cabinetSpaceCode: space, cabinetSerialNumber: serial, cabinetSex: rawSex, cardNumber: null, runStatus: '', sellStatus: '' });
+          continue;
+        }
+        out.push({
+          cabinetSpaceCode: existing.spaceCode,
+          cabinetSerialNumber: existing.serialNumber,
+          cabinetSex: rawSex === '' ? '' : existing.sex,
+          cardNumber: `${existing.runMode}${existing.handStatus}`,
+          runMode: existing.runMode,
+          runStatus: existing.runStatus,
+          sellStatus: existing.sellStatus,
+          handStatus: existing.handStatus,
+        });
+        continue;
+      }
+      if (action === '/clothes/getCardNumber') {
+        const space = str(row.cabinetSpaceCode).toUpperCase();
+        const serial = str(row.cabinetSerialNumber).toUpperCase();
+        const rawSex = str(row.cabinetSex);
+        const existing = strictQuery ? findExisting(space, serial, rawSex) : ensure(row);
+        if (!existing) {
+          out.push({ cabinetSpaceCode: space, cabinetSerialNumber: serial, cabinetSex: rawSex, cardNumber: '', runStatus: null, sellStatus: null });
+          continue;
+        }
+        out.push({
+          cabinetSpaceCode: existing.spaceCode,
+          cabinetSerialNumber: existing.serialNumber,
+          cabinetSex: rawSex === '' ? '' : existing.sex,
+          cardNumber: existing.cardNumber,
+          runStatus: existing.runStatus,
+          sellStatus: existing.sellStatus,
+        });
+        continue;
+      }
       const c = ensure(row);
       if (action === '/clothes/setCabinetIn') {
         c.runMode = '1';
@@ -651,26 +801,6 @@ export async function startMockTaigeServer(opts: { lidoId?: string; host?: strin
         c.openCount += 1;
         c.lastQrCode = str(row.qrCode);
         out.push(row);
-      } else if (action === '/clothes/getCabinetStatus') {
-        out.push({
-          cabinetSpaceCode: c.spaceCode,
-          cabinetSerialNumber: c.serialNumber,
-          cabinetSex: c.sex,
-          cardNumber: `${c.runMode}${c.handStatus}`,
-          runMode: c.runMode,
-          runStatus: c.runStatus,
-          sellStatus: c.sellStatus,
-          handStatus: c.handStatus,
-        });
-      } else if (action === '/clothes/getCardNumber') {
-        out.push({
-          cabinetSpaceCode: c.spaceCode,
-          cabinetSerialNumber: c.serialNumber,
-          cabinetSex: c.sex,
-          cardNumber: c.cardNumber,
-          runStatus: c.runStatus,
-          sellStatus: c.sellStatus,
-        });
       }
     }
     return answer(true, '0', out);

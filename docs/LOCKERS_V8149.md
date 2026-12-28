@@ -298,26 +298,26 @@
 
 ### 9.2 泰格 V4.0 衣柜柜锁桥（`taige-locker-bridge`）
 
-在门店局域网主机（如 Mac mini）以独立子命令启动，柚子服务端在 `.env` 配 `LOCKER_DRIVER=http` 与 `LOCKER_CAPABILITIES=open,sync`（如需发卡器或手机柜则并列配置）：
+在门店局域网主机（如 Mac mini）以独立子命令启动；柚子服务端 `compose.yaml` 已将 `LOCKER_DRIVER`、`LOCKER_BRIDGE_URL`、`LOCKER_BRIDGE_TOKEN`、`LOCKER_CAPABILITIES`、`LOCKER_AUTO_RELEASE`、`LOCKER_STORE_ID` 透传进 `app` 容器，在 `.env` 配 `LOCKER_DRIVER=http`、`LOCKER_CAPABILITIES=open,sync`（如需发卡器或手机柜则并列配置）即可启用：
 
 ```bash
 node dist/server/cli.js taige-locker-bridge \
   --taige-url http://<泰格主机IP>:9001 \
   --lido-id <商户ID> \
   --token <与LOCKER_BRIDGE_TOKEN一致的32位以上密钥> \
-  --yuzu-url https://<柚子地址> \
   --port 9300 \
-  --vip-space "" \
-  --mapping /path/to/taige-mapping.json
+  --omit-space-code \
+  --omit-sex \
+  --allow-codes A6001,A8060,8001
 ```
 
 - **柜锁桥协议扩展（能力 `sync`）**：
   - `POST /clothes/mode` → 调用泰格 `/clothes/setCabinetIn`（进场解锁）或 `/clothes/setCabinetFree`（空闲关锁）；超时或 5xx 时柚子侧自动回查 `/clothes/status`，远端已达目标模式按成功算，否则记 `uncertain`（结果待确认）。
   - `POST /open` → 调用泰格 `/clothes/setCabinetOpen` 远程开锁。
-  - `POST /clothes/status` → 分批（每批最多 200 柜）调用泰格 `/clothes/getCabinetStatus`，兼容两字节运行状态/手牌状态编码。
-  - `POST /clothes/cards` → 分批调用泰格 `/clothes/getCardNumber` 拉取衣柜绑定芯片号用于对账。
-  - `POST /sendCabinetStatus` → 供泰格后台主动推送状态变更（仅放行白名单局域网 IP 并校验 `lidoId`），过滤出衣柜（`cabinetSort=1`）实时转发至柚子 `POST /api/lockers/bridge/cabinet-status`。
-- **现场差异兜底**：支持数字与字符串双格式回包（`status: 1` / `"1"`）；通过 `--vip-space`、`--qr-card`（自弹锁 `qrCode` 传芯片号）、`--allow-codes`（联调阶段仅放行指定空柜）及 `--mapping` 单柜例外映射 JSON 适配各门店编号规则，无需改代码。
+  - `POST /clothes/status` → 分批（每批最多 50 柜，适配实机 SQLite 单批耗时、避免撞 5 秒超时）调用泰格 `/clothes/getCabinetStatus`，兼容两字节运行状态/手牌状态编码及泰格 V6.2.4 实机锁故障码（如 `runStatus="21"`）；实机查无此柜返回全空字段时准确判 `known=false`。
+  - `POST /clothes/cards` → 分批（每批最多 50 柜）调用泰格 `/clothes/getCardNumber` 拉取衣柜绑定芯片号用于对账（自动过滤全零占位卡号）。
+  - `POST /sendCabinetStatus`（可选）→ 仅当泰格后台配置了「通知SI接口协议」时启用，只放行白名单局域网 IP 并校验 `lidoId`，过滤出衣柜（`cabinetSort=1`）实时转发至柚子 `POST /api/lockers/bridge/cabinet-status`。只使用「发卡进场 + 结账离场空闲」单向联动时，泰格后台的「通知SI接口协议」可保持留空（不传 `--yuzu-url`），不影响正常发卡、离场与每 5 分钟状态轮询。
+- **现场差异兜底**：支持数字与字符串双格式回包（`status: 1` / `"1"`）；默认通过 `node:http` 保留 PascalCase `Content-Length` 与 `Connection: close`（适配泰格 V6.2.4 内嵌 HTTP/1.0 服务端大小写敏感解析）；支持 `--omit-space-code`（泰格库未填 `c_HandplateSpaceCode` 时自动剥离 `A/B/C/D` 前缀并传空分区）、`--omit-sex`（全店四位柜号唯一但个别柜性别录反时传空性别，单柜 `overrides.sex` 仍优先）、`--vip-space`、`--qr-card`（自弹锁 `qrCode` 传芯片号）、`--allow-codes`（联调阶段仅放行指定空柜）及 `--mapping` 单柜例外映射 JSON 适配各门店编号规则，无需改代码。
 
 ### 9.3 前台自动联动与单柜串行状态收敛
 
