@@ -149,7 +149,12 @@ export async function loadSettings(db: Db): Promise<StoreSettings> {
 }
 
 /** 某个时刻（不给就是现在）按门店的营业日切换时间算哪一天 */
-export const businessDay = async (db: Db, timeZone: string, at: Date = new Date()): Promise<string> => businessDateOf(at, timeZone, (await loadSettings(db)).businessDayStartHour);
+export async function businessDay(db: Db, timeZone: string, at: Date = new Date()): Promise<string> {
+  // 开牌、挂账、核价和结账都要在自己的事务里核对一次。只读切日时间，仍在同一条查询里按门店覆盖公司设置。
+  const key = 'business_day_start_hour';
+  const row = (await readSettingRows(db, [key])).row<number>(key);
+  return businessDateOf(at, timeZone, row ? row.value : DEFAULTS.businessDayStartHour);
+}
 
 /** 可调的整数项（8.0.7 A1）：范围见 TUNABLE_LIMITS */
 function tunableInputs() {
