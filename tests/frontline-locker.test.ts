@@ -3,6 +3,7 @@ import { expect } from 'vitest';
 import { test } from './steps';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { LockerSelectView } from '../src/shared/lockers';
+import { canResendClean, cleanPendingOfStore, isLockerCleanPending, lockerCleanPending, resendableClean } from '../src/client/features/frontline/lockerCleanPending';
 import { canResend, isPending, lockerDeskPending, ofStore, resendable } from '../src/client/features/frontline/lockerDeskPending';
 import {
   afterText,
@@ -62,9 +63,10 @@ test('分区页签', async ({ step }) => {
     expect(zoneTitle(PHONE_ZONE, true)).toBe('手机柜');
   });
   await step('各状态计数', () => {
-    const c = countStates(TAGS);
+    const c = countStates([...TAGS, tag('A8062', { serviceStatus: 'cleaning', serviceNote: '离场待清洁' })]);
     expect(c.locked).toBe(1);
     expect(c.repair).toBe(1);
+    expect(c.cleaning).toBe(1);
     expect(c.free).toBe(5);
   });
   await step('柜子三类型计数（单号下柜、双号上柜、VIP 柜默认通柜）', () => {
@@ -178,5 +180,81 @@ test('柜况「结果待确认」的本机记录（Codex 安全审查）', async
     expect(resendable({ ...own, at: '2026-12-02T12:05:00.000Z' }, 7)).toEqual(own);
     lockerDeskPending.remove(own.id);
     expect(canResend(own, 7)).toBe(false);
+  });
+});
+
+test('清洁完成（单柜 / 本区批量）「结果待确认」的本机记录与幂等防篡改（PR #1072 Codex P1）', async ({ step }) => {
+  const single = {
+    clientKey: '5e4e28ba-2fa1-41d2-883f-0016d3cca427',
+    storeId: 1,
+    staffId: 7,
+    staffName: '小王',
+    opKind: 'single' as const,
+    tagId: 12,
+    code: 'A8060',
+    zoneKey: null,
+    zoneName: '',
+    excludeCodes: [],
+    reason: '清扫完毕',
+    at: '2026-12-28T05:00:00.000Z',
+  };
+  const zone = {
+    clientKey: '6f4e28ba-2fa1-41d2-883f-0016d3cca427',
+    storeId: 1,
+    staffId: 7,
+    staffName: '小王',
+    opKind: 'zone' as const,
+    tagId: null,
+    code: null,
+    zoneKey: 'male:A',
+    zoneName: '男宾 A 区',
+    excludeCodes: ['A8061'],
+    reason: '本区清扫完毕',
+    at: '2026-12-28T05:01:00.000Z',
+  };
+  await step('字段校验：单柜与本区结构严格互斥，拒绝非法 UUID、柜号、分区键或过短原因', () => {
+    expect(isLockerCleanPending(single)).toBe(true);
+    expect(isLockerCleanPending(zone)).toBe(true);
+    expect(isLockerCleanPending({ ...single, clientKey: 'not-a-uuid' })).toBe(false);
+    expect(isLockerCleanPending({ ...single, zoneKey: 'male:A' })).toBe(false);
+    expect(isLockerCleanPending({ ...zone, tagId: 12 })).toBe(false);
+    expect(isLockerCleanPending({ ...zone, zoneKey: 'bad' })).toBe(false);
+    expect(isLockerCleanPending({ ...single, reason: 'a' })).toBe(false);
+    expect(isLockerCleanPending({ ...zone, excludeCodes: ['../etc'] })).toBe(false);
+  });
+  await step('保存后仅本次页面会话的原经办人可原样重提，篡改任意字段立刻拒重提；本机存储不可用时拒绝记入', () => {
+    lockerCleanPending._clearOriginalsForTest();
+    // Node 环境无 localStorage 时必须返回 false（AGENTS.md：存不了就不发），且不污染内存原件
+    expect(lockerCleanPending.add(single)).toBe(false);
+    expect(canResendClean(single, 7)).toBe(false);
+
+    const store = new Map<string, string>();
+    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+      },
+    });
+    try {
+      expect(canResendClean(single, 7)).toBe(false);
+      expect(lockerCleanPending.add(single)).toBe(true);
+      expect(lockerCleanPending.add(zone)).toBe(true);
+      expect(cleanPendingOfStore(lockerCleanPending.list(), 1).map((x) => x.clientKey)).toEqual([single.clientKey, zone.clientKey]);
+      expect(cleanPendingOfStore(lockerCleanPending.list(), 2)).toEqual([]);
+      expect(canResendClean(single, 7)).toBe(true);
+      expect(canResendClean(single, 8)).toBe(false);
+      expect(canResendClean({ ...single, tagId: 99, code: 'A8099' }, 7)).toBe(false);
+      expect(canResendClean({ ...zone, excludeCodes: [] }, 7)).toBe(false);
+      expect(resendableClean(zone, 7)).toEqual(zone);
+      lockerCleanPending.remove(single.clientKey);
+      lockerCleanPending.remove(zone.clientKey);
+      expect(canResendClean(single, 7)).toBe(false);
+    } finally {
+      if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
   });
 });
