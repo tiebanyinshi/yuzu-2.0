@@ -1,4 +1,5 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, type ReactNode } from 'react';
+import { bindRetryScope } from './retryPost';
 import { DEFAULT_DICTIONARIES, type DictionaryKey } from '@shared/custom-fields';
 import type { Permission } from '@shared/permissions';
 import type { SessionInfo } from '@shared/types';
@@ -8,6 +9,7 @@ const SessionContext = createContext<SessionInfo | null>(null);
 
 export function SessionProvider({ value, children }: { value: SessionInfo; children: ReactNode }) {
   // 自建部门的岗位名（8.2.41）：子组件渲染时 positionLabel 要用，先记下（同样的名单重复记没有影响）
+  useLayoutEffect(() => bindRetryScope(value.store.id, value.staff.id), [value.store.id, value.staff.id]);
   setCustomDepartmentNames(value.customDepartments ?? []);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
