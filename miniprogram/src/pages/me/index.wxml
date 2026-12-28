@@ -20,7 +20,7 @@
 
         <view wx:elif="{{state === 'unreadable'}}" class="panel bindcard">
           <text class="h3">绑定记录暂时读不出来</text>
-          <text class="lede">手机上保存的绑定记录读不出来，为防止绑错，先不能绑定。请稍后点「再试一次」；一直这样，请清理微信的存储空间后再打开小程序。</text>
+          <text class="lede">手机上保存的绑定记录读不出来，为防止绑错，先不能绑定。请稍后点「再试一次」；一直这样，请清理存储空间后再打开小程序。</text>
           <button class="btn primary block" hover-class="btn-hover" bindtap="load">再试一次</button>
         </view>
 
@@ -33,10 +33,10 @@
           <text class="lede">通过手机号快捷验证，自动匹配你在门店的会员档案。</text>
           <button wx:if="{{!mock}}" class="btn primary block" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">手机号快捷绑定</button>
           <view wx:else class="mock">
-            <text class="mock-t">开发版 · 模拟微信（{{mockUser}}）</text>
+            <text class="mock-t">开发测试模式（{{mockUser}}）</text>
             <input class="mock-in" type="number" maxlength="11" placeholder="填演示库里会员的手机号" value="{{mockPhone}}" bindinput="onMockPhone" />
             <view class="pair">
-              <button class="btn ghost" hover-class="btn-hover" bindtap="onMockSwitch">换一个微信</button>
+              <button class="btn ghost" hover-class="btn-hover" bindtap="onMockSwitch">换一个测试号</button>
               <button class="btn primary" hover-class="btn-hover" bindtap="onMockBind" loading="{{binding}}" disabled="{{binding}}">模拟绑定</button>
             </view>
           </view>
@@ -113,7 +113,7 @@
           <text class="sub fine">扣款：{{card.deduction}}</text>
           <view wx:if="{{card.merged}}" class="panel merged">
             <text class="h3">这张会员卡已合并</text>
-            <text class="lede">店里把你的会员卡合并到了另一张，余额、档阶都在那张上。请到前台把微信换绑到那张会员卡。</text>
+            <text class="lede">店里把你的会员卡合并到了另一张，余额、档阶都在那张上。请到前台办理会员卡换绑。</text>
           </view>
           <text wx:if="{{card.next}}" class="upsell">{{card.next}}。{{card.recharge ? '可以在下面在线充值，也可以到前台。' : '充值请到前台。'}}</text>
           <view class="studio-mcard-links">
@@ -295,9 +295,9 @@
               <view class="tp-ic"><text class="tp-sym">领</text></view>
               <text class="tp-lb">领券中心</text>
             </view>
-            <view wx:if="{{card.booking && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onBookings">
-              <view class="tp-ic"><text class="tp-sym">约</text></view>
-              <text class="tp-lb">我的预约</text>
+            <view wx:if="{{card.booking && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onTrip">
+              <view class="tp-ic"><text class="tp-sym">程</text></view>
+              <text class="tp-lb">行程中心</text>
             </view>
             <view wx:if="{{card.food && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onFood">
               <view class="tp-ic"><text class="tp-sym">膳</text></view>
@@ -310,6 +310,14 @@
             <view wx:if="{{card.invite && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onInvite">
               <view class="tp-ic"><text class="tp-sym">邀</text></view>
               <text class="tp-lb">邀请好友</text>
+            </view>
+            <view class="tp-item" hover-class="tap" data-key="parking" bindtap="onPhase2Tap">
+              <view class="tp-ic"><text class="tp-sym">停</text></view>
+              <text class="tp-lb">免费停车</text>
+            </view>
+            <view class="tp-item" hover-class="tap" data-key="corp" bindtap="onPhase2Tap">
+              <view class="tp-ic"><text class="tp-sym">企</text></view>
+              <text class="tp-lb">企业尊享</text>
             </view>
             <view class="tp-item" hover-class="tap" bindtap="onCompareTiers">
               <view class="tp-ic"><text class="tp-sym">级</text></view>
@@ -328,6 +336,7 @@
             </view>
             <text class="mv accent">官方在线 · 可转人工</text>
           </view>
+          <view class="mi" hover-class="tap" data-key="corp" bindtap="onPhase2Tap"><text>ToB 企业尊享双身份</text><text class="mv">二期筹备中</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberLevel"><text>我的会员等级</text><text class="mv">{{card.code}} {{card.gradeName}} · 查看其他等级</text></view>
           <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比 L1–L5 会员权益</text><text class="mv">一页看全</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与到店说明</text></view>
@@ -339,64 +348,51 @@
       </view>
     </block>
 
-    <!-- 未绑定 / 加载 / 离线 / 待确认 / 非会员状态 -->
-    <view wx:else class="view">
-      <view wx:if="{{state === 'loading'}}" class="wait">正在打开…</view>
-
-      <view wx:elif="{{state === 'offline' || state === 'error'}}" class="panel wait">
-        <text class="h3">{{state === 'offline' ? '门店系统连接中' : message}}</text>
-        <text wx:if="{{state === 'offline'}}">会员信息暂时看不到，店里网络恢复后就能看</text>
-        <button class="btn ghost" hover-class="btn-hover" bindtap="load">再试一次</button>
-      </view>
-
-      <!-- 绑定结果待确认：上次点绑定时网络不好，确认之前不能再绑定 -->
-      <view wx:elif="{{state === 'pending'}}" class="panel bindcard">
-        <text class="h3">绑定结果待确认</text>
-        <text class="lede">上次点绑定时网络不好，还不知道绑上没有。网络好了点「再确认一次」，门店系统会告诉我们结果；确认之前先不要换手机号重新绑。</text>
-        <button class="btn primary block" hover-class="btn-hover" bindtap="onConfirmPending" loading="{{binding}}" disabled="{{binding}}">再确认一次</button>
-        <text wx:if="{{message}}" class="sub fine">{{message}}</text>
-      </view>
-
-      <!-- 手机上的绑定记录读不出来 -->
-      <view wx:elif="{{state === 'unreadable'}}" class="panel bindcard">
-        <text class="h3">绑定记录暂时读不出来</text>
-        <text class="lede">手机上保存的绑定记录读不出来，为防止绑错，先不能绑定。请稍后点「再试一次」；一直这样，请清理存储空间后再打开小程序。</text>
-        <button class="btn primary block" hover-class="btn-hover" bindtap="load">再试一次</button>
-      </view>
-
-      <!-- 没绑定（审核合规：不含「微信」字样） -->
-      <view wx:elif="{{state === 'unbound'}}" class="panel bindcard">
-        <view class="ghostcard" aria-label="汤崎 TOUCHILL">
-          <image class="gc-logo" src="/assets/brand/logo-stacked-wood.png" mode="aspectFit" />
-          <image class="gc-en" src="/assets/brand/touchill-wood.png" mode="aspectFit" />
+    <!-- 未绑定态：深胡桃欢迎穹顶 + 悬浮手机号快捷绑定 + 游客快捷入口（严格审核合规：不含敏感平台字样） -->
+    <block wx:elif="{{state === 'unbound'}}">
+      <view class="guest-dome">
+        <view class="gd-brand">
+          <view class="gd-seal">
+            <image class="gd-logo" src="/assets/brand/logo-stacked-light.png" mode="aspectFit" aria-label="汤崎" />
+          </view>
+          <view class="gd-info">
+            <text class="gd-eye">TOUCHILL MEMBERSHIP</text>
+            <text class="gd-title">欢迎来到汤崎 · {{homeName}}</text>
+            <text class="gd-sub">绑定门店会员档案，尊享余额、券包、动态会员码与在店行程服务</text>
+          </view>
         </view>
-        <text class="h3">绑定会员，看余额、券和会员码</text>
-        <text class="lede">通过手机号快捷验证，自动匹配你在门店的会员档案。</text>
+      </view>
+
+      <view class="panel guest-bind-card">
+        <text class="h3">手机号快捷绑定</text>
+        <text class="lede gbc-lede">自动匹配你在门店的会员档案，无需重复开卡。</text>
         <button wx:if="{{!mock}}" class="btn primary block" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{binding}}" disabled="{{binding}}">手机号快捷绑定</button>
         <view wx:else class="mock">
-          <text class="mock-t">开发版 · 模拟微信（{{mockUser}}）</text>
+          <text class="mock-t">开发测试模式（{{mockUser}}）</text>
           <input class="mock-in" type="number" maxlength="11" placeholder="填演示库里会员的手机号" value="{{mockPhone}}" bindinput="onMockPhone" />
           <view class="pair">
-            <button class="btn ghost" hover-class="btn-hover" bindtap="onMockSwitch">换一个微信</button>
+            <button class="btn ghost" hover-class="btn-hover" bindtap="onMockSwitch">换一个测试号</button>
             <button class="btn primary" hover-class="btn-hover" bindtap="onMockBind" loading="{{binding}}" disabled="{{binding}}">模拟绑定</button>
           </view>
         </view>
         <text class="sub fine">会员功能目前只支持{{homeName}}的会员；还不是会员请到前台开卡</text>
+      </view>
 
+      <view class="me-body guest-body">
         <view class="guest-cards">
-          <view class="gc-tile" hover-class="tap" bindtap="onCompareTiers">
-            <text class="gct-tag">L1 – L5</text>
-            <text class="gct-t">对比会员权益</text>
-            <text class="gct-s">门槛、单笔赠金与阶位一页看全</text>
+          <view class="gc-tile" hover-class="tap" bindtap="onInviteClaim">
+            <text class="gct-tag">体验码</text>
+            <text class="gct-t">兑换好友体验码</text>
+            <text class="gct-s">领取好友分享的到店礼遇</text>
           </view>
-          <view class="gc-tile" hover-class="tap" bindtap="onPreviewLevels">
-            <text class="gct-tag jade">预览</text>
-            <text class="gct-t">浏览全部等级</text>
-            <text class="gct-s">L0 青溪至 L5 归墟礼遇详情</text>
+          <view class="gc-tile" hover-class="tap" bindtap="onCompareTiers">
+            <text class="gct-tag jade">L1 – L5</text>
+            <text class="gct-t">对比会员权益</text>
+            <text class="gct-s">门槛、单笔赠金与阶位全览</text>
           </view>
         </view>
 
-        <!-- 双入口之一：客服咨询专属在线卡片（未绑定游客也可直接咨询与转人工，不含敏感平台词） -->
+        <!-- 游客态客服咨询在线浮卡 -->
         <view wx:if="{{supportOpen}}" class="cs-banner guest" hover-class="tap" bindtap="onSupport">
           <view class="cs-banner-left">
             <view class="cs-icon-wrap">
@@ -425,10 +421,39 @@
             </view>
             <text class="mv accent">官方在线 · 可转人工</text>
           </view>
+          <view class="mi" hover-class="tap" bindtap="onPreviewLevels"><text>浏览全部等级</text><text class="mv">L0 青溪至 L5 归墟</text></view>
           <view class="mi" hover-class="tap" bindtap="onButler"><text>联系会员管家</text><text class="mv">{{butlerUnlocked ? '官方企微' : '充值后联系'}}</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与使用说明</text></view>
         </view>
+
+        <text class="ver">汤崎 TOUCHILL{{version ? ' · ' + version : ''}}</text>
+      </view>
+    </block>
+
+    <!-- 加载 / 离线 / 待确认 / 不可读 / 非会员状态 -->
+    <view wx:else class="view">
+      <view wx:if="{{state === 'loading'}}" class="wait">正在打开…</view>
+
+      <view wx:elif="{{state === 'offline' || state === 'error'}}" class="panel wait">
+        <text class="h3">{{state === 'offline' ? '门店系统连接中' : message}}</text>
+        <text wx:if="{{state === 'offline'}}">会员信息暂时看不到，店里网络恢复后就能看</text>
+        <button class="btn ghost" hover-class="btn-hover" bindtap="load">再试一次</button>
+      </view>
+
+      <!-- 绑定结果待确认：上次点绑定时网络不好，确认之前不能再绑定 -->
+      <view wx:elif="{{state === 'pending'}}" class="panel bindcard">
+        <text class="h3">绑定结果待确认</text>
+        <text class="lede">上次点绑定时网络不好，还不知道绑上没有。网络好了点「再确认一次」，门店系统会告诉我们结果；确认之前先不要换手机号重新绑。</text>
+        <button class="btn primary block" hover-class="btn-hover" bindtap="onConfirmPending" loading="{{binding}}" disabled="{{binding}}">再确认一次</button>
+        <text wx:if="{{message}}" class="sub fine">{{message}}</text>
+      </view>
+
+      <!-- 手机上的绑定记录读不出来 -->
+      <view wx:elif="{{state === 'unreadable'}}" class="panel bindcard">
+        <text class="h3">绑定记录暂时读不出来</text>
+        <text class="lede">手机上保存的绑定记录读不出来，为防止绑错，先不能绑定。请稍后点「再试一次」；一直这样，请清理存储空间后再打开小程序。</text>
+        <button class="btn primary block" hover-class="btn-hover" bindtap="load">再试一次</button>
       </view>
 
       <!-- 手机号对不上会员（MP3：小程序不能开卡） -->
@@ -445,4 +470,21 @@
       <text class="ver">汤崎 TOUCHILL{{version ? ' · ' + version : ''}}</text>
     </view>
   </block>
+
+  <!-- 二期诚实引导底部弹层（免费停车 / 企业尊享双身份） -->
+  <view wx:if="{{phase2Open}}" class="p2-mask" catchtouchmove="onHold" bindtap="onClosePhase2">
+    <view class="p2-sheet" catchtap="onHold">
+      <view class="p2-hd">
+        <text class="p2-tag">二期筹备中</text>
+        <text class="p2-close" hover-class="tap" bindtap="onClosePhase2">关闭</text>
+      </view>
+      <text class="p2-title">{{phase2Title}}</text>
+      <text class="p2-desc">{{phase2Desc}}</text>
+      <view class="p2-acts">
+        <button class="btn primary block" hover-class="btn-hover" bindtap="onSupport">联系在线客服 / 管家</button>
+        <button wx:if="{{storePhone}}" class="btn ghost block p2-gap" hover-class="btn-hover" bindtap="onCallStore">拨打前厅电话 · {{storePhone}}</button>
+        <button class="btn quiet block p2-gap" hover-class="btn-hover" bindtap="onClosePhase2">知道了</button>
+      </view>
+    </view>
+  </view>
 </view>

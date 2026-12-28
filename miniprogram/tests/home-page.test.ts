@@ -301,4 +301,102 @@ describe('首页悬浮预订舱与跨店隔离保护', () => {
     expect((hp.data.store as { code: string }).code).toBe('baoan');
     expect(navigated).toHaveLength(2);
   });
+
+  it('已绑定会员展示真实资产条、在店提示条跳转行程中心、当季精选加载真实价目、悬浮管家直达客服', async () => {
+    const navigated: string[] = [];
+    const switched: string[] = [];
+    const { page } = await loadPage({
+      '/v1/home': () => ({ status: 200, data: { stores: STORES, banners: [] } }),
+      '/v1/me': () => ({
+        status: 200,
+        data: {
+          bound: true,
+          bindVersion: 3,
+          member: {
+            memberNo: 'BA001',
+            name: '林先生',
+            frozen: false,
+            merged: false,
+            principalBalance: 200000,
+            bonusBalance: 50000,
+            deductionRule: '先本金后赠金',
+            availableCoupons: 4,
+            rechargeOpen: true,
+            couponCenterOpen: true,
+            inviteOpen: true,
+            foodOpen: true,
+            bookingOpen: true,
+            grade: {
+              label: 'L2 观澜 · 享',
+              grade: 2,
+              gradeName: '观澜',
+              tier: 1,
+              tierName: '享',
+              cycleEnd: '2027-12-01',
+              daysLeft: 300,
+              inGrace: false,
+              cycleSpendCents: 100000,
+              targets: { enjoy: 300000, honor: 600000 },
+              next: null,
+              ladder: ['青溪', '云润', '观澜', '望岳', '山海', '归墟'],
+            },
+          },
+        },
+      }),
+      '/v1/food/bill': () => ({
+        status: 200,
+        data: { open: true, notice: null, tagCode: 'A088', checkedInAt: '2026-12-28T05:00:00.000Z', lines: [], total: 69900 },
+      }),
+      '/v1/prices': () => ({
+        status: 200,
+        data: {
+          tickets: [{ name: '12H纯浴票', price12h: 49900, price24h: 99800, note: '' }],
+          items: [{ id: 11, name: '舒缓精油SPA', category: 'SPA', durationMinutes: 90, gender: null, prices: [{ tier: 'standard', price: 69800 }], intro: '', imageId: null }],
+        },
+      }),
+    });
+    const wxMock = (globalThis as unknown as { wx: { navigateTo: (o: { url: string }) => void; switchTab: (o: { url: string }) => void } }).wx;
+    wxMock.navigateTo = (o) => navigated.push(o.url);
+    wxMock.switchTab = (o) => switched.push(o.url);
+
+    const hp = page as unknown as HomePage & {
+      load(): Promise<void>;
+      onTrip(): void;
+      onMemberLevel(): void;
+      onPrices(): void;
+      onGuide(): void;
+      onSupport(): void;
+      onInviteClaim(): void;
+      onCompareTiers(): void;
+      onPickFeatured(e: { currentTarget: { dataset: { tab: string; itemid: string } } }): void;
+    };
+    await hp.load();
+    await vi.waitFor(() => expect(hp.data.memberBound).toBe(true));
+    await vi.waitFor(() => expect(hp.data.inStoreOpen).toBe(true));
+    await vi.waitFor(() => expect((hp.data.featuredPicks as unknown[]).length).toBe(2));
+
+    expect((hp.data.homeCard as { total: string; coupons: number }).total).toBe('¥2,500.00');
+    expect((hp.data.homeCard as { coupons: number }).coupons).toBe(4);
+    expect(hp.data.inStoreTag).toBe('A088');
+    expect(hp.data.inStoreTotal).toBe('¥699.00');
+
+    hp.onTrip();
+    hp.onMemberLevel();
+    hp.onPrices();
+    hp.onGuide();
+    hp.onSupport();
+    hp.onInviteClaim();
+    hp.onCompareTiers();
+    hp.onPickFeatured({ currentTarget: { dataset: { tab: 'cat:SPA', itemid: '11' } } });
+
+    expect(switched).toEqual(['/pages/trip/index', '/pages/member-level/index']);
+    expect(navigated).toEqual([
+      '/pages/prices/index',
+      '/pages/guide/index',
+      '/pages/support/index',
+      '/pages/invite-claim/index',
+      '/pages/tier-compare/index',
+      '/pages/booking/index?kind=technician&itemId=11',
+    ]);
+  });
 });

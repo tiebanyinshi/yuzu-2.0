@@ -85,10 +85,17 @@
   margin-top: 52rpx;
 }
 
-/* 到期提醒（第三期 3a） */
+/* 到期提醒与二期亲友转赠入口（严禁 flex gap） */
+.cp-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 14rpx;
+}
 .cp-remind {
   display: inline-block;
-  margin-top: 14rpx;
+  margin-right: 14rpx;
+  margin-top: 4rpx;
   padding: 6rpx 20rpx;
   font-size: 22rpx;
   font-weight: 600;
@@ -101,4 +108,75 @@
   color: var(--muted);
   border-color: var(--line);
   background-color: transparent;
+}
+.cp-transfer {
+  display: inline-block;
+  margin-top: 4rpx;
+  padding: 6rpx 20rpx;
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--wood);
+  background-color: var(--surface);
+  border: 1px dashed rgba(145, 110, 79, 0.48);
+  border-radius: 999rpx;
+}
+
+/* 二期诚实引导底部弹层 */
+.p2-mask {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 120;
+  background-color: rgba(20, 14, 10, 0.52);
+  display: flex;
+  align-items: flex-end;
+}
+.p2-sheet {
+  width: 100%;
+  padding: 36rpx 36rpx 56rpx;
+  border-radius: 40rpx 40rpx 0 0;
+  background-color: var(--pure);
+  box-shadow: 0 -16rpx 44rpx rgba(20, 14, 10, 0.18);
+  box-sizing: border-box;
+}
+.p2-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.p2-tag {
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+  background-color: var(--amber-soft);
+  color: var(--amber);
+  font-size: 20rpx;
+  font-weight: 700;
+}
+.p2-close {
+  font-size: 25rpx;
+  color: var(--muted);
+  padding: 4rpx 8rpx;
+}
+.p2-title {
+  display: block;
+  margin-top: 20rpx;
+  font-family: var(--font-serif);
+  font-size: 36rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
+}
+.p2-desc {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 26rpx;
+  color: var(--ink-soft);
+  line-height: 1.65;
+}
+.p2-acts {
+  margin-top: 32rpx;
+}
+.p2-gap {
+  margin-top: 16rpx !important;
 }

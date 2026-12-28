@@ -3,6 +3,7 @@
 import type { MpHome, MpMe, MpReminderOptions, MpStore, MpStudioAction } from '../../../../src/shared/mp';
 import { appVersion } from '../../config/env';
 import { isOffline, member, messageOf, mockUser, mockWechat, show, switchMockUser } from '../../utils/api';
+import { appData } from '../../utils/app-state';
 import { clearBindPending, dropUnreadableWhenBound, readBindPending, resolveBindPending, sendBind } from '../../utils/bind-pending';
 import type { BindOutcome } from '../../utils/bind-pending';
 import { cardView } from '../../utils/member-card';
@@ -22,6 +23,17 @@ import { readStored } from '../../utils/pending-store';
 const MOCK_PENDING_KEYS = ['tq_recharge_pending', 'tq_coupon_pending', 'tq_reminder_pending', 'tq_invite_create_pending', 'tq_invite_claim_pending', 'tq_food_order_pending', 'tq_booking_pending'];
 
 const NO_REMIND = { show: false, set: false, text: '' };
+
+const PHASE2_ME: Record<string, { title: string; desc: string }> = {
+  corp: {
+    title: 'ToB 企业尊享双身份',
+    desc: '企业尊享双身份切换、企业团购报价单与对公专票申请暂未线上开放，请联系前厅或会员管家协助对接。',
+  },
+  parking: {
+    title: '免费停车录车牌',
+    desc: '免费停车线上录车牌暂未线上开放，请离店前联系前厅或会员管家办理停车减免。',
+  },
+};
 
 type State = 'loading' | 'unbound' | 'notmember' | 'pending' | 'unreadable' | 'bound' | 'offline' | 'error';
 
@@ -51,6 +63,11 @@ Page({
     supportOpen: true,
     supportUnread: 0,
     supportSub: '在线实时对话 · 随时一键转人工',
+    storePhone: '',
+    /** 二期诚实引导底部弹层（企业尊享双身份、免费停车） */
+    phase2Open: false,
+    phase2Title: '',
+    phase2Desc: '',
   },
   reminders: null as MpReminderOptions | null,
   homeStore: null as MpStore | null,
@@ -65,7 +82,7 @@ Page({
       .then(({ data }) => {
         const home = data.stores.filter((s) => s.isHome)[0];
         this.homeStore = home || data.stores[0] || null;
-        if (home) this.setData({ homeName: home.name });
+        if (home) this.setData({ homeName: home.name, storePhone: home.phone || '' });
         this.syncStudio();
       })
       .catch(() => undefined);
@@ -322,7 +339,11 @@ Page({
   },
 
   onBookings() {
-    wx.navigateTo({ url: '/pages/bookings/index' });
+    wx.switchTab({ url: '/pages/trip/index' });
+  },
+
+  onTrip() {
+    wx.switchTab({ url: '/pages/trip/index' });
   },
 
   onFood() {
@@ -331,6 +352,10 @@ Page({
 
   onBill() {
     wx.navigateTo({ url: '/pages/bill/index' });
+  },
+
+  onInviteClaim() {
+    wx.navigateTo({ url: '/pages/invite-claim/index' });
   },
 
   onCouponCenter() {
@@ -346,10 +371,16 @@ Page({
     wx.navigateTo({ url: '/pages/tier-compare/index' });
   },
   onMemberLevel() {
-    wx.navigateTo({ url: '/pages/member-level/index' });
+    const d = appData();
+    d.memberLevelGrade = null;
+    d.memberLevelPreview = false;
+    wx.switchTab({ url: '/pages/member-level/index' });
   },
   onPreviewLevels() {
-    wx.navigateTo({ url: '/pages/member-level/index?preview=1' });
+    const d = appData();
+    d.memberLevelGrade = null;
+    d.memberLevelPreview = true;
+    wx.switchTab({ url: '/pages/member-level/index' });
   },
   onMemberGuide() {
     wx.navigateTo({ url: '/pages/member-guide/index' });
@@ -361,7 +392,28 @@ Page({
     wx.navigateTo({ url: '/pages/butler/index' });
   },
   onSupport() {
+    this.setData({ phase2Open: false });
     wx.navigateTo({ url: '/pages/support/index' });
+  },
+  onPhase2Tap(e: WechatMiniprogram.TouchEvent) {
+    const key = String((e.currentTarget.dataset as { key?: string }).key || '');
+    const info = PHASE2_ME[key];
+    if (!info) return;
+    this.setData({ phase2Open: true, phase2Title: info.title, phase2Desc: info.desc });
+  },
+  onClosePhase2() {
+    this.setData({ phase2Open: false });
+  },
+  onCallStore() {
+    const phone = this.data.storePhone;
+    if (!phone) {
+      this.onSupport();
+      return;
+    }
+    wx.makePhoneCall({ phoneNumber: phone.replace(/[^\d+-]/g, '') }).catch(() => undefined);
+  },
+  onHold() {
+    return;
   },
   onMemberGifts() {
     wx.navigateTo({ url: '/pages/member-gifts/index' });

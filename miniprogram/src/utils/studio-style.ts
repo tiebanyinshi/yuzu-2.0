@@ -75,12 +75,14 @@ const IMAGE_MODE: Record<'cover' | 'contain' | 'fill', 'aspectFill' | 'aspectFit
 
 const TAB_PAGES: Record<string, string> = {
   home: '/pages/home/index',
-  prices: '/pages/prices/index',
-  guide: '/pages/guide/index',
+  trip: '/pages/trip/index',
+  'member-level': '/pages/member-level/index',
   me: '/pages/me/index',
 };
 
 const SUB_PAGES: Record<string, string> = {
+  prices: '/pages/prices/index',
+  guide: '/pages/guide/index',
   code: '/pages/code/index',
   coupons: '/pages/coupons/index',
   'coupon-center': '/pages/coupon-center/index',
@@ -92,6 +94,7 @@ const SUB_PAGES: Record<string, string> = {
   booking: '/pages/booking/index',
   bookings: '/pages/bookings/index',
   activity: '/pages/activity/index',
+  support: '/pages/support/index',
 };
 
 const KNOWN_NODE_TYPES: Record<string, boolean> = {

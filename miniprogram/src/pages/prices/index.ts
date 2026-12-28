@@ -74,6 +74,17 @@ Page({
     wx.previewImage({ urls: [src], current: src });
   },
 
+  onBook(e: WechatMiniprogram.TouchEvent) {
+    const ds = e.currentTarget.dataset as { itemid?: string; category?: string };
+    const itemId = Number(ds.itemid || 0);
+    if (ds.category === '餐饮') {
+      wx.navigateTo({ url: '/pages/food/index' });
+      return;
+    }
+    const url = itemId > 0 ? `/pages/booking/index?kind=technician&itemId=${itemId}` : '/pages/booking/index?kind=technician';
+    wx.navigateTo({ url });
+  },
+
   onShareAppMessage() {
     return { title: '汤崎 TOUCHILL · 价目表', path: '/pages/prices/index' };
   },

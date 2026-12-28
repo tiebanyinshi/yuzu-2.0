@@ -6,7 +6,7 @@ import { installStudioPageHook, refreshStudio } from './utils/studio';
 installStudioPageHook();
 
 App<{ globalData: AppData }>({
-  globalData: { pricesTab: null },
+  globalData: { pricesTab: null, memberLevelGrade: null, memberLevelPreview: false },
   onLaunch() {
     // 先在后台登录好；失败不要紧，用到会员功能时再登录
     ensureSession().catch(() => undefined);

@@ -75,4 +75,35 @@ describe('页面', () => {
       if (f.endsWith('.wxss')) expect(/(^|[\s;{])gap:/m.test(text), `${f}：flex 的 gap 老 iOS 不认，用 grid-gap 或外边距`).toBe(false);
     }
   });
+
+  it('底部 4 个主 Tab 路由与全站跳转方式严格一致（tabBar 走 switchTab，子页面走 navigateTo）', () => {
+    const tabSet = new Set(app.tabBar.list.map((t) => '/' + t.pagePath));
+    expect([...tabSet]).toEqual([
+      '/pages/home/index',
+      '/pages/trip/index',
+      '/pages/member-level/index',
+      '/pages/me/index',
+    ]);
+    for (const f of walk(SRC)) {
+      if (!f.endsWith('.ts')) continue;
+      const text = readFileSync(f, 'utf8');
+      for (const m of text.matchAll(/wx\.switchTab\(\{\s*url:\s*['"`]([^'"`?]+)/g)) {
+        expect(tabSet.has(m[1]!), `${f} switchTab 非 Tab 页 ${m[1]}`).toBe(true);
+      }
+      for (const m of text.matchAll(/wx\.navigateTo\(\{\s*url:\s*['"`]([^'"`?]+)/g)) {
+        expect(tabSet.has(m[1]!), `${f} navigateTo 了 Tab 页 ${m[1]}`).toBe(false);
+      }
+    }
+  });
+
+  it('未绑定态 / 绑定前置页 WXML 不含「微信」字样，新增与修改 WXML 不在模板里调用 JS 字符串方法', () => {
+    const meWxml = readFileSync(join(SRC, 'pages/me/index.wxml'), 'utf8');
+    expect(meWxml.includes('微信')).toBe(false);
+    const tripWxml = readFileSync(join(SRC, 'pages/trip/index.wxml'), 'utf8');
+    expect(tripWxml.includes('微信')).toBe(false);
+    for (const p of ['pages/home/index.wxml', 'pages/trip/index.wxml', 'pages/member-level/index.wxml', 'pages/me/index.wxml', 'pages/code/index.wxml', 'pages/prices/index.wxml', 'pages/coupons/index.wxml']) {
+      const wxml = readFileSync(join(SRC, p), 'utf8');
+      expect(/\{\{[^}]*\.(?:slice|substring|split|map|filter|find)\(/.test(wxml), `${p} 含不支持的 WXML 方法调用`).toBe(false);
+    }
+  });
 });
