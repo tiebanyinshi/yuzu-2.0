@@ -35,9 +35,7 @@ const listeners = new Set<() => void>();
 const inFlight = new Set<string>();
 /** 正由屏幕上打开的流程处理的编号：顶部提醒不重复显示、不抢先查询 */
 const claimed = new Set<string>();
-/** 已有结论、但本机删不掉记录的编号：本页先隐藏，下次进入页面自动查回后再删 */
-const settled = new Set<string>();
-const { readAll, persist, invalidate, remember } = pendingStorage<PendingOp>(STORAGE_KEY, settled);
+const { readAll, invalidate, remember, remove } = pendingStorage<PendingOp>(STORAGE_KEY);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复记账，这笔不能提交 */
 export class PendingStoreError extends Error {
@@ -61,11 +59,8 @@ export function savePending(op: PendingOp) {
   return saved;
 }
 
-export function removePending(key: string) {
-  const list = readAll();
-  if (!list.some((p) => p.key === key)) return;
-  if (!persist(list.filter((p) => p.key !== key))) settled.add(key);
-  notify();
+export function removePending(op: PendingOp) {
+  if (remove(op)) notify();
 }
 
 export function setInFlight(key: string, active: boolean) {

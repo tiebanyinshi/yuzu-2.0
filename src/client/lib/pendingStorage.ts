@@ -2,7 +2,7 @@
 // 读不出来、格式错误和真正的空表必须分开，否则下一次成功写入可能把旧单据整张覆盖。
 import { writeLocal } from './localValue';
 
-interface StoredRequest {
+export interface StoredRequest {
   key: string;
   type: string;
   url: string;
@@ -21,7 +21,9 @@ function sameRequest(a: StoredRequest, b: StoredRequest) {
   }
 }
 
-export function pendingStorage<T extends StoredRequest>(key: string, settled: ReadonlySet<string>, accept: (row: T) => boolean = () => true) {
+export function pendingStorage<T extends StoredRequest>(key: string, accept: (row: T) => boolean = () => true) {
+  // 已有结论但写回失败时，本页只隐藏同一请求。另一页留下的同号不同内容仍须保留。
+  const settled = new Map<string, T>();
   let snapshot: string | null | undefined;
   let writable = false;
   const empty: T[] = [];
@@ -54,7 +56,10 @@ export function pendingStorage<T extends StoredRequest>(key: string, settled: Re
         // 认不出的条目不显示、不重发，也不能因为保存或移除另一笔就把它们删掉。
         if (!row || typeof row !== 'object' || typeof row.key !== 'string' || !row.key || typeof row.type !== 'string' || typeof row.url !== 'string' || !('body' in row) || !accept(row as T))
           unknown.push(row);
-        else if (!settled.has(row.key)) accepted.push(row as T);
+        else {
+          const done = settled.get(row.key);
+          if (!done || !sameRequest(done, row as T)) accepted.push(row as T);
+        }
       }
       list = accepted;
       writable = true;
@@ -80,7 +85,7 @@ export function pendingStorage<T extends StoredRequest>(key: string, settled: Re
   }
   // 一次读取同时判断原单和重提。分两次读时，第一次失败、第二次成功，会把旧单误判为新单。
   // 找到原单返回它，确定不存在返回 null，读取失败或原单不符返回 false。
-  function match(op: T): T | null | false {
+  function match(op: StoredRequest): T | null | false {
     const rows = readAll();
     if (!writable || settled.has(op.key) || unknown.some((p) => p && typeof p === 'object' && 'key' in p && p.key === op.key)) return false;
     const sameKey = rows.filter((p) => p.key === op.key);
@@ -94,5 +99,16 @@ export function pendingStorage<T extends StoredRequest>(key: string, settled: Re
     if (saved) return 'retry';
     return persist([...list, op]) ? 'new' : false;
   }
-  return { readAll, persist, invalidate, remember, match };
+  // 请求在路上时原单可能已变。删除、标记都与重提共用规则，只处理唯一且内容相符的那一条。
+  function remove(op: StoredRequest) {
+    const saved = match(op);
+    if (!saved) return false;
+    if (!persist(list.filter((row) => row !== saved))) settled.set(saved.key, saved);
+    return true;
+  }
+  function patch(op: StoredRequest, changes: Partial<T>) {
+    const saved = match(op);
+    return !!saved && persist(list.map((row) => (row === saved ? { ...row, ...changes } : row)));
+  }
+  return { readAll, invalidate, remember, match, remove, patch };
 }
