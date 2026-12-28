@@ -277,7 +277,8 @@ export async function insertDeposit(
   const max = (await loadFrontdeskRules(tx)).tagDepositMaxCents;
   if (max !== null && input.amount > max) throw unprocessable('DEPOSIT_TOO_LARGE', `一笔押金 / 预付最多 ${formatYuan(max)}（后台「收银台」设的上限）`);
   const date = await businessDate(tx, deps, at);
-  const depositNo = await nextDocNo(tx, 'tag_deposit', 'YJ', date);
+  const issueDepositNo = () => nextDocNo(tx, 'tag_deposit', 'YJ', date);
+  let depositNo: string;
   const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
   let wallet: { memberId: number; consumptionId: number; split: { principal: number; bonus: number } } | null = null;
   if (input.method === 'wallet') {
@@ -288,7 +289,7 @@ export async function insertDeposit(
       memberId,
       amount: input.amount,
       expectedSplit: input.expectedSplit!,
-      depositNo,
+      issueDepositNo,
       tagCode: tag!.code,
       businessDate: date,
       ctx,
@@ -297,7 +298,10 @@ export async function insertDeposit(
     });
     // CX61：钱包已锁住这位会员，再核对消费密码
     await assertPinInTx(tx, memberId, a.pinProofs);
+    depositNo = r.depositNo;
     wallet = { memberId, consumptionId: r.consumptionId, split: r.split };
+  } else {
+    depositNo = await issueDepositNo();
   }
   const [row] = await tx<{ id: number }[]>`
       INSERT INTO tag_deposits (deposit_no, visit_id, method, amount, member_id, consumption_id, reason, ref, client_key, shift_id, business_date, staff_id, created_at, kind, payer_note,

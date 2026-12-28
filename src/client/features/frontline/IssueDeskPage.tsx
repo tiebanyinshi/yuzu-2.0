@@ -50,7 +50,8 @@ import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { lazyPage } from '../../lib/lazyPage';
 import { useCan, useReasons, useSession } from '../../lib/session';
-import { cn, isTypingTarget, uuid } from '../../lib/utils';
+import { cn, isTypingTarget } from '../../lib/utils';
+import { retryPost } from '../../lib/retryPost';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { useToast } from '../../components/Toast';
 import { useAsk } from './deskKit';
@@ -619,12 +620,12 @@ export function IssueDeskPage() {
     const note = await kit.askFor({ title: tag, prompt: '写清楚是什么事（至少 2 个字），回车记下', placeholder: '例如 嫌水温低，已道歉' });
     if (!note || note.trim().length < 2) return note === null ? undefined : toast({ tone: 'error', title: '至少写 2 个字' });
     try {
-      await api.post<VisitDetail>(`/api/frontdesk/visits/${t.visit.id}/remarks`, { clientKey: uuid(), scope: 'single', tag, note: note.trim().slice(0, 200) });
+      await retryPost<VisitDetail>(`/api/frontdesk/visits/${t.visit.id}/remarks`, { scope: 'single', tag, note: note.trim().slice(0, 200) });
       refresh([t.visit.id]);
       if (cardId === t.visit.id) void card.refetch();
       toast({ tone: 'success', title: `${tag}记下了`, body: '进客诉台账；发卡台、收银台打开这位客人都看得到' });
     } catch (e) {
-      fail(e, `${tag}没记上`);
+      fail(e, `${tag}尚未确认，请核对后按原内容重试`);
     }
   };
   /** F9 客人待处理：写一句怎么处理的，这位客人身上的提醒一次消掉 */

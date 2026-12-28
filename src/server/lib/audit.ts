@@ -418,6 +418,12 @@ export type AuditAction =
   // 小程序线第二期 2d：原路退回没退成的，店主重试、已另行处理
   | 'mp_refund_retried'
   | 'mp_refund_handled'
+  // 小程序在线客服与客服部工作台（方案 B）
+  | 'mp_support_claimed'
+  | 'mp_support_replied'
+  | 'mp_support_transferred'
+  | 'mp_support_closed'
+  | 'mp_support_ticket_handled'
   // 员工食堂 · 柚子饭堂（docs/CANTEEN.md）：员工名单的新建、修改、停用、重新开通、员工自己登记；跟柚子说的回信
   | 'canteen_employee'
   | 'canteen_feedback'

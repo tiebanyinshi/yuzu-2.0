@@ -131,7 +131,9 @@ async function sendOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: un
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
   // 发出去时的断网信号序号：回来时又有过断网信号的，回应不算连上的证据（connection.ts 的 signalSeq）
   const sentSeq = requestSeq();
+  const startedMono = performance.now();
   let res: Response;
+  let receivedMono: number;
   let receivedAt: number;
   let data: unknown;
   try {
@@ -145,6 +147,7 @@ async function sendOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: un
       ...(options.cache ? { cache: options.cache } : {}),
     });
     // fetch 在收到响应头时就会完成。读完正文才算成功，半截的成功回包不能丢掉原操作编号。
+    receivedMono = performance.now();
     receivedAt = Date.now();
     try {
       data = await res.json();
@@ -161,7 +164,10 @@ async function sendOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: un
   if (res.ok) {
     noteResponse(sentSeq);
     const serverTime = (data as { serverTime?: unknown } | null)?.serverTime;
-    if (typeof serverTime === 'string') noteServerTime(serverTime, receivedAt);
+    if (typeof serverTime === 'string') {
+      const rttMs = Math.max(0, receivedMono - startedMono);
+      noteServerTime(serverTime, receivedAt - rttMs / 2, { rttMs, sampleMonoMs: receivedMono - rttMs / 2 });
+    }
     return data as T;
   }
 

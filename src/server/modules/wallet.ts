@@ -366,6 +366,8 @@ async function insertConsumption(
   member: LockedMember,
   o: {
     total: number;
+    /** 储值押金写单前已按消费单、押金单的顺序在本事务取号。 */
+    reservedDocNo?: string;
     /** parts：分好批的会员从每一批各扣多少 */
     split: { principal: number; bonus: number; parts?: LotPart[] };
     /** 这笔享受的会员折扣省了多少（分） */
@@ -381,7 +383,7 @@ async function insertConsumption(
     checkoutId: number | null;
   },
 ): Promise<{ id: number; docNo: string }> {
-  const docNo = await nextDocNo(tx, 'consume', o.businessDate);
+  const docNo = o.reservedDocNo ?? (await nextDocNo(tx, 'consume', o.businessDate));
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO consumptions (doc_no, member_id, total_amount, principal_amount, bonus_amount, deduction_rule,
                               note, business_date, operator_id, created_at, over_limit_approved_by, checkout_id, discount_saved)
@@ -551,14 +553,14 @@ export async function consumeForDeposit(
     memberId: number;
     amount: number;
     expectedSplit: { principal: number; bonus: number };
-    depositNo: string;
+    issueDepositNo: () => Promise<string>;
     tagCode: string;
     businessDate: string;
     ctx: OpContext;
     at: Date;
     leave?: { discountSaved: number };
   },
-): Promise<{ consumptionId: number; docNo: string; split: { principal: number; bonus: number } }> {
+): Promise<{ consumptionId: number; docNo: string; depositNo: string; split: { principal: number; bonus: number } }> {
   const settings = await loadSettings(tx);
   const member = await expireDueLots(tx, deps, await lockMember(tx, o.memberId), o.at);
   if (member.status !== 'active') throw unprocessable('MEMBER_FROZEN', `会员「${member.name}」已停用，不能用储值交押金`);
@@ -580,14 +582,18 @@ export async function consumeForDeposit(
       split: { principal: split.principal, bonus: split.bonus },
     });
   }
-  const name = `${o.leave ? '团员结账' : '手牌押金'} ${o.depositNo}`;
+  // 会员与扣款构成都核好以后再取号。和结账替同行客人预付一样，消费单一定在押金单前面。
+  const reservedDocNo = await nextDocNo(tx, 'consume', o.businessDate);
+  const depositNo = await o.issueDepositNo();
+  const name = `${o.leave ? '团员结账' : '手牌押金'} ${depositNo}`;
   const { id, docNo } = await insertConsumption(tx, member, {
+    reservedDocNo,
     total: o.amount,
     split,
     discountSaved: o.leave?.discountSaved ?? 0,
     rule: settings.deductionRule,
     lines: [{ itemId: null, name, tier: null, unitPrice: o.amount, quantity: 1, amount: o.amount }],
-    note: o.leave ? `手牌 ${o.tagCode} 团员结账 ${o.depositNo}（团队一起结账时转到结账单）` : `手牌 ${o.tagCode} 押金 ${o.depositNo}（退押金时原样退回）`,
+    note: o.leave ? `手牌 ${o.tagCode} 团员结账 ${depositNo}（团队一起结账时转到结账单）` : `手牌 ${o.tagCode} 押金 ${depositNo}（退押金时原样退回）`,
     businessDate: o.businessDate,
     operatorId: o.ctx.actor.id,
     at: o.at,
@@ -599,11 +605,11 @@ export async function consumeForDeposit(
     action: 'consumption_created',
     targetType: 'consumption',
     targetId: id,
-    detail: { docNo, memberId: member.id, total: o.amount, principal: split.principal, bonus: split.bonus, rule: settings.deductionRule, depositNo: o.depositNo },
+    detail: { docNo, memberId: member.id, total: o.amount, principal: split.principal, bonus: split.bonus, rule: settings.deductionRule, depositNo },
     ip: o.ctx.ip,
     businessDate: o.businessDate,
   });
-  return { consumptionId: id, docNo, split: { principal: split.principal, bonus: split.bonus } };
+  return { consumptionId: id, docNo, depositNo, split: { principal: split.principal, bonus: split.bonus } };
 }
 
 /** 反结账：撤销结账时的储值消费，本金、赠金按原单恢复（在反结账的事务里调用，会员按 id 升序逐位调用）；手牌押金退回原卡也用它（8.2.1） */

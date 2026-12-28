@@ -290,7 +290,17 @@ test('手牌押金', async ({ step }) => {
     const m = await createMember(ctx, '押金会员');
     expect((await api(ctx.app, ctx.owner, 'POST', '/api/recharges', rechargeBody(m.id, 100000, 0))).status).toBe(200);
     const v = await enter({ memberId: m.id });
-    const r = await collect(v.id, { amount: 30000, method: 'wallet', expectedSplit: { principal: 30000, bonus: 0 } });
+    const previous = ctx.sql.options.debug;
+    const locks: string[] = [];
+    ctx.sql.options.debug = (_id, query, params) => {
+      if (/FROM members WHERE id = .* FOR UPDATE/i.test(query)) locks.push('member');
+      if (/INSERT INTO doc_counters/i.test(query)) locks.push(String(params[0]));
+    };
+    const r = await collect(v.id, { amount: 30000, method: 'wallet', expectedSplit: { principal: 30000, bonus: 0 } }).finally(() => {
+      ctx.sql.options.debug = previous;
+    });
+    // 普通单张收押金也要和多人外出、团员离场同序。每种单号只取一次。
+    expect(locks).toEqual(['member', 'consume', 'tag_deposit']);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect((await balanceOf(ctx, m.id)).principal).toBe(70000);
     const [c] = await ctx.sql<{ consumptionId: number }[]>`SELECT consumption_id FROM tag_deposits WHERE visit_id = ${v.id}`;
