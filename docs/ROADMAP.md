@@ -169,6 +169,8 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8140892577) · 网吧 N4 扩展联测（不设客机自助开台）（店主 2026-12-28，[设计](NETCAFE.md) 第 10 节），`1173_netcafe_requests.sql`、`1174_netcafe_requests_validate.sql`。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8143692242) · 取消手牌押金 / 预付 10 万硬上限（店主 2026-12-28，YJ1，PR #1081），`1175_shift_blind_counts_bigint.sql`：将交班盲点表 `shift_blind_counts.counted_cash` 从 `integer` 无损扩为 `bigint`（与 `shifts.counted_cash` / `expected_cash` 保持一致），避免单笔或累计超过 int4 上限（约 ¥2,147 万）的大额现金押金在交班盲点提交实点时溢出阻塞交班。不改已有数据。回滚见 [1175](rollback/1175_shift_blind_counts_bigint.down.sql)
 
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8146617659) · 通联电子发票旧申请号补查（#1013，店主 2026-12-28，[设计](ALLINPAY.md)），`1183_einvoice_followups.sql` 新增超时单号、下次补查时间与迟到开票记录，`1184_einvoice_followups_validate.sql` 校验约束。不改原发票。回滚见 [1184](rollback/1184_einvoice_followups_validate.down.sql)、[1183](rollback/1183_einvoice_followups.down.sql)。
+
 ## 8. 店主决策（2026-10-29 已签认）
 
 第 8 节原列的 8 项决策，店主除下面的补充外**全部按推荐**签认；逐项结论与落地位置（现状 / R1.2 / R1.3–R1.5 / 运营）见 `PENDING_DECISIONS.md`「2026-10-29 店主答复」，期初导入模板见同一节与 `docs/data/opening-template.csv`。

@@ -145,6 +145,8 @@ export interface EinvoiceSettingsView {
   blockers: string[];
   /** 客人扫码开了、但这张结账单已有发票的（重复开票，TL32） */
   duplicates: EinvoiceDuplicate[];
+  /** 超时退回后旧号又查到已开，尚未查到冲红 */
+  lateIssues: { orderNo: string; requestNo: string; detectedAt: string }[];
 }
 
 export interface EinvoiceDuplicate {
