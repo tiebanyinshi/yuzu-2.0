@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, existsSync, unlinkSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
@@ -8,7 +8,11 @@ import { pathToFileURL } from 'node:url';
 import type { EndRequest } from '../../src/shared/netcafe-games';
 import { Refused, Station, type Host } from './station';
 import { gameFile, launchInfo, settings } from './windows';
+import { openSetup, stationPath } from './setup-window';
+import { readJson } from './setup';
 
+const preview = process.argv.includes('--preview');
+const setup = process.argv.includes('--setup');
 const standby = pathToFileURL(join(__dirname, 'standby.html')).href;
 let exiting = false;
 function startFile(file: string, args: string[], cwd: string) {
@@ -23,11 +27,17 @@ function startFile(file: string, args: string[], cwd: string) {
 }
 
 async function start() {
+  if (setup) return openSetup();
+  const load = () => settings(readJson(stationPath));
+  const test = preview ? load() : null;
+  if (test && (test.mode !== 'simulate' || process.platform !== 'win32')) throw new Error();
   const win = new BrowserWindow({
     backgroundColor: '#122e2a',
-    kiosk: true,
-    fullscreen: true,
-    alwaysOnTop: true,
+    width: 1250,
+    height: 820,
+    kiosk: !preview,
+    fullscreen: !preview,
+    alwaysOnTop: !preview,
     autoHideMenuBar: true,
     show: true,
     webPreferences: {
@@ -43,7 +53,7 @@ async function start() {
   });
   win.removeMenu();
   win.on('close', (event) => {
-    if (!exiting) event.preventDefault();
+    if (!exiting && !preview) event.preventDefault();
   });
   const web = win.webContents;
   web.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -55,14 +65,16 @@ async function start() {
   web.session.on('will-download', (e) => e.preventDefault());
   await win.loadURL(standby);
   if (process.platform !== 'win32') return;
-  const config = settings(JSON.parse(readFileSync(join(process.env.ProgramData ?? 'C:\\ProgramData', 'TangqiSeat', 'station.local.json'), 'utf8')));
+  const config = test ?? load();
   const mac = config.mac.toUpperCase();
   if (
     !Object.values(networkInterfaces())
       .flat()
       .some((card) => card && !card.internal && card.mac.toUpperCase() === mac)
-  )
+  ) {
+    if (preview) throw new Error();
     return;
+  }
   const page = config.origin + '/netcafe/seat';
   web.session.webRequest.onBeforeRequest((details, callback) => {
     const url = new URL(details.url);
@@ -125,6 +137,7 @@ async function start() {
     },
     lock: (value) => {
       locked = value;
+      if (preview) return;
       win.setKiosk(value);
       win.setAlwaysOnTop(value);
       win.setFullScreen(true);
@@ -197,9 +210,15 @@ async function start() {
 app.on('before-quit', () => {
   exiting = true;
 });
+if (preview || setup) app.on('window-all-closed', () => app.quit());
 if (!app.requestSingleInstanceLock()) app.quit();
 else
   void app
     .whenReady()
     .then(start)
-    .catch(() => console.error('机位未能启动，请管理员检查配置和网络。'));
+    .catch(() => {
+      if (preview || setup) {
+        dialog.showErrorBox('汤崎机位', '请在 Windows 联测机运行 Setup.cmd 并检测配置。窗口预览仅支持本机模拟配置。');
+        app.quit();
+      } else console.error('机位未能启动，请管理员检查配置和网络。');
+    });

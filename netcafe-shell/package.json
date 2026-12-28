@@ -1,7 +1,7 @@
 {
   "name": "yuzu-netcafe-shell",
   "productName": "汤崎机位",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "汤崎机位 · 隔离联测",
   "author": "Yuzu",
@@ -31,9 +31,13 @@
       "dist/main.cjs",
       "dist/preload.cjs",
       "dist/standby.html",
+      "dist/setup.html",
+      "dist/setup-ui.js",
+      "dist/setup-preload.cjs",
       "dist/Tangqi.svg",
       "package.json"
     ],
+    "extraFiles": ["Setup.cmd", "Preview.cmd", "README.md"],
     "win": {
       "signAndEditExecutable": false
     }

@@ -2,10 +2,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { can } from '@shared/permissions';
 import { NETCAFE_OFFLINE_MS } from '@shared/netcafe-monitor';
 import type { NetcafePoll, GameFile } from '@shared/netcafe-games';
-import { resolveStaffActor } from '../auth/session';
 import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../db';
 import { AttemptLimiter } from '../lib/attempt-limiter';
 import type { Deps } from '../lib/context';
@@ -13,7 +11,7 @@ import { AppError, conflict, forbidden, notFound, unauthorized } from '../lib/er
 import { currentStoreId, runInStore } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { findKey, setTxTimeouts } from './frontdesk/index';
-import { enabledStore, gameList, registerNetcafeAdmin } from './netcafe-admin';
+import { enabledStore, gameList, netcafeOperator, registerNetcafeAdmin } from './netcafe-admin';
 import { readNetcafeSeat } from './netcafe-seat';
 import { endRequestHash, endUsage, netcafeTariff } from './usages';
 
@@ -133,7 +131,8 @@ async function heartbeat(deps: Deps, auth: Credentials, raw: unknown): Promise<N
     const machine = await deviceOf(tx, auth);
     const seat = await readNetcafeSeat(tx, machine.spaceId, new Date());
     const tariff = machine.spaceId && seat.status === 'locked' ? await netcafeTariff(tx, machine.spaceId) : null;
-    return { instance: deps.config.instance, timezone: deps.config.timezone, tariff, seat, bindingVersion: machine.bindingVersion, endEnabled: !!enabledStore(deps).operatorId };
+    const endEnabled = seat.status === 'active' && !!(await netcafeOperator(tx, deps));
+    return { instance: deps.config.instance, timezone: deps.config.timezone, tariff, seat, bindingVersion: machine.bindingVersion, endEnabled };
   });
 }
 
@@ -153,11 +152,8 @@ async function finish(deps: Deps, auth: Credentials, raw: unknown, lookup: boole
   const hash = endRequestHash(input.usageId, token);
   const done = await findKey(deps.sql, input.clientKey, 'usage_end', hash);
   if (done !== null || lookup) return { ended: done === input.usageId };
-  const account = enabledStore(deps).operatorId;
-  const resolved = account ? await resolveStaffActor(deps.sql, account, currentStoreId()) : null;
-  const actor = resolved?.actor;
-  if (!actor || !resolved?.storeIds.includes(currentStoreId()) || actor.role === 'owner' || actor.mustChangePassword || actor.needsPosition || !can(actor, 'room.operate'))
-    throw forbidden('请联系员工下机');
+  const actor = await netcafeOperator(deps.sql, deps);
+  if (!actor) throw forbidden('请联系员工下机');
   await readSnapshot(deps.sql, (tx) => inSession(tx, auth, input));
   await endUsage(
     deps,
@@ -201,21 +197,45 @@ export function registerNetcafeRoutes(app: FastifyInstance, deps: Deps) {
   registerNetcafeAdmin(app, deps);
   const limiter = new AttemptLimiter();
   const bursts = new AttemptLimiter(15, 10_000);
+  const checks = new AttemptLimiter(8, 10_000);
   const endpoint = (path: string, fn: (auth: Credentials, raw: unknown) => Promise<unknown>) => {
     app.post('/api/netcafe/seat/' + path, { bodyLimit: 32768 }, async (req, reply) => {
       reply.header('cache-control', 'no-store');
       const auth = credentials(deps, req, limiter);
-      if (path === 'poll') {
+      if (path === 'poll' || path === 'check') {
+        // 装机排查不能消耗正常报到额度，预检单独按来源限流。
+        const guard = path === 'check' ? checks : bursts;
+        const identity = path === 'check' ? req.ip : auth.device;
         try {
-          bursts.check(auth.device);
+          guard.check(identity);
         } catch {
           throw new AppError(429, 'NETCAFE_FAST', '电脑报到过于频繁，请稍后再试');
         }
-        bursts.fail(auth.device);
+        guard.fail(identity);
       }
       return runInStore(enabledStore(deps).storeId, () => fn(auth, req.body), req.id);
     });
   };
+  // 装机时只读核对，不能创建电脑、抢占正在运行的启动凭据或延长在线时间。
+  endpoint('check', (auth, raw) =>
+    readSnapshot(deps.sql, async (tx) => {
+      const { mac, hostname, storeId } = parse(pollInput.pick({ mac: true, hostname: true }).extend({ storeId: id }), raw);
+      if (storeId !== currentStoreId() || !(await tx`SELECT 1 FROM stores WHERE id=${storeId} AND active`).length) throw deny();
+      const matches = await tx<{ matches: boolean; spaceId: number | null }[]>`
+        SELECT mac=${mac} AND hostname=${hostname} AND device_key_hash=${auth.device} AS matches,space_id
+        FROM netcafe_machines WHERE store_id=${storeId} AND (mac=${mac} OR hostname=${hostname} OR device_key_hash=${auth.device}) LIMIT 2`;
+      if (matches.some((m) => !m.matches)) throw conflict('NETCAFE_CONFLICT', '已有机位登记，请核对原机配置');
+      const spaceId = matches[0]?.spaceId ?? null;
+      const seat = await readNetcafeSeat(tx, spaceId, new Date());
+      return {
+        instance: deps.config.instance,
+        registered: matches.length === 1,
+        spaceCode: seat.status === 'unbound' ? null : seat.spaceCode,
+        tariff: spaceId !== null && seat.status !== 'unbound' ? await netcafeTariff(tx, spaceId) : null,
+        endEnabled: !!(await netcafeOperator(tx, deps)),
+      };
+    }),
+  );
   endpoint('poll', (auth, raw) => heartbeat(deps, auth, raw));
   endpoint('end', (auth, raw) => finish(deps, auth, raw, false));
   endpoint('end-result', (auth, raw) => finish(deps, auth, raw, true));
