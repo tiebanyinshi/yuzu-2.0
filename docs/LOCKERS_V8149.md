@@ -337,19 +337,5 @@ node dist/server/cli.js taige-locker-bridge \
 | `POST /api/lockers/:id/sync` | `frontdesk.lockers` | 单柜手动同步 `in` 或 `free`（必填原因，记审计 `locker_clothes_synced`） |
 | `POST /api/lockers/sync/retry` | `frontdesk.lockers` | 立即批量重试待同步 / 失败 / 待确认衣柜 |
 | `POST /api/lockers/sync/reconcile` | `frontdesk.lockers` | 主动拉取泰格全店衣柜实时状态（`pullCards: true` 时同步拉取卡号核对芯片号差异），记审计 `locker_clothes_reconciled` |
-| `POST /api/lockers/:id/cleaned` | `frontdesk.lockers` | 单柜确认「清洁完成」：把 `cleaning` 恢复为空闲可发，并同步向泰格下发 `free` 灭灯关锁，记审计 `locker_clothes_cleaned` |
-| `POST /api/lockers/zones/cleaned` | `frontdesk.lockers` | 分区批量「本区清扫完」（F7）：将指定分区（如 `male:A` / `female:VIP`）内待清洁柜恢复空闲并下发 `free` 灭灯关锁，记审计 `locker_clothes_cleaned` |
-| `POST /api/lockers/bridge/cabinet-status` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 接收柜锁桥转发的泰格 `sendCabinetStatus` 实时衣柜状态推送（服务员刷清扫卡切回 `free` 时自动把待清洁柜恢复为空闲可发） |
-
-### 9.5 三态灯效、离场待清洁闭环与发卡台实况联动（店主 2026-12-28）
-
-按店主 2026-12-28 明确的灯效与现场清扫流程，在迁移 `1171`–`1172`（扩展 `hand_tags.service_status` 支持 `cleaning`、`locker_sync_states.desired_mode`/`applied_mode` 支持 `out`）基础上补齐三态灯效与发卡台实况联动：
-
-1. **全生命周期灯效与锁态映射**：
-   - **未使用 / 清扫完毕**：`free`（`/clothes/setCabinetFree`）→ **不亮灯（灭灯关锁，手牌不可开）**；
-   - **开牌 / 在店 / 用户刷卡开完后**：`in`（`/clothes/setCabinetIn`）→ **暖色常亮（手牌可反复刷开）**；
-   - **结账离场 / 团员先离场 / 代付先离场 / 换牌旧柜**：接通 `sync` 且 `LOCKER_CLEANING_ON_LEAVE=on`（默认开；写 `off` 退回离场直接 `free`）时，事务内将正常未锁衣柜置为 `cleaning`（发卡台自动拦截不可重发），并下发 `out`（默认 `/clothes/setCabinetOut`，可用 `--out-endpoint` 配置）→ **蓝光常亮（脏柜待清扫）**；开错撤销来访（`cancelVisit`）直接回空闲并下发 `free` 灭灯；反结账（`voidCheckout`）允许自动清除刚标的 `cleaning` 恢复在店，但仍照 GK8 不自动解锁，由柜况页标「锁态不一致」人工确认恢复；
-   - **服务员清扫完毕（双向闭环）**：① 柜前刷泰格清扫卡 → 泰格通过 `/sendCabinetStatus` 或对账回报 `runMode=free`（且数据库已确认此前进入 `desired_mode=out` / `applied_mode=out` / `synced`、无在店来访）→ 自动将 `cleaning` 恢复为空闲可发并推进 `desired_mode=free` 记审计 `locker_clothes_cleaned`；② 柜况页点击单柜「清洁完成」或按区「本区清扫完」（F7）→ 恢复空闲并向泰格下发 `free` 灭灯关锁；
-   - **报警状态同步发卡台实况**：锁具硬件报警（蓝白灯闪烁，泰格回报 `runStatus=comm_fault|lock_fault`）与待清洁、同步失败状态随 `GET /api/frontdesk/board` 一并下发至**发卡台与柜况共用看板**：发卡台页头实时显示「待清洁」「锁具报警（闪烁）」「锁同步异常」并可一键跳转柜况，自动分牌自动跳过待清洁与报警故障柜，手牌格同步标蓝（待清洁）与标红（报警）。
-2. **Docker Compose 透传**：`compose.yaml` 的 `app` 服务正式透传全部 `LOCKER_*` 环境变量（`LOCKER_DRIVER`、`LOCKER_BRIDGE_URL`、`LOCKER_BRIDGE_TOKEN`、`LOCKER_CAPABILITIES`、`LOCKER_AUTO_RELEASE`、`LOCKER_CLEANING_ON_LEAVE`、`LOCKER_STORE_ID`），确保门店 Mac mini 测试服与阿里云正式服配完 `.env` 重启即生效。
+| `POST /api/lockers/bridge/cabinet-status` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 接收柜锁桥转发的泰格 `sendCabinetStatus` 实时衣柜状态推送 |
 

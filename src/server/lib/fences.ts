@@ -330,8 +330,6 @@ export const FENCED_OPS = [
   'receipt_price',
   // 申购留货（迁移 1117）：调给别人、放掉、重新排队（ref_id 是那一行申购）
   'request_hold',
-  // 泰格衣柜清洁完成（单柜 / 本区批量，迁移 1171）：编号记在 locker_clean_ops.client_key
-  'locker_clean',
 ] as const;
 export type FencedOp = (typeof FENCED_OPS)[number];
 
@@ -401,8 +399,6 @@ export async function fenceKey(tx: Tx, key: string, opType: FencedOp, staffId: n
   if (opType === 'oa_staff_overwrite' && (await tx`SELECT 1 FROM oa_staff_overwrites WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
   // 1206-05 排队等房：已经排上的（不管哪家店）查回，不登记作废
   if (opType === 'room_wait' && (await tx`SELECT 1 FROM room_waits WHERE client_key = ${key}`).length) return { existingOpType: opType };
-  // 泰格衣柜清洁完成（单柜 / 本区批量，迁移 1171）：已提交的查回，不登记作废
-  if (opType === 'locker_clean' && (await tx`SELECT 1 FROM locker_clean_ops WHERE client_key = ${key}::uuid`).length) return { existingOpType: opType };
   const rows = await tx`
     INSERT INTO op_fences (key, op_type, staff_id) VALUES (${key}, ${opType}, ${staffId})
     ON CONFLICT (key, op_type) DO NOTHING RETURNING key`;

@@ -239,9 +239,9 @@ export const isPlaceholderTag = (code: string) => code.includes(TAG_PLACEHOLDER_
 
 // ───────── 手牌管理（店主 2026-11-24）：柜子的使用状态、按规则批量生成 ─────────
 
-export const TAG_SERVICE_STATUSES = ['normal', 'cleaning', 'paused', 'repair'] as const;
+export const TAG_SERVICE_STATUSES = ['normal', 'paused', 'repair'] as const;
 export type TagServiceStatus = (typeof TAG_SERVICE_STATUSES)[number];
-export const TAG_SERVICE_LABELS: Record<TagServiceStatus, string> = { normal: '正常', cleaning: '待清洁', paused: '暂停使用', repair: '维修中' };
+export const TAG_SERVICE_LABELS: Record<TagServiceStatus, string> = { normal: '正常', paused: '暂停使用', repair: '维修中' };
 
 /** 8.2.27 锁定的原因类别（docs/V82227_TAG_EXCEPTIONS.md）：挂失（客人弄丢）、未交回（结了账没还牌）；手动锁的不分类 */
 export const TAG_LOCK_KINDS = ['lost', 'unreturned'] as const;
@@ -400,18 +400,6 @@ export interface HandTag {
   serviceNote: string | null;
 }
 
-/** 在店手牌状态板附带的泰格锁具实时同步摘要（门店开启 LOCKER_CAPABILITIES=sync 时下发） */
-export interface BoardTagLockerSync {
-  syncStatus: import('./lockers').LockerSyncStatus;
-  desiredMode: import('./lockers').LockerClothesMode | null;
-  remoteMode: import('./lockers').LockerRemoteMode | null;
-  remoteRunStatus: import('./lockers').LockerRemoteRunStatus | null;
-  issues: import('./lockers').LockerSyncIssue[];
-}
-
-/** 柜锁当前是否处于报警/硬件故障（泰格蓝白灯闪烁、通讯故障或锁具异常）：发卡台自动分牌跳过并标红提示 */
-export const tagHasLockerAlarm = (t: Pick<BoardTag, 'lockerSync'>): boolean => t.lockerSync?.remoteRunStatus === 'comm_fault' || t.lockerSync?.remoteRunStatus === 'lock_fault';
-
 /** 在店手牌状态板上的一张卡片 */
 export interface BoardTag extends HandTag {
   visit: BoardVisit | null;
@@ -419,8 +407,6 @@ export interface BoardTag extends HandTag {
   cabinetTier: CabinetTier | null;
   /** 最后一次空出来的时刻（8.3.36 I10，空闲的牌才有）：客人离场、取消来访、换走的最晚那一次；在用的、从没发过的为 null */
   lastReleasedAt: string | null;
-  /** 泰格衣柜锁实时同步与报警状态（未启用 sync 时省略） */
-  lockerSync?: BoardTagLockerSync | null;
 }
 
 export interface BoardVisit {
@@ -477,14 +463,8 @@ export interface FrontdeskBoard {
     locked: number;
     /** 挂失、未交回还没找回的（「手牌待处理」上的数字，店主 2026-12-27）；升级前的服务端没有这一项 */
     toRecover?: number;
-    /** 离场待清洁（脏柜蓝光，未清扫完不可发，店主 2026-12-28）；升级前的服务端没有这一项 */
-    cleaning?: number;
-    /** 标了「暂停使用 / 维修中」的（不含锁定、在店、待清洁） */
+    /** 标了「暂停使用 / 维修中」的（不含锁定、在店） */
     outOfService: number;
-    /** 泰格衣柜锁硬件报警/通讯故障数量（蓝白灯闪烁，发卡台与柜况同步提示） */
-    lockerAlarms?: number;
-    /** 泰格衣柜锁同步失败或结果待确认数量 */
-    lockerSyncErrors?: number;
     unsettledCents: number;
     groups: number;
     /** 在店的 1 米以下儿童（记在在店的牌上，不占牌、不算在 inStore 里；店主 2026-12-17）；升级前的服务端没有这一项 */

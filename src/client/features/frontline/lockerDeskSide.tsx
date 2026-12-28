@@ -29,14 +29,12 @@ import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { RecentEmpty, RecentText, recentTone, SIDE_BOX } from './deskSideParts';
 import { idleText, phoneStateText, stayText, TAG_OP_LABELS, zoneTitle, zoneKeyOf } from './lockerDeskModel';
-import type { LockerCleanPending } from './lockerCleanPending';
 import type { LockerDeskPending } from './lockerDeskPending';
 
 /** 各状态的颜色（柚子的主题色；room-* 四色只给房态用，tests/room-colors.test.ts） */
 export const STATE_STYLE: Record<LockerState, string> = {
   free: 'border-dashed border-line-strong bg-paper/60 text-ink-2',
   in_use: 'border-pine/40 bg-pine-soft text-pine',
-  cleaning: 'border-lake/50 bg-lake-soft text-lake',
   locked: 'border-clay/40 bg-clay-soft text-clay',
   repair: 'border-ink-2 bg-ink-2 text-paper',
   paused: 'border-yuzu-deep/50 bg-yuzu-soft text-yuzu-deep',
@@ -70,22 +68,19 @@ export function LockerCard({
   const tier = cabinetTierOf(t, parity);
   const idle = s === 'free' ? idleMinutesOf(t, now) : null;
   const syncIssue = sync?.issues[0] ?? null;
-  const isAlarm = sync?.remoteRunStatus === 'lock_fault' || sync?.remoteRunStatus === 'comm_fault';
   const line = v
     ? v.awaySince
       ? `外出 ${formatTime(v.awaySince)} 出去`
       : stayText(v.checkedInAt, now)
-    : s === 'cleaning'
-      ? (t.serviceNote ?? '蓝光待清扫')
-      : s === 'locked'
-        ? (t.lockReason ?? '')
-        : s === 'repair' || s === 'paused'
-          ? (t.serviceNote ?? '')
-          : idle !== null
-            ? idleText(idle)
-            : s === 'free'
-              ? '还没发过'
-              : '';
+    : s === 'locked'
+      ? (t.lockReason ?? '')
+      : s === 'repair' || s === 'paused'
+        ? (t.serviceNote ?? '')
+        : idle !== null
+          ? idleText(idle)
+          : s === 'free'
+            ? '还没发过'
+            : '';
   return (
     <button
       type="button"
@@ -108,11 +103,8 @@ export function LockerCard({
           </span>
         )}
         {syncIssue && (
-          <span
-            className={cn('shrink-0 rounded-full bg-clay px-1.5 text-[12px] leading-[18px] font-bold whitespace-nowrap text-paper', isAlarm && 'animate-pulse')}
-            data-testid={`locker-sync-issue-${t.code}`}
-          >
-            {isAlarm ? '报警' : LOCKER_SYNC_ISSUE_LABELS[syncIssue]}
+          <span className="shrink-0 rounded-full bg-clay px-1.5 text-[12px] leading-[18px] font-bold whitespace-nowrap text-paper" data-testid={`locker-sync-issue-${t.code}`}>
+            {LOCKER_SYNC_ISSUE_LABELS[syncIssue]}
           </span>
         )}
         {just && <span className="ml-auto shrink-0 rounded-full whitespace-nowrap bg-yuzu px-1.5 text-[12px] leading-[18px] font-bold text-on-bright">刚刚</span>}
@@ -215,7 +207,6 @@ export function LockerDetail({
   canSync,
   canLockers,
   onSyncClothes,
-  onCleanOne,
   acts,
   onAct,
 }: {
@@ -228,7 +219,6 @@ export function LockerDetail({
   canSync?: boolean;
   canLockers?: boolean;
   onSyncClothes?: (mode: LockerClothesMode) => void;
-  onCleanOne?: () => void;
   acts: Act[];
   onAct: (key: string) => void;
 }) {
@@ -281,13 +271,6 @@ export function LockerDetail({
             {(v.awayLocked || v.awayLockUntil) && <Row k="锁牌外出">{awayUntilText(v.awayLockUntil, formatTime)}</Row>}
             {phone !== undefined && <Row k="手机柜">{phone ?? '没占'}</Row>}
           </>
-        ) : s === 'cleaning' ? (
-          <>
-            <Row k="说明">
-              <span className="font-semibold text-lake">{t.serviceNote || '离场待清洁（蓝光脏柜）'}</span>
-            </Row>
-            <Row k="联动">发卡台已自动拦截不可发；服务员刷泰格清扫卡或点下方「清洁完成」后灭灯锁柜并恢复空闲</Row>
-          </>
         ) : s === 'locked' ? (
           <>
             <Row k="原因">{t.lockReason || '没写原因'}</Row>
@@ -312,13 +295,6 @@ export function LockerDetail({
         {!v && t.locked && s !== 'locked' && <Row k="锁定">{t.lockReason || '没写原因'}</Row>}
       </dl>
       <Acts acts={acts} onAct={onAct} />
-      {s === 'cleaning' && canLockers && onCleanOne && (
-        <div className="mt-2.5">
-          <button type="button" onClick={onCleanOne} className="tap relative h-9 w-full rounded-full border border-lake bg-lake px-3 text-[13px] font-bold text-paper" data-testid="locker-clean-one">
-            清洁完成（灭灯锁柜并恢复空闲）
-          </button>
-        </div>
-      )}
       {canSync && (
         <div className="mt-3 border-t border-line pt-2.5" data-testid="locker-detail-sync">
           <h3 className="text-[12.5px] font-bold text-ink-3">泰格衣柜锁同步</h3>
@@ -330,7 +306,7 @@ export function LockerDetail({
             </Row>
             <Row k="泰格锁态">
               {sync?.remoteMode ? LOCKER_REMOTE_MODE_LABELS[sync.remoteMode] : '尚未回报'}
-              {sync?.remoteRunStatus ? <span className={cn('ml-1', sync.remoteRunStatus !== 'ok' && 'font-bold text-clay')}>· {LOCKER_REMOTE_RUN_LABELS[sync.remoteRunStatus]}</span> : null}
+              {sync?.remoteRunStatus ? ` · ${LOCKER_REMOTE_RUN_LABELS[sync.remoteRunStatus]}` : ''}
             </Row>
             {sync?.remoteCardUid && (
               <Row k="泰格芯片">
@@ -353,15 +329,7 @@ export function LockerDetail({
                 className="tap relative h-8 rounded-full border border-pine/50 bg-pine-soft px-3 text-[12px] font-semibold text-pine"
                 data-testid="locker-sync-in"
               >
-                同步进场（暖光）
-              </button>
-              <button
-                type="button"
-                onClick={() => onSyncClothes('out')}
-                className="tap relative h-8 rounded-full border border-lake/50 bg-lake-soft px-3 text-[12px] font-semibold text-lake"
-                data-testid="locker-sync-out"
-              >
-                同步待清（蓝光）
+                同步解锁（进场）
               </button>
               <button
                 type="button"
@@ -369,7 +337,7 @@ export function LockerDetail({
                 className="tap relative h-8 rounded-full border border-line-strong bg-card px-3 text-[12px] font-semibold text-ink"
                 data-testid="locker-sync-free"
               >
-                同步空闲（灭灯）
+                同步关锁（空闲）
               </button>
             </div>
           )}
@@ -534,7 +502,7 @@ export function TaigeSyncBox({
       ) : (
         <p className="mt-1 text-[12.5px] text-ink-3">正在读取泰格衣柜同步状态……</p>
       )}
-      <p className="mt-1 text-[12px] text-ink-3">未用灭灯、开牌暖光可开、结账蓝光待清洁、清扫灭灯锁柜、报警蓝白灯闪烁同步发卡台；锁牌外出不转消费模式，反结账需手动恢复解锁。</p>
+      <p className="mt-1 text-[12px] text-ink-3">开牌自动解锁（进场）、结账/离场自动关锁（空闲）；锁牌外出不转消费模式，反结账需手动恢复解锁。</p>
       <div className="mt-2 flex flex-wrap gap-1.5">
         <button
           type="button"
@@ -568,77 +536,15 @@ export function TaigeSyncBox({
   );
 }
 
-/** 打扫：本区待清洁计数与 F7 一键清扫完灭灯锁柜；F6 一键开空柜暂未开放 */
-export function CleanBox({ zoneName, cleaningCount, canClean, busy, onCleanZone }: { zoneName?: string; cleaningCount?: number; canClean?: boolean; busy?: boolean; onCleanZone?: () => void }) {
-  const n = cleaningCount ?? 0;
+/** 打扫（F6 本区开空柜打扫、F7 本区打扫完、要再检查的柜子、打扫记录）：柚子没有「待打扫」与打扫记录，入口在，写暂未开放 */
+export function CleanBox() {
   return (
     <section className={SIDE_BOX} data-testid="locker-clean">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[13px] font-bold">清扫与脏柜</h2>
-        {n > 0 && <span className="rounded-full bg-lake-soft px-2 py-0.5 text-[12px] font-semibold text-lake">待清洁 {n}</span>}
-      </div>
+      <h2 className="text-[13px] font-bold">打扫</h2>
       <p className="mt-0.5 text-[12.5px] text-ink-3">
-        结账离场自动标待清洁（蓝光脏柜，发卡台不发）；刷泰格清扫卡或按 <Kbd>F7</Kbd> 确认清扫完即灭灯锁柜并恢复空闲。
-        <Kbd>F6</Kbd> 本区一键开空柜打扫：暂未开放。
+        <Kbd>F6</Kbd> 本区一键开空柜打扫、<Kbd>F7</Kbd> 本区打扫完、要再检查的柜子、打扫记录：暂未开放。
       </p>
-      {canClean && onCleanZone && (
-        <button
-          type="button"
-          disabled={busy || n === 0}
-          onClick={onCleanZone}
-          className="tap relative mt-2 h-8 rounded-full border border-lake/50 bg-lake-soft px-3 text-[12px] font-semibold text-lake disabled:opacity-50"
-          data-testid="locker-clean-zone"
-        >
-          {zoneName ? `${zoneName} 清扫完（${n}）` : `本区清扫完（${n}）`}
-        </button>
-      )}
     </section>
-  );
-}
-
-/** 清洁完成（单柜 / 本区批量）带操作编号的「结果待确认」恢复面板：查回结果、原样重提、服务端确认作废 */
-export function CleanPendingPanel({
-  list,
-  busy,
-  onLookup,
-  onResend,
-  canResend,
-  onAbandon,
-}: {
-  list: LockerCleanPending[];
-  busy: boolean;
-  onLookup: (p: LockerCleanPending) => void;
-  onResend: (p: LockerCleanPending) => void;
-  canResend: (p: LockerCleanPending) => boolean;
-  onAbandon: (p: LockerCleanPending) => void;
-}) {
-  const btn = 'tap relative h-8 rounded-full border border-line-strong bg-card px-3 text-[12.5px] font-semibold disabled:opacity-60';
-  return (
-    <div className="max-h-[45vh] overflow-y-auto rounded-[14px] border border-yuzu bg-card px-3.5 py-3 shadow-lift" data-testid="locker-clean-pending">
-      <p className="text-[14px] font-bold">清洁完成 · 结果待确认</p>
-      <p className="mb-2 text-[12.5px] text-ink-2">没收到门店系统的回答，这一笔可能已经生效。原操作编号已保留：可先查回结果、原样重提（不会波及后续新脏柜），或登记确认作废后再重填。</p>
-      <ul className="space-y-2">
-        {list.map((p) => (
-          <li key={p.clientKey} className="rounded-[10px] border border-line bg-paper-2 px-3 py-2">
-            <p className="text-[13px] font-semibold">
-              {p.opKind === 'single' ? `清洁完成 ${p.code}` : `${p.zoneName} 清扫完`}（{p.reason}）· {formatTime(p.at)} · {p.staffName || '同事'}记的
-            </p>
-            {!canResend(p) && <p className="text-[12px] text-ink-3">非本次页面会话由你发起的记录：请点「查回结果」或「确认作废」</p>}
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              <button type="button" className={btn} disabled={busy} onClick={() => onLookup(p)} data-testid="locker-clean-pending-lookup">
-                查回结果
-              </button>
-              <button type="button" className={btn} disabled={busy || !canResend(p)} onClick={() => onResend(p)} data-testid="locker-clean-pending-resend">
-                原样重提
-              </button>
-              <button type="button" className={btn} disabled={busy} onClick={() => onAbandon(p)} data-testid="locker-clean-pending-abandon">
-                确认作废
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }
 

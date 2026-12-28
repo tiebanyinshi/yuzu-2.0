@@ -37,7 +37,6 @@ import { setTxTimeouts } from './common';
 import { lockCardBindings } from '../../lib/card-bindings';
 import { assertNotFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { erpOpAbandoned } from '../erp-ops';
 import { currentStoreId } from '../../lib/store-context';
 
@@ -384,10 +383,9 @@ export const ServiceInput = z
   })
   .transform((v) => ({ status: v.status, note: v.status === 'normal' ? null : v.note || null }));
 
-/** 手牌柜标「待清洁 / 暂停使用 / 维修中」或恢复正常：在店的不能标（先换牌）；恢复正常随时可以；清扫完成/标待清洁自动联动泰格灭灯/蓝光 */
+/** 手牌柜标「暂停使用 / 维修中」或恢复正常：在店的不能标（先换牌）；恢复正常随时可以 */
 export async function setTagService(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
   const input = parse(ServiceInput, raw);
-  let syncTagIds: number[] = [];
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const tag = await lockTag(tx, id);
@@ -410,13 +408,7 @@ export async function setTagService(deps: Deps, id: number, raw: unknown, ctx: O
       },
       ip: ctx.ip,
     });
-    if (!tag.inUse && input.status === 'cleaning') {
-      syncTagIds = await stageClothesSyncTx(tx, deps, [{ tagId: id, mode: 'out', source: 'manual', reason: `手牌状态改为待清洁${input.note ? `（${input.note}）` : ''}` }]);
-    } else if (!tag.inUse && tag.serviceStatus === 'cleaning' && input.status === 'normal') {
-      syncTagIds = await stageClothesSyncTx(tx, deps, [{ tagId: id, mode: 'free', source: 'clean_done', reason: '手牌状态恢复正常（灭灯关锁）' }]);
-    }
   });
-  if (syncTagIds.length) dispatchClothesSync(deps, syncTagIds);
 }
 
 // ───────────────────────── 按清单导入 ─────────────────────────
@@ -750,7 +742,7 @@ export async function listTagExceptions(db: Db): Promise<TagException[]> {
     LEFT JOIN staff ss ON ss.id = t.service_by
     LEFT JOIN visits v ON v.id = t.lock_visit_id
     LEFT JOIN members m ON m.id = v.member_id
-    WHERE t.store_id = ${currentStoreId()} AND t.deleted_at IS NULL AND (t.locked OR t.service_status IN ('paused', 'repair'))`;
+    WHERE t.store_id = ${currentStoreId()} AND t.deleted_at IS NULL AND (t.locked OR t.service_status <> 'normal')`;
   const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
   const list: TagException[] = rows.map((r) => {
     const guest = r.visitId ? { visitId: r.visitId, visitNo: r.visitNo!, name: r.memberName ?? (r.guestLabel || '散客'), checkedOutAt: iso(r.closedAt) } : null;

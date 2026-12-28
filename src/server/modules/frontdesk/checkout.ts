@@ -21,7 +21,7 @@
 // 反结账 checkout-void.ts、查询 checkout-read.ts；这里只留结账本身。
 
 import { assertPaySettled } from '../pay-settled';
-import { dispatchClothesSync, shouldMarkCleaningOnLeave, stageClothesLeaveTx } from '../locker-sync';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { assertVisitNotClosedBy, recentBillChanges } from './who-did';
 import { processRefunds } from '../pay-terminal';
 import { normalizeTagCode } from '@shared/frontdesk';
@@ -237,21 +237,16 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
     const at = backfill?.at ?? ctx.at ?? new Date();
     const rules = await loadFrontdeskRules(tx);
-    // ② 手牌（开启离场待清洁时按 id 升序先锁）→ 同行组 → ③ 来访 → 账单；加锁后核对手牌与同行组没有被其他终端改过
+    // ② 同行组 → ③ 来访 → 账单；加锁后核对同行组没有被其他终端改过
     // CX12：留下的几张与离场的一起锁（同行组、来访都按 id 升序）
     const allIds = [...ids, ...stayIds];
-    const peek = await tx<{ id: number; groupId: number | null; tagId: number }[]>`SELECT id, group_id, tag_id FROM visits WHERE id IN ${tx(allIds)}`;
+    const peek = await tx<{ id: number; groupId: number | null }[]>`SELECT id, group_id FROM visits WHERE id IN ${tx(allIds)}`;
     if (peek.length !== allIds.length) throw notFound('有手牌的来访记录不存在，请刷新后重试');
     // 团队套餐（店主 2026-12-11）：先锁这几个团的预订（与按预订发牌同一个顺序），成交价、保底人数、发牌都排在这一笔后面
     await lockTeamBookings(
       tx,
       peek.map((p) => p.groupId),
     );
-    const settlingSet = new Set(ids);
-    const lockTagIds = shouldMarkCleaningOnLeave(deps.config) ? [...new Set(peek.filter((p) => settlingSet.has(Number(p.id))).map((p) => Number(p.tagId)))].sort((a, b) => a - b) : [];
-    if (lockTagIds.length) {
-      await tx`SELECT id FROM hand_tags WHERE id IN ${tx(lockTagIds)} ORDER BY id FOR UPDATE`;
-    }
     await lockGroups(
       tx,
       peek.map((p) => p.groupId),
@@ -264,7 +259,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       const v = lockedAll.get(p.id)!;
       await assertVisitNotClosedBy(tx, v, { at: ctx.at ?? new Date(), timeZone: deps.config.timezone }, '这次没有再结'); // 防并发 BK15
       assertOpen(v);
-      if (v.groupId !== p.groupId || Number(v.tagId) !== Number(p.tagId)) throw conflict('VISIT_CHANGED', '手牌或同行组刚刚有变化，请刷新后重试');
+      if (v.groupId !== p.groupId) throw conflict('VISIT_CHANGED', '同行组刚刚有变化，请刷新后重试');
     }
     const locked = new Map(ids.map((id) => [id, lockedAll.get(id)!]));
     // 防并发 BK4：这几张（买单不离场的一起收，也算）还有别处在收、或收了没入账的钱，先处理掉再结
@@ -880,10 +875,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       ip: ctx.ip,
       businessDate: date,
     });
-    checkoutTagIds = await stageClothesLeaveTx(
+    checkoutTagIds = await stageClothesSyncTx(
       tx,
       deps,
-      [...locked.values()].map((v) => ({ tagId: Number(v.tagId), source: 'checkout' as const, reason: '客人结账离场' })),
+      [...locked.values()].map((v) => ({ tagId: Number(v.tagId), mode: 'free' as const, source: 'checkout' as const, reason: '客人结账离场关锁' })),
     );
     return checkoutId;
   });

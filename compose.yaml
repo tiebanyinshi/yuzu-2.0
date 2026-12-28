@@ -106,15 +106,6 @@ services:
       FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
       YUZU_PROBE_BITABLE: ${YUZU_PROBE_BITABLE:-}
       YUZU_PROBE_TABLE: ${YUZU_PROBE_TABLE:-}
-      # 智能柜锁与泰格 V4.0 柜锁桥（docs/LOCKERS_V8149.md 第 3、6、7、9 节）：默认 none（不接）；
-      # 接门店局域网柜锁桥时配 LOCKER_DRIVER=http、LOCKER_BRIDGE_URL、LOCKER_BRIDGE_TOKEN（≥32位）、LOCKER_CAPABILITIES=open,sync
-      LOCKER_DRIVER: ${LOCKER_DRIVER:-none}
-      LOCKER_BRIDGE_URL: ${LOCKER_BRIDGE_URL:-}
-      LOCKER_BRIDGE_TOKEN: ${LOCKER_BRIDGE_TOKEN:-}
-      LOCKER_CAPABILITIES: ${LOCKER_CAPABILITIES:-}
-      LOCKER_AUTO_RELEASE: ${LOCKER_AUTO_RELEASE:-on}
-      LOCKER_CLEANING_ON_LEAVE: ${LOCKER_CLEANING_ON_LEAVE:-on}
-      LOCKER_STORE_ID: ${LOCKER_STORE_ID:-1}
       TZ: ${APP_TIMEZONE:-Asia/Shanghai}
     # APP_PORT 只写端口（8080）时开在所有网卡上，门店局域网这样用；写成「地址:端口」只开在这个地址上：云服务器上写
     # 127.0.0.1:8080（只给本机的 Caddy）或 <Tailscale 地址>:8080——Docker 发布的端口会绕过主机防火墙，不能只靠 ufw 挡。
