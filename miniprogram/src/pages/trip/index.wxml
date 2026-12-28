@@ -1,0 +1,238 @@
+<view class="page-root" style="{{themeStyle}}">
+  <view class="view trip-view">
+    <view wx:if="{{state === 'loading'}}" class="wait">正在同步行程与手牌…</view>
+
+    <view wx:elif="{{state === 'offline' || state === 'error'}}" class="panel wait">
+      <text class="h3">{{state === 'offline' ? '门店系统连接中' : message}}</text>
+      <text wx:if="{{state === 'offline'}}">在店手牌与预约暂时无法读取，网络恢复后自动同步</text>
+      <button class="btn ghost" hover-class="btn-hover" bindtap="load">再试一次</button>
+    </view>
+
+    <view wx:elif="{{state === 'pending'}}" class="panel trip-state-card">
+      <text class="h3">预约操作待确认</text>
+      <text wx:if="{{flying}}" class="ts-desc">刚才的预约或取消仍在提交，稍候点「再确认一次」即可看到结果。</text>
+      <text wx:else class="ts-desc">上次预约或取消时网络中断，暂不确定是否成功。请先点「再确认一次」，避免重复操作。</text>
+      <button class="btn primary block" hover-class="btn-hover" bindtap="onConfirmPending">再确认一次</button>
+      <text wx:if="{{message}}" class="sub ts-sub">{{message}}</text>
+    </view>
+
+    <view wx:elif="{{state === 'unreadable'}}" class="panel trip-state-card">
+      <text class="h3">预约记录暂时读不出来</text>
+      <text class="ts-desc">手机上保存的预约记录暂不可读，为防止重复操作已暂停提交。请稍后重试，或联系前厅协助。</text>
+      <button class="btn primary block" hover-class="btn-hover" bindtap="load">再试一次</button>
+    </view>
+
+    <block wx:else>
+      <!-- 一、在店智慧手牌卡（直连 /v1/food/bill） -->
+      <block wx:if="{{billOpen}}">
+        <view class="pass-card">
+          <text class="pass-wm">牌</text>
+          <view class="pass-top">
+            <text class="pass-eye">TOUCHILL SMART BAND</text>
+            <view class="pass-live">
+              <view class="pl-dot" />
+              <text>在店中</text>
+            </view>
+          </view>
+
+          <!-- 二期：多人关联手牌切换诚实引导 -->
+          <view class="band-tabs">
+            <view class="btab on"><text>本人 · {{tagCode}}</text></view>
+            <view class="btab" hover-class="tap" data-key="bands" bindtap="onPhase2Tap"><text>+ 同行手牌</text></view>
+          </view>
+
+          <!-- 内嵌微玻璃三联数据舱 -->
+          <view class="pass-metrics">
+            <view class="pm-pod">
+              <text class="pm-k">手牌号</text>
+              <text class="pm-v num">{{tagCode}}</text>
+            </view>
+            <view class="pm-pod">
+              <text class="pm-k">入场时刻</text>
+              <text class="pm-v sm num">{{checkedInText || '已入场'}}</text>
+            </view>
+            <view class="pm-pod">
+              <text class="pm-k">已点项数</text>
+              <text class="pm-v gold num">{{billLines.length}}</text>
+            </view>
+          </view>
+
+          <!-- 分离式账单坞 -->
+          <view class="pass-dock">
+            <view class="pd-left" hover-class="tap" bindtap="onToggleBillDetail">
+              <text class="pd-k">手牌原价明细合计 · {{billExpanded ? '收起' : '看明细'}} ›</text>
+              <text class="pd-amt num">{{billTotal}}</text>
+            </view>
+            <view class="pd-btns">
+              <view class="pd-btn" hover-class="tap" bindtap="onFood"><text>点餐</text></view>
+              <view class="pd-btn gold" hover-class="tap" bindtap="onCode"><text>会员码</text></view>
+            </view>
+          </view>
+
+          <!-- 可展开的真实原价消费明细 -->
+          <view wx:if="{{billExpanded}}" class="pass-detail">
+            <view wx:for="{{billLines}}" wx:key="key" class="pdl-row">
+              <view class="pdl-main">
+                <text class="pdl-name">{{item.name}}</text>
+                <text wx:if="{{item.status}}" class="pdl-st">{{item.status}}</text>
+              </view>
+              <text class="pdl-qty num">{{item.qty}}</text>
+              <text class="pdl-amt num">{{item.amount}}</text>
+            </view>
+            <view wx:if="{{!billLines.length}}" class="pdl-empty"><text>当前手牌暂无消费明细</text></view>
+            <text class="pdl-tip">明细为原价合计，折扣与礼券在前台结账时自动核算。退菜请联系服务员。</text>
+          </view>
+        </view>
+
+        <!-- 在店快捷动作条（直达联系前厅/管家） -->
+        <view class="in-acts">
+          <view class="in-act" hover-class="tap" bindtap="onBill"><text class="ia-t">完整手牌账单</text></view>
+          <view class="in-act" hover-class="tap" bindtap="onSupport"><text class="ia-t">在线会员管家</text></view>
+          <view class="in-act" hover-class="tap" bindtap="onCallStore"><text class="ia-t">致电前厅</text></view>
+        </view>
+      </block>
+
+      <!-- 未在店 / 未绑定空态 -->
+      <view wx:else class="panel empty-band">
+        <view class="eb-head">
+          <view>
+            <text class="eyebrow">In-Store Pass</text>
+            <text class="h3">{{bound ? '当前没有在店手牌' : '绑定会员查看行程与手牌'}}</text>
+          </view>
+          <text class="eb-pill">{{bound ? '待入店' : '未绑定'}}</text>
+        </view>
+        <text class="eb-desc">{{bound ? (billNotice || '到店前厅领取手牌后，这里将实时同步您在店原价消费与快捷服务。') : '绑定' + homeName + '会员档案后，可实时查询在店手牌、消费明细与全部预约记录。'}}</text>
+        <view class="eb-btns">
+          <button wx:if="{{!bound}}" class="btn primary" hover-class="btn-hover" bindtap="onBind">去绑定会员</button>
+          <button wx:else class="btn primary" hover-class="btn-hover" bindtap="onCode">出示会员码</button>
+          <button class="btn ghost" hover-class="btn-hover" bindtap="onNewBooking">去预约服务</button>
+        </view>
+      </view>
+
+      <!-- 二、一级高亮二期能力诚实引导双卡（关联 Issue #1083，不造假数据） -->
+      <view class="fast-out-bar">
+        <view class="fo-card left" hover-class="tap" data-key="parking" bindtap="onPhase2Tap">
+          <view class="fo-med"><text class="fo-med-t">停</text></view>
+          <view class="fo-body">
+            <text class="fo-t">免费停车</text>
+            <text class="fo-s">前厅/管家办理</text>
+          </view>
+        </view>
+        <view class="fo-card right" hover-class="tap" data-key="fastout" bindtap="onPhase2Tap">
+          <view class="fo-med jade"><text class="fo-med-t">退</text></view>
+          <view class="fo-body">
+            <text class="fo-t">0 秒预退房</text>
+            <text class="fo-s">筹备中 · 前厅结</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 二级在店常用服务瓷白底座 -->
+      <view class="svc-wrap">
+        <view class="svc-grid">
+          <view class="svc-tile" hover-class="tap" bindtap="onFood">
+            <view class="svc-ic"><text class="svc-sym">膳</text></view>
+            <text class="svc-t">扫码点餐</text>
+            <text class="svc-s">直送至房/位</text>
+          </view>
+          <view class="svc-tile" hover-class="tap" data-key="extend" bindtap="onPhase2Tap">
+            <view class="svc-ic"><text class="svc-sym">钟</text></view>
+            <text class="svc-t">在店加钟</text>
+            <text class="svc-s">暂未线上开放</text>
+          </view>
+          <view class="svc-tile" hover-class="tap" data-key="bands" bindtap="onPhase2Tap">
+            <view class="svc-ic"><text class="svc-sym">牌</text></view>
+            <text class="svc-t">同行手牌</text>
+            <text class="svc-s">暂未线上开放</text>
+          </view>
+          <view class="svc-tile" hover-class="tap" bindtap="onNewBooking">
+            <view class="svc-ic"><text class="svc-sym">约</text></view>
+            <text class="svc-t">约技师</text>
+            <text class="svc-s">理疗 · SPA</text>
+          </view>
+          <view class="svc-tile" hover-class="tap" bindtap="onBookSpace">
+            <view class="svc-ic"><text class="svc-sym">房</text></view>
+            <text class="svc-t">约派对房</text>
+            <text class="svc-s">棋牌 · 影院</text>
+          </view>
+          <view class="svc-tile" hover-class="tap" bindtap="onSupport">
+            <view class="svc-ic"><text class="svc-sym">服</text></view>
+            <text class="svc-t">池里管家</text>
+            <text class="svc-s">在线实时咨询</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 三、我的预约（直连 /v1/bookings，支持待确认 / 待到店 / 历史筛选） -->
+      <view class="sec-h trip-sec-h">
+        <view>
+          <text class="eyebrow">My Bookings</text>
+          <text class="h3">我的预约</text>
+        </view>
+        <view wx:if="{{canBook}}" class="new-bk-pill" hover-class="tap" bindtap="onNewBooking">
+          <text>+ 新建预约</text>
+        </view>
+      </view>
+
+      <!-- L2 凹槽三段筛选器 -->
+      <view class="trip-seg">
+        <view class="tseg-btn {{filter === 'pending' ? 'on' : ''}}" data-filter="pending" bindtap="onFilter">
+          <text>待确认{{pendingCount ? ' ' + pendingCount : ''}}</text>
+        </view>
+        <view class="tseg-btn {{filter === 'confirmed' ? 'on' : ''}}" data-filter="confirmed" bindtap="onFilter">
+          <text>待到店{{confirmedCount ? ' ' + confirmedCount : ''}}</text>
+        </view>
+        <view class="tseg-btn {{filter === 'history' ? 'on' : ''}}" data-filter="history" bindtap="onFilter">
+          <text>历史{{historyCount ? ' ' + historyCount : ''}}</text>
+        </view>
+      </view>
+
+      <text wx:if="{{bookingNotice}}" class="sub bk-notice">{{bookingNotice}}</text>
+
+      <view wx:if="{{!filteredBookings.length}}" class="panel bk-empty">
+        <text class="be-title">{{filter === 'pending' ? '暂无待确认预约' : (filter === 'confirmed' ? '暂无待到店预约' : '近 30 天暂无历史预约')}}</text>
+        <text class="be-sub">{{bound ? '提前预约免收订金，到店前可免费取消' : '绑定会员后可在线预约技师与派对包房'}}</text>
+        <button wx:if="{{canBook}}" class="btn ghost be-btn" hover-class="btn-hover" bindtap="onNewBooking">去预约技师 / 包房</button>
+        <button wx:elif="{{!bound}}" class="btn ghost be-btn" hover-class="btn-hover" bindtap="onBind">去绑定会员</button>
+      </view>
+
+      <view wx:for="{{filteredBookings}}" wx:key="id" class="panel bk-card">
+        <view class="bk-top">
+          <text class="bk-title">{{item.title}}</text>
+          <text class="bk-st st-{{item.status}}">{{item.statusText}}</text>
+        </view>
+        <view class="bk-when-well">
+          <text class="num bk-when">{{item.when}}{{item.guests ? ' · ' + item.guests : ''}}</text>
+        </view>
+        <text class="sub num bk-no">预约号 {{item.bookingNo}}</text>
+        <text wx:if="{{item.reason}}" class="sub bk-why">{{item.reason}}</text>
+        <view wx:if="{{item.open}}" class="bk-acts">
+          <view wx:if="{{item.remind.show}}" class="bk-remind {{item.remind.set ? 'on' : ''}}" data-id="{{item.id}}" bindtap="onRemind">
+            <text>{{item.remind.text}}</text>
+          </view>
+          <view wx:if="{{item.cancellable}}" class="bk-cancel" hover-class="tap" data-id="{{item.id}}" bindtap="onCancel">
+            <text>取消预约</text>
+          </view>
+          <text wx:else class="sub">开始前 {{cancelHours}} 小时以内请联系前厅取消</text>
+        </view>
+      </view>
+    </block>
+  </view>
+
+  <!-- 二期功能诚实引导底部弹层（不造假数据，直达官方在线客服或前厅电话） -->
+  <view wx:if="{{phase2Open}}" class="p2-mask" catchtouchmove="onHold" bindtap="onClosePhase2">
+    <view class="p2-sheet" catchtap="onHold">
+      <view class="p2-hd">
+        <text class="p2-tag">二期筹备中</text>
+        <text class="p2-close" hover-class="tap" bindtap="onClosePhase2">关闭</text>
+      </view>
+      <text class="p2-title">{{phase2Title}}</text>
+      <text class="p2-desc">{{phase2Desc}}</text>
+      <view class="p2-acts">
+        <button class="btn primary block" hover-class="btn-hover" bindtap="onSupport">联系在线客服 / 管家</button>
+        <button wx:if="{{storePhone}}" class="btn ghost block p2-gap" hover-class="btn-hover" bindtap="onCallStore">拨打前厅电话 · {{storePhone}}</button>
+        <button class="btn quiet block p2-gap" hover-class="btn-hover" bindtap="onClosePhase2">知道了</button>
+      </view>
+    </view>
+  </view>
+</view>

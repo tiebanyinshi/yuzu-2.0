@@ -192,20 +192,20 @@
               </block>
 
               <block wx:else>
-                <view class="hz-well">
+                <view class="hz-well" hover-class="tap" bindtap="onTrip">
                   <view class="hz-well-row">
                     <view class="hz-well-col">
                       <text class="hz-well-k">到店随行服务</text>
-                      <text class="hz-well-v">查看行程预约 · 实时手牌账单</text>
+                      <text class="hz-well-v">在店手牌账单 · 全部预约</text>
                     </view>
                     <view class="hz-well-pill live">
                       <text>直连门店</text>
                     </view>
                   </view>
-                  <text class="hz-well-sub">在店可扫码点餐、随时查看原价手牌明细与我的预约</text>
+                  <text class="hz-well-sub">前往行程中心统一查看在店手牌、扫码点餐与待确认预约</text>
                 </view>
                 <view class="hz-btn-pair">
-                  <button class="btn ghost hz-sub-btn" hover-class="btn-hover" bindtap="onBookings">我的预约</button>
+                  <button class="btn ghost hz-sub-btn" hover-class="btn-hover" bindtap="onTrip">行程中心</button>
                   <button class="btn primary hz-sub-btn" hover-class="btn-hover" bindtap="onBill">在店手牌账单</button>
                 </view>
               </block>
@@ -219,19 +219,49 @@
           </view>
         </view>
 
-        <!-- L3 黑胡桃木会员资产压舱条（明暗交替，一键亮码 / 直达会员中心） -->
-        <view class="member-bar">
-          <view class="mb-left" hover-class="tap" bindtap="onMe">
-            <text class="mb-eye">TOUCHILL MEMBERSHIP</text>
-            <text class="mb-title">汤崎会员礼遇</text>
-            <text class="mb-sub">查看本赠余额、可用券包、等级进度与管家服务 ›</text>
+        <!-- L3 真实动态黑胡桃木会员资产压舱条（已绑定展示真实档位/余额/券数；未绑定展示游客破冰双浮卡） -->
+        <view wx:if="{{memberBound && homeCard}}" class="member-bar">
+          <view class="mb-left" hover-class="tap" bindtap="onMemberLevel">
+            <view class="mb-top">
+              <text class="mb-lv">{{homeCard.code}} {{homeCard.gradeName}}</text>
+              <text wx:if="{{homeCard.tierName}}" class="mb-stage">{{homeCard.tierName}}阶</text>
+              <text wx:if="{{homeCard.frozen}}" class="mb-stage warn">{{homeCard.merged ? '已合并' : '已冻结'}}</text>
+            </view>
+            <view class="mb-stats">
+              <text class="mb-stat">余额 <text class="mb-num num">{{homeCard.total}}</text></text>
+              <text class="mb-stat">可用券 <text class="mb-num num">{{homeCard.coupons}}</text> 张</text>
+            </view>
           </view>
           <view class="mb-code" hover-class="btn-hover" bindtap="onCode">
-            <text class="mb-code-t">出示会员码</text>
+            <text class="mb-code-t">亮会员码</text>
+          </view>
+        </view>
+        <view wx:else class="guest-bridge">
+          <view class="gb-card" hover-class="tap" bindtap="onInviteClaim">
+            <text class="gb-tag">好友礼遇</text>
+            <text class="gb-t">兑换好友体验码</text>
+            <text class="gb-d">领取专属到店体验资格 ›</text>
+          </view>
+          <view class="gb-card" hover-class="tap" bindtap="onCompareTiers">
+            <text class="gb-tag jade">L1 – L5</text>
+            <text class="gb-t">对比 L1–L5 权益</text>
+            <text class="gb-d">看门槛与单笔赠金明细 ›</text>
           </view>
         </view>
 
-        <!-- 五宫格轻量服务底座（柔和瓷白浮面，不与预订舱抢主次） -->
+        <!-- 在店动态快捷提示条（在店有单时直达行程中心） -->
+        <view wx:if="{{inStoreOpen}}" class="h-trip-bar" hover-class="tap" bindtap="onTrip">
+          <view class="htb-l">
+            <view class="htb-ic"><text class="htb-sym">牌</text></view>
+            <view class="htb-txt">
+              <text class="htb-t">在店中 · 手牌 {{inStoreTag}}</text>
+              <text class="htb-s">原价明细合计 {{inStoreTotal}} · 可点餐与亮码</text>
+            </view>
+          </view>
+          <text class="htb-go">看行程 ›</text>
+        </view>
+
+        <!-- 5 宫格金刚区：门店价目、扫码点餐、我的券包、楼层导览、邀请好友 -->
         <view class="sec k-grid">
           <view class="ki" hover-class="tap" bindtap="onPrices">
             <view class="ki-ic"><text class="ki-sym">目</text></view>
@@ -249,10 +279,50 @@
             <view class="ki-ic"><text class="ki-sym">境</text></view>
             <text class="ki-lb">楼层导览</text>
           </view>
-          <view class="ki" hover-class="tap" bindtap="onMemberLevel">
-            <view class="ki-ic"><text class="ki-sym">礼</text></view>
-            <text class="ki-lb">会员等级</text>
+          <view class="ki" hover-class="tap" bindtap="onInvite">
+            <view class="ki-ic"><text class="ki-sym">邀</text></view>
+            <text class="ki-lb">邀请好友</text>
           </view>
+        </view>
+
+        <!-- 「当季精选」横滑推荐卡（直连真实 /v1/prices 公示价） -->
+        <view wx:if="{{featuredPicks.length}}" class="sec">
+          <view class="sec-h">
+            <view>
+              <text class="eyebrow">Seasonal Picks</text>
+              <text class="h3">当季精选</text>
+            </view>
+            <text class="sub" hover-class="tap" bindtap="onPrices">全部价目 ›</text>
+          </view>
+          <scroll-view class="deal-rail" scroll-x="true" show-scrollbar="false" enhanced="true">
+            <view
+              wx:for="{{featuredPicks}}"
+              wx:key="key"
+              class="deal-card"
+              hover-class="tap"
+              data-tab="{{item.tabKey}}"
+              data-itemid="{{item.itemId || 0}}"
+              bindtap="onPickFeatured"
+            >
+              <view class="dc-vis {{item.theme}}">
+                <text class="dc-tag">{{item.tag}}</text>
+                <text class="dc-hint">官方公示价</text>
+              </view>
+              <view class="dc-body">
+                <view>
+                  <text class="dc-title">{{item.title}}</text>
+                  <text class="dc-meta">{{item.meta}}</text>
+                </view>
+                <view class="dc-foot">
+                  <view class="dc-price-wrap">
+                    <text class="dc-price num">{{item.priceText}}</text>
+                    <text wx:if="{{item.unit}}" class="dc-unit">{{item.unit}}</text>
+                  </view>
+                  <text class="dc-go">{{item.itemId && item.category !== '餐饮' ? '去预约' : '看价目'}}</text>
+                </view>
+              </view>
+            </view>
+          </scroll-view>
         </view>
 
         <!-- 杂志感不对称 Bento 体验区：三境漫游 -->
@@ -309,6 +379,13 @@
       </block>
     </view>
   </block>
+
+  <!-- 右下角悬浮「池里管家」快捷气泡（直达 0.6.0 在线客服） -->
+  <view wx:if="{{supportOpen}}" class="ai-fab" hover-class="btn-hover" bindtap="onSupport">
+    <view class="ai-fab-dot"><text>管</text></view>
+    <text class="ai-fab-t">池里管家</text>
+    <text wx:if="{{supportUnread > 0}}" class="ai-fab-badge">{{supportUnread}}</text>
+  </view>
 
   <!-- 会员端提醒（RQ-014）：收到券、券快到期；点「知道了」或「看我的券」记已读，以后不再弹 -->
   <view wx:if="{{noticeOpen}}" class="ntc-mask" catchtouchmove="onNoticeHold">

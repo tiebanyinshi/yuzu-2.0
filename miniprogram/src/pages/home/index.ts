@@ -1,8 +1,8 @@
-// 首页：版头大图加标志（首页轮播；没有轮播时用门店照片，再没有用木色底）、门店信息（两家店都显示，MP5）、
-// 三块业务（TASTE、WELLNESS、EXPERIENCE）、服务入口、门店公告。门店连不上时用之前的信息并标出来。
-// 会员端提醒（RQ-014）：首页显示时问一次，有收到券、券快到期的提醒就弹出来，看过记已读（utils/notices.ts）；
-// 不在首页时不问、不弹，要再问的等回到首页再问。
-import type { MpBanner, MpHome, MpMe, MpStore, MpStudioAction } from '../../../../src/shared/mp';
+// 首页（v0.6.1 华住会范式 × v0.6.2 四层空间景深）：
+// 沉浸头图 + 三段切角悬浮预订舱（宝安/福田跨店隔离）+ 动态黑胡桃会员资产条/游客破冰双浮卡 + 在店行程动态条
+// + 5 宫格金刚区 + 「当季精选」横滑推荐卡（直连真实 /v1/prices）+ 三境漫游 + 门店雅致信息卡 + 右下角悬浮「池里管家」气泡（直达 /pages/support/index）。
+// 会员端提醒（RQ-014）防串单防线与工作室版面兜底完整保留。
+import type { MpBanner, MpFoodBill, MpHome, MpMe, MpPrices, MpStore, MpStudioAction } from '../../../../src/shared/mp';
 import { imageUrl, latestBindVersion, member, messageOf, show, watchBindVersion } from '../../utils/api';
 import { appData } from '../../utils/app-state';
 import { cardView } from '../../utils/member-card';
@@ -10,9 +10,13 @@ import type { CardView } from '../../utils/member-card';
 import { navMetrics } from '../../utils/nav';
 import { loadNotices, markRead } from '../../utils/notices';
 import type { NoticeView } from '../../utils/notices';
+import { buildFeaturedPicks } from '../../utils/prices';
+import type { FeaturedPick } from '../../utils/prices';
+import { yuan } from '../../utils/format';
 import { currentStudio, currentThemeStyle, refreshStudio, studioAssetUrl, watchStudio } from '../../utils/studio';
 import { prepareScreenRender, runMpStudioAction, screenUsesMemberField } from '../../utils/studio-style';
 import type { RenderScreen } from '../../utils/studio-style';
+import { fetchSupportUnread } from '../../utils/support';
 
 type Banner = MpBanner & { src: string };
 type BookTab = 'technician' | 'space' | 'instore';
@@ -25,7 +29,7 @@ Page({
     statusBar: 20,
     bar: 44,
     capsuleRight: 96,
-    /** 滚过版头后导航栏变成暖石宣纸底、黑字 */
+    /** 滚过版头后导航栏变成暖石宣纸底、黑字标志 */
     solid: false,
     status: 'loading' as 'loading' | 'ready' | 'error',
     message: '',
@@ -40,38 +44,38 @@ Page({
     heroImage: '',
     /** 首页悬浮预订舱分段：约技师/SPA、约派对包房、在店/行程 */
     bookTab: 'technician' as BookTab,
+    /** 动态会员资产条（已绑定真实资产 / 未绑定显示破冰双卡） */
+    memberBound: false,
+    homeCard: null as CardView | null,
+    /** 在店动态提示条（真实 /v1/food/bill） */
+    inStoreOpen: false,
+    inStoreTag: '',
+    inStoreTotal: '',
+    /** 「当季精选」横滑推荐卡（真实 /v1/prices） */
+    featuredPicks: [] as FeaturedPick[],
+    /** 右下角悬浮「池里管家」未读角标 */
+    supportOpen: true,
+    supportUnread: 0,
     /** 会员端提醒：弹着的几条；有券的提醒时多一个「看我的券」 */
     notices: [] as NoticeView[],
     noticeOpen: false,
     noticeCoupon: false,
   },
   heroPx: 300,
-  /** 上次问提醒的时刻：切回首页 30 秒内不再问（弹着的时候每次都重新问，解绑、换绑以后换成那位会员的） */
   noticeAt: 0,
   noticeBusy: false,
-  /** 这次打开以后点过「知道了」的：已读还没回来时同时在问的那一次不会把它们又弹出来 */
   dismissed: [] as number[],
-  /** 弹着的提醒是哪个绑定状态版本号下问到的：记已读时带上；之后见过更新的（解绑、换绑过），弹着的就不是这位会员的了 */
   noticeVersion: -1,
-  /** 在问的时候又要问一次（切回首页、绑定状态变了）：这一次回来以后再问 */
   noticeAgain: false,
-  /**
-   * 第几轮：每离开一次首页（去别的页面、小程序退到后台）加一。离开之前发出去的回答回来时作废，不弹——
-   * 回到首页以后弹的，都是回来以后才问到的（离开期间可能解绑、换绑了，小程序线测试 280b08a 的 P1）
-   */
   noticeRound: 0,
-  /**
-   * 首页在显示（onShow 到 onHide 之间；微信先 onLoad 再 onShow，所以一开始算在显示）。不在显示时不问、不弹：
-   * 不在首页时问到的不会弹在看不见的首页上、回来时直接露出来（离开期间可能解绑、换绑了，Codex 审查 83e74b3 的 P2）
-   */
   noticeShown: true,
   stopWatch: null as (() => void) | null,
   stopStudio: null as (() => void) | null,
   studioCard: null as CardView | null,
   studioCardVersion: -1,
+  homeMemberVersion: -1,
 
   onLoad() {
-    // 别的页面看到了更新的绑定状态（解绑、换绑过；比如「我的」的回答晚到，顾客已经回到首页）：弹着的是之前那位会员的，马上关上、重新问
     this.stopWatch = watchBindVersion((v) => this.onBindVersion(v));
     this.syncStudio();
     this.stopStudio = watchStudio(() => {
@@ -102,18 +106,17 @@ Page({
 
   onShow() {
     this.noticeShown = true;
-    // 每次进首页都重新问一次已发布版面，定时发布到点立即切换
     refreshStudio().catch(() => undefined);
     this.maybeLoadStudioMember();
+    if (this.data.status === 'ready') {
+      this.loadHomeMember();
+      this.loadFeaturedPrices();
+      this.syncSupportUnread();
+    }
     if (Date.now() - this.noticeAt > 30000) this.loadNotices();
   },
 
-  /**
-   * 离开首页：弹着的先收起来、离开之前发出去的回答作废，回来时重新问、问到了才弹（没看的照旧还会弹）。
-   * 离开期间解绑、换绑了，旧会员的提醒不会在新的绑定状态到之前露出来（小程序线测试 280b08a 的 P1）
-   */
   onHide() {
-    // 弹着的、正在问的：回来时一定重新问；都没有的照旧 30 秒内不再问
     const pending = this.data.noticeOpen || this.noticeBusy;
     this.noticeShown = false;
     this.noticeRound += 1;
@@ -122,11 +125,14 @@ Page({
       this.studioCardVersion = -1;
       this.syncStudio();
     }
+    if (this.data.memberBound || this.data.inStoreOpen) {
+      this.homeMemberVersion = -1;
+      this.setData({ memberBound: false, homeCard: null, inStoreOpen: false, inStoreTag: '', inStoreTotal: '' });
+    }
     if (this.data.noticeOpen) this.setData({ noticeOpen: false, notices: [], noticeCoupon: false });
     if (pending) this.noticeAt = 0;
   },
 
-  /** 绑定状态版本号变新：弹着的是之前那位会员的，关上、重新问；正在问的那一次回来时按版本号核对（旧的丢掉、再问一次） */
   onBindVersion(v: number) {
     if (this.studioCard && this.studioCardVersion < v) {
       this.studioCard = null;
@@ -134,16 +140,26 @@ Page({
       this.syncStudio();
       if (this.noticeShown) this.maybeLoadStudioMember();
     }
+    if (this.data.memberBound && this.homeMemberVersion < v) {
+      this.homeMemberVersion = -1;
+      this.setData({ memberBound: false, homeCard: null, inStoreOpen: false, inStoreTag: '', inStoreTotal: '' });
+      if (this.noticeShown && this.data.status === 'ready') this.loadHomeMember();
+    }
     if (!this.data.noticeOpen || this.noticeVersion >= v) return;
     this.setData({ noticeOpen: false, notices: [], noticeCoupon: false });
     if (!this.noticeBusy) this.loadNotices();
   },
 
   onPullDownRefresh() {
-    Promise.all([refreshStudio().catch(() => null), this.load(), this.maybeLoadStudioMember()]).then(() => wx.stopPullDownRefresh());
+    Promise.all([
+      refreshStudio().catch(() => null),
+      this.load(),
+      this.maybeLoadStudioMember(),
+      this.loadFeaturedPrices(),
+      this.syncSupportUnread(),
+    ]).then(() => wx.stopPullDownRefresh());
   },
 
-  /** retry：丢掉旧回答以后再问的那一次（只再问一次，不会一直问）。不在首页时不问，约好回到首页再问 */
   async loadNotices(retry = false) {
     if (!this.noticeShown) {
       this.noticeAt = 0;
@@ -159,14 +175,11 @@ Page({
     let stale = false;
     try {
       const got = await loadNotices();
-      // 离开过首页（这是离开之前发出去的）、现在不在首页：作废；回到首页时再问
       if (round !== this.noticeRound || !this.noticeShown) {
         this.noticeAt = 0;
         return;
       }
-      // 问不到（断网、门店连不上、手机上的记录一时读不出来）：弹着的照旧
       if (got === null) return;
-      // 换绑以前发出去、换绑以后才回来的旧回答：丢掉，按现在的绑定再问一次（小程序线测试 29aa0cc 的 P1）
       if (got.bindVersion !== null && got.bindVersion < latestBindVersion()) {
         stale = true;
         return;
@@ -178,12 +191,10 @@ Page({
       this.noticeBusy = false;
       const again = this.noticeAgain || (stale && !retry);
       this.noticeAgain = false;
-      // 这时不在首页的：不问，等回到首页再问（不在看不见的首页上弹，Codex 审查 83e74b3 的 P2）
       if (again) this.loadNotices(stale);
     }
   },
 
-  /** 看过了：先关上，再记已读（记不上的下次打开补发，不打扰） */
   onNoticeOk() {
     const ids = this.data.notices.map((n) => n.id);
     this.setData({ noticeOpen: false, notices: [], noticeCoupon: false });
@@ -197,7 +208,6 @@ Page({
     wx.navigateTo({ url: '/pages/coupons/index' });
   },
 
-  /** 弹窗下面的页面不跟着滑 */
   onNoticeHold() {
     return;
   },
@@ -220,11 +230,74 @@ Page({
         current: 0,
       });
       this.pickStore(storeIndex);
+      if (stores.length) {
+        this.loadHomeMember();
+        this.loadFeaturedPrices();
+        this.syncSupportUnread();
+      }
     } catch (e) {
-      // 已经有内容时（下拉刷新失败）照旧显示，只提示一下
       if (this.data.stores.length) wx.showToast({ title: messageOf(e), icon: 'none' });
       else this.setData({ status: 'error', message: messageOf(e) });
     }
+  },
+
+  /** 真实拉取当前会员资产与在店手牌动态（失败/离线/未绑定时优雅展示游客破冰双卡，不串单） */
+  async loadHomeMember() {
+    const round = this.noticeRound;
+    try {
+      const me = await member<MpMe>('GET', '/v1/me');
+      if (!this.noticeShown || round !== this.noticeRound) return;
+      if (typeof me.bindVersion === 'number' && me.bindVersion < latestBindVersion()) return;
+      if (me.bound && me.member) {
+        this.homeMemberVersion = typeof me.bindVersion === 'number' ? me.bindVersion : -1;
+        this.setData({ memberBound: true, homeCard: cardView(me.member) });
+        this.loadInStoreBanner(round);
+      } else {
+        this.homeMemberVersion = -1;
+        this.setData({ memberBound: false, homeCard: null, inStoreOpen: false, inStoreTag: '', inStoreTotal: '' });
+      }
+    } catch {
+      if (!this.noticeShown || round !== this.noticeRound) return;
+      this.homeMemberVersion = -1;
+      this.setData({ memberBound: false, homeCard: null, inStoreOpen: false, inStoreTag: '', inStoreTotal: '' });
+    }
+  },
+
+  async loadInStoreBanner(round: number) {
+    try {
+      const bill = await member<MpFoodBill>('GET', '/v1/food/bill');
+      if (!this.noticeShown || round !== this.noticeRound || !this.data.memberBound) return;
+      if (bill.open) {
+        this.setData({
+          inStoreOpen: true,
+          inStoreTag: bill.tagCode || '在店',
+          inStoreTotal: yuan(bill.total),
+        });
+      } else {
+        this.setData({ inStoreOpen: false, inStoreTag: '', inStoreTotal: '' });
+      }
+    } catch {
+      if (!this.noticeShown || round !== this.noticeRound) return;
+      this.setData({ inStoreOpen: false, inStoreTag: '', inStoreTotal: '' });
+    }
+  },
+
+  async loadFeaturedPrices() {
+    try {
+      const { data } = await show<MpPrices>('/v1/prices');
+      const featuredPicks = buildFeaturedPicks(data, 6);
+      this.setData({ featuredPicks });
+    } catch {
+      // 取不到价目时不显示推荐横滑轨，不阻断首页
+    }
+  },
+
+  syncSupportUnread() {
+    fetchSupportUnread()
+      .then((u) => {
+        this.setData({ supportOpen: u.open, supportUnread: u.unreadCount });
+      })
+      .catch(() => undefined);
   },
 
   pickStore(index: number) {
@@ -244,7 +317,6 @@ Page({
     this.setData({ themeStyle, studioScreen });
   },
 
-  /** 只有首页版面里放了 member.* 数据字段时才去读 /v1/me，默认版面和未发布版面零额外请求 */
   async maybeLoadStudioMember() {
     const active = currentStudio();
     if (!active || !screenUsesMemberField(active.doc.screens.home)) {
@@ -302,6 +374,10 @@ Page({
       this.onSwitchHomeStore();
       return;
     }
+    if (this.data.bookTab === 'instore') {
+      wx.switchTab({ url: '/pages/trip/index' });
+      return;
+    }
     const kind = this.data.bookTab === 'space' ? 'space' : 'technician';
     wx.navigateTo({ url: `/pages/booking/index?kind=${kind}` });
   },
@@ -324,8 +400,8 @@ Page({
   onBanner(e: WechatMiniprogram.TouchEvent) {
     const b = this.data.banners[Number(e.currentTarget.dataset.index)];
     if (!b) return;
-    if (b.link === 'prices') wx.switchTab({ url: '/pages/prices/index' });
-    else if (b.link === 'guide') wx.switchTab({ url: '/pages/guide/index' });
+    if (b.link === 'prices') wx.navigateTo({ url: '/pages/prices/index' });
+    else if (b.link === 'guide') wx.navigateTo({ url: '/pages/guide/index' });
     else if (b.link === 'store') wx.pageScrollTo({ selector: '#store', offsetTop: -(this.data.statusBar + this.data.bar + 8), duration: 300 });
   },
 
@@ -342,18 +418,28 @@ Page({
   },
 
   onGuide() {
-    wx.switchTab({ url: '/pages/guide/index' });
+    wx.navigateTo({ url: '/pages/guide/index' });
   },
 
   onPillar(e: WechatMiniprogram.TouchEvent) {
     const p = String(e.currentTarget.dataset.p);
     if (p === 'experience') {
-      wx.switchTab({ url: '/pages/guide/index' });
+      wx.navigateTo({ url: '/pages/guide/index' });
       return;
     }
-    // TASTE：餐含在门票里，先看门票；WELLNESS：按摩、SPA、理疗
     appData().pricesTab = p === 'taste' ? 'tickets' : 'wellness';
-    wx.switchTab({ url: '/pages/prices/index' });
+    wx.navigateTo({ url: '/pages/prices/index' });
+  },
+
+  onPickFeatured(e: WechatMiniprogram.TouchEvent) {
+    const ds = e.currentTarget.dataset as { tab?: string; itemid?: string };
+    const itemId = Number(ds.itemid || 0);
+    if (ds.tab && ds.tab !== 'tickets' && ds.tab !== 'cat:餐饮' && itemId > 0) {
+      wx.navigateTo({ url: `/pages/booking/index?kind=technician&itemId=${itemId}` });
+      return;
+    }
+    if (ds.tab) appData().pricesTab = ds.tab;
+    wx.navigateTo({ url: '/pages/prices/index' });
   },
 
   onCode() {
@@ -364,8 +450,12 @@ Page({
     wx.switchTab({ url: '/pages/me/index' });
   },
 
+  onTrip() {
+    wx.switchTab({ url: '/pages/trip/index' });
+  },
+
   onBookings() {
-    wx.navigateTo({ url: '/pages/bookings/index' });
+    wx.switchTab({ url: '/pages/trip/index' });
   },
 
   onBill() {
@@ -380,12 +470,28 @@ Page({
     wx.navigateTo({ url: '/pages/coupons/index' });
   },
 
+  onInvite() {
+    wx.navigateTo({ url: '/pages/invite/index' });
+  },
+
+  onInviteClaim() {
+    wx.navigateTo({ url: '/pages/invite-claim/index' });
+  },
+
+  onCompareTiers() {
+    wx.navigateTo({ url: '/pages/tier-compare/index' });
+  },
+
   onMemberLevel() {
-    wx.navigateTo({ url: '/pages/member-level/index' });
+    wx.switchTab({ url: '/pages/member-level/index' });
   },
 
   onPrices() {
-    wx.switchTab({ url: '/pages/prices/index' });
+    wx.navigateTo({ url: '/pages/prices/index' });
+  },
+
+  onSupport() {
+    wx.navigateTo({ url: '/pages/support/index' });
   },
 
   onContact() {

@@ -303,6 +303,9 @@ describe('容错与动作执行（docs/STUDIO_MP.md 第 3.8、6 节）', () => {
     });
 
     runMpStudioAction({ action: 'open.page', arg: 'prices' });
+    runMpStudioAction({ action: 'open.page', arg: 'guide' });
+    runMpStudioAction({ action: 'open.page', arg: 'trip' });
+    runMpStudioAction({ action: 'open.page', arg: 'member-level' });
     runMpStudioAction({ action: 'open.page', arg: 'activity' });
     runMpStudioAction({ action: 'open.page', arg: 'activity' }, { currentRoute: 'pages/activity/index' });
     runMpStudioAction({ action: 'open.page', arg: 'code' }, { cardFrozen: true });
@@ -313,7 +316,10 @@ describe('容错与动作执行（docs/STUDIO_MP.md 第 3.8、6 节）', () => {
     runMpStudioAction({ action: 'unknown.act', arg: 'x' });
 
     expect(calls).toEqual([
-      'switchTab:/pages/prices/index',
+      'navigateTo:/pages/prices/index',
+      'navigateTo:/pages/guide/index',
+      'switchTab:/pages/trip/index',
+      'switchTab:/pages/member-level/index',
       'navigateTo:/pages/activity/index',
       'toast:会员已冻结，会员码用不了，请到前台咨询',
       'navigateTo:/pages/code/index',

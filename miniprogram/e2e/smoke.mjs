@@ -184,17 +184,31 @@ async function main() {
     check('首页：版头的标志', !!logo && String(await logo.attribute('src')).includes('/assets/brand/logo-stacked'));
     await shot('01-home');
 
-    // 价目表
-    page = await mp.switchTab('/pages/prices/index');
+    // 价目表（子页面）
+    page = await mp.navigateTo('/pages/prices/index');
     d = await waitData(page, (x) => x.status !== 'loading');
     check('价目表：分类与价格', d.status === 'ready' && d.tabs.length > 0 && d.rows.length > 0, `${d.tabs.length} 个分类`);
     await shot('02-prices');
+    await mp.navigateBack();
 
-    // 导览
-    page = await mp.switchTab('/pages/guide/index');
+    // 导览（子页面）
+    page = await mp.navigateTo('/pages/guide/index');
     d = await waitData(page, (x) => x.status !== 'loading');
     check('导览：楼层图或「还在准备」', d.status === 'ready' || d.status === 'empty', d.status);
     await shot('03-guide');
+    await mp.navigateBack();
+
+    // 行程中心（一级 Tab 2）
+    page = await mp.switchTab('/pages/trip/index');
+    d = await waitData(page, (x) => x.state !== 'loading');
+    check('行程中心：已加载手牌与预约状态', d.state === 'ready', String(d.state));
+    await shot('03b-trip');
+
+    // 会籍中心（一级 Tab 3）
+    page = await mp.switchTab('/pages/member-level/index');
+    d = await waitData(page, (x) => !x.loading);
+    check('会籍中心：展示等级列表', !d.loading && Array.isArray(d.allTiers) && d.allTiers.length === 6, String(d.viewingGrade));
+    await shot('03c-member-level');
 
     // 我的：没绑定 → 模拟绑定
     page = await mp.switchTab('/pages/me/index');

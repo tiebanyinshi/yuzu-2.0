@@ -1,36 +1,61 @@
-// 会员码（MP9）：门店系统签发，每 60 秒换一次（前一分钟的也认）；到前台出示，扫码盒扫一下就认出会员，不用报手机号。
-// 只用来认人，不代替用储值付款时的核对。门店连不上时拿不到新码，请到前台报手机号。打开时调亮屏幕、不息屏，离开时恢复。
+// 会员码页（v0.6.1 双页签升级）：
+//   · 「会员码」页签：门店系统签发，每 60 秒换一次（前一分钟的也认），到前台出示认人；
+//   · 「到店领礼核销码」页签：复用真实到店礼遇核销码（Code128C 条形码 + 二维码 + 左右切换 + 复制 + 刷新 + 独立核销整页）。
+// 打开时调亮屏幕、不息屏，离开时恢复原来的亮度（离开后才回来的亮度回调不再调亮）。
 import type { MpMe, MpMemberCode } from '../../../../src/shared/mp';
 import { isApiError, isOffline, member, messageOf } from '../../utils/api';
+import { drawBarcode } from '../../utils/barcode';
 import { groupCode } from '../../utils/format';
+import { loadMemberPerks, refreshGiftCode } from '../../utils/member-perks';
+import type { MemberGiftItem } from '../../utils/member-perks';
 import { drawQr, encodeDigits } from '../../utils/qr';
 
+type CodeTab = 'member' | 'gift';
 const QR_RPX = 440;
+const GIFT_BAR_W_RPX = 500;
+const GIFT_BAR_H_RPX = 90;
+const GIFT_QR_RPX = 340;
 
 Page({
   data: {
+    activeTab: 'member' as CodeTab,
     state: 'loading' as 'loading' | 'ready' | 'unbound' | 'offline' | 'error',
     message: '',
     digits: '',
     left: 60,
     who: '',
     qrPx: 220,
+    /** 到店领礼核销码双页签数据 */
+    gifts: [] as MemberGiftItem[],
+    giftIndex: 0,
+    giftCurrent: null as MemberGiftItem | null,
+    pendingGiftCount: 0,
+    giftCanPrev: false,
+    giftCanNext: false,
+    giftBarW: 250,
+    giftBarH: 45,
+    giftQrPx: 170,
   },
   timer: 0 as unknown as ReturnType<typeof setInterval> | 0,
   refreshAt: 0,
   busy: false,
   brightness: -1,
-  /** 页面在前台：离开以后才回来的亮度回调不再调亮（否则离开后屏幕一直最亮） */
   visible: false,
 
-  onLoad() {
+  onLoad(options?: { tab?: string }) {
     let width = 375;
     try {
       width = wx.getWindowInfo().windowWidth || width;
     } catch {
       // 用默认宽度
     }
-    this.setData({ qrPx: Math.round((QR_RPX * width) / 750) });
+    this.setData({
+      activeTab: options && options.tab === 'gift' ? 'gift' : 'member',
+      qrPx: Math.round((QR_RPX * width) / 750),
+      giftBarW: Math.round((GIFT_BAR_W_RPX * width) / 750),
+      giftBarH: Math.round((GIFT_BAR_H_RPX * width) / 750),
+      giftQrPx: Math.round((GIFT_QR_RPX * width) / 750),
+    });
     member<MpMe>('GET', '/v1/me')
       .then((me) => {
         if (me.member) this.setData({ who: me.member.name + ' · ' + me.member.grade.label });
@@ -41,6 +66,7 @@ Page({
   onShow() {
     this.visible = true;
     this.screen(true);
+    this.syncGifts();
     this.refresh();
     if (!this.timer) this.timer = setInterval(() => this.tick(), 1000);
   },
@@ -60,13 +86,11 @@ Page({
     this.screen(false);
   },
 
-  /** 调亮屏幕、不息屏；离开时恢复原来的亮度 */
   screen(on: boolean) {
     wx.setKeepScreenOn({ keepScreenOn: on }).catch(() => undefined);
     if (on) {
       wx.getScreenBrightness({
         success: (r) => {
-          // 读到亮度时已经离开了页面：不调亮（这时也没有要恢复的）
           if (!this.visible) return;
           if (this.brightness < 0) this.brightness = r.value;
           wx.setScreenBrightness({ value: 1 }).catch(() => undefined);
@@ -78,16 +102,34 @@ Page({
     }
   },
 
+  onTab(e: WechatMiniprogram.TouchEvent) {
+    const tab = String((e.currentTarget.dataset as { tab?: string }).tab || '') as CodeTab;
+    if (tab !== 'member' && tab !== 'gift') return;
+    if (tab === this.data.activeTab) return;
+    this.setData({ activeTab: tab }, () => {
+      if (tab === 'member') {
+        if (this.data.state === 'ready' && this.data.digits) {
+          this.draw(this.data.digits.replace(/\s/g, ''));
+        } else {
+          this.refresh();
+        }
+      } else {
+        this.syncGifts();
+      }
+    });
+  },
+
   async refresh() {
     if (this.busy) return;
     this.busy = true;
     try {
       const c = await member<MpMemberCode>('POST', '/v1/code', {});
-      // 按网关给的到期时间换码；手机时间不准时按 60 秒
       let ms = Date.parse(c.expiresAt) - Date.now();
       if (!isFinite(ms) || ms < 5000 || ms > c.refreshSeconds * 1000) ms = c.refreshSeconds * 1000;
       this.refreshAt = Date.now() + ms;
-      this.setData({ state: 'ready', digits: groupCode(c.code), left: Math.ceil(ms / 1000) }, () => this.draw(c.code));
+      this.setData({ state: 'ready', digits: groupCode(c.code), left: Math.ceil(ms / 1000) }, () => {
+        if (this.data.activeTab === 'member') this.draw(c.code);
+      });
     } catch (e) {
       this.refreshAt = Date.now() + 15000;
       if (isApiError(e) && e.code === 'MP_NOT_BOUND') this.setData({ state: 'unbound' });
@@ -122,6 +164,124 @@ Page({
         ctx.scale(dpr, dpr);
         drawQr(ctx as unknown as Parameters<typeof drawQr>[0], encodeDigits(code), px);
       });
+  },
+
+  // ── 到店领礼核销码 ──
+
+  syncGifts() {
+    const perks = loadMemberPerks();
+    const gifts = perks.gifts;
+    let idx = this.data.giftIndex;
+    if (idx >= gifts.length) idx = Math.max(0, gifts.length - 1);
+    const firstPending = gifts.findIndex((g) => g.status === 'pending');
+    if (!this.data.giftCurrent && firstPending >= 0) idx = firstPending;
+    const giftCurrent = gifts[idx] || null;
+    const pendingGiftCount = gifts.filter((g) => g.status === 'pending').length;
+
+    this.setData(
+      {
+        gifts,
+        giftIndex: idx,
+        giftCurrent,
+        pendingGiftCount,
+        giftCanPrev: idx > 0,
+        giftCanNext: idx < gifts.length - 1,
+      },
+      () => {
+        if (this.data.activeTab === 'gift' && giftCurrent) this.drawGiftCodes(giftCurrent);
+      },
+    );
+  },
+
+  drawGiftCodes(gift: MemberGiftItem) {
+    const fg = gift.status === 'claimed' ? '#ACA298' : '#1D1915';
+    let dpr = 2;
+    try {
+      dpr = wx.getWindowInfo().pixelRatio || 2;
+    } catch {
+      // 默认 2 倍
+    }
+    this.createSelectorQuery()
+      .select('#code-gift-barcode')
+      .fields({ node: true, size: true })
+      .select('#code-gift-qr')
+      .fields({ node: true, size: true })
+      .exec((res: { node?: WechatMiniprogram.Canvas; width?: number; height?: number }[]) => {
+        const barRes = res && res[0];
+        if (barRes && barRes.node) {
+          const bw = barRes.width || this.data.giftBarW;
+          const bh = barRes.height || this.data.giftBarH;
+          barRes.node.width = Math.round(bw * dpr);
+          barRes.node.height = Math.round(bh * dpr);
+          const bctx = barRes.node.getContext('2d');
+          if (bctx) drawBarcode(bctx, gift.code, barRes.node.width, barRes.node.height, fg, '#FFFFFF');
+        }
+        const qrRes = res && res[1];
+        if (qrRes && qrRes.node) {
+          const qpx = qrRes.width || this.data.giftQrPx;
+          qrRes.node.width = Math.round(qpx * dpr);
+          qrRes.node.height = Math.round(qpx * dpr);
+          const qctx = qrRes.node.getContext('2d');
+          if (qctx) drawQr(qctx, encodeDigits(gift.code), qrRes.node.width, fg, '#FFFFFF');
+        }
+      });
+  },
+
+  onGiftPrev() {
+    if (!this.data.giftCanPrev) return;
+    this.switchGiftIndex(this.data.giftIndex - 1);
+  },
+
+  onGiftNext() {
+    if (!this.data.giftCanNext) return;
+    this.switchGiftIndex(this.data.giftIndex + 1);
+  },
+
+  switchGiftIndex(nextIdx: number) {
+    const gifts = this.data.gifts;
+    if (nextIdx < 0 || nextIdx >= gifts.length) return;
+    const giftCurrent = gifts[nextIdx] || null;
+    this.setData(
+      {
+        giftIndex: nextIdx,
+        giftCurrent,
+        giftCanPrev: nextIdx > 0,
+        giftCanNext: nextIdx < gifts.length - 1,
+      },
+      () => {
+        if (giftCurrent) this.drawGiftCodes(giftCurrent);
+      },
+    );
+  },
+
+  onGiftCopy() {
+    const c = this.data.giftCurrent;
+    if (!c || c.status === 'claimed') return;
+    wx.setClipboardData({
+      data: c.code,
+      success: () => wx.showToast({ title: '已复制核销码', icon: 'none' }),
+    });
+  },
+
+  onGiftRefresh() {
+    const c = this.data.giftCurrent;
+    if (!c || c.status === 'claimed') return;
+    refreshGiftCode(c.id);
+    this.syncGifts();
+    wx.showToast({ title: '已刷新核销码', icon: 'none' });
+  },
+
+  onOpenGiftFull() {
+    const c = this.data.giftCurrent;
+    wx.navigateTo({ url: c ? `/pages/gift-verify/index?id=${c.id}` : '/pages/gift-verify/index' });
+  },
+
+  onGoGiftsList() {
+    wx.navigateTo({ url: '/pages/member-gifts/index' });
+  },
+
+  onGoRecharge() {
+    wx.navigateTo({ url: '/pages/recharge/index' });
   },
 
   onBind() {

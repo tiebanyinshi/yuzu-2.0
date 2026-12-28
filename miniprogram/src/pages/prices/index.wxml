@@ -20,16 +20,30 @@
       </view>
       <view class="rows">
         <view wx:for="{{rows}}" wx:key="key" class="item">
-          <image wx:if="{{item.image}}" class="item-img" src="{{item.image}}" mode="aspectFill" data-src="{{item.image}}" bindtap="onImage" />
-          <view class="item-main">
-            <text class="item-name">{{item.name}}</text>
-            <text wx:if="{{item.meta}}" class="item-meta">{{item.meta}}</text>
-            <text wx:if="{{item.intro}}" class="item-intro">{{item.intro}}</text>
+          <view class="item-row">
+            <image wx:if="{{item.image}}" class="item-img" src="{{item.image}}" mode="aspectFill" data-src="{{item.image}}" bindtap="onImage" />
+            <view class="item-main">
+              <text class="item-name">{{item.name}}</text>
+              <text wx:if="{{item.meta}}" class="item-meta">{{item.meta}}</text>
+              <text wx:if="{{item.intro}}" class="item-intro">{{item.intro}}</text>
+            </view>
+            <view class="item-prices">
+              <view wx:for="{{item.cells}}" wx:for-item="c" wx:key="label" class="cell">
+                <text wx:if="{{c.label}}" class="cell-k">{{c.label}}</text>
+                <text class="cell-v {{c.value === '—' ? 'none' : ''}}">{{c.value}}</text>
+              </view>
+            </view>
           </view>
-          <view class="item-prices">
-            <view wx:for="{{item.cells}}" wx:for-item="c" wx:key="label" class="cell">
-              <text wx:if="{{c.label}}" class="cell-k">{{c.label}}</text>
-              <text class="cell-v {{c.value === '—' ? 'none' : ''}}">{{c.value}}</text>
+          <view wx:if="{{item.bookable}}" class="item-foot">
+            <text class="if-tip">可选时段与技师 · 免收订金</text>
+            <view
+              class="if-book-btn"
+              hover-class="btn-hover"
+              data-itemid="{{item.itemId || 0}}"
+              data-category="{{item.category || ''}}"
+              bindtap="onBook"
+            >
+              <text>去预约 ›</text>
             </view>
           </view>
         </view>

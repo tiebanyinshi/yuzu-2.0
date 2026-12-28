@@ -1,4 +1,4 @@
-// 生成底部标签栏的图标（src/assets/tab/*.png）：细线图标，未选中用 #776C60、选中用 #1C1A17（与 app.json 的 tabBar 颜色一致）。
+// 生成底部标签栏的图标（src/assets/tab/*.png）：细线图标，未选中用 #7B7064、选中用 #20160F（与 app.json 的 tabBar 颜色一致）。
 // 微信要求标签栏图标是本地 PNG、不超过 40KB，建议 81×81。改了图形后在仓库根目录执行：node miniprogram/scripts/render-icons.mjs
 // 用仓库根目录装好的 Playwright（@playwright/test）带的 Chromium 截图。
 
@@ -20,11 +20,13 @@ try {
 // 24×24 的线稿（stroke-width 1.4，圆头圆角），画到 81×81
 const ICONS = {
   home: '<path d="M3.5 10.5 12 4l8.5 6.5"/><path d="M5.5 9v10.5h13V9"/><path d="M10 19.5v-5h4v5"/>',
+  trip: '<rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M8 3.5v4M16 3.5v4M4 10h16"/><path d="M8.5 14h3M8.5 17h7"/>',
+  member: '<path d="M4 9.5 7.2 5h9.6L20 9.5 12 19.5z"/><path d="M4 9.5h16"/><path d="M9.5 9.5 12 19.5l2.5-10"/>',
   prices: '<rect x="5" y="3.5" width="14" height="17" rx="1.5"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4"/>',
   guide: '<path d="M3.5 6.5 9 4.5l6 2 5.5-2v13l-5.5 2-6-2-5.5 2z"/><path d="M9 4.5v13M15 6.5v13"/>',
   me: '<circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20c.9-3.9 4-6 7.5-6s6.6 2.1 7.5 6"/>',
 };
-const COLORS = { '': '#776C60', '-on': '#1C1A17' };
+const COLORS = { '': '#7B7064', '-on': '#20160F' };
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 81, height: 81 }, deviceScaleFactor: 1 });

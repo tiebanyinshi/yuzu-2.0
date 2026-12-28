@@ -21,7 +21,7 @@ Page({
   },
 
   onMyLevel() {
-    wx.navigateTo({ url: '/pages/member-level/index' });
+    wx.switchTab({ url: '/pages/member-level/index' });
   },
 
   onBenefits() {

@@ -1,28 +1,100 @@
 <view class="page-root" style="{{themeStyle}}">
   <view class="view">
-    <view wx:if="{{state === 'loading'}}" class="wait">正在打开…</view>
-
-    <view wx:elif="{{state === 'unbound'}}" class="panel wait">
-      <text class="h3">先绑定会员</text>
-      <text>绑定后就能用会员码，到前台不用报手机号</text>
-      <button class="btn primary" hover-class="btn-hover" bindtap="onBind">去绑定</button>
-    </view>
-
-    <view wx:elif="{{state === 'offline' || state === 'error'}}" class="panel wait">
-      <text class="h3">{{state === 'offline' ? '门店系统连接中' : message}}</text>
-      <text>会员码暂时用不了，请到前台报手机号</text>
-      <button class="btn ghost" hover-class="btn-hover" bindtap="refresh">再试一次</button>
-    </view>
-
-    <block wx:else>
-      <view class="panel code-card">
-        <text class="eyebrow">Member Code</text>
-        <text wx:if="{{who}}" class="who">{{who}}</text>
-        <canvas id="qr" type="2d" class="qr" style="width: {{qrPx}}px; height: {{qrPx}}px;" aria-label="会员码二维码"></canvas>
-        <text class="digits">{{digits}}</text>
-        <text class="timer">每 60 秒自动更换 · 还有 {{left}} 秒</text>
+    <!-- 顶部双页签一键切换：会员码 / 到店领礼核销码 -->
+    <view class="code-seg">
+      <view class="cseg-btn {{activeTab === 'member' ? 'on' : ''}}" data-tab="member" bindtap="onTab">
+        <text>会员码</text>
       </view>
-      <text class="sub hint">到前台出示，扫码盒扫一下就能认出你，不用报手机号。截图过一会儿就失效。</text>
+      <view class="cseg-btn {{activeTab === 'gift' ? 'on' : ''}}" data-tab="gift" bindtap="onTab">
+        <text>到店领礼核销码{{pendingGiftCount > 0 ? ' (' + pendingGiftCount + ')' : ''}}</text>
+      </view>
+    </view>
+
+    <!-- 页签一：动态会员码 -->
+    <block wx:if="{{activeTab === 'member'}}">
+      <view wx:if="{{state === 'loading'}}" class="wait">正在打开…</view>
+
+      <view wx:elif="{{state === 'unbound'}}" class="panel wait">
+        <text class="h3">先绑定会员</text>
+        <text>绑定后就能用会员码，到前台不用报手机号</text>
+        <button class="btn primary" hover-class="btn-hover" bindtap="onBind">去绑定</button>
+      </view>
+
+      <view wx:elif="{{state === 'offline' || state === 'error'}}" class="panel wait">
+        <text class="h3">{{state === 'offline' ? '门店系统连接中' : message}}</text>
+        <text>会员码暂时用不了，请到前台报手机号</text>
+        <button class="btn ghost" hover-class="btn-hover" bindtap="refresh">再试一次</button>
+      </view>
+
+      <block wx:else>
+        <view class="panel code-card">
+          <text class="eyebrow">Member Code</text>
+          <text wx:if="{{who}}" class="who">{{who}}</text>
+          <canvas id="qr" type="2d" class="qr" style="width: {{qrPx}}px; height: {{qrPx}}px;" aria-label="会员码二维码"></canvas>
+          <text class="digits">{{digits}}</text>
+          <text class="timer">每 60 秒自动更换 · 还有 {{left}} 秒</text>
+        </view>
+        <text class="sub hint">到前台出示，扫码盒扫一下就能认出你，不用报手机号。截图过一会儿就失效。</text>
+      </block>
+    </block>
+
+    <!-- 页签二：到店领礼核销码 -->
+    <block wx:else>
+      <view wx:if="{{!giftCurrent}}" class="panel wait gift-empty">
+        <text class="eyebrow">Gift Verification</text>
+        <text class="h3">暂无待领取核销码</text>
+        <text class="gift-empty-sub">首次入档或升至新档位后，到店领礼核销码会自动同步在这里</text>
+        <view class="gift-empty-acts">
+          <button class="btn ghost" hover-class="btn-hover" bindtap="onGoGiftsList">查看领礼记录</button>
+          <button class="btn primary" hover-class="btn-hover" bindtap="onGoRecharge">去在线充值</button>
+        </view>
+      </view>
+
+      <block wx:else>
+        <view class="panel code-card">
+          <text class="eyebrow">Gift Verify Code</text>
+          <text class="gift-name">{{giftCurrent.name}}</text>
+          <text class="who">{{giftCurrent.source}} · {{giftCurrent.store}}</text>
+
+          <view class="g-bar-wrap {{giftCurrent.status === 'claimed' ? 'used' : ''}}">
+            <canvas
+              id="code-gift-barcode"
+              type="2d"
+              style="width: {{giftBarW}}px; height: {{giftBarH}}px;"
+              aria-label="礼遇核销条形码"
+            ></canvas>
+          </view>
+
+          <view class="g-code-row">
+            <text class="digits sm {{giftCurrent.status === 'claimed' ? 'used' : ''}}">{{giftCurrent.displayCode}}</text>
+            <text wx:if="{{giftCurrent.status !== 'claimed'}}" class="g-copy" hover-class="tap" bindtap="onGiftCopy">复制</text>
+          </view>
+
+          <view class="g-qr-row">
+            <view class="g-arrow {{giftCanPrev ? '' : 'off'}}" hover-class="tap" bindtap="onGiftPrev"><text>‹</text></view>
+            <view class="g-qr-box">
+              <canvas
+                id="code-gift-qr"
+                type="2d"
+                style="width: {{giftQrPx}}px; height: {{giftQrPx}}px;"
+                aria-label="礼遇核销二维码"
+              ></canvas>
+              <view wx:if="{{giftCurrent.status === 'claimed'}}" class="g-used-mask">
+                <view class="g-stamp"><text>已核销</text></view>
+              </view>
+            </view>
+            <view class="g-arrow {{giftCanNext ? '' : 'off'}}" hover-class="tap" bindtap="onGiftNext"><text>›</text></view>
+          </view>
+
+          <text class="timer">{{giftCurrent.status === 'claimed' ? ('核销于 ' + giftCurrent.claimedAt + ' · 已失效') : '前厅礼宾台出示此码核销，核销即失效'}}</text>
+
+          <view class="g-btns">
+            <button wx:if="{{giftCurrent.status !== 'claimed'}}" class="btn ghost g-btn" hover-class="btn-hover" bindtap="onGiftRefresh">刷新核销码</button>
+            <button class="btn primary g-btn" hover-class="btn-hover" bindtap="onOpenGiftFull">全屏出示核销码</button>
+          </view>
+        </view>
+        <text class="sub hint" hover-class="tap" bindtap="onGoGiftsList">查看全部待领取与已领取礼遇 ›</text>
+      </block>
     </block>
   </view>
 </view>

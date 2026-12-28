@@ -317,7 +317,7 @@ Page({
     const action = ds.action || 'none';
     if (action === 'transfer') this.onOpenTransfer();
     else if (action === 'leave_msg') this.onOpenLeaveMsg();
-    else if (action === 'open_prices') wx.switchTab({ url: '/pages/prices/index' });
+    else if (action === 'open_prices') wx.navigateTo({ url: '/pages/prices/index' });
     else if (action === 'open_gifts') wx.navigateTo({ url: '/pages/member-gifts/index' });
     else if (action === 'open_coupons') wx.navigateTo({ url: '/pages/coupons/index' });
     else if (action === 'open_records') this.onOpenRecords();
