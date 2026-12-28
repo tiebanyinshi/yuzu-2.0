@@ -11,7 +11,7 @@
  *
  * 认刷卡（需求方 2026-12-01「新版里所有敲手牌号的地方都认刷卡」）：规矩写在 cashierDeskCard.ts 文件头，共用部件是 deskCard.ts。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { DeskPending } from './DeskPending';
 import { useQueryClient } from '@tanstack/react-query';
@@ -73,7 +73,7 @@ import { withPins } from './deskMember';
 import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
-import { AWAY_PAY_OFF, AWAY_WALLET_HINT, awayPayRows, useAwayPayPlan, useCashierDeskAway } from './cashierDeskAway';
+import { AWAY_PAY_OFF, AWAY_WALLET_HINT, awayPayRows, useAwayPayPlan, useAwayRequest, useCashierDeskAway } from './cashierDeskAway';
 import { useCashierDeskResume } from './cashierDeskResume';
 import { CashierDeskAwayRecords } from './CashierDeskAwayList';
 import { deskSearchHandlers } from './cashierDeskSearch';
@@ -206,6 +206,7 @@ export function CashierDeskPage() {
   // CX78、CX79：按勾选定走哪条；已办团员离场的跟主手牌（或团里最后在店的几位）自动带上（cashierDeskTeam.ts ticksOf）
   const ticks = useMemo(() => ticksOf(mates, tickedIds), [mates, tickedIds]);
   const payIds = ticks.payIds;
+  const awayRequest = useAwayRequest({ selectedId, teamKey, payIds, open, paying, asking: !!ask });
   const stayIds = useMemo(() => mates.filter((m) => !m.teamLeft && choiceFor(m.visitId) === 'stay').map((m) => m.visitId), [mates, pickMap, scanned, payByMap]); // 被代付的付钱那张离场时也能（店主 2026-12-16）
   const skipIds = useMemo(() => mates.filter((m) => !payIds.includes(m.visitId)).map((m) => m.visitId), [mates, payIds]);
   // 左栏每张手牌的金额也按此刻计价（含门票）；有没勾的手牌时另取一次全组的
@@ -322,6 +323,7 @@ export function CashierDeskPage() {
     autoSubmit.current = false;
   };
   const startPay = () => {
+    if (awayRequest.pending()) return;
     if (!v) return gate.say();
     if (!open) return toast({ tone: 'info', title: `${v.tag.code} 已经结过账了` });
     if (block) return toast({ tone: 'error', title: block });
@@ -614,6 +616,7 @@ export function CashierDeskPage() {
   // 结账（回车、按钮、命令）：只勾了团员的办团员离场（1205-11、CX78 看勾选不看焦点，cashierDeskTeamLeave.tsx，团队先离场 8.3.39 I09 也在那里）；补录纸质单、加了别组手牌的照常收款；
   // 结账结果待确认时直接进收款去查回，不收预付、不问离场（payRoute，#332）
   const payKey = () => {
+    if (awayRequest.pending() || ask) return;
     const route = v ? payRoute({ locked: op.locked, open, backfill: backfill.state.active, merged: mates.some((m) => m.merged), stayOnly: payIds.length === 0 && stayIds.length > 0 }) : 'pay';
     if (v && !op.locked && !backfill.state.active && pbl.route) return void pbl.submit(); // 代付离场：不收钱（结账结果待确认时照常进收款去查回）
     // CX11：只有「买单不离场」、没有离场的：按那几张此刻的全额收预付（在焦点那张上收，几张的按张拆开记）
@@ -634,8 +637,8 @@ export function CashierDeskPage() {
   const payIdx = payMs.resolve(payM);
   const payMethod = payMs.list[payIdx]!;
   const payThis = payTyped === null ? payRemain : Math.min(payTyped, payRemain);
-  // AW19：外出选着会员卡时，按钮写这一下真扣多少（只付他自己那张），不写几张还差的合计；和回车记下的是同一个算法
-  const cardNow = awayPlan && payMethod.id === 'wallet' && payMembers ? walletPick({ members: payMembers, rows: pay.rows, rowCents: pay.rowCents, remaining: payRemain, typed: payTyped }) : null;
+  // 普通结账、团员离场和外出都按回车实际能扣的数显示，包括余额、额度和外出只付自己一张的限制。
+  const cardNow = payMethod.id === 'wallet' && payMembers ? walletPick({ members: payMembers, rows: pay.rows, rowCents: pay.rowCents, remaining: payRemain, typed: payTyped }) : null;
   const settle = useSettleReview(paying && payRemain <= 0);
   // 扫码支付那一组（扫到付款码、到账、查回、撤销这次扫码、等客人输密码时每 3 秒查一次）在 cashierDeskActions.ts
   // AW3：外出收预付扫的码记在要锁的这几张上
@@ -837,7 +840,8 @@ export function CashierDeskPage() {
 
   // 全页按键（照 demo）：敲字进命令栏；Tab 换手牌、空格勾 / 不勾；↑↓ 选明细行、→ 单项操作、Del 退项；
   // 回车 = 买单；收款时数字键加一笔、回车确认；Esc 一层层退（Ctrl+Z 去掉了，CX46）
-  useEffect(() => {
+  // 画出问题的同一轮就切换按键，避免已看见问题但回车仍由旧的账单处理。
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (composing(e)) return; // 输入法正在选字：回车是选字，不是开牌、收款（CX43）
       // 对话框、补单台、问一句开着时 F1–F12 也拦住：不刷新页面（F5）、不穿透到收银台（CX42）
@@ -847,6 +851,7 @@ export function CashierDeskPage() {
         return toast({ tone: 'info', title: ask ? '先回答上面这一句' : '先关掉对话框', body: '回车确定、Esc 取消，再按 F 键' });
       }
       if (document.querySelector('[role="dialog"]')) return;
+      if (e.key === 'Escape' && awayRequest.cancel()) return void e.preventDefault();
       if (e.key !== 'Escape' && dropArmed) setDropArmed(false);
       const desk = document.querySelector('[data-add-desk]');
       if (desk) {
@@ -1073,7 +1078,7 @@ export function CashierDeskPage() {
 
   // 命令（cmdXxx，在 cashierDeskActions.ts）：每次渲染拿此刻的状态现做一份。放在最后调，是因为它要用的状态这时都声明完了
   const {
-    cmdAway,
+    cmdAway: requestAway,
     cmdPrepay,
     cmdBenefit,
     cmdTagNote,
@@ -1147,6 +1152,7 @@ export function CashierDeskPage() {
   });
   const { cmd: cmdTicket, ...ticketCmd } = useTicketDowngrade({ v, changeType: changeTicketType, askFor, refreshTeam }); // 门票一键降档（8.3.31 I16）
   // 外出清单、几人一起外出、取消超时提醒、发卡台带来的外出（收银台改版 ⑤b CX30–CX37，cashierDeskAway.ts）
+  const cmdAway = (visit: VisitDetail) => awayRequest.run(visit, requestAway);
   const away = useCashierDeskAway({
     v,
     open,

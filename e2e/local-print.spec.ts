@@ -71,4 +71,60 @@ test.describe('本机打印', () => {
     await expect(page).toHaveURL(/\/print\/setup$/);
     await expect(page.getByTestId('local-print-setup')).toBeVisible();
   });
+
+  test('Mac USB 直连小票：开启、连接检测，测试小票按 576 点宽位图直发而不走浏览器打印', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '只在门店电脑尺寸执行一次');
+    await login(page);
+
+    const captured: { body: { slips?: Array<{ width: number; height: number; bitmapBase64: string }>; cut?: boolean } | null } = { body: null };
+    await page.route('http://127.0.0.1:17891/**', async (route) => {
+      const url = route.request().url();
+      if (url.endsWith('/health')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            connected: true,
+            printer: { vid: '0x04B8', pid: '0x0E27', manufacturer: 'EPSON', product: 'TM-T83III-S/C', serial: '58355A460116810000', endpointOut: '0x01' },
+          }),
+        });
+        return;
+      }
+      if (url.endsWith('/print/raster')) {
+        captured.body = JSON.parse(route.request().postData() ?? '{}');
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, printed: captured.body?.slips?.length ?? 1 }) });
+        return;
+      }
+      await route.abort();
+    });
+
+    await page.goto('/print/setup');
+    await page.getByTestId('local-print-mac-usb-toggle').check();
+    await expect(page.getByTestId('local-print-mac-usb-panel')).toBeVisible();
+    await page.getByTestId('local-print-mac-usb-check').click();
+    await expect(page.getByTestId('local-print-mac-usb-status')).toContainText('TM-T83III-S/C');
+
+    // 打开 80mm 测试小票页并点击「USB 直连打印」，确认未调用 window.print 且发出了 576 点宽非空黑白位图
+    await page.goto('/print/test-receipt');
+    await page.evaluate(() => {
+      (window as unknown as { __browserPrintCalled?: boolean }).__browserPrintCalled = false;
+      window.print = () => {
+        (window as unknown as { __browserPrintCalled?: boolean }).__browserPrintCalled = true;
+      };
+    });
+    await expect(page.getByTestId('print-now')).toContainText('USB 直连打印');
+    await page.getByTestId('print-now').click();
+    await expect(page.getByTestId('mac-usb-print-status')).toContainText('已通过 USB 直连打印');
+    expect(await page.evaluate(() => (window as unknown as { __browserPrintCalled?: boolean }).__browserPrintCalled)).toBe(false);
+    expect(captured.body?.cut).toBe(true);
+    expect(captured.body?.slips?.length).toBe(1);
+    const slip = captured.body!.slips![0]!;
+    expect(slip.width).toBe(576);
+    expect(slip.height).toBeGreaterThan(200);
+    const bytes = Buffer.from(slip.bitmapBase64, 'base64');
+    expect(bytes.length).toBe(72 * slip.height);
+    // 确认位图确实绘制了黑色文字与分隔线（非全白）
+    expect(bytes.some((b) => b !== 0)).toBe(true);
+  });
 });

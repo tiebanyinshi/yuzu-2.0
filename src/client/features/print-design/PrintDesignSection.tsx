@@ -29,6 +29,9 @@ import { PublicationGate, usePublication } from './PublicationGate';
 import { DrinkEditor } from './DrinkEditor';
 import './design.css';
 import { Options } from '../../components/ui';
+import { canvasToMonoSlip } from '../print/domToMonoBitmap';
+import { useLocalPrint } from '../print/localPrint';
+import { printSlipsToMacUsb } from '../print/macUsbClient';
 
 export function PrintDesignSection() {
   const { store, staff } = useSession();
@@ -94,6 +97,7 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
   const { busy, submit } = useSubmit((e) => say(errorMessage(e)));
   const [warning, warn] = useState('');
   const [clean, preview] = useState(false);
+  const { macUsbReceipt, macUsbUrl } = useLocalPrint();
   const paper = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; entry: PrintBlock; source: PrintLayout } | null>(null);
   const { blocks } = layout;
@@ -150,8 +154,17 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
     });
   }
   function test() {
-    const src = paper.current?.querySelector('canvas')?.toDataURL();
-    if (!src) return;
+    const canvas = paper.current?.querySelector('canvas');
+    if (!canvas) return;
+    if (!label && macUsbReceipt) {
+      void submit(async () => {
+        const slip = canvasToMonoSlip(canvas);
+        await printSlipsToMacUsb(macUsbUrl, [slip]);
+        say('已通过 Mac USB 直连打印试打样张（自适应半切）');
+      });
+      return;
+    }
+    const src = canvas.toDataURL();
     const win = window.open('', '_blank', 'width=580,height=760');
     if (!win) {
       say('请允许打开试打窗口');
