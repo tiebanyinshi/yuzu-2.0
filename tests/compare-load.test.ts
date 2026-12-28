@@ -44,6 +44,37 @@ describe('收银整单性能对照', () => {
     expect(report.rows).toContainEqual(expect.objectContaining({ label: '普通请求 P95', change: 0, worse: 0 }));
     expect(report.rows).toContainEqual(expect.objectContaining({ label: '每秒结清', change: 0, worse: 1 }));
   });
+  it('首单和后续单分别对照，保留全样本和吞吐变差的方向', () => {
+    const x = { ...sample('x'), firstSales: { count: 10, p50: 30, p95: 400, p99: 500 }, laterSales: { count: 90, p50: 20, p95: 42, p99: 60 } };
+    const y = { ...x, elapsedMs: 47000, firstSales: { ...x.firstSales, p95: 490 }, laterSales: { ...x.laterSales, p95: 37 } };
+    const { rows } = compareLoad([x], [y]);
+    expect(rows).toContainEqual(expect.objectContaining({ label: '整单 P95', change: 0 }));
+    expect(rows).toContainEqual(expect.objectContaining({ label: '每秒结清', worse: 1 }));
+    expect(rows).toContainEqual(expect.objectContaining({ label: '每台首单 P95', change: 90, worse: 1 }));
+    expect(rows).toContainEqual(expect.objectContaining({ label: '后续整单 P95', change: -5, worse: 0 }));
+    expect(rows).toContainEqual(expect.objectContaining({ label: '后续整单 P99', after: 60 }));
+    for (const bad of [
+      { firstSales: null },
+      { firstSales: { ...x.firstSales, count: 9 } },
+      { laterSales: null },
+      { laterSales: { ...x.laterSales, count: 91 } },
+      { laterSales: { ...x.laterSales, p99: 1 } },
+    ]) {
+      expect(() => compareLoad([x], [{ ...x, ...bad }])).toThrow(/样本/);
+    }
+  });
+  it('含旧版时保留原比较。只有首单时不把空样本当成零毫秒', () => {
+    const r = { ...sample('a'), tills: 100, tillsDone: 100 };
+    const first = { ...r, firstSales: r.sales, laterSales: null };
+    const old = { ...r, seed: 'b' };
+    const mixed = compareLoad([first, old], [first, old]);
+    expect(mixed.rows).toEqual(compareLoad([r], [r]).rows);
+    const only = compareLoad([first], [first]);
+    expect(only.rows).toContainEqual(expect.objectContaining({ label: '每台首单 P99', after: 500 }));
+    expect(only.rows).not.toContainEqual(expect.objectContaining({ label: '后续整单 P95' }));
+    expect(() => compareLoad([first], [{ ...first, laterSales: { ...r.sales, count: 0 } }])).toThrow(/后续/);
+    expect(() => compareLoad([first], [{ ...r, firstSales: r.sales }])).toThrow(/后续/);
+  });
   it('同组种子唯一，不能挑掉失败轮次或拼接不同负载', () => {
     const x = sample('x'),
       y = sample('y');

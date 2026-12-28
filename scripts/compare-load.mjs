@@ -36,12 +36,17 @@ function checkRun(r) {
     throw new Error('请求样本或耗时不符合容量验收条件');
   if (r.routes.some((t) => !Number.isSafeInteger(t?.count) || t.count <= 0 || !validTiming(t)) || r.routes.reduce((sum, t) => sum + t.count, 0) !== r.started)
     throw new Error('分接口的完成数与普通请求数不符');
+  if ('firstSales' in r || 'laterSales' in r) {
+    const later = r.completed - r.tills;
+    if (!validTiming(r.firstSales) || r.firstSales.count !== r.tills) throw new Error('首单样本与收银台数不符');
+    if (later ? !validTiming(r.laterSales) || r.laterSales.count !== later : r.laterSales !== null) throw new Error('后续整单样本与结清笔数不符');
+  }
   const stages = phases.map(([name, route]) => {
     const matches = r.routes.filter((t) => t?.route === route);
     if (matches.length !== 1 || matches[0].count !== r.completed || !validTiming(matches[0])) throw new Error(name + '样本与结清笔数不符');
     return matches[0].p95;
   });
-  return [r.sales.p95, r.sales.p99, ...stages, r.all.p95, (r.completed * 1000) / r.elapsedMs];
+  return [r.sales.p95, r.sales.p99, ...stages, r.all.p95, (r.completed * 1000) / r.elapsedMs, r.firstSales?.p95, r.firstSales?.p99, r.laterSales?.p95, r.laterSales?.p99];
 }
 
 function median(values) {
@@ -68,6 +73,11 @@ export function compareLoad(before, after) {
     return [values, b.get(seed)];
   });
   const labels = ['整单 P95', '整单 P99', ...phases.map(([name]) => name + ' P95'), '普通请求 P95', '每秒结清'];
+  // 旧文件没有分组，短轮次可能每台只做一单。有一轮缺样本就不比较该列，不单独挑有数据的轮次。
+  const rateIndex = labels.length - 1;
+  const runs = before.concat(after);
+  if (runs.every((r) => r.firstSales)) labels.push('每台首单 P95', '每台首单 P99');
+  if (runs.every((r) => r.laterSales)) labels.push('后续整单 P95', '后续整单 P99');
   const rows = labels.map((label, i) => {
     const delta = pairs.map(([x, y]) => y[i] - x[i]);
     return {
@@ -75,10 +85,10 @@ export function compareLoad(before, after) {
       before: median(pairs.map(([x]) => x[i])),
       after: median(pairs.map(([, y]) => y[i])),
       change: median(delta),
-      worse: delta.filter((d) => (i === labels.length - 1 ? d < 0 : d > 0)).length,
+      worse: delta.filter((d) => (i === rateIndex ? d < 0 : d > 0)).length,
     };
   });
-  return { pairs: pairs.length, minimumSales: Math.min(...before.concat(after).map((r) => r.completed)), rows };
+  return { pairs: pairs.length, minimumSales: Math.min(...runs.map((r) => r.completed)), tills: before[0].tills, rows };
 }
 
 function readRuns(file) {
@@ -101,6 +111,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`同负载 ${report.pairs} 对，每轮最少结清 ${report.minimumSales} 笔。耗时单位毫秒，变化取各对差值的中位数。`);
     console.table(report.rows.map((r) => ({ 指标: r.label, 对照: r.before.toFixed(2), 新版: r.after.toFixed(2), 变化: r.change.toFixed(2), 变差对数: r.worse })));
     if (report.pairs < 3 || report.minimumSales < 100) console.log('样本有限，尤其是 P99，只作排查线索。');
+    if (!report.rows.some((r) => r.label === '每台首单 P95')) console.log('含旧版数据，无法单列首单和后续整单。');
+    else {
+      console.log(`每轮首单 ${report.tills} 笔，后续最少 ${report.minimumSales - report.tills} 笔。少于 100 笔时 P99 是最大值。`);
+      if (report.minimumSales === report.tills) console.log('部分轮次没有后续整单，未作后续比较。');
+    }
     if (report.rows[0].change > 0) console.log('注意，整单 P95 变慢。逐步对照开牌、挂账、核价与结清，不能用普通请求的耗时替代。');
   } catch (error) {
     console.error(error.message);
