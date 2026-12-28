@@ -314,6 +314,18 @@ test('保安部、技术支持部与自建部门（8.2.41，店主 2026-11-30）
     expect(positionDefaults('front.lead', ALL_PERMISSIONS)).not.toContain('csReview.manage');
     expect(positionOf('cs.lead').legacyRole).toBe('backoffice');
   });
+  await step('小程序客服归业务录入，普通岗位单独授权，与内容维护互不包含', () => {
+    expect(PERMISSION_COLUMN['mp.support']).toBe('entry');
+    for (const { key } of POSITIONS) {
+      expect(positionDefaults(key, ALL_PERMISSIONS).includes('mp.support'), key).toBe(hasAllPermissions(key));
+    }
+    const manager = permissionsOf({ role: 'store_manager', position: null });
+    expect(manager).toContain('mp.content');
+    expect(manager).not.toContain('mp.support');
+    const seat = permissionsOf({ role: 'backoffice', position: 'cs.staff' }, { roles: {}, positions: { 'cs.staff': { add: ['mp.support'], remove: [] } } });
+    expect(seat).toContain('mp.support');
+    expect(seat).not.toContain('mp.content');
+  });
   await step('技术支持部在平台上的权限等同超级管理员：含店主专属的几项；个人微调不减', () => {
     for (const key of ['tech.lead', 'tech.staff'] as const) {
       expect(permissionsOf({ role: 'backoffice', position: key })).toEqual(ALL_PERMISSIONS);

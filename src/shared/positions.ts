@@ -318,6 +318,7 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'mp.booking': 'base',
   'studio.publish': 'base',
   'patrol.manage': 'base',
+  'mp.support': 'entry',
   // 差评评查（KF7）：登记、评查、转发是业务录入；看的是全部门的差评，但公示栏本来全店可看，不另算跨部门
   'csReview.manage': 'entry',
   'hr.attendance': 'entry',
@@ -997,8 +998,9 @@ export function positionsOfDepartment(dept: PositionDepartment): PositionKey[] {
   return [`${dept}.lead`, `${dept}.staff`, ...(EXTRA_POSITIONS[dept as LinedDepartment] ?? [])] as PositionKey[];
 }
 
-/** 总经办按列取默认权限时，排除专用账号权限、需单独授予的董事会看板权限，以及只给财务与店主的退储值审批（CZT7）。 */
+/** 总经办按列取默认权限时，排除专用账号权限、需单独授予的董事会看板和小程序客服权限，以及只给财务与店主的退储值审批（CZT7）。 */
 const GMO_EXCLUDE: readonly Permission[] = [
+  'mp.support',
   'member.lookup',
   'studio.edit',
   'location.report',
