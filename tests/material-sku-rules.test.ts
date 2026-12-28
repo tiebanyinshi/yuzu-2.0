@@ -203,9 +203,20 @@ describe('按《SKU 录入》表导入', () => {
     ];
     const p = await preview(book(rows));
     expect(p.format).toBe('sku');
-    // 有问题的行不占号：能建的几行接着排
+    // 有问题的行不占号，表内重复行默认保留第 4 行、跳过第 15 行（不进 failed）
     const free = await Promise.all([1, 2, 3, 4, 5].map((n) => next(n)));
     expect(p.ready.map((r) => [r.row, r.code])).toEqual([4, 8, 14, 16, 17].map((row, i) => [row, free[i]]));
+    expect(p.duplicateGroups).toEqual([
+      expect.objectContaining({
+        firstRow: 4,
+        name: '好的一行',
+        specification: '通用',
+        brand: '',
+        keepRow: 4,
+        rows: [expect.objectContaining({ row: 4 }), expect.objectContaining({ row: 15 })],
+      }),
+    ]);
+    expect(said(p.skipped, 15)).toContain('第 4 行');
     const want: [number, string[]][] = [
       [5, ['商品名称', '规格型号', '领用单位']],
       [6, ['对不上']],
@@ -215,11 +226,79 @@ describe('按《SKU 录入》表导入', () => {
       [11, ['保质期天数']],
       [12, ['不用填保质期']],
       [13, ['比库存上限还大']],
-      [15, ['第 4 行']],
       [18, ['一起填']],
     ];
     expect(p.failed.map((x) => x.row)).toEqual(want.map(([row]) => row));
     for (const [row, words] of want) for (const w of words) expect(said(p.failed, row), `第 ${row} 行`).toContain(w);
+  });
+  it('表内重复项：提醒后确认每组只导入一项（可切换保留行、不记为失败、不误报条码重复，首行有问题不拦后续有效行）', async () => {
+    await ctx.sql`INSERT INTO suppliers (code, name) VALUES ('DUP-S1', '去重测试供应商')`;
+    const quoteCols = ['供应商编码', '未税单价（元）', '价格有效期至'];
+    const rows = [
+      line('去重鲜虫草花', { 参考采购价: 10, 商品条码: '6901234560001' }), // 第 4 行
+      line('去重小葱', { 参考采购价: 3 }), // 第 5 行
+      line('去重鲜虫草花', { 参考采购价: 12.5, 商品条码: '6901234560001', 供应商编码: 'DUP-S1', '未税单价（元）': 11, 价格有效期至: '2099-12-31' }), // 第 6 行：和第 4 行同名称规格品牌，带同条码与报价
+      line('去重鲜虫草花', { 参考采购价: 14 }), // 第 7 行：3 行重复
+      line('去重小葱', { 参考采购价: 3.5 }), // 第 8 行：和第 5 行重复
+      line('去重首行坏', { 库存单位: null }), // 第 9 行：自己缺单位
+      line('去重首行坏', { 参考采购价: 6 }), // 第 10 行：前一行有问题，这一行完整有效，不应被拦
+    ];
+    const f = book(rows, [...HEAD, ...quoteCols]);
+    const p = await preview(f);
+    // 重复行不进 failed（只有第 9 行缺单位），同条码也不误报重复
+    expect(p.failed.map((x) => x.row)).toEqual([9]);
+    expect(p.duplicateGroups).toEqual([
+      expect.objectContaining({
+        firstRow: 4,
+        name: '去重鲜虫草花',
+        keepRow: 4,
+        rows: [
+          expect.objectContaining({ row: 4, refPriceCents: 1000, hasQuote: false }),
+          expect.objectContaining({ row: 6, refPriceCents: 1250, hasQuote: true }),
+          expect.objectContaining({ row: 7, refPriceCents: 1400, hasQuote: false }),
+        ],
+      }),
+      expect.objectContaining({
+        firstRow: 5,
+        name: '去重小葱',
+        keepRow: 5,
+        rows: [expect.objectContaining({ row: 5, refPriceCents: 300 }), expect.objectContaining({ row: 8, refPriceCents: 350 })],
+      }),
+    ]);
+    expect(p.ready.map((x) => x.row)).toEqual([4, 5, 10]);
+    expect(p.skipped.map((x) => x.row)).toEqual([6, 7, 8]);
+    // 没勾确认直接写入：拒绝（CHOICE_REQUIRED），不建任何一条
+    const blocked = await apply(f);
+    expect([blocked.status, blocked.body.error.code]).toEqual([422, 'CHOICE_REQUIRED']);
+    expect(await named('去重鲜虫草花')).toBeNull();
+    // 切换保留第 6 行（带报价、参考价 12.5 元）：预览更新，第 4、7 行跳过，报价跟着第 6 行建
+    const keepRows = [
+      { firstRow: 4, keepRow: 6 },
+      { firstRow: 5, keepRow: 5 },
+    ];
+    const p2 = await preview({ ...f, keepRows });
+    expect(p2.duplicateGroups[0]!.keepRow).toBe(6);
+    expect(p2.ready.map((x) => x.row)).toEqual([5, 6, 10]);
+    expect(p2.skipped.map((x) => x.row)).toEqual([4, 7, 8]);
+    expect(p2.quotes).toMatchObject([{ row: 6, materialName: '去重鲜虫草花', priceCents: 1100 }]);
+    // 指定不存在的保留行：写入报 IMPORT_STALE
+    const stale = await apply(f, { dedupeRows: true, keepRows: [{ firstRow: 4, keepRow: 99 }] });
+    expect([stale.status, stale.body.error.code]).toEqual([409, 'IMPORT_STALE']);
+    // 确认每组只导入一项后写入：只建 3 样（第 5、6、10 行），第 4、7、8 行记入 skipped，仅第 9 行在 failed
+    const key = randomUUID();
+    const r = await apply(f, { clientKey: key, dedupeRows: true, keepRows });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.import).toMatchObject({ createdCount: 3, quoteCount: 1 });
+    expect(r.body.import.skipped.map((x) => x.row)).toEqual([4, 7, 8]);
+    expect(r.body.import.failed.map((x) => x.row)).toEqual([9]);
+    expect(await named('去重鲜虫草花')).toMatchObject({ refPriceCents: 1250, barcode: '6901234560001' });
+    expect(await named('去重小葱')).toMatchObject({ refPriceCents: 300 });
+    expect(await named('去重首行坏')).toMatchObject({ refPriceCents: 600 });
+    // 同一个操作编号原样重提拿回原结果；改选不同保留行重提同一编号报 409
+    const replay = await apply(f, { clientKey: key, dedupeRows: true, keepRows });
+    expect([replay.status, replay.body.replayed, replay.body.import.id]).toEqual([200, true, r.body.import.id]);
+    const mismatch = await apply(f, { clientKey: key, dedupeRows: true, keepRows: [{ firstRow: 4, keepRow: 4 }] });
+    expect(mismatch.status).toBe(409);
   });
   it('价格记到分并提醒；没有单独一栏的记进备注；管法、启用状态、调整小类、供应商照表', async () => {
     await ctx.sql`INSERT INTO suppliers (code, name) VALUES ('SKU-S1', '示例供应商')`;

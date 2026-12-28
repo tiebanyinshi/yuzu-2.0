@@ -998,6 +998,34 @@ export interface MaterialImportQuote {
   existingMaterial: boolean;
 }
 
+/** 表内重复项中的一行（名称、规格、品牌都一样，提醒后支持每组只导入其中一行） */
+export interface MaterialImportDuplicateRow {
+  row: number;
+  code: string;
+  category: string;
+  unit: string;
+  refPriceCents: number | null;
+  hasQuote: boolean;
+  hasPictures: boolean;
+}
+/** 表内名称、规格、品牌都一样的一组重复行（至少 2 行） */
+export interface MaterialImportDuplicateGroup {
+  /** 这一组最先出现的那一行（稳定标识） */
+  firstRow: number;
+  name: string;
+  specification: string;
+  brand: string;
+  /** 按表里先后排的全部重复行 */
+  rows: MaterialImportDuplicateRow[];
+  /** 当前计划保留导入的那一行（默认 firstRow） */
+  keepRow: number;
+}
+/** 重复组指定保留哪一行 */
+export interface MaterialImportDuplicatePick {
+  firstRow: number;
+  keepRow: number;
+}
+
 export interface MaterialImportPreview {
   fileName: string;
   fileSha256: string;
@@ -1020,6 +1048,8 @@ export interface MaterialImportPreview {
   overwriteOld: boolean;
   /** 名称和规格相同、编码不同的行（ES51）；没选的不算在 ready、updates 里，选过的照选的算 */
   sameNames: MaterialImportSameName[];
+  /** 表内名称、规格、品牌都一样的重复项（提醒后可确认每组只导入其中一行，其余跳过） */
+  duplicateGroups: MaterialImportDuplicateGroup[];
   /** 表里像编码的列（两列以上时页面上让导入的人定每一列的用途） */
   codeColumns: MaterialCodeColumn[];
   /** 这次预览按的用途（导入的人选的，或按表头猜的）；needsCodeChoice 时为 null */
