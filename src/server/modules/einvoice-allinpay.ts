@@ -515,10 +515,17 @@ async function checkSending(deps: Deps, api: AllinpayInvoiceApi, r: DueRow, now:
   }
   if (s.status === 'none') {
     if (elapsed >= EINVOICE_GIVE_UP_AFTER_MS) {
+      // 放回申请中与保留旧号同一条语句完成。若申请已被别的操作改掉，不会凭空生成补查。
       await deps.sql`
-        UPDATE invoice_requests
-        SET issued_via = NULL, provider_status = 'none', provider_error = '交了 30 分钟，通联一直查不到这张开票申请：请重新交或手工开', provider_next_check_at = NULL, version = version + 1
-        WHERE ${stillOurs(deps.sql)}`;
+        WITH abandoned AS (
+          UPDATE invoice_requests
+          SET issued_via = NULL, provider_status = 'none', provider_error = '交了 30 分钟，通联一直查不到这张开票申请：请重新交或手工开', provider_next_check_at = NULL, version = version + 1
+          WHERE ${stillOurs(deps.sql)}
+          RETURNING id, provider_order_no
+        )
+        INSERT INTO einvoice_followups (request_id, order_no, abandoned_at, next_check_at)
+        SELECT id, provider_order_no, ${now}, ${new Date(now.getTime() + 15 * MIN)} FROM abandoned
+        ON CONFLICT (order_no) DO NOTHING`;
       return;
     }
     if (r.providerStatus === 'submitted' && elapsed >= EINVOICE_RESEND_AFTER_MS) {
@@ -860,7 +867,7 @@ export async function sweepEinvoice(deps: Deps, now = new Date()): Promise<numbe
   if (!api) return 0;
   let n = 0;
   const errors: unknown[] = [];
-  for (const step of [sweepRequests, sweepQr]) {
+  for (const step of [sweepRequests, sweepQr, sweepOldOrders]) {
     try {
       n += await step(deps, api, now);
     } catch (error) {
@@ -872,6 +879,38 @@ export async function sweepEinvoice(deps: Deps, now = new Date()): Promise<numbe
 }
 
 // ───────────────────────── 设置页、接口 ─────────────────────────
+
+/** 旧号只查不交，不修改原申请。先用一条短语句领取，事务外查通联。失败留下 15 分钟退避，旧回包不能覆盖后来一轮。 */
+async function sweepOldOrders(deps: Deps, api: AllinpayInvoiceApi, now: Date): Promise<number> {
+  const lease = new Date(now.getTime() + 15 * MIN);
+  const rows = await deps.sql<{ orderNo: string; abandonedAt: Date; detectedAt: Date | null }[]>`
+    WITH due AS (
+      SELECT order_no FROM einvoice_followups WHERE next_check_at <= ${now}
+      ORDER BY next_check_at, order_no LIMIT 5 FOR UPDATE SKIP LOCKED
+    )
+    UPDATE einvoice_followups f SET next_check_at = ${lease}
+    FROM due WHERE f.order_no = due.order_no RETURNING f.order_no, f.abandoned_at, f.detected_at`;
+  await eachIsolated(
+    rows,
+    async (r) => {
+      const { status } = await api.status({ orderNo: r.orderNo });
+      const reversed = status === 'REVERSED';
+      const issued = ['ISSUED', 'REVERSE_ACCEPTED', 'REVERSE_FAILED'].includes(status);
+      const age = now.getTime() - new Date(r.abandonedAt).getTime();
+      // 旧号已开票，只有确认冲红才撤下。仍在受理的也不能按「查不到」停止。
+      const done = reversed || (!r.detectedAt && (status === 'ISSUE_FAILED' || (status === 'none' && age >= 3 * DAY)));
+      const delay = issued || r.detectedAt ? HOUR : age < DAY ? 6 * HOUR : DAY;
+      await deps.sql`
+        UPDATE einvoice_followups
+        SET checked_at = ${now}, next_check_at = ${done ? null : new Date(now.getTime() + delay)},
+            detected_at = CASE WHEN ${issued} THEN coalesce(detected_at, ${now}) ELSE detected_at END,
+            reversed_at = CASE WHEN ${reversed} THEN ${now} ELSE reversed_at END
+        WHERE order_no = ${r.orderNo} AND next_check_at = ${lease}`;
+    },
+    (r) => `补查旧开票单号 ${r.orderNo}`,
+  );
+  return rows.length;
+}
 
 export async function einvoiceSettingsView(deps: Deps, db: Db): Promise<EinvoiceSettingsView> {
   const rules = await loadEinvoiceRules(db);
@@ -891,7 +930,19 @@ export async function einvoiceSettingsView(deps: Deps, db: Db): Promise<Einvoice
     activeRequestNo: r.activeRequestNo,
     createdAt: new Date(r.createdAt).toISOString(),
   }));
-  return { rules, configured: !!cfg, env: cfg?.env ?? null, active: blockers.length === 0, blockers, duplicates };
+  const lateIssues = await db<{ orderNo: string; requestNo: string; detectedAt: Date }[]>`
+    SELECT f.order_no, i.request_no, f.detected_at
+    FROM einvoice_followups f JOIN invoice_requests i ON i.id = f.request_id
+    WHERE f.detected_at IS NOT NULL AND f.reversed_at IS NULL ORDER BY f.detected_at DESC, f.order_no`;
+  return {
+    rules,
+    configured: !!cfg,
+    env: cfg?.env ?? null,
+    active: blockers.length === 0,
+    blockers,
+    duplicates,
+    lateIssues: lateIssues.map((r) => ({ orderNo: r.orderNo, requestNo: r.requestNo, detectedAt: new Date(r.detectedAt).toISOString() })),
+  };
 }
 
 export function registerEinvoiceRoutes(app: FastifyInstance, deps: Deps) {

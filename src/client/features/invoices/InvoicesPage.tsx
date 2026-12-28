@@ -606,7 +606,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
     >
       <div className="grid gap-3 sm:grid-cols-2" data-testid="invoice-create">
         <div className="sm:col-span-2">
-          <InvoiceScanButton onResult={applyScan} disabled={busy} />
+          <InvoiceScanButton catalog={meta} onResult={applyScan} disabled={busy} />
         </div>
         <Field label={rec.label('发票类型', 'kind')} htmlFor="inv-kind" hint={def ? (def.certify ? '要认证：登记后记「待认证」' : '不用认证') : meta.error ? errorMessage(meta.error) : undefined}>
           <Select

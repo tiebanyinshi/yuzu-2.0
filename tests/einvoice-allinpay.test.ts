@@ -278,8 +278,62 @@ test('通联全电发票', async ({ step }) => {
     const gave = await view(rb.id);
     expect(gave).toMatchObject({ status: 'requested', issuedVia: null, allinpay: { status: 'none', label: '通联没收到' } });
     expect(gave.allinpay.error).toContain('30 分钟');
+    const waiting = await ctx.sql`SELECT order_no FROM einvoice_followups WHERE request_id = ${rb.id} AND next_check_at IS NOT NULL`;
+    expect(waiting).toEqual([{ orderNo: rb.allinpay!.orderNo }]);
+    const stillDue = async () => {
+      const [row] = await ctx.sql`SELECT next_check_at IS NOT NULL AS planned FROM einvoice_followups WHERE request_id = ${rb.id}`;
+      return row!.planned;
+    };
+    await sweepAt(16 * MIN);
+    expect(await stillDue()).toBe(true);
+    await sweepAt(3 * 24 * H);
+    expect(await stillDue()).toBe(false);
+    expect(issueCalls(rb.allinpay!.orderNo)).toHaveLength(2);
     expect((await api(ctx.app, payer, 'GET', '/api/erp/sales-invoices?status=failed')).body.rows.map((r: { id: number }) => r.id)).toContain(rb.id);
     fake.issueScript.length = 0;
+  });
+
+  await step('超时后换号，旧号迟到开票只提醒财务，重复补查不重交、不改新票，冲红后撤下', async () => {
+    fresh();
+    const sale = await pay();
+    fake.issueScript.push('lost-done');
+    const req = await ask(sale.id, 4_500);
+    await sweepAt(20_000);
+    const old = fake.invoice(req.allinpay!.orderNo)!;
+    // 模拟平台受理了但索引尚不可见，延后本机仿通联的可查询时间。
+    old.createdAt += 40 * MIN;
+    await sweepAt(EINVOICE_GIVE_UP_AFTER_MS);
+    const gave = await view(req.id);
+    expect(gave.allinpay.status).toBe('none');
+    const again = await api(ctx.app, payer, 'POST', `/api/erp/sales-invoices/${req.id}/provider`, { version: gave.version });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    const current = again.body.allinpay.orderNo as string;
+    expect(current).not.toBe(old.orderNo);
+    await sweepAt(20_000);
+    fake.settle();
+    await sweepAt(2 * MIN);
+    const active = await view(req.id);
+    expect(active).toMatchObject({ status: 'issued', allinpay: { orderNo: current } });
+    const warnings = async () => {
+      const response = await api(ctx.app, payer, 'GET', '/api/erp/einvoice/settings');
+      return (response.body.lateIssues as { orderNo: string; requestNo: string }[]).filter((row) => row.orderNo === old.orderNo);
+    };
+    expect(await warnings()).toEqual([]);
+    advance(16 * MIN);
+    const now = new Date(Date.now() + ahead);
+    const count = () => fake.calls.filter((c) => c.path.endsWith('/getRecordStatus') && c.fields.cusorderid === old.orderNo).length;
+    const previous = count();
+    await Promise.all([sweepEinvoice(deps(), now), sweepEinvoice(deps(), now)]);
+    expect(count()).toBe(previous + 1);
+    expect(await warnings()).toEqual([expect.objectContaining({ requestNo: active.requestNo, orderNo: old.orderNo })]);
+    await sweepAt(H + MIN);
+    expect(await warnings()).toHaveLength(1);
+    expect(issueCalls(old.orderNo)).toHaveLength(1);
+    expect(issueCalls(current)).toHaveLength(1);
+    old.status = 'REVERSED';
+    await sweepAt(H + MIN);
+    expect(await warnings()).toEqual([]);
+    expect(await view(req.id)).toMatchObject({ status: 'issued', version: active.version, allinpay: { orderNo: current } });
   });
 
   await step('原样重交：查不到再交的那一次照当时交的内容，中途改了开票设置也不变（Codex #881 P1）', async () => {

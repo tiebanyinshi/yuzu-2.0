@@ -12,7 +12,8 @@ import type { GuestHandledRow, PendingGuest } from '@shared/guest-pending';
 import { formatYuan, parseYuan } from '@shared/money';
 import { ticketExtraOf } from '@shared/ticket-pick';
 import { api } from '../../lib/api';
-import { cn, formatDateTime, formatRecent, formatTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime, formatRecent, formatTime } from '../../lib/utils';
+import { retryPost } from '../../lib/retryPost';
 import { LoadFailed } from '../../components/LoadFailed';
 import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Segmented, Skeleton } from '../../components/ui';
@@ -339,10 +340,10 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
     const note = await kit.askFor({ title: '备注', prompt: '写一句备注，回车记下', placeholder: '例如 客人对花生过敏' });
     if (!note) return;
     try {
-      await api.post<VisitDetail>(`/api/frontdesk/visits/${x.id}/remarks`, { clientKey: uuid(), scope: scope === 'group' ? 'group' : 'single', note: note.slice(0, 200) });
+      await retryPost<VisitDetail>(`/api/frontdesk/visits/${x.id}/remarks`, { scope: scope === 'group' ? 'group' : 'single', note: note.slice(0, 200) });
       after(x, '备注记下了');
     } catch (e) {
-      fail(e, '备注没记上');
+      fail(e, '备注尚未确认，请核对后按原内容重试');
     }
   };
   const cardCategory = async (x: VisitDetail) => {
