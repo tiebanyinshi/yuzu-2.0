@@ -580,18 +580,42 @@ test('会员卡收外出预付：只付会员自己那张的，差的换现金�
     await page.keyboard.press('F2');
     await expect(ask).toContainText('客人回来了？');
     await keysReady(page);
-    await page.keyboard.press('Enter');
-    await expect(page.getByText(`手牌 ${a} 已解锁`)).toBeVisible();
-    const items = (
-      (await (await page.request.get('/api/catalog')).json()) as { items: { id: number; price: number; active: boolean; technicianRequired: boolean; gender: string | null; prices?: unknown[] }[] }
-    ).items;
-    const item = items.find((i) => i.active && !i.technicianRequired && !i.gender && (i.prices ?? []).length === 1 && i.price >= 3000)!;
-    const charge = await page.request.post(`/api/frontdesk/visits/${idOf(a)}/charges`, { data: { clientKey: randomUUID(), lines: [{ itemId: item.id, quantity: 1 }], expectedTotal: item.price } });
-    expect(charge.status(), await charge.text()).toBe(200);
-    const more = await dueOf(a);
-    expect(more).toBeGreaterThan(0);
-    await page.keyboard.press('F2');
-    await expect(ask).toContainText(`手牌 ${a}：不限时 · 手牌放前台 · 应收 ${formatYuan(more)}`);
+    // 解锁成功后立即再按 F2。拖住这张来访详情的刷新，不能让旧锁把第二次外出变成再次解锁。
+    await page.evaluate((id) => {
+      const fetchNow = window.fetch;
+      const held = new Promise<void>((resolve) => {
+        window.addEventListener(
+          'release-visit-detail',
+          () => {
+            window.fetch = fetchNow;
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      window.fetch = async (input, init) => {
+        const response = await fetchNow.call(window, input, init);
+        if (new URL(response.url).pathname === `/api/frontdesk/visits/${id}`) await held;
+        return response;
+      };
+    }, idOf(a));
+    let more: number;
+    try {
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`手牌 ${a} 已解锁`)).toBeVisible();
+      const items = (
+        (await (await page.request.get('/api/catalog')).json()) as { items: { id: number; price: number; active: boolean; technicianRequired: boolean; gender: string | null; prices?: unknown[] }[] }
+      ).items;
+      const item = items.find((i) => i.active && !i.technicianRequired && !i.gender && (i.prices ?? []).length === 1 && i.price >= 3000)!;
+      const charge = await page.request.post(`/api/frontdesk/visits/${idOf(a)}/charges`, { data: { clientKey: randomUUID(), lines: [{ itemId: item.id, quantity: 1 }], expectedTotal: item.price } });
+      expect(charge.status(), await charge.text()).toBe(200);
+      more = await dueOf(a);
+      expect(more).toBeGreaterThan(0);
+      await page.keyboard.press('F2');
+      await expect(ask).toContainText(`手牌 ${a}：不限时 · 手牌放前台 · 应收 ${formatYuan(more)}`);
+    } finally {
+      await page.evaluate(() => window.dispatchEvent(new Event('release-visit-detail')));
+    }
     await keysReady(page);
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('pay-wallet-left')).toHaveAttribute('data-left', String(more));

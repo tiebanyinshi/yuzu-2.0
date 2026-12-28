@@ -20,10 +20,10 @@ import { normalizeTagCode } from '@shared/frontdesk';
 import {
   countsAtCheckout,
   DEPOSIT_REFUND_REF_REQUIRED,
-  MAX_TAG_DEPOSIT,
   refundsByOrigin,
   TAG_DEPOSIT_METHOD_LABELS,
   TAG_DEPOSIT_METHODS,
+  TAG_DEPOSIT_SAFE_MAX_CENTS,
   type HeldDepositMethod,
   type TagDeposit,
   type TagDepositRefundKind,
@@ -46,12 +46,14 @@ import { assertDepositNotLocking } from './away-lock';
 import { assertPinInTx, PayPinField, verifyPayPinsForOp, type PinProofs } from './pay-pin';
 import type { HkdPaid } from './checkout-payments';
 
+/** 押金 / 预付单笔金额校验（整数分，仅受防溢出技术上限 TAG_DEPOSIT_SAFE_MAX_CENTS 约束；业务上限在事务内按 frontdesk_rules.tagDepositMaxCents 核对） */
+const depositAmount = (label: string, positiveMsg = `${label}必须大于 0`) =>
+  z.number(`${label}必须是数字`).int(`${label}必须精确到分`).positive(positiveMsg).max(TAG_DEPOSIT_SAFE_MAX_CENTS, `${label}过大`);
+
 export const CollectDepositInput = z
   .object({
     clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-    amount: cents('押金')
-      .positive('押金必须大于 0')
-      .max(MAX_TAG_DEPOSIT, `押金最多 ${formatYuan(MAX_TAG_DEPOSIT)}`),
+    amount: depositAmount('押金'),
     method: z.enum(TAG_DEPOSIT_METHODS, '请选择押金的收款方式'),
     reason: z.string('请写为什么收押金').trim().min(2, '请写为什么收押金（至少 2 个字）').max(64, '原因最多 64 字'),
     ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
@@ -79,9 +81,7 @@ export const CollectDepositInput = z
 export const PrepayPayment = z
   .object({
     method: z.enum(['cash', 'wechat', 'alipay', 'bank_card'], '一起收的预付只收现金、微信、支付宝、银行卡'),
-    amount: cents('金额')
-      .positive('金额必须大于 0')
-      .max(MAX_TAG_DEPOSIT, `一笔最多 ${formatYuan(MAX_TAG_DEPOSIT)}`),
+    amount: depositAmount('金额'),
     ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
     payTxId: z.number().int().positive().optional(),
   })
@@ -99,9 +99,7 @@ export const SplitDepositInput = z
       .array(
         z.object({
           visitId: z.number().int().positive(),
-          amount: cents('预付')
-            .positive('每张都要大于 0')
-            .max(MAX_TAG_DEPOSIT, `一张最多 ${formatYuan(MAX_TAG_DEPOSIT)}`),
+          amount: depositAmount('预付', '每张都要大于 0'),
         }),
       )
       .min(2, '至少两张手牌才拆')
@@ -271,9 +269,13 @@ export async function insertDeposit(
   const roundOff = a.roundOff ?? 0;
   // 防并发 BK4：预付收的就是这张单的钱，别处还在收、或收了没入账的先处理；固定押金不是，照收
   if (input.kind !== 'deposit' && !a.paySettled) await assertNoOpenPay(tx, { visitIds: [visit.id], tableSessionIds: [] }, '收预付');
-  // 门店设的单笔上限（8.3.28 I05：默认 ¥100,000，后台「收银台」可调低）
-  const max = Math.min(MAX_TAG_DEPOSIT, (await loadFrontdeskRules(tx)).tagDepositMaxCents);
-  if (input.amount > max) throw unprocessable('DEPOSIT_TOO_LARGE', `一笔押金 / 预付最多 ${formatYuan(max)}（后台「收银台」设的上限）`);
+  // 防溢出技术上限兜底（即使内部调用方绕过 Zod 直接调 insertDeposit，也不落超安全整数上限的数）
+  if (!Number.isInteger(input.amount) || input.amount <= 0 || input.amount > TAG_DEPOSIT_SAFE_MAX_CENTS) {
+    throw unprocessable('DEPOSIT_AMOUNT_INVALID', '押金 / 预付金额不正确或超出系统允许范围');
+  }
+  // 门店设的单笔上限（店主 2026-12-28 YJ1 取消 10 万硬上限：默认 null = 不限金额；后台「收银台」手动填了上限时严格拦截）
+  const max = (await loadFrontdeskRules(tx)).tagDepositMaxCents;
+  if (max !== null && input.amount > max) throw unprocessable('DEPOSIT_TOO_LARGE', `一笔押金 / 预付最多 ${formatYuan(max)}（后台「收银台」设的上限）`);
   const date = await businessDate(tx, deps, at);
   const depositNo = await nextDocNo(tx, 'tag_deposit', 'YJ', date);
   const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;

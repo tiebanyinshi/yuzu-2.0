@@ -13,7 +13,7 @@
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { formatYuan } from '@shared/money';
-import { MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
+import { TAG_DEPOSIT_SAFE_MAX_CENTS } from '@shared/tag-deposit';
 import { PREAUTH_REF_PATTERN, normalizePreauthRef, preauthDueSoon, type TeamPreauth } from '@shared/team-preauth';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
@@ -21,7 +21,7 @@ import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
-import { cents, idParam, parse } from '../../lib/validate';
+import { idParam, parse } from '../../lib/validate';
 import { assertOpen, businessDate, hashRequest, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey } from './common';
 import { getVisit } from './visits';
 
@@ -31,9 +31,7 @@ const posRef = (label: string) =>
     .string(`请填${label}`)
     .transform((v) => normalizePreauthRef(v))
     .pipe(z.string().regex(PREAUTH_REF_PATTERN, `${label}是 POS 小票上的参考号：4–32 位字母或数字`));
-const amount = cents('预授权金额')
-  .positive('预授权金额必须大于 0')
-  .max(MAX_TAG_DEPOSIT, `一笔最多 ${formatYuan(MAX_TAG_DEPOSIT)}`);
+const amount = z.number('预授权金额必须是数字').int('预授权金额必须精确到分').positive('预授权金额必须大于 0').max(TAG_DEPOSIT_SAFE_MAX_CENTS, '预授权金额过大');
 
 const RegisterInput = z.object({
   clientKey,

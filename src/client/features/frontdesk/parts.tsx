@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { AlarmClock, Crown, DoorOpen, Link2, Lock, LockKeyhole, Sparkles, TriangleAlert, UserRound } from 'lucide-react';
 import { awayDueMinutes, awayTicketShortLabel, awayUntilText } from '@shared/away-lock';
-import { kidsCount, kidsLabel, tagArea, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type HandTag, type TagKind, type TagServiceStatus, type TagZone } from '@shared/frontdesk';
+import { kidsCount, kidsLabel, tagArea, tagHasLockerAlarm, TAG_SERVICE_LABELS, ZONE_LABELS, type BoardTag, type HandTag, type TagKind, type TagServiceStatus, type TagZone } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
 import { categoryMark } from '@shared/frontdesk-v8223';
 import { pendingReasons, type PendingInput } from '@shared/guest-pending';
@@ -16,8 +16,9 @@ export const ZONE_STYLE: Record<TagZone, { chip: string; strip: string; soft: st
   child: { chip: 'bg-moss-soft text-moss', strip: 'bg-moss', soft: 'bg-moss-soft/60', text: 'text-moss' },
 };
 
-/** 手牌柜「暂停使用 / 维修中」的颜色（后台手牌池、前台选牌一致）：暂停 = 柚黄，维修 = 深墨底（房态四色只给房态用） */
+/** 手牌柜「待清洁 / 暂停使用 / 维修中」的颜色（后台手牌池、前台选牌一致）：待清洁 = 湖水蓝（对应泰格蓝光脏柜），暂停 = 柚黄，维修 = 深墨底（房态四色只给房态用） */
 export const TAG_SERVICE_STYLE: Record<Exclude<TagServiceStatus, 'normal'>, string> = {
+  cleaning: 'border-lake/50 bg-lake-soft text-lake',
   paused: 'border-yuzu-deep/50 bg-yuzu-soft text-yuzu-deep',
   repair: 'border-ink-2 bg-ink-2 text-paper',
 };
@@ -364,29 +365,37 @@ export function TagChip({
   onClick: () => void;
 }) {
   const out = outOf(tag);
-  const state = tag.locked ? `锁定（${tag.lockReason}）` : out ? `${TAG_SERVICE_LABELS[out]} ${tag.serviceNote ?? ''}` : (issuing ?? '空闲');
+  const alarm = tagHasLockerAlarm(tag);
+  const alarmText = tag.lockerSync?.remoteRunStatus === 'comm_fault' ? '泰格锁通讯故障' : '泰格锁具报警（蓝白灯闪烁）';
+  const state = tag.locked ? `锁定（${tag.lockReason}）` : out ? `${TAG_SERVICE_LABELS[out]} ${tag.serviceNote ?? ''}`.trim() : alarm ? alarmText : (issuing ?? '空闲');
   return (
     <button
       type="button"
       onClick={onClick}
       data-testid={`tag-${tag.code}`}
       data-state={tag.locked ? 'locked' : (out ?? 'free')}
+      data-alarm={alarm ? 'true' : undefined}
       aria-label={`手牌 ${tag.code}，${ZONE_LABELS[tag.zone].title}${tag.kind === 'vip' ? `，VIP ${tag.vipLevel} 级` : ''}，${state}`}
-      title={tag.locked || out || issuing ? state : '空闲，点此发牌'}
+      title={tag.locked || out || alarm || issuing ? state : '空闲，点此发牌'}
       className={cn(
         'tap relative num flex h-[34px] min-w-[74px] items-center justify-center gap-1 rounded-[10px] border px-2 text-[14px] font-bold transition-[box-shadow,border-color,background-color] duration-150 active:scale-[0.98]',
         tag.locked
           ? 'border-clay/30 bg-[repeating-linear-gradient(135deg,var(--color-paper-2)_0_6px,var(--color-paper-3)_6px_7px)] text-clay'
           : out
             ? TAG_SERVICE_STYLE[out]
-            : 'border-dashed border-line-strong bg-paper/60 text-ink-2 hover:border-pine hover:bg-card hover:text-pine',
+            : alarm
+              ? 'border-clay bg-clay-soft text-clay'
+              : 'border-dashed border-line-strong bg-paper/60 text-ink-2 hover:border-pine hover:bg-card hover:text-pine',
         matched && 'ring-2 ring-yuzu ring-offset-1 ring-offset-paper',
         primaryMatch && 'shadow-lift',
       )}
     >
       {tag.locked && <Lock className="size-3" />}
-      {out && <TriangleAlert className="size-3" />}
+      {out === 'cleaning' && <Sparkles className="size-3" />}
+      {out && out !== 'cleaning' && <TriangleAlert className="size-3" />}
+      {alarm && !tag.locked && !out && <TriangleAlert className="size-3 animate-pulse" />}
       {tag.code}
+      {alarm && <span className="rounded bg-clay px-1 text-[12px] leading-[16px] font-bold text-paper">报</span>}
       {issuing && !matched && <span className="text-[12px] font-semibold text-yuzu-deep">在发</span>}
     </button>
   );

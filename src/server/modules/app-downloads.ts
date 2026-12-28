@@ -3,6 +3,7 @@
 // 每套实例自己出这一页，内容读同一台的安装包目录（APPS_DIR，默认 app-downloads，也就是 /apps/ 下载的那份），
 // 和 Windows 外壳、安卓「柚子门店」查更新用同一份清单：
 //   · 安卓：android/latest.json  {package, versionCode, versionName, commit, apks:{<abi>:{file, sha256, size}}}
+//   · 小为面板「包房钟控」：room-panel/latest.json  {package, versionCode, versionName, file, sha256, size, notes?, apks?}
 //   · Windows：windows/latest.yml（electron-builder generic：version、path、sha512、releaseDate、files[{url, sha512, size}]）
 //   · Mac、iPhone、iPad：装成 PWA，只写安装步骤。
 // 不用登录、不查库、不读业务数据；清单坏了、文件不在就写「暂未提供」，不出错页。
@@ -41,6 +42,17 @@ export interface WindowsRelease {
   file: string;
   url: string;
   size: number;
+}
+
+export interface RoomPanelRelease {
+  versionName: string;
+  versionCode: number | null;
+  commit: string | null;
+  file: string;
+  url: string;
+  size: number;
+  sha256: string | null;
+  notes: string | null;
 }
 
 function readSmall(path: string): string | null {
@@ -120,6 +132,47 @@ export function parseTopLevelYaml(text: string): Record<string, string> {
   return out;
 }
 
+/** 小为智能面板「包房钟控」：room-panel/latest.json（支持扁平 file/sha256 或 apks.universal） */
+export function readRoomPanelRelease(appsDir: string): RoomPanelRelease | null {
+  const dir = join(appsDir, 'room-panel');
+  const text = readSmall(join(dir, 'latest.json'));
+  if (text === null) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== 'object') return null;
+  const m = data as Record<string, unknown>;
+  if (m.package !== undefined && m.package !== 'com.tangqi.roompanel') return null;
+  const versionName = shortText(m.versionName);
+  if (!versionName) return null;
+  let fileRaw: unknown = m.file;
+  let shaRaw: unknown = m.sha256;
+  if (typeof fileRaw !== 'string' && m.apks && typeof m.apks === 'object') {
+    const apks = m.apks as Record<string, unknown>;
+    const pick = (apks.universal ?? apks['arm64-v8a']) as Record<string, unknown> | undefined;
+    if (pick && typeof pick === 'object') {
+      fileRaw = pick.file;
+      shaRaw = pick.sha256;
+    }
+  }
+  const size = packageSize(dir, fileRaw);
+  if (size === null) return null;
+  const file = fileRaw as string;
+  return {
+    versionName,
+    versionCode: typeof m.versionCode === 'number' && Number.isInteger(m.versionCode) ? m.versionCode : null,
+    commit: typeof m.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(m.commit) ? m.commit : null,
+    file,
+    url: `/apps/room-panel/${encodeURIComponent(file)}`,
+    size,
+    sha256: typeof shaRaw === 'string' && /^[0-9a-f]{64}$/i.test(shaRaw) ? shaRaw.toLowerCase() : null,
+    notes: shortText(m.notes, 160),
+  };
+}
+
 /** Windows：windows/latest.yml */
 export function readWindowsRelease(appsDir: string): WindowsRelease | null {
   const dir = join(appsDir, 'windows');
@@ -177,6 +230,7 @@ export interface DownloadPageInput {
   origin: string | null;
   android: AndroidRelease | null;
   windows: WindowsRelease | null;
+  roomPanel?: RoomPanelRelease | null;
   platform: DevicePlatform;
 }
 
@@ -221,6 +275,30 @@ function windowsCard(w: WindowsRelease | null): string {
 </ol>`
     : MISSING;
   return card('windows', 'Windows 电脑', '前台收银电脑、后台电脑', body);
+}
+
+function roomPanelCard(r: RoomPanelRelease, origin: string | null): string {
+  const body = `<div class="get">
+  <div class="get-main">
+    <a class="btn" href="${esc(r.url)}" download>下载包房钟控安装包</a>
+    <dl class="meta">
+      <div><dt>版本</dt><dd>${esc(r.versionName)}${r.versionCode !== null ? `（${r.versionCode}）` : ''}</dd></div>
+      <div><dt>大小</dt><dd>${esc(formatSize(r.size))} · <span class="nw">32/64 位通用</span></dd></div>
+      ${r.notes ? `<div class="wide"><dt>说明</dt><dd>${esc(r.notes)}</dd></div>` : ''}
+      ${r.sha256 ? `<div class="wide"><dt>SHA-256</dt><dd class="mono">${esc(r.sha256)}</dd></div>` : ''}
+    </dl>
+  </div>
+  ${origin ? `<figure class="qr-box">${qrSvg(origin + r.url)}<figcaption>扫码下载包房钟控</figcaption></figure>` : ''}
+</div>
+<ol class="steps">
+  <li>专用于小为（品为道）7 寸墙面智能面板，包名 <span class="mono">com.tangqi.roompanel</span>，可直接覆盖旧版。</li>
+  <li>首次装机时允许本应用「安装未知应用」权限；登录包房终端号并选择对应房号即可实时联动康美养生与钟房。</li>
+  <li>以后每次云端发布新版，面板自动检测并校验更新，无需再交给厂商重新装机。</li>
+</ol>`;
+  return `<section class="card" id="room-panel" aria-labelledby="room-panel-title">
+<header class="card-head"><h2 id="room-panel-title">包房钟控（小为智能面板）</h2><span class="hint">技师房墙面面板 · 1024 × 600</span></header>
+${body}
+</section>`;
 }
 
 /** 「打开门店系统」写成链接：要在门店系统的页面上装，不是在这个下载页上（店主 2026-12-25 现场，见 headLinks） */
@@ -289,7 +367,8 @@ export function downloadPage(input: DownloadPageInput): string {
   };
   const order: Exclude<DevicePlatform, null>[] = ['android', 'windows', 'mac', 'ios'];
   if (platform) order.sort((a, b) => (a === platform ? -1 : b === platform ? 1 : 0));
-  const list = order.map((k) => (k === platform ? cards[k].replace('<span class="hint">', '<span class="this">这台设备</span><span class="hint">') : cards[k])).join('\n');
+  const extra = input.roomPanel ? `\n${roomPanelCard(input.roomPanel, input.origin)}` : '';
+  const list = order.map((k) => (k === platform ? cards[k].replace('<span class="hint">', '<span class="this">这台设备</span><span class="hint">') : cards[k])).join('\n') + extra;
   const warn = official ? '' : `<p class="warn" role="note"><b>${esc(label)}</b>：这里的应用连的是这套${esc(label.replace(/·.*$/, ''))}，记录不作数。门店正式使用的设备请到正式服下载。</p>`;
   return `<!doctype html>
 <html lang="zh-CN">
@@ -376,6 +455,7 @@ export function registerAppDownloadRoutes(app: FastifyInstance, opts: { appsDir:
       origin: requestOrigin(req.protocol, req.host),
       android: readAndroidRelease(opts.appsDir),
       windows: readWindowsRelease(opts.appsDir),
+      roomPanel: readRoomPanelRelease(opts.appsDir),
       platform: guessPlatform(String(req.headers['user-agent'] ?? '')),
     });
     reply.header('cache-control', 'no-cache').header('vary', 'User-Agent').header('x-robots-tag', 'noindex, nofollow').header('content-security-policy', CSP).type('text/html; charset=utf-8');

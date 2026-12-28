@@ -9,6 +9,8 @@ import { ticketPrice, ticketSegments, ticketTierLabel } from '../src/shared/chec
 import type { Actor } from '../src/server/lib/context';
 import { insertGrant } from '../src/server/auth/grants';
 import { checkout, type CheckoutInputData } from '../src/server/modules/frontdesk/checkout';
+import { previewCheckout } from '../src/server/modules/frontdesk/checkout-preview';
+import { loadRoomCenterRules } from '../src/server/modules/room-center-fees';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, consumeBody, createMember, rechargeBody, setup, type TestContext } from './helpers';
 import { addItem } from './desk-kit';
@@ -112,6 +114,31 @@ describe('结账', () => {
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${id}/charges`, { clientKey: randomUUID(), lines: [{ itemId: scrub, quantity: 1 }], expectedTotal: 6800 })).status).toBe(409);
     await expect(pay([id], 0, [])).rejects.toMatchObject({ code: 'VISIT_CLOSED' });
     await checks();
+  });
+
+  it('普通来访核价、结清不枚举虫洞房型，房态中心仍补齐房型业态', async () => {
+    const at = new Date();
+    const id = await enter('A040', new Date(at.getTime() - H));
+    const previous = ctx.sql.options.debug;
+    let kinds = 0;
+    let bills = 0;
+    ctx.sql.options.debug = (_id, query) => {
+      if (/unnest\(c\.business_types\)/i.test(query)) kinds++;
+      if (/INSERT INTO checkout_bills\b/i.test(query)) bills++;
+    };
+    try {
+      const preview = await previewCheckout(deps, [id], at, undefined, { roomCheckout: true });
+      expect(preview.totalAmount).toBe(49900);
+      const paid = await pay([id], 49900, [{ method: 'cash', amount: 49900 }], at);
+      expect(paid.totalAmount).toBe(preview.totalAmount);
+      expect(bills).toBe(1);
+      expect(kinds).toBe(0);
+      const rules = await loadRoomCenterRules(ctx.sql);
+      expect(Array.isArray(rules.wormhole.kindTypes)).toBe(true);
+      expect(kinds).toBe(1);
+    } finally {
+      ctx.sql.options.debug = previous;
+    }
   });
 
   it('同一操作编号重提返回同一张结账单', async () => {

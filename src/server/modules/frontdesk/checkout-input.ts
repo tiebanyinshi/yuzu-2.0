@@ -4,10 +4,15 @@ import { COUPON_CODE_PATTERN, COUPON_PLATFORMS, normalizeCouponCode } from '@sha
 import { MAX_COUNT_CARD_USES } from '@shared/count-cards';
 import { COMPANY_REASONS, MAX_COMPANY_NOTE } from '@shared/dining-v8224';
 import { PAYMENT_METHODS } from '@shared/labels';
+import { TAG_DEPOSIT_SAFE_MAX_CENTS } from '@shared/tag-deposit';
 import { z } from 'zod';
 import { cents, positiveCents } from '../../lib/validate';
 import { CouponCodeInput } from '../coupon-checkout';
 import { BackfillInput } from './backfill';
+
+/** 结账应收 / 收款 / 买单不离场的大额技术上限（与押金 / 预付一致，避免大额押金抵扣或大额团队单在结账口被 1000 万截断） */
+const checkoutCents = (label: string) => z.number(`${label}必须是数字`).int(`${label}必须精确到分`).nonnegative(`${label}不能为负数`).max(TAG_DEPOSIT_SAFE_MAX_CENTS, `${label}过大`);
+const positiveCheckoutCents = (label: string) => checkoutCents(label).positive(`${label}必须大于 0`);
 
 // ───────────────────────── 输入 ─────────────────────────
 
@@ -21,7 +26,7 @@ export const HkdTender = z.object({
 });
 const CashPayment = z.object({
   method: z.enum(PAYMENT_METHODS),
-  amount: positiveCents('收款金额'),
+  amount: positiveCheckoutCents('收款金额'),
   /** 收款备注，例如微信支付单号后几位 */
   ref: z.string().trim().max(64, '收款备注最多 64 字').default(''),
   /** 扫码收款（8.0.21 支付直连）：到账的那笔交易；入账时核对方式与金额，参考号记支付方单号。不带时不进入请求摘要 */
@@ -141,7 +146,7 @@ export const CheckoutInput = z.object({
     .max(30)
     .default([]),
   /** 员工确认时看到的应收合计（含门票）；与服务端此刻计算的不一致时拒绝 */
-  expectedTotal: cents('应收合计'),
+  expectedTotal: checkoutCents('应收合计'),
   /** 新收的最多 10 笔；押着的押金、预付一笔抵扣一行，团员先付了走的团一起结时可以有几十行，另算（11 位以上先走的团原来结不了账，#976） */
   payments: z
     .array(Payment)
@@ -177,7 +182,7 @@ export const CheckoutInput = z.object({
    * 每张各记一笔「预付当前消费」（写付款人）。不带时不进请求摘要
    */
   stays: z
-    .array(z.object({ visitId: z.number().int().positive(), amount: positiveCents('买单不离场的金额') }))
+    .array(z.object({ visitId: z.number().int().positive(), amount: positiveCheckoutCents('买单不离场的金额') }))
     .min(1)
     .max(30, '一次最多 30 张手牌买单不离场')
     .optional(),

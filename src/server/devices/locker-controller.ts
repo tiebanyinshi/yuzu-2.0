@@ -11,7 +11,7 @@
 //       POST {LOCKER_BRIDGE_URL}/select/list     {}                                          → { lockers: [{ no, uid: string | null, doorOpen?: boolean | null, since?: string | null }] }
 //       POST {LOCKER_BRIDGE_URL}/select/open     { no }                                      → { ok, message? }
 //       POST {LOCKER_BRIDGE_URL}/select/release  { no, uid? }                                → { ok, message? }
-//       POST {LOCKER_BRIDGE_URL}/clothes/mode    { code, mode: 'in' | 'free', ... }          → { ok, message? }
+//       POST {LOCKER_BRIDGE_URL}/clothes/mode    { code, mode: 'in' | 'out' | 'free', ... }   → { ok, message? }
 //       POST {LOCKER_BRIDGE_URL}/clothes/status  { items: LockerClothesMeta[] }              → { items: LockerRemoteStatus[] }
 //       POST {LOCKER_BRIDGE_URL}/clothes/cards   { items: LockerClothesMeta[] }              → { items: [{ code, cardUid, known }] }
 //     带 Authorization: Bearer {LOCKER_BRIDGE_TOKEN}；每次 5 秒超时；开柜、写卡、清卡都不自动重试（再做一次没坏处，但要让人知道上一次没成）。
@@ -67,7 +67,7 @@ export interface LockerController {
   selectOpen(no: string): Promise<LockerSelectResult>;
   /** 释放一个自选柜：占着它的手牌不再能开、柜子空出来；uid 给了而占着的是另一张的，不动 */
   selectRelease(no: string, uid: string | null): Promise<LockerSelectResult>;
-  /** 泰格 V4.0 衣柜模式同步：in 进场解锁（手牌可开）/ free 空闲关锁（手牌不可开） */
+  /** 泰格 V4.0 衣柜模式同步：in 进场暖光（手牌可开）/ out 离场蓝光（脏柜待清洁）/ free 空闲灭灯（手牌不可开） */
   setClothesMode(meta: LockerClothesMeta, mode: LockerClothesMode): Promise<LockerModeResult>;
   /** 批量查询泰格衣柜锁远端状态（运行模式、硬件故障、售卖状态）；桥连不上时抛出 */
   clothesStatus(items: readonly LockerClothesMeta[]): Promise<LockerRemoteStatus[]>;
@@ -391,10 +391,12 @@ export function createLockerController(cfg: LockerConfig, fetchImpl: typeof fetc
         }
       },
       async setClothesMode(meta, mode) {
+        const modeOkText = mode === 'in' ? '已设进场暖光解锁' : mode === 'out' ? '已设离场蓝光待清洁' : '已设空闲灭灯关锁';
+        const modeLabel = mode === 'in' ? '进场暖光解锁' : mode === 'out' ? '离场蓝光待清洁' : '空闲灭灯关锁';
         try {
           const r = ackOf(await call<{ ok?: unknown; message?: unknown }>('/clothes/mode', { ...meta, mode }));
           const ok = r.ok === true;
-          return { code: meta.code, mode, ok, uncertain: false, message: text(r.message) ?? (ok ? (mode === 'in' ? '已设进场解锁' : '已设空闲关锁') : '泰格未执行') };
+          return { code: meta.code, mode, ok, uncertain: false, message: text(r.message) ?? (ok ? modeOkText : '泰格未执行') };
         } catch (error) {
           if (error instanceof BridgeRejected) return { code: meta.code, mode, ok: false, uncertain: false, message: `柜锁桥拒绝了：${why(error)}` };
           const back = await clothesStatus([meta]).then(
@@ -402,7 +404,7 @@ export function createLockerController(cfg: LockerConfig, fetchImpl: typeof fetc
             () => null,
           );
           if (back?.known && back.runMode === mode) {
-            return { code: meta.code, mode, ok: true, uncertain: false, message: `没收到柜锁桥的回答，查泰格状态：已是${mode === 'in' ? '进场解锁' : '空闲关锁'}` };
+            return { code: meta.code, mode, ok: true, uncertain: false, message: `没收到柜锁桥的回答，查泰格状态：已是${modeLabel}` };
           }
           return { code: meta.code, mode, ok: false, uncertain: true, message: uncertainText('衣柜模式可能已下发', error, '系统会自动重试，也可在柜况页手动核对') };
         }

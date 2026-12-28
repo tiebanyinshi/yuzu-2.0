@@ -12,7 +12,7 @@
 import { formatYuan } from '@shared/money';
 import { splitInOrder } from '@shared/leave-wallet';
 import { spendRuleOf } from '@shared/spend-quota';
-import { allocateOwned, allocatePayments, MAX_TAG_DEPOSIT } from '@shared/tag-deposit';
+import { allocateOwned, allocatePayments, TAG_DEPOSIT_SAFE_MAX_CENTS } from '@shared/tag-deposit';
 import { z } from 'zod';
 import type { Tx } from '../../db';
 import type { Deps, OpContext } from '../../lib/context';
@@ -30,9 +30,7 @@ import { holdDocNo, returnWalletPrepays } from './tag-deposits';
 export const LeaveWalletPayment = z.object({
   method: z.literal('wallet'),
   memberId: z.number().int().positive('会员不正确'),
-  amount: cents('金额')
-    .positive('金额必须大于 0')
-    .max(MAX_TAG_DEPOSIT, `一笔最多 ${formatYuan(MAX_TAG_DEPOSIT)}`),
+  amount: z.number('金额必须是数字').int('金额必须精确到分').positive('金额必须大于 0').max(TAG_DEPOSIT_SAFE_MAX_CENTS, '金额过大'),
   /** 员工确认时看到的扣款构成；一笔付几张的是各张按先后算出来的合计（splitInOrder） */
   expectedSplit: z.object({ principal: cents('扣本金'), bonus: cents('扣赠金') }, '缺少确认时的扣款构成，请重新核对'),
   pin: PayPinField,
