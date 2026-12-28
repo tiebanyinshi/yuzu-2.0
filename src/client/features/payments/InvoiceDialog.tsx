@@ -177,7 +177,7 @@ export function InvoiceDialog({ open, onClose, onDone, supplierId: presetSupplie
     >
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="sm:col-span-3">
-          <InvoiceScanButton onResult={applyScan} disabled={busy} />
+          <InvoiceScanButton catalog={meta} onResult={applyScan} disabled={busy} />
         </div>
         <Field label={rec.label('供应商', 'supplier')} htmlFor="iv-supplier" className="sm:col-span-3">
           <SupplierSelect
