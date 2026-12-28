@@ -245,13 +245,15 @@ public final class PanelUpdater {
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IOException("无法创建更新目录");
         }
-        File target = new File(dir, file);
+        // 本地缓存文件名只使用已校验的整数 versionCode，彻底隔离远端清单字符串与本机文件路径
+        String localName = "panel-" + verCode + ".apk";
+        File target = new File(dir, localName);
         if (!target.isFile() || !sha.equals(sha256File(target))) {
             statusText = "正在后台下载云端新版 v" + verName + "…";
             notifyStateChanged();
             File[] olds = dir.listFiles();
             if (olds != null) for (File f : olds) f.delete();
-            File part = new File(dir, file + ".part");
+            File part = new File(dir, localName + ".part");
             String gotSha = downloadFile(origin + "/apps/room-panel/" + file, part);
             if (!sha.equals(gotSha)) {
                 part.delete();
