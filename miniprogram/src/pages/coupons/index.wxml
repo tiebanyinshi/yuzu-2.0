@@ -20,7 +20,10 @@
           <text wx:if="{{item.terms}}" class="cp-meta">{{item.terms}}</text>
           <text class="cp-meta">{{item.valid}}</text>
           <text class="cp-code num">{{item.code}}</text>
-          <view wx:if="{{item.remind.show}}" class="cp-remind {{item.remind.set ? 'on' : ''}}" data-code="{{item.raw}}" data-set="{{item.remind.set}}" bindtap="onRemind">{{item.remind.text}}</view>
+          <view class="cp-acts">
+            <view wx:if="{{item.remind.show}}" class="cp-remind {{item.remind.set ? 'on' : ''}}" data-code="{{item.raw}}" data-set="{{item.remind.set}}" bindtap="onRemind">{{item.remind.text}}</view>
+            <view class="cp-transfer" hover-class="tap" data-name="{{item.name}}" bindtap="onTransfer">亲友转赠</view>
+          </view>
         </view>
       </view>
       <text class="sub use-note">结账时告诉前台用哪张。每张结账单最多用 1 张，不找零，不和优惠、免单同时用。</text>
@@ -38,5 +41,22 @@
         </view>
       </block>
     </block>
+  </view>
+
+  <!-- 二期诚实引导弹层：亲友券转赠（不造假数据） -->
+  <view wx:if="{{transferOpen}}" class="p2-mask" catchtouchmove="onHold" bindtap="onCloseTransfer">
+    <view class="p2-sheet" catchtap="onHold">
+      <view class="p2-hd">
+        <text class="p2-tag">二期筹备中</text>
+        <text class="p2-close" hover-class="tap" bindtap="onCloseTransfer">关闭</text>
+      </view>
+      <text class="p2-title">亲友券转赠</text>
+      <text class="p2-desc">「{{transferCouponName}}」线上亲友转赠暂未线上开放，请联系前厅或会员管家为您核实可用规则与办理方式。</text>
+      <view class="p2-acts">
+        <button class="btn primary block" hover-class="btn-hover" bindtap="onSupport">联系在线客服 / 管家</button>
+        <button wx:if="{{storePhone}}" class="btn ghost block p2-gap" hover-class="btn-hover" bindtap="onCallStore">拨打前厅电话 · {{storePhone}}</button>
+        <button class="btn quiet block p2-gap" hover-class="btn-hover" bindtap="onCloseTransfer">知道了</button>
+      </view>
+    </view>
   </view>
 </view>

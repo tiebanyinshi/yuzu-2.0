@@ -1,9 +1,11 @@
 {
   "pages": [
     "pages/home/index",
+    "pages/trip/index",
+    "pages/member-level/index",
+    "pages/me/index",
     "pages/prices/index",
     "pages/guide/index",
-    "pages/me/index",
     "pages/code/index",
     "pages/ledger/index",
     "pages/coupons/index",
@@ -19,7 +21,6 @@
     "pages/unbind/index",
     "pages/activity/index",
     "pages/tier-compare/index",
-    "pages/member-level/index",
     "pages/member-guide/index",
     "pages/agreement/index",
     "pages/butler/index",
@@ -44,8 +45,8 @@
     "borderStyle": "black",
     "list": [
       { "pagePath": "pages/home/index", "text": "首页", "iconPath": "assets/tab/home.png", "selectedIconPath": "assets/tab/home-on.png" },
-      { "pagePath": "pages/prices/index", "text": "价目", "iconPath": "assets/tab/prices.png", "selectedIconPath": "assets/tab/prices-on.png" },
-      { "pagePath": "pages/guide/index", "text": "导览", "iconPath": "assets/tab/guide.png", "selectedIconPath": "assets/tab/guide-on.png" },
+      { "pagePath": "pages/trip/index", "text": "行程", "iconPath": "assets/tab/trip.png", "selectedIconPath": "assets/tab/trip-on.png" },
+      { "pagePath": "pages/member-level/index", "text": "会籍", "iconPath": "assets/tab/member.png", "selectedIconPath": "assets/tab/member-on.png" },
       { "pagePath": "pages/me/index", "text": "我的", "iconPath": "assets/tab/me.png", "selectedIconPath": "assets/tab/me-on.png" }
     ]
   },

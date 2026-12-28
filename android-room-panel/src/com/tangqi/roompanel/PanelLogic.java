@@ -28,6 +28,7 @@ public final class PanelLogic {
             "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:?\\d{2})$");
 
     private static final Pattern DEVICE_KEY_PAT = Pattern.compile("^[A-Za-z0-9_-]{43}$");
+    private static final Pattern PAIR_CODE_PAT = Pattern.compile("^[2-9A-HJKMNP-Z]{6}$");
     private static final Pattern CARD_UID_HEX_PAT = Pattern.compile("^[0-9A-Fa-f]{8,64}$");
     private static final Pattern SAFE_APK_FILE_PAT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\\.apk$");
     private static final Pattern SHA256_PAT = Pattern.compile("^[0-9a-f]{64}$");
@@ -174,6 +175,37 @@ public final class PanelLogic {
         return key != null && DEVICE_KEY_PAT.matcher(key).matches();
     }
 
+    /** 校验 6 位免登配对设备码（去掉易混淆字符 0/1/I/L/O，与服务端 GM_PAIR_CODE_PATTERN 同口径） */
+    public static boolean isValidPairCode(String code) {
+        return code != null && PAIR_CODE_PAT.matcher(code).matches();
+    }
+
+    /** 6 位设备码按 3+3 分组展示（如 K7Q3MF -> K7Q 3MF） */
+    public static String formatPairCode(String code) {
+        if (code == null) return "";
+        String clean = code.trim().toUpperCase(Locale.US);
+        if (clean.length() == 6) {
+            return clean.substring(0, 3) + " " + clean.substring(3);
+        }
+        return clean;
+    }
+
+    /** 判断当前设备配对状态是否需要向服务端发起 POST /panel-device/enroll 领新码 */
+    public static boolean shouldEnrollPairCode(String state, long expiresAtMs, long serverNowMs) {
+        if (state == null || state.isEmpty() || "none".equals(state) || "ended".equals(state)) {
+            return true;
+        }
+        return "pending".equals(state) && expiresAtMs > 0L && serverNowMs > 0L && expiresAtMs <= serverNowMs;
+    }
+
+    /** 计算当前 6 位设备码剩余有效分钟数（向上取整，最低 0） */
+    public static int pairCodeMinutesLeft(long expiresAtMs, long serverNowMs) {
+        if (expiresAtMs <= 0L || serverNowMs <= 0L) return 0;
+        long diff = expiresAtMs - serverNowMs;
+        if (diff <= 0L) return 0;
+        return (int) ((diff + 59_999L) / 60_000L);
+    }
+
     public static String encodeBase64UrlNoPad(byte[] data) {
         StringBuilder sb = new StringBuilder((data.length * 4 + 2) / 3);
         int i = 0;
@@ -296,6 +328,59 @@ public final class PanelLogic {
     /** 判断 HTTP 状态是否属于「结果待确认」（可能服务端已生效但回包未达） */
     public static boolean isUncertainHttpStatus(int status) {
         return status <= 0 || status == 408 || status == 429 || status >= 500;
+    }
+
+    /** v2.0.0 旧登录向免账号设备钥匙平滑迁移（/panel-device/adopt）的结果分类 */
+    public enum AdoptOutcome {
+        /** 服务端已确认 bound 且本机已成功落盘非空 yuzu_panel_device，可安全清理旧凭证 */
+        CONFIRMED,
+        /** 结果待确认（断网/超时/5xx/429 或 2xx 但未落盘新钥匙）：必须保留旧凭证与同一 clientKey 原样重试，绝不转去领新号 */
+        RETRY_KEEP_LEGACY,
+        /** 服务端明确业务拒绝（4xx，如旧登录失效或该房已另绑设备）：可清理旧凭证并转入 6 位设备码配对 */
+        FALLBACK_ENROLL
+    }
+
+    public static AdoptOutcome classifyAdoptResult(
+            int status,
+            boolean networkError,
+            String errorCode,
+            boolean hasSavedPanelKey,
+            String resultState) {
+        if (networkError || isUncertainHttpStatus(status)) {
+            return AdoptOutcome.RETRY_KEEP_LEGACY;
+        }
+        if (status >= 200 && status < 300 && (errorCode == null || errorCode.isEmpty())) {
+            if (hasSavedPanelKey && "bound".equals(resultState)) {
+                return AdoptOutcome.CONFIRMED;
+            }
+            // 回包截断或响应头丢失 Set-Cookie：按结果待确认保留旧凭证并原样重试恢复
+            return AdoptOutcome.RETRY_KEEP_LEGACY;
+        }
+        return AdoptOutcome.FALLBACK_ENROLL;
+    }
+
+    /** 为 /room-terminal 云端热页自动附带 ?panel=1，保证 WebView 走免账号设备配对入口而非旧登录页 */
+    public static String appendPanelQueryParam(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return "";
+        String url = rawUrl.trim();
+        int hashIdx = url.indexOf('#');
+        String hash = hashIdx >= 0 ? url.substring(hashIdx) : "";
+        String beforeHash = hashIdx >= 0 ? url.substring(0, hashIdx) : url;
+        int qIdx = beforeHash.indexOf('?');
+        String base = qIdx >= 0 ? beforeHash.substring(0, qIdx) : beforeHash;
+        String query = qIdx >= 0 ? beforeHash.substring(qIdx + 1) : "";
+        if (!base.endsWith("/room-terminal") && !base.endsWith("/room-terminal/")) {
+            return url;
+        }
+        if (!query.isEmpty()) {
+            for (String part : query.split("&")) {
+                if (part.startsWith("panel=")) {
+                    return url;
+                }
+            }
+            return base + "?" + query + "&panel=1" + hash;
+        }
+        return base + "?panel=1" + hash;
     }
 
     // ───────────────────────── OTA 自更新校验策略 ─────────────────────────

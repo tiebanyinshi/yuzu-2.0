@@ -14,14 +14,36 @@
   border-top: none;
 }
 .item {
-  display: flex;
-  align-items: flex-start;
   padding: 28rpx;
   margin-bottom: 20rpx;
   border-radius: 30rpx;
   background-color: var(--pure);
   border: 1px solid var(--line-soft);
   box-shadow: var(--rim-light), var(--shadow-soft);
+}
+.item-row {
+  display: flex;
+  align-items: flex-start;
+}
+.item-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 20rpx;
+  padding-top: 16rpx;
+  border-top: 1px solid var(--line-soft);
+}
+.if-tip {
+  font-size: 21rpx;
+  color: var(--muted);
+}
+.if-book-btn {
+  padding: 8rpx 24rpx;
+  border-radius: 999rpx;
+  background: linear-gradient(155deg, #473323 0%, #20160F 100%);
+  color: #FAF4E8;
+  font-size: 22rpx;
+  font-weight: 600;
 }
 .item-img {
   flex: none;

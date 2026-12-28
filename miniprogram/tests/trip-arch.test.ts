@@ -1,0 +1,221 @@
+// v0.6.1 四 Tab 架构与二期诚实引导回归测试：
+// 覆盖行程中心（在店手牌 + 预约三态筛选 + 二期诚实引导）、会籍中心（onShow 消费跨页等级）、会员码双页签、价目表快捷预约与券包亲友转赠诚实入口。
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MpPrices } from '../../src/shared/mp';
+import { buildFeaturedPicks, rowsOf } from '../src/utils/prices';
+
+type Opts = Record<string, unknown> & { data: Record<string, unknown> };
+type Reply = { status: number; data: unknown };
+
+async function mountPage(
+  modulePath: string,
+  routes: Record<string, Reply | ((body: unknown) => Reply)>,
+  extraGlobalData: Record<string, unknown> = {},
+) {
+  let options: Opts | null = null;
+  vi.stubGlobal('Page', (o: Opts) => (options = o));
+  const globalData = { pricesTab: null, memberLevelGrade: null, memberLevelPreview: false, ...extraGlobalData };
+  vi.stubGlobal('getApp', () => ({ globalData }));
+  const storage: Record<string, unknown> = {};
+  const navs: string[] = [];
+  const switched: string[] = [];
+  const calls: string[] = [];
+  const toasts: string[] = [];
+
+  vi.stubGlobal('wx', {
+    getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release', version: '0.6.1', appId: 'wx0' } }),
+    getWindowInfo: () => ({ windowWidth: 375, pixelRatio: 2 }),
+    getStorageSync: (k: string) => (k in storage ? storage[k] : ''),
+    setStorageSync: (k: string, v: unknown) => {
+      storage[k] = JSON.parse(JSON.stringify(v));
+    },
+    removeStorageSync: (k: string) => {
+      delete storage[k];
+    },
+    login: (o: { success: (r: { code: string }) => void }) => o.success({ code: 'wxcode' }),
+    request: (o: { url: string; method?: string; data: unknown; success: (r: unknown) => void; fail: (e: unknown) => void }) => {
+      const path = o.url.replace(/^https?:\/\/[^/]+/, '');
+      const route =
+        path === '/v1/login'
+          ? { status: 200, data: { token: 'v1.t', expiresAt: new Date(Date.now() + 7 * 86400000).toISOString() } }
+          : routes[path];
+      const r = typeof route === 'function' ? route(o.data) : route;
+      setTimeout(() => (!r ? o.fail({ errMsg: 'request:fail' }) : o.success({ statusCode: r.status, data: r.data, header: {} })), 0);
+    },
+    navigateTo: (o: { url: string }) => navs.push(o.url),
+    switchTab: (o: { url: string }) => switched.push(o.url),
+    makePhoneCall: (o: { phoneNumber: string }) => {
+      calls.push(o.phoneNumber);
+      return Promise.resolve();
+    },
+    setNavigationBarTitle: () => undefined,
+    setKeepScreenOn: () => Promise.resolve(),
+    getScreenBrightness: () => undefined,
+    setScreenBrightness: () => Promise.resolve(),
+    showToast: (o: { title: string }) => toasts.push(o.title),
+    showModal: () => undefined,
+    stopPullDownRefresh: () => undefined,
+  });
+
+  vi.resetModules();
+  await import(modulePath);
+  const o = options as unknown as Opts;
+  const page: Record<string, unknown> & { data: Record<string, unknown> } = { ...o, data: JSON.parse(JSON.stringify(o.data)) };
+  page.setData = (d: Record<string, unknown>, cb?: () => void) => {
+    Object.assign(page.data, d);
+    if (cb) cb();
+  };
+  page.createSelectorQuery = () => ({ select: () => ({ fields: () => ({ exec: () => undefined }) }) });
+  for (const k of Object.keys(o)) {
+    if (typeof o[k] === 'function') page[k] = (o[k] as (...a: unknown[]) => unknown).bind(page);
+  }
+  return {
+    page: page as { data: Record<string, unknown> } & Record<string, (...a: unknown[]) => Promise<void> | void>,
+    globalData,
+    navs,
+    switched,
+    calls,
+    toasts,
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('v0.6.1 行程中心（在店手牌 + 我的预约三态筛选 + 二期诚实入口）', () => {
+  it('正确整合 /v1/food/bill 与 /v1/bookings，支持待确认/待到店/历史筛选与二期诚实弹层直达客服/前厅', async () => {
+    const { page, navs, calls } = await mountPage('../src/pages/trip/index', {
+      '/v1/home': {
+        status: 200,
+        data: { stores: [{ code: 'baoan', name: '宝安店', isHome: true, hours: '24h', address: '深圳', phone: '0755-23988888', latitude: null, longitude: null, notice: '', imageId: null }], banners: [] },
+      },
+      '/v1/food/bill': {
+        status: 200,
+        data: {
+          open: true,
+          notice: null,
+          tagCode: 'B108',
+          checkedInAt: '2026-12-28T04:00:00.000Z',
+          lines: [{ name: '花胶鸡汤', quantity: 1, amount: 18800, postedAt: '2026-12-28T05:00:00.000Z', status: 'served' }],
+          total: 18800,
+        },
+      },
+      '/v1/bookings': {
+        status: 200,
+        data: {
+          open: true,
+          notice: null,
+          bindVersion: 2,
+          bound: true,
+          canBook: true,
+          bookNotice: null,
+          items: [],
+          spaces: [],
+          durations: [120],
+          dates: ['2026-12-28'],
+          rules: { maxOpen: 3, cancelLeadMinutes: 120, confirmLeadMinutes: 60, noShowMinutes: 30, minLeadMinutes: 90 },
+          bookings: [
+            { id: 1, bookingNo: 'BK1', kind: 'technician', status: 'pending', title: '肩颈按摩', startsAt: '2026-12-29T10:00:00.000Z', endsAt: '2026-12-29T11:00:00.000Z', guests: 1, cancelReason: null, cancellable: true },
+            { id: 2, bookingNo: 'BK2', kind: 'space', status: 'confirmed', title: '派对房 A', startsAt: '2026-12-29T14:00:00.000Z', endsAt: '2026-12-29T16:00:00.000Z', guests: 6, cancelReason: null, cancellable: true },
+            { id: 3, bookingNo: 'BK3', kind: 'technician', status: 'cancelled', title: '足道', startsAt: '2026-12-20T10:00:00.000Z', endsAt: '2026-12-20T11:00:00.000Z', guests: 1, cancelReason: '顾客取消', cancellable: false },
+          ],
+        },
+      },
+      '/v1/reminders/options': {
+        status: 200,
+        data: { enabled: false, templates: { membership: '', grace: '', coupon: '', booking: '' }, existing: [] },
+      },
+    });
+
+    page.onLoad!();
+    await page.load!();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(page.data.billOpen).toBe(true);
+    expect(page.data.tagCode).toBe('B108');
+    expect(page.data.billTotal).toBe('¥188.00');
+    expect(page.data.pendingCount).toBe(1);
+    expect(page.data.confirmedCount).toBe(1);
+    expect(page.data.historyCount).toBe(1);
+    expect((page.data.filteredBookings as { id: number }[]).map((r) => r.id)).toEqual([1]);
+
+    page.onFilter!({ currentTarget: { dataset: { filter: 'confirmed' } } });
+    expect((page.data.filteredBookings as { id: number }[]).map((r) => r.id)).toEqual([2]);
+
+    page.onFilter!({ currentTarget: { dataset: { filter: 'history' } } });
+    expect((page.data.filteredBookings as { id: number }[]).map((r) => r.id)).toEqual([3]);
+
+    // 二期功能诚实引导入口：不造假数据，弹层提示暂未线上开放并提供客服/电话快捷动作
+    for (const key of ['bands', 'parking', 'fastout', 'extend']) {
+      page.onPhase2Tap!({ currentTarget: { dataset: { key } } });
+      expect(page.data.phase2Open).toBe(true);
+      expect(String(page.data.phase2Desc)).toContain('暂未线上开放');
+    }
+    page.onCallStore!();
+    expect(calls).toEqual(['0755-23988888']);
+    page.onSupport!();
+    expect(page.data.phase2Open).toBe(false);
+    expect(navs).toContain('/pages/support/index');
+  });
+});
+
+describe('v0.6.1 会籍中心、会员码双页签、价目快捷预约与券包诚实转赠', () => {
+  it('会籍中心作为一级 Tab 页时消费 appData 预览目标等级', async () => {
+    const { page, globalData } = await mountPage(
+      '../src/pages/member-level/index',
+      {
+        '/v1/me': { status: 200, data: { bound: false, bindVersion: 0, member: null } },
+      },
+      { memberLevelGrade: 3, memberLevelPreview: true },
+    );
+    page.onLoad!({});
+    page.onShow!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(globalData.memberLevelGrade).toBeNull();
+    expect(page.data.viewingGrade).toBe(3);
+    expect(page.data.bound).toBe(false);
+  });
+
+  it('会员码页支持「会员码 / 到店领礼核销码」双页签切换', async () => {
+    const { page } = await mountPage('../src/pages/code/index', {});
+    expect(page.data.activeTab).toBe('member');
+    page.onTab!({ currentTarget: { dataset: { tab: 'gift' } } });
+    expect(page.data.activeTab).toBe('gift');
+    page.onTab!({ currentTarget: { dataset: { tab: 'member' } } });
+    expect(page.data.activeTab).toBe('member');
+  });
+
+  it('当季精选与价目表项目支持提取真实公示价并携带 itemId 跳转预约页', async () => {
+    const sample: MpPrices = {
+      tickets: [{ name: '12H纯浴票', price12h: 49900, price24h: 99800, note: '' }],
+      items: [
+        { id: 42, name: '沉香精油SPA', category: 'SPA', durationMinutes: 90, gender: null, prices: [{ tier: 'standard', price: 79800 }, { tier: 'premium', price: 99800 }], intro: '', imageId: null },
+        { id: 55, name: '牛肉粥', category: '餐饮', durationMinutes: null, gender: null, prices: [{ tier: 'standard', price: 3800 }], intro: '', imageId: null },
+      ],
+    };
+    const picks = buildFeaturedPicks(sample, 4);
+    expect(picks.map((p) => [p.title, p.priceText])).toEqual([
+      ['12H纯浴票', '¥499'],
+      ['沉香精油SPA', '¥798'],
+      ['牛肉粥', '¥38'],
+    ]);
+    const spaRows = rowsOf(sample, 'cat:SPA', (id) => `/img/${id}`).rows;
+    expect(spaRows[0]?.bookable).toBe(true);
+    expect(spaRows[0]?.itemId).toBe(42);
+
+    const { page, navs } = await mountPage('../src/pages/prices/index', {});
+    page.onBook!({ currentTarget: { dataset: { itemid: '42', category: 'SPA' } } });
+    expect(navs).toEqual(['/pages/booking/index?kind=technician&itemId=42']);
+  });
+
+  it('券包页「亲友转赠」弹诚实引导提示且可一键联系在线客服', async () => {
+    const { page, navs } = await mountPage('../src/pages/coupons/index', {});
+    page.onTransfer!({ currentTarget: { dataset: { name: '浴票礼遇券' } } });
+    expect(page.data.transferOpen).toBe(true);
+    expect(page.data.transferCouponName).toBe('浴票礼遇券');
+    page.onSupport!();
+    expect(page.data.transferOpen).toBe(false);
+    expect(navs).toContain('/pages/support/index');
+  });
+});

@@ -134,8 +134,8 @@ Page({
   onBanner(e: WechatMiniprogram.TouchEvent) {
     const b = this.data.banners[Number(e.currentTarget.dataset.index)];
     if (!b) return;
-    if (b.link === 'prices') wx.switchTab({ url: '/pages/prices/index' });
-    else if (b.link === 'guide') wx.switchTab({ url: '/pages/guide/index' });
+    if (b.link === 'prices') wx.navigateTo({ url: '/pages/prices/index' });
+    else if (b.link === 'guide') wx.navigateTo({ url: '/pages/guide/index' });
     else if (b.link === 'store') wx.switchTab({ url: '/pages/home/index' });
   },
 

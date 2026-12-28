@@ -253,7 +253,7 @@ import { registerPlayPassRoutes } from './modules/play-pass';
 import { registerPoolRoutes } from './modules/pool';
 import { registerRoomTerminalRoutes } from './modules/room-terminal';
 import { registerGuestMassageRoutes } from './modules/guest-massage';
-import { authenticateGuestMassageDevice, isGuestMassageDevicePath } from './modules/guest-massage-device';
+import { authenticateGuestMassageDevice, authenticateRoomPanelDevice, isGuestMassageDevicePath, isRoomPanelDevicePath, registerRoomPanelDeviceRoutes } from './modules/guest-massage-device';
 import { registerBookingRoutes } from './modules/bookings';
 import { registerTechBookingRoutes } from './modules/tech-bookings';
 import { registerTechMobileAdminRoutes, registerTechMobileRoutes } from './modules/tech-mobile';
@@ -358,6 +358,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   app.decorateRequest('hasSession', false);
   app.decorateRequest('login', undefined);
   app.decorateRequest('gmDevice', null);
+  app.decorateRequest('panelDevice', null);
 
   // 防护（8.1.3，docs/RESILIENCE_V813.md 第 3.5 节）：访问网段与过载保护在读会话之前（忙的时候不再多查一次库），
   // 频率限制在读完会话之后（登录了的按会话算）。拒绝都发生在处理之前，页面据此原样自动重发
@@ -414,8 +415,10 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
         req.login = loginMark(token);
       }
     }
-    // 对客按摩双 APK（店主 2026-12-23，docs/ROOM_TERMINAL.md 第 11 节）：电视凭设备钥匙认，不用登录；认出来的设备频率限制按设备算
-    if (isGuestMassageDevicePath(decodedPath(req.url))) await authenticateGuestMassageDevice(req, sql);
+    // 对客按摩双 APK（店主 2026-12-23）与包房钟控面板 APK（店主 2026-12-28）：凭各自隔离的设备钥匙认，不用登录；频率限制按设备算
+    const reqPath = decodedPath(req.url);
+    if (isGuestMassageDevicePath(reqPath)) await authenticateGuestMassageDevice(req, sql);
+    else if (isRoomPanelDevicePath(reqPath)) await authenticateRoomPanelDevice(req, sql);
   });
 
   app.addHook('onRequest', protection.limit);
@@ -784,6 +787,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerPlayPassRoutes(app, deps);
   registerPoolRoutes(app, deps);
   registerRoomTerminalRoutes(app, deps);
+  registerRoomPanelDeviceRoutes(app, deps);
   registerGuestMassageRoutes(app, deps);
   registerBookingRoutes(app, deps);
   // 12.13 预约技师（docs/TECH_1213.md 第 6 节）：「预约技师」「技师预约查询」两个页签

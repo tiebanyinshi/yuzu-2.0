@@ -8,7 +8,7 @@
 
 - **体积极小、内存极低**：零 GeckoView、零第三方 `.so`（32 位 / 64 位通用），安装包约 `500 KB`，前台 + 后台语音守护总运行内存约 `30 MB`，在 1GB 内存的小为面板上不闪退、不抢占小为原厂语音和灯控。
 - **不抢占桌面**：`AndroidManifest.xml` 不注册 `HOME` 桌面，小为桌面只需嵌入一个「包房钟控」入口图标（可跳过小为自带刷卡弹窗直达）。点击右上角「返回小为」或返回键退至后台，小为原厂灯控与语音照常使用。
-- **后台语音守护**：退回小为灯光/空调页或进入睡眠屏保后，`ClockMonitorService` 前台守护服务照常每 20 秒同步 `/api/room-terminal`（自动滑动续期 `yuzu_sid` 会话，不掉登录），并准时播报 4 个语音节点：
+- **后台语音守护**：退回小为灯光/空调页或进入睡眠屏保后，`ClockMonitorService` 前台守护服务照常每 20 秒同步 `/api/room-terminal`（凭 1 年期设备钥匙 `yuzu_panel_device` 自动顺延心跳，免账号登录且断网/改密不掉绑），并准时播报 4 个语音节点：
   1. **上钟**：技师刷卡或输工号 + 当面填客人手牌核对后播报；
   2. **加钟**：单钟 / 双钟 5 秒可撤销确认后播报；
   3. **距离下钟 5 分钟（严格只提醒一次）**：按 `(sessionId, plannedEndMs)` 持久化去重，加钟顺延后自动重新计一次；
@@ -76,12 +76,13 @@ bash android-room-panel/publish-ota.sh root@your-server:/srv/yuzu/app-downloads
 
 ## 4. 首次厂商装机与现场设置清单
 
-1. **批量预装**：将 `包房钟控-v2.0.0-小为面板通用云端联动版.apk` 交给小为厂商批量覆盖安装，在小为桌面放置一个「包房钟控」入口图标并关闭小为自带刷卡拦截弹窗。
+1. **批量预装**：将 `包房钟控-v2.1.0-小为面板通用云端联动版.apk` 交给小为厂商批量覆盖安装，在小为桌面放置一个「包房钟控」入口图标并关闭小为自带刷卡拦截弹窗。
 2. **一次性开启在线更新权限（Android 8–11 必做）**：在面板上首次打开「包房钟控」，若底部或左上角连点 5 下打开的诊断弹窗显示「在线自更新权限：未开启」，点一次「去开启」→ 勾选允许「包房钟控」安装未知应用。之后永远无需再通过厂商装机。
-3. **登录并绑定房号**：用门店后台「包房终端」专用账号登录（首次登录按弹窗修改默认密码），选择对应房型与房号（如 `S301`）完成绑定。
-4. **隐藏管理入口**：屏幕左上角 2.5 秒内连点 5 下（或按菜单键），可查看版本号/内存/架构/更新状态、试听女声、手动触发检查云端更新或切换服务器地址。
+3. **免账号 6 位设备码后台绑定**：打开「包房钟控」后屏幕自动大字显示 6 位设备码（每 15 分钟自动更新）。管理员在电脑或手机后台「包房终端 → 免登终端设备」输入该 6 位设备码并选择对应房号（如 `S301`）完成绑定，面板 4 秒内自动进入并永久免登（从 v2.0.0 升级且旧登录仍有效的设备会自动无缝转为 1 年期设备钥匙）。
+4. **隐藏管理入口**：屏幕左上角 2.5 秒内连点 5 下（或按菜单键），可查看版本号/配对状态/内存/架构/更新状态、试听女声、手动触发检查云端更新、重新领设备码或切换服务器地址。
 
 ## 5. 架构与接口对齐
 
-- 业务接口：`GET /api/room-terminal`、`GET /api/room-terminal/rooms`、`POST /api/room-terminal/bind`、`GET /api/room-terminal/technician`、`POST /api/room-terminal/sessions/:id/{start,extend,finish}`、`POST /api/room-terminal/call`、`POST /api/room-terminal/calls/:id/cancel`、`POST /api/auth/{login,logout,change-password}`。
+- 免登设备配对接口：`GET /api/room-terminal/panel-device`、`POST /api/room-terminal/panel-device/enroll`、`POST /api/room-terminal/panel-device/adopt`（独立 Cookie `yuzu_panel_device`，365 天顺延，仅限 `/api/room-terminal/*`）。
+- 业务接口：`GET /api/room-terminal`、`GET /api/room-terminal/technician`、`POST /api/room-terminal/sessions/:id/{start,extend,finish}`、`POST /api/room-terminal/calls`、`POST /api/room-terminal/calls/:id/cancel`。
 - 联动规则与加锁口径见 [`../docs/ROOM_TERMINAL.md`](../docs/ROOM_TERMINAL.md) 与 [`../docs/STORE_APPS.md`](../docs/STORE_APPS.md)。

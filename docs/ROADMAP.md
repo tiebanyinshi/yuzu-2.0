@@ -1,5 +1,7 @@
 # 柚子 yuzu 推进路线（ROADMAP）
 
+**2026-12-26 · 物料与供应商（ES55）**　物品档案、商城报价、默认供应商与采购共用有效报价口径，历史单据保留，零库存照样可申购。见 [供应链 $28](ERP_SUPPLY_1209.md)。
+
 本文件是店主与所有 AI 会话共用的**需求、里程碑、门禁与分工依据**。经营规则的细节与店主原话在[待确认经营事项](PENDING_DECISIONS.md)，协作红线在 [AGENTS.md](../AGENTS.md)，分工、合并与收尾在[协作约定](COLLAB.md)。
 
 **怎么用**：
@@ -172,6 +174,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8143692242) · 取消手牌押金 / 预付 10 万硬上限（店主 2026-12-28，YJ1，PR #1081），`1175_shift_blind_counts_bigint.sql`：将交班盲点表 `shift_blind_counts.counted_cash` 从 `integer` 无损扩为 `bigint`（与 `shifts.counted_cash` / `expected_cash` 保持一致），避免单笔或累计超过 int4 上限（约 ¥2,147 万）的大额现金押金在交班盲点提交实点时溢出阻塞交班。不改已有数据。回滚见 [1175](rollback/1175_shift_blind_counts_bigint.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8144268712) · 小程序线 0.6.0 官方客服部在线客服咨询（关联前置 PR #1078、Issue #1050），`1176_mp_support.sql`：新增三张小程序线表 `mp_support_sessions`、`mp_support_messages`、`mp_support_tickets`（含全部外键前缀索引与表/列注释），不改已有表、账本、权限与数据。回滚见 [1176](rollback/1176_mp_support.down.sql)，已有客服记录时拒绝自动回滚。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8144976407) · 数据管理中心去掉复核二审改为一步直接发布（店主 2026-12-28，[ERP 说明](ERP.md#数据管理中心)），`1177_board_direct_publish.sql`、`1178_board_direct_publish_validate.sql`：放宽 `board_releases.board_state` 约束允许 `publish` 直接发布（`target_id IS NULL AND actor_id = author_id`）及允许本人发布历史待复核与本人回退（先 `NOT VALID` 再 `VALIDATE`），更新表与列注释，不改已有数据。回滚见 [1178](rollback/1178_board_direct_publish_validate.down.sql)、[1177](rollback/1177_board_direct_publish.down.sql)（已有直发或本人发布/回退记录时拒绝收紧约束）。
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8145485482) · 包房钟控 APK 免账号登录 6 位设备码后台匹配与后台按位置搜索设备（店主 2026-12-28，[设计](ROOM_TERMINAL.md) 第 11–12 节），`1179_room_panel_device_pair.sql`、`1180_room_panel_device_pair_validate.sql`：增量扩展 `guest_massage_devices_mode_chk` 支持 `panel`（包房钟控，先 `NOT VALID` 再非事务 `VALIDATE`），同步更新表与 `mode` 列注释，不改已有数据。回滚见 [1180](rollback/1180_room_panel_device_pair_validate.down.sql)、[1179](rollback/1179_room_panel_device_pair.down.sql)。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8146346456) · 撤回 PR #1072 泰格锁具离场蓝光待清洁闭环与三态同步（店主 2026-12-28 指示撤回），`1181_revert_taige_locker_cleaning.sql`、`1182_revert_taige_locker_cleaning_validate.sql`：保留已有 `1171`–`1172`（迁移只增不改），正向删除尚未在生产启用的 `locker_clean_ops` 表，清理 `op_fences` 中 `locker_clean` 登记并还原 `op_fences_op_type_check`、`hand_tags_service_status_check`、`locker_sync_states_{desired,applied}_mode_check`（先 `NOT VALID` 再 `VALIDATE`）及对应列注释，不触碰任何资金账本或业务单据。回滚见 [1182](rollback/1182_revert_taige_locker_cleaning_validate.down.sql)、[1181](rollback/1181_revert_taige_locker_cleaning.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8146617659) · 通联电子发票旧申请号补查（#1013，店主 2026-12-28，[设计](ALLINPAY.md)），`1183_einvoice_followups.sql` 新增超时单号、下次补查时间与迟到开票记录，`1184_einvoice_followups_validate.sql` 校验约束。不改原发票。回滚见 [1184](rollback/1184_einvoice_followups_validate.down.sql)、[1183](rollback/1183_einvoice_followups.down.sql)。
 

@@ -3716,13 +3716,13 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 
 ### guest_massage_devices
 
-对客按摩 APK（包房按摩 / 休息按摩）的设备（店主 2026-12-23）：每只 APK 一行，凭设备钥匙认出绑在哪个位置；解绑只改状态，历史留着。没有金额列
+免登录 6 位设备码配对设备（对客按摩双 APK 与包房钟控面板，店主 2026-12-23 / 2026-12-28）：每只 APK 一行，凭设备钥匙认出绑在哪个位置；解绑只改状态，历史留着。没有金额列
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | id | bigint | PK |  | nextval('guest_massage_devices_id_seq'::regclass) |  |  |
 | store_id | bigint |  |  | yuzu_store() | stores |  |
-| mode | text |  |  |  |  | 哪只 APK：room 包房按摩 / lounge 休息按摩（领号时页面报的） |
+| mode | text |  |  |  |  | 哪只 APK：room 包房按摩 / lounge 休息按摩 / panel 包房钟控（领号时设备报的） |
 | key_hash | text |  |  |  |  | 设备钥匙的 sha256（十六进制）；钥匙只在那只 APK 的 Cookie 里 |
 | status | text |  |  | 'pending'::text |  | pending 待绑（电视上显示终端号）/ bound 已绑 / ended 已解绑或已重新领号 |
 | pair_code | text |  | 是 |  |  | 终端号：电视上显示、管理员在后台输入的 6 位号（待绑时才有，过期后电视自动换新号）；不是凭证 |

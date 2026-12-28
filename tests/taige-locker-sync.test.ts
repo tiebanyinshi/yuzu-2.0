@@ -239,6 +239,22 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     expect(push.statusCode).toBe(200);
     expect(push.json()).toEqual({ ok: true, updated: 1 });
 
+    // 1b. 实机无分区编号推送纯数字柜号（"8060"）时按唯一数字后缀回查命中 A8060，并忽略未匹配号
+    const pushDigits = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/lockers/bridge/cabinet-status',
+      headers: { authorization: `Bearer ${BRIDGE_TOKEN}` },
+      payload: {
+        command: 'A2',
+        items: [
+          { code: '8060', zone: 'male', runMode: 'free', runStatus: 'lock_fault', sellStatus: 'unsold', handStatus: 'absent' },
+          { code: '9999', runMode: 'free', runStatus: 'ok', sellStatus: 'unsold', handStatus: 'absent' },
+        ],
+      },
+    });
+    expect(pushDigits.statusCode).toBe(200);
+    expect(pushDigits.json()).toEqual({ ok: true, updated: 1 });
+
     // 2. 泰格侧 A8060 芯片号与柚子本地（04A1B2C3）不同，对账带 pullCards=true 检出 card_mismatch
     taige.setCabinet('A8060', { runStatus: '2', cardNumber: '04FFFFFF', sex: '1' });
     const reconciled = await api<LockerSyncOverview>(ctx.app, frontStaff, 'POST', '/api/lockers/sync/reconcile', { pullCards: true });

@@ -1,27 +1,32 @@
-// 对客按摩双 APK（包房按摩 / 休息按摩）的设备绑定（店主 2026-12-23，docs/ROOM_TERMINAL.md 第 11 节，PENDING_DECISIONS GM10–GM14）：
-//   · 电视上的 APK 不再用终端号账号登录：第一次打开领一把设备钥匙（Cookie，只发给对客按摩的接口，库里只存 sha256）和一个 6 位终端号；
-//   · 管理员在后台「包房终端」页输入电视上显示的终端号、手动选位置（房间 / 床位）绑定——终端号要在电视跟前看到，绑定要「维护技师名册」；
+// 对客按摩双 APK（包房按摩 / 休息按摩）与包房钟控面板 APK 的免登录 6 位设备码后台配对（店主 2026-12-23 / 2026-12-28，docs/ROOM_TERMINAL.md 第 11–12 节）：
+//   · 设备不用终端号账号登录：第一次打开领一把设备钥匙（Cookie，库里只存 sha256）和一个 6 位设备码（终端号）；
+//   · 管理员在后台「包房终端」页输入设备上显示的 6 位设备码、手动选位置（房间 / 床位）绑定——绑定要「维护技师名册」；
+//   · 路径与模式严格隔离：
+//       - 对客按摩（mode IN ('room', 'lounge')）：只认 Cookie yuzu_gm_device，仅用于 /api/room-terminal/guest-massage/*；
+//       - 包房钟控（mode = 'panel'）：只认 Cookie yuzu_panel_device，仅用于 /api/room-terminal/*（不含 guest-massage）；
 //   · 绑好以后每次请求凭钥匙认出位置：读会话那一步（app.ts）认出设备，换成这个位置在用的终端（room_terminals 一行）背后的终端号账号经办，
-//     下单、解锁、上下钟原来的写法一行不改；没有登录会话，所以不会因为 12 小时不用、Cookie 48 小时到期、改终端号密码而掉线；
-//   · 系统更新时 APK 只清缓存、不清 Cookie，刷新页面钥匙照旧在；
-//   · 电视的 IP 会变（门店 2026-12-23 实测开关机从 172.10.0.3 变成 172.10.0.6），不按 IP 认，只记下来源地址给后台核对。
+//     没有登录会话，不会因 12 小时不用、Cookie 48 小时到期、改终端号密码而掉线；
+//   · 电视 / 面板的 IP 会变（门店 2026-12-23 实测开关机从 172.10.0.3 变成 172.10.0.6），不按 IP 认，只记下来源地址给后台核对。
 
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
-import { GUEST_MASSAGE_MODES, type GuestMassageMode } from '@shared/guest-massage';
+import { GUEST_MASSAGE_MODES } from '@shared/guest-massage';
 import {
+  GM_DEVICE_COOKIE,
   GM_DEVICE_MODE_LABELS,
   GM_DEVICE_OFFLINE_SECONDS,
   GM_PAIR_CODE_ALPHABET,
   GM_PAIR_CODE_MINUTES,
   GM_PAIR_CODE_PATTERN,
   normalizePairCode,
+  PANEL_DEVICE_COOKIE,
   type GuestMassageDeviceLookup,
   type GuestMassageDeviceRow,
   type GuestMassageDevicesView,
   type GuestMassageDeviceState,
   type GuestMassagePositions,
+  type PairedDeviceMode,
 } from '@shared/guest-massage-device';
 import { can } from '@shared/permissions';
 import { isLobbyBusinessType } from '@shared/room-center';
@@ -38,27 +43,30 @@ import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { businessDate, setTxTimeouts } from './frontdesk';
 import { groupDispatchOf } from './room-dispatch';
-import { bindRoomTypes, type Bound } from './room-terminal';
+import { bindRoomTypes, boundOf, deviceOf, type Bound } from './room-terminal';
 
-/** 设备钥匙的 Cookie：只发给对客按摩的接口（脚本读不到），一年，电视每次打开页面顺延 */
-export const GM_DEVICE_COOKIE = 'yuzu_gm_device';
+/** 设备钥匙的 Cookie：对客按摩只发给 /api/room-terminal/guest-massage，包房钟控只发给 /api/room-terminal（脚本读不到），一年且每次顺延 */
+export { GM_DEVICE_COOKIE, PANEL_DEVICE_COOKIE };
 export const GM_DEVICE_PATH = '/api/room-terminal/guest-massage';
+export const PANEL_DEVICE_PATH = '/api/room-terminal';
+const PANEL_DEVICE_URL = '/api/room-terminal/panel-device';
 const COOKIE_DAYS = 365;
 /** 最近在线、最近来源地址最多每 60 秒记一次 */
 const SEEN_THROTTLE_SECONDS = 60;
 const GUEST_ROOM_TYPE = '客房';
+const PANEL_MODES = ['panel'] as const satisfies readonly PairedDeviceMode[];
 
-/** 领号按来源地址限次：同一个出口 10 分钟最多领 120 个（全店电视一起重新领号也够用；正常一只 APK 只领一次） */
+/** 领号按来源地址限次：同一个出口 10 分钟最多领 120 个（全店电视与钟控面板一起重新领号也够用；正常一只 APK 只领一次） */
 const enrollLimiter = new AttemptLimiter(120, 10 * 60_000);
 
-/** 读会话那一步认出的设备（app.ts 在对客按摩的接口上写入） */
+/** 读会话那一步认出的设备（app.ts 在对客按摩或包房钟控的接口上写入） */
 export interface GuestMassageDeviceAuth {
   id: number;
   storeId: number;
-  mode: GuestMassageMode;
+  mode: PairedDeviceMode;
   status: 'pending' | 'bound' | 'ended';
   spaceId: number | null;
-  /** 已绑、这个位置还有在用的终端：下单等照旧挂在这一行上；否则为 null */
+  /** 已绑、这个位置还有在用的终端：下单 / 上下钟等照旧挂在这一行上；否则为 null */
   bound: Bound | null;
   /** 背后的终端号账号（只在 bound 不为空时有）；停用、没权限的为 null */
   actor: Actor | null;
@@ -66,12 +74,14 @@ export interface GuestMassageDeviceAuth {
 
 declare module 'fastify' {
   interface FastifyRequest {
-    /** 对客按摩 APK 的设备（Cookie 里的设备钥匙认出的）；别的接口、没带钥匙的为 null */
+    /** 对客按摩 APK 的设备（Cookie yuzu_gm_device 认出的，仅 room / lounge）；别的接口、没带钥匙的为 null */
     gmDevice: GuestMassageDeviceAuth | null;
+    /** 包房钟控面板 APK 的设备（Cookie yuzu_panel_device 认出的，仅 panel）；别的接口、没带钥匙的为 null */
+    panelDevice: GuestMassageDeviceAuth | null;
   }
 }
 
-/** 2026-12-23 以前用终端号登录、在电视上绑好的：登录还没过期时认出的终端号账号与位置 */
+/** 以前用终端号登录绑好的：登录还没过期时认出的终端号账号与位置 */
 export interface LegacyBinding {
   staffId: number;
   terminalId: number;
@@ -80,14 +90,17 @@ export interface LegacyBinding {
 
 const keyHashOf = (key: string | undefined): string | null => (key && DEVICE_KEY_PATTERN.test(key) ? createHash('sha256').update(key).digest('hex') : null);
 
-/** 对客按摩的接口（设备钥匙只在这些接口上认） */
+/** 对客按摩的接口（yuzu_gm_device 钥匙只在这些接口上认） */
 export const isGuestMassageDevicePath = (path: string) => path === GM_DEVICE_PATH || path.startsWith(`${GM_DEVICE_PATH}/`);
+
+/** 包房钟控的接口（yuzu_panel_device 钥匙只在这些接口上认，严格排除 guest-massage 子路径） */
+export const isRoomPanelDevicePath = (path: string) => (path === PANEL_DEVICE_PATH || path.startsWith(`${PANEL_DEVICE_PATH}/`)) && !isGuestMassageDevicePath(path);
 
 /** 账号 s 在不在这家店（与 room-terminal.ts 同一个口径） */
 const staffInStore = (db: Db, store: number) => db`(EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${store})
   OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${store}::bigint = ${DEFAULT_STORE_ID}::bigint))`;
 
-/** 终端号账号能不能替这台电视经办：在这家店、在用、有「包房终端」权限 */
+/** 终端号账号能不能替这台设备经办：在这家店、在用、有「包房终端」权限 */
 async function terminalActorOf(db: Db, staffId: number, storeId: number): Promise<Actor | null> {
   const r = await resolveStaffActor(db, staffId, storeId);
   if (!r || r.actor.storeId !== storeId || !can(r.actor, 'technician.roomTerminal')) return null;
@@ -95,11 +108,11 @@ async function terminalActorOf(db: Db, staffId: number, storeId: number): Promis
 }
 
 /**
- * 读会话那一步（app.ts，频率限制之前）：对客按摩的接口上带了设备钥匙的，认出是哪只 APK；
+ * 读会话那一步（app.ts，频率限制之前）：对客按摩的接口上带了 yuzu_gm_device 钥匙的，认出是哪只对客按摩 APK（仅 room/lounge）；
  * 绑着、这个位置有在用的终端、背后的终端号账号能用时，经办人换成这个账号（这些接口不看登录会话）。
  */
 export async function authenticateGuestMassageDevice(req: FastifyRequest, db: Db): Promise<void> {
-  const device = await findDeviceByKey(db, keyHashOf(req.cookies[GM_DEVICE_COOKIE]), req.ip);
+  const device = await findDeviceByKey(db, keyHashOf(req.cookies[GM_DEVICE_COOKIE]), req.ip, GUEST_MASSAGE_MODES);
   if (!device) return;
   req.deviceMark = `gm${device.id}`;
   req.gmDevice = device;
@@ -111,14 +124,30 @@ export async function authenticateGuestMassageDevice(req: FastifyRequest, db: Db
   }
 }
 
-/** 按钥匙摘要认出设备（顺便每 60 秒记一次最近在线与来源地址）；认不出为 null */
-async function findDeviceByKey(db: Db, hash: string | null, ip: string | undefined): Promise<GuestMassageDeviceAuth | null> {
+/**
+ * 读会话那一步（app.ts，频率限制之前）：包房钟控接口上带了 yuzu_panel_device 钥匙的，认出是哪台包房钟控面板（仅 panel）；
+ * 绑着、这个位置有在用的终端、背后的终端号账号能用时，经办人换成这个账号（频率限制按单台面板算，不按门店出口 IP）。
+ */
+export async function authenticateRoomPanelDevice(req: FastifyRequest, db: Db): Promise<void> {
+  const device = await findDeviceByKey(db, keyHashOf(req.cookies[PANEL_DEVICE_COOKIE]), req.ip, PANEL_MODES);
+  if (!device) return;
+  req.deviceMark = `rp${device.id}`;
+  req.panelDevice = device;
+  if (device.actor) {
+    req.actor = device.actor;
+    req.hasSession = false;
+    req.login = undefined;
+  }
+}
+
+/** 按钥匙摘要与允许的模式集合认出设备（顺便每 60 秒记一次最近在线与来源地址）；认不出为 null */
+async function findDeviceByKey(db: Db, hash: string | null, ip: string | undefined, allowedModes: readonly PairedDeviceMode[]): Promise<GuestMassageDeviceAuth | null> {
   if (!hash) return null;
   const [d] = await db<
     {
       id: number;
       storeId: number;
-      mode: GuestMassageMode;
+      mode: PairedDeviceMode;
       status: 'pending' | 'bound' | 'ended';
       spaceId: number | null;
       stale: boolean;
@@ -132,7 +161,7 @@ async function findDeviceByKey(db: Db, hash: string | null, ip: string | undefin
            rt.id AS terminal_id, rt.staff_id, rt.note
     FROM guest_massage_devices d
     LEFT JOIN room_terminals rt ON d.status = 'bound' AND rt.space_id = d.space_id AND rt.store_id = d.store_id AND rt.active
-    WHERE d.key_hash = ${hash}`;
+    WHERE d.key_hash = ${hash} AND d.mode = ANY(${[...allowedModes]}::text[])`;
   if (!d) return null;
   const storeId = Number(d.storeId);
   const bound: Bound | null = d.terminalId === null ? null : { id: Number(d.terminalId), spaceId: Number(d.spaceId), note: d.note ?? '', byDevice: true };
@@ -165,16 +194,16 @@ function newPairCode(): string {
   return code;
 }
 
-const setDeviceCookie = (deps: Deps, req: FastifyRequest, reply: FastifyReply, key: string) =>
-  reply.setCookie(GM_DEVICE_COOKIE, key, {
+const setDeviceCookie = (deps: Deps, req: FastifyRequest, reply: FastifyReply, key: string, cookieName = GM_DEVICE_COOKIE, path = GM_DEVICE_PATH) =>
+  reply.setCookie(cookieName, key, {
     httpOnly: true,
     sameSite: 'strict',
     secure: req.protocol === 'https' || deps.config.cookieSecure,
-    path: GM_DEVICE_PATH,
+    path,
     maxAge: COOKIE_DAYS * 86_400,
   });
 
-/** 已绑设备的位置名称（电视顶上显示） */
+/** 已绑设备的位置名称（电视 / 面板顶上显示） */
 async function spaceLabelOf(db: Db, spaceId: number): Promise<string> {
   const [sp] = await db<{ code: string; displayName: string; businessType: string }[]>`
     SELECT coalesce(bed_no, code) AS code, display_name, business_type FROM spaces WHERE id = ${spaceId}`;
@@ -182,11 +211,9 @@ async function spaceLabelOf(db: Db, spaceId: number): Promise<string> {
   return isLobbyBusinessType(sp.businessType) ? sp.code : spaceLabel(sp.code, sp.displayName);
 }
 
-/** GET /device：这只 APK 现在的状态（不用登录） */
-export async function deviceState(deps: Deps, req: FastifyRequest, legacy: () => Promise<LegacyBinding | null>): Promise<GuestMassageDeviceState> {
+async function deviceStateFor(deps: Deps, d: GuestMassageDeviceAuth | null, legacy: () => Promise<LegacyBinding | null>): Promise<GuestMassageDeviceState> {
   const { sql, config } = deps;
   const timezone = config.timezone;
-  const d = req.gmDevice;
   if (d) {
     if (d.status === 'pending') {
       const [p] = await sql<{ code: string; expiresAt: string }[]>`SELECT pair_code AS code, pair_expires_at AS expires_at FROM guest_massage_devices WHERE id = ${d.id}`;
@@ -203,19 +230,16 @@ export async function deviceState(deps: Deps, req: FastifyRequest, legacy: () =>
   return { state: 'none', timezone };
 }
 
+/** GET /device：这只对客按摩 APK 现在的状态（不用登录） */
+export async function deviceState(deps: Deps, req: FastifyRequest, legacy: () => Promise<LegacyBinding | null>): Promise<GuestMassageDeviceState> {
+  return deviceStateFor(deps, req.gmDevice, legacy);
+}
+
 const EnrollInput = z.object({ mode: z.enum(GUEST_MASSAGE_MODES, '按摩模式不正确') });
 
-/**
- * POST /device/enroll：领号（不用登录）。
- *   · 这只 APK 已经有钥匙：待绑的号还没过期 → 原样返回；过期了 → 换一个新号（钥匙不变）；已绑且位置还在 → 什么都不改；
- *   · 没有钥匙、钥匙认不出、已解绑（或位置的终端解绑了）→ 新领一把钥匙和一个号，原来那一行记成「重新领号」。
- * 锁：只锁这只 APK 自己那一行。返回新钥匙（路由写进 Cookie；没换钥匙为 null）
- */
-export async function enrollDevice(deps: Deps, req: FastifyRequest, raw: unknown): Promise<{ key: string | null }> {
-  const input = parse(EnrollInput, raw);
+async function enrollDeviceFor(deps: Deps, req: FastifyRequest, current: GuestMassageDeviceAuth | null, mode: PairedDeviceMode): Promise<{ key: string | null }> {
   const ip = (req.ip ?? '').slice(0, 64);
   const userAgent = String(req.headers['user-agent'] ?? '').slice(0, 200);
-  const current = req.gmDevice;
   const expiresAt = () => new Date(Date.now() + GM_PAIR_CODE_MINUTES * 60_000);
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -239,7 +263,7 @@ export async function enrollDevice(deps: Deps, req: FastifyRequest, raw: unknown
         const key = randomBytes(32).toString('base64url');
         await tx`
           INSERT INTO guest_massage_devices (store_id, mode, key_hash, pair_code, pair_expires_at, first_ip, last_ip, user_agent, last_seen_at)
-          VALUES (${DEFAULT_STORE_ID}, ${input.mode}, ${keyHashOf(key)}, ${newPairCode()}, ${expiresAt()}, ${ip}, ${ip}, ${userAgent}, now())`;
+          VALUES (${DEFAULT_STORE_ID}, ${mode}, ${keyHashOf(key)}, ${newPairCode()}, ${expiresAt()}, ${ip}, ${ip}, ${userAgent}, now())`;
         enrollLimiter.fail(`ip:${ip}`);
         return { key };
       });
@@ -252,19 +276,33 @@ export async function enrollDevice(deps: Deps, req: FastifyRequest, raw: unknown
 }
 
 /**
- * POST /device/adopt：2026-12-23 以前用终端号登录、在电视上绑好的 APK，登录还没过期时自己换成设备钥匙、位置不变
- * （这次更新以后不用到后台一台台重新绑；店主 2026-12-23 的要求是系统更新只刷新、不重新登录）。
- *   · 这只 APK 已经有绑着的钥匙：什么都不改；
- *   · 这个位置已经绑了同种 APK：不换（GM_DEVICE_TAKEN），这只 APK 照旧用登录，过期以后出终端号到后台绑；
- *   · 回包丢了：Cookie 没写上，这只 APK 照旧用登录，同一位置再来一次会碰上自己那一行而被拒——登录过期以后到后台换绑即可，不会串位置。
- * 锁：空间一行 → 这个位置在用的终端一行 → 这个位置同种已绑的设备 → 这只 APK 原来的一行（与后台绑定同向）
+ * POST /device/enroll：对客按摩 APK 领号（不用登录）。
+ *   · 这只 APK 已经有钥匙：待绑的号还没过期 → 原样返回；过期了 → 换一个新号（钥匙不变）；已绑且位置还在 → 什么都不改；
+ *   · 没有钥匙、钥匙认不出、已解绑（或位置的终端解绑了）→ 新领一把钥匙和一个号，原来那一行记成「重新领号」。
+ * 锁：只锁这只 APK 自己那一行。返回新钥匙（路由写进 Cookie；没换钥匙为 null）
  */
-export async function adoptLegacyDevice(deps: Deps, req: FastifyRequest, raw: unknown, legacy: LegacyBinding, ctx: OpContext): Promise<{ key: string | null }> {
+export async function enrollDevice(deps: Deps, req: FastifyRequest, raw: unknown): Promise<{ key: string | null }> {
   const input = parse(EnrollInput, raw);
-  if (req.gmDevice?.status === 'bound' && req.gmDevice.bound) return { key: null };
+  return enrollDeviceFor(deps, req, req.gmDevice, input.mode);
+}
+
+const AdoptInput = EnrollInput.extend({ clientKey: z.uuid('缺少有效的迁移操作编号').optional() });
+const PanelAdoptInput = z.object({ clientKey: z.uuid('缺少有效的迁移操作编号').optional() }).optional();
+
+async function adoptLegacyDeviceFor(
+  deps: Deps,
+  req: FastifyRequest,
+  current: GuestMassageDeviceAuth | null,
+  mode: PairedDeviceMode,
+  legacy: LegacyBinding,
+  ctx: OpContext,
+  clientKey?: string,
+): Promise<{ key: string | null }> {
+  if (current?.status === 'bound' && current.bound) return { key: null };
   const ip = (req.ip ?? '').slice(0, 64);
   const userAgent = String(req.headers['user-agent'] ?? '').slice(0, 200);
   const key = randomBytes(32).toString('base64url');
+  const bindKey = clientKey ?? randomUUID();
   try {
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
@@ -273,48 +311,87 @@ export async function adoptLegacyDevice(deps: Deps, req: FastifyRequest, raw: un
       const [sp] = await tx<{ id: number }[]>`SELECT id FROM spaces WHERE id = ${legacy.spaceId} AND store_id = ${store} FOR UPDATE`;
       const [rt] = await tx<{ id: number }[]>`
         SELECT id FROM room_terminals WHERE id = ${legacy.terminalId} AND space_id = ${legacy.spaceId} AND store_id = ${store} AND active FOR UPDATE`;
-      if (!sp || !rt) throw conflict('TERMINAL_NOT_BOUND', '这台电视还没绑位置：请管理员在后台输入电视上显示的终端号');
-      const [taken] = await tx<{ id: number }[]>`
-        SELECT id FROM guest_massage_devices WHERE space_id = ${legacy.spaceId} AND mode = ${input.mode} AND status = 'bound' FOR UPDATE`;
-      if (taken) throw conflict('GM_DEVICE_TAKEN', '这个位置已经有一台用设备钥匙的同种 APK：这台照旧用终端号登录');
-      if (req.gmDevice) {
+      if (!sp || !rt) throw conflict('TERMINAL_NOT_BOUND', '这台设备还没绑位置：请管理员在后台输入设备上显示的 6 位设备码');
+      const [taken] = await tx<{ id: number; bindKey: string | null }[]>`
+        SELECT id, bind_key FROM guest_massage_devices WHERE space_id = ${legacy.spaceId} AND mode = ${mode} AND status = 'bound' FOR UPDATE`;
+      if (taken) {
+        // 结果待确认恢复：同一台旧版设备带同一个持久化 clientKey 原样重提（上次已落库但回包/Set-Cookie 丢失），
+        // 且调用方仍持有合法同房旧凭证时，在同一行上轮换 key_hash 重发设备钥匙，避免孤儿绑定与退化为人工重配
+        if (clientKey && taken.bindKey === clientKey) {
+          await tx`
+            UPDATE guest_massage_devices
+            SET key_hash = ${keyHashOf(key)}, last_ip = ${ip}, user_agent = ${userAgent}, last_seen_at = ${at}
+            WHERE id = ${taken.id} AND status = 'bound'`;
+          await writeAudit(tx, {
+            staffId: ctx.actor.id,
+            action: 'guest_massage_device_bind',
+            targetType: 'guest_massage_device',
+            targetId: Number(taken.id),
+            detail: { app: GM_DEVICE_MODE_LABELS[mode], spaceId: legacy.spaceId, terminalId: legacy.terminalId, via: '终端号登录换成设备钥匙（回包重取）' },
+            ip: ctx.ip,
+            businessDate: await businessDate(tx, deps, at),
+          });
+          return;
+        }
+        throw conflict('GM_DEVICE_TAKEN', '这个位置已经有一台用设备钥匙的同种 APK：这台照旧用终端号登录');
+      }
+      if (clientKey) {
+        const [used] = await tx<{ id: number }[]>`SELECT id FROM guest_massage_devices WHERE bind_key = ${clientKey} FOR UPDATE`;
+        if (used) {
+          throw conflict('IDEMPOTENCY_CONFLICT', '这次迁移的操作编号已经用过：请刷新后重试或改用 6 位设备码绑定');
+        }
+      }
+      if (current) {
         await tx`
           UPDATE guest_massage_devices SET status = 'ended', pair_code = NULL, pair_expires_at = NULL, ended_at = ${at}, end_reason = '终端号登录换成设备钥匙'
-          WHERE id = ${req.gmDevice.id} AND status <> 'ended'`;
+          WHERE id = ${current.id} AND status <> 'ended'`;
       }
       const [row] = await tx<{ id: number }[]>`
         INSERT INTO guest_massage_devices (store_id, mode, key_hash, status, space_id, bind_key, bound_by, bound_at, first_ip, last_ip, user_agent, last_seen_at, created_at)
-        VALUES (${store}, ${input.mode}, ${keyHashOf(key)}, 'bound', ${legacy.spaceId}, ${randomUUID()}, ${ctx.actor.id}, ${at}, ${ip}, ${ip}, ${userAgent}, ${at}, ${at})
+        VALUES (${store}, ${mode}, ${keyHashOf(key)}, 'bound', ${legacy.spaceId}, ${bindKey}, ${ctx.actor.id}, ${at}, ${ip}, ${ip}, ${userAgent}, ${at}, ${at})
         RETURNING id`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
         action: 'guest_massage_device_bind',
         targetType: 'guest_massage_device',
         targetId: Number(row!.id),
-        detail: { app: GM_DEVICE_MODE_LABELS[input.mode], spaceId: legacy.spaceId, terminalId: legacy.terminalId, via: '终端号登录换成设备钥匙' },
+        detail: { app: GM_DEVICE_MODE_LABELS[mode], spaceId: legacy.spaceId, terminalId: legacy.terminalId, via: '终端号登录换成设备钥匙' },
         ip: ctx.ip,
         businessDate: await businessDate(tx, deps, at),
       });
     });
   } catch (error) {
     if (isUniqueViolation(error, 'guest_massage_devices_space_mode_uq')) throw conflict('GM_DEVICE_TAKEN', '这个位置已经有一台用设备钥匙的同种 APK：这台照旧用终端号登录');
+    if (isUniqueViolation(error, 'guest_massage_devices_bind_key_uq')) throw conflict('IDEMPOTENCY_CONFLICT', '这次迁移的操作编号已经用过：请刷新后重试或改用 6 位设备码绑定');
     throw error;
   }
   return { key };
 }
 
+/**
+ * POST /device/adopt：2026-12-23 以前用终端号登录、在电视上绑好的 APK，登录还没过期时自己换成设备钥匙、位置不变
+ * （这次更新以后不用到后台一台台重新绑；店主 2026-12-23 的要求是系统更新只刷新、不重新登录）。
+ *   · 这只 APK 已经有绑着的钥匙：什么都不改；
+ *   · 这个位置已经绑了同种 APK：同一台旧设备带相同 clientKey 重试时轮换钥匙并重发（结果待确认可恢复）；否则拒 GM_DEVICE_TAKEN；
+ * 锁：空间一行 → 这个位置在用的终端一行 → 这个位置同种已绑的设备 → 这只 APK 原来的一行（与后台绑定同向）
+ */
+export async function adoptLegacyDevice(deps: Deps, req: FastifyRequest, raw: unknown, legacy: LegacyBinding, ctx: OpContext): Promise<{ key: string | null }> {
+  const input = parse(AdoptInput, raw);
+  return adoptLegacyDeviceFor(deps, req, req.gmDevice, input.mode, legacy, ctx, input.clientKey);
+}
+
 // ───────────────────────── 后台：查号、绑定、解绑、列表 ─────────────────────────
 
-const CodeInput = z.string('请输入电视上显示的终端号').transform(normalizePairCode).pipe(z.string().regex(GM_PAIR_CODE_PATTERN, '终端号是 6 位字母和数字：请照电视上显示的输入'));
+const CodeInput = z.string('请输入设备上显示的 6 位设备码').transform(normalizePairCode).pipe(z.string().regex(GM_PAIR_CODE_PATTERN, '设备码是 6 位字母和数字：请照设备上显示的输入'));
 
-/** 输入终端号后先看一眼：是哪只 APK、什么时候、从哪个地址领的号 */
+/** 输入 6 位设备码后先看一眼：是哪只 APK、什么时候、从哪个地址领的号 */
 export async function lookupDevice(db: Db, raw: unknown): Promise<GuestMassageDeviceLookup> {
   const { code } = parse(z.object({ code: CodeInput }), raw);
-  const [d] = await db<{ mode: GuestMassageMode; firstIp: string; userAgent: string; createdAt: string; expiresAt: string; expired: boolean }[]>`
+  const [d] = await db<{ mode: PairedDeviceMode; firstIp: string; userAgent: string; createdAt: string; expiresAt: string; expired: boolean }[]>`
     SELECT mode, first_ip, user_agent, created_at, pair_expires_at AS expires_at, pair_expires_at <= now() AS expired
     FROM guest_massage_devices WHERE pair_code = ${code} AND status = 'pending'`;
-  if (!d) throw notFound('没有这个终端号：请照电视上现在显示的号输入');
-  if (d.expired) throw conflict('PAIR_CODE_EXPIRED', '这个终端号已经过期：电视上会自动换一个新号，请输入新号');
+  if (!d) throw notFound('没有这个设备码：请照设备上现在显示的 6 位码输入');
+  if (d.expired) throw conflict('PAIR_CODE_EXPIRED', '这个设备码已经过期：设备上会自动换一个新号，请输入新号');
   return {
     code,
     mode: d.mode,
@@ -328,7 +405,7 @@ export async function lookupDevice(db: Db, raw: unknown): Promise<GuestMassageDe
 /** 能绑的位置：技师服务房间、休息大厅床位、客房（与原来在电视上绑的范围一样） */
 export async function devicePositions(db: Db): Promise<GuestMassagePositions> {
   const types = await bindRoomTypes(db, { allowGuestRooms: true });
-  const bound = await db<{ spaceId: number; mode: GuestMassageMode }[]>`
+  const bound = await db<{ spaceId: number; mode: PairedDeviceMode }[]>`
     SELECT space_id, mode FROM guest_massage_devices WHERE status = 'bound' AND store_id = ${currentStoreId()} ORDER BY space_id, mode`;
   return { types, bound: bound.map((b) => ({ spaceId: Number(b.spaceId), mode: b.mode })) };
 }
@@ -367,7 +444,7 @@ export async function bindDevice(deps: Deps, raw: unknown, ctx: OpContext): Prom
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
       const at = ctx.at ?? new Date();
-      const [dev] = await tx<{ id: number; mode: GuestMassageMode; keyHash: string; expired: boolean }[]>`
+      const [dev] = await tx<{ id: number; mode: PairedDeviceMode; keyHash: string; expired: boolean }[]>`
         SELECT id, mode, key_hash, pair_expires_at <= ${at} AS expired FROM guest_massage_devices WHERE pair_code = ${input.code} AND status = 'pending' FOR UPDATE`;
       if (!dev) {
         // 同一个编号的另一次请求刚绑上（号已经清掉）：锁住以后再按编号查一次
@@ -478,7 +555,7 @@ export async function unbindDevice(deps: Deps, id: number, ctx: OpContext): Prom
     const [rt] = await tx<{ id: number; ours: boolean }[]>`
       SELECT rt.id, EXISTS (SELECT 1 FROM guest_massage_devices g WHERE g.key_hash = rt.device_hash) AS ours
       FROM room_terminals rt WHERE rt.space_id = ${pre.spaceId} AND rt.store_id = ${store} AND rt.active FOR UPDATE`;
-    const [d] = await tx<{ status: string; spaceId: number; mode: GuestMassageMode }[]>`
+    const [d] = await tx<{ status: string; spaceId: number; mode: PairedDeviceMode }[]>`
       SELECT status, space_id, mode FROM guest_massage_devices WHERE id = ${id} AND store_id = ${store} FOR UPDATE`;
     if (!d || d.status !== 'bound') return;
     const at = ctx.at ?? new Date();
@@ -505,7 +582,7 @@ export async function unbindDevice(deps: Deps, id: number, ctx: OpContext): Prom
 
 interface DeviceRowSql {
   id: number;
-  mode: GuestMassageMode;
+  mode: PairedDeviceMode;
   spaceId: number;
   code: string;
   displayName: string;
@@ -560,7 +637,7 @@ export function registerGuestMassageDeviceRoutes(app: FastifyInstance, deps: Dep
   /** 发了新钥匙的写上 Cookie，再按这把钥匙（没发新的用原来那把）重新认一次：返回的是这只 APK 现在的状态 */
   const stateWithKey = async (req: FastifyRequest, reply: FastifyReply, key: string | null) => {
     if (key) setDeviceCookie(deps, req, reply, key);
-    req.gmDevice = await findDeviceByKey(sql, keyHashOf(key ?? req.cookies[GM_DEVICE_COOKIE]), req.ip);
+    req.gmDevice = await findDeviceByKey(sql, keyHashOf(key ?? req.cookies[GM_DEVICE_COOKIE]), req.ip, GUEST_MASSAGE_MODES);
     return deviceState(deps, req, async () => null);
   };
 
@@ -599,5 +676,43 @@ export function registerGuestMassageDeviceRoutes(app: FastifyInstance, deps: Dep
   app.post('/api/guest-massage/devices/:id/unbind', { preHandler: manage }, async (req) => {
     await unbindDevice(deps, parse(idParam, req.params).id, ctxOf(req));
     return view(req);
+  });
+}
+
+/** 包房钟控面板 APK 免账号登录的设备状态、领 6 位码与旧登录平滑转换接口（店主 2026-12-28） */
+export function registerRoomPanelDeviceRoutes(app: FastifyInstance, deps: Deps) {
+  const { sql } = deps;
+
+  const legacyOf = async (req: FastifyRequest): Promise<LegacyBinding | null> => {
+    if (!req.hasSession || req.panelDevice?.bound || !can(req.actor, 'technician.roomTerminal')) return null;
+    const b = await boundOf(sql, req.actor, deviceOf(req));
+    return b ? { staffId: req.actor.id, terminalId: b.id, spaceId: b.spaceId } : null;
+  };
+
+  const stateWithPanelKey = async (req: FastifyRequest, reply: FastifyReply, key: string | null) => {
+    if (key) setDeviceCookie(deps, req, reply, key, PANEL_DEVICE_COOKIE, PANEL_DEVICE_PATH);
+    req.panelDevice = await findDeviceByKey(sql, keyHashOf(key ?? req.cookies[PANEL_DEVICE_COOKIE]), req.ip, PANEL_MODES);
+    return deviceStateFor(deps, req.panelDevice, async () => null);
+  };
+
+  app.get(PANEL_DEVICE_URL, async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const state = await deviceStateFor(deps, req.panelDevice, () => legacyOf(req));
+    const key = req.cookies[PANEL_DEVICE_COOKIE];
+    if (req.panelDevice && req.panelDevice.status !== 'ended' && key) setDeviceCookie(deps, req, reply, key, PANEL_DEVICE_COOKIE, PANEL_DEVICE_PATH);
+    return state;
+  });
+
+  app.post(`${PANEL_DEVICE_URL}/enroll`, async (req, reply) => {
+    const { key } = await enrollDeviceFor(deps, req, req.panelDevice, 'panel');
+    return stateWithPanelKey(req, reply, key);
+  });
+
+  app.post(`${PANEL_DEVICE_URL}/adopt`, async (req, reply) => {
+    const legacy = await legacyOf(req);
+    if (!legacy) throw conflict('TERMINAL_NOT_BOUND', '这台面板没有用终端号登录并绑好位置：请看面板上的 6 位设备码，到后台绑定');
+    const body = parse(PanelAdoptInput, req.body);
+    const { key } = await adoptLegacyDeviceFor(deps, req, req.panelDevice, 'panel', legacy, ctxOf(req), body?.clientKey);
+    return stateWithPanelKey(req, reply, key);
   });
 }

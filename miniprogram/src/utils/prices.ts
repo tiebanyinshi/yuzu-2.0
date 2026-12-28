@@ -22,6 +22,21 @@ export interface PriceRow {
   intro: string;
   image: string;
   cells: PriceCell[];
+  itemId?: number;
+  category?: string;
+  bookable?: boolean;
+}
+export interface FeaturedPick {
+  key: string;
+  tag: string;
+  title: string;
+  meta: string;
+  priceText: string;
+  unit: string;
+  theme: 't1' | 't2' | 't3' | 't4';
+  itemId: number | null;
+  category: string;
+  tabKey: string;
 }
 export interface PriceTab {
   key: string;
@@ -108,6 +123,9 @@ export function rowsOf(d: MpPrices, key: string, resolveImage: (imageId: number)
       meta: itemMeta(i),
       intro: i.intro,
       image: i.imageId ? resolveImage(i.imageId) : '',
+      itemId: i.id,
+      category: i.category,
+      bookable: i.category !== '餐饮',
       cells: tiers.map((t) => {
         const p = i.prices.filter((x) => x.tier === t)[0];
         return { label: tiers.length > 1 ? TIER_LABELS[t] : '', value: p ? priceText(p.price) : '—' };
@@ -118,4 +136,71 @@ export function rowsOf(d: MpPrices, key: string, resolveImage: (imageId: number)
     tiers: tiers.length > 1 ? tiers.map((t) => TIER_LABELS[t]).join(' · ') : '',
     rows,
   };
+}
+
+/** 首页「当季精选」横滑推荐卡：完全基于门店真实 /v1/prices 公示价提取，不造假价 */
+export function buildFeaturedPicks(d: MpPrices, limit = 6): FeaturedPick[] {
+  const picks: FeaturedPick[] = [];
+  const themes: ('t1' | 't2' | 't3' | 't4')[] = ['t1', 't2', 't3', 't4'];
+
+  // 精选 1-2 张成人门票（排除 0 元儿童票）
+  const paidTickets = d.tickets.filter((t) => pickTicketPrice(t) > 0);
+  for (let i = 0; i < Math.min(2, paidTickets.length); i++) {
+    const t = paidTickets[i]!;
+    picks.push({
+      key: 'ft-' + i,
+      tag: i === 0 ? '人气浴票' : '全日畅享',
+      title: t.name,
+      meta: t.note || '官方公示价 · 免费储物',
+      priceText: priceText(pickTicketPrice(t)),
+      unit: '/位',
+      theme: themes[picks.length % themes.length]!,
+      itemId: null,
+      category: '门票',
+      tabKey: 'tickets',
+    });
+  }
+
+  // 精选理疗 / SPA 项目（按有价格的优先）
+  const wellnessItems = d.items.filter(
+    (i) => !isHiddenPriceItem(i) && i.category !== '餐饮' && i.prices.length > 0 && i.prices[0]!.price > 0,
+  );
+  const diningItems = d.items.filter(
+    (i) => !isHiddenPriceItem(i) && i.category === '餐饮' && i.prices.length > 0 && i.prices[0]!.price > 0,
+  );
+
+  for (let i = 0; i < wellnessItems.length && picks.length < limit - (diningItems.length ? 1 : 0); i++) {
+    const it = wellnessItems[i]!;
+    const minPrice = Math.min(...it.prices.map((p) => p.price));
+    picks.push({
+      key: 'fw-' + it.id,
+      tag: it.category,
+      title: it.name,
+      meta: itemMeta(it) || '可选档位预约',
+      priceText: priceText(minPrice),
+      unit: it.prices.length > 1 ? '起' : '',
+      theme: themes[picks.length % themes.length]!,
+      itemId: it.id,
+      category: it.category,
+      tabKey: 'cat:' + it.category,
+    });
+  }
+
+  if (diningItems.length > 0 && picks.length < limit) {
+    const it = diningItems[0]!;
+    picks.push({
+      key: 'fd-' + it.id,
+      tag: '深夜食肆',
+      title: it.name,
+      meta: it.intro || '门店现做 · 扫码直点',
+      priceText: priceText(it.prices[0]!.price),
+      unit: '',
+      theme: 't4',
+      itemId: it.id,
+      category: it.category,
+      tabKey: 'cat:' + it.category,
+    });
+  }
+
+  return picks.slice(0, limit);
 }

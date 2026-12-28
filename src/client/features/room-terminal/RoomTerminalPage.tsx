@@ -76,7 +76,15 @@ async function findTechnician(raw: string): Promise<PoolTechnician> {
 
 export function RoomTerminalPage() {
   const session = useSession();
-  const staffId = session.staff.id;
+  return <RoomTerminalBody staffId={session.staff.id} panelDevice={false} />;
+}
+
+/** 免账号 6 位设备码面板直进入口（由 RoomTerminalGate 在 yuzu_panel_device 已绑定时渲染，支持 APK cloud_web 热页模式） */
+export function RoomTerminalPanelView({ staffId, onLost }: { staffId: number; onLost: () => void }) {
+  return <RoomTerminalBody staffId={staffId} panelDevice onLost={onLost} />;
+}
+
+function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; panelDevice: boolean; onLost?: () => void }) {
   const [view, setView] = useState<TerminalView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -91,24 +99,36 @@ export function RoomTerminalPage() {
   const speech = useSpeech();
   const allPending = terminalOps.useOps();
   const pending = allPending.filter((o) => o.staffId === staffId);
-  // 设备绑房间：没确认的绑定（没收到结果）留在绑定页上原样重提；换房间时打开绑定页
-  const bindPending = bindOps.useOps().filter((o) => o.staffId === staffId).length > 0;
+  // 设备绑房间：没确认的绑定（没收到结果）留在绑定页上原样重提；换房间时打开绑定页（免账号面板不允许自助换房）
+  const bindPending = !panelDevice && bindOps.useOps().filter((o) => o.staffId === staffId).length > 0;
   // 座位屏（技师板块第 6 批）换床位：地址带 ?bind=1 打开绑定页（座位屏上不放换床位的按钮，免得客人点到）
-  const [changingRoom, setChangingRoom] = useState(() => new URLSearchParams(window.location.search).has('bind'));
+  const [changingRoom, setChangingRoom] = useState(() => !panelDevice && new URLSearchParams(window.location.search).has('bind'));
   // 正在发的加钟（本机记录在发出去的这段时间不列在「结果待确认」里）
   const [extending, setExtending] = useState<number | null>(null);
   const extendBlocked = (sessionId: number) => extendBlockedBy(sessionId, { counting: undo !== null, sending: extending !== null, pending: allPending });
 
-  const load = useCallback(async (isLive: () => boolean = () => true) => {
-    try {
-      const v = await api.get<TerminalView>('/api/room-terminal');
-      if (!isLive()) return;
-      setView(v);
-      setLoadError(null);
-    } catch (e) {
-      if (isLive()) setLoadError(errorMessage(e));
-    }
-  }, []);
+  const load = useCallback(
+    async (isLive: () => boolean = () => true) => {
+      try {
+        const v = await api.get<TerminalView>('/api/room-terminal');
+        if (!isLive()) return;
+        if (panelDevice && (!v.terminal || !v.room)) {
+          onLost?.();
+          return;
+        }
+        setView(v);
+        setLoadError(null);
+      } catch (e) {
+        if (!isLive()) return;
+        if (panelDevice && e instanceof ApiError && (e.status === 401 || e.status === 403 || e.code === 'TERMINAL_NOT_BOUND' || e.code === 'TERMINAL_ACCOUNT_OFF')) {
+          onLost?.();
+          return;
+        }
+        setLoadError(errorMessage(e));
+      }
+    },
+    [panelDevice, onLost],
+  );
   useLivePoll(load, [load], { intervalMs: POLL_MS });
 
   const sessions = view?.sessions ?? [];
@@ -176,7 +196,7 @@ export function RoomTerminalPage() {
 
   if (!view) {
     return (
-      <Shell roomLabel={null} onReload={() => void load()}>
+      <Shell roomLabel={null} panelDevice={panelDevice} onReload={() => void load()}>
         <div className="grid flex-1 place-items-center">
           {loadError ? (
             <Notice tone="error" title="没取到这间房的数据">
@@ -190,9 +210,18 @@ export function RoomTerminalPage() {
     );
   }
   const bound = view.terminal && view.room ? view.room : null;
-  if (!bound || changingRoom || bindPending) {
+  if (!bound || (!panelDevice && (changingRoom || bindPending))) {
+    if (panelDevice) {
+      return (
+        <Shell roomLabel={null} serverTime={view.serverTime} offline={!!loadError} panelDevice onReload={() => void load()}>
+          <div className="grid flex-1 place-items-center">
+            <Spinner className="size-6" />
+          </div>
+        </Shell>
+      );
+    }
     return (
-      <Shell roomLabel={bound?.label ?? null} serverTime={view.serverTime} offline={!!loadError} onReload={() => void load()}>
+      <Shell roomLabel={bound?.label ?? null} serverTime={view.serverTime} offline={!!loadError} panelDevice={false} onReload={() => void load()}>
         <BindPanel
           staffId={staffId}
           currentSpaceId={bound?.id ?? null}
@@ -212,7 +241,14 @@ export function RoomTerminalPage() {
   if (isLobbyBusinessType(bound.businessType)) return <Navigate to="/guest-massage/lounge" replace />;
 
   return (
-    <Shell roomLabel={bound.label} serverTime={view.serverTime} offline={!!loadError} onReload={() => void load()} onChangeRoom={() => setChangingRoom(true)}>
+    <Shell
+      roomLabel={bound.label}
+      serverTime={view.serverTime}
+      offline={!!loadError}
+      panelDevice={panelDevice}
+      onReload={() => void load()}
+      onChangeRoom={panelDevice ? undefined : () => setChangingRoom(true)}
+    >
       {pending.length > 0 && (
         <div className="border-b border-ember/40 bg-ember-soft px-5 py-2.5" data-testid="rt-pending">
           <p className="flex items-center gap-2 text-[13px] font-semibold text-ember-deep">
@@ -442,11 +478,12 @@ export function RoomTerminalPage() {
   );
 }
 
-/** 整页外框：顶栏写房间、服务器时间、「换房间」（绑好了才有）与「退出登录」 */
+/** 整页外框：顶栏写房间、服务器时间；传统终端登录态才有「换房间」与「退出登录」，免账号面板只由后台改绑/解绑 */
 function Shell({
   roomLabel,
   serverTime,
   offline,
+  panelDevice,
   onReload,
   onChangeRoom,
   children,
@@ -454,6 +491,7 @@ function Shell({
   roomLabel: string | null;
   serverTime?: string;
   offline?: boolean;
+  panelDevice?: boolean;
   onReload: () => void;
   onChangeRoom?: () => void;
   children: ReactNode;
@@ -474,14 +512,16 @@ function Shell({
           <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" aria-hidden />} onClick={onReload}>
             刷新
           </Button>
-          {onChangeRoom && (
+          {!panelDevice && onChangeRoom && (
             <Button size="sm" variant="ghost" icon={<DoorOpen className="size-3.5" aria-hidden />} onClick={onChangeRoom} data-testid="rt-change-room">
               换房间
             </Button>
           )}
-          <Button size="sm" variant="ghost" icon={<LogOut className="size-3.5" aria-hidden />} onClick={() => void api.post('/api/auth/logout').finally(() => window.location.assign('/login'))}>
-            退出登录
-          </Button>
+          {!panelDevice && (
+            <Button size="sm" variant="ghost" icon={<LogOut className="size-3.5" aria-hidden />} onClick={() => void api.post('/api/auth/logout').finally(() => window.location.assign('/login'))}>
+              退出登录
+            </Button>
+          )}
         </div>
       </header>
       {children}

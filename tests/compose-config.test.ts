@@ -145,4 +145,24 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose.yaml：已有实例的 
       expect(svc.AGE_IDENTITY_FILE).toBeUndefined();
     }
   });
+
+  it('智能柜锁与泰格 V4.0 柜锁桥的设置传进 app 容器；默认关闭（LOCKER_DRIVER=none）', () => {
+    const off = app({}).environment;
+    expect(off.LOCKER_DRIVER).toBe('none');
+    expect(off.LOCKER_BRIDGE_URL ?? '').toBe('');
+    expect(off.LOCKER_BRIDGE_TOKEN ?? '').toBe('');
+    expect(off.LOCKER_CAPABILITIES ?? '').toBe('');
+    expect(off.LOCKER_AUTO_RELEASE).toBe('on');
+    expect(off.LOCKER_STORE_ID).toBe('1');
+    const set = {
+      LOCKER_DRIVER: 'http',
+      LOCKER_BRIDGE_URL: 'http://100.64.0.2:9300',
+      LOCKER_BRIDGE_TOKEN: 'k'.repeat(32),
+      LOCKER_CAPABILITIES: 'open,sync',
+      LOCKER_AUTO_RELEASE: 'off',
+      LOCKER_STORE_ID: '2',
+    };
+    const on = app(set).environment;
+    expect(Object.fromEntries(Object.keys(set).map((k) => [k, on[k]]))).toEqual(set);
+  });
 });

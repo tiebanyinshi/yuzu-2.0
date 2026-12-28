@@ -64,7 +64,13 @@ Page({
   slotSeq: 0,
 
   onLoad(query: Record<string, string | undefined>) {
-    if (query.kind === 'space') this.setData({ kind: 'space' });
+    const patch: Record<string, unknown> = {};
+    if (query && query.kind === 'space') patch.kind = 'space';
+    if (query && query.itemId) {
+      const id = Number(query.itemId);
+      if (Number.isInteger(id) && id > 0) patch.itemId = id;
+    }
+    if (Object.keys(patch).length) this.setData(patch);
   },
 
   onShow() {

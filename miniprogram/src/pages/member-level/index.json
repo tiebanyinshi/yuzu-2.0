@@ -1,3 +1,4 @@
 {
-  "navigationBarTitleText": "我的会员等级"
+  "navigationBarTitleText": "会籍",
+  "enablePullDownRefresh": true
 }

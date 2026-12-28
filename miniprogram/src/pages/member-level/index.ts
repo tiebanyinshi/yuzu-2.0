@@ -1,8 +1,6 @@
-// 会员中心，L0 至 L5 各有一页（模块二）：
-// 进入默认打开本人等级页；点「查看其他等级」可预览其余五页，预览时保留「我的等级」标识。
-// L0 青溪展示免费注册身份、可用服务、客服入口与「查看储值会员权益」；
-// L1 云润不分阶，列出入档即享权益；
-// L2 观澜至 L5 归墟按入档即享、享阶、尊阶展示，页首写明当前阶位、会籍有效期及升阶进度（到店次数或累计消费任一达标即可升阶）。
+// 会籍中心（一级 Tab 3，v0.6.1 华住会范式 × v0.6.2 四层空间景深）：
+// 顶部常驻 L0–L5 切换胶囊 + 3D 叠层立体卡 + 双列权益矩阵（亮瓷白已解锁 vs 柔砂虚线待升阶）。
+// 作为一级 Tab 页时，onShow 自动消费 appData() 跨页目标等级并刷新真实 /v1/me；未绑定态仍可优雅浏览全档位。
 import type { MpHome, MpMe } from '../../../../src/shared/mp';
 import {
   MEMBERSHIP_TIERS,
@@ -11,15 +9,20 @@ import {
 } from '../../config/membership-catalog';
 import type { BenefitActionKind, BenefitStage, CatalogBenefit, MembershipTierConfig } from '../../config/membership-catalog';
 import { member, show } from '../../utils/api';
+import { appData } from '../../utils/app-state';
 import { yuan } from '../../utils/format';
-import { currentThemeStyle } from '../../utils/studio';
+import { currentThemeStyle, refreshStudio } from '../../utils/studio';
+
+interface BenefitView extends CatalogBenefit {
+  stageShort: string;
+}
 
 interface StageSection {
   key: string;
   title: string;
   isHonor: boolean;
   unlocked: boolean;
-  items: CatalogBenefit[];
+  items: BenefitView[];
 }
 
 interface NextStageHint {
@@ -49,7 +52,9 @@ function buildStageSections(tier: MembershipTierConfig, isMine: boolean, current
   const order: BenefitStage[] = tier.hasStages ? ['入档即享', '享阶可享', '尊阶可享'] : ['入档即享'];
   return order
     .map((stage) => {
-      const items = tier.benefits.filter((b) => b.stage === stage);
+      const items: BenefitView[] = tier.benefits
+        .filter((b) => b.stage === stage)
+        .map((b) => ({ ...b, stageShort: b.stage.slice(0, 2) }));
       const title =
         stage === '入档即享'
           ? tier.grade === 1
@@ -74,6 +79,7 @@ Page({
   data: {
     themeStyle: '',
     loading: true,
+    bound: false,
     allTiers: MEMBERSHIP_TIERS.map((t) => ({
       grade: t.grade,
       code: t.code,
@@ -86,7 +92,6 @@ Page({
     myCycleEnd: '',
     viewingGrade: 0,
     isMine: true,
-    showSwitcher: false,
     tier: getTierConfig(0) as MembershipTierConfig,
     tierWatermark: TIER_WATERMARKS[0] || '溪',
     sections: buildStageSections(getTierConfig(0), true, 0) as StageSection[],
@@ -94,6 +99,7 @@ Page({
     storePhone: '',
   },
   requestedGrade: null as number | null,
+  hasLoadedOnce: false,
   meData: null as MpMe['member'] | null,
 
   onLoad(options: { grade?: string; preview?: string }) {
@@ -102,11 +108,26 @@ Page({
       const g = Number(options.grade);
       if (g >= 0 && g <= 5) this.requestedGrade = g;
     }
-    if (options && options.preview === '1') {
-      this.setData({ showSwitcher: true });
-    }
     this.loadStorePhone();
     this.loadMe();
+  },
+
+  onShow() {
+    this.setData({ themeStyle: currentThemeStyle() });
+    refreshStudio().catch(() => undefined);
+    const shared = appData();
+    if (shared && typeof shared.memberLevelGrade === 'number' && shared.memberLevelGrade >= 0 && shared.memberLevelGrade <= 5) {
+      this.requestedGrade = shared.memberLevelGrade;
+      shared.memberLevelGrade = null;
+      shared.memberLevelPreview = false;
+    } else if (shared && shared.memberLevelPreview) {
+      shared.memberLevelPreview = false;
+    }
+    if (this.hasLoadedOnce) this.loadMe();
+  },
+
+  onPullDownRefresh() {
+    this.loadMe().then(() => wx.stopPullDownRefresh());
   },
 
   loadStorePhone() {
@@ -119,12 +140,15 @@ Page({
   },
 
   async loadMe() {
+    let bound = false;
     let myGrade = 0;
     let myStageName = '';
     let myCycleEnd = '';
+    this.meData = null;
     try {
       const res = await member<MpMe>('GET', '/v1/me');
       if (res.bound && res.member) {
+        bound = true;
         this.meData = res.member;
         myGrade = normalizeToFiveTierGrade(res.member.grade.grade, res.member.grade.gradeName);
         if (myGrade >= 2) {
@@ -133,21 +157,25 @@ Page({
         myCycleEnd = res.member.grade.cycleEnd || '';
       }
     } catch {
-      // 未绑定或离线时默认按 L0 青溪展示，仍可自由浏览全部六个等级页
+      // 未绑定或离线时默认按 L0 青溪优雅展示，仍可自由浏览全部六个等级
     }
 
     const myTier = getTierConfig(myGrade);
     const myLabel = myStageName ? `${myTier.code} ${myTier.name} · ${myStageName}` : `${myTier.code} ${myTier.name}`;
-    const targetGrade = this.requestedGrade !== null ? this.requestedGrade : myGrade;
+    const targetGrade = this.requestedGrade !== null ? this.requestedGrade : this.hasLoadedOnce ? this.data.viewingGrade : myGrade;
+    const consumeRequested = this.requestedGrade !== null;
+    this.requestedGrade = null;
+    this.hasLoadedOnce = true;
 
     this.setData({
       loading: false,
+      bound,
       myGrade,
       myLabel,
       myStageName,
       myCycleEnd,
     });
-    this.renderGrade(targetGrade);
+    this.renderGrade(consumeRequested ? targetGrade : targetGrade >= 0 && targetGrade <= 5 ? targetGrade : myGrade);
   },
 
   computeNextStageHint(tier: MembershipTierConfig, isMine: boolean): NextStageHint | null {
@@ -195,10 +223,14 @@ Page({
 
   renderGrade(grade: number) {
     const tier = getTierConfig(grade);
-    const isMine = grade === this.data.myGrade;
+    const isMine = this.data.bound && grade === this.data.myGrade;
     const rank = isMine ? stageRankOf(this.data.myStageName) : 0;
     wx.setNavigationBarTitle({
-      title: isMine ? `我的会员 · ${tier.code} ${tier.name}` : `预览 · ${tier.code} ${tier.name}`,
+      title: this.data.bound
+        ? isMine
+          ? `会籍 · ${tier.code} ${tier.name}`
+          : `预览 · ${tier.code} ${tier.name}`
+        : `会籍预览 · ${tier.code} ${tier.name}`,
     });
     this.setData({
       viewingGrade: grade,
@@ -208,10 +240,6 @@ Page({
       sections: buildStageSections(tier, isMine, rank),
       nextStageHint: this.computeNextStageHint(tier, isMine),
     });
-  },
-
-  onToggleSwitcher() {
-    this.setData({ showSwitcher: !this.data.showSwitcher });
   },
 
   onSelectGrade(e: WechatMiniprogram.TouchEvent) {
@@ -224,10 +252,14 @@ Page({
     this.renderGrade(this.data.myGrade);
   },
 
+  onGoBind() {
+    wx.switchTab({ url: '/pages/me/index' });
+  },
+
   onBenefitAction(e: WechatMiniprogram.TouchEvent) {
     const kind = (e.currentTarget.dataset as { kind?: BenefitActionKind }).kind;
     if (kind === 'coupons') wx.navigateTo({ url: '/pages/coupons/index' });
-    else if (kind === 'booking') wx.navigateTo({ url: '/pages/bookings/index' });
+    else if (kind === 'booking') wx.navigateTo({ url: '/pages/booking/index' });
     else if (kind === 'code') wx.navigateTo({ url: '/pages/code/index' });
     else if (kind === 'compare') wx.navigateTo({ url: '/pages/tier-compare/index' });
     else if (kind === 'service') this.onContactService();

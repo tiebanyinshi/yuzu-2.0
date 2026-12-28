@@ -1,7 +1,7 @@
 // 我的券（v0.7.20 的券）：前台发的、充值送的、开卡礼与生日礼都在这里；可用的排在前面。结账时告诉前台用哪张。
 // 到期提醒（第三期 3a）：可以用的券旁边「到期提醒我」，同意以后到期前 3 天发一条微信消息。
-import type { MpCoupon, MpReminderOptions } from '../../../../src/shared/mp';
-import { isApiError, isOffline, member, messageOf } from '../../utils/api';
+import type { MpCoupon, MpHome, MpReminderOptions } from '../../../../src/shared/mp';
+import { isApiError, isOffline, member, messageOf, show } from '../../utils/api';
 import { loadReminders, remindButton, remindHint, remindTap, retryPendingReminders } from '../../utils/reminders';
 import { couponView } from '../../utils/views';
 import type { CouponView } from '../../utils/views';
@@ -16,10 +16,19 @@ Page({
     usable: [] as CouponItem[],
     others: [] as CouponItem[],
     remindHint: '',
+    storePhone: '',
+    transferOpen: false,
+    transferCouponName: '',
   },
   reminders: null as MpReminderOptions | null,
 
   onLoad() {
+    show<MpHome>('/v1/home')
+      .then(({ data }) => {
+        const home = data.stores.find((s) => s.isHome) || data.stores[0];
+        if (home && home.phone) this.setData({ storePhone: home.phone });
+      })
+      .catch(() => undefined);
     this.load();
   },
 
@@ -59,5 +68,33 @@ Page({
     remindTap(this.reminders, { kind: 'coupon', couponCode: code }).then((refresh) => {
       if (refresh) this.load();
     });
+  },
+
+  /** 二期诚实入口：亲友转赠（关联主线 Issue #1083，不造假数据/假转赠卡片） */
+  onTransfer(e: WechatMiniprogram.TouchEvent) {
+    const name = String((e.currentTarget.dataset as { name?: string }).name || '该礼券');
+    this.setData({ transferOpen: true, transferCouponName: name });
+  },
+
+  onCloseTransfer() {
+    this.setData({ transferOpen: false });
+  },
+
+  onSupport() {
+    this.setData({ transferOpen: false });
+    wx.navigateTo({ url: '/pages/support/index' });
+  },
+
+  onCallStore() {
+    const phone = this.data.storePhone;
+    if (!phone) {
+      this.onSupport();
+      return;
+    }
+    wx.makePhoneCall({ phoneNumber: phone.replace(/[^\d+-]/g, '') }).catch(() => undefined);
+  },
+
+  onHold() {
+    return;
   },
 });

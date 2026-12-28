@@ -8,18 +8,19 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
- * 汤崎「包房钟控」持久化配置与云端热同步配置（v2.0.0）：
- * - 兼容从 v1.0.0 覆盖升级：首次启动自动由旧版 demo 默认切至原生正式服云端联动模式（保留自定义云端地址）；
- * - 持久化 yuzu_sid 会话与 yuzu_room_terminal 房号设备钥匙（同步 commit 落盘，重启不掉绑）；
+ * 汤崎「包房钟控」持久化配置与云端热同步配置（v2.1.0）：
+ * - 免账号登录：持久化 1 年期设备钥匙 yuzu_panel_device（同步 commit 落盘，重启/升级/改终端号密码均不掉绑）；
+ * - 兼容从 v2.0.0 覆盖升级：保留旧 yuzu_sid / yuzu_room_terminal 供首次启动自动调用 /panel-device/adopt 平滑转为设备钥匙；
  * - 支持从同源 /apps/room-panel/config.json 热同步语音节点、文案、渲染模式（native / cloud_web）、OTA 巡检频率与云端总开关；
  * - 持久化已播报的 4 节点语音去重键（rem5 / end0），确保每张钟同一计划下钟时刻严格只提醒一次。
  */
 public final class PanelConfig {
 
-    public static final String APP_VERSION_NAME = "2.0.0";
-    public static final int APP_VERSION_CODE = 200000;
+    public static final String APP_VERSION_NAME = "2.1.0";
+    public static final int APP_VERSION_CODE = 201000;
 
     public static final String MODE_NATIVE = "native";
     public static final String MODE_CLOUD_WEB = "cloud_web";
@@ -39,6 +40,8 @@ public final class PanelConfig {
     private static final String KEY_CLOUD_URL = "cloud_url";
     private static final String KEY_SESSION_TOKEN = "yuzu_sid";
     private static final String KEY_DEVICE_KEY = "yuzu_room_terminal";
+    private static final String KEY_PANEL_DEVICE_KEY = "yuzu_panel_device";
+    private static final String KEY_ADOPT_CLIENT_KEY = "adopt_client_key";
     private static final String KEY_LAST_ROOM_LABEL = "last_room_label";
 
     // 云端热同步配置（来自 /apps/room-panel/config.json）
@@ -135,9 +138,11 @@ public final class PanelConfig {
         String oldOrigin = getServerOrigin();
         SharedPreferences.Editor ed = prefs.edit().putString(KEY_SERVER_ORIGIN, clean);
         if (!clean.equals(oldOrigin)) {
-            // 切换门店服务器源时清理旧服务器会话与房号钥匙，防止串环境
+            // 切换门店服务器源时清理旧服务器会话与设备配对钥匙，防止串环境
             ed.remove(KEY_SESSION_TOKEN)
                     .remove(KEY_DEVICE_KEY)
+                    .remove(KEY_PANEL_DEVICE_KEY)
+                    .remove(KEY_ADOPT_CLIENT_KEY)
                     .remove(KEY_LAST_ROOM_LABEL)
                     .remove(KEY_REMOTE_ETAG)
                     .remove(KEY_REMOTE_RENDER_MODE)
@@ -151,14 +156,14 @@ public final class PanelConfig {
     public String getCloudWebUrl() {
         String remote = getRemoteWebUrl();
         if (!remote.isEmpty()) {
-            return resolveSameOriginUrl(getServerOrigin(), remote);
+            return PanelLogic.appendPanelQueryParam(resolveSameOriginUrl(getServerOrigin(), remote));
         }
         String custom = prefs.getString(KEY_CLOUD_URL, "");
         if (custom != null && !custom.trim().isEmpty()) {
             String resolved = resolveSameOriginUrl(getServerOrigin(), custom.trim());
-            if (!resolved.isEmpty()) return resolved;
+            if (!resolved.isEmpty()) return PanelLogic.appendPanelQueryParam(resolved);
         }
-        return getServerOrigin() + DEFAULT_WEB_PATH;
+        return PanelLogic.appendPanelQueryParam(getServerOrigin() + DEFAULT_WEB_PATH);
     }
 
     public String getRemoteWebUrl() {
@@ -198,6 +203,47 @@ public final class PanelConfig {
         } else {
             prefs.edit().putString(KEY_DEVICE_KEY, key.trim()).commit();
         }
+    }
+
+    public String getPanelDeviceKey() {
+        return prefs.getString(KEY_PANEL_DEVICE_KEY, "");
+    }
+
+    public boolean setPanelDeviceKey(String key) {
+        if (key == null || key.trim().isEmpty()) {
+            return prefs.edit().remove(KEY_PANEL_DEVICE_KEY).commit();
+        }
+        String clean = key.trim();
+        return prefs.edit().putString(KEY_PANEL_DEVICE_KEY, clean).commit()
+                && clean.equals(prefs.getString(KEY_PANEL_DEVICE_KEY, ""));
+    }
+
+    public void clearPanelDeviceKey() {
+        prefs.edit().remove(KEY_PANEL_DEVICE_KEY).commit();
+    }
+
+    /**
+     * 发送 /panel-device/adopt 前必须先落盘并读回同一个 UUID 操作编号（结果待确认时原样重提可恢复设备钥匙）。
+     * 若本机无法持久化落盘则返回空串，调用方不得发请求。
+     */
+    public String getOrCreateAdoptClientKey() {
+        String existing = prefs.getString(KEY_ADOPT_CLIENT_KEY, "");
+        if (existing != null && existing.trim().length() == 36) {
+            return existing.trim();
+        }
+        String created = UUID.randomUUID().toString();
+        boolean saved = prefs.edit().putString(KEY_ADOPT_CLIENT_KEY, created).commit();
+        if (!saved) return "";
+        String readBack = prefs.getString(KEY_ADOPT_CLIENT_KEY, "");
+        return created.equals(readBack) ? created : "";
+    }
+
+    public void clearAdoptClientKey() {
+        prefs.edit().remove(KEY_ADOPT_CLIENT_KEY).commit();
+    }
+
+    public void clearLegacyAuth() {
+        prefs.edit().remove(KEY_SESSION_TOKEN).remove(KEY_DEVICE_KEY).commit();
     }
 
     public void clearSessionOnly() {

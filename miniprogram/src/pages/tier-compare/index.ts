@@ -2,6 +2,7 @@
 // L1 云润至 L5 归墟按金额从低到高纵向排布，顶部保留档位导航；支持原页展开全部权益、收起或跳至下一档。
 import { RECHARGE_TIERS } from '../../config/membership-catalog';
 import type { MembershipTierConfig } from '../../config/membership-catalog';
+import { appData } from '../../utils/app-state';
 import { currentThemeStyle } from '../../utils/studio';
 
 interface CompareTierItem extends MembershipTierConfig {
@@ -84,7 +85,10 @@ Page({
 
   onViewLevelPage(e: WechatMiniprogram.TouchEvent) {
     const grade = Number((e.currentTarget.dataset as { grade?: number }).grade);
-    wx.navigateTo({ url: `/pages/member-level/index?grade=${grade || 1}` });
+    const data = appData();
+    data.memberLevelGrade = grade || 1;
+    data.memberLevelPreview = false;
+    wx.switchTab({ url: '/pages/member-level/index' });
   },
 
   onGoRecharge() {
