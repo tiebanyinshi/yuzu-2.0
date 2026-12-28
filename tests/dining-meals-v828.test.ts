@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { DEFAULT_MEAL_PERIODS, mealAllowance, mealPeriodAt, mealPeriodRange } from '../src/shared/dining-meals';
 import type { VisitDetail } from '../src/shared/frontdesk';
+import { loadTicketPick } from '../src/server/modules/frontdesk/ticket-pick';
 import { insertAutoDiscount } from '../src/server/modules/frontdesk/line-discounts';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
@@ -110,6 +111,8 @@ test('餐厅入口', async ({ step }) => {
     expect(p.totalAmount - (p.lineDiscountAmount ?? 0)).toBe(69900);
     // 那一行作废了，可以重新登记（还是含餐）
     expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/lines/${line.id}/void`, { reason: '登记错了' })).status).toBe(200);
+    const picked = () => loadTicketPick(ctx.sql, [g.id, g.id], ctx.config.timezone);
+    expect((await picked()).meals.has(g.id)).toBe(false);
     const again = await enter(g.tagCode);
     expect(again.status, JSON.stringify(again.body)).toBe(200);
     expect(again.body.kind === undefined || again.body.used === 1).toBe(true);
@@ -119,6 +122,7 @@ test('餐厅入口', async ({ step }) => {
     // 同一位客人第二餐（换个餐段）含的餐用完了：照价收——这里改一下记录模拟已经用过一餐别的餐段
     const rows = await ctx.sql`SELECT kind FROM meal_entries WHERE visit_id = ${g.id} ORDER BY id`;
     expect(rows.map((x) => x.kind)).toEqual(['included', 'included']);
+    expect((await picked()).meals.get(g.id)).toEqual([{ period: 'lunch', kind: 'included', at: expect.any(Date) }]);
   });
   await step('裸票照时段价收；锁牌外出、没在店的不能登记；结果待确认（作废、查回）', async () => {
     const g = await checkin();

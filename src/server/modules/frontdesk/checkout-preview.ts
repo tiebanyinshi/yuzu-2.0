@@ -123,11 +123,15 @@ export async function previewCheckout(
     // 充值当日的储值额度（8.0.4 需求表 04）：选储值支付时页面显示剩余额度、超了先拦。
     // 押着的储值押金结账时先退回原卡（撤销那笔消费）再扣：额度也按退回以后的算（8.2.5，Codex 审查）。
     // 团员离场时刷会员卡付的（carried，CX103）不退、直接转到结账单：余额、额度、各批都不加回来
-    const reversing = (
-      await tx<{ consumptionId: number }[]>`
+    // 没有会员时不核算储值额度和充值批次。所有来访的押金仍由后面的 depositsOf 单独查全。
+    const reversing =
+      memberRows.length === 0
+        ? []
+        : (
+            await tx<{ consumptionId: number }[]>`
         SELECT consumption_id FROM tag_deposits WHERE visit_id IN ${tx(ids)} AND status = 'held' AND consumption_id IS NOT NULL AND NOT carried`
-    ).map((r) => Number(r.consumptionId));
-    const members: CheckoutPreview['members'] = await withSpendQuota(tx, memberRows, date, spendRuleOf(await loadSettings(tx)), reversing);
+          ).map((r) => Number(r.consumptionId));
+    const members: CheckoutPreview['members'] = memberRows.length === 0 ? [] : await withSpendQuota(tx, memberRows, date, spendRuleOf(await loadSettings(tx)), reversing);
     // 按每笔充值分批的会员：带上各批余额，押着的储值押金按退回原卡以后的给；没启用时不带
     for (const m of members) {
       const lots = await previewLots(tx, deps.config.timezone, m.id, new Date(), reversing);

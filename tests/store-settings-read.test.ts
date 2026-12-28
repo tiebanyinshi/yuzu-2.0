@@ -5,7 +5,8 @@ import type { Actor } from '../src/server/lib/context';
 import { runInStore } from '../src/server/lib/store-context';
 import { readSettingRows, settingRow } from '../src/server/lib/store-settings';
 import { loadMpRules } from '../src/server/modules/mp/rules';
-import { loadSettings } from '../src/server/modules/settings';
+import { businessDate } from '../src/server/modules/frontdesk/common';
+import { businessDay, loadSettings } from '../src/server/modules/settings';
 import { setup } from './helpers';
 
 it('并发读取本店与分店的会话，设置各读一次。电子菜单依赖餐饮，非按店项只认全公司，下一次立即看到修改', async () => {
@@ -61,6 +62,43 @@ it('并发读取本店与分店的会话，设置各读一次。电子菜单依�
       await expect(settingRow(first, 'dining_rules')).rejects.toThrow(/范围/);
     });
     await expect(settingRow(first, 'room_rules')).rejects.toThrow(/范围/);
+  } finally {
+    await ctx.close();
+  }
+});
+
+it('锁内核对营业日只读切日时间，保留分店零点、公司回落、缺省值和事务内即时修改', async () => {
+  const ctx = await setup();
+  try {
+    const { sql } = ctx;
+    const at = new Date('2026-01-01T02:00:00Z');
+    const deps = { sql, config: { ...ctx.config, timezone: 'UTC' } };
+    const [branch] = await sql<{ id: number }[]>`INSERT INTO stores(code,name,entity_id) VALUES ('DY','切日测试',1) RETURNING id`;
+    const id = branch!.id;
+    await sql.begin(async (tx) => {
+      const requests: string[][] = [];
+      const measured = new Proxy(tx, {
+        apply(target, self, args) {
+          if (Array.isArray(args[0]) && /FROM settings/.test(args[0].join(' '))) requests.push(args[1]);
+          return Reflect.apply(target, self, args);
+        },
+      });
+      await tx`DELETE FROM settings WHERE key = 'business_day_start_hour'`;
+      expect(await businessDate(measured, deps, at)).toBe('2025-12-31');
+      await tx`INSERT INTO settings(key,value) VALUES ('business_day_start_hour','2')`;
+      expect(await businessDay(measured, deps.config.timezone, at)).toBe('2026-01-01');
+      await tx`UPDATE settings SET value='3' WHERE key='business_day_start_hour'`;
+      await runInStore(id, async () => {
+        expect(await businessDate(measured, deps, at)).toBe('2025-12-31');
+        await tx`INSERT INTO store_settings(store_id,key,value) VALUES (${id},'business_day_start_hour','0')`;
+        expect(await businessDate(measured, deps, at)).toBe('2026-01-01');
+      });
+      expect(await businessDate(measured, deps, at)).toBe('2025-12-31');
+      expect(requests.map((keys) => keys.length)).toEqual([1, 1, 1, 1, 1]);
+      expect(requests.every((keys) => keys[0] === 'business_day_start_hour')).toBe(true);
+    });
+    expect(await runInStore(id, () => businessDay(sql, deps.config.timezone, at))).toBe('2026-01-01');
+    expect(await businessDay(sql, deps.config.timezone, at)).toBe('2025-12-31');
   } finally {
     await ctx.close();
   }

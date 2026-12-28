@@ -8,7 +8,6 @@
 //                                  - 团购券已抵金额 - 已命中可同享会员折扣/店内券的项目原价；
 //   · 全程纯只读查询，不加任何锁（调用方按 docs/LOCKING.md 顺序持锁后调用）。
 
-import { businessDateOf } from '@shared/business-date';
 import { applyGroupBuys } from '@shared/group-buy';
 import { highestWcpTier, normalizeStoredDiscountTier, wcpDiscountTierOf, type ManualDiscountPool, type WcpDiscountTier } from '@shared/line-discount';
 import type { Role } from '@shared/permissions';
@@ -18,7 +17,7 @@ import { currentStoreId } from '../../lib/store-context';
 import { dealPlanOf, passAmountsOf } from '../group-deal';
 import { cashierRoomFees, loadRoomCenterRules } from '../room-center-fees';
 import { cashierStayDues } from '../rooms';
-import { loadSettings } from '../settings';
+import { businessDay } from '../settings';
 import { tableChargesOf } from '../table-charges';
 import { leaveDiscountsOf } from '../team-leave-discounts';
 import { memberTicketExtensions } from '../ticket-extensions';
@@ -226,8 +225,7 @@ export async function computeVisitDiscountPool(db: Db, timezone: string, visitId
   const openIds = openRows.map((r) => Number(r.id));
   const billIds = openRows.map((r) => Number(r.billId));
   const rules = await loadFrontdeskRules(db);
-  const settings = await loadSettings(db);
-  const date = businessDateOf(at, timezone, settings.businessDayStartHour);
+  const date = await businessDay(db, timezone, at);
   const extensions = await memberTicketExtensions(
     db,
     openRows.map((r) => r.memberId),
