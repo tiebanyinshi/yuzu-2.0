@@ -10,4 +10,5 @@ END $$;
 DROP TABLE netcafe_power_events;
 DROP TABLE netcafe_request_ops;
 DROP TABLE netcafe_requests;
+DELETE FROM schema_migrations WHERE version = '1173_netcafe_requests.sql';
 COMMIT;

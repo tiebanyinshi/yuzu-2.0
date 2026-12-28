@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { netcafeIndicator } from '@shared/netcafe-monitor';
 import type { DeskAction, Kind, Outcome, PowerRun, Selection, Stage, TicketInfo } from '@shared/netcafe-services';
+import { can } from '@shared/permissions';
 import { guard } from '../auth/guard';
 import { readSnapshot, type Db, type Tx } from '../db';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
@@ -202,7 +203,7 @@ export function registerNetcafeServices(app: FastifyInstance, deps: Deps, endpoi
     throttle.fail(auth.device);
     return send(deps, auth, raw, device);
   });
-  app.get('/api/netcafe/desk', staff, async (req) => readSnapshot(deps.sql, (tx) => board(tx, deps, req.actor.id)));
+  app.get('/api/netcafe/desk', staff, async (req) => readSnapshot(deps.sql, (tx) => board(tx, deps, req.actor.id, can(req.actor, 'settings.manage'))));
   app.post('/api/netcafe/desk/handle', staff, async (req) => handle(deps, parse(action, req.body), ctxOf(req)));
-  app.post('/api/netcafe/desk/power', { preHandler: guard('settings.manage') }, async (req) => simulate(deps, parse(power, req.body), ctxOf(req)));
+  app.post('/api/netcafe/desk/power', { preHandler: guard('room.operate', 'settings.manage') }, async (req) => simulate(deps, parse(power, req.body), ctxOf(req)));
 }

@@ -117,8 +117,8 @@ export async function powerRows(tx: Tx, direction: PowerAction) {
     return { id: row.id, version: row.version, code: row.code, direction, eligible: !reason, reason };
   });
 }
-export async function board(tx: Tx, deps: Deps, staffId: number): Promise<Desk> {
-  const { features } = policy(deps);
+export async function board(tx: Tx, deps: Deps, staffId: number, canPower: boolean): Promise<Desk> {
+  const features = policy(deps).features.filter((f) => f !== 'power' || canPower);
   const now = new Date();
   const tickets = await tx<StaffTicket[]>`SELECT r.id,r.version,r.kind,r.status,r.details,r.created_at,s.code,
  CASE WHEN v.status='open' AND r.status IN ('waiting','accepted') THEN t.code ELSE NULL END AS tag,

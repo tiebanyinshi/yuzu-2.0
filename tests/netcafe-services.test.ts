@@ -5,7 +5,7 @@ import { netcafeConfig } from '../src/server/config';
 import type { NetcafeView, NetcafePoll } from '../src/shared/netcafe-games';
 import type { UsageDetail } from '../src/shared/usages';
 import { buildWorkbook } from '../src/server/lib/xlsx';
-import { api, ok, setup, type TestContext } from './helpers';
+import { api, ok, runRollback, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
 import { enterWithBill, seqTag } from './desk-kit';
 
@@ -47,7 +47,7 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx?.close());
 
-const board = () => ok(api(ctx.app, ctx.clerk, 'GET', '/api/netcafe/desk'));
+const board = (employee = ctx.clerk) => ok(api(ctx.app, employee, 'GET', '/api/netcafe/desk'));
 const act = (id: number, action: string, version = 1, clientKey = randomUUID(), employee = ctx.clerk) => api(ctx.app, employee, 'POST', '/api/netcafe/desk/handle', { id, action, version, clientKey });
 const power = (body: object, employee = ctx.owner) => api(ctx.app, employee, 'POST', '/api/netcafe/desk/power', body);
 const open = (spaceId: number, tagCode: string) => api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId, tagCode });
@@ -66,10 +66,11 @@ it('开台唤醒与闭店复核仅模拟，客机不能开台、指定餐品或�
   const guest = await enterWithBill(ctx, seqTag('N', 1));
   const usage = await ok<UsageDetail>(open(spaces[0]!.id, guest.tagCode));
   const session = { usageId: usage.id, bindingVersion: 2 };
-  expect((await board()).history[0]).toMatchObject({ code: 'NB01', direction: 'wake', eligible: true });
+  expect(await board()).toMatchObject({ history: [], power: [] });
+  expect((await board(ctx.owner)).history[0]).toMatchObject({ code: 'NB01', direction: 'wake', eligible: true });
   await active();
   for (let i = 0; i < 2; i++) expect(await ok(power(close))).toEqual({ eligible: 1, skipped: 1 });
-  expect((await board()).history).toHaveLength(3);
+  expect((await board(ctx.owner)).history).toHaveLength(3);
   const list = await ok(send('options', session));
   expect(list.targets).toMatchObject([{ code: 'NB02' }]);
   expect((await send('request', prompt(usage.id, { kind: 'food', price: 1 }))).status).toBe(400);
@@ -140,4 +141,10 @@ it('离线原机和无回执的换机均拒绝，换机锁住两台、保留原�
   const lines = await ctx.sql`SELECT amount FROM bill_lines WHERE bill_id=${guest.billId} AND status='active'`;
   expect(lines.map((l) => Number(l.amount))).toEqual([3900]);
   await ok(open(v.spaces[1]!.id, other.tagCode));
+});
+
+it('已有请求或电源演练记录时回退不得删除资料及建表版本登记', async () => {
+  await expect(runRollback(ctx.sql, '1173_netcafe_requests')).rejects.toThrow('拒绝删除');
+  expect(await ctx.sql`SELECT version FROM schema_migrations WHERE version='1173_netcafe_requests.sql'`).toHaveLength(1);
+  expect(await ctx.sql`SELECT id FROM netcafe_power_events LIMIT 1`).toHaveLength(1);
 });
