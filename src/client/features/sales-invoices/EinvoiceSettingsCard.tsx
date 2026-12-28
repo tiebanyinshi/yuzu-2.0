@@ -73,6 +73,18 @@ export function EinvoiceSettingsCard() {
           {v.configured && <p className="mt-1">已经交出去的照样每分钟查回、冲红照样能交。</p>}
         </Notice>
       )}
+      {!!v.lateIssues?.length && (
+        <Notice tone="error" title="旧开票单号后来开出了发票，请财务核对" data-testid="einvoice-late-issues">
+          <p>先核对原申请与通联记录，避免再次开票。若已重复开票，请核对后冲红多开的一张。下列旧单号查到已冲红后会自动撤下。</p>
+          <ul className="mt-1.5 space-y-0.5">
+            {v.lateIssues.map((item) => (
+              <li key={item.orderNo} className="num">
+                申请 {item.requestNo} · 旧单号 {item.orderNo} · 查到已开 {formatDateTime(item.detectedAt)}
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
       {v.duplicates.length > 0 && (
         <Notice tone="error" title={`重复开票 ${v.duplicates.length} 张：客人扫小票上的码开了，这张结账单又有一张前台的`} data-testid="einvoice-duplicates">
           <p>请冲红其中一张（一般冲红前台那张：在下面找到它点「作废」）；冲红以后客人扫码开的那张会自动记进来。</p>

@@ -11,7 +11,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import type { PingReply } from '@shared/resilience';
 import { noteProblem, PAGE_ENTRY } from './clientLog';
-import { noteServerTime } from './serverClock';
+import { noteServerTime, onClockJump } from './serverClock';
 
 export type LinkState = 'online' | 'checking' | 'offline';
 
@@ -134,12 +134,14 @@ export function probe(opts: { fresh?: boolean } = {}): Promise<boolean> {
     const started = performance.now();
     try {
       const res = await fetch('/api/ping', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal });
+      const receivedMono = performance.now();
+      const receivedWall = Date.now();
       const reply = res.ok ? ((await res.json()) as PingReply) : null;
       if (!reply?.ok) throw new Error(`ping ${res.status}`);
-      const rtt = Math.round(performance.now() - started);
+      const rtt = Math.round(Math.max(0, receivedMono - started));
       // 顺带按门店系统的钟校正本机时钟（来回各算一半路上的时间）：每个页面不用自己的接口带 serverTime，
       // 开着一分钟以内 serverNowMs() 就是门店系统的钟（店主 2026-12-15，docs/CONVENTIONS.md 第 7 节）
-      if (typeof reply.time === 'string') noteServerTime(reply.time, Date.now() - rtt / 2);
+      if (typeof reply.time === 'string') noteServerTime(reply.time, receivedWall - rtt / 2, { rttMs: rtt, sampleMonoMs: receivedMono - rtt / 2 });
       markReachable(reply, rtt);
       return true;
     } catch {
@@ -241,6 +243,10 @@ export function startConnectionWatch(): void {
   setInterval(() => {
     if (document.visibilityState === 'visible' && snap.state === 'online') void probe();
   }, HEARTBEAT_MS);
+  // 本机墙钟跳变（如商米后台 NTP 自动对时、手动改表或休眠唤醒）时，立刻重探一次 /api/ping 对齐锚点
+  onClockJump(() => {
+    if (snap.state === 'online') void probe({ fresh: true });
+  });
   // 打开页面先问一次：拿到服务器版本，顺带确认连得上
   void probe();
 }

@@ -1,22 +1,22 @@
 // 本机打印设置（店主 2026-12-10，docs/HARDWARE.md 第 11 节）：这台电脑接的打印机怎么打——小票机试打、标签机的标签纸尺寸、资产标签的排版。
 // 「打印方式」是「本机打印」（默认，店主 2026-11-10）时各台电脑用浏览器打到自己接的打印机，所以设置记在这台电脑的浏览器里。
 // 从账号菜单「本机打印」、门店「设备」页、标签打印页上的「改」进来；不要权限（只影响这台电脑怎么排版）。
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { ArrowLeft, Download, Printer, Tag, Usb } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Download, Printer, Tag, Usb } from 'lucide-react';
 import { LABEL_PAPER_LIMITS, LABEL_PAPER_PRESETS, labelPaperError, labelPaperText, parseLabelPaper, sameLabelPaper } from '@shared/label-paper';
-import { MAC_USB_PRINT_DEFAULT_URL } from '@shared/mac-usb-print';
+import { MAC_USB_PRINT_DEFAULT_URL, type MacUsbReceiptMode } from '@shared/mac-usb-print';
 import { useSession } from '../../lib/session';
 import { Button, Card, Field, Input, Notice, Options, Segmented, Select } from '../../components/ui';
 import { localPrintActions, openPrintWindow, useLocalPrint } from './localPrint';
-import { checkMacUsbPrinter, printTestToMacUsb } from './macUsbClient';
+import { checkMacUsbPrinter, isMacDesktopBrowser, isSafariBrowser, printTestToMacUsb, probeMacUsbReady } from './macUsbClient';
 
 const keyOf = (p: { widthMm: number; heightMm: number }) => `${p.widthMm}x${p.heightMm}`;
 
 export function LocalPrintSetupPage() {
   const navigate = useNavigate();
   const session = useSession();
-  const { labelPaper, assetLayout, touchill, hideRoomPrice, macUsbReceipt, macUsbUrl } = useLocalPrint();
+  const { labelPaper, assetLayout, touchill, hideRoomPrice, macUsbMode, macUsbUrl } = useLocalPrint();
   const preset = labelPaper ? LABEL_PAPER_PRESETS.find((p) => sameLabelPaper(p, labelPaper)) : undefined;
   const [custom, setCustom] = useState(!!labelPaper && !preset);
   const [w, setW] = useState(labelPaper ? String(labelPaper.widthMm) : '50');
@@ -25,9 +25,45 @@ export function LocalPrintSetupPage() {
   const [usbUrlDraft, setUsbUrlDraft] = useState(macUsbUrl);
   const [usbBusy, setUsbBusy] = useState(false);
   const [usbStatus, setUsbStatus] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const selectValue = custom ? 'custom' : labelPaper ? keyOf(labelPaper) : 'none';
-  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-  const startCmd = currentOrigin ? `python3 mac-usb-receipt-printer.py --allow-origin ${currentOrigin}` : 'python3 mac-usb-receipt-printer.py';
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://sys.yuzusystem.xyz';
+  const originArg = currentOrigin && currentOrigin !== 'https://sys.yuzusystem.xyz' ? ` --origin ${currentOrigin}` : '';
+  const installCmd = `curl -fsSL ${currentOrigin}/tools/install-mac-usb-printer.sh -o /tmp/yuzu-mac-print.sh && bash /tmp/yuzu-mac-print.sh${originArg}`;
+  const isSafari = isSafariBrowser();
+
+  useEffect(() => {
+    setUsbUrlDraft(macUsbUrl);
+  }, [macUsbUrl]);
+
+  useEffect(() => {
+    if (macUsbMode === 'off' || !isMacDesktopBrowser()) return;
+    let cancelled = false;
+    void probeMacUsbReady(macUsbUrl, { force: true, timeoutMs: 1_200 }).then((res) => {
+      if (cancelled || !res?.printer) return;
+      const name = [res.printer.manufacturer, res.printer.product].filter(Boolean).join(' ') || 'EPSON 小票机';
+      setUsbStatus(
+        (prev) =>
+          prev ?? {
+            tone: 'ok',
+            text: `已自动检测到本机服务：${name}（VID ${res.printer!.vid} / PID ${res.printer!.pid}，端点 ${res.printer!.endpointOut}${res.printer!.serial ? `，序列号 ${res.printer!.serial}` : ''}）`,
+          },
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [macUsbMode, macUsbUrl]);
+
+  const handleCopyInstallCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(installCmd);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 2_000);
+    } catch {
+      /* 非 HTTPS 或权限受限时用户可手动复制下方命令 */
+    }
+  };
 
   const saveMacUsbUrl = (): string | null => {
     const saved = localPrintActions.setMacUsbUrl(usbUrlDraft);
@@ -153,23 +189,59 @@ export function LocalPrintSetupPage() {
         <Card className="space-y-3 p-4" data-testid="local-print-receipt">
           <h2 className="text-[15px] font-bold">小票（80mm 热敏机）</h2>
           <p className="text-[13px] text-ink-2">
-            爱普生 TM-T83III 这类前台小票机：Windows 装好厂家驱动后在 Chrome 里选 80mm 卷纸、边距「无」、缩放 100%；macOS 建议开启下方 PyUSB 直连（删除 CUPS 队列），按实际内容高度输出 576
-            点宽位图并由打印机自适应半切，彻底避免固定纸高与长单分页断开。
+            爱普生 TM-T83III 这类前台小票机：Windows 装好厂家驱动后在 Chrome 里选 80mm 卷纸、边距「无」、缩放 100%；macOS 默认「自动检测」PyUSB 直连——只需在接了小票机的 Mac
+            上执行一次一键安装命令，此后打 80mm 小票自动输出 576 点宽位图并由打印机自适应半切，彻底避免固定纸高与长单分页断开，无需在网页里手工开关。
           </p>
-          <label className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
-            <input
-              type="checkbox"
-              className="size-4 accent-[var(--color-pine)]"
-              checked={macUsbReceipt}
-              onChange={(e) => localPrintActions.setMacUsbReceipt(e.target.checked)}
-              data-testid="local-print-mac-usb-toggle"
+          {isSafari && (
+            <Notice tone="warning" title="当前使用 Safari（或 Safari 添加到程序坞）" data-testid="local-print-safari-notice">
+              苹果 Safari 会拦截 HTTPS 门店系统访问本机 <code className="font-mono">http://127.0.0.1:17891</code> 打印服务。接了 TM-T83III 小票机的 Mac 请改用 <b>Chrome 或 Edge</b>{' '}
+              打开门店系统，再点地址栏右侧「安装柚子」放到程序坞即可（不接 USB 小票机的 Mac 照旧可用 Safari）。
+            </Notice>
+          )}
+          <div className="space-y-1.5" data-testid="local-print-mac-usb-mode">
+            <p className="text-[12.5px] font-medium text-ink">Mac USB 小票直连（PyUSB 576 点宽位图 + GS V B 0 自适应半切）</p>
+            <Segmented<MacUsbReceiptMode>
+              ariaLabel="Mac USB 小票直连模式"
+              value={macUsbMode}
+              onChange={(v) => localPrintActions.setMacUsbMode(v)}
+              options={[
+                { value: 'auto', label: '自动检测（推荐）' },
+                { value: 'on', label: '始终直连' },
+                { value: 'off', label: '关闭（浏览器打印）' },
+              ]}
             />
-            <span>Mac USB 直连打印（PyUSB 576 点宽位图 + GS V B 0 自适应半切，不走 macOS 打印队列）</span>
-          </label>
-          {macUsbReceipt && (
+            <p className="text-[12px] text-ink-3">
+              {macUsbMode === 'auto'
+                ? 'Mac 上检测到本机打印服务在线时自动走 USB 自适应半切；没接小票机或 Windows / iPad 自动走普通打印，零配置。'
+                : macUsbMode === 'on'
+                  ? '强制走 Mac 本机 USB 直连打印（服务未启动时会提示报错，不再静默回退到浏览器打印）。'
+                  : '已关闭 Mac USB 直连，全部小票按浏览器打印对话框输出。'}
+            </p>
+          </div>
+          {macUsbMode !== 'off' && (
             <div className="space-y-2.5 rounded-lg border border-line bg-paper p-3" data-testid="local-print-mac-usb-panel">
+              <div className="space-y-1.5 text-[12px] text-ink-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-medium text-ink">一键安装并开机自启（仅接 USB 小票机的 Mac 在「终端」执行一次即可）：</p>
+                  <Button
+                    variant="ghost"
+                    icon={copiedCmd ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                    onClick={() => void handleCopyInstallCmd()}
+                    data-testid="local-print-mac-usb-copy"
+                  >
+                    {copiedCmd ? '已复制命令' : '复制一键命令'}
+                  </Button>
+                </div>
+                <p className="overflow-x-auto rounded bg-paper-2 px-2 py-1.5 font-mono text-[11px] text-ink" data-testid="local-print-mac-usb-install-cmd">
+                  {installCmd}
+                </p>
+                <p>
+                  脚本自动检查 <code className="font-mono">pyusb</code> + <code className="font-mono">libusb-package</code>、清理残留 TM-T83III CUPS 队列、写入开机自启（固定监听本机{' '}
+                  <code className="font-mono">{MAC_USB_PRINT_DEFAULT_URL}</code>，不会随 Wi-Fi/局域网 IP 变化）并打一张验收短单。
+                </p>
+              </div>
               <div className="flex flex-wrap items-end gap-2">
-                <Field label="本机打印服务地址" hint="仅允许本机回环地址，与脚本 --port 参数一致" className="min-w-56 flex-1">
+                <Field label="本机打印服务地址" hint="固定为本机回环地址，无需修改" className="min-w-56 flex-1">
                   <Input
                     value={usbUrlDraft}
                     onChange={(e) => setUsbUrlDraft(e.target.value)}
@@ -197,18 +269,15 @@ export function LocalPrintSetupPage() {
                   {usbStatus.text}
                 </p>
               )}
-              <div className="space-y-1 text-[12px] text-ink-3">
-                <p>
-                  目标 Mac 已装 <code className="font-mono">libusb-package</code> + <code className="font-mono">pyusb</code> 且已删除 CUPS 队列：下载脚本后在终端运行（自动按 VID 0x04B8 枚举 bulk
-                  OUT，不写死 PID）：
-                </p>
-                <p className="overflow-x-auto rounded bg-paper-2 px-2 py-1 font-mono text-[11px] text-ink">{startCmd}</p>
-                <p>
-                  <a className="inline-flex items-center gap-1 font-semibold text-pine underline" href="/tools/mac-usb-receipt-printer.py" download data-testid="local-print-mac-usb-download">
-                    <Download className="size-3.5" />
-                    下载 Mac 直连脚本（mac-usb-receipt-printer.py）
-                  </a>
-                </p>
+              <div className="flex flex-wrap items-center gap-4 text-[12px]">
+                <a className="inline-flex items-center gap-1 font-semibold text-pine underline" href="/tools/install-mac-usb-printer.sh" download data-testid="local-print-mac-usb-installer-download">
+                  <Download className="size-3.5" />
+                  下载一键安装脚本（install-mac-usb-printer.sh）
+                </a>
+                <a className="inline-flex items-center gap-1 font-semibold text-pine underline" href="/tools/mac-usb-receipt-printer.py" download data-testid="local-print-mac-usb-download">
+                  <Download className="size-3.5" />
+                  下载打印服务脚本（mac-usb-receipt-printer.py）
+                </a>
               </div>
             </div>
           )}

@@ -31,7 +31,7 @@ import './design.css';
 import { Options } from '../../components/ui';
 import { canvasToMonoSlip } from '../print/domToMonoBitmap';
 import { useLocalPrint } from '../print/localPrint';
-import { printSlipsToMacUsb } from '../print/macUsbClient';
+import { isMacDesktopBrowser, printSlipsToMacUsb, probeMacUsbReady } from '../print/macUsbClient';
 
 export function PrintDesignSection() {
   const { store, staff } = useSession();
@@ -97,7 +97,7 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
   const { busy, submit } = useSubmit((e) => say(errorMessage(e)));
   const [warning, warn] = useState('');
   const [clean, preview] = useState(false);
-  const { macUsbReceipt, macUsbUrl } = useLocalPrint();
+  const { macUsbMode, macUsbUrl } = useLocalPrint();
   const paper = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; entry: PrintBlock; source: PrintLayout } | null>(null);
   const { blocks } = layout;
@@ -153,17 +153,7 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
       say({ save: '草稿已保存', publish: '版式已发布', restore: '已恢复上一版', disable: '已切回内置版式' }[action]);
     });
   }
-  function test() {
-    const canvas = paper.current?.querySelector('canvas');
-    if (!canvas) return;
-    if (!label && macUsbReceipt) {
-      void submit(async () => {
-        const slip = canvasToMonoSlip(canvas);
-        await printSlipsToMacUsb(macUsbUrl, [slip]);
-        say('已通过 Mac USB 直连打印试打样张（自适应半切）');
-      });
-      return;
-    }
+  function browserPrintCanvas(canvas: HTMLCanvasElement) {
     const src = canvas.toDataURL();
     const win = window.open('', '_blank', 'width=580,height=760');
     if (!win) {
@@ -186,6 +176,26 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
     img.onload = () => win.print();
     img.src = src;
     win.document.body.append(img);
+  }
+  function test() {
+    const canvas = paper.current?.querySelector('canvas');
+    if (!canvas) return;
+    if (!label && (macUsbMode === 'on' || (macUsbMode === 'auto' && isMacDesktopBrowser()))) {
+      void submit(async () => {
+        if (macUsbMode === 'auto') {
+          const ready = await probeMacUsbReady(macUsbUrl);
+          if (!ready) {
+            browserPrintCanvas(canvas);
+            return;
+          }
+        }
+        const slip = canvasToMonoSlip(canvas);
+        await printSlipsToMacUsb(macUsbUrl, [slip]);
+        say('已通过 Mac USB 直连打印试打样张（自适应半切）');
+      });
+      return;
+    }
+    browserPrintCanvas(canvas);
   }
   function number(key: 'x' | 'y' | 'w' | 'h' | 'size', name: string, max: number, min = 0) {
     return (

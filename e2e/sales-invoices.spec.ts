@@ -86,6 +86,7 @@ async function fakeInvoices(page: Page) {
     env: 'test',
     active: true,
     blockers: [],
+    lateIssues: [{ requestNo: 'KP20261219-0042', orderNo: 'YZI202612190042OLD', detectedAt: '2026-12-19T12:30:00Z' }],
     duplicates: [{ qrId: 1, checkoutId: 3, checkoutNo: 'JZ20261219-0003', invoiceNo: '26442000000000000099', issuedCents: 19_903, activeRequestNo: 'KP20261219-0003', createdAt: AT }],
   };
   const sent: { path: string; body: unknown }[] = [];
@@ -156,6 +157,10 @@ test('通联开票：已交通联、没开成、已开、要红冲、重复开�
     await page.goto('/erp/sales-invoices');
     // 重复开票：写清哪张结账单、客人开的哪张、前台的哪张
     await expect(page.getByTestId('einvoice-settings-card')).toContainText('在交通联');
+    const late = page.getByTestId('einvoice-late-issues');
+    await expect(late).toContainText('KP20261219-0042');
+    await expect(late).toContainText('YZI202612190042OLD');
+    await expect(late).toContainText('请财务核对');
     const dup = page.getByTestId('einvoice-duplicates');
     await expect(dup).toContainText('重复开票 1 张');
     for (const t of ['结账单 JZ20261219-0003', '客人开的 26442000000000000099 ¥199.03', '前台的 KP20261219-0003']) await expect(dup).toContainText(t);

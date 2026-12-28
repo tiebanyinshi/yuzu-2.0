@@ -57,8 +57,26 @@ test.describe('8.0.21 发票识别', () => {
     const png = await invoicePng(page, `01,04,4400261130,${no},100.00,${today.replace(/-/g, '')},12345678901234567890,A1B2`);
 
     await page.goto('/erp/invoices');
-    await page.getByTestId('invoice-new').click();
+    // 文件识别可能比台账的类型清单快。让清单停在路上，确保不能拿空清单解释票面。
+    const meta = '**/api/erp/invoices/meta';
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(meta, async (route) => {
+      await held;
+      await route.continue();
+    });
     const dialog = page.getByTestId('invoice-create');
+    try {
+      const loading = page.waitForRequest(meta);
+      await page.getByTestId('invoice-new').click();
+      await loading;
+      await expect(dialog.getByTestId('invoice-scan-file')).toHaveCount(0);
+      await expect(dialog.getByText('正在读取发票类型…')).toBeVisible();
+    } finally {
+      release();
+    }
     await dialog.getByTestId('invoice-scan-file').setInputFiles({ name: 'invoice.png', mimeType: 'image/png', buffer: png });
     await expect(dialog.getByTestId('inv-no')).toHaveValue(no, { timeout: 30_000 });
     await expect(dialog.getByTestId('inv-date')).toHaveValue(today);
