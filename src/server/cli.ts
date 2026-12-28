@@ -142,7 +142,7 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
       const token = flag(args, 'token') ?? process.env.LOCKER_BRIDGE_TOKEN;
       if (!taigeUrl || !lidoId)
         throw new Error(
-          '用法：taige-locker-bridge --taige-url http://<泰格IP>:9001 --lido-id <商户号> --token <至少32位密钥> [--port 9300] [--host 0.0.0.0] [--yuzu-url <柚子地址>] [--mapping <映射JSON>] [--vip-space <VIP区号>] [--qr-card] [--allow-codes A8060,9058]',
+          '用法：taige-locker-bridge --taige-url http://<泰格IP>:9001 --lido-id <商户号> --token <至少32位密钥> [--port 9300] [--host 0.0.0.0] [--yuzu-url <柚子地址>] [--mapping <映射JSON>] [--vip-space <VIP区号>] [--omit-space-code] [--omit-sex] [--qr-card] [--allow-codes A8060,9058]',
         );
       if (!token || token.length < 32) throw new Error('--token（或环境变量 LOCKER_BRIDGE_TOKEN）至少 32 个字符');
       const mappingFile = flag(args, 'mapping');
@@ -152,6 +152,8 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
       const mapping = {
         ...baseMapping,
         ...(vipSpaceFlag !== undefined ? { vipSpaceCode: vipSpaceFlag } : {}),
+        ...(args.includes('--omit-space-code') ? { omitSpaceCode: true } : {}),
+        ...(args.includes('--omit-sex') ? { omitSex: true } : {}),
         ...(args.includes('--qr-card') ? { passCardUidAsQrCode: true } : {}),
         ...(allowCodesFlag
           ? {

@@ -10,7 +10,15 @@ import { expect } from 'vitest';
 import { test } from './steps';
 import { computeLockerSyncIssues } from '../src/shared/lockers';
 import { createLockerController } from '../src/server/devices/locker-controller';
-import { parseTaigeAnswer, resolveTaigeClothesRef, resolveYuzuCodeFromTaige, startMockTaigeServer, startTaigeLockerBridge } from '../src/server/devices/taige-v4-bridge';
+import {
+  normalizeTaigeCardUid,
+  parseTaigeAnswer,
+  parseTaigeRunStatus,
+  resolveTaigeClothesRef,
+  resolveYuzuCodeFromTaige,
+  startMockTaigeServer,
+  startTaigeLockerBridge,
+} from '../src/server/devices/taige-v4-bridge';
 
 test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库）', async ({ step }) => {
   await step('普通男/女宾衣柜、纯数字 VIP 柜、单柜例外与自弹锁 qrCode 映射准确并可反向还原', () => {
@@ -50,14 +58,33 @@ test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库�
     expect(resolveYuzuCodeFromTaige({ cabinetSpaceCode: 'V', cabinetSerialNumber: '0058', cabinetSex: '1' }, cfg)).toBe('9058');
     expect(resolveYuzuCodeFromTaige({ cabinetSpaceCode: 'VIP', cabinetSerialNumber: '9059', cabinetSex: '1' }, cfg)).toBe('9059');
     expect(resolveYuzuCodeFromTaige({ cabinetSpaceCode: 'A', cabinetSerialNumber: '8060', cabinetSex: '1' }, cfg)).toBe('A8060');
+
+    // 实机无分区编号（omitSpaceCode）与忽略性别筛选（omitSex）：剥离 A/D 前缀、传空性别，单柜 overrides.sex 仍优先
+    expect(resolveTaigeClothesRef({ code: 'A6089', zone: 'female', kind: 'normal' }, { omitSpaceCode: true, omitSex: true })).toEqual({
+      cabinetTypeName: '女常规衣柜',
+      cabinetTypeId: '15',
+      cabinetSpaceCode: '',
+      cabinetSerialNumber: '6089',
+      cabinetSex: '',
+      qrCode: '',
+    });
+    expect(resolveTaigeClothesRef({ code: 'A6089', zone: 'female', kind: 'normal' }, { omitSpaceCode: true, omitSex: true, overrides: { A6089: { sex: '1' } } }).cabinetSex).toBe('1');
   });
 
-  await step('宽容解析泰格数字与字符串双格式回包及标准错误码', () => {
+  await step('宽容解析泰格数字与字符串双格式回包、标准错误码、实机锁故障码 21 与全零占位卡号过滤', () => {
     expect(parseTaigeAnswer({ lidoId: 16, status: 1, errorId: 0, data: [{ a: 1 }] })).toMatchObject({ ok: true, errorId: '0', data: [{ a: 1 }] });
     expect(parseTaigeAnswer({ lidoId: '16', status: '1', errorId: '0', data: [] })).toMatchObject({ ok: true, errorId: '0' });
     expect(parseTaigeAnswer({ lidoId: '16', status: '0', errorId: '1', data: [] })).toMatchObject({ ok: false, errorId: '1', message: expect.stringContaining('lidoId') });
     expect(parseTaigeAnswer({ lidoId: 16, status: 0, errorId: 3, data: [] })).toMatchObject({ ok: false, errorId: '3', message: expect.stringContaining('控制锁具') });
     expect(parseTaigeAnswer('bad')).toMatchObject({ ok: false, errorId: 'INVALID' });
+    expect(parseTaigeRunStatus('0')).toBe('ok');
+    expect(parseTaigeRunStatus('1')).toBe('comm_fault');
+    expect(parseTaigeRunStatus('2')).toBe('lock_fault');
+    expect(parseTaigeRunStatus('21')).toBe('lock_fault');
+    expect(parseTaigeRunStatus('')).toBeNull();
+    expect(parseTaigeRunStatus('bad')).toBeNull();
+    expect(normalizeTaigeCardUid('0000000000')).toBeNull();
+    expect(normalizeTaigeCardUid('3940578391')).toBe('3940578391');
   });
 
   await step('同步异常判定：下发失败/待确认、硬件故障、在店与远端模式不一致、芯片号不一致', () => {
@@ -222,6 +249,150 @@ test('泰格 V4.0 柜锁桥端到端 HTTP 联调（不要数据库）', async ({
     });
   } finally {
     await bridge.close();
+    await taige.close();
+    await new Promise<void>((r) => yuzuStub.close(() => r()));
+  }
+});
+
+test('泰格 V6.2.4 实机模式：无分区编号、忽略性别录反、空行判未知与锁故障码 21（不要数据库）', async ({ step }) => {
+  const token = 'l'.repeat(32);
+  const taige = await startMockTaigeServer({ lidoId: '387', strictQuery: true });
+  // 模拟门店实机：cabinetSpaceCode 均为空；女柜 A6089 在泰格库被录为 sex="1"；A6001 正常；A8062 锁故障 runStatus="21"
+  taige.setCabinet('6001', { spaceCode: '', serialNumber: '6001', sex: '0', runStatus: '0', cardNumber: '3940578391' });
+  taige.setCabinet('6089', { spaceCode: '', serialNumber: '6089', sex: '1', runStatus: '0', cardNumber: '0000000000' });
+  taige.setCabinet('8062', { spaceCode: '', serialNumber: '8062', sex: '1', runStatus: '21', cardNumber: '3662118487' });
+
+  const forwarded: Array<Record<string, unknown>> = [];
+  const yuzuStub = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c as Buffer));
+    req.on('end', () => {
+      forwarded.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, updated: 1 }));
+    });
+  });
+  await new Promise<void>((r) => yuzuStub.listen(0, '127.0.0.1', () => r()));
+  const yuzuUrl = `http://127.0.0.1:${(yuzuStub.address() as AddressInfo).port}`;
+
+  const bridge = await startTaigeLockerBridge({
+    token,
+    taigeUrl: taige.url,
+    lidoId: '387',
+    yuzuUrl,
+    logLevel: 'silent',
+    mapping: { omitSpaceCode: true, omitSex: true },
+  });
+  const bridgeWithSex = await startTaigeLockerBridge({
+    token,
+    taigeUrl: taige.url,
+    lidoId: '387',
+    yuzuUrl,
+    logLevel: 'silent',
+    mapping: { omitSpaceCode: true, omitSex: false },
+  });
+
+  try {
+    const ctl = createLockerController({
+      driver: 'http',
+      bridgeUrl: bridge.url,
+      bridgeToken: token,
+      capabilities: ['open', 'sync'],
+      autoRelease: false,
+      storeId: 1,
+    });
+
+    await step('进场/空闲正确命中空分区实机柜，批量状态/卡号准确还原柜号、识别故障码 21 并把查无此柜判 known=false', async () => {
+      expect(await ctl.setClothesMode({ code: 'A6001', zone: 'female', kind: 'normal' }, 'in')).toMatchObject({ ok: true });
+      expect(taige.cabinets.get('|6001|0')?.runMode).toBe('1');
+      expect(await ctl.setClothesMode({ code: 'A6089', zone: 'female', kind: 'normal' }, 'in')).toMatchObject({ ok: true });
+      expect(taige.cabinets.get('|6089|1')?.runMode).toBe('1');
+      expect(await ctl.setClothesMode({ code: 'A6001', zone: 'female', kind: 'normal' }, 'free')).toMatchObject({ ok: true });
+      expect(taige.cabinets.get('|6001|0')?.runMode).toBe('0');
+
+      const statuses = await ctl.clothesStatus([
+        { code: 'A6001', zone: 'female', kind: 'normal' },
+        { code: 'A6089', zone: 'female', kind: 'normal' },
+        { code: 'A8062', zone: 'male', kind: 'normal' },
+        { code: 'Z9999', zone: 'male', kind: 'normal' },
+      ]);
+      expect(statuses).toEqual([
+        { code: 'A6001', known: true, runMode: 'free', runStatus: 'ok', sellStatus: 'unsold', handStatus: 'absent', cardUid: null },
+        { code: 'A6089', known: true, runMode: 'in', runStatus: 'ok', sellStatus: 'sold', handStatus: 'absent', cardUid: null },
+        { code: 'A8062', known: true, runMode: 'free', runStatus: 'lock_fault', sellStatus: 'unsold', handStatus: 'absent', cardUid: null },
+        { code: 'Z9999', known: false, runMode: null, runStatus: null, sellStatus: null, handStatus: null, cardUid: null },
+      ]);
+
+      const cards = await ctl.clothesCards([
+        { code: 'A6001', zone: 'female', kind: 'normal' },
+        { code: 'A6089', zone: 'female', kind: 'normal' },
+        { code: 'Z9999', zone: 'male', kind: 'normal' },
+      ]);
+      expect(cards).toEqual([
+        { code: 'A6001', cardUid: '3940578391', known: true },
+        { code: 'A6089', cardUid: null, known: true },
+        { code: 'Z9999', cardUid: null, known: false },
+      ]);
+    });
+
+    await step('omitSpaceCode 且未忽略性别时，/sendCabinetStatus 推送纯数字柜号并附带 zone 消歧提示', async () => {
+      const res = await fetch(`${bridgeWithSex.url}/sendCabinetStatus`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          lidoId: '387',
+          command: 'A2',
+          data: [{ cabinetSort: '1', cabinetSpaceCode: '', cabinetSerialNumber: '6001', cabinetSex: '0', runMode: '1', runStatus: '21', sellStatus: '2', handStatus: '0' }],
+        }),
+      });
+      expect(await res.json()).toMatchObject({ status: 1, errorId: 0 });
+      expect(forwarded).toHaveLength(1);
+      expect(forwarded[0]).toEqual({
+        command: 'A2',
+        items: [{ code: '6001', zone: 'female', known: true, runMode: 'in', runStatus: 'lock_fault', sellStatus: 'sold', handStatus: 'absent', cardUid: null }],
+      });
+    });
+    await step('直连泰格保留 PascalCase Content-Length 请求头（防 V6.2.4 实机大小写敏感漏读请求体）', async () => {
+      const seenHeaderNames: string[] = [];
+      const strictServer = createServer((req, res) => {
+        for (let i = 0; i < req.rawHeaders.length; i += 2) seenHeaderNames.push(req.rawHeaders[i]!);
+        const hasExact = seenHeaderNames.includes('Content-Length');
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c as Buffer));
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'text/html', Connection: 'close' });
+          // 复现泰格 V6.2.4 实机行为：未见到精确 PascalCase "Content-Length" 时直接返回 0 字节空响应
+          res.end(hasExact ? JSON.stringify({ errorId: '0', lidoId: '387', status: '1' }) : '');
+        });
+      });
+      await new Promise<void>((r) => strictServer.listen(0, '127.0.0.1', () => r()));
+      try {
+        const port = (strictServer.address() as AddressInfo).port;
+        const strictBridge = await startTaigeLockerBridge({
+          token,
+          taigeUrl: `http://127.0.0.1:${port}`,
+          lidoId: '387',
+          logLevel: 'silent',
+        });
+        try {
+          const res = await fetch(`${strictBridge.url}/health`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+            body: '{}',
+          });
+          expect(res.status).toBe(200);
+          expect(await res.json()).toMatchObject({ ok: true });
+          expect(seenHeaderNames).toContain('Content-Length');
+        } finally {
+          await strictBridge.close();
+        }
+      } finally {
+        await new Promise<void>((r) => strictServer.close(() => r()));
+      }
+    });
+  } finally {
+    await bridge.close();
+    await bridgeWithSex.close();
     await taige.close();
     await new Promise<void>((r) => yuzuStub.close(() => r()));
   }

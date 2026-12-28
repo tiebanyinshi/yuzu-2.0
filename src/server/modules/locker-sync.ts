@@ -461,8 +461,9 @@ export async function reconcileClothesLockers(
   const statuses: Awaited<ReturnType<LockerController['clothesStatus']>> = [];
   const cards: Array<{ code: string; cardUid: string | null; known: boolean }> = [];
   try {
-    for (let i = 0; i < metas.length; i += 200) {
-      const slice = metas.slice(i, i + 200);
+    // 实机泰格 SQLite 每查询 50 柜约 0.75s（200 柜超 3s 易撞 5s 桥超时），按 50 柜分批稳妥控时
+    for (let i = 0; i < metas.length; i += 50) {
+      const slice = metas.slice(i, i + 50);
       statuses.push(...(await controller.clothesStatus(slice)));
       if (opts.pullCards) cards.push(...(await controller.clothesCards(slice)));
     }
@@ -565,6 +566,7 @@ const BridgeCabinetStatusBody = z.object({
     .array(
       z.object({
         code: z.string().trim().min(1).max(32),
+        zone: z.enum(['male', 'female', 'child']).optional(),
         runMode: z.enum(LOCKER_REMOTE_MODES).nullable().optional(),
         runStatus: z.enum(LOCKER_REMOTE_RUN_STATUSES).nullable().optional(),
         sellStatus: z.enum(LOCKER_REMOTE_SELL_STATUSES).nullable().optional(),
@@ -576,19 +578,51 @@ const BridgeCabinetStatusBody = z.object({
     .default([]),
 });
 
-/** 接收柜锁桥转发来的泰格 /sendCabinetStatus 实时衣柜状态推送 */
+const stripLeadingZeros = (digits: string) => digits.replace(/^0+(?=\d)/, '');
+
+/** 接收柜锁桥转发来的泰格 /sendCabinetStatus 实时衣柜状态推送（兼容无分区编号推送纯数字柜号如 8060 → A8060） */
 export async function recordBridgeCabinetStatus(deps: SyncDeps, rawBody: unknown): Promise<{ ok: true; updated: number }> {
   const input = parse(BridgeCabinetStatusBody, rawBody ?? {});
   const storeId = deps.config.lockers.storeId;
   if (!input.items.length) return { ok: true, updated: 0 };
   const codes = [...new Set(input.items.map((x) => x.code.toUpperCase()))];
-  const tags = await deps.sql<{ id: string; code: string }[]>`
-    SELECT id, code FROM hand_tags
+  const tags = await deps.sql<{ id: string; code: string; zone: TagZone }[]>`
+    SELECT id, code, zone FROM hand_tags
     WHERE store_id = ${storeId} AND deleted_at IS NULL AND placeholder_of IS NULL AND upper(code) = ANY(${codes}::text[])`;
-  const byCode = new Map(tags.map((t) => [t.code.toUpperCase(), { id: Number(t.id), code: t.code }]));
+  const byCode = new Map(tags.map((t) => [t.code.toUpperCase(), { id: Number(t.id), code: t.code, zone: t.zone }]));
+
+  // 当泰格现场未配分区编号（cabinetSpaceCode=""）时，推送回调只带纯数字编号（如 "8060" / "6001"）：
+  // 仅对未精确命中的纯数字项按本店手牌数字后缀无歧义回查（唯一命中或按 zone 消歧唯一命中才落盘，绝不猜测）
+  const unmatchedDigits = input.items.some((it) => !byCode.has(it.code.toUpperCase()) && /^\d+$/.test(it.code));
+  const byDigits = new Map<string, Array<{ id: number; code: string; zone: TagZone }>>();
+  if (unmatchedDigits) {
+    const storeTags = await deps.sql<{ id: string; code: string; zone: TagZone }[]>`
+      SELECT id, code, zone FROM hand_tags
+      WHERE store_id = ${storeId} AND deleted_at IS NULL AND placeholder_of IS NULL`;
+    for (const t of storeTags) {
+      if (isPlaceholderTag(t.code)) continue;
+      const m = /^[A-Z]{0,2}(\d+)$/.exec(t.code.toUpperCase());
+      if (!m) continue;
+      const key = stripLeadingZeros(m[1]!);
+      const bucket = byDigits.get(key) ?? [];
+      bucket.push({ id: Number(t.id), code: t.code, zone: t.zone });
+      byDigits.set(key, bucket);
+    }
+  }
+
   const updates: Parameters<typeof saveRemoteSnapshots>[2] extends readonly (infer T)[] ? T[] : never = [];
   for (const it of input.items) {
-    const tag = byCode.get(it.code.toUpperCase());
+    const upper = it.code.toUpperCase();
+    let tag = byCode.get(upper);
+    if (!tag && /^\d+$/.test(upper)) {
+      const candidates = byDigits.get(stripLeadingZeros(upper)) ?? [];
+      if (candidates.length === 1) {
+        tag = candidates[0];
+      } else if (candidates.length > 1 && it.zone) {
+        const zoned = candidates.filter((c) => c.zone === it.zone);
+        if (zoned.length === 1) tag = zoned[0];
+      }
+    }
     if (!tag || isPlaceholderTag(tag.code)) continue;
     const cleanedCard = it.cardUid ? normalizeCardUid(it.cardUid) : null;
     const validCard = cleanedCard && CARD_UID_PATTERN.test(cleanedCard) ? cleanedCard : null;
