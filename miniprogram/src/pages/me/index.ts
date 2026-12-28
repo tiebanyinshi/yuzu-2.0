@@ -14,6 +14,7 @@ import type { ReminderTarget } from '../../utils/reminders';
 import { currentStudio, currentThemeStyle, refreshStudio, studioAssetUrl, watchStudio } from '../../utils/studio';
 import { prepareScreenRender, runMpStudioAction } from '../../utils/studio-style';
 import type { RenderScreen } from '../../utils/studio-style';
+import { fetchSupportUnread } from '../../utils/support';
 import { uuid } from '../../utils/uuid';
 import { readStored } from '../../utils/pending-store';
 
@@ -46,6 +47,10 @@ Page({
     /** 需求五 & 六：是否已解锁官方会员管家联系、待领取礼遇份数 */
     butlerUnlocked: false,
     pendingGifts: 0,
+    /** 客服咨询双入口状态（方案 B：未读角标与最新回复摘要） */
+    supportOpen: true,
+    supportUnread: 0,
+    supportSub: '在线实时对话 · 随时一键转人工',
   },
   reminders: null as MpReminderOptions | null,
   homeStore: null as MpStore | null,
@@ -72,10 +77,27 @@ Page({
   },
 
   onShow() {
-    // 每次进来都重新问一次已发布版面（定时发布到点立即切换），并读最新的余额、券、管家与待领取礼遇；正在绑定（手机号验证的弹窗刚关掉）的等它回来
+    // 每次进来都重新问一次已发布版面（定时发布到点立即切换），并读最新的余额、券、管家、待领取礼遇与客服未读；正在绑定（手机号验证的弹窗刚关掉）的等它回来
     refreshStudio().catch(() => undefined);
     this.syncPerks();
+    this.syncSupportUnread();
     if (!this.data.binding) this.load();
+  },
+
+  syncSupportUnread() {
+    fetchSupportUnread()
+      .then((u) => {
+        const sub =
+          u.unreadCount > 0 && u.lastReplyPreview
+            ? (u.agentName ? u.agentName + '：' : '官方客服：') + u.lastReplyPreview
+            : '在线实时对话 · 随时一键转人工';
+        this.setData({
+          supportOpen: u.open,
+          supportUnread: u.unreadCount,
+          supportSub: sub,
+        });
+      })
+      .catch(() => undefined);
   },
 
   syncPerks(grade?: number) {
@@ -337,6 +359,9 @@ Page({
   },
   onButler() {
     wx.navigateTo({ url: '/pages/butler/index' });
+  },
+  onSupport() {
+    wx.navigateTo({ url: '/pages/support/index' });
   },
   onMemberGifts() {
     wx.navigateTo({ url: '/pages/member-gifts/index' });

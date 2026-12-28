@@ -1053,6 +1053,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1170_cashier_discount_wcp_validate.sql',
   '1173_netcafe_requests.sql',
   '1174_netcafe_requests_validate.sql',
+  '1176_mp_support.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

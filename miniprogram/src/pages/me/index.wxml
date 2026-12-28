@@ -42,6 +42,7 @@
           </view>
           <text class="sub fine">会员功能目前只支持{{homeName}}的会员；还不是会员请到前台开卡</text>
           <view class="studio-mcard-links">
+            <text wx:if="{{supportOpen}}" class="studio-link" bindtap="onSupport">客服咨询{{supportUnread > 0 ? ' (' + supportUnread + ')' : ''}}</text>
             <text class="studio-link" bindtap="onCompareTiers">对比会员权益</text>
             <text class="studio-link" bindtap="onPreviewLevels">浏览 L0–L5 等级</text>
             <text class="studio-link" bindtap="onMemberGuide">《会员服务须知》</text>
@@ -116,6 +117,7 @@
           </view>
           <text wx:if="{{card.next}}" class="upsell">{{card.next}}。{{card.recharge ? '可以在下面在线充值，也可以到前台。' : '充值请到前台。'}}</text>
           <view class="studio-mcard-links">
+            <text wx:if="{{supportOpen}}" class="studio-link" bindtap="onSupport">客服咨询{{supportUnread > 0 ? ' (' + supportUnread + ')' : ''}}</text>
             <text class="studio-link" bindtap="onButler">联系会员管家</text>
             <text class="studio-link" bindtap="onMemberGifts">待领取礼遇{{pendingGifts ? ' (' + pendingGifts + ')' : ''}}</text>
             <text class="studio-link" bindtap="onMemberLevel">我的会员等级</text>
@@ -249,6 +251,27 @@
           </view>
         </view>
 
+        <!-- 双入口之一：客服咨询专属在线浮卡（融合四层空间景深，官方客服部直连） -->
+        <view wx:if="{{supportOpen}}" class="cs-banner" hover-class="tap" bindtap="onSupport">
+          <view class="cs-banner-left">
+            <view class="cs-icon-wrap">
+              <text class="cs-icon-char">服</text>
+              <view class="cs-online-dot" />
+            </view>
+            <view class="cs-b-body">
+              <view class="cs-b-title-row">
+                <text class="cs-b-title">客服咨询</text>
+                <text class="cs-new-tag">官方客服部</text>
+              </view>
+              <text class="cs-b-sub">{{supportSub}}</text>
+            </view>
+          </view>
+          <view class="cs-b-right">
+            <text wx:if="{{supportUnread > 0}}" class="cs-unread">{{supportUnread}}</text>
+            <text class="cs-b-pill">去咨询</text>
+          </view>
+        </view>
+
         <!-- 二级柔和常用服务矩阵（收进统一瓷白浮卡，不再出现冗长菜单） -->
         <view class="tool-panel">
           <view class="tp-hd">
@@ -297,6 +320,14 @@
 
         <!-- 三级克制须知与账户列表 -->
         <view class="menu slim-menu">
+          <!-- 双入口之二：克制列表「客服咨询」入口 -->
+          <view wx:if="{{supportOpen}}" class="mi" hover-class="tap" bindtap="onSupport">
+            <view class="mi-title-row">
+              <text>客服咨询</text>
+              <text wx:if="{{supportUnread > 0}}" class="cs-unread inline">{{supportUnread}}</text>
+            </view>
+            <text class="mv accent">官方在线 · 可转人工</text>
+          </view>
           <view class="mi" hover-class="tap" bindtap="onMemberLevel"><text>我的会员等级</text><text class="mv">{{card.code}} {{card.gradeName}} · 查看其他等级</text></view>
           <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比 L1–L5 会员权益</text><text class="mv">一页看全</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与到店说明</text></view>
@@ -365,7 +396,35 @@
           </view>
         </view>
 
+        <!-- 双入口之一：客服咨询专属在线卡片（未绑定游客也可直接咨询与转人工，不含敏感平台词） -->
+        <view wx:if="{{supportOpen}}" class="cs-banner guest" hover-class="tap" bindtap="onSupport">
+          <view class="cs-banner-left">
+            <view class="cs-icon-wrap">
+              <text class="cs-icon-char">服</text>
+              <view class="cs-online-dot" />
+            </view>
+            <view class="cs-b-body">
+              <view class="cs-b-title-row">
+                <text class="cs-b-title">客服咨询</text>
+                <text class="cs-new-tag">官方客服部</text>
+              </view>
+              <text class="cs-b-sub">{{supportSub}}</text>
+            </view>
+          </view>
+          <view class="cs-b-right">
+            <text wx:if="{{supportUnread > 0}}" class="cs-unread">{{supportUnread}}</text>
+            <text class="cs-b-pill">去咨询</text>
+          </view>
+        </view>
+
         <view class="menu guest-menu">
+          <view wx:if="{{supportOpen}}" class="mi" hover-class="tap" bindtap="onSupport">
+            <view class="mi-title-row">
+              <text>客服咨询</text>
+              <text wx:if="{{supportUnread > 0}}" class="cs-unread inline">{{supportUnread}}</text>
+            </view>
+            <text class="mv accent">官方在线 · 可转人工</text>
+          </view>
           <view class="mi" hover-class="tap" bindtap="onButler"><text>联系会员管家</text><text class="mv">{{butlerUnlocked ? '官方企微' : '充值后联系'}}</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与使用说明</text></view>

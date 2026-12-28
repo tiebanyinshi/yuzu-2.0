@@ -24,7 +24,9 @@
     "pages/agreement/index",
     "pages/butler/index",
     "pages/member-gifts/index",
-    "pages/gift-verify/index"
+    "pages/gift-verify/index",
+    "pages/support/index",
+    "pages/support-records/index"
   ],
   "window": {
     "navigationBarBackgroundColor": "#EEE8DD",

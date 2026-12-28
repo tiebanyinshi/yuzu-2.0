@@ -1,0 +1,104 @@
+.sr-head {
+  margin-bottom: 32rpx;
+}
+.sr-title {
+  display: block;
+  font-family: var(--font-art);
+  font-size: 46rpx;
+  color: var(--wood-dark);
+  margin: 8rpx 0;
+  line-height: 1.25;
+}
+.sr-empty {
+  text-align: center;
+  padding: 56rpx 36rpx;
+}
+.sr-empty-t {
+  display: block;
+  font-family: var(--font-serif);
+  font-size: 32rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
+  margin-bottom: 12rpx;
+}
+.sr-card {
+  background-color: var(--pure);
+  border: 1px solid var(--line-soft);
+  border-radius: 28rpx;
+  padding: 28rpx;
+  margin-bottom: 22rpx;
+  box-shadow: var(--rim-light), var(--shadow-soft);
+}
+.sr-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+.sr-no {
+  font-size: 22rpx;
+  color: var(--muted);
+  letter-spacing: 0.08em;
+}
+.sr-status {
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 21rpx;
+  font-weight: 600;
+}
+.sr-status.open {
+  background-color: rgba(155, 74, 50, 0.11);
+  color: var(--cinnabar);
+}
+.sr-status.handling {
+  background-color: rgba(147, 112, 81, 0.14);
+  color: var(--wood-deep);
+}
+.sr-status.resolved {
+  background-color: rgba(47, 111, 96, 0.11);
+  color: #2F6F60;
+}
+.sr-topic {
+  display: block;
+  font-family: var(--font-serif);
+  font-size: 28rpx;
+  font-weight: 600;
+  color: var(--wood-dark);
+}
+.sr-body {
+  display: block;
+  font-size: 25rpx;
+  color: var(--ink);
+  margin-top: 10rpx;
+  line-height: 1.6;
+}
+.sr-reply {
+  margin-top: 16rpx;
+  padding: 16rpx 20rpx;
+  border-radius: 16rpx;
+  background-color: var(--well);
+  border: 1px solid var(--line-soft);
+  box-shadow: inset 0 2rpx 5rpx rgba(28, 19, 12, 0.04);
+  font-size: 23rpx;
+  line-height: 1.55;
+}
+.sr-reply-k {
+  color: #2F6F60;
+  font-weight: 600;
+}
+.sr-reply-v {
+  color: var(--ink);
+}
+.sr-foot {
+  margin-top: 18rpx;
+  padding-top: 14rpx;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 22rpx;
+  color: var(--muted);
+}
+.sr-cta {
+  margin-top: 32rpx;
+}
