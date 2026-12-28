@@ -1,0 +1,42 @@
+<view class="page-root" style="{{themeStyle}}">
+  <view class="view mgf-view">
+    <view class="mgf-tabs">
+      <view class="mgf-tab {{tab === 'pending' ? 'on' : ''}}" data-tab="pending" bindtap="onTab">
+        <text>待领取 ({{pendingList.length}})</text>
+      </view>
+      <view class="mgf-tab {{tab === 'claimed' ? 'on' : ''}}" data-tab="claimed" bindtap="onTab">
+        <text>已领取 ({{claimedList.length}})</text>
+      </view>
+    </view>
+
+    <block wx:if="{{currentList.length}}">
+      <view
+        wx:for="{{currentList}}"
+        wx:key="id"
+        class="mgf-card {{item.status === 'claimed' ? 'used' : ''}}"
+        hover-class="tap"
+        data-id="{{item.id}}"
+        bindtap="onOpenVerify"
+      >
+        <text class="mgf-source">{{item.source}}</text>
+        <text class="mgf-name">{{item.name}}</text>
+        <text class="mgf-place">{{item.store}}{{item.claimedAt ? ' · ' + item.claimedAt : ''}}</text>
+        <view class="mgf-foot">
+          <text class="mgf-status {{item.status === 'claimed' ? 'done' : ''}}">{{item.status === 'claimed' ? '已领取 · 码已失效' : '待到店领取'}}</text>
+          <view class="mgf-btn {{item.status === 'claimed' ? 'ghost' : ''}}">
+            <text>{{item.status === 'claimed' ? '查看' : '核销码'}}</text>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <view wx:else class="mgf-empty">
+      <text class="mgf-empty-title">{{tab === 'pending' ? '暂无待领取礼遇' : '暂无已领取记录'}}</text>
+      <text class="mgf-empty-sub">{{tab === 'pending' ? '首次入档或升至新档位，到店礼遇将自动呈现于此' : '门店核销发放后，记录将归档于此'}}</text>
+      <button wx:if="{{tab === 'pending'}}" class="btn primary block mgf-cta" hover-class="btn-hover" bindtap="onGoRecharge">去在线充值</button>
+      <view wx:if="{{tab === 'pending' && isTrialEnv}}" class="mgf-demo" hover-class="tap" bindtap="onDemoGrant">
+        <text>体验版演示：生成待领礼遇试看核销码</text>
+      </view>
+    </view>
+  </view>
+</view>

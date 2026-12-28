@@ -42,4 +42,12 @@ Page({
   onFood() {
     wx.navigateTo({ url: '/pages/food/index' });
   },
+
+  onCode() {
+    wx.navigateTo({ url: '/pages/code/index' });
+  },
+
+  onBookings() {
+    wx.navigateTo({ url: '/pages/bookings/index' });
+  },
 });

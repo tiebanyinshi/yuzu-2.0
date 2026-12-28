@@ -8,31 +8,79 @@
       <button class="btn ghost" hover-class="btn-hover" bindtap="load">再试一次</button>
     </view>
 
-    <view wx:elif="{{state === 'none'}}" class="panel wait">
+    <view wx:elif="{{state === 'none'}}" class="panel wait empty-card">
+      <text class="eyebrow">IN-STORE PASS</text>
       <text class="h3">现在没有在店手牌</text>
-      <text>{{message}}</text>
+      <text class="empty-msg">{{message || '到店前台领取手牌后，这里将实时同步您在店消费明细。'}}</text>
+      <view class="empty-acts">
+        <button class="btn ghost" hover-class="btn-hover" bindtap="onBookings">查看我的预约</button>
+        <button class="btn primary" hover-class="btn-hover" bindtap="onCode">出示会员码</button>
+      </view>
     </view>
 
     <block wx:else>
-      <view class="panel head">
-        <text class="eyebrow">Bill</text>
-        <text class="h3 num">手牌 {{tagCode}}</text>
-        <text wx:if="{{since}}" class="sub num">{{since}} 入场</text>
-      </view>
-      <view class="rows">
-        <view wx:for="{{lines}}" wx:key="key" class="row-line line">
-          <view class="l-main">
-            <text>{{item.name}}</text>
-            <text wx:if="{{item.status}}" class="st {{item.waiting ? 'wait-on' : ''}}">{{item.status}}</text>
+      <!-- L3 旗舰黑曜胡桃金属智慧手牌卡 -->
+      <view class="pass-card">
+        <text class="pass-wm">牌</text>
+        <view class="pass-top">
+          <text class="pass-eye">TOUCHILL SMART BAND</text>
+          <view class="pass-live">
+            <view class="pl-dot" />
+            <text>在店中</text>
           </view>
-          <text class="num l-qty">{{item.qty}}</text>
-          <text class="num l-amt">{{item.amount}}</text>
         </view>
-        <view wx:if="{{!lines.length}}" class="row-line"><text class="sub">还没有消费</text></view>
+        <view class="pass-pods">
+          <view class="pm-pod main">
+            <text class="pm-k">在店手牌号</text>
+            <text class="pm-v num">{{tagCode}}</text>
+          </view>
+          <view class="pm-pod">
+            <text class="pm-k">入场时刻</text>
+            <text class="pm-v sm num">{{since || '已入场'}}</text>
+          </view>
+        </view>
+        <view class="pass-dock">
+          <view>
+            <text class="pd-k">手牌原价明细合计</text>
+            <text class="pd-amt num">{{total}}</text>
+          </view>
+          <view class="pd-btns">
+            <view class="pd-btn" hover-class="tap" bindtap="onFood"><text>继续点餐</text></view>
+            <view class="pd-btn gold" hover-class="tap" bindtap="onCode"><text>会员码</text></view>
+          </view>
+        </view>
       </view>
-      <view class="total"><text>合计</text><text class="num">{{total}}</text></view>
-      <text class="sub fine">明细的原价合计；会员折扣、券在前台结账时算，以前台结账为准。退菜请服务员。</text>
-      <button class="btn ghost block more" hover-class="btn-hover" bindtap="onFood">继续点餐</button>
+
+      <!-- L1 瓷白消费明细浮卡 -->
+      <view class="panel bill-panel">
+        <view class="bp-head">
+          <view>
+            <text class="eyebrow">Bill Details</text>
+            <text class="h3">手牌消费明细</text>
+          </view>
+          <text class="sub">共 {{lines.length}} 项</text>
+        </view>
+
+        <view class="rows bill-rows">
+          <view wx:for="{{lines}}" wx:key="key" class="row-line line">
+            <view class="l-main">
+              <text class="l-name">{{item.name}}</text>
+              <text wx:if="{{item.status}}" class="st {{item.waiting ? 'wait-on' : ''}}">{{item.status}}</text>
+            </view>
+            <text class="num l-qty">{{item.qty}}</text>
+            <text class="num l-amt">{{item.amount}}</text>
+          </view>
+          <view wx:if="{{!lines.length}}" class="row-line"><text class="sub">还没有消费</text></view>
+        </view>
+
+        <view class="total-well">
+          <text class="tw-k">明细原价合计</text>
+          <text class="tw-v num">{{total}}</text>
+        </view>
+        <text class="sub fine">此金额为明细原价合计；会员折扣、礼券在前台结账时自动核算，以前台结账为准。退菜请联系服务员。</text>
+      </view>
+
+      <button class="btn primary block more" hover-class="btn-hover" bindtap="onFood">继续扫码点餐</button>
     </block>
   </view>
 </view>

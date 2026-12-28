@@ -263,3 +263,42 @@ describe('离开首页再回来（小程序线测试 280b08a 的 P1）：回来�
     expect(page.data.noticeOpen).toBe(true);
   });
 });
+
+describe('首页悬浮预订舱与跨店隔离保护', () => {
+  const STORES = [
+    { code: 'baoan', name: '宝安店', isHome: true, hours: '24 小时营业', address: '深圳宝安', phone: '0755-1234', latitude: 22.5, longitude: 113.8, notice: '', imageId: null },
+    { code: 'futian', name: '福田店', isHome: false, hours: '24 小时营业', address: '深圳福田', phone: '0755-5678', latitude: 22.5, longitude: 114.0, notice: '', imageId: null },
+  ];
+
+  it('在主营门店按分段跳转技师/派对房预约；切换到非主营门店时点预约会切回主营门店而不越店预约', async () => {
+    const navigated: string[] = [];
+    const { page } = await loadPage({
+      '/v1/home': () => ({ status: 200, data: { stores: STORES, banners: [] } }),
+    });
+    (globalThis as unknown as { wx: { navigateTo: (o: { url: string }) => void } }).wx.navigateTo = (o) => navigated.push(o.url);
+    const hp = page as unknown as HomePage & {
+      load(): Promise<void>;
+      onBookTab(e: { currentTarget: { dataset: { tab: string } } }): void;
+      onBookAction(): void;
+      onToggleStore(): void;
+    };
+    await hp.load();
+    expect((hp.data.store as { code: string }).code).toBe('baoan');
+    expect(hp.data.bookTab).toBe('technician');
+
+    hp.onBookAction();
+    expect(navigated).toEqual(['/pages/booking/index?kind=technician']);
+
+    hp.onBookTab({ currentTarget: { dataset: { tab: 'space' } } });
+    expect(hp.data.bookTab).toBe('space');
+    hp.onBookAction();
+    expect(navigated).toEqual(['/pages/booking/index?kind=technician', '/pages/booking/index?kind=space']);
+
+    // 切到福田店（isHome: false）：再次触发预约动作时，先安全切回主营宝安店而不直接跳预约页
+    hp.onToggleStore();
+    expect((hp.data.store as { code: string }).code).toBe('futian');
+    hp.onBookAction();
+    expect((hp.data.store as { code: string }).code).toBe('baoan');
+    expect(navigated).toHaveLength(2);
+  });
+});

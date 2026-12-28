@@ -1,0 +1,132 @@
+.bt-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.bt-wrap {
+  flex: 1;
+  padding: 64rpx 52rpx 56rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  text-align: center;
+}
+
+.bt-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.bt-seal {
+  width: 132rpx;
+  height: 132rpx;
+  border-radius: 50%;
+  background: linear-gradient(150deg, #433123 0%, #231912 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 22rpx 52rpx rgba(35, 25, 18, 0.18);
+}
+
+.bt-seal.quiet {
+  background: linear-gradient(150deg, #7C634D 0%, #523F2E 100%);
+}
+
+.bt-seal-char {
+  font-family: var(--font-art);
+  font-size: 38rpx;
+  color: var(--gold);
+  line-height: 1.08;
+  width: 42rpx;
+  text-align: center;
+}
+
+.bt-eyebrow {
+  margin-top: 38rpx;
+  font-family: var(--font-lux);
+  font-size: 22rpx;
+  letter-spacing: 0.28em;
+  color: var(--wood);
+}
+
+.bt-name {
+  margin-top: 12rpx;
+  font-family: var(--font-art);
+  font-size: 56rpx;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  color: var(--wood-dark);
+  line-height: 1.25;
+}
+
+.bt-role {
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.bt-qr-card {
+  margin-top: 52rpx;
+  padding: 32rpx;
+  border-radius: 40rpx;
+  background: #FFFFFF;
+  box-shadow: 0 24rpx 68rpx rgba(35, 25, 18, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bt-qr-img {
+  width: 368rpx;
+  height: 368rpx;
+}
+
+.bt-hint {
+  margin-top: 44rpx;
+  max-width: 560rpx;
+  font-family: var(--font-serif);
+  font-size: 28rpx;
+  letter-spacing: 0.05em;
+  line-height: 1.75;
+  color: var(--wood-deep);
+}
+
+.bt-brand {
+  margin-top: 64rpx;
+  font-family: var(--font-lux);
+  font-size: 21rpx;
+  letter-spacing: 0.2em;
+  color: var(--muted);
+}
+
+.bt-empty {
+  padding: 120rpx 56rpx 80rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.bt-empty-title {
+  margin-top: 16rpx;
+  font-family: var(--font-art);
+  font-size: 44rpx;
+  color: var(--wood-dark);
+  letter-spacing: 0.06em;
+}
+
+.bt-empty-sub {
+  margin-top: 18rpx;
+  font-size: 26rpx;
+  color: var(--muted);
+  line-height: 1.75;
+}
+
+.bt-cta {
+  margin-top: 56rpx !important;
+}

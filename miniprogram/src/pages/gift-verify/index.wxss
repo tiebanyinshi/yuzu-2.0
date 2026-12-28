@@ -1,0 +1,266 @@
+.gv-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.gv-wrap {
+  flex: 1;
+  padding: 40rpx 44rpx 52rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  text-align: center;
+}
+
+.gv-top {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.gv-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gv-seal {
+  width: 68rpx;
+  height: 68rpx;
+  border-radius: 50%;
+  background: var(--wood-dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 18rpx;
+}
+
+.gv-seal-t {
+  font-family: var(--font-art);
+  font-size: 22rpx;
+  color: var(--gold);
+  line-height: 1.05;
+  width: 24rpx;
+  text-align: center;
+}
+
+.gv-brand-en {
+  font-family: var(--font-lux);
+  font-size: 30rpx;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: var(--wood-dark);
+}
+
+.gv-title {
+  margin-top: 38rpx;
+  font-family: var(--font-art);
+  font-size: 46rpx;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.gv-meta {
+  margin-top: 14rpx;
+  font-size: 23rpx;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.gv-bar-card {
+  margin-top: 48rpx;
+  padding: 20rpx 26rpx;
+  border-radius: 22rpx;
+  background: #FFFFFF;
+  box-shadow: 0 6rpx 24rpx rgba(35, 25, 18, 0.04);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gv-bar-card.used {
+  opacity: 0.42;
+}
+
+.gv-code-row {
+  margin-top: 24rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gv-code-num {
+  font-family: var(--font-lux);
+  font-size: 32rpx;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--wood-dark);
+}
+
+.gv-code-num.used {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.gv-copy {
+  margin-left: 22rpx;
+  font-size: 25rpx;
+  font-weight: 600;
+  color: var(--cinnabar);
+  letter-spacing: 0.06em;
+}
+
+.gv-qr-row {
+  width: 100%;
+  margin-top: 40rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.gv-arrow {
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 50%;
+  background: rgba(145, 110, 79, 0.12);
+  color: var(--wood-deep);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 38rpx;
+  font-weight: 300;
+  flex-shrink: 0;
+}
+
+.gv-arrow.off {
+  opacity: 0.25;
+}
+
+.gv-qr-card {
+  padding: 26rpx;
+  border-radius: 32rpx;
+  background: #FFFFFF;
+  box-shadow: 0 22rpx 60rpx rgba(35, 25, 18, 0.07);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gv-invalid-mask {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 32rpx;
+  background: rgba(245, 241, 234, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gv-stamp {
+  padding: 12rpx 32rpx;
+  border-radius: 16rpx;
+  border: 4rpx solid var(--cinnabar);
+  color: var(--cinnabar);
+  font-family: var(--font-art);
+  font-size: 34rpx;
+  letter-spacing: 0.16em;
+  transform: rotate(-10deg);
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.gv-pill {
+  margin-top: 44rpx;
+  padding: 14rpx 48rpx;
+  border-radius: 999rpx;
+  background: var(--wood-6);
+  color: #5C4D3D;
+  font-size: 25rpx;
+  letter-spacing: 0.06em;
+  display: flex;
+  align-items: baseline;
+}
+
+.gv-pill-num {
+  font-family: var(--font-lux);
+  font-size: 36rpx;
+  font-weight: 600;
+  color: var(--cinnabar);
+  margin: 0 10rpx;
+}
+
+.gv-foot {
+  margin-top: 52rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.gv-refresh {
+  padding: 12rpx 24rpx;
+  font-size: 27rpx;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--cinnabar);
+}
+
+.gv-tip {
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.gv-demo-trigger {
+  margin-top: 28rpx;
+  padding: 10rpx 24rpx;
+  border-radius: 999rpx;
+  border: 1px dashed rgba(147, 112, 81, 0.35);
+  font-size: 22rpx;
+  color: var(--wood);
+}
+
+.gv-empty {
+  padding: 140rpx 56rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.gv-empty .gv-seal {
+  margin-right: 0;
+  width: 96rpx;
+  height: 96rpx;
+}
+
+.gv-empty .gv-seal-t {
+  font-size: 28rpx;
+  width: 30rpx;
+}
+
+.gv-empty-title {
+  margin-top: 32rpx;
+  font-family: var(--font-art);
+  font-size: 42rpx;
+  color: var(--wood-dark);
+}
+
+.gv-empty-sub {
+  margin-top: 16rpx;
+  font-size: 25rpx;
+  color: var(--muted);
+  line-height: 1.7;
+}
+
+.gv-empty-btn {
+  margin-top: 52rpx !important;
+}

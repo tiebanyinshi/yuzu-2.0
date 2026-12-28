@@ -1,31 +1,57 @@
 /*
- * 汤崎 TOUCHILL：照品牌书与 VI（docs/MINIPROGRAM.md 第 13 节）。
- * 米白、亚麻底；主色是木与麻的木色 #937051（六个色阶）；五个概念色只做点缀；细线、规则网格、留白；
- * 英文小标题大写、加字距。正文用手机的系统字体（iOS 苹方，鸿蒙手机自带鸿蒙字体），英文用 Helvetica。
- * 不用 flex 的 gap（老 iOS 不认），间距用外边距。
+ * 汤崎 TOUCHILL：照品牌书与 VI（docs/MINIPROGRAM.md 第 13 节）升级「隐奢木邸 · 四层空间景深」：
+ * L0 沉稳暖石宣纸底（#EEE8DD）→ L1 温润瓷白浮卡（#FEFCF9 / #FFFFFF）→ L2 卡内柔砂内嵌槽（#F4EFE6 / #E4DBC9）→ L3 黑曜胡桃压舱锚点。
+ * 主色沿用木与麻的木色 #937051（六色阶），配合细线、顶部高光勾边与多层物理投影拉开清晰视觉层次；
+ * 英文小标题大写、加字距。正文用系统字体，英文用 Helvetica / Didot。
+ * 严格不用 flex 的 gap（老 iOS 不认），间距全部使用 grid-gap 或外边距。
  */
 page {
-  --bg: #F5F1EA;
-  --surface: #FCFAF6;
-  --ink: #1C1A17;
-  --muted: #776C60;
-  --line: #E0D7C9;
-  --wood: #937051;
+  --bg: #EEE8DD;
+  --tray: #E4DBC9;
+  --well: #F4EFE6;
+  --surface: #FEFCF9;
+  --pure: #FFFFFF;
+  --ink: #1A1511;
+  --ink-soft: #4D4339;
+  --muted: #7B7064;
+  --line: #E2D7C7;
+  --line-soft: rgba(138, 104, 74, 0.11);
+  --line-strong: rgba(138, 104, 74, 0.26);
+  --wood: #916E4F;
+  --wood-deep: #3B2B1E;
+  --wood-dark: #20160F;
   --wood-2: #AD8E69;
   --wood-3: #C4A67E;
   --wood-4: #D2B993;
   --wood-5: #E4D0B3;
-  --wood-6: #EBDECA;
+  --wood-6: #EFE8DC;
   --organic: #5D6B3B;
+  --jade: #2A6B5C;
+  --jade-soft: rgba(42, 107, 92, 0.11);
+  --amber: #A16820;
+  --amber-soft: rgba(161, 104, 32, 0.12);
   --relax: #4E6B82;
   --energy: #B5532F;
   --danger: #A6452F;
-  --card-a: #5B4432;
-  --card-b: #937051;
-  --card-ink: #FBF6EE;
-  --card-muted: #E2CFB2;
-  --card-track: rgba(251, 246, 238, 0.24);
+  --cinnabar: #9A4830;
+  --cinnabar-soft: rgba(154, 72, 48, 0.1);
+  --gold: #E4C896;
+  --gold-deep: #C49D61;
+  --card-a: #20160F;
+  --card-b: #3E2D20;
+  --card-ink: #FAF4E8;
+  --card-muted: #DFC8A6;
+  --card-track: rgba(251, 246, 238, 0.22);
+  --rim-light: inset 0 2rpx 0 rgba(255, 255, 255, 0.92);
+  --rim-gold: inset 0 2rpx 0 rgba(242, 222, 186, 0.34), inset 0 0 0 1px rgba(228, 200, 150, 0.22);
+  --shadow-tile: 0 2rpx 4rpx rgba(28, 19, 12, 0.035), 0 8rpx 22rpx -6rpx rgba(28, 19, 12, 0.075);
+  --shadow-soft: 0 2rpx 4rpx rgba(28, 19, 12, 0.045), 0 14rpx 34rpx -12rpx rgba(28, 19, 12, 0.11);
+  --shadow-float: 0 6rpx 16rpx rgba(28, 19, 12, 0.07), 0 28rpx 56rpx -18rpx rgba(28, 19, 12, 0.22);
+  --shadow-wood: 0 10rpx 26rpx rgba(22, 14, 8, 0.18), 0 28rpx 56rpx -18rpx rgba(22, 14, 8, 0.36);
   --font-zh: "HarmonyOS Sans SC", "HarmonyOS Sans", "PingFang SC", -apple-system, "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
+  --font-art: "Kaiti SC", "STKaiti", "Songti SC", "STSong", Georgia, serif;
+  --font-lux: "Didot", "Baskerville", "Georgia", "Times New Roman", serif;
   --font-en: "Helvetica Neue", Helvetica, Arial, sans-serif;
   background-color: var(--bg);
   color: var(--ink);
@@ -61,39 +87,48 @@ button::after {
   align-items: center;
   justify-content: center;
   width: auto !important;
-  height: 84rpx;
+  height: 88rpx;
   margin: 0 !important;
   padding: 0 32rpx !important;
-  border-radius: 8rpx;
+  border-radius: 22rpx;
   font-size: 28rpx;
   font-weight: 600 !important;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   line-height: 1;
   box-sizing: border-box;
 }
 .btn.primary {
-  background-color: var(--wood);
-  color: #FFFFFF;
+  background: linear-gradient(155deg, #473323 0%, #241911 65%, #1A110B 100%);
+  color: #FAF4E8;
+  box-shadow: inset 0 2rpx 0 rgba(238, 212, 168, 0.28), 0 14rpx 30rpx -8rpx rgba(24, 16, 10, 0.34);
+}
+.btn.warm {
+  background: linear-gradient(145deg, #A37C59 0%, #7C5A3E 100%);
+  color: #FAF4E8;
+  box-shadow: inset 0 2rpx 0 rgba(255, 240, 215, 0.34), 0 12rpx 26rpx -8rpx rgba(124, 90, 62, 0.34);
 }
 .btn.ghost {
-  border: 1px solid var(--ink);
-  color: var(--ink);
+  background-color: var(--pure);
+  border: 1px solid var(--line-strong);
+  color: var(--wood-dark);
+  box-shadow: var(--rim-light), var(--shadow-tile);
 }
 .btn.quiet {
+  background-color: var(--well);
   border: 1px solid var(--line);
-  color: var(--muted);
+  color: var(--ink-soft);
 }
 .btn.block {
   width: 100% !important;
 }
 .btn[disabled] {
-  opacity: 0.5;
+  opacity: 0.45;
 }
 .btn-hover {
-  opacity: 0.75;
+  opacity: 0.78;
 }
 .tap {
-  opacity: 0.6;
+  opacity: 0.65;
 }
 
 /* ── 字 ── */
@@ -102,16 +137,18 @@ button::after {
   font-family: var(--font-en);
   font-size: 20rpx;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--wood);
 }
 .h3 {
   display: block;
-  font-size: 34rpx;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-family: var(--font-serif);
+  font-size: 36rpx;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   line-height: 1.35;
+  color: var(--wood-dark);
 }
 .sub {
   font-size: 24rpx;
@@ -128,10 +165,10 @@ button::after {
 
 /* ── 版面 ── */
 .view {
-  padding: 36rpx 36rpx 64rpx;
+  padding: 32rpx 32rpx 72rpx;
 }
 .sec {
-  margin-bottom: 52rpx;
+  margin-bottom: 44rpx;
 }
 .sec-h {
   display: flex;
@@ -144,10 +181,18 @@ button::after {
   white-space: nowrap;
 }
 .panel {
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8rpx;
-  padding: 28rpx;
+  background-color: var(--pure);
+  border: 1px solid var(--line-soft);
+  border-radius: 32rpx;
+  padding: 32rpx;
+  box-shadow: var(--rim-light), var(--shadow-soft);
+}
+.well-box {
+  background-color: var(--well);
+  border: 1px solid rgba(138, 104, 74, 0.09);
+  border-radius: 24rpx;
+  padding: 22rpx 24rpx;
+  box-shadow: inset 0 2rpx 6rpx rgba(28, 19, 12, 0.05);
 }
 .rule {
   height: 1px;
@@ -158,54 +203,59 @@ button::after {
 .tabs {
   display: flex;
   border-bottom: 1px solid var(--line);
-  margin-bottom: 8rpx;
+  margin-bottom: 12rpx;
 }
 .tabs .tab {
-  padding: 20rpx 0 18rpx;
-  margin-right: 48rpx;
+  padding: 18rpx 0 16rpx;
+  margin-right: 44rpx;
   font-weight: 600;
   color: var(--muted);
-  border-bottom: 2px solid transparent;
+  border-bottom: 4rpx solid transparent;
   margin-bottom: -1px;
 }
 .tabs .tab.on {
-  color: var(--ink);
-  border-bottom-color: var(--ink);
+  color: var(--wood-dark);
+  border-bottom-color: var(--wood);
 }
 
-/* 方块标签：价目分类 */
+/* 胶囊标签：价目分类（四层景深） */
 .chips {
   white-space: nowrap;
-  margin: 0 -36rpx 28rpx;
-  padding: 0 36rpx;
-  width: calc(100% + 72rpx);
+  margin: 0 -32rpx 28rpx;
+  padding: 4rpx 32rpx 8rpx;
+  width: calc(100% + 64rpx);
   box-sizing: border-box;
 }
 .chip {
   display: inline-block;
-  height: 60rpx;
-  line-height: 58rpx;
-  padding: 0 24rpx;
-  margin-right: 12rpx;
-  border-radius: 6rpx;
-  border: 1px solid var(--line);
+  height: 64rpx;
+  line-height: 62rpx;
+  padding: 0 30rpx;
+  margin-right: 14rpx;
+  border-radius: 999rpx;
+  border: 1px solid var(--line-soft);
   background-color: var(--surface);
+  color: var(--ink-soft);
   font-size: 26rpx;
+  font-weight: 500;
+  box-shadow: var(--shadow-tile);
   box-sizing: border-box;
 }
 .chip.on {
-  background-color: var(--ink);
-  border-color: var(--ink);
-  color: var(--bg);
+  background-color: var(--wood-dark);
+  border-color: var(--wood-dark);
+  color: #FAF4E8;
+  font-weight: 600;
+  box-shadow: 0 10rpx 22rpx -6rpx rgba(24, 16, 10, 0.28);
 }
 
 /* 门店系统连接中 */
 .offline {
-  background-color: var(--wood-6);
+  background-color: var(--tray);
   border-bottom: 1px solid var(--line);
-  color: var(--ink);
+  color: var(--wood-deep);
   font-size: 24rpx;
-  padding: 14rpx 36rpx;
+  padding: 14rpx 32rpx;
 }
 .wait {
   color: var(--muted);
@@ -213,7 +263,7 @@ button::after {
   padding: 48rpx 16rpx;
 }
 .wait .h3 {
-  color: var(--ink);
+  color: var(--wood-dark);
   margin-bottom: 12rpx;
 }
 .wait .btn {
@@ -223,10 +273,10 @@ button::after {
 
 /* 带细线的行 */
 .rows {
-  border-top: 1px solid var(--ink);
+  border-top: 1px solid var(--line);
 }
 .row-line {
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
   padding: 24rpx 0;
 }
 
@@ -236,8 +286,8 @@ button::after {
   font-size: 20rpx;
   font-weight: 600;
   letter-spacing: 0.06em;
-  padding: 0 10rpx;
-  border-radius: 4rpx;
+  padding: 2rpx 12rpx;
+  border-radius: 999rpx;
   border: 1px solid currentColor;
   line-height: 1.5;
   vertical-align: 2rpx;

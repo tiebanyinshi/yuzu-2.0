@@ -15,7 +15,8 @@ import { prepareScreenRender, runMpStudioAction, screenUsesMemberField } from '.
 import type { RenderScreen } from '../../utils/studio-style';
 
 type Banner = MpBanner & { src: string };
-const HERO_RPX = 600;
+type BookTab = 'technician' | 'space' | 'instore';
+const HERO_RPX = 620;
 
 Page({
   data: {
@@ -24,7 +25,7 @@ Page({
     statusBar: 20,
     bar: 44,
     capsuleRight: 96,
-    /** 滚过版头后导航栏变成米白底、黑字 */
+    /** 滚过版头后导航栏变成暖石宣纸底、黑字 */
     solid: false,
     status: 'loading' as 'loading' | 'ready' | 'error',
     message: '',
@@ -37,6 +38,8 @@ Page({
     banners: [] as Banner[],
     current: 0,
     heroImage: '',
+    /** 首页悬浮预订舱分段：约技师/SPA、约派对包房、在店/行程 */
+    bookTab: 'technician' as BookTab,
     /** 会员端提醒：弹着的几条；有券的提醒时多一个「看我的券」 */
     notices: [] as NoticeView[],
     noticeOpen: false,
@@ -284,7 +287,34 @@ Page({
     const solid = e.scrollTop > this.heroPx;
     if (solid === this.data.solid) return;
     this.setData({ solid });
-    wx.setNavigationBarColor({ frontColor: solid ? '#000000' : '#ffffff', backgroundColor: '#F5F1EA' }).catch(() => undefined);
+    wx.setNavigationBarColor({ frontColor: solid ? '#000000' : '#ffffff', backgroundColor: '#EEE8DD' }).catch(() => undefined);
+  },
+
+  onBookTab(e: WechatMiniprogram.TouchEvent) {
+    const tab = String((e.currentTarget.dataset as { tab?: string }).tab || '') as BookTab;
+    if (tab === 'technician' || tab === 'space' || tab === 'instore') {
+      this.setData({ bookTab: tab });
+    }
+  },
+
+  onBookAction() {
+    if (!this.data.store || !this.data.store.isHome) {
+      this.onSwitchHomeStore();
+      return;
+    }
+    const kind = this.data.bookTab === 'space' ? 'space' : 'technician';
+    wx.navigateTo({ url: `/pages/booking/index?kind=${kind}` });
+  },
+
+  onToggleStore() {
+    if (this.data.stores.length < 2) return;
+    const next = (this.data.storeIndex + 1) % this.data.stores.length;
+    this.pickStore(next);
+  },
+
+  onSwitchHomeStore() {
+    const homeIdx = this.data.stores.findIndex((s) => s.isHome);
+    if (homeIdx >= 0) this.pickStore(homeIdx);
   },
 
   onBannerChange(e: WechatMiniprogram.SwiperChange) {
@@ -328,6 +358,30 @@ Page({
 
   onCode() {
     wx.navigateTo({ url: '/pages/code/index' });
+  },
+
+  onMe() {
+    wx.switchTab({ url: '/pages/me/index' });
+  },
+
+  onBookings() {
+    wx.navigateTo({ url: '/pages/bookings/index' });
+  },
+
+  onBill() {
+    wx.navigateTo({ url: '/pages/bill/index' });
+  },
+
+  onFood() {
+    wx.navigateTo({ url: '/pages/food/index' });
+  },
+
+  onCoupons() {
+    wx.navigateTo({ url: '/pages/coupons/index' });
+  },
+
+  onMemberLevel() {
+    wx.navigateTo({ url: '/pages/member-level/index' });
   },
 
   onPrices() {

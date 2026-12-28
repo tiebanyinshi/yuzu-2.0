@@ -1,0 +1,48 @@
+<view class="page-root" style="{{themeStyle}}">
+  <view class="view mg-view">
+    <view class="mg-head">
+      <text class="eyebrow">MEMBER SERVICE GUIDE</text>
+      <text class="mg-title">《会员服务须知》</text>
+      <text class="sub">池里宝安店 · 常见问题与直达服务入口</text>
+    </view>
+
+    <view class="mg-card">
+      <text class="mg-q">我有哪些权益？</text>
+      <text class="mg-a">打开「我的会员」，就能看到您当前可享的礼遇。点开任一项，可以查看使用门店、可用次数和有效期。</text>
+      <view class="mg-ops">
+        <view class="mg-btn primary" hover-class="tap" bindtap="onMyLevel"><text>进入我的会员等级</text></view>
+        <view class="mg-btn ghost" hover-class="tap" bindtap="onBenefits"><text>查看本月可享</text></view>
+      </view>
+    </view>
+
+    <view class="mg-card">
+      <text class="mg-q">到店怎么使用？</text>
+      <text class="mg-a">使用赠券前，请先打开对应券查看使用条件，到店后向前厅出示券码。服务与资格类礼遇向前厅出示会员码核销；需到店领取的实物礼遇请按提示前往礼宾台领取。</text>
+      <view class="mg-ops">
+        <view class="mg-btn primary" hover-class="tap" bindtap="onCoupons"><text>查看我的券码</text></view>
+        <view class="mg-btn ghost" hover-class="tap" bindtap="onCode"><text>出示会员码</text></view>
+      </view>
+    </view>
+
+    <view class="mg-card">
+      <text class="mg-q">遇到问题找谁？</text>
+      <text class="mg-a">如果您对余额、赠券或预约有疑问，请在会员中心点「联系会员客服」。已经到店的客人，也可以直接请前厅同事协助。</text>
+      <view class="mg-ops">
+        <view class="mg-btn primary" hover-class="tap" bindtap="onContactService"><text>联系会员客服</text></view>
+      </view>
+    </view>
+
+    <view class="mg-card">
+      <text class="mg-q">储值赠金、升档与升阶怎么算？</text>
+      <text class="mg-a">储值赠金对应单笔实充金额（累计升档不补赠）。L1 云润不分阶，入档即享全项权益；L2 观澜至 L5 归墟在会籍周期内，本人到店消费次数或累计消费金额任一条件达标即可升阶。</text>
+      <view class="mg-ops">
+        <view class="mg-btn ghost" hover-class="tap" bindtap="onCompare"><text>对比 L1–L5 权益</text></view>
+        <view class="mg-btn ghost" hover-class="tap" bindtap="onRecharge"><text>去会员充值</text></view>
+      </view>
+    </view>
+
+    <view class="mg-foot" hover-class="tap" bindtap="onAgreement">
+      <text>查看《会员储值服务协议》全文 →</text>
+    </view>
+  </view>
+</view>

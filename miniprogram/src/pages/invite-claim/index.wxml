@@ -44,7 +44,7 @@
           <text class="k">姓名（还不是会员时要填）</text>
           <input class="name-in {{needName ? 'want' : ''}}" value="{{name}}" maxlength="32" placeholder="你的姓名" bindinput="onName" />
         </view>
-        <text class="sub">{{view.bound ? '用这个微信绑定的会员的手机号快速验证领取。' : '用微信手机号快速验证领取，领了顺带绑上这个微信。'}}</text>
+        <text class="sub">{{view.bound ? '通过已绑定会员的手机号快捷验证领取。' : '通过手机号快捷验证领取，领取后自动绑定当前账号。'}}</text>
         <button class="btn primary block go" hover-class="btn-hover" open-type="getPhoneNumber" bindgetphonenumber="onPhone" loading="{{busy}}" disabled="{{busy}}">验证手机号领取</button>
       </view>
     </block>

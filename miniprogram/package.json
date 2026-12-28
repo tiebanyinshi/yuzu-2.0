@@ -1,6 +1,6 @@
 {
   "name": "tangqi-miniprogram",
-  "version": "0.1.0",
+  "version": "0.4.2",
   "private": true,
   "description": "汤崎 TOUCHILL 微信小程序（小程序线，docs/MINIPROGRAM.md）：原生小程序 + TypeScript，只连小程序网关",
   "type": "module",

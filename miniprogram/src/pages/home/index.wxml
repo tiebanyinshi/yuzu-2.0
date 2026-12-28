@@ -1,5 +1,5 @@
 <view class="page-root" style="{{themeStyle}}">
-  <!-- 导航栏：版头上透明；滚过版头后米白底、黑字标志 -->
+  <!-- 导航栏：版头上透明；滚过版头后暖石宣纸底、黑字标志 -->
   <view class="nav {{solid ? 'solid' : ''}}" style="padding-top: {{statusBar}}px;">
     <view class="nav-bar" style="height: {{bar}}px; padding-right: {{capsuleRight}}px;">
       <view wx:if="{{solid}}" class="nav-mark" aria-label="汤崎 TOUCHILL">
@@ -74,7 +74,7 @@
   </studio-screen>
 
   <block wx:else>
-    <!-- 版头：氛围大图加标志（VI） -->
+    <!-- 隐奢木邸 · 四层空间景深沉浸式头图 -->
     <view class="hero">
       <swiper wx:if="{{banners.length}}" class="hero-media" autoplay="{{banners.length > 1}}" circular="{{banners.length > 1}}" interval="5000" duration="600" bindchange="onBannerChange">
         <swiper-item wx:for="{{banners}}" wx:key="id" data-index="{{index}}" bindtap="onBanner">
@@ -83,13 +83,17 @@
       </swiper>
       <image wx:elif="{{heroImage}}" class="hero-media hero-img" src="{{heroImage}}" mode="aspectFill" />
       <view class="hero-shade" />
+      <view wx:if="{{store}}" class="hero-pill" style="top: {{statusBar + 10}}px;" bindtap="onContact">
+        <view class="hp-dot {{store.isHome ? 'live' : ''}}" />
+        <text class="hp-name">{{store.name}}{{stores.length > 1 ? ' · 门店' : ''}}</text>
+      </view>
       <view class="hero-body">
         <view class="wordmark" aria-label="汤崎 TOUCHILL">
           <image class="wm-logo" src="/assets/brand/logo-stacked-light.png" mode="aspectFit" />
           <image class="wm-en" src="/assets/brand/touchill-light.png" mode="aspectFit" />
         </view>
         <view class="hero-line" />
-        <text class="hero-tag">都市新旅生活目的地</text>
+        <text class="hero-tag">都市新旅 · 隐于木石汤泉间</text>
         <text class="hero-en">YOUR NEXT URBAN PLEASURE</text>
       </view>
       <view wx:if="{{banners.length}}" class="hero-foot">
@@ -102,62 +106,205 @@
 
     <view wx:if="{{stale}}" class="offline">门店系统连接中，显示的是之前的信息</view>
 
-    <view class="view">
-      <view wx:if="{{status === 'loading'}}" class="wait">正在打开…</view>
-      <view wx:elif="{{status === 'error'}}" class="wait">
+    <view class="view home-view">
+      <view wx:if="{{status === 'loading'}}" class="panel wait hz-loading">正在打开门店信息…</view>
+      <view wx:elif="{{status === 'error'}}" class="panel wait hz-loading">
         <text class="h3">{{message}}</text>
         <button class="btn ghost" hover-class="btn-hover" bindtap="load">再试一次</button>
       </view>
+
       <block wx:else>
-        <!-- 门店信息 -->
-        <view class="sec" id="store">
-          <view wx:if="{{stores.length > 1}}" class="tabs">
+        <!-- L3 焦点浮岛：华住会式雕塑感悬浮切角预订舱 -->
+        <view class="hz-book-card">
+          <view class="hz-tabs">
+            <view class="hz-tab {{bookTab === 'technician' ? 'on' : ''}}" data-tab="technician" bindtap="onBookTab">
+              <text>约技师 / SPA</text>
+            </view>
+            <view class="hz-tab {{bookTab === 'space' ? 'on' : ''}}" data-tab="space" bindtap="onBookTab">
+              <text>约派对包房</text>
+            </view>
+            <view class="hz-tab {{bookTab === 'instore' ? 'on' : ''}}" data-tab="instore" bindtap="onBookTab">
+              <text>在店 / 行程</text>
+            </view>
+          </view>
+
+          <view class="hz-body">
+            <!-- 门店识别与跨店切换行 -->
+            <view class="hz-store-row">
+              <view class="hz-store-left">
+                <text class="hz-store-name">{{store.name}}</text>
+                <text wx:if="{{store.isHome}}" class="hz-store-tag">支持会员</text>
+                <text wx:else class="hz-store-tag warn">仅门店展示</text>
+              </view>
+              <view wx:if="{{stores.length > 1}}" class="hz-switch-pill" hover-class="tap" bindtap="onToggleStore">
+                <text>切换门店 ▾</text>
+              </view>
+              <view wx:elif="{{store.latitude !== null && store.longitude !== null}}" class="hz-switch-pill" hover-class="tap" bindtap="onNavigate">
+                <text>导航 ›</text>
+              </view>
+            </view>
+
+            <!-- 跨店隔离兜底：非会员本营门店（如福田店）禁用线上预约并引导导航/回主店 -->
+            <block wx:if="{{!store.isHome}}">
+              <view class="hz-well warn-well">
+                <text class="hz-well-title">跨店规则提示</text>
+                <text class="hz-well-desc">会员卡、储值余额、礼券与线上预约目前仅支持{{homeName}}。当前展示的为{{store.name}}门店信息与联系入口。</text>
+              </view>
+              <view class="hz-btn-pair">
+                <button wx:if="{{store.latitude !== null && store.longitude !== null}}" class="btn ghost hz-sub-btn" hover-class="btn-hover" bindtap="onNavigate">导航到店</button>
+                <button wx:if="{{store.phone}}" class="btn ghost hz-sub-btn" hover-class="btn-hover" bindtap="onCall">致电前厅</button>
+              </view>
+              <button class="btn primary block hz-main-cta" hover-class="btn-hover" bindtap="onSwitchHomeStore">切回{{homeName}}办理预约与会员</button>
+            </block>
+
+            <!-- 会员本营门店（宝安店）：三类核心动作凹槽 -->
+            <block wx:else>
+              <block wx:if="{{bookTab === 'technician'}}">
+                <view class="hz-well" hover-class="tap" bindtap="onBookAction">
+                  <view class="hz-well-row">
+                    <view class="hz-well-col">
+                      <text class="hz-well-k">预约服务</text>
+                      <text class="hz-well-v">理疗推拿 · SPA 芳疗</text>
+                    </view>
+                    <view class="hz-well-pill">
+                      <text>免订金</text>
+                    </view>
+                  </view>
+                  <text class="hz-well-sub">{{store.hours ? '营业时间 ' + store.hours + ' · ' : ''}}可自选项目、时段与心仪技师</text>
+                </view>
+                <button class="btn primary block hz-main-cta" hover-class="btn-hover" bindtap="onBookAction">立即预约技师 / SPA</button>
+              </block>
+
+              <block wx:elif="{{bookTab === 'space'}}">
+                <view class="hz-well" hover-class="tap" bindtap="onBookAction">
+                  <view class="hz-well-row">
+                    <view class="hz-well-col">
+                      <text class="hz-well-k">私密空间</text>
+                      <text class="hz-well-v">派对房 · 棋牌 · 影院包间</text>
+                    </view>
+                    <view class="hz-well-pill">
+                      <text>灵活时长</text>
+                    </view>
+                  </view>
+                  <text class="hz-well-sub">按人数与时段在线锁房，提交后由前厅确认留房</text>
+                </view>
+                <button class="btn primary block hz-main-cta" hover-class="btn-hover" bindtap="onBookAction">立即预约派对包房</button>
+              </block>
+
+              <block wx:else>
+                <view class="hz-well">
+                  <view class="hz-well-row">
+                    <view class="hz-well-col">
+                      <text class="hz-well-k">到店随行服务</text>
+                      <text class="hz-well-v">查看行程预约 · 实时手牌账单</text>
+                    </view>
+                    <view class="hz-well-pill live">
+                      <text>直连门店</text>
+                    </view>
+                  </view>
+                  <text class="hz-well-sub">在店可扫码点餐、随时查看原价手牌明细与我的预约</text>
+                </view>
+                <view class="hz-btn-pair">
+                  <button class="btn ghost hz-sub-btn" hover-class="btn-hover" bindtap="onBookings">我的预约</button>
+                  <button class="btn primary hz-sub-btn" hover-class="btn-hover" bindtap="onBill">在店手牌账单</button>
+                </view>
+              </block>
+
+              <view class="hz-trust">
+                <text class="hz-trust-i">· 官方公示明码价</text>
+                <text class="hz-trust-i">· 预约不收订金</text>
+                <text class="hz-trust-i">· 到店前免费取消</text>
+              </view>
+            </block>
+          </view>
+        </view>
+
+        <!-- L3 黑胡桃木会员资产压舱条（明暗交替，一键亮码 / 直达会员中心） -->
+        <view class="member-bar">
+          <view class="mb-left" hover-class="tap" bindtap="onMe">
+            <text class="mb-eye">TOUCHILL MEMBERSHIP</text>
+            <text class="mb-title">汤崎会员礼遇</text>
+            <text class="mb-sub">查看本赠余额、可用券包、等级进度与管家服务 ›</text>
+          </view>
+          <view class="mb-code" hover-class="btn-hover" bindtap="onCode">
+            <text class="mb-code-t">出示会员码</text>
+          </view>
+        </view>
+
+        <!-- 五宫格轻量服务底座（柔和瓷白浮面，不与预订舱抢主次） -->
+        <view class="sec k-grid">
+          <view class="ki" hover-class="tap" bindtap="onPrices">
+            <view class="ki-ic"><text class="ki-sym">目</text></view>
+            <text class="ki-lb">门店价目</text>
+          </view>
+          <view class="ki" hover-class="tap" bindtap="onFood">
+            <view class="ki-ic"><text class="ki-sym">膳</text></view>
+            <text class="ki-lb">扫码点餐</text>
+          </view>
+          <view class="ki" hover-class="tap" bindtap="onCoupons">
+            <view class="ki-ic"><text class="ki-sym">券</text></view>
+            <text class="ki-lb">我的券包</text>
+          </view>
+          <view class="ki" hover-class="tap" bindtap="onGuide">
+            <view class="ki-ic"><text class="ki-sym">境</text></view>
+            <text class="ki-lb">楼层导览</text>
+          </view>
+          <view class="ki" hover-class="tap" bindtap="onMemberLevel">
+            <view class="ki-ic"><text class="ki-sym">礼</text></view>
+            <text class="ki-lb">会员等级</text>
+          </view>
+        </view>
+
+        <!-- 杂志感不对称 Bento 体验区：三境漫游 -->
+        <view class="sec">
+          <view class="sec-h">
+            <view>
+              <text class="eyebrow">Experiences</text>
+              <text class="h3">三境漫游</text>
+            </view>
+            <text class="sub">点击探索 ›</text>
+          </view>
+          <view class="bento">
+            <view class="bento-card bento-wide bento-wellness" hover-class="tap" data-p="wellness" bindtap="onPillar">
+              <text class="bc-en">WELLNESS · 01</text>
+              <text class="bc-zh">汤泉与东方疗愈 SPA</text>
+              <text class="bc-desc">天然汤池 · 沉香精油推拿 · 24h 全日制</text>
+            </view>
+            <view class="bento-card bento-taste" hover-class="tap" data-p="taste" bindtap="onPillar">
+              <text class="bc-en">TASTE</text>
+              <text class="bc-zh">深夜食肆</text>
+              <text class="bc-desc">现熬花胶鸡 · 特调</text>
+            </view>
+            <view class="bento-card bento-exp" hover-class="tap" data-p="experience" bindtap="onPillar">
+              <text class="bc-en">LOUNGE</text>
+              <text class="bc-zh">派对与书吧</text>
+              <text class="bc-desc">私密包房 · 静谧阅读</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 门店雅致信息卡 -->
+        <view class="sec store-card" id="store">
+          <view wx:if="{{stores.length > 1}}" class="tabs store-tabs">
             <view wx:for="{{stores}}" wx:key="code" class="tab {{index === storeIndex ? 'on' : ''}}" data-index="{{index}}" bindtap="onStore">{{item.name}}</view>
           </view>
           <view wx:else class="sec-h"><view><text class="eyebrow">Store</text><text class="h3">{{store.name}}</text></view></view>
-          <view class="facts">
+          <view class="facts-well">
             <view wx:if="{{store.hours}}" class="fact"><text class="fk">营业时间</text><text class="fv">{{store.hours}}</text></view>
-            <view wx:if="{{store.address}}" class="fact"><text class="fk">地址</text><text class="fv">{{store.address}}</text></view>
-            <view wx:if="{{store.phone}}" class="fact"><text class="fk">电话</text><text class="fv num">{{store.phone}}</text></view>
+            <view wx:if="{{store.address}}" class="fact"><text class="fk">门店地址</text><text class="fv">{{store.address}}</text></view>
+            <view wx:if="{{store.phone}}" class="fact"><text class="fk">管家专线</text><text class="fv num">{{store.phone}}</text></view>
             <view wx:if="{{!store.hours && !store.address && !store.phone}}" class="fact"><text class="fv sub">门店信息正在整理</text></view>
           </view>
           <view wx:if="{{actCount}}" class="acts" style="grid-template-columns: repeat({{actCount}}, 1fr);">
-            <button wx:if="{{store.latitude !== null && store.longitude !== null}}" class="btn ghost" hover-class="btn-hover" bindtap="onNavigate">导航到店</button>
-            <button wx:if="{{store.phone}}" class="btn ghost" hover-class="btn-hover" bindtap="onCall">拨打电话</button>
-            <button wx:if="{{store.isHome}}" class="btn ghost" hover-class="btn-hover" bindtap="onGuide">楼层导览</button>
+            <button wx:if="{{store.latitude !== null && store.longitude !== null}}" class="btn ghost store-btn" hover-class="btn-hover" bindtap="onNavigate">导航到店</button>
+            <button wx:if="{{store.phone}}" class="btn ghost store-btn" hover-class="btn-hover" bindtap="onCall">联系管家</button>
+            <button wx:if="{{store.isHome}}" class="btn ghost store-btn" hover-class="btn-hover" bindtap="onGuide">楼层导览</button>
           </view>
           <view wx:if="{{store.notice}}" class="notice">
             <text class="eyebrow">Notice</text>
             <text class="notice-t">{{store.notice}}</text>
           </view>
           <text wx:if="{{!store.isHome}}" class="sub note">会员卡、余额和券目前只支持{{homeName}}的会员</text>
-        </view>
-
-        <!-- 三块业务（品牌书） -->
-        <view class="sec pillars">
-          <view class="pillar taste" hover-class="tap" data-p="taste" bindtap="onPillar">
-            <text class="pl-en">TASTE</text>
-            <text class="pl-zh">美食餐饮</text>
-          </view>
-          <view class="pillar wellness" hover-class="tap" data-p="wellness" bindtap="onPillar">
-            <text class="pl-en">WELLNESS</text>
-            <text class="pl-zh">按摩疗愈</text>
-          </view>
-          <view class="pillar experience" hover-class="tap" data-p="experience" bindtap="onPillar">
-            <text class="pl-en">EXPERIENCE</text>
-            <text class="pl-zh">日常娱乐</text>
-          </view>
-        </view>
-
-        <!-- 服务 -->
-        <view class="sec">
-          <view class="sec-h"><view><text class="eyebrow">Services</text><text class="h3">服务</text></view></view>
-          <view class="grid">
-            <view class="gi" hover-class="tap" bindtap="onCode"><view class="ic">码</view><text class="lb">会员码</text></view>
-            <view class="gi" hover-class="tap" bindtap="onPrices"><view class="ic">价</view><text class="lb">价目表</text></view>
-            <view class="gi" hover-class="tap" bindtap="onGuide"><view class="ic">导</view><text class="lb">楼层导览</text></view>
-            <view class="gi" hover-class="tap" bindtap="onContact"><view class="ic">店</view><text class="lb">联系门店</text></view>
-          </view>
         </view>
       </block>
     </view>

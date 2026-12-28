@@ -48,13 +48,14 @@
 }
 .opt {
   padding: 22rpx 20rpx;
-  background-color: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8rpx;
+  background-color: var(--pure);
+  border: 1px solid var(--line-soft);
+  border-radius: 22rpx;
+  box-shadow: var(--shadow-tile);
 }
 .opt.on {
-  border-color: var(--wood);
-  background-color: var(--wood-6);
+  border-color: var(--wood-dark);
+  background-color: var(--well);
 }
 .opt-t {
   display: block;
@@ -80,14 +81,16 @@
   padding: 14rpx 0;
   margin-right: 12rpx;
   text-align: center;
-  border: 1px solid var(--line);
-  border-radius: 8rpx;
-  background-color: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 20rpx;
+  background-color: var(--pure);
+  box-shadow: var(--shadow-tile);
 }
 .day.on {
-  background-color: var(--ink);
-  border-color: var(--ink);
-  color: var(--bg);
+  background-color: var(--wood-dark);
+  border-color: var(--wood-dark);
+  color: #FAF4E8;
+  box-shadow: 0 10rpx 22rpx -6rpx rgba(24, 16, 10, 0.28);
 }
 .day-t {
   display: block;
@@ -107,16 +110,17 @@
   grid-gap: 12rpx;
 }
 .slot {
-  padding: 14rpx 0;
+  padding: 16rpx 0;
   text-align: center;
-  border: 1px solid var(--line);
-  border-radius: 8rpx;
-  background-color: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 18rpx;
+  background-color: var(--pure);
+  box-shadow: var(--shadow-tile);
 }
 .slot.on {
-  border-color: var(--wood);
-  background-color: var(--wood);
-  color: #FFFFFF;
+  border-color: var(--wood-dark);
+  background-color: var(--wood-dark);
+  color: #FAF4E8;
 }
 .slot.full {
   color: var(--muted);
@@ -199,9 +203,10 @@
   bottom: 0;
   display: flex;
   align-items: center;
-  padding: 20rpx 36rpx calc(20rpx + env(safe-area-inset-bottom));
-  background-color: var(--surface);
-  border-top: 1px solid var(--line);
+  padding: 20rpx 32rpx calc(20rpx + env(safe-area-inset-bottom));
+  background-color: var(--pure);
+  border-top: 1px solid var(--line-soft);
+  box-shadow: 0 -8rpx 28rpx rgba(28, 19, 12, 0.08);
 }
 .bar-t {
   flex: 1;

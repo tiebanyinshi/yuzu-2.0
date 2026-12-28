@@ -17,21 +17,28 @@
     "pages/booking/index",
     "pages/bookings/index",
     "pages/unbind/index",
-    "pages/activity/index"
+    "pages/activity/index",
+    "pages/tier-compare/index",
+    "pages/member-level/index",
+    "pages/member-guide/index",
+    "pages/agreement/index",
+    "pages/butler/index",
+    "pages/member-gifts/index",
+    "pages/gift-verify/index"
   ],
   "window": {
-    "navigationBarBackgroundColor": "#F5F1EA",
+    "navigationBarBackgroundColor": "#EEE8DD",
     "navigationBarTextStyle": "black",
     "navigationBarTitleText": "汤崎 TOUCHILL",
-    "backgroundColor": "#F5F1EA",
-    "backgroundColorTop": "#F5F1EA",
-    "backgroundColorBottom": "#F5F1EA",
+    "backgroundColor": "#EEE8DD",
+    "backgroundColorTop": "#EEE8DD",
+    "backgroundColorBottom": "#EEE8DD",
     "backgroundTextStyle": "dark"
   },
   "tabBar": {
-    "color": "#776C60",
-    "selectedColor": "#1C1A17",
-    "backgroundColor": "#F5F1EA",
+    "color": "#7B7064",
+    "selectedColor": "#20160F",
+    "backgroundColor": "#FEFCF9",
     "borderStyle": "black",
     "list": [
       { "pagePath": "pages/home/index", "text": "首页", "iconPath": "assets/tab/home.png", "selectedIconPath": "assets/tab/home-on.png" },

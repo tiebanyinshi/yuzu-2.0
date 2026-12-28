@@ -1,0 +1,145 @@
+<view class="page-root" style="{{themeStyle}}">
+  <view class="view ml-view">
+    <view wx:if="{{loading}}" class="wait">正在打开会员等级…</view>
+    <block wx:else>
+      <!-- 预览其他等级时保留「我的等级」标识，并支持一键回到本人等级页 -->
+      <view wx:if="{{!isMine}}" class="ml-my-bar">
+        <text class="ml-my-text">我的等级：{{myLabel}}</text>
+        <view class="ml-my-back" hover-class="tap" bindtap="onBackToMine">回到我的等级</view>
+      </view>
+
+      <!-- 查看其他等级入口与 L0–L5 切换栏 -->
+      <view class="ml-top-bar">
+        <text class="ml-top-label">{{isMine ? '当前为本人等级页' : '正在预览其他等级（仅展示权益与条件）'}}</text>
+        <view class="ml-switch-btn" hover-class="tap" bindtap="onToggleSwitcher">
+          <text>{{showSwitcher ? '收起等级列表' : '查看其他等级'}}</text>
+        </view>
+      </view>
+
+      <scroll-view wx:if="{{showSwitcher}}" class="ml-tabs" scroll-x="true" enable-flex="true" show-scrollbar="false">
+        <view
+          wx:for="{{allTiers}}"
+          wx:key="grade"
+          class="ml-tab {{viewingGrade === item.grade ? 'on' : ''}}"
+          style="{{viewingGrade === item.grade ? 'background:' + item.accentColor + ';border-color:' + item.accentColor + ';color:#FAF4E8;' : ''}}"
+          data-grade="{{item.grade}}"
+          bindtap="onSelectGrade"
+        >
+          <text>{{item.code}} {{item.name}}{{item.grade === myGrade ? ' · 我' : ''}}</text>
+        </view>
+      </scroll-view>
+
+      <!-- L3 3D 叠层立体等级卡套 + 金属压纹水印 -->
+      <view class="ml-deck">
+        <view class="ml-hero {{tier.isGoldTheme ? 'gold' : ''}}" style="background: {{tier.headerBg}};">
+          <text class="ml-hero-wm">{{tierWatermark}}</text>
+          <view class="ml-hero-top">
+            <text class="ml-hero-eye">{{tier.code}} MEMBERSHIP</text>
+            <text class="ml-hero-badge {{tier.isGoldTheme ? 'gold' : ''}}">{{isMine ? '我的当前等级' : '预览模式'}}</text>
+          </view>
+          <view class="ml-hero-name-row">
+            <text class="ml-hero-code">{{tier.code}}</text>
+            <text class="ml-hero-title">{{tier.name}}</text>
+          </view>
+
+          <!-- L0 青溪 -->
+          <block wx:if="{{tier.grade === 0}}">
+            <text class="ml-hero-sub">免费注册会员身份 · 随时可升级为储值会员</text>
+          </block>
+
+          <!-- L1 云润 -->
+          <block wx:elif="{{tier.grade === 1}}">
+            <text class="ml-hero-sub">本档不分阶 · 入档即享全部权益</text>
+            <text wx:if="{{isMine && myCycleEnd}}" class="ml-hero-sub">会籍有效期至 {{myCycleEnd}}</text>
+            <text wx:elif="{{!isMine}}" class="ml-hero-sub">{{tier.thresholdText}} · {{tier.bonusText}}</text>
+          </block>
+
+          <!-- L2 观澜 至 L5 归墟 -->
+          <block wx:else>
+            <text wx:if="{{isMine}}" class="ml-hero-sub">
+              当前阶位：{{myStageName || '初阶'}}{{myCycleEnd ? ' · 会籍有效期至 ' + myCycleEnd : ''}}
+            </text>
+            <text wx:else class="ml-hero-sub">{{tier.thresholdText}} · {{tier.bonusText}}</text>
+
+            <view wx:if="{{isMine && nextStageHint}}" class="ml-progress-box">
+              <block wx:if="{{nextStageHint.reachedMax}}">
+                <text class="ml-prog-line">您已达到本档最高阶位「尊阶」，可享全部尊阶礼遇。</text>
+                <view class="ml-bar-track"><view class="ml-bar-fill" style="width: 100%;" /></view>
+              </block>
+              <block wx:else>
+                <text class="ml-prog-line">距离升入「{{nextStageHint.nextName}}」还差：{{nextStageHint.visitsText}}本人到店消费，或累计消费 {{nextStageHint.spendText}}</text>
+                <view class="ml-bar-track"><view class="ml-bar-fill" style="width: {{nextStageHint.progressPct}}%;" /></view>
+                <text class="ml-prog-note">任一条件达标即可升阶</text>
+              </block>
+            </view>
+          </block>
+        </view>
+        <view class="ml-deck-s1" />
+        <view class="ml-deck-s2" />
+      </view>
+
+      <!-- L0 青溪专属引导卡片：查看储值会员权益 -->
+      <view wx:if="{{tier.grade === 0}}" class="panel ml-l0-cta">
+        <text class="h3">升级储值会员，解锁 L1–L5 礼遇</text>
+        <text class="sub">先在同一页看清五档充值门槛、单笔赠金与阶位权益，再决定充哪一档。</text>
+        <button class="btn primary block ml-cta-btn" hover-class="btn-hover" bindtap="onGoCompare">查看储值会员权益</button>
+      </view>
+
+      <!-- 按阶位分组列出本档全部适用权益（已解锁亮瓷白+色条 vs 待解锁内凹柔砂虚线） -->
+      <view wx:for="{{sections}}" wx:key="key" wx:for-item="sec" class="ml-sec">
+        <view class="ml-sec-head">
+          <view class="ml-sec-hl">
+            <text class="ml-sec-title">{{sec.title}}</text>
+            <text wx:if="{{isMine && !sec.unlocked}}" class="ml-sec-lock">待升阶解锁</text>
+          </view>
+          <text class="ml-sec-count {{sec.isHonor ? 'honor' : ''}}">{{sec.items.length}} 项</text>
+        </view>
+
+        <view
+          wx:for="{{sec.items}}"
+          wx:key="id"
+          wx:for-item="bf"
+          class="ml-bf {{(!isMine || !sec.unlocked) ? 'locked' : 'unlocked'}}"
+          style="{{(isMine && sec.unlocked) ? 'border-top-color:' + tier.accentColor + ';' : ''}}"
+        >
+          <view class="ml-bf-top">
+            <text class="ml-bf-name">{{bf.name}}</text>
+            <text wx:if="{{bf.upgradeNote}}" class="ml-bf-change">{{bf.upgradeNote}}</text>
+          </view>
+          <text class="ml-bf-desc">{{bf.desc}}</text>
+          <text wx:if="{{bf.pickupPlace}}" class="ml-bf-place">领取地点：{{bf.pickupPlace}}</text>
+
+          <!-- 本人页面显示可用次数、有效期和对应操作；预览页仅展示权益和条件 -->
+          <view wx:if="{{isMine}}" class="ml-bf-foot">
+            <text class="ml-bf-quota {{sec.unlocked ? '' : 'muted'}}">{{sec.unlocked ? bf.defaultQuota : '升至「' + bf.stage.slice(0, 2) + '」即可享用'}}</text>
+            <view
+              wx:if="{{bf.actionLabel && sec.unlocked}}"
+              class="ml-op-btn"
+              hover-class="tap"
+              data-kind="{{bf.actionKind}}"
+              bindtap="onBenefitAction"
+            >
+              <text>{{bf.actionLabel}}</text>
+            </view>
+          </view>
+          <view wx:else class="ml-bf-foot">
+            <text class="ml-bf-cond">享受条件：{{bf.stage}}</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 底部操作与须知入口 -->
+      <view class="ml-footer">
+        <button wx:if="{{isMine && tier.grade > 0}}" class="btn ghost block" hover-class="btn-hover" bindtap="onGoBenefits">查看本月可享实况</button>
+        <button class="btn primary block ml-foot-gap" hover-class="btn-hover" bindtap="onGoCompare">对比 L1–L5 全部会员权益</button>
+        <view class="ml-foot-links">
+          <text class="ml-link" hover-class="tap" bindtap="onGoGuide">《会员服务须知》</text>
+          <text class="ml-sep">·</text>
+          <text class="ml-link" hover-class="tap" bindtap="onContactService">联系会员客服</text>
+          <text class="ml-sep">·</text>
+          <text class="ml-link" hover-class="tap" bindtap="onGoRecharge">去会员充值</text>
+        </view>
+      </view>
+    </block>
+  </view>
+</view>

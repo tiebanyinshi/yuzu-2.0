@@ -37,4 +37,16 @@ Page({
   onCoupons() {
     wx.navigateTo({ url: '/pages/coupons/index' });
   },
+
+  onCompareTiers() {
+    wx.navigateTo({ url: '/pages/tier-compare/index' });
+  },
+
+  onMemberLevel() {
+    wx.navigateTo({ url: '/pages/member-level/index' });
+  },
+
+  onMemberGuide() {
+    wx.navigateTo({ url: '/pages/member-guide/index' });
+  },
 });

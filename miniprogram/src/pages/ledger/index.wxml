@@ -11,14 +11,20 @@
       <button class="btn ghost" hover-class="btn-hover" bindtap="load">再试一次</button>
     </view>
     <block wx:else>
-      <view class="bal">
-        <view>
-          <text class="k">可用余额</text>
-          <text class="v num">{{total}}</text>
-        </view>
-        <view class="bal-split">
-          <view class="bs"><text class="k">本金</text><text class="nv num">{{principal}}</text></view>
-          <view class="bs"><text class="k">赠金</text><text class="nv num">{{bonus}}</text></view>
+      <!-- L3 黑胡桃木透明本赠账本卡 -->
+      <view class="bal-card">
+        <text class="bc-eye">BALANCE STATEMENT</text>
+        <text class="k">可用总余额</text>
+        <text class="v num">{{total}}</text>
+        <view class="bal-pods">
+          <view class="bs-pod">
+            <text class="k">实充本金</text>
+            <text class="nv num">{{principal}}</text>
+          </view>
+          <view class="bs-pod">
+            <text class="k">活动赠金</text>
+            <text class="nv gold num">{{bonus}}</text>
+          </view>
         </view>
         <view wx:if="{{bonusExpiring}}" class="bal-exp">
           <text class="num">{{bonusExpiring}}</text>
@@ -28,8 +34,8 @@
       </view>
 
       <view class="sec-h"><view><text class="eyebrow">Statement</text><text class="h3">最近的流水</text></view></view>
-      <view wx:if="{{!rows.length}}" class="wait">还没有流水</view>
-      <view wx:else class="rows">
+      <view wx:if="{{!rows.length}}" class="panel wait">还没有流水</view>
+      <view wx:else class="panel lg-panel">
         <view wx:for="{{rows}}" wx:key="id" class="lg">
           <view class="lg-main">
             <text class="lg-t">{{item.title}}</text>
