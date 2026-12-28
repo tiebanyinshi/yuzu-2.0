@@ -54,7 +54,7 @@ async function rev(db: Db, storeId: number, date: string) {
 async function history(db: Db, storeId: number, day?: string): Promise<BoardHistory> {
   const days = await db<BoardHistory['days']>`
    SELECT business_date,max(id) AS head, max(created_at) AS updated_at,
-    max(id)=max(id) FILTER(WHERE action='submit') AS pending,
+    coalesce(max(id)=max(id) FILTER(WHERE action='submit'), false) AS pending,
     CASE WHEN coalesce(max(id) FILTER(WHERE action='withdraw'),0)<max(id) FILTER(WHERE action IN ('publish','restore'))
       THEN max(id) FILTER(WHERE action IN ('publish','restore')) END AS current
    FROM board_releases WHERE store_id=${storeId} GROUP BY business_date ORDER BY pending DESC,business_date DESC`;
@@ -69,23 +69,24 @@ async function history(db: Db, storeId: number, day?: string): Promise<BoardHist
 
 async function verifyClose(tx: Tx, cmd: Command, version: number | null, today: string) {
   const { storeId, businessDate: day } = cmd;
-  if (day >= today) throw badRequest('请在营业日结束后再提交。');
+  if (day >= today) throw badRequest('请在营业日结束后再发布。');
   await tx`SELECT pg_advisory_xact_lock(hashtext(${'settle:' + (storeId === DEFAULT_STORE_ID ? '' : storeId + ':') + day}))`;
-  if ((await rev(tx, storeId, day)) !== version) throw conflict('BOARD_REVISION', '日结版本已变化，请退回重新预检。');
+  if ((await rev(tx, storeId, day)) !== version) throw conflict('BOARD_REVISION', '日结版本已变化，请重新预检。');
   if (version !== null) {
     const close = (await computeSettlement(tx, day, today)).closed;
-    if (!close || close.changedSinceClose || close.revision !== version) throw conflict('BOARD_CHANGED', '日结后有变动，请重新日结并重新送审。');
+    if (!close || close.changedSinceClose || close.revision !== version) throw conflict('BOARD_CHANGED', '日结后有变动，请重新日结并重新预检。');
   }
 }
 
 function checkTotals(cmd: Command, data: Snapshot) {
   const t = cmd.totals;
-  if (!t || t.revenue !== data.revenue || t.orders !== data.orders || t.visits !== data.visits) throw badRequest('核对数与报表不一致，请对照日结凭据或退回更正。');
+  if (!t || t.revenue !== data.revenue || t.orders !== data.orders || t.visits !== data.visits) throw badRequest('核对数与报表不一致，请重新核对。');
 }
 
 async function change(tx: Tx, cmd: Command, ctx: OpContext, tickets: Map<string, Ticket>, today: string) {
   const { action, storeId, businessDate: day, clientKey, expectedId } = cmd;
   const staffId = ctx.actor.id;
+  const direct = action === 'publish' && cmd.targetId === undefined;
   const digest = hashRequest({ ...cmd, staffId });
   await lockOpKey(tx, clientKey);
   const [old] = await tx<{ id: number; requestHash: string }[]>`SELECT id,request_hash FROM board_releases WHERE client_key=${clientKey}::uuid`;
@@ -102,28 +103,31 @@ async function change(tx: Tx, cmd: Command, ctx: OpContext, tickets: Map<string,
   const current = rows.find((r) => r.action === 'publish' || r.action === 'restore' || r.action === 'withdraw');
   const live = current?.action === 'withdraw' ? undefined : current;
   let data: Pick<RecordRow, 'summary' | 'evidence' | 'authorId' | 'settlementRev' | 'sourceDigest'>;
-  if (action === 'submit') {
-    if (head?.action === 'submit') throw conflict('BOARD_PENDING', '本日已有待复核报表，请先处理。');
+  if (direct) {
+    if (head?.action === 'submit') throw conflict('BOARD_PENDING', '本日已有历史待复核报表，请先处理。');
     const t = cmd.ticket ? tickets.get(cmd.ticket) : undefined;
     if (!t || t.expires <= Date.now() || t.staffId !== staffId || t.storeId !== storeId || t.summary.businessDate !== day || t.expectedId !== expectedId)
       throw conflict('BOARD_EXPIRED', '本次预检已失效，请重新选表预检。');
-    if (!cmd.evidence || cmd.targetId !== undefined) throw badRequest('请登记对应日结凭据。');
-    if (live?.sourceDigest === t.digest) throw conflict('BOARD_DUPLICATE', '本日相同汇总已发布，无需重复送审。');
+    if (!cmd.evidence) throw badRequest('请登记对应日结凭据。');
+    if (cmd.totals) checkTotals(cmd, t.summary);
+    if (live?.sourceDigest === t.digest) throw conflict('BOARD_DUPLICATE', '本日相同汇总已发布，无需重复发布。');
     await verifyClose(tx, cmd, t.revision, today);
     data = { summary: t.summary, evidence: cmd.evidence, authorId: staffId, settlementRev: t.revision, sourceDigest: t.digest };
   } else {
+    if (cmd.ticket !== undefined || cmd.evidence !== undefined) throw badRequest('该操作无需重新上传预检凭据或日结凭据。');
     const target = rows.find((r) => r.id === cmd.targetId);
+    if (!can(ctx.actor, 'board.review') && (!target || target.authorId !== staffId)) throw forbidden();
     if (!target) throw stale();
     if (action === 'publish' || action === 'reject') {
       if (target.id !== head?.id || target.action !== 'submit') throw stale();
     } else {
-      if (head?.action === 'submit') throw conflict('BOARD_PENDING', '本日存在待复核报表，请先处理。');
+      if (head?.action === 'submit') throw conflict('BOARD_PENDING', '本日存在历史待复核报表，请先处理。');
       if (!['publish', 'restore'].includes(target.action)) throw stale();
       if (action === 'withdraw' ? live?.id !== target.id : live?.sourceDigest === target.sourceDigest) throw stale();
     }
     if (action === 'publish' || action === 'restore') {
-      if (target.authorId === staffId) throw forbidden('请由另一位财务人员复核这份数据。');
-      checkTotals(cmd, target.summary);
+      if (cmd.totals) checkTotals(cmd, target.summary);
+      if (action === 'publish' && live?.sourceDigest === target.sourceDigest) throw conflict('BOARD_DUPLICATE', '本日相同汇总已发布，无需重复发布。');
       await verifyClose(tx, cmd, target.settlementRev, today);
     }
     data = target;
@@ -165,17 +169,19 @@ export function registerBoard(app: FastifyInstance, deps: Deps) {
   });
   app.post('/api/erp/revenue/board/actions', { preHandler: guardAny('board.submit', 'board.review') }, async (req) => {
     const cmd = parse(input, req.body);
-    if (!can(req.actor, cmd.action === 'submit' ? 'board.submit' : 'board.review')) throw forbidden();
+    if (cmd.action === 'submit') throw badRequest('已取消复核二审，请在原表预检后直接发布。');
+    const direct = cmd.action === 'publish' && cmd.targetId === undefined;
+    if ((cmd.action === 'withdraw' || cmd.action === 'restore') && !can(req.actor, 'board.review')) throw forbidden();
     const ctx = ctxOf(req);
     await confirmStore(sql, ctx, cmd.storeId);
     const { today } = await reportClock(deps);
     const result = await withTx(sql, (tx) => change(tx, cmd, ctx, tickets, today));
-    if (cmd.action === 'submit' && cmd.ticket) tickets.delete(cmd.ticket);
+    if (direct && cmd.ticket) tickets.delete(cmd.ticket);
     return result;
   });
   return async (buffer: Buffer, day: string, store: { id: number; code: string; name: string }, ctx: OpContext): Promise<BoardTicket> => {
     const { summary, parts } = await previewBoardFile(buffer, day, store);
-    if (!can(ctx.actor, 'board.submit') || !parts) return summary;
+    if (!(can(ctx.actor, 'board.submit') || can(ctx.actor, 'board.review')) || !parts) return summary;
     const [r] = await sql<{ id: number }[]>`SELECT id FROM board_releases WHERE store_id=${store.id} AND business_date=${day} ORDER BY id DESC LIMIT 1`;
     const revision = await rev(sql, store.id, day);
     const expectedId = r?.id ?? 0;

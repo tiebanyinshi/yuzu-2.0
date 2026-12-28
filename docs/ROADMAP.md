@@ -12,7 +12,9 @@
 
 **2026-12-28 · 顾客小程序在线客服（MP40）**　主线为 [#1050](https://github.com/tiebanyinshi/yuzu-2.0/issues/1050) 登记独立的 `mp.support`，暂不默认授予客服部。小程序线 0.6.0 接入时，坐席可以单独接待和回复，维护内容的权限不含查看私聊。
 
-**2026-12-22 · ERP 数据管理中心（方案 B）**　先接单店单营业日 Excel 预检与送审、分人复核发布、历史回退与撤下、董事会手机及电脑只读汇总。见 [ERP 说明](ERP.md#数据管理中心)。原表匹配和实际口径待同店同日比对。财务审批二期暂缓。
+**2026-12-28 · ERP 数据管理中心去掉复核二审**　店主拍板先取消分人复核二审，改为原表预检后填凭据与说明一步直接发布，保留版本记录撤下与本人回退，兼容已有历史待复核旧单本人直接发布或退回。见 [ERP 说明](ERP.md#数据管理中心)。
+
+**2026-12-22 · ERP 数据管理中心（方案 B）**　先接单店单营业日 Excel 预检与发布、历史回退与撤下、董事会手机及电脑只读汇总。见 [ERP 说明](ERP.md#数据管理中心)。原表匹配和实际口径待同店同日比对。财务审批二期暂缓。
 
 **2026-12-17 · CRM 设备登记表**　按部门统计表中的台数逐台编号，导入后可单独新增、查找、修改归属和删除。见[硬件连接第 4.1 节](HARDWARE.md)。
 
@@ -166,6 +168,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8118518136) · 泰格锁具 V4.0 衣柜同步、前台自动联动与柜况权限收敛（店主 2026-12-27，[设计](LOCKERS_V8149.md)第 9 节，GK1、GK3、GK7–GK9），`1167_taige_locker_sync.sql`、`1168_taige_locker_sync_validate.sql`：新增柜况与衣柜远程开柜权限 `frontdesk.lockers`（默认仅授前厅部负责人与员工、总经办，以及全权限的总裁与技术支持部，先记 `position_config_log` 再写 `position_suggestions`）；新建衣柜同步状态表 `locker_sync_states`，外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有账本与业务数据。回滚见 [1168](rollback/1168_taige_locker_sync_validate.down.sql)、[1167](rollback/1167_taige_locker_sync.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8122217473) · 收银台优惠权限重构：WCP 四层级、每单总额统一池与券/会员折扣同享开关（店主 2026-12-27 确认开发，[设计](CASHIER_DISCOUNT_WCP.md)，WCP-D1–WCP-D7），`1169_cashier_discount_wcp.sql`、`1170_cashier_discount_wcp_validate.sql`：`coupon_templates` 与 `benefits` 新增 `stackable boolean NOT NULL DEFAULT false`；增量扩展 `bill_line_discounts_tier_check` 与 `visit_ticket_adjustments_tier_check` 支持 WCP 四层级键 `staff` / `dept_lead` / `gmo` / `president`（保留旧键兼容历史行，先 `NOT VALID` 再 `VALIDATE`）；更新 `yuzu_snapshot_checkout_items` 在可同享券/会员折扣与整单优惠同单时扣除 `coupon_base` 防止折上折分摊。不改已有账本与业务数据。回滚见 [1170](rollback/1170_cashier_discount_wcp_validate.down.sql)、[1169](rollback/1169_cashier_discount_wcp.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8140892577) · 网吧 N4 扩展联测（不设客机自助开台）（店主 2026-12-28，[设计](NETCAFE.md) 第 10 节），`1173_netcafe_requests.sql`、`1174_netcafe_requests_validate.sql`。
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8144976407) · 数据管理中心去掉复核二审改为一步直接发布（店主 2026-12-28，[ERP 说明](ERP.md#数据管理中心)），`1177_board_direct_publish.sql`、`1178_board_direct_publish_validate.sql`：放宽 `board_releases.board_state` 约束允许 `publish` 直接发布（`target_id IS NULL AND actor_id = author_id`）及允许本人发布历史待复核与本人回退（先 `NOT VALID` 再 `VALIDATE`），更新表与列注释，不改已有数据。回滚见 [1178](rollback/1178_board_direct_publish_validate.down.sql)、[1177](rollback/1177_board_direct_publish.down.sql)（已有直发或本人发布/回退记录时拒绝收紧约束）。
 
 ## 8. 店主决策（2026-10-29 已签认）
 

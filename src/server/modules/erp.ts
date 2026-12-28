@@ -110,7 +110,7 @@ export function registerErpRoutes(app: FastifyInstance, deps: Deps) {
         .max(4 * Math.ceil(BOARD_FILE_LIMIT / 3), '工作簿超过 4 MB'),
     })
     .strict();
-  app.post('/api/erp/revenue/board-preview', { preHandler: guardAny('erp.revenue', 'board.submit'), bodyLimit: 6 * 1024 * 1024 }, async (req): Promise<BoardPreview> => {
+  app.post('/api/erp/revenue/board-preview', { preHandler: guardAny('erp.revenue', 'board.submit', 'board.review'), bodyLimit: 6 * 1024 * 1024 }, async (req): Promise<BoardPreview> => {
     const { businessDate, storeId, xlsxBase64 } = parse(boardInput, req.body);
     const store = (await allowedStores(sql, req.actor)).find((s) => s.id === currentStoreId() && s.id === storeId);
     if (!store) throw forbidden('当前门店已变化，请刷新页面并重新选表。');
