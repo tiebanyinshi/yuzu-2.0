@@ -1,4 +1,4 @@
-import { pendingStorage } from './pendingStorage';
+import { pendingStorage, type StoredRequest } from './pendingStorage';
 import { useMemo, useSyncExternalStore } from 'react';
 import type { ErpOpLookup, ErpOpType } from '@shared/erp';
 import { api, ApiError, notSentAsRejection, UncertainError } from './api';
@@ -34,9 +34,7 @@ const STORAGE_KEY = 'yuzu.erpPending.v1';
 const listeners = new Set<() => void>();
 /** 本页正在提交中的编号：请求还没返回时不算「待确认」 */
 const inFlight = new Set<string>();
-/** 已有结论、但本机删不掉记录的编号：本页先隐藏 */
-const settled = new Set<string>();
-const { readAll, persist, invalidate, remember } = pendingStorage<ErpPendingOp>(STORAGE_KEY, settled);
+const { readAll, invalidate, remember, remove, patch } = pendingStorage<ErpPendingOp>(STORAGE_KEY);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复登记，这笔不能提交 */
 export class ErpPendingStoreError extends Error {
@@ -52,19 +50,13 @@ function notify() {
   listeners.forEach((fn) => fn());
 }
 
-function markUncertain(key: string) {
-  const list = readAll();
-  if (!list.some((p) => p.key === key && !p.uncertain)) return;
-  persist(list.map((p) => (p.key === key ? { ...p, uncertain: true } : p)));
-  notify();
+function markUncertain(op: ErpPendingOp) {
+  if (patch(op, { uncertain: true })) notify();
 }
 
-export function removeErpPending(key: string) {
-  transients.delete(key);
-  const list = readAll();
-  if (!list.some((p) => p.key === key)) return;
-  if (!persist(list.filter((p) => p.key !== key))) settled.add(key);
-  notify();
+export function removeErpPending(op: StoredRequest) {
+  transients.delete(op.key);
+  if (remove(op)) notify();
 }
 
 function setInFlight(key: string, active: boolean) {
@@ -143,15 +135,15 @@ export async function sendErpOp<T>(
     const reqOpts = { timeoutMs: record.timeoutMs ?? 20_000 };
     const body = extra ? extra(record.body) : record.body;
     const result = record.method === 'PUT' ? await api.put<T>(record.url, body, reqOpts) : await api.post<T>(record.url, body, reqOpts);
-    removeErpPending(record.key);
+    removeErpPending(record);
     return result;
   } catch (raw) {
     // 第一次提交被「连不上服务器、没发出去」挡下（8.1.3）：等同被明确拒绝，删记录、调用方照常显示原因（填的内容还在）
     const e = retry ? raw : notSentAsRejection(raw);
-    if (e instanceof UncertainError) markUncertain(record.key);
+    if (e instanceof UncertainError) markUncertain(record);
     // 只有第一次提交就被服务端明确拒绝才删：重提被拒绝时，之前那次请求可能随后登记，要先查回或作废（v0.7.9 修正）
-    else if (retry) markUncertain(record.key);
-    else if (e instanceof ApiError) removeErpPending(record.key);
+    else if (retry) markUncertain(record);
+    else if (e instanceof ApiError) removeErpPending(record);
     throw e;
   } finally {
     if (hide) setInFlight(record.key, false);

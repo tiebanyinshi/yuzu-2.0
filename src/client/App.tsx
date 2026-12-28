@@ -80,6 +80,7 @@ const CsReviewsPrintPage = lazyPage(() => import('./features/print/CsReviewsPrin
 const RoomTerminalPage = lazyPage(() => import('./features/room-terminal/RoomTerminalPage').then((m) => m.RoomTerminalPage));
 const GuestSeatPage = lazyPage(() => import('./features/netcafe/GuestSeatPage').then((m) => m.GuestSeatPage));
 const NetcafeAdminPage = lazyPage(() => import('./features/netcafe/NetcafeAdminPage').then((m) => m.NetcafeAdminPage));
+const NetcafeDeskPage = lazyPage(() => import('./features/netcafe/NetcafeDeskPage').then((m) => m.NetcafeDeskPage));
 const GuestMassageDeviceGate = lazyPage(() => import('./features/guest-massage/GuestMassageDeviceGate').then((m) => m.GuestMassageDeviceGate));
 const RoomTerminalAdminPage = lazyPage(() => import('./features/room-terminal/RoomTerminalAdminPage').then((m) => m.RoomTerminalAdminPage));
 const TechnicianAdminPage = lazyPage(() => import('./features/technicians/TechnicianAdminPage').then((m) => m.TechnicianAdminPage));
@@ -555,6 +556,7 @@ const router = createBrowserRouter([
   // 电视不登录（店主 2026-12-23，docs/ROOM_TERMINAL.md 第 11 节）：凭设备钥匙认位置，没绑的显示终端号、在后台绑，所以不套登录守卫
   { path: '/netcafe/seat', element: <GuestSeatPage /> },
   { path: '/netcafe/manage', element: <AuthGate shell="bare" />, children: [{ index: true, element: <NetcafeAdminPage /> }] },
+  { path: '/netcafe/desk', element: <AuthGate shell="bare" />, children: [{ index: true, element: <NetcafeDeskPage /> }] },
   { path: '/guest-massage', element: <Navigate to="/guest-massage/room" replace /> },
   { path: '/guest-massage/room', element: <GuestMassageDeviceGate mode="room" /> },
   { path: '/guest-massage/lounge', element: <GuestMassageDeviceGate mode="lounge" /> },

@@ -7,7 +7,7 @@ import { expect } from 'vitest';
 import { test } from './steps';
 import type { AreaStatus } from '../src/shared/desk-areas';
 import type { BoardTag } from '../src/shared/frontdesk';
-import { carryMarks, kidHosts, kidsLeftAfterPartial, leftAfterPartial, movedCodes, planTags, type AvoidTags, type Sex } from '../src/client/features/frontline/issueDeskModel';
+import { issueTabs, orderCounts, carryMarks, kidHosts, kidsLeftAfterPartial, leftAfterPartial, movedCodes, planTags, type AvoidTags, type Sex } from '../src/client/features/frontline/issueDeskModel';
 
 const tag = (code: string, zone: Sex) => ({ code, zone, kind: 'normal', active: true, locked: false, serviceStatus: 'normal', visit: null }) as unknown as BoardTag;
 const TAGS = [...Array.from({ length: 20 }, (_, i) => tag(`A${101 + i}`, 'male')), ...Array.from({ length: 6 }, (_, i) => tag(`B${201 + i}`, 'female'))];
@@ -113,5 +113,31 @@ test('movedCodes、carryMarks：换了牌，会员、称呼、类型跟过去', 
   });
   await step('人数改少了：少掉的没有换上的，不算换牌', () => {
     expect(movedCodes(before, order({ male: 2, female: 1 })).size).toBe(0);
+  });
+});
+
+test('发卡台展示统计不改变手牌池顺序和分区', async ({ step }) => {
+  const vip = (code: string, zone: Sex) => ({ ...tag(code, zone), kind: 'vip' as const });
+  const tags = [vip('B10', 'male'), vip('B2', 'male'), vip('B3', 'female'), vip('A1', 'female'), vip('A9', 'male'), tag('A8', 'male'), tag('B4', 'female')];
+  const before = [...tags];
+  await step('同前缀跨分区不混用，同行 VIP 跟普通柜，其余数值排序', () => {
+    const tabs = issueTabs(tags, [...AREAS].reverse());
+    expect(tabs.shownAreas).toEqual(AREAS);
+    expect(tabs.vipTabs.map((v) => [v.key, v.list.map((t) => t.code)])).toEqual([
+      ['male:vip-only', ['B2', 'B10']],
+      ['female:vip-only', ['A1']],
+    ]);
+    expect(tags).toEqual(before);
+    expect(issueTabs(tags, [...AREAS, area('female', 'A'), area('male', 'B')]).vipTabs).toEqual([]);
+  });
+  await step('按首现顺序保留空前缀、双字母和查不到的牌，VIP 另计', () => {
+    const result = orderCounts(['B4', 'B2', 'A8', 'AA2', '001', 'B9', 'A1'], new Map(tags.map((t) => [t.code, t])));
+    expect([...result.normal]).toEqual([
+      ['B', 2],
+      ['A', 1],
+      ['AA', 1],
+      ['', 1],
+    ]);
+    expect(result.vip).toBe(2);
   });
 });

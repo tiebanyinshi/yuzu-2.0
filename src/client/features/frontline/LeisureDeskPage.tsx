@@ -169,7 +169,7 @@ export function LeisureDeskPage() {
   const [text, setText] = useState('');
   const [recent, setRecent] = useState<Recent | null>(null);
   const maintOf = (s: Space) => statusOf(s, roomOf.get(s.id)) === 'maintenance';
-  const freeIn = (list: Space[]) => list.filter((s) => !s.usage && !maintOf(s));
+  const freeIn = (list: Space[]) => list.filter((s) => !s.usage && !s.transfer && !maintOf(s));
   const today = useMemo(
     () => (dayQ.data ?? []).filter((u) => u.status !== 'open' && types.includes(u.businessType)).sort((a, b) => (b.closedAt ?? '').localeCompare(a.closedAt ?? '') || b.id - a.id),
     [dayQ.data, types],
@@ -342,6 +342,7 @@ export function LeisureDeskPage() {
       }
       const t: Space = target;
       if (t.usage) return no(`${t.code} 已经有人在用（手牌 ${t.usage.tagCode}），换一台`);
+      if (t.transfer) return no('机位已保留，请到 ' + t.transfer.source + ' 核对换机计时');
       if (maintOf(t)) return no(`${t.code} 维修中（${roomOf.get(t.id)?.maintenance?.reason ?? '没写原因'}），不能开台，换一台`);
       const room = roomOf.get(t.id);
       if (bookedSoon(room, serverNowMs()) || forceAsk.current.has(t.id)) {
@@ -411,6 +412,7 @@ export function LeisureDeskPage() {
   /** 选中空台回车：就地问刷哪张手牌，回车就开 */
   const openSelected = async (s: Space) => {
     if (blocked() || !guardOp()) return;
+    if (s.transfer) return no('机位已保留，请到 ' + s.transfer.source + ' 核对换机计时');
     if (maintOf(s)) return no(`${s.code} 维修中（${roomOf.get(s.id)?.maintenance?.reason ?? '没写原因'}），不能开台，换一台`);
     await held.run(spotKey(s), s.code, 'seat', () => openSpot(s));
   };
@@ -714,7 +716,12 @@ export function LeisureDeskPage() {
           { key: 'F8', name: '撤单', on: canOp, why: '要「客房入住、退房」权限' },
         ]
       : [
-          { key: 'Enter', name: '开台（再刷手牌）', on: canOp && !maintOf(sel), why: maintOf(sel) ? '维修中的台不能开' : '要「客房入住、退房」权限' },
+          {
+            key: 'Enter',
+            name: '开台（再刷手牌）',
+            on: canOp && !sel.transfer && !maintOf(sel),
+            why: sel.transfer ? '机位已保留，请到原台核对换机计时' : maintOf(sel) ? '维修中的台不能开' : '要「客房入住、退房」权限',
+          },
           // 店主 2026-12-15：台位改房态（F9 收拾好了、F10 标待清、F11 维修），能做的才亮
           ...tableStateActs(statusOf(sel, roomOf.get(sel.id)), canHousekeep).map(({ key, name, on, why }) => ({ key, name, on, why })),
         ]
@@ -727,6 +734,11 @@ export function LeisureDeskPage() {
         <h1 className="text-[16px] font-bold">休闲娱乐</h1>
         {/* 第二份文档需求 3：轰趴房、电竞房这些归休闲娱乐的房间在「房间」那一页（按房态看） */}
         <LeisureSwitch at="tables" />
+        {canOp && session.netcafeDesk && (
+          <NavLink className="tap relative font-semibold text-pine" to="/netcafe/desk">
+            网吧值班看板
+          </NavLink>
+        )}
         {canSetup && session.netcafeEnabled && (
           <NavLink className="tap relative font-semibold text-pine" to="/netcafe/manage">
             机位电脑与游戏库

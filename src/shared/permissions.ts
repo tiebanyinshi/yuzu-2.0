@@ -485,6 +485,8 @@ export const PERMISSIONS = {
    * 原定也给客户经理，但客户经理不进后台（v0.6.0），先不给；要给客户经理须先让他们能进后台只看这一项（MP7 待店主定）
    */
   'mp.content': { roles: ['owner', 'store_manager'] },
+  /** 顾客小程序在线客服坐席单独授权，不随内容维护权限授予 */
+  'mp.support': { roles: ['owner'] },
   /** 解绑会员的微信（小程序线，MP6、MP7，待确认：值班经理及以上）：换手机号、换微信时在前台解绑，写原因、记经办人 */
   'mp.unbind': { roles: ['owner', 'store_manager', 'duty_manager'] },
   /** 线上充值（小程序线第二期 2a，MP_RECHARGE.md，待确认：店主、店总）：设置（开关、可充套餐、限额），处理「已付款待处理」的单子 */
@@ -855,6 +857,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'device.manage': '维护设备（登记、按采购清单导入、启用停用）',
   'print.network': '打印单据到小票机（结账单、退款单、交班表、日结单；断网时排队，恢复后补打）',
   'mp.content': '维护小程序内容（门店信息、首页轮播、项目介绍、开关）',
+  'mp.support': '接待小程序在线咨询、回复消息和处理留言工单',
   'mp.unbind': '解绑会员的微信（换手机号、换微信）',
   'mp.recharge': '小程序线上充值：设置，处理已付款没能自动入账的单子',
   'mp.coupon': '小程序领券中心：哪些券可领、每人限领几张、停领',
@@ -980,7 +983,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
   { title: '券与会员权益', items: ['coupon.manage', 'coupon.issue', 'coupon.void'] },
   { title: '签赠', items: ['gift.read', 'gift.issue', 'gift.authorize', 'gift.manage'] },
   { title: '设备', items: ['device.view', 'device.test', 'device.manage', 'print.network'] },
-  { title: '微信小程序', items: ['mp.content', 'mp.unbind', 'mp.recharge', 'mp.coupon', 'mp.reminder', 'mp.invite', 'mp.food', 'mp.booking'] },
+  { title: '微信小程序', items: ['mp.content', 'mp.support', 'mp.unbind', 'mp.recharge', 'mp.coupon', 'mp.reminder', 'mp.invite', 'mp.food', 'mp.booking'] },
   {
     title: 'ERP（库存、采购、货款、费用、营业数据）',
     items: [

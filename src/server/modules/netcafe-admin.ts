@@ -123,7 +123,7 @@ export async function bindMachine(deps: Deps, raw: unknown, ctx: OpContext) {
   const b = parse(binding, raw);
   return editOnce(deps, ctx, 'machine', b, async (tx) => {
     const [m] = await tx<{ spaceId: number | null; bindingVersion: number; hostname: string }[]>`
-      SELECT space_id,binding_version,hostname FROM netcafe_machines WHERE id=${b.id} AND store_id=${site.storeId} FOR UPDATE`;
+      SELECT space_id,binding_version,hostname FROM netcafe_machines WHERE id=${b.id} AND store_id=${site.storeId} FOR NO KEY UPDATE`;
     if (!m) throw notFound('没有这台电脑');
     if (m.bindingVersion !== b.bindingVersion) throw conflict('NETCAFE_CHANGED', '绑定已改变，请刷新后核对');
     if (m.spaceId !== null && b.spaceId !== null) throw conflict('NETCAFE_BOUND', '请先解绑原台位');
@@ -137,7 +137,8 @@ export async function bindMachine(deps: Deps, raw: unknown, ctx: OpContext) {
       const [other] = await tx`SELECT 1 FROM netcafe_machines WHERE space_id=${spaceId} AND store_id=${site.storeId}`;
       if (other) throw conflict('NETCAFE_BOUND', '台位已被其他电脑绑定');
     }
-    const [busy] = await tx`SELECT 1 FROM space_usages WHERE space_id=${spaceId} AND store_id=${site.storeId} AND status='open'`;
+    const [busy] = await tx`SELECT 1 FROM space_usages u WHERE u.store_id=${site.storeId} AND u.status='open' AND
+      (u.space_id=${spaceId} OR EXISTS(SELECT 1 FROM netcafe_requests r WHERE r.store_id=u.store_id AND r.usage_id=u.id AND r.target_space_id=${spaceId} AND r.status IN ('accepted','done')))`;
     if (busy) throw conflict('NETCAFE_BUSY', '台位正在计时，请由员工结束后再变更绑定');
     await tx`UPDATE netcafe_machines SET space_id=${b.spaceId},bound_by=${b.spaceId === null ? null : ctx.actor.id},
       bound_at=${b.spaceId === null ? null : new Date()},binding_version=binding_version+1

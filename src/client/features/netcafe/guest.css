@@ -351,3 +351,63 @@
     padding: 1.4em;
   }
 }
+
+.nc-status .nc-help-open {
+  float: left;
+  padding: 0.45em 1.25em;
+  margin-left: 1vw;
+  background: var(--deep);
+  color: var(--paper-nc);
+}
+.nc-guest dialog.nc-help {
+  width: min(94vw, 40em);
+  text-align: left;
+  padding: clamp(16px, 3vw, 32px);
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+.nc-guest .nc-help div {
+  gap: 0.65em;
+  margin: 1em 0;
+  flex-wrap: wrap;
+}
+.nc-help h2 {
+  font-size: 1.45em;
+  font-weight: 700;
+}
+.nc-help p {
+  margin: 1em 0;
+  color: var(--soft);
+}
+.nc-guest .nc-help .nc-help-item {
+  border-top: 1px solid var(--edge);
+  padding: 0.55em 0;
+  margin: 0;
+}
+.nc-guest .nc-help .nc-help-item :first-child {
+  margin-right: auto;
+}
+.nc-guest .nc-help button {
+  padding: 0.5em 1em;
+}
+.nc-guest .nc-help button[aria-pressed='true'] {
+  color: var(--paper-nc);
+  background: var(--deep);
+}
+.nc-guest .nc-help .nc-help-note:not(:empty) {
+  padding: 0.7em 1em;
+  background: #e3eadf;
+  color: #275337;
+  border-radius: 0.6em;
+}
+@media (max-width: 760px) {
+  .nc-status .nc-help-open {
+    float: none;
+    display: block;
+    margin: 0 0 0.65em auto;
+  }
+  .nc-guest .nc-help button {
+    font-size: 15px;
+    padding: 0.55em 0.8em;
+  }
+}

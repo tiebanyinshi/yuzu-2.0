@@ -80,9 +80,12 @@ export async function loadTicketPick(db: Db, visitIds: number[], timeZone: strin
   const meals = new Map<number, { period: MealPeriodKey; at: Date; kind: string }[]>();
   const floor = new Set<number>();
   if (ids.length) {
+    // 先找这几位客人的进餐记录，再按明细主键核对是否已作废。高峰时明细增长很快，
+    // 统计信息还没更新，直接联表可能让每次核价都扫过所有明细，连没有进餐的来访也要等。
     const rows = await db<{ visitId: number; period: MealPeriodKey; kind: string; createdAt: Date }[]>`
-      SELECT e.visit_id, e.period, e.kind, e.created_at FROM meal_entries e JOIN bill_lines l ON l.id = e.line_id
-      WHERE e.visit_id IN ${db(ids)} AND l.status = 'active' ORDER BY e.created_at, e.id`;
+      SELECT e.visit_id, e.period, e.kind, e.created_at FROM meal_entries e
+      WHERE e.visit_id IN ${db(ids)} AND (SELECT l.status FROM bill_lines l WHERE l.id = e.line_id) = 'active'
+      ORDER BY e.created_at, e.id`;
     for (const r of rows) {
       const list = meals.get(Number(r.visitId)) ?? [];
       list.push({ period: r.period, at: new Date(r.createdAt), kind: r.kind });

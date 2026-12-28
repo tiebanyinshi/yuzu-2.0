@@ -68,7 +68,7 @@ async function sessionInfoInStore({ sql, config }: Deps, actor: Actor): Promise<
     },
     permissions: actor.permissions ?? (await permissionsOfStaff(sql, actor, settings.financeHidesMarketingCost)),
     storeName,
-    ...(config.netcafe?.storeId === storeId && ['dev', 'demo', 'test'].includes(config.instance) ? { netcafeEnabled: true } : {}),
+    ...(config.netcafe?.storeId === storeId && ['dev', 'demo', 'test'].includes(config.instance) ? { netcafeEnabled: true, ...(config.netcafe.features?.length ? { netcafeDesk: true } : {}) } : {}),
     store: current ?? { id: storeId, code: '', name: storeName },
     stores,
     rules,

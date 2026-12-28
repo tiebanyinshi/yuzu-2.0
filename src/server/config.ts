@@ -4,6 +4,7 @@ import { resolve as resolvePath } from 'node:path';
 // 版本号只写在 package.json 一处（工程治理一期，docs/GOVERNANCE.md）：打包时带进来，发版只改 package.json 与锁文件
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { SETTABLE_INSTANCES, type InstanceKind } from '@shared/instance';
+import { FEATURES, type Feature } from '@shared/netcafe-services';
 import { LOCKER_CAPABILITIES, LOCKER_DRIVERS, type LockerCapability, type LockerDriverKind } from '@shared/lockers';
 import { loadIntegrationsConfig, type IntegrationsConfig } from './integrations/config';
 import { loadTimeZone } from './lib/dates';
@@ -15,7 +16,19 @@ export function netcafeConfig(env: NodeJS.ProcessEnv, instance: InstanceKind): A
   const operatorId = env.NETCAFE_OPERATOR_ID ? Number(env.NETCAFE_OPERATOR_ID) : null;
   if (!/^[a-f0-9]{64}$/.test(env.NETCAFE_SITE_SHA256) || !Number.isSafeInteger(storeId) || storeId <= 0 || (operatorId !== null && (!Number.isSafeInteger(operatorId) || operatorId <= 0)))
     throw new Error('请核对网吧场地钥匙摘要、门店编号与下机经办账号编号');
-  return { storeId, siteHash: env.NETCAFE_SITE_SHA256, operatorId };
+  const list = (value?: string) => [
+    ...new Set(
+      (value ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const features = list(env.NETCAFE_EXTENSIONS);
+  const remindMinutes = Number(env.NETCAFE_REMIND_MINUTES || 5);
+  if (!Number.isInteger(remindMinutes) || remindMinutes < 1 || remindMinutes > 1440 || features.some((name) => !FEATURES.some((f) => f === name)))
+    throw new Error('请核对网吧联测扩展项目和超时分钟数');
+  return { storeId, siteHash: env.NETCAFE_SITE_SHA256, operatorId, ...(features.length ? { features: features as Feature[], remindMinutes } : {}) };
 }
 
 export type AppEnv = 'development' | 'trial' | 'production' | 'test';
@@ -23,7 +36,7 @@ export type AppEnv = 'development' | 'trial' | 'production' | 'test';
 export interface AppConfig {
   env: AppEnv;
   /** 按店配置，只在明确配置的隔离开发、测试或演示实例启用。 */
-  netcafe?: { storeId: number; siteHash: string; operatorId: number | null };
+  netcafe?: { storeId: number; siteHash: string; operatorId: number | null; features?: Feature[]; remindMinutes?: number };
   host: string;
   port: number;
   databaseUrl: string;

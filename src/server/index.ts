@@ -1,3 +1,4 @@
+import { deviceCycle } from './lib/device-cycle';
 import { every } from './lib/throttle';
 import { stopSheetWorker } from './spreadsheets/run';
 import { buildApp } from './app';
@@ -137,34 +138,29 @@ async function main() {
       app.log.warn('上一轮每分钟任务还没跑完，跳过这一轮');
       return;
     }
-    probeTick();
     sweeping = sweep()
       .catch((error) => app.log.error({ err: error }, '每分钟任务出错，下一分钟重试'))
       .finally(() => {
         sweeping = null;
+        // 先让本轮每分钟任务用完连接，再启动可选的汇总查询。
+        if (!closing) probeTick();
       });
   }, 60_000);
 
   // 硬件连接（v0.7.21）：每 2 秒查一次设备（网口心跳、终端上报超时）；打印任务的恢复在开端口之前做过了。
   // 断网打印队列（v0.7.28）：每轮心跳之后，恢复在线的打印机把等它的单子改回排队补打，等太久的不再打
-  const mobileDispatchDue = every(15_000);
-  let deviceCheck: Promise<void> | null = null;
-  const deviceTimer = setInterval(() => {
-    if (deviceCheck) return;
-    deviceCheck = checkDevicesOnce({ sql })
-      // 餐厅第 1 批（docs/DINING_BUFFET_ROOM.md 第 4 节）：心跳看到的状态（缺纸）先用来派发厨房单、缺纸回补，再让恢复在线的打印机补打
-      .then(() => dispatchKitchenTickets({ sql, config }, { log: deviceLog }))
-      // 水吧下单自动出杯贴（店主 2026-12-12）：还没交出去的杯贴交给这家店选的标签机
-      .then(() => dispatchCupLabels({ sql, config }, { log: deviceLog }))
-      .then(() => resumeWaitingJobs({ sql, config }, { log: deviceLog }))
-      // 技师手机端派单接钟超时每 15 秒轻量扫检：确保 5 分钟倒牌与 10 分钟未起钟钟房标红/弹窗及时触发
-      .then(() => (mobileDispatchDue() ? sweepMobileDispatchTimeouts({ sql, config }) : undefined))
-      .then(() => undefined)
-      .catch((error) => app.log.error({ err: error }, '设备心跳失败，2 秒后重试'))
-      .finally(() => {
-        deviceCheck = null;
-      });
-  }, HEARTBEAT_INTERVAL_MS);
+  const heartbeat = deviceCycle(
+    async () => {
+      await checkDevicesOnce({ sql });
+      // 心跳看到的状态（缺纸）先用来派发厨房单、缺纸回补，再让恢复在线的打印机补打
+      await dispatchKitchenTickets({ sql, config }, { log: deviceLog });
+      await dispatchCupLabels({ sql, config }, { log: deviceLog });
+      await resumeWaitingJobs({ sql, config }, { log: deviceLog });
+    },
+    () => sweepMobileDispatchTimeouts({ sql, config }),
+    deviceLog,
+  );
+  const deviceTimer = setInterval(heartbeat.tick, HEARTBEAT_INTERVAL_MS);
 
   // 停机（8.1.3 WL11，照 close-with-grace 的做法）：收到停止信号或出现没接住的异常时，关端口、等正在处理的请求做完、断数据库，
   // 最多等 10 秒，到时间还没收完就直接退出（Docker 自动拉起）。没接住的异常写进日志、按出错退出
@@ -186,8 +182,8 @@ async function main() {
       await canteenApp?.close();
       await staffMpApp?.close();
       await stopSheetWorker();
-      // 正在跑的每分钟任务收尾再断库（最多等到上面的 10 秒强退）
-      await sweeping;
+      // 正在跑的每分钟任务与设备轮询收尾再断库（最多等到上面的 10 秒强退）
+      await Promise.all([sweeping, heartbeat.drain()]);
       await presence.release();
       await sql.end({ timeout: 5 });
     } catch (error) {

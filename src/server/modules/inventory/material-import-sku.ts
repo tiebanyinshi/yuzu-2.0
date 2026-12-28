@@ -2,6 +2,7 @@
 // 规则照这份表「录入检查」那一列的公式，只是一次把这一行的问题都说出来，不是只说第一个；必填与单位换算和新建 SKU 共用 @shared/material-rules。
 // 只做纯函数，不碰数据库；预览与写入（锁里）用同一份。
 
+import type { MaterialImportDuplicateGroup, MaterialImportDuplicatePick, MaterialImportDuplicateRow } from '@shared/inventory';
 import { effectiveManageMode, type ManageMode } from '@shared/material-categories';
 import { MANAGE_MODE_SHEET_NAMES, SKU_SHEET_REQUIRED, skuProblems } from '@shared/material-rules';
 import { formatAmount } from '@shared/money';
@@ -237,16 +238,74 @@ export function readSkuLine(
   };
 }
 
-/** 名称、规格、品牌都一样：表里只能有一行（两份同样的东西库存会分开记） */
-export function markSameRows(lines: readonly ImportLine[]) {
-  const seen = new Map<string, number>();
+export interface DuplicateRowsResult {
+  /** 至少出现 2 次的重复组（按首次出现的行号排） */
+  groups: MaterialImportDuplicateGroup[];
+  /** 每组里除保留行外要跳过的重复行 → 保留哪一行 */
+  dropped: Map<ImportLine, number>;
+  /** 请求里指定了保留行但对不上的 firstRow（表变了或行号无效） */
+  stale: number[];
+}
+
+/**
+ * 名称、规格、品牌都一样的行按组归出来（只看自己没有其他问题的行）：
+ * 默认每组保留最先出现的那一行，也可按 picks 指定保留组里的哪一行；其余重复行记入 dropped 跳过，不再当失败行拦住。
+ */
+export function resolveDuplicateRows(
+  lines: readonly ImportLine[],
+  picks: readonly MaterialImportDuplicatePick[],
+  meta: { category: (id: number | null) => string; hasPictures: (row: number) => boolean; showPrices: boolean },
+): DuplicateRowsResult {
+  const byKey = new Map<string, ImportLine[]>();
   for (const l of lines) {
-    if (!l.name || !l.patch.specification) continue;
+    if (l.problems.length || !l.name || !l.patch.specification) continue;
     const key = [l.name, l.patch.specification, l.patch.brand ?? ''].map(tidyName).join('\n');
-    const first = seen.get(key);
-    if (first === undefined) seen.set(key, l.row);
-    else l.problems.push(`和第 ${first} 行的名称、规格、品牌都一样：是同一样只留一行，不是就把规格写清楚`);
+    const bucket = byKey.get(key);
+    if (bucket) bucket.push(l);
+    else byKey.set(key, [l]);
   }
+  const pickMap = new Map(picks.map((p) => [p.firstRow, p.keepRow]));
+  const groups: MaterialImportDuplicateGroup[] = [];
+  const dropped = new Map<ImportLine, number>();
+  const stale: number[] = [];
+  const validFirstRows = new Set<number>();
+
+  for (const bucket of byKey.values()) {
+    if (bucket.length < 2) continue;
+    const first = bucket[0]!;
+    validFirstRows.add(first.row);
+    const wanted = pickMap.get(first.row);
+    let keepRow = first.row;
+    if (wanted !== undefined) {
+      if (bucket.some((l) => l.row === wanted)) keepRow = wanted;
+      else stale.push(first.row);
+    }
+    const rows: MaterialImportDuplicateRow[] = bucket.map((l) => ({
+      row: l.row,
+      code: l.code,
+      category: l.numberIn ? `${l.numberIn.code} ${l.numberIn.name}` : meta.category(l.patch.categoryId),
+      unit: l.patch.inventoryUnit ?? '',
+      refPriceCents: meta.showPrices ? l.patch.refPriceCents : null,
+      hasQuote: l.quoteCell !== null,
+      hasPictures: meta.hasPictures(l.row),
+    }));
+    groups.push({
+      firstRow: first.row,
+      name: first.name,
+      specification: first.patch.specification ?? '',
+      brand: first.patch.brand ?? '',
+      rows,
+      keepRow,
+    });
+    for (const l of bucket) {
+      if (l.row !== keepRow) dropped.set(l, keepRow);
+    }
+  }
+  for (const p of picks) {
+    if (!validFirstRows.has(p.firstRow) && !stale.includes(p.firstRow)) stale.push(p.firstRow);
+  }
+  groups.sort((a, b) => a.firstRow - b.firstRow);
+  return { groups, dropped, stale };
 }
 
 /**

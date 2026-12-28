@@ -9,7 +9,9 @@ export function latencies(samples) {
 export function loadResults() {
   const times = new Map();
   const errors = new Map();
-  const sales = [];
+  const firstSales = [];
+  const laterSales = [];
+  const tillsStarted = new Set();
   const tillsDone = new Set();
   let started = 0;
   let acceptedPages = 0;
@@ -46,6 +48,9 @@ export function loadResults() {
   }
   function beginSale(index) {
     attempts++;
+    // 按每台开始的次序分组。首单失败或慢于另一台第二单，都不拿后续单顶替。
+    const samples = tillsStarted.has(index) ? laterSales : firstSales;
+    tillsStarted.add(index);
     const at = performance.now();
     let done = false;
     return (problem) => {
@@ -55,7 +60,7 @@ export function loadResults() {
       if (problem) failed('收银中断 ' + problem);
       else {
         tillsDone.add(index);
-        sales.push(performance.now() - at);
+        samples.push(performance.now() - at);
       }
     };
   }
@@ -75,8 +80,10 @@ export function loadResults() {
       waiting,
       attempts,
       unfinished: attempts - finished,
-      completed: sales.length,
-      sales: latencies(sales),
+      completed: firstSales.length + laterSales.length,
+      sales: latencies([...firstSales, ...laterSales]),
+      firstSales: latencies(firstSales),
+      laterSales: latencies(laterSales),
       errors: Object.fromEntries(errors),
     };
   }

@@ -130,6 +130,45 @@ test.describe('分类与编码', () => {
     await expect(row).toContainText(code);
   });
 
+  test('《SKU 录入》表内有重复项：醒目提醒后支持每组只导入一项并可切换保留行', async ({ page }) => {
+    await login(page, 'linlan', '会员工作台');
+    const n = stamp();
+    const head = '商品名称,规格型号,建档大类,建档小类,库存单位,采购单位,采购换算,领用单位,领用换算,参考采购价';
+    const at = '08 工程物资,0802 水质检测耗材';
+    const csv = [
+      head,
+      `重复虫草${n},通用,${at},包,包,1,包,1,10`, // 第 2 行
+      `重复小葱${n},通用,${at},包,包,1,包,1,3`, // 第 3 行
+      `重复虫草${n},通用,${at},包,包,1,包,1,15`, // 第 4 行（与第 2 行重复，价格不同）
+      `重复小葱${n},通用,${at},包,包,1,包,1,4`, // 第 5 行（与第 3 行重复）
+    ].join('\n');
+    await page.goto('/inventory/materials/import');
+    await page.getByTestId('material-import-file').setInputFiles({ name: 'SKU重复.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf8') });
+    await page.getByTestId('material-import-preview').click();
+    // 重复项走独立提醒，不当成失败的问题行
+    await expect(page.getByTestId('material-import-problems')).toHaveCount(0);
+    await expect(page.getByTestId('material-import-duplicate-notice')).toContainText('表里有 2 项重复');
+    await expect(page.getByTestId('material-import-duplicate-notice')).toContainText(`重复虫草${n}`);
+    // 没勾确认不能写入
+    await expect(page.getByTestId('material-import-apply')).toBeDisabled();
+    await expect(page.getByTestId('material-import-blocked')).toContainText('重复项每组只导入一项');
+    // 切换第 2 行这组改为保留第 4 行（参考价 15 元）
+    await page.getByTestId('material-import-dup-2-4').click();
+    await expect(page.getByTestId('material-import-numbered')).toContainText(new RegExp(`第 4 行 0802\\d{4} 重复虫草${n}`));
+    await expect(page.getByTestId('material-import-skipped')).toContainText('第 2 行');
+    // 勾选确认「重复项每组只导入一项」后写入
+    await page.getByTestId('material-import-confirm-dedupe').click();
+    const applyBtn = page.getByTestId('material-import-apply');
+    await expect(applyBtn).toBeEnabled();
+    await expect(applyBtn).toContainText('重复项只导入一项（建 2 样物料）');
+    await applyBtn.click();
+    await expect(page.getByTestId('material-import-result')).toContainText('建了 2 样，跳过 2 行');
+    await expect(page.getByTestId('material-import-result-failed')).toHaveCount(0);
+    await page.goto('/erp/info');
+    await page.getByLabel('搜索物品资料').fill(`重复虫草${n}`);
+    await expect(page.getByRole('row', { name: new RegExp(`重复虫草${n}`) })).toContainText('15.00');
+  });
+
   test('价格那一列的公式坏了：写入按钮上面写明原因和怎么改，不能写入', async ({ page }) => {
     await login(page, 'linlan', '会员工作台');
     const n = stamp();

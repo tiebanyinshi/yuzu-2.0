@@ -3,7 +3,7 @@
 // 一个工作表；单元格是文字或数字；图片嵌在指定单元格里（按格子大小等比缩放），随文件走，不是链接。
 // 只写 Excel / WPS / Numbers / LibreOffice 都认的最小结构：内容类型、关系、工作簿、样式、工作表、绘图与图片。
 
-import { deflateRawSync } from 'node:zlib';
+import * as zlib from 'node:zlib';
 
 export interface XlsxImage {
   data: Buffer;
@@ -34,6 +34,8 @@ const CRC_TABLE = (() => {
 })();
 
 export function crc32(buf: Buffer): number {
+  // 优先用运行时的原生实现，保留旧版 Node 的兼容路径。
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(buf);
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
@@ -50,14 +52,16 @@ interface ZipEntry {
 const DOS_TIME = 0;
 const DOS_DATE = (0 << 9) | (1 << 5) | 1;
 
-export function zip(entries: ZipEntry[]): Buffer {
+export function zip(entries: Iterable<ZipEntry>): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
+  let count = 0;
   for (const e of entries) {
+    count += 1;
     const name = Buffer.from(e.name, 'utf8');
     const method = e.store ? 0 : 8;
-    const body = e.store ? e.data : deflateRawSync(e.data);
+    const body = e.store ? e.data : zlib.deflateRawSync(e.data);
     const crc = crc32(e.data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
@@ -92,8 +96,8 @@ export function zip(entries: ZipEntry[]): Buffer {
   const centralSize = centrals.reduce((t, b) => t + b.length, 0);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt16LE(count, 8);
+  end.writeUInt16LE(count, 10);
   end.writeUInt32LE(centralSize, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, ...centrals, end]);
@@ -362,12 +366,14 @@ function validationXml(v: WbValidation): string {
 }
 
 function worksheetXml(sheet: WbSheet): { xml: string; links: string[] } {
-  const width = Math.max(sheet.widths.length, ...sheet.rows.map((r) => r.cells.length), 1);
+  // 大表不能把每一行都作为一个函数实参，在写行时顺便记最宽的一行。
+  let width = Math.max(sheet.widths.length, 1);
   const rowsXml: string[] = [];
   const links: { ref: string; target: string }[] = [];
   sheet.rows.forEach((row, ri) => {
     const r = ri + 1;
     const attrs = row.height ? ` ht="${row.height}" customHeight="1"` : '';
+    width = Math.max(width, row.cells.length);
     const cells = row.cells.map((c, ci) => {
       const ref = `${colName(ci)}${r}`;
       if (c !== null && typeof c === 'object' && c.link) links.push({ ref, target: c.link });
@@ -420,7 +426,6 @@ const WB_STYLES =
 
 export function buildWorkbook(sheets: WbSheet[], names: WbName[] = []): Buffer {
   if (sheets.length === 0) throw new Error('至少一个工作表');
-  const built = sheets.map(worksheetXml);
   const activeTab = Math.max(
     0,
     sheets.findIndex((s) => s.active),
@@ -432,15 +437,18 @@ export function buildWorkbook(sheets: WbSheet[], names: WbName[] = []): Buffer {
       (names.length ? `<definedNames>${names.map((d) => `<definedName name="${esc(d.name)}">${esc(`${quoteSheet(d.sheet)}!${d.range}`)}</definedName>`).join('')}</definedNames>` : ''),
     WB_STYLES,
   );
-  built.forEach((b, i) => {
-    entries.push(xmlPart(`xl/worksheets/sheet${i + 1}.xml`, b.xml));
-    if (b.links.length)
-      entries.push(
-        relsPart(
+  // 依次生成并压缩，上一张的 XML 和原始字节无需一直留到整本生成完。
+  function* parts(): Generator<ZipEntry> {
+    yield* entries;
+    for (const [i, sheet] of sheets.entries()) {
+      const { xml, links } = worksheetXml(sheet);
+      yield xmlPart(`xl/worksheets/sheet${i + 1}.xml`, xml);
+      if (links.length)
+        yield relsPart(
           `xl/worksheets/_rels/sheet${i + 1}.xml.rels`,
-          b.links.map((t) => ({ type: 'hyperlink', target: esc(t), external: true })),
-        ),
-      );
-  });
-  return zip(entries);
+          links.map((target) => ({ type: 'hyperlink', target: esc(target), external: true })),
+        );
+    }
+  }
+  return zip(parts());
 }

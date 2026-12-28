@@ -5,7 +5,6 @@
 //   · 「一牌一人」「一位会员只持一张在店手牌」由部分唯一索引兜底，即使漏锁也不会出现双占；
 //   · 账单合计与明细在同一事务内更新，自检核对二者一致。
 
-import { businessDateOf } from '@shared/business-date';
 import { DEFAULT_FRONTDESK_RULES, TAG_SERVICE_LABELS, type FrontdeskRules, type TagKind, type TagZone, ZONE_LABELS } from '@shared/frontdesk';
 import { resolveDiscountPolicy } from '@shared/line-discount';
 import { HANDLE_PERMISSION } from '@shared/guest-pending';
@@ -15,7 +14,7 @@ import type { Actor, Deps } from '../../lib/context';
 import { AppError, conflict, forbidden, unprocessable } from '../../lib/errors';
 import { assertNotFenced, isFenced } from '../../lib/fences';
 import { nextDocNo, setTxTimeouts } from '../../lib/tx';
-import { loadSettings } from '../settings';
+import { businessDay } from '../settings';
 import { settingRow } from '../../lib/store-settings';
 import { currentStoreId } from '../../lib/store-context';
 
@@ -36,8 +35,7 @@ export async function loadFrontdeskRules(db: Db): Promise<FrontdeskRules> {
 
 /** 前台按会员业务同一套营业日（例如凌晨 6 点切换），跨夜在店的客人归入入场时的营业日 */
 export async function businessDate(db: Db, deps: Deps, at: Date): Promise<string> {
-  const settings = await loadSettings(db);
-  return businessDateOf(at, deps.config.timezone, settings.businessDayStartHour);
+  return businessDay(db, deps.config.timezone, at);
 }
 
 export { hashRequest } from '../../lib/idempotency';

@@ -10,6 +10,8 @@
 - **节号不动**。别处按节号引用这份文件（第 7 节、第 10 节用得最多），整理时只在节内调整，不改编号、不删节。
 - **这里只放现行的和最近的**（店主 2026-12-25 让清理长期文档）。更新记录留最近两周左右，迁移号登记留最近的十来条；更早的原样在 [`ROADMAP_HISTORY.md`](ROADMAP_HISTORY.md)（历史记录）与 [`ROADMAP_MIGRATIONS.md`](ROADMAP_MIGRATIONS.md)（迁移号登记）。这份文件又长过 150 KB 左右时，改到它的会话顺手把最旧的搬过去，只搬不改。
 
+**2026-12-28 · 顾客小程序在线客服（MP40）**　主线为 [#1050](https://github.com/tiebanyinshi/yuzu-2.0/issues/1050) 登记独立的 `mp.support`，暂不默认授予客服部。小程序线 0.6.0 接入时，坐席可以单独接待和回复，维护内容的权限不含查看私聊。
+
 **2026-12-22 · ERP 数据管理中心（方案 B）**　先接单店单营业日 Excel 预检与送审、分人复核发布、历史回退与撤下、董事会手机及电脑只读汇总。见 [ERP 说明](ERP.md#数据管理中心)。原表匹配和实际口径待同店同日比对。财务审批二期暂缓。
 
 **2026-12-17 · CRM 设备登记表**　按部门统计表中的台数逐台编号，导入后可单独新增、查找、修改归属和删除。见[硬件连接第 4.1 节](HARDWARE.md)。
@@ -163,7 +165,8 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8117015117) · 新增「跨部门批量开通员工账号」权限配置（店主 2026-12-25），`1166_hr_import_cross_dept.sql`：先记 `position_config_log` 再给 `hr.lead`（人力行政部负责人）追加默认建议权限 `hr.importCrossDept`，不改表结构与已有员工账号、档案、业务数据。回滚见 [1166](rollback/1166_hr_import_cross_dept.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8118518136) · 泰格锁具 V4.0 衣柜同步、前台自动联动与柜况权限收敛（店主 2026-12-27，[设计](LOCKERS_V8149.md)第 9 节，GK1、GK3、GK7–GK9），`1167_taige_locker_sync.sql`、`1168_taige_locker_sync_validate.sql`：新增柜况与衣柜远程开柜权限 `frontdesk.lockers`（默认仅授前厅部负责人与员工、总经办，以及全权限的总裁与技术支持部，先记 `position_config_log` 再写 `position_suggestions`）；新建衣柜同步状态表 `locker_sync_states`，外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有账本与业务数据。回滚见 [1168](rollback/1168_taige_locker_sync_validate.down.sql)、[1167](rollback/1167_taige_locker_sync.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8122217473) · 收银台优惠权限重构：WCP 四层级、每单总额统一池与券/会员折扣同享开关（店主 2026-12-27 确认开发，[设计](CASHIER_DISCOUNT_WCP.md)，WCP-D1–WCP-D7），`1169_cashier_discount_wcp.sql`、`1170_cashier_discount_wcp_validate.sql`：`coupon_templates` 与 `benefits` 新增 `stackable boolean NOT NULL DEFAULT false`；增量扩展 `bill_line_discounts_tier_check` 与 `visit_ticket_adjustments_tier_check` 支持 WCP 四层级键 `staff` / `dept_lead` / `gmo` / `president`（保留旧键兼容历史行，先 `NOT VALID` 再 `VALIDATE`）；更新 `yuzu_snapshot_checkout_items` 在可同享券/会员折扣与整单优惠同单时扣除 `coupon_base` 防止折上折分摊。不改已有账本与业务数据。回滚见 [1170](rollback/1170_cashier_discount_wcp_validate.down.sql)、[1169](rollback/1169_cashier_discount_wcp.down.sql)
-- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8140199186) · 泰格锁具 V4.0 离场蓝光待清洁闭环、清扫灭灯双向同步、报警同步发卡台实况与 Docker 柜锁变量透传（店主 2026-12-28，[设计](LOCKERS_V8149.md)第 9.5 节，GK10），`1171_taige_locker_cleaning.sql`、`1172_taige_locker_cleaning_validate.sql`：增量扩展 `hand_tags_service_status_check` 允许 `cleaning`（待清洁/脏柜），增量扩展 `locker_sync_states_desired_mode_check` 与 `locker_sync_states_applied_mode_check` 允许 `out`（泰格离场蓝光待清扫模式），先 `NOT VALID` 再 `VALIDATE`，不改已有账本与业务数据。回滚见 [1172](rollback/1172_taige_locker_cleaning_validate.down.sql)、[1171](rollback/1171_taige_locker_cleaning.down.sql)
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8140199186) · 泰格锁具 V4.0 离场蓝光待清洁闭环、清扫灭灯双向同步、报警同步发卡台实况与 Docker 柜锁变量透传（店主 2026-12-28，[设计](LOCKERS_V8149.md)第 9.5 节，GK10），`1171_taige_locker_cleaning.sql`、`1172_taige_locker_cleaning_validate.sql`：增量扩展 `hand_tags_service_status_check` 允许 `cleaning`（待清洁/脏柜），增量扩展 `locker_sync_states_desired_mode_check` 与 `locker_sync_states_applied_mode_check` 允许 `out`（泰格离场蓝光待清扫模式），增量扩展 `op_fences_op_type_check` 允许 `locker_clean` 并新建清洁完成幂等表 `locker_clean_ops`，先 `NOT VALID` 再 `VALIDATE`，不改已有账本与业务数据。回滚见 [1172](rollback/1172_taige_locker_cleaning_validate.down.sql)、[1171](rollback/1171_taige_locker_cleaning.down.sql)
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8140892577) · 网吧 N4 扩展联测（不设客机自助开台）（店主 2026-12-28，[设计](NETCAFE.md) 第 10 节），`1173_netcafe_requests.sql`、`1174_netcafe_requests_validate.sql`。
 
 ## 8. 店主决策（2026-10-29 已签认）
 
@@ -308,9 +311,9 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 
 店主 2026-12-27 要给门店的网吧上管理系统，定了路线：无盘用现成的商用产品（网维大师一类），游戏菜单与上下机计时计费自研，电脑打开的界面做成汤崎的样子。
 
-- 设计稿：[`docs/NETCAFE.md`](NETCAFE.md)；店主定的 WK1、WK2 与默认做法 WK3–WK16 在 `docs/PENDING_DECISIONS.md`「网吧管理系统」。
+- 设计稿：[`docs/NETCAFE.md`](NETCAFE.md)；已定与待核对事项 WK1–WK20 在 `docs/PENDING_DECISIONS.md`「网吧管理系统」。
 - 归主线。计费沿用休闲娱乐的使用单（8.2.20），补「台位绑电脑」与电脑这一头；外壳在新目录 `netcafe-shell/`，单独打包。
-- 分期：N0 现场选无盘、分网段、问合规（不写代码）；N1 台位绑电脑、锁屏与计时条、看板上的电脑状态；N2 游戏库与游戏菜单；N3 汤崎界面精修；N4 自助上机、机位点餐、换机、远程开关机另排。N1、N2 要迁移，开工时占号。
+- 分期：N0 现场选无盘、分网段、问合规（不写代码）；N1 台位绑电脑、锁屏与计时条、看板上的电脑状态；N2 游戏库与游戏菜单；N3 汤崎界面精修；N4（店主 2026-12-28 定）只保留前台开台，值班看板处理点餐和三类呼叫，同价换机沿用原单。开台唤醒、闭店确认后仅关闭空闲机，当前只模拟。无盘和客机仍需现场验收。
 - **进度**：2026-12-27 N1 机位状态与估算见 [#1053](https://github.com/tiebanyinshi/yuzu-2.0/pull/1053)。后续隔离联测版包含机位报到与绑定、看板提醒、员工开台、客机确认下机、游戏库与启动次数、汤崎菜单与锁屏、独立 Windows 外壳与壁纸。沿用原有计费与挂账。默认关闭，正式和影子实例不能启用。[联测说明](../netcafe-shell/README.md)。无盘、合规、真实机位、游戏账号还原与品牌验收待现场确认。
 
 ## 更新记录

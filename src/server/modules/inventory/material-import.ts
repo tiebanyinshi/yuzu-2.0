@@ -39,6 +39,8 @@ import {
   hasPendingCode,
   type MaterialCodeChoice,
   type MaterialCodeColumn,
+  type MaterialImportDuplicateGroup,
+  type MaterialImportDuplicatePick,
   type MaterialImportFormulaError,
   type MaterialImportIssue,
   type MaterialImportMode,
@@ -98,7 +100,7 @@ import { changesOf } from './material-import-changes';
 import { addPictures, crowded, loadUploaded, type PicturePlan } from './material-import-pictures';
 import { canSeePrices } from './price-guard';
 import { findFormulaErrors, markFormulaErrors, sayFormulaErrors, sayQuoteFormulaErrors, sumFormulaErrors } from './material-import-formulas';
-import { keepKnownCodes, markSameRows, missingSkuColumns, numberRows, readSkuLine, type SkuCategory, type SkuRefs } from './material-import-sku';
+import { keepKnownCodes, missingSkuColumns, numberRows, readSkuLine, resolveDuplicateRows, type SkuCategory, type SkuRefs } from './material-import-sku';
 import { latestRevertibleSql, registerMaterialImportRevertRoutes, takeSnapshot, type StoredRevert } from './material-import-revert';
 import { materialImportTemplate } from './material-import-template';
 
@@ -121,6 +123,13 @@ const FileFields = sheetFile(200).extend({
   /** 名称和规格相同的行选的是不是同一样（ES51）：same = 是哪一样的编码，null = 不是、照建；seen = 选的时候列出来的几样 */
   sameNames: z
     .array(z.object({ row: z.number().int().positive(), same: z.string().max(16).nullable(), seen: z.array(z.string().max(16)).max(SIMILAR_LIMIT) }))
+    .max(MATERIAL_IMPORT_MAX_ROWS)
+    .default([]),
+  /** 表内重复项（名称、规格、品牌都一样）确认每组只导入一项，其余重复行跳过；false = 还没确认 */
+  dedupeRows: z.boolean().default(false),
+  /** 表内重复项每组保留哪一行（未指定的默认保留首行） */
+  keepRows: z
+    .array(z.object({ firstRow: z.number().int().positive(), keepRow: z.number().int().positive() }))
     .max(MATERIAL_IMPORT_MAX_ROWS)
     .default([]),
   /** 表里带图的：浏览器按每张图的校验码算的指纹（图片本体不随表格上传）；表格一样、图换过的不算同一个文件 */
@@ -198,6 +207,9 @@ interface Plan {
   /** 名称和规格相同、问是不是同一样的行（ES51）；staleSame：选了是同一样、现在已经对不上的行 */
   sameNames: MaterialImportSameName[];
   staleSame: number[];
+  /** 表内名称、规格、品牌都一样的重复组；staleDuplicates：指定保留行对不上的组 */
+  duplicateGroups: MaterialImportDuplicateGroup[];
+  staleDuplicates: number[];
   /** 这次读到的全部已有物料（写入时核对是不是都锁住了） */
   seenIds: number[];
   /** 表里带了报价几列；quotes 是一并建的报价（ES28） */
@@ -399,7 +411,7 @@ async function numberingCategories(db: Db, sheet: Sheet, columns: MaterialCodeCh
 }
 
 /** 解析并逐行校验（预览与写入用同一套；写入时在事务里、锁住以后再算一次） */
-type PlanInput = { columns?: MaterialCodeChoice | null; sameNames: MaterialImportSamePick[] };
+type PlanInput = { columns?: MaterialCodeChoice | null; sameNames: MaterialImportSamePick[]; keepRows?: MaterialImportDuplicatePick[] };
 async function plan(db: Db, sheet: Awaited<ReturnType<typeof readMaterialFile>>, f: PlanInput, mode: MaterialImportMode, overwriteOld: boolean, ctx: PlanCtx): Promise<Plan> {
   const { pics } = sheet;
   /** 会改已有的：全部覆盖、按表更新 */
@@ -419,6 +431,8 @@ async function plan(db: Db, sheet: Awaited<ReturnType<typeof readMaterialFile>>,
     oldMatches: [],
     sameNames: [],
     staleSame: [],
+    duplicateGroups: [],
+    staleDuplicates: [],
     seenIds: [],
     quoteMode: false,
     quotes: [],
@@ -500,13 +514,28 @@ async function plan(db: Db, sheet: Awaited<ReturnType<typeof readMaterialFile>>,
     if (l.code && seenCodes.has(l.code)) l.problems.push(`编码 ${l.code} 与第 ${seenCodes.get(l.code)} 行重复`);
     if (l.code) seenCodes.set(l.code, l.row);
   }
-  // 以前建重了的（名称、规格、品牌都一样，编码不同）按表更新时照样各改各的，只看新写的行
-  if (sku) markSameRows(lines.filter((l) => !known(l.code)));
+  const categoryLabel = (id: number | null) => {
+    if (id === null) return '';
+    const c = refs?.categories.find((x) => x.id === id);
+    return c ? `${c.code} ${c.name}` : '';
+  };
+  // 以前建重了的（名称、规格、品牌都一样，编码不同）按表更新时照样各改各的，只看新写的行；提醒后每组只导入保留的那一行，其余跳过
+  const dup = sku
+    ? resolveDuplicateRows(
+        lines.filter((l) => !known(l.code)),
+        f.keepRows ?? [],
+        { category: categoryLabel, hasPictures: (row) => pics.byRow.has(row), showPrices: ctx.prices },
+      )
+    : { groups: [], dropped: new Map<ImportLine, number>(), stale: [] };
+  for (const [l, keptRow] of dup.dropped) {
+    skipped.push({ ...at(l), message: `和第 ${keptRow} 行的名称、规格、品牌都一样，重复项只导入第 ${keptRow} 行，这一行跳过` });
+  }
   /** 追加时编码已有的行：物料不动（ES28 起这一行的报价照建，挂在已有的物料上） */
   const hits = new Map<ImportLine, Existing>();
   /** 追加时原编码已有、没勾覆盖的行 → 是哪一样（只给同名那一步认） */
   const keptOld = new Map<ImportLine, Existing>();
   const live = lines.filter((l) => {
+    if (dup.dropped.has(l)) return false;
     const hit = byAnyCode(l.code);
     const old = byAnyCode(l.oldCode);
     if (mode === 'append' && hit) {
@@ -784,6 +813,8 @@ async function plan(db: Db, sheet: Awaited<ReturnType<typeof readMaterialFile>>,
     oldMatches,
     sameNames: [...same.asks.values()].sort(byRow),
     staleSame: same.stale,
+    duplicateGroups: dup.groups,
+    staleDuplicates: dup.stale,
     seenIds: existing.map((m) => m.id),
     quoteMode,
     quotes: quotes.sort(byRow),
@@ -906,6 +937,7 @@ export async function previewMaterialImport(deps: Deps, raw: unknown, actor: Act
     oldMatches: p.oldMatches,
     overwriteOld: f.mode === 'append' && f.overwriteOld,
     sameNames: p.sameNames,
+    duplicateGroups: p.duplicateGroups,
     codeColumns: p.codeColumns,
     codeChoice: p.codeChoice,
     needsCodeChoice: noCodePicked(p),
@@ -1129,6 +1161,20 @@ function assertSamePicked(p: Plan) {
   if (p.staleSame.length) throw conflict('IMPORT_STALE', `预览以后物品资料有改动，第 ${p.staleSame.slice(0, 5).join('、')} 行选的「同一样」对不上了：请重新预览、重新选`);
 }
 
+/** 表内重复项要提醒并确认每组只导入一项；指定的保留行对不上请重新预览 */
+function assertDuplicatesConfirmed(p: Plan, f: { dedupeRows: boolean }) {
+  if (p.staleDuplicates.length) {
+    throw conflict('IMPORT_STALE', `表内重复项的保留行选择对不上了（第 ${p.staleDuplicates.slice(0, 5).join('、')} 行），请重新预览后再确认`);
+  }
+  if (p.duplicateGroups.length && !f.dedupeRows) {
+    const names = p.duplicateGroups.slice(0, 5).map((g) => `「${g.name}」（第 ${g.rows.map((r) => r.row).join('、')} 行）`);
+    throw unprocessable(
+      'CHOICE_REQUIRED',
+      `表里有 ${p.duplicateGroups.length} 项重复（${names.join('、')}${p.duplicateGroups.length > 5 ? ' 等' : ''}）：请先核对重复提醒，确认「重复项只导入一项」后再写入，或取消导入改好表再导`,
+    );
+  }
+}
+
 /**
  * 写入：整份在一个事务里；同一个文件同一种方式只写一次（重复提交得到原来那次的结果）。
  * 按表更新、全部覆盖例外（ES36）：页面多确认一次、带上确认时看到的最近那次（repeatOf），同一个文件可以再写，记第几次重写
@@ -1136,11 +1182,13 @@ function assertSamePicked(p: Plan) {
 export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor, ip?: string): Promise<{ import: MaterialImportResult; replayed: boolean }> {
   const f = parse(ApplyInput, raw);
   const mode = f.mode;
-  // 没有同名要选的、没带图的不进摘要：这一版之前记下、结果待确认的原请求照旧对得上
+  // 没有同名要选的、没带图、没确认表内去重的不进摘要：这一版之前记下、结果待确认的原请求照旧对得上
   const requestHash = hashRequest({
     ...f,
     clientKey: undefined,
     sameNames: f.sameNames.length ? f.sameNames : undefined,
+    dedupeRows: f.dedupeRows || undefined,
+    keepRows: f.keepRows.length ? f.keepRows : undefined,
     images: f.images.length ? f.images : undefined,
     mediaKey: f.mediaKey || undefined,
     kind: KIND[mode],
@@ -1193,6 +1241,7 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
       p = await plan(tx, first, f, mode, f.overwriteOld, ctx);
     }
     if (noCodePicked(p)) throw unprocessable('CODE_COLUMN_REQUIRED', '表里有两列以上像编码，请在预览里选哪一列当 SKU 编码');
+    assertDuplicatesConfirmed(p, f);
     assertSamePicked(p);
     numbered = p.numbers.size > 0;
     // 锁小类之前有人改了小类的编码：这一份照新的分类重新核对
@@ -1268,6 +1317,8 @@ export async function applyMaterialImport(deps: Deps, raw: unknown, actor: Actor
         ...(p.numbers.size ? { numbered: result.numbered!.length } : {}),
         // 名称和规格相同的：选了几行是同一样、几行照建（ES51）
         ...(p.sameNames.length ? { sameItem: p.sameNames.filter((x) => x.same !== null).length, sameNameKept: p.sameNames.filter((x) => x.same === null).length } : {}),
+        // 表内重复项：确认每组只导入一项（跳过多少行）
+        ...(p.duplicateGroups.length ? { dedupedGroups: p.duplicateGroups.length, dedupedSkipped: p.duplicateGroups.reduce((n, g) => n + g.rows.length - 1, 0) } : {}),
         quotes: quoted.ids.length,
         quoteSkuIds: quoted.ids,
         quoteSubmitted: f.submitQuotes,

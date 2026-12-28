@@ -47,10 +47,10 @@ export function PendingOpsBanner() {
           .then((found) => {
             if (!found.found) {
               // 已确认作废的（例如作废答复在网络中丢失）直接移除；查不到的保留，不能断定没有入账
-              if (found.abandoned) removePending(op.key);
+              if (found.abandoned) removePending(op);
               return;
             }
-            removePending(op.key);
+            removePending(op);
             void qc.invalidateQueries({ queryKey: ['member', op.memberId] });
             void qc.invalidateQueries({ queryKey: ['activity', op.memberId] });
             void qc.invalidateQueries({ queryKey: ['ledger'] });

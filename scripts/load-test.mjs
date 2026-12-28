@@ -231,6 +231,8 @@ if (Object.keys(report.errors).length) console.log('异常计数（请求和流�
 console.log(`普通请求发出 ${report.started}，完成 ${report.all?.count ?? 0}，未完成 ${report.pending}；长轮询完成 ${report.polls}，仍在等 ${report.waiting}`);
 console.log(`收银台完成首单 ${report.tillsDone}/${tills}，尝试 ${report.attempts} 单，结清 ${report.completed} 单，途中 ${report.unfinished} 单`);
 if (report.sales) console.log('整单毫秒', report.sales);
+if (report.firstSales) console.log('每台首单毫秒', report.firstSales);
+if (report.laterSales) console.log('后续整单毫秒', report.laterSales);
 if (report.all) console.log('普通请求毫秒', report.all);
 console.log(ok ? '✓ 达标' : '✗ 没达标');
 if (opt.json) console.log(JSON.stringify({ ...report, ok, consistent, elapsedMs, rate, seed: opt.seed, users, tills, secs, ramp }));

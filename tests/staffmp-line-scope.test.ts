@@ -29,6 +29,7 @@ describe('员工小程序线的 PR', () => {
       'docs/rollback/650_staffmp_bindings.down.sql',
     ])
       expect(kind('M', p), p).toBe('free');
+    expect(kind('A', 'docs/rollback/1000_mp_support_chat.down.sql')).toBe('blocked');
   });
 
   it('登记处允许、列出来复核；不能删', () => {
@@ -47,6 +48,7 @@ describe('员工小程序线的 PR', () => {
     ])
       expect(kind('M', p), p).toBe('registry');
     expect(kind('D', 'src/server/index.ts')).toBe('blocked');
+    expect(kind('D', 'docs/DATA_DICTIONARY.md')).toBe('blocked');
     expect(kind('M', 'GEMINI.md')).toBe('blocked');
   });
 

@@ -10,6 +10,7 @@ import { Refused, Station, type Host } from './station';
 import { gameFile, launchInfo, settings } from './windows';
 import { openSetup, stationPath } from './setup-window';
 import { readJson } from './setup';
+import type { Intent } from '../../src/shared/netcafe-services';
 
 const preview = process.argv.includes('--preview');
 const setup = process.argv.includes('--setup');
@@ -92,6 +93,7 @@ async function start() {
   };
   const boot = randomBytes(32).toString('hex');
   const pending = join(app.getPath('userData'), 'end.json');
+  const serviceFile = join(app.getPath('userData'), 'service.local.json');
   const windows = process.env.SystemRoot ?? 'C:\\Windows';
   const simulation = config.mode !== 'windows-lab';
   let desktop = false;
@@ -99,6 +101,20 @@ async function start() {
   const host: Host = {
     report: { hostname: hostname().toUpperCase(), mac, shellVersion: app.getVersion() },
     simulation,
+    serviceFile: {
+      archive: () => renameSync(serviceFile, join(app.getPath('userData'), 'service-unresolved-' + randomUUID() + '.local.json')),
+      read: () => (existsSync(serviceFile) ? readJson(serviceFile) : null),
+      write: (value) => {
+        if (value === null) {
+          if (existsSync(serviceFile)) unlinkSync(serviceFile);
+          return;
+        }
+        const encoded = JSON.stringify(value);
+        if (Buffer.byteLength(encoded) > 8192) throw new Error('申请内容过长');
+        writeFileSync(serviceFile + '.tmp', encoded, { mode: 0o600, flush: true });
+        renameSync(serviceFile + '.tmp', serviceFile);
+      },
+    },
     instance: config.instance,
     now: () => performance.now(),
     key: randomUUID,
@@ -164,6 +180,14 @@ async function start() {
   };
 
   const station = new Station(host);
+  ipcMain.handle('seat:options', async (e) => {
+    check(e);
+    return station.options();
+  });
+  ipcMain.handle('seat:request', async (e, intent: Intent | null) => {
+    check(e);
+    return station.request(intent);
+  });
   ipcMain.handle('seat:screen', (e, version: unknown) => {
     check(e);
     return station.screen(version);

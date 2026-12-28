@@ -24,7 +24,7 @@ const SHORT_ONLY = 'hidden [@media(max-height:820px)]:inline';
 const STRIPES = 'bg-[repeating-linear-gradient(135deg,transparent_0_10px,color-mix(in_srgb,var(--color-ink-4)_14%,transparent)_10px_20px)]';
 
 export function statusOf(s: Space, room: RoomCard | undefined): DeskStatus {
-  if (s.usage) return 'in_use';
+  if (s.usage || s.transfer) return 'in_use';
   if (room?.maintenance || room?.status === 'maintenance') return 'maintenance';
   if (room?.status === 'dirty') return 'dirty';
   if (room?.status === 'inspect') return 'inspect';
@@ -85,6 +85,11 @@ export function SpaceCard({
       <span className="min-w-0 truncate text-[12px] text-ink-3" data-testid="leisure-area">
         {stationTypeText(s)}
       </span>
+      {s.transfer && (
+        <b className="text-sm text-pine">
+          {s.transfer.done ? '已换机' : '交接中'} · {s.transfer.source} → {s.transfer.destination} · 按 {s.transfer.source} 结算
+        </b>
+      )}
       {machine && (
         <span className={cn('text-sm', machine.warning ? 'font-semibold text-ember-deep' : 'text-ink-2')} data-testid={`leisure-computer-${s.code}`}>
           {machine.text}

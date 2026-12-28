@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { Station, Refused, type Host } from '../netcafe-shell/src/station';
+import { Station, Refused, type Host, type PendingRequest } from '../netcafe-shell/src/station';
 import { allowedFile, settings } from '../netcafe-shell/src/windows';
 import { netcafeArguments, netcafeExecutable, type EndRequest, type GameEntry, type NetcafePoll } from '../src/shared/netcafe-games';
 
@@ -45,6 +45,9 @@ function lab() {
     keys: [] as string[],
     log: [] as string[],
     polls: [] as object[],
+    services: [] as object[],
+    journal: null as PendingRequest | null,
+    archived: [] as PendingRequest[],
   };
   const host: Host = {
     instance: 'test',
@@ -56,6 +59,16 @@ function lab() {
     },
     restart: () => l.restarted++,
     key: randomUUID,
+    serviceFile: {
+      archive: () => {
+        l.archived.push(l.journal!);
+        l.journal = null;
+      },
+      read: () => l.journal,
+      write: (value) => {
+        l.journal = value;
+      },
+    },
     read: () => l.saved,
     write: (p) => {
       l.saved = p;
@@ -67,6 +80,12 @@ function lab() {
     async post<T>(path: string, body: object): Promise<T> {
       if (l.error) throw l.error;
       switch (path) {
+        case 'request':
+          l.services.push(body);
+          if (l.lost) throw new Error('丢失响应');
+          return { id: 1, status: 'waiting' } as T;
+        case 'options':
+          return { features: ['food'], targets: [], recent: [], offer: { clientKey: randomUUID() } } as T;
         case 'poll':
           l.polls.push(body);
           return l.reply as T;
@@ -248,4 +267,64 @@ it('程序路径不能逃出只读游戏盘，参数拒绝命令或脚本，配�
   expect(settings(config)).toEqual(config);
   expect(() => settings({ ...config, reboot: true })).toThrow();
   expect(() => settings({ ...config, origin: 'http://test.invalid' })).toThrow();
+});
+
+it('客机服务使用本机保存的原请求重试，换客不能重发旧请求，锁屏后才回交接号', async () => {
+  const { l, s } = lab();
+  await s.poll();
+  await expect(s.options()).rejects.toThrow();
+  l.reply.services = true;
+  await s.poll();
+  const { offer } = await s.options();
+  expect(await s.request({ offer: { clientKey: randomUUID() }, body: { kind: 'food' } })).toContain('重新选择');
+  l.lost = true;
+  expect(await s.request({ offer, body: { kind: 'food' } })).toContain('原样重试');
+  expect((await s.options()).pending).toBe(true);
+  expect(await s.request({ offer, body: { kind: 'food' } })).toContain('原样重试');
+  expect(l.services).toHaveLength(1);
+  l.lost = false;
+  const saved = l.journal;
+  l.error = new Refused();
+  expect(await s.request(null)).toContain('待确认');
+  expect(l.journal).toEqual(saved);
+  l.error = null;
+  const retry = await s.options();
+  expect(retry.pending).toBe(true);
+  expect(await s.request({ offer: retry.offer, body: { kind: 'food' } })).toContain('原样重试');
+  expect(await s.request(null)).toContain('已送达');
+  expect(l.services[1]).toEqual(l.services[0]);
+  expect(l.journal).toBeNull();
+  l.lost = true;
+  await s.request({ offer: (await s.options()).offer, body: { kind: 'food' } });
+  expect(l.journal).not.toBeNull();
+  l.reply.handoff = 88;
+  l.reply.transferHold = 'source';
+  l.reply.seat = { status: 'maintenance', serverTime, spaceCode: 'NB07' };
+  await s.poll();
+  expect(l.locked).toBe(true);
+  expect(s.screen().transferHold).toBe('source');
+  expect(l.polls.at(-1)).not.toHaveProperty('lockedTransfer');
+  await s.poll();
+  expect(l.polls.at(-1)).toMatchObject({ state: 'restarting', lockedTransfer: 88 });
+  const outstanding = l.journal;
+  const next = new Station({
+    ...lab().host,
+    read: () => null,
+    serviceFile: {
+      archive: () => {
+        l.archived.push(l.journal!);
+        l.journal = null;
+      },
+      read: () => l.journal,
+      write: (value) => {
+        l.journal = value;
+      },
+    },
+    post: async <T>(path: string) => (path === 'poll' ? { ...l.reply, seat: { ...active, usageId: 88 } } : path === 'options' ? { offer: { clientKey: randomUUID() } } : []) as T,
+  });
+  await next.poll();
+  expect(await next.request(null)).toContain('变化');
+  expect((await next.options()).pending).toBeUndefined();
+  expect(l.archived).toEqual([outstanding]);
+  expect(l.journal).toBeNull();
 });
