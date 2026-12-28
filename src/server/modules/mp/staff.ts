@@ -19,6 +19,16 @@ import { rechargeAdminData, resolveHeldOrder, runRecon, saveRechargeRules } from
 import { handleRefund, retryRefund } from './refund';
 import { inviteAdminData, saveInviteRules } from './invites';
 import { reminderAdminData, saveReminderRules } from './reminders';
+import {
+  claimSupportSession,
+  closeAdminSupportSession,
+  handleSupportTicket,
+  replySupportSession,
+  saveSupportRules,
+  supportAdminData,
+  supportAdminSessionDetail,
+  transferSupportSession,
+} from './support';
 
 const CodeParam = z.object({ code: z.string().trim().max(32) });
 
@@ -42,7 +52,7 @@ export function registerMpStaffRoutes(app: FastifyInstance, deps: Deps) {
 
   // 后台「小程序」：维护内容要 mp.content；只管解绑的（值班经理）也能打开看
   const content = guard('mp.content');
-  app.get('/api/admin/mp', { preHandler: guardAny('mp.content', 'mp.unbind', 'mp.recharge', 'mp.coupon', 'mp.reminder', 'mp.invite', 'mp.food', 'mp.booking') }, async () => mpAdminData(sql));
+  app.get('/api/admin/mp', { preHandler: guardAny('mp.content', 'mp.unbind', 'mp.recharge', 'mp.coupon', 'mp.reminder', 'mp.invite', 'mp.food', 'mp.booking', 'mp.support') }, async () => mpAdminData(sql));
   app.put('/api/admin/mp/rules', { preHandler: content }, async (req) => saveMpRules(deps, req.body, ctxOf(req)));
   app.put('/api/admin/mp/stores/:code', { preHandler: content }, async (req) => saveStore(deps, req.params, req.body, ctxOf(req)));
   app.post('/api/admin/mp/images', { preHandler: content, bodyLimit: 1_600_000 }, async (req, reply) => {
@@ -100,4 +110,16 @@ export function registerMpStaffRoutes(app: FastifyInstance, deps: Deps) {
   const booking = guard('mp.booking');
   app.get('/api/admin/mp/bookings', { preHandler: booking }, async () => bookingMpAdminData(deps));
   app.put('/api/admin/mp/bookings/rules', { preHandler: booking }, async (req) => saveBookingMpRules(deps, req.body, ctxOf(req)));
+
+  // 在线客服工作台（方案 B 客服部闭环，mp.support）：队列、会话详情与会员档案、接入/回复/转交/结束、留言回访工单与规则。
+  // 权限与 mp.content 严格隔离：所有坐席与私聊接口均要求 mp.support。
+  const support = guard('mp.support');
+  app.get('/api/admin/mp/support', { preHandler: support }, async (req) => supportAdminData(deps, req.actor.id));
+  app.get('/api/admin/mp/support/sessions/:id', { preHandler: support }, async (req) => supportAdminSessionDetail(deps, parse(idParam, req.params).id));
+  app.post('/api/admin/mp/support/sessions/:id/claim', { preHandler: support }, async (req) => claimSupportSession(deps, parse(idParam, req.params).id, ctxOf(req)));
+  app.post('/api/admin/mp/support/sessions/:id/reply', { preHandler: support }, async (req) => replySupportSession(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  app.post('/api/admin/mp/support/sessions/:id/transfer', { preHandler: support }, async (req) => transferSupportSession(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  app.post('/api/admin/mp/support/sessions/:id/close', { preHandler: support }, async (req) => closeAdminSupportSession(deps, parse(idParam, req.params).id, ctxOf(req)));
+  app.post('/api/admin/mp/support/tickets/:id/handle', { preHandler: support }, async (req) => handleSupportTicket(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  app.put('/api/admin/mp/support/rules', { preHandler: support }, async (req) => saveSupportRules(deps, req.body, ctxOf(req)));
 }

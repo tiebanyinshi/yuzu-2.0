@@ -17,7 +17,7 @@
  *     取消提醒（值班经理写原因，同 CX37）。
  * 状态在这里（左栏外出开没开、外出记录看哪一天、取消提醒的「结果待确认」）；CashierDeskPage 只接线。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { AWAY_KEEP_AT_DEFAULT, AWAY_KEEP_AT_MAX, awayDueMinutes, awayTicketLabel, type AwayHistory, type AwayHistoryItem, type AwayList, type AwayListItem } from '@shared/away-lock';
@@ -349,6 +349,37 @@ export function useAwayPayPlan(o: {
 }
 
 export const AWAY_LIST_KEY = ['frontdesk', 'away-locks'] as const;
+
+/** 外出询价与收款互斥，取消时使当前请求失效。 */
+export function useAwayRequest(o: { selectedId: number | null; teamKey: string; payIds: number[]; open: boolean; paying: boolean; asking: boolean }) {
+  // F2 查应收还没弹出问题时，回车、F12 和结账按钮不能抢先收款。换牌、换勾选、离开页面都丢掉旧答复。
+  const active = useRef<symbol | null>(null);
+  const selection = o.payIds.join(',');
+  useLayoutEffect(
+    () => () => {
+      active.current = null;
+    },
+    [o.selectedId, o.teamKey, selection, o.open, o.paying],
+  );
+  return {
+    pending: () => active.current !== null,
+    cancel() {
+      if (o.asking || !active.current) return false;
+      active.current = null;
+      return true;
+    },
+    async run(visit: VisitDetail, request: (visit: VisitDetail, current: () => boolean) => Promise<void>) {
+      if (active.current || o.asking) return;
+      const token = Symbol();
+      active.current = token;
+      try {
+        await request(visit, () => active.current === token);
+      } finally {
+        if (active.current === token) active.current = null;
+      }
+    },
+  };
+}
 
 /** 外出清单与外出那几条命令（CX30–CX32、CX37；AW8 左栏外出、AW11 外出记录） */
 export function useCashierDeskAway(o: {

@@ -82,7 +82,7 @@ interface PosRow {
 const posLog = (r: PosResult) => ({ status: r.status, providerTradeNo: r.providerTradeNo ?? null, error: r.error ?? null, ...r.info });
 const posFault = (r: PosResult) => (r.fault ? (r.error ?? '通联云MIS 没有受理') : null);
 
-async function callPos(deps: Deps, a: PosTerminalAdapter, action: 'pay' | 'query', t: PosRow, staffId?: number): Promise<PosResult> {
+async function callPos(deps: Deps, a: PosTerminalAdapter, action: 'pay' | 'query', t: PosRow, staffId?: number): Promise<PosResult & { unavailable?: true }> {
   try {
     return await withCallLog(
       deps.sql,
@@ -105,7 +105,7 @@ async function callPos(deps: Deps, a: PosTerminalAdapter, action: 'pay' | 'query
     );
   } catch {
     // 超时、断网、处理中、回包验不过：不能断定刷没刷，停在「支付中」
-    return { status: 'unknown' };
+    return { status: 'unknown', unavailable: true };
   } finally {
     // 只在查单之间限频：推单刚超时回来，收银员马上点「查回」要能查
     if (action === 'query') {
@@ -301,13 +301,14 @@ export async function voidPosPay(deps: Deps, id: number, raw: unknown, actor: Ac
     throw conflict('POS_WAITING', 'POS 还在等客人刷卡（最长约 90 秒），等它回了结果再处理');
   }
   const a = posTerminalAdapter(deps.config.integrations);
-  if (a) {
-    const q = await callPos(deps, a, 'query', t, actor.id);
-    if (q.status === 'paid') {
-      await applyPosResult(deps.sql, id, q);
-      return posView(deps, id);
-    }
+  const q = a ? await callPos(deps, a, 'query', t, actor.id) : null;
+  if (q?.status === 'paid') {
+    await applyPosResult(deps.sql, id, q);
+    return posView(deps, id);
   }
+  // 找不到原交易（25）和没拿到可信回包都不是到账凭据，审计要能区分。只摘录交易返回码。
+  const queryStatus = !q ? 'not_configured' : q.unavailable ? 'unavailable' : q.status;
+  const rejCode = q?.info?.rejCode;
   const date = businessDateOf(new Date(), deps.config.timezone, (await loadSettings(deps.sql)).businessDayStartHour);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
@@ -319,7 +320,16 @@ export async function voidPosPay(deps: Deps, id: number, raw: unknown, actor: Ac
       action: 'pay_terminal',
       targetType: 'pay_transaction',
       targetId: id,
-      detail: { op: 'pos_void', outTradeNo: t.outTradeNo, cashId: t.cashId, amountCents: t.amountCents, reason: input.reason, queried: !!a },
+      detail: {
+        op: 'pos_void',
+        outTradeNo: t.outTradeNo,
+        cashId: t.cashId,
+        amountCents: t.amountCents,
+        reason: input.reason,
+        queried: !!q,
+        queryStatus,
+        ...(/^[A-Z0-9]{2,4}$/.test(rejCode ?? '') ? { queryRejCode: rejCode } : {}),
+      },
       ip,
       businessDate: date,
     });

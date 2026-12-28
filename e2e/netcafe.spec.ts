@@ -130,6 +130,8 @@ test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({
   const login = await page.request.post('/api/auth/login', { data: { username: 'linlan', password: 'yuzu2026' } });
   expect(login.ok()).toBeTruthy();
   const view: NetcafeView = {
+    features: ['service', 'food', 'transfer', 'power'],
+    pairing: 'ready',
     serverTime,
     endEnabled: true,
     spaces: [{ id: 7, businessType: '网吧', code: 'NB07', occupied: false }],
@@ -173,6 +175,8 @@ test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({
     await route.fulfill({ json: { id: 1 } });
   });
   await page.goto('/netcafe/manage');
+  await expect(page.getByText('网吧联测已开启 · 场地已配对')).toBeVisible();
+  await expect(page.getByText(/呼叫服务、机位点餐、换机、开关机演练/)).toBeVisible();
   await page.getByRole('button', { name: '绑定', exact: true }).click();
   await page.getByRole('button', { name: '确认绑定 NB07' }).click();
   await expect(page.getByRole('button', { name: '解绑' })).toBeVisible();
@@ -205,4 +209,37 @@ test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({
   expect(requests[2]).toEqual(requests[3]);
   expect(requests[2]).toMatchObject({ active: false, recommended: false });
   await expectFits(page);
+});
+
+test('演示店主从台位进入管理，只登记场地摘要并回读配对状态', async ({ page }) => {
+  const login = await page.request.post('/api/auth/login', { data: { username: 'linlan', password: 'yuzu2026' } });
+  expect(login.ok()).toBeTruthy();
+  const view: NetcafeView = { serverTime, features: ['service', 'food', 'transfer', 'power'], pairing: 'waiting', endEnabled: true, machines: [], spaces: [], games: [] };
+  await page.route('**/api/auth/me', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), instance: 'demo', netcafeEnabled: true, netcafeDesk: true } });
+  });
+  await page.route('**/api/admin/netcafe', (route) => route.fulfill({ json: view }));
+  const digest = '7'.repeat(64);
+  const sent: unknown[] = [];
+  await page.route('**/api/admin/netcafe/demo-pair', async (route) => {
+    sent.push(route.request().postDataJSON());
+    view.pairing = 'ready';
+    await route.fulfill({ json: { paired: true } });
+  });
+  await page.goto('/crm/leisure');
+  await expect(page.getByRole('link', { name: '网吧值班看板' })).toBeVisible();
+  await page.getByRole('link', { name: '机位电脑与游戏库' }).click();
+  await expect(page.getByText('网吧联测已开启 · 等待场地配对')).toBeVisible();
+  const select = page.getByLabel('场地摘要文件');
+  const button = page.getByRole('button', { name: '确认配对' });
+  await select.setInputFiles({ name: 'TangqiLab.private.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await button.click();
+  await expect(page.getByText(/请选择装机工具生成的/)).toBeVisible();
+  expect(sent).toHaveLength(0);
+  await select.setInputFiles({ name: 'netcafe.env', mimeType: 'text/plain', buffer: Buffer.from('NETCAFE_SITE_SHA256=' + digest + '\r\nNETCAFE_STORE_ID=1\r\nNETCAFE_OPERATOR_ID=888\r\n') });
+  await button.click();
+  await expect(page.getByText('网吧联测已开启 · 场地已配对')).toBeVisible();
+  expect(sent).toEqual([{ siteHash: digest, storeId: 1 }]);
+  await expect(button).toHaveCount(0);
 });

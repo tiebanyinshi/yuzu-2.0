@@ -330,6 +330,8 @@ export interface MpAdminData {
   foodRules: MpFoodRules;
   /** 小程序预约的设置（第三期 3d） */
   bookingRules: MpBookingRules;
+  /** 在线客服的设置（方案 B 客服部闭环） */
+  supportRules: MpSupportRules;
   stores: MpStoreAdmin[];
   banners: MpBannerAdmin[];
   items: MpItemIntroAdmin[];
@@ -1443,5 +1445,265 @@ export interface MpPublishedStudio {
 
 export interface MpStudioResponse {
   layout: MpPublishedStudio | null;
+}
+
+
+// ── 小程序在线客服与客服部坐席工作台（方案 B 全自研闭环）──
+
+export type MpSupportMode = 'bot' | 'queued' | 'active' | 'closed';
+export type MpSupportTopic = 'bill' | 'booking' | 'perk' | 'feedback' | 'other';
+export type MpSupportSenderRole = 'member' | 'bot' | 'staff' | 'system';
+export type MpSupportFeedback = 'helpful' | 'unhelpful';
+export type MpSupportTicketSource = 'offline_message' | 'callback_request' | 'low_rating';
+export type MpSupportTicketStatus = 'open' | 'handling' | 'resolved';
+
+export interface MpSupportFaqItem {
+  id: string;
+  question: string;
+  answer: string;
+  keywords: string[];
+}
+
+/** 在线客服的设置（settings 的 mp_support_rules，后台「微信小程序 → 客服咨询」，权限 mp.support） */
+export interface MpSupportRules {
+  enabled: boolean;
+  /** 人工客服在线起止时间（HH:MM，按门店时区判断；支持 24:00 表示午夜） */
+  humanStart: string;
+  humanEnd: string;
+  welcomeText: string;
+  offlineHint: string;
+  faqs: MpSupportFaqItem[];
+  version: number;
+}
+
+export const MP_SUPPORT_RULES_KEY = 'mp_support_rules';
+
+export const DEFAULT_MP_SUPPORT_FAQS: MpSupportFaqItem[] = [
+  {
+    id: 'ticket',
+    question: '门票价格、过夜与儿童政策怎么算？',
+    answer:
+      '池里宝安店门票按在店时长计费：12 小时 / 24 小时浴票按门店当日公示单价结算；1 米以下儿童免门票（随成人进入对应宾区）。会员享免费延时留宿权益（L1 云润 2 小时、L2 观澜及以上 4 小时），结账出示会员码自动抵扣。',
+    keywords: ['门票', '浴票', '票价', '过夜', '儿童', '孩子', '小孩', '价格', '多少钱'],
+  },
+  {
+    id: 'balance',
+    question: '会员卡余额和赠金怎么扣款？',
+    answer:
+      '储值会员卡消费按门店扣款规则从本金与赠金账户自动扣减，消费明细可在「我的 → 余额与流水」随时查看。赠金按单笔实充档位发放（如 L1 赠 5%、L2 赠 8%、L3 赠 10%）；如需核对具体扣款明细，可发送账单卡片或转人工核查。',
+    keywords: ['余额', '赠金', '本金', '扣款', '充值', '续充', '会员卡'],
+  },
+  {
+    id: 'gift',
+    question: '我的待领取礼遇和券码怎么用？',
+    answer:
+      '入档礼与首次入会迎宾礼可在「我的 → 待领取礼遇」查看核销码，到店后在池里宝安店前厅礼宾台出示核销码领取（核销即失效）；每月赠券可在「我的 → 我的券」查看有效期与核销码。',
+    keywords: ['礼遇', '礼品', '核销', '券', '白茶', '迎宾礼'],
+  },
+  {
+    id: 'dining',
+    question: '晚餐自助和店内点餐时间是什么时候？',
+    answer:
+      '门店提供时令简餐、单点餐食及晚餐自助（¥399/位）。在店就餐可扫桌码点单并挂至手牌统一结算；L2 观澜及以上会员每月获赠臻选晚餐券，核销可直接抵扣晚间自助或指定主厨套餐。',
+    keywords: ['晚餐', '自助', '吃饭', '点餐', '餐饮', '水果', '宵夜'],
+  },
+  {
+    id: 'store',
+    question: '池里宝安店地址、停车与营业时间？',
+    answer:
+      '门店全天 24 小时营业，客服部人工在线时段为每日 10:00–24:00。支持地下停车场停车，离店前凭手牌或会员码在前厅办理停车抵扣；L4/L5 会员可提前 2 小时联系人工安排专车接送。',
+    keywords: ['地址', '在哪', '怎么走', '停车', '营业时间', '电话', '位置'],
+  },
+  {
+    id: 'refund',
+    question: '消费账单有疑问或申请售后退款',
+    answer:
+      '非常抱歉给您带来不便！涉及账单差错、消费退款、退卡核验或服务建议，建议直接点击「转人工」接入客服部人工专员，我们将同步您的会员档案并第一时间核实跟进。',
+    keywords: ['退', '退款', '退卡', '差评', '投诉', '错', '多扣', '不满', '举报'],
+  },
+];
+
+export const DEFAULT_MP_SUPPORT_RULES: MpSupportRules = {
+  enabled: true,
+  humanStart: '10:00',
+  humanEnd: '24:00',
+  welcomeText: '欢迎致询池里宝安店官方客服部。点击下方高频问题即刻获取答案，也可直接输入提问或随时转接人工专员。',
+  offlineHint: '当前为非人工服务时段（人工在线 10:00–24:00），您可继续使用智能客服或提交留言，客服部上班后将优先回电处理。',
+  faqs: DEFAULT_MP_SUPPORT_FAQS,
+  version: 0,
+};
+
+export const MP_SUPPORT_TOPIC_LABELS: Record<MpSupportTopic, string> = {
+  bill: '账单与余额',
+  booking: '预约与改期',
+  perk: '权益与领礼',
+  feedback: '体验与建议',
+  other: '其他咨询',
+};
+
+export const MP_SUPPORT_TICKET_STATUS_LABELS: Record<MpSupportTicketStatus, string> = {
+  open: '待客服部处理',
+  handling: '客服跟进中',
+  resolved: '已回访完结',
+};
+
+export type MpSupportCardAction = 'transfer' | 'leave_msg' | 'open_prices' | 'open_gifts' | 'open_coupons' | 'open_records' | 'call_store' | 'send_bill' | 'none';
+
+export interface MpSupportCard {
+  kind: 'guide' | 'transfer' | 'leave_msg' | 'bill' | 'gift' | 'booking' | 'callback' | 'context';
+  kicker: string;
+  title: string;
+  desc: string;
+  primaryLabel?: string;
+  primaryAction?: MpSupportCardAction;
+  secondaryLabel?: string;
+  secondaryAction?: MpSupportCardAction;
+  meta?: Record<string, string | number | boolean>;
+}
+
+export interface MpSupportMessage {
+  id: number;
+  sessionId: number;
+  senderRole: MpSupportSenderRole;
+  senderName: string;
+  content: string;
+  card: MpSupportCard | null;
+  feedback: MpSupportFeedback | null;
+  createdAt: string;
+}
+
+export interface MpSupportUnread {
+  open: boolean;
+  unreadCount: number;
+  mode: MpSupportMode;
+  agentName: string | null;
+  lastReplyPreview: string;
+  humanOnline: boolean;
+  humanHours: string;
+}
+
+export interface MpSupportMemberSummary {
+  memberId: number;
+  memberNo: string;
+  name: string;
+  phoneMasked: string;
+  gradeLabel: string;
+  grade: number;
+  principalBalance: number;
+  bonusBalance: number;
+  availableCoupons: number;
+}
+
+export interface MpSupportSessionView {
+  open: boolean;
+  notice: string;
+  humanOnline: boolean;
+  humanHours: string;
+  welcomeText: string;
+  offlineHint: string;
+  storePhone: string;
+  faqs: { id: string; question: string }[];
+  session: {
+    id: number;
+    mode: MpSupportMode;
+    topic: MpSupportTopic;
+    syncProfile: boolean;
+    queuePosition: number;
+    agentName: string | null;
+    agentCode: string | null;
+    rated: boolean;
+    ratingScore: number | null;
+    ratingCallback: boolean;
+    closedAt: string | null;
+  };
+  member: MpSupportMemberSummary | null;
+  messages: MpSupportMessage[];
+  openTicketsCount: number;
+}
+
+export interface MpSupportContextCardOption {
+  id: string;
+  kind: 'bill' | 'gift';
+  kicker: string;
+  title: string;
+  desc: string;
+  amountText?: string;
+}
+
+export interface MpSupportTicket {
+  id: number;
+  ticketNo: string;
+  source: MpSupportTicketSource;
+  topic: MpSupportTopic;
+  phone: string;
+  content: string;
+  status: MpSupportTicketStatus;
+  handlerName: string | null;
+  handleNote: string;
+  handledAt: string | null;
+  createdAt: string;
+}
+
+export interface MpSupportAdminSessionRow {
+  id: number;
+  openidMask: string;
+  mode: MpSupportMode;
+  topic: MpSupportTopic;
+  syncProfile: boolean;
+  memberId: number | null;
+  memberNo: string | null;
+  memberName: string | null;
+  memberGrade: string | null;
+  assignedStaffId: number | null;
+  assignedStaffName: string | null;
+  staffUnreadCount: number;
+  lastMessageAt: string;
+  lastMessagePreview: string;
+  queuedAt: string | null;
+  ratingScore: number | null;
+  ratingCallback: boolean;
+  createdAt: string;
+}
+
+export interface MpSupportAdminSessionDetail {
+  session: MpSupportAdminSessionRow;
+  messages: MpSupportMessage[];
+  memberProfile:
+    | (MpSupportMemberSummary & {
+        phone: string;
+        status: string;
+        deductionRule: string;
+        recentLedger: MpLedgerRow[];
+      })
+    | null;
+  tickets: MpSupportTicket[];
+}
+
+export interface MpSupportAgentOption {
+  id: number;
+  displayName: string;
+  username: string;
+}
+
+export interface MpSupportAdminTicketRow extends MpSupportTicket {
+  memberId: number | null;
+  memberNo: string | null;
+  memberName: string | null;
+  sessionId: number | null;
+}
+
+export interface MpSupportAdminData {
+  rules: MpSupportRules;
+  humanOnline: boolean;
+  stats: {
+    queued: number;
+    active: number;
+    mine: number;
+    openTickets: number;
+    todayClosed: number;
+  };
+  sessions: MpSupportAdminSessionRow[];
+  tickets: MpSupportAdminTicketRow[];
+  agents: MpSupportAgentOption[];
 }
 

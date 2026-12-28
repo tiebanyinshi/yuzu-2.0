@@ -4,7 +4,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { DEFAULT_MEAL_PERIODS } from '../src/shared/dining-meals';
+import { DEFAULT_MEAL_PERIODS, mealPeriodAt } from '../src/shared/dining-meals';
+import { minuteOfDay } from '../src/shared/business-date';
 import type { KitchenHeadcount } from '../src/shared/kitchen-overview';
 import { api, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag } from './desk-kit';
@@ -26,10 +27,19 @@ const enter = async (g: { id: number; tagCode: string }) => {
 };
 const heads = async (cookie = ctx.clerk) => api<KitchenHeadcount>(ctx.app, cookie, 'GET', '/api/kitchen/headcount');
 
+// 餐段右端不包含在内。让开餐窗口跨过当前门店时刻，留足前后两小时。
+const lunchAround = (minute: number) => DEFAULT_MEAL_PERIODS.map((p) => (p.key === 'lunch' ? { ...p, start: (minute + 1440 - 120) % 1440, end: (minute + 120) % 1440 } : { ...p, price: 0 }));
+
+it('后厨用例在 23:59 开始并跨过零点也仍在同一餐段', () => {
+  const periods = lunchAround(1439);
+  expect(mealPeriodAt(periods, 1439)?.key).toBe('lunch');
+  expect(mealPeriodAt(periods, 0)?.key).toBe('lunch');
+  expect(mealPeriodAt(periods, 119)).toBeNull();
+});
+
 beforeAll(async () => {
   ctx = await setup();
-  // 午餐全天开着（时间不受跑测试的时刻影响），其余餐段关掉
-  const periods = DEFAULT_MEAL_PERIODS.map((p) => (p.key === 'lunch' ? { ...p, start: 0, end: 1439 } : { ...p, price: 0 }));
+  const periods = lunchAround(minuteOfDay(new Date(), ctx.config.timezone));
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, mealPeriods: periods, firstCupFree: false })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
 });

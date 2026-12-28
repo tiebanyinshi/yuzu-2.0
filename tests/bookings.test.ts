@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { test } from './steps';
+import { zonedTime } from '../src/shared/business-date';
 import type { BookingBoard, BookingDetail, BookingSlot } from '../src/shared/bookings';
 import type { Deps } from '../src/server/lib/context';
 import { bookingChecks, cancelBookingFromMp, createBookingFromMp, memberBookings, monthDayTime, mpBookingBan, sweepBookings, type MpBookingInput } from '../src/server/modules/bookings';
@@ -210,10 +211,11 @@ test('小程序（3d）', async ({ step }) => {
       const b = await mp({ memberId: m, kind: 'space', spaceId, startsAt: s[s.length - 1 - i]!.startsAt, durationMinutes: 120, claimKey: `early-ns-${i}` });
       expect((await change(b.booking.id, { action: 'no_show' })).body.status).toBe('no_show');
     }
-    // 三次爽约都挪到北京时间 11-04 02:30（UTC 还是 11-03）：限制到 30 天后的北京时间 12-04 02:30，UTC 是 12-03
-    await ctx.sql`UPDATE bookings SET no_show_at = ${new Date('2026-11-03T18:30:00Z')} WHERE member_id = ${m}`;
+    // 门店当地凌晨 02:30，按当前配置构造时刻；上面另验北京与 UTC 不同日的显示。
+    const early = (day: string) => zonedTime(day, 2, 30, ctx.config.timezone);
+    await ctx.sql`UPDATE bookings SET no_show_at = ${early('2026-11-04')} WHERE member_id = ${m}`;
     const s = (await slots({ kind: 'space', date: tomorrow, spaceId, durationMinutes: 120 })).filter((x) => x.free > 0);
-    const refused = await errorOf(mp({ memberId: m, kind: 'space', spaceId, startsAt: s[0]!.startsAt, durationMinutes: 120, claimKey: 'early-x', at: new Date('2026-11-04T18:30:00Z') }));
+    const refused = await errorOf(mp({ memberId: m, kind: 'space', spaceId, startsAt: s[0]!.startsAt, durationMinutes: 120, claimKey: 'early-x', at: early('2026-11-05') }));
     expect(refused.code).toBe('BOOKING_BANNED');
     expect(refused.message).toContain('12月4日 02:30 以后才能在小程序预约');
   });
@@ -289,14 +291,15 @@ test('每分钟的自动处理', async ({ step }) => {
 describe('前台派钟、加钟与技师预约不重叠（测试会话 ded1958 的 P2）', () => {
   it('这位技师有预约的时段派钟、加钟拒绝（TECHNICIAN_BOOKED）；别的技师、预约之后、约了这位技师的会员本人不拦；到店之后不再占时段', async () => {
     const owner = { id: ctx.ownerId, username: 'owner', displayName: '测试店主', role: 'owner' as const, duties: [], mustChangePassword: false };
-    // 后天北京 13:00（05:00Z）乙有 60 分钟的预约；钟房按那一天上牌
+    // 后天门店时间 13:00乙有 60 分钟的预约；钟房按那一天上牌
     const day = new Date(Date.parse(`${tomorrow}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
-    const startsAt = `${day}T05:00:00.000Z`;
+    const atStore = (hour: number, minute = 0) => zonedTime(day, hour, minute, ctx.config.timezone).toISOString();
+    const startsAt = atStore(13);
     const booked = await create({ kind: 'technician', itemId, technicianId: tech['B2'], startsAt });
     expect(booked.status, JSON.stringify(booked.body)).toBe(200);
     // 派钟要先开技师功能（预约本身不要）
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
-    await signInAll(deps, { actor: owner, at: new Date(`${day}T02:00:00Z`) });
+    await signInAll(deps, { actor: owner, at: new Date(atStore(10)) });
     const visitOf = async (memberId?: number) => {
       tagNo += 1;
       const code = `Y${String(tagNo).padStart(3, '0')}`;
@@ -312,18 +315,18 @@ describe('前台派钟、加钟与技师预约不重叠（测试会话 ded1958 �
         { actor: owner, at: new Date(at) },
         { session: { dispatch: { startNow: true } } },
       );
-    // 04:30 派乙 60 分钟：和 05:00 的预约重叠，拒绝，什么都不写
+    // 12:30 派乙 60 分钟：和 13:00 的预约重叠，拒绝，什么都不写
     const v1 = await visitOf();
-    const refused = await errorOf(dispatchAt(v1, tech['B2']!, `${day}T04:30:00Z`));
+    const refused = await errorOf(dispatchAt(v1, tech['B2']!, atStore(12, 30)));
     expect(refused).toMatchObject({ code: 'TECHNICIAN_BOOKED' });
     expect(refused.message).toContain(booked.body.bookingNo);
     const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM technician_sessions WHERE visit_id = ${v1}`;
     expect(n!.n).toBe(0);
-    // 别的技师照常；03:00 派乙到 04:00 不重叠；8.1.38：预约开始前 30 分钟（04:30 起）技师就锁给预约的客人——
-    // 加钟到 05:00 撞上锁定的那半小时，拒绝；再加到 06:00 和预约本身重叠，同样拒绝
-    await dispatchAt(v1, tech['B1']!, `${day}T04:30:00Z`);
+    // 别的技师照常；11:00 派乙到 12:00 不重叠；8.1.38：预约开始前 30 分钟（12:30 起）技师就锁给预约的客人——
+    // 加钟到 13:00 撞上锁定的那半小时，拒绝；再加到 14:00 和预约本身重叠，同样拒绝
+    await dispatchAt(v1, tech['B1']!, atStore(12, 30));
     const v2 = await visitOf();
-    await dispatchAt(v2, tech['B2']!, `${day}T03:00:00Z`);
+    await dispatchAt(v2, tech['B2']!, atStore(11));
     const [s] = await ctx.sql<{ id: number }[]>`SELECT id FROM technician_sessions WHERE visit_id = ${v2}`;
     const extend = (at: string) =>
       postCharges(
@@ -333,28 +336,28 @@ describe('前台派钟、加钟与技师预约不重叠（测试会话 ded1958 �
         { actor: owner, at: new Date(at) },
         { session: { extendId: Number(s!.id) } },
       );
-    const held = await errorOf(extend(`${day}T03:50:00Z`));
+    const held = await errorOf(extend(atStore(11, 50)));
     expect(held).toMatchObject({ code: 'TECHNICIAN_BOOKED' });
     expect(held.message).toContain('预约开始前 30 分钟');
-    expect(await errorOf(extend(`${day}T04:50:00Z`))).toMatchObject({ code: 'TECHNICIAN_BOOKED' });
-    // 提前锁定改成 0：加钟到 05:00 不重叠，照常
+    expect(await errorOf(extend(atStore(12, 50)))).toMatchObject({ code: 'TECHNICIAN_BOOKED' });
+    // 提前锁定改成 0：加钟到 13:00 不重叠，照常
     const rules = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/booking-rules')).body;
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/booking-rules', { ...rules, technicianHoldMinutes: 0 })).status).toBe(200);
-    await extend(`${day}T03:50:00Z`);
+    await extend(atStore(11, 50));
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/booking-rules', { ...rules, technicianHoldMinutes: 30 })).status).toBe(200);
     // 约了乙的会员本人：派给乙不拦
     const m = await member('约乙的会员');
-    const mine = await create({ kind: 'technician', itemId, technicianId: tech['B2'], startsAt: `${day}T07:00:00.000Z`, memberId: m });
+    const mine = await create({ kind: 'technician', itemId, technicianId: tech['B2'], startsAt: atStore(15), memberId: m });
     expect(mine.status, JSON.stringify(mine.body)).toBe(200);
     const v3 = await visitOf(m);
-    await dispatchAt(v3, tech['B2']!, `${day}T06:45:00Z`);
-    // 到店之后预约不再占时段：05:00 那张点到店以后，别的客人这时派给乙不再因为它拒绝
+    await dispatchAt(v3, tech['B2']!, atStore(14, 45));
+    // 到店之后预约不再占时段：13:00 那张点到店以后，别的客人这时派给乙不再因为它拒绝
     const v4 = await visitOf();
     const [t4] = await ctx.sql<{ code: string }[]>`SELECT h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${v4}`;
     const arrived = await change(booked.body.id, { action: 'arrive', tagCode: t4!.code });
     expect(arrived.status, JSON.stringify(arrived.body)).toBe(200);
-    // （乙手上还有 03:00 那一钟与会员 06:45 派的等钟，这一钟排在它们后面；8.1.38 起要在会员 07:00 那张预约的锁定期 06:30 之前做完）
-    await dispatchAt(v4, tech['B2']!, `${day}T04:20:00Z`);
+    // （乙手上还有 11:00 那一钟与会员 14:45 派的等钟，这一钟排在它们后面；8.1.38 起要在会员 15:00 那张预约的锁定期 14:30 之前做完）
+    await dispatchAt(v4, tech['B2']!, atStore(12, 20));
     const [n4] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM technician_sessions WHERE visit_id = ${v4}`;
     expect(n4!.n).toBe(1);
   });

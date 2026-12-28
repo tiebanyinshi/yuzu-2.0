@@ -234,23 +234,7 @@ Page({
   },
 
   onContactService() {
-    const phone = this.data.storePhone;
-    if (phone) {
-      wx.showModal({
-        title: '联系会员客服',
-        content: `池里宝安店专属会员客服电话：${phone}。到店客人也可直接请前厅同事协助。`,
-        confirmText: '拨打电话',
-        success: (res) => {
-          if (res.confirm) wx.makePhoneCall({ phoneNumber: phone });
-        },
-      });
-      return;
-    }
-    wx.showModal({
-      title: '联系会员客服',
-      content: '如果您对余额、赠券或预约有疑问，请直接联系前厅同事或前往门店礼宾台协助处理。',
-      showCancel: false,
-    });
+    wx.navigateTo({ url: '/pages/support/index' });
   },
 
   onGoCompare() {
