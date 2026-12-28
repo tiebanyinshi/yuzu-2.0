@@ -198,7 +198,7 @@ export function cashierDeskCommands({
    * 8.3.28 I05 起默认不限时；限时的最多 4 小时，到点不自动解锁（CX34）；锁的时候写手牌放在哪、锁完打保管条（CX35）；
    * 发卡台的「外出 / 返回」也跳到这一问（CX30）
    */
-  const cmdAway = async (x: VisitDetail) => {
+  const cmdAway = async (x: VisitDetail, current: () => boolean) => {
     if (x.awayLock) {
       const r = await askFor({
         title: '外出',
@@ -234,10 +234,12 @@ export function cashierDeskCommands({
       const qs = await Promise.all(targets.map((t) => api.get<PrepayQuote>(`/api/frontdesk/visits/${t.visitId}/prepay-quote`)));
       items = targets.map((t, i) => ({ ...t, amount: qs[i]!.currentDueCents }));
     } catch (e) {
-      return fail(e, '各张此刻的应收没取回来');
+      if (current()) fail(e, '各张此刻的应收没取回来');
+      return;
     }
+    if (!current()) return;
     const r = await askAwayPlan(askFor, { items });
-    if (!r) return;
+    if (!r || !current()) return;
     if (r.how === 'pay') return startAwayPay(r.plan);
     void lockAwayOnly(r.plan);
   };
