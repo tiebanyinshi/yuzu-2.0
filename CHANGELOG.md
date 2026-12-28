@@ -1,5 +1,14 @@
 # 变更记录
 
+## v8.5.246 · 泰格衣柜两态同步补齐容器变量透传与 V6.2.4 实机协议对齐
+
+按店主 2026-12-28 要求（纯「发卡进场 + 结账离场空闲」两态联动，泰格后台「通知SI接口协议」可留空，`docs/LOCKERS_V8149.md` 第 9.2 节）：
+
+- **`compose.yaml` 透传柜锁环境变量**：将 `LOCKER_DRIVER`、`LOCKER_BRIDGE_URL`、`LOCKER_BRIDGE_TOKEN`、`LOCKER_CAPABILITIES`、`LOCKER_AUTO_RELEASE`、`LOCKER_STORE_ID` 透传进 `app` 容器（默认 `LOCKER_DRIVER=none`，不影响既有部署）。
+- **适配泰格 V6.2.4 实机 HTTP/1.0 服务端**：直连泰格时改用 `node:http` / `node:https` 保留 PascalCase `Content-Length` 与 `Connection: close`，修复原生 `fetch` 小写请求头导致实机返回 0 字节空响应的问题。
+- **批量对账分批防超时**：`TaigeV4Client` 与 `reconcileClothesLockers` 查询分片调整为每批 50 柜，适配实机查询耗时、避免触及 5 秒超时。
+- **实机编号与故障码兼容**：`taige-locker-bridge` 新增 `--omit-space-code`（空分区剥离字母前缀）与 `--omit-sex`（空性别兼容个别录反柜，单柜 `overrides.sex` 仍优先）；查无此柜返回全空字段准确判 `known=false`；识别实机 CAN 锁故障码（如 `21`）为 `lock_fault`；过滤全零占位芯片号；`recordBridgeCabinetStatus` 支持无分区推送的纯数字柜号按本店唯一后缀无歧义回查。
+
 ## v8.5.245 · 撤回 PR #1072 泰格锁具离场蓝光待清洁闭环与三态同步改动
 
 按店主 2026-12-28 指示撤回 PR #1072（`v8.5.238`）全部改动，恢复至泰格 V4.0 衣柜基础进场/空闲联动状态：
