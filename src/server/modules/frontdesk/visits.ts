@@ -2,6 +2,7 @@
 //
 // 手牌账单不是会员钱包：本模块只读取会员姓名与余额用于显示，不调用任何扣款逻辑。
 
+import { tagOrder } from './tag-order';
 import { z } from 'zod';
 import {
   normalizeTagCode,
@@ -883,9 +884,10 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            -- 在用的外出锁每次来访最多一条（visit_tag_locks_active_uq）。不限时的没有到期时刻，仍然锁着。
            l.lock_until AS away_lock_until, l.visit_id IS NOT NULL AS away_locked,
            -- 这次来访上没处理完的异常待办（上报、未结离店；8.1.17 起还有超时提醒）几条（8.1.15）
-           (SELECT count(*)::int FROM visit_incidents i WHERE i.visit_id = v.id AND ${openTodoWhere(db)}) AS open_todos,
+           CASE WHEN v.id IS NULL THEN 0 ELSE
+             (SELECT count(*)::int FROM visit_incidents i WHERE i.visit_id = v.id AND ${openTodoWhere(db)}) END AS open_todos,
            -- 收银台改版 CX37：值班经理取消过的超时提醒到第几小时（这一张浴票不再标红）
-           (SELECT max(o.hours)::int FROM visit_overtime_dismissals o WHERE o.visit_id = v.id) AS overtime_dismissed_hours,
+           CASE WHEN v.id IS NOT NULL THEN (SELECT max(o.hours)::int FROM visit_overtime_dismissals o WHERE o.visit_id = v.id) END AS overtime_dismissed_hours,
            -- 客人待处理（店主 2026-12-27）：押着的押金、预付合计，最近一次处理「挂账多」时的挂账
            CASE WHEN v.id IS NULL THEN NULL ELSE ${prepaidSql(db)} END AS prepaid_cents,
            CASE WHEN v.id IS NULL THEN NULL ELSE ${debtAckSql(db)} END AS debt_ack_cents,
@@ -904,8 +906,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     LEFT JOIN visit_groups g ON g.id = v.group_id
     LEFT JOIN bills b ON b.id = v.bill_id
     WHERE t.store_id = ${currentStoreId()} AND (t.active OR v.id IS NOT NULL)
-    ORDER BY CASE t.zone WHEN 'male' THEN 0 WHEN 'female' THEN 1 ELSE 2 END, t.kind = 'vip', t.vip_level,
-             regexp_replace(t.code, '[0-9]', '', 'g'), length(t.code), t.code`;
+    ORDER BY ${tagOrder(db)}`;
   const incidents = await openIncidents(db);
   const tags = rows.map((r) => ({
     id: r.id,

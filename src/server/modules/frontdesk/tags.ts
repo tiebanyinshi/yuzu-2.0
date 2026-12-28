@@ -3,6 +3,7 @@
 // 手牌管理（店主 2026-11-24，docs/FRONTDESK_TAGS_V8127.md）：按规则批量生成（数量、起始号码、排除尾数 / 含某数字的号）、
 // 改牌号、删除（发过的标「已删除」）、柜子标「暂停使用 / 维修中」（前台发不出）。在店的手牌这些都不能做。
 
+import { tagOrder } from './tag-order';
 import { z } from 'zod';
 import {
   MAX_VIP_LEVEL,
@@ -57,8 +58,7 @@ export async function listTags(db: Db): Promise<
            EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_use
     FROM hand_tags t LEFT JOIN staff s ON s.id = t.locked_by LEFT JOIN staff ss ON ss.id = t.service_by
     WHERE t.store_id = ${currentStoreId()} AND t.deleted_at IS NULL
-    ORDER BY CASE t.zone WHEN 'male' THEN 0 WHEN 'female' THEN 1 ELSE 2 END, t.kind = 'vip', t.vip_level,
-             regexp_replace(t.code, '[0-9]', '', 'g'), length(t.code), t.code`;
+    ORDER BY ${tagOrder(db)}`;
 }
 
 const vipLevel = z.number().int().min(1, 'VIP 等级从 1 开始').max(MAX_VIP_LEVEL, `VIP 等级最多 ${MAX_VIP_LEVEL} 级`).nullable().default(null);
