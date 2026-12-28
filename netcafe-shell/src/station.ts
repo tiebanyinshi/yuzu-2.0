@@ -1,10 +1,12 @@
-// 外壳进程保留使用单和程序路径。网页只有画面、下机和按编号启动三个接口。
+// 外壳进程保留使用单和程序路径。网页只传菜单意向，不能选择别的使用单。
+import type { Intent, Selection, Outcome } from '../../src/shared/netcafe-services';
 import { updateNetcafeDisplay, type NetcafeDisplay } from '../../src/shared/netcafe';
 import type { GameCard, GameEntry, GameFile, GuestFrame, GuestScreen, NetcafePoll, EndRequest } from '../../src/shared/netcafe-games';
 
 type Session = Pick<EndRequest, 'usageId' | 'bindingVersion'>;
 type Launch = Session & { gameId: number; version: number; clientKey: string };
-type Path = 'poll' | 'inventory' | 'games' | 'end' | 'end-result' | 'permit' | 'launched';
+type Path = 'poll' | 'inventory' | 'games' | 'end' | 'end-result' | 'permit' | 'launched' | 'options' | 'request';
+export type PendingRequest = Session & Intent;
 export class Refused extends Error {}
 
 export interface Host {
@@ -20,12 +22,18 @@ export interface Host {
   write: (value: EndRequest | null) => void;
   lock: (locked: boolean) => void;
   restart?: () => void;
+  serviceFile?: { read: () => PendingRequest | null; write: (value: PendingRequest | null) => void };
 }
 function same(a: Session | null, b: Session | null) {
   return !!a && !!b && a.usageId === b.usageId && a.bindingVersion === b.bindingVersion;
 }
 
 export class Station {
+  private services = false;
+  private transferHold: GuestScreen['transferHold'];
+  private handoff: number | undefined;
+  private serviceBusy = false;
+  private offerKey = '';
   private display: NetcafeDisplay | null = null;
   private serial = 0;
   private binding = 0;
@@ -70,6 +78,9 @@ export class Station {
     this.lastTick = this.host.now();
     this.allowed = typeof state !== 'string' && state.endEnabled;
     if (typeof state !== 'string') {
+      this.services = !!state.services;
+      this.handoff = state.handoff;
+      this.transferHold = state.transferHold;
       this.timezone = state.timezone;
       this.tariff = state.tariff;
       if (this.binding !== state.bindingVersion) {
@@ -86,6 +97,7 @@ export class Station {
     }
     const after = this.session();
     if ((before || after) && !same(before, after)) {
+      this.offerKey = '';
       this.setGames([]);
       this.refresh = 0;
       this.note = '';
@@ -150,7 +162,12 @@ export class Station {
       const installed = this.inventory;
       const state = this.display?.seat.status === 'ended' ? 'restarting' : this.locked ? 'locked' : 'active';
       try {
-        const reply = await this.host.post<NetcafePoll>('poll', { ...this.host.report, state, ...(installed ? { installed } : {}) });
+        const reply = await this.host.post<NetcafePoll>('poll', {
+          ...this.host.report,
+          state,
+          ...(installed ? { installed } : {}),
+          ...(this.handoff && this.locked ? { lockedTransfer: this.handoff } : {}),
+        });
         this.inventory = undefined;
         this.apply(reply, sequence);
       } catch (error) {
@@ -172,6 +189,51 @@ export class Station {
       } catch {
         this.note = '重启失败，请联系前台';
       }
+    }
+  }
+  async options(): Promise<Selection> {
+    const session = this.session();
+    if (!session || !this.services || this.pending || this.serviceBusy) throw new Refused();
+    const data = await this.host.post<Selection>('options', session);
+    if (!same(session, this.session())) throw new Refused();
+    const file = this.host.serviceFile;
+    const old = file?.read();
+    if (old && !same(session, old)) file?.write(null);
+    this.offerKey = data.offer.clientKey;
+    return { ...data, ...(old && same(session, old) ? { pending: true } : {}) };
+  }
+  async request(intent: Intent | null) {
+    const session = this.session(),
+      file = this.host.serviceFile;
+    if (!session || !file || !this.services || this.pending || this.serviceBusy) return '当前不能提交，请联系员工';
+    this.serviceBusy = true;
+    try {
+      const old = file.read();
+      if (old && !same(session, old)) return '本次使用已变化，请刷新';
+      if (!old) {
+        if (!intent || !this.offerKey || intent.offer?.clientKey !== this.offerKey) return '请重新选择服务';
+        const value = { ...session, offer: { clientKey: this.offerKey }, body: intent.body };
+        if (JSON.stringify(value).length > 8192) return '申请内容过长';
+        file.write(value);
+        if (JSON.stringify(file.read()) !== JSON.stringify(value)) return '未能保存操作，未发送';
+        this.offerKey = '';
+      } else if (intent) return '上次请求结果未确认，请原样重试';
+      const saved = file.read();
+      if (!saved || !same(session, saved)) return '无法核对本机记录';
+      try {
+        const result = await this.host.post<Outcome>('request', saved);
+        if (!Number.isSafeInteger(result.id)) return '结果待确认，请原样重试';
+        file.write(null);
+        return '已送达值班看板，请等员工处理';
+      } catch (error) {
+        if (error instanceof Refused) {
+          file.write(null);
+          return '未能受理，请刷新或联系前台核对';
+        }
+        return '结果待确认，请原样重试';
+      }
+    } finally {
+      this.serviceBusy = false;
     }
   }
   screen(): GuestScreen;
@@ -202,8 +264,10 @@ export class Station {
     const { mac, hostname } = this.host.report;
     const info = {
       seat: shown,
+      ...(this.transferHold && (seat.status === 'maintenance' || seat.status === 'ended') ? { transferHold: this.transferHold } : {}),
       autoRestart: !this.host.simulation && !!this.host.restart,
       label: hostname + ' · ' + mac.replaceAll(':', '').slice(-4).toUpperCase(),
+      ...(this.services && seat.status === 'active' && this.host.serviceFile ? { services: true } : {}),
       timezone: this.timezone,
       tariff: seat.status === 'locked' ? this.tariff : null,
       pending: !!this.pending,

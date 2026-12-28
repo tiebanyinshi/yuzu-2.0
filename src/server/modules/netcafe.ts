@@ -12,7 +12,8 @@ import { currentStoreId, runInStore } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { findKey, setTxTimeouts } from './frontdesk/index';
 import { enabledStore, gameList, netcafeOperator, registerNetcafeAdmin } from './netcafe-admin';
-import { readNetcafeSeat } from './netcafe-seat';
+import { readNetcafeSeat, transferAt } from './netcafe-seat';
+import { registerNetcafeServices } from './netcafe-services';
 import { endRequestHash, endUsage, netcafeTariff } from './usages';
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -31,6 +32,7 @@ const pollInput = z
     shellVersion: z.string().regex(/^[\w.+-]{1,64}$/),
     state: z.enum(['locked', 'active', 'restarting']),
     installed: z.array(id).max(2000).optional(),
+    lockedTransfer: id.optional(),
   })
   .strict();
 const usage = z.object({ usageId: id, bindingVersion: id }).strict();
@@ -120,6 +122,11 @@ async function heartbeat(deps: Deps, auth: Credentials, raw: unknown): Promise<N
         await tx`UPDATE netcafe_machines SET shell_version=${body.shellVersion},last_ip=${auth.ip},last_seen_at=${now},last_state=${body.state},
         boot_key_hash=${auth.boot},installed_games=${inventory} WHERE store_id=${store} AND id=${m.id}`;
       }
+      if (body.lockedTransfer && body.state !== 'active') {
+        await tx`UPDATE netcafe_requests SET locked_at=now() WHERE store_id=${store} AND id=${body.lockedTransfer} AND machine_id=${m.id}
+          AND kind='transfer' AND status='accepted' AND locked_at IS NULL AND id IN
+          (SELECT id FROM netcafe_requests WHERE store_id=${store} AND id=${body.lockedTransfer} FOR UPDATE SKIP LOCKED)`;
+      }
       return true;
     })
     .catch((error) => {
@@ -132,7 +139,19 @@ async function heartbeat(deps: Deps, auth: Credentials, raw: unknown): Promise<N
     const seat = await readNetcafeSeat(tx, machine.spaceId, new Date());
     const tariff = machine.spaceId && seat.status === 'locked' ? await netcafeTariff(tx, machine.spaceId) : null;
     const endEnabled = seat.status === 'active' && !!(await netcafeOperator(tx, deps));
-    return { instance: deps.config.instance, timezone: deps.config.timezone, tariff, seat, bindingVersion: machine.bindingVersion, endEnabled };
+    const move = machine.spaceId && seat.status === 'maintenance' ? await transferAt(tx, machine.spaceId) : null;
+    const services = enabledStore(deps).features?.some((f) => f !== 'power');
+    return {
+      instance: deps.config.instance,
+      timezone: deps.config.timezone,
+      tariff,
+      seat,
+      bindingVersion: machine.bindingVersion,
+      endEnabled,
+      ...(services ? { services: true } : {}),
+      ...(move ? ({ transferHold: move.spaceId === machine.spaceId ? 'source' : 'destination' } as const) : {}),
+      ...(move?.spaceId === machine.spaceId && move?.status === 'accepted' ? { handoff: move.id } : {}),
+    };
   });
 }
 
@@ -164,7 +183,7 @@ async function finish(deps: Deps, auth: Credentials, raw: unknown, lookup: boole
       ...token,
       verify: async (tx, spaceId) => {
         const current = await inSession(tx, auth, input, true);
-        if (current.id !== m.id || current.spaceId !== spaceId) throw deny();
+        if (current.id !== m.id || (current.spaceId !== spaceId && (!current.spaceId || (await transferAt(tx, current.spaceId))?.spaceId !== spaceId))) throw deny();
       },
     },
   );
@@ -216,6 +235,7 @@ export function registerNetcafeRoutes(app: FastifyInstance, deps: Deps) {
       return runInStore(enabledStore(deps).storeId, () => fn(auth, req.body), req.id);
     });
   };
+  registerNetcafeServices(app, deps, endpoint, deviceOf);
   // 装机时只读核对，不能创建电脑、抢占正在运行的启动凭据或延长在线时间。
   endpoint('check', (auth, raw) =>
     readSnapshot(deps.sql, async (tx) => {
