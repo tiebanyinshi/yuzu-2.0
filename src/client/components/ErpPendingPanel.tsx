@@ -270,7 +270,7 @@ export function ErpPendingPanel({
       lookupErpOp(op)
         .then((r) => {
           if (!r.found && !r.abandoned) return;
-          removeErpPending(op.key);
+          removeErpPending(op);
           void qc.invalidateQueries({ queryKey: ['inv'] });
           if (r.found) {
             toast({ tone: 'success', title: `已查回：${ERP_OP_LABELS[op.type]}已登记`, body: `${op.summary}。只登记了一次，不用重新填写。` });
@@ -303,7 +303,7 @@ function PendingRow({ op, onFound }: { op: ErpPendingOp; onFound?: (op: ErpPendi
   const label = ERP_OP_LABELS[op.type];
 
   const settle = (r: ErpOpLookup | null, ref: ErpOpRef | null) => {
-    removeErpPending(op.key);
+    removeErpPending(op);
     void qc.invalidateQueries({ queryKey: ['inv'] });
     if (ref) {
       toast({ tone: 'success', title: `${label}已登记`, body: `${op.summary}。只登记了一次。` });

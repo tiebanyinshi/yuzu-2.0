@@ -65,7 +65,7 @@ describe('本机结果待确认', () => {
     expect(records.get(wallet)).toBe(original);
     savePending(member);
     expect(JSON.parse(records.get(wallet)!)).toHaveLength(2);
-    removePending(member.key);
+    removePending(member);
     expect(records.get(wallet)).toBe(original);
   });
   it('夹着无法识别的旧条目时，已知条目仍可查回，新增与删除都不能丢掉旧条目', () => {
@@ -74,7 +74,7 @@ describe('本机结果待确认', () => {
     records.set(wallet, JSON.stringify([earlier, ...kept]));
     expect(findPending(1, 'recharge')?.key).toBe('earlier');
     savePending(member);
-    removePending(member.key);
+    removePending(member);
     expect(JSON.parse(records.get(wallet)!)).toEqual([earlier, ...kept]);
   });
 
@@ -100,6 +100,36 @@ describe('本机结果待确认', () => {
       expect(() => savePending(member)).toThrow(PendingStoreError);
       expect(records.get(wallet)).toBe(raw);
     }
+  });
+  it('会员交易确认后写回失败，只在本页隐藏原请求，不能连同另一页的同号异单一起隐藏或清除', () => {
+    const original = { ...member, key: 'member-write-failure' };
+    savePending(original);
+    vi.spyOn(storage, 'removeItem').mockImplementationOnce(() => {
+      throw new Error('临时只读');
+    });
+    removePending(original);
+    expect(findPending(original.memberId, original.type)).toBeUndefined();
+    const changed = { ...original, body: { ...member, amount: 200 } };
+    records.set(wallet, JSON.stringify([changed]));
+    expect(findPending(original.memberId, original.type)).toEqual(changed);
+    savePending({ ...member, key: 'another' });
+    expect(JSON.parse(records.get(wallet)!)[0]).toEqual(changed);
+  });
+  it('ERP 收到旧请求的成功或超时后，不能删除或改写另一页留下的同号不同内容', async () => {
+    const changed = JSON.stringify([{ ...pin, body: { clientKey: pin.key, version: 2 }, createdAt: member.createdAt }]);
+    const post = vi.spyOn(api, 'post').mockImplementationOnce(async () => {
+      records.set(erp, changed);
+      return {};
+    });
+    await sendErpOp(pin);
+    expect(records.get(erp)).toBe(changed);
+    records.delete(erp);
+    post.mockImplementationOnce(async () => {
+      records.set(erp, changed);
+      throw new UncertainError('network');
+    });
+    await expect(sendErpOp(pin)).rejects.toBeInstanceOf(UncertainError);
+    expect(records.get(erp)).toBe(changed);
   });
   it('ERP 首次读失败时不把旧的待确认单当作首次提交清掉', async () => {
     const post = vi.spyOn(api, 'post').mockRejectedValue(new ApiError(409, 'BUSY', '忙'));
@@ -134,7 +164,7 @@ describe('本机结果待确认', () => {
     await expect(sendErpOp(op)).rejects.toBeInstanceOf(ApiError);
     expect(JSON.parse(records.get(erp)!)).toMatchObject([{ key: op.key, uncertain: true }]);
     expect(post).toHaveBeenCalledTimes(2);
-    removeErpPending(op.key);
+    removeErpPending(op);
     expect(records.has(erp)).toBe(false);
     expect(canResendErpOp(op)).toBe(false);
   });
@@ -157,6 +187,36 @@ describe('网络恢复后的发牌重提', () => {
     summary: '接待',
     amount: null,
   };
+  it('查回期间同号的请求已被替换或重复，不得用旧结果删除记录', async () => {
+    const get = vi.spyOn(api, 'get');
+    for (const replacement of [[{ ...op, body: { ...body, joinVisitId: 8 } }], [op, op], [op, { key, future: true }]]) {
+      const changed = JSON.stringify(replacement);
+      records.set(storageKey, JSON.stringify([op]));
+      get.mockImplementationOnce(async () => {
+        records.set(storageKey, changed);
+        return { found: false, abandoned: true };
+      });
+      await reconcilePending(op, true);
+      expect(records.get(storageKey)).toBe(changed);
+    }
+  });
+  it('另一个标签已在按原号核对时，不排队补发，下一次可再查', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ found: false });
+    const post = vi.spyOn(api, 'post').mockResolvedValue({});
+    const request = vi.fn(async (_name: string, _options: unknown, run: (lock: object | null) => Promise<unknown>) => run(null));
+    vi.stubGlobal('navigator', { locks: { request } });
+    records.set(storageKey, JSON.stringify([op]));
+    expect(await reconcilePending(op, true)).toEqual({ kind: 'pending' });
+    expect(request).toHaveBeenCalledWith(expect.stringContaining(key), { ifAvailable: true }, expect.any(Function));
+    expect(get).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    request.mockRejectedValueOnce(new Error('不允许使用锁'));
+    expect(await reconcilePending(op, true)).toEqual({ kind: 'pending' });
+    expect(post).not.toHaveBeenCalled();
+    request.mockImplementationOnce(async (_name, _options, run) => run({}));
+    expect(await reconcilePending(op, true)).toMatchObject({ kind: 'resent' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
   it('查回期间其他页面已经处理，或原记录对不上时，不自动发出写请求', async () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue({ found: false });
     const post = vi.spyOn(api, 'post').mockResolvedValue({});

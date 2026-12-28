@@ -325,9 +325,7 @@ const listeners = new Set<() => void>();
 const inFlight = new Set<string>();
 /** 正由打开的对话框处理的编号：顶部提醒不显示、不抢先自动查回，避免对话框里的内容被悄悄解锁 */
 const claimed = new Set<string>();
-/** 已有结论、但本机删不掉记录的编号：本页先隐藏，下次进入页面自动查回后再删 */
-const settled = new Set<string>();
-const { readAll, persist, invalidate, remember, match } = pendingStorage<FrontdeskPendingOp>(STORAGE_KEY, settled, isTrustedPending);
+const { readAll, invalidate, remember, remove, patch, match } = pendingStorage<FrontdeskPendingOp>(STORAGE_KEY, isTrustedPending);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复登记，这笔不能提交 */
 export const PENDING_STORE_FAILED = '本机浏览器无法保存「结果待确认」记录（存储不可用或记录有变化），为防止断网后重复发牌或挂账，这笔没有提交。请先核对本机待确认的记录，保留浏览器数据。';
@@ -346,19 +344,9 @@ function save(op: FrontdeskPendingOp): boolean {
   return !!saved;
 }
 
-/** 改一条记录（存不进去就算了：只是少一句提示，记录本身还在） */
-function patchPending(key: string, patch: Partial<FrontdeskPendingOp>) {
-  const list = readAll();
-  if (!list.some((p) => p.key === key)) return;
-  if (persist(list.map((p) => (p.key === key ? { ...p, ...patch } : p)))) notify();
-}
-
-function removeFrontdeskPending(key: string) {
-  transients.delete(key);
-  const list = readAll();
-  if (!list.some((p) => p.key === key)) return;
-  if (!persist(list.filter((p) => p.key !== key))) settled.add(key);
-  notify();
+function removeFrontdeskPending(op: FrontdeskPendingOp) {
+  transients.delete(op.key);
+  if (remove(op)) notify();
 }
 
 function setInFlight(key: string, active: boolean) {
@@ -513,44 +501,57 @@ export async function reconcilePending(op: FrontdeskPendingOp, resend = false): 
   if (reconciling.has(op.key)) return { kind: 'pending' };
   reconciling.add(op.key);
   try {
-    let found: FrontdeskOpLookup;
-    try {
-      found = await api.get<FrontdeskOpLookup>(`${opsPath(op)}?type=${op.type}`);
-    } catch {
-      return { kind: 'pending' };
-    }
-    if (found.found) {
-      removeFrontdeskPending(op.key);
-      settleUnplaced(op);
-      return { kind: 'found', lookup: found };
-    }
-    if (found.abandoned) {
-      removeFrontdeskPending(op.key);
-      return { kind: 'abandoned' };
-    }
-    if (!resend || op.type !== 'checkin' || op.autoRejected) return { kind: 'pending' };
-    // 查回期间另一页可能已经处理，或给记录加了拒绝标记。只按刚读到的本机状态做决定。
-    const current = match(op);
-    const retry = current && current.createdAt === op.createdAt && checkinRetry(current);
-    if (!retry) return { kind: 'pending' };
-    setInFlight(op.key, true);
-    try {
-      const result = await api.post<unknown>(retry.url, retry.body);
-      removeFrontdeskPending(op.key);
-      return { kind: 'resent', result };
-    } catch (error) {
-      if (!isRejected(error)) return { kind: 'pending' };
-      if (error.code === 'OP_ABANDONED') {
-        removeFrontdeskPending(op.key);
-        return { kind: 'abandoned' };
-      }
-      patchPending(op.key, { autoRejected: { at: new Date().toISOString(), message: error.message } });
-      return { kind: 'rejected', message: error.message };
-    } finally {
-      setInFlight(op.key, false);
-    }
+    // 联网事件会同时通知同源各页。抢不到锁就留给持锁页处理，不排队在它完成后再发一遍。
+    // 浏览器不支持时沿用单页去重、原单复核和服务端操作编号。锁不可用或出错时不补发。
+    if (typeof navigator === 'undefined' || !navigator.locks) return await reconcileOnce(op, resend);
+    return await navigator.locks.request(
+      `yuzu.frontdesk.reconcile.${op.key}`,
+      { ifAvailable: true },
+      async (lock): Promise<ReconcileOutcome> => (lock ? reconcileOnce(op, resend) : { kind: 'pending' }),
+    );
+  } catch {
+    return { kind: 'pending' };
   } finally {
     reconciling.delete(op.key);
+  }
+}
+
+async function reconcileOnce(op: FrontdeskPendingOp, resend: boolean): Promise<ReconcileOutcome> {
+  let found: FrontdeskOpLookup;
+  try {
+    found = await api.get<FrontdeskOpLookup>(`${opsPath(op)}?type=${op.type}`);
+  } catch {
+    return { kind: 'pending' };
+  }
+  if (found.found) {
+    removeFrontdeskPending(op);
+    settleUnplaced(op);
+    return { kind: 'found', lookup: found };
+  }
+  if (found.abandoned) {
+    removeFrontdeskPending(op);
+    return { kind: 'abandoned' };
+  }
+  if (!resend || op.type !== 'checkin' || op.autoRejected) return { kind: 'pending' };
+  // 查回期间另一页可能已经处理，或给记录加了拒绝标记。只按刚读到的本机状态做决定。
+  const current = match(op);
+  const retry = current && current.createdAt === op.createdAt && checkinRetry(current);
+  if (!retry) return { kind: 'pending' };
+  setInFlight(op.key, true);
+  try {
+    const result = await api.post<unknown>(retry.url, retry.body);
+    removeFrontdeskPending(op);
+    return { kind: 'resent', result };
+  } catch (error) {
+    if (!isRejected(error)) return { kind: 'pending' };
+    if (error.code === 'OP_ABANDONED') {
+      removeFrontdeskPending(op);
+      return { kind: 'abandoned' };
+    }
+    if (patch(op, { autoRejected: { at: new Date().toISOString(), message: error.message } })) notify();
+    return { kind: 'rejected', message: error.message };
+  } finally {
+    setInFlight(op.key, false);
   }
 }
 
@@ -698,7 +699,7 @@ export function useFrontdeskOp<T>(opts: {
         if (transient) transients.set(op.key, transient);
         const extra = transients.get(op.key);
         const result = await api.post<T>(req.url, extra ? extra(req.body) : req.body, askHeaders(op.type, seen));
-        removeFrontdeskPending(op.key);
+        removeFrontdeskPending(op);
         settleUnplaced(op, unplaced.current);
         setState({ phase: 'idle' });
         return result;
@@ -715,7 +716,7 @@ export function useFrontdeskOp<T>(opts: {
               /* 作废没有完成，下面按待确认处理 */
             }
             if (fenced?.found) {
-              removeFrontdeskPending(op.key);
+              removeFrontdeskPending(op);
               settleUnplaced(op, unplaced.current);
               setState({ phase: 'idle' });
               return pick(fenced);
@@ -727,7 +728,7 @@ export function useFrontdeskOp<T>(opts: {
           }
           // 服务端明确拒绝（含该编号已作废）：没有生效
           if (CASH_RULES_STALE_CODES.has(error.code)) void qc.invalidateQueries({ queryKey: ['frontdesk', 'rules'] });
-          removeFrontdeskPending(op.key);
+          removeFrontdeskPending(op);
           // 问的时候照旧算「正在提交」：页面锁着，填好的内容不会被改掉
           const next = await askAgain(error, seen);
           if (next === 'stop') {
@@ -796,16 +797,15 @@ export function useFrontdeskOp<T>(opts: {
 
   const settle = useCallback(
     (op: FrontdeskPendingOp, found: FrontdeskOpLookup): T | null => {
-      const { key } = op;
       if (found.found) {
-        removeFrontdeskPending(key);
+        removeFrontdeskPending(op);
         settleUnplaced(op, unplaced.current);
         setState({ phase: 'idle' });
         return pick(found);
       }
       if (found.abandoned) {
         // 服务端确认已作废：原操作永远不会生效，可以重新填写
-        removeFrontdeskPending(key);
+        removeFrontdeskPending(op);
         setState({ phase: 'idle' });
         return null;
       }

@@ -82,9 +82,9 @@ export function useOperation(spec: OperationSpec) {
   );
 
   const succeed = useCallback(
-    (key: string, result: OperationResult, recovered: boolean) => {
-      removePending(key);
-      unsettledRef.current.delete(key);
+    (op: PendingOp | string, result: OperationResult, recovered: boolean) => {
+      if (typeof op !== 'string') removePending(op);
+      unsettledRef.current.delete(typeof op === 'string' ? op : op.key);
       setState({ status: 'success', result, recovered });
       refreshAfter(result);
     },
@@ -103,7 +103,7 @@ export function useOperation(spec: OperationSpec) {
   /** 服务端确认编号已作废：这笔永远不会入账，删除记录、开始新的一笔 */
   const voided = useCallback(
     (op: PendingOp) => {
-      removePending(op.key);
+      removePending(op);
       unsettledRef.current.delete(op.key);
       reset();
       toast({ tone: 'info', title: `已作废这笔${PENDING_LABELS[op.type]}，没有入账`, body: '原请求即使稍后到达也不会入账，可以重新填写。' });
@@ -122,7 +122,7 @@ export function useOperation(spec: OperationSpec) {
           const res = await abandonOnServer(op);
           if (res.found) {
             const { found: _found, ...result } = res;
-            return succeed(op.key, result, true);
+            return succeed(op, result, true);
           }
           fenced = res.abandoned;
         } catch {
@@ -130,7 +130,7 @@ export function useOperation(spec: OperationSpec) {
         }
         if (!fenced) return setState({ status: 'uncertain', reason: 'network' });
       }
-      removePending(op.key);
+      removePending(op);
       unsettledRef.current.delete(op.key);
       // 编号已作废时，之后的提交换用新编号
       if (fenced && keyRef.current === op.key) keyRef.current = uuid();
@@ -155,7 +155,7 @@ export function useOperation(spec: OperationSpec) {
       setInFlight(op.key, true);
       try {
         const result = await api.post<OperationResult>(op.url, op.body);
-        succeed(op.key, result, result.replayed);
+        succeed(op, result, result.replayed);
       } catch (raw) {
         // 第一次提交被「连不上服务器、没发出去」挡下（8.1.3）：等同被明确拒绝，这笔没处理、填的内容还在；
         // 重提时被挡下照旧待确认（之前那次可能已经入账）
@@ -198,7 +198,7 @@ export function useOperation(spec: OperationSpec) {
       const found = await api.get<OperationLookup>(`/api/operations/${key}?type=${op?.type ?? spec.type}`);
       if (found.found) {
         const { found: _found, ...result } = found;
-        succeed(key, result, true);
+        succeed(op ?? key, result, true);
       } else if (found.abandoned && op) {
         // 已经确认作废（例如作废的答复在网络中丢失，或在另一个页面处理过）
         voided(op);
@@ -233,7 +233,7 @@ export function useOperation(spec: OperationSpec) {
       const res = await abandonOnServer(op);
       if (res.found) {
         const { found: _found, ...result } = res;
-        succeed(op.key, result, true);
+        succeed(op, result, true);
         toast({ tone: 'info', title: `这笔${PENDING_LABELS[op.type]}已经入账，不能作废`, body: '已显示第一次提交的结果，没有重复入账。' });
       } else if (res.abandoned) {
         voided(op);
