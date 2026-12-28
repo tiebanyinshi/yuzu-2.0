@@ -7,9 +7,9 @@
  * 文件分工：这一页留状态、处理函数、全页按键和整体布局；纯数据和纯函数在 issueDeskModel，「这一单」的画面在 IssueDeskOrder，「在店客人」的画面和客人卡上的动作在 IssueDeskGuests。
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { FrontdeskTabs } from './FrontdeskTabs';
-import { FRONTLINE_PATHS, LOCKER_TAB_PATH } from './frontlinePaths';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 import { areaLabel, areaStatuses } from '@shared/desk-areas';
 import type { CashierMemberHit } from '@shared/cashier-member';
 import { isFreeTicket } from '@shared/checkout';
@@ -23,7 +23,6 @@ import {
   normalizeTagCode,
   tagArea,
   tagBlockedText,
-  tagHasLockerAlarm,
   tagIssuable,
   uniqueTagMatch,
   ZONE_LABELS,
@@ -117,8 +116,8 @@ const NO_LEFT: NonNullable<FrontdeskBoard['pendingLeft']> = [];
 /** 页头的工具（店主 2026-12-27：异常待办、高风险、异常手牌、锁牌 / 解锁并成客人、手牌两个待处理）：todos 不开框，同按 F9；lock 从手牌待处理里打开 */
 type IssueTool = { kind: 'todos' | 'exceptions' | 'find' | 'lock' | 'checks'; label: string; count?: number; urgent?: boolean; countId?: string };
 
-/** 页头一行统计：在店、空闲、待清洁、锁具报警、锁定、暂停 / 维修（为 0 不写）、同行几组；停上去看男女各几位 */
-function IssueDeskStats({ stats, canLockers }: { stats: FrontdeskBoard['stats']; canLockers: boolean }) {
+/** 页头一行统计：在店、空闲、锁定、暂停 / 维修（为 0 不写）、同行几组；停上去看男女各几位 */
+function IssueDeskStats({ stats }: { stats: FrontdeskBoard['stats'] }) {
   const z = stats.inStoreByZone;
   const items: [string, number, string?][] = [
     ['在店', stats.inStore],
@@ -129,15 +128,8 @@ function IssueDeskStats({ stats, canLockers }: { stats: FrontdeskBoard['stats'];
   ];
   // 1 米以下儿童（店主 2026-12-17）：不占牌、不算在「在店」里，单写一项；没有时不写
   const kids = stats.kids ?? NO_KIDS;
-  const cleaning = stats.cleaning ?? 0;
-  const alarms = stats.lockerAlarms ?? 0;
-  const syncErrors = stats.lockerSyncErrors ?? 0;
   return (
-    <span
-      className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-ink-3"
-      data-testid="desk-stats"
-      title={`在店 男 ${z.male} · 女 ${z.female}${z.child > 0 ? ` · 童（旧）${z.child}` : ''}`}
-    >
+    <span className="inline-flex flex-wrap gap-x-1 text-[12.5px] text-ink-3" data-testid="desk-stats" title={`在店 男 ${z.male} · 女 ${z.female}${z.child > 0 ? ` · 童（旧）${z.child}` : ''}`}>
       {items.map(([label, n, unit], i) => (
         <span key={label} className="whitespace-nowrap">
           {i > 0 && '· '}
@@ -145,51 +137,6 @@ function IssueDeskStats({ stats, canLockers }: { stats: FrontdeskBoard['stats'];
           {unit}
         </span>
       ))}
-      {cleaning > 0 &&
-        (canLockers ? (
-          <Link
-            to={LOCKER_TAB_PATH}
-            className="whitespace-nowrap font-semibold text-lake underline-offset-2 hover:underline"
-            data-testid="desk-stats-cleaning"
-            title="离场蓝光脏柜：发卡台已自动拦截，点此去柜况确认清扫完灭灯"
-          >
-            · 待清洁 <b className="num">{cleaning}</b>
-          </Link>
-        ) : (
-          <span className="whitespace-nowrap font-semibold text-lake" data-testid="desk-stats-cleaning">
-            · 待清洁 <b className="num">{cleaning}</b>
-          </span>
-        ))}
-      {alarms > 0 &&
-        (canLockers ? (
-          <Link
-            to={LOCKER_TAB_PATH}
-            className="whitespace-nowrap rounded-full bg-clay px-2 py-0.5 text-[12px] font-bold text-paper animate-pulse"
-            data-testid="desk-stats-locker-alarms"
-            title="泰格衣柜锁报警/通讯故障（蓝白灯闪烁）：自动分牌已跳过，点此去柜况处理"
-          >
-            锁具报警 {alarms}
-          </Link>
-        ) : (
-          <span className="whitespace-nowrap rounded-full bg-clay px-2 py-0.5 text-[12px] font-bold text-paper animate-pulse" data-testid="desk-stats-locker-alarms">
-            锁具报警 {alarms}
-          </span>
-        ))}
-      {syncErrors > 0 &&
-        (canLockers ? (
-          <Link
-            to={LOCKER_TAB_PATH}
-            className="whitespace-nowrap font-semibold text-clay underline-offset-2 hover:underline"
-            data-testid="desk-stats-locker-sync-errors"
-            title="泰格衣柜锁有下发失败或待确认记录，点此去柜况一键重试"
-          >
-            · 锁同步异常 <b className="num">{syncErrors}</b>
-          </Link>
-        ) : (
-          <span className="whitespace-nowrap font-semibold text-clay" data-testid="desk-stats-locker-sync-errors">
-            · 锁同步异常 <b className="num">{syncErrors}</b>
-          </span>
-        ))}
       {kidsCount(kids) > 0 && (
         <span className="whitespace-nowrap" data-testid="desk-stats-kids" title="1 米以下儿童：免票、不发牌，记在大人的牌上，不算在「在店」里">
           · 儿童 <b className="num text-yuzu-deep">{kidsCount(kids)}</b>（{kidsLabel(kids)}）
@@ -337,16 +284,11 @@ export function IssueDeskPage() {
   /** 这一格写的是手动进单的张数（敲牌号、点牌进单以后页面自己写的人数）：再敲字母是下一张牌号（#820） */
   const shownManualCount = (s: Sex) => manual[s].length > 0 && buf[s] === String(manual[s].length);
   const op = useFrontdeskOp<CheckinResult>({ type: 'checkin', visitId: null, staffName: session.staff.displayName, pick: (found) => ('checkin' in found ? found.checkin : null) });
-  // 先占住（防并发 BK19，issueDeskHolds.ts）：别处正在发的牌与泰格报警/故障衣柜均排后不优先自动分
+  // 先占住（防并发 BK19，issueDeskHolds.ts）：别处正在发的牌不自动分
   const held = useHeldTags(countFor('male') + countFor('female') + manual.male.length + manual.female.length > 0, op.locked, () => board.refetch());
-  const autoAvoid = useMemo(() => {
-    const out = new Map(held.avoid);
-    for (const t of tags) if (tagHasLockerAlarm(t)) out.set(t.code, 2);
-    return out;
-  }, [held.avoid, tags]);
   // 只跟着两格的人数重算（敲牌号、读卡器打进来的字不改人数，不用每个字都重新分一遍牌）
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const plan = useMemo(() => planTags(tags, areas, countFor, pref, manual, autoAvoid), [tags, areas, countFor('male'), countFor('female'), pref, manual, autoAvoid]);
+  const plan = useMemo(() => planTags(tags, areas, countFor, pref, manual, held.avoid), [tags, areas, countFor('male'), countFor('female'), pref, manual, held.avoid]);
   const allCodes = [...plan.male.codes, ...plan.female.codes];
   const typeCats = cats;
   /** 1 米以下儿童记在哪几张牌上、各几位（男童记第一张男宾牌、女童记第一张女宾牌，没有那一边的记第一张） */
@@ -362,7 +304,7 @@ export function IssueDeskPage() {
     plan,
     manual,
     by: held.by,
-    avoid: autoAvoid,
+    avoid: held.avoid,
     giveBack: (codes) => setManual((m) => ({ male: m.male.filter((c) => !codes.includes(c)), female: m.female.filter((c) => !codes.includes(c)) })),
     carry: (moved) => {
       setMemberOf((x) => carryMarks(x, moved));
@@ -707,7 +649,7 @@ export function IssueDeskPage() {
       const order = areas.filter((a) => a.zone === s && a.state !== 'full').map((a) => a.area);
       const to = order.flatMap((a) =>
         tags
-          .filter((x) => x.zone === s && x.kind === 'normal' && tagArea(x.code) === a && tagIssuable(x) && !used.has(x.code) && !held.by.has(x.code) && !tagHasLockerAlarm(x))
+          .filter((x) => x.zone === s && x.kind === 'normal' && tagArea(x.code) === a && tagIssuable(x) && !used.has(x.code) && !held.by.has(x.code))
           .map((x) => x.code)
           .sort(byCode),
       )[0];
@@ -945,13 +887,6 @@ export function IssueDeskPage() {
     if (t.zone !== 'male' && t.zone !== 'female') return no({ tone: 'error', title: `${code} 是${ZONE_LABELS[t.zone].title}的牌`, body: '这一页只发男宾、女宾的牌' });
     const s: Sex = t.zone;
     if (manual[s].includes(code)) return no({ tone: 'info', title: `${code} 已经在这一单里了` });
-    if (tagHasLockerAlarm(t)) {
-      toast({
-        tone: 'info',
-        title: `注意：${code} 泰格锁具报警`,
-        body: t.lockerSync?.remoteRunStatus === 'comm_fault' ? '该柜通讯故障，建议换一张或先到柜况核对' : '该柜锁具异常（蓝白灯闪烁），建议换一张或先到柜况核对',
-      });
-    }
     const next = [...manual[s], code];
     setManual({ ...manual, [s]: next });
     if (next.length > countFor(s)) setBuf((b) => ({ ...b, [s]: String(next.length) }));
@@ -1233,7 +1168,7 @@ export function IssueDeskPage() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        {stats && <IssueDeskStats stats={stats} canLockers={can('frontdesk.lockers')} />}
+        {stats && <IssueDeskStats stats={stats} />}
         <span className="ml-auto flex flex-wrap items-center gap-1.5" data-testid="issue-tools">
           {(
             [

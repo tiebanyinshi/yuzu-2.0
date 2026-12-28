@@ -73,7 +73,7 @@ import { allocatePayments, countsAtCheckout, PREPAY_REASON, TAG_DEPOSIT_KIND_LAB
 import { cardPassAmounts, leisureExtraLineName, mealExtraName } from '@shared/ticket-pick';
 import { guard } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
-import { dispatchClothesSync, stageClothesLeaveTx } from '../locker-sync';
+import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
 import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
@@ -1036,7 +1036,7 @@ export async function teamLeave(deps: Deps, visitId: number, raw: unknown, ctx: 
       businessDate: await businessDate(tx, deps, at),
     });
     if (releasedTagId !== null) {
-      const staged = await stageClothesLeaveTx(tx, deps, [{ tagId: releasedTagId, source: 'team_leave', reason: '团员先走收牌' }]);
+      const staged = await stageClothesSyncTx(tx, deps, [{ tagId: releasedTagId, mode: 'free', source: 'team_leave', reason: '团员先走收牌关锁' }]);
       releasedTagId = staged[0] ?? null;
     }
     return visitId;
@@ -1235,10 +1235,10 @@ async function teamLeaveTogether(deps: Deps, leadId: number, input: TeamLeaveDat
     await alertOverage(tx, groupId!, await teamExposureOf(tx, deps, groupId!, at), { visitId: leadId });
     await saveKey(tx, key, 'team_leave', requestHash, leadId, ctx.actor.id);
     if (releasedTagIds.length) {
-      releasedTagIds = await stageClothesLeaveTx(
+      releasedTagIds = await stageClothesSyncTx(
         tx,
         deps,
-        releasedTagIds.map((tagId) => ({ tagId, source: 'team_leave' as const, reason: '团员先走收牌' })),
+        releasedTagIds.map((tagId) => ({ tagId, mode: 'free' as const, source: 'team_leave' as const, reason: '团员先走收牌关锁' })),
       );
     }
     return leadId;
