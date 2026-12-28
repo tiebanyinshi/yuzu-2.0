@@ -1091,6 +1091,7 @@ export function CashierDeskPage() {
     cmdUnreturned,
     cmdReduce,
   } = cashierDeskCommands({
+    qc,
     askFor,
     toast,
     refresh,

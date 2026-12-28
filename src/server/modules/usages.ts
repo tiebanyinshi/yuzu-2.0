@@ -68,7 +68,7 @@ import { docDateSchema } from './inventory/common';
 import { assertBillUnlocked, assertCanFix, businessDate, hashRequest, type LockedVisit, loadFrontdeskRules, lockVisits, nextDocNo, runIdempotent, saveKey } from './frontdesk/common';
 import { assertVisitWritable } from './frontdesk/index';
 import { loadPricedItems } from './pricing';
-import { loadRoomCenterRules } from './room-center-fees';
+import { loadRoomCenterRules, loadStoredRoomCenterRules } from './room-center-fees';
 import { catalogPartyRoomPrices, type LegacyPartyUse } from './room-price';
 import { leisureExclusiveTypesOf, loadPlayPass, zeroForPlayPass } from './play-pass-data';
 import { leaveUsages, locateUsage } from './locations';
@@ -1148,7 +1148,7 @@ export interface UsageCheckoutRequest {
  * 门店开关关着的拒绝（先「结束使用」）
  */
 export async function planUsageCheckoutsTx(tx: Tx, a: { visitIds: number[]; requests: readonly UsageCheckoutRequest[]; at: Date }): Promise<CashierUsageDue[]> {
-  const on = (await loadRoomCenterRules(tx)).newRoomFee.enabled;
+  const on = (await loadStoredRoomCenterRules(tx)).newRoomFee.enabled;
   if (a.requests.length === 0 && !on) return [];
   if (!on) throw unprocessable('USAGE_CHECKOUT_OFF', '收银台「结束并结账」要门店打开「新房费计价」以后才能用；请先「结束使用」把房费挂上，再结账');
   const dues = new Map((await cashierUsageDues(tx, a.visitIds, a.at)).map((d) => [d.usageId, d]));

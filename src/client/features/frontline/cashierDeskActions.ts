@@ -56,7 +56,7 @@ import type { ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
 import { askRefundRef } from './cashierDeskStay';
-import { askAwayPlan, awayPendingOf, awayTargetsOf, type AwayPlan } from './cashierDeskAway';
+import { applyAwayUnlock, askAwayPlan, awayPendingOf, awayTargetsOf, type AwayPlan } from './cashierDeskAway';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { pinInto } from './deskMember';
 import { attachedTxIdsOf, type PayRow, type usePayRows } from '../frontdesk/payments';
@@ -72,6 +72,7 @@ type VisitOp = ReturnType<typeof useFrontdeskOp<VisitDetail>>;
  * 不是 hook：CashierDeskPage 每次渲染把此刻的状态传进来现做一份，要放在这些状态都声明完以后调。
  */
 export function cashierDeskCommands({
+  qc,
   askFor,
   toast,
   refresh,
@@ -122,6 +123,7 @@ export function cashierDeskCommands({
   remarkRemoveReasons,
   shiftReady,
 }: {
+  qc: QueryClient;
   askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
   toast: ReturnType<typeof useToast>;
   refresh: ReturnType<typeof useRefreshFrontdesk>;
@@ -212,6 +214,7 @@ export function cashierDeskCommands({
         amount: null,
       }));
       if (done) {
+        applyAwayUnlock(qc, x.id, x.awayLock.id, done);
         refreshTeam([x.id]);
         toast({ tone: 'success', title: `手牌 ${x.tag.code} 已解锁`, body: '客人可以接着消费；收过的预付结账时自动算' });
       }

@@ -1,14 +1,71 @@
 // 外出改版第一版（店主 2026-12-13 AW2–AW7，docs/CASHIER_REVAMP.md 第 16 节）的页面小工具：F2 锁哪几张、F2 那一问、
 // 收款区的「应收」、应收变了按新的数接着收、几种方式合着收的说法、收款区灰着的几种；能刷谁的会员卡、最多付多少（AW19）。秒级，不连数据库。
 import { describe, expect, it } from 'vitest';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { fk } from '../src/client/features/frontdesk/queries';
 import { test } from './steps';
 import { awayDepositMethodsText } from '../src/shared/away-lock';
 import { TAG_DEPOSIT_METHOD_LABELS } from '../src/shared/tag-deposit';
 import type { Ask, Mate } from '../src/client/features/frontline/cashierDeskModel';
 import { CMDS as DESK_COMMANDS, payMethodsOf } from '../src/client/features/frontline/cashierDeskModel';
-import { AWAY_PAY_OFF, askAwayPlan, awayDoneText, awayMembersOf, awayPayRows, awayPendingOf, awayPlanWithDues, awayTargetsOf, type AwayPlan } from '../src/client/features/frontline/cashierDeskAway';
+import {
+  AWAY_PAY_OFF,
+  applyAwayUnlock,
+  askAwayPlan,
+  awayDoneText,
+  awayMembersOf,
+  awayPayRows,
+  awayPendingOf,
+  awayPlanWithDues,
+  awayTargetsOf,
+  type AwayPlan,
+} from '../src/client/features/frontline/cashierDeskAway';
 import type { FrontdeskPendingOp } from '../src/client/features/frontdesk/pending';
-import type { VisitBatchItem } from '../src/shared/frontdesk';
+import type { VisitBatchItem, VisitDetail } from '../src/shared/frontdesk';
+
+describe('解锁成功后立即再按 F2', () => {
+  const key = fk.visit(1);
+  const locked = { id: 1, status: 'open', awayLock: { id: 11 }, awaySince: '2026-12-27T10:00:00Z', bill: { amountCents: 12800 } } as VisitDetail;
+  const result = { ...locked, awayLock: null, awaySince: null, bill: { ...locked.bill, amountCents: 0 } };
+
+  it('清掉对应的锁，不用回包覆盖已经更新的账单', () => {
+    const qc = new QueryClient();
+    qc.setQueryData(key, locked);
+    applyAwayUnlock(qc, 1, 11, result);
+    expect(qc.getQueryData(key)).toEqual({ ...locked, awayLock: null, awaySince: null });
+  });
+
+  it('解锁回包迟到，不动新锁、其他来访、已结账单或未确认解锁的牌', () => {
+    const qc = new QueryClient();
+    qc.setQueryData(key, locked);
+    applyAwayUnlock(qc, 1, 10, result);
+    applyAwayUnlock(qc, 1, 11, { ...result, id: 2 });
+    applyAwayUnlock(qc, 1, 11, locked);
+    applyAwayUnlock(qc, 1, 11, { ...result, awaySince: locked.awaySince });
+    expect(qc.getQueryData(key)).toBe(locked);
+    qc.setQueryData(key, { ...locked, status: 'settled' });
+    applyAwayUnlock(qc, 1, 11, result);
+    expect(qc.getQueryData(key)).toMatchObject({ status: 'settled', awayLock: { id: 11 } });
+  });
+
+  it('同组换牌，只有当前还在用同一把锁占位时才补入详情', () => {
+    const qc = new QueryClient();
+    qc.setQueryData(fk.visitsBatch([1, 2]), [locked]);
+    applyAwayUnlock(qc, 1, 11, result);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    const observer = new QueryObserver(qc, { queryKey: key, queryFn: () => Promise.resolve(result) });
+    const stop = observer.subscribe(() => {});
+    try {
+      applyAwayUnlock(qc, 1, 10, result);
+      expect(qc.getQueryData(key)).toBeUndefined();
+      applyAwayUnlock(qc, 1, 11, result);
+      expect(qc.getQueryData(key)).toEqual(result);
+    } finally {
+      stop();
+      qc.clear();
+    }
+  });
+});
 
 const mate = (visitId: number, tagCode: string, extra: Partial<Mate> = {}): Mate => ({ visitId, tagCode, label: '散客', amountCents: 0, lineCount: 0, ...extra });
 const v = { id: 1, tag: { code: 'A01' } };

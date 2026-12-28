@@ -48,7 +48,7 @@ import { settleSessionsAtCheckout } from '../clockroom';
 import { assertDealSettlable, dealAmountsOf, dealPlanOf, lockTeamBookings, passAmountsOf } from '../group-deal';
 import { locateGone, locateSessionEnd } from '../locations';
 import { settleMemberDiscount } from '../member-discounts';
-import { cashierRoomFees, chargeCashierRoomFeesTx, loadRoomCenterRules, lockRoomFeeRoomsTx } from '../room-center-fees';
+import { cashierRoomFees, chargeCashierRoomFeesTx, loadStoredRoomCenterRules, lockRoomFeeRoomsTx } from '../room-center-fees';
 import { closeStaysAtCheckoutTx, lockStaysForCheckoutTx, planStayCheckoutsTx } from '../rooms';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { recordSaleUsage } from '../stock-usage';
@@ -253,7 +253,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     );
     // 5e-4a（JG45）：收银台「退房并结账」的入住单先锁（房间 → 入住单，与前台退房同一个顺序），再锁来访 → 账单
     const roomCheckouts = input.roomCheckouts ?? [];
-    const lockedStays = await lockStaysForCheckoutTx(tx, roomCheckouts, roomCheckouts.length > 0 && (await loadRoomCenterRules(tx)).newRoomFee.enabled);
+    const lockedStays = await lockStaysForCheckoutTx(tx, roomCheckouts, roomCheckouts.length > 0 && (await loadStoredRoomCenterRules(tx)).newRoomFee.enabled);
     const lockedAll = await lockVisits(tx, allIds);
     for (const p of peek) {
       const v = lockedAll.get(p.id)!;
