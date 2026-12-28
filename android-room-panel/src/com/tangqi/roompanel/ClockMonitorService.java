@@ -20,9 +20,10 @@ import java.util.concurrent.Executors;
 /**
  * 极轻后台钟控守护与语音播报服务（Foreground Service · ~15MB RAM）：
  * 1. 当小为面板退回原厂灯光/空调桌面或进入睡眠屏保时，本服务持续在后台低功耗运行；
- * 2. 前台每 5 秒、后台每 20 秒静默同步 GET /api/room-terminal：
- *    - 实时同步康美/钟房的派钟、加钟、暂停、提前下钟变动；
- *    - 自动滑动续期 yuzu_sid 会话与终端在线心跳（不因后台静置 12 小时掉登录）；
+ * 2. 免账号登录 6 位设备码后台配对（v2.1.0）：
+ *    - 未绑定时前台每 4 秒轮询 GET /api/room-terminal/panel-device，自动领/续 6 位设备码，后台绑好后几秒内自动进入；
+ *    - 覆盖升级自 v2.0.0 且旧终端号登录未过期时，首次自动调用 POST /api/room-terminal/panel-device/adopt 平滑转为 1 年期设备钥匙；
+ *    - 绑定后前台每 5 秒、后台每 20 秒静默同步 GET /api/room-terminal，自动顺延 yuzu_panel_device 钥匙与终端在线心跳；
  * 3. 每秒检查所有上钟中的钟单：
  *    - 距离下钟 5 分钟（可由云端热配置调整）：每张钟同一计划下钟时刻严格只提醒一次；
  *    - 到点下钟：倒计时归零时准时播报一次（即使面板停在小为睡眠屏保也能清晰出声）；
@@ -33,6 +34,7 @@ public final class ClockMonitorService extends Service {
     private static final String CHANNEL_ID = "tangqi_clock_monitor";
     private static final int NOTIFY_ID = 2001;
 
+    private static final long POLL_PAIRING_MS = 4_000L;
     private static final long POLL_FOREGROUND_MS = 5_000L;
     private static final long POLL_BACKGROUND_MS = 20_000L;
     private static final long REMOTE_CFG_INTERVAL_MS = 60_000L;
@@ -46,7 +48,7 @@ public final class ClockMonitorService extends Service {
 
     public static final class Snapshot {
         public final TerminalModels.TerminalView view;
-        public final boolean unauthorized;
+        public final TerminalModels.PanelDeviceState deviceState;
         public final boolean offline;
         public final String lastError;
         public final long lastSyncSuccessMs;
@@ -55,14 +57,14 @@ public final class ClockMonitorService extends Service {
 
         public Snapshot(
                 TerminalModels.TerminalView view,
-                boolean unauthorized,
+                TerminalModels.PanelDeviceState deviceState,
                 boolean offline,
                 String lastError,
                 long lastSyncSuccessMs,
                 long serverNowMs,
                 String lastVoiceLog) {
             this.view = view;
-            this.unauthorized = unauthorized;
+            this.deviceState = deviceState;
             this.offline = offline;
             this.lastError = lastError;
             this.lastSyncSuccessMs = lastSyncSuccessMs;
@@ -84,7 +86,7 @@ public final class ClockMonitorService extends Service {
     private PanelUpdater updater;
 
     private volatile TerminalModels.TerminalView latestView;
-    private volatile boolean latestUnauthorized = false;
+    private volatile TerminalModels.PanelDeviceState latestDeviceState;
     private volatile boolean latestOffline = false;
     private volatile String latestError = "";
     private volatile long lastSyncSuccessMs = 0L;
@@ -194,7 +196,7 @@ public final class ClockMonitorService extends Service {
     public Snapshot currentSnapshot() {
         return new Snapshot(
                 latestView,
-                latestUnauthorized,
+                latestDeviceState,
                 latestOffline,
                 latestError,
                 lastSyncSuccessMs,
@@ -206,7 +208,6 @@ public final class ClockMonitorService extends Service {
     public void acceptFreshView(TerminalModels.TerminalView view) {
         if (view == null) return;
         latestView = view;
-        latestUnauthorized = false;
         latestOffline = false;
         latestError = "";
         lastSyncSuccessMs = System.currentTimeMillis();
@@ -217,12 +218,19 @@ public final class ClockMonitorService extends Service {
         dispatchSnapshot();
     }
 
-    public void markLoggedOut() {
+    /** 管理员在诊断弹窗手动要求重新领 6 位设备码（清除本地配对凭证并立刻领新码） */
+    public void resetPairingAndReenroll() {
+        config.clearPanelDeviceKey();
+        config.clearLegacyAuth();
+        config.clearAdoptClientKey();
+        config.setLastRoomLabel("");
         latestView = null;
-        latestUnauthorized = true;
+        latestDeviceState = null;
         latestOffline = false;
         latestError = "";
+        updateNotificationSummary();
         dispatchSnapshot();
+        triggerImmediateSync();
     }
 
     public void announceStart(String techNo, String itemName, int minutes) {
@@ -258,7 +266,10 @@ public final class ClockMonitorService extends Service {
 
     private void onSecondTick() {
         long nowWall = System.currentTimeMillis();
-        long pollInterval = sUiForeground ? POLL_FOREGROUND_MS : POLL_BACKGROUND_MS;
+        boolean awaitingPair = (latestView == null || !latestView.bound);
+        long pollInterval = sUiForeground
+                ? (awaitingPair ? POLL_PAIRING_MS : POLL_FOREGROUND_MS)
+                : POLL_BACKGROUND_MS;
         if (!PanelConfig.MODE_DEMO.equals(config.getEffectiveMode()) && (nowWall - lastPollAtMs) >= pollInterval) {
             syncTerminalAsync();
         }
@@ -322,37 +333,42 @@ public final class ClockMonitorService extends Service {
 
     private void syncTerminalAsync() {
         if (pollInFlight) return;
-        if (config.getSessionToken().isEmpty()) {
-            latestUnauthorized = true;
-            latestOffline = false;
-            dispatchSnapshot();
-            return;
-        }
         pollInFlight = true;
         lastPollAtMs = System.currentTimeMillis();
         netExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    RoomApiClient.ApiResponse res = api.fetchTerminalView();
-                    if (res.isOk()) {
-                        TerminalModels.TerminalView view = TerminalModels.TerminalView.fromJson(res.json);
-                        latestView = view;
-                        latestUnauthorized = false;
-                        latestOffline = false;
-                        latestError = "";
-                        lastSyncSuccessMs = System.currentTimeMillis();
-                        if (view.bound && !view.roomLabel.isEmpty()) {
-                            config.setLastRoomLabel(view.roomLabel);
+                    boolean hasPanelKey = !config.getPanelDeviceKey().isEmpty();
+                    boolean wasBound = latestView != null && latestView.bound;
+                    if (hasPanelKey && (wasBound || latestDeviceState == null || latestDeviceState.isBound())) {
+                        RoomApiClient.ApiResponse res = api.fetchTerminalView();
+                        if (res.isOk()) {
+                            TerminalModels.TerminalView view = TerminalModels.TerminalView.fromJson(res.json);
+                            if (view.bound) {
+                                latestView = view;
+                                latestDeviceState = new TerminalModels.PanelDeviceState("bound", "panel", "", -1L, view.serverTimeMs, 0, view.roomLabel, "");
+                                latestOffline = false;
+                                latestError = "";
+                                lastSyncSuccessMs = System.currentTimeMillis();
+                                if (!view.roomLabel.isEmpty()) {
+                                    config.setLastRoomLabel(view.roomLabel);
+                                }
+                                updateNotificationSummary();
+                                dispatchSnapshot();
+                                return;
+                            }
+                            latestView = null;
+                            syncPairingStateLocked();
+                        } else if (res.isNotBound() || res.isUnauthorized() || res.isAccountOff()) {
+                            latestView = null;
+                            syncPairingStateLocked();
+                        } else {
+                            latestOffline = true;
+                            latestError = res.displayError("同步门店系统失败");
                         }
-                    } else if (res.isUnauthorized()) {
-                        latestUnauthorized = true;
-                        latestOffline = false;
-                        latestError = res.displayError("终端登录已失效");
-                        config.clearSessionOnly();
                     } else {
-                        latestOffline = true;
-                        latestError = res.displayError("同步门店系统失败");
+                        syncPairingStateLocked();
                     }
                     updateNotificationSummary();
                     dispatchSnapshot();
@@ -365,6 +381,91 @@ public final class ClockMonitorService extends Service {
                 }
             }
         });
+    }
+
+    /** 免登 6 位设备码配对状态机（运行在 netExecutor 线程内） */
+    private void syncPairingStateLocked() {
+        RoomApiClient.ApiResponse stRes = api.fetchPanelDeviceState();
+        if (!stRes.isOk()) {
+            latestOffline = true;
+            latestError = stRes.displayError("连接门店系统获取 6 位设备码失败");
+            return;
+        }
+        TerminalModels.PanelDeviceState st = TerminalModels.PanelDeviceState.fromJson(stRes.json);
+
+        // v2.0.0 升级平滑迁移：旧终端号登录尚有效且已绑房时，携带持久化 clientKey 自动转为 1 年期设备钥匙；
+        // 结果待确认（断网/超时/5xx/丢失 Set-Cookie）时绝不清空旧凭证也不转去领新号，下一轮用同一 clientKey 原样重提即可恢复
+        if (st.isLegacy()) {
+            String adoptKey = config.getOrCreateAdoptClientKey();
+            if (adoptKey.isEmpty()) {
+                latestOffline = true;
+                latestError = "无法写入本机迁移编号，已保留原绑定状态，请检查存储后重试";
+                return;
+            }
+            RoomApiClient.ApiResponse adoptRes = api.adoptPanelDevice(adoptKey);
+            TerminalModels.PanelDeviceState adopted = adoptRes.json != null
+                    ? TerminalModels.PanelDeviceState.fromJson(adoptRes.json)
+                    : null;
+            String adoptedState = adopted != null ? adopted.state : "";
+            boolean savedNewKey = !config.getPanelDeviceKey().isEmpty();
+            PanelLogic.AdoptOutcome outcome = PanelLogic.classifyAdoptResult(
+                    adoptRes.status, adoptRes.networkError, adoptRes.errorCode, savedNewKey, adoptedState);
+            if (outcome == PanelLogic.AdoptOutcome.CONFIRMED && adopted != null) {
+                config.clearLegacyAuth();
+                config.clearAdoptClientKey();
+                st = adopted;
+            } else if (outcome == PanelLogic.AdoptOutcome.RETRY_KEEP_LEGACY) {
+                latestOffline = true;
+                latestError = adoptRes.displayError("正在平滑升级免账号设备凭证，网络异常将保留原绑定并自动重试");
+                return;
+            } else {
+                // 明确 4xx 业务拒绝（旧登录失效或房间已被后台换绑其他面板）：清理旧凭证后转入 6 位设备码配对
+                config.clearLegacyAuth();
+                config.clearAdoptClientKey();
+                RoomApiClient.ApiResponse enrollRes = api.enrollPanelDevice();
+                if (!enrollRes.isOk()) {
+                    latestOffline = true;
+                    latestError = enrollRes.displayError("领取 6 位设备码失败");
+                    return;
+                }
+                st = TerminalModels.PanelDeviceState.fromJson(enrollRes.json);
+            }
+        }
+
+        long serverNow = st.serverTimeMs > 0L ? st.serverTimeMs : currentServerNowMs();
+        if (PanelLogic.shouldEnrollPairCode(st.state, st.expiresAtMs, serverNow)) {
+            RoomApiClient.ApiResponse enrollRes = api.enrollPanelDevice();
+            if (!enrollRes.isOk()) {
+                latestOffline = true;
+                latestError = enrollRes.displayError("领取 6 位设备码失败");
+                return;
+            }
+            st = TerminalModels.PanelDeviceState.fromJson(enrollRes.json);
+        }
+
+        latestDeviceState = st;
+        if (st.isBound()) {
+            RoomApiClient.ApiResponse viewRes = api.fetchTerminalView();
+            if (viewRes.isOk()) {
+                TerminalModels.TerminalView view = TerminalModels.TerminalView.fromJson(viewRes.json);
+                latestView = view;
+                latestOffline = false;
+                latestError = "";
+                lastSyncSuccessMs = System.currentTimeMillis();
+                if (view.bound && !view.roomLabel.isEmpty()) {
+                    config.setLastRoomLabel(view.roomLabel);
+                }
+            } else {
+                latestOffline = true;
+                latestError = viewRes.displayError("已绑定房间，正在同步本房钟单…");
+            }
+            return;
+        }
+
+        latestView = null;
+        latestOffline = false;
+        latestError = "";
+        lastSyncSuccessMs = System.currentTimeMillis();
     }
 
     private void checkRemoteConfigAsync() {

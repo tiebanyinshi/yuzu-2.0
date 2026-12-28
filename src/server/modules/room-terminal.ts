@@ -15,8 +15,9 @@
 // 锁（docs/LOCKING.md「包房终端」）：暂停 / 恢复与上钟、下钟同一顺序——技师队列 → 钟单一行；申请与呼叫各锁自己那一行（不碰账、不碰钟单）。
 
 import { createHash } from 'node:crypto';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
+import { PANEL_DEVICE_COOKIE } from '@shared/guest-massage-device';
 import {
   BIND_LOGIN_MINUTES,
   DEVICE_KEY_PATTERN,
@@ -59,7 +60,7 @@ import { guard, guardAny } from '../auth/guard';
 import { hashSessionToken, SESSION_COOKIE } from '../auth/session';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
-import { conflict, notFound, unprocessable } from '../lib/errors';
+import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { longPoll } from '../lib/long-poll';
@@ -108,7 +109,7 @@ export const deviceOf = (req: FastifyRequest) => deviceHashOf(req.cookies[ROOM_T
  * 这台设备绑的终端（只认本店、还在用的）；没绑为 null。
  * 按设备绑的：登录的账号（终端号）+ 这台设备的钥匙；旧做法（device_hash 为空）只认账号——一个账号有旧做法的那一行时绑不了设备（bindDevice 拦），两种不会同时有
  */
-async function boundOf(db: Db, actor: Actor, device: string | null): Promise<Bound | null> {
+export async function boundOf(db: Db, actor: Actor, device: string | null): Promise<Bound | null> {
   const [t] = await db<Bound[]>`
     SELECT id, space_id, note, device_hash IS NOT NULL AS by_device FROM room_terminals
     WHERE staff_id = ${actor.id} AND active AND store_id = ${currentStoreId()} AND (device_hash IS NULL OR device_hash = ${device})
@@ -298,12 +299,10 @@ export async function touchTerminalSeen(db: Db, terminalId: number): Promise<voi
     WHERE id = ${terminalId} AND (last_seen_at IS NULL OR last_seen_at < now() - make_interval(secs => ${SEEN_THROTTLE_SECONDS}))`;
 }
 
-/** 终端整页：绑的房间、房里还没结束的钟、今天的申请与呼叫（顺便记「最近在线」） */
-export async function terminalView(deps: Deps, actor: Actor, deviceHash: string | null): Promise<TerminalView> {
+/** 已知绑定行的终端整页视图（供旧登录绑房与 6 位设备码免登包房钟控面板共用） */
+export async function terminalViewForBound(deps: Deps, t: Bound): Promise<TerminalView> {
   const { sql } = deps;
-  const t = await boundOf(sql, actor, deviceHash);
   const serverTime = new Date().toISOString();
-  if (!t) return { serverTime, terminal: null, room: null, sessions: [], requests: [], calls: [] };
   await touchTerminalSeen(sql, t.id);
   const [room] = await sql<RoomRow[]>`${roomsSql(sql)} WHERE sp.id = ${t.spaceId}`;
   const { sessions } = await roomSessions(deps, t.spaceId);
@@ -320,6 +319,14 @@ export async function terminalView(deps: Deps, actor: Actor, deviceHash: string 
     requests: requests.map(requestView),
     calls: calls.map(callView),
   };
+}
+
+/** 终端整页：绑的房间、房里还没结束的钟、今天的申请与呼叫（顺便记「最近在线」） */
+export async function terminalView(deps: Deps, actor: Actor, deviceHash: string | null): Promise<TerminalView> {
+  const { sql } = deps;
+  const t = await boundOf(sql, actor, deviceHash);
+  if (!t) return { serverTime: new Date().toISOString(), terminal: null, room: null, sessions: [], requests: [], calls: [] };
+  return terminalViewForBound(deps, t);
 }
 
 // ───────────────────────── 设备绑房间（店主 2026-12-14） ─────────────────────────
@@ -976,13 +983,23 @@ export async function unbindTerminal(deps: Deps, id: number, ctx: OpContext): Pr
 
 export function registerRoomTerminalRoutes(app: FastifyInstance, deps: Deps) {
   const { sql, config } = deps;
-  const terminal = guard('technician.roomTerminal');
-  const view = (req: FastifyRequest) => terminalView(deps, req.actor, deviceOf(req));
-  const bound = (req: FastifyRequest) => requireBound(sql, req.actor, deviceOf(req));
+  const legacyTerminal = guard('technician.roomTerminal');
+  /** 包房钟控面板 6 位码配对免登守卫（店主 2026-12-28）：带有效 yuzu_panel_device 钥匙且已绑 → 放行；没带钥匙照旧走终端号登录 */
+  const terminal: preHandlerAsyncHookHandler = async function (this: FastifyInstance, req, reply) {
+    const d = req.panelDevice;
+    if (d) {
+      if (d.bound && d.actor) return;
+      if (d.bound) throw new AppError(403, 'TERMINAL_ACCOUNT_OFF', '这台面板背后的终端号账号停用了：请店长在后台处理');
+      throw conflict('TERMINAL_NOT_BOUND', '这台面板还没绑房间：请管理员在后台输入面板上显示的 6 位设备码');
+    }
+    return legacyTerminal.call(this, req, reply);
+  };
+  const view = (req: FastifyRequest) => (req.panelDevice?.bound ? terminalViewForBound(deps, req.panelDevice.bound) : terminalView(deps, req.actor, deviceOf(req)));
+  const bound = (req: FastifyRequest) => (req.panelDevice?.bound ? Promise.resolve(req.panelDevice.bound) : requireBound(sql, req.actor, deviceOf(req)));
   const id = (req: FastifyRequest) => parse(idParam, req.params).id;
   /** 设备钥匙的 Cookie：只发给 /api/room-terminal 下的接口，脚本读不到；一年，设备每次取数据都顺延（与饭堂门口终端同一个写法） */
-  const setDeviceKey = (req: FastifyRequest, reply: FastifyReply, key: string) =>
-    reply.setCookie(ROOM_TERMINAL_DEVICE_COOKIE, key, {
+  const setDeviceKey = (req: FastifyRequest, reply: FastifyReply, key: string, cookieName = ROOM_TERMINAL_DEVICE_COOKIE) =>
+    reply.setCookie(cookieName, key, {
       httpOnly: true,
       sameSite: 'strict',
       secure: req.protocol === 'https' || config.cookieSecure,
@@ -992,13 +1009,18 @@ export function registerRoomTerminalRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/room-terminal', { preHandler: terminal }, async (req, reply) => {
     const v = await view(req);
-    const key = req.cookies[ROOM_TERMINAL_DEVICE_COOKIE];
-    if (v.terminal?.byDevice && key) setDeviceKey(req, reply, key);
+    const panelKey = req.cookies[PANEL_DEVICE_COOKIE];
+    if (req.panelDevice?.bound && panelKey) {
+      setDeviceKey(req, reply, panelKey, PANEL_DEVICE_COOKIE);
+    } else {
+      const key = req.cookies[ROOM_TERMINAL_DEVICE_COOKIE];
+      if (v.terminal?.byDevice && key) setDeviceKey(req, reply, key);
+    }
     return v;
   });
-  // 设备绑房间（店主 2026-12-14）：先取房型、房号与现在能不能绑，再确认绑定
-  app.get('/api/room-terminal/rooms', { preHandler: terminal }, async (req) => bindOptions(sql, req.actor, await bindWindowOf(sql, req)));
-  app.post('/api/room-terminal/bind', { preHandler: terminal }, async (req, reply) => {
+  // 设备自助绑房间（旧版 GeckoView 壳 / 网页端登录 15 分钟内使用；免登 6 位码面板不允许自助改绑房间）
+  app.get('/api/room-terminal/rooms', { preHandler: legacyTerminal }, async (req) => bindOptions(sql, req.actor, await bindWindowOf(sql, req)));
+  app.post('/api/room-terminal/bind', { preHandler: legacyTerminal }, async (req, reply) => {
     const key = await bindDevice(deps, req.body, ctxOf(req), await bindWindowOf(sql, req), req.cookies[ROOM_TERMINAL_DEVICE_COOKIE] ?? null);
     setDeviceKey(req, reply, key);
     return terminalView(deps, req.actor, deviceHashOf(key));

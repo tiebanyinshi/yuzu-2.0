@@ -78,6 +78,7 @@ const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierR
 const ComplaintsPrintPage = lazyPage(() => import('./features/print/ComplaintsPrintPage').then((m) => m.ComplaintsPrintPage));
 const CsReviewsPrintPage = lazyPage(() => import('./features/print/CsReviewsPrintPage').then((m) => m.CsReviewsPrintPage));
 const RoomTerminalPage = lazyPage(() => import('./features/room-terminal/RoomTerminalPage').then((m) => m.RoomTerminalPage));
+const RoomTerminalGate = lazyPage(() => import('./features/room-terminal/RoomTerminalGate').then((m) => m.RoomTerminalGate));
 const GuestSeatPage = lazyPage(() => import('./features/netcafe/GuestSeatPage').then((m) => m.GuestSeatPage));
 const NetcafeAdminPage = lazyPage(() => import('./features/netcafe/NetcafeAdminPage').then((m) => m.NetcafeAdminPage));
 const NetcafeDeskPage = lazyPage(() => import('./features/netcafe/NetcafeDeskPage').then((m) => m.NetcafeDeskPage));
@@ -547,8 +548,13 @@ const router = createBrowserRouter([
   { path: '/guide/screen', element: <Navigate to={SCREEN_PATHS.guide} replace /> },
   // 平板点餐页（8.0.10）：整页是设计师的电子菜单，没有门店系统的导航
   { path: '/emenu', element: <AuthGate shell="bare" />, children: [{ index: true, element: <EmenuPage /> }] },
-  // 包房技师终端（店主 2026-12-09，docs/ROOM_TERMINAL.md）：技师房里的平板整页，没有门店系统的导航
-  { path: '/room-terminal', element: <AuthGate shell="bare" />, children: [{ index: true, element: <RoomTerminalPage /> }] },
+  // 包房技师终端（店主 2026-12-09 / 2026-12-28，docs/ROOM_TERMINAL.md）：
+  // 持有 yuzu_panel_device 免登钥匙或 ?panel=1 的面板经 RoomTerminalGate 免登录直进；普通浏览器走传统 AuthGate
+  {
+    path: '/room-terminal',
+    element: <RoomTerminalGate fallback={<AuthGate shell="bare" />} />,
+    children: [{ index: true, element: <RoomTerminalPage /> }],
+  },
   // 旧座位屏已废除（店主 2026-12-22 技师 0→1 断点 5），书签或旧设备地址自动跳到新版休息按摩 APK
   { path: '/seat-screen', element: <Navigate to="/guest-massage/lounge" replace /> },
   { path: '/seat-screen/*', element: <Navigate to="/guest-massage/lounge" replace /> },
