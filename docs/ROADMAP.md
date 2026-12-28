@@ -163,6 +163,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8117015117) · 新增「跨部门批量开通员工账号」权限配置（店主 2026-12-25），`1166_hr_import_cross_dept.sql`：先记 `position_config_log` 再给 `hr.lead`（人力行政部负责人）追加默认建议权限 `hr.importCrossDept`，不改表结构与已有员工账号、档案、业务数据。回滚见 [1166](rollback/1166_hr_import_cross_dept.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8118518136) · 泰格锁具 V4.0 衣柜同步、前台自动联动与柜况权限收敛（店主 2026-12-27，[设计](LOCKERS_V8149.md)第 9 节，GK1、GK3、GK7–GK9），`1167_taige_locker_sync.sql`、`1168_taige_locker_sync_validate.sql`：新增柜况与衣柜远程开柜权限 `frontdesk.lockers`（默认仅授前厅部负责人与员工、总经办，以及全权限的总裁与技术支持部，先记 `position_config_log` 再写 `position_suggestions`）；新建衣柜同步状态表 `locker_sync_states`，外键与 CHECK 先 `NOT VALID` 再 `VALIDATE`，不改已有账本与业务数据。回滚见 [1168](rollback/1168_taige_locker_sync_validate.down.sql)、[1167](rollback/1167_taige_locker_sync.down.sql)
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8122217473) · 收银台优惠权限重构：WCP 四层级、每单总额统一池与券/会员折扣同享开关（店主 2026-12-27 确认开发，[设计](CASHIER_DISCOUNT_WCP.md)，WCP-D1–WCP-D7），`1169_cashier_discount_wcp.sql`、`1170_cashier_discount_wcp_validate.sql`：`coupon_templates` 与 `benefits` 新增 `stackable boolean NOT NULL DEFAULT false`；增量扩展 `bill_line_discounts_tier_check` 与 `visit_ticket_adjustments_tier_check` 支持 WCP 四层级键 `staff` / `dept_lead` / `gmo` / `president`（保留旧键兼容历史行，先 `NOT VALID` 再 `VALIDATE`）；更新 `yuzu_snapshot_checkout_items` 在可同享券/会员折扣与整单优惠同单时扣除 `coupon_base` 防止折上折分摊。不改已有账本与业务数据。回滚见 [1170](rollback/1170_cashier_discount_wcp_validate.down.sql)、[1169](rollback/1169_cashier_discount_wcp.down.sql)
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8140892577) · 网吧 N4 扩展联测（不设客机自助开台）（店主 2026-12-28，[设计](NETCAFE.md) 第 10 节），`1173_netcafe_requests.sql`、`1174_netcafe_requests_validate.sql`。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8143692242) · 取消手牌押金 / 预付 10 万硬上限（店主 2026-12-28，YJ1，PR #1081），`1175_shift_blind_counts_bigint.sql`：将交班盲点表 `shift_blind_counts.counted_cash` 从 `integer` 无损扩为 `bigint`（与 `shifts.counted_cash` / `expected_cash` 保持一致），避免单笔或累计超过 int4 上限（约 ¥2,147 万）的大额现金押金在交班盲点提交实点时溢出阻塞交班。不改已有数据。回滚见 [1175](rollback/1175_shift_blind_counts_bigint.down.sql)
 
 ## 8. 店主决策（2026-10-29 已签认）
@@ -308,9 +309,9 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 
 店主 2026-12-27 要给门店的网吧上管理系统，定了路线：无盘用现成的商用产品（网维大师一类），游戏菜单与上下机计时计费自研，电脑打开的界面做成汤崎的样子。
 
-- 设计稿：[`docs/NETCAFE.md`](NETCAFE.md)；店主定的 WK1、WK2 与默认做法 WK3–WK16 在 `docs/PENDING_DECISIONS.md`「网吧管理系统」。
+- 设计稿：[`docs/NETCAFE.md`](NETCAFE.md)；已定与待核对事项 WK1–WK20 在 `docs/PENDING_DECISIONS.md`「网吧管理系统」。
 - 归主线。计费沿用休闲娱乐的使用单（8.2.20），补「台位绑电脑」与电脑这一头；外壳在新目录 `netcafe-shell/`，单独打包。
-- 分期：N0 现场选无盘、分网段、问合规（不写代码）；N1 台位绑电脑、锁屏与计时条、看板上的电脑状态；N2 游戏库与游戏菜单；N3 汤崎界面精修；N4 自助上机、机位点餐、换机、远程开关机另排。N1、N2 要迁移，开工时占号。
+- 分期：N0 现场选无盘、分网段、问合规（不写代码）；N1 台位绑电脑、锁屏与计时条、看板上的电脑状态；N2 游戏库与游戏菜单；N3 汤崎界面精修；N4（店主 2026-12-28 定）只保留前台开台，值班看板处理点餐和三类呼叫，同价换机沿用原单。开台唤醒、闭店确认后仅关闭空闲机，当前只模拟。无盘和客机仍需现场验收。
 - **进度**：2026-12-27 N1 机位状态与估算见 [#1053](https://github.com/tiebanyinshi/yuzu-2.0/pull/1053)。后续隔离联测版包含机位报到与绑定、看板提醒、员工开台、客机确认下机、游戏库与启动次数、汤崎菜单与锁屏、独立 Windows 外壳与壁纸。沿用原有计费与挂账。默认关闭，正式和影子实例不能启用。[联测说明](../netcafe-shell/README.md)。无盘、合规、真实机位、游戏账号还原与品牌验收待现场确认。
 
 ## 更新记录

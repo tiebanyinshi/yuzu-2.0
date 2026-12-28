@@ -32,7 +32,7 @@ test('没有外壳凭据时，普通网页无法解锁', async ({ page }) => {
 
 test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({ page }, info) => {
   await page.addInitScript((initial) => {
-    const fake = { current: initial, started: 0, ended: 0 };
+    const fake = { current: { ...initial, services: true }, started: 0, ended: 0 };
     Object.assign(window, {
       fakeStation: fake,
       netcafe: {
@@ -41,6 +41,8 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
           if (next.seat.status !== 'active') return { ...next, games: [] };
           return { ...next, menuVersion: 1, games: knownMenu === 1 ? null : next.games };
         },
+        options: async () => ({ features: ['service', 'food', 'transfer'], targets: [{ id: 1, code: 'NB02', version: 1 }], recent: [], offer: { clientKey: 'lab' } }),
+        request: async (input: { body: { kind: string } }) => '已传送 ' + input.body.kind,
         launch: async (id: number) => {
           fake.started = id;
         },
@@ -78,6 +80,18 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
   await expect(page.getByText('02:00:00')).toBeVisible();
   await expect(page.getByText('20:01')).toBeVisible();
   await expect(page.getByText(/39/)).toBeVisible();
+  await page.getByRole('button', { name: '机位服务', exact: true }).click();
+  const service = page.getByRole('dialog', { name: '机位服务' });
+  await service.getByRole('button', { name: '设备故障' }).click();
+  await expect(service.getByText('已传送 service')).toBeVisible();
+  await service.getByRole('button', { name: '机位点餐' }).click();
+  await service.getByRole('button', { name: '请员工来点餐' }).click();
+  await expect(service.getByText('已传送 food')).toBeVisible();
+  await service.getByRole('button', { name: '换机' }).click();
+  await service.getByRole('button', { name: 'NB02' }).click();
+  await service.getByRole('button', { name: '申请换到 NB02' }).click();
+  await expect(service.getByText('已传送 transfer')).toBeVisible();
+  await service.getByRole('button', { name: '关闭机位服务' }).click();
   await page.getByRole('button', { name: '今日热门' }).click();
   const firstGame = page.getByRole('button', { name: /启动/ }).first();
   await expect(firstGame).toHaveText(/竞速时刻/);

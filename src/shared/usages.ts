@@ -357,6 +357,7 @@ export interface PartyTier {
 export interface UsageBoardSpace {
   /** 只给已有绑定的休闲业态显示电脑状态，不带设备资料。 */
   machine?: NetcafeIndicator;
+  transfer?: { source: string; destination: string; done: boolean };
   id: number;
   code: string;
   displayName: string;

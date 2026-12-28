@@ -4,6 +4,7 @@ import { formatYuan } from '@shared/money';
 import type { GuestScreen, NetcafeBridge } from '@shared/netcafe-games';
 import artwork from './seat-art.json';
 import './guest.css';
+import { SeatServices } from './SeatServices';
 
 declare global {
   interface Window {
@@ -40,32 +41,38 @@ function duration(at: string, start: string) {
 }
 function Welcome({ screen }: { screen: GuestScreen | null }) {
   const seat = screen?.seat;
+  const hold = screen?.transferHold;
   const title =
-    seat?.status === 'locked'
-      ? '请到前台刷手牌开台'
-      : seat?.status === 'offline'
-        ? seat.inUse
-          ? '网络异常，计时照常'
-          : '连接中，请稍候'
-        : seat?.status === 'maintenance'
-          ? '这台电脑正在维护'
-          : seat?.status === 'unbound'
-            ? '等待管理员绑定台位'
-            : seat?.status === 'ended'
-              ? screen?.autoRestart === false || screen?.simulation
-                ? screen?.simulation
-                  ? '已下机，等待模拟重启'
-                  : '已下机，请联系前台重启'
-                : seat.remaining > 0
-                  ? `已下机，${seat.remaining} 秒后重启`
-                  : '已下机，请等待电脑重启'
-              : seat?.status === 'denied'
-                ? '电脑身份未通过核验'
-                : window.netcafe
-                  ? '正在连接机位'
-                  : '请从汤崎机位打开';
-  const note =
-    seat?.status === 'locked'
+    hold === 'source'
+      ? '换机已锁屏，原单继续计时'
+      : hold === 'destination'
+        ? '等待员工确认换机'
+        : seat?.status === 'locked'
+          ? '请到前台刷手牌开台'
+          : seat?.status === 'offline'
+            ? seat.inUse
+              ? '网络异常，计时照常'
+              : '连接中，请稍候'
+            : seat?.status === 'maintenance'
+              ? '这台电脑正在维护'
+              : seat?.status === 'unbound'
+                ? '等待管理员绑定台位'
+                : seat?.status === 'ended'
+                  ? screen?.autoRestart === false || screen?.simulation
+                    ? screen?.simulation
+                      ? '已下机，等待模拟重启'
+                      : '已下机，请联系前台重启'
+                    : seat.remaining > 0
+                      ? `已下机，${seat.remaining} 秒后重启`
+                      : '已下机，请等待电脑重启'
+                  : seat?.status === 'denied'
+                    ? '电脑身份未通过核验'
+                    : window.netcafe
+                      ? '正在连接机位'
+                      : '请从汤崎机位打开';
+  const note = hold
+    ? '请听从员工安排，确认交接后在新机位继续使用。'
+    : seat?.status === 'locked'
       ? '向员工报出台号，开台后这里会自动进入游戏菜单。'
       : seat?.status === 'offline' && seat.inUse
         ? '已打开的游戏可以继续。连接恢复前，结束使用请联系前台。'
@@ -82,9 +89,9 @@ function Welcome({ screen }: { screen: GuestScreen | null }) {
       <section>
         <div className="nc-eyebrow">
           {screen?.simulation ? '模拟机位 · ' : ''}
-          {seat?.status === 'locked' ? '机位空闲' : seat?.status === 'ended' ? '本次使用已结束' : '机位状态'}
+          {hold ? '换机保留' : seat?.status === 'locked' ? '机位空闲' : seat?.status === 'ended' ? '本次使用已结束' : '机位状态'}
         </div>
-        <h1>{seat && 'spaceCode' in seat ? seat.spaceCode : seat?.status === 'ended' ? '再会' : '汤崎'}</h1>
+        <h1>{seat && 'spaceCode' in seat ? seat.spaceCode : hold ? '换机' : seat?.status === 'ended' ? '再会' : '汤崎'}</h1>
         <h2>{title}</h2>
         <p>{screen?.note || note}</p>
       </section>
@@ -152,6 +159,7 @@ function Menu({ screen }: { screen: GuestScreen }) {
         </button>
       </header>
       <div className="nc-status" role="status">
+        {screen.services && <SeatServices disabled={busy || screen.pending} />}
         {screen.simulation ? '模拟机位 · ' : ''}
         {message || screen.note || (screen.pending ? '正在确认下机结果' : !screen.endEnabled ? '结束使用请联系前台' : '金额为估算，以前台结账为准')}
       </div>
