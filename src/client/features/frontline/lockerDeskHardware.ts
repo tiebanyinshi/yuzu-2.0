@@ -8,6 +8,7 @@
 import { useRef, useState } from 'react';
 import type { BoardTag } from '@shared/frontdesk';
 import {
+  LOCKER_CLEAN_REASONS,
   LOCKER_CLOTHES_MODE_LABELS,
   LOCKER_MANUAL_SYNC_REASONS,
   releaseTargetFor,
@@ -34,7 +35,7 @@ import type { useAsk } from './deskKit';
 import type { ReasonSpec } from './lockerDeskAsk';
 import type { Recent } from './lockerDeskSide';
 
-export type ControllerView = LockerControllerInfo & { reasons: string[]; cardReasons: string[]; selectReasons: string[]; syncReasons?: string[] };
+export type ControllerView = LockerControllerInfo & { reasons: string[]; cardReasons: string[]; selectReasons: string[]; syncReasons?: string[]; cleanReasons?: string[] };
 type WriteResult = LockerCardResult & { code: string; boundTag: { id: number; code: string } | null };
 
 const isCard = (p: LockerPending): p is LockerCardPending => p.op !== 'release';
@@ -61,6 +62,8 @@ export function useLockerHardware(o: {
   blocked: () => boolean;
   /** 在不在手机柜页签（不在的时候不取列表） */
   phoneOn: boolean;
+  /** 清洁完成或同步改了手牌状态后立刻刷新发卡台/柜况共用看板 */
+  onBoardChanged?: () => void;
 }) {
   const ctl = o.controller;
   const allPending = useLockerPending(o.storeId);
@@ -366,15 +369,21 @@ export function useLockerHardware(o: {
     });
   };
 
-  // ── 泰格 V4.0 衣柜同步（手动解锁/关锁、对账、失败重试） ──
+  // ── 泰格 V4.0 衣柜同步（手动暖光解锁/蓝光待清/灭灯关锁、清洁完成、对账、失败重试） ──
   const syncClothes = async (t: BoardTag, mode: LockerClothesMode) => {
     if (!ctl?.canSync) return o.no('这家店还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
     if (!o.canLockers) return o.no(`同步衣柜锁${NEED_LOCKERS}`);
     if (o.blocked() || busy) return;
     const label = LOCKER_CLOTHES_MODE_LABELS[mode];
+    const pre =
+      mode === 'in'
+        ? '下发泰格「进场暖光」后，柜灯暖色常亮，客人手牌随时可刷开这个衣柜。'
+        : mode === 'out'
+          ? '下发泰格「离场蓝光待清洁」后，柜灯蓝光常亮提醒服务员清扫，发卡台将拦下此柜不可发新客。'
+          : '下发泰格「空闲灭灯」后，柜灯熄灭并关锁（手牌不可开），待清洁状态会同步恢复为空闲可发。';
     const reason = await o.askReason({
       title: `手动同步 ${t.code} → ${label}`,
-      pre: mode === 'in' ? '下发泰格「进场模式」后，客人手牌随时可刷开这个衣柜。' : '下发泰格「空闲模式」后，客人手牌将不能再开这个衣柜（仅清扫卡可开）。',
+      pre,
       options: ctl.syncReasons?.length ? ctl.syncReasons : [...LOCKER_MANUAL_SYNC_REASONS],
     });
     if (reason === null) return;
@@ -391,6 +400,69 @@ export function useLockerHardware(o: {
           o.say({ title: `${t.code} 同步失败`, body: errorMessage(e), code: t.code, tone: 'error' });
         }
       }
+      o.onBoardChanged?.();
+      void loadSync();
+    });
+  };
+
+  const cleanOne = async (t: BoardTag) => {
+    if (!o.canLockers) return o.no(`标记清洁完成${NEED_LOCKERS}`);
+    if (t.visit) return o.no(`${t.code} 正在使用中`, '客人在用的柜不能标清洁完成');
+    if (t.serviceStatus !== 'cleaning') return o.no(`${t.code} 现在不是待清洁状态`);
+    if (o.blocked() || busy) return;
+    const reason = await o.askReason({
+      title: `清洁完成 ${t.code}（灭灯锁柜并恢复空闲）`,
+      pre: ctl?.canSync ? '确认已清扫完毕：系统将把该柜恢复为空闲可发，并向泰格下发「空闲灭灯关锁」。' : '确认已清扫完毕：该柜将恢复为空闲可发。',
+      options: ctl?.cleanReasons?.length ? ctl.cleanReasons : [...LOCKER_CLEAN_REASONS],
+    });
+    if (reason === null) return;
+    await run(async () => {
+      try {
+        const r = await api.post<{ tagId: number; code: string; synced: LockerModeResult | null }>(`/api/lockers/${t.id}/cleaned`, { reason });
+        const syncMsg = r.synced ? (r.synced.ok ? r.synced.message : `泰格灭灯锁柜待补偿：${r.synced.message}`) : '已恢复空闲，发卡台可发';
+        o.say({
+          title: `${r.code} 清洁完成（${reason}）`,
+          body: syncMsg,
+          code: t.code,
+          tone: r.synced && !r.synced.ok ? 'warn' : 'ok',
+        });
+      } catch (e) {
+        o.say({ title: `清洁完成失败：${t.code}`, body: errorMessage(e), code: t.code, tone: 'error' });
+      }
+      o.onBoardChanged?.();
+      void loadSync();
+    });
+  };
+
+  const cleanZone = async (zoneKey: string, zoneName: string, cleaningTags: readonly BoardTag[]) => {
+    if (!o.canLockers) return o.no(`本区清扫完${NEED_LOCKERS}`);
+    if (!cleaningTags.length) return o.no(`${zoneName} 当前没有待清洁的柜子`);
+    if (o.blocked() || busy) return;
+    const reason = await o.askReason({
+      title: `${zoneName} 全部清扫完（共 ${cleaningTags.length} 个待清洁）`,
+      pre: ctl?.canSync
+        ? `将把 ${zoneName} 全部 ${cleaningTags.length} 个待清洁柜恢复为空闲可发，并同步向泰格下发「空闲灭灯关锁」。`
+        : `将把 ${zoneName} 全部 ${cleaningTags.length} 个待清洁柜恢复为空闲可发。`,
+      options: ctl?.cleanReasons?.length ? ctl.cleanReasons : [...LOCKER_CLEAN_REASONS],
+    });
+    if (reason === null) return;
+    await run(async () => {
+      try {
+        const r = await api.post<{ cleanedCodes: string[]; skippedCodes: string[]; zoneKey: string }>('/api/lockers/zones/cleaned', {
+          zoneKey,
+          excludeCodes: [],
+          reason,
+        });
+        o.say({
+          title: r.cleanedCodes.length ? `${zoneName} 清扫完成：${r.cleanedCodes.length} 个已灭灯锁柜并恢复空闲` : `${zoneName} 当前没有待清洁的柜子`,
+          body: r.cleanedCodes.length ? `已恢复：${r.cleanedCodes.slice(0, 12).join('、')}${r.cleanedCodes.length > 12 ? ` 等 ${r.cleanedCodes.length} 个` : ''}` : undefined,
+          code: null,
+          tone: 'ok',
+        });
+      } catch (e) {
+        o.say({ title: `${zoneName} 清扫完成失败`, body: errorMessage(e), code: null, tone: 'error' });
+      }
+      o.onBoardChanged?.();
       void loadSync();
     });
   };
@@ -404,6 +476,7 @@ export function useLockerHardware(o: {
         const r = await api.post<LockerSyncOverview>('/api/lockers/sync/reconcile', { pullCards });
         setSyncOverview(r);
         setSyncFailed(null);
+        o.onBoardChanged?.();
         const s = r.summary;
         const warn = s.fault + s.modeMismatch + s.cardMismatch + s.failed;
         o.say({
@@ -456,6 +529,8 @@ export function useLockerHardware(o: {
     loadPhones,
     loadSync,
     syncClothes,
+    cleanOne,
+    cleanZone,
     reconcileClothes,
     retryFailedSync,
   };

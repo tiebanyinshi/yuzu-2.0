@@ -1,9 +1,9 @@
 // 沈阳泰格锁具系统 V4.0 衣柜柜锁桥（店主 2026-12-27，docs/LOCKERS_V8149.md 第 9 节）：
 //   按《泰格锁具系统对接文件 V4.0》实现门店局域网柜锁桥，只对接衣柜（含 VIP 柜，不碰鞋柜与消费模式）：
 //   · 上游（柚子门店系统，带 Authorization: Bearer <LOCKER_BRIDGE_TOKEN>）：
-//       POST /open          { code, zone?, kind?, vipLevel?, cardUid? }         → 泰格 /clothes/setCabinetOpen
-//       POST /clothes/mode  { code, mode: 'in' | 'free', zone?, kind?, ... }    → 泰格 /clothes/setCabinetIn | /clothes/setCabinetFree
-//       POST /clothes/status { items: LockerClothesMeta[] }                     → 泰格 /clothes/getCabinetStatus
+//       POST /open          { code, zone?, kind?, vipLevel?, cardUid? }                  → 泰格 /clothes/setCabinetOpen
+//       POST /clothes/mode  { code, mode: 'in' | 'out' | 'free', zone?, kind?, ... }     → 泰格 /clothes/setCabinetIn | /clothes/setCabinetOut | /clothes/setCabinetFree
+//       POST /clothes/status { items: LockerClothesMeta[] }                              → 泰格 /clothes/getCabinetStatus
 //       POST /clothes/cards  { items: LockerClothesMeta[] }                     → 泰格 /clothes/getCardNumber
 //       POST /health        {}                                                  → 泰格 /lidoId 心跳校验
 //   · 下游回调（泰格锁具服务器主动推送，仅允许白名单局域网 IP + 校验 lidoId）：
@@ -47,6 +47,8 @@ export interface TaigeMappingConfig {
   passCardUidAsQrCode: boolean;
   /** 远程开锁（setCabinetOpen）时 qrCode 传值（文档用法2："0" 指静脉 / "1" 腕带 / "" 默认） */
   openQrCode: string;
+  /** 离场待清洁（蓝光脏柜）下发路径，默认 /clothes/setCabinetOut（若现场固件使用其他路径可外部配置，无需改代码） */
+  outEndpoint: string;
   /** 单柜例外映射表（键为柚子手牌号，如 { "9058": { spaceCode: "VIP", serialNumber: "9058", sex: "1" } }） */
   overrides: Record<string, TaigeCabinetOverride>;
   /** 联调白名单：非空时只允许对白名单内的柜号下发控制命令（防上线前误触其他营业柜） */
@@ -58,6 +60,7 @@ export const DEFAULT_TAIGE_MAPPING: TaigeMappingConfig = {
   serialPadLength: 4,
   passCardUidAsQrCode: false,
   openQrCode: '',
+  outEndpoint: '/clothes/setCabinetOut',
   overrides: {},
   allowedCodes: [],
 };
@@ -280,18 +283,22 @@ export class TaigeV4Client {
     const blocked = this.assertAllowed(meta.code);
     if (blocked) return { code: meta.code, mode, ok: false, uncertain: false, message: blocked };
     const item = resolveTaigeClothesRef(meta, this.mapping, 'mode');
-    const path = mode === 'in' ? `/clothes/setCabinetIn${this.qs()}` : `/clothes/setCabinetFree${this.qs()}`;
-    const r = await this.postJson(path, { data: [item] });
+    const rawOutPath = (this.mapping.outEndpoint || '/clothes/setCabinetOut').trim();
+    const outPath = rawOutPath.startsWith('/') ? rawOutPath : `/${rawOutPath}`;
+    const endpoint = mode === 'in' ? '/clothes/setCabinetIn' : mode === 'out' ? outPath : '/clothes/setCabinetFree';
+    const r = await this.postJson(`${endpoint}${this.qs()}`, { data: [item] });
+    const doneText =
+      mode === 'in'
+        ? `泰格已设进场暖光解锁（${item.cabinetSpaceCode}${item.cabinetSerialNumber}）`
+        : mode === 'out'
+          ? `泰格已设离场蓝光待清洁（${item.cabinetSpaceCode}${item.cabinetSerialNumber}）`
+          : `泰格已设空闲灭灯关锁（${item.cabinetSpaceCode}${item.cabinetSerialNumber}）`;
     return {
       code: meta.code,
       mode,
       ok: r.ok,
       uncertain: false,
-      message: r.ok
-        ? mode === 'in'
-          ? `泰格已设进场解锁（${item.cabinetSpaceCode}${item.cabinetSerialNumber}）`
-          : `泰格已设空闲关锁（${item.cabinetSpaceCode}${item.cabinetSerialNumber}）`
-        : r.message,
+      message: r.ok ? doneText : r.message,
     };
   }
 
@@ -415,7 +422,7 @@ const ClothesMetaBody = z.object({
   vipLevel: z.number().int().nullable().optional(),
   cardUid: z.string().trim().max(64).nullable().optional(),
 });
-const ModeBody = ClothesMetaBody.extend({ mode: z.enum(['in', 'free']) });
+const ModeBody = ClothesMetaBody.extend({ mode: z.enum(['in', 'out', 'free']) });
 const BatchItemsBody = z.object({ items: z.array(ClothesMetaBody).max(2000).default([]) });
 
 /** 从 JSON 文件读取泰格柜号映射配置（CLI --mapping <file.json> 用） */
@@ -426,6 +433,11 @@ export function loadTaigeMappingFile(path: string): Partial<TaigeMappingConfig> 
     serialPadLength: z.number().int().min(0).max(8).optional(),
     passCardUidAsQrCode: z.boolean().optional(),
     openQrCode: z.string().max(32).optional(),
+    outEndpoint: z
+      .string()
+      .trim()
+      .regex(/^\/[a-zA-Z0-9/_-]{1,64}$/, 'outEndpoint 必须是以 / 开头的合法路径')
+      .optional(),
     allowedCodes: z.array(z.string().trim().min(1).max(32)).max(2000).optional(),
     overrides: z
       .record(
@@ -642,6 +654,11 @@ export async function startMockTaigeServer(opts: { lidoId?: string; host?: strin
         c.sellStatus = '2';
         c.lastQrCode = str(row.qrCode);
         out.push(row);
+      } else if (action === '/clothes/setCabinetOut') {
+        c.runMode = '3';
+        c.sellStatus = '1';
+        c.lastQrCode = str(row.qrCode);
+        out.push(row);
       } else if (action === '/clothes/setCabinetFree') {
         c.runMode = '0';
         c.sellStatus = '1';
@@ -676,7 +693,7 @@ export async function startMockTaigeServer(opts: { lidoId?: string; host?: strin
     return answer(true, '0', out);
   };
 
-  for (const path of ['/clothes/setCabinetIn', '/clothes/setCabinetFree', '/clothes/setCabinetOpen', '/clothes/getCabinetStatus', '/clothes/getCardNumber']) {
+  for (const path of ['/clothes/setCabinetIn', '/clothes/setCabinetOut', '/clothes/setCabinetFree', '/clothes/setCabinetOpen', '/clothes/getCabinetStatus', '/clothes/getCardNumber']) {
     app.post(path, (req, reply) => handleClothes(req, reply, path));
   }
 

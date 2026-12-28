@@ -28,6 +28,7 @@ import {
   analyzeSelectSlots,
   isOtherHolder,
   LOCKER_CARD_REASONS,
+  LOCKER_CLEAN_REASONS,
   LOCKER_CLOTHES_MODES,
   LOCKER_MANUAL_SYNC_REASONS,
   LOCKER_OPEN_REASONS,
@@ -55,14 +56,20 @@ import { currentStoreId, runInStore } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { businessDate, wakeMasterTagLogWatchers, withMasterCardSyncLock } from './frontdesk/index';
-import { getClothesSyncOverview, reconcileClothesLockers, recordBridgeCabinetStatus, retryFailedClothesSync, syncClothesManual } from './locker-sync';
+import { getClothesSyncOverview, markClothesCleaned, markZoneClothesCleaned, reconcileClothesLockers, recordBridgeCabinetStatus, retryFailedClothesSync, syncClothesManual } from './locker-sync';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const DoorsInput = z.object({ codes: z.array(z.string().trim().min(1).max(16)).max(1000, '一次最多问 1000 个柜门') });
 const OpenInput = z.object({ reason: z.string('请写开柜原因').trim().min(2, '请写开柜原因').max(100, '原因最多 100 个字') });
 const SyncInput = z.object({
-  mode: z.enum(LOCKER_CLOTHES_MODES, '请选同步目标（进场解锁或空闲关锁）'),
+  mode: z.enum(LOCKER_CLOTHES_MODES, '请选同步目标（进场暖光、离场蓝光待清洁或空闲灭灯关锁）'),
   reason: z.string('请写同步原因').trim().min(2, '请写同步原因').max(100, '原因最多 100 个字'),
+});
+const CleanOneInput = z.object({ reason: z.string().trim().min(2, '请写清洁说明').max(100, '原因最多 100 个字').default('清扫完毕') });
+const CleanZoneInput = z.object({
+  zoneKey: z.string('请指定分区').trim().min(3).max(24),
+  excludeCodes: z.array(z.string().trim().min(1).max(16)).max(500).default([]),
+  reason: z.string().trim().min(2, '请写清洁说明').max(100, '原因最多 100 个字').default('本区清扫完毕'),
 });
 const ReconcileInput = z.object({ pullCards: z.boolean().default(false) });
 const CardInput = z.object({
@@ -146,6 +153,7 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     cardReasons: LOCKER_CARD_REASONS,
     selectReasons: LOCKER_SELECT_REASONS,
     syncReasons: LOCKER_MANUAL_SYNC_REASONS,
+    cleanReasons: LOCKER_CLEAN_REASONS,
   }));
 
   app.post('/api/lockers/doors', { preHandler: guard('frontdesk.lockers') }, async (req) => {
@@ -189,6 +197,17 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     const { id } = parse(idParam, req.params);
     const { mode, reason } = parse(SyncInput, req.body);
     return syncClothesManual(deps, id, mode, reason, ctxOf(req), controller);
+  });
+
+  app.post('/api/lockers/:id/cleaned', { preHandler: guard('frontdesk.lockers') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const { reason } = parse(CleanOneInput, req.body ?? {});
+    return markClothesCleaned(deps, id, reason, ctxOf(req), controller);
+  });
+
+  app.post('/api/lockers/zones/cleaned', { preHandler: guard('frontdesk.lockers') }, async (req) => {
+    const { zoneKey, excludeCodes, reason } = parse(CleanZoneInput, req.body ?? {});
+    return markZoneClothesCleaned(deps, zoneKey, excludeCodes, reason, ctxOf(req), controller);
   });
 
   app.post('/api/lockers/sync/retry', { preHandler: guard('frontdesk.lockers') }, async (req) => retryFailedClothesSync(deps, ctxOf(req), controller));

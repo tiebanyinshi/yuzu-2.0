@@ -1,12 +1,16 @@
-// 泰格 V4.0 衣柜锁同步引擎（店主 2026-12-27，docs/LOCKERS_V8149.md 第 9 节）：
+// 泰格 V4.0 衣柜锁同步引擎（店主 2026-12-27 / 12-28，docs/LOCKERS_V8149.md 第 9 节）：
 //   · 只对接衣柜（含 VIP 柜）；锁牌外出不转消费模式；反结账默认不自动解锁（柜况页手动触发）。
-//   · 事务外异步下发 + 单柜串行状态收敛（desired_seq）：前台开牌、换牌、结账、团员/代付收牌、撤销来访在数据库主事务提交之后
-//     原子推进目标模式与 desired_seq，再在内存按 tagId 串行调柜锁桥。若网络往返期间前台又产生更高版本号，旧结果不覆盖新目标并立即追发最新状态，
-//     彻底杜绝「先开后关网络乱序把空柜解锁」；泰格断网绝不阻塞开牌与结账，失败由每分钟定时任务按指数退避自动补发。
-//   · 双向对账：支持接收泰格主动推送（POST /api/lockers/bridge/cabinet-status）以及定时/手动拉取远端运行状态与芯片号。
+//   · 三态灯效与离场待清洁闭环（第 9.5 节）：
+//       - 未使用/清扫完毕：free（灭灯关锁，手牌不可开）
+//       - 开牌/在店/用户刷卡开完后：in（暖色常亮，手牌可开）
+//       - 结账/先离场/换牌旧柜（开启 LOCKER_CLEANING_ON_LEAVE 时）：手牌自动标 cleaning（发卡台拦截不可发）+ 下发 out（蓝光常亮待清扫）
+//       - 服务员清扫完成：① 柜前刷泰格清扫卡 → 泰格回调/对账回报 free 时自动把 cleaning 恢复 normal 并推进 synced；
+//                         ② 柜况页点单柜/本区「清洁完成」→ 恢复 normal 并下发 free 灭灯锁柜。
+//   · 事务外异步下发 + 单柜串行状态收敛（desired_seq）：在业务事务内按 tag_id 升序落盘目标模式与 desired_seq，提交后内存按 tagId 串行调桥；
+//     泰格断网绝不阻塞开牌与结账，每分钟后台任务按指数退避补偿并每 5 分钟轻量对账。
 
 import { z } from 'zod';
-import { isPlaceholderTag, type TagKind, type TagZone } from '@shared/frontdesk';
+import { isPlaceholderTag, tagArea, type FrontdeskBoard, type TagKind, type TagServiceStatus, type TagZone } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import {
   computeLockerSyncIssues,
@@ -32,7 +36,7 @@ import type { Sql, Tx } from '../db';
 import { lockerControllerFor, type LockerController } from '../devices/locker-controller';
 import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
-import { AppError, notFound } from '../lib/errors';
+import { AppError, conflict, notFound } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId, runInStore } from '../lib/store-context';
 import { eachIsolated, every } from '../lib/throttle';
@@ -94,6 +98,61 @@ function canSyncForStore(config: AppConfig, storeId: number, controller: LockerC
   return storeId === config.lockers.storeId && controller.info.canSync;
 }
 
+/** 本店离场（结账 / 先离场 / 换牌旧柜）时是否自动标待清洁（蓝光脏柜） */
+export function shouldMarkCleaningOnLeave(config: AppConfig, storeId: number = currentStoreId(), controller: LockerController = lockerControllerFor(config.lockers)): boolean {
+  return canSyncForStore(config, storeId, controller) && config.lockers.cleaningOnLeave !== false;
+}
+
+/** 给发卡台/柜况共用的手牌板附带泰格衣柜锁实时同步与报警实况（未接 sync 时原样返回） */
+export async function withBoardLockerSync(db: Sql | Tx, config: AppConfig, board: FrontdeskBoard, controller: LockerController = lockerControllerFor(config.lockers)): Promise<FrontdeskBoard> {
+  const storeId = currentStoreId();
+  if (!canSyncForStore(config, storeId, controller)) return board;
+  const syncRows = await db<
+    {
+      tagId: string;
+      syncStatus: LockerSyncStatus;
+      desiredMode: LockerClothesMode | null;
+      remoteMode: LockerRemoteMode | null;
+      remoteRunStatus: LockerRemoteRunStatus | null;
+      remoteCardUid: string | null;
+      localCardUid: string | null;
+    }[]
+  >`
+    SELECT t.id AS tag_id, t.card_uid AS local_card_uid,
+           s.sync_status, s.desired_mode, s.remote_mode, s.remote_run_status, s.remote_card_uid
+    FROM hand_tags t
+    LEFT JOIN locker_sync_states s ON s.tag_id = t.id
+    WHERE t.store_id = ${storeId} AND t.deleted_at IS NULL AND t.placeholder_of IS NULL`;
+  const byId = new Map(syncRows.map((r) => [Number(r.tagId), r]));
+  let lockerAlarms = 0;
+  let lockerSyncErrors = 0;
+  const tags = board.tags.map((t) => {
+    const s = byId.get(Number(t.id));
+    const syncStatus: LockerSyncStatus = s?.syncStatus ?? 'idle';
+    const remoteMode = s?.remoteMode ?? null;
+    const remoteRunStatus = s?.remoteRunStatus ?? null;
+    const lockerSync = {
+      syncStatus,
+      desiredMode: s?.desiredMode ?? null,
+      remoteMode,
+      remoteRunStatus,
+      issues: computeLockerSyncIssues({
+        inStore: t.visit !== null,
+        serviceStatus: t.serviceStatus,
+        syncStatus,
+        remoteMode,
+        remoteRunStatus,
+        remoteCardUid: s?.remoteCardUid ?? null,
+        localCardUid: s?.localCardUid ?? null,
+      }),
+    };
+    if (remoteRunStatus === 'comm_fault' || remoteRunStatus === 'lock_fault') lockerAlarms += 1;
+    if (syncStatus === 'failed' || syncStatus === 'uncertain') lockerSyncErrors += 1;
+    return { ...t, lockerSync };
+  });
+  return { ...board, tags, stats: { ...board.stats, lockerAlarms, lockerSyncErrors } };
+}
+
 /** 在给定事务内原子推进单柜目标状态与版本号（按调用方事务提交先后严格定序，防并发换客乱序） */
 async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
   const [row] = await tx<{ desiredSeq: string }[]>`
@@ -119,11 +178,6 @@ async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCo
       updated_at = now()
     RETURNING desired_seq`;
   return Number(row!.desiredSeq);
-}
-
-/** 在短事务内原子推进目标状态与版本号（仅用于柜况页手动同步） */
-async function upsertDesiredMode(sql: Sql, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
-  return withTx(sql, (tx) => upsertDesiredModeTx(tx, storeId, tagId, tagCode, mode, source, reason));
 }
 
 interface SyncRow {
@@ -279,7 +333,61 @@ export function dispatchClothesSync(deps: SyncDeps, tagIds: readonly number[], c
   }
 }
 
-/** 柜况页手动同步单柜（反结账恢复解锁、异常校准、失败立即重发） */
+/**
+ * 客人离场收回实物手牌时（结账、团员先离场、代付离场、换牌旧柜）在业务事务内统一登记同步任务：
+ *   · 开启 LOCKER_CLEANING_ON_LEAVE（默认开）且门店接了 sync：先把正常且未锁定的衣柜置为 cleaning（待清洁/蓝光脏柜，发卡台立即拦截不可再发），
+ *     同时下发 desired_mode = 'out'（泰格蓝光常亮）；
+ *   · 若已锁定的旧牌（如挂失换牌 lockOld）或关闭了离场待清洁：直接下发 desired_mode = 'free'（灭灯关锁）。
+ * 锁顺序：调用方已在业务事务开头按 id 升序锁住对应 hand_tags，此处只更新这些已锁行，随后按 tag_id 升序 upsert locker_sync_states，绝不死锁。
+ */
+export async function stageClothesLeaveTx(
+  tx: Tx,
+  deps: SyncDeps,
+  tasks: readonly { tagId: number; storeId?: number; source: LockerSyncSource; reason: string; skipCleaning?: boolean }[],
+  controller: LockerController = lockerControllerFor(deps.config.lockers),
+): Promise<number[]> {
+  if (!tasks.length) return [];
+  const fallbackStore = currentStoreId();
+  const dedup = new Map<number, { tagId: number; storeId: number; source: LockerSyncSource; reason: string; skipCleaning: boolean }>();
+  for (const t of tasks) {
+    const storeId = t.storeId ?? fallbackStore;
+    if (!canSyncForStore(deps.config, storeId, controller)) continue;
+    dedup.set(t.tagId, { tagId: t.tagId, storeId, source: t.source, reason: t.reason, skipCleaning: Boolean(t.skipCleaning) });
+  }
+  if (!dedup.size) return [];
+
+  const ids = [...dedup.keys()].sort((a, b) => a - b);
+  const rows = await tx<{ id: string; storeId: string; code: string; locked: boolean; active: boolean; serviceStatus: TagServiceStatus }[]>`
+    SELECT id, store_id, code, locked, active, service_status
+    FROM hand_tags
+    WHERE id IN ${tx(ids)} AND deleted_at IS NULL
+    ORDER BY id`;
+
+  const syncTasks: ClothesSyncTask[] = [];
+  for (const r of rows) {
+    if (isPlaceholderTag(r.code)) continue;
+    const tagId = Number(r.id);
+    const task = dedup.get(tagId);
+    if (!task || Number(r.storeId) !== task.storeId) continue;
+    const enterCleaning = deps.config.lockers.cleaningOnLeave !== false && !task.skipCleaning && r.active && !r.locked && r.serviceStatus === 'normal';
+    if (enterCleaning) {
+      await tx`
+        UPDATE hand_tags
+        SET service_status = 'cleaning',
+            service_note = '离场待清洁',
+            service_by = NULL,
+            service_at = now(),
+            updated_at = now()
+        WHERE id = ${tagId} AND service_status = 'normal'`;
+      syncTasks.push({ tagId, storeId: task.storeId, mode: 'out', source: task.source, reason: `${task.reason}（蓝光待清洁）` });
+    } else {
+      syncTasks.push({ tagId, storeId: task.storeId, mode: 'free', source: task.source, reason: task.reason });
+    }
+  }
+  return stageClothesSyncTx(tx, deps, syncTasks, controller);
+}
+
+/** 柜况页手动同步单柜（反结账恢复解锁、手动标蓝光待清、异常校准、失败立即重发） */
 export async function syncClothesManual(
   deps: SyncDeps,
   tagId: number,
@@ -292,15 +400,141 @@ export async function syncClothesManual(
   if (!canSyncForStore(deps.config, storeId, controller)) {
     throw new AppError(503, 'LOCKER_SYNC_NOT_CONFIGURED', '还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync），不能同步衣柜锁');
   }
-  const [tag] = await deps.sql<{ id: string; code: string }[]>`
-    SELECT id, code FROM hand_tags WHERE id = ${tagId} AND store_id = ${storeId} AND deleted_at IS NULL`;
-  if (!tag || isPlaceholderTag(tag.code)) throw notFound('没有这个衣柜');
-  await upsertDesiredMode(deps.sql, storeId, tagId, tag.code, mode, 'manual', reason);
+  const tag = await withTx(deps.sql, async (tx) => {
+    const [row] = await tx<{ id: string; code: string; serviceStatus: TagServiceStatus; inUse: boolean }[]>`
+      SELECT t.id, t.code, t.service_status,
+             EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_use
+      FROM hand_tags t
+      WHERE t.id = ${tagId} AND t.store_id = ${storeId} AND t.deleted_at IS NULL
+      FOR UPDATE OF t`;
+    if (!row || isPlaceholderTag(row.code)) throw notFound('没有这个衣柜');
+    if (mode === 'free' && !row.inUse && row.serviceStatus === 'cleaning') {
+      await tx`
+        UPDATE hand_tags SET service_status = 'normal', service_note = NULL, service_by = NULL, service_at = NULL, updated_at = now()
+        WHERE id = ${tagId}`;
+    } else if (mode === 'out' && !row.inUse && row.serviceStatus === 'normal') {
+      await tx`
+        UPDATE hand_tags SET service_status = 'cleaning', service_note = '待清洁', service_by = ${ctx.actor.id}, service_at = now(), updated_at = now()
+        WHERE id = ${tagId}`;
+    }
+    await upsertDesiredModeTx(tx, storeId, tagId, row.code, mode, 'manual', reason);
+    return row;
+  });
   let result: LockerModeResult | null = null;
   await enqueueSerial(tagId, async () => {
     result = await drainTagSync(deps, tagId, controller, ctx);
   });
   return result ?? { code: tag.code, mode, ok: false, uncertain: true, message: '同步结果待确认，请刷新柜况核对' };
+}
+
+/** 单柜「清洁完成」：把待清洁（cleaning）恢复为空闲可发（normal），若接了泰格同步则同步下发 free（灭灯锁柜） */
+export async function markClothesCleaned(
+  deps: SyncDeps,
+  tagId: number,
+  reason: string,
+  ctx: OpContext,
+  controller: LockerController = lockerControllerFor(deps.config.lockers),
+): Promise<{ tagId: number; code: string; synced: LockerModeResult | null }> {
+  const storeId = currentStoreId();
+  const canSync = canSyncForStore(deps.config, storeId, controller);
+  const { code, shouldSync } = await withTx(deps.sql, async (tx) => {
+    const [row] = await tx<{ id: string; code: string; serviceStatus: TagServiceStatus; inUse: boolean }[]>`
+      SELECT t.id, t.code, t.service_status,
+             EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_use
+      FROM hand_tags t
+      WHERE t.id = ${tagId} AND t.store_id = ${storeId} AND t.deleted_at IS NULL
+      FOR UPDATE OF t`;
+    if (!row || isPlaceholderTag(row.code)) throw notFound('没有这个衣柜');
+    if (row.inUse) throw conflict('TAG_IN_USE', `衣柜 ${row.code} 正在使用中，不能标清洁完成`);
+    if (row.serviceStatus !== 'cleaning') throw conflict('TAG_NOT_CLEANING', `衣柜 ${row.code} 当前不是待清洁状态`);
+    await tx`
+      UPDATE hand_tags SET service_status = 'normal', service_note = NULL, service_by = NULL, service_at = NULL, updated_at = now()
+      WHERE id = ${tagId}`;
+    await auditOp(tx, ctx, {
+      action: 'locker_clothes_cleaned',
+      targetType: 'hand_tag',
+      targetId: tagId,
+      detail: { code: row.code, reason, auto: false, via: 'manual' },
+    });
+    if (canSync) {
+      await upsertDesiredModeTx(tx, storeId, tagId, row.code, 'free', 'clean_done', `清洁完成灭灯：${reason}`);
+    }
+    return { code: row.code, shouldSync: canSync };
+  });
+  let synced: LockerModeResult | null = null;
+  if (shouldSync) {
+    await enqueueSerial(tagId, async () => {
+      synced = await drainTagSync(deps, tagId, controller, ctx);
+    });
+  }
+  return { tagId, code, synced };
+}
+
+/** 分区批量「本区清扫完」（F7）：把指定分区（如 male:A / female:VIP）所有待清洁衣柜恢复为空闲可发（排除未打扫的 excludeCodes），并异步下发 free 灭灯锁柜 */
+export async function markZoneClothesCleaned(
+  deps: SyncDeps,
+  zoneKey: string,
+  excludeCodes: readonly string[],
+  reason: string,
+  ctx: OpContext,
+  controller: LockerController = lockerControllerFor(deps.config.lockers),
+): Promise<{ cleanedCodes: string[]; skippedCodes: string[]; zoneKey: string }> {
+  const storeId = currentStoreId();
+  const canSync = canSyncForStore(deps.config, storeId, controller);
+  const parts = zoneKey.split(':');
+  const sex = parts[0] as TagZone;
+  const area = parts[1] ?? '';
+  if (!['male', 'female', 'child'].includes(sex) || !area) {
+    throw new AppError(400, 'BAD_ZONE_KEY', '分区参数格式不正确（如 male:A、female:VIP）');
+  }
+  const excluded = new Set(excludeCodes.map((c) => c.trim().toUpperCase()).filter(Boolean));
+  const { cleanedIds, cleanedCodes, skippedCodes } = await withTx(deps.sql, async (tx) => {
+    const rows = await tx<{ id: string; code: string; kind: TagKind; inUse: boolean }[]>`
+      SELECT t.id, t.code, t.kind,
+             EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_use
+      FROM hand_tags t
+      WHERE t.store_id = ${storeId}
+        AND t.deleted_at IS NULL
+        AND t.placeholder_of IS NULL
+        AND t.zone = ${sex}
+        AND t.service_status = 'cleaning'
+      ORDER BY t.id
+      FOR UPDATE OF t`;
+    const matched = rows.filter((r) => {
+      if (isPlaceholderTag(r.code) || r.inUse) return false;
+      const keyArea = r.kind === 'vip' ? 'VIP' : tagArea(r.code) || '—';
+      return keyArea === area;
+    });
+    const toClean: { id: number; code: string }[] = [];
+    const skipped: string[] = [];
+    for (const r of matched) {
+      if (excluded.has(r.code.toUpperCase())) skipped.push(r.code);
+      else toClean.push({ id: Number(r.id), code: r.code });
+    }
+    if (toClean.length) {
+      const ids = toClean.map((x) => x.id);
+      await tx`
+        UPDATE hand_tags SET service_status = 'normal', service_note = NULL, service_by = NULL, service_at = NULL, updated_at = now()
+        WHERE id IN ${tx(ids)}`;
+      if (canSync) {
+        await stageClothesSyncTx(
+          tx,
+          deps,
+          toClean.map((x) => ({ tagId: x.id, storeId, mode: 'free' as const, source: 'clean_done' as const, reason: `本区清扫完灭灯：${reason}` })),
+          controller,
+        );
+      }
+      await auditOp(tx, ctx, {
+        action: 'locker_clothes_cleaned',
+        targetType: 'store',
+        targetId: storeId,
+        detail: { zoneKey, cleanedCodes: toClean.map((x) => x.code), skippedCodes: skipped, reason, auto: false, via: 'zone_batch' },
+      });
+    }
+    return { cleanedIds: toClean.map((x) => x.id), cleanedCodes: toClean.map((x) => x.code), skippedCodes: skipped };
+  });
+  if (canSync && cleanedIds.length) dispatchClothesSync(deps, cleanedIds, controller);
+  return { cleanedCodes, skippedCodes, zoneKey };
 }
 
 /** 读取本店衣柜同步总览（供柜况页 10 秒轮询与对账后返回） */
@@ -315,6 +549,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       tagId: string;
       code: string;
       localCardUid: string | null;
+      serviceStatus: TagServiceStatus;
       inStore: boolean;
       desiredMode: LockerClothesMode | null;
       desiredSeq: string | null;
@@ -336,7 +571,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       remoteReportedAt: Date | null;
     }[]
   >`
-    SELECT t.id AS tag_id, t.code, t.card_uid AS local_card_uid,
+    SELECT t.id AS tag_id, t.code, t.card_uid AS local_card_uid, t.service_status,
            EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_store,
            s.desired_mode, s.desired_seq, s.desired_source, s.desired_reason, s.desired_at,
            s.applied_mode, s.sync_status, s.last_attempt_at, s.synced_at, s.last_error, s.retry_count, s.next_retry_at,
@@ -351,9 +586,10 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
   for (const r of rows) {
     if (isPlaceholderTag(r.code)) continue;
     const syncStatus: LockerSyncStatus = r.syncStatus ?? 'idle';
-    const expectedMode: LockerClothesMode = r.inStore ? 'in' : 'free';
+    const expectedMode: LockerClothesMode = r.inStore ? 'in' : r.serviceStatus === 'cleaning' ? 'out' : 'free';
     const issues = computeLockerSyncIssues({
       inStore: r.inStore,
+      serviceStatus: r.serviceStatus,
       syncStatus,
       remoteMode: r.remoteMode,
       remoteRunStatus: r.remoteRunStatus,
@@ -371,6 +607,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       tagId: Number(r.tagId),
       code: r.code,
       inStore: r.inStore,
+      serviceStatus: r.serviceStatus,
       expectedMode,
       desiredMode: r.desiredMode,
       desiredSeq: Number(r.desiredSeq ?? 0),
@@ -397,7 +634,13 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
   return { enabled: true, summary, items };
 }
 
-/** 批量写入泰格远端状态（主动拉取对账与 /sendCabinetStatus 实时推送共用；绝不覆盖 desired_*） */
+/**
+ * 批量写入泰格远端状态（主动拉取对账与 /sendCabinetStatus 实时推送共用）：
+ *   · 正常仅更新 remote_* 字段，绝不覆盖未完成的 desired_*；
+ *   · 泰格清扫卡自动闭环（第 9.5 节）：当某柜处于 cleaning（待清洁）且已确认泰格切到 out（desired_mode='out'、applied_mode='out'、sync_status='synced'），
+ *     且无在店来访时，若泰格回报 runMode='free'（服务员刷清扫卡完成打扫、柜锁灭灯），自动按「hand_tags(id 升序) → locker_sync_states(tag_id 升序)」
+ *     恢复手牌为 normal（空闲可发）、推进 desired_mode='free' / sync_status='synced' 并记审计 locker_clothes_cleaned。
+ */
 async function saveRemoteSnapshots(
   sql: Sql,
   storeId: number,
@@ -414,8 +657,63 @@ async function saveRemoteSnapshots(
 ): Promise<number> {
   if (!updates.length) return 0;
   const ordered = [...updates].sort((a, b) => a.tagId - b.tagId);
+  const freeIds = ordered.filter((u) => u.runMode === 'free').map((u) => u.tagId);
   await withTx(sql, async (tx) => {
+    const autoCleanable = new Set<number>();
+    if (freeIds.length) {
+      // 严格遵循全局锁顺序：hand_tags（id 升序 FOR UPDATE）→ locker_sync_states（tag_id 升序）
+      const candidates = await tx<{ id: string }[]>`
+        SELECT t.id
+        FROM hand_tags t
+        JOIN locker_sync_states s ON s.tag_id = t.id
+        WHERE t.id IN ${tx(freeIds)}
+          AND t.store_id = ${storeId}
+          AND t.deleted_at IS NULL
+          AND t.service_status = 'cleaning'
+          AND s.desired_mode = 'out'
+          AND s.applied_mode = 'out'
+          AND s.sync_status = 'synced'
+          AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open')
+        ORDER BY t.id
+        FOR UPDATE OF t`;
+      for (const c of candidates) autoCleanable.add(Number(c.id));
+    }
     for (const u of ordered) {
+      const cleanedByCard = u.runMode === 'free' && autoCleanable.has(u.tagId);
+      if (cleanedByCard) {
+        await tx`
+          UPDATE hand_tags SET service_status = 'normal', service_note = NULL, service_by = NULL, service_at = NULL, updated_at = now()
+          WHERE id = ${u.tagId} AND service_status = 'cleaning'`;
+        await tx`
+          UPDATE locker_sync_states
+          SET desired_mode = 'free',
+              desired_seq = desired_seq + 1,
+              desired_source = 'clean_auto',
+              desired_reason = '泰格清扫卡清扫完成灭灯',
+              desired_at = now(),
+              applied_mode = 'free',
+              sync_status = 'synced',
+              synced_at = now(),
+              last_error = NULL,
+              retry_count = 0,
+              next_retry_at = NULL,
+              remote_mode = 'free',
+              remote_run_status = COALESCE(${u.runStatus ?? null}, remote_run_status),
+              remote_sell_status = COALESCE(${u.sellStatus ?? null}, remote_sell_status),
+              remote_hand_status = COALESCE(${u.handStatus ?? null}, remote_hand_status),
+              remote_card_uid = CASE WHEN ${Boolean(u.hasCardUid)} THEN ${u.cardUid ?? null} ELSE COALESCE(${u.cardUid ?? null}, remote_card_uid) END,
+              remote_reported_at = now(),
+              updated_at = now()
+          WHERE tag_id = ${u.tagId}`;
+        await writeAudit(tx, {
+          staffId: null,
+          action: 'locker_clothes_cleaned',
+          targetType: 'hand_tag',
+          targetId: u.tagId,
+          detail: { code: u.code, reason: '泰格清扫卡清扫完成灭灯', auto: true, via: 'taige_cleaner_card' },
+        });
+        continue;
+      }
       await tx`
         INSERT INTO locker_sync_states (
           tag_id, store_id, tag_code, sync_status,

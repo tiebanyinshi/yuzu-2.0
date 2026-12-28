@@ -2,14 +2,15 @@
 // 另预留智能柜锁的接口（采购清单里还没有柜锁控制器，PENDING_DECISIONS D8）：控制器到货前接「没配」，开发、测试接模拟的。
 // 手牌 = 柜子的钥匙（一牌一柜，柜号就是牌号，附录 A 的 747 个），所以柜况直接读手牌板，不另建柜子表。
 
-import { tagArea, TAG_KIND_LABELS, ZONE_LABELS, type BoardTag, type TagKind, type TagZone } from './frontdesk';
+import { tagArea, TAG_KIND_LABELS, ZONE_LABELS, type BoardTag, type TagKind, type TagServiceStatus, type TagZone } from './frontdesk';
 import type { MasterTagBrief } from './master-tags';
 
 /** 一个柜子此刻的状态：按这个顺序判断（在用优先——锁定、维修中的柜子里也可能还有客人） */
-export const LOCKER_STATES = ['in_use', 'locked', 'repair', 'paused', 'inactive', 'free'] as const;
+export const LOCKER_STATES = ['in_use', 'cleaning', 'locked', 'repair', 'paused', 'inactive', 'free'] as const;
 export type LockerState = (typeof LOCKER_STATES)[number];
 export const LOCKER_STATE_LABELS: Record<LockerState, string> = {
   in_use: '在用',
+  cleaning: '待清洁',
   locked: '锁定',
   repair: '维修中',
   paused: '暂停使用',
@@ -22,6 +23,7 @@ export function lockerState(t: Pick<BoardTag, 'visit' | 'locked' | 'serviceStatu
   if (t.locked) return 'locked';
   if (!t.active) return 'inactive';
   if (t.serviceStatus === 'repair') return 'repair';
+  if (t.serviceStatus === 'cleaning') return 'cleaning';
   if (t.serviceStatus === 'paused') return 'paused';
   return 'free';
 }
@@ -36,7 +38,7 @@ export interface LockerGroup {
   counts: Record<LockerState, number>;
 }
 
-const emptyCounts = (): Record<LockerState, number> => ({ in_use: 0, locked: 0, repair: 0, paused: 0, inactive: 0, free: 0 });
+const emptyCounts = (): Record<LockerState, number> => ({ in_use: 0, cleaning: 0, locked: 0, repair: 0, paused: 0, inactive: 0, free: 0 });
 
 /** 按「男宾 / 女宾 × 普通柜按区 / VIP 柜按等级」分组；板上的顺序已经排好，组按第一次出现的顺序 */
 export function groupLockers(tags: readonly BoardTag[]): { groups: LockerGroup[]; total: Record<LockerState, number> } {
@@ -322,10 +324,14 @@ export const LOCKER_SELECT_REASONS = ['客人忘带手牌', '客人已退牌', '
 
 // ───────────────────────── 泰格 V4.0 衣柜锁同步与对账（店主 2026-12-27，文档第 9 节） ─────────────────────────
 
-/** 下发给泰格衣柜锁的目标模式：in 进场（手牌随时可开柜）；free 空闲（手牌不可开柜，清扫卡可开） */
-export const LOCKER_CLOTHES_MODES = ['in', 'free'] as const;
+/** 下发给泰格衣柜锁的目标模式：in 进场（暖光常亮、手牌可开）；out 离场待清洁（蓝光常亮、脏柜待清扫）；free 空闲（灭灯、手牌不可开） */
+export const LOCKER_CLOTHES_MODES = ['in', 'out', 'free'] as const;
 export type LockerClothesMode = (typeof LOCKER_CLOTHES_MODES)[number];
-export const LOCKER_CLOTHES_MODE_LABELS: Record<LockerClothesMode, string> = { in: '进场（手牌可开）', free: '空闲（手牌关锁）' };
+export const LOCKER_CLOTHES_MODE_LABELS: Record<LockerClothesMode, string> = {
+  in: '进场（暖光可开）',
+  out: '离场待清洁（蓝光脏柜）',
+  free: '空闲（灭灯关锁）',
+};
 
 /** 下发同步状态 */
 export const LOCKER_SYNC_STATUSES = ['idle', 'pending', 'synced', 'failed', 'uncertain'] as const;
@@ -338,23 +344,23 @@ export const LOCKER_SYNC_STATUS_LABELS: Record<LockerSyncStatus, string> = {
   uncertain: '结果待确认',
 };
 
-/** 泰格衣柜锁远端运行模式（runMode）：0 空闲 / 1 进场 / 2 消费 / 3 离场 */
+/** 泰格衣柜锁远端运行模式（runMode）：0 空闲灭灯 / 1 进场暖光 / 2 消费 / 3 离场蓝光待清洁 */
 export const LOCKER_REMOTE_MODES = ['free', 'in', 'consumption', 'out'] as const;
 export type LockerRemoteMode = (typeof LOCKER_REMOTE_MODES)[number];
 export const LOCKER_REMOTE_MODE_LABELS: Record<LockerRemoteMode, string> = {
-  free: '空闲（关锁）',
-  in: '进场（可开）',
+  free: '空闲（灭灯关锁）',
+  in: '进场（暖光可开）',
   consumption: '消费锁定',
-  out: '离场模式',
+  out: '离场待清洁（蓝光）',
 };
 
-/** 泰格衣柜锁远端硬件运行状态（runStatus）：0 正常 / 1 通讯故障 / 2 锁具异常 */
+/** 泰格衣柜锁远端硬件运行状态（runStatus）：0 正常 / 1 通讯故障 / 2 锁具异常（报警蓝白灯闪烁） */
 export const LOCKER_REMOTE_RUN_STATUSES = ['ok', 'comm_fault', 'lock_fault'] as const;
 export type LockerRemoteRunStatus = (typeof LOCKER_REMOTE_RUN_STATUSES)[number];
 export const LOCKER_REMOTE_RUN_LABELS: Record<LockerRemoteRunStatus, string> = {
   ok: '正常',
   comm_fault: '通讯故障',
-  lock_fault: '锁具异常',
+  lock_fault: '锁具报警',
 };
 
 /** 泰格衣柜锁远端售卖状态（sellStatus）：1 未售卖 / 2 已售卖 / 3 禁用 */
@@ -366,7 +372,7 @@ export const LOCKER_REMOTE_HAND_STATUSES = ['absent', 'present'] as const;
 export type LockerRemoteHandStatus = (typeof LOCKER_REMOTE_HAND_STATUSES)[number];
 
 /** 触发衣柜同步的业务来源 */
-export const LOCKER_SYNC_SOURCES = ['checkin', 'swap_in', 'swap_out', 'checkout', 'team_leave', 'pay_by_leave', 'cancel', 'manual'] as const;
+export const LOCKER_SYNC_SOURCES = ['checkin', 'swap_in', 'swap_out', 'checkout', 'team_leave', 'pay_by_leave', 'cancel', 'clean_done', 'clean_auto', 'manual'] as const;
 export type LockerSyncSource = (typeof LOCKER_SYNC_SOURCES)[number];
 export const LOCKER_SYNC_SOURCE_LABELS: Record<LockerSyncSource, string> = {
   checkin: '前台开牌',
@@ -376,6 +382,8 @@ export const LOCKER_SYNC_SOURCE_LABELS: Record<LockerSyncSource, string> = {
   team_leave: '团员先走收牌',
   pay_by_leave: '代付离场收牌',
   cancel: '撤销来访',
+  clean_done: '清洁完成灭灯',
+  clean_auto: '泰格清扫卡自动完成',
   manual: '手动同步',
 };
 
@@ -423,6 +431,7 @@ export interface LockerSyncItemView {
   tagId: number;
   code: string;
   inStore: boolean;
+  serviceStatus?: TagServiceStatus;
   expectedMode: LockerClothesMode;
   desiredMode: LockerClothesMode | null;
   desiredSeq: number;
@@ -462,9 +471,10 @@ export interface LockerSyncOverview {
   items: LockerSyncItemView[];
 }
 
-/** 计算单柜存在的同步异常（用于柜况页标红告警与对账汇总） */
+/** 计算单柜存在的同步异常（用于柜况页与发卡台标红告警与对账汇总） */
 export function computeLockerSyncIssues(input: {
   inStore: boolean;
+  serviceStatus?: TagServiceStatus;
   syncStatus: LockerSyncStatus;
   remoteMode: LockerRemoteMode | null;
   remoteRunStatus: LockerRemoteRunStatus | null;
@@ -474,11 +484,14 @@ export function computeLockerSyncIssues(input: {
   const issues: LockerSyncIssue[] = [];
   if (input.remoteRunStatus && input.remoteRunStatus !== 'ok') issues.push('hardware_fault');
   if (input.syncStatus === 'failed' || input.syncStatus === 'uncertain') issues.push('sync_error');
-  const expected: LockerClothesMode = input.inStore ? 'in' : 'free';
+  const expected: LockerClothesMode = input.inStore ? 'in' : input.serviceStatus === 'cleaning' ? 'out' : 'free';
   if (input.remoteMode && input.remoteMode !== expected) issues.push('mode_mismatch');
   if (input.remoteCardUid && input.localCardUid && input.remoteCardUid !== input.localCardUid) issues.push('card_mismatch');
   return issues;
 }
 
-/** 柜况页手动同步衣柜解锁/关锁的常用原因 */
-export const LOCKER_MANUAL_SYNC_REASONS = ['反结账恢复解锁', '异常状态校准', '锁具断网补同步', '前台应急关锁'] as const;
+/** 柜况页手动同步衣柜解锁/待清/关锁的常用原因 */
+export const LOCKER_MANUAL_SYNC_REASONS = ['反结账恢复解锁', '异常状态校准', '锁具断网补同步', '标记蓝光待清洁', '清扫完毕灭灯', '前台应急关锁'] as const;
+
+/** 柜况页「清洁完成」常用原因 */
+export const LOCKER_CLEAN_REASONS = ['清扫完毕', '已消毒整理', '现场核对无脏污', '泰格清扫卡已刷'] as const;

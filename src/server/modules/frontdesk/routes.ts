@@ -80,6 +80,7 @@ import { registerPayPinRoutes } from './pay-pin';
 import { registerAwayRoutes } from './away-batch';
 import { registerAwayHistoryRoutes } from './away-history';
 import { registerOvertimeRoutes } from './overtime';
+import { withBoardLockerSync } from '../locker-sync';
 import { registerMasterTagRoutes } from './master-tags';
 import { memberLockerGrades } from './vip';
 import {
@@ -279,9 +280,9 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
 
   // ── 状态板与手牌账单 ──
-  // 8.1.15：手牌板带会员的档阶与手上能用的券（发卡台认身份、收银台提醒），同一个只读快照里补
+  // 8.1.15：手牌板带会员的档阶与手上能用的券（发卡台认身份、收银台提醒），同一个只读快照里补；接了泰格同步时一并附带衣柜锁实况与报警
   app.get('/api/frontdesk/board', { preHandler: guard('frontdesk.read') }, async () =>
-    sharedRead(sql, 'frontdesk', () => readSnapshot(sql, async (tx) => withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date())))),
+    sharedRead(sql, 'frontdesk', () => readSnapshot(sql, async (tx) => withBoardLockerSync(tx, deps.config, await withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date()))))),
   );
 
   // 正在操作标签与先占住（防并发 BK12、BK19）：页面开着时每 10 秒（看房态、发牌的每 3 秒）报到一次，回别处正在做的、占着的。

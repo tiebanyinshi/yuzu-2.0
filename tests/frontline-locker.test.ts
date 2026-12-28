@@ -62,9 +62,10 @@ test('分区页签', async ({ step }) => {
     expect(zoneTitle(PHONE_ZONE, true)).toBe('手机柜');
   });
   await step('各状态计数', () => {
-    const c = countStates(TAGS);
+    const c = countStates([...TAGS, tag('A8062', { serviceStatus: 'cleaning', serviceNote: '离场待清洁' })]);
     expect(c.locked).toBe(1);
     expect(c.repair).toBe(1);
+    expect(c.cleaning).toBe(1);
     expect(c.free).toBe(5);
   });
   await step('柜子三类型计数（单号下柜、双号上柜、VIP 柜默认通柜）', () => {

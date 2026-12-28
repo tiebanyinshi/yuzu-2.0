@@ -56,7 +56,7 @@ export function zoneTags(tags: readonly BoardTag[], key: ZoneKey): BoardTag[] {
 
 export type Counts = Record<LockerState, number>;
 export function countStates(list: readonly BoardTag[]): Counts {
-  const c: Counts = { in_use: 0, locked: 0, repair: 0, paused: 0, inactive: 0, free: 0 };
+  const c: Counts = { in_use: 0, cleaning: 0, locked: 0, repair: 0, paused: 0, inactive: 0, free: 0 };
   for (const t of list) c[lockerState(t)] += 1;
   return c;
 }
@@ -64,8 +64,8 @@ export function countStates(list: readonly BoardTag[]): Counts {
 // ───────────── 按状态筛（F12） ─────────────
 
 export type LockerFilter = 'all' | LockerState;
-/** 照 demo 的顺序：全部、在用、空闲、锁定、维修中、暂停使用、停用（demo 的「待打扫」柚子没有这个状态，见接口清单） */
-export const LOCKER_FILTERS: readonly LockerFilter[] = ['all', 'in_use', 'free', 'locked', 'repair', 'paused', 'inactive'];
+/** 全部、在用、待清洁（离场蓝光脏柜）、空闲、锁定、维修中、暂停使用、停用 */
+export const LOCKER_FILTERS: readonly LockerFilter[] = ['all', 'in_use', 'cleaning', 'free', 'locked', 'repair', 'paused', 'inactive'];
 export const filterLabel = (f: LockerFilter) => (f === 'all' ? '全部' : LOCKER_STATE_LABELS[f]);
 
 /** 按柜子类型筛（店主 2026-12-04：上柜 / 下柜 / 通柜） */

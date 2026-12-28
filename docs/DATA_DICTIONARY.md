@@ -3868,7 +3868,7 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 | vip_level | smallint |  | 是 |  |  |  |
 | store_id | bigint |  |  | yuzu_store() | stores |  |
 | card_uid | text |  | 是 |  |  | 1. 手牌芯片号 读卡器读到的卡号（NFC 的 UID，或 IC / ID 卡的十进制卡号）：去掉分隔符、转大写后存，4–32 位数字或大写字母 |
-| service_status | text |  |  | 'normal'::text |  |  |
+| service_status | text |  |  | 'normal'::text |  | 手牌柜使用状态：normal 正常 / cleaning 待清洁（脏柜，结账离场蓝光待清扫）/ paused 暂停使用 / repair 维修中；非 normal 时前台发不出 |
 | service_note | text |  | 是 |  |  |  |
 | service_by | bigint |  | 是 |  | staff |  |
 | service_at | timestamp with time zone |  | 是 |  |  |  |
@@ -4566,12 +4566,12 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | tag_id | bigint | PK |  |  | hand_tags | 关联手牌编号（hand_tags.id），一牌一柜主键 |
 | store_id | bigint |  |  |  | stores | 门店编号（显式写入，不设默认值，防多门店跨店同步） |
 | tag_code | text |  |  |  |  | 手牌/衣柜号快照（如 A8060、9058） |
-| desired_mode | text |  | 是 |  |  | 柚子期望下发给泰格的衣柜模式：in 进场解锁（手牌可开柜）、free 空闲关锁（手牌不可开柜） |
+| desired_mode | text |  | 是 |  |  | 柚子期望下发给泰格的衣柜模式：in 进场解锁（暖色常亮、手牌可开）、out 离场待清洁（蓝光常亮、脏柜待清扫）、free 空闲关锁（灭灯、手牌不可开） |
 | desired_seq | bigint |  |  | 0 |  | 单柜目标状态递增版本号：用于防异步乱序覆盖，仅当回写时版本仍一致才标 synced |
-| desired_source | text |  | 是 |  |  | 最近一次触发同步的业务来源（checkin / swap_in / swap_out / checkout / team_leave / pay_by_leave / cancel / manual） |
+| desired_source | text |  | 是 |  |  | 最近一次触发同步的业务来源（checkin / swap_in / swap_out / checkout / team_leave / pay_by_leave / cancel / clean_done / clean_auto / manual） |
 | desired_reason | text |  | 是 |  |  | 最近一次同步说明或人工操作原因 |
 | desired_at | timestamp with time zone |  | 是 |  |  | 最近一次产生目标模式的时刻 |
-| applied_mode | text |  | 是 |  |  | 最近一次确认泰格已生效的衣柜模式（in / free） |
+| applied_mode | text |  | 是 |  |  | 最近一次确认泰格已生效的衣柜模式（in / out / free） |
 | sync_status | text |  |  | 'idle'::text |  | 下发同步状态：idle 未下发 / pending 待下发 / synced 已同步 / failed 下发失败 / uncertain 结果待确认 |
 | last_attempt_at | timestamp with time zone |  | 是 |  |  | 最近一次尝试调用柜锁桥的时刻 |
 | synced_at | timestamp with time zone |  | 是 |  |  | 最近一次确认同步成功的时刻 |

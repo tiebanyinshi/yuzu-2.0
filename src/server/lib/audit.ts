@@ -237,6 +237,7 @@ export type AuditAction =
   | 'locker_select_released'
   | 'locker_clothes_synced'
   | 'locker_clothes_reconciled'
+  | 'locker_clothes_cleaned'
   | 'hand_tag_unlocked'
   | 'hand_tag_updated'
   // 万能卡手牌分类与独立开柜日志（2026-12-21）
