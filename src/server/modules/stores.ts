@@ -19,17 +19,15 @@ import { idParam, parse } from '../lib/validate';
 
 /** 员工能进的门店：最近用过的在前，再按排序（店主是全部启用的门店；没挂任何门店的是本店） */
 export async function allowedStores(db: Db, actor: Pick<Actor, 'id' | 'role'>): Promise<StoreBrief[]> {
-  if (actor.role === 'owner') {
-    return db<StoreBrief[]>`
-      SELECT x.id, x.code, x.name FROM stores x
-      LEFT JOIN staff_stores ss ON ss.store_id = x.id AND ss.staff_id = ${actor.id}
-      WHERE x.active ORDER BY ss.last_used_at DESC NULLS LAST, x.sort_order, x.id`;
-  }
-  const [linked] = await db<{ any: boolean }[]>`SELECT EXISTS (SELECT 1 FROM staff_stores WHERE staff_id = ${actor.id}) AS any`;
-  if (!linked?.any) return db<StoreBrief[]>`SELECT id, code, name FROM stores WHERE id = ${DEFAULT_STORE_ID}`;
+  // 在同一份快照里判断归属。只挂了停用门店的员工不能回落到本店。
   return db<StoreBrief[]>`
-    SELECT x.id, x.code, x.name FROM staff_stores ss JOIN stores x ON x.id = ss.store_id AND x.active
-    WHERE ss.staff_id = ${actor.id} ORDER BY ss.last_used_at DESC NULLS LAST, x.sort_order, x.id`;
+    SELECT x.id, x.code, x.name FROM stores x
+    LEFT JOIN staff_stores ss ON ss.store_id = x.id AND ss.staff_id = ${actor.id}
+    WHERE x.active AND (
+      ${actor.role === 'owner'} OR ss.staff_id IS NOT NULL
+      OR (x.id = ${DEFAULT_STORE_ID} AND NOT EXISTS (SELECT 1 FROM staff_stores WHERE staff_id = ${actor.id}))
+    )
+    ORDER BY ss.last_used_at DESC NULLS LAST, x.sort_order, x.id`;
 }
 
 /**
