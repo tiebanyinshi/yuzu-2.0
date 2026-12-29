@@ -18,7 +18,6 @@ export function CoAcceptorSelect({ value, disabled, enabled, onChange }: { value
     <Field
       label="一起验收的采购（选填）"
       htmlFor="coAcceptor"
-      hint="采购不参与库管收货（店主 2026-11-10），仓库自己验收即可；要一起验收的照旧选上"
       aside={
         <label className="flex shrink-0 items-center gap-1 text-[12px] font-semibold whitespace-nowrap text-ink-3">
           <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} data-testid="co-acceptor-all" />

@@ -4,11 +4,11 @@ import { CENTRAL_WAREHOUSE_ID, COUNT_REASON_LABELS, INV_DOC_META, type InvDoc, t
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { useDepartments, useInvDoc, useInvalidateInventory, useShelfStock, useWarehouses } from './queries';
 import { useDeptDoc, useInvalidateDept } from '../dept-stock/queries';
-import { type LineDraft, type FormState, formPoIds, blankLine, blankForm, readDraft, writeDraft, formFromDoc } from './docDraft';
+import { type LineDraft, type FormState, formPoIds, blankLine, blankForm, formFromDoc } from './docDraft';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PageHeader } from '../../components/AppShell';
 import { Button, Field, Input, Notice, Select, Skeleton, Spinner } from '../../components/ui';
-import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
 import { useToast } from '../../components/Toast';
 import { DOC_VISUAL, SimRule, StatusChip } from './parts';
 import { RECEIPT_BATCH_MAX_POS, receiptDiffKey, receiptDiffs, SHELF_MAX, type ReceiptDiff } from '@shared/inbound';
@@ -22,8 +22,8 @@ import { useReceiptPriceHints } from './receipt-price-queries';
 import { receiptMeasureInfo, type Row, resolveDocRows } from './docLineValue';
 import { consumptionNoteMissing } from '@shared/supply';
 import { parseQty } from '@shared/quantity';
-import { cn, uuid } from '../../lib/utils';
-import { ArrowLeft, CircleAlert, CircleCheck, CloudOff, Eraser, RotateCw, Search } from 'lucide-react';
+import { cn } from '../../lib/utils';
+import { ArrowLeft, CircleAlert, CircleCheck, Eraser, RotateCw } from 'lucide-react';
 import { INTRO, DIRECT_INTRO, URGENT_INTRO, DEPT_INTRO, OUTBOUND, NOTE_SPAN } from './docFormLabels';
 import { LedgerActions } from './LedgerActions';
 import { ImagePicker } from '../../components/Images';
@@ -40,6 +40,10 @@ import { LineHeader, LineRow, BatchShelf } from './DocFormLines';
 import { StockFill } from './StockFill';
 import { EmptyState } from '../../components/EmptyState';
 import { TakeHeldDialog, takenHolds } from '../dept-request/holds';
+import { clearLegacyDocDrafts, docDraftKey, draftWarning, openDocDraft, type DocDraftStore } from './docDraftStorage';
+import { changeWarehouse, defaultShelfIn } from './receiptWarehouse';
+import { useDocSubmission } from './useDocSubmission';
+import { Dialog } from '../../components/Overlay';
 import { Money } from '../../components/Money';
 export { type FormScope, deptScope, deptMaterial } from './docFormScope';
 
@@ -56,7 +60,10 @@ export function DirectDocFormPage() {
 }
 
 export function DocFormPage({ scope = CENTRAL_SCOPE }: { scope?: FormScope }) {
+  useEffect(clearLegacyDocDrafts, []);
   const params = useParams();
+  const session = useSession();
+  const location = useLocation();
   const editId = params.id ? Number(params.id) : null;
   const type = scope.kind === 'urgent' || scope.kind === 'direct' ? 'receipt' : (params.type as InvDocType | undefined);
   const can = useCan();
@@ -72,7 +79,7 @@ export function DocFormPage({ scope = CENTRAL_SCOPE }: { scope?: FormScope }) {
     if (!doc.data || !data.materials) return <FormSkeleton />;
     if (doc.data.status !== 'draft' && doc.data.status !== 'returned') return <Navigate to={scope.docLink(editId)} replace />;
     const map = new Map(data.materials.map((m) => [m.id, m]));
-    return <DocForm key={editId} scope={scope} type={doc.data.docType} editing={doc.data} initial={formFromDoc(doc.data, map)} />;
+    return <DocForm key={docDraftKey(session, doc.data.docType, scope) + editId} scope={scope} type={doc.data.docType} editing={doc.data} initial={formFromDoc(doc.data, map)} />;
   }
   if (!type || !(type in INV_DOC_META)) return <Navigate to={scope.home} replace />;
   if (scope.kind === 'urgent') {
@@ -85,29 +92,43 @@ export function DocFormPage({ scope = CENTRAL_SCOPE }: { scope?: FormScope }) {
   } else if (!DEPT_DOC_TYPES.includes(type)) {
     return <Navigate to={scope.home} replace />;
   }
-  return <NewDoc key={type} type={type} scope={scope} />;
+  const slot = docDraftKey(session, type, scope);
+  return <NewDoc key={slot + location.search} slot={slot} type={type} scope={scope} />;
 }
 
-function NewDoc({ type, scope }: { type: InvDocType; scope: FormScope }) {
+function NewDoc({ type, scope, slot }: { type: InvDocType; scope: FormScope; slot: string }) {
   const session = useSession();
   const [params] = useSearchParams();
   // 从库存卡或原单进入时带上物料 / 原单
   const prefillMaterial = Number(params.get('m')) || null;
   const prefillSource = Number(params.get('src')) || null;
-  const prefillPo = type === 'receipt' ? Number(params.get('po')) || null : null;
-  // 「再录一张」时换一轮：清空表单、生成新的操作编号
-  const [round, setRound] = useState(0);
-  const initial = useMemo(() => {
-    const draft = round === 0 && !prefillSource && !prefillPo ? readDraft(type, scope) : null;
-    if (draft) return { form: { ...draft, purchaseOrderId: draft.purchaseOrderId ?? null }, restored: true };
-    return {
-      form: { ...blankForm(session.calendarToday), sourceDocId: round === 0 ? prefillSource : null, purchaseOrderId: round === 0 ? prefillPo : null },
-      restored: false,
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [round, type, session.calendarToday, prefillSource, prefillPo]);
+  const prefillPo = type === 'receipt' && scope.kind === 'central' ? Number(params.get('po')) || null : null;
+  const [{ round, link }, setRound] = useState({ round: 0, link: true });
+  const [draft, setDraft] = useState(() => openDocDraft(slot, type));
+  const restart = (fromLink = false) => {
+    setDraft(openDocDraft(slot, type));
+    setRound((r) => ({ round: r.round + 1, link: fromLink }));
+  };
+  if (draft.unreadable) return <PageError error={new Error(draftWarning)} />;
+  const saved = draft.initial?.form;
+  const requested =
+    link &&
+    saved &&
+    ((prefillMaterial && !saved.lines.some((l) => l.materialId === prefillMaterial)) || (prefillPo && !formPoIds(saved).includes(prefillPo)) || (prefillSource && saved.sourceDocId !== prefillSource));
+  const initial = saved ?? { ...blankForm(session.calendarToday), sourceDocId: link ? prefillSource : null, purchaseOrderId: link ? prefillPo : null };
   return (
-    <DocForm key={round} scope={scope} type={type} initial={initial.form} restored={initial.restored} prefillMaterialId={round === 0 ? prefillMaterial : null} onAgain={() => setRound((r) => r + 1)} />
+    <DocForm
+      key={round}
+      draft={draft}
+      scope={scope}
+      type={type}
+      initial={initial}
+      restored={!!saved}
+      ignoredLink={!!requested}
+      prefillMaterialId={link && !saved ? prefillMaterial : null}
+      onAgain={() => restart()}
+      onReset={() => restart(true)}
+    />
   );
 }
 
@@ -134,18 +155,15 @@ function FormSkeleton() {
   );
 }
 
-type Phase =
-  | { kind: 'edit' }
-  | { kind: 'submitting' }
-  | { kind: 'uncertain'; reason: UncertainError['reason']; body: unknown; checking?: boolean; notFound?: boolean }
-  | { kind: 'done'; doc: InvDoc; replayed: boolean; docs?: InvDoc[] };
-
 function DocForm({
   scope,
   type,
   initial,
   editing,
   restored,
+  draft,
+  ignoredLink,
+  onReset,
   onAgain,
   prefillMaterialId,
 }: {
@@ -154,6 +172,9 @@ function DocForm({
   initial: FormState;
   editing?: InvDoc;
   restored?: boolean;
+  draft?: DocDraftStore;
+  ignoredLink?: boolean;
+  onReset?: () => void;
   onAgain?: () => void;
   prefillMaterialId?: number | null;
 }) {
@@ -174,8 +195,17 @@ function DocForm({
   // 按采购单收货：一起验收的采购经办（#17）
   const [form, setForm] = useState<FormState>(initial);
   const [photoUploading, setPhotoUploading] = useState(false);
-  const [phase, setPhase] = useState<Phase>({ kind: 'edit' });
-  const [error, setError] = useState<ApiError | null>(null);
+  const { phase, send, error, setError, clear, notice } = useDocSubmission({
+    scope,
+    editing,
+    draft,
+    form,
+    setForm,
+    invalidate,
+    refreshMaterials: () => void data.refetchMaterials(),
+    onReset: onAgain,
+  });
+  const [discard, setDiscard] = useState(false);
   const [approveNow, setApproveNow] = useState(false);
   const [showRestored, setShowRestored] = useState(!!restored);
   const qtyRefs = useRef(new Map<string, HTMLInputElement | null>());
@@ -226,7 +256,6 @@ function DocForm({
   }, [shelfStockQ.data, data.materials, intoDept]);
   const shelfListId = useId();
   /** 物料档案的库位（总仓的）：进总仓的行默认放这里，进部门小仓的不带 */
-  const defaultShelfIn = (m: Pick<Material, 'location'> | undefined, wh: number) => (wh !== CENTRAL_WAREHOUSE_ID || !m ? '' : m.location.trim().slice(0, SHELF_MAX));
   const defaultShelf = (m: Pick<Material, 'location'> | undefined) => defaultShelfIn(m, intoDept ? -1 : CENTRAL_WAREHOUSE_ID);
   // ── 逐行选仓（店主 2026-12-12，docs/INBOUND.md 第 7 节）：表头「入库仓库」不选，每行自己选；提交后服务端按仓拆成几张收货单 ──
   const perLine = receiptForm && !urgent && !editing && !!form.perLineWarehouse;
@@ -235,47 +264,15 @@ function DocForm({
   const whName = (id: number) => (id === CENTRAL_WAREHOUSE_ID ? '总仓' : (warehouses.data?.find((w) => w.id === id)?.name ?? '部门小仓'));
   /** 明细里能选的仓（修改已有的单、急采不能逐行选） */
   const lineWhChoices = receiptForm && (central || direct) && !editing ? [{ id: CENTRAL_WAREHOUSE_ID, name: '总仓' }, ...receiptWarehouses.map((w) => ({ id: w.id, name: w.name }))] : undefined;
-  /** 表头换仓：选了仓的每行都进它；选「不选」的每行先记成原来表头的仓，再逐行改 */
-  const chooseDocWarehouse = (v: number | 'lines') =>
-    setForm((f) => {
-      if (v !== 'lines') return { ...f, perLineWarehouse: false, warehouseId: v !== CENTRAL_WAREHOUSE_ID ? v : null, lines: f.lines.map((l) => ({ ...l, warehouseId: null })) };
-      if (f.perLineWarehouse) return f;
-      return { ...f, perLineWarehouse: true, warehouseId: null, lines: f.lines.map((l) => ({ ...l, warehouseId: f.warehouseId ?? CENTRAL_WAREHOUSE_ID })) };
-    });
-  /** 某一行换仓：表头原来选了仓的改成逐行选（别的行照旧进原来的仓）；货架还是原来那个仓默认库位的跟着换 */
-  const setLineWarehouse = (key: string, wh: number) =>
-    setForm((f) => {
-      const from = f.perLineWarehouse ? null : (f.warehouseId ?? CENTRAL_WAREHOUSE_ID);
-      return {
-        ...f,
-        perLineWarehouse: true,
-        warehouseId: null,
-        lines: f.lines.map((l) => {
-          const cur = from ?? l.warehouseId ?? CENTRAL_WAREHOUSE_ID;
-          if (l.key !== key) return { ...l, warehouseId: cur };
-          const m = materials.get(l.materialId);
-          return { ...l, warehouseId: wh, shelf: (l.shelf ?? '') === defaultShelfIn(m, cur) ? defaultShelfIn(m, wh) : l.shelf };
-        }),
-      };
-    });
+  const chooseDocWarehouse = (v: number | 'lines') => setForm((f) => changeWarehouse(f, v, materials));
+  const setLineWarehouse = (key: string, wh: number) => setForm((f) => changeWarehouse(f, wh, materials, key));
   /** 勾选了要批量指定货架的行 */
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const inboundRef = useRef<InboundPickerHandle>(null);
   const [pendingQuery] = useState(() => (receiptForm ? readPendingQuery() : ''));
   // 扫码防串（P01、IB11）：焦点在数量、单价等框里时扫进来的码撤回原样，交给物品输入栏查
   useScanCapture((code) => inboundRef.current?.scan(code), receiptForm && !locked);
-  const setShelf = (keys: Set<string>, shelf: string) => setForm((f) => ({ ...f, lines: f.lines.map((l) => (keys.has(l.key) ? { ...l, shelf } : l)) }));
-
-  // 新建单据的内容随手保存在本机：刷新或误关页面后可以接着填，操作编号不变
-  useEffect(() => {
-    if (editing || phase.kind === 'done') return;
-    const t = setTimeout(() => {
-      const empty = form.lines.length === 0 && !form.note && !form.handler && !form.supplierId && !form.departmentId && !form.sourceDocId;
-      writeDraft(type, scope, empty ? null : form);
-    }, 250);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form, type, editing, phase.kind]);
+  const setShelf = (keys: Set<string>, shelf: string) => setForm((f) => ({ ...f, lines: f.lines.map((l) => (keys.has(l.key) ? { ...l, shelf, shelfTouched: true } : l)) }));
 
   const patch = (p: Partial<FormState>) => setForm((f) => ({ ...f, ...p }));
   const damageReasons = useReasons('damageReasons');
@@ -287,7 +284,8 @@ function DocForm({
       if (!qty.text.trim() && qty.unit === 'base') return { ...f, lines: f.lines.filter((l) => l !== old) };
       return { ...f, lines: f.lines.map((l) => (l === old ? { ...l, qty } : l)) };
     });
-  const patchLine = (key: string, p: Partial<LineDraft>) => setForm((f) => ({ ...f, lines: f.lines.map((l) => (l.key === key ? { ...l, ...p } : l)) }));
+  const patchLine = (key: string, p: Partial<LineDraft>) =>
+    setForm((f) => ({ ...f, lines: f.lines.map((l) => (l.key === key ? { ...l, ...p, ...(p.shelf !== undefined ? { shelfTouched: true } : {}) } : l)) }));
   const removeLine = (key: string) => setForm((f) => ({ ...f, lines: f.lines.filter((l) => l.key !== key) }));
 
   // 加入物料后把焦点交给新行的数量框：在提交渲染后同步移动，连续快速输入也不会落回搜索框
@@ -317,7 +315,7 @@ function DocForm({
     const m = materials.get(prefillMaterialId);
     if (!m || !m.tracked || !m.active || form.lines.some((l) => l.materialId === m.id)) return;
     if (type === 'opening' && m.hasMoves) return;
-    addMaterial(m);
+    addMaterial(m, receiptForm ? { shelf: defaultShelf(m) } : {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillMaterialId, data.materials]);
 
@@ -344,13 +342,17 @@ function DocForm({
   /** 取回来的采购单（按选的先后） */
   const pos = poQs.map((q) => q.data).filter((p): p is PurchaseOrder => !!p && poIds.includes(p.id));
   const posReady = poIds.length > 0 && pos.length === poIds.length;
-  const [selfMode, setSelfMode] = useState(false);
-  const selfReceipt = selfMode || pos[0]?.purchaseMethod === 'self';
-  /** 换供应商（或改成自购）：带着的采购单与它的明细不再作数 */
-  const pickSupplier = (supplierId: number | null, self: boolean) => {
-    setSelfMode(self);
-    if (poIds.length) filledPos.current.clear();
-    patch({ supplierId, ...(poIds.length ? { purchaseOrderId: null, purchaseOrderIds: [], lines: [] } : {}) });
+  const selfReceipt = !!form.selfMode || pos[0]?.purchaseMethod === 'self';
+  const [supplierChange, setSupplierChange] = useState<{ id: number | null; self: boolean } | null>(null);
+  const changeSupplier = (supplierId: number | null, self: boolean) => {
+    filledPos.current.clear();
+    setForm((f) => ({ ...f, supplierId, selfMode: self, purchaseOrderId: null, purchaseOrderIds: [], lines: f.lines.filter((l) => l.poLineId === null) }));
+    setSupplierChange(null);
+  };
+  const pickSupplier = (id: number | null, self: boolean) => {
+    if (id === form.supplierId && self === selfReceipt) return;
+    if (poIds.length) setSupplierChange({ id, self });
+    else changeSupplier(id, self);
   };
   // 采购方式在服务端筛（8.2.13 Codex 审查后补）：不在取回的前 300 张里再筛，自购的单不会被挤掉
   const openPos = usePos(
@@ -392,7 +394,7 @@ function DocForm({
   };
   const posKey = pos.map((p) => p.id).join(',');
   useEffect(() => {
-    if (pos.length === 0) return;
+    if (pos.length === 0 || locked) return;
     // 自购（8.2.13）的采购单没有供应商：收货单也不选供应商
     if (!form.supplierId && pos[0]!.supplier) patch({ supplierId: pos[0]!.supplier.id });
     const fresh = pos.filter((p) => !filledPos.current.has(p.id));
@@ -435,6 +437,7 @@ function DocForm({
   const unfilled = activeRows.filter((r) => !r.ready && !r.error);
   /** 有问题的是第几行（P03：整单保存前逐行核对，列出行号） */
   const rowNumbers = (list: Row[]) => list.map((r) => rows.indexOf(r) + 1).join('、');
+  const unpriced = receiptForm && activeRows.some((r) => r.amount == null && (r.accepted?.milli ?? 0) > 0);
   const totalAmount = activeRows.reduce((sum, r) => sum + (r.amount ?? 0), 0);
   const blankCounts = type === 'count' ? rows.filter((r) => !r.error && !r.line.qty.text.trim()) : [];
   const countDiffs = type === 'count' ? rows.filter((r) => r.diff != null && r.diff !== 0).length : 0;
@@ -461,33 +464,39 @@ function DocForm({
 
   // ── 表头校验 ──
   const headerError =
-    type === 'receipt' && !form.supplierId && !selfReceipt
-      ? '请选择供应商'
-      : urgent && !form.departmentId
-        ? '请选给哪个部门买的'
-        : type === 'receipt' && central && !form.purchaseOrderId && !data.directReceipt
-          ? '请选择采购单（库管入库已在库存设置里关掉，没有采购单不能收货；没有采购单的临时采购由采购在「采购 → 急采」登记）'
-          : urgentOver
-            ? `急采合计超过上限 ¥${((data.urgentCapCents ?? 0) / 100).toFixed(2)}，请先开采购单`
-            : type === 'issue' && !form.departmentId
-              ? '请选择领料部门'
-              : type === 'issue' && !form.handler.trim()
-                ? '请填写领料人'
-                : isReturn && !form.sourceDocId
-                  ? type === 'issue_return'
-                    ? '请选择原领料单'
-                    : '请选择原收货单'
-                  : type === 'direct_use' && !form.usePurpose
-                    ? '请选择用途'
-                    : (type === 'direct_use' ? consumptionNoteMissing(form.usePurpose || null, form.note) : (type === 'damage' || type === 'supplier_return') && form.note.trim().length < 2)
-                      ? type === 'direct_use'
-                        ? '请填写说明'
-                        : type === 'damage'
-                          ? '请填写报损原因'
-                          : '请填写退货原因'
-                      : form.docDate > session.calendarToday
-                        ? '单据日期不能晚于今天'
-                        : null;
+    receiptForm && poIds.length && !posReady
+      ? poQs.some((q) => q.isError)
+        ? '采购单读取失败，请刷新核对'
+        : '正在核对采购单'
+      : receiptForm && form.arrivedOn && form.arrivedOn > form.docDate
+        ? '到货日期不能晚于入库日期'
+        : type === 'receipt' && !form.supplierId && !selfReceipt
+          ? '请选择供应商'
+          : urgent && !form.departmentId
+            ? '请选给哪个部门买的'
+            : type === 'receipt' && central && !form.purchaseOrderId && !data.directReceipt
+              ? '请选择采购单（库管入库已在库存设置里关掉，临时采购请登记急采）'
+              : urgentOver
+                ? `急采合计超过上限 ¥${((data.urgentCapCents ?? 0) / 100).toFixed(2)}，请先开采购单`
+                : type === 'issue' && !form.departmentId
+                  ? '请选择领料部门'
+                  : type === 'issue' && !form.handler.trim()
+                    ? '请填写领料人'
+                    : isReturn && !form.sourceDocId
+                      ? type === 'issue_return'
+                        ? '请选择原领料单'
+                        : '请选择原收货单'
+                      : type === 'direct_use' && !form.usePurpose
+                        ? '请选择用途'
+                        : (type === 'direct_use' ? consumptionNoteMissing(form.usePurpose || null, form.note) : (type === 'damage' || type === 'supplier_return') && form.note.trim().length < 2)
+                          ? type === 'direct_use'
+                            ? '请填写说明'
+                            : type === 'damage'
+                              ? '请填写报损原因'
+                              : '请填写退货原因'
+                          : form.docDate > session.calendarToday
+                            ? '单据日期不能晚于今天'
+                            : null;
   const noLines = activeRows.length === 0;
   // 验收照片（8.3.13 FR-07）：新登记的收货单按门店规则至少几张；修改已有的单由服务端按已挂的附件核对
   const photosMin = session.rules.receiptPhotosMin;
@@ -630,55 +639,9 @@ function DocForm({
     return { measure: mi.measure, ...(mi.unit && mi.factorMilli ? { measureUnit: mi.unit, measureFactorMilli: mi.factorMilli } : {}) };
   }
 
-  const finish = (doc: InvDoc, replayed: boolean, docs?: InvDoc[]) => {
-    writeDraft(type, scope, null);
-    void invalidate();
-    setPhase({ kind: 'done', doc, replayed, docs });
-  };
-
-  const send = async (body: unknown) => {
-    setError(null);
-    setPhase({ kind: 'submitting' });
-    try {
-      if (editing) {
-        const doc = await api.put<InvDoc>(`${scope.api}/${editing.id}`, { ...(body as object), approveNow });
-        finish(doc, false);
-      } else {
-        const res = await api.post<{ doc: InvDoc; docs?: InvDoc[]; replayed: boolean }>(scope.api, body, { timeoutMs: 20_000 });
-        finish(res.doc, res.replayed, res.docs);
-      }
-    } catch (e) {
-      if (e instanceof UncertainError && !editing) {
-        setPhase({ kind: 'uncertain', reason: e.reason, body });
-        return;
-      }
-      setPhase({ kind: 'edit' });
-      if (e instanceof ApiError) {
-        setError(e);
-        if (e.code === 'IDEMPOTENCY_CONFLICT') patch({ clientKey: uuid() });
-        if (e.code === 'COUNT_STALE' || e.code === 'INSUFFICIENT_STOCK') void data.refetchMaterials();
-      } else {
-        toast({ tone: 'error', title: errorMessage(e) });
-      }
-    }
-  };
-
   const submit = (action: 'save' | 'submit') => {
-    if (action === 'submit' && blocking) return;
+    if (locked || (action === 'submit' && blocking)) return;
     void send({ ...buildBody(action), clientKey: form.clientKey, approveNow: action === 'submit' && needsApproval && approveNow });
-  };
-
-  const checkResult = async () => {
-    if (phase.kind !== 'uncertain') return;
-    setPhase({ ...phase, checking: true });
-    try {
-      const res = await api.get<{ found: boolean; doc?: InvDoc; docs?: InvDoc[] }>(`${scope.api}/by-key/${form.clientKey}`);
-      if (res.found && res.doc) finish(res.doc, true, res.docs);
-      else setPhase({ ...phase, checking: false, notFound: true });
-    } catch {
-      setPhase({ ...phase, checking: false });
-      toast({ tone: 'error', title: '暂时连不上服务器', body: '请检查网络后再查一次。' });
-    }
   };
 
   const refreshBook = async () => {
@@ -700,6 +663,29 @@ function DocForm({
   }
 
   const takenMaterials = new Set(form.lines.map((l) => l.materialId));
+  const dateField = (
+    <Field label={receiptForm ? '入库日期' : '单据日期'} htmlFor="docDate">
+      <Input id="docDate" type="date" value={form.docDate} max={session.calendarToday} disabled={locked} onChange={(e) => patch({ docDate: e.target.value })} className="h-10" />
+    </Field>
+  );
+  const noteField = (
+    <Field
+      label={type === 'direct_use' ? (form.usePurpose === '其他' ? '说明' : '说明（选填）') : type === 'damage' ? '报损原因' : type === 'supplier_return' ? '退货原因' : '备注'}
+      htmlFor="note"
+      className={receiptForm ? 'col-span-2' : NOTE_SPAN[type]}
+    >
+      {type === 'damage' && !locked && <ReasonChips reasons={damageReasons} value={form.note} onPick={(r) => patch({ note: r })} testId="damage-reason-chips" />}
+      <Input
+        id="note"
+        value={form.note}
+        disabled={locked}
+        onChange={(e) => patch({ note: e.target.value })}
+        placeholder={type === 'direct_use' ? '用在哪了' : type === 'damage' ? '例如：搬运摔裂' : type === 'supplier_return' ? '例如：开胶、批次不合格' : '可选'}
+        maxLength={200}
+        className="h-10"
+      />
+    </Field>
+  );
   const lineCount = activeRows.length;
 
   return (
@@ -730,8 +716,49 @@ function DocForm({
       />
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[1180px] space-y-4 px-5 py-5 md:px-7">
-          {showRestored && (
+        <div className={cn('mx-auto w-full max-w-[1180px] space-y-4 px-5 py-5 md:px-7', receiptForm && 'space-y-3 px-3 py-3')}>
+          {notice}
+          <Dialog
+            open={!!supplierChange}
+            onClose={() => setSupplierChange(null)}
+            title="更换供应商或改为自购？"
+            footer={
+              <>
+                <Button variant="secondary" onClick={() => setSupplierChange(null)}>
+                  保留原单
+                </Button>
+                <Button variant="primary" onClick={() => supplierChange && changeSupplier(supplierChange.id, supplierChange.self)}>
+                  更换并移出采购单
+                </Button>
+              </>
+            }
+          >
+            将移出 {poIds.length} 张采购单和带出的 {form.lines.filter((l) => l.poLineId !== null).length} 行。手工添加的物品会保留，请重新核对价格和供货方。
+          </Dialog>
+          <Dialog
+            open={discard}
+            onClose={() => setDiscard(false)}
+            title="清空本机草稿？"
+            footer={
+              <>
+                <Button variant="secondary" onClick={() => setDiscard(false)}>
+                  保留草稿
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setDiscard(false);
+                    if (clear()) onReset?.();
+                  }}
+                >
+                  确认清空
+                </Button>
+              </>
+            }
+          >
+            已填内容将无法恢复。{ignoredLink ? '清空后会带入链接里的内容。' : ''}
+          </Dialog>
+          {showRestored && !locked && (
             <Notice
               tone="info"
               title="已恢复上次没有提交的内容"
@@ -740,22 +767,13 @@ function DocForm({
                   <Button size="sm" variant="secondary" onClick={() => setShowRestored(false)}>
                     继续填写
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<Eraser className="size-4" />}
-                    onClick={() => {
-                      writeDraft(type, scope, null);
-                      setForm(blankForm(session.calendarToday));
-                      setShowRestored(false);
-                    }}
-                  >
+                  <Button size="sm" variant="ghost" icon={<Eraser className="size-4" />} onClick={() => setDiscard(true)}>
                     清空重填
                   </Button>
                 </>
               }
             >
-              内容只保存在这台电脑的浏览器里，提交后自动清除。
+              {ignoredLink ? '已保留本机草稿，暂未带入链接里的内容。请先处理当前草稿。' : '仅保存在本机，请核对日期、仓库和明细。'}
             </Notice>
           )}
           {editing?.status === 'returned' && editing.returnedReason && (
@@ -765,42 +783,14 @@ function DocForm({
           )}
 
           {/* ── 表头 ── */}
-          <section className={cn('grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 lg:grid-cols-4', fill && 'grid-cols-2 gap-3 p-4 md:p-5')}>
-            <Field label={type === 'receipt' ? '入库日期' : '单据日期'} htmlFor="docDate">
-              <Input id="docDate" type="date" value={form.docDate} max={session.calendarToday} disabled={locked} onChange={(e) => patch({ docDate: e.target.value })} className="h-10" />
-            </Field>
-            {type === 'receipt' && (
-              <Field
-                label={photosMin > 0 ? `验收照片（至少 ${photosMin} 张）` : '验收照片（选填）'}
-                className="sm:col-span-2 lg:col-span-4"
-                hint="货物、送货单、小票都可以拍；手机上点了直接打开相机，也能从相册选。确认收货以后还能在单据里补传，不能删"
-              >
-                <ImagePicker
-                  value={form.photos ?? []}
-                  onChange={(photos) => patch({ photos })}
-                  max={session.rules.receiptAttachmentsMax}
-                  disabled={locked}
-                  onBusyChange={setPhotoUploading}
-                  uploadUrl="/api/inventory/receipt-photos"
-                  testId="receipt-photos"
-                />
-              </Field>
+          <section
+            className={cn(
+              'grid gap-4 rounded-lg border border-line bg-card p-5 shadow-card sm:grid-cols-2 lg:grid-cols-4',
+              fill && 'grid-cols-2 gap-3 p-4 md:p-5',
+              receiptForm && 'grid-cols-2 gap-3 p-3 md:p-4',
             )}
-            {type === 'receipt' && (
-              <Field label="到货日期（选填）" htmlFor="arrivedOn" hint="不能晚于入库日期">
-                <Input
-                  id="arrivedOn"
-                  type="date"
-                  value={form.arrivedOn ?? ''}
-                  max={form.docDate}
-                  disabled={locked}
-                  onChange={(e) => patch({ arrivedOn: e.target.value })}
-                  className="h-10"
-                  data-testid="receipt-arrived-on"
-                />
-              </Field>
-            )}
-
+          >
+            {!receiptForm && dateField}
             {type === 'receipt' && (
               <>
                 <Field label="供应商" htmlFor="supplier">
@@ -808,7 +798,7 @@ function DocForm({
                     id="supplier"
                     value={form.supplierId}
                     items={data.suppliers}
-                    disabled={locked}
+                    disabled={locked || (!!editing && poIds.length > 0)}
                     onChange={(id) => pickSupplier(id || null, false)}
                     other={central ? { text: '自购（不选供应商）', on: selfReceipt, onPick: () => pickSupplier(null, true) } : undefined}
                     placeholder="选择供应商"
@@ -832,11 +822,7 @@ function DocForm({
                   />
                 )}
                 {(central || direct) && (
-                  <Field
-                    label="入库仓库"
-                    htmlFor="receipt-doc-warehouse"
-                    hint={perLine ? '在明细里逐行选进哪个仓；进了几个仓的，提交后按仓各生成一张收货单' : '默认总仓；选了部门小仓，入库数量记到那个小仓；也可以不选，在明细里逐行选'}
-                  >
+                  <Field label="入库仓库" htmlFor="receipt-doc-warehouse" hint={perLine ? '逐行选仓，按仓拆单。' : form.lines.some((l) => l.shelfTouched) ? '换仓后请核对手填货架。' : undefined}>
                     <Select
                       id="receipt-doc-warehouse"
                       value={perLine ? 'lines' : (form.warehouseId ?? CENTRAL_WAREHOUSE_ID)}
@@ -853,7 +839,7 @@ function DocForm({
                     </Select>
                   </Field>
                 )}
-                {(central || direct) && <CoAcceptorSelect value={form.coAcceptorId} disabled={locked} enabled={type === 'receipt'} onChange={(id) => patch({ coAcceptorId: id })} />}
+
                 {urgent && (
                   <Field label="给哪个部门买的" htmlFor="urgent-dept" hint="验收后进这个部门的小仓">
                     <Select id="urgent-dept" value={form.departmentId ?? ''} disabled={locked} onChange={(e) => patch({ departmentId: Number(e.target.value) || null })} data-testid="urgent-dept">
@@ -943,36 +929,33 @@ function DocForm({
                 />
               </Field>
             )}
-            <Field
-              label={type === 'direct_use' ? (form.usePurpose === '其他' ? '说明' : '说明（选填）') : type === 'damage' ? '报损原因' : type === 'supplier_return' ? '退货原因' : '备注'}
-              htmlFor="note"
-              className={NOTE_SPAN[type]}
-            >
-              {type === 'damage' && !locked && <ReasonChips reasons={damageReasons} value={form.note} onPick={(r) => patch({ note: r })} testId="damage-reason-chips" />}
-              <Input
-                id="note"
-                value={form.note}
-                disabled={locked}
-                onChange={(e) => patch({ note: e.target.value })}
-                placeholder={type === 'direct_use' ? '用在哪了' : type === 'damage' ? '例如：搬运摔裂' : type === 'supplier_return' ? '例如：开胶、批次不合格' : '可选'}
-                maxLength={200}
-                className="h-10"
-              />
-            </Field>
+            {receiptForm && !locked && (!poReceipt || !!form.purchaseOrderId) && (
+              <div className="col-span-full min-w-0">
+                <InboundPicker
+                  ref={inboundRef}
+                  materials={data.materials ?? []}
+                  countOf={(id) => form.lines.filter((l) => l.materialId === id).length}
+                  canCreate={can('inventory.master')}
+                  returnTo={location.pathname + location.search}
+                  initialQuery={pendingQuery}
+                  onPick={(m, o) => addMaterial(m, { barcode: o.barcode, shelf: defaultShelf(m), ...poLineFor(m) })}
+                />
+              </div>
+            )}
+            {!receiptForm && noteField}
           </section>
 
           {urgent && (
             <Notice tone={urgentOver ? 'error' : 'warning'} title={`急采：合计不超过 ¥${((data.urgentCapCents ?? 0) / 100).toFixed(2)}`} icon={<CircleAlert className="size-5" />}>
-              没有采购单的临时采购登记成急采：提交后按金额分级审批，批了以后仓库到部门验收、确认后才进部门小仓；之后在「采购 → 急采」里补采购单（提交即确认）。上限是采购规则里急采分级的最高一档{' '}
-              <SimRule className="align-middle" />
+              验收后请到「采购 → 急采」补采购单。 <SimRule className="align-middle" />
             </Notice>
           )}
           {type === 'receipt' && pos.length > 0 && (
             <Notice tone="info" title={`按采购单 ${pos.map((p) => p.docNo).join('、')} 收货`}>
-              {showPrice ? '照送货单核对每一样的价：一样的直接收，不一样的填实际价，采购确认后才改货款和成本。' : '价格与包装换算以采购单为准（这里不用填价格）；'}
-              本次合格实收不能超过未到数量，拒收部分不入库、不计货款。数量可以按实际改，没到的行可以删掉；采购单以外另加的物品{showPrice ? '照票据填价' : '按物料档案的参考价入账'}
-              ，不算这张采购单的到货。
-              {pos.length > 1 && <> 几张一起验收：提交后按采购单和入库仓库各生成一张收货单，一起生效（有一张不过，整次都不保存）；另加的物品记在同一个仓里排在最前面的那张采购单的收货单上。</>}
+              {showPrice ? '价格有差异请填实际价，采购确认后才调整货款和成本。' : '单价与包装按采购单。'}
+              未到货请删行。
+              {data.directReceipt && <>另加物品{showPrice ? '照票据填价' : '按参考价入账'}，不计入采购到货量。</>}
+              {pos.length > 1 && <>按采购单和仓库拆单，一起生效。另加物品随同仓第一张采购单入库。</>}
               {pos.some((p) => p.lines.some((l) => l.weighed)) && <> 称重的物料按实际称重填，可以比订购数量多出 {data.weighTolerancePct}%，货款按实收重量算。</>}
             </Notice>
           )}
@@ -981,7 +964,7 @@ function DocForm({
           {type === 'receipt' && pos.map((p) => <ReissueReceiptHint key={p.id} po={p} />)}
 
           {/* ── 明细 ── */}
-          <section className="@container rounded-lg border border-line bg-card shadow-card">
+          <section className={cn('@container rounded-lg border border-line bg-card shadow-card', receiptForm && !rows.length && (!poReceipt || form.purchaseOrderId) && 'hidden')}>
             <div className={cn('flex flex-wrap items-center gap-3 border-b border-line px-5 py-3', fill && 'hidden')}>
               <h2 className="text-[14px] font-bold">明细</h2>
               <span className="num text-[12.5px] text-ink-3">{lineCount} 行</span>
@@ -1037,18 +1020,12 @@ function DocForm({
               <LineHeader type={type} priced={urgent} />
             )}
 
-            {!fill && rows.length === 0 && (isReturn ? !form.sourceDocId : true) && (
+            {!fill && (!receiptForm || (poReceipt && !form.purchaseOrderId)) && rows.length === 0 && (isReturn ? !form.sourceDocId : true) && (
               <EmptyState
                 art="leaf"
                 title={isReturn ? (type === 'issue_return' ? '先选择原领料单' : '先选择原收货单') : poReceipt ? '先选择采购单' : '还没有物料'}
                 description={
-                  isReturn
-                    ? '选好原单后，这里会列出可退的物料与数量上限。'
-                    : poReceipt
-                      ? '收货必须按已确认的采购单；选好采购单后，这里会列出还没到齐的物料，也可以在下方另加物品。'
-                      : receiptForm
-                        ? '在下方输入名称 / 编号查找，或直接扫条形码：每扫一次加一行，整单一起保存。'
-                        : '在下方搜索框输入编码或名称，回车加入；可以连续录入多行。'
+                  isReturn ? '选好原单后，这里会列出可退的物料与数量上限。' : poReceipt ? '选择已确认的采购单，带入未收齐的物品。' : '在下方搜索框输入编码或名称，回车加入；可以连续录入多行。'
                 }
                 className="py-8"
               />
@@ -1059,44 +1036,46 @@ function DocForm({
               </div>
             )}
 
-            <ul className="divide-y divide-line/70">
-              {(fill ? [] : rows).map((r, i) => (
-                <LineRow
-                  key={r.line.key}
-                  type={type}
-                  row={r}
-                  locked={locked}
-                  qtyRef={(el) => qtyRefs.current.set(r.line.key, el)}
-                  priced={urgent}
-                  showPrice={showPrice}
-                  priceHint={priceHints.get(r.line.materialId)}
-                  onPatch={(p) => patchLine(r.line.key, p)}
-                  onRemove={isReturn ? undefined : () => removeLine(r.line.key)}
-                  place={
-                    receiptForm
-                      ? {
-                          index: i + 1,
-                          warehouseName: perLine ? whName(lineWh(r.line)!) : (docWarehouse?.name ?? (urgent ? '先选部门' : '总仓')),
-                          warehouseId: lineWh(r.line),
-                          warehouses: lineWhChoices,
-                          onWarehouse: (wh) => setLineWarehouse(r.line.key, wh),
-                          poNo: pos.length > 1 && r.line.poLineId !== null ? (poOfLine.get(r.line.poLineId)?.docNo ?? null) : null,
-                          extra: pos.length > 0 && r.line.poLineId === null,
-                          listId: shelfListId,
-                          picked: picked.has(r.line.key),
-                          onPick: (on) =>
-                            setPicked((cur) => {
-                              const next = new Set(cur);
-                              if (on) next.add(r.line.key);
-                              else next.delete(r.line.key);
-                              return next;
-                            }),
-                        }
-                      : undefined
-                  }
-                />
-              ))}
-            </ul>
+            <fieldset disabled={locked} className="min-w-0">
+              <ul className="divide-y divide-line/70">
+                {(fill ? [] : rows).map((r, i) => (
+                  <LineRow
+                    key={r.line.key}
+                    type={type}
+                    row={r}
+                    locked={locked}
+                    qtyRef={(el) => qtyRefs.current.set(r.line.key, el)}
+                    priced={urgent}
+                    showPrice={showPrice}
+                    priceHint={priceHints.get(r.line.materialId)}
+                    onPatch={(p) => patchLine(r.line.key, p)}
+                    onRemove={isReturn ? undefined : () => removeLine(r.line.key)}
+                    place={
+                      receiptForm
+                        ? {
+                            index: i + 1,
+                            warehouseName: perLine ? whName(lineWh(r.line)!) : (docWarehouse?.name ?? (urgent ? '先选部门' : '总仓')),
+                            warehouseId: lineWh(r.line),
+                            warehouses: lineWhChoices,
+                            onWarehouse: (wh) => setLineWarehouse(r.line.key, wh),
+                            poNo: pos.length > 1 && r.line.poLineId !== null ? (poOfLine.get(r.line.poLineId)?.docNo ?? null) : null,
+                            extra: pos.length > 0 && r.line.poLineId === null,
+                            listId: shelfListId,
+                            picked: picked.has(r.line.key),
+                            onPick: (on) =>
+                              setPicked((cur) => {
+                                const next = new Set(cur);
+                                if (on) next.add(r.line.key);
+                                else next.delete(r.line.key);
+                                return next;
+                              }),
+                          }
+                        : undefined
+                    }
+                  />
+                ))}
+              </ul>
+            </fieldset>
 
             {receiptForm && (
               <datalist id={shelfListId}>
@@ -1104,19 +1083,6 @@ function DocForm({
                   <option key={x} value={x} />
                 ))}
               </datalist>
-            )}
-            {receiptForm && !locked && (!poReceipt || !!form.purchaseOrderId) && (
-              <div className="border-t border-line px-5 py-3.5">
-                <InboundPicker
-                  ref={inboundRef}
-                  materials={data.materials ?? []}
-                  countOf={(id) => form.lines.filter((l) => l.materialId === id).length}
-                  canCreate={can('inventory.master')}
-                  returnTo={location.pathname + location.search}
-                  initialQuery={pendingQuery}
-                  onPick={(m, o) => addMaterial(m, { barcode: o.barcode, shelf: defaultShelf(m), ...poLineFor(m) })}
-                />
-              </div>
             )}
             {!isReturn && !fill && !locked && !receiptForm && (
               <div className="border-t border-line px-5 py-3.5">
@@ -1138,6 +1104,45 @@ function DocForm({
             )}
           </section>
 
+          {receiptForm && (
+            <div className="grid grid-cols-2 items-start gap-3 px-1 lg:grid-cols-4">
+              {dateField}
+              {type === 'receipt' && (
+                <Field label="到货日期（选填）" htmlFor="arrivedOn">
+                  <Input
+                    id="arrivedOn"
+                    type="date"
+                    value={form.arrivedOn ?? ''}
+                    max={form.docDate}
+                    disabled={locked}
+                    onChange={(e) => patch({ arrivedOn: e.target.value })}
+                    className="h-10"
+                    data-testid="receipt-arrived-on"
+                  />
+                </Field>
+              )}
+
+              <div className="col-span-2">
+                {' '}
+                {(central || direct) && <CoAcceptorSelect value={form.coAcceptorId} disabled={locked} enabled={type === 'receipt'} onChange={(id) => patch({ coAcceptorId: id })} />}
+              </div>
+              {type === 'receipt' && (
+                <Field label={photosMin > 0 ? `验收照片（至少 ${photosMin} 张）` : '验收照片（选填）'} className="col-span-2" hint="确认后可补传，不能删除。">
+                  <ImagePicker
+                    value={form.photos ?? []}
+                    onChange={(photos) => patch({ photos })}
+                    max={session.rules.receiptAttachmentsMax}
+                    disabled={locked}
+                    onBusyChange={setPhotoUploading}
+                    uploadUrl="/api/inventory/receipt-photos"
+                    testId="receipt-photos"
+                  />
+                </Field>
+              )}
+
+              {noteField}
+            </div>
+          )}
           {receiptForm && (
             <ReceiptPoCheck
               diffs={poDiffs}
@@ -1164,27 +1169,6 @@ function DocForm({
               onConfirm={(takeHeldReason) => void send({ ...buildBody('submit'), clientKey: form.clientKey, approveNow: needsApproval && approveNow, takeHeldReason })}
             />
           )}
-          {phase.kind === 'uncertain' && (
-            <Notice
-              tone="warning"
-              title={phase.reason === 'timeout' ? '服务器长时间没有响应，结果待确认' : phase.reason === 'server' ? '服务器出了点问题，结果待确认' : '网络中断，结果待确认'}
-              icon={<CloudOff className="size-5" />}
-              action={
-                <>
-                  <Button size="sm" variant="primary" loading={phase.checking} icon={<Search className="size-4" />} onClick={checkResult}>
-                    查回结果
-                  </Button>
-                  {phase.notFound && (
-                    <Button size="sm" variant="secondary" icon={<RotateCw className="size-4" />} onClick={() => void send(phase.body)}>
-                      按原内容重新提交
-                    </Button>
-                  )}
-                </>
-              }
-            >
-              {phase.notFound ? '服务器上没有这张单，可以按原内容重新提交（使用同一操作编号，不会重复生效）。' : '单据可能已经生效。请先查回结果，不要重新填写，以免重复记账。'}
-            </Notice>
-          )}
         </div>
       </div>
 
@@ -1197,7 +1181,7 @@ function DocForm({
             {(urgent || showPrice || type === 'supplier_return') && (
               <span className="flex items-baseline gap-2">
                 <span className="text-[12.5px] font-semibold text-ink-3">{urgent ? '确认货款' : type === 'receipt' ? '入库金额' : '退货扣款'}</span>
-                <Money cents={totalAmount} className={cn('text-[20px] font-bold', type === 'receipt' ? 'text-pine' : 'text-clay')} />
+                {unpriced ? <span className="font-semibold">待核价</span> : <Money cents={totalAmount} className={cn('text-[20px] font-bold', type === 'receipt' ? 'text-pine' : 'text-clay')} />}
               </span>
             )}
             {type === 'count' && (
@@ -1234,7 +1218,7 @@ function DocForm({
             <Button
               variant="secondary"
               // 照片还在上传时不能存（Codex 审查 b0dc8e4）：照片传完才进表单，这时存会漏掉它们
-              disabled={locked || noLines || !!headerError || photoUploading}
+              disabled={locked || noLines || !!headerError || photoUploading || (receiptForm && (unfilled.length > 0 || lineErrors.length > 0))}
               loading={phase.kind === 'submitting'}
               onClick={() => submit('save')}
             >
