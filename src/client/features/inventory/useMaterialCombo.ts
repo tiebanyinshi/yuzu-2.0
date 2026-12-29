@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { useDropPlacement } from '../../lib/dropPlacement';
+import { composing } from '../../lib/keymap';
 import { cn } from '../../lib/utils';
 
 /**
@@ -12,6 +13,7 @@ export function useMaterialCombo({
   setQ,
   count,
   drawable = true,
+  requireChoice = false,
   maxHeight,
   onEnter,
 }: {
@@ -21,15 +23,28 @@ export function useMaterialCombo({
   count: number;
   /** 打开着时下拉里有没有东西可画 */
   drawable?: boolean;
+  /** 多个档案可能混淆时，按方向键或点击明确选择，不预选第一条。 */
+  requireChoice?: boolean;
   maxHeight: number;
   onEnter: (cursor: number, open: boolean) => void;
 }) {
   const [open, setOpen] = useState(!!q);
-  const [cursor, setCursor] = useState(0);
+  const initial = requireChoice ? -1 : 0;
+  const [cursor, setCursor] = useState(initial);
   const listId = useId();
   const wrap = useRef<HTMLDivElement>(null);
   const place = useDropPlacement(open && drawable, wrap, maxHeight);
-  useEffect(() => setCursor(0), [q]);
+  useLayoutEffect(() => setCursor(initial), [initial, q]);
+  // 只滚动下拉框，不能让整张收货单跟着方向键跳动。
+  useLayoutEffect(() => {
+    if (!open) return;
+    const box = document.getElementById(listId);
+    if (!box) return;
+    const item = box.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!item || cursor <= 0) box.scrollTop = 0;
+    else if (item.offsetTop < box.scrollTop) box.scrollTop = item.offsetTop;
+    else if (item.offsetTop + item.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = item.offsetTop + item.offsetHeight - box.clientHeight;
+  }, [listId, open, cursor, count, place.maxHeight, q]);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => {
@@ -39,6 +54,7 @@ export function useMaterialCombo({
     return () => document.removeEventListener('mousedown', close);
   }, [open]);
   const onKeyDown = (e: KeyboardEvent) => {
+    if (composing(e.nativeEvent)) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setOpen(true);

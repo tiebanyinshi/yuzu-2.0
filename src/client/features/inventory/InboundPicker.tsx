@@ -12,6 +12,7 @@ import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import type { Material } from '@shared/inventory';
 import { feedScanKey, searchMaterials, type ScanBurst } from '@shared/inbound';
 import { cn } from '../../lib/utils';
+import { choiceWarning, matchingCode, pickedBarcode, unitHint } from './inboundChoice';
 import { PickByCategory } from './inputs';
 import { useMaterialCombo } from './useMaterialCombo';
 
@@ -71,54 +72,65 @@ export const InboundPicker = forwardRef<
   const input = useRef<HTMLInputElement>(null);
   const result = useMemo(() => searchMaterials(materials, q), [materials, q]);
   const list = result.list;
+  const warning = choiceWarning(result, q);
   const notFound = q.trim() !== '' && list.length === 0;
   useEffect(() => {
     if (initialQuery) writePendingQuery(null);
   }, [initialQuery]);
 
-  const pick = (m: Material | undefined, scanned: string | null) => {
+  const pick = (m: Material | undefined, text: string) => {
     if (!m) return;
-    onPick(m, { barcode: scanned ?? (m.barcode && m.barcode.toLowerCase() === q.trim().toLowerCase() ? m.barcode : null) });
+    onPick(m, { barcode: pickedBarcode(m, text) });
     setQ('');
     combo.setOpen(false);
   };
-  /** 回车 / 扫码：精确命中（条码或编号）只有一条就直接带入；不然打开下拉让人选 */
-  const submit = (text: string, scanned: boolean) => {
-    const hit = searchMaterials(materials, text);
-    if (hit.exact.length === 1) {
-      const m = hit.exact[0]!;
-      pick(m, m.barcode && m.barcode.toLowerCase() === text.trim().toLowerCase() ? m.barcode : null);
-      return;
-    }
-    setQ(text);
-    combo.setOpen(true);
-    if (!scanned && hit.list.length > 0) pick(hit.list[combo.cursor] ?? hit.list[0], null);
-  };
-  const combo = useMaterialCombo({ q, setQ, count: list.length, drawable: notFound || list.length > 0, maxHeight: 340, onEnter: () => q.trim() && submit(q, false) });
+  const combo = useMaterialCombo({
+    q,
+    setQ,
+    count: list.length,
+    drawable: notFound || list.length > 0,
+    requireChoice: !!warning,
+    maxHeight: 340,
+    // 唯一精确项默认排第一。已用方向键改选时，回车必须选当前高亮行。
+    onEnter: (cursor, open) => {
+      if (!q.trim()) return;
+      if (!open) combo.setOpen(true);
+      else pick(list[cursor], q);
+    },
+  });
   const { cursor, setCursor } = combo;
 
   useImperativeHandle(ref, () => ({
     focus: () => input.current?.focus(),
     scan: (code: string) => {
       input.current?.focus();
-      submit(code, true);
+      const hit = searchMaterials(materials, code);
+      if (hit.exact.length === 1) pick(hit.exact[0], code);
+      else {
+        setQ(code);
+        setCursor(choiceWarning(hit, code) ? -1 : 0);
+        combo.setOpen(true);
+      }
     },
   }));
 
   return (
-    <div className={cn('flex gap-2', className)}>
-      <div ref={combo.wrap} className="relative min-w-0 flex-1">
-        <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
-        <input
-          ref={input}
-          {...combo.input}
-          data-inbound-picker=""
-          data-testid="inbound-picker"
-          autoComplete="off"
-          placeholder="输入物品名称 / 编号查找，或直接扫条形码"
-          className="h-11 w-full rounded-md border border-dashed border-line-strong bg-card pr-10 pl-9 text-[14px] outline-none transition-colors placeholder:text-ink-4 hover:border-ink-4 focus:border-solid focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
-        />
-        <ScanLine className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
+    <div className={cn('relative flex gap-2', className)}>
+      <div ref={combo.wrap} className="min-w-0 flex-1">
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
+          <input
+            ref={input}
+            {...combo.input}
+            aria-activedescendant={combo.open && list[cursor] ? `${combo.list.id}-${cursor}` : undefined}
+            data-inbound-picker=""
+            data-testid="inbound-picker"
+            autoComplete="off"
+            placeholder="搜名称、品牌、规格、编号或扫条码"
+            className="h-11 w-full rounded-md border border-dashed border-line-strong bg-card pr-10 pl-9 text-[14px] outline-none transition-colors placeholder:text-ink-4 hover:border-ink-4 focus:border-solid focus:border-pine focus:shadow-[0_0_0_3px_rgb(36_73_58/0.12)]"
+          />
+          <ScanLine className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-ink-4" aria-hidden />
+        </div>
         {combo.open && (notFound || list.length > 0) && (
           <div {...combo.list}>
             {notFound ? (
@@ -141,37 +153,49 @@ export const InboundPicker = forwardRef<
               </div>
             ) : (
               <ul>
+                {warning && (
+                  <li role="presentation" className="px-3 py-1.5 text-[13px] font-semibold text-clay">
+                    {warning}，请核对规格。点击物品，或用 ↑ ↓ 选好后按回车。
+                  </li>
+                )}
                 {list.map((m, i) => {
                   const n = countOf?.(m.id) ?? 0;
+                  const former = matchingCode(m.formerCodes, q);
                   return (
                     <li
                       key={m.id}
+                      id={`${combo.list.id}-${i}`}
                       role="option"
                       aria-selected={i === cursor}
                       onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => pick(m, null)}
+                      onClick={() => pick(m, q)}
                       onPointerMove={() => setCursor(i)}
-                      className={cn('flex cursor-pointer items-center gap-3 rounded-md px-3 py-2', i === cursor && 'bg-pine-tint')}
+                      className={cn('flex cursor-pointer items-center gap-2 rounded-md px-3 py-2', i === cursor && 'bg-pine-tint')}
                       data-testid="inbound-option"
                     >
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[14px] font-semibold">{m.name}</span>
-                        <span className="block truncate text-[12px] text-ink-3">
+                      <span className="min-w-0 flex-1 wrap-anywhere">
+                        <span className="flex flex-wrap items-baseline gap-x-2 text-[14px] font-semibold">
+                          <span>{m.name}</span>
+                          {m.brand && <span className="text-[13px] text-ink-2">{m.brand}</span>}
+                          {m.specification && <span className="text-pine">{m.specification}</span>}
+                          <span className="ml-auto text-[13px] text-ink-2">{unitHint(m)}</span>
+                        </span>
+                        <span className="flex flex-wrap gap-x-3 text-[12px] text-ink-3">
                           <span className="num font-semibold">{m.code}</span>
-                          {m.specification && <> · {m.specification}</>}
-                          {m.barcode && (
-                            <>
-                              {' '}
-                              · 条码 <span className="num">{m.barcode}</span>
-                            </>
+                          {former && (
+                            <span>
+                              原编号 <span className="num">{former}</span>
+                            </span>
                           )}
+                          {m.barcode && (
+                            <span>
+                              条码 <span className="num">{m.barcode}</span>
+                            </span>
+                          )}
+                          {n > 0 && <span className="ml-auto">已有 {n} 行，再加一行</span>}
                         </span>
                       </span>
-                      <span className="shrink-0 text-right text-[12px] text-ink-3">
-                        <span className="block font-semibold text-ink-2">{m.purchaseUnit !== m.inventoryUnit ? `${m.purchaseUnit} / ${m.inventoryUnit}` : m.inventoryUnit}</span>
-                        {n > 0 && <span className="block">已有 {n} 行，再加一行</span>}
-                      </span>
-                      {i === cursor && <Plus className="size-4 shrink-0 text-pine" />}
+                      <Plus aria-hidden className={cn('size-4 shrink-0 text-pine', i !== cursor && 'invisible')} />
                     </li>
                   );
                 })}
