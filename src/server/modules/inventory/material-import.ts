@@ -27,6 +27,7 @@
 //   · 按表更新：导出来的表改完导回来。编码已有的只改真改了的几项，空着的格子不改；没有的新建；表里没有的物料不动、不停用；
 //   · 表里带的商品图跟着进去（material-import-pictures.ts）：三种方式都是加到已有图的后面，追加时编码已有的资料不改、图照加。
 
+import { usageMaterials } from './usage-materials';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -189,6 +190,7 @@ type Existing = Pick<
     manageMode: ManageMode | null;
     ofCategory: ManageMode | null;
     imageCount: number;
+    usedInRecipe: boolean;
   };
 interface Plan {
   sheet: Sheet;
@@ -405,12 +407,13 @@ const dropPendingNote = (note: string) => note.slice(PENDING_CODE_NOTE.length).r
 
 const loadExisting = (db: Db) => db<Existing[]>`
   SELECT m.id, m.code, m.name, m.specification, m.active, m.inventory_unit, m.decimals,
-         (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves,
+         (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves, u.material_id IS NOT NULL AS used_in_recipe,
          m.barcode, m.stock_milli, m.tracked, m.note, m.former_codes, m.merged_into_id, m.brand, m.category, m.category_id, m.manage_mode, c.manage_mode AS of_category,
          m.purchase_unit, m.purchase_factor_milli, m.issue_unit, m.issue_factor_milli, m.ref_price_cents, m.default_supplier_id, m.low_stock_milli,
          m.expiry_tracked, m.shelf_life_days, m.location,
          (SELECT count(*)::int FROM material_images mi WHERE mi.material_id = m.id) AS image_count
-  FROM materials m LEFT JOIN material_categories c ON c.id = m.category_id ORDER BY m.id`;
+  FROM materials m LEFT JOIN material_categories c ON c.id = m.category_id
+  LEFT JOIN (${usageMaterials(db)}) u ON u.material_id = m.id ORDER BY m.id`;
 
 /** 两列以上像 SKU 编码、还没选。《SKU 录入》表没有编码那一列的不算：编码由系统编 */
 const noCodePicked = (p: Pick<Plan, 'codeChoice' | 'codeColumns'>) => p.codeChoice === null && codeChoiceNeeded(p.codeColumns);
@@ -719,22 +722,24 @@ async function plan(db: Db, sheet: Awaited<ReturnType<typeof readMaterialFile>>,
       if (mode === 'update') l.patch.active ??= t.active;
       if (t.mergedIntoId !== null) l.problems.push(`「${t.name}」（${t.code}）已经并到别的物品了，不能再启用`);
       const fileUnit = l.patch.inventoryUnit;
+      const lockedUnit = t.hasMoves || t.usedInRecipe;
+      const unitReason = t.hasMoves ? '已有库存流水' : '有在用配方或待扣用料';
       // 《SKU 录入》表的换算、参考价、安全库存都按表里的库存单位写的：单位改不了的，这几样也不动
-      if (sku && t.hasMoves && fileUnit && !sameUnit(fileUnit, t.inventoryUnit)) {
+      if ((sku || t.usedInRecipe) && lockedUnit && fileUnit && !sameUnit(fileUnit, t.inventoryUnit)) {
         Object.assign(l.patch, { decimals: null, purchaseUnit: null, purchaseFactorMilli: null, issueUnit: null, issueFactorMilli: null, refPriceCents: null, lowStockMilli: null });
         l.warnings.push('换算、领用单位、参考价、安全库存是按表里的库存单位写的，也不改');
-      } else if (sku && t.hasMoves && fileUnit) {
+      } else if (sku && lockedUnit && fileUnit) {
         // 同一个单位两种写法（公斤、千克）：跟着资料里的写法，不然领用、采购单位看着像另一个单位
         if (l.patch.issueUnit === fileUnit) l.patch.issueUnit = t.inventoryUnit;
         if (l.patch.purchaseUnit === fileUnit) l.patch.purchaseUnit = t.inventoryUnit;
       }
       // 已有库存流水的不能改库存单位、不能减少小数位（同手工改物料，master.ts）
-      if (t.hasMoves && l.patch.inventoryUnit && l.patch.inventoryUnit !== t.inventoryUnit) {
-        l.warnings.push(`已有库存流水，库存单位保持「${t.inventoryUnit}」不改（表里写的是「${l.patch.inventoryUnit}」）`);
+      if (lockedUnit && l.patch.inventoryUnit && l.patch.inventoryUnit !== t.inventoryUnit) {
+        l.warnings.push(`${unitReason}，库存单位保持「${t.inventoryUnit}」不改（表里写的是「${l.patch.inventoryUnit}」）`);
         l.patch.inventoryUnit = null;
       }
-      if (t.hasMoves && l.patch.decimals !== null && l.patch.decimals < t.decimals) {
-        l.warnings.push(`已有库存流水，小数位保持 ${t.decimals} 不减少`);
+      if (lockedUnit && l.patch.decimals !== null && l.patch.decimals < t.decimals) {
+        l.warnings.push(`${unitReason}，小数位保持 ${t.decimals} 不减少`);
         l.patch.decimals = null;
       }
       // SCM 表的单价按表里的单位算：单位与库存单位对不上（单位没改成）的，折算不了，参考价不改（Codex 审查 e255fc2）
