@@ -65,9 +65,6 @@ async function fitsOnTargets(page: Page, testInfo: { project: { name: string } }
   try {
     for (const size of TARGET_SIZES) {
       await page.setViewportSize(size);
-      // 换了尺寸以后，主导航按宽度在展开 / 收起之间切换要等页面重画一两帧（CI 上量得太早会量到切换中的导航）
-      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-      await page.waitForTimeout(250);
       await visible();
       await expectFits(page);
     }
@@ -157,7 +154,12 @@ test.describe('8.1.17 前台、桌台、退菜、流水', () => {
 let switchedStore = false;
 
 test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
+  // 用例超时时 finally 已没有可用的请求时间。用独立的清理钩子，保留第一处失败的位置。
+  let endMaintenance: (() => Promise<void>) | undefined;
   test.afterEach(async ({ page }) => {
+    const restore = endMaintenance;
+    endMaintenance = undefined;
+    await restore?.();
     if (!switchedStore) return;
     switchedStore = false;
     const res = await page.request.post('/api/auth/store', { data: { storeId: 1 } });
@@ -171,43 +173,46 @@ test.describe('8.1.17 前台、桌台、退菜（会登记单据）', () => {
     test.setTimeout(240_000);
     const owner = await apiAs(browser, baseURL, 'linlan');
     const restoreDining = await diningOn(owner, true);
+    endMaintenance = restoreDining;
     // 桌号最多 12 个字
     const name = `E8117-${Math.random().toString(36).slice(2, 6)}`;
     const created = await send<{ tables: { id: number; name: string }[] }>(owner, 'post', '/api/admin/dining/tables', { name, area: '散桌', seats: 2 });
     const tableId = created.tables.find((t) => t.name === name)!.id;
     // 预计 70 秒以后恢复；到点以前不提醒
     await send(owner, 'post', `/api/dining/tables/${tableId}/maintenance`, { clientKey: randomUUID(), reason: '浏览器用例：桌腿松了', expectedBackAt: new Date(Date.now() + 70_000).toISOString() });
-    try {
-      await login(page, 'linlan');
-      // 8.3.25 起桌台是新版（店主 2026-12-03 QM9、QM10）：格子第二行写预计时间、过了加「已过时间」，右栏「要常看的」列出来
-      await page.goto('/crm/dining/tables');
-      const tile = page.getByTestId(`tables-tile-${name}`);
-      await expect(tile).toHaveAttribute('data-state', 'fix');
-      await expect(tile).toContainText('预计');
-      await expect(tile).not.toContainText('已过时间');
-      await expect(page.getByTestId('tables-watch')).not.toContainText(name);
-      // 过了预计恢复时间（看板 10 秒刷一次、页面上的钟 15 秒走一次）
-      await expect(tile).toContainText('已过时间', { timeout: 150_000 });
-      await expect(page.getByTestId('tables-watch-overdue')).toContainText(name);
-      await expect(page.getByTestId('tables-todo')).toContainText('已过预计恢复时间');
-      await expect(page.getByTestId('tables-todo-badge')).toContainText('待办');
-      await expectFits(page);
-      await fitsOnTargets(page, testInfo, () => expect(tile).toBeVisible());
-      // 后台「餐饮规则」：到点自动恢复（默认等人恢复）、待清台多久算久了
-      await page.goto('/admin/dining');
-      const card = page.getByTestId('dining-rules-card');
-      await expect(card).toContainText('维修到点自动恢复');
-      await expect(card.getByRole('radiogroup', { name: '维修到点自动恢复' })).toBeVisible();
-      await expect(page.getByTestId('dining-dirty-alert-minutes')).toHaveValue('15');
-      // 后台「前台规则」：保留实际生效的跳档宽限
-      await page.goto('/admin/tags/rules');
-      await expect(page.getByTestId('rules-grace')).toBeVisible();
-      await expect(page.getByTestId('rules-overtime-hourly')).toHaveCount(0);
-      await expectFits(page);
-    } finally {
-      await owner.post(`/api/dining/tables/${tableId}/restore`, { data: { clientKey: randomUUID() } });
-      await restoreDining();
-    }
+    endMaintenance = async () => {
+      try {
+        await send(owner, 'post', `/api/dining/tables/${tableId}/restore`, { clientKey: randomUUID() });
+      } finally {
+        await restoreDining();
+      }
+    };
+    await login(page, 'linlan');
+    // 8.3.25 起桌台是新版（店主 2026-12-03 QM9、QM10）：格子第二行写预计时间、过了加「已过时间」，右栏「要常看的」列出来
+    await page.goto('/crm/dining/tables');
+    const tile = page.getByTestId(`tables-tile-${name}`);
+    await expect(tile).toHaveAttribute('data-state', 'fix');
+    await expect(tile).toContainText('预计');
+    await expect(tile).not.toContainText('已过时间');
+    await expect(page.getByTestId('tables-watch')).not.toContainText(name);
+    // 过了预计恢复时间（看板 10 秒刷一次、页面上的钟 15 秒走一次）
+    await expect(tile).toContainText('已过时间', { timeout: 150_000 });
+    await expect(page.getByTestId('tables-watch-overdue')).toContainText(name);
+    await expect(page.getByTestId('tables-todo')).toContainText('已过预计恢复时间');
+    await expect(page.getByTestId('tables-todo-badge')).toContainText('待办');
+    await expectFits(page);
+    await fitsOnTargets(page, testInfo, () => expect(tile).toBeVisible());
+    // 后台「餐饮规则」：到点自动恢复（默认等人恢复）、待清台多久算久了
+    await page.goto('/admin/dining');
+    const card = page.getByTestId('dining-rules-card');
+    await expect(card).toContainText('维修到点自动恢复');
+    await expect(card.getByRole('radiogroup', { name: '维修到点自动恢复' })).toBeVisible();
+    await expect(page.getByTestId('dining-dirty-alert-minutes')).toHaveValue('15');
+    // 后台「前台规则」：保留实际生效的跳档宽限
+    await page.goto('/admin/tags/rules');
+    await expect(page.getByTestId('rules-grace')).toBeVisible();
+    await expect(page.getByTestId('rules-overtime-hourly')).toHaveCount(0);
+    await expectFits(page);
   });
 
   test('第二家店改本店价要写原因，菜品管理的改价记录能按门店筛', async ({ page }) => {
