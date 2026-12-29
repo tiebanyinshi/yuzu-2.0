@@ -153,7 +153,8 @@
             </view>
           </view>
           <view class="md-qr-btn" hover-class="btn-hover" bindtap="onCode">
-            <text>{{card.frozen ? '已冻结' : '会员码 ›'}}</text>
+            <image wx:if="{{!card.frozen}}" class="md-qr-ic" src="/assets/icons/qr-gold.png" mode="aspectFit" />
+            <text>{{card.frozen ? '已冻结' : '会员码'}}</text>
           </view>
         </view>
 
@@ -230,118 +231,93 @@
           <text class="ub-go">{{card.recharge && !card.frozen ? '去充值 ›' : '看礼遇 ›'}}</text>
         </view>
 
-        <!-- 实心徽章双焦点卡片：联系会员管家 + 待领取礼遇 -->
+        <!-- 4. 双通道实心徽章卡片（只放 2 张并排高定浮卡，取消下方重复的大横幅） -->
         <view class="perk-duo">
-          <view class="perk-card primary left" hover-class="tap" bindtap="onButler">
+          <view wx:if="{{supportOpen}}" class="perk-card primary left" hover-class="tap" bindtap="onSupport">
             <view class="pk-top">
-              <view class="pk-med"><text class="pk-med-t">管</text></view>
-              <text class="pk-arrow">›</text>
+              <view class="pk-med wrap">
+                <image class="pk-med-img" src="/assets/icons/cs-gold.png" mode="aspectFit" />
+                <view class="pk-online-dot" />
+              </view>
+              <view wx:if="{{supportUnread > 0}}" class="pk-badge"><text>{{supportUnread}}</text></view>
+              <text wx:else class="pk-arrow">›</text>
             </view>
-            <text class="pk-title">联系会员管家</text>
-            <text class="pk-sub">{{butlerUnlocked ? '会员管家团队接待' : '储值后统一接待'}}</text>
+            <text class="pk-title">官方在线客服</text>
+            <text class="pk-sub">{{supportSub}}</text>
           </view>
-          <view class="perk-card right" hover-class="tap" bindtap="onMemberGifts">
+          <view class="perk-card {{supportOpen ? 'right' : 'single'}}" hover-class="tap" bindtap="onButler">
             <view class="pk-top">
-              <view class="pk-med jade"><text class="pk-med-t">礼</text></view>
+              <view class="pk-med jade">
+                <image class="pk-med-img" src="/assets/icons/butler-mint.png" mode="aspectFit" />
+              </view>
               <view wx:if="{{pendingGifts > 0}}" class="pk-badge"><text>{{pendingGifts}}</text></view>
               <text wx:else class="pk-arrow">›</text>
             </view>
-            <text class="pk-title">待领取礼遇</text>
-            <text class="pk-sub">{{pendingGifts > 0 ? pendingGifts + ' 份待到店核销' : '查看全部领礼记录'}}</text>
+            <text class="pk-title">会员管家与礼遇</text>
+            <text class="pk-sub">{{pendingGifts > 0 ? pendingGifts + ' 份礼遇待核销 · 企微' : (butlerUnlocked ? '官方企微专属维护' : '储值后统一接待')}}</text>
           </view>
         </view>
 
-        <!-- 双入口之一：客服咨询专属在线浮卡（融合四层空间景深，官方客服部直连） -->
-        <view wx:if="{{supportOpen}}" class="cs-banner" hover-class="tap" bindtap="onSupport">
-          <view class="cs-banner-left">
-            <view class="cs-icon-wrap">
-              <text class="cs-icon-char">服</text>
-              <view class="cs-online-dot" />
-            </view>
-            <view class="cs-b-body">
-              <view class="cs-b-title-row">
-                <text class="cs-b-title">客服咨询</text>
-                <text class="cs-new-tag">官方客服部</text>
-              </view>
-              <text class="cs-b-sub">{{supportSub}}</text>
-            </view>
-          </view>
-          <view class="cs-b-right">
-            <text wx:if="{{supportUnread > 0}}" class="cs-unread">{{supportUnread}}</text>
-            <text class="cs-b-pill">去咨询</text>
-          </view>
-        </view>
-
-        <!-- 二级柔和常用服务矩阵（收进统一瓷白浮卡，不再出现冗长菜单） -->
+        <!-- 5. 整齐的 4×2（8 格）常用会员服务卡（全部高定 1.6px 细线透明 PNG 图标） -->
         <view class="tool-panel">
           <view class="tp-hd">
             <text class="tp-t">常用会员服务</text>
-            <text class="tp-s">按实况直连门店</text>
+            <text class="tp-s">{{homeName}}</text>
           </view>
           <view class="tp-grid">
             <view wx:if="{{card.recharge && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onRecharge">
-              <view class="tp-ic accent"><text class="tp-sym">充</text></view>
+              <view class="tp-ic accent"><image class="tp-img" src="/assets/icons/recharge-wood.png" mode="aspectFit" /></view>
               <text class="tp-lb">在线充值</text>
             </view>
+            <view wx:else class="tp-item" hover-class="tap" bindtap="onCompareTiers">
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/compare-wood.png" mode="aspectFit" /></view>
+              <text class="tp-lb">权益对比</text>
+            </view>
             <view class="tp-item" hover-class="tap" bindtap="onLedger">
-              <view class="tp-ic"><text class="tp-sym">账</text></view>
-              <text class="tp-lb">余额流水</text>
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/bill-wood.png" mode="aspectFit" /></view>
+              <text class="tp-lb">透明流水</text>
+            </view>
+            <view class="tp-item" hover-class="tap" bindtap="onCoupons">
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/ticket-wood.png" mode="aspectFit" /></view>
+              <text class="tp-lb">券包转赠</text>
             </view>
             <view class="tp-item" hover-class="tap" bindtap="onBenefits">
-              <view class="tp-ic"><text class="tp-sym">享</text></view>
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/sparkle-wood.png" mode="aspectFit" /></view>
               <text class="tp-lb">本月可享</text>
             </view>
-            <view wx:if="{{card.couponCenter && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onCouponCenter">
-              <view class="tp-ic"><text class="tp-sym">领</text></view>
-              <text class="tp-lb">领券中心</text>
-            </view>
-            <view wx:if="{{card.booking && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onTrip">
-              <view class="tp-ic"><text class="tp-sym">程</text></view>
-              <text class="tp-lb">行程中心</text>
-            </view>
-            <view wx:if="{{card.food && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onFood">
-              <view class="tp-ic"><text class="tp-sym">膳</text></view>
-              <text class="tp-lb">扫码点餐</text>
-            </view>
-            <view wx:if="{{card.food}}" class="tp-item" hover-class="tap" bindtap="onBill">
-              <view class="tp-ic"><text class="tp-sym">牌</text></view>
-              <text class="tp-lb">手牌账单</text>
-            </view>
             <view wx:if="{{card.invite && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onInvite">
-              <view class="tp-ic"><text class="tp-sym">邀</text></view>
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/invite-wood.png" mode="aspectFit" /></view>
               <text class="tp-lb">邀请好友</text>
             </view>
-            <view class="tp-item" hover-class="tap" data-key="parking" bindtap="onPhase2Tap">
-              <view class="tp-ic"><text class="tp-sym">停</text></view>
+            <view wx:else class="tp-item" hover-class="tap" bindtap="onMemberGifts">
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/gift-wood.png" mode="aspectFit" /></view>
+              <text class="tp-lb">待领礼遇</text>
+            </view>
+            <view wx:if="{{card.couponCenter && !card.frozen}}" class="tp-item" hover-class="tap" bindtap="onCouponCenter">
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/coupon-wood.png" mode="aspectFit" /></view>
+              <text class="tp-lb">领券中心</text>
+            </view>
+            <view wx:else class="tp-item" hover-class="tap" data-key="parking" bindtap="onPhase2Tap">
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/car-wood.png" mode="aspectFit" /></view>
               <text class="tp-lb">免费停车</text>
             </view>
-            <view class="tp-item" hover-class="tap" data-key="corp" bindtap="onPhase2Tap">
-              <view class="tp-ic"><text class="tp-sym">企</text></view>
-              <text class="tp-lb">企业尊享</text>
+            <view class="tp-item" hover-class="tap" bindtap="onPrices">
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/price-wood.png" mode="aspectFit" /></view>
+              <text class="tp-lb">门店价目</text>
             </view>
-            <view class="tp-item" hover-class="tap" bindtap="onCompareTiers">
-              <view class="tp-ic"><text class="tp-sym">级</text></view>
-              <text class="tp-lb">权益对比</text>
+            <view class="tp-item" hover-class="tap" bindtap="onGuide">
+              <view class="tp-ic"><image class="tp-img" src="/assets/icons/map-wood.png" mode="aspectFit" /></view>
+              <text class="tp-lb">楼层导览</text>
             </view>
           </view>
         </view>
 
-        <!-- 三级克制须知与账户列表 -->
+        <!-- 6. 底部克制协议与账户列表（4 行，零重复） -->
         <view class="menu slim-menu">
-          <!-- 双入口之二：克制列表「客服咨询」入口 -->
-          <view wx:if="{{supportOpen}}" class="mi" hover-class="tap" bindtap="onSupport">
-            <view class="mi-title-row">
-              <text>客服咨询</text>
-              <text wx:if="{{supportUnread > 0}}" class="cs-unread inline">{{supportUnread}}</text>
-            </view>
-            <text class="mv accent">官方在线 · 可转人工</text>
-          </view>
-          <view class="mi" hover-class="tap" data-key="corp" bindtap="onPhase2Tap"><text>ToB 企业尊享双身份</text><text class="mv">二期筹备中</text></view>
-          <view class="mi" hover-class="tap" bindtap="onMemberLevel"><text>我的会员等级</text><text class="mv">{{card.code}} {{card.gradeName}} · 查看其他等级</text></view>
-          <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比全部会员等级</text><text class="mv">一页看全</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与到店说明</text></view>
           <view class="mi" hover-class="tap" bindtap="onAgreement"><text>《会员储值服务协议》</text><text class="mv">条款与订单记录</text></view>
-          <view class="mi" hover-class="tap" bindtap="onUnbind"><text>解绑与换号</text><text class="mv"></text></view>
+          <view class="mi" hover-class="tap" data-key="corp" bindtap="onPhase2Tap"><text>ToB 企业尊享双身份</text><text class="mv">二期筹备中</text></view>
+          <view class="mi" hover-class="tap" bindtap="onUnbind"><text>解绑与换号</text><text class="mv">到前台办理</text></view>
         </view>
 
         <text class="ver">汤崎 TOUCHILL{{version ? ' · ' + version : ''}}</text>
@@ -392,16 +368,16 @@
           </view>
         </view>
 
-        <!-- 游客态客服咨询在线浮卡 -->
+        <!-- 游客态客服咨询在线浮卡（细线 PNG 图标，零重复） -->
         <view wx:if="{{supportOpen}}" class="cs-banner guest" hover-class="tap" bindtap="onSupport">
           <view class="cs-banner-left">
             <view class="cs-icon-wrap">
-              <text class="cs-icon-char">服</text>
+              <image class="cs-icon-img" src="/assets/icons/cs-gold.png" mode="aspectFit" />
               <view class="cs-online-dot" />
             </view>
             <view class="cs-b-body">
               <view class="cs-b-title-row">
-                <text class="cs-b-title">客服咨询</text>
+                <text class="cs-b-title">官方在线客服</text>
                 <text class="cs-new-tag">官方客服部</text>
               </view>
               <text class="cs-b-sub">{{supportSub}}</text>
@@ -414,13 +390,6 @@
         </view>
 
         <view class="menu guest-menu">
-          <view wx:if="{{supportOpen}}" class="mi" hover-class="tap" bindtap="onSupport">
-            <view class="mi-title-row">
-              <text>客服咨询</text>
-              <text wx:if="{{supportUnread > 0}}" class="cs-unread inline">{{supportUnread}}</text>
-            </view>
-            <text class="mv accent">官方在线 · 可转人工</text>
-          </view>
           <view class="mi" hover-class="tap" bindtap="onPreviewLevels"><text>浏览全部等级</text><text class="mv">L0 青溪至 L6 归墟</text></view>
           <view class="mi" hover-class="tap" bindtap="onButler"><text>联系会员管家</text><text class="mv">{{butlerUnlocked ? '管家团队接待' : '充值后联系'}}</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>

@@ -146,6 +146,9 @@ describe('v0.6.1 行程中心（在店手牌 + 我的预约三态筛选 + 二期
     page.onFilter!({ currentTarget: { dataset: { filter: 'history' } } });
     expect((page.data.filteredBookings as { id: number }[]).map((r) => r.id)).toEqual([3]);
 
+    page.onFilter!({ currentTarget: { dataset: { filter: 'all' } } });
+    expect((page.data.filteredBookings as { id: number }[]).map((r) => r.id)).toEqual([1, 2, 3]);
+
     // 二期功能诚实引导入口：不造假数据，弹层提示暂未线上开放并提供客服/电话快捷动作
     for (const key of ['bands', 'parking', 'fastout', 'extend']) {
       page.onPhase2Tap!({ currentTarget: { dataset: { key } } });
@@ -288,5 +291,42 @@ describe('v0.6.1 会籍中心、会员码双页签、价目快捷预约与券包
     page.onSupport!();
     expect(page.data.transferOpen).toBe(false);
     expect(navs).toContain('/pages/support/index');
+  });
+
+  it('预约页接收首页预订舱透传的 date / time / guests 预填参数并自动预选匹配可用时段', async () => {
+    const { page } = await mountPage('../src/pages/booking/index', {
+      '/v1/bookings': {
+        status: 200,
+        data: {
+          open: true,
+          notice: null,
+          bindVersion: 1,
+          bound: true,
+          canBook: true,
+          bookNotice: null,
+          items: [{ id: 7, name: '颂钵疗愈 SPA', durationMinutes: 90, gender: null, minPrice: 98000 }],
+          spaces: [],
+          durations: [120],
+          dates: ['2026-12-29', '2026-12-30'],
+          rules: { maxOpen: 3, cancelLeadMinutes: 120, confirmLeadMinutes: 60, noShowMinutes: 30, minLeadMinutes: 90 },
+          bookings: [],
+        },
+      },
+      '/v1/bookings/slots?kind=technician&date=2026-12-30&itemId=7': {
+        status: 200,
+        data: [
+          { startsAt: '2026-12-30T11:30:00.000Z', free: 2, technicians: [{ id: 18, techNo: '18' }] },
+          { startsAt: '2026-12-30T13:00:00.000Z', free: 1, technicians: [{ id: 26, techNo: '26' }] },
+        ],
+      },
+    });
+    page.onLoad!({ kind: 'technician', date: '2026-12-30', time: '21:00', guests: '3' });
+    await page.load!();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(page.data.date).toBe('2026-12-30');
+    expect(page.data.guests).toBe(3);
+    // 2026-12-30T13:00:00.000Z 为北京时间 21:00
+    expect(page.data.slot).toBe('2026-12-30T13:00:00.000Z');
+    expect((page.data.techs as { label: string }[]).map((t) => t.label)).toEqual(['26 号']);
   });
 });

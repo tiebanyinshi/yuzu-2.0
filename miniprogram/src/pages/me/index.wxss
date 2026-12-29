@@ -201,13 +201,20 @@
 }
 .md-qr-btn {
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
   padding: 14rpx 22rpx;
   border-radius: 999rpx;
   background-color: rgba(251, 246, 238, 0.12);
   border: 1px solid rgba(228, 200, 150, 0.44);
   color: var(--gold);
-  font-size: 23rpx;
+  font-size: 22rpx;
   font-weight: 600;
+}
+.md-qr-ic {
+  width: 24rpx;
+  height: 24rpx;
+  margin-right: 8rpx;
 }
 
 /* 穹顶内嵌暗玻璃进度舱 */
@@ -373,17 +380,22 @@
 .perk-card.right {
   margin-left: 10rpx;
 }
+.perk-card.single {
+  margin-left: 0;
+  margin-right: 0;
+}
 .pk-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 .pk-med {
-  width: 58rpx;
-  height: 58rpx;
-  border-radius: 18rpx;
+  position: relative;
+  width: 60rpx;
+  height: 60rpx;
+  border-radius: 20rpx;
   background: linear-gradient(145deg, #3C2B1E 0%, #20160F 100%);
-  box-shadow: 0 8rpx 18rpx -6rpx rgba(28, 19, 12, 0.36);
+  box-shadow: 0 10rpx 24rpx -8rpx rgba(28, 19, 12, 0.34);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -391,13 +403,19 @@
 .pk-med.jade {
   background: linear-gradient(145deg, #347A6A 0%, #1E4F44 100%);
 }
-.pk-med-t {
-  font-family: var(--font-art);
-  font-size: 28rpx;
-  color: var(--gold);
+.pk-med-img {
+  width: 30rpx;
+  height: 30rpx;
 }
-.pk-med.jade .pk-med-t {
-  color: #E8F7F2;
+.pk-online-dot {
+  position: absolute;
+  right: -4rpx;
+  top: -4rpx;
+  width: 16rpx;
+  height: 16rpx;
+  border-radius: 50%;
+  background-color: #3DA37D;
+  border: 3rpx solid var(--pure);
 }
 .pk-arrow {
   font-size: 32rpx;
@@ -472,9 +490,9 @@
   flex-shrink: 0;
   margin-right: 20rpx;
 }
-.cs-icon-char {
-  font-family: var(--font-art);
-  font-size: 32rpx;
+.cs-icon-img {
+  width: 36rpx;
+  height: 36rpx;
 }
 .cs-online-dot {
   position: absolute;
@@ -607,11 +625,9 @@
 .tp-ic.accent {
   background: linear-gradient(145deg, #F6E9D2 0%, #EAD3AE 100%);
 }
-.tp-sym {
-  font-family: var(--font-serif);
-  font-size: 30rpx;
-  font-weight: 600;
-  color: var(--wood-deep);
+.tp-img {
+  width: 34rpx;
+  height: 34rpx;
 }
 .tp-lb {
   margin-top: 10rpx;

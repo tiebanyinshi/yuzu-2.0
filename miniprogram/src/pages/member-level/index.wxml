@@ -71,17 +71,17 @@
       <!-- 三大快捷入口：本月可享实况 / 对比全部档级规则 / 在线充值 -->
       <view class="ml-quick-grid">
         <view class="ml-qk" hover-class="tap" bindtap="onGoBenefits">
-          <view class="ml-qk-ic"><text class="ml-qk-sym">享</text></view>
+          <view class="ml-qk-ic"><image class="ml-qk-img" src="/assets/icons/sparkle-wood.png" mode="aspectFit" /></view>
           <text class="ml-qk-t">本月可享</text>
           <text class="ml-qk-s">看实况</text>
         </view>
         <view class="ml-qk" hover-class="tap" bindtap="onGoCompare">
-          <view class="ml-qk-ic"><text class="ml-qk-sym">比</text></view>
+          <view class="ml-qk-ic"><image class="ml-qk-img" src="/assets/icons/compare-wood.png" mode="aspectFit" /></view>
           <text class="ml-qk-t">对比权益</text>
           <text class="ml-qk-s">全档规则</text>
         </view>
         <view class="ml-qk" hover-class="tap" bindtap="onGoRecharge">
-          <view class="ml-qk-ic accent"><text class="ml-qk-sym">充</text></view>
+          <view class="ml-qk-ic accent"><image class="ml-qk-img" src="/assets/icons/recharge-wood.png" mode="aspectFit" /></view>
           <text class="ml-qk-t">在线充值</text>
           <text class="ml-qk-s">按档享赠金</text>
         </view>

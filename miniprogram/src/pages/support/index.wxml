@@ -237,19 +237,19 @@
 
       <view wx:if="{{toolboxOpen}}" class="sp-toolbox">
         <view class="sp-tb-item" hover-class="tap" bindtap="onOpenCardPicker">
-          <view class="sp-tb-ico">账</view>
+          <view class="sp-tb-ico"><image class="sp-tb-img" src="/assets/icons/bill-wood.png" mode="aspectFit" /></view>
           <text class="sp-tb-lbl">发账单</text>
         </view>
         <view class="sp-tb-item" hover-class="tap" bindtap="onSendGiftCard">
-          <view class="sp-tb-ico">礼</view>
+          <view class="sp-tb-ico"><image class="sp-tb-img" src="/assets/icons/gift-wood.png" mode="aspectFit" /></view>
           <text class="sp-tb-lbl">发礼遇</text>
         </view>
         <view class="sp-tb-item" hover-class="tap" bindtap="onOpenLeaveMsg">
-          <view class="sp-tb-ico">单</view>
+          <view class="sp-tb-ico"><image class="sp-tb-img" src="/assets/icons/form-wood.png" mode="aspectFit" /></view>
           <text class="sp-tb-lbl">留言回电</text>
         </view>
         <view class="sp-tb-item" hover-class="tap" bindtap="onCallStore">
-          <view class="sp-tb-ico">电</view>
+          <view class="sp-tb-ico"><image class="sp-tb-img" src="/assets/icons/phone-wood.png" mode="aspectFit" /></view>
           <text class="sp-tb-lbl">门店电话</text>
         </view>
       </view>

@@ -697,15 +697,17 @@
   width: 88rpx;
   height: 88rpx;
   border-radius: 24rpx;
-  background-color: var(--bg);
-  border: 1px solid var(--line);
-  color: var(--wood-deep);
-  font-family: var(--font-art);
-  font-size: 34rpx;
+  background-color: var(--well);
+  border: 1px solid var(--line-soft);
+  box-shadow: inset 0 2rpx 5rpx rgba(28, 19, 12, 0.05);
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 10rpx;
+}
+.sp-tb-img {
+  width: 40rpx;
+  height: 40rpx;
 }
 .sp-tb-lbl {
   font-size: 22rpx;

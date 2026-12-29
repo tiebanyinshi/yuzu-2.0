@@ -26,6 +26,7 @@
       <!-- 一、在店智慧手牌卡（直连 /v1/food/bill） -->
       <block wx:if="{{billOpen}}">
         <view class="pass-card">
+          <image class="pass-arch" src="/assets/decor/hero-arch-gold.png" mode="aspectFit" />
           <text class="pass-wm">牌</text>
           <view class="pass-top">
             <text class="pass-eye">TOUCHILL SMART BAND</text>
@@ -92,34 +93,39 @@
         </view>
       </block>
 
-      <!-- 未在店 / 未绑定空态 -->
-      <view wx:else class="panel empty-band">
-        <view class="eb-head">
-          <view>
-            <text class="eyebrow">In-Store Pass</text>
-            <text class="h3">{{bound ? '当前没有在店手牌' : '绑定会员查看行程与手牌'}}</text>
-          </view>
-          <text class="eb-pill">{{bound ? '待入店' : '未绑定'}}</text>
+      <!-- 未在店 / 未绑定空态：升级为 L3 深胡桃色「待入店智慧通行卡」延续压舱锚点 -->
+      <view wx:else class="pass-card empty-pass-card">
+        <image class="pass-arch" src="/assets/decor/hero-arch-gold.png" mode="aspectFit" />
+        <view class="pass-top">
+          <text class="pass-eye">IN-STORE PASS · {{homeName}}</text>
+          <text class="pass-idle-pill">{{bound ? '待入店' : '未绑定'}}</text>
         </view>
-        <text class="eb-desc">{{bound ? (billNotice || '到店前厅领取手牌后，这里将实时同步您在店原价消费与快捷服务。') : '绑定' + homeName + '会员档案后，可实时查询在店手牌、消费明细与全部预约记录。'}}</text>
-        <view class="eb-btns">
-          <button wx:if="{{!bound}}" class="btn primary" hover-class="btn-hover" bindtap="onBind">去绑定会员</button>
-          <button wx:else class="btn primary" hover-class="btn-hover" bindtap="onCode">出示会员码</button>
-          <button class="btn ghost" hover-class="btn-hover" bindtap="onNewBooking">去预约服务</button>
+        <view class="ep-body">
+          <text class="ep-title">{{bound ? '待入店智慧通行卡' : '绑定会员开启智慧通行'}}</text>
+          <text class="ep-desc">{{bound ? (billNotice || '到店前厅亮会员码领取手牌后，这里将实时同步您在店原价消费与快捷服务。') : '绑定' + homeName + '会员档案后，可实时查询在店手牌、消费明细与全部预约记录。'}}</text>
+        </view>
+        <view class="ep-btns">
+          <button wx:if="{{!bound}}" class="ep-btn gold" hover-class="btn-hover" bindtap="onBind">去绑定会员</button>
+          <button wx:else class="ep-btn gold" hover-class="btn-hover" bindtap="onCode">出示会员码</button>
+          <button class="ep-btn ghost" hover-class="btn-hover" bindtap="onNewBooking">去预约服务</button>
         </view>
       </view>
 
-      <!-- 二、一级高亮二期能力诚实引导双卡（关联 Issue #1083，不造假数据） -->
+      <!-- 二、一级高亮二期能力诚实引导双卡（细线 PNG 徽章，关联 Issue #1083，不造假数据） -->
       <view class="fast-out-bar">
         <view class="fo-card left" hover-class="tap" data-key="parking" bindtap="onPhase2Tap">
-          <view class="fo-med"><text class="fo-med-t">停</text></view>
+          <view class="fo-med jade">
+            <image class="fo-med-img" src="/assets/icons/car-mint.png" mode="aspectFit" />
+          </view>
           <view class="fo-body">
             <text class="fo-t">免费停车</text>
             <text class="fo-s">前厅/管家办理</text>
           </view>
         </view>
         <view class="fo-card right" hover-class="tap" data-key="fastout" bindtap="onPhase2Tap">
-          <view class="fo-med jade"><text class="fo-med-t">退</text></view>
+          <view class="fo-med">
+            <image class="fo-med-img" src="/assets/icons/ticket-gold.png" mode="aspectFit" />
+          </view>
           <view class="fo-body">
             <text class="fo-t">0 秒预退房</text>
             <text class="fo-s">筹备中 · 前厅结</text>
@@ -127,43 +133,43 @@
         </view>
       </view>
 
-      <!-- 二级在店常用服务瓷白底座 -->
+      <!-- 二级在店常用服务瓷白底座（全套 1.6px 细线 PNG 图标） -->
       <view class="svc-wrap">
         <view class="svc-grid">
           <view class="svc-tile" hover-class="tap" bindtap="onFood">
-            <view class="svc-ic"><text class="svc-sym">膳</text></view>
+            <view class="svc-ic"><image class="svc-img" src="/assets/icons/food-wood.png" mode="aspectFit" /></view>
             <text class="svc-t">扫码点餐</text>
             <text class="svc-s">直送至房/位</text>
           </view>
           <view class="svc-tile" hover-class="tap" data-key="extend" bindtap="onPhase2Tap">
-            <view class="svc-ic"><text class="svc-sym">钟</text></view>
+            <view class="svc-ic"><image class="svc-img" src="/assets/icons/clock-wood.png" mode="aspectFit" /></view>
             <text class="svc-t">在店加钟</text>
             <text class="svc-s">暂未线上开放</text>
           </view>
           <view class="svc-tile" hover-class="tap" data-key="bands" bindtap="onPhase2Tap">
-            <view class="svc-ic"><text class="svc-sym">牌</text></view>
+            <view class="svc-ic"><image class="svc-img" src="/assets/icons/card-wood.png" mode="aspectFit" /></view>
             <text class="svc-t">同行手牌</text>
             <text class="svc-s">暂未线上开放</text>
           </view>
           <view class="svc-tile" hover-class="tap" bindtap="onNewBooking">
-            <view class="svc-ic"><text class="svc-sym">约</text></view>
+            <view class="svc-ic"><image class="svc-img" src="/assets/icons/calendar-wood.png" mode="aspectFit" /></view>
             <text class="svc-t">约技师</text>
             <text class="svc-s">理疗 · SPA</text>
           </view>
           <view class="svc-tile" hover-class="tap" bindtap="onBookSpace">
-            <view class="svc-ic"><text class="svc-sym">房</text></view>
+            <view class="svc-ic"><image class="svc-img" src="/assets/icons/room-wood.png" mode="aspectFit" /></view>
             <text class="svc-t">约派对房</text>
             <text class="svc-s">棋牌 · 影院</text>
           </view>
           <view class="svc-tile" hover-class="tap" bindtap="onSupport">
-            <view class="svc-ic"><text class="svc-sym">服</text></view>
+            <view class="svc-ic"><image class="svc-img" src="/assets/icons/cs-wood.png" mode="aspectFit" /></view>
             <text class="svc-t">池里管家</text>
             <text class="svc-s">在线实时咨询</text>
           </view>
         </view>
       </view>
 
-      <!-- 三、我的预约（直连 /v1/bookings，支持待确认 / 待到店 / 历史筛选） -->
+      <!-- 三、我的预约（直连 /v1/bookings，清晰四段状态切换节奏） -->
       <view class="sec-h trip-sec-h">
         <view>
           <text class="eyebrow">My Bookings</text>
@@ -174,8 +180,11 @@
         </view>
       </view>
 
-      <!-- L2 凹槽三段筛选器 -->
+      <!-- L2 凹槽四段筛选器 -->
       <view class="trip-seg">
+        <view class="tseg-btn {{filter === 'all' ? 'on' : ''}}" data-filter="all" bindtap="onFilter">
+          <text>全部{{allBookings.length ? ' ' + allBookings.length : ''}}</text>
+        </view>
         <view class="tseg-btn {{filter === 'pending' ? 'on' : ''}}" data-filter="pending" bindtap="onFilter">
           <text>待确认{{pendingCount ? ' ' + pendingCount : ''}}</text>
         </view>
@@ -190,7 +199,7 @@
       <text wx:if="{{bookingNotice}}" class="sub bk-notice">{{bookingNotice}}</text>
 
       <view wx:if="{{!filteredBookings.length}}" class="panel bk-empty">
-        <text class="be-title">{{filter === 'pending' ? '暂无待确认预约' : (filter === 'confirmed' ? '暂无待到店预约' : '近 30 天暂无历史预约')}}</text>
+        <text class="be-title">{{filter === 'all' ? '暂无预约记录' : (filter === 'pending' ? '暂无待确认预约' : (filter === 'confirmed' ? '暂无待到店预约' : '近 30 天暂无历史预约'))}}</text>
         <text class="be-sub">{{bound ? '提前预约免收订金，到店前可免费取消' : '绑定会员后可在线预约技师与派对包房'}}</text>
         <button wx:if="{{canBook}}" class="btn ghost be-btn" hover-class="btn-hover" bindtap="onNewBooking">去预约技师 / 包房</button>
         <button wx:elif="{{!bound}}" class="btn ghost be-btn" hover-class="btn-hover" bindtap="onBind">去绑定会员</button>

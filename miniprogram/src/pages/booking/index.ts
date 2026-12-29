@@ -62,6 +62,8 @@ Page({
   },
   /** 取时段的第几次：后到的旧回答不用（独立审查 3d 的 P2：换了日子以后旧日子的时段晚到，会盖掉新日子的） */
   slotSeq: 0,
+  /** 首页悬浮预订舱带过来的期望时段（如 19:30），拉到真实时段后若匹配且有空位则预选 */
+  preferredTime: '',
 
   onLoad(query: Record<string, string | undefined>) {
     const patch: Record<string, unknown> = {};
@@ -69,6 +71,16 @@ Page({
     if (query && query.itemId) {
       const id = Number(query.itemId);
       if (Number.isInteger(id) && id > 0) patch.itemId = id;
+    }
+    if (query && query.date && /^\d{4}-\d{2}-\d{2}$/.test(query.date)) {
+      patch.date = query.date;
+    }
+    if (query && query.guests) {
+      const g = Number(query.guests);
+      if (Number.isInteger(g) && g >= 1 && g <= 30) patch.guests = g;
+    }
+    if (query && query.time && /^\d{2}:\d{2}$/.test(query.time)) {
+      this.preferredTime = query.time;
     }
     if (Object.keys(patch).length) this.setData(patch);
   },
@@ -129,7 +141,17 @@ Page({
       // 这期间又换过选择：这个回答是旧的，不用
       if (seq !== this.slotSeq) return;
       const slots = slotViews(d.kind, raw, date);
-      this.setData({ rawSlots: raw, slots, slot: '', slotsLoading: false, slotsMessage: slots.length ? '' : '这一天没有能约的时段了，换一天看看' });
+      let nextSlot = '';
+      let nextTechs: { id: number; label: string }[] = [];
+      if (this.preferredTime) {
+        const hitIdx = slots.findIndex((s) => !s.full && s.time === this.preferredTime);
+        if (hitIdx >= 0 && raw[hitIdx]) {
+          nextSlot = raw[hitIdx]!.startsAt;
+          nextTechs = raw[hitIdx]!.technicians.map((t) => ({ id: t.id, label: t.techNo + ' 号' }));
+        }
+        this.preferredTime = '';
+      }
+      this.setData({ rawSlots: raw, slots, slot: nextSlot, techs: nextTechs, technicianId: 0, slotsLoading: false, slotsMessage: slots.length ? '' : '这一天没有能约的时段了，换一天看看' });
     } catch (e) {
       if (seq !== this.slotSeq) return;
       this.setData({ rawSlots: [], slots: [], slot: '', slotsLoading: false, slotsMessage: messageOf(e) });

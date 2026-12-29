@@ -96,6 +96,39 @@ describe('页面', () => {
     }
   });
 
+  it('全站高定细线图标 < 10KB、暗纹 < 30KB，首页/行程/会籍/我的/客服零单字汉字方块', () => {
+    const iconDir = join(SRC, 'assets', 'icons');
+    expect(existsSync(iconDir)).toBe(true);
+    for (const f of readdirSync(iconDir).filter((x) => x.endsWith('.png'))) {
+      const p = join(iconDir, f);
+      expect(readFileSync(p).subarray(1, 4).toString('ascii'), f).toBe('PNG');
+      expect(statSync(p).size, `icons/${f}`).toBeLessThan(10 * 1024);
+    }
+    const decorDir = join(SRC, 'assets', 'decor');
+    expect(existsSync(decorDir)).toBe(true);
+    for (const f of readdirSync(decorDir).filter((x) => x.endsWith('.png'))) {
+      const p = join(decorDir, f);
+      expect(readFileSync(p).subarray(1, 4).toString('ascii'), f).toBe('PNG');
+      expect(statSync(p).size, `decor/${f}`).toBeLessThan(30 * 1024);
+    }
+    // 禁止单字汉字方块类名残留，首页移除「三境漫游」且保留 e2e/smoke.mjs 校验的品牌图路径
+    for (const rel of ['pages/home/index.wxml', 'pages/trip/index.wxml', 'pages/member-level/index.wxml', 'pages/me/index.wxml', 'pages/support/index.wxml']) {
+      const wxml = readFileSync(join(SRC, rel), 'utf8');
+      expect(/(?:ki-sym|htb-sym|fo-med-t|svc-sym|pk-med-t|cs-icon-char|tp-sym|ml-qk-sym)/.test(wxml), rel).toBe(false);
+    }
+    const homeWxml = readFileSync(join(SRC, 'pages/home/index.wxml'), 'utf8');
+    expect(homeWxml.includes('三境漫游')).toBe(false);
+    expect(homeWxml).toContain('class="h-seal wordmark"');
+    expect(homeWxml).toContain('/assets/brand/logo-stacked-light.png');
+    expect(homeWxml).toContain('hz-perk-strip');
+    // 开源字体子集独立文件存在且零外网 URL
+    const fontsWxss = readFileSync(join(SRC, 'styles', 'fonts.wxss'), 'utf8');
+    expect(fontsWxss).toContain('Cormorant Garamond');
+    expect(fontsWxss).toContain('ZCOOL XiaoWei');
+    expect(fontsWxss).toContain('SIL Open Font License, Version 1.1');
+    expect(/https?:\/\/fonts\.(?:googleapis|gstatic)\.com/.test(fontsWxss)).toBe(false);
+  });
+
   it('未绑定态 / 绑定前置页 WXML 不含「微信」字样，新增与修改 WXML 不在模板里调用 JS 字符串方法', () => {
     const meWxml = readFileSync(join(SRC, 'pages/me/index.wxml'), 'utf8');
     expect(meWxml.includes('微信')).toBe(false);

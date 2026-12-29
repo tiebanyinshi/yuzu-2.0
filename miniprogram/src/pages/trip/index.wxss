@@ -31,6 +31,16 @@
     linear-gradient(156deg, #3D2C1F 0%, #20160F 66%, #160F0A 100%);
   box-shadow: var(--rim-gold), var(--shadow-wood);
 }
+.pass-arch {
+  position: absolute;
+  right: -28rpx;
+  bottom: -24rpx;
+  width: 280rpx;
+  height: 296rpx;
+  opacity: 0.16;
+  pointer-events: none;
+  z-index: 1;
+}
 .pass-wm {
   position: absolute;
   right: 22rpx;
@@ -256,42 +266,68 @@
   color: var(--wood-deep);
 }
 
-/* 未在店 / 未绑定空态 */
-.empty-band {
-  padding: 32rpx 30rpx 30rpx;
+/* 未在店 / 未绑定空态：L3 深胡桃色「待入店智慧通行卡」 */
+.empty-pass-card {
+  padding: 36rpx 32rpx 32rpx;
 }
-.eb-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-.eb-pill {
+.pass-idle-pill {
   flex: none;
-  margin-left: 14rpx;
-  padding: 4rpx 16rpx;
+  padding: 5rpx 18rpx;
   border-radius: 999rpx;
-  background-color: var(--well);
-  color: var(--muted);
-  font-size: 21rpx;
+  background-color: rgba(228, 200, 150, 0.16);
+  border: 1px solid rgba(228, 200, 150, 0.34);
+  color: var(--gold);
+  font-size: 20rpx;
   font-weight: 600;
 }
-.eb-desc {
-  display: block;
-  margin-top: 14rpx;
-  font-size: 24rpx;
-  color: var(--ink-soft);
-  line-height: 1.6;
+.ep-body {
+  position: relative;
+  z-index: 2;
+  margin-top: 24rpx;
 }
-.eb-btns {
+.ep-title {
+  display: block;
+  font-family: var(--font-art);
+  font-size: 42rpx;
+  letter-spacing: 0.04em;
+  color: #FAF4E8;
+  line-height: 1.24;
+}
+.ep-desc {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 23rpx;
+  color: rgba(250, 244, 232, 0.76);
+  line-height: 1.62;
+}
+.ep-btns {
+  position: relative;
+  z-index: 2;
   display: grid;
   grid-template-columns: 1fr 1fr;
   grid-gap: 16rpx;
-  margin-top: 26rpx;
+  margin-top: 28rpx;
 }
-.eb-btns .btn {
+.ep-btn {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
   width: 100% !important;
-  height: 82rpx;
+  height: 80rpx;
+  border-radius: 22rpx;
   font-size: 25rpx;
+  font-weight: 600 !important;
+  letter-spacing: 0.04em;
+}
+.ep-btn.gold {
+  background: linear-gradient(135deg, #F0D9AA 0%, #CCA464 100%);
+  color: #1F150E;
+  box-shadow: inset 0 2rpx 0 rgba(255, 255, 255, 0.55), 0 10rpx 20rpx rgba(0, 0, 0, 0.24);
+}
+.ep-btn.ghost {
+  background-color: rgba(251, 246, 238, 0.12);
+  border: 1px solid rgba(251, 246, 238, 0.28);
+  color: #FAF4E8;
 }
 
 /* 一级高亮动作双卡：免费停车 + 0 秒预退房 */
@@ -330,13 +366,9 @@
 .fo-med.jade {
   background: linear-gradient(145deg, #347A6A 0%, #1E4F44 100%);
 }
-.fo-med-t {
-  font-family: var(--font-art);
-  font-size: 28rpx;
-  color: var(--gold);
-}
-.fo-med.jade .fo-med-t {
-  color: #E8F7F2;
+.fo-med-img {
+  width: 34rpx;
+  height: 34rpx;
 }
 .fo-body {
   flex: 1;
@@ -386,11 +418,9 @@
   align-items: center;
   justify-content: center;
 }
-.svc-sym {
-  font-family: var(--font-serif);
-  font-size: 30rpx;
-  font-weight: 600;
-  color: var(--wood-deep);
+.svc-img {
+  width: 34rpx;
+  height: 34rpx;
 }
 .svc-t {
   margin-top: 10rpx;
@@ -419,8 +449,8 @@
 }
 .trip-seg {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  grid-gap: 8rpx;
+  grid-template-columns: repeat(4, 1fr);
+  grid-gap: 6rpx;
   padding: 8rpx;
   border-radius: 26rpx;
   background-color: var(--tray);

@@ -13,7 +13,7 @@ import { currentThemeStyle, refreshStudio } from '../../utils/studio';
 import { uuid } from '../../utils/uuid';
 
 type PageState = 'loading' | 'ready' | 'pending' | 'unreadable' | 'offline' | 'error';
-type BookingFilter = 'pending' | 'confirmed' | 'history';
+type BookingFilter = 'all' | 'pending' | 'confirmed' | 'history';
 type BookingRow = BookingItemView & { remind: { show: boolean; set: boolean; text: string } };
 
 interface Phase2Notice {
@@ -43,6 +43,7 @@ const PHASE2_FEATURES: Record<string, Phase2Notice> = {
 const NO_REMIND = { show: false, set: false, text: '' };
 
 function filterBookings(rows: BookingRow[], filter: BookingFilter): BookingRow[] {
+  if (filter === 'all') return rows;
   if (filter === 'pending') return rows.filter((r) => r.status === 'pending');
   if (filter === 'confirmed') return rows.filter((r) => r.status === 'confirmed');
   return rows.filter((r) => r.status === 'arrived' || r.status === 'cancelled' || r.status === 'no_show');
@@ -241,7 +242,7 @@ Page({
 
   onFilter(e: WechatMiniprogram.TouchEvent) {
     const f = String((e.currentTarget.dataset as { filter?: string }).filter || '') as BookingFilter;
-    if (f !== 'pending' && f !== 'confirmed' && f !== 'history') return;
+    if (f !== 'all' && f !== 'pending' && f !== 'confirmed' && f !== 'history') return;
     this.hasPickedFilter = true;
     this.setData({
       filter: f,

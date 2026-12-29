@@ -1,10 +1,12 @@
-// 首页（v0.6.1 华住会范式 × v0.6.2 四层空间景深）：
-// 沉浸头图 + 三段切角悬浮预订舱（宝安/福田跨店隔离）+ 动态黑胡桃会员资产条/游客破冰双浮卡 + 在店行程动态条
-// + 5 宫格金刚区 + 「当季精选」横滑推荐卡（直连真实 /v1/prices）+ 三境漫游 + 门店雅致信息卡 + 右下角悬浮「池里管家」气泡（直达 /pages/support/index）。
+// 首页（v0.6.2 四层空间景深高定精修）：
+// 冬日汤泉 3 帧主题光影轮播（后台未配图时兜底）+ 悬浮切角预订舱（双列大字日期/时段选择 + 金色竖线权益前置丝带 + 宝安/福田跨店隔离）
+// + 黑胡桃动态会员条 / 游客双浮卡 + 在店动态浮条 + 5 宫格细线图标金刚区 + 01 · MEMBER PICKS 当季精选横滑卡（细线暗纹）
+// + 底部门店雅致信息卡 + 右下角悬浮「池里管家」细线图标气泡。
 // 会员端提醒（RQ-014）防串单防线与工作室版面兜底完整保留。
 import type { MpBanner, MpFoodBill, MpHome, MpMe, MpPrices, MpStore, MpStudioAction } from '../../../../src/shared/mp';
 import { imageUrl, latestBindVersion, member, messageOf, show, watchBindVersion } from '../../utils/api';
 import { appData } from '../../utils/app-state';
+import { shopDateTime, yuan } from '../../utils/format';
 import { cardView } from '../../utils/member-card';
 import type { CardView } from '../../utils/member-card';
 import { navMetrics } from '../../utils/nav';
@@ -12,7 +14,6 @@ import { loadNotices, markRead } from '../../utils/notices';
 import type { NoticeView } from '../../utils/notices';
 import { buildFeaturedPicks } from '../../utils/prices';
 import type { FeaturedPick } from '../../utils/prices';
-import { yuan } from '../../utils/format';
 import { currentStudio, currentThemeStyle, refreshStudio, studioAssetUrl, watchStudio } from '../../utils/studio';
 import { prepareScreenRender, runMpStudioAction, screenUsesMemberField } from '../../utils/studio-style';
 import type { RenderScreen } from '../../utils/studio-style';
@@ -20,7 +21,70 @@ import { fetchSupportUnread } from '../../utils/support';
 
 type Banner = MpBanner & { src: string };
 type BookTab = 'technician' | 'space' | 'instore';
-const HERO_RPX = 620;
+
+interface HeroThemeSlide {
+  id: string;
+  cls: string;
+  kicker: string;
+  title: string;
+  sub: string;
+}
+
+interface QuickDateOpt {
+  date: string;
+  label: string;
+  sub: string;
+}
+
+const HERO_RPX = 560;
+const WEEK_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const QUICK_TIMES = ['19:30', '21:00', '14:00'];
+const QUICK_GUESTS = [2, 1, 3, 4];
+
+const DEFAULT_HERO_SLIDES: HeroThemeSlide[] = [
+  {
+    id: 'winter',
+    cls: 'hs-warm',
+    kicker: "CHILI BAO'AN · WINTER SANCTUARY",
+    title: '冬日汤泉 · 24h 栖居',
+    sub: '木石汤池 · 沉香芳疗 · 深夜食肆',
+  },
+  {
+    id: 'wellness',
+    cls: 'hs-pine',
+    kicker: 'WELLNESS · GUIXU SANCTUARY',
+    title: '东方疗愈 · 颂钵归心',
+    sub: '法尔曼 / 海蓝之谜 / 巴厘岛双栖套房',
+  },
+  {
+    id: 'dining',
+    cls: 'hs-cinn',
+    kicker: 'TASTE · LATE NIGHT DINING',
+    title: '深夜食肆 · 臻选自助',
+    sub: '晚餐自助 ¥399/位 · 会员月赠免费券',
+  },
+];
+
+function buildQuickDates(nowMs = Date.now()): QuickDateOpt[] {
+  const baseDate = shopDateTime(new Date(nowMs).toISOString()).slice(0, 10);
+  const parts = baseDate.split('-').map(Number);
+  const y = parts[0] || 2026;
+  const m = parts[1] || 1;
+  const d = parts[2] || 1;
+  const labels = ['今天', '明天', '后天'];
+  return labels.map((label, offset) => {
+    const dt = new Date(Date.UTC(y, m - 1, d + offset));
+    const iso = dt.toISOString().slice(0, 10);
+    const mm = dt.getUTCMonth() + 1;
+    const dd = dt.getUTCDate();
+    const wk = WEEK_LABELS[dt.getUTCDay()] || '';
+    return {
+      date: iso,
+      label,
+      sub: `${mm}月${dd}日 ${wk}`,
+    };
+  });
+}
 
 Page({
   data: {
@@ -40,10 +104,21 @@ Page({
     homeName: '',
     actCount: 0,
     banners: [] as Banner[],
+    heroSlides: DEFAULT_HERO_SLIDES,
     current: 0,
     heroImage: '',
-    /** 首页悬浮预订舱分段：约技师/SPA、约派对包房、在店/行程 */
+    /** 首页悬浮预订舱分段：约技师/SPA、派对包房、到店留柜报备 */
     bookTab: 'technician' as BookTab,
+    /** 华住会式双列快捷选择（默认门店时区真实日期） */
+    quickDates: buildQuickDates(),
+    bookDateIdx: 0,
+    bookTimeIdx: 0,
+    bookGuestsIdx: 0,
+    bookDateLabel: '今天',
+    bookDateSub: '',
+    bookDateValue: '',
+    bookTimeValue: QUICK_TIMES[0]!,
+    bookGuestsValue: QUICK_GUESTS[0]!,
     /** 动态会员资产条（已绑定真实资产 / 未绑定显示破冰双卡） */
     memberBound: false,
     homeCard: null as CardView | null,
@@ -61,7 +136,7 @@ Page({
     noticeOpen: false,
     noticeCoupon: false,
   },
-  heroPx: 300,
+  heroPx: 270,
   noticeAt: 0,
   noticeBusy: false,
   dismissed: [] as number[],
@@ -69,6 +144,7 @@ Page({
   noticeAgain: false,
   noticeRound: 0,
   noticeShown: true,
+  bookPrefDirty: false,
   stopWatch: null as (() => void) | null,
   stopStudio: null as (() => void) | null,
   studioCard: null as CardView | null,
@@ -90,7 +166,17 @@ Page({
       // 用默认宽度
     }
     this.heroPx = (HERO_RPX * width) / 750 - n.statusBar - n.bar;
-    this.setData({ statusBar: n.statusBar, bar: n.bar, capsuleRight: n.capsuleRight });
+    const quickDates = buildQuickDates();
+    const first = quickDates[0]!;
+    this.setData({
+      statusBar: n.statusBar,
+      bar: n.bar,
+      capsuleRight: n.capsuleRight,
+      quickDates,
+      bookDateLabel: first.label,
+      bookDateSub: first.sub,
+      bookDateValue: first.date,
+    });
     refreshStudio().catch(() => undefined);
     this.load();
     this.maybeLoadStudioMember();
@@ -106,6 +192,14 @@ Page({
 
   onShow() {
     this.noticeShown = true;
+    const quickDates = buildQuickDates();
+    const curDate = quickDates[this.data.bookDateIdx] || quickDates[0]!;
+    this.setData({
+      quickDates,
+      bookDateLabel: curDate.label,
+      bookDateSub: curDate.sub,
+      bookDateValue: curDate.date,
+    });
     refreshStudio().catch(() => undefined);
     this.maybeLoadStudioMember();
     if (this.data.status === 'ready') {
@@ -369,6 +463,32 @@ Page({
     }
   },
 
+  onCycleDate() {
+    const list = this.data.quickDates;
+    if (!list.length) return;
+    const nextIdx = (this.data.bookDateIdx + 1) % list.length;
+    const chosen = list[nextIdx]!;
+    this.bookPrefDirty = true;
+    this.setData({
+      bookDateIdx: nextIdx,
+      bookDateLabel: chosen.label,
+      bookDateSub: chosen.sub,
+      bookDateValue: chosen.date,
+    });
+  },
+
+  onCycleTime() {
+    const nextTimeIdx = (this.data.bookTimeIdx + 1) % QUICK_TIMES.length;
+    const nextGuestsIdx = (this.data.bookGuestsIdx + (nextTimeIdx === 0 ? 1 : 0)) % QUICK_GUESTS.length;
+    this.bookPrefDirty = true;
+    this.setData({
+      bookTimeIdx: nextTimeIdx,
+      bookGuestsIdx: nextGuestsIdx,
+      bookTimeValue: QUICK_TIMES[nextTimeIdx]!,
+      bookGuestsValue: QUICK_GUESTS[nextGuestsIdx]!,
+    });
+  },
+
   onBookAction() {
     if (!this.data.store || !this.data.store.isHome) {
       this.onSwitchHomeStore();
@@ -379,7 +499,11 @@ Page({
       return;
     }
     const kind = this.data.bookTab === 'space' ? 'space' : 'technician';
-    wx.navigateTo({ url: `/pages/booking/index?kind=${kind}` });
+    let url = `/pages/booking/index?kind=${kind}`;
+    if (this.bookPrefDirty && this.data.bookDateValue) {
+      url += `&date=${encodeURIComponent(this.data.bookDateValue)}&time=${encodeURIComponent(this.data.bookTimeValue)}&guests=${this.data.bookGuestsValue}`;
+    }
+    wx.navigateTo({ url });
   },
 
   onToggleStore() {
@@ -397,12 +521,22 @@ Page({
     this.setData({ current: e.detail.current });
   },
 
+  onDotTap(e: WechatMiniprogram.TouchEvent) {
+    const idx = Number((e.currentTarget.dataset as { index?: number }).index);
+    if (!Number.isNaN(idx)) this.setData({ current: idx });
+  },
+
   onBanner(e: WechatMiniprogram.TouchEvent) {
     const b = this.data.banners[Number(e.currentTarget.dataset.index)];
     if (!b) return;
     if (b.link === 'prices') wx.navigateTo({ url: '/pages/prices/index' });
     else if (b.link === 'guide') wx.navigateTo({ url: '/pages/guide/index' });
     else if (b.link === 'store') wx.pageScrollTo({ selector: '#store', offsetTop: -(this.data.statusBar + this.data.bar + 8), duration: 300 });
+  },
+
+  onPerkStripTap() {
+    if (this.data.memberBound) wx.navigateTo({ url: '/pages/coupons/index' });
+    else wx.navigateTo({ url: '/pages/invite-claim/index' });
   },
 
   onNavigate() {
@@ -419,16 +553,6 @@ Page({
 
   onGuide() {
     wx.navigateTo({ url: '/pages/guide/index' });
-  },
-
-  onPillar(e: WechatMiniprogram.TouchEvent) {
-    const p = String(e.currentTarget.dataset.p);
-    if (p === 'experience') {
-      wx.navigateTo({ url: '/pages/guide/index' });
-      return;
-    }
-    appData().pricesTab = p === 'taste' ? 'tickets' : 'wellness';
-    wx.navigateTo({ url: '/pages/prices/index' });
   },
 
   onPickFeatured(e: WechatMiniprogram.TouchEvent) {

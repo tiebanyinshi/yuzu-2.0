@@ -34,10 +34,18 @@ export interface FeaturedPick {
   priceText: string;
   unit: string;
   theme: 't1' | 't2' | 't3' | 't4';
+  decor: string;
   itemId: number | null;
   category: string;
   tabKey: string;
 }
+
+const FEATURED_DECOR: Record<'t1' | 't2' | 't3' | 't4', string> = {
+  t1: '/assets/decor/deal-arch-gold.png',
+  t2: '/assets/decor/deal-bowl-gold.png',
+  t3: '/assets/decor/deal-dining-gold.png',
+  t4: '/assets/decor/deal-tea-gold.png',
+};
 export interface PriceTab {
   key: string;
   label: string;
@@ -147,6 +155,7 @@ export function buildFeaturedPicks(d: MpPrices, limit = 6): FeaturedPick[] {
   const paidTickets = d.tickets.filter((t) => pickTicketPrice(t) > 0);
   for (let i = 0; i < Math.min(2, paidTickets.length); i++) {
     const t = paidTickets[i]!;
+    const theme = themes[picks.length % themes.length]!;
     picks.push({
       key: 'ft-' + i,
       tag: i === 0 ? '人气浴票' : '全日畅享',
@@ -154,7 +163,8 @@ export function buildFeaturedPicks(d: MpPrices, limit = 6): FeaturedPick[] {
       meta: t.note || '官方公示价 · 免费储物',
       priceText: priceText(pickTicketPrice(t)),
       unit: '/位',
-      theme: themes[picks.length % themes.length]!,
+      theme,
+      decor: FEATURED_DECOR[theme],
       itemId: null,
       category: '门票',
       tabKey: 'tickets',
@@ -172,6 +182,7 @@ export function buildFeaturedPicks(d: MpPrices, limit = 6): FeaturedPick[] {
   for (let i = 0; i < wellnessItems.length && picks.length < limit - (diningItems.length ? 1 : 0); i++) {
     const it = wellnessItems[i]!;
     const minPrice = Math.min(...it.prices.map((p) => p.price));
+    const theme = themes[picks.length % themes.length]!;
     picks.push({
       key: 'fw-' + it.id,
       tag: it.category,
@@ -179,7 +190,8 @@ export function buildFeaturedPicks(d: MpPrices, limit = 6): FeaturedPick[] {
       meta: itemMeta(it) || '可选档位预约',
       priceText: priceText(minPrice),
       unit: it.prices.length > 1 ? '起' : '',
-      theme: themes[picks.length % themes.length]!,
+      theme,
+      decor: FEATURED_DECOR[theme],
       itemId: it.id,
       category: it.category,
       tabKey: 'cat:' + it.category,
@@ -196,6 +208,7 @@ export function buildFeaturedPicks(d: MpPrices, limit = 6): FeaturedPick[] {
       priceText: priceText(it.prices[0]!.price),
       unit: '',
       theme: 't4',
+      decor: FEATURED_DECOR.t4,
       itemId: it.id,
       category: it.category,
       tabKey: 'cat:' + it.category,
