@@ -1,6 +1,8 @@
 // 小程序在线客服数据层（方案 B 全自研闭环）：
 //   · 对接网关 /v1/support/* 实时接口（智能初诊、排队转人工、人工专员对话、评价与回访工单）；
-//   · 门店或网关暂不可达时，仅提供本地常见问答参考，绝不在本机编造未入库的假工单号或明文留存手机号。
+//   · 门店或网关暂不可达时，仅提供本地常见问答参考，绝不在本机编造未入库的假工单号；
+//   · 提交留言工单遵守「结果待确认」（AGENTS.md）：发送前保存并读回原编号与原请求（存不了不发），
+//     遇到断网、超时、5xx 或门店连不上时保留原编号与原请求，仅允许原样重提直至门店系统明确回话后立即清理。
 
 import type {
   MpSupportCard,
@@ -14,7 +16,8 @@ import type {
   MpSupportTopic,
   MpSupportUnread,
 } from '../../../src/shared/mp';
-import { isApiError, isOffline, member } from './api';
+import { isApiError, isOffline, member, messageOf } from './api';
+import { beginFlight, clearStoredIf, endFlight, inFlight, readStored, saveStored, uncertain } from './pending-store';
 import { uuid } from './uuid';
 
 export interface SupportTopicOption {
@@ -307,6 +310,159 @@ export function postSupportTicket(payload: {
     phone: payload.phone,
     content: payload.content,
   });
+}
+
+// ── 留言工单的「结果待确认」（AGENTS.md）：发送前保存并读回原编号与原请求，存不了不发；结果不确定时只可原样重提 ──
+
+export const PENDING_SUPPORT_TICKET_KEY = 'tq_support_ticket_pending';
+
+const VALID_TICKET_SOURCES: readonly MpSupportTicketSource[] = ['offline_message', 'callback_request', 'low_rating'];
+const VALID_TICKET_TOPICS: readonly MpSupportTopic[] = ['bill', 'booking', 'perk', 'feedback', 'other'];
+
+export interface SupportTicketDraft {
+  source: MpSupportTicketSource;
+  topic: MpSupportTopic;
+  phone: string;
+  content: string;
+}
+
+export interface PendingSupportTicket extends SupportTicketDraft {
+  clientKey: string;
+  at: number;
+}
+
+export type PendingSupportTicketRead =
+  | { state: 'none' }
+  | { state: 'pending'; pending: PendingSupportTicket }
+  | { state: 'unreadable' };
+
+export type SupportTicketOutcome =
+  /** 门店系统已确认受理（新建或原编号重放命中同一张工单） */
+  | { kind: 'submitted'; ticket: MpSupportTicket; replayed: boolean }
+  /** 首次提交即被网关或门店明确拒绝（确认未入库），可修改后重填 */
+  | { kind: 'rejected'; code: string; message: string }
+  /** 提交结果待确认（断网、超时、5xx、STORE_OFFLINE，或重提被拒仍无法排除首次已生效）：原编号与内容已保留，只可原样重提 */
+  | { kind: 'pending'; pending: PendingSupportTicket; message: string; rejectedOnReplay?: boolean }
+  /** 手机上已有的待确认记录读不出来：不确定上一条是否已提交，先不发新单、也不删原记录 */
+  | { kind: 'unreadable'; message: string };
+
+export function readPendingSupportTicket(): PendingSupportTicketRead {
+  const r = readStored(PENDING_SUPPORT_TICKET_KEY);
+  if (r.state !== 'ok') return r;
+  const v = r.value;
+  const clientKey = typeof v.clientKey === 'string' ? v.clientKey.trim() : '';
+  const source = v.source as MpSupportTicketSource;
+  const topic = v.topic as MpSupportTopic;
+  const phone = typeof v.phone === 'string' ? v.phone.trim() : '';
+  const content = typeof v.content === 'string' ? v.content.trim() : '';
+  if (
+    !clientKey ||
+    VALID_TICKET_SOURCES.indexOf(source) < 0 ||
+    VALID_TICKET_TOPICS.indexOf(topic) < 0 ||
+    phone.length < 6 ||
+    phone.indexOf('*') >= 0 ||
+    content.length < 2
+  ) {
+    return { state: 'unreadable' };
+  }
+  return {
+    state: 'pending',
+    pending: {
+      clientKey,
+      source,
+      topic,
+      phone,
+      content,
+      at: Number(v.at) || 0,
+    },
+  };
+}
+
+function savePendingSupportTicket(pending: PendingSupportTicket): boolean {
+  const ok = saveStored(PENDING_SUPPORT_TICKET_KEY, {
+    clientKey: pending.clientKey,
+    source: pending.source,
+    topic: pending.topic,
+    phone: pending.phone,
+    content: pending.content,
+    at: pending.at,
+  });
+  if (!ok) return false;
+  const back = readPendingSupportTicket();
+  if (
+    back.state === 'pending' &&
+    back.pending.clientKey === pending.clientKey &&
+    back.pending.source === pending.source &&
+    back.pending.topic === pending.topic &&
+    back.pending.phone === pending.phone &&
+    back.pending.content === pending.content
+  ) {
+    return true;
+  }
+  clearStoredIf(PENDING_SUPPORT_TICKET_KEY, pending.clientKey);
+  return false;
+}
+
+const UNREADABLE_TICKET_MSG = '手机上的待确认留言记录暂时读不出来，为避免重复提交，本次未发送。请稍后重试或到「记录」查看。';
+
+const isTransientBusy = (e: unknown): boolean =>
+  isApiError(e) && (e.code === 'OVERLOADED' || e.code === 'BUSY' || e.code === 'TOO_MANY' || e.code === 'RATE_LIMITED');
+
+/** 提交留言工单（或原样重提上一条待确认留言）：发送前写并读回原编号与原请求；存不了或旧记录读不出来都不发 */
+export async function sendSupportTicket(draft: SupportTicketDraft, clientKey = uuid()): Promise<SupportTicketOutcome> {
+  const before = readPendingSupportTicket();
+  if (before.state === 'unreadable') {
+    return { kind: 'unreadable', message: UNREADABLE_TICKET_MSG };
+  }
+  let isReplay = false;
+  let pending: PendingSupportTicket;
+  if (before.state === 'pending') {
+    isReplay = true;
+    pending = before.pending;
+    if (inFlight(pending.clientKey)) {
+      return { kind: 'pending', pending, message: '这条留言正在确认提交结果，请稍候片刻再试' };
+    }
+  } else {
+    pending = {
+      clientKey,
+      source: draft.source,
+      topic: draft.topic,
+      phone: draft.phone.trim(),
+      content: draft.content.trim(),
+      at: Date.now(),
+    };
+    if (!savePendingSupportTicket(pending)) {
+      return { kind: 'rejected', code: 'PENDING_STORE_FAILED', message: '手机存储空间不够，这次没有提交，请清理微信存储空间后再试' };
+    }
+  }
+
+  beginFlight(pending.clientKey);
+  try {
+    const res = await postSupportTicket(pending);
+    clearStoredIf(PENDING_SUPPORT_TICKET_KEY, pending.clientKey);
+    return { kind: 'submitted', ticket: res.ticket, replayed: res.replayed };
+  } catch (e) {
+    if (!isReplay && !uncertain(e) && isApiError(e)) {
+      clearStoredIf(PENDING_SUPPORT_TICKET_KEY, pending.clientKey);
+      return { kind: 'rejected', code: e.code, message: e.message };
+    }
+    return {
+      kind: 'pending',
+      pending,
+      message: messageOf(e),
+      rejectedOnReplay: isReplay && !uncertain(e) && !isTransientBusy(e),
+    };
+  } finally {
+    endFlight(pending.clientKey);
+  }
+}
+
+/** 仅用于重提已存在的待确认留言 */
+export async function retryPendingSupportTicket(): Promise<SupportTicketOutcome | null> {
+  const r = readPendingSupportTicket();
+  if (r.state === 'none') return null;
+  if (r.state === 'unreadable') return { kind: 'unreadable', message: UNREADABLE_TICKET_MSG };
+  return sendSupportTicket(r.pending, r.pending.clientKey);
 }
 
 export function fetchSupportContextCards(): Promise<MpSupportContextCardOption[]> {

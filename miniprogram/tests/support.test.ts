@@ -47,18 +47,27 @@ function makeSessionView(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function mountPage(modulePath: string, routes: Record<string, Reply | ((body: unknown) => Reply)>) {
+async function mountPage(
+  modulePath: string,
+  routes: Record<string, Reply | null | ((body: unknown) => Reply | null)>,
+  opts: { storage?: Record<string, unknown>; setStorageFails?: boolean; getStorageFails?: boolean } = {},
+) {
   let options: Opts | null = null;
   vi.stubGlobal('Page', (o: Opts) => (options = o));
-  const storage: Record<string, unknown> = {};
+  const storage: Record<string, unknown> = opts.storage ? JSON.parse(JSON.stringify(opts.storage)) : {};
   const navs: string[] = [];
   const sent: { method: string; path: string; data: unknown }[] = [];
-  const modals: { title: string; content: string }[] = [];
+  const modals: { title: string; content: string; confirmText?: string; cancelText?: string; success?: (r: { confirm: boolean; cancel: boolean }) => void }[] = [];
+  const toasts: string[] = [];
 
   vi.stubGlobal('wx', {
     getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release', version: '0.6.0', appId: 'wx0' } }),
-    getStorageSync: (k: string) => (k in storage ? storage[k] : ''),
+    getStorageSync: (k: string) => {
+      if (opts.getStorageFails && k === 'tq_support_ticket_pending') throw new Error('getStorageSync:fail');
+      return k in storage ? storage[k] : '';
+    },
     setStorageSync: (k: string, v: unknown) => {
+      if (opts.setStorageFails && k === 'tq_support_ticket_pending') throw new Error('setStorageSync:fail');
       storage[k] = JSON.parse(JSON.stringify(v));
     },
     removeStorageSync: (k: string) => {
@@ -78,8 +87,9 @@ async function mountPage(modulePath: string, routes: Record<string, Reply | ((bo
     navigateTo: (o: { url: string }) => navs.push(o.url),
     switchTab: (o: { url: string }) => navs.push(o.url),
     makePhoneCall: () => undefined,
-    showToast: () => undefined,
-    showModal: (o: { title?: string; content?: string }) => modals.push({ title: o.title || '', content: o.content || '' }),
+    showToast: (o: { title?: string }) => toasts.push(o.title || ''),
+    showModal: (o: { title?: string; content?: string; confirmText?: string; cancelText?: string; success?: (r: { confirm: boolean; cancel: boolean }) => void }) =>
+      modals.push({ title: o.title || '', content: o.content || '', confirmText: o.confirmText, cancelText: o.cancelText, success: o.success }),
     stopPullDownRefresh: () => undefined,
   });
 
@@ -100,6 +110,7 @@ async function mountPage(modulePath: string, routes: Record<string, Reply | ((bo
     sent,
     storage,
     modals,
+    toasts,
   };
 }
 
@@ -124,9 +135,8 @@ describe('客户端小程序：客服咨询核心流程与双入口', () => {
       },
     });
     page.syncSupportUnread!();
-    await new Promise((r) => setTimeout(r, 30));
+    await vi.waitFor(() => expect(page.data.supportUnread).toBe(2));
     expect(page.data.supportOpen).toBe(true);
-    expect(page.data.supportUnread).toBe(2);
     expect(String(page.data.supportSub)).toContain('林舒');
     page.onSupport!();
     expect(navs).toContain('/pages/support/index');
@@ -271,43 +281,263 @@ describe('客户端小程序：客服咨询核心流程与双入口', () => {
     page.onUnload!();
   });
 
-  it('网关暂未同步或离线时仅提供本地常见问答参考，严禁伪造本地假工单号或明文写入手机号', async () => {
-    const { page, storage, modals } = await mountPage('../src/pages/support/index', {
+  it('网关暂未开放接口（404）时不伪造本地假工单；断网/门店离线（STORE_OFFLINE）按结果待确认保留原编号并原样重提', async () => {
+    // 1) 404 NOT_FOUND：网关明确无此接口，属于首次明确未提交，清理临时键、不伪造假工单
+    const notFoundEnv = await mountPage('../src/pages/support/index', {
       '/v1/support/session': { status: 404, data: { error: { code: 'NOT_FOUND', message: '接口不存在' } } },
-      '/v1/support/tickets': { status: 503, data: { error: { code: 'STORE_OFFLINE', message: '门店系统连接中' } } },
+      '/v1/support/tickets': { status: 404, data: { error: { code: 'NOT_FOUND', message: '接口不存在' } } },
     });
     // 预置旧版遗留的本地明文留言，加载时应自动清理
-    storage.tq_support_local_tickets_v1 = [{ ticketNo: 'CS-20261228-999', phone: '13800138000', content: 'old' }];
+    notFoundEnv.storage.tq_support_local_tickets_v1 = [{ ticketNo: 'CS-20261228-999', phone: '13800138000', content: 'old' }];
 
-    page.onLoad!();
-    expect(storage.tq_support_local_tickets_v1).toBeUndefined();
+    notFoundEnv.page.onLoad!();
+    expect(notFoundEnv.storage.tq_support_local_tickets_v1).toBeUndefined();
 
-    await page.loadSession!(true);
-    expect(page.data.fallbackMode).toBe(true);
-    expect(page.data.openTicketsCount).toBe(0);
-    expect((page.data.faqs as unknown[]).length).toBeGreaterThan(0);
+    await notFoundEnv.page.loadSession!(true);
+    expect(notFoundEnv.page.data.fallbackMode).toBe(true);
+    expect(notFoundEnv.page.data.openTicketsCount).toBe(0);
+    expect((notFoundEnv.page.data.faqs as unknown[]).length).toBeGreaterThan(0);
 
-    await page.sendMessage!('门票多少钱？');
+    await notFoundEnv.page.sendMessage!('门票多少钱？');
     await new Promise((r) => setTimeout(r, 360));
-    expect((page.data.messages as unknown[]).length).toBe(2);
+    expect((notFoundEnv.page.data.messages as unknown[]).length).toBe(2);
 
-    page.onLeavePhoneInput!({ detail: { value: '13800136219' } });
-    page.onLeaveContentInput!({ detail: { value: '想预约周六派对房' } });
-    await page.onSubmitLeaveMsg!();
+    notFoundEnv.page.onLeavePhoneInput!({ detail: { value: '13800136219' } });
+    notFoundEnv.page.onLeaveContentInput!({ detail: { value: '想预约周六派对房' } });
+    await notFoundEnv.page.onSubmitLeaveMsg!();
 
-    // 严禁伪造工单、严禁写本地明文存储、保留已填内容并明确弹窗告知未提交成功
-    expect(storage.tq_support_local_tickets_v1).toBeUndefined();
-    expect(page.data.openTicketsCount).toBe(0);
-    expect(page.data.leaveContent).toBe('想预约周六派对房');
-    expect(modals.some((m) => m.title.includes('暂未提交'))).toBe(true);
-    page.onUnload!();
+    expect(notFoundEnv.storage.tq_support_local_tickets_v1).toBeUndefined();
+    expect(notFoundEnv.storage.tq_support_ticket_pending).toBeUndefined();
+    expect(notFoundEnv.page.data.openTicketsCount).toBe(0);
+    expect(notFoundEnv.page.data.leaveContent).toBe('想预约周六派对房');
+    expect(notFoundEnv.modals.some((m) => m.title.includes('暂未开放线上留言'))).toBe(true);
+    notFoundEnv.page.onUnload!();
 
-    // 记录页离线时诚实提示连接中，不展示任何本地假工单
+    // 2) 记录页离线时诚实提示连接中，不展示任何本地假工单
     const records = await mountPage('../src/pages/support-records/index', {
       '/v1/support/tickets': { status: 503, data: { error: { code: 'STORE_OFFLINE', message: '门店系统连接中' } } },
     });
     await records.page.load!();
     expect(records.page.data.offline).toBe(true);
     expect(records.page.data.tickets).toEqual([]);
+  });
+
+  it('留言提交遇到 STORE_OFFLINE 或断网超时：绝不断言未收到，保留原编号与原内容，重提必须复用同一 clientKey 并在确认后清理', async () => {
+    let attempt = 0;
+    const { page, sent, storage, modals, toasts } = await mountPage('../src/pages/support/index', {
+      '/v1/support/session': { status: 200, data: makeSessionView() },
+      '/v1/support/tickets': (body) => {
+        attempt += 1;
+        if (attempt === 1) {
+          return { status: 503, data: { error: { code: 'STORE_OFFLINE', message: '门店系统连接中' } } };
+        }
+        if (attempt === 2) {
+          return null; // 模拟 NETWORK 超时 / 断网
+        }
+        const b = body as { clientKey: string; phone: string; content: string; topic: string; source: string };
+        return {
+          status: 200,
+          data: {
+            ticket: {
+              id: 42,
+              ticketNo: 'CS-20261229-042',
+              source: b.source,
+              topic: b.topic,
+              phone: '138****6219',
+              content: b.content,
+              status: 'open',
+              handlerName: null,
+              handleNote: '',
+              handledAt: null,
+              createdAt: '2026-12-29T06:00:00.000Z',
+            },
+            replayed: true,
+          },
+        };
+      },
+    });
+
+    await page.loadSession!(true);
+    page.onOpenLeaveMsg!();
+    page.onLeavePhoneInput!({ detail: { value: '13800136219' } });
+    page.onLeaveContentInput!({ detail: { value: '昨晚账单多扣了一笔果盘' } });
+
+    // 首次提交遇到 STORE_OFFLINE：结果待确认，严禁宣称「门店不会收到」
+    await page.onSubmitLeaveMsg!();
+    const ticketReqs1 = sent.filter((s) => s.path === '/v1/support/tickets');
+    expect(ticketReqs1.length).toBe(1);
+    const firstPayload = ticketReqs1[0]!.data as { clientKey: string; phone: string; content: string; source: string; topic: string };
+    expect(firstPayload.clientKey).toBeTruthy();
+    expect(storage.tq_support_ticket_pending).toMatchObject({
+      clientKey: firstPayload.clientKey,
+      phone: '13800136219',
+      content: '昨晚账单多扣了一笔果盘',
+    });
+    expect(page.data.pendingTicket).toBeTruthy();
+    expect(modals[0]!.title).toBe('提交结果待确认');
+    expect(modals[0]!.content).not.toContain('门店不会收到');
+    expect(modals[0]!.content).toContain('无法确认');
+
+    // 待确认期间尝试修改手机号或内容必须被忽略，防止偷偷改单
+    page.onLeavePhoneInput!({ detail: { value: '13900009999' } });
+    page.onLeaveContentInput!({ detail: { value: '改成另一件事' } });
+    expect(page.data.leavePhone).toBe('13800136219');
+    expect(page.data.leaveContent).toBe('昨晚账单多扣了一笔果盘');
+
+    // 第 2 次重提遇到 NETWORK：仍复用同一 clientKey 且继续保持待确认
+    await page.onSubmitLeaveMsg!();
+    const ticketReqs2 = sent.filter((s) => s.path === '/v1/support/tickets');
+    expect(ticketReqs2.length).toBe(2);
+    expect(ticketReqs2[1]!.data).toEqual(firstPayload);
+    expect(storage.tq_support_ticket_pending).toBeTruthy();
+    expect(modals[1]!.title).toBe('提交结果待确认');
+
+    // 第 3 次重提收到服务端幂等回放（replayed: true）：严格复用同一 clientKey，确认后立即清理待确认缓存
+    await page.onSubmitLeaveMsg!();
+    const ticketReqs3 = sent.filter((s) => s.path === '/v1/support/tickets');
+    expect(ticketReqs3.length).toBe(3);
+    expect(ticketReqs3[2]!.data).toEqual(firstPayload);
+    expect(storage.tq_support_ticket_pending).toBeUndefined();
+    expect(page.data.pendingTicket).toBeNull();
+    expect(page.data.sheet).toBe('');
+    expect(page.data.leaveContent).toBe('');
+    expect(toasts.some((t) => t.includes('CS-20261229-042'))).toBe(true);
+    page.onUnload!();
+  });
+
+  it('留言结果待确认边界：存不了不发、读不出不发也不删、重提遭拒仍按待确认处理、转人工超时按待确认提示', async () => {
+    // 1) 存储空间不足写不进去：绝对不发网络请求
+    const storeFail = await mountPage(
+      '../src/pages/support/index',
+      {
+        '/v1/support/session': { status: 200, data: makeSessionView() },
+        '/v1/support/tickets': { status: 201, data: {} },
+      },
+      { setStorageFails: true },
+    );
+    await storeFail.page.loadSession!(true);
+    storeFail.page.onLeavePhoneInput!({ detail: { value: '13800136219' } });
+    storeFail.page.onLeaveContentInput!({ detail: { value: '存储满时不该发出去' } });
+    await storeFail.page.onSubmitLeaveMsg!();
+    expect(storeFail.sent.some((s) => s.path === '/v1/support/tickets')).toBe(false);
+    expect(storeFail.toasts.some((t) => t.includes('存储空间不够'))).toBe(true);
+    storeFail.page.onUnload!();
+
+    // 2) 已有待确认记录损坏/读不出来：不发新单、不删损坏记录、弹窗提醒核对记录
+    const corruptEnv = await mountPage(
+      '../src/pages/support/index',
+      {
+        '/v1/support/session': { status: 200, data: makeSessionView() },
+        '/v1/support/tickets': { status: 201, data: {} },
+      },
+      { storage: { tq_support_ticket_pending: { broken: true } } },
+    );
+    corruptEnv.page.onLoad!();
+    expect(corruptEnv.page.data.pendingTicketUnreadable).toBe(true);
+    await corruptEnv.page.onSubmitLeaveMsg!();
+    expect(corruptEnv.sent.some((s) => s.path === '/v1/support/tickets')).toBe(false);
+    expect(corruptEnv.storage.tq_support_ticket_pending).toEqual({ broken: true });
+    expect(corruptEnv.modals.some((m) => m.title.includes('读不出来'))).toBe(true);
+    corruptEnv.page.onUnload!();
+
+    // 3) 重提时被门店拒绝（如 403 SUPPORT_DISABLED）：仍不能断定首次未生效，继续保留待确认记录且不断言未收到
+    let callCount = 0;
+    const replayReject = await mountPage('../src/pages/support/index', {
+      '/v1/support/session': { status: 200, data: makeSessionView() },
+      '/v1/support/tickets': () => {
+        callCount += 1;
+        if (callCount === 1) return null; // 首次断网
+        return { status: 403, data: { error: { code: 'SUPPORT_DISABLED', message: '在线客服暂未开放' } } };
+      },
+      '/v1/support/transfer': () => null, // 转人工断网超时
+    });
+    await replayReject.page.loadSession!(true);
+    replayReject.page.onLeavePhoneInput!({ detail: { value: '13800136219' } });
+    replayReject.page.onLeaveContentInput!({ detail: { value: '需要回访核实余额' } });
+    await replayReject.page.onSubmitLeaveMsg!();
+    expect(replayReject.storage.tq_support_ticket_pending).toBeTruthy();
+
+    await replayReject.page.onSubmitLeaveMsg!();
+    expect(replayReject.storage.tq_support_ticket_pending).toBeTruthy();
+    expect(replayReject.page.data.pendingTicket).toBeTruthy();
+    const lastModal = replayReject.modals[replayReject.modals.length - 1]!;
+    expect(lastModal.title).toBe('提交结果待确认');
+    expect(lastModal.content).toContain('不能断定首次提交是否已生效');
+    expect(lastModal.content).not.toContain('门店不会收到');
+
+    // 4) 转人工遇到断网/超时同样按「结果待确认」提示（在 replayReject 仍为当前 wx 环境时执行）
+    await replayReject.page.onConfirmTransfer!();
+    expect(replayReject.modals[replayReject.modals.length - 1]!.title).toBe('转接结果待确认');
+    replayReject.page.onUnload!();
+
+    // 5) 读存储抛异常（getStorageSync:fail）：同样不发新单、提示待确认记录读不出来
+    const readFailEnv = await mountPage(
+      '../src/pages/support/index',
+      {
+        '/v1/support/session': { status: 200, data: makeSessionView() },
+        '/v1/support/tickets': { status: 201, data: {} },
+      },
+      { getStorageFails: true },
+    );
+    readFailEnv.page.onLoad!();
+    expect(readFailEnv.page.data.pendingTicketUnreadable).toBe(true);
+    await readFailEnv.page.onSubmitLeaveMsg!();
+    expect(readFailEnv.sent.some((s) => s.path === '/v1/support/tickets')).toBe(false);
+    expect(readFailEnv.modals.some((m) => m.title.includes('读不出来'))).toBe(true);
+    readFailEnv.page.onUnload!();
+
+    // 6) 页面重新打开且跨人工时段（humanOnline 变更）后重提：必须仍按原始 source/topic/phone/content 与原 clientKey 重放
+    const savedKey = '11111111-2222-4333-8444-555555555555';
+    const reopenEnv = await mountPage(
+      '../src/pages/support/index',
+      {
+        '/v1/support/session': { status: 200, data: makeSessionView({ humanOnline: false }) },
+        '/v1/support/tickets': (body) => ({
+          status: 200,
+          data: {
+            ticket: {
+              id: 88,
+              ticketNo: 'CS-20261229-088',
+              source: (body as { source: string }).source,
+              topic: (body as { topic: string }).topic,
+              phone: '138****6219',
+              content: (body as { content: string }).content,
+              status: 'open',
+              handlerName: null,
+              handleNote: '',
+              handledAt: null,
+              createdAt: '2026-12-29T06:10:00.000Z',
+            },
+            replayed: true,
+          },
+        }),
+      },
+      {
+        storage: {
+          tq_support_ticket_pending: {
+            clientKey: savedKey,
+            source: 'callback_request',
+            topic: 'booking',
+            phone: '13800136219',
+            content: '跨时段重提原留言',
+            at: 1766988000000,
+          },
+        },
+      },
+    );
+    reopenEnv.page.onShow!();
+    await vi.waitFor(() => expect(reopenEnv.page.data.humanOnline).toBe(false));
+    expect(reopenEnv.page.data.pendingTicket).toBeTruthy();
+    await reopenEnv.page.onSubmitLeaveMsg!();
+    const replayedReq = reopenEnv.sent.find((s) => s.path === '/v1/support/tickets');
+    expect(replayedReq!.data).toEqual({
+      clientKey: savedKey,
+      source: 'callback_request',
+      topic: 'booking',
+      phone: '13800136219',
+      content: '跨时段重提原留言',
+    });
+    expect(reopenEnv.storage.tq_support_ticket_pending).toBeUndefined();
+    reopenEnv.page.onUnload!();
   });
 });

@@ -41,6 +41,16 @@
       <text>门店客服系统连接中，当前仅支持常见问答参考，暂无法转人工或提交留言，请稍后重试或致电前厅</text>
     </view>
 
+    <!-- 留言提交结果待确认提示条（原编号重提防重复建单） -->
+    <view wx:if="{{pendingTicket}}" class="sp-pending-bar">
+      <text class="sp-pending-txt">有 1 条留言提交结果待确认，点击将按原编号重提（不会重复建单）</text>
+      <view class="sp-pending-btn" hover-class="tap" bindtap="onSubmitLeaveMsg">重新确认</view>
+    </view>
+    <view wx:elif="{{pendingTicketUnreadable}}" class="sp-pending-bar">
+      <text class="sp-pending-txt">待确认留言记录暂时读不出来，为避免重复提交，请先到「记录」查看</text>
+      <view class="sp-pending-btn" hover-class="tap" bindtap="onOpenRecords">看记录</view>
+    </view>
+
     <!-- 聊天消息滚动区 -->
     <scroll-view
       class="sp-feed"
@@ -279,11 +289,17 @@
       <view class="sp-sheet-bar" />
       <text class="sp-sheet-title">客服部留言 / 预约回电</text>
       <text class="sp-sheet-sub">提交后直接生成客服部工单，专员将在工作时段（{{humanHours}}）尽快致电联系您</text>
+      <view wx:if="{{pendingTicket}}" class="sp-sheet-warn">
+        <text>上一条留言提交结果待确认：已保留原编号与内容，期间不可修改或另发新单；点击下方按钮将按原编号重提（不会重复建单）。</text>
+      </view>
+      <view wx:elif="{{pendingTicketUnreadable}}" class="sp-sheet-warn">
+        <text>手机上的待确认留言记录暂时读不出来，为避免重复提交，当前暂停新发留言；请稍后重试或到「记录」查看。</text>
+      </view>
       <text class="sp-field-lbl">联系电话</text>
-      <input class="sp-field-in" type="number" maxlength="20" placeholder="请填写方便接听的手机号" value="{{leavePhone}}" bindinput="onLeavePhoneInput" />
+      <input class="sp-field-in" type="number" maxlength="20" placeholder="请填写方便接听的手机号" value="{{leavePhone}}" disabled="{{!!pendingTicket || pendingTicketUnreadable || leaving}}" bindinput="onLeavePhoneInput" />
       <text class="sp-field-lbl">咨询或反馈内容</text>
-      <textarea class="sp-field-ta" maxlength="500" placeholder="例如：想核对昨晚消费账单 / 预约周六派对房 / 提出服务建议…" value="{{leaveContent}}" bindinput="onLeaveContentInput" />
-      <button class="btn primary block sp-sheet-cta" hover-class="btn-hover" loading="{{leaving}}" disabled="{{leaving}}" bindtap="onSubmitLeaveMsg">提交给客服部</button>
+      <textarea class="sp-field-ta" maxlength="500" placeholder="例如：想核对昨晚消费账单 / 预约周六派对房 / 提出服务建议…" value="{{leaveContent}}" disabled="{{!!pendingTicket || pendingTicketUnreadable || leaving}}" bindinput="onLeaveContentInput" />
+      <button class="btn primary block sp-sheet-cta" hover-class="btn-hover" loading="{{leaving}}" disabled="{{leaving || pendingTicketUnreadable}}" bindtap="onSubmitLeaveMsg">{{pendingTicket ? '按原编号重新确认提交' : '提交给客服部'}}</button>
       <view class="sp-sheet-cancel" hover-class="tap" bindtap="onCloseSheet">取消</view>
     </view>
   </view>
