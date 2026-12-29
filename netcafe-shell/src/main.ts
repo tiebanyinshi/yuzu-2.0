@@ -7,15 +7,16 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { EndRequest } from '../../src/shared/netcafe-games';
 import { Refused, Station, type Host } from './station';
-import { gameFile, launchInfo, settings } from './windows';
+import { managedPost } from './managed';
+import { desktop, gameFile, launchInfo, settings } from './windows';
 import { openSetup, stationPath } from './setup-window';
 import { readJson } from './setup';
 import type { Intent } from '../../src/shared/netcafe-services';
 
 const preview = process.argv.includes('--preview');
+const managed = !preview && !process.argv.includes('--setup');
 const setup = process.argv.includes('--setup');
 const standby = pathToFileURL(join(__dirname, 'standby.html')).href;
-let exiting = false;
 function startFile(file: string, args: string[], cwd: string) {
   return new Promise<void>((resolve, reject) => {
     const child = spawn(file, args, { cwd, shell: false, windowsHide: false, stdio: 'ignore' });
@@ -29,16 +30,15 @@ function startFile(file: string, args: string[], cwd: string) {
 
 async function start() {
   if (setup) return openSetup();
-  const load = () => settings(readJson(stationPath));
-  const test = preview ? load() : null;
-  if (test && (test.mode !== 'simulate' || process.platform !== 'win32')) throw new Error();
+  if (process.platform !== 'win32') throw new Error();
+  const local = preview ? settings(readJson(stationPath)) : null;
+  if (local && local.mode !== 'simulate') throw new Error();
+  const config = local ?? desktop(readJson(join(app.getPath('exe'), '..', 'desktop.json')));
   const win = new BrowserWindow({
     backgroundColor: '#122e2a',
     width: 1250,
     height: 820,
-    kiosk: !preview,
-    fullscreen: !preview,
-    alwaysOnTop: !preview,
+    title: preview ? '汤崎机位联测' : '汤崎游戏库',
     autoHideMenuBar: true,
     show: true,
     webPreferences: {
@@ -53,8 +53,12 @@ async function start() {
     },
   });
   win.removeMenu();
-  win.on('close', (event) => {
-    if (!exiting && !preview) event.preventDefault();
+  win.on('page-title-updated', (event) => event.preventDefault());
+  app.on('second-instance', () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
   });
   const web = win.webContents;
   web.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -65,16 +69,13 @@ async function start() {
   web.session.setPermissionRequestHandler((_w, _p, callback) => callback(false));
   web.session.on('will-download', (e) => e.preventDefault());
   await win.loadURL(standby);
-  if (process.platform !== 'win32') return;
-  const config = test ?? load();
   const mac = config.mac.toUpperCase();
   if (
     !Object.values(networkInterfaces())
       .flat()
       .some((card) => card && !card.internal && card.mac.toUpperCase() === mac)
   ) {
-    if (preview) throw new Error();
-    return;
+    throw new Error();
   }
   const page = config.origin + '/netcafe/seat';
   web.session.webRequest.onBeforeRequest((details, callback) => {
@@ -94,9 +95,7 @@ async function start() {
   const boot = randomBytes(32).toString('hex');
   const pending = join(app.getPath('userData'), 'end.json');
   const serviceFile = join(app.getPath('userData'), 'service.local.json');
-  const windows = process.env.SystemRoot ?? 'C:\\Windows';
-  const simulation = config.mode !== 'windows-lab';
-  let desktop = false;
+  const simulation = preview;
   let locked = true;
   const host: Host = {
     report: { hostname: hostname().toUpperCase(), mac, shellVersion: app.getVersion() },
@@ -119,12 +118,13 @@ async function start() {
     now: () => performance.now(),
     key: randomUUID,
     async post(path, body) {
+      if (!local) return managedPost(path, body);
       const response = await fetch(config.origin + '/api/netcafe/seat/' + path, {
         method: 'POST',
         redirect: 'error',
         cache: 'no-store',
         signal: AbortSignal.timeout(3500),
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + config.siteKey, 'x-netcafe-boot': boot, 'x-netcafe-device': config.deviceKey, 'x-netcafe-instance': config.instance },
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + local.siteKey, 'x-netcafe-boot': boot, 'x-netcafe-device': local.deviceKey, 'x-netcafe-instance': config.instance },
         body: JSON.stringify(body),
       });
       if ([400, 401, 403, 404, 409, 422].includes(response.status)) throw new Refused();
@@ -134,7 +134,7 @@ async function start() {
     installed: async (g) => !!gameFile(config.gamesRoot, g),
     run: async (g) => {
       const { file, args, cwd } = launchInfo(config.gamesRoot, g);
-      if (simulation || locked) return;
+      if (simulation || locked) throw new Refused();
       await startFile(file, args, cwd);
     },
     read: () => {
@@ -152,31 +152,16 @@ async function start() {
       renameSync(pending + '.tmp', pending);
     },
     lock: (value) => {
+      const changed = locked !== value;
       locked = value;
-      if (preview) return;
-      win.setKiosk(value);
-      win.setAlwaysOnTop(value);
-      win.setFullScreen(true);
-      win.setMinimizable(!value);
+      if (!changed || !preview || win.isDestroyed()) return;
+      // 预览开台后让出桌面，员工可从任务栏恢复。受管版仅在客人主动打开游戏库时显示。
       if (value) {
         win.restore();
         win.show();
         win.focus();
-      } else if (!desktop && !simulation && config.startDesktop) {
-        desktop = true;
-        void startFile(join(windows, 'explorer.exe'), [], windows).catch(() => {
-          desktop = false;
-        });
-      }
+      } else win.minimize();
     },
-    restart:
-      !simulation && config.reboot
-        ? () => {
-            void startFile(join(windows, 'System32', 'shutdown.exe'), ['/r', '/t', '0'], windows).catch(() => {
-              void win.loadURL(standby);
-            });
-          }
-        : undefined,
   };
 
   const station = new Station(host);
@@ -200,7 +185,7 @@ async function start() {
     check(e);
     if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) await station.launch(id);
   });
-  // 门店页面或渲染进程出错，锁屏、报到和下机后的计时仍然由这里管。
+  // 游戏库可以随时关闭。受管机位报到和系统锁屏独立于本窗口。
   let loading = false;
   async function open() {
     if (loading) return;
@@ -231,18 +216,13 @@ async function start() {
   void poll();
   await open();
 }
-app.on('before-quit', () => {
-  exiting = true;
-});
-if (preview || setup) app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => app.quit());
 if (!app.requestSingleInstanceLock()) app.quit();
 else
   void app
     .whenReady()
     .then(start)
     .catch(() => {
-      if (preview || setup) {
-        dialog.showErrorBox('汤崎机位', '请在 Windows 联测机运行 Setup.cmd 并检测配置。窗口预览仅支持本机模拟配置。');
-        app.quit();
-      } else console.error('机位未能启动，请管理员检查配置和网络。');
+      dialog.showErrorBox('汤崎机位', managed ? '请由管理员安装机位服务。只做窗口联测请运行 Preview.cmd。' : '请在 Windows 联测机运行 Setup.cmd 并检测配置。窗口预览仅支持本机模拟配置。');
+      app.quit();
     });

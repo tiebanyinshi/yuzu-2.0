@@ -73,9 +73,9 @@ function Welcome({ screen }: { screen: GuestScreen | null }) {
   const note = hold
     ? '请听从员工安排，确认交接后在新机位继续使用。'
     : seat?.status === 'locked'
-      ? '向员工报出台号，开台后这里会自动进入游戏菜单。'
+      ? '请向员工报出台号。开台后可使用 Windows 桌面，玩游戏请打开「汤崎游戏库」。'
       : seat?.status === 'offline' && seat.inUse
-        ? '已打开的游戏可以继续。连接恢复前，结束使用请联系前台。'
+        ? '网络异常，计时继续。请联系前台核对，受管电脑可能锁屏。'
         : seat?.status === 'ended'
           ? '请带好手牌和随身物品，费用以前台结账为准。'
           : '如需帮助，请联系前台。';
@@ -165,7 +165,7 @@ function Menu({ screen }: { screen: GuestScreen }) {
       </div>
       <section>
         <div className="nc-menu-title">
-          <h1>游戏菜单</h1>
+          <h1>汤崎游戏库</h1>
           <input type="search" aria-label="搜索游戏" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索游戏名称" />
         </div>
         <nav aria-label="游戏分类">
