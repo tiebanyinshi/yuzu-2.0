@@ -24,6 +24,9 @@ import { Badge, Button, Card, Field, Input, Notice, Select, Skeleton } from '../
 import { useMaterials, useWarehouses } from './queries';
 import { RowOptions, TextField } from './formParts';
 import { useRun } from './useRun';
+import { matchesRecipe } from '@shared/recipe-review';
+import { costBoardsOf } from '@shared/cost-cards';
+import { RecipeCardReview } from './RecipeCardReview';
 
 const recipesKey = ['inv', 'recipes'] as const;
 const usageKey = ['inv', 'usage'] as const;
@@ -88,16 +91,18 @@ export function UsageTab() {
   const [editing, setEditing] = useState<ItemRecipe | null>(null);
   const [keyword, setKeyword] = useState('');
   const [onlySet, setOnlySet] = useState(false);
+  const [status, setStatus] = useState('active');
+  const [reviewId, setReviewId] = useState<number | null>(null);
+  const mayReview = can('inventory.cost') && costBoardsOf(can).length > 0;
+  const reviewing = mayReview ? recipes.data?.find((r) => r.itemId === reviewId && r.version > 0) : undefined;
   const { run, busy } = useRun({ toastErrors: true });
   const refresh = async () => {
     await Promise.all([qc.invalidateQueries({ queryKey: recipesKey }), qc.invalidateQueries({ queryKey: usageKey })]);
   };
 
-  const rows = useMemo(() => {
-    const k = keyword.trim();
-    return (recipes.data ?? []).filter((r) => (!onlySet || r.version > 0) && (!k || r.itemName.includes(k) || r.category.includes(k)));
-  }, [recipes.data, keyword, onlySet]);
-  const setCount = (recipes.data ?? []).filter((r) => r.version > 0).length;
+  const visible = useMemo(() => (recipes.data ?? []).filter((r) => r.active === (status === 'active')), [recipes.data, status]);
+  const rows = useMemo(() => visible.filter((r) => (!onlySet || r.version > 0) && matchesRecipe(r, keyword)), [visible, keyword, onlySet]);
+  const setCount = visible.filter((r) => r.version > 0).length;
   const whName = (id: number | null) => (id === null ? '按默认' : (warehouses.data?.find((w) => w.id === id)?.name ?? `仓 ${id}`));
 
   const runNow = () =>
@@ -152,14 +157,26 @@ export function UsageTab() {
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <span className="text-[14.5px] font-bold">项目的用料</span>
           <span className="text-[12.5px] text-ink-3">
-            {setCount} 个项目设了用料 · 共 {recipes.data?.length ?? 0} 个项目
+            {setCount} 个项目设了用料 · 共 {visible.length} 个项目
           </span>
-          <span className="ml-auto flex items-center gap-2">
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            <Select className="w-28" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="项目状态" data-testid="usage-status">
+              <option value="active">在用项目</option>
+              <option value="inactive">停用项目</option>
+            </Select>
             <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-3">
               <input type="checkbox" checked={onlySet} onChange={(e) => setOnlySet(e.target.checked)} data-testid="usage-only-set" />
               只看设了的
             </label>
-            <Input fullWidth={false} className="h-9 w-44" placeholder="项目名、分类" value={keyword} onChange={(e) => setKeyword(e.target.value)} aria-label="查找项目" data-testid="usage-search" />
+            <Input
+              fullWidth={false}
+              className="h-9 w-44"
+              placeholder="项目、销售码、物料"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              aria-label="查找项目"
+              data-testid="usage-search"
+            />
           </span>
         </div>
         {recipes.error ? (
@@ -181,16 +198,19 @@ export function UsageTab() {
                   <span className="flex flex-wrap items-center gap-1.5 text-[13.5px] font-semibold">
                     {r.kitchen ? <ChefHat className="size-4 text-yuzu-deep" /> : <ShoppingBag className="size-4 text-ink-3" />}
                     <span className="truncate">{r.itemName}</span>
+                    <span className="num text-[12px] text-ink-3">{r.skuCode ?? '未发销售码'}</span>
                     <span className="text-[12px] font-normal text-ink-3">
                       {r.category} · {formatYuan(r.price)}
                     </span>
                     {r.kitchen && <DishManageLink from="用料与扣料" dish={r.itemId} />}
                     {!r.active && <Badge>已停用</Badge>}
-                    {r.version > 0 && <Badge tone="lake">{r.kitchen ? '出品时扣' : '结账时扣'}</Badge>}
+                    {r.version > 0 && usage.data && (usage.data.rules.enabled ? <Badge tone="lake">{r.kitchen ? '出品时扣' : '结账时扣'}</Badge> : <Badge>自动扣料已关</Badge>)}
+                    {r.lines.some((l) => !l.available) && <Badge tone="ember">有不可用物料</Badge>}
+                    {r.version > 0 && usage.data?.canSeeCost && (r.unitCostCents === null ? <Badge tone="ember">成本不全</Badge> : r.lines.some((l) => l.estimated) && <Badge>含估算</Badge>)}
                   </span>
                   {r.version > 0 ? (
                     <span className="block text-[12.5px] text-ink-2">
-                      {r.lines.map((l) => `${l.materialName} ${formatQty(l.qtyMilli)}${l.inventoryUnit}${l.lossBp ? `（损耗 ${l.lossBp / 100}%）` : ''}`).join(' · ')}
+                      {r.lines.map((l) => `${l.materialCode} ${l.materialName} ${formatQty(l.qtyMilli)}${l.inventoryUnit}${l.lossBp ? `（损耗 ${l.lossBp / 100}%）` : ''}`).join(' · ')}
                       <span className="text-ink-3">
                         {' '}
                         · 从{whName(r.warehouseId)}扣 · 第 {r.version} 版{r.updatedBy ? ` · ${r.updatedBy}` : ''}
@@ -201,12 +221,17 @@ export function UsageTab() {
                     <span className="block text-[12.5px] text-ink-3">没设用料，不扣库存</span>
                   )}
                 </span>
-                <span className="flex items-center gap-3">
+                <span className="flex flex-wrap items-center justify-end gap-2">
                   {r.unitCostCents !== null && (
                     <span className="num text-right text-[12.5px] text-ink-3">
                       一份成本 <b className="text-ink">{formatYuan(r.unitCostCents)}</b>
                       {r.price > 0 && <span className="block">毛利率 {Math.round(((r.price - r.unitCostCents) / r.price) * 100)}%</span>}
                     </span>
+                  )}
+                  {r.version > 0 && mayReview && (
+                    <Button size="sm" variant="ghost" onClick={() => setReviewId(r.itemId)} data-testid={`usage-review-${r.itemId}`}>
+                      核对成本卡
+                    </Button>
                   )}
                   {usage.data?.canEdit && (
                     <Button size="sm" variant={r.version > 0 ? 'ghost' : 'secondary'} onClick={() => setEditing(r)} data-testid={`usage-edit-${r.itemId}`}>
@@ -245,6 +270,7 @@ export function UsageTab() {
         </Card>
       )}
 
+      {reviewing && <RecipeCardReview key={reviewing.itemId} recipe={reviewing} onClose={() => setReviewId(null)} />}
       {editing && <RecipeDialog recipe={editing} onClose={() => setEditing(null)} onDone={refresh} />}
     </div>
   );

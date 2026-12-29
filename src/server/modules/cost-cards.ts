@@ -202,7 +202,7 @@ export async function costPriceChanges(db: Db): Promise<CostPriceChange[]> {
 }
 
 /** 成本卡（给定板块里、没删的），按建单时间倒序；每行按原料现在的采购价重算 */
-async function loadCards(db: Db, boards: readonly CostBoard[], where: ReturnType<Db>): Promise<CostCard[]> {
+async function loadCards(db: Db, boards: readonly CostBoard[], where: ReturnType<Db>, includeSource = false): Promise<CostCard[]> {
   if (!boards.length) return [];
   const rows = await db<
     {
@@ -218,11 +218,15 @@ async function loadCards(db: Db, boards: readonly CostBoard[], where: ReturnType
       revisedBy: string | null;
       revisedAt: string | null;
       baseTotalCents: number;
+      serviceItemId: number | null;
+      sourceRecipeId: number | null;
+      costIncomplete: boolean;
       oldIssuedAt: string | null;
       newIssuedAt: string | null;
     }[]
   >`
     SELECT c.id, c.card_no, c.board, c.name, c.business_date::text AS business_date, c.created_by AS created_by_id, st.display_name AS created_by,
+           c.item_id AS service_item_id, c.source_recipe_id, c.cost_incomplete,
            c.created_at, c.dept, rv.display_name AS revised_by, c.revised_at, c.base_total_cents, iss.issued_at AS old_issued_at,
            -- 最近一次出单：修改出来的卡连它接替的原卡（一路往前）一起算
            (SELECT max(s.issued_at) FROM cost_card_issue_cards ic JOIN cost_card_issues s ON s.id = ic.issue_id
@@ -246,8 +250,8 @@ async function loadCards(db: Db, boards: readonly CostBoard[], where: ReturnType
         WHERE l.card_id IN ${db(ids)} ORDER BY l.id`
     : [];
   const oldLines = ids.length
-    ? await db<{ cardId: number; name: string; unit: string; qtyMilli: number; unitCostE4: number; lineCents: number }[]>`
-        SELECT card_id, material_name AS name, unit, qty_milli, unit_cost_e4, line_cents FROM cost_card_lines WHERE card_id IN ${db(ids)} ORDER BY id`
+    ? await db<{ cardId: number; materialId: number; name: string; unit: string; qtyMilli: number; unitCostE4: number; lineCents: number }[]>`
+        SELECT card_id, material_id, material_name AS name, unit, qty_milli, unit_cost_e4, line_cents FROM cost_card_lines WHERE card_id IN ${db(ids)} ORDER BY id`
     : [];
   const linesOf = new Map<number, CostCardLine[]>();
   const newCards = new Set<number>();
@@ -270,6 +274,7 @@ async function loadCards(db: Db, boards: readonly CostBoard[], where: ReturnType
   for (const l of oldLines) {
     push(Number(l.cardId), {
       itemId: null,
+      ...(includeSource ? { materialId: Number(l.materialId) } : {}),
       name: l.name,
       qtyMilli: Number(l.qtyMilli),
       qtyUnit: l.unit,
@@ -301,6 +306,15 @@ async function loadCards(db: Db, boards: readonly CostBoard[], where: ReturnType
       baseTotalCents: Number(r.baseTotalCents),
       totalCents: legacy ? Number(r.baseTotalCents) : lines.reduce((n, l) => n + l.subCents, 0),
       legacy,
+      ...(legacy && includeSource
+        ? {
+            source: {
+              serviceItemId: r.serviceItemId === null ? null : Number(r.serviceItemId),
+              recipeId: r.sourceRecipeId === null ? null : Number(r.sourceRecipeId),
+              incomplete: r.costIncomplete,
+            },
+          }
+        : {}),
       lines,
       billedAt: billed ? new Date(billed).toISOString() : null,
     };
@@ -308,7 +322,8 @@ async function loadCards(db: Db, boards: readonly CostBoard[], where: ReturnType
 }
 
 /** 某一天（营业日）的卡（看得到的板块与部门） */
-export const costCardsOfDay = (db: Db, actor: Actor, date: string) => loadCards(db, boardsOf(actor), db`c.business_date = ${date} AND ${cardDeptCond(db, actor)}`);
+export const costCardsOfDay = (db: Db, actor: Actor, date: string) =>
+  loadCards(db, boardsOf(actor), db`c.business_date = ${date} AND ${cardDeptCond(db, actor)}`, can(actor, 'inventory.read') && can(actor, 'inventory.cost'));
 
 /** 一段日期（营业日，最多 366 天）的卡（看得到的板块）：历史记录「导出表格」用 */
 export function costCardsOfRange(db: Db, actor: Actor, from: string, to: string) {

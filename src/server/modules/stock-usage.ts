@@ -85,7 +85,7 @@ const RulesInput = z.object({
 const canSeeCost = (actor: Actor) => can(actor, 'inventory.cost');
 
 /** 全部价目项目与它在用的用料（没设的 version = 0） */
-export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
+export async function listRecipes(db: Db, actor: Actor, scope: 'all' | 'catalog' = 'all'): Promise<ItemRecipe[]> {
   // 餐饮开没开（不从 dining 模块引，它要反过来引这里记扣料）
   const dr = await settingRow<{ enabled?: boolean }>(db, 'dining_rules');
   const dining = { enabled: dr?.value?.enabled ?? DEFAULT_DINING_RULES.enabled };
@@ -98,6 +98,7 @@ export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
       price: number;
       active: boolean;
       kitchen: boolean;
+      skuCode: string | null;
       recipeId: number | null;
       version: number | null;
       warehouseId: number | null;
@@ -106,19 +107,35 @@ export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
       createdBy: string | null;
     }[]
   >`
-    SELECT i.id, i.name, i.category, i.price, i.active,
+    SELECT i.id, i.name, i.category, i.price, (i.active AND i.dish_deleted_at IS NULL) AS active, p.sku_code,
            (i.station_id IS NOT NULL AND NOT i.technician_required AND COALESCE(ks.active, false)) AS kitchen,
            r.id AS recipe_id, r.version, r.warehouse_id, r.note, r.created_at, st.display_name AS created_by
     FROM service_items i
+    LEFT JOIN product_skus p ON p.source_kind = 'service_item' AND p.source_key = i.id::text AND NOT p.gone
     LEFT JOIN kitchen_stations ks ON ks.id = i.station_id
     LEFT JOIN item_recipes r ON r.item_id = i.id AND r.status = 'active'
     LEFT JOIN staff st ON st.id = r.created_by
+    WHERE (${scope === 'all'} OR i.dish_deleted_at IS NULL)
     ORDER BY (r.id IS NULL), i.category, i.sort_order, i.id`;
   const recipeIds = items.map((i) => i.recipeId).filter((x): x is number => x !== null);
-  type LineRow = { recipeId: number; materialId: number; code: string; name: string; inventoryUnit: string; decimals: number; qtyMilli: number; lossBp: number; avgCostE4: number; costKnown: boolean };
+  type LineRow = {
+    recipeId: number;
+    materialId: number;
+    code: string;
+    name: string;
+    inventoryUnit: string;
+    decimals: number;
+    qtyMilli: number;
+    lossBp: number;
+    avgCostE4: number;
+    costKnown: boolean;
+    available: boolean;
+    estimated: boolean;
+  };
   const lines: LineRow[] = recipeIds.length
     ? await db<LineRow[]>`
         SELECT l.recipe_id, l.material_id, m.code, m.name, m.inventory_unit, m.decimals, l.qty_milli, l.loss_bp,
+               (m.active AND m.tracked AND m.merged_into_id IS NULL) AS available, m.cost_estimated AS estimated,
                -- 还没有成本的物料（平均成本是 0 而且还是估的）按参考价起算，与入库时的起算一样；成本真的是 0 的就是 0
                (CASE WHEN m.avg_cost_e4 > 0 OR NOT m.cost_estimated THEN m.avg_cost_e4
                      WHEN m.ref_price_cents IS NOT NULL AND m.purchase_factor_milli > 0 THEN round(m.ref_price_cents::numeric * 10000000 / m.purchase_factor_milli)
@@ -127,7 +144,12 @@ export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
         FROM item_recipe_lines l JOIN materials m ON m.id = l.material_id WHERE l.recipe_id IN ${db(recipeIds)} ORDER BY l.id`
     : [];
   const byRecipe = new Map<number, LineRow[]>();
-  for (const l of lines) byRecipe.set(Number(l.recipeId), [...(byRecipe.get(Number(l.recipeId)) ?? []), l]);
+  for (const l of lines) {
+    const id = Number(l.recipeId);
+    const group = byRecipe.get(id);
+    if (group) group.push(l);
+    else byRecipe.set(id, [l]);
+  }
   return items.map((i) => {
     const own = i.recipeId === null ? [] : (byRecipe.get(Number(i.recipeId)) ?? []);
     const recipeLines: RecipeLine[] = own.map((l) => ({
@@ -138,13 +160,17 @@ export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
       decimals: l.decimals,
       qtyMilli: Number(l.qtyMilli),
       lossBp: l.lossBp,
-      avgCostE4: cost ? Number(l.avgCostE4) : null,
+      available: l.available,
+      estimated: cost && l.costKnown ? l.estimated : null,
+      avgCostE4: cost && l.costKnown ? Number(l.avgCostE4) : null,
     }));
     // 一份的理论成本：各样用料（含损耗，按物料的小数位向上取整——与卖一份实际扣的一样）× 现在的平均成本；有物料还没有成本的不给数
     const complete = own.length > 0 && own.every((l) => l.costKnown);
     const unitCostCents = cost && complete ? own.reduce((sum, l) => sum + moveCostCents(usageMilli(Number(l.qtyMilli), 1, l.lossBp, l.decimals), Number(l.avgCostE4)), 0) : null;
     return {
       itemId: Number(i.id),
+      skuCode: i.skuCode,
+      recipeId: i.recipeId === null ? null : Number(i.recipeId),
       itemName: i.name,
       category: i.category,
       price: Number(i.price),
@@ -711,7 +737,7 @@ export async function stockUsageOverview(db: Db, actor: Actor): Promise<StockUsa
 
 export function registerStockUsageRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  app.get('/api/inventory/recipes', { preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => listRecipes(tx, req.actor)));
+  app.get('/api/inventory/recipes', { preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => listRecipes(tx, req.actor, 'catalog')));
   app.put('/api/inventory/recipes/:id', { preHandler: guard('inventory.master') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return saveRecipe(deps, id, req.body, ctxOf(req));
