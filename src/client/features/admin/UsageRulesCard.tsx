@@ -29,7 +29,7 @@ import { useCan } from '../../lib/session';
 import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
-import { Button, Card, Input, Notice, PendingBadge, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { Button, Input, Notice, PendingBadge, Select, Skeleton } from '../../components/ui';
 import { useSaving } from './useSaving';
 import { optionList } from './formParts';
 import { flipped } from './listOps';
@@ -55,7 +55,7 @@ export function UsageRulesCard() {
   /** 手填价格输入框里的文字（按业态）；保存后清掉 */
   const [priceText, setPriceText] = useState<Record<string, string>>({});
   const { busy, error, run } = useSaving();
-  if (!rules.data) return <Skeleton className="h-28" />;
+  if (!rules.data) return rules.isError ? <LoadFailed title="开单计费规则加载失败" onRetry={() => void rules.refetch()} retrying={rules.isFetching} /> : <Skeleton className="h-14" />;
   const current = draft ?? rules.data.businessTypes;
   const pricing = pricingDraft ?? rules.data.pricing ?? {};
   const dirty = draft !== null || pricingDraft !== null;
@@ -86,15 +86,14 @@ export function UsageRulesCard() {
       toast({ tone: 'success', title: '开单即占用的业态与计费已保存' });
     });
   return (
-    <Card className="space-y-3 p-5" data-testid="usage-rules">
-      <div className="flex items-center gap-2">
-        <SectionTitle>派对房等：开单即占用</SectionTitle>
-        {isDefault && <PendingBadge />}
-      </div>
-      <p className="text-[13px] leading-relaxed text-ink-2">
-        这些业态的房间不派技师，在「客房 → 平面图」点房间「开单」（选在店客人的手牌）即显示使用中；结束使用、使用人结账或撤单后空闲。
-        设了计费的，结束使用时按时长把房费挂到使用人的手牌账单上（结账前要先结束）；没设的场次费到前台另挂。
-      </p>
+    <details className="space-y-3 rounded-lg border border-line bg-card px-5 open:pb-5" data-testid="usage-rules">
+      <summary className="cursor-pointer py-4 font-semibold text-ink">
+        派对房等：开单即占用 {isDefault && <PendingBadge />}
+        <span className="ml-2 text-[13px] text-ink-3">
+          {current.length} 个业态 {busy ? '保存中' : error || prices.isError || priceInvalid ? '请核对计费' : dirty || extra.trim() ? '未保存' : ''}
+        </span>
+      </summary>
+      <p className="text-[13px] text-ink-2">不派技师。结束使用时房费挂到手牌，结账前须先结束。未设置计费的场次费由前台另挂。</p>
       <div className="flex flex-wrap gap-2">
         {options.map((t) => (
           <label key={t} className="flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-[13px]">
@@ -107,9 +106,7 @@ export function UsageRulesCard() {
         <p className="flex items-center gap-2 text-[13px] font-semibold text-ink">
           计费 <PendingBadge />
         </p>
-        <p className="text-[12.5px] text-ink-3">
-          价格表里有的房照价格表收（不看「新房费计价」开关），这里只显示、改价去价格表；价格表里没有的房，先看价目表「轰趴房」有没有写这间房号，也没有的才照下面设的计费收。改动以前已经开着的单照开单时的规矩收完。
-        </p>
+        <p className="text-[12.5px] text-ink-3">依次按房间价格表、价目表「轰趴房」房号、下方计费。已开单保留开单时的价格。</p>
         {prices.isError && (
           <LoadFailed title="价格表那几行取不回来：下面的计费只管价格表里没有的房，请重试再看" onRetry={() => void prices.refetch()} retrying={prices.isFetching} testId="usage-price-table-error" />
         )}
@@ -154,7 +151,7 @@ export function UsageRulesCard() {
                       价格表里没有的 {pt.outside.join('、')}：照下面设的计费收（要照价格表收，在价格表里把它们归到一行、设好怎么收）
                     </p>
                   )}
-                  {covered && p && <p className="text-[12px] text-ink-3">原来在这里设的计费不再用：改动以前已经开着的单照它收完。</p>}
+                  {covered && p && <p className="text-[12px] text-ink-3">已开单保留原价。</p>}
                 </div>
               )}
               {!covered && (
@@ -271,9 +268,7 @@ export function UsageRulesCard() {
             </div>
           );
         })}
-        <p className="text-[12px] text-ink-3">
-          只列名称或分类里有这个业态的项目（不列餐饮、技师项目），要用别的勾「其他项目」。价格可以直接手填，空着按项目的价格；项目决定房费记到哪个部门。房费项目在后台「价目表」里建。
-        </p>
+        <p className="text-[12px] text-ink-3">留空按项目价，房费归项目所属部门。找不到时勾选「其他项目」。</p>
       </div>
       {editable && (
         <div className="flex flex-wrap items-center gap-2">
@@ -297,6 +292,6 @@ export function UsageRulesCard() {
       )}
       {!editable && <p className="text-[12.5px] text-ink-3">只有店主能改</p>}
       {error && <Notice tone="error">{error}</Notice>}
-    </Card>
+    </details>
   );
 }

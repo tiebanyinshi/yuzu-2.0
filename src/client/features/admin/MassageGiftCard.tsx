@@ -6,7 +6,7 @@ import type { FrontdeskRules } from '@shared/frontdesk';
 import { MAX_MASSAGE_GIFT_EVERY, massageGiftBareOf, massageGiftBareOptions, type MassageGiftRules } from '@shared/cashier-gifts';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api } from '../../lib/api';
-import { Button, Card, Field, MoneyInput, Notice, SectionTitle, Segmented, Select } from '../../components/ui';
+import { Button, Field, MoneyInput, Notice, Segmented, Select } from '../../components/ui';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useTicketTypes } from '../frontdesk/queries';
 import { useSaving } from './useSaving';
@@ -29,13 +29,13 @@ export function MassageGiftCard({ rules, onSaved }: { rules: FrontdeskRules | un
   const [text, setText] = useState<Record<EveryKey, string>>({ memberEvery: '', guestEvery: '' });
   const [codes, setCodes] = useState<Record<BareKey, string>>({ bare12hCode: '', bare24hCode: '' });
   const { busy, error, run } = useSaving();
+  const g = rules?.massageGift;
   useEffect(() => {
-    const g = rules?.massageGift;
     if (!g) return;
     setEnabled(g.enabled ? 'on' : 'off');
     setText({ memberEvery: centsToInput(g.memberEvery), guestEvery: centsToInput(g.guestEvery) });
     setCodes({ bare12hCode: g.bare12hCode ?? '', bare24hCode: g.bare24hCode ?? '' });
-  }, [rules]);
+  }, [g]);
 
   const values = Object.fromEntries(EVERY.map((f) => [f.key, parseYuan(text[f.key])])) as Record<EveryKey, number | null>;
   const bad = EVERY.find((f) => {
@@ -52,9 +52,13 @@ export function MassageGiftCard({ rules, onSaved }: { rules: FrontdeskRules | un
       onSaved();
     });
 
+  const dirty = g && ((enabled === 'on') !== g.enabled || EVERY.some((f) => values[f.key] !== g[f.key]) || BARE.some((f) => draft[f.key] !== (g[f.key] ?? null)));
   return (
-    <Card className="p-5" data-testid="massage-gift-rules">
-      <SectionTitle>按摩礼遇</SectionTitle>
+    <details className="rounded-lg border border-line bg-card px-5 open:pb-5" data-testid="massage-gift-rules">
+      <summary className="cursor-pointer py-4 font-semibold text-ink">
+        按摩礼遇 <span className="text-[13px] text-ink-3">{g && (g.enabled ? '已开启' : '已关闭')}</span>
+        <span className="ml-2 text-[13px] text-clay">{busy ? '保存中' : error || tickets.isError || (g && problem) ? '请核对设置' : dirty ? '未保存' : ''}</span>
+      </summary>
       <p className="mt-1 text-[12.5px] text-ink-3">
         结账时每张手牌的按摩（价目表「按摩及助浴」，按打完折的金额；次卡、券、团队套餐抵的不算）每满一档，减一张对应时长的裸票：先减自己的，多的减同一张结账单里同行的，抵不完的作废。含餐票只减裸票那部分，餐费照收；免票、团队套餐里的票、已经打过折的票不减。
       </p>
@@ -130,6 +134,6 @@ export function MassageGiftCard({ rules, onSaved }: { rules: FrontdeskRules | un
           裸票的下拉要读门票；读回来以前先别改裸票
         </LoadFailed>
       )}
-    </Card>
+    </details>
   );
 }

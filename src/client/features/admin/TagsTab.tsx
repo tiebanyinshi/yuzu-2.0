@@ -665,7 +665,7 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
         <Field
           label={
             <span className="flex items-center gap-1.5">
-              门票跳档宽限（分钟） <PendingBadge title="店主 ❓6：默认 0（超过 12 小时分界点即跳档），待确认" />
+              门票跳档宽限（分钟） <PendingBadge title="默认 0 分钟，超过 12 小时即跳档（待确认）" />
             </span>
           }
           hint="每个 12 小时分界点之后多少分钟内不跳档；0 表示超过即跳档"
