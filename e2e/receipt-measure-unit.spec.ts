@@ -115,6 +115,9 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     expect(created.status(), await created.text()).toBe(201);
     const docId = ((await created.json()) as { doc: { id: number } }).doc.id;
 
+    // 修改服务端草稿不应删掉另一张尚未提交的本机新单。
+    await page.goto('/inventory/direct/new');
+    await page.locator('#note').fill(`另单 ${run}`);
     await page.goto(`/inventory/direct/${docId}/edit`);
     await expect(page.getByTestId('receipt-measure-weight')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('receipt-measure-unit-name')).toHaveValue('斤');
@@ -131,6 +134,8 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     );
     expect(doc.lines).toHaveLength(1);
     expect(doc.lines[0]).toMatchObject({ qtyMilli: 12_500, deliveredMilli: 12_500, measure: 'weight', measureUnit: '斤', measureFactorMilli: 500 });
+    await page.goto('/inventory/direct/new');
+    await expect(page.locator('#note')).toHaveValue(`另单 ${run}`);
   });
 
   // #549：页面不带单价、请求里的行原来也不带原明细编号，删掉同一样物料中间的一行，后面那行按顺序对上了中间那行的价
