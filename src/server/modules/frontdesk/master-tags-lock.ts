@@ -4,14 +4,14 @@
 //   2. master_open_flight:<store>:<eventKey>：联网柜锁下发开柜期间持有，阻止相同 eventKey 并发重叠双开，
 //      配合 Phase 1 预写入 master_tag_logs 唯一索引占号，在硬件调用前即持久化操作编号且绝不长时间占着数据库事务。
 
-import type { Sql, Tx } from '../../db';
+import type { ReservedConnection, Sql, Tx } from '../../db';
 import { conflict } from '../../lib/errors';
 
 const syncKey = (store: number, masterTagId: number) => `master_card_sync:${store}:${masterTagId}`;
 const openFlightKey = (store: number, eventKey: string) => `master_open_flight:${store}:${eventKey}`;
 
 /** 会话级非阻塞独占锁：保护发卡器写万能卡期间该万能卡的芯片绑定不被并发改走或释放 */
-export async function withMasterCardSyncLock<T>(sql: Sql, store: number, masterTagId: number, fn: (conn: Sql) => Promise<T>): Promise<T> {
+export async function withMasterCardSyncLock<T>(sql: Sql, store: number, masterTagId: number, fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
   const key = syncKey(store, masterTagId);
   const conn = await sql.reserve();
   let locked = false;
@@ -34,7 +34,7 @@ export async function assertMasterCardNotSyncingTx(tx: Tx, store: number, master
 }
 
 /** 会话级非阻塞独占锁：同一 eventKey 在联网柜锁下发期间互斥，重叠请求立即拒收而不重复开柜 */
-export async function withMasterOpenFlightLock<T>(sql: Sql, store: number, eventKey: string, fn: (conn: Sql) => Promise<T>): Promise<T> {
+export async function withMasterOpenFlightLock<T>(sql: Sql, store: number, eventKey: string, fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
   const key = openFlightKey(store, eventKey);
   const conn = await sql.reserve();
   let locked = false;

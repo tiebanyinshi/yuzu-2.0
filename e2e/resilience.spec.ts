@@ -207,12 +207,16 @@ test('页面出错：只换掉这一块（导航还能用）、报给服务器�
   await expect(page.getByTestId('network-store-errors')).toContainText('故意让这一页出错');
 });
 
-test('系统更新了：提示会自动换成新版、也可以现在刷新，可以先「稍后」', async ({ page }) => {
-  await login(page);
+async function announceUpdate(page: Page) {
   await page.route('**/api/ping', async (route) => {
     const res = await route.fetch();
     await route.fulfill({ response: res, json: { ...(await res.json()), version: '9.9.9', client: '/assets/index-e2e-new.js' } });
   });
+}
+
+test('系统更新了：提示会自动换成新版、也可以现在刷新，可以先「稍后」', async ({ page }) => {
+  await login(page);
+  await announceUpdate(page);
   await page.getByTestId('portal-back').click();
   await page.getByTestId('user-menu').click();
   await page.getByTestId('user-menu-network').click();
@@ -223,6 +227,7 @@ test('系统更新了：提示会自动换成新版、也可以现在刷新，�
   await expect(banner(page, 'updated')).toContainText('9.9.9');
   await banner(page, 'updated').getByRole('button', { name: '稍后' }).click();
   await expect(page.getByTestId('network-banner')).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 // 店主 2026-12-20「不要每次更新还要人手动点」（lib/autoRefresh.ts，docs/STORE_APPS.md 第 5 节）：
@@ -230,10 +235,7 @@ test('系统更新了：提示会自动换成新版、也可以现在刷新，�
 test('系统更新了：空闲两分钟自动刷新，有没提交的内容时不刷，只刷一次', async ({ page }) => {
   await page.clock.install();
   await login(page);
-  await page.route('**/api/ping', async (route) => {
-    const res = await route.fetch();
-    await route.fulfill({ response: res, json: { ...(await res.json()), version: '9.9.9', client: '/assets/index-e2e-new.js' } });
-  });
+  await announceUpdate(page);
   // 先整页打开钟房，再在页面里换到会员工作台（不整页加载）：自动刷新开始看的是钟房这一页
   await page.goto('/crm/clockroom');
   await expect(page.getByRole('heading', { name: '钟房' }).first()).toBeVisible({ timeout: 20_000 });
@@ -277,6 +279,8 @@ test('系统更新了：空闲两分钟自动刷新，有没提交的内容时�
   await page.clock.fastForward('00:20');
   expect(await marker()).toBe(2);
   expect(documents).toEqual([memberUrl]);
+  // 快进时钟会再发心跳。先停止拦截并等最后一份响应读完，再让测试关闭页面。
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 // #649：页面上的钟点按门店时区显示（docs/CONVENTIONS.md 第 7 节），这台设备的时区设成纽约也一样。

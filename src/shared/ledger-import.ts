@@ -40,7 +40,7 @@ export interface LedgerImportRow {
   /** 文件里的行号 */
   row: number;
   seq: string;
-  material: { id: number; code: string; name: string; inventoryUnit: string; purchaseUnit: string } | null;
+  material: { id: number; code: string; name: string; specification: string; barcode: string | null; inventoryUnit: string; purchaseUnit: string } | null;
   supplier: { id: number; code: string; name: string } | null;
   /** 写在表里的库位；与档案不一样时导入会改档案 */
   location: string;

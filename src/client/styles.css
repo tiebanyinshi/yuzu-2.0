@@ -689,6 +689,12 @@
   animation: fade var(--dur-fast) ease-out both;
 }
 
+/* 收起后数据仍会刷新。只停掉内容区的过渡，保留标题和折叠块自身的展开、收起效果。 */
+details:not([open]) > :not(summary),
+details:not([open]) > :not(summary) * {
+  transition: none;
+}
+
 /* 页面上原生的折叠块（<details>）：展开、收起时高度平滑变化。只在浏览器支持「高度到 auto 的过渡」时生效
    （Chrome / Edge 129 起）；不支持的浏览器照旧直接展开收起，功能一样 */
 @supports (interpolate-size: allow-keywords) {

@@ -3,9 +3,7 @@
 // 8.0.4 起有生日礼提前几天到账，VIP 柜对应移到「会员权益 → VIP 柜」（这里留一条跳转）。保存前列出「会影响哪些以后的判断」。
 
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { ShieldCheck } from 'lucide-react';
 import { DEFAULT_MEMBERSHIP_RULES, MAX_GRADE, type MembershipRules } from '@shared/membership';
 import { formatYuan, parseYuan } from '@shared/money';
 import { api, ApiError, errorMessage } from '../../lib/api';
@@ -233,16 +231,6 @@ function RulesEditor() {
               ))}
             </tbody>
           </table>
-        </div>
-        {/* VIP 柜（8.0.4 起归「会员权益」，docs/MEMBERSHIP_V804.md 第 2 节）：原来这里的「VIP 柜」一列搬过去了，这里只留跳转 */}
-        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-paper/60 px-4 py-3" data-testid="vip-moved">
-          <ShieldCheck className="size-5 shrink-0 text-pine" />
-          <p className="min-w-0 flex-1 text-[12.5px] text-ink-3">
-            <b className="text-ink">VIP 柜已移到「会员权益」</b>：各档能用到几级柜、当场授权开关都在「会员权益 → VIP 柜」设置，原来的设置已原样搬过去。
-          </p>
-          <Link to="/admin/vip-lockers" className="inline-flex h-8 items-center rounded-full bg-pine px-3.5 text-[12.5px] font-semibold text-paper hover:bg-pine/90" data-testid="vip-moved-link">
-            去设置
-          </Link>
         </div>
       </Card>
 

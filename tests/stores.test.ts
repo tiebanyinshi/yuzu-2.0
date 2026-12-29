@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { readSnapshot } from '../src/server/db';
+import { allowedStores } from '../src/server/modules/stores';
 import { runInStore } from '../src/server/lib/store-context';
 import { api, login, setup, type TestContext } from './helpers';
 
@@ -74,8 +75,24 @@ test('门店与主体', async ({ step }) => {
     const inHq = (await api(ctx.app, ctx.owner, 'GET', '/api/settings')).body;
     expect(inHq.businessDayStartHour).toBe(before.businessDayStartHour);
     expect(inHq.storeName).toBe(before.storeName);
-    // 福田店的员工那边看到的是福田店的切换时间
-    expect((await api(ctx.app, cookie, 'GET', '/api/auth/me')).body.rules.businessDayStartHour).toBe((before.businessDayStartHour + 2) % 12);
+    // 同一批重连有本店、分店和不同岗位。只允许共用门店信息，员工与可去门店仍各自分开。
+    const clerk = (await api(ctx.app, ctx.clerk, 'GET', '/api/auth/me')).body;
+    const requests = [ctx.owner, cookie, ctx.clerk, cookie, ctx.owner, ctx.clerk];
+    const arrived = await Promise.all(requests.map((c) => api(ctx.app, c, 'GET', '/api/auth/me')));
+    for (const [i, result] of arrived.entries()) {
+      expect(result.status).toBe(200);
+      const branch = requests[i] === cookie;
+      expect(result.body.store.id).toBe(branch ? ft : 1);
+      expect(result.body.rules.businessDayStartHour).toBe(branch ? (before.businessDayStartHour + 2) % 12 : before.businessDayStartHour);
+      if (branch) {
+        expect(result.body.staff.id).toBe(staff.id);
+        expect(result.body.stores.map((s: { id: number }) => s.id)).toEqual([ft]);
+      } else if (requests[i] === ctx.clerk) {
+        expect(result.body.staff.id).toBe(clerk.staff.id);
+        expect(result.body.permissions).toEqual(clerk.permissions);
+        expect(result.body.stores).toEqual(clerk.stores);
+      } else expect(result.body.staff.role).toBe('owner');
+    }
   });
   await step('事务开头记上当前门店：第二家店的上下文里 yuzu_store() 是它；本店与没有上下文的是 1', async () => {
     const outside = await ctx.sql.begin(async (tx) => tx<{ s: number }[]>`SELECT yuzu_store() AS s`);
@@ -86,5 +103,14 @@ test('门店与主体', async ({ step }) => {
     expect(snap[0]!.s).toBe(7);
     const hq = await runInStore(1, () => ctx.sql.begin(async (tx) => tx<{ s: string | null }[]>`SELECT current_setting('yuzu.store', true) AS s`));
     expect(hq[0]!.s ?? '').toBe('');
+  });
+  await step('没有归属时回本店，只挂停用门店时不回落，店主也不列出停用门店', async () => {
+    const staff = { id: ctx.clerkId, role: 'clerk' } as const;
+    await ctx.sql`DELETE FROM staff_stores WHERE staff_id = ${staff.id}`;
+    expect((await allowedStores(ctx.sql, staff)).map((s) => s.id)).toEqual([1]);
+    const [closed] = await ctx.sql`INSERT INTO stores (code, name, entity_id, active) VALUES ('OFF', '停用店', 1, false) RETURNING id`;
+    await ctx.sql`INSERT INTO staff_stores (staff_id, store_id) VALUES (${staff.id}, ${closed!.id})`;
+    expect(await allowedStores(ctx.sql, staff)).toEqual([]);
+    expect((await allowedStores(ctx.sql, { id: ctx.ownerId, role: 'owner' })).map((s) => s.id)).not.toContain(closed!.id);
   });
 });

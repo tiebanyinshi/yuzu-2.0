@@ -101,6 +101,8 @@ export interface CostCardOptions {
 
 /** 成本卡上的一行（服务端按原料现在的采购价算好） */
 export interface CostCardLine {
+  /** 仅有库存与成本权限核对旧卡时提供，和新卡的原料编号分开。 */
+  materialId?: number;
   /** 原料；迁移 883 以前按 ERP 物料建的旧卡为空 */
   itemId: number | null;
   name: string;
@@ -137,6 +139,8 @@ export interface CostCard {
   /** 按原料现价重算的成本合计（分）；旧卡（按 ERP 物料建的）不重算，与建单时一样 */
   totalCents: number;
   legacy: boolean;
+  /** 旧卡建卡时实际记录的来源，不按名称推测。 */
+  source?: { serviceItemId: number | null; recipeId: number | null; incomplete: boolean };
   lines: CostCardLine[];
   /** 最近一次出单的时刻（修改过的连原卡一起算）；没出过单为空 */
   billedAt: string | null;

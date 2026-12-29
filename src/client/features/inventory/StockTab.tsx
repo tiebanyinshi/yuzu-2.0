@@ -10,6 +10,7 @@ import {
   SUPPLIER_ANSWER_DUE_DAYS,
   type InvDocType,
   type Material,
+  type Warehouse,
   type WarehouseStockRow,
 } from '@shared/inventory';
 import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
@@ -22,8 +23,9 @@ import { EmptyState } from '../../components/EmptyState';
 import { Sheet } from '../../components/Overlay';
 import { Badge, Button, Notice, Select, Skeleton } from '../../components/ui';
 import { DOC_VISUAL, MoveIcon, PackHint, Qty, StockMeter } from './parts';
-import { useInvSettings, useMaterials, useOverview, usePendingReissues, useShelfStock, useStockCard, useWarehouseStock, useWarehouses } from './queries';
+import { useMaterials, useOverview, usePendingReissues, useShelfStock, useStockCard, useWarehouseStock } from './queries';
 import { useMedia } from './useMedia';
+import { matchesStockSku } from './warehouseSearch';
 import { CategoryCascader } from './CategoryCascader';
 import { categoryTree, inCategory, validPick, type CategoryPick } from './materialCategories';
 import type { StocktakeProgress } from '@shared/cycles';
@@ -34,14 +36,14 @@ import { SearchBox, useUrlPatch } from './listParts';
 import { SheetClose, waitingSheet } from './sheetParts';
 
 /** 工作台上的快捷入口（顺序即日常频率） */
-const ACTIONS: InvDocType[] = ['receipt', 'issue', 'issue_return', 'direct_use', 'damage', 'count', 'supplier_return', 'opening'];
+const ACTIONS: InvDocType[] = ['receipt', 'issue', 'opening', 'issue_return', 'direct_use', 'damage', 'count', 'supplier_return'];
 /** 临时入口（docs/OLD_STOCK.md）：正式营业那天在「ERP 设置」里一起关掉 */
 const OLD_STOCK_LINKS = [
   { to: '/inventory/old-stock', label: '旧货入库', testId: 'inv-old-stock' },
   { to: '/inventory/old-stock/out', label: '旧货出库', testId: 'inv-old-stock-out' },
 ];
 
-export function StockTab() {
+export function StockTab({ warehouses, directOn, oldStockOn }: { warehouses: Warehouse[]; directOn: boolean; oldStockOn: boolean }) {
   const can = useCan();
   const navigate = useNavigate();
   const [params, patch] = useUrlPatch();
@@ -56,7 +58,6 @@ export function StockTab() {
   const [catPick, setCatPick] = useState<CategoryPick>('');
   const materials = useMaterials();
   const overview = useOverview();
-  const warehouses = useWarehouses();
   const deptStock = useWarehouseStock(dept ? warehouseId : null);
   // 按货架查库存（2026-12-07 库存入库优化 P02，docs/INBOUND.md 第 5 节）：?shelf=货架位置（入库时填的说明文字），?noshelf=1 = 未填货架；
   // 数量按入库记录推算（IB6）。下拉列出这个仓入库时填过、现在还推算得到货的位置
@@ -70,7 +71,8 @@ export function StockTab() {
     return new Map(shelfStock.data.filter((r) => r.shelf === want && r.qtyMilli > 0).map((r) => [r.materialId, r.qtyMilli]));
   }, [shelfParam, shelfStock.data]);
   const chooseShelf = (v: string) => patch({ noshelf: v === NO_SHELF ? '1' : null, shelf: v === NO_SHELF ? null : v });
-  const wide = useMedia('(min-width: 1280px)');
+  // 1280 宽的门店电脑和 1355 宽的平板用抽屉，留足单据操作和物料列表的宽度。
+  const wide = useMedia('(min-width: 1440px)');
   const session = useSession();
   // 每月盘点提醒（#23，v0.7.13）：总仓给仓库，所有部门小仓给成本核算与负责人
   const stocktake = useStocktakeReminders(can('inventory.operate') || can('deptStock.audit') || can('inventory.approve'));
@@ -86,8 +88,8 @@ export function StockTab() {
   const tracked = useMemo(() => (materials.data ?? []).filter((m) => m.tracked), [materials.data]);
   const tree = useMemo(() => categoryTree(tracked), [tracked]);
   const category = validPick(tree, catPick);
+  const matches = useMemo(() => matchesStockSku(q), [q]);
   const list = useMemo(() => {
-    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return tracked.filter((m) => {
       if (filter === 'has' && !(m.stockMilli > 0)) return false;
       if (filter === 'zero' && m.stockMilli !== 0) return false;
@@ -95,28 +97,44 @@ export function StockTab() {
       if (filter === 'empty' && m.hasMoves) return false;
       if (!inCategory(m.category, category)) return false;
       if (shelfQty && !shelfQty.has(m.id)) return false;
-      const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.category} ${m.location} ${m.formerCodes?.join(' ') ?? ''}`.toLowerCase();
-      return words.every((w) => text.includes(w));
+      return matches(m);
     });
-  }, [tracked, q, filter, category, shelfQty]);
+  }, [tracked, matches, filter, category, shelfQty]);
   const catRows = category ? tracked.filter((m) => inCategory(m.category, category)) : tracked;
   const noOpening = tracked.filter((m) => !m.hasMoves).length;
 
   const select = (id: number | null) => patch({ m: id ? String(id) : null });
   const chooseWarehouse = (id: number) => patch({ wh: id === CENTRAL_WAREHOUSE_ID ? null : String(id), shelf: null, noshelf: null });
-  const deptRows = useMemo(() => {
-    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return (deptStock.data ?? []).filter((r) => (!shelfQty || shelfQty.has(r.materialId)) && words.every((w) => `${r.code} ${r.name} ${r.specification} ${r.category}`.toLowerCase().includes(w)));
-  }, [deptStock.data, q, shelfQty]);
+  const deptRows = useMemo(() => (deptStock.data ?? []).filter((r) => (!shelfQty || shelfQty.has(r.materialId)) && matches(r)), [deptStock.data, matches, shelfQty]);
+  const clearFilters = () => {
+    setQ('');
+    setCatPick('');
+    setFilter('all');
+    if (shelfParam) chooseShelf('');
+  };
+  const noMatch = <EmptyState art="search" title="没有符合条件的物料" action={<Button onClick={clearFilters}>清空筛选</Button>} className="rounded-lg border border-dashed border-line-strong" />;
 
+  const [more, setMore] = useState(false);
   const canAct = (t: InvDocType) => (t === 'supplier_return' ? can('supplierReturn.create') : can('inventory.operate'));
-  // 库管入库（8.1.9，KR1、KR6）：库存设置里开着、有收货权限才显示
-  const invSettings = useInvSettings(can('inventory.operate'));
-  const directOn = can('inventory.operate') && invSettings.data?.directReceipt === true;
-  // 旧货入库（店主 2026-12-24，docs/OLD_STOCK.md）：正式营业前的临时入口，关掉以后不显示
-  const oldStockOn = can('inventory.operate') && invSettings.data?.oldStock === true;
-
   const detail = selectedId ? <MaterialDetail key={`${selectedId}-${warehouseId}`} id={selectedId} warehouseId={warehouseId} onClose={() => select(null)} closable={!wide} /> : null;
+  const actions = ACTIONS.filter((t) => canAct(t) && (t !== 'opening' || noOpening > 0));
+  const main = (t: InvDocType) => t === 'receipt' || t === 'issue' || t === 'opening' || !can('inventory.operate');
+  const action = (t: InvDocType) => {
+    const Icon = DOC_VISUAL[t].icon;
+    return (
+      <Link
+        key={t}
+        to={`/inventory/new/${t}`}
+        className={cn(
+          'tap relative flex h-10 items-center gap-1.5 rounded-md px-3 text-[13.5px] font-bold transition-colors',
+          t === 'receipt' ? 'bg-pine text-paper hover:bg-pine-hover' : 'border border-line-strong bg-card text-ink-2 hover:border-ink-3 hover:text-ink',
+        )}
+      >
+        <Icon className="size-4" />
+        {INV_DOC_META[t].title}
+      </Link>
+    );
+  };
   // 到货待补发（8.2.32 R1）：采购到了货、还没补发给申请部门的需求行
   const reissues = usePendingReissues(can('inventory.read') || can('inventory.operate') || can('request.stock'));
   const todo = overview.data
@@ -140,25 +158,77 @@ export function StockTab() {
     : [];
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <div className="flex min-w-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1">
+      <div className="scroll-thin flex min-w-0 flex-1 flex-col overflow-y-auto">
         {/* 概览与快捷入口 */}
-        <div className="shrink-0 space-y-3 border-b border-line px-5 py-4 md:px-7">
-          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-            <Tile label="物料种类" value={overview.data?.materialCount} sub={noOpening ? `${noOpening} 项未录初始库存` : '均已录初始库存'} onClick={() => setFilter(noOpening ? 'empty' : 'all')} />
-            <Tile label="低库存提醒" value={overview.data?.lowCount} tone={overview.data?.lowCount ? 'clay' : undefined} sub="可用天数不足或低于提醒线" onClick={() => setFilter('low')} />
-            <Tile
+        <div className="shrink-0 space-y-2 border-b border-line px-3 py-3 md:px-7">
+          {actions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {actions.filter(main).map(action)}
+              {directOn && (
+                <Link
+                  to="/inventory/direct/new"
+                  className="tap relative flex h-10 items-center gap-1.5 rounded-md border border-pine/50 bg-pine-tint px-3 text-[13.5px] font-bold text-pine hover:border-pine"
+                  data-testid="inv-direct-new"
+                >
+                  <PackageOpen className="size-4" />
+                  无单入库
+                </Link>
+              )}
+              {oldStockOn &&
+                OLD_STOCK_LINKS.map((l) => (
+                  <Link
+                    key={l.to}
+                    to={l.to}
+                    className="tap relative flex h-10 items-center gap-1.5 rounded-md border border-yuzu bg-yuzu-soft px-2 text-[13.5px] md:px-3 font-bold text-yuzu-deep hover:bg-yuzu-tint"
+                    data-testid={l.testId}
+                  >
+                    <Archive className="hidden size-4 sm:block" />
+                    {l.label}
+                    <span className="text-[12px] font-semibold">临时</span>
+                  </Link>
+                ))}
+
+              {actions.some((t) => !main(t)) && (
+                <button type="button" aria-expanded={more} onClick={() => setMore(!more)} className="tap relative h-10 px-1 text-[13px] font-semibold text-ink-2 hover:text-pine sm:px-2">
+                  {more ? '收起操作' : '更多操作'}
+                </button>
+              )}
+              {more && actions.filter((t) => !main(t)).map(action)}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-x-4 sm:grid-cols-4">
+            <StockLink
+              label={noOpening ? (dept ? '总仓未录初始库存' : '未录初始库存') : dept ? '总仓物料种类' : '物料种类'}
+              value={noOpening || overview.data?.materialCount}
+              sub={!materials.data ? ' ' : noOpening ? `${noOpening} 项未录初始库存` : '均已录初始库存'}
+              onClick={() => {
+                if (dept) chooseWarehouse(CENTRAL_WAREHOUSE_ID);
+                setFilter(noOpening ? 'empty' : 'all');
+              }}
+            />
+            <StockLink
+              label={dept ? '总仓低库存' : '低库存提醒'}
+              value={overview.data?.lowCount}
+              tone={overview.data?.lowCount ? 'clay' : undefined}
+              sub="可用天数或数量不足"
+              onClick={() => {
+                if (dept) chooseWarehouse(CENTRAL_WAREHOUSE_ID);
+                setFilter('low');
+              }}
+            />
+            <StockLink
               label="待确认单据"
               value={overview.data?.pendingApprovals}
               tone={overview.data?.pendingApprovals ? 'yuzu' : undefined}
               sub={can('inventory.approve') ? '去待办处理' : '等待负责人确认'}
               onClick={() => navigate(can('inventory.approve') ? '/todo' : '/inventory/docs?status=submitted')}
             />
-            <Tile
+            <StockLink
               label="今日收发"
               value={overview.data ? overview.data.todayIn + overview.data.todayOut : undefined}
               sub={overview.data ? `入库 ${overview.data.todayIn} 单 · 出库 ${overview.data.todayOut} 单` : ' '}
-              onClick={() => navigate('/inventory/docs')}
+              onClick={() => navigate(`/inventory/docs?from=${session.calendarToday}&to=${session.calendarToday}`)}
             />
           </div>
           {todo.length > 0 && (
@@ -185,59 +255,11 @@ export function StockTab() {
             </div>
           )}
           <StocktakeNotice data={stocktake.data} linkFor={stocktakeLink} />
-          {ACTIONS.some(canAct) && (
-            <div className="flex flex-wrap gap-2">
-              {ACTIONS.filter((t) => canAct(t) && (t !== 'opening' || noOpening > 0)).map((t) => {
-                const v = DOC_VISUAL[t];
-                const Icon = v.icon;
-                const primary = t === 'receipt' || t === 'issue';
-                return (
-                  <Link
-                    key={t}
-                    to={`/inventory/new/${t}`}
-                    className={cn(
-                      'tap relative flex h-10 items-center gap-2 rounded-md px-3.5 text-[13.5px] font-bold transition-colors',
-                      primary ? 'bg-pine text-paper hover:bg-pine-hover' : 'border border-line-strong bg-card text-ink-2 hover:border-ink-3 hover:text-ink',
-                    )}
-                  >
-                    <Icon className="size-4" />
-                    {INV_DOC_META[t].title}
-                  </Link>
-                );
-              })}
-              {/* 「导入入库台账」在「库管入库」页右上角（店主 2026-11-22：从这里移过去），这里只留「库管入库」 */}
-              {directOn && (
-                <>
-                  <Link
-                    to="/inventory/direct/new"
-                    className="tap relative flex h-10 items-center gap-2 rounded-md border border-pine/50 bg-pine-tint px-3.5 text-[13.5px] font-bold text-pine hover:border-pine"
-                    data-testid="inv-direct-new"
-                  >
-                    <PackageOpen className="size-4" />
-                    库管入库
-                  </Link>
-                </>
-              )}
-              {oldStockOn &&
-                OLD_STOCK_LINKS.map((l) => (
-                  <Link
-                    key={l.to}
-                    to={l.to}
-                    className="tap relative flex h-10 items-center gap-2 rounded-md border border-yuzu bg-yuzu-soft px-3.5 text-[13.5px] font-bold text-yuzu-deep hover:bg-yuzu-tint"
-                    data-testid={l.testId}
-                  >
-                    <Archive className="size-4" />
-                    {l.label}
-                    <span className="text-[12px] font-semibold">临时</span>
-                  </Link>
-                ))}
-            </div>
-          )}
         </div>
 
         {/* 搜索与筛选 */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-5 py-3 md:px-7">
-          {(warehouses.data?.length ?? 0) > 1 && (
+          {warehouses.length > 1 && (
             <Select
               value={warehouseId}
               onChange={(e) => chooseWarehouse(Number(e.target.value))}
@@ -246,7 +268,7 @@ export function StockTab() {
               fullWidth={false}
               className="h-9 w-auto max-w-[220px] text-[13px] font-semibold"
             >
-              {warehouses.data!.map((w) => (
+              {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.kind === 'central' ? `总仓 · ${w.name}` : w.name}
                   {!w.active ? '（已停用）' : ''}
@@ -270,7 +292,7 @@ export function StockTab() {
               <option value={NO_SHELF}>未填货架</option>
             </Select>
           )}
-          <SearchBox value={q} onChange={setQ} placeholder="编码 / 条形码 / 名称 / 规格 / 库位" label="搜索物料" />
+          <SearchBox value={q} onChange={setQ} placeholder={dept ? '编码 / 条形码 / 名称 / 规格' : '编码 / 条形码 / 名称 / 规格 / 库位'} label="搜索物料" />
           {!dept && (
             <>
               <FilterChip active={filter === 'all'} onClick={() => setFilter('all')} testId="stock-filter-all">
@@ -285,19 +307,26 @@ export function StockTab() {
               <FilterChip active={filter === 'low'} onClick={() => setFilter('low')} tone="clay" testId="stock-filter-low">
                 低库存 {catRows.filter((m) => m.isLow).length}
               </FilterChip>
+              {filter === 'empty' && (
+                <FilterChip active onClick={() => setFilter('all')} testId="stock-filter-empty">
+                  未录初始库存 ×
+                </FilterChip>
+              )}
               <CategoryCascader tree={tree} total={tracked.length} value={category} onChange={setCatPick} disabled={!materials.data} className="w-48" testId="stock-category" />
             </>
           )}
-          {shelfParam && <span className="text-[12.5px] text-ink-3">货架上的数量按入库记录推算：出库不记货架，按先进先出从最早入库的那几笔扣（只读，不影响账面）</span>}
-          {dept && <span className="text-[12.5px] text-ink-3">部门小仓的东西由部门登记耗用、盘点；仓库在这里看结存，领料与退回照常登记</span>}
+          {shelfParam && <span className="text-[12.5px] text-ink-3">货架数量按先进先出推算，不影响账面库存。</span>}
+          {dept && <span className="text-[12.5px] text-ink-3">耗用、盘点由部门登记。</span>}
         </div>
 
-        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7">
+        <div className="scroll-thin shrink-0 px-5 py-4 md:px-7 lg:min-h-48 lg:flex-1 lg:overflow-y-auto">
           {dept ? (
             deptStock.error ? (
               <Notice tone="error" title={errorMessage(deptStock.error)} />
             ) : deptStock.isPending ? (
               <Skeleton className="h-48" />
+            ) : deptRows.length === 0 && (q.trim() || shelfParam) ? (
+              noMatch
             ) : deptRows.length === 0 ? (
               <EmptyState
                 art="leaf"
@@ -335,7 +364,7 @@ export function StockTab() {
               className="rounded-lg border border-dashed border-line-strong"
             />
           ) : list.length === 0 ? (
-            <EmptyState art="search" title="没有符合条件的物料" description="换个关键词或筛选试试。" className="rounded-lg border border-dashed border-line-strong" />
+            noMatch
           ) : (
             <ul className="overflow-hidden rounded-lg border border-line bg-card shadow-card" aria-label="物料库存">
               {list.map((m) => (
@@ -348,7 +377,7 @@ export function StockTab() {
 
       {wide ? (
         <aside className="flex w-[440px] shrink-0 flex-col border-l border-line bg-paper-2/40 2xl:w-[500px]">
-          {detail ?? <EmptyState art="calm" title="选择一项物料" description="查看当前库存、包装换算和完整的库存流水。" className="my-auto" />}
+          {detail ?? <EmptyState art="calm" title="选择物料查看库存卡" className="my-auto" />}
         </aside>
       ) : (
         <Sheet open={!!selectedId} onClose={() => select(null)} label="物料库存详情" width="w-[min(500px,100vw)]">
@@ -359,19 +388,16 @@ export function StockTab() {
   );
 }
 
-function Tile({ label, value, sub, tone, onClick }: { label: string; value: number | undefined; sub: string; tone?: 'clay' | 'yuzu'; onClick?: () => void }) {
+function StockLink({ label, value, sub, tone, onClick }: { label: string; value: number | undefined; sub: string; tone?: 'clay' | 'yuzu'; onClick: () => void }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group relative overflow-hidden rounded-lg border border-line bg-card px-4 py-2.5 text-left shadow-card transition-colors hover:border-line-strong"
+      title={sub}
+      className="tap relative flex min-h-9 items-center justify-between gap-1 rounded-md px-1 text-[13px] font-semibold text-ink-2 hover:bg-paper-2 sm:justify-start sm:gap-2"
     >
-      <span className={cn('absolute top-0 left-0 h-full w-1', tone === 'clay' ? 'bg-clay' : tone === 'yuzu' ? 'bg-yuzu' : 'bg-line-strong')} />
-      <p className="text-[12px] font-semibold text-ink-3">{label}</p>
-      <p className={cn('num text-[22px] leading-tight font-bold', tone === 'clay' ? 'text-clay' : tone === 'yuzu' ? 'text-yuzu-deep' : 'text-ink')}>
-        {value ?? <span className="inline-block h-6 w-8 animate-pulse rounded bg-paper-3" />}
-      </p>
-      <p className="truncate text-[12px] text-ink-3">{sub}</p>
+      {label}
+      <span className={cn('num text-[15px] font-bold', tone === 'clay' ? 'text-clay' : tone === 'yuzu' ? 'text-yuzu-deep' : 'text-ink')}>{value ?? '…'}</span>
     </button>
   );
 }
@@ -401,21 +427,21 @@ function MaterialRow({ m, shelfQty, selected, onSelect }: { m: Material; shelfQt
         onClick={onSelect}
         aria-current={selected || undefined}
         className={cn(
-          'grid w-full grid-cols-[84px_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 text-left transition-colors md:grid-cols-[84px_minmax(0,1fr)_140px_minmax(116px,auto)]',
+          'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 text-left transition-colors md:grid-cols-[84px_minmax(0,1fr)_140px_minmax(116px,auto)]',
           selected ? 'bg-pine-tint' : 'hover:bg-paper/70',
         )}
       >
         <span className="num text-[12px] leading-snug font-semibold text-ink-3 [overflow-wrap:anywhere]">{m.code}</span>
         <span className="min-w-0">
-          <span className="flex items-center gap-2">
-            <span className="truncate text-[14px] font-bold" title={m.name}>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 md:flex-nowrap">
+            <span className="text-[14px] font-bold [overflow-wrap:anywhere] md:truncate" title={m.name}>
               {m.name}
             </span>
             {m.isLow && <Badge tone="clay">低库存</Badge>}
             {!m.hasMoves && <Badge tone="yuzu">未录初始库存</Badge>}
             {m.infoPending && <Badge tone="yuzu">资料待补</Badge>}
           </span>
-          <span className="block truncate text-[12px] text-ink-3">
+          <span className="block text-[12px] text-ink-3 [overflow-wrap:anywhere] md:truncate">
             {m.specification || '—'} · {conversionText(m.purchaseUnit, m.purchaseFactorMilli, m.inventoryUnit)}
           </span>
         </span>
@@ -423,7 +449,7 @@ function MaterialRow({ m, shelfQty, selected, onSelect }: { m: Material; shelfQt
           <StockMeter stock={m.stockMilli} low={m.lowStockMilli} className="mb-1" />
           {coverText(m)}
         </span>
-        <span className="text-right">
+        <span className="text-right max-md:col-start-2 max-md:row-span-2 max-md:row-start-1">
           <Qty milli={m.stockMilli} unit={m.inventoryUnit} className={cn('text-[17px] font-bold', m.isLow && 'text-clay')} />
           <span className="block text-[12px] text-ink-3">
             {shelfQty !== undefined ? (

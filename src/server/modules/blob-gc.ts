@@ -180,7 +180,7 @@ export async function collectRollbackBlockedDomains(conn: Db, now: Date, rollbac
 }
 
 /** 采集四项保护条件（在 blob_gc 独占锁下执行） */
-async function collectProtection(conn: Sql, now: Date, rollbackWindowDays: number, candidateTrainingSizes: Set<number>): Promise<ProtectionSnapshot> {
+async function collectProtection(conn: Db, now: Date, rollbackWindowDays: number, candidateTrainingSizes: Set<number>): Promise<ProtectionSnapshot> {
   // 1) 业务表引用（含历史版本、软删除行：不过滤 active / deleted_at；同时记 object_id 与 key，兜底孤儿台账 object_id 为空后又被登记引用的情况）
   const referencedObjectIds = new Set<number>();
   const referencedKeys = new Set<string>();

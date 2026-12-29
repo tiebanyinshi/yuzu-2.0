@@ -83,7 +83,7 @@ beforeAll(async () => {
   ] as const) {
     const [c] = await ctx.sql<{ id: number }[]>`
       INSERT INTO room_categories (name, source, sort_order, group_id, business_types, created_by, updated_by)
-      VALUES (${name}, 'party', 1, ${g!.id}, ${ctx.sql.array([...types])}, ${by}, ${by}) RETURNING id`;
+      VALUES (${name}, 'party', 1, ${g!.id}, ${[...types]}, ${by}, ${by}) RETURNING id`;
     cat[key] = Number(c!.id);
   }
   await ctx.sql`

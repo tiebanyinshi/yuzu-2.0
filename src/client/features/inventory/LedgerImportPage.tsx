@@ -81,7 +81,7 @@ export function LedgerImportPage() {
       <PageHeader
         dateMode="calendar"
         title={<BackTitle to="/inventory/direct/new" back="返回库管入库" title="导入入库台账" />}
-        subtitle="按门店的出入库记录版式一次登记：入库生成库管入库、出库生成部门领料，导入即生效"
+        subtitle="导入即生效。同一份文件只能导入一次。"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -113,11 +113,7 @@ export function LedgerImportPage() {
             </Notice>
           )}
           <section className="space-y-3 rounded-lg border border-line bg-card p-5 shadow-card">
-            <p className="text-[12.5px] text-ink-3">
-              用右上角「下载模板」（门店的《库管出入库明细及库位表》，入库登记表格与仓库库位表两张）里的「仓库库位表」：一种物料一行；「入库」写入库数量，入库的日期写在第 2
-              列「日期」；出库每组写出库数量、日期、领料人及部门。入库登记表不导入。门店整份《库管出入库明细及库位表》也能直接选，读其中填了物料的出入库记录。有入库的行要写供应商；入库单价取物料档案的参考价。
-              一份最多 {LEDGER_MAX_ROWS} 行，同一天同一供应商的入库合成一张库管入库、同一天同一部门同一领料人的出库合成一张部门领料，一张最多 {LEDGER_LINES_PER_DOC} 行。同一份文件只能导入一次。
-            </p>
+            <p className="text-[13px] text-ink-2">填「仓库库位表」，每种物品一行。按库存单位填数量，同名物品请填规格或物料编号。入库要填供应商。</p>
             <ImportFilePicker
               file={file}
               busy={busy}
@@ -138,6 +134,13 @@ export function LedgerImportPage() {
               applyLabel={preview && preview.issueCount === 0 && preview.docs.length ? `导入（${receipts} 张入库、${issues} 张领料）` : '导入'}
               testId="ledger-import"
             />
+            <details className="text-[12.5px] text-ink-3">
+              <summary className="cursor-pointer py-1">日期、单价和合单规则</summary>
+              <p>入库日期填在第 2 列，单价按采购单位填，留空取参考价。出库每组填数量、日期、领料人及部门。「入库登记表」不导入。</p>
+              <p>
+                同日入库按供应商合单，领料按部门和领料人合单。每份文件最多 {LEDGER_MAX_ROWS} 行，每张单最多 {LEDGER_LINES_PER_DOC} 行。
+              </p>
+            </details>
             {error && <Notice tone="error" title={error} />}
           </section>
 
@@ -149,7 +152,7 @@ export function LedgerImportPage() {
                 </Notice>
               ) : preview.issueCount > 0 ? (
                 <Notice tone="error" title={`有 ${preview.issueCount} 行要先改好`}>
-                  标红的行在最后一列写着哪一列、为什么；有一行有问题整份都不导入。在 Excel 里改好后重新选择文件、再预览。
+                  整份尚未导入。请按下方提示改好文件，重新选择并预览。
                 </Notice>
               ) : preview.docs.length === 0 ? (
                 <Notice tone="warning" title="这份台账里没有入库也没有出库，没有要导入的" />
@@ -187,7 +190,9 @@ export function LedgerImportPage() {
                     cell: (r) => (
                       <>
                         {r.material ? r.material.name : '—'}
+                        {r.material?.specification && <span className="ml-1 font-semibold text-pine">{r.material.specification}</span>}
                         {r.material && <span className="num ml-1 text-[12px] text-ink-3">{r.material.code}</span>}
+                        {r.material?.barcode && <span className="num block text-[12px] text-ink-3">条码 {r.material.barcode}</span>}
                         {r.location && (
                           <span className="block text-[12px] text-ink-3">
                             库位 {r.location}

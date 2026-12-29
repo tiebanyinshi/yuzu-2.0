@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest, preHandlerAsyncHookHandler } from
 import { z } from 'zod';
 import { addWorkdays } from '@shared/govflow';
 import { PAYMENT_EVIDENCE_DAYS, type PaymentEvidence } from '@shared/govflow-payment';
-import type { Db, Sql, Tx } from '../../db';
+import type { Db, Sql, TransactionSource, Tx } from '../../db';
 import type { Actor, Deps } from '../../lib/context';
 import { dateIn, todayIn, storeTimeZone } from '../../lib/dates';
 import { hashRequest } from '../../lib/idempotency';
@@ -127,7 +127,7 @@ async function submitEvidence(deps: Deps, req: FastifyRequest, validate: (file: 
   const { buf, sha256 } = validate(screenshot, '微信同意截图');
   const input = { id, payoutId, note, sha256, fileName: screenshot.fileName, mime: screenshot.mime };
   const actor = req.actor;
-  const run = (db: Sql, storage: 'db' | 'external') =>
+  const run = (db: TransactionSource, storage: 'db' | 'external') =>
     withTx(db, async (tx) => {
       if (await replayEvent(tx, clientKey, actor.id, 'evidence', input)) return;
       const d = await loadPayoutDoc(tx, id, payoutId, actor, 'evidence', true);

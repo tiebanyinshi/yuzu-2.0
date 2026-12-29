@@ -21,7 +21,7 @@ import {
   type LibraryCategory,
   type LibraryProduct,
 } from '@shared/product-library';
-import type { Sql, Tx } from '../../db';
+import type { Db, Sql, Tx } from '../../db';
 import { unprocessable } from '../../lib/errors';
 import { withTx } from '../../lib/tx';
 import { registerStoreLinkedCodes } from '../store-linked-codes';
@@ -38,7 +38,7 @@ export type CategoryRow = Omit<LibraryCategory, 'note' | 'sortOrder'> & { counte
 export type LibrarySku = Omit<LibraryProduct, 'spec' | 'priceText' | 'prices' | 'clock' | 'active' | 'link'>;
 export type SkuRow = Omit<LibrarySku, 'note'>;
 
-export async function loadCategoryRows(db: Sql | Tx): Promise<CategoryRow[]> {
+export async function loadCategoryRows(db: Db): Promise<CategoryRow[]> {
   return db<CategoryRow[]>`
     SELECT id, code, parent_id, level, prefix, name, active, builtin, counter_key, last_child_no, version FROM product_categories ORDER BY code`;
 }

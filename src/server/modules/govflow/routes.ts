@@ -39,7 +39,7 @@ import {
 import { can } from '@shared/permissions';
 import { maskAccount } from '@shared/mask';
 import { isPositionKey, positionLabel, type PositionKey } from '@shared/positions';
-import type { Db, Fragment, Sql, Tx } from '../../db';
+import type { Db, Fragment, TransactionSource, Tx } from '../../db';
 import { isUniqueViolation } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
@@ -591,7 +591,7 @@ async function createSpecial(deps: Deps, raw: unknown, actor: Actor, ip?: string
   if (input.payeeAccount) throw conflict('GF_REAUTH_REQUIRED', '付款请从紧急付款原业务号登记三岗授权，旧双人特批不能付款');
   const readyShot = needShot();
 
-  const runTx = (db: Sql, storage: 'db' | 'external') =>
+  const runTx = (db: TransactionSource, storage: 'db' | 'external') =>
     withTx(db, async (tx): Promise<{ id: number; created: boolean }> => {
       const found = await existing(tx);
       if (found) return { id: found, created: false };
@@ -714,7 +714,7 @@ async function backfillSpecial(deps: Deps, id: number, raw: unknown, actor: Acto
   if (!purposes.has('need')) throw unprocessable('GF_BACKFILL_FILES', '补登要有需求说明（至少一份）');
   const decoded = input.files.map((f) => validateGfFile(f, `「${f.fileName}」`));
 
-  const runTx = (db: Sql, storage: 'db' | 'external') =>
+  const runTx = (db: TransactionSource, storage: 'db' | 'external') =>
     withTx(db, async (tx) => {
       const [s] = await tx<{ registeredBy: number; confirmerIds: number[]; backfilledAt: Date | null }[]>`
         SELECT registered_by, confirmer_ids, backfilled_at FROM gf_specials WHERE id = ${id} FOR UPDATE`;

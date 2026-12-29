@@ -5,7 +5,6 @@ import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus, Trash2, X } from 'lucide-react';
 import { DEPARTMENT_NAMES, type RoomDepartment } from '@shared/room-center-rules';
-import { OPEN_ASK_LABELS, OPEN_ASKS, type OpenAsk } from '@shared/room-fees';
 import { ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { planQuoteText, roomPriceQuote, ROOM_PRICE_MODE_LABELS, ROOM_PRICE_MODES, type RoomPriceMode } from '@shared/room-price-plan';
 import { formatYuan } from '@shared/money';
@@ -260,36 +259,16 @@ export function PlanFields({ draft, onChange, idPrefix }: { draft: PlanDraft; on
   );
 }
 
-function MoreFields({ more, onChange, mode }: { more: RoomPriceMore; onChange: (m: RoomPriceMore) => void; mode: RoomPriceMode }) {
+function MoreFields({ more, onChange }: { more: RoomPriceMore; onChange: (m: RoomPriceMore) => void }) {
   const set = (p: Partial<RoomPriceMore>) => onChange({ ...more, ...p });
-  const charged = mode !== 'free';
   const toggleOutlet = (o: OrderSwitch) => {
     const cur = more.orderOutlets ?? [];
     set({ orderOutlets: cur.includes(o) ? cur.filter((x) => x !== o) : ORDER_SWITCHES.filter((x) => x === o || cur.includes(x)) });
   };
   return (
     <div className="space-y-3" data-testid="rpt-more">
-      {charged && (
-        <Field label="开房时问不问计费" htmlFor="rpt-open-ask" hint="现在不起作用：选哪个，开房后都会问">
-          <Choice<OpenAsk>
-            id="rpt-open-ask"
-            label="开房时问不问计费"
-            value={more.openAsk}
-            onChange={(v) => set({ openAsk: v })}
-            options={OPEN_ASKS.map((a) => ({ value: a, label: OPEN_ASK_LABELS[a] }))}
-          />
-        </Field>
-      )}
-      {charged && (
-        <ConfirmCheck checked={more.freeForService} onChange={(v) => set({ freeForService: v })}>
-          做按摩开的房免房费（现在不起作用：勾不勾，都要前台点「开始计费」才收房费）
-        </ConfirmCheck>
-      )}
       <ConfirmCheck checked={more.corkage} onChange={(v) => set({ corkage: v })}>
-        能挂开瓶费（现在只在价格表勾不起作用：还要在下面「原来的配置 → 价格总览」这个房型的收费里也勾上；只管技师服务的房，轰趴房、棋牌房挂不了）
-      </ConfirmCheck>
-      <ConfirmCheck checked={more.capacityBlock} onChange={(v) => set({ capacityBlock: v })}>
-        超人数拦住（现在不起作用：技师服务的房拦不拦，看「规则」页的「按房间核定人数拦」）
+        能挂开瓶费（仅技师服务房，价格总览也须勾选）
       </ConfirmCheck>
       <Field label="点单开关" hint={more.orderOutlets === null ? '现在照默认：足浴房、客房、轰趴房开餐饮、水吧、果吧，其他房型默认关闭' : undefined}>
         <div className="flex flex-wrap items-center gap-2">
@@ -400,7 +379,7 @@ export function RowDialog({
           <Button variant="ghost" size="sm" onClick={() => setShowMore((v) => !v)} aria-expanded={showMore} data-testid="rpt-row-more-toggle">
             {showMore ? '收起更多设置' : '更多设置'}
           </Button>
-          {showMore && <MoreFields more={more} onChange={setMore} mode={plan.mode} />}
+          {showMore && <MoreFields more={more} onChange={setMore} />}
         </div>
         {row && onDelete && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper-2 px-3 py-2">
@@ -728,7 +707,7 @@ export function BatchDialog({ rows, onClose, onSaved }: { rows: RoomPriceRowView
           ...(column === 'capacity' ? { capacity: capacity.trim() ? Number(capacity) : null } : {}),
           ...(column === 'remark' ? { remark } : {}),
           ...(column === 'plan' ? { plan: result } : {}),
-          ...(column === 'more' ? { more } : {}),
+          ...(column === 'more' ? { more: { corkage: more.corkage, orderOutlets: more.orderOutlets, revenueItem: more.revenueItem } } : {}),
           rows: rows.map((r) => ({ categoryId: r.categoryId, version: r.version, planVersion: r.planVersion })),
         });
         onSaved(r.table);
@@ -760,7 +739,7 @@ export function BatchDialog({ rows, onClose, onSaved }: { rows: RoomPriceRowView
           </Field>
         )}
         {column === 'plan' && <PlanFields draft={plan} onChange={setPlan} idPrefix="rpt-batch-plan" />}
-        {column === 'more' && <MoreFields more={more} onChange={setMore} mode={rows[0]?.plan?.mode ?? 'hourly'} />}
+        {column === 'more' && <MoreFields more={more} onChange={setMore} />}
       </fieldset>
     </Dialog>
   );
