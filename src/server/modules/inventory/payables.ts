@@ -10,19 +10,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { can } from '@shared/permissions';
-import {
-  PAYMENT_METHODS,
-  type OpenItem,
-  type OpeningPayableDoc,
-  type PayablesOverview,
-  type PaymentDoc,
-  type Statement,
-  type StatementRow,
-  type SupplierBalance,
-  type SupplierCredit,
-} from '@shared/purchasing';
+import { PAYMENT_METHODS, type OpenItem, type PayablesOverview, type Statement, type StatementRow, type SupplierBalance, type SupplierCredit } from '@shared/purchasing';
 import { formatAmount } from '@shared/money';
-import { isUniqueViolation, readSnapshot, type Db, type Tx, type Fragment } from '../../db';
+import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
@@ -37,13 +27,14 @@ import { foundByKey, registerOnce, saveErpOp } from '../../lib/op-keys';
 import { withTx } from '../../lib/tx';
 import { ApproveInput, ReasonInput, ReturnInput } from '../../lib/approval-input';
 import { replyOnce } from '../../lib/replies';
-import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForApproval } from '../approvals/engine';
+import { approveCurrent, closeApproval, returnCurrent, submitForApproval } from '../approvals/engine';
 import { assertLooseAccount } from '../payments/index';
 import { contractPlan } from '../payments/plan';
 import { assertNoHoldOnReceipts } from '../payments/hold';
 import { loadPaymentRules } from '../payments/rules';
 import { assertContractNotDue } from './contract-due';
 import { getOffset, getRefund, listOffsets, listRefunds } from './payable-settlements';
+import { getOpening, getPayment, listOpenings, listPayments } from './payment-read';
 
 export { getOffset, getRefund };
 
@@ -108,27 +99,6 @@ const OpeningInput = z.object({
   note: z.string().trim().max(200).default(''),
   approveNow: z.boolean().default(false),
 });
-
-export async function getOpening(db: Db, openingId: number): Promise<OpeningPayableDoc> {
-  const [o] = await db<(OpeningPayableDoc & { supplierId: number; supplierName: string })[]>`
-    SELECT o.id, o.doc_no, o.status, o.as_of_date, o.amount_cents, o.note, o.created_by, cb.display_name AS created_by_name, o.created_at,
-           ob.display_name AS confirmed_by_name, o.confirmed_at, o.returned_reason, vb.display_name AS voided_by_name, o.voided_at,
-           o.void_reason, o.is_synthetic, s.id AS supplier_id, s.name AS supplier_name,
-           coalesce((SELECT sum(pa.amount_cents) FROM payment_allocations pa JOIN payments p ON p.id = pa.payment_id
-                     WHERE pa.opening_payable_id = o.id AND p.status = 'confirmed'), 0) AS paid_cents,
-           coalesce((SELECT sum(ol.amount_cents) FROM ap_offset_lines ol JOIN ap_offsets f ON f.id = ol.offset_id
-                     WHERE ol.opening_payable_id = o.id AND f.status = 'confirmed'), 0) AS offset_cents,
-           o.import_id
-    FROM opening_payables o JOIN suppliers s ON s.id = o.supplier_id JOIN staff cb ON cb.id = o.created_by
-    LEFT JOIN staff ob ON ob.id = o.confirmed_by LEFT JOIN staff vb ON vb.id = o.voided_by
-    WHERE o.id = ${openingId}`;
-  if (!o) throw notFound('期初未付记录不存在');
-  const approvals = await db<OpeningPayableDoc['approvals']>`
-    SELECT a.id, a.action, s.display_name AS actor_name, a.reason, a.revision, a.created_at
-    FROM approval_logs a JOIN staff s ON s.id = a.actor_id WHERE a.doc_kind = 'opening_payable' AND a.doc_id = ${openingId} ORDER BY a.id`;
-  const { supplierId, supplierName, ...rest } = o;
-  return { ...rest, supplier: { id: supplierId, name: supplierName }, approvals, approval: await approvalBrief(db, 'opening_payable', openingId) };
-}
 
 export async function confirmOpening(tx: Tx, o: { id: number; supplierId: number; amountCents: number; asOfDate: string }, actor: Actor, comment = '') {
   await tx`UPDATE opening_payables SET status = 'confirmed', confirmed_by = ${actor.id}, confirmed_at = now(), returned_reason = NULL, updated_at = now() WHERE id = ${o.id}`;
@@ -255,42 +225,6 @@ const PaymentInput = z.object({
   prepay: z.boolean().default(false),
   approveNow: z.boolean().default(false),
 });
-
-export async function getPayment(db: Db, paymentId: number): Promise<PaymentDoc> {
-  const [p] = await db<(PaymentDoc & { supplierId: number; supplierName: string })[]>`
-    SELECT p.id, p.doc_no, p.status, p.pay_date, p.amount_cents, p.method, p.evidence, p.note, p.created_by, cb.display_name AS created_by_name,
-           p.created_at, ob.display_name AS confirmed_by_name, p.confirmed_at, p.returned_reason, vb.display_name AS voided_by_name,
-           p.voided_at, p.void_reason, p.is_synthetic, s.id AS supplier_id, s.name AS supplier_name
-    FROM payments p JOIN suppliers s ON s.id = p.supplier_id JOIN staff cb ON cb.id = p.created_by
-    LEFT JOIN staff ob ON ob.id = p.confirmed_by LEFT JOIN staff vb ON vb.id = p.voided_by
-    WHERE p.id = ${paymentId}`;
-  if (!p) throw notFound('付款记录不存在');
-  const allocations = await db<PaymentDoc['allocations']>`
-    SELECT pa.id, CASE WHEN pa.receipt_doc_id IS NOT NULL THEN 'receipt' ELSE 'opening' END AS kind,
-           coalesce(pa.receipt_doc_id, pa.opening_payable_id) AS target_id, coalesce(d.doc_no, o.doc_no) AS doc_no, pa.amount_cents
-    FROM payment_allocations pa LEFT JOIN inv_docs d ON d.id = pa.receipt_doc_id LEFT JOIN opening_payables o ON o.id = pa.opening_payable_id
-    WHERE pa.payment_id = ${paymentId} ORDER BY pa.id`;
-  const approvals = await db<PaymentDoc['approvals']>`
-    SELECT a.id, a.action, s.display_name AS actor_name, a.reason, a.revision, a.created_at
-    FROM approval_logs a JOIN staff s ON s.id = a.actor_id WHERE a.doc_kind = 'payment' AND a.doc_id = ${paymentId} ORDER BY a.id`;
-  // 预付款（v0.7.12）：没核销到货款的部分，已核销、已退款与还能用的
-  const prepaidCents = p.amountCents - allocations.reduce((t, a) => t + a.amountCents, 0);
-  const [used] = await db<{ offsetCents: number; refundedCents: number }[]>`
-    SELECT coalesce((SELECT sum(amount_cents) FROM ap_offsets WHERE credit_payment_id = ${paymentId} AND status = 'confirmed'), 0) AS offset_cents,
-           coalesce((SELECT sum(amount_cents) FROM supplier_refunds WHERE credit_payment_id = ${paymentId} AND status = 'confirmed'), 0) AS refunded_cents`;
-  const { supplierId, supplierName, ...rest } = p;
-  return {
-    ...rest,
-    supplier: { id: supplierId, name: supplierName },
-    allocations,
-    prepaidCents,
-    prepayOffsetCents: used!.offsetCents,
-    prepayRefundedCents: used!.refundedCents,
-    prepayAvailableCents: p.status === 'confirmed' ? prepaidCents - used!.offsetCents - used!.refundedCents : 0,
-    approvals,
-    approval: await approvalBrief(db, 'payment', paymentId),
-  };
-}
 
 /**
  * 挂了合同的采购单的货款必须先提付款申请（v0.7.32，P7）：直接登记付款（不带申请）、把没带申请的预付款核销上去都拒绝。
@@ -974,17 +908,10 @@ export function registerPayableRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   /** 往来单据的列表：可按供应商、状态筛，最近 200 张 */
-  const listDocs = async <T>(table: string, q: { supplierId?: number; status?: string }, orderBy: Fragment, load: (db: Db, id: number) => Promise<T>): Promise<T[]> => {
-    const rows = await sql<{ id: number }[]>`
-      SELECT id FROM ${sql(table)} WHERE true
-        ${q.supplierId ? sql`AND supplier_id = ${q.supplierId}` : sql``} ${q.status ? sql`AND status = ${q.status}` : sql``}
-      ORDER BY ${orderBy} LIMIT 200`;
-    return Promise.all(rows.map((r) => load(sql, r.id)));
-  };
   const anyStatus = z.object({ supplierId: z.coerce.number().int().positive().optional(), status: z.string().max(16).optional() });
 
   // 期初未付
-  app.get('/api/payables/openings', { preHandler: guard('payable.read') }, async (req) => listDocs('opening_payables', parse(anyStatus, req.query), sql`id DESC`, getOpening));
+  app.get('/api/payables/openings', { preHandler: guard('payable.read') }, async (req) => listOpenings(sql, parse(anyStatus, req.query)));
   app.get('/api/payables/openings/:id', { preHandler: guard('payable.read') }, async (req) => getOpening(sql, docId(req)));
   app.post('/api/payables/openings', { preHandler: guard('payable.manage') }, async (req, reply) => replyOnce(reply, await createOpening(deps, req.body, req.actor, req.ip)));
 
@@ -1003,7 +930,7 @@ export function registerPayableRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/payables/refunds/:id/void', { preHandler: guard('finance.void') }, async (req) => voidRefund(deps, docId(req), req.body, req.actor));
 
   // 付款
-  app.get('/api/payables/payments', { preHandler: guard('payable.read') }, async (req) => listDocs('payments', parse(anyStatus, req.query), sql`pay_date DESC, id DESC`, getPayment));
+  app.get('/api/payables/payments', { preHandler: guard('payable.read') }, async (req) => listPayments(sql, parse(anyStatus, req.query)));
   app.get('/api/payables/payments/by-key/:key', { preHandler: guard('payable.read') }, async (req) => foundByKey(sql, 'payments', req.params, 'payment', (id) => getPayment(sql, id)));
   app.get('/api/payables/payments/:id', { preHandler: guard('payable.read') }, async (req) => getPayment(sql, docId(req)));
   app.post('/api/payables/payments', { preHandler: guard('payable.manage') }, async (req, reply) => replyOnce(reply, await createPayment(deps, req.body, req.actor, req.ip)));
