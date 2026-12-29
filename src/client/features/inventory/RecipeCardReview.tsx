@@ -58,7 +58,7 @@ export function RecipeCardReview({ recipe, onClose }: { recipe: ItemRecipe; onCl
   const cards = useQuery({ queryKey: ['inv', 'recipe-cards', date], queryFn: () => api.get<CostCard[]>(`/api/erp/cost-cards/cards?date=${date}`), enabled: !!date, gcTime: 0 });
   const selected = cards.data?.find((c) => String(c.id) === cardId);
   return (
-    <Dialog open onClose={onClose} title={`${recipe.itemName} · 核对成本卡`} description="配方按一份计算，成本卡按整张记录。对照不会修改用料、价格或库存。" width="max-w-2xl">
+    <Dialog open onClose={onClose} title={`${recipe.itemName} · 核对成本卡`} description="配方按份，成本卡按整张。仅核对，不改价、不扣库存。" width="max-w-2xl">
       <div className="space-y-3 text-[13px]" data-testid="recipe-review">
         <section className="space-y-1 rounded-lg border border-line p-3">
           <b>

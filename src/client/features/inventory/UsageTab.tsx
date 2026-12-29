@@ -57,7 +57,7 @@ export function UsageRulesCard({ rules, onSaved }: { rules?: StockUsageOverview[
     <Card className="flex flex-wrap items-center gap-x-4 gap-y-2 p-4 text-[13.5px]" data-testid="usage-rules">
       <span className="font-bold">结账、出品时按用料扣库存</span>
       <Badge tone={r.enabled ? 'moss' : 'neutral'}>{r.enabled ? '开着' : '关着'}</Badge>
-      <span className="text-ink-3">进厨房 / 水吧的出品完成时扣，不进的结账时扣；没设用料的项目不扣。库存不够不拦结账与出品，欠着的列在「待扣料」里。</span>
+      <span className="text-ink-3">厨房、水吧出品时扣，其他项目结账时扣。没设用料不扣，缺货记入待扣料，照常结账和出品。</span>
       {can('purchase.rules') && (
         <span className="ml-auto flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-3">
@@ -160,7 +160,7 @@ export function UsageTab() {
             {setCount} 个项目设了用料 · 共 {visible.length} 个项目
           </span>
           <span className="ml-auto flex flex-wrap items-center gap-2">
-            <Select className="w-28" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="项目状态" data-testid="usage-status">
+            <Select fullWidth={false} className="w-28" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="项目状态" data-testid="usage-status">
               <option value="active">在用项目</option>
               <option value="inactive">停用项目</option>
             </Select>
@@ -170,7 +170,7 @@ export function UsageTab() {
             </label>
             <Input
               fullWidth={false}
-              className="h-9 w-44"
+              className="h-9 w-full sm:w-44"
               placeholder="项目、销售码、物料"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -193,7 +193,11 @@ export function UsageTab() {
         ) : (
           <ul className="overflow-hidden rounded-lg border border-line" data-testid="usage-recipes">
             {rows.map((r) => (
-              <li key={r.itemId} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-b border-line/70 px-4 py-2.5 last:border-0" data-testid={`usage-item-${r.itemId}`}>
+              <li
+                key={r.itemId}
+                className="grid grid-cols-1 items-center gap-x-4 gap-y-1.5 border-b border-line/70 px-3 py-2.5 last:border-0 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-4"
+                data-testid={`usage-item-${r.itemId}`}
+              >
                 <span className="min-w-0">
                   <span className="flex flex-wrap items-center gap-1.5 text-[13.5px] font-semibold">
                     {r.kitchen ? <ChefHat className="size-4 text-yuzu-deep" /> : <ShoppingBag className="size-4 text-ink-3" />}
@@ -221,9 +225,9 @@ export function UsageTab() {
                     <span className="block text-[12.5px] text-ink-3">没设用料，不扣库存</span>
                   )}
                 </span>
-                <span className="flex flex-wrap items-center justify-end gap-2">
+                <span className="flex min-w-0 flex-wrap items-center justify-end gap-2">
                   {r.unitCostCents !== null && (
-                    <span className="num text-right text-[12.5px] text-ink-3">
+                    <span className="num mr-auto text-[12.5px] text-ink-3 sm:mr-0 sm:text-right">
                       一份成本 <b className="text-ink">{formatYuan(r.unitCostCents)}</b>
                       {r.price > 0 && <span className="block">毛利率 {Math.round(((r.price - r.unitCostCents) / r.price) * 100)}%</span>}
                     </span>
