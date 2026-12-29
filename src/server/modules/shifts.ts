@@ -45,7 +45,7 @@ import { resolveReadableDate } from './ledger';
 import { loadSettings } from './settings';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { ctxOf } from '../lib/context';
-import { unsettledPayOfShift } from './pay-terminal';
+import { unsettledPayOfShift } from './pay-shift-summary';
 import { currentStoreId } from '../lib/store-context';
 import { settingRow } from '../lib/store-settings';
 

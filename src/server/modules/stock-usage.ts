@@ -171,6 +171,8 @@ const RecipeInput = z.object({
     .array(
       z.object({
         materialId: z.number().int().positive(),
+        expectedInventoryUnit: z.string().min(1).max(8).optional(),
+        expectedDecimals: z.number().int().min(0).max(3).optional(),
         qtyMilli: z.number().int().min(1, '用量要大于 0').max(1_000_000_000),
         lossBp: z.number().int().min(0).max(5000, '损耗率最多 50%').default(0),
       }),
@@ -193,13 +195,15 @@ export async function saveRecipe(deps: Deps, itemId: number, raw: unknown, ctx: 
     if (!cur && input.lines.length === 0) throw badRequest('请至少添加一样用料');
     if (input.lines.length) {
       const mats = await tx<{ id: number; name: string; decimals: number; inventoryUnit: string; active: boolean; tracked: boolean }[]>`
-        SELECT id, name, decimals, inventory_unit, active, tracked FROM materials WHERE id IN ${tx(ids)}`;
+        SELECT id, name, decimals, inventory_unit, active, tracked FROM materials WHERE id IN ${tx(ids)} ORDER BY id FOR SHARE`;
       const byId = new Map(mats.map((m) => [Number(m.id), m]));
       for (const l of input.lines) {
         const m = byId.get(l.materialId);
         if (!m) throw unprocessable('MATERIAL_NOT_FOUND', '有物料不存在，请刷新后重试');
         if (!m.active) throw unprocessable('MATERIAL_INACTIVE', `物料「${m.name}」已停用，不能设成用料`);
         if (!m.tracked) throw unprocessable('MATERIAL_UNTRACKED', `物料「${m.name}」不管库存，不能设成用料`);
+        if ((l.expectedInventoryUnit !== undefined && l.expectedInventoryUnit !== m.inventoryUnit) || (l.expectedDecimals !== undefined && l.expectedDecimals !== m.decimals))
+          throw conflict('RECIPE_UNIT_CHANGED', `「${m.name}」的库存单位或小数位有变化，请刷新后重新核对用量`);
         if (!fitsDecimals(l.qtyMilli, m.decimals)) throw badRequest(`「${m.name}」的用量最多 ${m.decimals} 位小数（单位：${m.inventoryUnit}）`);
       }
       if (input.warehouseId !== null) {

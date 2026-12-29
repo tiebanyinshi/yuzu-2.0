@@ -12,7 +12,7 @@ import { idParam, parse } from '../../lib/validate';
 import { searchMembers } from '../members';
 import { loadMembershipRules, projectedGrade } from '../membership';
 import { loadSettings } from '../settings';
-import { canonicalMemberIds, maskUnservedPhone } from './native-links';
+import { canonicalMemberIds, maskUnservedPhone } from './member-identity';
 import { WorkspaceError } from './validation';
 
 const PAGE_SIZE = 50;

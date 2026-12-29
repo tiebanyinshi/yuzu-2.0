@@ -253,6 +253,8 @@ export function UsageTab() {
 interface DraftLine {
   key: number;
   materialId: number | '';
+  unit?: string;
+  decimals?: number;
   qty: string;
   lossPct: string;
 }
@@ -263,26 +265,29 @@ function RecipeDialog({ recipe, onClose, onDone }: { recipe: ItemRecipe; onClose
   const warehouses = useWarehouses();
   const [lines, setLines] = useState<DraftLine[]>(() =>
     recipe.lines.length
-      ? recipe.lines.map((l, i) => ({ key: i, materialId: l.materialId, qty: formatQty(l.qtyMilli), lossPct: l.lossBp ? String(l.lossBp / 100) : '' }))
+      ? recipe.lines.map((l, i) => ({ key: i, materialId: l.materialId, unit: l.inventoryUnit, decimals: l.decimals, qty: formatQty(l.qtyMilli), lossPct: l.lossBp ? String(l.lossBp / 100) : '' }))
       : [{ key: 0, materialId: '', qty: '1', lossPct: '' }],
   );
   const [warehouseId, setWarehouseId] = useState<number | ''>(recipe.warehouseId ?? '');
   const [note, setNote] = useState(recipe.note);
   const { run, busy: saving, error, setError } = useRun();
   const usable = (materials.data ?? []).filter((m) => m.active && m.tracked);
+  const byId = new Map(usable.map((m) => [m.id, m]));
   const set = (key: number, patch: Partial<DraftLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
   const submit = async (clear = false) => {
-    const body: { materialId: number; qtyMilli: number; lossBp: number }[] = [];
+    const body: { materialId: number; qtyMilli: number; lossBp: number; expectedInventoryUnit: string; expectedDecimals: number }[] = [];
     if (!clear) {
       for (const l of lines) {
         if (l.materialId === '') continue;
-        const m = usable.find((x) => x.id === l.materialId);
-        const qtyMilli = parseQty(l.qty, m?.decimals ?? 3);
-        if (qtyMilli === null || qtyMilli <= 0) return setError(`「${m?.name ?? '物料'}」的用量不对${m ? `（最多 ${m.decimals} 位小数）` : ''}`);
+        const m = byId.get(l.materialId);
+        if (!m) return setError('有物料已停用或暂时读不到，请刷新后核对');
+        if (m.inventoryUnit !== l.unit || m.decimals !== l.decimals) return setError(`「${m.name}」的单位或小数位已变化，请重新选择物料并核对用量`);
+        const qtyMilli = parseQty(l.qty, m.decimals);
+        if (qtyMilli === null || qtyMilli <= 0) return setError(`「${m.name}」的用量不对（最多 ${m.decimals} 位小数）`);
         const loss = l.lossPct.trim() === '' ? 0 : Number(l.lossPct);
         if (!Number.isFinite(loss) || loss < 0 || loss > 50) return setError('损耗率填 0 到 50 之间的数');
-        body.push({ materialId: l.materialId, qtyMilli, lossBp: Math.round(loss * 100) });
+        body.push({ materialId: l.materialId, expectedInventoryUnit: l.unit, expectedDecimals: l.decimals, qtyMilli, lossBp: Math.round(loss * 100) });
       }
       if (body.length === 0) return setError('请至少选一样物料');
       if (new Set(body.map((b) => b.materialId)).size !== body.length) return setError('同一样物料只能出现一次');
@@ -321,7 +326,7 @@ function RecipeDialog({ recipe, onClose, onDone }: { recipe: ItemRecipe; onClose
       <div className="space-y-3" data-testid="recipe-dialog">
         <ul className="space-y-2">
           {lines.map((l, index) => {
-            const m = usable.find((x) => x.id === l.materialId);
+            const m = l.materialId === '' ? undefined : byId.get(l.materialId);
             return (
               <li key={l.key} className="grid grid-cols-[minmax(0,1fr)_110px_90px_auto] items-end gap-2">
                 <Field label={index === 0 ? '物料' : ''} htmlFor={`recipe-m-${l.key}`}>
@@ -330,7 +335,10 @@ function RecipeDialog({ recipe, onClose, onDone }: { recipe: ItemRecipe; onClose
                     label={`第 ${index + 1} 样物料`}
                     value={l.materialId}
                     items={usable}
-                    onChange={(id) => set(l.key, { materialId: id || '' })}
+                    onChange={(id) => {
+                      const selected = id ? byId.get(id) : undefined;
+                      set(l.key, { materialId: id || '', unit: selected?.inventoryUnit, decimals: selected?.decimals });
+                    }}
                     extraOf={(x) => x.inventoryUnit}
                     placeholder="请选择"
                     testId={`recipe-material-${index}`}

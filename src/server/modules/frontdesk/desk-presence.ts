@@ -5,13 +5,14 @@
 // 别人正在结账时加单先回 409 BILL_SETTLING 问一句：在操作编号查回、锁住账单以后才看，原样重提照旧拿回原结果。
 
 import type { HoldReply } from '@shared/desk-hold';
-import { BILL_SETTLING_CODE, PRESENCE_EXPIRE_MS, presenceText, type DeskAction, type DeskPresence, type DeskPresenceReply } from '@shared/desk-presence';
+import { BILL_SETTLING_CODE, presenceText, type DeskAction, type DeskPresence, type DeskPresenceReply } from '@shared/desk-presence';
 import type { Db } from '../../db';
 import type { OpContext } from '../../lib/context';
 import { conflict } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { loadFrontdeskRules } from './common';
 import { noteConflict } from './conflict-stats';
+import { createDeskPages, MAX_PAGES_PER_LOGIN, type DeskPage, type PresenceWho } from './desk-pages';
 import { clearHolds, dropLoginHolds, reportHolds, type HoldReport } from './desk-holds';
 
 export interface PresenceItem {
@@ -25,40 +26,22 @@ export interface PresenceReport {
   device: string;
   items: PresenceItem[];
 }
-export interface PresenceWho {
-  login: string;
-  staffId: number;
-  by: string;
-}
 interface Entry extends PresenceItem {
   id: number;
 }
-interface PageState extends PresenceWho {
-  seq: number;
-  at: number;
-  device: string;
+interface PageState extends DeskPage {
   entries: Entry[];
 }
 
-/** 一处登录最多记几个页面：多出来的丢最早的（开着很多页签也不会越积越多） */
-export const MAX_PAGES_PER_LOGIN = 8;
-
 /** 门店 → 登录与页面 → 正在做的几件事 */
-const stores = new Map<number, Map<string, PageState>>();
+const presencePages = createDeskPages<PageState>();
 let lastId = 0;
 
 const shares = (a: readonly number[], b: readonly number[]) => a.some((x) => b.includes(x));
 
-function pagesOf(storeId: number, now: number): Map<string, PageState> {
-  const pages = stores.get(storeId) ?? new Map<string, PageState>();
-  for (const [key, p] of pages) if (now - p.at >= PRESENCE_EXPIRE_MS) pages.delete(key);
-  stores.set(storeId, pages);
-  return pages;
-}
-
 /** 报到：这个页面现在正在做的几件事（空的是「没在做，只看看」）。同一件事接着做的编号不变，员工看过的不会再问一次 */
 export function reportPresence(storeId: number, who: PresenceWho, r: PresenceReport, now = Date.now()): void {
-  const pages = pagesOf(storeId, now);
+  const pages = presencePages.pagesOf(storeId, now);
   const key = `${who.login}:${r.page}`;
   const old = pages.get(key);
   if (old && r.seq <= old.seq) return;
@@ -81,19 +64,19 @@ export function reportPresence(storeId: number, who: PresenceWho, r: PresenceRep
 
 /** 别处正在做的事（自己这处登录的不算，不管开了几个页面） */
 export function presenceOthers(storeId: number, me: Pick<PresenceWho, 'login' | 'staffId'>, now = Date.now()): DeskPresence[] {
-  return [...pagesOf(storeId, now).values()]
+  return [...presencePages.pagesOf(storeId, now).values()]
     .filter((p) => p.login !== me.login)
     .flatMap((p) => p.entries.map((e) => ({ id: e.id, by: p.by, device: p.device, sameStaff: p.staffId === me.staffId, action: e.action, visitIds: e.visitIds, sessionIds: e.sessionIds })));
 }
 
 /** 退出登录：标签与占着的房间、手牌马上放开，不等 45 秒（退出以后的报到是 401，页面自己发不出去） */
 export function leaveDesk(login: string): void {
-  for (const pages of stores.values()) for (const [k, p] of pages) if (p.login === login) pages.delete(k);
+  presencePages.dropLogin(login);
   dropLoginHolds(login);
 }
 
 /** 后台关掉以后：记着的也清掉 */
-export const clearPresence = (storeId: number) => void stores.delete(storeId);
+export const clearPresence = presencePages.clearStore;
 
 export async function deskPresence(db: Db, ctx: Pick<OpContext, 'actor' | 'login'>, r: PresenceReport & HoldReport): Promise<DeskPresenceReply & HoldReply> {
   const storeId = currentStoreId();
