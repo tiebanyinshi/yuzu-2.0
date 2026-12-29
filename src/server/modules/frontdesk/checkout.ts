@@ -84,6 +84,7 @@ import { lineDiscountsOf } from './line-discount-read';
 import { insertAutoDiscount } from './line-discounts';
 import { giftMassageLines, massageGiftOf } from './massage-gift';
 import { prepayQuote } from './prepay';
+import { withCashWindow } from './cash-window';
 import { heldWaivedOf } from './tag-deposit-read';
 import { derivedKey, insertDeposit, returnReleasedCards, settleDepositsAtCheckout } from './tag-deposits';
 import { assertPayByTogether } from './pay-by';
@@ -99,6 +100,18 @@ export { getCheckout, listCheckouts } from './checkout-read';
 export { voidCheckout, type VoidCheckoutHooks } from './checkout-void';
 
 // ───────────────────────── 结账 ─────────────────────────
+
+// 只在锁住本店这次来访后调用。查到任何可能需要处理的关联，都交回原流程，不在这里判断能否结账。
+async function noVisitExtras(tx: Tx, id: number): Promise<boolean> {
+  const [row] = await tx<{ empty: boolean }[]>`
+    SELECT NOT EXISTS (SELECT 1 FROM visit_tag_locks WHERE visit_id = ${id} AND released_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM visit_incidents WHERE visit_id = ${id} AND kind = 'unsettled')
+       AND NOT EXISTS (SELECT 1 FROM room_registrations WHERE visit_id = ${id} AND status = 'open')
+       AND NOT EXISTS (SELECT 1 FROM space_usage_guests WHERE visit_id = ${id} AND left_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM space_usages WHERE visit_id = ${id} AND status = 'open')
+       AND NOT EXISTS (SELECT 1 FROM tag_deposits WHERE visit_id = ${id} AND status = 'held') AS empty`;
+  return row?.empty === true;
+}
 
 /** CX13：别人付的预付多出来、当面退现金时写的「退给谁」记在结账单备注后面（备注最多 200 字） */
 /** 结账单备注：CX13 别人付的现金预付多出来退给谁；DL3 手工登记的微信、支付宝、银行卡多出的原路退回、各笔的退款参考号（押金上另记 refund_ref） */
@@ -230,7 +243,20 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
 
   const overScanRefunds: number[] = [];
   let checkoutTagIds: number[] = [];
-  const run = await runIdempotent(deps, { key, opType: 'checkout', requestHash }, async (tx) => {
+  const tender = input.payments[0];
+  const singleCash =
+    ids.length === 1 &&
+    !stays.length &&
+    !backfill &&
+    !options.history &&
+    !input.roomCheckouts?.length &&
+    !input.usageCheckouts?.length &&
+    input.payments.length === 1 &&
+    tender?.method === 'cash' &&
+    !tender.depositNo &&
+    !tender.payTxId &&
+    !tender.hkd;
+  const post = async (tx: Tx) => {
     overScanRefunds.length = 0; // 只认最后提交的那次
     checkoutTagIds = [];
     // ① 先对班次加共享锁，再锁手牌、来访、账单：交班等这笔提交后再汇总，这笔记入本班次（结账单除反结账外不可改）
@@ -521,13 +547,6 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const d0 = discounts[0];
     const hasManualDiscount = manualLineDisc.manualTotal > 0 || manualTicketDiscountCents > 0 || discounts.length > 0;
 
-    const checkoutNo = await nextDocNo(tx, 'checkout', 'JZ', date);
-    const [c] = await tx<{ id: number }[]>`
-      INSERT INTO checkouts (checkout_no, client_key, total_amount, paid_amount, note, business_date, operator_id, created_at, shift_id)
-      VALUES (${checkoutNo}, ${key}, ${total}, ${paid}, ${checkoutNote(input.note, input.depositReturnNote, input.depositRefundRefs)}, ${date}, ${ctx.actor.id}, ${at}, ${shiftId})
-      RETURNING id`;
-    const checkoutId = c!.id;
-
     // 门票作为明细挂到账单（免票不挂），与本次结账共用操作编号
     const ticketLineOf = new Map<number, number>();
     const feeLineOf = new Map<number, number>();
@@ -592,11 +611,6 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       // 门店需求 1205-00：服务费那一行与门票一起挂上（与本次结账共用操作编号）
       const fee = serviceFees.get(Number(r.id)) ?? 0;
       if (fee > 0) feeLineOf.set(Number(r.id), await insertServiceFeeLine(tx, { billId: r.billId, amount: fee, bp: rules.serviceFeeBp, key, date, staffId: ctx.actor.id, at }));
-      await tx`
-        INSERT INTO checkout_bills (checkout_id, bill_id, visit_id, amount, stay_minutes, ticket_type_id, ticket_name, ticket_segments, ticket_amount,
-                                    ticket_extension_minutes, ticket_extension_benefit_id, ticket_detail)
-        VALUES (${checkoutId}, ${r.billId}, ${r.id}, ${r.amount}, ${r.ticket.stayMinutes}, ${r.pick.typeId}, ${r.pick.name.slice(0, 64)}, ${r.ticket.segments},
-                ${r.ticket.amount}, ${r.extension?.minutes ?? 0}, ${r.extension?.benefitId ?? null}, ${tx.json(ticketDetailOf(r.pick) as never)})`;
     }
 
     // CX104：团员离场时打过的会员折扣记成那几行的自动折扣（门票已挂上；在最后那一单的会员折扣、券之前，它们按有折扣的行排除）
@@ -609,6 +623,38 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       at,
     });
     for (const id of leaveLines.values()) lineDiscount.lineIds.add(id);
+
+    // 这些附属记录的新增都要先锁来访。一个普通散客没有这些记录时，在日流水号锁外一次排除
+    // 外出锁、未结离店、登记、使用人、使用单的空查。命中任一项时仍走原来的加锁、复核和收尾。
+    const plainCash =
+      singleCash &&
+      !endedSessions.length &&
+      !stayPlans.length &&
+      !roomFees.length &&
+      !usagePlans.length &&
+      !holds.length &&
+      !dealPlan.visits.size &&
+      guests.has(null) &&
+      !hasManualDiscount &&
+      !lineDiscountTotal &&
+      !round.amount;
+    const nothingToClose = plainCash && (await noVisitExtras(tx, ids[0]!));
+
+    // 计数器行锁拿到事务结束。先挂门票与服务费，再取正式单号，一次插入，失败同事务回滚。
+    const checkoutNo = await nextDocNo(tx, 'checkout', 'JZ', date);
+    const [c] = await tx<{ id: number }[]>`
+      INSERT INTO checkouts (checkout_no, client_key, total_amount, paid_amount, note, business_date, operator_id, created_at, shift_id)
+      VALUES (${checkoutNo}, ${key}, ${total}, ${paid}, ${checkoutNote(input.note, input.depositReturnNote, input.depositRefundRefs)}, ${date}, ${ctx.actor.id}, ${at}, ${shiftId})
+      RETURNING id`;
+    const checkoutId = c!.id;
+
+    for (const r of priced) {
+      await tx`
+        INSERT INTO checkout_bills (checkout_id, bill_id, visit_id, amount, stay_minutes, ticket_type_id, ticket_name, ticket_segments, ticket_amount,
+                                    ticket_extension_minutes, ticket_extension_benefit_id, ticket_detail)
+        VALUES (${checkoutId}, ${r.billId}, ${r.id}, ${r.amount}, ${r.ticket.stayMinutes}, ${r.pick.typeId}, ${r.pick.name.slice(0, 64)}, ${r.ticket.segments},
+                ${r.ticket.amount}, ${r.extension?.minutes ?? 0}, ${r.extension?.benefitId ?? null}, ${tx.json(ticketDetailOf(r.pick) as never)})`;
+    }
 
     // 团购券收款前登记（8.3.34）：门票挂上以后、会员折扣之前写成团购券记录、记上抵的明细（会员折扣、券、次卡按它排除这几行）
     const heldCoupons = await settleGroupBuyHolds(tx, { items: groupBuys.items, ticketLineOf, activeLineIds: new Set(holdLines.keys()), checkoutId, date, at, staffId: ctx.actor.id });
@@ -655,7 +701,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const deposits = settled.deposits;
     overScanRefunds.push(...settled.payRefunds);
     // 锁牌外出（8.2.7）：结了账的客人不再锁着（预售已经作为押金在上面一起抵扣）
-    await releaseAwayLocksAtCheckout(tx, ids, ctx.actor.id, at);
+    if (!nothingToClose) await releaseAwayLocksAtCheckout(tx, ids, ctx.actor.id, at);
     const recorded = await recordCheckoutPayments(tx, deps, {
       checkoutId,
       checkoutNo,
@@ -819,10 +865,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 钱收齐了：这几张手牌上没处理完的未结离店自动消掉（店主 2026-12-27 GP5，docs/GUEST_PENDING.md）；上报不动。
     // 免单、公司承担、挂到协议单位的没有收齐，照旧留着等前厅部负责人处理，会员下次发牌也照旧拦
     const collected = !payments.some((p) => NOT_COLLECTED.has(p.method));
-    const unsettledCleared = collected ? await clearUnsettledOnCheckout(tx, ids, { actorId: ctx.actor.id, at, date }) : [];
+    const unsettledCleared = collected && !nothingToClose ? await clearUnsettledOnCheckout(tx, ids, { actorId: ctx.actor.id, at, date }) : [];
     for (const g of new Set(priced.map((r) => r.groupId))) await closeGroupIfEmpty(tx, g, at);
     // 派对房等的使用单（v0.7.19）：使用人结账时一起结束（在结账已有的锁之后，按 id 升序锁）
-    const usages = await closeUsagesOfVisits(tx, ids, 'checkout', { at, staffId: ctx.actor.id });
+    const usages = nothingToClose ? [] : await closeUsagesOfVisits(tx, ids, 'checkout', { at, staffId: ctx.actor.id });
     // 实时位置（v0.7.17）：客人离店、当前位置清掉；结账时一起下钟的技师回休息区（先客人、再技师，按固定顺序锁当前位置）
     await locateGone(tx, ids, 'checkout', { type: 'checkout', id: checkoutId }, { at, staffId: ctx.actor.id });
     await locateSessionEnd(tx, endedSessions, { at, staffId: ctx.actor.id });
@@ -881,7 +927,10 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       [...locked.values()].map((v) => ({ tagId: Number(v.tagId), mode: 'free' as const, source: 'checkout' as const, reason: '客人结账离场关锁' })),
     );
     return checkoutId;
-  });
+  };
+  // 先记下经办班次，再在事务和业务锁外等候。等待中若交班，仍由 lockPaymentShift 拦下。
+  const submit = () => runIdempotent(deps, { key, opType: 'checkout', requestHash }, post);
+  const run = singleCash ? await withCashWindow(deps.sql, submit) : await submit();
   if (!run.replayed && checkoutTagIds.length) dispatchClothesSync(deps, checkoutTagIds);
   // CX52：多扫自动原路退回的，提交以后去支付方退（没退成的每分钟再退）
   if (overScanRefunds.length) await processRefunds(deps, overScanRefunds);
