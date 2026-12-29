@@ -276,11 +276,12 @@ test.describe('采购商城', () => {
 
   test('分类树（大类→小类逐级查找与侧边栏收起/展开）', async ({ page }) => {
     await login(page);
-    const stamp = Date.now().toString(36).slice(-5).toUpperCase();
-    const majorA = `E2E大类A${stamp}`;
-    const minorA1 = `小类甲${stamp}`;
-    const majorB = `E2E大类B${stamp}`;
-    const minorB1 = `小类乙${stamp}`;
+    // POST /api/inventory/materials 的 category 上限为 16 字符，保持「大类/小类」在 12 字符内
+    const stamp = Date.now().toString(36).slice(-4).toUpperCase();
+    const majorA = `类A${stamp}`;
+    const minorA1 = `甲${stamp}`;
+    const majorB = `类B${stamp}`;
+    const minorB1 = `乙${stamp}`;
     const createMat = async (code: string, name: string, category: string) => {
       const r = await page.request.post('/api/inventory/materials', {
         data: { code, name, category, specification: '测试规格', inventoryUnit: '个', purchaseUnit: '个', purchaseFactorMilli: 1000 },
