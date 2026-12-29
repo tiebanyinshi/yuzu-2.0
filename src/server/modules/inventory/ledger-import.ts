@@ -33,6 +33,7 @@ import {
   type LedgerOutEvent,
 } from '@shared/ledger-import';
 import { parseYuan } from '@shared/money';
+import { sameUnit } from '@shared/old-stock';
 import { lineAmountCents } from '@shared/quantity';
 import { readSnapshot, type Db } from '../../db';
 import { guard } from '../../auth/guard';
@@ -72,8 +73,73 @@ const ExportQuery = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/
 
 type Mat = Pick<
   Material,
-  'id' | 'code' | 'formerCodes' | 'name' | 'specification' | 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals' | 'refPriceCents' | 'stockMilli' | 'location' | 'expiryTracked'
+  | 'id'
+  | 'code'
+  | 'formerCodes'
+  | 'name'
+  | 'specification'
+  | 'barcode'
+  | 'inventoryUnit'
+  | 'purchaseUnit'
+  | 'purchaseFactorMilli'
+  | 'decimals'
+  | 'refPriceCents'
+  | 'stockMilli'
+  | 'location'
+  | 'expiryTracked'
 >;
+
+/** 档案中的编码区分大小写，台账查找不区分。多个物料命中同一个编码时不能按查询顺序取最后一个。 */
+function ledgerIndex(mats: Mat[]) {
+  const index = codeNameIndex(mats);
+  const ambiguous = new Set<string>();
+  for (const m of mats) {
+    for (const code of [m.code, ...(m.formerCodes ?? [])]) {
+      if (index.code(code.trim())?.id !== m.id) ambiguous.add(code.trim().toUpperCase());
+    }
+  }
+  return { ...index, ambiguous: (code: string) => ambiguous.has(code.toUpperCase()) };
+}
+
+/** 模板允许在名称列写编号。即使只剩一种在用规格，也不能把停用那种的货记到它上面。 */
+function ledgerMaterial(index: ReturnType<typeof ledgerIndex>, read: (column: string) => string, issues: string[]): Mat | null {
+  const name = read('物料名称');
+  const spec = read('规格');
+  const codes = ['物料编号', '物料编码', 'SKU编码'].map(read).filter(Boolean);
+  const match = index.code(name);
+  const invalid = (message: string) => {
+    issues.push(message);
+    return null;
+  };
+  const duplicate = (codes.length ? codes : [name]).find(index.ambiguous);
+  if (duplicate) return invalid(`物料编号：「${duplicate}」不分大小写会对上多种物料，请按名称和规格填写`);
+  let m: Mat;
+  if (codes.length) {
+    const byCode = index.code(codes[0]!);
+    if (!byCode) return invalid(`物料编号：「${codes[0]}」不在物料档案里（或已停用、不是库存物料）`);
+    if (codes.some((c) => index.code(c)?.id !== byCode.id)) return invalid(`物料编号：「${codes.join('、')}」对不上同一种物料`);
+    if (name && name !== byCode.name.trim() && match?.id !== byCode.id) return invalid(`物料编号：「${codes[0]}」是「${byCode.name}」，与物料名称「${name}」对不上`);
+    m = byCode;
+  } else if (match) {
+    if (index.named(name).some((other) => other.id !== match.id)) return invalid(`物料名称：「${name}」也是另一种物料的编号，请另填「物料编号」`);
+    m = match;
+  } else {
+    if (!name) return invalid('物料名称：没填');
+    const found = index.named(name).filter((candidate) => !spec || candidate.specification.trim() === spec);
+    if (!found.length) return invalid(`物料名称：「${name}」${spec ? `（规格 ${spec}）` : ''}不在物料档案里（或已停用、不是库存物料），请在「信息管理 → SKU 维护」核对`);
+    if (found.length > 1) return invalid(`物料名称：档案里有 ${found.length} 个「${name}」，请写清规格或物料编号（${found.map((v) => v.code).join('、')}）`);
+    m = found[0]!;
+  }
+  if (spec && spec !== m.specification.trim()) return invalid(`规格：「${spec}」与「${m.code}」的规格「${m.specification || '未填'}」对不上`);
+  // 台账的数量只按库存单位登记，不能把一箱当成一瓶。附带的条码也必须属于选中的物料。
+  for (const unit of ['库存单位', '单位', '计量单位'].map(read)) {
+    if (unit && !sameUnit(unit, m.inventoryUnit)) return invalid(`单位：「${unit}」与「${m.code}」的库存单位「${m.inventoryUnit}」不一致，请按库存单位填写数量`);
+  }
+  for (const barcode of ['条码', '条形码'].map(read)) {
+    if (barcode && barcode.toLowerCase() !== m.barcode?.toLowerCase()) return invalid(`条码：「${barcode}」与「${m.code}」的物料档案不一致`);
+  }
+  return m;
+}
 
 /** 上期库存量、库存量：可以是 0 */
 function stockOf(text: string): number | null {
@@ -125,30 +191,21 @@ async function plan(db: Db, sheet: Awaited<ReturnType<typeof readLedgerFile>>, f
   const settings = await loadInventorySettings(db);
   const matchSupplier = await supplierMatcher(db, '；先在「供应商」里建档');
   const mats = await db<Mat[]>`
-    SELECT id, code, former_codes, name, specification, inventory_unit, purchase_unit, purchase_factor_milli, decimals, ref_price_cents, stock_milli, location, expiry_tracked
+    SELECT id, code, former_codes, name, specification, barcode, inventory_unit, purchase_unit, purchase_factor_milli, decimals, ref_price_cents, stock_milli, location, expiry_tracked
     FROM materials WHERE active AND tracked`;
-  const byCodeOrName = codeNameIndex(mats);
+  const byCodeOrName = ledgerIndex(mats);
+  // 这些字段不在预览的物料摘要里。即使表中只写了编号，预览后换了规格、条码或换算也要重新核对。
+  const skuDetails: Pick<Mat, 'decimals' | 'purchaseFactorMilli'>[] = [];
   const depts = await db<{ id: number; name: string }[]>`SELECT id, name FROM departments WHERE active ORDER BY char_length(name) DESC, id`;
 
   const out: LedgerImportRow[] = rows.map((r) => {
     const issues: string[] = [];
     const warnings: string[] = [];
     if (!settings.directReceipt) issues.push('库管入库已在库存设置里关掉');
-    // 物料：物料编号（有这一列时）优先，其次名称；同名的按规格分
-    const name = named(r.cells, '物料名称').text;
-    const code = named(r.cells, '物料编号').text;
-    const spec = named(r.cells, '规格').text;
-    let material: Mat | null = null;
-    if (code) {
-      material = byCodeOrName.code(code);
-      if (!material) issues.push(`物料编号：「${code}」不在物料档案里（或已停用、不是库存物料）`);
-    } else if (!name) issues.push('物料名称：没填');
-    else {
-      let found = byCodeOrName.named(name);
-      if (found.length > 1 && spec) found = found.filter((m) => m.specification.trim() === spec);
-      if (found.length === 0) issues.push(`物料名称：「${name}」${spec ? `（规格 ${spec}）` : ''}不在物料档案里；先在「信息管理 → SKU 维护」里建档`);
-      else if (found.length > 1) issues.push(`物料名称：档案里有 ${found.length} 个「${name}」，请在「规格」写清是哪一个（${found.map((m) => m.specification || m.code).join('、')}）`);
-      else material = found[0]!;
+    const material = ledgerMaterial(byCodeOrName, (column) => named(r.cells, column).text, issues);
+    if (material) {
+      const { decimals, purchaseFactorMilli } = material;
+      skuDetails.push({ decimals, purchaseFactorMilli });
     }
     const decimalsOk = (milli: number) => !material || milli % 10 ** (3 - material.decimals) === 0;
     // 入库
@@ -241,7 +298,17 @@ async function plan(db: Db, sheet: Awaited<ReturnType<typeof readLedgerFile>>, f
     return {
       row: r.row,
       seq: named(r.cells, '序号').text,
-      material: material ? { id: Number(material.id), code: material.code, name: material.name, inventoryUnit: material.inventoryUnit, purchaseUnit: material.purchaseUnit } : null,
+      material: material
+        ? {
+            id: Number(material.id),
+            code: material.code,
+            name: material.name,
+            specification: material.specification,
+            barcode: material.barcode,
+            inventoryUnit: material.inventoryUnit,
+            purchaseUnit: material.purchaseUnit,
+          }
+        : null,
       supplier: supplier ? { id: Number(supplier.id), code: supplier.code, name: supplier.name } : null,
       location,
       locationBefore: material?.location ?? '',
@@ -302,7 +369,7 @@ async function plan(db: Db, sheet: Awaited<ReturnType<typeof readLedgerFile>>, f
     title: sheet.title,
     rows: out,
     digest: createHash('sha256')
-      .update(JSON.stringify({ rows: out, docs }))
+      .update(JSON.stringify({ rows: out, docs, skuDetails }))
       .digest('hex'),
     docs,
     issueCount,

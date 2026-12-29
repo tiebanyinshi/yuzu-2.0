@@ -7,15 +7,16 @@ import type { InTransitDays, InTransitLine, InTransitList } from '@shared/inboun
 import { formatQty } from '@shared/quantity';
 import { api, errorMessage } from '../../lib/api';
 import { DataTable } from '../../components/DataTable';
-import { Badge, Segmented } from '../../components/ui';
+import { Badge, Button, Segmented } from '../../components/ui';
 
 const qty = (l: InTransitLine, milli: number) => `${formatQty(milli)} ${l.inventoryUnit}`;
 
 export function InTransitTab() {
   const [days, setDays] = useState<InTransitDays>(30);
+  const [page, setPage] = useState(1);
   const list = useQuery({
-    queryKey: ['inv', 'in-transit', days],
-    queryFn: () => api.get<InTransitList>(`/api/inventory/in-transit?days=${days}`),
+    queryKey: ['inv', 'in-transit', days, page],
+    queryFn: () => api.get<InTransitList>(`/api/inventory/in-transit?days=${days}${page > 1 ? `&page=${page}` : ''}`),
   });
   const rows = list.data?.lines;
   const late = rows?.filter((l) => l.late).length ?? 0;
@@ -23,12 +24,15 @@ export function InTransitTab() {
     <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4 md:px-7" data-testid="in-transit-tab">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="text-[15px] font-bold">采购在途</h2>
-        <span className="text-[12.5px] text-ink-3">已确认、还没到齐的采购单；部门是这一行关联的需求单的申请部门，数量按库存单位</span>
+        <span className="text-[12.5px] text-ink-3">只列未收齐的物品，数量按库存单位。</span>
         <Segmented<`${InTransitDays}`>
           size="sm"
           className="ml-auto"
           value={`${days}`}
-          onChange={(v) => setDays(Number(v) as InTransitDays)}
+          onChange={(v) => {
+            setPage(1);
+            setDays(Number(v) as InTransitDays);
+          }}
           ariaLabel="看多近下的采购单"
           options={[
             { value: '7', label: '近 7 天' },
@@ -38,9 +42,20 @@ export function InTransitTab() {
           ]}
         />
       </div>
+      {(page > 1 || list.data?.nextPage) && (
+        <div className="flex flex-wrap items-center gap-3 text-[13px]">
+          <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>
+            上一页
+          </Button>
+          第 {page} 页
+          <Button size="sm" variant="secondary" disabled={!list.data?.nextPage} onClick={() => setPage(page + 1)}>
+            下一页
+          </Button>
+        </div>
+      )}
       {rows && rows.length > 0 && (
         <p className="text-[12.5px] text-ink-2" data-testid="in-transit-summary">
-          在途 <b className="num">{rows.length}</b> 行
+          {page > 1 || list.data?.nextPage ? '本页在途' : '在途'} <b className="num">{rows.length}</b> 行
           {late > 0 && (
             <>
               ，其中 <b className="num text-clay">{late}</b> 行过了预计到货日期
@@ -60,7 +75,7 @@ export function InTransitTab() {
         rowKey={(l) => l.poLineId}
         rowTestId={(l) => `in-transit-${l.poLineId}`}
         rowClassName={(l) => (l.late ? 'bg-clay/5' : undefined)}
-        empty={days === 0 ? '没有在途的采购' : `近 ${days} 天下的采购单都到齐了`}
+        empty={page > 1 ? '本页已无在途物品，请返回上一页' : days === 0 ? '没有在途的采购' : `近 ${days} 天下的采购单都到齐了`}
         emptyDescription="采购单确认以后、收货到齐以前算在途。"
         columns={[
           {
