@@ -20,6 +20,8 @@ function checkRun(r) {
   if (
     r.ok !== true ||
     r.consistent !== true ||
+    // 旧版无此三项，带任意一项时须完整核对。
+    (('submitted' in r || 'stored' in r || 'unacknowledged' in r) && (r.submitted !== r.completed || r.stored !== r.completed || r.unacknowledged !== 0)) ||
     r.acceptedPages !== r.users ||
     r.tillsDone !== r.tills ||
     r.unfinished !== 0 ||

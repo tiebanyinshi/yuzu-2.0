@@ -112,6 +112,16 @@ export function verifySales(receipts, rows) {
   return found.size === 0;
 }
 
+/** 用发出的操作编号核对，而非只查成功回包。中断时数据库里可能已有单，或仍在提交。 */
+export function reconcileCheckouts(keys, receipts, rows) {
+  const sent = new Set(keys);
+  const acknowledged = new Set(receipts.map((r) => r.key));
+  const stored = new Set(rows.map((r) => r.client_key));
+  const unacknowledged = [...stored].filter((key) => !acknowledged.has(key)).length;
+  const consistent = keys.length === sent.size && sent.size === acknowledged.size && keys.every((key) => acknowledged.has(key)) && verifySales(receipts, rows);
+  return { submitted: keys.length, stored: stored.size, unacknowledged, consistent };
+}
+
 // 压测脚本单独连接数据库，postgres.js 默认把 bigint 当字符串。接口要求数字，不能让挂账全被 400 拒绝。
 export function loadDish(row) {
   const id = Number(row?.id);

@@ -9,7 +9,7 @@ import http from 'node:http';
 import { parseArgs } from 'node:util';
 import postgres from 'postgres';
 import { gunzip } from 'node:zlib';
-import { checkoutMatches, loadResults, verifySales, loadDish } from './load-results.mjs';
+import { checkoutMatches, loadResults, reconcileCheckouts, loadDish } from './load-results.mjs';
 
 const { values: opt } = parseArgs({
   options: {
@@ -104,6 +104,7 @@ if (cashiers.length) {
 
 const stats = loadResults();
 const receipts = [];
+const checkoutKeys = [];
 let stopped = false;
 const started = Date.now();
 const end = started + (ramp + secs) * 1000;
@@ -189,7 +190,9 @@ async function sale(cookie, tag) {
   const preview = (await call(cookie, 'GET', `/api/frontdesk/checkout-preview?ids=${visit}`)).json;
   const amount = preview?.totalAmount;
   if (!Number.isSafeInteger(amount) || amount <= 0 || preview?.visits?.[0]?.visitId !== visit) return '核价';
+  if (stopped) return '结清';
   const key = randomUUID();
+  checkoutKeys.push(key);
   const r = await call(cookie, 'POST', '/api/frontdesk/checkouts', {
     clientKey: key,
     visitIds: [visit],
@@ -221,15 +224,18 @@ const report = stats.summary(tills, users);
 const elapsedMs = Date.now() - started;
 agent.destroy();
 const finished = receipts.slice();
-const rows = finished.length
+const sent = checkoutKeys.slice();
+const rows = sent.length
   ? await sql`SELECT c.id,c.client_key,c.status,c.total_amount,c.paid_amount,b.visit_id
-  FROM checkouts c JOIN checkout_bills b ON b.checkout_id = c.id WHERE c.client_key=ANY(${finished.map((r) => r.key)}::uuid[])`
+  FROM checkouts c LEFT JOIN checkout_bills b ON b.checkout_id = c.id WHERE c.client_key=ANY(${sent}::uuid[])`
   : [];
 await sql.end();
-const consistent = verifySales(finished, rows);
+const ledger = reconcileCheckouts(sent, finished, rows);
+const { consistent } = ledger;
+if (tills) console.log(`结清发出 ${ledger.submitted} 笔，有效回包 ${finished.length} 笔，核对时已落库 ${ledger.stored} 笔，其中未收到有效回包 ${ledger.unacknowledged} 笔`);
 const ok = report.ok && consistent;
 const rate = Math.round((report.completed * 100000) / Math.max(1, elapsedMs)) / 100;
-console.log(`首屏完成 ${report.acceptedPages}/${users}，收银回包与落库核对${consistent ? '相符' : '不符'}，每秒结清 ${rate} 单（含进场和收尾）`);
+console.log(`首屏完成 ${report.acceptedPages}/${users}，收银回包与落库核对${consistent ? '相符' : '未对齐，需按操作编号复核'}，每秒结清 ${rate} 单（含进场和收尾）`);
 console.table(report.routes.slice(0, 12));
 if (Object.keys(report.errors).length) console.log('异常计数（请求和流程分开统计）', report.errors);
 console.log(`普通请求发出 ${report.started}，完成 ${report.all?.count ?? 0}，未完成 ${report.pending}；长轮询完成 ${report.polls}，仍在等 ${report.waiting}`);
@@ -240,5 +246,5 @@ if (report.firstSales) console.log('每台首单毫秒', report.firstSales);
 if (report.laterSales) console.log('后续整单毫秒', report.laterSales);
 if (report.all) console.log('普通请求毫秒', report.all);
 console.log(ok ? '✓ 达标' : '✗ 没达标');
-if (opt.json) console.log(JSON.stringify({ ...report, ok, consistent, elapsedMs, rate, seed: opt.seed, users, tills, secs, ramp, tillPauseMs }));
+if (opt.json) console.log(JSON.stringify({ ...report, ok, ...ledger, elapsedMs, rate, seed: opt.seed, users, tills, secs, ramp, tillPauseMs }));
 process.exitCode = ok ? 0 : 1;
