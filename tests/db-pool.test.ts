@@ -70,6 +70,47 @@ describe('连接池', () => {
     });
   });
 
+  it('事务连接连续中断：排队写入接着办，未提交的回滚，已确认的各留一笔，两个名额都能再用', async () => {
+    await ctx.sql`CREATE TABLE pool_recovery (id int)`;
+    const confirmed: number[] = [];
+    await withPool({ max: 2 }, async (sql) => {
+      for (let round = 0; round < 3; round++) {
+        const id = round * 3;
+        await sql.begin(async (holding) => {
+          await holding`INSERT INTO pool_recovery VALUES (${id})`;
+          // 保持第一笔事务不动，第二笔占满剩余名额，第三笔只能等第二笔释放。
+          const events: string[] = [];
+          const interrupted = sql
+            .begin(async (tx) => {
+              await tx`INSERT INTO pool_recovery VALUES (${id + 1})`;
+              events.push('已写入未提交');
+              // 模拟回调一直等不到结果。只有 PostgreSQL 断开这笔空闲事务，排队者才能继续。
+              await tx`SET LOCAL idle_in_transaction_session_timeout = '150ms'`;
+              return new Promise<never>(() => {});
+            })
+            .finally(() => events.push('事务结束'));
+          const queued = sql.begin(async (tx) => {
+            events.push('排队者开始');
+            await tx`INSERT INTO pool_recovery VALUES (${id + 2})`;
+          });
+          const [lost, saved] = await Promise.allSettled([interrupted, queued]);
+          expect(lost).toMatchObject({ status: 'rejected', reason: { code: 'CONNECTION_CLOSED' } });
+          expect(saved).toMatchObject({ status: 'fulfilled' });
+          expect(events).toEqual(['已写入未提交', '事务结束', '排队者开始']);
+        });
+        confirmed.push(id, id + 2);
+        const rows = await ctx.sql<{ id: number }[]>`SELECT id FROM pool_recovery ORDER BY id`;
+        expect(rows.map((row) => row.id)).toEqual(confirmed);
+      }
+      // 同时借满两条事务连接，避免串行查询只用一个名额也能通过。
+      await sql.begin(async (first) => {
+        const [a] = await first`SELECT pg_backend_pid() AS pid`;
+        const [b] = await sql.begin(async (second) => second`SELECT pg_backend_pid() AS pid`);
+        expect(a!.pid).not.toBe(b!.pid);
+      });
+    });
+  });
+
   it('计时器还没来得及执行时也不能让过期的请求拿走名额，后面有效的请求能接着用', async () => {
     await withPool({ max: 2, poolWaitMs: 5_000 }, async (sql) => {
       const [a, b] = await Promise.all([sql.reserve(), sql.reserve()]);
