@@ -1,7 +1,7 @@
 {
   "name": "yuzu-netcafe-shell",
   "productName": "汤崎机位",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "汤崎机位 · 隔离联测",
   "author": "Yuzu",
@@ -11,7 +11,7 @@
     "wallpaper": "npm run build && node wallpaper.mjs --png",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "npm run build && electron .",
-    "dist": "npm run build && electron-builder --win --dir --x64 --publish never"
+    "dist": "npm run build && node build-guard.mjs && electron-builder --win --dir --x64 --publish never"
   },
   "devDependencies": {
     "@types/node": "22.20.5",
@@ -37,7 +37,22 @@
       "dist/Tangqi.svg",
       "package.json"
     ],
-    "extraFiles": ["Setup.cmd", "Preview.cmd", "README.md"],
+    "extraFiles": [
+      "Setup.cmd",
+      "Preview.cmd",
+      "Library.cmd",
+      "Install-Guard.ps1",
+      "Remove-Guard.ps1",
+      "README.md",
+      {
+        "from": "dist/guard",
+        "to": ".",
+        "filter": [
+          "TangqiSeatGuard.exe",
+          "LICENSE-*.txt"
+        ]
+      }
+    ],
     "win": {
       "signAndEditExecutable": false
     }

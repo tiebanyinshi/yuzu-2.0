@@ -60,6 +60,7 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
     }, seat);
   await page.goto('/netcafe/seat');
   await expect(page.getByText('请到前台刷手牌开台')).toBeVisible();
+  await expect(page.getByText(/开台后可使用 Windows 桌面/)).toBeVisible();
   await expect(page.locator('time')).toHaveText('00:00');
   await expect(page.getByText(screen.tariff!)).toBeVisible();
   await expect(page.locator('footer')).toHaveText(screen.tariff!);
@@ -76,6 +77,7 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
     nextExtraAt: '2026-12-27T12:01:00.000Z',
   };
   await setSeat(active);
+  await expect(page.getByRole('heading', { name: '汤崎游戏库' })).toBeVisible();
   await expect(page.getByText('N003', { exact: true })).toBeVisible();
   await expect(page.getByText('02:00:00')).toBeVisible();
   await expect(page.getByText('20:01')).toBeVisible();
