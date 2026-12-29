@@ -100,6 +100,22 @@ test.describe('WCP 应用工作台：差评公示', () => {
 
     // 未闭环允许修改差评信息，且状态下拉支持从待部门回复一步直接选择已闭环（3A + 4A）
     await expect(page.getByTestId('cs-edit-open')).toBeVisible();
+    await page.getByTestId('cs-edit-open').click();
+    await expect(page.locator('#cs-edit-content')).toHaveValue(content);
+    await expect(page.getByTestId('cs-edit-dept-front')).toBeChecked();
+    await expect(page.getByTestId('cs-edit-dept-kitchen')).toBeChecked();
+    // 原图已占一个名额，只发剩余三张。不能先上传四张再丢掉最后一张。
+    let uploads = 0;
+    await page.route('**/api/oa/attachments', (route) => {
+      if (route.request().method() === 'POST') uploads++;
+      return route.continue();
+    });
+    await page.getByTestId('cs-edit-images-input').setInputFiles(Array.from({ length: 4 }, (_, i) => ({ name: `extra-${i}.png`, mimeType: 'image/png', buffer: TINY_PNG })));
+    await expect(page.getByTestId('cs-edit-form')).toContainText('多的 1 张没加');
+    await page.getByTestId('cs-edit-submit').click();
+    await expect(panel.locator('img[alt^="差评图片 "]')).toHaveCount(4);
+    expect(uploads).toBe(3);
+    await page.unroute('**/api/oa/attachments');
     const options = await page.locator('#cs-status-next option').allTextContents();
     expect(options).toEqual(['待部门回复（不改）', '已核实', '整改中', '已闭环']);
 
