@@ -18,7 +18,7 @@ const short = (at: string) => formatDateTime(at);
 export function StudioSection() {
   const q = useQuery({ queryKey: ['studio', 'overview'], queryFn: () => api.get<StudioOverview>('/api/studio') });
   return (
-    <AdminPage section="studio" description="设计师在系统里直接改版面：所见即所得，改完自己发布（平板回到起始页时换成新样子），改坏了一键回到上一版。点菜、下单这些逻辑不开放，只改长什么样、放在哪。">
+    <AdminPage section="studio" description="平板返回起始页时更新版面，可回退到上一版。">
       <div className="space-y-4" data-testid="studio-section">
         {!q.data ? (
           q.isError ? (

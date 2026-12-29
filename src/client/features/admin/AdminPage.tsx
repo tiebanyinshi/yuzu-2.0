@@ -108,7 +108,7 @@ export const adminRoutes: RouteObject[] = [
   {
     path: 'staff',
     element: (
-      <AdminPage section="staff" description="员工账号（先选部门、再选岗位）、重置密码；岗位能做什么见「岗位权限」。">
+      <AdminPage section="staff">
         <StaffTab />
       </AdminPage>
     ),
@@ -144,7 +144,7 @@ export const erpBoardAdminRoutes: RouteObject[] = [
   {
     path: 'admin/audit',
     element: (
-      <AdminPage section="audit" wide description="登录、授权、规则与价目变动、会员与收银操作的记录。">
+      <AdminPage section="audit" wide>
         <AuditTab />
       </AdminPage>
     ),

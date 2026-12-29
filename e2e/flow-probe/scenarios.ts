@@ -848,17 +848,8 @@ export const SCENARIOS: Scenario[] = [
         await openNav(p, 'CRM 设置');
         await p.getByRole('link', { name: '房间', exact: true }).first().click();
       });
-      // 店主 2026-12-16（JG1、JG2）起「客房」页签平时不画在页签条上：入口在「价格表」页下面「原来的配置 → 客房」，点进去页签才出来
-      await c.step('点「客房」：页签条上没有就点下面「原来的配置 → 客房」', async () => {
-        const tab = p
-          .getByRole('link', { name: '客房', exact: true })
-          .or(p.getByRole('tab', { name: '客房', exact: true }))
-          .or(p.getByRole('button', { name: '客房', exact: true }))
-          .first();
-        if (!(await tab.isVisible({ timeout: 3_000 }).catch(() => false))) {
-          c.find('不好懂', '「房间」页的「客房」页签平时不显示，入口在「价格表」页下面「原来的配置 → 客房」；叫「原来的」像旧功能，配置人员容易漏');
-          await p.getByRole('navigation', { name: '原来的配置' }).getByRole('link', { name: /^客房/ }).click();
-        } else await tab.click();
+      await c.step('房间与床位 → 客房', async () => {
+        await p.getByRole('navigation', { name: '房间与床位' }).getByRole('link', { name: '客房', exact: true }).click();
         await p.getByText('房型与房价', { exact: true }).waitFor();
         await p
           .getByRole('button', { name: /新建房型|新增房型|加一个房型|添加房型/ })
@@ -869,7 +860,7 @@ export const SCENARIOS: Scenario[] = [
       await c.step('点新建房型', () =>
         p
           .getByRole('button', { name: /新建房型|新增房型|加一个房型|添加房型/ })
-          // 「价格表」页签（藏着）的「原来的配置」里也有一个「新建房型」：只点看得见的
+          // 「价格表」页签（藏着）的「房间与床位」里也有一个「新建房型」：只点看得见的
           .filter({ visible: true })
           .first()
           .click(),

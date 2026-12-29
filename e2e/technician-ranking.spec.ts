@@ -94,7 +94,8 @@ test.describe('技师板块第 5 批：名册对客资料与后台技师榜单',
       const rules = page.getByTestId('ranking-rules');
       await expect(rules).toBeVisible();
       await expect(page.getByTestId('ranking-photos')).toBeVisible();
-      await expect(page.locator('main')).toContainText('客人看的屏上的技师榜单');
+      await expect(page.getByRole('heading', { level: 1, name: '对客屏' })).toBeVisible();
+      await expect(rules.getByText('技师榜单', { exact: true })).toBeVisible();
       await expect(page.locator('main')).not.toContainText('座位屏');
       // 有照片、开了展示：不在「上不了」的名单里
       await expect(page.getByTestId('ranking-photos').getByText(NO, { exact: true })).toHaveCount(0);

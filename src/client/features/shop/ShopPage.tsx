@@ -124,8 +124,8 @@ function useCart() {
 /** 旧地址「物料主档」：没有「查看库存」的人进不了信息管理，说一声去哪、找谁开，不悄悄跳走 */
 function MaterialsMoved() {
   return (
-    <Notice tone="info" title="物料档案并进了「信息管理 → SKU 维护」" data-testid="shop-materials-moved">
-      采购商城原来的「物料主档」与库存的物料档案合成一份（2026-12-09），在 ERP「信息管理 → SKU 维护」的物品资料里；那里要「查看库存」权限，需要的话请店长在岗位权限里打开。
+    <Notice tone="info" title="无权查看物料档案" data-testid="shop-materials-moved">
+      访问「信息管理 → SKU 维护」需要「查看库存」权限。
     </Notice>
   );
 }
@@ -235,10 +235,7 @@ export function ShopPage() {
   else if (path === 'materials') body = canInfo ? <Navigate to={MATERIAL_ARCHIVE_PATH} replace /> : canAdminView ? <MaterialsMoved /> : <Navigate to={BASE} replace />;
   else body = <Navigate to={BASE} replace />;
   return (
-    <ErpPage
-      title="采购商城"
-      description="选品比价、加清单、提采购需求；已录入的物品没有报价、仓库没货也能直接下单（先核库：有货领用，没货推荐平替，都没有再采购），没录入的才走自主申请。提交后就是一张采购需求单，主管确认、核库、采购审核照常办。"
-    >
+    <ErpPage title="采购商城" description="提交后生成采购需求单。先核库存，有货领用，缺货再选替代品或采购。">
       {nav}
       {/* 结果待确认的提交：与 ERP 其他单据同一套（本机先存、读回核对再发；查回、原样重提、确认作废） */}
       <ErpPendingPanel

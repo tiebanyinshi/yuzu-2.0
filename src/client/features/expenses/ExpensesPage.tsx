@@ -63,7 +63,7 @@ function ClaimsPage() {
     <ErpPage
       tabs={<ExpenseTabs active="claims" />}
       title="费用报销"
-      description="一次支出一张报销单：按次或按现付供应商的采购单；都要负责人审批（自己不能确认自己的）。用备用金付的，平账在「备用金」里看。"
+      description="本人不能确认自己的报销。备用金支出在「备用金」平账。"
       actions={
         <div className="flex flex-wrap gap-2">
           {session.erpModules.includes('invoices') && (

@@ -44,7 +44,7 @@ export function ReceivablesPage() {
   return (
     <ErpPage
       title="应收与挂账"
-      description="协议单位挂账（前台结账时选「挂账」）、回款登记与核销、平台团购回款与账龄。挂账算营业额、不算实收；回款在这里登记，不进前台交班、日结。"
+      description="挂账计入营业额，不计实收。回款不计入前台交班和日结。"
       actions={
         manage && (
           <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="ar-account-new">

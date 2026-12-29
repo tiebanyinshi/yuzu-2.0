@@ -36,7 +36,7 @@ function AnnouncementListPage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="公司公告" subtitle="置顶公告排在最前；点开查看正文与附件后自动记已读" />
+        <PageHeader dateMode="calendar" title="公司公告" subtitle="打开公告后自动标为已读。" />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7">
         <div className="flex items-center justify-between gap-2">

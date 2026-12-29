@@ -47,7 +47,7 @@ export function DeptCountPage() {
   return (
     <ErpPage
       title={dept ? `${dept.name}盘点` : '部门盘点'}
-      description="一处一处盘：对的不用填，只填有差异的。"
+      description="只填盘点差异。"
       actions={
         departments.length > 1 && dept ? (
           <div className="flex flex-wrap items-center gap-3">

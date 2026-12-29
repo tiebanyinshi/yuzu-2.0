@@ -217,7 +217,7 @@ export function RoomBillingRulesCard() {
       {/* 店主 2026-12-16 JG12（5d-4）：规则页只留跟价钱无关的。原来的房费设置结账照旧按它收，门店打开「新房费计价」、5e 接上价格表以后才清，先收在这里 */}
       <details className="group rounded-lg border border-line" data-testid="rc-rule-legacy-fees">
         <summary className="tap relative cursor-pointer list-none px-3 py-2.5 text-[13.5px] font-semibold text-ink-2" data-testid="rc-rule-legacy-fees-toggle">
-          原来的房费设置（没开「新房费计价」时结账按这里；打开以后开的技师房照价格表收）
+          技师房费（未启用「新房费计价」时生效）
         </summary>
         <div className="space-y-4 border-t border-line px-3 py-3">
           <div className="grid gap-4 sm:grid-cols-3">
@@ -326,7 +326,7 @@ export function RoomBillingRulesCard() {
 
 /** 虫洞位的业态那一格的说明：种类是虫洞的房型管的业态不用写在这里（2d，FJ21） */
 const wormholeHint = (kindTypes: readonly string[]) =>
-  kindTypes.length ? `多个用顿号分开；种类是虫洞的房型管的「${kindTypes.join('」「')}」不用写在这里，也算虫洞位` : '多个用顿号分开；也可以在价格表下面「原来的配置」的房型树里把房型的种类选成虫洞';
+  kindTypes.length ? `多个用顿号分开；种类是虫洞的房型管的「${kindTypes.join('」「')}」不用写在这里，也算虫洞位` : '多个用顿号分开；也可以在价格表下面「房间与床位」的房型树里把房型的种类选成虫洞';
 
 /** 「排房与清扫」：开单派钟、排房、清扫与虫洞 */
 export function RoomArrangeRulesCard() {

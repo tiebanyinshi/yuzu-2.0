@@ -3,7 +3,7 @@
 // 客房（客房的房型房价与房间，第 2 批并进「房型与房价」）、休息大厅（床位分区，原在房态规则下面）、渠道（OTA）、导入导出（原「空间台账 → 导入」）。
 // 旧地址：/admin/rooms/rooms → 客房；/admin/spaces/room-categories、room-rules、import 在空间台账那边跳过来。
 //
-// 客房（S7，v0.7.4，见 docs/ROOMS.md）：客房规则（只有店主能改：开关、退房时间、加收一晚的时刻、钟点房宽限、入住默认押金）、
+// 客房（S7，v0.7.4，见 docs/ROOMS.md）：客房规则（只有店主能改：开关、退房时间、加收一晚的时刻、钟点房宽限）、
 // 房型与房价（全天房每晚、钟点房每段；能管理价目的岗位）、房间（房号、楼层、房型）。
 // 房型、房间停用不删除，历史入住单与结账单照常显示；有人住的房间不能停用、不能改房型；改房价只影响之后的入住。
 // v0.7.14：房间挂接空间台账里的「客房」空间（RQ-003 剩余项），挂上后房号就是空间编码；台账里有客房后新建房间必须选空间；
@@ -59,32 +59,18 @@ import { AddButton, DialogActions, EditButton, OnOffSwitch, RuleRow, WithUnit, o
 import { useSaving } from './useSaving';
 import { clockMinute } from './listOps';
 
-/**
- * 二级页签（8.0.17，写进地址 /admin/rooms/<页签>）。店主 2026-12-15（FJ1）：第一个是房型与房价的树，规则分三组放一页，导入导出放最后。
- * 规则、客房、休息大厅、导入导出第一次点到才挂上（lazy）：每张卡各自取数，不点不取
- */
+// 价格表下的四个入口共用页签登记，直接打开书签时仍可定位。
 const ROOM_TABS = [
-  // 店主 2026-12-16（JG1、JG2）：8 个页签收成 4 个——价格表、项目与房间、规则、渠道。客房、休息大厅、台位、导入导出并进价格表的组；
-  // 它们原来的配置结账照旧在用（门店打开「新房费计价」、5e 接上价格表以前），先不画在页签条上、地址照样认，价格表页下面「原来的配置」能点开
   { key: 'types', label: '价格表' },
   { key: 'items', label: '项目与房间' },
   { key: 'rules', label: '规则' },
-  // 8.0.21 OTA 渠道：渠道、佣金、渠道房型 → 本店房型的对照
   { key: 'channels', label: '渠道' },
   { key: 'hotel', label: '客房', hidden: true },
   { key: 'hall', label: '休息大厅', hidden: true },
-  // 2g（FJ25、FJ49）：台位的台位号与收费，《台位与价格》导出在这里
   { key: 'tables', label: '台位', hidden: true },
   { key: 'import', label: '导入导出', hidden: true },
 ];
-
-/** 价格表页下面「原来的配置」：收进价格表以前的几页（结账照旧按它们） */
-const LEGACY_PAGES = [
-  { key: 'hotel', label: '客房', hint: '客房房型、房价与房间' },
-  { key: 'hall', label: '休息大厅', hint: '床位分区' },
-  { key: 'tables', label: '台位', hint: '台位号与台位价' },
-  { key: 'import', label: '导入导出', hint: '《房间与房价》《台位与价格》与导入记录、结果待确认' },
-];
+const ROOM_LINKS = ROOM_TABS.filter((tab) => tab.hidden);
 
 /** 改版前的页签地址：原「房间」页签（客房的房间清单）去「客房」 */
 const LEGACY_ROOM_TABS: Record<string, string> = { rooms: 'hotel' };
@@ -93,13 +79,13 @@ export function RoomsSection() {
   const { tab } = useParams();
   if (tab && LEGACY_ROOM_TABS[tab]) return <Navigate to={`${ADMIN_SECTIONS.rooms.path}/${LEGACY_ROOM_TABS[tab]}`} replace />;
   return (
-    <AdminPage section="rooms" wide description="所有房间、床位、台位在这里配：房型、房间、房价、开房与排房规则；楼层与区域在「空间台账」。" tabs={ROOM_TABS}>
+    <AdminPage section="rooms" wide tabs={ROOM_TABS}>
       <PriceSyncNotice className="mb-5" />
       <SubPane tab="types" className="space-y-6">
         <RoomPriceTableCard />
-        <RuleGroup title="原来的配置" hint="价格表接管以前的配置，结账照旧按这里；导入店里的价格表、门店打开「新房费计价」以后不再用" testId="room-legacy-types">
-          <nav aria-label="原来的配置" className="flex flex-wrap gap-2" data-testid="room-legacy-pages">
-            {LEGACY_PAGES.map((p) => (
+        <RuleGroup title="房间与床位" testId="room-legacy-types">
+          <nav aria-label="房间与床位" className="flex flex-wrap gap-2" data-testid="room-legacy-pages">
+            {ROOM_LINKS.map((p) => (
               <Link
                 key={p.key}
                 to={`${ADMIN_SECTIONS.rooms.path}/${p.key}`}
@@ -107,7 +93,6 @@ export function RoomsSection() {
                 data-testid={`room-legacy-${p.key}`}
               >
                 <span className="font-semibold text-ink">{p.label}</span>
-                <span className="ml-2 text-ink-3">{p.hint}</span>
               </Link>
             ))}
           </nav>
@@ -126,7 +111,7 @@ export function RoomsSection() {
         <RuleGroup title="排房与清扫" hint="开单派钟、自动排房、清扫查房、虫洞" testId="room-rules-arrange">
           <RoomArrangeRulesCard />
         </RuleGroup>
-        <RuleGroup title="客房" hint="退房时间、加收一晚、钟点房宽限、入住默认押金" testId="room-rules-hotel">
+        <RuleGroup title="客房" hint="退房时间、加收一晚、钟点房宽限" testId="room-rules-hotel">
           <RulesCard />
         </RuleGroup>
       </SubPane>
@@ -151,12 +136,12 @@ export function RoomsSection() {
 }
 
 /** 规则的一组：标题、一句说明，下面是这一组的卡 */
-function RuleGroup({ title, hint, testId, children }: { title: string; hint: string; testId: string; children: ReactNode }) {
+function RuleGroup({ title, hint, testId, children }: { title: string; hint?: string; testId: string; children: ReactNode }) {
   return (
     <section className="space-y-3" aria-label={title} data-testid={testId}>
       <div>
         <h2 className="text-[16px] font-bold text-ink">{title}</h2>
-        <p className="text-[12.5px] text-ink-3">{hint}</p>
+        {hint && <p className="text-[12.5px] text-ink-3">{hint}</p>}
       </div>
       {children}
     </section>
@@ -179,14 +164,13 @@ function RulesCard() {
   const qc = useQueryClient();
   const toast = useToast();
   const admin = useRoomsAdmin();
-  const [draft, setDraft] = useState<{ enabled: boolean; checkout: string; lateFull: string; grace: string; deposit: string } | null>(null);
+  const [draft, setDraft] = useState<{ enabled: boolean; checkout: string; lateFull: string; grace: string } | null>(null);
   const { busy, error, run } = useSaving();
   const toDraft = (r: RoomRules) => ({
     enabled: r.enabled,
     checkout: minuteText(r.checkoutMinute),
     lateFull: minuteText(r.lateFullMinute),
     grace: String(r.hourlyGraceMinutes),
-    deposit: r.defaultDeposit ? centsToInput(r.defaultDeposit) : '0',
   });
   if (admin.data && !draft) setDraft(toDraft(admin.data.rules));
   if (!draft || !admin.data) return <Skeleton className="h-48" />;
@@ -194,7 +178,6 @@ function RulesCard() {
   const checkoutMinute = clockMinute(draft.checkout);
   const lateFullMinute = clockMinute(draft.lateFull);
   const grace = Number(draft.grace);
-  const deposit = parseYuan(draft.deposit || '0');
   const problem =
     checkoutMinute === null || lateFullMinute === null
       ? '时间格式为 时:分，例如 12:00'
@@ -202,11 +185,9 @@ function RulesCard() {
         ? '加收一晚的时刻要晚于退房时间'
         : !Number.isInteger(grace) || grace < 0 || grace > 120
           ? '宽限分钟要在 0 到 120 之间'
-          : deposit === null || deposit < 0
-            ? '默认押金不正确'
-            : null;
+          : null;
   const next: RoomRules | null =
-    problem === null ? { enabled: draft.enabled, checkoutMinute: checkoutMinute!, lateFullMinute: lateFullMinute!, hourlyGraceMinutes: grace, defaultDeposit: deposit! } : null;
+    problem === null ? { enabled: draft.enabled, checkoutMinute: checkoutMinute!, lateFullMinute: lateFullMinute!, hourlyGraceMinutes: grace, defaultDeposit: admin.data.rules.defaultDeposit } : null;
   const dirty = !!next && JSON.stringify(next) !== JSON.stringify(admin.data.rules);
   const set = (patch: Partial<typeof draft>) => setDraft({ ...draft, ...patch });
   const activeRooms = admin.data.rooms.filter((r) => r.active).length;
@@ -280,14 +261,6 @@ function RulesCard() {
               data-testid="rooms-grace"
             />
           </WithUnit>,
-          true,
-        )}
-        {row(
-          '入住默认押金',
-          '新版入住不收押金：要收押金，到收银台用「押金」命令收。这一项现在只是记下的默认金额，填 0 为默认不收（住客都有手牌，离店前在前台结清）。',
-          <div className="w-[140px]">
-            <MoneyInput value={draft.deposit} onChange={(e) => set({ deposit: e.target.value })} disabled={!editable} aria-label="默认押金" className="h-10" data-testid="rooms-default-deposit" />
-          </div>,
           true,
         )}
       </div>

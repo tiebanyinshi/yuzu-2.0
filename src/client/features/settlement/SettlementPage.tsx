@@ -60,7 +60,6 @@ export function SettlementPage() {
     <>
       <PageHeader
         title="日结"
-        subtitle="先看清当天，再定位明细与异常"
         actions={
           <div className="flex gap-2">
             {s.data && (

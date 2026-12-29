@@ -60,7 +60,6 @@ export function OrdersPanel() {
     <>
       <PageHeader
         title="流水"
-        subtitle="按单号、手牌号、手机号、称呼查账单，点开看每一行消费"
         actions={
           can('ledger.export') && (
             <Button

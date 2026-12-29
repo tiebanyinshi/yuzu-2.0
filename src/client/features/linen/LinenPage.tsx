@@ -62,7 +62,6 @@ export function LinenPage() {
       <PageHeader
         dateMode="calendar"
         title="布草洗涤"
-        subtitle="浴巾、浴衣、床品这些来回洗的东西：在店多少、在洗多少、洗涤厂手里还有几件；洗涤费按月对账"
         actions={
           manage && (
             <span className="flex flex-wrap gap-2">

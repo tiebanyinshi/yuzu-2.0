@@ -59,7 +59,6 @@ export function ContractsPage() {
   return (
     <ErpPage
       title="合同"
-      description="合同台账与四要素（单价、付款节点、质保、验收），法务按审查清单逐条审；签署、用印、扫描件归档；采购单可以挂合同、按单价表核对。"
       actions={
         <span className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" icon={<FileText className="size-4" />} onClick={() => setDocTemplatesOpen(true)} data-testid="doc-templates-open">

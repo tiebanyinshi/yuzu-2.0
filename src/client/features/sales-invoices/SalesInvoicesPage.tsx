@@ -50,7 +50,7 @@ export function SalesInvoicesPage() {
   const counts = list.data?.counts;
   const allinpay = list.data?.provider === 'allinpay';
   return (
-    <ErpPage title="开票" description="客人的开票申请：前台在结账记录、充值记录上申请，协议单位按回款申请。可开金额只算实收（储值在充值时开、挂账按回款开）。同一笔只能开一次，开错了作废后重新申请。">
+    <ErpPage title="开票" description="按实收开票，储值在充值时开，挂账按回款开。每笔限一次，开错须先作废。">
       <div className="space-y-4" data-testid="sales-invoices-page">
         {allinpay && <EinvoiceSettingsCard />}
         {list.data && !allinpay && (

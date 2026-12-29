@@ -379,9 +379,6 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     { hint: '夜审也在加收一晚的时刻以后做' },
   );
   room('room_rules.hourlyGraceMinutes', '钟点房超时宽限', ['hourlyGraceMinutes'], (r) => `${r.hourlyGraceMinutes} 分钟`, { hint: '超过已付时段加宽限才按段补' });
-  room('room_rules.defaultDeposit', '入住默认押金', ['defaultDeposit'], (r) => (r.defaultDeposit ? `默认收 ${formatYuan(r.defaultDeposit)}` : '默认不收'), {
-    hint: '新版入住不收押金，到收银台用「押金」命令收；住客都有手牌、离店前在前台结清',
-  });
   // ── 预约（v0.7.28 ③，N4）──
   const booking = sheet(await loadBookingRules(db), DEFAULT_BOOKING_RULES, { group: 'bookings', section: 'bookings', metaKey: 'booking_rules' });
   const windowText = (r: BookingRules) => `${r.openTime}–${r.closeTime}，每 ${r.slotMinutes} 分钟一格，最远约 ${r.maxDaysAhead} 天后`;

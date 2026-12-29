@@ -86,7 +86,7 @@ export function DiningSection() {
   const tabs = diningAdminTabs(can);
   const has = (k: string) => tabs.some((t) => t.key === k);
   return (
-    <AdminPage section="dining" description="餐饮设置（出品与桌台规则、档口与出单、传菜单、水吧杯贴、平板点餐）、全部菜品、桌台。" tabs={tabs}>
+    <AdminPage section="dining" tabs={tabs}>
       {has('settings') && (
         <SubPane tab="settings" className="space-y-5">
           <RulesCard />
@@ -306,7 +306,7 @@ function RulesCard() {
         )}
         {row(
           '水吧赠饮',
-          '选了门票的客人（免票的除外），水吧勾了「参与水吧赠送」的收费饮品：入场后第一杯就免，从免费那一单下单起满这么多小时以后点的再免一杯，不累计；一次点几杯免最贵的一杯，小票上标【赠】（店主 2026-12-13，取代首杯免费）。哪些饮品参与在「菜品管理」里勾。',
+          '选了门票的客人（免票的除外），水吧勾了「参与水吧赠送」的收费饮品：入场后第一杯就免，从免费那一单下单起满这么多小时以后点的再免一杯，不累计；一次点几杯免最贵的一杯，小票上标【赠】。哪些饮品参与在「菜品管理」里勾。',
           <span className="flex shrink-0 items-center gap-2 whitespace-nowrap">
             <OnOffSwitch ariaLabel="水吧赠饮" value={draft.firstCupFree} onChange={(on) => full && set({ firstCupFree: on })} on="赠饮" off="都照价" disabled={!full} />
             <span className="text-[13px] text-ink-3">每</span>

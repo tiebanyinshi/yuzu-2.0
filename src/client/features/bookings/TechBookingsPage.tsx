@@ -81,7 +81,6 @@ export function TechBookingsPage() {
     <>
       <PageHeader
         title="预约技师"
-        subtitle="技师预约的下单、接单、确认与到店"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" icon={<Plus className="size-4" />} onClick={() => setBatching(true)} data-testid="tb-batch">

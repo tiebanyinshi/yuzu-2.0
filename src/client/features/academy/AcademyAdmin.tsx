@@ -50,7 +50,7 @@ const TABS: readonly SubTab[] = [
 
 export function AcademyAdmin() {
   return (
-    <AdminPage section="academy" wide tabs={TABS} description="课程按「学习地图 → 课程 → 课时 → 题库」组织；指派给部门 / 岗位 / 个人就成了员工的必修，新员工自动带上。员工在「WCP → 学堂」学。">
+    <AdminPage section="academy" wide tabs={TABS} description="指派的课程为必修，新入职员工自动加入。">
       <AcademyOpsPanel />
       <SubPane tab="courses">
         <CoursesTab />

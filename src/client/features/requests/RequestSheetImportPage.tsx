@@ -62,11 +62,7 @@ export function RequestSheetImportPage() {
   const lineCount = preview ? preview.rows.length : 0;
   return (
     <>
-      <PageHeader
-        dateMode="calendar"
-        title={<BackTitle to="/erp/requests/new" back="返回提需求" title="导入表格" />}
-        subtitle="按模板一次填好多行需求，导入后都是待审核的需求单（与手填的一样审核、截单）"
-      />
+      <PageHeader dateMode="calendar" title={<BackTitle to="/erp/requests/new" back="返回提需求" title="导入表格" />} subtitle="导入后生成待审核的需求单。" />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1180px] space-y-4 px-5 py-5 md:px-7" data-testid="request-sheet">
           <ErpPendingPanel types={['purchase_request']} className="space-y-2" onFound={(_, ref) => navigate(`/erp/requests?request=${ref.refId}`)} />

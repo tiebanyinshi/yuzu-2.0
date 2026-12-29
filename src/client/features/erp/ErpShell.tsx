@@ -341,7 +341,7 @@ function ErpModuleGate({ module, children }: { module: ErpModuleKey | null; chil
       <div className="mx-auto w-full max-w-[720px] px-5 py-8" data-testid="erp-module-off">
         <Notice tone="info" title={`ERP 的「${def.label}」模块没有开启`}>
           {def.requires.length ? `它依赖「${def.requires.map((r) => ERP_MODULES[r].label).join('」「')}」模块。` : ''}
-          模块开关页已经拿掉（店主 2026-12-09）；要使用请联系系统管理员开启。
+          请联系系统管理员开启。
         </Notice>
       </div>
     );

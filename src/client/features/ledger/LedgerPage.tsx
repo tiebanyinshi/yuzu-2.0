@@ -72,7 +72,6 @@ function BalanceLedger() {
     <>
       <PageHeader
         title="流水"
-        subtitle="每一笔余额变化都在这里，按营业日核对"
         actions={
           can('ledger.export') && (
             <Button size="sm" variant="secondary" icon={<Download className="size-4" />} onClick={() => downloadUrl(`/api/ledger/export?date=${date}`)}>

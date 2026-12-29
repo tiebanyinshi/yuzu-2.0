@@ -53,12 +53,7 @@ export function ApprovalAdminSection() {
     ...(can('oa.templates') ? [{ key: 'templates', label: <span data-testid="oaa-tab-templates">模板设置</span> }] : []),
   ];
   return (
-    <AdminPage
-      section="oaApprovals"
-      wide
-      tabs={tabs}
-      description="查全部审批单、看本月数量与超时；新建与设计审批流程模板（可从通用审批模型开始），设置内置模板的审批人与抄送。员工在「办公 → 审批」里按功能区发起与审批。"
-    >
+    <AdminPage section="oaApprovals" wide tabs={tabs}>
       <Body fallback={tabs[0]?.key ?? 'all'} />
     </AdminPage>
   );

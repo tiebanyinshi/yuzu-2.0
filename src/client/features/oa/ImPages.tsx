@@ -110,7 +110,7 @@ function ImListPage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="消息" subtitle="同事之间单聊、群聊；图片与文件只有会话里的人看得到" />
+        <PageHeader dateMode="calendar" title="消息" subtitle="仅会话成员可查看图片和文件。" />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7">
         <MessagesTabBar active="im" />

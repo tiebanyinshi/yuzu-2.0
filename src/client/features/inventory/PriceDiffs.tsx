@@ -241,7 +241,7 @@ export function PriceDiffsPage() {
   if (!allowed) return <Navigate to="/purchasing" replace />;
   return (
     <>
-      <PageHeader dateMode="calendar" title="采购" subtitle="库管收货时照送货单填的价，和采购单不一样的在这里确认" />
+      <PageHeader dateMode="calendar" title="采购" />
       <PurchasingTabs active="prices" />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7" data-testid="price-diffs-page">
         <div className="max-w-3xl space-y-3">

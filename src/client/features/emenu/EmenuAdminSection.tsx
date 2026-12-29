@@ -111,7 +111,6 @@ export function EmenuAdminSection() {
       section="emenu"
       wide
       tabs={tabs}
-      description="餐桌平板上的电子菜单（统一适配 Apple iPad Pro 11 英寸第一代 · 2388 × 1668 横屏）：几份菜单各管哪些位置和时间段、每一页的版面放哪几道菜、忌口与起菜方式的英文；每道菜的图片、英文、介绍在「菜品图文」里补。价格、沽清、上下架、出餐时间跟着菜品走。"
       actions={
         <a
           href="/emenu"

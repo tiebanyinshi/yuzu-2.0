@@ -117,9 +117,7 @@ export function PaymentRulesCard() {
     <Card className="space-y-5 p-5" data-testid="payment-rules">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[15px] font-bold">付款规则</h2>
-        <span className="text-[12.5px] text-ink-3">
-          {editable ? '店主 2026-11-10 定：照默认，下面几项有争议的在这里改；改了立即生效，已经提交的申请、已经放行的三单不回头改' : '只能看：改付款规则要「修改经营规则设置」（默认只有店主）'}
-        </span>
+        <span className="text-[12.5px] text-ink-3">{editable ? '保存后立即生效，已提交的申请和已放行的三单不受影响。' : '只能看：改付款规则要「修改经营规则设置」（默认只有店主）'}</span>
         {editable && (
           <Button variant="primary" size="sm" className="ml-auto" loading={busy} onClick={() => void save()} data-testid="payment-rules-save">
             保存规则
@@ -212,10 +210,9 @@ export function PaymentRulesCard() {
       </section>
 
       <section className="space-y-3 rounded-lg border border-line p-4" data-testid="pay-rules-days-section">
-        <p className="text-[13.5px] font-bold">固定付款日（8.0.17）</p>
+        <p className="text-[13.5px] font-bold">固定付款日</p>
         <p className="text-[12.5px] text-ink-3">
-          每月固定几号付款（店主 2026-11-13：15、30 号）。只是日子，不改审批与付款登记：新建付款申请的期望付款日默认取下一个付款日；采购流程图的「财务付款」写下个付款日，
-          过了入库以后的第一个付款日还没付清的标红。这个月没有的日子（30、31 号遇上二月、小月）按月底算；空着 = 没有固定付款日。
+          新申请默认取下个付款日，审批和付款登记不受影响。 过了入库以后的第一个付款日还没付清的标红。这个月没有的日子（30、31 号遇上二月、小月）按月底算；空着 = 没有固定付款日。
         </p>
         <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
           <Field label="每月几号付款" htmlFor="pay-rules-days" hint={`默认 15、30；最多 ${PAY_DAYS_MAX} 个，用顿号或逗号隔开`} className="min-w-[220px]">

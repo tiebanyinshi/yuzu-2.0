@@ -103,7 +103,7 @@ export function VipLockersCard() {
             <ShieldCheck className="size-4 text-pine" /> VIP 柜只许等级够的会员用
           </span>
           <span className="block text-[12.5px] font-normal text-ink-3">
-            关着（默认，店主 2026-12-05）：VIP 柜谁都能发，普通员工直接发、不用授权、不核验客人身份，团队发牌也一样；打开后散客、等级不够的会员要换普通柜或当场授权
+            关闭时：VIP 柜谁都能发，普通员工直接发、不用授权、不核验客人身份，团队发牌也一样；打开后散客、等级不够的会员要换普通柜或当场授权
           </span>
         </ConfirmCheck>
       </div>

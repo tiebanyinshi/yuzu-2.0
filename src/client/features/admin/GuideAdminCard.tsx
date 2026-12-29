@@ -34,7 +34,7 @@ const useGuideAdmin = () => useQuery({ queryKey: adminKey, queryFn: () => api.ge
 /** 后台「对客导览」分区（8.0.19：从空间台账的页签里单列出来；内容还是这一张卡） */
 export function GuideSection() {
   return (
-    <AdminPage section="guide" description="对客导览图：区域按动区、静区等分类上色，设施图标（洗手间、电梯、饮水……）按在用底图识别或手动补；门店大屏按楼层轮播。底图与空间在「空间台账」里维护。">
+    <AdminPage section="guide">
       <GuideAdminCard />
     </AdminPage>
   );

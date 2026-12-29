@@ -62,7 +62,6 @@ export function PurchaseLedgerPage() {
     <ErpPage
       tabs={<ExpenseTabs active="ledger" />}
       title="采购台账"
-      description="按日期逐笔：打款、报销的每一行（已确认的）、退回与补付，每天小计。按打款平账在「备用金与每日平账」里看，账目问题在「账目自检」里看。"
       actions={
         <div className="flex flex-wrap gap-2">
           {can('expense.export') && (

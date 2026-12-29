@@ -43,11 +43,7 @@ export function ComparePage() {
 
   return (
     <>
-      <PageHeader
-        dateMode="calendar"
-        title={<BackTitle to="/purchasing" back="返回采购" title="供应商比价" />}
-        subtitle="同一物料不同供应商的价格波动、品质（退货、质量问题）与耗用；单价按物料现在的采购单位折算"
-      />
+      <PageHeader dateMode="calendar" title={<BackTitle to="/purchasing" back="返回采购" title="供应商比价" />} subtitle="单价按当前采购单位折算。" />
       <PurchasingTabs active="compare" />
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-5 py-3 md:px-7">
         <label className="flex flex-wrap items-center gap-1.5 text-[12.5px] font-semibold text-ink-3">

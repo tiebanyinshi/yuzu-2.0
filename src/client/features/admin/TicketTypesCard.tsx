@@ -422,7 +422,7 @@ function RulesPresetDialog({ types, onClose }: { types: TicketType[]; onClose: (
       open
       onClose={busy ? () => {} : onClose}
       title="按 2026-12-05 新规则设置门票与餐段"
-      description="店主 2026-12-05 的门票与餐票规则（以新版为准）；逐项走票种、餐饮规则、前台规则的保存，都记审计。已在店的客人照接待时留存的票价结账"
+      description="分项保存并记录审计。已入场的客人按接待时的票价结账。"
       width="max-w-2xl"
       footer={
         <>

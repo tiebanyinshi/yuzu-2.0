@@ -119,11 +119,7 @@ export function StaffMpSection() {
   ];
 
   return (
-    <AdminPage
-      section="staffmp"
-      wide
-      description="员工用微信小程序「汤崎 WCP」打卡、看排班、审批、看工资条与培训资料。第一次用柚子的账号密码登录，之后同一个微信一键进；这里看谁绑了微信，换手机、离职、绑错了的可以解开。"
-    >
+    <AdminPage section="staffmp" wide>
       {view.isError ? (
         <LoadFailed title="员工小程序的设置没有取回来" onRetry={() => view.refetch()} retrying={view.isFetching} />
       ) : !view.data ? (

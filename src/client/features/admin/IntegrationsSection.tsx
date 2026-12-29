@@ -78,10 +78,7 @@ export function IntegrationsSection() {
     }
   };
   return (
-    <AdminPage
-      section="integrations"
-      description="扫码收款、平台验券、开票服务商、银企直连、OTA 渠道、AI 辅助：现在是哪种模式（只看运行环境的配置）、门店开关、最近的对外调用。密钥只放运行环境，这里只显示配没配。"
-    >
+    <AdminPage section="integrations" description="密钥仅在运行环境配置。">
       <div className="space-y-5" data-testid="integrations">
         <Card className="p-5">
           <h2 className="mb-3 text-[15px] font-bold">模式</h2>

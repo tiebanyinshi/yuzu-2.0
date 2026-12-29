@@ -52,7 +52,7 @@ export function AdminHome() {
   const q = useQuery({ queryKey: ['admin', 'overview'], queryFn: () => api.get<AdminOverview>('/api/admin/overview') });
   const d = q.data;
   return (
-    <AdminPage section="home" description="CRM 的规则与主数据在这里维护；前台只管当班的接待、收银与交班。人员与行政在 WCP 设置，门店主体与审计在 ERP 设置，品牌与设计在 Design。">
+    <AdminPage section="home">
       {q.isPending ? (
         <Skeleton className="h-72" />
       ) : q.error ? (

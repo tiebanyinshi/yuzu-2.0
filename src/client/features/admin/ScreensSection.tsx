@@ -46,7 +46,7 @@ export function ScreensSection() {
   const query = useQuery({ queryKey: adminKey, queryFn: () => api.get<TechnicianRankingAdmin>('/api/admin/technician-ranking') });
   const v = query.data;
   return (
-    <AdminPage section="screens" description="客人看的屏上的技师榜单：怎么算、谁能上、显示什么。名次按今天之前的整营业日算，一天之内不跳；空闲、在忙是实时的。">
+    <AdminPage section="screens">
       {query.isPending ? (
         <Skeleton className="h-64" />
       ) : !v ? (

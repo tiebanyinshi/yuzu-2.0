@@ -81,7 +81,7 @@ export function ProductLibraryTab() {
       section="products"
       wide
       tabs={TABS}
-      description="全部能卖、能记到账单上的东西在这里统一建档：每样一个 SKU 编码、一个类目。各处新建的商品保存后自动登记进来。"
+      description="新建商品自动登记，每个 SKU 对应一个类目。"
       actions={
         <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
           <Button size="sm" icon={<RefreshCw className="size-4" />} onClick={() => sync(false)} loading={syncing} data-testid="product-sync">

@@ -69,7 +69,7 @@ export function BankPage() {
   return (
     <ErpPage
       title="银行流水"
-      description="导入网银导出的对账单，与系统里的付款、回款、备用金、平台打款勾对。只记账号后四位；超过 7 天没对上的流水、没对上流水的付款与回款进待办。"
+      description="仅记录账号后四位。流水超过 7 天未匹配，或付款、回款无匹配流水时，进入待办。"
       actions={
         manage && (
           <div className="flex flex-wrap gap-2">

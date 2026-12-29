@@ -67,7 +67,7 @@ export function DevicesSection() {
     <AdminPage
       section="devices"
       wide
-      description="每台设备有独立编号，可按部门或位置查找。打印机和终端等设备的连接状态可在主导航「设备」查看。"
+      description="实时连接状态见门店「设备」。"
       actions={
         <Button variant="primary" icon={<Plus className="size-4" />} disabled={pendingNew} onClick={() => setTarget({ mode: 'new' })} data-testid="device-new">
           登记设备

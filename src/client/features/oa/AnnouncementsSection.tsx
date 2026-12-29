@@ -114,7 +114,6 @@ export function AnnouncementsSection() {
     <AdminPage
       section="announcements"
       wide
-      description="向全店或指定部门在职员工发布通知公告，自动推送站内通知并跟踪已读名单；已发布的公告可编辑、置顶或撤回。"
       actions={
         <Button icon={<Plus className="size-4" />} disabled={pending.length > 0} onClick={() => setCreating(true)} data-testid="admin-ann-new">
           发布公告

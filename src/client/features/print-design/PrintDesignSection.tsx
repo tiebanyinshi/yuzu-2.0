@@ -44,7 +44,7 @@ export function PrintDesignSection() {
     choose(next);
   }
   return (
-    <AdminPage section="printDesign" wide description="按本店的纸张和出单用途排版。发布后，已启用汤崎版式的设备会在下一次出单时使用。">
+    <AdminPage section="printDesign" wide description="已启用的设备从下次出单起使用发布的版式。">
       <div className="tp-design">
         <PublicationGate key={store.id + '-' + staff.id}>
           <div className="tp-row tp-tabs">
