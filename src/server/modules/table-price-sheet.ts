@@ -220,6 +220,7 @@ export async function planTableFees(db: Db, fees: readonly TableFeeLine[], rules
       const item = f.item !== undefined ? pick(f.item, '收费项目') : (was ?? (catalogItem?.active ? catalogItem : undefined) ?? null);
       if (f.item === undefined && !item) problems.push(`「${f.type}」要写收费项目：记到哪个收银项目（定营业额的部门）`);
       const openId = f.openItem === undefined ? (cur?.openFeeItemId ?? null) : f.openItem === null ? null : (pick(f.openItem, '开台费')?.id ?? null);
+      if (item && openId === item.id) problems.push('计时项目不能再收开台费，请在开台费列填「不收」或独立的开台项目');
       if (f.fee === undefined && !cur) problems.push(`「${f.type}」还没有收费：先写收费方式、收费标准`);
       if (problems.length || !item) {
         out.issues.push(...problems.map((message) => ({ row: f.row, message })));

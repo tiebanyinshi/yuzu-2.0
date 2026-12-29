@@ -318,7 +318,7 @@ export async function syncLeisureTables(deps: Deps, ctx: OpContext, opts: { pric
           feeItemId: row.itemId,
           minMinutes: row.minMinutes,
           stepMinutes: row.stepMinutes,
-          openFeeItemId: was?.openFeeItemId ?? null,
+          openFeeItemId: was?.openFeeItemId === row.itemId ? null : (was?.openFeeItemId ?? null),
           extraPrice: row.extraPrice,
           ...packages,
         };

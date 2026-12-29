@@ -201,6 +201,8 @@ describe('《台位与价格》', () => {
     expect(u.pricing['合成PS']).toBeUndefined();
     expect(u.leisureTypes).toContain('合成PS');
 
+    const duplicate = await preview({ csv: csvOf(['合成台球,合成台球区,TQ91,,,,合成台费']) });
+    expect(duplicate.devices.issues).toEqual([{ row: 2, message: expect.stringContaining('计时项目不能再收开台费') }]);
     // 只换开台费（收费两列空着）：价照原来实际收的 49 元，不改回项目的价
     const open = await preview({ csv: csvOf(['合成台球,合成台球区,TQ91,,,,不收']) });
     expect(open.fees).toEqual([expect.objectContaining({ type: '合成台球', after: '49/2H，加钟/19.9/30分钟 · 记到「合成台费」', changed: true })]);

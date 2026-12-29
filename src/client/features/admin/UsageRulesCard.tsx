@@ -115,6 +115,7 @@ export function UsageRulesCard() {
         )}
         {current.map((t) => {
           const p = pricing[t];
+          const table = rules.data?.leisureTypes?.includes(t);
           const item = p ? items.find((i) => i.id === p.feeItemId) : undefined;
           const open = p?.openFeeItemId ? items.find((i) => i.id === p.openFeeItemId) : undefined;
           // 店主 2026-12-07：只列对应的项目（名称或分类里有这个业态），不出现餐饮、技师项目；要别的点「其他项目」；已选的总在
@@ -176,7 +177,7 @@ export function UsageRulesCard() {
                   >
                     <option value="">不计费</option>
                     {listed.map((i) => (
-                      <option key={i.id} value={i.id}>
+                      <option key={i.id} value={i.id} disabled={table && i.id === p?.openFeeItemId}>
                         {i.name}（{formatYuan(i.price)}/小时 · {i.category || '未分类'}）
                       </option>
                     ))}
@@ -257,7 +258,10 @@ export function UsageRulesCard() {
                         className="w-44"
                       >
                         <option value="">不收开台费</option>
-                        {optionList(listed, (i) => [i.id, `开台费：${i.name}（${formatYuan(i.price)}）`])}
+                        {optionList(
+                          listed.filter((i) => !table || i.id !== p.feeItemId),
+                          (i) => [i.id, `开台费：${i.name}（${formatYuan(i.price)}）`],
+                        )}
                       </Select>
                       {item && <span className="w-full text-[12px] text-ink-3">{pricingText({ ...p, hourPrice, openFee: open?.price ?? 0 }, formatYuan)}</span>}
                     </>

@@ -15,11 +15,7 @@ export const seatOp = z.object({ bindingVersion: id, usageId: id }).strict();
 export const command = seatOp
   .extend({
     offer: z.object({ clientKey: z.uuid() }).strict(),
-    body: z.discriminatedUnion('kind', [
-      z.object({ kind: z.literal('service'), category: z.enum(SERVICES) }).strict(),
-      z.object({ kind: z.literal('food') }).strict(),
-      z.object({ kind: z.literal('transfer'), target: id, version: id }).strict(),
-    ]),
+    body: z.discriminatedUnion('kind', [z.object({ kind: z.literal('service'), category: z.enum(SERVICES) }).strict(), z.object({ kind: z.literal('transfer'), target: id, version: id }).strict()]),
   })
   .strict();
 export const action = z.object({ clientKey: z.uuid(), id, version: id, action: z.enum(['accept', 'finish', 'cancel']) }).strict();
@@ -129,7 +125,7 @@ export async function board(tx: Tx, deps: Deps, staffId: number, canPower: boole
  FROM netcafe_requests r JOIN netcafe_machines m ON m.id=r.machine_id AND m.store_id=r.store_id JOIN spaces s ON s.id=r.space_id AND s.store_id=r.store_id
  JOIN visits v ON v.id=r.visit_id AND v.store_id=r.store_id JOIN hand_tags t ON t.id=v.tag_id AND t.store_id=r.store_id
  LEFT JOIN netcafe_machines dest ON dest.id=r.target_id AND dest.store_id=r.store_id LEFT JOIN space_usages u ON u.id=r.usage_id AND u.store_id=r.store_id
- WHERE r.store_id=${currentStoreId()} AND (r.status IN ('waiting','accepted') OR r.updated_at>now()-interval '1 hour')
+ WHERE r.store_id=${currentStoreId()} AND r.kind IN ('service','transfer') AND (r.status IN ('waiting','accepted') OR r.updated_at>now()-interval '1 hour')
  ORDER BY (r.status IN ('waiting','accepted')) DESC,r.updated_at DESC LIMIT 300`;
   const history = features.includes('power')
     ? await tx<Desk['history']>`SELECT id,code,direction,reason,eligible,created_at FROM netcafe_power_events WHERE store_id=${currentStoreId()} ORDER BY id DESC LIMIT 30`

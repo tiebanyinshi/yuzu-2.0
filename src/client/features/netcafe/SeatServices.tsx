@@ -84,16 +84,6 @@ export function SeatServices({ disabled }: { disabled: boolean }) {
                 </div>
               </>
             )}
-            {view === 'food' && (
-              <>
-                <p>员工会到机位确认餐品和金额。发出请求不会下单或挂账。</p>
-                <div className="nc-help-actions">
-                  <button disabled={blocked} onClick={() => void send({ kind: 'food' })}>
-                    请员工来点餐
-                  </button>
-                </div>
-              </>
-            )}
             {view === 'transfer' && (
               <>
                 <p>同价区换机保留原开台时间。请保存游戏进度并退出账号，待员工确认再换机。跨价区或原机掉线请找员工。</p>

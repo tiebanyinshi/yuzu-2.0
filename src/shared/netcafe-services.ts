@@ -1,17 +1,17 @@
 // 机位扩展只在隔离门店按项启用。这里的传输对象不含设备钥匙、使用单或来访编号。
 import { netcafeIndicator, type NetcafeReport } from './netcafe-monitor';
-export const FEATURES = ['service', 'food', 'transfer', 'power'] as const;
+export const FEATURES = ['service', 'transfer', 'power'] as const;
 export type Feature = (typeof FEATURES)[number];
 export type Kind = Exclude<Feature, 'power'>;
 export type Stage = 'waiting' | 'accepted' | 'done' | 'cancelled';
-export const TITLES = { service: '呼叫服务', food: '机位点餐', transfer: '换机' };
+export const TITLES = { service: '呼叫服务', transfer: '换机' };
 export const STAGES = { waiting: '等候员工确认', accepted: '处理中', done: '已完成', cancelled: '已取消' };
 export const SERVICES = ['服务', '设备故障', '清洁'] as const;
 export type TicketInfo = { category?: string; tariff?: string; destination?: string };
 export type Ticket = { id: number; kind: Kind; status: Stage; details: TicketInfo; createdAt: string };
 export type StaffTicket = Ticket & { version: number; code: string; tag: string | null; mine: boolean; locked: boolean; stale: boolean };
 export type Choice = { id: number; version: number; code: string };
-export type RequestBody = { kind: 'service'; category: (typeof SERVICES)[number] } | { kind: 'transfer'; target: number; version: number } | { kind: 'food' };
+export type RequestBody = { kind: 'service'; category: (typeof SERVICES)[number] } | { kind: 'transfer'; target: number; version: number };
 export type Offer = { clientKey: string };
 export type Selection = { features: Kind[]; targets: Choice[]; recent: Ticket[]; offer: Offer; pending?: boolean };
 export type Intent = { body: RequestBody; offer: Offer };

@@ -197,7 +197,12 @@ export class Station {
     const data = await this.host.post<Selection>('options', session);
     if (this.serviceBusy || !same(session, this.session())) throw new Refused();
     const file = this.host.serviceFile;
-    const old = file?.read();
+    let old = file?.read();
+    // 升级前停留在本机的已撤销功能请求只归档，避免重发或挡住当前服务。
+    if (old && !['service', 'transfer'].includes(old.body?.kind)) {
+      file?.archive();
+      old = null;
+    }
     // 换客时只隔离上一次未确认记录，不删除、不转交、不用新客身份补发。
     if (old && !same(session, old)) file?.archive();
     this.offerKey = data.offer.clientKey;
@@ -210,6 +215,7 @@ export class Station {
     this.serviceBusy = true;
     try {
       const old = file.read();
+      if ((old && !['service', 'transfer'].includes(old.body?.kind)) || (intent && !['service', 'transfer'].includes(intent.body?.kind))) return '该服务已停用，请刷新';
       if (old && !same(session, old)) return '本次使用已变化，请刷新';
       if (!old) {
         if (!intent || !this.offerKey || intent.offer?.clientKey !== this.offerKey) return '请重新选择服务';
