@@ -8,8 +8,7 @@ import { clearBindPending, dropUnreadableWhenBound, readBindPending, resolveBind
 import type { BindOutcome } from '../../utils/bind-pending';
 import { cardView } from '../../utils/member-card';
 import type { CardView } from '../../utils/member-card';
-import { normalizeToFiveTierGrade } from '../../config/membership-catalog';
-import { loadMemberPerks, pendingGiftCount } from '../../utils/member-perks';
+import { clearLegacyLocalPerks } from '../../utils/member-perks';
 import { loadReminders, remindButton, remindHint, remindTap, retryPendingReminders } from '../../utils/reminders';
 import type { ReminderTarget } from '../../utils/reminders';
 import { currentStudio, currentThemeStyle, refreshStudio, studioAssetUrl, watchStudio } from '../../utils/studio';
@@ -74,6 +73,7 @@ Page({
   stopStudio: null as (() => void) | null,
 
   onLoad() {
+    clearLegacyLocalPerks();
     this.setData({ version: appVersion() });
     this.syncStudio();
     this.stopStudio = watchStudio(() => this.syncStudio());
@@ -94,9 +94,8 @@ Page({
   },
 
   onShow() {
-    // 每次进来都重新问一次已发布版面（定时发布到点立即切换），并读最新的余额、券、管家、待领取礼遇与客服未读；正在绑定（手机号验证的弹窗刚关掉）的等它回来
+    // 每次进来都重新问一次已发布版面（定时发布到点立即切换），并读最新的余额、券与客服未读；正在绑定（手机号验证的弹窗刚关掉）的等它回来
     refreshStudio().catch(() => undefined);
-    this.syncPerks();
     this.syncSupportUnread();
     if (!this.data.binding) this.load();
   },
@@ -115,14 +114,6 @@ Page({
         });
       })
       .catch(() => undefined);
-  },
-
-  syncPerks(grade?: number) {
-    const perks = loadMemberPerks(grade);
-    this.setData({
-      butlerUnlocked: perks.butlerUnlocked,
-      pendingGifts: pendingGiftCount(perks),
-    });
   },
 
   onPullDownRefresh() {
@@ -157,21 +148,24 @@ Page({
       this.setData({ bindVersion: typeof me.bindVersion === 'number' ? me.bindVersion : -1 });
       if (me.bound && me.member) {
         dropUnreadableWhenBound();
-        const fiveGrade = normalizeToFiveTierGrade(me.member.grade.grade, me.member.grade.gradeName);
-        this.syncPerks(fiveGrade);
-        this.setData({ state: 'bound', card: cardView(me.member) });
+        this.setData({
+          state: 'bound',
+          card: cardView(me.member),
+          butlerUnlocked: me.member.grade.grade > 0,
+          pendingGifts: me.member.availableCoupons || 0,
+        });
         this.syncStudio();
         this.loadReminders();
         return;
       }
       // 没绑定：手机上的记录读不出来（或又有了没确认的）时先不能绑定，读得出来、确认之后才显示绑定按钮
       const now = readBindPending();
-      if (now.state === 'unreadable') this.setData({ state: 'unreadable', card: null });
-      else if (now.state === 'pending') this.setData({ state: 'pending', message: '', card: null });
-      else this.setData({ state: this.data.state === 'notmember' ? 'notmember' : 'unbound', card: null });
+      if (now.state === 'unreadable') this.setData({ state: 'unreadable', card: null, butlerUnlocked: false, pendingGifts: 0 });
+      else if (now.state === 'pending') this.setData({ state: 'pending', message: '', card: null, butlerUnlocked: false, pendingGifts: 0 });
+      else this.setData({ state: this.data.state === 'notmember' ? 'notmember' : 'unbound', card: null, butlerUnlocked: false, pendingGifts: 0 });
       this.syncStudio();
     } catch (e) {
-      this.setData({ state: isOffline(e) ? 'offline' : 'error', message: messageOf(e), card: null });
+      this.setData({ state: isOffline(e) ? 'offline' : 'error', message: messageOf(e), card: null, butlerUnlocked: false, pendingGifts: 0 });
       this.syncStudio();
     }
   },

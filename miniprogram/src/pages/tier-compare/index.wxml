@@ -1,5 +1,5 @@
 <view class="page-root tc-page" style="{{themeStyle}}">
-  <!-- 顶部固定档位导航：L1 至 L5 随时跳转 -->
+  <!-- 顶部固定档位导航：按门店生效档位随时跳转 -->
   <view class="tc-nav-wrap">
     <scroll-view class="tc-nav" scroll-x="true" enable-flex="true" show-scrollbar="false">
       <view
@@ -19,8 +19,8 @@
     <view class="view tc-view">
       <view class="tc-head">
         <text class="eyebrow">TIER COMPARISON</text>
-        <text class="tc-title">五个等级，一页看全</text>
-        <text class="sub">按充值门槛从低到高排布。每项权益均标明入档即享或所需阶位；赠金对应单笔实充金额，累计升档不补赠。</text>
+        <text class="tc-title">会员等级与规则总览</text>
+        <text class="sub">按门店当前生效规则展示：滚动 {{cycleDays}} 天累计充值达标自动升档（可连跳），赠金按充值后所在档比例核算（以到账时为准）；周期消费满 {{enjoyPct}}% / {{honorPct}}% 升享阶 / 尊阶。</text>
       </view>
 
       <view wx:for="{{tiers}}" wx:key="grade" id="tier-{{item.grade}}" class="tc-card">

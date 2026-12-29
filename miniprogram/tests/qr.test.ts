@@ -2,7 +2,7 @@
 import jsQR from 'jsqr';
 import { describe, expect, it } from 'vitest';
 import { encodeDigits as encodeForAdmin, qrSvgPath } from '../../src/client/features/mp/qr';
-import { drawQr, encodeDigits, type QrMatrix } from '../src/utils/qr';
+import { drawQr, encodeAlphanumeric, encodeCode, encodeDigits, type QrMatrix } from '../src/utils/qr';
 
 /** 画成 RGBA 位图（四周留 4 格空白，每格 4 像素），交给解码器 */
 function decode(qr: QrMatrix): string | null {
@@ -63,6 +63,18 @@ describe('会员码二维码', () => {
     expect(() => encodeDigits('12a4')).toThrow();
     expect(() => encodeDigits('')).toThrow();
     expect(() => encodeDigits(digits(102, 1))).toThrow();
+  });
+
+  it('字母数字模式（encodeAlphanumeric / encodeCode）：门店 12 位核销券码能用独立解码器准确读回', () => {
+    for (const couponCode of ['ABCDEF234567', 'K9M7P2Q4R8T3', '23456789ABCD', 'XYZ99887766A']) {
+      const qr = encodeAlphanumeric(couponCode);
+      expect(qr.size).toBe(21);
+      expect(decode(qr), couponCode).toBe(couponCode);
+      expect(decode(encodeCode(couponCode)), couponCode).toBe(couponCode);
+    }
+    expect(decode(encodeCode('8000123456789012'))).toBe('8000123456789012');
+    expect(() => encodeAlphanumeric('')).toThrow();
+    expect(() => encodeAlphanumeric('abc_invalid')).toThrow();
   });
 
   it('画到画布上：先铺白底，再画深色格子，四周留空白', () => {

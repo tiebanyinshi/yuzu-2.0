@@ -243,9 +243,9 @@
             <text class="gb-d">领取专属到店体验资格 ›</text>
           </view>
           <view class="gb-card" hover-class="tap" bindtap="onCompareTiers">
-            <text class="gb-tag jade">L1 – L5</text>
-            <text class="gb-t">对比 L1–L5 权益</text>
-            <text class="gb-d">看门槛与单笔赠金明细 ›</text>
+            <text class="gb-tag jade">L1 – L6</text>
+            <text class="gb-t">对比全部等级规则</text>
+            <text class="gb-d">看累计门槛与赠金比例 ›</text>
           </view>
         </view>
 

@@ -1,5 +1,8 @@
-// 池里宝安店会员体系统一权益配置（单一事实来源）：
-// 等级总览（对比会员权益）、个人等级页（L0–L5）及充值页共用同一份配置，确保门槛、赠金、新增项、变化项、阶位与领取地点完全一致。
+// 门店会员体系权益展示配置：
+// 档名、累计充值门槛、赠送比例与升阶/保级周期消费门槛均直接由后端生效规则 /v1/membership-rules 生成；
+// 离线或旧网关兜底值严格与 src/shared/membership.ts 的 DEFAULT_MEMBERSHIP_RULES（L0–L6）一致，绝不虚标未生效的赠金比例或单笔实充口径。
+import type { MpMembershipGradeRule, MpMembershipRules } from '../../../src/shared/mp';
+import { percentOfBp, price } from '../utils/format';
 
 export type BenefitStage = '入档即享' | '享阶可享' | '尊阶可享';
 
@@ -12,13 +15,13 @@ export interface CatalogBenefit {
   stage: BenefitStage;
   /** 相比上一档首次出现的项目加「本档新增」 */
   isNew?: boolean;
-  /** 额度变高的直接写变化，如「晚餐券每月 1 张 → 2 张」 */
+  /** 变化提示 */
   upgradeNote?: string;
-  /** 权益正文说明（统一用正文色） */
+  /** 权益正文说明 */
   desc: string;
-  /** 默认可用次数与有效期文案（接入本人接口后由实时数据覆盖/补充） */
+  /** 默认可用次数与有效期文案（实际可享项目以「本月可享」/v1/benefits 为准） */
   defaultQuota: string;
-  /** 需到店领取的写明领取地点 */
+  /** 需到店核验的地点说明 */
   pickupPlace?: string;
   /** 本人页面对应操作按钮 */
   actionKind: BenefitActionKind;
@@ -26,60 +29,96 @@ export interface CatalogBenefit {
 }
 
 export interface MembershipTierConfig {
-  /** 0–5 对应 L0–L5 */
+  /** 0–6 对应 L0–L6 */
   grade: number;
   code: string;
   name: string;
-  /** 单笔实充门槛（分），L0 为 0 */
+  /** 滚动会籍周期内累计充值门槛（分），L0 为 0 */
   thresholdCents: number;
   thresholdText: string;
-  /** 单笔实充赠金（分）与比例 */
+  /** 赠送比例（万分比，500 = 5%）与按门槛估算赠金（分） */
+  bonusBp: number;
   bonusCents: number;
   bonusRateText: string;
   bonusText: string;
-  /** 明确注明对应单笔实充金额，避免误以为累计升档也会补赠 */
+  /** 准确口径说明（滚动周期累计升档、按充值后所在档比例发放） */
   bonusNote: string;
-  /** L0 / L1 不分阶；L2–L5 分入档即享、享阶、尊阶 */
+  /** L0 不分阶；L1–L6 均按本档周期净储值消费分初 / 享 / 尊三阶 */
   hasStages: boolean;
   stageSummary: string;
-  /** 视觉主题色：从浅青、青绿、深青过渡到深蓝、墨金 */
+  enjoySpendCents: number;
+  honorSpendCents: number;
+  /** 视觉主题色 */
   accentColor: string;
   headerBg: string;
   isGoldTheme?: boolean;
-  /** 收起态展示的代表礼遇（3 条） */
+  /** 收起态展示的代表说明（3 条） */
   highlights: string[];
-  /** 全量适用权益（含线上专属会员客服） */
+  /** 权益与规则说明（实际发放与次数以门店实时「本月可享」与「我的券」为准） */
   benefits: CatalogBenefit[];
-  /** 演示/兜底用的下一阶要求（本人页面优先展示接口返回的真实消费进度） */
-  defaultNextStage?: {
-    nextName: string;
-    visitsNeed: number;
-    spendNeedCents: number;
+}
+
+interface TierTheme {
+  accentColor: string;
+  headerBg: string;
+  isGoldTheme?: boolean;
+  watermark: string;
+}
+
+const TIER_THEMES: TierTheme[] = [
+  { accentColor: '#6E655A', headerBg: 'linear-gradient(135deg, #6E655A 0%, #4A433B 100%)', watermark: '溪' },
+  { accentColor: '#4B8F8C', headerBg: 'linear-gradient(135deg, #5AA09C 0%, #3E7F7D 100%)', watermark: '涧' },
+  { accentColor: '#3A8279', headerBg: 'linear-gradient(135deg, #47968B 0%, #2D6E66 100%)', watermark: '影' },
+  { accentColor: '#2D7A6E', headerBg: 'linear-gradient(135deg, #358C7D 0%, #23635A 100%)', watermark: '澜' },
+  { accentColor: '#1D5C63', headerBg: 'linear-gradient(135deg, #276E75 0%, #16484E 100%)', watermark: '岳' },
+  { accentColor: '#1B3B5A', headerBg: 'linear-gradient(135deg, #274C73 0%, #152E4A 100%)', watermark: '海' },
+  { accentColor: '#262018', headerBg: 'linear-gradient(135deg, #3A2F23 0%, #1C1712 100%)', isGoldTheme: true, watermark: '归' },
+];
+
+/** 与 src/shared/membership.ts 中 DEFAULT_MEMBERSHIP_RULES 完全一致的兜底默认值 */
+export const DEFAULT_SERVER_MEMBERSHIP_RULES: MpMembershipRules = {
+  grades: [
+    { grade: 0, name: '青溪', thresholdCents: 0, bonusBp: 0, enjoySpendCents: 0, honorSpendCents: 0 },
+    { grade: 1, name: '云涧', thresholdCents: 500000, bonusBp: 0, enjoySpendCents: 150000, honorSpendCents: 300000 },
+    { grade: 2, name: '潭影', thresholdCents: 1000000, bonusBp: 500, enjoySpendCents: 300000, honorSpendCents: 600000 },
+    { grade: 3, name: '观澜', thresholdCents: 3000000, bonusBp: 800, enjoySpendCents: 900000, honorSpendCents: 1800000 },
+    { grade: 4, name: '望岳', thresholdCents: 5000000, bonusBp: 1000, enjoySpendCents: 1500000, honorSpendCents: 3000000 },
+    { grade: 5, name: '山海', thresholdCents: 10000000, bonusBp: 1500, enjoySpendCents: 3000000, honorSpendCents: 6000000 },
+    { grade: 6, name: '归墟', thresholdCents: 30000000, bonusBp: 1800, enjoySpendCents: 9000000, honorSpendCents: 18000000 },
+  ],
+  enjoyPct: 30,
+  honorPct: 60,
+  cycleDays: 365,
+  graceDays: 90,
+  firstRechargeMinCents: 500000,
+  topUpMinCents: 500000,
+};
+
+function bonusTextOf(g: MpMembershipGradeRule): { bonusCents: number; bonusRateText: string; bonusText: string } {
+  if (g.grade === 0) {
+    return { bonusCents: 0, bonusRateText: '', bonusText: '免费注册会员' };
+  }
+  if (g.bonusBp <= 0) {
+    return { bonusCents: 0, bonusRateText: '0%', bonusText: '本档无充值赠金' };
+  }
+  const rateText = percentOfBp(g.bonusBp);
+  const sampleCents = Math.floor((g.thresholdCents * g.bonusBp) / 10000);
+  return {
+    bonusCents: sampleCents,
+    bonusRateText: rateText,
+    bonusText: `本档充值赠 ${rateText}（充 ${price(g.thresholdCents)} 赠 ${price(sampleCents)}）`,
   };
 }
 
-export const MEMBERSHIP_TIERS: MembershipTierConfig[] = [
-  {
-    grade: 0,
-    code: 'L0',
-    name: '青溪',
-    thresholdCents: 0,
-    thresholdText: '免费注册',
-    bonusCents: 0,
-    bonusRateText: '',
-    bonusText: '免费注册会员',
-    bonusNote: '储值入档后即可解锁 L1 至 L5 对应礼遇与赠金',
-    hasStages: false,
-    stageSummary: '免费注册身份',
-    accentColor: '#6E655A',
-    headerBg: 'linear-gradient(135deg, #6E655A 0%, #4A433B 100%)',
-    highlights: ['免费注册池里宝安店会员', '基础服务预约与到店指引', '线上专属会员客服'],
-    benefits: [
+function buildTierBenefits(g: MpMembershipGradeRule, rules: MpMembershipRules, prevBonusBp: number): CatalogBenefit[] {
+  const code = `L${g.grade}`;
+  if (g.grade === 0) {
+    return [
       {
         id: 'l0-identity',
         name: '免费注册会员身份',
         stage: '入档即享',
-        desc: '绑定会员档案后，可随时查询消费流水、账单与可用券码。',
+        desc: '绑定门店会员档案后，可随时查询余额流水、手牌账单与可用券码。',
         defaultQuota: '长期有效',
         actionKind: 'code',
         actionLabel: '出示会员码',
@@ -88,7 +127,7 @@ export const MEMBERSHIP_TIERS: MembershipTierConfig[] = [
         id: 'l0-booking',
         name: '门店基础服务预约',
         stage: '入档即享',
-        desc: '支持在小程序提前预约技师、休闲项目与派对房。',
+        desc: '支持在小程序提前预约技师项目与派对包房，实时查看预约进度。',
         defaultQuota: '开放预约',
         actionKind: 'booking',
         actionLabel: '预约服务',
@@ -97,440 +136,145 @@ export const MEMBERSHIP_TIERS: MembershipTierConfig[] = [
         id: 'l0-cs',
         name: '线上专属会员客服',
         stage: '入档即享',
-        desc: '对余额、赠券、预约或到店流程有疑问，可随时联系会员客服协助。',
-        defaultQuota: '每日 10:00–24:00',
+        desc: '对余额、赠券、预约或到店流程有疑问，可随时联系客服部专员。',
+        defaultQuota: '人工 10:00–24:00',
         actionKind: 'service',
         actionLabel: '联系客服',
       },
-    ],
-  },
-  {
-    grade: 1,
-    code: 'L1',
-    name: '云润',
-    thresholdCents: 500000,
-    thresholdText: '单笔实充 ¥5,000',
-    bonusCents: 25000,
-    bonusRateText: '5%',
-    bonusText: '单笔实充赠 ¥250（5%）',
-    bonusNote: '赠金对应单笔实充金额，累计升档不补赠',
-    hasStages: false,
-    stageSummary: '本档不分阶 · 入档即享全部权益',
-    accentColor: '#4B8F8C',
-    headerBg: 'linear-gradient(135deg, #5AA09C 0%, #3E7F7D 100%)',
-    highlights: ['本档不分阶，入档即享全项礼遇', '每月浴票礼遇券 1 张', '免费延时留宿 2 小时与迎宾果茶'],
-    benefits: [
-      {
-        id: 'l1-bath',
-        name: '每月浴票礼遇券',
-        stage: '入档即享',
-        isNew: true,
-        desc: '每月赠送 1 张浴票礼遇券，本人到店向前厅出示券码核销。',
-        defaultQuota: '本月可用 1 张 · 当月有效',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l1-tea',
-        name: '到店迎宾手作果茶',
-        stage: '入档即享',
-        isNew: true,
-        desc: '每次本人到店可免费享用时令手作果茶 1 杯。',
-        defaultQuota: '每次到店 1 杯',
-        pickupPlace: '前厅水吧凭会员码领取',
-        actionKind: 'code',
-        actionLabel: '出示会员码',
-      },
-      {
-        id: 'l1-delay',
-        name: '免费延时留宿 2 小时',
-        stage: '入档即享',
-        isNew: true,
-        desc: '超出基础浴票时长后自动减免 2 小时超时费，结账时自动生效。',
-        defaultQuota: '会籍期内不限次',
-        actionKind: 'code',
-        actionLabel: '出示会员码',
-      },
-      {
-        id: 'l1-cs',
-        name: '线上专属会员客服',
-        stage: '入档即享',
-        desc: '专属客服优先响应预约、餐位、余额与券码问题。',
-        defaultQuota: '每日 10:00–24:00',
-        actionKind: 'service',
-        actionLabel: '联系客服',
-      },
-    ],
-  },
-  {
-    grade: 2,
-    code: 'L2',
-    name: '观澜',
-    thresholdCents: 1500000,
-    thresholdText: '单笔实充 ¥15,000',
-    bonusCents: 120000,
-    bonusRateText: '8%',
-    bonusText: '单笔实充赠 ¥1,200（8%）',
-    bonusNote: '赠金对应单笔实充金额，累计升档不补赠',
-    hasStages: true,
-    stageSummary: '分入档即享 / 享阶 / 尊阶',
-    accentColor: '#2D7A6E',
-    headerBg: 'linear-gradient(135deg, #358C7D 0%, #23635A 100%)',
-    highlights: ['臻选晚餐券每月 1 张', '免费延时留宿 2 小时 → 4 小时', '1 级 VIP 专属更衣柜（享阶可享）'],
-    defaultNextStage: { nextName: '尊阶', visitsNeed: 2, spendNeedCents: 320000 },
-    benefits: [
-      {
-        id: 'l2-bath',
-        name: '每月浴票礼遇券',
-        stage: '入档即享',
-        upgradeNote: '每月 1 张 → 2 张',
-        desc: '每月赠送 2 张浴票礼遇券，本人及同行 1 位亲友均可使用。',
-        defaultQuota: '本月可用 2 张 · 当月有效',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l2-dinner',
-        name: '臻选晚餐券',
-        stage: '入档即享',
-        isNew: true,
-        desc: '每月 1 张，适用于池里宝安店晚间自助餐或指定主厨套餐。',
-        defaultQuota: '本月可用 1 张 · 当月有效',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l2-delay',
-        name: '免费延时留宿',
-        stage: '入档即享',
-        upgradeNote: '2 小时 → 4 小时',
-        desc: '离店结账出示会员码自动抵扣，超出基础浴票免费延时 4 小时。',
-        defaultQuota: '会籍期内不限次',
-        actionKind: 'code',
-        actionLabel: '出示会员码',
-      },
-      {
-        id: 'l2-tea',
-        name: '到店迎宾手作果茶',
-        stage: '入档即享',
-        desc: '每次本人到店可免费享用时令手作果茶 1 杯。',
-        defaultQuota: '每次到店 1 杯',
-        pickupPlace: '前厅水吧凭会员码领取',
-        actionKind: 'code',
-        actionLabel: '出示会员码',
-      },
-      {
-        id: 'l2-locker',
-        name: '精选 1 级 VIP 更衣柜',
-        stage: '享阶可享',
-        isNew: true,
-        desc: '享阶及以上会员本人到店，优先安排 1 级 VIP 专属更衣柜。',
-        defaultQuota: '每次到店可用',
-        pickupPlace: '前厅礼宾台核验领取手牌',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l2-birthday',
-        name: '年度生日专属礼遇',
-        stage: '尊阶可享',
-        isNew: true,
-        desc: '生日前 3 天自动发放生日伴手礼兑换券与双人浴票礼遇券。',
-        defaultQuota: '每年 1 次',
-        pickupPlace: '前厅礼宾台核销领取礼盒',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l2-cs',
-        name: '线上专属会员客服',
-        stage: '入档即享',
-        desc: '一对一专属会员顾问响应预约、餐位及账务问题。',
-        defaultQuota: '每日 10:00–24:00',
-        actionKind: 'service',
-        actionLabel: '联系客服',
-      },
-    ],
-  },
-  {
-    grade: 3,
-    code: 'L3',
-    name: '望岳',
-    thresholdCents: 3000000,
-    thresholdText: '单笔实充 ¥30,000',
-    bonusCents: 300000,
-    bonusRateText: '10%',
-    bonusText: '单笔实充赠 ¥3,000（10%）',
-    bonusNote: '赠金对应单笔实充金额，累计升档不补赠',
-    hasStages: true,
-    stageSummary: '分入档即享 / 享阶 / 尊阶',
-    accentColor: '#1D5C63',
-    headerBg: 'linear-gradient(135deg, #276E75 0%, #16484E 100%)',
-    highlights: ['晚餐券每月 1 张 → 2 张', '精选 60 分钟理疗体验券（每月 1 张）', '私密包厢提前 48 小时优先预留（享阶可享）'],
-    defaultNextStage: { nextName: '享阶', visitsNeed: 3, spendNeedCents: 680000 },
-    benefits: [
-      {
-        id: 'l3-bath',
-        name: '每月浴票礼遇券',
-        stage: '入档即享',
-        upgradeNote: '每月 2 张 → 3 张',
-        desc: '每月赠送 3 张浴票礼遇券，本人及同行亲友通用。',
-        defaultQuota: '本月可用 3 张 · 当月有效',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l3-dinner',
-        name: '臻选晚餐券',
-        stage: '入档即享',
-        upgradeNote: '每月 1 张 → 2 张',
-        desc: '每月 2 张，晚间自助餐或指定主厨套餐均可核销。',
-        defaultQuota: '本月可用 2 张 · 当月有效',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l3-therapy',
-        name: '精选 60 分钟理疗体验券',
-        stage: '入档即享',
-        isNew: true,
-        desc: '每月 1 张，可预约指定足道或肩颈经络理疗项目。',
-        defaultQuota: '本月可用 1 张 · 当月有效',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l3-delay',
-        name: '免费延时留宿',
-        stage: '入档即享',
-        desc: '超出基础浴票免费延时 4 小时，结账出示会员码自动抵扣。',
-        defaultQuota: '会籍期内不限次',
-        actionKind: 'code',
-        actionLabel: '出示会员码',
-      },
-      {
-        id: 'l3-room',
-        name: '私密包厢优先预留',
-        stage: '享阶可享',
-        isNew: true,
-        desc: '享阶及以上支持周末及节假日高峰期包厢提前 48 小时锁定。',
-        defaultQuota: '每月可用 2 次',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l3-invite',
-        name: '好友体验邀请礼遇',
-        stage: '尊阶可享',
-        isNew: true,
-        desc: '每月可邀请 1 位好友体验低一档会员礼遇 7 天。',
-        defaultQuota: '本月可用 1 次',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l3-cs',
-        name: '线上专属会员客服',
-        stage: '入档即享',
-        desc: '专属会员管家提供行程、包厢与技师预约定制协助。',
-        defaultQuota: '每日 10:00–24:00',
-        actionKind: 'service',
-        actionLabel: '联系客服',
-      },
-    ],
-  },
-  {
-    grade: 4,
-    code: 'L4',
-    name: '山海',
-    thresholdCents: 6000000,
-    thresholdText: '单笔实充 ¥60,000',
-    bonusCents: 900000,
-    bonusRateText: '15%',
-    bonusText: '单笔实充赠 ¥9,000（15%）',
-    bonusNote: '赠金对应单笔实充金额，累计升档不补赠',
-    hasStages: true,
-    stageSummary: '分入档即享 / 享阶 / 尊阶',
-    accentColor: '#1B3B5A',
-    headerBg: 'linear-gradient(135deg, #274C73 0%, #152E4A 100%)',
-    highlights: ['晚餐券每月 2 张 → 4 张', '90 分钟首席芳疗 SPA 体验券', '高阶独立 VIP 更衣间（享阶可享）'],
-    defaultNextStage: { nextName: '尊阶', visitsNeed: 2, spendNeedCents: 1200000 },
-    benefits: [
-      {
-        id: 'l4-bath',
-        name: '每月浴票礼遇券',
-        stage: '入档即享',
-        upgradeNote: '每月 3 张 → 4 张',
-        desc: '每月赠送 4 张浴票礼遇券，本人及同行亲友通用。',
-        defaultQuota: '本月可用 4 张 · 当月有效',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l4-dinner',
-        name: '臻选晚餐券',
-        stage: '入档即享',
-        upgradeNote: '每月 2 张 → 4 张',
-        desc: '每月 4 张，含海鲜刺身档口专属席位礼遇。',
-        defaultQuota: '本月可用 4 张 · 当月有效',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l4-spa',
-        name: '90 分钟芳疗 SPA 体验券',
-        stage: '入档即享',
-        isNew: true,
-        desc: '每月 1 张，可预约首席芳疗师 90 分钟全身精油舒缓护理。',
-        defaultQuota: '本月可用 1 张 · 当月有效',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l4-locker',
-        name: '高阶独立 VIP 更衣间',
-        stage: '享阶可享',
-        isNew: true,
-        desc: '配备独立洗浴与私人衣帽寄存空间，无需排队等候。',
-        defaultQuota: '每次到店可用',
-        pickupPlace: '前厅 VIP 礼宾专通道引领',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l4-gift',
-        name: '节气定制礼盒',
-        stage: '尊阶可享',
-        isNew: true,
-        desc: '每季度赠送池里定制香薰或时令茶礼 1 套。',
-        defaultQuota: '本季可领 1 套',
-        pickupPlace: '前厅礼宾台核销领取',
-        actionKind: 'code',
-        actionLabel: '出示会员码',
-      },
-      {
-        id: 'l4-cs',
-        name: '线上专属会员客服',
-        stage: '入档即享',
-        desc: '专属私人管家快速响应全店预约、私宴与账户咨询。',
-        defaultQuota: '每日 10:00–24:00',
-        actionKind: 'service',
-        actionLabel: '联系客服',
-      },
-    ],
-  },
-  {
-    grade: 5,
-    code: 'L5',
-    name: '归墟',
-    thresholdCents: 15000000,
-    thresholdText: '单笔实充 ¥150,000',
-    bonusCents: 2700000,
-    bonusRateText: '18%',
-    bonusText: '单笔实充赠 ¥27,000（18%）',
-    bonusNote: '赠金对应单笔实充金额，累计升档不补赠',
-    hasStages: true,
-    stageSummary: '分入档即享 / 享阶 / 尊阶',
-    accentColor: '#262018',
-    headerBg: 'linear-gradient(135deg, #3A2F23 0%, #1C1712 100%)',
-    isGoldTheme: true,
-    highlights: ['巴厘岛双栖悦享 SPA（尊阶可享）', '全年本人无限次尊享浴票 + 亲友 6 张/月', '专属商务专车接送（享阶可享）'],
-    benefits: [
-      {
-        id: 'l5-bath',
-        name: '全年本人无限次尊享浴票',
-        stage: '入档即享',
-        upgradeNote: '每月 4 张 → 本人无限次 + 亲友 6 张/月',
-        desc: '本人全年到店免浴票，每月另享 6 张同行亲友浴票礼遇券。',
-        defaultQuota: '本月亲友券可用 6 张',
-        actionKind: 'coupons',
-        actionLabel: '查看券码',
-      },
-      {
-        id: 'l5-dinner',
-        name: '臻选晚餐券与私宴礼遇',
-        stage: '入档即享',
-        upgradeNote: '每月 4 张 → 6 张',
-        desc: '每月 6 张晚餐券，并支持预约主厨定制私宴席位。',
-        defaultQuota: '本月可用 6 张 · 当月有效',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l5-car',
-        name: '专属商务专车接送',
-        stage: '享阶可享',
-        isNew: true,
-        desc: '宝安及南山核心区域提前 2 小时预约，享专车点对点接送服务。',
-        defaultQuota: '本月可用 2 次',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l5-bali',
-        name: '巴厘岛双栖悦享 SPA',
-        stage: '尊阶可享',
-        isNew: true,
-        desc: '归墟尊阶专属双人 120 分钟顶奢水疗套房体验，含双人定制芳疗与私汤时光。',
-        defaultQuota: '每季度可用 1 次',
-        pickupPlace: '3F 归墟秘境水疗套房签到',
-        actionKind: 'booking',
-        actionLabel: '预约服务',
-      },
-      {
-        id: 'l5-gift',
-        name: '年度高定私享伴手礼',
-        stage: '尊阶可享',
-        isNew: true,
-        desc: '门店周年及会员生日尊享高定私享礼盒。',
-        defaultQuota: '每年 2 次',
-        pickupPlace: '前厅 VIP 贵宾厅领取或顺丰寄送',
-        actionKind: 'code',
-        actionLabel: '出示会员码',
-      },
-      {
-        id: 'l5-cs',
-        name: '1v1 首席会员管家',
-        stage: '入档即享',
-        desc: '直连值班经理与首席会员管家，全流程专属服务。',
-        defaultQuota: '全时段专属响应',
-        actionKind: 'service',
-        actionLabel: '联系客服',
-      },
-    ],
-  },
-];
+    ];
+  }
 
-/** 仅含储值五档（L1–L5），用于「对比会员权益」页与充值页档位匹配 */
+  const rateText = g.bonusBp > 0 ? percentOfBp(g.bonusBp) : '0%';
+  const prevRateText = prevBonusBp > 0 ? percentOfBp(prevBonusBp) : '';
+  const items: CatalogBenefit[] = [
+    {
+      id: `${code.toLowerCase()}-recharge-bonus`,
+      name: g.bonusBp > 0 ? `充值赠金 ${rateText}` : '储值入档与会籍保障',
+      stage: '入档即享',
+      isNew: g.bonusBp > 0 && prevBonusBp <= 0,
+      upgradeNote: g.bonusBp > prevBonusBp && prevBonusBp > 0 ? `${prevRateText} → ${rateText}` : undefined,
+      desc:
+        g.bonusBp > 0
+          ? `滚动 ${rules.cycleDays} 天累计充值满 ${price(g.thresholdCents)} 入档；充值后处于本档时，本笔实收按 ${rateText} 自动发放赠金（以到账时门店生效规则为准）。`
+          : `滚动 ${rules.cycleDays} 天累计充值满 ${price(g.thresholdCents)} 入档；本档不额外发放充值赠金，后续累计升至更高档按新档比例核算。`,
+      defaultQuota: `会籍周期 ${rules.cycleDays} 天`,
+      actionKind: 'compare',
+      actionLabel: '查看明细',
+    },
+    {
+      id: `${code.toLowerCase()}-coupons`,
+      name: '门店已发布档级券与礼遇',
+      stage: '入档即享',
+      desc: '入档及每月自动发放门店已发布的对应档级权益券，具体券项、张数与有效期以「本月可享」及「我的券」实时数据为准。',
+      defaultQuota: '以实时发放为准',
+      actionKind: 'coupons',
+      actionLabel: '查看券码',
+    },
+    {
+      id: `${code.toLowerCase()}-enjoy`,
+      name: `享阶进阶（周期消费满 ${price(g.enjoySpendCents)}）`,
+      stage: '享阶可享',
+      desc: `会籍周期内净储值消费达到本档门槛的 ${rules.enjoyPct}%（${price(g.enjoySpendCents)}）自动升享阶；到期达享阶未达尊阶时享 ${rules.graceDays} 天补充期。`,
+      defaultQuota: `门槛 ${rules.enjoyPct}%`,
+      actionKind: 'code',
+      actionLabel: '出示会员码',
+    },
+    {
+      id: `${code.toLowerCase()}-honor`,
+      name: `尊阶与自动保级（周期消费满 ${price(g.honorSpendCents)}）`,
+      stage: '尊阶可享',
+      desc: `会籍周期内净储值消费达到本档门槛的 ${rules.honorPct}%（${price(g.honorSpendCents)}）自动升尊阶，周期届满自动保级续期 ${rules.cycleDays} 天。`,
+      defaultQuota: `门槛 ${rules.honorPct}%`,
+      actionKind: 'booking',
+      actionLabel: '预约服务',
+    },
+    {
+      id: `${code.toLowerCase()}-cs`,
+      name: '线上专属会员客服',
+      stage: '入档即享',
+      desc: '可在线查询本档实时权益、核对账单或一键转接客服部人工专员。',
+      defaultQuota: '人工 10:00–24:00',
+      actionKind: 'service',
+      actionLabel: '联系客服',
+    },
+  ];
+  return items;
+}
+
+/** 按后端实时规则 /v1/membership-rules 生成完整 L0–L6 档位展示数据 */
+export function buildMembershipTiers(rules?: MpMembershipRules | null): MembershipTierConfig[] {
+  const active = rules && Array.isArray(rules.grades) && rules.grades.length > 0 ? rules : DEFAULT_SERVER_MEMBERSHIP_RULES;
+  return active.grades.map((g, idx) => {
+    const theme = TIER_THEMES[g.grade] || TIER_THEMES[TIER_THEMES.length - 1]!;
+    const prevBonusBp = idx > 0 ? (active.grades[idx - 1]?.bonusBp ?? 0) : 0;
+    const bonus = bonusTextOf(g);
+    const hasStages = g.grade > 0;
+    const thresholdText = g.grade === 0 ? '免费注册' : `滚动 ${active.cycleDays} 天累计充 ${price(g.thresholdCents)}`;
+    const bonusNote =
+      g.grade === 0
+        ? `滚动 ${active.cycleDays} 天累计储值达标自动升档，可连跳`
+        : g.bonusBp > 0
+          ? `滚动 ${active.cycleDays} 天累计达标升档，本笔按充后所在档赠 ${bonus.bonusRateText}（以到账时为准）`
+          : `滚动 ${active.cycleDays} 天累计达标入档，本档无充值赠金（以到账时为准）`;
+    const stageSummary = hasStages
+      ? `分初 / 享（${price(g.enjoySpendCents)}）/ 尊（${price(g.honorSpendCents)}）`
+      : '免费注册身份';
+    const highlights =
+      g.grade === 0
+        ? ['免费注册门店会员身份', '支持在线预约技师与派对包房', '在线查询消费流水与联系会员客服']
+        : [
+            bonus.bonusText,
+            `周期消费满 ${price(g.enjoySpendCents)} 升享阶，满 ${price(g.honorSpendCents)} 升尊阶并保级`,
+            '实时可享礼遇与赠券以「本月可享」及「我的券」为准',
+          ];
+
+    return {
+      grade: g.grade,
+      code: `L${g.grade}`,
+      name: g.name,
+      thresholdCents: g.thresholdCents,
+      thresholdText,
+      bonusBp: g.bonusBp,
+      bonusCents: bonus.bonusCents,
+      bonusRateText: bonus.bonusRateText,
+      bonusText: bonus.bonusText,
+      bonusNote,
+      hasStages,
+      stageSummary,
+      enjoySpendCents: g.enjoySpendCents,
+      honorSpendCents: g.honorSpendCents,
+      accentColor: theme.accentColor,
+      headerBg: theme.headerBg,
+      isGoldTheme: theme.isGoldTheme,
+      highlights,
+      benefits: buildTierBenefits(g, active, prevBonusBp),
+    };
+  });
+}
+
+export function tierWatermarkOf(grade: number, name?: string): string {
+  const theme = TIER_THEMES[Math.trunc(grade)];
+  if (theme) return theme.watermark;
+  return (name || '池').slice(0, 1);
+}
+
+/** 离线兜底档位列表（与后端 DEFAULT_MEMBERSHIP_RULES L0–L6 严格一致） */
+export const MEMBERSHIP_TIERS: MembershipTierConfig[] = buildMembershipTiers(DEFAULT_SERVER_MEMBERSHIP_RULES);
+
+/** 仅含储值档位（L1–L6） */
 export const RECHARGE_TIERS: MembershipTierConfig[] = MEMBERSHIP_TIERS.slice(1);
 
-export function getTierConfig(grade: number): MembershipTierConfig {
-  const idx = Math.max(0, Math.min(MEMBERSHIP_TIERS.length - 1, Math.trunc(grade)));
-  return MEMBERSHIP_TIERS[idx] ?? MEMBERSHIP_TIERS[0]!;
+export function getTierConfig(grade: number, tiers: MembershipTierConfig[] = MEMBERSHIP_TIERS): MembershipTierConfig {
+  const list = tiers.length > 0 ? tiers : MEMBERSHIP_TIERS;
+  const idx = Math.max(0, Math.min(list.length - 1, Math.trunc(grade)));
+  return list[idx] ?? list[0]!;
 }
 
-/**
- * 将后端可能返回的 7 档编号（L0–L6）平滑映射到当前池里宝安店 L0–L5 六档体系，
- * 以便体验服演示库与新会员页面无缝衔接。
- */
-export function normalizeToFiveTierGrade(backendGrade: number, gradeName?: string): number {
-  if (gradeName) {
-    const byName = MEMBERSHIP_TIERS.find((t) => t.name === gradeName);
-    if (byName) return byName.grade;
-  }
-  if (backendGrade <= 0) return 0;
-  if (backendGrade === 1) return 1;
-  if (backendGrade === 2 || backendGrade === 3) return 2;
-  if (backendGrade === 4) return 3;
-  if (backendGrade === 5) return 4;
-  return 5;
-}
-
-/** 根据单笔实充金额（分）匹配对应的最高储值档位（无匹配返回 null） */
-export function matchTierByRechargeCents(amountCents: number): MembershipTierConfig | null {
+/** 根据累计充值金额（分）匹配对应的最高储值档位（支持传入实时规则生成的 tiers） */
+export function matchTierByRechargeCents(amountCents: number, tiers: MembershipTierConfig[] = RECHARGE_TIERS): MembershipTierConfig | null {
   let matched: MembershipTierConfig | null = null;
-  for (const tier of RECHARGE_TIERS) {
-    if (amountCents >= tier.thresholdCents) matched = tier;
+  for (const tier of tiers) {
+    if (tier.thresholdCents > 0 && amountCents >= tier.thresholdCents) matched = tier;
   }
   return matched;
 }

@@ -14,7 +14,7 @@ import type {
   MpSupportTopic,
 } from '../../../../src/shared/mp';
 import { messageOf, show } from '../../utils/api';
-import { loadMemberPerks } from '../../utils/member-perks';
+import { fetchServerGifts } from '../../utils/member-perks';
 import { currentThemeStyle } from '../../utils/studio';
 import {
   NEGATIVE_RATE_TAGS,
@@ -23,6 +23,7 @@ import {
   buildFallbackSession,
   buildLocalBotReply,
   canFallbackError,
+  clearLegacyLocalTickets,
   decorateMessages,
   fetchSupportContextCards,
   fetchSupportSession,
@@ -33,9 +34,7 @@ import {
   postSupportRate,
   postSupportTicket,
   postSupportTransfer,
-  saveLocalTicket,
   statusHeaderOf,
-  topicLabel,
 } from '../../utils/support';
 import type { RenderMessage } from '../../utils/support';
 
@@ -106,6 +105,7 @@ Page({
   localSeq: 1000,
 
   onLoad() {
+    clearLegacyLocalTickets();
     this.setData({ themeStyle: currentThemeStyle() });
     show<MpHome>('/v1/home')
       .then(({ data }) => {
@@ -362,15 +362,9 @@ Page({
     if (this.data.transferring) return;
     this.setData({ transferring: true });
 
-    if (this.data.fallbackMode) {
-      this.setData({ transferring: false, sheet: 'leaveMsg' });
-      this.appendLocalMessage('system', '当前门店实时坐席暂未连线，已为您切换至客服部留电回访单（主题：' + topicLabel(this.data.selectedTopic) + '）');
-      return;
-    }
-
     try {
       const res = await postSupportTransfer(this.data.selectedTopic, this.data.syncProfile);
-      this.setData({ transferring: false, sheet: res.offHours ? 'leaveMsg' : '' });
+      this.setData({ transferring: false, fallbackMode: false, sheet: res.offHours ? 'leaveMsg' : '' });
       this.applySessionView(res.session, true);
       wx.showToast({
         title: res.offHours ? '当前非人工时段，可留言回电' : '已进入客服部人工排队',
@@ -378,6 +372,11 @@ Page({
       });
     } catch (e) {
       this.setData({ transferring: false });
+      if (canFallbackError(e)) {
+        this.setData({ fallbackMode: true, sheet: '' });
+        this.showOfflineActionModal('暂时无法转接人工', '门店客服系统暂时连不上，暂无法转接人工坐席或提交留言。');
+        return;
+      }
       wx.showToast({ title: messageOf(e), icon: 'none' });
     }
   },
@@ -433,28 +432,35 @@ Page({
     this.setData({ leaving: true });
     const source = this.data.humanOnline ? 'callback_request' : 'offline_message';
 
-    if (this.data.fallbackMode) {
-      const ticket = saveLocalTicket({ source, topic: this.data.selectedTopic, phone, content });
-      this.setData({
-        leaving: false,
-        sheet: '',
-        leaveContent: '',
-        openTicketsCount: this.data.openTicketsCount + 1,
-      });
-      this.appendLocalMessage('system', '留言已暂存（单号 ' + ticket.ticketNo + '），可在右上角「记录」查看');
-      wx.showToast({ title: '留言已登记', icon: 'success' });
-      return;
-    }
-
     try {
       const res = await postSupportTicket({ source, topic: this.data.selectedTopic, phone, content });
-      this.setData({ leaving: false, sheet: '', leaveContent: '' });
+      this.setData({ leaving: false, fallbackMode: false, sheet: '', leaveContent: '' });
       wx.showToast({ title: '已生成工单 ' + res.ticket.ticketNo, icon: 'none' });
       await this.loadSession(true);
     } catch (e) {
       this.setData({ leaving: false });
+      if (canFallbackError(e)) {
+        this.setData({ fallbackMode: true });
+        this.showOfflineActionModal('暂未提交到门店', '门店客服系统暂时连不上，这条留言没有提交成功，门店不会收到。已为您保留已填内容。');
+        return;
+      }
       wx.showToast({ title: messageOf(e), icon: 'none' });
     }
+  },
+
+  showOfflineActionModal(title: string, reason: string) {
+    const phone = this.data.storePhone;
+    const tail = phone ? '请稍后重试，或直接拨打门店电话 ' + phone + '。' : '请稍后重试，或到店联系前厅。';
+    wx.showModal({
+      title,
+      content: reason + tail,
+      showCancel: !!phone,
+      cancelText: '稍后重试',
+      confirmText: phone ? '拨打门店电话' : '知道了',
+      success: (res) => {
+        if (phone && res.confirm) this.onCallStore();
+      },
+    });
   },
 
   async onOpenCardPicker() {
@@ -485,28 +491,40 @@ Page({
     this.sendMessage('帮我核对一下这笔记录：' + item.title, undefined, card);
   },
 
-  onSendGiftCard() {
+  async onSendGiftCard() {
     this.setData({ toolboxOpen: false });
-    const perks = loadMemberPerks(this.data.member ? this.data.member.grade : undefined);
-    const pending = perks.gifts.filter((g) => g.status === 'pending')[0];
-    const card: MpSupportCard = pending
+    let pendingName = '';
+    let pendingDesc = '';
+    if (!this.data.fallbackMode) {
+      try {
+        const list = await fetchServerGifts();
+        const usable = list.filter((g) => g.usable)[0];
+        if (usable) {
+          pendingName = usable.name;
+          pendingDesc = usable.source + (usable.validText ? ' · ' + usable.validText : '');
+        }
+      } catch {
+        // 读取券列表失败时发通用礼遇咨询卡
+      }
+    }
+    const card: MpSupportCard = pendingName
       ? {
           kind: 'gift',
-          kicker: '发送待领礼遇卡片',
-          title: pending.name,
-          desc: pending.source + ' · ' + pending.store,
+          kicker: '发送可用礼券卡片',
+          title: pendingName,
+          desc: pendingDesc,
           primaryLabel: '打开待领取礼遇',
           primaryAction: 'open_gifts',
         }
       : {
           kind: 'gift',
           kicker: '礼遇核销咨询',
-          title: '查询我的会员礼遇与领取方式',
-          desc: '池里宝安店前厅礼宾台核销领取',
-          primaryLabel: '打开待领取礼遇',
-          primaryAction: 'open_gifts',
+          title: '查询我的会员礼遇与券码',
+          desc: '池里宝安店前厅核销使用',
+          primaryLabel: '查看我的券',
+          primaryAction: 'open_coupons',
         };
-    this.sendMessage(pending ? '我想咨询这份礼遇的领取方式：' + pending.name : '我想咨询会员礼遇怎么领取', 'gift', card);
+    this.sendMessage(pendingName ? '我想咨询这张礼券的使用方式：' + pendingName : '我想咨询会员礼遇与券码怎么使用', 'gift', card);
   },
 
   onCallStore() {

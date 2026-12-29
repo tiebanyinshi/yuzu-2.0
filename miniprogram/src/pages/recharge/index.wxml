@@ -38,7 +38,7 @@
           <text class="ch-v">{{choice.amountText}}</text>
         </view>
         <view class="ch-col">
-          <text class="ch-k">单笔赠金</text>
+          <text class="ch-k">预估赠金</text>
           <text class="ch-v wood">+{{choice.bonusText}}</text>
         </view>
       </view>
@@ -102,18 +102,18 @@
         <text wx:if="{{order.result.label}}" class="est">现在是 {{order.result.label}}</text>
         <text wx:if="{{linkedReferrer}}" class="sub fine">已关联推荐客户经理：{{linkedReferrer}}</text>
 
-        <!-- 需求五：充值后联系官方会员管家团队 -->
+        <!-- 充值后联系官方会员管家团队 -->
         <view wx:if="{{officialButler}}" class="butler-strip" hover-class="tap" bindtap="onOpenButler">
           <view>
-            <text class="bs-k">官方企微 · 管家团队接待</text>
+            <text class="bs-k">会员管家团队接待</text>
             <text class="bs-v">联系会员管家</text>
           </view>
-          <text class="bs-go">查看企微码 ›</text>
+          <text class="bs-go">{{officialButler.wecomQrUrl ? '查看企微码 ›' : '前往联系 ›'}}</text>
         </view>
 
-        <!-- 需求六：到店领礼提醒（直接展示礼品名称、领取门店、领取方式与核销码） -->
+        <!-- 门店系统实时发放的新增可用礼券（真实服务端核销码） -->
         <block wx:if="{{newGifts.length}}">
-          <text class="gift-sec-label">本次新增到店礼遇（关闭后可在「待领取礼遇」查看）</text>
+          <text class="gift-sec-label">本次新增门店礼券（关闭后可在「待领取礼遇 / 我的券」查看）</text>
           <view
             wx:for="{{newGifts}}"
             wx:key="id"
@@ -124,10 +124,10 @@
           >
             <text class="rc-g-source">{{item.source}}</text>
             <text class="rc-g-name">{{item.name}}</text>
-            <text class="rc-g-meta">领取门店：{{item.store}}</text>
+            <text wx:if="{{item.validText}}" class="rc-g-meta">有效期：{{item.validText}}</text>
             <text class="rc-g-meta">{{item.method}}</text>
             <view class="rc-g-foot">
-              <text class="rc-g-status">待到店领取</text>
+              <text class="rc-g-status">{{item.statusLabel}}</text>
               <text class="rc-g-btn">核销码</text>
             </view>
           </view>
@@ -161,8 +161,8 @@
 
       <view class="compare-banner" hover-class="tap" bindtap="onCompareTiers">
         <view>
-          <text class="cb-title">对比会员权益（L1 至 L5 一页看全）</text>
-          <text class="cb-sub">查看五档单笔实充门槛、赠金与阶位礼遇，再决定充哪一档</text>
+          <text class="cb-title">对比会员等级与规则</text>
+          <text class="cb-sub">查看门店当前生效的累计门槛、赠金比例与升阶规则，再决定充哪一档</text>
         </view>
         <text class="cb-go">去看看 ›</text>
       </view>

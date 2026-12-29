@@ -53,6 +53,7 @@ async function mountPage(modulePath: string, routes: Record<string, Reply | ((bo
   const storage: Record<string, unknown> = {};
   const navs: string[] = [];
   const sent: { method: string; path: string; data: unknown }[] = [];
+  const modals: { title: string; content: string }[] = [];
 
   vi.stubGlobal('wx', {
     getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release', version: '0.6.0', appId: 'wx0' } }),
@@ -78,7 +79,7 @@ async function mountPage(modulePath: string, routes: Record<string, Reply | ((bo
     switchTab: (o: { url: string }) => navs.push(o.url),
     makePhoneCall: () => undefined,
     showToast: () => undefined,
-    showModal: () => undefined,
+    showModal: (o: { title?: string; content?: string }) => modals.push({ title: o.title || '', content: o.content || '' }),
     stopPullDownRefresh: () => undefined,
   });
 
@@ -98,6 +99,7 @@ async function mountPage(modulePath: string, routes: Record<string, Reply | ((bo
     navs,
     sent,
     storage,
+    modals,
   };
 }
 
@@ -218,13 +220,20 @@ describe('客户端小程序：客服咨询核心流程与双入口', () => {
     page.onUnload!();
   });
 
-  it('网关暂未同步或离线时自动平滑降级为本地智能问答与留言暂存', async () => {
-    const { page, storage } = await mountPage('../src/pages/support/index', {
+  it('网关暂未同步或离线时仅提供本地常见问答参考，严禁伪造本地假工单号或明文写入手机号', async () => {
+    const { page, storage, modals } = await mountPage('../src/pages/support/index', {
       '/v1/support/session': { status: 404, data: { error: { code: 'NOT_FOUND', message: '接口不存在' } } },
+      '/v1/support/tickets': { status: 503, data: { error: { code: 'STORE_OFFLINE', message: '门店系统连接中' } } },
     });
+    // 预置旧版遗留的本地明文留言，加载时应自动清理
+    storage.tq_support_local_tickets_v1 = [{ ticketNo: 'CS-20261228-999', phone: '13800138000', content: 'old' }];
+
+    page.onLoad!();
+    expect(storage.tq_support_local_tickets_v1).toBeUndefined();
 
     await page.loadSession!(true);
     expect(page.data.fallbackMode).toBe(true);
+    expect(page.data.openTicketsCount).toBe(0);
     expect((page.data.faqs as unknown[]).length).toBeGreaterThan(0);
 
     await page.sendMessage!('门票多少钱？');
@@ -234,8 +243,20 @@ describe('客户端小程序：客服咨询核心流程与双入口', () => {
     page.onLeavePhoneInput!({ detail: { value: '13800136219' } });
     page.onLeaveContentInput!({ detail: { value: '想预约周六派对房' } });
     await page.onSubmitLeaveMsg!();
-    expect(Array.isArray(storage.tq_support_local_tickets_v1)).toBe(true);
-    expect((storage.tq_support_local_tickets_v1 as unknown[]).length).toBe(1);
+
+    // 严禁伪造工单、严禁写本地明文存储、保留已填内容并明确弹窗告知未提交成功
+    expect(storage.tq_support_local_tickets_v1).toBeUndefined();
+    expect(page.data.openTicketsCount).toBe(0);
+    expect(page.data.leaveContent).toBe('想预约周六派对房');
+    expect(modals.some((m) => m.title.includes('暂未提交'))).toBe(true);
     page.onUnload!();
+
+    // 记录页离线时诚实提示连接中，不展示任何本地假工单
+    const records = await mountPage('../src/pages/support-records/index', {
+      '/v1/support/tickets': { status: 503, data: { error: { code: 'STORE_OFFLINE', message: '门店系统连接中' } } },
+    });
+    await records.page.load!();
+    expect(records.page.data.offline).toBe(true);
+    expect(records.page.data.tickets).toEqual([]);
   });
 });

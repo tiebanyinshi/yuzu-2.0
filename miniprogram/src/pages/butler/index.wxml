@@ -1,7 +1,19 @@
 <view class="page-root bt-page" style="{{themeStyle}}">
   <view wx:if="{{loading}}" class="wait">正在打开…</view>
 
-  <!-- 充值后：统一官方会员管家企业微信二维码（全等级统一使用，由管家团队接待） -->
+  <!-- 离线或查询失败 -->
+  <view wx:elif="{{errorMsg}}" class="bt-empty">
+    <view class="bt-seal quiet">
+      <text class="bt-seal-char">池里</text>
+    </view>
+    <text class="bt-eyebrow">{{butler.eyebrow}}</text>
+    <text class="bt-empty-title">暂时无法核验会籍</text>
+    <text class="bt-empty-sub">{{errorMsg}}</text>
+    <button class="btn primary block bt-cta" hover-class="btn-hover" bindtap="loadOfficialButler">再试一次</button>
+    <button class="btn ghost block bt-alt-btn" hover-class="btn-hover" bindtap="onGoSupport">联系在线客服</button>
+  </view>
+
+  <!-- 储值入档后：仅在配置了真实官方企微二维码时展示图片；未配置时诚实提示并提供可用联系渠道 -->
   <view wx:elif="{{unlocked}}" class="bt-wrap">
     <view class="bt-main">
       <view class="bt-seal">
@@ -11,37 +23,38 @@
       <text class="bt-name">{{butler.name}}</text>
       <text class="bt-role">{{butler.role}}</text>
 
-      <view class="bt-qr-card" bindtap="onPreviewQr">
-        <image
-          wx:if="{{butler.wecomQrUrl}}"
-          class="bt-qr-img"
-          src="{{butler.wecomQrUrl}}"
-          mode="aspectFit"
-          show-menu-by-longpress="true"
-        />
-        <canvas
-          wx:else
-          id="butler-qr"
-          type="2d"
-          style="width: {{qrPx}}px; height: {{qrPx}}px;"
-          aria-label="会员管家官方企业微信二维码"
-        ></canvas>
-      </view>
+      <block wx:if="{{hasQr}}">
+        <view class="bt-qr-card" bindtap="onPreviewQr">
+          <image
+            class="bt-qr-img"
+            src="{{butler.wecomQrUrl}}"
+            mode="aspectFit"
+            show-menu-by-longpress="true"
+          />
+        </view>
+        <text class="bt-hint">{{butler.hint}}</text>
+      </block>
 
-      <text class="bt-hint">{{butler.hint}}</text>
+      <view wx:else class="bt-unavail">
+        <text class="bt-unavail-title">{{butler.unavailableTitle}}</text>
+        <text class="bt-unavail-sub">{{butler.unavailableHint}}</text>
+        <button class="btn primary block bt-cta" hover-class="btn-hover" bindtap="onGoSupport">联系在线客服</button>
+        <button wx:if="{{storePhone}}" class="btn ghost block bt-alt-btn" hover-class="btn-hover" bindtap="onCallStore">拨打门店电话 {{storePhone}}</button>
+      </view>
     </view>
 
     <text class="bt-brand">CHILI BAO'AN · 全等级会员统一接待</text>
   </view>
 
-  <!-- 尚未完成储值时 -->
+  <!-- 尚未完成储值入档时 -->
   <view wx:else class="bt-empty">
     <view class="bt-seal quiet">
       <text class="bt-seal-char">池里</text>
     </view>
     <text class="bt-eyebrow">{{butler.eyebrow}}</text>
-    <text class="bt-empty-title">充值后即可联系会员管家</text>
-    <text class="bt-empty-sub">完成储值后即可查看官方企业微信二维码，由池里管家团队为您提供专属接待。</text>
+    <text class="bt-empty-title">储值入档后即可联系会员管家</text>
+    <text class="bt-empty-sub">完成储值入档后可享会员管家团队专属接待；如有疑问也可先通过在线客服咨询。</text>
     <button class="btn primary block bt-cta" hover-class="btn-hover" bindtap="onGoRecharge">去在线充值</button>
+    <button class="btn ghost block bt-alt-btn" hover-class="btn-hover" bindtap="onGoSupport">联系在线客服</button>
   </view>
 </view>

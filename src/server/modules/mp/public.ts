@@ -4,13 +4,15 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
-import type { MpBanner, MpHome, MpPriceItem, MpPrices, MpStore, MpTicket } from '@shared/mp';
+import { tierTargets } from '@shared/membership';
+import type { MpBanner, MpHome, MpMembershipRules, MpPriceItem, MpPrices, MpStore, MpTicket } from '@shared/mp';
 import type { Db } from '../../db';
 import type { Deps } from '../../lib/context';
 import { notFound } from '../../lib/errors';
 import { idParam, parse } from '../../lib/validate';
 import { loadItems } from '../catalog';
 import { guideData } from '../guide';
+import { loadMembershipRules } from '../membership';
 import { loadSettings } from '../settings';
 import { requireMpEnabled } from './rules';
 
@@ -52,6 +54,29 @@ export async function mpPrices(db: Db): Promise<MpPrices> {
   return { tickets, items };
 }
 
+export async function mpMembershipRules(db: Db): Promise<MpMembershipRules> {
+  const rules = await loadMembershipRules(db);
+  return {
+    grades: rules.grades.map((g, grade) => {
+      const targets = grade === 0 ? { enjoy: 0, honor: 0 } : tierTargets(rules, grade);
+      return {
+        grade,
+        name: g.name,
+        thresholdCents: g.thresholdCents,
+        bonusBp: g.bonusBp,
+        enjoySpendCents: targets.enjoy,
+        honorSpendCents: targets.honor,
+      };
+    }),
+    enjoyPct: rules.enjoyPct,
+    honorPct: rules.honorPct,
+    cycleDays: rules.cycleDays,
+    graceDays: rules.graceDays,
+    firstRechargeMinCents: rules.firstRechargeMinCents,
+    topUpMinCents: rules.topUpMinCents,
+  };
+}
+
 const FloorParam = z.object({ floor: z.string().regex(/^[A-Za-z0-9-]{1,10}$/, '楼层不正确') });
 const SvgQuery = z.object({ b: z.coerce.number().int().positive('底图批次不正确') });
 
@@ -67,6 +92,7 @@ export function registerMpPublicRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/mp/home', { preHandler: enabled }, async () => mpHome(sql, await mpToday(sql, config.timezone)));
   app.get('/api/mp/prices', { preHandler: enabled }, async () => mpPrices(sql));
+  app.get('/api/mp/membership-rules', { preHandler: enabled }, async () => mpMembershipRules(sql));
   app.get('/api/mp/guide', { preHandler: enabled }, async () => guideData(sql));
 
   // 对客导览的底图：与员工端口的 /api/guide/floors/:floor/svg 同样只给在用的那一批，并去掉图上的文字

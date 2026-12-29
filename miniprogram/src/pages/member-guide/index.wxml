@@ -34,9 +34,9 @@
 
     <view class="mg-card">
       <text class="mg-q">储值赠金、升档与升阶怎么算？</text>
-      <text class="mg-a">储值赠金对应单笔实充金额（累计升档不补赠）。L1 云润不分阶，入档即享全项权益；L2 观澜至 L5 归墟在会籍周期内，本人到店消费次数或累计消费金额任一条件达标即可升阶。</text>
+      <text class="mg-a">在滚动会籍周期内累计充值达到对应档位门槛即可自动升档（可连跳），赠金按充值后所在档的门店当前生效比例自动核算，以到账时为准。L1 及以上档位在会籍周期内净储值消费达标即可自动升阶与保级。</text>
       <view class="mg-ops">
-        <view class="mg-btn ghost" hover-class="tap" bindtap="onCompare"><text>对比 L1–L5 权益</text></view>
+        <view class="mg-btn ghost" hover-class="tap" bindtap="onCompare"><text>对比各档权益与规则</text></view>
         <view class="mg-btn ghost" hover-class="tap" bindtap="onRecharge"><text>去会员充值</text></view>
       </view>
     </view>

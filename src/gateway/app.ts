@@ -376,6 +376,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<FastifyInstance> 
 
   app.get('/v1/home', async (_req, reply) => show(reply, 'home', '/api/mp/home', 60_000));
   app.get('/v1/prices', async (_req, reply) => show(reply, 'prices', '/api/mp/prices', 300_000));
+  app.get('/v1/membership-rules', async (_req, reply) => show(reply, 'membership-rules', '/api/mp/membership-rules', 300_000));
   app.get('/v1/guide', async (_req, reply) => show(reply, 'guide', '/api/mp/guide', 300_000));
   app.get('/v1/guide/floors/:floor/svg', async (req, reply) => {
     const { floor } = parse(FloorParams, req.params);

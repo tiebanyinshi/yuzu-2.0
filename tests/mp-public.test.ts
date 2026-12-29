@@ -81,7 +81,7 @@ describe('配置', () => {
 describe('小程序默认关闭', () => {
   it('没开时顾客的接口一律 403', async () => {
     await setEnabled(false);
-    for (const url of ['/api/mp/home', '/api/mp/prices', '/api/mp/guide', '/api/mp/images/1']) {
+    for (const url of ['/api/mp/home', '/api/mp/prices', '/api/mp/membership-rules', '/api/mp/guide', '/api/mp/images/1']) {
       const res = await get(url);
       expect(res.statusCode).toBe(403);
       expect(res.json().error.code).toBe('MP_DISABLED');
@@ -141,6 +141,29 @@ describe('公开只读接口', () => {
       imageId: img,
     });
     expect(prices.items.some((i: { id: number }) => i.id === off!.id)).toBe(false);
+  });
+
+  it('会员体系规则：直接返回门店生效规则（含默认 L0–L6 门槛与赠金比例）并随后台修改实时更新', async () => {
+    const res = await get('/api/mp/membership-rules');
+    expect(res.statusCode).toBe(200);
+    const rules = res.json();
+    expect(rules.cycleDays).toBe(365);
+    expect(rules.enjoyPct).toBe(30);
+    expect(rules.honorPct).toBe(60);
+    expect(rules.grades).toHaveLength(7);
+    expect(rules.grades[1]).toMatchObject({ grade: 1, name: '云涧', thresholdCents: 500_000, bonusBp: 0, enjoySpendCents: 150_000, honorSpendCents: 300_000 });
+    expect(rules.grades[2]).toMatchObject({ grade: 2, name: '潭影', thresholdCents: 1_000_000, bonusBp: 500 });
+
+    // 修改后台 membership_rules 后，/api/mp/membership-rules 立即反映生效配置
+    const customGrades = rules.grades.map((g: { grade: number; name: string; thresholdCents: number; bonusBp: number }) =>
+      g.grade === 1 ? { name: '云涧新', thresholdCents: 600_000, bonusBp: 200 } : { name: g.name, thresholdCents: g.thresholdCents, bonusBp: g.bonusBp },
+    );
+    await ctx.sql`
+      INSERT INTO settings (key, value) VALUES ('membership_rules', ${ctx.sql.json({ grades: customGrades })})
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    const updated = (await get('/api/mp/membership-rules')).json();
+    expect(updated.grades[1]).toMatchObject({ grade: 1, name: '云涧新', thresholdCents: 600_000, bonusBp: 200, enjoySpendCents: 180_000, honorSpendCents: 360_000 });
+    await ctx.sql`DELETE FROM settings WHERE key = 'membership_rules'`;
   });
 
   it('对客导览：没有在用的底图时没有楼层；底图地址不对时 404 且不缓存', async () => {

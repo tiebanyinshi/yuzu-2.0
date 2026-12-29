@@ -207,3 +207,169 @@ describe('建单的结果待确认', () => {
     expect(m.readRechargePending()).toEqual({ state: 'unreadable' });
   });
 });
+
+describe('充值页：重试支付保留原协议快照，且入账后不生成本地假核销码', () => {
+  async function mountRecharge(
+    routes: Record<string, Reply | (() => Reply)>,
+    storage: Record<string, unknown> = {},
+    opts: { modalConfirm?: boolean; payResult?: 'paid' | 'cancel' } = {},
+  ) {
+    let options: (Record<string, unknown> & { data: Record<string, unknown> }) | null = null;
+    vi.stubGlobal('Page', (o: Record<string, unknown> & { data: Record<string, unknown> }) => (options = o));
+    const modals: { title: string; content: string }[] = [];
+    const sent: { method: string; path: string; data: unknown }[] = [];
+
+    vi.stubGlobal('wx', {
+      getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release', version: '0.6.2', appId: 'wx0' } }),
+      getStorageSync: (k: string) => (k in storage ? storage[k] : ''),
+      setStorageSync: (k: string, v: unknown) => {
+        storage[k] = JSON.parse(JSON.stringify(v));
+      },
+      removeStorageSync: (k: string) => {
+        delete storage[k];
+      },
+      login: (o: { success: (r: { code: string }) => void }) => o.success({ code: 'wxcode' }),
+      request: (o: { url: string; method?: string; data: unknown; success: (r: unknown) => void; fail: (e: unknown) => void }) => {
+        const path = o.url.replace(/^https?:\/\/[^/]+/, '');
+        if (path !== '/v1/login') sent.push({ method: o.method || 'GET', path, data: o.data });
+        const route = path === '/v1/login' ? { status: 200, data: { token: 'v1.t', expiresAt: new Date(Date.now() + 7 * 86400e3).toISOString() } } : routes[path];
+        const r = typeof route === 'function' ? route() : route;
+        setTimeout(() => (!r || r === 'fail' ? o.fail({ errMsg: 'request:fail' }) : o.success({ statusCode: r.status, data: r.data, header: {} })), 0);
+      },
+      requestPayment: (o: { success: () => void; fail: (e: { errMsg: string }) => void }) => {
+        if (opts.payResult === 'paid') o.success();
+        else o.fail({ errMsg: 'requestPayment:fail cancel' });
+      },
+      showToast: () => undefined,
+      showModal: (o: { title: string; content: string; success?: (r: { confirm: boolean }) => void }) => {
+        modals.push({ title: o.title, content: o.content });
+        if (o.success) o.success({ confirm: opts.modalConfirm === true });
+      },
+      stopPullDownRefresh: () => undefined,
+    });
+
+    vi.resetModules();
+    await import('../src/pages/recharge/index');
+    const o = options!;
+    const page: Record<string, unknown> & { data: Record<string, unknown> } = { ...o, data: JSON.parse(JSON.stringify(o.data)) };
+    page.setData = (d: Record<string, unknown>, cb?: () => void) => {
+      Object.assign(page.data, d);
+      if (cb) cb();
+    };
+    for (const k of Object.keys(o)) if (typeof o[k] === 'function') page[k] = (o[k] as (...a: unknown[]) => unknown).bind(page);
+    return {
+      page: page as { data: Record<string, unknown> } & Record<string, (...a: unknown[]) => Promise<void> | void>,
+      storage,
+      modals,
+      sent,
+    };
+  }
+
+  it('已确认协议并取消支付后点「接着付」（agreementChecked=false），原确认时间、赠金与协议版本快照完整保留不被覆写', async () => {
+    const originalSnapshot = {
+      orderNo: ORDER.orderNo,
+      amountCents: ORDER.amount,
+      bonusCents: 15000,
+      confirmedAt: '2026-12-28 10:00:00',
+      version: 'v1.0-draft',
+      doc: { version: 'v1.0-draft', title: '《会员储值服务协议》', subtitle: 'orig', effectiveNote: 'orig', clauses: [] },
+    };
+    const storage: Record<string, unknown> = { tq_recharge_agreement_records_v1: [originalSnapshot] };
+    const created = { order: ORDER, payment: { timeStamp: '1', nonceStr: 'n', package: 'prepay_id=wx1', signType: 'RSA', paySign: 's' }, mock: false, replayed: false };
+    const { page, sent } = await mountRecharge(
+      {
+        '/v1/recharge': { status: 200, data: { ...OPTIONS, pending: ORDER } },
+        '/v1/coupons': { status: 200, data: [] },
+        [`/v1/recharge/orders/${ORDER.orderNo}/pay`]: { status: 200, data: created },
+      },
+      storage,
+      { payResult: 'cancel' },
+    );
+
+    await page.load!();
+    expect(page.data.choice).toBeNull();
+    expect(page.data.agreementChecked).toBe(false);
+
+    await page.onContinue!();
+    expect(sent.some((s) => s.path === `/v1/recharge/orders/${ORDER.orderNo}/pay`)).toBe(true);
+    const records = storage.tq_recharge_agreement_records_v1 as typeof originalSnapshot[];
+    expect(records).toHaveLength(1);
+    expect(records[0]).toEqual(originalSnapshot);
+  });
+
+  it('待支付订单原协议版本已变更时：未同意则中止重试且保留原快照，明确同意后才更新版本并保留原赠金', async () => {
+    const olderSnapshot = {
+      orderNo: ORDER.orderNo,
+      amountCents: ORDER.amount,
+      bonusCents: 15000,
+      confirmedAt: '2026-12-20 09:00:00',
+      version: 'v0.9-old',
+      doc: { version: 'v0.9-old', title: '《会员储值服务协议》', subtitle: 'old', effectiveNote: 'old', clauses: [] },
+    };
+    const created = { order: ORDER, payment: { timeStamp: '1', nonceStr: 'n', package: 'prepay_id=wx1', signType: 'RSA', paySign: 's' }, mock: false, replayed: false };
+
+    // 1. 拒绝新版协议：不发 /pay，不改动原快照
+    const storage1: Record<string, unknown> = { tq_recharge_agreement_records_v1: [olderSnapshot] };
+    const declined = await mountRecharge(
+      {
+        '/v1/recharge': { status: 200, data: { ...OPTIONS, pending: ORDER } },
+        '/v1/coupons': { status: 200, data: [] },
+        [`/v1/recharge/orders/${ORDER.orderNo}/pay`]: { status: 200, data: created },
+      },
+      storage1,
+      { modalConfirm: false },
+    );
+    await declined.page.load!();
+    await declined.page.onContinue!();
+    expect(declined.modals[0]?.title).toContain('协议版本已更新');
+    expect(declined.sent.some((s) => s.path.endsWith('/pay'))).toBe(false);
+    expect((storage1.tq_recharge_agreement_records_v1 as typeof olderSnapshot[])[0]).toEqual(olderSnapshot);
+
+    // 2. 明确同意新版协议：发 /pay 并更新至新版，保留原赠金
+    const storage2: Record<string, unknown> = { tq_recharge_agreement_records_v1: [olderSnapshot] };
+    const accepted = await mountRecharge(
+      {
+        '/v1/recharge': { status: 200, data: { ...OPTIONS, pending: ORDER } },
+        '/v1/coupons': { status: 200, data: [] },
+        [`/v1/recharge/orders/${ORDER.orderNo}/pay`]: { status: 200, data: created },
+      },
+      storage2,
+      { modalConfirm: true, payResult: 'cancel' },
+    );
+    await accepted.page.load!();
+    await accepted.page.onContinue!();
+    expect(accepted.sent.some((s) => s.path.endsWith('/pay'))).toBe(true);
+    const updated = (storage2.tq_recharge_agreement_records_v1 as typeof olderSnapshot[])[0]!;
+    expect(updated.version).toBe('v1.0-draft');
+    expect(updated.bonusCents).toBe(15000);
+  });
+
+  it('充值入账后严禁写入本地假礼遇存储，仅展示门店 /v1/coupons 真实新发放券码', async () => {
+    let couponRound = 0;
+    const storage: Record<string, unknown> = {};
+    const { page } = await mountRecharge(
+      {
+        '/v1/recharge': { status: 200, data: OPTIONS },
+        '/v1/coupons': () => {
+          couponRound += 1;
+          return {
+            status: 200,
+            data:
+              couponRound === 1
+                ? []
+                : [{ code: 'K9M7P2Q4R8T3', name: '首充赠券', kind: 'exchange', summary: '浴票礼遇券 × 1', validFrom: '2026-12-29', validTo: '2027-01-31', state: 'available' }],
+          };
+        },
+      },
+      storage,
+    );
+    await page.load!();
+    await new Promise((r) => setTimeout(r, 20));
+    page.show!({ ...ORDER, status: 'paid', result: { principal: 300000, bonus: 15000, label: 'L2 潭影 · 初' } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(storage.tq_member_perks_state_v1).toBeUndefined();
+    const gifts = page.data.newGifts as { code: string; name: string }[];
+    expect(gifts).toHaveLength(1);
+    expect(gifts[0]).toMatchObject({ code: 'K9M7P2Q4R8T3', name: '首充赠券' });
+  });
+});

@@ -1,11 +1,12 @@
-// 会籍中心（一级 Tab 3，v0.6.1 华住会范式 × v0.6.2 四层空间景深）：
-// 顶部常驻 L0–L5 切换胶囊 + 3D 叠层立体卡 + 双列权益矩阵（亮瓷白已解锁 vs 柔砂虚线待升阶）。
-// 作为一级 Tab 页时，onShow 自动消费 appData() 跨页目标等级并刷新真实 /v1/me；未绑定态仍可优雅浏览全档位。
-import type { MpHome, MpMe } from '../../../../src/shared/mp';
+// 会籍中心（一级 Tab 3）：
+// 顶部常驻门店生效档位（L0–L6）切换胶囊 + 3D 叠层立体卡 + 双列权益与规则矩阵；
+// 所有档位名称、门槛、赠金比例与升阶/保级进度均直接对接 /v1/membership-rules 与 /v1/me，离开页面自动清理本人隐私进度。
+import type { MpHome, MpMe, MpMembershipRules } from '../../../../src/shared/mp';
 import {
-  MEMBERSHIP_TIERS,
+  DEFAULT_SERVER_MEMBERSHIP_RULES,
+  buildMembershipTiers,
   getTierConfig,
-  normalizeToFiveTierGrade,
+  tierWatermarkOf,
 } from '../../config/membership-catalog';
 import type { BenefitActionKind, BenefitStage, CatalogBenefit, MembershipTierConfig } from '../../config/membership-catalog';
 import { member, show } from '../../utils/api';
@@ -27,20 +28,10 @@ interface StageSection {
 
 interface NextStageHint {
   nextName: string;
-  visitsText: string;
   spendText: string;
   reachedMax: boolean;
   progressPct: number;
 }
-
-const TIER_WATERMARKS: Record<number, string> = {
-  0: '溪',
-  1: '云',
-  2: '澜',
-  3: '岳',
-  4: '海',
-  5: '归',
-};
 
 function stageRankOf(stageName: string): number {
   if (stageName.indexOf('尊') >= 0) return 2;
@@ -55,14 +46,7 @@ function buildStageSections(tier: MembershipTierConfig, isMine: boolean, current
       const items: BenefitView[] = tier.benefits
         .filter((b) => b.stage === stage)
         .map((b) => ({ ...b, stageShort: b.stage.slice(0, 2) }));
-      const title =
-        stage === '入档即享'
-          ? tier.grade === 1
-            ? '入档即享（本档不分阶）'
-            : '入档即享'
-          : stage === '享阶可享'
-            ? '享阶礼遇'
-            : '尊阶礼遇';
+      const title = stage === '入档即享' ? '入档即享' : stage === '享阶可享' ? '享阶礼遇' : '尊阶礼遇';
       const needRank = stage === '尊阶可享' ? 2 : stage === '享阶可享' ? 1 : 0;
       return {
         key: stage,
@@ -75,12 +59,14 @@ function buildStageSections(tier: MembershipTierConfig, isMine: boolean, current
     .filter((s) => s.items.length > 0);
 }
 
+const DEFAULT_TIERS = buildMembershipTiers(DEFAULT_SERVER_MEMBERSHIP_RULES);
+
 Page({
   data: {
     themeStyle: '',
     loading: true,
     bound: false,
-    allTiers: MEMBERSHIP_TIERS.map((t) => ({
+    allTiers: DEFAULT_TIERS.map((t) => ({
       grade: t.grade,
       code: t.code,
       name: t.name,
@@ -91,22 +77,23 @@ Page({
     myStageName: '',
     myCycleEnd: '',
     viewingGrade: 0,
-    isMine: true,
-    tier: getTierConfig(0) as MembershipTierConfig,
-    tierWatermark: TIER_WATERMARKS[0] || '溪',
-    sections: buildStageSections(getTierConfig(0), true, 0) as StageSection[],
+    isMine: false,
+    tier: getTierConfig(0, DEFAULT_TIERS) as MembershipTierConfig,
+    tierWatermark: tierWatermarkOf(0, '青溪'),
+    sections: buildStageSections(getTierConfig(0, DEFAULT_TIERS), false, 0) as StageSection[],
     nextStageHint: null as NextStageHint | null,
     storePhone: '',
   },
   requestedGrade: null as number | null,
   hasLoadedOnce: false,
   meData: null as MpMe['member'] | null,
+  tiers: DEFAULT_TIERS as MembershipTierConfig[],
 
   onLoad(options: { grade?: string; preview?: string }) {
     this.setData({ themeStyle: currentThemeStyle() });
     if (options && options.grade !== undefined && options.grade !== '') {
       const g = Number(options.grade);
-      if (g >= 0 && g <= 5) this.requestedGrade = g;
+      if (!Number.isNaN(g) && g >= 0 && g <= 6) this.requestedGrade = Math.trunc(g);
     }
     this.loadStorePhone();
     this.loadMe();
@@ -116,8 +103,9 @@ Page({
     this.setData({ themeStyle: currentThemeStyle() });
     refreshStudio().catch(() => undefined);
     const shared = appData();
-    if (shared && typeof shared.memberLevelGrade === 'number' && shared.memberLevelGrade >= 0 && shared.memberLevelGrade <= 5) {
-      this.requestedGrade = shared.memberLevelGrade;
+    const maxGrade = this.tiers.length - 1;
+    if (shared && typeof shared.memberLevelGrade === 'number' && shared.memberLevelGrade >= 0 && shared.memberLevelGrade <= maxGrade) {
+      this.requestedGrade = Math.trunc(shared.memberLevelGrade);
       shared.memberLevelGrade = null;
       shared.memberLevelPreview = false;
     } else if (shared && shared.memberLevelPreview) {
@@ -145,22 +133,28 @@ Page({
     let myStageName = '';
     let myCycleEnd = '';
     this.meData = null;
-    try {
-      const res = await member<MpMe>('GET', '/v1/me');
-      if (res.bound && res.member) {
-        bound = true;
-        this.meData = res.member;
-        myGrade = normalizeToFiveTierGrade(res.member.grade.grade, res.member.grade.gradeName);
-        if (myGrade >= 2) {
-          myStageName = res.member.grade.tierName ? res.member.grade.tierName + '阶' : '初阶';
-        }
-        myCycleEnd = res.member.grade.cycleEnd || '';
+
+    const [rulesRes, meRes] = await Promise.all([
+      show<MpMembershipRules>('/v1/membership-rules').catch(() => null),
+      member<MpMe>('GET', '/v1/me').catch(() => null),
+    ]);
+
+    if (rulesRes && rulesRes.data && Array.isArray(rulesRes.data.grades) && rulesRes.data.grades.length > 0) {
+      this.tiers = buildMembershipTiers(rulesRes.data);
+    }
+    const maxGrade = this.tiers.length - 1;
+
+    if (meRes && meRes.bound && meRes.member) {
+      bound = true;
+      this.meData = meRes.member;
+      myGrade = Math.max(0, Math.min(maxGrade, Math.trunc(meRes.member.grade.grade)));
+      if (myGrade >= 1) {
+        myStageName = meRes.member.grade.tierName ? meRes.member.grade.tierName + '阶' : '初阶';
       }
-    } catch {
-      // 未绑定或离线时默认按 L0 青溪优雅展示，仍可自由浏览全部六个等级
+      myCycleEnd = meRes.member.grade.cycleEnd || '';
     }
 
-    const myTier = getTierConfig(myGrade);
+    const myTier = getTierConfig(myGrade, this.tiers);
     const myLabel = myStageName ? `${myTier.code} ${myTier.name} · ${myStageName}` : `${myTier.code} ${myTier.name}`;
     const targetGrade = this.requestedGrade !== null ? this.requestedGrade : this.hasLoadedOnce ? this.data.viewingGrade : myGrade;
     const consumeRequested = this.requestedGrade !== null;
@@ -170,59 +164,51 @@ Page({
     this.setData({
       loading: false,
       bound,
+      allTiers: this.tiers.map((t) => ({
+        grade: t.grade,
+        code: t.code,
+        name: t.name,
+        accentColor: t.accentColor,
+      })),
       myGrade,
       myLabel,
       myStageName,
       myCycleEnd,
     });
-    this.renderGrade(consumeRequested ? targetGrade : targetGrade >= 0 && targetGrade <= 5 ? targetGrade : myGrade);
+    const clampedTarget = Math.max(0, Math.min(maxGrade, consumeRequested ? targetGrade : targetGrade >= 0 ? targetGrade : myGrade));
+    this.renderGrade(clampedTarget);
   },
 
   computeNextStageHint(tier: MembershipTierConfig, isMine: boolean): NextStageHint | null {
     if (!isMine || !tier.hasStages) return null;
     const g = this.meData && this.meData.grade;
-    if (g && g.targets) {
-      const spend = g.cycleSpendCents || 0;
-      if (spend < g.targets.enjoy) {
-        const need = Math.max(0, g.targets.enjoy - spend);
-        const visits = Math.max(1, Math.ceil(need / 150000));
-        const pct = g.targets.enjoy > 0 ? Math.max(8, Math.min(96, Math.round((spend * 100) / g.targets.enjoy))) : 12;
-        return {
-          nextName: '享阶',
-          visitsText: `${visits} 次`,
-          spendText: yuan(need),
-          reachedMax: false,
-          progressPct: pct,
-        };
-      }
-      if (spend < g.targets.honor) {
-        const need = Math.max(0, g.targets.honor - spend);
-        const visits = Math.max(1, Math.ceil(need / 150000));
-        const pct = g.targets.honor > 0 ? Math.max(12, Math.min(96, Math.round((spend * 100) / g.targets.honor))) : 50;
-        return {
-          nextName: '尊阶',
-          visitsText: `${visits} 次`,
-          spendText: yuan(need),
-          reachedMax: false,
-          progressPct: pct,
-        };
-      }
-      return { nextName: '尊阶', visitsText: '', spendText: '', reachedMax: true, progressPct: 100 };
-    }
-    if (tier.defaultNextStage) {
+    if (!g || !g.targets) return null;
+    const spend = g.cycleSpendCents || 0;
+    if (spend < g.targets.enjoy) {
+      const need = Math.max(0, g.targets.enjoy - spend);
+      const pct = g.targets.enjoy > 0 ? Math.max(4, Math.min(99, Math.round((spend * 100) / g.targets.enjoy))) : 0;
       return {
-        nextName: tier.defaultNextStage.nextName,
-        visitsText: `${tier.defaultNextStage.visitsNeed} 次`,
-        spendText: yuan(tier.defaultNextStage.spendNeedCents),
+        nextName: '享阶',
+        spendText: yuan(need),
         reachedMax: false,
-        progressPct: 32,
+        progressPct: pct,
       };
     }
-    return { nextName: '尊阶', visitsText: '', spendText: '', reachedMax: true, progressPct: 100 };
+    if (spend < g.targets.honor) {
+      const need = Math.max(0, g.targets.honor - spend);
+      const pct = g.targets.honor > 0 ? Math.max(10, Math.min(99, Math.round((spend * 100) / g.targets.honor))) : 50;
+      return {
+        nextName: '尊阶',
+        spendText: yuan(need),
+        reachedMax: false,
+        progressPct: pct,
+      };
+    }
+    return { nextName: '尊阶', spendText: '', reachedMax: true, progressPct: 100 };
   },
 
   renderGrade(grade: number) {
-    const tier = getTierConfig(grade);
+    const tier = getTierConfig(grade, this.tiers);
     const isMine = this.data.bound && grade === this.data.myGrade;
     const rank = isMine ? stageRankOf(this.data.myStageName) : 0;
     wx.setNavigationBarTitle({
@@ -233,10 +219,10 @@ Page({
         : `会籍预览 · ${tier.code} ${tier.name}`,
     });
     this.setData({
-      viewingGrade: grade,
+      viewingGrade: tier.grade,
       isMine,
       tier,
-      tierWatermark: TIER_WATERMARKS[tier.grade] || tier.name.slice(0, 1),
+      tierWatermark: tierWatermarkOf(tier.grade, tier.name),
       sections: buildStageSections(tier, isMine, rank),
       nextStageHint: this.computeNextStageHint(tier, isMine),
     });
