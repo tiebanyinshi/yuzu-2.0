@@ -52,6 +52,8 @@ import { businessDateOf } from '@shared/business-date';
 import { DEFAULT_FRONTDESK_RULES } from '@shared/frontdesk';
 import { settingRow } from '../lib/store-settings';
 
+export { unsettledPayOfShift } from './pay-shift-summary';
+
 /** 支付中超过这么久没结果的去支付方撤单 */
 export const PAYING_CLOSE_AFTER_MS = 5 * 60_000;
 
@@ -620,15 +622,6 @@ export async function releasePayTxs(tx: Tx, kind: PayPurpose, targetId: number, 
     await tx`INSERT INTO pay_tx_events (tx_id, action, kind, target_id, note, staff_id) VALUES (${r.id}, 'release', ${kind}, ${targetId}, ${note.slice(0, 200)}, ${staffId})`;
   }
   return rows.length;
-}
-
-/** 交班前：这个班次还有没入账、还在支付中的扫码收款 */
-export async function unsettledPayOfShift(db: Db, shiftId: number): Promise<{ unconsumed: number; paying: number }> {
-  const [r] = await db<{ unconsumed: number; paying: number }[]>`
-    SELECT count(*) FILTER (WHERE status = 'paid' AND consumed_kind IS NULL AND refund_cents < amount_cents)::int AS unconsumed,
-           count(*) FILTER (WHERE status = 'paying')::int AS paying
-    FROM pay_transactions WHERE shift_id = ${shiftId}`;
-  return r!;
 }
 
 // ───────────────────────── 原路退回 ─────────────────────────
