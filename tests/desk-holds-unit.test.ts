@@ -41,6 +41,16 @@ describe('先占住：谁先选中算谁的', () => {
     expect(report(WANG, [claim('c')], T, 'p2').clashes).toEqual([]);
   });
 
+  it('每处登录各自只留最近八页的占用，刷新旧页会把它移回末尾', () => {
+    report(ZHAO, [claim('z', { keys: ['s10'] })]);
+    const hold = (n: number) => report(WANG, [claim('a', { keys: ['s' + n] })], T, 'tab-' + n);
+    for (let i = 1; i <= 8; i++) hold(i);
+    hold(1);
+    hold(9);
+    const keys = report(LI, []).holds.flatMap((h) => h.keys);
+    expect(keys).toEqual(['s10', 's3', 's4', 's5', 's6', 's7', 's8', 's1', 's9']);
+  });
+
   it('同一个页面换了账号：原来那处登录占着的跟着走，不当成别人占着；别的机器照旧看得到新账号占着', () => {
     report(WANG, [claim('a')], T, 'tab');
     expect(report(LI, [claim('b')], T + 1_000, 'tab')).toEqual({ holds: [], clashes: [] });

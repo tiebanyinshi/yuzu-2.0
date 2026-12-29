@@ -4,10 +4,9 @@
 // 这里只决定「先告诉谁」，不拦任何提交：真正能不能开、能不能发，照旧由各个写接口锁住以后核对。
 // 应用只有一个进程，报到一笔一笔处理：同一间房两个人几乎同时点，先到的占上，后到的当场拿到「谁占着」。
 
-import { PRESENCE_EXPIRE_MS } from '@shared/desk-presence';
 import { holdsClash, type DeskHold, type HoldClaim, type HoldClash, type HoldReply } from '@shared/desk-hold';
 import { noteConflict } from './conflict-stats';
-import { MAX_PAGES_PER_LOGIN, type PresenceWho } from './desk-presence';
+import { createDeskPages, MAX_PAGES_PER_LOGIN, type DeskPage, type PresenceWho } from './desk-pages';
 
 /** 一间（一张）的状态：占着，或者被别处接手了（页面收到以后会撤掉这一次占位，撤之前一直记着，免得晚到的报到又抢回来） */
 interface Spot {
@@ -22,22 +21,12 @@ interface Held extends Omit<HoldClaim, 'take' | 'keys'> {
   took: boolean;
   spots: Map<string, Spot>;
 }
-interface HoldPage extends PresenceWho {
-  seq: number;
-  at: number;
-  device: string;
+interface HoldPage extends DeskPage {
   held: Map<string, Held>;
 }
 
-const stores = new Map<number, Map<string, HoldPage>>();
+const holdPages = createDeskPages<HoldPage>();
 let lastNo = 0;
-
-function pagesOf(storeId: number, now: number): Map<string, HoldPage> {
-  const pages = stores.get(storeId) ?? new Map<string, HoldPage>();
-  for (const [key, p] of pages) if (now - p.at >= PRESENCE_EXPIRE_MS) pages.delete(key);
-  stores.set(storeId, pages);
-  return pages;
-}
 
 const said = (p: HoldPage, h: Held, keys: string[], me: PresenceWho): DeskHold => ({
   id: h.no,
@@ -74,7 +63,7 @@ export interface HoldReport {
 
 /** 报到：这个页面现在占着的几件（整份换掉，不在里面的就是放开了），回别处占着的、自己没占上的 */
 export function reportHolds(storeId: number, who: PresenceWho, r: HoldReport, now = Date.now()): Omit<HoldReply, 'holdOn'> {
-  const pages = pagesOf(storeId, now);
+  const pages = holdPages.pagesOf(storeId, now);
   const pageKey = `${who.login}:${r.page}`;
   const old = pages.get(pageKey);
   const clashes: HoldClash[] = [];
@@ -152,8 +141,8 @@ export function reportHolds(storeId: number, who: PresenceWho, r: HoldReport, no
 
 /** 退出登录：这处登录占着的马上放开 */
 export function dropLoginHolds(login: string): void {
-  for (const pages of stores.values()) for (const [k, p] of pages) if (p.login === login) pages.delete(k);
+  holdPages.dropLogin(login);
 }
 
 /** 后台关掉以后：记着的也清掉 */
-export const clearHolds = (storeId: number) => void stores.delete(storeId);
+export const clearHolds = holdPages.clearStore;

@@ -115,7 +115,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
 
     // 顶栏与横幅控件
     private TextView tvRoomTitle;
-    private TextView tvSyncBadge;
     private TextView tvServerClock;
     private LinearLayout bannerUpdate;
     private TextView tvUpdateText;
@@ -150,7 +149,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private TextView liveCountdownView;
     private TextView liveSubClockView;
     private TextView liveUndoTextView;
-    private TextView liveVoiceLogView;
     private TextView livePairCountdownView;
     private int renderedSessionIdForLive = -1;
     private String lastRenderedUiSignature = "";
@@ -415,9 +413,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     @Override
     public void onVoiceAnnounced(String summary) {
         showNotice("语音提醒：" + summary, C_WARN_BG, C_GOLD_HI);
-        if (liveVoiceLogView != null && latestSnapshot != null) {
-            liveVoiceLogView.setText(latestSnapshot.lastVoiceLog);
-        }
     }
 
     @Override
@@ -477,16 +472,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         tvRoomTitle.setTextSize(22f);
         tvRoomTitle.setTypeface(Typeface.DEFAULT_BOLD);
         topBar.addView(tvRoomTitle);
-
-        tvSyncBadge = new TextView(this);
-        tvSyncBadge.setText("● 连接中");
-        tvSyncBadge.setTextColor(C_OK);
-        tvSyncBadge.setTextSize(14f);
-        tvSyncBadge.setPadding(dp(12), dp(6), dp(12), dp(6));
-        tvSyncBadge.setBackground(roundRect(C_OK_BG, dp(99), dp(1), C_LINE));
-        LinearLayout.LayoutParams syncLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        syncLp.leftMargin = dp(14);
-        topBar.addView(tvSyncBadge, syncLp);
 
         View spacer = new View(this);
         topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
@@ -622,8 +607,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             sb.append("null");
         } else {
             sb.append(snap.offline).append('|')
-                    .append(snap.lastError).append('|')
-                    .append(snap.lastVoiceLog).append('|');
+                    .append(snap.lastError).append('|');
             if (snap.deviceState != null) {
                 sb.append(snap.deviceState.state).append(':')
                         .append(snap.deviceState.code).append(':')
@@ -671,32 +655,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         } else {
             String last = config.getLastRoomLabel();
             tvRoomTitle.setText(last.isEmpty() ? "包房钟控 · 汤崎" : (last + "（未绑定）"));
-        }
-
-        if (snap == null) {
-            tvSyncBadge.setText("● 连接云端中");
-            tvSyncBadge.setTextColor(C_GOLD);
-            tvSyncBadge.setBackground(roundRect(C_BG_CARD, dp(99), dp(1), C_LINE));
-        } else if (snap.view != null && snap.view.bound && !snap.offline) {
-            tvSyncBadge.setText("● 康美/钟房在线联动");
-            tvSyncBadge.setTextColor(C_OK);
-            tvSyncBadge.setBackground(roundRect(C_OK_BG, dp(99), dp(1), C_OK));
-        } else if (snap.deviceState != null && snap.deviceState.isAccountOff()) {
-            tvSyncBadge.setText("● 终端号已停用");
-            tvSyncBadge.setTextColor(C_ERR);
-            tvSyncBadge.setBackground(roundRect(C_ERR_BG, dp(99), dp(1), C_ERR));
-        } else if (snap.deviceState != null && snap.deviceState.isPending()) {
-            tvSyncBadge.setText("● 待后台输码绑定");
-            tvSyncBadge.setTextColor(C_WARN);
-            tvSyncBadge.setBackground(roundRect(C_WARN_BG, dp(99), dp(1), C_WARN));
-        } else if (snap.offline) {
-            tvSyncBadge.setText("● 断网重试中");
-            tvSyncBadge.setTextColor(C_ERR);
-            tvSyncBadge.setBackground(roundRect(C_ERR_BG, dp(99), dp(1), C_ERR));
-        } else {
-            tvSyncBadge.setText("● 正在获取设备码");
-            tvSyncBadge.setTextColor(C_GOLD);
-            tvSyncBadge.setBackground(roundRect(C_BG_CARD, dp(99), dp(1), C_LINE));
         }
     }
 
@@ -781,7 +739,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         liveCountdownView = null;
         liveSubClockView = null;
         liveUndoTextView = null;
-        liveVoiceLogView = null;
         livePairCountdownView = null;
         activeBadgeInput = null;
         activeTagInput = null;
@@ -1140,7 +1097,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         div2.setBackgroundColor(C_LINE);
         grid.addView(div2, new LinearLayout.LayoutParams(Math.max(1, dp(1)), ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 右栏：一键呼叫服务 + 4 节点语音守护状态（225dp）
+        // 右栏：一键呼叫服务（225dp）
         grid.addView(buildRightRail(view), new LinearLayout.LayoutParams(dp(225), ViewGroup.LayoutParams.MATCH_PARENT));
         return grid;
     }
@@ -1418,20 +1375,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         scLp.topMargin = dp(6);
         clockWrap.addView(liveSubClockView, scLp);
 
-        // 4 节点语音状态胶囊行
-        LinearLayout cueRow = new LinearLayout(this);
-        cueRow.setOrientation(LinearLayout.HORIZONTAL);
-        cueRow.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        crLp.topMargin = dp(12);
-        boolean rem5Done = config.hasVoiceFired(PanelLogic.voiceDedupKey(PanelLogic.TimerVoiceCue.REMIND_BEFORE_END, s.id, s.plannedEndMs));
-        boolean end0Done = config.hasVoiceFired(PanelLogic.voiceDedupKey(PanelLogic.TimerVoiceCue.TIME_UP, s.id, s.plannedEndMs));
-        addCueChip(cueRow, "① 上钟已播", true);
-        addCueChip(cueRow, "② 加钟即播", s.clocks > 1);
-        addCueChip(cueRow, "③ 剩" + config.getVoiceRemindMinutes() + "分提醒(1次)", rem5Done);
-        addCueChip(cueRow, "④ 到点下钟", end0Done);
-        clockWrap.addView(cueRow, crLp);
-
         box.addView(clockWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // 底部主按钮栏：加钟 + 下钟（大尺寸 62dp 高）
@@ -1465,19 +1408,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
 
         box.addView(actions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return box;
-    }
-
-    private void addCueChip(LinearLayout row, String text, boolean lit) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(11.5f);
-        tv.setTextColor(lit ? C_GOLD_HI : C_INK_3);
-        tv.setPadding(dp(9), dp(4), dp(9), dp(4));
-        tv.setBackground(roundRect(lit ? C_WARN_BG : C_BG_CARD, dp(99), dp(1), lit ? C_GOLD_MID : C_LINE));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(4);
-        lp.rightMargin = dp(4);
-        row.addView(tv, lp);
     }
 
     private View buildRightRail(final TerminalModels.TerminalView view) {
@@ -1545,40 +1475,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             callCard.addView(btnCancelCall, canLp);
         }
         rail.addView(callCard, ccLp);
-
-        // 2. 语音提醒守护卡片
-        LinearLayout voiceCard = new LinearLayout(this);
-        voiceCard.setOrientation(LinearLayout.VERTICAL);
-        voiceCard.setBackground(roundRect(C_BG_CARD, dp(10), dp(1), C_LINE));
-        voiceCard.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout.LayoutParams vcLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        vcLp.topMargin = dp(10);
-
-        TextView vcTitle = new TextView(this);
-        vcTitle.setText("语音提醒守护 · " + (config.isVoiceEnabled() ? "已开启" : "已静音"));
-        vcTitle.setTextColor(config.isVoiceEnabled() ? C_OK : C_WARN);
-        vcTitle.setTextSize(12.5f);
-        vcTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        voiceCard.addView(vcTitle);
-
-        TextView vcRules = new TextView(this);
-        vcRules.setText("播报节点：\n• 上钟 / 加钟即时播报\n• 距下钟 " + config.getVoiceRemindMinutes() + " 分钟（仅1次）\n• 到点下钟准时播报\n• 切回小为灯控/睡眠照常播");
-        vcRules.setTextColor(C_INK_3);
-        vcRules.setTextSize(12f);
-        vcRules.setLineSpacing(dp(3), 1f);
-        LinearLayout.LayoutParams vrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vrLp.topMargin = dp(6);
-        voiceCard.addView(vcRules, vrLp);
-
-        liveVoiceLogView = new TextView(this);
-        liveVoiceLogView.setText("最近：" + (latestSnapshot != null ? latestSnapshot.lastVoiceLog : "等待播报"));
-        liveVoiceLogView.setTextColor(C_GOLD);
-        liveVoiceLogView.setTextSize(11.5f);
-        LinearLayout.LayoutParams vlLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vlLp.topMargin = dp(10);
-        voiceCard.addView(liveVoiceLogView, vlLp);
-
-        rail.addView(voiceCard, vcLp);
         return rail;
     }
 

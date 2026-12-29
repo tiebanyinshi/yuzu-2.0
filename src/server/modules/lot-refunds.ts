@@ -38,16 +38,13 @@ import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { expireDueLots, takeForRefund } from './bonus';
 import { voidRechargeCoupons } from './coupons';
 import { erpOpAbandoned } from './erp-ops';
-import { approvalNeeds } from './lot-refund-approval';
+import { approvalNeeds, refundPolicyOf } from './lot-refund-policy';
 import { assertRefundLines, getMemberRefund, onlineRouteAvailable } from './member-refunds';
 import { onRefundGrade, previewRefundGrade } from './membership';
-import { loadSettings, type StoreSettings } from './settings';
+import { loadSettings } from './settings';
 import { lockPaymentShift, lockRefundShift, openShiftOf } from './shifts';
 import { applyBalance, lockMember } from './wallet-core';
 import { lotsEnabled, openLots, refundWalletLots, type WalletLot } from './wallet-lots';
-
-/** 退款设置（设置键 wallet_refund_policy，读出来已补齐默认值） */
-export const refundPolicyOf = (s: Pick<StoreSettings, 'walletRefundPolicy'>): LotRefundPolicy => s.walletRefundPolicy;
 
 // ───────────────────────── 算 ─────────────────────────
 

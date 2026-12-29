@@ -12,16 +12,14 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
-import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from '@shared/labels';
+import { PAYMENT_METHODS } from '@shared/labels';
 import type { LotRefundPlan } from '@shared/lot-refunds';
 import { REFUND_ROUTES, REFUND_SOURCES } from '@shared/member-refunds';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import {
-  daysSince,
   maskAccount,
   OPEN_REFUND_REQUEST_STATUSES,
-  overApprovalLimit,
   refundWindowStart,
   samePerson,
   type ApprovalNeed,
@@ -48,78 +46,19 @@ import { nextDocNo, withTx } from '../lib/tx';
 import { dateSchema, idParam, parse, positiveCents } from '../lib/validate';
 import { expireDueLots } from './bonus';
 import { holdersOf } from './frontdesk/index';
-import { createLotRefundTx, planLotRefund, refundPolicyOf } from './lot-refunds';
+import { approvalNeeds, openInvoices, refundPolicyOf } from './lot-refund-policy';
+import { createLotRefundTx, planLotRefund } from './lot-refunds';
 import { onlineRouteAvailable } from './member-refunds';
 import { attachmentsOf, bindAttachments, notify, registerAttachmentRef } from './oa/index';
-import { activeRechargeInvoices } from './sales-invoices';
 import { loadSettings } from './settings';
 import { lockPaymentShift, lockRefundShift, openShiftOf } from './shifts';
 import { holdLots, lotsEnabled, releaseLots } from './wallet-lots';
 import { lockMember } from './wallet-core';
 
+export { approvalNeeds, refundedSince } from './lot-refund-policy';
+
 const VOUCHER_REF = 'refund_request';
 const link = (id: number) => `/crm/refund-requests?r=${id}`;
-
-// ───────────────────────── 什么时候要走申请 ─────────────────────────
-
-/** 这位会员从 from 那个营业日起退过多少储值（所有门店；合并进来的会员退过的也算，免得合并一下就清零） */
-export async function refundedSince(db: Db, memberId: number, from: string): Promise<number> {
-  const [r] = await db<{ s: number }[]>`
-    WITH RECURSIVE same AS (
-      SELECT ${memberId}::bigint AS id
-      UNION SELECT m.id FROM members m JOIN same ON m.merged_into_id = same.id
-    )
-    SELECT coalesce(sum(r.principal), 0)::bigint AS s FROM member_refunds r WHERE r.member_id IN (SELECT id FROM same) AND r.business_date >= ${from}`;
-  return Number(r!.s);
-}
-
-/**
- * 这次退储值为什么要审批；空数组 = 可以当场授权。入账前要在会员锁里调：累计退了多少才不会被同时来的另一笔漏掉
- */
-export async function approvalNeeds(db: Db, deps: Deps, memberId: number, plan: LotRefundPlan, at: Date): Promise<ApprovalNeed[]> {
-  const settings = await loadSettings(db);
-  const policy = refundPolicyOf(settings);
-  const today = businessDateOf(at, deps.config.timezone, settings.businessDayStartHour);
-  const needs: ApprovalNeed[] = [];
-  const before = await refundedSince(db, memberId, refundWindowStart(today, policy.approvalDays));
-  const total = before + plan.out;
-  if (overApprovalLimit(total, policy.approvalLimit)) {
-    needs.push({
-      kind: 'amount',
-      text:
-        policy.approvalLimit === 0
-          ? '现在的设置是每一笔退储值都要审批'
-          : `近 ${policy.approvalDays} 天累计退 ${formatYuan(total)}（含这一次 ${formatYuan(plan.out)}），超过 ${formatYuan(policy.approvalLimit)}`,
-    });
-  }
-  for (const l of plan.lines) {
-    const text = routeProblem(l, policy.routeDays, today);
-    if (text) needs.push({ kind: 'route', text });
-  }
-  if (policy.invoice === 'hold') {
-    const text = await openInvoices(db, plan);
-    if (text) needs.push({ kind: 'invoice', text: `开过发票还没红冲：${text}` });
-  }
-  return needs;
-}
-
-/** 要退的充值上还有效的发票（号码连起来）；没有返回 null。先锁充值行，和登记已开、交服务商串行（sales-invoices.ts 的 loadSource） */
-async function openInvoices(db: Db, plan: LotRefundPlan): Promise<string | null> {
-  const ids = plan.lots.filter((l) => l.out > 0 && l.rechargeId !== null).map((l) => l.rechargeId!);
-  if (!ids.length) return null;
-  await db`SELECT id FROM recharges WHERE id IN ${db(ids)} ORDER BY id FOR KEY SHARE`;
-  const invoices = await activeRechargeInvoices(db, ids);
-  return invoices.length ? invoices.map((i) => i.invoiceNo || i.requestNo).join('、') : null;
-}
-
-/** 这一行为什么不能照原收款方式退；能退返回 null */
-function routeProblem(l: LotRefundPlan['lines'][number], routeDays: Partial<Record<PaymentMethod, number | null>>, today: string): string | null {
-  if (l.method === null) return `${l.docNo} 没有原收款方式，不能原路退`;
-  const limit = routeDays[l.method] ?? null;
-  if (limit === null || l.rechargedOn === null) return null;
-  const passed = daysSince(l.rechargedOn, today);
-  return passed > limit ? `${l.docNo} 是 ${l.rechargedOn} 用${PAYMENT_METHOD_LABELS[l.method]}付的，已经 ${passed} 天，超过 ${limit} 天不能原路退` : null;
-}
 
 // ───────────────────────── 申请单 ─────────────────────────
 

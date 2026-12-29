@@ -1,5 +1,6 @@
 // 档案：部门、供应商、物料。停用而不删除，历史单据始终可追溯。
 
+import { usageMaterials } from './usage-materials';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { REPLENISH_MODE_LABELS, REPLENISH_MODES, type Material, type Supplier } from '@shared/inventory';
@@ -364,6 +365,11 @@ export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra:
   }
   if (before.hasMoves && before.tracked && !m.tracked) {
     throw unprocessable('TRACKED_LOCKED', '该物料已有库存流水，不能改为候选物料；不再使用请停用');
+  }
+  // 等到物料锁后再读，能看到刚提交的配方。只改备注、采购包装等不增加这次查询。
+  if (before.inventoryUnit !== m.inventoryUnit || m.decimals < before.decimals || (before.tracked && !m.tracked)) {
+    const [used] = await tx`SELECT 1 FROM (${usageMaterials(tx)}) u WHERE u.material_id = ${id} LIMIT 1`;
+    if (used) throw unprocessable('USAGE_UNIT_LOCKED', '有在用配方或待扣用料，不能改库存单位、减少小数位或改为候选物料。请先核对用料与配方');
   }
   // 改成台面日耗品（#14，v0.7.13）：之后领到部门即算耗用，部门小仓不留结存，所以各部门小仓要先清零
   if (m.counterUse && !before.counterUse) {

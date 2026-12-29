@@ -74,8 +74,24 @@ test('门店与主体', async ({ step }) => {
     const inHq = (await api(ctx.app, ctx.owner, 'GET', '/api/settings')).body;
     expect(inHq.businessDayStartHour).toBe(before.businessDayStartHour);
     expect(inHq.storeName).toBe(before.storeName);
-    // 福田店的员工那边看到的是福田店的切换时间
-    expect((await api(ctx.app, cookie, 'GET', '/api/auth/me')).body.rules.businessDayStartHour).toBe((before.businessDayStartHour + 2) % 12);
+    // 同一批重连有本店、分店和不同岗位。只允许共用门店信息，员工与可去门店仍各自分开。
+    const clerk = (await api(ctx.app, ctx.clerk, 'GET', '/api/auth/me')).body;
+    const requests = [ctx.owner, cookie, ctx.clerk, cookie, ctx.owner, ctx.clerk];
+    const arrived = await Promise.all(requests.map((c) => api(ctx.app, c, 'GET', '/api/auth/me')));
+    for (const [i, result] of arrived.entries()) {
+      expect(result.status).toBe(200);
+      const branch = requests[i] === cookie;
+      expect(result.body.store.id).toBe(branch ? ft : 1);
+      expect(result.body.rules.businessDayStartHour).toBe(branch ? (before.businessDayStartHour + 2) % 12 : before.businessDayStartHour);
+      if (branch) {
+        expect(result.body.staff.id).toBe(staff.id);
+        expect(result.body.stores.map((s: { id: number }) => s.id)).toEqual([ft]);
+      } else if (requests[i] === ctx.clerk) {
+        expect(result.body.staff.id).toBe(clerk.staff.id);
+        expect(result.body.permissions).toEqual(clerk.permissions);
+        expect(result.body.stores).toEqual(clerk.stores);
+      } else expect(result.body.staff.role).toBe('owner');
+    }
   });
   await step('事务开头记上当前门店：第二家店的上下文里 yuzu_store() 是它；本店与没有上下文的是 1', async () => {
     const outside = await ctx.sql.begin(async (tx) => tx<{ s: number }[]>`SELECT yuzu_store() AS s`);

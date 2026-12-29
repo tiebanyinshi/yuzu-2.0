@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { sweepPaying, sweepRefunds } from '../src/server/modules/pay-terminal';
+import { sweepPaying, sweepRefunds, unsettledPayOfShift } from '../src/server/modules/pay-terminal';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, postCheckout } from './desk-kit';
@@ -82,9 +82,15 @@ describe('扫码收款', () => {
     expect(failed.body).toMatchObject({ status: 'failed', failReason: '余额不足（模拟）' });
     const stuck = await scan({ amountCents: 2_000, authCode: code('2222') });
     expect(stuck.body.status).toBe('paying');
+    // 同时有到账未入账和支付中的交易；已入账、失败的都不计，另一个班次也不受影响。
+    const shift = (await api(ctx.app, ctx.clerk, 'GET', '/api/shifts/current')).body.shift;
+    const other = (await api(ctx.app, duty, 'GET', '/api/shifts/current')).body.shift;
+    expect(await unsettledPayOfShift(ctx.sql, shift.id)).toEqual({ unconsumed: 1, paying: 1 });
+    expect(await unsettledPayOfShift(ctx.sql, other.id)).toEqual({ unconsumed: 0, paying: 0 });
     expect(await sweepPaying({ sql: ctx.sql, config: ctx.config }, new Date())).toBe(0);
     expect(await sweepPaying({ sql: ctx.sql, config: ctx.config }, new Date(Date.now() + 6 * 60_000))).toBe(1);
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/pay/terminal/${stuck.body.id}`)).body).toMatchObject({ status: 'closed', failReason: expect.stringContaining('撤单') });
+    expect(await unsettledPayOfShift(ctx.sql, shift.id)).toEqual({ unconsumed: 1, paying: 0 });
     // 状态只往前走
     await expect(ctx.sql`UPDATE pay_transactions SET status = 'paying' WHERE id = ${p.body.id}`).rejects.toThrow(/只能从/);
   });
@@ -105,6 +111,7 @@ describe('扫码收款', () => {
     const refunded = await api(ctx.app, duty, 'POST', `/api/pay/terminal/${waiting[0]!.id}/refund`, { clientKey: refundKey, reason: '客人不要了' });
     expect(refunded.status, JSON.stringify(refunded.body)).toBe(200);
     expect(refunded.body.refunds).toMatchObject([{ status: 'done', amountCents: 1_000, reason: '客人不要了' }]);
+    expect(await unsettledPayOfShift(ctx.sql, shift.id)).toEqual({ unconsumed: 0, paying: 0 });
     // 重提同一个编号：还是那一条
     expect((await api(ctx.app, duty, 'POST', `/api/pay/terminal/${waiting[0]!.id}/refund`, { clientKey: refundKey, reason: '客人不要了' })).body.refunds).toHaveLength(1);
     // 退过款的不能再入账

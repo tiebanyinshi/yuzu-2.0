@@ -120,7 +120,7 @@ async function heartbeat(deps: Deps, auth: Credentials, raw: unknown): Promise<N
       }
       if (body.installed || age >= 15_000 || m.lastState !== body.state || m.bootKeyHash !== auth.boot) {
         const inventory = body.installed
-          ? tx`ARRAY(SELECT id FROM netcafe_games WHERE store_id=${store} AND active AND id = ANY(${tx.array(body.installed, 20)}::bigint[]) ORDER BY id)`
+          ? tx`ARRAY(SELECT id FROM netcafe_games WHERE store_id=${store} AND active AND id = ANY(${body.installed}::bigint[]) ORDER BY id)`
           : m.bootKeyHash === auth.boot
             ? tx`installed_games`
             : tx`NULL`;

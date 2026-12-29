@@ -1,9 +1,8 @@
 import { emptyQty, qtyEntryFromMilli, type QtyEntry } from './qtyEntry';
-import { CENTRAL_WAREHOUSE_ID, type CountReason, type InvDoc, type InvDocType, type Material, type ReceiptMeasure } from '@shared/inventory';
+import { CENTRAL_WAREHOUSE_ID, type CountReason, type InvDoc, type Material, type ReceiptMeasure } from '@shared/inventory';
 import type { PriceMode } from './ReceiptPriceRow';
 import type { ImageRef } from '@shared/requests';
 import { uuid } from '../../lib/utils';
-import type { FormScope } from './docFormScope';
 import { centsToInput } from '@shared/money';
 import { formatQty } from '@shared/quantity';
 
@@ -50,6 +49,8 @@ export interface LineDraft {
   warehouseId?: number | null;
   /** 货架位置（2026-12-07 库存入库优化 P02，docs/INBOUND.md）：放在哪的一段说明，默认带物料档案的库位（进总仓的） */
   shelf?: string;
+  /** 手填、批量填和主动清空都不跟随默认库位。 */
+  shelfTouched?: boolean;
   /** 扫码带入时扫到的条形码：保存时服务端核对与物料档案一致（IB12），不另存 */
   barcode?: string | null;
   /** 盘点：已记下的账面数（编辑草稿时） */
@@ -69,6 +70,7 @@ export interface FormState {
   /** 验收照片（8.3.13 FR-07）：已经传好的图片，随收货单一起交 */
   photos?: ImageRef[];
   supplierId: number | null;
+  selfMode?: boolean;
   departmentId: number | null;
   sourceDocId: number | null;
   purchaseOrderId: number | null;
@@ -130,32 +132,6 @@ export const blankForm = (date: string): FormState => ({
   useHandlerId: null,
   lines: [],
 });
-
-const DRAFT_KEY = (type: InvDocType, scope: FormScope) =>
-  scope.dept ? `yuzu.invDraft.v1.dept${scope.dept.id}.${type}` : scope.kind === 'direct' ? 'yuzu.invDraft.v1.direct' : `yuzu.invDraft.v1.${type}`;
-
-export function readDraft(type: InvDocType, scope: FormScope): FormState | null {
-  try {
-    const raw = localStorage.getItem(DRAFT_KEY(type, scope));
-    if (!raw) return null;
-    // v0.7.11 以前存下的草稿没有「一起验收的采购」
-    const draft = JSON.parse(raw) as Partial<FormState>;
-    // 8.1.51 以前存下的草稿，收货行没有「其中待补」（Codex 审查）：补成空的，不然页面渲染时读不了
-    const lines = Array.isArray(draft.lines) ? draft.lines.map((l) => ({ ...l, redeliver: l.redeliver ?? '' })) : draft.lines;
-    return { ...draft, lines, coAcceptorId: draft.coAcceptorId ?? null, usePurpose: draft.usePurpose ?? '', useHandlerId: draft.useHandlerId ?? null } as FormState;
-  } catch {
-    return null;
-  }
-}
-
-export function writeDraft(type: InvDocType, scope: FormScope, form: FormState | null) {
-  try {
-    if (form) localStorage.setItem(DRAFT_KEY(type, scope), JSON.stringify(form));
-    else localStorage.removeItem(DRAFT_KEY(type, scope));
-  } catch {
-    /* 不可写时忽略 */
-  }
-}
 
 const priceText = (cents: number | null | undefined) => (cents == null ? '' : centsToInput(cents));
 

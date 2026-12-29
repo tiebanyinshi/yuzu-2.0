@@ -156,6 +156,9 @@ describe('什么时候要审批', () => {
     await setting('wallet_refund_policy', { approvalLimit: 0 });
     try {
       expect(await kinds(m.id, plan(1), at)).toEqual(['amount']);
+      // 金额触发审批后仍逐行说明原路退的限制，正常的现金行不增加原因。
+      const lines = [line('wechat', '2025-12-29'), line('cash', '2020-01-01'), line(null, null)];
+      expect(await kinds(m.id, plan(300, { lines }), at)).toEqual(['amount', 'route', 'route']);
     } finally {
       await setting('wallet_refund_policy', {});
     }

@@ -7,7 +7,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { processGiftOuts } from '../src/server/modules/gift-outs';
 import { processStockUsage } from '../src/server/modules/stock-usage';
 import { createStaff } from '../src/server/modules/staff';
-import { api, createMember, login, mapItems, PASSWORD, setup, type TestContext, milli as q } from './helpers';
+import { api, createMember, login, mapItems, PASSWORD, setup, type TestContext, milli as q, waitForLockWaiters } from './helpers';
 import { checkinTag, seqTag, payInCash, addItem } from './desk-kit';
 
 let ctx: TestContext;
@@ -591,5 +591,47 @@ describe('「现在扣一次」与每分钟的任务撞上（8.1.0：CI 上撞�
     // 等锁的连接放回连接池时等锁时限已经恢复默认（不影响别的请求）
     const [t] = await ctx.sql<{ v: string }[]>`SELECT current_setting('lock_timeout') AS v`;
     expect(t!.v).not.toBe('15s');
+  });
+});
+
+describe('还没流水的用料', () => {
+  it('销售已经记下用量时，即使配方随后停用，也不能换单位、降低精度或改为候选物料', async () => {
+    const material = { code: 'U-NEW', name: '新到的鲜奶', inventoryUnit: '升', purchaseUnit: '箱', purchaseFactorMilli: q(6), decimals: 3 };
+    const m = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', material);
+    expect(m.status).toBe(201);
+    const materialId = m.body.id;
+    const put = (over: Record<string, unknown>) => api(ctx.app, ctx.owner, 'PUT', `/api/inventory/materials/${materialId}`, { ...material, ...over });
+    const itemId = await addItem(ctx, { name: '鲜奶杯', category: '零售', price: 600 });
+    const line = { materialId, expectedInventoryUnit: '升', expectedDecimals: 3, qtyMilli: 125 };
+    expect((await recipe(itemId, { expectedVersion: 0, lines: [line] })).status).toBe(200);
+    expect((await put({ inventoryUnit: '毫升' })).body.error?.code).toBe('USAGE_UNIT_LOCKED');
+    expect((await put({ decimals: 1 })).body.error?.code).toBe('USAGE_UNIT_LOCKED');
+    expect((await put({ tracked: false })).body.error?.code).toBe('USAGE_UNIT_LOCKED');
+    expect((await put({ purchaseFactorMilli: q(12) })).status).toBe(200);
+    const v = await enter();
+    expect((await charge(v.id, itemId, 1, 600)).status).toBe(200);
+    await pay(v.id);
+    expect((await recipe(itemId, { expectedVersion: 1, lines: [] })).status).toBe(200);
+    expect(await ctx.sql`SELECT qty_milli::int, state FROM stock_usage_events WHERE item_id = ${itemId}`).toEqual([{ qtyMilli: 125, state: 'pending' }]);
+    expect((await put({ inventoryUnit: '毫升' })).body.error?.code).toBe('USAGE_UNIT_LOCKED');
+    expect(await ctx.sql`SELECT inventory_unit, decimals, tracked FROM materials WHERE id = ${materialId}`).toEqual([{ inventoryUnit: '升', decimals: 3, tracked: true }]);
+  });
+
+  it('物料在选用后被改单位，保存配方要等改动提交并拒绝旧单位，不写半份配方', async () => {
+    const m = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', { code: 'U-RACE', name: '新到的汽水', inventoryUnit: '听', purchaseUnit: '箱', purchaseFactorMilli: q(6) });
+    expect(m.status).toBe(201);
+    const itemId = await addItem(ctx, { name: '一听汽水', category: '零售', price: 500 });
+    const line = { materialId: m.body.id, qtyMilli: q(1), expectedInventoryUnit: '听', expectedDecimals: 0 };
+    const save = (over: Record<string, unknown>) => recipe(itemId, { expectedVersion: 0, lines: [{ ...line, ...over }] });
+    let writing!: ReturnType<typeof save>;
+    await ctx.sql.begin(async (tx) => {
+      await tx`UPDATE materials SET inventory_unit='瓶' WHERE id=${m.body.id}`;
+      writing = save({});
+      await waitForLockWaiters(ctx.sql, 1);
+    });
+    expect((await writing).body.error?.code).toBe('RECIPE_UNIT_CHANGED');
+    expect((await save({ expectedInventoryUnit: '瓶', expectedDecimals: 3 })).body.error?.code).toBe('RECIPE_UNIT_CHANGED');
+    expect(await ctx.sql`SELECT id FROM item_recipes WHERE item_id=${itemId}`).toHaveLength(0);
+    expect((await save({ expectedInventoryUnit: '瓶' })).status).toBe(200);
   });
 });

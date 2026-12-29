@@ -34,6 +34,13 @@ const pushed = async (amountCents: number, extra: Record<string, unknown> = {}) 
   return view(r.body.id);
 };
 const view = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/pay/pos/${id}`)).body;
+/** 推单接口先回，仿云 MIS 可能还没收到。等这笔单真的在刷卡才放行，防止下一步撞上未结的前一笔。 */
+async function finishHeld(tx: { id: number; outTradeNo: string }) {
+  await expect.poll(() => mis.orders.get(tx.outTradeNo)?.state).toBe('pending');
+  mis.release();
+  await posSettled(tx.id);
+  expect(await view(tx.id)).toMatchObject({ status: 'paid' });
+}
 const checkout = (visitIds: number[], expectedTotal: number, payments: unknown[]) => postCheckout(ctx, visitIds, expectedTotal, payments);
 const scanStatus = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/pay/terminal/status')).body;
 const lastCall = async (action: string) =>
@@ -105,10 +112,12 @@ test('推单到 POS：刷成入账、原样重提、一台 POS 一笔', async ({
   await step('推单马上回「支付中」（还在等 POS），后台刷成以后记到账：参考号、卡尾号；结账带交易编号入账，不用手输参考号', async () => {
     const v = await enter();
     const amount = await total([v]);
+    // 模拟客人还没刷卡，不能让即时成功的回包抢在推单接口读取状态之前。
+    mis.payScript.push('held');
     const r = await push(amount, { visitIds: [v] });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
-    expect(r.body).toMatchObject({ provider: 'bank_card', status: 'paying', pos: { cashId: 'C01', terminalName: '前台 POS' } });
-    await posSettled(r.body.id);
+    expect(r.body).toMatchObject({ provider: 'bank_card', status: 'paying', pos: { cashId: 'C01', terminalName: '前台 POS', waiting: true } });
+    await finishHeld(r.body);
     const t = await view(r.body.id);
     expect(t).toMatchObject({ status: 'paid', providerTradeNo: expect.stringMatching(/^R\d+$/), pos: { cardTail: '1234', traceNo: '000123', issuer: '农业银行', waiting: false } });
     const call = await lastCall('pay');
@@ -151,9 +160,7 @@ test('推单到 POS：刷成入账、原样重提、一台 POS 一笔', async ({
     const other = await push(1200, { cashId: 'C02', purpose: 'recharge' });
     expect(other.status).toBe(201);
     await posSettled(other.body.id);
-    mis.release();
-    await posSettled(first.body.id);
-    expect(await view(first.body.id)).toMatchObject({ status: 'paid' });
+    await finishHeld(first.body);
     // 吧台那一笔是充值收的：充值带交易编号入账，参考号是 POS 的参考号
     const m = await createMember(ctx);
     const paid = await view(other.body.id);
@@ -165,19 +172,18 @@ test('推单到 POS：刷成入账、原样重提、一台 POS 一笔', async ({
   });
 
   await step('两台收银电脑同时推到同一台 POS：只成一笔（另一笔被唯一索引挡下，也是 POS_BUSY）', async () => {
-    mis.payScript.push('held', 'held');
+    mis.payScript.push('held');
     const [x, y] = await Promise.all([push(1300), push(1400)]);
     expect([x.status, y.status].sort()).toEqual([201, 409]);
     expect((x.status === 409 ? x : y).body.error.code).toBe('POS_BUSY');
     const ok = x.status === 201 ? x : y;
-    mis.release();
-    await posSettled(ok.body.id);
+    await finishHeld(ok.body);
     await api(ctx.app, duty, 'POST', `/api/pay/terminal/${ok.body.id}/refund`, { clientKey: randomUUID(), reason: '用例收尾' });
   });
 
   await step('同一张手牌同时推到两台 POS（防并发 BK2）：只成一笔；还在等的时候扫码也拦，结账也拦', async () => {
     const v = await enter();
-    mis.payScript.push('held', 'held');
+    mis.payScript.push('held');
     const [x, y] = await Promise.all([push(1500, { visitIds: [v] }), push(1500, { visitIds: [v], cashId: 'C02' }, clerk2)]);
     expect([x.status, y.status].sort()).toEqual([201, 409]);
     expect((x.status === 409 ? x : y).body.error.code).toBe('PAY_TX_CONFLICT');
@@ -193,9 +199,7 @@ test('推单到 POS：刷成入账、原样重提、一台 POS 一笔', async ({
     expect(scan.body.error).toMatchObject({ code: 'PAY_TX_CONFLICT', details: { txs: [{ id: ok.body.id, status: 'paying' }] } });
     const due = await total([v]);
     expect((await checkout([v], due, [{ method: 'cash', amount: due, ref: '' }])).body.error.code).toBe('PAY_TX_PENDING');
-    mis.payScript.length = 0;
-    mis.release();
-    await posSettled(ok.body.id);
+    await finishHeld(ok.body);
     await api(ctx.app, duty, 'POST', `/api/pay/terminal/${ok.body.id}/refund`, { clientKey: randomUUID(), reason: '用例收尾' });
   });
 });

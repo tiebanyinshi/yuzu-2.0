@@ -137,7 +137,7 @@ async function copyTrainingIntoDb(db: Db, store: BlobStore, c: TrainingContentRo
  * 在事务外（单条保留连接 autocommit、常数 4 MB 内存）把库外对象流式读入 pg_temp 临时表并读回校验完整 SHA-256；
  * 随后的短事务内不做任何磁盘 I/O 或摘要计算，仅切 storage = 'db' 并执行单条 INSERT ... SELECT 原子落表。
  */
-async function stageTrainingChunksOutsideTx(conn: Sql, store: BlobStore, c: TrainingContentRow): Promise<void> {
+async function stageTrainingChunksOutsideTx(conn: Db, store: BlobStore, c: TrainingContentRow): Promise<void> {
   await conn`CREATE TEMP TABLE IF NOT EXISTS _yuzu_training_pullback_stage (seq integer PRIMARY KEY, data bytea NOT NULL)`;
   await conn`TRUNCATE pg_temp._yuzu_training_pullback_stage`;
   const writeHash = createHash('sha256');
