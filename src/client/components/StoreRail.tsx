@@ -16,7 +16,7 @@ import { useSlidingIndicator } from '../lib/motion';
 import { useSession } from '../lib/session';
 import { cn } from '../lib/utils';
 import { readLocalJson, writeLocal } from '../lib/localValue';
-import { FrontlineNav } from '../features/frontline/FrontlineNav';
+import '../features/frontline/frontlineAltKeys';
 import { ICON_ONLY_PAGES } from '../features/frontline/frontlinePaths';
 import { LogoMark } from './Brand';
 import { Tip, type TipChildProps } from './Tip';
@@ -207,8 +207,6 @@ export function StoreRail({ footer }: { footer: ReactNode }) {
           <Domain key={d.key} domain={d} ctx={ctx} />
         ))}
       </div>
-      {/* 前端线 8.3.0（docs/FRONTLINE.md 第 5 节）：三页新版的入口，排在分组下面；导航表（storeNav）不动 */}
-      <FrontlineNav expanded={expanded} />
       <div className={cn('flex shrink-0 items-center justify-center', expanded ? 'mx-2 gap-1' : 'gap-0.5')}>
         <button
           type="button"

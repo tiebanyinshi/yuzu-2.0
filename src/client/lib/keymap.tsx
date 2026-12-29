@@ -21,7 +21,7 @@ export const openDialog = (): HTMLElement | null => [...document.querySelectorAl
 export const composing = (e: KeyboardEvent | ReactKeyboardEvent) => ('isComposing' in e && e.isComposing) || e.keyCode === 229;
 
 /** ⌥ / Alt + 数字、字母：按物理键认（Digit1 / KeyN） */
-function altCode(e: KeyboardEvent): string | null {
+export function altCode(e: KeyboardEvent): string | null {
   if (!e.altKey || e.ctrlKey || e.metaKey || composing(e)) return null;
   if (/^Digit[0-9]$/.test(e.code)) return e.code.slice(5);
   if (/^Numpad[0-9]$/.test(e.code)) return e.code.slice(6);

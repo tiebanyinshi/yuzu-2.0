@@ -6,14 +6,14 @@
 import { Link } from 'react-router';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
-import { canSeeRooms } from './FrontlineNav';
+import { canSeeRooms } from '../../components/storeNav';
 import { FRONTLINE_PATHS, LEISURE_ROOMS_PATH } from './frontlinePaths';
 
 export function LeisureSwitch({ at }: { at: 'rooms' | 'tables' }) {
   const session = useSession();
   const can = useCan();
   // 店主 2026-12-15：只能打扫的岗位（客房打扫、维修）也要到台位页收拾、报修台位
-  if (!canSeeRooms(session, can) || !(can('room.operate') || can('room.housekeep'))) return null;
+  if (!canSeeRooms(session) || !(can('room.operate') || can('room.housekeep'))) return null;
   const pages = [
     { key: 'rooms', label: '房间', to: LEISURE_ROOMS_PATH },
     { key: 'tables', label: '台位', to: FRONTLINE_PATHS.leisure },
