@@ -62,7 +62,7 @@ import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
-import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
+import { currentStoreId, staffInStore } from '../lib/store-context';
 import { longPoll } from '../lib/long-poll';
 import { sharedRead } from '../lib/shared-read';
 import { withTx } from '../lib/tx';
@@ -83,10 +83,6 @@ import { groupDispatchOf, groupDispatchSql } from './room-dispatch';
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const reasonOf = (label: string, max: number) => z.string(`请填写${label}`).trim().min(2, `${label}至少 2 个字`).max(max, `${label}最多 ${max} 字`);
 const noteOf = (max: number) => z.string().trim().max(max, `说明最多 ${max} 字`).default('');
-
-/** 账号 s 在不在这家店（没登记门店的算默认门店的，与员工名单、授权人名单同一个口径） */
-const staffInStore = (db: Db, store: number) => db`(EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${store})
-  OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${store}::bigint = ${DEFAULT_STORE_ID}::bigint))`;
 
 /** 设备钥匙的 Cookie 留一年（终端每次取数据顺延；解绑、换设备时作废的是库里那一行） */
 const DEVICE_COOKIE_DAYS = 365;

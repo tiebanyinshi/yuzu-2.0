@@ -54,7 +54,7 @@ import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { saveRuleSetting } from '../lib/rule-settings';
-import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
+import { currentStoreId, staffInStore } from '../lib/store-context';
 import { longPoll } from '../lib/long-poll';
 import { sharedRead } from '../lib/shared-read';
 import { takenAs } from '../lib/taken';
@@ -102,9 +102,6 @@ const MAX_SCHEDULE_PAST_MS = 5 * 60_000;
 
 const sha256Hex = (s: string) => createHash('sha256').update(s).digest('hex');
 const maskCardUid = (uid: string) => (uid.length <= 4 ? uid : `••••${uid.slice(-4)}`);
-
-const staffInStore = (db: Db, store: number) => db`(EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${store})
-  OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${store}::bigint = ${DEFAULT_STORE_ID}::bigint))`;
 
 const CardUidInput = z.string('请刷卡').transform(normalizeCardUid).pipe(z.string().regex(CARD_UID_PATTERN, '没读清这张卡：请贴近读卡器感应区再刷一次'));
 const ModeSchema = z.enum(GUEST_MASSAGE_MODES, '按摩模式不正确');

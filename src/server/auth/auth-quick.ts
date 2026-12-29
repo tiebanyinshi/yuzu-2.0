@@ -26,7 +26,7 @@ import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
 import { assertStaffManageTarget } from '../modules/staff';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors';
-import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
+import { staffInStore } from '../lib/store-context';
 import { parse } from '../lib/validate';
 import { randomPin } from '../lib/pins';
 import { checkLock, clearFailures, recordFailure } from './lockout';
@@ -144,13 +144,6 @@ export async function authenticateApprover(db: Db, input: ApproverCredentialsInp
   return row;
 }
 
-/** 这位员工在不在当前门店上班（没登记门店的算默认门店的，同员工名单的口径） */
-const inCurrentStore = (db: Db) => {
-  const store = currentStoreId();
-  return db`(EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${store})
-    OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${store}::bigint = ${DEFAULT_STORE_ID}::bigint))`;
-};
-
 /**
  * 授权弹窗里点选的授权人：本店在职、能授权这项（岗位权限 permission）的人；excludeId（不能由本人授权的用途）不列。
  * excludeTechSupport（WCP-D7）：收银优惠当场授权默认不列技术支持部（tech.lead / tech.staff）。
@@ -160,7 +153,7 @@ export async function listApprovers(db: Db, permission: Permission, excludeId: n
   const rows = await db<(ApproverRow & { hasPin: boolean; hasCard: boolean })[]>`
     SELECT ${APPROVER_COLUMNS(db)}, s.auth_pin_hash IS NOT NULL AS has_pin, s.auth_card_uid IS NOT NULL AS has_card
     FROM staff s
-    WHERE s.active AND NOT s.system AND s.role NOT IN ('tablet', 'room_terminal') AND ${inCurrentStore(db)}
+    WHERE s.active AND NOT s.system AND s.role NOT IN ('tablet', 'room_terminal') AND ${staffInStore(db)}
     ORDER BY (s.role = 'owner') DESC, s.display_name, s.id`;
   const out: Approver[] = [];
   for (const r of rows) {

@@ -28,7 +28,7 @@ import type { Deps } from '../../lib/context';
 import { todayIn } from '../../lib/dates';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
+import { currentStoreId, DEFAULT_STORE_ID, staffInStore } from '../../lib/store-context';
 import { idParam, parse } from '../../lib/validate';
 import { claimOp, saveErpOp, type ErpOpKey } from '../../lib/op-keys';
 import { onDuplicate } from '../../lib/duplicate';
@@ -96,8 +96,7 @@ const GroupInput = z.object({
 /** 本店在职员工（专用账号、系统账号不算）；s 是 staff 表 */
 export const storeEmployee = (db: Db) => db`
   s.active AND NOT s.system AND s.role <> ALL(${NOT_EMPLOYEE_ROLES})
-  AND (EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${currentStoreId()})
-       OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${currentStoreId()}::bigint = ${DEFAULT_STORE_ID}::bigint))`;
+  AND ${staffInStore(db)}`;
 
 export const SHIFT_COLS = (db: Db) => db`id, name, start_minute, end_minute, rest_start_minute, rest_end_minute, in_advance_minutes, late_grace_minutes,
   in_after_minutes, out_before_minutes, out_delay_minutes, active, version`;
