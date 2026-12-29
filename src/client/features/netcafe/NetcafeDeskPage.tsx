@@ -137,7 +137,7 @@ function Duty({ slot }: { slot: string }) {
           <fieldset className="min-w-0 space-y-4" disabled={busy || !!pending || !!board.error}>
             {view === 'tasks' ? (
               <>
-                <p className="text-sm text-ink-2">每 5 秒刷新。超过 {data.remindMinutes} 分钟只提醒。点餐请求由员工到机位确认，不自动挂账。</p>
+                <p className="text-sm text-ink-2">每 5 秒刷新。超过 {data.remindMinutes} 分钟只提醒。</p>
                 {!tasks.length && (
                   <Card>
                     <p className="p-5">目前没有待处理的请求。</p>
@@ -174,7 +174,7 @@ function Task({ ticket: t, data, send }: { ticket: StaffTicket; data: Desk; send
   const elapsed = Math.max(0, Math.floor((Date.parse(data.serverTime) - Date.parse(t.createdAt)) / 60000));
   const transfer = t.kind === 'transfer',
     queued = t.status === 'waiting';
-  const label = queued ? (transfer ? '通知原机锁屏' : '接单') : transfer ? '确认交接并放行' : t.kind === 'food' ? '已到机位确认' : '完成服务';
+  const label = queued ? (transfer ? '通知原机锁屏' : '接单') : transfer ? '确认交接并放行' : '完成服务';
   const act = (action: DeskAction['action']) => void send({ action, version: t.version, id: t.id, clientKey: uuid() });
   return (
     <Card>
@@ -199,7 +199,6 @@ function Task({ ticket: t, data, send }: { ticket: StaffTicket; data: Desk; send
                 原开台时间不变。交接期间保留两台，仍按 {t.code} 原单结算。{queued ? '先确认客人已保存进度并退出账号。' : t.locked ? '原机已锁屏，请核对目标机。' : '等待原机锁屏回执，请勿放行。'}
               </p>
             )}
-            {t.kind === 'food' && <p>请到机位确认餐品。确认后另走餐饮点单。</p>}
           </>
         )}
         <div className="flex flex-wrap gap-2">

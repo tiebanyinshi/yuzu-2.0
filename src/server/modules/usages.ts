@@ -86,8 +86,13 @@ import { assertNewTableTypes } from './table-types';
 export async function loadUsageRules(db: Db): Promise<UsageRules> {
   const row = await settingRow<Partial<UsageRules>>(db, 'usage_rules');
   const v = { ...DEFAULT_USAGE_RULES, ...row?.value };
-  // 8.2.20 的休闲娱乐业态只在设过时带上（旧的规则形状不变）
-  return { businessTypes: v.businessTypes, pricing: v.pricing ?? {}, ...(v.leisureTypes?.length ? { leisureTypes: v.leisureTypes } : {}) };
+  // 旧台位配置可能用同一项目同时收计时费和开台费。估价、导出与实际挂账共用此处，不能改动共享的设置对象。
+  const pricing = { ...v.pricing };
+  for (const type of v.leisureTypes ?? []) {
+    const p = pricing[type];
+    if (p && p.feeItemId === p.openFeeItemId) pricing[type] = { ...p, openFeeItemId: null };
+  }
+  return { businessTypes: v.businessTypes, pricing, ...(v.leisureTypes?.length ? { leisureTypes: v.leisureTypes } : {}) };
 }
 
 const MAX_BUSINESS_TYPE = 8;
@@ -167,6 +172,10 @@ async function saveUsageRules(deps: Deps, raw: unknown, ctx: OpContext) {
       const pricing = next.pricing ?? cur.pricing;
       // 不再是开单即占用的业态，计费一起去掉
       const leisure = [...new Set(next.leisureTypes ?? cur.leisureTypes ?? [])].filter((t) => next.businessTypes.includes(t));
+      for (const type of leisure) {
+        const p = pricing[type];
+        if (p && p.feeItemId === p.openFeeItemId) throw badRequest(`「${type}」计时项目不能再收开台费，请选「不收开台费」或独立的开台项目`);
+      }
       // 一种业态只能是房间或台位（店主 2026-12-10）：新设成台位的与房态房型树「台位」同一条核对
       await assertNewTableTypes(
         tx,

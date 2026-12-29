@@ -28,7 +28,8 @@ export function netcafeConfig(env: NodeJS.ProcessEnv, instance: InstanceKind): A
         .filter(Boolean),
     ),
   ];
-  const features = list(env.NETCAFE_EXTENSIONS?.trim() || (demo ? FEATURES.join(',') : ''));
+  // 兼容旧部署清单，已撤销的项目不再对任何端开放。
+  const features = list(env.NETCAFE_EXTENSIONS?.trim() || (demo ? FEATURES.join(',') : '')).filter((name) => name !== 'food');
   const remindMinutes = Number(env.NETCAFE_REMIND_MINUTES || 5);
   if (!Number.isInteger(remindMinutes) || remindMinutes < 1 || remindMinutes > 1440 || features.some((name) => !FEATURES.some((f) => f === name)))
     throw new Error('请核对网吧联测扩展项目和超时分钟数');

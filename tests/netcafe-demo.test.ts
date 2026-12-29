@@ -19,7 +19,8 @@ it('仅演示实例默认开启本店及全部项目，明确指定的门店、�
   expect(site).toMatchObject({ storeId: 1, siteHash: null, features: FEATURES, remindMinutes: 5 });
   expect(netcafeConfig({ NETCAFE_DEMO_DEFAULTS: 'off' }, 'demo')).toBeUndefined();
   const manual = { NETCAFE_SITE_SHA256: siteHash, NETCAFE_STORE_ID: '2' };
-  expect(netcafeConfig({ ...manual, NETCAFE_EXTENSIONS: 'food' }, 'demo')).toMatchObject({ storeId: 2, siteHash, features: ['food'] });
+  expect(netcafeConfig({ ...manual, NETCAFE_EXTENSIONS: 'food,service' }, 'demo')).toMatchObject({ storeId: 2, siteHash, features: ['service'] });
+  expect(netcafeConfig({ ...manual, NETCAFE_EXTENSIONS: 'food' }, 'demo')?.features).toBeUndefined();
   expect(netcafeConfig({ ...manual, NETCAFE_DEMO_DEFAULTS: 'off' }, 'demo')?.features).toBeUndefined();
   expect(netcafeConfig(manual, 'test')?.features).toBeUndefined();
   expect(() => netcafeConfig({ ...manual, NETCAFE_SITE_SHA256: 'bad' }, 'demo')).toThrow();
@@ -45,7 +46,7 @@ it('演示店主首次配对前可看管理和值班页，客机凭据仍需校�
   expect(await ok(api(ctx.app, ctx.owner, 'GET', '/api/auth/me'))).toMatchObject({ netcafeEnabled: true, netcafeDesk: true });
   expect(await view()).toMatchObject({ features: FEATURES, pairing: 'waiting', endEnabled: false });
   expect(await ok(api(ctx.app, ctx.owner, 'GET', '/api/netcafe/desk'))).toMatchObject({ features: FEATURES });
-  expect(await ok(api(ctx.app, ctx.clerk, 'GET', '/api/netcafe/desk'))).toMatchObject({ features: ['service', 'food', 'transfer'] });
+  expect(await ok(api(ctx.app, ctx.clerk, 'GET', '/api/netcafe/desk'))).toMatchObject({ features: ['service', 'transfer'] });
   expect((await check(key)).statusCode).toBe(401);
   expect((await pair(siteHash, 1, ctx.clerk)).status).toBe(403);
   expect((await pair(siteHash, 2)).status).toBe(409);

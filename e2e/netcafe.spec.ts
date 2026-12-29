@@ -41,7 +41,7 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
           if (next.seat.status !== 'active') return { ...next, games: [] };
           return { ...next, menuVersion: 1, games: knownMenu === 1 ? null : next.games };
         },
-        options: async () => ({ features: ['service', 'food', 'transfer'], targets: [{ id: 1, code: 'NB02', version: 1 }], recent: [], offer: { clientKey: 'lab' } }),
+        options: async () => ({ features: ['service', 'transfer'], targets: [{ id: 1, code: 'NB02', version: 1 }], recent: [], offer: { clientKey: 'lab' } }),
         request: async (input: { body: { kind: string } }) => '已传送 ' + input.body.kind,
         launch: async (id: number) => {
           fake.started = id;
@@ -84,9 +84,7 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
   const service = page.getByRole('dialog', { name: '机位服务' });
   await service.getByRole('button', { name: '设备故障' }).click();
   await expect(service.getByText('已传送 service')).toBeVisible();
-  await service.getByRole('button', { name: '机位点餐' }).click();
-  await service.getByRole('button', { name: '请员工来点餐' }).click();
-  await expect(service.getByText('已传送 food')).toBeVisible();
+  await expect(service.getByText(/点餐|餐品/)).toHaveCount(0);
   await service.getByRole('button', { name: '换机' }).click();
   await service.getByRole('button', { name: 'NB02' }).click();
   await service.getByRole('button', { name: '申请换到 NB02' }).click();
@@ -130,7 +128,7 @@ test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({
   const login = await page.request.post('/api/auth/login', { data: { username: 'linlan', password: 'yuzu2026' } });
   expect(login.ok()).toBeTruthy();
   const view: NetcafeView = {
-    features: ['service', 'food', 'transfer', 'power'],
+    features: ['service', 'transfer', 'power'],
     pairing: 'ready',
     serverTime,
     endEnabled: true,
@@ -176,7 +174,7 @@ test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({
   });
   await page.goto('/netcafe/manage');
   await expect(page.getByText('网吧联测已开启 · 场地已配对')).toBeVisible();
-  await expect(page.getByText(/呼叫服务、机位点餐、换机、开关机演练/)).toBeVisible();
+  await expect(page.getByText(/呼叫服务、换机、开关机演练/)).toBeVisible();
   await page.getByRole('button', { name: '绑定', exact: true }).click();
   await page.getByRole('button', { name: '确认绑定 NB07' }).click();
   await expect(page.getByRole('button', { name: '解绑' })).toBeVisible();
@@ -214,7 +212,7 @@ test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({
 test('演示店主从台位进入管理，只登记场地摘要并回读配对状态', async ({ page }) => {
   const login = await page.request.post('/api/auth/login', { data: { username: 'linlan', password: 'yuzu2026' } });
   expect(login.ok()).toBeTruthy();
-  const view: NetcafeView = { serverTime, features: ['service', 'food', 'transfer', 'power'], pairing: 'waiting', endEnabled: true, machines: [], spaces: [], games: [] };
+  const view: NetcafeView = { serverTime, features: ['service', 'transfer', 'power'], pairing: 'waiting', endEnabled: true, machines: [], spaces: [], games: [] };
   await page.route('**/api/auth/me', async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...(await response.json()), instance: 'demo', netcafeEnabled: true, netcafeDesk: true } });

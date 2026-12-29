@@ -56,7 +56,7 @@ async function options(tx: Tx, deps: Deps, m: Machine, input: { bindingVersion: 
   const features = policy(deps).features.filter((f): f is Kind => f !== 'power');
   await verify(tx, m, input);
   const recent = await tx<Selection['recent']>`SELECT id,kind,status,details,created_at FROM netcafe_requests
- WHERE store_id=${currentStoreId()} AND machine_id=${m.id} AND binding_version=${m.bindingVersion} AND usage_id=${input.usageId} ORDER BY id DESC LIMIT 12`;
+ WHERE store_id=${currentStoreId()} AND machine_id=${m.id} AND binding_version=${m.bindingVersion} AND usage_id=${input.usageId} AND kind IN ('service','transfer') ORDER BY id DESC LIMIT 12`;
   const candidates = features.includes('transfer') ? await eligible(tx, m.id) : [];
   return { features, targets: candidates.map(({ id, code, version }) => ({ id, code, version })), recent, offer: { clientKey: randomUUID() } };
 }
@@ -125,8 +125,9 @@ async function move(tx: Tx, job: Job, accept: boolean) {
   await checkPrice(tx, from.spaceId, to.spaceId, job.details.tariff);
   if (accept) {
     if (from.blocked || to.blocked || netcafeIndicator(from, true, Date.now()) !== 'online' || from.lastState !== 'active') throw changed();
-    const [other] = await tx`SELECT 1 FROM netcafe_requests WHERE store_id=${store} AND usage_id=${job.usageId} AND id<>${job.id} AND status IN ('waiting','accepted') LIMIT 1`;
-    if (other) throw conflict('NETCAFE_PENDING', '请先处理原机位的服务与点餐请求');
+    const [other] =
+      await tx`SELECT 1 FROM netcafe_requests WHERE store_id=${store} AND usage_id=${job.usageId} AND id<>${job.id} AND kind IN ('service','transfer') AND status IN ('waiting','accepted') LIMIT 1`;
+    if (other) throw conflict('NETCAFE_PENDING', '请先处理原机位的服务请求');
   } else {
     const source = netcafeIndicator(from, true, Date.now());
     if (!job.lockedAt || from.lastState === 'active' || !['online', 'restarting'].includes(source) || (await transferAt(tx, to.spaceId))?.id !== job.id)
@@ -142,7 +143,7 @@ async function handle(deps: Deps, input: DeskAction, ctx: OpContext) {
   policy(deps);
   return once(deps, input.clientKey, { desk: input }, staff, async (tx) => {
     // 回执外键会对申请取 KEY SHARE。只变更非键字段，避免与已锁使用单的重复提交相互等待。
-    const [job] = await tx<Job[]>`SELECT * FROM netcafe_requests WHERE store_id=${store} AND id=${input.id} FOR NO KEY UPDATE`;
+    const [job] = await tx<Job[]>`SELECT * FROM netcafe_requests WHERE kind IN ('service','transfer') AND store_id=${store} AND id=${input.id} FOR NO KEY UPDATE`;
     if (!job || job.version !== input.version || !['waiting', 'accepted'].includes(job.status)) throw changed();
     const accept = input.action === 'accept';
     if (job.status === 'accepted' && job.staffId !== staff && input.action !== 'cancel') throw forbidden('请由接单员工完成');

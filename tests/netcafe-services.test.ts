@@ -55,7 +55,38 @@ const off = () => ctx.sql`UPDATE netcafe_machines SET last_seen_at=now()-interva
 const active = () => ok<NetcafePoll>(send('poll', { ...one.report, state: 'active' }));
 const prompt = (usageId: number, body: object) => ({ usageId, bindingVersion: 2, body, offer: { clientKey: randomUUID() } });
 
-it('开台唤醒与闭店复核仅模拟，客机不能开台、指定餐品或操作电源；三类服务和点餐均不挂账', async () => {
+it('同项目误填开台费，按小时和按时长都只挂计时费，后台禁止重新填回', async () => {
+  const path = '/api/admin/usage-rules';
+  const rules = await ok(api(ctx.app, ctx.owner, 'GET', path));
+  const { feeItemId } = rules.pricing['网吧'];
+  const guest = await enterWithBill(ctx, seqTag('N', 5));
+  const v = await view();
+  let expected = 0;
+  for (const [min, extraPrice, total] of [
+    [1, null, 3900],
+    [60, 3900, 3900],
+    [61, null, 7800],
+    [121, 3900, 11700],
+  ] as const) {
+    const rule = { feeItemId, openFeeItemId: feeItemId, minMinutes: 60, stepMinutes: 60, hourPrice: 3900, extraPrice };
+    const invalid = { ...rules, pricing: { ...rules.pricing, 网吧: rule } };
+    expect((await api(ctx.app, ctx.owner, 'PUT', path, invalid)).status).toBe(400);
+    await ctx.sql`UPDATE settings SET value=${ctx.sql.json(invalid)} WHERE key='usage_rules'`;
+    const usage = await ok<UsageDetail>(open(v.spaces[0]!.id, guest.tagCode));
+    expect(usage.pricing?.openFee).toBe(0);
+    await ctx.sql`UPDATE space_usages SET opened_at=now()-${min}*interval '1 minute' WHERE id=${usage.id}`;
+    expect((await active()).seat).toMatchObject({ status: 'active', estimate: total });
+    const end = { usageId: usage.id, bindingVersion: 2, clientKey: randomUUID() };
+    for (let i = 0; i < 2; i++) expect(await ok(send('end', end))).toEqual({ ended: true });
+    const [sum] = await ctx.sql`SELECT sum(amount) AS amount FROM bill_lines WHERE bill_id=${guest.billId} AND status='active'`;
+    expected += total;
+    expect(Number(sum!.amount)).toBe(expected);
+  }
+  await ctx.sql`UPDATE settings SET value=${ctx.sql.json(rules)} WHERE key='usage_rules'`;
+  await report();
+});
+
+it('开台唤醒与闭店复核仅模拟，客机不能开台、指定餐品或操作电源；点餐已撤销，三类服务不挂账', async () => {
   const { machines, spaces } = await view();
   const picks = machines.map((m) => ({ id: m.id, version: m.bindingVersion }));
   const close = { clientKey: randomUUID(), direction: 'shutdown', machines: picks };
@@ -74,12 +105,14 @@ it('开台唤醒与闭店复核仅模拟，客机不能开台、指定餐品或�
   const list = await ok(send('options', session));
   expect(list.targets).toMatchObject([{ code: 'NB02' }]);
   expect((await send('request', prompt(usage.id, { kind: 'food', price: 1 }))).status).toBe(400);
-  const food = { ...session, offer: list.offer, body: { kind: 'food' } };
-  expect((await send('request', food, two.keys)).status).toBe(409);
-  const [first, second] = await Promise.all([ok(send('request', food)), ok(send('request', food))]);
+  expect((await send('request', prompt(usage.id, { kind: 'food' }))).status).toBe(400);
+  expect(list.features).toEqual(['service', 'transfer']);
+  const help = { ...session, offer: list.offer, body: { kind: 'service', category: '清洁' } };
+  expect((await send('request', help, two.keys)).status).toBe(409);
+  const [first, second] = await Promise.all([ok(send('request', help)), ok(send('request', help))]);
   expect(second).toEqual(first);
-  expect((await send('request', { ...food, body: { kind: 'service', category: '服务' } })).status).toBe(409);
-  expect((await send('request', prompt(usage.id, food.body))).status).toBe(409);
+  expect((await send('request', { ...help, body: { kind: 'service', category: '服务' } })).status).toBe(409);
+  expect(await ok(send('request', prompt(usage.id, help.body)))).toEqual(first);
   const key = randomUUID();
   // 新的重复请求回执正在核对外键时，员工仍能接单，不形成反向等待。
   await ctx.sql.begin(async (tx) => {
@@ -116,6 +149,12 @@ it('离线原机和无回执的换机均拒绝，换机锁住两台、保留原�
   const prior = (await active()).seat;
   const target = v.machines[1]!;
   const request = prompt(usage.id, { kind: 'transfer', target: target.id, version: 2 });
+  // 升级前未处理的旧请求仍有历史记录，但不能显示、操作或挡住换机。
+  const [retired] = await ctx.sql`INSERT INTO netcafe_requests(store_id,machine_id,binding_version,space_id,visit_id,usage_id,kind,details)
+    SELECT store_id,${v.machines[0]!.id},2,space_id,visit_id,id,'food','{}' FROM space_usages WHERE id=${usage.id} RETURNING id`;
+  expect((await board()).tickets.map((t: { id: number }) => t.id)).not.toContain(Number(retired!.id));
+  expect((await ok(send('options', session))).recent).toEqual([]);
+  expect((await act(Number(retired!.id), 'cancel')).status).toBe(409);
   const ticket = await ok(send('request', request));
   await off();
   expect((await act(ticket.id, 'accept')).status).toBe(409);

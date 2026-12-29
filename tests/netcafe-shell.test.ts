@@ -85,7 +85,7 @@ function lab() {
           if (l.lost) throw new Error('丢失响应');
           return { id: 1, status: 'waiting' } as T;
         case 'options':
-          return { features: ['food'], targets: [], recent: [], offer: { clientKey: randomUUID() } } as T;
+          return { features: ['service'], targets: [], recent: [], offer: { clientKey: randomUUID() } } as T;
         case 'poll':
           l.polls.push(body);
           return l.reply as T;
@@ -269,6 +269,19 @@ it('程序路径不能逃出只读游戏盘，参数拒绝命令或脚本，配�
   expect(() => settings({ ...config, origin: 'http://test.invalid' })).toThrow();
 });
 
+it('停用的机位请求只归档，不能重发或挡住其他服务', async () => {
+  const { l, s } = lab();
+  l.reply.services = true;
+  await s.poll();
+  const { offer } = await s.options();
+  l.journal = { offer, body: { kind: 'food' }, usageId: 7, bindingVersion: 3 } as unknown as PendingRequest;
+  expect(await s.request(null)).toContain('停用');
+  expect((await s.options()).pending).toBeUndefined();
+  expect(l.services).toHaveLength(0);
+  expect(l.archived).toHaveLength(1);
+  expect(l.journal).toBeNull();
+});
+
 it('客机服务使用本机保存的原请求重试，换客不能重发旧请求，锁屏后才回交接号', async () => {
   const { l, s } = lab();
   await s.poll();
@@ -276,11 +289,11 @@ it('客机服务使用本机保存的原请求重试，换客不能重发旧请�
   l.reply.services = true;
   await s.poll();
   const { offer } = await s.options();
-  expect(await s.request({ offer: { clientKey: randomUUID() }, body: { kind: 'food' } })).toContain('重新选择');
+  expect(await s.request({ offer: { clientKey: randomUUID() }, body: { kind: 'service', category: '清洁' } })).toContain('重新选择');
   l.lost = true;
-  expect(await s.request({ offer, body: { kind: 'food' } })).toContain('原样重试');
+  expect(await s.request({ offer, body: { kind: 'service', category: '清洁' } })).toContain('原样重试');
   expect((await s.options()).pending).toBe(true);
-  expect(await s.request({ offer, body: { kind: 'food' } })).toContain('原样重试');
+  expect(await s.request({ offer, body: { kind: 'service', category: '清洁' } })).toContain('原样重试');
   expect(l.services).toHaveLength(1);
   l.lost = false;
   const saved = l.journal;
@@ -290,12 +303,12 @@ it('客机服务使用本机保存的原请求重试，换客不能重发旧请�
   l.error = null;
   const retry = await s.options();
   expect(retry.pending).toBe(true);
-  expect(await s.request({ offer: retry.offer, body: { kind: 'food' } })).toContain('原样重试');
+  expect(await s.request({ offer: retry.offer, body: { kind: 'service', category: '清洁' } })).toContain('原样重试');
   expect(await s.request(null)).toContain('已送达');
   expect(l.services[1]).toEqual(l.services[0]);
   expect(l.journal).toBeNull();
   l.lost = true;
-  await s.request({ offer: (await s.options()).offer, body: { kind: 'food' } });
+  await s.request({ offer: (await s.options()).offer, body: { kind: 'service', category: '清洁' } });
   expect(l.journal).not.toBeNull();
   l.reply.handoff = 88;
   l.reply.transferHold = 'source';
