@@ -59,7 +59,7 @@ export function MealPeriodsEditor({
     <div className="py-3" data-testid="meal-periods">
       <p className="flex items-center gap-2 text-[14px] font-bold">
         餐段与裸票餐费
-        <PendingBadge title="店主 2026-12-05 新规则：早 07:30–10:00、午 11:30–14:00、晚 17:30–21:00、夜宵 23:30–02:00；早餐、午餐、夜宵不单独计费，晚餐 399（含餐门票 299）。可在「项目与价格 → 门票」按新规则一键设置" />
+        <PendingBadge title="预设时段为早 07:30–10:00、午 11:30–14:00、晚 17:30–21:00、夜宵 23:30–02:00。早餐、午餐、夜宵不单独计费，晚餐 399（含餐门票 299）。" />
       </p>
       <p className="mt-0.5 text-[12.5px] text-ink-3">
         餐厅入口刷手牌按此刻的餐段记一行餐费：票种含这一餐的抵扣成 0，参与按实际定票种的随门票结（结账时「不单独计费」的先找含它的票），别的照这里的价钱收（票种单定了这一餐价的照票种的价）。餐费填 0 =

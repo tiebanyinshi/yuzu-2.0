@@ -516,7 +516,7 @@ function GenerateCard({ onCreated }: { onCreated: () => void }) {
 
   return (
     <Card className="p-5" data-testid="tag-generate">
-      <SectionTitle aside={<PendingBadge title="排除规则的默认值（排除尾数 4）待确认（docs/PENDING_DECISIONS.md PC32）" />}>按规则批量添加</SectionTitle>
+      <SectionTitle aside={<PendingBadge title="默认排除尾号 4，待确认" />}>按规则批量添加</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
         从起始号码往后数，按排除规则跳过不要的号（比如尾数是 4、7 的），已有的牌号自动跳过、接着往后补，凑够数量，不会重号。分区决定能发给哪类宾客，VIP 柜按等级使用。先预览，确认再添加。
       </p>
@@ -1038,7 +1038,7 @@ function RiskSwitchCard() {
   };
   return (
     <Card className="p-5" data-testid="risk-switch">
-      <SectionTitle aside={<PendingBadge title="发牌前风控的做法是默认值，待确认（docs/PENDING_DECISIONS.md「块 A：前台」FK1 起）" />}>发牌前风控</SectionTitle>
+      <SectionTitle aside={<PendingBadge title="发牌前的风控默认值待确认" />}>发牌前风控</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
         开着时，接待发牌选了会员会核对四样：在黑名单里的不能发；名下有没处理完的「未结离店」的要值班经理及以上当场授权；今天来过的提示第几次到店；今天待到店的预约带出来，发牌成功后自动标「已到店」（派对房除外）。关掉以后发牌与以前一样。
       </p>

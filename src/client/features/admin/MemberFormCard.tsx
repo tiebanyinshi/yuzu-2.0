@@ -53,7 +53,7 @@ export function MemberFormCard() {
     <Card className="p-5" data-testid="member-form-card">
       <SectionTitle>
         <span className="inline-flex items-center gap-2">
-          建档表单 <PendingBadge title="8.1.15：选填项默认都显示、都不必填；实体卡押金默认 20 元（待店主确认）" />
+          建档表单 <PendingBadge title="选填项默认显示，实体卡押金默认 20 元（待店主确认）" />
         </span>
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">

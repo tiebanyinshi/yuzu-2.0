@@ -71,7 +71,7 @@ export function ClockroomAlertsCard() {
       badge={
         <>
           {' '}
-          <PendingBadge title="技师板块方案的默认做法（JF3–JF5），待店主确认" />
+          <PendingBadge title="技师提醒的默认值待店主确认" />
         </>
       }
     >

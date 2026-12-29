@@ -713,7 +713,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       );
     }
     const it = itemOf(x.s.itemId);
-    if (!it) return no(`「${x.s.itemName}」不能在房态换技师（项目停用了、不在房态的项目里或不用技师）`, '新版不做这种换技师：客人要换就先退这个项目，再重新安排');
+    if (!it) return no(`「${x.s.itemName}」不能在房态换技师（项目停用了、不在房态的项目里或不用技师）`, '如需更换技师，请先退这个项目，再重新安排');
     await withTech(
       () => askTech(`换技师 · 手牌 ${x.g.tagCode} · ${x.s.itemName}（现在是 ${x.s.techNo} 号 ${x.s.techName}）`, it, null, x.s.technicianId, true),
       async (pick) => {

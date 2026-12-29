@@ -86,7 +86,7 @@ export function SettingsTab({ mealsOnly = false }: { mealsOnly?: boolean }) {
 
       <div className="space-y-4">
         <Card className="p-5 text-[13px] leading-relaxed text-ink-2" data-testid="canteen-who">
-          <p className="font-bold text-ink">谁能做什么（8.2.47 起）</p>
+          <p className="font-bold text-ink">谁能做什么</p>
           <ul className="mt-2 list-disc space-y-1 pl-5">
             <li>员工：用 WCP 账号登录员工小程序 → 工作台 → 柚子饭堂：开通饭卡、看菜单、给菜点赞、亮饭卡码、看自己吃了几顿、跟柚子说</li>
             <li>改菜单、导入一周菜单、调整开饭时间：岗位有「柚子饭堂：改菜单、导入一周菜单与调整开饭时间」权限的同事（默认出品部负责人）</li>

@@ -105,7 +105,7 @@ function TodayTab({ go }: { go: (t: Tab) => void }) {
     <div className="space-y-5">
       {!o.codeReady && (
         <Notice tone="warning" title="这台 yuzu 还没配饭卡码的密钥" data-testid="canteen-code-unset">
-          员工小程序里的饭卡码、门口终端核餐都要它：部署时设 <code>CANTEEN_CODE_SECRET</code>（至少 32 个字符，docs/CANTEEN.md 第 9 节）。名单可以先在这里准备好。
+          员工小程序里的饭卡码、门口终端核餐都要它：部署时设 <code>CANTEEN_CODE_SECRET</code>（至少 32 个字符）。可先准备名单。
         </Notice>
       )}
       {!ready && (

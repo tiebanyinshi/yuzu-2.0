@@ -860,7 +860,7 @@ function LockerDesk() {
             ) : isPhone ? (
               !ctl?.canSelect ? (
                 <Notice tone="info" title="这家店还没有接手机柜（自选柜）的锁" data-testid="locker-phone-none">
-                  接上柜锁桥的自选柜能力（select）以后，这里看谁占着哪个手机柜、标出要处理的，Enter 释放、F5 远程开（docs/LOCKERS_V8149.md 第 7 节）。
+                  接入自选柜后可查看占用情况、标记待处理的柜子，按 Enter 释放，按 F5 远程开柜。
                 </Notice>
               ) : hw.phoneFailed && !hw.phones ? (
                 <LoadFailed title={`手机柜取不回来：${hw.phoneFailed}`} onRetry={() => void hw.loadPhones()} testId="locker-phone-error" />

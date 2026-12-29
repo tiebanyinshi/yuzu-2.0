@@ -842,7 +842,7 @@ function VersionsDialog({ template, onClose }: { template: ManagedTemplate | nul
       ) : q.isError && !q.data ? (
         <LoadFailed title="版本记录没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />
       ) : !q.data!.length ? (
-        <p className="text-[13px] text-ink-3">内置模板在 8.3.64 之前的改动不在这里（在操作审计里）</p>
+        <p className="text-[13px] text-ink-3">早期内置模板的变更请查操作审计</p>
       ) : (
         <ol className="space-y-2" data-testid="oad-version-list">
           {q.data!.map((v) => (

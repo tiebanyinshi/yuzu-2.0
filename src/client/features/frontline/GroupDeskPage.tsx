@@ -394,7 +394,7 @@ function GroupDetail({
 
       <section className="grid gap-2" aria-label="负责人签字">
         <h3 className="text-[14px] font-bold">负责人签字</h3>
-        {latestSig ? <SignatureView sig={latestSig} /> : <p className="text-[13px] text-ink-3">还没签字。第一批发牌前请负责人确认人数与买单方式（GR02 待确认：先不强制）</p>}
+        {latestSig ? <SignatureView sig={latestSig} /> : <p className="text-[13px] text-ink-3">还没签字。第一批发牌前请负责人确认人数与买单方式。签字暂不强制，待确认。</p>}
         {b.status !== 'cancelled' && can('frontdesk.operate') && (
           <div>
             <Button size="sm" onClick={() => setSigning(true)} data-testid="group-sign">

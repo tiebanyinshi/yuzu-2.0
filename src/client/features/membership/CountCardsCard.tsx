@@ -50,7 +50,7 @@ export function CountCardsCard({ member }: { member: MemberDetail }) {
       <SectionTitle
         aside={
           <span className="flex items-center gap-2">
-            <PendingBadge title="N5：现金类收款、按项目价抵、一次一份、默认 365 天；不和券、会员折扣同用；退卡按售价折算（待店主确认）" />
+            <PendingBadge title="现金类收款、按项目价抵、一次一份、默认 365 天；不和券、会员折扣同用；退卡按售价折算（待店主确认）" />
             {can('countcard.sell') && salesOpen && (
               <Button size="sm" variant="secondary" icon={<Ticket className="size-3.5" />} disabled={member.status !== 'active'} onClick={() => setSelling(true)} data-testid="count-card-sell-open">
                 售次卡

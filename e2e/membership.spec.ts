@@ -95,14 +95,17 @@ test.describe('会员体系 v2', () => {
     await page.goto('/admin/membership');
     await expect(page.getByTestId('membership-rules')).toBeVisible();
     await expect(page.getByTestId('rule-grade-name-3')).toHaveValue('观澜');
-    // #508：续充最低的提示与店主 12-13 定的 M4（保持 5,000）一致，不再写「建议 1,000」
-    const topUpField = page.getByTestId('rule-topup-min').locator('..');
-    await expect(topUpField).toContainText('5,000（M4）');
+    const topUp = page.getByTestId('rule-topup-min');
+    const topUpField = topUp.locator('..');
+    await expect(topUp).toHaveValue('5000');
+    await expect(topUpField).toContainText('默认 5,000 元，留空不限');
     await expect(topUpField).not.toContainText('建议 1,000');
-    await page.getByTestId('rule-topup-min').fill('1000');
+    await expect(topUpField).not.toContainText('M4');
+    await topUp.fill('1000');
     await expect(page.getByTestId('membership-rules-effects')).toContainText('续充 ¥1,000.00：下一笔充值起生效');
     await expect(page.getByTestId('membership-rules-save')).toBeEnabled();
     await page.getByRole('button', { name: '放弃修改' }).click();
+    await expect(topUp).toHaveValue('5000');
     await expect(page.getByTestId('membership-rules-save')).toBeDisabled();
   });
 

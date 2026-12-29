@@ -122,7 +122,7 @@ export function RequestImportPage() {
               </a>
               <span className="text-[12.5px] text-ink-3">
                 就是采购组的最终版收集表，表头名字与顺序不要改；{REQUEST_IMPORT_REQUIRED.join('、')}必填，数量可以带单位（如「19个」，不带的按「个」）；
-                参考链接渠道贴商品链接或写渠道（网购、自采、供应商）；产品名称与物料档案一样的自动带上物料。表里贴的图片不导入。8.0.1 的旧模板照样能导。
+                参考链接渠道贴商品链接或写渠道（网购、自采、供应商）；产品名称与物料档案一样的自动带上物料。表里贴的图片不导入。旧模板仍可导入。
               </span>
             </div>
             <div className="grid gap-3 md:grid-cols-[minmax(0,320px)_1fr] md:items-end">

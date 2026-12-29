@@ -126,9 +126,9 @@ export function PaymentRulesCard() {
       </div>
 
       <section className="space-y-3 rounded-lg border border-line p-4">
-        <p className="text-[13.5px] font-bold">付款申请的审批（P5）</p>
+        <p className="text-[13.5px] font-bold">付款申请的审批</p>
         <p className="text-[12.5px] text-ink-3">
-          没有在「审批中心 → 审批规则」里为付款申请建规则时：财务 → 负责人，满下面的金额再加一级店主；提前付款一律 财务 → 负责人 → 店主（P6）。 审批人在审批规则里另定。
+          没有在「审批中心 → 审批规则」里为付款申请建规则时：财务 → 负责人，满下面的金额再加一级店主；提前付款一律 财务 → 负责人 → 店主。 审批人在审批规则里另定。
         </p>
         <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
           {toggle('满这个金额加一级店主', draft.ownerLevelOn, (v) => set({ ownerLevelOn: v }), 'pay-rules-owner-on')}
@@ -146,7 +146,7 @@ export function PaymentRulesCard() {
       </section>
 
       <section className="space-y-3 rounded-lg border border-line p-4">
-        <p className="text-[13.5px] font-bold">挂合同的货款（P7）</p>
+        <p className="text-[13.5px] font-bold">挂合同的货款</p>
         {toggle('挂了合同的采购单的货款必须先提付款申请', draft.requireRequest, (v) => set({ requireRequest: v }), 'pay-rules-require-request')}
         <p className="text-[12.5px] text-ink-3">
           默认开：批了以后按申请登记付款。关掉以后也可以在「应付货款」里直接登记付款核销到这些收货单上，合同的付款计划里这部分记在「不带付款申请的付款」，不算在各段里。
@@ -154,7 +154,7 @@ export function PaymentRulesCard() {
       </section>
 
       <section className="space-y-3 rounded-lg border border-line p-4">
-        <p className="text-[13.5px] font-bold">三单差额（P8）</p>
+        <p className="text-[13.5px] font-bold">三单差额</p>
         <p className="text-[12.5px] text-ink-3">
           按采购单比：发票与收货（减退货）的差额不超过收货金额的这个比例、并且不超过这个金额，才算对得上；超过的挂起，要财务写原因放行。
           改了以后三单状态按新门槛算（包括已经批了还没付的申请，登记付款时还会再核对一次）。
@@ -180,7 +180,7 @@ export function PaymentRulesCard() {
       </section>
 
       <section className="space-y-3 rounded-lg border border-line p-4">
-        <p className="text-[13.5px] font-bold">质保金与本周应付（P9、P11）</p>
+        <p className="text-[13.5px] font-bold">质保金与本周应付</p>
         <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
           <Field label="质保金到期前几天提醒" htmlFor="pay-rules-remind" hint="默认 30 天；进 ERP 待办，已到期没付的一直提醒" className="min-w-[220px]">
             <Input
@@ -235,7 +235,7 @@ export function PaymentRulesCard() {
         </div>
       </section>
 
-      <p className="text-[12.5px] text-ink-3">付款节点比例、质保期在每份合同里填（新合同默认 30% / 0% / 60% / 10%、质保 12 个月）；登记付款、发起申请的权限在后台「岗位权限」里改（P10）。</p>
+      <p className="text-[12.5px] text-ink-3">付款节点比例、质保期在每份合同里填（新合同默认 30% / 0% / 60% / 10%、质保 12 个月）；登记付款、发起申请的权限在后台「岗位权限」里改。</p>
       {error && <Notice tone="error" title={error} />}
     </Card>
   );

@@ -416,7 +416,7 @@ function FaceQualityLine({ row }: { row: FaceEnrollment }) {
   if (!row.v2) {
     return (
       <p className="mt-2 text-[12px] text-ink-3" data-testid={`face-legacy-${row.staffId}`}>
-        <Badge tone="neutral">旧流程</Badge> 8.3.85 以前录的：没有人脸特征，打卡只能记「人脸待人工核对」，请员工重新录入
+        <Badge tone="neutral">旧流程</Badge> 没有人脸特征，打卡只能记「人脸待人工核对」，请员工重新录入
       </p>
     );
   }

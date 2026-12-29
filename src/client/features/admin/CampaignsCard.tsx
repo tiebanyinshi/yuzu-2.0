@@ -37,7 +37,7 @@ export function CampaignsCard() {
       <SectionTitle
         aside={
           <span className="flex items-center gap-2">
-            <PendingBadge title="HY07、HY08、HY16：一次最多 2,000 位；短信要在 .env 配阿里云短信，没配的导出手动发；会员端弹窗到账当天起弹、到期前 7 天再弹（待店主确认）" />
+            <PendingBadge title="每次最多 2,000 位。未配置阿里云短信时可导出手动发送。会员端从到账当天起提示，到期前 7 天再次提示（待店主确认）。" />
             <Button size="sm" variant="primary" icon={<Plus className="size-4" />} disabled={pending} onClick={() => setCreating(true)} data-testid="campaign-new">
               批量发券
             </Button>

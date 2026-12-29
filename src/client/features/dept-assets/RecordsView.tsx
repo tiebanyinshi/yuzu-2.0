@@ -156,7 +156,7 @@ function ConsumptionView({ deptId, meta, onOpen }: { deptId: number; meta: DeptS
               </>
             ),
           },
-          { key: 'purpose', header: '用途', cell: (r) => r.purpose ?? <span className="text-ink-3">（v8.0.7 以前没记）</span> },
+          { key: 'purpose', header: '用途', cell: (r) => r.purpose ?? <span className="text-ink-3">未记录</span> },
           { key: 'handler', header: '经办人', cell: (r) => r.handlerName ?? '—' },
           {
             key: 'material',

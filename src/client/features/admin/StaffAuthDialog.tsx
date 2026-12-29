@@ -136,7 +136,7 @@ export function StaffAuthDialog({ target, onClose }: { target: StaffRecord | nul
       ) : (
         <div className="space-y-5 text-[14px] text-ink-2">
           {!QUICK_AUTH_ENABLED && (
-            <Notice tone="info" title="快捷授权暂时不用（店主 2026-12-04）" data-testid="staff-auth-off">
+            <Notice tone="info" title="快捷授权已停用" data-testid="staff-auth-off">
               授权弹窗只认授权人手机号 + 登录密码；这里只能把已有的授权密码收回、权限卡解绑。
             </Notice>
           )}

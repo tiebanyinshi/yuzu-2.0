@@ -21,68 +21,63 @@ const MONEY_KEYS: IntTunable[] = ['approvalBatchMaxCents', 'mpFoodMaxTotalCents'
 interface FieldDef {
   key: IntTunable;
   label: string;
-  hint: string;
+  hint?: string;
   unit?: string;
 }
 
 /** 属于谁（8.0.18）：store 留在后台「门店基本规则 → 可调的数值」；erp 的显示在「ERP 设置 → 其他数值」 */
 type Scope = 'store' | 'erp';
 
-const GROUPS: { title: string; code: string; scope: Scope; fields: FieldDef[] }[] = [
+const GROUPS: { title: string; scope: Scope; fields: FieldDef[] }[] = [
   {
     title: '审批中心',
     scope: 'erp',
-    code: 'A5–A10',
     fields: [
-      { key: 'approvalBatchMaxCents', label: '批量同意：每张不超过（元）', hint: '超过的要打开单独审（A5）' },
-      { key: 'approvalBatchMax', label: '批量同意：一次最多几张', hint: 'A5', unit: '张' },
-      { key: 'approvalOverdueHours', label: '超时：当前这一级等了超过几小时', hint: '超时的标红、排在最前（A6）', unit: '小时' },
-      { key: 'delegationMaxDays', label: '代理人最多几天', hint: '含首尾（A7）', unit: '天' },
-      { key: 'urgentEscalateDays', label: '急采收货后几天没补采购单就升级', hint: '进负责人待办（A10）', unit: '天' },
+      { key: 'approvalBatchMaxCents', label: '批量同意：每张不超过（元）', hint: '超过的要打开单独审' },
+      { key: 'approvalBatchMax', label: '批量同意：一次最多几张', unit: '张' },
+      { key: 'approvalOverdueHours', label: '超时：当前这一级等了超过几小时', hint: '超时的标红、排在最前', unit: '小时' },
+      { key: 'delegationMaxDays', label: '代理人最多几天', hint: '含首尾', unit: '天' },
+      { key: 'urgentEscalateDays', label: '急采收货后几天没补采购单就升级', hint: '进负责人待办', unit: '天' },
     ],
   },
   {
     title: '合同与采购附件',
     scope: 'erp',
-    code: 'C11、CG08、CG11',
     fields: [
-      { key: 'contractRemindDays', label: '合同结束日前几天提醒', hint: '进 ERP 待办（C11）', unit: '天' },
-      { key: 'pdfMaxMb', label: 'PDF 每份最大（MB）', hint: '签约供应商合同、收货附件、发票附件（CG08，最多 10）', unit: 'MB' },
-      { key: 'receiptAttachmentsMax', label: '每张收货单最多几份附件', hint: 'CG11', unit: '份' },
-      { key: 'receiptPhotosMin', label: '确认收货至少几张验收照片', hint: 'ERP V1.1 FR-07；填 0 可以免拍', unit: '张' },
+      { key: 'contractRemindDays', label: '合同结束日前几天提醒', hint: '进 ERP 待办', unit: '天' },
+      { key: 'pdfMaxMb', label: 'PDF 每份最大（MB）', hint: '签约供应商合同、收货附件、发票附件（最多 10）', unit: 'MB' },
+      { key: 'receiptAttachmentsMax', label: '每张收货单最多几份附件', unit: '份' },
+      { key: 'receiptPhotosMin', label: '确认收货至少几张验收照片', hint: '填 0 可以免拍', unit: '张' },
     ],
   },
   {
     title: '扫码点餐与平台核销',
     scope: 'store',
-    code: 'N1、N6',
     fields: [
-      { key: 'mpFoodMaxQuantity', label: '小程序扫码点餐：一单最多几份', hint: '一道菜一单最多 99 份、一单最多 20 道菜，多的分几次点或请服务员点（N1）', unit: '份' },
-      { key: 'mpFoodMaxTotalCents', label: '小程序扫码点餐：一单最多多少钱（元）', hint: 'N1' },
-      { key: 'platformBackfillDays', label: '平台核销补录最早补到几天前', hint: 'N6', unit: '天' },
+      { key: 'mpFoodMaxQuantity', label: '小程序扫码点餐：一单最多几份', hint: '一道菜一单最多 99 份、一单最多 20 道菜，多的分几次点或请服务员点', unit: '份' },
+      { key: 'mpFoodMaxTotalCents', label: '小程序扫码点餐：一单最多多少钱（元）' },
+      { key: 'platformBackfillDays', label: '平台核销补录最早补到几天前', unit: '天' },
     ],
   },
   {
-    title: '供应链与应收（8.0.7）',
+    title: '供应链与应收',
     scope: 'erp',
-    code: 'V3、V5、V7、V10、V14、V18',
     fields: [
-      { key: 'licenseRemindDays', label: '供应商证照到期前几天提醒', hint: '进 ERP 待办（V3）', unit: '天' },
-      { key: 'supplierWatchScore', label: '季度评分低于几分进观察名单', hint: '权重准时 40、合格 40、价格 20（V5）', unit: '分' },
-      { key: 'slowMovingDays', label: '有结存、多少天没出库算久未出库', hint: '只提醒，处理照旧用退货、报损（V7）', unit: '天' },
-      { key: 'reconLinkDays', label: '对账确认链接有效几天', hint: '供应商只能回一次（V10）', unit: '天' },
-      { key: 'arOverdueDays', label: '应收超过几天没回进待办', hint: '协议单位挂账、平台回款（V14）', unit: '天' },
-      { key: 'expiryRemindDays', label: '批次到期前几天提醒', hint: '管效期的物料（V18）', unit: '天' },
+      { key: 'licenseRemindDays', label: '供应商证照到期前几天提醒', hint: '进 ERP 待办', unit: '天' },
+      { key: 'supplierWatchScore', label: '季度评分低于几分进观察名单', hint: '权重准时 40、合格 40、价格 20', unit: '分' },
+      { key: 'slowMovingDays', label: '有结存、多少天没出库算久未出库', hint: '只提醒，处理照旧用退货、报损', unit: '天' },
+      { key: 'reconLinkDays', label: '对账确认链接有效几天', hint: '供应商只能回一次', unit: '天' },
+      { key: 'arOverdueDays', label: '应收超过几天没回进待办', hint: '协议单位挂账、平台回款', unit: '天' },
+      { key: 'expiryRemindDays', label: '批次到期前几天提醒', hint: '管效期的物料', unit: '天' },
     ],
   },
   {
     title: '营销与短信',
     scope: 'store',
-    code: 'HY07、HY08、HY16',
     fields: [
-      { key: 'campaignMaxMembers', label: '批量发券一次最多发给几位', hint: '超过的要缩小范围、分几次发（HY07）', unit: '位' },
-      { key: 'campaignNoticeDays', label: '到账的会员端弹窗最多显示几天', hint: 'HY16', unit: '天' },
-      { key: 'smsMaxAttempts', label: '短信发不出去最多试几次', hint: 'HY08', unit: '次' },
+      { key: 'campaignMaxMembers', label: '批量发券一次最多发给几位', hint: '超出上限请缩小范围，分批发送', unit: '位' },
+      { key: 'campaignNoticeDays', label: '到账的会员端弹窗最多显示几天', unit: '天' },
+      { key: 'smsMaxAttempts', label: '短信发不出去最多试几次', unit: '次' },
     ],
   },
 ];
@@ -172,18 +167,16 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
   return (
     <Card className="space-y-5 p-5" data-testid="tunables-card">
       <div className="flex flex-wrap items-center gap-2">
-        <SectionTitle aside={<PendingBadge title="默认与原来写死的一样，店主 2026-11-10：有争议的规则不要写死" />}>{scope === 'erp' ? 'ERP 的其他数值' : '可调的数值'}</SectionTitle>
+        <SectionTitle aside={<PendingBadge title="标记的默认值待店主确认" />}>{scope === 'erp' ? 'ERP 的其他数值' : '可调的数值'}</SectionTitle>
         <Button variant="primary" size="sm" className="ml-auto" loading={saving} onClick={() => void save()} data-testid="tunables-save">
           保存
         </Button>
       </div>
-      <p className="-mt-3 text-[12.5px] text-ink-3">原来写死在代码里、标「待确认」的数值，默认与原来一样。改了立即生效，已经办完的单据不回头改；付款流的几项在 ERP「付款 → 付款规则」里改。</p>
+      <p className="-mt-3 text-[12.5px] text-ink-3">修改立即生效，已办完的单据不变。付款规则请到 ERP「付款 → 付款规则」修改。</p>
 
       {GROUPS.filter((g) => !scope || g.scope === scope).map((g) => (
         <section key={g.title} className="space-y-3 rounded-lg border border-line p-4">
-          <p className="text-[13.5px] font-bold">
-            {g.title} <span className="font-normal text-ink-3">（{g.code}）</span>
-          </p>
+          <p className="text-[13.5px] font-bold">{g.title}</p>
           <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
             {g.fields.map((f) => (
               <Field key={f.key} label={f.label} htmlFor={`tun-${f.key}`} hint={f.hint}>
@@ -207,9 +200,7 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
 
       {scope !== 'erp' && (
         <section className="space-y-3 rounded-lg border border-line p-4">
-          <p className="text-[13.5px] font-bold">
-            打印 <span className="font-normal text-ink-3">（店主 2026-11-10：设置打印功能，连接打印机由各自的电脑负责；N7）</span>
-          </p>
+          <p className="text-[13.5px] font-bold">打印</p>
           <Segmented ariaLabel="打印方式" value={draft.printMode} onChange={(v) => set({ printMode: v as PrintMode })} options={PRINT_MODES.map((m) => ({ value: m, label: PRINT_MODE_LABELS[m] }))} />
           <p className="text-[12.5px] text-ink-3">
             {draft.printMode === 'local'
@@ -217,7 +208,7 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
               : '服务器直接把单据发到「设备」里登记的网口小票机；服务器和打印机要在同一个局域网里。'}
           </p>
           {draft.printMode === 'network' && (
-            <Field label="小票机断网时最多等几分钟" htmlFor="tun-printWaitMinutes" hint="等恢复后自动补打，过了不再打（N7）" className="max-w-xs">
+            <Field label="小票机断网时最多等几分钟" htmlFor="tun-printWaitMinutes" hint="等恢复后自动补打，过了不再打" className="max-w-xs">
               <Input
                 id="tun-printWaitMinutes"
                 inputMode="numeric"
@@ -233,9 +224,7 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
 
       {scope !== 'erp' && (
         <section className="space-y-3 rounded-lg border border-line p-4">
-          <p className="text-[13.5px] font-bold">
-            次卡与营销成本 <span className="font-normal text-ink-3">（HY05、HY14）</span>
-          </p>
+          <p className="text-[13.5px] font-bold">次卡与营销成本</p>
           {toggle('次卡照常售卖（关着时停售：价目与套餐不显示次卡，已售的照常用、退、打印）', draft.countCardSales, (v) => set({ countCardSales: v }), 'tun-countCardSales')}
           {toggle(
             '有财务职责（对账付款、成本核算）的账号看不到营销成本测算（关掉以后按岗位权限给）',
@@ -248,9 +237,7 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
 
       {scope !== 'store' && (
         <section className="space-y-3 rounded-lg border border-line p-4">
-          <p className="text-[13.5px] font-bold">
-            供应链与付款的开关 <span className="font-normal text-ink-3">（8.0.7：V2、V6、V9、V20）</span>
-          </p>
+          <p className="text-[13.5px] font-bold">供应链与付款的开关</p>
           {toggle('采购单只能给已准入的供应商（关着时待准入、暂停的只提醒，不拦）', draft.supplierApprovedOnly, (v) => set({ supplierApprovedOnly: v }), 'tun-supplierApprovedOnly')}
           {toggle(
             '合同最近一次验收不合格时挂起付款（新的付款申请、按申请登记付款、合同付款都拒绝，重新验收合格解除）',
@@ -258,26 +245,16 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
             (v) => set({ acceptanceHoldsPayment: v }),
             'tun-acceptanceHoldsPayment',
           )}
+          {toggle('每周一 9:00 将本周应付、待审批、即将到期和逾期应收推送到企业微信群', draft.wecomWeeklyPush, (v) => set({ wecomWeeklyPush: v }), 'tun-wecomWeeklyPush')}
           {toggle(
-            '每周一 9:00 把本周应付、待审批、快到期的、逾期应收推到企业微信群（机器人地址在服务器 .env 的 ERP_WECOM_WEBHOOK）',
-            draft.wecomWeeklyPush,
-            (v) => set({ wecomWeeklyPush: v }),
-            'tun-wecomWeeklyPush',
-          )}
-          {toggle(
-            '每天营业日切换 30 分钟以后，给总裁、总经办成员与店主账号每人发一条「敏感操作日报」站内通知：上一个营业日的门票降档、打折、优惠 / 免单、反结账、退项等（8.3.51，内容同日结「敏感操作汇总」，员工小程序的通知里也看得到）',
+            '营业日切换 30 分钟后，向总裁、总经办成员和店主发送上个营业日的「敏感操作日报」站内通知，涵盖门票降档、折扣、优惠、免单、反结账和退项等。',
             draft.dailySensitiveNotice,
             (v) => set({ dailySensitiveNotice: v }),
             'tun-dailySensitiveNotice',
           )}
-          {toggle(
-            '同一份敏感操作汇总也推到企业微信群（8.3.33；群里有总经办以下的人时不要开，8.3.51 起默认关）',
-            draft.wecomDailySensitive,
-            (v) => set({ wecomDailySensitive: v }),
-            'tun-wecomDailySensitive',
-          )}
+          {toggle('同步推送敏感操作汇总到企业微信群（默认关，群内有总经办以下人员时请勿开启）', draft.wecomDailySensitive, (v) => set({ wecomDailySensitive: v }), 'tun-wecomDailySensitive')}
           <WecomRow />
-          <Field label="部门耗用的用途（每行一个，最多 12 个字）" htmlFor="tun-consumptionPurposes" hint="部门小仓登记耗用时从这里选（V6）" className="max-w-md">
+          <Field label="部门耗用的用途（每行一个，最多 12 个字）" htmlFor="tun-consumptionPurposes" hint="部门小仓登记耗用时从这里选" className="max-w-md">
             <Textarea id="tun-consumptionPurposes" rows={6} value={draft.consumptionPurposes} onChange={(e) => set({ consumptionPurposes: e.target.value })} data-testid="tun-consumptionPurposes" />
           </Field>
         </section>
@@ -285,7 +262,7 @@ export function TunablesCard({ scope }: { scope?: Scope } = {}) {
 
       {scope === 'store' && (
         <Notice tone="info" title="审批、合同、供应链、应收的数值在 ERP 设置里" data-testid="tunables-erp-link">
-          审批超时、合同提醒、附件大小、供应商证照与评分、久未出库与效期、应收提醒、企业微信推送这些属于 ERP 的，8.0.18 起在{' '}
+          库存效期、久未出库、附件大小和企业微信推送等也在{' '}
           <Link to="/erp/settings/tunables" className="font-bold text-lake hover:underline">
             ERP 设置 → 其他数值
           </Link>

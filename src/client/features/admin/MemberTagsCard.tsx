@@ -41,7 +41,7 @@ export function MemberTagsCard() {
       <SectionTitle
         aside={
           <span className="flex items-center gap-2">
-            <PendingBadge title="HY06：自定义字段转成标签（字段名做分组、填过的值做标签），另建客群「亲子客」「商务客」；只有店主维护（待确认）" />
+            <PendingBadge title="自定义字段名称用作分组，已有值用作标签。另有「亲子客」「商务客」两个客群。仅店主可维护（待确认）。" />
             <AddButton label="新建标签" onClick={() => setEditing('new')} data-testid="member-tag-new" />
           </span>
         }

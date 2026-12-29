@@ -53,7 +53,7 @@ export function TicketTypesCard() {
         }
       >
         <span className="flex items-center gap-2">
-          门票 <PendingBadge title="票价为店主 2026-10-27 #31 确认，2026-12-05 新规则见「按 2026-12-05 新规则设置」；1 米以下儿童免票为默认做法，含四餐门票的 24 小时档价待确认" />
+          门票 <PendingBadge title="默认 1 米以下儿童免票。含四餐门票的 24 小时档价待确认。" />
         </span>
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3" data-testid="ticket-types-hours-help">

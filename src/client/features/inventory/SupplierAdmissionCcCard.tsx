@@ -109,7 +109,7 @@ export function SupplierAdmissionCcCard() {
     <Card className="space-y-4 p-5" data-testid="admission-cc-card">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[15px] font-bold">供应商准入抄送</h2>
-        <PendingBadge title="只发站内通知、暂停时不抄送、最多 10 人是按推荐先做的，待确认（docs/PENDING_DECISIONS.md ES48）" />
+        <PendingBadge title="仅发站内通知，暂停时不抄送，最多 10 人（待确认）" />
         <span className="text-[12.5px] text-ink-3">{editable ? '改了之后，之后准入的供应商按新名单抄送' : '只能看：改抄送人要「维护采购规则」（默认只有店主）'}</span>
         {editable && (
           <Button variant="primary" size="sm" className="ml-auto" loading={busy} disabled={!dirty} onClick={() => void save()} data-testid="admission-cc-save">

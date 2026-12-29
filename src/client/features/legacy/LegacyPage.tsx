@@ -270,7 +270,7 @@ function AuditTab({ audit, paymentSheet, onOpen }: { audit: LegacyAudit; payment
           <li>台账「金额」的负数：绝对值大于 {formatYuan(LEGACY_RULES.payoutThresholdCents)} 推定为打款，小于的推定为退款（冲减当天支出），正好相等的单列「无法判断」。</li>
           <li>当日台账支出：当天的正数支出减去退款；没写日期的行不算进任何一天。差额不到 {formatYuan(LEGACY_RULES.tailToleranceCents)} 算尾差。</li>
           <li>合并的金额格算在第一行；同一合并格里的其他行算「没有金额」。采购物资明细表有序号或日期的行都算一行；品牌清单表格里的空行也算行。</li>
-          <li>只标「推定」，不改原值；不把按人记的备用金转成按部门（D14）。付款台账「{paymentSheet ?? '付款台账'}」以原表为准。</li>
+          <li>只标「推定」，不改原值；不把按人记的备用金转成按部门。付款台账「{paymentSheet ?? '付款台账'}」以原表为准。</li>
         </ul>
       </Card>
     </div>
@@ -621,11 +621,7 @@ export function LegacyPage() {
           ) : audit.error ? (
             <Notice tone="error" title={errorMessage(audit.error)} />
           ) : imported.length === 0 ? (
-            <EmptyState
-              art="calm"
-              title="还没有导入旧账"
-              description="由店主同意后在服务器上用命令导入四份原始 Excel（默认只预览）：node dist/server/cli.js import-legacy <文件.xlsx> --operator <店主账号>，见 docs/LEGACY_LEDGER.md。"
-            />
+            <EmptyState art="calm" title="还没有导入旧账" description="经店主同意后，由管理员在服务器上导入四份原始 Excel，默认仅预览。" />
           ) : (
             <>
               {imported.length < 4 && (

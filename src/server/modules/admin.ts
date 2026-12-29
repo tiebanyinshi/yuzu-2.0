@@ -172,7 +172,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
   // 8.3.37（PRD D3）：当天充值按什么算
   wallet('recharge_spend_base', '充值当日的消费上限按什么算', ['rechargeSpendBase'], (r) => RECHARGE_SPEND_BASE_LABELS[r.rechargeSpendBase], {
     pending: false,
-    hint: '「当天充值」算实收加赠金（店主定版默认），或只算实收；收银台推荐最低充值用同一个算法',
+    hint: '当天充值额默认按实收加赠金，也可只算实收。收银台推荐的最低充值额按同一口径计算。',
   });
   wallet('reversal_window_hours', '撤销与反结账时限', ['reversalWindowHours'], (r) => (r.reversalWindowHours === null ? '不限' : `消费 / 结账后 ${describeHours(r.reversalWindowHours)}内`), {
     pending: false,
@@ -220,7 +220,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
   const mins = (r: MembershipRules) => `首充 ${r.firstRechargeMinCents ? formatYuan(r.firstRechargeMinCents) : '不限'}，续充 ${r.topUpMinCents ? formatYuan(r.topUpMinCents) : '不限'}`;
   membership('membership_rules.grades', '档级：门槛 / 赠送比例', ['grades'], ladder, { hint: '按滚动 365 天累计充值升档' });
   membership('membership_rules.cycle', '阶位与会籍周期', ['cycleDays', 'enjoyPct', 'honorPct', 'graceDays'], cycle);
-  membership('membership_rules.minimum', '单笔最低充值', ['firstRechargeMinCents', 'topUpMinCents'], mins, { hint: '建议续充改成 1,000 或不限（M4）' });
+  membership('membership_rules.minimum', '单笔最低充值', ['firstRechargeMinCents', 'topUpMinCents'], mins);
   membership('membership_rules.reminderDays', '到期提醒', ['reminderDays'], (r) => r.reminderDays.map((x) => `${x} 天`).join('、'));
   // 生日礼提前几天到账（8.0.4，HY13）；VIP 柜 8.0.4 起归「会员权益」，不在规则总表里
   membership('membership_rules.birthdayLeadDays', '生日礼到账', ['birthdayLeadDays'], (r) => (r.birthdayLeadDays === 0 ? '生日当天' : `生日前 ${r.birthdayLeadDays} 天`), {
@@ -431,7 +431,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     '急采上限',
     ['urgentCapCents'],
     (r) => `每张急采单不超过 ${formatYuan(r.urgentCapCents)}`,
-    { hint: '8.0.1 起由采购在「采购 → 急采」登记，按金额分级审批后仓库验收、采购补单；上限就是「采购规则」里急采分级的最高一档，在那里改' },
+    { hint: '采购登记急采，按金额分级审批后由仓库验收、采购补单。上限取「采购规则」中急采分级的最高一档。' },
   );
   inventory('inventory_approval_rules', '需要负责人确认的单据', ['approvalRules'], (r) => approvals(r.approvalRules));
   inventory(

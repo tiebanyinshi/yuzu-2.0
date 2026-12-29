@@ -102,7 +102,7 @@ export function GuestRulesCard() {
 
   return (
     <Card className="p-5" data-testid="guest-rules-card">
-      <SectionTitle aside={<PendingBadge title="类别、偏好字段与各个阈值是默认做法，待店主确认（docs/V8223_FRONTDESK.md 第 10 节）" />}>客人与提醒</SectionTitle>
+      <SectionTitle aside={<PendingBadge title="类别、偏好字段和阈值待店主确认" />}>客人与提醒</SectionTitle>
       {rules.isPending ? (
         <Skeleton className="mt-3 h-48" />
       ) : rules.isError && !rules.data ? (

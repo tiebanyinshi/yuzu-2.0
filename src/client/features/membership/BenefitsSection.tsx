@@ -95,7 +95,7 @@ export function BenefitsBody() {
           <BenefitsEditor view={view} />
           {/* 停车登记（8.0.19，IA4）：是前台每天要对的账，挪到门店会员工作台右上角的「停车登记」；这里留一条指路 */}
           <Notice tone="info" title="停车登记在门店里看" className="mt-4" data-testid="benefit-parking-moved">
-            前台登记的停车优惠（车牌、免费几小时）与导出给停车场的清单，8.0.19 起在门店{' '}
+            查停车优惠记录或导出停车清单，请到门店{' '}
             <Link to="/crm/parking-log" className="font-bold text-lake hover:underline">
               会员工作台 → 停车登记
             </Link>
@@ -197,7 +197,7 @@ function BenefitsEditor({ view }: { view: 'tiers' | 'list' }) {
               ? `自动发放：营业日 ${d.job.businessDate}，${d.job.error ? `出错（${d.job.error}）` : d.job.finishedAt ? `${formatTime(d.job.finishedAt)} 跑完` : '进行中'}`
               : '自动发放还没有运行记录'}
           </span>
-          <PendingBadge title="归类、默认数量与发放时机按 PENDING_DECISIONS M27–M35（待店主确认）" />
+          <PendingBadge title="权益归类、默认数量与发放时机待店主确认" />
         </div>
         {view === 'list' && (
           <div className="mt-4 flex flex-wrap items-center gap-3">

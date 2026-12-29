@@ -64,7 +64,7 @@ export function TabletOpsCard() {
       <div className="min-w-[220px] flex-1">
         <p className="flex items-center gap-2 text-[14px] font-bold">
           {label}
-          {pending && <PendingBadge title="先按常见做法定的默认，待店主确认（PENDING_DECISIONS.md「8.0.10」「8.0.15」）" />}
+          {pending && <PendingBadge title="平板设置的默认值待店主确认" />}
         </p>
         <p className="text-[12.5px] leading-relaxed text-ink-3">{hint}</p>
       </div>

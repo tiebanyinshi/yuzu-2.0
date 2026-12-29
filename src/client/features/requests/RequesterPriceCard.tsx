@@ -53,7 +53,7 @@ export function RequesterPriceCard() {
     <Card className="space-y-4 p-5" data-testid="requester-prices-card">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[15px] font-bold">下单人看不看得到价格</h2>
-        <PendingBadge title="部门主管看不看得到价、商城报价要不要按便宜到贵排是按推荐先做的，待确认（docs/PENDING_DECISIONS.md ES50）" />
+        <PendingBadge title="部门主管的查看价格权限与商城报价排序待确认" />
         <span className="text-[12.5px] text-ink-3">{editable ? '改了之后马上生效' : '只能看：改这一条要「维护采购规则」（默认只有店主）'}</span>
         {editable && (
           <Button variant="primary" size="sm" className="ml-auto" loading={busy} disabled={!dirty} onClick={() => void save()} data-testid="requester-prices-save">

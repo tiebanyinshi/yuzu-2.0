@@ -628,7 +628,7 @@ function SettingsTab() {
   if (!data) return <Skeleton className="h-40" />;
   return (
     <div className="space-y-5" data-testid="patrol-settings">
-      <Notice tone="info" data-testid="patrol-wcp-note" title="谁能巡场：WCP 的保安部（8.2.47 起只看这个）">
+      <Notice tone="info" data-testid="patrol-wcp-note" title="巡场权限仅限 WCP 保安部">
         饭卡对上了 WCP 账号的同事：保安部的负责人、员工能在员工小程序 → 工作台 → 安保巡场里扫码巡场，负责人能看巡场记录；在「员工账号」里改岗位。没对上 WCP 账号的饭卡不能巡场。现在有{' '}
         {data.patrolStaffCount} 位能巡场。
       </Notice>

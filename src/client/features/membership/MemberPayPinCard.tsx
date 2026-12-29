@@ -64,7 +64,7 @@ export function MemberPayPinCard({ member }: { member: MemberDetail }) {
       <SectionTitle
         aside={
           <span className="flex items-center gap-2">
-            <PendingBadge title="CX65：小程序能重置密码以前，会员管理页能取消密码（要改资料权限、写原因、进日报）；小程序重置上线后留不留待店主确认" />
+            <PendingBadge title="取消密码需有修改资料权限，必须写原因并记入日报。小程序支持重置后是否保留此功能待店主确认。" />
             {can('member.write') && d?.set && (
               <Button
                 size="sm"

@@ -598,7 +598,7 @@ function PacksTab() {
   return (
     <div className="space-y-4" data-testid="academy-packs">
       <Notice tone="info" title="仓库里带的通用课件：应知应会（全员、前厅、浴区、保健、餐饮、安全）、水疗行业通识 7 门、汤崎之道、系统小课堂、带教">
-        导入后默认是草稿、指派先停用：请逐门看过（尤其是「汤崎之道」的服务理念要按品牌书改写），按 docs/ACADEMY_PACKS.md 的核对单改过，再上架课程与地图、打开指派。本地改过的课再导入不会被覆盖。
+        导入的课程先存为草稿，指派默认停用。请逐门核对，按品牌书修订「汤崎之道」后再上架课程与地图、开启指派。重新导入会保留本地修改。
       </Notice>
       <Card className="flex flex-wrap items-center gap-3 p-4">
         <label className="flex items-center gap-2 text-[14px] text-ink-2">
