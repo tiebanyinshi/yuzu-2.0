@@ -138,6 +138,44 @@
   color: var(--wood-deep);
 }
 
+.sp-pending-bar {
+  flex-shrink: 0;
+  padding: 14rpx 28rpx;
+  background-color: rgba(155, 74, 50, 0.08);
+  border-bottom: 1px solid rgba(155, 74, 50, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sp-pending-txt {
+  flex: 1;
+  font-size: 22rpx;
+  line-height: 1.45;
+  color: var(--cinnabar);
+}
+.sp-pending-btn {
+  flex-shrink: 0;
+  margin-left: 16rpx;
+  padding: 8rpx 20rpx;
+  border-radius: 999rpx;
+  background-color: var(--cinnabar);
+  color: #FFFFFF;
+  font-size: 22rpx;
+  font-weight: 600;
+}
+
+.sp-sheet-warn {
+  margin-top: 16rpx;
+  margin-bottom: 4rpx;
+  padding: 16rpx 20rpx;
+  border-radius: 16rpx;
+  background-color: rgba(155, 74, 50, 0.08);
+  border: 1px solid rgba(155, 74, 50, 0.22);
+  font-size: 22rpx;
+  line-height: 1.5;
+  color: var(--cinnabar);
+}
+
 .sp-center {
   flex: 1;
   display: flex;

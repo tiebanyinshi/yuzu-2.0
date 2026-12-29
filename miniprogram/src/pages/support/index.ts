@@ -13,8 +13,9 @@ import type {
   MpSupportSessionView,
   MpSupportTopic,
 } from '../../../../src/shared/mp';
-import { messageOf, show } from '../../utils/api';
+import { isApiError, messageOf, show } from '../../utils/api';
 import { fetchServerGifts } from '../../utils/member-perks';
+import { uncertain } from '../../utils/pending-store';
 import { currentThemeStyle } from '../../utils/studio';
 import {
   NEGATIVE_RATE_TAGS,
@@ -32,11 +33,12 @@ import {
   postSupportFeedback,
   postSupportMessage,
   postSupportRate,
-  postSupportTicket,
   postSupportTransfer,
+  readPendingSupportTicket,
+  sendSupportTicket,
   statusHeaderOf,
 } from '../../utils/support';
-import type { RenderMessage } from '../../utils/support';
+import type { PendingSupportTicket, RenderMessage, SupportTicketDraft } from '../../utils/support';
 
 type SheetKind = '' | 'transfer' | 'leaveMsg' | 'cards';
 
@@ -87,6 +89,8 @@ Page({
     leavePhone: '',
     leaveContent: '',
     leaving: false,
+    pendingTicket: null as PendingSupportTicket | null,
+    pendingTicketUnreadable: false,
     cardsLoading: false,
     contextCards: [] as MpSupportContextCardOption[],
     showRateCard: false,
@@ -106,6 +110,7 @@ Page({
 
   onLoad() {
     clearLegacyLocalTickets();
+    this.syncPendingTicket();
     this.setData({ themeStyle: currentThemeStyle() });
     show<MpHome>('/v1/home')
       .then(({ data }) => {
@@ -118,7 +123,25 @@ Page({
   },
 
   onShow() {
+    this.syncPendingTicket();
     this.loadSession(true);
+  },
+
+  syncPendingTicket() {
+    const r = readPendingSupportTicket();
+    if (r.state === 'pending') {
+      this.setData({
+        pendingTicket: r.pending,
+        pendingTicketUnreadable: false,
+        selectedTopic: r.pending.topic,
+        leavePhone: r.pending.phone,
+        leaveContent: r.pending.content,
+      });
+    } else if (r.state === 'unreadable') {
+      this.setData({ pendingTicket: null, pendingTicketUnreadable: true });
+    } else {
+      this.setData({ pendingTicket: null, pendingTicketUnreadable: false });
+    }
   },
 
   onHide() {
@@ -337,6 +360,7 @@ Page({
   },
 
   onOpenLeaveMsg() {
+    this.syncPendingTicket();
     this.setData({ toolboxOpen: false, sheet: 'leaveMsg' });
   },
 
@@ -371,9 +395,14 @@ Page({
       });
     } catch (e) {
       this.setData({ transferring: false });
-      if (canFallbackError(e)) {
+      if (uncertain(e)) {
         this.setData({ fallbackMode: true, sheet: '' });
-        this.showOfflineActionModal('暂时无法转接人工', '门店客服系统暂时连不上，暂无法转接人工坐席或提交留言。');
+        this.showOfflineActionModal('转接结果待确认', '网络或门店连接中断，暂时无法确认是否已进入人工排队。');
+        return;
+      }
+      if (isApiError(e) && (e.code === 'NOT_FOUND' || e.status === 404)) {
+        this.setData({ fallbackMode: true, sheet: '' });
+        this.showOfflineActionModal('暂未开放线上转人工', '当前网关暂未同步客服转人工接口，本次未发起转接。');
         return;
       }
       wx.showToast({ title: messageOf(e), icon: 'none' });
@@ -409,42 +438,139 @@ Page({
   },
 
   onLeavePhoneInput(e: WechatMiniprogram.Input) {
+    if (this.data.pendingTicket || this.data.pendingTicketUnreadable) return;
     this.setData({ leavePhone: e.detail.value });
   },
 
   onLeaveContentInput(e: WechatMiniprogram.Input) {
+    if (this.data.pendingTicket || this.data.pendingTicketUnreadable) return;
     this.setData({ leaveContent: e.detail.value });
   },
 
   async onSubmitLeaveMsg() {
     if (this.data.leaving) return;
-    const phone = (this.data.leavePhone || '').trim();
-    const content = (this.data.leaveContent || '').trim();
-    if (phone.length < 6 || phone.indexOf('*') >= 0) {
-      wx.showToast({ title: '请填写方便接听的完整联系电话', icon: 'none' });
+    const stored = readPendingSupportTicket();
+    if (stored.state === 'unreadable') {
+      this.setData({ pendingTicket: null, pendingTicketUnreadable: true });
+      this.showPendingUnreadableModal();
       return;
     }
-    if (content.length < 2) {
-      wx.showToast({ title: '请填写您的咨询或反馈内容', icon: 'none' });
-      return;
-    }
-    this.setData({ leaving: true });
-    const source = this.data.humanOnline ? 'callback_request' : 'offline_message';
 
-    try {
-      const res = await postSupportTicket({ source, topic: this.data.selectedTopic, phone, content });
-      this.setData({ leaving: false, fallbackMode: false, sheet: '', leaveContent: '' });
-      wx.showToast({ title: '已生成工单 ' + res.ticket.ticketNo, icon: 'none' });
-      await this.loadSession(true);
-    } catch (e) {
-      this.setData({ leaving: false });
-      if (canFallbackError(e)) {
-        this.setData({ fallbackMode: true });
-        this.showOfflineActionModal('暂未提交到门店', '门店客服系统暂时连不上，这条留言没有提交成功，门店不会收到。已为您保留已填内容。');
+    let draft: SupportTicketDraft;
+    if (stored.state === 'pending') {
+      this.setData({
+        pendingTicket: stored.pending,
+        pendingTicketUnreadable: false,
+        selectedTopic: stored.pending.topic,
+        leavePhone: stored.pending.phone,
+        leaveContent: stored.pending.content,
+      });
+      draft = stored.pending;
+    } else {
+      const phone = (this.data.leavePhone || '').trim();
+      const content = (this.data.leaveContent || '').trim();
+      if (phone.length < 6 || phone.indexOf('*') >= 0) {
+        wx.showToast({ title: '请填写方便接听的完整联系电话', icon: 'none' });
         return;
       }
-      wx.showToast({ title: messageOf(e), icon: 'none' });
+      if (content.length < 2) {
+        wx.showToast({ title: '请填写您的咨询或反馈内容', icon: 'none' });
+        return;
+      }
+      const source = this.data.humanOnline ? 'callback_request' : 'offline_message';
+      draft = { source, topic: this.data.selectedTopic, phone, content };
     }
+
+    this.setData({ leaving: true });
+    const outcome = await sendSupportTicket(draft);
+    this.setData({ leaving: false });
+
+    if (outcome.kind === 'submitted') {
+      this.setData({
+        fallbackMode: false,
+        sheet: '',
+        leaveContent: '',
+        pendingTicket: null,
+        pendingTicketUnreadable: false,
+      });
+      wx.showToast({
+        title: (outcome.replayed ? '门店已收到留言，工单 ' : '已生成工单 ') + outcome.ticket.ticketNo,
+        icon: 'none',
+      });
+      await this.loadSession(true);
+      return;
+    }
+
+    if (outcome.kind === 'pending') {
+      this.setData({
+        fallbackMode: !outcome.rejectedOnReplay,
+        pendingTicket: outcome.pending,
+        pendingTicketUnreadable: false,
+        selectedTopic: outcome.pending.topic,
+        leavePhone: outcome.pending.phone,
+        leaveContent: outcome.pending.content,
+      });
+      this.showPendingTicketModal(outcome.message, !!outcome.rejectedOnReplay);
+      return;
+    }
+
+    if (outcome.kind === 'unreadable') {
+      this.setData({ pendingTicket: null, pendingTicketUnreadable: true });
+      this.showPendingUnreadableModal();
+      return;
+    }
+
+    this.setData({ pendingTicket: null, pendingTicketUnreadable: false });
+    if (outcome.code === 'NOT_FOUND') {
+      this.setData({ fallbackMode: true });
+      this.showOfflineActionModal('暂未开放线上留言', '当前网关暂未同步客服留言接口，本次未提交，已为您保留已填内容。');
+      return;
+    }
+    wx.showToast({ title: outcome.message, icon: 'none' });
+  },
+
+  showPendingTicketModal(reason: string, rejectedOnReplay: boolean) {
+    const phone = this.data.storePhone;
+    if (rejectedOnReplay) {
+      const tail = phone ? '，或拨打门店电话 ' + phone + ' 核实。' : '，或联系前厅核实。';
+      wx.showModal({
+        title: '提交结果待确认',
+        content: '按原编号重提被门店拒绝（' + reason + '），仍不能断定首次提交是否已生效。已保留原编号与内容，请先到「记录」查看' + tail,
+        showCancel: true,
+        cancelText: '知道了',
+        confirmText: '查看记录',
+        success: (res) => {
+          if (res.confirm) this.onOpenRecords();
+        },
+      });
+      return;
+    }
+    const tail = phone ? '，或拨打门店电话 ' + phone + '。' : '。';
+    wx.showModal({
+      title: '提交结果待确认',
+      content: '网络或门店连接中断，暂时无法确认门店是否已收到这条留言。已保留本次原编号与内容，不会重复建单；点击「重新确认提交」将按原编号重提，您也可到「记录」查看' + tail,
+      showCancel: true,
+      cancelText: '稍后再看',
+      confirmText: '重新确认提交',
+      success: (res) => {
+        if (res.confirm) this.onSubmitLeaveMsg();
+      },
+    });
+  },
+
+  showPendingUnreadableModal() {
+    const phone = this.data.storePhone;
+    const tail = phone ? '，或拨打门店电话 ' + phone + ' 核实。' : '。';
+    wx.showModal({
+      title: '待确认记录暂时读不出来',
+      content: '手机上有一条尚未确认结果的留言记录暂时读不出来，为避免重复提交，本次未发送。请稍后重试或到「记录」查看' + tail,
+      showCancel: true,
+      cancelText: '知道了',
+      confirmText: '查看记录',
+      success: (res) => {
+        if (res.confirm) this.onOpenRecords();
+      },
+    });
   },
 
   showOfflineActionModal(title: string, reason: string) {
