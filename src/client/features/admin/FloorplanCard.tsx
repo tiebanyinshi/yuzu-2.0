@@ -66,7 +66,7 @@ export function FloorplanCard() {
         <Skeleton className="h-32" />
       ) : batches.length === 0 ? (
         <Notice tone="info" title="还没有上传过图纸">
-          上传设计方的编码图（DWG），系统自动按楼层出底图、从房号文字围合房间轮廓，与空间台账比对后由店主或店总启用。没有门店图纸时可以用 docs/data/floorplan-sample.dxf（合成样例）试。
+          上传 DWG 编码图后自动生成各楼层底图和房间轮廓。与空间台账核对后，由店主或店总启用。
         </Notice>
       ) : (
         <BatchList batches={batches} current={current} onPick={setPicked} />

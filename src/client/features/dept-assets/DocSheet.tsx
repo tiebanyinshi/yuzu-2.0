@@ -104,7 +104,7 @@ function DeptDocDetail({ id, dept, meta, onClose }: { id: number; dept: { id: nu
           <Info label="单据日期" value={doc.docDate} />
           <Info label={doc.docType === 'receipt' ? '供应商' : '部门'} value={doc.supplier?.name ?? doc.department?.name ?? '—'} />
           {doc.handler && <Info label={doc.docType === 'issue' ? '领料人' : '经手人'} value={doc.handler} />}
-          {doc.docType === 'direct_use' && <Info label="用途" value={doc.usePurpose ?? '（v8.0.7 以前没记）'} />}
+          {doc.docType === 'direct_use' && <Info label="用途" value={doc.usePurpose ?? '未记录'} />}
           {doc.useHandler && <Info label="耗用经办人" value={doc.useHandler.name} />}
           <Info label="登记" value={`${doc.createdByName} · ${formatDateTime(doc.createdAt)}`} />
           {doc.confirmedByName && <Info label={doc.urgent ? '仓库验收' : '生效'} value={`${doc.confirmedByName} · ${doc.confirmedAt ? formatDateTime(doc.confirmedAt) : ''}`} />}

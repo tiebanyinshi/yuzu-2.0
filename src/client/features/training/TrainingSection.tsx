@@ -497,7 +497,7 @@ function FolderFiles({ folder, folders }: { folder: TrainingFolder; folders: Tra
       <p className="mt-1 text-[12.5px] text-ink-3">
         能传 PDF、图片、视频（MP4）、音频、Excel、PPT、Word，一份最多 {TRAINING_MAX_BYTES / 1024 / 1024} MB，可以一次选多个。PDF、图片、视频、Excel 员工在页面里直接看，PPT、Word
         员工下载看（想在页面里看，再传一份「另存为 PDF」的）。
-        <PendingBadge className="ml-1" title="谁能看、文件大小上限、Office 预览的做法待确认（docs/PENDING_DECISIONS.md PC37）" />
+        <PendingBadge className="ml-1" title="查看权限、文件大小上限和 Office 预览方式待确认" />
       </p>
       {uploads.length > 0 && (
         <div className="mt-3 space-y-2" data-testid="training-uploads">

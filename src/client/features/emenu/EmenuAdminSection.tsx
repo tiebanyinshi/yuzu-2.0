@@ -1074,7 +1074,7 @@ function SettingsTab({ data, apply }: { data: EmenuAdmin; apply: Apply }) {
       <div className="min-w-[220px] flex-1">
         <p className="flex items-center gap-2 text-[14px] font-bold">
           {label}
-          {pending && <PendingBadge title="先按常见做法定的默认，待店主确认（PENDING_DECISIONS.md「8.0.10」「8.0.13」「8.0.15」「8.1.5」）" />}
+          {pending && <PendingBadge title="电子菜单的默认设置待店主确认" />}
         </p>
         <p className="text-[12.5px] leading-relaxed text-ink-3">{hint}</p>
       </div>

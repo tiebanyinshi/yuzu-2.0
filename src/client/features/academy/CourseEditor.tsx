@@ -383,7 +383,7 @@ function LessonDialog({ courseId, lesson, onClose, onSaved }: { courseId: number
                 data-testid="academy-lesson-body"
               />
               <div className={cn('max-h-[60dvh] overflow-y-auto rounded-lg border border-line bg-paper p-3', view === 'edit' && 'max-md:hidden')} data-testid="academy-lesson-preview">
-                {parsed && parsed.blocks.length ? <ArticleView blocks={parsed.blocks} /> : <p className="text-[13px] text-ink-4">左边写课件，这里看手机上的样子。格式见 docs/ACADEMY.md 第 6 节。</p>}
+                {parsed && parsed.blocks.length ? <ArticleView blocks={parsed.blocks} /> : <p className="text-[13px] text-ink-4">写入课件后可预览手机效果。</p>}
               </div>
             </div>
           </>

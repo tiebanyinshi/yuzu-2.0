@@ -63,7 +63,7 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
         选岗位就带出这个岗位的建议权限（在「分部门岗位职权配置」里维护）；与建议不同的项标黄点。总裁与技术支持部固定拥有全部权限；组织架构里新建的部门，岗位权限在「分部门岗位职权配置」里改。
         {data.positions.updatedBy ? `${data.positions.updatedBy} 于 ${formatDateTime(data.positions.updatedAt!)} 调整过。` : '目前全部按建议权限。'}
         {data.positions.needsPosition > 0 && ` 还有 ${data.positions.needsPosition} 个老账号没选新岗位（他们下次登录时自己选）。`}
-        <PendingBadge className="ml-2" title="每个岗位具体给哪几项待店主确认（GW4）" />
+        <PendingBadge className="ml-2" title="各岗位权限待店主确认" />
       </Notice>
       <div className="flex flex-wrap items-end gap-3">
         <Field label="岗位" htmlFor="pp-position">

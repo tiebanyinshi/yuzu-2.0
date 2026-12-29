@@ -109,7 +109,7 @@ export function ExpenseRulesCard() {
     <Card className="space-y-4 p-5" data-testid="expense-rules">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[15px] font-bold">费用报销规则</h2>
-        <PendingBadge title="默认做法待店主确认（见 PENDING_DECISIONS「费用报销与备用金」）" />
+        <PendingBadge title="报销与备用金的默认规则待店主确认" />
         <span className="text-[12.5px] text-ink-3">改了之后新登记的报销按新规则，已登记的不变</span>
         <Button variant="primary" size="sm" className="ml-auto" loading={busy} onClick={() => void save()} data-testid="expense-rules-save">
           保存规则

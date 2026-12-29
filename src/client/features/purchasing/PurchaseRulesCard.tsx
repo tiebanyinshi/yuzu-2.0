@@ -131,7 +131,7 @@ export function PurchaseRulesCard() {
     <Card className="space-y-5 p-5" data-testid="purchase-rules">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[15px] font-bold">采购规则</h2>
-        <PendingBadge title="默认做法待店主确认（见 PENDING_DECISIONS「ERP 采购五项」与「采购组整改 CG01–CG11」）" />
+        <PendingBadge title="采购规则的默认值待店主确认" />
         <span className="text-[12.5px] text-ink-3">{editable ? '改了之后新的单据按新规则，已有的不变' : '只能看：改采购规则要「维护采购规则」（默认只有店主）'}</span>
         {editable && (
           <Button variant="primary" size="sm" className="ml-auto" loading={busy} onClick={() => void save()} data-testid="purchase-rules-save">
@@ -190,7 +190,7 @@ export function PurchaseRulesCard() {
           disabled={!editable}
           className="h-10"
           data-testid="pr-self-owner"
-          hint="自购的采购单都要负责人审批，合计超过这个金额的再加一级店主（PS5）。默认 2000 元，填 0 = 每张自购都加店主；改了只管以后提交的，已在审的按提交时的级数走完。审批中心给采购单配了规则的按规则"
+          hint="自购的采购单都要负责人审批，合计超过这个金额的再加一级店主。默认 2000 元，填 0 = 每张自购都加店主；改了只管以后提交的，已在审的按提交时的级数走完。审批中心给采购单配了规则的按规则"
         />
         <TextField
           label="入库价贵多少（%）提醒"
@@ -259,7 +259,7 @@ export function PurchaseRulesCard() {
           disabled={!editable}
           className="h-10"
           data-testid="pr-stall"
-          hint="采购 → 流程进度（8.0.17）：待审核、询价、定标、待审批、待下单、待入库等了这么多天就标红；默认 2 天，0 = 不标。到货按预计到货日，另算"
+          hint="流程进度中，待审核、询价、定标、待审批、待下单、待入库超过此天数标红。默认 2 天，填 0 不标。到货按预计到货日另算。"
         />
       </div>
 
@@ -296,7 +296,7 @@ export function PurchaseRulesCard() {
       </section>
 
       <section className="space-y-3 border-t border-line pt-4" data-testid="pr-8110">
-        <h3 className="text-[13.5px] font-bold">提需核库与急采补合同（8.1.10）</h3>
+        <h3 className="text-[13.5px] font-bold">提需核库与急采补合同</h3>
         {toggle(
           '提需核库：选了物料、总仓有结存的需求单先由库管核库，有货的转领用，再进采购审核（标了「急」的、手填的新品不核库）',
           draft.stockCheckEnabled,

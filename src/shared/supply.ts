@@ -178,7 +178,7 @@ export interface ConsumptionRecord {
   docDate: string;
   departmentId: number;
   departmentName: string;
-  /** 用途：8.0.7 以前的单子为空（页面显示「（v8.0.7 以前没记）」） */
+  /** 旧单和部分自动耗用单可能没有记录用途。 */
   purpose: string | null;
   handlerId: number | null;
   handlerName: string | null;

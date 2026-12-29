@@ -172,7 +172,7 @@ function RulesEditor() {
   return (
     <div className="space-y-5" data-testid="membership-rules">
       <Card className="p-5">
-        <SectionTitle aside={<PendingBadge title="按会员文档（2026-11-02）与 PENDING_DECISIONS「会员体系 v2」的默认做法，待店主确认" />}>档级、门槛与赠送比例</SectionTitle>
+        <SectionTitle aside={<PendingBadge title="会员档级、门槛与赠送比例的默认值待店主确认" />}>档级、门槛与赠送比例</SectionTitle>
         <p className="mt-1 text-[12.5px] text-ink-3">
           滚动 {draft.cycleDays || rules.data.cycleDays} 天内的累计充值（含本笔）达到门槛就升入那一档的初阶，可以连跳几档；赠金 = 本笔实收 × 充值后所在档的比例。
         </p>
@@ -252,13 +252,13 @@ function RulesEditor() {
           <Field label="首充最低（元）" htmlFor="first-min" hint="没有充值、没有期初的会员；留空不限">
             <Input id="first-min" value={draft.firstMin} inputMode="decimal" disabled={!editable} data-testid="rule-first-min" onChange={(e) => setDraft({ ...draft, firstMin: e.target.value })} />
           </Field>
-          <Field label="续充最低（元）" htmlFor="topup-min" hint="店主 12-13 定 5,000（M4）；留空不限">
+          <Field label="续充最低（元）" htmlFor="topup-min" hint="默认 5,000 元，留空不限">
             <Input id="topup-min" value={draft.topUpMin} inputMode="decimal" disabled={!editable} data-testid="rule-topup-min" onChange={(e) => setDraft({ ...draft, topUpMin: e.target.value })} />
           </Field>
           <Field label="到期提醒（到期前几天）" htmlFor="reminder-days" hint="用顿号分开">
             <Input id="reminder-days" value={draft.reminderDays} disabled={!editable} onChange={(e) => setDraft({ ...draft, reminderDays: e.target.value })} />
           </Field>
-          <Field label="生日礼提前几天到账" htmlFor="birthday-lead" hint="发券规则的生日礼、权益的生日礼遇都按它；0 = 生日当天（HY13）">
+          <Field label="生日礼提前几天到账" htmlFor="birthday-lead" hint="生日礼券与生日礼遇共用，填 0 表示生日当天到账">
             <Input
               id="birthday-lead"
               value={draft.birthdayLead}
@@ -277,7 +277,7 @@ function RulesEditor() {
       </Card>
 
       <Card className="p-5">
-        <SectionTitle aside={<PendingBadge title="M52：L2 起的会员每月 1 次，给对方低一档的初阶 7 天；受邀人 12 个月内一次（待店主确认）" />}>低一档邀请体验</SectionTitle>
+        <SectionTitle aside={<PendingBadge title="L2 起的会员每月 1 次，给对方低一档的初阶 7 天；受邀人 12 个月内一次（待店主确认）" />}>低一档邀请体验</SectionTitle>
         <p className="mt-1 text-[12.5px] text-ink-3">
           L2 起的会员可以邀请一位朋友体验「自己的档级 − 1」的初阶，只享服务、折扣与 VIP 柜，不发券、不进升档保级；赠送会籍（QY-042）的次数在「会员权益」里按 QY-042 设。
         </p>

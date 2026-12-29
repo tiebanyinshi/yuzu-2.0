@@ -142,7 +142,7 @@ export function useLockerHardware(o: {
   // ── 发卡器 ──
   const needCard = () => {
     if (ctl?.canCard) return false;
-    o.no('这家店还没有接发卡器', '读卡、写卡、清卡要柜锁桥配了发卡器（docs/LOCKERS_V8149.md 第 6 节）');
+    o.no('这家店还没有接发卡器', '读卡、写卡和清卡需要先在柜锁桥上配置发卡器');
     return true;
   };
   /** 读发卡器上的卡（只读，不记审计）；读到的卡能给哪几条待核对的下结论 */
@@ -262,11 +262,7 @@ export function useLockerHardware(o: {
 
   // ── 远程开柜（店主 2026-12-27：前厅部普通员工、负责人、技术支持部、总经办与总裁均可远程开柜） ──
   const openLocker = async (t: BoardTag) => {
-    if (!ctl?.canOpen)
-      return o.no(
-        ctl?.driver === 'none' || !ctl ? '这家店还没有接智能柜锁控制器，不能远程开柜' : '接的柜锁不能远程开柜（单机锁只有发卡器）',
-        '到柜前用手牌或管理卡开（docs/LOCKERS_V8149.md 第 3 节）',
-      );
+    if (!ctl?.canOpen) return o.no(ctl?.driver === 'none' || !ctl ? '这家店还没有接智能柜锁控制器，不能远程开柜' : '接的柜锁不能远程开柜（单机锁只有发卡器）', '到柜前用手牌或管理卡开');
     if (!o.canLockers) return o.no(`${t.visit ? '开在用的柜' : '开柜'}${NEED_LOCKERS}`, '请由前厅部、技术支持部或管理层用自己的账号来开');
     if (o.blocked() || busy) return;
     const inUse = !!t.visit;

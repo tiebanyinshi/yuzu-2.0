@@ -86,7 +86,7 @@ function RulesCard({ data }: { data: LocationAdmin }) {
     });
   return (
     <Card className="space-y-4 p-5" data-testid="locations-rules">
-      <SectionTitle aside={<PendingBadge title="开发时按常见做法定的默认，待店主确认（docs/PENDING_DECISIONS.md「第一级实时位置」）" />}>开关与区域</SectionTitle>
+      <SectionTitle aside={<PendingBadge title="位置设置的默认值待店主确认" />}>开关与区域</SectionTitle>
       <label className="flex items-start gap-2.5 text-[14px]">
         <input
           type="checkbox"
@@ -131,9 +131,7 @@ function ReadersCard({ data, ledger }: { data: LocationAdmin; ledger: SpaceLedge
   return (
     <Card className="space-y-3 p-5" data-testid="locations-readers">
       <SectionTitle aside={<AddButton label="登记刷卡点" onClick={() => setEditing('new')} data-testid="reader-new" />}>刷卡点</SectionTitle>
-      <p className="text-[12.5px] text-ink-3">
-        需求文档有 16 个 RC300（接待 2、收银 4、助浴 2、水吧 2、娱乐 2、餐厅 1、休息 1、按摩 2），各自装在哪、编号多少由现场补。读卡器的设备接入在 RQ-001；之前用「模拟刷卡」试。
-      </p>
+      <p className="text-[12.5px] text-ink-3">按实际安装位置登记 RC300 读卡器编号。未接入设备时可用「模拟刷卡」测试。</p>
       <DataTable
         variant="plain"
         tableClassName="min-w-[620px]"

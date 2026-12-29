@@ -729,7 +729,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       const key = keyOf((r) => r.hotel?.stay?.id === a.stayId);
       if (a.action === 'close') return laterNow.current(key, 'checkout');
       if (!a.action) return openRoom(rooms.find((r) => r.key === key));
-      return no('客房的续住、押金、换房新版不做（店主定的不补）', keyed('退房选中那间按 F6；以前收的押金到收银台退房时原路退', '退房选中那间点「退房」；以前收的押金到收银台退房时原路退'));
+      return no('此处不支持续住、收押金或换房', keyed('退房选中那间按 F6；以前收的押金到收银台退房时原路退', '退房选中那间点「退房」；以前收的押金到收银台退房时原路退'));
     }
     const key = keyOf((r) => r.kind !== 'hotel' && r.spaceId === a.space.id);
     laterNow.current(key, a.kind === 'usage_open' ? 'open' : a.mode === 'end' ? 'end' : 'cancel');
@@ -862,7 +862,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       if (enterEndsUsageDirectly(sel)) return hotel.endUsage(sel);
       if (partyOpen(sel)) return hotel.usageEnter(sel, keyed('康美项目按 F8 或刷他的手牌（挂他自己的手牌）；点单输 dd；结束按 F6', '康美项目点「安排康美项目」；点单点「点单」；结束点「结束计费」'));
       if (sel.usage) return hotel.usageEnter(sel, keyed('结束按 F6；开错了输 cf 撤单', '结束点「结束计费」；开错了点「撤单」'));
-      if (sel.hotel) return no(`${roomName(sel)}有客人在住`, keyed('退房按 F6；续住、押金、换房新版不做', '退房点「退房」；续住、押金、换房新版不做'));
+      if (sel.hotel) return no(`${roomName(sel)}有客人在住`, keyed('退房按 F6', '点「退房」办理退房'));
       return ops.guestMenu(sel);
     }
     if (sel.hotel) return hotel.checkIn(sel, forBooking);

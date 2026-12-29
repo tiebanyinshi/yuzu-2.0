@@ -66,7 +66,7 @@ export function LotRefundPolicyCard() {
 
   return (
     <Card className="p-5" data-testid="lot-refund-policy-card">
-      <SectionTitle aside={<PendingBadge title="CZT18：退款设置的默认值待店主确认" />}>退款设置（按每笔充值退）</SectionTitle>
+      <SectionTitle aside={<PendingBadge title="退款设置的默认值待店主确认" />}>退款设置（按每笔充值退）</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">新的退款规则启用以后按这里算；没启用以前可以先设好。{isOwner ? '' : '只有店主能改。'}</p>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {KINDS.map((k) =>

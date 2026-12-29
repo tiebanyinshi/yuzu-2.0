@@ -201,7 +201,7 @@ export function RulesTab() {
               ))}
             </Select>
           </Field>
-          <Field label="单笔充值上限" htmlFor="r-maxr" hint="超过时需店主或店总在弹窗里输入账号密码当场授权（店主确认默认 50 万元）">
+          <Field label="单笔充值上限" htmlFor="r-maxr" hint="默认 50 万元。超限需店主或店总输入账号密码当场授权。">
             <MoneyInput id="r-maxr" value={draft.maxRecharge} onChange={(e) => setDraft({ ...draft, maxRecharge: e.target.value })} />
           </Field>
           <Field label="单笔消费上限" htmlFor="r-maxc" hint="会员消费超过时可以当场授权；结账用储值付、用储值交押金，超过了直接拒绝，换别的方式付">
@@ -210,11 +210,11 @@ export function RulesTab() {
           <Field
             label={
               <span className="inline-flex items-center gap-2">
-                充值当日的储值消费比例（%） <PendingBadge title="HY01：会员充了值的那一天，储值支付不超过「当天第一笔充值前的余额 + 当天充值 × 这个比例」；默认 70，待店主确认" />
+                充值当日的储值消费比例（%） <PendingBadge title="默认 70%，待店主确认" />
               </span>
             }
             htmlFor="r-spend-pct"
-            hint="会员充了值的那一天，用储值付的钱不超过「充值前的余额 + 当天充值 × 这个比例」（当天充值按下一项算）；例：新会员充 10 万、不送赠金、比例 70，当天最多用 7 万储值。超过的直接拒绝并显示剩余额度；留空不限"
+            hint="当天上限为首笔充值前余额 + 当天充值额 × 比例。充值额按下一项计算。超限拒付并显示剩余额度，留空不限。"
           >
             <Input id="r-spend-pct" value={draft.spendPct} inputMode="numeric" placeholder="不限" data-testid="rules-spend-pct" onChange={(e) => setDraft({ ...draft, spendPct: e.target.value })} />
           </Field>
@@ -427,7 +427,7 @@ export function InventoryRules() {
           <MoneyInput id="i-count-big-cents" value={bigCentsText} onChange={(e) => setBigCentsText(e.target.value)} />
         </Field>
       </div>
-      <p className="mt-5 mb-2 text-[13px] font-bold text-ink-2">库管入库（8.1.9）</p>
+      <p className="mt-5 mb-2 text-[13px] font-bold text-ink-2">库管入库</p>
       <label
         className={cn('flex cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2.5', draft.directReceipt ? 'border-pine bg-pine-tint' : 'border-line-strong bg-card')}
         data-testid="inv-direct-receipt-switch"

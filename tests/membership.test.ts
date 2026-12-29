@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { businessDateOf, zonedTime } from '../src/shared/business-date';
+import type { RuleEntry } from '../src/shared/admin';
 import { shiftDate } from '../src/shared/labels';
 import { DEFAULT_MEMBERSHIP_RULES, rechargeOutcome, type MemberGradeInfo, type MembershipRules } from '../src/shared/membership';
 import { consume } from '../src/server/modules/wallet';
@@ -106,6 +107,10 @@ describe('会员规则', () => {
     expect(stale.status).toBe(409);
     expect(stale.body.error.code).toBe('RULES_CHANGED');
     expect(await rules()).toMatchObject({ topUpMinCents: yuan(2000), graceDays: opened.graceDays });
+    const catalog = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/rules')).body as RuleEntry[];
+    const minimum = catalog.find((r) => r.key === 'membership_rules.minimum');
+    expect(minimum?.value).toContain('续充 ¥2,000.00');
+    expect(minimum?.hint ?? '').not.toContain('建议续充');
     // 换成最新的再改：jsonb 里键的先后不同也认作同一份
     const latest = await rules();
     const reordered = Object.fromEntries(Object.entries(latest).reverse());

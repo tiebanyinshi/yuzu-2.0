@@ -382,7 +382,7 @@ export function RoomArrangeRulesCard() {
       <div className="space-y-3 border-t border-line pt-4" data-testid="rc-rule-crm-flow">
         <h3 className="text-[14px] font-bold text-ink">开单与排房</h3>
         <ConfirmCheck checked={draft.tagCheck} onChange={(v) => setDraft({ ...draft, tagCheck: v })}>
-          技师到房核对手牌：房态中心开房、补排技师、加项目派出的钟，技师到客人跟前自己填对手牌号才开始计时，填错的拦下并提醒前台（店主定的固定环节，默认开）
+          技师到房核对手牌（默认开）。从房态中心开房、补排或加项目时，技师填对手牌号才开始计时，填错会拦截并提醒前台。
         </ConfirmCheck>
         <ConfirmCheck checked={draft.capacityCheck} onChange={(v) => setDraft({ ...draft, capacityCheck: v })}>
           按房间核定人数拦：登记、同房加人、换房超过这间房的人数时拒绝（「已达房间人数上限」）；没填人数的房间不拦（默认开）

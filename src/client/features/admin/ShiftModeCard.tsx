@@ -53,7 +53,7 @@ export function ShiftModeCard() {
 
   return (
     <Card className="p-5" data-testid="shift-mode-card">
-      <SectionTitle aside={<PendingBadge title="N11：按钱箱交班是可选的做法，默认仍按人交班（待店主确认）" />}>交班方式</SectionTitle>
+      <SectionTitle aside={<PendingBadge title="默认按人交班，也可按钱箱交班（待店主确认）" />}>交班方式</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
         按人交班：每人开自己的班、点自己的钱。按钱箱交班：开班时选钱箱，同一个钱箱的人「加入」同一个班次，收款都记进来；可以中途离开钱箱；交班时点这个钱箱的钱，交班表另列各人经办的结账与充值。切换不用等大家交班：开着的班照旧到交班为止，之后新开的按新做法。
       </p>

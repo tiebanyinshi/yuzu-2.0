@@ -67,7 +67,7 @@ export function MemberCardsCard({ member }: { member: MemberDetail }) {
       <SectionTitle
         aside={
           <span className="flex items-center gap-2">
-            <PendingBadge title="N8：发卡、补卡不收工本费；挂失后原卡不能再用、找回也不解挂，补一张新卡。8.1.15：发卡收押金（后台设金额，默认 20 元），挂失不退、补卡沿用、退卡全额退（都待店主确认）" />
+            <PendingBadge title="发卡、补卡免工本费。挂失后原卡不能恢复，需补卡。发卡押金由后台设置，默认 20 元，挂失不退、补卡沿用、退卡全额退（待店主确认）。" />
             {can('member.card') && usable && !current && (
               <Button size="sm" variant="secondary" icon={<CreditCard className="size-3.5" />} onClick={() => setIssuing(hasLost ? 'replace' : 'issue')} data-testid="member-card-issue-open">
                 {hasLost ? '补卡' : '发卡'}

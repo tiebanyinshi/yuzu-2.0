@@ -559,7 +559,7 @@ export default function Workspace({ initialData }: { initialData: WorkspaceData 
         </table>
       </div>
     ) : (
-      <Empty icon={Camera} title="还没有消费凭证" text="消费数据由前台收银实时同步，管家端不再拍照补录（8.1.21）；这里只查看以前拍过的小票。" />
+      <Empty icon={Camera} title="还没有消费凭证" text="消费由前台收银同步，这里只显示历史小票。" />
     );
   }
   return (

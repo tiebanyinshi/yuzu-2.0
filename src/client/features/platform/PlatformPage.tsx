@@ -88,7 +88,7 @@ function RedeemTab({ today }: { today: string }) {
           }
         >
           <span className="flex items-center gap-2">
-            <Store className="size-4 text-yuzu-deep" /> 当天的补登记 <PendingBadge title="N6：不结账、不算营业额；补登记 31 天以内的核销；同一张券不能和结账里登记的团购券重复（待确认）" />
+            <Store className="size-4 text-yuzu-deep" /> 当天的补登记 <PendingBadge title="不结账、不算营业额；补登记 31 天以内的核销；同一张券不能和结账里登记的团购券重复（待确认）" />
           </span>
         </SectionTitle>
         <p className="mt-1 text-[12.5px] text-ink-3">

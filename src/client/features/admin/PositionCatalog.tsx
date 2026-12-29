@@ -87,7 +87,7 @@ export function PositionCatalog({ editable }: { editable: boolean }) {
   return (
     <div className="space-y-4" data-testid="position-catalog">
       <Notice tone="info" title={editable ? '按部门找到岗位，改它的建议权限；保存立即生效' : '只有总裁（超级管理员）可以改建议权限'}>
-        建议权限是每个岗位的起点，初始按 8.1.18 的岗位职权表；「设立岗位」里按岗位的增减、员工的个人微调都在它上面算。同一个岗位名在不同部门各是一行，互不影响。
+        岗位和个人权限在建议权限上调整。不同部门的同名岗位分别设置。
         {(q.data.legacy.waiting > 0 || q.data.legacy.special > 0) &&
           ` 还在用旧岗位的：${q.data.legacy.waiting} 个老账号等本人登录时选岗位，${q.data.legacy.special} 个专用账号（点餐平板、他店查询、设计师）照旧按旧岗位表。`}
       </Notice>

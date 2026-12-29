@@ -1108,7 +1108,7 @@ export function PropsPanel({
               <NumberInput value={n.h} min={4} onChange={(v) => rules.resize !== 'none' && set(rules.resize === 'scale' ? { h: v, w: round1(v * ratio) } : { h: v }, 'h')} testId="studio-prop-h" />
             </Row>
           </div>
-          {(!rules.move || rules.resize === 'none') && <p className="text-[12px] text-ink-3">{n.locked ? '锁住了：在图层里解锁再改' : '这一块的位置与大小不能改（8.1.1）'}</p>}
+          {(!rules.move || rules.resize === 'none') && <p className="text-[12px] text-ink-3">{n.locked ? '锁住了：在图层里解锁再改' : '此处的位置和大小固定'}</p>}
           {n.type !== 'block' && (
             <Row label="旋转">
               <NumberInput value={n.rotate} min={-360} max={360} onChange={(v) => set({ rotate: v }, 'rotate')} />
