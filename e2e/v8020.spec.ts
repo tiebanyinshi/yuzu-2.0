@@ -87,6 +87,20 @@ test.describe('8.0.20 进销存做深与客房', () => {
       await expect(row).toContainText('损耗 5%');
       // 一份成本 = 0.21 千克 × 10 元 = 2.10 元
       await expect(row).toContainText('¥2.10');
+      // 按物料码反查销售项目，核对窗口保留用量与损耗，关闭后不写库存。
+      await page.getByTestId('usage-search').fill(code.toLowerCase());
+      await expect(row).toContainText(code);
+      // 窄屏操作另起一行，避免并排按钮把商品挤成一字一行。
+      const viewport = page.viewportSize()!;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect.poll(() => row.evaluate((el) => el.clientHeight < window.innerHeight / 2)).toBe(true);
+      await page.getByTestId(`usage-review-${itemId}`).click();
+      const review = page.getByTestId('recipe-review');
+      await expect(review).toContainText(code);
+      await expect(review).toContainText('含损耗 0.21千克');
+      await page.keyboard.press('Escape');
+      await expect(review).toHaveCount(0);
+      await page.setViewportSize(viewport);
 
       // 接待一位客人、点 2 份、出品完成
       const board = await get<{ tags: { code: string; zone: string; kind: string; active: boolean; locked: boolean; visit: { id: number } | null }[] }>(page.request, '/api/frontdesk/board');
