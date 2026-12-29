@@ -281,9 +281,7 @@ export function CatalogTab() {
               充值套餐 <PendingBadge title="实际充值与赠送方案待店主确认" />
             </span>
           </SectionTitle>
-          <p className="mt-1 text-[12.5px] text-ink-3">
-            实收金额计入本金。赠金现在按会员充值后所在档位的比例送，套餐里填的赠金不生效；比例在「会员体系 → 会员规则」改。停用后不再出现在充值页，历史单据不受影响。
-          </p>
+          <p className="mt-1 text-[12.5px] text-ink-3">实收计入本金，赠金按充值后的会员档位计算。</p>
           <div className="mt-3 space-y-2">
             {catalog.isPending ? (
               <Skeleton className="h-32" />
@@ -307,17 +305,7 @@ export function CatalogTab() {
                   {!p.active && <Badge>已停用</Badge>}
                   <div className="text-right">
                     <Money cents={p.payAmount} className="text-[15px] font-bold" />
-                    <p className="text-[12px] text-ink-3">
-                      {/* 填的赠金不参与入账（wallet.ts 按档位比例算，M19 待确认）；有效期照套餐的，照旧生效 */}
-                      {p.bonusAmount ? (
-                        <>
-                          填的赠金 <Money cents={p.bonusAmount} /> 不生效
-                        </>
-                      ) : (
-                        '赠金按档位比例送'
-                      )}
-                      {p.bonusValidDays ? ` · ${p.bonusValidDays} 天有效` : ''}
-                    </p>
+                    {p.bonusValidDays && <p className="text-[12px] text-ink-3">赠金有效期 {p.bonusValidDays} 天</p>}
                   </div>
                 </button>
               ))
@@ -338,7 +326,6 @@ function PlanDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'p
   const toast = useToast();
   const [name, setName] = useState('');
   const [amount, setAmount] = useState('');
-  const [bonus, setBonus] = useState('');
   /** 赠金有效期（天）；空为长期有效 */
   const [validDays, setValidDays] = useState('');
   const [note, setNote] = useState('');
@@ -352,7 +339,6 @@ function PlanDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'p
     const p = editing?.data;
     setName(p?.name ?? '');
     setAmount(p ? centsToInput(p.payAmount) : '');
-    setBonus(p ? centsToInput(p.bonusAmount) : '');
     setValidDays(p?.bonusValidDays ? String(p.bonusValidDays) : '');
     setNote(p?.note ?? '');
     setActive(p?.active ?? true);
@@ -362,14 +348,12 @@ function PlanDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'p
 
   const save = async () => {
     const cents = parseYuan(amount);
-    const bonusCents = bonus.trim() ? parseYuan(bonus) : 0;
     if (!name.trim()) return setError('请填写名称');
     if (!cents) return setError('请填写正确的金额');
-    if (bonusCents === null) return setError('赠金格式不正确');
     const days = validDays.trim() ? Number(validDays.trim()) : null;
     if (days !== null && (!Number.isInteger(days) || days < 1 || days > 3650)) return setError('赠金有效期请填 1–3650 天，长期有效请留空');
     await run(async () => {
-      const body = { name, payAmount: cents, bonusAmount: bonusCents, bonusValidDays: days, note, active, sortOrder: Number(sort) || 0 };
+      const body = { name, payAmount: cents, bonusAmount: editing?.data?.bonusAmount ?? 0, bonusValidDays: days, note, active, sortOrder: Number(sort) || 0 };
       const result: Catalog = editing?.data ? await api.put(`/api/plans/${editing.data.id}`, body) : await api.post('/api/plans', body);
       qc.setQueryData(qk.catalog(true), result);
       void invalidateDomain(qc, 'packages', { keep: qk.catalog(true) });
@@ -393,22 +377,19 @@ function PlanDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'p
           <Field label="实收金额" htmlFor="c-amount">
             <MoneyInput id="c-amount" value={amount} onChange={(e) => setAmount(e.target.value)} />
           </Field>
-          <Field label="赠金" htmlFor="c-bonus" hint="现在不生效：赠金按会员档位的比例送，在「会员体系 → 会员规则」改">
-            <MoneyInput id="c-bonus" value={bonus} onChange={(e) => setBonus(e.target.value)} />
+          <Field
+            label={
+              <span className="inline-flex items-center gap-2">
+                赠金有效期（天） <PendingBadge />
+              </span>
+            }
+            htmlFor="c-valid"
+            hint="留空为长期有效；填 30 表示从充值当天的营业日算起共 30 个营业日可用，第 31 天营业日开始时未用完的赠金作废"
+          >
+            <Input id="c-valid" inputMode="numeric" className="num" value={validDays} maxLength={4} placeholder="长期有效" onChange={(e) => setValidDays(e.target.value.replace(/\D/g, ''))} />
           </Field>
         </div>
-        <Field
-          label={
-            <span className="inline-flex items-center gap-2">
-              赠金有效期（天） <PendingBadge />
-            </span>
-          }
-          htmlFor="c-valid"
-          hint="留空为长期有效；填 30 表示从充值当天的营业日算起共 30 个营业日可用，第 31 天营业日开始时未用完的赠金作废"
-        >
-          <Input id="c-valid" inputMode="numeric" className="num" value={validDays} maxLength={4} placeholder="长期有效" onChange={(e) => setValidDays(e.target.value.replace(/\D/g, ''))} />
-        </Field>
-        <Field label="说明" htmlFor="c-note" hint="选填；只在后台这里看，充值时不显示">
+        <Field label="说明" htmlFor="c-note" hint="只在后台显示">
           <Input id="c-note" value={note} maxLength={100} onChange={(e) => setNote(e.target.value)} />
         </Field>
         <ActiveSortFields active={active} setActive={setActive} sort={sort} setSort={setSort} />

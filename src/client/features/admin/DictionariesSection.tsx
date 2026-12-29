@@ -84,7 +84,7 @@ function ReasonsBody() {
         每组最多 {MAX_DICTIONARY_ITEMS} 条，每条 {MAX_DICTIONARY_ITEM_LENGTH} 字以内。修改不影响历史记录。
       </p>
       <div className="grid gap-4 lg:grid-cols-2">
-        {DICTIONARY_KEYS.map((k) => (
+        {DICTIONARY_KEYS.filter((k) => k !== 'cancelReasons' && k !== 'surchargeReasons').map((k) => (
           <ReasonListCard key={k} dictKey={k} saved={dicts[k]} />
         ))}
       </div>

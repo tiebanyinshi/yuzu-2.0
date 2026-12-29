@@ -130,7 +130,7 @@ export function FeeConvertDialog({ onClose, onSaved }: { onClose: () => void; on
       onClose={busy ? () => {} : onClose}
       width="max-w-5xl"
       title="从旧设置换算"
-      description="把每个房型的房间现在怎么收房费换成收费方案。只换价格；开房时怎么问、为做按摩开的房不计费这几样照房型现在的。写进去以后结账仍照旧，门店打开「新房费计价」才按新的收。"
+      description="只转换房价。门店启用「新房费计价」后才按新方案结账。"
       footer={
         <>
           <span className="mr-auto self-center text-[13px] text-ink-2" data-testid="fee-convert-count">
