@@ -45,26 +45,19 @@
     "76",
     "104"
   ],
-  "largeFiles": [
-    "src/client/features/admin/CouponsSection.tsx",
-    "src/client/features/concierge/ReceiptExperience.tsx",
-    "src/client/features/concierge/Workspace.tsx",
-    "src/client/features/emenu/EmenuPage.tsx",
-    "src/client/features/inventory/DocFormPage.tsx",
-    "src/server/modules/inventory/docs.ts"
-  ],
+  "largeFiles": [],
   "deadExports": [],
   "conventions": {
     "emoji-icon": 6,
     "group-raw-write": 4,
-    "module-internal": 245,
+    "module-internal": 243,
     "outline-none": 3,
     "polling": 56,
     "raw-dialog": 3,
     "raw-table": 35,
     "request-cast": 65,
     "screen-vh": 4,
-    "slow-motion": 5,
+    "slow-motion": 4,
     "status-500": 1,
     "transition-all": 5,
     "transition-layout": 5
